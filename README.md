@@ -8,9 +8,9 @@
 
 Draw with the mouse, type a command, or choose a tool from the sidebar. Work in four views at once, shape your model with on-screen handles, and choose a light or dark workspace.
 
-**[Download for Linux](https://github.com/ContributionRich/Narwhal3D/releases/download/v0.4.14/Narwhal_3D-0.4.14-x86_64.AppImage)** · **[Download for Windows](https://github.com/ContributionRich/Narwhal3D/releases/download/v0.4.14/Narwhal_3D-0.4.14-Windows-x86_64.exe)** · [What's new](CHANGELOG.md)
+**[Download for Linux](https://github.com/ContributionRich/Narwhal3D/releases/download/v0.4.15/Narwhal_3D-0.4.15-x86_64.AppImage)** · **[Download for Windows](https://github.com/ContributionRich/Narwhal3D/releases/download/v0.4.15/Narwhal_3D-0.4.15-Windows-x86_64.exe)** · [What's new](CHANGELOG.md)
 
-> **Current release: [0.4.14](https://github.com/ContributionRich/Narwhal3D/releases/tag/v0.4.14).** The Linux AppImage and Windows portable EXE add supported multi-step AI modeling, exact freeform surface patches, surface Join/Cap, bounded AI tool-limit recovery, faster curve work, and smoother startup/update handling. Library and TracePicture remain included. Both packages use tagged source `58b24e8d4e82380bcb34eca596133c9d6e7b0579`. The Windows EXE is unsigned and was tested in a Windows 11 VM with software OpenGL, not a physical GPU. See [what changed since 0.4.13](CHANGELOG.md#0414--2026-11-23) and [current limitations](STATUS.md).
+> **Current release: [0.4.15](https://github.com/ContributionRich/Narwhal3D/releases/tag/v0.4.15).** The Linux AppImage and Windows portable EXE add simpler Save/No/Cancel exit behavior, faster cold Save and selection, multi-result Boolean Difference, native-project Import, curve-editing fixes and further Rust migration. Linux Picture now accepts PDF page 1 using a bundled renderer; Windows PDF placement remains unsupported. Both packages use tagged source `dd989017d998f2ccacee17e363d0862d3e1df378`. The Windows EXE is unsigned and was tested in a Windows 11 VM with software OpenGL, not a physical GPU. See [what changed since 0.4.14](CHANGELOG.md#0415--2026-11-28) and [current limitations](STATUS.md).
 
 > **An early preview, built in the open.** Narwhal is still growing, and some tools are incomplete. Save important work often and verify dimensions and exported geometry before manufacturing. [See what works and what's still missing →](docs/gaps.md)
 
@@ -52,17 +52,17 @@ Switch at any time with **View → Theme**. Your choice is remembered the next t
 Download the **AppImage** above. In your file manager, open its properties, allow it to run as a program, and launch it. Or, from the folder containing the download:
 
 ```bash
-chmod +x Narwhal_3D-0.4.13-x86_64.AppImage
-./Narwhal_3D-0.4.13-x86_64.AppImage
+chmod +x Narwhal_3D-0.4.15-x86_64.AppImage
+./Narwhal_3D-0.4.15-x86_64.AppImage
 ```
 
 The application is bundled—no separate Blender installation is needed. The download is for **x86_64 Linux**; desktop and graphics-driver compatibility still varies. [Platform details](docs/technical-reference.md#install-on-linux-x86_64)
 
 ### Windows
 
-The 0.4.13 **portable EXE**, `Narwhal_3D-0.4.13-Windows-x86_64.exe`, manages its payload in a private per-user cache; no manual extraction is required. Its first launch prepares that cache. Keep user documents outside the replaceable application cache. Compare its download with the published `.sha256` checksum.
+The 0.4.15 **portable EXE**, `Narwhal_3D-0.4.15-Windows-x86_64.exe`, manages its payload in a private per-user cache; no manual extraction is required. Its first launch prepares that cache. Keep user documents outside the replaceable application cache. Compare its download with the published `.sha256` checksum.
 
-The v0.4.13 release publishes only the EXE and its checksum. The 0.4.8 portable ZIP stays on the 0.4.8 release page unchanged for compatibility; if you installed that ZIP, download the 0.4.13 EXE once. Future Windows releases will also publish only the EXE and its checksum.
+The v0.4.15 release publishes only the EXE and its checksum. The 0.4.8 portable ZIP stays on the 0.4.8 release page unchanged for compatibility; if you installed that ZIP, download the 0.4.15 EXE once. Future Windows releases will also publish only the EXE and its checksum.
 
 This is an **unsigned early preview**, so Windows may display a SmartScreen warning. The EXE was accepted in a Windows 11 virtual machine using a software OpenGL driver, not a physical GPU, and testing on physical Windows GPUs remains limited. There is no installer yet. [Windows details](docs/windows-build.md)
 

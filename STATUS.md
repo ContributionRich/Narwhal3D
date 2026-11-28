@@ -2,45 +2,19 @@
 
 Narwhal 3D is an extremely early public prerelease. This page records what currently works and what remains incomplete so visible UI does not imply unsupported behavior. Package versions remain on the `0.4.x` line until the project owner explicitly lifts that cap.
 
-## Unreleased source integration
+## Current source and 0.4.15 release
 
-The content-only UI conversion moves authored toolbar/menu DATA and registry expansion
-into Rust, preserving typed frozen-content and real-host coverage. It is not a
-startup-speed claim. Source fixes also cover exact Near snapping, independent
-multi-result booleans, native-project Import, copied/exploded curve display and
-picker/Properties source caches.
+The Linux AppImage and Windows portable EXE for [0.4.15](https://github.com/ContributionRich/Narwhal3D/releases/tag/v0.4.15) are published from tagged source `dd989017d998f2ccacee17e363d0862d3e1df378`. See [differences from 0.4.14](CHANGELOG.md#0415--2026-11-28).
 
-The new single curved PolyCurve-joint deletion policy retains exact degree-elevated
-homogeneous coefficients and knots, with native SDK construction and Rust validation.
-Curved multi-joint batches remain explicitly refused; generalized external
-multi-segment parameter-domain parity is not exhaustively qualified.
+Standard Exit closes clean documents directly. Unsaved documents offer Yes/No/Cancel: No discards without writing recovery, Yes uses normal Save and closes only on success, and cancellation or failure retains the document. Forced/unapproved exits retain conservative recovery. Rust runtime hashing removes the measured cold Save identity-hashing stall; staging/repair and large documents may still take time.
 
-Exit coordinates pending Save and validated recovery before approving native close;
-Escape/Cancel retains the open document, and edits after approval require review.
-Native title-bar deferral is default-off in the patched host and currently qualified
-on Linux only. Main-thread staging/repair can still take time on large documents;
-small deterministic responsiveness fixtures are not a large-document guarantee.
-Other platforms have not been qualified for the new UI-content ABI or native-close
-hook. These are source changes, not replacements for published 0.4.14 packages.
+Ordinary object selection uses display-only geometry, while explicit subobject operations retain exact topology. Properties and curve displays track source/mesh changes. Boolean Difference publishes multiple exact solids atomically; Import merges supported native projects. Single curved PolyCurve-joint deletion is supported; curved multi-joint batches remain explicitly refused.
 
-## Current source and 0.4.14 feature set
+Linux Picture supports raster placement of PDF page 1 with its bundled renderer, visible-page aspect and physical dimensions. Additional pages are reported as omitted. This is not PDF vector import or portable embedding; preserve external image assets with documents. Windows PDF placement remains unsupported by name.
 
-The Linux AppImage and Windows portable EXE for [0.4.14](https://github.com/ContributionRich/Narwhal3D/releases/tag/v0.4.14) are published from tagged source `58b24e8d4e82380bcb34eca596133c9d6e7b0579`. Compared with 0.4.13, this release adds supported multi-step AI modeling, rational NURBS surface patches, exact surface Join/Cap, bounded parser-limit recovery, faster curve work, and smoother installation/updating. Library, TracePicture, native project I/O and the exact-save helper remain included. See the [release differences](CHANGELOG.md#0414--2026-11-23).
+Rust owns additional qualified sampling, offsets, measurements, intersections and display preparation, as well as publication/audit and qualification tooling. Unqualified numerical platforms retain SDK compatibility routes. The exact document surfaces/curves are never replaced by viewport tessellation.
 
-Final Linux acceptance covered inventory/provenance, manufacturing and project/Library round-trips, transparent/color TracePicture, 49 AI host tests, SDK parity and actual AppImage startup. Final Windows acceptance covered all eleven extracted-package suites, closed-default startup, Join/Cap and 49 AI host tests, true cold/warm EXE launches, managed shortcuts, real 0.4.13-to-0.4.14 upgrade, Save cancellation and supervised restart/recovery. The EXE is unsigned; Windows graphics acceptance used a software-OpenGL VM, not a physical GPU. Two portable-container libm unit-test differences remain documented; final packaged SDK/runtime parity and admission checks passed. This does not certify every distribution, GPU or geometry input.
-
-macOS is not targeted for this release; the historical Apple Silicon 0.4.8 package is unchanged. Consult the release notes for checksums and detailed validation limitations.
-
-- **0.4.14 AI:** Rust validates bounded typed modeling batches, dependencies, Review/Build authority, inspection and stable-object edits; the existing exact geometry kernel remains authoritative. Review requires approval; Build is a persistent local opt-in, not permission for arbitrary commands. Exact primitives, curves, extrusion, booleans, loft, open-rail pipe, revolve and bounded Join/Cap have focused host coverage, including Undo/Redo and project reload. General layer/group control and unrestricted command execution are not implemented.
-- Viewport sharing requires separate one-shot local consent. Export is STEP or selected-object 3dm, requires a new local destination on every call, refuses overwrites, and never accepts a provider path. AI diagnostics in Bug Report are separately opt-in and contain structural metadata, not chat/images/credentials.
-- Modeling display preparation uses bounded disposable workers before publication. Prepared display data is bound to the exact prelaunch master serialization (SHA-256, without triangulation), rechecked on collection and every use; identity alone is insufficient for mutable SDK handles. Failure/cancellation refuses publication, never replacing analytic geometry or retrying meshing synchronously. Display meshing can be canceled while running; construction cancellation is checked between SDK steps. Final publication remains synchronous (about 2.5 seconds in a recorded case, not a maximum-time guarantee).
-- **Platform qualification is component-specific:** the final Windows package includes a source-qualified MSVC in-app automation library and geometry backend; actual Join/Cap, surface/modeling, save/reload and portable workflows were exercised. Separate supervisor cancellation/timeout/memory checks remain scoped evidence, not a universal responsiveness guarantee. The external automation/MCP **server remains Unix-only**, distinct from Windows in-app AI. macOS containment is unqualified and refuses explicitly.
-- **Design quality remains limited:** measured exact clock features and follow-up edits do not establish robust whale/taco aesthetics. Reviewed real-provider outputs remain crude assemblies; successful tool completion is not visual acceptance. Broader resumability, general layer/group controls and separately approved MCP screenshot sharing remain incomplete. Real-provider tests are explicit opt-ins, never default network-dependent gates.
-- The revised welcome window shows installed version and actual update status. The AI panel uses role-aware messages, truthful request status and centered action labels; Bug Report uses a category dropdown and one full-width Submit report action.
-- The read-only MCP entrypoint supports both protocol eras (2025-11-25 and 2026-07-28) and nine bounded metadata tools. Build/stage matching native automation components for source use; old 0.4.7 binaries do not gain these features automatically. The Windows package includes the in-app automation library, not the Unix-only external MCP transport.
-- **Source-only with the optional exact-Brep writer:** bounded multi-section Freeform `Sweep1` accepts 2–4 compatible open rational quadratic sections entered by name or by individually ordered whole-curve picks, with direction-alignment markers. It uses physical station mapping, exact NURBS document representation, source-identity checks and one undoable result. Fitting remains tolerance-qualified; this is not arbitrary-profile or private-algorithm parity. Unordered batch picks, multi-section components and multi-section Roadlike refuse explicitly. The existing single-section component route is retained; hybrid typed/mouse construction consumes the validated UUID geometry even after a rename. The Linux and Windows packages (0.4.10 onward) include the exact writer; the macOS package does not yet, and there the bounded multi-section publication route refuses rather than using an approximate document face.
-- New surface publication and failure paths preserve existing documents/displays/history; exact project round trips and imported STEP geometry are tested. This is source validation, not a newly certified release package.
-- A source check is not package certification: published assets require the frozen-source and extracted-package gates documented in `packaging/RELEASING.md`. CageEdit remains an explicitly limited mode, not full deformation parity. The Mac document worker has final-image memory containment and forbids fork/exec before parsing. The separate Corel multiversion helper remains unavailable on Mac.
+Both final packages passed all six manufacturing gates, project round trips, Library, TracePicture, close-flow and selection/cache acceptance. Linux additionally passed PDF checks with host renderer binaries hidden and AI host acceptance. Windows passed packaged SDK and UI20 admission, actual cold/warm EXE startup and a published 0.4.14-to-0.4.15 update with exact backup. The EXE is unsigned; Windows graphics acceptance used software OpenGL in a VM, not a physical GPU. Windows native master-lifetime acceleration remains disabled/unqualified. Known portable-container libm differences remain disclosed; packaged SDK parity and admission passed. No macOS build is provided.
 
 ## Exact surface Join in current source
 

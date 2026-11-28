@@ -4,11 +4,12 @@ All notable public changes will be recorded here. Narwhal 3D is an extremely ear
 
 ## Unreleased
 
-## 0.4.15 — release preparation
+## 0.4.15 — 2026-11-28
 
 Changes since the published 0.4.14 packages:
 
 - **Standard Exit behavior:** an unchanged document closes directly; unsaved work offers Yes/No/Cancel. No intentionally discards without staging a save or recovery copy. Yes uses normal validated Save and closes only on success; cancellation or failed Save leaves the document open. Title-bar close and update approval use the same guarded flow. Saving and host teardown can still take time.
+- **Faster first Save:** Rust now hashes runtime identity files without weakening replacement/loaded-image checks. Final packaged cold Save-on-close UI gaps measured 0.32–0.40 seconds on Linux and 0.33–0.34 seconds on Windows under the unchanged one-second check; large-document timing is not guaranteed.
 - **Faster everyday interaction:** ordinary object picking uses viewport display geometry rather than rebuilding exact solids; explicit subobject operations retain exact topology. Properties reuse unchanged exact-source information without duplicate inspection. History witnesses avoid redundant checksum work while preserving byte-identical observations and one Undo history. Cold geometry inspection can still pause.
 - **Boolean Difference now publishes multiple exact results atomically**, preserving every independent airtight component, attributes, recipes, Undo/Redo and save/reload instead of refusing a valid multi-solid result.
 - **Import native projects:** Import accepts `.narwhal` and merges supported objects, units and document resources into the current model. Unsupported resources are explicitly refused before mutation rather than silently dropped.
@@ -17,7 +18,7 @@ Changes since the published 0.4.14 packages:
 - **More Rust-backed computation:** SDK-qualified PolyCurve sampling, curve/surface offsets, display grids, DXF curve approximation, closed planar area/centroid measurement, mixed curve intersections and coil/cage regrouping. Numerical acceleration is platform- and SDK-qualified; compatibility paths remain where unqualified. Display tessellation does not replace authoritative analytic geometry.
 - **Substantial Python-tooling retirement:** Rust replaces public-source export/audit engines and most native qualification orchestration. The last published conversion checkpoint removed 355,711 Python bytes net, including new PR coverage; actual SDK/host tests remain. Publication now refuses transient private editor/build artifacts rather than accidentally including them.
 
-The Linux AppImage and Windows portable EXE are being qualified from one pinned source revision. This preparation entry does not claim that release assets are already published. No macOS build is planned for this release. The Windows EXE is unsigned; Windows graphics acceptance uses a software-OpenGL VM, not a physical GPU. Supported AI workflows remain bounded; this release does not claim new unrestricted AI control or accepted whale/taco design quality.
+The Linux AppImage and Windows portable EXE are published from tagged source `dd989017d998f2ccacee17e363d0862d3e1df378`. Download both packages and SHA-256 checksums from the [0.4.15 release](https://github.com/ContributionRich/Narwhal3D/releases/tag/v0.4.15). No macOS build is planned for this release. The Windows EXE is unsigned; Windows graphics acceptance uses a software-OpenGL VM, not a physical GPU. Supported AI workflows remain bounded; this release does not claim new unrestricted AI control or accepted whale/taco design quality.
 
 ## 0.4.14 — 2026-11-23
 
