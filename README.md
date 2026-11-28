@@ -14,6 +14,8 @@ Draw with the mouse, type a command, or choose a tool from the sidebar. Work in 
 
 > **An early preview, built in the open.** Narwhal is still growing, and some tools are incomplete. Save important work often and verify dimensions and exported geometry before manufacturing. [See what works and what's still missing →](docs/gaps.md)
 
+**Want to help, or send an AI coding assistant?** Start with the [parallel-ready work queue](docs/contributing-with-ai.md#8-parallel-ready-work-queue): Rust retirement, unfinished commands and AI/MCP implementation/qualification. Claim a bounded issue and proceed; Rust-first does not ban necessary host integration.
+
 ## Your workspace, light or dark
 
 The same model in **Narwhal 3D 0.4.7**.

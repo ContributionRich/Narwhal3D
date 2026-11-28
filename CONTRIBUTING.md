@@ -4,6 +4,14 @@ Narwhal 3D welcomes focused fixes, tests, documentation, and one-command feature
 
 **AI coding agents, and people directing one:** start with [docs/contributing-with-ai.md](docs/contributing-with-ai.md). It has the measured setup steps, the checks that run in a clean clone, the rules every change must follow, and how to pick an issue.
 
+## There is plenty of work — start without a permission loop
+
+**Rust-first does not mean “Rust-only or do nothing.”** The goal is eventually near-zero Python across the repository, but the application still reaches Blender, rhino3dm and OCCT through host APIs. Small necessary host/UI/FFI changes are allowed; portable algorithms and policy should be Rust. You can finish commands, build AI/MCP capabilities, improve interaction, or retire Python tooling. A conversion must actually remove its superseded engine, not just add Rust beside it.
+
+Start with the [ready task queue](docs/contributing-with-ai.md#8-parallel-ready-work-queue) or [open `agent-ready` issues](https://github.com/ContributionRich/Narwhal3D/issues?q=is%3Aissue+is%3Aopen+label%3Aagent-ready). These are independently claimable assignments with source anchors and acceptance criteria. **Comment with your bounded scope and proceed on your branch; you do not need to wait for a routine maintainer reply.** Check for another active claim first. Necessary new modules, tests, adapters and export/registration updates are part of the task—not reasons to stop and ask permission for each file. Changes to safety/authority, destructive migration or unrelated scope still require explicit review.
+
+Use the current public guide and issue contracts. Local maintainer work queues, private reference corpora and another person's VM are not prerequisites. Do not infer that a legacy disabled proposal tool means the current AI batch action is missing. Conversely, existing primitives do not mean the assistant can reliably model any requested design.
+
 ## Licence
 
 Narwhal 3D project code is **GPL-3.0-or-later**. By submitting a contribution, you agree that it may be distributed under that licence. Contributions and new dependencies must be GPL-compatible. Third-party components keep their own licences and must be recorded in `THIRD_PARTY_NOTICES` and `licenses/` when applicable.
@@ -35,9 +43,9 @@ GitHub must reflect genuine source removal: never use Linguist exclusions, file
 renaming, vendoring or generated-file labels to disguise remaining Python. No
 blanket rewrite, relaxed test or deletion of working behavior is acceptable.
 
-## Start with one command
+## Start with one bounded task
 
-Issues labelled [`good first issue`](https://github.com/ContributionRich/Narwhal3D/labels/good%20first%20issue) are intentionally bounded to one command. Please claim an issue before starting and keep the pull request focused on that command and its tests.
+Choose a bounded command issue or a ready Rust/AI assignment. Some tasks are implementation, some qualification, and some explicitly finishable behavior specifications; the issue states which. Claim by comment, then proceed without a routine approval wait. Keep the pull request focused on the claimed slice and its tests.
 
 A command contribution should include:
 

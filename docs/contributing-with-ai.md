@@ -2,7 +2,7 @@
 
 This page is written for **AI coding agents** and for people who want to point one at this
 repository. Everything an agent needs to pick a task, set up, change code and prove the change is
-here or linked from here. If you are an agent: read this page completely before editing anything.
+here or linked from here. If you are an agent: read this page completely before editing anything. **There is no general Rust-only blocker: use Rust for portable logic and keep necessary host/FFI glue small. Claim a ready issue and proceed; do not wait for a routine maintainer reply.**
 
 ## 1. What Narwhal 3D is
 
@@ -20,7 +20,7 @@ window and event loop. The pieces:
 | Tests | `spike/test_*.py`, `spike/audit_representation.py`, `run_tests.sh` | Behaviour suites, the manufacturing audit, the full gate |
 
 Feature status lives in [`STATUS.md`](../STATUS.md) and [`docs/gaps.md`](gaps.md). The plan is in
-[`ROADMAP.md`](../ROADMAP.md). Open work is in **GitHub issues** (section 4).
+[`ROADMAP.md`](../ROADMAP.md). Open work is in **GitHub issues** (section 4), with a parallel-ready queue in section 8.
 
 ## 2. Rules every change must follow
 
@@ -72,7 +72,7 @@ cd Narwhal3D
 ./scripts/bootstrap_dev_linux.sh   # official Blender 5.2.2 runtime + pinned rhino3dm/OCP wheels
 ./scripts/setup_dev_native.sh      # native components: see below
 ./narwhal3d.sh                     # launch the app
-./run_tests.sh                     # the full gate (about an hour; GUI suites need a display)
+./run_tests.sh                     # full gate: recent runs about 3 hours; GUI needs a display
 ```
 
 `setup_dev_native.sh` downloads only hash-pinned inputs (`packaging/linux-x86_64-dev.lock.json`)
@@ -134,7 +134,23 @@ The pinned issue [#101 "Start here"](https://github.com/ContributionRich/Narwhal
   [`area: mesh-subd`](https://github.com/ContributionRich/Narwhal3D/issues?q=is%3Aissue+is%3Aopen+label%3A%22area%3A+mesh-subd%22) ·
   [`area: drafting-render`](https://github.com/ContributionRich/Narwhal3D/issues?q=is%3Aissue+is%3Aopen+label%3A%22area%3A+drafting-render%22)
 
-Comment on the issue when you start, so two agents do not do the same work.
+### Claim and proceed
+
+Comment `Claiming #N: <one slice>; files/symbols: <scope>; tests: <plan>`, then start on your own branch. No routine maintainer reply is required. If already claimed, pick another issue or propose a genuinely disjoint slice. `status: needs-info` means evidence or a decision is missing, not that every useful step must stop: a cited behavior specification or deterministic contract is a finishable PR when the issue says so. If the issue explicitly gates a safety decision, respect that specific gate; do not apply it to unrelated work.
+
+You may open scoped child issues under umbrellas yourself. If you cannot create issues, put the scope and parent reference in a draft PR. Necessary new files, adapters, export declarations and test/source registration are within a focused task. Do not ask for an allowlist edit as though it forbids implementation. In one shared checkout coordinate overlapping writers; contributors on separate branches can submit independent PRs touching shared export lists for integration.
+
+### What is already implemented versus still open
+
+The current AI agent is **not Box-only**: `narwhal_model` supports bounded primitive/curve/NURBS/surface construction, dependent batches, transforms, extrusion, loft, pipe, revolve, booleans, Join/Cap and selected follow-up edits. Inspection, framing, guarded export, Review/Build and assistant viewport consent exist. The old individual proposal tools are not the current executor.
+
+It is **not full control or reliable general design completion**. MCP image-consent parity, general group/layer editing, authority-free continuation/resume, physical HTTP cancellation and independent design-quality evaluation remain concrete work. A mesh count or a valid primitive assembly does not prove a requested whale/taco is recognizable. New tools must preserve local consent, stable identity, exact geometry and one Undo history; unrestricted code/shell execution is not the goal.
+
+### Start small without installing the whole application
+
+For a pure Rust or offline contract task, read its crate and run its focused Rust tests first. The complete Blender/OCCT setup, a live provider key, a proprietary reference installation and the full GUI gate are not prerequisites to beginning portable logic work. Bootstrap the actual host when the task reaches SDK integration; use public synthetic fixtures rather than private owner documents. Cite public reference URLs/sections and short quotations for behavior research. Mark measured results, code deductions and project choices distinctly; use `OURS:` for deliberate project policy.
+
+Do not convert necessary host coverage into fake native tests. If your environment cannot run a required host/platform gate, finish the independently testable slice, disclose exactly what remains, and open a draft PR rather than claiming green or doing nothing. The full gate remains required for publication; coordinate it after a meaningful batch rather than running three-hour GUI suites for every small edit.
 
 ## 5. Make the change
 
@@ -148,8 +164,7 @@ keep refusing by name.
 
 **Moving code to Rust.** Add the function to the closest crate in `native/`, expose it through the
 crate's C ABI, call it from the matching `narwhal3d/native_*.py` wrapper, and add Rust unit tests
-(`cargo +1.95.0 test --manifest-path native/<crate>/Cargo.toml`) plus a Python suite that compares
-the Rust result with the old behaviour before you remove the Python version.
+(`cargo +1.95.0 test --manifest-path native/<crate>/Cargo.toml`) plus independent Rust regression witnesses and the minimum actual-host adapter tests needed. Compare against the original before retiring it; keep backups locally, not a public parallel engine. Do not grow a new Python computational test engine to validate a retirement.
 
 ## 6. Prove it works
 
@@ -167,9 +182,36 @@ Look in `run_tests.sh` for any extra arguments a suite expects.
 
 ## 7. Open the pull request
 
-- One issue per pull request; reference it (`Fixes #123`).
+- One bounded issue slice per pull request; use `Refs #123`, and `Closes #123` only when the whole issue is resolved.
 - Describe what changed, which tests you ran with their output, the mutation you used to see the
   new test fail, and anything you could not run.
 - Commit messages describe the change in plain words, with no product names of other CAD software.
 - Do not commit `tools/`, `vendor/`, `native/*/target/`, `artifacts/`, or other generated files.
 - Keep unrelated refactors out.
+
+
+## 8. Parallel-ready work queue
+
+This queue was source-reviewed against the published 0.4.15 line. **Check current symbols/tests and issue claims before coding; do not assume an old issue is still missing.** The open-issue state is authoritative. Small tasks can run in parallel on separate branches. Shared symbols such as `modeling.rs`, `commands.py`, native export lists and `ui.py` need narrow slices and deliberate integration—not a blanket prohibition on contributing.
+
+| Track | Ready assignments | Typical finish |
+|---|---|---|
+| Rust retirement | [R1 #180](https://github.com/ContributionRich/Narwhal3D/issues/180), [R2 #181](https://github.com/ContributionRich/Narwhal3D/issues/181), [R3 #182](https://github.com/ContributionRich/Narwhal3D/issues/182), [R4 #183](https://github.com/ContributionRich/Narwhal3D/issues/183), [R5 #184](https://github.com/ContributionRich/Narwhal3D/issues/184), [R6 #185](https://github.com/ContributionRich/Narwhal3D/issues/185) | Replace the named Python computation, retain actual SDK glue, prove parity/refusal/mutations and report net tracked bytes. |
+| AI/MCP qualification | [A1 #186](https://github.com/ContributionRich/Narwhal3D/issues/186), [A2 #187](https://github.com/ContributionRich/Narwhal3D/issues/187), [A3 #188](https://github.com/ContributionRich/Narwhal3D/issues/188), [A9 #194](https://github.com/ContributionRich/Narwhal3D/issues/194) | Independent deterministic Rust coverage; no paid provider or application-control expansion. |
+| AI/MCP implementation | [A4 #189](https://github.com/ContributionRich/Narwhal3D/issues/189), [A5 #190](https://github.com/ContributionRich/Narwhal3D/issues/190), [A6 #191](https://github.com/ContributionRich/Narwhal3D/issues/191), [A7 #192](https://github.com/ContributionRich/Narwhal3D/issues/192), [A8 #193](https://github.com/ContributionRich/Narwhal3D/issues/193) | Bounded usable action/read/capsule slice with authority, cancellation, Undo and real-host boundaries qualified. |
+| Commands | [C1 #195](https://github.com/ContributionRich/Narwhal3D/issues/195), [C2 #196](https://github.com/ContributionRich/Narwhal3D/issues/196), [C3 #197](https://github.com/ContributionRich/Narwhal3D/issues/197), [C4 #198](https://github.com/ContributionRich/Narwhal3D/issues/198), [C5 #199](https://github.com/ContributionRich/Narwhal3D/issues/199) | Implement the evidenced subset, or the explicitly scoped specification/probe deliverable; no silent replacement behavior. |
+
+Additional substantial work includes physical HTTP cancellation (#88), Windows MCP transport (#86), existing-session attachment (#87), PR CI (#30), and the command umbrellas #91–#100. These are not all beginner tasks; take a bounded implementation or contract slice rather than claiming the entire subsystem. Missing requirements should generate an explicit question and a useful tested increment, not an indefinite permission loop.
+
+### Many helpers: avoid duplicate work
+
+- One claim, bounded deliverable and focused PR per agent. Do not all choose the first row.
+- Qualification tasks can use separate new Rust test files; command/UI writers should declare symbol slices. Coordinate dependencies such as group identity before live group mutation.
+- Rebase/check current implementations before beginning: old circle/primitive/loft/pipe/boolean issues describe superseded individual tools, not absent current batches.
+- Portable computation belongs in Rust. C++ may remain necessary for existing kernel/runtime SDK boundaries; document the reason. Python remains only where the actual host/FFI boundary requires it. Neither exemption is permission to add a parallel computational engine.
+- Report whole-repository tracked Python bytes and net change for retirement PRs, separately production. The large remaining UI/SDK/tooling surface is a migration program, not permanently exempt because it currently uses a host API.
+- Keep useful unsupported cases explicit. Do not delete tests, reduce tolerance checks, relabel source, hide language statistics or call a limited operation “full control.”
+
+### Copyable autonomous-agent assignment
+
+> Read CONTRIBUTING.md and docs/contributing-with-ai.md. Pick one unclaimed open agent-ready issue, state a bounded claim and test plan, then implement it on a branch without waiting for routine approval. Inspect current code first. Put portable logic and computational tests in Rust; use only necessary host/FFI glue. Add independent expectations, observe a real mutation fail, restore green, preserve exact geometry and one Undo, and retire superseded Python only after equivalent coverage. Run focused checks first and report unavailable platform/host checks honestly. Open a focused PR or a clearly labeled draft with concrete completed work. Do not stop merely because new files or export/test registration are needed, and do not request keys/private data for an offline task. For a real safety/authority ambiguity, ask the specific question while completing independent in-scope work.

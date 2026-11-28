@@ -2,7 +2,16 @@
 
 Describe the user-visible behavior and keep the pull request focused.
 
-Closes #
+Refs # (use Closes only if the whole issue is resolved)
+
+## Claimed scope and readiness
+
+- Issue/claim and implemented symbol slices:
+- Type: implementation / qualification / behavior specification / retirement
+- Completed behavior versus follow-ups and deliberately unsupported cases:
+- New host glue API constraint (if any); Rust retirement whole-repository byte delta (if applicable):
+
+A focused draft with real completed work and an explicit unavailable host/platform gate is welcome. Do not claim a specification or offline fixture is shipped/live-provider-qualified. A routine maintainer reply is not required before working on an unclaimed ready issue.
 
 ## Validation
 
