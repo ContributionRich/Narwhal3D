@@ -72,9 +72,29 @@ Missing resource/lock admission fails closed. Output tails are at most 512 KiB
 per stream.
 
 Targets are canonicalized outside the compile-time repository root; rebuild
-when that checkout moves. Every mutation has a unique source snapshot and Cargo
-target. Snapshots refuse symlinks, build hooks and path dependencies and copy only
-source/manifests. Live source is never mutated. Pre/post baselines require
+when that checkout moves. Each campaign keeps a separate pristine baseline and
+one stable private `mutation-source` / `mutation-target` pair. Before every mutant,
+the entire mutation source slot is removed and copied from the captured baseline,
+including removal of superseded extra files/directories. Copies are not hardlinks.
+Complete source/manifests inventories are checked before and after execution;
+capture drift, symlinks and unsupported inputs fail closed. Production snapshots
+refuse build hooks and path dependencies. Live source is never mutated.
+
+Every mutant runs package-scoped `cargo clean --package narwhal-automation` through
+the same bounded runner before compilation. This is the Cargo **package** name,
+not the `narwhal_automation` library name. It invalidates producer/test artifacts
+while retaining dependencies: neither mtimes nor Cargo incremental fingerprints
+are accepted as mutation identity proof. No mutation outcomes are cached. The
+actual-Cargo unit fixture proves backdated GREEN / distinct RED / distinct RED /
+restored GREEN, absence of cross-mutant source contamination, and dependency
+artifact reuse; bypassing the clean makes that test fail.
+
+`timings.jsonl` separately records command number, argv, build/resource class,
+exit code, log filename and monotonic `elapsed_s` (including resource admission
+and scope startup). Existing mutation receipt semantics are unchanged.
+`summary.json` adds `campaign_elapsed_s` and `command_count`; campaign time starts
+at CLI admission and ends after post-baseline/source checks, before optional V6
+fixture controls. Pre/post baselines require
 nonempty Rust tests, a library build and actual SDK assertions. Plan retains the
 full original crate integration-test baseline.
 
@@ -97,3 +117,59 @@ CLI-precedence selection remain supported. The cached old library measured
 for this conversion is rejected by the current SDK with
 native_modeling_update_required. It is not reported as a passing legacy fixture;
 the retained SDK client enforces the same behavior.
+
+## #238 measured qualification
+
+The four box mutants were requalified with the patched bundled Python, retaining
+identical mutation receipts to the old run (all four KILLED, both baselines GREEN,
+no infrastructure failures, source hash unchanged). Old retained command logs:
+`/var/tmp/narwhal-automation-driver-fZxM4R/runs/run-1068861`; new logs:
+`/var/tmp/narwhal-driver-238-qualification/run-1294944`.
+
+Cargo-reported completion durations summed to 164.05 s old / 89.37 s new
+(74.68 s or 45.5% lower). New measured campaign wall time was 90.46 s; the old
+logs have no equivalent wall-time total. Compilation lines for the six sampled
+common dependencies fell from 35 to 14: dependencies are still built separately
+for pristine and mutant targets. Four bounded producer cleans cost 0.179 s total.
+These are one-campaign measurements, not an all-71 or full-gate speedup claim.
+The 71-entry registration remains covered; only box was run for this checkpoint.
+
+Crate format, strict all-target Clippy and all 23 tests passed. Replacing the
+forced clean with `cargo --version` made the actual-Cargo regression fail because
+a backdated mutant incorrectly reused the pristine GREEN executable; restoring
+the clean returned it to GREEN. No full gate was run for this checkpoint.
+
+## Full-run timing and fail-fast integration checks
+
+`run_tests.sh` prints `TIME: <suite> (<seconds>s)` and writes a TSV row after
+every suite, including failures. The default receipt is a unique per-process file
+under TMPDIR (or `/var/tmp`); its path is printed at startup. Set
+`NARWHAL_TEST_TIMINGS_FILE` to choose an explicit receipt destination. Reusing an
+explicit destination starts fresh evidence; it never skips a command or reuses a
+previous verdict. Seconds are coarse elapsed wall time, including lock waits and
+child setup, not CPU profiling. GUI suites still use the existing shared locks.
+
+Four cheap native provenance/presentation and Windows/Linux source-contract
+checks also run before the costly source-tools mutation tests. Their later full
+suite invocations remain in place. These preflights are not a replacement full
+gate and do not permit publishing after only focused tests. Rust tests execute
+the actual shell function, check failure exit propagation and incremental timing,
+and mutation-test the append and failure paths. A pinned dispatch witness rejects
+omission of any original runner command or pure/Blender suite-array entry.
+
+The same qualification round implements GitHub #239 (source-tools mutation-only
+build profile, forced package invalidation and early explicit-manifest refusal)
+and #240 (one admitted execution of each pure-core test binary, plus doc tests).
+Only three audited read-only Python reference suites run concurrently, through
+two workers; every other adapter suite remains sequential. Failure and timeout
+controls still run, and all workers join before returning. The full runner keeps
+its existing GUI and heavy-build locks.
+
+`src/bin/runner-fixture.rs` replaces the Python fake-runtime engine in the shell
+orchestration test. It is a test fixture only, not a Blender emulator or native
+application service. The retained Python framework builds it once from current
+source into an external temporary target, then exercises all original 21 tests
+and their mutations against copied fake tools. No prebuilt fixture or prior
+verdict is trusted. Independent parity qualification compared 614 paired cases,
+618 log rows and four generated-executable actions per engine before retirement.
+The full test fell from 395.32s to 35.26s in that comparison, including compilation.

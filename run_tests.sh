@@ -38,14 +38,26 @@ export NARWHAL_GEOMETRY_CORE="${NARWHAL_GEOMETRY_CORE:-$ROOT/native/geometry_cor
 
 find narwhal3d spike scripts -type d -name __pycache__ -prune -exec rm -rf {} +
 
+# Per-run incremental evidence survives failures; never a cache of test outcomes.
+TEST_TIMINGS_FILE="${NARWHAL_TEST_TIMINGS_FILE:-${TMPDIR:-/var/tmp}/narwhal-test-timings-$$.tsv}"
+printf 'suite\tstatus\telapsed_seconds\n' > "$TEST_TIMINGS_FILE"
+printf 'Suite timings: %s\n' "$TEST_TIMINGS_FILE"
 run() {
     local label=$1
     shift
+    local started=$SECONDS status elapsed
     printf '\n==> %s\n' "$label"
     if "$@"; then
+        status=0
+    else
+        status=$?
+    fi
+    elapsed=$((SECONDS - started))
+    printf '%s\t%d\t%d\n' "$label" "$status" "$elapsed" >> "$TEST_TIMINGS_FILE"
+    printf 'TIME: %s (%ds)\n' "$label" "$elapsed"
+    if ((status == 0)); then
         printf 'PASS: %s\n' "$label"
     else
-        local status=$?
         printf 'FAIL: %s (exit %d)\n' "$label" "$status" >&2
         return "$status"
     fi
@@ -69,6 +81,12 @@ run "packaging: cross-platform completeness" "$PYTHON" spike/test_package_comple
 run "packaging: public-tree audit" scripts/source_tools.sh audit --self-check
 run "native-only retirement policy + mutations" "$PYTHON" -B spike/test_native_only_policy.py
 run "public project organization" scripts/source_tools.sh project
+# Cheap cross-platform/source contracts first: catch integration drift before
+# expensive native mutation campaigns. Their later full-suite runs stay intact.
+run "preflight: exact native provenance" "$PYTHON" -B spike/test_native_runtime_provenance.py
+run "preflight: native presentation provenance" "$PYTHON" -B spike/test_deferred_present_patch.py
+run "preflight: Windows build contracts" "$PYTHON" -B spike/test_windows_build.py
+run "preflight: Linux release contracts" "$PYTHON" -B spike/test_linux_release.py
 run "source-tools Rust contracts" scripts/source_tools.sh test
 run "public preview and document producer qualification" "$PYTHON" scripts/test_source_tools_host.py
 run "packaging: bootstrap" scripts/bootstrap_dev_linux.sh --self-check

@@ -247,6 +247,9 @@ fn compiled_unfiltered_evidence_for_every_target_is_mandatory() {
             good.replace("ok.", "FAILED."),
             good.replace("\"test\":true", "\"test\":false"),
             good.replace("/fixture/test", ""),
+            format!("{good}\n{summary}"),
+            format!("{good}\ntest result: FAILED. 0 passed; 1 failed"),
+            format!("{good} invalid suffix"),
         ] {
             assert!(
                 gate::execution_evidence(&fault, &target).is_err(),
@@ -336,8 +339,79 @@ fn filesystem_cargo_fixture_checks_real_process_failures_and_every_target() {
     let bin = scratch.0.join("bin");
     fs::create_dir(&bin).unwrap();
     let source = bin.join("cargo.rs");
-    fs::write(&source,r##"
-use std::{env,fs};fn main(){let a:Vec<_>=env::args().collect();if a.iter().any(|s|s=="--installed"){println!("x86_64-pc-windows-gnu");return}let log=env::var("LOG").unwrap();use std::io::Write;writeln!(fs::OpenOptions::new().append(true).create(true).open(log).unwrap(),"{}",a.join(" ")).unwrap();let summary="test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out";let target=a.iter().position(|s|s=="--test").map(|i|a[i+1].as_str()).unwrap_or("");let selected=env::var("SELECTED").unwrap_or_default();let fault=if selected.is_empty()||selected==target{env::var("FAULT").unwrap_or_default()}else{String::new()};if fault=="failed"{std::process::exit(17)}if target.is_empty(){println!("{summary}");return}let name=if fault=="wrong-target"{"wrong"}else{target};let artifact=format!(r#"{{"reason":"compiler-artifact","target":{{"name":"{name}","kind":["test"]}},"profile":{{"test":true}},"executable":"/fixture/test"}}"#);if fault!="missing-compilation"{println!("{artifact}")}if fault!="discovery-only"{println!("{}",match fault.as_str(){"zero-tests"=>summary.replace("2 passed","0 passed"),"filtered"=>summary.replace("0 filtered","1 filtered"),_=>summary.into()})}}
+    fs::write(&source, r##"
+use std::{env, fs, io::Write, os::unix::fs::PermissionsExt, path::{Path, PathBuf}};
+fn log(text: &str) {
+    writeln!(fs::OpenOptions::new().append(true).create(true).open(env::var("LOG").unwrap()).unwrap(), "{text}").unwrap();
+}
+fn main() {
+    let args: Vec<_> = env::args().collect();
+    if args.iter().any(|s| s == "--installed") { println!("x86_64-pc-windows-gnu"); return; }
+    log(&args.join(" "));
+    let summary = "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out";
+    let fault = env::var("FAULT").unwrap_or_default();
+    if args.iter().any(|s| s == "--doc") {
+        match fault.as_str() {
+            "doc-failed" => std::process::exit(17),
+            "doc-missing" => return,
+            "doc-filtered" => println!("{}", summary.replace("0 filtered", "1 filtered")),
+            _ => println!("{}", summary.replace("2 passed", "0 passed")),
+        }
+        return;
+    }
+    if !args.iter().any(|s| s == "--no-run") {
+        if fault == "failed" { std::process::exit(17); }
+        return;
+    }
+    if fault == "build-failed" { std::process::exit(17); }
+    assert!(args.iter().any(|s| s == "--message-format=json"));
+    assert!(args.iter().any(|s| s == "--offline"));
+    assert!(args.iter().any(|s| s == "--locked"));
+    let dir = PathBuf::from(env::var("ARTIFACT_DIR").unwrap());
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let targets = env::var("TARGETS").unwrap();
+    let selected = env::var("SELECTED").unwrap_or_default();
+    let unit = dir.join("fixture_unit-0123456789abcdef");
+    for target in std::iter::once("fixture_unit").chain(targets.split(',')) {
+        let fault = if selected.is_empty() || selected == target { fault.as_str() } else { "" };
+        let mut path = dir.join(format!("{target}-0123456789abcdef"));
+        if fault == "wrong-basename" { path = dir.join("wrong-0123456789abcdef"); }
+        if fault == "bad-hash" { path = dir.join(format!("{target}-zzzzzzzzzzzzzzzz")); }
+        if fault == "short-hash" { path = dir.join(format!("{target}-0123")); }
+        let result = match fault {
+            "filtered" => summary.replace("0 filtered", "1 filtered"),
+            "ignored" => summary.replace("0 ignored", "1 ignored"),
+            "zero-tests" => summary.replace("2 passed", "0 passed"),
+            "discovery-only" | "missing-execution" => "running 2 tests".into(),
+            "contradictory" => format!("{summary}\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out"),
+            _ => summary.into(),
+        };
+        // Reject filter/list arguments and verify Cargo's working-directory/env contract.
+        let dollar = char::from(36);
+        let script = format!("#!/bin/sh\ntest \"{dollar}#\" -eq 0 || exit 19\ntest \"{dollar}CARGO_MANIFEST_DIR\" = \"{dollar}PWD\" || exit 20\nprintf 'execute:{target}\\n' >> '{}'\nprintf '%s\\n' '{result}'\nexit {}\n", env::var("LOG").unwrap(), if fault == "failed" {17} else {0});
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(if fault == "not-executable" {0o644} else {0o755})).unwrap();
+        if fault == "missing-executable" { fs::remove_file(&path).unwrap(); }
+        if fault == "symlink" || fault == "hardlink" {
+            fs::remove_file(&path).unwrap();
+            if fault == "symlink" { std::os::unix::fs::symlink(&unit, &path).unwrap(); }
+            else { fs::hard_link(&unit, &path).unwrap(); }
+        }
+        if fault == "cross-target" { path = unit.clone(); }
+        if fault == "relative-executable" { path = Path::new("relative").join(path.file_name().unwrap()); }
+        if fault == "empty-executable" { path = PathBuf::new(); }
+        let name = if fault == "wrong-target" { "wrong" } else { target };
+        let kind = if fault == "unsupported-kind" { "[\"bench\"]" } else if target == "fixture_unit" { "[\"lib\"]" } else { "[\"test\"]" };
+        if fault == "missing-compilation" { continue; }
+        let record = format!(r#"{{"reason":"compiler-artifact","target":{{"name":"{name}","kind":{kind}}},"profile":{{"test":{}}},"executable":{:?}}}"#, fault != "non-test-profile", path.to_str().unwrap());
+        println!("{record}");
+        if fault == "duplicate-artifact" { println!("{record}"); }
+    }
+    // Deliberately unrelated evidence: this must never rescue a silent harness.
+    println!("{summary}");
+}
+
 "##).unwrap();
     let (code, out, err) = gate::execute(
         &[
@@ -355,6 +429,12 @@ use std::{env,fs};fn main(){let a:Vec<_>=env::args().collect();if a.iter().any(|
     assert_eq!(code, 0, "{out}{err}");
     let c = gate::metadata();
     let crate_ = scratch.0.join("crate");
+    fs::create_dir_all(&crate_).unwrap();
+    fs::write(
+        crate_.join("Cargo.toml"),
+        "[package]\nname='fixture-unit'\nversion='0.0.0'\n",
+    )
+    .unwrap();
     for name in strings(&c["RUST_INTEGRATION_FILES"])
         .iter()
         .chain(strings(&c["RUST_REQUIRED_MODULE_FILES"]).iter())
@@ -368,6 +448,14 @@ use std::{env,fs};fn main(){let a:Vec<_>=env::args().collect();if a.iter().any(|
     let mut env: BTreeMap<String, String> = std::env::vars().collect();
     env.insert("PATH".into(), format!("{}:/usr/bin:/bin", bin.display()));
     env.insert("LOG".into(), log.display().to_string());
+    env.insert(
+        "ARTIFACT_DIR".into(),
+        scratch.0.join("artifacts").display().to_string(),
+    );
+    env.insert(
+        "TARGETS".into(),
+        strings(&c["RUST_INTEGRATION_SUITES"]).join(","),
+    );
     let run = |env: &BTreeMap<String, String>| {
         gate::step(
             &root(),
@@ -386,31 +474,119 @@ use std::{env,fs};fn main(){let a:Vec<_>=env::args().collect();if a.iter().any(|
     );
     assert_eq!(
         fs::read_to_string(&log).unwrap().lines().count(),
-        1 + strings(&c["RUST_INTEGRATION_SUITES"]).len()
+        3 + strings(&c["RUST_INTEGRATION_SUITES"]).len()
     );
-    for target in strings(&c["RUST_INTEGRATION_SUITES"]) {
+    let targets = strings(&c["RUST_INTEGRATION_SUITES"]);
+    assert_eq!(good["passed"], (targets.len() + 1) * 2);
+    assert_eq!(good["executions"], targets.len() + 1);
+    assert_eq!(good["cargo_invocations"], 2);
+    assert_eq!(good["doc_passed"], 0);
+    assert_eq!(good["unit_suites"]["fixture_unit"]["passed"], 2);
+    let calls = fs::read_to_string(&log).unwrap();
+    for target in targets.iter().map(String::as_str).chain(["fixture_unit"]) {
+        assert_eq!(
+            calls
+                .lines()
+                .filter(|line| *line == format!("execute:{target}"))
+                .count(),
+            1,
+            "{calls}"
+        );
+    }
+    assert!(calls
+        .lines()
+        .next()
+        .unwrap()
+        .contains("--no-run --message-format=json"));
+    assert!(calls.lines().last().unwrap().contains("--doc"));
+    for target in targets.clone().into_iter().chain(["fixture_unit".into()]) {
         for fault in [
             "missing-compilation",
             "discovery-only",
             "wrong-target",
             "zero-tests",
             "filtered",
+            "ignored",
             "failed",
+            "missing-execution",
+            "contradictory",
+            "missing-executable",
+            "empty-executable",
+            "wrong-basename",
+            "relative-executable",
+            "not-executable",
+            "non-test-profile",
+            "unsupported-kind",
+            "duplicate-artifact",
+            "bad-hash",
+            "short-hash",
         ] {
             env.insert("SELECTED".into(), target.clone());
             env.insert("FAULT".into(), fault.into());
+            fs::write(&log, b"").unwrap();
             assert!(
                 run(&env).is_err(),
                 "survived actual process {target}:{fault}"
             );
+            if ![
+                "discovery-only",
+                "zero-tests",
+                "filtered",
+                "ignored",
+                "failed",
+                "missing-execution",
+                "contradictory",
+            ]
+            .contains(&fault)
+            {
+                assert!(
+                    !fs::read_to_string(&log)
+                        .unwrap()
+                        .lines()
+                        .any(|line| line.starts_with("execute:")),
+                    "ran a binary before validating inventory: {target}:{fault}"
+                );
+            }
         }
     }
+    for target in &targets {
+        for fault in ["cross-target", "symlink", "hardlink"] {
+            env.insert("SELECTED".into(), target.clone());
+            env.insert("FAULT".into(), fault.into());
+            fs::write(&log, b"").unwrap();
+            assert!(
+                run(&env).is_err(),
+                "substitution survived: {target}:{fault}"
+            );
+            assert!(!fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .any(|line| line.starts_with("execute:")));
+        }
+    }
+    env.remove("SELECTED");
+    for fault in ["build-failed", "doc-failed", "doc-missing", "doc-filtered"] {
+        env.insert("FAULT".into(), fault.into());
+        assert!(run(&env).is_err(), "survived {fault}");
+    }
+    env.remove("FAULT");
+    env.insert(
+        "TARGETS".into(),
+        format!("{},unconfigured", targets.join(",")),
+    );
+    fs::write(&log, b"").unwrap();
+    assert!(run(&env).is_err());
+    assert!(!fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .any(|line| line.starts_with("execute:")));
+    env.insert("TARGETS".into(), targets.join(","));
     // End-to-end native orchestration over real processes and the actual ABI library.
     // Cargo is a filesystem fixture; this is not a full source-gate certification.
     fs::copy(bin.join("cargo"), bin.join("rustup")).unwrap();
     fs::write(
         crate_.join("Cargo.toml"),
-        "[package]\nname='fixture'\nversion='0.0.0'\n",
+        "[package]\nname='fixture-unit'\nversion='0.0.0'\n",
     )
     .unwrap();
     env.remove("FAULT");
@@ -433,13 +609,13 @@ use std::{env,fs};fn main(){let a:Vec<_>=env::args().collect();if a.iter().any(|
     let order: Vec<_> = order.lines().collect();
     assert!(order[0].contains(" fmt --check "));
     assert!(order[1].contains(" clippy --all-targets "));
-    assert!(order[2].contains(" test --offline "));
+    assert!(order[2].contains(" test --no-run --message-format=json --offline "));
     assert!(
         order
             .iter()
             .position(|s| s.contains(" build --release "))
             .unwrap()
-            > strings(&c["RUST_INTEGRATION_SUITES"]).len()
+            == 5 + strings(&c["RUST_INTEGRATION_SUITES"]).len()
     );
     env.remove("SELECTED");
     env.insert("FAULT".into(), "failed".into());
@@ -546,4 +722,264 @@ fn child_reply_crash_json_and_identity_refusals() {
             assert!(refusal.contains("native crash detail"));
         }
     }
+}
+
+#[test]
+fn adapter_parallelism_is_vetted_bounded_exact_and_joined() {
+    const CHILD: &str = "NARWHAL_ADAPTER_FIXTURE_CHILD";
+    if !matches!(std::env::var(CHILD).as_deref(), Ok("1")) {
+        // The production resolver reads process environment, not the request's
+        // environment map. Isolate this fixture without racing parallel tests.
+        let mut env: BTreeMap<String, String> = std::env::vars().collect();
+        env.remove("NARWHAL_RUNTIME_ROOT");
+        env.insert(CHILD.into(), "1".into());
+        let (code, out, err) = gate::execute(
+            &[
+                std::env::current_exe().unwrap().display().to_string(),
+                "--exact".into(),
+                "adapter_parallelism_is_vetted_bounded_exact_and_joined".into(),
+                "--nocapture".into(),
+            ],
+            &root(),
+            Some(&env),
+            None,
+            20,
+        )
+        .unwrap();
+        assert_eq!(code, 0, "isolated adapter fixture failed:\n{out}{err}");
+        assert!(
+            out.contains("test result: ok. 1 passed; 0 failed"),
+            "{out}{err}"
+        );
+        return;
+    }
+    assert!(
+        std::env::var_os("NARWHAL_RUNTIME_ROOT").is_none(),
+        "adapter fixture child inherited a production runtime override"
+    );
+    let scratch = Scratch::new();
+    let source = scratch.0.join("adapter_fixture.rs");
+    fs::write(&source, r#"
+use std::{env, fs::OpenOptions, io::{Read, Seek, SeekFrom, Write}, thread, time::{Duration, Instant}};
+fn state(event: Option<(&str, &str)>) -> (usize, usize) {
+    let mut file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(env::var("FIXTURE_STATE").unwrap()).unwrap();
+    file.lock().unwrap();
+    let mut text = String::new(); file.read_to_string(&mut text).unwrap();
+    let numbers: Vec<usize> = text.split_whitespace().map(|v| v.parse().unwrap()).collect();
+    let (mut active, mut maximum) = if numbers.is_empty() {(0, 0)} else {(numbers[0], numbers[1])};
+    if let Some((kind, suite)) = event {
+        if kind == "start" { active += 1; maximum = maximum.max(active); } else { active -= 1; }
+        file.set_len(0).unwrap(); file.seek(SeekFrom::Start(0)).unwrap();
+        write!(file, "{active} {maximum}").unwrap();
+        writeln!(OpenOptions::new().create(true).append(true).open(env::var("FIXTURE_TRACE").unwrap()).unwrap(), "{kind}|{suite}|{}|{active}|{maximum}", std::process::id()).unwrap();
+    }
+    (active, maximum)
+}
+fn main() {
+    let args: Vec<_> = env::args().collect(); assert_eq!(args.len(), 2);
+    let suite = &args[1];
+    let heavy = ["spike/test_native_intersect.py", "spike/test_polyline_curve_hits.py", "spike/test_offset_fit.py"].contains(&suite.as_str());
+    assert!(!env::var("NARWHAL_PURE_CORE").unwrap().is_empty());
+    assert_eq!(env::var("OMP_NUM_THREADS").unwrap(), if heavy {"1"} else {"7"});
+    assert_eq!(env::var("RAYON_NUM_THREADS").unwrap(), if heavy {"1"} else {"7"});
+    assert_eq!(env::var("PYTHONDONTWRITEBYTECODE").unwrap(), if heavy {"1"} else {"0"});
+    state(Some(("start", suite)));
+    let selected = env::var("FIXTURE_SUITE").unwrap_or_default() == *suite;
+    let mode = env::var("FIXTURE_FAILURE").unwrap_or_default();
+    if selected && mode == "timeout" { thread::sleep(Duration::from_secs(10)); }
+    if heavy {
+        let begin = Instant::now();
+        while state(None).1 < 2 && begin.elapsed() < Duration::from_secs(2) { thread::sleep(Duration::from_millis(5)); }
+        thread::sleep(Duration::from_millis(150));
+    } else { thread::sleep(Duration::from_millis(20)); }
+    state(Some(("end", suite)));
+    if selected && mode == "failed" { std::process::exit(7); }
+}
+"#).unwrap();
+    let executable = scratch.0.join("adapter-fixture");
+    let (code, out, err) = gate::execute(
+        &[
+            "rustc".into(),
+            "+1.95.0".into(),
+            "--edition=2024".into(),
+            source.display().to_string(),
+            "-o".into(),
+            executable.display().to_string(),
+        ],
+        &scratch.0,
+        None,
+        None,
+        60,
+    )
+    .unwrap();
+    assert_eq!(code, 0, "{out}{err}");
+    let manifest = [
+        "spike/package_mutations.py",
+        "spike/test_offset_fit.py",
+        "spike/unrelated_gui.py",
+        "spike/test_native_intersect.py",
+        "spike/test_polyline_curve_hits.py",
+        "spike/test_native_intersect.py.unreviewed",
+    ];
+    let heavy = [manifest[1], manifest[3], manifest[4]];
+    let sequential = [manifest[0], manifest[2], manifest[5]];
+    let trace = scratch.0.join("trace");
+    let state = scratch.0.join("state");
+    let mut c = gate::metadata();
+    c["PURE_CORE_PYTESTS"] = json!(manifest);
+    let env = BTreeMap::from([
+        ("FIXTURE_TRACE", trace.display().to_string()),
+        ("FIXTURE_STATE", state.display().to_string()),
+        ("OMP_NUM_THREADS", "7".into()),
+        ("RAYON_NUM_THREADS", "7".into()),
+        ("PYTHONDONTWRITEBYTECODE", "0".into()),
+    ]);
+    let run = |selected: &str, failure: &str, config: &Value| {
+        fs::write(&trace, "").unwrap();
+        fs::write(&state, "").unwrap();
+        let mut env = env.clone();
+        env.insert("FIXTURE_SUITE", selected.into());
+        env.insert("FIXTURE_FAILURE", failure.into());
+        gate::step(
+            &scratch.0,
+            &scratch.0,
+            config,
+            &json!({}),
+            "adapter",
+            &scratch.0.join("read-only-library"),
+            &json!({"python":executable,"environment":env,"adapter_timeout_seconds":1}),
+        )
+    };
+    let events = || -> Vec<Vec<String>> {
+        fs::read_to_string(&trace)
+            .unwrap()
+            .lines()
+            .map(|line| line.split('|').map(str::to_owned).collect())
+            .collect()
+    };
+    let assert_joined = |events: &[Vec<String>]| {
+        for event in events.iter().filter(|e| e[0] == "start") {
+            #[cfg(target_os = "linux")]
+            assert!(
+                !PathBuf::from("/proc").join(&event[2]).exists(),
+                "adapter returned with a live child: {event:?}"
+            );
+        }
+    };
+    let good = run("", "", &c).unwrap();
+    let observed = events();
+    let maximum = observed
+        .iter()
+        .map(|e| e[3].parse::<usize>().unwrap())
+        .max()
+        .unwrap();
+    assert_eq!(
+        maximum, 2,
+        "must overlap without ever exceeding two processes: {observed:?}"
+    );
+    for suite in manifest {
+        assert_eq!(
+            observed
+                .iter()
+                .filter(|e| e[0] == "start" && e[1] == suite)
+                .count(),
+            1,
+            "{observed:?}"
+        );
+        assert_eq!(
+            observed
+                .iter()
+                .filter(|e| e[0] == "end" && e[1] == suite)
+                .count(),
+            1,
+            "{observed:?}"
+        );
+    }
+    assert!(
+        observed[..6].iter().all(|e| heavy.contains(&e[1].as_str())),
+        "unrelated suite overlapped the group: {observed:?}"
+    );
+    let outside: Vec<_> = observed[6..]
+        .iter()
+        .filter(|e| e[0] == "start")
+        .map(|e| e[1].as_str())
+        .collect();
+    assert_eq!(outside, sequential);
+    assert!(observed[6..]
+        .iter()
+        .all(|e| e[3] == if e[0] == "start" { "1" } else { "0" }));
+    assert_joined(&observed);
+    assert_eq!(good["manifest"], json!(manifest));
+    assert_eq!(good["suites"], manifest.len());
+    assert_eq!(good["concurrency"]["worker_limit"], 2);
+    assert_eq!(good["concurrency"]["workers_used"], 2);
+    assert_eq!(good["concurrency"]["max_parallel_suites"], 2);
+    assert_eq!(good["concurrency"]["parallel_manifest"], json!(heavy));
+    assert_eq!(good["concurrency"]["sequential_suites"], 3);
+    let timings = good["suite_timings"].as_array().unwrap();
+    assert_eq!(timings.len(), manifest.len());
+    for (suite, timing) in manifest.iter().zip(timings) {
+        assert_eq!(timing["suite"], *suite);
+        assert!(timing["seconds"].as_f64().is_some_and(|s| s > 0.0));
+        assert_eq!(timing["parallel_reference"], heavy.contains(suite));
+    }
+    for selected in manifest {
+        for failure in ["failed", "timeout"] {
+            let error = run(selected, failure, &c).unwrap_err();
+            assert!(error.contains(selected), "{error}");
+            assert!(
+                error.contains(if failure == "timeout" {
+                    "timed out"
+                } else {
+                    "failed (7)"
+                }),
+                "{error}"
+            );
+            let observed = events();
+            for suite in heavy {
+                assert_eq!(
+                    observed
+                        .iter()
+                        .filter(|e| e[0] == "start" && e[1] == suite)
+                        .count(),
+                    1,
+                    "failed group must finish every job: {observed:?}"
+                );
+            }
+            let outside: Vec<_> = observed
+                .iter()
+                .filter(|e| e[0] == "start" && !heavy.contains(&e[1].as_str()))
+                .map(|e| e[1].as_str())
+                .collect();
+            let expected = if let Some(at) = sequential.iter().position(|suite| *suite == selected)
+            {
+                &sequential[..=at]
+            } else {
+                &[]
+            };
+            assert_eq!(
+                outside, expected,
+                "unjoined or out-of-order work: {observed:?}"
+            );
+            assert_joined(&observed);
+        }
+    }
+    let mut only_sequential = c.clone();
+    only_sequential["PURE_CORE_PYTESTS"] = json!(sequential);
+    let good = run("", "", &only_sequential).unwrap();
+    assert_eq!(good["concurrency"]["workers_used"], 0);
+    assert_eq!(good["concurrency"]["max_parallel_suites"], 0);
+    assert_eq!(
+        events()
+            .iter()
+            .map(|e| e[3].parse::<usize>().unwrap())
+            .max(),
+        Some(1)
+    );
+    let mut duplicate = c.clone();
+    duplicate["PURE_CORE_PYTESTS"] = json!([manifest[1], manifest[1]]);
+    assert!(run("", "", &duplicate)
+        .unwrap_err()
+        .contains("duplicate suite"));
+    assert!(events().is_empty());
 }

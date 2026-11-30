@@ -309,13 +309,17 @@ pub fn completeness(root: &Path, c: &Value) -> Result<Value, String> {
             ("100644".into(), b"pass\n".to_vec()),
         ),
     ]);
+    // Static omissions intentionally short-circuit; complete that manifest before
+    // exercising the independent shell/import-derived omission producers.
+    let mut complete_fixture = entries.clone();
+    complete_fixture.extend(fixture.clone());
     let found = required_public_paths(root, &fixture, c);
     out.check(
         fixture.keys().all(|p| found.contains(p)),
         "conditional shell suite and imported fixture are required",
     );
     for p in fixture.keys().filter(|p| p.as_str() != "run_tests.sh") {
-        let mut missing = fixture.clone();
+        let mut missing = complete_fixture.clone();
         missing.remove(p);
         out.check(
             audit_entries(root, &missing, true, c)

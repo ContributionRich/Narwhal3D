@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""OURS: shell orchestration regression; Python drives disposable process fixtures.
+"""OURS: existing unittest integration for disposable Rust process fixtures.
 
-No application imports, GUI, compiler, Cargo build, or production-source mutations.
-Both real shell runners execute against fake runtimes in an external temporary tree.
+Rust owns the fake runtime; Python only builds/installs it for this test framework.
+Both real shell runners execute without application imports, GUI or SDK work.
 """
 from __future__ import annotations
 
@@ -175,96 +175,21 @@ CORES = {
     'NARWHAL_CDR_MULTIVERSION': 'native/cdr_multiversion/target/release/narwhal-cdr-multiversion',
     'NARWHAL_CONVERTER_SUPERVISOR': 'native/converter_supervisor/target/release/narwhal-converter-supervisor',
 }
-FAKE_RUNTIME = r'''
-import fcntl
-import json
-import os
-from pathlib import Path
-import sys
-
-args = sys.argv[1:]
-env = dict(os.environ)
-row = dict(executable=sys.argv[0], args=args, env=env, cwd=os.getcwd())
-live = '--enable-event-simulate' in args
-gpu = any(Path(p).name == 'test_extrude_preview_gpu.py' for p in args)
-host = any(Path(p).name in ('test_ai_settings_popup_gui.py',
-    'test_preview_responsiveness_gui.py', 'test_trim_box_gui.py') for p in args)
-if host:
-    row['locks_free'] = []
-    for name in ('narwhal3d_gui.lock', 'narwhal3d-heavy-build.lock'):
-        with open(Path(env['TMPDIR']) / name, 'a') as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                row['locks_free'].append(True)
-            except BlockingIOError:
-                row['locks_free'].append(False)
-if live or gpu:
-    scripts = [args[i+1] for i, value in enumerate(args) if value == '--python']
-    suite = next(Path(p).name for p in scripts if Path(p).name != 'bootstrap.py')
-    phase = env.get('NARWHAL_PREF_TEST_PHASE')
-    prefs = Path(env['NARWHAL3D_SETTINGS_FILE'])
-    row.update(suite=suite, phase=phase, prefs=str(prefs), existed=prefs.exists(),
-               previous=prefs.read_text() if prefs.exists() else None)
-    with open(Path(env['TMPDIR']) / 'narwhal3d_gui.lock', 'a') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            row['locked'] = False
-        except BlockingIOError:
-            row['locked'] = True
-    prefs.write_text(json.dumps(dict(suite=suite, phase=phase)))
-with open(env['HARNESS_CALLS'], 'a') as log:
-    log.write(json.dumps(row) + '\n')
-if live or gpu:
-    marker = {
-        'test_extrude_preview_gpu.py': 'EXTRUDE PREVIEW GPU PASSED',
-        'test_v4_live.py': 'V4_LIVE_RESULT',
-        'test_shell_fixes_gui.py': 'SHELL_FIXES_RESULT',
-        'test_render_quality_gui.py': 'RENDER_QUALITY_RESULT',
-        'test_component_fillet_gui.py': 'COMPONENT_FILLET_RESULT',
-        'test_fillet_mouse_gui.py': 'FILLET_MOUSE_RESULT',
-        'test_face_pick_gui.py': 'FACE_PICK_RESULT',
-        'test_preferences_gui.py': 'PREFERENCES_GUI_RESULT',
-        'test_window_overlay_gui.py': 'WINDOW_OVERLAY_RESULT',
-        'test_gumball_extrude_scale_gui.py': 'GUMBALL_GUI_RESULT',
-        'test_edge_pick_gui.py': 'EDGE_PICK_RESULT',
-        'test_workspace_dialogs_gui.py': 'WORKSPACE_DIALOGS_RESULT',
-        'test_right_dock_rmb_gui.py': 'RIGHT_DOCK_RMB_RESULT',
-        'test_project_to_cplane_gui.py': 'PROJECT_TO_CPLANE_GUI_RESULT',
-        'test_report121_124_gui.py': 'WORKSPACE_DIALOGS_RESULT',
-        'test_trim_live_performance_gui.py': 'TRIM_LIVE_RESULT',
-    }[suite]
-    mode = env.get('HARNESS_FAILURE', '') if suite == env.get('HARNESS_FAIL_SUITE') else ''
-    if suite == 'test_trim_live_performance_gui.py':
-        if mode != 'missing-marker':
-            print('TRIM_LIVE_RESULT ' + ('failed checks 1 failures 1' if mode == 'failed-result' else 'passed checks 1 failures 0'))
-        sys.exit(7 if mode == 'exit-error' else 0)
-    if mode != 'missing-marker':
-        print((marker if mode != 'failed-result' else 'GPU FAILED') if gpu else
-              marker + ' ' + json.dumps(dict(phase=phase, status='failed' if mode == 'failed-result' else 'passed')))
-    if mode == 'draw-error':
-        print('panel failed: asynchronous fixture failure')
-    if mode == 'viewport-error':
-        print('viewport setup fixture failed')
-    sys.exit(7 if mode == 'exit-error' else 0)
-if env.get('HARNESS_FAIL_SUITE') in args:
-    sys.exit(7)
-if Path(sys.argv[0]).name == 'cargo' and 'build' in args and 'native/automation_test_driver/Cargo.toml' in args:
-    target = Path(args[args.index('--target-dir') + 1])
-    output = target / 'debug/automation-test-driver'
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(Path(sys.argv[0]).read_text())
-    output.chmod(0o755)
-if Path(sys.argv[0]).name == 'automation-test-driver':
-    if env.get('HARNESS_FAIL_DRIVER_SUITE') == args[args.index('--suite') + 1]:
-        sys.exit(7)
-if Path(sys.argv[0]).name in ('rustc', 'cc') and '-o' in args:
-    output = Path(args[args.index('-o') + 1])
-    output.write_text(Path(sys.argv[0]).read_text())
-    output.chmod(0o755)
-'''
-
-
 class HarnessTests(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        target = tempfile.TemporaryDirectory(prefix='narwhal-runner-fixture-build-')
+        cls.addClassCleanup(target.cleanup)
+        subprocess.run(['cargo', '+1.95.0', 'build', '--offline', '--locked',
+                        '--manifest-path', str(ROOT / 'native/automation_test_driver/Cargo.toml'),
+                        '--bin', 'runner-fixture', '--target-dir', target.name,
+                        '--config', 'profile.dev.debug=0', '-j', '2'],
+                       cwd=ROOT, check=True, timeout=180)
+        cls.runtime_fixture = Path(target.name) / 'debug' / (
+            'runner-fixture.exe' if os.name == 'nt' else 'runner-fixture')
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='narwhal-harness-')
         self.addCleanup(self.temp.cleanup)
@@ -274,14 +199,13 @@ class HarnessTests(unittest.TestCase):
         self.calls = self.root / 'calls.jsonl'
         for rel in ('run_tests.sh', 'spike/v4_live_gui.sh'):
             shutil.copyfile(ROOT / rel, self.root / rel)
-        fake = '#!' + sys.executable + '\n' + FAKE_RUNTIME
         for rel in ('tools/blender-patched/blender',
                     'tools/blender-patched/5.2/python/bin/python3.13',
                     'bin/cargo', 'bin/rustc', 'bin/cc', 'scripts/bootstrap_dev_linux.sh',
                     'scripts/build_blender_linux.sh', 'scripts/source_tools.sh', 'uishot.sh', 'spike/startup_layout_gui.sh'):
             path = self.root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(fake)
+            shutil.copyfile(self.runtime_fixture, path)
             path.chmod(0o755)
         for rel in ('native/ui_core', 'vendor/occt-src/src',
                     'tools/blender-patched/5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs'):

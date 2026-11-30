@@ -19,3 +19,10 @@ libloading = "=0.8.9"
 flate2 = "1"
 toml = "1.1"
 serde = "1"
+
+# Only isolated producer-mutation builds use this profile; production stays release.
+[profile.mutation]
+inherits = "dev"
+opt-level = 0
+debug = 0
+incremental = true

@@ -184,8 +184,14 @@ fn recursive_import_closure() {
     ]);
     let found = required_public_paths(&r, &e, &c);
     assert!(e.keys().all(|p| found.contains(p)));
+    // Complete the static manifest so these omissions exercise derived closure.
+    let mut complete: Entries = strings(&c["REQUIRED"])
+        .into_iter()
+        .map(|p| (p, ("100644".into(), b"pass\n".to_vec())))
+        .collect();
+    complete.extend(e.clone());
     for p in e.keys().filter(|p| p.as_str() != "run_tests.sh") {
-        let mut m = e.clone();
+        let mut m = complete.clone();
         m.remove(p);
         assert!(
             audit_entries(&r, &m, true, &c).contains(&format!("missing required public file: {p}"))
@@ -800,4 +806,93 @@ fn transient_guard_cannot_be_hidden_by_package_exclusions() {
         public_files(&tmp.0, &c).unwrap(),
         ["spike/fixtures/input.tmp"]
     );
+}
+
+#[test]
+fn explicit_required_omissions_precede_compiler_admission_and_unrelated_diagnostics() {
+    const CHILD: &str = "NARWHAL_REQUIRED_PREFLIGHT_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        // SDK admission is process-global: a fresh child avoids env races and a
+        // previously initialized SDK accidentally concealing compiler attempts.
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "explicit_required_omissions_precede_compiler_admission_and_unrelated_diagnostics",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env(
+                "NARWHAL_SOURCE_COMPILER_SDK",
+                "/nonexistent/preflight-compiler-sdk.so",
+            )
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
+        return;
+    }
+    let r = root();
+    let mut c = config();
+    c["REQUIRED"] = json!([
+        "missing-z.py",
+        "run_tests.sh",
+        "missing-a.py",
+        "missing-z.py"
+    ]);
+    let mut entries = one("run_tests.sh", b"python3 spike/test_missing_derived.py\n");
+    entries.get_mut("run_tests.sh").unwrap().0 = "100755".into();
+    entries.extend(one("broken.py", b"def broken(:\n"));
+    assert_eq!(
+        audit_entries(&r, &entries, true, &c),
+        vec![
+            "missing required public file: missing-a.py",
+            "missing required public file: missing-z.py",
+        ]
+    );
+    // Without manifest enforcement, or after completing the explicit manifest,
+    // the normal audit must still attempt admission and refuse an absent SDK.
+    for require_manifest in [false, true] {
+        if require_manifest {
+            entries.extend(one("missing-a.py", b"pass\n"));
+            entries.extend(one("missing-z.py", b"pass\n"));
+        }
+        let errors = audit_entries(&r, &entries, require_manifest, &c);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].starts_with("compiler SDK admission failed:"),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
+fn complete_static_manifest_still_audits_import_closure_and_source() {
+    let r = root();
+    let mut c = config();
+    let initial = "spike/test_preflight_root.py";
+    let middle = "spike/test_preflight_middle.py";
+    let leaf = "spike/test_preflight_leaf.py";
+    c["REQUIRED"] = json!([initial]);
+    let mut entries = one(initial, b"import test_preflight_middle\n");
+    entries.extend(one(middle, b"import test_preflight_leaf\n"));
+    entries.extend(one(leaf, b"pass\n"));
+    assert_eq!(audit_entries(&r, &entries, true, &c), Vec::<String>::new());
+    for path in [initial, middle, leaf] {
+        let mut missing = entries.clone();
+        missing.remove(path);
+        assert_eq!(
+            audit_entries(&r, &missing, true, &c),
+            vec![format!("missing required public file: {path}")]
+        );
+        assert_eq!(audit_entries(&r, &entries, true, &c), Vec::<String>::new());
+    }
+    entries.extend(one("broken.py", b"def broken(:\n"));
+    assert!(audit_entries(&r, &entries, true, &c)
+        .iter()
+        .any(|e| e.starts_with("broken.py: Python source does not compile:")));
 }

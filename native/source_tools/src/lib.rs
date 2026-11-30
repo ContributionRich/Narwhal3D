@@ -789,6 +789,18 @@ pub fn audit_entries(
     c: &Value,
 ) -> Vec<String> {
     let mut errors = Vec::new();
+    // OURS: known manifest omissions take precedence over compiler admission,
+    // derived closure and content diagnostics; incomplete inputs fail closed.
+    if require_manifest {
+        for n in strings(&c["REQUIRED"]).into_iter().collect::<BTreeSet<_>>() {
+            if !entries.contains_key(&n) {
+                errors.push(format!("missing required public file: {n}"));
+            }
+        }
+        if !errors.is_empty() {
+            return errors;
+        }
+    }
     if let Err(e) = python_sdk::validate(root, b"", "<admission>") {
         return vec![format!("compiler SDK admission failed: {e}")];
     }

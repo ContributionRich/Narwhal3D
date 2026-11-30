@@ -23,6 +23,7 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "native/automation_test_driver/README.md",
     "native/automation_test_driver/tests/cli.rs",
     "native/automation_test_driver/tests/registration.rs",
+    "native/automation_test_driver/tests/runner_timing.rs",
     "native/ui_core/src/content.rs",
     "native/ui_core/src/content_data/content.json",
     "native/ui_core/tests/content13.rs",
@@ -94,6 +95,23 @@ const COMPLETENESS_SOURCES: &[&str] = &[
 ];
 
 const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
+    (
+        "shell-runner native fixture and retained host assertions are public",
+        &[
+            "native/automation_test_driver/src/bin/runner-fixture.rs",
+            "spike/test_release_harness.py",
+            "native/automation_test_driver/Cargo.toml",
+        ],
+    ),
+    (
+        "source-tools mutation build qualification is public",
+        &[
+            "native/source_tools/Cargo.toml",
+            "native/source_tools/tests/mutation_build.rs",
+            "native/source_tools/tests/mutations.rs",
+            "native/source_tools/tests/pure_mutations.rs",
+        ],
+    ),
     (
         "native host-core actual GUI qualification source (not a linked runtime input)",
         &["native/host_core/host/actual_host.rs"],

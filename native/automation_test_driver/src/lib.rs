@@ -116,6 +116,108 @@ pub fn source_hash(src: &Path) -> String {
     }
     hash(&bytes)
 }
+/// Complete private snapshot identity, including nested/non-Rust inputs and manifests.
+/// Directory entries are included so empty or superseded directories cannot hide drift.
+pub fn snapshot_inventory(
+    root: &Path,
+) -> Result<std::collections::BTreeMap<PathBuf, String>, String> {
+    fn walk(
+        root: &Path,
+        path: &Path,
+        out: &mut std::collections::BTreeMap<PathBuf, String>,
+    ) -> Result<(), String> {
+        let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() {
+            return Err("inventory refuses symlinks".into());
+        }
+        let relative = path
+            .strip_prefix(root)
+            .map_err(|e| e.to_string())?
+            .to_path_buf();
+        if meta.is_dir() {
+            out.insert(relative, "directory".into());
+            for entry in fs::read_dir(path).map_err(|e| e.to_string())? {
+                walk(root, &entry.map_err(|e| e.to_string())?.path(), out)?;
+            }
+        } else if meta.is_file() {
+            out.insert(relative, hash(&fs::read(path).map_err(|e| e.to_string())?));
+        } else {
+            return Err("inventory refuses nonregular inputs".into());
+        }
+        Ok(())
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(root, root, &mut out)?;
+    Ok(out)
+}
+
+/// Replace the entire owned slot, not just known files. Copies never share source inodes.
+pub fn reset_mutation_source(
+    baseline: &Path,
+    slot: &Path,
+    captured: &std::collections::BTreeMap<PathBuf, String>,
+) -> Result<(), String> {
+    if snapshot_inventory(baseline)? != *captured {
+        return Err("captured baseline changed".into());
+    }
+    if slot == baseline || slot.starts_with(baseline) || baseline.starts_with(slot) {
+        return Err("mutation slot overlaps baseline".into());
+    }
+    match fs::symlink_metadata(slot) {
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
+            fs::remove_dir_all(slot).map_err(|e| e.to_string())?
+        }
+        Ok(_) => return Err("mutation slot is not a private directory".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.to_string()),
+    }
+    fs::create_dir(slot).map_err(|e| e.to_string())?;
+    for (relative, digest) in captured {
+        if relative.as_os_str().is_empty() {
+            continue;
+        }
+        let destination = slot.join(relative);
+        if digest == "directory" {
+            fs::create_dir_all(destination).map_err(|e| e.to_string())?;
+        } else {
+            fs::create_dir_all(destination.parent().ok_or("missing parent")?)
+                .map_err(|e| e.to_string())?;
+            fs::copy(baseline.join(relative), destination).map_err(|e| e.to_string())?;
+        }
+    }
+    if snapshot_inventory(baseline)? != *captured || snapshot_inventory(slot)? != *captured {
+        return Err("mutation reset source mismatch".into());
+    }
+    Ok(())
+}
+
+/// Invalidate the actual Cargo package, retaining dependency artifacts. The caller
+/// supplies the same bounded execution boundary used for compilation and receipts.
+pub fn invalidate_producer(
+    crate_: &Path,
+    target: &Path,
+    package: &str,
+    run: impl FnOnce(Vec<String>) -> Result<(i32, String), String>,
+) -> Result<(), String> {
+    let args = vec![
+        "cargo".into(),
+        "clean".into(),
+        "--locked".into(),
+        "--offline".into(),
+        "--manifest-path".into(),
+        crate_.join("Cargo.toml").display().to_string(),
+        "--target-dir".into(),
+        target.display().to_string(),
+        "--package".into(),
+        package.into(),
+    ];
+    let (code, out) = run(args)?;
+    if code != 0 {
+        return Err(format!("producer invalidation failed: {out}"));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Status {
     Killed,
@@ -309,5 +411,176 @@ mod resource_tests {
         let input = vec![b'x'; 1048576];
         let tail = output_tail(input.as_slice()).unwrap();
         assert_eq!(tail.len(), 524288);
+    }
+}
+
+#[cfg(test)]
+mod campaign_tests {
+    use super::*;
+    use std::{os::unix::fs::MetadataExt, process::Command, time::SystemTime};
+
+    fn command(args: Vec<String>) -> Result<(i32, String), String> {
+        let out = Command::new("timeout")
+            .args(["--kill-after=2s", "60s"])
+            .args(args)
+            .env("CARGO_BUILD_JOBS", "1")
+            .output()
+            .map_err(|e| e.to_string())?;
+        Ok((
+            out.status.code().unwrap_or(-1),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        ))
+    }
+    fn cargo(crate_: &Path, target: &Path) -> (i32, String) {
+        command(vec![
+            "cargo".into(),
+            "test".into(),
+            "--offline".into(),
+            "--locked".into(),
+            "--manifest-path".into(),
+            crate_.join("Cargo.toml").display().to_string(),
+            "--target-dir".into(),
+            target.display().to_string(),
+            "--lib".into(),
+        ])
+        .unwrap()
+    }
+    fn backdate(path: &Path) {
+        fs::File::open(path)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1)),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn actual_cargo_forced_invalidation_backdated_mutants_reuse_dependencies() {
+        let work =
+            std::env::temp_dir().join(format!("ai-driver-build-slot-{}", std::process::id()));
+        fs::create_dir(&work).unwrap();
+        let baseline = work.join("baseline");
+        fs::create_dir_all(baseline.join("src")).unwrap();
+        let dep = work.join("dependency");
+        fs::create_dir_all(dep.join("src")).unwrap();
+        fs::write(
+            dep.join("Cargo.toml"),
+            "[package]\nname='slot-dependency'\nversion='0.1.0'\nedition='2021'\n",
+        )
+        .unwrap();
+        fs::write(dep.join("src/lib.rs"), "pub fn expected() -> i32 { 7 }\n").unwrap();
+        // Production snapshots still refuse path dependencies; this isolated fixture
+        // uses one to prove the package clean retains a real dependency artifact.
+        fs::write(baseline.join("Cargo.toml"), format!(
+            "[package]\nname='narwhal-automation'\nversion='0.1.0'\nedition='2021'\n[dependencies]\nslot-dependency={{path={:?}}}\n", dep)).unwrap();
+        let pristine = "pub fn value() -> i32 { 7 }\n#[test] fn witness() { assert_eq!(value(), slot_dependency::expected()); }\n";
+        fs::write(baseline.join("src/lib.rs"), pristine).unwrap();
+        let (code, out) = command(vec![
+            "cargo".into(),
+            "generate-lockfile".into(),
+            "--offline".into(),
+            "--manifest-path".into(),
+            baseline.join("Cargo.toml").display().to_string(),
+        ])
+        .unwrap();
+        assert_eq!(code, 0, "{out}");
+        let captured = snapshot_inventory(&baseline).unwrap();
+        let slot = work.join("mutation-source");
+        let target = work.join("mutation-target");
+        reset_mutation_source(&baseline, &slot, &captured).unwrap();
+        backdate(&slot.join("src/lib.rs"));
+        let (code, out) = cargo(&slot, &target);
+        assert_eq!(code, 0, "initial GREEN: {out}");
+        let dependency = fs::read_dir(target.join("debug/deps"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("libslot_dependency-")
+                    && p.extension().is_some_and(|e| e == "rlib")
+            })
+            .unwrap();
+        let dep_bytes = fs::read(&dependency).unwrap();
+        let dep_meta = fs::metadata(&dependency).unwrap();
+        for value in [8, 9, 7] {
+            fs::write(slot.join("superseded-extra"), "must disappear").unwrap();
+            fs::create_dir_all(slot.join("src/obsolete/nested")).unwrap();
+            fs::write(slot.join("src/obsolete/nested/stale.rs"), "stale").unwrap();
+            reset_mutation_source(&baseline, &slot, &captured).unwrap();
+            assert_eq!(snapshot_inventory(&slot).unwrap(), captured);
+            assert!(!slot.join("superseded-extra").exists());
+            assert!(!slot.join("src/obsolete").exists());
+            assert_ne!(
+                fs::metadata(slot.join("src/lib.rs")).unwrap().ino(),
+                fs::metadata(baseline.join("src/lib.rs")).unwrap().ino()
+            );
+            fs::write(
+                slot.join("src/lib.rs"),
+                pristine.replace("{ 7 }", &format!("{{ {value} }}")),
+            )
+            .unwrap();
+            backdate(&slot.join("src/lib.rs"));
+            invalidate_producer(&slot, &target, "narwhal-automation", command).unwrap();
+            let (code, out) = cargo(&slot, &target);
+            if value == 7 {
+                assert_eq!(code, 0, "restored GREEN: {out}");
+            } else {
+                assert_eq!(
+                    classify(code, &out, true),
+                    Status::Killed,
+                    "mutant {value} must be assertion RED: {out}"
+                );
+                assert!(
+                    out.contains(&format!("left: {value}")),
+                    "cross-mutant contamination: {out}"
+                );
+            }
+            let meta = fs::metadata(&dependency).unwrap();
+            assert_eq!(meta.ino(), dep_meta.ino(), "dependency replaced");
+            assert_eq!(
+                meta.modified().unwrap(),
+                dep_meta.modified().unwrap(),
+                "dependency rebuilt"
+            );
+            assert_eq!(fs::read(&dependency).unwrap(), dep_bytes);
+            assert_eq!(snapshot_inventory(&baseline).unwrap(), captured);
+        }
+        assert!(invalidate_producer(&slot, &target, "missing-package", command).is_err());
+        fs::remove_dir_all(work).unwrap();
+    }
+
+    #[test]
+    fn reset_refuses_capture_drift_symlinks_and_failed_clean() {
+        let work = std::env::temp_dir().join(format!("ai-driver-reset-{}", std::process::id()));
+        fs::create_dir_all(work.join("baseline/src")).unwrap();
+        let baseline = work.join("baseline");
+        let slot = work.join("slot");
+        fs::write(baseline.join("src/input.json"), "original").unwrap();
+        let captured = snapshot_inventory(&baseline).unwrap();
+        reset_mutation_source(&baseline, &slot, &captured).unwrap();
+        fs::write(baseline.join("src/input.json"), "changed").unwrap();
+        assert!(reset_mutation_source(&baseline, &slot, &captured).is_err());
+        fs::write(baseline.join("src/input.json"), "original").unwrap();
+        fs::remove_dir_all(&slot).unwrap();
+        std::os::unix::fs::symlink(&baseline, &slot).unwrap();
+        assert!(reset_mutation_source(&baseline, &slot, &captured).is_err());
+        assert!(snapshot_inventory(&slot).is_err());
+        assert!(
+            invalidate_producer(
+                &baseline,
+                &work.join("target"),
+                "narwhal-automation",
+                |_| Ok((1, "clean failed".into()))
+            )
+            .is_err()
+        );
+        fs::remove_dir_all(work).unwrap();
     }
 }

@@ -104,9 +104,9 @@ Review-fix mutations (executed against the snapshot/in-flight implementation):
 5. Bypass generation equality for nonzero generations: RED, stale-handle rejection
    returns OK instead of STALE (0 vs 4).
 
-Original producer code restored after each mutation. Final cargo test, fmt,
-clippy and C static-link smoke results are reported with the handoff. No full
-repository gate, host qualification or commit is part of this batch.
+Original producer code was restored after each mutation. Cargo tests, formatting,
+strict Clippy and the C static-link smoke test passed. The later full repository
+gate and actual-host qualification are recorded below.
 
 ## Integration qualification
 

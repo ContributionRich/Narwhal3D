@@ -13,9 +13,11 @@ const REQUIRED_DRIVER_PATHS: &[&str] = &[
     "native/automation_test_driver/src/fixtures.rs",
     "native/automation_test_driver/src/lib.rs",
     "native/automation_test_driver/src/main.rs",
+    "native/automation_test_driver/src/bin/runner-fixture.rs",
     "native/automation_test_driver/src/overrides.rs",
     "native/automation_test_driver/tests/cli.rs",
     "native/automation_test_driver/tests/registration.rs",
+    "native/automation_test_driver/tests/runner_timing.rs",
 ];
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")

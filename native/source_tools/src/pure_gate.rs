@@ -332,6 +332,27 @@ pub fn clippy_evidence(result: &Value) -> Result<(), String> {
         Ok(())
     }
 }
+fn pass_summary(text: &str, zero_allowed: bool) -> Result<u64, String> {
+    let summaries: Vec<_> = text
+        .lines()
+        .filter(|l| l.starts_with("test result:"))
+        .collect();
+    let regex = Regex::new(r"^test result: ok\.\s+(\d+) passed; 0 failed; 0 ignored; 0 measured; 0 filtered out(?:; finished in [^\r\n]+)?$").unwrap();
+    if summaries.len() == 1 {
+        if let Some(n) = regex
+            .captures(summaries[0])
+            .and_then(|v| v[1].parse::<u64>().ok())
+        {
+            if n > 0 || zero_allowed {
+                return Ok(n);
+            }
+        }
+    }
+    Err(format!(
+        "missing unique unfiltered passing test summary:\n{text}"
+    ))
+}
+
 pub fn execution_evidence(text: &str, suite: &str) -> Result<u64, String> {
     let artifact = text
         .lines()
@@ -343,20 +364,280 @@ pub fn execution_evidence(text: &str, suite: &str) -> Result<u64, String> {
                 && a["profile"]["test"] == true
                 && a["executable"].as_str().is_some_and(|s| !s.is_empty())
         });
-    let summary = Regex::new(
-        r"test result: ok\.\s+(\d+) passed; 0 failed; 0 ignored; 0 measured; 0 filtered out",
-    )
-    .unwrap()
-    .captures(text)
-    .and_then(|c| c[1].parse::<u64>().ok())
-    .filter(|n| *n > 0);
-    if !artifact || summary.is_none() {
+    if !artifact {
         return Err(format!(
             "required Rust integration suite {suite} lacks compiled/executed evidence:\n{text}"
         ));
     }
-    Ok(summary.unwrap())
+    pass_summary(text, false).map_err(|e| format!("required Rust integration suite {suite}: {e}"))
 }
+
+struct TestArtifact {
+    name: String,
+    integration: bool,
+    path: PathBuf,
+    record: Value,
+}
+
+// Validate the entire inventory before any harness runs: successful suites must
+// never compensate for a missing, substituted or unsupported target.
+fn test_artifacts(text: &str, crate_: &Path, c: &Value) -> Result<Vec<TestArtifact>, String> {
+    let manifest: toml::Value =
+        toml::from_str(&fs::read_to_string(crate_.join("Cargo.toml")).map_err(|e| e.to_string())?)
+            .map_err(|e| format!("test manifest: {e}"))?;
+    let unit_name = manifest
+        .get("lib")
+        .and_then(|v| v.get("name"))
+        .or_else(|| manifest.get("package").and_then(|v| v.get("name")))
+        .and_then(toml::Value::as_str)
+        .ok_or("unit target name missing from manifest")?
+        .replace('-', "_");
+    let expected: BTreeSet<_> = strings(&c["RUST_INTEGRATION_SUITES"]).into_iter().collect();
+    let mut integrations = BTreeSet::new();
+    let mut units = BTreeSet::new();
+    let mut paths = BTreeSet::new();
+    #[cfg(unix)]
+    let mut identities = BTreeSet::new();
+    let mut artifacts = Vec::new();
+    for record in text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+    {
+        if record["reason"] != "compiler-artifact" {
+            continue;
+        }
+        if record["profile"]["test"] != true {
+            if !record["executable"].is_null() {
+                return Err("unsupported non-test executable in Cargo test artifacts".into());
+            }
+            continue;
+        }
+        let name = record["target"]["name"]
+            .as_str()
+            .ok_or("test artifact target name missing")?
+            .to_owned();
+        let kinds = record["target"]["kind"]
+            .as_array()
+            .ok_or("test artifact target kind missing")?;
+        let integration = kinds == &vec![json!("test")];
+        if integration {
+            if !expected.contains(&name) || !integrations.insert(name.clone()) {
+                return Err(format!(
+                    "unexpected or duplicate integration artifact: {name}"
+                ));
+            }
+        } else if name == unit_name
+            && !kinds.is_empty()
+            && kinds.iter().all(|k| {
+                matches!(
+                    k.as_str(),
+                    Some("lib" | "rlib" | "cdylib" | "dylib" | "staticlib" | "proc-macro")
+                )
+            })
+        {
+            if !units.insert(name.clone()) {
+                return Err(format!("duplicate unit artifact: {name}"));
+            }
+        } else {
+            return Err(format!("unsupported test target {name}, kind {kinds:?}"));
+        }
+        let executable = record["executable"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("test artifact {name} has no executable"))?;
+        let path = PathBuf::from(executable);
+        let basename = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        let basename = basename
+            .strip_suffix(std::env::consts::EXE_SUFFIX)
+            .unwrap_or(basename);
+        let prefix = format!("{}-", name.replace('-', "_"));
+        let hash = basename.strip_prefix(&prefix).unwrap_or("");
+        if hash.len() != 16 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!(
+                "unexpected executable basename for {name}: {executable}"
+            ));
+        }
+        if !path.is_absolute() || path.is_symlink() || !executable_file(&path) {
+            return Err(format!(
+                "missing regular executable test artifact {name}: {executable}"
+            ));
+        }
+        let canonical = fs::canonicalize(&path).map_err(|e| e.to_string())?;
+        if !paths.insert(canonical.clone()) {
+            return Err(format!(
+                "duplicate/substituted executable path: {executable}"
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let metadata = fs::metadata(&canonical).map_err(|e| e.to_string())?;
+            if !identities.insert((metadata.dev(), metadata.ino())) {
+                return Err(format!(
+                    "duplicate/substituted executable file: {executable}"
+                ));
+            }
+        }
+        artifacts.push(TestArtifact {
+            name,
+            integration,
+            path: canonical,
+            record,
+        });
+    }
+    let missing: Vec<_> = expected.difference(&integrations).collect();
+    if !missing.is_empty() || units.is_empty() {
+        return Err(format!(
+            "incomplete Cargo test artifacts: missing integrations {missing:?}, unit artifacts {}",
+            units.len()
+        ));
+    }
+    artifacts.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(artifacts)
+}
+// MEASURED: full review of these three suites found only process-local patches,
+// in-memory reference geometry, read-only library loads and isolated ABI probes.
+// Re-review side effects before adding a suite or changing this allowlist.
+const ADAPTER_REFERENCE_SUITES: [&str; 3] = [
+    "spike/test_native_intersect.py",
+    "spike/test_polyline_curve_hits.py",
+    "spike/test_offset_fit.py",
+];
+const ADAPTER_REFERENCE_WORKERS: usize = 2;
+
+fn adapter_suite(
+    python: &str,
+    suite: &str,
+    root: &Path,
+    env: &BTreeMap<String, String>,
+    seconds: u64,
+) -> Result<f64, String> {
+    let begin = Instant::now();
+    let (code, out, err) = execute(
+        &[python.into(), suite.into()],
+        root,
+        Some(env),
+        None,
+        seconds,
+    )
+    .map_err(|e| format!("pure-core suite {suite} failed: {e}"))?;
+    if code != 0 {
+        return Err(format!(
+            "pure-core suite {suite} failed ({code}):\n{out}{err}"
+        ));
+    }
+    Ok(begin.elapsed().as_secs_f64())
+}
+
+fn adapter(root: &Path, c: &Value, library: &Path, request: &Value) -> Result<Value, String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let python = python(root, request["python"].as_str().unwrap_or("python3"));
+    let mut env =
+        environment(&request["environment"]).unwrap_or_else(|| std::env::vars().collect());
+    env.insert(
+        "NARWHAL_PURE_CORE".into(),
+        library.to_string_lossy().into_owned(),
+    );
+    let manifest = strings(&c["PURE_CORE_PYTESTS"]);
+    if manifest.iter().collect::<BTreeSet<_>>().len() != manifest.len() {
+        return Err("duplicate suite in pure-core adapter manifest".into());
+    }
+    let heavy: Vec<_> = manifest
+        .iter()
+        .enumerate()
+        .filter(|(_, suite)| ADAPTER_REFERENCE_SUITES.contains(&suite.as_str()))
+        .collect();
+    let mut parallel_env = env.clone();
+    // No shared .pyc writes, and no nested native thread pools in this group.
+    for (key, value) in [
+        ("PYTHONDONTWRITEBYTECODE", "1"),
+        ("OMP_NUM_THREADS", "1"),
+        ("OPENBLAS_NUM_THREADS", "1"),
+        ("MKL_NUM_THREADS", "1"),
+        ("RAYON_NUM_THREADS", "1"),
+        ("NUMEXPR_NUM_THREADS", "1"),
+    ] {
+        parallel_env.insert(key.into(), value.into());
+    }
+    let seconds = read_u64(request, "adapter_timeout_seconds", 1800).clamp(1, 1800);
+    let next = AtomicUsize::new(0);
+    let active = AtomicUsize::new(0);
+    let maximum = AtomicUsize::new(0);
+    let workers = ADAPTER_REFERENCE_WORKERS.min(heavy.len());
+    let mut results = thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for _ in 0..workers {
+            handles.push(scope.spawn(|| {
+                let mut results = Vec::new();
+                loop {
+                    let job = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(&(index, suite)) = heavy.get(job) else {
+                        break;
+                    };
+                    maximum.fetch_max(
+                        active.fetch_add(1, Ordering::Relaxed) + 1,
+                        Ordering::Relaxed,
+                    );
+                    let result = adapter_suite(&python, suite, root, &parallel_env, seconds);
+                    active.fetch_sub(1, Ordering::Relaxed);
+                    results.push((index, result));
+                }
+                results
+            }));
+        }
+        let mut results = Vec::new();
+        let mut panicked = false;
+        // Join every worker even after a process failure or a worker panic.
+        for handle in handles {
+            match handle.join() {
+                Ok(done) => results.extend(done),
+                Err(_) => panicked = true,
+            }
+        }
+        if panicked {
+            Err("pure-core adapter worker panicked".to_string())
+        } else {
+            Ok(results)
+        }
+    })?;
+    results.sort_by_key(|(index, _)| *index);
+    let mut elapsed = vec![None; manifest.len()];
+    let mut completed = BTreeSet::new();
+    let mut errors = Vec::new();
+    for (index, result) in results {
+        if !completed.insert(index) {
+            errors.push(format!(
+                "duplicate pure-core adapter execution: {}",
+                manifest[index]
+            ));
+        }
+        match result {
+            Ok(seconds) => elapsed[index] = Some(seconds),
+            Err(error) => errors.push(error),
+        }
+    }
+    if heavy.iter().any(|(index, _)| !completed.contains(index)) {
+        errors.push("missing pure-core adapter reference execution".into());
+    }
+    if !errors.is_empty() {
+        return Err(errors.join("\n"));
+    }
+    // All heavy workers have joined. Everything else retains sequential dispatch
+    // and its original environment and relative manifest order, including mutations.
+    for (index, suite) in manifest.iter().enumerate() {
+        if ADAPTER_REFERENCE_SUITES.contains(&suite.as_str()) {
+            continue;
+        }
+        elapsed[index] = Some(adapter_suite(&python, suite, root, &env, seconds)?);
+    }
+    let timings: Vec<_> = manifest.iter().zip(elapsed).map(|(suite, seconds)| {
+        json!({"suite":suite,"seconds":seconds.unwrap(),"parallel_reference":ADAPTER_REFERENCE_SUITES.contains(&suite.as_str())})
+    }).collect();
+    Ok(
+        json!({"status":"ok","suites":manifest.len(),"manifest":manifest,"command":"dedicated pure-core Python suites","suite_timings":timings,"concurrency":{"worker_limit":ADAPTER_REFERENCE_WORKERS,"workers_used":workers,"max_parallel_suites":maximum.load(Ordering::Relaxed),"parallel_manifest":heavy.iter().map(|(_, suite)| *suite).collect::<Vec<_>>(),"sequential_suites":manifest.len()-heavy.len()}}),
+    )
+}
+
 pub fn step(
     root: &Path,
     crate_: &Path,
@@ -390,39 +671,64 @@ pub fn step(
             let closure = closure(root, crate_, c, public)?;
             let text = run_checked(
                 root,
-                &cargo(c, crate_, &["test", "--offline", "--locked"]),
-                "cargo test",
+                &cargo(
+                    c,
+                    crate_,
+                    &[
+                        "test",
+                        "--no-run",
+                        "--message-format=json",
+                        "--offline",
+                        "--locked",
+                    ],
+                ),
+                "cargo test --no-run",
                 request,
             )?;
-            let total = Regex::new(r"test result: ok\.\s+(\d+) passed")
-                .unwrap()
-                .captures(&text)
-                .and_then(|v| v[1].parse::<u64>().ok())
-                .filter(|n| *n > 0)
-                .ok_or("cargo test ran but reported no passing tests")?;
+            let artifacts = test_artifacts(&text, crate_, c)?;
+            let mut execution_request = request.clone();
+            let mut env =
+                environment(&request["environment"]).unwrap_or_else(|| std::env::vars().collect());
+            env.insert(
+                "CARGO_MANIFEST_DIR".into(),
+                fs::canonicalize(crate_)
+                    .map_err(|e| e.to_string())?
+                    .display()
+                    .to_string(),
+            );
+            execution_request["environment"] = json!(env);
             let mut evidence = serde_json::Map::new();
-            for suite in strings(&c["RUST_INTEGRATION_SUITES"]) {
-                let text = run_checked(
-                    root,
-                    &cargo(
-                        c,
-                        crate_,
-                        &[
-                            "test",
-                            "--offline",
-                            "--locked",
-                            "--test",
-                            &suite,
-                            "--message-format=json",
-                        ],
-                    ),
-                    "cargo integration test",
-                    request,
+            let mut unit_evidence = serde_json::Map::new();
+            let mut total = 0;
+            for artifact in &artifacts {
+                // No filters or --list: each artifact has its own actual process result.
+                let output = run_checked(
+                    crate_,
+                    &[artifact.path.display().to_string()],
+                    &format!("Rust test target {}", artifact.name),
+                    &execution_request,
                 )?;
-                let n = execution_evidence(&text, &suite)?;
-                evidence.insert(suite, json!({"compiled":true,"passed":n}));
+                let passed = if artifact.integration {
+                    execution_evidence(&format!("{}\n{output}", artifact.record), &artifact.name)?
+                } else {
+                    pass_summary(&output, false)?
+                };
+                total += passed;
+                let entry = json!({"compiled":true,"passed":passed,"executable":artifact.path});
+                if artifact.integration {
+                    evidence.insert(artifact.name.clone(), entry);
+                } else {
+                    unit_evidence.insert(artifact.name.clone(), entry);
+                }
             }
-            json!({"status":"ok","passed":total,"command":"cargo test","integration_suites":evidence,"public_fixture_closure":closure})
+            let docs = run_checked(
+                root,
+                &cargo(c, crate_, &["test", "--doc", "--offline", "--locked"]),
+                "cargo test --doc",
+                request,
+            )?;
+            let doc_passed = pass_summary(&docs, true)?;
+            json!({"status":"ok","passed":total+doc_passed,"command":"cargo test","integration_suites":evidence,"public_fixture_closure":closure,"unit_suites":unit_evidence,"executions":artifacts.len(),"cargo_invocations":2,"doc_passed":doc_passed})
         }
         "release_build" => {
             let target = c["LINUX_TARGET"].as_str().unwrap();
@@ -459,24 +765,7 @@ pub fn step(
             report["command"] = "Rust typed C ABI probe".into();
             report
         }
-        "adapter" => {
-            let py = python(root, request["python"].as_str().unwrap_or("python3"));
-            let mut env: BTreeMap<String, String> = std::env::vars().collect();
-            env.insert(
-                "NARWHAL_PURE_CORE".into(),
-                library.to_string_lossy().into_owned(),
-            );
-            let mut done = Vec::new();
-            for suite in strings(&c["PURE_CORE_PYTESTS"]) {
-                let (code, out, err) =
-                    execute(&[py.clone(), suite.clone()], root, Some(&env), None, 1800)?;
-                if code != 0 {
-                    return Err(format!("pure-core suite {suite} failed:\n{out}{err}"));
-                }
-                done.push(suite);
-            }
-            json!({"status":"ok","suites":done.len(),"manifest":done,"command":"dedicated pure-core Python suites"})
-        }
+        "adapter" => adapter(root, c, library, request)?,
         "windows_check" => {
             let target = c["WINDOWS_TARGET"].as_str().unwrap();
             let tool = c["RUST_TOOLCHAIN"].as_str().unwrap();

@@ -1,4 +1,5 @@
 //! Recompile actual producer faults in an isolated crate; live sources never change.
+mod mutation_build;
 use std::{
     fs,
     io::Read,
@@ -43,11 +44,14 @@ fn replace_body(s: &str, name: &str, body: &str) -> String {
     format!("{}{{{body}}}{}", &s[..at], &s[close + 1..])
 }
 fn run(crate_: &Path, target: &Path, root: &Path, test: &str) -> (bool, String) {
+    let invocation = Instant::now();
+    mutation_build::invalidate(crate_, target);
     let mut child = Command::new("cargo")
         .args([
             "+1.95.0",
             "test",
-            "--release",
+            "--profile",
+            "mutation",
             "--offline",
             "--locked",
             "-j",
@@ -95,6 +99,15 @@ fn run(crate_: &Path, target: &Path, root: &Path, test: &str) -> (bool, String) 
     let status = child.wait().unwrap();
     let text = String::from_utf8_lossy(&[stdout.join().unwrap(), stderr.join().unwrap()].concat())
         .into_owned();
+    println!(
+        "nested contracts::{test}: {:.3}s verdict={}",
+        invocation.elapsed().as_secs_f64(),
+        status.success()
+    );
+    assert!(
+        text.contains("Compiling narwhal-source-tools"),
+        "missing source compilation: {text}"
+    );
     (status.success(), text)
 }
 #[test]
@@ -206,6 +219,7 @@ fn producer_faults_are_assertion_red_restored_green() {
     for (label, test, mutant) in cases {
         assert_ne!(mutant, before, "missing producer mutation anchor: {label}");
         fs::write(&file, &before).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), before.as_bytes());
         let (ok, text) = run(&crate_, &target, root, test);
         assert!(
             ok && text.contains("1 passed; 0 failed"),
@@ -220,6 +234,7 @@ fn producer_faults_are_assertion_red_restored_green() {
             "mutation survived or infrastructure failed {label}: {text}"
         );
         fs::write(&file, &before).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), before.as_bytes());
         let (ok, text) = run(&crate_, &target, root, test);
         assert!(
             ok && text.contains("1 passed; 0 failed"),
@@ -246,6 +261,7 @@ fn producer_faults_are_assertion_red_restored_green() {
         "SDK mutation survived or infrastructure failed: {text}"
     );
     fs::write(&sdk_file, &sdk).unwrap();
+    assert_eq!(fs::read(&sdk_file).unwrap(), sdk.as_bytes());
     let (ok, text) = run(&crate_, &target, root, test);
     assert!(
         ok && text.contains("1 passed; 0 failed"),

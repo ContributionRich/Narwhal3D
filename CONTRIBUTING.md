@@ -81,6 +81,32 @@ During development, run the narrowest relevant test first: `scripts/run_suite.sh
 
 For a quick check that needs only `./scripts/bootstrap_dev_linux.sh` and the pinned Rust toolchain, run `./scripts/fast_checks.sh`. It builds the pure-core library, runs the packaging self-checks, the pure-core source gate and the suites that work without the patched runtime or the document observer, prints each step's name and exits non-zero if any step fails. It is a subset of `./run_tests.sh`, not a replacement.
 
+### Keeping qualification efficient without reducing coverage
+
+The full runner prints a duration for each suite and writes incremental TSV evidence
+under TMPDIR (default `/var/tmp`); the path is printed at startup. Set
+`NARWHAL_TEST_TIMINGS_FILE` for an explicit destination. Timings include setup and
+lock waits. They are measurements, never cached test verdicts. Cheap native
+provenance/platform preflights run before expensive mutation campaigns so integration
+drift fails early; the later full-suite checks remain mandatory.
+
+Automation mutants reuse dependency build artifacts in a private stable build slot,
+but reset every input and forcibly invalidate the producer package for every mutant.
+Source-tools producer campaigns use a separate mutation-only build profile and retain
+every baseline, RED and restored-GREEN invocation. The production CLI is still built
+and qualified in release mode. Pure-core qualification compiles its harness inventory
+once, executes each unit/integration binary once without filtering, and separately
+runs doc tests. Three audited read-only reference suites use two workers; the
+remaining adapter suites stay sequential, and GUI locks are unchanged. The shell
+orchestration fixture is compiled from Rust once per test class instead of starting
+a Python fake-runtime engine for each simulated tool invocation. All original
+assertions and failure mutations remain. No mutation outcomes or missing-suite
+evidence may be substituted.
+
+An audit with missing explicit required files reports those omissions first; compiler,
+import-closure and unrelated content diagnostics resume after the manifest is repaired.
+Complete-manifest audits and per-file omission tests still use the real audit producer.
+
 Before submitting:
 
 ```bash

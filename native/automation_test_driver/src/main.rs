@@ -7,6 +7,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::Instant,
 };
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -20,6 +21,7 @@ struct Runner {
 }
 impl Runner {
     fn run(&mut self, args: Vec<String>, build: bool) -> Result<(i32, String), String> {
+        let started = Instant::now();
         let mem = fs::read_to_string("/proc/meminfo")
             .map_err(err)?
             .lines()
@@ -53,6 +55,15 @@ impl Runner {
         bytes.extend(b.join().map_err(|_| "output reader panic")?.map_err(err)?);
         fs::write(log, &bytes).map_err(err)?;
         let out = String::from_utf8_lossy(&bytes).into_owned();
+        let timing = serde_json::json!({"command":self.serial,"argv":args,"build":build,
+            "exit_code":status.code(),"elapsed_s":started.elapsed().as_secs_f64(),
+            "log":format!("command-{:04}.log",self.serial)});
+        let mut timings = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.out.join("timings.jsonl"))
+            .map_err(err)?;
+        writeln!(timings, "{timing}").map_err(err)?;
         Ok((status.code().unwrap_or(-1), out))
     }
     fn cargo(
@@ -248,6 +259,7 @@ fn main() {
     }
 }
 fn go() -> Result<(), String> {
+    let campaign_started = Instant::now();
     let mut opts = HashMap::new();
     let mut mutations = false;
     let mut fixture_only = false;
@@ -369,6 +381,14 @@ fn go() -> Result<(), String> {
     }
     let base = out.join("baseline-source");
     snapshot(&original, &base)?;
+    let captured = snapshot_inventory(&base)?;
+    // Independently capture again to detect source drift during initial capture.
+    let admission = out.join("admission-source");
+    snapshot(&original, &admission)?;
+    if snapshot_inventory(&admission)? != captured {
+        return Err("live source changed during capture".into());
+    }
+    fs::remove_dir_all(admission).map_err(err)?;
     let filter = opts
         .get("--test")
         .map(String::as_str)
@@ -401,6 +421,8 @@ fn go() -> Result<(), String> {
     }
     let baseline_target = out.join("baseline-target");
     r.baseline(&base, &baseline_target, &suite, filter)?;
+    let mutant = out.join("mutation-source");
+    let mt = out.join("mutation-target");
     let mut failures = 0;
     let mut attempted = 0;
     let mut killed = 0;
@@ -415,16 +437,21 @@ fn go() -> Result<(), String> {
                 .map(|s| s.as_str().unwrap())
                 .collect();
             let (label, file, test) = (fields[0], fields[1], fields[4]);
-            let mutant = out.join(format!("source-{label}"));
-            let mt = out.join(format!("target-{label}"));
+
             let mut receipt = serde_json::json!({"label":label,"test":test,"source_sha256":sha,"mutated_file":file,"mutant_file_sha256":null,"anchor_override_version":if suite=="v4" && matches!(label,"production_catalog"|"canonical_result"){Some(1)}else{None},"applied_catalog_sha256":applied_sha,"anchor_overrides_sha256":OVERRIDE_SHA,"additional_catalog_sha256":ADDITIONAL_SHA,"additional_provenance_sha256":ADDITIONAL_PROVENANCE_SHA,"execution_catalog_sha256":execution_sha,"status":"INFRA_FAILURE"});
             let attempt = (|| -> Result<Status, String> {
-                snapshot(&original, &mutant)?;
+                reset_mutation_source(&base, &mutant, &captured)?;
                 let p = mutant.join("src").join(file);
                 let text = fs::read_to_string(&p).map_err(err)?;
                 let changed = apply_variant(&suite, m, &text)?;
                 fs::write(&p, &changed).map_err(err)?;
                 receipt["mutant_file_sha256"] = hash(changed.as_bytes()).into();
+                let mut expected = captured.clone();
+                expected.insert(PathBuf::from("src").join(file), hash(changed.as_bytes()));
+                if snapshot_inventory(&mutant)? != expected {
+                    return Err("mutant input mismatch".into());
+                }
+                invalidate_producer(&mutant, &mt, "narwhal-automation", |args| r.run(args, true))?;
                 let (c, o) = if suite == "plan" {
                     let (c, o) = r.cargo(&mutant, &mt, "build", None)?;
                     if c != 0 {
@@ -434,6 +461,11 @@ fn go() -> Result<(), String> {
                 } else {
                     r.cargo(&mutant, &mt, "test", Some(test))?
                 };
+                if snapshot_inventory(&mutant)? != expected
+                    || snapshot_inventory(&base)? != captured
+                {
+                    return Err("source changed during mutant execution".into());
+                }
                 Ok(classify(c, &o, suite != "plan"))
             })();
             let status = match attempt_status(&attempt) {
@@ -463,11 +495,18 @@ fn go() -> Result<(), String> {
             println!("{label}: {status}");
         }
     }
+    if snapshot_inventory(&base)? != captured {
+        return Err("captured baseline changed".into());
+    }
     r.baseline(&base, &baseline_target, &suite, filter)?;
-    if source_hash(&original) != sha {
+    let final_source = out.join("final-source");
+    snapshot(&original, &final_source)?;
+    let live_unchanged = snapshot_inventory(&final_source)? == captured;
+    fs::remove_dir_all(final_source).map_err(err)?;
+    if !live_unchanged || source_hash(&original) != sha {
         return Err("live source changed".into());
     }
-    let summary = serde_json::json!({"suite":suite,"compiler_cap_mib":cap,"rust_filter":filter,"catalog_sha256":hash(include_bytes!("catalog.json")),"applied_catalog_sha256":applied_sha,"anchor_overrides_sha256":OVERRIDE_SHA,"additional_catalog_sha256":ADDITIONAL_SHA,"additional_provenance_sha256":ADDITIONAL_PROVENANCE_SHA,"execution_catalog_sha256":execution_sha,"source_sha256":sha,"attempted":attempted,"killed":killed,"survived":survived,"infra_failure":failures-survived,"baseline_before":"GREEN","baseline_after":"GREEN","live_source_unchanged":true});
+    let summary = serde_json::json!({"suite":suite,"compiler_cap_mib":cap,"rust_filter":filter,"catalog_sha256":hash(include_bytes!("catalog.json")),"applied_catalog_sha256":applied_sha,"anchor_overrides_sha256":OVERRIDE_SHA,"additional_catalog_sha256":ADDITIONAL_SHA,"additional_provenance_sha256":ADDITIONAL_PROVENANCE_SHA,"execution_catalog_sha256":execution_sha,"source_sha256":sha,"attempted":attempted,"killed":killed,"survived":survived,"infra_failure":failures-survived,"baseline_before":"GREEN","baseline_after":"GREEN","live_source_unchanged":true,"campaign_elapsed_s":campaign_started.elapsed().as_secs_f64(),"command_count":r.serial});
     fs::write(
         out.join("summary.json"),
         serde_json::to_vec_pretty(&summary).map_err(err)?,

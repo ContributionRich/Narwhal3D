@@ -1,3 +1,4 @@
+mod mutation_build;
 use narwhal_source_tools::{pure_gate as gate, rust_code_mask, sha};
 use std::{fs, path::Path};
 fn copy(src: &Path, dst: &Path) {
@@ -40,6 +41,10 @@ fn actual_guards_and_joint_input_are_red_then_restored_green() {
     assert!(!scratch.exists());
     let crate_ = scratch.join("native/source_tools");
     copy(original, &crate_);
+    copy(
+        &original.parent().unwrap().join("pure_core"),
+        &scratch.join("native/pure_core"),
+    );
     // Platform validation uses the independent source TSVs, not only the ABI blobs.
     let data = scratch.join("native/pure_core/tests/data");
     fs::create_dir_all(&data).unwrap();
@@ -61,10 +66,13 @@ fn actual_guards_and_joint_input_are_red_then_restored_green() {
     let before = fs::read_to_string(&abi).unwrap();
     let gate_before = fs::read_to_string(&driver).unwrap();
     let run = |name: &str| {
+        let invocation = std::time::Instant::now();
+        mutation_build::invalidate(&crate_, &target);
         let args = vec![
             "cargo".into(),
             "test".into(),
-            "--release".into(),
+            "--profile".into(),
+            "mutation".into(),
             "--offline".into(),
             "--locked".into(),
             "-j2".into(),
@@ -85,6 +93,14 @@ fn actual_guards_and_joint_input_are_red_then_restored_green() {
         );
         env.insert("RUSTFLAGS".into(), "-Awarnings".into());
         let (code, out, err) = gate::execute(&args, &scratch, Some(&env), None, 240).unwrap();
+        println!(
+            "nested pure_gate::{name}: {:.3}s verdict={code}",
+            invocation.elapsed().as_secs_f64()
+        );
+        assert!(
+            err.contains("Compiling narwhal-source-tools"),
+            "missing source compilation: {out}{err}"
+        );
         (code, format!("{out}{err}"))
     };
     for (file, text, name, function) in [
@@ -131,6 +147,7 @@ fn actual_guards_and_joint_input_are_red_then_restored_green() {
             "survived/infrastructure {function}: {out}"
         );
         fs::write(file, text).unwrap();
+        assert_eq!(fs::read(file).unwrap(), text.as_bytes());
         let (code, out) = run(name);
         assert_eq!(code, 0, "restored {function}: {out}");
         println!("RED producer / restored GREEN: {function}");
@@ -170,6 +187,7 @@ fn actual_guards_and_joint_input_are_red_then_restored_green() {
             "survived/infrastructure {function}: {out}"
         );
         fs::write(file, text).unwrap();
+        assert_eq!(fs::read(file).unwrap(), text.as_bytes());
         let (code, out) = run(name);
         assert_eq!(code, 0, "restored {function}: {out}");
         println!("RED producer / restored GREEN: {function}");
@@ -213,6 +231,7 @@ fn actual_guards_and_joint_input_are_red_then_restored_green() {
             "survived/infrastructure {old}: {out}"
         );
         fs::write(file, text).unwrap();
+        assert_eq!(fs::read(file).unwrap(), text.as_bytes());
         let (code, out) = run(test);
         assert_eq!(code, 0, "restored {test}: {out}");
         println!("RED producer / restored GREEN: {old}");
@@ -245,8 +264,10 @@ fn actual_guards_and_joint_input_are_red_then_restored_green() {
             && !out.contains("provenance hash mismatch"),
         "joint input survived: {out}"
     );
-    fs::write(&catalog, raw).unwrap();
+    fs::write(&catalog, &raw).unwrap();
+    assert_eq!(fs::read(&catalog).unwrap(), raw);
     fs::write(&abi, &before).unwrap();
+    assert_eq!(fs::read(&abi).unwrap(), before.as_bytes());
     let (code, out) = run(name);
     assert_eq!(code, 0, "joint restoration: {out}");
     println!("RED joint input / restored GREEN");
