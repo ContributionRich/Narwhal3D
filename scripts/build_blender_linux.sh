@@ -10,6 +10,25 @@ BOUNDARY_PATCH="$PATCH_DIR/apply_cad_boundary_wires.py"
 DEFERRED_PRESENT_PATCH="$PATCH_DIR/apply_deferred_first_present.py"
 STATUSBAR_HEIGHT_PATCH="$PATCH_DIR/apply_statusbar_height.py"
 PRECLOSE_PATCH="$PATCH_DIR/apply_preclose.rs"
+HOST_CORE_PATCH="$PATCH_DIR/apply_host_core.rs"
+HOST_CORE_INPUTS=(
+  "$ROOT_DIR/native/host_core/.gitignore"
+  "$ROOT_DIR/native/host_core/Cargo.toml"
+  "$ROOT_DIR/native/host_core/Cargo.lock"
+  "$ROOT_DIR/native/host_core/README.md"
+  "$ROOT_DIR/native/host_core/src/lib.rs"
+  "$ROOT_DIR/native/host_core/include/host_core.h"
+  "$ROOT_DIR/native/host_core/tests/abi.c"
+  "$ROOT_DIR/native/host_core/host/WM_narwhal_host_core.hh"
+  "$ROOT_DIR/native/host_core/host/wm_narwhal_host_core.cc"
+  "$ROOT_DIR/native/host_core/host/README.md"
+  "$ROOT_DIR/native/host_core/host/tests.rs"
+  "$ROOT_DIR/native/host_core/host/test_support/BKE_context.hh"
+  "$ROOT_DIR/native/host_core/host/test_support/BLI_threads.h"
+  "$ROOT_DIR/native/host_core/host/test_support/DNA_windowmanager_types.h"
+  "$ROOT_DIR/native/host_core/host/test_support/witness.cc"
+)
+HOST_CORE_ARCHIVE=""
 ICON_SOURCE="$PATCH_DIR/narwhal3d_app_icon.svg"
 WINDOW_ICON_BUNDLE="$PATCH_DIR/narwhal3d_window_icons.json"
 WINDOW_OVERLAY_PATCH="$PATCH_DIR/apply_window_overlay.py"
@@ -87,12 +106,12 @@ done
 
 [[ "$(uname -s)" == "Linux" ]] || { echo "native build requires Linux" >&2; exit 2; }
 [[ "$(uname -m)" == "x86_64" ]] || { echo "native build requires x86_64" >&2; exit 2; }
-for patch_input in "$BRANDING_PATCH" "$APP_DRAWN_PATCH" "$BOUNDARY_PATCH" "$DEFERRED_PRESENT_PATCH" "$STATUSBAR_HEIGHT_PATCH" "$ICON_SOURCE" "$WINDOW_OVERLAY_PATCH" "$WINDOW_ICON_BUNDLE" "$PRECLOSE_PATCH"; do
+for patch_input in "$BRANDING_PATCH" "$APP_DRAWN_PATCH" "$BOUNDARY_PATCH" "$DEFERRED_PRESENT_PATCH" "$STATUSBAR_HEIGHT_PATCH" "$ICON_SOURCE" "$WINDOW_OVERLAY_PATCH" "$WINDOW_ICON_BUNDLE" "$PRECLOSE_PATCH" "$HOST_CORE_PATCH" "${HOST_CORE_INPUTS[@]}"; do
   [[ -f "$patch_input" && ! -L "$patch_input" ]] || { echo "required native patch input is missing or symlinked: $patch_input" >&2; exit 2; }
 done
 
 if ((SELF_CHECK)); then
-  python3 - "$REQUIRED_COMMIT" "$BRANDING_PATCH" "$APP_DRAWN_PATCH" "$BOUNDARY_PATCH" "$DEFERRED_PRESENT_PATCH" "$STATUSBAR_HEIGHT_PATCH" "$ICON_SOURCE" "$WINDOW_OVERLAY_PATCH" "$WINDOW_ICON_BUNDLE" "$PRECLOSE_PATCH" <<'PY'
+  python3 - "$REQUIRED_COMMIT" "$BRANDING_PATCH" "$APP_DRAWN_PATCH" "$BOUNDARY_PATCH" "$DEFERRED_PRESENT_PATCH" "$STATUSBAR_HEIGHT_PATCH" "$ICON_SOURCE" "$WINDOW_OVERLAY_PATCH" "$WINDOW_ICON_BUNDLE" "$PRECLOSE_PATCH" "$HOST_CORE_PATCH" "${HOST_CORE_INPUTS[@]}" <<'PY'
 import ast
 import hashlib
 from pathlib import Path
@@ -139,7 +158,7 @@ SOURCE_DIR="$(realpath "$SOURCE_DIR")"
 if ((RECORD_INSTALLED)); then
   [[ -d "$INSTALL_DIR" ]] || { echo "installed runtime directory is missing: $INSTALL_DIR" >&2; exit 2; }
 else
-  for command_name in cmake ninja; do
+  for command_name in cmake ninja cargo; do
     command -v "$command_name" >/dev/null || { echo "required command is missing: $command_name" >&2; exit 2; }
   done
   mkdir -p "$BUILD_DIR" "$INSTALL_DIR"
@@ -158,6 +177,7 @@ ACTUAL_COMMIT="$(git --no-pager -C "$SOURCE_DIR" rev-parse HEAD)"
 PRECLOSE_TOOL_DIR="$(mktemp -d)"
 trap 'rm -rf -- "$PRECLOSE_TOOL_DIR"' EXIT
 rustc --edition 2024 "$PRECLOSE_PATCH" -o "$PRECLOSE_TOOL_DIR/apply_preclose"
+rustc +1.95.0 --edition 2024 "$HOST_CORE_PATCH" -o "$PRECLOSE_TOOL_DIR/apply_host_core"
 
 build_native() {
 [[ -z "$(git --no-pager --no-optional-locks -C "$SOURCE_DIR" status --porcelain --untracked-files=no)" ]] || {
@@ -207,6 +227,15 @@ print(f"window-overlay patch applied ({len(changed)} changed paths)")
 PY
 
 "$PRECLOSE_TOOL_DIR/apply_preclose" "$SOURCE_DIR/source/blender"
+"$PRECLOSE_TOOL_DIR/apply_host_core" "$SOURCE_DIR/source/blender"
+# Isolate the archive from ambient Cargo target/target-dir configuration.
+HOST_CORE_TARGET="$BUILD_DIR/narwhal-host-core"
+cargo +1.95.0 build --manifest-path "$ROOT_DIR/native/host_core/Cargo.toml" \
+  --release --locked --offline --target x86_64-unknown-linux-gnu --target-dir "$HOST_CORE_TARGET"
+HOST_CORE_ARCHIVE="$HOST_CORE_TARGET/x86_64-unknown-linux-gnu/release/libnarwhal_host_core.a"
+[[ -f "$HOST_CORE_ARCHIVE" && ! -L "$HOST_CORE_ARCHIVE" ]] || {
+  echo "host-core static archive missing or symlinked: $HOST_CORE_ARCHIVE" >&2; exit 2;
+}
 
 if [[ -n "$SOURCE_DATE_EPOCH" ]]; then
   export SOURCE_DATE_EPOCH
@@ -214,7 +243,8 @@ fi
 cmake -S "$SOURCE_DIR" -B "$BUILD_DIR" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX="$INSTALL_DIR" \
-  -DWITH_INSTALL_PORTABLE=ON
+  -DWITH_INSTALL_PORTABLE=ON \
+  -DNARWHAL_HOST_CORE_ARCHIVE="$HOST_CORE_ARCHIVE"
 if [[ -n "$JOBS" ]]; then
   cmake --build "$BUILD_DIR" --parallel "$JOBS"
 else
@@ -246,6 +276,7 @@ for name, patch_path in (("statusbar", sys.argv[2]), ("window-overlay", sys.argv
             raise SystemExit(f"installed provenance requires the current window-overlay header: {module.HEADER}")
 PY
   "$PRECLOSE_TOOL_DIR/apply_preclose" "$SOURCE_DIR/source/blender" --check
+  "$PRECLOSE_TOOL_DIR/apply_host_core" "$SOURCE_DIR/source/blender" --check
 else
   build_native
 fi
@@ -269,7 +300,7 @@ LC_ALL=C grep -aFq "Narwhal 3D quit" "$BRANDED_BINARY" || {
   exit 2
 }
 
-for native_marker in NARWHAL3D_DEFER_FIRST_PRESENT NARWHAL3D_STATUSBAR_HEIGHT RNA_WINDOW_DRAW_HANDLE narwhal_defer_close; do
+for native_marker in NARWHAL3D_DEFER_FIRST_PRESENT NARWHAL3D_STATUSBAR_HEIGHT RNA_WINDOW_DRAW_HANDLE narwhal_defer_close NARWHAL_HOST_CORE_PILOT_V1; do
   LC_ALL=C grep -aFq "$native_marker" "$BRANDED_BINARY" || {
     echo "installed executable lacks the native patch marker: $native_marker" >&2
     exit 2
@@ -288,7 +319,8 @@ python3 - \
   "$DEFERRED_PRESENT_PATCH" \
   "$STATUSBAR_HEIGHT_PATCH" \
   "$ICON_SOURCE" \
-  "$WINDOW_OVERLAY_PATCH" "$PRECLOSE_PATCH" <<'PY'
+  "$WINDOW_OVERLAY_PATCH" "$PRECLOSE_PATCH" \
+  "$ROOT_DIR" "$WINDOW_ICON_BUNDLE" "$HOST_CORE_PATCH" "${HOST_CORE_INPUTS[@]}" <<'PY'
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -307,10 +339,11 @@ logical_inputs = (
     ("blender_patches/apply_deferred_first_present.py", Path(sys.argv[9])),
     ("blender_patches/apply_statusbar_height.py", Path(sys.argv[10])),
     ("blender_patches/narwhal3d_app_icon.svg", Path(sys.argv[11])),
-    ("blender_patches/narwhal3d_window_icons.json", Path(sys.argv[11]).with_name("narwhal3d_window_icons.json")),
+    ("blender_patches/narwhal3d_window_icons.json", Path(sys.argv[15])),
     ("blender_patches/apply_window_overlay.py", Path(sys.argv[12])),
     ("blender_patches/apply_preclose.rs", Path(sys.argv[13])),
 )
+logical_inputs += tuple((str(path.relative_to(Path(sys.argv[14]))), path) for path in map(Path, sys.argv[16:]))
 records = []
 aggregate = hashlib.sha256()
 for name, path in sorted(logical_inputs):

@@ -3,6 +3,7 @@
 
 Python is required to exercise the Python orchestration embedded in PowerShell.
 PowerShell wiring is checked structurally; this is NOT a PowerShell/MSVC execution test.
+The Linux host-core pilot is unsupported by the Windows build driver.
 """
 from __future__ import annotations
 
@@ -70,6 +71,8 @@ def run_checks(check):
     names = re.search(r'\$NativeInputNames = @\((.*?)\n\)', script, re.S)[1]
     check(tuple(re.findall(r'"([^"]+)"', names)) == NAMES,
           'Windows native provenance uses exactly the nine current inputs')
+    check('apply_host_core.rs' not in names,
+          'Windows host-core pilot is unsupported; no host pilot attestation is claimed')
     for name in NAMES:
         check('blender_patches/' + name in linux, 'native input also attested by Linux: ' + name)
     for token in (
@@ -226,7 +229,7 @@ def run_checks(check):
         refused('check', 'ResumePackaging refuses missing compiled provenance')
         execute(codes['ProvenanceDriver'], ('record', *args))
         execute(codes['ProvenanceDriver'], ('check', *args))
-        check(True, 'record then resume accepts matching binary and eight current inputs')
+        check(True, 'record then resume accepts matching binary and nine current inputs')
         for name in NAMES:
             path = patches / name
             original = path.read_bytes()

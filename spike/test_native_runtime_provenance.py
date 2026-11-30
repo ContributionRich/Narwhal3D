@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Pure build/provenance orchestration tests; no tools/, compiler, GUI or network.
+"""Build/provenance orchestration fixtures; Rust patchers compile, no Blender build/GUI/network.
 
 Python is used to exercise the existing shell/Python packaging interface with
-isolated source/runtime fixtures, not to implement runtime computation.
+isolated source/runtime fixtures, not to implement runtime computation. Existing packaging API/fixture injection
+requires Python host glue here; Rust owns the host and patch implementations.
 """
 from __future__ import annotations
 
@@ -32,6 +33,25 @@ INPUTS = (
     "blender_patches/narwhal3d_app_icon.svg",
     "blender_patches/narwhal3d_window_icons.json",
 )
+HOST_INPUTS = (
+    "blender_patches/apply_host_core.rs",
+    "native/host_core/.gitignore",
+    "native/host_core/Cargo.toml",
+    "native/host_core/Cargo.lock",
+    "native/host_core/README.md",
+    "native/host_core/src/lib.rs",
+    "native/host_core/include/host_core.h",
+    "native/host_core/tests/abi.c",
+    "native/host_core/host/WM_narwhal_host_core.hh",
+    "native/host_core/host/wm_narwhal_host_core.cc",
+    "native/host_core/host/README.md",
+    "native/host_core/host/tests.rs",
+    "native/host_core/host/test_support/BKE_context.hh",
+    "native/host_core/host/test_support/BLI_threads.h",
+    "native/host_core/host/test_support/DNA_windowmanager_types.h",
+    "native/host_core/host/test_support/witness.cc",
+)
+CURRENT_INPUTS = tuple(sorted((*INPUTS, *HOST_INPUTS)))
 BINARY = """#!/bin/sh
 # - Narwhal 3D
 # Narwhal 3D quit
@@ -39,6 +59,7 @@ BINARY = """#!/bin/sh
 # NARWHAL3D_STATUSBAR_HEIGHT
 # RNA_WINDOW_DRAW_HANDLE
 # narwhal_defer_close
+# NARWHAL_HOST_CORE_PILOT_V1
 printf 'Narwhal 3D 5.2.2 fixture\\n'
 """
 
@@ -50,8 +71,19 @@ def load(name, path):
     return module
 
 
-assemble = load("provenance_assemble", ROOT / "scripts/assemble_linux_release.py")
-verify = load("provenance_verify", ROOT / "scripts/verify_linux_release.py")
+# These imports invoke the real source-tools transport (including source-bound
+# Cargo admission). Bound cold-cache/lock waits without replacing its results.
+_subprocess_run = subprocess.run
+
+
+def bounded_import_run(*args, **kwargs):
+    kwargs["timeout"] = min(kwargs.get("timeout") or 30, 30)
+    return _subprocess_run(*args, **kwargs)
+
+
+with patch.object(subprocess, "run", bounded_import_run):
+    assemble = load("provenance_assemble", ROOT / "scripts/assemble_linux_release.py")
+    verify = load("provenance_verify", ROOT / "scripts/verify_linux_release.py")
 statusbar = load("provenance_statusbar", ROOT / "blender_patches/apply_statusbar_height.py")
 overlay = load("provenance_overlay", ROOT / "blender_patches/apply_window_overlay.py")
 
@@ -71,9 +103,9 @@ class NativeProvenanceTests(unittest.TestCase):
         self.script = self.root / "scripts/build_blender_linux.sh"
         self.script.parent.mkdir()
         shutil.copyfile(ROOT / "scripts/build_blender_linux.sh", self.script)
-        for name in INPUTS:
+        for name in CURRENT_INPUTS:
             destination = self.root / name
-            destination.parent.mkdir(exist_ok=True)
+            destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, destination)
         # Statusbar and overlay patch application is real. Legacy patches assert that the
         # driver supplies the right source path/icon, without needing Blender.
@@ -111,10 +143,29 @@ def main():
             text = (path.read_text() if path.exists() else '') + anchors
             write(path, text)
             self.preclose_originals[name] = text
+        host_fixtures = {
+            "windowmanager/intern/wm_event_system.cc": '#include "WM_api.hh"\nvoid wm_event_do_handlers(bContext *C)\n{\n}\n',
+            "windowmanager/intern/wm_init_exit.cc": '#include "WM_api.hh"\nvoid WM_exit_ex(bContext *C, const bool do_python_exit, const bool do_user_exit_actions)\n{\n}\n',
+            "windowmanager/intern/wm_window.cc": 'void wm_window_free(bContext *C, wmWindowManager *wm, wmWindow *win)\n{\n}\nvoid wm_window_close(bContext *C, wmWindowManager *wm, wmWindow *win)\n{\n}\n',
+            "windowmanager/intern/wm.cc": '#include "WM_api.hh"\nvoid wm_close_and_free(bContext *C, wmWindowManager *wm)\n{\n}\n',
+            "windowmanager/intern/wm_files.cc": '#include "WM_api.hh"\nbool WM_file_read(bContext *C,\n                  const char *filepath,\n                  const bool use_scripts_autoexec_check,\n                  ReportList *reports)\n{\n}\nvoid wm_homefile_read_ex(bContext *C,\n                         const wmHomeFileRead_Params *params_homefile,\n                         ReportList *reports,\n                         wmFileReadPost_Params **r_params_file_read_post)\n{\n}\n',
+            "windowmanager/CMakeLists.txt": '  intern/wm_event_system.cc\nblender_add_lib_nolist(bf_windowmanager "${SRC}" "${INC}" "${INC_SYS}" "${LIB}")\n',
+        }
+        for name, anchors in host_fixtures.items():
+            path = self.native_source / name
+            text = (path.read_text() if path.exists() else '') + anchors
+            write(path, text)
+            self.preclose_originals[name] = text
+        self.host_tool = self.root / 'apply_host_core'
+        subprocess.run(['rustc', '+1.95.0', '--edition', '2024',
+                        str(ROOT / 'blender_patches/apply_host_core.rs'), '-o', str(self.host_tool)],
+                       check=True, capture_output=True, timeout=15)
+        subprocess.run([str(self.host_tool), str(self.native_source)],
+                       check=True, capture_output=True, timeout=5)
         self.preclose_tool = self.root / 'apply_preclose'
         subprocess.run(['rustc', '--edition', '2024', str(ROOT / 'blender_patches/apply_preclose.rs'),
-                        '-o', str(self.preclose_tool)], check=True, capture_output=True)
-        subprocess.run([str(self.preclose_tool), str(self.native_source)], check=True, capture_output=True)
+                        '-o', str(self.preclose_tool)], check=True, capture_output=True, timeout=15)
+        subprocess.run([str(self.preclose_tool), str(self.native_source)], check=True, capture_output=True, timeout=5)
         self.overlay_header = self.native_source / overlay.HEADER
         self.install = self.root / "installed fixture"
         self.binary = self.install / "blender"
@@ -134,16 +185,31 @@ printf '%s\\n' "$*" >> "$FIXTURE_LOG"
 grep -q 'narwhal_statusbar_fixed_height();' "$FIXTURE_SCREEN" || exit 91
 grep -q 'BPY_callback_window_draw' "$FIXTURE_OVERLAY_HEADER" || exit 93
 """, executable=True)
+        # Only Cargo's build orchestration is stubbed; both patchers run for real.
+        write(self.commands / "cargo", """#!/bin/sh
+printf '%s\\n' "$*" >> "$FIXTURE_CARGO_LOG"
+target=''
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = '--target-dir' ]; then shift; target=$1; fi
+  shift
+done
+[ -n "$target" ] || exit 94
+mkdir -p "$target/x86_64-unknown-linux-gnu/release"
+printf 'fixture archive\\n' > "$target/x86_64-unknown-linux-gnu/release/libnarwhal_host_core.a"
+""", executable=True)
         write(self.commands / "ninja", "#!/bin/sh\nexit 92\n", executable=True)
         self.env = dict(os.environ, PATH=str(self.commands) + os.pathsep + os.environ["PATH"],
                         PYTHONDONTWRITEBYTECODE="1", FIXTURE_LOG=str(self.log),
                         FIXTURE_SCREEN=str(self.screen),
-                        FIXTURE_OVERLAY_HEADER=str(self.overlay_header))
+                        FIXTURE_OVERLAY_HEADER=str(self.overlay_header),
+                        FIXTURE_CARGO_LOG=str(self.root / 'cargo.log'))
+        self.env.pop("BASH_ENV", None)
+        self.env.pop("ENV", None)
         self.env.pop("FIXTURE_COMMIT", None)
         self.env.pop("FIXTURE_DIRTY", None)
 
     def run_builder(self, *args, ok=True):
-        result = subprocess.run(["bash", str(self.script), *map(str, args)],
+        result = subprocess.run(["bash", "--noprofile", "--norc", str(self.script), *map(str, args)],
                                 env=self.env, text=True, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, timeout=15)
         if ok:
@@ -164,7 +230,7 @@ grep -q 'BPY_callback_window_draw' "$FIXTURE_OVERLAY_HEADER" || exit 93
 
     def assert_marker(self):
         marker = json.loads(self.marker.read_text())
-        self.assertEqual([item["path"] for item in marker["patch_inputs"]], list(INPUTS))
+        self.assertEqual([item["path"] for item in marker["patch_inputs"]], list(CURRENT_INPUTS))
         records, aggregate = assemble.expected_patch_provenance(self.root)
         self.assertEqual(marker["patch_inputs"], records)
         self.assertEqual(marker["patch_aggregate_sha256"], aggregate)
@@ -212,7 +278,35 @@ grep -q 'BPY_callback_window_draw' "$FIXTURE_OVERLAY_HEADER" || exit 93
         commands = self.log.read_text().splitlines()
         self.assertEqual(len(commands), 3)
         self.assertIn("--parallel 1", commands[1])
+        archive = self.root / 'build/narwhal-host-core/x86_64-unknown-linux-gnu/release/libnarwhal_host_core.a'
+        self.assertIn(f'-DNARWHAL_HOST_CORE_ARCHIVE={archive}', commands[0])
+        self.assertTrue(archive.is_file())
+        self.assertIn('--release --locked --offline --target x86_64-unknown-linux-gnu',
+                      (self.root / 'cargo.log').read_text())
+        self.assertIn('NarwhalHostCoreLifetimeGuard',
+                      (self.native_source / 'windowmanager/intern/wm_files.cc').read_text())
         self.assertTrue(commands[2].startswith("--install "))
+
+    def test_host_closure_is_required_before_build_admission(self):
+        for name in HOST_INPUTS:
+            with self.subTest(source=name):
+                path = self.root / name
+                data = path.read_bytes()
+                path.unlink()
+                self.assertIn('required native patch input', self.run_builder('--self-check', ok=False))
+                path.write_bytes(data)
+        self.assertFalse(self.log.exists())
+        self.assertFalse(self.marker.exists())
+
+    def test_record_refuses_changed_host_header_without_repair(self):
+        self.build()
+        before = self.marker.read_bytes()
+        header = self.native_source / 'windowmanager/WM_narwhal_host_core.hh'
+        original = header.read_text()
+        write(header, original + '// changed\n')
+        self.assertIn('host_core patch missing or changed', self.record(ok=False))
+        self.assertEqual(header.read_text(), original + '// changed\n')
+        self.assertEqual(self.marker.read_bytes(), before)
 
     def test_preclose_source_is_required_before_build_admission(self):
         (self.root / 'blender_patches/apply_preclose.rs').unlink()
@@ -294,7 +388,7 @@ grep -q 'BPY_callback_window_draw' "$FIXTURE_OVERLAY_HEADER" || exit 93
         overlay.apply(self.native_source)
         write(self.marker, "old marker\n")
         for token in ("NARWHAL3D_STATUSBAR_HEIGHT", "NARWHAL3D_DEFER_FIRST_PRESENT",
-                      "RNA_WINDOW_DRAW_HANDLE"):
+                      "RNA_WINDOW_DRAW_HANDLE", "NARWHAL_HOST_CORE_PILOT_V1"):
             write(self.binary, BINARY.replace(token, "old-runtime"), executable=True)
             self.assertIn("lacks the native patch marker", self.record(ok=False))
             self.assertEqual(self.marker.read_text(), "old marker\n")
@@ -325,7 +419,18 @@ grep -q 'BPY_callback_window_draw' "$FIXTURE_OVERLAY_HEADER" || exit 93
             verify.verify_lock_and_markers(appdir, identity)
             # Even self-consistent receipts cannot omit a patch or native icon bundle.
             complete_inputs = marker["patch_inputs"]
-            for omitted in (*INPUTS[4:6], INPUTS[-1]):
+            binary = runtime / 'blender'
+            original_binary = binary.read_bytes()
+            binary.write_bytes(original_binary.replace(b'NARWHAL_HOST_CORE_PILOT_V1', b'missing-host-pilot-marker'))
+            marker['binary_sha256'] = hashlib.sha256(binary.read_bytes()).hexdigest()
+            identity['runtime_binary_sha256'] = marker['binary_sha256']
+            write(runtime / self.marker.name, json.dumps(marker))
+            with self.assertRaisesRegex(verify.VerificationError, 'host-core pilot marker'):
+                verify.verify_lock_and_markers(appdir, identity)
+            binary.write_bytes(original_binary)
+            marker['binary_sha256'] = hashlib.sha256(original_binary).hexdigest()
+            identity['runtime_binary_sha256'] = marker['binary_sha256']
+            for omitted in (*INPUTS[4:6], INPUTS[-1], *HOST_INPUTS):
                 with self.subTest(omitted=omitted):
                     marker["patch_inputs"] = [item for item in complete_inputs
                                               if item["path"] != omitted]

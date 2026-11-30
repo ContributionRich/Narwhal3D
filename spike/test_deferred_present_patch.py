@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
-import re
+import shlex
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -92,18 +92,43 @@ check('os.environ["NARWHAL3D_PRESENT_WATCHDOG"] = "1"' in watchdog_function
       "bootstrap requests watchdog presentation before setup without claiming readiness")
 marker_builder = builder[builder.index('  "$INSTALL_DIR/.narwhal3d-native-runtime.json"'):]
 marker_invocation = marker_builder[:marker_builder.index("<<'PY'")]
-marker_args = re.findall(r'^\s+"\$([A-Z_]+)"', marker_invocation, re.MULTILINE)
-check(marker_args[-7:] == ["BRANDING_PATCH", "APP_DRAWN_PATCH", "BOUNDARY_PATCH",
-                           "DEFERRED_PRESENT_PATCH", "STATUSBAR_HEIGHT_PATCH", "ICON_SOURCE",
-                           "WINDOW_OVERLAY_PATCH"]
-      and '("blender_patches/apply_deferred_first_present.py", Path(sys.argv[9]))'
-      in marker_builder
-      and '("blender_patches/apply_statusbar_height.py", Path(sys.argv[10]))'
-      in marker_builder
-      and '("blender_patches/narwhal3d_app_icon.svg", Path(sys.argv[11]))'
-      in marker_builder
-      and '("blender_patches/apply_window_overlay.py", Path(sys.argv[12]))'
-      in marker_builder,
+# Existing packaging-test glue: shell tokenization keeps same-line arguments and
+# the quoted array expansion visible; the old line-start regex silently lost both.
+marker_args = shlex.split(marker_invocation.replace("\\\n", ""))
+expected_marker_args = [
+    "$INSTALL_DIR/.narwhal3d-native-runtime.json", "$BRANDED_BINARY",
+    "$REQUIRED_COMMIT", "$SOURCE_DATE_EPOCH", "$VERSION_FIRST_LINE",
+    "$BRANDING_PATCH", "$APP_DRAWN_PATCH", "$BOUNDARY_PATCH",
+    "$DEFERRED_PRESENT_PATCH", "$STATUSBAR_HEIGHT_PATCH", "$ICON_SOURCE",
+    "$WINDOW_OVERLAY_PATCH", "$PRECLOSE_PATCH", "$ROOT_DIR",
+    "$WINDOW_ICON_BUNDLE", "$HOST_CORE_PATCH", "${HOST_CORE_INPUTS[@]}",
+]
+host_input_body = builder.split("HOST_CORE_INPUTS=(\n", 1)[1].split("\n)", 1)[0]
+expected_host_inputs = ["$ROOT_DIR/native/host_core/" + name for name in (
+    ".gitignore", "Cargo.toml", "Cargo.lock", "README.md", "src/lib.rs",
+    "include/host_core.h", "tests/abi.c", "host/WM_narwhal_host_core.hh",
+    "host/wm_narwhal_host_core.cc", "host/README.md", "host/tests.rs",
+    "host/test_support/BKE_context.hh", "host/test_support/BLI_threads.h",
+    "host/test_support/DNA_windowmanager_types.h", "host/test_support/witness.cc",
+)]
+# The shared nine inputs remain explicitly mapped; root argv[14] is not hashed.
+# Icon bundle is argv[15]; Linux-only host patcher and its 15 inputs start at 16.
+expected_mapping = """logical_inputs = (
+    ("blender_patches/apply_narwhal3d_branding.py", Path(sys.argv[6])),
+    ("blender_patches/apply_app_drawn.py", Path(sys.argv[7])),
+    ("blender_patches/apply_cad_boundary_wires.py", Path(sys.argv[8])),
+    ("blender_patches/apply_deferred_first_present.py", Path(sys.argv[9])),
+    ("blender_patches/apply_statusbar_height.py", Path(sys.argv[10])),
+    ("blender_patches/narwhal3d_app_icon.svg", Path(sys.argv[11])),
+    ("blender_patches/narwhal3d_window_icons.json", Path(sys.argv[15])),
+    ("blender_patches/apply_window_overlay.py", Path(sys.argv[12])),
+    ("blender_patches/apply_preclose.rs", Path(sys.argv[13])),
+)
+logical_inputs += tuple((str(path.relative_to(Path(sys.argv[14]))), path) for path in map(Path, sys.argv[16:]))"""
+
+check(marker_args == expected_marker_args
+      and shlex.split(host_input_body) == expected_host_inputs
+      and marker_builder.count(expected_mapping) == 1,
       "runtime provenance arguments and path-to-index mappings are exact")
 
 public_spec = importlib.util.spec_from_file_location(

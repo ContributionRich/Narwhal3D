@@ -1,3 +1,22 @@
+const HOST_CORE_SOURCES: &[&str] = &[
+    "blender_patches/apply_host_core.rs",
+    "native/host_core/.gitignore",
+    "native/host_core/Cargo.toml",
+    "native/host_core/Cargo.lock",
+    "native/host_core/README.md",
+    "native/host_core/src/lib.rs",
+    "native/host_core/include/host_core.h",
+    "native/host_core/tests/abi.c",
+    "native/host_core/host/WM_narwhal_host_core.hh",
+    "native/host_core/host/wm_narwhal_host_core.cc",
+    "native/host_core/host/README.md",
+    "native/host_core/host/tests.rs",
+    "native/host_core/host/test_support/BKE_context.hh",
+    "native/host_core/host/test_support/BLI_threads.h",
+    "native/host_core/host/test_support/DNA_windowmanager_types.h",
+    "native/host_core/host/test_support/witness.cc",
+];
+
 const COMPLETENESS_SOURCES: &[&str] = &[
     "docs/UI_DESIGNER_BUNDLE.md",
     "narwhal3d/native_ui_content.py",
@@ -75,6 +94,14 @@ const COMPLETENESS_SOURCES: &[&str] = &[
 ];
 
 const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
+    (
+        "native host-core actual GUI qualification source (not a linked runtime input)",
+        &["native/host_core/host/actual_host.rs"],
+    ),
+    (
+        "native host-core pilot patcher, ABI, shim and witness source closure",
+        HOST_CORE_SOURCES,
+    ),
     (
         "the public allowlist includes regressions for interaction, exact local moves, and scaling",
         &[
@@ -287,3 +314,262 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
 ];
+
+#[cfg(test)]
+mod host_core_registration_tests {
+    use super::*;
+
+    fn root() -> std::path::PathBuf {
+        std::env::var_os("NARWHAL_SOURCE_TEST_ROOT")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .to_path_buf()
+            })
+    }
+
+    fn wiring_problems(build: &str, gate: &str) -> Vec<&'static str> {
+        let mut problems = Vec::new();
+        for (label, needle) in [
+            ("compile patcher", "rustc +1.95.0 --edition 2024 \"$HOST_CORE_PATCH\" -o \"$PRECLOSE_TOOL_DIR/apply_host_core\""),
+            ("apply patcher", "\"$PRECLOSE_TOOL_DIR/apply_host_core\" \"$SOURCE_DIR/source/blender\"\n"),
+            ("record-installed check", "\"$PRECLOSE_TOOL_DIR/apply_host_core\" \"$SOURCE_DIR/source/blender\" --check"),
+            ("locked archive build", "cargo +1.95.0 build --manifest-path \"$ROOT_DIR/native/host_core/Cargo.toml\""),
+            ("release archive", "--release --locked --offline --target x86_64-unknown-linux-gnu --target-dir \"$HOST_CORE_TARGET\""),
+            ("cmake archive", "-DNARWHAL_HOST_CORE_ARCHIVE=\"$HOST_CORE_ARCHIVE\""),
+            ("required inputs", "\"$HOST_CORE_PATCH\" \"${HOST_CORE_INPUTS[@]}\"; do"),
+            ("self-check inputs", "\"$HOST_CORE_PATCH\" \"${HOST_CORE_INPUTS[@]}\" <<'PY'"),
+            ("provenance inputs", "\"$ROOT_DIR\" \"$WINDOW_ICON_BUNDLE\" \"$HOST_CORE_PATCH\" \"${HOST_CORE_INPUTS[@]}\" <<'PY'"),
+            ("binary marker", "narwhal_defer_close NARWHAL_HOST_CORE_PILOT_V1; do"),
+        ] {
+            if !build.contains(needle) { problems.push(label); }
+        }
+        for needle in [
+            "Rust host-core format",
+            "Rust host-core Clippy",
+            "Rust host-core contracts",
+            "Rust host-core static archive",
+            "C host-core ABI witness compilation",
+            "C host-core ABI witness",
+            "Rust host-core patcher compilation",
+            "Rust host-core patcher tests",
+            "Rust host-core C++ witness compilation",
+            "C++ host-core shim and real Rust ABI witness",
+            "Rust host-core actual-host harness compilation",
+            "Rust host-core actual-host trace admission",
+            "Native host-core owned GUI lifecycle",
+        ] {
+            if !gate.contains(&format!("run \"{needle}\"")) {
+                problems.push(needle);
+            }
+        }
+        if build.find("\"$PRECLOSE_TOOL_DIR/apply_host_core\" \"$SOURCE_DIR/source/blender\"\n")
+            >= build.find("cmake -S")
+        {
+            problems.push("patch before cmake");
+        }
+        if gate.find("Rust host-core contracts")
+            >= gate.find("if [[ -n \"${NARWHAL_BLENDER_SOURCE:-}\" ]]")
+        {
+            problems.push("unconditional host gate near preclose");
+        }
+        if !gate.contains("if [[ -n \"${NARWHAL_HOST_CORE_BLENDER:-}\" ]]; then") {
+            problems.push("actual host must be explicitly opted in");
+        }
+        for path in HOST_CORE_SOURCES
+            .iter()
+            .filter(|p| p.starts_with("native/host_core/"))
+        {
+            if !build.contains(&format!("\"$ROOT_DIR/{path}\"")) {
+                problems.push("source absent from build provenance closure");
+            }
+        }
+        problems
+    }
+
+    #[test]
+    fn host_core_publication_and_audit_closure() {
+        let config = config();
+        let native = strings(&config["NATIVE_FILES"]);
+        let required = strings(&config["REQUIRED"]);
+        for path in HOST_CORE_SOURCES
+            .iter()
+            .copied()
+            .chain(std::iter::once("native/host_core/host/actual_host.rs"))
+        {
+            assert!(
+                native.iter().any(|p| p == path),
+                "publication missing {path}"
+            );
+            assert!(required.iter().any(|p| p == path), "audit missing {path}");
+            assert!(root().join(path).is_file(), "source missing {path}");
+        }
+        assert!(PROJECT_SOURCE_GROUPS
+            .iter()
+            .any(|(_, paths)| *paths == HOST_CORE_SOURCES));
+        assert!(PROJECT_SOURCE_GROUPS
+            .iter()
+            .any(|(_, paths)| paths.contains(&"native/host_core/host/actual_host.rs")));
+        assert!(!native
+            .iter()
+            .any(|p| p.starts_with("native/host_core/target/")));
+    }
+
+    #[test]
+    fn host_core_build_and_gate_wiring() {
+        let build = fs::read_to_string(root().join("scripts/build_blender_linux.sh")).unwrap();
+        let gate = fs::read_to_string(root().join("run_tests.sh")).unwrap();
+        assert!(
+            wiring_problems(&build, &gate).is_empty(),
+            "{:?}",
+            wiring_problems(&build, &gate)
+        );
+        // Each simulated removed registration must be detectable independently.
+        for needle in [
+            "-DNARWHAL_HOST_CORE_ARCHIVE",
+            "--check",
+            "NARWHAL_HOST_CORE_PILOT_V1",
+            "--release --locked --offline",
+            "\"${HOST_CORE_INPUTS[@]}\"",
+        ] {
+            assert!(
+                !wiring_problems(&build.replace(needle, "REMOVED"), &gate).is_empty(),
+                "undetected build mutation: {needle}"
+            );
+        }
+        for needle in [
+            "Rust host-core contracts",
+            "C host-core ABI witness",
+            "Rust host-core patcher tests",
+            "C++ host-core shim and real Rust ABI witness",
+        ] {
+            assert!(
+                !wiring_problems(&build, &gate.replace(needle, "REMOVED")).is_empty(),
+                "undetected gate mutation: {needle}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod host_core_provenance_tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+
+    #[test]
+    fn host_core_existing_provenance_writer_hashes_complete_closure() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let build = fs::read_to_string(root.join("scripts/build_blender_linux.sh")).unwrap();
+        // Exercise the existing serializer verbatim, not a second implementation.
+        let script = build
+            .split("from datetime import datetime, timezone\n")
+            .nth(1)
+            .unwrap()
+            .split("\nPY\n")
+            .next()
+            .unwrap();
+        let script = format!("from datetime import datetime, timezone\n{script}");
+        let scratch = std::env::temp_dir().join(format!("host-provenance-{}", std::process::id()));
+        fs::create_dir_all(&scratch).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(scratch.clone());
+        let base = [
+            "blender_patches/apply_narwhal3d_branding.py",
+            "blender_patches/apply_app_drawn.py",
+            "blender_patches/apply_cad_boundary_wires.py",
+            "blender_patches/apply_deferred_first_present.py",
+            "blender_patches/apply_statusbar_height.py",
+            "blender_patches/narwhal3d_app_icon.svg",
+            "blender_patches/apply_window_overlay.py",
+            "blender_patches/apply_preclose.rs",
+        ];
+        let bundle = "blender_patches/narwhal3d_window_icons.json";
+        let paths: Vec<_> = base
+            .iter()
+            .copied()
+            .chain(std::iter::once(bundle))
+            .chain(HOST_CORE_SOURCES.iter().copied())
+            .collect();
+        for path in &paths {
+            let dest = scratch.join(path);
+            fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            fs::copy(root.join(path), dest).unwrap();
+        }
+        let marker = scratch.join("receipt.json");
+        let binary = scratch.join("blender");
+        fs::write(&binary, b"owned serializer test fixture, not Blender").unwrap();
+        let generate = || {
+            let mut child = Command::new("python3")
+                .arg("-")
+                .arg(&marker)
+                .arg(&binary)
+                .arg("d13f752e3b9c4f8c261cda552b1021f8bcc0382c")
+                .arg("0")
+                .arg("Narwhal 3D 5.2.2")
+                .args(base.iter().map(|p| scratch.join(p)))
+                .arg(&scratch)
+                .arg(scratch.join(bundle))
+                .args(HOST_CORE_SOURCES.iter().map(|p| scratch.join(p)))
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(script.as_bytes())
+                .unwrap();
+            assert!(child.wait().unwrap().success());
+            serde_json::from_slice::<Value>(&fs::read(&marker).unwrap()).unwrap()
+        };
+        let first = generate();
+        let records = first["patch_inputs"].as_array().unwrap();
+        assert_eq!(records.len(), paths.len());
+        let mut aggregate = Sha256::new();
+        for (record, expected) in records.iter().zip({
+            let mut p = paths.clone();
+            p.sort();
+            p
+        }) {
+            assert_eq!(record["path"].as_str().unwrap(), expected);
+            let digest = format!(
+                "{:x}",
+                Sha256::digest(fs::read(scratch.join(expected)).unwrap())
+            );
+            assert_eq!(record["sha256"].as_str().unwrap(), digest);
+            aggregate.update(format!("{expected}\0{digest}\n").as_bytes());
+        }
+        assert_eq!(
+            first["patch_aggregate_sha256"],
+            format!("{:x}", aggregate.finalize())
+        );
+        // A changed C++ source must change the receipt, not merely its patcher hash.
+        fs::write(
+            scratch.join("native/host_core/host/wm_narwhal_host_core.cc"),
+            b"owned mutation",
+        )
+        .unwrap();
+        let changed = generate();
+        assert_ne!(
+            first["patch_aggregate_sha256"],
+            changed["patch_aggregate_sha256"]
+        );
+    }
+}

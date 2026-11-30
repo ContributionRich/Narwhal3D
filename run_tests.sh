@@ -80,6 +80,31 @@ mkdir -p "$PRECLOSE_TEST_DIR"
 run "Rust preclose patcher compilation" rustc +1.95.0 --edition=2021 --test \
     blender_patches/apply_preclose.rs -o "$PRECLOSE_TEST_DIR/patcher"
 run "Rust preclose patcher tests" "$PRECLOSE_TEST_DIR/patcher"
+HOST_CORE_TEST_DIR="$PRECLOSE_TEST_DIR/host-core"
+mkdir -p "$HOST_CORE_TEST_DIR"
+run "Rust host-core format" cargo +1.95.0 fmt --manifest-path native/host_core/Cargo.toml --check
+run "Rust host-core Clippy" cargo +1.95.0 clippy --manifest-path native/host_core/Cargo.toml --target-dir "$HOST_CORE_TEST_DIR/target" --all-targets --offline --locked -- -D warnings
+run "Rust host-core contracts" cargo +1.95.0 test --manifest-path native/host_core/Cargo.toml --target-dir "$HOST_CORE_TEST_DIR/target" --offline --locked
+run "Rust host-core static archive" cargo +1.95.0 build --manifest-path native/host_core/Cargo.toml --target-dir "$HOST_CORE_TEST_DIR/target" --target x86_64-unknown-linux-gnu --release --offline --locked
+run "C host-core ABI witness compilation" cc -std=c11 -Wall -Wextra -Werror \
+    -Inative/host_core/include native/host_core/tests/abi.c \
+    "$HOST_CORE_TEST_DIR/target/x86_64-unknown-linux-gnu/release/libnarwhal_host_core.a" \
+    -lpthread -ldl -lm -o "$HOST_CORE_TEST_DIR/c-abi"
+run "C host-core ABI witness" "$HOST_CORE_TEST_DIR/c-abi"
+run "Rust host-core patcher compilation" rustc +1.95.0 --edition=2024 --test \
+    blender_patches/apply_host_core.rs -o "$HOST_CORE_TEST_DIR/patcher"
+run "Rust host-core patcher tests" "$HOST_CORE_TEST_DIR/patcher"
+run "Rust host-core C++ witness compilation" rustc +1.95.0 --edition=2024 --test \
+    native/host_core/host/tests.rs -o "$HOST_CORE_TEST_DIR/cpp-abi"
+run "C++ host-core shim and real Rust ABI witness" "$HOST_CORE_TEST_DIR/cpp-abi"
+run "Rust host-core actual-host harness compilation" rustc +1.95.0 --edition=2024 --test \
+    native/host_core/host/actual_host.rs -o "$HOST_CORE_TEST_DIR/actual-host"
+run "Rust host-core actual-host trace admission" "$HOST_CORE_TEST_DIR/actual-host" --skip actual_gui
+if [[ -n "${NARWHAL_HOST_CORE_BLENDER:-}" ]]; then
+    # The Rust supervisor takes the shared GUI lock and signals only its owned child.
+    run "Native host-core owned GUI lifecycle" "$HOST_CORE_TEST_DIR/actual-host" --exact actual_gui --nocapture
+fi
+
 if [[ -n "${NARWHAL_BLENDER_SOURCE:-}" ]]; then
     run "Rust actual native preclose contract compilation" rustc +1.95.0 --edition=2021 --test \
         spike/test_preclose.rs -o "$PRECLOSE_TEST_DIR/native-contract"

@@ -426,7 +426,7 @@ def verify_lock_and_markers(appdir: Path, identity: JsonObject) -> None:
         if marker.get(key) != value:
             raise VerificationError(f"native runtime marker field {key!r} is inconsistent")
     patch_inputs = marker.get("patch_inputs")
-    expected_names = [
+    expected_names = sorted([
         "blender_patches/apply_app_drawn.py",
         "blender_patches/apply_cad_boundary_wires.py",
         "blender_patches/apply_deferred_first_present.py",
@@ -436,7 +436,23 @@ def verify_lock_and_markers(appdir: Path, identity: JsonObject) -> None:
         "blender_patches/apply_window_overlay.py",
         "blender_patches/narwhal3d_app_icon.svg",
         "blender_patches/narwhal3d_window_icons.json",
-    ]
+        "blender_patches/apply_host_core.rs",
+        "native/host_core/.gitignore",
+        "native/host_core/Cargo.toml",
+        "native/host_core/Cargo.lock",
+        "native/host_core/README.md",
+        "native/host_core/src/lib.rs",
+        "native/host_core/include/host_core.h",
+        "native/host_core/tests/abi.c",
+        "native/host_core/host/WM_narwhal_host_core.hh",
+        "native/host_core/host/wm_narwhal_host_core.cc",
+        "native/host_core/host/README.md",
+        "native/host_core/host/tests.rs",
+        "native/host_core/host/test_support/BKE_context.hh",
+        "native/host_core/host/test_support/BLI_threads.h",
+        "native/host_core/host/test_support/DNA_windowmanager_types.h",
+        "native/host_core/host/test_support/witness.cc",
+    ])
     if not isinstance(patch_inputs, list) or [item.get("path") for item in patch_inputs if isinstance(item, dict)] != expected_names:
         raise VerificationError("native runtime marker has an incomplete or unordered patch input list")
     aggregate = hashlib.sha256()
@@ -456,6 +472,8 @@ def verify_lock_and_markers(appdir: Path, identity: JsonObject) -> None:
     version_first_line = marker.get("version_first_line")
     if not isinstance(version_first_line, str) or not version_first_line.startswith("Narwhal 3D 5.2.2"):
         raise VerificationError("native runtime marker has the wrong version banner")
+    if not binary_contains(binary, b"NARWHAL_HOST_CORE_PILOT_V1"):
+        raise VerificationError("native runtime binary lacks the host-core pilot marker")
     if not binary_contains(binary, b" - Narwhal 3D") or not binary_contains(binary, b"Narwhal 3D quit"):
         raise VerificationError("native runtime binary lacks required Narwhal title/quit markers")
 

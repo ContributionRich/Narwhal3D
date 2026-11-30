@@ -257,7 +257,7 @@ if Path(sys.argv[0]).name == 'cargo' and 'build' in args and 'native/automation_
 if Path(sys.argv[0]).name == 'automation-test-driver':
     if env.get('HARNESS_FAIL_DRIVER_SUITE') == args[args.index('--suite') + 1]:
         sys.exit(7)
-if Path(sys.argv[0]).name == 'rustc' and '-o' in args:
+if Path(sys.argv[0]).name in ('rustc', 'cc') and '-o' in args:
     output = Path(args[args.index('-o') + 1])
     output.write_text(Path(sys.argv[0]).read_text())
     output.chmod(0o755)
@@ -277,7 +277,7 @@ class HarnessTests(unittest.TestCase):
         fake = '#!' + sys.executable + '\n' + FAKE_RUNTIME
         for rel in ('tools/blender-patched/blender',
                     'tools/blender-patched/5.2/python/bin/python3.13',
-                    'bin/cargo', 'bin/rustc', 'scripts/bootstrap_dev_linux.sh',
+                    'bin/cargo', 'bin/rustc', 'bin/cc', 'scripts/bootstrap_dev_linux.sh',
                     'scripts/build_blender_linux.sh', 'scripts/source_tools.sh', 'uishot.sh', 'spike/startup_layout_gui.sh'):
             path = self.root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -374,6 +374,9 @@ class HarnessTests(unittest.TestCase):
                         and Path(row['executable']).name == 'source_tools.sh']
             self.assertEqual(len(matching), 1, command)
         self.assertEqual(commands.count(['scripts/test_source_tools_host.py']), 1)
+        c_witness = [row for row in rows if 'native/host_core/tests/abi.c' in row['args']]
+        self.assertEqual(len(c_witness), 1, 'required host-core C ABI witness dispatch')
+        self.assertEqual(Path(c_witness[0]['executable']), self.root / 'bin/cc')
         target = str(self.root / 'native/automation_core/target')
         server = target + '/debug/narwhal-automation'
         native = [args for args in commands if 'native/automation_core/Cargo.toml' in args]

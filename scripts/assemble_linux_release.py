@@ -132,6 +132,22 @@ PATCH_INPUTS = (
     "blender_patches/narwhal3d_window_icons.json",
     "blender_patches/apply_window_overlay.py",
     "blender_patches/apply_preclose.rs",
+    "blender_patches/apply_host_core.rs",
+    "native/host_core/.gitignore",
+    "native/host_core/Cargo.toml",
+    "native/host_core/Cargo.lock",
+    "native/host_core/README.md",
+    "native/host_core/src/lib.rs",
+    "native/host_core/include/host_core.h",
+    "native/host_core/tests/abi.c",
+    "native/host_core/host/WM_narwhal_host_core.hh",
+    "native/host_core/host/wm_narwhal_host_core.cc",
+    "native/host_core/host/README.md",
+    "native/host_core/host/tests.rs",
+    "native/host_core/host/test_support/BKE_context.hh",
+    "native/host_core/host/test_support/BLI_threads.h",
+    "native/host_core/host/test_support/DNA_windowmanager_types.h",
+    "native/host_core/host/test_support/witness.cc",
 )
 VERSION_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]*\Z")
 REVISION_RE = re.compile(r"[0-9a-fA-F]{40}\Z")
@@ -392,6 +408,8 @@ def validate_lock_and_runtime(
         raise ReleaseError("native runtime binary lacks the Narwhal title marker")
     if not binary_contains(binary, b"Narwhal 3D quit"):
         raise ReleaseError("native runtime binary lacks the Narwhal quit marker")
+    if not binary_contains(binary, b"NARWHAL_HOST_CORE_PILOT_V1"):
+        raise ReleaseError("native runtime binary lacks the host-core pilot marker")
     dependency_probe = r'''
 import importlib.metadata
 import json

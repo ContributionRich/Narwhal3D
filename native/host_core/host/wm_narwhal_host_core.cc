@@ -1,0 +1,213 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "WM_narwhal_host_core.hh"
+#include "narwhal_host_core_abi.h"
+#include "BKE_context.hh"
+#include "BLI_threads.h"
+#include "DNA_windowmanager_types.h"
+#include <array>
+#include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <type_traits>
+
+static_assert(sizeof(NhConfig) == 16 && alignof(NhConfig) == alignof(uint64_t));
+static_assert(sizeof(NhEvent) == 32 && offsetof(NhEvent, object) == 8 &&
+              offsetof(NhEvent, kind) == 16 && offsetof(NhEvent, payload) == 24);
+static_assert(sizeof(NhSessionHandle) == 8 && sizeof(NhObjectHandle) == 8 &&
+              sizeof(NhCallbackHandle) == 8);
+static_assert(sizeof(NhSessionResult) == 12 && sizeof(NhObjectResult) == 12 &&
+              sizeof(NhCallbackResult) == 12);
+static_assert(offsetof(NhSessionResult, handle) == 4 &&
+              offsetof(NhObjectResult, handle) == 4 && offsetof(NhCallbackResult, handle) == 4);
+static_assert(std::is_standard_layout_v<NhEvent>);
+
+namespace blender {
+namespace {
+// NARWHAL_HOST_CORE_PILOT_V1: native opt-in foundation, not a full host API.
+constexpr const char *provenance = "NARWHAL_HOST_CORE_PILOT_V1";
+struct Pilot {
+  NhSessionHandle session{};
+  NhObjectHandle object{};
+  NhCallbackHandle callback{};
+  std::array<uintptr_t, 6> identities{};
+  uint64_t ticks = 0;
+  unsigned markers = 0;
+  unsigned invalidation_depth = 0;
+  bool active = false;
+  bool stopped = false;
+};
+Pilot pilot;
+void marker(const char *phase, int status, uint64_t value) noexcept
+{
+  // Bounded over the entire process, including errors and invalidations.
+  if (pilot.markers >= 16 ||
+      (pilot.markers >= 15 && std::strcmp(phase, "teardown") != 0)) {
+    return;
+  }
+  ++pilot.markers;
+  {
+    std::fprintf(stderr,
+                 "NARWHAL_HOST_CORE {\"schema\":1,\"phase\":\"%s\",\"status\":%d,"
+                 "\"value\":%llu,\"source\":\"%s\"}\n",
+                 phase, status, static_cast<unsigned long long>(value), provenance);
+    std::fflush(stderr);
+  }
+}
+extern "C" void receive(uintptr_t userdata, NhEvent event) noexcept
+{
+  try {
+    if (!BLI_thread_is_main() || userdata != 0) {
+      marker("callback_error", NH_FAILED, 0);
+      return;
+    }
+    // Only scalar values enter Rust or return here. No Blender pointer is borrowed.
+    if (event.payload <= 3) {
+      marker("event", NH_OK, event.payload);
+    }
+  }
+  catch (...) {
+    marker("callback_exception", NH_FAILED, 0);
+  }
+}
+void teardown() noexcept
+{
+  if (!pilot.active) {
+    return;
+  }
+  // Destroy is the drain fence for both object and callback. On failure retain
+  // state; callback code and userdata (zero) have process lifetime regardless.
+  const int status = nh_session_destroy(pilot.session);
+  marker("teardown", status, pilot.ticks);
+  if (status == NH_OK) {
+    pilot.active = false;
+    pilot.identities = {};
+  }
+}
+}
+bool WM_narwhal_host_core_invalidate_begin() noexcept
+{
+  try {
+    if (!BLI_thread_is_main()) {
+      return false;
+    }
+    if (pilot.invalidation_depth == std::numeric_limits<unsigned>::max()) {
+      return false;
+    }
+    if (pilot.active && pilot.object.slot != 0) {
+      const int status = nh_object_invalidate(pilot.session, pilot.object);
+      if (status != NH_OK) {
+        marker("invalidate_refused", status, pilot.ticks);
+        return false; // No state changed; no caller may free host resources.
+      }
+      pilot.object = {};
+      pilot.identities = {};
+      marker("invalidate", NH_OK, pilot.ticks);
+    }
+    ++pilot.invalidation_depth;
+    return true;
+  }
+  catch (...) {
+    marker("invalidate_exception", NH_FAILED, 0);
+    return false;
+  }
+}
+void WM_narwhal_host_core_invalidate_end() noexcept
+{
+  if (!BLI_thread_is_main()) {
+    return;
+  }
+  if (pilot.invalidation_depth != 0) {
+    --pilot.invalidation_depth;
+  }
+}
+#ifdef NARWHAL_HOST_CORE_TESTING
+NhSessionHandle WM_narwhal_host_core_test_session() noexcept { return pilot.session; }
+NhObjectHandle WM_narwhal_host_core_test_object() noexcept { return pilot.object; }
+#endif
+void WM_narwhal_host_core_tick(bContext *C) noexcept
+{
+  try {
+    // Check thread before accessing even process-local pilot state.
+    if (!BLI_thread_is_main()) {
+      return;
+    }
+    if (pilot.stopped || pilot.invalidation_depth != 0 || !C) {
+      return;
+    }
+    const char *enabled = std::getenv("NARWHAL_HOST_CORE_PILOT");
+    if (!enabled || std::strcmp(enabled, "1") != 0) {
+      return;
+    }
+    if (!pilot.active) {
+      const NhSessionResult s = nh_session_create({NH_ABI_VERSION, sizeof(NhConfig), 0});
+      if (s.status != NH_OK) {
+        marker("init", s.status, 0);
+        return;
+      }
+      pilot.session = s.handle;
+      pilot.active = true;
+      const NhCallbackResult cb = nh_callback_register(pilot.session, receive, 0);
+      if (cb.status != NH_OK) {
+        marker("init", cb.status, 0);
+        teardown();
+        return;
+      }
+      pilot.callback = cb.handle;
+      marker("init", NH_OK, 0);
+    }
+    wmWindowManager *wm = CTX_wm_manager(C);
+    wmWindow *win = CTX_wm_window(C);
+    // Integer identity tokens are compared only; never reconstructed/dereferenced.
+    // Supplemental polling only: explicit guarded file/window boundaries invalidate
+    // even if every identity is reused or changes and reverts between ticks.
+    const std::array<uintptr_t, 6> current = {
+        reinterpret_cast<uintptr_t>(CTX_data_main(C)),
+        reinterpret_cast<uintptr_t>(wm), reinterpret_cast<uintptr_t>(win),
+        reinterpret_cast<uintptr_t>(CTX_data_scene(C)),
+        reinterpret_cast<uintptr_t>(wm ? wm->runtime : nullptr),
+        reinterpret_cast<uintptr_t>(win ? win->runtime : nullptr)};
+    if (current != pilot.identities || pilot.object.slot == 0) {
+      if (pilot.object.slot != 0) {
+        const int status = nh_object_invalidate(pilot.session, pilot.object);
+        if (status != NH_OK) {
+          marker("invalidate_error", status, pilot.ticks);
+          return; // Never dispatch an old handle after an observed identity change.
+        }
+        pilot.object = {};
+        marker("invalidate", NH_OK, pilot.ticks);
+      }
+      const NhObjectResult object = nh_object_create(pilot.session);
+      if (object.status != NH_OK) {
+        marker("object_error", object.status, pilot.ticks);
+        return;
+      }
+      pilot.object = object.handle;
+      pilot.identities = current;
+    }
+    // OURS: kind 1 is a pilot tick; payload is a counter, not Blender event semantics.
+    const NhEvent event{NH_ABI_VERSION, sizeof(NhEvent), pilot.object, 1, 0, ++pilot.ticks};
+    const int status = nh_dispatch(pilot.session, event);
+    if (status != NH_OK) {
+      marker("dispatch_error", status, pilot.ticks);
+    }
+  }
+  catch (...) {
+    marker("tick_exception", NH_FAILED, 0);
+  }
+}
+void WM_narwhal_host_core_exit() noexcept
+{
+  try {
+    if (!BLI_thread_is_main()) {
+      return;
+    }
+    pilot.stopped = true;
+    teardown();
+  }
+  catch (...) {
+    marker("exit_exception", NH_FAILED, 0);
+  }
+}
+}
