@@ -6,7 +6,15 @@ _Static_assert(sizeof(NhSessionHandle) == 8, "handle ABI");
 _Static_assert(sizeof(NhTaskHandle) == 8, "task handle ABI");
 _Static_assert(sizeof(NhTaskResult) == 12 && offsetof(NhTaskResult, handle) == 4, "task result ABI");
 _Static_assert(sizeof(NhTaskReceipt) == 8 && sizeof(NhPumpResult) == 8, "task receipt ABI");
-static unsigned calls;
+_Static_assert(sizeof(NhDocumentHandle) == 8 && sizeof(NhWindowHandle) == 8, "typed handle ABI");
+_Static_assert(sizeof(NhDocumentResult) == 12 && sizeof(NhWindowResult) == 12, "typed result ABI");
+_Static_assert(sizeof(NhRedrawResult) == 8, "redraw result ABI");
+static unsigned calls, redraws;
+static int32_t redraw(uintptr_t data, NhWindowHandle window) {
+    assert(data == 71 && window.slot != 0);
+    ++redraws;
+    return NH_OK;
+}
 static NhSessionHandle own_session, other_session;
 static NhCallbackHandle own_callback;
 static void receive(uintptr_t data, NhEvent event) {
@@ -34,6 +42,17 @@ int main(void) {
     other_session = other.handle;
     NhObjectResult o = nh_object_create(s.handle);
     assert(o.status == NH_OK);
+    NhDocumentResult doc = nh_document_create(s.handle);
+    assert(doc.status == NH_OK);
+    NhWindowResult win = nh_window_create(s.handle, doc.handle);
+    assert(win.status == NH_OK);
+    assert(nh_redraw_request(s.handle, win.handle) == NH_OK);
+    assert(nh_redraw_request(s.handle, win.handle) == NH_OK);
+    NhRedrawResult drawn = nh_redraw_dispatch(s.handle, win.handle, redraw, 71);
+    assert(drawn.status == NH_OK && drawn.delivered == 1 && redraws == 1);
+    assert(nh_redraw_dispatch(s.handle, win.handle, redraw, 71).delivered == 0);
+    assert(nh_document_invalidate(s.handle, doc.handle) == NH_OK);
+    assert(nh_redraw_request(s.handle, win.handle) == NH_STALE);
     NhCallbackResult c = nh_callback_register(s.handle, receive, 19);
     assert(c.status == NH_OK);
     own_callback = c.handle;

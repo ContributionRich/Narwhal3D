@@ -154,6 +154,8 @@ fn validate(log: &str, enabled: bool) -> Result<(), String> {
                 | "task_event"
                 | "queue_cancelled"
                 | "queue_closed"
+                | "redraw_requested"
+                | "redraw_delivered"
         )
     }) {
         return Err(format!("unexpected pilot phase: {trace:?}"));
@@ -205,6 +207,23 @@ fn validate(log: &str, enabled: bool) -> Result<(), String> {
         m.phase == "queue_cancelled" && m.value == 4 && close_begin < m.line && m.line < close_end
     }) {
         return Err("no queued-task cancellation inside owned window close".into());
+    }
+    let requests: Vec<_> = trace
+        .iter()
+        .filter(|m| m.phase == "redraw_requested")
+        .collect();
+    let deliveries: Vec<_> = trace
+        .iter()
+        .filter(|m| m.phase == "redraw_delivered")
+        .collect();
+    if requests.len() != 1
+        || deliveries.len() != 1
+        || requests[0].value != 32
+        || deliveries[0].value != 1
+        || requests[0].line >= deliveries[0].line
+        || deliveries[0].line >= opened
+    {
+        return Err("no coalesced native worker redraw before owned window creation".into());
     }
     if trace.last().unwrap().line <= quit || trace.last().unwrap().value < 3 {
         return Err("teardown did not follow normal owned quit".into());
@@ -300,12 +319,15 @@ fn run_gui(
         .env("BLENDER_USER_SCRIPTS", work.join("scripts"))
         .env("BLENDER_USER_DATAFILES", work.join("datafiles"))
         .env_remove("NARWHAL_HOST_CORE_PILOT")
+        .env_remove("NARWHAL_HOST_CORE_REDRAW_PILOT")
         .current_dir(work)
         .stdin(Stdio::null())
         .stdout(output.try_clone().map_err(|e| e.to_string())?)
         .stderr(output);
     if enabled {
-        command.env("NARWHAL_HOST_CORE_PILOT", "1");
+        command
+            .env("NARWHAL_HOST_CORE_PILOT", "1")
+            .env("NARWHAL_HOST_CORE_REDRAW_PILOT", "1");
     }
     eprintln!(
         "owned host-core GUI: enabled={enabled}, log={}",
@@ -387,7 +409,7 @@ fn actual_gui() -> Result<(), String> {
     let enabled = run_gui(&binary, &resources, &scripts, &root.join("enabled"), true)?;
     validate(&enabled, true).map_err(|e| format!("{e}; logs={}", root.display()))?;
     eprintln!(
-        "host-core actual GUI PASS: default-off, queued callback, replacement cancellation, shutdown drain, owned secondary-window close; logs={}; primary-window close/Windows/macOS NOT QUALIFIED",
+        "host-core actual GUI PASS: default-off, queued callback, replacement cancellation, shutdown drain, owned secondary-window close, coalesced native worker redraw; logs={}; primary-window close/Windows/macOS NOT QUALIFIED",
         root.display()
     );
     Ok(())
@@ -420,6 +442,15 @@ fn trace_admission_rejects_faults() {
     );
     let good = good.replacen("NARWHAL_HOST_CORE_TEST replacement_begin", &format!(
         "NARWHAL_HOST_CORE_TEST window_opened\nNARWHAL_HOST_CORE_TEST window_close_begin\n{}NARWHAL_HOST_CORE_TEST window_close_end\nNARWHAL_HOST_CORE_TEST replacement_begin", marker("queue_cancelled", 0, 4)), 1);
+    let good = good.replacen(
+        "NARWHAL_HOST_CORE_TEST window_opened",
+        &format!(
+            "{}{}NARWHAL_HOST_CORE_TEST window_opened",
+            marker("redraw_requested", 0, 32),
+            marker("redraw_delivered", 0, 1)
+        ),
+        1,
+    );
     assert!(validate(&good, true).is_ok());
     assert!(validate(&good, false).is_err());
     let no_window_cancel = good.replacen(&marker("queue_cancelled", 0, 4), "", 1);
@@ -438,6 +469,8 @@ fn trace_admission_rejects_faults() {
         "task_event",
         "queue_cancelled",
         "queue_closed",
+        "redraw_requested",
+        "redraw_delivered",
     ] {
         let faulty = good
             .lines()

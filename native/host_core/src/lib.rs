@@ -49,8 +49,17 @@ struct Entry<T> {
     generation: u32,
     value: T,
 }
+#[derive(Clone, Copy)]
+enum HostObject {
+    Generic,
+    Document,
+    Window {
+        document: services::DocumentHandle,
+        redraw: bool,
+    },
+}
 struct Session {
-    objects: Vec<Option<Entry<()>>>,
+    objects: Vec<Option<Entry<HostObject>>>,
     callbacks: Vec<Option<Entry<(Callback, usize)>>>,
     in_flight: bool,
     tasks: Vec<Option<Entry<scheduler::Task>>>,
@@ -127,6 +136,7 @@ result!(ObjectResult, ObjectHandle);
 result!(CallbackResult, CallbackHandle);
 
 pub mod scheduler;
+pub mod services;
 #[no_mangle]
 pub extern "C" fn nh_session_create(c: Config) -> SessionResult {
     let mut handle = SessionHandle::default();
@@ -176,7 +186,7 @@ pub extern "C" fn nh_object_create(h: SessionHandle) -> ObjectResult {
             Ok(s) => s,
             Err(status) => return status,
         };
-        let Some(slot) = insert(&mut s.objects, OBJECTS, generation, ()) else {
+        let Some(slot) = insert(&mut s.objects, OBJECTS, generation, HostObject::Generic) else {
             return CAPACITY;
         };
         handle = ObjectHandle { slot, generation };
@@ -191,7 +201,10 @@ pub extern "C" fn nh_object_invalidate(h: SessionHandle, object: ObjectHandle) -
             Ok(s) => s,
             Err(status) => return status,
         };
-        if get(&mut s.objects, object.slot, object.generation).is_none() {
+        if !matches!(
+            get(&mut s.objects, object.slot, object.generation),
+            Some(HostObject::Generic)
+        ) {
             return STALE;
         }
         s.objects[object.slot as usize - 1] = None;
@@ -264,7 +277,10 @@ pub extern "C" fn nh_dispatch(h: SessionHandle, event: Event) -> i32 {
             Ok(s) => s,
             Err(status) => return status,
         };
-        if get(&mut s.objects, event.object.slot, event.object.generation).is_none() {
+        if !matches!(
+            get(&mut s.objects, event.object.slot, event.object.generation),
+            Some(HostObject::Generic)
+        ) {
             return STALE;
         }
         for (dest, source) in snapshot.iter_mut().zip(&s.callbacks) {

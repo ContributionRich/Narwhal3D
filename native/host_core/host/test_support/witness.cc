@@ -1,13 +1,40 @@
 #include "WM_narwhal_host_core.hh"
 #include "BKE_context.hh"
 #include "DNA_windowmanager_types.h"
+#include "WM_api.hh"
 #include <cstdlib>
 #include <cstring>
 #include <cassert>
 using namespace blender;
 bool test_main_thread = true;
 static unsigned fake_frees = 0;
+static unsigned redraw_calls = 0;
+void blender::WM_event_add_notifier_ex(wmWindowManager *wm, const wmWindow *win,
+                                      unsigned int type, void *reference)
+{
+  assert(test_main_thread && wm && win && type == NC_WINDOW && !reference);
+  ++redraw_calls;
+}
 static unsigned poll_busy = 0, release_busy = 0;
+static unsigned register_busy = 0, close_busy = 0, destroy_busy = 0;
+extern "C" NhCallbackResult __real_nh_callback_register(NhSessionHandle, NhCallback, uintptr_t);
+extern "C" int __real_nh_tasks_close(NhSessionHandle);
+extern "C" int __real_nh_session_destroy(NhSessionHandle);
+extern "C" NhCallbackResult __wrap_nh_callback_register(NhSessionHandle h, NhCallback cb, uintptr_t u)
+{
+  if (register_busy != 0) { --register_busy; return {NH_BUSY, {}}; }
+  return __real_nh_callback_register(h, cb, u);
+}
+extern "C" int __wrap_nh_tasks_close(NhSessionHandle h)
+{
+  if (close_busy != 0) { --close_busy; return NH_BUSY; }
+  return __real_nh_tasks_close(h);
+}
+extern "C" int __wrap_nh_session_destroy(NhSessionHandle h)
+{
+  if (destroy_busy != 0) { --destroy_busy; return NH_BUSY; }
+  return __real_nh_session_destroy(h);
+}
 static unsigned scheduled_calls = 0;
 extern "C" void count_scheduled(uintptr_t, NhEvent event) noexcept
 {
@@ -24,6 +51,20 @@ extern "C" int __wrap_nh_task_release(NhSessionHandle h, NhTaskHandle t)
 {
   if (release_busy != 0) { --release_busy; return NH_BUSY; }
   return __real_nh_task_release(h, t);
+}
+static void lifecycle_retry_case(bContext &c, bool destroy)
+{
+  register_busy = 1;
+  WM_narwhal_host_core_tick(&c);
+  const NhSessionHandle session = WM_narwhal_host_core_test_session();
+  assert(session.slot != 0 && WM_narwhal_host_core_test_object().slot == 0);
+  WM_narwhal_host_core_tick(&c);
+  assert(WM_narwhal_host_core_test_object().slot != 0);
+  if (destroy) { destroy_busy = 1; } else { close_busy = 1; }
+  assert(!WM_narwhal_host_core_exit());
+  WM_narwhal_host_core_tick(&c); // Stopped sessions still retry nonblocking drain.
+  assert(nh_tasks_pump(session, 1).status == NH_STALE);
+  assert(WM_narwhal_host_core_exit());
 }
 static void fake_destructive_boundary();
 static void contention_case(bContext &c)
@@ -67,6 +108,33 @@ extern "C" void busy_callback(uintptr_t, NhEvent) noexcept
   const unsigned before = fake_frees;
   fake_destructive_boundary();
   assert(fake_frees == before); // BUSY must not authorize freeing anything.
+}
+static void redraw_case(bContext &c)
+{
+  setenv("NARWHAL_HOST_CORE_REDRAW_PILOT", "1", 1);
+  c.wm->windows.first = c.win;
+  c.win = nullptr; // Match real WM main-loop context outside window handlers.
+  WM_narwhal_host_core_tick(&c);
+  assert(redraw_calls == 1); // 32 worker requests coalesce into one native notifier.
+  const NhSessionHandle session = WM_narwhal_host_core_test_session();
+  const NhWindowHandle window = WM_narwhal_host_core_test_window();
+  const NhDocumentHandle document = WM_narwhal_host_core_test_document();
+  WM_narwhal_host_core_tick(&c);
+  assert(redraw_calls == 1);
+  test_main_thread = false;
+  assert(nh_redraw_request(session, window) == NH_OK);
+  WM_narwhal_host_core_tick(&c);
+  assert(redraw_calls == 1);
+  test_main_thread = true;
+  WM_narwhal_host_core_tick(&c);
+  assert(redraw_calls == 2);
+  fake_destructive_boundary();
+  assert(nh_redraw_request(session, window) == NH_STALE);
+  assert(nh_window_create(session, document).status == NH_STALE);
+  WM_narwhal_host_core_tick(&c);
+  assert(redraw_calls == 2);
+  WM_narwhal_host_core_exit();
+  assert(nh_redraw_request(session, WM_narwhal_host_core_test_window()) == NH_STALE);
 }
 static void lifetime_case(bContext &c, wmWindowManager &wm)
 {
@@ -137,7 +205,7 @@ int main(int argc, char **argv) {
   wmWindowManager wm{};
   wmWindow win{};
   bContext c{nullptr, &wm, &win, nullptr};
-  if (argc == 2 && (std::strcmp(argv[1], "enabled") == 0 || std::strcmp(argv[1], "stress") == 0 || std::strcmp(argv[1], "lifetime") == 0 || std::strcmp(argv[1], "contention") == 0)) {
+  if (argc == 2 && (std::strcmp(argv[1], "enabled") == 0 || std::strcmp(argv[1], "stress") == 0 || std::strcmp(argv[1], "lifetime") == 0 || std::strcmp(argv[1], "contention") == 0 || std::strcmp(argv[1], "redraw") == 0 || std::strcmp(argv[1], "close_retry") == 0 || std::strcmp(argv[1], "destroy_retry") == 0)) {
     setenv("NARWHAL_HOST_CORE_PILOT", "1", 1);
   } else {
     unsetenv("NARWHAL_HOST_CORE_PILOT");
@@ -146,6 +214,14 @@ int main(int argc, char **argv) {
   blender::WM_narwhal_host_core_tick(&c);
   blender::WM_narwhal_host_core_exit();
   test_main_thread = true;
+  if (argc == 2 && (std::strcmp(argv[1], "close_retry") == 0 || std::strcmp(argv[1], "destroy_retry") == 0)) {
+    lifecycle_retry_case(c, std::strcmp(argv[1], "destroy_retry") == 0);
+    return 0;
+  }
+  if (argc == 2 && std::strcmp(argv[1], "redraw") == 0) {
+    redraw_case(c);
+    return 0;
+  }
   if (argc == 2 && std::strcmp(argv[1], "contention") == 0) {
     contention_case(c);
     return 0;

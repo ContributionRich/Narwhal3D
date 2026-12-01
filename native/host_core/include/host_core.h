@@ -66,6 +66,29 @@ int32_t nh_task_cancel(NhSessionHandle session, NhTaskHandle task);
 int32_t nh_task_release(NhSessionHandle session, NhTaskHandle task);
 int32_t nh_tasks_close(NhSessionHandle session);
 NhPumpResult nh_tasks_pump(NhSessionHandle session, uint32_t budget);
+/* Typed scopes share the 64-object/session registry, not host addresses. Window
+ * handles belong to one document scope; document invalidation atomically removes
+ * its windows. They are rejected by generic event/object APIs, even if cast.
+ * Requests coalesce per window and may be published by workers. Only the owning
+ * host thread dispatches. Success acknowledges notifier acceptance, NOT rendering.
+ * Failed hooks retain the request. Requests accepted with NH_OK during delivery
+ * survive the hook; NH_BUSY means the producer must retain/retry its intent.
+ * Callback is synchronous, never unwinds, and runs outside registry locks under
+ * the same in-flight fence. Close also discards pending redraws/rejects requests.
+ * The document scope is a lifetime token, not document/geometry/Undo authority. */
+typedef struct { uint32_t slot, generation; } NhDocumentHandle;
+typedef struct { uint32_t slot, generation; } NhWindowHandle;
+typedef struct { int32_t status; NhDocumentHandle handle; } NhDocumentResult;
+typedef struct { int32_t status; NhWindowHandle handle; } NhWindowResult;
+typedef struct { int32_t status; uint32_t delivered; } NhRedrawResult;
+typedef int32_t (*NhRedrawCallback)(uintptr_t userdata, NhWindowHandle window);
+NhDocumentResult nh_document_create(NhSessionHandle session);
+NhWindowResult nh_window_create(NhSessionHandle session, NhDocumentHandle document);
+int32_t nh_document_invalidate(NhSessionHandle session, NhDocumentHandle document);
+int32_t nh_window_invalidate(NhSessionHandle session, NhWindowHandle window);
+int32_t nh_redraw_request(NhSessionHandle session, NhWindowHandle window);
+NhRedrawResult nh_redraw_dispatch(NhSessionHandle session, NhWindowHandle window,
+                                 NhRedrawCallback callback, uintptr_t userdata);
 #ifdef __cplusplus
 }
 #endif

@@ -1,8 +1,9 @@
 # Native Blender #215 opt-in pilot
 
 This is a native event-loop/lifetime pilot, **not a completed host API**.
-A bounded scalar-event scheduling pilot is implemented; general redraw, typed
-window/document services and document-edit services remain unimplemented.
+Bounded scalar-event scheduling, typed lifetime scopes and coalesced native redraw
+are implemented as opt-in pilots. General window discovery, interruptible wakeup,
+document-edit services and Python-free application startup remain unimplemented.
 No geometry/document edits, Python registration, or borrowed Blender pointers cross
 the Rust ABI. Integer pointer identity tokens stay in C++ and are never dereferenced.
 
@@ -64,8 +65,13 @@ forward-declares `blender::bContext`, matching the actual BKE context namespace;
 the fake headers model that namespace as well. Real source headers are
 `DNA_windowmanager_types.h` and `BLI_threads.h`.
 
-`WM_exit_ex` stops the pilot and destroys its session before exit handlers or host
-resource release. Failed teardown does not free callback code/userdata (both have
+`WM_exit` and `WM_exit_ex` require the pilot's boolean drain fence before process
+exit, exit handlers or host resource release. The patcher migrates the exact older
+unguarded `WM_exit_ex` entry and rejects altered or duplicate hooks. It also
+removes `WM_exit`'s incompatible `ATTR_NORETURN` declaration through an exact
+preflighted edit, so drain refusal does not violate the compiler contract. Stopped ticks
+retry incomplete nonblocking drain, and initialization separately retries incomplete
+callback registration. A refused Exit action is not automatically reissued. Failed teardown does not free callback code/userdata (both have
 process lifetime); statuses are emitted, never interpreted as a successful drain.
 C++ exception boundaries catch all exceptions; callbacks never unwind into Rust.
 Rust panic/OOM remains fail-stop according to the core contract.
@@ -104,6 +110,20 @@ identical/reverted host identities. Replacing the file entry-point refusal with
 `if (false)` made the patcher lifetime-hook contract RED. Both producer files
 were restored and the focused tests rerun green. No new closure filenames or
 fake headers were introduced by this revision.
+
+## Native redraw qualification
+
+`NARWHAL_HOST_CORE_REDRAW_PILOT=1` adds one owned native worker burst: 32 accepted
+requests coalesce into one main-thread `NC_WINDOW` notifier. No Python registration
+or worker-side Blender call is involved. The host stores native pointers only for
+synchronous delivery; Rust sees checked document/window generations and scalar results.
+When WM context has no active window, C++ resolves a live window-manager list entry.
+The native witness covers this actual main-loop context shape, stale typed handles,
+off-thread refusal, coalescing, and no further notifier after destruction.
+
+Normal WM iteration already polls without OS-event waiting and requests a 5ms idle
+sleep; this services worker requests without a new GHOST event. Long main-thread
+operations can still delay dispatch. No interruptible wakeup/latency guarantee is claimed.
 
 ## Actual-host qualification
 

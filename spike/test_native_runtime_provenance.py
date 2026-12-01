@@ -42,6 +42,9 @@ HOST_INPUTS = (
     "native/host_core/src/lib.rs",
     "native/host_core/src/scheduler.rs",
     "native/host_core/tests/scheduler.rs",
+    "native/host_core/src/services.rs",
+    "native/host_core/tests/services.rs",
+    "native/host_core/host/test_support/WM_api.hh",
     "native/host_core/include/host_core.h",
     "native/host_core/tests/abi.c",
     "native/host_core/host/WM_narwhal_host_core.hh",
@@ -146,8 +149,9 @@ def main():
             write(path, text)
             self.preclose_originals[name] = text
         host_fixtures = {
+            "windowmanager/WM_api.hh": 'void WM_exit(bContext *C, int exit_code) ATTR_NORETURN;\n',
             "windowmanager/intern/wm_event_system.cc": '#include "WM_api.hh"\nvoid wm_event_do_handlers(bContext *C)\n{\n}\n',
-            "windowmanager/intern/wm_init_exit.cc": '#include "WM_api.hh"\nvoid WM_exit_ex(bContext *C, const bool do_python_exit, const bool do_user_exit_actions)\n{\n}\n',
+            "windowmanager/intern/wm_init_exit.cc": '#include "WM_api.hh"\nvoid WM_exit_ex(bContext *C, const bool do_python_exit, const bool do_user_exit_actions)\n{\n}\nvoid WM_exit(bContext *C, const int exit_code)\n{\n}\n',
             "windowmanager/intern/wm_window.cc": 'void wm_window_free(bContext *C, wmWindowManager *wm, wmWindow *win)\n{\n}\nvoid wm_window_close(bContext *C, wmWindowManager *wm, wmWindow *win)\n{\n}\n',
             "windowmanager/intern/wm.cc": '#include "WM_api.hh"\nvoid wm_close_and_free(bContext *C, wmWindowManager *wm)\n{\n}\n',
             "windowmanager/intern/wm_files.cc": '#include "WM_api.hh"\nbool WM_file_read(bContext *C,\n                  const char *filepath,\n                  const bool use_scripts_autoexec_check,\n                  ReportList *reports)\n{\n}\nvoid wm_homefile_read_ex(bContext *C,\n                         const wmHomeFileRead_Params *params_homefile,\n                         ReportList *reports,\n                         wmFileReadPost_Params **r_params_file_read_post)\n{\n}\n',

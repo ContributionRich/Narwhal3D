@@ -24,7 +24,8 @@ on every child operation. Destroy invalidates all children; object invalidation
 rejects future events, even after slot reuse. Handles are not persistent across
 processes, security capabilities, pointers or serialization identifiers.
 
-Bounds: 16 concurrent sessions, 64 objects/session, 32 callbacks/session. Storage
+Bounds: 16 concurrent sessions, 64 shared object/document/window slots per session,
+32 callbacks/session. Storage
 uses bounded-length Vecs, allocated on demand; this is not allocation-free or a
 hard real-time API. Failed attempts may consume generation numbers.
 
@@ -89,9 +90,9 @@ new generations. Released slots never revive old handles.
 Object invalidation cancels that object's queued work before host resource release.
 Session destruction drops all tasks/receipts. Code and userdata still require the
 existing unregister/destroy fence. Host owns main-thread pumping; Rust's portable
-entry point cannot establish Blender thread identity. There is no wall-clock
-preemption, background wakeup service, task-specific callback result, general
-redraw API, typed window/document service or Python-free application startup yet.
+entry point cannot establish Blender thread identity. There is no wall-clock preemption, interruptible background wakeup,
+task-specific callback result, native document-edit service or Python-free
+application startup yet. Typed lifetime/redraw services are described below.
 Concurrent pumps can interleave between events and return partial progress with
 BUSY/STALE; this is not an atomic command batch or another Undo history.
 
@@ -100,6 +101,54 @@ replacement cancels it; normal quit closes the queue before session destruction.
 Receipt cleanup retries after transient contention without replaying completed
 work or retaining already-invalidated object handles. The native witness injects
 poll/release contention through linker wrappers, not production fault hooks.
+
+## Typed lifetime and redraw service (#233, second slice)
+
+`src/services.rs` adds distinct document/window handles to the **same** generation
+registry. The stored variant is checked, not merely the C/Rust type: a cast cannot
+route a window through generic object invalidation, event dispatch or task submission.
+Each window belongs to a document lifetime scope. Invalidating that document removes
+all its windows atomically; window invalidation affects only that window. These are
+process-local lifetime tokens, not saved document IDs, geometry authority or Undo.
+
+`nh_redraw_request` is worker-callable and coalesces accepted requests into one bit
+per live window. `NH_BUSY` means the producer must retain/retry its intent. Owning-thread
+`nh_redraw_dispatch` clears that bit before a synchronous fenced hook, then releases
+the registry lock. Requests returning `NH_OK` during delivery survive for later delivery.
+Failure returns `NH_FAILED` and restores the request. Success acknowledges native
+notifier acceptance, **not** a rendered frame. Queue close rejects new redraws and
+clears pending bits. Callback code/userdata remain borrowed only through the call.
+
+The C++ pilot maps only its current native window/document scope, conservatively
+invalidating it at existing file/window boundaries. Main-loop context may lack an
+active window: it resolves a live manager window-list entry on the main thread.
+No saved pointer is interpreted by Rust. The redraw hook invokes the native
+`WM_event_add_notifier_ex(..., NC_WINDOW, nullptr)`; the screen listener tags redraw.
+`NARWHAL_HOST_CORE_REDRAW_PILOT=1` enables a one-shot owned native worker burst of
+32 requests, joined before delivery. It is qualification scaffolding, not a general
+background worker manager or a completed plugin/window-discovery SDK.
+
+SOURCE-MEASURED: Blender's `WM_main` calls handlers unconditionally; its event
+processing uses `processEvents(false)` and requests a 5000us idle sleep. Normal idle
+polling therefore services accepted worker requests without an input event or unsafe
+cross-thread GHOST calls. This is **not a 5ms latency guarantee**; long handlers,
+blocking APIs and nested loops can delay service. Interruptible wakeup remains open.
+
+Initialization retries incomplete callback registration. Shutdown returns a boolean
+drain fence; both native exit entrypoints refuse host cleanup/process exit on failure.
+The checked patch also removes the incompatible `ATTR_NORETURN` declaration from
+`WM_exit`; refusing drain must not introduce a non-returning-function return.
+Stopped ticks retry retained drain state without spinning. This does not automatically
+reissue a refused application Exit action; the caller may retry after draining.
+No dynamic unloading is qualified. The native witness injects registration, close,
+and destroy contention, in addition to receipt cleanup contention.
+
+The rebuilt Linux/software-OpenGL candidate passed default-off isolation, 32 native
+worker requests coalesced into one main-thread notifier, secondary-window close,
+file replacement and normal shutdown. Rust/C/C++ tests passed. Producer mutations
+breaking document cascade, failed redraw retry, notifier invocation and stopped
+drain retry went RED; restored tests passed. Exit-hook/declaration consistency
+mutations also went RED. Installed applications/releases remain unchanged.
 
 ## Validation (run from this directory)
 

@@ -4,6 +4,7 @@
 #include "BKE_context.hh"
 #include "BLI_threads.h"
 #include "DNA_windowmanager_types.h"
+#include "WM_api.hh"
 #include <array>
 #include <cstddef>
 #include <cstdio>
@@ -11,6 +12,7 @@
 #include <cstring>
 #include <limits>
 #include <type_traits>
+#include <thread>
 
 static_assert(sizeof(NhConfig) == 16 && alignof(NhConfig) == alignof(uint64_t));
 static_assert(sizeof(NhEvent) == 32 && offsetof(NhEvent, object) == 8 &&
@@ -25,6 +27,9 @@ static_assert(std::is_standard_layout_v<NhEvent>);
 static_assert(sizeof(NhTaskHandle) == 8 && sizeof(NhTaskResult) == 12 &&
               offsetof(NhTaskResult, handle) == 4);
 static_assert(sizeof(NhTaskReceipt) == 8 && sizeof(NhPumpResult) == 8);
+static_assert(sizeof(NhDocumentHandle) == 8 && sizeof(NhWindowHandle) == 8 &&
+              sizeof(NhDocumentResult) == 12 && sizeof(NhWindowResult) == 12 &&
+              sizeof(NhRedrawResult) == 8);
 
 namespace blender {
 namespace {
@@ -35,6 +40,11 @@ struct Pilot {
   NhObjectHandle object{};
   NhCallbackHandle callback{};
   NhTaskHandle pending{};
+  NhDocumentHandle document{};
+  NhWindowHandle window{};
+  wmWindowManager *redraw_manager = nullptr;
+  wmWindow *redraw_window = nullptr;
+  bool redraw_requested = false;
   uint64_t task_events = 0;
   std::array<uintptr_t, 6> identities{};
   uint64_t ticks = 0;
@@ -81,6 +91,40 @@ extern "C" void receive(uintptr_t userdata, NhEvent event) noexcept
     marker("callback_exception", NH_FAILED, 0);
   }
 }
+extern "C" int redraw(uintptr_t userdata, NhWindowHandle window) noexcept
+{
+  try {
+    if (!BLI_thread_is_main() || userdata != 0 || !pilot.redraw_manager ||
+        !pilot.redraw_window || window.slot != pilot.window.slot ||
+        window.generation != pilot.window.generation) {
+      return NH_FAILED;
+    }
+    // Native screen listener handles NC_WINDOW by setting screen->do_draw.
+    // Only C++ owns the borrowed pointers, for this synchronous fenced call.
+    WM_event_add_notifier_ex(pilot.redraw_manager, pilot.redraw_window, NC_WINDOW, nullptr);
+    marker("redraw_delivered", NH_OK, 1);
+    return NH_OK;
+  }
+  catch (...) {
+    return NH_FAILED;
+  }
+}
+int invalidate_scopes() noexcept
+{
+  if (pilot.object.slot != 0) {
+    const int status = nh_object_invalidate(pilot.session, pilot.object);
+    if (status != NH_OK) { return status; }
+    pilot.object = {};
+    pilot.identities = {};
+  }
+  if (pilot.document.slot != 0) {
+    const int status = nh_document_invalidate(pilot.session, pilot.document);
+    if (status != NH_OK) { return status; }
+    pilot.document = {};
+    pilot.window = {};
+  }
+  return NH_OK;
+}
 bool release_terminal() noexcept
 {
   if (pilot.pending.slot == 0) {
@@ -100,17 +144,17 @@ bool release_terminal() noexcept
   }
   return true;
 }
-void teardown() noexcept
+bool teardown() noexcept
 {
   if (!pilot.active) {
-    return;
+    return true;
   }
   // Destroy is the drain fence for both object and callback. On failure retain
   // state; callback code and userdata (zero) have process lifetime regardless.
   const int closed = nh_tasks_close(pilot.session);
   if (closed != NH_OK) {
     marker("queue_close_error", closed, pilot.ticks);
-    return;
+    return false;
   }
   if (pilot.pending.slot != 0) {
     const NhTaskReceipt receipt = nh_task_poll(pilot.session, pilot.pending);
@@ -127,7 +171,11 @@ void teardown() noexcept
     pilot.identities = {};
     pilot.object = {};
     pilot.pending = {};
+    pilot.document = {};
+    pilot.window = {};
+    pilot.callback = {};
   }
+  return status == NH_OK;
 }
 }
 bool WM_narwhal_host_core_invalidate_begin() noexcept
@@ -139,16 +187,13 @@ bool WM_narwhal_host_core_invalidate_begin() noexcept
     if (pilot.invalidation_depth == std::numeric_limits<unsigned>::max()) {
       return false;
     }
-    if (pilot.active && pilot.object.slot != 0) {
-      const int status = nh_object_invalidate(pilot.session, pilot.object);
+    if (pilot.active && (pilot.object.slot != 0 || pilot.document.slot != 0)) {
+      const int status = invalidate_scopes();
       if (status != NH_OK) {
         marker("invalidate_refused", status, pilot.ticks);
-        return false; // No state changed; no caller may free host resources.
+        return false; // Retain partial invalidation progress; forbid host resource release.
       }
-      // Invalidation has committed. Record it before retryable receipt cleanup;
-      // a BUSY cleanup must never leave the host retrying a stale object forever.
-      pilot.object = {};
-      pilot.identities = {};
+      // Each successful invalidation was recorded before retryable cleanup.
       release_terminal();
       marker("invalidate", NH_OK, pilot.ticks);
     }
@@ -172,6 +217,8 @@ void WM_narwhal_host_core_invalidate_end() noexcept
 #ifdef NARWHAL_HOST_CORE_TESTING
 NhSessionHandle WM_narwhal_host_core_test_session() noexcept { return pilot.session; }
 NhObjectHandle WM_narwhal_host_core_test_object() noexcept { return pilot.object; }
+NhDocumentHandle WM_narwhal_host_core_test_document() noexcept { return pilot.document; }
+NhWindowHandle WM_narwhal_host_core_test_window() noexcept { return pilot.window; }
 #endif
 void WM_narwhal_host_core_tick(bContext *C) noexcept
 {
@@ -180,7 +227,11 @@ void WM_narwhal_host_core_tick(bContext *C) noexcept
     if (!BLI_thread_is_main()) {
       return;
     }
-    if (pilot.stopped || pilot.invalidation_depth != 0 || !C) {
+    if (pilot.stopped) {
+      teardown(); // Nonblocking drain retry after transient contention.
+      return;
+    }
+    if (pilot.invalidation_depth != 0 || !C) {
       return;
     }
     const char *enabled = std::getenv("NARWHAL_HOST_CORE_PILOT");
@@ -195,17 +246,21 @@ void WM_narwhal_host_core_tick(bContext *C) noexcept
       }
       pilot.session = s.handle;
       pilot.active = true;
+    }
+    if (pilot.callback.slot == 0) {
       const NhCallbackResult cb = nh_callback_register(pilot.session, receive, 0);
       if (cb.status != NH_OK) {
         marker("init", cb.status, 0);
-        teardown();
-        return;
+        return; // Retain the allocated session and retry registration next tick.
       }
       pilot.callback = cb.handle;
       marker("init", NH_OK, 0);
     }
     wmWindowManager *wm = CTX_wm_manager(C);
     wmWindow *win = CTX_wm_window(C);
+    // The WM main-loop context may have no active window outside handlers.
+    // Resolve a live native list entry on the owning thread, never a saved address.
+    if (!win && wm) { win = static_cast<wmWindow *>(wm->windows.first); }
     // Integer identity tokens are compared only; never reconstructed/dereferenced.
     // Supplemental polling only: explicit guarded file/window boundaries invalidate
     // even if every identity is reused or changes and reverts between ticks.
@@ -216,14 +271,12 @@ void WM_narwhal_host_core_tick(bContext *C) noexcept
         reinterpret_cast<uintptr_t>(wm ? wm->runtime : nullptr),
         reinterpret_cast<uintptr_t>(win ? win->runtime : nullptr)};
     if (current != pilot.identities || pilot.object.slot == 0) {
-      if (pilot.object.slot != 0) {
-        const int status = nh_object_invalidate(pilot.session, pilot.object);
+      if (pilot.object.slot != 0 || pilot.document.slot != 0) {
+        const int status = invalidate_scopes();
         if (status != NH_OK) {
           marker("invalidate_error", status, pilot.ticks);
           return; // Never dispatch an old handle after an observed identity change.
         }
-        pilot.object = {};
-        pilot.identities = {};
         marker("invalidate", NH_OK, pilot.ticks);
       }
       if (!release_terminal()) {
@@ -236,6 +289,17 @@ void WM_narwhal_host_core_tick(bContext *C) noexcept
       }
       pilot.object = object.handle;
       pilot.identities = current;
+    }
+    if (!wm || !win) { return; }
+    if (pilot.document.slot == 0) {
+      const NhDocumentResult document = nh_document_create(pilot.session);
+      if (document.status != NH_OK) { return; }
+      pilot.document = document.handle;
+    }
+    if (pilot.window.slot == 0) {
+      const NhWindowResult window = nh_window_create(pilot.session, pilot.document);
+      if (window.status != NH_OK) { return; }
+      pilot.window = window.handle;
     }
     // OURS: kind 1 is a pilot tick; payload is a counter, not Blender event semantics.
     const NhEvent event{NH_ABI_VERSION, sizeof(NhEvent), pilot.object, 1, 0, ++pilot.ticks};
@@ -268,22 +332,45 @@ void WM_narwhal_host_core_tick(bContext *C) noexcept
       return;
     }
     pilot.pending = submitted.handle;
+    const char *redraw_enabled = std::getenv("NARWHAL_HOST_CORE_REDRAW_PILOT");
+    if (redraw_enabled && std::strcmp(redraw_enabled, "1") == 0 && !pilot.redraw_requested) {
+      const NhSessionHandle session = pilot.session;
+      const NhWindowHandle window = pilot.window;
+      int request_status = NH_OK;
+      std::thread producer([session, window, &request_status]() {
+        for (unsigned i = 0; i < 32; ++i) {
+          request_status = nh_redraw_request(session, window);
+          if (request_status != NH_OK) { break; }
+        }
+      });
+      producer.join();
+      if (request_status != NH_OK) { return; }
+      pilot.redraw_requested = true;
+      marker("redraw_requested", NH_OK, 32);
+    }
+    pilot.redraw_manager = wm;
+    pilot.redraw_window = win;
+    const NhRedrawResult drawn = nh_redraw_dispatch(pilot.session, pilot.window, redraw, 0);
+    pilot.redraw_manager = nullptr;
+    pilot.redraw_window = nullptr;
+    if (drawn.status != NH_OK) { marker("redraw_error", drawn.status, 0); }
   }
   catch (...) {
     marker("tick_exception", NH_FAILED, 0);
   }
 }
-void WM_narwhal_host_core_exit() noexcept
+bool WM_narwhal_host_core_exit() noexcept
 {
   try {
     if (!BLI_thread_is_main()) {
-      return;
+      return false;
     }
     pilot.stopped = true;
-    teardown();
+    return teardown();
   }
   catch (...) {
     marker("exit_exception", NH_FAILED, 0);
+    return false;
   }
 }
 }

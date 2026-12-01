@@ -65,7 +65,10 @@ pub extern "C" fn nh_task_submit(h: SessionHandle, event: Event) -> TaskResult {
         if !s.accepting_tasks {
             return CLOSED;
         }
-        if get(&mut s.objects, event.object.slot, event.object.generation).is_none() {
+        if !matches!(
+            get(&mut s.objects, event.object.slot, event.object.generation),
+            Some(HostObject::Generic)
+        ) {
             return STALE;
         }
         if s.tasks.len() == TASK_LIMIT && s.tasks.iter().all(Option::is_some) {
@@ -147,6 +150,7 @@ pub extern "C" fn nh_tasks_close(h: SessionHandle) -> i32 {
             Err(e) => return e,
         };
         s.accepting_tasks = false;
+        services::clear_redraws(s);
         for task in s.tasks.iter_mut().flatten() {
             if task.value.state == QUEUED {
                 task.value.state = CANCELLED;

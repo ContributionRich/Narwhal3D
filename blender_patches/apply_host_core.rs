@@ -43,17 +43,23 @@ fn edits() -> Vec<(&'static str, &'static str, String)> {
         ("windowmanager/intern/wm_event_system.cc", "void wm_event_do_handlers(bContext *C)\n{",
          "void wm_event_do_handlers(bContext *C)\n{\n  WM_narwhal_host_core_tick(C);".into()),
         ("windowmanager/intern/wm_init_exit.cc", "void WM_exit_ex(bContext *C, const bool do_python_exit, const bool do_user_exit_actions)\n{",
-         "void WM_exit_ex(bContext *C, const bool do_python_exit, const bool do_user_exit_actions)\n{\n  WM_narwhal_host_core_exit();".into()),
+         "void WM_exit_ex(bContext *C, const bool do_python_exit, const bool do_user_exit_actions)\n{\n  if (!WM_narwhal_host_core_exit()) {\n    return;\n  }".into()),
         ("windowmanager/intern/wm_files.cc", "bool WM_file_read(bContext *C,\n                  const char *filepath,\n                  const bool use_scripts_autoexec_check,\n                  ReportList *reports)\n{", "bool WM_file_read(bContext *C,\n                  const char *filepath,\n                  const bool use_scripts_autoexec_check,\n                  ReportList *reports)\n{\n  NarwhalHostCoreLifetimeGuard host_core_lifetime;\n  if (!host_core_lifetime) {\n    return false;\n  }".into()),
         ("windowmanager/intern/wm_files.cc", "void wm_homefile_read_ex(bContext *C,\n                         const wmHomeFileRead_Params *params_homefile,\n                         ReportList *reports,\n                         wmFileReadPost_Params **r_params_file_read_post)\n{", "void wm_homefile_read_ex(bContext *C,\n                         const wmHomeFileRead_Params *params_homefile,\n                         ReportList *reports,\n                         wmFileReadPost_Params **r_params_file_read_post)\n{\n  NarwhalHostCoreLifetimeGuard host_core_lifetime;\n  if (!host_core_lifetime) {\n    return;\n  }".into()),
         ("windowmanager/intern/wm_window.cc", "void wm_window_free(bContext *C, wmWindowManager *wm, wmWindow *win)\n{", "void wm_window_free(bContext *C, wmWindowManager *wm, wmWindow *win)\n{\n  NarwhalHostCoreLifetimeGuard host_core_lifetime;\n  if (!host_core_lifetime) {\n    return;\n  }".into()),
         ("windowmanager/intern/wm_window.cc", "void wm_window_close(bContext *C, wmWindowManager *wm, wmWindow *win)\n{", "void wm_window_close(bContext *C, wmWindowManager *wm, wmWindow *win)\n{\n  NarwhalHostCoreLifetimeGuard host_core_lifetime;\n  if (!host_core_lifetime) {\n    return;\n  }".into()),
         ("windowmanager/intern/wm.cc", "void wm_close_and_free(bContext *C, wmWindowManager *wm)\n{", "void wm_close_and_free(bContext *C, wmWindowManager *wm)\n{\n  NarwhalHostCoreLifetimeGuard host_core_lifetime;\n  if (!host_core_lifetime) {\n    return;\n  }".into()),
+        ("windowmanager/WM_api.hh", "void WM_exit(bContext *C, int exit_code) ATTR_NORETURN;",
+         "/* Host-core drain refusal may return before process termination. */\nvoid WM_exit(bContext *C, int exit_code);".into()),
         ("windowmanager/CMakeLists.txt", "  intern/wm_event_system.cc\n",
          "  intern/wm_event_system.cc\n  intern/wm_narwhal_host_core.cc\n  WM_narwhal_host_core.hh\n  narwhal_host_core_abi.h\n".into()),
         ("windowmanager/CMakeLists.txt", "blender_add_lib_nolist(bf_windowmanager \"${SRC}\" \"${INC}\" \"${INC_SYS}\" \"${LIB}\")",
          format!("blender_add_lib_nolist(bf_windowmanager \"${{SRC}}\" \"${{INC}}\" \"${{INC_SYS}}\" \"${{LIB}}\")\n{CMAKE}")),
-    ]
+    ].into_iter().chain(std::iter::once((
+        "windowmanager/intern/wm_init_exit.cc",
+        "void WM_exit(bContext *C, const int exit_code)\n{",
+        "void WM_exit(bContext *C, const int exit_code)\n{\n  if (!WM_narwhal_host_core_exit()) {\n    return;\n  }".into(),
+    ))).collect()
 }
 fn plan(root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
     let mut files: Vec<(PathBuf, String)> = Vec::new();
@@ -71,6 +77,50 @@ fn plan(root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
             ));
         }
         let text = &mut files.iter_mut().find(|(p, _)| p == &path).unwrap().1;
+        if relative == "windowmanager/WM_api.hh" {
+            let declarations = text
+                .lines()
+                .filter(|line| {
+                    let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+                    compact.starts_with("voidWM_exit(")
+                })
+                .count();
+            if declarations != 1 || !(text.contains(old) || text.contains(&new)) {
+                return Err(format!(
+                    "changed or ambiguous WM_exit declaration: {relative}"
+                ));
+            }
+        }
+        if relative == "windowmanager/intern/wm_init_exit.cc" && old.starts_with("void WM_exit") {
+            let legacy = format!("{old}\n  WM_narwhal_host_core_exit();");
+            let mut unowned = text.clone();
+            // Both entrypoints legitimately call the drain hook. Strip only exact
+            // owned entry blocks; any other occurrence is ambiguous or mutated.
+            for (_, anchor, guarded) in edits().into_iter().filter(|(path, anchor, _)| {
+                *path == "windowmanager/intern/wm_init_exit.cc"
+                    && anchor.starts_with("void WM_exit")
+            }) {
+                if text.matches(anchor).count() != 1 {
+                    return Err(format!(
+                        "missing or duplicate exit anchor: {relative}: {anchor}"
+                    ));
+                }
+                unowned = unowned.replacen(&guarded, "", 1);
+                if anchor.starts_with("void WM_exit_ex(") {
+                    unowned = unowned.replacen(
+                        &format!("{anchor}\n  WM_narwhal_host_core_exit();"),
+                        "",
+                        1,
+                    );
+                }
+            }
+            if unowned.contains("WM_narwhal_host_core_exit") {
+                return Err(format!("changed or ambiguous exit hook: {relative}"));
+            }
+            if old.starts_with("void WM_exit_ex(") && text.contains(&legacy) {
+                *text = text.replacen(&legacy, &new, 1);
+            }
+        }
         if text.matches(&new).count() == 1 {
             // Remove the installed block before checking for duplicate anchors.
             if text.replacen(&new, "", 1).contains(old) {
@@ -80,7 +130,6 @@ fn plan(root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
         }
         if text.matches(old).count() != 1
             || text.contains("WM_narwhal_host_core_tick(C);") && old.starts_with("void wm_event")
-            || text.contains("WM_narwhal_host_core_exit();") && old.starts_with("void WM_exit")
         {
             return Err(format!(
                 "missing, changed or ambiguous anchor: {relative}: {old}"
@@ -261,6 +310,196 @@ mod tests {
                     .exists()
             );
         }
+    }
+    #[test]
+    fn exit_refusal_guard_and_exact_legacy_migration() {
+        let (relative, old, new) = edits()
+            .into_iter()
+            .find(|(_, old, _)| old.starts_with("void WM_exit"))
+            .unwrap();
+        for legacy in [false, true] {
+            let f = Fixture::new();
+            let path = f.0.join(relative);
+            if legacy {
+                let text = fs::read_to_string(&path).unwrap();
+                fs::write(
+                    &path,
+                    text.replacen(old, &format!("{old}\n  WM_narwhal_host_core_exit();"), 1),
+                )
+                .unwrap();
+            }
+            let before = plan_fixture_bytes(&f);
+            assert!(apply(&f.0, true).is_err());
+            assert_eq!(before, plan_fixture_bytes(&f));
+            apply(&f.0, false).unwrap();
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(text.contains(&format!(
+                "{old}\n  if (!WM_narwhal_host_core_exit()) {{\n    return;\n  }}"
+            )));
+            assert_eq!(text.matches("WM_narwhal_host_core_exit").count(), 2);
+            assert!(!text.contains("  WM_narwhal_host_core_exit();"));
+            assert!(text.contains(&new));
+            assert!(HEADER.contains("bool WM_narwhal_host_core_exit() noexcept;"));
+            apply(&f.0, true).unwrap();
+            apply(&f.0, false).unwrap();
+            assert_eq!(fs::read_to_string(path).unwrap(), text);
+        }
+    }
+    #[test]
+    fn changed_and_duplicate_exit_hooks_fail_before_writes() {
+        let (relative, old, new) = edits()
+            .into_iter()
+            .find(|(_, old, _)| old.starts_with("void WM_exit"))
+            .unwrap();
+        let legacy = format!("{old}\n  WM_narwhal_host_core_exit();");
+        for bad in [
+            new.replace(
+                "if (!WM_narwhal_host_core_exit())",
+                "if (WM_narwhal_host_core_exit())",
+            ),
+            new.replace("return;", "/* missing refusal */"),
+            format!("{new}\n  WM_narwhal_host_core_exit();"),
+            format!("{legacy}\n  WM_narwhal_host_core_exit();"),
+            format!("{new}\n{old}"),
+            format!("{old}\n  (void)WM_narwhal_host_core_exit();"),
+        ] {
+            let f = Fixture::new();
+            let path = f.0.join(relative);
+            let original = fs::read_to_string(&path).unwrap();
+            fs::write(&path, original.replacen(old, &bad, 1)).unwrap();
+            let before = plan_fixture_bytes(&f);
+            assert!(apply(&f.0, true).is_err(), "accepted check: {bad}");
+            assert!(apply(&f.0, false).is_err(), "accepted repair: {bad}");
+            assert_eq!(before, plan_fixture_bytes(&f));
+            assert!(!f.0.join("windowmanager/WM_narwhal_host_core.hh").exists());
+        }
+    }
+    #[test]
+    fn caller_guard_upgrades_installed_exit_ex_and_precedes_libc_exit() {
+        let f = Fixture::new();
+        apply(&f.0, false).unwrap();
+        let (relative, caller, guard) = edits()
+            .into_iter()
+            .find(|(_, old, _)| old.starts_with("void WM_exit(") && old.ends_with('{'))
+            .unwrap();
+        let path = f.0.join(relative);
+        let installed = fs::read_to_string(&path).unwrap();
+        let body = "\n  WM_exit_ex(C, true, true);\n  exit(exit_code);\n}";
+        // Reproduce the previously installed state: guarded callee, raw caller.
+        fs::write(
+            &path,
+            installed.replacen(&guard, &format!("{caller}{body}"), 1),
+        )
+        .unwrap();
+        let before = plan_fixture_bytes(&f);
+        assert!(apply(&f.0, true).is_err());
+        assert_eq!(before, plan_fixture_bytes(&f));
+        apply(&f.0, false).unwrap();
+        let upgraded = fs::read_to_string(&path).unwrap();
+        assert!(upgraded.contains(&format!(
+            "{caller}\n  if (!WM_narwhal_host_core_exit()) {{\n    return;\n  }}{body}"
+        )));
+        assert_eq!(upgraded.matches("WM_narwhal_host_core_exit").count(), 2);
+        apply(&f.0, true).unwrap();
+        apply(&f.0, false).unwrap();
+        assert_eq!(upgraded, fs::read_to_string(path).unwrap());
+    }
+    #[test]
+    fn missing_mutated_duplicate_caller_refused_before_writes() {
+        let (_, caller, guard) = edits()
+            .into_iter()
+            .find(|(_, old, _)| old.starts_with("void WM_exit(") && old.ends_with('{'))
+            .unwrap();
+        for bad in [
+            caller.replace("WM_exit(", "changed_exit("),
+            format!("{caller}\n{caller}"),
+            guard.replace(
+                "!WM_narwhal_host_core_exit()",
+                "WM_narwhal_host_core_exit()",
+            ),
+            guard.replace("return;", "/* refusal removed */"),
+            format!("{guard}\n  WM_narwhal_host_core_exit();"),
+            format!("{caller}\n  WM_narwhal_host_core_exit();"),
+        ] {
+            for installed in [false, true] {
+                let f = Fixture::new();
+                if installed {
+                    apply(&f.0, false).unwrap();
+                }
+                let path = f.0.join("windowmanager/intern/wm_init_exit.cc");
+                let text = fs::read_to_string(&path).unwrap();
+                let target = if installed { guard.as_str() } else { caller };
+                fs::write(&path, text.replacen(target, &bad, 1)).unwrap();
+                let before = plan_fixture_bytes(&f);
+                assert!(apply(&f.0, true).is_err(), "accepted check: {bad}");
+                assert!(apply(&f.0, false).is_err(), "accepted repair: {bad}");
+                assert_eq!(before, plan_fixture_bytes(&f));
+                if !installed {
+                    assert!(!f.0.join("windowmanager/WM_narwhal_host_core.hh").exists());
+                }
+            }
+        }
+    }
+    #[test]
+    fn returning_exit_declaration_and_guards_are_installed_together() {
+        let f = Fixture::new();
+        apply(&f.0, false).unwrap();
+        let api = fs::read_to_string(f.0.join("windowmanager/WM_api.hh")).unwrap();
+        assert!(api.contains("void WM_exit(bContext *C, int exit_code);"));
+        assert!(!api.contains("ATTR_NORETURN"));
+        let source = fs::read_to_string(f.0.join("windowmanager/intern/wm_init_exit.cc")).unwrap();
+        for entry in [
+            "void WM_exit(bContext *C, const int exit_code)\n{",
+            "void WM_exit_ex(bContext *C, const bool do_python_exit, const bool do_user_exit_actions)\n{",
+        ] {
+            assert!(source.contains(&format!(
+                "{entry}\n  if (!WM_narwhal_host_core_exit()) {{\n    return;\n  }}"
+            )));
+        }
+        apply(&f.0, true).unwrap();
+    }
+    #[test]
+    fn changed_duplicate_missing_exit_declarations_fail_before_writes() {
+        let (_, old, new) = edits()
+            .into_iter()
+            .find(|(path, _, _)| *path == "windowmanager/WM_api.hh")
+            .unwrap();
+        for installed in [false, true] {
+            for bad in [
+                String::new(),
+                old.replace("int exit_code", "long exit_code"),
+                new.replace("int exit_code", "long exit_code"),
+                format!("{old}\n{old}"),
+                format!("{new}\n{old}"),
+                format!("{new}\nvoid WM_exit(bContext *C, long exit_code);"),
+            ] {
+                let f = Fixture::new();
+                if installed {
+                    apply(&f.0, false).unwrap();
+                }
+                let path = f.0.join("windowmanager/WM_api.hh");
+                fs::write(&path, &bad).unwrap();
+                let before = plan_fixture_bytes(&f);
+                assert!(apply(&f.0, true).is_err(), "accepted check: {bad}");
+                assert!(apply(&f.0, false).is_err(), "accepted repair: {bad}");
+                assert_eq!(before, plan_fixture_bytes(&f));
+                if !installed {
+                    assert!(!f.0.join("windowmanager/WM_narwhal_host_core.hh").exists());
+                }
+            }
+        }
+    }
+    fn plan_fixture_bytes(f: &Fixture) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut paths: Vec<_> = edits().into_iter().map(|(p, _, _)| f.0.join(p)).collect();
+        paths.sort();
+        paths.dedup();
+        paths
+            .into_iter()
+            .map(|p| {
+                let bytes = fs::read(&p).unwrap();
+                (p, bytes)
+            })
+            .collect()
     }
     #[test]
     fn missing_anchor_is_preflighted() {

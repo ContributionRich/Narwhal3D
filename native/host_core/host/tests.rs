@@ -62,6 +62,9 @@ fn cpp_shim_real_rust_abi() {
             .args([
                 "-Wl,--wrap=nh_task_poll",
                 "-Wl,--wrap=nh_task_release",
+                "-Wl,--wrap=nh_callback_register",
+                "-Wl,--wrap=nh_tasks_close",
+                "-Wl,--wrap=nh_session_destroy",
                 "-lpthread",
                 "-ldl",
                 "-lm",
@@ -80,6 +83,20 @@ fn cpp_shim_real_rust_abi() {
         contention.status.success(),
         "{}",
         String::from_utf8_lossy(&contention.stderr)
+    );
+    for mode in ["close_retry", "destroy_retry"] {
+        let retry = Command::new(&executable).arg(mode).output().unwrap();
+        assert!(
+            retry.status.success(),
+            "{mode}: {}",
+            String::from_utf8_lossy(&retry.stderr)
+        );
+    }
+    let redraw = Command::new(&executable).arg("redraw").output().unwrap();
+    assert!(
+        redraw.status.success(),
+        "{}",
+        String::from_utf8_lossy(&redraw.stderr)
     );
     let lifetime = Command::new(&executable).arg("lifetime").output().unwrap();
     let lifetime_markers = String::from_utf8(lifetime.stderr).unwrap();
