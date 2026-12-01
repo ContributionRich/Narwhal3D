@@ -80,6 +80,7 @@
       "native/welcome/Cargo.lock",
       "native/welcome/Cargo.toml",
       "native/welcome/src/main.rs",
+      "native/welcome/src/child_process.rs",
       "native/welcome/src/linux_recovery.rs",
       "native/welcome/src/native_stacking.rs",
       "native/welcome/src/theme.rs"
@@ -1172,6 +1173,10 @@
       "native/platform_core/README.md",
       "native/platform_core/include/narwhal_platform_core.h",
       "native/platform_core/src/lib.rs",
+      "native/platform_core/src/dialog_start.rs",
+      "native/platform_core/src/default_extension.rs",
+      "native/platform_core/src/dialog_regressions.rs",
+      "native/platform_core/examples/qualify_windows_dialogs.rs",
       "native/selection_core/.cargo/config.toml",
       "native/selection_core/.gitignore",
       "native/selection_core/Cargo.lock",

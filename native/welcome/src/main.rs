@@ -1,3 +1,6 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+mod child_process;
+
 #[cfg(target_os = "linux")]
 mod linux_recovery;
 mod native_stacking;
@@ -1264,12 +1267,31 @@ fn preflight(config: &LaunchConfig) -> Result<(), String> {
         return Ok(());
     };
     let script = config.bootstrap.with_file_name("check_native.py");
-    let status = Command::new(python)
+    let mut command = Command::new(python);
+    child_process::configure(&mut command);
+    let output = command
         .args(["-I", "-B"])
         .arg(script)
-        .status()
+        .output()
         .map_err(|e| format!("Could not check application components: {e}"))?;
-    if !status.success() {
+    eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    print!("{}", String::from_utf8_lossy(&output.stdout));
+    #[cfg(windows)]
+    {
+        let (mut log, path) = child_process::diagnostics("preflight")?;
+        log.write_all(&output.stdout)
+            .and_then(|()| log.write_all(&output.stderr))
+            .map_err(|e| {
+                format!(
+                    "Could not save preflight diagnostics {}: {e}",
+                    path.display()
+                )
+            })?;
+        if !output.status.success() {
+            return Err(format!("Required application components did not pass verification ({}). Reinstall Narwhal 3D. Diagnostics: {}", output.status, path.display()));
+        }
+    }
+    if !output.status.success() {
         return Err(
             "Required application components did not pass verification. Reinstall Narwhal 3D."
                 .to_owned(),
@@ -1298,6 +1320,17 @@ fn spawn_runtime(
         .env("NARWHAL3D_WELCOME_REQUEST", &config.request)
         .stdout(Stdio::inherit())
         .stderr(Stdio::piped());
+    child_process::configure(&mut command);
+    #[cfg(windows)]
+    let mut diagnostics = {
+        let (file, path) = child_process::diagnostics("runtime")?;
+        let stdout = file
+            .try_clone()
+            .map_err(|e| format!("Could not capture runtime stdout: {e}"))?;
+        command.stdout(stdout);
+        eprintln!("[narwhal-welcome] runtime diagnostics: {}", path.display());
+        file
+    };
     native_stacking::configure_child(&mut command, native_window);
     let mut child = command
         .spawn()
@@ -1312,6 +1345,12 @@ fn spawn_runtime(
         let reader = BufReader::new(stderr);
         let mut readiness = RuntimeReadiness::default();
         for line in reader.lines().map_while(Result::ok) {
+            #[cfg(windows)]
+            if let Err(error) = writeln!(diagnostics, "{line}") {
+                let _ = ready_sender.send(RuntimeEvent::Failed(format!(
+                    "Could not save runtime diagnostics: {error}"
+                )));
+            }
             eprintln!("{line}");
             if readiness.observe(&line) {
                 eprintln!("[narwhal-welcome] runtime ready");

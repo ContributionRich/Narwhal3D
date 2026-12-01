@@ -1,12 +1,47 @@
 # Windows build preparation
 
-## Current 0.4.13 Windows release
+## Current 0.4.15 Windows release
 
-The 0.4.13 **portable EXE**, `Narwhal_3D-0.4.13-Windows-x86_64.exe`, is published on the v0.4.13 GitHub release with its `.sha256` checksum. Only the EXE and checksum are published for this line; no ZIP is published. It was built from the tagged v0.4.13 source, the same source as the Linux AppImage, and includes the TracePicture helper `narwhal-picture-trace.exe`. The package includes the qualified Windows document observer and the exact-save helper `narwhal3d/kernel/bin/brep_writer-win32-amd64.exe`; its openNURBS license is `licenses/openNURBS-LICENSE.txt`.
+The 0.4.15 **portable EXE**, `Narwhal_3D-0.4.15-Windows-x86_64.exe`, is published on the v0.4.15 GitHub release with its `.sha256` checksum. Only the EXE and checksum are published for this line; no ZIP is published. It was built from the tagged v0.4.15 source, the same source as the Linux AppImage, and includes the TracePicture helper `narwhal-picture-trace.exe`. The package includes the qualified Windows document observer and the exact-save helper `narwhal3d/kernel/bin/brep_writer-win32-amd64.exe`; its openNURBS license is `licenses/openNURBS-LICENSE.txt`.
 
 Acceptance ran in a Windows 11 virtual machine with a software OpenGL driver, **not on a physical GPU**. The EXE is unsigned, so SmartScreen may warn. It manages its payload in a per-user cache. Users of the 0.4.8 ZIP download the EXE once; the 0.4.8 ZIP stays on the 0.4.8 release page unchanged.
 
 See [the release procedure](../packaging/RELEASING.md) for cache reuse, source freeze, assembly and actual-package acceptance. Build completion is not GUI/update qualification. The 0.4.7 record below is historical and must not be reused as proof for a new artifact.
+
+## Windows usability fixes after 0.4.15
+
+The source branch fixes multi-pattern native file filters for Picture, Open and
+Import, and separates Save As's proposed filename from its initial folder. Native
+Windows qualification verified PNG/JPG/JPEG and native-project/3DM file visibility
+and selection, Unicode paths, Save As naming/new paths, and cancellation. Further Save checks verified full `.narwhal` completion,
+explicit extensions, and refusal to overwrite an existing completed destination
+after the user declines its confirmation. This is
+dialog qualification, not a claim that placeholder project-list fixtures were
+opened as documents.
+
+Normal welcome/runtime/preflight launch is console-free on Windows. Runtime
+diagnostics are retained under `%LOCALAPPDATA%\Narwhal3D\logs` (or the temporary
+directory when LOCALAPPDATA is unavailable). Developers can explicitly request
+a console with `NARWHAL3D_DEBUG_CONSOLE=1`. Errors and startup-readiness monitoring
+remain active; graphical dialogs are not hidden. An owned real Windows launch
+with the rebuilt welcome and the qualified 0.4.15 runtime reached four viewports,
+reported no console handle before bootstrap or during sampling, retained logs,
+and exited both processes normally. This used software OpenGL, not a physical
+GPU, and was not acceptance of a newly assembled portable EXE. These source changes are not
+retroactively included in the published 0.4.15 EXE.
+
+### Download trust and publisher signing
+
+The published 0.4.15 EXE has no Authenticode signature. Browser download warnings,
+SmartScreen reputation and an unknown-publisher prompt are distinct from application
+console behavior. A checksum verifies downloaded bytes, not publisher identity.
+Use the official release page; do not disable Windows security to install it.
+
+A verified-publisher release requires maintainer-controlled, trusted code-signing
+credentials and a qualified signing/verification step. Self-signing or changing
+file names is not a substitute. Even a newly signed build is not a promise that
+every browser or reputation warning disappears immediately. Signing credentials
+are not included in this repository; no signed release is claimed here.
 
 ## Historical 0.4.7 baseline
 

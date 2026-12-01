@@ -395,6 +395,8 @@ if command -v cargo >/dev/null 2>&1; then
         run "Rust platform-core Clippy" cargo +1.95.0 clippy \
             --manifest-path native/platform_core/Cargo.toml --all-targets -- -D warnings
         run "Rust platform-core tests" cargo +1.95.0 test --manifest-path native/platform_core/Cargo.toml
+        run "Rust platform-core dialog qualification contracts" cargo +1.95.0 test \
+            --manifest-path native/platform_core/Cargo.toml --example qualify_windows_dialogs --locked --offline
         run "Rust platform-core Linux release" cargo +1.95.0 build --release \
             --manifest-path native/platform_core/Cargo.toml
         run "Rust platform-core Windows release" cargo +1.95.0 build --release \

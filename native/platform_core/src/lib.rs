@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Dependency-free native file and confirmation dialogs behind a bounded C ABI.
 
+#[cfg(any(windows, test))]
+mod default_extension;
+#[cfg(test)]
+mod dialog_regressions;
+#[cfg(any(windows, test))]
+mod dialog_start;
+
 use std::collections::VecDeque;
 #[cfg(windows)]
 use std::ffi::c_void;
@@ -230,6 +237,13 @@ unsafe fn build_filter_block(
         let description = unsafe { utf8_slice(pair.description, MAX_FILTER_FIELD_BYTES) }?;
         // SAFETY: Each nested slice is governed by the same C ABI contract.
         let glob = unsafe { utf8_slice(pair.glob, MAX_FILTER_FIELD_BYTES) }?;
+        // Win32 alternatives use semicolons; callers also supply ASCII whitespace.
+        // Rust excludes vertical tab from is_ascii_whitespace, so include it explicitly.
+        let glob = glob
+            .split(|c: char| c.is_ascii_whitespace() || c == '\x0b' || c == ';')
+            .filter(|pattern| !pattern.is_empty())
+            .collect::<Vec<_>>()
+            .join(";");
         if description.is_empty() || glob.is_empty() {
             return Err(AbiError(ERROR_INVALID_ARGUMENT));
         }
@@ -351,7 +365,7 @@ mod windows {
     const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
     const OFN_NOREADONLYRETURN: u32 = 0x0000_8000;
     const OFN_EXPLORER: u32 = 0x0008_0000;
-    const FILE_BUFFER_UNITS: usize = 32_768;
+    use super::dialog_start::FILE_BUFFER_UNITS;
 
     const MB_YESNOCANCEL: u32 = 0x0000_0003;
     const MB_ICONQUESTION: u32 = 0x0000_0020;
@@ -428,8 +442,11 @@ mod windows {
     ) -> Result<(i32, Option<String>, u32, u32), AbiError> {
         let owner = owner_handle(owner_value)?;
         let title = wide_nul(title);
-        let start_path = wide_nul(start_path);
-        let mut file = vec![0_u16; FILE_BUFFER_UNITS];
+        let (start_path, mut file) =
+            dialog_start::buffers(kind, start_path, std::path::Path::new(start_path).is_dir())?;
+        // Keep the backing allocation alive through GetSaveFileNameW. Explorer-style
+        // dialogs update this default when the selected concrete file type changes.
+        let default_extension = default_extension::from_filters(kind, filters);
         let mut value = OpenFileNameW {
             struct_size: size_of::<OpenFileNameW>() as u32,
             owner_window: owner,
@@ -466,7 +483,9 @@ mod windows {
                 },
             file_offset: 0,
             file_extension: 0,
-            default_extension: ptr::null(),
+            default_extension: default_extension
+                .as_ref()
+                .map_or(ptr::null(), |extension| extension.as_ptr()),
             custom_data: 0,
             hook: ptr::null_mut(),
             template_name: ptr::null(),

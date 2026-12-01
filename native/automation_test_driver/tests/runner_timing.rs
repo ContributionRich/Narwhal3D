@@ -251,10 +251,11 @@ const PREFLIGHTS: [(&str, &str); 4] = [
         "spike/test_linux_release.py",
     ),
 ];
-// Reviewed full dispatch and suite-array identity before the four preflight additions.
+// Reviewed full dispatch and suite-array identity, including Windows dialog contracts.
+// Preflight additions are checked separately below.
 // Intentional future dispatch changes must update this witness, not weaken omissions.
 const ORIGINAL_DISPATCH_SHA: &str =
-    "91b1126b998822128076ff912bdb626de3b622146a0d857c4d77ccaa15ba76e4";
+    "fa413ecf03ca27eeafd7e72b87bc5bc2ae1f3c13bc0f710e9784dd5fc05d15b2";
 fn actual_dispatch(source: &str) -> String {
     let mut commands = Vec::new();
     let mut lines = source.lines();

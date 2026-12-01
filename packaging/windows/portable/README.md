@@ -137,3 +137,42 @@ claim. Never delete transaction files until the installed runtime is qualified.
 
 Keep the existing ZIP available until the portable EXE and its updater pass these
 gates. An installer wizard is not an equivalent portable experience.
+
+## Windows console policy and runtime diagnostics
+
+The portable outer launcher and welcome window are Windows GUI-subsystem binaries.
+Welcome starts the console-subsystem Blender runtime and optional component-check
+interpreter with `CREATE_NO_WINDOW`. This affects console allocation only: it does
+not hide Blender's graphical windows, native error dialogs, or update UI. Set
+`NARWHAL3D_DEBUG_CONSOLE=1` before launch to request a developer console for those
+children; stderr is still monitored for startup readiness.
+
+Windows welcome writes per-launch `runtime-<pid>-<timestamp>.log` and optional
+`preflight-<pid>-<timestamp>.log` files under `%LOCALAPPDATA%\Narwhal3D\logs`
+(or `%TEMP%\Narwhal3D\logs` when LocalAppData is unavailable). Runtime stdout
+writes directly to the file; stderr is copied there while readiness markers are
+observed. Preflight captures both streams and retains nonzero-status rejection,
+including the diagnostic path in its error. Log creation/write failures are reported,
+not silently treated as successful startup. Logs can contain application/document
+paths; they are local, not uploaded, and currently require manual cleanup.
+
+The legacy ZIP PowerShell updater and single-EXE update scheduler already suppress
+console allocation. The latter still captures status/stderr; the outer update helper
+still shows its native completion/error notices. Managed relaunch and update restart
+start the GUI outer executable, not Blender. The outer launcher's explicit version/
+headless test modes retain inherited output handles for their test harness. The
+`narwhal-pack` packaging CLI intentionally remains a console application.
+
+Focused qualification: Linux Rust tests and Windows cross-compilation are not a
+replacement for a native Windows launch. The Windows-only test
+`child_process::tests::windows_child_has_no_console_and_retains_stderr` measures a
+real child's `GetConsoleWindow()` and captured stderr. Run it on Windows alongside
+normal portable/managed launch, optional preflight failure, and update/restart UI
+acceptance; the owner/main agent coordinates that VM qualification.
+
+The current rebuilt welcome also passed an owned Windows launch against the
+qualified 0.4.15 Blender/package clone: no console handle before bootstrap or
+during runtime samples, four ready viewports, retained stdout/stderr diagnostics,
+and zero exit codes for welcome and Blender. Software OpenGL was used; this is
+not full acceptance of a newly assembled portable/managed installer or physical
+GPU qualification. The historical published EXE remains unchanged.
