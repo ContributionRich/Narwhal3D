@@ -31,7 +31,26 @@ def replace_file():
     bpy.app.timers.register(finish, first_interval=2.0)
     return None
 
-bpy.app.timers.register(replace_file, first_interval=2.0, persistent=True)
+def close_owned_window():
+    print('NARWHAL_HOST_CORE_TEST window_close_begin', flush=True)
+    with bpy.context.temp_override(window=owned_window):
+        bpy.ops.wm.window_close()
+    print('NARWHAL_HOST_CORE_TEST window_close_end', flush=True)
+    bpy.app.timers.register(replace_file, first_interval=2.0, persistent=True)
+    return None
+
+def open_owned_window():
+    global owned_window
+    previous = set(bpy.context.window_manager.windows)
+    bpy.ops.wm.window_new()
+    created = set(bpy.context.window_manager.windows) - previous
+    assert len(created) == 1, 'expected exactly one owned secondary window'
+    owned_window = created.pop()
+    print('NARWHAL_HOST_CORE_TEST window_opened', flush=True)
+    bpy.app.timers.register(close_owned_window, first_interval=2.0)
+    return None
+
+bpy.app.timers.register(open_owned_window, first_interval=2.0)
 "#;
 
 #[derive(Debug, PartialEq)]
@@ -97,6 +116,23 @@ fn termination_lines(log: &str) -> Result<(usize, usize, usize), String> {
 
 fn validate(log: &str, enabled: bool) -> Result<(), String> {
     let (begin, end, quit) = termination_lines(log)?;
+    let window_phases = ["window_opened", "window_close_begin", "window_close_end"].map(|phase| {
+        let expected = format!("NARWHAL_HOST_CORE_TEST {phase}");
+        let positions: Vec<_> = log
+            .lines()
+            .enumerate()
+            .filter_map(|(i, s)| (s == expected).then_some(i))
+            .collect();
+        if positions.len() != 1 {
+            return Err(format!("missing/repeated owned window phase: {phase}"));
+        }
+        Ok(positions[0])
+    });
+    let [opened, close_begin, close_end] = window_phases;
+    let (opened, close_begin, close_end) = (opened?, close_begin?, close_end?);
+    if !(opened < close_begin && close_begin < close_end && close_end < begin) {
+        return Err("owned window/file lifecycle out of order".into());
+    }
     let trace = markers(log)?;
     if !enabled {
         return if trace.is_empty() {
@@ -164,6 +200,11 @@ fn validate(log: &str, enabled: bool) -> Result<(), String> {
         .any(|m| m.phase == "queue_closed" && m.value == 4 && m.line > quit)
     {
         return Err("no pending-task cancellation on normal quit".into());
+    }
+    if !trace.iter().any(|m| {
+        m.phase == "queue_cancelled" && m.value == 4 && close_begin < m.line && m.line < close_end
+    }) {
+        return Err("no queued-task cancellation inside owned window close".into());
     }
     if trace.last().unwrap().line <= quit || trace.last().unwrap().value < 3 {
         return Err("teardown did not follow normal owned quit".into());
@@ -346,7 +387,7 @@ fn actual_gui() -> Result<(), String> {
     let enabled = run_gui(&binary, &resources, &scripts, &root.join("enabled"), true)?;
     validate(&enabled, true).map_err(|e| format!("{e}; logs={}", root.display()))?;
     eprintln!(
-        "host-core actual GUI PASS: default-off, queued callback, replacement cancellation, shutdown drain; logs={}; window-close NOT QUALIFIED",
+        "host-core actual GUI PASS: default-off, queued callback, replacement cancellation, shutdown drain, owned secondary-window close; logs={}; primary-window close/Windows/macOS NOT QUALIFIED",
         root.display()
     );
     Ok(())
@@ -354,9 +395,12 @@ fn actual_gui() -> Result<(), String> {
 
 #[test]
 fn trace_admission_rejects_faults() {
-    let disabled = "NARWHAL_HOST_CORE_TEST replacement_begin\nNARWHAL_HOST_CORE_TEST replacement_end\nNARWHAL_HOST_CORE_TEST quit\n";
-    assert!(validate(disabled, false).is_ok());
-    assert!(validate(disabled, true).is_err());
+    let window = "NARWHAL_HOST_CORE_TEST window_opened\nNARWHAL_HOST_CORE_TEST window_close_begin\nNARWHAL_HOST_CORE_TEST window_close_end\n";
+    let disabled = format!(
+        "{window}NARWHAL_HOST_CORE_TEST replacement_begin\nNARWHAL_HOST_CORE_TEST replacement_end\nNARWHAL_HOST_CORE_TEST quit\n"
+    );
+    assert!(validate(&disabled, false).is_ok());
+    assert!(validate(&disabled, true).is_err());
     let marker = |phase: &str, status: i32, value: u64| {
         format!(
             "{PREFIX}{{\"schema\":1,\"phase\":\"{phase}\",\"status\":{status},\"value\":{value},\"source\":\"NARWHAL_HOST_CORE_PILOT_V1\"}}\n"
@@ -374,8 +418,18 @@ fn trace_admission_rejects_faults() {
         marker("queue_closed", 0, 4),
         marker("teardown", 0, 5)
     );
+    let good = good.replacen("NARWHAL_HOST_CORE_TEST replacement_begin", &format!(
+        "NARWHAL_HOST_CORE_TEST window_opened\nNARWHAL_HOST_CORE_TEST window_close_begin\n{}NARWHAL_HOST_CORE_TEST window_close_end\nNARWHAL_HOST_CORE_TEST replacement_begin", marker("queue_cancelled", 0, 4)), 1);
     assert!(validate(&good, true).is_ok());
     assert!(validate(&good, false).is_err());
+    let no_window_cancel = good.replacen(&marker("queue_cancelled", 0, 4), "", 1);
+    assert!(
+        validate(&no_window_cancel, true)
+            .unwrap_err()
+            .contains("inside owned window close")
+    );
+    let no_window_close = good.replace("NARWHAL_HOST_CORE_TEST window_close_end\n", "");
+    assert!(validate(&no_window_close, true).is_err());
     for phase in [
         "init",
         "event",

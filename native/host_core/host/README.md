@@ -123,8 +123,13 @@ gate runs this qualification when `NARWHAL_HOST_CORE_BLENDER` is supplied.
 
 Linux actual GUI qualification passed default-off isolation, events 1–3, native
 invalidation inside file replacement, and teardown after normal quit. Requiring
-enabled evidence from the actual default-off run failed as expected. Windows,
-macOS, window-close GUI behavior, general host services and Python-free startup
+enabled evidence from the actual default-off run failed as expected. Follow-up
+qualification creates an owned secondary window, lets native work queue between
+ticks, then closes that window through the actual host operator. Admission requires
+pending cancellation strictly inside that close call, before subsequent file
+replacement. Missing close phases or a cancellation elsewhere cannot satisfy it;
+a range-check producer mutation went RED and restoration passed. Windows/macOS,
+primary-window close, general host services and Python-free application startup
 are not qualified by this pilot. The scheduling extension also passed a rebuilt
 Linux/software-OpenGL candidate: a queued callback before replacement, cancellation
 of pending work inside the actual replacement call, and queue closure after normal

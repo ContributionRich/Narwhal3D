@@ -165,4 +165,9 @@ C ABI, C++ contention/lifetime and patcher checks passed. Producer mutations dis
 invalidation cancellation, reversing FIFO, delaying invalidation bookkeeping until
 receipt cleanup and requiring reexecution of completed receipts each went RED;
 restored producers passed. This does not qualify Windows/macOS, physical GPUs,
-window-close GUI handling, or the complete #233 host-services assignment.
+primary-window close, or the complete #233 host-services assignment.
+A follow-up actual Linux GUI qualification creates and closes an owned secondary
+window before file replacement, requiring pending-task cancellation strictly inside
+the native close call. A mutation accepting a cancellation elsewhere in the trace
+went RED; restored trace admission and actual GUI runs passed. This does not qualify
+Windows/macOS window handling or closing a dirty primary application window.
