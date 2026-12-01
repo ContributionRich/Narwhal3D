@@ -59,11 +59,27 @@ fn cpp_shim_real_rust_abi() {
             .arg(host.join("wm_narwhal_host_core.cc"))
             .arg(host.join("test_support/witness.cc"))
             .arg(&archive)
-            .args(["-lpthread", "-ldl", "-lm", "-o"])
+            .args([
+                "-Wl,--wrap=nh_task_poll",
+                "-Wl,--wrap=nh_task_release",
+                "-lpthread",
+                "-ldl",
+                "-lm",
+                "-o"
+            ])
             .arg(&executable)
             .status()
             .unwrap()
             .success()
+    );
+    let contention = Command::new(&executable)
+        .arg("contention")
+        .output()
+        .unwrap();
+    assert!(
+        contention.status.success(),
+        "{}",
+        String::from_utf8_lossy(&contention.stderr)
     );
     let lifetime = Command::new(&executable).arg("lifetime").output().unwrap();
     let lifetime_markers = String::from_utf8(lifetime.stderr).unwrap();
@@ -93,6 +109,14 @@ fn cpp_shim_real_rust_abi() {
     let stderr = String::from_utf8(enabled.stderr).unwrap();
     assert_eq!(stderr.matches("\"phase\":\"init\"").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("\"phase\":\"event\"").count(), 3, "{stderr}");
+    assert!(
+        stderr.contains("\"phase\":\"task_event\",\"status\":0"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("\"phase\":\"queue_closed\",\"status\":0,\"value\":4"),
+        "{stderr}"
+    );
     assert_eq!(
         stderr.matches("\"phase\":\"invalidate\"").count(),
         1,

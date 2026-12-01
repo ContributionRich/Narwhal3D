@@ -22,6 +22,9 @@ static_assert(sizeof(NhSessionResult) == 12 && sizeof(NhObjectResult) == 12 &&
 static_assert(offsetof(NhSessionResult, handle) == 4 &&
               offsetof(NhObjectResult, handle) == 4 && offsetof(NhCallbackResult, handle) == 4);
 static_assert(std::is_standard_layout_v<NhEvent>);
+static_assert(sizeof(NhTaskHandle) == 8 && sizeof(NhTaskResult) == 12 &&
+              offsetof(NhTaskResult, handle) == 4);
+static_assert(sizeof(NhTaskReceipt) == 8 && sizeof(NhPumpResult) == 8);
 
 namespace blender {
 namespace {
@@ -31,6 +34,8 @@ struct Pilot {
   NhSessionHandle session{};
   NhObjectHandle object{};
   NhCallbackHandle callback{};
+  NhTaskHandle pending{};
+  uint64_t task_events = 0;
   std::array<uintptr_t, 6> identities{};
   uint64_t ticks = 0;
   unsigned markers = 0;
@@ -63,13 +68,37 @@ extern "C" void receive(uintptr_t userdata, NhEvent event) noexcept
       return;
     }
     // Only scalar values enter Rust or return here. No Blender pointer is borrowed.
-    if (event.payload <= 3) {
+    if (event.kind == 2) {
+      if (++pilot.task_events == 1) {
+        marker("task_event", NH_OK, event.payload);
+      }
+    }
+    else if (event.payload <= 3) {
       marker("event", NH_OK, event.payload);
     }
   }
   catch (...) {
     marker("callback_exception", NH_FAILED, 0);
   }
+}
+bool release_terminal() noexcept
+{
+  if (pilot.pending.slot == 0) {
+    return true;
+  }
+  const NhTaskReceipt receipt = nh_task_poll(pilot.session, pilot.pending);
+  if (receipt.status != NH_OK ||
+      (receipt.state != NH_TASK_COMPLETED && receipt.state != NH_TASK_CANCELLED)) {
+    return false;
+  }
+  if (nh_task_release(pilot.session, pilot.pending) != NH_OK) {
+    return false; // Retry cleanup next tick; never replay a completed task.
+  }
+  pilot.pending = {};
+  if (receipt.state == NH_TASK_CANCELLED) {
+    marker("queue_cancelled", NH_OK, receipt.state);
+  }
+  return true;
 }
 void teardown() noexcept
 {
@@ -78,11 +107,26 @@ void teardown() noexcept
   }
   // Destroy is the drain fence for both object and callback. On failure retain
   // state; callback code and userdata (zero) have process lifetime regardless.
+  const int closed = nh_tasks_close(pilot.session);
+  if (closed != NH_OK) {
+    marker("queue_close_error", closed, pilot.ticks);
+    return;
+  }
+  if (pilot.pending.slot != 0) {
+    const NhTaskReceipt receipt = nh_task_poll(pilot.session, pilot.pending);
+    if (receipt.status == NH_OK) {
+      marker("queue_closed", NH_OK, receipt.state);
+    }
+    // Receipt observation is diagnostic only. Destroy drains all terminal receipts,
+    // including a completed receipt whose earlier release met transient contention.
+  }
   const int status = nh_session_destroy(pilot.session);
   marker("teardown", status, pilot.ticks);
   if (status == NH_OK) {
     pilot.active = false;
     pilot.identities = {};
+    pilot.object = {};
+    pilot.pending = {};
   }
 }
 }
@@ -101,8 +145,11 @@ bool WM_narwhal_host_core_invalidate_begin() noexcept
         marker("invalidate_refused", status, pilot.ticks);
         return false; // No state changed; no caller may free host resources.
       }
+      // Invalidation has committed. Record it before retryable receipt cleanup;
+      // a BUSY cleanup must never leave the host retrying a stale object forever.
       pilot.object = {};
       pilot.identities = {};
+      release_terminal();
       marker("invalidate", NH_OK, pilot.ticks);
     }
     ++pilot.invalidation_depth;
@@ -176,7 +223,11 @@ void WM_narwhal_host_core_tick(bContext *C) noexcept
           return; // Never dispatch an old handle after an observed identity change.
         }
         pilot.object = {};
+        pilot.identities = {};
         marker("invalidate", NH_OK, pilot.ticks);
+      }
+      if (!release_terminal()) {
+        return;
       }
       const NhObjectResult object = nh_object_create(pilot.session);
       if (object.status != NH_OK) {
@@ -191,7 +242,32 @@ void WM_narwhal_host_core_tick(bContext *C) noexcept
     const int status = nh_dispatch(pilot.session, event);
     if (status != NH_OK) {
       marker("dispatch_error", status, pilot.ticks);
+      return;
     }
+    // Main-thread native scheduling pilot. Leave one task pending between ticks
+    // so file/window replacement exercises cancellation before resource release.
+    if (pilot.pending.slot != 0) {
+      const NhTaskReceipt receipt = nh_task_poll(pilot.session, pilot.pending);
+      if (receipt.status != NH_OK) {
+        return;
+      }
+      if (receipt.state == NH_TASK_QUEUED) {
+        const NhPumpResult pumped = nh_tasks_pump(pilot.session, 1);
+        if (pumped.status != NH_OK) {
+          return;
+        }
+      }
+      if (!release_terminal()) {
+        return;
+      }
+    }
+    const NhEvent queued{NH_ABI_VERSION, sizeof(NhEvent), pilot.object, 2, 0, pilot.ticks};
+    const NhTaskResult submitted = nh_task_submit(pilot.session, queued);
+    if (submitted.status != NH_OK) {
+      marker("queue_submit_error", submitted.status, pilot.ticks);
+      return;
+    }
+    pilot.pending = submitted.handle;
   }
   catch (...) {
     marker("tick_exception", NH_FAILED, 0);

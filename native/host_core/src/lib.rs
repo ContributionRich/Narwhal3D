@@ -53,6 +53,8 @@ struct Session {
     objects: Vec<Option<Entry<()>>>,
     callbacks: Vec<Option<Entry<(Callback, usize)>>>,
     in_flight: bool,
+    tasks: Vec<Option<Entry<scheduler::Task>>>,
+    accepting_tasks: bool,
 }
 struct Registry {
     next: u32,
@@ -123,6 +125,8 @@ macro_rules! result {
 result!(SessionResult, SessionHandle);
 result!(ObjectResult, ObjectHandle);
 result!(CallbackResult, CallbackHandle);
+
+pub mod scheduler;
 #[no_mangle]
 pub extern "C" fn nh_session_create(c: Config) -> SessionResult {
     let mut handle = SessionHandle::default();
@@ -140,6 +144,8 @@ pub extern "C" fn nh_session_create(c: Config) -> SessionResult {
             objects: Vec::new(),
             callbacks: Vec::new(),
             in_flight: false,
+            tasks: Vec::new(),
+            accepting_tasks: true,
         };
         let Some(slot) = insert(&mut r.sessions, SESSIONS, generation, s) else {
             return CAPACITY;
@@ -189,6 +195,7 @@ pub extern "C" fn nh_object_invalidate(h: SessionHandle, object: ObjectHandle) -
             return STALE;
         }
         s.objects[object.slot as usize - 1] = None;
+        scheduler::invalidate(s, object);
         OK
     })
 }

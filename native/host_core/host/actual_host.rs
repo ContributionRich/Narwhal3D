@@ -108,10 +108,18 @@ fn validate(log: &str, enabled: bool) -> Result<(), String> {
     if trace.iter().any(|m| m.status != 0) {
         return Err(format!("nonzero pilot status: {trace:?}"));
     }
-    if trace
-        .iter()
-        .any(|m| !matches!(m.phase, "init" | "event" | "invalidate" | "teardown"))
-    {
+    if trace.iter().any(|m| {
+        !matches!(
+            m.phase,
+            "init"
+                | "event"
+                | "invalidate"
+                | "teardown"
+                | "task_event"
+                | "queue_cancelled"
+                | "queue_closed"
+        )
+    }) {
         return Err(format!("unexpected pilot phase: {trace:?}"));
     }
     if trace.first().map(|m| (m.phase, m.value)) != Some(("init", 0))
@@ -138,6 +146,24 @@ fn validate(log: &str, enabled: bool) -> Result<(), String> {
         .any(|m| m.phase == "invalidate" && begin < m.line && m.line < end)
     {
         return Err("no native invalidation during owned file replacement".into());
+    }
+    if !trace
+        .iter()
+        .any(|m| m.phase == "task_event" && m.value > 0 && m.line < begin)
+    {
+        return Err("no native queued callback before replacement".into());
+    }
+    if !trace
+        .iter()
+        .any(|m| m.phase == "queue_cancelled" && m.value == 4 && begin < m.line && m.line < end)
+    {
+        return Err("no queued-task cancellation inside replacement".into());
+    }
+    if !trace
+        .iter()
+        .any(|m| m.phase == "queue_closed" && m.value == 4 && m.line > quit)
+    {
+        return Err("no pending-task cancellation on normal quit".into());
     }
     if trace.last().unwrap().line <= quit || trace.last().unwrap().value < 3 {
         return Err("teardown did not follow normal owned quit".into());
@@ -320,7 +346,7 @@ fn actual_gui() -> Result<(), String> {
     let enabled = run_gui(&binary, &resources, &scripts, &root.join("enabled"), true)?;
     validate(&enabled, true).map_err(|e| format!("{e}; logs={}", root.display()))?;
     eprintln!(
-        "host-core actual GUI PASS: default-off, events, file replacement, teardown; logs={}; window-close NOT QUALIFIED",
+        "host-core actual GUI PASS: default-off, queued callback, replacement cancellation, shutdown drain; logs={}; window-close NOT QUALIFIED",
         root.display()
     );
     Ok(())
@@ -337,17 +363,28 @@ fn trace_admission_rejects_faults() {
         )
     };
     let good = format!(
-        "{}{}{}{}NARWHAL_HOST_CORE_TEST replacement_begin\n{}NARWHAL_HOST_CORE_TEST replacement_end\nNARWHAL_HOST_CORE_TEST quit\n{}",
+        "{}{}{}{}{}NARWHAL_HOST_CORE_TEST replacement_begin\n{}{}NARWHAL_HOST_CORE_TEST replacement_end\nNARWHAL_HOST_CORE_TEST quit\n{}{}",
         marker("init", 0, 0),
         marker("event", 0, 1),
         marker("event", 0, 2),
         marker("event", 0, 3),
+        marker("task_event", 0, 1),
+        marker("queue_cancelled", 0, 4),
         marker("invalidate", 0, 4),
+        marker("queue_closed", 0, 4),
         marker("teardown", 0, 5)
     );
     assert!(validate(&good, true).is_ok());
     assert!(validate(&good, false).is_err());
-    for phase in ["init", "event", "invalidate", "teardown"] {
+    for phase in [
+        "init",
+        "event",
+        "invalidate",
+        "teardown",
+        "task_event",
+        "queue_cancelled",
+        "queue_closed",
+    ] {
         let faulty = good
             .lines()
             .filter(|line| !line.contains(&format!("\"phase\":\"{phase}\"")))

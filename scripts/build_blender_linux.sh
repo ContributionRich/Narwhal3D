@@ -17,6 +17,8 @@ HOST_CORE_INPUTS=(
   "$ROOT_DIR/native/host_core/Cargo.lock"
   "$ROOT_DIR/native/host_core/README.md"
   "$ROOT_DIR/native/host_core/src/lib.rs"
+  "$ROOT_DIR/native/host_core/src/scheduler.rs"
+  "$ROOT_DIR/native/host_core/tests/scheduler.rs"
   "$ROOT_DIR/native/host_core/include/host_core.h"
   "$ROOT_DIR/native/host_core/tests/abi.c"
   "$ROOT_DIR/native/host_core/host/WM_narwhal_host_core.hh"

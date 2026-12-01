@@ -14,7 +14,8 @@ these handles identify registry entries only, not Blender memory.
 requires exact sizes, rejects unknown versions, and reserves event kind zero.
 Other nonzero kinds and the integer payload are application-defined opaque data,
 not invented Blender event semantics. Events are passed by value, synchronously,
-in callback registration-slot order (slot reuse can change order). No event queue.
+in callback registration-slot order (slot reuse can change order). Direct dispatch
+is synchronous; the additive scheduling API below queues copied events.
 
 Session, object and callback handles are distinct C/Rust types with opaque slot
 and generation fields. Zero is invalid. Generations are process-wide monotonically
@@ -45,7 +46,8 @@ API entry uses try_lock: brief contention with internal registry operations can
 still return BUSY on any session. Callback execution does not hold that lock.
 Dispatch completion reacquires the mutex with a blocking lock solely to clear
 the fence reliably; this can wait for short internal operations, never callbacks.
-There is no wait-for-dispatch drain API or event queue.
+There is no blocking wait-for-dispatch drain API. Queued tasks use the same
+session/object registry and in-flight fence.
 
 * Register requires callback code and userdata to remain valid until successful
   unregister or session destroy. NULL callbacks are rejected. Userdata is an opaque
@@ -62,6 +64,42 @@ There is no wait-for-dispatch drain API or event queue.
   assumed or qualified. The host must stop producers and finish teardown before
   releasing host resources. FAILED denotes poisoned internal state; no cleanup
   guarantee is made in that state. Rust allocation failure follows std behavior.
+
+## Native scheduling pilot (#233, first slice)
+
+The additive ABI-1 task functions in `include/host_core.h` queue copied scalar
+events, not Python callables or borrowed host pointers. Up to 64 tasks per session
+include queued, running and retained terminal receipts. Handles use the existing
+process-wide generation allocator; invalid/closed/full submissions do not spend
+new generations. Released slots never revive old handles.
+
+- `nh_task_submit`: validate event/session/object, then enqueue FIFO.
+- `nh_tasks_pump`: execute 1–64 events at most, selected from the entry watermark.
+  Work submitted inside a callback waits for a later pump. Callbacks execute outside
+  registry locks, under the existing per-session in-flight fence.
+- `nh_task_poll`: return queued/running/completed/cancelled state. Completion means
+  callbacks returned; it does **not** certify a document edit or kernel result.
+- `nh_task_cancel`: queued cancellation is idempotent; running work returns BUSY;
+  completed work returns CLOSED. Callbacks are cooperative, never preempted.
+- `nh_task_release`: free a terminal receipt explicitly; no silent receipt eviction.
+- `nh_tasks_close`: successful nonblocking queue drain cancels queued work and
+  permanently rejects submissions. A running callback returns BUSY without change.
+  Direct `nh_dispatch` remains available until unregister/session destruction.
+
+Object invalidation cancels that object's queued work before host resource release.
+Session destruction drops all tasks/receipts. Code and userdata still require the
+existing unregister/destroy fence. Host owns main-thread pumping; Rust's portable
+entry point cannot establish Blender thread identity. There is no wall-clock
+preemption, background wakeup service, task-specific callback result, general
+redraw API, typed window/document service or Python-free application startup yet.
+Concurrent pumps can interleave between events and return partial progress with
+BUSY/STALE; this is not an atomic command batch or another Undo history.
+
+The opt-in C++ pilot pumps native tasks and leaves one pending across ticks. File
+replacement cancels it; normal quit closes the queue before session destruction.
+Receipt cleanup retries after transient contention without replaying completed
+work or retaining already-invalidated object handles. The native witness injects
+poll/release contention through linker wrappers, not production fault hooks.
 
 ## Validation (run from this directory)
 
@@ -118,3 +156,13 @@ was rejected when enabled-pilot evidence was required. This does not qualify
 Windows/macOS host integration, arbitrary callback plugins, general document
 services, window-close GUI coverage, or Python-free application startup. Those
 remain separate tasks. See `host/actual_host.rs` and `host/README.md`.
+
+The scheduling extension additionally passed a rebuilt Linux candidate GUI under
+explicit software OpenGL: native queued callback execution, pending-task cancellation
+inside factory-file replacement, default-off isolation and queue drain on normal
+quit. The installed application and release assets were not replaced. Focused Rust,
+C ABI, C++ contention/lifetime and patcher checks passed. Producer mutations disabling
+invalidation cancellation, reversing FIFO, delaying invalidation bookkeeping until
+receipt cleanup and requiring reexecution of completed receipts each went RED;
+restored producers passed. This does not qualify Windows/macOS, physical GPUs,
+window-close GUI handling, or the complete #233 host-services assignment.

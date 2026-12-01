@@ -442,6 +442,8 @@ def verify_lock_and_markers(appdir: Path, identity: JsonObject) -> None:
         "native/host_core/Cargo.lock",
         "native/host_core/README.md",
         "native/host_core/src/lib.rs",
+        "native/host_core/src/scheduler.rs",
+        "native/host_core/tests/scheduler.rs",
         "native/host_core/include/host_core.h",
         "native/host_core/tests/abi.c",
         "native/host_core/host/WM_narwhal_host_core.hh",

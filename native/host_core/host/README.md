@@ -1,7 +1,8 @@
 # Native Blender #215 opt-in pilot
 
 This is a native event-loop/lifetime pilot, **not a completed host API**.
-Scheduling services, drawing services and document services remain unimplemented.
+A bounded scalar-event scheduling pilot is implemented; general redraw, typed
+window/document services and document-edit services remain unimplemented.
 No geometry/document edits, Python registration, or borrowed Blender pointers cross
 the Rust ABI. Integer pointer identity tokens stay in C++ and are never dereferenced.
 
@@ -36,7 +37,10 @@ termination, is used by the actual-host qualification harness.
 
 `wm_event_do_handlers` calls the shim before processing events. It enforces
 `BLI_thread_is_main`, lazily registers a session/object/native callback, and sends
-kind 1 (OURS: pilot tick) with a scalar tick counter. Main/window manager/window/
+kind 1 (OURS: pilot tick) with a scalar tick counter. It also submits kind 2
+(OURS: queued pilot task), pumps one previously submitted task per tick, and leaves
+one pending task between ticks. Submission, execution and receipt cleanup are
+native C++/Rust; no Python registration or scheduling callback is used. Main/window manager/window/
 scene and manager/window runtime identities are sampled each tick. Observed changes
 invalidate/recreate the core object before further dispatch. Polling is only a
 supplement: native lifetime guards at `WM_file_read`, `wm_homefile_read_ex`,
@@ -68,7 +72,7 @@ Rust panic/OOM remains fail-stop according to the core contract.
 
 Stderr lines start `NARWHAL_HOST_CORE ` followed by JSON with schema, phase,
 status, value and source revision. Init, first three events, identity invalidation,
-and teardown are observable. At most 16 markers are emitted, reserving the last
+queued execution/cancellation/close, and teardown are observable. At most 16 markers are emitted, reserving the last
 slot for teardown. Nothing is enabled by default; no full host API is advertised.
 
 ## Focused validation (no Blender build)
@@ -121,5 +125,12 @@ Linux actual GUI qualification passed default-off isolation, events 1–3, nativ
 invalidation inside file replacement, and teardown after normal quit. Requiring
 enabled evidence from the actual default-off run failed as expected. Windows,
 macOS, window-close GUI behavior, general host services and Python-free startup
-are not qualified by this pilot. Never install the candidate over an owner runtime
+are not qualified by this pilot. The scheduling extension also passed a rebuilt
+Linux/software-OpenGL candidate: a queued callback before replacement, cancellation
+of pending work inside the actual replacement call, and queue closure after normal
+quit. `actual_host.rs` requires all three, rejects missing evidence and retains the
+default-off negative control. Native witness linker wrappers additionally inject
+transient poll/release BUSY responses after invalidation and task completion;
+recovery must resume future tasks without replay and permit resource teardown.
+Never install the candidate over an owner runtime
 as a side effect of this test.
