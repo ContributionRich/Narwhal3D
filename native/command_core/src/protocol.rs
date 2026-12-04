@@ -25,6 +25,9 @@ pub enum StepKind {
     Name,
     Objects,
     ObjectsMulti,
+    /// A typed number (a signed distance) or a point, kept AS a point (MEASURED:
+    /// `MoveCmd._parse_distance` under Vertical); a click is a point.
+    DistanceOrPoint,
 }
 
 impl StepKind {
@@ -49,6 +52,15 @@ pub enum Value {
     Text(String),
 }
 
+/// An implemented MODE option that re-kinds the LAST step (MEASURED: `MoveCmd.on_mode`
+/// "Vertical" turns "Point to move to:" into a distance) and answers with `message`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModeSwitch {
+    pub option: String,
+    pub last_step: StepKind,
+    pub message: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct OptionSpec {
     pub name: String,
@@ -67,6 +79,8 @@ pub struct Descriptor {
     pub preselect_names: usize,
     pub cancel_on_empty_set: bool,
     pub silent_empty_cancel: bool,
+    /// Implemented MODE options; every other MODE refuses as "not implemented yet".
+    pub mode_switches: Vec<ModeSwitch>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,6 +242,8 @@ pub struct Protocol {
     pending_option: Option<usize>,
     mode: Option<usize>,
     pending_multi: Vec<String>,
+    /// The last step's kind after an implemented mode switch.
+    last_step_kind: Option<StepKind>,
 }
 
 /// Python `str.strip()` whitespace: Unicode White_Space plus U+001C..U+001F.
@@ -298,6 +314,7 @@ impl Protocol {
             pending_option: None,
             mode: None,
             pending_multi: Vec::new(),
+            last_step_kind: None,
         }
     }
 
@@ -360,7 +377,11 @@ impl Protocol {
     }
 
     fn kind(&self) -> Option<StepKind> {
-        self.desc.steps.get(self.step_index).map(|s| s.1)
+        let kind = self.desc.steps.get(self.step_index).map(|s| s.1)?;
+        Some(match self.last_step_kind {
+            Some(k) if self.step_index + 1 == self.desc.steps.len() => k,
+            _ => kind,
+        })
     }
 
     fn coerce(&self, i: usize, raw: &str) -> Result<Value, String> {
@@ -491,9 +512,14 @@ impl Protocol {
                 Step::stay(None)
             }
             Match::Branch(i) => {
+                let name = &self.desc.options[i].name;
+                if let Some(switch) = self.desc.mode_switches.iter().find(|m| &m.option == name) {
+                    self.mode = Some(i);
+                    self.last_step_kind = Some(switch.last_step);
+                    return Step::stay(Some(switch.message.clone()));
+                }
                 // Base `on_mode`: an unimplemented mode never looks implemented, and a
                 // refused mode is not recorded as active (`_note_mode`).
-                let name = &self.desc.options[i].name;
                 Step::stay(Some(format!(
                     "{}: the {} option is not implemented yet",
                     self.desc.name, name
@@ -507,7 +533,10 @@ impl Protocol {
     /// `_numeric_input_wins`: a value prompt takes a value, even `2` beside `2Point`.
     fn numeric_input_wins(&self, text: &str, ctx: &Context) -> bool {
         self.pending_option.is_none()
-            && matches!(self.kind(), Some(StepKind::Number | StepKind::Distance))
+            && matches!(
+                self.kind(),
+                Some(StepKind::Number | StepKind::Distance | StepKind::DistanceOrPoint)
+            )
             && text::parse_number(text, ctx.model_unit).is_ok()
     }
 
@@ -535,6 +564,14 @@ impl Protocol {
                 })?;
                 let p = text::parse_point(stripped, &ctx.cplane, Some(base), ctx.model_unit)?;
                 Ok(Arg::Number(text::dist(base, p)))
+            }
+            StepKind::DistanceOrPoint => {
+                let stripped = strip(text);
+                if let Ok(v) = text::parse_number(stripped, ctx.model_unit) {
+                    return Ok(Arg::Number(v));
+                }
+                text::parse_point(stripped, &ctx.cplane, self.last_point(), ctx.model_unit)
+                    .map(Arg::Point)
             }
             _ => Ok(Arg::Text(strip(text).to_owned())),
         }
@@ -724,7 +761,7 @@ impl Protocol {
             return Some(Step::stay(None));
         }
         match self.kind()? {
-            StepKind::Point => Some(self.advance(Arg::Point(point))),
+            StepKind::Point | StepKind::DistanceOrPoint => Some(self.advance(Arg::Point(point))),
             StepKind::Distance => {
                 let base = self.last_point();
                 match base {

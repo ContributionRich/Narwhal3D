@@ -38,6 +38,8 @@ from . import coords
 # has its own `options` attribute (the per-command tuple) and the two names would
 # otherwise read as the same thing.
 from . import native_command
+from . import native_document_adapter
+from . import model as _native_model
 from . import options as opts
 from . import undo
 # the pure decision logic for SelAll / SelNone / Invert (a name -> function
@@ -2347,7 +2349,15 @@ class LineCmd(Command):
 
 
 def _registry_revision(ctx):
-    """The document object-registry revision a native command effect is bound to."""
+    """The document object-registry revision a native command effect is bound to.
+
+    With the native document adapter enabled, pending host changes are captured first
+    (the same copy-on-write Undo snapshot `note_change` takes). Otherwise the Undo
+    capture right before a native edit would advance the revision past the one the
+    effect was bound to, and the adapter's claim would correctly refuse it as stale.
+    """
+    if native_document_adapter.configured():
+        ctx.model.snapshot()
     return int(ctx.model.object_registry_revision()["revision"])
 
 
@@ -2428,10 +2438,45 @@ class PointCmd(Command):
             "created": None if entry is None else (
                 list(entry["created"]), list(entry["batch"]) if "batch" in entry else None),
         }
+        if native_document_adapter.configured():
+            return self._apply_native(ctx, session, reply), True
         _, display_name = ctx.add_geometry(bridge.make_point(reply.point), "Point")
         done = session.resolve(reply, native_command.APPLIED, _registry_revision(ctx),
                                display_name)
         return done.message, True
+
+    @staticmethod
+    def _apply_native(ctx, session, reply):
+        """#234 slice 1 (opt-in): the native adapter claims the effect, inserts through
+        rhino3dm's compiled AddPoint, publishes the registry and resolves APPLIED.
+
+        Declared SDK boundaries stay Python and are NOT native: the Undo capture before
+        the edit (this line's single record), and display/selection/snap after it.
+        """
+        module, adapter = native_document_adapter.load(native_command.library_path())
+        ctx.note_change("Point")               # Undo snapshot BEFORE the document changes
+        display_name = ctx.next_name("Point")
+        layer = ctx.model.current_layer_index
+        owner = ctx.model.object_registry_revision()["owner"]
+        try:
+            done = module.apply_create_point(adapter, ctx.model.file, *session.executor_args(reply),
+                                             owner, display_name, layer)
+        except module.AdapterError:
+            _native_model.note_native_edit(None, moved=True)   # extent unknown: consumers walk
+            raise
+        _native_model.note_native_edit(done["added"], moved=True)
+        obj_id = done["added"][0]
+        geometry = ctx.model.file.Objects.FindId(obj_id).Geometry
+        ctx._make_display_object(geometry, display_name, layer)
+        ctx.model.register_blender_object(obj_id, display_name)
+        selection_state.record_created(ctx.model, display_name)
+        try:
+            from . import ui
+
+            ui.invalidate_snap_cache()
+        except Exception:  # noqa: BLE001
+            pass            # headless / no bpy: nothing is cached anyway
+        return done["message"]
 
     def _unwind(self, ctx, owns):
         """Return document, history and session to their state before this line.
@@ -7151,6 +7196,135 @@ def _is_point(v):
     return isinstance(v, tuple) and len(v) == 3
 
 
+class _NativeEffectCommand:
+    """#234 (opt-in, NARWHAL_DOCUMENT_ADAPTER): a command whose protocol runs in
+    native/command_core and whose document effect runs in native/document_adapter.
+
+    Declared SDK boundaries stay Python: the Undo capture before the native edit, the
+    change-journal projection and display work after it. Subclasses name the native
+    command, the adapter entry point and the result key listing the affected ids.
+    """
+
+    _native_command_id = None      # a native_command.COMMAND_* value enables the path
+    _native_effect = None
+    _native_apply = None           # the adapter entry point's name
+    _native_ids = None             # the result key with the affected ids
+    _native_moved = True           # the edit added/removed rows (False: attributes only)
+    _native = None
+
+    def _native_enabled(self):
+        return self._native_command_id is not None and native_document_adapter.configured()
+
+    @property
+    def prompt(self) -> str:
+        if self._native is not None:
+            return self._native_prompt
+        return super().prompt
+
+    @staticmethod
+    def _selection_names(ctx):
+        try:
+            return [ob.name for ob in ctx.selected_objects()]
+        except Exception:  # noqa: BLE001  (no UI: headless callers select nothing)
+            return []
+
+    def _native_begin(self, ctx):
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        self._native = native_command.Session(
+            self._native_command_id, _registry_revision(ctx), self._active_cplane(ctx),
+            coords.MODEL_UNIT, self._selection_names(ctx))
+        self._native_prompt = self._native.first.prompt
+        return self._native_step(ctx, self._native.first)
+
+    def feed(self, text: str, ctx):
+        if self._native is None:
+            return super().feed(text, ctx)
+        kind, point = self._native_input(text, ctx)
+        reply = self._native.feed(kind, text if kind == native_command.INPUT_TEXT else "",
+                                  _registry_revision(ctx), self._active_cplane(ctx), coords.MODEL_UNIT,
+                                  self._selection_names(ctx), point)
+        self._native_prompt = reply.prompt
+        return self._native_step(ctx, reply)
+
+    def _native_input(self, text, ctx):
+        """``(input kind, world point)`` for one line; a host default may become a point."""
+        return native_command.INPUT_TEXT, (0.0, 0.0, 0.0)
+
+    def _native_execute(self, module, adapter, ctx, session, reply, names):
+        """Run the claimed effect in the adapter; returns its result dict."""
+        return getattr(module, self._native_apply)(
+            adapter, ctx.model.file, *session.executor_args(reply),
+            ctx.model.object_registry_revision()["owner"])
+
+    def _native_step(self, ctx, reply):
+        if reply.transition == native_command.PROMPT:
+            return reply.message, False
+        if reply.transition != native_command.EFFECT:
+            self._native.close()
+            return reply.message or None, True
+        if reply.effect_kind != self._native_effect:
+            self._native.close()
+            raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        return self._apply_native(ctx, reply), True
+
+    def _native_display(self, ctx, names, done):
+        """Python display work after the native edit (none by default)."""
+
+    def _apply_native(self, ctx, reply):
+        """One Undo record: capture, native edit, journal + display, finalize.
+
+        Any failure after the document changed is undone through Undo's own restore
+        path before the record is abandoned (as PointCmd._unwind does), and the native
+        session is destroyed. An edit that changed nothing leaves no record.
+        """
+        session = self._native
+        owns = not ctx.undo.recording
+        ctx.begin_undo(self.name)
+        record, captured = ctx.undo._open, ctx.undo.captured
+        baseline = ctx.model.snapshot()
+        names = []
+        try:
+            names = session.effect_names(reply)
+            module, adapter = native_document_adapter.load(native_command.library_path())
+            ctx.note_change(self.name)          # Undo snapshot BEFORE the document changes
+            try:
+                done = self._native_execute(module, adapter, ctx, session, reply, names)
+            except module.AdapterError:
+                _native_model.note_native_edit(None, moved=True)   # a compensation may re-add
+                raise
+            _native_model.note_native_edit(done[self._native_ids], moved=self._native_moved)
+            self._native_display(ctx, names, done)
+            if done[self._native_ids] or not owns:
+                ctx.end_undo()
+            else:
+                ctx.undo.abandon()              # nothing changed: no history, as in Python
+        except BaseException:
+            try:
+                if ctx.undo._open is record:
+                    if not NarwhalContext._same_publication_document(baseline, ctx.model.snapshot()):
+                        ctx.model.validate_restore(baseline)
+                        # The restore re-creates a display for every object it re-adds;
+                        # drop the stale displays of deleted objects first, or each
+                        # would be duplicated ("Point2.001").
+                        bridge.remove_display_objects(
+                            [ob for ob in map(ctx.object_by_name, names)
+                             if ob is not None and ctx.model.object_id_by_name(ob.name) is None])
+                        ctx._restore_document(baseline)
+                    if not captured:
+                        record.before = None       # nothing left to record
+            finally:
+                try:
+                    if ctx.undo.recording:
+                        ctx.undo.abandon() if owns else ctx.end_undo()
+                finally:
+                    session.close()
+            raise
+        session.close()
+        return done["message"] or None
+
+
 class _TransformCmd(Command):
     """Shared by the transforms: the selection set first (shape), a `Copy`
     toggle, the CPlane captured for `live_xform` (which gets no ctx), and a `_compute`
@@ -7296,7 +7470,7 @@ class _FromToTransformCmd(Command):
         return _translation(self._delta_of(p_from, tuple(float(c) for c in cursor)))
 
 
-class MoveCmd(_FromToTransformCmd):
+class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
     """`Move` -- the command behavior. `Vertical` built ("Moves objects perpendicular
     to the current construction plane"; the TO point is projected onto the normal through
     the FROM point, or a distance is typed); `Normal` and `SubCrv` are declared."""
@@ -7340,6 +7514,73 @@ class MoveCmd(_FromToTransformCmd):
         except ValueError:
             pass
         return parse_point(stripped, self._active_cplane(ctx), self._last_point())
+
+    # #234 transform slice (opt-in, NARWHAL_DOCUMENT_ADAPTER). Untagged geometry moves
+    # in native/document_adapter; geometry with a master, recipe or tag is refused there
+    # (NotNative) and moves through bridge.transform_geometry below, exactly as before.
+    # Not projected in the native mode yet: the live drag preview (`live_xform`) and the
+    # Vertical axis snap, which read Python step state -- no preview shows, never a wrong one.
+    _native_command_id = native_command.COMMAND_MOVE
+    _native_effect = native_command.EFFECT_TRANSLATE_OBJECTS
+    _native_apply = "apply_translate_objects"
+    _native_ids = "moved"
+    _native_moved = False
+    _FROM_PROMPT = "Point to move from"
+
+    def begin(self, ctx):
+        if self._native_enabled():
+            return self._native_begin(ctx)
+        return super().begin(ctx)
+
+    def _native_input(self, text, ctx):
+        # MEASURED `_enter_default`: Enter at the FROM step is the selection's tight
+        # bounding-box centre, fed exactly as a picked point.
+        if not (text or "").strip() and self._native_prompt.startswith(self._FROM_PROMPT):
+            centre = _selection_bbox_center(ctx)
+            if centre is not None:
+                return native_command.INPUT_POINT, centre
+        return native_command.INPUT_TEXT, (0.0, 0.0, 0.0)
+
+    def _native_execute(self, module, adapter, ctx, session, reply, names):
+        try:
+            return super()._native_execute(module, adapter, ctx, session, reply, names)
+        except module.NotNative:
+            pass
+        # Python-owned exact geometry: perform the claimed effect through the existing
+        # transform path (masters, recipes and frames move together), then resolve it.
+        previous = self._selection_names(ctx)
+        ctx.select_by_names(names)
+        try:
+            moved = _apply_transform_to_selection(ctx, _translation(reply.point))
+        finally:
+            if previous != names:
+                ctx.select_by_names(previous)
+        ids = [oid for oid in map(ctx.model.object_id_by_name, moved) if oid is not None]
+        done = session.resolve(reply, native_command.APPLIED,
+                               int(ctx.model.object_registry_revision()["revision"]),
+                               str(min(len(moved), len(names))))
+        return {"moved": ids, "message": done.message, "python": True}
+
+    def _native_display(self, ctx, names, done):
+        if done.get("python"):
+            return                              # the Python transform moved its display
+        try:
+            from mathutils import Matrix
+        except ImportError:
+            return                              # headless: no display matrices
+        dx, dy, dz = self._native_vector
+        mm = Matrix.Translation((dx, dy, dz))
+        moved = set(done["moved"])
+        for name in names:
+            ob = ctx.object_by_name(name)
+            if ob is not None and ctx.model.object_id_by_name(name) in moved:
+                ob.matrix_world = mm @ ob.matrix_world
+                bridge.note_display_changed(ob.name)
+
+    def _native_step(self, ctx, reply):
+        if reply.transition == native_command.EFFECT:
+            self._native_vector = tuple(reply.point)
+        return super()._native_step(ctx, reply)
 
     def execute(self, ctx: NarwhalContext):
         if not ctx.selected_objects():
@@ -10295,7 +10536,7 @@ def _objects_named(ctx, name):
             yield fobj
 
 
-class _VisibilityCmd(Command):
+class _VisibilityCmd(_NativeEffectCommand, Command):
     """Shared shape for the four visibility commands.
 
     All four are selection- or document-driven, zero-prompt, and change an
@@ -10330,6 +10571,16 @@ class _VisibilityCmd(Command):
 
     def _message(self, names):
         raise NotImplementedError
+
+    # #234 slice 3: Hide/Lock/Show/Unlock opt into the native adapter (attributes only).
+    _native_apply = "apply_set_mode"
+    _native_ids = "changed"
+    _native_moved = False
+
+    def begin(self, ctx):
+        if self._native_enabled():
+            return self._native_begin(ctx)
+        return super().begin(ctx)
 
     def execute(self, ctx):
         names, empty = self._targets(ctx)
@@ -10376,6 +10627,8 @@ class HideCmd(_VisibilityCmd):
     # MEASURED (research_all_13 note 070): Enter at an empty prompt ends silently.
     silent_empty_cancel = True
     _new_mode = r3.ObjectMode.Hidden
+    _native_command_id = native_command.COMMAND_HIDE
+    _native_effect = native_command.EFFECT_HIDE_OBJECTS
 
     def _targets(self, ctx):
         names = [ob.name for ob in ctx.selected_objects()]
@@ -10408,6 +10661,8 @@ class LockCmd(_VisibilityCmd):
     # MEASURED (research_all_13 note 084): Enter at an empty prompt ends silently.
     silent_empty_cancel = True
     _new_mode = r3.ObjectMode.Locked
+    _native_command_id = native_command.COMMAND_LOCK
+    _native_effect = native_command.EFFECT_LOCK_OBJECTS
 
     def _targets(self, ctx):
         names = [ob.name for ob in ctx.selected_objects()]
@@ -10432,6 +10687,8 @@ class ShowCmd(_VisibilityCmd):
     name = "Show"
     description = "Show all hidden objects."
     _new_mode = r3.ObjectMode.Normal
+    _native_command_id = native_command.COMMAND_SHOW
+    _native_effect = native_command.EFFECT_SHOW_HIDDEN
 
     def _targets(self, ctx):
         hidden = [f.Attributes.Name for f in ctx.model.file.Objects
@@ -10455,6 +10712,8 @@ class UnlockCmd(_VisibilityCmd):
     name = "Unlock"
     description = "Unlock all locked objects."
     _new_mode = r3.ObjectMode.Normal
+    _native_command_id = native_command.COMMAND_UNLOCK
+    _native_effect = native_command.EFFECT_UNLOCK_LOCKED
 
     def _targets(self, ctx):
         locked = [f.Attributes.Name for f in ctx.model.file.Objects
@@ -15894,7 +16153,19 @@ class PasteCmd(Command):
             return f"Paste: {exc}", True
 
 
-class DeleteCmd(Command):
+def _remove_display_objects(objects):
+    """Remove Delete's display objects (and meshes no longer used) from every collection."""
+    import bpy
+
+    for ob in objects:
+        data = ob.data
+        bridge.note_display_changed([ob.name], removed=bridge.is_app_drawn(ob))
+        bpy.data.objects.remove(ob, do_unlink=True)   # from every collection
+        if data and data.users == 0:
+            bpy.data.meshes.remove(data)
+
+
+class DeleteCmd(_NativeEffectCommand, Command):
     name = "Delete"
     description = "Delete selected objects."
     # the command behavior -- "Select objects or subobjects." Ask for the
@@ -15918,23 +16189,26 @@ class DeleteCmd(Command):
         if grips is not None and grips():
             return self._recorded(
                 ctx, lambda: (ui.delete_selected_control_points(ctx), True))
+        if self._native_enabled():
+            return self._native_begin(ctx)
         return super().begin(ctx)
 
-    def execute(self, ctx: NarwhalContext):
-        import bpy
+    _native_command_id = native_command.COMMAND_DELETE
+    _native_effect = native_command.EFFECT_DELETE_OBJECTS
+    _native_apply = "apply_delete_objects"
+    _native_ids = "removed"
 
+    def _native_display(self, ctx, names, done):
+        _remove_display_objects([ob for ob in map(ctx.object_by_name, names) if ob is not None])
+
+    def execute(self, ctx: NarwhalContext):
         sel = ctx.selected_objects()
         if not sel:
             return "Nothing selected", True
         # snapshot before anything is destroyed, so Delete is undoable
         ctx.note_change("Delete")
         names = {ob.name for ob in sel}
-        for ob in sel:
-            data = ob.data
-            bridge.note_display_changed([ob.name], removed=bridge.is_app_drawn(ob))
-            bpy.data.objects.remove(ob, do_unlink=True)   # from every collection
-            if data and data.users == 0:
-                bpy.data.meshes.remove(data)
+        _remove_display_objects(sel)
         # remove from the model file too (match by name) — File3dmObjectTable
         # has no Remove/RemoveAt; Delete(id) is the only removal API.
         # The Ids come from the UI's shared document rows in ONE pass: looking each name

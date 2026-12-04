@@ -145,6 +145,21 @@ keys and witness records are shared, including no-op captures. `ticket_rows` giv
 Python only the bounded plan needed to retain/copy exact host payload references.
 `bind_display` changes the native association without another Python registry.
 
+Observed `publish` (owner, revision, binds of `{id, display}`, NWIDX01 data) is the
+native document adapter's single publication step (#234): it applies the index and
+every display bind together and advances the revision exactly once. It refuses with no
+change when binds are empty, a UUID is malformed, or the revision is stale, and a
+rebind with unchanged membership still advances once. The adapter (not Python) marks the
+inserted id before publishing, so the index rules above apply unchanged. A native
+deletion has no binds. It resolves names with `find_name`, marks the removed ids as moved
+and publishes with the observed `index` operation (one step). If it must re-add what it
+deleted, it marks the restored ids as moved, because rhino3dm appends a re-added object
+and that physical-order change must be announced. A native mode change (Hide/Lock/Show/
+Unlock) is an attribute edit: the adapter marks the changed ids (`moved: false`) and does
+not publish, and the next observed capture advances the revision. A native translation
+is the same kind of in-place edit (`moved: false`); its compensation re-adds exact
+copies and marks them moved.
+
 `ticket_diff` computes restore removals/additions from native payload identities;
 `order_pending` and `normalize_plan` compute deferred backing-table normalization.
 Restore and normalization require confirmation of actual host contents before commit.

@@ -1214,7 +1214,8 @@ application.nc_abi_version.restype = ctypes.c_uint32
 if application.nc_abi_version() != 1:
     raise SystemExit("application-core command-session ABI mismatch")
 for symbol in ("nc_session_count", "nc_session_create", "nc_session_destroy",
-               "nc_session_feed", "nc_session_resolve"):
+               "nc_session_feed", "nc_session_resolve", "nc_session_claim",
+               "nc_session_effect_names"):
     getattr(application, symbol)
 if (native / "narwhal_application_core.dll").read_bytes() != (app / "runtime/windows-x86_64/bin/narwhal_application_core.dll").read_bytes():
     raise SystemExit("application-core runtime/adjacent copies differ")

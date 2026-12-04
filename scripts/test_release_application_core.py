@@ -46,7 +46,8 @@ JOB_EXPORTS = ("narwhal_load_jobs_abi", "narwhal_load_jobs_json",
                "narwhal_save_jobs_abi", "narwhal_save_jobs_json",
                "narwhal_runtime_hash_abi", "narwhal_runtime_hash_file_v1")
 COMMAND_EXPORTS = ("nc_abi_version", "nc_session_count", "nc_session_create",
-                   "nc_session_destroy", "nc_session_feed", "nc_session_resolve")
+                   "nc_session_destroy", "nc_session_feed", "nc_session_resolve",
+                   "nc_session_claim", "nc_session_effect_names")
 REGISTRY_EXPORTS = ("narwhal_object_observation_abi", "narwhal_object_registry_abi",
                     "narwhal_object_registry_json", "narwhal_object_registry_observe")
 # Historical Windows exports plus required additive load/save job exports; synthetic PE qualification only.

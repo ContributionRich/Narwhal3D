@@ -139,7 +139,30 @@ impl Registry {
     }
     pub(super) fn live_index(&mut self, owner: u64, revision: u64, data: &[u8]) -> Result<Value> {
         let observed = observation::decode_index(data)?;
-        self.index_objects(owner, revision, &observed)?;
+        self.index_objects(owner, revision, &observed, Vec::new())?;
+        Ok(self.owner(owner)?.info())
+    }
+    /// One publication step for a native document edit (#234): re-index the live
+    /// membership AND bind the new objects' display names, advancing the revision
+    /// at most ONCE. Separate `index` + `bind_display` calls would expose a
+    /// half-published revision in between. Refusals change nothing.
+    pub(super) fn live_publish(
+        &mut self,
+        owner: u64,
+        revision: u64,
+        binds: Vec<(String, Option<String>)>,
+        data: &[u8],
+    ) -> Result<Value> {
+        if binds.is_empty() {
+            return Err("publish_requires_binds");
+        }
+        let mut edits = Vec::with_capacity(binds.len());
+        for (id, display) in binds {
+            uuid(&id)?;
+            edits.push(Edit::Bind { id, display });
+        }
+        let observed = observation::decode_index(data)?;
+        self.index_objects(owner, revision, &observed, edits)?;
         Ok(self.owner(owner)?.info())
     }
     fn index_objects(
@@ -147,6 +170,7 @@ impl Registry {
         owner: u64,
         revision: u64,
         observed: &[observation::Object<'_>],
+        binds: Vec<Edit>,
     ) -> Result<()> {
         let o = self.owner(owner)?;
         o.readable()?;
@@ -211,7 +235,7 @@ impl Registry {
                     .get(row.id)
                     .is_some_and(|i| o.state.rows[*i].name == row.name)
             });
-        if unchanged && o.moved_since_index.is_empty() && !force_physical {
+        if unchanged && o.moved_since_index.is_empty() && !force_physical && binds.is_empty() {
             let o = self.owner_mut(owner)?;
             if physical_changed {
                 o.physical_order = actual_order.iter().map(|id| (*id).to_owned()).collect();
@@ -244,6 +268,12 @@ impl Registry {
                 payload: old.and_then(|row| row.payload),
             });
         }
+        // Display binds apply to the re-indexed rows before the single commit.
+        let rows = if binds.is_empty() {
+            rows
+        } else {
+            State::build(rows, &self.retained)?.edited(binds)?
+        };
         if rows != o.state.rows {
             let revision = o.revision.checked_add(1).ok_or("revision_exhausted")?;
             let state = State::build(rows, &self.retained)?;
@@ -272,7 +302,7 @@ impl Registry {
                 return Err("live_owner_required");
             }
         } else {
-            self.index_objects(owner, revision, &observed)?;
+            self.index_objects(owner, revision, &observed, Vec::new())?;
         }
         let (mut rows, unknown, revision) = {
             let o = self.owner(owner)?;

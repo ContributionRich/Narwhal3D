@@ -303,6 +303,98 @@ fn live_index_and_associations_are_native_and_unknown_membership_invalidates() {
     assert_eq!(info(&mut r, owner)["authoritative"], false);
 }
 
+fn index(ids: &[u64]) -> Vec<u8> {
+    let mut bytes = b"NWIDX01\0".to_vec();
+    bytes.extend_from_slice(&(ids.len() as u32).to_le_bytes());
+    for n in ids {
+        bytes.extend_from_slice(row(*n)["id"].as_str().unwrap().as_bytes());
+        bytes.extend_from_slice(&4u32.to_le_bytes());
+        bytes.extend_from_slice(b"same");
+    }
+    bytes
+}
+
+#[test]
+fn native_publication_indexes_and_binds_in_one_revision_step() {
+    let mut r = Registry::default();
+    let owner = live_owner(&mut r);
+    let before = witness(1, b"shape");
+    let (ticket, _) = capture_live(&mut r, owner, &before, false);
+    commit_observed(&mut r, owner, ticket, &before).unwrap();
+    let current = info(&mut r, owner)["revision"].clone();
+    observed(
+        &mut r,
+        json!({"op":"index","owner":owner,"revision":current}),
+        &index(&[1]),
+    )
+    .unwrap();
+    let base = info(&mut r, owner)["revision"].as_u64().unwrap();
+    let rows = |r: &mut Registry| {
+        call(r, json!({"op":"rows","owner":owner,"offset":0,"limit":16})).unwrap()["rows"].clone()
+    };
+    let unchanged = rows(&mut r);
+    // The native adapter marks the object it inserted before publishing it.
+    call(
+        &mut r,
+        json!({"op":"mark","owner":owner,"ids":[row(2)["id"]],"moved":false}),
+    )
+    .unwrap();
+    let both = index(&[1, 2]);
+    let publish = |revision: u64, binds: Value| json!({"op":"publish","owner":owner,"revision":revision,"binds":binds});
+    let bind2 = json!([{"id":row(2)["id"],"display":"Point1"}]);
+
+    // Refusals publish nothing: stale revision, a bind for an object that is not
+    // in the document, and an empty publication.
+    assert_eq!(
+        observed(&mut r, publish(base + 1, bind2.clone()), &both),
+        Err("stale_revision")
+    );
+    assert_eq!(
+        observed(
+            &mut r,
+            publish(base, json!([{"id":row(3)["id"],"display":"Ghost"}])),
+            &both
+        ),
+        Err("missing_uuid")
+    );
+    assert_eq!(
+        observed(&mut r, publish(base, json!([])), &both),
+        Err("publish_requires_binds")
+    );
+    assert_eq!(info(&mut r, owner)["revision"], base);
+    assert_eq!(
+        rows(&mut r),
+        unchanged,
+        "a refused publication changed rows"
+    );
+
+    // Membership and the display association land together: exactly one step.
+    let published = observed(&mut r, publish(base, bind2), &both).unwrap();
+    assert_eq!(published["revision"], base + 1);
+    let after = rows(&mut r);
+    assert_eq!(after.as_array().unwrap().len(), 2);
+    assert_eq!(after[1]["id"], row(2)["id"]);
+    assert_eq!(after[1]["display"], "Point1");
+    // Replaying the same publication is refused as stale, not applied twice.
+    assert_eq!(
+        observed(
+            &mut r,
+            publish(base, json!([{"id":row(2)["id"],"display":"Point1"}])),
+            &both
+        ),
+        Err("stale_revision")
+    );
+    // Binds still apply when membership is unchanged (a re-association only).
+    let rebound = observed(
+        &mut r,
+        publish(base + 1, json!([{"id":row(2)["id"],"display":"Point7"}])),
+        &both,
+    )
+    .unwrap();
+    assert_eq!(rebound["revision"], base + 2);
+    assert_eq!(rows(&mut r)[1]["display"], "Point7");
+}
+
 #[test]
 fn witnessed_changes_require_fresh_payload_and_confirmed_host_state() {
     let mut r = Registry::default();

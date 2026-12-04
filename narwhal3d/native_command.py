@@ -13,10 +13,13 @@ import weakref
 from . import native_document_session
 
 ABI = 1
-COMMAND_POINT = 1
-INPUT_ENTER, INPUT_CANCEL, INPUT_TEXT = 1, 2, 3
+COMMAND_POINT, COMMAND_DELETE, COMMAND_HIDE, COMMAND_LOCK, COMMAND_SHOW, COMMAND_UNLOCK = 1, 2, 3, 4, 5, 6
+COMMAND_MOVE = 7
+INPUT_ENTER, INPUT_CANCEL, INPUT_TEXT, INPUT_POINT = 1, 2, 3, 4
 PROMPT, EFFECT, DONE, CANCELLED, FAILED = 1, 2, 3, 4, 5
-EFFECT_CREATE_POINT = 1
+EFFECT_CREATE_POINT, EFFECT_DELETE_OBJECTS = 1, 2
+EFFECT_HIDE_OBJECTS, EFFECT_LOCK_OBJECTS, EFFECT_SHOW_HIDDEN, EFFECT_UNLOCK_LOCKED = 3, 4, 5, 6
+EFFECT_TRANSLATE_OBJECTS = 7
 APPLIED, FAILED_OUTCOME, CANCELLED_OUTCOME = 1, 2, 3
 CAPACITY = 3
 _TEXT = 4096
@@ -25,6 +28,17 @@ _Bytes = ctypes.POINTER(ctypes.c_uint8)
 
 class _Session(ctypes.Structure):
     _fields_ = [("slot", ctypes.c_uint32), ("generation", ctypes.c_uint32)]
+
+
+class _Text(ctypes.Structure):
+    _fields_ = [("text", _Bytes), ("len", ctypes.c_size_t)]
+
+
+class _Names(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint32), ("size", ctypes.c_uint32),
+                ("request", ctypes.c_uint64), ("effect", ctypes.c_uint64),
+                ("count", ctypes.c_uint32), ("reserved", ctypes.c_uint32),
+                ("names", _Bytes), ("names_capacity", ctypes.c_size_t), ("names_len", ctypes.c_size_t)]
 
 
 class _Context(ctypes.Structure):
@@ -92,6 +106,8 @@ def _lib():
                 fn = getattr(lib, name)
                 fn.argtypes = [_Session, ctypes.POINTER(record), ctypes.POINTER(_Reply)]
                 fn.restype = ctypes.c_int32
+            lib.nc_session_effect_names.argtypes = [_Session, ctypes.POINTER(_Names)]
+            lib.nc_session_effect_names.restype = ctypes.c_int32
             lib.nc_session_destroy.argtypes = [_Session]
             lib.nc_session_destroy.restype = ctypes.c_int32
         except AttributeError as exc:
@@ -105,12 +121,16 @@ def _buffer(text):
     return (ctypes.c_uint8 * max(len(data), 1)).from_buffer_copy(data or b"\0"), len(data)
 
 
-def _context(cplane, unit):
+def _context(cplane, unit, selection=()):
+    """The host facts for one call; `selection` is the selected objects' names."""
     unit_buffer, unit_len = _buffer(unit)
+    names = [_buffer(name) for name in selection]
+    texts = (_Text * len(names))(*[_Text(ctypes.cast(b, _Bytes), n) for b, n in names]) if names else None
     record = _Context(ABI, ctypes.sizeof(_Context), tuple(cplane.origin), tuple(cplane.xaxis),
                       tuple(cplane.yaxis), tuple(cplane.zaxis),
-                      ctypes.cast(unit_buffer, _Bytes), unit_len, None, 0)
-    return record, unit_buffer
+                      ctypes.cast(unit_buffer, _Bytes), unit_len,
+                      ctypes.cast(texts, ctypes.c_void_p) if names else None, len(names))
+    return record, (unit_buffer, names, texts)
 
 
 class Reply:
@@ -147,9 +167,9 @@ def _reply(out, prompt, message):
 class Session:
     """One native command session; destroyed when the command object goes away."""
 
-    def __init__(self, command, revision, cplane, unit):
+    def __init__(self, command, revision, cplane, unit, selection=()):
         lib = _lib()
-        context, keep = _context(cplane, unit)
+        context, keep = _context(cplane, unit, selection)
         config = _Config(ABI, ctypes.sizeof(_Config), command, 0, revision, ctypes.pointer(context))
         result = None
 
@@ -167,11 +187,13 @@ class Session:
         self.first = _reply(out, prompt, message)
         self._finalizer = weakref.finalize(self, lib.nc_session_destroy, self._handle)
 
-    def feed(self, kind, text, revision, cplane, unit):
+    def feed(self, kind, text, revision, cplane, unit, selection=(), point=(0.0, 0.0, 0.0)):
+        """One input; `point` is the WORLD point of an INPUT_POINT (a pick or host default)."""
         self._request += 1
-        context, keep = _context(cplane, unit)
+        context, keep = _context(cplane, unit, selection)
         data, length = _buffer(text)
-        record = _Input(ABI, ctypes.sizeof(_Input), self._request, revision, kind, 0, (0.0, 0.0, 0.0),
+        record = _Input(ABI, ctypes.sizeof(_Input), self._request, revision, kind, 0,
+                        tuple(float(v) for v in point),
                         ctypes.cast(data, _Bytes) if length else None, length, ctypes.pointer(context))
         status, out, prompt, message = _call(_lib().nc_session_feed, self._handle, ctypes.byref(record))
         del keep
@@ -190,5 +212,32 @@ class Session:
             raise CommandError(f"nc_session_resolve failed ({status})")
         return _reply(out, prompt, message)
 
+    def effect_names(self, effect):
+        """The object names a DELETE_OBJECTS effect carries (read-only, #234)."""
+        capacity = 4096
+        for _attempt in range(2):
+            buffer = (ctypes.c_uint8 * max(capacity, 1))()
+            record = _Names(ABI, ctypes.sizeof(_Names), effect.request, effect.effect, 0, 0,
+                            ctypes.cast(buffer, _Bytes), capacity, 0)
+            status = _lib().nc_session_effect_names(self._handle, ctypes.byref(record))
+            if status == CAPACITY:
+                capacity = record.names_len
+                continue
+            if status:
+                raise CommandError(f"nc_session_effect_names failed ({status})")
+            if record.count == 0:
+                return []
+            return bytes(buffer[:record.names_len]).decode("utf-8").split("\0")
+        raise CommandError("effect names exceeded their reported size")
+
+    def executor_args(self, effect):
+        """`(slot, generation, request, effect)` for a native executor's claim (#234)."""
+        return (self._handle.slot, self._handle.generation, effect.request, effect.effect)
+
     def close(self):
         self._finalizer()
+
+
+def library_path():
+    """The loaded application-core path, so a native executor binds the SAME copy."""
+    return _lib()._name

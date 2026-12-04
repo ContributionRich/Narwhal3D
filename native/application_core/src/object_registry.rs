@@ -201,6 +201,13 @@ pub(crate) fn uuid(s: &str) -> Result<()> {
     }
 }
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PublishBind {
+    id: String,
+    display: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ObservationRequest {
     Prepare {
@@ -213,6 +220,13 @@ pub(crate) enum ObservationRequest {
     Index {
         owner: u64,
         revision: u64,
+    },
+    /// `index` plus display binds for the indexed objects, one revision step.
+    Publish {
+        owner: u64,
+        revision: u64,
+        #[serde(deserialize_with = "bounded_items")]
+        binds: Vec<PublishBind>,
     },
     Capture {
         owner: u64,
@@ -429,6 +443,16 @@ impl Registry {
         use crate::observation::decode;
         match request {
             ObservationRequest::Index { owner, revision } => self.live_index(owner, revision, data),
+            ObservationRequest::Publish {
+                owner,
+                revision,
+                binds,
+            } => self.live_publish(
+                owner,
+                revision,
+                binds.into_iter().map(|b| (b.id, b.display)).collect(),
+                data,
+            ),
             ObservationRequest::Capture {
                 owner,
                 revision,

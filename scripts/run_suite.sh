@@ -60,11 +60,23 @@ if [[ -z "${NARWHAL_UI_CORE_LIBRARY:-}" && -f "$UI_CORE_LIBRARY" ]]; then
     export NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY"
 fi
 
+# The same disposable scratch as run_tests.sh: suite tempfiles die with the run.
+RUN_SCRATCH="$(mktemp -d "${TMPDIR:-/var/tmp}/narwhal-run-XXXXXX")"
+trap 'rm -rf -- "$RUN_SCRATCH"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+mkdir "$RUN_SCRATCH/tmp"
+export TMPDIR="$RUN_SCRATCH/tmp"
+export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}winemenubuilder.exe=d"
+
 cd "$ROOT"
 in_blender_suites() {
     sed -n '/^BLENDER_SUITES=(/,/^)/p' run_tests.sh | grep -qx "    $1"
 }
+# Not exec: the scratch trap must outlive the suite.
 if in_blender_suites "$SUITE"; then
-    exec "$BLENDER" -b --factory-startup --python-exit-code 1 --python "$SUITE" -- "$@"
+    "$BLENDER" -b --factory-startup --python-exit-code 1 --python "$SUITE" -- "$@"
+else
+    "$PYTHON" "$SUITE" "$@"
 fi
-exec "$PYTHON" "$SUITE" "$@"

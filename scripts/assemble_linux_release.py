@@ -76,6 +76,7 @@ APPLICATION_CORE_EXPORTS = (
     # Native command sessions (native/command_core), linked into this library.
     "nc_abi_version", "nc_session_count", "nc_session_create",
     "nc_session_destroy", "nc_session_feed", "nc_session_resolve",
+    "nc_session_claim", "nc_session_effect_names",
 )
 NATIVE_LIBRARY_ABIS = {
     "libnarwhal_application_core.so": ("narwhal_session_abi", 1),

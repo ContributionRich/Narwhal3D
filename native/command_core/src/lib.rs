@@ -118,6 +118,37 @@ pub struct EffectResult {
     pub text_len: usize,
 }
 
+/// In: request, effect, document_revision (the host's current revision).
+/// Out on OK: effect_kind, effect_revision and point, copied from the session.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ClaimRecord {
+    pub version: u32,
+    pub size: u32,
+    pub request: u64,
+    pub effect: u64,
+    pub document_revision: u64,
+    pub effect_kind: u32,
+    pub reserved: u32,
+    pub effect_revision: u64,
+    pub point: [f64; 3],
+}
+
+/// In: request, effect. Out: count (always), names_len (required bytes, also on
+/// CAPACITY) and, on OK, the names separated by single NUL bytes (no trailing NUL).
+#[repr(C)]
+pub struct NamesRecord {
+    pub version: u32,
+    pub size: u32,
+    pub request: u64,
+    pub effect: u64,
+    pub count: u32,
+    pub reserved: u32,
+    pub names: *mut u8,
+    pub names_capacity: usize,
+    pub names_len: usize,
+}
+
 #[repr(C)]
 pub struct ReplyRecord {
     pub version: u32,
@@ -312,8 +343,8 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
             out.effect = effect.id;
             out.effect_revision = effect.base_revision;
             out.point = match effect.payload {
-                engine::Payload::CreatePoint(p) => p,
-                engine::Payload::Execute(_) => [0.0; 3],
+                engine::Payload::CreatePoint(p) | engine::Payload::TranslateObjects(_, p) => p,
+                _ => [0.0; 3],
             };
         }
         None => {
@@ -538,6 +569,99 @@ pub unsafe extern "C" fn nc_session_resolve(
         registry.transition(session, out, |s| {
             s.resolve(result.request, result.effect, outcome)
         })
+    })
+}
+
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut ClaimRecord) -> i32 {
+    let Some(record) = claim.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<ClaimRecord>(),
+    ) {
+        return status;
+    }
+    if record.reserved != 0 {
+        return MALFORMED;
+    }
+    let (request, effect, revision) = (record.request, record.effect, record.document_revision);
+    let claimed = guarded(Err(FAILED), |registry| {
+        let Some(entry) = registry.get(session) else {
+            return Err(STALE);
+        };
+        let (next, pending) = entry
+            .session
+            .claim(request, effect, revision)
+            .map_err(code)?;
+        let point = match pending.payload {
+            engine::Payload::CreatePoint(p) | engine::Payload::TranslateObjects(_, p) => p,
+            engine::Payload::DeleteObjects(_)
+            | engine::Payload::HideObjects(_)
+            | engine::Payload::LockObjects(_)
+            | engine::Payload::ShowHidden
+            | engine::Payload::UnlockLocked => [0.0; 3],
+            // A Rust-only effect can never reach the C ABI.
+            engine::Payload::Execute(_) => return Err(FAILED),
+        };
+        entry.session = next;
+        Ok((pending.kind() as u32, pending.base_revision, point))
+    });
+    match claimed {
+        Ok((kind, base, point)) => {
+            record.effect_kind = kind;
+            record.effect_revision = base;
+            record.point = point;
+            OK
+        }
+        Err(status) => status,
+    }
+}
+
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_effect_names(
+    session: SessionHandle,
+    names: *mut NamesRecord,
+) -> i32 {
+    let Some(record) = names.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<NamesRecord>(),
+    ) {
+        return status;
+    }
+    if record.reserved != 0 || (record.names.is_null() && record.names_capacity != 0) {
+        return MALFORMED;
+    }
+    let (request, effect) = (record.request, record.effect);
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let names = match entry.session.effect_names(request, effect) {
+            Ok(names) => names,
+            Err(error) => return code(error),
+        };
+        let bytes = names.join("\0").into_bytes();
+        record.count = names.len() as u32;
+        record.names_len = bytes.len();
+        if bytes.len() > record.names_capacity {
+            return CAPACITY;
+        }
+        if !bytes.is_empty() {
+            // SAFETY: capacity checked above; the caller guarantees the buffer.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), record.names, bytes.len()) };
+        }
+        OK
     })
 }
 

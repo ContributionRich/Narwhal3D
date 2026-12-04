@@ -27,6 +27,7 @@ fn desc(
         preselect_names: 0,
         cancel_on_empty_set: false,
         silent_empty_cancel: false,
+        mode_switches: Vec::new(),
     }
 }
 

@@ -13,7 +13,7 @@ snapshots are still Python-owned.
 - One path dependency: `narwhal-pure-core`, with `default-features = false`. That turns
   off its `c-abi` feature, so a library linking this crate does not re-export a second
   copy of pure-core's C ABI.
-- Shipped inside the application-core library, which re-exports exactly the six `nc_*`
+- Shipped inside the application-core library, which re-exports exactly the eight `nc_*`
   symbols (`pub use` in `native/application_core/src/lib.rs`). The Python caller is
   `narwhal3d/native_command.py`.
 - Header: `include/command_core.h` (the authoritative contract).
@@ -52,6 +52,14 @@ snapshots are still Python-owned.
   - `FAILED` and `CANCELLED` must report the **base** revision, so there is no partial
     publication. They finish as `Failed` (`Error: <reason>`) and `Cancelled`.
   - A second outcome for a resolved effect is `NC_DUPLICATE`.
+- **Native executors claim before publishing (#234).** `nc_session_claim` lets a native
+  document adapter take a pending effect exactly once, for exactly its
+  `{request, effect}` and the document revision it was bound to. On `NC_OK` it writes
+  the effect kind, base revision and point. A second claim, or a claim for a resolved
+  or older effect, is `NC_DUPLICATE`; a moved revision, a mismatched request or no
+  pending effect is `NC_STALE`. A refused claim writes nothing. A claim does not resolve
+  the effect: the executor still reports `APPLIED` or `FAILED` through
+  `nc_session_resolve`, and Cancel stays `NC_BUSY` while the effect is claimed.
 - **No state change on refusal.** Every non-`NC_OK` status leaves the session
   untouched. `NC_CAPACITY` writes only the two required lengths, copies nothing, and the
   identical request may be retried. A capacity refusal during create makes no session.
@@ -73,6 +81,64 @@ MEASURED from `narwhal3d/commands.py` (`Point`, `Command._feed`) and `state.py`
 | Cancel (Esc) | `Cancelled`, "Point cancelled" |
 | outcome APPLIED(label) | `Done`, "Created <label>" |
 | outcome FAILED(reason) | `Failed`, "Error: <reason>" |
+
+## `Delete` (#234, native-adapter slice)
+
+MEASURED from `commands.py` `DeleteCmd`: one OBJECTS_MULTI step "Select objects to
+delete:", `preselect_names = 1`, `cancel_on_empty_set`.
+
+| input | result |
+|---|---|
+| a preselection at create | `Effect DELETE_OBJECTS` at once, carrying the selected names |
+| typed name(s), then Enter | "<name> added (n so far) -- press Enter when done", then the effect |
+| Enter with nothing selected / Esc | `Cancelled`, "Delete cancelled" |
+| outcome APPLIED(count) | `Done`, "Deleted <count> object(s)" |
+
+The names are read with `nc_session_effect_names` (NUL-separated, read-only, CAPACITY
+retry like replies). APPLIED's text is the removed count in canonical decimal, no more
+than the names. The revision advances exactly when the count is nonzero. Control-point
+deletion stays in the host, which never opens a native session for it. OURS: names typed
+at the step are deleted. The Python `DeleteCmd.execute` re-reads the live selection, so it
+ignores typed names, contrary to its own step's documented contract.
+
+## `Hide`, `Lock`, `Show`, `Unlock` (#234, native-adapter slice 3)
+
+MEASURED from `commands.py` (`HideCmd`/`LockCmd`: one OBJECTS_MULTI step,
+`preselect_names = 1`, `cancel_on_empty_set`, `silent_empty_cancel`; `ShowCmd`/`UnlockCmd`:
+no steps) and Research13 #160/#161/#181 for the counted wording.
+
+| command | effect | APPLIED(count) message |
+|---|---|---|
+| Hide / Lock | `HIDE_OBJECTS` / `LOCK_OBJECTS`, carrying the set's names | none (silent) |
+| Show | `SHOW_HIDDEN`, no names | "Showing one hidden object." / "Showing n hidden objects." / "No objects are hidden." |
+| Unlock | `UNLOCK_LOCKED`, no names | "Unlocking one object." / "Unlocking n objects." / "No objects are locked." |
+
+These are attribute edits. The host journals them, the next observed capture publishes
+them, and APPLIED needs only `revision >= effect_revision`. An empty Hide/Lock confirm
+cancels silently.
+
+OURS, deliberate differences from the Python commands (a native session only exists when
+the adapter is enabled):
+- Names typed at the set step are honored. The Python `execute` re-reads the live
+  selection and so ignores them.
+- Show/Unlock act on each Hidden/Locked object. Python re-resolves each such object by
+  name, which also touches same-named objects in another mode.
+
+## `Move` (#234, transform slice)
+
+MEASURED from `commands.py` `MoveCmd` / `_FromToTransformCmd`:
+- Steps: the object set; "Point to move from. Press Enter to use bounding box center:";
+  "Point to move to:". Options are `Vertical`, `Normal` and `SubCrv`.
+- `Vertical` is implemented through a data-driven `ModeSwitch`. It re-kinds the last step
+  to `DistanceOrPoint`: a typed signed distance, or a point whose component along the
+  CPlane normal is used. The normal comes from the latest input's CPlane, like Python's
+  `_plane`.
+- `Normal` and `SubCrv` are declared only, so the base refusal answers them.
+- The effect is `TRANSLATE_OBJECTS`. Its names are the set, and the vector (to - from, or
+  the normal component) is carried in the reply/claim `point`. APPLIED(count) reports
+  "Moved <n> object(s)".
+- The host supplies the Enter default (the selection's tight bounding-box centre) as a
+  picked point, exactly as Python's `_enter_default` substitutes it.
 
 OURS: the typed effect/outcome records, request ordering, revision rules,
 "Error: the document refused the change" when no reason is given, and the explicit

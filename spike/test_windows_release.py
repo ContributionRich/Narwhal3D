@@ -669,9 +669,11 @@ with tempfile.TemporaryDirectory(prefix="narwhal_windows_verifier_test_") as tem
             # A private Wine prefix: the check must neither depend on nor write to the
             # user's default prefix (which may not exist, or be redirected away on purpose:
             # with ~/.wine -> /dev/null wine exits 1 before running anything).
-            saved_wine_env = {k: os.environ.get(k) for k in ("WINEPREFIX", "WINEDEBUG")}
+            # Creating the prefix must not register desktop file associations for the user.
+            saved_wine_env = {k: os.environ.get(k) for k in ("WINEPREFIX", "WINEDEBUG", "WINEDLLOVERRIDES")}
             os.environ["WINEPREFIX"] = str(assembly / "wine-prefix")
             os.environ["WINEDEBUG"] = "-all"
+            os.environ["WINEDLLOVERRIDES"] = "winemenubuilder.exe=d"
             wine_dir = assembly / "wine"
             wine_dir.mkdir()
             source_text = ('#include <cstdio>\n#include <cstring>\n'

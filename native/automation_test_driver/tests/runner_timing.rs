@@ -252,11 +252,13 @@ const PREFLIGHTS: [(&str, &str); 4] = [
     ),
 ];
 // Reviewed full dispatch and suite-array identity, including Windows dialog contracts
-// and the command-core block plus the native Point host pilot (#203/#205/#207).
-// Preflight additions are checked separately below.
+// and the command-core block plus the native Point host pilot (#203/#205/#207),
+// the three TMPDIR-derived GUI-lock drivers run through `host_tmpdir`, and the #234
+// native document adapter block (build, fault builds, contracts, compiled mutations)
+// plus its Blender-host proof. Preflight additions are checked separately below.
 // Intentional future dispatch changes must update this witness, not weaken omissions.
 const ORIGINAL_DISPATCH_SHA: &str =
-    "86ad03b2b676a9bade81f81b44d60aa8cb48a41bd5c22734220db327c9f5e6a8";
+    "214e1722deb1c66e0f5eb3c8bf812f793d6f1360e1791d0fc833a69e741faa81";
 fn actual_dispatch(source: &str) -> String {
     let mut commands = Vec::new();
     let mut lines = source.lines();
@@ -364,4 +366,256 @@ fn exact_preflights_precede_expensive_gate_without_omitting_actual_suites() {
         }
     }
     preflight_contract(&source).unwrap();
+}
+
+// Per-run scratch ownership. Unowned per-run `/var/tmp` targets once filled the disk
+// (thousands of automation-driver targets and suite tempdirs), and a suite's Wine
+// prefix registered desktop file associations in the user's profile.
+const SCRATCH_START: &str = "# One per-run scratch root";
+const SCRATCH_END: &str = "winemenubuilder.exe=d\"\n";
+const HOST_TMPDIR_RUNS: [&str; 3] = [
+    r#"run "UI screenshot suite" host_tmpdir ./uishot.sh"#,
+    r#"run "v4 real UI interactions" host_tmpdir bash spike/v4_live_gui.sh"#,
+    r#"run "startup layout via the welcome's X11 route" host_tmpdir spike/startup_layout_gui.sh"#,
+];
+// Fixed paths that are deliberate cross-run caches or records, never per-run scratch.
+const VAR_TMP_ALLOWED: [&str; 5] = [
+    "TEST_TIMINGS_FILE=\"${NARWHAL_TEST_TIMINGS_FILE:-${TMPDIR:-/var/tmp}/",
+    "RUN_SCRATCH_BASE=",
+    "OBSERVER_WORK=\"${NARWHAL_OBSERVER_WORK:-/var/tmp/nw-document-observer}\"",
+    "UI_CORE_TARGET=\"${NARWHAL_UI_CORE_GATE_TARGET:-/var/tmp/nwug/target}\"",
+    "env TMPDIR=\"${TMPDIR:-/var/tmp}\"",
+];
+
+fn scratch_producer(source: &str) -> Result<&str, String> {
+    let start = source
+        .find(SCRATCH_START)
+        .ok_or("missing run scratch root")?;
+    let end = source[start..]
+        .find(SCRATCH_END)
+        .ok_or("missing Wine menu-builder override")?
+        + start
+        + SCRATCH_END.len();
+    Ok(&source[start..end])
+}
+
+fn scratch_layout(source: &str) -> Result<&str, String> {
+    let producer = scratch_producer(source)?;
+    let at = source.find(producer).unwrap();
+    let timings = source
+        .find("TEST_TIMINGS_FILE=")
+        .ok_or("missing timing record")?;
+    let first_run = source.find("\nrun \"").ok_or("missing suites")?;
+    if !(timings < at && at < first_run) {
+        return Err("scratch root must follow the timing record and precede every suite".into());
+    }
+    let traps = source
+        .lines()
+        .filter(|l| l.trim_start().starts_with("trap ") && l.contains("EXIT"))
+        .collect::<Vec<_>>();
+    if traps != ["trap 'rm -rf -- \"$RUN_SCRATCH\"' EXIT"] {
+        return Err(format!(
+            "scratch root needs exactly one removing EXIT trap: {traps:?}"
+        ));
+    }
+    let mktemps = source
+        .lines()
+        .filter(|l| l.contains("mktemp"))
+        .collect::<Vec<_>>();
+    if mktemps != ["RUN_SCRATCH=\"$(mktemp -d \"$RUN_SCRATCH_BASE/narwhal-run-XXXXXX\")\""] {
+        return Err(format!(
+            "only the scratch root may be made with mktemp: {mktemps:?}"
+        ));
+    }
+    for line in source.lines().filter(|l| l.contains("/var/tmp")) {
+        if !VAR_TMP_ALLOWED.iter().any(|allowed| line.contains(allowed)) {
+            return Err(format!(
+                "unowned per-run scratch outside the run root: {line}"
+            ));
+        }
+    }
+    for owned in [
+        "    AUTOMATION_DRIVER_TARGET=\"$RUN_SCRATCH/",
+        "\nPRECLOSE_TEST_DIR=\"$RUN_SCRATCH/",
+    ] {
+        if source.matches(owned).count() != 1 {
+            return Err(format!(
+                "per-run target not under the scratch root: {owned}"
+            ));
+        }
+    }
+    for line in HOST_TMPDIR_RUNS {
+        if source.lines().filter(|l| l.trim() == line).count() != 1 {
+            return Err(format!("GUI lock driver lost the caller's TMPDIR: {line}"));
+        }
+    }
+    Ok(producer)
+}
+
+fn scratch_run(producer: &str, root: &Path, tmpdir: Option<&Path>, last: &str) -> Output {
+    let commands = r#"
+printf 'SCRATCH=%s\nTMP=%s\nWINE=%s\n' "$RUN_SCRATCH" "$TMPDIR" "$WINEDLLOVERRIDES"
+touch "$TMPDIR/suite-tempfile"
+host_tmpdir bash -c 'printf "HOST=%s\n" "${TMPDIR-unset}"'
+"#;
+    let script = format!("set -euo pipefail\nROOT=\"$1\"\n{producer}{commands}{last}\n");
+    let mut command = Command::new("timeout");
+    command
+        .args(["--kill-after=2s", "10s", "bash", "-c", &script, "fixture"])
+        .arg(root)
+        .env_remove("WINEDLLOVERRIDES");
+    match tmpdir {
+        Some(path) => command.env("TMPDIR", path),
+        None => command.env_remove("TMPDIR"),
+    };
+    command.output().unwrap()
+}
+
+fn field(output: &Output, key: &str) -> Result<String, String> {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout
+        .lines()
+        .find_map(|l| l.strip_prefix(&format!("{key}=")).map(str::to_owned))
+        .ok_or_else(|| format!("missing {key}: {stdout}"))
+}
+
+fn scratch_contract(source: &str) -> Result<(), String> {
+    let producer = scratch_layout(source)?;
+    let scratch = Scratch::new();
+    let root = scratch.0.join("checkout");
+    let host = scratch.0.join("host tmp");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&host).unwrap();
+    let inside = root.join("tmp");
+    fs::create_dir_all(&inside).unwrap();
+    let cases: [(Option<&Path>, &str, Option<i32>, &str); 5] = [
+        (Some(&host), "true", Some(0), &host.display().to_string()),
+        (Some(&host), "exit 7", Some(7), &host.display().to_string()),
+        (Some(&host), "false", Some(1), &host.display().to_string()),
+        (
+            Some(&host),
+            "kill -TERM $$; sleep 5",
+            Some(143),
+            &host.display().to_string(),
+        ),
+        // TMPDIR inside the checkout falls back; unset TMPDIR stays unset for GUI drivers.
+        (
+            Some(&inside),
+            "true",
+            Some(0),
+            &inside.display().to_string(),
+        ),
+    ];
+    for (tmpdir, last, code, expected_host) in cases {
+        let output = scratch_run(producer, &root, tmpdir, last);
+        if output.status.code() != code {
+            return Err(format!("{last}: exit {:?}", output.status));
+        }
+        let run = PathBuf::from(field(&output, "SCRATCH")?);
+        let base = if tmpdir == Some(&inside) {
+            Path::new("/var/tmp")
+        } else {
+            &host
+        };
+        if run.parent() != Some(base)
+            || !run
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("narwhal-run-")
+        {
+            return Err(format!(
+                "{last}: scratch root {run:?} not directly under {base:?}"
+            ));
+        }
+        if field(&output, "TMP")? != run.join("tmp").display().to_string() {
+            return Err(format!(
+                "{last}: suites do not inherit a TMPDIR inside the run root"
+            ));
+        }
+        if field(&output, "HOST")? != expected_host {
+            return Err(format!("{last}: GUI drivers lost the caller's TMPDIR"));
+        }
+        if field(&output, "WINE")? != "winemenubuilder.exe=d" {
+            return Err(format!("{last}: Wine menu builder not disabled"));
+        }
+        if run.exists() {
+            let _ = fs::remove_dir_all(&run);
+            return Err(format!("{last}: run scratch survived the run"));
+        }
+    }
+    let unset = scratch_run(producer, &root, None, "true");
+    if !unset.status.success() || field(&unset, "HOST")? != "unset" {
+        return Err("unset TMPDIR must stay unset for GUI drivers".into());
+    }
+    if !field(&unset, "SCRATCH")?.starts_with("/var/tmp/narwhal-run-") {
+        return Err("unset TMPDIR scratch must default to /var/tmp".into());
+    }
+    if Path::new(&field(&unset, "SCRATCH")?).exists() {
+        return Err("default scratch survived the run".into());
+    }
+    let mut preserve = Command::new("bash");
+    preserve
+        .args([
+            "-c",
+            &format!("ROOT=\"$1\"\n{producer}printf 'WINE=%s\\n' \"$WINEDLLOVERRIDES\""),
+            "x",
+        ])
+        .arg(&root)
+        .env("TMPDIR", &host)
+        .env("WINEDLLOVERRIDES", "mshtml=d");
+    let preserved = preserve.output().unwrap();
+    if field(&preserved, "WINE")? != "mshtml=d;winemenubuilder.exe=d" {
+        return Err("caller Wine overrides must be kept and menu builder disabled last".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn run_scratch_root_owns_and_removes_every_per_run_target() {
+    let source = runner();
+    scratch_contract(&source).unwrap();
+    let mutations = [
+        ("trap 'rm -rf -- \"$RUN_SCRATCH\"' EXIT\n", ""),
+        ("trap 'rm -rf -- \"$RUN_SCRATCH\"' EXIT", "trap 'true' EXIT"),
+        ("trap 'exit 143' TERM\n", ""),
+        ("export TMPDIR=\"$RUN_SCRATCH/tmp\"", ":"),
+        (
+            "    \"$(realpath -- \"$ROOT\")\"/*) RUN_SCRATCH_BASE=/var/tmp ;;\n",
+            "",
+        ),
+        ("        TMPDIR=\"$HOST_TMPDIR\" \"$@\"", "        \"$@\""),
+        ("        env -u TMPDIR \"$@\"", "        \"$@\""),
+        (
+            "AUTOMATION_DRIVER_TARGET=\"$RUN_SCRATCH/automation-driver\"",
+            "AUTOMATION_DRIVER_TARGET=\"$(mktemp -d \"/var/tmp/narwhal-automation-driver-XXXXXX\")\"",
+        ),
+        (
+            "PRECLOSE_TEST_DIR=\"$RUN_SCRATCH/preclose\"",
+            "PRECLOSE_TEST_DIR=\"${TMPDIR:-/var/tmp}/narwhal-preclose-$$\"",
+        ),
+        (
+            HOST_TMPDIR_RUNS[1],
+            r#"run "v4 real UI interactions" bash spike/v4_live_gui.sh"#,
+        ),
+        ("winemenubuilder.exe=d\"\n", "\"\n"),
+    ];
+    for (old, new) in mutations {
+        assert_eq!(source.matches(old).count(), 1, "mutation anchor: {old}");
+        assert!(
+            scratch_contract(&source.replacen(old, new, 1)).is_err(),
+            "scratch mutation survived: {old}"
+        );
+    }
+    let moved = source.replacen(
+        "PRECLOSE_TEST_DIR=\"$RUN_SCRATCH/preclose\"",
+        "PRECLOSE_TEST_DIR=\"$RUN_SCRATCH/preclose\"\nX=\"$(mktemp -d /var/tmp/x-XXXXXX)\"",
+        1,
+    );
+    assert!(
+        scratch_contract(&moved).is_err(),
+        "extra /var/tmp mktemp survived"
+    );
+    scratch_contract(&source).unwrap();
+    assert_eq!(runner(), source, "shared runner bytes changed");
 }

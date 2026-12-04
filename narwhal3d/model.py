@@ -197,14 +197,32 @@ def _watching(file):
     return [m for m in _WATCHERS if file is None or m.file is file]
 
 
-def _mark(oid, moved=False, file=None):
-    """Mark owners of `file`; unknown provenance conservatively notifies all."""
+def _journal(oid, moved):
     j = _JOURNAL
     j["serial"] += 1
     prev = j["ids"].get(oid)
     j["ids"][oid] = (j["serial"], j["serial"] if moved else (prev[1] if prev else 0))
+
+
+def _mark(oid, moved=False, file=None):
+    """Mark owners of `file`; unknown provenance conservatively notifies all."""
+    _journal(oid, moved)
     for m in _watching(file):
         m._object_registry.mark([oid], moved=moved)
+
+
+def note_native_edit(ids, *, moved):
+    """Journal projection of an edit the native document adapter made (#234).
+
+    The adapter already marked the registry natively; this records the same ids in the
+    Python change journal its consumers (the UI row and snap caches) patch from, which
+    a native edit otherwise bypasses. `ids=None` means unknown extent: consumers walk.
+    """
+    if ids is None:
+        _JOURNAL["all"] += 1
+        return
+    for oid in ids:
+        _journal(str(oid), moved)
 
 
 def _mark_all(file=None):
@@ -500,6 +518,49 @@ def _wrap_table(func, name):
     return w
 
 
+def _sdk_originals():
+    """rhino3dm's own compiled callables, captured BEFORE `_install_watch` wraps them.
+
+    Only the native document adapter (#234, `native/document_adapter`) receives these,
+    so a native edit runs no watch wrapper; Python never calls them. The adapter refuses
+    any Python function here, so a module reload after wrapping fails closed. An SDK
+    without these entry points (a pure suite's stub `rhino3dm`) records why in
+    `SDK_ORIGINALS_ERROR` and yields an empty table, which the loader refuses by name.
+    """
+    global SDK_ORIGINALS_ERROR
+    try:
+        return _sdk_original_table()
+    except (AttributeError, KeyError) as exc:
+        SDK_ORIGINALS_ERROR = f"{type(exc).__name__}: {exc}"
+        return {}
+
+
+def _sdk_original_table():
+    table, attrs = vars(r3.File3dmObjectTable), vars(r3.ObjectAttributes)
+    obj = vars(r3.File3dmObject)
+    return {
+        "find_id": table["FindId"],
+        "object_geometry": obj["Geometry"].fget,
+        "object_attributes": obj["Attributes"].fget,
+        "add": table["Add"],
+        "mode_set": attrs["Mode"].fset,
+        "mode_type": r3.ObjectMode,
+        "translation": r3.Transform.Translation,
+        "geometry_transform": vars(r3.GeometryBase)["Transform"],
+        "duplicate": vars(r3.GeometryBase)["Duplicate"],
+        "user_string_count": vars(r3.CommonObject)["UserStringCount"].fget,
+        "objects_get": vars(r3.File3dm)["Objects"].fget,
+        "add_point": table["AddPoint"],
+        "delete": table["Delete"],
+        "attributes_type": r3.ObjectAttributes,
+        "attributes_init": attrs["__init__"],
+        "name_set": attrs["Name"].fset,
+        "layer_set": attrs["LayerIndex"].fset,
+    }
+
+
+SDK_ORIGINALS_ERROR = None
+SDK_ORIGINALS = _sdk_originals()
 _install_watch()
 
 

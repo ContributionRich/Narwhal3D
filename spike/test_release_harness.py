@@ -202,7 +202,8 @@ class HarnessTests(unittest.TestCase):
         for rel in ('tools/blender-patched/blender',
                     'tools/blender-patched/5.2/python/bin/python3.13',
                     'bin/cargo', 'bin/rustc', 'bin/cc', 'scripts/bootstrap_dev_linux.sh',
-                    'scripts/build_blender_linux.sh', 'scripts/source_tools.sh', 'uishot.sh', 'spike/startup_layout_gui.sh'):
+                    'scripts/build_blender_linux.sh', 'scripts/source_tools.sh', 'uishot.sh', 'spike/startup_layout_gui.sh',
+                    'native/document_adapter/build.sh', 'native/document_adapter/mutate.sh'):
             path = self.root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(self.runtime_fixture, path)

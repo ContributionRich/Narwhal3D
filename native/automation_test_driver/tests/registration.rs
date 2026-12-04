@@ -106,7 +106,7 @@ fn shared_gate_keeps_all_six_mutation_suites_mandatory() {
         "for suite in box plan v4 v6 v7 v8; do",
         "--mutations",
         "--python \"$PYTHON\"",
-        "/var/tmp/narwhal-automation-driver-XXXXXX",
+        "AUTOMATION_DRIVER_TARGET=\"$RUN_SCRATCH/automation-driver\"",
     ] {
         assert!(text.contains(marker), "gate omitted {marker}");
     }

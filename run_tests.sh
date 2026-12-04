@@ -63,6 +63,34 @@ run() {
     fi
 }
 
+# One per-run scratch root owns every disposable target and tempfile, and dies with
+# the run: unowned per-run temporary dirs once filled the disk. Deliberately reused
+# caches (OBSERVER_WORK, UI_CORE_TARGET, AI_REVIEW_TARGET) keep their fixed paths.
+# Never inside the checkout: the automation driver refuses in-repository targets.
+HOST_TMPDIR="${TMPDIR-}"
+RUN_SCRATCH_BASE="${TMPDIR:-/var/tmp}"
+case "$(realpath -m -- "$RUN_SCRATCH_BASE")/" in
+    "$(realpath -- "$ROOT")"/*) RUN_SCRATCH_BASE=/var/tmp ;;
+esac
+RUN_SCRATCH="$(mktemp -d "$RUN_SCRATCH_BASE/narwhal-run-XXXXXX")"
+trap 'rm -rf -- "$RUN_SCRATCH"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+mkdir "$RUN_SCRATCH/tmp"
+export TMPDIR="$RUN_SCRATCH/tmp"
+printf 'Run scratch: %s\n' "$RUN_SCRATCH"
+# GUI drivers derive the shared GUI lock from TMPDIR; give them the caller's TMPDIR.
+host_tmpdir() {
+    if [[ -n "$HOST_TMPDIR" ]]; then
+        TMPDIR="$HOST_TMPDIR" "$@"
+    else
+        env -u TMPDIR "$@"
+    fi
+}
+# Wine prefixes created by suites must not register desktop file associations.
+export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}winemenubuilder.exe=d"
+
 run "packaging: fetch lock" "$PYTHON" scripts/fetch_locked.py --self-check
 run "packaging: assemble release" "$PYTHON" scripts/assemble_linux_release.py --self-check
 run "packaging: assemble Windows release" "$PYTHON" scripts/assemble_windows_release.py --self-check
@@ -93,7 +121,7 @@ run "packaging: bootstrap" scripts/bootstrap_dev_linux.sh --self-check
 run "development setup: runtime, headers and pinned inputs" "$PYTHON" -B spike/test_dev_setup.py
 run "memory bound: systemd user scope or RLIMIT_AS" "$PYTHON" -B spike/test_memory_bound.py
 run "packaging: Blender build" scripts/build_blender_linux.sh --self-check
-PRECLOSE_TEST_DIR="${TMPDIR:-/var/tmp}/narwhal-preclose-$$"
+PRECLOSE_TEST_DIR="$RUN_SCRATCH/preclose"
 mkdir -p "$PRECLOSE_TEST_DIR"
 run "Rust preclose patcher compilation" rustc +1.95.0 --edition=2021 --test \
     blender_patches/apply_preclose.rs -o "$PRECLOSE_TEST_DIR/patcher"
@@ -184,6 +212,22 @@ run "document observer lifetime proof present" "$PYTHON" -c \
     'import json,sys; sys.exit(0 if "master_lifetime" in json.load(open(sys.argv[1])) else 1)' "$OBSERVER_DIR/build.json"
 run "document observer native master lifetime" "$PYTHON" native/document_observer/test_master_lifetime.py
 run "document observer product master lifetime" "$PYTHON" native/document_observer/test_master_lifetime_product.py
+# #234 native document adapter: Linux development only, OFF by default, never staged into
+# releases. Built per run against the pinned observer sources; fault builds are qualification-only.
+ADAPTER_BUILD="$RUN_SCRATCH/document-adapter"
+run "document adapter build" native/document_adapter/build.sh --out "$ADAPTER_BUILD/build"
+for fault in after_insert at_publish compensation; do
+    run "document adapter fault build: $fault" native/document_adapter/build.sh --fault "$fault" \
+        --out "$ADAPTER_BUILD/build-$fault"
+done
+run "document adapter contracts (claim, Point, Delete, compensation)" "$PYTHON" -B \
+    native/document_adapter/test_adapter.py --library "$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
+    --core "$NARWHAL_APPLICATION_CORE" --observer "$OBSERVER_DIR/_narwhal_document_observer.so" \
+    --fault-library "$ADAPTER_BUILD/build-after_insert/_narwhal_document_adapter.so" \
+    --fault-library "$ADAPTER_BUILD/build-at_publish/_narwhal_document_adapter.so" \
+    --fault-library "$ADAPTER_BUILD/build-compensation/_narwhal_document_adapter.so"
+run "document adapter compiled mutations" native/document_adapter/mutate.sh \
+    --core "$NARWHAL_APPLICATION_CORE" --python "$PYTHON" --work "$ADAPTER_BUILD/mutants"
 run "live document registry mutations" "$PYTHON" -B spike/test_document_registry_model.py --mutations
 
 # UI core source qualification (no deployment).
@@ -222,6 +266,9 @@ run "AI generic exit cleanup" "$PYTHON" -B spike/test_ai_v8_exit.py
 run "Rust document-session integration" "$PYTHON" spike/test_document_session_integration.py --launch
 run "native Point command pilot (Blender host, one Undo record)" \
     "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_point_pilot.py
+run "native document adapter host proof (Point + Delete, pinned frame, one Undo record)" \
+    env NARWHAL_DOCUMENT_ADAPTER="$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
+    "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_document_adapter_host.py
 
 run "Rust selection-core tests (static, random, registration)" cargo +1.95.0 test \
     --manifest-path native/selection_core/Cargo.toml --locked --offline --jobs 2 \
@@ -284,7 +331,8 @@ if command -v cargo >/dev/null 2>&1; then
     run "AI workspace snapshots" "$PYTHON" spike/test_ai_workspace.py --library "$AUTOMATION_LIBRARY"
     run "AI native CAD reads and proposal policy" "$PYTHON" spike/test_ai_cad.py --library "$AUTOMATION_LIBRARY"
     # The driver owns the shared heavy lock; never wrap these calls in another flock.
-    AUTOMATION_DRIVER_TARGET="$(mktemp -d "/var/tmp/narwhal-automation-driver-XXXXXX")"
+    AUTOMATION_DRIVER_TARGET="$RUN_SCRATCH/automation-driver"
+    mkdir -p "$AUTOMATION_DRIVER_TARGET"
     run "Rust automation test-driver format" cargo +1.95.0 fmt \
         --manifest-path native/automation_test_driver/Cargo.toml --check
     run "Rust automation test-driver Clippy" cargo +1.95.0 clippy \
@@ -757,7 +805,7 @@ for suite in "${BLENDER_SUITES[@]}"; do
 done
 
 if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
-    run "UI screenshot suite" ./uishot.sh
+    run "UI screenshot suite" host_tmpdir ./uishot.sh
     if [[ -n "${NARWHAL_GUI_CANDIDATE:-}" ]]; then
         run "Rust isolated native-close GUI qualifier build" cargo +1.95.0 build \
             --manifest-path native/application_core/Cargo.toml --release --locked --offline \
@@ -768,7 +816,7 @@ if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
             "$PRECLOSE_TEST_DIR/application/release/examples/qualify_preclose_gui"
     fi
     run "exact Join command publication mutations" "$PYTHON" -B spike/test_join_surface_command_mutation.py --blender "$BLENDER"
-    run "v4 real UI interactions" bash spike/v4_live_gui.sh
+    run "v4 real UI interactions" host_tmpdir bash spike/v4_live_gui.sh
     # These drivers acquire their own GUI (and sometimes heavy-build) locks.
     # Never invoke them inside v4's lock or as Blender --python payloads.
     # UI core drivers own both locks; no outer flock.
@@ -826,7 +874,7 @@ if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
     run "ordered mouse Sweep1 live" "$PYTHON" spike/test_sweep1_interaction_gui.py --launch
     # The actual CLI resolves staged artifacts, not AUTOMATION_SERVER. Do not overwrite them.
     printf '\nSKIP: staged-product automation startup acceptance; run python3 -B spike/test_automation_startup.py separately after staging the reviewed server\n'
-    run "startup layout via the welcome's X11 route" spike/startup_layout_gui.sh
+    run "startup layout via the welcome's X11 route" host_tmpdir spike/startup_layout_gui.sh
 else
     printf '\nSKIP: UI screenshot suite (no display)\n'
 fi

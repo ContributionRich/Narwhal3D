@@ -35,6 +35,12 @@ extern "C" {
 #define NC_LIMIT 11           /* session table full or handle generations exhausted */
 
 #define NC_COMMAND_POINT 1u
+#define NC_COMMAND_DELETE 2u  /* #234: objects only; control points stay in the host */
+#define NC_COMMAND_HIDE 3u    /* #234: selection set; silent */
+#define NC_COMMAND_LOCK 4u    /* #234: selection set; silent */
+#define NC_COMMAND_SHOW 5u    /* #234: no steps; every Hidden object */
+#define NC_COMMAND_UNLOCK 6u  /* #234: no steps; every Locked object */
+#define NC_COMMAND_MOVE 7u    /* #234: set, from, to; Vertical implemented */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -48,10 +54,22 @@ extern "C" {
 #define NC_TRANSITION_FAILED 5u
 
 #define NC_EFFECT_CREATE_POINT 1u
+#define NC_EFFECT_DELETE_OBJECTS 2u /* names via nc_session_effect_names */
+#define NC_EFFECT_HIDE_OBJECTS 3u   /* Mode Hidden on every object with each name */
+#define NC_EFFECT_LOCK_OBJECTS 4u   /* Mode Locked on every object with each name */
+#define NC_EFFECT_SHOW_HIDDEN 5u    /* Mode Normal on every Hidden object; no names */
+#define NC_EFFECT_UNLOCK_LOCKED 6u  /* Mode Normal on every Locked object; no names */
+#define NC_EFFECT_TRANSLATE_OBJECTS 7u /* first object per name, by the vector in point[] */
 
 #define NC_REPLY_CLEAR_SELECTION 1u /* host must clear the viewport selection */
 
-#define NC_OUTCOME_APPLIED 1u   /* revision > effect_revision; text = display name */
+/* APPLIED: CREATE_POINT revision > effect_revision, text = display name.
+ * HIDE/LOCK/SHOW/UNLOCK/TRANSLATE text = changed count in canonical decimal
+ * (HIDE/LOCK/TRANSLATE: no more than the name count); revision >= effect_revision (an attribute edit is journalled
+ * and published by the next observed capture).
+ * DELETE_OBJECTS text = removed count in canonical decimal (<= the effect's name
+ * count); revision > effect_revision exactly when that count is nonzero, else equal. */
+#define NC_OUTCOME_APPLIED 1u
 #define NC_OUTCOME_FAILED 2u    /* revision == effect_revision; text = reason */
 #define NC_OUTCOME_CANCELLED 3u /* revision == effect_revision; no text */
 
@@ -101,6 +119,29 @@ typedef struct {
     size_t text_len;
 } NcEffectResult;
 
+/* A native executor's exclusive claim on the pending effect (#234). In: request,
+ * effect, document_revision (the host's CURRENT revision, which must equal the
+ * effect's base). Out on NC_OK only: effect_kind, effect_revision, point, copied
+ * from the session. */
+typedef struct {
+    uint32_t version, size;
+    uint64_t request, effect, document_revision;
+    uint32_t effect_kind, reserved;
+    uint64_t effect_revision;
+    double point[3];
+} NcClaim;
+
+/* The object names of a pending effect (#234). In: request, effect. Out: count and
+ * names_len (required bytes) on NC_OK and NC_CAPACITY; on NC_OK the names, separated
+ * by single NUL bytes, no trailing NUL. Names are the selection the session took. */
+typedef struct {
+    uint32_t version, size;
+    uint64_t request, effect;
+    uint32_t count, reserved;
+    uint8_t *names;
+    size_t names_capacity, names_len;
+} NcEffectNames;
+
 /* Caller-owned. Buffers may be NULL only with zero capacity. On NC_OK all output
  * fields are written: effect/effect_kind/effect_revision/point are zero unless
  * transition is NC_TRANSITION_EFFECT. */
@@ -127,6 +168,14 @@ NcSessionResult nc_session_create(const NcSessionConfig *config, NcReply *out);
  * not publish anything for a session it destroys with an effect pending. */
 int32_t nc_session_feed(NcSession session, const NcInput *input, NcReply *out);
 int32_t nc_session_resolve(NcSession session, const NcEffectResult *result, NcReply *out);
+/* Claim the pending effect BEFORE touching the document, so a repeated or stale
+ * delivery is refused before publication. NC_DUPLICATE if already claimed or
+ * resolved; NC_STALE for an unknown effect/session or a revision other than the
+ * effect's base. Refusals change nothing. The claimant must still resolve it. */
+int32_t nc_session_claim(NcSession session, NcClaim *claim);
+/* Read-only: never changes the session. Zero names for an effect that carries none.
+ * NC_STALE/NC_DUPLICATE/NC_CLOSED as nc_session_resolve would refuse that effect. */
+int32_t nc_session_effect_names(NcSession session, NcEffectNames *names);
 /* Valid in every state; the handle is stale afterwards and is never reissued.
  * Handles are lifetime checks, not capabilities: in-process callers can guess them. */
 int32_t nc_session_destroy(NcSession session);

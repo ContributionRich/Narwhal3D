@@ -36,6 +36,7 @@ APPLICATION_CORE_EXPORTS = (
     # Native command sessions (native/command_core), linked into this library.
     "nc_abi_version", "nc_session_count", "nc_session_create",
     "nc_session_destroy", "nc_session_feed", "nc_session_resolve",
+    "nc_session_claim", "nc_session_effect_names",
 )
 APPLICATION_CORE_REGISTRY_ABI = 1
 APPLICATION_CORE_OBSERVATION_ABI = 1
