@@ -309,7 +309,7 @@ fn decide(shape_record: &[u8], record: &[u8]) -> Result<Option<[f64; RESULT_LEN]
 /// # Safety
 /// `shape` is readable for `shape_len` bytes, `record` for `record_len` bytes and `out`
 /// writable for 8 doubles.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_planar_area_centroid(
     shape: *const u8,
     shape_len: usize,

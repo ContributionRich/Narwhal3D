@@ -300,7 +300,7 @@ fn reply_for(parsed: &Parsed) -> Reply {
 
 /// The specific owned ABI identity for this module. The host checks this in
 /// addition to the core `narwhal_pure_core_abi_version`.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub extern "C" fn narwhal_pure_core_alias_identity() -> u32 {
     ALIAS_ABI_IDENTITY
 }
@@ -321,7 +321,7 @@ pub extern "C" fn narwhal_pure_core_alias_identity() -> u32 {
 /// Non-empty spans must be readable `u32` arrays; `out`, `options` and the
 /// input must be aligned, writable (for `out`/`options`), exclusive, and not
 /// overlap each other or the input.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_alias_parse(
     input: *const u32,
     input_len: usize,
@@ -380,7 +380,7 @@ pub unsafe extern "C" fn narwhal_pure_core_alias_parse(
 /// # Safety
 /// `spans` must reference `capacity` aligned, writable, exclusive,
 /// non-overlapping `u32` values.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_alias_options(
     input: *const u32,
     input_len: usize,

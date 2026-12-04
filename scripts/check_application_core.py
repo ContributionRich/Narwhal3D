@@ -20,8 +20,10 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'spike'))
+sys.path.insert(0, str(ROOT / 'scripts'))
 import memory_bound
 import runtime_paths
+from build_linux_native import probe_command_session  # noqa: E402
 CRATE = ROOT / 'native/application_core'
 LIBRARY = 'libnarwhal_application_core.so'
 
@@ -31,8 +33,10 @@ def digest(path):
 
 
 def source_inventory():
-    return {p.relative_to(ROOT).as_posix(): digest(p) for p in sorted(CRATE.rglob('*'))
-            if p.is_file() and 'target' not in p.relative_to(CRATE).parts}
+    # The crate plus the path crates it compiles (see Cargo.toml).
+    crates = (CRATE, ROOT / 'native/command_core', ROOT / 'native/pure_core')
+    return {p.relative_to(ROOT).as_posix(): digest(p) for crate in crates for p in sorted(crate.rglob('*'))
+            if p.is_file() and 'target' not in p.relative_to(crate).parts}
 
 
 def checked(command, *, env=None, timeout=180):
@@ -106,6 +110,9 @@ def stage(library, receipt):
             raise RuntimeError('development artifact backup mismatch')
     if receipt['source_inputs'] != source_inventory() or digest(library) != receipt['library_sha256']:
         raise RuntimeError('qualified inputs changed before development staging')
+    # The production Point command runs through this library's nc_* exports: drive a
+    # real session before staging it (an incompatible artifact must not be staged).
+    probe_command_session(library, ROOT)
     with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as output:
         temporary = Path(output.name)
     try:

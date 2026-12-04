@@ -347,6 +347,41 @@ def verify_geometry_core_source(directory, root, library_name="libnarwhal_geomet
     return record
 
 
+COMMAND_SESSION_PROBE = (
+    "import sys,types\n"
+    "sys.path.insert(0, sys.argv[1])\n"
+    "from narwhal3d import native_command as n\n"
+    "plane = types.SimpleNamespace(origin=(0.0, 0.0, 0.0), xaxis=(1.0, 0.0, 0.0),\n"
+    "                              yaxis=(0.0, 1.0, 0.0), zaxis=(0.0, 0.0, 1.0))\n"
+    "s = n.Session(n.COMMAND_POINT, 0, plane, 'Millimeters')\n"
+    "r = s.feed(n.INPUT_TEXT, '1,2,3', 0, plane, 'Millimeters')\n"
+    "s.close()\n"
+    "print(s.first.prompt, r.transition, r.effect_kind, r.point, sep='|')\n")
+COMMAND_SESSION_EXPECTED = "Location of point object:|2|1|(1.0, 2.0, 3.0)"
+
+
+def probe_command_session(library, root, python=None, *, env=None):
+    """Run a real Point session in the packaged application core (not just dlsym).
+
+    The production Point command requires these exports; an incompatible library must
+    fail packaging, not the user's first Point. Platform qualification is separate.
+    """
+    environment = dict(env if env is not None else os.environ)
+    environment["NARWHAL_APPLICATION_CORE"] = str(Path(library).resolve())
+    try:
+        completed = subprocess.run(
+            [str(python or sys.executable), "-I", "-B", "-c", COMMAND_SESSION_PROBE,
+             str(Path(root).resolve())],
+            env=environment, text=True, capture_output=True, timeout=60, check=True)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ValueError("command-session admission failed: "
+                         + (getattr(error, "stderr", "") or str(error))) from error
+    actual = completed.stdout.strip()
+    if actual != COMMAND_SESSION_EXPECTED:
+        raise ValueError(f"command-session admission differs: {actual!r}")
+    return actual
+
+
 def probe_geometry_core_join(library, root=None, python=None, *, env=None):
     """Check all existing exports/capabilities and, with a root, actual SDK semantics."""
     code = 'import ctypes,json,os,sys,types,runpy\nfrom pathlib import Path\npath,root,exports,required=sys.argv[1:]\nlib=ctypes.CDLL(path)\nfor name in json.loads(exports): getattr(lib,name)\nlib.narwhal_geometry_core_abi_version.restype=ctypes.c_uint32\nlib.narwhal_geometry_core_capabilities.restype=ctypes.c_uint64\nabi=int(lib.narwhal_geometry_core_abi_version()); caps=int(lib.narwhal_geometry_core_capabilities())\nassert abi==4 and caps & int(required)==int(required),(abi,caps)\nresult=dict(abi=abi,capabilities=caps,exports=json.loads(exports))\nif root:\n    os.environ["NARWHAL_GEOMETRY_CORE"]=path\n    package=types.ModuleType("narwhal3d"); package.__path__=[str(Path(root)/"narwhal3d")]\n    sys.modules["narwhal3d"]=package\n    namespace=runpy.run_path(str(Path(root)/"launch/check_native.py"),run_name="geometry_join_admission")\n    result["join_semantics"]=namespace["check_geometry_consumers"]()\n    result["cap_semantics"]=namespace["check_cap_consumers"]()\nprint(json.dumps(result,sort_keys=True))\n'
@@ -379,6 +414,9 @@ def inventory(root: Path, crate: str) -> dict[str, str]:
         roots.append(root / "launch/narwhal3d.png")
     if crate == "cdr_multiversion":
         roots.append(root / "native/vendor/tracedraw")
+    if crate == "application_core":
+        # Path crates compiled into the library (Cargo.toml); their bytes are inputs too.
+        roots += [root / "native/command_core", root / "native/pure_core"]
     result = {}
     for base in roots:
         if base.is_file():

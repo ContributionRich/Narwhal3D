@@ -176,7 +176,7 @@ fn solve(op: u32, a: &[f64]) -> Result<Option<[f64; 4]>, i32> {
     };
     Ok(Some([p[0], p[1], p[2], 0.0]))
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub extern "C" fn narwhal_pure_core_pickconstraint_v1_capability() -> u32 {
     1
 }
@@ -184,7 +184,7 @@ pub extern "C" fn narwhal_pure_core_pickconstraint_v1_capability() -> u32 {
 /// Non-null, accepted pointers must designate readable/writable allocations of
 /// the specified lengths with exclusive output access. Alignment, address overflow
 /// and overlap are checked before creating a slice. Nothing is retained.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_pickconstraint_v1(
     op: u32,
     input: *const f64,
@@ -230,7 +230,7 @@ pub struct PickEventV1 {
     pub input: [f64; 32],
     pub output: [f64; 4],
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub extern "C" fn narwhal_pure_core_pickconstraint_event_v1_capability() -> u32 {
     std::mem::size_of::<PickEventV1>() as u32
 }
@@ -239,7 +239,7 @@ pub extern "C" fn narwhal_pure_core_pickconstraint_event_v1_capability() -> u32 
 /// a header declaring the correct byte_size must reference a complete live packet
 /// with exclusive writable output access. Misalignment/null/invalid headers are
 /// refused. No writes occur on error or no-result status.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_pickconstraint_event_v1(
     packet: *mut PickEventV1,
 ) -> i32 {

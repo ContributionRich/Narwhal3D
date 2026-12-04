@@ -33,7 +33,9 @@ const REQUIRED_EXPORT_SYMBOLS: [&str; 3] = [
 ];
 
 /// The `#[no_mangle]` marker that must directly precede each exported symbol.
-const NO_MANGLE: &str = "#[no_mangle]";
+/// The C ABI is a default cargo feature (`c-abi`); Rust-only consumers disable it.
+const NO_MANGLE: &str = "#[cfg_attr(feature = \"c-abi\", no_mangle)]";
+const CARGO_TOML: &str = include_str!("../Cargo.toml");
 
 #[test]
 fn lib_declares_both_option_modules() {
@@ -57,6 +59,13 @@ fn ffi_exports_both_option_abi_symbols() {
 
 #[test]
 fn each_export_is_no_mangle() {
+    // The gated marker only exports when the shipped build enables the feature.
+    assert!(
+        CARGO_TOML
+            .lines()
+            .any(|l| l.trim() == "default = [\"c-abi\"]"),
+        "the c-abi feature must be on by default for the shipped library"
+    );
     // Each exported symbol must have a `#[no_mangle]` line directly above it,
     // otherwise the C ABI name would be mangled and the host could not bind it.
     for sym in REQUIRED_EXPORT_SYMBOLS {

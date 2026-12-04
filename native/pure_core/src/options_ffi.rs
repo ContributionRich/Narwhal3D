@@ -366,7 +366,7 @@ fn ranges_overlap(a: Option<(usize, usize)>, b: Option<(usize, usize)>) -> bool 
 // ---------------------------------------------------------------------------
 
 /// Return the stable ABI version for the options interface.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub extern "C" fn narwhal_pure_core_options_abi() -> u32 {
     OPTIONS_ABI_VERSION
 }
@@ -380,7 +380,7 @@ pub extern "C" fn narwhal_pure_core_options_abi() -> u32 {
 /// * `out` must reference `capacity` writable `u32` (null only if `capacity == 0`).
 /// * `out_count` must be a writable, aligned `usize`.
 /// * No two of the `words`, `out`, and `out_count` spans may share a byte.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_options_resolve(
     words: *const u32,
     word_count: usize,
@@ -510,7 +510,7 @@ pub unsafe extern "C" fn narwhal_pure_core_options_resolve(
 /// * `out` must reference `capacity` writable `u32` (null only if `capacity == 0`).
 /// * `out_count` must be a writable, aligned `usize`.
 /// * No two of the `words`, `out`, and `out_count` spans may share a byte.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_options_prompt(
     words: *const u32,
     word_count: usize,

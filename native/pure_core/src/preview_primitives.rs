@@ -214,7 +214,7 @@ fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
 /// # Safety
 /// All nonempty spans must reference live readable/writable allocations. Metadata
 /// must be writable for one Metadata. Pointer validity is the caller's obligation.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_preview_sample_v1(
     op: u32,
     data: *const f64,

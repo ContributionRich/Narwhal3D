@@ -97,7 +97,7 @@ unsafe fn points(ptr: *const f64, count: usize) -> Option<Vec<[f64; 3]>> {
 /// 1 to reverse `current`, 0 to keep it, negative on bad input.
 /// # Safety
 /// `previous` and `current` each hold `count` xyz triples.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_loft_should_reverse(
     previous: *const f64,
     current: *const f64,
@@ -119,7 +119,7 @@ pub unsafe extern "C" fn narwhal_pure_core_loft_should_reverse(
 /// Index of the nearest candidate, negative on bad input.
 /// # Safety
 /// `target` holds one xyz triple; `candidates` holds `count` triples.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_nearest_index(
     target: *const f64,
     candidates: *const f64,
@@ -140,7 +140,7 @@ pub unsafe extern "C" fn narwhal_pure_core_nearest_index(
 /// Corner-surface check (see [`corner_problem`]); negative on bad input.
 /// # Safety
 /// `corners` holds `count` xyz triples; `pair` has room for two values.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_corner_problem(
     corners: *const f64,
     count: usize,

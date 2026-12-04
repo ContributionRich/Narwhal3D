@@ -22,6 +22,22 @@ const HOST_CORE_SOURCES: &[&str] = &[
     "native/host_core/host/test_support/witness.cc",
 ];
 
+const COMMAND_CORE_SOURCES: &[&str] = &[
+    "native/command_core/.gitignore",
+    "native/command_core/Cargo.toml",
+    "native/command_core/Cargo.lock",
+    "native/command_core/README.md",
+    "native/command_core/src/lib.rs",
+    "native/command_core/src/engine.rs",
+    "native/command_core/include/command_core.h",
+    "native/command_core/tests/sessions.rs",
+    "native/command_core/tests/limit.rs",
+    "native/command_core/tests/abi.c",
+    "native/command_core/src/protocol.rs",
+    "native/command_core/src/text.rs",
+    "native/command_core/tests/protocol.rs",
+];
+
 const COMPLETENESS_SOURCES: &[&str] = &[
     "docs/UI_DESIGNER_BUNDLE.md",
     "narwhal3d/native_ui_content.py",
@@ -124,6 +140,10 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
     (
         "native host-core pilot patcher, ABI, shim and witness source closure",
         HOST_CORE_SOURCES,
+    ),
+    (
+        "native command-core session engine, C ABI and witness source closure",
+        COMMAND_CORE_SOURCES,
     ),
     (
         "the public allowlist includes regressions for interaction, exact local moves, and scaling",
@@ -417,6 +437,31 @@ mod host_core_registration_tests {
             }
         }
         problems
+    }
+
+    #[test]
+    fn command_core_publication_audit_and_gate_closure() {
+        let config = config();
+        let native = strings(&config["NATIVE_FILES"]);
+        let required = strings(&config["REQUIRED"]);
+        for path in COMMAND_CORE_SOURCES {
+            assert!(native.iter().any(|p| p == path), "publication missing {path}");
+            assert!(required.iter().any(|p| p == path), "audit missing {path}");
+            assert!(root().join(path).is_file(), "source missing {path}");
+        }
+        assert!(PROJECT_SOURCE_GROUPS
+            .iter()
+            .any(|(_, paths)| *paths == COMMAND_CORE_SOURCES));
+        assert!(!native
+            .iter()
+            .any(|p| p.starts_with("native/command_core/target/")));
+        let gate = std::fs::read_to_string(root().join("run_tests.sh")).unwrap();
+        for suite in [
+            "Rust command-core session contracts",
+            "C command-core ABI witness",
+        ] {
+            assert!(gate.contains(suite), "gate missing {suite}");
+        }
     }
 
     #[test]

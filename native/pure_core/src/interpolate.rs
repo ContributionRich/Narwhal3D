@@ -393,7 +393,7 @@ fn skin(
 /// # Safety
 /// Input/output spans are valid for declared capacities and do not overlap.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_skin_control_net(
     sections: *const f64,
     section_count: usize,
@@ -463,7 +463,7 @@ pub unsafe extern "C" fn narwhal_pure_core_skin_control_net(
 /// # Safety
 /// Input/output spans are valid for declared capacities and do not overlap.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_interpolate(
     points: *const f64,
     point_count: usize,
@@ -533,7 +533,7 @@ pub unsafe extern "C" fn narwhal_pure_core_interpolate(
 /// # Safety
 /// Input/output spans are valid for declared capacities and do not overlap.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_interpolate_periodic(
     points: *const f64,
     point_count: usize,
@@ -1020,7 +1020,7 @@ fn helper_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
 /// # Safety
 /// Non-null pointers must reference live allocations of their declared size.
 /// Numeric address/alignment/alias checks cannot establish allocation validity.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_interpolate_helper_v1(
     request: *const InterpolateHelperRequest,
     output: *mut f64,

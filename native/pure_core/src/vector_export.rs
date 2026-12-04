@@ -729,7 +729,7 @@ fn prepare(raw: &RawInput) -> Result<PdfInput<'_>, i32> {
 /// All pointer arguments satisfy the crate's slice invariants (null allowed
 /// only for a zero count), `out` is writable for `out_capacity` bytes, and
 /// `out_written` is a valid initialized `i64` slot.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_pdf_encode_into(
     beziers: *const f64,
     total_segments: i64,
@@ -802,7 +802,7 @@ pub unsafe extern "C" fn narwhal_pure_core_pdf_encode_into(
 /// `out_capacity` bytes, output regions do not overlap input regions, and
 /// `out_written` is a valid initialized `i64` slot.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_svg_encode_into(
     beziers: *const f64,
     total_segments: i64,
@@ -851,7 +851,7 @@ pub unsafe extern "C" fn narwhal_pure_core_svg_encode_into(
 /// As `narwhal_pure_core_svg_encode_into`; `unit` is readable for `unit_len`
 /// bytes (null allowed only when `unit_len` is 0).
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_svg_encode_unit_into(
     beziers: *const f64,
     total_segments: i64,
@@ -1703,7 +1703,7 @@ fn vector_prepare(r: &VectorRequestV1) -> Result<PdfInput<'_>, i32> {
 /// All nonempty spans name live allocations of their declared lengths. Request
 /// and handle slot are aligned, live and nonoverlapping; inputs cannot overlap
 /// the handle slot. Invalid address/alignment/alias metadata is left untouched.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_vector_encode_v1(
     request: *const VectorRequestV1,
     result: *mut *mut VectorEncodedV1,
@@ -1795,7 +1795,7 @@ pub unsafe extern "C" fn narwhal_pure_core_vector_encode_v1(
 
 /// # Safety
 /// Handle is live and was returned by vector_encode_v1; null has length zero.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_vector_len_v1(result: *const VectorEncodedV1) -> usize {
     if result.is_null() {
         0
@@ -1807,7 +1807,7 @@ pub unsafe extern "C" fn narwhal_pure_core_vector_len_v1(result: *const VectorEn
 /// Transactional copy; a short/null/aliased output never changes payload/count.
 /// # Safety
 /// Handle is live, output spans live for the declared capacity; written is live.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_vector_copy_v1(
     result: *const VectorEncodedV1,
     out: *mut u8,
@@ -1843,7 +1843,7 @@ pub unsafe extern "C" fn narwhal_pure_core_vector_copy_v1(
 }
 /// # Safety
 /// Free exactly once the handle returned by vector_encode_v1; null is allowed.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_vector_free_v1(result: *mut VectorEncodedV1) {
     if !result.is_null() {
         drop(Box::from_raw(result));
@@ -1928,7 +1928,7 @@ fn vector_valid_document(format: u32, bytes: &[u8]) -> bool {
 /// Validate copied output before host publication; computation stays in Rust.
 /// # Safety
 /// Data names a live immutable byte span of the declared length (NULL iff zero).
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_vector_validate_v1(
     format: u32,
     data: *const u8,

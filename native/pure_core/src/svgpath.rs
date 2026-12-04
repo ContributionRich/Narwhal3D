@@ -675,7 +675,7 @@ fn span<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
 /// # Safety
 ///
 /// `text` must be readable for `text_len` bytes (null only when `text_len == 0`).
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_svgpath_size(text: *const u8, text_len: usize) -> i64 {
     if text_len > SVG_MAX_INPUT_BYTES {
         return ERR_INPUT as i64;
@@ -704,7 +704,7 @@ pub unsafe extern "C" fn narwhal_pure_core_svgpath_size(text: *const u8, text_le
 ///
 /// `text` must be readable for `text_len` bytes (null only when `text_len == 0`)
 /// and `out` writable for the exact encoded length.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_svgpath_encode(
     text: *const u8,
     text_len: usize,
@@ -827,7 +827,7 @@ fn svgpath_packed(
 /// `text_len == 0`); `pts` writable for `pts_capacity` `f64`s; `offs` and
 /// `flags` writable for their capacities; `out_pts` and `out_subs`
 /// writable.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_svgpath_packed(
     text: *const u8,
     text_len: usize,
@@ -1406,7 +1406,7 @@ fn tokenize_owned(text: &[u32]) -> Result<Vec<Tok>, PathError> {
     Ok(toks)
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub extern "C" fn narwhal_pure_core_svgpath_owned_version() -> u32 {
     14
 }
@@ -1432,7 +1432,7 @@ fn owned_output_fits(points: usize, offsets: usize, flags: usize) -> bool {
 /// All nonempty pointers must address valid, disjoint caller allocations.
 /// `report` must hold two writable usize values; `error` one writable PathError.
 /// Bounds and alignment are checked; allocation validity remains caller duty.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_svgpath_owned(
     text: *const u32,
     len: usize,

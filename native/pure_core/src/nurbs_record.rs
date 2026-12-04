@@ -527,7 +527,7 @@ pub(crate) fn surface_record(surface: &SurfaceRecord) -> Vec<u8> {
 ///
 /// `data` must reference `len` readable bytes, `knots`/`cvs` `knot_capacity`/
 /// `cv_capacity` writable doubles, and `shape` four writable `usize`s.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_nurbs_curve_record(
     data: *const u8,
     len: usize,

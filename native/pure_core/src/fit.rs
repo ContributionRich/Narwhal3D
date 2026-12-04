@@ -298,7 +298,7 @@ fn fit_open(
 /// # Safety
 /// Every pointer is valid for the counts above.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_rebuild_fit(
     points: *const f64,
     params: *const f64,

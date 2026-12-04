@@ -476,7 +476,7 @@ fn build_bytes(input: &ObjInput) -> Vec<u8> {
 ///
 /// All pointer arguments must be either null (only valid when the
 /// corresponding count is zero) or readable for the declared length.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_obj_size(
     vertices: *const f64,
     total_v: i64,
@@ -525,7 +525,7 @@ pub unsafe extern "C" fn narwhal_pure_core_obj_size(
 ///
 /// All pointer arguments must satisfy the same invariants as the size query,
 /// and `out` must be writable for the exact encoded length.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_obj_encode(
     vertices: *const f64,
     total_v: i64,
@@ -602,7 +602,7 @@ pub unsafe extern "C" fn narwhal_pure_core_obj_encode(
 /// `out` is writable for at least `out_capacity` bytes (with
 /// `out_capacity >= capacity_bound` of a valid input). `out_written` is a
 /// valid, initialized `i64` slot.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_obj_encode_into(
     vertices: *const f64,
     total_v: i64,
@@ -1065,7 +1065,7 @@ fn parse_obj(data: &[u8]) -> Result<ObjOut, i32> {
 /// # Safety
 ///
 /// `data` must be readable for `data_len` bytes (null only when `data_len == 0`).
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_obj_decode_size(
     data: *const u8,
     data_len: usize,
@@ -1096,7 +1096,7 @@ pub unsafe extern "C" fn narwhal_pure_core_obj_decode_size(
 ///
 /// `data` must be readable for `data_len` bytes and `out` writable for
 /// `out_len` bytes (null only when `out_len == 0`).
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_obj_decode(
     data: *const u8,
     data_len: usize,

@@ -177,6 +177,10 @@ def verify_application_core(app: Path, python: Path) -> int:
         actual = run(str(python), "-I", "-B", "-c", code, symbol, str(adjacent), timeout=30).strip()
         if actual != "1":
             raise ValueError(f"application-core {symbol} must be 1, got {actual!r}")
+    # Point runs through the command-session exports: prove the shipped library
+    # actually drives a session, not just that the symbols exist.
+    from build_linux_native import probe_command_session
+    probe_command_session(adjacent, app, python)
     return 1
 
 

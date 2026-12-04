@@ -745,7 +745,7 @@ fn callback_breaks(t0: f64, t1: f64, ks: &[f64], span_count: usize) -> Option<Ve
 /// `record` is readable for `record_len` bytes, `targets` for `target_count * 3` values,
 /// `out_values` writable for `target_count * 5` and `out_at_end` for `target_count` bytes.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_nearest_on_polyline(
     record: *const u8,
     record_len: usize,
@@ -849,7 +849,7 @@ pub type CurveCallback = unsafe extern "C" fn(*mut std::ffi::c_void, f64, u32, *
 /// Spans must be valid/aligned, outputs disjoint from all inputs and each other.
 /// The callback/context remain alive synchronously and must not unwind through C.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_nearest_on_callbacks_v1(
     t0: f64,
     t1: f64,
@@ -952,7 +952,7 @@ pub unsafe extern "C" fn narwhal_pure_core_nearest_on_callbacks_v1(
 /// values, `out_values` writable for `target_count * 5` and `out_at_end` for
 /// `target_count` bytes.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_nearest_on_nurbs_many(
     order: usize,
     knots: *const f64,
@@ -1048,7 +1048,7 @@ pub unsafe extern "C" fn narwhal_pure_core_nearest_on_nurbs_many(
 /// homogeneous values and `target` for 3; `out_values` is writable for 5 values
 /// (t, x, y, z, distance) and `out_at_end` for one byte.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_nearest_on_nurbs(
     order: usize,
     knots: *const f64,
@@ -1143,7 +1143,7 @@ const MAX_SAMPLE_SEGMENTS: usize = 1 << 20;
 /// homogeneous values; `out_points` is writable for `out_capacity` values, at least
 /// `(segments + 1) * 3`.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_sample_nurbs(
     order: usize,
     knots: *const f64,

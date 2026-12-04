@@ -13,6 +13,9 @@ crate-type = ["cdylib", "rlib"]
 serde = { version = "=1.0.229", features = ["derive", "rc"] }
 serde_json = "=1.0.154"
 sha2 = "=0.10.9"
+# Command sessions (#203/#205) ship inside this already-packaged library; their
+# `nc_*` C ABI is re-exported unchanged. Path crates: provenance inventories include them.
+narwhal_command_core = { path = "../command_core" }
 
 [profile.dev]
 debug = 0

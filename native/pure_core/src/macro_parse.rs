@@ -458,7 +458,7 @@ pub(crate) fn byte_span<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
 ///
 /// `text` must be readable for `text_len` bytes (null only when
 /// `text_len == 0`).
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_macro_size(
     text: *const u8,
     text_len: usize,
@@ -489,7 +489,7 @@ pub unsafe extern "C" fn narwhal_pure_core_macro_size(
 ///
 /// `text` must be readable for `text_len` bytes (null only when `text_len == 0`)
 /// and `out` writable for the exact encoded length.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_macro_encode(
     text: *const u8,
     text_len: usize,
@@ -824,7 +824,7 @@ pub unsafe fn macro_packed(
 ///
 /// See [`macro_packed`] for the pointer contract.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_macro_packed(
     text: *const u8,
     text_len: usize,

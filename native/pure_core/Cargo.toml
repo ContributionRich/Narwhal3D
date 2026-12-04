@@ -6,6 +6,12 @@ license = "GPL-3.0-or-later"
 publish = false
 description = "Native acceleration core for Narwhal 3D's pure interchange and parsing modules"
 
+[features]
+# The C ABI. Rust consumers that only need the algorithms (command_core) turn it
+# off so a cdylib linking them does not re-export a second copy of this ABI.
+default = ["c-abi"]
+c-abi = []
+
 [lib]
 name = "narwhal_pure_core"
 crate-type = ["cdylib", "rlib"]

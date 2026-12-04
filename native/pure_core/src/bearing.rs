@@ -295,7 +295,7 @@ fn byte_span<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
 /// `text` must be readable for `text_len` bytes (null only when `text_len == 0`),
 /// and `out` must be writable for one `f64` (null only when the caller wants to
 /// read only the error code).
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_bearing(
     text: *const u8,
     text_len: usize,
@@ -329,7 +329,7 @@ pub unsafe extern "C" fn narwhal_pure_core_bearing(
 /// `text` must be readable for `text_len` bytes (null only when `text_len == 0`),
 /// and `out_dist` / `out_ang` must each be writable for one `f64` (null only when
 /// the caller wants to read only the error code).
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_surveyor(
     text: *const u8,
     text_len: usize,

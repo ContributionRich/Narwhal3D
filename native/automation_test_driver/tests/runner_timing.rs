@@ -251,11 +251,12 @@ const PREFLIGHTS: [(&str, &str); 4] = [
         "spike/test_linux_release.py",
     ),
 ];
-// Reviewed full dispatch and suite-array identity, including Windows dialog contracts.
+// Reviewed full dispatch and suite-array identity, including Windows dialog contracts
+// and the command-core block plus the native Point host pilot (#203/#205/#207).
 // Preflight additions are checked separately below.
 // Intentional future dispatch changes must update this witness, not weaken omissions.
 const ORIGINAL_DISPATCH_SHA: &str =
-    "fa413ecf03ca27eeafd7e72b87bc5bc2ae1f3c13bc0f710e9784dd5fc05d15b2";
+    "86ad03b2b676a9bade81f81b44d60aa8cb48a41bd5c22734220db327c9f5e6a8";
 fn actual_dispatch(source: &str) -> String {
     let mut commands = Vec::new();
     let mut lines = source.lines();

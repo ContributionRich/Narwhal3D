@@ -659,7 +659,7 @@ fn decide(
 /// An output that overlaps an input or another output, or a null or misaligned pointer, is
 /// refused (-1).
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_surface_offset(
     record: *const u8,
     record_len: usize,
@@ -743,7 +743,7 @@ pub const MAX_GRID_NODES: usize = 1 << 20;
 /// `record` must reference `record_len` readable bytes, `us` `nu` and `vs` `nv` readable
 /// doubles, and `out_points` / `out_normals` `capacity` writable doubles each.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_surface_grid(
     record: *const u8,
     record_len: usize,

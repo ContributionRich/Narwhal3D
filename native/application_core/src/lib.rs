@@ -1,4 +1,6 @@
 //! Persistent, process-local document-metadata authority. See README.md for ABI v1.
+/// Native command sessions; linked so their `nc_*` exports ship in this library.
+pub use narwhal_command_core as command_core;
 mod history;
 mod load_jobs;
 mod object_registry;

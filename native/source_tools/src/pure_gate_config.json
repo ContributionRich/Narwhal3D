@@ -120,6 +120,7 @@
       "bearing_golden",
       "calc_golden",
       "coords_golden",
+      "coords_message_golden",
       "unitformat_golden",
       "macro_golden",
       "joinchain_golden",
@@ -299,6 +300,7 @@
       "native/pure_core/tests/fixtures/math_error_windows_msvc.txt",
       "native/pure_core/tests/fixtures/windows_msvc_provenance.txt",
       "native/pure_core/tests/coords_golden.rs",
+      "native/pure_core/tests/coords_message_golden.rs",
       "native/pure_core/tests/fixtures/alias_golden.txt",
       "native/pure_core/tests/fixtures/bearing_golden.txt",
       "native/pure_core/tests/fixtures/calc_boundary.txt",
@@ -309,6 +311,8 @@
       "native/pure_core/tests/fixtures/calc_provenance.txt",
       "native/pure_core/tests/fixtures/coords_examples.txt",
       "native/pure_core/tests/fixtures/coords_golden.txt",
+      "native/pure_core/tests/fixtures/coords_message_golden.txt",
+      "native/pure_core/tests/fixtures/coords_message_provenance.txt",
       "native/pure_core/tests/fixtures/coords_host.txt",
       "native/pure_core/tests/fixtures/coords_legacy_nonfinite.txt",
       "native/pure_core/tests/fixtures/coords_policy.txt",
@@ -367,7 +371,8 @@
       "native/pure_core/src/preview_primitives.rs",
       "native/pure_core/src/options_owned.rs",
       "native/pure_core/src/options_ffi.rs",
-      "native/pure_core/src/options_prompt.rs"
+      "native/pure_core/src/options_prompt.rs",
+      "native/pure_core/src/coords_message.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {

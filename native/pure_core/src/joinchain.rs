@@ -469,7 +469,7 @@ pub unsafe fn joinchain_packed(
 /// As `joinchain_packed`: the endpoint and out buffers must be sized for
 /// `n_segments` (zero allows nulls), and the out counts must be writable.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_joinchain(
     n_segments: i64,
     starts: *const f64,

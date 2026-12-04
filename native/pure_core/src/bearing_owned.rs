@@ -206,7 +206,7 @@ pub fn parse(input: &[u32], mode: u32) -> Reply {
     }
     reply
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub extern "C" fn narwhal_pure_core_bearing_abi2() -> u32 {
     2
 }
@@ -216,7 +216,7 @@ pub extern "C" fn narwhal_pure_core_bearing_abi2() -> u32 {
 /// 2 for invalid input metadata/mode/Unicode. Bounds are checked before reads.
 /// # Safety
 /// Nonempty spans must be readable/writable, initialized and nonaliasing.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_bearing_v2(
     input: *const u32,
     input_len: usize,

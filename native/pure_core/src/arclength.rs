@@ -157,7 +157,7 @@ impl Prepared<'_, '_> {
 /// for `table_knot_count + 2`, `nodes` and `weights` for `node_count`); `out_params`
 /// and `out_status` are writable for `length_count` values.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_parameters_at_lengths(
     order: usize,
     knots: *const f64,

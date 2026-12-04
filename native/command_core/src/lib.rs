@@ -1,0 +1,606 @@
+//! Native command sessions behind a versioned C ABI (#203, #205).
+//!
+//! No host pointer is retained, no borrowed Python object crosses this boundary
+//! and no panic unwinds into the caller. Sessions are generation-checked handles
+//! into one bounded registry; independent sessions never share state. See
+//! `include/command_core.h` for the exact contract and `README.md` for its scope.
+pub mod engine;
+pub mod protocol;
+pub mod text;
+
+use engine::{CommandId, Error, Input, Outcome, Reply, Session, MAX_TEXT};
+use protocol::{CPlane, Context};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Mutex;
+
+pub const ABI_VERSION: u32 = 1;
+pub const OK: i32 = 0;
+pub const MALFORMED: i32 = 1;
+pub const VERSION_MISMATCH: i32 = 2;
+pub const CAPACITY: i32 = 3;
+pub const STALE: i32 = 4;
+pub const BUSY: i32 = 5;
+pub const FAILED: i32 = 6;
+pub const CLOSED: i32 = 7;
+pub const DUPLICATE: i32 = 8;
+pub const OUT_OF_ORDER: i32 = 9;
+pub const UNSUPPORTED: i32 = 10;
+pub const LIMIT: i32 = 11;
+
+pub const INPUT_ENTER: u32 = 1;
+pub const INPUT_CANCEL: u32 = 2;
+pub const INPUT_TEXT: u32 = 3;
+pub const INPUT_POINT: u32 = 4;
+
+pub const OUTCOME_APPLIED: u32 = 1;
+pub const OUTCOME_FAILED: u32 = 2;
+pub const OUTCOME_CANCELLED: u32 = 3;
+
+pub const REPLY_CLEAR_SELECTION: u32 = 1;
+
+pub const SESSIONS: usize = 64;
+pub const MAX_SELECTION: usize = 65_536;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct SessionHandle {
+    pub slot: u32,
+    pub generation: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct TextRef {
+    pub text: *const u8,
+    pub len: usize,
+}
+
+/// Host facts for one call. Null means World Top, Millimeters, nothing selected.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ContextRecord {
+    pub version: u32,
+    pub size: u32,
+    pub origin: [f64; 3],
+    pub xaxis: [f64; 3],
+    pub yaxis: [f64; 3],
+    pub zaxis: [f64; 3],
+    pub model_unit: *const u8,
+    pub model_unit_len: usize,
+    pub selection: *const TextRef,
+    pub selection_len: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SessionConfig {
+    pub version: u32,
+    pub size: u32,
+    pub command: u32,
+    pub reserved: u32,
+    pub document_revision: u64,
+    pub context: *const ContextRecord,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct SessionResult {
+    pub status: i32,
+    pub session: SessionHandle,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct InputRecord {
+    pub version: u32,
+    pub size: u32,
+    pub request: u64,
+    pub document_revision: u64,
+    pub kind: u32,
+    pub reserved: u32,
+    pub point: [f64; 3],
+    pub text: *const u8,
+    pub text_len: usize,
+    pub context: *const ContextRecord,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct EffectResult {
+    pub version: u32,
+    pub size: u32,
+    pub request: u64,
+    pub effect: u64,
+    pub document_revision: u64,
+    pub outcome: u32,
+    pub reserved: u32,
+    pub text: *const u8,
+    pub text_len: usize,
+}
+
+#[repr(C)]
+pub struct ReplyRecord {
+    pub version: u32,
+    pub size: u32,
+    pub request: u64,
+    pub document_revision: u64,
+    pub transition: u32,
+    pub effect_kind: u32,
+    pub flags: u32,
+    pub reserved: u32,
+    pub effect: u64,
+    pub effect_revision: u64,
+    pub point: [f64; 3],
+    pub prompt: *mut u8,
+    pub prompt_capacity: usize,
+    pub prompt_len: usize,
+    pub message: *mut u8,
+    pub message_capacity: usize,
+    pub message_len: usize,
+}
+
+struct Entry {
+    generation: u32,
+    session: Session,
+}
+
+struct Registry {
+    next: u32,
+    slots: Vec<Option<Entry>>,
+}
+
+static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
+    next: 1,
+    slots: Vec::new(),
+});
+
+fn code(error: Error) -> i32 {
+    match error {
+        Error::Malformed => MALFORMED,
+        Error::Stale => STALE,
+        Error::Duplicate => DUPLICATE,
+        Error::OutOfOrder => OUT_OF_ORDER,
+        Error::Busy => BUSY,
+        Error::Unsupported => UNSUPPORTED,
+        Error::Closed => CLOSED,
+    }
+}
+
+/// Runs `f` under the registry lock; a panic or poisoned lock fails closed.
+fn guarded<T: Copy>(fallback: T, f: impl FnOnce(&mut Registry) -> T) -> T {
+    catch_unwind(AssertUnwindSafe(|| match REGISTRY.lock() {
+        Ok(mut registry) => f(&mut registry),
+        Err(_) => fallback,
+    }))
+    .unwrap_or(fallback)
+}
+
+fn header_ok(version: u32, size: u32, expected: usize) -> Result<(), i32> {
+    if size as usize != expected {
+        return Err(MALFORMED);
+    }
+    if version != ABI_VERSION {
+        return Err(VERSION_MISMATCH);
+    }
+    Ok(())
+}
+
+/// # Safety
+/// `ptr` must be null with `len == 0`, or valid for `len` bytes.
+unsafe fn borrowed_text<'a>(ptr: *const u8, len: usize) -> Result<&'a str, i32> {
+    if len == 0 {
+        return Ok("");
+    }
+    if ptr.is_null() || len > MAX_TEXT {
+        return Err(MALFORMED);
+    }
+    match std::str::from_utf8(std::slice::from_raw_parts(ptr, len)) {
+        Ok(text) if !text.contains('\0') => Ok(text),
+        _ => Err(MALFORMED),
+    }
+}
+
+/// An owned copy of the host context; nothing borrowed outlives the call.
+struct OwnedContext {
+    cplane: CPlane,
+    unit: String,
+    selection: Vec<String>,
+}
+
+impl OwnedContext {
+    fn view(&self) -> Context<'_> {
+        Context {
+            cplane: self.cplane,
+            model_unit: &self.unit,
+            selection: &self.selection,
+        }
+    }
+}
+
+/// # Safety
+/// `ptr` must be null or a valid context whose spans are readable.
+unsafe fn context(ptr: *const ContextRecord) -> Result<OwnedContext, i32> {
+    let Some(c) = ptr.as_ref().copied() else {
+        return Ok(OwnedContext {
+            cplane: CPlane::WORLD_TOP,
+            unit: "Millimeters".into(),
+            selection: Vec::new(),
+        });
+    };
+    header_ok(c.version, c.size, std::mem::size_of::<ContextRecord>())?;
+    let plane = [c.origin, c.xaxis, c.yaxis, c.zaxis];
+    if !plane.iter().flatten().all(|v| v.is_finite()) {
+        return Err(MALFORMED);
+    }
+    let unit = borrowed_text(c.model_unit, c.model_unit_len)?.to_owned();
+    if unit.is_empty() || c.selection_len > MAX_SELECTION {
+        return Err(MALFORMED);
+    }
+    if c.selection.is_null() && c.selection_len != 0 {
+        return Err(MALFORMED);
+    }
+    let refs = if c.selection_len == 0 {
+        &[][..]
+    } else {
+        std::slice::from_raw_parts(c.selection, c.selection_len)
+    };
+    let mut selection = Vec::with_capacity(refs.len());
+    for r in refs {
+        let name = borrowed_text(r.text, r.len)?;
+        if name.is_empty() {
+            return Err(MALFORMED);
+        }
+        selection.push(name.to_owned());
+    }
+    Ok(OwnedContext {
+        cplane: CPlane {
+            origin: c.origin,
+            x: c.xaxis,
+            y: c.yaxis,
+            z: c.zaxis,
+        },
+        unit,
+        selection,
+    })
+}
+
+/// Checks reply buffers before anything mutates. On CAPACITY only the two
+/// length fields are written and nothing is copied.
+fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
+    let prompt = reply.prompt.as_bytes();
+    let message = reply.message.as_bytes();
+    if (out.prompt.is_null() && out.prompt_capacity != 0)
+        || (out.message.is_null() && out.message_capacity != 0)
+    {
+        return Err(MALFORMED);
+    }
+    if reply
+        .effect
+        .as_ref()
+        .is_some_and(|e| matches!(e.payload, engine::Payload::Execute(_)))
+    {
+        return Err(FAILED); // a Rust-only effect can never reach the C ABI
+    }
+    if prompt.len() > out.prompt_capacity || message.len() > out.message_capacity {
+        out.prompt_len = prompt.len();
+        out.message_len = message.len();
+        return Err(CAPACITY);
+    }
+    // SAFETY: capacities were checked above; the caller guarantees the buffers.
+    unsafe {
+        if !prompt.is_empty() {
+            std::ptr::copy_nonoverlapping(prompt.as_ptr(), out.prompt, prompt.len());
+        }
+        if !message.is_empty() {
+            std::ptr::copy_nonoverlapping(message.as_ptr(), out.message, message.len());
+        }
+    }
+    out.prompt_len = prompt.len();
+    out.message_len = message.len();
+    out.request = reply.request;
+    out.document_revision = reply.revision;
+    out.transition = reply.transition as u32;
+    out.flags = if reply.clear_selection {
+        REPLY_CLEAR_SELECTION
+    } else {
+        0
+    };
+    out.reserved = 0;
+    match &reply.effect {
+        Some(effect) => {
+            out.effect_kind = effect.kind() as u32;
+            out.effect = effect.id;
+            out.effect_revision = effect.base_revision;
+            out.point = match effect.payload {
+                engine::Payload::CreatePoint(p) => p,
+                engine::Payload::Execute(_) => [0.0; 3],
+            };
+        }
+        None => {
+            out.effect_kind = 0;
+            out.effect = 0;
+            out.effect_revision = 0;
+            out.point = [0.0; 3];
+        }
+    }
+    Ok(())
+}
+
+/// # Safety
+/// `out` must be null or a valid, exclusively borrowed reply record.
+unsafe fn reply_out<'a>(out: *mut ReplyRecord) -> Result<&'a mut ReplyRecord, i32> {
+    let out = out.as_mut().ok_or(MALFORMED)?;
+    header_ok(out.version, out.size, std::mem::size_of::<ReplyRecord>())?;
+    Ok(out)
+}
+
+impl Registry {
+    fn get(&mut self, handle: SessionHandle) -> Option<&mut Entry> {
+        let index = handle.slot.checked_sub(1)? as usize;
+        let entry = self.slots.get_mut(index)?.as_mut()?;
+        (entry.generation == handle.generation).then_some(entry)
+    }
+
+    /// Applies `step` to a session, publishing the new state only if the reply
+    /// was delivered. Finished sessions remain addressable until destroyed.
+    fn transition(
+        &mut self,
+        handle: SessionHandle,
+        out: &mut ReplyRecord,
+        step: impl FnOnce(&Session) -> Result<(Session, Reply), Error>,
+    ) -> i32 {
+        let Some(entry) = self.get(handle) else {
+            return STALE;
+        };
+        let (next, reply) = match step(&entry.session) {
+            Ok(pair) => pair,
+            Err(error) => return code(error),
+        };
+        if let Err(status) = deliver(out, &reply) {
+            return status;
+        }
+        entry.session = next;
+        OK
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn nc_abi_version() -> u32 {
+    ABI_VERSION
+}
+
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_create(
+    config: *const SessionConfig,
+    out: *mut ReplyRecord,
+) -> SessionResult {
+    let fail = |status| SessionResult {
+        status,
+        session: SessionHandle::default(),
+    };
+    let Some(config) = config.as_ref().copied() else {
+        return fail(MALFORMED);
+    };
+    if let Err(status) = header_ok(
+        config.version,
+        config.size,
+        std::mem::size_of::<SessionConfig>(),
+    ) {
+        return fail(status);
+    }
+    if config.reserved != 0 {
+        return fail(MALFORMED);
+    }
+    let Some(command) = CommandId::from_raw(config.command) else {
+        return fail(UNSUPPORTED);
+    };
+    let ctx = match context(config.context) {
+        Ok(ctx) => ctx,
+        Err(status) => return fail(status),
+    };
+    let out = match reply_out(out) {
+        Ok(out) => out,
+        Err(status) => return fail(status),
+    };
+    guarded(fail(FAILED), |registry| {
+        let slot = registry
+            .slots
+            .iter()
+            .position(Option::is_none)
+            .unwrap_or(registry.slots.len());
+        if slot == SESSIONS {
+            return fail(LIMIT);
+        }
+        let Some(after) = registry.next.checked_add(1) else {
+            return fail(LIMIT); // never wrap: old handles must never revive
+        };
+        let (session, reply) = Session::new(command, config.document_revision, &ctx.view());
+        if let Err(status) = deliver(out, &reply) {
+            return fail(status);
+        }
+        let generation = registry.next;
+        registry.next = after;
+        let entry = Some(Entry {
+            generation,
+            session,
+        });
+        if slot == registry.slots.len() {
+            registry.slots.push(entry);
+        } else {
+            registry.slots[slot] = entry;
+        }
+        SessionResult {
+            status: OK,
+            session: SessionHandle {
+                slot: slot as u32 + 1,
+                generation,
+            },
+        }
+    })
+}
+
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_feed(
+    session: SessionHandle,
+    input: *const InputRecord,
+    out: *mut ReplyRecord,
+) -> i32 {
+    let Some(input) = input.as_ref().copied() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        input.version,
+        input.size,
+        std::mem::size_of::<InputRecord>(),
+    ) {
+        return status;
+    }
+    if input.reserved != 0 {
+        return MALFORMED;
+    }
+    let text = match input.kind {
+        INPUT_TEXT => match borrowed_text(input.text, input.text_len) {
+            Ok(text) => Some(text),
+            Err(status) => return status,
+        },
+        _ if !input.text.is_null() || input.text_len != 0 => return MALFORMED,
+        _ => None,
+    };
+    let parsed = match (input.kind, text) {
+        (INPUT_ENTER, _) => Input::Enter,
+        (INPUT_CANCEL, _) => Input::Cancel,
+        (INPUT_TEXT, Some(text)) => Input::Text(text),
+        (INPUT_POINT, _) => Input::Point(input.point),
+        _ => return MALFORMED,
+    };
+    if input.kind != INPUT_POINT && input.point != [0.0; 3] {
+        return MALFORMED;
+    }
+    let ctx = match context(input.context) {
+        Ok(ctx) => ctx,
+        Err(status) => return status,
+    };
+    let out = match reply_out(out) {
+        Ok(out) => out,
+        Err(status) => return status,
+    };
+    guarded(FAILED, |registry| {
+        registry.transition(session, out, |s| {
+            s.feed(input.request, input.document_revision, parsed, &ctx.view())
+        })
+    })
+}
+
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_resolve(
+    session: SessionHandle,
+    result: *const EffectResult,
+    out: *mut ReplyRecord,
+) -> i32 {
+    let Some(result) = result.as_ref().copied() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        result.version,
+        result.size,
+        std::mem::size_of::<EffectResult>(),
+    ) {
+        return status;
+    }
+    if result.reserved != 0 {
+        return MALFORMED;
+    }
+    let text = match borrowed_text(result.text, result.text_len) {
+        Ok(text) => text,
+        Err(status) => return status,
+    };
+    let revision = result.document_revision;
+    let outcome = match result.outcome {
+        OUTCOME_APPLIED => Outcome::Applied { revision, text },
+        OUTCOME_FAILED => Outcome::Failed {
+            revision,
+            reason: text,
+        },
+        OUTCOME_CANCELLED if text.is_empty() => Outcome::Cancelled { revision },
+        _ => return MALFORMED,
+    };
+    let out = match reply_out(out) {
+        Ok(out) => out,
+        Err(status) => return status,
+    };
+    guarded(FAILED, |registry| {
+        registry.transition(session, out, |s| {
+            s.resolve(result.request, result.effect, outcome)
+        })
+    })
+}
+
+/// Destroys a session in any state. A pending effect is abandoned: the host must
+/// not publish it afterwards, and its outcome can no longer be reported.
+#[no_mangle]
+pub extern "C" fn nc_session_destroy(session: SessionHandle) -> i32 {
+    guarded(FAILED, |registry| {
+        if registry.get(session).is_none() {
+            return STALE;
+        }
+        registry.slots[session.slot as usize - 1] = None;
+        OK
+    })
+}
+
+/// Number of live sessions (finished-but-undestroyed included). Diagnostic only.
+#[no_mangle]
+pub extern "C" fn nc_session_count() -> u32 {
+    guarded(u32::MAX, |registry| {
+        registry.slots.iter().flatten().count() as u32
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reply_flags_carry_the_clear_selection_request() {
+        let mut prompt = [0u8; 8];
+        let mut out = ReplyRecord {
+            version: ABI_VERSION,
+            size: std::mem::size_of::<ReplyRecord>() as u32,
+            request: 0,
+            document_revision: 0,
+            transition: 0,
+            effect_kind: 0,
+            flags: 77,
+            reserved: 77,
+            effect: 0,
+            effect_revision: 0,
+            point: [0.0; 3],
+            prompt: prompt.as_mut_ptr(),
+            prompt_capacity: prompt.len(),
+            prompt_len: 0,
+            message: std::ptr::null_mut(),
+            message_capacity: 0,
+            message_len: 0,
+        };
+        let mut reply = Reply {
+            request: 1,
+            revision: 0,
+            transition: engine::Transition::Prompt,
+            effect: None,
+            prompt: "Next".into(),
+            message: String::new(),
+            clear_selection: true,
+        };
+        deliver(&mut out, &reply).unwrap();
+        assert_eq!((out.flags, out.reserved), (REPLY_CLEAR_SELECTION, 0));
+        reply.clear_selection = false;
+        deliver(&mut out, &reply).unwrap();
+        assert_eq!(out.flags, 0);
+    }
+}

@@ -73,6 +73,11 @@ class Sandbox:
             self.stack.enter_context(mock.patch.object(self.gate.sys, "platform", "linux"))
             self.run = self.stack.enter_context(mock.patch.object(
                 self.gate.subprocess, "run", side_effect=self.fake_run))
+            # The real command-session probe runs in the actual --stage-dev gate; this
+            # sandbox stages a synthetic binary, so record and optionally fail the call.
+            self.probe_error = None
+            self.probe = self.stack.enter_context(mock.patch.object(
+                self.gate, "probe_command_session", side_effect=self.fake_probe))
             self.flock = self.stack.enter_context(mock.patch.object(self.gate.fcntl, "flock"))
             self.stack.enter_context(mock.patch.object(
                 self.gate, "open", side_effect=self.fake_open, create=True))
@@ -96,6 +101,11 @@ class Sandbox:
         if str(path) == "/tmp/narwhal3d-heavy-build.lock":
             return io.StringIO()
         raise AssertionError(f"unexpected gate open outside fixture: {path}")
+
+    def fake_probe(self, library, root):
+        if self.probe_error is not None:
+            raise self.probe_error
+        return "Location of point object:|2|1|(1.0, 2.0, 3.0)"
 
     def fake_run(self, command, **kwargs):
         command = list(map(str, command))
@@ -308,6 +318,16 @@ class ApplicationCoreGateTests(unittest.TestCase):
             self.gate.stage(library, receipt)
         self.assert_prior_untouched()
 
+    def test_staging_refuses_library_failing_command_session_probe(self):
+        library, receipt = self.gate.build(self.box.target)
+        self.box.prior_binary()
+        self.box.probe_error = ValueError("command-session admission failed: no nc_* exports")
+        with self.assertRaisesRegex(ValueError, "command-session admission failed"):
+            self.gate.stage(library, receipt)
+        self.assert_prior_untouched()
+        self.assertEqual(set(self.box.destination.parent.iterdir()),
+                         {self.box.destination, self.box.receipt_path})
+
     def test_staging_backs_up_previous_binary_and_atomically_replaces(self):
         library, receipt = self.gate.build(self.box.target)
         self.box.prior_binary()
@@ -324,6 +344,7 @@ class ApplicationCoreGateTests(unittest.TestCase):
         with mock.patch.object(self.gate.os, "replace", side_effect=observe_replace) as replaced:
             self.gate.stage(library, receipt)
         replaced.assert_called_once()
+        self.box.probe.assert_called_once_with(library, self.box.root)
         self.assertEqual(self.box.destination.read_bytes(), NEW_BINARY)
         self.assertEqual(json.loads(self.box.receipt_path.read_text()), receipt)
         self.assertEqual(self.box.backup_path().read_bytes(), OLD_BINARY)
@@ -425,6 +446,10 @@ class MutationTests(unittest.TestCase):
     def test_dropping_staging_source_guard_goes_red(self):
         self.assert_mutant_is_red("receipt['source_inputs'] != source_inventory() or ", "",
                                   "test_staging_refuses_changed_source")
+
+    def test_dropping_staging_command_probe_goes_red(self):
+        self.assert_mutant_is_red("    probe_command_session(library, ROOT)\n", "",
+                                  "test_staging_refuses_library_failing_command_session_probe")
 
     def test_dropping_staging_binary_hash_goes_red(self):
         self.assert_mutant_is_red(" or digest(library) != receipt['library_sha256']", "",

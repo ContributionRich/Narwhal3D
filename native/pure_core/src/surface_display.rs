@@ -650,7 +650,7 @@ fn axis_params(
 /// `record` is readable for `record_len` bytes, `out_params` writable for `capacity` values
 /// and `out_count` for one.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_surface_display_params(
     record: *const u8,
     record_len: usize,

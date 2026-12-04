@@ -554,7 +554,7 @@ pub unsafe fn macro_plan_packed(
 ///
 /// See [`macro_plan_packed`] for the pointer contract.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_macro_plan_packed(
     text: *const u8,
     text_len: usize,
@@ -603,7 +603,7 @@ pub unsafe extern "C" fn narwhal_pure_core_macro_plan_packed(
 ///
 /// `text` must be readable for `text_len` bytes (null only when
 /// `text_len == 0`).
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_macro_plan_size(
     text: *const u8,
     text_len: usize,
@@ -635,7 +635,7 @@ pub unsafe extern "C" fn narwhal_pure_core_macro_plan_size(
 ///
 /// `text` must be readable for `text_len` bytes (null only when
 /// `text_len == 0`) and `out` writable for the exact encoded length.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_macro_plan_encode(
     text: *const u8,
     text_len: usize,
@@ -702,7 +702,7 @@ pub unsafe extern "C" fn narwhal_pure_core_macro_plan_encode(
 /// 0`). `out` must be writable for `out_len` bytes (null only when `out_len
 /// == 0`). `out_needed` must be a valid pointer. No pointer is retained after
 /// the call returns.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_macro_plan_checked(
     text: *const u8,
     text_len: usize,

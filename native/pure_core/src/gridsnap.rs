@@ -135,7 +135,7 @@ unsafe fn read_v3(ptr: *const f64) -> Option<V3> {
 ///
 /// Each input pointer must reference three initialized `f64` values. `output`
 /// must reference three writable `f64` values and must not overlap an input.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_grid_snap(
     point: *const f64,
     origin: *const f64,
@@ -179,7 +179,7 @@ pub unsafe extern "C" fn narwhal_pure_core_grid_snap(
 /// # Safety
 ///
 /// The pointer contract is identical to [`narwhal_pure_core_grid_snap`].
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_grid_snap_3d(
     point: *const f64,
     origin: *const f64,

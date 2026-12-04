@@ -572,7 +572,7 @@ fn decide(record: &[u8], distance: f64, n: P3, tolerance: f64) -> Result<Outcome
 /// `out_counts` 2 writable `u64`s and `out_deviation` one writable double. An output that
 /// overlaps an input or another output, or a null or misaligned pointer, is refused (-1).
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_offset_fit(
     record: *const u8,
     record_len: usize,

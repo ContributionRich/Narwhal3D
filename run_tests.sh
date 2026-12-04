@@ -122,6 +122,17 @@ if [[ -n "${NARWHAL_HOST_CORE_BLENDER:-}" ]]; then
     # The Rust supervisor takes the shared GUI lock and signals only its owned child.
     run "Native host-core owned GUI lifecycle" "$HOST_CORE_TEST_DIR/actual-host" --exact actual_gui --nocapture
 fi
+COMMAND_CORE_TEST_DIR="$PRECLOSE_TEST_DIR/command-core"
+mkdir -p "$COMMAND_CORE_TEST_DIR"
+run "Rust command-core format" cargo +1.95.0 fmt --manifest-path native/command_core/Cargo.toml --check
+run "Rust command-core Clippy" cargo +1.95.0 clippy --manifest-path native/command_core/Cargo.toml --target-dir "$COMMAND_CORE_TEST_DIR/target" --all-targets --offline --locked -- -D warnings
+run "Rust command-core session contracts" cargo +1.95.0 test --manifest-path native/command_core/Cargo.toml --target-dir "$COMMAND_CORE_TEST_DIR/target" --offline --locked
+run "Rust command-core static archive" cargo +1.95.0 build --manifest-path native/command_core/Cargo.toml --target-dir "$COMMAND_CORE_TEST_DIR/target" --target x86_64-unknown-linux-gnu --release --offline --locked
+run "C command-core ABI witness compilation" cc -std=c11 -Wall -Wextra -Werror \
+    -Inative/command_core/include native/command_core/tests/abi.c \
+    "$COMMAND_CORE_TEST_DIR/target/x86_64-unknown-linux-gnu/release/libnarwhal_command_core.a" \
+    -lpthread -ldl -lm -o "$COMMAND_CORE_TEST_DIR/c-abi"
+run "C command-core ABI witness" "$COMMAND_CORE_TEST_DIR/c-abi"
 
 if [[ -n "${NARWHAL_BLENDER_SOURCE:-}" ]]; then
     run "Rust actual native preclose contract compilation" rustc +1.95.0 --edition=2021 --test \
@@ -209,6 +220,8 @@ run "desktop native startup/preflight" "$PYTHON" -B spike/test_desktop_native_st
 run "native admission and cache ownership" "$PYTHON" -B spike/test_native_admission_owned.py
 run "AI generic exit cleanup" "$PYTHON" -B spike/test_ai_v8_exit.py
 run "Rust document-session integration" "$PYTHON" spike/test_document_session_integration.py --launch
+run "native Point command pilot (Blender host, one Undo record)" \
+    "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_point_pilot.py
 
 run "Rust selection-core tests (static, random, registration)" cargo +1.95.0 test \
     --manifest-path native/selection_core/Cargo.toml --locked --offline --jobs 2 \

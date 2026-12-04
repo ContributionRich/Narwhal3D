@@ -99,7 +99,7 @@ pub fn control_point_curve_polyline(
 /// # Safety
 /// `control` is readable for `point_count * 3` values and `output` is writable for
 /// `output_capacity` values; `out_values` is writable.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_control_point_curve_preview(
     control: *const f64,
     point_count: usize,

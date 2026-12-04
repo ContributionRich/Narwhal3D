@@ -153,7 +153,7 @@ fn approx_points(record: &[u8], tol: f64, t0: f64, t1: f64) -> Result<Vec<P3>, D
 /// `record` is readable for `record_len` bytes, `out_points` writable for `3 * capacity`
 /// doubles and `out_count` for one.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_dxf_approx_points(
     record: *const u8,
     record_len: usize,

@@ -1209,9 +1209,27 @@ application.narwhal_runtime_hash_abi.restype = ctypes.c_uint32
 if application.narwhal_runtime_hash_abi() != 1:
     raise SystemExit("application-core runtime hash ABI mismatch")
 getattr(application, "narwhal_runtime_hash_file_v1")
+application.nc_abi_version.argtypes = []
+application.nc_abi_version.restype = ctypes.c_uint32
+if application.nc_abi_version() != 1:
+    raise SystemExit("application-core command-session ABI mismatch")
+for symbol in ("nc_session_count", "nc_session_create", "nc_session_destroy",
+               "nc_session_feed", "nc_session_resolve"):
+    getattr(application, symbol)
 if (native / "narwhal_application_core.dll").read_bytes() != (app / "runtime/windows-x86_64/bin/narwhal_application_core.dll").read_bytes():
     raise SystemExit("application-core runtime/adjacent copies differ")
 platform = ctypes.WinDLL(str(native / "narwhal_platform_core.dll"))
+# Point runs through these exports: drive a real session, not just dlsym.
+import types
+from narwhal3d import native_command
+plane = types.SimpleNamespace(origin=(0.0, 0.0, 0.0), xaxis=(1.0, 0.0, 0.0),
+                              yaxis=(0.0, 1.0, 0.0), zaxis=(0.0, 0.0, 1.0))
+command_session = native_command.Session(native_command.COMMAND_POINT, 0, plane, "Millimeters")
+command_reply = command_session.feed(native_command.INPUT_TEXT, "1,2,3", 0, plane, "Millimeters")
+command_session.close()
+if (command_session.first.prompt, command_reply.transition, command_reply.effect_kind,
+        command_reply.point) != ("Location of point object:", 2, 1, (1.0, 2.0, 3.0)):
+    raise SystemExit("application-core command-session admission differs")
 import tempfile
 from narwhal3d.native_document_session import runtime_file_sha256
 with tempfile.TemporaryFile() as probe:

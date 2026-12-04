@@ -422,7 +422,7 @@ fn catenary_plan(
 /// # Safety
 /// Input triples are readable and output is writable for its declared capacity.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_coil_preview(
     start: *const f64,
     end: *const f64,
@@ -517,7 +517,7 @@ pub unsafe extern "C" fn narwhal_pure_core_coil_preview(
 /// Every input/output span is readable/writable for its declared capacity and
 /// does not overlap another span. Count outputs and deviation are writable.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_coil_plan(
     start: *const f64,
     end: *const f64,
@@ -607,7 +607,7 @@ pub unsafe extern "C" fn narwhal_pure_core_coil_plan(
 /// Input triples are readable; output spans and scalar outputs are writable for
 /// their declared capacities and do not overlap.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_catenary_plan(
     start: *const f64,
     end: *const f64,
@@ -649,7 +649,7 @@ pub unsafe extern "C" fn narwhal_pure_core_catenary_plan(
 /// Same disjoint readable/writable span contract as the legacy catenary export;
 /// out_reason additionally points to one writable u32.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_catenary_plan_v2(
     start: *const f64,
     end: *const f64,

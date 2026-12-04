@@ -6,7 +6,7 @@ const MAX_VALUES: usize = 50_000_000;
 /// Interpolate two packed xyzw control arrays at i/(number+1).
 /// # Safety
 /// Inputs are readable and output is writable for declared capacities; spans do not overlap.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_tween_controls(
     first: *const f64,
     second: *const f64,
@@ -72,7 +72,7 @@ pub unsafe extern "C" fn narwhal_pure_core_tween_controls(
 /// plan can escape on subtraction, interpolation, or rehomogenization overflow.
 /// # Safety
 /// Caller provides valid nonoverlapping spans for the declared sizes.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_tween_plan_v1(
     first: *const f64,
     second: *const f64,
@@ -188,7 +188,7 @@ pub unsafe extern "C" fn narwhal_pure_core_tween_plan_v1(
 /// relative tolerance expression. Nonfinite knots are unsafe geometry.
 /// # Safety
 /// Both pointers are readable for count f64 values.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_tween_knots_v1(
     a: *const f64,
     b: *const f64,
@@ -218,7 +218,7 @@ pub unsafe extern "C" fn narwhal_pure_core_tween_knots_v1(
 /// Original equal-length target expression total*index/(sample_number-1).
 /// # Safety
 /// output is writable for capacity f64 values; out_values is writable.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_tween_lengths_v1(
     total: f64,
     samples: usize,

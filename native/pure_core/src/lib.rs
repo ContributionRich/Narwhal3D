@@ -13,6 +13,8 @@
 //! `lib.rs` holds export shims only; the implementations live in focused modules
 //! under `src/`.
 
+// Without the C ABI, its private wrappers are legitimately unused.
+#![cfg_attr(not(feature = "c-abi"), allow(dead_code))]
 pub mod aci_colors;
 pub mod alias_owned;
 pub mod arclength;
@@ -26,6 +28,7 @@ pub mod calc_owned;
 pub mod coil;
 pub mod command_search;
 pub mod coords;
+pub mod coords_message;
 pub mod coords_owned;
 pub mod curvex;
 pub mod display;
@@ -126,7 +129,7 @@ pub(crate) unsafe fn checked_slice_mut<'a, T>(ptr: *mut T, len: usize) -> Option
 }
 
 /// Return the stable ABI version for the pure-core interface.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub extern "C" fn narwhal_pure_core_abi_version() -> u32 {
     ABI_VERSION
 }

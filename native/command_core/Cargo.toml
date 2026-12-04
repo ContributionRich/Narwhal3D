@@ -1,0 +1,15 @@
+[package]
+name = "narwhal_command_core"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Native command sessions, typed effects and acknowledgements behind a versioned C ABI"
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[workspace]
+
+[dependencies]
+narwhal-pure-core = { path = "../pure_core", default-features = false }

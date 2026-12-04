@@ -157,7 +157,7 @@ fn fuzzy_indices(query: &[u8], names: &Names<'_>, usage: &[i64]) -> (Vec<usize>,
 /// Input spans are readable for their declared lengths; output is writable for
 /// `output_capacity` u64 values; count output is writable; regions do not overlap.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_command_prefix(
     query: *const u8,
     query_len: usize,
@@ -210,7 +210,7 @@ pub unsafe extern "C" fn narwhal_pure_core_command_prefix(
 /// Input spans are readable for their declared lengths; output is writable for
 /// `output_capacity` u64 values; count outputs are writable; regions do not overlap.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_command_fuzzy(
     query: *const u8,
     query_len: usize,

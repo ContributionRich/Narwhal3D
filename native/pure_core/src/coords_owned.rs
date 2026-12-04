@@ -394,7 +394,7 @@ pub fn parse(s: &[u32], model: &[u32], ms: bool, mode: u32) -> Reply {
     };
     result.unwrap_or_else(|e| e)
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub extern "C" fn narwhal_pure_core_coords_owned_abi1() -> u32 {
     1
 }
@@ -403,7 +403,7 @@ pub extern "C" fn narwhal_pure_core_coords_owned_abi1() -> u32 {
 /// zero flags/values. No allocation or pointer survives the call.
 /// # Safety
 /// Spans must be initialized/readable; output writable/exclusive/nonoverlapping.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_coords_owned_v1(
     input: *const u32,
     input_len: usize,
@@ -447,7 +447,7 @@ pub unsafe extern "C" fn narwhal_pure_core_coords_owned_v1(
 /// single character (legacy multi-character/empty separators).
 /// # Safety
 /// All nonempty spans must be valid, aligned, initialized and nonoverlapping.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_coords_split_v1(
     input: *const u32,
     len: usize,

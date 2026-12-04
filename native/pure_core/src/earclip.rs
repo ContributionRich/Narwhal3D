@@ -135,7 +135,7 @@ pub fn ear_clip(poly: &[[f64; 2]]) -> Vec<[usize; 3]> {
 /// # Safety
 /// `points` is readable for `point_count * 2` values, `output` is writable for
 /// `output_capacity` values and `out_triangles` is writable.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_ear_clip_display(
     points: *const f64,
     point_count: usize,
@@ -181,7 +181,7 @@ pub unsafe extern "C" fn narwhal_pure_core_ear_clip_display(
 /// # Safety
 /// Nonempty spans must be live/aligned/nonoverlapping. Each output spans one
 /// exclusively writable value; outputs must not overlap each other or input.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_earclip_signed_area_v1(
     points: *const f64,
     point_count: usize,

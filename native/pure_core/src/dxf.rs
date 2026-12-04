@@ -472,7 +472,7 @@ fn build_bytes(d: &Dxf) -> Vec<u8> {
 /// All pointer arguments must be either null (only valid when the
 /// corresponding count is zero) or readable for the declared length.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_dxf_size(
     layer_names: *const u8,
     layer_names_len: i64,
@@ -520,7 +520,7 @@ pub unsafe extern "C" fn narwhal_pure_core_dxf_size(
 /// All pointer arguments must satisfy the same invariants as the size query,
 /// and `out` must be writable for the exact encoded length.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_dxf_encode(
     layer_names: *const u8,
     layer_names_len: i64,
@@ -589,7 +589,7 @@ pub unsafe extern "C" fn narwhal_pure_core_dxf_encode(
 /// All pointer arguments must satisfy the same invariants as the size query,
 /// and `out` must be writable for at least `out_capacity` bytes.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_dxf_encode_into(
     layer_names: *const u8,
     layer_names_len: i64,
@@ -1303,7 +1303,7 @@ fn parse_dxf(data: &[u8]) -> Result<DxfOut, i32> {
 /// # Safety
 ///
 /// `data` must be readable for `data_len` bytes (null only when `data_len == 0`).
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_dxf_decode_size(
     data: *const u8,
     data_len: usize,
@@ -1334,7 +1334,7 @@ pub unsafe extern "C" fn narwhal_pure_core_dxf_decode_size(
 ///
 /// `data` must be readable for `data_len` bytes and `out` writable for
 /// `out_len` bytes (null only when `out_len == 0`).
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_dxf_decode(
     data: *const u8,
     data_len: usize,
@@ -2052,7 +2052,7 @@ fn r24_decode(data: &[u8], int_limit: u32) -> Result<Vec<u8>, R24Error> {
     Ok(out)
 }
 /// Required reader24 protocol version, distinct from the legacy packed decoder.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub extern "C" fn narwhal_pure_core_dxf_reader24_abi_version() -> u32 {
     1
 }
@@ -2062,7 +2062,7 @@ pub extern "C" fn narwhal_pure_core_dxf_reader24_abi_version() -> u32 {
 /// # Safety
 /// data spans len bytes; out spans capacity bytes; written and diagnostics each
 /// point to one valid exclusive slot. All regions are aligned/nonoverlapping.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_dxf_reader24_decode(
     data: *const u8,
     len: usize,
@@ -2111,7 +2111,7 @@ pub unsafe extern "C" fn narwhal_pure_core_dxf_reader24_decode(
 // this typed boundary retains source metadata needed for exact legacy headers.
 /// Owned descriptor ABI v2 distinguishes layer-key identity from entity text.
 /// Admission must check this before passing any typed descriptor to the codec.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub extern "C" fn narwhal_pure_core_dxf_owned_abi_version() -> u32 {
     2
 }
@@ -2456,7 +2456,7 @@ fn writer_result(result: Result<(), WriterError>, diag: &mut [i64]) -> i32 {
 /// preserves the original error priority without a second Python validator.
 /// # Safety
 /// colors spans count i64s; diagnostic spans 3 exclusively writable i64s.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_dxf_owned_colors(
     colors: *const i64,
     count: usize,
@@ -2483,7 +2483,7 @@ pub unsafe extern "C" fn narwhal_pure_core_dxf_owned_colors(
 /// Resolve explicit/default unit metadata, identically to the required writer.
 /// # Safety
 /// name spans len bytes; out spans 2 exclusively writable i64s.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_dxf_owned_units(
     name: *const u8,
     len: usize,
@@ -2509,7 +2509,7 @@ pub unsafe extern "C" fn narwhal_pure_core_dxf_owned_units(
 /// # Safety
 /// input points to one valid typed descriptor with valid nested spans. Output
 /// size spans one usize; diagnostics spans 3 exclusively writable i64s.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_dxf_owned_capacity(
     input: *const DxfOwnedInput,
     size: *mut usize,
@@ -2533,7 +2533,7 @@ pub unsafe extern "C" fn narwhal_pure_core_dxf_owned_capacity(
 /// # Safety
 /// input/nested spans are readable; output spans capacity bytes; written and
 /// encoding each span one i64, diagnostics 3 i64s. All regions are nonoverlapping.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_dxf_owned_encode(
     input: *const DxfOwnedInput,
     out: *mut u8,

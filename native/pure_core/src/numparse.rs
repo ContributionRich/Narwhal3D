@@ -212,7 +212,7 @@ pub fn unit_system_mm(unit: &str) -> Option<f64> {
 /// # Safety
 /// `names` is writable for `names_capacity` bytes, `values` for `values_capacity`
 /// values, and both outputs are writable.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_unit_table(
     names: *mut u8,
     names_capacity: usize,
@@ -476,7 +476,7 @@ fn core_parse(text: &[u8], num: Num, model: Option<&str>) -> Result<f64, i32> {
 /// `text` must be readable for `text_len` bytes (null only when
 /// `text_len == 0`), and `out` must be writable for one `f64` (null only when
 /// the caller wants to read only the error code).
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_number(
     text: *const u8,
     text_len: usize,
@@ -509,7 +509,7 @@ pub unsafe extern "C" fn narwhal_pure_core_number(
 /// `text_len == 0`), `model` must be readable for `model_len` bytes (null only
 /// when `model_len == 0`), and `out` must be writable for one `f64` (null only
 /// when the caller wants to read only the error code).
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_length(
     text: *const u8,
     text_len: usize,

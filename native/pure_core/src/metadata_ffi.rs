@@ -4,7 +4,7 @@ const MAX_INPUT: usize = 1024 * 1024;
 const MAX_OUTPUT: usize = 64 * 1024 * 1024;
 
 /// Validated RGB -> low byte ACI index, bit8 exact. Zero means refusal.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub extern "C" fn narwhal_pure_core_rgb_to_aci(r: f64, g: f64, b: f64) -> u32 {
     let values = [r, g, b].map(aci_colors::Value::Float);
     match aci_colors::rgb_to_aci(aci_colors::Rgb::Items(&values)) {
@@ -18,7 +18,7 @@ pub extern "C" fn narwhal_pure_core_rgb_to_aci(r: f64, g: f64, b: f64) -> u32 {
 /// Returns 0 on success, 1 for a size query/short buffer, -1 on invalid input.
 /// # Safety
 /// Spans must be valid caller-owned allocations; output and needed must not overlap.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_printwidths(
     input: *const u8,
     length: usize,

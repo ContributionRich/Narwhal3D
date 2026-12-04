@@ -478,7 +478,7 @@ pub(crate) fn evaluate(cps: &[u32], model: &[u32], model_string: bool) -> Reply 
         ..Reply::default()
     }
 }
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub extern "C" fn narwhal_pure_core_calc_abi2() -> u32 {
     2
 }
@@ -488,7 +488,7 @@ pub extern "C" fn narwhal_pure_core_calc_abi2() -> u32 {
 /// # Safety
 /// Nonempty spans must be readable u32 arrays; output must be aligned, writable,
 /// exclusive, and not overlap either input. No pointer is retained by this call.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_calc_v2(
     input: *const u32,
     input_len: usize,

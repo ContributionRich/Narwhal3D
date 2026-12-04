@@ -520,7 +520,7 @@ pub(crate) fn core_evaluate(text: &str, model: &str) -> Result<f64, ()> {
 /// `text_len == 0`), `model` must be readable for `model_len` bytes (null only
 /// when `model_len == 0`), and `out` must be writable for one `f64` (null only
 /// when the caller wants to read only the error code).
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_evaluate(
     text: *const u8,
     text_len: usize,

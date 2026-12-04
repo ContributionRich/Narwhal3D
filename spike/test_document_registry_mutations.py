@@ -25,6 +25,15 @@ def run(observation=False, witness=False, live=False, sharing=False):
     shutil.copytree(CRATE/'tests',work/'tests')
     for name in ('Cargo.toml','Cargo.lock'):
         shutil.copyfile(CRATE/name,work/name)
+    # The copy lives elsewhere: point its sibling path crates at the real ones.
+    manifest=work/'Cargo.toml'
+    text=manifest.read_text()
+    for sibling in ('command_core',):
+        relative=f'path = "../{sibling}"'
+        if relative not in text:
+            raise RuntimeError(f'expected path dependency {relative} in the copied manifest')
+        text=text.replace(relative, f'path = {json.dumps(str(CRATE.parent/sibling))}')
+    manifest.write_text(text)
     relative=('src/observation.rs' if observation else 'src/live_objects.rs' if live
               else 'src/object_witness.rs' if sharing else 'src/object_registry.rs')
     path=work/relative

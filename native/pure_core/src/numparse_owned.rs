@@ -322,7 +322,7 @@ pub(crate) fn owned_literal(input: &[u32], model: &[u32], length: bool, unicode:
     parse(input, model, length, unicode)
 }
 
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub extern "C" fn narwhal_pure_core_parse_abi() -> u32 {
     2
 }
@@ -333,7 +333,7 @@ pub extern "C" fn narwhal_pure_core_parse_abi() -> u32 {
 /// # Safety
 /// Nonempty inputs must be readable for their declared u32 lengths. `out` must
 /// point to one aligned writable Reply, not overlap either input, and size match.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_parse_v2(
     text: *const u32,
     text_len: usize,

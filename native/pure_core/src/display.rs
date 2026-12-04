@@ -406,7 +406,7 @@ impl Display<'_, '_> {
 /// homogeneous values; `out_params` is writable for `capacity` values,
 /// `out_points` for `capacity * 3` and `out_count` for one.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_curve_display_samples(
     order: usize,
     knots: *const f64,

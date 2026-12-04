@@ -45,10 +45,12 @@ EXPORTS = ("narwhal_history_abi", "narwhal_history_json",
 JOB_EXPORTS = ("narwhal_load_jobs_abi", "narwhal_load_jobs_json",
                "narwhal_save_jobs_abi", "narwhal_save_jobs_json",
                "narwhal_runtime_hash_abi", "narwhal_runtime_hash_file_v1")
+COMMAND_EXPORTS = ("nc_abi_version", "nc_session_count", "nc_session_create",
+                   "nc_session_destroy", "nc_session_feed", "nc_session_resolve")
 REGISTRY_EXPORTS = ("narwhal_object_observation_abi", "narwhal_object_registry_abi",
                     "narwhal_object_registry_json", "narwhal_object_registry_observe")
 # Historical Windows exports plus required additive load/save job exports; synthetic PE qualification only.
-WINDOWS_EXPORTS = tuple(sorted(EXPORTS + REGISTRY_EXPORTS + JOB_EXPORTS))
+WINDOWS_EXPORTS = tuple(sorted(EXPORTS + REGISTRY_EXPORTS + JOB_EXPORTS + COMMAND_EXPORTS))
 
 
 def fake_library(abi=1, history_abi=1, missing=(), runtime_hash_abi=1):
@@ -61,6 +63,8 @@ def fake_library(abi=1, history_abi=1, missing=(), runtime_hash_abi=1):
         setattr(library,f"narwhal_{kind}_jobs_json",lambda:None)
     library.narwhal_runtime_hash_abi = lambda: runtime_hash_abi
     library.narwhal_runtime_hash_file_v1 = lambda: None
+    for symbol in COMMAND_EXPORTS:
+        setattr(library, symbol, lambda: 1)
     for symbol in missing:
         delattr(library, symbol)
     return library
@@ -94,12 +98,14 @@ def pe_fixture(abi=1, history_abi=1, missing=(), registry_abi=1, observation_abi
     results = {"narwhal_history_abi": history_abi, "narwhal_object_registry_abi": registry_abi,
                "narwhal_object_observation_abi": observation_abi}
     symbols = [name for name in WINDOWS_EXPORTS if name not in missing]
-    struct.pack_into("<IIIII", data, at(0x1000) + 20, len(symbols), len(symbols), 0x1080, 0x1040, 0x10c0)
+    # Tables sized for up to 32 exports: ordinals 0x1040, names 0x1500, functions 0x1580.
+    assert len(symbols) <= 32
+    struct.pack_into("<IIIII", data, at(0x1000) + 20, len(symbols), len(symbols), 0x1580, 0x1500, 0x1040)
     for index, symbol in enumerate(symbols):
-        name_rva, function_rva = 0x1200 + 0x20 * index, 0x1400 + 0x20 * index
-        struct.pack_into("<I", data, at(0x1040) + 4 * index, name_rva)
-        struct.pack_into("<I", data, at(0x1080) + 4 * index, function_rva)
-        struct.pack_into("<H", data, at(0x10c0) + 2 * index, index)
+        name_rva, function_rva = 0x1200 + 0x20 * index, 0x1600 + 0x10 * index
+        struct.pack_into("<I", data, at(0x1500) + 4 * index, name_rva)
+        struct.pack_into("<I", data, at(0x1580) + 4 * index, function_rva)
+        struct.pack_into("<H", data, at(0x1040) + 2 * index, index)
         value = symbol.encode() + b"\0"
         data[at(name_rva):at(name_rva) + len(value)] = value
         result = results.get(symbol, abi)
@@ -122,7 +128,7 @@ class ApplicationPackaging(unittest.TestCase):
             self.assertEqual(module.NATIVE_LIBRARY_ABIS[SO], ("narwhal_session_abi", 1))
         for module in (linux, linux_verify, windows):
             self.assertEqual(module.APPLICATION_CORE_HISTORY_ABI, 1)
-            self.assertEqual(module.APPLICATION_CORE_EXPORTS, EXPORTS + JOB_EXPORTS)
+            self.assertEqual(module.APPLICATION_CORE_EXPORTS, EXPORTS + JOB_EXPORTS + COMMAND_EXPORTS)
         self.assertEqual(linux.NATIVE_COMPONENTS, linux_verify.NATIVE_COMPONENTS)
         self.assertIn("usr/lib/narwhal3d/runtime/linux-x86_64/bin/" + SO, linux_verify.REQUIRED_PATHS)
         self.assertIn("usr/lib/narwhal3d/narwhal3d/native/" + SO, linux_verify.REQUIRED_PATHS)
@@ -146,7 +152,10 @@ class ApplicationPackaging(unittest.TestCase):
             (root / "launch").mkdir()
             (root / "launch/narwhal3d.png").write_bytes(b"icon")
             self.assertEqual({k: v for k, v in mac_build.source_inputs(root).items()
-                              if k.startswith("native/application_core/")}, inputs)
+                              if k.startswith(("native/application_core/", "native/command_core/",
+                                                "native/pure_core/"))}, inputs)
+        self.assertIn("native/command_core/src/engine.rs", inputs)
+        self.assertIn("native/pure_core/src/coords_owned.rs", inputs)
         notices = (ROOT / "licenses/Native-Rust-Dependencies.txt").read_text()
         lock = tomllib.loads((ROOT / "native/application_core/Cargo.lock").read_text())
         for crate in lock["package"]:
@@ -176,7 +185,7 @@ class ApplicationPackaging(unittest.TestCase):
             for name, (_, abi) in linux_verify.NATIVE_LIBRARY_ABIS.items():
                 records[name]["abi"] = abi
             records["libnarwhal_pure_core.so"].update(linux_verify.PURE_CORE_PARSE_IDENTITY)
-            records[SO].update(history_abi=1, exports=list(EXPORTS + JOB_EXPORTS))
+            records[SO].update(history_abi=1, exports=list(EXPORTS + JOB_EXPORTS + COMMAND_EXPORTS))
             records["narwhal-welcome"]["launch_contract"] = 1
             observer_dir = app / "narwhal3d/native/document-observer"
             observer_dir.mkdir(parents=True)
@@ -242,7 +251,7 @@ class ApplicationPackaging(unittest.TestCase):
             root = Path(directory)
             for options in ({}, {"abi": 2}, {"history_abi": 2}, {"runtime_hash_abi": 2},
                             {"missing": ("narwhal_history_abi", "narwhal_history_json")},
-                            *({"missing": (symbol,)} for symbol in EXPORTS + JOB_EXPORTS)):
+                            *({"missing": (symbol,)} for symbol in EXPORTS + JOB_EXPORTS + COMMAND_EXPORTS)):
                 library = fake_library(**options)
                 def load(path):
                     if Path(path).name == SO:
@@ -264,6 +273,7 @@ class ApplicationPackaging(unittest.TestCase):
                 patch.object(linux_verify, "probe_pure_core_surface_display", return_value={"qualified_separately": True}) as surface_display, \
                      patch.object(linux_verify, "probe_pure_core_polyline_nearest", return_value={"qualified_separately": True}) as polyline_nearest, \
                      patch.object(linux_verify, "probe_geometry_core_join", return_value={"qualified_separately": True}) as join, \
+                     patch.object(linux_verify, "probe_command_session", return_value="qualified separately") as command, \
                      patch.object(linux.subprocess, "run", side_effect=execute_probe):
                     # Run the real assembler's ABI/receipt block, without other native probes.
                     tree = ast.parse(textwrap.dedent(inspect.getsource(linux.validate_native_components)))
@@ -282,7 +292,7 @@ class ApplicationPackaging(unittest.TestCase):
                     else:
                         exec(code, namespace)
                         self.assertEqual(namespace["records"][SO],
-                                         {"abi": 1, "history_abi": 1, "runtime_hash_abi": 1, "exports": list(EXPORTS + JOB_EXPORTS)})
+                                         {"abi": 1, "history_abi": 1, "runtime_hash_abi": 1, "exports": list(EXPORTS + JOB_EXPORTS + COMMAND_EXPORTS)})
                         loaded.reset_mock()
                         linux_verify.verify_native_library_abis(root, Path("python"), {})
                         paths = [call.args[0] for call in loaded.call_args_list if Path(call.args[0]).name == SO]
@@ -291,6 +301,8 @@ class ApplicationPackaging(unittest.TestCase):
                         self.assertIs(library.narwhal_history_abi.restype, ctypes.c_uint32)
                         join.assert_called_once_with(root / "narwhal3d/native/libnarwhal_geometry_core.so",
                                                      root, Path("python"), env={})
+                        command.assert_called_once_with(root / "narwhal3d/native/libnarwhal_application_core.so",
+                                                        root, Path("python"), env={})
                     retirement.assert_called_once_with(
                         root / "narwhal3d/native/libnarwhal_pure_core.so", Path("python"), env={})
                     curve_records.assert_called_once_with(
@@ -328,11 +340,15 @@ class ApplicationPackaging(unittest.TestCase):
                 patch.object(linux_verify, "probe_pure_core_surface_display", return_value={"qualified_separately": True}) as surface_display, \
                      patch.object(linux_verify, "probe_pure_core_polyline_nearest", return_value={"qualified_separately": True}) as polyline_nearest, \
                      patch.object(linux_verify, "probe_geometry_core_join", return_value={"qualified_separately": True}) as join, \
+                     patch.object(linux_verify, "probe_command_session", return_value="qualified separately") as command, \
                     patch.object(linux_verify.subprocess, "run", return_value=types.SimpleNamespace(stdout=json.dumps(result))):
                 if history == 1:
                     linux_verify.verify_native_library_abis(Path("app"), Path("python"), {})
                     join.assert_called_once_with(Path("app/narwhal3d/native/libnarwhal_geometry_core.so"),
                                                  Path("app"), Path("python"), env={})
+                    command.assert_called_once_with(
+                        Path("app/narwhal3d/native/libnarwhal_application_core.so"),
+                        Path("app"), Path("python"), env={})
                 else:
                     with self.assertRaises(linux_verify.VerificationError):
                         linux_verify.verify_native_library_abis(Path("app"), Path("python"), {})
@@ -372,6 +388,27 @@ class ApplicationPackaging(unittest.TestCase):
                         root / "narwhal3d/native/libnarwhal_pure_core.so", python, env=environment)
                     history.assert_not_called()
 
+    def test_command_session_probe_rejects_an_incompatible_library(self):
+        # The positive probe runs against the real staged artifact in
+        # check_application_core.py; here: a library without nc_* must fail packaging.
+        with tempfile.TemporaryDirectory() as directory:
+            fake = Path(directory) / SO
+            fake.write_bytes(b"not a shared library")
+            with self.assertRaisesRegex(ValueError, "command-session admission failed"):
+                linux_build.probe_command_session(fake, ROOT)
+        self.assertEqual(linux_build.COMMAND_SESSION_EXPECTED,
+                         "Location of point object:|2|1|(1.0, 2.0, 3.0)")
+
+    def test_windows_build_probe_drives_a_command_session(self):
+        # The Windows packaged probe runs a real Point session (qualified on Windows
+        # only by running that build; here: the contract text and its expectation).
+        text = (ROOT / "scripts/build_windows_preview.ps1").read_text()
+        start = text.index("# Point runs through these exports: drive a real session")
+        block = text[start:text.index('raise SystemExit("application-core command-session admission differs")', start)]
+        for needle in ("native_command.Session(native_command.COMMAND_POINT", 'feed(native_command.INPUT_TEXT, "1,2,3"',
+                       '("Location of point object:", 2, 1, (1.0, 2.0, 3.0))'):
+            self.assertIn(needle, block)
+
     def test_mac_executed_probe_requires_metadata_and_history(self):
         with tempfile.TemporaryDirectory() as directory:
             _, _, app = self.mac_fixture(Path(directory))
@@ -379,12 +416,15 @@ class ApplicationPackaging(unittest.TestCase):
                             {"missing": ("narwhal_history_abi", "narwhal_history_json")},
                             *({"missing": (symbol,)} for symbol in EXPORTS)):
                 with self.subTest(options=options), patch.object(ctypes, "CDLL", return_value=fake_library(**options)), \
-                     patch.object(mac, "run", side_effect=lambda *args, **kw: execute_probe(args).stdout):
+                     patch.object(mac, "run", side_effect=lambda *args, **kw: execute_probe(args).stdout), \
+                     patch.object(linux_build, "probe_command_session", return_value="qualified separately") as command:
                     if options:
                         with self.assertRaises((ValueError, subprocess.CalledProcessError)):
                             mac.verify_application_core(app, Path("python"))
                     else:
                         self.assertEqual(mac.verify_application_core(app, Path("python")), 1)
+                        command.assert_called_once_with(app / "narwhal3d/native/libnarwhal_application_core.dylib",
+                                                        app, Path("python"))
 
     def test_mac_receipt_keeps_metadata_and_adds_history_evidence(self):
         tree = ast.parse(textwrap.dedent(inspect.getsource(mac.main)))
@@ -413,7 +453,8 @@ class ApplicationPackaging(unittest.TestCase):
             adjacent = app / "narwhal3d/native" / DYLIB
             self.assertEqual(adjacent.read_bytes(), (native / DYLIB).read_bytes())
             self.assertEqual((app / "licenses" / LICENSE).read_bytes(), b"maintained license")
-            with patch.object(mac, "run", return_value="1\n") as run:
+            with patch.object(mac, "run", return_value="1\n") as run, \
+                 patch.object(linux_build, "probe_command_session", return_value="qualified separately"):
                 self.assertEqual(mac.verify_application_core(app, Path("python")), 1)
                 self.assertEqual(run.call_args.args[-1], str(adjacent))
                 for path in (adjacent, native / DYLIB, app / "licenses" / LICENSE,
@@ -427,7 +468,8 @@ class ApplicationPackaging(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     mac.verify_application_core(app, Path("python"))
                 mac.stage_application_core(source, native, app)
-            with patch.object(mac, "run", return_value="2\n"):
+            with patch.object(mac, "run", return_value="2\n"), \
+                 patch.object(linux_build, "probe_command_session", return_value="qualified separately"):
                 with self.assertRaises(ValueError):
                     mac.verify_application_core(app, Path("python"))
             (native / DYLIB).unlink()
@@ -445,7 +487,7 @@ class ApplicationPackaging(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             dll = Path(directory) / DLL
             dll.write_bytes(pe_fixture())
-            self.assertEqual(WINDOWS_EXPORTS, tuple(sorted(EXPORTS + REGISTRY_EXPORTS + JOB_EXPORTS)))
+            self.assertEqual(WINDOWS_EXPORTS, tuple(sorted(EXPORTS + REGISTRY_EXPORTS + JOB_EXPORTS + COMMAND_EXPORTS)))
             self.assertEqual(windows.verify_application_core_identity(dll)["exports"],
                              WINDOWS_EXPORTS)
             for data in (pe_fixture(2), pe_fixture(history_abi=2),
@@ -639,6 +681,9 @@ class ApplicationPackaging(unittest.TestCase):
             crate = source / "native/application_core"
             crate.mkdir(parents=True)
             (crate / "Cargo.toml").write_text("source fixture")
+            for path_crate in ("command_core", "pure_core"):
+                (source / "native" / path_crate).mkdir(parents=True)
+                (source / "native" / path_crate / "Cargo.toml").write_text(path_crate)
             snapshot = root / "before.json"
             dll = root / DLL
             dll.write_bytes(pe_fixture())
@@ -683,7 +728,7 @@ class ApplicationPackaging(unittest.TestCase):
             (runtime / DLL).write_bytes(b"fixture")
             for options in ({}, {"abi": 2}, {"history_abi": 2}, {"runtime_hash_abi": 2},
                             {"missing": ("narwhal_history_abi", "narwhal_history_json")},
-                            *({"missing": (symbol,)} for symbol in EXPORTS + JOB_EXPORTS)):
+                            *({"missing": (symbol,)} for symbol in EXPORTS + JOB_EXPORTS + COMMAND_EXPORTS)):
                 library = fake_library(**options)
                 with self.subTest(options=options), patch.object(ctypes, "CDLL", return_value=library):
                     env = dict(ctypes=ctypes, native=native, app=app)
@@ -738,6 +783,15 @@ def mutation_checks():
         ("Linux exact Join qualification omitted", mutated_function(linux_verify, "verify_native_library_abis",
             "probe_geometry_core_join(", "(lambda *args, **kwargs: None)("),
             "test_linux_history_probe_and_packaged_loader"),
+        ("Linux command-session qualification omitted", mutated_function(linux_verify, "verify_native_library_abis",
+            "probe_command_session(", "(lambda *args, **kwargs: None)("),
+            "test_linux_history_probe_and_packaged_loader"),
+        ("Windows command-session qualification omitted", mutated_windows_driver(
+            "native_command.Session(native_command.COMMAND_POINT", "None(native_command.COMMAND_POINT"),
+            "test_windows_build_probe_drives_a_command_session"),
+        ("Mac command-session qualification omitted", mutated_function(mac, "verify_application_core",
+            "probe_command_session(adjacent, app, python)", "None"),
+            "test_mac_executed_probe_requires_metadata_and_history"),
         ("Linux component omitted", patch.object(linux, "NATIVE_COMPONENTS", tuple(n for n in linux.NATIVE_COMPONENTS if n != SO)), "test_mandatory_build_and_package_contracts"),
         ("Linux wrong ABI accepted", mutated_function(linux, "probe_native_library_abi", "if actual != expected:", "if False:"), "test_linux_abi_probe_rejects_actual_wrong_result"),
         ("Linux adjacent omitted", patch.object(linux_verify, "PACKAGED_ACCELERATORS", tuple(n for n in linux_verify.PACKAGED_ACCELERATORS if n != SO)), "test_linux_missing_copy_manifest_and_wrong_abi_rejected"),

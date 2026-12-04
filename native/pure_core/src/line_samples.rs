@@ -77,7 +77,7 @@ fn line_point(line: &[f64; 6], t0: f64, t1: f64, t: f64) -> [f64; 3] {
 /// # Safety
 ///
 /// `line` must reference 6 readable doubles and `out` `capacity` writable doubles.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_line_samples(
     line: *const f64,
     t0: f64,
@@ -128,7 +128,7 @@ pub unsafe extern "C" fn narwhal_pure_core_line_samples(
 /// # Safety
 ///
 /// `record` must reference `record_len` readable bytes and `out` `capacity` writable doubles.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_polyline_samples(
     record: *const u8,
     record_len: usize,
@@ -371,7 +371,7 @@ impl PolyEval<'_> {
 /// # Safety
 ///
 /// `record` must reference `record_len` readable bytes and `out` `capacity` writable doubles.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_polycurve_samples(
     record: *const u8,
     record_len: usize,

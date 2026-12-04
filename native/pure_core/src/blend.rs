@@ -190,7 +190,7 @@ fn ranges_overlap(a: *const f64, a_len: usize, b: *mut f64, b_len: usize) -> boo
 ///
 /// `p0` must be readable for `p0_len` doubles, `p1` likewise, and `out` must
 /// be writable for `out_len` doubles.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_blend_bezier_points(
     p0: *const f64,
     p0_len: usize,

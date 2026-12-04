@@ -1714,7 +1714,7 @@ fn curve_from(
 /// # Safety
 /// Each pointer is valid for the counts above; `out_hits` for `capacity * 5` values.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_curve_curve_hits(
     a_order: usize,
     a_knots: *const f64,
@@ -1881,7 +1881,7 @@ pub(crate) fn polyline_from_record(data: &[u8]) -> Option<Polyline> {
 /// `a`/`b` reference `a_len`/`b_len` readable bytes, `out_hits` `capacity * 5` writable
 /// values and `out_count` one writable `usize`.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_curve_curve_record_hits(
     a: *const u8,
     a_len: usize,

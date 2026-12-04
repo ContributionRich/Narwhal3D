@@ -124,7 +124,7 @@ unsafe fn input(text: *const u8, len: usize) -> Result<String, i32> {
 /// # Safety
 /// Input must span len readable bytes; output pointers must be writable and
 /// nonoverlapping, raw must span cap bytes. Outputs untouched on ABI/bound errors.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_unit_ops_parse(
     text: *const u8,
     len: usize,
@@ -172,7 +172,7 @@ pub unsafe extern "C" fn narwhal_pure_core_unit_ops_parse(
 /// Resolve angle factor with the reference's exact constant evaluation order.
 /// # Safety
 /// text spans len readable bytes; out points to a writable f64.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_unit_ops_angle(
     text: *const u8,
     len: usize,
@@ -203,7 +203,7 @@ pub unsafe extern "C" fn narwhal_pure_core_unit_ops_angle(
 /// Preserve Python multiply-then-divide, including signed-zero rejection.
 /// # Safety
 /// out points to a writable f64.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_unit_ops_scale(
     value: f64,
     sf: f64,

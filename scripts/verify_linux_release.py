@@ -16,7 +16,7 @@ import sys
 import tempfile
 from typing import Any
 
-from build_linux_native import UI_CORE_IDENTITY, probe_ui_core, inventory as native_source_inventory, probe_geometry_core_join, geometry_source_inventory, GEOMETRY_CORE_EXPORTS, GEOMETRY_CORE_REQUIRED_CAPABILITIES
+from build_linux_native import UI_CORE_IDENTITY, probe_ui_core, inventory as native_source_inventory, probe_geometry_core_join, probe_command_session, geometry_source_inventory, GEOMETRY_CORE_EXPORTS, GEOMETRY_CORE_REQUIRED_CAPABILITIES
 from check_pure_core import PURE_CORE_PARSE_IDENTITY, probe_pure_core_parser, probe_pure_core_retirement, probe_pure_core_curve_record_hits, probe_pure_core_polyline_nearest, probe_pure_core_polyline_samples, probe_pure_core_remove_join_cv, probe_pure_core_polycurve_samples, probe_pure_core_offset_fit, probe_pure_core_surface_offset, probe_pure_core_surface_grid, probe_pure_core_surface_display, probe_pure_core_dxf_approx, probe_pure_core_planar_area
 
 from release_policy import (
@@ -63,6 +63,9 @@ APPLICATION_CORE_EXPORTS = (
     "narwhal_load_jobs_abi", "narwhal_load_jobs_json",
     "narwhal_save_jobs_abi", "narwhal_save_jobs_json",
     "narwhal_runtime_hash_abi", "narwhal_runtime_hash_file_v1",
+    # Native command sessions (native/command_core), linked into this library.
+    "nc_abi_version", "nc_session_count", "nc_session_create",
+    "nc_session_destroy", "nc_session_feed", "nc_session_resolve",
 )
 NATIVE_LIBRARY_ABIS = {
     "libnarwhal_application_core.so": ("narwhal_session_abi", 1),
@@ -697,6 +700,11 @@ def verify_native_library_abis(app_root: Path, python: Path, environment: dict[s
     try:
         probe_geometry_core_join(app_root / "narwhal3d/native/libnarwhal_geometry_core.so",
                                  app_root, python, env=environment)
+    except ValueError as error:
+        raise VerificationError(str(error)) from error
+    try:
+        probe_command_session(app_root / "narwhal3d/native/libnarwhal_application_core.so",
+                              app_root, python, env=environment)
     except ValueError as error:
         raise VerificationError(str(error)) from error
 

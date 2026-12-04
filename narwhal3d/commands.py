@@ -37,6 +37,7 @@ from . import coords
 # without Blender. Imported as `opts` because `Command`
 # has its own `options` attribute (the per-command tuple) and the two names would
 # otherwise read as the same thing.
+from . import native_command
 from . import options as opts
 from . import undo
 # the pure decision logic for SelAll / SelNone / Invert (a name -> function
@@ -2345,6 +2346,11 @@ class LineCmd(Command):
         return f"Created {display_name}", True
 
 
+def _registry_revision(ctx):
+    """The document object-registry revision a native command effect is bound to."""
+    return int(ctx.model.object_registry_revision()["revision"])
+
+
 class PointCmd(Command):
     # the `Point` command -- one point object at a picked location
     # (the command behavior: "Pick a location for the point object."). The help
@@ -2356,12 +2362,117 @@ class PointCmd(Command):
     description = "Draw a single point object at a location."
     # MEASURED (research_all_13 #108): the measured prompt.
     steps = [("Location of point object:", POINT)]
+    # #205 pilot: prompts, parsing and messages run in native/command_core. Python
+    # performs only the acknowledged CREATE_POINT effect inside one record of the
+    # existing Undo owner. Never set on the registry prototypes (deep-copied).
+    _native = None
+    _publication = None
+
+    def _session(self, ctx):
+        if self._native is None:
+            self._native = native_command.Session(
+                native_command.COMMAND_POINT, _registry_revision(ctx),
+                self._active_cplane(ctx), coords.MODEL_UNIT)
+            self._native_prompt = self._native.first.prompt
+        return self._native
+
+    def begin(self, ctx):
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        self._session(ctx)
+        return None, False
+
+    @property
+    def prompt(self) -> str:
+        return self._native_prompt if self._native is not None else self.steps[0][0]
+
+    def feed(self, text: str, ctx):
+        """One line in ONE Undo record that Point finalizes itself.
+
+        Publication boundary: insert -> native acknowledgement -> Undo finalization.
+        `Command._recorded` only abandons history on an exception, which does NOT roll
+        the document back, so any failure after insertion starts is undone here through
+        Undo's own restore path before the record is abandoned (`_unwind`).
+        """
+        owns = not ctx.undo.recording
+        ctx.begin_undo(self.name)
+        self._publication = None
+        try:
+            result = self._feed(text, ctx)
+            ctx.end_undo()
+        except BaseException:
+            self._unwind(ctx, owns)
+            raise
+        self._publication = None
+        return result
+
+    def _feed(self, text: str, ctx):
+        session = self._session(ctx)
+        reply = session.feed(native_command.INPUT_TEXT, text, _registry_revision(ctx),
+                             self._active_cplane(ctx), coords.MODEL_UNIT)
+        self._native_prompt = reply.prompt
+        if reply.transition == native_command.PROMPT:
+            return reply.message, False
+        if reply.transition != native_command.EFFECT:
+            return reply.message, True
+        if reply.effect_kind != native_command.EFFECT_CREATE_POINT:
+            raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        self.args, self.step_index = [reply.point], 1
+        entry = selection_state._state.get(ctx.model)
+        self._publication = {
+            "baseline": ctx.model.snapshot(),      # copy-on-write Undo snapshot
+            "record": ctx.undo._open,
+            "captured": ctx.undo.captured,
+            "counter": ctx.counters.get("Point"),
+            "created": None if entry is None else (
+                list(entry["created"]), list(entry["batch"]) if "batch" in entry else None),
+        }
+        _, display_name = ctx.add_geometry(bridge.make_point(reply.point), "Point")
+        done = session.resolve(reply, native_command.APPLIED, _registry_revision(ctx),
+                               display_name)
+        return done.message, True
+
+    def _unwind(self, ctx, owns):
+        """Return document, history and session to their state before this line.
+
+        Restores the pre-insertion snapshot only while this line's record is still
+        open (a committed record keeps its own change). A rollback is itself a
+        document change, so the effect cannot be reported FAILED at its base revision:
+        the native session is destroyed instead, which abandons the effect.
+        """
+        publication, self._publication = self._publication, None
+        stack = ctx.undo
+        try:
+            if publication is not None and stack._open is publication["record"]:
+                baseline = publication["baseline"]
+                if not NarwhalContext._same_publication_document(baseline, ctx.model.snapshot()):
+                    ctx.model.validate_restore(baseline)
+                    ctx._restore_document(baseline)
+                if not publication["captured"]:
+                    publication["record"].before = None    # nothing left to record
+                if publication["counter"] is None:
+                    ctx.counters.pop("Point", None)
+                else:
+                    ctx.counters["Point"] = publication["counter"]
+                entry = selection_state._state.get(ctx.model)
+                if entry is not None and publication["created"] is not None:
+                    created, batch = publication["created"]
+                    entry["created"][:] = created
+                    if batch is None:
+                        entry.pop("batch", None)
+                    else:
+                        entry["batch"] = batch
+        finally:
+            try:
+                if stack.recording:
+                    stack.abandon() if owns else ctx.end_undo()
+            finally:
+                if self._native is not None:
+                    self._native.close()
 
     def execute(self, ctx: NarwhalContext):
-        (location,) = self.args
-        geom = bridge.make_point(location)
-        _, display_name = ctx.add_geometry(geom, "Point")
-        return f"Created {display_name}", True
+        raise native_command.CommandError("Point executes through its native session")
 
 
 

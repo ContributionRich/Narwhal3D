@@ -83,7 +83,7 @@ pub(crate) fn hypot2(x: f64, y: f64) -> f64 {
     vector_norm([x, y])
 }
 
-pub(crate) fn dist3(p: [f64; 3], q: [f64; 3]) -> f64 {
+pub fn dist3(p: [f64; 3], q: [f64; 3]) -> f64 {
     vector_norm([p[0] - q[0], p[1] - q[1], p[2] - q[2]])
 }
 
@@ -94,7 +94,7 @@ pub(crate) fn dist3(p: [f64; 3], q: [f64; 3]) -> f64 {
 /// # Safety
 /// Input/output must be allocated, initialized (input), writable (output), and
 /// non-overlapping for their complete spans. Metadata checks cannot prove this.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_norm_v1(
     values: *const f64,
     count: usize,

@@ -506,7 +506,7 @@ fn byte_span<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
 /// for one `f64`, and `out_world` / `out_relative` must each be writable for
 /// one `u8` (each out-param may be null only when the caller wants to read only
 /// the error code).
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_coords(
     text: *const u8,
     text_len: usize,

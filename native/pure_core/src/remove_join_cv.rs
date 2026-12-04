@@ -66,7 +66,7 @@ fn overlap(a: *const f64, an: usize, b: *const f64, bn: usize) -> bool {
 /// # Safety
 /// Input pointers must reference their stated initialized double spans; output
 /// pointers must reference writable spans. All buffers must be independently owned.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_remove_join_cv_v1(
     cvs: *const f64,
     cv_len: usize,

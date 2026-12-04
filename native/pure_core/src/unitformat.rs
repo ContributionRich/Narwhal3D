@@ -502,7 +502,7 @@ const MAX_MODE: usize = 1024 * 1024;
 /// (`str.strip()`, lowercase, `&`->`and`) is Rust's job.
 /// # Safety
 /// `input` must reference `length` initialized bytes.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_unitformat_resolve_mode(
     input: *const u8,
     length: usize,
@@ -531,7 +531,7 @@ pub unsafe extern "C" fn narwhal_pure_core_unitformat_resolve_mode(
 /// and returns UF_SHORT_BUFFER (no partial write), so the adapter can grow and retry.
 /// # Safety
 /// `out` must reference `out_cap` writable bytes; `needed` a writable usize.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_unitformat_format(
     value: f64,
     mode: u32,

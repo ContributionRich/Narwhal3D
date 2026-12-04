@@ -256,7 +256,7 @@ unsafe fn read_points(ptr: *const f64, count: usize) -> Option<Vec<[f64; 3]>> {
 /// `shape` = degrees then counts (6 values). Returns the point count, or negative.
 /// # Safety
 /// `frame` holds 12 doubles, `shape` 6 values, `out` `capacity` doubles.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_cage_rest_points(
     frame: *const f64,
     shape: *const u64,
@@ -286,7 +286,7 @@ pub unsafe extern "C" fn narwhal_pure_core_cage_rest_points(
 /// Returns how many points were inside the box, or negative.
 /// # Safety
 /// Buffers hold the declared number of xyz triples; `out` holds `count` triples.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_cage_deform(
     frame: *const f64,
     shape: *const u64,

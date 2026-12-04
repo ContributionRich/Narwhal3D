@@ -1,0 +1,740 @@
+//! The base command protocol (#205): `Command.begin`, `feed`/`_feed` and the
+//! option framework, ported from `narwhal3d/commands.py` and `options.py`.
+//!
+//! MEASURED behaviour is reproduced from those sources: option matching versus
+//! numeric input (`2` is a radius, `2P` the option), pending option values, fixed
+//! and variable steps, selection steps (confirm versus "Nothing selected"), empty
+//! Enter cancelling a fixed step, invalid input re-prompting, zero-step commands and
+//! unknown options. Command-specific hooks are NOT ported: `on_mode` keeps the base
+//! "not implemented yet" answer, `on_option_set`/`on_point`/`_enter_default` have
+//! their base behaviour, and `execute` becomes an effect the host must acknowledge.
+//! A descriptor cannot request a hook this module does not implement.
+//!
+//! No document, selection or Undo state lives here; the selection is an input.
+use crate::text;
+use narwhal_pure_core::options_owned::{self as owned, EnumStatus, Name, Query, ResolveStatus};
+use narwhal_pure_core::options_prompt;
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepKind {
+    Point,
+    Number,
+    Distance,
+    Text,
+    Name,
+    Objects,
+    ObjectsMulti,
+}
+
+impl StepKind {
+    fn selection(self) -> bool {
+        matches!(self, Self::Objects | Self::ObjectsMulti)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum OptionKind {
+    Mode,
+    Toggle,
+    Enum(Vec<String>),
+    NumberValue,
+    TextValue,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Bool(bool),
+    Number(f64),
+    Text(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct OptionSpec {
+    pub name: String,
+    pub kind: OptionKind,
+    /// Starting value; `None` for MODE options and for value options with no default.
+    pub default: Option<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Descriptor {
+    pub name: String,
+    pub steps: Vec<(String, StepKind)>,
+    pub variable_points: bool,
+    pub options: Vec<OptionSpec>,
+    /// Leading NAME/selection steps the current selection may fill at `begin`.
+    pub preselect_names: usize,
+    pub cancel_on_empty_set: bool,
+    pub silent_empty_cancel: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DescriptorError {
+    /// Option names must be non-empty ASCII so case folding is exactly Python's.
+    OptionName,
+    /// A default whose type does not fit its option kind.
+    Default,
+    /// Too many options/steps for the bounded engine.
+    Bounds,
+}
+
+impl Descriptor {
+    pub fn validate(&self) -> Result<(), DescriptorError> {
+        if self.options.len() > 256 || self.steps.len() > 64 || self.name.len() > 256 {
+            return Err(DescriptorError::Bounds);
+        }
+        for o in &self.options {
+            if o.name.is_empty() || !o.name.is_ascii() || o.name.len() > 256 {
+                return Err(DescriptorError::OptionName);
+            }
+            let fits = match (&o.kind, &o.default) {
+                (OptionKind::Mode, None) => true,
+                (OptionKind::Mode, Some(_)) => false,
+                (_, None) => true,
+                (OptionKind::Toggle, Some(Value::Bool(_))) => true,
+                (OptionKind::Enum(c), Some(Value::Text(t))) => c.contains(t),
+                (OptionKind::NumberValue, Some(Value::Number(v))) => v.is_finite(),
+                (OptionKind::TextValue, Some(Value::Text(_))) => true,
+                _ => false,
+            };
+            if !fits {
+                return Err(DescriptorError::Default);
+            }
+            if let OptionKind::Enum(choices) = &o.kind {
+                if choices.is_empty() || choices.iter().any(|c| !c.is_ascii() || c.is_empty()) {
+                    return Err(DescriptorError::OptionName);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Arg {
+    Point([f64; 3]),
+    Number(f64),
+    Text(String),
+    Names(Vec<String>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CPlane {
+    pub origin: [f64; 3],
+    pub x: [f64; 3],
+    pub y: [f64; 3],
+    pub z: [f64; 3],
+}
+
+impl CPlane {
+    pub const WORLD_TOP: Self = Self {
+        origin: [0.0; 3],
+        x: [1.0, 0.0, 0.0],
+        y: [0.0, 1.0, 0.0],
+        z: [0.0, 0.0, 1.0],
+    };
+
+    /// `cplane.CPlane.to_world`, with Python's exact evaluation order.
+    pub fn to_world(&self, u: f64, v: f64, w: f64) -> [f64; 3] {
+        let (o, x, y, z) = (self.origin, self.x, self.y, self.z);
+        [
+            o[0] + x[0] * u + y[0] * v + z[0] * w,
+            o[1] + x[1] * u + y[1] * v + z[1] * w,
+            o[2] + x[2] * u + y[2] * v + z[2] * w,
+        ]
+    }
+
+    /// `cplane.CPlane.vector_to_world`.
+    pub fn vector_to_world(&self, u: f64, v: f64, w: f64) -> [f64; 3] {
+        let (x, y, z) = (self.x, self.y, self.z);
+        [
+            x[0] * u + y[0] * v + z[0] * w,
+            x[1] * u + y[1] * v + z[1] * w,
+            x[2] * u + y[2] * v + z[2] * w,
+        ]
+    }
+}
+
+/// Host facts at the time of one input. The selection is object names, the same
+/// strings the Python protocol stores (stable IDs replace them with #207/#234).
+#[derive(Clone, Copy, Debug)]
+pub struct Context<'a> {
+    pub cplane: CPlane,
+    pub model_unit: &'a str,
+    pub selection: &'a [String],
+}
+
+impl Default for Context<'_> {
+    fn default() -> Self {
+        Self {
+            cplane: CPlane::WORLD_TOP,
+            model_unit: "Millimeters",
+            selection: &[],
+        }
+    }
+}
+
+/// What the host must do after a protocol step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    /// Keep prompting.
+    Continue,
+    /// Run the command with the collected arguments (an acknowledged effect).
+    Execute,
+    /// The command is over without executing (cancel, unknown option, ...).
+    Finish,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub message: Option<String>,
+    pub next: Next,
+    /// The host must clear the viewport selection (`ctx.select_by_names([])`).
+    pub clear_selection: bool,
+}
+
+impl Step {
+    fn stay(message: Option<String>) -> Self {
+        Self {
+            message,
+            next: Next::Continue,
+            clear_selection: false,
+        }
+    }
+    fn finish(message: Option<String>) -> Self {
+        Self {
+            message,
+            next: Next::Finish,
+            clear_selection: false,
+        }
+    }
+    fn execute() -> Self {
+        Self {
+            message: None,
+            next: Next::Execute,
+            clear_selection: false,
+        }
+    }
+}
+
+/// The protocol state of one command instance (`Command.__init__` fields).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Protocol {
+    desc: Arc<Descriptor>,
+    pub args: Vec<Arg>,
+    pub step_index: usize,
+    values: Vec<Option<Value>>,
+    pending_option: Option<usize>,
+    mode: Option<usize>,
+    pending_multi: Vec<String>,
+}
+
+/// Python `str.strip()` whitespace: Unicode White_Space plus U+001C..U+001F.
+pub fn strip(s: &str) -> &str {
+    s.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+}
+
+fn ascii_name(name: &str) -> Name {
+    let original: Vec<u32> = name.chars().map(u32::from).collect();
+    let folded: Vec<u32> = name.to_ascii_lowercase().chars().map(u32::from).collect();
+    let per_char = folded.iter().map(|c| vec![*c]).collect();
+    let alphabetic = name.chars().map(|c| c.is_ascii_alphabetic()).collect();
+    Name::new(original, folded, per_char, alphabetic).expect("parallel ASCII vectors")
+}
+
+fn query(text: &str) -> Option<Query> {
+    let folded: Vec<u32> = text.to_lowercase().chars().map(u32::from).collect();
+    let n = text.chars().count();
+    // Only ASCII option names exist, so a non-ASCII digit cannot prefix-match one
+    // either way; ASCII `isdigit` is therefore equivalent for resolution.
+    let digit = !text.is_empty() && text.chars().all(|c| c.is_ascii_digit());
+    Query::new(folded, n, digit).ok()
+}
+
+fn parse_bool(text: &str) -> Option<bool> {
+    match strip(text).to_lowercase().as_str() {
+        "yes" | "y" | "on" | "true" | "1" => Some(true),
+        "no" | "n" | "off" | "false" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+fn format_value(v: &Value) -> String {
+    match v {
+        Value::Bool(true) => "Yes".into(),
+        Value::Bool(false) => "No".into(),
+        Value::Number(n) => text::format_g(*n),
+        Value::Text(t) => t.clone(),
+    }
+}
+
+enum Match {
+    None,
+    Message(String),
+    Set(usize, Value),
+    NeedsValue(usize),
+    Branch(usize),
+}
+
+impl Protocol {
+    pub fn new(desc: Arc<Descriptor>) -> Self {
+        let values = desc
+            .options
+            .iter()
+            .map(|o| {
+                if o.kind == OptionKind::Mode {
+                    None
+                } else {
+                    o.default.clone()
+                }
+            })
+            .collect();
+        Self {
+            desc,
+            args: Vec::new(),
+            step_index: 0,
+            values,
+            pending_option: None,
+            mode: None,
+            pending_multi: Vec::new(),
+        }
+    }
+
+    pub fn descriptor(&self) -> &Descriptor {
+        &self.desc
+    }
+
+    pub fn option_value(&self, name: &str) -> Option<&Value> {
+        let i = self.desc.options.iter().position(|o| o.name == name)?;
+        self.values[i].as_ref()
+    }
+
+    /// The last successful MODE option (`active_modes`), if any.
+    pub fn active_mode(&self) -> Option<&str> {
+        self.mode.map(|i| self.desc.options[i].name.as_str())
+    }
+
+    fn format_option(&self, i: usize) -> String {
+        let o = &self.desc.options[i];
+        match (&o.kind, &self.values[i]) {
+            (OptionKind::Mode, _) | (_, None) => o.name.clone(),
+            (_, Some(v)) => format!("{}={}", o.name, format_value(v)),
+        }
+    }
+
+    /// The prompt line (`Command.prompt`), assembled by the pure-core prompt engine.
+    pub fn prompt(&self) -> String {
+        let cps = |s: &str| s.chars().map(u32::from).collect::<Vec<u32>>();
+        let join = |segments: Vec<options_prompt::Segment>| {
+            segments
+                .iter()
+                .flat_map(|s| s.text.iter().filter_map(|c| char::from_u32(*c)))
+                .collect::<String>()
+        };
+        if let Some(i) = self.pending_option {
+            let o = &self.desc.options[i];
+            return match &o.kind {
+                OptionKind::Enum(choices) => {
+                    let fields: Vec<Vec<u32>> = choices.iter().map(|c| cps(c)).collect();
+                    options_prompt::assemble(&cps(&o.name), &fields, 1)
+                        .map(join)
+                        .unwrap_or_default()
+                }
+                _ => format!("{}:", o.name),
+            };
+        }
+        let base = if self.desc.variable_points {
+            format!("{} Point {}:", self.desc.name, self.args.len() + 1)
+        } else if let Some((prompt, _)) = self.desc.steps.get(self.step_index) {
+            prompt.clone()
+        } else {
+            return String::new();
+        };
+        let fields: Vec<Vec<u32>> = (0..self.desc.options.len())
+            .map(|i| cps(&self.format_option(i)))
+            .collect();
+        options_prompt::assemble(&cps(&base), &fields, 0)
+            .map(join)
+            .unwrap_or_default()
+    }
+
+    fn kind(&self) -> Option<StepKind> {
+        self.desc.steps.get(self.step_index).map(|s| s.1)
+    }
+
+    fn coerce(&self, i: usize, raw: &str) -> Result<Value, String> {
+        let o = &self.desc.options[i];
+        let t = strip(raw);
+        let r = || text::repr(t);
+        match &o.kind {
+            OptionKind::Toggle => parse_bool(t)
+                .map(Value::Bool)
+                .ok_or_else(|| format!("{} expects Yes or No (got {})", o.name, r())),
+            OptionKind::Enum(choices) => {
+                let names: Vec<Name> = choices.iter().map(|c| ascii_name(c)).collect();
+                let q = query(t).ok_or_else(|| {
+                    format!(
+                        "{} must be one of {} (got {})",
+                        o.name,
+                        choices.join(", "),
+                        r()
+                    )
+                })?;
+                let hit = owned::resolve_enum(&names, &q).map_err(|_| {
+                    format!(
+                        "{} must be one of {} (got {})",
+                        o.name,
+                        choices.join(", "),
+                        r()
+                    )
+                })?;
+                let hits: Vec<&str> = hit
+                    .choice_indices
+                    .iter()
+                    .map(|&k| choices[k].as_str())
+                    .collect();
+                match hit.status {
+                    EnumStatus::Set => Ok(Value::Text(hits[0].to_owned())),
+                    EnumStatus::Ambiguous => Err(format!(
+                        "{}={} is ambiguous ({})",
+                        o.name,
+                        r(),
+                        hits.join(", ")
+                    )),
+                    EnumStatus::None => Err(format!(
+                        "{} must be one of {} (got {})",
+                        o.name,
+                        choices.join(", "),
+                        r()
+                    )),
+                }
+            }
+            OptionKind::NumberValue => text::python_float(t)
+                .map(Value::Number)
+                .ok_or_else(|| format!("{} expects a number (got {})", o.name, r())),
+            OptionKind::TextValue => Ok(Value::Text(t.to_owned())),
+            OptionKind::Mode => Err(format!("{} takes no value", o.name)),
+        }
+    }
+
+    /// `options.match`.
+    fn match_option(&self, text: &str) -> Match {
+        let raw = strip(text);
+        if self.desc.options.is_empty() || raw.is_empty() {
+            return Match::None;
+        }
+        let (name_part, sep, value_part) = match raw.find('=') {
+            Some(at) => (strip(&raw[..at]), true, strip(&raw[at + 1..])),
+            None => (raw, false, ""),
+        };
+        if name_part.is_empty() {
+            return Match::None;
+        }
+        let names: Vec<Name> = self
+            .desc
+            .options
+            .iter()
+            .map(|o| ascii_name(&o.name))
+            .collect();
+        let Some(q) = query(name_part) else {
+            return Match::None;
+        };
+        let Ok(hit) = owned::resolve(&names, &q) else {
+            return Match::None;
+        };
+        let i = match hit.status {
+            ResolveStatus::None => return Match::None,
+            ResolveStatus::Ambiguous => {
+                let list: Vec<&str> = hit
+                    .option_indices
+                    .iter()
+                    .map(|&k| self.desc.options[k].name.as_str())
+                    .collect();
+                return Match::Message(format!(
+                    "{} is ambiguous ({})",
+                    text::repr(name_part),
+                    list.join(", ")
+                ));
+            }
+            ResolveStatus::Set => hit.option_indices[0],
+        };
+        let o = &self.desc.options[i];
+        if o.kind == OptionKind::Mode {
+            return if sep {
+                Match::Message(format!("{} does not take a value", o.name))
+            } else {
+                Match::Branch(i)
+            };
+        }
+        if sep {
+            return match self.coerce(i, value_part) {
+                Ok(v) => Match::Set(i, v),
+                Err(e) => Match::Message(e),
+            };
+        }
+        if o.kind == OptionKind::Toggle {
+            let current = matches!(self.values[i], Some(Value::Bool(true)));
+            return Match::Set(i, Value::Bool(!current));
+        }
+        Match::NeedsValue(i)
+    }
+
+    fn apply_option(&mut self, m: Match) -> Step {
+        match m {
+            Match::Set(i, v) => {
+                self.values[i] = Some(v);
+                Step::stay(Some(self.format_option(i)))
+            }
+            Match::NeedsValue(i) => {
+                self.pending_option = Some(i);
+                Step::stay(None)
+            }
+            Match::Branch(i) => {
+                // Base `on_mode`: an unimplemented mode never looks implemented, and a
+                // refused mode is not recorded as active (`_note_mode`).
+                let name = &self.desc.options[i].name;
+                Step::stay(Some(format!(
+                    "{}: the {} option is not implemented yet",
+                    self.desc.name, name
+                )))
+            }
+            Match::Message(m) => Step::stay(Some(m)),
+            Match::None => unreachable!("callers handle Match::None"),
+        }
+    }
+
+    /// `_numeric_input_wins`: a value prompt takes a value, even `2` beside `2Point`.
+    fn numeric_input_wins(&self, text: &str, ctx: &Context) -> bool {
+        self.pending_option.is_none()
+            && matches!(self.kind(), Some(StepKind::Number | StepKind::Distance))
+            && text::parse_number(text, ctx.model_unit).is_ok()
+    }
+
+    fn last_point(&self) -> Option<[f64; 3]> {
+        self.args.iter().rev().find_map(|a| match a {
+            Arg::Point(p) => Some(*p),
+            _ => None,
+        })
+    }
+
+    fn parse(&self, kind: StepKind, text: &str, ctx: &Context) -> Result<Arg, String> {
+        match kind {
+            StepKind::Point => {
+                text::parse_point(text, &ctx.cplane, self.last_point(), ctx.model_unit)
+                    .map(Arg::Point)
+            }
+            StepKind::Number => text::parse_number(text, ctx.model_unit).map(Arg::Number),
+            StepKind::Distance => {
+                let stripped = strip(text);
+                if let Ok(v) = text::parse_number(stripped, ctx.model_unit) {
+                    return Ok(Arg::Number(v));
+                }
+                let base = self.last_point().ok_or_else(|| {
+                    "there is no reference point to measure that distance from".to_owned()
+                })?;
+                let p = text::parse_point(stripped, &ctx.cplane, Some(base), ctx.model_unit)?;
+                Ok(Arg::Number(text::dist(base, p)))
+            }
+            _ => Ok(Arg::Text(strip(text).to_owned())),
+        }
+    }
+
+    fn advance(&mut self, arg: Arg) -> Step {
+        self.args.push(arg);
+        self.step_index += 1;
+        if self.step_index >= self.desc.steps.len() {
+            Step::execute()
+        } else {
+            Step::stay(None)
+        }
+    }
+
+    /// `Command.begin` (selection-state bookkeeping and curve sub-objects excluded).
+    pub fn begin(&mut self, ctx: &Context) -> Step {
+        if self.desc.steps.is_empty() && !self.desc.variable_points {
+            return Step::execute();
+        }
+        let mut clear = self.take_preselection(ctx);
+        clear |= self.take_objects_selection(ctx);
+        if self.step_index >= self.desc.steps.len() && !self.desc.variable_points {
+            return Step {
+                clear_selection: clear,
+                ..Step::execute()
+            };
+        }
+        Step {
+            clear_selection: clear,
+            ..Step::stay(None)
+        }
+    }
+
+    fn take_preselection(&mut self, ctx: &Context) -> bool {
+        let wanted = self.desc.preselect_names;
+        if wanted == 0 || !self.args.is_empty() || ctx.selection.is_empty() {
+            return false;
+        }
+        let mut taken = 0;
+        while taken < wanted && taken < ctx.selection.len() && self.kind() == Some(StepKind::Name) {
+            self.args.push(Arg::Text(ctx.selection[taken].clone()));
+            self.step_index += 1;
+            taken += 1;
+        }
+        false
+    }
+
+    fn take_objects_selection(&mut self, ctx: &Context) -> bool {
+        let wanted = self.desc.preselect_names;
+        if wanted == 0 || !self.args.is_empty() || ctx.selection.is_empty() {
+            return false;
+        }
+        let mut taken = 0;
+        while let Some(kind) = self.kind().filter(|k| k.selection()) {
+            if taken >= wanted || taken >= ctx.selection.len() {
+                break;
+            }
+            if kind == StepKind::ObjectsMulti {
+                self.args.push(Arg::Names(ctx.selection.to_vec()));
+                self.step_index += 1;
+                // Only another selection step clears; a following point step acts
+                // on this very selection.
+                return self.kind().is_some_and(StepKind::selection);
+            }
+            self.args.push(Arg::Text(ctx.selection[taken].clone()));
+            self.step_index += 1;
+            taken += 1;
+        }
+        taken > 0 && taken >= ctx.selection.len() && self.kind().is_some_and(StepKind::selection)
+    }
+
+    fn feed_objects(&mut self, text: &str, ctx: &Context) -> Step {
+        if text.is_empty() {
+            return match ctx.selection.first() {
+                Some(first) => self.advance(Arg::Text(first.clone())),
+                None => Step::stay(Some("Nothing selected".into())),
+            };
+        }
+        self.advance(Arg::Text(text.to_owned()))
+    }
+
+    fn feed_objects_multi(&mut self, text: &str, ctx: &Context) -> Step {
+        if !text.is_empty() {
+            self.pending_multi.push(text.to_owned());
+            return Step::stay(Some(format!(
+                "{text} added ({} so far) -- press Enter when done",
+                self.pending_multi.len()
+            )));
+        }
+        let mut names = self.pending_multi.clone();
+        if names.is_empty() {
+            names = ctx.selection.to_vec();
+        }
+        if names.is_empty() {
+            if self.desc.cancel_on_empty_set {
+                if self.desc.silent_empty_cancel {
+                    return Step::finish(None);
+                }
+                return Step::finish(Some(format!("{} cancelled", self.desc.name)));
+            }
+            return Step::stay(Some("Nothing selected".into()));
+        }
+        self.pending_multi.clear();
+        let mut step = self.advance(Arg::Names(names));
+        step.clear_selection =
+            step.next == Next::Continue && self.kind().is_some_and(StepKind::selection);
+        step
+    }
+
+    /// `Command._feed` for one typed line.
+    pub fn feed_text(&mut self, line: &str, ctx: &Context) -> Step {
+        let text = strip(line);
+        if let Some(i) = self.pending_option {
+            let name = self.desc.options[i].name.clone();
+            if text.is_empty() {
+                self.pending_option = None;
+                return Step::stay(Some(format!("{name} unchanged")));
+            }
+            return match self.coerce(i, text) {
+                Err(e) => Step::stay(Some(e)),
+                Ok(v) => {
+                    self.values[i] = Some(v);
+                    self.pending_option = None;
+                    Step::stay(Some(self.format_option(i)))
+                }
+            };
+        }
+        if !self.desc.options.is_empty() && !text.is_empty() && !self.numeric_input_wins(text, ctx)
+        {
+            let m = self.match_option(text);
+            if !matches!(m, Match::None) {
+                if let Match::Branch(i) = m {
+                    let _ = i; // base on_mode refuses; `_note_mode` records nothing
+                }
+                return self.apply_option(m);
+            }
+        }
+        if self.desc.variable_points {
+            if text.is_empty() {
+                return Step::execute();
+            }
+            return match self.parse(StepKind::Point, text, ctx) {
+                Ok(arg) => {
+                    self.args.push(arg);
+                    Step::stay(None)
+                }
+                Err(e) => Step::stay(Some(e)),
+            };
+        }
+        if self.desc.steps.is_empty() {
+            if text.is_empty() {
+                return Step::execute();
+            }
+            return Step::finish(Some(format!(
+                "{}: unknown option {}",
+                self.desc.name,
+                text::repr(text)
+            )));
+        }
+        match self.kind() {
+            Some(StepKind::ObjectsMulti) => return self.feed_objects_multi(text, ctx),
+            Some(StepKind::Objects) => return self.feed_objects(text, ctx),
+            _ => {}
+        }
+        if text.is_empty() {
+            return Step::finish(Some(format!("{} cancelled", self.desc.name)));
+        }
+        let Some(kind) = self.kind() else {
+            return Step::finish(None);
+        };
+        match self.parse(kind, text, ctx) {
+            Ok(arg) => self.advance(arg),
+            Err(e) => Step::stay(Some(e)),
+        }
+    }
+
+    /// A host-resolved WORLD point, exactly what a viewport click feeds (the UI
+    /// sends `coords.format_world(pt)`). Accepted only where a click is: point,
+    /// distance and variable-point steps. Returns `None` elsewhere (refused).
+    pub fn feed_point(&mut self, point: [f64; 3]) -> Option<Step> {
+        if self.pending_option.is_some() {
+            return None;
+        }
+        if self.desc.variable_points {
+            self.args.push(Arg::Point(point));
+            return Some(Step::stay(None));
+        }
+        match self.kind()? {
+            StepKind::Point => Some(self.advance(Arg::Point(point))),
+            StepKind::Distance => {
+                let base = self.last_point();
+                match base {
+                    Some(b) => Some(self.advance(Arg::Number(text::dist(b, point)))),
+                    None => Some(Step::stay(Some(
+                        "there is no reference point to measure that distance from".into(),
+                    ))),
+                }
+            }
+            _ => None,
+        }
+    }
+}

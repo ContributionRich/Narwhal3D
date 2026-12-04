@@ -330,7 +330,7 @@ fn ascii_bytes(name: &[u8], count: usize, coords: &[f64]) -> Vec<u8> {
 /// `coordinates` must be readable for `9 * count` `f64` values (null only when
 /// `count == 0`), `name` readable for `name_len` bytes, and `out` writable for
 /// the exact encoded length.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_stl_encode(
     coordinates: *const f64,
     count: usize,
@@ -358,7 +358,7 @@ pub unsafe extern "C" fn narwhal_pure_core_stl_encode(
 /// explicit inf/nan data. This does not certify any coordinates as safe geometry.
 /// # Safety
 /// Same caller-owned span requirements as `narwhal_pure_core_stl_encode`.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_stl_encode_owned(
     coordinates: *const f64,
     count: usize,
@@ -483,7 +483,7 @@ unsafe fn narwhal_pure_core_stl_encode_impl(
 ///
 /// `coordinates` must be readable for `9 * count` `f64` values (null only when
 /// `count == 0`) and `name` readable for `name_len` valid Latin-1 bytes.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_stl_size(
     coordinates: *const f64,
     count: usize,
@@ -497,7 +497,7 @@ pub unsafe extern "C" fn narwhal_pure_core_stl_size(
 /// Exact required-file size query, sharing the owned encoder's validation.
 /// # Safety
 /// Same caller-owned span requirements as `narwhal_pure_core_stl_size`.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_stl_size_owned(
     coordinates: *const f64,
     count: usize,
@@ -743,7 +743,7 @@ fn is_binary(bytes: &[u8]) -> Option<bool> {
 /// # Safety
 ///
 /// `data` must be readable for `data_len` bytes (null only when `data_len == 0`).
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_stl_decode_size(
     data: *const u8,
     data_len: usize,
@@ -789,7 +789,7 @@ pub unsafe extern "C" fn narwhal_pure_core_stl_decode_size(
 ///
 /// `data` must be readable for `data_len` bytes and `out` writable for
 /// `out_len` `f64` values (null only when `out_len == 0`).
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_stl_decode(
     data: *const u8,
     data_len: usize,
@@ -941,7 +941,7 @@ fn weld_flat(flat: &[f64]) -> Option<WeldedMesh> {
 /// writable for their declared capacities; count pointers are valid slots; and
 /// input/output regions do not overlap.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_stl_mesh_decode(
     data: *const u8,
     data_len: usize,
@@ -1645,7 +1645,7 @@ fn file_binary(data: &[u8], output: Option<&mut [f64]>) -> Result<usize, FileErr
 ///
 /// # Safety
 /// Input/output spans must be valid for their lengths, diagnostics for 3 i64s.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_stl_file_size(
     data: *const u8,
     len: usize,
@@ -1700,7 +1700,7 @@ fn file_decode(data: &[u8], mode: u8, out: Option<&mut [f64]>) -> Result<usize, 
 /// Python views are used. Size validation and decoding share the same scanner.
 /// # Safety
 /// Input/output spans must be valid for their lengths.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_stl_file_decode(
     data: *const u8,
     len: usize,
@@ -1724,7 +1724,7 @@ pub unsafe extern "C" fn narwhal_pure_core_stl_file_decode(
 /// Exact f64 compatibility helper; not the float32 normal stored in binary STL.
 /// # Safety
 /// coordinates must contain 9 f64 values and out must hold 3 f64 values.
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_stl_normal(
     coordinates: *const f64,
     out: *mut f64,
@@ -1777,7 +1777,7 @@ fn import_mesh(bytes: &[u8]) -> Result<WeldedMesh, FileError> {
 /// their capacities, counts for one i64 each, diagnostics for three i64 values.
 /// All input, output and diagnostic regions must be nonoverlapping.
 #[allow(clippy::too_many_arguments)]
-#[no_mangle]
+#[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_stl_import_mesh_decode(
     data: *const u8,
     data_len: usize,
