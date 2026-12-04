@@ -61,6 +61,7 @@ pub mod printwidths;
 pub mod python_norm;
 mod python_text;
 pub mod remove_join_cv;
+pub mod sel_commands;
 pub mod stl;
 pub mod surface;
 pub mod surface_display;

@@ -107,7 +107,8 @@
       "spike/test_interpolate_owned_boundary.py",
       "spike/test_nearest25_owned.py",
       "spike/test_native_tween.py",
-      "spike/test_cmdbar_hits.py"
+      "spike/test_cmdbar_hits.py",
+      "spike/test_sel_commands.py"
     ]
   },
   "RUST_INTEGRATION_SUITES": {
@@ -372,7 +373,8 @@
       "native/pure_core/src/options_owned.rs",
       "native/pure_core/src/options_ffi.rs",
       "native/pure_core/src/options_prompt.rs",
-      "native/pure_core/src/coords_message.rs"
+      "native/pure_core/src/coords_message.rs",
+      "native/pure_core/src/sel_commands.rs"
     ]
   },
   "PURE_CORE_PARSE_EXPORTS": {

@@ -245,6 +245,7 @@ def _():
         "spike/test_native_arclength.py",
         "spike/test_native_interpolate.py",
         "spike/test_native_tween.py", "spike/test_cmdbar_hits.py",
+        "spike/test_sel_commands.py",
     }
     actual = set(gate.PURE_CORE_PYTESTS)
     assert actual == expected, f"missing suites: {sorted(expected - actual)}; unexpected suites: {sorted(actual - expected)}"
