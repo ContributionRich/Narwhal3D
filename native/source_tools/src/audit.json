@@ -173,6 +173,7 @@
       "native/automation_core/src/verification.rs",
       "native/automation_core/src/visual.rs",
       "native/automation_core/src/workspace.rs",
+      "native/automation_core/tests/cross_provider_recovery.rs",
       "native/automation_core/tests/join_cap_policy.rs",
       "native/automation_core/tests/modeling_policy.rs",
       "native/automation_core/tests/modeling_recovery.rs",
