@@ -221,6 +221,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/Cargo.toml",
             "native/pure_core/README.md",
             "native/pure_core/src/arclength.rs",
+            "native/pure_core/src/array_polar_spec.rs",
             "native/pure_core/src/bearing.rs",
             "native/pure_core/src/bounding_box.rs",
             "native/pure_core/src/bspline.rs",
