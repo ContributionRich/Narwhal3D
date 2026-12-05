@@ -60,6 +60,7 @@
       "docs/RUST_UNIT_OWNERSHIP.md",
       "docs/RUST_TEST_RETIREMENT_17.md",
       "docs/RUST_TEST_RETIREMENT_18.md",
+      "docs/HANDLECURVE_PERSISTENTCLOSE_SHARP_SPEC.md",
       "docs/reviews/2026-10-30-agent-v3-integration.md"
     ]
   },
@@ -1288,6 +1289,7 @@
       "native/source_tools/tests/mutations.rs",
       "native/pure_core/src/dxf_approx.rs",
       "native/pure_core/src/handlecurve.rs",
+      "native/pure_core/src/handlecurve_spec.rs",
       "native/pure_core/src/picture_frame.rs",
       "native/pure_core/src/picture_metadata.rs",
       "native/pure_core/src/planar_area.rs",

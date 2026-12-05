@@ -40,6 +40,7 @@ pub mod earclip;
 pub mod fit;
 pub mod gridsnap;
 pub mod handlecurve;
+pub mod handlecurve_spec;
 pub mod interpolate;
 pub mod joinchain;
 pub mod line_samples;
