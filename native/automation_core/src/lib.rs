@@ -10,6 +10,7 @@ pub mod evidence_contract;
 pub mod export_action;
 pub mod json;
 pub mod modeling;
+pub mod modeling_quality;
 pub mod plan;
 pub mod plan_review;
 pub mod plan_schema;
