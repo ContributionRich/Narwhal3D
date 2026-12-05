@@ -208,6 +208,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/README.md",
             "native/pure_core/src/arclength.rs",
             "native/pure_core/src/bearing.rs",
+            "native/pure_core/src/bounding_box.rs",
             "native/pure_core/src/bspline.rs",
             "native/pure_core/src/cage.rs",
             "native/pure_core/src/calc.rs",
@@ -293,6 +294,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "spike/test_sequential_object_steps.py",
             "spike/test_spiral.py",
             "spike/test_tween_curves.py",
+            "spike/test_bounding_box_command.py",
         ],
     ),
     (

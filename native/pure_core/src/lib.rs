@@ -21,6 +21,7 @@ pub mod arclength;
 pub mod bearing;
 pub mod bearing_owned;
 pub mod blend;
+pub mod bounding_box;
 pub mod bspline;
 pub mod cage;
 pub mod calc;
