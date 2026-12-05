@@ -18,6 +18,7 @@
 pub mod aci_colors;
 pub mod alias_owned;
 pub mod arclength;
+pub mod array_polar_spec;
 pub mod bearing;
 pub mod bearing_owned;
 pub mod blend;
