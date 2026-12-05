@@ -42,6 +42,7 @@ EXPORTS = (
     "narwhal_transcript_close", "narwhal_transcript_read", "narwhal_transcript_release",
     "narwhal_transcript_stats",
     "narwhal_ui_content_abi", "narwhal_ui_content_read",
+    "narwhal_ui_glyph_abi", "narwhal_ui_glyph_batch", "narwhal_ui_glyph_bounds",
     "narwhal_ui_modal_abi", "narwhal_ui_modal_guard", "narwhal_ui_modal_plan",
     "narwhal_ui_route_abi", "narwhal_ui_route_console",
 )
@@ -152,6 +153,7 @@ def fake_library(editor=1, popup=1, missing=(), state_bytes=88, edit_status=0, r
     lib.narwhal_editor_close = lambda handle: close
     add_transcript_fixture(lib, transcript, capabilities, request_bytes, reply_bytes, transcript_fault)
     add_content_fixture(lib)
+    lib.narwhal_ui_glyph_abi = lambda: 1
     for name in missing:
         delattr(lib, name)
     return lib
@@ -381,7 +383,7 @@ class UiPackaging(unittest.TestCase):
                 put(source / name, (ROOT / name).read_bytes())
             put(binary / SO)
             receipt = source_receipt(binary, SO, source)
-            self.assertEqual(len(common.UI_CORE_REQUIRED_SOURCE), 48)
+            self.assertEqual(len(common.UI_CORE_REQUIRED_SOURCE), 50)
             for name in common.UI_CORE_REQUIRED_SOURCE:
                 path = source / "native/ui_core" / name
                 data = path.read_bytes()

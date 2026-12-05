@@ -141,6 +141,42 @@ uint32_t narwhal_ui_modal_guard(uint64_t handle, uint32_t op, const uint8_t *key
     size_t key_len, const uint8_t *value, size_t value_len, const uint8_t *names,
     size_t names_len, uint32_t flags, uint64_t *out);
 
+/* Glyph ABI 1: stateless bounded batch panel glyph triangle construction.
+ * Limits: <= 4096 specs, <= 65536 points, <= 1024 segments, <= 262144 vertices,
+ * finite coordinates with |v| <= 1e12, nonnegative r/size/width.
+ * NarwhalGlyphSpec fields (reserved must be 0; unused fields must be 0):
+ *   kind 0 disc:      a=cx, b=cy, c=r, segments
+ *   kind 1 segment:   a=x0, b=y0, c=x1, d=y1, e=width
+ *   kind 2 polyline:  point_start/point_count = element slice in `points`, e=width, flags bit0=closed
+ *   kind 3 arc:       a=cx, b=cy, c=r, d=a0, e=a1, f=width, segments
+ *   kind 4 rect:      a=x0, b=y0, c=x1, d=y1
+ *   kind 5 eye:       a=cx, b=cy, c=size, flags bit0=open, bit1=has_width -> e=width
+ *   kind 6 lock:      a=cx, b=cy, c=size, flags bit0=locked, bit1=has_width -> e=width
+ *   kind 7 plus:      a=cx, b=cy, c=size, flags bit1=has_width -> e=width
+ *   kind 8 ellipsis:  a=cx, b=cy, c=size
+ *   kind 9 tick:      a=cx, b=cy, c=size, flags bit1=has_width -> e=width
+ *   kind 10 magnifier: a=cx, b=cy, c=size, flags bit1=has_width -> e=width
+ * Sizing query: spans=NULL, span_capacity=0, vertices=NULL, vertex_capacity=0.
+ * Status: 0 OK, 1 bad descriptor/pointer/alignment/aliasing/argument, 3 bound. */
+typedef struct NarwhalGlyphPoint {
+    double x, y;
+} NarwhalGlyphPoint;
+typedef struct NarwhalGlyphSpec {
+    uint32_t kind, flags, segments, point_start, point_count, reserved;
+    double a, b, c, d, e, f;
+} NarwhalGlyphSpec;
+typedef struct NarwhalGlyphSpan {
+    uint32_t vertex_start, vertex_count;
+} NarwhalGlyphSpan;
+uint32_t narwhal_ui_glyph_abi(void);
+uint32_t narwhal_ui_glyph_batch(const NarwhalGlyphSpec *specs, size_t spec_count,
+    const NarwhalGlyphPoint *points, size_t point_count,
+    NarwhalGlyphSpan *spans, size_t span_capacity,
+    NarwhalGlyphPoint *vertices, size_t vertex_capacity, size_t *vertex_needed);
+uint32_t narwhal_ui_glyph_bounds(const NarwhalGlyphPoint *vertices,
+    size_t vertex_count, double *out_bounds, size_t out_len,
+    uint32_t *out_nonempty);
+
 #ifdef __cplusplus
 }
 #endif

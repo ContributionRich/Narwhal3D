@@ -3,6 +3,8 @@
 mod allocation_tests;
 mod content;
 mod editor;
+mod glyphs;
+mod glyphs_ffi;
 #[cfg(test)]
 mod layout_algorithm;
 #[cfg(test)]
