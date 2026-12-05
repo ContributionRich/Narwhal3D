@@ -1,0 +1,910 @@
+// Stage-1 native document mirror (additive, discardable). Linux x86_64 development only.
+//
+// A private ONX_Model, built with THIS extension's own hidden PIC openNURBS 8.35 copy,
+// mirrors the live rhino3dm File3dm. rhino3dm stays the authority: this module never
+// writes the live document. On any mismatch the mirror is dropped and rebuilt, never
+// repaired in place and never trusted over the document.
+//
+// How objects cross runtimes (MEASURED, see test_mirror.py test_runtime_isolation):
+// rhino3dm's openNURBS and ours are two copies in one process. ON_ClassId::IsDerivedFrom
+// compares class-id POINTERS, so our ON_X::Cast is null on every live object. Live
+// objects are therefore read only through matched C++ RTTI and their own virtual
+// Duplicate/Write (as the document observer does), serialized to a CRC-checked openNURBS
+// archive, and re-created by OUR runtime's ReadObject. Every mirror object is born from
+// our class registry; no C++ object or pointer is shared across the two copies.
+//
+// The canonical record stream (NWMRC01) is produced by ONE function for both sides; the
+// Rust half (src/lib.rs) digests, compares and plans. Geometry is an exact openNURBS
+// archive throughout: nothing is tessellated, approximated or reconstructed.
+#include "bindings.h"
+#include <pybind11/conduit/pybind11_conduit_v1.h>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <stdexcept>
+#include <set>
+#include <string>
+#include <vector>
+
+extern "C" {
+struct NwmBuffer { unsigned char* ptr; size_t len; };
+int nwm_compare(const unsigned char*, size_t, const unsigned char*, size_t, NwmBuffer*);
+int nwm_digests(const unsigned char*, size_t, NwmBuffer*);
+int nwm_plan(const unsigned char*, size_t, const unsigned char*, size_t, const unsigned char*, size_t, NwmBuffer*);
+int nwm_uncarried(const unsigned char*, size_t, NwmBuffer*);
+void nwm_free(NwmBuffer);
+int nwm_base64_decode(const unsigned char*, size_t, NwmBuffer*);
+struct NwmCache;
+NwmCache* nwm_cache_new();
+void nwm_cache_free(NwmCache*);
+int nwm_cache_load(NwmCache*, const unsigned char*, size_t, NwmBuffer*);
+int nwm_cache_publish(NwmCache*, const unsigned char*, size_t, const unsigned char*, size_t, const unsigned char*, size_t, NwmBuffer*);
+int nwm_cache_compare(const NwmCache*, const unsigned char*, size_t, const unsigned char*, size_t, const unsigned char*, size_t, NwmBuffer*);
+}
+
+namespace {
+constexpr size_t max_stream = 512u * 1024 * 1024;
+constexpr size_t max_object = 16u * 1024 * 1024;
+constexpr unsigned max_rows = 100000;
+constexpr int archive_3dm_version = 80;
+constexpr const char* capsule_name = "Narwhal3D.DocumentMirror.v1";
+using Bytes = std::vector<unsigned char>;
+
+void append(Bytes& out, const void* data, size_t size) {
+    if (size > max_stream - out.size()) throw std::runtime_error("mirror stream limit");
+    if (!size) return;
+    const auto* begin = static_cast<const unsigned char*>(data);
+    out.insert(out.end(), begin, begin + size);
+}
+void u32(Bytes& out, uint32_t v) {
+    const unsigned char d[] = {static_cast<unsigned char>(v), static_cast<unsigned char>(v >> 8),
+                               static_cast<unsigned char>(v >> 16), static_cast<unsigned char>(v >> 24)};
+    append(out, d, 4);
+}
+void blob(Bytes& out, const void* data, size_t size) {
+    if (size > std::numeric_limits<uint32_t>::max()) throw std::runtime_error("mirror field limit");
+    u32(out, static_cast<uint32_t>(size));
+    append(out, data, size);
+}
+void field(Bytes& out, unsigned char tag, const Bytes& value) {
+    out.push_back(tag);
+    blob(out, value.data(), value.size());
+}
+Bytes utf8(const ON_wString& text) {
+    const ON_String s(text);
+    return Bytes(s.Array(), s.Array() + s.Length());
+}
+Bytes id_bytes(const ON_UUID& id) {
+    char text[37] = {};
+    ON_UuidToString(id, text);
+    return Bytes(text, text + 36);
+}
+Bytes i32(int v) {
+    Bytes out;
+    u32(out, static_cast<uint32_t>(v));
+    return out;
+}
+
+// Same canonicalization as the qualified document observer's comparison witness: chunk
+// CRC words and userdata copy counters are bookkeeping, every payload byte remains.
+class Archive : public ON_Write3dmBufferArchive {
+public:
+    explicit Archive(bool canonical) : ON_Write3dmBufferArchive(0, max_object, archive_3dm_version, ON::Version()), canonical(canonical) {}
+    std::vector<std::pair<size_t, size_t>> bookkeeping;
+    const bool canonical;
+protected:
+    size_t Internal_WriteOverride(size_t count, const void* data) override {
+        ON_3DM_BIG_CHUNK chunk;
+        const auto position = CurrentPosition();
+        if (canonical && count == 8 && GetCurrentChunk(chunk) > 0 && chunk.m_bLongChunk
+            && position + count == chunk.m_start_offset) {
+            const auto crc = chunk.SizeofCRC();
+            if (crc && chunk.m_end_offset >= crc)
+                bookkeeping.emplace_back(static_cast<size_t>(chunk.m_end_offset - crc), static_cast<size_t>(crc));
+            if (chunk.m_typecode == TCODE_OPENNURBS_CLASS_USERDATA_HEADER)
+                bookkeeping.emplace_back(static_cast<size_t>(chunk.m_start_offset + 32), 4);
+        }
+        return ON_Write3dmBufferArchive::Internal_WriteOverride(count, data);
+    }
+};
+
+// Zero the chunk CRC words and userdata copy counters the archive stack identified.
+void canonicalize(Bytes& out, const std::vector<std::pair<size_t, size_t>>& bookkeeping) {
+    for (const auto& f : bookkeeping) {
+        if (f.first > out.size() || f.second > out.size() - f.first)
+            throw std::runtime_error("invalid native archive bookkeeping boundary");
+        std::fill(out.begin() + f.first, out.begin() + f.first + f.second, 0);
+    }
+}
+
+// canonical=true: comparison witness (never imported). canonical=false: a complete,
+// CRC-checked archive used ONLY to carry an object into our runtime.
+Bytes write_copy(const ON_Object& object, std::unique_ptr<ON_Object> copy, bool canonical);
+Bytes serialize(const ON_Object& object, bool canonical) {
+    // Userdata may DeleteAfterWrite: always write a private duplicate made by the
+    // object's OWN runtime, never the document object itself.
+    return write_copy(object, std::unique_ptr<ON_Object>(object.Duplicate()), canonical);
+}
+
+// OURS: a dimension style is digested WITHOUT its id. MEASURED: a 3dm whose dimstyle
+// table was empty when written stores the default dimstyle with no id, and every reader
+// (rhino3dm's and ours) assigns a FRESH id on each read; the historical fixture is such a
+// file. Dimstyles are identified by index; every other archived byte is compared.
+Bytes serialize_without_id(const ON_ModelComponent& component) {
+    std::unique_ptr<ON_Object> copy(component.Duplicate());
+    auto* private_copy = dynamic_cast<ON_ModelComponent*>(copy.get());
+    if (!private_copy || !private_copy->ClearId())
+        throw std::runtime_error("mirror cannot clear a private dimension style copy's id");
+    return write_copy(component, std::move(copy), true);
+}
+
+Bytes write_copy(const ON_Object& object, std::unique_ptr<ON_Object> copy, bool canonical) {
+    if (!copy) throw std::runtime_error("mirror duplication failed");
+    if (auto* brep = dynamic_cast<ON_Brep*>(copy.get())) { (void)brep->IsSolid(); (void)brep->BoundingBox(); }
+    for (const auto* item = object.FirstUserData(); item; item = item->Next()) {
+        if (item->IsUnknownUserData()) throw std::runtime_error("unknown native userdata is not mirrored yet");
+        auto* copied = copy->GetUserData(item->m_userdata_uuid);
+        if (!copied) throw std::runtime_error("native userdata cannot be copied for the mirror");
+        copied->m_userdata_copycount = item->m_userdata_copycount;
+    }
+    Archive archive(canonical);
+    if (!archive.WriteObject(*copy)) throw std::runtime_error("mirror serialization failed or exceeded limit");
+    const auto* data = static_cast<const unsigned char*>(archive.Buffer());
+    Bytes out(data, data + archive.SizeOfArchive());
+    canonicalize(out, archive.bookkeeping);
+    return out;
+}
+
+// Re-create an object in OUR runtime. T::Cast uses our class registry, so success also
+// proves the object did not come from the other openNURBS copy.
+template <class T> std::unique_ptr<T> materialize(const ON_Object& live) {
+    const Bytes bytes = serialize(live, false);
+    ON_Read3dmBufferArchive archive(bytes.size(), bytes.data(), false, archive_3dm_version, ON::Version());
+    ON_Object* raw = nullptr;
+    const int rc = archive.ReadObject(&raw);
+    std::unique_ptr<ON_Object> owned(raw);
+    if (rc != 1 || !owned) throw std::runtime_error("mirror archive read failed");
+    T* typed = T::Cast(owned.get());
+    if (!typed) throw std::runtime_error("mirror archive produced an unexpected class");
+    owned.release();
+    return std::unique_ptr<T>(typed);
+}
+
+// Non-ON_Object document state (settings, properties) through its own archive IO. Our
+// runtime's non-virtual Write reads either runtime's layout-identical memory; only bytes
+// cross into the mirror, through our runtime's Read.
+template <class T> Bytes archive_value(const T& value, bool canonical) {
+    Archive archive(canonical);
+    if (!value.Write(archive)) throw std::runtime_error("mirror document serialization failed");
+    const auto* data = static_cast<const unsigned char*>(archive.Buffer());
+    Bytes out(data, data + archive.SizeOfArchive());
+    canonicalize(out, archive.bookkeeping);
+    return out;
+}
+template <class T> void read_value(T& value, const Bytes& bytes) {
+    ON_Read3dmBufferArchive archive(bytes.size(), bytes.data(), false, archive_3dm_version, ON::Version());
+    if (!value.Read(archive)) throw std::runtime_error("mirror document state read failed");
+}
+Bytes document_strings(const ONX_Model& model) {
+    ON_ClassArray<ON_UserString> strings;
+    model.GetDocumentUserStrings(strings);
+    Bytes out;
+    for (int i = 0; i < strings.Count(); ++i) {
+        const auto key = [&] { const ON_String k(strings[i].m_key); return Bytes(k.Array(), k.Array() + k.Length()); }();
+        const auto value = [&] { const ON_String v(strings[i].m_string_value); return Bytes(v.Array(), v.Array() + v.Length()); }();
+        out.push_back(0);
+        blob(out, key.data(), key.size());
+        blob(out, value.data(), value.size());
+    }
+    return out;
+}
+
+// User strings read through RTTI from either runtime. Order is kept (it is state).
+void user_strings(Bytes& out, const ON_Object& object, unsigned char scope) {
+    for (const auto* item = object.FirstUserData(); item; item = item->Next()) {
+        const auto* list = dynamic_cast<const ON_UserStringList*>(item);
+        if (!list) continue;
+        for (int i = 0; i < list->m_e.Count(); ++i) {
+            out.push_back(scope);
+            const auto key = utf8(list->m_e[i].m_key), value = utf8(list->m_e[i].m_string_value);
+            blob(out, key.data(), key.size());
+            blob(out, value.data(), value.size());
+        }
+    }
+}
+
+struct Row { const ON_ModelGeometryComponent* component; const ON_Geometry* geometry; const ON_3dmObjectAttributes* attributes; };
+
+std::vector<Row> rows(const ONX_Model& model) {
+    if (model.ActiveAndDeletedComponentCount(ON_ModelComponent::Type::RenderLight) != 0)
+        throw std::runtime_error("render lights are not mirrored yet");
+    const unsigned count = model.ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry);
+    if (count > max_rows) throw std::runtime_error("mirror row limit");
+    std::vector<Row> out;
+    ONX_ModelComponentIterator it(model, ON_ModelComponent::Type::ModelGeometry);
+    for (auto ref = it.FirstComponentReference(); !ref.IsEmpty(); ref = it.NextComponentReference()) {
+        // Cross-library ON_ClassId::Cast cannot work (pointer compare); RTTI can.
+        const auto* c = dynamic_cast<const ON_ModelGeometryComponent*>(ref.ModelComponent());
+        if (!c) throw std::runtime_error("unsupported native model component");
+        const auto* g = c->Geometry(nullptr);
+        const auto* a = c->Attributes(nullptr);
+        if (!g || !a) throw std::runtime_error("incomplete native object");
+        out.push_back({c, g, a});
+    }
+    if (out.size() != count) throw std::runtime_error("mirror membership changed while reading");
+    return out;
+}
+
+std::vector<const ON_Layer*> layers(const ONX_Model& model) {
+    std::vector<const ON_Layer*> out;
+    ONX_ModelComponentIterator it(model, ON_ModelComponent::Type::Layer);
+    for (auto ref = it.FirstComponentReference(); !ref.IsEmpty(); ref = it.NextComponentReference()) {
+        const auto* layer = dynamic_cast<const ON_Layer*>(ref.ModelComponent());
+        if (!layer) throw std::runtime_error("unsupported native layer component");
+        out.push_back(layer);
+    }
+    return out;
+}
+
+// ONE extraction for both the live document and the mirror.
+std::vector<const ON_DimStyle*> dimstyles(const ONX_Model& model) {
+    std::vector<const ON_DimStyle*> out;
+    ONX_ModelComponentIterator it(model, ON_ModelComponent::Type::DimStyle);
+    for (auto ref = it.FirstComponentReference(); !ref.IsEmpty(); ref = it.NextComponentReference()) {
+        const auto* style = dynamic_cast<const ON_DimStyle*>(ref.ModelComponent());
+        if (!style) throw std::runtime_error("unsupported native dimension style component");
+        out.push_back(style);
+    }
+    return out;
+}
+
+// Plug-in user tables (e.g. RDK document data). POD + an onmemdup'd byte buffer: reading
+// either runtime's entry copies no reference-counted state.
+Bytes plugin_data(const ONX_Model_UserData& entry) {
+    Bytes out;
+    u32(out, entry.m_goo.m_typecode);
+    u32(out, static_cast<uint32_t>(entry.m_goo.m_value));
+    u32(out, entry.m_usertable_3dm_version);
+    u32(out, entry.m_usertable_opennurbs_version);
+    if (entry.m_goo.m_value > 0 && entry.m_goo.m_goo) append(out, entry.m_goo.m_goo, static_cast<size_t>(entry.m_goo.m_value));
+    return out;
+}
+
+// `document` supplies settings/properties/document strings: the model itself for a mirror,
+// or a model OUR runtime read from rhino3dm's own Encode() bytes for the live document.
+// `with_document` false omits that record (a partial stream); `only` limits the OBJECT
+// records to those ids (a partial publication stream). Tables are always complete.
+Bytes records(const ONX_Model& model, const ONX_Model* document = nullptr,
+              const std::set<std::string>* only = nullptr, bool with_document = true) {
+    const ONX_Model& doc = document ? *document : model;
+    const auto layer_list = layers(model);
+    const auto style_list = dimstyles(model);
+    const auto row_list = rows(model);
+    Bytes out;
+    append(out, "NWMRC01\0", 8);
+    u32(out, 0);                            // record count, patched below
+    uint32_t count = 0;
+    if (with_document) {
+        ++count;
+        out.push_back(3); out.push_back(3);
+        field(out, 11, archive_value(doc.m_settings, true));
+        {
+            // OURS: the path a file was READ FROM (TCODE_PROPERTIES_AS_FILE_NAME) is reader
+            // metadata, not document content; MEASURED it is the only properties difference
+            // between a native read and rhino3dm's read of the same file. Our runtime's copy.
+            ON_3dmProperties properties(doc.m_properties);
+            properties.m_3dmArchiveFullPathName = ON_wString::EmptyString;
+            field(out, 12, archive_value(properties, true));
+        }
+        field(out, 5, document_strings(doc));
+    }
+    for (const auto* layer : layer_list) {
+        ++count;
+        out.push_back(1); out.push_back(6);
+        field(out, 1, id_bytes(layer->Id()));
+        // NameAsPointer: Name() returns an ON_wString COPY, and copying a string owned by
+        // the other runtime touches its refcount/empty sentinel (MEASURED crash class).
+        field(out, 2, utf8(ON_wString(layer->NameIsSet() ? layer->NameAsPointer() : L"")));
+        field(out, 3, i32(layer->Index()));
+        field(out, 9, ON_UuidIsNil(layer->ParentLayerId()) ? Bytes() : id_bytes(layer->ParentLayerId()));
+        Bytes strings; user_strings(strings, *layer, 0);
+        field(out, 5, strings);
+        field(out, 10, serialize(*layer, true));
+    }
+    for (const auto* style : style_list) {
+        ++count;
+        out.push_back(4); out.push_back(4);
+        char synthetic[37] = {};             // identified by index (see serialize_without_id)
+        std::snprintf(synthetic, sizeof synthetic, "00000000-0000-0000-0000-%012x", static_cast<unsigned>(style->Index()));
+        field(out, 1, Bytes(synthetic, synthetic + 36));
+        field(out, 2, utf8(ON_wString(style->NameIsSet() ? style->NameAsPointer() : L"")));
+        field(out, 3, i32(style->Index()));
+        field(out, 10, serialize_without_id(*style));
+    }
+    for (int i = 0; i < model.m_userdata_table.Count(); ++i) {
+        const auto* entry = model.m_userdata_table[i];
+        if (!entry) throw std::runtime_error("null plug-in user table entry");
+        ++count;
+        out.push_back(5); out.push_back(2);
+        field(out, 1, id_bytes(entry->m_uuid));
+        // OURS: the RDK document entry is DERIVED state -- MEASURED (ONX_Model::Write ->
+        // UpdateRDKUserData) every writer, in either runtime, regenerates it from the
+        // render settings (already in the settings record), render content and mesh
+        // modifiers. Its raw bytes differ between "as read" and "after a write" by design.
+        static const ON_UUID rdk = ON_UuidFromString("16592d58-4a2f-401d-bf5e-3b87741c1b1b");
+        field(out, 13, entry->m_uuid == rdk ? Bytes{'d', 'e', 'r', 'i', 'v', 'e', 'd'} : plugin_data(*entry));
+    }
+    for (const auto& row : row_list) {
+        const auto& a = *row.attributes;
+        const auto id = id_bytes(a.m_uuid);
+        if (only && !only->count(std::string(id.begin(), id.end()))) continue;
+        ++count;
+        out.push_back(2); out.push_back(8);
+        field(out, 1, id);
+        field(out, 2, utf8(a.m_name));
+        field(out, 3, i32(a.m_layer_index));
+        const auto layer_ref = model.ComponentFromIndex(ON_ModelComponent::Type::Layer, a.m_layer_index);
+        field(out, 4, layer_ref.IsEmpty() ? Bytes() : id_bytes(layer_ref.ModelComponent()->Id()));
+        Bytes strings; user_strings(strings, *row.geometry, 0); user_strings(strings, a, 1);
+        field(out, 5, strings);
+        const auto* cls = row.geometry->ClassId();
+        std::string class_text = std::string(cls ? cls->ClassName() : "?") + " ";
+        if (cls) { char u[37] = {}; ON_UuidToString(cls->Uuid(), u); class_text += u; }
+        field(out, 6, Bytes(class_text.begin(), class_text.end()));
+        field(out, 7, serialize(*row.geometry, true));
+        field(out, 8, serialize(a, true));
+    }
+    for (int i = 0; i < 4; ++i) out[8 + i] = static_cast<unsigned char>(count >> (8 * i));
+    return out;
+}
+
+Bytes ids(const ONX_Model& model) {
+    Bytes out;
+    for (const auto& row : rows(model)) { auto id = id_bytes(row.attributes->m_uuid); append(out, id.data(), id.size()); }
+    return out;
+}
+
+struct Mirror {
+    std::unique_ptr<ONX_Model> model;
+    std::vector<std::string> uncarried;     // live tables this mirror does NOT carry
+    unsigned long long generation = 0, rebuilds = 0, publications = 0;
+    std::string last_report;
+    NwmCache* cache = nwm_cache_new();      // Rust-owned per-id digests of the MIRROR side
+    std::string fingerprint;                // live document-state fingerprint at the last check
+    unsigned long long full_period = 64, since_full = 0;
+    Mirror() = default;
+    Mirror(const Mirror&) = delete;
+    Mirror& operator=(const Mirror&) = delete;
+    ~Mirror() { nwm_cache_free(cache); }
+};
+
+void append_object(ONX_Model& mirror, const Row& row) {
+    auto geometry = materialize<ON_Geometry>(*row.geometry);
+    auto attributes = materialize<ON_3dmObjectAttributes>(*row.attributes);
+    auto ref = mirror.AddManagedModelGeometryComponent(geometry.get(), attributes.get(), false);
+    if (ref.IsEmpty()) throw std::runtime_error("mirror refused an object");
+    geometry.release(); attributes.release();
+}
+
+std::unique_ptr<ONX_Model> build_model(const ONX_Model& live, const ONX_Model& doc) {
+    auto mirror = std::make_unique<ONX_Model>();
+    // `doc` is OUR runtime's model: plain copies are safe here (never live memory).
+    mirror->m_settings = doc.m_settings;
+    mirror->m_properties = doc.m_properties;
+    {
+        ON_ClassArray<ON_UserString> strings;
+        doc.GetDocumentUserStrings(strings);
+        for (int i = 0; i < strings.Count(); ++i) {
+            const ON_wString key(static_cast<const wchar_t*>(strings[i].m_key));
+            const ON_wString value(static_cast<const wchar_t*>(strings[i].m_string_value));
+            if (!mirror->SetDocumentUserString(key, value)) throw std::runtime_error("mirror refused a document user string");
+        }
+    }
+    for (const auto* live_layer : layers(live)) {
+        auto layer = materialize<ON_Layer>(*live_layer);
+        // MEASURED: the archive does not carry the model index (it reads back unset);
+        // the model assigns the next index. A live table with deleted layers has gaps.
+        auto ref = mirror->AddManagedModelComponent(layer.get(), false);
+        if (ref.IsEmpty()) throw std::runtime_error("mirror refused a layer");
+        layer.release();
+        if (ref.ModelComponent()->Index() != live_layer->Index())
+            throw std::runtime_error("layer index gaps are not mirrored yet");
+    }
+    for (const auto* live_style : dimstyles(live)) {
+        auto style = materialize<ON_DimStyle>(*live_style);
+        auto ref = mirror->AddManagedModelComponent(style.get(), false);
+        if (ref.IsEmpty()) throw std::runtime_error("mirror refused a dimension style");
+        style.release();
+        if (ref.ModelComponent()->Index() != live_style->Index())
+            throw std::runtime_error("dimension style index gaps are not mirrored yet");
+    }
+    for (int i = 0; i < live.m_userdata_table.Count(); ++i) {
+        if (!live.m_userdata_table[i]) throw std::runtime_error("null plug-in user table entry");
+        // Our runtime's copy constructor: POD fields + ON_3dmGoo::operator= (onmemdup).
+        mirror->m_userdata_table.Append(new ONX_Model_UserData(*live.m_userdata_table[i]));
+    }
+    for (const auto& row : rows(live)) append_object(*mirror, row);
+    return mirror;
+}
+
+std::string log_string(const ON_wString& text) {
+    const ON_String s(text);
+    return s.Array() ? std::string(s.Array(), static_cast<size_t>(s.Length())) : std::string("(no openNURBS log)");
+}
+
+struct Owned {
+    NwmBuffer b{nullptr, 0};
+    ~Owned() { nwm_free(b); }
+    std::string text() const { return b.ptr ? std::string(reinterpret_cast<const char*>(b.ptr), b.len) : std::string(); }
+};
+
+const ONX_Model& live_model(PyObject* file) {
+    auto* bound = pybind11_conduit_v1::get_type_pointer_ephemeral<BND_ONXModel>(file);
+    if (!bound) {
+        PyErr_Clear();
+        PyErr_SetString(PyExc_TypeError, "compatible rhino3dm File3dm required");
+        throw py::error_already_set();
+    }
+    if (!bound->m_model) throw std::runtime_error("native model unavailable");
+    return *bound->m_model;
+}
+
+Mirror& mirror_of(PyObject* capsule) {
+    auto* m = static_cast<Mirror*>(PyCapsule_GetPointer(capsule, capsule_name));
+    if (!m) throw py::error_already_set();
+    return *m;
+}
+
+// Document-level state of the live File3dm. MEASURED: our runtime cannot read the live
+// ON_3dmProperties/ON_3dmSettings in place -- their Write copies ON_wStrings, and a copy of
+// the other runtime's empty-string sentinel is freed by ours ("free(): invalid size").
+// So rhino3dm serializes the whole document in ITS runtime (File3dm.Encode) and our
+// runtime reads back only the properties, settings and user tables from those bytes.
+std::unique_ptr<ONX_Model> document_state(PyObject* file) {
+    (void)live_model(file);                 // the same type admission as every live read
+    py::object encoded = py::reinterpret_borrow<py::object>(file).attr("Encode")();
+    const std::string text = py::cast<std::string>(encoded);
+    Owned raw;
+    if (nwm_base64_decode(reinterpret_cast<const unsigned char*>(text.data()), text.size(), &raw.b) != 0)
+        throw std::runtime_error("rhino3dm Encode output refused: " + raw.text());
+    ON_Read3dmBufferArchive archive(raw.b.len, raw.b.ptr, false, 0, 0);
+    auto doc = std::make_unique<ONX_Model>();
+    const unsigned int tables = static_cast<unsigned int>(ON_3dmArchiveTableType::properties_table)
+        | static_cast<unsigned int>(ON_3dmArchiveTableType::settings_table)
+        // MEASURED: without its layer table, ONX_Model::Read adds a default layer with a
+        // FRESH id and makes it current, so the settings would differ on every read.
+        | static_cast<unsigned int>(ON_3dmArchiveTableType::layer_table)
+        | static_cast<unsigned int>(ON_3dmArchiveTableType::user_table);
+    ON_wString log_text;
+    ON_TextLog log(log_text);
+    if (!doc->Read(archive, tables, 0, &log))
+        throw std::runtime_error("document state read failed: " + log_string(log_text));
+    return doc;
+}
+
+const ONX_Model& source_model(PyObject* obj) {
+    if (PyCapsule_IsValid(obj, capsule_name)) {
+        auto& m = mirror_of(obj);
+        if (!m.model) throw std::runtime_error("mirror was dropped and is unavailable");
+        return *m.model;
+    }
+    return live_model(obj);
+}
+
+// Returns "" when equal, else the report. Malformed streams throw.
+std::string compare(const ONX_Model& live, const ONX_Model& live_doc, const ONX_Model& mirror) {
+    const Bytes a = records(live, &live_doc), b = records(mirror);
+    Owned out;
+    const int rc = nwm_compare(a.data(), a.size(), b.data(), b.size(), &out.b);
+    if (rc == 0) return "";
+    if (rc == 1) return out.text();
+    throw std::runtime_error("mirror policy refused records: " + out.text());
+}
+
+// Every table a document can hold, by name, with its active count. The Rust policy names
+// those a live-built mirror does not carry; the native writer refuses them.
+std::vector<std::string> uncarried_of(const ONX_Model& live) {
+    using T = ON_ModelComponent::Type;
+    const std::pair<const char*, T> tables[] = {
+        {"Image", T::Image}, {"TextureMapping", T::TextureMapping}, {"RenderMaterial", T::RenderMaterial},
+        {"LinePattern", T::LinePattern}, {"Layer", T::Layer}, {"Group", T::Group}, {"TextStyle", T::TextStyle},
+        {"DimStyle", T::DimStyle}, {"RenderLight", T::RenderLight}, {"HatchPattern", T::HatchPattern},
+        {"InstanceDefinition", T::InstanceDefinition}, {"ModelGeometry", T::ModelGeometry},
+        {"HistoryRecord", T::HistoryRecord}, {"RenderContent", T::RenderContent},
+        {"EmbeddedFile", T::EmbeddedFile}, {"SectionStyle", T::SectionStyle}};
+    std::string inventory;
+    for (const auto& table : tables)
+        inventory += std::string(table.first) + " " + std::to_string(live.ActiveComponentCount(table.second)) + "\n";
+    inventory += "PluginUserData " + std::to_string(live.m_userdata_table.Count()) + "\n";
+    Owned out;
+    if (nwm_uncarried(reinterpret_cast<const unsigned char*>(inventory.data()), inventory.size(), &out.b) != 0)
+        throw std::runtime_error("mirror inventory refused: " + out.text());
+    std::vector<std::string> names;
+    std::string text = out.text();
+    for (size_t at = 0; at < text.size();) {
+        const size_t end = std::min(text.find('\n', at), text.size());
+        names.emplace_back(text.substr(at, end - at));
+        at = end + 1;
+    }
+    return names;
+}
+
+void load_cache(Mirror& m, const ONX_Model& mirror) {
+    const Bytes stream = records(mirror);
+    Owned out;
+    if (nwm_cache_load(m.cache, stream.data(), stream.size(), &out.b) != 0)
+        throw std::runtime_error("mirror cache refused: " + out.text());
+}
+
+// Cheap fingerprint of the live document state that the incremental check cannot see
+// without encoding the whole document: rhino3dm's OWN accessors (safe), never our runtime
+// on its memory. A change triggers the full document-state (Encode) comparison.
+// MEASURED limit: settings/properties NOT exposed here (views, render, grid, notes...)
+// are verified only by a full check.
+std::string fingerprint(PyObject* file) {
+    py::object f = py::reinterpret_borrow<py::object>(file);
+    py::object settings = f.attr("Settings");
+    py::list parts;
+    for (const char* name : {"ModelUnitSystem", "ModelAbsoluteTolerance", "ModelAngleToleranceRadians",
+                             "ModelRelativeTolerance", "PageUnitSystem", "PageAbsoluteTolerance",
+                             "PageAngleToleranceRadians", "PageRelativeTolerance", "ModelUrl"})
+        parts.append(settings.attr(name));
+    py::object base = settings.attr("ModelBasePoint");
+    parts.append(py::make_tuple(base.attr("X"), base.attr("Y"), base.attr("Z")));
+    for (const char* name : {"ApplicationName", "ApplicationUrl", "ApplicationDetails", "CreatedBy",
+                             "LastEditedBy", "Revision"})
+        parts.append(f.attr(name));
+    parts.append(py::list(f.attr("Strings")));
+    return py::cast<std::string>(py::repr(parts));
+}
+
+std::set<std::string> id_set(const Bytes& concatenated) {
+    std::set<std::string> out;
+    for (size_t at = 0; at + 36 <= concatenated.size(); at += 36)
+        out.emplace(reinterpret_cast<const char*>(concatenated.data() + at), 36);
+    return out;
+}
+
+// Drop, rebuild, verify. A rebuild that does not converge leaves NO mirror.
+void rebuild(Mirror& m, const ONX_Model& live, PyObject* file) {
+    m.model.reset();  // drop BEFORE rebuilding: a failed rebuild leaves no mirror
+    m.uncarried = uncarried_of(live);
+    const auto doc = document_state(file);
+    auto fresh = build_model(live, *doc);
+    const auto report = compare(live, *doc, *fresh);
+    if (!report.empty()) throw std::runtime_error("mirror rebuild did not converge: " + report);
+    load_cache(m, *fresh);
+    m.fingerprint = fingerprint(file);
+    m.since_full = 0;
+    m.model = std::move(fresh);
+    ++m.generation;
+}
+
+template <class F> PyObject* guard(F&& body) {
+    try {
+        return body();
+    } catch (py::error_already_set& e) {
+        e.restore(); return nullptr;
+    } catch (const std::bad_alloc&) {
+        return PyErr_NoMemory();
+    } catch (const std::exception& e) {
+        PyErr_SetString(PyExc_RuntimeError, e.what()); return nullptr;
+    }
+}
+
+void capsule_release(PyObject* capsule) noexcept {
+    delete static_cast<Mirror*>(PyCapsule_GetPointer(capsule, capsule_name));
+    PyErr_Clear();
+}
+
+PyObject* build(PyObject*, PyObject* file) {
+    return guard([&]() -> PyObject* {
+        auto m = std::make_unique<Mirror>();
+        rebuild(*m, live_model(file), file);
+        m->rebuilds = 0;
+        auto* capsule = PyCapsule_New(m.get(), capsule_name, capsule_release);
+        if (capsule) m.release();
+        return capsule;
+    });
+}
+
+PyObject* verify(PyObject*, PyObject* args) {
+    PyObject *capsule, *file;
+    if (!PyArg_ParseTuple(args, "OO", &capsule, &file)) return nullptr;
+    return guard([&]() -> PyObject* {
+        const auto report = compare(live_model(file), *document_state(file), source_model(capsule));
+        if (report.empty()) Py_RETURN_NONE;
+        return PyUnicode_FromStringAndSize(report.data(), static_cast<Py_ssize_t>(report.size()));
+    });
+}
+
+// One publication: apply the plan derived from the ordered ids and the ids the publication
+// reports changed, then CHECK. Mismatch -> drop + rebuild. Checks, cheapest first:
+//   incremental -- tables in full, object order/membership in full (no serialization), and
+//                  records of the CHANGED ids only, against the Rust digest cache;
+//   + witness   -- the observer's NWOBS01 bytes taken at this publication: every object's
+//                  name/geometry/attributes vs the cache, still without serializing;
+//   full        -- every `full_period` publications or on request: everything, incl. the
+//                  document state via rhino3dm's Encode (the original stage-1 compare).
+// The document record (settings/properties/strings) is compared incrementally only when the
+// cheap fingerprint changed.
+PyObject* publish(PyObject*, PyObject* args, PyObject* kwargs) {
+    PyObject *capsule, *file, *changed_obj, *witness_obj = Py_None;
+    int force_full = 0;
+    static const char* names[] = {"mirror", "file", "changed", "witness", "full", nullptr};
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "OOO|Op", const_cast<char**>(names),
+                                     &capsule, &file, &changed_obj, &witness_obj, &force_full))
+        return nullptr;
+    return guard([&]() -> PyObject* {
+        auto& m = mirror_of(capsule);
+        const auto& live = live_model(file);
+        Bytes changed;
+        py::list changed_list = py::list(py::reinterpret_borrow<py::object>(changed_obj));
+        for (auto item : changed_list) {
+            const auto text = py::cast<std::string>(item);
+            if (text.size() != 36) throw std::runtime_error("changed id must be a 36-character UUID");
+            append(changed, text.data(), text.size());
+        }
+        std::string witness;
+        if (witness_obj != Py_None) witness = py::cast<std::string>(py::reinterpret_borrow<py::bytes>(witness_obj));
+        ++m.publications;
+        unsigned long removed = 0, updated = 0, appended = 0;
+        std::string report, check = "none";
+        bool document_checked = false;
+        if (!m.model) {
+            report = "mirror unavailable";
+        } else {
+            try {
+                const Bytes mirror_ids = ids(*m.model), live_ids = ids(live);
+                Owned plan;
+                if (nwm_plan(mirror_ids.data(), mirror_ids.size(), live_ids.data(), live_ids.size(),
+                             changed.data(), changed.size(), &plan.b) != 0)
+                    throw std::runtime_error("mirror plan refused: " + plan.text());
+                const auto live_rows = rows(live);
+                auto live_row = [&](const ON_UUID& id) -> const Row& {
+                    for (const auto& r : live_rows) if (r.attributes->m_uuid == id) return r;
+                    throw std::runtime_error("planned id missing from live document");
+                };
+                std::set<std::string> touched;
+                Bytes removed_ids;
+                for (size_t at = 0; at + 37 <= plan.b.len; at += 37) {
+                    const char op = static_cast<char>(plan.b.ptr[at]);
+                    const std::string text(reinterpret_cast<const char*>(plan.b.ptr + at + 1), 36);
+                    const ON_UUID id = ON_UuidFromString(text.c_str());
+                    if (op == 'R') {
+                        if (m.model->RemoveModelComponent(ON_ModelComponent::Type::ModelGeometry, id).IsEmpty())
+                            throw std::runtime_error("mirror remove failed");
+                        append(removed_ids, text.data(), text.size());
+                        ++removed;
+                    } else if (op == 'U') {
+                        const auto& row = live_row(id);
+                        auto ref = m.model->ComponentFromId(ON_ModelComponent::Type::ModelGeometry, id);
+                        const auto* c = ON_ModelGeometryComponent::Cast(ref.ModelComponent());
+                        ON_Geometry* g = c ? c->ExclusiveGeometry() : nullptr;
+                        ON_3dmObjectAttributes* a = c ? c->ExclusiveAttributes() : nullptr;
+                        if (!g || !a) throw std::runtime_error("mirror object is not exclusively owned");
+                        auto geometry = materialize<ON_Geometry>(*row.geometry);
+                        auto attributes = materialize<ON_3dmObjectAttributes>(*row.attributes);
+                        // Both objects are OUR runtime's; CopyFrom refuses a class change.
+                        if (!g->CopyFrom(geometry.get())) throw std::runtime_error("in-place class change is not mirrored incrementally");
+                        *a = *attributes;
+                        touched.insert(text);
+                        ++updated;
+                    } else if (op == 'A') {
+                        append_object(*m.model, live_row(id));
+                        touched.insert(text);
+                        ++appended;
+                    } else {
+                        throw std::runtime_error("unknown mirror plan op");
+                    }
+                }
+                // The publication's changed ids are re-checked even when the plan left them
+                // in place untouched (e.g. a mark without a document change).
+                for (const auto& id : id_set(changed)) if (id_set(live_ids).count(id)) touched.insert(id);
+                {
+                    const Bytes partial = records(*m.model, nullptr, &touched, true);
+                    const Bytes order = ids(*m.model);
+                    Owned out;
+                    if (nwm_cache_publish(m.cache, partial.data(), partial.size(), removed_ids.data(),
+                                          removed_ids.size(), order.data(), order.size(), &out.b) != 0)
+                        throw std::runtime_error("mirror cache publication refused: " + out.text());
+                }
+                ++m.since_full;
+                if (force_full || (m.full_period && m.since_full >= m.full_period)) {
+                    check = "full";
+                    report = compare(live, *document_state(file), *m.model);
+                    if (report.empty()) { m.since_full = 0; m.fingerprint = fingerprint(file); }
+                } else {
+                    check = witness.empty() ? "incremental" : "witness";
+                    const std::string print = fingerprint(file);
+                    document_checked = print != m.fingerprint;
+                    std::unique_ptr<ONX_Model> doc;
+                    if (document_checked) doc = document_state(file);
+                    const Bytes partial = records(live, doc.get(), &touched, document_checked);
+                    Owned out;
+                    const int rc = nwm_cache_compare(m.cache, partial.data(), partial.size(), live_ids.data(),
+                                                     live_ids.size(), reinterpret_cast<const unsigned char*>(witness.data()),
+                                                     witness.size(), &out.b);
+                    if (rc < 0) throw std::runtime_error("mirror cache compare refused: " + out.text());
+                    report = rc == 1 ? out.text() : "";
+                    if (report.empty() && document_checked) m.fingerprint = print;
+                }
+            } catch (const std::runtime_error& e) {
+                report = std::string("apply failed: ") + e.what();
+            }
+        }
+        const bool rebuilt = !report.empty();
+        if (rebuilt) {
+            m.last_report = report;
+            ++m.rebuilds;
+            rebuild(m, live, file);
+        }
+        py::dict out;
+        out["rebuilt"] = rebuilt;
+        out["report"] = rebuilt ? py::object(py::str(report)) : py::object(py::none());
+        out["removed"] = removed; out["updated"] = updated; out["appended"] = appended;
+        out["generation"] = m.generation;
+        out["check"] = check;
+        out["document_checked"] = document_checked;
+        return out.release().ptr();
+    });
+}
+
+PyObject* set_full_check_period(PyObject*, PyObject* args) {
+    PyObject* capsule; unsigned long long period;
+    if (!PyArg_ParseTuple(args, "OK", &capsule, &period)) return nullptr;
+    return guard([&]() -> PyObject* {
+        mirror_of(capsule).full_period = period;
+        Py_RETURN_NONE;
+    });
+}
+
+PyObject* digests(PyObject*, PyObject* obj) {
+    return guard([&]() -> PyObject* {
+        const Bytes stream = PyCapsule_IsValid(obj, capsule_name) ? records(source_model(obj))
+                                                                   : records(live_model(obj), document_state(obj).get());
+        Owned out;
+        if (nwm_digests(stream.data(), stream.size(), &out.b) != 0) throw std::runtime_error("mirror digests refused: " + out.text());
+        py::list result;
+        static const char hex[] = "0123456789abcdef";
+        for (size_t at = 0; at + 69 <= out.b.len; at += 69) {
+            std::string digest;
+            for (size_t i = 0; i < 32; ++i) { digest += hex[out.b.ptr[at + 37 + i] >> 4]; digest += hex[out.b.ptr[at + 37 + i] & 15]; }
+            static const char* kinds[] = {"?", "layer", "object", "document", "dimstyle", "plugin data"};
+            const unsigned kind = out.b.ptr[at];
+            result.append(py::make_tuple(kind < 6 ? kinds[kind] : "?",
+                                         std::string(reinterpret_cast<const char*>(out.b.ptr + at + 1), 36), digest));
+        }
+        return result.release().ptr();
+    });
+}
+
+PyObject* record_stream(PyObject*, PyObject* obj) {
+    return guard([&]() -> PyObject* {
+        const Bytes s = PyCapsule_IsValid(obj, capsule_name) ? records(source_model(obj))
+                                                              : records(live_model(obj), document_state(obj).get());
+        return PyBytes_FromStringAndSize(reinterpret_cast<const char*>(s.data()), static_cast<Py_ssize_t>(s.size()));
+    });
+}
+
+// NWOBS01-layout witness of either side, for byte-parity with the qualified observer.
+PyObject* witness(PyObject*, PyObject* obj) {
+    return guard([&]() -> PyObject* {
+        const auto row_list = rows(source_model(obj));
+        Bytes out;
+        append(out, "NWOBS01\0", 8);
+        u32(out, static_cast<uint32_t>(row_list.size()));
+        for (const auto& row : row_list) {
+            const auto id = id_bytes(row.attributes->m_uuid);
+            append(out, id.data(), id.size());
+            const auto name = utf8(row.attributes->m_name);
+            blob(out, name.data(), name.size());
+            const auto g = serialize(*row.geometry, true), a = serialize(*row.attributes, true);
+            blob(out, g.data(), g.size());
+            blob(out, a.data(), a.size());
+        }
+        return PyBytes_FromStringAndSize(reinterpret_cast<const char*>(out.data()), static_cast<Py_ssize_t>(out.size()));
+    });
+}
+
+// Measures the two-runtime boundary: how many objects OUR class registry recognizes.
+PyObject* isolation(PyObject*, PyObject* obj) {
+    return guard([&]() -> PyObject* {
+        const auto row_list = rows(source_model(obj));
+        unsigned long ours = 0;
+        for (const auto& row : row_list)
+            if (ON_Geometry::Cast(row.geometry) && ON_3dmObjectAttributes::Cast(row.attributes)) ++ours;
+        py::dict out;
+        out["objects"] = static_cast<unsigned long>(row_list.size());
+        out["our_registry"] = ours;
+        return out.release().ptr();
+    });
+}
+
+PyObject* stats(PyObject*, PyObject* capsule) {
+    return guard([&]() -> PyObject* {
+        auto& m = mirror_of(capsule);
+        py::dict out;
+        out["available"] = static_cast<bool>(m.model);
+        out["generation"] = m.generation; out["rebuilds"] = m.rebuilds; out["publications"] = m.publications;
+        out["last_report"] = m.last_report;
+        out["objects"] = m.model ? m.model->ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry) : 0u;
+        out["layers"] = m.model ? m.model->ActiveComponentCount(ON_ModelComponent::Type::Layer) : 0u;
+        return out.release().ptr();
+    });
+}
+
+// Native .3dm writer (ONX_Model::Write, version 8). REFUSES by name when the mirror does
+// not carry a table its source document holds: never a lossy file.
+PyObject* write(PyObject*, PyObject* args) {
+    PyObject* capsule; const char* path;
+    if (!PyArg_ParseTuple(args, "Os", &capsule, &path)) return nullptr;
+    return guard([&]() -> PyObject* {
+        auto& m = mirror_of(capsule);
+        if (!m.model) throw std::runtime_error("mirror was dropped and is unavailable");
+        if (!m.uncarried.empty()) {
+            std::string names;
+            for (const auto& name : m.uncarried) names += (names.empty() ? "" : ", ") + name;
+            throw std::runtime_error("native write refused: the mirror does not carry " + names);
+        }
+        ON_wString log_text;
+        ON_TextLog log(log_text);
+        if (!m.model->Write(path, 8, &log))
+            throw std::runtime_error("native write failed: " + log_string(log_text));
+        Py_RETURN_NONE;
+    });
+}
+
+// Native .3dm reader (ONX_Model::Read) into a mirror owned by our runtime. Everything the
+// file holds is read, so a read mirror carries every table it was read with.
+PyObject* read(PyObject*, PyObject* args) {
+    const char* path;
+    if (!PyArg_ParseTuple(args, "s", &path)) return nullptr;
+    return guard([&]() -> PyObject* {
+        auto m = std::make_unique<Mirror>();
+        auto model = std::make_unique<ONX_Model>();
+        ON_wString log_text;
+        ON_TextLog log(log_text);
+        if (!model->Read(path, &log))
+            throw std::runtime_error("native read failed: " + log_string(log_text));
+        load_cache(*m, *model);             // also refuses render lights / malformed rows by name
+        m->model = std::move(model);
+        m->generation = 1;
+        auto* capsule = PyCapsule_New(m.get(), capsule_name, capsule_release);
+        if (capsule) m.release();
+        return capsule;
+    });
+}
+
+PyObject* uncarried(PyObject*, PyObject* capsule) {
+    return guard([&]() -> PyObject* {
+        py::list out;
+        for (const auto& name : mirror_of(capsule).uncarried) out.append(name);
+        return out.release().ptr();
+    });
+}
+
+PyMethodDef methods[] = {
+    {"write", write, METH_VARARGS, "write(mirror, path): native ONX_Model::Write v8; refuses uncarried tables by name."},
+    {"read", read, METH_VARARGS, "read(path) -> mirror: native ONX_Model::Read."},
+    {"uncarried", uncarried, METH_O, "Tables the source document holds that this mirror does not carry."},
+    {"build", build, METH_O, "Build a mirror from a live File3dm (read-only)."},
+    {"verify", verify, METH_VARARGS, "verify(mirror, file) -> None or mismatch report; no action."},
+    {"publish", reinterpret_cast<PyCFunction>(reinterpret_cast<void (*)(void)>(publish)), METH_VARARGS | METH_KEYWORDS,
+     "publish(mirror, file, changed_ids, witness=None, full=False) -> apply, check, drop+rebuild on mismatch."},
+    {"set_full_check_period", set_full_check_period, METH_VARARGS, "Publications between automatic full checks (0 = never)."},
+    {"digests", digests, METH_O, "Per-record semantic SHA-256 digests of a File3dm or a mirror."},
+    {"records", record_stream, METH_O, "Test/diagnostic: canonical NWMRC01 record stream."},
+    {"witness", witness, METH_O, "Test/diagnostic: NWOBS01-layout comparison witness."},
+    {"isolation", isolation, METH_O, "Test/diagnostic: objects recognized by this module's class registry."},
+    {"stats", stats, METH_O, "Mirror generation/rebuild/publication counters."},
+    {nullptr, nullptr, 0, nullptr}};
+PyModuleDef module = {PyModuleDef_HEAD_INIT, "_narwhal_document_mirror", nullptr, -1, methods};
+}  // namespace
+
+PyMODINIT_FUNC PyInit__narwhal_document_mirror() {
+    ON::Begin();
+    return PyModule_Create(&module);
+}

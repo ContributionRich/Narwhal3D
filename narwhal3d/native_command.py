@@ -7,6 +7,7 @@ The library is the shipped application core; there is no Python fallback.
 """
 from __future__ import annotations
 
+import collections
 import ctypes
 import weakref
 
@@ -14,14 +15,15 @@ from . import native_document_session
 
 ABI = 1
 COMMAND_POINT, COMMAND_DELETE, COMMAND_HIDE, COMMAND_LOCK, COMMAND_SHOW, COMMAND_UNLOCK = 1, 2, 3, 4, 5, 6
-COMMAND_MOVE = 7
+COMMAND_MOVE, COMMAND_LINE, COMMAND_COPY, COMMAND_ROTATE, COMMAND_SCALE, COMMAND_MIRROR = range(7, 13)
 INPUT_ENTER, INPUT_CANCEL, INPUT_TEXT, INPUT_POINT = 1, 2, 3, 4
 PROMPT, EFFECT, DONE, CANCELLED, FAILED = 1, 2, 3, 4, 5
 EFFECT_CREATE_POINT, EFFECT_DELETE_OBJECTS = 1, 2
 EFFECT_HIDE_OBJECTS, EFFECT_LOCK_OBJECTS, EFFECT_SHOW_HIDDEN, EFFECT_UNLOCK_LOCKED = 3, 4, 5, 6
-EFFECT_TRANSLATE_OBJECTS = 7
+EFFECT_TRANSLATE_OBJECTS, EFFECT_CREATE_LINE, EFFECT_COPY_OBJECTS = 7, 8, 9
+EFFECT_TRANSFORM_OBJECTS, EFFECT_COPY_TRANSFORMED = 10, 11
 APPLIED, FAILED_OUTCOME, CANCELLED_OUTCOME = 1, 2, 3
-CAPACITY = 3
+CAPACITY, UNSUPPORTED = 3, 10
 _TEXT = 4096
 _Bytes = ctypes.POINTER(ctypes.c_uint8)
 
@@ -39,6 +41,13 @@ class _Names(ctypes.Structure):
                 ("request", ctypes.c_uint64), ("effect", ctypes.c_uint64),
                 ("count", ctypes.c_uint32), ("reserved", ctypes.c_uint32),
                 ("names", _Bytes), ("names_capacity", ctypes.c_size_t), ("names_len", ctypes.c_size_t)]
+
+
+class _Points(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint32), ("size", ctypes.c_uint32),
+                ("request", ctypes.c_uint64), ("effect", ctypes.c_uint64),
+                ("count", ctypes.c_uint32), ("reserved", ctypes.c_uint32),
+                ("points", ctypes.POINTER(ctypes.c_double * 3)), ("points_capacity", ctypes.c_size_t)]
 
 
 class _Context(ctypes.Structure):
@@ -89,6 +98,10 @@ class CommandError(RuntimeError):
     """A native status other than OK; never converted into a command result."""
 
 
+class Unsupported(CommandError):
+    """NC_UNSUPPORTED: a valid input the native command leaves to the host; nothing changed."""
+
+
 _library = None
 
 
@@ -108,6 +121,8 @@ def _lib():
                 fn.restype = ctypes.c_int32
             lib.nc_session_effect_names.argtypes = [_Session, ctypes.POINTER(_Names)]
             lib.nc_session_effect_names.restype = ctypes.c_int32
+            lib.nc_session_effect_points.argtypes = [_Session, ctypes.POINTER(_Points)]
+            lib.nc_session_effect_points.restype = ctypes.c_int32
             lib.nc_session_destroy.argtypes = [_Session]
             lib.nc_session_destroy.restype = ctypes.c_int32
         except AttributeError as exc:
@@ -138,29 +153,36 @@ class Reply:
                  "effect_revision", "point", "prompt", "message")
 
 
-def _call(fn, *args):
-    """Call with reply buffers, retrying exactly once with the reported sizes."""
-    capacity = (256, 256)
+def _call(fn, record_type, *args, again=None, **init):
+    """`fn(*args, &record)` -> `(status, record, texts)`. Every `<n>`/`<n>_capacity`/
+    `<n>_len` output text gets a buffer; NC_CAPACITY retries once with the reported sizes,
+    through `again(&record)` when repeating `fn` would not be idempotent."""
+    names = [n[:-9] for n, _t in record_type._fields_ if n.endswith("_capacity")]
+    sizes = [256] * len(names)
     for _attempt in range(2):
-        prompt = (ctypes.c_uint8 * capacity[0])()
-        message = (ctypes.c_uint8 * capacity[1])()
-        out = _Reply(version=ABI, size=ctypes.sizeof(_Reply),
-                     prompt=ctypes.cast(prompt, _Bytes), prompt_capacity=capacity[0],
-                     message=ctypes.cast(message, _Bytes), message_capacity=capacity[1])
-        status = fn(*args, ctypes.byref(out))
-        if status == CAPACITY:
-            capacity = (max(out.prompt_len, 1), max(out.message_len, 1))
-            continue
-        return status, out, bytes(prompt[:out.prompt_len]), bytes(message[:out.message_len])
-    raise CommandError("command-session reply exceeded its reported size")
+        buffers = [(ctypes.c_uint8 * size)() for size in sizes]
+        record = record_type(version=ABI, size=ctypes.sizeof(record_type), **init)
+        for name, buffer, size in zip(names, buffers, sizes):
+            setattr(record, name, ctypes.cast(buffer, _Bytes))
+            setattr(record, name + "_capacity", size)
+        status = fn(*args, ctypes.byref(record))
+        if status != CAPACITY:
+            return status, record, [bytes(b[:getattr(record, n + "_len")]).decode("utf-8")
+                                    for n, b in zip(names, buffers)]
+        sizes = [max(getattr(record, n + "_len"), 1) for n in names]
+        fn, args = (again, ()) if again else (fn, args)
+    raise CommandError("native reply exceeded its reported size")
 
 
-def _reply(out, prompt, message):
+def _reply(status, out, texts, what):
+    if status:
+        kind = Unsupported if status == UNSUPPORTED else CommandError
+        raise kind(f"{what} failed ({status})")
     reply = Reply()
     reply.request, reply.revision = out.request, out.document_revision
     reply.transition, reply.effect, reply.effect_kind = out.transition, out.effect, out.effect_kind
     reply.effect_revision, reply.point = out.effect_revision, tuple(out.point)
-    reply.prompt, reply.message = prompt.decode("utf-8"), message.decode("utf-8") or None
+    reply.prompt, reply.message = texts[0], texts[1] or None
     return reply
 
 
@@ -169,7 +191,7 @@ class Session:
 
     def __init__(self, command, revision, cplane, unit, selection=()):
         lib = _lib()
-        context, keep = _context(cplane, unit, selection)
+        context, _keep = _context(cplane, unit, selection)
         config = _Config(ABI, ctypes.sizeof(_Config), command, 0, revision, ctypes.pointer(context))
         result = None
 
@@ -178,28 +200,21 @@ class Session:
             result = lib.nc_session_create(ctypes.byref(config), out)
             return result.status
 
-        status, out, prompt, message = _call(create)
-        del keep
-        if status:
-            raise CommandError(f"nc_session_create failed ({status})")
+        self.first = _reply(*_call(create, _Reply), "nc_session_create")
         self._handle = _Session(result.session.slot, result.session.generation)
         self._request = 0
-        self.first = _reply(out, prompt, message)
         self._finalizer = weakref.finalize(self, lib.nc_session_destroy, self._handle)
 
     def feed(self, kind, text, revision, cplane, unit, selection=(), point=(0.0, 0.0, 0.0)):
         """One input; `point` is the WORLD point of an INPUT_POINT (a pick or host default)."""
         self._request += 1
-        context, keep = _context(cplane, unit, selection)
+        context, _keep = _context(cplane, unit, selection)
         data, length = _buffer(text)
         record = _Input(ABI, ctypes.sizeof(_Input), self._request, revision, kind, 0,
                         tuple(float(v) for v in point),
                         ctypes.cast(data, _Bytes) if length else None, length, ctypes.pointer(context))
-        status, out, prompt, message = _call(_lib().nc_session_feed, self._handle, ctypes.byref(record))
-        del keep
-        if status:
-            raise CommandError(f"nc_session_feed failed ({status})")
-        return _reply(out, prompt, message)
+        return _reply(*_call(_lib().nc_session_feed, _Reply, self._handle, ctypes.byref(record)),
+                      "nc_session_feed")
 
     def resolve(self, effect, outcome, revision, text=""):
         # Native text is bounded and NUL-free; keep a valid UTF-8 prefix of the reason.
@@ -207,28 +222,32 @@ class Session:
         data, length = _buffer(text)
         record = _Outcome(ABI, ctypes.sizeof(_Outcome), effect.request, effect.effect, revision,
                           outcome, 0, ctypes.cast(data, _Bytes) if length else None, length)
-        status, out, prompt, message = _call(_lib().nc_session_resolve, self._handle, ctypes.byref(record))
-        if status:
-            raise CommandError(f"nc_session_resolve failed ({status})")
-        return _reply(out, prompt, message)
+        return _reply(*_call(_lib().nc_session_resolve, _Reply, self._handle, ctypes.byref(record)),
+                      "nc_session_resolve")
 
     def effect_names(self, effect):
         """The object names a DELETE_OBJECTS effect carries (read-only, #234)."""
-        capacity = 4096
+        status, record, (names,) = _call(_lib().nc_session_effect_names, _Names, self._handle,
+                                         request=effect.request, effect=effect.effect)
+        if status:
+            raise CommandError(f"nc_session_effect_names failed ({status})")
+        return names.split("\0") if record.count else []
+
+    def effect_points(self, effect):
+        """The points an effect carries: COPY_OBJECTS's copy vectors, for instance (#224)."""
+        capacity = 16
         for _attempt in range(2):
-            buffer = (ctypes.c_uint8 * max(capacity, 1))()
-            record = _Names(ABI, ctypes.sizeof(_Names), effect.request, effect.effect, 0, 0,
-                            ctypes.cast(buffer, _Bytes), capacity, 0)
-            status = _lib().nc_session_effect_names(self._handle, ctypes.byref(record))
+            buffer = ((ctypes.c_double * 3) * max(capacity, 1))()
+            record = _Points(ABI, ctypes.sizeof(_Points), effect.request, effect.effect, 0, 0,
+                             ctypes.cast(buffer, ctypes.POINTER(ctypes.c_double * 3)), capacity)
+            status = _lib().nc_session_effect_points(self._handle, ctypes.byref(record))
             if status == CAPACITY:
-                capacity = record.names_len
+                capacity = record.count
                 continue
             if status:
-                raise CommandError(f"nc_session_effect_names failed ({status})")
-            if record.count == 0:
-                return []
-            return bytes(buffer[:record.names_len]).decode("utf-8").split("\0")
-        raise CommandError("effect names exceeded their reported size")
+                raise CommandError(f"nc_session_effect_points failed ({status})")
+            return [tuple(buffer[i]) for i in range(record.count)]
+        raise CommandError("effect points exceeded their reported size")
 
     def executor_args(self, effect):
         """`(slot, generation, request, effect)` for a native executor's claim (#234)."""
@@ -241,3 +260,172 @@ class Session:
 def library_path():
     """The loaded application-core path, so a native executor binds the SAME copy."""
     return _lib()._name
+
+
+
+# Command catalog (#204) and controller (#206). Why Python: `commands.COMMANDS` and
+# the command objects are still Python, so the host reports what loaded, reads
+# resolution back and performs the controller's actions; Rust decides everything.
+EXECUTOR_NATIVE, EXECUTOR_HOST, EXECUTOR_UNAVAILABLE, NOT_FOUND = 1, 2, 3, 12
+#: Late command modules; NC_PROVIDER_* id = position + 1.
+PROVIDERS = ("import_commands", "solid_commands", "surface_commands", "file_commands",
+             "print_commands", "export_commands", "display_commands", "layer_commands")
+LINE, START, STOP = 1, 2, 3  # NC_REQUEST_*
+ACK, STEP, BAD_INPUT, ERROR, OPENED, NOT_OPENED, DIALOG_FAILED, GATE, RAISED = range(1, 10)
+LOG, REPEAT, DIALOG, CREATE, BEGIN, FEED, ASK_GATE, CLEAR, RESTORE, FINISHED = range(1, 11)
+CatalogEntry = collections.namedtuple("CatalogEntry", "key name executor command reason")
+CatalogAlias = collections.namedtuple("CatalogAlias", "implemented prefix options message")
+Action = collections.namedtuple("Action", "kind text key nested")
+_U32, _SIZE = ctypes.c_uint32, ctypes.c_size_t
+
+
+def _record(name, ints, texts=(), inputs=()):
+    """A versioned record: u32 fields, then output texts, then input texts."""
+    fields = [(n, _U32) for n in ("version", "size") + ints]
+    fields += [(f"{n}{s}", t) for n in texts for s, t in (("", _Bytes), ("_capacity", _SIZE), ("_len", _SIZE))]
+    fields += [(f"{n}{s}", t) for n in inputs for s, t in (("", ctypes.c_void_p), ("_len", _SIZE))]
+    return type(name, (ctypes.Structure,), {"_fields_": fields})
+
+
+_CatalogConfig = type("_CatalogConfig", (ctypes.Structure,), {"_fields_": [
+    (n, _U32) for n in ("version", "size", "document_adapter", "provider_count")] + [
+    ("providers", ctypes.c_uint8 * len(PROVIDERS))]})
+_CatalogEntry = _record("_CatalogEntry", ("index", "executor", "command", "provider"), ("key", "name", "reason"))
+_CatalogAlias = _record("_CatalogAlias", ("implemented", "prefix"), ("options", "message"))
+_Request = _record("_Request", ("kind", "active", "has_rest", "reserved"), (), ("text", "rest"))
+_Report = _record("_Report", ("kind", "done", "gate", "reserved"), (), ("text",))
+_Action = _record("_Action", ("kind", "executor", "nested", "reserved"), ("text", "key"))
+
+
+def _text(text):
+    """`(pointer, length)` of a str's UTF-8; None for text UTF-8 cannot carry."""
+    try:
+        data, length = _buffer(text or "")
+    except UnicodeEncodeError:
+        return None
+    return ctypes.cast(data, ctypes.c_void_p), _SIZE(length)
+
+
+def _native(name, record_type, *args, **init):
+    status, record, texts = _call(getattr(_lib(), name), record_type, *args, **init)
+    if status not in (0, NOT_FOUND):
+        raise CommandError(f"{name} failed ({status})")
+    return (record, texts) if status == 0 else None
+
+
+def _entry(found):
+    record, (key, name, reason) = found or (None, (None,) * 3)
+    return found and CatalogEntry(key, name, record.executor, record.command, reason)
+
+
+def configure_catalog(document_adapter, loaded):
+    """Adapter state and the late modules that loaded, in the order they registered."""
+    ids = [PROVIDERS.index(name) + 1 for name in loaded]
+    record = _CatalogConfig(ABI, ctypes.sizeof(_CatalogConfig), int(bool(document_adapter)), len(ids),
+                            (ctypes.c_uint8 * len(PROVIDERS))(*ids))
+    status = _lib().nc_catalog_configure(ctypes.byref(record))
+    if status:
+        raise CommandError(f"nc_catalog_configure failed ({status})")
+
+
+def catalog_listing():
+    """Every catalog entry, in registry order."""
+    _lib().nc_catalog_count.restype = _U32
+    return [_entry(_native("nc_catalog_entry", _CatalogEntry, _U32(i))) for i in range(_lib().nc_catalog_count())]
+
+
+def catalog_resolve(name):
+    """The entry a typed name runs (unavailable ones included), or None."""
+    typed = _text(name)
+    return typed and _entry(_native("nc_catalog_resolve", _CatalogEntry, *typed))
+
+
+def catalog_alias(name):
+    """The default alias a typed name names, or None."""
+    found = (typed := _text(name)) and _native("nc_catalog_alias", _CatalogAlias, *typed)
+    return found and CatalogAlias(bool(found[0].implemented), chr(found[0].prefix) if found[0].prefix
+                                  else None, *found[1])
+
+
+def controller(kind, text, rest=None, active=False):
+    """The controller's actions for one request; `send` each outcome tuple
+    `(OUTCOME, done=0, gate=0, text="")` back. Ends after FINISHED."""
+    (text_ptr, text_len), (rest_ptr, rest_len) = _text(text) or _text(""), _text(rest) or _text("")
+    request = _Request(ABI, ctypes.sizeof(_Request), kind, int(active), int(rest is not None), 0,
+                       text_ptr, text_len, rest_ptr, rest_len)
+    redeliver = _Report(ABI, ctypes.sizeof(_Report), 10)  # NC_OUTCOME_REDELIVER
+    again = {"again": lambda out: _lib().nc_controller_report(ctypes.byref(redeliver), out)}
+    found = _native("nc_controller_begin", _Action, ctypes.byref(request), **again)
+    while True:
+        record, (line, key) = found
+        outcome = yield Action(record.kind, line, key, bool(record.nested))
+        if record.kind == FINISHED:
+            return
+        code, done, gate, message = (tuple(outcome) + (0, 0, ""))[:4]
+        ptr, length = _text(message) or _text(repr(message))
+        report = _Report(ABI, ctypes.sizeof(_Report), code, int(bool(done)), gate, 0, ptr, length)
+        found = _native("nc_controller_report", _Action, ctypes.byref(report), **again)
+
+
+# Selection family (#223): the host reports one row per named object; Rust decides.
+APPLY_NONE, APPLY_VIEWPORT = 0, 1
+_SelObject = type("_SelObject", (ctypes.Structure,), {"_fields_": [
+    ("name", ctypes.c_void_p), ("name_len", _SIZE)] + [(n, _U32) for n in ("kind", "flags", "faces", "layer")] + [
+    (f"{n}{s}", t) for n in ("groups", "user_text", "fingerprint") for s, t in (("", ctypes.c_void_p),
+                                                                              ("_count", _SIZE))]})
+_SelRequest = type("_SelRequest", (ctypes.Structure,), {"_fields_": [
+    (n, _U32) for n in ("version", "size", "command", "apply")] + [
+    (f"{n}{s}", t) for n in ("objects", "before", "wanted", "found") for s, t in (("", ctypes.c_void_p),
+                                                                                ("_count", _SIZE))] + [
+    (f"{n}{s}", t) for n in ("rows", "report") for s, t in (("", ctypes.c_void_p), ("_capacity", _SIZE),
+                                                            ("_len", _SIZE))] + [
+    ("has_report", _U32), ("reserved", _U32)] + [
+    (f"{n}{s}", t) for n in ("groups", "arguments") for s, t in (("", ctypes.c_void_p), ("_count", _SIZE))]})
+
+
+def _texts(names):
+    buffers = [_buffer(str(name)) for name in names]
+    array = (_Text * max(len(buffers), 1))(*[_Text(ctypes.cast(b, _Bytes), n) for b, n in buffers])
+    return (buffers, array), ctypes.addressof(array), len(buffers)
+
+
+def _selection(fn, command, rows, before, wanted=(), found=(), groups=(), args=()):
+    """Call `fn` with `rows` = [(name, kind, flags, faces, groups, user_text, layer, fingerprint)],
+    retrying once on CAPACITY."""
+    keep, objects = [], []
+    for name, kind, flags, faces, member, user, layer, print_ in rows:
+        (data, length), ids = _buffer(name), (_U32 * max(len(member), 1))(*member)
+        pairs = _texts([text for row in user for text in row])
+        mark = _buffer(print_) if print_ is not None else (None, 0)
+        keep += [data, ids, pairs, mark]
+        objects.append(_SelObject(ctypes.cast(data, ctypes.c_void_p), length, kind, flags, faces, layer,
+                                  ctypes.addressof(ids), len(member), pairs[1], pairs[2],
+                                  mark[0] is not None and ctypes.addressof(mark[0]) or None, mark[1]))
+    table = (_SelObject * max(len(objects), 1))(*objects)
+    texts = [_texts(before), _texts(found), _texts(groups), _texts(args)]
+    order = (_U32 * max(len(wanted), 1))(*wanted)
+    size = max(len(rows) + len(before), 256)
+    for _attempt in range(2):
+        rows_out, report = (_U32 * size)(), (ctypes.c_uint8 * size)()
+        record = _SelRequest(ABI, ctypes.sizeof(_SelRequest), command, 0, ctypes.addressof(table), len(rows),
+                             *texts[0][1:], ctypes.addressof(order), len(wanted), *texts[1][1:],
+                             ctypes.addressof(rows_out), size, 0, ctypes.addressof(report), size, 0, 0, 0,
+                             *texts[2][1:], *texts[3][1:])
+        status = fn(ctypes.byref(record))
+        if status != CAPACITY:
+            break
+        size = max(record.rows_len, record.report_len, 1)
+    if status:
+        raise CommandError(f"native selection failed ({status})")
+    line = bytes(report[:record.report_len]).decode("utf-8") if record.has_report else None
+    return record.apply, list(rows_out[:record.rows_len]), line
+
+
+def select_objects(command, rows, before, groups=(), args=()):
+    """`(APPLY_*, rows to select, refusal line or None)`; rows past `len(rows)` index `before`."""
+    return _selection(_lib().nc_selection_compute, command, rows, before, groups=groups, args=args)
+
+
+def selection_report(command, rows, before, wanted, found):
+    """The report line for what the command added, or None when it prints nothing."""
+    return _selection(_lib().nc_selection_report, command, rows, before, wanted, found)[2]

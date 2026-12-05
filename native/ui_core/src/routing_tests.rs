@@ -1,0 +1,1030 @@
+//! Trace tests for the #211 routing policy. Each expectation is the MEASURED behaviour
+//! of the Python branch it cites (narwhal3d/ui.py, shell_input.py at fe355b0e).
+use crate::routing::*;
+use crate::routing_ffi::{narwhal_ui_route_abi, narwhal_ui_route_console, RouteReply};
+use std::time::Instant;
+use ConsoleAction as A;
+
+/// Build an event through the C ABI exactly as shell_input.route does.
+fn ffi(
+    key: &str,
+    value: &str,
+    unicode: &str,
+    ascii: &str,
+    flags: u32,
+    bits: u32,
+) -> (u32, RouteReply) {
+    let u: Vec<u32> = unicode.chars().map(u32::from).collect();
+    let a: Vec<u32> = ascii.chars().map(u32::from).collect();
+    let mut out = RouteReply::default();
+    let rc = unsafe {
+        narwhal_ui_route_console(
+            key.as_ptr(),
+            key.len(),
+            value.as_ptr(),
+            value.len(),
+            u.as_ptr(),
+            u.len(),
+            a.as_ptr(),
+            a.len(),
+            flags,
+            bits,
+            &mut out,
+            std::mem::size_of::<RouteReply>(),
+        )
+    };
+    (rc, out)
+}
+
+fn route(key: &str, value: &str, unicode: &str, ascii: &str, flags: u32, bits: u32) -> RouteReply {
+    let (rc, out) = ffi(key, value, unicode, ascii, flags, bits);
+    assert_eq!(rc, 0, "{key} {value}");
+    out
+}
+
+fn act(key: &str, unicode: &str, flags: u32, bits: u32) -> u32 {
+    route(key, "PRESS", unicode, "", flags, bits).action
+}
+
+const TAIL: u32 = CONSOLE_TAIL;
+const IDLE_WITH_LAST: u32 = CONSOLE_LAST_COMMAND;
+
+#[test]
+fn abi_and_argument_rejection() {
+    assert_eq!(narwhal_ui_route_abi(), 1);
+    assert_eq!(std::mem::size_of::<RouteReply>(), 8);
+    let bad = |rc: u32| assert_eq!(rc, 1);
+    bad(ffi("A", "PRESS", "", "", 64, 0).0); // unknown event flag
+    bad(ffi("A", "PRESS", "", "", 0, 64).0); // unknown snapshot bit
+    bad(ffi("", "PRESS", "", "", 0, 0).0); // empty key
+    bad(ffi(&"K".repeat(65), "PRESS", "", "", 0, 0).0); // key bound
+    bad(ffi("A", "PRESS", &"a".repeat(65), "", 0, 0).0); // text bound
+    let mut out = RouteReply {
+        action: 77,
+        flags: 77,
+    };
+    let big = [0x11_0000u32];
+    let rc = unsafe {
+        narwhal_ui_route_console(
+            b"A".as_ptr(),
+            1,
+            b"PRESS".as_ptr(),
+            5,
+            big.as_ptr(),
+            1,
+            std::ptr::null(),
+            0,
+            0,
+            0,
+            &mut out,
+            8,
+        )
+    };
+    assert_eq!(
+        (rc, out.action, out.flags),
+        (1, 77, 77),
+        "invalid code point writes nothing"
+    );
+    let rc = unsafe {
+        narwhal_ui_route_console(
+            b"A".as_ptr(),
+            1,
+            b"PRESS".as_ptr(),
+            5,
+            std::ptr::null(),
+            3,
+            std::ptr::null(),
+            0,
+            0,
+            0,
+            &mut out,
+            8,
+        )
+    };
+    assert_eq!(rc, 1, "null text with nonzero length");
+    let rc = unsafe {
+        narwhal_ui_route_console(
+            b"A".as_ptr(),
+            1,
+            b"PRESS".as_ptr(),
+            5,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            0,
+            0,
+            0,
+            &mut out,
+            7,
+        )
+    };
+    assert_eq!(rc, 1, "reply size");
+    let rc = unsafe {
+        narwhal_ui_route_console(
+            b"A".as_ptr(),
+            1,
+            b"PRESS".as_ptr(),
+            5,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            0,
+            0,
+            0,
+            std::ptr::null_mut(),
+            8,
+        )
+    };
+    assert_eq!(rc, 1, "null reply");
+}
+
+#[test]
+fn enter_submits_on_any_press_including_repeat_and_modifiers() {
+    // ui.py:9422 tests only type/value: a held Enter re-submits; Ctrl/Alt do not filter.
+    for flags in [0, CTRL, ALT, OSKEY, REPEAT, CTRL | SHIFT | REPEAT] {
+        let r = route("RET", "PRESS", "", "\r", flags, 0);
+        assert_eq!(r.action, A::Submit as u32, "flags {flags}");
+        assert_eq!(
+            r.flags & 8 != 0,
+            flags & SHIFT != 0,
+            "shift echo for gumball reverse"
+        );
+    }
+    assert_eq!(act("RET", "", SHIFT, 0), A::Submit as u32);
+    assert_eq!(route("RET", "PRESS", "", "", SHIFT, 0).flags, 8);
+    assert_eq!(
+        route("RET", "RELEASE", "", "", 0, 0).action,
+        A::PassThrough as u32
+    );
+    // NUMPAD_ENTER is not the submit branch; shell_input declines it -> pass-through.
+    assert_eq!(act("NUMPAD_ENTER", "", 0, 0), A::PassThrough as u32);
+    assert_eq!(
+        act("NUMPAD_ENTER", "", 0, CONSOLE_FOCUSED | CONSOLE_HAS_TEXT),
+        A::PassThrough as u32
+    );
+}
+
+#[test]
+fn space_repeats_only_on_idle_blank_line_with_history() {
+    // ui.py:9124 `_repeat_last_from_space` table (also public_ui_report.py:234).
+    assert_eq!(act("SPACE", " ", 0, IDLE_WITH_LAST), A::RepeatLast as u32);
+    assert_eq!(
+        act("SPACE", " ", REPEAT, IDLE_WITH_LAST),
+        A::RepeatLast as u32,
+        "held Space"
+    );
+    assert_eq!(
+        act("SPACE", " ", CTRL, IDLE_WITH_LAST),
+        A::RepeatLast as u32,
+        "no modifier filter"
+    );
+    // whitespace-only text is blank (strip()), so it still repeats
+    assert_eq!(
+        act("SPACE", " ", 0, IDLE_WITH_LAST | CONSOLE_HAS_TEXT),
+        A::RepeatLast as u32
+    );
+    // typing / mid-command / no history: Space is typed instead
+    for bits in [
+        IDLE_WITH_LAST | CONSOLE_HAS_TEXT | CONSOLE_NONBLANK,
+        IDLE_WITH_LAST | CONSOLE_ACTIVE_COMMAND,
+        0,
+    ] {
+        let r = route("SPACE", "PRESS", " ", " ", 0, bits);
+        assert_eq!((r.action, r.flags), (A::Insert as u32, 2), "bits {bits}");
+    }
+    assert_eq!(
+        route("SPACE", "RELEASE", " ", " ", 0, IDLE_WITH_LAST).action,
+        0
+    );
+}
+
+#[test]
+fn escape_and_tab_are_head_presses_only() {
+    for flags in [0, CTRL, SHIFT | REPEAT] {
+        assert_eq!(act("ESC", "", flags, 0), A::Escape as u32); // ui.py:9473
+        assert_eq!(act("TAB", "\t", flags, 0), A::Tab as u32); // ui.py:9504
+    }
+    for key in ["ESC", "TAB"] {
+        assert_eq!(
+            route(key, "RELEASE", "", "", 0, 0).action,
+            A::PassThrough as u32
+        );
+    }
+}
+
+#[test]
+fn reserved_keys_never_type_even_with_printable_payload() {
+    // shell_input.py:52 reserves these before reading text (test_shell_input.py mirror).
+    let focused = TAIL | CONSOLE_FOCUSED | CONSOLE_HAS_TEXT;
+    for (key, want) in [
+        ("RET", A::PassThrough),
+        ("NUMPAD_ENTER", A::PassThrough),
+        ("TAB", A::PassThrough),
+        ("ESC", A::PassThrough),
+        ("UP_ARROW", A::Up),
+        ("DOWN_ARROW", A::Down),
+    ] {
+        for flags in [0, CTRL] {
+            assert_eq!(
+                route(key, "PRESS", "x", "", flags, focused).action,
+                want as u32,
+                "{key}"
+            );
+        }
+    }
+}
+
+#[test]
+fn tail_stage_never_replays_head_actions() {
+    // The tail (ui.py:10224+) runs after the head branches; it must not resubmit.
+    for key in ["RET", "ESC", "TAB", "NUMPAD_ENTER"] {
+        assert_eq!(
+            act(key, "", 0, TAIL | IDLE_WITH_LAST),
+            A::PassThrough as u32,
+            "{key}"
+        );
+    }
+    let r = route("SPACE", "PRESS", " ", " ", 0, TAIL | IDLE_WITH_LAST);
+    assert_eq!((r.action, r.flags), (A::Insert as u32, 2));
+}
+
+#[test]
+fn field_editing_matches_shell_input() {
+    let focused = TAIL | CONSOLE_FOCUSED;
+    let sel = |key, flags| route(key, "PRESS", "", "", flags, focused);
+    for (key, action) in [
+        ("LEFT_ARROW", A::Left),
+        ("RIGHT_ARROW", A::Right),
+        ("HOME", A::Home),
+        ("END", A::End),
+    ] {
+        assert_eq!(
+            sel(key, 0),
+            RouteReply {
+                action: action as u32,
+                flags: 0
+            }
+        );
+        assert_eq!(
+            sel(key, SHIFT),
+            RouteReply {
+                action: action as u32,
+                flags: 1
+            }
+        );
+        assert_eq!(
+            sel(key, SHIFT | REPEAT),
+            RouteReply {
+                action: action as u32,
+                flags: 1
+            }
+        );
+    }
+    assert_eq!(sel("BACK_SPACE", 0).action, A::Backspace as u32);
+    assert_eq!(
+        sel("BACK_SPACE", SHIFT),
+        RouteReply {
+            action: A::Backspace as u32,
+            flags: 0
+        }
+    );
+    assert_eq!(sel("DEL", 0).action, A::Delete as u32);
+    for (key, action) in [
+        ("A", A::SelectAll),
+        ("C", A::Copy),
+        ("X", A::Cut),
+        ("V", A::Paste),
+    ] {
+        assert_eq!(
+            route(key, "PRESS", "a", "a", CTRL, focused).action,
+            action as u32
+        );
+    }
+    // Unicode wins; ASCII only when unicode is empty (shell_input.py:84).
+    assert_eq!(
+        route("E", "PRESS", "é猫", "e", 0, focused),
+        RouteReply {
+            action: 15,
+            flags: 2
+        }
+    );
+    assert_eq!(
+        route("ONE", "PRESS", "", "!", 0, focused),
+        RouteReply {
+            action: 15,
+            flags: 4
+        }
+    );
+    // Non-empty control unicode is NOT replaced by printable ASCII in the editor ...
+    let r = route("K", "PRESS", "\u{1}", "k", 0, focused);
+    // ... but the tail's ascii-append branch (ui.py:10300) then types the ASCII at the end.
+    assert_eq!(
+        r,
+        RouteReply {
+            action: A::AppendAscii as u32,
+            flags: 4
+        }
+    );
+    // held keys type (Blender repeats are PRESS + is_repeat)
+    assert_eq!(
+        route("A", "PRESS", "a", "a", REPEAT, focused).action,
+        A::Insert as u32
+    );
+    // releases, controls, unknown keys do not edit
+    for (key, value, u) in [
+        ("A", "RELEASE", "a"),
+        ("F1", "PRESS", ""),
+        ("MOUSEMOVE", "NOTHING", ""),
+        ("A", "PRESS", "\n"),
+        ("A", "PRESS", "\t"),
+    ] {
+        assert_eq!(
+            route(key, value, u, "", 0, focused).action,
+            A::PassThrough as u32,
+            "{key} {u:?}"
+        );
+    }
+}
+
+#[test]
+fn alt_and_os_key_never_edit_but_os_key_reaches_ascii_append() {
+    for key in ["A", "C", "X", "V", "LEFT_ARROW"] {
+        assert_eq!(
+            route(key, "PRESS", "x", "", ALT, TAIL | CONSOLE_FOCUSED).action,
+            0,
+            "{key}"
+        );
+        assert_eq!(
+            route(key, "PRESS", "x", "", OSKEY, TAIL | CONSOLE_FOCUSED).action,
+            0,
+            "{key}"
+        );
+    }
+    // MEASURED quirk: shell_input declines OSKEY, ui.py:10300 only excludes Ctrl/Alt.
+    assert_eq!(
+        route("A", "PRESS", "a", "a", OSKEY, TAIL).action,
+        A::AppendAscii as u32
+    );
+    assert_eq!(
+        route("A", "PRESS", "a", "a", ALT, TAIL).action,
+        A::PassThrough as u32
+    );
+    // Alt+Backspace falls to the trim-last branch (ui.py:10273 has no modifier test).
+    assert_eq!(
+        route("BACK_SPACE", "PRESS", "", "", ALT, TAIL).action,
+        A::TrimLast as u32
+    );
+}
+
+#[test]
+fn unfocused_ctrl_and_empty_delete_belong_to_the_document() {
+    // ui.py:10226 gate.
+    for key in ["A", "C", "X", "V"] {
+        assert_eq!(
+            route(key, "PRESS", "", "", CTRL, TAIL | CONSOLE_HAS_TEXT).action,
+            0,
+            "{key}"
+        );
+    }
+    assert_eq!(
+        act("DEL", "", 0, TAIL),
+        A::PassThrough as u32,
+        "empty unfocused Delete"
+    );
+    assert_eq!(act("DEL", "", 0, TAIL | CONSOLE_HAS_TEXT), A::Delete as u32);
+    assert_eq!(act("DEL", "", 0, TAIL | CONSOLE_FOCUSED), A::Delete as u32);
+    // Ctrl+Backspace: gate skipped (or field declines) -> drop LAST character.
+    for bits in [TAIL, TAIL | CONSOLE_FOCUSED] {
+        assert_eq!(act("BACK_SPACE", "", CTRL, bits), A::TrimLast as u32);
+    }
+}
+
+#[test]
+fn up_down_undo_redo() {
+    for bits in [TAIL, TAIL | CONSOLE_FOCUSED, TAIL | CONSOLE_ACTIVE_COMMAND] {
+        assert_eq!(act("UP_ARROW", "", 0, bits), A::Up as u32);
+        assert_eq!(act("DOWN_ARROW", "", SHIFT | REPEAT, bits), A::Down as u32);
+        assert_eq!(act("Z", "", CTRL, bits), A::Undo as u32);
+        assert_eq!(act("Z", "", CTRL | SHIFT, bits), A::Redo as u32);
+        assert_eq!(act("Y", "", CTRL, bits), A::Redo as u32);
+    }
+    assert_eq!(route("UP_ARROW", "RELEASE", "", "", 0, TAIL).action, 0);
+    assert_eq!(
+        route("Z", "PRESS", "z", "z", 0, TAIL).action,
+        A::Insert as u32
+    );
+}
+
+#[test]
+fn printable_classification_uses_python_tables() {
+    // U+0378 is unassigned (not printable) in 15.1 and 16.0; U+1C89 is new in 16.0.
+    let r15 = route("K", "PRESS", "\u{1C89}", "", 0, TAIL | CONSOLE_FOCUSED);
+    let r16 = route("K", "PRESS", "\u{1C89}", "", 32, TAIL | CONSOLE_FOCUSED);
+    assert_eq!((r15.action, r16.action), (0, A::Insert as u32));
+    assert_eq!(
+        route("K", "PRESS", "\u{378}", "", 32, TAIL | CONSOLE_FOCUSED).action,
+        0
+    );
+}
+
+#[test]
+fn field_keys_match_each_focused_handler() {
+    use FieldKey as K;
+    let p = Event::press;
+    let txt = |key, u, a| Event::press(key).text(u, a);
+    use Text::{Absent as N, Control as Ctl, Printable as P};
+    // ui.py:9222 layer rename
+    assert_eq!(field_key(Field::LayerRename, &p(Key::Tab)), Some(K::Tab));
+    assert_eq!(
+        field_key(Field::LayerRename, &p(Key::Insert)),
+        Some(K::Insert)
+    );
+    assert_eq!(
+        field_key(Field::LayerRename, &p(Key::NumpadEnter)),
+        Some(K::Enter)
+    );
+    assert_eq!(field_key(Field::LayerRename, &p(Key::Up)), None);
+    assert_eq!(
+        field_key(Field::LayerRename, &p(Key::C).with(CTRL)),
+        None,
+        "rename has no copy"
+    );
+    assert_eq!(
+        field_key(Field::LayerRename, &p(Key::V).with(CTRL)),
+        Some(K::Paste)
+    );
+    assert_eq!(
+        field_key(Field::LayerRename, &txt(Key::Other, P, P)),
+        Some(K::Char(TextSource::Ascii))
+    );
+    assert_eq!(
+        field_key(Field::LayerRename, &txt(Key::Other, P, Ctl)),
+        None,
+        "ascii decides"
+    );
+    // ui.py:9242 layer search: no Tab/Insert
+    assert_eq!(field_key(Field::LayerSearch, &p(Key::Tab)), None);
+    assert_eq!(field_key(Field::LayerSearch, &p(Key::Insert)), None);
+    assert_eq!(field_key(Field::LayerSearch, &p(Key::Ret)), Some(K::Enter));
+    // ui.py:9302 AI chat Enter/modifier/repeat policy
+    assert_eq!(field_key(Field::AiChat, &p(Key::Ret)), Some(K::Submit));
+    assert_eq!(
+        field_key(Field::AiChat, &p(Key::Ret).with(CTRL)),
+        Some(K::Submit)
+    );
+    assert_eq!(
+        field_key(Field::AiChat, &p(Key::Ret).with(REPEAT)),
+        Some(K::Swallow),
+        "held Enter"
+    );
+    assert_eq!(
+        field_key(Field::AiChat, &p(Key::Ret).with(SHIFT | REPEAT)),
+        Some(K::Enter)
+    );
+    for m in [ALT, OSKEY, CTRL | SHIFT] {
+        assert_eq!(
+            field_key(Field::AiChat, &p(Key::NumpadEnter).with(m)),
+            Some(K::Swallow)
+        );
+    }
+    assert_eq!(
+        field_key(Field::AiChat, &txt(Key::Other, P, N)),
+        Some(K::Char(TextSource::Unicode))
+    );
+    assert_eq!(
+        field_key(Field::AiChat, &txt(Key::Other, N, P)),
+        None,
+        "AI types unicode"
+    );
+    assert_eq!(field_key(Field::AiChat, &p(Key::Up)), Some(K::Up));
+    // ui.py:9348 bug report: Ctrl+Enter submits, Enter (held too) is a newline
+    assert_eq!(
+        field_key(Field::BugReport, &p(Key::Ret).with(CTRL)),
+        Some(K::Submit)
+    );
+    assert_eq!(
+        field_key(Field::BugReport, &p(Key::Ret).with(REPEAT)),
+        Some(K::Enter)
+    );
+    assert_eq!(
+        field_key(Field::BugReport, &txt(Key::Other, N, P)),
+        Some(K::Char(TextSource::Ascii))
+    );
+    // ui.py:9382 print dialog: Tab, Ctrl copy, no Up/Down
+    assert_eq!(field_key(Field::PrintDialog, &p(Key::Tab)), Some(K::Tab));
+    assert_eq!(
+        field_key(Field::PrintDialog, &p(Key::C).with(CTRL)),
+        Some(K::Copy)
+    );
+    assert_eq!(field_key(Field::PrintDialog, &p(Key::Up)), None);
+    // every field: releases are never claimed; Alt never types
+    for f in [
+        Field::LayerRename,
+        Field::LayerSearch,
+        Field::AiChat,
+        Field::BugReport,
+        Field::PrintDialog,
+    ] {
+        assert_eq!(
+            field_key(f, &Event::new(Key::BackSpace, Value::Release)),
+            None
+        );
+        assert_eq!(field_key(f, &txt(Key::Other, P, P).with(ALT)), None);
+        assert_eq!(
+            field_key(f, &p(Key::BackSpace).with(REPEAT)),
+            Some(K::Back),
+            "held Backspace"
+        );
+    }
+}
+
+fn stages(e: Event, owners: u32, console: u32) -> Vec<Stage> {
+    plan(&e, owners, console).stages().to_vec()
+}
+
+#[test]
+fn plan_orders_owners_like_the_modal() {
+    use Stage as S;
+    let typed = Event::press(Key::Other).text(Text::Printable, Text::Printable);
+    // Popups always get first refusal (ui.py:9198-9216), then the focused field.
+    assert_eq!(
+        stages(typed, AI_FOCUS | GUMBALL_DRAG, 0),
+        [
+            S::OfferPopups,
+            S::Field(Field::AiChat, FieldKey::Char(TextSource::Unicode))
+        ]
+    );
+    // Layer rename outranks the AI field and the console (ui.py:9222 before 9298).
+    assert_eq!(
+        stages(typed, LAYER_RENAME | AI_FOCUS, 0),
+        [
+            S::OfferPopups,
+            S::Field(Field::LayerRename, FieldKey::Char(TextSource::Ascii))
+        ]
+    );
+    // Exit confirmation takes Esc before popups (ui.py:9191).
+    assert_eq!(
+        stages(Event::press(Key::Esc), EXIT_CONFIRM | FLYOUT_OPEN, 0),
+        [S::CancelExit]
+    );
+    // Flyout: Esc closes; a left press is offered then continues (click-through).
+    assert_eq!(
+        stages(Event::press(Key::Esc), FLYOUT_OPEN, 0),
+        [S::OfferPopups, S::Flyout(FlyoutStep::Close)]
+    );
+    assert_eq!(
+        stages(Event::press(Key::LeftMouse), FLYOUT_OPEN, 0),
+        [
+            S::OfferPopups,
+            S::Flyout(FlyoutStep::OfferClick),
+            S::OfferPointer,
+            S::PassThrough
+        ]
+    );
+    assert_eq!(
+        stages(Event::press(Key::RightMouse), FLYOUT_OPEN, 0),
+        [
+            S::OfferPopups,
+            S::OfferLayerRow,
+            S::Flyout(FlyoutStep::Close)
+        ]
+    );
+    // Dock right-click claims cover the RELEASE too (ui.py:3062).
+    assert_eq!(
+        stages(Event::new(Key::RightMouse, Value::Release), 0, 0),
+        [S::OfferPopups, S::OfferDockClick, S::PassThrough]
+    );
+    // Print dialog: mouse move updates AND passes through; keys belong to it.
+    assert_eq!(
+        stages(
+            Event::new(Key::MouseMove, Value::Other),
+            PRINT_DIALOG | SEL_DRAG,
+            0
+        ),
+        [S::OfferPopups, S::PrintMove]
+    );
+    assert_eq!(
+        stages(Event::press(Key::Ret), PRINT_DIALOG, CONSOLE_LAST_COMMAND),
+        [
+            S::OfferPopups,
+            S::Field(Field::PrintDialog, FieldKey::Enter)
+        ]
+    );
+    // Plain console: head keys before captures; captures before the tail.
+    assert_eq!(
+        stages(Event::press(Key::Ret), GUMBALL_DRAG, 0),
+        [S::OfferPopups, S::Console(A::Submit)]
+    );
+    assert_eq!(
+        stages(typed, GUMBALL_DRAG, CONSOLE_FOCUSED),
+        [S::OfferPopups, S::Console(A::Insert)]
+    );
+}
+
+#[test]
+fn captures_hold_the_pointer_until_their_end_event() {
+    use CaptureStep as C;
+    use Stage as S;
+    let mv = Event::new(Key::MouseMove, Value::Other);
+    let lmb_up = Event::new(Key::LeftMouse, Value::Release);
+    for (bit, cap) in [
+        (GUMBALL_DRAG, Capture::Gumball),
+        (CP_DRAG, Capture::ControlPoint),
+        (TRIM_DRAG, Capture::Trim),
+        (SEL_DRAG, Capture::Selection),
+    ] {
+        assert_eq!(
+            stages(mv, bit, 0),
+            [S::OfferPopups, S::Capture(cap, C::Move)]
+        );
+        assert_eq!(
+            stages(lmb_up, bit, 0),
+            [S::OfferPopups, S::Capture(cap, C::End)]
+        );
+    }
+    // Gumball: Alt tap/hold and Shift re-decide (ui.py:9533-9566).
+    assert_eq!(
+        stages(Event::press(Key::LeftAlt), GUMBALL_DRAG, 0)[1],
+        S::Capture(Capture::Gumball, C::AltPress)
+    );
+    assert_eq!(
+        stages(Event::new(Key::RightAlt, Value::Release), GUMBALL_DRAG, 0)[1],
+        S::Capture(Capture::Gumball, C::AltRelease)
+    );
+    assert_eq!(
+        stages(Event::new(Key::LeftShift, Value::Release), GUMBALL_DRAG, 0)[1],
+        S::Capture(Capture::Gumball, C::ShiftChange)
+    );
+    // Relocate: commits on PRESS, swallows the release, RMB cancels (ui.py:9584-9612).
+    assert_eq!(
+        stages(Event::press(Key::LeftMouse), RELOCATE, 0)[1],
+        S::Capture(Capture::Relocate, C::End)
+    );
+    assert_eq!(
+        stages(lmb_up, RELOCATE | PENDING_MENU, 0)[1],
+        S::Capture(Capture::Relocate, C::SwallowRelease)
+    );
+    assert_eq!(
+        stages(Event::press(Key::RightMouse), RELOCATE, 0).last(),
+        Some(&S::Capture(Capture::Relocate, C::Cancel))
+    );
+    // MEASURED: Esc never reaches a capture's own Esc branch -- the console head at
+    // ui.py:9473 returns first, so ui.py:9573 (gumball) and the control-point revert
+    // after it are unreachable. The plan encodes the real order.
+    for bit in [GUMBALL_DRAG, CP_DRAG, SEL_DRAG, RELOCATE] {
+        assert_eq!(
+            stages(Event::press(Key::Esc), bit, 0),
+            [S::OfferPopups, S::Console(A::Escape)]
+        );
+    }
+    // Without a capture, a release opens an armed menu (ui.py:9681).
+    assert_eq!(
+        stages(lmb_up, PENDING_MENU, 0),
+        [S::OfferPopups, S::OpenPendingMenu]
+    );
+    // AI/bug drags own move + release ahead of fields (ui.py:9291, 9335).
+    assert_eq!(
+        stages(lmb_up, AI_DRAG | BUG_DRAG, 0)[1],
+        S::Capture(Capture::AiDrag, C::End)
+    );
+    assert_eq!(
+        stages(mv, BUG_DRAG, 0)[1],
+        S::Capture(Capture::BugDrag, C::Move)
+    );
+}
+
+#[test]
+fn every_plan_is_bounded_and_ends_in_a_terminal_stage() {
+    let keys = [
+        Key::Other,
+        Key::Ret,
+        Key::NumpadEnter,
+        Key::Tab,
+        Key::Esc,
+        Key::Up,
+        Key::BackSpace,
+        Key::Del,
+        Key::Space,
+        Key::F2,
+        Key::A,
+        Key::Z,
+        Key::LeftMouse,
+        Key::RightMouse,
+        Key::MouseMove,
+        Key::WheelUp,
+        Key::LeftShift,
+        Key::LeftAlt,
+        Key::Timer,
+    ];
+    let mut longest = 0;
+    for &key in &keys {
+        for value in [Value::Press, Value::Release, Value::Other] {
+            for mods in [0, CTRL, SHIFT | REPEAT, ALT] {
+                let e = Event::new(key, value)
+                    .with(mods)
+                    .text(Text::Printable, Text::Printable);
+                for owners in 0..(1u32 << 15) {
+                    let p = plan(&e, owners, CONSOLE_FOCUSED | CONSOLE_LAST_COMMAND);
+                    let s = p.stages();
+                    longest = longest.max(s.len());
+                    assert!(Plan::is_terminal(s.last().unwrap()), "{e:?} {owners:#x}");
+                    assert!(s[..s.len() - 1].iter().all(|x| !Plan::is_terminal(x)));
+                    assert_eq!(
+                        s[0] == Stage::CancelExit,
+                        key == Key::Esc && value == Value::Press && owners & EXIT_CONFIRM != 0
+                    );
+                }
+            }
+        }
+    }
+    assert!(longest <= PLAN_CAPACITY, "longest plan {longest}");
+}
+
+#[test]
+fn escrow_swallows_every_event_of_a_key_until_its_release() {
+    // shell_popup.py:169-176: `guarded = event.type in escrow` for ANY value.
+    let mut g = ReleaseGuard::default();
+    g.arm(b"LEFTMOUSE").unwrap();
+    g.arm(b"LEFTMOUSE").unwrap(); // a set: re-arming is one guard
+    assert_eq!(g.len(), 1);
+    assert_eq!(g.filter(b"MOUSEMOVE", Value::Other), Guarded::Pass);
+    assert_eq!(g.filter(b"RIGHTMOUSE", Value::Release), Guarded::Pass);
+    assert_eq!(
+        g.filter(b"LEFTMOUSE", Value::Press),
+        Guarded::Suppress,
+        "held/repeat press"
+    );
+    assert!(g.is_armed(b"LEFTMOUSE"), "a press does not disarm");
+    assert_eq!(g.filter(b"LEFTMOUSE", Value::Release), Guarded::Suppress);
+    assert_eq!(
+        g.filter(b"LEFTMOUSE", Value::Release),
+        Guarded::Pass,
+        "only once"
+    );
+    // Any Blender identifier, not just the routing Key enum.
+    g.arm(b"NDOF_BUTTON_FIT").unwrap();
+    assert_eq!(
+        g.filter(b"NDOF_BUTTON_FIT", Value::Release),
+        Guarded::Suppress
+    );
+    // Focus loss drops every pending guard (shell_popup.py:172).
+    g.arm(b"ESC").unwrap();
+    g.arm(b"K").unwrap();
+    assert_eq!(g.filter(b"WINDOW_DEACTIVATE", Value::Other), Guarded::Pass);
+    assert!(g.is_empty());
+    assert_eq!(g.filter(b"ESC", Value::Release), Guarded::Pass);
+    // Bounds are explicit errors, never silent truncation.
+    assert_eq!(g.arm(b""), Err(GuardFull));
+    assert_eq!(g.arm(&[b'K'; 65]), Err(GuardFull));
+    for i in 0..GUARD_CAPACITY {
+        g.arm(format!("K{i}").as_bytes()).unwrap();
+    }
+    assert_eq!(g.arm(b"ONE_MORE"), Err(GuardFull));
+    assert_eq!(g.arm(b"K7"), Ok(()), "an armed name still fits when full");
+}
+
+#[test]
+fn escrow_adopts_failed_owner_guards_like_shell_popup() {
+    let pending: [&[u8]; 2] = [b"HOME", b"RIGHT_ARROW"];
+    // Keyboard failure while open: native guards plus the failing press.
+    let mut g = ReleaseGuard::default();
+    g.adopt(pending, Some((b"RET".as_slice(), Value::Press, true)))
+        .unwrap();
+    assert!(["HOME", "RIGHT_ARROW", "RET"]
+        .iter()
+        .all(|k| g.is_armed(k.as_bytes())));
+    // A failing RELEASE is not escrowed a second time (shell_popup.py:190).
+    let mut g = ReleaseGuard::default();
+    g.adopt(pending, Some((b"HOME".as_slice(), Value::Release, true)))
+        .unwrap();
+    assert!(!g.is_armed(b"HOME") && g.is_armed(b"RIGHT_ARROW"));
+    // A closed popup's failing press, and non-releasing events, add nothing (:191).
+    for (key, value, open) in [
+        (b"LEFTMOUSE".as_slice(), Value::Press, false),
+        (b"MOUSEMOVE", Value::Press, true),
+        (b"INBETWEEN_MOUSEMOVE", Value::Press, true),
+        (b"WHEELUPMOUSE", Value::Press, true),
+        (b"TIMER1", Value::Press, true),
+        (b"TRACKPADPAN", Value::Press, true),
+        (b"WINDOW_DEACTIVATE", Value::Press, true),
+        (b"A", Value::Other, true),
+    ] {
+        let mut g = ReleaseGuard::default();
+        g.adopt([], Some((key, value, open))).unwrap();
+        assert!(g.is_empty(), "{}", String::from_utf8_lossy(key));
+    }
+    let mut g = ReleaseGuard::default();
+    g.adopt(
+        [],
+        Some((b"LEFTMOUSE".as_slice(), Value::DoubleClick, true)),
+    )
+    .unwrap();
+    assert!(g.is_armed(b"LEFTMOUSE"));
+    // Draw failures adopt without an event (shell_popup.py:205-213).
+    let mut g = ReleaseGuard::default();
+    g.adopt(pending, None).unwrap();
+    assert_eq!(g.len(), 2);
+}
+
+fn guard_op(handle: u64, op: u32, key: &str, value: &str, names: &[u8], flags: u32) -> (u32, u64) {
+    let mut out = u64::MAX;
+    let rc = unsafe {
+        crate::modal_ffi::narwhal_ui_modal_guard(
+            handle,
+            op,
+            key.as_ptr(),
+            key.len(),
+            value.as_ptr(),
+            value.len(),
+            names.as_ptr(),
+            names.len(),
+            flags,
+            &mut out,
+        )
+    };
+    (rc, out)
+}
+
+#[test]
+fn guard_abi_lifecycle_and_rejection() {
+    use crate::modal_ffi::narwhal_ui_modal_abi;
+    assert_eq!(narwhal_ui_modal_abi(), 1);
+    let (rc, h) = guard_op(0, 0, "", "", b"", 0);
+    assert_eq!(rc, 0);
+    let (_, h2) = guard_op(0, 0, "", "", b"", 0);
+    assert!(h != 0 && h2 > h, "monotonic nonzero handles");
+    assert_eq!(
+        guard_op(h, 3, "RET", "PRESS", b"HOME\0LEFTMOUSE", 1),
+        (0, 3)
+    );
+    assert_eq!(guard_op(h, 5, "", "", b"", 0), (0, 3));
+    assert_eq!(
+        guard_op(h2, 5, "", "", b"", 0),
+        (0, 0),
+        "owners are independent"
+    );
+    assert_eq!(guard_op(h, 2, "HOME", "PRESS", b"", 0), (0, 1));
+    assert_eq!(guard_op(h, 2, "HOME", "RELEASE", b"", 0), (0, 1));
+    assert_eq!(guard_op(h, 2, "HOME", "RELEASE", b"", 0), (0, 0));
+    // all-or-nothing adopt on a bad name
+    assert_eq!(guard_op(h, 3, "", "", b"A\0\0B", 0).0, 3);
+    assert_eq!(guard_op(h, 5, "", "", b"", 0), (0, 2));
+    assert_eq!(guard_op(h, 4, "", "", b"", 0), (0, 0));
+    assert_eq!(guard_op(h, 5, "", "", b"", 0), (0, 0));
+    // argument errors
+    for (handle, op, key, names, flags) in [
+        (h, 6, "", b"".as_slice(), 0),
+        (h, 2, "", b"", 0),
+        (h, 5, "K", b"", 0),
+        (h, 2, "K", b"X", 0),
+        (h, 3, "", b"", 2),
+        (7, 0, "", b"", 0),
+    ] {
+        assert_eq!(guard_op(handle, op, key, "", names, flags).0, 1, "op {op}");
+    }
+    assert_eq!(guard_op(h, 1, "", "", b"", 0).0, 0);
+    assert_eq!(guard_op(h, 1, "", "", b"", 0).0, 2, "destroyed");
+    assert_eq!(guard_op(h, 2, "K", "PRESS", b"", 0).0, 2, "stale handle");
+    assert_eq!(guard_op(h2, 1, "", "", b"", 0).0, 0);
+}
+
+fn ffi_plan(
+    key: &str,
+    value: &str,
+    text: &str,
+    flags: u32,
+    owners: u32,
+    console: u32,
+) -> Vec<(u32, u32)> {
+    let t: Vec<u32> = text.chars().map(u32::from).collect();
+    let mut out = [crate::modal_ffi::ModalStage::default(); PLAN_CAPACITY];
+    let mut n = usize::MAX;
+    let rc = unsafe {
+        crate::modal_ffi::narwhal_ui_modal_plan(
+            key.as_ptr(),
+            key.len(),
+            value.as_ptr(),
+            value.len(),
+            t.as_ptr(),
+            t.len(),
+            t.as_ptr(),
+            t.len(),
+            flags,
+            owners,
+            console,
+            out.as_mut_ptr(),
+            out.len(),
+            &mut n,
+        )
+    };
+    assert_eq!(rc, 0);
+    out[..n].iter().map(|s| (s.kind, s.detail)).collect()
+}
+
+#[test]
+fn plan_abi_encodes_stages() {
+    // AI chat typing: popups, then Field(AiChat=2, CharUnicode=17).
+    assert_eq!(
+        ffi_plan("K", "PRESS", "k", 0, AI_FOCUS, 0),
+        [(2, 0), (3, 2 << 8 | 17)]
+    );
+    // Bug report Ctrl+Enter: Field(BugReport=3, Submit=1).
+    assert_eq!(
+        ffi_plan("RET", "PRESS", "", CTRL, BUG_FOCUS, 0),
+        [(2, 0), (3, 3 << 8 | 1)]
+    );
+    // Relocate's release: Capture(Relocate=3, SwallowRelease=6).
+    assert_eq!(
+        ffi_plan("LEFTMOUSE", "RELEASE", "", 0, RELOCATE, 0),
+        [(2, 0), (7, 3 << 8 | 6)]
+    );
+    // Exit confirmation and console head/tail codes.
+    assert_eq!(ffi_plan("ESC", "PRESS", "", 0, EXIT_CONFIRM, 0), [(1, 0)]);
+    assert_eq!(
+        ffi_plan("RET", "PRESS", "", 0, 0, 0),
+        [(2, 0), (11, A::Submit as u32)]
+    );
+    assert_eq!(
+        ffi_plan("K", "PRESS", "k", 0, 0, CONSOLE_FOCUSED),
+        [(2, 0), (11, A::Insert as u32)]
+    );
+    assert_eq!(
+        ffi_plan("LEFTMOUSE", "PRESS", "", 0, FLYOUT_OPEN, 0),
+        [(2, 0), (5, 1), (13, 0), (0, 0)]
+    );
+    // Arguments: unknown owner bit, small capacity, null count.
+    let mut out = [crate::modal_ffi::ModalStage::default(); PLAN_CAPACITY];
+    let mut n = 0usize;
+    let call = |owners: u32,
+                cap: usize,
+                count: *mut usize,
+                out: *mut crate::modal_ffi::ModalStage| unsafe {
+        crate::modal_ffi::narwhal_ui_modal_plan(
+            b"A".as_ptr(),
+            1,
+            b"PRESS".as_ptr(),
+            5,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            0,
+            0,
+            owners,
+            0,
+            out,
+            cap,
+            count,
+        )
+    };
+    assert_eq!(call(1 << 15, PLAN_CAPACITY, &mut n, out.as_mut_ptr()), 1);
+    assert_eq!(call(0, PLAN_CAPACITY - 1, &mut n, out.as_mut_ptr()), 1);
+    assert_eq!(
+        call(0, PLAN_CAPACITY, std::ptr::null_mut(), out.as_mut_ptr()),
+        1
+    );
+    assert_eq!(call(0, PLAN_CAPACITY, &mut n, out.as_mut_ptr()), 0);
+}
+
+/// KNOWN FINDING (#211, not fixed by design): the console head's Esc (ui.py:9473)
+/// returns before every drag branch, so the Gumball Esc (ui.py:9573), the
+/// control-point Esc revert and the selection-drag Esc branch are unreachable. Esc
+/// during a control-point drag cancels the command and does NOT revert the drag.
+/// A deliberate fix must flip this expectation (and the ModalTrace twin).
+#[test]
+fn known_finding_esc_never_reaches_a_drag() {
+    for bit in [GUMBALL_DRAG, CP_DRAG, SEL_DRAG, TRIM_DRAG] {
+        assert_eq!(
+            stages(Event::press(Key::Esc), bit, 0),
+            [Stage::OfferPopups, Stage::Console(A::Escape)],
+            "owners {bit:#x}"
+        );
+    }
+}
+
+#[test]
+fn routing_overhead() {
+    // MEASURED cost of the integrated FFI route and of a full plan, per event.
+    let n = 200_000u32;
+    let events = [
+        ("A", "PRESS", "a"),
+        ("MOUSEMOVE", "NOTHING", ""),
+        ("RET", "PRESS", ""),
+        ("LEFT_ARROW", "PRESS", ""),
+    ];
+    let start = Instant::now();
+    let mut sink = 0u32;
+    for i in 0..n {
+        let (k, v, u) = events[(i % 4) as usize];
+        sink = sink.wrapping_add(route(k, v, u, u, 0, (i & 31) | TAIL).action);
+    }
+    let ffi_ns = start.elapsed().as_nanos() as f64 / f64::from(n);
+    let start = Instant::now();
+    let e = Event::press(Key::Other).text(Text::Printable, Text::Printable);
+    for i in 0..n {
+        sink = sink.wrapping_add(plan(&e, i & 0x7fff, CONSOLE_FOCUSED).stages().len() as u32);
+    }
+    let plan_ns = start.elapsed().as_nanos() as f64 / f64::from(n);
+    println!("ROUTING_OVERHEAD ffi_console_ns={ffi_ns:.1} plan_ns={plan_ns:.1} sink={sink}");
+    // Generous bound so debug builds pass; release measures far below it.
+    assert!(ffi_ns < 20_000.0 && plan_ns < 20_000.0);
+}

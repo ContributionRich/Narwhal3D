@@ -242,10 +242,10 @@ def mutations():
     import inspect
     import textwrap
     source = textwrap.dedent(inspect.getsource(binding.snapshot))
-    anchor = 'ticket.commit_observed(self.observer.observe(self.file))'
+    anchor = 'observed = self.observer.observe(self.file)'
     assert source.count(anchor)==1
     namespace = {}
-    exec(compile(source.replace(anchor,'ticket.commit_observed(data)'),'<snapshot-second-scan-mutant>','exec'),
+    exec(compile(source.replace(anchor,'observed = data'),'<snapshot-second-scan-mutant>','exec'),
          binding.snapshot.__globals__,namespace)
     stale_snapshot = namespace['snapshot']
 

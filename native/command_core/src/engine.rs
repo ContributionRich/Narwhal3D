@@ -19,7 +19,9 @@
 //! request ordering, revision binding and the explicit `Unsupported` refusals.
 use crate::protocol::{
     Arg, Context, Descriptor, ModeSwitch, Next, OptionKind, OptionSpec, Protocol, Step, StepKind,
+    Value,
 };
+use crate::text;
 use std::sync::{Arc, OnceLock};
 
 /// Typed, stable command identifiers. Values are part of the C ABI.
@@ -33,6 +35,11 @@ pub enum CommandId {
     Show = 5,
     Unlock = 6,
     Move = 7,
+    Line = 8,
+    Copy = 9,
+    Rotate = 10,
+    Scale = 11,
+    Mirror = 12,
 }
 
 impl CommandId {
@@ -45,6 +52,11 @@ impl CommandId {
             5 => Some(Self::Show),
             6 => Some(Self::Unlock),
             7 => Some(Self::Move),
+            8 => Some(Self::Line),
+            9 => Some(Self::Copy),
+            10 => Some(Self::Rotate),
+            11 => Some(Self::Scale),
+            12 => Some(Self::Mirror),
             _ => None,
         }
     }
@@ -58,6 +70,37 @@ impl CommandId {
         static SHOW: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static UNLOCK: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static MOVE: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static LINE: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static COPY: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static ROTATE: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static SCALE: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static MIRROR: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        // MEASURED: commands.py RotateCmd / ScaleCmd / MirrorCmd (_TransformCmd: preselect 1,
+        // cancel_on_empty_set; options in order; `Copy` defaults No, Mirror's Yes).
+        let transform =
+            |name: &str, steps: [(&str, StepKind); 3], options: &[(&str, Option<bool>)]| {
+                Arc::new(Descriptor {
+                    name: name.into(),
+                    steps: steps.iter().map(|(p, k)| (p.to_string(), *k)).collect(),
+                    variable_points: false,
+                    options: options
+                        .iter()
+                        .map(|(o, toggle)| OptionSpec {
+                            name: o.to_string(),
+                            kind: if toggle.is_some() {
+                                OptionKind::Toggle
+                            } else {
+                                OptionKind::Mode
+                            },
+                            default: toggle.map(Value::Bool),
+                        })
+                        .collect(),
+                    preselect_names: 1,
+                    cancel_on_empty_set: true,
+                    silent_empty_cancel: false,
+                    mode_switches: Vec::new(),
+                })
+            };
         // MEASURED: commands.py HideCmd/LockCmd (one OBJECTS_MULTI step, preselect 1,
         // cancel_on_empty_set, silent_empty_cancel) and ShowCmd/UnlockCmd (no steps).
         let set = |name: &str, prompt: &str| {
@@ -157,6 +200,140 @@ impl CommandId {
                     })
                 })
                 .clone(),
+            // MEASURED: commands.py LineCmd (steps, options and their order). Only the
+            // two-point line and BothSides run natively; the host performs the modes in
+            // LINE_HOST_MODES (`Unsupported` before the start point). Normal/Extension
+            // are declared only, so the base refusal answers them as in Python.
+            Self::Line => LINE
+                .get_or_init(|| {
+                    let mode = |name: &str| OptionSpec {
+                        name: name.into(),
+                        kind: OptionKind::Mode,
+                        default: None,
+                    };
+                    let mut options = vec![OptionSpec {
+                        name: "BothSides".into(),
+                        kind: OptionKind::Toggle,
+                        default: Some(Value::Bool(false)),
+                    }];
+                    options.extend(
+                        [
+                            "Normal",
+                            "Angled",
+                            "Vertical",
+                            "FourPoint",
+                            "Bisector",
+                            "Perpendicular",
+                            "Tangent",
+                            "Extension",
+                        ]
+                        .map(mode),
+                    );
+                    Arc::new(Descriptor {
+                        name: "Line".into(),
+                        steps: vec![
+                            ("Start of line:".into(), StepKind::Point),
+                            ("End of line:".into(), StepKind::Point),
+                        ],
+                        variable_points: false,
+                        options,
+                        preselect_names: 0,
+                        cancel_on_empty_set: false,
+                        silent_empty_cancel: false,
+                        mode_switches: Vec::new(),
+                    })
+                })
+                .clone(),
+            Self::Rotate => ROTATE
+                .get_or_init(|| {
+                    transform(
+                        "Rotate",
+                        [
+                            ("Select objects to rotate:", StepKind::ObjectsMulti),
+                            ("Center of rotation:", StepKind::Point),
+                            ("Angle or first reference point:", StepKind::DistanceOrPoint),
+                        ],
+                        &[("Copy", Some(false)), ("UseLastCenter", None)],
+                    )
+                })
+                .clone(),
+            Self::Scale => SCALE
+                .get_or_init(|| {
+                    transform(
+                        "Scale",
+                        [
+                            ("Select objects to scale:", StepKind::ObjectsMulti),
+                            ("Base point. Press Enter for automatic.:", StepKind::Point),
+                            (
+                                "Scale factor or first reference point:",
+                                StepKind::DistanceOrPoint,
+                            ),
+                        ],
+                        &[
+                            ("Copy", Some(false)),
+                            ("Rigid", Some(false)),
+                            ("SubCrv", None),
+                        ],
+                    )
+                })
+                .clone(),
+            Self::Mirror => MIRROR
+                .get_or_init(|| {
+                    transform(
+                        "Mirror",
+                        [
+                            ("Select objects to mirror:", StepKind::ObjectsMulti),
+                            ("Start of mirror plane:", StepKind::Point),
+                            ("End of mirror plane:", StepKind::Point),
+                        ],
+                        &[
+                            ("3Point", None),
+                            ("Copy", Some(true)),
+                            ("XAxis", None),
+                            ("YAxis", None),
+                            ("ZAxis", None),
+                            ("Object", None),
+                            ("SubCrv", None),
+                        ],
+                    )
+                })
+                .clone(),
+            // MEASURED: commands.py CopyCmd (_FromToTransformCmd: preselect 1,
+            // cancel_on_empty_set; options in order). The TO step repeats (`Session::
+            // copy_to`). Every option is the host's compatibility path (`Unsupported`).
+            Self::Copy => COPY
+                .get_or_init(|| {
+                    let option = |name: &str, kind: OptionKind| OptionSpec {
+                        name: name.into(),
+                        default: (kind == OptionKind::Toggle).then_some(Value::Bool(false)),
+                        kind,
+                    };
+                    Arc::new(Descriptor {
+                        name: "Copy".into(),
+                        steps: vec![
+                            ("Select objects to copy:".into(), StepKind::ObjectsMulti),
+                            (
+                                "Point to copy from. Press Enter to use bounding box center:"
+                                    .into(),
+                                StepKind::Point,
+                            ),
+                            ("Point to copy to:".into(), StepKind::Point),
+                        ],
+                        variable_points: false,
+                        options: vec![
+                            option("Vertical", OptionKind::Mode),
+                            option("InPlace", OptionKind::Mode),
+                            option("FromLastPoint", OptionKind::Toggle),
+                            option("UseLastDistance", OptionKind::Toggle),
+                            option("UseLastDirection", OptionKind::Toggle),
+                        ],
+                        preselect_names: 1,
+                        cancel_on_empty_set: true,
+                        silent_empty_cancel: false,
+                        mode_switches: Vec::new(),
+                    })
+                })
+                .clone(),
         }
     }
 }
@@ -206,6 +383,19 @@ pub enum EffectKind {
     /// Translate the named objects (first object per name) by the effect's vector,
     /// carried in the reply/claim `point` field.
     TranslateObjects = 7,
+    /// One exact line curve from the first point to the second (both read with
+    /// `nc_session_effect_points`; the reply/claim `point` is the start).
+    CreateLine = 8,
+    /// Duplicate the named objects (first object per name) once per vector, read with
+    /// `nc_session_effect_points`; the reply/claim `point` is the first vector.
+    CopyObjects = 9,
+    /// Transform the named objects (first object per name) in place by an affine matrix:
+    /// `nc_session_effect_points` gives its four columns (the bottom row is 0 0 0 1), then
+    /// the command's defining points (Rotate: the centre). APPLIED(count) as TRANSLATE.
+    TransformObjects = 10,
+    /// Copies of the named objects transformed by an affine matrix (columns as
+    /// TRANSFORM_OBJECTS); Mirror's default. APPLIED(names) as COPY_OBJECTS.
+    CopyTransformed = 11,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -219,6 +409,11 @@ pub enum Payload {
     ShowHidden,
     UnlockLocked,
     TranslateObjects(Vec<String>, [f64; 3]),
+    CreateLine([f64; 3], [f64; 3]),
+    CopyObjects(Vec<String>, Vec<[f64; 3]>),
+    /// Names, the affine matrix's columns, and the command's defining points.
+    TransformObjects(Vec<String>, [[f64; 3]; 4], Vec<[f64; 3]>),
+    CopyTransformed(Vec<String>, [[f64; 3]; 4]),
     Execute(Vec<Arg>),
 }
 
@@ -243,6 +438,10 @@ impl Effect {
             Payload::ShowHidden => EffectKind::ShowHidden,
             Payload::UnlockLocked => EffectKind::UnlockLocked,
             Payload::TranslateObjects(..) => EffectKind::TranslateObjects,
+            Payload::CreateLine(..) => EffectKind::CreateLine,
+            Payload::CopyObjects(..) => EffectKind::CopyObjects,
+            Payload::TransformObjects(..) => EffectKind::TransformObjects,
+            Payload::CopyTransformed(..) => EffectKind::CopyTransformed,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -311,6 +510,12 @@ pub struct Session {
     /// The active CPlane's normal at the latest input (MEASURED: `_plane`, captured by
     /// the transforms' `begin`/`feed`).
     normal: [f64; 3],
+    /// Copy: the collected copy vectors (to - from) and the last TO point.
+    copies: Vec<[f64; 3]>,
+    copy_last: Option<[f64; 3]>,
+    /// Rotate/Scale: the "Second reference point" step was added (MEASURED `_next_step`).
+    second: Option<Arg>,
+    awaiting_second: bool,
 }
 
 pub const MAX_TEXT: usize = 4096;
@@ -347,6 +552,10 @@ impl Session {
             last_effect: 0,
             claimed: false,
             normal: ctx.cplane.z,
+            copies: Vec::new(),
+            copy_last: None,
+            second: None,
+            awaiting_second: false,
         };
         session.after(0, step)
     }
@@ -383,7 +592,7 @@ impl Session {
             _ => None,
         };
         let prompt = if self.state == State::Active {
-            self.protocol.prompt()
+            self.protocol.prompt_with_base(self.first_prompt())
         } else {
             String::new()
         };
@@ -436,6 +645,58 @@ impl Session {
                             return (self, reply);
                         }
                     },
+                    Some(CommandId::Line) => match self.line() {
+                        LineEnd::Line(start, end) => Payload::CreateLine(start, end),
+                        LineEnd::ZeroLength => {
+                            // MEASURED `LineCmd._reprompt_end`: re-prompt "End of line"
+                            // with NO message.
+                            self.protocol.retract();
+                            let reply = self.reply(request, Transition::Prompt, None, false);
+                            return (self, reply);
+                        }
+                        LineEnd::NotFinite => {
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some("Line: the line is not finite".into()),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
+                    Some(CommandId::Copy) => {
+                        Payload::CopyObjects(self.object_set(), self.copies.clone())
+                    }
+                    Some(c @ (CommandId::Rotate | CommandId::Scale | CommandId::Mirror)) => {
+                        match self.transform(c) {
+                            Ok(Some((m, defining))) if c == CommandId::Mirror => {
+                                let _ = defining;
+                                Payload::CopyTransformed(self.object_set(), m)
+                            }
+                            Ok(Some((m, defining))) => {
+                                Payload::TransformObjects(self.object_set(), m, defining)
+                            }
+                            Ok(None) => {
+                                // MEASURED `_TransformCmd.execute`: a reference point asks for
+                                // a second one, with no message.
+                                self.awaiting_second = true;
+                                let reply = self.reply(request, Transition::Prompt, None, false);
+                                return (self, reply);
+                            }
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let message = format!("{}: {reason}", self.name());
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(message),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
                     None => Payload::Execute(self.protocol.args.clone()),
                 };
                 let effect = Effect {
@@ -473,6 +734,252 @@ impl Session {
             _ => return None,
         };
         delta.iter().all(|v| v.is_finite()).then_some(delta)
+    }
+
+    /// MEASURED `LineCmd._sync_middle_prompt`: with BothSides on, the first prompt of
+    /// the plain line is "Middle of line".
+    fn first_prompt(&self) -> Option<&'static str> {
+        let both = matches!(
+            self.protocol.option_value("BothSides"),
+            Some(Value::Bool(true))
+        );
+        if self.awaiting_second {
+            return Some("Second reference point:");
+        }
+        if self.command == Some(CommandId::Copy) {
+            // MEASURED `CopyCmd.prompt`: after a placed copy the TO step says when to stop.
+            return (self.protocol.step_index == 2 && !self.copies.is_empty())
+                .then_some("Point to copy to. Press Enter when done:");
+        }
+        (self.command == Some(CommandId::Line) && self.protocol.step_index == 0 && both)
+            .then_some("Middle of line:")
+    }
+
+    /// The affine matrix (columns) of Rotate/Scale/Mirror from the collected answers, with
+    /// Python's exact float evaluation order (commands.py `_rotation_m3`, `_affine`,
+    /// `_mirror_xform`, `_ScaleBase._factor`, and openNURBS `ON_Xform::ScaleTransformation`
+    /// for `r3.Transform.Scale`). `Ok(None)`: a second reference point is needed.
+    #[allow(clippy::type_complexity)]
+    fn transform(
+        &self,
+        command: CommandId,
+    ) -> Result<Option<([[f64; 3]; 4], Vec<[f64; 3]>)>, String> {
+        let point = |i: usize| match self.protocol.args.get(i) {
+            Some(Arg::Point(p)) => *p,
+            _ => unreachable!("a transform's anchor step is a point"),
+        };
+        let origin = point(1);
+        let z = self.normal;
+        let matrix = match command {
+            CommandId::Rotate => {
+                let angle = match (self.protocol.args.get(2), &self.second) {
+                    (Some(Arg::Number(deg)), _) => deg * (std::f64::consts::PI / 180.0),
+                    (Some(Arg::Point(_)), None) => return Ok(None),
+                    (Some(Arg::Point(a)), Some(Arg::Point(b))) => {
+                        let flat = |p: &[f64; 3]| {
+                            let v = sub(*p, origin);
+                            let k = dot(v, z);
+                            [v[0] - k * z[0], v[1] - k * z[1], v[2] - k * z[2]]
+                        };
+                        let (u, w) = (flat(a), flat(b));
+                        if dot(u, u) <= 1e-24 || dot(w, w) <= 1e-24 {
+                            return Err("a reference point lies on the rotation axis".into());
+                        }
+                        dot(cross(u, w), z).atan2(dot(u, w))
+                    }
+                    _ => unreachable!("Rotate's angle is a number or two points"),
+                };
+                affine(rotation(z, angle), origin)
+            }
+            CommandId::Scale => {
+                let f = match (self.protocol.args.get(2), &self.second) {
+                    (Some(Arg::Number(f)), _) => *f,
+                    (Some(Arg::Point(_)), None) => return Ok(None),
+                    (Some(Arg::Point(a)), Some(b)) => {
+                        let reference = text::dist(origin, *a);
+                        if reference <= 1e-12 {
+                            return Err("the first reference point is at the base point".into());
+                        }
+                        let new = match b {
+                            Arg::Number(n) => *n,
+                            Arg::Point(p) => text::dist(origin, *p),
+                            _ => unreachable!("a distance-or-point answer"),
+                        };
+                        new / reference
+                    }
+                    _ => unreachable!("Scale's factor is a number or two points"),
+                };
+                if f == 0.0 {
+                    return Err("a scale factor of 0 would collapse the objects to a point".into());
+                }
+                scaling(origin, f)
+            }
+            CommandId::Mirror => {
+                let normal = cross(sub(point(2), origin), z);
+                let length =
+                    (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2])
+                        .powf(0.5);
+                if length < 1e-9 {
+                    return Err("those points do not define a mirror plane".into());
+                }
+                let n = [normal[0] / length, normal[1] / length, normal[2] / length];
+                let mut m3 = [[0.0; 3]; 3];
+                for (r, row) in m3.iter_mut().enumerate() {
+                    for (c, v) in row.iter_mut().enumerate() {
+                        *v = (if r == c { 1.0 } else { 0.0 }) - 2.0 * n[r] * n[c];
+                    }
+                }
+                affine(m3, origin)
+            }
+            _ => unreachable!("not a transform command"),
+        };
+        if !matrix.iter().flatten().all(|v| v.is_finite()) {
+            return Err("the transform is not finite".into()); // OURS
+        }
+        Ok(Some((
+            matrix,
+            if command == CommandId::Rotate {
+                vec![origin]
+            } else {
+                Vec::new()
+            },
+        )))
+    }
+
+    /// MEASURED `_TransformCmd`: the added "Second reference point" step. Rotate's is a
+    /// POINT step, Scale's a number (the new size) or a point; relative input is read from
+    /// the first reference point. Enter cancels, a typo re-prompts.
+    fn second_reference(&mut self, input: Input, ctx: &Context) -> Step {
+        let first = match self.protocol.args.get(2) {
+            Some(Arg::Point(p)) => *p,
+            _ => unreachable!("a second reference follows a first reference point"),
+        };
+        let typed = match input {
+            Input::Text(t) => crate::protocol::strip(t),
+            _ => "",
+        };
+        let parsed = match input {
+            Input::Point(p) => Ok(Arg::Point(p)),
+            _ if typed.is_empty() => {
+                return Step {
+                    message: Some(format!("{} cancelled", self.name())),
+                    next: Next::Finish,
+                    clear_selection: false,
+                }
+            }
+            _ if self.command == Some(CommandId::Scale) => {
+                match text::parse_number(typed, ctx.model_unit) {
+                    Ok(n) => Ok(Arg::Number(n)),
+                    Err(_) => text::parse_point(typed, &ctx.cplane, Some(first), ctx.model_unit)
+                        .map(Arg::Point),
+                }
+            }
+            _ => text::parse_point(typed, &ctx.cplane, Some(first), ctx.model_unit).map(Arg::Point),
+        };
+        match parsed {
+            Ok(arg) => {
+                self.second = Some(arg);
+                self.awaiting_second = false;
+                Step {
+                    message: None,
+                    next: Next::Execute,
+                    clear_selection: false,
+                }
+            }
+            Err(e) => Step {
+                message: Some(e),
+                next: Next::Continue,
+                clear_selection: false,
+            },
+        }
+    }
+
+    /// MEASURED `CopyCmd._feed` at the repeated TO step: a point adds one copy vector
+    /// (to - from) and re-prompts; Enter (or blank text) builds every copy set at once,
+    /// or ends with "Copy: no destination point given" when there is none; a typo
+    /// re-prompts with the parser's message. OURS: a relative point is read from the
+    /// previous TO point (Python reads it from the previous copy VECTOR).
+    fn copy_to(&mut self, input: Input, ctx: &Context) -> Step {
+        let Some(Arg::Point(from)) = self.protocol.args.get(1).cloned() else {
+            unreachable!("Copy's FROM step is a point")
+        };
+        let typed = match input {
+            Input::Text(t) => crate::protocol::strip(t),
+            _ => "",
+        };
+        let point = match input {
+            Input::Point(p) => p,
+            _ if typed.is_empty() => {
+                if self.copies.is_empty() {
+                    return Step {
+                        message: Some("Copy: no destination point given".into()),
+                        next: Next::Finish,
+                        clear_selection: false,
+                    };
+                }
+                return Step {
+                    message: None,
+                    next: Next::Execute,
+                    clear_selection: false,
+                };
+            }
+            _ => {
+                let base = self.copy_last.unwrap_or(from);
+                match text::parse_point(typed, &ctx.cplane, Some(base), ctx.model_unit) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        return Step {
+                            message: Some(e),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        }
+                    }
+                }
+            }
+        };
+        let vector = [point[0] - from[0], point[1] - from[1], point[2] - from[2]];
+        let message = if vector.iter().all(|v| v.is_finite()) {
+            self.copies.push(vector);
+            self.copy_last = Some(point);
+            "pick another point to copy to, or Enter to end"
+        } else {
+            "Copy: the copy is not a finite vector" // OURS: never a non-finite copy
+        };
+        Step {
+            message: Some(message.into()),
+            next: Next::Continue,
+            clear_selection: false,
+        }
+    }
+
+    /// MEASURED `LineCmd.execute` (plain line): `math.dist(p1, p2) <= 0` re-prompts the
+    /// end; BothSides mirrors the start through the picked middle (`2 * p1 - p2`).
+    /// OURS: a line whose ends or length are not finite is refused, never created
+    /// (Python builds a NaN curve there).
+    fn line(&self) -> LineEnd {
+        let (Some(Arg::Point(p1)), Some(Arg::Point(p2))) =
+            (self.protocol.args.first(), self.protocol.args.get(1))
+        else {
+            unreachable!("Line's two steps are points")
+        };
+        let (mut p1, p2) = (*p1, *p2);
+        if text::dist(p1, p2) <= 0.0 {
+            return LineEnd::ZeroLength;
+        }
+        if matches!(
+            self.protocol.option_value("BothSides"),
+            Some(Value::Bool(true))
+        ) {
+            p1 = [
+                2.0 * p1[0] - p2[0],
+                2.0 * p1[1] - p2[1],
+                2.0 * p1[2] - p2[2],
+            ];
+        }
+        if !p1.iter().all(|v| v.is_finite()) || !text::dist(p1, p2).is_finite() {
+            return LineEnd::NotFinite;
+        }
+        LineEnd::Line(p1, p2)
     }
 
     /// The single OBJECTS_MULTI set a selection command collected.
@@ -528,6 +1035,33 @@ impl Session {
             normal: ctx.cplane.z,
             ..self.clone()
         };
+        if let Some(hosted) = self.host_options() {
+            if let Input::Text(t) = input {
+                if let Some(option) = self.protocol.peek_option(t, ctx) {
+                    if hosted.contains(&option) {
+                        return Err(Error::Unsupported); // the host's compatibility path
+                    }
+                }
+            }
+            if self.awaiting_second && input != Input::Cancel {
+                let step = next.second_reference(input, ctx);
+                return Ok(next.after(request, step));
+            }
+            // MEASURED `_ScaleBase._enter_default`: Enter at the factor step takes the
+            // session's last typed factor, which the host owns.
+            let blank = matches!(input, Input::Enter)
+                || matches!(input, Input::Text(t) if crate::protocol::strip(t).is_empty());
+            if self.command == Some(CommandId::Scale) && self.protocol.step_index == 2 && blank {
+                return Err(Error::Unsupported);
+            }
+        }
+        if self.command == Some(CommandId::Copy)
+            && self.protocol.step_index == 2
+            && input != Input::Cancel
+        {
+            let step = next.copy_to(input, ctx);
+            return Ok(next.after(request, step));
+        }
         let step = match input {
             Input::Cancel => Step {
                 message: Some(format!("{} cancelled", self.name())),
@@ -535,10 +1069,47 @@ impl Session {
                 clear_selection: false,
             },
             Input::Enter => next.protocol.feed_text("", ctx),
-            Input::Text(t) => next.protocol.feed_text(t, ctx),
+            Input::Text(t) => match self.host_mode(t, ctx) {
+                // The host performs this mode: refuse before the start point (nothing
+                // changes) so it runs its compatibility path; afterwards answer exactly
+                // as Python's `on_mode` does.
+                Some(_) if self.protocol.args.is_empty() => return Err(Error::Unsupported),
+                Some(mode) => Step {
+                    message: Some(format!("Line: {mode} is chosen before the start point")),
+                    next: Next::Continue,
+                    clear_selection: false,
+                },
+                None => next.protocol.feed_text(t, ctx),
+            },
             Input::Point(p) => next.protocol.feed_point(p).ok_or(Error::Unsupported)?,
         };
         Ok(next.after(request, step))
+    }
+
+    /// The options the host performs (`Unsupported`, nothing changed), per command.
+    fn host_options(&self) -> Option<&'static [&'static str]> {
+        Some(match self.command? {
+            CommandId::Copy => &[
+                "Vertical",
+                "InPlace",
+                "FromLastPoint",
+                "UseLastDistance",
+                "UseLastDirection",
+            ],
+            CommandId::Rotate => &["Copy", "UseLastCenter"],
+            CommandId::Scale => &["Copy", "Rigid"],
+            CommandId::Mirror => &["3Point", "Copy", "XAxis", "YAxis", "ZAxis", "Object"],
+            _ => return None,
+        })
+    }
+
+    /// The Line mode `text` selects when the host, not this crate, performs it.
+    fn host_mode(&self, text: &str, ctx: &Context) -> Option<&'static str> {
+        if self.command != Some(CommandId::Line) {
+            return None;
+        }
+        let mode = self.protocol.peek_mode(text, ctx)?;
+        LINE_HOST_MODES.iter().copied().find(|m| *m == mode)
     }
 
     /// A native executor takes exclusive charge of the pending effect before
@@ -594,8 +1165,35 @@ impl Session {
             Payload::DeleteObjects(names)
             | Payload::HideObjects(names)
             | Payload::LockObjects(names)
-            | Payload::TranslateObjects(names, _) => names,
+            | Payload::TranslateObjects(names, _)
+            | Payload::CopyObjects(names, _)
+            | Payload::TransformObjects(names, ..)
+            | Payload::CopyTransformed(names, _) => names,
             _ => &[],
+        })
+    }
+
+    /// The points of the pending effect `{request, effect}`: CREATE_POINT's location,
+    /// CREATE_LINE's start and end, none otherwise. Read-only; refusals as `resolve`.
+    pub fn effect_points(&self, request: u64, effect: u64) -> Result<Vec<[f64; 3]>, Error> {
+        let pending = match &self.state {
+            State::Awaiting(pending) => pending,
+            _ if effect != 0 && effect <= self.last_effect => return Err(Error::Duplicate),
+            State::Finished => return Err(Error::Closed),
+            _ => return Err(Error::Stale),
+        };
+        if effect != pending.id || request != pending.request {
+            return Err(Error::Stale);
+        }
+        Ok(match pending.payload {
+            Payload::CreatePoint(p) => vec![p],
+            Payload::CreateLine(start, end) => vec![start, end],
+            Payload::CopyObjects(_, ref vectors) => vectors.clone(),
+            Payload::TransformObjects(_, m, ref defining) => {
+                m.iter().chain(defining.iter()).copied().collect()
+            }
+            Payload::CopyTransformed(_, m) => m.to_vec(),
+            _ => Vec::new(),
         })
     }
 
@@ -622,8 +1220,48 @@ impl Session {
             state: State::Finished,
             ..self.clone()
         };
-        let creates = pending.kind() == EffectKind::CreatePoint;
+        let creates = matches!(
+            pending.kind(),
+            EffectKind::CreatePoint | EffectKind::CreateLine
+        );
         let (transition, message) = match outcome {
+            Outcome::Applied { revision, text }
+                if matches!(
+                    pending.kind(),
+                    EffectKind::CopyObjects | EffectKind::CopyTransformed
+                ) =>
+            {
+                let (names, sets) = match &pending.payload {
+                    Payload::CopyObjects(names, vectors) => (names, vectors.len()),
+                    Payload::CopyTransformed(names, _) => (names, 1),
+                    _ => unreachable!("kind matches payload"),
+                };
+                // Text: the created display names, ", "-separated (MEASURED message).
+                let made = if text.is_empty() {
+                    0
+                } else {
+                    text.split(", ").count()
+                };
+                let coherent = if made == 0 {
+                    revision == pending.base_revision
+                } else {
+                    revision > pending.base_revision
+                };
+                if !valid_text(text)
+                    || text.split(", ").any(str::is_empty) && made != 0
+                    || made > names.len() * sets
+                    || !coherent
+                {
+                    return Err(Error::Malformed);
+                }
+                next.revision = revision;
+                let verb = if pending.kind() == EffectKind::CopyTransformed {
+                    "Mirrored" // MEASURED `_TransformCmd._commit` with Copy (Mirror's verb)
+                } else {
+                    "Created"
+                };
+                (Transition::Done, format!("{verb} {made} copy(ies): {text}"))
+            }
             Outcome::Applied { revision, text } if pending.kind() == EffectKind::DeleteObjects => {
                 let Payload::DeleteObjects(names) = &pending.payload else {
                     unreachable!("kind matches payload")
@@ -648,14 +1286,21 @@ impl Session {
                 let bound = match &pending.payload {
                     Payload::HideObjects(names)
                     | Payload::LockObjects(names)
-                    | Payload::TranslateObjects(names, _) => names.len(),
+                    | Payload::TranslateObjects(names, _)
+                    | Payload::TransformObjects(names, ..) => names.len(),
                     _ => usize::MAX,
                 };
                 if changed > bound || revision < pending.base_revision {
                     return Err(Error::Malformed);
                 }
                 next.revision = revision;
-                (Transition::Done, mode_message(pending.kind(), changed))
+                let message = match self.command {
+                    // MEASURED `_TransformCmd._commit`: "<verb> <n> object(s)".
+                    Some(CommandId::Rotate) => format!("Rotated {changed} object(s)"),
+                    Some(CommandId::Scale) => format!("Scaled {changed} object(s)"),
+                    _ => mode_message(pending.kind(), changed),
+                };
+                (Transition::Done, message)
             }
             Outcome::Applied { revision, text } => {
                 // A document creation publishes exactly once: the revision advances.
@@ -709,8 +1354,109 @@ impl EffectKind {
                 | Self::ShowHidden
                 | Self::UnlockLocked
                 | Self::TranslateObjects
+                | Self::TransformObjects
         )
     }
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// `cplane.dot` / `cplane.cross`, same evaluation order.
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// `commands._rotation_m3` (Rodrigues), same evaluation order.
+fn rotation(axis: [f64; 3], angle: f64) -> [[f64; 3]; 3] {
+    let [x, y, z] = axis;
+    let (c, s) = (angle.cos(), angle.sin());
+    let k = 1.0 - c;
+    [
+        [c + x * x * k, x * y * k - z * s, x * z * k + y * s],
+        [y * x * k + z * s, c + y * y * k, y * z * k - x * s],
+        [z * x * k - y * s, z * y * k + x * s, c + z * z * k],
+    ]
+}
+
+/// `commands._affine`: x -> m3 (x - origin) + origin, as matrix COLUMNS. The translation is
+/// Python's `o[r] - sum(m3[r][c] * o[c])` (an int-0-started sum, so `0.0 + ...`).
+fn affine(m3: [[f64; 3]; 3], o: [f64; 3]) -> [[f64; 3]; 4] {
+    let mut columns = [[0.0; 3]; 4];
+    for r in 0..3 {
+        for c in 0..3 {
+            columns[c][r] = m3[r][c];
+        }
+        columns[3][r] = o[r] - (0.0 + m3[r][0] * o[0] + m3[r][1] * o[1] + m3[r][2] * o[2]);
+    }
+    columns
+}
+
+/// openNURBS `ON_Xform::ScaleTransformation(fixed_point, f)` (`r3.Transform.Scale`):
+/// t1 * s * t0 with `operator*`'s exact four-term sums, as COLUMNS.
+fn scaling(p: [f64; 3], f: f64) -> [[f64; 3]; 4] {
+    let mut s = [[0.0; 4]; 4];
+    for (i, row) in s.iter_mut().enumerate() {
+        row[i] = if i < 3 { f } else { 1.0 };
+    }
+    let mut columns = [[0.0; 3]; 4];
+    if p != [0.0; 3] {
+        let translation = |d: f64| {
+            let mut t = [[0.0; 4]; 4];
+            for (i, row) in t.iter_mut().enumerate() {
+                row[i] = 1.0;
+                if i < 3 {
+                    row[3] = d * p[i];
+                }
+            }
+            t
+        };
+        let times = |a: &[[f64; 4]; 4], b: &[[f64; 4]; 4]| {
+            let mut m = [[0.0; 4]; 4];
+            for (i, row) in m.iter_mut().enumerate() {
+                for (j, v) in row.iter_mut().enumerate() {
+                    *v = a[i][0] * b[0][j]
+                        + a[i][1] * b[1][j]
+                        + a[i][2] * b[2][j]
+                        + a[i][3] * b[3][j];
+                }
+            }
+            m
+        };
+        s = times(&times(&translation(1.0), &s), &translation(-1.0));
+    }
+    for (c, column) in columns.iter_mut().enumerate() {
+        for r in 0..3 {
+            column[r] = s[r][c];
+        }
+    }
+    columns
+}
+
+/// MEASURED `LineCmd.on_mode`: the Line modes the host performs (its compatibility
+/// path) when chosen before the start point.
+pub const LINE_HOST_MODES: [&str; 6] = [
+    "Vertical",
+    "Angled",
+    "FourPoint",
+    "Bisector",
+    "Perpendicular",
+    "Tangent",
+];
+
+enum LineEnd {
+    Line([f64; 3], [f64; 3]),
+    ZeroLength,
+    NotFinite,
 }
 
 /// MEASURED (Research13 #160, #161, #181): Hide/Lock are silent; Show/Unlock count.

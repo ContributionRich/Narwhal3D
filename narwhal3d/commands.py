@@ -44,7 +44,6 @@ from . import options as opts
 from . import undo
 # the pure decision logic for SelAll / SelNone / Invert (a name -> function
 # table). bpy-free and rhino3dm-free; this module supplies the live document.
-from . import sel_commands
 # the pure arithmetic for Divide (by_count / by_length / by_chord).
 # bpy-free and rhino3dm-free.
 from . import divide
@@ -72,7 +71,6 @@ from . import isolate_state
 from . import selection_state
 # pure exact-name/property selection rules shared by SelGroup and later
 # property-selection commands (no bpy and no document mutation).
-from . import property_select
 # Attribute User Text's pure row rules are used by the Properties
 # model; command data itself remains in the document's ObjectAttributes.
 from . import user_text
@@ -1139,7 +1137,9 @@ class NarwhalContext:
 
     def end_undo(self):
         """Close the record; it is kept only if something was actually captured."""
-        return self.undo.end()
+        kept = self.undo.end()
+        self.model._mirror_event("record_end")    # stage-1 mirror; no-op unless opted in
+        return kept
 
     def note_change(self, name=None):
         """Call IMMEDIATELY BEFORE mutating the document.
@@ -7325,6 +7325,194 @@ class _NativeEffectCommand:
         return done["message"] or None
 
 
+def _keeping_last_created(ctx, run):
+    """Run a native creation; if it is rolled back, put SelLast's "last created" record
+    back too -- host state the document restore does not touch (as PointCmd._unwind
+    does). The name counters are re-derived by that restore (measured by the host proof).
+    """
+    entry, keys = selection_state._entry(ctx.model), ("created", "batch", "pending_batch")
+    saved = {k: list(v) if isinstance(v, list) else v for k, v in entry.items() if k in keys}
+    try:
+        return run()
+    except BaseException:
+        for k in keys:
+            entry.pop(k, None)
+        entry.update(saved)
+        raise
+
+
+def _show_native_creations(ctx, made, layer):
+    """Display, register and record (SelLast) objects a native effect created."""
+    for obj_id, display_name in made:
+        ctx._make_display_object(ctx.model.file.Objects.FindId(obj_id).Geometry, display_name, layer)
+        ctx.model.register_blender_object(obj_id, display_name)
+        selection_state.record_created(ctx.model, display_name)
+    try:
+        from . import ui
+
+        ui.invalidate_snap_cache()
+    except Exception:  # noqa: BLE001
+        pass            # headless / no bpy: nothing is cached anyway
+
+
+class _NativeLineCmd(_NativeEffectCommand, LineCmd):
+    """#219 (opt-in, NARWHAL_DOCUMENT_ADAPTER): `Line`'s two-point line and BothSides run in
+    native/command_core and its CREATE_LINE effect in native/document_adapter (rhino3dm's
+    AddLine: an exact line curve). Vertical, Angled, FourPoint, Bisector, Perpendicular and
+    Tangent are refused natively before the start point; the line is then handed to the
+    Python `LineCmd` below (replaying the option lines typed so far), never approximated.
+    Not projected in the native mode yet: the rubber-band preview, which reads Python step
+    state -- no preview shows, never a wrong one.
+    """
+
+    _native_command_id = native_command.COMMAND_LINE
+    _native_effect = native_command.EFFECT_CREATE_LINE
+    _native_apply = "apply_create_line"
+    _native_ids = "added"
+
+    def begin(self, ctx):
+        if self._native_enabled():
+            self._typed = []
+            return self._native_begin(ctx)
+        return super().begin(ctx)
+
+    def feed(self, text, ctx):
+        if self._native is None:
+            return super().feed(text, ctx)
+        try:
+            result = super().feed(text, ctx)
+        except native_command.Unsupported:
+            # A mode the host performs: Python takes the line over, state replayed.
+            self._native.close()
+            self._native = None
+            for line in self._typed:
+                LineCmd.feed(self, line, ctx)
+            return LineCmd.feed(self, text, ctx)
+        self._typed.append(text)
+        return result
+
+    def _native_execute(self, module, adapter, ctx, session, reply, names):
+        self._made = (ctx.next_name("Line"), ctx.model.current_layer_index)
+        return module.apply_create_line(adapter, ctx.model.file, *session.executor_args(reply),
+                                        ctx.model.object_registry_revision()["owner"], *self._made)
+
+    def _native_display(self, ctx, names, done):
+        (obj_id,), (display_name, layer) = done["added"], self._made
+        _show_native_creations(ctx, [(obj_id, display_name)], layer)
+
+    def _apply_native(self, ctx, reply):
+        return _keeping_last_created(ctx, lambda: super(_NativeLineCmd, self)._apply_native(ctx, reply))
+
+
+class _NativeTransformCmd(_NativeEffectCommand):
+    """#225 Rotate, #226 Scale, #227 Mirror (opt-in, NARWHAL_DOCUMENT_ADAPTER): the protocol and
+    its affine matrix run in native/command_core; untagged, ungrouped points and curves are
+    transformed (Rotate, Scale: TRANSFORM_OBJECTS) or copied (Mirror: COPY_TRANSFORMED) in
+    native/document_adapter. Anything else is NotNative there and runs below through
+    `_apply_transform_to_selection` / `_duplicate_with_transform` (bridge.transform_geometry), in the
+    same record. Options the host owns hand the command to its Python class, replaying the lines
+    typed so far. Not projected in the native mode yet: the live transform preview.
+    Python is needed for the host boundary only: the rhino3dm Transform handed to the adapter (it
+    verifies the matrix bitwise), Undo, display and the session state Python commands share.
+    """
+
+    _native_copies = False             # Mirror's default copies; Rotate/Scale act in place
+
+    def begin(self, ctx):
+        if self._native_enabled():
+            self._typed = []
+            return self._native_begin(ctx)
+        return super().begin(ctx)
+
+    def feed(self, text, ctx):
+        if self._native is None:
+            return super().feed(text, ctx)
+        try:
+            result = super().feed(text, ctx)
+        except native_command.Unsupported:
+            self._native.close()
+            self._native = None
+            super(_NativeTransformCmd, self).begin(ctx)
+            for line in self._typed:
+                self.feed(line, ctx)
+            return self.feed(text, ctx)
+        self._typed.append(text)
+        return result
+
+    def _native_input(self, text, ctx):
+        # MEASURED `_ScaleBase._enter_default`: Enter at Scale's base point is the
+        # selection's tight bounding-box centre, fed exactly as a picked point.
+        if not (text or "").strip() and self._native_prompt.startswith("Base point"):
+            centre = _selection_bbox_center(ctx)
+            if centre is not None:
+                return native_command.INPUT_POINT, centre
+        return native_command.INPUT_TEXT, (0.0, 0.0, 0.0)
+
+    def _apply_native(self, ctx, reply):
+        return _keeping_last_created(ctx, lambda: super(_NativeTransformCmd, self)._apply_native(ctx, reply))
+
+    def _native_execute(self, module, adapter, ctx, session, reply, names):
+        points = session.effect_points(reply)
+        xform = r3.Transform(1.0)
+        for c, column in enumerate(points[:4]):
+            for r in range(3):
+                setattr(xform, f"M{r}{c}", column[r])
+        self._xform, self._defining = xform, points[4:]
+        owner = ctx.model.object_registry_revision()["owner"]
+        try:
+            if not self._native_copies:
+                return module.apply_transform_objects(adapter, ctx.model.file, *session.executor_args(reply),
+                                                      owner, xform)
+            first, layer = ctx.counters.get(self.name, 0) + 1, ctx.model.current_layer_index
+            done = module.apply_copy_objects(adapter, ctx.model.file, *session.executor_args(reply), owner,
+                                             self.name, first, layer, xform)
+            if done["names"]:
+                ctx.counters[self.name] = first - 1 + len(done["names"])   # as next_name would
+            self._made = (list(zip(done["added"], done["names"])), layer)
+            return done
+        except module.NotNative:
+            pass
+        # Python-owned geometry: the existing transform path performs the claimed effect.
+        previous = self._selection_names(ctx)
+        ctx.select_by_names(names)
+        try:
+            if self._native_copies:
+                made = [n for n in (_duplicate_with_transform(ctx, nm, xform, self.name) for nm in names) if n]
+            else:
+                made = _apply_transform_to_selection(ctx, xform)
+        finally:
+            if previous != names:
+                ctx.select_by_names(previous)
+        ids = [oid for oid in map(ctx.model.object_id_by_name, made) if oid is not None]
+        text = ", ".join(made) if self._native_copies else str(min(len(made), len(names)))
+        done = session.resolve(reply, native_command.APPLIED,
+                               int(ctx.model.object_registry_revision()["revision"]), text)
+        return {self._native_ids: ids, "message": done.message, "python": True}
+
+    def _native_display(self, ctx, names, done):
+        self._native_committed()
+        if done.get("python"):
+            return                              # the Python path displayed its result
+        if self._native_copies:
+            _show_native_creations(ctx, *self._made)
+            return
+        try:
+            from mathutils import Matrix
+        except ImportError:
+            return                              # headless: no display matrices
+        x = self._xform
+        mm = Matrix([[getattr(x, f"M{r}{c}") for c in range(4)] for r in range(4)])
+        moved = set(done["moved"])
+        for name in names:
+            ob = ctx.object_by_name(name)
+            if ob is not None and ctx.model.object_id_by_name(name) in moved:
+                ob.matrix_world = mm @ ob.matrix_world
+                bridge.note_display_changed(ob.name)
+
+    def _native_committed(self):
+        """Python session state the command's Python class keeps (e.g. UseLastCenter)."""
+
+
 class _TransformCmd(Command):
     """Shared by the transforms: the selection set first (shape), a `Copy`
     toggle, the CPlane captured for `live_xform` (which gets no ctx), and a `_compute`
@@ -7662,7 +7850,7 @@ class _AngleCmd(_TransformCmd):
         return _affine(_rotation_m3(axis, ang), origin)
 
 
-class RotateCmd(_AngleCmd):
+class RotateCmd(_NativeTransformCmd, _AngleCmd):
     """`Rotate` -- the command behavior (replacing the old typed x/y/z axis).
 
     steps: "Select the objects. Pick the center of rotation. Type the angle, or
@@ -7687,6 +7875,13 @@ class RotateCmd(_AngleCmd):
     )
     _n_axis_args = 1
     _reuse_option, _reuse_noun = "UseLastCenter", "center of rotation"
+    _native_command_id = native_command.COMMAND_ROTATE
+    _native_effect = native_command.EFFECT_TRANSFORM_OBJECTS
+    _native_ids, _native_moved = "moved", False
+
+    def _native_committed(self):
+        # MEASURED `_AngleCmd._commit`: UseLastCenter answers with this Rotate's centre.
+        _AngleCmd._last_axis_points[self.name] = [tuple(self._defining[0])]
 
     def _axis_and_origin(self, args):
         return self._z, args[1]
@@ -7849,7 +8044,7 @@ class _ScaleBase(_TransformCmd):
         return f"Moved {len(moved)} object(s) rigidly", True
 
 
-class ScaleCmd(_ScaleBase):
+class ScaleCmd(_NativeTransformCmd, _ScaleBase):
     name = "Scale"
     description = "Scale selected objects uniformly from a base point."
     # MEASURED (research_preview_14 P24): the base prompt ends with a full stop before the
@@ -7869,11 +8064,38 @@ class ScaleCmd(_ScaleBase):
             return "a scale factor of 0 would collapse the objects to a point"
         return r3.Transform.Scale(r3.Point3d(*args[1]), float(f))
 
+    _native_command_id = native_command.COMMAND_SCALE
+    _native_effect = native_command.EFFECT_TRANSFORM_OBJECTS
+    _native_ids, _native_moved = "moved", False
+
+    @property
+    def prompt(self):
+        # MEASURED: "Scale factor or first reference point <default>": the default is host state.
+        base, label = super().prompt, self.FACTOR_PROMPT[:-1]
+        if self._native is not None and base.startswith(label):
+            return f"{label} <{_num(self._factor_default())}>" + base[len(label):]
+        return base
+
+    def feed(self, text, ctx):
+        # MEASURED `_ScaleBase._feed`: a typed factor becomes the next Enter default.
+        factor = None
+        if self._native is not None and self._native_prompt.startswith(self.FACTOR_PROMPT[:-1]):
+            try:
+                factor = float(parse_number((text or "").strip()))
+            except ValueError:
+                pass
+        result = super().feed(text, ctx)
+        if factor is not None:
+            _ScaleBase._sticky_factor[self.name] = factor
+        return result
+
 
 class Scale2DCmd(ScaleCmd):
     """`Scale2D`: "expanded or contracted uniformly in the two directions of the axes of
     the active viewport construction plane"  -- unchanged along its normal.
     reference distances are IN the CPlane (the scaling directions)."""
+
+    _native_command_id = None           # Scale2D is not native: only Scale's matrix is
 
     name = "Scale2D"
     description = "Scale selected objects in the two CPlane directions."
@@ -8152,7 +8374,7 @@ def _group_copies(ctx: NarwhalContext, pairs):
     return len(mapping)
 
 
-class CopyCmd(_FromToTransformCmd):
+class CopyCmd(_NativeEffectCommand, _FromToTransformCmd):
     name = "Copy"
     description = ("Copy selected objects: a point to copy from, then a point to "
                    "copy to -- for EACH copy. Press Enter to end the command.")
@@ -8327,18 +8549,93 @@ class CopyCmd(_FromToTransformCmd):
             to_points = [(0.0, 0.0, 0.0)]
         if not to_points:
             return "Copy: no destination point given", True
-        made = []
-        for displacement in to_points:       # one independent copy set per to-point
-            dx, dy, dz = displacement
-            xform = r3.Transform.Translation(dx, dy, dz)
-            pairs = []
-            for ob in ctx.selected_objects():
-                name = _duplicate_with_transform(ctx, ob.name, xform, "Copy")
-                if name:
-                    made.append(name)
-                    pairs.append((ob.name, name))
-            _group_copies(ctx, pairs)
+        made = _copy_sets(ctx, to_points)
         return f"Created {len(made)} copy(ies): {', '.join(made)}", True
+
+    # #224 (opt-in, NARWHAL_DOCUMENT_ADAPTER). The selection, FROM point and repeated TO
+    # points run in native/command_core; untagged, ungrouped points and curves are copied
+    # in native/document_adapter. Masters, recipes, tags, groups and every other type
+    # raise NotNative there and are copied below through `_copy_sets`, exactly as before.
+    # Every option (Vertical, InPlace, FromLastPoint, UseLastDistance, UseLastDirection)
+    # hands the command to this Python Copy, replaying the lines typed so far. Not
+    # projected in the native mode yet: the live copy preview -- none shows, never a wrong one.
+    _native_command_id = native_command.COMMAND_COPY
+    _native_effect = native_command.EFFECT_COPY_OBJECTS
+    _native_apply = "apply_copy_objects"
+    _native_ids = "added"
+    _FROM_PROMPT = "Point to copy from"
+    _native_input = MoveCmd._native_input
+
+    def begin(self, ctx):
+        if self._native_enabled():
+            self._typed = []
+            return self._native_begin(ctx)
+        return super().begin(ctx)
+
+    def feed(self, text, ctx):
+        if self._native is None:
+            return super().feed(text, ctx)
+        try:
+            result = super().feed(text, ctx)
+        except native_command.Unsupported:
+            # An option: the Python Copy takes over, its state replayed from the start.
+            self._native.close()
+            self._native = None
+            _FromToTransformCmd.begin(self, ctx)
+            for line in self._typed:
+                super().feed(line, ctx)
+            return super().feed(text, ctx)
+        self._typed.append(text)
+        return result
+
+    def _apply_native(self, ctx, reply):
+        return _keeping_last_created(ctx, lambda: super(CopyCmd, self)._apply_native(ctx, reply))
+
+    def _native_execute(self, module, adapter, ctx, session, reply, names):
+        first, layer = ctx.counters.get("Copy", 0) + 1, ctx.model.current_layer_index
+        try:
+            done = module.apply_copy_objects(adapter, ctx.model.file, *session.executor_args(reply),
+                                             ctx.model.object_registry_revision()["owner"], "Copy", first, layer)
+        except module.NotNative:
+            pass
+        else:
+            if done["names"]:
+                ctx.counters["Copy"] = first - 1 + len(done["names"])   # as next_name would
+            self._made = (list(zip(done["added"], done["names"])), layer)
+            return done
+        # Python-owned geometry: perform the claimed effect through the existing copy
+        # path (masters, recipes, tags and groups handled there), then resolve it.
+        previous = self._selection_names(ctx)
+        ctx.select_by_names(names)
+        try:
+            made = _copy_sets(ctx, session.effect_points(reply))
+        finally:
+            if previous != names:
+                ctx.select_by_names(previous)
+        done = session.resolve(reply, native_command.APPLIED,
+                               int(ctx.model.object_registry_revision()["revision"]), ", ".join(made))
+        return {"added": [ctx.model.object_id_by_name(n) for n in made], "message": done.message,
+                "python": True}
+
+    def _native_display(self, ctx, names, done):
+        if not done.get("python"):                  # the Python path displayed its copies
+            _show_native_creations(ctx, *self._made)
+
+
+def _copy_sets(ctx, vectors):
+    """One copy set of the selected objects per vector (MEASURED CopyCmd.execute).
+    Returns the copies' display names in creation order."""
+    made = []
+    for dx, dy, dz in vectors:       # one independent copy set per to-point
+        xform = r3.Transform.Translation(dx, dy, dz)
+        pairs = []
+        for ob in ctx.selected_objects():
+            name = _duplicate_with_transform(ctx, ob.name, xform, "Copy")
+            if name:
+                made.append(name)
+                pairs.append((ob.name, name))
+        _group_copies(ctx, pairs)
+    return made
 
 
 class ArrayLinearCmd(Command):
@@ -8971,7 +9268,7 @@ def _mirror_xform(origin, normal):
     return _affine(m3, origin)
 
 
-class MirrorCmd(_TransformCmd):
+class MirrorCmd(_NativeTransformCmd, _TransformCmd):
     """`Mirror` -- the command behavior.
 
     steps: "Select the objects. Pick the start of the mirror plane. Pick the end
@@ -9002,6 +9299,10 @@ class MirrorCmd(_TransformCmd):
         opts.Option("Object", opts.MODE, help="Select a planar surface as the mirror plane."),
         opts.Option("SubCrv", opts.MODE, help="Selects part of a curve as input."),
     )
+
+    _native_command_id = native_command.COMMAND_MIRROR
+    _native_effect = native_command.EFFECT_COPY_TRANSFORMED
+    _native_ids, _native_copies = "added", True
 
     def __init__(self):
         super().__init__()
@@ -16580,176 +16881,138 @@ class PointsOffCmd(Command):
         return None, True
 
 
-class SelAllCmd(Command):
-    """`SelAll` / `SelNone` / `Invert` -- one class, three registered names.
-
-    built the decision logic as a pure table (`sel_commands.COMMANDS`,
-    name -> function of (all names, current selection)). This is the wiring: it
-    supplies the live document and selection, and applies the result.
-
-    One class rather than three because the three differ ONLY in which pure
-    function they call; `sel_key` picks it.
-    """
-
-    name = "SelAll"
-    description = "Select all objects."
-    steps = []
-    records_undo = False        # selection is not a document change
-    sel_key = "selall"
-
-    def execute(self, ctx: NarwhalContext):
-        fn = sel_commands.COMMANDS.get(self.sel_key)
-        if fn is None:
-            return f"{self.name}: not implemented yet", True
+def _selection_facts(fobj, selector=0):
+    """`(name, kind, flags, faces, groups, user text, layer, fingerprint)` of one document
+    object for the native selection commands (#223): host facts only -- every decision is
+    native. Groups and user text are read for the property commands (10-14), the
+    geometry fingerprint for SelDup (18)."""
+    rich = 10 <= selector <= 14
+    geom, attrs, modes = fobj.Geometry, fobj.Attributes, r3.ObjectMode
+    flags = ((attrs.Mode == modes.Hidden) | (attrs.Mode == modes.Locked) << 1
+             | (attrs.Mode not in (modes.Normal, modes.Hidden, modes.Locked)) << 4)
+    kind = next((k for k, cls in enumerate((r3.Curve, r3.Point, r3.Brep, r3.Extrusion, r3.Mesh), 1)
+                 if isinstance(geom, cls)), 0)
+    faces = 0
+    try:
+        if kind == 1:
+            flags |= 4 if geom.IsClosed else 0
+        elif kind == 3:
+            faces = len(geom.Faces)
+    except Exception:  # noqa: BLE001 -- an unreadable object matches no type filter
+        flags |= 8 if kind == 1 else 0
+    groups, user = [], []
+    if rich:
         try:
-            from . import ui
-        except Exception:  # noqa: BLE001
-            return f"{self.name}: no viewport session", True
-        # every NAMED object in the document -- the document is the source of
-        # truth, not the Blender scene, which also holds display-only objects.
-        # MEASURED (Research13 #76/#134): SelAll and Invert only ever select
-        # VISIBLE, unlocked objects; hidden and locked ones are never added.
-        all_names = [f.Attributes.Name for f in ctx.model.file.Objects
-                     if f.Attributes.Name
-                     and f.Attributes.Mode not in (r3.ObjectMode.Hidden,
-                                                   r3.ObjectMode.Locked)]
-        current = [ob.name for ob in ctx.selected_objects()]
-        wanted = fn(all_names, current)
-        found = ui.apply_selection(wanted)
-        if self.sel_key == "selnone":
-            return None, True
-        return _added_to_selection(ctx, list(found), current), True
-
-
-class SelNoneCmd(SelAllCmd):
-    name = "SelNone"
-    description = "Deselect all objects."
-    sel_key = "selnone"
-
-
-class InvertCmd(SelAllCmd):
-    name = "Invert"
-    description = "Select everything that is not selected, and deselect the rest."
-    sel_key = "invert"
-
-
-class _SelKindCmd(Command):
-    """The six object-type selection filters -- one class, six names.
-
-    (`the command reference --raw selection_commands`, all six redirect there):
-
-        SelCrv       "selects all curves."
-        SelSrf       "selects all surfaces."
-        SelPolysrf   "selects all polysurfaces."
-        SelPt        "selects all point objects."
-        SelClosedCrv "selects all closed curves."
-        SelOpenCrv   "selects all open curves."
-
-    Zero-step: each runs on the naming Enter, like `SelAll`. It scans the
-    WHOLE document and sets the selection to exactly the objects of its kind.
-
-    CLASSIFY by the rhino3dm geometry type, per the implementation spec (rule 1: measure
-    the real API, do not guess):
-
-        curve          `isinstance(geom, r3.Curve)`
-        point          `isinstance(geom, r3.Point)`
-        surface        `isinstance(geom, r3.Brep) and len(Faces) == 1`
-        polysurface    `isinstance(geom, r3.Brep) and len(Faces) > 1`
-        closed curve   a curve with `IsClosed` truthy  (property, not a method)
-        open curve     a curve with `IsClosed` falsy
-
-    ADD-vs-REPLACE (a deliberate call, flagged for the user): the help text says
-    each command "selects all <kind>" -- it sets the selection to that kind, it
-    does NOT append to whatever was already selected. We therefore REPLACE, via
-    `select_by_names` (the same mechanism `SelAllCmd` uses). This is the faithful
-    reading of the help: each command selects exactly its kind rather than adding to
-    the existing selection.
-    to replace, and replace is the safe, faithful behaviour (no stale selection
-    survives), so that is what ships.
-    """
-
-    steps = []
-    records_undo = False        # selection is not a document change
-    _kinds = None               # tuple of kind labels this command selects
-
-    @staticmethod
-    def _classify(geom):
-        """Return the set of kind labels a geometry matches.
-
-        A closed circle is both a `curve` and a `closed_curve`; an open line is a
-        `curve` and an `open_curve`; a single-face brep is a `surface`; a
-        multi-face brep is a `polysurface`; a point is a `point`. Anything else
-        (a mesh we do not produce) matches none of these six filters.
-        """
-        import rhino3dm as r3
-        kinds = set()
-        if isinstance(geom, r3.Curve):
-            kinds.add("curve")
+            groups = [int(g) for g in attrs.GetGroupList2() or []]
+        except Exception:  # noqa: BLE001 -- unreadable memberships: in no group
+            groups = []
+        try:
+            rows = attrs.GetUserStrings2() or []
+        except Exception:  # noqa: BLE001 -- unreadable user text matches nothing
+            rows = []
+        for row in rows:
             try:
-                kinds.add("closed_curve" if geom.IsClosed else "open_curve")
-            except Exception:  # noqa: BLE001 -- never let one odd curve kill the scan
-                pass
-        elif isinstance(geom, r3.Point):
-            kinds.add("point")
-        elif isinstance(geom, r3.Brep):
-            try:
-                n = len(geom.Faces)
-            except Exception:  # noqa: BLE001
-                n = 0
-            kinds.add("surface" if n == 1 else ("polysurface" if n > 1 else None))
-            kinds.discard(None)
-        return kinds
-
-    def execute(self, ctx: NarwhalContext):
-        wanted = []
-        for fobj in ctx.model.file.Objects:
-            name = fobj.Attributes.Name
-            if not name:
+                key, value = row
+            except (TypeError, ValueError):
                 continue
-            if self._kinds and (self._kinds & self._classify(fobj.Geometry)):
-                wanted.append(name)
+            user.append((str(key), str(value)))
+    mark = _geometry_fingerprint(geom) if selector == 18 else None
+    # repr is exact for the fingerprint's floats; +0.0 folds -0.0, which compares equal
+    mark = None if mark is None else repr(_zero_signs(mark))
+    return attrs.Name, kind, flags, faces, groups, user, int(attrs.LayerIndex), mark
+
+
+def _zero_signs(value):
+    if isinstance(value, tuple):
+        return tuple(_zero_signs(v) for v in value)
+    return value + 0.0 if isinstance(value, float) else value
+
+
+class _NativeSelectCmd(Command):
+    """SelAll, SelNone, Invert and the six type filters, decided natively (#223).
+
+    The host reports one row per named object, applies the returned selection and
+    prints the returned report; native/command_core/src/selection.rs holds the rules."""
+
+    steps = []
+    records_undo = False        # selection is not a document change
+    selector = None
+
+    def table(self, file):
+        """The document table a command names (groups, layers), else none."""
+        return []
+
+    def arguments(self, ctx):
+        return [str(a) for a in self.args]
+
+    def execute(self, ctx: NarwhalContext):
+        apply, line, names, found, report = self._native(ctx, self.arguments(ctx))
+        if apply == native_command.APPLY_NONE:
+            return line, True
+        return (line if line is not None else report(found)), True
+
+    def _native(self, ctx, arguments):
+        """Compute natively, apply the rows; `(apply, line, names, found, report(found))`."""
+        file = ctx.model.file
+        rows = [_selection_facts(f, self.selector) for f in file.Objects if f.Attributes.Name]
         before = [ob.name for ob in ctx.selected_objects()]
-        try:
-            ctx.select_by_names(wanted)
-        except Exception:  # noqa: BLE001 -- headless stubs always provide this
-            pass
-        return _added_to_selection(ctx, wanted, before), True
+        apply, wanted, line = native_command.select_objects(
+            self.selector, rows, before, self.table(file), arguments)
+        names = [(*(row[0] for row in rows), *before, *arguments)[i] for i in wanted]
+        report = lambda found: native_command.selection_report(  # noqa: E731
+            self.selector, rows, before, wanted, found)
+        if apply == native_command.APPLY_NONE:
+            return apply, line, names, names, report
+        found = names
+        if apply == native_command.APPLY_VIEWPORT:
+            try:
+                from . import ui
+            except Exception:  # noqa: BLE001
+                return native_command.APPLY_NONE, f"{self.name}: no viewport session", names, names, report
+            found = list(ui.apply_selection(names))
+        else:
+            try:
+                ctx.select_by_names(names)
+            except Exception:  # noqa: BLE001 -- headless stubs always provide this
+                pass
+        return apply, line, names, found, report
 
 
-class SelCrvCmd(_SelKindCmd):
-    name = "SelCrv"
-    description = "Select all curves."
-    _kinds = {"curve"}
+class SelAllCmd(_NativeSelectCmd):
+    name, description, selector = "SelAll", "Select all objects.", 1
 
 
-class SelSrfCmd(_SelKindCmd):
-    name = "SelSrf"
-    description = "Select all surfaces (single-face breps)."
-    _kinds = {"surface"}
+class SelNoneCmd(_NativeSelectCmd):
+    name, description, selector = "SelNone", "Deselect all objects.", 2
 
 
-class SelPolysrfCmd(_SelKindCmd):
-    name = "SelPolysrf"
-    description = "Select all polysurfaces (multi-face breps)."
-    _kinds = {"polysurface"}
+class InvertCmd(_NativeSelectCmd):
+    name, selector = "Invert", 3
+    description = "Select everything that is not selected, and deselect the rest."
 
 
-class SelPtCmd(_SelKindCmd):
-    name = "SelPt"
-    description = "Select all point objects."
-    _kinds = {"point"}
+class SelCrvCmd(_NativeSelectCmd):
+    name, description, selector = "SelCrv", "Select all curves.", 4
 
 
-class SelClosedCrvCmd(_SelKindCmd):
-    name = "SelClosedCrv"
-    description = "Select all closed curves."
-    _kinds = {"closed_curve"}
+class SelSrfCmd(_NativeSelectCmd):
+    name, description, selector = "SelSrf", "Select all surfaces (single-face breps).", 5
 
 
-class SelOpenCrvCmd(_SelKindCmd):
-    name = "SelOpenCrv"
-    description = "Select all open curves."
-    _kinds = {"open_curve"}
+class SelPolysrfCmd(_NativeSelectCmd):
+    name, description, selector = "SelPolysrf", "Select all polysurfaces (multi-face breps).", 6
+
+
+class SelPtCmd(_NativeSelectCmd):
+    name, description, selector = "SelPt", "Select all point objects.", 7
+
+
+class SelClosedCrvCmd(_NativeSelectCmd):
+    name, description, selector = "SelClosedCrv", "Select all closed curves.", 8
+
+
+class SelOpenCrvCmd(_NativeSelectCmd):
+    name, description, selector = "SelOpenCrv", "Select all open curves.", 9
 
 
 def _geometry_fingerprint(geom):
@@ -16808,95 +17071,14 @@ def _geometry_fingerprint(geom):
         return None
 
 
-class SelDupCmd(Command):
-    """`SelDup` -- select objects duplicated onto themselves.
-
-    (`the command reference SelDup` -> the command behavior;
-    the page's section is "Select Objects > Duplicate Objects"):
-
-        "The SelDup command selects objects that are geometrically identical
-        with another object, visible, and in the same location regardless of
-        other object properties."
-
-    So this is a SELECTION command (zero-step, like `SelAll`/`SelCrv`), not a
-    duplication command: it finds objects that have a geometrically identical
-    twin at the same location -- the "a copy left on top of the original" case.
-    It scans the WHOLE document, groups the VISIBLE named objects by their
-    geometry fingerprint, and selects EXACTLY the objects that share a
-    fingerprint with at least one OTHER object. A single unique object is NOT
-    selected. Layer, colour, mode and every other property are ignored, per
-    the wording.
-
-    (flagged): rhino3dm has no value equality, so "geometrically
-    identical" is decided by `_geometry_fingerprint` -- type + ordered control
-    points (curves, meshes) / face list + tight box (brep) / location (point).
-    That is the strongest signal the rhino3dm API provides without a kernel.
-    """
-
-    name = "SelDup"
-    description = ("Select objects geometrically identical with another object "
-                   "in the same location.")
-    steps = []
-    records_undo = False        # selection is not a document change
-
-    def execute(self, ctx: NarwhalContext):
-        groups = {}
-        for fobj in ctx.model.file.Objects:
-            name = fobj.Attributes.Name
-            if not name:
-                continue
-            # "visible" -- hidden objects are out of scope, and a
-            # hidden twin does not make a visible object a duplicate.
-            if fobj.Attributes.Mode == r3.ObjectMode.Hidden:
-                continue
-            fp = _geometry_fingerprint(fobj.Geometry)
-            if fp is None:
-                continue
-            groups.setdefault(fp, []).append(name)
-        # MEASURED (Research13 #137): two identical lines -> "Found 1 duplicate."
-        # and ONE curve selected. The reference CAD application leaves one member of each identical set
-        # unselected. OURS: the kept member is the FIRST in document order (the
-        # original); which member the reference CAD application keeps was not measured.
-        wanted = [name for names in groups.values() if len(names) >= 2
-                  for name in names[1:]]
-        try:
-            ctx.select_by_names(wanted)
-        except Exception:  # noqa: BLE001 -- headless stubs always provide this
-            pass
-        n = len(wanted)
-        if n == 0:
-            return "No duplicates found. Nothing added to the selection.", True
-        noun = "duplicate" if n == 1 else "duplicates"
-        objects = "object" if n == 1 else "objects"
-        return f"Found {n} {noun}. {n} {objects} added to selection.", True
+class SelDupCmd(_NativeSelectCmd):
+    name, selector = "SelDup", 18
+    description = "Select objects geometrically identical with another object in the same location."
 
 
-class SelNameCmd(Command):
-    """`SelName` -- add visible, unlocked objects matching a name pattern.
-
-    (`the command reference SelName --raw`): the scriptable command supports
-    only ``?`` and ``*`` wildcard characters.  Name matching follows this app's
-    case-insensitive object-name lookup convention; no fuzzy matching is added.
-    Each eligible document row is retained, so duplicate display names select
-    every matching object rather than being treated as an ambiguity.
-    """
-
-    name = "SelName"
-    description = "Select objects by name."
+class SelNameCmd(_NativeSelectCmd):
+    name, description, selector = "SelName", "Select objects by name.", 10
     steps = [("Object name:", TEXT)]
-    records_undo = False
-
-    def execute(self, ctx: NarwhalContext):
-        pattern = str(self.args[0]) if self.args else ""
-        if pattern == "":
-            return "SelName: no object name or pattern given", True
-
-        file = ctx.model.file
-        names = property_select.named_object_names(
-            file.Objects, pattern, normal_mode=r3.ObjectMode.Normal)
-        if not names:
-            return f"SelName: no visible, unlocked object matching {pattern!r}", True
-        return _apply_selection(ctx, names, False, "SelName")
 
 
 class SetObjectNameCmd(Command):
@@ -16965,404 +17147,86 @@ class SetObjectNameCmd(Command):
         return f"SetObjectName: named {len(objects)} {noun}", True
 
 
-class SelGroupCmd(Command):
-    """`SelGroup` -- add visible, unlocked members of an exact named group.
-
-    (`the command reference SelGroup --raw`, section
-    `the command behavior`): "The SelGroup command selects groups
-    by name."  The name lookup is exact and case-sensitive, and this command has
-    no documented options.  Selection commands add to the existing selection;
-    this command never follows overlapping groups beyond the named group.
-    """
-
-    name = "SelGroup"
-    description = "Select groups by exact name."
+class SelGroupCmd(_NativeSelectCmd):
+    name, description, selector = "SelGroup", "Select groups by exact name.", 11
     steps = [("Group name:", TEXT)]
-    records_undo = False
 
-    def execute(self, ctx: NarwhalContext):
-        supplied = str(self.args[0]) if self.args else ""
-        if not supplied:
-            return "SelGroup: no group name given", True
-
-        file = ctx.model.file
-        groups = [file.Groups.FindIndex(i) for i in range(len(file.Groups))]
-        matches = property_select.exact_group_indices(groups, supplied)
-        if not matches:
-            return f"SelGroup: group {supplied!r} was not found", True
-        if len(matches) > 1:
-            return (f"SelGroup: group name {supplied!r} is ambiguous "
-                    f"({len(matches)} matches)"), True
-
-        names = property_select.group_member_names(
-            file.Objects, matches[0], normal_mode=r3.ObjectMode.Normal)
-        if not names:
-            return (f"SelGroup: group {supplied!r} has no visible, unlocked "
-                    "members"), True
-        return _apply_selection(ctx, names, False, "SelGroup")
+    def table(self, file):
+        return [file.Groups.FindIndex(i).Name or "" for i in range(len(file.Groups))]
 
 
-class _SelUserTextCmd(Command):
-    """Shared wiring for the SelKey/SelValue family."""
-
-    records_undo = False
-    _kind = None
-    _value_prompt = None
-
-    def execute(self, ctx: NarwhalContext):
-        if self._kind == "keyvalue":
-            key = str(self.args[0]) if self.args else ""
-            value = str(self.args[1]) if len(self.args) > 1 else ""
-            if not key or not value:
-                return f"{self.name}: key and value are required", True
-        else:
-            pattern = str(self.args[0]) if self.args else ""
-            if not pattern:
-                return f"{self.name}: a pattern is required", True
-            key = pattern
-            value = None
-
-        names = property_select.user_text_object_names(
-            ctx.model.file.Objects, self._kind, key, value,
-            normal_mode=r3.ObjectMode.Normal)
-        if not names:
-            if self._kind == "keyvalue":
-                detail = f"key {key!r} and value {value!r}"
-            else:
-                detail = f"{self._kind} pattern {key!r}"
-            # MEASURED (research_preview_14 R6 SelKeyValue/SelValue): "No objects added to
-            # selection." when nothing matches.
-            return "No objects added to selection.", True
-        return _apply_selection(ctx, names, False, self.name)
-
-
-class SelKeyCmd(_SelUserTextCmd):
-    """`SelKey` -- select objects by their user attribute key.
-
-    (the command behavior): `?`, `*`, and `~`
-    wildcard characters are supported.  Hidden period-prefixed keys are still
-    read from live ObjectAttributes: command selection is not Properties listing.
-    """
-
-    name = "SelKey"
-    description = "Select objects by their user attribute key."
+class SelKeyCmd(_NativeSelectCmd):
+    name, description, selector = "SelKey", "Select objects by their user attribute key.", 12
     # DERIVED from SelKeyValue's measured "Enter text key:" (research_preview_14 R6).
     steps = [("Enter text key:", TEXT)]
-    _kind = "key"
 
 
-class SelValueCmd(_SelUserTextCmd):
-    """`SelValue` -- select objects by their user attribute value."""
-
-    name = "SelValue"
-    description = "Select objects by their user attribute value."
-    # MEASURED (research_preview_14 R6): "Enter text value:".
-    steps = [("Enter text value:", TEXT)]
-    _kind = "value"
+class SelValueCmd(_NativeSelectCmd):
+    name, description, selector = "SelValue", "Select objects by their user attribute value.", 13
+    steps = [("Enter text value:", TEXT)]  # MEASURED (research_preview_14 R6)
 
 
-class SelKeyValueCmd(_SelUserTextCmd):
-    """`SelKeyValue` -- select an exact same-row key/value pair.
-
-    help supports `?`, `*`, and `~`; the key and value predicates are
-    deliberately ANDed on one row, never ORed across the object's table.
-    """
-
-    name = "SelKeyValue"
+class SelKeyValueCmd(_NativeSelectCmd):
+    name, selector = "SelKeyValue", 14
     description = "Select objects by a same-row user attribute key and value."
     # MEASURED (research_preview_14 R6): "Enter text key:", then "Enter text value:".
     steps = [("Enter text key:", TEXT), ("Enter text value:", TEXT)]
-    _kind = "keyvalue"
 
 
-class SelLayerCmd(Command):
-    """`SelLayer` -- select all objects on a layer.
-
-    (`the command reference --raw selection_commands` -> `#SelLayer`, section
-    "Select by Object Property > By Layer"):
-
-        "The SelLayer command selects all objects on a layer."
-
-    The scriptable form takes the layer name on the command line, with the
-    syntax:
-
-        -SelLayer LayerA::Layer01   sublayer names use double colons
-        -SelLayer *                 `*` and `?` wildcards are supported
-        -SelLayer LayerA::*
-        -SelLayer Layer?01
-        -SelLayer "Layer 01"        names containing spaces are quoted
-
-    (The interactive "Pick an object in the model to specify the layer" form
-    is the GUI's job; this command takes the name form, which is also
-    the headless-testable one.) A layer name is dynamic, so it is a TEXT step
-    ("Layer name:") rather than a pre-declared option.
-
-    `execute` selects EXACTLY the objects whose `Attributes.LayerIndex` is one
-    of the layers whose name matches (case-insensitive; `*`/`?` via `fnmatch`,
-    which is the same two wildcards the reference CAD application's help names). A name that matches NO
-    layer is REFUSED by name (the explicit-refusal policy); a matched layer holding no objects
-    selects nothing and says so -- it does not look like it selected something
-    it did not. Selecting the parent name does not reach a sublayer's objects
-    (the help lists the sublayer's own name for that), matching the syntax rather than inventing parent-inclusion.
-    """
-
-    name = "SelLayer"
-    description = "Select all objects on a layer."
+class SelLayerCmd(_NativeSelectCmd):
+    name, description, selector = "SelLayer", "Select all objects on a layer.", 15
     steps = [("Layer name:", TEXT)]
-    records_undo = False        # selection is not a document change
 
-    def execute(self, ctx: NarwhalContext):
-        import fnmatch
-
-        raw = (self.args[0] if self.args else "").strip()
-        if len(raw) >= 2 and raw.startswith('"') and raw.endswith('"'):
-            raw = raw[1:-1]                 # names with spaces are quoted
-        if not raw:
-            return "SelLayer: no layer name given", True
-
-        layers = list(ctx.model.file.Layers)
-        pattern = raw.lower()
-        matches = [i for i, layer in enumerate(layers)
-                   if fnmatch.fnmatchcase((layer.Name or "").lower(), pattern)]
-        if not matches:
-            have = ", ".join(layer.Name or "?" for layer in layers)
-            return (f"SelLayer: no layer matching {raw!r} "
-                    f"(the document has: {have})"), True
-
-        wanted = []
-        for fobj in ctx.model.file.Objects:
-            nm = fobj.Attributes.Name
-            if not nm:
-                continue
-            if int(fobj.Attributes.LayerIndex) in matches:
-                wanted.append(nm)
-        try:
-            ctx.select_by_names(wanted)
-        except Exception:  # noqa: BLE001 -- headless stubs always provide this
-            pass
-        n = len(wanted)
-        noun = "object" if n == 1 else "objects"
-        which = ", ".join(layers[i].Name or "?" for i in sorted(matches))
-        return f"SelLayer: {n} {noun} selected on {which}", True
+    def table(self, file):
+        return [layer.Name or "" for layer in file.Layers]
 
 
-def _apply_selection(ctx, names, deselect: bool, base: str):
-    """Select `names`, honouring `DeselectOthersBeforeSelect`.
+class _SelHistoryCmd(_NativeSelectCmd):
+    """SelLast / SelPrev: the host supplies its selection history, Rust decides."""
 
-    With `deselect` (the `DeselectOthersBeforeSelect` option, Yes), the
-    new set REPLACES the current selection. Without it (the default, No), the
-    new set is APPENDED to whatever is already selected -- the two are unioned
-    in name order, existing first, so the user's current picks keep their order
-    and the freshly-named objects are added after them. The selection is applied
-    through `ctx.select_by_names`, the single choke point that also records the
-    change for `SelPrev`.
-    """
-    current = []
-    getter = getattr(ctx, "selected_objects", None)
-    if callable(getter):
-        try:
-            current = [o.name for o in getter()]
-        except Exception:  # noqa: BLE001 -- headless: no current selection
-            current = []
-    if deselect:
-        wanted = [str(n) for n in names]
-    else:
-        seen = {str(c).lower() for c in current}
-        wanted = [str(c) for c in current]
-        wanted += [str(n) for n in names if str(n).lower() not in seen]
-    try:
-        found = ctx.select_by_names(wanted)
-    except Exception:  # noqa: BLE001 -- headless stubs always provide this
-        found = list(wanted)
-    # MEASURED (research_all_13 #142, #148): "1 curve added to selection.".
-    return _added_to_selection(ctx, [str(n) for n in names],
-                               [] if deselect else current), True
-
-
-class SelLastCmd(Command):
-    """`SelLast` -- select the last created objects.
-
-    (`the command reference --raw selection_commands` -> `#SelLast`, section
-    "Select Objects > Last Created Objects"):
-
-        "The SelLast command selects the last changed objects, including
-         importing objects."
-
-    Option: `DeselectOthersBeforeSelect` (a Yes/No TOGGLE). When Yes, the last
-    created objects REPLACE the current selection; when No (the default), they
-    are APPENDED to it.
-
-    "Last created" is state the document cannot tell us -- it only shows the
-    current objects, not which were just added by a drawing command -- so it is
-    recorded in `selection_state` as objects are created through
-    `add_geometry` (the single choke point for creation). `SelLast` selects
-    EXACTLY that set. If nothing has been created this session it is REFUSED by
-    name (the explicit-refusal policy): an empty "last created" set is not a thing to select.
-
-    (flagged): the wording is "last changed objects, INCLUDING
-    IMPORTING objects". Imported-via-Open objects are NOT recorded here (they
-    arrive from a file, not from `add_geometry`), so this implementation
-    covers app-created objects only. That is the honest, testable subset; the
-    import route is a separate concern and is not silently pretended to.
-    """
-
-    name = "SelLast"
-    description = "Select the last created objects."
-    steps = []
-    records_undo = False        # selection is not a document change
     options = (
         opts.Option("DeselectOthersBeforeSelect", opts.TOGGLE, default=False,
-                    help="When Yes, replace the current selection with the "
-                         "last created objects; when No (default), add them "
-                         "to it."),
+                    help="When Yes, replace the current selection; when No (default), "
+                         "add to it."),
     )
 
     def unknown_option_message(self, text: str):
         return (f"{self.name}: unknown option {text!r} "
                 f"(option: DeselectOthersBeforeSelect)")
 
-    def execute(self, ctx: NarwhalContext):
-        created = selection_state.last_batch(ctx.model)
-        if not created:
-            return ("SelLast: nothing has been created this session to select "
-                    "(the 'last created objects' set is empty)"), True
-        deselect = bool(self.opt.get("DeselectOthersBeforeSelect"))
-        return _apply_selection(ctx, created, deselect, "SelLast")
+    def arguments(self, ctx):
+        history = self.history(ctx.model)
+        flag = "1" if self.opt.get("DeselectOthersBeforeSelect") else "0"
+        return [] if history is None else [flag, *map(str, history)]
 
 
-class SelPrevCmd(Command):
-    """`SelPrev` -- re-select the previous selection set.
-
-    (`the command reference --raw selection_commands` -> `#SelPrev`, section
-    "Select Objects > Previous Selection"):
-
-        "The SelPrev command re-selects the previous selection set of objects
-         or sub-objects."
-
-    Option: `DeselectOthersBeforeSelect` (a Yes/No TOGGLE). When Yes, the
-    previous set REPLACES the current selection; when No (the default), it is
-    APPENDED to it.
-
-    The "previous selection" is state the document cannot tell us at all -- a
-    selection is not in the document, it is a view of it -- so it is recorded
-    in `selection_state` as the selection changes: the OLD current set becomes
-    the new "previous" every time `select_by_names` runs (the single choke
-    point for selection changes). `SelPrev` re-selects that set.
-
-    With no prior selection there is nothing to re-select, so it is REFUSED by
-    name (the explicit-refusal policy) -- an empty "previous" is not a thing to select.
-    """
-
-    name = "SelPrev"
-    description = "Re-select the previous selection set."
-    steps = []
-    records_undo = False        # selection is not a document change
-    options = (
-        opts.Option("DeselectOthersBeforeSelect", opts.TOGGLE, default=False,
-                    help="When Yes, replace the current selection with the "
-                         "previous selection; when No (default), add it to "
-                         "it."),
-    )
-
-    def unknown_option_message(self, text: str):
-        return (f"{self.name}: unknown option {text!r} "
-                f"(option: DeselectOthersBeforeSelect)")
-
-    def execute(self, ctx: NarwhalContext):
-        prev = selection_state.previous_selection(ctx.model)
-        if prev is None:
-            return ("SelPrev: there is no previous selection to re-select "
-                    "(a selection has never been made)"), True
-        deselect = bool(self.opt.get("DeselectOthersBeforeSelect"))
-        return _apply_selection(ctx, prev, deselect, "SelPrev")
+class SelLastCmd(_SelHistoryCmd):
+    name, description, selector = "SelLast", "Select the last created objects.", 16
+    history = staticmethod(selection_state.last_batch)
 
 
-def _selection_noun(geom, count):
-    """The reference CAD application's object noun for a selection count. MEASURED (research_all_13 note 138):
-    "3 curves added to selection."; the other nouns are OURS (the reference CAD application's own type names)."""
-    if isinstance(geom, r3.Curve):
-        noun = "curve"
-    elif isinstance(geom, r3.Brep):
-        noun = "surface" if len(geom.Faces) == 1 else "polysurface"
-    elif isinstance(geom, r3.Extrusion):
-        noun = "extrusion"
-    elif isinstance(geom, r3.Mesh):
-        noun = "mesh"
-    elif isinstance(geom, r3.Point):
-        noun = "point"
-    else:
-        noun = "object"
-    if count == 1:
-        return noun
-    return "meshes" if noun == "mesh" else noun + "s"
+class SelPrevCmd(_SelHistoryCmd):
+    name, description, selector = "SelPrev", "Re-select the previous selection set.", 17
+    history = staticmethod(selection_state.previous_selection)
 
 
-def _added_to_selection(ctx, names, before=()):
-    """The selection report for the objects in `names` that were NOT already selected.
+class SelectCmd(_NativeSelectCmd):
+    """`Select` -- MEASURED (research_all_13 note 138): "Select objects:"; `All` adds every
+    selectable object and the prompt stays open until Enter. Rust answers each word."""
 
-    MEASURED (research_all_13 #134, #136, #138, #142, #148, #150): "3 curves added to
-    selection.", "1 surface added to selection.", "No objects added to selection.". Mixed
-    kinds use "objects" (OURS)."""
-    prior = {n.lower() for n in before}
-    new = [n for n in names if n.lower() not in prior]
-    lookup = getattr(ctx, "geom_by_name", None)
-    if not callable(lookup):
-        if not new:
-            return "No objects added to selection."
-        return f"{len(new)} object{'s' if len(new) != 1 else ''} added to selection."
-    geoms = [g for g in (lookup(n) for n in new) if g is not None]
-    if not geoms:
-        return "No objects added to selection."
-    if len({_selection_noun(g, 1) for g in geoms}) == 1:
-        return f"{len(geoms)} {_selection_noun(geoms[0], len(geoms))} added to selection."
-    return f"{len(geoms)} objects added to selection."
-
-
-class SelectCmd(Command):
-    """`Select` -- MEASURED (research_all_13 note 138): the prompt is "Select objects:";
-    typing `All` selects every selectable object ("3 curves added to selection.") and the
-    prompt STAYS open until Enter. A typed object name adds that object. `None` clears
-    the selection (OURS: the reference CAD application's selection keyword, not measured in this command)."""
-
-    name = "Select"
+    name, selector = "Select", 19
     description = "Select objects: All, None, or object names; Enter when done."
     steps = [("Select objects:", OBJECTS_MULTI)]
-    records_undo = False        # selection is not a document change
-
-    def _selected_names(self, ctx):
-        getter = getattr(ctx, "selected_objects", None)
-        return [o.name for o in (getter() or [])] if callable(getter) else []
 
     def begin(self, ctx):
-        # OURS, unchanged from the earlier app: Select starts from an empty selection.
-        # How the reference CAD application treats a PRIOR selection was not measured;
-        # within one run every answer adds to the selection ("added to selection").
         selector = getattr(ctx, "select_by_names", None)
         if callable(selector):
             selector([])
-        return super().begin(ctx)
-
-    def _added_message(self, ctx, names):
-        return _added_to_selection(ctx, names)
+        return Command.begin(self, ctx)
 
     def _feed_objects_multi_step(self, text, ctx):
-        word = (text or "").strip()
-        if not word:
-            return None, True
-        current = self._selected_names(ctx)
-        if word.lower() == "all":
-            candidates = [f.Attributes.Name for f in ctx.model.file.Objects
-                          if f.Attributes.Name and f.Attributes.Mode == r3.ObjectMode.Normal]
-        elif word.lower() == "none":
-            ctx.select_by_names([])
-            return None, False
-        else:
-            if ctx.geom_by_name(word) is None:
-                return f"No object named {word!r}", False
-            candidates = [word]
-        added = [n for n in candidates if n not in current]
-        ctx.select_by_names(current + added)
-        return self._added_message(ctx, added), False
+        apply, line, _names, _found, _report = self._native(ctx, [text or ""])
+        return line, apply == native_command.APPLY_NONE and line is None
 
     def execute(self, ctx: NarwhalContext):
         return None, True
@@ -18767,7 +18631,7 @@ class PipeCmd(Command):
 
 def _build_registry():
     cmds: dict[str, Command] = {}
-    for cls in [LineCmd, PointCmd, PointsCmd, CircleCmd, PolylineCmd, LinesCmd,
+    for cls in [_NativeLineCmd, PointCmd, PointsCmd, CircleCmd, PolylineCmd, LinesCmd,
                 CurveCmd, HandleCurveCmd,
                 InterpCrvCmd, CurveThroughPolylineCmd, CurveThroughPtCmd,
                 CurveThroughSrfControlPtCmd, TweenCurvesCmd,

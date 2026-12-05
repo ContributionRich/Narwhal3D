@@ -2,15 +2,13 @@
 
 MEASURED: v4's #command is an HTML input; submission/completion/history are
 separate key handlers. OURS: this adapter delegates editing to TextField.
-Python is intentional UI glue over passed Blender events and the existing
-pure text model; no bpy import, global keymap, focus ownership or drawing.
+Rust decides routing (#211, native/ui_core/ROUTING.md). Python stays only for
+ctypes, the Blender event object and the TextField owner: it snapshots, executes.
 
-Call ``handle(event, app_text, clipboard)`` early in modal, AFTER main's focus
-and capture gates. In particular main must gate Ctrl+A/C/X/V to the field so
-unfocused document copy/paste/select-all keep working. None means unhandled;
-otherwise assign result['text'] to the app and consume the event. A 'clipboard'
-key means write that string to the clipboard; its absence means leave it alone.
-Request redraw even when only the caret/selection changed.
+``route(event, bits)`` returns the Rust decision. ``edit(route, event, text,
+clipboard)`` returns None for a non-edit action, else assign result['text'] and
+consume the event; a 'clipboard' key is the string to write to the clipboard.
+Redraw even when only the caret/selection changed. ``handle`` = focused edits.
 
 ``sync(app_text)`` returns the persistent TextField for drawing/click placement:
 ``field.caret`` is a Python string index and ``field.selection()`` is (lo, hi)
@@ -19,11 +17,172 @@ Echo returned text back before the next call. An external text change resets
 the caret to the end and clears selection, once; identical text preserves both.
 Identical external assignments are indistinguishable from no change.
 """
+import ctypes as C
+import sys
+import unicodedata
+from typing import NamedTuple
+
 from .textfield import TextField
 
 
 _field = TextField(multiline=False)
 _last_text = ""
+
+# Rust ConsoleAction codes (native/ui_core/src/routing.rs).
+(PASS_THROUGH, SUBMIT, REPEAT_LAST, ESCAPE, TAB, SELECT_ALL, COPY, CUT, PASTE, LEFT,
+ RIGHT, HOME, END, BACKSPACE, DELETE, INSERT, UP, DOWN, TRIM_LAST, UNDO, REDO,
+ APPEND_ASCII) = range(22)
+FOCUSED, HAS_TEXT, NONBLANK, ACTIVE_COMMAND, LAST_COMMAND, TAIL = 1, 2, 4, 8, 16, 32
+
+
+class _Reply(C.Structure):
+    _fields_ = [("action", C.c_uint32), ("flags", C.c_uint32)]
+
+
+class Route(NamedTuple):
+    action: int
+    select: bool
+    source: str | None  # "unicode" / "ascii": the payload Insert/AppendAscii types
+    shift: bool
+
+
+# Modal ABI 1 stage kinds (routing.rs / modal_ffi.rs) and owner snapshot bits.
+(CANCEL_EXIT, OFFER_POPUPS, FIELD, LAYER_ROW, FLYOUT, DOCK, CAPTURE, PRINT_MOVE, PRINT_RELEASE,
+ PRINT_POINTER, CONSOLE, PENDING_MENU, POINTER) = range(1, 14)
+OWNERS = ("exit_confirm", "layer_rename", "layer_search", "flyout", "ai_drag", "ai_focus",
+          "bug_drag", "bug_focus", "print_dialog", "gumball", "relocate", "cp_drag",
+          "trim_drag", "sel_drag", "pending_menu")
+FIELDS = ("layer_rename", "layer_search", "ai", "bug", "print")
+FIELD_KINDS = ("enter", "submit", "esc", "tab", "insert", "back", "delete", "left", "right", "up",
+               "down", "home", "end", "select_all", "copy", "cut", "paste", "char", "char", None)
+CAPTURES = ("ai_drag", "bug_drag", "gumball", "relocate", "cp_drag", "trim", "selection")
+STEPS = ("move", "end", "alt_press", "alt_release", "shift_change", "cancel", "swallow_release")
+_PLAN_CAPACITY = 12
+
+_route_fn = None
+_plan_fn = None
+
+
+class _Stage(C.Structure):
+    _fields_ = [("kind", C.c_uint32), ("detail", C.c_uint32)]
+
+
+def _plan_binding():
+    global _plan_fn
+    if _plan_fn is None:
+        lib = TextField.__init__.__globals__["library"]()
+        try:
+            lib.narwhal_ui_modal_abi.restype = C.c_uint32
+            if lib.narwhal_ui_modal_abi() != 1:
+                raise RuntimeError("modal ABI mismatch")
+            fn = lib.narwhal_ui_modal_plan
+        except AttributeError as exc:
+            raise RuntimeError("required native UI modal ABI 1 is unavailable") from exc
+        fn.argtypes = [C.c_char_p, C.c_size_t, C.c_char_p, C.c_size_t, C.c_void_p, C.c_size_t,
+                       C.c_void_p, C.c_size_t, C.c_uint32, C.c_uint32, C.c_uint32,
+                       C.POINTER(_Stage), C.c_size_t, C.POINTER(C.c_size_t)]
+        fn.restype = C.c_uint32
+        _plan_fn = fn
+    return _plan_fn
+
+
+def _binding():
+    """Bind the route export from the one ui_core library the editor already loaded."""
+    global _route_fn
+    if _route_fn is None:
+        # The loader module that defined TextField (it may be file-path loaded).
+        lib = TextField.__init__.__globals__["library"]()
+        try:
+            lib.narwhal_ui_route_abi.restype = C.c_uint32
+            if lib.narwhal_ui_route_abi() != 1:
+                raise RuntimeError("route ABI mismatch")
+            fn = lib.narwhal_ui_route_console
+        except AttributeError as exc:
+            raise RuntimeError("required native UI route ABI 1 is unavailable") from exc
+        fn.argtypes = [C.c_char_p, C.c_size_t, C.c_char_p, C.c_size_t, C.c_void_p, C.c_size_t,
+                       C.c_void_p, C.c_size_t, C.c_uint32, C.c_uint32, C.POINTER(_Reply), C.c_size_t]
+        fn.restype = C.c_uint32
+        _route_fn = fn
+    return _route_fn
+
+
+def _points(text):
+    data = (text or "").encode("utf-32-le" if sys.byteorder == "little" else "utf-32-be",
+                               "surrogatepass")
+    count = len(data) // 4
+    return ((C.c_uint32 * count).from_buffer_copy(data) if count else None), count
+
+
+def snapshot(*, focused, text, active, last, tail=False):
+    """The five console booleans Rust reads (plus the modal-tail stage bit)."""
+    return (FOCUSED * bool(focused) | HAS_TEXT * bool(text) | NONBLANK * bool(text.strip())
+            | ACTIVE_COMMAND * bool(active) | LAST_COMMAND * bool(last) | TAIL * bool(tail))
+
+
+def _event_args(event):
+    key = str(getattr(event, "type", "")).encode("ascii", "replace")
+    value = str(getattr(event, "value", "")).encode("ascii", "replace")
+    uni, uni_n = _points(getattr(event, "unicode", ""))
+    asc, asc_n = _points(getattr(event, "ascii", ""))
+    flags = (1 * bool(getattr(event, "ctrl", False)) | 2 * bool(getattr(event, "shift", False))
+             | 4 * bool(getattr(event, "alt", False)) | 8 * bool(getattr(event, "oskey", False))
+             | 16 * bool(getattr(event, "is_repeat", False))
+             | 32 * (unicodedata.unidata_version == "16.0.0"))
+    return key, len(key), value, len(value), uni, uni_n, asc, asc_n, flags
+
+
+def route(event, bits):
+    """Snapshot one Blender event and return Rust's console route."""
+    out = _Reply()
+    if _binding()(*_event_args(event), bits, C.byref(out), C.sizeof(out)) != 0 \
+            or out.action > APPEND_ASCII:
+        raise RuntimeError("native console route rejected the event snapshot")
+    return Route(out.action, bool(out.flags & 1),
+                 "unicode" if out.flags & 2 else "ascii" if out.flags & 4 else None,
+                 bool(out.flags & 8))
+
+
+def owner_bits(**live):
+    """Pack the live modal owners (names in OWNERS) for the Rust plan."""
+    unknown = set(live) - set(OWNERS)
+    if unknown:
+        raise ValueError(f"unknown modal owners {sorted(unknown)}")
+    return sum(1 << i for i, name in enumerate(OWNERS) if live.get(name))
+
+
+def plan(event, owners, bits):
+    """Rust's ordered owner stages for one event: {kind: detail} (each kind once)."""
+    out, count = (_Stage * _PLAN_CAPACITY)(), C.c_size_t()
+    if _plan_binding()(*_event_args(event), owners, bits, out, _PLAN_CAPACITY,
+                       C.byref(count)) != 0 or not 0 < count.value <= _PLAN_CAPACITY:
+        raise RuntimeError("native modal plan rejected the event snapshot")
+    return {out[i].kind: out[i].detail for i in range(count.value)}
+
+
+def field_edit(stages, event, clipboard):
+    """(field, kind, ch) for a planned Field stage, else None. kind None = swallow.
+
+    ``clipboard`` is a zero-argument callable, called only for a planned paste."""
+    detail = stages.get(FIELD)
+    if detail is None:
+        return None
+    field, code = FIELDS[detail >> 8], detail & 255
+    kind = FIELD_KINDS[code]
+    if kind == "paste":
+        ch = clipboard() or ""
+        if field == "layer_search":  # the filter takes the first line only
+            ch = (ch.splitlines() or [""])[0]
+    elif kind == "char":
+        ch = event.unicode if code == 17 else event.ascii
+    else:
+        ch = (getattr(event, "ascii", "") or "") if field == "print" else ""
+    return field, kind, ch
+
+
+def capture(stages):
+    """(gesture, step) for a planned Capture stage, else (None, None)."""
+    detail = stages.get(CAPTURE)
+    return (None, None) if detail is None else (CAPTURES[detail >> 8], STEPS[detail & 255])
 
 
 def sync(text: str) -> TextField:
@@ -35,57 +194,45 @@ def sync(text: str) -> TextField:
     return _field
 
 
-def handle(event, text: str, clipboard: str):
-    """Return None or {'text': str, 'consumed': True, ['clipboard': str]}.
+def edit(decision, event, text: str, clipboard: str):
+    """Execute an editing route on the field: None or {'text', 'consumed'[, 'clipboard']}.
 
-    Only PRESS events edit (including Blender repeat presses). Ctrl+A/C/X/V
-    are the only Ctrl combinations handled. Alt/OS-key shortcuts pass through.
-    Unicode is preferred; ASCII is used only when Unicode is absent/empty.
     Paste uses TextField's normalization: CRLF/CR/LF and tabs become spaces,
     other nonprintable controls are removed. Empty copy/cut keeps the clipboard.
     """
     global _last_text
     field = sync(text)
-    if getattr(event, "value", None) != "PRESS":
+    action, select = decision.action, decision.select
+    if not SELECT_ALL <= action <= INSERT:
         return None
-    key = getattr(event, "type", "")
-    if key in {"RET", "NUMPAD_ENTER", "TAB", "ESC", "UP_ARROW", "DOWN_ARROW"}:
-        return None
-    if getattr(event, "alt", False) or getattr(event, "oskey", False):
-        return None
-
     result = {"consumed": True}
-    if getattr(event, "ctrl", False):
-        if key == "A":
-            field.select_all()
-        elif key in {"C", "X"}:
-            selected = field.selected_text()
-            if selected:
-                result["clipboard"] = field.cut() if key == "X" else selected
-        elif key == "V":
-            field.insert(clipboard)
-        else:
-            return None
+    if action == SELECT_ALL:
+        field.select_all()
+    elif action in (COPY, CUT):
+        selected = field.selected_text()
+        if selected:
+            result["clipboard"] = field.cut() if action == CUT else selected
+    elif action == PASTE:
+        field.insert(clipboard)
+    elif action == LEFT:
+        field.move(-1, select=select)
+    elif action == RIGHT:
+        field.move(1, select=select)
+    elif action == HOME:
+        field.home(select=select)
+    elif action == END:
+        field.end(select=select)
+    elif action == BACKSPACE:
+        field.backspace()
+    elif action == DELETE:
+        field.delete()
     else:
-        shift = getattr(event, "shift", False)
-        if key == "LEFT_ARROW":
-            field.move(-1, select=shift)
-        elif key == "RIGHT_ARROW":
-            field.move(1, select=shift)
-        elif key == "HOME":
-            field.home(select=shift)
-        elif key == "END":
-            field.end(select=shift)
-        elif key == "BACK_SPACE":
-            field.backspace()
-        elif key == "DEL":
-            field.delete()
-        else:
-            chars = getattr(event, "unicode", "") or getattr(event, "ascii", "")
-            if not chars or not chars.isprintable():
-                return None
-            field.insert(chars)
-
+        field.insert(getattr(event, decision.source))
     result["text"] = field.text
     _last_text = field.text
     return result
+
+
+def handle(event, text: str, clipboard: str):
+    """Focused-field compatibility entry: editing actions only (see ``edit``)."""
+    return edit(route(event, FOCUSED | TAIL), event, text, clipboard)

@@ -31,6 +31,8 @@ exclusively; missing/invalid ui_core fails explicitly, with no Python fallback.
 """
 from __future__ import annotations
 
+from .native_popup import ReleaseEscrow
+
 
 FONT_SIZE = 12.0
 ROW_HEIGHT = 22.0
@@ -64,8 +66,8 @@ def _make_model(window_size, scale=1.0, measure=None):
 _model = None
 _window = None
 _handlers = []
-# Emergency-only escrow after an owner fails. Normal guards remain Rust-owned.
-_failure_releases = set()
+# Emergency-only escrow after an owner fails. Its policy is Rust (ReleaseGuard).
+_failure_releases = ReleaseEscrow()
 
 
 def _report_failure(exc):
@@ -78,12 +80,15 @@ def _report_failure(exc):
         print(message, file=sys.stderr)
 
 
-def _detach_failed(model, releases, exc):
+def _detach_failed(model, releases, exc, event=None, was_open=False):
     global _model
     # An activation callback may have published a replacement before raising.
     if _model is model:
         _model = None
-        _failure_releases.update(releases)
+        try:
+            _failure_releases.adopt(releases, event, was_open)
+        except Exception as escrow_exc:
+            _report_failure(escrow_exc)
     try:
         model.dispose()
     except Exception:
@@ -166,11 +171,7 @@ def handle_event(event, context=None):
             context = bpy.context
         if context.window != _window:
             return False
-    guarded = event.type in _failure_releases
-    if event.value == 'RELEASE':
-        _failure_releases.discard(event.type)
-    if event.type == 'WINDOW_DEACTIVATE':
-        _failure_releases.clear()
+    guarded = _failure_releases.filter(event.type, event.value)
     model = _model
     if model is None:
         return guarded
@@ -185,15 +186,8 @@ def handle_event(event, context=None):
         return model.handle_event(event) or guarded
     except Exception as exc:
         # The failing press itself also belongs to the popup, even when resize
-        # failed before Rust saw it. Do not pass it (or its release) to a picker.
-        if event.value == 'RELEASE':
-            releases.discard(event.type)
-        elif was_open and event.value in {'PRESS', 'DOUBLE_CLICK'} and not (
-                event.type.startswith(('TIMER', 'WHEEL')) or event.type in {
-                    'WINDOW_DEACTIVATE', 'MOUSEMOVE', 'INBETWEEN_MOUSEMOVE',
-                    'TRACKPADPAN', 'TRACKPADZOOM', 'MOUSEROTATE', 'MOUSESMARTZOOM'}):
-            releases.add(event.type)
-        _detach_failed(model, releases, exc)
+        # failed before Rust saw it. Rust decides what is escrowed (ReleaseGuard).
+        _detach_failed(model, releases, exc, event, was_open)
         return True
     finally:
         if event.type not in {'TIMER', 'TIMER0', 'TIMER1', 'TIMER2'}:

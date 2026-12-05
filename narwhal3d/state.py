@@ -5,6 +5,7 @@ operator context) can read it cheaply every frame.
 """
 from __future__ import annotations
 
+import copy
 import sys
 
 import rhino3dm as r3  # noqa: F401  (re-exported for convenience)
@@ -16,30 +17,11 @@ from .command_transcript import Transcript
 # so importing it here is safe everywhere; AppState keeps it in step with the
 # model's rhino3dm layers (which objects reference by index).
 from .layers import LayerTree
-# the reference CAD application completes a partly typed command name ("As soon as you have typed
-# enough letters to uniquely identify the command, the ... command automatically
-# completes" -- user_interface/cad_window.htm). `cmdbar` owns that ranking and
-# is pure/bpy-free, so resolving here keeps one definition of "best match".
-from . import cmdbar
-
-# the reference CAD application's default command aliases, represented as a pure table. `alias_table` is
-# bpy-free (no rhino3dm, no bpy), so importing it here is safe in every
-# environment. The table is consulted LAST -- only when a typed name is not a
-# command AND does not autocomplete to one -- so it can never shadow a real
-# command name or the command bar's prefix completion.
-try:
-    from . import alias_table
-except ImportError:  # the module is absent -> no aliases, which is honest
-    alias_table = None
-# NOTE: only ImportError is caught. A *broken* table (a macro that does not
-# parse) raises ValueError from alias_table and must stay LOUD -- swallowing it
-# would disable all aliases invisibly.
-
-#: Commands that never become the Enter/Space/right-click repeat target. MEASURED
-#: (options/general): the reference application has a "Never repeat these commands"
-#: list; its default contents are not documented. OURS: the user asked that Undo, Redo
-#: and Delete never be repeated by a right-click.
-NEVER_REPEAT = frozenset({"undo", "redo", "delete"})
+# Command names, default aliases and their resolution order live in the native
+# command catalog (native/command_core/src/catalog.rs, #204); there is no Python
+# fallback. `native_command` only marshals its records.
+from . import native_command
+from . import native_document_adapter
 
 
 class AppState:
@@ -183,182 +165,22 @@ class AppState:
         return ""
 
     def resolve_command(self, name: str):
-        """A typed command name -> (key, class), in the reference CAD application's priority order.
+        """A typed command name -> ``(key, command)``, or ``(None, None)``.
 
-        the reference CAD application: *"As soon as you have typed enough letters to uniquely identify the
-        command, the Circle command automatically completes. Press the Enter key
-        or click the command name on the auto-complete list."*
-        (user_interface/cad_window.htm)
-
-        Resolution is ordered, and fuzzy matching comes last. Try, in this
-        order:
-
-          1. an exact command name (case-insensitive),
-          2. an exact alias (one whose target we implement),
-          3. a unique prefix match -- cmdbar.autocomplete (prefix-only, as before),
-          4. only then the best fuzzy match, and ONLY when it is unambiguous
-             (a single candidate); an ambiguous fuzzy input resolves to nothing
-             rather than guessing.
-
-        Returns ``(None, None)`` when nothing matches (or the fuzzy match is
-        ambiguous).
-
-        Keeping aliases ahead of prefix matching means `m`
-        runs Move (the alias) rather than Mirror (a prefix neighbour), matching
-        real the reference CAD application, where `M` is the alias for `!_Move`.
+        The native catalog resolves it in the reference CAD application's order
+        (exact name, implemented alias, best prefix, then a single unambiguous fuzzy
+        match), so ``m`` runs the Move alias rather than its prefix neighbour Mirror.
+        A catalogued command that is unavailable has no instance here either.
         """
-        key = (name or "").strip().lower()
-        if not key:
+        entry = native_command.catalog_resolve(name)
+        if entry is None or entry.executor == native_command.EXECUTOR_UNAVAILABLE:
             return None, None
-        # 1. exact command name (case-insensitive)
-        cmd_cls = COMMANDS.get(key)
-        if cmd_cls is not None:
-            return key, cmd_cls
-        names = sorted(c.name for c in COMMANDS.values())
-        # 2. exact alias, ahead of prefix matching. Only an alias whose
-        #    target we actually implement is returned; an unimplemented target
-        #    reports "not implemented yet" (rule 4) rather than leaking here.
-        if alias_table is not None:
-            alias = alias_table.resolve_alias(key)
-            if alias is not None and alias.implemented:
-                return alias.command.lower(), COMMANDS.get(alias.command.lower())
-        # 3. unique prefix match -- today's autocomplete, left prefix-only
-        #    (ui.py relies on it for inline Tab completion; its docstring
-        #    records why the fuzzy fallback must not live here).
-        best = cmdbar.autocomplete(key, names)
-        if best is not None:
-            return best.lower(), COMMANDS.get(best.lower())
-        # 4. best fuzzy match, LAST. Only when unambiguous (a single inexact
-        #    candidate): an ambiguous fuzzy input resolves to nothing rather than
-        #    guessing. The exact-prefix list is empty here (step 3 already
-        #    established no command starts with the key), so only inexact is used.
-        _exact, inexact = cmdbar.fuzzy_matches(key, names)
-        if len(inexact) == 1:
-            only = inexact[0]
-            return only.lower(), COMMANDS.get(only.lower())
-        return None, None
-
-    def alias_inline_options(self, name: str) -> str:
-        """The options baked into an alias, as a string to feed the command.
-
-        the reference CAD application aliases are macros that already carry their options:
-        ``ZE`` is ``' _Zoom _Extents``. When a user types ``ZE``, the command
-        must behave as if ``Zoom Extents`` were typed, not run Zoom's default.
-        Returns ``""`` when the name is not an implemented alias (or the alias
-        carries no options), so the caller treats it exactly as before.
-        """
-        if alias_table is None or not name:
-            return ""
-        alias = alias_table.resolve_alias(name.strip().lower())
-        if alias is None or not alias.implemented or not alias.options:
-            return ""
-        return " ".join(alias.options)
+        command = COMMANDS.get(entry.key)
+        return (entry.key, command) if command is not None else (None, None)
 
     def start_command(self, name: str, rest: str | None = None):
-        """Start a command by (case-insensitive) name. Returns message or None.
-
-        `rest` is anything typed after the command name on the same line -- an
-        inline first argument (``Sphere 0,0,0``) or a command-line option
-        (``Zoom Selected``). It matters that this is handled HERE rather than
-        after ``begin()``: a zero-step command runs immediately in ``begin()``,
-        so feeding the remainder afterwards would be too late and
-        ``Zoom Selected`` would silently perform the default Extents instead
-        by the option framework.
-        """
-        # the reference CAD application's convention (MEASURED, user_interface: a leading hyphen runs the command-line
-        # version of a dialog command): `Units` opens the window, `-Units` the prompts.
-        # The UI registers the window in `dialog_openers`; headless there is none, so
-        # the command line runs either way.
-        scripted = bool(name) and name.startswith("-") and len(name) > 1
-        if scripted:
-            name = name[1:]
-        key, cmd_cls = self.resolve_command(name)
-        if cmd_cls is None:
-            self.log(self.alias_message(name) or f"Unknown command: {name!r}  (type Help)")
-            return None
-        opener = None if scripted else self.dialog_openers.get(key)
-        if opener is not None and not (rest or "").strip():
-            try:
-                if opener():
-                    if key not in NEVER_REPEAT:
-                        self.last_command = name
-                    return None
-            except Exception as e:  # noqa: BLE001
-                self.log(f"{name}: the window could not open ({e!r}); using the "
-                         f"command line")
-        # An alias expands to a command with options already chosen
-        # (``ZS`` -> ``Zoom Selected``). Merge those with anything the user also
-        # typed inline (``ZS`` -> ``Selected``), so the alias is honoured exactly
-        # as the reference CAD application runs its macro. A plain command name contributes nothing here.
-        rest = (rest or "").strip()
-        alias_opts = self.alias_inline_options(name).strip()
-        if alias_opts and rest:
-            rest = f"{alias_opts} {rest}"
-        elif alias_opts:
-            rest = alias_opts
-        # fresh instance per invocation so state never leaks between runs
-        import copy
-
-        cmd = copy.deepcopy(cmd_cls)
-        self.active_command = cmd
-        # remembered for Enter/Space/right-click repeat; store the canonical key. A
-        # never-repeat command keeps the PREVIOUS command as the repeat target.
-        if key not in NEVER_REPEAT:
-            self.last_command = key
-        self.input_buffer = ""
-        self.log(f"{cmd.name}: {cmd.description}")
-
-        if rest:
-            # Let the command consume the inline token itself: feed() resolves
-            # options first, then falls through to the ordinary step logic.
-            try:
-                # An alias macro is a SEQUENCE of tokens (ZSA = '_Zoom _All _Selected),
-                # each answered in turn as the reference CAD application plays the macro; fed as one line,
-                # "All Selected" matched no option and the alias did nothing.
-                lead = alias_opts.split()[:-1] if alias_opts else []
-                message, done = None, False
-                for token in lead:
-                    message, done = cmd.feed(token, self.ctx)
-                    if done:
-                        break
-                    if message:
-                        self.log(message)
-                    message = None
-                if not done:
-                    message, done = cmd.feed(rest[len(" ".join(lead)):].strip(),
-                                             self.ctx)
-            except ValueError as e:
-                self.log(f"Bad input: {e}")
-                self.active_command = None
-                return None
-            except Exception as e:  # noqa: BLE001
-                self.log(f"Error: {e!r}")
-                self.active_command = None
-                return None
-        else:
-            # zero-step commands run immediately on the naming Enter (the reference CAD application style)
-            message, done = cmd.begin(self.ctx)
-
-        if message:
-            self.log(message)
-        if done:
-            self.active_command = None
-        return None
-
-    def alias_message(self, name: str):
-        """The honest line for a typed alias we cannot run, else None.
-
-        An alias pointing at a command we have not built says so
-        plainly ("not implemented yet") instead of reading as a typo. Returns
-        None for names that are not aliases at all, so the caller falls back to
-        the ordinary Unknown-command message.
-        """
-        if alias_table is None or not name:
-            return None
-        alias = alias_table.resolve_alias(name.strip().lower())
-        if alias is None:
-            return None
-        return alias.message if not alias.implemented else None
+        """Start a command by name; `rest` is what was typed after it on the line."""
+        self._drive(native_command.START, name, rest)
 
     def feed_line(self, text: str):
         """Feed one submitted line to the active command (or start a new one)."""
@@ -369,98 +191,76 @@ class AppState:
             _coords.set_model_unit(self.model.unit_system())
         except Exception:  # noqa: BLE001
             pass
-        if self.active_command is not None and self._run_nested(text):
-            return
-        if self.active_command is not None:
-            try:
-                message, done = self.active_command.feed(text, self.ctx)
-            except ValueError as e:
-                message, done = f"Bad input: {e}", True
-            except Exception as e:  # noqa: BLE001
-                message, done = f"Error: {e!r}", True
-            if message:
-                self.log(message)
-            if done:
-                self.active_command = None
-                self.input_buffer = ""
-        else:
-            text = text.strip()
-            if not text:
-                return
-            # first word is the command name (the reference CAD application style); the remainder is an
-            # inline argument or option, applied inside start_command.
-            parts = text.split(None, 1)
-            self.start_command(parts[0], parts[1] if len(parts) > 1 else None)
-
-    def _run_nested(self, text: str) -> bool:
-        """Run a NESTABLE command inside the active one. True if it did.
-
-        MEASURED (alias_table: the reference CAD application's macro prefix "'" -- "The next command is a
-        nestable command (view / CPlane / osnap ...)"), and the reference CAD application's default aliases
-        carry it: ZS = '_Zoom _Selected. Without nesting, typing ZS while ExtrudeCrv
-        is active would incorrectly feed it to the distance prompt. A line counts as
-        nested when it is typed with a leading "'" or is an alias whose macro has the
-        "'" prefix -- and never when it is an option of the running command, which
-        must keep its meaning. Only zero-step commands nest (they finish at once), so
-        the outer command's prompt is untouched.
-        """
-        raw = (text or "").strip()
-        if not raw:
-            return False
-        outer = self.active_command
-        explicit = raw.startswith("'")
-        parts = raw.lstrip("'").split(None, 1)
-        if not parts:
-            return False
-        name = parts[0]
-        if not explicit:
-            alias = alias_table.resolve_alias(name.lower()) if alias_table else None
-            if alias is None or alias.prefix != "'" or not alias.implemented:
-                return False
-            # Input the CURRENT PROMPT can take is that prompt's: a free-text step
-            # (ArrayPolar's "Axis (x/y/z):" -- where `z` is an answer, not '_Zoom), an
-            # option's value sub-prompt, or an object step naming a real object.
-            from .commands import NAME as _NAME, TEXT as _TEXT, SELECTION_KINDS
-            if getattr(outer, "pending_option", None) is not None:
-                return False
-            steps = getattr(outer, "steps", None) or []
-            idx = getattr(outer, "step_index", 0)
-            kind = steps[idx][1] if idx < len(steps) else None
-            if kind in (_TEXT, _NAME):
-                return False
-            if kind in SELECTION_KINDS:
-                try:
-                    if self.ctx.object_by_name(raw) is not None:
-                        return False
-                except Exception:  # noqa: BLE001
-                    pass
-            try:
-                from . import options as _opts
-                if outer.options and _opts.match(raw, outer.options,
-                                                 outer.opt).status != _opts.NONE:
-                    return False
-            except Exception:  # noqa: BLE001
-                pass
-        _key, cls = self.resolve_command(name)
-        if cls is None or getattr(cls, "steps", None):
-            return False
-        last = self.last_command
-        try:
-            self.start_command(name, parts[1] if len(parts) > 1 else None)
-        finally:
-            nested = self.active_command
-            self.active_command = outer
-            self.last_command = last          # Enter still repeats the OUTER command
-            if nested is not None and nested is not outer:
-                self.log(f"{nested.name} needs more input than a nested command can "
-                         f"take; it was not run")
-        return True
+        self._drive(native_command.LINE, text)
 
     def cancel(self):
-        if self.active_command is not None:
-            self.log(f"{self.active_command.name} cancelled")
-            self.active_command = None
-            self.input_buffer = ""
+        self._drive(native_command.STOP, getattr(self.active_command, "name", None))
+
+    def _drive(self, kind, text, rest=None):
+        """Perform the native controller's actions (#206): scripted names, aliases,
+        nesting and repeat policy are Rust's; Python only runs the command objects.
+        A raise from `begin` (or any action) is reported, drained, then re-raised."""
+        nc, outer, error, outcome = native_command, None, None, None
+        run = nc.controller(kind, text, rest, self.active_command is not None)
+        while (act := run.send(outcome)).kind != nc.FINISHED:
+            outcome = (nc.ACK,)
+            try:
+                if act.kind == nc.LOG:
+                    self.log(act.text)
+                elif act.kind == nc.REPEAT:
+                    self.last_command = act.text
+                elif act.kind == nc.CLEAR:
+                    self.active_command, self.input_buffer = None, ""
+                elif act.kind == nc.RESTORE:
+                    self.active_command = outer
+                elif act.kind == nc.CREATE:
+                    outer = self.active_command if act.nested else None
+                    command = self.active_command = copy.deepcopy(COMMANDS[act.key])
+                    self.input_buffer = ""
+                    self.log(f"{command.name}: {command.description}")
+                elif act.kind == nc.DIALOG:
+                    opener = self.dialog_openers.get(act.key)
+                    try:
+                        outcome = (nc.OPENED if opener is not None and opener() else nc.NOT_OPENED,)
+                    except Exception as e:  # noqa: BLE001
+                        outcome = (nc.DIALOG_FAILED, 0, 0, repr(e))
+                elif act.kind == nc.BEGIN:
+                    message, done = self.active_command.begin(self.ctx)
+                    outcome = (nc.STEP, done, 0, message)
+                elif act.kind == nc.FEED:
+                    try:
+                        message, done = self.active_command.feed(act.text, self.ctx)
+                        outcome = (nc.STEP, done, 0, message)
+                    except ValueError as e:
+                        outcome = (nc.BAD_INPUT, 0, 0, str(e))
+                    except Exception as e:  # noqa: BLE001
+                        outcome = (nc.ERROR, 0, 0, repr(e))
+                elif act.kind == nc.ASK_GATE:
+                    outcome = (nc.GATE, 0, self._gate(act.text, act.key))
+            except BaseException as exc:  # noqa: BLE001 -- re-raised once drained
+                error, outcome = exc, (nc.RAISED,)
+        if error is not None:
+            raise error
+
+    def _gate(self, raw, key):
+        """Host facts for nesting `raw` (candidate `key`) inside the active command."""
+        from .commands import NAME, TEXT, SELECTION_KINDS
+        from . import options
+
+        outer = self.active_command
+        steps, index = getattr(outer, "steps", None) or [], getattr(outer, "step_index", 0)
+        kind = steps[index][1] if index < len(steps) else None
+        facts = (getattr(outer, "pending_option", None) is not None) | (kind in (TEXT, NAME)) << 1
+        try:
+            facts |= (kind in SELECTION_KINDS and self.ctx.object_by_name(raw) is not None) << 2
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            facts |= bool(outer.options and options.match(raw, outer.options, outer.opt).status
+                          != options.NONE) << 3
+        except Exception:  # noqa: BLE001
+            pass
+        return facts | bool(getattr(COMMANDS.get(key), "steps", None)) << 4
 
     def log(self, line: str):
         self.history.append(line)
@@ -483,6 +283,33 @@ from . import export_commands  # noqa: E402,F401
 from . import display_commands  # noqa: E402,F401
 # Layer (create / rename / make current) replaces commands.LayersCmd.
 from . import layer_commands  # noqa: E402,F401
+
+
+def _configure_catalog():
+    """Tell the native catalog what loaded, then insist it matches the registry.
+
+    `commands.COMMANDS` still holds the instances; the catalog decides names, order
+    and resolution. A drift between them would resolve a name to a command that
+    does not exist (or hide one that does), so it fails loudly at startup.
+    """
+    # A late module registered when it was first imported, appending at least one
+    # new name; the position of its last instance orders it (MEASURED: a suite that
+    # imports export_commands before state registers Export first).
+    last = {type(command).__module__.rpartition(".")[2]: index
+            for index, command in enumerate(COMMANDS.values())}
+    loaded = sorted((name for name in native_command.PROVIDERS if name in last), key=last.get)
+    native_command.configure_catalog(native_document_adapter.configured(), loaded)
+    listing = [entry.key for entry in native_command.catalog_listing()
+               if entry.executor != native_command.EXECUTOR_UNAVAILABLE]
+    if listing != list(COMMANDS):
+        missing = [key for key in COMMANDS if key not in listing]
+        extra = [key for key in listing if key not in COMMANDS]
+        raise RuntimeError(f"native command catalog disagrees with the registry "
+                           f"(missing {missing}, extra {extra}); update "
+                           f"native/command_core/src/catalog.rs")
+
+
+_configure_catalog()
 
 
 def set_model(model: NarwhalModel):

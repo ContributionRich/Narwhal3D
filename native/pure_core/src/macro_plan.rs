@@ -94,7 +94,7 @@ fn casefold_char(c: char) -> String {
 
 /// Case-fold `s` the way CPython's `str.casefold()` does (the one-to-many
 /// mappings above plus `to_lowercase` for everything else).
-fn casefold(s: &str) -> String {
+pub fn casefold(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         out.push_str(&casefold_char(c));

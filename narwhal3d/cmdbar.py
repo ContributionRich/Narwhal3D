@@ -229,10 +229,9 @@ def autocomplete(prefix: str, names, usage=None):
     **Prefix-only, deliberately** -- this returns the best exact-prefix match (the
     head of :func:`match_commands`) and does NOT fall back to a fuzzy match.
 
-    This function also drives ``state.resolve_command`` on Enter. Falling back to
-    a fuzzy match here would change command resolution: for example, ``pon`` could
-    run ``Point`` instead of resolving the ``POn`` alias. Fuzzy candidates therefore
-    remain display-only in :func:`fuzzy_matches` and :func:`completion_lists`.
+    It drives inline Tab completion. Falling back to a fuzzy match here would
+    complete ``pon`` to ``Point`` instead of the ``POn`` alias; Enter resolves
+    through the native catalog (native/command_core, #204), never through this.
     """
     hits = match_commands(prefix, names)
     return hits[0] if hits else None

@@ -8,6 +8,9 @@
 # and run against ONE named test that must go assertion-RED (exit 1, "FAIL:",
 # AssertionError, no "ERROR:"). A build failure is NOT a kill. The unmodified source
 # is then rebuilt and the whole suite must be GREEN.
+#
+# Windows: run from Git Bash with --python <runtime python.exe> --work <dir>; builds go
+# through build.ps1, whose inputs come from its NARWHAL_* environment variables.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -24,6 +27,17 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -n "$CORE" ]] || { echo "--core is required" >&2; exit 2; }
 rm -rf "$WORK"; mkdir -p "$WORK"
+case "$(uname -s)" in MINGW*|MSYS*) WINDOWS=1; LIBRARY=_narwhal_document_adapter.pyd ;;
+                      *) WINDOWS=""; LIBRARY=_narwhal_document_adapter.so ;; esac
+native() { if [[ -n "$WINDOWS" ]]; then cygpath -w "$1"; else printf '%s' "$1"; fi; }
+build() {   # build SOURCE OUT
+    if [[ -n "$WINDOWS" ]]; then
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(native "$HERE/build.ps1")" \
+            -Source "$(native "$1")" -Out "$(native "$2")"
+    else
+        "$HERE/build.sh" --source "$1" --out "$2"
+    fi
+}
 SOURCE_HASH="$(sha256sum "$HERE/adapter.cpp" | cut -d' ' -f1)"
 
 mutant() {   # mutant NAME TEST OLD NEW [OLD NEW]...
@@ -35,10 +49,10 @@ mutant() {   # mutant NAME TEST OLD NEW [OLD NEW]...
         [[ "$(grep -cF -- "$old" "$dir/adapter.cpp")" == 1 ]] || { echo "nonunique anchor in $name: $old" >&2; exit 1; }
         OLD="$old" NEW="$new" perl -0pi -e 's/\Q$ENV{OLD}\E/$ENV{NEW}/' "$dir/adapter.cpp"
     done
-    "$HERE/build.sh" --source "$dir/adapter.cpp" --out "$dir" > "$dir/build.out" 2>&1 \
+    build "$dir/adapter.cpp" "$dir" > "$dir/build.out" 2>&1 \
         || { echo "build failed, not a kill: $name" >&2; cat "$dir/build.out" >&2; exit 1; }
     set +e
-    timeout 120 "$PY" -B "$HERE/test_adapter.py" --library "$dir/_narwhal_document_adapter.so" \
+    timeout 120 "$PY" -B "$(native "$HERE/test_adapter.py")" --library "$(native "$dir/$LIBRARY")" \
         --core "$CORE" --case "$case" > "$dir/test.log" 2>&1
     local code=$?
     set -e
@@ -50,7 +64,7 @@ mutant() {   # mutant NAME TEST OLD NEW [OLD NEW]...
     fi
 }
 
-mutant skip-claim test_duplicate_apply_refused_without_insertion \
+mutant skip-claim test_duplicate_and_stale_deliveries_change_nothing \
     'const int32_t claimed = a.claim(session, &claim);' \
     'const int32_t claimed = NC_OK; claim.effect_kind = NC_EFFECT_CREATE_POINT; claim.effect_revision = info.revision;'
 mutant skip-compensation test_verification_failure_compensates \
@@ -60,10 +74,16 @@ mutant publish-unverified test_verification_failure_compensates \
 mutant admit-python test_python_function_originals_refused \
     'if (PyFunction_Check(value) || PyObject_HasAttrString(value, "__code__"))' 'if (false)' \
     'if (!is_pybind_builtin(target))' 'if (false)'
-mutant load-second-copy test_refuses_when_core_not_loaded \
-    'dlopen(core_path, RTLD_NOW | RTLD_NOLOAD)' 'dlopen(core_path, RTLD_NOW)'
+if [[ -n "$WINDOWS" ]]; then
+    mutant load-second-copy test_refuses_when_core_not_loaded \
+        'if (!GetModuleHandleExW(0, wide.c_str(), &module)) return nullptr;' \
+        'module = LoadLibraryW(wide.c_str()); if (!module) return nullptr;'
+else
+    mutant load-second-copy test_refuses_when_core_not_loaded \
+        'dlopen(utf8_path, RTLD_NOW | RTLD_NOLOAD)' 'dlopen(utf8_path, RTLD_NOW)'
+fi
 # DELETE_OBJECTS (#234 slice 2)
-mutant delete-skip-claim test_stale_and_repeated_delivery_refused_without_change \
+mutant delete-skip-claim test_duplicate_and_stale_deliveries_change_nothing \
     'const int32_t claim_status = a.claim(session, &claim);' \
     'const int32_t claim_status = NC_OK; claim.effect_kind = NC_EFFECT_DELETE_OBJECTS; claim.effect_revision = info.revision;'
 mutant delete-skip-disagreement test_registry_document_disagreement_refused_before_any_deletion \
@@ -72,10 +92,10 @@ mutant delete-no-dedupe test_duplicate_names_delete_once \
     'if (!id.empty() && seen.insert(id).second)' 'if (!id.empty() && (seen.insert(id), true))'
 mutant delete-wrong-count test_exact_delete \
     'std::to_string(ids.size()));' 'std::to_string(names().size()));'
-mutant delete-empty-publishes test_missing_names_apply_zero_without_sdk_calls \
+mutant delete-empty-publishes test_missing_names_change_nothing_without_sdk_calls \
     'if (ids.empty()) {' 'if (false) {'
 # HIDE/LOCK/SHOW/UNLOCK (#234 slice 3)
-mutant mode-skip-claim test_stale_claim_and_wrong_effect_refused_without_change \
+mutant mode-skip-claim test_duplicate_and_stale_deliveries_change_nothing \
     'const int32_t mode_claim = a.claim(session, &claim);' \
     'const int32_t mode_claim = NC_OK; claim.effect_kind = NC_EFFECT_HIDE_OBJECTS; claim.effect_revision = info.revision;'
 mutant mode-case-sensitive test_hide_by_name_matches_every_object_case_insensitively \
@@ -84,23 +104,73 @@ mutant mode-unlock-touches-hidden test_lock_then_unlock_all_locked \
     'const int from = kind == NC_EFFECT_SHOW_HIDDEN ? 1 : 2;' 'const int from = kind == NC_EFFECT_SHOW_HIDDEN ? 1 : 0;'
 mutant mode-unjournalled test_hide_by_name_matches_every_object_case_insensitively \
     'if (!written.empty()) {' 'if (false) {'
-mutant mode-wrong-kind-admitted test_stale_claim_and_wrong_effect_refused_without_change \
+mutant mode-wrong-kind-admitted test_wrong_effect_refused_without_change \
     'if (kind < NC_EFFECT_HIDE_OBJECTS || kind > NC_EFFECT_UNLOCK_LOCKED ||' 'if (false ||'
 # TRANSLATE_OBJECTS (#234 transform slice)
-mutant translate-skip-claim test_stale_and_wrong_effect_refused_without_change \
+mutant translate-skip-claim test_duplicate_and_stale_deliveries_change_nothing \
     'const int32_t move_claim = a.claim(session, &claim);' \
     'const int32_t move_claim = NC_OK; claim.effect_kind = NC_EFFECT_TRANSLATE_OBJECTS; claim.effect_revision = info.revision;'
-mutant translate-moves-tagged test_tagged_geometry_is_not_native_and_nothing_changes \
+mutant translate-moves-tagged test_python_owned_geometry_is_not_native_and_nothing_changes \
     'if (tagged != 0)' 'if (false)'
 mutant translate-wrong-vector test_exact_translation_of_untagged_geometry \
     'call(a.translation, {dx, dy, dz}' 'call(a.translation, {dx, dz, dy}' \
     'if (!near(n.m_min[k], b.m_min[k] + d[k]) || !near(n.m_max[k], b.m_max[k] + d[k]))' 'if (false)'
 mutant translate-unjournalled test_exact_translation_of_untagged_geometry \
     '+ ",\"ids\":[" + moves + "],\"moved\":false}");' '+ ",\"ids\":[],\"moved\":false}");'
+# CREATE_LINE (#219)
+mutant line-skip-claim test_duplicate_and_stale_deliveries_change_nothing \
+    'const int32_t claimed = a.claim(session, &claim);' \
+    'const int32_t claimed = NC_OK; claim.effect_kind = NC_EFFECT_CREATE_LINE; claim.effect_revision = info.revision;'
+mutant line-kind-unchecked test_wrong_effect_refused_without_change \
+    'if (claim.effect_kind != want || claim.effect_revision != info.revision' 'if (claim.effect_revision != info.revision'
+mutant line-unverified-ends test_exact_create \
+    'PyTuple_Pack(4, point, x, y, z)' 'PyTuple_Pack(4, point, x, z, y)' \
+    'if (std::memcmp(from, ends[0], sizeof(from)) != 0 || std::memcmp(to, ends[1], sizeof(to)) != 0)' 'if (false)'
+mutant line-admit-foreign-point-type test_python_function_originals_refused \
+    'if (std::strcmp(reinterpret_cast<PyTypeObject*>(adapter->point3d_type)->tp_name, "rhino3dm._rhino3dm.Point3d") != 0)' 'if (false)'
+# COPY_OBJECTS (#224)
+mutant copy-skip-claim test_duplicate_and_stale_deliveries_change_nothing \
+    'const int32_t copy_claim = a.claim(session, &claim);' \
+    'const int32_t copy_claim = NC_OK; claim.effect_kind = NC_EFFECT_COPY_OBJECTS; claim.effect_revision = info.revision;'
+mutant copy-copies-tagged test_python_owned_geometry_is_not_native_and_nothing_changes \
+    'if (tagged > 0)' 'if (false)'
+mutant copy-copies-grouped test_python_owned_geometry_is_not_native_and_nothing_changes \
+    'if (attributes->GroupCount() != 0)' 'if (false)'
+mutant copy-copies-any-type test_python_owned_geometry_is_not_native_and_nothing_changes \
+    'if (!dynamic_cast<const ON_Point*>(geometry) && !dynamic_cast<const ON_Curve*>(geometry))' 'if (false)'
+mutant copy-wrong-vector test_exact_copies \
+    'call(a.translation, {vx, vy, vz}' 'call(a.translation, {vx, vz, vy}' \
+    'if (!near(box.m_min[i], t.box.m_min[i] + v[i]) || !near(box.m_max[i], t.box.m_max[i] + v[i]))' 'if (false)'
+mutant copy-misnamed test_exact_copies \
+    'const std::string label = base + std::to_string(first + labels.size());' \
+    'const std::string label = base + std::to_string(first);'
+mutant copy-empty-publishes test_missing_names_change_nothing_without_sdk_calls \
+    'if (targets.size() == 0) {' 'if (false) {'
+# TRANSFORM_OBJECTS / COPY_TRANSFORMED (#225-#227)
+mutant transform-skip-claim test_duplicate_and_stale_deliveries_change_nothing \
+    'const int32_t transform_claim = a.claim(session, &claim);' \
+    'const int32_t transform_claim = NC_OK; claim.effect_kind = NC_EFFECT_TRANSFORM_OBJECTS; claim.effect_revision = info.revision;'
+mutant transform-any-host-matrix test_host_transform_must_be_the_sessions \
+    'same = same && std::memcmp(&m.m_xform[r][c], &columns[c][r], sizeof(double)) == 0;' 'same = same;'
+mutant transform-moves-tagged test_python_owned_geometry_is_not_native_and_nothing_changes \
+    'if (strings != 0)' 'if (false)'
+mutant transform-moves-grouped test_python_owned_geometry_is_not_native_and_nothing_changes \
+    'if (attributes->GroupCount() > 0)' 'if (false)'
+mutant transform-moves-any-type test_python_owned_geometry_is_not_native_and_nothing_changes \
+    'if (dynamic_cast<const ON_Point*>(geometry) == nullptr && dynamic_cast<const ON_Curve*>(geometry) == nullptr)' 'if (false)'
+mutant transform-not-applied test_exact_affine_transforms \
+    'transform(t.geometry);  // the declared change, in place' ';  // not applied'
+mutant transform-unverified test_exact_affine_transforms \
+    'transform(t.geometry);  // the declared change, in place' ';  // not applied' \
+    'if (after[i].second != (it == want.end() ? before[i].second : *it->second))' 'if (false)'
+mutant transform-unjournalled test_exact_affine_transforms \
+    '+ ",\"ids\":[" + journal + "],\"moved\":false}");' '+ ",\"ids\":[],\"moved\":false}");'
+mutant mirror-kind-unchecked test_wrong_effect_refused_without_change \
+    '(host ? NC_EFFECT_COPY_TRANSFORMED : NC_EFFECT_COPY_OBJECTS)' '(claim.effect_kind)'
 
 restored="$WORK/restored"; mkdir -p "$restored"
-"$HERE/build.sh" --out "$restored" > "$restored/build.out" 2>&1
-timeout 300 "$PY" -B "$HERE/test_adapter.py" --library "$restored/_narwhal_document_adapter.so" \
+build "$HERE/adapter.cpp" "$restored" > "$restored/build.out" 2>&1
+timeout 300 "$PY" -B "$(native "$HERE/test_adapter.py")" --library "$(native "$restored/$LIBRARY")" \
     --core "$CORE" > "$restored/test.log" 2>&1 || { echo "restored build is not GREEN" >&2; cat "$restored/test.log" >&2; exit 1; }
 grep -qE "^OK( \(skipped=[0-9]+\))?$" "$restored/test.log" || { echo "restored suite did not report OK" >&2; exit 1; }
 [[ "$(sha256sum "$HERE/adapter.cpp" | cut -d' ' -f1)" == "$SOURCE_HASH" ]] || { echo "production source changed during mutation" >&2; exit 1; }

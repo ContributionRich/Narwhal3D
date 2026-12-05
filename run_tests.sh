@@ -220,7 +220,7 @@ for fault in after_insert at_publish compensation; do
     run "document adapter fault build: $fault" native/document_adapter/build.sh --fault "$fault" \
         --out "$ADAPTER_BUILD/build-$fault"
 done
-run "document adapter contracts (claim, Point, Delete, compensation)" "$PYTHON" -B \
+run "document adapter contracts (claim, create, delete, modes, move, copy, rotate, scale, mirror, compensation)" "$PYTHON" -B \
     native/document_adapter/test_adapter.py --library "$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
     --core "$NARWHAL_APPLICATION_CORE" --observer "$OBSERVER_DIR/_narwhal_document_observer.so" \
     --fault-library "$ADAPTER_BUILD/build-after_insert/_narwhal_document_adapter.so" \
@@ -266,7 +266,7 @@ run "AI generic exit cleanup" "$PYTHON" -B spike/test_ai_v8_exit.py
 run "Rust document-session integration" "$PYTHON" spike/test_document_session_integration.py --launch
 run "native Point command pilot (Blender host, one Undo record)" \
     "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_point_pilot.py
-run "native document adapter host proof (Point + Delete, pinned frame, one Undo record)" \
+run "native document adapter host proof (create, delete, modes, move, copy, rotate, scale, mirror; one Undo record)" \
     env NARWHAL_DOCUMENT_ADAPTER="$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
     "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_document_adapter_host.py
 
@@ -796,6 +796,30 @@ run "native document round trip" env PYTHONPATH="$ROOT/vendor/occt" \
 run "native document historical compatibility" env PYTHONPATH="$ROOT/vendor/occt" \
     NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$BLENDER" -b --factory-startup --python-exit-code 1 \
     --python spike/test_document_compatibility.py
+# Stage-1/3 native document mirror (#234 plan): Linux development only, OFF by default,
+# never staged into releases. rhino3dm stays the document authority.
+MIRROR_WORK="$RUN_SCRATCH/document-mirror"
+run "document mirror policy (Rust)" cargo +1.95.0 test --manifest-path native/document_mirror/Cargo.toml \
+    --target-dir "$MIRROR_WORK/target" --locked --offline --jobs 2
+run "document mirror compiled mutations, parity and receipt" env NARWHAL_MIRROR_WORK="$MIRROR_WORK" \
+    native/document_mirror/mutate.sh --python "$PYTHON" --document-core "$DOCUMENT_CORE" \
+    --observer "$OBSERVER_DIR/_narwhal_document_observer.so"
+MIRROR_LIB="$MIRROR_WORK/mutants/clean/_narwhal_document_mirror.so"
+run "native document mirror host exit test (Python edits)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
+    "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_document_mirror_host.py
+run "native document mirror host exit test (adapter)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
+    NARWHAL_DOCUMENT_ADAPTER="$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
+    "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_document_mirror_host.py
+for fault in after_insert compensation; do
+    run "native document mirror host exit test (adapter $fault fault)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
+        NARWHAL_DOCUMENT_ADAPTER="$ADAPTER_BUILD/build-$fault/_narwhal_document_adapter.so" \
+        NARWHAL_MIRROR_HOST_FAULT="$fault" \
+        "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_document_mirror_host.py
+done
+run "native document mirror hook mutations" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
+    NARWHAL_MIRROR_WORK="$MIRROR_WORK" native/document_mirror/mutate_hooks.sh --blender "$BLENDER" \
+    --adapter "$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
+    --fault-adapter "$ADAPTER_BUILD/build-compensation/_narwhal_document_adapter.so"
 run "Rust unified history integration" "$PYTHON" spike/test_rust_history_integration.py --launch
 run "Exact polygon component movement" "$BLENDER" -b -t 1 --factory-startup \
     --python-exit-code 1 --python spike/test_move_regression_07.py

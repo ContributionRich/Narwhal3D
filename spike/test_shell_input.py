@@ -2,7 +2,12 @@
 
 Compile fresh source (including TextField) without package __init__, Blender,
 GUI or bytecode caches. Mutations run only in memory, never in the shared tree.
+Routing decisions are Rust (native/ui_core routing_tests.rs); ModalTrace runs the
+real ui.py command-line modal body, AST-extracted, against recording stubs.
 """
+import ast
+import builtins
+from functools import lru_cache
 import io
 from pathlib import Path
 import sys
@@ -224,26 +229,343 @@ class ShellInputTests(unittest.TestCase):
         self.assertEqual(self.state(), ("abcda", 5, None))
 
 
+UI = ROOT / "ui.py"
+
+
+class _Stub:
+    """Any host helper: callable -> None, falsy, empty, attribute -> another stub."""
+    def __call__(self, *a, **k):
+        return None
+
+    def __getattr__(self, name):
+        return _Stub()
+
+    def __bool__(self):
+        return False
+
+    def __iter__(self):
+        return iter(())
+
+
+class _Globals(dict):
+    def __missing__(self, name):
+        return getattr(builtins, name) if hasattr(builtins, name) else _Stub()
+
+
+class _State:
+    def __init__(self, text="", active=None, last="Line"):
+        self.input_buffer, self.active_command, self.last_command = text, active, last
+        self.history, self.calls = [], []
+        self.ctx = _Stub()
+
+    def __getattr__(self, name):  # feed_line / start_command / log / ...
+        return lambda *a, **k: self.calls.append((name,) + a)
+
+
+@lru_cache(maxsize=1)
+def _ui_tree():
+    return ast.parse(UI.read_text())
+
+
+def modal_namespace(shell, st, focused=False, pkg_attrs=None, **live):
+    tree = _ui_tree()
+    wanted = {"_console_bits", "_repeat_last_from_space", "_modal_owner_bits"}
+    nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in wanted]
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef)
+               and n.name == "NARWHAL_OT_command_input")
+    nodes += [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "modal"]
+    assert len(nodes) == 4
+    pkg = ModuleType("_modal_trace_pkg")
+    pkg.__path__ = []
+    pkg.file_commands = pkg.rebuild_popup = _Stub()
+    pkg.__dict__.update(pkg_attrs or {})
+    ns = _Globals(__name__="_modal_trace_pkg.ui", __package__=pkg.__name__,
+                  __builtins__=__builtins__, shell_input=shell, app_state=st,
+                  _console_focus=focused, _ai={"state": NS(focus=False, extra={})},
+                  _bug={"state": NS(focus=False, extra={})}, _last_hover=[None],
+                  COMMANDS={"Line": NS(name="Line")})
+    for name in ("_sidebar_flyout_state", "_print_dialog", "_gumball_drag", "_gumball_relocate",
+                 "_cp_drag", "_trim_drag", "_sel_drag", "_pending_menu", "_preview_cursor"):
+        ns[name] = None
+    ns.update(live)
+    sys.modules[pkg.__name__] = pkg
+    sys.modules[ns["__name__"]] = ModuleType(ns["__name__"])
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(UI), "exec"), ns)
+    return ns
+
+
+class ModalTrace(unittest.TestCase):
+    """ui.py NARWHAL_OT_command_input.modal with Rust routing; host helpers stubbed."""
+    def run_modal(self, st, *events, focused=False, clipboard="clip", pkg_attrs=None, **live):
+        ns = modal_namespace(self.shell, st, focused, pkg_attrs, **live)
+        me = NS(_redraw=lambda: None, _clear_transient=lambda: None)
+        ctx = NS(window_manager=NS(clipboard=clipboard), window=None)
+        for e in events:
+            e.mouse_x = e.mouse_y = -1
+            e.is_repeat = getattr(e, "is_repeat", False)
+        out = [next(iter(ns["modal"](me, ctx, e))) for e in events]
+        return out, ns
+
+    def setUp(self):
+        self.shell = load()
+
+    def test_typing_editing_and_submit(self):
+        st = _State()
+        out, _ = self.run_modal(st, event("L", unicode="L"), event("I", unicode="i"),
+                                event("LEFT_ARROW"), event("X", unicode="x"),
+                                event("BACK_SPACE"), event("RET", ascii="\r"))
+        self.assertEqual(out, ["RUNNING_MODAL"] * 6)
+        self.assertEqual(st.input_buffer, "")
+        self.assertEqual(st.history, ["> Li"])
+        self.assertEqual(st.calls, [("feed_line", "Li")])
+
+    def test_head_routes(self):
+        st = _State()
+        out, _ = self.run_modal(st, event("SPACE", unicode=" "))
+        self.assertEqual((out, st.calls), (["RUNNING_MODAL"], [("start_command", "Line")]))
+        st = _State()
+        self.run_modal(st, event("SPACE", unicode=" ", is_repeat=True))
+        self.assertEqual(st.calls, [("start_command", "Line")], "held Space repeats")
+        st = _State(text="Li")
+        self.run_modal(st, event("SPACE", unicode=" "))
+        self.assertEqual((st.input_buffer, st.calls), ("Li ", []))
+        st = _State()
+        self.run_modal(st, event("RET", ctrl=True))
+        self.assertEqual(st.calls, [("start_command", "Line")], "empty Enter repeats")
+        st = _State(text="x")
+        out, _ = self.run_modal(st, event("ESC"), event("ESC", value="RELEASE"))
+        self.assertEqual(out, ["RUNNING_MODAL", "PASS_THROUGH"])
+        st = _State(text="Li")
+        self.assertEqual(self.run_modal(st, event("TAB"))[0], ["RUNNING_MODAL"])
+        self.assertEqual(st.input_buffer, "Li", "stub autocomplete accepts nothing")
+
+    def test_tail_routes_and_document_shortcuts(self):
+        st = _State(text="abc")
+        out, _ = self.run_modal(st, event("BACK_SPACE", ctrl=True), event("Z", ctrl=True),
+                                event("Z", ctrl=True, shift=True), event("Y", ctrl=True))
+        self.assertEqual(out, ["RUNNING_MODAL"] * 4)
+        self.assertEqual(st.input_buffer, "ab")
+        self.assertEqual(st.calls, [("start_command", "Undo"), ("start_command", "Redo"),
+                                    ("start_command", "Redo")])
+        st = _State()
+        out, _ = self.run_modal(st, event("DEL"), event("A", ctrl=True),
+                                event("NUMPAD_ENTER"), event("MOUSEMOVE", value="NOTHING"))
+        self.assertEqual(out, ["PASS_THROUGH"] * 4, "document keymap / navigation")
+        out, _ = self.run_modal(st, event("A", ctrl=True), focused=True)
+        self.assertEqual(out, ["RUNNING_MODAL"], "focused field owns Ctrl+A")
+        st = _State()
+        st.history = ["> Circle"]
+        self.run_modal(st, event("UP_ARROW"))
+        self.assertEqual(st.input_buffer, "Circle")
+        self.run_modal(st, event("DOWN_ARROW"))
+        self.assertEqual(st.input_buffer, "")
+        st = _State(text="ab")
+        self.run_modal(st, event("A", unicode="a", ascii="a", oskey=True))
+        self.assertEqual(st.input_buffer, "aba", "MEASURED OSKEY ascii append")
+
+    def calls(self):
+        log = []
+
+        def record(name, result=None):
+            def call(*a, **k):
+                log.append((name,) + a + tuple(sorted(k.items())))
+                return result
+            return call
+        return log, record
+
+    def test_exit_confirmation_takes_esc_before_popups(self):
+        log, rec = self.calls()
+        fc = NS(_exit_polling=True)
+        # file_commands.py:556: a no-op returning False unless an exit is polling.
+        fc.cancel_exit = lambda: fc._exit_polling and (log.append(("cancel_exit",)) or True)
+        out, _ = self.run_modal(_State(), event("ESC"), pkg_attrs=dict(
+            file_commands=fc, rebuild_popup=NS(handle_event=rec("popup"))))
+        self.assertEqual((out, log), (["RUNNING_MODAL"], [("cancel_exit",)]))
+        log.clear()
+        fc._exit_polling = False  # not polling: Esc reaches popups, then the console
+        out, _ = self.run_modal(_State(), event("ESC"), pkg_attrs=dict(
+            file_commands=fc, rebuild_popup=NS(handle_event=rec("popup"))))
+        self.assertEqual([c[0] for c in log], ["popup"])
+
+    def test_layer_rename_outranks_ai_and_console(self):
+        log, rec = self.calls()
+        live = dict(layer_rename_editing=lambda: True, layer_rename_key=rec("rename"),
+                    _ai={"state": NS(focus=True, extra={})}, ai_panel_open=lambda: True,
+                    ai_panel_key=rec("ai"))
+        st = _State(text="x")
+        out, _ = self.run_modal(st, event("A", unicode="a", ascii="a"), event("RET"),
+                                event("V", ctrl=True), event("UP_ARROW"), **live)
+        self.assertEqual(out, ["RUNNING_MODAL"] * 4)
+        self.assertEqual(log, [("rename", "char", "a", ("shift", False)),
+                               ("rename", "enter", "", ("shift", False)),
+                               ("rename", "paste", "clip", ("shift", False)),
+                               ("ai", "up", "", ("shift", False))])
+        self.assertEqual(st.input_buffer, "x", "the console never saw them")
+
+    def test_clipboard_is_read_only_for_a_planned_paste(self):
+        # Reading wm.clipboard queries the system clipboard; it must never run per event.
+        log, rec = self.calls()
+        reads = []
+
+        class WindowManager:
+            @property
+            def clipboard(self):
+                reads.append(True)
+                return "pasted"
+        ns = modal_namespace(self.shell, _State(), False, None,
+                             _ai={"state": NS(focus=True, extra={})}, ai_panel_open=lambda: True,
+                             ai_panel_key=rec("ai"))
+        me = NS(_redraw=lambda: None, _clear_transient=lambda: None)
+        ctx = NS(window_manager=WindowManager(), window=None)
+        for e in (event("MOUSEMOVE", value="NOTHING"), event("A", unicode="a", ascii="a"),
+                  event("LEFT_ARROW")):
+            e.mouse_x = e.mouse_y = -1
+            e.is_repeat = False
+            ns["modal"](me, ctx, e)
+        self.assertEqual(reads, [], "no clipboard read without a planned paste")
+        paste = event("V", ctrl=True)
+        paste.mouse_x = paste.mouse_y = -1
+        paste.is_repeat = False
+        ns["modal"](me, ctx, paste)
+        self.assertEqual(reads, [True])
+        self.assertEqual(log[-1][1:3], ("paste", "pasted"))
+
+    def test_layer_search_paste_takes_the_first_line(self):
+        log, rec = self.calls()
+        self.run_modal(_State(), event("V", ctrl=True), clipboard="one\ntwo",
+                       layer_search_focused=lambda: True, layer_search_key=rec("search"))
+        self.assertEqual(log, [("search", "paste", "one", ("shift", False))])
+
+    def test_ai_enter_policy_and_bug_ctrl_enter(self):
+        log, rec = self.calls()
+        live = dict(_ai={"state": NS(focus=True, extra={})}, ai_panel_open=lambda: True,
+                    ai_panel_key=rec("ai"))
+        out, _ = self.run_modal(_State(), event("RET"), event("RET", is_repeat=True),
+                                event("RET", shift=True), event("RET", alt=True),
+                                event("E", unicode="é", ascii=""), **live)
+        self.assertEqual(out, ["RUNNING_MODAL"] * 5)
+        self.assertEqual([c[1:3] for c in log], [("submit", ""), ("enter", ""), ("char", "é")])
+        log.clear()
+        live = dict(_bug={"state": NS(focus=True, extra={})}, bug_panel_open=lambda: True,
+                    bug_panel_key=rec("bug"))
+        self.run_modal(_State(), event("RET", ctrl=True), event("RET", is_repeat=True),
+                       event("E", unicode="é", ascii="e"), **live)
+        self.assertEqual([c[1:3] for c in log], [("submit", ""), ("enter", ""), ("char", "e")])
+
+    def test_print_dialog_owns_keys_and_passes_moves(self):
+        log, rec = self.calls()
+        live = dict(_print_dialog={"state": NS(extra={})}, print_dialog_move=rec("move"),
+                    print_dialog_release=rec("release"), print_dialog_key=rec("key"),
+                    close_print_dialog=rec("close"))
+        out, _ = self.run_modal(_State(), event("MOUSEMOVE", value="NOTHING"),
+                                event("LEFTMOUSE", value="RELEASE"), event("ESC", ascii="\x1b"),
+                                **live)
+        self.assertEqual(out, ["PASS_THROUGH", "PASS_THROUGH", "RUNNING_MODAL"])
+        self.assertEqual([c[0] for c in log], ["move", "release", "key", "close"])
+        self.assertEqual(log[2][1:3], ("esc", "\x1b"), "print keys carry event.ascii")
+
+    def test_flyout_closes_on_esc_and_clicks_through_outside(self):
+        log, rec = self.calls()
+        live = dict(_sidebar_flyout_state={"layout": {"panel": None}},
+                    sidebar_flyout_close=rec("close"), _point_in_view3d=rec("view3d"))
+        out, _ = self.run_modal(_State(), event("ESC"), **live)
+        self.assertEqual((out, [c[0] for c in log]), (["RUNNING_MODAL"], ["close"]))
+        log.clear()
+        out, _ = self.run_modal(_State(), event("LEFTMOUSE"), **live)
+        self.assertEqual(out, ["PASS_THROUGH"])
+        self.assertEqual([c[0] for c in log], ["close", "view3d"], "click continues")
+
+    def test_drags_capture_pointer_but_not_typing(self):
+        log, rec = self.calls()
+        live = dict(_gumball_drag={}, _gumball_toggle_copy=rec("copy"),
+                    _gumball_update=rec("update"), _gumball_end=rec("end"))
+        st = _State()
+        out, _ = self.run_modal(st, event("LEFT_ALT"), event("MOUSEMOVE", value="NOTHING"),
+                                event("A", unicode="a", ascii="a"),
+                                event("LEFTMOUSE", value="RELEASE"), **live)
+        self.assertEqual(out, ["RUNNING_MODAL"] * 4)
+        self.assertEqual([c[0] for c in log], ["copy", "update", "end"])
+        self.assertEqual(st.input_buffer, "a", "typing still reaches the command line")
+        log.clear()
+        live = dict(_gumball_relocate={}, _gumball_relocate_cancel=rec("cancel"),
+                    _pending_menu=object(), _flush_pending_menu=rec("menu"))
+        out, _ = self.run_modal(_State(), event("LEFTMOUSE", value="RELEASE"),
+                                event("RIGHTMOUSE"), **live)
+        self.assertEqual(out, ["RUNNING_MODAL"] * 2)
+        self.assertEqual([c[0] for c in log], ["cancel"], "release swallowed, menu not opened")
+        log.clear()
+        out, _ = self.run_modal(_State(), event("LEFTMOUSE", value="RELEASE"),
+                                _pending_menu=object(), _flush_pending_menu=rec("menu"))
+        self.assertEqual([c[0] for c in log], ["menu"])
+
+    def test_dock_claims_right_release(self):
+        log, rec = self.calls()
+        out, _ = self.run_modal(_State(), event("RIGHTMOUSE", value="RELEASE"),
+                                claim_right_dock_click=rec("dock", True))
+        self.assertEqual((out, [c[0] for c in log]), (["RUNNING_MODAL"], ["dock"]))
+
+    def test_known_finding_esc_does_not_revert_a_control_point_drag(self):
+        """KNOWN FINDING (#211): the console head's Esc returns before the drag's own
+        Esc branch (ui.py). A deliberate fix must flip this test and its Rust twin."""
+        log, rec = self.calls()
+        st = _State()
+        st.ctx = NS(undo_last=rec("undo"))
+        out, _ = self.run_modal(st, event("ESC"), _cp_drag={}, _cp_drag_end=rec("cp_end"),
+                                _escape_command=rec("escape"))
+        self.assertEqual(out, ["RUNNING_MODAL"])
+        self.assertEqual([c[0] for c in log], ["escape"], "drag neither ended nor undone")
+
+    def test_space_helper_used_by_ui_report(self):
+        ns = modal_namespace(self.shell, _State())
+        for text, active, last, want in (("", None, "Line", True), ("Li", None, "Line", False),
+                                         ("", object(), "Line", False), ("", None, "", False)):
+            st = _State(text, active, last)
+            self.assertIs(ns["_repeat_last_from_space"](st, "SPACE", "PRESS"), want)
+            self.assertIs(ns["_repeat_last_from_space"](st, "SPACE", "RELEASE"), False)
+
+    def test_route_overhead(self):
+        bits, ev = self.shell.FOCUSED | self.shell.TAIL, event("A", unicode="a")
+        import time
+        start = time.perf_counter()
+        for _ in range(20000):
+            self.shell.route(ev, bits)
+        per = (time.perf_counter() - start) / 20000 * 1e6
+        print(f"ROUTE_HOST_OVERHEAD python+ctypes_us={per:.2f}", file=sys.stderr)
+        self.assertLess(per, 200.0)
+
+
 def mutations():
+    # Routing producers (Enter/Esc reservation, release, Ctrl gate, ASCII fallback)
+    # are Rust now; their mutants run against routing.rs (ROUTING.md).
     cases = [
         ("reset unchanged sync", "if text != _last_text:", "if True:"),
         ("forget returned-text acknowledgement", "_last_text = field.text", "pass"),
         ("ignore external replacement", "_field.set_text(text)", "pass"),
-        ("drop shift selection", 'shift = getattr(event, "shift", False)', "shift = False"),
-        ("reverse left", "field.move(-1, select=shift)", "field.move(1, select=shift)"),
+        ("drop shift selection", "action, select = decision.action, decision.select",
+         "action, select = decision.action, False"),
+        ("reverse left", "field.move(-1, select=select)", "field.move(1, select=select)"),
         ("delete acts as backspace", "field.delete()", "field.backspace()"),
-        ("cut only copies", 'field.cut() if key == "X" else selected', "selected"),
+        ("cut only copies", "field.cut() if action == CUT else selected", "selected"),
         ("paste types shortcut", "field.insert(clipboard)", 'field.insert("v")'),
-        ("no ASCII fallback", 'or getattr(event, "ascii", "")', 'or ""'),
-        ("consume Enter", '"RET", "NUMPAD_ENTER",', '"NUMPAD_ENTER",'),
-        ("edit releases", 'if getattr(event, "value", None) != "PRESS":', "if False:"),
-        ("leak Ctrl shortcuts", 'if getattr(event, "ctrl", False):', "if False:"),
+        ("ignore native text source", '"unicode" if out.flags & 2 else "ascii" if out.flags & 4',
+         '"ascii" if out.flags & 6 else "ascii" if False'),
+        ("lose field focus", "edit(route(event, FOCUSED | TAIL)", "edit(route(event, TAIL)"),
+        ("drop Ctrl snapshot", '1 * bool(getattr(event, "ctrl", False))', "0"),
+        ("drop Shift snapshot", '2 * bool(getattr(event, "shift", False))', "0"),
+        ("search pastes every line", 'ch = (ch.splitlines() or [""])[0]', "pass"),
+        ("field types the wrong payload", "ch = event.unicode if code == 17 else event.ascii",
+         "ch = event.ascii"),
+        ("print keys lose ascii", '(getattr(event, "ascii", "") or "") if field == "print" else ""',
+         '""'),
+        ("owner bits shifted", "sum(1 << i for i, name", "sum(2 << i for i, name"),
+        ("capture step misdecoded", "STEPS[detail & 255]", "STEPS[(detail & 255) ^ 1]"),
     ]
     for label, old, new in cases:
         assert SOURCE_TEXT.count(old) == 1, (label, "mutation target changed")
         with patch.dict(globals(), SOURCE_TEXT=SOURCE_TEXT.replace(old, new)):
             output = io.StringIO()
-            suite = unittest.defaultTestLoader.loadTestsFromTestCase(ShellInputTests)
+            suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(case)
+                                       for case in (ShellInputTests, ModalTrace))
             result = unittest.TextTestRunner(stream=output).run(suite)
         if result.wasSuccessful() or result.errors:
             raise AssertionError(label + ": mutation escaped or crashed\n" + output.getvalue())

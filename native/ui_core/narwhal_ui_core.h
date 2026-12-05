@@ -102,6 +102,45 @@ uint32_t narwhal_ui_content_abi(void);
 uint32_t narwhal_ui_content_read(uint32_t op, const uint8_t *input,
     size_t input_len, uint8_t *output, size_t capacity, size_t *required);
 
+/* Route ABI 1 (ROUTING.md): stateless command-line modal routing (#211).
+ * key/value: Blender event.type/event.value ASCII (key 1..64 bytes, value <= 64).
+ * unicode/ascii: event payload code points (<= 64 each, <= U+10FFFF).
+ * flags: 1 Ctrl, 2 Shift, 4 Alt, 8 OS key, 16 is_repeat, 32 Unicode 16 table.
+ * snapshot: 1 focused, 2 has text, 4 nonblank, 8 active command,
+ * 16 last command, 32 modal tail stage. Status 0 OK, 1 argument (no write).
+ * reply.action: ConsoleAction 0..21; reply.flags: 1 select, 2 text from
+ * unicode, 4 text from ascii, 8 Shift on Submit. */
+typedef struct NarwhalRouteReply {
+    uint32_t action;
+    uint32_t flags;
+} NarwhalRouteReply;
+uint32_t narwhal_ui_route_abi(void);
+uint32_t narwhal_ui_route_console(const uint8_t *key, size_t key_len,
+    const uint8_t *value, size_t value_len, const uint32_t *unicode,
+    size_t unicode_len, const uint32_t *ascii, size_t ascii_len, uint32_t flags,
+    uint32_t snapshot, NarwhalRouteReply *output, size_t output_bytes);
+
+/* Modal ABI 1 (ROUTING.md): owner plan and release guards, independent of route ABI 1.
+ * plan: event as above; owners bits 0..14 (exit confirm .. pending menu); console
+ * as the route snapshot. Writes count (<= 12) stages {kind, detail}; capacity >= 12.
+ * guard: op 0 create (handle 0) -> out handle; 1 destroy; 2 filter(key,value) ->
+ * out 1 swallow; 3 adopt(names NUL-separated, in-flight key/value, flags bit0 =
+ * was open) -> out count; 4 clear; 5 count. Status 0 OK, 1 argument, 2 handle,
+ * 3 capacity (no change), 4 poisoned. */
+typedef struct NarwhalModalStage {
+    uint32_t kind;
+    uint32_t detail;
+} NarwhalModalStage;
+uint32_t narwhal_ui_modal_abi(void);
+uint32_t narwhal_ui_modal_plan(const uint8_t *key, size_t key_len,
+    const uint8_t *value, size_t value_len, const uint32_t *unicode,
+    size_t unicode_len, const uint32_t *ascii, size_t ascii_len, uint32_t flags,
+    uint32_t owners, uint32_t console, NarwhalModalStage *output, size_t capacity,
+    size_t *count);
+uint32_t narwhal_ui_modal_guard(uint64_t handle, uint32_t op, const uint8_t *key,
+    size_t key_len, const uint8_t *value, size_t value_len, const uint8_t *names,
+    size_t names_len, uint32_t flags, uint64_t *out);
+
 #ifdef __cplusplus
 }
 #endif

@@ -16,9 +16,13 @@ from pathlib import Path
 
 ENV = "NARWHAL_DOCUMENT_ADAPTER"
 _MODULE = "_narwhal_document_adapter"
-# MEASURED: the pinned rhino3dm 8.35.0 cp313 manylinux host extension the adapter is
-# built against (same pin as native_document_observer._HOSTS['linux-x86_64']).
-_HOST_SHA256 = "d5fed4447838a0645bfc82cf6ccc684e1c6ca6d4568533e044adf9754de169d4"
+# MEASURED: the pinned rhino3dm 8.35.0 cp313 host extension each platform's adapter was
+# qualified against (manylinux x86_64 / win_amd64 wheels; the same values as
+# native_document_observer._HOSTS). Any other platform is refused.
+_HOSTS = {
+    "linux-x86_64": "d5fed4447838a0645bfc82cf6ccc684e1c6ca6d4568533e044adf9754de169d4",
+    "windows-x86_64": "1b59225812361ffd89e48eb1caf64a9f505aa1613da2058479b0b766fa976ce7",
+}
 _LOCK = threading.Lock()
 _loaded: dict[str, object] = {}
 
@@ -45,17 +49,23 @@ def load(core_path: str):
         # Imported here, not at module load: pure suites import commands with a stub
         # `rhino3dm` module, and the adapter is only ever needed once it is enabled.
         import rhino3dm._rhino3dm as host
+        from .native_document_observer import _platform_tag
 
+        pinned = _HOSTS.get(_platform_tag())
+        if pinned is None:
+            raise AdapterUnavailable("native document adapter is not qualified for this platform")
         with open(host.__file__, "rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() != _HOST_SHA256:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != pinned:
                 raise AdapterUnavailable("rhino3dm host is not the pinned qualified build")
         path = Path(explicit).resolve()
         loader = importlib.machinery.ExtensionFileLoader(_MODULE, str(path))
         spec = importlib.util.spec_from_file_location(_MODULE, path, loader=loader)
         if spec is None:
             raise AdapterUnavailable(f"cannot load native document adapter: {path}")
-        module = importlib.util.module_from_spec(spec)
         try:
+            # module_from_spec already dlopens the extension: a missing or unloadable
+            # library raises ImportError there, before exec_module.
+            module = importlib.util.module_from_spec(spec)
             loader.exec_module(module)
         except ImportError as exc:
             raise AdapterUnavailable(f"cannot load native document adapter: {path}") from exc

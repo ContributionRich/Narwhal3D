@@ -10,6 +10,7 @@ from collections.abc import MutableMapping
 import importlib.util
 from pathlib import Path
 import sys
+import os
 import weakref
 
 
@@ -93,6 +94,12 @@ class DisplayNames(MutableMapping):
             super().update(*args, **kwargs)
 
 
+def _MIRROR_WITNESS():
+    """The opt-in document mirror consumes each publication's NWOBS01 witness; otherwise
+    nothing retains it (it is O(document) bytes)."""
+    return bool(os.environ.get('NARWHAL_DOCUMENT_MIRROR'))
+
+
 class Binding:
     def __init__(self, model, file):
         self.model = weakref.ref(model)
@@ -103,6 +110,7 @@ class Binding:
         self.suspended = False
         self.restore_current = None
         self.restore_changes = None
+        self.last_witness = None    # consumed by the opt-in document mirror (witness check)
         # Host-owned immutable geometry references, keyed by Rust-issued payload IDs.
         # This is not the object-membership index: the native snapshot plan selects it.
         self.payloads = {}
@@ -186,7 +194,9 @@ class Binding:
                 entries[row['id']] = entry
             out = build(entries, names)
             ticket.begin_apply()
-            ticket.commit_observed(self.observer.observe(self.file))
+            observed = self.observer.observe(self.file)
+            ticket.commit_observed(observed)
+            self.last_witness = observed if _MIRROR_WITNESS() else None   # opt-in mirror only
             out.registry = self.native.snapshot()
             self.payloads = {entry['_registry_payload']: entry for entry in entries.values()}
             model.last_snapshot = ('full' if copied == len(entries) and copied else 'shared', copied)
@@ -227,7 +237,9 @@ class Binding:
         self.suspended, self.restore_current, self.restore_changes = True, current, changes
         try:
             result = apply(snapshot)
-            ticket.commit_observed(self.observer.observe(self.file))
+            observed = self.observer.observe(self.file)
+            ticket.commit_observed(observed)
+            self.last_witness = observed if _MIRROR_WITNESS() else None   # opt-in mirror only
             model._order_dirty = self.native.order_pending()
             self.payloads = {entry['_registry_payload']: entry for entry in snapshot.by_id.values()}
             return result

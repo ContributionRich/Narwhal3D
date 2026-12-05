@@ -47,7 +47,14 @@ JOB_EXPORTS = ("narwhal_load_jobs_abi", "narwhal_load_jobs_json",
                "narwhal_runtime_hash_abi", "narwhal_runtime_hash_file_v1")
 COMMAND_EXPORTS = ("nc_abi_version", "nc_session_count", "nc_session_create",
                    "nc_session_destroy", "nc_session_feed", "nc_session_resolve",
-                   "nc_session_claim", "nc_session_effect_names")
+                   "nc_session_claim", "nc_session_effect_names", "nc_session_effect_points",
+                   # Command catalog (#204): exports 10-14.
+                   "nc_catalog_configure", "nc_catalog_count", "nc_catalog_entry",
+                   "nc_catalog_resolve", "nc_catalog_alias",
+                   # Command controller (#206): exports 15-16.
+                   "nc_controller_begin", "nc_controller_report",
+                   # Selection family (#223): exports 17-18.
+                   "nc_selection_compute", "nc_selection_report")
 REGISTRY_EXPORTS = ("narwhal_object_observation_abi", "narwhal_object_registry_abi",
                     "narwhal_object_registry_json", "narwhal_object_registry_observe")
 # Historical Windows exports plus required additive load/save job exports; synthetic PE qualification only.
@@ -99,11 +106,12 @@ def pe_fixture(abi=1, history_abi=1, missing=(), registry_abi=1, observation_abi
     results = {"narwhal_history_abi": history_abi, "narwhal_object_registry_abi": registry_abi,
                "narwhal_object_observation_abi": observation_abi}
     symbols = [name for name in WINDOWS_EXPORTS if name not in missing]
-    # Tables sized for up to 32 exports: ordinals 0x1040, names 0x1500, functions 0x1580.
+    # Tables sized for up to 32 exports: ordinals 0x1040, names 0x1500, functions 0x1580;
+    # name strings at 0x1800 (32 bytes each), clear of the tables.
     assert len(symbols) <= 32
     struct.pack_into("<IIIII", data, at(0x1000) + 20, len(symbols), len(symbols), 0x1580, 0x1500, 0x1040)
     for index, symbol in enumerate(symbols):
-        name_rva, function_rva = 0x1200 + 0x20 * index, 0x1600 + 0x10 * index
+        name_rva, function_rva = 0x1800 + 0x20 * index, 0x1600 + 0x10 * index
         struct.pack_into("<I", data, at(0x1500) + 4 * index, name_rva)
         struct.pack_into("<I", data, at(0x1580) + 4 * index, function_rva)
         struct.pack_into("<H", data, at(0x1040) + 2 * index, index)

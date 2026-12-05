@@ -9121,11 +9121,35 @@ def _wants_point(cmd) -> bool:
     return False
 
 
+def _console_bits(state, tail=False):
+    """Snapshot the command line for the Rust route (#211); decides nothing."""
+    return shell_input.snapshot(focused=_console_focus, text=state.input_buffer,
+                                active=state.active_command is not None,
+                                last=state.last_command, tail=tail)
+
+
+def _modal_owner_bits():
+    """Snapshot which modal owners are live for the Rust plan (#211); decides nothing."""
+    from . import file_commands
+    ai, bug = _ai["state"], _bug["state"]
+    return shell_input.owner_bits(
+        exit_confirm=getattr(file_commands, "_exit_polling", False),
+        layer_rename=layer_rename_editing(), layer_search=layer_search_focused(),
+        flyout=_sidebar_flyout_state is not None,
+        ai_drag=bool(ai.extra.get("dragging")) and ai_panel_open(),
+        ai_focus=bool(ai.focus) and ai_panel_open(),
+        bug_drag=bug_panel_dragging(), bug_focus=bool(bug.focus) and bug_panel_open(),
+        print_dialog=_print_dialog is not None, gumball=_gumball_drag is not None,
+        relocate=_gumball_relocate is not None, cp_drag=_cp_drag is not None,
+        trim_drag=_trim_drag is not None, sel_drag=_sel_drag is not None,
+        pending_menu=_pending_menu is not None)
+
+
 def _repeat_last_from_space(state, event_type, event_value):
-    """Repeat only for a pressed Space on an idle, empty command line."""
-    if (event_type != "SPACE" or event_value != "PRESS"
-            or state.active_command is not None or state.input_buffer.strip()
-            or not state.last_command):
+    """Repeat only for a pressed Space on an idle, empty command line (Rust-routed)."""
+    from types import SimpleNamespace
+    event = SimpleNamespace(type=event_type, value=event_value)
+    if shell_input.route(event, _console_bits(state)).action != shell_input.REPEAT_LAST:
         return False
     state.start_command(state.last_command)
     return True
@@ -9188,7 +9212,10 @@ class NARWHAL_OT_command_input(Operator):
 
     def modal(self, context, event):
         st = app_state
-        if event.type == "ESC" and event.value == "PRESS":
+        # Which owner may claim this event, in what order, is decided in Rust
+        # (routing.rs `plan`, #211); the branches below execute the stages.
+        stages = shell_input.plan(event, _modal_owner_bits(), _console_bits(st))
+        if shell_input.CANCEL_EXIT in stages:
             from . import file_commands
             if file_commands.cancel_exit():
                 self._redraw()
@@ -9215,47 +9242,28 @@ class NARWHAL_OT_command_input(Operator):
             return {"RUNNING_MODAL"}
         # the cursor shows a crosshair while a command waits for a POINT
         _update_pick_cursor(getattr(context, "window", None), event)
+        # Re-snapshot after the popups: they may have changed which owners are live.
+        stages = shell_input.plan(event, _modal_owner_bits(), _console_bits(st))
+        # The system clipboard is read only for a planned paste, never per event.
+        field = shell_input.field_edit(stages, event, lambda: context.window_manager.clipboard)
+        gesture, gstep = shell_input.capture(stages)
         # Bug Report: while its text box has focus, the keyboard types the REPORT,
         # not commands (Enter is a new line; Ctrl+Enter submits; Ctrl+V pastes)
         # while a layer name is being edited in place, the keyboard edits
         # it (Enter accepts, Esc cancels, Tab / Insert accept and add a new layer)
-        if layer_rename_editing() and event.value in ("PRESS", "REPEAT"):
-            kmap = {"RET": "enter", "NUMPAD_ENTER": "enter", "ESC": "esc",
-                    "TAB": "tab", "INSERT": "insert", "BACK_SPACE": "back",
-                    "DEL": "delete", "LEFT_ARROW": "left", "RIGHT_ARROW": "right",
-                    "HOME": "home", "END": "end"}
-            kind, ch = kmap.get(event.type), ""
-            if kind is None and event.ctrl and event.type in ("A", "V"):
-                kind = "select_all" if event.type == "A" else "paste"
-                ch = context.window_manager.clipboard or ""
-            elif kind is None and event.ascii and event.ascii.isprintable() \
-                    and not event.ctrl and not event.alt:
-                kind, ch = "char", event.ascii
-            if kind is not None:
-                msg = layer_rename_key(kind, ch, shift=event.shift)
-                if msg and msg != "handled":
-                    st.log(msg)
-                redraw_cmdbar()
-                return {"RUNNING_MODAL"}
+        if field is not None and field[0] == "layer_rename":
+            msg = layer_rename_key(field[1], field[2], shift=event.shift)
+            if msg and msg != "handled":
+                st.log(msg)
+            redraw_cmdbar()
+            return {"RUNNING_MODAL"}
         # While the Layers search field has focus the keyboard types the FILTER, not a
         # command (Enter keeps it, Esc clears it).
-        if layer_search_focused() and event.value in ("PRESS", "REPEAT"):
-            kmap = {"RET": "enter", "NUMPAD_ENTER": "enter", "ESC": "esc",
-                    "BACK_SPACE": "back", "DEL": "delete", "LEFT_ARROW": "left",
-                    "RIGHT_ARROW": "right", "HOME": "home", "END": "end"}
-            kind, ch = kmap.get(event.type), ""
-            if kind is None and event.ctrl and event.type in ("A", "V"):
-                kind = "select_all" if event.type == "A" else "paste"
-                ch = (context.window_manager.clipboard or "").splitlines()[0:1]
-                ch = ch[0] if ch else ""
-            elif kind is None and event.ascii and event.ascii.isprintable() \
-                    and not event.ctrl and not event.alt:
-                kind, ch = "char", event.ascii
-            if kind is not None:
-                layer_search_key(kind, ch, shift=event.shift)
-                return {"RUNNING_MODAL"}
+        if field is not None and field[0] == "layer_search":
+            layer_search_key(field[1], field[2], shift=event.shift)
+            return {"RUNNING_MODAL"}
         # Right-click opens the layer context menu; F2 starts rename.
-        if event.value == "PRESS" and event.type in ("RIGHTMOUSE", "F2"):
+        if shell_input.LAYER_ROW in stages:
             lrow_ = layer_row_at(event.mouse_x, event.mouse_y)
             if lrow_ is not None and 0 <= lrow_[0] < len(_layer_row_objs):
                 name_ = _layer_row_objs[lrow_[0]].name
@@ -9266,11 +9274,12 @@ class NARWHAL_OT_command_input(Operator):
                 return {"RUNNING_MODAL"}
         # The floating sidebar toolbar overlays viewports, so its clicks must be
         # claimed before viewport selection/navigation sees them.
-        if _sidebar_flyout_state is not None:
-            if event.type in ("ESC", "RIGHTMOUSE") and event.value == "PRESS":
+        flyout = stages.get(shell_input.FLYOUT)
+        if flyout is not None:
+            if flyout == 0:  # Esc / right press closes it
                 sidebar_flyout_close()
                 return {"RUNNING_MODAL"}
-            if event.type == "LEFTMOUSE" and event.value == "PRESS":
+            if flyout == 1:  # a left press: claim it inside, else close and click through
                 flyout_item = sidebar_flyout_action_at(event.mouse_x, event.mouse_y)
                 inside = _inside_box(event.mouse_x, event.mouse_y,
                                      _sidebar_flyout_state["layout"]["panel"])
@@ -9284,142 +9293,79 @@ class NARWHAL_OT_command_input(Operator):
                 if inside:
                     return {"RUNNING_MODAL"}
                 sidebar_flyout_close()
-        if claim_right_dock_click(event) or claim_shell_band_right_click(event):
+        if shell_input.DOCK in stages and (claim_right_dock_click(event)
+                                           or claim_shell_band_right_click(event)):
             return {"RUNNING_MODAL"}
         # Chat/report text fields own drags and keyboard while focused; input never
         # falls through into commands or viewport interaction.
-        if _ai["state"].extra.get("dragging") and ai_panel_open():
-            if event.type == "MOUSEMOVE":
+        if gesture == "ai_drag":
+            if gstep == "move":
                 ai_panel_drag(event.mouse_x, event.mouse_y)
-                return {"RUNNING_MODAL"}
-            if event.type == "LEFTMOUSE" and event.value == "RELEASE":
+            else:
                 ai_panel_release()
-                return {"RUNNING_MODAL"}
-        if _ai["state"].focus and ai_panel_open() and event.value in ("PRESS", "REPEAT"):
-            kind, ch = None, ""
-            motion = {"LEFT_ARROW": "left", "RIGHT_ARROW": "right", "UP_ARROW": "up",
-                      "DOWN_ARROW": "down", "HOME": "home", "END": "end"}
-            if event.type in ("RET", "NUMPAD_ENTER"):
-                if not (event.alt or event.oskey or (event.ctrl and event.shift)):
-                    if event.shift:
-                        kind = "enter"
-                    elif event.value == "PRESS" and not event.is_repeat:
-                        kind = "submit"
-                if kind is None:
-                    return {"RUNNING_MODAL"}
-            elif event.type == "ESC":
-                kind = "esc"
-            elif event.type == "BACK_SPACE":
-                kind = "back"
-            elif event.type == "DEL":
-                kind = "delete"
-            elif event.type in motion:
-                kind = motion[event.type]
-            elif event.ctrl and event.type == "A":
-                kind = "select_all"
-            elif event.ctrl and event.type in ("C", "X"):
-                kind = "copy" if event.type == "C" else "cut"
-            elif event.type == "V" and event.ctrl:
-                kind, ch = "paste", context.window_manager.clipboard or ""
-            elif event.unicode and event.unicode.isprintable() and not event.ctrl \
-                    and not event.alt:
-                kind, ch = "char", event.unicode
-            if kind is not None:
+            return {"RUNNING_MODAL"}
+        if field is not None and field[0] == "ai":
+            _field, kind, ch = field
+            if kind is not None:  # None: a held / modified Enter is swallowed
                 ai_panel_key(kind, ch, shift=event.shift)
                 if kind in ("copy", "cut"):
                     clip = _ai["state"].extra.get("clipboard")
                     if clip:
                         context.window_manager.clipboard = clip
-                return {"RUNNING_MODAL"}
+            return {"RUNNING_MODAL"}
         # a drag that began in the report box selects text
-        if bug_panel_dragging():
-            if event.type == "MOUSEMOVE":
+        if gesture == "bug_drag":
+            if gstep == "move":
                 bug_panel_drag(event.mouse_x, event.mouse_y)
-                return {"RUNNING_MODAL"}
-            if event.type == "LEFTMOUSE" and event.value == "RELEASE":
+            else:
                 bug_panel_release()
-                return {"RUNNING_MODAL"}
-        if _bug["state"].focus and bug_panel_open() and event.value in ("PRESS",
-                                                                         "REPEAT"):
-            kind, ch = None, ""
-            motion = {"LEFT_ARROW": "left", "RIGHT_ARROW": "right", "UP_ARROW": "up",
-                      "DOWN_ARROW": "down", "HOME": "home", "END": "end"}
-            if event.type in ("RET", "NUMPAD_ENTER"):
-                kind = "submit" if event.ctrl else "enter"
-            elif event.type == "ESC":
-                kind = "esc"
-            elif event.type == "BACK_SPACE":
-                kind = "back"
-            elif event.type == "DEL":
-                kind = "delete"
-            elif event.type in motion:
-                kind = motion[event.type]
-            elif event.ctrl and event.type == "A":
-                kind = "select_all"
-            elif event.ctrl and event.type in ("C", "X"):
-                kind = "copy" if event.type == "C" else "cut"
-            elif event.type == "V" and event.ctrl:
-                kind, ch = "paste", context.window_manager.clipboard or ""
-            elif event.ascii and event.ascii.isprintable() and not event.ctrl \
-                    and not event.alt:
-                kind, ch = "char", event.ascii
-            if kind is not None:
-                bug_panel_key(kind, ch, shift=event.shift)
-                if kind in ("copy", "cut"):
-                    clip = _bug["state"].extra.get("clipboard")
-                    if clip:
-                        context.window_manager.clipboard = clip
-                return {"RUNNING_MODAL"}
+            return {"RUNNING_MODAL"}
+        if field is not None and field[0] == "bug":
+            bug_panel_key(field[1], field[2], shift=event.shift)
+            if field[1] in ("copy", "cut"):
+                clip = _bug["state"].extra.get("clipboard")
+                if clip:
+                    context.window_manager.clipboard = clip
+            return {"RUNNING_MODAL"}
         # while the Print dialog is open it owns the mouse and Enter/Esc --
         # a click must not fall through and select or pick behind it
-        if _print_dialog is not None:
-            if event.type == "MOUSEMOVE":
-                print_dialog_move(event.mouse_x, event.mouse_y)
-                return {"PASS_THROUGH"}
-            if event.type == "LEFTMOUSE" and event.value == "RELEASE":
-                print_dialog_release()
-            if event.value in ("PRESS", "REPEAT"):
-                kmap = {"ESC": "esc", "RET": "enter", "NUMPAD_ENTER": "enter",
-                        "TAB": "tab", "BACK_SPACE": "back", "DEL": "delete",
-                        "LEFT_ARROW": "left", "RIGHT_ARROW": "right",
-                        "HOME": "home", "END": "end"}
-                kind = kmap.get(event.type)
-                ch = event.ascii or ""
-                if kind is None and event.ctrl:
-                    kind = {"A": "select_all", "C": "copy", "X": "cut",
-                            "V": "paste"}.get(event.type)
-                    if kind == "paste":
-                        ch = context.window_manager.clipboard or ""
-                if kind is None and event.ascii and event.ascii.isprintable() \
-                        and not event.ctrl and not event.alt:
-                    kind = "char"
-                if kind is not None:
-                    did = print_dialog_key(kind, ch, shift=event.shift)
-                    if kind in ("copy", "cut"):
-                        clip = _print_dialog["state"].extra.get("clipboard")
-                        if clip:
-                            context.window_manager.clipboard = clip
-                    if did is None and kind == "esc":
-                        close_print_dialog()
-                    elif did is None and kind == "enter":
-                        print_dialog_print()
+        if shell_input.PRINT_MOVE in stages:
+            print_dialog_move(event.mouse_x, event.mouse_y)
+            return {"PASS_THROUGH"}
+        if shell_input.PRINT_RELEASE in stages:
+            print_dialog_release()
+        if field is not None and field[0] == "print":
+            kind, ch = field[1], field[2]
+            did = print_dialog_key(kind, ch, shift=event.shift)
+            if kind in ("copy", "cut"):
+                clip = _print_dialog["state"].extra.get("clipboard")
+                if clip:
+                    context.window_manager.clipboard = clip
+            if did is None and kind == "esc":
+                close_print_dialog()
+            elif did is None and kind == "enter":
+                print_dialog_print()
+            self._redraw()
+            return {"RUNNING_MODAL"}
+        if shell_input.PRINT_POINTER in stages:
+            if event.type in ("LEFTMOUSE", "RIGHTMOUSE"):
+                step = -1 if event.type == "RIGHTMOUSE" else 1
+                did = print_dialog_click(event.mouse_x, event.mouse_y, step,
+                                         shift=event.shift)
+                if did is not None:
                     self._redraw()
                     return {"RUNNING_MODAL"}
-                if event.type in ("LEFTMOUSE", "RIGHTMOUSE") and event.value == "PRESS":
-                    step = -1 if event.type == "RIGHTMOUSE" else 1
-                    did = print_dialog_click(event.mouse_x, event.mouse_y, step,
-                                             shift=event.shift)
-                    if did is not None:
-                        self._redraw()
-                        return {"RUNNING_MODAL"}
-                if event.type in ("WHEELUPMOUSE", "WHEELDOWNMOUSE"):
-                    region = _print_dialog_region()
-                    if region is not None and printdialog.hit(
-                            _print_dialog_layout(region),
-                            event.mouse_x - region.x,
-                            event.mouse_y - region.y) is not None:
-                        return {"RUNNING_MODAL"}
-        if event.type == "RET" and event.value == "PRESS":
+            if event.type in ("WHEELUPMOUSE", "WHEELDOWNMOUSE"):
+                region = _print_dialog_region()
+                if region is not None and printdialog.hit(
+                        _print_dialog_layout(region),
+                        event.mouse_x - region.x,
+                        event.mouse_y - region.y) is not None:
+                    return {"RUNNING_MODAL"}
+        # Command-line keyboard routing is decided in Rust (native/ui_core routing.rs,
+        # #211); the branches below only execute the returned action.
+        console = shell_input.route(event, _console_bits(st))
+        if console.action == shell_input.SUBMIT:
             # The autocomplete list is up? Then Enter ACCEPTS the highlighted
             # row (the reference CAD application: "Press the Enter key or click the command name on the
             # auto-complete list" -- the reference CAD application documentation). The arrow
@@ -9452,7 +9398,7 @@ class NARWHAL_OT_command_input(Operator):
             # Space/Tab moves the object in the opposite direction"
             # (the reference CAD application documentation). Only the Gumball's numeric prompt reads it,
             # so no other command's Shift+Enter behaviour changes.
-            if event.shift and gumball_numeric_active():
+            if console.shift and gumball_numeric_active():
                 st.active_command.reverse = True
             # a bare number / <angle at a point prompt is a pick CONSTRAINT,
             # and Enter with one armed places the point at the marker.
@@ -9466,11 +9412,12 @@ class NARWHAL_OT_command_input(Operator):
 
         # The retained reference behavior repeats the last command on Space only
         # when no command or typed input owns it. This must precede printable input.
-        if _repeat_last_from_space(st, event.type, event.value):
+        if console.action == shell_input.REPEAT_LAST:
+            st.start_command(st.last_command)
             self._redraw()
             return {"RUNNING_MODAL"}
 
-        if event.type == "ESC" and event.value == "PRESS":
+        if console.action == shell_input.ESCAPE:
             globals()["_sel_drag"] = None
             if _gumball_drag is not None and _gumball_drag.get("extrude") is not None:
                 _cancel_gumball_extrude()
@@ -9501,7 +9448,7 @@ class NARWHAL_OT_command_input(Operator):
         # With the arrow keys in play (this task) Tab completes the HIGHLIGHTED
         # row, so the inline completion matches what the user pointed at; with
         # no list it falls back to the top-ranked match as before.
-        if event.type == "TAB" and event.value == "PRESS":
+        if console.action == shell_input.TAB:
             # during a point pick with nothing typed, Tab is the reference CAD application's direction
             # lock (the reference CAD application documentation), not autocomplete
             if st.active_command is not None and not st.input_buffer.strip():
@@ -9526,11 +9473,11 @@ class NARWHAL_OT_command_input(Operator):
         # a Gumball drag owns the mouse until the button comes up. Tested
         # before every other mouse branch so a drag cannot be interrupted by the
         # command bar or a point pick.
-        if _gumball_drag is not None:
+        if gesture == "gumball":
             # "Copy - Tap Alt -- While dragging, tap Alt to make a copy of the
             # object. Tap Alt again to leave copy mode." A TAP, so it is the key
             # PRESS that toggles, not the modifier being held.
-            if event.type in ("LEFT_ALT", "RIGHT_ALT") and event.value == "PRESS":
+            if gstep == "alt_press":
                 msg = _gumball_toggle_copy()
                 if msg:
                     st.log(msg)
@@ -9543,33 +9490,33 @@ class NARWHAL_OT_command_input(Operator):
             # the same shape `navigate.rmb_release_action` uses for the right button.
             # A hold is momentary (release leaves copy mode); a tap is a toggle
             # (release changes nothing).
-            if event.type in ("LEFT_ALT", "RIGHT_ALT") and event.value == "RELEASE":
+            if gstep == "alt_release":
                 msg = _gumball_alt_released()
                 if msg:
                     st.log(msg)
                     redraw_cmdbar()
                 return {"RUNNING_MODAL"}
-            if event.type == "MOUSEMOVE":
+            if gstep == "move":
                 if _gumball_update(event.mouse_x, event.mouse_y,
                                    shift_held=bool(event.shift)):
                     _tag_redraw_viewports()
                 return {"RUNNING_MODAL"}
             # pressing or releasing Shift mid-drag re-decides the mode
             # at once, without waiting for the mouse to move
-            if event.type in ("LEFT_SHIFT", "RIGHT_SHIFT") and event.value in (
-                    "PRESS", "RELEASE"):
+            if gstep == "shift_change":
                 last = (_gumball_drag or {}).get("mouse_last")
                 if last is not None and _gumball_update(
                         last[0], last[1], shift_held=(event.value == "PRESS")):
                     _tag_redraw_viewports()
                 return {"RUNNING_MODAL"}
-            if event.type == "LEFTMOUSE" and event.value == "RELEASE":
+            if gstep == "end":
                 msg = _gumball_end()
                 if msg:
                     st.log(msg)
                 _tag_redraw_viewports()
                 self._redraw()
                 return {"RUNNING_MODAL"}
+            # KNOWN FINDING (#211): unreachable -- the console head's Esc returns first.
             if event.type == "ESC" and event.value == "PRESS":
                 # Abandon the drag. The document keeps what has been applied so
                 # far -- there is no undo yet, and pretending to revert
@@ -9581,26 +9528,25 @@ class NARWHAL_OT_command_input(Operator):
         # An ARMED RELOCATE owns the mouse too, and for longer than a drag does:
         # the reference CAD application's gesture deliberately survives the button coming up ("Move the
         # mouse and click"), so it cannot live inside the drag branch above.
-        if _gumball_relocate is not None:
-            if event.type == "MOUSEMOVE":
+        if gesture == "relocate":
+            if gstep == "move":
                 if _gumball_relocate_motion(event.mouse_x, event.mouse_y):
                     _tag_redraw_viewports()
                 return {"RUNNING_MODAL"}
-            if event.type == "LEFTMOUSE" and event.value == "PRESS":
+            if gstep == "end":
                 msg = _gumball_relocate_commit()
                 if msg:
                     st.log(msg)
                 _tag_redraw_viewports()
                 self._redraw()
                 return {"RUNNING_MODAL"}
-            if event.type == "LEFTMOUSE" and event.value == "RELEASE":
+            if gstep == "swallow_release":
                 # Either the release of the double-click that armed the gesture or
                 # the release of the committing press. Neither means anything here,
                 # and letting either fall through would reach the selection path
                 # and deselect the very object being relocated around.
                 return {"RUNNING_MODAL"}
-            if (event.type in ("ESC", "RIGHTMOUSE")
-                    and event.value == "PRESS"):
+            if gstep == "cancel":
                 # Abandoning puts the widget back: unlike a transform drag, nothing
                 # has entered the document, so a true revert IS possible here.
                 # RIGHTMOUSE is included because it would otherwise fall through to
@@ -9613,18 +9559,19 @@ class NARWHAL_OT_command_input(Operator):
 
         # A control-point drag owns the mouse the same way, and for the same
         # reason: it must not be interrupted by the command bar or a point pick.
-        if _cp_drag is not None:
-            if event.type == "MOUSEMOVE":
+        if gesture == "cp_drag":
+            if gstep == "move":
                 if _cp_drag_update(event.mouse_x, event.mouse_y):
                     _tag_redraw_viewports()
                 return {"RUNNING_MODAL"}
-            if event.type == "LEFTMOUSE" and event.value == "RELEASE":
+            if gstep == "end":
                 msg = _cp_drag_end()
                 if msg:
                     st.log(msg)
                 _tag_redraw_viewports()
                 self._redraw()
                 return {"RUNNING_MODAL"}
+            # KNOWN FINDING (#211): unreachable -- the console head's Esc returns first.
             if event.type == "ESC" and event.value == "PRESS":
                 # Undo exists now, so Esc can genuinely revert the drag
                 # rather than leaving it half-applied.
@@ -9638,13 +9585,13 @@ class NARWHAL_OT_command_input(Operator):
 
         # Trim owns a held left button after its normal first pick. Mouse movement
         # sweeps the existing curve picker; release merely closes the gesture.
-        if _trim_drag is not None:
-            if event.type == "MOUSEMOVE":
+        if gesture == "trim":
+            if gstep == "move":
                 _trim_drag_update(event.mouse_x, event.mouse_y)
                 _tag_redraw_viewports()
                 self._redraw()
                 return {"RUNNING_MODAL"}
-            if event.type == "LEFTMOUSE" and event.value == "RELEASE":
+            if gstep == "end":
                 _trim_drag_end(event.mouse_x, event.mouse_y)
                 _tag_redraw_viewports()
                 self._redraw()
@@ -9653,12 +9600,12 @@ class NARWHAL_OT_command_input(Operator):
         # A selection drag (window / crossing) likewise owns the mouse until the
         # button comes up, because only the release tells us whether it was a drag
         # at all.
-        if _sel_drag is not None:
-            if event.type == "MOUSEMOVE":
+        if gesture == "selection":
+            if gstep == "move":
                 _sel_drag_update(event.mouse_x, event.mouse_y)
                 _tag_redraw_viewports()      # the rubber band follows the cursor
                 return {"RUNNING_MODAL"}
-            if event.type == "LEFTMOUSE" and event.value == "RELEASE":
+            if gstep == "end":
                 sel, mode = _sel_drag_end()
                 if mode is not None:
                     n = len(sel or [])
@@ -9667,6 +9614,7 @@ class NARWHAL_OT_command_input(Operator):
                 _tag_redraw_viewports()
                 self._redraw()
                 return {"RUNNING_MODAL"}
+            # KNOWN FINDING (#211): unreachable -- the console head's Esc returns first.
             if event.type == "ESC" and event.value == "PRESS":
                 # abandon the rectangle without changing the selection
                 globals()["_sel_drag"] = None
@@ -9678,8 +9626,7 @@ class NARWHAL_OT_command_input(Operator):
         # above (each of which is gated on its own in-progress state, so none can be
         # active at the same time as a pending menu) and before the press handlers
         # below, so nothing else consumes the release first.
-        if (_pending_menu is not None and event.type == "LEFTMOUSE"
-                and event.value == "RELEASE"):
+        if shell_input.PENDING_MENU in stages:
             _flush_pending_menu()
             if sidebar_press_clear():
                 _tag_redraw_bands()
@@ -10223,9 +10170,11 @@ class NARWHAL_OT_command_input(Operator):
 
         # Delete belongs to the document keymap unless there is text to edit or
         # the command field explicitly owns focus. Empty global input is not focus.
-        text_delete = event.type != 'DEL' or _console_focus or bool(st.input_buffer)
-        if (not event.ctrl or _console_focus) and text_delete:
-            edit = shell_input.handle(event, st.input_buffer, context.window_manager.clipboard or '')
+        # Rust decides that gate and every key below (routing.rs console_route).
+        console = shell_input.route(event, _console_bits(st, tail=True))
+        if shell_input.SELECT_ALL <= console.action <= shell_input.INSERT:
+            edit = shell_input.edit(console, event, st.input_buffer,
+                                    context.window_manager.clipboard or '')
             if edit is not None:
                 changed = edit['text'] != st.input_buffer
                 st.input_buffer = edit['text']
@@ -10237,7 +10186,7 @@ class NARWHAL_OT_command_input(Operator):
                 self._redraw()
                 return {'RUNNING_MODAL'}
 
-        if event.type == "UP_ARROW" and event.value == "PRESS":
+        if console.action == shell_input.UP:
             if st.active_command is None and _completion_rows_now(st):
                 # move the highlight UP the autocomplete list (the user's side
                 # task). Clamped at the top so the highlight never leaves the
@@ -10255,7 +10204,7 @@ class NARWHAL_OT_command_input(Operator):
                 self._redraw()
             return {"RUNNING_MODAL"}
 
-        if event.type == "DOWN_ARROW" and event.value == "PRESS":
+        if console.action == shell_input.DOWN:
             if st.active_command is None and _completion_rows_now(st):
                 # move the highlight DOWN the autocomplete list, clamped at the
                 # bottom of the drawn rows and stepping over the fuzzy divider.
@@ -10270,7 +10219,7 @@ class NARWHAL_OT_command_input(Operator):
             self._redraw()
             return {"RUNNING_MODAL"}
 
-        if event.type == "BACK_SPACE" and event.value == "PRESS":
+        if console.action == shell_input.TRIM_LAST:
             st.input_buffer = st.input_buffer[:-1]
             # a new prefix restarts the candidate list at its top row
             _set_completion_index(0)
@@ -10284,10 +10233,10 @@ class NARWHAL_OT_command_input(Operator):
         # before the printable-character branch, so the key never reaches
         # Blender's own undo -- which knows nothing about the .3dm document and
         # would desynchronise the two.
-        if event.value == "PRESS" and event.ctrl and event.type in ("Z", "Y"):
+        if console.action in (shell_input.UNDO, shell_input.REDO):
             # Shift+Ctrl+Z is Blender's redo; the reference CAD application uses Ctrl+Y, so treat both as
             # redo rather than letting the combination fall through.
-            want_redo = event.type == "Y" or event.shift
+            want_redo = console.action == shell_input.REDO
             if st.active_command is not None:
                 # the reference CAD application does not undo the document from inside a running command;
                 # say so rather than silently doing something else.
@@ -10298,8 +10247,7 @@ class NARWHAL_OT_command_input(Operator):
             return {"RUNNING_MODAL"}
 
         # printable characters (ignore modifiers other than shift)
-        if (event.value == "PRESS" and event.ascii and event.ascii.isprintable()
-                and not event.ctrl and not event.alt):
+        if console.action == shell_input.APPEND_ASCII:
             st.input_buffer += event.ascii
             # a new prefix restarts the candidate list at its top row
             _set_completion_index(0)

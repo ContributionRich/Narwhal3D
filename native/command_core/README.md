@@ -13,7 +13,7 @@ snapshots are still Python-owned.
 - One path dependency: `narwhal-pure-core`, with `default-features = false`. That turns
   off its `c-abi` feature, so a library linking this crate does not re-export a second
   copy of pure-core's C ABI.
-- Shipped inside the application-core library, which re-exports exactly the eight `nc_*`
+- Shipped inside the application-core library, which re-exports exactly the nine `nc_*`
   symbols (`pub use` in `native/application_core/src/lib.rs`). The Python caller is
   `narwhal3d/native_command.py`.
 - Header: `include/command_core.h` (the authoritative contract).
@@ -144,6 +144,77 @@ OURS: the typed effect/outcome records, request ordering, revision rules,
 "Error: the document refused the change" when no reason is given, and the explicit
 `NC_UNSUPPORTED` refusals.
 
+## `Line` (#219, Point/Line family)
+
+MEASURED from `commands.py` `LineCmd` (traces captured in the Blender host, 2026-12-03):
+steps "Start of line:" / "End of line:" (both points), options `BothSides` (toggle) then
+the modes `Normal Angled Vertical FourPoint Bisector Perpendicular Tangent Extension`.
+
+| input | result |
+|---|---|
+| two points (typed, relative, CPlane, or picks) | `Effect CREATE_LINE` start -> end |
+| `BothSides` on | first prompt "Middle of line:"; the start is mirrored, `2 * p1 - p2` |
+| end equal to start | re-prompts "End of line" with no message |
+| Enter / Esc | `Cancelled`, "Line cancelled" |
+| Vertical/Angled/FourPoint/Bisector/Perpendicular/Tangent before the start | `NC_UNSUPPORTED`, nothing changed: the host runs the Python compatibility path |
+| the same modes after the start | "Line: <mode> is chosen before the start point" |
+| Normal / Extension | "Line: the <mode> option is not implemented yet" (as in Python) |
+| outcome APPLIED(label) | `Done`, "Created <label>" (the revision must advance) |
+
+The two ends are read with `nc_session_effect_points` (read-only, CAPACITY retry, refused
+like `nc_session_effect_names`); the reply/claim `point` is the start. OURS: a line whose
+ends or length are not finite is refused ("Line: the line is not finite"); Python builds a
+NaN curve there.
+
+## `Copy` (#224)
+
+MEASURED from `commands.py` `CopyCmd` (traces captured in the Blender host, 2026-12-03):
+the object set (preselection fills it), "Point to copy from. Press Enter to use bounding
+box center:" and a REPEATED "Point to copy to:" step. Options `Vertical InPlace
+FromLastPoint UseLastDistance UseLastDirection`.
+
+| input | result |
+|---|---|
+| a TO point (typed or picked) | collects `to - from`, "pick another point to copy to, or Enter to end"; the prompt becomes "Point to copy to. Press Enter when done" |
+| Enter at the TO step | `Effect COPY_OBJECTS`: the set's names x the collected vectors (`nc_session_effect_points`) |
+| Enter with no TO point | `Cancelled`, "Copy: no destination point given" |
+| Esc | `Cancelled`, "Copy cancelled" (nothing was created) |
+| any option | `NC_UNSUPPORTED`, nothing changed: the host replays the lines into the Python Copy |
+| outcome APPLIED(names) | `Done`, "Created <n> copy(ies): <names>"; the text is the display names joined by ", " |
+
+The host supplies the FROM Enter default (the selection's bounding-box centre) as a
+picked point, as for Move. OURS: names typed at the set step are honored (Python's
+`execute` re-reads the live selection); a relative TO point is read from the previous TO
+point (Python reads it from the previous copy vector); a non-finite vector re-prompts.
+
+## `Rotate`, `Scale`, `Mirror` (#225-#227)
+
+MEASURED from `commands.py` (`RotateCmd`, `ScaleCmd`, `MirrorCmd`; traces and matrices
+captured in the Blender host on 2026-12-03). Each command takes the set first. Then:
+- Rotate asks for the centre, then an angle or a first reference point.
+- Scale asks for the base point, then a factor or a first reference point.
+- Mirror asks for the start and end of the plane.
+
+A reference point adds "Second reference point". For Scale that step takes a new size or a
+point.
+
+The matrix is computed here with Python's exact float evaluation order
+(`_rotation_m3`/`_affine`, `_mirror_xform`, and openNURBS `ScaleTransformation` for
+`r3.Transform.Scale`). `tests/sessions.rs` pins ten of Python's own matrices bitwise.
+
+| outcome | effect |
+|---|---|
+| Rotate / Scale | `TRANSFORM_OBJECTS` (10), in place; APPLIED(count): "Rotated/Scaled <n> object(s)" |
+| Mirror (Copy=Yes, its default) | `COPY_TRANSFORMED` (11); APPLIED(names): "Mirrored <n> copy(ies): <names>" |
+| zero factor, base-point reference, reference on the axis, degenerate plane | finishes with Python's refusal ("Scale: a scale factor of 0 would collapse the objects to a point", ...) |
+| Rotate Copy/UseLastCenter, Scale Copy/Rigid, Enter at the factor, Mirror 3Point/Copy/XAxis/YAxis/ZAxis/Object | `NC_UNSUPPORTED`: the host replays into the Python command |
+| SubCrv | "<Command>: the SubCrv option is not implemented yet" (as in Python) |
+
+`nc_session_effect_points` returns the matrix as four columns (the bottom row is 0 0 0 1),
+then the command's defining points (Rotate: its centre, for the host's `UseLastCenter`).
+`TRANSLATE_OBJECTS` (7) is kept for Move: it is TRANSFORM_OBJECTS with a translation.
+OURS: a non-finite matrix is refused ("<Command>: the transform is not finite").
+
 ## Base protocol (#205)
 
 MEASURED parity: `tests/protocol.rs` replays traces captured from the real Python
@@ -169,6 +240,78 @@ MEASURED parity: `tests/protocol.rs` replays traces captured from the real Pytho
 - **Execute is an effect.** Catalog `Point` produces `CREATE_POINT`. Rust-level
   non-catalog descriptors produce a typed `Execute(args)` effect, which never reaches
   the C ABI.
+
+## Command catalog (#204) and controller (#206)
+
+- `src/catalog.rs`: the registry the Python host builds (`_build_registry` plus the
+  eight late `PROVIDED` modules, replaced in place in import order), the default
+  aliases, and `state.py::resolve_command` (exact name, implemented alias, best
+  prefix, single fuzzy match). Alias grammar, prefix/fuzzy ranking and casefold are
+  pure-core's. Each entry's executor is `Native` only for the seven `CommandId`
+  commands supplied by `commands.py` and only when the host reports the document
+  adapter enabled; otherwise `HostCompatibility`, or `Unavailable(reason)` for a late
+  module that failed to load (refused by name: OURS, Python just omits them).
+- `src/controller.rs`: the command-line policy formerly in `state.py`'s
+  `start_command`/`feed_line`/`_run_nested`/`cancel` (`-Name`, alias options fed token
+  by token, `NEVER_REPEAT`, dialog openers, zero-step commands run once, nested
+  zero-step commands restore the outer command, refusals) as a returned-action
+  `Machine`. `Controller` performs its actions over Rust `Command`s for the tests.
+- Parity is MEASURED: `tests/data/*.tsv` are dumps of the live Python registry, alias
+  table and 1255 `resolve_command` inputs (probe described in `src/catalog.rs`), and
+  `tests/catalog.rs` also checks the Python source lists for drift.
+- C ABI (additive to ABI 1, exports 10-14, `src/catalog_abi.rs`): `nc_catalog_configure`
+  (adapter flag + `NC_PROVIDER_*` bits of the late modules that loaded),
+  `nc_catalog_count`/`nc_catalog_entry` (ordered listing with executor kind, command id
+  and unavailable reason), `nc_catalog_resolve` (`NC_NOT_FOUND` when nothing matches)
+  and `nc_catalog_alias` (prefix, implemented, inline options, honest message). Status
+  `NC_NOT_FOUND` = 12 is new. The native mapping is the data table `catalog::NATIVE`:
+  a new `CommandId` needs one row there.
+- Active: `state.py` resolves names, alias options/messages and nestable aliases
+  through it (`native_command.catalog_*`), configures it after the late imports, and
+  refuses to start if `COMMANDS`' ordered keys differ from the available catalog
+  entries. `COMMANDS` still holds the instances.
+- Controller C ABI (exports 15-16, `src/controller_abi.rs`): `nc_controller_begin`
+  (LINE, START or CANCEL request) returns the first action; `nc_controller_report`
+  takes its outcome and returns the next, until `NC_ACTION_DONE`. Actions: LOG,
+  REPEAT, DIALOG, CREATE (key, executor, nested), BEGIN, FEED, GATE (host facts for
+  nesting), CLEAR, RESTORE. Requests nest LIFO (depth 32); `NC_OUTCOME_RAISED` lets a
+  raising `begin` propagate after a nested run is undone; on `NC_CAPACITY` the action
+  is kept for `NC_OUTCOME_REDELIVER`. `state.AppState._drive` only performs actions
+  (deepcopy, `begin`/`feed`, dialog openers, history, gate facts).
+
+## Selection family (#223), first native slice
+
+`src/selection.rs`, exports 17-18 (`nc_selection_compute`, `nc_selection_report`):
+SelAll, SelNone, Invert, SelCrv, SelSrf, SelPolysrf, SelPt, SelClosedCrv and SelOpenCrv
+are native by default. The host reports `(name, kind, flags, faces)` per named object
+(`commands._selection_facts`), applies the returned rows (REPLACE) in
+`_NativeSelectCmd.execute` and prints the returned report. SelAll/Invert take only
+visible, unlocked objects (MEASURED). Deliberate correction: the type filters now skip
+hidden and locked objects too -- MEASURED (help, Lock) "You cannot select locked
+objects."; (help, Hide) Hide "conceals selected objects from view". The Python host
+selected them, which was a parity bug.
+
+Property family, same exports (no new ones): SelName (`fnmatch` `*`/`?`/`[...]`,
+case-insensitive), SelGroup (exact, case-sensitive group name; missing/ambiguous
+refused), SelKey/SelValue/SelKeyValue (`?`/`*`/`~`, key and value on the SAME row) add
+Normal-mode objects after the current selection. Fact rows carry group indices and user
+text; the request carries the group table and the typed answers. `property_select.py`
+is retired. Correction: its user-text dedupe keyed on `id()` of transient rhino3dm
+wrappers, which CPython reuses, so it could silently drop matching objects (MEASURED:
+`SelKey *` missed an object in a differential run, and matched once wrappers were kept
+alive); native rows are object identities.
+
+Rest of the family, same exports: SelLayer (fnmatch on layer names, quoted names
+unquoted; every named object on the matching layers, as the Python host did), SelLast /
+SelPrev (the host passes its selection history and the DeselectOthersBeforeSelect
+flag; add or replace), SelDup (the host passes each object's geometry fingerprint;
+every copy after the first, hidden objects skipped, as before) and Select's typed words
+(All = Normal-mode objects, None, a name, Enter ends). Rows past the object and
+`before` ranges index `arguments`. Deliberate correction, as for the type filters
+(MEASURED, help Lock: "You cannot select locked objects."; hidden: the recorded Hide
+inference): SelLayer no longer selects hidden or locked objects and counts only what
+it selects; SelDup never selects a locked copy (a locked original still makes its
+copies duplicates). The Python host selected them.
 
 ## Not implemented yet (refused, never approximated)
 

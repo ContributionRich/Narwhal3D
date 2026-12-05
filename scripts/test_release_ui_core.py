@@ -42,6 +42,8 @@ EXPORTS = (
     "narwhal_transcript_close", "narwhal_transcript_read", "narwhal_transcript_release",
     "narwhal_transcript_stats",
     "narwhal_ui_content_abi", "narwhal_ui_content_read",
+    "narwhal_ui_modal_abi", "narwhal_ui_modal_guard", "narwhal_ui_modal_plan",
+    "narwhal_ui_route_abi", "narwhal_ui_route_console",
 )
 IDENTITY = {"content_abi": 1, "editor_abi": 1, "popup_abi": 1, "state_bytes": 88,
             "transcript_abi": 1, "transcript_capabilities": 7,
@@ -181,12 +183,15 @@ def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capab
     def at(rva):
         return rva - 0x1000 + 0x200
     symbols = [name for name in EXPORTS if name not in missing]
-    struct.pack_into("<IIIII", data, at(0x1000) + 20, len(symbols), len(symbols), 0x10a0, 0x1040, 0x1100)
+    # Room for 32 exports: name pointers 0x1040, functions 0x10c0, ordinals 0x1140,
+    # 32-byte name strings from 0x1180, 16-byte code stubs from 0x1600 (< 0x1800).
+    assert len(symbols) <= 32 and max(map(len, symbols)) < 0x20
+    struct.pack_into("<IIIII", data, at(0x1000) + 20, len(symbols), len(symbols), 0x10c0, 0x1040, 0x1140)
     for i, symbol in enumerate(symbols):
-        name_rva, function_rva = 0x1180 + i * 0x30, 0x1600 + i * 0x10
+        name_rva, function_rva = 0x1180 + i * 0x20, 0x1600 + i * 0x10
         struct.pack_into("<I", data, at(0x1040) + 4 * i, name_rva)
-        struct.pack_into("<I", data, at(0x10a0) + 4 * i, function_rva)
-        struct.pack_into("<H", data, at(0x1100) + 2 * i, i)
+        struct.pack_into("<I", data, at(0x10c0) + 4 * i, function_rva)
+        struct.pack_into("<H", data, at(0x1140) + 2 * i, i)
         name = symbol.encode() + b"\0"
         data[at(name_rva):at(name_rva) + len(name)] = name
         value = {"narwhal_popup_abi": popup, "narwhal_transcript_abi": transcript,
@@ -376,7 +381,7 @@ class UiPackaging(unittest.TestCase):
                 put(source / name, (ROOT / name).read_bytes())
             put(binary / SO)
             receipt = source_receipt(binary, SO, source)
-            self.assertEqual(len(common.UI_CORE_REQUIRED_SOURCE), 43)
+            self.assertEqual(len(common.UI_CORE_REQUIRED_SOURCE), 48)
             for name in common.UI_CORE_REQUIRED_SOURCE:
                 path = source / "native/ui_core" / name
                 data = path.read_bytes()

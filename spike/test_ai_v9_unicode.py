@@ -1,49 +1,60 @@
 #!/usr/bin/env python3
-"""Actual assistant-only Blender modal branch with injected event objects."""
-import ast
+"""Assistant chat routing through the real ui.py modal and the Rust modal plan.
+
+The AI field's keyboard decisions now live in native/ui_core (routing.rs); this
+drives NARWHAL_OT_command_input.modal (AST-extracted by test_shell_input's
+ModalTrace harness) with injected event objects and records ai_panel_key calls.
+"""
+import importlib.util
 from pathlib import Path
-from types import SimpleNamespace
+from types import SimpleNamespace as NS
 import unittest
 
-SOURCE = Path(__file__).resolve().parents[1] / 'narwhal3d/ui.py'
+HARNESS_PATH = Path(__file__).resolve().with_name('test_shell_input.py')
+_spec = importlib.util.spec_from_file_location('_ai_unicode_shell_harness', HARNESS_PATH)
+harness = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(harness)
 MUTANT = False
+CHAR_SOURCE = 'ch = event.unicode if code == 17 else event.ascii'
+
+
+def shell():
+    if not MUTANT:
+        return harness.load()
+    assert harness.SOURCE_TEXT.count(CHAR_SOURCE) == 1, 'mutation anchor moved'
+    original = harness.SOURCE_TEXT
+    harness.SOURCE_TEXT = original.replace(CHAR_SOURCE, 'ch = event.ascii')
+    try:
+        return harness.load()
+    finally:
+        harness.SOURCE_TEXT = original
 
 
 class UnicodeRouting(unittest.TestCase):
-    def test_unicode_and_modifier_routing(self):
-        tree = ast.parse(SOURCE.read_text())
-        nodes = [node for node in ast.walk(tree) if isinstance(node, ast.If)
-                 and ast.unparse(node.test).startswith("_ai['state'].focus and ai_panel_open()")]
-        self.assertEqual(len(nodes), 1)
-        code = ast.unparse(nodes[0])
-        if MUTANT:
-            code = code.replace('event.unicode', 'event.ascii')
+    def route(self, *events, clipboard='disposable'):
         calls = []
-        namespace = dict(_ai={'state': SimpleNamespace(focus=True, extra={})},
-                         ai_panel_open=lambda: True,
-                         ai_panel_key=lambda *args, **kwargs: calls.append((args, kwargs)))
-        exec('def route(event, context):\n' + '\n'.join('    '+line for line in code.splitlines()), namespace)
-        context = SimpleNamespace(window_manager=SimpleNamespace(clipboard='disposable'))
+        live = dict(_ai={'state': NS(focus=True, extra={})}, ai_panel_open=lambda: True,
+                    ai_panel_key=lambda *args, **kwargs: calls.append((args, kwargs)))
+        trace = harness.ModalTrace('run_modal')
+        trace.shell = shell()
+        out, _ = trace.run_modal(harness._State(), *events, clipboard=clipboard, **live)
+        return out, calls
+
+    def test_unicode_and_modifier_routing(self):
         for char in ('a', 'Ω', '🙂', '界'):
-            event = SimpleNamespace(type='A', value='PRESS', unicode=char,
-                                    ascii=char if char.isascii() else '', ctrl=False, alt=False, shift=False)
-            self.assertEqual(namespace['route'](event, context), {'RUNNING_MODAL'})
-            self.assertEqual(calls[-1][0], ('char', char))
-        event.ctrl = True
-        namespace['route'](event, context)
-        self.assertEqual(calls[-1][0][0], 'select_all')
-        event.type = 'V'
-        namespace['route'](event, context)
-        self.assertEqual(calls[-1][0], ('paste', 'disposable'))
-        event.ctrl = False
-        event.alt = True
-        before = len(calls)
-        self.assertIsNone(namespace['route'](event, context))
-        self.assertEqual(len(calls), before)
+            with self.subTest(char=char):
+                out, calls = self.route(harness.event(
+                    'A', unicode=char, ascii=char if char.isascii() else ''))
+                self.assertEqual(out, ['RUNNING_MODAL'])
+                self.assertEqual(calls, [(('char', char), {'shift': False})])
+        out, calls = self.route(harness.event('A', unicode='界', ctrl=True))
+        self.assertEqual([c[0][0] for c in calls], ['select_all'])
+        out, calls = self.route(harness.event('V', unicode='v', ctrl=True))
+        self.assertEqual(calls, [(('paste', 'disposable'), {'shift': False})])
+        out, calls = self.route(harness.event('V', unicode='v', alt=True))
+        self.assertEqual(calls, [], 'Alt+V must not type into the assistant')
 
         for key in ('RET', 'NUMPAD_ENTER'):
-            event.type = key
-            event.unicode = '\r'
             for ctrl, shift, alt, oskey, repeat, expected in (
                 (False, False, False, False, False, 'submit'),
                 (False, True, False, False, False, 'enter'),
@@ -56,11 +67,11 @@ class UnicodeRouting(unittest.TestCase):
             ):
                 with self.subTest(key=key, ctrl=ctrl, shift=shift, alt=alt,
                                   oskey=oskey, repeat=repeat):
-                    event.ctrl, event.shift, event.alt, event.oskey = ctrl, shift, alt, oskey
-                    event.is_repeat = repeat
-                    before = len(calls)
-                    self.assertEqual(namespace['route'](event, context), {'RUNNING_MODAL'})
-                    self.assertEqual(calls[before:], [] if expected is None else
+                    out, calls = self.route(harness.event(
+                        key, unicode='\r', ctrl=ctrl, shift=shift, alt=alt, oskey=oskey,
+                        is_repeat=repeat))
+                    self.assertEqual(out, ['RUNNING_MODAL'])
+                    self.assertEqual(calls, [] if expected is None else
                                      [((expected, ''), {'shift': shift})])
 
 

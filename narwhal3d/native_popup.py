@@ -433,3 +433,55 @@ class NativePopup:
                            f"{row.get('label', 'This item')}: not implemented yet") if unavailable else None
             callback(None if unavailable else action, explanation)
         return bool(out.consumed)
+
+
+def _bind_guard(lib):
+    try:
+        lib.narwhal_ui_modal_abi.restype = C.c_uint32
+        if lib.narwhal_ui_modal_abi() != 1:
+            raise RuntimeError('modal ABI mismatch')
+        fn = lib.narwhal_ui_modal_guard
+    except AttributeError as exc:
+        raise RuntimeError('required native UI modal ABI 1 is unavailable') from exc
+    fn.argtypes = [C.c_uint64, C.c_uint32, C.c_char_p, C.c_size_t, C.c_char_p, C.c_size_t,
+                   C.c_char_p, C.c_size_t, C.c_uint32, C.POINTER(C.c_uint64)]
+    fn.restype = C.c_uint32
+    return fn
+
+
+def _guard_call(fn, handle, op, key='', value='', names=b'', flags=0):
+    out = C.c_uint64()
+    k, v = str(key).encode('ascii', 'replace'), str(value).encode('ascii', 'replace')
+    rc = fn(handle, op, k, len(k), v, len(v), names, len(names), flags, C.byref(out))
+    if rc:
+        raise RuntimeError(f'native release guard op {op} failed ({rc})')
+    return out.value
+
+
+class ReleaseEscrow:
+    """Rust-owned release guard (modal ABI 1, ROUTING.md); Python forwards names only.
+
+    The native owner is created on first adoption, so an escrow that never held a
+    key never loads the core. Policy (swallow, one-shot release, deactivate) is Rust.
+    """
+    def __init__(self):
+        self._fn, self._handle = None, 0
+
+    def adopt(self, names, event=None, was_open=False):
+        if not self._handle:
+            self._fn = _bind_guard(library())
+            self._handle = _guard_call(self._fn, 0, 0)
+            weakref.finalize(self, _guard_call, self._fn, self._handle, 1)
+        key, value = (event.type, event.value) if event is not None else ('', '')
+        _guard_call(self._fn, self._handle, 3, key, value,
+                    b'\0'.join(n.encode('ascii') for n in names), int(bool(was_open)))
+
+    def filter(self, key, value):
+        return bool(self._handle and _guard_call(self._fn, self._handle, 2, key, value))
+
+    def clear(self):
+        if self._handle:
+            _guard_call(self._fn, self._handle, 4)
+
+    def __len__(self):
+        return _guard_call(self._fn, self._handle, 5) if self._handle else 0

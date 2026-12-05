@@ -41,6 +41,11 @@ extern "C" {
 #define NC_COMMAND_SHOW 5u    /* #234: no steps; every Hidden object */
 #define NC_COMMAND_UNLOCK 6u  /* #234: no steps; every Locked object */
 #define NC_COMMAND_MOVE 7u    /* #234: set, from, to; Vertical implemented */
+#define NC_COMMAND_LINE 8u    /* #219: start, end, BothSides; other modes are the host's (NC_UNSUPPORTED) */
+#define NC_COMMAND_COPY 9u    /* #224: set, from, repeated to; every option is the host's (NC_UNSUPPORTED) */
+#define NC_COMMAND_ROTATE 10u /* #225: set, centre, angle or two reference points; Copy/UseLastCenter: host */
+#define NC_COMMAND_SCALE 11u  /* #226: set, base, factor or two reference points; Copy/Rigid/Enter factor: host */
+#define NC_COMMAND_MIRROR 12u /* #227: set, plane start/end (copies); 3Point/Copy/axes/Object: host */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -60,13 +65,22 @@ extern "C" {
 #define NC_EFFECT_SHOW_HIDDEN 5u    /* Mode Normal on every Hidden object; no names */
 #define NC_EFFECT_UNLOCK_LOCKED 6u  /* Mode Normal on every Locked object; no names */
 #define NC_EFFECT_TRANSLATE_OBJECTS 7u /* first object per name, by the vector in point[] */
+#define NC_EFFECT_CREATE_LINE 8u    /* exact line start->end via nc_session_effect_points; point[] = start */
+#define NC_EFFECT_COPY_OBJECTS 9u   /* names x vectors (nc_session_effect_points); point[] = first vector */
+/* Affine matrix effects: nc_session_effect_points gives the 3x4 matrix's four COLUMNS (the
+ * bottom row is 0 0 0 1), then the command's defining points (Rotate: its centre); point[]
+ * is zero. TRANSLATE_OBJECTS stays: it is TRANSFORM_OBJECTS with a translation matrix. */
+#define NC_EFFECT_TRANSFORM_OBJECTS 10u /* in place, first object per name; APPLIED as TRANSLATE */
+#define NC_EFFECT_COPY_TRANSFORMED 11u  /* transformed copies; APPLIED as COPY_OBJECTS */
 
 #define NC_REPLY_CLEAR_SELECTION 1u /* host must clear the viewport selection */
 
-/* APPLIED: CREATE_POINT revision > effect_revision, text = display name.
+/* APPLIED: CREATE_POINT/CREATE_LINE revision > effect_revision, text = display name.
  * HIDE/LOCK/SHOW/UNLOCK/TRANSLATE text = changed count in canonical decimal
  * (HIDE/LOCK/TRANSLATE: no more than the name count); revision >= effect_revision (an attribute edit is journalled
  * and published by the next observed capture).
+ * COPY_OBJECTS text = the created display names joined by ", " (empty: none); their
+ * count <= names x vectors; revision > effect_revision exactly when one was created.
  * DELETE_OBJECTS text = removed count in canonical decimal (<= the effect's name
  * count); revision > effect_revision exactly when that count is nonzero, else equal. */
 #define NC_OUTCOME_APPLIED 1u
@@ -142,6 +156,18 @@ typedef struct {
     size_t names_capacity, names_len;
 } NcEffectNames;
 
+/* The points of a pending effect (#219): CREATE_POINT one, CREATE_LINE {start, end},
+ * COPY_OBJECTS its copy vectors (#224), every other effect none. In: request, effect, points_capacity (in points). Out:
+ * count on NC_OK and NC_CAPACITY; on NC_OK `count` points copied. Read-only; refused
+ * exactly as nc_session_effect_names. */
+typedef struct {
+    uint32_t version, size;
+    uint64_t request, effect;
+    uint32_t count, reserved;
+    double (*points)[3];
+    size_t points_capacity;
+} NcEffectPoints;
+
 /* Caller-owned. Buffers may be NULL only with zero capacity. On NC_OK all output
  * fields are written: effect/effect_kind/effect_revision/point are zero unless
  * transition is NC_TRANSITION_EFFECT. */
@@ -176,11 +202,233 @@ int32_t nc_session_claim(NcSession session, NcClaim *claim);
 /* Read-only: never changes the session. Zero names for an effect that carries none.
  * NC_STALE/NC_DUPLICATE/NC_CLOSED as nc_session_resolve would refuse that effect. */
 int32_t nc_session_effect_names(NcSession session, NcEffectNames *names);
+/* Read-only, like nc_session_effect_names (#219). */
+int32_t nc_session_effect_points(NcSession session, NcEffectPoints *points);
 /* Valid in every state; the handle is stale afterwards and is never reissued.
  * Handles are lifetime checks, not capabilities: in-process callers can guess them. */
 int32_t nc_session_destroy(NcSession session);
 /* Live sessions, finished-but-undestroyed included. Diagnostic only. */
 uint32_t nc_session_count(void);
+
+/* Command catalog (#204), additive to ABI 1. One process-wide catalog of every
+ * command the host registers, in registry order, with truthful executors. Built on
+ * first use as "no adapter, every late provider loaded"; nc_catalog_configure
+ * rebuilds it. Out texts are UTF-8 without NUL; on NC_CAPACITY every *_len is the
+ * required size and nothing else is written. */
+#define NC_NOT_FOUND 12        /* catalog: no command matches / not an alias */
+
+#define NC_EXECUTOR_NATIVE 1u      /* command_core runs it (adapter enabled) */
+#define NC_EXECUTOR_HOST 2u        /* the host's compatibility command runs it */
+#define NC_EXECUTOR_UNAVAILABLE 3u /* catalogued but not runnable; reason says why */
+
+#define NC_PROVIDER_BASE 0u     /* commands.py _build_registry */
+#define NC_PROVIDER_IMPORT 1u   /* late command modules */
+#define NC_PROVIDER_SOLID 2u
+#define NC_PROVIDER_SURFACE 3u
+#define NC_PROVIDER_FILE 4u
+#define NC_PROVIDER_PRINT 5u
+#define NC_PROVIDER_EXPORT 6u
+#define NC_PROVIDER_DISPLAY 7u
+#define NC_PROVIDER_LAYER 8u
+#define NC_LATE_PROVIDERS 8u
+
+typedef struct {
+    uint32_t version, size;
+    uint32_t document_adapter;  /* 0 or 1 */
+    uint32_t provider_count;    /* <= NC_LATE_PROVIDERS */
+    /* NC_PROVIDER_* ids of the late modules that loaded, in the order they
+     * registered, each once; unused slots zero. Unlisted modules are unavailable. */
+    uint8_t providers[NC_LATE_PROVIDERS];
+} NcCatalogConfig;
+
+typedef struct {
+    uint32_t version, size;
+    uint32_t index;     /* out: registry position */
+    uint32_t executor;  /* out: NC_EXECUTOR_* */
+    uint32_t command;   /* out: NC_COMMAND_* when native, else 0 */
+    uint32_t provider;  /* out: NC_PROVIDER_* id */
+    uint8_t *key;       /* out: registry key (lowercase name) */
+    size_t key_capacity, key_len;
+    uint8_t *name;      /* out: command name */
+    size_t name_capacity, name_len;
+    uint8_t *reason;    /* out: empty unless NC_EXECUTOR_UNAVAILABLE */
+    size_t reason_capacity, reason_len;
+} NcCatalogEntry;
+
+typedef struct {
+    uint32_t version, size;
+    uint32_t implemented; /* out: 1 when the alias target is catalogued */
+    uint32_t prefix;      /* out: macro prefix codepoint ('\'', '!', '_'), 0 when none */
+    uint8_t *options;     /* out: inline options joined by spaces; empty unless implemented */
+    size_t options_capacity, options_len;
+    uint8_t *message;     /* out: "not implemented yet" line; empty when implemented */
+    size_t message_capacity, message_len;
+} NcCatalogAlias;
+
+/* NC_MALFORMED (unknown/repeated id, count > capacity, nonzero unused slot, adapter
+ * flag > 1) keeps the previous catalog. */
+int32_t nc_catalog_configure(const NcCatalogConfig *config);
+uint32_t nc_catalog_count(void);
+/* NC_NOT_FOUND when index >= nc_catalog_count(). */
+int32_t nc_catalog_entry(uint32_t index, NcCatalogEntry *out);
+/* Typed name -> entry: exact name, implemented alias, best prefix, then a single
+ * unambiguous fuzzy match. An unavailable entry is returned; the host refuses it. */
+int32_t nc_catalog_resolve(const uint8_t *name, size_t len, NcCatalogEntry *out);
+/* Default alias for a typed name (case-folded), or NC_NOT_FOUND. */
+int32_t nc_catalog_alias(const uint8_t *name, size_t len, NcCatalogAlias *out);
+
+/* Command controller (#206), additive to ABI 1. A returned-action loop: begin a
+ * request, perform the returned action, report its outcome, repeat until
+ * NC_ACTION_DONE. The host never decides policy (scripted names, alias options,
+ * nesting, repeat targets, refusals); it only performs actions. Requests nest: a
+ * command run by an action may begin another, and the innermost answers reports.
+ * On NC_CAPACITY nothing advances; report NC_OUTCOME_REDELIVER with larger buffers. */
+#define NC_REQUEST_LINE 1u   /* text = a submitted line; active = a command is active */
+#define NC_REQUEST_START 2u  /* text = name; has_rest/rest = text typed after it */
+#define NC_REQUEST_CANCEL 3u /* active = 1 with text = the active command's name */
+
+#define NC_ACTION_LOG 1u      /* text: append to the history */
+#define NC_ACTION_REPEAT 2u   /* text: the new Enter/Space repeat target */
+#define NC_ACTION_DIALOG 3u   /* key: open its dialog; answer NC_OUTCOME_DIALOG_* */
+#define NC_ACTION_CREATE 4u   /* key: fresh instance becomes active, log "<name>: <description>",
+                               * clear the input buffer; nested: keep the old one to restore */
+#define NC_ACTION_BEGIN 5u    /* call begin; answer STEP (or RAISED, then re-raise after DONE) */
+#define NC_ACTION_FEED 6u     /* text: call feed; answer STEP, BAD_INPUT or ERROR */
+#define NC_ACTION_GATE 7u     /* text: line, key: candidate; answer GATE with NC_GATE_* bits */
+#define NC_ACTION_CLEAR 8u    /* no active command; clear the input buffer */
+#define NC_ACTION_RESTORE 9u  /* restore the command a nested CREATE replaced */
+#define NC_ACTION_DONE 10u
+
+#define NC_OUTCOME_ACK 1u
+#define NC_OUTCOME_STEP 2u          /* done; text = message (empty: none) */
+#define NC_OUTCOME_BAD_INPUT 3u     /* text = str(ValueError) */
+#define NC_OUTCOME_ERROR 4u         /* text = repr(exception) */
+#define NC_OUTCOME_DIALOG_OPENED 5u
+#define NC_OUTCOME_DIALOG_NOT_OPENED 6u /* also: no dialog registered */
+#define NC_OUTCOME_DIALOG_FAILED 7u /* text = repr(exception) */
+#define NC_OUTCOME_GATE 8u
+#define NC_OUTCOME_RAISED 9u        /* the action raised; remaining actions undo a nested run */
+#define NC_OUTCOME_REDELIVER 10u    /* re-send an action refused with NC_CAPACITY */
+
+#define NC_GATE_PENDING_OPTION 1u
+#define NC_GATE_FREE_TEXT 2u        /* the active step is TEXT or NAME */
+#define NC_GATE_NAMES_OBJECT 4u     /* a selection step, and an object has this name */
+#define NC_GATE_OPTION_MATCH 8u
+#define NC_GATE_CANDIDATE_HAS_STEPS 16u
+#define NC_CONTROLLER_DEPTH 32u     /* unfinished requests at once; more is NC_LIMIT */
+
+typedef struct {
+    uint32_t version, size;
+    uint32_t kind, active, has_rest, reserved;
+    const uint8_t *text;
+    size_t text_len;
+    const uint8_t *rest;
+    size_t rest_len;
+} NcControllerRequest;
+
+typedef struct {
+    uint32_t version, size;
+    uint32_t kind, done, gate, reserved;
+    const uint8_t *text;
+    size_t text_len;
+} NcControllerOutcome;
+
+typedef struct {
+    uint32_t version, size;
+    uint32_t kind;     /* out: NC_ACTION_* */
+    uint32_t executor; /* out: CREATE's NC_EXECUTOR_* */
+    uint32_t nested;   /* out: CREATE inside the active command */
+    uint32_t reserved;
+    uint8_t *text;
+    size_t text_capacity, text_len;
+    uint8_t *key;
+    size_t key_capacity, key_len;
+} NcControllerAction;
+
+/* NC_LIMIT past NC_CONTROLLER_DEPTH; NC_MALFORMED for a bad record or kind. */
+int32_t nc_controller_begin(const NcControllerRequest *request, NcControllerAction *out);
+/* NC_STALE with no open request; NC_MALFORMED for an outcome that does not answer
+ * the last action (nothing changes). */
+int32_t nc_controller_report(const NcControllerOutcome *outcome, NcControllerAction *out);
+
+/* Selection family (#223), first slice, additive to ABI 1 (exports 17-18). Stateless:
+ * the host reports one row per named document object; the native policy returns the
+ * rows to select (the selection is REPLACED) and the report line. */
+#define NC_SELECT_ALL 1u
+#define NC_SELECT_NONE 2u
+#define NC_SELECT_INVERT 3u
+#define NC_SELECT_CURVES 4u
+#define NC_SELECT_SURFACES 5u
+#define NC_SELECT_POLYSURFACES 6u
+#define NC_SELECT_POINTS 7u
+#define NC_SELECT_CLOSED_CURVES 8u
+#define NC_SELECT_OPEN_CURVES 9u
+#define NC_SELECT_NAME 10u      /* property family: ADD to the selection; arguments[0] = pattern */
+#define NC_SELECT_GROUP 11u     /* arguments[0] = exact group name (groups = the group table) */
+#define NC_SELECT_KEY 12u       /* arguments[0] = key pattern (? * ~) */
+#define NC_SELECT_VALUE 13u     /* arguments[0] = value pattern */
+#define NC_SELECT_KEY_VALUE 14u /* arguments[0..2] = key and value patterns, same row */
+#define NC_SELECT_LAYER 15u     /* arguments[0] = layer name/pattern; groups = the LAYER table */
+#define NC_SELECT_LAST 16u      /* arguments = {"1"|"0" deselect-others, history names...}; none = no history */
+#define NC_SELECT_PREVIOUS 17u
+#define NC_SELECT_DUPLICATES 18u
+#define NC_SELECT_WORD 19u      /* one answer at Select's prompt; NC_APPLY_NONE + no report = Enter ends */
+/* 15-19 return their report from nc_selection_compute; rows past object_count +
+ * before_count are arguments[]. */
+#define NC_OBJECT_OTHER 0u      /* kind: the rhino3dm geometry class */
+#define NC_OBJECT_CURVE 1u
+#define NC_OBJECT_POINT 2u
+#define NC_OBJECT_BREP 3u
+#define NC_OBJECT_EXTRUSION 4u
+#define NC_OBJECT_MESH 5u
+#define NC_OBJECT_HIDDEN 1u     /* flags */
+#define NC_OBJECT_LOCKED 2u
+#define NC_OBJECT_CLOSED 4u
+#define NC_OBJECT_CLOSED_UNKNOWN 8u
+#define NC_OBJECT_ABNORMAL 16u  /* mode is not Normal, Hidden or Locked */
+#define NC_APPLY_VIEWPORT 1u    /* apply through the viewport session (refuse without one) */
+#define NC_APPLY_DOCUMENT 2u    /* apply on the document context */
+#define NC_APPLY_ADD 3u         /* apply on the document context; rows >= object_count are before[] */
+#define NC_APPLY_NONE 0u        /* refused: print the report instead */
+
+typedef struct {
+    const uint8_t *name;
+    size_t name_len;
+    uint32_t kind, flags, faces;
+    uint32_t layer;             /* Attributes.LayerIndex */
+    const uint32_t *groups;     /* group-table indices */
+    size_t group_count;
+    const NcText *user_text;    /* key, value, key, value, ... */
+    size_t user_text_count;
+    const uint8_t *fingerprint; /* SelDup: the host's shape+position fingerprint; NULL unreadable */
+    size_t fingerprint_len;
+} NcSelectionObject;
+
+typedef struct {
+    uint32_t version, size;
+    uint32_t command;
+    uint32_t apply;                 /* out (compute): NC_APPLY_* */
+    const NcSelectionObject *objects;
+    size_t object_count;
+    const NcText *before;           /* the selection before the command */
+    size_t before_count;
+    const uint32_t *wanted;         /* report: the rows compute returned */
+    size_t wanted_count;
+    const NcText *found;            /* report: the names the host's apply found */
+    size_t found_count;
+    uint32_t *rows;                 /* out (compute): rows to select, in order */
+    size_t rows_capacity, rows_len; /* rows_len is the required count on NC_CAPACITY */
+    uint8_t *report;                /* out (report): the line */
+    size_t report_capacity, report_len;
+    uint32_t has_report, reserved;  /* has_report 0: the command prints nothing */
+    const NcText *groups;           /* property commands: the document group table */
+    size_t group_count;
+    const NcText *arguments;        /* property commands: the typed answers */
+    size_t argument_count;
+} NcSelectionRequest;
+
+int32_t nc_selection_compute(NcSelectionRequest *request);
+int32_t nc_selection_report(NcSelectionRequest *request);
 
 #ifdef __cplusplus
 }

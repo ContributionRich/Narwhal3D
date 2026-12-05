@@ -320,14 +320,35 @@ class ResponsiveExit(unittest.TestCase):
             fc.write_document(self.target, background=True)
             self.start()
             fc._exit_tick()
-            # Execute the real modal's early ESC branch without constructing a UI.
+            # Execute the real modal's early ESC branch without constructing a UI. Which
+            # owner claims ESC is the Rust plan (#211): the real owner/console snapshots
+            # feed it, so the live exit poll (file_commands._exit_polling) must be what
+            # routes ESC to cancel_exit. Other owners are idle host stubs.
             tree = ast.parse((sq.ROOT / 'narwhal3d/ui.py').read_text())
             node = next(n for cls in tree.body if isinstance(cls, ast.ClassDef)
                         for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == 'modal'
                         and 'cancel_exit' in ast.unparse(n))
-            ns = dict(__package__='narwhal3d', app_state=app)
-            exec(compile(ast.Module(body=[node], type_ignores=[]), '<actual modal ESC>', 'exec'), ns)
+            helpers = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+                       and n.name in ('_modal_owner_bits', '_console_bits')]
+            self.assertEqual(len(helpers), 2)
             from types import SimpleNamespace
+            from narwhal3d import shell_input
+            idle = SimpleNamespace(focus=False, extra={})
+            ns = dict(__package__='narwhal3d', app_state=app, shell_input=shell_input,
+                      _console_focus=False, _ai={'state': idle}, _bug={'state': idle},
+                      layer_rename_editing=lambda: False, layer_search_focused=lambda: False,
+                      ai_panel_open=lambda: False, bug_panel_dragging=lambda: False,
+                      bug_panel_open=lambda: False)
+            for name in ('_sidebar_flyout_state', '_print_dialog', '_gumball_drag',
+                         '_gumball_relocate', '_cp_drag', '_trim_drag', '_sel_drag',
+                         '_pending_menu'):
+                ns[name] = None
+            exec(compile(ast.Module(body=helpers + [node], type_ignores=[]),
+                         '<actual modal ESC>', 'exec'), ns)
+            esc = SimpleNamespace(type='ESC', value='PRESS')
+            self.assertIn(shell_input.CANCEL_EXIT,
+                          shell_input.plan(esc, ns['_modal_owner_bits'](), ns['_console_bits'](app)),
+                          'a live exit poll must route ESC to cancel_exit')
             redraw = []
             result = ns['modal'](SimpleNamespace(_redraw=lambda: redraw.append(True)), None,
                                   SimpleNamespace(type='ESC', value='PRESS'))

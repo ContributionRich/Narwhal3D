@@ -166,8 +166,8 @@ class AliasTable:
     """An editable, case-insensitive command-alias table.
 
     Every instance starts with a copy of the built-in application defaults.
-    ``ALIAS_TABLE`` and :func:`resolve_alias` expose the same defaults to
-    existing command-resolution callers.
+    ``ALIAS_TABLE`` exposes the same defaults for presentation; command
+    resolution uses the native catalog (native/command_core, #204).
     """
 
     def __init__(self):
@@ -285,10 +285,3 @@ class AliasTable:
             )
         self._aliases.update(pending)
         return AliasImportReport(imported=tuple(alias.name for alias in pending.values()))
-
-
-def resolve_alias(name: str):
-    """Return an exact case-insensitive application-default alias, or ``None``."""
-    if not isinstance(name, str) or not name.strip():
-        return None
-    return ALIAS_TABLE.get(name.strip().casefold())

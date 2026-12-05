@@ -1,0 +1,24 @@
+# MEASURED 2026-12-03: narwhal3d.alias_table.ALIAS_TABLE parsed by the live host.
+# name<TAB>prefix<TAB>command<TAB>options(space separated)<TAB>implemented
+Z	'	Zoom		True
+ZE	'	Zoom	Extents	True
+ZT	'	Zoom	Target	True
+ZEA	'	Zoom	All Extents	True
+ZS	'	Zoom	Selected	True
+ZSA	'	Zoom	All Selected	True
+S	'	Snap		True
+O	'	Ortho		True
+P	'	Planar		False
+M	!	Move		True
+U	_	Undo		True
+POn	!	PointsOn		True
+POff	!	PointsOff		True
+C	'	SelCrossing		False
+W	'	SelWindow		False
+COn	'	CurvatureGraph		False
+COff	'	CurvatureGraphOff		False
+Break	!	DeleteSubCrv		False
+SelPolysurface	'	SelPolysrf		True
+PlugInManager	!	OptionsPage	PlugIns	False
+AdvancedDisplay	!	OptionsPage	DisplayModes	False
+DisplayAttrsMgr	!	OptionsPage	DisplayModes	False

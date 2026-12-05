@@ -219,10 +219,12 @@ def note_native_edit(ids, *, moved):
     a native edit otherwise bypasses. `ids=None` means unknown extent: consumers walk.
     """
     if ids is None:
-        _JOURNAL["all"] += 1
-        return
-    for oid in ids:
-        _journal(str(oid), moved)
+        _JOURNAL["all"] += 1                   # unknown extent: consumers (and the mirror) walk
+    else:
+        for oid in ids:
+            _journal(str(oid), moved)
+    for m in list(_WATCHERS):
+        m._mirror_event("native_edit")
 
 
 def _mark_all(file=None):
@@ -556,6 +558,9 @@ def _sdk_original_table():
         "attributes_init": attrs["__init__"],
         "name_set": attrs["Name"].fset,
         "layer_set": attrs["LayerIndex"].fset,
+        "add_line": table["AddLine"],
+        "point3d_type": r3.Point3d,
+        "point3d_init": vars(r3.Point3d)["__init__"],
     }
 
 
@@ -613,6 +618,7 @@ class NarwhalModel:
             self._object_registry = candidate
             self._blender_names = candidate.names
             old_registry.close()
+            self._mirror_event("replaced")
 
     @property
     def metadata_backend(self):
@@ -645,6 +651,7 @@ class NarwhalModel:
         binding = _metadata_api().adopt(self, value, self._document_metadata, preserve=True)
         self._file, self._document_metadata = value, binding
         self._object_registry.file = value
+        self._mirror_event("backing_replaced")
 
     @property
     def _dirty(self):
@@ -660,6 +667,7 @@ class NarwhalModel:
         """Explicit recovery from observed current host state; does not create Undo."""
         out = self._object_registry.snapshot(self._snapshot_document, rebuild=True)
         self._set_base(out)
+        self._mirror_event("rebuild")
         return out
 
     def __init__(self):
@@ -702,6 +710,15 @@ class NarwhalModel:
         self._blender_names = self._object_registry.names
         _WATCHERS.add(self)
         _WATCH['active'] = 1
+        self._mirror_event("new")
+
+    def _mirror_event(self, event):
+        """Stage-1 native document mirror (OFF unless NARWHAL_DOCUMENT_MIRROR is set).
+        A publication or File3dm replacement; the mirror never breaks the edit itself."""
+        import os
+        if os.environ.get("NARWHAL_DOCUMENT_MIRROR") and hasattr(self, "_object_registry"):
+            from . import native_document_mirror
+            native_document_mirror.event(self, event)
 
     def object_texture_path(self, fobj):
         """The image file of `fobj`'s render material's bitmap texture, found on THIS
@@ -1282,6 +1299,7 @@ class NarwhalModel:
         """
         out = self._object_registry.snapshot(self._snapshot_document)
         self._set_base(out)
+        self._mirror_event("snapshot")
         return out
 
     def material_records(self):
@@ -1359,7 +1377,10 @@ class NarwhalModel:
         if snap is None:
             return self.object_count()
         self.validate_restore(snap)
-        return self._object_registry.restore(snap, self._restore_objects)
+        try:
+            return self._object_registry.restore(snap, self._restore_objects)
+        finally:
+            self._mirror_event("restore")      # a FAILED restore may have changed the document
 
     def _restore_objects(self, snap) -> int:
         """Make the document equal to `snap`. Returns the object count.
@@ -1508,6 +1529,7 @@ class NarwhalModel:
         finally:
             _SUSPEND[0] -= 1
             _mark_moved_batch(move, model=self)
+            self._mirror_event("normalize_order")
         return len(move)
 
     def _add_entry(self, entry):

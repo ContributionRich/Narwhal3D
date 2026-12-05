@@ -146,6 +146,93 @@ msg, done = cmd.feed("L2", ctx)
 check(not done and ctx.selected == ["L1", "L2"] and msg == "1 curve added to selection.",
       f"each typed name ADDS to the selection ({msg!r}, {ctx.selected})")
 
+# #223: the native type filters read the host's brep face count -- a box is a
+# polysurface, never a surface, and filters report the measured nouns.
+ctx = fixture()
+ctx.model.add_object(bridge.make_box((0, 0, 0), (1, 1, 0), 1), "B", 0)
+for key, want, picked in (("selsrf", "No objects added to selection.", []),
+                          ("selpolysrf", "1 polysurface added to selection.", ["B"])):
+    ctx.selected = []
+    msg, done = commands.COMMANDS[key].__class__().begin(ctx)
+    check(done and msg == want and ctx.selected == picked, f"{key} on a box: {msg!r} {ctx.selected}")
+
+
+# #223 correction, MEASURED (help, Lock): "You cannot select locked objects."; Hide
+# "conceals selected objects from view". The type filters skip H and K too.
+ctx = fixture()
+msg, done = commands.COMMANDS["selcrv"].__class__().begin(ctx)
+check(done and ctx.selected == ["L1", "L2"] and msg == "2 curves added to selection.",
+      f"SelCrv never selects hidden or locked curves ({ctx.selected}, {msg!r})")
+
+
+# #223 property family, native: the host reports real group memberships and user text.
+ctx = fixture()
+group = r3.Group()
+group.Name = "Parts"
+ctx.model.file.Groups.Add(group)
+for fobj in ctx.model.file.Objects:
+    if fobj.Attributes.Name in ("L2", "K"):
+        fobj.Attributes.AddToGroup(0)
+    if fobj.Attributes.Name in ("L1", "H"):
+        fobj.Attributes.SetUserString("Material", "Steel")
+        fobj.Attributes.SetUserString("Finish", "Matte")
+
+
+def prop(key, *args, selected=()):
+    ctx.selected = list(selected)
+    command = commands.COMMANDS[key].__class__()
+    command.args = list(args)
+    msg, done = command.execute(ctx)
+    return ctx.selected, msg
+
+
+check(prop("selname", "l?") == (["L1", "L2"], "2 curves added to selection."), "SelName l? (H and K never)")
+check(prop("selname", "l2", selected=["L1"]) == (["L1", "L2"], "1 curve added to selection."),
+      "SelName adds after the current selection")
+check(prop("selgroup", "Parts") == (["L2"], "1 curve added to selection."), "SelGroup skips the locked member")
+check(prop("selgroup", "parts")[1] == "SelGroup: group 'parts' was not found", "SelGroup is case-sensitive")
+check(prop("selkeyvalue", "material", "st*") == (["L1"], "1 curve added to selection."),
+      "SelKeyValue matches one row, case-insensitively, never the hidden object")
+check(prop("selkeyvalue", "Material", "Matte")[1] == "No objects added to selection.",
+      "SelKeyValue never pairs a key and a value from different rows")
+check(prop("selvalue", "")[1] == "SelValue: a pattern is required", "SelValue refuses an empty pattern")
+
+
+# #223 rest of the family, native: SelLayer reads the host layer table and LayerIndex;
+# SelPrev reads the host selection history.
+ctx = fixture()
+layer = r3.Layer()
+layer.Name = "Parts B"
+ctx.model.file.Layers.Add(layer)
+for fobj in ctx.model.file.Objects:
+    if fobj.Attributes.Name in ("L2", "K"):
+        fobj.Attributes.LayerIndex = len(ctx.model.file.Layers) - 1
+# Correction (MEASURED, help Lock: "You cannot select locked objects."): the locked K on
+# the layer is not selected, and the count is what was selected.
+check(prop("sellayer", '"parts*"') == (["L2"], "SelLayer: 1 object selected on Parts B"),
+      "SelLayer matches a quoted pattern and never selects the locked object")
+check(prop("sellayer", "nope")[1].startswith("SelLayer: no layer matching 'nope' (the document has: "),
+      "SelLayer lists the document's layers when nothing matches")
+selection_state = sys.modules["narwhal3d.selection_state"]
+selection_state.clear_all()
+check(prop("selprev")[1].startswith("SelPrev: there is no previous selection"), "SelPrev with no history")
+selection_state.selection_changed(ctx.model, ["L1"])
+selection_state.selection_changed(ctx.model, ["L2"])
+check(prop("selprev", selected=["L2"]) == (["L2", "L1"], "1 curve added to selection."),
+      "SelPrev adds the previous selection after the current one")
+check(prop("selprev", selected=["l1"]) == (["l1"], "No objects added to selection."),
+      "SelPrev never re-adds an already selected name (case-insensitive)")
+
+
+# SelDup never selects a locked copy (the same correction); a locked copy still counts
+# as a duplicate of the original.
+ctx = fixture()
+ctx.add("D", 0, r3.ObjectMode.Locked)   # same line as L1, locked
+ctx.add("E", 0)                         # same line as L1
+check(prop("seldup") == (["E"], "Found 1 duplicate. 1 object added to selection."),
+      "SelDup selects the unlocked copy only")
+
+
 failed = [label for ok, label in checks if not ok]
 print(f"\n{len(checks) - len(failed)}/{len(checks)} passed")
 sys.exit(1 if failed else 0)

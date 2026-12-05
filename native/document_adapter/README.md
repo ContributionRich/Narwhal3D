@@ -17,7 +17,9 @@ same pinned rhino3dm 8.35.0 source, pybind11 conduit and PIC openNURBS archives.
   `PyObject_Call`. The adapter's private openNURBS copy only reads: it builds the index
   witness and verifies the result. Cross-library `ON_ClassId::Cast` is not used. Matched
   C++ RTTI (`dynamic_cast`) reads the components, as the observer does.
-* **One application core.** `open()` uses `dlopen(core, RTLD_NOW|RTLD_NOLOAD)` and refuses
+* **One application core.** `open()` uses `dlopen(core, RTLD_NOW|RTLD_NOLOAD)` on Linux and
+  `GetModuleHandleExW(0, core)` on Windows (it never loads a module; it takes one reference
+  that `FreeLibrary` drops on close). Either way it refuses
   unless the core is already loaded. It never loads a second copy, so there is one
   session table and one object registry.
 * **The registry owns the revision.** The adapter reads it (`info`), claims the session
@@ -39,6 +41,8 @@ same pinned rhino3dm 8.35.0 source, pybind11 conduit and PIC openNURBS archives.
 | `File3dmObjectTable.Add` | re-adding deleted objects during Delete compensation |
 | `ObjectAttributes.Mode` fset + the `ObjectMode` type | Hide/Lock/Show/Unlock |
 | `Transform.Translation`, `GeometryBase.Transform` / `.Duplicate`, `CommonObject.UserStringCount` fget | Move |
+| `File3dmObjectTable.AddLine`, `Point3d` type plus its original `__init__` | Line (`AddLine(from, to, attributes)`) |
+| `Duplicate`, `Transform.Translation`, `GeometryBase.Transform`, `Add`, attributes as for Point | Copy |
 
 **MEASURED limitation:** rhino3dm builds AddPoint's return value with the stdlib
 `uuid.UUID(str)` constructor (`bnd_uuid.cpp`, `ON_UUID_to_Binding`). That runs exactly one
@@ -95,6 +99,66 @@ a deletion that succeeds runs no Python at all, and the tests assert exactly tha
 - A failure restores the previous modes and proves every object's mode again. If that
   fails, the owner is invalidated.
 
+## CREATE_LINE (#219)
+
+`apply_create_line(adapter, file3dm, slot, generation, request, effect, owner, label, layer)`
+follows the CREATE_POINT steps below with two differences. The ends are the session's own,
+read with `nc_session_effect_points` after the claim: exactly two, finite, distinct, and
+the first equal to the claim's `point`. The insertion is rhino3dm's original
+`AddLine(from, to, attributes)`, with each `Point3d` built by `tp_new` plus the original
+`__init__`. MEASURED: AddLine stores an `ON_LineCurve` (rhino3dm `LineCurve`, degree 1,
+which is exact for a line), and Point3d construction starts no Python frame; AddLine's
+return value runs the same pinned `uuid.UUID.__init__` as AddPoint. Verification is native:
+an `ON_LineCurve` whose ends equal the session's points bitwise, 3-D and `IsValid`.
+
+OURS: the native line is a `LineCurve`, the type rhino3dm's AddLine stores. The Python `LineCmd`
+stores `LineCurve(...).ToNurbsCurve()`, a degree-1 NURBS with two control points. Both are
+exact lines; they are different object types.
+
+## COPY_OBJECTS (#224)
+
+`apply_copy_objects(adapter, file3dm, slot, generation, request, effect, owner, base, first, layer)`
+returns `{"added": [uuid...], "names": [label...], "revision", "message"}`.
+- Vectors come from `nc_session_effect_points` and names from `nc_session_effect_names`,
+  both after the claim. Targets are the registry's first object per name, deduplicated and
+  verified live. No targets: APPLIED "" at the base revision with no SDK call.
+- **Only untagged, ungrouped points and curves copy natively.** Anything else raises
+  `NotNative` before any change, leaving the effect claimed and pending. That covers user
+  strings (masters, recipes, tags; read through the original `UserStringCount`), group
+  members (Python gives copies new groups) and every other type (solids are
+  representation-tagged by `add_geometry`). The host then copies through the Python path.
+- Per vector, per target (Python's order): the original `Duplicate`, `Transform.Translation`
+  and `GeometryBase.Transform`, then the original `Add` with fresh attributes: name
+  `<base><first + k>`, the given (current) layer. MEASURED: the Python Copy keeps neither the
+  source layer nor its other attributes. Each `Add` runs the pinned `uuid.UUID.__init__`
+  frame and nothing else does.
+- Verification is native: prior rows unchanged and in order, one appended row per copy with
+  the requested name and layer, the source's exact C++ class, and its box equal to the
+  source box moved by the vector. Originals are untouched.
+- One publication: the new ids are marked, then published with one display bind each,
+  exactly one revision step. APPLIED carries the names joined by ", ".
+- A failure deletes every inserted copy and proves the index equals the pre-change witness.
+  If that fails, the owner is invalidated.
+
+## TRANSFORM_OBJECTS and COPY_TRANSFORMED (#225 Rotate, #226 Scale, #227 Mirror)
+
+`apply_transform_objects(adapter, file3dm, slot, generation, request, effect, owner, xform)` works
+in place. `apply_copy_objects(..., base, first, layer, xform)` makes Mirror's copies.
+- The host builds the rhino3dm `Transform` from the session's matrix columns. The adapter
+  requires it to hold exactly that matrix (bitwise, bottom row 0 0 0 1) through the pybind
+  conduit (`BND_Transform`), or it refuses before any change.
+- **Only untagged, ungrouped points and curves transform natively.** As for Copy, anything
+  else is `NotNative` before any change, and the host uses `bridge.transform_geometry` in the
+  same Undo record.
+- **Verification is by Encode.** Each result must encode byte-for-byte like a private duplicate
+  of the original transformed by the verified matrix. The encoding is `ON_Write3dmBufferArchive`
+  at archive 60, which is rhino3dm's `Encode()`. Every other object must encode unchanged.
+  Mirror's copies keep the source's class and degree, and the curve direction (start maps to
+  start).
+- A failure re-adds the pre-change copies under their own ids (in place), or deletes the
+  copies (Mirror). Both must then prove the document again; if that fails, the owner is
+  invalidated.
+
 ## TRANSLATE_OBJECTS (transform slice)
 
 `apply_translate_objects(adapter, file3dm, slot, generation, request, effect, owner)`
@@ -143,7 +207,9 @@ advance the revision by exactly one also invalidates the owner. Originals that a
 functions, non-pybind builtins, have missing or unknown keys, or come from an
 `ObjectAttributes` type with an overridden `__new__` are refused at `open()`.
 
-## Build and test (Linux x86_64 only)
+## Build and test
+
+### Linux x86_64
 
 ```
 native/document_adapter/build.sh                       # -> /var/tmp/nw-document-adapter/build/
@@ -155,13 +221,47 @@ tools/blender-patched/5.2/python/bin/python3.13 -B native/document_adapter/test_
     --core <libnarwhal_application_core.so built from this tree> \
     [--observer artifacts/document-observer/linux-x86_64/_narwhal_document_observer.so] \
     [--fault-library /var/tmp/nw-document-adapter/build-<fault>/_narwhal_document_adapter.so ...]
-native/document_adapter/mutate.sh --core <core>          # 19 compiled mutants RED, restored GREEN
+native/document_adapter/mutate.sh --core <core>          # 39 compiled mutants RED, restored GREEN
 ```
 
 `build.sh` needs the observer's cached pinned sdist, verified tree and PIC openNURBS under
 `NARWHAL_OBSERVER_WORK` (default `/var/tmp/nw-document-observer`). It checks the sdist
 hash and that every included upstream file matches it, refuses output inside the project,
 and compiles under a private lock with a 1 GiB/no-swap scope and a timeout.
+
+### Windows x86_64 (MSVC)
+
+`build.ps1` is the Windows counterpart of `build.sh`. It uses the Windows document observer's
+inputs and flags (`cl /LD /MD /O2 /EHsc /std:c++17 /bigobj /DNOMINMAX /DUNICODE`, the
+pinned sdist's MSVC `/MD` openNURBS + zlib and `python313.lib`). It checks the sdist hash and
+every upstream header against it, and refuses output inside the project. Each input is a
+parameter, or else the matching environment variable: `NARWHAL_RHINO3DM_TREE`,
+`NARWHAL_RHINO3DM_SDIST`, `NARWHAL_VCVARS64`, `NARWHAL_OPENNURBS_MD_LIBS`,
+`NARWHAL_PYTHON_INCLUDE` and `NARWHAL_PYTHON_LIB`.
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File native\document_adapter\build.ps1 [-Fault after_insert|at_publish|compensation] [-Out DIR]
+<runtime>\python.exe -B native\document_adapter\test_adapter.py --library <...>\_narwhal_document_adapter.pyd --core <...>\narwhal_application_core.dll [--observer <...>\_narwhal_document_observer.pyd] [--fault-library ...]
+"C:\Program Files\Git\bin\bash.exe" native/document_adapter/mutate.sh --core <core.dll> --python /c/<runtime>/python.exe --work /c/<dir>
+```
+
+`mutate.sh` detects Git Bash and builds through `build.ps1`. Load-second-copy has a Windows
+anchor: its mutant replaces `GetModuleHandleExW` with `LoadLibraryW`.
+
+MEASURED on Windows 11 (WinBoat VM), MSVC 14.44 (`_MSC_VER` 1944), the pinned cp313-win_amd64
+host `1b59225812361ffd89e48eb1caf64a9f505aa1613da2058479b0b766fa976ce7`:
+* The pybind11 conduit ABI id is `msvc_md_mscver19` (Linux: `system_libstdcpp_gxx_abi_1xxx_use_cxx11_abi_1`).
+  The conduit lends `BND_ONXModel` (16 bytes, one `shared_ptr<ONX_Model>`, not polymorphic) on
+  both platforms.
+* MSVC RTTI names are `class ON_ModelGeometryComponent` (raw `.?AVON_ModelGeometryComponent@@`)
+  and `class ON_Point` (`.?AVON_Point@@`). `dynamic_cast` from the adapter's private openNURBS
+  into rhino3dm's objects succeeds, as it does with the Itanium names on Linux.
+* `unsigned long` is 4 bytes, so `PyThread_get_thread_ident` is a 32-bit thread id. The
+  main-thread check compares like with like.
+* `<windows.h>` (also included by openNURBS) defines `near`/`far` as empty macros. They are
+  `#undef`'d, because they erased `TranslateApply::near`.
+* Under Git Bash a bare `tar.exe` resolves to GNU tar, which reads `C:` as a remote host, so
+  `build.ps1` calls `%SystemRoot%\System32\tar.exe`.
 
 ## Host integration (off by default)
 
@@ -193,6 +293,9 @@ refused claim (no Python at all, nothing changed) and a post-publication display
 rolled back. A mutant that admits Python originals turns it RED, listing the watch
 wrappers it caught.
 
-Platform status: **Linux x86_64 development only.** Windows and macOS are unqualified and
-refused. The adapter is gated by `run_tests.sh` but is not staged into any release, and
+Platform status: **Linux x86_64 and Windows x86_64 development qualification.** On Windows
+the contract suite, fault builds and compiled mutants have run against the pinned host, and
+the loader pins that host per platform (`_HOSTS`). The Blender host proof
+(`spike/test_native_document_adapter_host.py`) has NOT run on Windows. macOS is unqualified
+and refused. The adapter is gated by `run_tests.sh` but is not staged into any release, and
 it stays off unless explicitly enabled.

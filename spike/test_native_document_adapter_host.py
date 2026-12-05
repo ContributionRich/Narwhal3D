@@ -1,21 +1,25 @@
-"""#234 slices 1-2 in the real host: Point's CREATE_POINT and Delete's DELETE_OBJECTS
-effects run in the native document adapter.
+"""#234/#219/#224-#227 in the real host: native Point, Line, Copy, Delete, Hide/Lock/Show/Unlock,
+Move, Rotate, Scale and Mirror effects run in the native document adapter (table-driven: one
+row per scenario).
 
 Python justification: drives Blender, the Python-owned Undo history and display, which no
 Rust test can reach. The adapter's own contracts (claim, verification, compensation,
 refusals) are covered by native/document_adapter/test_adapter.py and its compiled mutants.
 
-Proves, in the real application: a Point is applied by native code that starts exactly
-one Python frame, rhino3dm's pinned `uuid.UUID.__init__` (owner-accepted SDK boundary),
-and a Delete by native code that starts none; no Narwhal Python; one Undo record each;
-Undo/Redo/save exact; failures roll back.
+Every native edit row proves: the reported message; no Python geometry path; exactly the
+pinned rhino3dm `uuid.UUID.__init__` frame per insertion (owner-accepted SDK boundary) and
+nothing else; the change journal; one Undo record; Undo, Redo and save/reload exact;
+displays that follow the document. Rollback rows prove a failure after publication leaves
+document, display, history, naming, SelLast and sessions as they were.
 
 Run:
   NARWHAL_APPLICATION_CORE=<lib with nc_session_claim> NARWHAL_DOCUMENT_ADAPTER=<built .so> \
     tools/blender-5.2.2-linux-x64/blender -b --factory-startup --python spike/test_native_document_adapter_host.py
 """
+import contextlib
 import gc
 import os
+import re
 import sys
 import tempfile
 import traceback
@@ -32,51 +36,38 @@ from narwhal3d.state import app_state as st  # noqa: E402
 results = []
 PINNED = uuid.UUID.__init__.__code__
 TOOL = 4    # unassigned sys.monitoring tool id (0-2 and 5 are named defaults)
+DISPLAYED = re.compile(r"^(Point|Line|Copy)\d+$")
 
 
 def check(ok, label, detail=""):
     results.append((bool(ok), label, detail))
 
 
-def points(model):
-    return [(o.Geometry.Location.X, o.Geometry.Location.Y, o.Geometry.Location.Z) for o in model.file.Objects
-            if type(o.Geometry).__name__ == "Point"]
-
-
 class Monitored:
-    """The real extension module with apply_create_point watched by sys.monitoring."""
+    """The real extension module; every `apply_*` call is watched by sys.monitoring."""
 
     def __init__(self, module):
         self.module, self.started, self.applied = module, [], 0
 
     def __getattr__(self, name):
-        return getattr(self.module, name)
+        function = getattr(self.module, name)
+        if not name.startswith("apply_"):
+            return function
 
-    def apply_create_point(self, *args):
-        return self._watched(self.module.apply_create_point, args)
-
-    def apply_delete_objects(self, *args):
-        return self._watched(self.module.apply_delete_objects, args)
-
-    def apply_set_mode(self, *args):
-        return self._watched(self.module.apply_set_mode, args)
-
-    def apply_translate_objects(self, *args):
-        return self._watched(self.module.apply_translate_objects, args)
-
-    def _watched(self, function, args):
-        started = []
-        sys.monitoring.use_tool_id(TOOL, "native-point-adapter-proof")
-        sys.monitoring.register_callback(TOOL, sys.monitoring.events.PY_START,
-                                         lambda code, _offset: started.append(code))
-        sys.monitoring.set_events(TOOL, sys.monitoring.events.PY_START)
-        try:
-            return function(*args)
-        finally:
-            sys.monitoring.set_events(TOOL, 0)
-            sys.monitoring.free_tool_id(TOOL)
-            self.started.append(started)
-            self.applied += 1
+        def watched(*args):
+            started = []
+            sys.monitoring.use_tool_id(TOOL, "native-adapter-proof")
+            sys.monitoring.register_callback(TOOL, sys.monitoring.events.PY_START,
+                                             lambda code, _offset: started.append(code))
+            sys.monitoring.set_events(TOOL, sys.monitoring.events.PY_START)
+            try:
+                return function(*args)
+            finally:
+                sys.monitoring.set_events(TOOL, 0)
+                sys.monitoring.free_tool_id(TOOL)
+                self.started.append(started)
+                self.applied += 1
+        return watched
 
 
 real_load = native_document_adapter.load
@@ -100,7 +91,36 @@ def resolve(self, *args, **kwargs):
     return counted_resolve(self, *args, **kwargs)
 
 
+@contextlib.contextmanager
+def patched(owner, name, value):
+    """Temporarily replace `owner.name` (restored even on failure)."""
+    had, old = name in vars(owner), getattr(owner, name, None)
+    setattr(owner, name, value)
+    try:
+        yield
+    finally:
+        if had:
+            setattr(owner, name, old)
+        else:
+            delattr(owner, name)
+
+
+def forbid(cls, what):
+    def python_execute(*_args, **_kwargs):
+        raise AssertionError(f"a native {what} must not use the Python {cls.__name__}.execute path")
+    return patched(cls, "execute", python_execute)
+
+
+def run(command, *lines):
+    st.start_command(command)
+    for line in lines:
+        st.feed_line(line)
+    return st.history[-1]
+
+
 try:
+    import bpy
+    import rhino3dm as r3
     check(native_document_adapter.configured(), "adapter enabled for this run",
           os.environ.get(native_document_adapter.ENV))
     # An SDK without the original entry points (a pure suite's stub) is refused by
@@ -116,10 +136,11 @@ try:
         model_module.SDK_ORIGINALS, model_module.SDK_ORIGINALS_ERROR = saved_originals, None
     check(refused == "rhino3dm original callables unavailable: AttributeError: stub",
           "missing rhino3dm originals are refused by name", refused)
-    check(bool(saved_originals) and len(saved_originals) == 17,
-          "the real rhino3dm yields all 17 original callables", len(saved_originals))
+    check(bool(saved_originals) and len(saved_originals) == 20,
+          "the real rhino3dm yields all 20 original callables", len(saved_originals))
     native_document_adapter.load = load
     native_command.Session.resolve = resolve
+    load(native_command.library_path())         # the monitored module, before any row
     model, ctx = st.model, st.ctx
     real_add_geometry = ctx.add_geometry
 
@@ -127,321 +148,368 @@ try:
         calls["add_geometry"] += 1
         return real_add_geometry(*args, **kwargs)
     ctx.add_geometry = add_geometry
-
     # A second layer made current, so the layer argument is observable.
-    import rhino3dm as r3
     layer = r3.Layer()
     layer.Name = "Adapter"
     model.file.Layers.Add(layer)
     model.current_layer_index = len(model.file.Layers) - 1
-    undo_before = ctx.undo._info()["undo_count"]
-    revision_before = model.object_registry_revision()["revision"]
 
-    journal_before = model_module.journal_state()[0]
-    st.start_command("Point")
-    st.feed_line("w1.25,-2.5,3.75")
-    check(st.active_command is None and st.history[-1] == "Created Point1",
-          "native creation reported", st.history[-1])
-    check(points(model) == [(1.25, -2.5, 3.75)], "exact point in the document", points(model))
-    obj = next(iter(model.file.Objects))
-    check(obj.Attributes.Name == "Point1" and obj.Attributes.LayerIndex == model.current_layer_index,
-          "name and current layer applied natively", (obj.Attributes.Name, obj.Attributes.LayerIndex))
-    check(model.object_id_by_name("Point1") == str(obj.Attributes.Id), "registry binds the display name")
-    # UI row/snap caches patch from the Python journal; a native edit must appear in it.
-    check((str(obj.Attributes.Id), True) in model_module.journal_since(journal_before),
-          "native creation recorded in the change journal", model_module.journal_since(journal_before))
-    check(model.object_registry_revision()["revision"] > revision_before, "registry revision advanced",
-          (revision_before, model.object_registry_revision()))
-    check(calls == {"resolve": 0, "add_geometry": 0}, "native adapter applied and resolved the effect",
-          calls)
-    started = monitored.started[-1] if monitored and monitored.started else None
-    check(monitored is not None and monitored.applied == 1, "one native application")
-    check(started is not None and len(started) >= 1 and set(started) == {PINNED},
-          "only the pinned rhino3dm uuid.UUID.__init__ frame ran during the native edit",
-          sorted({f"{c.co_filename}:{c.co_qualname}" for c in started or ()}))
-    import bpy
-    check("Point1" in bpy.data.objects, "display object created",
-          sorted(o.name for o in bpy.data.objects))
-    info = ctx.undo._info()
-    check(info["undo_count"] == undo_before + 1 and ctx.undo.undo_names()[0] == "Point",
-          "exactly one Undo record named Point", info)
+    def document(m=model):
+        """Every object: name, layer, mode and exact geometry (Encode)."""
+        return sorted((o.Attributes.Name, o.Attributes.LayerIndex, int(o.Attributes.Mode), str(o.Geometry.Encode()))
+                      for o in m.file.Objects)
 
-    st.start_command("Undo")
-    check(points(model) == [], "Undo removes the point", points(model))
-    st.start_command("Redo")
-    check(points(model) == [(1.25, -2.5, 3.75)], "Redo restores it exactly", points(model))
-    with tempfile.TemporaryDirectory() as directory:
-        path = os.path.join(directory, "adapter.3dm")
-        check(model.save(path), "save")
-        check(points(NarwhalModel.load(path)) == [(1.25, -2.5, 3.75)], "exact point survives save and reload")
+    def by_id():
+        return {str(o.Attributes.Id): (o.Attributes.Name, int(o.Attributes.Mode), str(o.Geometry.Encode()))
+                for o in model.file.Objects}
 
-    def coherent():
+    def obj(name):
+        oid = model.object_id_by_name(name)
+        return model.file.Objects.FindId(oid) if oid else None
+
+    def displays():
+        """(display objects, document objects) among the names commands create."""
+        return (sorted(o.name for o in bpy.data.objects if DISPLAYED.match(o.name)),
+                sorted(o.Attributes.Name for o in model.file.Objects if DISPLAYED.match(o.Attributes.Name)))
+
+    def state(base):
         gc.collect()
         info = ctx.undo._info()
-        return {"points": points(model),
-                "displays": sorted(o.name for o in bpy.data.objects if o.name.startswith("Point")),
-                "undo": info["undo_count"], "redo": info["redo_count"], "open": info["open_record"],
-                "counter": ctx.counters.get("Point"),
+        return {"document": document(), "displays": displays()[0], "undo": info["undo_count"],
+                "redo": info["redo_count"], "open": info["open_record"], "counter": ctx.counters.get(base),
+                "created": {k: list(v) for k, v in commands.selection_state._state.get(model, {}).items()
+                            if k in ("created", "batch")},
                 "sessions": native_command._lib().nc_session_count()}
 
+    def same(label, got, expected):
+        check(got == expected, label, {k: (got[k], expected[k]) for k in got if got[k] != expected[k]})
+
+    def edit(label, command, lines, message, *, undo, inserts=0, select=None, guard=None, python=False,
+             handed=False, expect=None, then=None):
+        """One native edit row. `expect()` -> {name: geometry} it must equal afterwards (exactly, by
+        Encode; by box on the Python path, whose user data records its transforms); `then()` runs
+        right after the edit, before Undo."""
+        if select is not None:
+            ctx.select_by_names(select)
+        before, info, rows = document(), ctx.undo._info(), by_id()
+        wanted = expect() if expect else {}
+        applied, adds, revision = monitored.applied, calls["add_geometry"], model.object_registry_revision()["revision"]
+        serial = model_module.journal_state()[0]
+        with guard or contextlib.nullcontext():
+            got = run(command, *lines)
+        check(st.active_command is None and message in (None, got), f"{label}: reported", (got, message))
+        after = document()
+        for name, geometry in wanted.items():
+            got, key = obj(name), (lambda g: str(g.GetBoundingBox().Min) + str(g.GetBoundingBox().Max)) \
+                if python else (lambda g: g.Encode())
+            check(got is not None and key(got.Geometry) == key(geometry),
+                  f"{label}: {name} is exactly the expected geometry")
+        if then:
+            then()
+        check(monitored.applied == applied + (0 if handed else 1),
+              f"{label}: " + ("no native application (handed to Python)" if handed else "one native application"),
+              monitored.applied - applied)
+        frames = [] if python else [PINNED] * inserts
+        check(handed or monitored.started[-1] == frames, f"{label}: only the pinned rhino3dm frame per insertion",
+              sorted({f"{c.co_filename}:{c.co_qualname}" for c in monitored.started[-1]}))
+        check(python or handed or calls["add_geometry"] == adds, f"{label}: no Python geometry insertion")
+        now_rows = by_id()
+        changed = {oid for oid in rows.keys() | now_rows.keys() if rows.get(oid) != now_rows.get(oid)}
+        journalled = {oid for oid, _moved in model_module.journal_since(serial)}
+        check(changed and changed <= journalled, f"{label}: every changed object is in the change journal",
+              (changed, journalled))
+        membership = rows.keys() != now_rows.keys()
+        check(model.object_registry_revision()["revision"] > revision if membership else
+              model.object_registry_revision()["revision"] >= revision,
+              f"{label}: registry revision advanced" if membership else f"{label}: registry revision kept")
+        check(displays()[0] == displays()[1], f"{label}: displays follow the document", displays())
+        now = ctx.undo._info()
+        if undo:
+            check(now["undo_count"] == info["undo_count"] + 1 and ctx.undo.undo_names()[0] == undo,
+                  f"{label}: exactly one Undo record named {undo}", (now, ctx.undo.undo_names()[:2]))
+            run("Undo")
+            check(python or document() == before, f"{label}: Undo restores exactly")
+            check(displays()[0] == displays()[1], f"{label}: Undo restores the displays")
+            run("Redo")
+            check((python or document() == after) and displays()[0] == displays()[1],
+                  f"{label}: Redo reapplies exactly",
+                  (sorted(set(document()) ^ set(after)), displays()))
+        else:
+            check(now["undo_count"] == info["undo_count"], f"{label}: no Undo record", now)
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "adapter.3dm")
+            check(model.save(path) and document(NarwhalModel.load(path)) == document(),
+                  f"{label}: survives save and reload exactly")
+        return after
+
+    def unchanged(label, base, action, message=None, raises=None):
+        """`action()` must change nothing at all (document, display, history, naming, SelLast)."""
+        expected = state(base)
+        raised = None
+        try:
+            action()
+        except Exception as exc:  # noqa: BLE001
+            raised = exc
+        if raises is not None:
+            check(str(raised) == raises, f"{label}: raised, not reported as success", (raised, st.history[-1]))
+        elif message is not None:
+            check(st.history[-1] == message, f"{label}: reported", st.history[-1])
+        same(f"{label}: nothing changed", state(base), expected)
+
+    inserted = []
+
+    def failing(*_args, **_kwargs):
+        inserted.append(len(model.file.Objects))
+        raise RuntimeError("display failed")
+
+    # ------------------------------------------------------------ creation (#234, #219)
+    edit("Point", "Point", ["w1.25,-2.5,3.75"], "Created Point1", undo="Point", inserts=1)
+    p1 = obj("Point1")
+    check(p1 is not None and (p1.Geometry.Location.X, p1.Geometry.Location.Y, p1.Geometry.Location.Z)
+          == (1.25, -2.5, 3.75) and p1.Attributes.LayerIndex == model.current_layer_index,
+          "Point: exact location on the current layer")
+    check(calls["resolve"] == 0, "Point: the adapter resolved the effect, not Python", calls)
+
     # A refused claim (wrong effect id) changes nothing and is reported, not success.
-    expected = coherent()
     real_args = native_command.Session.executor_args
-    native_command.Session.executor_args = lambda self, effect: (*real_args(self, effect)[:3], effect.effect + 1)
-    try:
-        st.start_command("Point")
-        st.feed_line("7,8,9")
-    finally:
-        native_command.Session.executor_args = real_args
+    unchanged("refused claim", "Point", lambda: [
+        setattr(native_command.Session, "executor_args",
+                lambda self, effect: (*real_args(self, effect)[:3], effect.effect + 1)),
+        run("Point", "7,8,9"), setattr(native_command.Session, "executor_args", real_args)])
+    native_command.Session.executor_args = real_args
     check(st.history[-1].startswith("Error:") and "Refused" in st.history[-1], "refused claim reported",
           st.history[-1])
-    check(monitored.started[-1] == [], "a refused claim ran no Python at all (no SDK call)",
-          monitored.started[-1])
-    got = coherent()
-    check(got == expected, "refused claim left document/display/history/naming/session unchanged",
-          {k: (got[k], expected[k]) for k in got if got[k] != expected[k]})
+    check(monitored.started[-1] == [], "a refused claim ran no Python at all (no SDK call)", monitored.started[-1])
 
-    # Published natively, then the Python display step raises: Undo's restore path rolls back.
-    def display_fails(*_args, **_kwargs):
-        check(len(points(model)) == len(expected["points"]) + 1, "point was inserted before display")
-        raise RuntimeError("display failed")
-    ctx._make_display_object = display_fails
-    try:
-        st.start_command("Point")
-        st.feed_line("9,9,9")
-    finally:
-        del ctx._make_display_object
-    check(st.history[-1] == "Error: RuntimeError('display failed')", "display failure reported",
-          st.history[-1])
-    got = coherent()
-    check(got == expected, "post-publication failure restored document/display/history/naming/session",
-          {k: (got[k], expected[k]) for k in got if got[k] != expected[k]})
 
-    # History and naming continue normally afterwards.
-    st.start_command("Point", "w6,6,6")
-    check(st.history[-1] == "Created Point2" and points(model)[-1] == (6.0, 6.0, 6.0),
-          "next creation after failures", st.history[-1])
-    applied = [s for s in monitored.started if s]
-    check(len(applied) == 3 and all(set(s) == {PINNED} for s in applied),
-          "every applied native Point ran only the pinned frame", len(applied))
+    edit("next Point", "Point", ["w6,6,6"], "Created Point2", undo="Point", inserts=1)
+    edit("third Point", "Point", ["w0,0,9"], "Created Point3", undo="Point", inserts=1)
+
+    with forbid(commands.LineCmd, "Line"):
+        edit("Line", "Line", ["w0.1,0.2,0.3", "w4.5,-6,7.25"], "Created Line1", undo="Line", inserts=1)
+        line = obj("Line1").Geometry
+        check(type(line).__name__ == "LineCurve" and (line.PointAtStart.X, line.PointAtEnd.Z) == (0.1, 7.25),
+              "Line: one exact line curve", type(line).__name__)
+        unchanged("Esc mid-line", "Line", lambda: [run("Line", "w1,1,1"), st.cancel()])
+        unchanged("Enter at the line end", "Line", lambda: run("Line", "w1,1,1", ""), "Line cancelled")
+        edit("BothSides Line", "Line", ["b", "w1,1,1", "w1,1,1", "w2,1,1"], "Created Line2", undo="Line",
+             inserts=1)
+        both = obj("Line2").Geometry
+        check((both.PointAtStart.X, both.PointAtEnd.X) == (0.0, 2.0),
+              "BothSides mirrors the start and a zero-length end re-prompts")
+
+        # Displayed and recorded, then Undo finalization raises: everything is put back,
+        # including the display-name counter and SelLast's "last created" record.
+        def finalize_fails():
+            raise RuntimeError("finalize failed")
+
+        def finalize():
+            with patched(ctx, "end_undo", finalize_fails):
+                run("Line", "w5,5,5", "w6,5,5")
+        unchanged("Line finalization failure", "Line", finalize, "Error: RuntimeError('finalize failed')")
+
+    for base, lines in (("Point", ["9,9,9"]), ("Line", ["w5,5,5", "w6,5,5"]), ("Copy", ["0,0,0", "7,0,0", ""])):
+        # Published natively, then the Python display step raises: Undo's restore path rolls back.
+        def act(base=base, lines=lines):
+            with patched(ctx, "_make_display_object", failing):
+                if base == "Copy":
+                    ctx.select_by_names(["Line1"])
+                run(base, *lines)
+        count = len(model.file.Objects)
+        unchanged(f"{base} display failure", base, act, "Error: RuntimeError('display failed')")
+        check(inserted and inserted[-1] > count, f"{base}: inserted natively before the display failed", inserted)
+    ctx.select_by_names([])
+
+    # ------------------------------------------------------------ hand-overs to Python
+    applied = monitored.applied
+    st.start_command("Line")
+    for text in ("b", "Vertical"):
+        st.feed_line(text)
+    check(st.history[-1] == "Line: Vertical mode -- pick the start, then the end or a length."
+          and st.active_command._native is None, "Vertical handed to the Python Line", st.history[-1])
+    for text in ("w0,0,0", "2"):
+        st.feed_line(text)
+    vertical = obj("Line3")
+    check(vertical is not None and type(vertical.Geometry).__name__ == "NurbsCurve"
+          and (vertical.Geometry.PointAtStart.Z, vertical.Geometry.PointAtEnd.Z) == (-2.0, 2.0)
+          and monitored.applied == applied, "the Python Line finished with BothSides replayed", st.history[-1])
+
+    # ------------------------------------------------------------ Copy (#224)
+    def translated(name, vector):
+        dup = obj(name).Geometry.Duplicate()
+        dup.Transform(r3.Transform.Translation(*vector))
+        return dup
+
+    with forbid(commands.CopyCmd, "Copy"):
+        edit("Copy", "Copy", ["0,0,0", "1,2,3", "0,5,0", ""], "Created 2 copy(ies): Copy1, Copy2", undo="Copy",
+             inserts=2, select=["Line1"], expect=lambda: {"Copy1": translated("Line1", (1, 2, 3)),
+                                                          "Copy2": translated("Line1", (0, 5, 0))})
+        check(obj("Copy1").Attributes.LayerIndex == model.current_layer_index, "copies land on the current layer")
+        centre = obj("Line1").Geometry.GetBoundingBox().Center
+        edit("Copy from the bbox centre", "Copy", ["", "w0.5,0,0", ""], "Created 1 copy(ies): Copy3",
+             undo="Copy", inserts=1, expect=lambda: {"Copy3": translated("Line1", (0.5 - centre.X, -centre.Y,
+                                                                                   -centre.Z))})
+        unchanged("Esc mid-Copy", "Copy", lambda: [run("Copy", "0,0,0", "1,0,0"), st.cancel()])
+        unchanged("Copy without a destination", "Copy", lambda: run("Copy", "0,0,0", ""),
+                  "Copy: no destination point given")
+    obj("Line1").Geometry.SetUserString("Note", "x")   # Python-owned from here on
+    edit("tagged Copy (NotNative, Python path)", "Copy", ["0,0,4", "0,0,8", ""], "Created 1 copy(ies): Copy4",
+         undo="Copy", python=True)
+    check(obj("Copy4").Geometry.GetUserString("Note") == "x", "the Python copy carries the tag")
+    applied = monitored.applied
+    st.start_command("Copy")
+    for text in ("0,0,0", "Vertical"):
+        st.feed_line(text)
+    check(st.history[-1] == "Copy: Vertical -- copies are constrained along the CPlane normal"
+          and st.active_command._native is None, "Vertical handed to the Python Copy", st.history[-1])
+    for text in ("3,0,2", ""):
+        st.feed_line(text)
+    boxes = [tuple(v for p in (b.Min, b.Max) for v in (p.X, p.Y, p.Z))
+             for b in (obj(n).Geometry.GetBoundingBox() for n in ("Line1", "Copy5"))]
+    check(st.history[-1] == "Created 1 copy(ies): Copy5" and monitored.applied == applied
+          and boxes[1] == tuple(v + (2.0 if k in (2, 5) else 0.0) for k, v in enumerate(boxes[0])),
+          "the Python Copy finished the vertical copy (normal component only)", (st.history[-1], boxes))
+    ctx.select_by_names([])
 
     # ------------------------------------------------------------ Delete (#234 slice 2)
-    python_delete = commands.DeleteCmd.execute
+    with forbid(commands.DeleteCmd, "Delete"):
+        edit("preselected Delete", "Delete", [], "Deleted 2 object(s)", undo="Delete", select=["Point1", "Point3"])
+        check(obj("Point1") is None and obj("Point2") is not None, "registry dropped exactly the deleted rows")
+        ctx.select_by_names([])
+        st.start_command("Delete")
+        check(st.active_command is not None and st.active_command.prompt == "Select objects to delete:",
+              "native Delete prompt", getattr(st.active_command, "prompt", None))
+        st.feed_line("point2")
+        check(st.history[-1] == "point2 added (1 so far) -- press Enter when done", "typed name collected",
+              st.history[-1])
+        st.cancel()
+        edit("typed Delete", "Delete", ["point2", ""], "Deleted 1 object(s)", undo="Delete")
+        run("Undo")
+        check(obj("Point2") is not None, "Undo restores the typed deletion")
+        unchanged("empty Delete", "Point", lambda: run("Delete", ""), "Delete cancelled")
 
-    def python_execute(*_args, **_kwargs):
-        raise AssertionError("Delete must not use the Python DeleteCmd.execute path")
-    commands.DeleteCmd.execute = python_execute
-    st.start_command("Point", "w0,0,9")                 # Point3
-    check(sorted(points(model)) == sorted([(1.25, -2.5, 3.75), (6.0, 6.0, 6.0), (0.0, 0.0, 9.0)]),
-          "three points before Delete", (points(model), st.history[-3:]))
-    before_delete = sorted(points(model))
-    undo_before = ctx.undo._info()["undo_count"]
-    revision_before = model.object_registry_revision()["revision"]
-    applied_before = monitored.applied
-    ctx.select_by_names(["Point1", "Point3"])
-    deleted_ids = {model.object_id_by_name("Point1"), model.object_id_by_name("Point3")}
-    journal_before = model_module.journal_state()[0]
-    st.start_command("Delete")                           # preselection runs at once
-    check(st.active_command is None and st.history[-1] == "Deleted 2 object(s)",
-          "preselected Delete applied natively", st.history[-1])
-    check(points(model) == [(6.0, 6.0, 6.0)], "exactly the selected objects deleted", points(model))
-    check(monitored.applied == applied_before + 1 and monitored.started[-1] == [],
-          "the native deletion ran no Python at all",
-          sorted({f"{c.co_filename}:{c.co_qualname}" for c in monitored.started[-1]}))
-    check(not {"Point1", "Point3"} & {o.name for o in bpy.data.objects}, "their display objects removed",
-          sorted(o.name for o in bpy.data.objects))
-    check(model.object_id_by_name("Point1") is None and model.object_id_by_name("Point2") is not None,
-          "registry dropped exactly the deleted rows")
-    journalled = {oid for oid, moved in model_module.journal_since(journal_before) if moved}
-    check(deleted_ids <= journalled, "native deletion recorded in the change journal",
-          (deleted_ids, journalled))
-    check(model.object_registry_revision()["revision"] > revision_before, "registry revision advanced")
-    info = ctx.undo._info()
-    check(info["undo_count"] == undo_before + 1 and ctx.undo.undo_names()[0] == "Delete",
-          "exactly one Undo record named Delete", info)
-    st.start_command("Undo")
-    check(sorted(points(model)) == before_delete, "Undo restores both points exactly", points(model))
-    check({"Point1", "Point3"} <= {o.name for o in bpy.data.objects}, "Undo restores their display")
-    st.start_command("Redo")
-    check(points(model) == [(6.0, 6.0, 6.0)], "Redo deletes them again", points(model))
+        def removal_fails(objects):
+            raise RuntimeError("display removal failed")
 
-    # Typed names, then Enter.
-    ctx.select_by_names([])
-    st.start_command("Delete")
-    check(st.active_command is not None and st.active_command.prompt == "Select objects to delete:",
-          "native Delete prompt", getattr(st.active_command, "prompt", None))
-    st.feed_line("point2")
-    check(st.history[-1] == "point2 added (1 so far) -- press Enter when done", "typed name collected",
-          st.history[-1])
-    st.feed_line("")
-    check(st.history[-1] == "Deleted 1 object(s)" and points(model) == [], "typed Delete applied",
-          (st.history[-1], points(model)))
-    st.start_command("Undo")
-    check(points(model) == [(6.0, 6.0, 6.0)], "Undo restores the typed deletion", points(model))
-
-    # Nothing selected: Enter cancels and records nothing.
-    count = ctx.undo._info()["undo_count"]
-    st.start_command("Delete")
-    st.feed_line("")
-    check(st.history[-1] == "Delete cancelled" and ctx.undo._info()["undo_count"] == count,
-          "empty Delete cancels without history", st.history[-1])
-
-    # Deleted natively, then display removal raises: Undo's restore path rolls back.
-    expected = coherent()
-    real_remove = commands._remove_display_objects
-
-    def remove_fails(objects):
-        check(points(model) == [], "document deletion happened before display removal")
-        raise RuntimeError("display removal failed")
-    commands._remove_display_objects = remove_fails
-    raised = None
-    try:
-        ctx.select_by_names(["Point2"])
-        st.start_command("Delete")         # a preselected command's failure raises from begin,
-    except RuntimeError as exc:            # exactly as the Python Delete's does
-        raised = exc
-    finally:
-        commands._remove_display_objects = real_remove
-    check(str(raised) == "display removal failed", "Delete failure raised, not reported as success",
-          (raised, st.history[-1]))
-    ctx.select_by_names([])
-    got = coherent()
-    check(got == expected, "failed Delete restored document/display/history/session",
-          {k: (got[k], expected[k]) for k in got if got[k] != expected[k]})
-    commands.DeleteCmd.execute = python_delete
+        def delete_fails():
+            with patched(commands, "_remove_display_objects", removal_fails):
+                ctx.select_by_names(["Point2"])
+                try:
+                    st.start_command("Delete")      # a preselected command's failure raises from begin,
+                finally:                            # exactly as the Python Delete's does
+                    ctx.select_by_names([])
+        unchanged("Delete display failure", "Point", delete_fails, raises="display removal failed")
 
     # ------------------------------------------------ Hide/Show/Lock/Unlock (#234 slice 3)
-    def python_visibility(*_args, **_kwargs):
-        raise AssertionError("visibility commands must not use the Python execute path")
-    python_mode_execute = commands._VisibilityCmd.execute
-    commands._VisibilityCmd.execute = python_visibility
-
     def mode_of(name):
-        oid = model.object_id_by_name(name)
-        return int(model.file.Objects.FindId(oid).Attributes.Mode)
+        return int(obj(name).Attributes.Mode)
 
-    st.start_command("Point", "w7,7,7")
-    point4 = st.history[-1].removeprefix("Created ")
-    applied_before = monitored.applied
-    history_len, undo_before = len(st.history), ctx.undo._info()["undo_count"]
-    journal_before = model_module.journal_state()[0]
-    ctx.select_by_names(["Point2"])
-    st.start_command("Hide")
-    check(st.active_command is None and st.history[history_len:] == ["Hide: Hide the selected objects from view."],
-          "Hide applied natively and silently (only the start line)", st.history[history_len:])
-    check(mode_of("Point2") == 1 and mode_of(point4) == 0, "exactly the selection hidden",
-          (mode_of("Point2"), mode_of(point4)))
-    check(monitored.applied == applied_before + 1 and monitored.started[-1] == [],
-          "the native mode change ran no Python at all")
-    check((model.object_id_by_name("Point2"), False) in model_module.journal_since(journal_before),
-          "attribute edit recorded in the change journal (not moved)")
-    check(ctx.undo._info()["undo_count"] == undo_before + 1 and ctx.undo.undo_names()[0] == "Hide",
-          "one Undo record named Hide", ctx.undo.undo_names()[:2])
-    ctx.select_by_names([])
-    st.start_command("Show")
-    check(st.history[-1] == "Showing one hidden object." and mode_of("Point2") == 0,
-          "Show re-displays the hidden object", st.history[-1])
-    count = ctx.undo._info()["undo_count"]
-    st.start_command("Show")
-    check(st.history[-1] == "No objects are hidden." and ctx.undo._info()["undo_count"] == count,
-          "Show with nothing hidden reports it and records no history", st.history[-1])
-
-    st.start_command("Lock")
-    check(st.active_command is not None and st.active_command.prompt == "Select objects to lock:",
-          "native Lock prompt")
-    st.feed_line(point4.lower())
-    st.feed_line("")
-    check(mode_of(point4) == 2 and mode_of("Point2") == 0, "typed-name Lock applied natively")
-    st.start_command("Unlock")
-    check(st.history[-1] == "Unlocking one object." and mode_of(point4) == 0, "Unlock reports and unlocks",
-          st.history[-1])
-    st.start_command("Undo")
-    check(mode_of(point4) == 2, "Undo restores the lock exactly")
-    st.start_command("Redo")
-    check(mode_of(point4) == 0, "Redo unlocks again")
-    commands._VisibilityCmd.execute = python_mode_execute
+    with forbid(commands._VisibilityCmd, "visibility command"):
+        history_len = len(st.history)
+        edit("Hide", "Hide", [], "Hide: Hide the selected objects from view.", undo="Hide", select=["Point2"],
+             then=lambda: check(st.history[history_len:] == ["Hide: Hide the selected objects from view."]
+                                and mode_of("Point2") == 1, "Hide applied silently (only the start line)",
+                                st.history[history_len:]))
+        ctx.select_by_names([])
+        edit("Show", "Show", [], "Showing one hidden object.", undo="Show")
+        unchanged("Show with nothing hidden", "Point", lambda: run("Show"), "No objects are hidden.")
+        edit("typed Lock", "Lock", ["line2", ""], None, undo="Lock")
+        check(mode_of("Line2") == 2 and mode_of("Point2") == 0, "typed-name Lock applied natively")
+        edit("Unlock", "Unlock", [], "Unlocking one object.", undo="Unlock")
+        check(mode_of("Line2") == 0, "Unlock unlocks")
 
     # ------------------------------------------------------------ Move (#234 transform slice)
-    def location(name):
-        p = model.file.Objects.FindId(model.object_id_by_name(name)).Geometry.Location
-        return (p.X, p.Y, p.Z)
-
     def display_offset(name):
         ob = bpy.data.objects.get(name)
         return tuple(ob.matrix_world.translation) if ob is not None else None
 
-    python_move = commands.MoveCmd.execute
-
-    def python_move_execute(*_args, **_kwargs):
-        raise AssertionError("Move must not use the Python MoveCmd.execute path")
-    commands.MoveCmd.execute = python_move_execute
-    applied_before = monitored.applied
-    undo_before = ctx.undo._info()["undo_count"]
-    journal_before = model_module.journal_state()[0]
-    start, shown = location("Point2"), display_offset("Point2")
-    ctx.select_by_names(["Point2"])
-    st.start_command("Move")
-    check(st.active_command is not None and
-          st.active_command.prompt.startswith("Point to move from. Press Enter to use bounding box center"),
-          "native Move takes the preselection and asks for the from point",
-          getattr(st.active_command, "prompt", None))
-    st.feed_line("0,0,0")
-    st.feed_line("1,2,3")
-    check(st.history[-1] == "Moved 1 object(s)", "native Move reported", st.history[-1])
-    check(location("Point2") == (start[0] + 1, start[1] + 2, start[2] + 3), "document point moved exactly",
-          (start, location("Point2")))
-    check(monitored.applied == applied_before + 1 and monitored.started[-1] == [],
-          "the native translation ran no Python at all")
-    check(shown is not None and display_offset("Point2") == (shown[0] + 1, shown[1] + 2, shown[2] + 3),
-          "display object moved by the same vector", (shown, display_offset("Point2")))
-    check((model.object_id_by_name("Point2"), False) in model_module.journal_since(journal_before),
-          "translation recorded in the change journal")
-    check(ctx.undo._info()["undo_count"] == undo_before + 1 and ctx.undo.undo_names()[0] == "Move",
-          "one Undo record named Move", ctx.undo.undo_names()[:2])
-    st.start_command("Undo")
-    check(location("Point2") == start, "Undo restores the exact location", location("Point2"))
-    st.start_command("Redo")
-    check(location("Point2") == (start[0] + 1, start[1] + 2, start[2] + 3), "Redo moves it again")
-
-    # Enter at the FROM step: the selection's bounding-box centre (MEASURED _enter_default).
-    p4 = location(point4)
-    ctx.select_by_names([point4])
-    st.start_command("Move")
-    st.feed_line("")
-    st.feed_line(f"w{p4[0] + 3},{p4[1]},{p4[2]}")
-    check(location(point4) == (p4[0] + 3, p4[1], p4[2]), "Enter uses the bounding-box centre",
-          (p4, location(point4)))
-
-    # Vertical: a typed distance along the CPlane normal (World Top: +Z).
-    p4 = location(point4)
-    st.start_command("Move")
-    st.feed_line("v")
-    check(st.history[-1] == "Move: Vertical -- the move is along the CPlane normal", "Vertical accepted",
-          st.history[-1])
-    st.feed_line("0,0,0")
-    st.feed_line("-2")
-    check(location(point4) == (p4[0], p4[1], p4[2] - 2), "Vertical moved along the normal",
-          (p4, location(point4)))
-
-    # A tagged object is Python-owned: the native adapter refuses it untouched and the
-    # host performs the claimed effect through bridge.transform_geometry.
-    model.file.Objects.FindId(model.object_id_by_name(point4)).Geometry.SetUserString("Note", "x")
-    p4 = location(point4)
-    st.start_command("Move")
-    st.feed_line("0,0,0")
-    st.feed_line("0,5,0")
-    check(st.history[-1] == "Moved 1 object(s)" and location(point4) == (p4[0], p4[1] + 5, p4[2]),
-          "tagged geometry moved through the Python transform path", (st.history[-1], location(point4)))
-    commands.MoveCmd.execute = python_move
+    with forbid(commands.MoveCmd, "Move"):
+        shown = display_offset("Point2")
+        ctx.select_by_names(["Point2"])
+        st.start_command("Move")
+        check(st.active_command is not None and st.active_command.prompt.startswith(
+              "Point to move from. Press Enter to use bounding box center"),
+              "native Move takes the preselection and asks for the from point")
+        st.cancel()
+        edit("Move", "Move", ["0,0,0", "1,2,3"], "Moved 1 object(s)", undo="Move",
+             expect=lambda: {"Point2": translated("Point2", (1, 2, 3))},
+             then=lambda: check(display_offset("Point2") == (shown[0] + 1, shown[1] + 2, shown[2] + 3),
+                                "Move: the display moved by the same vector", (shown, display_offset("Point2"))))
+        centre = obj("Point2").Geometry.Location
+        edit("Move from the bbox centre", "Move", ["", "w9,9,9"], "Moved 1 object(s)", undo="Move",
+             expect=lambda: {"Point2": translated("Point2", (9 - centre.X, 9 - centre.Y, 9 - centre.Z))})
+        edit("Vertical Move", "Move", ["v", "0,0,0", "-2"], "Moved 1 object(s)", undo="Move",
+             expect=lambda: {"Point2": translated("Point2", (0, 0, -2))})
+    obj("Point2").Geometry.SetUserString("Note", "x")
+    edit("tagged Move (NotNative, Python path)", "Move", ["0,0,0", "0,5,0"], "Moved 1 object(s)", undo="Move",
+         python=True, expect=lambda: {"Point2": translated("Point2", (0, 5, 0))})
     ctx.select_by_names([])
-    # The created-moved-deleted document survives save and reload exactly.
-    expected_points = sorted(points(model))
-    with tempfile.TemporaryDirectory() as directory:
-        path = os.path.join(directory, "moved.3dm")
-        check(model.save(path), "save after native create/move/delete")
-        check(sorted(points(NarwhalModel.load(path))) == expected_points,
-              "native create/move/delete survives save and reload exactly",
-              (expected_points, sorted(points(NarwhalModel.load(path)))))
+
+    # ------------------------------------------- Rotate (#225), Scale (#226), Mirror (#227)
+    import math
+    from narwhal3d import cplane
+
+    def xf(name, x):
+        dup = obj(name).Geometry.Duplicate()
+        dup.Transform(x)
+        return dup
+
+    # Python's own matrices for the same answers (commands._affine/_rotation_m3/_mirror_xform,
+    # r3.Transform.Scale): the native results must equal them exactly (Encode).
+    rot30 = commands._affine(commands._rotation_m3((0.0, 0.0, 1.0), math.radians(30.0)), (1.0, 1.0, 0.0))
+    rot90 = commands._affine(commands._rotation_m3((0.0, 0.0, 1.0), math.atan2(2.0, 0.0)), (1.0, 1.0, 0.0))
+    scale = r3.Transform.Scale(r3.Point3d(1.0, 2.0, 0.0), 2.5)
+    mirror = commands._mirror_xform((0.3, 0.7, 0.0), cplane.cross(commands._sub3((2.1, -1.9, 0.0), (0.3, 0.7, 0.0)),
+                                                                     (0.0, 0.0, 1.0)))
+    ctx.select_by_names(["Line2"])
+    with forbid(commands.RotateCmd, "Rotate"), forbid(commands.ScaleCmd, "Scale"), \
+            forbid(commands.MirrorCmd, "Mirror"):
+        shown = bpy.data.objects["Line2"].matrix_world.copy()
+
+        def display_rotated():
+            from mathutils import Matrix
+            want = Matrix([[getattr(rot30, f"M{r}{c}") for c in range(4)] for r in range(4)]) @ shown
+            got = bpy.data.objects["Line2"].matrix_world
+            check(all(abs(got[r][c] - want[r][c]) < 1e-12 for r in range(4) for c in range(4)),
+                  "Rotate: the display turned by the same matrix", (got, want))
+        edit("Rotate", "Rotate", ["1,1,0", "30"], "Rotated 1 object(s)", undo="Rotate",
+             expect=lambda: {"Line2": xf("Line2", rot30)}, then=display_rotated)
+        check(commands._AngleCmd._last_axis_points.get("Rotate") == [(1.0, 1.0, 0.0)],
+              "Rotate: UseLastCenter will answer with this centre", commands._AngleCmd._last_axis_points)
+        edit("Rotate by reference points", "Rotate", ["1,1,0", "2,1,0", "1,3,0"], "Rotated 1 object(s)",
+             undo="Rotate", expect=lambda: {"Line2": xf("Line2", rot90)})
+        edit("Scale", "Scale", ["1,2,0", "2.5"], "Scaled 1 object(s)", undo="Scale",
+             expect=lambda: {"Line2": xf("Line2", scale)})
+        st.start_command("Scale")
+        st.feed_line("1,2,0")
+        check(st.active_command.prompt.startswith("Scale factor or first reference point <2.5> ( Copy=No"),
+              "Scale: the typed factor is the next default (shown natively)", st.active_command.prompt)
+        st.cancel()
+        edit("Mirror", "Mirror", ["0.3,0.7,0", "2.1,-1.9,0"], "Mirrored 1 copy(ies): Mirror1", undo="Mirror",
+             inserts=1, expect=lambda: {"Mirror1": xf("Line2", mirror)})
+        source, image = obj("Line2").Geometry, obj("Mirror1").Geometry
+        start = source.PointAtStart
+        start.Transform(mirror)
+        check(image.Degree == source.Degree and type(image) is type(source)
+              and image.PointAtStart.DistanceTo(start) < 1e-12,
+              "Mirror keeps the curve's type, degree and direction", (type(image).__name__, image.Degree))
+
+        def mirror_fails():
+            with patched(ctx, "_make_display_object", failing):
+                run("Mirror", "0,0,0", "1,1,0")
+        unchanged("Mirror display failure", "Mirror", mirror_fails, "Error: RuntimeError('display failed')")
+    edit("Scale Enter default (handed to Python)", "Scale", ["1,2,0", ""], "Scaled 1 object(s)", undo="Scale",
+         handed=True, expect=lambda: {"Line2": xf("Line2", scale)})
+    # MEASURED `_ScaleBase._feed`: even a refused zero factor becomes the next default.
+    unchanged("Scale by zero", "Line", lambda: run("Scale", "1,2,0", "0"),
+              "Scale: a scale factor of 0 would collapse the objects to a point")
+    check(commands._ScaleBase._sticky_factor.get("Scale") == 0.0, "Scale: the zero factor is remembered as Python does")
+    edit("Rotate Copy (handed to Python)", "Rotate", ["c", "1,1,0", "45"], "Rotated 1 copy(ies): Rotate1",
+         undo="Rotate", handed=True)
+    ctx.select_by_names(["Line1"])                       # tagged: Python-owned
+    edit("tagged Rotate (NotNative, Python path)", "Rotate", ["0,0,0", "90"], "Rotated 1 object(s)",
+         undo="Rotate", python=True)
+    ctx.select_by_names([])
 
     del ctx.add_geometry
     native_command.Session.resolve = counted_resolve

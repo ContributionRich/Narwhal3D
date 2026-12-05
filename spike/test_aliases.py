@@ -33,6 +33,7 @@ for _name in ("bridge", "options", "cplane", "coords", "cmdbar", "model"):
 commands = _load("narwhal3d.commands", os.path.join(ADDON, "commands.py"))
 alias_table = _load("narwhal3d.alias_table", os.path.join(ADDON, "alias_table.py"))
 state = _load("narwhal3d.state", os.path.join(ADDON, "state.py"))
+native_command = sys.modules["narwhal3d.native_command"]
 
 
 EXPECTED_MACROS = {
@@ -146,7 +147,7 @@ def _():
 @check("every built-in macro preserves and parses its command behavior")
 def _():
     for name, macro in EXPECTED_MACROS.items():
-        alias = alias_table.resolve_alias(name)
+        alias = alias_table.ALIAS_TABLE[name.casefold()]
         expected_prefix, expected_command, expected_options = EXPECTED_PARTS[
             name.casefold()
         ]
@@ -158,20 +159,24 @@ def _():
         assert alias.options == expected_options, name
 
 
-@check("built-in lookup is exact and case-insensitive")
+@check("native built-in lookup is exact, case-insensitive and matches the table")
 def _():
-    for name in EXPECTED_MACROS:
-        expected = alias_table.resolve_alias(name)
-        for typed in (name.lower(), name.upper(), name.swapcase(), f" {name} "):
-            assert alias_table.resolve_alias(typed) is expected, (name, typed)
-    assert alias_table.resolve_alias("ZEX") is None
-    assert alias_table.resolve_alias("") is None
-    assert alias_table.resolve_alias(None) is None
+    for alias in alias_table.ALIAS_TABLE.values():
+        want = (alias.implemented, alias.prefix,
+                " ".join(alias.options) if alias.implemented else "",
+                "" if alias.implemented else alias.message)
+        for typed in (alias.name.lower(), alias.name.upper(), alias.name.swapcase(),
+                      f" {alias.name} "):
+            assert native_command.catalog_alias(typed) == want, (alias.name, typed)
+    # casefold, not lower: the long s folds to the S alias
+    assert native_command.catalog_alias("\u017f").prefix == "'"
+    for typed in ("ZEX", "", None, "\ud800"):
+        assert native_command.catalog_alias(typed) is None, typed
 
 
 @check("ZS is nested Zoom Selected and reaches the command resolver")
 def _():
-    alias = alias_table.resolve_alias("zS")
+    alias = alias_table.ALIAS_TABLE["zs"]
     assert alias.macro == "'_Zoom _Selected"
     assert alias.prefix == "'"
     assert alias.command == "Zoom"
@@ -181,7 +186,7 @@ def _():
     key, command = app.resolve_command("ZS")
     assert key == "zoom"
     assert command is not None and command.name == "Zoom"
-    assert app.alias_inline_options("zS") == "Selected"
+    assert native_command.catalog_alias("zS").options == "Selected"
 
 
 @check("the inline resolver feeds the option carried by ZS")
@@ -206,6 +211,85 @@ def _():
         assert app.active_command is not None
         assert app.active_command.received == ["Selected"]
         assert app.last_command == "zoom"
+    finally:
+        state.COMMANDS["zoom"] = original
+
+
+@check("a nestable alias runs inside the active command and restores it")
+def _():
+    original = state.COMMANDS["zoom"]
+
+    class NestedZoom:
+        name = "Zoom"
+        description = "Capture a nested option."
+        steps = []
+        received = []
+
+        def feed(self, text, context):
+            NestedZoom.received.append(text)
+            return None, True
+
+    state.COMMANDS["zoom"] = NestedZoom()
+    try:
+        app = fresh_state()
+        app.start_command("Move")
+        outer = app.active_command
+        assert outer is not None and outer.name == "Move"
+        app.feed_line("ze")                 # ' prefix: nests, outer untouched
+        assert NestedZoom.received == ["Extents"], NestedZoom.received
+        assert app.active_command is outer and app.last_command == "move"
+        app.feed_line("M")                  # ! prefix: never nests
+        assert NestedZoom.received == ["Extents"]
+        outer.pending_option = "Pending"    # an option awaiting its value keeps the line
+        try:
+            app.feed_line("ze")
+        except Exception:  # noqa: BLE001 -- Move's own reply is not under test
+            pass
+        assert NestedZoom.received == ["Extents"], NestedZoom.received
+    finally:
+        state.COMMANDS["zoom"] = original
+
+
+@check("the native controller's command-line policy reaches the host")
+def _():
+    original = state.COMMANDS["zoom"]
+
+    class TokenZoom:
+        name = "Zoom"
+        description = "Capture tokens."
+        steps = []
+        received = []
+
+        def feed(self, text, context):
+            TokenZoom.received.append(text)
+            return f"got {text}", False
+
+        def begin(self, context):
+            return None, False
+
+    state.COMMANDS["zoom"] = TokenZoom()
+    try:
+        app = fresh_state()
+        app.start_command("ZSA", "Extra")      # each alias option fed alone, the last with the rest
+        assert TokenZoom.received == ["All", "Selected Extra"], TokenZoom.received
+        assert list(app.history)[-2:] == ["got All", "got Selected Extra"], list(app.history)[-2:]
+        app.cancel()
+        assert app.history[-1] == "Zoom cancelled" and app.active_command is None
+        app.input_buffer = "typed"
+        app.start_command("Move")
+        assert app.input_buffer == "" and app.last_command == "move"
+        app.cancel()
+        app.feed_line("Undo")                  # never-repeat: Move stays the repeat target
+        assert app.last_command == "move", app.last_command
+        opened = []
+        app.dialog_openers["zoom"] = lambda: opened.append("zoom") or True
+        app.feed_line("-Zoom")                 # the scripted form never opens the dialog
+        assert opened == [] and app.active_command is not None
+        app.cancel()
+        app.feed_line("Zoom")
+        assert opened == ["zoom"] and app.active_command is None and app.last_command == "Zoom"
+        app.feed_line("Bogus thing")
+        assert app.history[-1] == "Unknown command: 'Bogus'  (type Help)"
     finally:
         state.COMMANDS["zoom"] = original
 
@@ -250,14 +334,88 @@ def _():
         assert alias.command in alias.message, alias.name
 
     app = fresh_state()
-    alias = alias_table.resolve_alias("PlugInManager")
+    alias = alias_table.ALIAS_TABLE["pluginmanager"]
     assert app.resolve_command(alias.name) == (None, None)
-    assert app.alias_message(alias.name) == alias.message
+    assert native_command.catalog_alias(alias.name).message == alias.message
     app.feed_line(alias.name)
     joined = " ".join(app.history)
     assert "not implemented yet" in joined
     assert alias.command in joined
     assert "Unknown command" not in joined
+
+
+@check("the native catalog resolves names in the reference order")
+def _():
+    app = fresh_state()
+    cases = {
+        "  MOVE ": "move",       # exact, case-insensitive
+        "m": "move",             # alias M beats its prefix neighbour Mirror
+        "mi": "mirror",          # best prefix
+        "pon": "pointson",       # alias POn, not Point
+        "p": "parabola",         # alias P targets unbuilt Planar: prefix instead
+        "swp1": "sweep1",        # the single fuzzy candidate
+        "\u017f": "snap",        # casefolded alias S
+        "layer": "layer",        # a late registration replaced in place
+    }
+    for typed, key in cases.items():
+        got, command = app.resolve_command(typed)
+        assert got == key and command is commands.COMMANDS[key], (typed, got)
+    # "x" is a subsequence of Box, Helix, ExtrudeCrv...: ambiguous, so nothing runs
+    for typed in ("x", "aa", "bxo", "", None, "-move", "\ud800"):
+        assert app.resolve_command(typed) == (None, None), typed
+
+
+@check("the native catalog lists the registry in order and never claims Native falsely")
+def _():
+    listing = native_command.catalog_listing()
+    assert [entry.key for entry in listing] == list(commands.COMMANDS)
+    assert [entry.name for entry in listing] == [c.name for c in commands.COMMANDS.values()]
+    assert {entry.executor for entry in listing} == {native_command.EXECUTOR_HOST}, \
+        "no command is native while the document adapter is off"
+
+
+@check("a registry that drifts from the native catalog fails loudly at startup")
+def _():
+    commands.COMMANDS["zzdrift"] = commands.COMMANDS["move"]
+    try:
+        assert_raises(RuntimeError, state._configure_catalog)
+    finally:
+        del commands.COMMANDS["zzdrift"]
+    state._configure_catalog()
+
+
+@check("the native catalog follows the order the late modules really registered in")
+def _():
+    # MEASURED: spike/test_export_cmd.py imports export_commands before state, so
+    # Export registers before Import/Solid/Surface/File/Print/Display/Layer.
+    original = list(commands.COMMANDS.items())
+    late = next(i for i, (key, _c) in enumerate(original) if key == "import")
+    export = next(item for item in original if item[0] == "export")
+    reordered = original[:late] + [export] + [item for item in original[late:] if item[0] != "export"]
+    try:
+        commands.COMMANDS.clear()
+        commands.COMMANDS.update(reordered)
+        state._configure_catalog()
+        assert [entry.key for entry in native_command.catalog_listing()] == list(commands.COMMANDS)
+    finally:
+        commands.COMMANDS.clear()
+        commands.COMMANDS.update(original)
+        state._configure_catalog()
+
+
+@check("a late command module that did not load is refused by name")
+def _():
+    loaded = [name for name in native_command.PROVIDERS if name != "solid_commands"]
+    native_command.configure_catalog(False, loaded)
+    try:
+        app = fresh_state()
+        assert app.resolve_command("Torus") == (None, None)
+        app.feed_line("Torus 1")
+        assert app.history[-1] == "Torus is unavailable: the solid_commands module did not load", list(app.history)[-3:]
+        assert app.active_command is None
+    finally:
+        state._configure_catalog()
+    assert fresh_state().resolve_command("Torus")[0] == "torus"
 
 
 @check("DEFAULT_MACROS is immutable")
@@ -277,7 +435,7 @@ def _():
     assert table.lookup("z").macro == "'_Zoom"
     table.delete("Z")
     assert table.lookup("z") is None
-    assert alias_table.resolve_alias("z") is not None
+    assert "z" in alias_table.ALIAS_TABLE
 
 
 @check("supported macro forms parse into prefix, command, and options")
@@ -371,7 +529,8 @@ def _():
     first.create("OnlyHere", "_Move")
     assert first.lookup("onlyhere") is not None
     assert second.lookup("onlyhere") is None
-    assert alias_table.resolve_alias("onlyhere") is None
+    assert "onlyhere" not in alias_table.ALIAS_TABLE
+    assert native_command.catalog_alias("onlyhere") is None
 
 
 @check("export is sorted and preserves custom macro text")

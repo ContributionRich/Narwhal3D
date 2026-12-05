@@ -7,10 +7,15 @@ mod editor;
 mod layout_algorithm;
 #[cfg(test)]
 mod layout_contract;
+mod modal_ffi;
 mod popup;
 mod popup_ffi;
 #[cfg(test)]
 mod popup_tests;
+pub mod routing;
+mod routing_ffi;
+#[cfg(test)]
+mod routing_tests;
 mod transcript;
 mod transcript_ffi;
 #[cfg(test)]

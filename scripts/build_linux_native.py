@@ -94,6 +94,8 @@ UI_CORE_EXPORTS = (
     "narwhal_transcript_close", "narwhal_transcript_read", "narwhal_transcript_release",
     "narwhal_transcript_stats",
     "narwhal_ui_content_abi", "narwhal_ui_content_read",
+    "narwhal_ui_modal_abi", "narwhal_ui_modal_guard", "narwhal_ui_modal_plan",
+    "narwhal_ui_route_abi", "narwhal_ui_route_console",
 )
 UI_CORE_IDENTITY = {"content_abi": 1, "editor_abi": 1, "popup_abi": 1, "state_bytes": 88,
                     "transcript_abi": 1, "transcript_capabilities": 7,
@@ -102,11 +104,12 @@ UI_CORE_IDENTITY = {"content_abi": 1, "editor_abi": 1, "popup_abi": 1, "state_by
 UI_CORE_SOURCE = "ui-core-source.json"
 UI_CORE_REQUIRED_SOURCE = (
     "Cargo.toml", "Cargo.lock", "LICENSE", "README.md", "POPUP.md", "TRANSCRIPT.md",
-    "narwhal_ui_core.h", "gen_unicode.py", "transcript_unicode.py",
+    "ROUTING.md", "narwhal_ui_core.h", "gen_unicode.py", "transcript_unicode.py",
     "src/lib.rs", "src/editor.rs", "src/unicode16.rs", "src/allocation_tests.rs",
     "src/layout_algorithm.rs", "src/layout_contract.rs", "src/popup.rs", "src/popup_ffi.rs",
     "src/popup_tests.rs", "src/transcript.rs", "src/transcript_ffi.rs", "src/transcript_tests.rs",
     'src/content.rs',
+    'src/routing.rs', 'src/routing_ffi.rs', 'src/routing_tests.rs', 'src/modal_ffi.rs',
     'src/content_data/content.json',
     'tests/content13.rs',
     'tests/content13_host.rs',

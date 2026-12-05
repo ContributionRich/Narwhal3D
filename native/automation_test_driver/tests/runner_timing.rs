@@ -258,7 +258,7 @@ const PREFLIGHTS: [(&str, &str); 4] = [
 // plus its Blender-host proof. Preflight additions are checked separately below.
 // Intentional future dispatch changes must update this witness, not weaken omissions.
 const ORIGINAL_DISPATCH_SHA: &str =
-    "214e1722deb1c66e0f5eb3c8bf812f793d6f1360e1791d0fc833a69e741faa81";
+    "662a8966b7d6b4f54e8fbc09388b465aa0cc1268f7b87807d744e346fd989e0f";
 fn actual_dispatch(source: &str) -> String {
     let mut commands = Vec::new();
     let mut lines = source.lines();

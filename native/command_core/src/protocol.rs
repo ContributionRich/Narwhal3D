@@ -342,6 +342,12 @@ impl Protocol {
 
     /// The prompt line (`Command.prompt`), assembled by the pure-core prompt engine.
     pub fn prompt(&self) -> String {
+        self.prompt_with_base(None)
+    }
+
+    /// `prompt`, with `base` replacing the current step's prompt text (a command hook
+    /// such as Line's "Middle of line"); a pending option sub-prompt still wins.
+    pub fn prompt_with_base(&self, base: Option<&str>) -> String {
         let cps = |s: &str| s.chars().map(u32::from).collect::<Vec<u32>>();
         let join = |segments: Vec<options_prompt::Segment>| {
             segments
@@ -361,7 +367,9 @@ impl Protocol {
                 _ => format!("{}:", o.name),
             };
         }
-        let base = if self.desc.variable_points {
+        let base = if let Some(base) = base {
+            base.to_owned()
+        } else if self.desc.variable_points {
             format!("{} Point {}:", self.desc.name, self.args.len() + 1)
         } else if let Some((prompt, _)) = self.desc.steps.get(self.step_index) {
             prompt.clone()
@@ -574,6 +582,47 @@ impl Protocol {
                     .map(Arg::Point)
             }
             _ => Ok(Arg::Text(strip(text).to_owned())),
+        }
+    }
+
+    /// Drop the last answer and ask its step again (a command hook's re-prompt).
+    pub fn retract(&mut self) {
+        self.args.pop();
+        self.step_index = self.args.len();
+    }
+
+    /// The option `line` would select in `feed_text` (a mode branch, a value set, or a
+    /// value sub-prompt), without feeding it. Ambiguity and errors are not selections.
+    pub fn peek_option(&self, line: &str, ctx: &Context) -> Option<&str> {
+        let text = strip(line);
+        if self.pending_option.is_some()
+            || self.desc.options.is_empty()
+            || text.is_empty()
+            || self.numeric_input_wins(text, ctx)
+        {
+            return None;
+        }
+        match self.match_option(text) {
+            Match::Branch(i) | Match::Set(i, _) | Match::NeedsValue(i) => {
+                Some(self.desc.options[i].name.as_str())
+            }
+            _ => None,
+        }
+    }
+
+    /// The MODE option `line` would branch to in `feed_text`, without feeding it.
+    pub fn peek_mode(&self, line: &str, ctx: &Context) -> Option<&str> {
+        let text = strip(line);
+        if self.pending_option.is_some()
+            || self.desc.options.is_empty()
+            || text.is_empty()
+            || self.numeric_input_wins(text, ctx)
+        {
+            return None;
+        }
+        match self.match_option(text) {
+            Match::Branch(i) => Some(self.desc.options[i].name.as_str()),
+            _ => None,
         }
     }
 

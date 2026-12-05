@@ -286,7 +286,7 @@ pub fn py_is_printable(cp: u32) -> bool {
     cp <= MAX_CODE_POINT && !in_ranges(PY_NONPRINTABLE, cp)
 }
 
-fn in_ranges(table: &[(u32, u32)], cp: u32) -> bool {
+pub(crate) fn in_ranges(table: &[(u32, u32)], cp: u32) -> bool {
     table
         .binary_search_by(|&(lo, hi)| {
             if hi < cp {

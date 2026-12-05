@@ -1,13 +1,14 @@
 // Native document adapter (#234 slices): executes ONE claimed native command effect
-// (CREATE_POINT or DELETE_OBJECTS) against the LIVE rhino3dm File3dm without running Narwhal Python.
+// (CREATE_POINT, CREATE_LINE, DELETE_OBJECTS, the mode edits or TRANSLATE_OBJECTS) against the LIVE rhino3dm File3dm without running Narwhal Python.
 //
 // Boundaries (see README.md):
 //  * rhino3dm memory is written ONLY by rhino3dm's own original pybind callables,
 //    called through the CPython C API. This extension's private openNURBS copy only
 //    READS the borrowed model (index witness + verification), exactly like the
 //    document observer. No document pointer survives a call; the GIL stays held.
-//  * The application core is the already-loaded library (RTLD_NOLOAD): one registry,
-//    one session table. Rust owns the session protocol and the registry revision.
+//  * The application core is the already-loaded library (RTLD_NOLOAD on Linux,
+//    GetModuleHandleExW on Windows): one registry, one session table. Rust owns the
+//    session protocol and the registry revision.
 //  * History (Undo) and display remain Python SDK boundaries outside this module.
 // Compile ONLY against the pinned rhino3dm source and matching openNURBS headers.
 #include "bindings.h"
@@ -18,12 +19,24 @@
 #include <cstring>
 #include <initializer_list>
 #include <map>
+#include <memory>
+#include <algorithm>
+#include <array>
 #include <set>
+#include <typeinfo>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
+#if defined(_WIN32)
+#include <windows.h>   // GetModuleHandleExW / GetProcAddress / FreeLibrary
+// MEASURED (MSVC 14.44): <windows.h>, also reached through openNURBS, defines the legacy
+// `near`/`far` pointer qualifiers as empty macros, which erase TranslateApply::near.
+#undef near
+#undef far
+#else
 #include <dlfcn.h>
+#endif
 
 #ifndef ADAPTER_FAULT
 // Qualification-only fault builds; never staged. 1 = fail after insertion,
@@ -56,11 +69,44 @@ struct Failure : std::runtime_error {
     Failure(PyObject* k, const std::string& message) : std::runtime_error(message), kind(k) {}
 };
 
+// The application core must ALREADY be in this process; neither branch ever loads it.
+// Linux: dlopen(RTLD_NOLOAD). Windows: GetModuleHandleExW, which never loads a module
+// and (flags 0) takes one reference so the core cannot unload while the adapter is open.
+void* acquire_loaded_core(const char* utf8_path) {
+#if defined(_WIN32)
+    const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8_path, -1, nullptr, 0);
+    if (length <= 0) return nullptr;
+    std::wstring wide(static_cast<size_t>(length), L'\0');
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8_path, -1, wide.data(), length) != length)
+        return nullptr;
+    HMODULE module = nullptr;
+    if (!GetModuleHandleExW(0, wide.c_str(), &module)) return nullptr;
+    return reinterpret_cast<void*>(module);
+#else
+    return dlopen(utf8_path, RTLD_NOW | RTLD_NOLOAD);
+#endif
+}
+void* core_symbol(void* handle, const char* name) {
+#if defined(_WIN32)
+    return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(handle), name));
+#else
+    return dlsym(handle, name);
+#endif
+}
+void release_core(void* handle) {
+#if defined(_WIN32)
+    FreeLibrary(static_cast<HMODULE>(handle));
+#else
+    dlclose(handle);
+#endif
+}
+
 struct Adapter {
     void* handle = nullptr;
     decltype(&nc_session_claim) claim = nullptr;
     decltype(&nc_session_resolve) resolve = nullptr;
     decltype(&nc_session_effect_names) effect_names = nullptr;
+    decltype(&nc_session_effect_points) effect_points = nullptr;
     JsonAbi registry_json = nullptr;
     ObserveAbi registry_observe = nullptr;
     // Strong references to rhino3dm's ORIGINAL pybind callables (never Python code).
@@ -81,6 +127,9 @@ struct Adapter {
     PyObject* geometry_transform = nullptr;
     PyObject* duplicate = nullptr;
     PyObject* user_string_count = nullptr;
+    PyObject* add_line = nullptr;
+    PyObject* point3d_type = nullptr;
+    PyObject* point3d_init = nullptr;
     unsigned long main_thread = 0;
     ~Adapter() {
         Py_XDECREF(objects_get); Py_XDECREF(add_point); Py_XDECREF(remove);
@@ -90,7 +139,8 @@ struct Adapter {
         Py_XDECREF(mode_set); Py_XDECREF(mode_type);
         Py_XDECREF(translation); Py_XDECREF(geometry_transform); Py_XDECREF(duplicate);
         Py_XDECREF(user_string_count);
-        if (handle) dlclose(handle);   // drops only the NOLOAD reference taken by open()
+        Py_XDECREF(add_line); Py_XDECREF(point3d_type); Py_XDECREF(point3d_init);
+        if (handle) release_core(handle);   // drops only the reference taken by open()
     }
 };
 
@@ -335,21 +385,23 @@ PyObject* admit_callable(PyObject* originals, const char* key) {
     return value;
 }
 
-PyObject* admit_type(PyObject* originals) {
-    PyObject* value = PyDict_GetItemString(originals, "attributes_type");
-    if (!value || !PyType_Check(value)) throw Failure(Refused, "original 'attributes_type' must be rhino3dm.ObjectAttributes");
+PyObject* admit_type(PyObject* originals, const char* key = "attributes_type",
+                     const char* name = "rhino3dm.ObjectAttributes") {
+    PyObject* value = PyDict_GetItemString(originals, key);
+    if (!value || !PyType_Check(value))
+        throw Failure(Refused, std::string("original '") + key + "' must be " + name);
     auto* type = reinterpret_cast<PyTypeObject*>(value);
     PyTypeObject* base = type;
     while (base && !std::strstr(base->tp_name, "pybind11_object")) base = base->tp_base;
     // A Python-level __new__ override would replace tp_new with a bytecode slot.
     if (!base || !type->tp_new || type->tp_new != base->tp_new)
-        throw Failure(Refused, "original 'attributes_type' is not an unmodified pybind11 type");
+        throw Failure(Refused, std::string("original '") + key + "' is not an unmodified pybind11 type");
     Py_INCREF(value);
     return value;
 }
 
 template <class T> T symbol(void* handle, const char* name) {
-    void* address = dlsym(handle, name);
+    void* address = core_symbol(handle, name);
     if (!address) throw Failure(Refused, std::string("application core lacks ") + name);
     return reinterpret_cast<T>(address);
 }
@@ -373,14 +425,15 @@ PyObject* open_adapter(PyObject*, PyObject* args) {
     PyObject* originals;
     if (!PyArg_ParseTuple(args, "sO!", &core_path, &PyDict_Type, &originals)) return nullptr;
     try {
-#if !defined(__linux__)
-        throw Failure(Refused, "document adapter is qualified on Linux only");
+#if !defined(__linux__) && !defined(_WIN32)
+        throw Failure(Refused, "document adapter is qualified on Linux and Windows only");
 #endif
         static const std::set<std::string> keys = {"objects_get", "add_point", "delete", "attributes_type",
                                                    "attributes_init", "name_set", "layer_set", "find_id",
                                                    "object_geometry", "object_attributes", "add",
                                                    "mode_set", "mode_type", "translation",
-                                                   "geometry_transform", "duplicate", "user_string_count"};
+                                                   "geometry_transform", "duplicate", "user_string_count",
+                                                   "add_line", "point3d_type", "point3d_init"};
         PyObject *key, *value; Py_ssize_t position = 0;
         while (PyDict_Next(originals, &position, &key, &value)) {
             const char* text = PyUnicode_Check(key) ? PyUnicode_AsUTF8(key) : nullptr;
@@ -414,6 +467,11 @@ PyObject* open_adapter(PyObject*, PyObject* args) {
         adapter->geometry_transform = admit_callable(originals, "geometry_transform");
         adapter->duplicate = admit_callable(originals, "duplicate");
         adapter->user_string_count = admit_callable(originals, "user_string_count");
+        adapter->add_line = admit_callable(originals, "add_line");
+        adapter->point3d_init = admit_callable(originals, "point3d_init");
+        adapter->point3d_type = admit_type(originals, "point3d_type", "rhino3dm.Point3d");
+        if (std::strcmp(reinterpret_cast<PyTypeObject*>(adapter->point3d_type)->tp_name, "rhino3dm._rhino3dm.Point3d") != 0)
+            throw Failure(Refused, "original 'point3d_type' must be rhino3dm.Point3d");
         {
             PyObject* type = PyDict_GetItemString(originals, "mode_type");  // borrowed
             if (!type || !PyType_Check(type)
@@ -428,7 +486,7 @@ PyObject* open_adapter(PyObject*, PyObject* args) {
         if (!uuid) return nullptr;
         Py_DECREF(uuid);
         // NEVER load a second copy: refuse unless the core is already in this process.
-        adapter->handle = dlopen(core_path, RTLD_NOW | RTLD_NOLOAD);
+        adapter->handle = acquire_loaded_core(core_path);
         if (!adapter->handle)
             throw Failure(Refused, "application core is not loaded in this process; the adapter never loads a second copy");
         if (symbol<U32Abi>(adapter->handle, "nc_abi_version")() != NC_ABI_VERSION
@@ -438,6 +496,7 @@ PyObject* open_adapter(PyObject*, PyObject* args) {
         adapter->claim = symbol<decltype(&nc_session_claim)>(adapter->handle, "nc_session_claim");
         adapter->resolve = symbol<decltype(&nc_session_resolve)>(adapter->handle, "nc_session_resolve");
         adapter->effect_names = symbol<decltype(&nc_session_effect_names)>(adapter->handle, "nc_session_effect_names");
+        adapter->effect_points = symbol<decltype(&nc_session_effect_points)>(adapter->handle, "nc_session_effect_points");
         adapter->registry_json = symbol<JsonAbi>(adapter->handle, "narwhal_object_registry_json");
         adapter->registry_observe = symbol<ObserveAbi>(adapter->handle, "narwhal_object_registry_observe");
         PyObject* capsule = PyCapsule_New(adapter.get(), capsule_name, capsule_release);
@@ -451,6 +510,32 @@ PyObject* open_adapter(PyObject*, PyObject* args) {
     }
 }
 
+// Fresh attributes through rhino3dm's own API: tp_new + the ORIGINAL __init__, then the
+// original Name and LayerIndex setters. Returns a new reference.
+PyObject* make_attributes(const Adapter& a, const std::string& label, int layer) {
+    auto* type = reinterpret_cast<PyTypeObject*>(a.attributes_type);
+    PyObject* empty = PyTuple_New(0);
+    PyObject* attrs = empty ? type->tp_new(type, empty, nullptr) : nullptr;
+    Py_XDECREF(empty);
+    if (!attrs) throw std::runtime_error(take_python_error("ObjectAttributes allocation failed"));
+    PyObject* name = PyUnicode_DecodeUTF8(label.data(), static_cast<Py_ssize_t>(label.size()), "strict");
+    PyObject* index = PyLong_FromLong(layer);
+    PyObject* init = PyTuple_Pack(1, attrs);
+    PyObject* set_name = name ? PyTuple_Pack(2, attrs, name) : nullptr;
+    PyObject* set_layer = index ? PyTuple_Pack(2, attrs, index) : nullptr;
+    PyObject* r1 = init ? sdk(a.attributes_init, init) : nullptr;
+    PyObject* r2 = r1 && set_name ? sdk(a.name_set, set_name) : nullptr;
+    PyObject* r3 = r2 && set_layer ? sdk(a.layer_set, set_layer) : nullptr;
+    const bool ok = r3 != nullptr;
+    Py_XDECREF(r1); Py_XDECREF(r2); Py_XDECREF(r3);
+    Py_XDECREF(init); Py_XDECREF(set_name); Py_XDECREF(set_layer); Py_XDECREF(name); Py_XDECREF(index);
+    if (!ok) {
+        Py_DECREF(attrs);
+        throw std::runtime_error(take_python_error("ObjectAttributes construction failed"));
+    }
+    return attrs;
+}
+
 struct Apply {
     Adapter& a;
     PyObject* file;
@@ -461,7 +546,87 @@ struct Apply {
     int layer;
     Bytes before;
     PyObject* table = nullptr;
+    uint32_t want = NC_EFFECT_CREATE_POINT;   // or NC_EFFECT_CREATE_LINE (#219)
+    double ends[2][3] = {};                    // CREATE_LINE: the session's start and end
     ~Apply() { Py_XDECREF(table); }
+
+    bool line() const { return want == NC_EFFECT_CREATE_LINE; }
+
+    // CREATE_LINE: the session's own points (never the caller's). Exactly {start, end},
+    // finite, distinct, and the start equal to the claim's point.
+    bool read_ends() {
+        NcEffectPoints query{};
+        query.version = NC_ABI_VERSION; query.size = sizeof(NcEffectPoints);
+        query.request = claim.request; query.effect = claim.effect;
+        query.points = ends; query.points_capacity = 2;
+        if (a.effect_points(session, &query) != NC_OK || query.count != 2) return false;
+        for (const auto& p : ends)
+            for (double v : p) if (!std::isfinite(v)) return false;
+        return std::memcmp(ends[0], claim.point, sizeof(ends[0])) == 0
+            && std::memcmp(ends[0], ends[1], sizeof(ends[0])) != 0;
+    }
+
+    // rhino3dm's own Point3d: tp_new + the ORIGINAL __init__ (never a Python override).
+    PyObject* point3d(const double* xyz) {
+        auto* type = reinterpret_cast<PyTypeObject*>(a.point3d_type);
+        PyObject* empty = PyTuple_New(0);
+        PyObject* point = empty ? type->tp_new(type, empty, nullptr) : nullptr;
+        Py_XDECREF(empty);
+        if (!point) throw std::runtime_error(take_python_error("Point3d allocation failed"));
+        PyObject* x = PyFloat_FromDouble(xyz[0]);
+        PyObject* y = PyFloat_FromDouble(xyz[1]);
+        PyObject* z = PyFloat_FromDouble(xyz[2]);
+        PyObject* args = x && y && z ? PyTuple_Pack(4, point, x, y, z) : nullptr;
+        PyObject* done = args ? sdk(a.point3d_init, args) : nullptr;
+        Py_XDECREF(args); Py_XDECREF(x); Py_XDECREF(y); Py_XDECREF(z);
+        if (!done) { Py_DECREF(point); throw std::runtime_error(take_python_error("Point3d construction failed")); }
+        Py_DECREF(done);
+        return point;
+    }
+
+    // The declared SDK boundary: original AddPoint(x, y, z, attributes), or for a line
+    // the original AddLine(from, to, attributes), which stores an exact ON_LineCurve.
+    PyObject* insert(PyObject* attrs) {
+        if (line()) {
+            PyObject* from = point3d(ends[0]);
+            PyObject* to = nullptr;
+            try { to = point3d(ends[1]); } catch (...) { Py_DECREF(from); throw; }
+            PyObject* args = PyTuple_Pack(4, objects(), from, to, attrs);
+            PyObject* added = args ? sdk(a.add_line, args) : nullptr;
+            Py_XDECREF(args); Py_DECREF(from); Py_DECREF(to);
+            if (!added) throw std::runtime_error(take_python_error("AddLine failed"));
+            return added;
+        }
+        PyObject* x = PyFloat_FromDouble(claim.point[0]);
+        PyObject* y = PyFloat_FromDouble(claim.point[1]);
+        PyObject* z = PyFloat_FromDouble(claim.point[2]);
+        PyObject* args = x && y && z ? PyTuple_Pack(5, objects(), x, y, z, attrs) : nullptr;
+        PyObject* added = args ? sdk(a.add_point, args) : nullptr;
+        Py_XDECREF(args); Py_XDECREF(x); Py_XDECREF(y); Py_XDECREF(z);
+        if (!added) throw std::runtime_error(take_python_error("AddPoint failed"));
+        return added;
+    }
+
+    // The new geometry is exactly the claimed one, read natively: a point bitwise at
+    // the claimed location, or a valid 3-D ON_LineCurve whose ends are bitwise the
+    // session's start and end (degree 1 is exact for a line: never a tessellation).
+    void verify_geometry(const ON_Geometry* geometry) {
+        if (line()) {
+            const auto* curve = dynamic_cast<const ON_LineCurve*>(geometry);
+            if (!curve) throw std::runtime_error("new object is not a native line curve");
+            const double from[3] = {curve->m_line.from.x, curve->m_line.from.y, curve->m_line.from.z};
+            const double to[3] = {curve->m_line.to.x, curve->m_line.to.y, curve->m_line.to.z};
+            if (std::memcmp(from, ends[0], sizeof(from)) != 0 || std::memcmp(to, ends[1], sizeof(to)) != 0)
+                throw std::runtime_error("new line ends differ from the claimed points");
+            if (curve->Dimension() != 3 || !curve->IsValid()) throw std::runtime_error("new line curve is not valid");
+            return;
+        }
+        const auto* point = dynamic_cast<const ON_Point*>(geometry);
+        if (!point) throw std::runtime_error("new object is not a native point");
+        const double location[3] = {point->point.x, point->point.y, point->point.z};
+        if (std::memcmp(location, claim.point, sizeof(location)) != 0)
+            throw std::runtime_error("new point location differs from the claimed point");
+    }
 
     PyObject* objects() {
         if (!table) {
@@ -473,29 +638,7 @@ struct Apply {
         return table;
     }
 
-    PyObject* attributes() {
-        auto* type = reinterpret_cast<PyTypeObject*>(a.attributes_type);
-        PyObject* empty = PyTuple_New(0);
-        PyObject* attrs = empty ? type->tp_new(type, empty, nullptr) : nullptr;
-        Py_XDECREF(empty);
-        if (!attrs) throw std::runtime_error(take_python_error("ObjectAttributes allocation failed"));
-        PyObject* name = PyUnicode_DecodeUTF8(label.data(), static_cast<Py_ssize_t>(label.size()), "strict");
-        PyObject* index = PyLong_FromLong(layer);
-        PyObject* init = PyTuple_Pack(1, attrs);
-        PyObject* set_name = name ? PyTuple_Pack(2, attrs, name) : nullptr;
-        PyObject* set_layer = index ? PyTuple_Pack(2, attrs, index) : nullptr;
-        PyObject* r1 = init ? sdk(a.attributes_init, init) : nullptr;
-        PyObject* r2 = r1 && set_name ? sdk(a.name_set, set_name) : nullptr;
-        PyObject* r3 = r2 && set_layer ? sdk(a.layer_set, set_layer) : nullptr;
-        const bool ok = r3 != nullptr;
-        Py_XDECREF(r1); Py_XDECREF(r2); Py_XDECREF(r3);
-        Py_XDECREF(init); Py_XDECREF(set_name); Py_XDECREF(set_layer); Py_XDECREF(name); Py_XDECREF(index);
-        if (!ok) {
-            Py_DECREF(attrs);
-            throw std::runtime_error(take_python_error("ObjectAttributes construction failed"));
-        }
-        return attrs;
-    }
+    PyObject* attributes() { return make_attributes(a, label, layer); }
 
     // Undo any insertion through rhino3dm's original Delete and prove the index equals
     // the pre-change witness byte-for-byte. Returns false if that cannot be proven.
@@ -553,9 +696,10 @@ struct Apply {
         const int32_t claimed = a.claim(session, &claim);
         if (claimed != NC_OK)
             throw Failure(Refused, "session claim refused (status " + std::to_string(claimed) + "); no SDK call made");
-        // (b) only CREATE_POINT executes natively.
-        if (claim.effect_kind != NC_EFFECT_CREATE_POINT || claim.effect_revision != info.revision
-            || !std::isfinite(claim.point[0]) || !std::isfinite(claim.point[1]) || !std::isfinite(claim.point[2])) {
+        // (b) only the requested creation executes natively.
+        if (claim.effect_kind != want || claim.effect_revision != info.revision
+            || !std::isfinite(claim.point[0]) || !std::isfinite(claim.point[1]) || !std::isfinite(claim.point[2])
+            || (line() && !read_ends())) {
             resolve(a, session, claim, NC_OUTCOME_FAILED, claim.effect_revision, "unsupported native effect");
             throw Failure(Refused, "unsupported native effect; session resolved FAILED");
         }
@@ -564,14 +708,10 @@ struct Apply {
         try {
             // (d) attributes through rhino3dm's own API.
             PyObject* attrs = attributes();
-            // (e) the declared SDK boundary: original AddPoint(x, y, z, attributes).
-            PyObject* x = PyFloat_FromDouble(claim.point[0]);
-            PyObject* y = PyFloat_FromDouble(claim.point[1]);
-            PyObject* z = PyFloat_FromDouble(claim.point[2]);
-            PyObject* args = x && y && z ? PyTuple_Pack(5, objects(), x, y, z, attrs) : nullptr;
-            PyObject* added = args ? sdk(a.add_point, args) : nullptr;
-            Py_XDECREF(args); Py_XDECREF(x); Py_XDECREF(y); Py_XDECREF(z); Py_DECREF(attrs);
-            if (!added) throw std::runtime_error(take_python_error("AddPoint failed"));
+            // (e) the declared SDK boundary (AddPoint or AddLine).
+            PyObject* added = nullptr;
+            try { added = insert(attrs); } catch (...) { Py_DECREF(attrs); throw; }
+            Py_DECREF(attrs);
             Py_DECREF(added);  // identity is taken natively below, never from Python
 #if ADAPTER_FAULT == 1 || ADAPTER_FAULT == 3
             throw std::runtime_error("injected fault after insertion");
@@ -596,17 +736,14 @@ struct Apply {
             const auto* component = dynamic_cast<const ON_ModelGeometryComponent*>(ref.ModelComponent());
             const auto* geometry = component ? component->Geometry(nullptr) : nullptr;
             const auto* attributes = component ? component->Attributes(nullptr) : nullptr;
-            const auto* point = dynamic_cast<const ON_Point*>(geometry);
-            if (!point || !attributes) throw std::runtime_error("new object is not a native point");
-            const double location[3] = {point->point.x, point->point.y, point->point.z};
-            if (std::memcmp(location, claim.point, sizeof(location)) != 0)
-                throw std::runtime_error("new point location differs from the claimed point");
+            if (!attributes) throw std::runtime_error("new object has no attributes");
+            verify_geometry(geometry);
             const ON_String name(attributes->m_name);
             if (static_cast<size_t>(name.Length()) != label.size()
                 || std::memcmp(name.Array(), label.data(), label.size()) != 0)
-                throw std::runtime_error("new point name differs from the label");
-            if (attributes->m_layer_index != layer) throw std::runtime_error("new point layer differs from the request");
-            if (ON_UuidCompare(attributes->m_uuid, uuid) != 0) throw std::runtime_error("new point identity mismatch");
+                throw std::runtime_error("new object name differs from the label");
+            if (attributes->m_layer_index != layer) throw std::runtime_error("new object layer differs from the request");
+            if (ON_UuidCompare(attributes->m_uuid, uuid) != 0) throw std::runtime_error("new object identity mismatch");
             // (g) publish: journal mark, then ONE revision step with the display bind.
             const Reply marked = registry(a, "{\"op\":\"mark\",\"owner\":" + std::to_string(owner)
                                              + ",\"ids\":[" + json_text(id) + "],\"moved\":true}");
@@ -646,7 +783,7 @@ struct Apply {
     }
 };
 
-PyObject* apply_create_point(PyObject*, PyObject* args) {
+PyObject* apply_create(PyObject* args, uint32_t want) {
     PyObject *capsule, *file, *label;
     unsigned int slot, generation;
     unsigned long long request, effect, owner;
@@ -663,6 +800,7 @@ PyObject* apply_create_point(PyObject*, PyObject* args) {
             throw Failure(Refused, "label must be 1..4096 UTF-8 bytes without NUL");
         if (layer < 0) throw Failure(Refused, "layer index must be non-negative");
         Apply apply{adapter, file, NcSession{slot, generation}, {}, owner, std::string(text, static_cast<size_t>(size)), layer, {}};
+        apply.want = want;
         apply.claim.request = request;
         apply.claim.effect = effect;
         return apply.run();
@@ -675,6 +813,10 @@ PyObject* apply_create_point(PyObject*, PyObject* args) {
         return nullptr;
     }
 }
+
+PyObject* apply_create_point(PyObject*, PyObject* args) { return apply_create(args, NC_EFFECT_CREATE_POINT); }
+// CREATE_LINE (#219): one exact ON_LineCurve through rhino3dm's original AddLine.
+PyObject* apply_create_line(PyObject*, PyObject* args) { return apply_create(args, NC_EFFECT_CREATE_LINE); }
 
 // DELETE_OBJECTS (#234 slice 2). Names come from the session (never the caller),
 // ids from the registry. Every target is verified present and captured (its live
@@ -1518,6 +1660,695 @@ PyObject* apply_translate_objects(PyObject*, PyObject* args) {
     }
 }
 
+// ---------------------------------------------------------------- affine helpers (#225-#227)
+// Exactly rhino3dm's Encode() bytes (bnd_object.cpp ON_WriteBufferArchive_NewWriter, archive
+// version 60) through this module's read-only openNURBS: two objects encode equal iff these match.
+Bytes encode(const ON_Object* object) {
+    if (!object) throw std::runtime_error("no object to encode");
+    const unsigned int version = ON_BinaryArchive::ArchiveOpenNURBSVersionToWrite(60, ON::Version());
+    ON_Write3dmBufferArchive archive(object->SizeOf() + 512, 0, 60, version);
+    if (!archive.WriteObject(object)) throw std::runtime_error("geometry could not be encoded");
+    const auto* begin = static_cast<const unsigned char*>(archive.Buffer());
+    return Bytes(begin, begin + archive.SizeOfArchive());
+}
+
+// The verification reference: a private duplicate of `source`, transformed by `x` exactly as
+// rhino3dm's GeometryBase.Transform does (ON_Geometry::Transform), then encoded. The document
+// is only read; the duplicate is this call's own and is deleted here.
+Bytes transformed(const ON_Geometry* source, const ON_Xform& x) {
+    std::unique_ptr<ON_Object> dup(source ? source->Duplicate() : nullptr);
+    auto* geometry = dynamic_cast<ON_Geometry*>(dup.get());
+    if (!geometry || !geometry->Transform(x)) throw std::runtime_error("the reference transform failed");
+    return encode(geometry);
+}
+
+// The session's affine matrix (four columns from nc_session_effect_points; the bottom row is
+// 0 0 0 1), and the host's rhino3dm Transform must hold exactly it, bitwise.
+std::array<std::array<double, 3>, 4> session_matrix(const Adapter& a, NcSession session, const NcClaim& claim) {
+    std::vector<std::array<double, 3>> points(16);
+    NcEffectPoints query{};
+    query.version = NC_ABI_VERSION; query.size = sizeof(NcEffectPoints);
+    query.request = claim.request; query.effect = claim.effect;
+    query.points = reinterpret_cast<double (*)[3]>(points.data()); query.points_capacity = points.size();
+    if (a.effect_points(session, &query) != NC_OK || query.count < 4)
+        throw std::runtime_error("the session's matrix is unavailable");
+    std::array<std::array<double, 3>, 4> columns{};
+    for (int c = 0; c < 4; ++c)
+        for (int r = 0; r < 3; ++r) {
+            if (!std::isfinite(points[c][r])) throw std::runtime_error("the session's matrix is not finite");
+            columns[c][r] = points[c][r];
+        }
+    return columns;
+}
+
+ON_Xform require_host_matrix(PyObject* xform, const std::array<std::array<double, 3>, 4>& columns) {
+    auto* bound = pybind11_conduit_v1::get_type_pointer_ephemeral<BND_Transform>(xform);
+    if (!bound) { if (PyErr_Occurred()) PyErr_Clear(); throw std::runtime_error("a rhino3dm Transform is required"); }
+    const ON_Xform& m = bound->m_xform;
+    bool same = m.m_xform[3][0] == 0.0 && m.m_xform[3][1] == 0.0 && m.m_xform[3][2] == 0.0 && m.m_xform[3][3] == 1.0;
+    for (int c = 0; c < 4; ++c)
+        for (int r = 0; r < 3; ++r)
+            same = same && std::memcmp(&m.m_xform[r][c], &columns[c][r], sizeof(double)) == 0;
+    if (!same) throw std::runtime_error("the host transform differs from the session's matrix");
+    return m;
+}
+
+// COPY_OBJECTS (#224). Exactly the Python Copy's result for points and curves: per copy
+// vector, per target (registry's first object per name), an exact Duplicate translated
+// by the vector and added with FRESH attributes (name "<base><n>", the current layer;
+// MEASURED: Python's copy keeps neither the source layer nor its other attributes).
+// Anything the Python path treats specially is NotNative BEFORE any change, with the
+// effect left claimed and pending: user strings (masters, recipes, tags), group members
+// (Python makes new groups) and every type other than a point or curve (solids are
+// representation-tagged by add_geometry).
+struct CopyApply {
+    Adapter& a;
+    PyObject* file;
+    NcSession session;
+    NcClaim claim{};
+    uint64_t owner;
+    std::string base;
+    unsigned long long first;
+    int layer;
+    PyObject* table = nullptr;
+    PyObject* host = nullptr;  // COPY_TRANSFORMED: the host's Transform (borrowed), verified
+    ON_Xform matrix;           // ...and the session's matrix it holds
+    Bytes before;
+    std::vector<Row> prior;
+    struct Target { std::string id; PyObject* geometry = nullptr; ON_BoundingBox box; const std::type_info* type = nullptr;
+                    const ON_Geometry* source = nullptr; };
+    std::vector<Target> targets;
+    ~CopyApply() {
+        Py_XDECREF(table);
+        for (auto& t : targets) Py_XDECREF(t.geometry);
+    }
+
+    PyObject* objects() {
+        if (!table) {
+            PyObject* args = PyTuple_Pack(1, file);
+            table = args ? sdk(a.objects_get, args) : nullptr;
+            Py_XDECREF(args);
+            if (!table) throw std::runtime_error(take_python_error("File3dm.Objects failed"));
+        }
+        return table;
+    }
+
+    PyObject* call(PyObject* callable, std::initializer_list<PyObject*> items, const char* what) {
+        PyObject* args = PyTuple_New(static_cast<Py_ssize_t>(items.size()));
+        if (!args) throw std::runtime_error(take_python_error(what));
+        Py_ssize_t i = 0;
+        for (PyObject* item : items) { Py_INCREF(item); PyTuple_SET_ITEM(args, i++, item); }
+        PyObject* result = sdk(callable, args);
+        Py_DECREF(args);
+        if (!result) throw std::runtime_error(take_python_error(what));
+        return result;
+    }
+
+    static bool near(double got, double want) {
+        return std::fabs(got - want) <= 1e-9 * (1.0 + std::fabs(want));
+    }
+
+    // Undo every insertion (ids absent from the saved witness) through the original
+    // Delete and prove the index equals the pre-change witness byte-for-byte.
+    bool remove_copies() {
+        if (PyErr_Occurred()) PyErr_Clear();
+        try {
+            std::vector<Row> now;
+            if (index_bytes(borrow_model(file), &now) == before) return true;
+            std::set<std::string> known;
+            for (const auto& row : prior) known.insert(row.id);
+            for (const auto& row : now) {
+                if (known.count(row.id)) continue;
+#if ADAPTER_FAULT == 3
+                continue;  // fault build: the compensating delete is skipped
+#endif
+                PyObject* id = PyUnicode_FromStringAndSize(row.id.data(), static_cast<Py_ssize_t>(row.id.size()));
+                if (!id) return false;
+                PyObject* gone = nullptr;
+                try { gone = call(a.remove, {objects(), id}, "Delete failed"); } catch (...) { Py_DECREF(id); return false; }
+                Py_DECREF(id); Py_DECREF(gone);
+            }
+            return index_bytes(borrow_model(file), nullptr) == before;
+        } catch (...) {
+            if (PyErr_Occurred()) PyErr_Clear();
+            return false;
+        }
+    }
+
+    [[noreturn]] void fail(const std::string& reason) {
+        if (remove_copies()) {
+            const auto resolved = resolve(a, session, claim, NC_OUTCOME_FAILED, claim.effect_revision, reason);
+            if (resolved.status != NC_OK)
+                throw Failure(AdapterError, reason + "; compensated, but the session refused FAILED ("
+                              + std::to_string(resolved.status) + ")");
+            throw Failure(Compensated, reason + "; copies removed, index verified, session resolved FAILED: "
+                          + resolved.message);
+        }
+        registry(a, "{\"op\":\"invalidate\",\"owner\":" + std::to_string(owner) + "}");
+        throw Failure(CompensationFailed, reason + "; compensation FAILED: registry owner invalidated, session left for the host");
+    }
+
+    PyObject* result(const std::vector<std::string>& ids, const std::vector<std::string>& names,
+                     uint64_t revision, const std::string& message) {
+        PyObject* id_list = PyList_New(0);
+        PyObject* name_list = PyList_New(0);
+        bool ok = id_list && name_list;
+        for (size_t i = 0; ok && i < ids.size(); ++i) {
+            PyObject* id = PyUnicode_FromStringAndSize(ids[i].data(), static_cast<Py_ssize_t>(ids[i].size()));
+            PyObject* name = PyUnicode_DecodeUTF8(names[i].data(), static_cast<Py_ssize_t>(names[i].size()), "strict");
+            ok = id && name && PyList_Append(id_list, id) == 0 && PyList_Append(name_list, name) == 0;
+            Py_XDECREF(id); Py_XDECREF(name);
+        }
+        PyObject* out = ok ? Py_BuildValue("{sOsOsKss#}", "added", id_list, "names", name_list, "revision",
+                                           static_cast<unsigned long long>(revision), "message",
+                                           message.data(), static_cast<Py_ssize_t>(message.size()))
+                           : nullptr;
+        Py_XDECREF(id_list); Py_XDECREF(name_list);
+        return out;
+    }
+
+    PyObject* run() {
+        const Reply info = registry(a, "{\"op\":\"info\",\"owner\":" + std::to_string(owner) + "}");
+        if (!info.ok || !info.has_revision)
+            throw Failure(Refused, "registry owner unavailable: " + info.code);
+        if (info.pending) throw Failure(Refused, "registry transaction pending");
+        borrow_model(file);
+        claim.version = NC_ABI_VERSION; claim.size = sizeof(NcClaim);
+        claim.document_revision = info.revision;
+        const int32_t copy_claim = a.claim(session, &claim);
+        if (copy_claim != NC_OK)
+            throw Failure(Refused, "session claim refused (status " + std::to_string(copy_claim) + "); no SDK call made");
+        auto refuse = [&](const std::string& reason) -> PyObject* {
+            resolve(a, session, claim, NC_OUTCOME_FAILED, claim.effect_revision, reason);
+            throw Failure(Refused, reason + "; nothing changed, session resolved FAILED");
+        };
+        if (claim.effect_kind != (host ? NC_EFFECT_COPY_TRANSFORMED : NC_EFFECT_COPY_OBJECTS)
+            || claim.effect_revision != info.revision)
+            return refuse("unsupported native effect");
+        // The session's own vectors and names; ids from the registry, deduplicated.
+        std::vector<std::array<double, 3>> vectors;
+        std::vector<std::string> ids;
+        try {
+            if (host) {
+                matrix = require_host_matrix(host, session_matrix(a, session, claim));
+                vectors.assign(1, {0.0, 0.0, 0.0});   // one copy set, by the matrix
+            }
+            NcEffectPoints query{};
+            query.version = NC_ABI_VERSION; query.size = sizeof(NcEffectPoints);
+            query.request = claim.request; query.effect = claim.effect;
+            int32_t status = host ? NC_OK : a.effect_points(session, &query);
+            if (host) query.count = 1;
+            if (status == NC_CAPACITY) {
+                vectors.resize(query.count);
+                query.points = reinterpret_cast<double (*)[3]>(vectors.data());
+                query.points_capacity = vectors.size();
+                status = a.effect_points(session, &query);
+            }
+            if (status != NC_OK || query.count == 0 || vectors.size() != query.count)
+                throw std::runtime_error("effect vectors refused (status " + std::to_string(status) + ")");
+            for (const auto& v : vectors)
+                for (double c : v) if (!std::isfinite(c)) throw std::runtime_error("a copy vector is not finite");
+            std::set<std::string> seen;
+            for (const auto& name : read_effect_names(a, session, claim)) {
+                const std::string id = find_name(a, owner, name);
+                if (id.size() && seen.insert(id).second) ids.push_back(id);
+            }
+            before = index_bytes(borrow_model(file), &prior);
+        } catch (const std::exception& error) {
+            return refuse(error.what());
+        }
+        std::set<std::string> live;
+        for (const auto& row : prior) live.insert(row.id);
+        for (const auto& id : ids)
+            if (live.find(id) == live.end()) return refuse("registry and document disagree about " + id);
+        // Classify every target natively (and its tags through the original getter)
+        // BEFORE the first change.
+        try {
+            const ONX_Model& model = borrow_model(file);
+            for (const auto& id : ids) {
+                auto ref = model.ComponentFromId(ON_ModelComponent::Type::ModelGeometry, ON_UuidFromString(id.c_str()));
+                const auto* component = dynamic_cast<const ON_ModelGeometryComponent*>(ref.ModelComponent());
+                const auto* geometry = component ? component->Geometry(nullptr) : nullptr;
+                const auto* attributes = component ? component->Attributes(nullptr) : nullptr;
+                if (!geometry || !attributes) throw std::runtime_error("incomplete native object " + id);
+                if (!dynamic_cast<const ON_Point*>(geometry) && !dynamic_cast<const ON_Curve*>(geometry))
+                    throw Failure(NotNative, id + " is not a point or curve: it copies through the Python path; "
+                                  "nothing changed, the effect is still pending");
+                if (attributes->GroupCount() != 0)
+                    throw Failure(NotNative, id + " is grouped: its copy gets new groups through the Python path; "
+                                  "nothing changed, the effect is still pending");
+                Target t;
+                t.id = id;
+                t.box = geometry->BoundingBox();
+                t.type = &typeid(*geometry);
+                t.source = geometry;          // read-only, this call only
+                PyObject* key = PyUnicode_FromStringAndSize(id.data(), static_cast<Py_ssize_t>(id.size()));
+                if (!key) throw std::runtime_error(take_python_error("id conversion failed"));
+                PyObject* object = nullptr;
+                try { object = call(a.find_id, {objects(), key}, "FindId failed"); } catch (...) { Py_DECREF(key); throw; }
+                Py_DECREF(key);
+                try { t.geometry = call(a.object_geometry, {object}, "object Geometry failed"); }
+                catch (...) { Py_DECREF(object); throw; }
+                Py_DECREF(object);
+                targets.push_back(t);
+                PyObject* count = call(a.user_string_count, {t.geometry}, "UserStringCount failed");
+                const long tagged = PyLong_AsLong(count);
+                Py_DECREF(count);
+                if (tagged > 0)
+                    throw Failure(NotNative, id + " carries user strings (master, recipe or tag): it copies only "
+                                  "through bridge.transform_geometry; nothing changed, the effect is still pending");
+            }
+        } catch (const Failure&) {
+            throw;  // NotNative: nothing changed and the claimed effect stays for the host
+        } catch (const std::exception& error) {
+            return refuse(error.what());
+        }
+        if (targets.size() == 0) {
+            const auto done = resolve(a, session, claim, NC_OUTCOME_APPLIED, info.revision, "");
+            if (done.status != NC_OK)
+                throw Failure(AdapterError, "the session refused APPLIED (status " + std::to_string(done.status) + ")");
+            return result({}, {}, info.revision, done.message);
+        }
+        std::vector<std::string> labels;
+        std::vector<Bytes> expected;   // each transformed duplicate, encoded before its Add
+        try {
+            // The declared SDK boundary: original Duplicate, Translation, Transform and
+            // Add with fresh attributes, one copy per (vector, target) in Python's order.
+            for (const auto& v : vectors) {
+                PyObject* vx = PyFloat_FromDouble(v[0]);
+                PyObject* vy = PyFloat_FromDouble(v[1]);
+                PyObject* vz = PyFloat_FromDouble(v[2]);
+                PyObject* xform = host;
+                if (host) Py_INCREF(host);
+                else try { xform = (vx && vy && vz) ? call(a.translation, {vx, vy, vz}, "Transform.Translation failed") : nullptr; }
+                catch (...) { Py_XDECREF(vx); Py_XDECREF(vy); Py_XDECREF(vz); throw; }
+                Py_XDECREF(vx); Py_XDECREF(vy); Py_XDECREF(vz);
+                if (!xform) throw std::runtime_error(take_python_error("Transform.Translation failed"));
+                for (const auto& t : targets) {
+                    const std::string label = base + std::to_string(first + labels.size());
+                    PyObject* copy = nullptr;
+                    PyObject* attrs = nullptr;
+                    try {
+                        copy = call(a.duplicate, {t.geometry}, "Duplicate failed");
+                        PyObject* moved = call(a.geometry_transform, {copy, xform}, "Transform failed");
+                        const bool applied = PyObject_IsTrue(moved) == 1;
+                        Py_DECREF(moved);
+                        if (!applied) throw std::runtime_error("rhino3dm refused the transform");
+                        expected.push_back(transformed(t.source, host ? matrix
+                                                       : ON_Xform::TranslationTransformation(v[0], v[1], v[2])));
+                        attrs = make_attributes(a, label, layer);
+                        PyObject* added = call(a.add, {objects(), copy, attrs}, "Add failed");
+                        Py_DECREF(added);  // identity is taken natively below, never from Python
+                    } catch (...) { Py_DECREF(xform); Py_XDECREF(copy); Py_XDECREF(attrs); throw; }
+                    Py_DECREF(copy); Py_DECREF(attrs);
+                    labels.push_back(label);
+#if ADAPTER_FAULT == 1 || ADAPTER_FAULT == 3
+                    Py_DECREF(xform);
+                    throw std::runtime_error("injected fault after insertion");
+#endif
+                }
+                Py_DECREF(xform);
+            }
+            // Native verification: the prior rows unchanged and in order, then exactly one
+            // new row per copy, named and layered as requested, of the source's exact
+            // class, its box the source box moved by exactly the vector.
+            const ONX_Model& model = borrow_model(file);
+            std::vector<Row> post;
+            const Bytes after = index_bytes(model, &post);
+            if (post.size() != prior.size() + labels.size()) throw std::runtime_error("unexpected number of new objects");
+            for (size_t i = 0; i < prior.size(); ++i)
+                if (post[i].id != prior[i].id || post[i].name != prior[i].name)
+                    throw std::runtime_error("pre-existing objects changed");
+            for (const auto& t : targets) {
+                auto ref = model.ComponentFromId(ON_ModelComponent::Type::ModelGeometry, ON_UuidFromString(t.id.c_str()));
+                const auto* component = dynamic_cast<const ON_ModelGeometryComponent*>(ref.ModelComponent());
+                const auto* geometry = component ? component->Geometry(nullptr) : nullptr;
+                const ON_BoundingBox box = geometry ? geometry->BoundingBox() : ON_BoundingBox();
+                if (!geometry || box.m_min != t.box.m_min || box.m_max != t.box.m_max)
+                    throw std::runtime_error("a copied original changed");
+            }
+            std::vector<std::string> made;
+            for (size_t k = 0; k < labels.size(); ++k) {
+                const Row& row = post[prior.size() + k];
+                const Target& t = targets[k % targets.size()];
+                const auto& v = vectors[k / targets.size()];
+                if (row.name != labels[k]) throw std::runtime_error("a copy's name differs from its label");
+                auto ref = model.ComponentFromId(ON_ModelComponent::Type::ModelGeometry, ON_UuidFromString(row.id.c_str()));
+                const auto* component = dynamic_cast<const ON_ModelGeometryComponent*>(ref.ModelComponent());
+                const auto* geometry = component ? component->Geometry(nullptr) : nullptr;
+                const auto* attributes = component ? component->Attributes(nullptr) : nullptr;
+                if (!geometry || !attributes || typeid(*geometry) != *t.type)
+                    throw std::runtime_error("a copy is not the source's exact geometry type");
+                if (layer != attributes->m_layer_index) throw std::runtime_error("a copy's layer differs from the request");
+                if (encode(geometry) != expected[k]) throw std::runtime_error("a copy is not the transformed duplicate");
+                const ON_BoundingBox box = geometry->BoundingBox();
+                for (int i = 0; i < 3 && !host; ++i)
+                    if (!near(box.m_min[i], t.box.m_min[i] + v[i]) || !near(box.m_max[i], t.box.m_max[i] + v[i]))
+                        throw std::runtime_error("a copy is not its source moved by the copy vector");
+                made.push_back(row.id);
+            }
+            std::string marks, binds;
+            for (size_t k = 0; k < made.size(); ++k) {
+                marks += (marks.empty() ? "" : ",") + json_text(made[k]);
+                binds += std::string(binds.empty() ? "" : ",") + "{\"id\":" + json_text(made[k])
+                       + ",\"display\":" + json_text(labels[k]) + "}";
+            }
+            const Reply marked = registry(a, "{\"op\":\"mark\",\"owner\":" + std::to_string(owner)
+                                             + ",\"ids\":[" + marks + "],\"moved\":true}");
+            if (!marked.ok) throw std::runtime_error("registry mark refused: " + marked.code);
+#if ADAPTER_FAULT == 2
+            throw std::runtime_error("injected fault at publication");
+#endif
+            const std::string header = "{\"op\":\"publish\",\"owner\":" + std::to_string(owner) + ",\"revision\":"
+                + std::to_string(info.revision) + ",\"binds\":[" + binds + "]}";
+            Bytes out(reply_capacity);
+            const Reply published = parse_reply(
+                a.registry_observe(reinterpret_cast<const uint8_t*>(header.data()), header.size(),
+                                   after.data(), after.size(), out.data(), out.size()), out);
+            if (!published.ok) throw std::runtime_error("registry publication refused: " + published.code);
+            if (!published.has_revision || published.revision != info.revision + 1) {
+                registry(a, "{\"op\":\"invalidate\",\"owner\":" + std::to_string(owner) + "}");
+                throw Failure(CompensationFailed, "registry published an unexpected revision; owner invalidated");
+            }
+            std::string text;
+            for (const auto& label : labels) text += (text.empty() ? "" : ", ") + label;
+            const auto done = resolve(a, session, claim, NC_OUTCOME_APPLIED, published.revision, text);
+            if (done.status != NC_OK)
+                throw Failure(AdapterError, "published, but the session refused APPLIED (status "
+                              + std::to_string(done.status) + ")");
+            return result(made, labels, published.revision, done.message);
+        } catch (const Failure& failure) {
+            if (failure.kind == CompensationFailed || failure.kind == AdapterError) throw;
+            fail(failure.what());
+        } catch (const std::bad_alloc&) {
+            fail("out of memory");
+        } catch (const std::exception& error) {
+            fail(error.what());
+        }
+    }
+};
+
+PyObject* apply_copy_objects(PyObject*, PyObject* args) {
+    PyObject *capsule, *file, *base, *host = nullptr;
+    unsigned int slot, generation;
+    unsigned long long request, effect, owner, first;
+    int layer;
+    if (!PyArg_ParseTuple(args, "OOIIKKKUKi|O", &capsule, &file, &slot, &generation, &request, &effect,
+                          &owner, &base, &first, &layer, &host))
+        return nullptr;
+    try {
+        Adapter& adapter = adapter_of(capsule);
+        Py_ssize_t size = 0;
+        const char* text = PyUnicode_AsUTF8AndSize(base, &size);
+        if (!text) return nullptr;
+        if (size == 0 || size > 256 || std::memchr(text, 0, static_cast<size_t>(size)) || first == 0)
+            throw Failure(Refused, "label base must be 1..256 UTF-8 bytes without NUL and the first number positive");
+        if (layer < 0) throw Failure(Refused, "layer index must be non-negative");
+        CopyApply apply{adapter, file, NcSession{slot, generation}, {}, owner,
+                        std::string(text, static_cast<size_t>(size)), first, layer, nullptr,
+                        host == Py_None ? nullptr : host, {}, {}, {}, {}};
+        apply.claim.request = request;
+        apply.claim.effect = effect;
+        return apply.run();
+    } catch (const Failure& failure) {
+        return raise(failure);
+    } catch (const std::bad_alloc&) {
+        return PyErr_NoMemory();
+    } catch (const std::exception& error) {
+        PyErr_SetString(AdapterError, error.what());
+        return nullptr;
+    }
+}
+
+// TRANSFORM_OBJECTS (#225 Rotate, #226 Scale). In place, by the session's affine matrix,
+// which the host's rhino3dm Transform must hold bitwise. Like Move, only untagged,
+// ungrouped points and curves transform natively; everything else is NotNative before any
+// change. Each result must encode exactly as an original Duplicate transformed by the same
+// Transform (what the Python path does), and every other object must encode unchanged.
+struct TransformApply {
+    Adapter& a;
+    PyObject* file;
+    NcSession session;
+    NcClaim claim{};
+    uint64_t owner;
+    PyObject* host;
+    PyObject* table = nullptr;
+    ON_Xform matrix;
+    struct Target { std::string id; PyObject* geometry = nullptr; PyObject* copy = nullptr;
+                    PyObject* attributes = nullptr; Bytes expected; };
+    std::vector<Target> targets;
+    std::vector<std::pair<std::string, Bytes>> before;   // every object, in order
+    std::set<std::string> changed;
+    ~TransformApply() {
+        Py_XDECREF(table);
+        for (auto& t : targets) { Py_XDECREF(t.geometry); Py_XDECREF(t.copy); Py_XDECREF(t.attributes); }
+    }
+
+    PyObject* objects() {
+        if (!table) {
+            PyObject* args = PyTuple_Pack(1, file);
+            table = args ? sdk(a.objects_get, args) : nullptr;
+            Py_XDECREF(args);
+            if (!table) throw std::runtime_error(take_python_error("File3dm.Objects failed"));
+        }
+        return table;
+    }
+
+    PyObject* call(PyObject* callable, std::initializer_list<PyObject*> items, const char* what) {
+        PyObject* args = PyTuple_New(static_cast<Py_ssize_t>(items.size()));
+        if (!args) throw std::runtime_error(take_python_error(what));
+        Py_ssize_t i = 0;
+        for (PyObject* item : items) { Py_INCREF(item); PyTuple_SET_ITEM(args, i++, item); }
+        PyObject* result = sdk(callable, args);
+        Py_DECREF(args);
+        if (!result) throw std::runtime_error(take_python_error(what));
+        return result;
+    }
+
+    std::vector<std::pair<std::string, Bytes>> encoded() {
+        const ONX_Model& model = borrow_model(file);
+        std::vector<Row> rows;
+        index_bytes(model, &rows);
+        std::vector<std::pair<std::string, Bytes>> out;
+        for (const auto& row : rows) {
+            auto ref = model.ComponentFromId(ON_ModelComponent::Type::ModelGeometry, ON_UuidFromString(row.id.c_str()));
+            const auto* component = dynamic_cast<const ON_ModelGeometryComponent*>(ref.ModelComponent());
+            out.push_back({row.id, encode(component ? component->Geometry(nullptr) : nullptr)});
+        }
+        return out;
+    }
+
+    void transform(PyObject* geometry) {
+        PyObject* done = call(a.geometry_transform, {geometry, host}, "Transform failed");
+        const bool applied = PyObject_IsTrue(done) == 1;
+        Py_DECREF(done);
+        if (!applied) throw std::runtime_error("rhino3dm refused the transform");
+    }
+
+    // Re-add the exact pre-change copy of every transformed target under its own id, then
+    // prove every object encodes as before. Re-added objects are appended: marked moved.
+    bool put_back() {
+        if (PyErr_Occurred()) PyErr_Clear();
+        try {
+            std::string marks;
+            for (const auto& t : targets) {
+                if (!changed.count(t.id)) continue;
+#if ADAPTER_FAULT == 3
+                continue;  // fault build: the compensating re-add is skipped
+#endif
+                PyObject* key = PyUnicode_FromStringAndSize(t.id.data(), static_cast<Py_ssize_t>(t.id.size()));
+                if (!key) return false;
+                PyObject* gone = nullptr;
+                try { gone = call(a.remove, {objects(), key}, "Delete failed"); } catch (...) { Py_DECREF(key); return false; }
+                Py_DECREF(key); Py_DECREF(gone);
+                PyObject* added = nullptr;
+                try { added = call(a.add, {objects(), t.copy, t.attributes}, "Add failed"); } catch (...) { return false; }
+                Py_DECREF(added);
+                marks += (marks.empty() ? "" : ",") + json_text(t.id);
+            }
+            if (!marks.empty()
+                && !registry(a, "{\"op\":\"mark\",\"owner\":" + std::to_string(owner) + ",\"ids\":[" + marks
+                                + "],\"moved\":true}").ok)
+                return false;
+            auto now = encoded();
+            auto was = before;
+            std::sort(now.begin(), now.end());
+            std::sort(was.begin(), was.end());
+            return now == was;
+        } catch (...) {
+            if (PyErr_Occurred()) PyErr_Clear();
+            return false;
+        }
+    }
+
+    [[noreturn]] void fail(const std::string& reason) {
+        if (put_back()) {
+            const auto resolved = resolve(a, session, claim, NC_OUTCOME_FAILED, claim.effect_revision, reason);
+            if (resolved.status != NC_OK)
+                throw Failure(AdapterError, reason + "; compensated, but the session refused FAILED ("
+                              + std::to_string(resolved.status) + ")");
+            throw Failure(Compensated, reason + "; geometry restored, verified, session resolved FAILED: "
+                          + resolved.message);
+        }
+        registry(a, "{\"op\":\"invalidate\",\"owner\":" + std::to_string(owner) + "}");
+        throw Failure(CompensationFailed, reason + "; compensation FAILED: registry owner invalidated, session left for the host");
+    }
+
+    PyObject* run() {
+        const Reply info = registry(a, "{\"op\":\"info\",\"owner\":" + std::to_string(owner) + "}");
+        if (!info.ok || !info.has_revision)
+            throw Failure(Refused, "registry owner unavailable: " + info.code);
+        if (info.pending) throw Failure(Refused, "registry transaction pending");
+        borrow_model(file);
+        claim.version = NC_ABI_VERSION; claim.size = sizeof(NcClaim);
+        claim.document_revision = info.revision;
+        const int32_t transform_claim = a.claim(session, &claim);
+        if (transform_claim != NC_OK)
+            throw Failure(Refused, "session claim refused (status " + std::to_string(transform_claim) + "); no SDK call made");
+        auto refuse = [&](const std::string& reason) -> PyObject* {
+            resolve(a, session, claim, NC_OUTCOME_FAILED, claim.effect_revision, reason);
+            throw Failure(Refused, reason + "; nothing changed, session resolved FAILED");
+        };
+        if (claim.effect_kind != NC_EFFECT_TRANSFORM_OBJECTS || claim.effect_revision != info.revision)
+            return refuse("unsupported native effect");
+        std::vector<std::string> ids;
+        try {
+            matrix = require_host_matrix(host, session_matrix(a, session, claim));
+            std::set<std::string> seen;
+            for (const auto& name : read_effect_names(a, session, claim)) {
+                const std::string id = find_name(a, owner, name);
+                if (id.size() > 0 && seen.insert(id).second) ids.push_back(id);
+            }
+            before = encoded();
+        } catch (const std::exception& error) {
+            return refuse(error.what());
+        }
+        std::set<std::string> present;
+        for (const auto& b : before) present.insert(b.first);
+        for (const auto& id : ids)
+            if (present.find(id) == present.end()) return refuse("registry and document disagree about " + id);
+        try {
+            const ONX_Model& model = borrow_model(file);
+            for (const auto& id : ids) {
+                auto ref = model.ComponentFromId(ON_ModelComponent::Type::ModelGeometry, ON_UuidFromString(id.c_str()));
+                const auto* component = dynamic_cast<const ON_ModelGeometryComponent*>(ref.ModelComponent());
+                const auto* geometry = component ? component->Geometry(nullptr) : nullptr;
+                const auto* attributes = component ? component->Attributes(nullptr) : nullptr;
+                if (!geometry || !attributes) throw std::runtime_error("incomplete native object " + id);
+                if (dynamic_cast<const ON_Point*>(geometry) == nullptr && dynamic_cast<const ON_Curve*>(geometry) == nullptr)
+                    throw Failure(NotNative, id + " is not a point or curve: it transforms through bridge.transform_geometry; "
+                                  "nothing changed, the effect is still pending");
+                if (attributes->GroupCount() > 0)
+                    throw Failure(NotNative, id + " is grouped: it transforms through the Python path; "
+                                  "nothing changed, the effect is still pending");
+                PyObject* key = PyUnicode_FromStringAndSize(id.data(), static_cast<Py_ssize_t>(id.size()));
+                if (!key) throw std::runtime_error(take_python_error("id conversion failed"));
+                PyObject* object = nullptr;
+                try { object = call(a.find_id, {objects(), key}, "FindId failed"); } catch (...) { Py_DECREF(key); throw; }
+                Py_DECREF(key);
+                Target t;
+                t.id = id;
+                t.expected = transformed(geometry, matrix);
+                try {
+                    t.geometry = call(a.object_geometry, {object}, "object Geometry failed");
+                    t.attributes = call(a.object_attributes, {object}, "object Attributes failed");
+                } catch (...) { Py_DECREF(object); Py_XDECREF(t.geometry); Py_XDECREF(t.attributes); throw; }
+                Py_DECREF(object);
+                targets.push_back(t);
+                PyObject* count = call(a.user_string_count, {t.geometry}, "UserStringCount failed");
+                const long strings = PyLong_AsLong(count);
+                Py_DECREF(count);
+                if (strings != 0)
+                    throw Failure(NotNative, id + " carries user strings (master, recipe or tag): it transforms only "
+                                  "through bridge.transform_geometry; nothing changed, the effect is still pending");
+                targets.back().copy = call(a.duplicate, {t.geometry}, "Duplicate failed");
+            }
+        } catch (const Failure&) {
+            throw;  // NotNative: nothing changed and the claimed effect stays for the host
+        } catch (const std::exception& error) {
+            return refuse(error.what());
+        }
+        try {
+            // The declared SDK boundary: the original GeometryBase.Transform on each live
+            // geometry reference, with the verified Transform.
+            for (const auto& t : targets) {
+                transform(t.geometry);  // the declared change, in place
+                changed.insert(t.id);
+#if ADAPTER_FAULT == 1 || ADAPTER_FAULT == 3
+                throw std::runtime_error("injected fault after the first change");
+#endif
+            }
+            const auto after = encoded();
+            if (after.size() != before.size()) throw std::runtime_error("object membership changed");
+            std::map<std::string, const Bytes*> want;
+            for (const auto& t : targets) want[t.id] = &t.expected;
+            for (size_t i = 0; i < after.size(); ++i) {
+                if (after[i].first != before[i].first) throw std::runtime_error("object order changed");
+                const auto it = want.find(after[i].first);
+                if (after[i].second != (it == want.end() ? before[i].second : *it->second))
+                    throw std::runtime_error(it == want.end() ? "an object outside the request changed"
+                                                              : "a result differs from the transformed duplicate");
+            }
+            std::string journal;
+            for (const auto& t : targets) journal += (journal.empty() ? "" : ",") + json_text(t.id);
+            if (!targets.empty()) {
+                const Reply marked = registry(a, "{\"op\":\"mark\",\"owner\":" + std::to_string(owner)
+                                                 + ",\"ids\":[" + journal + "],\"moved\":false}");
+                if (!marked.ok) throw std::runtime_error("registry mark refused: " + marked.code);
+            }
+#if ADAPTER_FAULT == 2
+            throw std::runtime_error("injected fault at publication");
+#endif
+            const auto done = resolve(a, session, claim, NC_OUTCOME_APPLIED, info.revision,
+                                      std::to_string(targets.size()));
+            if (done.status != NC_OK)
+                throw Failure(AdapterError, "applied, but the session refused APPLIED (status "
+                              + std::to_string(done.status) + ")");
+            PyObject* list = PyList_New(0);
+            for (const auto& t : targets) {
+                PyObject* item = list ? PyUnicode_FromStringAndSize(t.id.data(), static_cast<Py_ssize_t>(t.id.size())) : nullptr;
+                if (!item || PyList_Append(list, item) < 0) { Py_XDECREF(item); Py_XDECREF(list); return nullptr; }
+                Py_DECREF(item);
+            }
+            PyObject* out = list ? Py_BuildValue("{sOsKss#}", "moved", list, "revision",
+                                                 static_cast<unsigned long long>(info.revision), "message",
+                                                 done.message.data(), static_cast<Py_ssize_t>(done.message.size()))
+                                 : nullptr;
+            Py_XDECREF(list);
+            return out;
+        } catch (const Failure& failure) {
+            if (failure.kind == CompensationFailed || failure.kind == AdapterError) throw;
+            fail(failure.what());
+        } catch (const std::bad_alloc&) {
+            fail("out of memory");
+        } catch (const std::exception& error) {
+            fail(error.what());
+        }
+    }
+};
+
+PyObject* apply_transform_objects(PyObject*, PyObject* args) {
+    PyObject *capsule, *file, *host;
+    unsigned int slot, generation;
+    unsigned long long request, effect, owner;
+    if (!PyArg_ParseTuple(args, "OOIIKKKO", &capsule, &file, &slot, &generation, &request, &effect, &owner, &host))
+        return nullptr;
+    try {
+        Adapter& adapter = adapter_of(capsule);
+        TransformApply apply{adapter, file, NcSession{slot, generation}, {}, owner, host, nullptr, {}, {}, {}, {}};
+        apply.claim.request = request;
+        apply.claim.effect = effect;
+        return apply.run();
+    } catch (const Failure& failure) {
+        return raise(failure);
+    } catch (const std::bad_alloc&) {
+        return PyErr_NoMemory();
+    } catch (const std::exception& error) {
+        PyErr_SetString(AdapterError, error.what());
+        return nullptr;
+    }
+}
+
 PyObject* index(PyObject*, PyObject* file) {
     try {
         const Bytes bytes = index_bytes(borrow_model(file), nullptr);
@@ -1537,6 +2368,12 @@ PyMethodDef methods[] = {
     {"open", open_adapter, METH_VARARGS, "open(core_path, originals) -> adapter; refuses unless the core is loaded."},
     {"apply_create_point", apply_create_point, METH_VARARGS,
      "apply_create_point(adapter, file3dm, slot, generation, request, effect, owner, label, layer) -> dict"},
+    {"apply_create_line", apply_create_line, METH_VARARGS,
+     "apply_create_line(adapter, file3dm, slot, generation, request, effect, owner, label, layer) -> dict"},
+    {"apply_copy_objects", apply_copy_objects, METH_VARARGS,
+     "apply_copy_objects(adapter, file3dm, slot, generation, request, effect, owner, base, first, layer[, xform]) -> dict"},
+    {"apply_transform_objects", apply_transform_objects, METH_VARARGS,
+     "apply_transform_objects(adapter, file3dm, slot, generation, request, effect, owner, xform) -> dict"},
     {"apply_delete_objects", apply_delete_objects, METH_VARARGS,
      "apply_delete_objects(adapter, file3dm, slot, generation, request, effect, owner) -> dict"},
     {"apply_set_mode", apply_set_mode, METH_VARARGS,

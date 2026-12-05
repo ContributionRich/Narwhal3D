@@ -1170,3 +1170,920 @@ fn move_vertical_follows_the_cplane_of_the_latest_input() {
     assert_eq!((e.transition, e.point), (2, [0.0, -2.0, 0.0]));
     nc_session_destroy(s);
 }
+
+// ------------------------------------------------------------------ Line (#219)
+// Every prompt and message below was MEASURED by driving the real Python `LineCmd`
+// (`begin`/`_feed`) in the Blender host on 2026-12-03.
+const LINE_START: &str = "Start of line ( BothSides=No  Normal  Angled  Vertical  FourPoint  Bisector  Perpendicular  Tangent  Extension ):";
+const LINE_END: &str = "End of line ( BothSides=No  Normal  Angled  Vertical  FourPoint  Bisector  Perpendicular  Tangent  Extension ):";
+const LINE_MIDDLE: &str = "Middle of line ( BothSides=Yes  Normal  Angled  Vertical  FourPoint  Bisector  Perpendicular  Tangent  Extension ):";
+const LINE_END_BOTH: &str = "End of line ( BothSides=Yes  Normal  Angled  Vertical  FourPoint  Bisector  Perpendicular  Tangent  Extension ):";
+
+fn points_record(request: u64, effect: u64, buffer: &mut [[f64; 3]]) -> PointsRecord {
+    PointsRecord {
+        version: ABI_VERSION,
+        size: size_of::<PointsRecord>() as u32,
+        request,
+        effect,
+        count: u32::MAX,
+        reserved: 0,
+        points: if buffer.is_empty() {
+            ptr::null_mut()
+        } else {
+            buffer.as_mut_ptr()
+        },
+        points_capacity: buffer.len(),
+    }
+}
+
+fn effect_points(s: SessionHandle, request: u64, effect: u64) -> Result<Vec<[f64; 3]>, i32> {
+    let mut buffer = vec![[f64::NAN; 3]; 8];
+    let mut record = points_record(request, effect, &mut buffer);
+    match unsafe { nc_session_effect_points(s, &mut record) } {
+        OK => Ok(buffer[..record.count as usize].to_vec()),
+        status => Err(status),
+    }
+}
+
+fn line(revision: u64) -> SessionHandle {
+    let (s, first) = create_command(8, revision, ptr::null());
+    assert_eq!((first.transition, first.prompt.as_str()), (1, LINE_START));
+    s
+}
+
+#[test]
+fn line_creates_one_exact_line_through_an_acknowledged_effect() {
+    let s = line(3);
+    let start = feed(s, &text(1, 3, "0,0,0")).unwrap();
+    assert_eq!(
+        (
+            start.transition,
+            start.prompt.as_str(),
+            start.message.as_str()
+        ),
+        (1, LINE_END, "")
+    );
+    let pending = feed(s, &text(2, 3, "3,4,0")).unwrap();
+    assert_eq!(
+        (pending.transition, pending.effect_kind),
+        (2, 8),
+        "NC_EFFECT_CREATE_LINE"
+    );
+    assert_eq!((pending.effect_revision, pending.point), (3, [0.0; 3]));
+    assert_eq!(
+        pending.message, "",
+        "nothing may claim creation before the host acknowledges"
+    );
+    assert_eq!(
+        effect_points(s, 2, pending.effect).unwrap(),
+        [[0.0, 0.0, 0.0], [3.0, 4.0, 0.0]]
+    );
+    let c = claim(s, 2, pending.effect, 3).unwrap();
+    assert_eq!(
+        (c.effect_kind, c.effect_revision, c.point),
+        (8, 3, [0.0; 3])
+    );
+    // Points stay readable while claimed; the session's own copy, never the caller's.
+    assert_eq!(
+        effect_points(s, 2, pending.effect).unwrap()[1],
+        [3.0, 4.0, 0.0]
+    );
+    assert_eq!(
+        resolve(s, &outcome(2, pending.effect, 3, OUTCOME_APPLIED, "Line1")).unwrap_err(),
+        MALFORMED,
+        "a created line must advance the revision"
+    );
+    assert_eq!(
+        resolve(s, &outcome(2, pending.effect, 4, OUTCOME_APPLIED, "")).unwrap_err(),
+        MALFORMED,
+        "a created line needs its display name"
+    );
+    let done = resolve(s, &outcome(2, pending.effect, 4, OUTCOME_APPLIED, "Line1")).unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Line1")
+    );
+    assert_eq!(effect_points(s, 2, pending.effect).err(), Some(DUPLICATE));
+    assert_eq!(feed(s, &text(3, 4, "1,1,1")).err(), Some(CLOSED));
+    nc_session_destroy(s);
+}
+
+#[test]
+fn line_takes_picks_relative_and_cplane_coordinates() {
+    // Two viewport picks (host-resolved WORLD points).
+    let s = line(0);
+    feed(s, &point(1, 0, [1.5, -2.0, 0.25])).unwrap();
+    let e = feed(s, &point(2, 0, [4.0, 8.0, -1.0])).unwrap();
+    assert_eq!(
+        effect_points(s, 2, e.effect).unwrap(),
+        [[1.5, -2.0, 0.25], [4.0, 8.0, -1.0]]
+    );
+    nc_session_destroy(s);
+    // A relative end from the start (MEASURED: "r1,1,0" from 0,0,0 ends at 1,1,0).
+    let s = line(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    let e = feed(s, &text(2, 0, "r1,1,0")).unwrap();
+    assert_eq!(effect_points(s, 2, e.effect).unwrap()[1], [1.0, 1.0, 0.0]);
+    nc_session_destroy(s);
+    // Typed points are read in the active CPlane (Front, origin y = 4): (u, v) -> (u, 4, v).
+    let ctx = front("Millimeters", &[]);
+    let s = line(0);
+    feed(s, &with_context(text(1, 0, "3,5"), &ctx)).unwrap();
+    let e = feed(s, &with_context(text(2, 0, "1,2"), &ctx)).unwrap();
+    assert_eq!(
+        effect_points(s, 2, e.effect).unwrap(),
+        [[3.0, 4.0, 5.0], [1.0, 4.0, 2.0]]
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn line_both_sides_says_middle_and_mirrors_the_start() {
+    let s = line(0);
+    let on = feed(s, &text(1, 0, "b")).unwrap();
+    assert_eq!(
+        (on.transition, on.message.as_str(), on.prompt.as_str()),
+        (1, "BothSides=Yes", LINE_MIDDLE)
+    );
+    let off = feed(s, &text(2, 0, "BothSides=No")).unwrap();
+    assert_eq!(
+        (off.message.as_str(), off.prompt.as_str()),
+        ("BothSides=No", LINE_START)
+    );
+    let again = feed(s, &text(3, 0, "b=yes")).unwrap();
+    assert_eq!(again.prompt, LINE_MIDDLE);
+    let middle = feed(s, &text(4, 0, "1,1,1")).unwrap();
+    assert_eq!(middle.prompt, LINE_END_BOTH);
+    let e = feed(s, &text(5, 0, "2,1,1")).unwrap();
+    // MEASURED: middle 1,1,1 and end 2,1,1 make the line 0,1,1 -> 2,1,1.
+    assert_eq!(
+        effect_points(s, 5, e.effect).unwrap(),
+        [[0.0, 1.0, 1.0], [2.0, 1.0, 1.0]]
+    );
+    assert_eq!(
+        e.point,
+        [0.0, 1.0, 1.0],
+        "the reply point is the (mirrored) start"
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn line_zero_length_re_prompts_the_end_without_a_message() {
+    for (a, b) in [
+        (text(1, 0, "0,0,0"), text(2, 0, "0,0,0")),
+        (point(1, 0, [2.0; 3]), point(2, 0, [2.0; 3])),
+    ] {
+        let s = line(0);
+        feed(s, &a).unwrap();
+        let again = feed(s, &b).unwrap();
+        assert_eq!(
+            (
+                again.transition,
+                again.prompt.as_str(),
+                again.message.as_str(),
+                again.effect
+            ),
+            (1, LINE_END, "", 0)
+        );
+        let e = feed(s, &text(3, 0, "1,0,0")).unwrap();
+        assert_eq!(e.transition, 2);
+        assert_eq!(effect_points(s, 3, e.effect).unwrap()[1], [1.0, 0.0, 0.0]);
+        nc_session_destroy(s);
+    }
+}
+
+#[test]
+fn line_enter_and_escape_cancel_and_typos_re_prompt() {
+    for (request_prefix, last) in [
+        (false, input(1, 0, INPUT_ENTER)),
+        (true, input(2, 0, INPUT_ENTER)),
+        (true, input(2, 0, INPUT_CANCEL)),
+    ] {
+        let s = line(0);
+        if request_prefix {
+            feed(s, &text(1, 0, "0,0,0")).unwrap();
+        }
+        let done = feed(s, &last).unwrap();
+        assert_eq!(
+            (done.transition, done.message.as_str()),
+            (4, "Line cancelled")
+        );
+        nc_session_destroy(s);
+    }
+    let s = line(0);
+    let typo = feed(s, &text(1, 0, "x")).unwrap();
+    assert_eq!(
+        (typo.transition, typo.message.as_str(), typo.prompt.as_str()),
+        (1, "'x' is not a number (unknown name: x)", LINE_START)
+    );
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    let bare = feed(s, &text(3, 0, "5")).unwrap();
+    assert!(bare
+        .message
+        .starts_with("a bare number is a distance constraint"));
+    assert_eq!(bare.prompt, LINE_END);
+    nc_session_destroy(s);
+}
+
+#[test]
+fn line_modes_the_host_performs_are_unsupported_before_the_start() {
+    // Vertical, Angled, FourPoint, Bisector, Perpendicular and Tangent are the host's
+    // compatibility path: refused unchanged, so the host can hand the line over.
+    for typed in [
+        "Vertical",
+        "v",
+        "Angled",
+        "a",
+        "FourPoint",
+        "Bisector",
+        "Perpendicular",
+        "p",
+        "Tangent",
+        "t",
+    ] {
+        let s = line(0);
+        assert_eq!(
+            feed(s, &text(1, 0, typed)).err(),
+            Some(UNSUPPORTED),
+            "{typed}"
+        );
+        // Nothing changed: the same request id is still accepted, at the start step.
+        let start = feed(s, &text(1, 0, "0,0,0")).unwrap();
+        assert_eq!(start.prompt, LINE_END, "{typed}");
+        nc_session_destroy(s);
+    }
+    // After the start point Python answers instead of switching (MEASURED on_mode).
+    let s = line(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    for (request, mode) in (2..).zip([
+        "Vertical",
+        "Angled",
+        "Tangent",
+        "Perpendicular",
+        "FourPoint",
+        "Bisector",
+    ]) {
+        let r = feed(s, &text(request, 0, mode)).unwrap();
+        assert_eq!(
+            (r.transition, r.message, r.prompt.as_str()),
+            (
+                1,
+                format!("Line: {mode} is chosen before the start point"),
+                LINE_END
+            )
+        );
+    }
+    nc_session_destroy(s);
+    // Normal and Extension are declared only, in Python too: the base refusal.
+    let s = line(0);
+    for (request, (typed, mode)) in (1..).zip([
+        ("n", "Normal"),
+        ("Extension", "Extension"),
+        ("e", "Extension"),
+    ]) {
+        let r = feed(s, &text(request, 0, typed)).unwrap();
+        assert_eq!(
+            (r.transition, r.message, r.prompt.as_str()),
+            (
+                1,
+                format!("Line: the {mode} option is not implemented yet"),
+                LINE_START
+            )
+        );
+    }
+    nc_session_destroy(s);
+}
+
+#[test]
+fn line_refuses_a_line_that_is_not_finite() {
+    // OURS: Python builds a NaN curve here (MEASURED); natively nothing is created.
+    let s = line(0);
+    feed(s, &text(1, 0, "b=yes")).unwrap();
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    let r = feed(s, &text(3, 0, "1e308,0,0")).unwrap();
+    assert_eq!(
+        (r.transition, r.effect, r.message.as_str()),
+        (4, 0, "Line: the line is not finite")
+    );
+    nc_session_destroy(s);
+    // The same end without BothSides is an ordinary, finite line.
+    let s = line(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    let e = feed(s, &text(2, 0, "1e308,0,0")).unwrap();
+    assert_eq!(effect_points(s, 2, e.effect).unwrap()[1], [1e308, 0.0, 0.0]);
+    nc_session_destroy(s);
+}
+
+#[test]
+fn effect_points_report_capacity_and_refuse_malformed_records() {
+    let s = line(0);
+    assert_eq!(effect_points(s, 1, 1).err(), Some(STALE), "nothing pending");
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    let e = feed(s, &text(2, 0, "1,2,3")).unwrap().effect;
+    let mut small = [[f64::NAN; 3]; 1];
+    let mut record = points_record(2, e, &mut small);
+    assert_eq!(
+        unsafe { nc_session_effect_points(s, &mut record) },
+        CAPACITY
+    );
+    assert_eq!(record.count, 2);
+    assert!(small[0][0].is_nan(), "nothing copied on CAPACITY");
+    let mut none = points_record(2, e, &mut []);
+    assert_eq!(unsafe { nc_session_effect_points(s, &mut none) }, CAPACITY);
+    let mut bad = points_record(2, e, &mut small);
+    bad.points = ptr::null_mut();
+    assert_eq!(unsafe { nc_session_effect_points(s, &mut bad) }, MALFORMED);
+    let mut bad = points_record(2, e, &mut small);
+    bad.reserved = 1;
+    assert_eq!(unsafe { nc_session_effect_points(s, &mut bad) }, MALFORMED);
+    let mut bad = points_record(2, e, &mut small);
+    bad.size -= 1;
+    assert_eq!(unsafe { nc_session_effect_points(s, &mut bad) }, MALFORMED);
+    let mut bad = points_record(2, e, &mut small);
+    bad.version = 2;
+    assert_eq!(
+        unsafe { nc_session_effect_points(s, &mut bad) },
+        VERSION_MISMATCH
+    );
+    assert_eq!(
+        unsafe { nc_session_effect_points(s, ptr::null_mut()) },
+        MALFORMED
+    );
+    assert_eq!(
+        effect_points(s, 1, e).err(),
+        Some(STALE),
+        "request mismatch"
+    );
+    assert_eq!(
+        effect_points(s, 2, e + 1).err(),
+        Some(STALE),
+        "unknown effect"
+    );
+    assert_eq!(
+        effect_points(s, 2, e).unwrap().len(),
+        2,
+        "refusals changed nothing"
+    );
+    nc_session_destroy(s);
+    assert_eq!(
+        effect_points(s, 2, e).err(),
+        Some(STALE),
+        "destroyed session"
+    );
+
+    // CREATE_POINT carries its one point; selection effects carry none.
+    let (p, _) = create(0);
+    let e = feed(p, &point(1, 0, [7.0, 8.0, 9.0])).unwrap().effect;
+    assert_eq!(effect_points(p, 1, e).unwrap(), [[7.0, 8.0, 9.0]]);
+    nc_session_destroy(p);
+    let selected = ["A"];
+    let r = refs(&selected);
+    let ctx = top(&r);
+    let (d, first) = create_delete(0, &ctx);
+    assert_eq!(
+        effect_points(d, 0, first.effect).unwrap(),
+        Vec::<[f64; 3]>::new()
+    );
+    nc_session_destroy(d);
+}
+
+// ------------------------------------------------------------------ Copy (#224)
+// MEASURED by driving the real Python `CopyCmd` in the Blender host on 2026-12-03.
+const COPY_OPTIONS: &str =
+    "( Vertical  InPlace  FromLastPoint=No  UseLastDistance=No  UseLastDirection=No ):";
+
+fn copy_prompt(base: &str) -> String {
+    format!("{base} {COPY_OPTIONS}")
+}
+
+#[test]
+fn copy_collects_every_destination_and_builds_them_on_enter() {
+    let selected = ["Point1", "Line1"];
+    let r = refs(&selected);
+    let ctx = top(&r);
+    let (s, first) = create_command(9, 4, &ctx);
+    assert_eq!(
+        (first.transition, first.prompt),
+        (
+            1,
+            copy_prompt("Point to copy from. Press Enter to use bounding box center")
+        )
+    );
+    let from = feed(s, &with_context(text(1, 4, "1,1,0"), &ctx)).unwrap();
+    assert_eq!(from.prompt, copy_prompt("Point to copy to"));
+    let one = feed(s, &with_context(text(2, 4, "6,1,0"), &ctx)).unwrap();
+    assert_eq!(
+        (one.transition, one.message.as_str(), one.prompt),
+        (
+            1,
+            "pick another point to copy to, or Enter to end",
+            copy_prompt("Point to copy to. Press Enter when done")
+        )
+    );
+    // A pick, then a relative point read from the previous TO point (OURS).
+    feed(s, &with_context(point(3, 4, [1.0, 1.0, 2.0]), &ctx)).unwrap();
+    feed(s, &with_context(text(4, 4, "r1,0,0"), &ctx)).unwrap();
+    let typo = feed(s, &with_context(text(5, 4, "x"), &ctx)).unwrap();
+    assert_eq!(typo.message, "'x' is not a number (unknown name: x)");
+    let e = feed(s, &with_context(input(6, 4, INPUT_ENTER), &ctx)).unwrap();
+    assert_eq!(
+        (e.transition, e.effect_kind),
+        (2, 9),
+        "NC_EFFECT_COPY_OBJECTS"
+    );
+    assert_eq!((e.point, e.effect_revision), ([5.0, 0.0, 0.0], 4));
+    assert_eq!(effect_names(s, 6, e.effect).unwrap(), ["Point1", "Line1"]);
+    assert_eq!(
+        effect_points(s, 6, e.effect).unwrap(),
+        [[5.0, 0.0, 0.0], [0.0, 0.0, 2.0], [1.0, 0.0, 2.0]]
+    );
+    let c = claim(s, 6, e.effect, 4).unwrap();
+    assert_eq!((c.effect_kind, c.point), (9, [5.0, 0.0, 0.0]));
+    let names = "Copy1, Copy2, Copy3, Copy4, Copy5, Copy6";
+    assert_eq!(
+        resolve(s, &outcome(6, e.effect, 4, OUTCOME_APPLIED, names)).unwrap_err(),
+        MALFORMED,
+        "a created copy must advance the revision"
+    );
+    assert_eq!(
+        resolve(
+            s,
+            &outcome(6, e.effect, 5, OUTCOME_APPLIED, &format!("{names}, Copy7"))
+        )
+        .unwrap_err(),
+        MALFORMED,
+        "no more copies than names x vectors"
+    );
+    assert_eq!(
+        resolve(s, &outcome(6, e.effect, 5, OUTCOME_APPLIED, "Copy1, ")).unwrap_err(),
+        MALFORMED,
+        "every copy has a name"
+    );
+    assert_eq!(
+        resolve(s, &outcome(6, e.effect, 5, OUTCOME_APPLIED, "")).unwrap_err(),
+        MALFORMED,
+        "nothing created must not advance the revision"
+    );
+    let done = resolve(s, &outcome(6, e.effect, 5, OUTCOME_APPLIED, names)).unwrap();
+    assert_eq!(
+        (done.transition, done.message),
+        (3, format!("Created 6 copy(ies): {names}"))
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn copy_without_destinations_ends_and_nothing_copied_stays_at_base() {
+    let selected = ["A"];
+    let r = refs(&selected);
+    let ctx = top(&r);
+    let (s, _) = create_command(9, 0, &ctx);
+    feed(s, &with_context(text(1, 0, "0,0,0"), &ctx)).unwrap();
+    let none = feed(s, &with_context(text(2, 0, "  "), &ctx)).unwrap();
+    assert_eq!(
+        (none.transition, none.effect, none.message.as_str()),
+        (4, 0, "Copy: no destination point given")
+    );
+    nc_session_destroy(s);
+    // A zero vector is a real copy in place (MEASURED); zero created resolves at base.
+    let (s, _) = create_command(9, 2, &ctx);
+    feed(s, &with_context(text(1, 2, "0,0,0"), &ctx)).unwrap();
+    feed(s, &with_context(text(2, 2, "0,0,0"), &ctx)).unwrap();
+    let e = feed(s, &with_context(input(3, 2, INPUT_ENTER), &ctx)).unwrap();
+    assert_eq!(effect_points(s, 3, e.effect).unwrap(), [[0.0; 3]]);
+    assert_eq!(
+        resolve(s, &outcome(3, e.effect, 3, OUTCOME_APPLIED, "")).unwrap_err(),
+        MALFORMED
+    );
+    let done = resolve(s, &outcome(3, e.effect, 2, OUTCOME_APPLIED, "")).unwrap();
+    assert_eq!(done.message, "Created 0 copy(ies): ");
+    nc_session_destroy(s);
+}
+
+#[test]
+fn copy_escape_cancels_with_destinations_collected() {
+    let selected = ["A"];
+    let r = refs(&selected);
+    let ctx = top(&r);
+    let (s, _) = create_command(9, 0, &ctx);
+    feed(s, &with_context(text(1, 0, "0,0,0"), &ctx)).unwrap();
+    feed(s, &with_context(text(2, 0, "1,0,0"), &ctx)).unwrap();
+    let esc = feed(s, &with_context(input(3, 0, INPUT_CANCEL), &ctx)).unwrap();
+    assert_eq!(
+        (esc.transition, esc.effect, esc.message.as_str()),
+        (4, 0, "Copy cancelled")
+    );
+    nc_session_destroy(s);
+    // Typed names with nothing selected, then an empty confirm cancels.
+    let (s, first) = create_command(9, 0, ptr::null());
+    assert_eq!(first.prompt, copy_prompt("Select objects to copy"));
+    let added = feed(s, &text(1, 0, "point1")).unwrap();
+    assert_eq!(
+        added.message,
+        "point1 added (1 so far) -- press Enter when done"
+    );
+    feed(s, &input(2, 0, INPUT_ENTER)).unwrap();
+    feed(s, &text(3, 0, "0,0,0")).unwrap();
+    feed(s, &text(4, 0, "0,0,1")).unwrap();
+    let e = feed(s, &input(5, 0, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        effect_names(s, 5, e.effect).unwrap(),
+        ["point1"],
+        "OURS: typed names honored"
+    );
+    nc_session_destroy(s);
+    let (s, _) = create_command(9, 0, ptr::null());
+    let empty = feed(s, &input(1, 0, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        (empty.transition, empty.message.as_str()),
+        (4, "Copy cancelled")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn copy_options_are_the_hosts_and_ambiguity_answers_natively() {
+    let selected = ["A"];
+    let r = refs(&selected);
+    let ctx = top(&r);
+    for (at_to, typed) in [
+        (false, "Vertical"),
+        (false, "v"),
+        (false, "InPlace"),
+        (false, "f"),
+        (true, "FromLastPoint=Yes"),
+        (true, "UseLastDistance"),
+        (true, "UseLastDirection=No"),
+    ] {
+        let (s, _) = create_command(9, 0, &ctx);
+        let mut request = 1;
+        if at_to {
+            feed(s, &with_context(text(1, 0, "0,0,0"), &ctx)).unwrap();
+            feed(s, &with_context(text(2, 0, "1,0,0"), &ctx)).unwrap();
+            request = 3;
+        }
+        assert_eq!(
+            feed(s, &with_context(text(request, 0, typed), &ctx)).err(),
+            Some(UNSUPPORTED),
+            "{typed}"
+        );
+        // Unchanged: the same request is accepted afterwards.
+        feed(s, &with_context(text(request, 0, "0,0,0"), &ctx)).unwrap();
+        nc_session_destroy(s);
+    }
+    let (s, _) = create_command(9, 0, &ctx);
+    let ambiguous = feed(s, &with_context(text(1, 0, "Use"), &ctx)).unwrap();
+    assert_eq!(
+        ambiguous.message,
+        "'Use' is ambiguous (UseLastDistance, UseLastDirection)"
+    );
+    nc_session_destroy(s);
+}
+
+// ------------------------------------------- Rotate (#225), Scale (#226), Mirror (#227)
+// MEASURED by driving the real Python RotateCmd/ScaleCmd/MirrorCmd in the Blender host on
+// 2026-12-03; every matrix below is Python's own `_compute` result, written as hex floats.
+fn hex(s: &str) -> f64 {
+    let (neg, body) = s.strip_prefix('-').map_or((false, s), |b| (true, b));
+    let body = body.strip_prefix("0x").unwrap();
+    let (mantissa, exp) = body.split_once('p').unwrap();
+    let (int, frac) = mantissa.split_once('.').unwrap();
+    let mut v = int.parse::<u64>().unwrap() as f64;
+    let mut scale = 1.0 / 16.0;
+    for c in frac.chars() {
+        v += c.to_digit(16).unwrap() as f64 * scale;
+        scale /= 16.0;
+    }
+    let v = v * 2f64.powi(exp.parse::<i32>().unwrap());
+    if neg {
+        -v
+    } else {
+        v
+    }
+}
+
+fn columns(m: [[&str; 3]; 4]) -> Vec<[f64; 3]> {
+    m.iter()
+        .map(|c| [hex(c[0]), hex(c[1]), hex(c[2])])
+        .collect()
+}
+
+const ZERO: &str = "0x0.0p+0";
+const ONE: &str = "0x1.0p+0";
+
+/// Drive a transform command over `lines` with "P" preselected; the reply to the last.
+fn transform(command: u32, lines: &[&str]) -> (SessionHandle, Seen) {
+    let selected = ["P"];
+    let r = refs(&selected);
+    let ctx = top(&r);
+    let (s, _) = create_command(command, 3, &ctx);
+    let mut last = None;
+    for (i, line) in lines.iter().enumerate() {
+        last = Some(feed(s, &with_context(text(i as u64 + 1, 3, line), &ctx)).unwrap());
+    }
+    (s, last.unwrap())
+}
+
+#[test]
+fn transform_matrices_are_pythons_exactly() {
+    type Case<'a> = (u32, &'a [&'a str], [[&'a str; 3]; 4]);
+    let cases: [Case; 10] = [
+        // 131 degrees: math.radians(131) = 131 * (pi / 180) differs from 131 * pi / 180.
+        (
+            10,
+            &["1,1,0", "131"],
+            [
+                ["-0x1.4fe6f81384fd3p-1", "0x1.82694b4a11c38p-1", ZERO],
+                ["-0x1.82694b4a11c38p-1", "-0x1.4fe6f81384fd3p-1", ZERO],
+                [ZERO, ZERO, ONE],
+                ["0x1.349410d765b03p+1", "0x1.cd7dacc97339bp-1", ZERO],
+            ],
+        ),
+        (
+            10,
+            &["1,1,0", "30"],
+            [
+                ["0x1.bb67ae8584cabp-1", "0x1.fffffffffffffp-2", ZERO],
+                ["-0x1.fffffffffffffp-2", "0x1.bb67ae8584cabp-1", ZERO],
+                [ZERO, ZERO, ONE],
+                ["0x1.4498517a7b354p-1", "-0x1.76cf5d0b09954p-2", ZERO],
+            ],
+        ),
+        (
+            10,
+            &["1,1,0", "2,1,0", "1,3,0"],
+            [
+                ["0x1.1a62633145c07p-54", ONE, ZERO],
+                ["-0x1.0p+0", "0x1.1a62633145c07p-54", ZERO],
+                [ZERO, ZERO, ONE],
+                ["0x1.0p+1", ZERO, ZERO],
+            ],
+        ),
+        (
+            10,
+            &["0.5,-0.25,2", "1e-3"],
+            [
+                ["0x1.fffffffeb111dp-1", "0x1.24d15211536dbp-16", ZERO],
+                ["-0x1.24d15211536dbp-16", "0x1.fffffffeb111dp-1", ZERO],
+                [ZERO, ZERO, ONE],
+                ["-0x1.24d0032320000p-18", "-0x1.24d1a5cce0000p-17", ZERO],
+            ],
+        ),
+        (
+            11,
+            &["1,2,0", "2.5"],
+            [
+                ["0x1.4p+1", ZERO, ZERO],
+                [ZERO, "0x1.4p+1", ZERO],
+                [ZERO, ZERO, "0x1.4p+1"],
+                ["-0x1.8p+0", "-0x1.8p+1", ZERO],
+            ],
+        ),
+        (
+            11,
+            &["1,2,0", "3,2,0", "7"],
+            [
+                ["0x1.cp+1", ZERO, ZERO],
+                [ZERO, "0x1.cp+1", ZERO],
+                [ZERO, ZERO, "0x1.cp+1"],
+                ["-0x1.4p+1", "-0x1.4p+2", ZERO],
+            ],
+        ),
+        (
+            11,
+            &["1,2,0", "3,2,0", "1,6,0"],
+            [
+                ["0x1.0p+1", ZERO, ZERO],
+                [ZERO, "0x1.0p+1", ZERO],
+                [ZERO, ZERO, "0x1.0p+1"],
+                ["-0x1.0p+0", "-0x1.0p+1", ZERO],
+            ],
+        ),
+        (
+            11,
+            &["0,0,0", "0.3"],
+            [
+                ["0x1.3333333333333p-2", ZERO, ZERO],
+                [ZERO, "0x1.3333333333333p-2", ZERO],
+                [ZERO, ZERO, "0x1.3333333333333p-2"],
+                [ZERO, ZERO, ZERO],
+            ],
+        ),
+        (
+            12,
+            &["0,0,0", "1,1,0"],
+            [
+                ["0x1.0p-52", "0x1.ffffffffffffep-1", ZERO],
+                ["0x1.ffffffffffffep-1", "0x1.0p-52", ZERO],
+                [ZERO, ZERO, ONE],
+                [ZERO, ZERO, ZERO],
+            ],
+        ),
+        (
+            12,
+            &["0.3,0.7,0", "2.1,-1.9,0"],
+            [
+                ["-0x1.6872b020c49b4p-2", "-0x1.df3b645a1cac0p-1", ZERO],
+                ["-0x1.df3b645a1cac0p-1", "0x1.6872b020c49b8p-2", ZERO],
+                [ZERO, ZERO, ONE],
+                ["0x1.0f9096bb98c7dp+0", "0x1.780346dc5d639p-1", ZERO],
+            ],
+        ),
+    ];
+    for (command, lines, want) in cases {
+        let (s, e) = transform(command, lines);
+        let kind = if command == 12 { 11 } else { 10 };
+        assert_eq!((e.transition, e.effect_kind), (2, kind), "{lines:?}");
+        let points = effect_points(s, e.request, e.effect).unwrap();
+        let bits = |v: &[[f64; 3]]| v.iter().flatten().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(
+            bits(&points[..4]),
+            bits(&columns(want)),
+            "{command} {lines:?}"
+        );
+        assert_eq!(effect_names(s, e.request, e.effect).unwrap(), ["P"]);
+        if command == 10 {
+            assert_eq!(points.len(), 5, "Rotate's centre follows the matrix");
+        }
+        nc_session_destroy(s);
+    }
+}
+
+#[test]
+fn transform_prompts_refusals_and_outcomes_match_python() {
+    // Prompts (MEASURED), the added second reference step and its Enter.
+    let selected = ["P"];
+    let r = refs(&selected);
+    let ctx = top(&r);
+    for (command, first, rest) in [
+        (
+            10,
+            "Center of rotation ( Copy=No  UseLastCenter ):",
+            "Angle or first reference point ( Copy=No  UseLastCenter ):",
+        ),
+        (
+            11,
+            "Base point. Press Enter for automatic. ( Copy=No  Rigid=No  SubCrv ):",
+            "Scale factor or first reference point ( Copy=No  Rigid=No  SubCrv ):",
+        ),
+        (
+            12,
+            "Start of mirror plane ( 3Point  Copy=Yes  XAxis  YAxis  ZAxis  Object  SubCrv ):",
+            "End of mirror plane ( 3Point  Copy=Yes  XAxis  YAxis  ZAxis  Object  SubCrv ):",
+        ),
+    ] {
+        let (s, begin) = create_command(command, 0, &ctx);
+        assert_eq!(begin.prompt, first);
+        assert_eq!(
+            feed(s, &with_context(text(1, 0, "1,1,0"), &ctx))
+                .unwrap()
+                .prompt,
+            rest
+        );
+        nc_session_destroy(s);
+    }
+    let (s, second) = transform(10, &["1,1,0", "2,1,0"]);
+    assert_eq!(
+        (
+            second.transition,
+            second.message.as_str(),
+            second.prompt.as_str()
+        ),
+        (1, "", "Second reference point ( Copy=No  UseLastCenter ):")
+    );
+    let typo = feed(s, &with_context(text(3, 3, "5"), &top(&refs(&["P"])))).unwrap();
+    assert!(typo
+        .message
+        .starts_with("a bare number is a distance constraint"));
+    let cancel = feed(s, &input(4, 3, INPUT_ENTER)).unwrap();
+    assert_eq!(
+        (cancel.transition, cancel.message.as_str()),
+        (4, "Rotate cancelled")
+    );
+    nc_session_destroy(s);
+    // Refusals end the command with Python's words; nothing is effected.
+    for (command, lines, message) in [
+        (
+            11,
+            &["1,2,0", "0"][..],
+            "Scale: a scale factor of 0 would collapse the objects to a point",
+        ),
+        (
+            11,
+            &["1,2,0", "1,2,0", "3,3,0"][..],
+            "Scale: the first reference point is at the base point",
+        ),
+        (
+            11,
+            &["1,2,0", "3,2,0", "0"][..],
+            "Scale: a scale factor of 0 would collapse the objects to a point",
+        ),
+        (
+            10,
+            &["1,1,0", "1,1,5", "2,2,0"][..],
+            "Rotate: a reference point lies on the rotation axis",
+        ),
+        (
+            12,
+            &["1,1,0", "1,1,5"][..],
+            "Mirror: those points do not define a mirror plane",
+        ),
+    ] {
+        let (s, done) = transform(command, lines);
+        assert_eq!(
+            (done.transition, done.effect, done.message.as_str()),
+            (4, 0, message)
+        );
+        nc_session_destroy(s);
+    }
+    // Options the host performs are Unsupported (unchanged); declared ones refuse natively.
+    for (command, typed, at_step) in [
+        (10, "c", 0),
+        (10, "UseLastCenter", 0),
+        (10, "Copy=Yes", 1),
+        (11, "r", 0),
+        (11, "Copy", 1),
+        (12, "3Point", 0),
+        (12, "c", 0),
+        (12, "x", 1),
+        (12, "y", 0),
+        (12, "z", 0),
+        (12, "Object", 0),
+    ] {
+        let (s, _) = create_command(command, 0, &ctx);
+        let mut request = 1;
+        if at_step == 1 {
+            feed(s, &with_context(text(1, 0, "1,1,0"), &ctx)).unwrap();
+            request = 2;
+        }
+        assert_eq!(
+            feed(s, &with_context(text(request, 0, typed), &ctx)).err(),
+            Some(UNSUPPORTED),
+            "{command} {typed}"
+        );
+        nc_session_destroy(s);
+    }
+    for (command, name) in [(11, "Scale"), (12, "Mirror")] {
+        let (s, _) = create_command(command, 0, &ctx);
+        let r = feed(s, &with_context(text(1, 0, "s"), &ctx)).unwrap();
+        assert_eq!(
+            r.message,
+            format!("{name}: the SubCrv option is not implemented yet")
+        );
+        nc_session_destroy(s);
+    }
+    // Enter at Scale's factor step takes the host's last factor: Unsupported, unchanged.
+    let (s, _) = create_command(11, 0, &ctx);
+    feed(s, &with_context(text(1, 0, "1,2,0"), &ctx)).unwrap();
+    assert_eq!(
+        feed(s, &with_context(input(2, 0, INPUT_ENTER), &ctx)).err(),
+        Some(UNSUPPORTED)
+    );
+    assert_eq!(
+        feed(s, &with_context(text(2, 0, " "), &ctx)).err(),
+        Some(UNSUPPORTED)
+    );
+    nc_session_destroy(s);
+    // Outcomes: in-place transforms resolve by count, Mirror's copies by names.
+    for (command, text_, revision, message) in [
+        (10, "1", 3, "Rotated 1 object(s)"),
+        (11, "1", 3, "Scaled 1 object(s)"),
+        (12, "Mirror1", 4, "Mirrored 1 copy(ies): Mirror1"),
+    ] {
+        let lines: &[&str] = if command == 10 {
+            &["1,1,0", "30"]
+        } else if command == 11 {
+            &["1,2,0", "2"]
+        } else {
+            &["0,0,0", "1,1,0"]
+        };
+        let (s, e) = transform(command, lines);
+        assert_eq!(
+            resolve(
+                s,
+                &outcome(
+                    e.request,
+                    e.effect,
+                    revision,
+                    OUTCOME_APPLIED,
+                    if command == 12 {
+                        "Mirror1, Mirror2"
+                    } else {
+                        "2"
+                    }
+                )
+            )
+            .unwrap_err(),
+            MALFORMED,
+            "no more than one per name"
+        );
+        let done = resolve(
+            s,
+            &outcome(e.request, e.effect, revision, OUTCOME_APPLIED, text_),
+        )
+        .unwrap();
+        assert_eq!((done.transition, done.message.as_str()), (3, message));
+        nc_session_destroy(s);
+    }
+}

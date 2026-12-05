@@ -15,6 +15,15 @@ _Static_assert(sizeof(NcEffectResult) == 56, "effect result");
 _Static_assert(sizeof(NcReply) == 128, "reply");
 _Static_assert(sizeof(NcClaim) == 72, "claim");
 _Static_assert(sizeof(NcEffectNames) == 56, "effect names");
+_Static_assert(sizeof(NcCatalogConfig) == 24, "catalog config");
+_Static_assert(sizeof(NcCatalogEntry) == 96, "catalog entry");
+_Static_assert(sizeof(NcCatalogAlias) == 64, "catalog alias");
+_Static_assert(sizeof(NcControllerRequest) == 56, "controller request");
+_Static_assert(sizeof(NcControllerOutcome) == 40, "controller outcome");
+_Static_assert(sizeof(NcControllerAction) == 72, "controller action");
+_Static_assert(sizeof(NcEffectPoints) == 48, "effect points");
+_Static_assert(sizeof(NcSelectionObject) == 80, "selection object");
+_Static_assert(sizeof(NcSelectionRequest) == 168, "selection request");
 
 static char prompt[128], message[128];
 
@@ -137,6 +146,123 @@ int main(void) {
     CHECK(memcmp(message, "Deleted 2 object(s)", r.message_len) == 0);
     CHECK(nc_session_destroy(created.session) == NC_OK);
     CHECK(nc_session_count() == 0);
+
+    /* Catalog (#204): Move is native only once the adapter is reported enabled. */
+    char key[32], cname[32], reason[64];
+    NcCatalogEntry entry;
+    memset(&entry, 0, sizeof entry);
+    entry.version = NC_ABI_VERSION;
+    entry.size = sizeof entry;
+    entry.key = (uint8_t *)key;
+    entry.key_capacity = sizeof key;
+    entry.name = (uint8_t *)cname;
+    entry.name_capacity = sizeof cname;
+    entry.reason = (uint8_t *)reason;
+    entry.reason_capacity = sizeof reason;
+    CHECK(nc_catalog_count() == 192);
+    CHECK(nc_catalog_resolve((const uint8_t *)"m", 1, &entry) == NC_OK);
+    CHECK(entry.executor == NC_EXECUTOR_HOST && entry.key_len == 4 && memcmp(key, "move", 4) == 0);
+    NcCatalogConfig cfg = {NC_ABI_VERSION, sizeof cfg, 1, 7,
+                           {NC_PROVIDER_IMPORT, NC_PROVIDER_SURFACE, NC_PROVIDER_FILE, NC_PROVIDER_PRINT,
+                            NC_PROVIDER_EXPORT, NC_PROVIDER_DISPLAY, NC_PROVIDER_LAYER, 0}};
+    CHECK(nc_catalog_configure(&cfg) == NC_OK);
+    CHECK(nc_catalog_resolve((const uint8_t *)"m", 1, &entry) == NC_OK);
+    CHECK(entry.executor == NC_EXECUTOR_NATIVE && entry.command == NC_COMMAND_MOVE && entry.index == 33);
+    CHECK(nc_catalog_resolve((const uint8_t *)"Torus", 5, &entry) == NC_OK);
+    CHECK(entry.executor == NC_EXECUTOR_UNAVAILABLE && entry.provider == NC_PROVIDER_SOLID);
+    CHECK(nc_catalog_resolve((const uint8_t *)"bxo", 3, &entry) == NC_NOT_FOUND);
+    /* the module that did not load follows the reported ones */
+    CHECK(nc_catalog_entry(191, &entry) == NC_OK && entry.name_len == 7 && memcmp(cname, "Pyramid", 7) == 0);
+    CHECK(entry.executor == NC_EXECUTOR_UNAVAILABLE && entry.reason_len > 0);
+    CHECK(nc_catalog_entry(192, &entry) == NC_NOT_FOUND);
+    char options[32], amessage[96];
+    NcCatalogAlias alias;
+    memset(&alias, 0, sizeof alias);
+    alias.version = NC_ABI_VERSION;
+    alias.size = sizeof alias;
+    alias.options = (uint8_t *)options;
+    alias.options_capacity = sizeof options;
+    alias.message = (uint8_t *)amessage;
+    alias.message_capacity = sizeof amessage;
+    CHECK(nc_catalog_alias((const uint8_t *)"zsa", 3, &alias) == NC_OK);
+    CHECK(alias.implemented == 1 && alias.prefix == '\'' && alias.options_len == 12 && memcmp(options, "All Selected", 12) == 0);
+    cfg.providers[7] = NC_PROVIDER_IMPORT; /* past provider_count: must be zero */
+    CHECK(nc_catalog_configure(&cfg) == NC_MALFORMED);
+
+    /* Controller (#206): "-Units" runs the command line, never the dialog. */
+    char atext[96], akey[32];
+    NcControllerAction act;
+    memset(&act, 0, sizeof act);
+    act.version = NC_ABI_VERSION;
+    act.size = sizeof act;
+    act.text = (uint8_t *)atext;
+    act.text_capacity = sizeof atext;
+    act.key = (uint8_t *)akey;
+    act.key_capacity = sizeof akey;
+    NcControllerRequest req = {NC_ABI_VERSION, sizeof req, NC_REQUEST_LINE, 0, 0, 0,
+                               (const uint8_t *)"-Units", 6, NULL, 0};
+    CHECK(nc_controller_begin(&req, &act) == NC_OK);
+    CHECK(act.kind == NC_ACTION_CREATE && act.key_len == 5 && memcmp(akey, "units", 5) == 0);
+    NcControllerOutcome ack = {NC_ABI_VERSION, sizeof ack, NC_OUTCOME_ACK, 0, 0, 0, NULL, 0};
+    CHECK(nc_controller_report(&ack, &act) == NC_OK && act.kind == NC_ACTION_REPEAT);
+    CHECK(nc_controller_report(&ack, &act) == NC_OK && act.kind == NC_ACTION_BEGIN);
+    NcControllerOutcome step = {NC_ABI_VERSION, sizeof step, NC_OUTCOME_STEP, 1, 0, 0,
+                                (const uint8_t *)"Units set", 9};
+    CHECK(nc_controller_report(&step, &act) == NC_OK && act.kind == NC_ACTION_LOG);
+    CHECK(act.text_len == 9 && memcmp(atext, "Units set", 9) == 0);
+    CHECK(nc_controller_report(&ack, &act) == NC_OK && act.kind == NC_ACTION_CLEAR);
+    CHECK(nc_controller_report(&ack, &act) == NC_OK && act.kind == NC_ACTION_DONE);
+    CHECK(nc_controller_report(&ack, &act) == NC_STALE);
+    /* Line (#219): two typed points become one CREATE_LINE effect whose points are
+     * read separately; the claim's point is the start. */
+    NcSessionConfig lining = {NC_ABI_VERSION, sizeof lining, NC_COMMAND_LINE, 0, 3, NULL};
+    r = reply();
+    created = nc_session_create(&lining, &r);
+    CHECK(created.status == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    const char *ends[2] = {"1,2,3", "4,6,3"};
+    for (int i = 0; i < 2; ++i) {
+        memset(&input, 0, sizeof input);
+        input.version = NC_ABI_VERSION;
+        input.size = sizeof input;
+        input.request = (uint64_t)i + 1;
+        input.document_revision = 3;
+        input.kind = NC_INPUT_TEXT;
+        input.text = (const uint8_t *)ends[i];
+        input.text_len = strlen(ends[i]);
+        r = reply();
+        CHECK(nc_session_feed(created.session, &input, &r) == NC_OK);
+    }
+    CHECK(r.transition == NC_TRANSITION_EFFECT && r.effect_kind == NC_EFFECT_CREATE_LINE);
+    double ends_out[2][3];
+    NcEffectPoints points;
+    memset(&points, 0, sizeof points);
+    points.version = NC_ABI_VERSION;
+    points.size = sizeof points;
+    points.request = 2;
+    points.effect = r.effect;
+    points.points = ends_out;
+    points.points_capacity = 2;
+    CHECK(nc_session_effect_points(created.session, &points) == NC_OK && points.count == 2);
+    CHECK(ends_out[0][0] == 1.0 && ends_out[0][1] == 2.0 && ends_out[0][2] == 3.0);
+    CHECK(ends_out[1][0] == 4.0 && ends_out[1][1] == 6.0 && ends_out[1][2] == 3.0);
+    CHECK(nc_session_destroy(created.session) == NC_OK);
+    CHECK(nc_session_count() == 0);
+
+    /* Selection (#223): SelAll takes the visible line, never the hidden one. */
+    NcSelectionObject objs[2] = {{(const uint8_t *)"L1", 2, NC_OBJECT_CURVE, 0, 0, 0, NULL, 0, NULL, 0, NULL, 0},
+                                 {(const uint8_t *)"H", 1, NC_OBJECT_CURVE, NC_OBJECT_HIDDEN, 0, 0, NULL, 0, NULL, 0, NULL, 0}};
+    uint32_t rows[2];
+    NcSelectionRequest sel;
+    memset(&sel, 0, sizeof sel);
+    sel.version = NC_ABI_VERSION;
+    sel.size = sizeof sel;
+    sel.command = NC_SELECT_ALL;
+    sel.objects = objs;
+    sel.object_count = 2;
+    sel.rows = rows;
+    sel.rows_capacity = 2;
+    CHECK(nc_selection_compute(&sel) == NC_OK && sel.rows_len == 1 && rows[0] == 0);
+    CHECK(sel.apply == NC_APPLY_VIEWPORT);
     puts("command-core C ABI witness: ok");
     return 0;
 }

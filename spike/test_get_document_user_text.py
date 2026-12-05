@@ -23,9 +23,9 @@ def load(name, rel):
 
 
 for module_name in ["cplane", "bridge", "gumball", "osnap", "coords", "options",
-                    "undo", "sel_commands", "divide", "project", "extend",
+                    "undo", "divide", "project", "extend",
                     "named_cplanes", "isolate_state", "selection_state",
-                    "property_select", "user_text"]:
+                    "user_text"]:
     load("narwhal3d." + module_name, "narwhal3d/" + module_name + ".py")
 load("narwhal3d.model", "narwhal3d/model.py")
 commands = load("narwhal3d.commands", "narwhal3d/commands.py")

@@ -53,8 +53,10 @@ class ConsumerTests(unittest.TestCase):
         # Golden normalized AST digest measured from 50267dd6 before retirement.
         # Retains whole-file lease coverage without requiring Git/retired source.
         # Re-pinned once, deliberately: NEVER_REPEAT (Undo/Redo/Delete never become the
-        # repeat target) was added to state.py at the user's request. Any OTHER change
-        # to state.py still fails here.
+        # repeat target) was added to state.py at the user's request. Re-pinned again
+        # for #204/#206: name resolution and the command-line policy (start_command,
+        # feed_line, nesting, cancel) moved to native/command_core and state.py now only
+        # performs the native controller's actions. Any OTHER change still fails here.
         tree = ast.parse((ROOT / 'narwhal3d/state.py').read_text())
         def normalized(tree):
             tree.body = [n for n in tree.body if not (isinstance(n, ast.ImportFrom) and n.module == 'command_transcript')]
@@ -66,7 +68,7 @@ class ConsumerTests(unittest.TestCase):
             init.body = [n for n in init.body if not history_assignment(n)]
             return ast.dump(tree, include_attributes=False)
         self.assertEqual(hashlib.sha256(normalized(tree).encode()).hexdigest(),
-                         '874b1911394eff29938cd9f3d971215bff394dae04bb758283dd22c43be5f32b')
+                         '00fdd92d93f528194e46285d4db15a88469c6457078ac0f7d147fdd3ebfbf3ec')
 
     def test_visible_completion_and_recent_bug_context(self):
         st = self.st
@@ -90,7 +92,8 @@ class ConsumerTests(unittest.TestCase):
         tree = ast.parse((ROOT / 'narwhal3d/ui.py').read_text())
         target = None
         for node in ast.walk(tree):
-            if isinstance(node, ast.If) and isinstance(node.test, ast.BoolOp) and 'UP_ARROW' in ast.unparse(node.test):
+            # The Up-arrow branch is selected by the Rust console route (#211), not the raw event.
+            if isinstance(node, ast.If) and ast.unparse(node.test) == 'console.action == shell_input.UP':
                 if any(isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'prev' for t in n.targets) for n in node.body):
                     target = node
                     break

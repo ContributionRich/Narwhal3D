@@ -4,10 +4,17 @@
 //! and no panic unwinds into the caller. Sessions are generation-checked handles
 //! into one bounded registry; independent sessions never share state. See
 //! `include/command_core.h` for the exact contract and `README.md` for its scope.
+pub mod catalog;
+pub mod catalog_abi;
+pub mod controller;
+pub mod controller_abi;
 pub mod engine;
 pub mod protocol;
+pub mod selection;
 pub mod text;
 
+pub use catalog_abi::*;
+pub use controller_abi::*;
 use engine::{CommandId, Error, Input, Outcome, Reply, Session, MAX_TEXT};
 use protocol::{CPlane, Context};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -147,6 +154,20 @@ pub struct NamesRecord {
     pub names: *mut u8,
     pub names_capacity: usize,
     pub names_len: usize,
+}
+
+/// In: request, effect, points_capacity (room for that many {x,y,z}). Out: count
+/// (always, also on CAPACITY) and, on OK, `count` points copied to `points`.
+#[repr(C)]
+pub struct PointsRecord {
+    pub version: u32,
+    pub size: u32,
+    pub request: u64,
+    pub effect: u64,
+    pub count: u32,
+    pub reserved: u32,
+    pub points: *mut [f64; 3],
+    pub points_capacity: usize,
 }
 
 #[repr(C)]
@@ -342,8 +363,11 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
             out.effect_kind = effect.kind() as u32;
             out.effect = effect.id;
             out.effect_revision = effect.base_revision;
-            out.point = match effect.payload {
-                engine::Payload::CreatePoint(p) | engine::Payload::TranslateObjects(_, p) => p,
+            out.point = match &effect.payload {
+                engine::Payload::CreatePoint(p)
+                | engine::Payload::TranslateObjects(_, p)
+                | engine::Payload::CreateLine(p, _) => *p,
+                engine::Payload::CopyObjects(_, vectors) => vectors[0],
                 _ => [0.0; 3],
             };
         }
@@ -598,13 +622,18 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             .session
             .claim(request, effect, revision)
             .map_err(code)?;
-        let point = match pending.payload {
-            engine::Payload::CreatePoint(p) | engine::Payload::TranslateObjects(_, p) => p,
+        let point = match &pending.payload {
+            engine::Payload::CreatePoint(p)
+            | engine::Payload::TranslateObjects(_, p)
+            | engine::Payload::CreateLine(p, _) => *p,
+            engine::Payload::CopyObjects(_, vectors) => vectors[0],
             engine::Payload::DeleteObjects(_)
             | engine::Payload::HideObjects(_)
             | engine::Payload::LockObjects(_)
             | engine::Payload::ShowHidden
-            | engine::Payload::UnlockLocked => [0.0; 3],
+            | engine::Payload::UnlockLocked
+            | engine::Payload::TransformObjects(..)
+            | engine::Payload::CopyTransformed(..) => [0.0; 3],
             // A Rust-only effect can never reach the C ABI.
             engine::Payload::Execute(_) => return Err(FAILED),
         };
@@ -660,6 +689,47 @@ pub unsafe extern "C" fn nc_session_effect_names(
         if !bytes.is_empty() {
             // SAFETY: capacity checked above; the caller guarantees the buffer.
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), record.names, bytes.len()) };
+        }
+        OK
+    })
+}
+
+/// # Safety
+/// See `include/command_core.h`.
+#[no_mangle]
+pub unsafe extern "C" fn nc_session_effect_points(
+    session: SessionHandle,
+    points: *mut PointsRecord,
+) -> i32 {
+    let Some(record) = points.as_mut() else {
+        return MALFORMED;
+    };
+    if let Err(status) = header_ok(
+        record.version,
+        record.size,
+        std::mem::size_of::<PointsRecord>(),
+    ) {
+        return status;
+    }
+    if record.reserved != 0 || (record.points.is_null() && record.points_capacity != 0) {
+        return MALFORMED;
+    }
+    let (request, effect) = (record.request, record.effect);
+    guarded(FAILED, |registry| {
+        let Some(entry) = registry.get(session) else {
+            return STALE;
+        };
+        let points = match entry.session.effect_points(request, effect) {
+            Ok(points) => points,
+            Err(error) => return code(error),
+        };
+        record.count = points.len() as u32;
+        if points.len() > record.points_capacity {
+            return CAPACITY;
+        }
+        if !points.is_empty() {
+            // SAFETY: capacity checked above; the caller guarantees the buffer.
+            unsafe { std::ptr::copy_nonoverlapping(points.as_ptr(), record.points, points.len()) };
         }
         OK
     })

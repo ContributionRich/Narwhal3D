@@ -1,0 +1,19 @@
+[package]
+name = "narwhal-document-mirror"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Stage-1 native document mirror policy: semantic digests, compare and publication plans"
+
+[lib]
+name = "narwhal_document_mirror"
+path = "src/lib.rs"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+sha2 = "=0.10.9"
+
+[profile.release]
+codegen-units = 1

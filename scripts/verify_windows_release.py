@@ -36,7 +36,14 @@ APPLICATION_CORE_EXPORTS = (
     # Native command sessions (native/command_core), linked into this library.
     "nc_abi_version", "nc_session_count", "nc_session_create",
     "nc_session_destroy", "nc_session_feed", "nc_session_resolve",
-    "nc_session_claim", "nc_session_effect_names",
+    "nc_session_claim", "nc_session_effect_names", "nc_session_effect_points",
+    # Command catalog (#204): exports 10-14.
+    "nc_catalog_configure", "nc_catalog_count", "nc_catalog_entry",
+    "nc_catalog_resolve", "nc_catalog_alias",
+    # Command controller (#206): exports 15-16.
+    "nc_controller_begin", "nc_controller_report",
+    # Selection family (#223): exports 17-18.
+    "nc_selection_compute", "nc_selection_report",
 )
 APPLICATION_CORE_REGISTRY_ABI = 1
 APPLICATION_CORE_OBSERVATION_ABI = 1

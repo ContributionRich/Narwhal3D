@@ -36,6 +36,20 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/src/protocol.rs",
     "native/command_core/src/text.rs",
     "native/command_core/tests/protocol.rs",
+    "native/command_core/src/catalog.rs",
+    "native/command_core/src/controller.rs",
+    "native/command_core/tests/catalog.rs",
+    "native/command_core/tests/controller.rs",
+    "native/command_core/tests/data/command_registry_base.tsv",
+    "native/command_core/tests/data/command_registry_final.tsv",
+    "native/command_core/tests/data/command_aliases.tsv",
+    "native/command_core/tests/data/command_resolution.tsv",
+    "native/command_core/src/catalog_abi.rs",
+    "native/command_core/tests/catalog_abi.rs",
+    "native/command_core/src/controller_abi.rs",
+    "native/command_core/tests/controller_abi.rs",
+    "native/command_core/src/selection.rs",
+    "native/command_core/tests/selection.rs",
 ];
 
 const COMPLETENESS_SOURCES: &[&str] = &[

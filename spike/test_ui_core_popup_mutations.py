@@ -126,17 +126,21 @@ def failure_mutations():
     test = [sys.executable, '-B', str(ROOT / 'spike/test_ui_core_popup_failure.py')]
     mutants = [
         ('identity', 'shell_popup.py', 'if _model is model:', 'if True:'),
-        ('pending_guards', 'shell_popup.py', '_failure_releases.update(releases)', 'pass'),
-        ('failing_press', 'shell_popup.py', 'releases.add(event.type)', 'pass'),
-        ('one_shot_release', 'shell_popup.py', '_failure_releases.discard(event.type)', 'pass'),
-        ('release_in_flight', 'shell_popup.py', 'releases.discard(event.type)', 'pass'),
+        ('pending_guards', 'shell_popup.py', '_failure_releases.adopt(releases, event, was_open)', 'pass'),
+        ('failing_press', 'shell_popup.py', '_detach_failed(model, releases, exc, event, was_open)', '_detach_failed(model, releases, exc, event, False)'),
+        ('one_shot_release', 'shell_popup.py', 'guarded = _failure_releases.filter(event.type, event.value)', "guarded = _failure_releases.filter(event.type, 'PRESS')"),
+        ('release_in_flight', 'shell_popup.py', '_detach_failed(model, releases, exc, event, was_open)', '_detach_failed(model, releases, exc, None, was_open)'),
         ('native_guard_snapshot', 'shell_popup.py', 'releases = set(model._releases)', 'releases = set()'),
         ('draw_handler', 'shell_popup.py', '_safe_draw(bpy.context)', 'draw(bpy.context)'),
         ('window_draw_handler', 'shell_popup.py', '_safe_draw(bpy.context, window_level=True)', 'draw(bpy.context, window_level=True)'),
-        ('event_escapes', 'shell_popup.py', '_detach_failed(model, releases, exc)\n        return True', 'raise'),
-        ('failure_clickthrough', 'shell_popup.py', '_detach_failed(model, releases, exc)\n        return True', '_detach_failed(model, releases, exc)\n        return False'),
+        ('event_escapes', 'shell_popup.py', '_detach_failed(model, releases, exc, event, was_open)\n        return True', 'raise'),
+        ('failure_clickthrough', 'shell_popup.py', '_detach_failed(model, releases, exc, event, was_open)\n        return True', '_detach_failed(model, releases, exc, event, was_open)\n        return False'),
+        ('escrow_not_cleared_on_window_change', 'shell_popup.py', '    if _window != window:\n        _failure_releases.clear()', '    if False:\n        pass'),
         ('report', 'shell_popup.py', 'ui.app_state.log(message)', 'pass'),
         ('row_bound', 'native_popup.py', 'if start + len(copied) >= MAX_ROWS:', 'if False:'),
+        ('escrow_filter_disabled', 'native_popup.py', 'return bool(self._handle and _guard_call(self._fn, self._handle, 2, key, value))', 'return False'),
+        ('escrow_clear_noop', 'native_popup.py', '            _guard_call(self._fn, self._handle, 4)', '            pass'),
+        ('escrow_drops_open_flag', 'native_popup.py', "int(bool(was_open)))", "0)"),
     ]
     receipts = []
     def run(name):

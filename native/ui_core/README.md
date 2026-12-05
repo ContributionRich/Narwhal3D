@@ -11,7 +11,7 @@ policies, and the AppState integration. Historical fallback/handover receipts in
 those documents do not override the current mandatory-native application policy.
 Editor ABI 1 / State88 and the unqualified editor-layout paths below are unchanged.
 
-The source/package contract requires all 20 editor/popup/transcript/content exports.
+The source/package contract requires all 25 editor/popup/transcript/content/route/modal exports.
 Source integration, ABI checks and focused receipts are not final installed-runtime,
 cross-platform GUI or release acceptance. Those require matching source inventories
 and their own qualification. Editing this README changes the source inventory and
@@ -212,8 +212,12 @@ No production UI ABI or exports change.
 ## Required authored UI content
 
 Content/menu ownership adds `narwhal_ui_content_abi` and
-`narwhal_ui_content_read` (content ABI1): **20 total exports**, retaining all
+`narwhal_ui_content_read` (content ABI1): 20 exports, retaining all
 18 editor/popup/transcript exports and their existing ABI/lifetime contracts.
+Command-line modal routing adds `narwhal_ui_route_abi` and
+`narwhal_ui_route_console` (route ABI1) and the modal owner plan/release guard add
+`narwhal_ui_modal_abi`, `narwhal_ui_modal_plan`, `narwhal_ui_modal_guard` (modal ABI1,
+[ROUTING.md](ROUTING.md)): **25 total exports**.
 Four data facades now transport Rust-owned authored DATA and menu expansion with
 minimal ctypes glue. Independently frozen typed pre-conversion fixtures preserve
 macro/icon variants, ordering, casefold behavior and six registry cases. Missing
