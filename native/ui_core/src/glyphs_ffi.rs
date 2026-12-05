@@ -76,24 +76,6 @@ pub unsafe extern "C" fn narwhal_ui_glyph_batch(
     if vertex_needed.is_null() || !is_aligned(vertex_needed) {
         return 1;
     }
-    *vertex_needed = 0;
-
-    if spec_count > MAX_SPECS || point_count > MAX_POINTS {
-        return 3;
-    }
-    if (spec_count > 0 && specs.is_null()) || (!specs.is_null() && !is_aligned(specs)) {
-        return 1;
-    }
-    if (point_count > 0 && points.is_null()) || (!points.is_null() && !is_aligned(points)) {
-        return 1;
-    }
-    if (span_capacity > 0 && spans.is_null()) || (!spans.is_null() && !is_aligned(spans)) {
-        return 1;
-    }
-    if (vertex_capacity > 0 && vertices.is_null()) || (!vertices.is_null() && !is_aligned(vertices))
-    {
-        return 1;
-    }
 
     let Some(specs_r) = byte_range(specs, spec_count) else {
         return 1;
@@ -119,6 +101,25 @@ pub unsafe extern "C" fn narwhal_ui_glyph_batch(
         }
     }
     if overlaps(spans_r, verts_r) || overlaps(spans_r, needed_r) || overlaps(verts_r, needed_r) {
+        return 1;
+    }
+
+    *vertex_needed = 0;
+
+    if spec_count > MAX_SPECS || point_count > MAX_POINTS {
+        return 3;
+    }
+    if (spec_count > 0 && specs.is_null()) || (!specs.is_null() && !is_aligned(specs)) {
+        return 1;
+    }
+    if (point_count > 0 && points.is_null()) || (!points.is_null() && !is_aligned(points)) {
+        return 1;
+    }
+    if (span_capacity > 0 && spans.is_null()) || (!spans.is_null() && !is_aligned(spans)) {
+        return 1;
+    }
+    if (vertex_capacity > 0 && vertices.is_null()) || (!vertices.is_null() && !is_aligned(vertices))
+    {
         return 1;
     }
 
@@ -431,6 +432,34 @@ mod tests {
             },
             1
         );
+
+        // Overlapping vertex_needed and specs rejected without mutating specs
+        let mut aliased_spec = GlyphSpec {
+            kind: KIND_PLUS,
+            a: 1.0,
+            b: 2.0,
+            c: 12.0,
+            ..Default::default()
+        };
+        let aliased_needed = (&raw mut aliased_spec).cast::<usize>();
+        assert_eq!(
+            unsafe {
+                narwhal_ui_glyph_batch(
+                    &raw const aliased_spec,
+                    1,
+                    std::ptr::null(),
+                    0,
+                    spans.as_mut_ptr(),
+                    1,
+                    verts.as_mut_ptr(),
+                    12,
+                    aliased_needed,
+                )
+            },
+            1
+        );
+        assert_eq!(aliased_spec.kind, KIND_PLUS);
+        assert_eq!(aliased_spec.flags, 0);
 
         // Bounds rejects bad out_len, unaligned pointer, overlapping buffers, non-finite
         let mut b = [0.0f64; 4];

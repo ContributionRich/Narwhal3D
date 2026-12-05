@@ -217,7 +217,9 @@ Content/menu ownership adds `narwhal_ui_content_abi` and
 Command-line modal routing adds `narwhal_ui_route_abi` and
 `narwhal_ui_route_console` (route ABI1) and the modal owner plan/release guard add
 `narwhal_ui_modal_abi`, `narwhal_ui_modal_plan`, `narwhal_ui_modal_guard` (modal ABI1,
-[ROUTING.md](ROUTING.md)): **25 total exports**.
+[ROUTING.md](ROUTING.md)), and batch panel glyph geometry adds
+`narwhal_ui_glyph_abi`, `narwhal_ui_glyph_batch`, `narwhal_ui_glyph_bounds`
+(glyph ABI1): **28 total exports**.
 Four data facades now transport Rust-owned authored DATA and menu expansion with
 minimal ctypes glue. Independently frozen typed pre-conversion fixtures preserve
 macro/icon variants, ordering, casefold behavior and six registry cases. Missing
