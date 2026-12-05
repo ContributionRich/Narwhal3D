@@ -21,6 +21,10 @@ const ERR_NONFINITE: i32 = -4;
 /// Maximum input points accepted in one call (50,000 anchor/handle pairs).
 const MAX_POINTS: usize = 100_000;
 
+/// Maximum anchor/handle pairs accepted in one call; the single source of truth
+/// for every HandleCurve pair limit (including `handlecurve_spec`).
+pub const MAX_ANCHOR_PAIRS: usize = MAX_POINTS / 2;
+
 /// Control-net and knot plan for one chained cubic Bézier handle curve.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HandleCurvePlan {

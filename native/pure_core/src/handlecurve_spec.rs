@@ -1,15 +1,19 @@
 //! Bounded `HandleCurve` `PersistentClose` and `Sharp` state, prompt-transition,
 //! control-net, and seam-continuity specification fixtures (#198, parent #42).
 //!
-//! This module is intentionally decoupled from `narwhal3d/handlecurve.py` and
-//! `narwhal3d/commands.py` (and disjoint from R4 `#183`). It captures the bounded
-//! state machine, prompt transitions, exact cubic Bezier control-net/knot layout,
-//! and independent hand-computed test fixtures prior to runtime wiring.
+//! This module does not alter `narwhal3d/handlecurve.py` or `narwhal3d/commands.py`.
+//! It captures the bounded state machine, prompt transitions, exact cubic Bezier
+//! control-net/knot layout, and independent hand-computed test fixtures prior to
+//! runtime wiring. Its `Open` and `SmoothClosed` control nets and knots must stay
+//! bit-identical to the R4 (`#183`) numeric port
+//! [`crate::handlecurve::plan_handle_curve`] (the measured Python baseline), which
+//! a test enforces; only the `Sharp` seam rule is new here.
 
 use std::fmt;
 
-/// OURS: bounded interactive session capacity.
-pub const MAX_ANCHOR_PAIRS: usize = 16_384;
+/// Bounded interactive session capacity, shared with
+/// [`crate::handlecurve::plan_handle_curve`] so the two limits cannot diverge.
+pub const MAX_ANCHOR_PAIRS: usize = crate::handlecurve::MAX_ANCHOR_PAIRS;
 
 /// OURS: geometric degeneracy threshold for handle and anchor coincidence.
 pub const DEGENERATE_TOL: f64 = 1e-12;
@@ -131,12 +135,15 @@ fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
     norm(sub(a, b))
 }
 
-/// Overflow-safe `2 * anchor - outgoing` (`anchor + (anchor - outgoing)`).
+/// `2.0 * anchor - outgoing` with a separate multiply and subtract (never FMA,
+/// never `anchor + (anchor - outgoing)`), bit-identical to the measured Python
+/// baseline and [`crate::handlecurve::plan_handle_curve`]; a non-finite
+/// (overflowing) reflection is refused.
 fn reflect_handle(anchor: [f64; 3], outgoing: [f64; 3]) -> Result<[f64; 3], SpecError> {
     let reflected = [
-        anchor[0] + (anchor[0] - outgoing[0]),
-        anchor[1] + (anchor[1] - outgoing[1]),
-        anchor[2] + (anchor[2] - outgoing[2]),
+        2.0 * anchor[0] - outgoing[0],
+        2.0 * anchor[1] - outgoing[1],
+        2.0 * anchor[2] - outgoing[2],
     ];
     if !is_finite_pt(reflected) {
         return Err(SpecError::NonFiniteCoordinate);
@@ -908,8 +915,28 @@ mod tests {
             Err(SpecError::DegenerateClosingSpan)
         );
 
-        // Large finite same-sign coordinates do not overflow reflect_handle or sharp control.
+        // Large finite same-sign coordinates whose baseline reflection `2.0 * A - H`
+        // stays representable (2 * 8e307 < f64::MAX) do not overflow reflect_handle
+        // or sharp control.
         let large_same_sign = [
+            AnchorHandle {
+                anchor: [0.0, 0.0, 0.0],
+                handle: [1.0, 0.0, 0.0],
+            },
+            AnchorHandle {
+                anchor: [8e307, 0.0, 0.0],
+                handle: [8e307, 1.0, 0.0],
+            },
+        ];
+        let large_open = build_control_net(&large_same_sign, SeamMode::Open).unwrap();
+        assert!(large_open.controls.iter().all(|&p| is_finite_pt(p)));
+        let large_sharp = build_control_net(&large_same_sign, SeamMode::SharpClosed).unwrap();
+        assert!(large_sharp.controls.iter().all(|&p| is_finite_pt(p)));
+
+        // Baseline parity (#250, narwhal3d/handlecurve.py): `2.0 * 1e308` overflows,
+        // so the same pairs at 1e308 are refused as non-finite, never silently
+        // re-associated into `A + (A - H)`.
+        let overflowing_reflection = [
             AnchorHandle {
                 anchor: [0.0, 0.0, 0.0],
                 handle: [1.0, 0.0, 0.0],
@@ -919,10 +946,24 @@ mod tests {
                 handle: [1e308, 1.0, 0.0],
             },
         ];
-        let large_open = build_control_net(&large_same_sign, SeamMode::Open).unwrap();
-        assert!(large_open.controls.iter().all(|&p| is_finite_pt(p)));
-        let large_sharp = build_control_net(&large_same_sign, SeamMode::SharpClosed).unwrap();
-        assert!(large_sharp.controls.iter().all(|&p| is_finite_pt(p)));
+        for mode in [
+            SeamMode::Open,
+            SeamMode::SmoothClosed,
+            SeamMode::SharpClosed,
+        ] {
+            assert_eq!(
+                build_control_net(&overflowing_reflection, mode),
+                Err(SpecError::NonFiniteCoordinate)
+            );
+        }
+        let flat: Vec<[f64; 3]> = overflowing_reflection
+            .iter()
+            .flat_map(|p| [p.anchor, p.handle])
+            .collect();
+        assert_eq!(
+            crate::handlecurve::plan_handle_curve(&flat, false),
+            Err(crate::handlecurve::HandleCurveError::NonFinite)
+        );
 
         // Unrepresentable reflected coordinate (anchor=1e308, outgoing=-1e308) is refused.
         let unrepresentable = [
@@ -940,16 +981,17 @@ mod tests {
             Err(SpecError::NonFiniteCoordinate)
         );
 
-        // Endpoint derivative & constant-span second derivative avoid intermediate overflow/NaN.
+        // Endpoint derivative & constant-span second derivative avoid intermediate overflow/NaN
+        // (control differences reach 1.6e308, so 3 * difference would overflow unscaled).
         let extreme_open = build_control_net(
             &[
                 AnchorHandle {
-                    anchor: [-1e308, 0.0, 0.0],
-                    handle: [-1e308, 0.0, 0.0],
+                    anchor: [-8e307, 0.0, 0.0],
+                    handle: [-8e307, 0.0, 0.0],
                 },
                 AnchorHandle {
-                    anchor: [1e308, 0.0, 0.0],
-                    handle: [1e308, 0.0, 0.0],
+                    anchor: [8e307, 0.0, 0.0],
+                    handle: [8e307, 0.0, 0.0],
                 },
             ],
             SeamMode::Open,
@@ -964,7 +1006,8 @@ mod tests {
             Some([0.0, 0.0, 0.0])
         );
         let d_mid = eval_span_deriv(&extreme_open, 0, 0.01).unwrap();
-        assert!((d_mid[0] - 1.188e307).abs() / 1.188e307 < 1e-12);
+        // 12 * t * (1 - t) * X at t = 0.01, X = 8e307.
+        assert!((d_mid[0] - 9.504e306).abs() / 9.504e306 < 1e-12);
         assert_eq!(d_mid[1], 0.0);
         assert_eq!(d_mid[2], 0.0);
         assert_eq!(eval_span_d2(&extreme_open, 0, 0.5), Some([0.0, 0.0, 0.0]));
@@ -993,17 +1036,17 @@ mod tests {
             .apply(CommandEvent::TogglePersistentClose(Some(true)))
             .unwrap();
         s_armed_bad_h0
-            .apply(CommandEvent::PickPoint([1e308, 0.0, 0.0]))
+            .apply(CommandEvent::PickPoint([8e307, 0.0, 0.0]))
             .unwrap();
         assert_eq!(
-            s_armed_bad_h0.apply(CommandEvent::PickPoint([-1e308, 0.0, 0.0])),
+            s_armed_bad_h0.apply(CommandEvent::PickPoint([-8e307, 0.0, 0.0])),
             Err(SpecError::NonFiniteCoordinate)
         );
         assert_eq!(s_armed_bad_h0.pairs.len(), 0);
-        assert_eq!(s_armed_bad_h0.pending_anchor, Some([1e308, 0.0, 0.0]));
+        assert_eq!(s_armed_bad_h0.pending_anchor, Some([8e307, 0.0, 0.0]));
         assert!(
             !s_armed_bad_h0
-                .apply(CommandEvent::PickPoint([1e308, 1.0, 0.0]))
+                .apply(CommandEvent::PickPoint([8e307, 1.0, 0.0]))
                 .unwrap()
                 .done
         );
@@ -1053,17 +1096,17 @@ mod tests {
             .apply(CommandEvent::PickPoint([1.0, 0.0, 0.0]))
             .unwrap();
         s_refuse_h
-            .apply(CommandEvent::PickPoint([1e308, 0.0, 0.0]))
+            .apply(CommandEvent::PickPoint([8e307, 0.0, 0.0]))
             .unwrap();
         assert_eq!(
-            s_refuse_h.apply(CommandEvent::PickPoint([-1e308, 0.0, 0.0])),
+            s_refuse_h.apply(CommandEvent::PickPoint([-8e307, 0.0, 0.0])),
             Err(SpecError::NonFiniteCoordinate)
         );
         assert_eq!(s_refuse_h.pairs.len(), 1);
-        assert_eq!(s_refuse_h.pending_anchor, Some([1e308, 0.0, 0.0]));
+        assert_eq!(s_refuse_h.pending_anchor, Some([8e307, 0.0, 0.0]));
         assert!(
             !s_refuse_h
-                .apply(CommandEvent::PickPoint([1e308, 0.0, 0.0]))
+                .apply(CommandEvent::PickPoint([8e307, 0.0, 0.0]))
                 .unwrap()
                 .done
         );
@@ -1422,6 +1465,110 @@ mod tests {
         assert_eq!(
             build_control_net(&too_many, SeamMode::SharpClosed),
             Err(SpecError::TooManyPairs)
+        );
+    }
+
+    fn flatten(pairs: &[AnchorHandle]) -> Vec<[f64; 3]> {
+        pairs.iter().flat_map(|p| [p.anchor, p.handle]).collect()
+    }
+
+    /// Assert spec `build_control_net` equals `plan_handle_curve` bit for bit.
+    fn assert_matches_plan(pairs: &[AnchorHandle], mode: SeamMode) {
+        let closed = match mode {
+            SeamMode::Open => false,
+            SeamMode::SmoothClosed => true,
+            SeamMode::SharpClosed => unreachable!("Sharp has no #250 counterpart"),
+        };
+        let spec = build_control_net(pairs, mode).expect("spec builds");
+        let plan =
+            crate::handlecurve::plan_handle_curve(&flatten(pairs), closed).expect("plan builds");
+        assert_eq!(spec.span_count, plan.segments);
+        let spec_controls: Vec<u64> = spec
+            .controls
+            .iter()
+            .flatten()
+            .map(|v| v.to_bits())
+            .collect();
+        let plan_controls: Vec<u64> = plan.controls.iter().map(|v| v.to_bits()).collect();
+        assert_eq!(
+            spec_controls, plan_controls,
+            "{mode:?} controls drifted: {pairs:?}"
+        );
+        let spec_knots: Vec<u64> = spec.knots.iter().map(|v| v.to_bits()).collect();
+        let plan_knots: Vec<u64> = plan.knots.iter().map(|v| v.to_bits()).collect();
+        assert_eq!(spec_knots, plan_knots, "{mode:?} knots drifted: {pairs:?}");
+    }
+
+    #[test]
+    fn open_and_smooth_closed_are_bit_identical_to_handlecurve_plan() {
+        // The 1-ULP case: `A + (A - H)` and `2.0 * A - H` round differently, so
+        // this input exposes any drift away from the measured baseline formula.
+        let (a, h) = (0.1_f64, 0.7_f64);
+        assert_ne!((a + (a - h)).to_bits(), (2.0 * a - h).to_bits());
+        let ulp_case = [
+            AnchorHandle {
+                anchor: [0.0, 0.0, 0.0],
+                handle: [0.3, 0.2, 0.0],
+            },
+            AnchorHandle {
+                anchor: [a, a, a],
+                handle: [h, h, h],
+            },
+            AnchorHandle {
+                anchor: [1.0, 0.5, 0.25],
+                handle: [1.3, 0.9, 0.1],
+            },
+        ];
+        for mode in [SeamMode::Open, SeamMode::SmoothClosed] {
+            assert_matches_plan(&ulp_case, mode);
+        }
+
+        // Deterministic pseudo-random inputs (xorshift64*) spanning several scales.
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = || {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            state.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        };
+        for case in 0..400 {
+            let n = 2 + (next() % 9) as usize;
+            let scale = [1e-6, 1e-3, 0.1, 1.0, 37.0, 1e3, 1e6, 1e12][case % 8];
+            let mut coord = || {
+                let unit = (next() >> 11) as f64 / (1u64 << 53) as f64;
+                (unit * 2.0 - 1.0) * scale
+            };
+            let pairs: Vec<AnchorHandle> = (0..n)
+                .map(|_| AnchorHandle {
+                    anchor: [coord(), coord(), coord()],
+                    handle: [coord(), coord(), coord()],
+                })
+                .collect();
+            for mode in [SeamMode::Open, SeamMode::SmoothClosed] {
+                assert_matches_plan(&pairs, mode);
+            }
+        }
+    }
+
+    #[test]
+    fn pair_limit_is_shared_with_handlecurve_plan() {
+        let pair = AnchorHandle {
+            anchor: [0.0, 0.0, 0.0],
+            handle: [1.0, 0.0, 0.0],
+        };
+        // Exactly at the limit both builders accept, bit-identically.
+        let at_limit = vec![pair; MAX_ANCHOR_PAIRS];
+        assert_matches_plan(&at_limit, SeamMode::Open);
+        assert!(build_control_net(&at_limit, SeamMode::SharpClosed).is_ok());
+        // One pair over, both refuse.
+        let over = vec![pair; MAX_ANCHOR_PAIRS + 1];
+        assert_eq!(
+            build_control_net(&over, SeamMode::Open),
+            Err(SpecError::TooManyPairs)
+        );
+        assert_eq!(
+            crate::handlecurve::plan_handle_curve(&flatten(&over), false),
+            Err(crate::handlecurve::HandleCurveError::InvalidCount)
         );
     }
 }

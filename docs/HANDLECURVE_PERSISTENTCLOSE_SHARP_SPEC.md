@@ -2,7 +2,7 @@
 
 This document specifies **only** the `PersistentClose` and `Sharp` options for `HandleCurve`, including continuation semantics, prompt transitions, seam continuity, control-net and knot layout, and refusal behavior (Issue `#198`, parent `#42`).
 
-`AutoClose` and successful `Close` remain unchanged. For incomplete or `< 2`-pair invocations, `OURS:` specifies non-terminating refusals for both `Sharp` and early `Close` (replacing the existing `done = True` error exit on early `Close` so in-progress picks are preserved). This specification does **not** alter `narwhal3d/handlecurve.py` or `narwhal3d/commands.py`, and stays disjoint from the R4 numeric retirement (`#183`). Independent Rust-testable state and control-net fixtures live in [`native/pure_core/src/handlecurve_spec.rs`](../native/pure_core/src/handlecurve_spec.rs).
+`AutoClose` and successful `Close` remain unchanged. For incomplete or `< 2`-pair invocations, `OURS:` specifies non-terminating refusals for both `Sharp` and early `Close` (replacing the existing `done = True` error exit on early `Close` so in-progress picks are preserved). This specification does **not** alter `narwhal3d/handlecurve.py` or `narwhal3d/commands.py`. It is **not** disjoint from the R4 numeric retirement (`#183`): its `Open` and `SmoothClosed` control nets and knots must stay bit-identical to `plan_handle_curve` in [`native/pure_core/src/handlecurve.rs`](../native/pure_core/src/handlecurve.rs) (PR `#250`, the Rust port of the measured `make_handle_curve` arithmetic), and a unit test enforces that equality; only the `Sharp` seam rule is new. Independent Rust-testable state and control-net fixtures live in [`native/pure_core/src/handlecurve_spec.rs`](../native/pure_core/src/handlecurve_spec.rs).
 
 ---
 
@@ -29,12 +29,12 @@ A `HandleCurve` session collects alternating 3D anchor and outgoing-handle picks
 (A_0, H_0), (A_1, H_1), ..., (A_{n-1}, H_{n-1})
 ```
 
-- `OURS:` Session capacity is bounded by `MAX_ANCHOR_PAIRS = 16_384`. Non-finite coordinates (`NaN` or `±Inf`) in inputs or generated controls are refused immediately without modifying state.
+- Session capacity is bounded by `MAX_ANCHOR_PAIRS`, re-exported from `crate::handlecurve::MAX_ANCHOR_PAIRS` (`MAX_POINTS / 2 = 50_000` pairs) so the specification and `plan_handle_curve` share one limit. Non-finite coordinates (`NaN` or `±Inf`) in inputs or generated controls are refused immediately without modifying state.
 - **Spans `S` and control points (`3S + 1`):**
   - Open (`n >= 2`): `S = n - 1` spans, `3n - 2` control points.
   - Closed (`n >= 2`, smooth or sharp): `S = n` spans, `3n + 1` control points, with `C_0 = C_{3n} = A_0`.
   - Span `i` (`0 <= i < S`) connects `A_i` to `A_j` where `j = i + 1` (open) or `(i + 1) mod n` (closed), with cubic Bézier control polygon `(A_i, H_i, I_j, A_j)` (`span[0..4]` for `i = 0`, `span[1..4]` appended for `i > 0`).
-  - For every interior joint `j` (`1 <= j <= n - 1`), `I_j = 2 * A_j - H_j` (evaluated overflow-safely as `A_j + (A_j - H_j)`).
+  - For every interior joint `j` (`1 <= j <= n - 1`), `I_j = 2 * A_j - H_j`, evaluated exactly as `2.0 * A_j - H_j` (separate IEEE-754 `f64` multiply then subtract, no FMA, never re-associated as `A_j + (A_j - H_j)`, which differs by 1 ULP for inputs such as `A = 0.1`, `H = 0.7`). Saved-geometry parity with the measured baseline requires this exact form; a reflection that overflows to a non-finite value (for example `A_j = 1e308`) is refused with `NonFiniteCoordinate`.
 - **Knot vector (`3S + 3` openNURBS clamped knots):**
   - Start: `[0.0, 0.0, 0.0]`
   - Interior boundaries `b = 1 .. S - 1`: `[b / S, b / S, b / S]`
@@ -49,7 +49,7 @@ A `HandleCurve` session collects alternating 3D anchor and outgoing-handle picks
 
 | Field | Type / Bound | Initial | Meaning |
 |---|---|---|---|
-| `pairs` | `Vec<AnchorHandle>` (`0..=16_384`) | `[]` | Complete `(A_i, H_i)` pairs |
+| `pairs` | `Vec<AnchorHandle>` (`0..=MAX_ANCHOR_PAIRS`) | `[]` | Complete `(A_i, H_i)` pairs |
 | `pending_anchor` | `Option<[f64; 3]>` | `None` | Placed `A_k` awaiting outgoing `H_k` |
 | `auto_close` | `bool` | `false` | Existing `AutoClose` toggle |
 | `persistent_close` | `bool` | `false` | Armed/active persistent closure toggle |
@@ -123,7 +123,7 @@ For a closed `n`-anchor handle curve (`S = n` spans), span `n - 1` connects `(A_
 
 - **Smooth seam (`Close`, `AutoClose`, `PersistentClose` + `Enter`):**
   - **Compatibility difference:** Whereas the reference `Close` command creates a periodic NURBS curve, Narwhal3D's existing `make_handle_curve(..., closed=True)` and this specification create a **clamped, non-periodic** NURBS (`IsClosed = true`, `is_periodic = false`, multiplicity-3 clamped seam knots at `0.0` and `1.0`). Do not treat `SmoothClosed` as a periodic representation.
-  - `C_{3n-1} = I_0 = 2 * A_0 - H_0` (evaluated overflow-safely as `A_0 + (A_0 - H_0)`).
+  - `C_{3n-1} = I_0 = 2 * A_0 - H_0`, evaluated exactly as `2.0 * A_0 - H_0` like every interior joint (Section 2); an overflowing (non-finite) reflection is refused.
   - Position: `P(0) = P(1) = A_0` (`G0`).
   - One-sided first derivatives: `P'(0^+) = 3n * (H_0 - A_0)` and `P'(1^-) = 3n * (A_0 - I_0) = 3n * (H_0 - A_0)`.
   - Continuity: in exact real arithmetic, `P'(1^-) == P'(0^+)` establishes parametric `C1`; when `||H_0 - A_0|| > 0`, both tangents share the same nonzero unit direction (`G1`, zero tangent angle). (As at interior joints, extreme sub-ULP handle offsets relative to `A_0` in finite-precision `f64` can round `I_0` to `A_0`.)
@@ -155,7 +155,8 @@ For a closed `n`-anchor handle curve (`S = n` spans), span `n - 1` connects `(A_
 [`native/pure_core/src/handlecurve_spec.rs`](../native/pure_core/src/handlecurve_spec.rs) is declared via `pub mod handlecurve_spec;` in [`native/pure_core/src/lib.rs`](../native/pure_core/src/lib.rs), so its unit tests run inside the standard `narwhal-pure-core` library test target (`cargo +1.95.0 test --manifest-path native/pure_core/Cargo.toml --locked --lib`). It provides the standalone specification state machine (`HandleCurveSpecSession`), control-net/knot builder (`build_control_net`), piecewise-cubic Bernstein span evaluators (`eval_span_point`, `eval_span_deriv`, `eval_span_d2`, taking a 0-based `span_idx` and local parameter `local_t in [0.0, 1.0]`), and hand-computed fixtures covering:
 
 1. Baseline `Open` and `SmoothClosed` control nets/knots (2-anchor and 3-anchor).
-2. `SharpClosed` 2-anchor teardrop and 3-anchor asymmetric loop control nets, verifying `C_{3n-1}`, non-zero `P'(1^-)`, `theta > 1e-6` rad, exact interior `C1` continuity, regular-branch zero arrival curvature, degenerate-handle and rounding-to-seam fallbacks, overflow-safe reflection/interpolation, and double-degenerate refusal.
+2. `SharpClosed` 2-anchor teardrop and 3-anchor asymmetric loop control nets, verifying `C_{3n-1}`, non-zero `P'(1^-)`, `theta > 1e-6` rad, exact interior `C1` continuity, regular-branch zero arrival curvature, degenerate-handle and rounding-to-seam fallbacks, overflow-safe Sharp interpolation, refusal of overflowing (non-finite) baseline reflections, and double-degenerate refusal.
 3. `PersistentClose` arming before 2 pairs, keeping the second-pair cursor candidate `Open` while `H_1` is pending, automatic closed transition on pair 2, continuation to 3+ pairs, mid-pair `Handle location:` closed cursor preview for `pairs.len() >= 2`, disarming back to open, and `Enter` commit.
 4. Prompt transitions and `can_close` option visibility across `0`, `1`, `2+` pairs and `Undo`.
 5. `AutoClose` (including underflow-safe distance checks), `Undo`, terminal invalid `Enter`, and non-terminating early `Close`/`Sharp` refusal cases.
+6. Bit-identical (`f64::to_bits`) `Open` and `SmoothClosed` control nets and knots versus `crate::handlecurve::plan_handle_curve` over a deterministic pseudo-random input set plus the 1-ULP reflection case, and a shared pair limit accepted/refused identically by both builders.
