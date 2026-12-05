@@ -236,6 +236,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/earclip.rs",
             "native/pure_core/src/fit.rs",
             "native/pure_core/src/gridsnap.rs",
+            "native/pure_core/src/handlecurve.rs",
             "native/pure_core/src/interpolate.rs",
             "native/pure_core/src/joinchain.rs",
             "native/pure_core/src/lib.rs",
