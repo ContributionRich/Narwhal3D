@@ -322,7 +322,7 @@ class BoundingBoxCommandHostTests(unittest.TestCase):
 
                 # 2. CoordinateSystem='World', Cumulative=True (ignores active rotated CPlane)
                 cmd_w = copy.deepcopy(self.commands.COMMANDS["boundingbox"])
-                cmd_w.opt.set("CoordinateSystem", "World")
+                cmd_w.opt["CoordinateSystem"] = "World"
                 msg_w, done_w = cmd_w.begin(ctx)
                 self.assertTrue(done_w)
                 self.assertEqual(len(ctx.model.file.Objects), 4)
@@ -338,8 +338,8 @@ class BoundingBoxCommandHostTests(unittest.TestCase):
 
                 # 3. CoordinateSystem='World', Cumulative=False -> 2 boxes, 1 Undo step
                 cmd_wc = copy.deepcopy(self.commands.COMMANDS["boundingbox"])
-                cmd_wc.opt.set("CoordinateSystem", "World")
-                cmd_wc.opt.set("Cumulative", False)
+                cmd_wc.opt["CoordinateSystem"] = "World"
+                cmd_wc.opt["Cumulative"] = False
                 msg_wc, done_wc = cmd_wc.begin(ctx)
                 self.assertTrue(done_wc)
                 self.assertEqual(len(ctx.model.file.Objects), 5)
@@ -362,8 +362,8 @@ class BoundingBoxCommandHostTests(unittest.TestCase):
 
                 # 4. CoordinateSystem='CPlane', Cumulative=False -> 2 rotated boxes, 1 Undo step
                 cmd_cc = copy.deepcopy(self.commands.COMMANDS["boundingbox"])
-                cmd_cc.opt.set("CoordinateSystem", "CPlane")
-                cmd_cc.opt.set("Cumulative", False)
+                cmd_cc.opt["CoordinateSystem"] = "CPlane"
+                cmd_cc.opt["Cumulative"] = False
                 msg_cc, done_cc = cmd_cc.begin(ctx)
                 self.assertTrue(done_cc)
                 b1_cp = ((-2.0 * s, -2.0 * s, 0.0), (s, s, 3.0))
@@ -384,16 +384,23 @@ class BoundingBoxCommandHostTests(unittest.TestCase):
 
     def test_command_refuses_unsupported_output_and_empty_selection(self):
         ctx = self._make_ctx()
+        ctx.model.add_object(self.bridge.make_box((0, 0, 0), (1, 1, 0), 1.0), "B1", 0)
+        ctx._selected = ["B1"]
         cmd = copy.deepcopy(self.commands.COMMANDS["boundingbox"])
-        cmd.opt.set("Output", "Meshes")
+        cmd.opt["Output"] = "Meshes"
         msg, done = cmd.begin(ctx)
         self.assertTrue(done)
         self.assertIn("not implemented yet", msg)
+        self.assertEqual(len(ctx.model.file.Objects), 1)
 
+        ctx._selected = []
         cmd2 = copy.deepcopy(self.commands.COMMANDS["boundingbox"])
         msg2, done2 = cmd2.begin(ctx)
-        self.assertTrue(done2)
-        self.assertEqual(msg2, "BoundingBox: Nothing selected")
+        self.assertFalse(done2)
+        msg3, done3 = cmd2.feed("", ctx)
+        self.assertTrue(done3)
+        self.assertIn("cancelled", msg3)
+        self.assertEqual(len(ctx.model.file.Objects), 1)
 
 
 if __name__ == "__main__":
