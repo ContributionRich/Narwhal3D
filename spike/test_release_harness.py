@@ -127,6 +127,7 @@ NEW_SOURCES = (
     'native/automation_core/src/modeling.rs',
     'native/automation_core/src/visual.rs',
     'native/automation_core/tests/cross_provider_recovery.rs',
+    'native/automation_core/tests/stale_evidence_rejection.rs',
     'native/automation_core/tests/modeling_policy.rs',
     'native/automation_core/tests/modeling_recovery.rs',
     'native/automation_core/tests/provider_recovery.rs',

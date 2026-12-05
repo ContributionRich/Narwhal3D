@@ -659,6 +659,27 @@ fn verification_separates_receipt_from_later_read_and_rejects_wrong_uuid_and_sta
     )
     .unwrap();
 
+    // Reverse mismatch: a read REQUESTED for UUID_B that RETURNS the created UUID_A
+    // is not a read of UUID_A; the returned id must equal the requested id.
+    let swapped_read_tok = turn_tool(
+        &mut c,
+        &b,
+        None,
+        "swapped_read",
+        "narwhal_object_summary",
+        &json!({"object_id": UUID_B}),
+    );
+    c.results(
+        swapped_read_tok,
+        b.clone(),
+        vec![ToolResult {
+            call_id: "swapped_read".into(),
+            output: json!({"object_id": UUID_A}),
+            is_error: false,
+        }],
+    )
+    .unwrap();
+
     let v2_tok = turn_tool(
         &mut c,
         &b,
