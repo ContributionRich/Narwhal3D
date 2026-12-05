@@ -740,6 +740,8 @@
       "native/ui_core/src/routing_ffi.rs",
       "native/ui_core/src/routing_tests.rs",
       "native/ui_core/src/modal_ffi.rs",
+      "native/ui_core/src/glyphs.rs",
+      "native/ui_core/src/glyphs_ffi.rs",
       "spike/test_boolean_multiple.py",
       "spike/test_report141_snap.py",
       "spike/test_import_narwhal.py",

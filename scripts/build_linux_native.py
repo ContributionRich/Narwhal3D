@@ -94,6 +94,7 @@ UI_CORE_EXPORTS = (
     "narwhal_transcript_close", "narwhal_transcript_read", "narwhal_transcript_release",
     "narwhal_transcript_stats",
     "narwhal_ui_content_abi", "narwhal_ui_content_read",
+    "narwhal_ui_glyph_abi", "narwhal_ui_glyph_batch", "narwhal_ui_glyph_bounds",
     "narwhal_ui_modal_abi", "narwhal_ui_modal_guard", "narwhal_ui_modal_plan",
     "narwhal_ui_route_abi", "narwhal_ui_route_console",
 )
@@ -110,6 +111,7 @@ UI_CORE_REQUIRED_SOURCE = (
     "src/popup_tests.rs", "src/transcript.rs", "src/transcript_ffi.rs", "src/transcript_tests.rs",
     'src/content.rs',
     'src/routing.rs', 'src/routing_ffi.rs', 'src/routing_tests.rs', 'src/modal_ffi.rs',
+    'src/glyphs.rs', 'src/glyphs_ffi.rs',
     'src/content_data/content.json',
     'tests/content13.rs',
     'tests/content13_host.rs',
@@ -272,6 +274,10 @@ if lib.narwhal_ui_content_read(4, source, len(content_input), output, len(output
     raise RuntimeError("ui-core content projection differs")
 if lib.narwhal_ui_content_read(99, source, len(content_input), None, 0, c.byref(needed)) == 0:
     raise RuntimeError("ui-core content accepted an unknown operation")
+lib.narwhal_ui_glyph_abi.argtypes = []
+lib.narwhal_ui_glyph_abi.restype = c.c_uint32
+if lib.narwhal_ui_glyph_abi() != 1:
+    raise RuntimeError("ui-core glyph ABI mismatch")
 print(json.dumps(result, sort_keys=True))
 '''
 

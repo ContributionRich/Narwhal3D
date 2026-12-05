@@ -5297,12 +5297,15 @@ def _draw_layers_panel(shader, region, box):
         _draw_rect(shader, lx0, ly0, lx1, ly1, design.rgb01(design.LIST_BG))
         hx0, hy0, hx1, _hy1 = lay["header"]
         _draw_rect(shader, hx0, hy0, hx1, hy0 + 1, border)
+        title_ink_specs = []
         if tb is not None:
             for key, b in tb.items():
                 cx, cy = (b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0
-                tris = (glyphs.plus(cx, cy, glyph * 0.85) if key == "new"
-                        else glyphs.ellipsis(cx, cy, glyph))
-                _draw_glyph(shader, tris, ink)
+                title_ink_specs.append(
+                    ("plus", cx, cy, glyph * 0.85) if key == "new"
+                    else ("ellipsis", cx, cy, glyph)
+                )
+        header_muted_specs = []
         if search is not None:
             sx0, sy0, sx1, sy1 = search
             focus = layer_search_focused()
@@ -5310,16 +5313,49 @@ def _draw_layers_panel(shader, region, box):
             _draw_round_rect(shader, sx0, sy0, sx1, sy1, _fpx(design.CHIP_RADIUS),
                              design.rgb01(design.MENU_BG if focus else design.FIELD_BG),
                              border=accent if focus else border)
-            _draw_glyph(shader, glyphs.magnifier(sx0 + _fpx(13), (sy0 + sy1) / 2.0,
-                                                 glyph * 0.9), muted)
+            header_muted_specs.append(
+                ("magnifier", sx0 + _fpx(13), (sy0 + sy1) / 2.0, glyph * 0.9)
+            )
         # header glyphs over the eye and padlock columns
-        for col, maker in (("On", lambda cx, cy: glyphs.eye(cx, cy, glyph)),
-                           ("Lock", lambda cx, cy: glyphs.lock(cx, cy, glyph * 0.9))):
+        for col, kind, scale in (("On", "eye", 1.0), ("Lock", "lock", 0.9)):
             i = rightpanel.COLUMNS.index(col)
             c0, c1 = rightpanel.column_x(i, hx1 - hx0)
-            _draw_glyph(shader, maker(hx0 + (c0 + c1) / 2.0, (hy0 + lay["header"][3]) / 2.0),
-                        muted)
+            header_muted_specs.append(
+                (kind, hx0 + (c0 + c1) / 2.0, (hy0 + lay["header"][3]) / 2.0, glyph * scale)
+            )
+
+        def centre(col, _row):
+            c = rightpanel.cell(_row, rightpanel.COLUMNS.index(col))
+            return (c[0] + c[2]) / 2.0, (c[1] + c[3]) / 2.0, c
+
         swatches = []
+        row_ink_specs, row_faint_specs, row_muted_specs = [], [], []
+        for row_index, (row, layer) in enumerate(zip(rows, _layer_row_objs)):
+            if layer is current:
+                cx, cy, _c = centre("Current", row)
+                row_ink_specs.append(("tick", cx, cy, glyph * 0.8))
+            cx, cy, c = centre("Color", row)
+            half = min(_fpx(6.0), (c[2] - c[0]) / 2.0 - 2)
+            if half > 1:
+                swatches.append(((cx - half, cy - half, cx + half, cy + half),
+                                 tuple(v / 255.0 for v in (layer.color or (0, 0, 0))[:3])))
+            cx, cy, _c = centre("On", row)
+            (row_ink_specs if layer.visible else row_faint_specs).append(
+                ("eye", cx, cy, glyph, layer.visible)
+            )
+            cx, cy, _c = centre("Lock", row)
+            (row_ink_specs if layer.locked else row_faint_specs).append(
+                ("lock", cx, cy, glyph * 0.9, layer.locked)
+            )
+            cx, cy, _c = centre("Menu", row)
+            row_muted_specs.append(("ellipsis", cx, cy, glyph * 0.9))
+
+        title_ink_tris, header_muted_tris, row_ink_tris, row_faint_tris, row_muted_tris = glyphs.batch_groups(
+            (title_ink_specs, header_muted_specs, row_ink_specs, row_faint_specs, row_muted_specs)
+        )
+        _draw_glyph(shader, title_ink_tris, ink)
+        _draw_glyph(shader, header_muted_tris, muted)
+
         row_clip = _layer_scroll_layout['viewport']
         old_scissor = gpu.state.scissor_get()
         old_test = True
@@ -5333,26 +5369,9 @@ def _draw_layers_panel(shader, region, box):
                 _draw_round_rect(shader, rx0 + _fpx(2), ry0 + 1, rx1 - _fpx(2), ry1 - 1,
                                  _fpx(design.CHIP_RADIUS), design.rgb01(
                                      design.ACCENT_SOFT if layer is current else design.LAYER_HOVER))
-
-            def centre(col, _row=row):
-                c = rightpanel.cell(_row, rightpanel.COLUMNS.index(col))
-                return (c[0] + c[2]) / 2.0, (c[1] + c[3]) / 2.0, c
-            if layer is current:
-                cx, cy, _c = centre("Current")
-                _draw_glyph(shader, glyphs.tick(cx, cy, glyph * 0.8), ink)
-            cx, cy, c = centre("Color")
-            half = min(_fpx(6.0), (c[2] - c[0]) / 2.0 - 2)
-            if half > 1:
-                swatches.append(((cx - half, cy - half, cx + half, cy + half),
-                                 tuple(v / 255.0 for v in (layer.color or (0, 0, 0))[:3])))
-            cx, cy, _c = centre("On")
-            _draw_glyph(shader, glyphs.eye(cx, cy, glyph, open_=layer.visible),
-                        ink if layer.visible else faint)
-            cx, cy, _c = centre("Lock")
-            _draw_glyph(shader, glyphs.lock(cx, cy, glyph * 0.9, locked=layer.locked),
-                        ink if layer.locked else faint)
-            cx, cy, _c = centre("Menu")
-            _draw_glyph(shader, glyphs.ellipsis(cx, cy, glyph * 0.9), muted)
+        _draw_glyph(shader, row_ink_tris, ink)
+        _draw_glyph(shader, row_faint_tris, faint)
+        _draw_glyph(shader, row_muted_tris, muted)
         for (x0, y0, x1, y1), rgb in swatches:
             shader.bind()
             # an outline, so a white layer colour is still visible on the light list
@@ -8749,6 +8768,7 @@ def draw_osnap_panel():
         box_on = design.rgb01(design.ACCENT)
         tick_c = design.rgb01(design.BAR_TEXT_STRONG)
         radius = max(1.0, views.OSNAP_BOX * 0.2)
+        tick_specs = []
         for (label, on, implemented), (_l, bx0, by0, bx1, _by1) in zip(rows, boxes):
             cy = by0 - region.y + (views.OSNAP_ROW_H - views.OSNAP_BOX) // 2
             cx = bx0 - region.x + views.OSNAP_PAD
@@ -8759,10 +8779,9 @@ def draw_osnap_panel():
                              radius, box_on if on else box_off,
                              border=box_on if on else box_line)
             if on:
-                _draw_glyph(shader, glyphs.tick(cx + views.OSNAP_BOX / 2.0,
-                                                cy + views.OSNAP_BOX / 2.0,
-                                                views.OSNAP_BOX * 0.62), tick_c)
-                shader.bind()
+                tick_specs.append(("tick", cx + views.OSNAP_BOX / 2.0,
+                                   cy + views.OSNAP_BOX / 2.0,
+                                   views.OSNAP_BOX * 0.62))
             # a snap the reference CAD application offers that we do not COMPUTE keeps its row and is marked,
             # rather than being hidden -- the same rule the menus follow
             name = label if implemented else f"{label} *"
@@ -8770,6 +8789,8 @@ def draw_osnap_panel():
                        cy + views.OSNAP_BOX / 2.0 - views.OSNAP_FONT_SIZE * 0.35,
                        name, views.OSNAP_FONT_SIZE, text_c)
             _alpha_blend()
+        if tick_specs:
+            _draw_glyph(shader, glyphs.batch_groups((tick_specs,))[0], tick_c)
     except Exception as e:  # noqa: BLE001
         print(f"[narwhal3d] osnap panel draw failed: {e!r}")
     finally:

@@ -323,6 +323,8 @@
       "native/ui_core/src/content.rs",
       "native/ui_core/src/content_data/content.json",
       "native/ui_core/src/editor.rs",
+      "native/ui_core/src/glyphs.rs",
+      "native/ui_core/src/glyphs_ffi.rs",
       "native/ui_core/src/layout_algorithm.rs",
       "native/ui_core/src/layout_contract.rs",
       "native/ui_core/src/lib.rs",
