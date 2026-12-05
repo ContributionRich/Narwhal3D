@@ -290,7 +290,10 @@ class BoundingBoxCommandHostTests(unittest.TestCase):
                 # 1. CoordinateSystem='CPlane', Cumulative=True (default)
                 ctx = self._make_ctx(unit_name)
                 b1 = self.bridge.make_box((0.0, 0.0, 0.0), (2.0, 1.0, 0.0), 3.0)
-                b2 = self.bridge.make_box((4.0, 2.0, 1.0), (5.0, 4.0, 1.0), 2.0)
+                b2 = self.bridge.make_box(
+                    (4.0, 2.0, 1.0), (5.0, 4.0, 1.0), 2.0,
+                    plane=cplane.CPlane(origin=(0.0, 0.0, 1.0)),
+                )
                 ctx.model.add_object(b1, "B1", 0)
                 ctx.model.add_object(b2, "B2", 0)
                 ctx._cplane = rot_cplane
