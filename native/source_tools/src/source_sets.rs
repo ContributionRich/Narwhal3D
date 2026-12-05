@@ -239,6 +239,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/surface.rs",
             "native/pure_core/src/surface_display.rs",
             "native/pure_core/src/dxf_approx.rs",
+            "native/pure_core/src/picture_metadata.rs",
             "native/pure_core/src/planar_area.rs",
             "native/pure_core/src/surface_offset.rs",
             "native/pure_core/src/svgpath.rs",

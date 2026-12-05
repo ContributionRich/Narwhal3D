@@ -109,14 +109,29 @@ if picture is not None:
     i = picture.read_image_info(JPG300)
     check((i.format, i.width, i.height, i.dpi_x) == ("JPEG", 600, 400, 300.0),
           f"JPEG SOF0 + JFIF: 600 x 400 at 300 dpi ({i})")
-    for bad, name in ((GIF, "GIF"),):
+    jpg_nodpi = write_jpeg_header(os.path.join(TMP, "nodpi.jpg"), 320, 240)
+    i = picture.read_image_info(jpg_nodpi)
+    check((i.format, i.width, i.height, i.dpi_declared, i.dpi_x) == ("JPEG", 320, 240, False, 72.0),
+          f"JPEG SOF0 without density defaults to 72 dpi ({i})")
+    bmp = os.path.join(TMP, "img.bmp")
+    open(bmp, "wb").write(b"BM" + b"\x00" * 16)
+    trunc_png = os.path.join(TMP, "trunc.png")
+    open(trunc_png, "wb").write(b"\x89PNG\r\n\x1a\n" + b"\x00" * 8)
+    zero_png = write_png(os.path.join(TMP, "zero.png"), 0, 100)
+    zero_jpg = write_jpeg_header(os.path.join(TMP, "zero.jpg"), 100, 0)
+    for bad, prefix in ((GIF, "GIF images are not supported yet"),
+                        (bmp, "BMP images are not supported yet"),
+                        (trunc_png, f"{trunc_png!r} is not a valid PNG"),
+                        (zero_png, f"{zero_png!r} is not a valid PNG"),
+                        (zero_jpg, f"{zero_jpg!r} is not a valid JPEG")):
         try:
             picture.read_image_info(bad)
             msg = ""
         except ValueError as e:
             msg = str(e)
-        check(msg.startswith(f"{name} images are not supported yet"),
-              f"{name} is refused BY NAME ({msg!r})")
+        check(msg.startswith(prefix), f"refused cleanly ({msg!r})")
+    check(all(not hasattr(picture, name) for name in ("_sniff", "_png", "_jpeg")),
+          "replaced Python parser helpers (_sniff, _png, _jpeg) are retired")
 else:
     check(False, "narwhal3d/picture.py exists")
 

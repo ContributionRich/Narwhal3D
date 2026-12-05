@@ -1248,6 +1248,7 @@
       "native/source_tools/src/audit_cases.rs",
       "native/source_tools/tests/mutations.rs",
       "native/pure_core/src/dxf_approx.rs",
+      "native/pure_core/src/picture_metadata.rs",
       "native/pure_core/src/planar_area.rs",
       "native/source_tools/fixtures/pure_abi_v1/blobs/00bc2fac3da46ad358ed199d675e433c9cbddda1803bd1d747ad9efcf36599ab",
       "native/source_tools/fixtures/pure_abi_v1/blobs/00bf6a4c6fbc29ba5146f0b70afbd28f37fe7caa056327de593f65b1de7be049",

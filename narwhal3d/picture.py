@@ -21,9 +21,13 @@ What lives here:
 """
 from __future__ import annotations
 
+import ctypes
 import json
+import math
 import os
-import struct
+from pathlib import Path
+import sys
+import threading
 
 #: the user-string key the frame is stored under (geometry user strings survive save,
 #: reload and Duplicate)
@@ -67,17 +71,57 @@ class ImageInfo:
                 f"{self.dpi_x:g}x{self.dpi_y:g}dpi)")
 
 
-def _sniff(head):
-    """The format named by the magic bytes, or None."""
-    if head.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "PNG"
-    if head.startswith(b"\xff\xd8"):
-        return "JPEG"
-    for magic, name in ((b"GIF8", "GIF"), (b"BM", "BMP"), (b"II*\x00", "TIFF"),
-                        (b"MM\x00*", "TIFF"), (b"RIFF", "WEBP")):
-        if head.startswith(magic):
-            return name
-    return None
+_MAX_HEADER_BYTES = 1 << 20
+_UNSUPPORTED_FORMATS = {11: "GIF", 12: "BMP", 13: "TIFF", 14: "WEBP"}
+_BINDING_LOCK = threading.Lock()
+_BINDING = None
+
+
+class _PictureInfo(ctypes.Structure):
+    _fields_ = [
+        ("format", ctypes.c_uint32),
+        ("width", ctypes.c_uint32),
+        ("height", ctypes.c_uint32),
+        ("dpi_declared", ctypes.c_uint8),
+        ("pad", ctypes.c_uint8 * 3),
+        ("dpi_x", ctypes.c_double),
+        ("dpi_y", ctypes.c_double),
+    ]
+
+
+def _library_name():
+    if sys.platform == "win32":
+        return "narwhal_pure_core.dll"
+    return "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else "libnarwhal_pure_core.so"
+
+
+def _picture_info_binding():
+    global _BINDING
+    explicit = os.environ.get("NARWHAL_PURE_CORE")
+    key = explicit or "<packaged>"
+    cached = _BINDING
+    if cached is not None and cached[0] == key:
+        return cached[2]
+    path = Path(explicit).expanduser() if explicit else Path(__file__).resolve().parent / "native" / _library_name()
+    with _BINDING_LOCK:
+        cached = _BINDING
+        if cached is not None and cached[0] == key:
+            return cached[2]
+        try:
+            lib = ctypes.CDLL(str(path))
+            abi = lib.narwhal_pure_core_abi_version
+            abi.argtypes, abi.restype = [], ctypes.c_uint32
+            if abi() != 1:
+                raise RuntimeError("Picture native metadata requires pure-core ABI version 1")
+            fn = lib.narwhal_pure_core_picture_info
+            fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(_PictureInfo)]
+            fn.restype = ctypes.c_int32
+        except (OSError, AttributeError, ctypes.ArgumentError) as exc:
+            raise RuntimeError(
+                f"Picture metadata requires native export narwhal_pure_core_picture_info: {path}: {exc}"
+            ) from exc
+        _BINDING = (key, lib, fn)
+        return fn
 
 
 def read_image_info(path):
@@ -85,17 +129,35 @@ def read_image_info(path):
     unreadable file or a format other than PNG / JPEG."""
     try:
         with open(path, "rb") as fh:
-            data = fh.read(1 << 20)
+            data = fh.read(_MAX_HEADER_BYTES)
     except OSError as e:
         raise ValueError(f"cannot read {path!r}: {e.strerror or e}") from e
-    fmt = _sniff(data[:16])
-    if fmt == "PNG":
-        return _png(data, path)
-    if fmt == "JPEG":
-        return _jpeg(data, path)
-    name = fmt or (os.path.splitext(path)[1].lstrip(".").upper() or "this")
-    raise ValueError(f"{name} images are not supported yet -- Picture reads "
-                     f"{' and '.join(SUPPORTED)}")
+    fn = _picture_info_binding()
+    out = _PictureInfo()
+    try:
+        rc = fn(data, len(data), ctypes.byref(out))
+    except (OSError, ctypes.ArgumentError, TypeError, ValueError) as exc:
+        raise RuntimeError(f"Picture native metadata ABI call failed: {exc}") from exc
+    if rc == 0:
+        fmt = {1: "PNG", 2: "JPEG"}.get(out.format)
+        if (fmt is None or out.width == 0 or out.height == 0
+                or out.dpi_declared not in (0, 1)
+                or tuple(out.pad) != (0, 0, 0)
+                or not (math.isfinite(out.dpi_x) and out.dpi_x > 0.0)
+                or not (math.isfinite(out.dpi_y) and out.dpi_y > 0.0)):
+            raise RuntimeError("Picture native metadata parser returned invalid output")
+        if out.dpi_declared:
+            return ImageInfo(fmt, out.width, out.height, out.dpi_x, out.dpi_y)
+        return ImageInfo(fmt, out.width, out.height)
+    if rc == 1:
+        raise ValueError(f"{path!r} is not a valid PNG (no IHDR)")
+    if rc == 2:
+        raise ValueError(f"{path!r} is not a valid JPEG (no frame header)")
+    if rc == 10 or rc in _UNSUPPORTED_FORMATS:
+        name = _UNSUPPORTED_FORMATS.get(rc) or (os.path.splitext(path)[1].lstrip(".").upper() or "this")
+        raise ValueError(f"{name} images are not supported yet -- Picture reads "
+                         f"{' and '.join(SUPPORTED)}")
+    raise RuntimeError(f"Picture native metadata parser failed ({rc})")
 
 
 def prepare_image(path):
@@ -151,54 +213,6 @@ def prepare_image(path):
     except (KeyError, TypeError, ValueError, OSError) as exc:
         raise ValueError(f"invalid PDF Picture raster result: {exc}") from exc
 
-
-def _png(data, path):
-    if len(data) < 33 or data[12:16] != b"IHDR":
-        raise ValueError(f"{path!r} is not a valid PNG (no IHDR)")
-    width, height = struct.unpack(">II", data[16:24])
-    dpi = (None, None)
-    pos = 8
-    while pos + 8 <= len(data):
-        length, ctype = struct.unpack(">I4s", data[pos:pos + 8])
-        if ctype == b"pHYs" and length >= 9:
-            ppx, ppy, unit = struct.unpack(">IIB", data[pos + 8:pos + 17])
-            if unit == 1:                         # pixels per METRE
-                dpi = (ppx * 0.0254, ppy * 0.0254)
-            break
-        if ctype in (b"IDAT", b"IEND"):
-            break
-        pos += 12 + length
-    return ImageInfo("PNG", width, height, *dpi)
-
-
-def _jpeg(data, path):
-    pos, dpi, size = 2, (None, None), None
-    while pos + 4 <= len(data):
-        if data[pos] != 0xFF:
-            pos += 1
-            continue
-        marker = data[pos + 1]
-        if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
-            pos += 2
-            continue
-        length = struct.unpack(">H", data[pos + 2:pos + 4])[0]
-        seg = data[pos + 4:pos + 2 + length]
-        if marker == 0xE0 and seg[:5] == b"JFIF\x00" and len(seg) >= 12:
-            units, dx, dy = seg[7], *struct.unpack(">HH", seg[8:12])
-            if units == 1:
-                dpi = (dx, dy)
-            elif units == 2:                      # dots per CENTIMETRE
-                dpi = (dx * 2.54, dy * 2.54)
-        elif 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
-            height, width = struct.unpack(">HH", seg[1:5])
-            size = (width, height)
-            break
-        elif marker == 0xDA:                      # start of scan: no SOF before it
-            break
-        pos += 2 + length
-    if size is None:
-        raise ValueError(f"{path!r} is not a valid JPEG (no frame header)")
-    return ImageInfo("JPEG", size[0], size[1], *dpi)
 
 
 # ---------------------------------------------------------------------------
