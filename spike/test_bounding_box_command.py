@@ -273,32 +273,111 @@ class BoundingBoxCommandHostTests(unittest.TestCase):
 
         return HeadlessCtx(mdl)
 
+    def _assert_brep_bbox(self, geom, want_min, want_max, tol=1e-9):
+        bb = geom.GetBoundingBox()
+        got = (bb.Min.X, bb.Min.Y, bb.Min.Z, bb.Max.X, bb.Max.Y, bb.Max.Z)
+        want = (*want_min, *want_max)
+        for g, w in zip(got, want):
+            self.assertAlmostEqual(g, w, delta=tol, msg=f"got={got} want={want}")
+
     def test_command_cplane_world_cumulative_undo_redo_and_units(self):
+        s = math.sqrt(0.5)
+        rot_cplane = cplane.CPlane(origin=(1.0, 1.0, 0.0),
+                                   xaxis=(s, s, 0.0), yaxis=(-s, s, 0.0))
+
         for unit_name in ("Millimeters", "Inches"):
             with self.subTest(unit=unit_name):
+                # 1. CoordinateSystem='CPlane', Cumulative=True (default)
                 ctx = self._make_ctx(unit_name)
                 b1 = self.bridge.make_box((0.0, 0.0, 0.0), (2.0, 1.0, 0.0), 3.0)
                 b2 = self.bridge.make_box((4.0, 2.0, 1.0), (5.0, 4.0, 1.0), 2.0)
                 ctx.model.add_object(b1, "B1", 0)
                 ctx.model.add_object(b2, "B2", 0)
-
-                s = math.sqrt(0.5)
-                ctx._cplane = cplane.CPlane(origin=(1.0, 1.0, 0.0),
-                                            xaxis=(s, s, 0.0), yaxis=(-s, s, 0.0))
+                ctx._cplane = rot_cplane
                 ctx._selected = ["B1", "B2"]
+
                 cmd = copy.deepcopy(self.commands.COMMANDS["boundingbox"])
                 msg, done = cmd.begin(ctx)
                 self.assertTrue(done)
-                self.assertIn("min (", msg)
+                want_cp_bounds = ((-2.0 * s, -3.0 * s, 0.0), (7.0 * s, s, 3.0))
                 self.assertEqual(len(ctx.model.file.Objects), 3)
+                created_obj = ctx.model.file.Objects[2]
+                self.assertEqual(
+                    msg,
+                    bounding_boxes.report(created_obj.Attributes.Name, want_cp_bounds),
+                )
+                self._assert_brep_bbox(created_obj.Geometry, (-0.5, -1.5, 0.0), (6.0, 5.0, 3.0))
 
-                # Undo removes the single BoundingBox in one step; Redo restores it.
                 undo_msg, _ = copy.deepcopy(self.commands.COMMANDS["undo"]).begin(ctx)
                 self.assertIn("Undo", undo_msg)
                 self.assertEqual(len(ctx.model.file.Objects), 2)
                 redo_msg, _ = copy.deepcopy(self.commands.COMMANDS["redo"]).begin(ctx)
                 self.assertIn("Redo", redo_msg)
                 self.assertEqual(len(ctx.model.file.Objects), 3)
+                self._assert_brep_bbox(ctx.model.file.Objects[2].Geometry,
+                                       (-0.5, -1.5, 0.0), (6.0, 5.0, 3.0))
+
+                # 2. CoordinateSystem='World', Cumulative=True (ignores active rotated CPlane)
+                cmd_w = copy.deepcopy(self.commands.COMMANDS["boundingbox"])
+                cmd_w.opt.set("CoordinateSystem", "World")
+                msg_w, done_w = cmd_w.begin(ctx)
+                self.assertTrue(done_w)
+                self.assertEqual(len(ctx.model.file.Objects), 4)
+                world_obj = ctx.model.file.Objects[3]
+                self.assertEqual(
+                    msg_w,
+                    bounding_boxes.report(
+                        world_obj.Attributes.Name, ((0.0, 0.0, 0.0), (5.0, 4.0, 3.0))),
+                )
+                self._assert_brep_bbox(world_obj.Geometry, (0.0, 0.0, 0.0), (5.0, 4.0, 3.0))
+                copy.deepcopy(self.commands.COMMANDS["undo"]).begin(ctx)
+                self.assertEqual(len(ctx.model.file.Objects), 3)
+
+                # 3. CoordinateSystem='World', Cumulative=False -> 2 boxes, 1 Undo step
+                cmd_wc = copy.deepcopy(self.commands.COMMANDS["boundingbox"])
+                cmd_wc.opt.set("CoordinateSystem", "World")
+                cmd_wc.opt.set("Cumulative", False)
+                msg_wc, done_wc = cmd_wc.begin(ctx)
+                self.assertTrue(done_wc)
+                self.assertEqual(len(ctx.model.file.Objects), 5)
+                wc1, wc2 = ctx.model.file.Objects[3], ctx.model.file.Objects[4]
+                self.assertEqual(
+                    msg_wc.splitlines(),
+                    [
+                        bounding_boxes.report(
+                            wc1.Attributes.Name, ((0.0, 0.0, 0.0), (2.0, 1.0, 3.0))),
+                        bounding_boxes.report(
+                            wc2.Attributes.Name, ((4.0, 2.0, 1.0), (5.0, 4.0, 3.0))),
+                    ],
+                )
+                self._assert_brep_bbox(wc1.Geometry, (0.0, 0.0, 0.0), (2.0, 1.0, 3.0))
+                self._assert_brep_bbox(wc2.Geometry, (4.0, 2.0, 1.0), (5.0, 4.0, 3.0))
+                copy.deepcopy(self.commands.COMMANDS["undo"]).begin(ctx)
+                self.assertEqual(len(ctx.model.file.Objects), 3)
+                copy.deepcopy(self.commands.COMMANDS["redo"]).begin(ctx)
+                self.assertEqual(len(ctx.model.file.Objects), 5)
+
+                # 4. CoordinateSystem='CPlane', Cumulative=False -> 2 rotated boxes, 1 Undo step
+                cmd_cc = copy.deepcopy(self.commands.COMMANDS["boundingbox"])
+                cmd_cc.opt.set("CoordinateSystem", "CPlane")
+                cmd_cc.opt.set("Cumulative", False)
+                msg_cc, done_cc = cmd_cc.begin(ctx)
+                self.assertTrue(done_cc)
+                b1_cp = ((-2.0 * s, -2.0 * s, 0.0), (s, s, 3.0))
+                b2_cp = ((4.0 * s, -3.0 * s, 1.0), (7.0 * s, 0.0, 3.0))
+                self.assertEqual(len(ctx.model.file.Objects), 7)
+                cc1, cc2 = ctx.model.file.Objects[5], ctx.model.file.Objects[6]
+                self.assertEqual(
+                    msg_cc.splitlines(),
+                    [
+                        bounding_boxes.report(cc1.Attributes.Name, b1_cp),
+                        bounding_boxes.report(cc2.Attributes.Name, b2_cp),
+                    ],
+                )
+                self._assert_brep_bbox(cc1.Geometry, (-0.5, -1.0, 0.0), (2.5, 2.0, 3.0))
+                self._assert_brep_bbox(cc2.Geometry, (3.0, 1.5, 1.0), (6.0, 4.5, 3.0))
+                copy.deepcopy(self.commands.COMMANDS["undo"]).begin(ctx)
+                self.assertEqual(len(ctx.model.file.Objects), 5)
 
     def test_command_refuses_unsupported_output_and_empty_selection(self):
         ctx = self._make_ctx()
