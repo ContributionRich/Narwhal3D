@@ -55,6 +55,7 @@ pub mod options_ffi;
 pub mod options_owned;
 pub mod options_prompt;
 pub mod pickconstraint;
+pub mod picture_frame;
 pub mod planar_area;
 pub mod preview_primitives;
 pub mod printwidths;
@@ -81,7 +82,7 @@ const ABI_VERSION: u32 = 1;
 /// Rust requires the complete byte span to fit in `isize`, the pointer to be
 /// aligned, and the address calculation not to wrap. Allocation provenance and
 /// readability/writability remain requirements of the C ABI contract.
-fn raw_span_is_valid<T>(ptr: *const T, len: usize) -> bool {
+pub(crate) fn raw_span_is_valid<T>(ptr: *const T, len: usize) -> bool {
     if len == 0 {
         return true;
     }

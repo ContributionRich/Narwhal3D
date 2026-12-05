@@ -6379,6 +6379,12 @@ def transform_geometry(geom, xform):
 
     master = k.master_of(geom)
     recipe = k.recipe_of(geom)
+    frame = picture_frame(geom)
+    transformed_frame = None
+    if frame is not None:
+        rows = [matrix[r * 4:(r + 1) * 4] for r in range(4)]
+        pic = _picture()
+        transformed_frame = (pic.KEY, pic.frame_to_json(pic.transform_frame(frame, rows)))
 
     geom.Transform(xform)
 
@@ -6413,11 +6419,8 @@ def transform_geometry(geom, xform):
 
     # a Picture's image FRAME moves with it, or the texture would slide off the
     # surface (UVs are solved against the stored frame, not the surface's own domain).
-    frame = picture_frame(geom)
-    if frame is not None:
-        rows = [matrix[r * 4:(r + 1) * 4] for r in range(4)]
-        pic = _picture()
-        geom.SetUserString(pic.KEY, pic.frame_to_json(pic.transform_frame(frame, rows)))
+    if transformed_frame is not None:
+        geom.SetUserString(*transformed_frame)
     return geom
 
 
