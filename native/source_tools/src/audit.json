@@ -205,6 +205,7 @@
       "native/automation_core/tests/modeling_policy.rs",
       "native/automation_core/tests/modeling_recovery.rs",
       "native/automation_core/tests/provider_recovery.rs",
+      "native/automation_core/tests/stale_evidence_rejection.rs",
       "native/automation_core/tests/tool_budget.rs",
       "native/automation_test_driver/Cargo.lock",
       "native/automation_test_driver/Cargo.toml",
