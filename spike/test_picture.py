@@ -553,6 +553,62 @@ if HAVE_BMESH:
     check(any(lk.from_socket.name == "Alpha" and lk.to_socket.name == "Alpha"
               for lk in dm.node_tree.links),
           "the display material carries the image's transparency (Alpha linked)")
+
+    print("\n-- a corrupt (NaN / inf) saved Picture frame is skipped BY NAME, never drawn --")
+    state_mod = importlib.import_module("narwhal3d.state")
+    for ob in list(bpy.data.objects):
+        bpy.data.objects.remove(ob, do_unlink=True)
+    nan_model = model.NarwhalModel()
+
+    def add_named(geom, name):
+        attrs = r3.ObjectAttributes()
+        attrs.Name, attrs.LayerIndex = name, 0
+        return str(nan_model.file.Objects.Add(geom, attrs))
+
+    add_named(bridge.make_picture(picture.make_frame(PNG, (0, 0, 0), (4, 0, 0), (0, 2, 0))),
+              "GoodPicture")
+    for bad_name, bad_origin in (("NaNPicture", [float("nan"), 0.0, 0.0]),
+                                 ("InfPicture", [0.0, float("inf"), 0.0])):
+        corrupt = bridge.make_picture(picture.make_frame(PNG, (10, 0, 0), (4, 0, 0), (0, 2, 0)))
+        corrupt.SetUserString(picture.KEY, json.dumps(
+            {"image": PNG, "origin": bad_origin, "u": [4, 0, 0], "v": [0, 2, 0]}))
+        add_named(corrupt, bad_name)
+    add_named(bridge.make_line((0, 5, 0), (6, 5, 0)), "Line7")
+    nan_path = os.path.join(TMP, "nan-frame-picture.3dm")
+    nan_saved = nan_model.save(nan_path)
+    nan_loaded = model.NarwhalModel.load(nan_path) if nan_saved else None
+    check(nan_loaded is not None and any(
+              "NaN" in (f.Geometry.GetUserString(picture.KEY) or "")
+              for f in nan_loaded.file.Objects if isinstance(f.Geometry, r3.Brep)),
+          "a document holding a NaN-frame Picture saves and re-opens")
+    nan_ctx = commands.NarwhalContext(nan_loaded) if nan_loaded is not None else None
+    state_mod.app_state.history.clear()
+    rebuilt = nan_ctx.rebuild_display() if nan_ctx is not None else None
+    drawn = {ob.name for ob in bpy.data.objects}
+    log = list(state_mod.app_state.history)
+    check(rebuilt == 2 and {"GoodPicture", "Line7"} <= drawn
+          and not drawn & {"NaNPicture", "InfPicture"},
+          f"Open draws every other object and never draws the corrupt Pictures "
+          f"(rebuilt {rebuilt}, drawn {sorted(drawn)})")
+    check(all(any(line.startswith(f"Open: skipped {n}:") and "non-finite" in line for line in log)
+              for n in ("NaNPicture", "InfPicture")),
+          f"Open names each skipped corrupt Picture and why ({log})")
+
+    # Undo/Redo re-adds objects through refresh_display_objects: the same corrupt
+    # Picture must be named there too, not dropped silently.
+    if nan_ctx is not None:
+        ids = [str(f.Attributes.Id) for f in nan_loaded.file.Objects]
+        bridge.remove_display_objects(list(bpy.data.objects))
+        state_mod.app_state.history.clear()
+        bridge.refresh_display_objects(nan_ctx, {"removed": {}, "added": ids})
+        drawn = {ob.name for ob in bpy.data.objects}
+        log = list(state_mod.app_state.history)
+        check({"GoodPicture", "Line7"} <= drawn and not drawn & {"NaNPicture", "InfPicture"},
+              f"Undo/Redo refresh draws every other object, not the corrupt Pictures "
+              f"({sorted(drawn)})")
+        check(all(any(n in line and "non-finite" in line for line in log)
+                  for n in ("NaNPicture", "InfPicture")),
+              f"Undo/Redo refresh names each skipped corrupt Picture and why ({log})")
 else:
     print("\n  (display-mesh UV gates run under blender -b)")
 

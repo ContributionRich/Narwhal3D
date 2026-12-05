@@ -2133,8 +2133,16 @@ def refresh_display_objects(ctx, changes) -> bool:
                 else:
                     ctx._make_display_object(fobj.Geometry, name, int(a.LayerIndex),
                                              fobj=fobj, layers=layers)
-            except Exception:  # noqa: BLE001
-                continue          # as rebuild_display: one bad object never aborts
+            except Exception as exc:  # noqa: BLE001
+                # As rebuild_display: one bad object (e.g. a Picture whose saved frame
+                # is non-finite) never aborts the others, but it is NAMED, never dropped
+                # silently.
+                try:
+                    from .state import app_state
+                    app_state.log(f"Undo/Redo: skipped {name}: {exc}")
+                except Exception:  # noqa: BLE001 -- standalone loads have no app state
+                    pass
+                continue
             model.register_blender_object(oid, name)
     counters = {}
     for name in model._blender_names.values():
