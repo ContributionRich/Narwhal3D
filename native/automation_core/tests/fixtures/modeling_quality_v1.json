@@ -1,0 +1,1765 @@
+{
+  "version": 1,
+  "provenance": "Synthetic redistributable modeling-quality fixture specifications for Narwhal 3D (GPL-3.0-or-later).",
+  "fixtures": [
+    {
+      "id": "clock_valid",
+      "category": "clock_face",
+      "description": "12 mm bored clock plate with 12 raised cylindrical markers on a 26 mm ring.",
+      "units": "Millimeters",
+      "tolerance": 0.01,
+      "requirements": {
+        "require_2d_planar": false,
+        "require_manufacturing_valid": true,
+        "require_solid_bodies": true,
+        "allow_multi_object_assembly": false,
+        "require_all_parts_connected": false,
+        "max_assembly_gap": null,
+        "min_disjoint_clearance": null,
+        "clock_spec": {
+          "plate_thickness": 12.0,
+          "bore_min_radius": 1.5,
+          "bore_max_radius": 4.0,
+          "marker_count": 12,
+          "ring_radius_tolerance": 0.05,
+          "angular_tolerance_rad": 0.005
+        },
+        "curve_fit_spec": null,
+        "require_visual_recognizability": false
+      },
+      "observed": {
+        "objects": [
+          {
+            "id": "clock_plate",
+            "kind": "solid",
+            "exact": true,
+            "airtight": true,
+            "solid": true,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": 60381.4,
+            "face_count": 28,
+            "bounds": [[-40.0, -40.0, 0.0], [40.0, 40.0, 14.0]],
+            "cylinders": [
+              {"center": [0.0, 0.0], "radius": 40.0, "z_low": 0.0, "z_high": 12.0, "is_through_void": false},
+              {"center": [0.0, 0.0], "radius": 2.5, "z_low": 0.0, "z_high": 12.0, "is_through_void": true},
+              {"center": [26.0, 0.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [22.516660498395403, 13.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [13.0, 22.516660498395403], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [0.0, 26.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [-13.0, 22.516660498395403], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [-22.516660498395403, 13.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [-26.0, 0.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [-22.516660498395403, -13.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [-13.0, -22.516660498395403], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [0.0, -26.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [13.0, -22.516660498395403], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [22.516660498395403, -13.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false}
+            ],
+            "control_point_count": null
+          }
+        ],
+        "pairwise_relations": [],
+        "boolean_operands_open": false,
+        "claimed_unified_solid": false,
+        "curve_comparison": null,
+        "visual_claim": {
+          "source": "none",
+          "claimed_accepted": false,
+          "prose_or_label": null,
+          "provider_run_label": null
+        }
+      },
+      "expected": {
+        "geometric_valid": true,
+        "manufacturing_valid": true,
+        "features_complete": true,
+        "assembly_valid": true,
+        "visual_accepted": false,
+        "overall_passed": true,
+        "expected_failures": []
+      }
+    },
+    {
+      "id": "clock_missing_bore",
+      "category": "clock_face",
+      "description": "Clock plate with all 12 hour markers but deliberately missing center spindle bore.",
+      "units": "Millimeters",
+      "tolerance": 0.01,
+      "requirements": {
+        "require_2d_planar": false,
+        "require_manufacturing_valid": true,
+        "require_solid_bodies": true,
+        "allow_multi_object_assembly": false,
+        "require_all_parts_connected": false,
+        "max_assembly_gap": null,
+        "min_disjoint_clearance": null,
+        "clock_spec": {
+          "plate_thickness": 12.0,
+          "bore_min_radius": 1.5,
+          "bore_max_radius": 4.0,
+          "marker_count": 12,
+          "ring_radius_tolerance": 0.05,
+          "angular_tolerance_rad": 0.005
+        },
+        "curve_fit_spec": null,
+        "require_visual_recognizability": false
+      },
+      "observed": {
+        "objects": [
+          {
+            "id": "clock_plate",
+            "kind": "solid",
+            "exact": true,
+            "airtight": true,
+            "solid": true,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": 60617.0,
+            "face_count": 27,
+            "bounds": [[-40.0, -40.0, 0.0], [40.0, 40.0, 14.0]],
+            "cylinders": [
+              {"center": [0.0, 0.0], "radius": 40.0, "z_low": 0.0, "z_high": 12.0, "is_through_void": false},
+              {"center": [26.0, 0.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [22.516660498395403, 13.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [13.0, 22.516660498395403], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [0.0, 26.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [-13.0, 22.516660498395403], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [-22.516660498395403, 13.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [-26.0, 0.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [-22.516660498395403, -13.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [-13.0, -22.516660498395403], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [0.0, -26.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [13.0, -22.516660498395403], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [22.516660498395403, -13.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false}
+            ],
+            "control_point_count": null
+          }
+        ],
+        "pairwise_relations": [],
+        "boolean_operands_open": false,
+        "claimed_unified_solid": false,
+        "curve_comparison": null,
+        "visual_claim": {
+          "source": "none",
+          "claimed_accepted": false,
+          "prose_or_label": null,
+          "provider_run_label": null
+        }
+      },
+      "expected": {
+        "geometric_valid": true,
+        "manufacturing_valid": true,
+        "features_complete": false,
+        "assembly_valid": true,
+        "visual_accepted": false,
+        "overall_passed": false,
+        "expected_failures": ["missing_through_bore"]
+      }
+    },
+    {
+      "id": "clock_solid_boss_instead_of_bore",
+      "category": "clock_face",
+      "description": "Center cylinder exists geometrically but is solid rather than a through-void bore.",
+      "units": "Millimeters",
+      "tolerance": 0.01,
+      "requirements": {
+        "require_2d_planar": false,
+        "require_manufacturing_valid": true,
+        "require_solid_bodies": true,
+        "allow_multi_object_assembly": false,
+        "require_all_parts_connected": false,
+        "max_assembly_gap": null,
+        "min_disjoint_clearance": null,
+        "clock_spec": {
+          "plate_thickness": 12.0,
+          "bore_min_radius": 1.5,
+          "bore_max_radius": 4.0,
+          "marker_count": 12,
+          "ring_radius_tolerance": 0.05,
+          "angular_tolerance_rad": 0.005
+        },
+        "curve_fit_spec": null,
+        "require_visual_recognizability": false
+      },
+      "observed": {
+        "objects": [
+          {
+            "id": "clock_plate",
+            "kind": "solid",
+            "exact": true,
+            "airtight": true,
+            "solid": true,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": 60617.0,
+            "face_count": 28,
+            "bounds": [[-40.0, -40.0, 0.0], [40.0, 40.0, 14.0]],
+            "cylinders": [
+              {"center": [0.0, 0.0], "radius": 40.0, "z_low": 0.0, "z_high": 12.0, "is_through_void": false},
+              {"center": [0.0, 0.0], "radius": 2.5, "z_low": 0.0, "z_high": 12.0, "is_through_void": false},
+              {"center": [26.0, 0.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [22.516660498395403, 13.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [13.0, 22.516660498395403], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [0.0, 26.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [-13.0, 22.516660498395403], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [-22.516660498395403, 13.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [-26.0, 0.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [-22.516660498395403, -13.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [-13.0, -22.516660498395403], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [0.0, -26.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [13.0, -22.516660498395403], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [22.516660498395403, -13.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false}
+            ],
+            "control_point_count": null
+          }
+        ],
+        "pairwise_relations": [],
+        "boolean_operands_open": false,
+        "claimed_unified_solid": false,
+        "curve_comparison": null,
+        "visual_claim": {
+          "source": "none",
+          "claimed_accepted": false,
+          "prose_or_label": null,
+          "provider_run_label": null
+        }
+      },
+      "expected": {
+        "geometric_valid": true,
+        "manufacturing_valid": true,
+        "features_complete": false,
+        "assembly_valid": true,
+        "visual_accepted": false,
+        "overall_passed": false,
+        "expected_failures": ["missing_through_bore"]
+      }
+    },
+    {
+      "id": "clock_missing_marker",
+      "category": "clock_face",
+      "description": "Bored clock plate with only 11 raised markers instead of 12.",
+      "units": "Millimeters",
+      "tolerance": 0.01,
+      "requirements": {
+        "require_2d_planar": false,
+        "require_manufacturing_valid": true,
+        "require_solid_bodies": true,
+        "allow_multi_object_assembly": false,
+        "require_all_parts_connected": false,
+        "max_assembly_gap": null,
+        "min_disjoint_clearance": null,
+        "clock_spec": {
+          "plate_thickness": 12.0,
+          "bore_min_radius": 1.5,
+          "bore_max_radius": 4.0,
+          "marker_count": 12,
+          "ring_radius_tolerance": 0.05,
+          "angular_tolerance_rad": 0.005
+        },
+        "curve_fit_spec": null,
+        "require_visual_recognizability": false
+      },
+      "observed": {
+        "objects": [
+          {
+            "id": "clock_plate",
+            "kind": "solid",
+            "exact": true,
+            "airtight": true,
+            "solid": true,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": 60356.0,
+            "face_count": 26,
+            "bounds": [[-40.0, -40.0, 0.0], [40.0, 40.0, 14.0]],
+            "cylinders": [
+              {"center": [0.0, 0.0], "radius": 40.0, "z_low": 0.0, "z_high": 12.0, "is_through_void": false},
+              {"center": [0.0, 0.0], "radius": 2.5, "z_low": 0.0, "z_high": 12.0, "is_through_void": true},
+              {"center": [26.0, 0.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [22.516660498395403, 13.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [13.0, 22.516660498395403], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [0.0, 26.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [-13.0, 22.516660498395403], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [-22.516660498395403, 13.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [-26.0, 0.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [-22.516660498395403, -13.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [-13.0, -22.516660498395403], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [0.0, -26.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [13.0, -22.516660498395403], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false}
+            ],
+            "control_point_count": null
+          }
+        ],
+        "pairwise_relations": [],
+        "boolean_operands_open": false,
+        "claimed_unified_solid": false,
+        "curve_comparison": null,
+        "visual_claim": {
+          "source": "none",
+          "claimed_accepted": false,
+          "prose_or_label": null,
+          "provider_run_label": null
+        }
+      },
+      "expected": {
+        "geometric_valid": true,
+        "manufacturing_valid": true,
+        "features_complete": false,
+        "assembly_valid": true,
+        "visual_accepted": false,
+        "overall_passed": false,
+        "expected_failures": ["missing_or_misaligned_markers"]
+      }
+    },
+    {
+      "id": "clock_shifted_marker",
+      "category": "clock_face",
+      "description": "Bored clock plate where the 12th marker is displaced by +1 mm off the 26 mm ring.",
+      "units": "Millimeters",
+      "tolerance": 0.01,
+      "requirements": {
+        "require_2d_planar": false,
+        "require_manufacturing_valid": true,
+        "require_solid_bodies": true,
+        "allow_multi_object_assembly": false,
+        "require_all_parts_connected": false,
+        "max_assembly_gap": null,
+        "min_disjoint_clearance": null,
+        "clock_spec": {
+          "plate_thickness": 12.0,
+          "bore_min_radius": 1.5,
+          "bore_max_radius": 4.0,
+          "marker_count": 12,
+          "ring_radius_tolerance": 0.05,
+          "angular_tolerance_rad": 0.005
+        },
+        "curve_fit_spec": null,
+        "require_visual_recognizability": false
+      },
+      "observed": {
+        "objects": [
+          {
+            "id": "clock_plate",
+            "kind": "solid",
+            "exact": true,
+            "airtight": true,
+            "solid": true,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": 60381.4,
+            "face_count": 28,
+            "bounds": [[-40.0, -40.0, 0.0], [40.0, 40.0, 14.0]],
+            "cylinders": [
+              {"center": [0.0, 0.0], "radius": 40.0, "z_low": 0.0, "z_high": 12.0, "is_through_void": false},
+              {"center": [0.0, 0.0], "radius": 2.5, "z_low": 0.0, "z_high": 12.0, "is_through_void": true},
+              {"center": [26.0, 0.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [22.516660498395403, 13.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [13.0, 22.516660498395403], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [0.0, 26.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [-13.0, 22.516660498395403], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [-22.516660498395403, 13.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [-26.0, 0.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [-22.516660498395403, -13.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [-13.0, -22.516660498395403], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [0.0, -26.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [13.0, -22.516660498395403], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false},
+              {"center": [23.516660498395403, -13.0], "radius": 2.0, "z_low": 12.0, "z_high": 14.0, "is_through_void": false}
+            ],
+            "control_point_count": null
+          }
+        ],
+        "pairwise_relations": [],
+        "boolean_operands_open": false,
+        "claimed_unified_solid": false,
+        "curve_comparison": null,
+        "visual_claim": {
+          "source": "none",
+          "claimed_accepted": false,
+          "prose_or_label": null,
+          "provider_run_label": null
+        }
+      },
+      "expected": {
+        "geometric_valid": true,
+        "manufacturing_valid": true,
+        "features_complete": false,
+        "assembly_valid": true,
+        "visual_accepted": false,
+        "overall_passed": false,
+        "expected_failures": ["missing_or_misaligned_markers"]
+      }
+    },
+    {
+      "id": "clock_wrong_thickness",
+      "category": "clock_face",
+      "description": "Whale-shaped extruded clock plate with 6 mm thickness instead of requested 12 mm.",
+      "units": "Millimeters",
+      "tolerance": 0.01,
+      "requirements": {
+        "require_2d_planar": false,
+        "require_manufacturing_valid": true,
+        "require_solid_bodies": true,
+        "allow_multi_object_assembly": true,
+        "require_all_parts_connected": false,
+        "max_assembly_gap": null,
+        "min_disjoint_clearance": null,
+        "clock_spec": {
+          "plate_thickness": 12.0,
+          "bore_min_radius": 1.5,
+          "bore_max_radius": 4.0,
+          "marker_count": 12,
+          "ring_radius_tolerance": 0.05,
+          "angular_tolerance_rad": 0.005
+        },
+        "curve_fit_spec": null,
+        "require_visual_recognizability": false
+      },
+      "observed": {
+        "objects": [
+          {
+            "id": "whale_plate",
+            "kind": "solid",
+            "exact": true,
+            "airtight": true,
+            "solid": true,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": 30000.0,
+            "face_count": 18,
+            "bounds": [[-55.0, -35.0, 0.0], [65.0, 35.0, 6.0]],
+            "cylinders": [
+              {"center": [0.0, 0.0], "radius": 2.5, "z_low": 0.0, "z_high": 6.0, "is_through_void": true}
+            ],
+            "control_point_count": null
+          },
+          {
+            "id": "m0", "kind": "solid", "exact": true, "airtight": true, "solid": true, "planar": null, "closed": null, "profile_usable_for_solid": null, "volume": 25.1, "face_count": 3,
+            "bounds": [[24.0, -2.0, 6.0], [28.0, 2.0, 8.0]],
+            "cylinders": [{"center": [26.0, 0.0], "radius": 2.0, "z_low": 6.0, "z_high": 8.0, "is_through_void": false}],
+            "control_point_count": null
+          },
+          {
+            "id": "m1", "kind": "solid", "exact": true, "airtight": true, "solid": true, "planar": null, "closed": null, "profile_usable_for_solid": null, "volume": 25.1, "face_count": 3,
+            "bounds": [[20.5, 11.0, 6.0], [24.5, 15.0, 8.0]],
+            "cylinders": [{"center": [22.516660498395403, 13.0], "radius": 2.0, "z_low": 6.0, "z_high": 8.0, "is_through_void": false}],
+            "control_point_count": null
+          },
+          {
+            "id": "m2", "kind": "solid", "exact": true, "airtight": true, "solid": true, "planar": null, "closed": null, "profile_usable_for_solid": null, "volume": 25.1, "face_count": 3,
+            "bounds": [[11.0, 20.5, 6.0], [15.0, 24.5, 8.0]],
+            "cylinders": [{"center": [13.0, 22.516660498395403], "radius": 2.0, "z_low": 6.0, "z_high": 8.0, "is_through_void": false}],
+            "control_point_count": null
+          },
+          {
+            "id": "m3", "kind": "solid", "exact": true, "airtight": true, "solid": true, "planar": null, "closed": null, "profile_usable_for_solid": null, "volume": 25.1, "face_count": 3,
+            "bounds": [[-2.0, 24.0, 6.0], [2.0, 28.0, 8.0]],
+            "cylinders": [{"center": [0.0, 26.0], "radius": 2.0, "z_low": 6.0, "z_high": 8.0, "is_through_void": false}],
+            "control_point_count": null
+          },
+          {
+            "id": "m4", "kind": "solid", "exact": true, "airtight": true, "solid": true, "planar": null, "closed": null, "profile_usable_for_solid": null, "volume": 25.1, "face_count": 3,
+            "bounds": [[-15.0, 20.5, 6.0], [-11.0, 24.5, 8.0]],
+            "cylinders": [{"center": [-13.0, 22.516660498395403], "radius": 2.0, "z_low": 6.0, "z_high": 8.0, "is_through_void": false}],
+            "control_point_count": null
+          },
+          {
+            "id": "m5", "kind": "solid", "exact": true, "airtight": true, "solid": true, "planar": null, "closed": null, "profile_usable_for_solid": null, "volume": 25.1, "face_count": 3,
+            "bounds": [[-24.5, 11.0, 6.0], [-20.5, 15.0, 8.0]],
+            "cylinders": [{"center": [-22.516660498395403, 13.0], "radius": 2.0, "z_low": 6.0, "z_high": 8.0, "is_through_void": false}],
+            "control_point_count": null
+          },
+          {
+            "id": "m6", "kind": "solid", "exact": true, "airtight": true, "solid": true, "planar": null, "closed": null, "profile_usable_for_solid": null, "volume": 25.1, "face_count": 3,
+            "bounds": [[-28.0, -2.0, 6.0], [-24.0, 2.0, 8.0]],
+            "cylinders": [{"center": [-26.0, 0.0], "radius": 2.0, "z_low": 6.0, "z_high": 8.0, "is_through_void": false}],
+            "control_point_count": null
+          },
+          {
+            "id": "m7", "kind": "solid", "exact": true, "airtight": true, "solid": true, "planar": null, "closed": null, "profile_usable_for_solid": null, "volume": 25.1, "face_count": 3,
+            "bounds": [[-24.5, -15.0, 6.0], [-20.5, -11.0, 8.0]],
+            "cylinders": [{"center": [-22.516660498395403, -13.0], "radius": 2.0, "z_low": 6.0, "z_high": 8.0, "is_through_void": false}],
+            "control_point_count": null
+          },
+          {
+            "id": "m8", "kind": "solid", "exact": true, "airtight": true, "solid": true, "planar": null, "closed": null, "profile_usable_for_solid": null, "volume": 25.1, "face_count": 3,
+            "bounds": [[-15.0, -24.5, 6.0], [-11.0, -20.5, 8.0]],
+            "cylinders": [{"center": [-13.0, -22.516660498395403], "radius": 2.0, "z_low": 6.0, "z_high": 8.0, "is_through_void": false}],
+            "control_point_count": null
+          },
+          {
+            "id": "m9", "kind": "solid", "exact": true, "airtight": true, "solid": true, "planar": null, "closed": null, "profile_usable_for_solid": null, "volume": 25.1, "face_count": 3,
+            "bounds": [[-2.0, -28.0, 6.0], [2.0, -24.0, 8.0]],
+            "cylinders": [{"center": [0.0, -26.0], "radius": 2.0, "z_low": 6.0, "z_high": 8.0, "is_through_void": false}],
+            "control_point_count": null
+          },
+          {
+            "id": "m10", "kind": "solid", "exact": true, "airtight": true, "solid": true, "planar": null, "closed": null, "profile_usable_for_solid": null, "volume": 25.1, "face_count": 3,
+            "bounds": [[11.0, -24.5, 6.0], [15.0, -20.5, 8.0]],
+            "cylinders": [{"center": [13.0, -22.516660498395403], "radius": 2.0, "z_low": 6.0, "z_high": 8.0, "is_through_void": false}],
+            "control_point_count": null
+          },
+          {
+            "id": "m11", "kind": "solid", "exact": true, "airtight": true, "solid": true, "planar": null, "closed": null, "profile_usable_for_solid": null, "volume": 25.1, "face_count": 3,
+            "bounds": [[20.5, -15.0, 6.0], [24.5, -11.0, 8.0]],
+            "cylinders": [{"center": [22.516660498395403, -13.0], "radius": 2.0, "z_low": 6.0, "z_high": 8.0, "is_through_void": false}],
+            "control_point_count": null
+          }
+        ],
+        "pairwise_relations": [
+          {"left": "whale_plate", "right": "m0", "relation": "must_meet", "measured_distance": 0.0, "intersects": false},
+          {"left": "whale_plate", "right": "m1", "relation": "must_meet", "measured_distance": 0.0, "intersects": false},
+          {"left": "whale_plate", "right": "m2", "relation": "must_meet", "measured_distance": 0.0, "intersects": false},
+          {"left": "whale_plate", "right": "m3", "relation": "must_meet", "measured_distance": 0.0, "intersects": false},
+          {"left": "whale_plate", "right": "m4", "relation": "must_meet", "measured_distance": 0.0, "intersects": false},
+          {"left": "whale_plate", "right": "m5", "relation": "must_meet", "measured_distance": 0.0, "intersects": false},
+          {"left": "whale_plate", "right": "m6", "relation": "must_meet", "measured_distance": 0.0, "intersects": false},
+          {"left": "whale_plate", "right": "m7", "relation": "must_meet", "measured_distance": 0.0, "intersects": false},
+          {"left": "whale_plate", "right": "m8", "relation": "must_meet", "measured_distance": 0.0, "intersects": false},
+          {"left": "whale_plate", "right": "m9", "relation": "must_meet", "measured_distance": 0.0, "intersects": false},
+          {"left": "whale_plate", "right": "m10", "relation": "must_meet", "measured_distance": 0.0, "intersects": false},
+          {"left": "whale_plate", "right": "m11", "relation": "must_meet", "measured_distance": 0.0, "intersects": false}
+        ],
+        "boolean_operands_open": false,
+        "claimed_unified_solid": false,
+        "curve_comparison": null,
+        "visual_claim": {
+          "source": "none",
+          "claimed_accepted": false,
+          "prose_or_label": null,
+          "provider_run_label": null
+        }
+      },
+      "expected": {
+        "geometric_valid": true,
+        "manufacturing_valid": true,
+        "features_complete": false,
+        "assembly_valid": true,
+        "visual_accepted": false,
+        "overall_passed": false,
+        "expected_failures": [
+          "plate_thickness_mismatch"
+        ]
+      }
+    },
+    {
+      "id": "explicit_2d_valid_outline",
+      "category": "planar_2d",
+      "description": "Usable non-crossing closed planar cubic outline for a 2D request.",
+      "units": "Millimeters",
+      "tolerance": 0.01,
+      "requirements": {
+        "require_2d_planar": true,
+        "require_manufacturing_valid": true,
+        "require_solid_bodies": false,
+        "allow_multi_object_assembly": true,
+        "require_all_parts_connected": false,
+        "max_assembly_gap": null,
+        "min_disjoint_clearance": null,
+        "clock_spec": null,
+        "curve_fit_spec": null,
+        "require_visual_recognizability": false
+      },
+      "observed": {
+        "objects": [
+          {
+            "id": "silhouette_2d",
+            "kind": "curve",
+            "exact": true,
+            "airtight": false,
+            "solid": false,
+            "planar": true,
+            "closed": true,
+            "profile_usable_for_solid": true,
+            "volume": null,
+            "face_count": 0,
+            "bounds": [[-55.0, -32.0, 0.0], [62.0, 27.0, 0.0]],
+            "cylinders": [],
+            "control_point_count": 13
+          }
+        ],
+        "pairwise_relations": [],
+        "boolean_operands_open": false,
+        "claimed_unified_solid": false,
+        "curve_comparison": null,
+        "visual_claim": {
+          "source": "none",
+          "claimed_accepted": false,
+          "prose_or_label": null,
+          "provider_run_label": null
+        }
+      },
+      "expected": {
+        "geometric_valid": true,
+        "manufacturing_valid": true,
+        "features_complete": true,
+        "assembly_valid": true,
+        "visual_accepted": false,
+        "overall_passed": true,
+        "expected_failures": []
+      }
+    },
+    {
+      "id": "explicit_2d_crossing_outline",
+      "category": "planar_2d",
+      "description": "Self-intersecting bowtie closed planar curve with profile_usable_for_solid=false.",
+      "units": "Millimeters",
+      "tolerance": 0.01,
+      "requirements": {
+        "require_2d_planar": true,
+        "require_manufacturing_valid": true,
+        "require_solid_bodies": false,
+        "allow_multi_object_assembly": false,
+        "require_all_parts_connected": false,
+        "max_assembly_gap": null,
+        "min_disjoint_clearance": null,
+        "clock_spec": null,
+        "curve_fit_spec": null,
+        "require_visual_recognizability": false
+      },
+      "observed": {
+        "objects": [
+          {
+            "id": "crossing_loop",
+            "kind": "curve",
+            "exact": true,
+            "airtight": false,
+            "solid": false,
+            "planar": true,
+            "closed": true,
+            "profile_usable_for_solid": false,
+            "volume": null,
+            "face_count": 0,
+            "bounds": [[-10.0, -10.0, 0.0], [10.0, 10.0, 0.0]],
+            "cylinders": [],
+            "control_point_count": 4
+          }
+        ],
+        "pairwise_relations": [],
+        "boolean_operands_open": false,
+        "claimed_unified_solid": false,
+        "curve_comparison": null,
+        "visual_claim": {
+          "source": "none",
+          "claimed_accepted": false,
+          "prose_or_label": null,
+          "provider_run_label": null
+        }
+      },
+      "expected": {
+        "geometric_valid": false,
+        "manufacturing_valid": true,
+        "features_complete": true,
+        "assembly_valid": true,
+        "visual_accepted": false,
+        "overall_passed": false,
+        "expected_failures": ["crossing_or_unusable_profile"]
+      }
+    },
+    {
+      "id": "explicit_2d_relief_solid",
+      "category": "planar_2d",
+      "description": "Arbitrary 12 mm extruded relief solid produced when 2D planar outline was requested.",
+      "units": "Millimeters",
+      "tolerance": 0.01,
+      "requirements": {
+        "require_2d_planar": true,
+        "require_manufacturing_valid": true,
+        "require_solid_bodies": false,
+        "allow_multi_object_assembly": false,
+        "require_all_parts_connected": false,
+        "max_assembly_gap": null,
+        "min_disjoint_clearance": null,
+        "clock_spec": null,
+        "curve_fit_spec": null,
+        "require_visual_recognizability": false
+      },
+      "observed": {
+        "objects": [
+          {
+            "id": "unwanted_relief",
+            "kind": "solid",
+            "exact": true,
+            "airtight": true,
+            "solid": true,
+            "planar": false,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": 4800.0,
+            "face_count": 3,
+            "bounds": [[-10.0, -10.0, 0.0], [10.0, 10.0, 12.0]],
+            "cylinders": [],
+            "control_point_count": null
+          }
+        ],
+        "pairwise_relations": [],
+        "boolean_operands_open": false,
+        "claimed_unified_solid": false,
+        "curve_comparison": null,
+        "visual_claim": {
+          "source": "none",
+          "claimed_accepted": false,
+          "prose_or_label": null,
+          "provider_run_label": null
+        }
+      },
+      "expected": {
+        "geometric_valid": false,
+        "manufacturing_valid": true,
+        "features_complete": true,
+        "assembly_valid": true,
+        "visual_accepted": false,
+        "overall_passed": false,
+        "expected_failures": [
+          "unexpected_solid_for_2d_request",
+          "non_planar_2d_geometry"
+        ]
+      }
+    },
+    {
+      "id": "whale_assembly_touching_valid_geometry",
+      "category": "volumetric_assembly",
+      "description": "Multi-part solid whale assembly with touching joints and no visual-acceptance claim.",
+      "units": "Millimeters",
+      "tolerance": 0.01,
+      "requirements": {
+        "require_2d_planar": false,
+        "require_manufacturing_valid": true,
+        "require_solid_bodies": true,
+        "allow_multi_object_assembly": true,
+        "require_all_parts_connected": true,
+        "max_assembly_gap": 0.05,
+        "min_disjoint_clearance": null,
+        "clock_spec": null,
+        "curve_fit_spec": null,
+        "require_visual_recognizability": false
+      },
+      "observed": {
+        "objects": [
+          {
+            "id": "body",
+            "kind": "solid",
+            "exact": true,
+            "airtight": true,
+            "solid": true,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": 61072.0,
+            "face_count": 1,
+            "bounds": [[-45.0, -18.0, -18.0], [45.0, 18.0, 18.0]],
+            "cylinders": [],
+            "control_point_count": null
+          },
+          {
+            "id": "fluke_left",
+            "kind": "solid",
+            "exact": true,
+            "airtight": true,
+            "solid": true,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": 3702.0,
+            "face_count": 1,
+            "bounds": [[34.0, -6.0, -4.0], [60.0, 28.0, 4.0]],
+            "cylinders": [],
+            "control_point_count": null
+          },
+          {
+            "id": "fluke_right",
+            "kind": "solid",
+            "exact": true,
+            "airtight": true,
+            "solid": true,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": 3702.0,
+            "face_count": 1,
+            "bounds": [[34.0, -28.0, -4.0], [60.0, 6.0, 4.0]],
+            "cylinders": [],
+            "control_point_count": null
+          }
+        ],
+        "pairwise_relations": [
+          {"left": "body", "right": "fluke_left", "relation": "must_meet", "measured_distance": 0.0, "intersects": true},
+          {"left": "body", "right": "fluke_right", "relation": "must_meet", "measured_distance": 0.0, "intersects": true}
+        ],
+        "boolean_operands_open": false,
+        "claimed_unified_solid": false,
+        "curve_comparison": null,
+        "visual_claim": {
+          "source": "none",
+          "claimed_accepted": false,
+          "prose_or_label": null,
+          "provider_run_label": null
+        }
+      },
+      "expected": {
+        "geometric_valid": true,
+        "manufacturing_valid": true,
+        "features_complete": true,
+        "assembly_valid": true,
+        "visual_accepted": false,
+        "overall_passed": true,
+        "expected_failures": []
+      }
+    },
+    {
+      "id": "whale_assembly_gapped_tail",
+      "category": "volumetric_assembly",
+      "description": "Multi-part assembly with a 5 mm floating gap between body and tail fluke.",
+      "units": "Millimeters",
+      "tolerance": 0.01,
+      "requirements": {
+        "require_2d_planar": false,
+        "require_manufacturing_valid": true,
+        "require_solid_bodies": true,
+        "allow_multi_object_assembly": true,
+        "require_all_parts_connected": true,
+        "max_assembly_gap": 0.05,
+        "min_disjoint_clearance": null,
+        "clock_spec": null,
+        "curve_fit_spec": null,
+        "require_visual_recognizability": false
+      },
+      "observed": {
+        "objects": [
+          {
+            "id": "body",
+            "kind": "solid",
+            "exact": true,
+            "airtight": true,
+            "solid": true,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": 61072.0,
+            "face_count": 1,
+            "bounds": [[-45.0, -18.0, -18.0], [45.0, 18.0, 18.0]],
+            "cylinders": [],
+            "control_point_count": null
+          },
+          {
+            "id": "fluke_left",
+            "kind": "solid",
+            "exact": true,
+            "airtight": true,
+            "solid": true,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": 3702.0,
+            "face_count": 1,
+            "bounds": [[50.0, -6.0, -4.0], [76.0, 28.0, 4.0]],
+            "cylinders": [],
+            "control_point_count": null
+          }
+        ],
+        "pairwise_relations": [
+          {"left": "body", "right": "fluke_left", "relation": "must_meet", "measured_distance": 5.0, "intersects": false}
+        ],
+        "boolean_operands_open": false,
+        "claimed_unified_solid": false,
+        "curve_comparison": null,
+        "visual_claim": {
+          "source": "none",
+          "claimed_accepted": false,
+          "prose_or_label": null,
+          "provider_run_label": null
+        }
+      },
+      "expected": {
+        "geometric_valid": true,
+        "manufacturing_valid": true,
+        "features_complete": true,
+        "assembly_valid": false,
+        "visual_accepted": false,
+        "overall_passed": false,
+        "expected_failures": [
+          "assembly_gap_detected",
+          "disconnected_assembly_part"
+        ]
+      }
+    },
+    {
+      "id": "whale_assembly_spoofed_distance_aabb_gap",
+      "category": "volumetric_assembly",
+      "description": "Bounds separated by 5 mm catch a spoofed 0.0 measured_distance claim.",
+      "units": "Millimeters",
+      "tolerance": 0.01,
+      "requirements": {
+        "require_2d_planar": false,
+        "require_manufacturing_valid": true,
+        "require_solid_bodies": true,
+        "allow_multi_object_assembly": true,
+        "require_all_parts_connected": true,
+        "max_assembly_gap": 0.05,
+        "min_disjoint_clearance": null,
+        "clock_spec": null,
+        "curve_fit_spec": null,
+        "require_visual_recognizability": false
+      },
+      "observed": {
+        "objects": [
+          {
+            "id": "body",
+            "kind": "solid",
+            "exact": true,
+            "airtight": true,
+            "solid": true,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": 61072.0,
+            "face_count": 1,
+            "bounds": [[-45.0, -18.0, -18.0], [45.0, 18.0, 18.0]],
+            "cylinders": [],
+            "control_point_count": null
+          },
+          {
+            "id": "fluke_left",
+            "kind": "solid",
+            "exact": true,
+            "airtight": true,
+            "solid": true,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": 3702.0,
+            "face_count": 1,
+            "bounds": [[50.0, -6.0, -4.0], [76.0, 28.0, 4.0]],
+            "cylinders": [],
+            "control_point_count": null
+          }
+        ],
+        "pairwise_relations": [
+          {"left": "body", "right": "fluke_left", "relation": "must_meet", "measured_distance": 0.0, "intersects": false}
+        ],
+        "boolean_operands_open": false,
+        "claimed_unified_solid": false,
+        "curve_comparison": null,
+        "visual_claim": {
+          "source": "none",
+          "claimed_accepted": false,
+          "prose_or_label": null,
+          "provider_run_label": null
+        }
+      },
+      "expected": {
+        "geometric_valid": true,
+        "manufacturing_valid": true,
+        "features_complete": true,
+        "assembly_valid": false,
+        "visual_accepted": false,
+        "overall_passed": false,
+        "expected_failures": [
+          "assembly_gap_detected",
+          "disconnected_assembly_part"
+        ]
+      }
+    },
+    {
+      "id": "assembly_unintended_intersection",
+      "category": "volumetric_assembly",
+      "description": "Two assembly parts with required clearance collide/interpenetrate.",
+      "units": "Millimeters",
+      "tolerance": 0.01,
+      "requirements": {
+        "require_2d_planar": false,
+        "require_manufacturing_valid": true,
+        "require_solid_bodies": true,
+        "allow_multi_object_assembly": true,
+        "require_all_parts_connected": false,
+        "max_assembly_gap": null,
+        "min_disjoint_clearance": 0.25,
+        "clock_spec": null,
+        "curve_fit_spec": null,
+        "require_visual_recognizability": false
+      },
+      "observed": {
+        "objects": [
+          {
+            "id": "housing",
+            "kind": "solid",
+            "exact": true,
+            "airtight": true,
+            "solid": true,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": 4000.0,
+            "face_count": 6,
+            "bounds": [[0.0, 0.0, 0.0], [20.0, 20.0, 10.0]],
+            "cylinders": [],
+            "control_point_count": null
+          },
+          {
+            "id": "pin",
+            "kind": "solid",
+            "exact": true,
+            "airtight": true,
+            "solid": true,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": 314.159,
+            "face_count": 3,
+            "bounds": [[8.0, 8.0, 5.0], [12.0, 12.0, 25.0]],
+            "cylinders": [],
+            "control_point_count": null
+          }
+        ],
+        "pairwise_relations": [
+          {"left": "housing", "right": "pin", "relation": "must_not_intersect", "measured_distance": 0.0, "intersects": true}
+        ],
+        "boolean_operands_open": false,
+        "claimed_unified_solid": false,
+        "curve_comparison": null,
+        "visual_claim": {
+          "source": "none",
+          "claimed_accepted": false,
+          "prose_or_label": null,
+          "provider_run_label": null
+        }
+      },
+      "expected": {
+        "geometric_valid": true,
+        "manufacturing_valid": true,
+        "features_complete": true,
+        "assembly_valid": false,
+        "visual_accepted": false,
+        "overall_passed": false,
+        "expected_failures": ["unintended_intersection_detected"]
+      }
+    },
+    {
+      "id": "assembly_claimed_unified_solid",
+      "category": "volumetric_assembly",
+      "description": "Two separate solid objects mislabeled as a single unified manufacturing solid.",
+      "units": "Millimeters",
+      "tolerance": 0.01,
+      "requirements": {
+        "require_2d_planar": false,
+        "require_manufacturing_valid": true,
+        "require_solid_bodies": true,
+        "allow_multi_object_assembly": true,
+        "require_all_parts_connected": false,
+        "max_assembly_gap": null,
+        "min_disjoint_clearance": null,
+        "clock_spec": null,
+        "curve_fit_spec": null,
+        "require_visual_recognizability": false
+      },
+      "observed": {
+        "objects": [
+          {
+            "id": "part_a",
+            "kind": "solid",
+            "exact": true,
+            "airtight": true,
+            "solid": true,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": 64.0,
+            "face_count": 6,
+            "bounds": [[0.0, 0.0, 0.0], [4.0, 4.0, 4.0]],
+            "cylinders": [],
+            "control_point_count": null
+          },
+          {
+            "id": "part_b",
+            "kind": "solid",
+            "exact": true,
+            "airtight": true,
+            "solid": true,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": 64.0,
+            "face_count": 6,
+            "bounds": [[4.0, 0.0, 0.0], [8.0, 4.0, 4.0]],
+            "cylinders": [],
+            "control_point_count": null
+          }
+        ],
+        "pairwise_relations": [
+          {"left": "part_a", "right": "part_b", "relation": "must_meet", "measured_distance": 0.0, "intersects": false}
+        ],
+        "boolean_operands_open": false,
+        "claimed_unified_solid": true,
+        "curve_comparison": null,
+        "visual_claim": {
+          "source": "none",
+          "claimed_accepted": false,
+          "prose_or_label": null,
+          "provider_run_label": null
+        }
+      },
+      "expected": {
+        "geometric_valid": true,
+        "manufacturing_valid": false,
+        "features_complete": true,
+        "assembly_valid": true,
+        "visual_accepted": false,
+        "overall_passed": false,
+        "expected_failures": ["assembly_claimed_as_unified_solid"]
+      }
+    },
+    {
+      "id": "open_loft_shell",
+      "category": "shell_and_boolean",
+      "description": "Open loft surface presented where a watertight manufacturing solid is required.",
+      "units": "Millimeters",
+      "tolerance": 0.01,
+      "requirements": {
+        "require_2d_planar": false,
+        "require_manufacturing_valid": true,
+        "require_solid_bodies": true,
+        "allow_multi_object_assembly": false,
+        "require_all_parts_connected": false,
+        "max_assembly_gap": null,
+        "min_disjoint_clearance": null,
+        "clock_spec": null,
+        "curve_fit_spec": null,
+        "require_visual_recognizability": false
+      },
+      "observed": {
+        "objects": [
+          {
+            "id": "loft_skin",
+            "kind": "surface",
+            "exact": true,
+            "airtight": false,
+            "solid": false,
+            "planar": false,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": null,
+            "face_count": 1,
+            "bounds": [[-10.0, -10.0, 0.0], [10.0, 10.0, 20.0]],
+            "cylinders": [],
+            "control_point_count": null
+          }
+        ],
+        "pairwise_relations": [],
+        "boolean_operands_open": false,
+        "claimed_unified_solid": false,
+        "curve_comparison": null,
+        "visual_claim": {
+          "source": "none",
+          "claimed_accepted": false,
+          "prose_or_label": null,
+          "provider_run_label": null
+        }
+      },
+      "expected": {
+        "geometric_valid": true,
+        "manufacturing_valid": false,
+        "features_complete": true,
+        "assembly_valid": true,
+        "visual_accepted": false,
+        "overall_passed": false,
+        "expected_failures": [
+          "open_or_non_airtight_body",
+          "missing_required_solid_body"
+        ]
+      }
+    },
+    {
+      "id": "open_loft_boolean_operand",
+      "category": "shell_and_boolean",
+      "description": "Boolean subtraction attempted with an open loft operand.",
+      "units": "Millimeters",
+      "tolerance": 0.01,
+      "requirements": {
+        "require_2d_planar": false,
+        "require_manufacturing_valid": true,
+        "require_solid_bodies": true,
+        "allow_multi_object_assembly": true,
+        "require_all_parts_connected": false,
+        "max_assembly_gap": null,
+        "min_disjoint_clearance": null,
+        "clock_spec": null,
+        "curve_fit_spec": null,
+        "require_visual_recognizability": false
+      },
+      "observed": {
+        "objects": [
+          {
+            "id": "blank",
+            "kind": "solid",
+            "exact": true,
+            "airtight": true,
+            "solid": true,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": 48000.0,
+            "face_count": 6,
+            "bounds": [[-20.0, -20.0, -1.0], [20.0, 20.0, 29.0]],
+            "cylinders": [],
+            "control_point_count": null
+          },
+          {
+            "id": "open_cutter",
+            "kind": "surface",
+            "exact": true,
+            "airtight": false,
+            "solid": false,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": null,
+            "face_count": 1,
+            "bounds": [[-10.0, -10.0, 0.0], [10.0, 10.0, 20.0]],
+            "cylinders": [],
+            "control_point_count": null
+          }
+        ],
+        "pairwise_relations": [],
+        "boolean_operands_open": true,
+        "claimed_unified_solid": false,
+        "curve_comparison": null,
+        "visual_claim": {
+          "source": "none",
+          "claimed_accepted": false,
+          "prose_or_label": null,
+          "provider_run_label": null
+        }
+      },
+      "expected": {
+        "geometric_valid": true,
+        "manufacturing_valid": false,
+        "features_complete": true,
+        "assembly_valid": true,
+        "visual_accepted": false,
+        "overall_passed": false,
+        "expected_failures": [
+          "open_or_non_airtight_body",
+          "open_boolean_operand"
+        ]
+      }
+    },
+    {
+      "id": "tessellated_mesh_proxy",
+      "category": "shell_and_boolean",
+      "description": "Display mesh proxy substituted for exact analytic manufacturing geometry.",
+      "units": "Millimeters",
+      "tolerance": 0.01,
+      "requirements": {
+        "require_2d_planar": false,
+        "require_manufacturing_valid": true,
+        "require_solid_bodies": true,
+        "allow_multi_object_assembly": false,
+        "require_all_parts_connected": false,
+        "max_assembly_gap": null,
+        "min_disjoint_clearance": null,
+        "clock_spec": null,
+        "curve_fit_spec": null,
+        "require_visual_recognizability": false
+      },
+      "observed": {
+        "objects": [
+          {
+            "id": "mesh_part",
+            "kind": "mesh_proxy",
+            "exact": false,
+            "airtight": true,
+            "solid": false,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": 1000.0,
+            "face_count": 512,
+            "bounds": [[0.0, 0.0, 0.0], [10.0, 10.0, 10.0]],
+            "cylinders": [],
+            "control_point_count": null
+          }
+        ],
+        "pairwise_relations": [],
+        "boolean_operands_open": false,
+        "claimed_unified_solid": false,
+        "curve_comparison": null,
+        "visual_claim": {
+          "source": "none",
+          "claimed_accepted": false,
+          "prose_or_label": null,
+          "provider_run_label": null
+        }
+      },
+      "expected": {
+        "geometric_valid": false,
+        "manufacturing_valid": false,
+        "features_complete": true,
+        "assembly_valid": true,
+        "visual_accepted": false,
+        "overall_passed": false,
+        "expected_failures": [
+          "non_exact_or_mesh_proxy",
+          "missing_required_solid_body"
+        ]
+      }
+    },
+    {
+      "id": "curve_remake_valid",
+      "category": "curve_refit",
+      "description": "Remade NURBS curve reduces control points from 96 to 6 within 1.0 mm sampled deviation.",
+      "units": "Millimeters",
+      "tolerance": 0.01,
+      "requirements": {
+        "require_2d_planar": true,
+        "require_manufacturing_valid": true,
+        "require_solid_bodies": false,
+        "allow_multi_object_assembly": false,
+        "require_all_parts_connected": false,
+        "max_assembly_gap": null,
+        "min_disjoint_clearance": null,
+        "clock_spec": null,
+        "curve_fit_spec": {
+          "source_control_points": 96,
+          "max_sampled_deviation": 1.0,
+          "require_reduced_points": true
+        },
+        "require_visual_recognizability": false
+      },
+      "observed": {
+        "objects": [
+          {
+            "id": "candidate_curve",
+            "kind": "curve",
+            "exact": true,
+            "airtight": false,
+            "solid": false,
+            "planar": true,
+            "closed": false,
+            "profile_usable_for_solid": null,
+            "volume": null,
+            "face_count": 0,
+            "bounds": [[0.0, -20.0, 0.0], [60.0, 30.0, 0.0]],
+            "cylinders": [],
+            "control_point_count": 6
+          }
+        ],
+        "pairwise_relations": [],
+        "boolean_operands_open": false,
+        "claimed_unified_solid": false,
+        "curve_comparison": {
+          "source_points": 96,
+          "candidate_points": 6,
+          "maximum_sampled_distance": 0.25,
+          "certified_global_maximum": false
+        },
+        "visual_claim": {
+          "source": "none",
+          "claimed_accepted": false,
+          "prose_or_label": null,
+          "provider_run_label": null
+        }
+      },
+      "expected": {
+        "geometric_valid": true,
+        "manufacturing_valid": true,
+        "features_complete": true,
+        "assembly_valid": true,
+        "visual_accepted": false,
+        "overall_passed": true,
+        "expected_failures": []
+      }
+    },
+    {
+      "id": "curve_remake_exceeds_deviation",
+      "category": "curve_refit",
+      "description": "Remade curve reduces points but exceeds 1.0 mm sampled deviation target (4.95 mm).",
+      "units": "Millimeters",
+      "tolerance": 0.01,
+      "requirements": {
+        "require_2d_planar": true,
+        "require_manufacturing_valid": true,
+        "require_solid_bodies": false,
+        "allow_multi_object_assembly": false,
+        "require_all_parts_connected": false,
+        "max_assembly_gap": null,
+        "min_disjoint_clearance": null,
+        "clock_spec": null,
+        "curve_fit_spec": {
+          "source_control_points": 96,
+          "max_sampled_deviation": 1.0,
+          "require_reduced_points": true
+        },
+        "require_visual_recognizability": false
+      },
+      "observed": {
+        "objects": [
+          {
+            "id": "wrong_curve",
+            "kind": "curve",
+            "exact": true,
+            "airtight": false,
+            "solid": false,
+            "planar": true,
+            "closed": false,
+            "profile_usable_for_solid": null,
+            "volume": null,
+            "face_count": 0,
+            "bounds": [[0.0, -15.0, 0.0], [60.0, 35.0, 0.0]],
+            "cylinders": [],
+            "control_point_count": 6
+          }
+        ],
+        "pairwise_relations": [],
+        "boolean_operands_open": false,
+        "claimed_unified_solid": false,
+        "curve_comparison": {
+          "source_points": 96,
+          "candidate_points": 6,
+          "maximum_sampled_distance": 4.95,
+          "certified_global_maximum": false
+        },
+        "visual_claim": {
+          "source": "none",
+          "claimed_accepted": false,
+          "prose_or_label": null,
+          "provider_run_label": null
+        }
+      },
+      "expected": {
+        "geometric_valid": true,
+        "manufacturing_valid": true,
+        "features_complete": false,
+        "assembly_valid": true,
+        "visual_accepted": false,
+        "overall_passed": false,
+        "expected_failures": ["curve_deviation_exceeded"]
+      }
+    },
+    {
+      "id": "whale_canned_prose_rejected",
+      "category": "visual_separation",
+      "description": "Geometrically valid single-object blob claiming whale recognizability via canned prose.",
+      "units": "Millimeters",
+      "tolerance": 0.01,
+      "requirements": {
+        "require_2d_planar": false,
+        "require_manufacturing_valid": true,
+        "require_solid_bodies": true,
+        "allow_multi_object_assembly": true,
+        "require_all_parts_connected": false,
+        "max_assembly_gap": null,
+        "min_disjoint_clearance": null,
+        "clock_spec": null,
+        "curve_fit_spec": null,
+        "require_visual_recognizability": true
+      },
+      "observed": {
+        "objects": [
+          {
+            "id": "ellipsoid_body",
+            "kind": "solid",
+            "exact": true,
+            "airtight": true,
+            "solid": true,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": 61072.0,
+            "face_count": 24,
+            "bounds": [[-45.0, -18.0, -18.0], [45.0, 18.0, 18.0]],
+            "cylinders": [],
+            "control_point_count": null
+          }
+        ],
+        "pairwise_relations": [],
+        "boolean_operands_open": false,
+        "claimed_unified_solid": false,
+        "curve_comparison": null,
+        "visual_claim": {
+          "source": "canned_prose",
+          "claimed_accepted": true,
+          "prose_or_label": "Successfully modeled a recognizable whale.",
+          "provider_run_label": null
+        }
+      },
+      "expected": {
+        "geometric_valid": true,
+        "manufacturing_valid": true,
+        "features_complete": true,
+        "assembly_valid": true,
+        "visual_accepted": false,
+        "overall_passed": false,
+        "expected_failures": ["canned_or_metric_visual_acceptance_rejected"]
+      }
+    },
+    {
+      "id": "taco_face_count_metric_rejected",
+      "category": "visual_separation",
+      "description": "Pipe-and-sphere assembly claiming taco visual acceptance from face_count metric.",
+      "units": "Millimeters",
+      "tolerance": 0.01,
+      "requirements": {
+        "require_2d_planar": false,
+        "require_manufacturing_valid": true,
+        "require_solid_bodies": true,
+        "allow_multi_object_assembly": true,
+        "require_all_parts_connected": false,
+        "max_assembly_gap": null,
+        "min_disjoint_clearance": null,
+        "clock_spec": null,
+        "curve_fit_spec": null,
+        "require_visual_recognizability": true
+      },
+      "observed": {
+        "objects": [
+          {
+            "id": "taco_shell",
+            "kind": "solid",
+            "exact": true,
+            "airtight": true,
+            "solid": true,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": 12400.0,
+            "face_count": 16,
+            "bounds": [[-40.0, -20.0, 0.0], [40.0, 20.0, 35.0]],
+            "cylinders": [],
+            "control_point_count": null
+          },
+          {
+            "id": "sphere_filling",
+            "kind": "solid",
+            "exact": true,
+            "airtight": true,
+            "solid": true,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": 4188.79,
+            "face_count": 1,
+            "bounds": [[-10.0, -10.0, 8.0], [10.0, 10.0, 28.0]],
+            "cylinders": [],
+            "control_point_count": null
+          }
+        ],
+        "pairwise_relations": [],
+        "boolean_operands_open": false,
+        "claimed_unified_solid": false,
+        "curve_comparison": null,
+        "visual_claim": {
+          "source": "face_count_metric",
+          "claimed_accepted": true,
+          "prose_or_label": "face_count=17 >= threshold",
+          "provider_run_label": null
+        }
+      },
+      "expected": {
+        "geometric_valid": true,
+        "manufacturing_valid": true,
+        "features_complete": true,
+        "assembly_valid": true,
+        "visual_accepted": false,
+        "overall_passed": false,
+        "expected_failures": ["canned_or_metric_visual_acceptance_rejected"]
+      }
+    },
+    {
+      "id": "whale_unverified_visual_rejected",
+      "category": "visual_separation",
+      "description": "Valid solid geometry cannot pass a visual-recognizability gate without visual evidence.",
+      "units": "Millimeters",
+      "tolerance": 0.01,
+      "requirements": {
+        "require_2d_planar": false,
+        "require_manufacturing_valid": true,
+        "require_solid_bodies": true,
+        "allow_multi_object_assembly": true,
+        "require_all_parts_connected": false,
+        "max_assembly_gap": null,
+        "min_disjoint_clearance": null,
+        "clock_spec": null,
+        "curve_fit_spec": null,
+        "require_visual_recognizability": true
+      },
+      "observed": {
+        "objects": [
+          {
+            "id": "whale_body",
+            "kind": "solid",
+            "exact": true,
+            "airtight": true,
+            "solid": true,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": 61072.0,
+            "face_count": 12,
+            "bounds": [[-45.0, -18.0, -18.0], [45.0, 18.0, 18.0]],
+            "cylinders": [],
+            "control_point_count": null
+          }
+        ],
+        "pairwise_relations": [],
+        "boolean_operands_open": false,
+        "claimed_unified_solid": false,
+        "curve_comparison": null,
+        "visual_claim": {
+          "source": "none",
+          "claimed_accepted": false,
+          "prose_or_label": null,
+          "provider_run_label": null
+        }
+      },
+      "expected": {
+        "geometric_valid": true,
+        "manufacturing_valid": true,
+        "features_complete": true,
+        "assembly_valid": true,
+        "visual_accepted": false,
+        "overall_passed": false,
+        "expected_failures": ["visual_recognizability_unverified"]
+      }
+    },
+    {
+      "id": "taco_with_labeled_live_provider_visual",
+      "category": "visual_separation",
+      "description": "Valid solid taco assembly paired with separately labeled live-provider visual acceptance.",
+      "units": "Millimeters",
+      "tolerance": 0.01,
+      "requirements": {
+        "require_2d_planar": false,
+        "require_manufacturing_valid": true,
+        "require_solid_bodies": true,
+        "allow_multi_object_assembly": true,
+        "require_all_parts_connected": true,
+        "max_assembly_gap": 0.05,
+        "min_disjoint_clearance": null,
+        "clock_spec": null,
+        "curve_fit_spec": null,
+        "require_visual_recognizability": true
+      },
+      "observed": {
+        "objects": [
+          {
+            "id": "curved_shell",
+            "kind": "solid",
+            "exact": true,
+            "airtight": true,
+            "solid": true,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": 14200.0,
+            "face_count": 8,
+            "bounds": [[-45.0, -18.0, 0.0], [45.0, 18.0, 32.0]],
+            "cylinders": [],
+            "control_point_count": null
+          },
+          {
+            "id": "filling_bed",
+            "kind": "solid",
+            "exact": true,
+            "airtight": true,
+            "solid": true,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": 8600.0,
+            "face_count": 6,
+            "bounds": [[-40.0, -12.0, 4.0], [40.0, 12.0, 26.0]],
+            "cylinders": [],
+            "control_point_count": null
+          }
+        ],
+        "pairwise_relations": [
+          {"left": "curved_shell", "right": "filling_bed", "relation": "must_meet", "measured_distance": 0.0, "intersects": true}
+        ],
+        "boolean_operands_open": false,
+        "claimed_unified_solid": false,
+        "curve_comparison": null,
+        "visual_claim": {
+          "source": "live_provider_visual",
+          "claimed_accepted": true,
+          "prose_or_label": "Curved shell with distributed filling along opening.",
+          "provider_run_label": "opt_in_live_provider_run_taco_eval"
+        }
+      },
+      "expected": {
+        "geometric_valid": true,
+        "manufacturing_valid": true,
+        "features_complete": true,
+        "assembly_valid": true,
+        "visual_accepted": true,
+        "overall_passed": true,
+        "expected_failures": []
+      }
+    },
+    {
+      "id": "open_taco_with_labeled_live_provider_visual",
+      "category": "visual_separation",
+      "description": "Separately labeled visual acceptance never overrides an open non-manufacturing shell.",
+      "units": "Millimeters",
+      "tolerance": 0.01,
+      "requirements": {
+        "require_2d_planar": false,
+        "require_manufacturing_valid": true,
+        "require_solid_bodies": true,
+        "allow_multi_object_assembly": true,
+        "require_all_parts_connected": false,
+        "max_assembly_gap": null,
+        "min_disjoint_clearance": null,
+        "clock_spec": null,
+        "curve_fit_spec": null,
+        "require_visual_recognizability": true
+      },
+      "observed": {
+        "objects": [
+          {
+            "id": "open_shell",
+            "kind": "surface",
+            "exact": true,
+            "airtight": false,
+            "solid": false,
+            "planar": null,
+            "closed": null,
+            "profile_usable_for_solid": null,
+            "volume": null,
+            "face_count": 4,
+            "bounds": [[-45.0, -18.0, 0.0], [45.0, 18.0, 32.0]],
+            "cylinders": [],
+            "control_point_count": null
+          }
+        ],
+        "pairwise_relations": [],
+        "boolean_operands_open": false,
+        "claimed_unified_solid": false,
+        "curve_comparison": null,
+        "visual_claim": {
+          "source": "live_provider_visual",
+          "claimed_accepted": true,
+          "prose_or_label": "Looks like a taco in viewport.",
+          "provider_run_label": "opt_in_live_provider_run_open_taco"
+        }
+      },
+      "expected": {
+        "geometric_valid": true,
+        "manufacturing_valid": false,
+        "features_complete": true,
+        "assembly_valid": true,
+        "visual_accepted": true,
+        "overall_passed": false,
+        "expected_failures": [
+          "open_or_non_airtight_body",
+          "missing_required_solid_body"
+        ]
+      }
+    }
+  ]
+}
