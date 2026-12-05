@@ -533,6 +533,7 @@ PURE_SUITES=(
     spike/test_solid_commands.py
     spike/test_primitives.py
     spike/test_picture.py
+    spike/test_native_picture_frame.py
     spike/test_picture_edge_midpoint.py
     spike/test_cmdbar_hits.py
     spike/test_extrude_distance.py

@@ -21,6 +21,7 @@ What lives here:
 """
 from __future__ import annotations
 
+import array
 import ctypes
 import json
 import math
@@ -73,8 +74,6 @@ class ImageInfo:
 
 _MAX_HEADER_BYTES = 1 << 20
 _UNSUPPORTED_FORMATS = {11: "GIF", 12: "BMP", 13: "TIFF", 14: "WEBP"}
-_BINDING_LOCK = threading.Lock()
-_BINDING = None
 
 
 class _PictureInfo(ctypes.Structure):
@@ -89,39 +88,68 @@ class _PictureInfo(ctypes.Structure):
     ]
 
 
-def _library_name():
-    if sys.platform == "win32":
-        return "narwhal_pure_core.dll"
-    return "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else "libnarwhal_pure_core.so"
+_LIBRARY_NAME = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+                 "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+                 "libnarwhal_pure_core.so")
+_PACKAGED_LIBRARY = str(Path(__file__).resolve().parent / "native" / _LIBRARY_NAME)
+_BIND_LOCK = threading.Lock()
+_BINDING_CACHE = None
+_NATIVE_CALLS = 0
 
 
-def _picture_info_binding():
-    global _BINDING
+class NativePictureError(RuntimeError):
+    """Required Picture native library (metadata or frame) is missing, stale, or invalid."""
+
+
+def _binding():
+    """The ONE pure-core binding for Picture: header metadata and frame exports.
+
+    Loaded from the explicit ``NARWHAL_PURE_CORE`` path (an empty value is refused) or the
+    adjacent packaged library; cached per source. No Python fallback math."""
+    global _BINDING_CACHE
     explicit = os.environ.get("NARWHAL_PURE_CORE")
-    key = explicit or "<packaged>"
-    cached = _BINDING
+    key = ("env", explicit) if explicit is not None else ("packaged", None)
+    cached = _BINDING_CACHE
     if cached is not None and cached[0] == key:
-        return cached[2]
-    path = Path(explicit).expanduser() if explicit else Path(__file__).resolve().parent / "native" / _library_name()
-    with _BINDING_LOCK:
-        cached = _BINDING
+        return cached[1]
+    with _BIND_LOCK:
+        cached = _BINDING_CACHE
         if cached is not None and cached[0] == key:
-            return cached[2]
+            return cached[1]
+        if key[0] == "env":
+            if not explicit:
+                raise NativePictureError("NARWHAL_PURE_CORE is empty")
+            path = str(Path(explicit).expanduser())
+        else:
+            path = _PACKAGED_LIBRARY
         try:
-            lib = ctypes.CDLL(str(path))
-            abi = lib.narwhal_pure_core_abi_version
-            abi.argtypes, abi.restype = [], ctypes.c_uint32
-            if abi() != 1:
-                raise RuntimeError("Picture native metadata requires pure-core ABI version 1")
-            fn = lib.narwhal_pure_core_picture_info
-            fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(_PictureInfo)]
-            fn.restype = ctypes.c_int32
-        except (OSError, AttributeError, ctypes.ArgumentError) as exc:
-            raise RuntimeError(
-                f"Picture metadata requires native export narwhal_pure_core_picture_info: {path}: {exc}"
-            ) from exc
-        _BINDING = (key, lib, fn)
-        return fn
+            lib = ctypes.CDLL(path)
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], ctypes.c_uint32
+            if version() != 1:
+                raise NativePictureError("Picture native ABI version mismatch")
+            dp = ctypes.POINTER(ctypes.c_double)
+            sz = ctypes.c_size_t
+            specs = {
+                "picture_info": ([ctypes.c_char_p, sz, ctypes.POINTER(_PictureInfo)],
+                                 "narwhal_pure_core_picture_info"),
+                "corners": ([dp, sz, dp, sz], "narwhal_pure_core_picture_corners_v1"),
+                "uv_of": ([dp, sz, dp, sz, dp, sz], "narwhal_pure_core_picture_uv_of_v1"),
+                "transform_frame": ([dp, sz, dp, sz, dp, sz],
+                                    "narwhal_pure_core_picture_transform_frame_v1"),
+                "fit_size": ([ctypes.c_double, ctypes.c_double, ctypes.c_double, dp, sz],
+                             "narwhal_pure_core_picture_fit_size_v1"),
+            }
+            fns = {"_lib": lib}
+            for name, (argtypes, symbol) in specs.items():
+                fn = getattr(lib, symbol)
+                fn.argtypes, fn.restype = argtypes, ctypes.c_int32
+                fns[name] = fn
+        except (OSError, AttributeError) as exc:
+            raise NativePictureError(
+                f"required Picture native library missing or stale: {path}: {exc}") from exc
+        _BINDING_CACHE = (key, fns)
+        return fns
 
 
 def read_image_info(path):
@@ -132,7 +160,7 @@ def read_image_info(path):
             data = fh.read(_MAX_HEADER_BYTES)
     except OSError as e:
         raise ValueError(f"cannot read {path!r}: {e.strerror or e}") from e
-    fn = _picture_info_binding()
+    fn = _binding()["picture_info"]
     out = _PictureInfo()
     try:
         rc = fn(data, len(data), ctypes.byref(out))
@@ -214,25 +242,67 @@ def prepare_image(path):
         raise ValueError(f"invalid PDF Picture raster result: {exc}") from exc
 
 
-
 # ---------------------------------------------------------------------------
-# the frame
+# the frame (native pure_core C ABI adapter; no Python arithmetic fallback)
 # ---------------------------------------------------------------------------
 
-def _add(a, b):
-    return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
+def _vec3(value, label):
+    if isinstance(value, (str, bytes)):
+        raise ValueError(f"Picture: {label} must be a numeric 3-D vector")
+    try:
+        items = tuple(value)
+        if len(items) != 3:
+            raise ValueError(f"Picture: {label} must be a numeric 3-D vector")
+        return tuple(float(c) for c in items)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"Picture: {label} must be a numeric 3-D vector") from exc
 
 
-def _sub(a, b):
-    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+def _frame_buf(frame):
+    try:
+        values = [c for key in ("origin", "u", "v") for c in _vec3(frame[key], key)]
+    except (KeyError, TypeError) as exc:
+        raise ValueError("Picture: frame must contain origin, u, and v vectors") from exc
+    buf = array.array("d", values)
+    return buf, (ctypes.c_double * 9).from_buffer(buf)
 
 
-def _scale(a, s):
-    return (a[0] * s, a[1] * s, a[2] * s)
+def _rows_buf(rows):
+    if isinstance(rows, (str, bytes)):
+        raise ValueError("Picture: transform matrix must be 4x4 numeric rows")
+    try:
+        row_seq = tuple(rows)
+        if len(row_seq) != 4:
+            raise ValueError("Picture: transform matrix must be 4x4 numeric rows")
+        flat = []
+        for row in row_seq:
+            if isinstance(row, (str, bytes)):
+                raise ValueError("Picture: transform matrix must be 4x4 numeric rows")
+            cols = tuple(row)
+            if len(cols) != 4:
+                raise ValueError("Picture: transform matrix must be 4x4 numeric rows")
+            flat.extend(float(c) for c in cols)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("Picture: transform matrix must be 4x4 numeric rows") from exc
+    buf = array.array("d", flat)
+    return buf, (ctypes.c_double * 16).from_buffer(buf)
 
 
-def _dot(a, b):
-    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+def _call_out(fn, *args, out_len):
+    global _NATIVE_CALLS
+    out = array.array("d", [0.0]) * out_len
+    try:
+        rc = fn(*args, (ctypes.c_double * out_len).from_buffer(out), out_len)
+    except (ctypes.ArgumentError, OSError, TypeError, ValueError) as exc:
+        raise NativePictureError(f"Picture native ABI call failed: {exc}") from exc
+    if rc == -2:
+        raise ValueError("Picture: non-finite or invalid frame/sizing input")
+    if rc != 0:
+        raise NativePictureError(f"Picture native protocol failure ({rc})")
+    if any(not math.isfinite(x) for x in out):
+        raise NativePictureError("Picture native returned non-finite output")
+    _NATIVE_CALLS += 1
+    return out
 
 
 def make_frame(image, origin, u, v):
@@ -260,38 +330,35 @@ def frame_from_json(text):
 
 def corners(frame):
     """The four corners, counterclockwise from the origin (lower-left)."""
-    o, u, v = (tuple(frame[k]) for k in ("origin", "u", "v"))
-    return [o, _add(o, u), _add(_add(o, u), v), _add(o, v)]
+    fn = _binding()["corners"]
+    keep_f, f_ptr = _frame_buf(frame)
+    out = _call_out(fn, f_ptr, 9, out_len=12)
+    return [(out[0], out[1], out[2]), (out[3], out[4], out[5]),
+            (out[6], out[7], out[8]), (out[9], out[10], out[11])]
 
 
 def uv_of(frame, p):
     """The texture coordinate of world point `p`: (0,0) at the origin, (1,1) at the far
     corner, solved against u and v (exact even if a shear made them non-orthogonal)."""
-    o, u, v = (tuple(frame[k]) for k in ("origin", "u", "v"))
-    d = _sub(p, o)
-    uu, vv, uv = _dot(u, u), _dot(v, v), _dot(u, v)
-    det = uu * vv - uv * uv
-    if abs(det) <= 1e-300:
-        return 0.0, 0.0
-    du, dv = _dot(d, u), _dot(d, v)
-    return (du * vv - dv * uv) / det, (dv * uu - du * uv) / det
+    fn = _binding()["uv_of"]
+    keep_f, f_ptr = _frame_buf(frame)
+    p_buf = array.array("d", _vec3(p, "point"))
+    p_ptr = (ctypes.c_double * 3).from_buffer(p_buf)
+    out = _call_out(fn, f_ptr, 9, p_ptr, 3, out_len=2)
+    return out[0], out[1]
 
 
 def transform_frame(frame, rows):
     """`frame` moved by the 4x4 row-major matrix `rows`: the origin as a point, u and v
     as vectors (the linear part only), so a scale or rotation stays registered."""
-    def point(p):
-        return tuple(rows[r][0] * p[0] + rows[r][1] * p[1] + rows[r][2] * p[2] + rows[r][3]
-                     for r in range(3))
-
-    def vector(p):
-        return tuple(rows[r][0] * p[0] + rows[r][1] * p[1] + rows[r][2] * p[2]
-                     for r in range(3))
-
+    fn = _binding()["transform_frame"]
+    keep_f, f_ptr = _frame_buf(frame)
+    keep_r, r_ptr = _rows_buf(rows)
+    res = _call_out(fn, f_ptr, 9, r_ptr, 16, out_len=9)
     out = dict(frame)
-    out["origin"] = list(point(frame["origin"]))
-    out["u"] = list(vector(frame["u"]))
-    out["v"] = list(vector(frame["v"]))
+    out["origin"] = [res[0], res[1], res[2]]
+    out["u"] = [res[3], res[4], res[5]]
+    out["v"] = [res[6], res[7], res[8]]
     return out
 
 
@@ -308,8 +375,15 @@ def fit_size(aspect, du, dv):
     on the rectangle's boundary, and a pick straight along x (dv = 0) gives width |du|.
     The signs say which quadrant the rectangle grows into (+ when an offset is 0).
     """
-    width = max(abs(du), abs(dv) * aspect)
-    return width, width / aspect, (-1.0 if du < 0 else 1.0), (-1.0 if dv < 0 else 1.0)
+    fn = _binding()["fit_size"]
+    try:
+        a, u, v = float(aspect), float(du), float(dv)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("Picture: aspect, du, and dv must be real numbers") from exc
+    out = _call_out(fn, a, u, v, out_len=4)
+    if out[0] < 0.0 or out[1] < 0.0 or out[2] not in (-1.0, 1.0) or out[3] not in (-1.0, 1.0):
+        raise NativePictureError("Picture native returned invalid fit_size output")
+    return out[0], out[1], out[2], out[3]
 
 
 def print_size(info, model_unit, convert):
