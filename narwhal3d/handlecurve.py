@@ -71,7 +71,9 @@ def plan_handle_curve(values, closed=False):
     if rc == -4:
         raise ValueError("handle curve points must be finite")
     if rc == -2:
-        raise ValueError("pick a handle for every curve point")
+        # Count < 4 and odd counts are refused above, so the native input refusal
+        # can only be the 100,000-point (50,000 pair) cap in Rust MAX_POINTS.
+        raise ValueError("too many points (limit 50,000 anchor/handle pairs)")
     nc, nk, ns = int(n_ctrl.value), int(n_knot.value), int(n_seg.value)
     if (rc != -3 or ns < 1 or nc > _MAX_OUTPUT_DOUBLES or nk > _MAX_OUTPUT_DOUBLES
             or nc != 3 * (3 * ns + 1) or nk != 3 * ns + 3):

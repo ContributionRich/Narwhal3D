@@ -57,6 +57,18 @@ def check_native_plan():
             ok = "handle for every curve point" in str(exc)
         check(ok, f"rejects invalid point count {len(bad)}")
 
+    # Over the native cap (100,000 points = 50,000 pairs) is its own refusal, not a
+    # misleading "pick a handle" message; exactly at the cap still builds.
+    at_cap = [(float(i), 0.0, 0.0) for i in range(100_000)]
+    try:
+        hc.plan_handle_curve(at_cap + [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)])
+        msg = ""
+    except ValueError as exc:
+        msg = str(exc)
+    check("too many points" in msg and "50,000" in msg and "handle for every" not in msg,
+          f"over-cap input reports the pair limit, not a missing handle: {msg!r}")
+    check(hc.plan_handle_curve(at_cap)[2] == 49_999, "exactly 50,000 pairs is accepted")
+
     for bad in ([(0, 0, 0), (float("nan"), 0, 0), (1, 0, 0), (2, 0, 0)],
                 [(0, 0, 0), (1, 0, 0), (1e308, 0, 0), (0, 0, 0)]):
         try:
