@@ -720,6 +720,7 @@
       "native/source_tools/src/audit_cases.rs",
       "native/source_tools/tests/mutations.rs",
       "native/pure_core/src/dxf_approx.rs",
+      "native/pure_core/src/picture_metadata.rs",
       "native/pure_core/src/planar_area.rs",
       "spike/test_dxf_approx.py",
       "spike/test_planar_area.py",
