@@ -18,7 +18,9 @@ Covered (headless, through a FakeCtx backed by a real NarwhalModel):
   * typed yes/no/y/n still confirm directly, as before;
   * invalid answers re-ask and change nothing;
   * one undo record per executed run, none for toggles alone;
-  * the projection is still exact analytic geometry, not a mesh.
+  * the projection is still exact analytic geometry, not a mesh;
+  * #196: Project OutputLayer (`Current` vs `Input` two-layer regression,
+    `DeleteInput`, `TargetObject`/`View`/`Loose` refusals, and Rust ABI parity).
 """
 import importlib.util
 import os

@@ -105,11 +105,11 @@ pub unsafe extern "C" fn narwhal_pure_core_project_output_layer(
             return -1;
         }
     }
-    let Ok(text) = std::str::from_utf8(bytes) else {
+    let Ok(mode_text) = std::str::from_utf8(bytes) else {
         return -1;
     };
     let input = (has_input_layer != 0).then_some(input_layer);
-    match output_layer::resolve_project_output_layer(text, input) {
+    match output_layer::resolve_project_output_layer(mode_text, input) {
         Ok(None) => {
             unsafe { out_layer.write(-1) };
             0

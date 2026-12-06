@@ -209,6 +209,8 @@ def resolve_project_output_layer(mode, input_layer=None):
             "(projection targets the active CPlane, so there is no target object)")
     if code == 2:
         _STATUS["project_output_layer"] = "native"
+        if mode == "Input" and input_layer is not None and input_layer < 0:
+            raise ValueError(f"Project: invalid input layer index {input_layer!r}")
         raise ValueError(f"Project: OutputLayer must be Current or Input (got {mode!r})")
     if code != 0:
         _STATUS["project_output_layer"] = f"native required: rejected ({code})"
