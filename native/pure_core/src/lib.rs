@@ -64,6 +64,7 @@ pub mod picture_metadata;
 pub mod planar_area;
 pub mod preview_primitives;
 pub mod printwidths;
+pub mod purge_groups;
 pub mod python_norm;
 mod python_text;
 pub mod remove_join_cv;

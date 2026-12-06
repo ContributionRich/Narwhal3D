@@ -604,6 +604,20 @@ def _metadata_api():
     return module
 
 
+def _purge_groups_api():
+    # Direct file-path test loading must not import the Blender add-on entry point.
+    import importlib.util
+    from pathlib import Path
+    name = 'narwhal3d.native_purge_groups'
+    module = sys.modules.get(name)
+    if module is None:
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name('native_purge_groups.py'))
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return module
+
+
 class NarwhalModel:
     @property
     def file(self):
@@ -1073,11 +1087,12 @@ class NarwhalModel:
         return True, f"Deleted layer {name!r}"
 
     def unused_group_ids(self):
-        """Ids of the groups no object belongs to, in table order."""
-        used = {int(g) for o in self.file.Objects
-                for g in (o.Attributes.GetGroupList2() or [])}
-        return [str(self.file.Groups[i].Id) for i in range(len(self.file.Groups))
-                if i not in used]
+        """Ids of the groups no object belongs to, in table order (Rust-backed)."""
+        group_count = len(self.file.Groups)
+        memberships = [int(g) for o in self.file.Objects
+                       for g in (o.Attributes.GetGroupList2() or [])]
+        unused = _purge_groups_api().unused_group_indices(group_count, memberships)
+        return [str(self.file.Groups[i].Id) for i in unused]
 
     def purge_unused_groups(self):
         """Delete every group with no members; returns how many were deleted.

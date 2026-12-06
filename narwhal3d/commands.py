@@ -12087,7 +12087,8 @@ class PurgeCmd(Command):
     by name (the explicit-refusal policy -- an unimplemented thing must never look implemented) rather
     than silently purging nothing or purging the wrong thing.
 
-    `Groups`: an unused group is one with no members (`model.purge_unused_groups`).
+    `Groups`: an unused group is one with no active object members (`model.purge_unused_groups`,
+    backed by Rust `narwhal_pure_core_unused_groups_v1` with no Python fallback).
     `Block Definitions` refuses with its reason: the block definition table has no
     delete here.
 
