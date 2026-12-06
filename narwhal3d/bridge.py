@@ -2381,8 +2381,9 @@ def make_interpolated_curve(points, degree: int = 3, style=None, closed: bool = 
     rhino3dm has no interpolation primitive, so the algorithm lives in
     `narwhal3d/interpolate.py`.
 
-    `closed=True` builds the closed periodic cubic through every point (pass the
-    distinct points; do not repeat the first). Only degree 3 is built closed.
+    `closed=True` builds the closed periodic cubic through every distinct point
+    (if the closing endpoint repeats the start point within `1e-12`, the trailing
+    duplicate is normalized away). Only degree 3 is built closed.
     """
     interp = _interpolate()
     if style is None:
@@ -2392,7 +2393,10 @@ def make_interpolated_curve(points, degree: int = 3, style=None, closed: bool = 
             raise ValueError(
                 f"InterpCrv: closed interpolation at degree {degree} is not implemented "
                 f"yet; closed curves are built at degree 3")
-        return interp.interpolate_closed_curve(points, style=style)
+        pts = interp._points(points)
+        if len(pts) > 2 and math.dist(pts[0], pts[-1]) <= 1e-12:
+            pts = pts[:-1]
+        return interp.interpolate_closed_curve(pts, style=style)
     return interp.interpolate_curve(points, degree=degree, style=style)
 
 

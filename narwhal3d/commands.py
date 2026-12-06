@@ -5870,10 +5870,13 @@ class CurveThroughPolylineCmd(Command):
                 return f"CurveThroughPolyline: {name!r} is not a polyline", True
             try:
                 if self.opt.get("CurveType") == "Interpolated":
-                    if len(vertices) > 2 and math.dist(vertices[0], vertices[-1]) <= 1e-12:
-                        raise ValueError("closed interpolated polylines are not implemented yet")
+                    closed = len(vertices) > 2 and math.dist(vertices[0], vertices[-1]) <= 1e-12
                     result = bridge.make_interpolated_curve(
-                        vertices, degree=degree, style=self.opt.get("Knots", "Chord"))
+                        vertices,
+                        degree=degree,
+                        style=self.opt.get("Knots", "Chord"),
+                        closed=closed,
+                    )
                 else:
                     result = bridge.make_polyline(vertices, degree=degree)
             except ValueError as exc:
@@ -5881,16 +5884,76 @@ class CurveThroughPolylineCmd(Command):
             made.append(result)
         if not made:
             return "CurveThroughPolyline: select polylines", True
-        if self.opt.get("DeleteInput"):
-            ctx.note_change(self.name)
-            for name in names:
-                obj = ctx.object_by_name(name) if hasattr(ctx, "object_by_name") else None
-                if obj is not None:
-                    _remove_object_from_scene(obj)
-                object_id = ctx.model.object_id_by_name(name)
-                if object_id is not None:
-                    ctx.model.remove_object(object_id)
-        displays = [ctx.add_geometry(curve, "Curve")[1] for curve in made]
+        begin_undo = getattr(ctx, "begin_undo", None)
+        end_undo = getattr(ctx, "end_undo", None)
+        undo_stack = getattr(ctx, "undo", None)
+        has_undo = callable(begin_undo) and callable(end_undo)
+        owns_undo = has_undo and not bool(getattr(undo_stack, "recording", False))
+        model_obj = getattr(ctx, "model", None)
+        baseline = (
+            model_obj.snapshot()
+            if hasattr(model_obj, "snapshot") and hasattr(model_obj, "restore")
+            else None
+        )
+        counters = getattr(ctx, "counters", None)
+        curve_counter = counters.get("Curve") if isinstance(counters, dict) else None
+        created_state = (
+            selection_state._state.get(model_obj)
+            if model_obj is not None and "selection_state" in globals()
+            else None
+        )
+        created_snapshot = (
+            (list(created_state.get("created", ())),
+             list(created_state["batch"]) if "batch" in created_state else None)
+            if created_state is not None
+            else None
+        )
+        if owns_undo:
+            begin_undo(self.name)
+        record = getattr(undo_stack, "_open", None) if undo_stack is not None else None
+        captured_before = bool(getattr(undo_stack, "captured", False)) if undo_stack is not None else False
+        previous_before = getattr(record, "before", None) if record is not None else None
+        try:
+            note_change = getattr(ctx, "note_change", None)
+            if callable(note_change):
+                note_change(self.name)
+            displays = [ctx.add_geometry(curve, "Curve")[1] for curve in made]
+            if self.opt.get("DeleteInput"):
+                for name in names:
+                    obj = ctx.object_by_name(name) if hasattr(ctx, "object_by_name") else None
+                    if obj is not None:
+                        _remove_object_from_scene(obj)
+                    object_id = ctx.model.object_id_by_name(name)
+                    if object_id is not None:
+                        ctx.model.remove_object(object_id)
+        except BaseException:
+            if baseline is not None:
+                restore_doc = getattr(ctx, "_restore_document", None)
+                if callable(restore_doc):
+                    validate = getattr(model_obj, "validate_restore", None)
+                    if callable(validate):
+                        validate(baseline)
+                    restore_doc(baseline)
+                else:
+                    model_obj.restore(baseline)
+            if isinstance(counters, dict):
+                if curve_counter is None:
+                    counters.pop("Curve", None)
+                else:
+                    counters["Curve"] = curve_counter
+            if created_state is not None and created_snapshot is not None:
+                created_state["created"][:] = created_snapshot[0]
+                if created_snapshot[1] is None:
+                    created_state.pop("batch", None)
+                else:
+                    created_state["batch"] = created_snapshot[1]
+            if record is not None and not captured_before:
+                record.before = previous_before
+            if owns_undo and undo_stack is not None and getattr(undo_stack, "recording", False):
+                undo_stack.abandon()
+            raise
+        if owns_undo:
+            end_undo()
         return f"Created {len(displays)} curve{'s' if len(displays) != 1 else ''}", True
 
 

@@ -273,6 +273,28 @@ pub(crate) fn solve_periodic(points: &[[f64; 3]], style: u8) -> Result<Interpola
     Ok((ctrl, k, 3))
 }
 
+const CLOSED_ENDPOINT_TOL: f64 = 1e-12;
+
+/// Drop one trailing closing endpoint when a closed polyline repeats its start
+/// vertex within `1e-12`, leaving at least two points for downstream checks.
+pub fn normalize_closed_polyline(points: &[[f64; 3]]) -> &[[f64; 3]] {
+    if points.len() > 2 {
+        let a = points[0];
+        let b = points[points.len() - 1];
+        let d2 = py_sum(a.iter().zip(b).map(|(x, y)| py_square(y - x)));
+        if d2.is_finite() && d2.sqrt() <= CLOSED_ENDPOINT_TOL {
+            return &points[..points.len() - 1];
+        }
+    }
+    points
+}
+
+/// Periodic cubic interpolation for closed-polyline inputs, normalizing a
+/// repeated closing endpoint before delegating to [`solve_periodic`].
+pub fn solve_closed_polyline(points: &[[f64; 3]], style: u8) -> Result<Interpolation, i32> {
+    solve_periodic(normalize_closed_polyline(points), style)
+}
+
 #[allow(clippy::needless_range_loop)]
 fn skin(
     sections: &[[f64; 3]],
@@ -734,6 +756,131 @@ mod tests {
         assert_eq!(solve_periodic(&p, 1).err(), Some(ERR_INPUT));
         let q = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 0.]];
         assert_eq!(solve_periodic(&q, 1).err(), Some(ERR_INPUT));
+    }
+
+    fn eval_derivative_order(ctrl: &[[f64; 3]], k: &[f64], u: f64, order: usize) -> [f64; 3] {
+        // Exact Cox-de Boor derivative via control-point differencing for degree 3.
+        let mut p = 3usize;
+        let mut q = ctrl.to_vec();
+        let mut kv = k.to_vec();
+        for _ in 0..order {
+            let mut next = Vec::with_capacity(q.len() - 1);
+            for i in 0..q.len() - 1 {
+                let den = kv[i + p + 1] - kv[i + 1];
+                let scale = if den != 0.0 { p as f64 / den } else { 0.0 };
+                next.push([
+                    scale * (q[i + 1][0] - q[i][0]),
+                    scale * (q[i + 1][1] - q[i][1]),
+                    scale * (q[i + 1][2] - q[i][2]),
+                ]);
+            }
+            q = next;
+            kv = kv[1..kv.len() - 1].to_vec();
+            p -= 1;
+        }
+        let s = span(q.len(), p, u, &kv);
+        let b = basis(s, u, p, &kv);
+        let mut out = [0.0; 3];
+        for (j, v) in b.iter().enumerate() {
+            for d in 0..3 {
+                out[d] += v * q[s - p + j][d];
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn closed_polyline_normalizes_repeated_endpoint_and_matches_seam() {
+        let distinct = [
+            [0., 0., 0.],
+            [4., 1., 0.],
+            [7., 5., 1.],
+            [3., 9., 0.],
+            [-2., 6., 2.],
+            [-3., 2., 0.],
+        ];
+        let mut closed = distinct.to_vec();
+        closed.push(distinct[0]);
+        assert_eq!(normalize_closed_polyline(&closed), &distinct);
+
+        let mut near_closed = distinct.to_vec();
+        near_closed.push([distinct[0][0] + 5e-13, distinct[0][1], distinct[0][2]]);
+        assert_eq!(normalize_closed_polyline(&near_closed), &distinct);
+
+        for style in 0..3 {
+            let (c, k, d) = solve_closed_polyline(&closed, style).unwrap();
+            let (cp, kp, dp) = solve_periodic(&distinct, style).unwrap();
+            assert_eq!((d, c.len(), k.len()), (dp, cp.len(), kp.len()));
+            assert_eq!(c, cp);
+            assert_eq!(k, kp);
+
+            let params = closed_parameters(&distinct, style).unwrap();
+            for (u, q) in params.iter().zip(distinct.iter()) {
+                let e = eval(&c, &k, *u);
+                for dim in 0..3 {
+                    assert!((e[dim] - q[dim]).abs() < 1e-12, "{e:?} vs {q:?}");
+                }
+            }
+            let start = eval(&c, &k, 0.0);
+            let end = eval(&c, &k, 1.0);
+            for dim in 0..3 {
+                assert!((start[dim] - end[dim]).abs() < 1e-12);
+            }
+            for order in [1usize, 2usize] {
+                let d0 = eval_derivative_order(&c, &k, 0.0, order);
+                let d1 = eval_derivative_order(&c, &k, 1.0, order);
+                for dim in 0..3 {
+                    assert!(
+                        (d0[dim] - d1[dim]).abs() < 1e-9,
+                        "order {order}: {d0:?} vs {d1:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn closed_polyline_rejects_short_and_coincident_input() {
+        let two_distinct = [[0., 0., 0.], [1., 0., 0.], [0., 0., 0.]];
+        assert_eq!(
+            solve_closed_polyline(&two_distinct, 1).err(),
+            Some(ERR_INPUT)
+        );
+
+        let two_points = [[0., 0., 0.], [0., 0., 0.]];
+        assert_eq!(normalize_closed_polyline(&two_points), &two_points);
+        assert_eq!(solve_closed_polyline(&two_points, 1).err(), Some(ERR_INPUT));
+
+        let coincident_interior = [
+            [0., 0., 0.],
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [0., 0., 0.],
+        ];
+        assert_eq!(
+            solve_closed_polyline(&coincident_interior, 1).err(),
+            Some(ERR_INPUT)
+        );
+
+        let double_closing = [
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [0., 0., 0.],
+            [0., 0., 0.],
+        ];
+        assert_eq!(
+            solve_closed_polyline(&double_closing, 1).err(),
+            Some(ERR_INPUT)
+        );
+
+        let open_gap = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [1e-9, 0., 0.]];
+        assert_eq!(normalize_closed_polyline(&open_gap), &open_gap);
+        assert_eq!(
+            solve_closed_polyline(&open_gap, 1).unwrap(),
+            solve_periodic(&open_gap, 1).unwrap()
+        );
     }
 }
 
