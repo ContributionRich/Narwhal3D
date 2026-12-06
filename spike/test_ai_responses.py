@@ -440,14 +440,16 @@ class ResponsesTests(unittest.TestCase):
                 self.rejected(session, state, self.finish(session, data))
 
     def test_flat_read_catalog_consent_and_circle_remain_proposal_only(self):
-        # The provider-facing (ready) surface is the 9 read aliases plus
+        # The provider-facing (ready) surface is the 10 read aliases plus
         # narwhal_model and narwhal_inspect. Legacy proposal/box/plan/verify tools
         # are no longer advertised here; the explicit proposal-refusal check below
         # still exercises narwhal_propose_circle by name, so that legacy route
         # stays callable even while unadvertised.
         expected = {"narwhal_application_info", "narwhal_document_summary", "narwhal_selection_summary",
-                    "narwhal_object_summary", "narwhal_objects", "narwhal_layers", "narwhal_workspace",
-                    "narwhal_components", "narwhal_operations", "narwhal_model", "narwhal_inspect", "narwhal_measure", "narwhal_capture_view", "narwhal_export", "narwhal_frame", "narwhal_curve_samples", "narwhal_compare_curves"}
+                    "narwhal_object_summary", "narwhal_objects", "narwhal_layers", "narwhal_groups",
+                    "narwhal_workspace", "narwhal_components", "narwhal_operations", "narwhal_model",
+                    "narwhal_inspect", "narwhal_measure", "narwhal_capture_view", "narwhal_export",
+                    "narwhal_frame", "narwhal_curve_samples", "narwhal_compare_curves"}
         with workflow.workflow(PROVIDER) as (_state, session):
             prepared = session.prepare(DOC, user_text="Discover operations.")
             tools = prepared.data["body"]["tools"]

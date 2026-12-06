@@ -35,7 +35,8 @@ CLI = ROOT / "scripts/narwhal_mcp.py"
 BOOT = ROOT / "launch/bootstrap.py"
 TOOLS = {"narwhal.application_info", "narwhal.document_summary",
          "narwhal.selection_summary", "narwhal.object_summary", "narwhal.objects",
-         "narwhal.layers", "narwhal.workspace", "narwhal.components", "narwhal.operations"}
+         "narwhal.layers", "narwhal.groups", "narwhal.workspace",
+         "narwhal.components", "narwhal.operations"}
 LEGACY = "2025-11-25"
 MODERN = "2026-07-28"
 VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
@@ -48,7 +49,7 @@ def modern_metadata():
 
 
 def validate_catalog(tools):
-    assert len(tools) == 9 and {tool["name"] for tool in tools} == TOOLS, "exact nine-read catalog required"
+    assert len(tools) == 10 and {tool["name"] for tool in tools} == TOOLS, "exact ten-read catalog required"
     for tool in tools:
         assert tool["annotations"]["readOnlyHint"] is True, "read-only tool annotation required"
         assert tool["inputSchema"]["additionalProperties"] is False, "exact read arguments required"
@@ -451,7 +452,7 @@ def run_case(output, variant, era):
                 validate_modern_result(listed, cache_policy=True)
             discovered = listed["tools"]
             catalog_controls(discovered)
-            result["catalog_controls"] = "three invalid catalogs RED; exact nine-read catalog GREEN"
+            result["catalog_controls"] = "three invalid catalogs RED; exact ten-read catalog GREEN"
             info = client.call("narwhal.application_info")
             assert info["application_version"] == app["version"] == ready["version"]
             assert info["permissions"] == {"read_only": True, "mutations": False}
@@ -469,6 +470,8 @@ def run_case(output, variant, era):
             assert objects["total_count"] == 1 and objects["next_offset"] is None
             layers = client.call("narwhal.layers", {"offset": 0, "limit": 1})
             assert len(layers["layers"]) == 1 and layers["total_count"] >= 1
+            groups = client.call("narwhal.groups", {"offset": 0, "limit": 1})
+            assert groups["groups"] == [] and groups["total_count"] == 0
             workspace = client.call("narwhal.workspace")
             assert workspace["active_command"]["busy"] is False
             assert workspace["active_command"]["phase"]["value"] == "idle"

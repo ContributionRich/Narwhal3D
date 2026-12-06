@@ -665,6 +665,34 @@ def workspace_layer_flags(layers, targets, *, library_path=None):
     return result["flags"]
 
 
+def workspace_groups(offset, limit, total_count, total_objects, groups, objects, *, library_path=None):
+    """Read-only native group pagination/refusal calculation; no document state created."""
+    import ctypes
+    WorkflowSession._main_thread()
+    if len(groups) > 32 or len(objects) > 10_000:
+        raise WorkflowUnavailable("group_snapshot_limit")
+    raw = json.dumps({
+        "op": "workspace_groups",
+        "offset": offset,
+        "limit": limit,
+        "total_count": total_count,
+        "total_objects": total_objects,
+        "groups": groups,
+        "objects": objects,
+    }, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+    if len(raw) > 1_048_576:
+        raise WorkflowUnavailable("group_snapshot_limit")
+    lib = _load_workflow_library(library_path)
+    output = ctypes.create_string_buffer(524288)
+    size = lib.narwhal_workflow_json(0, raw, len(raw), output, len(output))
+    if not 0 < size <= len(output):
+        raise WorkflowUnavailable("native_groups_unavailable")
+    result = json.loads(output.raw[:size])
+    if result.get("status") != "groups":
+        raise WorkflowUnavailable(result.get("code", "native_groups_unavailable"))
+    return result["page"]
+
+
 class WorkflowSession:
     """Thin main-thread orchestration around Rust-owned conversation policy.
 

@@ -47,11 +47,16 @@ def layer(index=0, name="Layer"):
                                  ParentLayerId=uuid.UUID(int=0), Visible=True, Locked=False)
 
 
+def group_row(index=0, name="Group"):
+    return types.SimpleNamespace(Id=uuid.UUID(int=index + 1), Index=index, Name=name)
+
+
 def fixture(count=70, name="Part"):
     app = app_fixture()
     app.active_command = None
     app.model.file.Objects = IndexedTable(count=count, factory=lambda i: row(i + 1, name))
     app.model.file.Layers = IndexedTable(count=count, factory=lambda i: layer(i, name))
+    app.model.file.Groups = IndexedTable(count=count, factory=lambda i: group_row(i, name))
     return app
 
 
@@ -72,7 +77,7 @@ class Controls(unittest.TestCase):
         self.assertEqual(self.tools.TOOLS, frozenset({
             "narwhal.application_info", "narwhal.document_summary",
             "narwhal.selection_summary", "narwhal.object_summary", "narwhal.objects",
-            "narwhal.layers", "narwhal.workspace", "narwhal.components"}))
+            "narwhal.layers", "narwhal.groups", "narwhal.workspace", "narwhal.components"}))
         app = fixture()
         reader = self.reader(app)
         invalid = [None, [], {}, {"offset": 0}, {"limit": 1},
@@ -80,7 +85,7 @@ class Controls(unittest.TestCase):
         for key, values in (("offset", (-1, 10001, True, False, 0.0, "0", None, [])),
                             ("limit", (0, 33, True, False, 1.0, "1", None, []))):
             invalid.extend(dict({"offset": 0, "limit": 1}, **{key: value}) for value in values)
-        for tool in ("narwhal.objects", "narwhal.layers"):
+        for tool in ("narwhal.objects", "narwhal.layers", "narwhal.groups"):
             for args in invalid:
                 with self.subTest(tool=tool, args=args):
                     with self.assertRaisesRegex(self.tools.ReadError, "^invalid_arguments$"):
@@ -94,10 +99,13 @@ class Controls(unittest.TestCase):
                     reader.read(tool, args)
         self.assertEqual(app.model.file.Objects.indices, [])
         self.assertEqual(app.model.file.Layers.indices, [])
+        self.assertEqual(app.model.file.Groups.indices, [])
 
     def test_indexed_page_only_and_live_provenance(self):
-        for key in ("objects", "layers"):
+        for key in ("objects", "layers", "groups"):
             app = fixture(count=20000)
+            if key == "groups":
+                app.model.file.Objects = IndexedTable(count=2, factory=lambda i: row(i + 1, "Part"))
             result = self.reader(app).read("narwhal." + key, {"offset": 9000, "limit": 32})
             table = getattr(app.model.file, key.title())
             self.assertEqual(table.indices, list(range(9000, 9032)))
@@ -108,11 +116,11 @@ class Controls(unittest.TestCase):
             self.assertEqual(result["provenance"], {
                 "source": "NarwhalModel.file." + key.title(), "access": "indexed",
                 "consistency": "live_not_snapshot", "geometry_measured": False})
-            id_key = "object_id" if key == "objects" else "layer_id"
+            id_key = "object_id" if key == "objects" else "layer_id" if key == "layers" else "group_id"
             self.assertEqual(result[key][0][id_key], str(uuid.UUID(int=9001)))
 
     def test_page_ends_empty_and_schema_cursor_ceiling(self):
-        for key in ("objects", "layers"):
+        for key in ("objects", "layers", "groups"):
             for count, offset, limit, expected, cursor, truncated, reason in (
                     (0, 0, 32, 0, None, False, None),
                     (4, 4, 32, 0, None, False, None),
@@ -121,14 +129,17 @@ class Controls(unittest.TestCase):
                     (10050, 9999, 1, 1, 10000, True, "page_limit"),
                     (10050, 10000, 32, 32, None, True, "offset_limit")):
                 with self.subTest(key=key, count=count, offset=offset):
-                    result = self.reader(fixture(count)).read("narwhal." + key,
-                                                            {"offset": offset, "limit": limit})
+                    app = fixture(count)
+                    if key == "groups":
+                        app.model.file.Objects = IndexedTable(count=0)
+                    result = self.reader(app).read("narwhal." + key,
+                                                   {"offset": offset, "limit": limit})
                     self.assertEqual(len(result[key]), expected)
                     self.assertEqual((result["next_offset"], result["truncated"], result["truncation_reason"]),
                                      (cursor, truncated, reason))
 
     def test_unicode_byte_budget_and_resume_without_skips(self):
-        for key in ("objects", "layers"):
+        for key in ("objects", "layers", "groups"):
             app = fixture(32, "\U0001f300" * 300)
             reader = self.reader(app)
             offset, seen, byte_limited_pages = 0, [], 0
@@ -137,10 +148,10 @@ class Controls(unittest.TestCase):
                 result = reader.read("narwhal." + key, {"offset": offset, "limit": 32})
                 probes = len(getattr(app.model.file, key.title()).indices) - probes_before
                 self.assertLessEqual(probes, 32)
-                self.assertLessEqual(len(encoded(result)), 48 * 1024)
+                self.assertLessEqual(len(encoded(result)), 14 * 1024 if key == "groups" else 48 * 1024)
                 self.assertGreater(len(result[key]), 0)
                 self.assertTrue(all(len(entry["name"]) == 256 for entry in result[key]))
-                id_key = "object_id" if key == "objects" else "layer_id"
+                id_key = "object_id" if key == "objects" else "layer_id" if key == "layers" else "group_id"
                 seen.extend(entry[id_key] for entry in result[key])
                 if result["next_offset"] is None:
                     self.assertFalse(result["truncated"])
@@ -156,6 +167,76 @@ class Controls(unittest.TestCase):
             self.assertEqual(seen, [str(uuid.UUID(int=i + 1)) for i in range(32)])
             # One rejected record per byte-limited page is re-read on resumption.
             self.assertEqual(len(getattr(app.model.file, key.title()).indices), 32 + byte_limited_pages)
+
+    def test_groups_identity_missing_objects_and_bounds(self):
+        def member_obj(idx, groups, oid=None, missing=False):
+            return types.SimpleNamespace(
+                Attributes=types.SimpleNamespace(
+                    Id=oid if oid is not None else uuid.UUID(int=idx),
+                    Name=f"O{idx}", LayerIndex=0,
+                    GetGroupList2=lambda g=groups: g),
+                Geometry=row().Geometry,
+                missing=missing)
+
+        # Separate UUID identity from duplicate/untrusted names and table index;
+        # deduplicate repeated memberships; ignore dangling indices; handle missing objects.
+        g0 = group_row(0, "SharedName")
+        g1 = group_row(1, "SharedName")
+        g2 = group_row(2, None)
+        objs = [
+            member_obj(10, [0, 0, 1, 99, -1]),
+            member_obj(10, [0]),  # duplicate object UUID must be deduplicated
+            member_obj(11, [1]),
+            types.SimpleNamespace(
+                Attributes=types.SimpleNamespace(Id=None, Name="Missing", LayerIndex=0,
+                                                 GetGroupList2=lambda: [0]),
+                Geometry=row().Geometry),
+            member_obj(12, [0], oid=uuid.UUID(int=0)),
+            member_obj(13, [1], missing=True),
+        ]
+        app = fixture()
+        app.model.file.Groups = IndexedTable([g0, g1, g2])
+        app.model.file.Objects = objs
+        result = self.reader(app).read("narwhal.groups", {"offset": 0, "limit": 32})
+        self.assertEqual(len(result["groups"]), 3)
+        self.assertEqual(result["groups"][0], {
+            "group_id": str(g0.Id), "index": 0, "name": "SharedName",
+            "identity_scope": "stable_uuid_not_name_or_index",
+            "member_count": 1, "member_object_ids": [str(uuid.UUID(int=10))],
+            "members_truncated": False, "missing_member_count": 2,
+        })
+        self.assertEqual(result["groups"][1]["group_id"], str(g1.Id))
+        self.assertEqual(result["groups"][1]["name"], "SharedName")
+        self.assertEqual(result["groups"][1]["member_count"], 2)
+        self.assertEqual(result["groups"][1]["member_object_ids"],
+                         [str(uuid.UUID(int=10)), str(uuid.UUID(int=11))])
+        self.assertEqual(result["groups"][1]["missing_member_count"], 1)
+        self.assertEqual(result["groups"][2]["name"], "")
+        self.assertEqual(result["groups"][2]["member_count"], 0)
+        self.assertEqual(result["groups"][2]["member_object_ids"], [])
+
+        # Per-group member list capped at 64 while preserving member_count.
+        app.model.file.Groups = IndexedTable([g0])
+        app.model.file.Objects = [member_obj(100 + i, [0]) for i in range(70)]
+        capped = self.reader(app).read("narwhal.groups", {"offset": 0, "limit": 1})["groups"][0]
+        self.assertEqual(capped["member_count"], 70)
+        self.assertEqual(len(capped["member_object_ids"]), 64)
+        self.assertTrue(capped["members_truncated"])
+
+        # Scan limit refuses without iterating objects.
+        app.model.file.Objects = IndexedTable(count=10001)
+        with self.assertRaisesRegex(self.tools.ReadError, "^scan_limit$"):
+            self.reader(app).read("narwhal.groups", {"offset": 0, "limit": 1})
+        self.assertEqual(app.model.file.Objects.indices, [])
+
+        # Nil group ID and duplicate group IDs refuse fail-closed.
+        app.model.file.Objects = []
+        app.model.file.Groups = IndexedTable([types.SimpleNamespace(Id=uuid.UUID(int=0), Name="Nil")])
+        with self.assertRaisesRegex(self.tools.ReadError, "^read_failed$"):
+            self.reader(app).read("narwhal.groups", {"offset": 0, "limit": 1})
+        app.model.file.Groups = IndexedTable([g0, types.SimpleNamespace(Id=g0.Id, Index=1, Name="Dup")])
+        with self.assertRaisesRegex(self.tools.ReadError, "^read_failed$"):
+            self.reader(app).read("narwhal.groups", {"offset": 0, "limit": 2})
 
     def test_object_metadata_reuses_honest_reader(self):
         for declared, present in (("analytic-master", False), ("analytic-master", True),
@@ -418,12 +499,14 @@ class Controls(unittest.TestCase):
         reader = self.reader(app, component_snapshot=lambda **kw: calls.append(kw))
         for tool, args in (("narwhal.objects", {"offset": 0, "limit": 1}),
                            ("narwhal.layers", {"offset": 0, "limit": 1}),
+                           ("narwhal.groups", {"offset": 0, "limit": 1}),
                            ("narwhal.workspace", {}), ("narwhal.components", {})):
             errors = worker_call(lambda: reader.read(tool, args))
             self.assertEqual([str(e) for e in errors], ["main_thread_required"])
         self.assertEqual(calls, [])
         self.assertEqual(app.model.file.Objects.indices, [])
         self.assertEqual(app.model.file.Layers.indices, [])
+        self.assertEqual(app.model.file.Groups.indices, [])
 
     def test_new_tools_private_framing_and_strict_dispatch(self):
         app = fixture(32, "\U0001f300" * 256)
@@ -431,6 +514,7 @@ class Controls(unittest.TestCase):
         for seq, (tool, args) in enumerate((
                 ("narwhal.objects", {"offset": 0, "limit": 32}),
                 ("narwhal.layers", {"offset": 0, "limit": 32}),
+                ("narwhal.groups", {"offset": 0, "limit": 32}),
                 ("narwhal.workspace", {}), ("narwhal.components", {})), 1):
             peer.sendall(self.request(seq=seq, tool=tool, arguments=args))
             wire = bytearray()
@@ -443,11 +527,12 @@ class Controls(unittest.TestCase):
             reply = json.loads(wire)
             self.assertEqual(set(reply), {"session", "seq", "result"})
             self.assertEqual(reply["seq"], seq)
-            self.assertLessEqual(len(encoded(reply["result"])), 48 * 1024)
+            self.assertLessEqual(len(encoded(reply["result"])),
+                                 14 * 1024 if tool == "narwhal.groups" else 48 * 1024)
             self.assertLessEqual(len(wire), 65536)
-        for key in ("objects", "layers"):
+        for seq, key in ((6, "objects"), (7, "layers"), (8, "groups")):
             indices = list(getattr(app.model.file, key.title()).indices)
-            peer.sendall(self.request(seq=5 if key == "objects" else 6, tool="narwhal." + key,
+            peer.sendall(self.request(seq=seq, tool="narwhal." + key,
                                       arguments={"offset": False, "limit": 1}))
             bridge.pump()
             self.assertEqual(json.loads(self.receive(peer))["error"], "invalid_arguments")
@@ -545,6 +630,41 @@ class RealDocument(unittest.TestCase):
         self.assertEqual(model.file.Encode(), before)
         self.assertFalse(reader.read("narwhal.components", {})["available"])
 
+    def test_real_groups_stable_uuid_membership_and_rename_index_shift(self):
+        model, reader, ids = self.document()
+        g1 = self.r3.Group()
+        g1.Name = "UnusedFirst"
+        model.file.Groups.Add(g1)
+        g2 = self.r3.Group()
+        g2.Name = "Assembly-\U0001f300"
+        model.file.Groups.Add(g2)
+        g2_id = str(model.file.Groups[1].Id).lower()
+        model.file.Objects[0].Attributes.AddToGroup(1)
+        model.file.Objects[1].Attributes.AddToGroup(1)
+        before = model.file.Encode()
+        page = reader.read("narwhal.groups", {"offset": 0, "limit": 32})
+        self.assertEqual(page["total_count"], 2)
+        self.assertEqual(page["groups"][0]["member_count"], 0)
+        self.assertEqual(page["groups"][1]["group_id"], g2_id)
+        self.assertEqual(page["groups"][1]["index"], 1)
+        self.assertEqual(page["groups"][1]["member_object_ids"], [ids[0].lower(), ids[1].lower()])
+        self.assertEqual(model.file.Encode(), before)
+
+        # Renaming and purging unused group shifts index 1 -> 0 while group_id & member UUIDs stay identical.
+        # Note: purge_unused_groups() replaces model.file via _round_trip(), so the retained reader refuses.
+        model.file.Groups[1].Name = "RenamedAssembly"
+        self.assertEqual(model.purge_unused_groups(), 1)
+        with self.assertRaisesRegex(self.tools.ReadError, "^application_unavailable$"):
+            reader.read("narwhal.groups", {"offset": 0, "limit": 32})
+        app = types.SimpleNamespace(model=model, active_command=None)
+        fresh_reader = self.tools.ApplicationReader(app, "real-test")
+        after_purge = fresh_reader.read("narwhal.groups", {"offset": 0, "limit": 32})
+        self.assertEqual(after_purge["total_count"], 1)
+        self.assertEqual(after_purge["groups"][0]["group_id"], g2_id)
+        self.assertEqual(after_purge["groups"][0]["index"], 0)
+        self.assertEqual(after_purge["groups"][0]["name"], "RenamedAssembly")
+        self.assertEqual(after_purge["groups"][0]["member_object_ids"], [ids[0].lower(), ids[1].lower()])
+
 
 MUTATIONS = (
     ("page byte budget", "if size + cost > MAX_CONTEXT_BYTES:", "if False:"),
@@ -587,6 +707,13 @@ MUTATIONS = (
     ("workspace callback provenance", 'self._provenance("workspace_snapshot")', 'self._provenance("invented_context")'),
     ("workspace callback once", 'snapshot = snapshot_reader()', 'snapshot = snapshot_reader(); snapshot_reader()'),
     ("main thread", "threading.current_thread() is not threading.main_thread()", "False"),
+    ("group member cap", "MAX_GROUP_MEMBERS = 64", "MAX_GROUP_MEMBERS = 128"),
+    ("group scan limit", "if total_objects > MAX_SCAN:", "if False:"),
+    ("group nil id rejected", 'if not _UUID.fullmatch(value) or value.lower() == NIL_UUID:', 'if not _UUID.fullmatch(value):'),
+    ("group duplicate id rejected", "if gid in seen_group_ids:", "if False:"),
+    ("group membership deduplication", 'if oid in bucket["seen"]:', "if False:"),
+    ("group missing object counted", 'buckets[gi]["missing"] += 1', 'buckets[gi]["ids"].append(NIL_UUID)'),
+    ("group page byte budget", "if max_bytes is not None and size + cost > max_bytes:", "if False:"),
 )
 
 

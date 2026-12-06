@@ -44,7 +44,8 @@ class CadTests(unittest.TestCase):
     def test_catalog_discloses_real_execution_blocker(self):
         with workflow.workflow() as (_state, session):
             catalog = session.operation_catalog()
-            self.assertEqual(len(catalog["tools"]), 21)
+            self.assertEqual(len(catalog["tools"]), 22)
+            self.assertTrue(any(tool["name"] == "narwhal_groups" for tool in catalog["tools"]))
             self.assertEqual([tool['name'] for tool in catalog['tools'][-10:]], ['narwhal_plan','narwhal_verify','narwhal_model','narwhal_inspect','narwhal_measure','narwhal_capture_view','narwhal_export','narwhal_frame','narwhal_curve_samples','narwhal_compare_curves'])
             batch = catalog['operations']['batch_executor']
             self.assertTrue(batch['execution_available'])

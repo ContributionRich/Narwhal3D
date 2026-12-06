@@ -129,6 +129,40 @@ class WorkspaceTests(unittest.TestCase):
             thread=threading.Thread(target=worker);thread.start();thread.join(1)
             self.assertEqual(errors,[True])
 
+    def test_native_group_discovery_parity_and_refusals(self):
+        def member(oid, groups, missing=False):
+            return types.SimpleNamespace(
+                Attributes=types.SimpleNamespace(
+                    Id=oid, Name="Member", LayerIndex=0,
+                    GetGroupList2=lambda g=groups: g),
+                Geometry=object(), missing=missing)
+        g1 = types.SimpleNamespace(Id=uuid.UUID(int=10), Name="Shared\U0001f300")
+        g2 = types.SimpleNamespace(Id=uuid.UUID(int=11), Name="Shared\U0001f300")
+        objs = [
+            member(uuid.UUID(int=101), [0, 0, 1, 99]),
+            member(None, [0]),
+            member(uuid.UUID(int=102), [1], missing=True),
+        ]
+        with fixture(ready=True) as (native_reader, app1, _ui, _frame):
+            app1.model.file.Groups = [g1, g2]
+            app1.model.file.Objects = objs
+            native_page = native_reader.read("narwhal.groups", {"offset": 0, "limit": 32})
+            self.assertEqual(native_page["groups"][0]["group_id"], str(g1.Id))
+            self.assertEqual(native_page["groups"][1]["group_id"], str(g2.Id))
+            self.assertEqual(native_page["groups"][0]["missing_member_count"], 1)
+            self.assertEqual(native_page["groups"][1]["missing_member_count"], 1)
+            class OverScan:
+                def __len__(self):
+                    return 10001
+            app1.model.file.Objects = OverScan()
+            with self.assertRaisesRegex(tools.ReadError, "^scan_limit$"):
+                native_reader.read("narwhal.groups", {"offset": 0, "limit": 1})
+        with fixture(ready=False) as (host_reader, app2, _ui2, _frame2):
+            app2.model.file.Groups = [g1, g2]
+            app2.model.file.Objects = objs
+            host_page = host_reader.read("narwhal.groups", {"offset": 0, "limit": 32})
+        self.assertEqual(native_page, host_page)
+
 
 def mutations():
     original=workspace.WorkspaceSnapshots.workspace

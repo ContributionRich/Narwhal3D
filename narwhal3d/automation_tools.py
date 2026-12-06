@@ -18,13 +18,18 @@ MAX_SELECTION = 64
 MAX_SELECTION_BYTES = 48 * 1024
 MAX_NAME = 256
 MAX_PAGE = 32
+MAX_GROUP_MEMBERS = 64
 MAX_CONTEXT_BYTES = 48 * 1024
+MAX_GROUP_PAGE_BYTES = 14 * 1024
+NIL_UUID = "00000000-0000-0000-0000-000000000000"
+IDENTITY_SCOPE = "stable_uuid_not_name_or_index"
 # MEASURED: subobject.py's canonical selection kinds; no geometry/UI import.
 COMPONENT_TYPES = frozenset({"Segment", "Face", "Edge", "Vertex"})
 TOOLS = frozenset({
     "narwhal.application_info", "narwhal.document_summary",
     "narwhal.selection_summary", "narwhal.object_summary",
-    "narwhal.objects", "narwhal.layers", "narwhal.workspace", "narwhal.components",
+    "narwhal.objects", "narwhal.layers", "narwhal.groups",
+    "narwhal.workspace", "narwhal.components",
 })
 SAFE_ERRORS = frozenset({
     "tool_not_allowed", "invalid_arguments", "scan_limit", "object_not_found",
@@ -54,7 +59,7 @@ def validate_arguments(tool, arguments):
         value = arguments["object_id"]
         if type(value) is not str or not _UUID.fullmatch(value):
             raise ReadError("invalid_arguments")
-    elif tool in {"narwhal.objects", "narwhal.layers"}:
+    elif tool in {"narwhal.objects", "narwhal.layers", "narwhal.groups"}:
         if (set(arguments) != {"offset", "limit"}
                 or type(arguments["offset"]) is not int
                 or not 0 <= arguments["offset"] <= MAX_SCAN
@@ -78,6 +83,10 @@ def _object_id(attrs):
     if not _UUID.fullmatch(value):
         raise ReadError("read_failed")
     return value.lower()
+
+
+class _SparseGroupTable(Exception):
+    """Internal signal that a group table has deleted-index holes."""
 
 
 class ApplicationReader:
@@ -135,6 +144,8 @@ class ApplicationReader:
                         "modified": bool(self._app.doc_modified()), "revision": None}
             if tool == "narwhal.objects":
                 return self._page(model.file.Objects, "objects", arguments, self._object)
+            if tool == "narwhal.groups":
+                return self._groups(model, arguments)
             if tool == "narwhal.layers":
                 result = self._page(model.file.Layers, "layers", arguments, self._layer)
                 if self._snapshots.ready():
@@ -225,7 +236,7 @@ class ApplicationReader:
         return len(json.dumps(value, ensure_ascii=True, allow_nan=False,
                               separators=(",", ":")).encode("ascii"))
 
-    def _page(self, table, key, arguments, describe):
+    def _page(self, table, key, arguments, describe, *, max_bytes=None):
         """MEASURED: rhino3dm 8.35 supports both native tables' __getitem__.
 
         At most limit native rows are requested, never a Python prefix scan, model
@@ -251,6 +262,9 @@ class ApplicationReader:
             if size + cost > MAX_CONTEXT_BYTES:
                 byte_limited = True
                 break
+            if max_bytes is not None and size + cost > max_bytes:
+                byte_limited = True
+                break
             result[key].append(entry)
             size += cost
         end = offset + len(result[key])
@@ -261,6 +275,189 @@ class ApplicationReader:
             "offset_limit" if more and end > MAX_SCAN else
             "byte_limit" if byte_limited else "page_limit" if more else None)
         return result
+
+    @staticmethod
+    def _group_id(group):
+        raw = getattr(group, "Id", None)
+        if raw is None:
+            raise ReadError("read_failed")
+        value = str(raw)
+        if not _UUID.fullmatch(value) or value.lower() == NIL_UUID:
+            raise ReadError("read_failed")
+        return value.lower()
+
+    def _collect_group_memberships(self, objects, target_indices):
+        target_set = set(target_indices)
+        buckets = {gi: {"ids": [], "seen": set(), "count": 0, "missing": 0}
+                   for gi in target_indices}
+        obj_iter = (
+            (objects[i] for i in range(min(len(objects), MAX_SCAN)))
+            if hasattr(objects, "__getitem__")
+            else itertools.islice(objects, MAX_SCAN)
+        )
+        for obj in obj_iter:
+            if obj is None:
+                continue
+            attrs = getattr(obj, "Attributes", None)
+            if attrs is None:
+                continue
+            getter = getattr(attrs, "GetGroupList2", None)
+            raw_groups = getter() if callable(getter) else None
+            if not raw_groups:
+                continue
+            matched = []
+            seen_gi = set()
+            for raw_gi in raw_groups:
+                if type(raw_gi) is bool:
+                    raise ReadError("read_failed")
+                try:
+                    gi = int(raw_gi)
+                except (TypeError, ValueError) as exc:
+                    raise ReadError("read_failed") from exc
+                if gi in target_set and gi not in seen_gi:
+                    seen_gi.add(gi)
+                    matched.append(gi)
+            if not matched:
+                continue
+            raw_id = getattr(attrs, "Id", None)
+            if (raw_id is None or str(raw_id) == ""
+                    or str(raw_id).lower() == NIL_UUID or getattr(obj, "missing", False)):
+                for gi in matched:
+                    buckets[gi]["missing"] += 1
+                continue
+            oid = _object_id(attrs)
+            for gi in matched:
+                bucket = buckets[gi]
+                if oid in bucket["seen"]:
+                    continue
+                bucket["seen"].add(oid)
+                bucket["count"] += 1
+                if len(bucket["ids"]) < MAX_GROUP_MEMBERS:
+                    bucket["ids"].append(oid)
+        return buckets
+
+    @staticmethod
+    def _group_table_index(group, fallback_index):
+        raw_index = getattr(group, "Index", None)
+        return raw_index if type(raw_index) is int and raw_index >= 0 else fallback_index
+
+    def _read_sparse_group_page(self, groups_table, offset, limit):
+        try:
+            return list(itertools.islice(groups_table, offset, offset + limit))
+        except Exception as exc:
+            raise ReadError("read_failed") from exc
+
+    def _groups(self, model, arguments):
+        groups_table = model.file.Groups
+        total = len(groups_table)
+        offset, limit = arguments["offset"], arguments["limit"]
+        end_bound = min(total, offset + limit)
+        buckets = {}
+        total_objects = 0
+        sparse_groups = None
+        objects = None
+        if offset < end_bound:
+            objects = model.file.Objects
+            total_objects = len(objects)
+            if total_objects > MAX_SCAN:
+                raise ReadError("scan_limit")
+        if self._snapshots.ready():
+            rows_iter = []
+            if offset < end_bound:
+                try:
+                    for index in range(offset, end_bound):
+                        group = groups_table[index]
+                        if group is None or self._group_table_index(group, index) != index:
+                            raise _SparseGroupTable
+                        rows_iter.append((index, group))
+                except (_SparseGroupTable, IndexError):
+                    sparse_groups = self._read_sparse_group_page(groups_table, offset, limit)
+                    rows_iter = [
+                        (self._group_table_index(g, offset + pos), g)
+                        for pos, g in enumerate(sparse_groups)
+                    ]
+                buckets = self._collect_group_memberships(objects, [idx for idx, _ in rows_iter])
+            group_rows = []
+            oid_groups = {}
+            for group_index, group in rows_iter:
+                bucket = buckets[group_index]
+                omitted = max(0, bucket["count"] - len(bucket["ids"]))
+                group_rows.append({
+                    "index": group_index,
+                    "id": self._group_id(group),
+                    "name": None if group.Name is None else _text(group.Name),
+                    "omitted_member_count": omitted,
+                    "missing_member_count": bucket["missing"],
+                })
+                for oid in bucket["ids"]:
+                    oid_groups.setdefault(oid, []).append(group_index)
+            object_rows = [
+                {"object_id": oid, "group_indices": indices}
+                for oid, indices in oid_groups.items()
+            ]
+            result = self._snapshots.groups_page(
+                offset, limit, total, total_objects, group_rows, object_rows)
+            if not self._snapshots.current():
+                raise ReadError("application_unavailable")
+            return result
+
+        if offset < end_bound:
+            buckets = self._collect_group_memberships(objects, range(offset, end_bound))
+
+        def build_entry(group, group_index, seen_group_ids, active_buckets):
+            gid = self._group_id(group)
+            if gid in seen_group_ids:
+                raise ReadError("read_failed")
+            seen_group_ids.add(gid)
+            bucket = active_buckets[group_index]
+            count = bucket["count"]
+            return {
+                "group_id": gid,
+                "index": group_index,
+                "name": _text(group.Name),
+                "identity_scope": IDENTITY_SCOPE,
+                "member_count": count,
+                "member_object_ids": list(bucket["ids"]),
+                "members_truncated": count > MAX_GROUP_MEMBERS,
+                "missing_member_count": bucket["missing"],
+            }
+
+        seen_group_ids = set()
+        slot = itertools.count(offset)
+
+        def describe_dense(group):
+            index = next(slot)
+            if group is None or self._group_table_index(group, index) != index:
+                raise _SparseGroupTable
+            return build_entry(group, index, seen_group_ids, buckets)
+
+        try:
+            return self._page(
+                groups_table, "groups", arguments, describe_dense, max_bytes=MAX_GROUP_PAGE_BYTES)
+        except (_SparseGroupTable, IndexError):
+            sparse_groups = self._read_sparse_group_page(groups_table, offset, limit)
+            sparse_indices = [
+                self._group_table_index(g, offset + pos)
+                for pos, g in enumerate(sparse_groups)
+            ]
+            sparse_buckets = (
+                self._collect_group_memberships(objects, sparse_indices)
+                if offset < end_bound else {}
+            )
+
+            class _SparseSlice:
+                def __len__(self_inner):
+                    return total
+
+                def __getitem__(self_inner, idx):
+                    return sparse_groups[idx - offset]
+
+            sparse_seen = set()
+            sparse_slot = iter(sparse_indices)
+            return self._page(
+                _SparseSlice(), "groups", arguments,
+                lambda g: build_entry(g, next(sparse_slot), sparse_seen, sparse_buckets),
+                max_bytes=MAX_GROUP_PAGE_BYTES)
 
     @staticmethod
     def _layer(layer):

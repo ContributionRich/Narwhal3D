@@ -5,7 +5,7 @@ use crate::{
 };
 use serde_json::{Map, Value, json};
 
-pub const READS: [(&str, &str, &str); 9] = [
+pub const READS: [(&str, &str, &str); 10] = [
     (
         "narwhal.application_info",
         "narwhal_application_info",
@@ -35,6 +35,11 @@ pub const READS: [(&str, &str, &str); 9] = [
         "narwhal.layers",
         "narwhal_layers",
         "Read bounded layer pages with local and inherited document-layer flags where the initialized workspace can resolve them; not viewport visibility.",
+    ),
+    (
+        "narwhal.groups",
+        "narwhal_groups",
+        "Discover stable group UUIDs and bounded member object UUIDs with live offset pagination, not a consistent revision snapshot; group names and table indices are mutable.",
     ),
     (
         "narwhal.workspace",
@@ -152,7 +157,8 @@ pub fn agent_definitions() -> Vec<ToolDefinition> {
 #[test]
 fn current_agent_uses_general_batches_not_legacy_planner_gates() {
     let tools = agent_definitions();
-    assert_eq!(tools.len(), 17);
+    assert_eq!(tools.len(), 18);
+    assert!(tools.iter().any(|t| t.name == "narwhal_groups"));
     assert!(
         tools
             .iter()
@@ -209,7 +215,7 @@ pub fn schema(name: &str) -> Value {
         "narwhal.object_summary" => {
             json!({"type":"object","properties":{"object_id":{"type":"string","format":"uuid","minLength":36,"maxLength":36}},"required":["object_id"],"additionalProperties":false})
         }
-        "narwhal.objects" | "narwhal.layers" => {
+        "narwhal.objects" | "narwhal.layers" | "narwhal.groups" => {
             json!({"type":"object","properties":{"offset":{"type":"integer","minimum":0,"maximum":10000},"limit":{"type":"integer","minimum":1,"maximum":32}},"required":["offset","limit"],"additionalProperties":false})
         }
         _ => json!({"type":"object","properties":{},"additionalProperties":false}),
@@ -237,7 +243,7 @@ pub fn validate_read(name: &str, args: &Map<String, Value>) -> Result<(), &'stat
                     .and_then(Value::as_str)
                     .is_some_and(uuid)
         }
-        "narwhal.objects" | "narwhal.layers" => {
+        "narwhal.objects" | "narwhal.layers" | "narwhal.groups" => {
             args.len() == 2
                 && args
                     .get("offset")
@@ -349,14 +355,35 @@ mod tests {
     fn aliases_schemas_and_permissions_are_unambiguous() {
         let names: std::collections::HashSet<_> = READS.iter().map(|(n, _, _)| n).collect();
         let aliases: std::collections::HashSet<_> = READS.iter().map(|(_, a, _)| a).collect();
-        assert_eq!(names.len(), 9);
-        assert_eq!(aliases.len(), 9);
+        assert_eq!(names.len(), 10);
+        assert_eq!(aliases.len(), 10);
         assert!(
             validate_read(
                 "narwhal.objects",
                 json!({"offset":0,"limit":32}).as_object().unwrap()
             )
             .is_ok()
+        );
+        assert!(
+            validate_read(
+                "narwhal.groups",
+                json!({"offset":0,"limit":32}).as_object().unwrap()
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_read(
+                "narwhal.groups",
+                json!({"offset":0,"limit":33}).as_object().unwrap()
+            )
+            .is_err()
+        );
+        assert!(
+            validate_read(
+                "narwhal.groups",
+                json!({"offset":10001,"limit":1}).as_object().unwrap()
+            )
+            .is_err()
         );
         assert!(
             validate_read(

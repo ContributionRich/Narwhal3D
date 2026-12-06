@@ -8,6 +8,7 @@ pub mod curve_inspection;
 pub mod diagnostics;
 pub mod evidence_contract;
 pub mod export_action;
+pub mod groups;
 pub mod json;
 pub mod modeling;
 pub mod modeling_quality;
@@ -72,6 +73,27 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     }
     if let Input::WorkspaceLayers { layers, targets } = request {
         return Ok(json!({"status":"layers","flags":workspace::layer_flags(layers,targets)?}));
+    }
+    if let Input::WorkspaceGroups {
+        offset,
+        limit,
+        total_count,
+        total_objects,
+        groups,
+        objects,
+    } = request
+    {
+        return Ok(json!({
+            "status": "groups",
+            "page": groups::discover_groups(groups::GroupTableInput {
+                offset,
+                limit,
+                total_count,
+                total_objects,
+                groups,
+                objects,
+            })?
+        }));
     }
     if let Input::CheckPrimitiveGeometry { arguments, facts } = request {
         return arguments.check_geometry(facts);

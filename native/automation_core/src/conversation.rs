@@ -1600,6 +1600,14 @@ pub enum Input {
         layers: Vec<crate::workspace::LayerRow>,
         targets: Vec<String>,
     },
+    WorkspaceGroups {
+        offset: usize,
+        limit: usize,
+        total_count: usize,
+        total_objects: usize,
+        groups: Vec<crate::groups::GroupTableRow>,
+        objects: Vec<crate::groups::ObjectGroupRow>,
+    },
     Catalog,
     Poll,
     ResolveCall {
@@ -2427,7 +2435,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 21);
+        assert_eq!(tools.len(), 22);
         assert!(
             tools
                 .iter()

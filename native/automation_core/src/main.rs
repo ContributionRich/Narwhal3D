@@ -426,6 +426,20 @@ mod tests {
             )
             .is_ok()
         );
-        assert_eq!(tool_list().len(), 9);
+        assert_eq!(tool_list().len(), 10);
+        assert!(
+            validate_arguments(
+                "narwhal.groups",
+                json!({"offset":0,"limit":32}).as_object().unwrap()
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_arguments(
+                "narwhal.groups",
+                json!({"offset":0,"limit":33}).as_object().unwrap()
+            )
+            .is_err()
+        );
     }
 }
