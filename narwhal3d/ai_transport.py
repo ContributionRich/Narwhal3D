@@ -237,6 +237,8 @@ class PreparedTurn:
     config: ProviderConfig = field(repr=False)
     data: dict = field(repr=False)
     cancel_event: threading.Event = field(repr=False)
+    native_lib: object = field(default=None, repr=False)
+    native_handle: int = field(default=0, repr=False)
 
 
 @dataclass(frozen=True)
@@ -266,6 +268,10 @@ def send_turn(prepared: PreparedTurn, environ, opener=_provider_open) -> TurnTra
     physical_http_cancelled stays False and a slot stays held until cleanup ends.
     """
     token, response, acquired = {}, None, False
+    if opener is _provider_open and getattr(prepared, "native_lib", None) is not None:
+        native = _maybe_send_turn_native(prepared, environ)
+        if native is not None:
+            return native
     try:
         started = monotonic()
         data = prepared.data
@@ -359,3 +365,119 @@ def send_turn(prepared: PreparedTurn, environ, opener=_provider_open) -> TurnTra
         finally:
             if acquired:
                 _TURN_IO_SLOTS.release()
+
+
+def _native_workflow_rpc(library, handle: int, payload: dict) -> dict:
+    """Minimal FFI JSON exchange with the loaded automation_core library."""
+    import ctypes
+    library.narwhal_workflow_abi.restype = ctypes.c_uint32
+    if library.narwhal_workflow_abi() != 1:
+        raise TransportError("native_workflow_unavailable")
+    revision = getattr(library, "narwhal_workflow_api_revision", None)
+    if revision is None:
+        raise TransportError("native_modeling_update_required")
+    revision.restype = ctypes.c_uint32
+    if revision() != 10:
+        raise TransportError("native_modeling_update_required")
+    call = library.narwhal_workflow_json
+    call.argtypes = [ctypes.c_uint64, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
+    call.restype = ctypes.c_ssize_t
+    raw = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    if len(raw) > 1_048_576:
+        raise ValueError("request_too_large")
+    output = ctypes.create_string_buffer(524_288)
+    size = call(int(handle), raw, len(raw), output, len(output))
+    if not 0 < size <= len(output):
+        raise TransportError("workflow_backend_failed")
+    return json.loads(output.raw[:size])
+
+
+def _maybe_send_turn_native(prepared: PreparedTurn, environ) -> TurnTransportResult | None:
+    """Route plain http:// turns to Rust's cancellable socket worker; keep https:// on TLS opener."""
+    from urllib.parse import urlsplit
+    try:
+        endpoint = str(prepared.config.endpoint).strip()
+        if urlsplit(endpoint).scheme != "http":
+            return None
+    except Exception:
+        return None
+    return send_turn_native(prepared, environ, library=prepared.native_lib)
+
+
+def send_turn_native(prepared: PreparedTurn, environ, library=None, *,
+                     require_active_session: bool | None = None) -> TurnTransportResult:
+    """Execute one prepared http:// turn through Rust's cancellable TCP transport."""
+    token = {}
+    try:
+        data = prepared.data
+        if isinstance(data, dict) and isinstance(data.get("token"), dict):
+            token = deepcopy(data.get("token"))
+        if prepared.cancel_event.is_set():
+            return TurnTransportResult(token, failure="cancelled")
+        data = deepcopy(data)
+        config = deepcopy(prepared.config)
+        if (not isinstance(data, dict) or not isinstance(data.get("token"), dict)
+                or not isinstance(data.get("binding"), dict)
+                or not isinstance(data.get("body"), dict)):
+            return TurnTransportResult(token, failure="invalid_ready")
+        timeout_ms = data.get("timeout_ms")
+        if type(timeout_ms) is not int or not 1 <= timeout_ms <= 300000:
+            return TurnTransportResult(token, failure="invalid_timeout")
+        if data["body"].get("stream", False) is not False:
+            return TurnTransportResult(token, failure="invalid_ready")
+        try:
+            encoded = json.dumps(data["body"], ensure_ascii=False, allow_nan=False,
+                                 separators=(",", ":")).encode("utf-8")
+        except (TypeError, ValueError, UnicodeError, RecursionError):
+            return TurnTransportResult(token, failure="invalid_body")
+        if TURN_MAX_REQUEST_BYTES < len(encoded):
+            return TurnTransportResult(token, failure="request_too_large")
+        route = {"provider_id": config.provider_id, "model": config.model,
+                 "endpoint": validate_endpoint(config.endpoint, config.allow_insecure_remote),
+                 "credential_env": config.credential_env,
+                 "allow_insecure_remote": config.allow_insecure_remote}
+        bound = data["binding"].get("config")
+        if not isinstance(bound, dict) or any(bound.get(k) != v for k, v in route.items()):
+            return TurnTransportResult(token, failure="request_scope_changed")
+        _request_parts(config, {"messages": []}, environ)
+        key = str(environ.get(config.credential_env, ""))
+        if library is None:
+            from .ai_assistant import _load_workflow_library
+            library = _load_workflow_library()
+        handle = int(getattr(prepared, "native_handle", 0) or 0)
+        require_session = bool(handle) if require_active_session is None else bool(require_active_session)
+        reply = _native_workflow_rpc(library, handle, {
+            "op": "http_send_turn",
+            "token": token,
+            "binding": data["binding"],
+            "body": data["body"],
+            "timeout_ms": timeout_ms,
+            "api_key": key or None,
+            "require_active_session": require_session,
+        })
+        physical = bool(reply.get("physical_http_cancelled", False))
+        failure = reply.get("failure")
+        if prepared.cancel_event.is_set() and failure is None:
+            return TurnTransportResult(token, failure="cancelled", physical_http_cancelled=physical)
+        status = reply.get("http_status")
+        http_status = status if type(status) is int and 100 <= status <= 599 else None
+        raw_text = reply.get("raw") if failure is None and isinstance(reply.get("raw"), str) else None
+        return TurnTransportResult(token, raw=raw_text, failure=failure,
+                                   http_status=http_status, physical_http_cancelled=physical)
+    except Exception:
+        return TurnTransportResult(token, failure="transport_failed")  # static failure only
+
+
+def cancel_native_http(library, handle: int = 0, token: dict | None = None) -> dict:
+    """Physically abort any in-flight native HTTP socket for the given conversation/token."""
+    payload: dict[str, object] = {"op": "http_cancel"}
+    if handle:
+        payload["conversation"] = int(handle)
+    if token is not None:
+        payload["token"] = token
+    return _native_workflow_rpc(library, handle, payload)
+
+
+def native_http_state(library) -> dict:
+    """Return bounded native transport slot occupancy and stage state."""
+    return _native_workflow_rpc(library, 0, {"op": "http_state"})

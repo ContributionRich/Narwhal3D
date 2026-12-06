@@ -90,7 +90,7 @@ class WorkflowTests(unittest.TestCase):
             except ai.WorkflowUnavailable as exc:
                 failure=str(exc)
             self.assertIsNone(failure,'updated library on disk must be usable without unsafe dlclose or process restart')
-            self.assertEqual(refreshed.narwhal_workflow_api_revision(),9)
+            self.assertEqual(refreshed.narwhal_workflow_api_revision(),10)
             self.assertEqual(old.narwhal_workflow_api_revision(),8,'old native handles remain mapped and callable')
             self.assertIs(ai._load_workflow_library(installed),refreshed,'same installed inode reuses bounded refreshed handle')
             with ai.WorkflowSession(ai.AssistantState(provider=ai.set_provider('openai_compatible','fixture',credential_env='TEST_KEY')),

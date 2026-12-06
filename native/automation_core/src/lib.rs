@@ -8,6 +8,7 @@ pub mod curve_inspection;
 pub mod diagnostics;
 pub mod evidence_contract;
 pub mod export_action;
+pub mod http_transport;
 pub mod json;
 pub mod modeling;
 pub mod modeling_quality;
@@ -93,6 +94,120 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     if let Input::CurveComparisonSummary { forward, reverse } = request {
         return curve_inspection::summarize_distances(&forward, &reverse);
     }
+    if matches!(request, Input::HttpState) {
+        return Ok(http_transport::public_state());
+    }
+    if let Input::HttpCancel {
+        conversation,
+        token,
+    } = request
+    {
+        let conv = conversation.or_else(|| (handle != 0).then_some(handle));
+        if conv.is_none() && token.is_none() {
+            return Err("invalid_request");
+        }
+        let report = http_transport::cancel_target(conv, token.as_ref());
+        return Ok(json!({
+            "status": "cancelled",
+            "cancelled_slots": report.cancelled_slots,
+            "physical_http_cancelled": report.physical_http_cancelled,
+            "stages": report.stages,
+        }));
+    }
+    if let Input::HttpSendTurn {
+        token,
+        binding,
+        body,
+        timeout_ms,
+        api_key,
+        require_active_session,
+    } = request
+    {
+        let req = http_transport::HttpTurnRequest {
+            conversation: handle,
+            token: token.clone(),
+            binding: binding.clone(),
+            body,
+            timeout_ms,
+            api_key,
+        };
+        let outcome = match http_transport::prepare_turn(&req) {
+            Err(outcome) => outcome,
+            Ok(prepared) => {
+                // Register the transport slot while SESSIONS is locked so a concurrent
+                // cancel/close between preflight and socket creation cannot miss it.
+                let slot_result = if require_active_session || (handle != 0 && token.is_some()) {
+                    let Some(tok) = token.as_ref() else {
+                        return Ok(json!({
+                            "status": "cancelled",
+                            "code": "cancelled",
+                            "token": token,
+                            "raw": Value::Null,
+                            "failure": "cancelled",
+                            "http_status": Value::Null,
+                            "physical_http_cancelled": false,
+                            "stage": "preflight",
+                        }));
+                    };
+                    let sessions = SESSIONS
+                        .get_or_init(|| {
+                            Mutex::new(Sessions {
+                                next: 1,
+                                items: HashMap::new(),
+                            })
+                        })
+                        .lock()
+                        .map_err(|_| "backend_unavailable")?;
+                    match sessions.items.get(&handle) {
+                        Some(conv) => match conv.pending_transport_budget(tok, &binding) {
+                            Ok(_) => http_transport::TransportSlot::acquire(handle, token.clone())
+                                .ok_or("transport_busy"),
+                            Err(code) => Err(code),
+                        },
+                        None => Err("cancelled"),
+                    }
+                } else {
+                    http_transport::TransportSlot::acquire(handle, token.clone())
+                        .ok_or("transport_busy")
+                };
+                match slot_result {
+                    Ok(slot) => http_transport::send_prepared_with_slot(prepared, slot),
+                    Err(code) => {
+                        let status = match code {
+                            "cancelled" => "cancelled",
+                            "timeout" => "timeout",
+                            _ => "transport_failed",
+                        };
+                        return Ok(json!({
+                            "status": status,
+                            "code": code,
+                            "token": token,
+                            "raw": Value::Null,
+                            "failure": code,
+                            "http_status": Value::Null,
+                            "physical_http_cancelled": false,
+                            "stage": "preflight",
+                        }));
+                    }
+                }
+            }
+        };
+        let value = outcome.to_json();
+        let annotated = diagnostics::annotate(value.clone());
+        if serde_json::to_vec(&annotated).map_or(true, |b| b.len() > OUTPUT_CAPACITY) {
+            return Ok(json!({
+                "status": "transport_failed",
+                "code": "response_too_large",
+                "token": token,
+                "raw": Value::Null,
+                "failure": "response_too_large",
+                "http_status": Value::Null,
+                "physical_http_cancelled": false,
+                "stage": "cleanup",
+            }));
+        }
+        return Ok(value);
+    }
     let mut sessions = SESSIONS
         .get_or_init(|| {
             Mutex::new(Sessions {
@@ -114,7 +229,11 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     }
     if matches!(request, Input::Close) {
         sessions.items.remove(&handle).ok_or("unknown_session")?;
-        return Ok(json!({"status":"closed"}));
+        drop(sessions);
+        let cancelled = http_transport::cancel_conversation(handle);
+        return Ok(
+            json!({"status":"closed","physical_http_cancelled":cancelled.physical_http_cancelled}),
+        );
     }
     let conversation = sessions.items.get_mut(&handle).ok_or("unknown_session")?;
     let result = match request {
@@ -217,7 +336,14 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             binding,
             raw,
             failure,
-        } => Ok(conversation.complete(token, binding, raw, failure)),
+            physical_http_cancelled,
+        } => Ok(conversation.complete_with_physical_cancel(
+            token,
+            binding,
+            raw,
+            failure,
+            physical_http_cancelled,
+        )),
         Input::Results {
             token,
             binding,
@@ -332,18 +458,18 @@ pub extern "C" fn narwhal_workflow_abi() -> u32 {
     1
 }
 
-/// JSON contract revision, independent of the unchanged buffer ABI. Revision 9
-/// adds asynchronous MCP exports with local-only destination approval.
+/// JSON contract revision, independent of the unchanged buffer ABI. Revision 10
+/// adds native HTTP/1.1 transport with physical TCP socket cancellation.
 #[unsafe(no_mangle)]
 pub extern "C" fn narwhal_workflow_api_revision() -> u32 {
-    9
+    10
 }
 
 #[cfg(test)]
 #[test]
 fn workflow_modeling_contract_revision() {
     assert_eq!(narwhal_workflow_abi(), 1);
-    assert_eq!(narwhal_workflow_api_revision(), 9);
+    assert_eq!(narwhal_workflow_api_revision(), 10);
 }
 
 /// Caller owns valid nonoverlapping buffers. The full fixed output capacity is

@@ -628,13 +628,13 @@ def _load_workflow_library(library_path=None):
         revision=getattr(lib,'narwhal_workflow_api_revision',None)
         if revision is not None:
             revision.restype=ctypes.c_uint32
-        if revision is None or revision()!=9:
+        if revision is None or revision()!=10:
             lib=_refresh_workflow_library(library_path)
             lib.narwhal_workflow_abi.restype=ctypes.c_uint32
             revision=getattr(lib,'narwhal_workflow_api_revision',None)
             if revision is not None:
                 revision.restype=ctypes.c_uint32
-            if lib.narwhal_workflow_abi()!=1 or revision is None or revision()!=9:
+            if lib.narwhal_workflow_abi()!=1 or revision is None or revision()!=10:
                 raise WorkflowUnavailable('native_modeling_update_required')
         call = lib.narwhal_workflow_json
         call.argtypes = [ctypes.c_uint64, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
@@ -764,7 +764,8 @@ class WorkflowSession:
             self._state.input_text = ""
             field_of(self._state).set_text("")
         self._state.status = "sending"
-        return PreparedTurn(replace(self._state.provider), ready, self._cancel_event)
+        return PreparedTurn(replace(self._state.provider), ready, self._cancel_event,
+                            native_lib=self._lib, native_handle=self._handle)
 
     def finish(self, receipt, document_context):
         """Only this main-thread gate may publish a worker's answer into the chat."""
@@ -772,7 +773,9 @@ class WorkflowSession:
         if self._disabled or not self._handle:
             return {"status": "stale"}
         completion = {"op": "complete", "token": receipt.token,
-                      "binding": self._binding(document_context), "raw": receipt.raw, "failure": receipt.failure}
+                      "binding": self._binding(document_context), "raw": receipt.raw,
+                      "failure": receipt.failure,
+                      "physical_http_cancelled": bool(getattr(receipt, "physical_http_cancelled", False))}
         try:
             result = self._exchange(completion)
         except WorkflowUnavailable as exc:
@@ -995,7 +998,7 @@ class WorkflowSession:
         except (WorkflowUnavailable, ValueError):
             self._disabled = True
             result = {"status": "cancelled"}
-        result["physical_http_cancelled"] = False
+        result["physical_http_cancelled"] = bool(result.get("physical_http_cancelled", False))
         self._state.status = "configured" if self._state.provider.model else "disconnected"
         return result
 

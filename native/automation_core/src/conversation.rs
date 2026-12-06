@@ -77,7 +77,7 @@ pub struct Binding {
     pub allow_reads: bool,
 }
 impl Binding {
-    fn validate(&self) -> Result<(), &'static str> {
+    pub(crate) fn validate(&self) -> Result<(), &'static str> {
         if self.document_context.is_empty()
             || self.document_context.len() > 256
             || self.config.model.is_empty()
@@ -183,6 +183,7 @@ impl Conversation {
     }
     pub fn rebind(&mut self, binding: Binding) -> Result<Value, &'static str> {
         binding.validate()?;
+        let cancelled = crate::http_transport::cancel_conversation(self.id);
         self.binding = binding;
         self.plan_draft = crate::plan_review::Store::default();
         self.review_book = crate::approval_lifecycle::Book::default();
@@ -209,7 +210,11 @@ impl Conversation {
         self.actions = 0;
         self.output_bytes = 0;
         self.reported_tokens = 0;
-        Ok(json!({"status":"reset","generation":self.generation}))
+        Ok(json!({
+            "status": "reset",
+            "generation": self.generation,
+            "physical_http_cancelled": cancelled.physical_http_cancelled,
+        }))
     }
     fn abandon_turn(&mut self) {
         self.plan_draft = crate::plan_review::Store::default();
@@ -233,8 +238,9 @@ impl Conversation {
         // conversation and cannot refund limits or renew a spent approval.
     }
     pub fn cancel(&mut self) -> Value {
+        let cancelled = crate::http_transport::cancel_conversation(self.id);
         self.abandon_turn();
-        json!({"status":"cancelled","physical_http_cancelled":false})
+        json!({"status":"cancelled","physical_http_cancelled":cancelled.physical_http_cancelled})
     }
     pub fn poll_timeout(&mut self) -> Value {
         if self
@@ -242,10 +248,31 @@ impl Conversation {
             .as_ref()
             .is_some_and(|pending| Instant::now() >= pending.deadline)
         {
-            self.cancel();
-            return json!({"status":"timeout","physical_http_cancelled":false});
+            let cancelled = self.cancel();
+            return json!({"status":"timeout","physical_http_cancelled":cancelled["physical_http_cancelled"]});
         }
         json!({"status":if self.pending.is_some(){"pending"}else{"idle"}})
+    }
+    pub(crate) fn pending_transport_budget(
+        &self,
+        token: &Token,
+        binding: &Binding,
+    ) -> Result<u64, &'static str> {
+        if &self.binding != binding {
+            return Err("cancelled");
+        }
+        let Some(pending) = self.pending.as_ref() else {
+            return Err("cancelled");
+        };
+        if &pending.token != token {
+            return Err("cancelled");
+        }
+        let now = Instant::now();
+        if now >= pending.deadline {
+            return Err("timeout");
+        }
+        let remaining = pending.deadline.saturating_duration_since(now).as_millis();
+        Ok(remaining.clamp(1, u128::from(u64::MAX)) as u64)
     }
 
     fn cad_state(&self) -> Value {
@@ -268,7 +295,7 @@ impl Conversation {
             "reported_tokens_spent":self.reported_tokens,"used_call_ids":self.used_call_ids.len(),
             "remaining_turns":MAX_TURNS.saturating_sub(self.turns),"remaining_calls":MAX_ACTIONS.saturating_sub(self.actions),
             "read_granted":self.binding.allow_reads && self.binding.config.include_selection,
-            "connection_state":"stateless_http","physical_http_cancellation":false,"cad_state":self.cad_state()})
+            "connection_state":"stateless_http","physical_http_cancellation":self.binding.config.endpoint.starts_with("http://"),"cad_state":self.cad_state()})
     }
 
     pub fn begin(
@@ -408,6 +435,16 @@ impl Conversation {
         raw: Option<String>,
         failure: Option<String>,
     ) -> Value {
+        self.complete_with_physical_cancel(token, binding, raw, failure, false)
+    }
+    pub fn complete_with_physical_cancel(
+        &mut self,
+        token: Token,
+        binding: Binding,
+        raw: Option<String>,
+        failure: Option<String>,
+        physical_http_cancelled: bool,
+    ) -> Value {
         let Some(pending) = self.pending.as_ref() else {
             return json!({"status":"stale"});
         };
@@ -422,7 +459,7 @@ impl Conversation {
         let pending = self.pending.take().unwrap();
         if Instant::now() >= pending.deadline {
             self.abandon_turn();
-            return json!({"status":"timeout","physical_http_cancelled":false});
+            return json!({"status":"timeout","physical_http_cancelled":physical_http_cancelled});
         }
         if failure.is_some() {
             self.abandon_turn();
@@ -442,7 +479,8 @@ impl Conversation {
             } else {
                 "transport_failed"
             };
-            return json!({"status":status,"code":code,"token":token,"physical_http_cancelled":false});
+            let physical = matches!(code, "cancelled" | "timeout") && physical_http_cancelled;
+            return json!({"status":status,"code":code,"token":token,"physical_http_cancelled":physical});
         }
         let raw_bytes = raw.as_ref().map_or(0, String::len);
         // Parse and acceptance are separate: the two parser-level limits
@@ -1654,7 +1692,27 @@ pub enum Input {
         binding: Binding,
         raw: Option<String>,
         failure: Option<String>,
+        #[serde(default)]
+        physical_http_cancelled: bool,
     },
+    HttpSendTurn {
+        #[serde(default)]
+        token: Option<Token>,
+        binding: Binding,
+        body: Value,
+        timeout_ms: u64,
+        #[serde(default)]
+        api_key: Option<String>,
+        #[serde(default)]
+        require_active_session: bool,
+    },
+    HttpCancel {
+        #[serde(default)]
+        conversation: Option<u64>,
+        #[serde(default)]
+        token: Option<Token>,
+    },
+    HttpState,
     Results {
         token: Token,
         binding: Binding,

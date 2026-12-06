@@ -6151,13 +6151,14 @@ def _draw_ai_panel(shader, region, box):
 
 
 def _ai_invalidate(reason="cancelled"):
-    """OURS: revoke publication/read consent; never claim physical HTTP cancellation."""
+    """OURS: revoke publication/read consent and forward native cancellation."""
     ai_assistant.WorkflowSession._main_thread()
     workflow = _ai["state"].extra.get("workflow")
+    cancelled = None
     try:
         if workflow is not None:
             try:
-                workflow.invalidate(reason)
+                cancelled = workflow.invalidate(reason)
             finally:
                 workflow.close()
     except ai_assistant.WorkflowUnavailable:
@@ -6172,6 +6173,7 @@ def _ai_invalidate(reason="cancelled"):
         for key in ("transport_output", "transport_thread", "read_grant", "consent_scope", "box_pending",
                             "action_pending", "review_batch", "review_view", "review_drawn_pending", "review_layout_key"):
             _ai.pop(key, None)
+    return cancelled
 
 
 def _ai_scope():
@@ -7003,8 +7005,13 @@ def ai_panel_click(win_x, win_y, shift=False):
     elif ident == "settings":
         bpy.ops.narwhal.ai_settings("INVOKE_DEFAULT")
     elif ident == 'send' and (st.status == 'sending' or _ai.get('action_pending') is not None):
-        _ai_invalidate('cancelled')
-        st.add_message('status', 'Request cancelled. Physical HTTP cancellation is not guaranteed; no automatic retry.')
+        cancelled = _ai_invalidate('cancelled')
+        st.add_message(
+            'status',
+            'Request cancelled; in-flight HTTP request aborted.'
+            if isinstance(cancelled, dict) and cancelled.get('physical_http_cancelled')
+            else 'Request cancelled. Physical HTTP cancellation is not guaranteed; no automatic retry.',
+        )
     else:
         _ai_send()
     _tag_redraw_bands()

@@ -75,6 +75,7 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "spike/test_ai_box.py",
     "spike/test_ai_cad.py",
     "spike/test_ai_cad_native.py",
+    "spike/test_ai_http_cancel_native.py",
     "spike/test_ai_responses.py",
     "spike/test_ai_responses_native.py",
     "spike/test_ai_responses_settings.py",
