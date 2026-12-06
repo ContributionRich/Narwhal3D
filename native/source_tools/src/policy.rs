@@ -405,12 +405,12 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             let exports = assignment(&t, "UI_CORE_EXPORTS")?;
             let sources = assignment(&t, "UI_CORE_REQUIRED_SOURCE")?;
             check(
-                exports.as_array().is_some_and(|a| a.len() == 28),
-                "28 UI exports",
+                exports.as_array().is_some_and(|a| a.len() == 37),
+                "37 UI exports",
             );
             check(
-                sources.as_array().is_some_and(|a| a.len() == 50),
-                "50 required UI sources",
+                sources.as_array().is_some_and(|a| a.len() == 52),
+                "52 required UI sources",
             );
             for p in strings(&sources) {
                 let p = format!("native/ui_core/{p}");

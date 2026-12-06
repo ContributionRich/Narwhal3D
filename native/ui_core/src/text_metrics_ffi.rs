@@ -437,10 +437,16 @@ pub unsafe extern "C" fn narwhal_ui_text_caret_xy(
     if out_x.is_null() || !is_aligned(out_x) || out_line.is_null() || !is_aligned(out_line) {
         return 1;
     }
-    let Some(ep) = read_epoch(epoch, epoch_bytes) else {
+    let Some(measure_fn) = measure else {
         return 1;
     };
-    let Some(measure_fn) = measure else {
+    let Some(ep_r) = byte_range(epoch, 1) else {
+        return 1;
+    };
+    let Some(spans_r) = byte_range(spans, span_count) else {
+        return 1;
+    };
+    let Some(text_r) = byte_range(text, text_len) else {
         return 1;
     };
     let Some(x_r) = byte_range(out_x, 1) else {
@@ -452,6 +458,16 @@ pub unsafe extern "C" fn narwhal_ui_text_caret_xy(
     if overlaps(x_r, line_r) {
         return 1;
     }
+    for out_r in [x_r, line_r] {
+        for in_r in [ep_r, spans_r, text_r] {
+            if overlaps(out_r, in_r) {
+                return 1;
+            }
+        }
+    }
+    let Some(ep) = read_epoch(epoch, epoch_bytes) else {
+        return 1;
+    };
     let text_slice = match read_text(text, text_len) {
         Ok(s) => s,
         Err(code) => return code,
@@ -509,10 +525,27 @@ pub unsafe extern "C" fn narwhal_ui_text_index_at(
     if out_index.is_null() || !is_aligned(out_index) {
         return 1;
     }
-    let Some(ep) = read_epoch(epoch, epoch_bytes) else {
+    let Some(measure_fn) = measure else {
         return 1;
     };
-    let Some(measure_fn) = measure else {
+    let Some(ep_r) = byte_range(epoch, 1) else {
+        return 1;
+    };
+    let Some(spans_r) = byte_range(spans, span_count) else {
+        return 1;
+    };
+    let Some(text_r) = byte_range(text, text_len) else {
+        return 1;
+    };
+    let Some(idx_r) = byte_range(out_index, 1) else {
+        return 1;
+    };
+    for in_r in [ep_r, spans_r, text_r] {
+        if overlaps(idx_r, in_r) {
+            return 1;
+        }
+    }
+    let Some(ep) = read_epoch(epoch, epoch_bytes) else {
         return 1;
     };
     let text_slice = match read_text(text, text_len) {
@@ -581,10 +614,16 @@ pub unsafe extern "C" fn narwhal_ui_text_selection_rects(
     {
         return 1;
     }
-    let Some(ep) = read_epoch(epoch, epoch_bytes) else {
+    let Some(measure_fn) = measure else {
         return 1;
     };
-    let Some(measure_fn) = measure else {
+    let Some(ep_r) = byte_range(epoch, 1) else {
+        return 1;
+    };
+    let Some(spans_r) = byte_range(spans, span_count) else {
+        return 1;
+    };
+    let Some(text_r) = byte_range(text, text_len) else {
         return 1;
     };
     let Some(rects_r) = byte_range(out_rects, rect_capacity) else {
@@ -596,6 +635,16 @@ pub unsafe extern "C" fn narwhal_ui_text_selection_rects(
     if overlaps(rects_r, cnt_r) {
         return 1;
     }
+    for out_r in [rects_r, cnt_r] {
+        for in_r in [ep_r, spans_r, text_r] {
+            if overlaps(out_r, in_r) {
+                return 1;
+            }
+        }
+    }
+    let Some(ep) = read_epoch(epoch, epoch_bytes) else {
+        return 1;
+    };
     *out_count = 0;
 
     let text_slice = match read_text(text, text_len) {
@@ -827,5 +876,99 @@ mod tests {
 
         assert_eq!(narwhal_ui_text_metrics_destroy(handle), 0);
         assert_eq!(narwhal_ui_text_metrics_destroy(handle), 2);
+    }
+
+    #[test]
+    fn ffi_rejects_overlapping_input_and_output_pointers() {
+        let mut ep = sample_epoch(45.0);
+        let mut handle = 0u64;
+        assert_eq!(
+            unsafe {
+                narwhal_ui_text_metrics_create(
+                    &ep,
+                    std::mem::size_of::<TextMetricEpoch>(),
+                    &mut handle,
+                )
+            },
+            0
+        );
+        let text: Vec<u32> = "AV".chars().map(u32::from).collect();
+        let spans = [TextSpan { start: 0, end: 2 }];
+        let mut line = 99usize;
+        let mut rects = [TextSelectionRect::default(); 1];
+
+        // caret_xy: out_x overlapping epoch must return 1 without mutating epoch or out_line.
+        let ep_before = ep;
+        assert_eq!(
+            unsafe {
+                narwhal_ui_text_caret_xy(
+                    handle,
+                    &ep,
+                    std::mem::size_of::<TextMetricEpoch>(),
+                    spans.as_ptr(),
+                    spans.len(),
+                    text.as_ptr(),
+                    text.len(),
+                    1,
+                    Some(test_kerned_measure),
+                    std::ptr::null_mut(),
+                    (&mut ep as *mut TextMetricEpoch).cast::<f64>(),
+                    &mut line,
+                )
+            },
+            1
+        );
+        assert_eq!(ep, ep_before);
+        assert_eq!(line, 99);
+
+        // index_at: out_index overlapping spans must return 1 without mutating spans.
+        let mut mut_spans = [TextSpan { start: 0, end: 2 }];
+        assert_eq!(
+            unsafe {
+                narwhal_ui_text_index_at(
+                    handle,
+                    &ep,
+                    std::mem::size_of::<TextMetricEpoch>(),
+                    mut_spans.as_ptr(),
+                    mut_spans.len(),
+                    text.as_ptr(),
+                    text.len(),
+                    5.0,
+                    0,
+                    Some(test_kerned_measure),
+                    std::ptr::null_mut(),
+                    mut_spans.as_mut_ptr().cast::<i64>(),
+                )
+            },
+            1
+        );
+        assert_eq!(mut_spans[0], TextSpan { start: 0, end: 2 });
+
+        // selection_rects: out_count overlapping epoch must return 1 BEFORE zeroing *out_count.
+        assert_eq!(
+            unsafe {
+                narwhal_ui_text_selection_rects(
+                    handle,
+                    &ep,
+                    std::mem::size_of::<TextMetricEpoch>(),
+                    spans.as_ptr(),
+                    spans.len(),
+                    text.as_ptr(),
+                    text.len(),
+                    1,
+                    0,
+                    2,
+                    Some(test_kerned_measure),
+                    std::ptr::null_mut(),
+                    rects.as_mut_ptr(),
+                    rects.len(),
+                    (&mut ep as *mut TextMetricEpoch).cast::<usize>(),
+                )
+            },
+            1
+        );
+        assert_eq!(ep, ep_before);
+
+        assert_eq!(narwhal_ui_text_metrics_destroy(handle), 0);
     }
 }
