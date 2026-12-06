@@ -177,6 +177,109 @@ uint32_t narwhal_ui_glyph_bounds(const NarwhalGlyphPoint *vertices,
     size_t vertex_count, double *out_bounds, size_t out_len,
     uint32_t *out_nonempty);
 
+/* Command-bar layout ABI 1 (#212): bounded command-bar layout and immutable
+ * revisioned draw/hit-test snapshots. Host text measurements remain explicit
+ * caller-supplied widths until font-metric qualification (#213 / S11).
+ * Request=128 bytes, Reply=120 bytes, Segment=24 bytes, Item=80 bytes, Hit=56 bytes.
+ * apply op: 0=create+publish (handle==0), 1=publish (handle!=0), 2=destroy.
+ * Status: 0 OK, 1 bad descriptor/pointer/size/argument, 2 stale handle/revision,
+ * 3 bound/range, 4 poisoned registry. */
+typedef struct NarwhalCmdbarRequest {
+    uint32_t op, flags;
+    double width, height, scale, line_h, pad_x, pad_y, top_inset;
+    uint64_t history_count, scroll_offset, max_completions;
+    double prompt_x_offset, input_x, selection_x0, selection_x1, caret_x;
+} NarwhalCmdbarRequest;
+typedef struct NarwhalCmdbarSegment {
+    double width;
+    int64_t option_index;
+    uint32_t flags, reserved;
+} NarwhalCmdbarSegment;
+typedef struct NarwhalCmdbarReply {
+    uint64_t handle, revision, item_count, max_history, visible_history;
+    uint64_t scroll_offset, max_scroll, visible_completions;
+    double prompt_y, clip_rect[4], effective_line_h, effective_scale;
+} NarwhalCmdbarReply;
+typedef struct NarwhalCmdbarItem {
+    uint32_t kind, flags;
+    int64_t index;
+    double rect[4], unclipped_rect[4];
+} NarwhalCmdbarItem;
+typedef struct NarwhalCmdbarHit {
+    uint32_t kind, flags;
+    int64_t index;
+    uint64_t item_index;
+    double rect[4];
+} NarwhalCmdbarHit;
+uint32_t narwhal_ui_cmdbar_abi(void);
+uint32_t narwhal_ui_cmdbar_apply(uint64_t handle,
+    const NarwhalCmdbarRequest *request, size_t request_bytes,
+    const NarwhalCmdbarSegment *segments, size_t segment_count,
+    const uint32_t *completion_flags, size_t completion_count,
+    NarwhalCmdbarReply *output, size_t output_bytes);
+uint32_t narwhal_ui_cmdbar_read(uint64_t handle, uint64_t revision,
+    size_t start, NarwhalCmdbarItem *output, size_t capacity, size_t *total);
+uint32_t narwhal_ui_cmdbar_hit(uint64_t handle, uint64_t revision,
+    double x, double y, NarwhalCmdbarHit *output, size_t output_bytes);
+/* Text Layout ABI 1 (#213): exact host-substring metric cache & text layout.
+ * Carries complete font/revision/size/dpi_scale/style/shaping/text/wrap_width epoch.
+ * Never sums per-character widths. Stale/mismatched epoch fails closed (status 2).
+ * Host measure callback runs outside any Rust mutex; non-zero return or non-finite
+ * width latches failure (status 5) for the active epoch until set_epoch advances it.
+ * Struct sizes on 64-bit targets: Epoch=64, Stats=48, Span=16, SelectionRect=24.
+ * Status: 0 OK, 1 bad arg/descriptor/epoch, 2 stale handle or stale epoch,
+ * 3 capacity/bound, 4 busy/poisoned, 5 metric failure, 6 NoSpans,
+ * 7 IndexOutOfRange, 8 NoProgress. */
+typedef struct NarwhalTextMetricEpoch {
+    uint64_t font_instance, font_revision, size_bits, dpi_scale_bits;
+    uint64_t style_revision, shaping_epoch, text_revision, wrap_width_bits;
+} NarwhalTextMetricEpoch;
+typedef struct NarwhalTextMetricStats {
+    uint64_t cached_entries, callback_count, cache_hits;
+    uint64_t epoch_resets, stale_rejections, failed;
+} NarwhalTextMetricStats;
+typedef struct NarwhalTextSpan {
+    int64_t start, end;
+} NarwhalTextSpan;
+typedef struct NarwhalTextSelectionRect {
+    uint64_t line;
+    double x0, x1;
+} NarwhalTextSelectionRect;
+typedef uint32_t (*NarwhalTextMeasure)(const uint32_t *text, size_t len,
+    void *user_data, double *out_width);
+uint32_t narwhal_ui_text_layout_abi(void);
+uint32_t narwhal_ui_text_metrics_create(const NarwhalTextMetricEpoch *epoch,
+    size_t epoch_bytes, uint64_t *out_handle);
+uint32_t narwhal_ui_text_metrics_set_epoch(uint64_t handle,
+    const NarwhalTextMetricEpoch *epoch, size_t epoch_bytes);
+uint32_t narwhal_ui_text_metrics_stats(uint64_t handle,
+    NarwhalTextMetricStats *out_stats, size_t stats_bytes);
+uint32_t narwhal_ui_text_metrics_destroy(uint64_t handle);
+uint32_t narwhal_ui_text_wrap_spans(uint64_t handle,
+    const NarwhalTextMetricEpoch *epoch, size_t epoch_bytes,
+    const uint32_t *text, size_t text_len, double width,
+    NarwhalTextMeasure measure, void *user_data,
+    NarwhalTextSpan *out_spans, size_t span_capacity, size_t *out_count);
+uint32_t narwhal_ui_text_caret_xy(uint64_t handle,
+    const NarwhalTextMetricEpoch *epoch, size_t epoch_bytes,
+    const NarwhalTextSpan *spans, size_t span_count,
+    const uint32_t *text, size_t text_len, int64_t index,
+    NarwhalTextMeasure measure, void *user_data,
+    double *out_x, size_t *out_line);
+uint32_t narwhal_ui_text_index_at(uint64_t handle,
+    const NarwhalTextMetricEpoch *epoch, size_t epoch_bytes,
+    const NarwhalTextSpan *spans, size_t span_count,
+    const uint32_t *text, size_t text_len, double x, int64_t line,
+    NarwhalTextMeasure measure, void *user_data, int64_t *out_index);
+uint32_t narwhal_ui_text_selection_rects(uint64_t handle,
+    const NarwhalTextMetricEpoch *epoch, size_t epoch_bytes,
+    const NarwhalTextSpan *spans, size_t span_count,
+    const uint32_t *text, size_t text_len,
+    uint32_t has_sel, int64_t sel_lo, int64_t sel_hi,
+    NarwhalTextMeasure measure, void *user_data,
+    NarwhalTextSelectionRect *out_rects, size_t rect_capacity,
+    size_t *out_count);
+
 #ifdef __cplusplus
 }
 #endif

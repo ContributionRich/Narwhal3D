@@ -22,6 +22,20 @@ const HOST_CORE_SOURCES: &[&str] = &[
     "native/host_core/host/test_support/witness.cc",
 ];
 
+const HOST_SDK_SOURCES: &[&str] = &[
+    "native/host_sdk/.gitignore",
+    "native/host_sdk/Cargo.toml",
+    "native/host_sdk/Cargo.lock",
+    "native/host_sdk/README.md",
+    "native/host_sdk/src/lib.rs",
+    "native/host_sdk/src/abi.rs",
+    "native/host_sdk/src/input.rs",
+    "native/host_sdk/src/facade.rs",
+    "native/host_sdk/src/fake_host.rs",
+    "native/host_sdk/examples/minimal_extension.rs",
+    "native/host_sdk/tests/conformance.rs",
+];
+
 const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/.gitignore",
     "native/command_core/Cargo.toml",
@@ -54,7 +68,16 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
 
 const COMPLETENESS_SOURCES: &[&str] = &[
     "docs/UI_DESIGNER_BUNDLE.md",
+    "narwhal3d/native_cmdbar.py",
     "narwhal3d/native_ui_content.py",
+    "native/ui_core/src/cmdbar.rs",
+    "native/ui_core/src/cmdbar_ffi.rs",
+    "native/ui_core/src/cmdbar_tests.rs",
+    "spike/test_ui_cmdbar_layout.py",
+    "narwhal3d/native_text_layout.py",
+    "native/ui_core/src/text_metrics.rs",
+    "native/ui_core/src/text_metrics_ffi.rs",
+    "spike/test_ui_core_text_metrics.py",
     "native/automation_test_driver/README.md",
     "native/automation_test_driver/tests/cli.rs",
     "native/automation_test_driver/tests/registration.rs",
@@ -75,6 +98,7 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "spike/test_ai_box.py",
     "spike/test_ai_cad.py",
     "spike/test_ai_cad_native.py",
+    "spike/test_ai_http_cancel_native.py",
     "spike/test_ai_responses.py",
     "spike/test_ai_responses_native.py",
     "spike/test_ai_responses_settings.py",
@@ -93,8 +117,11 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "spike/test_automation_live.py",
     "spike/test_automation_mcp.py",
     "spike/test_automation_modern.py",
+    "spike/test_mcp_visual_consent.py",
     "spike/test_automation_native.py",
     "spike/test_automation_startup.py",
+    "spike/test_group_discovery.py",
+    "spike/test_automation_windows_transport.py",
     "spike/test_boolean_multiple.py",
     "spike/test_brep_picker_source_cache.py",
     "spike/test_curve_display_copy_explode.py",
@@ -154,6 +181,10 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
     (
         "native host-core pilot patcher, ABI, shim and witness source closure",
         HOST_CORE_SOURCES,
+    ),
+    (
+        "native contributor SDK facade, example and offline conformance closure",
+        HOST_SDK_SOURCES,
     ),
     (
         "native command-core session engine, C ABI and witness source closure",
@@ -252,6 +283,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/obj.rs",
             "native/pure_core/src/offset.rs",
             "native/pure_core/src/offset_boundary.rs",
+            "native/pure_core/src/output_layer.rs",
             "native/pure_core/src/stl.rs",
             "native/pure_core/src/surface.rs",
             "native/pure_core/src/surface_display.rs",
@@ -260,9 +292,11 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/picture_frame.rs",
             "native/pure_core/src/picture_metadata.rs",
             "native/pure_core/src/planar_area.rs",
+            "native/pure_core/src/purge_groups.rs",
             "native/pure_core/src/surface_offset.rs",
             "native/pure_core/src/svgpath.rs",
             "native/pure_core/src/tween.rs",
+            "native/pure_core/src/user_text_policy.rs",
             "native/pure_core/src/vector_export.rs",
             "scripts/check_pure_core.py",
             "spike/test_catenary.py",
@@ -315,6 +349,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "spike/test_spiral.py",
             "spike/test_tween_curves.py",
             "spike/test_bounding_box_command.py",
+            "spike/test_purge_groups.py",
         ],
     ),
     (
@@ -459,6 +494,33 @@ mod host_core_registration_tests {
             }
         }
         problems
+    }
+
+    #[test]
+    fn host_sdk_publication_audit_and_gate_closure() {
+        let config = config();
+        let native = strings(&config["NATIVE_FILES"]);
+        let required = strings(&config["REQUIRED"]);
+        for path in HOST_SDK_SOURCES {
+            assert!(native.iter().any(|p| p == path), "publication missing {path}");
+            assert!(required.iter().any(|p| p == path), "audit missing {path}");
+            assert!(root().join(path).is_file(), "source missing {path}");
+        }
+        assert!(PROJECT_SOURCE_GROUPS
+            .iter()
+            .any(|(_, paths)| *paths == HOST_SDK_SOURCES));
+        assert!(!native
+            .iter()
+            .any(|p| p.starts_with("native/host_sdk/target/")));
+        let gate = std::fs::read_to_string(root().join("run_tests.sh")).unwrap();
+        for suite in [
+            "Rust host-sdk format",
+            "Rust host-sdk Clippy",
+            "Rust host-sdk conformance",
+            "Rust host-sdk minimal example",
+        ] {
+            assert!(gate.contains(suite), "gate missing {suite}");
+        }
     }
 
     #[test]

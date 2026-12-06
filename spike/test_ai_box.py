@@ -73,7 +73,7 @@ class BoxApprovalTests(unittest.TestCase):
         ready = self.session.prepare(DOCUMENT, user_text='Describe available operations')
         ready_names = {t['function']['name'] for t in ready.data['body']['tools']}
         # Legacy Box is no longer advertised to the provider; the current agent
-        # surface is the 9 read aliases plus narwhal_model/narwhal_inspect.
+        # surface is the 10 read aliases plus narwhal_model/narwhal_inspect.
         self.assertNotIn('narwhal_create_box', ready_names)
         self.assertIn('narwhal_model', ready_names)
         self.assertIn('narwhal_inspect', ready_names)

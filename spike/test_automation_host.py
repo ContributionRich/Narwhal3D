@@ -377,11 +377,17 @@ class CliTests(unittest.TestCase):
         self.assertEqual(output.getvalue(), safe + "\n")
         self.assertLessEqual(len(log.pending), 256)
 
-    def test_windows_refuses_before_socket(self):
-        with patch.object(self.cli.sys, "platform", "win32"), patch.object(self.cli.socket, "socketpair") as pair:
-            with self.assertRaisesRegex(self.cli.LaunchError, "Windows"):
+    def test_windows_uses_loopback_not_socketpair_and_cygwin_refuses(self):
+        with patch.object(self.cli.sys, "platform", "cygwin"), patch.object(self.cli.socket, "socketpair") as pair:
+            with self.assertRaises(self.cli.LaunchError):
                 self.cli.supervise(self.runtime, self.root, None, None, io.StringIO())
             pair.assert_not_called()
+        with patch.object(self.cli.sys, "platform", "win32"), \
+             patch.object(self.cli.socket, "socketpair") as pair, \
+             patch.object(self.cli, "_supervise_windows", return_value=0) as win_sup:
+            self.assertEqual(self.cli.supervise(self.runtime, self.root, None, None, io.StringIO()), 0)
+            pair.assert_not_called()
+            win_sup.assert_called_once()
 
     def test_consent_required(self):
         with contextlib.redirect_stderr(io.StringIO()), patch.object(self.cli, "resolve_runtime") as resolve:

@@ -405,12 +405,12 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             let exports = assignment(&t, "UI_CORE_EXPORTS")?;
             let sources = assignment(&t, "UI_CORE_REQUIRED_SOURCE")?;
             check(
-                exports.as_array().is_some_and(|a| a.len() == 28),
-                "28 UI exports",
+                exports.as_array().is_some_and(|a| a.len() == 41),
+                "41 UI exports",
             );
             check(
-                sources.as_array().is_some_and(|a| a.len() == 50),
-                "50 required UI sources",
+                sources.as_array().is_some_and(|a| a.len() == 55),
+                "55 required UI sources",
             );
             for p in strings(&sources) {
                 let p = format!("native/ui_core/{p}");
@@ -478,7 +478,7 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             let s = source(root, files, "native/ui_core/README.md")?;
             for p in [
                 "Editor, popup and transcript require native support",
-                "all 28 editor/popup/transcript/content/route/modal/glyph exports",
+                "all 41 editor/popup/transcript/content/route/modal/glyph/cmdbar/text-layout exports",
                 "invalidates an older source-pinned receipt",
             ] {
                 check(s.contains(p), p)
@@ -511,6 +511,7 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
                 r#"run "document observer source gate" "$PYTHON" -B scripts/check_document_observer.py --stage-dev --mutations"#,
                 r#"run "live document registry mutations" "$PYTHON" -B spike/test_document_registry_model.py --mutations"#,
                 r#"run "AI canonical publisher races and mutations" "$PYTHON" -B spike/test_ai_v9_races.py --mutations"#,
+                r#"run "AI native HTTP physical cancellation + mutations" "$PYTHON" spike/test_ai_http_cancel_native.py --library "$AUTOMATION_LIBRARY" --mutations"#,
                 r#"--python spike/test_pick_click_local.py -- --mutations"#,
                 r#""$AUTOMATION_DRIVER_TARGET/debug/automation-test-driver" --suite "$suite" --mutations \"#,
             ];

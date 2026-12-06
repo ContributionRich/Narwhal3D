@@ -8,6 +8,10 @@ pub mod curve_inspection;
 pub mod diagnostics;
 pub mod evidence_contract;
 pub mod export_action;
+mod group_casefold;
+pub mod group_state;
+pub mod groups;
+pub mod http_transport;
 pub mod json;
 pub mod modeling;
 pub mod modeling_quality;
@@ -16,6 +20,7 @@ pub mod plan_review;
 pub mod plan_schema;
 pub mod primitives;
 pub mod provider;
+pub mod resume_capsule;
 pub mod verification;
 pub mod visual;
 pub mod workspace;
@@ -70,8 +75,67 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
         modeling::validate_mcp(&name, &arguments)?;
         return Ok(json!({"status":"valid_modeling_mcp"}));
     }
+    if let Input::ValidateCreateGroup {
+        groups,
+        objects,
+        layers,
+        name,
+        new_id,
+    } = request
+    {
+        return Ok(
+            json!({"status":"group_creation_plan","plan":group_state::creation(groups,objects,layers,name,new_id)?}),
+        );
+    }
+    if let Input::VerifyGroupMembers { expected, actual } = request {
+        return Ok(
+            json!({"status":"group_members","plan":group_state::verify_members(expected,actual)?}),
+        );
+    }
+    if let Input::GroupRestorePlan {
+        current,
+        target,
+        members,
+    } = request
+    {
+        return Ok(
+            json!({"status":"group_restore_plan","plan":group_state::plan(current,target,members)?}),
+        );
+    }
     if let Input::WorkspaceLayers { layers, targets } = request {
         return Ok(json!({"status":"layers","flags":workspace::layer_flags(layers,targets)?}));
+    }
+    if let Input::WorkspaceGroups {
+        offset,
+        limit,
+        total_count,
+        total_objects,
+        groups,
+        objects,
+    } = request
+    {
+        return Ok(json!({
+            "status": "groups",
+            "page": groups::discover_groups(groups::GroupTableInput {
+                offset,
+                limit,
+                total_count,
+                total_objects,
+                groups,
+                objects,
+            })?
+        }));
+    }
+    if let Input::ValidateCreateLayer {
+        layers,
+        name,
+        parent_id,
+    } = request
+    {
+        return Ok(json!({
+            "status": "create_layer_validated",
+            "plan": workspace::validate_create_layer(layers, &name, parent_id.as_deref())?,
+        }));
     }
     if let Input::CheckPrimitiveGeometry { arguments, facts } = request {
         return arguments.check_geometry(facts);
@@ -92,6 +156,120 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     }
     if let Input::CurveComparisonSummary { forward, reverse } = request {
         return curve_inspection::summarize_distances(&forward, &reverse);
+    }
+    if matches!(request, Input::HttpState) {
+        return Ok(http_transport::public_state());
+    }
+    if let Input::HttpCancel {
+        conversation,
+        token,
+    } = request
+    {
+        let conv = conversation.or_else(|| (handle != 0).then_some(handle));
+        if conv.is_none() && token.is_none() {
+            return Err("invalid_request");
+        }
+        let report = http_transport::cancel_target(conv, token.as_ref());
+        return Ok(json!({
+            "status": "cancelled",
+            "cancelled_slots": report.cancelled_slots,
+            "physical_http_cancelled": report.physical_http_cancelled,
+            "stages": report.stages,
+        }));
+    }
+    if let Input::HttpSendTurn {
+        token,
+        binding,
+        body,
+        timeout_ms,
+        api_key,
+        require_active_session,
+    } = request
+    {
+        let req = http_transport::HttpTurnRequest {
+            conversation: handle,
+            token: token.clone(),
+            binding: binding.clone(),
+            body,
+            timeout_ms,
+            api_key,
+        };
+        let outcome = match http_transport::prepare_turn(&req) {
+            Err(outcome) => outcome,
+            Ok(prepared) => {
+                // Register the transport slot while SESSIONS is locked so a concurrent
+                // cancel/close between preflight and socket creation cannot miss it.
+                let slot_result = if require_active_session || (handle != 0 && token.is_some()) {
+                    let Some(tok) = token.as_ref() else {
+                        return Ok(json!({
+                            "status": "cancelled",
+                            "code": "cancelled",
+                            "token": token,
+                            "raw": Value::Null,
+                            "failure": "cancelled",
+                            "http_status": Value::Null,
+                            "physical_http_cancelled": false,
+                            "stage": "preflight",
+                        }));
+                    };
+                    let sessions = SESSIONS
+                        .get_or_init(|| {
+                            Mutex::new(Sessions {
+                                next: 1,
+                                items: HashMap::new(),
+                            })
+                        })
+                        .lock()
+                        .map_err(|_| "backend_unavailable")?;
+                    match sessions.items.get(&handle) {
+                        Some(conv) => match conv.pending_transport_budget(tok, &binding) {
+                            Ok(_) => http_transport::TransportSlot::acquire(handle, token.clone())
+                                .ok_or("transport_busy"),
+                            Err(code) => Err(code),
+                        },
+                        None => Err("cancelled"),
+                    }
+                } else {
+                    http_transport::TransportSlot::acquire(handle, token.clone())
+                        .ok_or("transport_busy")
+                };
+                match slot_result {
+                    Ok(slot) => http_transport::send_prepared_with_slot(prepared, slot),
+                    Err(code) => {
+                        let status = match code {
+                            "cancelled" => "cancelled",
+                            "timeout" => "timeout",
+                            _ => "transport_failed",
+                        };
+                        return Ok(json!({
+                            "status": status,
+                            "code": code,
+                            "token": token,
+                            "raw": Value::Null,
+                            "failure": code,
+                            "http_status": Value::Null,
+                            "physical_http_cancelled": false,
+                            "stage": "preflight",
+                        }));
+                    }
+                }
+            }
+        };
+        let value = outcome.to_json();
+        let annotated = diagnostics::annotate(value.clone());
+        if serde_json::to_vec(&annotated).map_or(true, |b| b.len() > OUTPUT_CAPACITY) {
+            return Ok(json!({
+                "status": "transport_failed",
+                "code": "response_too_large",
+                "token": token,
+                "raw": Value::Null,
+                "failure": "response_too_large",
+                "http_status": Value::Null,
+                "physical_http_cancelled": false,
+                "stage": "cleanup",
+            }));
+        }
+        return Ok(value);
     }
     let mut sessions = SESSIONS
         .get_or_init(|| {
@@ -114,7 +292,11 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     }
     if matches!(request, Input::Close) {
         sessions.items.remove(&handle).ok_or("unknown_session")?;
-        return Ok(json!({"status":"closed"}));
+        drop(sessions);
+        let cancelled = http_transport::cancel_conversation(handle);
+        return Ok(
+            json!({"status":"closed","physical_http_cancelled":cancelled.physical_http_cancelled}),
+        );
     }
     let conversation = sessions.items.get_mut(&handle).ok_or("unknown_session")?;
     let result = match request {
@@ -162,6 +344,37 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             binding,
             request_id,
         } => conversation.external_export_result(binding, request_id),
+        Input::ExternalVisual {
+            binding,
+            request_id,
+            context,
+        } => conversation.external_visual(binding, request_id, context),
+        Input::DecideExternalVisual {
+            binding,
+            request_id,
+            current,
+            allow,
+        } => conversation.decide_external_visual(binding, request_id, current, allow),
+        Input::ConsumeExternalVisual {
+            binding,
+            request_id,
+            current,
+        } => conversation.consume_external_visual(binding, request_id, current),
+        Input::FinishExternalVisual {
+            binding,
+            request_id,
+            current,
+            output,
+        } => conversation.finish_external_visual(binding, request_id, current, output),
+        Input::AbortExternalVisual {
+            binding,
+            request_id,
+            code,
+        } => conversation.abort_external_visual(binding, request_id, code),
+        Input::ExternalVisualResult {
+            binding,
+            request_id,
+        } => conversation.external_visual_result(binding, request_id),
         Input::ConsumeExport {
             token,
             binding,
@@ -217,7 +430,14 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             binding,
             raw,
             failure,
-        } => Ok(conversation.complete(token, binding, raw, failure)),
+            physical_http_cancelled,
+        } => Ok(conversation.complete_with_physical_cancel(
+            token,
+            binding,
+            raw,
+            failure,
+            physical_http_cancelled,
+        )),
         Input::Results {
             token,
             binding,
@@ -318,6 +538,35 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             binding,
             plan,
         } => conversation.revise_plan_draft(ticket, binding, plan),
+        Input::ExportResumeCapsule {
+            document_fingerprint,
+            units,
+            undo_top_serial,
+            unresolved_notes,
+        } => conversation
+            .export_resume_capsule(
+                document_fingerprint,
+                units,
+                undo_top_serial,
+                unresolved_notes,
+            )
+            .and_then(|capsule| {
+                let capsule_json = capsule.to_json()?;
+                Ok(json!({
+                    "status": "resume_capsule",
+                    "capsule": capsule,
+                    "capsule_json": capsule_json,
+                    "authority_carried": false,
+                    "requires_current_reads": true,
+                    "requires_fresh_authority": true
+                }))
+            }),
+        Input::ResumeFromCapsule {
+            binding,
+            capsule_json,
+            current,
+        } => resume_capsule::ResumeCapsule::parse_json(&capsule_json)
+            .and_then(|capsule| conversation.resume_from_capsule(binding, capsule, current)),
         Input::State => Ok(conversation.public_state()),
         Input::Poll => Ok(conversation.poll_timeout()),
         Input::Cancel => Ok(conversation.cancel()),
@@ -332,18 +581,19 @@ pub extern "C" fn narwhal_workflow_abi() -> u32 {
     1
 }
 
-/// JSON contract revision, independent of the unchanged buffer ABI. Revision 9
-/// adds asynchronous MCP exports with local-only destination approval.
+/// JSON contract revision, independent of the unchanged buffer ABI. Revision 11
+/// combines group discovery/creation, layer creation, approved MCP viewport sharing,
+/// and native HTTP transport with acknowledged physical TCP cancellation.
 #[unsafe(no_mangle)]
 pub extern "C" fn narwhal_workflow_api_revision() -> u32 {
-    9
+    11
 }
 
 #[cfg(test)]
 #[test]
 fn workflow_modeling_contract_revision() {
     assert_eq!(narwhal_workflow_abi(), 1);
-    assert_eq!(narwhal_workflow_api_revision(), 9);
+    assert_eq!(narwhal_workflow_api_revision(), 11);
 }
 
 /// Caller owns valid nonoverlapping buffers. The full fixed output capacity is
@@ -614,7 +864,13 @@ mod v4_tests {
                     .contains_key(&io.handle)
             );
             totals = (io.calls, io.input_bytes, io.output_bytes);
-            assert!(io.calls <= 20 && io.output_bytes < 100_000);
+            assert!(
+                io.calls <= 20 && io.output_bytes < 100_000,
+                "calls={} input={} output={}",
+                io.calls,
+                io.input_bytes,
+                io.output_bytes
+            );
             times.push(start.elapsed().as_micros());
         }
         times.sort_unstable();

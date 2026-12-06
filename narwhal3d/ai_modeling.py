@@ -10,7 +10,7 @@ from . import ai_assistant
 
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
-    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result'))
+    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
     def __init__(self, app, version, document_session, scope_check):
         from .automation_tools import ApplicationReader
         self._reader = ApplicationReader(app, version)
@@ -18,6 +18,7 @@ class ModelingReader:
         state = ai_assistant.AssistantState(provider=ai_assistant.set_provider('openai_compatible', 'mcp-local-reviewed', 'http://localhost/v1'))
         self._workflow = ai_assistant.WorkflowSession(state, document_session, allow_reads=True)
         self._export_timer = None
+        self._visual_pending = None
 
     def validate(self, tool, arguments):
         from .automation_tools import ReadError, validate_arguments
@@ -34,6 +35,13 @@ class ModelingReader:
         if tool not in self.modeling_tools:
             return self._reader.read(tool, arguments)
         self.validate(tool, arguments)
+        if tool == 'narwhal.capture_view_result':
+            try:
+                return self._workflow._exchange(dict(op='external_visual_result',binding=self._workflow._binding(self._document_session),**arguments))
+            except ai_assistant.WorkflowUnavailable:
+                raise ReadError('object_not_found') from None
+        if tool == 'narwhal.capture_view':
+            return self._stage_visual(arguments)
         if tool == 'narwhal.export_result':
             try:
                 return self._workflow._exchange(dict(op='external_export_result',binding=self._workflow._binding(self._document_session),**arguments))
@@ -69,7 +77,7 @@ class ModelingReader:
             except ai_assistant.WorkflowUnavailable:
                 raise ReadError('object_not_found') from None
         from . import ui
-        if ui._ai.get('external_export_pending') or ui._ai.get('modeling_pending') or ui._ai.get('review_batch') or ui._ai['state'].status == 'sending':
+        if ui._ai.get('external_export_pending') or ui._ai.get('modeling_pending') or ui._ai.get('review_batch') or ui._ai.get('visual_pending') or ui._ai['state'].status == 'sending':
             return dict(status='busy', applied=False)
         try:
             descriptor = workflow._exchange(dict(op='external_modeling', binding=binding,
@@ -124,15 +132,60 @@ class ModelingReader:
             return self._workflow._exchange(dict(op='external_export_result',binding=binding,request_id=arguments['request_id']))
         return descriptor
 
+    def _stage_visual(self,arguments):
+        from . import ui
+        state=ui._ai.get('state')
+        if any(ui._ai.get(key) for key in (
+                'modeling_pending','review_batch','visual_pending','external_export_pending')) or (
+                state is not None and state.status=='sending'):
+            return dict(status='busy',shared=False)
+        binding=self._workflow._binding(self._document_session)
+        ctx=context(self._app,self._document_session)
+        try:
+            descriptor=self._workflow._exchange(dict(op='external_visual',binding=binding,
+                request_id=arguments['request_id'],context=ctx))
+        except ai_assistant.WorkflowUnavailable:
+            return dict(status='refused',shared=False,code='visual_replayed_or_unavailable',
+                        guidance='Poll capture_view_result with the original request_id; never replay image requests.')
+        pending=dict(external=True,reader=self,workflow=self._workflow,
+            document_session=self._document_session,scope_check=self._scope_check,
+            request_id=arguments['request_id'],context=ctx)
+        self._visual_pending=pending
+        ui._ai['visual_pending']=pending
+        try:
+            op_result=ui.bpy.ops.narwhal.ai_visual_consent('INVOKE_DEFAULT')
+        except Exception:
+            op_result={'CANCELLED'}
+        if op_result=={'CANCELLED'} and ui._ai.get('visual_pending') is pending:
+            ui._ai.pop('visual_pending',None)
+            self._visual_pending=None
+            try:
+                self._workflow._exchange(dict(op='abort_external_visual',binding=binding,
+                    request_id=arguments['request_id'],code='viewport_capture_unavailable'))
+            except Exception:
+                pass
+            return self._workflow._exchange(dict(op='external_visual_result',binding=binding,
+                request_id=arguments['request_id']))
+        return descriptor
+
     def close(self):
-        if self._export_timer is not None:
+        if self._export_timer is not None or self._visual_pending is not None:
             from . import ui
-            if ui.bpy.app.timers.is_registered(self._export_timer):
-                ui.bpy.app.timers.unregister(self._export_timer)
-            self._export_timer=None
-            pending=ui._ai.get('external_export_pending')
-            if pending and pending.get('reader') is self:
-                ui._ai.pop('external_export_pending',None)
+            if self._export_timer is not None:
+                if ui.bpy.app.timers.is_registered(self._export_timer):
+                    ui.bpy.app.timers.unregister(self._export_timer)
+                self._export_timer=None
+                pending=ui._ai.get('external_export_pending')
+                if pending and pending.get('reader') is self:
+                    ui._ai.pop('external_export_pending',None)
+            if self._visual_pending is not None:
+                visual_pending=ui._ai.get('visual_pending')
+                if visual_pending and visual_pending.get('reader') is self:
+                    ui._ai.pop('visual_pending',None)
+                    finish_cb=getattr(ui,'_ai_finish_visual_capture',None)
+                    if finish_cb is not None and ui.bpy.app.timers.is_registered(finish_cb):
+                        ui.bpy.app.timers.unregister(finish_cb)
+                self._visual_pending=None
         self._workflow.close()
 
 
@@ -638,6 +691,228 @@ def publish(app, workflow, descriptor, document_session, scope_check):
             return done.value
 
 
+def _publish_create_group(app, workflow, consumed, document_session, scope_check):
+    """Host SDK glue for Rust-approved `create_group`.
+
+    Creates ONE group row from explicit existing unlocked object UUIDs inside a
+    single Undo transaction, verifies persisted table + membership via Rust, and
+    rolls back both table and memberships on any failure.
+    """
+    import uuid as _uuid
+    import rhino3dm as r3
+
+    ticket = consumed['ticket']
+    batch = consumed['batch']
+    expected = consumed['context']
+    step = batch['steps'][0]
+    action = step['action']
+    model, file, ctx = app.model, app.model.file, app.ctx
+    baseline = None
+    groups_before = None
+    def revision():
+        import hashlib
+        return dict(document_session=document_session,
+                    fingerprint=hashlib.sha256(file.Encode().encode("ascii")).hexdigest(),
+                    units=model.unit_system(), undo_top_serial=ctx.undo.top_serial)
+
+    before_revision = dict(document_session=expected['document_session'],
+                           fingerprint=expected['fingerprint'], units=expected['units'],
+                           undo_top_serial=expected['undo_top_serial'])
+
+    def observed_revision():
+        try:
+            return revision()
+        except Exception:
+            return dict(document_session=document_session, available=False,
+                        code='revision_read_failed')
+    serial = 0
+    committed = False
+    group_added = False
+    created_gi = None
+    modified_members = []
+    code = 'modeling_preparation_failed'
+    active_step = step['id']
+
+    def check():
+        scope_check()
+        if app.model is not model or model.file is not file or app.ctx is not ctx:
+            raise ValueError('modeling_document_changed')
+        from .ai_box import context as append_context
+        live = append_context(app, document_session, record=serial)
+        if (live['units'] != expected['units'] or live['tolerance'] != expected['tolerance']
+                or not live['layer_available'] or not live['command_idle'] or not live['undo_ready']):
+            raise ValueError('modeling_context_changed')
+
+    try:
+        check()
+        baseline = model.snapshot()
+        groups_before = model.group_records()
+        objects = []
+        for oid in action['object_ids']:
+            obj = file.Objects.FindId(oid)
+            layer_id = None
+            if obj is not None:
+                index = int(obj.Attributes.LayerIndex)
+                if 0 <= index < len(file.Layers):
+                    layer_id = str(file.Layers[index].Id)
+            objects.append(dict(requested_id=oid,
+                object_id=None if obj is None else str(obj.Attributes.Id),
+                locked=False if obj is None else str(obj.Attributes.Mode).endswith('Locked'),
+                layer_id=layer_id))
+        layers = []
+        for layer in file.Layers:
+            parent = str(layer.ParentLayerId)
+            layers.append(dict(id=str(layer.Id), parent_id=None if parent == '00000000-0000-0000-0000-000000000000' else parent,
+                               visible=bool(layer.Visible), locked=bool(layer.Locked)))
+        plan = workflow._exchange(dict(op='validate_create_group', groups=groups_before,
+            objects=objects, layers=layers, name=action.get('name'), new_id=str(_uuid.uuid4())))['plan']
+        target_ids, gname = plan['member_ids'], plan['name']
+        probe = r3.Group()
+        probe.Name = gname
+        if probe.Name != gname:
+            raise ValueError('modeling_group_unverified')
+
+        yield dict(phase='preparing', step=step['id'])
+        check()
+        if context(app, document_session) != expected:
+            raise ValueError('modeling_context_stale')
+
+        code = 'modeling_publication_failed'
+        serial = ctx.undo.begin('AI ' + batch['label'])
+        ctx.note_change()
+
+        group = r3.Group()
+        group.Name = gname
+        group.Id = plan['group_id']
+        owned_group_id = plan['group_id']
+        try:
+            file.Groups.Add(group)
+        finally:
+            # Ownership is stable UUID, never len(table)-1 on a sparse table.
+            for rec in model.group_records():
+                if rec['Id'].lower() == owned_group_id:
+                    group_added = True
+                    created_gi = rec['Index']
+        gi = created_gi
+        if not group_added or file.Groups.FindIndex(gi).Name != gname:
+            raise ValueError('modeling_group_unverified')
+
+        for lower in target_ids:
+            obj = file.Objects.FindId(lower)
+            if obj is None or str(obj.Attributes.Id).lower() != lower:
+                raise ValueError('object_not_found')
+            modified_members.append(lower)
+            obj.Attributes.AddToGroup(gi)
+
+        check()
+        persisted = file.Groups.FindIndex(gi)
+        group_id = str(persisted.Id).lower()
+        persisted_name = persisted.Name
+        actual_members = []
+        for obj in file.Objects:
+            groups_on_obj = [int(g) for g in (obj.Attributes.GetGroupList2() or [])]
+            if gi in groups_on_obj:
+                actual_members.append(str(obj.Attributes.Id).lower())
+        member_plan = workflow._exchange(dict(op='verify_group_members', expected=target_ids, actual=actual_members))['plan']
+
+        output = dict(
+            applied=True,
+            label=batch['label'],
+            objects=[],
+            group=dict(
+                step=step['id'],
+                group_id=group_id,
+                identity_scope='stable_uuid_not_name_or_index',
+                name=persisted_name,
+                member_ids=member_plan['member_ids'],
+                member_count=len(target_ids),
+            ),
+            units=expected['units'],
+            undo='AI ' + batch['label'],
+            undo_serial=serial,
+            visual_quality_evaluated=False,
+            before_revision=before_revision,
+            after_revision=revision(),
+        )
+        workflow._exchange(dict(op='check_modeling_receipt', batch=batch, output=output,
+                                tolerance=expected['tolerance'], require_planar=consumed['require_planar']))
+        try:
+            ctx.undo.end()
+        except Exception:
+            if ctx.undo.current_serial != 0 or ctx.undo.top_serial != serial:
+                raise
+        serial = 0
+        output["after_revision"]["undo_top_serial"] = output["undo_serial"]
+        committed = True
+    except (Exception, GeneratorExit) as failure:
+        reason = ("modeling_cancelled" if isinstance(failure, GeneratorExit) else
+                  failure.args[0] if failure.args and isinstance(failure.args[0], str) else '')
+        reason = reason if reason in (
+            'modeling_cancelled', 'object_not_found', 'duplicate_group_member', 'group_member_unavailable',
+            'group_name_collision', 'group_table_limit', 'modeling_group_unverified',
+            'modeling_context_stale', 'modeling_context_changed', 'modeling_document_changed',
+        ) else 'exact_operation_or_publication_failed'
+        unchanged = False
+        try:
+            for lower in reversed(modified_members):
+                obj = file.Objects.FindId(lower)
+                if obj is None:
+                    continue
+                current_groups = [int(g) for g in (obj.Attributes.GetGroupList2() or [])]
+                if created_gi is not None and created_gi in current_groups:
+                    obj.Attributes.RemoveFromGroup(created_gi)
+            if group_added and model.file is file:
+                # Remove only our stable UUID, preserving callback-created rows
+                # and memberships; never restore the full table over a callback.
+                file.Groups.Delete(owned_group_id)
+            unchanged = (ctx._same_publication_document(baseline, model.snapshot())
+                         if baseline is not None and model.file is file else revision()['fingerprint'] == before_revision['fingerprint'])
+            if serial:
+                if unchanged or model.file is not file:
+                    ctx.undo.abandon()
+                else:
+                    ctx.undo.end()
+                serial = 0
+        except Exception:
+            unchanged = False
+        if serial and ctx.undo.current_serial == serial:
+            if model.file is not file:
+                ctx.undo.abandon()
+            else:
+                ctx.undo.end()
+        output = dict(code=code, reason=reason, failed_step=active_step,
+                      applied=False if unchanged else None, rollback_confirmed=unchanged,
+                      retry_safe=False, before_revision=before_revision,
+                      after_revision=observed_revision(),
+                      guidance='Inspect current objects and groups, then submit a corrected new batch with new call IDs. Never replay this ticket.')
+        workflow.modeling_exchange('modeling_publication', document_session, ticket=ticket, output=output, is_error=True)
+
+    if committed:
+        result = None
+        try:
+            try:
+                workflow.modeling_exchange('modeling_publication', document_session,
+                    ticket=ticket, output=output, is_error=False)
+            except Exception:
+                try:
+                    result = workflow.modeling_exchange('modeling_result', document_session, ticket=ticket)['result']
+                except ai_assistant.WorkflowUnavailable as failure:
+                    if str(failure) != 'modeling_result_pending':
+                        raise
+                    try:
+                        workflow.modeling_exchange('modeling_publication', document_session,
+                            ticket=ticket, output=output, is_error=False)
+                    except Exception:
+                        pass
+            if result is None:
+                result = workflow.modeling_exchange('modeling_result', document_session, ticket=ticket)['result']
+        except Exception:
+            raise ai_assistant.WorkflowUnavailable(
+                'modeling_committed_acknowledgment_unknown_inspect_no_replay') from None
+        return result
+    return workflow.modeling_exchange('modeling_result', document_session, ticket=ticket)['result']
+
+
 def publish_steps(app, workflow, descriptor, document_session, scope_check):
     """Consume once before work. Prepare all geometry before document publication.
 
@@ -666,6 +941,11 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
             workflow.modeling_exchange('modeling_publication', document_session, ticket=ticket,
                 output=dict(code='undo_outcome_unknown', applied=None, retry_safe=False), is_error=True)
         return workflow.modeling_exchange('modeling_result', document_session, ticket=ticket)['result']
+    if batch['steps'][0]['action']['op'] == 'create_layer':
+        return (yield from _publish_create_layer(
+            app, workflow, ticket, batch, consumed['context'], consumed, document_session, scope_check))
+    if batch['steps'][0]['action']['op'] == 'create_group':
+        return (yield from _publish_create_group(app, workflow, consumed, document_session, scope_check))
     expected = consumed['context']
     prepared, facts, originals, added, replaced = {}, {}, {}, [], []
     display_meshes = {}
@@ -996,5 +1276,223 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
             ctx.select_by_names([o['name'] for o in output_objects], already_expanded=True)
         except Exception:
             pass  # selection is presentation, not part of the committed transaction
+        return result
+    return workflow.modeling_exchange('modeling_result', document_session, ticket=ticket)['result']
+
+
+_CREATE_LAYER_REASONS = frozenset((
+    'invalid_layer_name', 'invalid_parent_id', 'invalid_layer_id', 'duplicate_layer_id',
+    'too_many_layers', 'layer_limit_reached', 'parent_layer_not_found', 'parent_chain_broken',
+    'parent_cycle', 'layer_depth_limit', 'parent_layer_locked', 'parent_layer_hidden',
+    'duplicate_layer_name', 'modeling_layer_unverified', 'layer_creation_failed',
+    'modeling_context_stale', 'modeling_context_changed', 'modeling_document_changed',
+    'create_layer_must_be_separate_batch',
+))
+
+
+def _publish_create_layer(app, workflow, ticket, batch, expected, consumed, document_session, scope_check):
+    """Minimal SDK glue for one Rust-validated empty layer creation with one Undo."""
+    import uuid
+    import rhino3dm as r3
+    from .ai_workspace import NIL_UUID
+
+    model, file, ctx = app.model, app.model.file, app.ctx
+    step = batch['steps'][0]
+    action = step['action']
+    serial = 0
+    committed = False
+    created_id = None
+    baseline_layers = model.layer_records()
+    baseline_material_layers = tuple((str(l.Id), l.RenderMaterialIndex) for l in file.Layers)
+    baseline_encoded = file.Encode()
+    code = 'modeling_preparation_failed'
+
+    def check():
+        scope_check()
+        if app.model is not model or model.file is not file or app.ctx is not ctx:
+            raise ValueError('modeling_document_changed')
+        from .ai_box import context as append_context
+        live = append_context(app, document_session, record=serial)
+        if (live['units'] != expected['units'] or live['tolerance'] != expected['tolerance']
+                or not live['layer_available'] or not live['command_idle'] or not live['undo_ready']):
+            raise ValueError('modeling_context_changed')
+
+    def layer_rows():
+        rows = []
+        for idx in range(len(file.Layers)):
+            layer = file.Layers[idx]
+            parent = str(layer.ParentLayerId)
+            rows.append({
+                'id': str(layer.Id),
+                'name': str(layer.Name or ''),
+                'parent_id': None if parent == NIL_UUID else parent,
+                'visible': bool(layer.Visible),
+                'locked': bool(layer.Locked),
+            })
+        return rows
+
+    try:
+        check()
+        plan = workflow._exchange(dict(
+            op='validate_create_layer',
+            layers=layer_rows(),
+            name=action['name'],
+            parent_id=action.get('parent_id'),
+        ))['plan']
+        # Yield only during preparation before any document or Undo mutation.
+        yield dict(phase='preparing', step=step['id'])
+        check()
+        if context(app, document_session) != expected:
+            raise ValueError('modeling_context_stale')
+        code = 'modeling_publication_failed'
+        serial = ctx.undo.begin('AI ' + batch['label'])
+        ctx.note_change()
+        layer = r3.Layer()
+        layer.Name = plan['name']
+        rgb = action.get('color') or [255, 255, 255]
+        layer.Color = (int(rgb[0]), int(rgb[1]), int(rgb[2]), 255)
+        layer.Visible = True
+        layer.Locked = False
+        layer.ParentLayerId = (uuid.UUID(plan['parent_id'])
+                               if plan['parent_id'] is not None else uuid.UUID(int=0))
+        # Bind rollback ownership before the SDK can insert and then raise.
+        layer.Id = str(uuid.uuid4())
+        candidate_id = str(layer.Id)
+        if any(str(row.Id) == candidate_id for row in file.Layers):
+            raise ValueError('layer_creation_failed')
+        created_id = candidate_id
+        created_index = int(file.Layers.Add(layer))
+        if created_index < 0 or created_index >= len(file.Layers):
+            raise ValueError('layer_creation_failed')
+        created = file.Layers[created_index]
+        if str(created.Id) != created_id:
+            raise ValueError('modeling_layer_unverified')
+        check()
+        post_rows = [
+            {'id': r['id'], 'parent_id': r['parent_id'], 'visible': r['visible'], 'locked': r['locked']}
+            for r in layer_rows()
+        ]
+        inherited = workflow._exchange(dict(
+            op='workspace_layers',
+            layers=post_rows,
+            targets=[created_id],
+        ))['flags'].get(created_id, {})
+        if not inherited.get('available'):
+            raise ValueError('modeling_layer_unverified')
+        actual_parent = str(created.ParentLayerId)
+        actual_parent_id = None if actual_parent == NIL_UUID else actual_parent.lower()
+        object_count = sum(1 for o in file.Objects if int(o.Attributes.LayerIndex) == created_index)
+        layer_fact = dict(
+            step=step['id'],
+            layer_id=created_id,
+            name=str(created.Name or ''),
+            parent_id=actual_parent_id,
+            color=list(created.Color),
+            visible=bool(created.Visible),
+            locked=bool(created.Locked),
+            inherited_visible=bool(inherited['visible']),
+            inherited_locked=bool(inherited['locked']),
+            object_count=object_count,
+        )
+        output = dict(
+            applied=True,
+            label=batch['label'],
+            objects=[],
+            layer=layer_fact,
+            units=expected['units'],
+            undo='AI ' + batch['label'],
+            undo_serial=serial,
+            assembly=False,
+            visual_quality_evaluated=False,
+        )
+        workflow._exchange(dict(
+            op='check_modeling_receipt',
+            batch=batch,
+            output=output,
+            tolerance=expected['tolerance'],
+            require_planar=consumed['require_planar'],
+        ))
+        try:
+            ctx.undo.end()
+        except Exception:
+            if ctx.undo.current_serial != 0 or ctx.undo.top_serial != serial:
+                raise
+        serial = 0
+        committed = True
+    except Exception as failure:
+        reason = failure.args[0] if failure.args and isinstance(failure.args[0], str) else ''
+        reason = reason if reason in _CREATE_LAYER_REASONS else 'exact_operation_or_publication_failed'
+        unchanged = False
+        try:
+            if (created_id is not None and model.file is file
+                    and any(str(file.Layers[i].Id) == created_id for i in range(len(file.Layers)))):
+                live_records = [rec for rec in model.layer_records() if rec['Id'] != created_id]
+                live_materials = {
+                    str(file.Layers[i].Id): file.Layers[i].RenderMaterialIndex
+                    for i in range(len(file.Layers))
+                    if str(file.Layers[i].Id) != created_id
+                }
+                model._replace_layer_table(live_records)
+                file = model.file
+                for layer in file.Layers:
+                    lid = str(layer.Id)
+                    if lid in live_materials:
+                        layer.RenderMaterialIndex = live_materials[lid]
+            unchanged = (
+                model.layer_records() == baseline_layers
+                and tuple((str(l.Id), l.RenderMaterialIndex) for l in model.file.Layers) == baseline_material_layers
+                if model.file is file else file.Encode() == baseline_encoded
+            )
+            if serial:
+                if unchanged or model.file is not file:
+                    ctx.undo.abandon()
+                else:
+                    ctx.undo.end()
+                serial = 0
+        except Exception:
+            unchanged = False
+        if serial and ctx.undo.current_serial == serial:
+            if model.file is not file:
+                ctx.undo.abandon()
+            else:
+                ctx.undo.end()
+        output = dict(
+            code=code,
+            reason=reason,
+            failed_step=step['id'],
+            applied=False if unchanged else None,
+            rollback_confirmed=unchanged,
+            retry_safe=False,
+            guidance='Inspect current layers, then submit a corrected new batch with new call IDs. Never replay this ticket.',
+        )
+        workflow.modeling_exchange('modeling_publication', document_session, ticket=ticket, output=output, is_error=True)
+    if committed:
+        result = None
+        try:
+            try:
+                workflow.modeling_exchange('modeling_publication', document_session,
+                    ticket=ticket, output=output, is_error=False)
+            except Exception:
+                try:
+                    result = workflow.modeling_exchange('modeling_result', document_session, ticket=ticket)['result']
+                except ai_assistant.WorkflowUnavailable as failure:
+                    if str(failure) != 'modeling_result_pending':
+                        raise
+                    try:
+                        workflow.modeling_exchange('modeling_publication', document_session,
+                            ticket=ticket, output=output, is_error=False)
+                    except Exception:
+                        pass
+            if result is None:
+                result = workflow.modeling_exchange('modeling_result', document_session, ticket=ticket)['result']
+        except Exception:
+            raise ai_assistant.WorkflowUnavailable(
+                'modeling_committed_acknowledgment_unknown_inspect_no_replay') from None
+        try:
+            rebuild = getattr(app, '_rebuild_layers', None)
+            if callable(rebuild):
+                rebuild()
+        except Exception:
+            pass  # panel refresh is presentation, not part of the committed transaction
         return result
     return workflow.modeling_exchange('modeling_result', document_session, ticket=ticket)['result']

@@ -39,6 +39,7 @@ from . import coords
 # otherwise read as the same thing.
 from . import native_command
 from . import native_document_adapter
+from . import native_metadata
 from . import model as _native_model
 from . import options as opts
 from . import undo
@@ -3146,43 +3147,162 @@ class CurveCmd(Command):
 
 
 class HandleCurveCmd(Command):
-    """Draw chained illustration-style cubic Bézier handles as one C1 NURBS."""
-    name="HandleCurve";description="Draw a chained Bézier handle curve.";variable_points=True
-    options=(opts.Option("AutoClose",opts.TOGGLE,default=False,help="Close near the first point."),
-             opts.Option("PersistentClose",opts.MODE,help="Remain closed while adding points."),
-             opts.Option("Close",opts.MODE,help="Close the curve smoothly."),
-             opts.Option("Sharp",opts.MODE,help="Close with a kink."),
-             opts.Option("Undo",opts.MODE,help="Reverse the last pick."))
+    """Draw chained illustration-style cubic Bézier handles as one NURBS curve."""
+
+    name = "HandleCurve"
+    description = "Draw a chained Bézier handle curve."
+    variable_points = True
+    options = (
+        opts.Option("AutoClose", opts.TOGGLE, default=False,
+                    help="Close near the first point."),
+        opts.Option("PersistentClose", opts.TOGGLE, default=False,
+                    help="Remain closed while adding points."),
+        opts.Option("Close", opts.MODE, help="Close the curve smoothly."),
+        opts.Option("Sharp", opts.MODE, help="Close with a kink."),
+        opts.Option("Undo", opts.MODE, help="Reverse the last pick."),
+    )
+    _PROMPTS = ("Curve point:", "Handle location:", "Next curve point:")
+    _SEAM_NAMES = {0: "open", 1: "smooth", 2: "sharp"}
+
+    def active_modes(self):
+        return set()
+
     @property
     def prompt(self):
+        if self.pending_option is not None:
+            return super().prompt
         # MEASURED (research_preview_14 P39): "Curve point", "Handle location", "Next curve point".
-        base=("Curve point:" if not self.args else
-              "Handle location:" if len(self.args)%2 else "Next curve point:")
-        return opts.format_prompt(base,self.options,self.opt)
-    def _feed(self,text,ctx):
+        # OURS (#42 / #198): Close and Sharp appear only when >= 2 complete pairs exist.
+        prompt_kind, can_close, _ = handlecurve.query_state(
+            self.args,
+            auto_close=bool(self.opt.get("AutoClose", False)),
+            persistent_close=bool(self.opt.get("PersistentClose", False)),
+            auto_close_tol=0.01,
+        )
+        base = self._PROMPTS[prompt_kind]
+        visible = (
+            self.options
+            if can_close
+            else tuple(o for o in self.options if o.name not in ("Close", "Sharp"))
+        )
+        return opts.format_prompt(base, visible, self.opt)
+
+    def _commit_seam(self, ctx, seam_code, terminal=False):
+        seam = self._SEAM_NAMES[seam_code]
+        try:
+            curve = handlecurve.make_handle_curve(self.args, seam_mode=seam)
+        except ValueError as exc:
+            return f"HandleCurve: {exc}", terminal
+        _, display = ctx.add_geometry(curve, "HandleCurve")
+        if seam == "sharp":
+            return f"Created {display} (sharp closed cubic NURBS)", True
+        return f"Created {display} (C1 cubic NURBS)", True
+
+    def on_option_set(self, option, value, ctx):
+        if option.name == "PersistentClose":
+            rc, *_ = handlecurve.step_state(
+                self.args,
+                handlecurve.ACTION_TOGGLE_PERSISTENT_CLOSE,
+                auto_close=bool(self.opt.get("AutoClose", False)),
+                persistent_close=bool(value),
+                auto_close_tol=_document_tolerance(ctx),
+            )
+            if rc != 0:
+                self.opt["PersistentClose"] = False
+                return "HandleCurve: handle curve points must be finite", False
+        return None
+
+    def _feed(self, text, ctx):
         # OURS (#42) AutoClose: a new CURVE POINT within the document tolerance of the
-        # first one closes the curve exactly as Close does; that pick is not kept as an
-        # anchor, so the seam reuses the first anchor's handle and stays C1.
-        raw=(text or "").strip()
-        if (self.opt.get("AutoClose") and raw and self.pending_option is None
-                and len(self.args)>=4 and len(self.args)%2==0
-                and opts.match(raw,self.options,self.opt).status==opts.NONE):
-            try:pick=parse_point(raw,self._active_cplane(ctx),self._last_point())
-            except ValueError:pick=None
-            if pick is not None and math.dist(pick,self.args[0])<=_document_tolerance(ctx):
-                self._close=True;return self.execute(ctx)
-        return super()._feed(text,ctx)
-    def on_mode(self,name,ctx):
-        if name=="Undo":
-            if self.args:self.args.pop();return "HandleCurve: reversed last pick",False
-            return "HandleCurve: nothing to undo",False
-        if name=="Close":self._close=True;return self.execute(ctx)
-        if name in ("PersistentClose","Sharp"):return f"HandleCurve: {name} is not implemented yet",False
-        return super().on_mode(name,ctx)
-    def execute(self,ctx):
-        try:curve=handlecurve.make_handle_curve(self.args,getattr(self,"_close",False))
-        except ValueError as exc:return f"HandleCurve: {exc}",True
-        _,display=ctx.add_geometry(curve,"HandleCurve");return f"Created {display} (C1 cubic NURBS)",True
+        # first one closes the curve smoothly; that pick is not kept as an anchor.
+        raw = (text or "").strip()
+        if self.pending_option is not None:
+            return super()._feed(text, ctx)
+        if self.options and raw:
+            m = opts.match(raw, self.options, self.opt)
+            if m.status != opts.NONE:
+                return self._apply_option(m, ctx)
+        if not raw:
+            return self.execute(ctx)
+        try:
+            pick = self._parse("point", raw, ctx)
+        except ValueError as exc:
+            return str(exc), False
+        rc, _, _, _, done, commit_seam, keep_point = handlecurve.step_state(
+            self.args,
+            handlecurve.ACTION_PICK_POINT,
+            event_point=pick,
+            auto_close=bool(self.opt.get("AutoClose", False)),
+            persistent_close=bool(self.opt.get("PersistentClose", False)),
+            auto_close_tol=_document_tolerance(ctx),
+        )
+        if rc == -4:
+            return "HandleCurve: handle curve points must be finite", False
+        if rc == -2:
+            return "HandleCurve: too many points (limit 50,000 anchor/handle pairs)", False
+        if rc != 0:
+            return "HandleCurve: unable to record curve point", False
+        if keep_point:
+            self.args.append(pick)
+        if done:
+            return self._commit_seam(ctx, commit_seam)
+        return None, False
+
+    def on_mode(self, name, ctx):
+        if name == "Undo":
+            rc, *_ = handlecurve.step_state(
+                self.args,
+                handlecurve.ACTION_UNDO,
+                auto_close=bool(self.opt.get("AutoClose", False)),
+                persistent_close=bool(self.opt.get("PersistentClose", False)),
+                auto_close_tol=_document_tolerance(ctx),
+            )
+            if rc == -8:
+                return "HandleCurve: nothing to undo", False
+            self.args.pop()
+            return "HandleCurve: reversed last pick", False
+        if name in ("Close", "Sharp"):
+            action = (
+                handlecurve.ACTION_SHARP if name == "Sharp"
+                else handlecurve.ACTION_CLOSE
+            )
+            rc, _, _, _, done, commit_seam, _ = handlecurve.step_state(
+                self.args,
+                action,
+                auto_close=bool(self.opt.get("AutoClose", False)),
+                persistent_close=bool(self.opt.get("PersistentClose", False)),
+                auto_close_tol=_document_tolerance(ctx),
+            )
+            if rc == -6:
+                return "HandleCurve: pick a handle for every curve point before closing", done
+            if rc == -7:
+                return f"HandleCurve: {name} needs at least 2 curve point/handle pairs", done
+            if rc == -5:
+                return "HandleCurve: closing span is degenerate", done
+            if rc == -4:
+                return "HandleCurve: handle curve points must be finite", done
+            if rc == 0 and done:
+                return self._commit_seam(ctx, commit_seam, terminal=False)
+            return f"HandleCurve: {name} failed", done
+        return super().on_mode(name, ctx)
+
+    def execute(self, ctx):
+        rc, _, _, _, done, commit_seam, _ = handlecurve.step_state(
+            self.args,
+            handlecurve.ACTION_ENTER,
+            auto_close=bool(self.opt.get("AutoClose", False)),
+            persistent_close=bool(self.opt.get("PersistentClose", False)),
+            auto_close_tol=_document_tolerance(ctx),
+        )
+        if rc == -6:
+            return "HandleCurve: pick a handle for every curve point", done
+        if rc == -7:
+            return "HandleCurve: at least two curve points are required", done
+        if rc == -4:
+            return "HandleCurve: handle curve points must be finite", done
+        if rc == 0 and done:
+            return self._commit_seam(ctx, commit_seam, terminal=True)
+        return "HandleCurve: invalid input", True
 
 
 class InterpCrvCmd(Command):
@@ -5870,10 +5990,12 @@ class CurveThroughPolylineCmd(Command):
                 return f"CurveThroughPolyline: {name!r} is not a polyline", True
             try:
                 if self.opt.get("CurveType") == "Interpolated":
-                    if len(vertices) > 2 and math.dist(vertices[0], vertices[-1]) <= 1e-12:
-                        raise ValueError("closed interpolated polylines are not implemented yet")
                     result = bridge.make_interpolated_curve(
-                        vertices, degree=degree, style=self.opt.get("Knots", "Chord"))
+                        vertices,
+                        degree=degree,
+                        style=self.opt.get("Knots", "Chord"),
+                        polyline=True,
+                    )
                 else:
                     result = bridge.make_polyline(vertices, degree=degree)
             except ValueError as exc:
@@ -5881,16 +6003,76 @@ class CurveThroughPolylineCmd(Command):
             made.append(result)
         if not made:
             return "CurveThroughPolyline: select polylines", True
-        if self.opt.get("DeleteInput"):
-            ctx.note_change(self.name)
-            for name in names:
-                obj = ctx.object_by_name(name) if hasattr(ctx, "object_by_name") else None
-                if obj is not None:
-                    _remove_object_from_scene(obj)
-                object_id = ctx.model.object_id_by_name(name)
-                if object_id is not None:
-                    ctx.model.remove_object(object_id)
-        displays = [ctx.add_geometry(curve, "Curve")[1] for curve in made]
+        begin_undo = getattr(ctx, "begin_undo", None)
+        end_undo = getattr(ctx, "end_undo", None)
+        undo_stack = getattr(ctx, "undo", None)
+        has_undo = callable(begin_undo) and callable(end_undo)
+        owns_undo = has_undo and not bool(getattr(undo_stack, "recording", False))
+        model_obj = getattr(ctx, "model", None)
+        baseline = (
+            model_obj.snapshot()
+            if hasattr(model_obj, "snapshot") and hasattr(model_obj, "restore")
+            else None
+        )
+        counters = getattr(ctx, "counters", None)
+        curve_counter = counters.get("Curve") if isinstance(counters, dict) else None
+        created_state = (
+            selection_state._state.get(model_obj)
+            if model_obj is not None and "selection_state" in globals()
+            else None
+        )
+        created_snapshot = (
+            (list(created_state.get("created", ())),
+             list(created_state["batch"]) if "batch" in created_state else None)
+            if created_state is not None
+            else None
+        )
+        if owns_undo:
+            begin_undo(self.name)
+        record = getattr(undo_stack, "_open", None) if undo_stack is not None else None
+        captured_before = bool(getattr(undo_stack, "captured", False)) if undo_stack is not None else False
+        previous_before = getattr(record, "before", None) if record is not None else None
+        try:
+            note_change = getattr(ctx, "note_change", None)
+            if callable(note_change):
+                note_change(self.name)
+            displays = [ctx.add_geometry(curve, "Curve")[1] for curve in made]
+            if self.opt.get("DeleteInput"):
+                for name in names:
+                    obj = ctx.object_by_name(name) if hasattr(ctx, "object_by_name") else None
+                    if obj is not None:
+                        _remove_object_from_scene(obj)
+                    object_id = ctx.model.object_id_by_name(name)
+                    if object_id is not None:
+                        ctx.model.remove_object(object_id)
+        except BaseException:
+            if baseline is not None:
+                restore_doc = getattr(ctx, "_restore_document", None)
+                if callable(restore_doc):
+                    validate = getattr(model_obj, "validate_restore", None)
+                    if callable(validate):
+                        validate(baseline)
+                    restore_doc(baseline)
+                else:
+                    model_obj.restore(baseline)
+            if isinstance(counters, dict):
+                if curve_counter is None:
+                    counters.pop("Curve", None)
+                else:
+                    counters["Curve"] = curve_counter
+            if created_state is not None and created_snapshot is not None:
+                created_state["created"][:] = created_snapshot[0]
+                if created_snapshot[1] is None:
+                    created_state.pop("batch", None)
+                else:
+                    created_state["batch"] = created_snapshot[1]
+            if record is not None and not captured_before:
+                record.before = previous_before
+            if owns_undo and undo_stack is not None and getattr(undo_stack, "recording", False):
+                undo_stack.abandon()
+            raise
+        if owns_undo:
+            end_undo()
         return f"Created {len(displays)} curve{'s' if len(displays) != 1 else ''}", True
 
 
@@ -10079,15 +10261,27 @@ class ProjectCmd(Command):
     (a curve perpendicular to the plane, collapsing to a point) is a message, not
     a crash (the explicit-refusal policy).
 
+    **`OutputLayer` (`Current` | `Input`) is implemented; `TargetObject` is excluded.**
+    Public reference documentation (`Project` command) defines `Current` as
+    placing projected geometry on the current layer, `Input` as placing it on
+    the same layer as the input object, and `TargetObject` as placing it on the
+    target surface's layer. Because this slice projects onto the active CPlane
+    (with no target object), `Current` and `Input` resolve through Rust
+    `narwhal_pure_core_project_output_layer` (`OURS:` `Current` passes `None` to
+    `add_geometry` so `NarwhalModel` uses `current_layer_index`; `Input` passes
+    `_layer_index_of(ctx, name)` captured before `DeleteInput`), while
+    `TargetObject` is explicitly refused.
+
     **`Direction=View` and `Loose` report rather than approximate.** View needs
     the pane's camera, which is supplied by the UI layer. It is unavailable here,
     and projecting with CPlaneZ when the user asked for the view
     direction would be a silent lie. Loose is a *surface* projection mode; onto a
     plane the exact and loose results coincide, so deliberately offers no
-    `loose` argument, and a `Loose` that did nothing would be a lie. `OutputLayer`
-    is out of scope this implementation. All three therefore REPORT "not implemented yet"
-    through `on_option_set` -- and `execute` re-checks them as a guard, so a run
-    reached with one of them set projects nothing rather than the wrong thing.
+    `loose` argument, and a `Loose` that did nothing would be a lie.
+    `Direction=View`, `Loose`, and `OutputLayer=TargetObject` therefore REPORT
+    "not implemented yet" through `on_option_set` -- and `execute` re-checks
+    them as a guard, so a run reached with one of them set projects nothing
+    rather than the wrong thing.
 
     **Selection** is 's `objects` step: satisfied by the SELECTION (or a
     typed name). As with the other `objects`-step commands (ExtrudeCrv, Offset,
@@ -10105,8 +10299,8 @@ class ProjectCmd(Command):
     # preselect_names=1: if something is already selected, `begin` fills the
     # `objects` step from it and runs, as the reference CAD application does (select, then run).
     preselect_names = 1
-    # the four documented options, declared so the prompt is honest. Only
-    # CPlaneZ + DeleteInput are implemented this implementation; the rest REPORT (the explicit-refusal policy).
+    # CPlaneZ, DeleteInput, and OutputLayer=Current|Input are implemented;
+    # View, Loose, and TargetObject REPORT (the explicit-refusal policy).
     options = (
         opts.Option("Direction", opts.ENUM,
                     default="CPlaneZ",
@@ -10127,10 +10321,11 @@ class ProjectCmd(Command):
     def on_option_set(self, option, value, ctx):
         """Apply (or honestly refuse) an option value as it is set.
 
-        CPlaneZ and DeleteInput are implemented and fall through to the default
-        `Name=Value` acknowledgement. View, Loose and OutputLayer are not
-        implementable this implementation, so they REPORT rather than look accepted --
-        an unimplemented option must never look implemented (the explicit-refusal policy).
+        CPlaneZ, DeleteInput, and OutputLayer=Current|Input are implemented and
+        fall through to the default `Name=Value` acknowledgement. View, Loose,
+        and OutputLayer=TargetObject are not implementable in CPlane projection
+        scope, so they REPORT rather than look accepted -- an unimplemented
+        option must never look implemented (the explicit-refusal policy).
         """
         if option.name == "Direction" and value == "View":
             return ("Project: Direction=View is not implemented yet (it needs "
@@ -10139,9 +10334,11 @@ class ProjectCmd(Command):
             return ("Project: Loose is not implemented yet (it is a surface-"
                     "projection mode; onto a plane the exact and loose results "
                     "coincide, so it is deliberately not offered)", False)
-        if option.name == "OutputLayer" and value != "Current":
-            return ("Project: OutputLayer is not implemented yet (projection uses "
-                    "the active CPlane on the current layer)", False)
+        if option.name == "OutputLayer":
+            try:
+                native_metadata.resolve_project_output_layer(value)
+            except (ValueError, RuntimeError) as exc:
+                return str(exc), False
         return None
 
     def execute(self, ctx: NarwhalContext):
@@ -10154,9 +10351,11 @@ class ProjectCmd(Command):
             return ("Project: Loose is not implemented yet (it is a surface-"
                     "projection mode; onto a plane the exact and loose results "
                     "coincide, so it is deliberately not offered)", True)
-        if (self.opt.get("OutputLayer", "Current") or "Current") != "Current":
-            return ("Project: OutputLayer is not implemented yet (projection uses "
-                    "the active CPlane on the current layer)", True)
+        output_layer_mode = self.opt.get("OutputLayer", "Current") or "Current"
+        try:
+            native_metadata.resolve_project_output_layer(output_layer_mode)
+        except (ValueError, RuntimeError) as exc:
+            return str(exc), True
 
         name = self.args[0] if self.args else None
         if not name:
@@ -10187,19 +10386,67 @@ class ProjectCmd(Command):
             return str(e), True
 
         delete_input = bool(self.opt.get("DeleteInput"))
-        # one undo record for the whole change. note_change fires BEFORE
-        # the document mutates (the add), so a DeleteInput removal + the add are
-        # a single undo step -- the same shape as Explode.
-        ctx.note_change(self.name)
-        layer_index = _layer_index_of(ctx, name)
-        if delete_input:
-            ob = ctx.object_by_name(name)
-            if ob is not None:
-                _remove_object_from_scene(ob)
-            oid = ctx.model.object_id_by_name(name)
-            if oid is not None:
-                ctx.model.remove_object(oid)
-        _, display_name = ctx.add_geometry(result, "Projection", layer_index)
+        input_layer = _layer_index_of(ctx, name)
+        try:
+            layer_index = native_metadata.resolve_project_output_layer(
+                output_layer_mode, input_layer)
+        except (ValueError, RuntimeError) as exc:
+            return str(exc), True
+        # Resolve the source before publication can allocate or rename displays.
+        source_id = ctx.model.object_id_by_name(name)
+        source_display = ctx.object_by_name(name) if delete_input else None
+        # SDK/display operations may raise after mutating. Rust owns snapshots and
+        # history; this host glue restores both document and display before rethrowing.
+        baseline = ctx.model.snapshot()
+        stack = getattr(ctx, "undo", None)
+        owns_undo = stack is not None and not stack.recording
+        counters = getattr(ctx, "counters", None)
+        counter_before = dict(counters) if isinstance(counters, dict) else None
+        selected_before = [obj.name for obj in ctx.selected_objects()]
+        if owns_undo:
+            ctx.begin_undo(self.name)
+        record = stack._open if stack is not None else None
+        before = record.before if record is not None else None
+
+        def publish():
+            try:
+                ctx.note_change(self.name)
+                _, display_name = ctx.add_geometry(result, "Projection", layer_index)
+                if delete_input:
+                    if source_display is not None:
+                        _remove_object_from_scene(source_display)
+                    if source_id is not None:
+                        ctx.model.remove_object(source_id)
+                return display_name
+            except Exception:
+                try:
+                    ctx.model.restore(baseline)
+                    # A scene removal can succeed before document removal raises;
+                    # a document-only delta refresh would miss that absent display.
+                    rebuild = getattr(ctx, "rebuild_display", None)
+                    if callable(rebuild):
+                        rebuild()
+                    select = getattr(ctx, "select_by_names", None)
+                    if callable(select):
+                        select(selected_before)
+                    if counter_before is not None:
+                        counters.clear()
+                        counters.update(counter_before)
+                    if record is not None:
+                        record.before = before
+                except Exception as rollback_error:
+                    raise RuntimeError(
+                        "Project: rollback failed; stop editing and reload the last "
+                        "saved document before retrying (document/display state uncertain)"
+                    ) from rollback_error
+                finally:
+                    if owns_undo and stack.recording:
+                        stack.abandon()
+                raise
+
+        display_name = _keeping_last_created(ctx, publish)
+        if owns_undo:
+            ctx.end_undo()
         extra = " (input deleted)" if delete_input else ""
         return (f"Projected {name} onto the construction plane -> "
                 f"{display_name}{extra}"), True
@@ -12087,7 +12334,8 @@ class PurgeCmd(Command):
     by name (the explicit-refusal policy -- an unimplemented thing must never look implemented) rather
     than silently purging nothing or purging the wrong thing.
 
-    `Groups`: an unused group is one with no members (`model.purge_unused_groups`).
+    `Groups`: an unused group is one with no active object members (`model.purge_unused_groups`,
+    backed by Rust `narwhal_pure_core_unused_groups_v1` with no Python fallback).
     `Block Definitions` refuses with its reason: the block definition table has no
     delete here.
 
@@ -13745,17 +13993,137 @@ class SetUserTextCmd(Command):
                     default="Attributes",
                     help="Attributes: the object's attribute user text."),
     )
+    _OBJECT_USER_TEXT_QUALIFIED = False
+
+    @classmethod
+    def _object_attach_qualified(cls):
+        return bool(cls._OBJECT_USER_TEXT_QUALIFIED)
+
+    @staticmethod
+    def _native_metadata():
+        from . import native_metadata
+        return native_metadata
+
+    @staticmethod
+    def _is_object_locked(ctx, obj):
+        if obj is None:
+            return False
+        attrs = getattr(obj, "Attributes", None)
+        if attrs is None:
+            return False
+        if getattr(attrs, "Mode", None) == r3.ObjectMode.Locked:
+            return True
+        model = getattr(ctx, "model", None)
+        file = getattr(model, "file", None) if model is not None else None
+        layers = getattr(file, "Layers", None) if file is not None else None
+        layer_index = getattr(attrs, "LayerIndex", None)
+        if layers is not None and isinstance(layer_index, int) and 0 <= layer_index < len(layers):
+            layer = layers[layer_index]
+            if getattr(layer, "Locked", False) or getattr(layer, "IsLocked", False):
+                return True
+        return False
+
+    @staticmethod
+    def _is_proxy_only_geometry(obj):
+        if obj is None:
+            return False
+        geom = getattr(obj, "Geometry", None)
+        if geom is None:
+            return True
+        from . import kernel
+        if kernel.representation_of(geom) == kernel.ANALYTIC_MASTER:
+            return True
+        if kernel.master_of(geom) is not None or kernel.master_key_of(geom) is not None:
+            return True
+        getter = getattr(geom, "GetUserString", None)
+        if callable(getter):
+            try:
+                if getter(kernel.DOCUMENT_FORM_KEY) == "triangulated":
+                    return True
+            except Exception:  # noqa: BLE001
+                return True
+        return False
 
     def on_option_set(self, option, value, ctx):
         if option.name == "AttachTo" and value != "Attributes":
-            self.opt["AttachTo"] = "Attributes"
-            return "SetUserText: AttachTo=Object is not implemented yet", False
+            if not self._object_attach_qualified():
+                # Keep AttachTo="Object" rather than silently falling back to Attributes;
+                # execute() also enforces native refusal without touching Attributes.
+                return ("SetUserText: AttachTo=Object is not implemented yet "
+                        "(geometry metadata SDK probes unqualified)", False)
+            return None
         return super().on_option_set(option, value, ctx)
+
+    def _execute_object_attach(self, ctx: NarwhalContext, name, key: str, value: str):
+        native_meta = self._native_metadata()
+        obj = _attribute_object(ctx, name)
+        geom = getattr(obj, "Geometry", None) if obj is not None else None
+        removing = value == '""'
+        new = "" if removing else value
+        old = None
+        if geom is not None:
+            getter = getattr(geom, "GetUserString", None)
+            if callable(getter):
+                old = getter(key)
+        decision = native_meta.qualify_object_user_text(
+            attach_to=native_meta.ATTACH_OBJECT,
+            key=key,
+            sdk_qualified=self._object_attach_qualified(),
+            object_found=obj is not None,
+            object_locked=self._is_object_locked(ctx, obj),
+            proxy_only=self._is_proxy_only_geometry(obj),
+            removing=removing,
+            has_existing=bool(old),
+            same_value=(old or "") == new,
+        )
+        if decision == native_meta.DECISION_NOOP_UNCHANGED:
+            return (f"SetUserText: {key!r} is unchanged", True)
+        if decision not in (native_meta.DECISION_ALLOW_SET, native_meta.DECISION_ALLOW_REMOVE):
+            return native_meta.user_text_refusal_message(
+                decision, key=key, object_name=name or ""), True
+        setter = getattr(geom, "SetUserString", None)
+        getter = getattr(geom, "GetUserString", None)
+        if not callable(setter) or not callable(getter):
+            return f"SetUserText: {name!r} geometry does not support user text", True
+        prior = getter(key)
+        mutated = False
+        try:
+            ctx.note_change(self.name)
+            mutated = True
+            ok = setter(key, new)
+            actual = getter(key)
+            if ok is False or (actual or "") != new:
+                raise RuntimeError("geometry SetUserString did not persist expected value")
+        except Exception as exc:  # noqa: BLE001 -- explicit rollback on SDK/undo fault
+            if mutated:
+                try:
+                    restored = setter(key, prior if prior is not None else "")
+                    if restored is False or (getter(key) or "") != (prior or ""):
+                        raise RuntimeError("geometry SetUserString did not restore the prior value")
+                except Exception as rollback_error:  # noqa: BLE001
+                    # Invalidate this SDK capability, not the Rust Undo history:
+                    # its captured pre-write record is still a recovery route.
+                    type(self)._OBJECT_USER_TEXT_QUALIFIED = False
+                    return (
+                        f"SetUserText: rollback failed on {name!r} ({rollback_error}); "
+                        "geometry metadata state is uncertain. Stop editing and reload "
+                        "the last saved document before retrying; AttachTo=Object is "
+                        "disabled until the SDK route is requalified", True)
+            undo_stack = getattr(ctx, "undo", None)
+            if undo_stack is not None and getattr(undo_stack, "recording", False):
+                undo_stack.abandon()
+            return (f"SetUserText: failed to update geometry user text on {name!r} "
+                    f"({exc}); rolled back", True)
+        if removing:
+            return f"SetUserText: removed {key!r} from {name} geometry", True
+        return f"SetUserText: set {key!r} on {name} geometry", True
 
     def execute(self, ctx: NarwhalContext):
         name = self.args[0] if self.args else None
         key = self.args[1] if len(self.args) > 1 else ""
         value = self.args[2] if len(self.args) > 2 else ""
+        if self.opt.get("AttachTo", "Attributes") != "Attributes":
+            return self._execute_object_attach(ctx, name, key, value)
         obj = _attribute_object(ctx, name)
         if obj is None:
             return f"SetUserText: no object named {name!r}", True

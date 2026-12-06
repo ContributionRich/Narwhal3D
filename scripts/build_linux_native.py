@@ -93,10 +93,16 @@ UI_CORE_EXPORTS = (
     "narwhal_transcript_abi", "narwhal_transcript_apply", "narwhal_transcript_capabilities",
     "narwhal_transcript_close", "narwhal_transcript_read", "narwhal_transcript_release",
     "narwhal_transcript_stats",
+    "narwhal_ui_cmdbar_abi", "narwhal_ui_cmdbar_apply",
+    "narwhal_ui_cmdbar_hit", "narwhal_ui_cmdbar_read",
     "narwhal_ui_content_abi", "narwhal_ui_content_read",
     "narwhal_ui_glyph_abi", "narwhal_ui_glyph_batch", "narwhal_ui_glyph_bounds",
     "narwhal_ui_modal_abi", "narwhal_ui_modal_guard", "narwhal_ui_modal_plan",
     "narwhal_ui_route_abi", "narwhal_ui_route_console",
+    "narwhal_ui_text_caret_xy", "narwhal_ui_text_index_at", "narwhal_ui_text_layout_abi",
+    "narwhal_ui_text_metrics_create", "narwhal_ui_text_metrics_destroy",
+    "narwhal_ui_text_metrics_set_epoch", "narwhal_ui_text_metrics_stats",
+    "narwhal_ui_text_selection_rects", "narwhal_ui_text_wrap_spans",
 )
 UI_CORE_IDENTITY = {"content_abi": 1, "editor_abi": 1, "popup_abi": 1, "state_bytes": 88,
                     "transcript_abi": 1, "transcript_capabilities": 7,
@@ -112,6 +118,8 @@ UI_CORE_REQUIRED_SOURCE = (
     'src/content.rs',
     'src/routing.rs', 'src/routing_ffi.rs', 'src/routing_tests.rs', 'src/modal_ffi.rs',
     'src/glyphs.rs', 'src/glyphs_ffi.rs',
+    'src/cmdbar.rs', 'src/cmdbar_ffi.rs', 'src/cmdbar_tests.rs',
+    'src/text_metrics.rs', 'src/text_metrics_ffi.rs',
     'src/content_data/content.json',
     'tests/content13.rs',
     'tests/content13_host.rs',
@@ -278,6 +286,14 @@ lib.narwhal_ui_glyph_abi.argtypes = []
 lib.narwhal_ui_glyph_abi.restype = c.c_uint32
 if lib.narwhal_ui_glyph_abi() != 1:
     raise RuntimeError("ui-core glyph ABI mismatch")
+lib.narwhal_ui_cmdbar_abi.argtypes = []
+lib.narwhal_ui_cmdbar_abi.restype = c.c_uint32
+if lib.narwhal_ui_cmdbar_abi() != 1:
+    raise RuntimeError("ui-core cmdbar ABI mismatch")
+lib.narwhal_ui_text_layout_abi.argtypes = []
+lib.narwhal_ui_text_layout_abi.restype = c.c_uint32
+if lib.narwhal_ui_text_layout_abi() != 1:
+    raise RuntimeError("ui-core text layout ABI mismatch")
 print(json.dumps(result, sort_keys=True))
 '''
 

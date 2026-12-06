@@ -150,6 +150,12 @@ if [[ -n "${NARWHAL_HOST_CORE_BLENDER:-}" ]]; then
     # The Rust supervisor takes the shared GUI lock and signals only its owned child.
     run "Native host-core owned GUI lifecycle" "$HOST_CORE_TEST_DIR/actual-host" --exact actual_gui --nocapture
 fi
+HOST_SDK_TEST_DIR="$PRECLOSE_TEST_DIR/host-sdk"
+mkdir -p "$HOST_SDK_TEST_DIR"
+run "Rust host-sdk format" cargo +1.95.0 fmt --manifest-path native/host_sdk/Cargo.toml --check
+run "Rust host-sdk Clippy" cargo +1.95.0 clippy --manifest-path native/host_sdk/Cargo.toml --target-dir "$HOST_SDK_TEST_DIR/target" --all-targets --offline --locked -- -D warnings
+run "Rust host-sdk conformance" cargo +1.95.0 test --manifest-path native/host_sdk/Cargo.toml --target-dir "$HOST_SDK_TEST_DIR/target" --offline --locked
+run "Rust host-sdk minimal example" cargo +1.95.0 run --manifest-path native/host_sdk/Cargo.toml --target-dir "$HOST_SDK_TEST_DIR/target" --example minimal_extension --offline --locked
 COMMAND_CORE_TEST_DIR="$PRECLOSE_TEST_DIR/command-core"
 mkdir -p "$COMMAND_CORE_TEST_DIR"
 run "Rust command-core format" cargo +1.95.0 fmt --manifest-path native/command_core/Cargo.toml --check
@@ -242,6 +248,10 @@ if [[ -d "$ROOT/native/ui_core" ]] && command -v cargo >/dev/null 2>&1; then
         run "Rust UI-core $suite" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
             "$PYTHON" -B "spike/test_ui_core_$suite.py"
     done
+    run "Rust UI-core cmdbar layout" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
+        "$PYTHON" -B spike/test_ui_cmdbar_layout.py
+    run "Rust UI-core text metrics" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
+        "$PYTHON" -B spike/test_ui_core_text_metrics.py
     run "Rust UI-core post-test source binding" "$PYTHON" scripts/check_ui_core.py --library "$UI_CORE_LIBRARY"
     UI_CORE_READY=1
 else
@@ -327,9 +337,12 @@ if command -v cargo >/dev/null 2>&1; then
     run "automation combined lifecycle" timeout --kill-after=5s 60s "$PYTHON" \
         spike/test_automation_lifecycle.py --server "$AUTOMATION_SERVER"
     run "AI native conversation workflow" "$PYTHON" spike/test_ai_workflow.py --library "$AUTOMATION_LIBRARY"
+    run "AI native HTTP physical cancellation + mutations" "$PYTHON" spike/test_ai_http_cancel_native.py --library "$AUTOMATION_LIBRARY" --mutations
     run "AI Responses normalization and replay" "$PYTHON" spike/test_ai_responses.py --library "$AUTOMATION_LIBRARY"
     run "AI workspace snapshots" "$PYTHON" spike/test_ai_workspace.py --library "$AUTOMATION_LIBRARY"
+    run "AI bounded group discovery" "$PYTHON" spike/test_group_discovery.py --library "$AUTOMATION_LIBRARY"
     run "AI native CAD reads and proposal policy" "$PYTHON" spike/test_ai_cad.py --library "$AUTOMATION_LIBRARY"
+    run "MCP one-use locally approved viewport sharing" "$PYTHON" spike/test_mcp_visual_consent.py --library "$AUTOMATION_LIBRARY"
     # The driver owns the shared heavy lock; never wrap these calls in another flock.
     AUTOMATION_DRIVER_TARGET="$RUN_SCRATCH/automation-driver"
     mkdir -p "$AUTOMATION_DRIVER_TARGET"
@@ -484,6 +497,7 @@ PURE_SUITES=(
     spike/test_research13_selection.py
     spike/test_set_group_name.py
     spike/test_purge.py
+    spike/test_purge_groups.py
     spike/test_measure.py
     spike/test_bounding_box_command.py
     spike/test_edge_length.py
@@ -602,6 +616,7 @@ PURE_SUITES=(
     spike/test_document_user_text.py
     spike/test_set_document_user_text.py
     spike/test_get_document_user_text.py
+    spike/test_set_user_text_object.py
     spike/review_v4/test_document_import.py
     spike/test_sessionlog.py
     spike/test_bugreport.py
@@ -613,9 +628,11 @@ PURE_SUITES=(
     spike/test_ai_transport.py
     spike/test_ai_workflow_transport.py
     spike/test_automation_context.py
+    spike/test_group_discovery.py
     spike/test_ai_settings_popup.py
     spike/test_automation_bridge.py
     spike/test_automation_host.py
+    spike/test_automation_windows_transport.py
     spike/test_open_arg.py
     spike/test_printdialog.py
     spike/test_printdialog_layout.py

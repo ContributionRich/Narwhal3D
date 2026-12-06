@@ -216,6 +216,16 @@ def interpolate_points(points, degree=3, style=DEFAULT_KNOT_STYLE):
     return _required_solve(_native.interpolate, pts, min(p, 2049), style=style)
 
 
+def normalize_closed_polyline(points):
+    """Marshal Rust's endpoint policy; return retained points and closure flag."""
+    pts = _points(points)
+    count = _helper(11, [c for p in pts for c in p], rows=len(pts), capacity=1)[0]
+    retained = int(count)
+    if count != retained or retained not in (len(pts), len(pts) - 1) or retained < 0:
+        raise RuntimeError("native closed-polyline normalization returned invalid point count")
+    return pts[:retained], retained != len(pts)
+
+
 def interpolate_points_periodic(points, style=DEFAULT_KNOT_STYLE):
     """Controls, full knots and degree 3 of the closed periodic interpolant."""
     pts = _points(points)

@@ -19,12 +19,14 @@ MAX_SELECTION_BYTES = 48 * 1024
 MAX_NAME = 256
 MAX_PAGE = 32
 MAX_CONTEXT_BYTES = 48 * 1024
+NIL_UUID = "00000000-0000-0000-0000-000000000000"
 # MEASURED: subobject.py's canonical selection kinds; no geometry/UI import.
 COMPONENT_TYPES = frozenset({"Segment", "Face", "Edge", "Vertex"})
 TOOLS = frozenset({
     "narwhal.application_info", "narwhal.document_summary",
     "narwhal.selection_summary", "narwhal.object_summary",
-    "narwhal.objects", "narwhal.layers", "narwhal.workspace", "narwhal.components",
+    "narwhal.objects", "narwhal.layers", "narwhal.groups",
+    "narwhal.workspace", "narwhal.components",
 })
 SAFE_ERRORS = frozenset({
     "tool_not_allowed", "invalid_arguments", "scan_limit", "object_not_found",
@@ -54,7 +56,7 @@ def validate_arguments(tool, arguments):
         value = arguments["object_id"]
         if type(value) is not str or not _UUID.fullmatch(value):
             raise ReadError("invalid_arguments")
-    elif tool in {"narwhal.objects", "narwhal.layers"}:
+    elif tool in {"narwhal.objects", "narwhal.layers", "narwhal.groups"}:
         if (set(arguments) != {"offset", "limit"}
                 or type(arguments["offset"]) is not int
                 or not 0 <= arguments["offset"] <= MAX_SCAN
@@ -78,6 +80,10 @@ def _object_id(attrs):
     if not _UUID.fullmatch(value):
         raise ReadError("read_failed")
     return value.lower()
+
+
+class _SparseGroupTable(Exception):
+    """Internal signal that a group table has deleted-index holes."""
 
 
 class ApplicationReader:
@@ -135,6 +141,11 @@ class ApplicationReader:
                         "modified": bool(self._app.doc_modified()), "revision": None}
             if tool == "narwhal.objects":
                 return self._page(model.file.Objects, "objects", arguments, self._object)
+            if tool == "narwhal.groups":
+                result = self._groups(model, arguments)
+                if not self._snapshots.current():
+                    raise ReadError("application_unavailable")
+                return result
             if tool == "narwhal.layers":
                 result = self._page(model.file.Layers, "layers", arguments, self._layer)
                 if self._snapshots.ready():
@@ -225,7 +236,7 @@ class ApplicationReader:
         return len(json.dumps(value, ensure_ascii=True, allow_nan=False,
                               separators=(",", ":")).encode("ascii"))
 
-    def _page(self, table, key, arguments, describe):
+    def _page(self, table, key, arguments, describe, *, max_bytes=None):
         """MEASURED: rhino3dm 8.35 supports both native tables' __getitem__.
 
         At most limit native rows are requested, never a Python prefix scan, model
@@ -251,6 +262,9 @@ class ApplicationReader:
             if size + cost > MAX_CONTEXT_BYTES:
                 byte_limited = True
                 break
+            if max_bytes is not None and size + cost > max_bytes:
+                byte_limited = True
+                break
             result[key].append(entry)
             size += cost
         end = offset + len(result[key])
@@ -261,6 +275,95 @@ class ApplicationReader:
             "offset_limit" if more and end > MAX_SCAN else
             "byte_limit" if byte_limited else "page_limit" if more else None)
         return result
+
+    @staticmethod
+    def _group_table_index(group, fallback_index):
+        raw_index = getattr(group, "Index", None)
+        return raw_index if type(raw_index) is int and raw_index >= 0 else fallback_index
+
+    def _verify_dense_group_slot(self, groups_table, index):
+        group = groups_table[index]
+        if group is None or self._group_table_index(group, index) != index:
+            raise _SparseGroupTable
+        return group
+
+    def _assert_dense_group_prefix(self, groups_table, offset):
+        # Real native group tables expose FindIndex and may have deleted holes
+        # anywhere before offset; verify index 0 and offset - 1 before trusting
+        # groups_table[offset..] on mock/unmarked tables as ordinal positions.
+        if callable(getattr(groups_table, "FindIndex", None)):
+            raise _SparseGroupTable
+        if offset > 0 and not isinstance(groups_table, (list, tuple)):
+            self._verify_dense_group_slot(groups_table, 0)
+            if offset > 1:
+                self._verify_dense_group_slot(groups_table, offset - 1)
+
+    def _read_sparse_group_page(self, groups_table, offset, limit):
+        finder = getattr(groups_table, "FindIndex", None)
+        if callable(finder):
+            # MEASURED: SDK iteration raises at deleted slots too. Only indexed
+            # SDK probes can cross holes; stop at the established scan ceiling.
+            end = min(len(groups_table), offset + limit)
+            rows = []
+            ordinal = 0
+            for index in range(MAX_SCAN):
+                if ordinal >= end:
+                    return rows
+                try:
+                    group = finder(index)
+                except IndexError:
+                    continue
+                if group is None:
+                    continue
+                if ordinal >= offset:
+                    rows.append(group)
+                ordinal += 1
+            if ordinal >= end:
+                return rows
+            raise ReadError("scan_limit")
+        try:
+            return list(itertools.islice(groups_table, offset, offset + limit))
+        except Exception as exc:
+            raise ReadError("read_failed") from exc
+
+    def _groups(self, model, arguments):
+        # SDK traversal only: Rust owns identities, membership, truncation and JSON.
+        table = model.file.Groups
+        total = len(table)
+        offset, limit = arguments["offset"], arguments["limit"]
+        end = min(total, offset + limit)
+        rows = []
+        objects = []
+        total_objects = 0
+        if offset < end:
+            source = model.file.Objects
+            total_objects = len(source)
+            if total_objects > MAX_SCAN:
+                raise ReadError("scan_limit")
+            try:
+                self._assert_dense_group_prefix(table, offset)
+                groups = [self._verify_dense_group_slot(table, i) for i in range(offset, end)]
+            except (_SparseGroupTable, IndexError):
+                groups = self._read_sparse_group_page(table, offset, limit)
+            for ordinal, group in enumerate(groups, offset):
+                rows.append({"index": self._group_table_index(group, ordinal),
+                             "id": str(getattr(group, "Id", "")),
+                             "name": group.Name})
+            source_iter = ((source[i] for i in range(total_objects))
+                           if hasattr(source, "__getitem__") else itertools.islice(source, MAX_SCAN))
+            for obj in source_iter:
+                if obj is None:
+                    continue
+                attrs = getattr(obj, "Attributes", None)
+                if attrs is None:
+                    continue
+                getter = getattr(attrs, "GetGroupList2", None)
+                indices = getter() if callable(getter) else []
+                raw_id = getattr(attrs, "Id", None)
+                objects.append({"object_id": None if raw_id is None else str(raw_id),
+                                "group_indices": list(indices or []),
+                                "missing": bool(getattr(obj, "missing", False))})
+        return self._snapshots.groups_page(offset, limit, total, total_objects, rows, objects)
 
     @staticmethod
     def _layer(layer):

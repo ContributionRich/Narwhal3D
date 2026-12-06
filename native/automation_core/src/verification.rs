@@ -144,6 +144,45 @@ impl Evidence {
             "summary":"A creation receipt and a later object read are not proof of current dimensions, topology or manufacturability."}),
         )
     }
+    pub(crate) fn capsule_receipts(
+        &self,
+    ) -> (
+        Vec<crate::resume_capsule::CommittedObject>,
+        Vec<crate::resume_capsule::ReceiptProvenance>,
+    ) {
+        let mut objects = Vec::new();
+        let mut receipts = Vec::new();
+        for (call_id, receipt) in &self.receipts {
+            let object_ids: Vec<String> = receipt
+                .object_id
+                .iter()
+                .filter(|id| catalog::uuid(id))
+                .map(|id| id.to_ascii_lowercase())
+                .collect();
+            if receipt.confirmed {
+                for id in &object_ids {
+                    objects.push(crate::resume_capsule::CommittedObject {
+                        object_id: id.clone(),
+                        call_id: call_id.clone(),
+                        step_id: None,
+                        operation: "narwhal_create_box".into(),
+                        undo_serial: None,
+                    });
+                }
+            }
+            receipts.push(crate::resume_capsule::ReceiptProvenance {
+                call_id: call_id.clone(),
+                tool: "narwhal_create_box".into(),
+                source: crate::resume_capsule::ReceiptSource::BoxVerification,
+                applied: receipt.confirmed,
+                undo_performed: false,
+                undo_serial: None,
+                object_ids,
+                confirmed: receipt.confirmed,
+            });
+        }
+        (objects, receipts)
+    }
 }
 pub fn schema() -> Value {
     json!({"type":"object","properties":{"call_id":{"type":"string","minLength":1,"maxLength":128},

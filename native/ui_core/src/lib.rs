@@ -1,11 +1,14 @@
 //! Persistent code-point editor. See ../README.md for the ABI and ownership contract.
 #[cfg(test)]
 mod allocation_tests;
+mod cmdbar;
+mod cmdbar_ffi;
+#[cfg(test)]
+mod cmdbar_tests;
 mod content;
 mod editor;
 mod glyphs;
 mod glyphs_ffi;
-#[cfg(test)]
 mod layout_algorithm;
 #[cfg(test)]
 mod layout_contract;
@@ -18,6 +21,8 @@ pub mod routing;
 mod routing_ffi;
 #[cfg(test)]
 mod routing_tests;
+mod text_metrics;
+mod text_metrics_ffi;
 mod transcript;
 mod transcript_ffi;
 #[cfg(test)]

@@ -240,7 +240,9 @@ class LifecycleTests(unittest.TestCase):
                 self.assertTrue(all(not row['execution_available'] for row in planned))
                 self.assertEqual({r['operation'] for r in planned},{'curve','loft','pipe','boolean_difference'})
                 self.assertEqual(next(r for r in planned if r['operation']=='loft')['unsupported_options'],['Closed=Yes','Point'])
-                self.assertEqual(len(catalog['operations']['read_tools']),9)
+                self.assertEqual(len(catalog['operations']['read_tools']),10)
+                self.assertIn(('narwhal.groups','narwhal_groups'),
+                              [(r['name'],r['alias']) for r in catalog['operations']['read_tools']])
 
 
 if __name__=='__main__':

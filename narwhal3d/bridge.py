@@ -2368,7 +2368,7 @@ def _make_periodic_curve(points, degree: int = 3):
     return c
 
 
-def make_interpolated_curve(points, degree: int = 3, style=None, closed: bool = False):
+def make_interpolated_curve(points, degree: int = 3, style=None, closed: bool = False, *, polyline: bool = False):
     """A curve PASSING THROUGH `points` -- what `InterpCrv` builds.
 
     (the command behavior): *"The InterpCrv command draws a curve **through**
@@ -2381,19 +2381,27 @@ def make_interpolated_curve(points, degree: int = 3, style=None, closed: bool = 
     rhino3dm has no interpolation primitive, so the algorithm lives in
     `narwhal3d/interpolate.py`.
 
-    `closed=True` builds the closed periodic cubic through every point (pass the
-    distinct points; do not repeat the first). Only degree 3 is built closed.
+    `closed=True` builds the closed periodic cubic through every distinct point
+    (if the closing endpoint repeats the start point within `1e-12`, the trailing
+    duplicate is normalized away). Only degree 3 is built closed.
+    `polyline=True` asks Rust to detect and normalize a repeated closing endpoint;
+    the default open and explicit periodic interpolation contracts are unchanged.
     """
     interp = _interpolate()
     if style is None:
         style = interp.DEFAULT_KNOT_STYLE
+    pts = None
+    if polyline:
+        pts, closed = interp.normalize_closed_polyline(points)
     if closed:
         if int(degree) != 3:
             raise ValueError(
                 f"InterpCrv: closed interpolation at degree {degree} is not implemented "
                 f"yet; closed curves are built at degree 3")
-        return interp.interpolate_closed_curve(points, style=style)
-    return interp.interpolate_curve(points, degree=degree, style=style)
+        if pts is None:
+            pts, _ = interp.normalize_closed_polyline(points)
+        return interp.interpolate_closed_curve(pts, style=style)
+    return interp.interpolate_curve(points if pts is None else pts, degree=degree, style=style)
 
 
 def make_box(corner1, corner2, height, plane=None):

@@ -1,7 +1,7 @@
 /* Candidate interpolation helper ABI v1. Main may register in shared headers.
  * No allocation crosses the ABI. No output payload is written on any failure.
  * Finite doubles only; rows/columns/degree <= 2048, payload <= 4200000 doubles.
- * Operation 9 accepts 2049 parameters (2048 points plus the closing parameter).
+ * Operations 9/11 accept 2049 rows (2048 points plus the closing endpoint).
  * All pointers must name live allocations. Spans must not alias output/metadata;
  * alignment, address overflow, dimensions and capacities are checked before use.
  * A malformed/overlapping pointer layout leaves metadata untouched. Otherwise
@@ -19,6 +19,8 @@
  * 8 closed parameters: n xyz points; output n+1 parameters.
  * 9 periodic knots: n parameters (last closes period); output n+2*p knots.
  * 10 cyclic solve: n sub, n diagonal, n super, n*d RHS; output n*d row-major.
+ * 11 closed-polyline normalization: n xyz points; output retained point count
+ * as one integral double. Drops one repeated closing endpoint within 1e-12.
  * LU solve returns lists of lists in Python; cyclic solve lists of tuples.
  * All other unused scalar fields are zero. Style is only read for 1/8.
  */

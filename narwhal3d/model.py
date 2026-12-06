@@ -604,6 +604,20 @@ def _metadata_api():
     return module
 
 
+def _purge_groups_api():
+    # Direct file-path test loading must not import the Blender add-on entry point.
+    import importlib.util
+    from pathlib import Path
+    name = 'narwhal3d.native_purge_groups'
+    module = sys.modules.get(name)
+    if module is None:
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name('native_purge_groups.py'))
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return module
+
+
 class NarwhalModel:
     @property
     def file(self):
@@ -974,7 +988,7 @@ class NarwhalModel:
         out = []
         for i in range(len(self.file.Layers)):
             L = self.file.Layers[i]
-            rec = {"Id": str(L.Id)}
+            rec = {"Id": str(L.Id), "ParentLayerId": str(L.ParentLayerId)}
             for f in self._LAYER_FIELDS:
                 v = getattr(L, f)
                 rec[f] = tuple(v) if isinstance(v, (tuple, list)) else v
@@ -1002,31 +1016,65 @@ class NarwhalModel:
                 pass
 
     def group_records(self):
-        """The ordered group table as stable snapshot records."""
-        return [{"Id": str(self.file.Groups[i].Id),
-                 "Name": self.file.Groups[i].Name}
-                for i in range(len(self.file.Groups))]
+        """Copy sparse SDK slots; native policy validates stable IDs and bounds."""
+        from .ai_assistant import group_restore_plan
+        table = self.file.Groups
+        rows = []
+        # FindIndex is the only SDK traversal that crosses deleted slots.
+        for index in range(10_000):
+            if len(rows) == len(table):
+                break
+            try:
+                group = table.FindIndex(index)
+            except IndexError:
+                continue
+            if group is not None:
+                rows.append(dict(Id=str(group.Id), Name=group.Name or '', Index=int(group.Index)))
+        if len(rows) != len(table):
+            raise ValueError('scan_limit')
+        group_restore_plan(rows, rows, [])
+        return rows
 
     def _replace_group_table(self, records):
-        """Replace groups in index order, preserving IDs and therefore memberships."""
-        ids = [str(self.file.Groups[i].Id) for i in range(len(self.file.Groups))]
-        for gid in ids:
-            self.file.Groups.Delete(gid)
-        for rec in records or ():
+        """Apply Rust's stable-ID/index plan to a private SDK file before publication."""
+        from .ai_assistant import group_restore_plan
+        current = self.group_records()
+        # Old snapshots predate Index and used dense ordinal slots.
+        target = [dict(rec, Index=rec.get('Index', i)) for i, rec in enumerate(records or ())]
+        objects = list(self.file.Objects)
+        plan = group_restore_plan(current, target,
+                                  [list(obj.Attributes.GetGroupList2() or []) for obj in objects])
+        fresh = r3.File3dm.Decode(self.file.Encode())
+        for group in list(fresh.Groups):
+            fresh.Groups.Delete(group.Id)
+        fresh = r3.File3dm.Decode(fresh.Encode())
+        if fresh is None:
+            raise RuntimeError('could not compact private group table')
+        for rec in plan['slots']:
             group = r3.Group()
-            group.Name = rec.get("Name") or ""
-            try:
-                group.Id = rec["Id"]
-            except Exception:  # noqa: BLE001
-                pass
-            self.file.Groups.Add(group)
-        # As with Layers, a Groups table remains unusable after Delete + Add in one
-        # in-memory File3dm (`Groups[0]` raises).
-        # A native write/read rebuilds the table and preserves the supplied IDs.
-        self._round_trip()
+            group.Id, group.Name = rec['Id'], rec['Name']
+            fresh.Groups.Add(group)
+            actual = fresh.Groups.FindIndex(rec['Index'])
+            if str(actual.Id) != rec['Id'] or actual.Name != rec['Name']:
+                raise RuntimeError('restore changed the requested group UUID')
+        for group_id in plan['holes']:
+            fresh.Groups.Delete(group_id)
+        for obj, memberships in zip(objects, plan['members']):
+            restored = fresh.Objects.FindId(str(obj.Attributes.Id))
+            if restored is None:
+                raise RuntimeError('restore lost an object UUID')
+            restored.Attributes.RemoveFromAllGroups()
+            for index in memberships:
+                restored.Attributes.AddToGroup(index)
+        self._replace_backing_file(fresh)
 
     def _replace_layer_table(self, records):
-        for lid in [str(self.file.Layers[i].Id) for i in range(len(self.file.Layers))]:
+        import uuid
+        existing_parents = {
+            str(self.file.Layers[i].Id): self.file.Layers[i].ParentLayerId
+            for i in range(len(self.file.Layers))
+        }
+        for lid in list(existing_parents):
             self.file.Layers.Delete(lid)
         for rec in records:
             L = r3.Layer()
@@ -1037,6 +1085,14 @@ class NarwhalModel:
                     pass
             try:
                 L.Id = rec["Id"]
+            except Exception:  # noqa: BLE001
+                pass
+            parent_id = rec.get("ParentLayerId")
+            try:
+                if parent_id is not None:
+                    L.ParentLayerId = uuid.UUID(str(parent_id))
+                elif rec["Id"] in existing_parents:
+                    L.ParentLayerId = existing_parents[rec["Id"]]
             except Exception:  # noqa: BLE001
                 pass
             self.file.Layers.Add(L)
@@ -1073,11 +1129,12 @@ class NarwhalModel:
         return True, f"Deleted layer {name!r}"
 
     def unused_group_ids(self):
-        """Ids of the groups no object belongs to, in table order."""
-        used = {int(g) for o in self.file.Objects
-                for g in (o.Attributes.GetGroupList2() or [])}
-        return [str(self.file.Groups[i].Id) for i in range(len(self.file.Groups))
-                if i not in used]
+        """Ids of the groups no object belongs to, in table order (Rust-backed)."""
+        group_count = len(self.file.Groups)
+        memberships = (int(g) for o in self.file.Objects
+                       for g in (o.Attributes.GetGroupList2() or []))
+        unused = _purge_groups_api().unused_group_indices(group_count, memberships)
+        return [str(self.file.Groups[i].Id) for i in unused]
 
     def purge_unused_groups(self):
         """Delete every group with no members; returns how many were deleted.

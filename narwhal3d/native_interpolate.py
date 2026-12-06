@@ -123,7 +123,7 @@ def helper(operation, data, *, rows=0, columns=0, degree=0, index=0, parameter=0
     fn = _helper_fn()
     if fn is None:
         raise NativeInterpolationUnavailable("exact interpolation helper ABI v1 is unavailable; install the matching native core (no Python fallback)")
-    if not (0 <= rows <= _MAX_POINTS + (operation == 9) and 0 <= columns <= _MAX_POINTS and 0 <= degree <= _MAX_POINTS and -(2**63) <= index < 2**63):
+    if not (0 <= rows <= _MAX_POINTS + (operation in (9, 11)) and 0 <= columns <= _MAX_POINTS and 0 <= degree <= _MAX_POINTS and -(2**63) <= index < 2**63):
         raise NativeInterpolationFailure(operation, -3)
     values = array.array("d", data)
     if len(values) > _MAX_VALUES:

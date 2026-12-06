@@ -11,7 +11,7 @@ policies, and the AppState integration. Historical fallback/handover receipts in
 those documents do not override the current mandatory-native application policy.
 Editor ABI 1 / State88 and the unqualified editor-layout paths below are unchanged.
 
-The source/package contract requires all 28 editor/popup/transcript/content/route/modal/glyph exports.
+The source/package contract requires all 41 editor/popup/transcript/content/route/modal/glyph/cmdbar/text-layout exports.
 Source integration, ABI checks and focused receipts are not final installed-runtime,
 cross-platform GUI or release acceptance. Those require matching source inventories
 and their own qualification. Editing this README changes the source inventory and
@@ -131,29 +131,31 @@ entry; an unbounded Python route is not available. Genuine allocation exhaustion
 can abort the process like other native allocators; these are not hostile
 process isolation boundaries. No application callbacks run under the native mutex.
 
-## Layout: explicit narrower scope
+## Layout: host-substring metric provider ABI (activation gated on BLF qualification)
 
-All four production Python layout helpers are unchanged. They retain exact
+All four default production Python layout helpers in `narwhal3d/textfield.py` remain
+unchanged until Linux/Blender BLF host qualification passes. They retain exact
 non-additive substring measurements, soft-wrap/caret ties, earlier hit-test ties,
 newline highlight behavior, negative/zero-width behavior and NoProgress refusal.
 `spike/test_ui_core_layout.py` compares results **and callback sequence/errors** with
 frozen pre-retirement DATA in `spike/test_ui_core_golden.py`, including stateful and
 failing callbacks. Public tests do not import the archived executable reference.
 
-Test-only `layout_algorithm.rs` reuses qualified algorithms. `layout_contract.rs`
-prototypes an exact-substring metric cache with an explicit complete epoch (font
-instance/revision, size, style, text and width). Each component invalidates it;
-a provider failure is terminal for that epoch and never invokes the callback twice.
-No sum of individual glyph widths substitutes for shaping. Cache memory is bounded.
-These modules are cfg(test), absent from the shared library and public API.
-
-**Unresolved production interface:** callers must supply a stable font instance,
-font/shaping revision, size/style revision and a purity guarantee for measurements.
-The current `measure(str)` function alone supplies none. Caching by function identity
-or text revision would be unsound; calling BLF through repeated ctypes callbacks is
-also not a qualified performance design. Main may supply an optional explicit metric
-provider/epoch boundary later, or qualify a native shaping/font route. Do not alter
-callers just to infer one. Editing does not depend on resolving this request.
+`layout_algorithm.rs`, `text_metrics.rs` and `text_metrics_ffi.rs` expose Text Layout
+ABI 1 (`narwhal_ui_text_layout_abi`, `narwhal_ui_text_metrics_create`,
+`narwhal_ui_text_metrics_set_epoch`, `narwhal_ui_text_metrics_stats`,
+`narwhal_ui_text_metrics_destroy`, `narwhal_ui_text_wrap_spans`,
+`narwhal_ui_text_caret_xy`, `narwhal_ui_text_index_at`,
+`narwhal_ui_text_selection_rects`): an exact-substring metric cache with an explicit
+complete 8-field epoch (font instance, font revision, size, DPI scale, style revision,
+shaping epoch, text revision and wrap width). Each component invalidates the cache on
+`set_epoch`; mismatched epochs fail closed with status `2` without invoking host
+callbacks or returning stale metrics; a provider failure or non-finite width latches
+for that epoch and never invokes the callback twice. No sum of individual glyph widths
+substitutes for shaping. Cache memory is bounded and callbacks run outside the mutex.
+`narwhal3d/native_text_layout.py` provides the Python adapter and BLF comparison hook;
+default caller activation in `textfield.py` remains gated until BLF qualification runs
+on the Linux Blender host. `layout_contract.rs` remains cfg(test) for mutation coverage.
 
 ## Build / focused qualification
 
@@ -219,7 +221,16 @@ Command-line modal routing adds `narwhal_ui_route_abi` and
 `narwhal_ui_modal_abi`, `narwhal_ui_modal_plan`, `narwhal_ui_modal_guard` (modal ABI1,
 [ROUTING.md](ROUTING.md)), and batch panel glyph geometry adds
 `narwhal_ui_glyph_abi`, `narwhal_ui_glyph_batch`, `narwhal_ui_glyph_bounds`
-(glyph ABI1): **28 total exports**.
+(glyph ABI1), and bounded command-bar layout & immutable revisioned draw/hit-test
+snapshots add `narwhal_ui_cmdbar_abi`, `narwhal_ui_cmdbar_apply`,
+`narwhal_ui_cmdbar_read`, `narwhal_ui_cmdbar_hit` (cmdbar ABI1, `#212`).
+
+Exact host-substring text metrics/layout adds
+`narwhal_ui_text_layout_abi`, `narwhal_ui_text_metrics_create`,
+`narwhal_ui_text_metrics_set_epoch`, `narwhal_ui_text_metrics_stats`,
+`narwhal_ui_text_metrics_destroy`, `narwhal_ui_text_wrap_spans`,
+`narwhal_ui_text_caret_xy`, `narwhal_ui_text_index_at`,
+`narwhal_ui_text_selection_rects` (text layout ABI1): **41 total exports**.
 Four data facades now transport Rust-owned authored DATA and menu expansion with
 minimal ctypes glue. Independently frozen typed pre-conversion fixtures preserve
 macro/icon variants, ordering, casefold behavior and six registry cases. Missing

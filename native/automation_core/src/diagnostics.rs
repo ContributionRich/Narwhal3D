@@ -19,9 +19,15 @@ pub fn classify(code: &str) -> (&'static str, &'static str) {
         "authoritative_identity_unavailable" | "authoritative_selection_unavailable" => {
             ("unavailable_evidence", "choose_document_only_scope")
         }
-        "stale" | "stale_preconditions" | "box_context_stale" | "request_scope_changed" => {
-            ("stale_context", "refresh_scope")
-        }
+        "stale"
+        | "stale_preconditions"
+        | "box_context_stale"
+        | "request_scope_changed"
+        | "resume_document_changed"
+        | "resume_document_context_mismatch"
+        | "resume_document_fingerprint_required"
+        | "resume_committed_object_missing"
+        | "resume_current_read_required" => ("stale_context", "refresh_scope"),
         "cancelled" => ("cancelled", "fresh_request"),
         "timeout" => ("timeout", "fresh_request"),
         "turn_budget"
@@ -46,7 +52,11 @@ pub fn classify(code: &str) -> (&'static str, &'static str) {
         "tools_not_authorized"
         | "context_not_authorized"
         | "approval_required"
-        | "box_approval_required" => ("permission_denied", "request_consent"),
+        | "box_approval_required"
+        | "resume_reads_not_authorized" => ("permission_denied", "request_consent"),
+        "capsule_authority_forbidden" | "capsule_forbidden_field" => {
+            ("permission_denied", "correct_request")
+        }
         "unsupported_tool"
         | "unsupported_response_block"
         | "unsupported_response_field"
@@ -140,9 +150,16 @@ fn operation(op: &str) -> bool {
             | "modeling_publication"
             | "external_modeling"
             | "decide_visual"
+            | "external_visual"
+            | "decide_external_visual"
+            | "consume_external_visual"
+            | "finish_external_visual"
+            | "abort_external_visual"
             | "cancel"
             | "reset"
             | "compatible_short_reasoning"
+            | "export_resume_capsule"
+            | "resume_from_capsule"
     )
 }
 fn safe_code(code: &str) -> &'static str {
@@ -162,8 +179,29 @@ fn safe_code(code: &str) -> &'static str {
         "solid_validation_failed" => "solid_validation_failed",
         "modeling_planar_profile_unverified" => "modeling_planar_profile_unverified",
         "attributes_require_existing_replacement" => "attributes_require_existing_replacement",
+        "create_layer_must_be_separate_batch" => "create_layer_must_be_separate_batch",
+        "invalid_layer_name" => "invalid_layer_name",
+        "parent_layer_not_found" => "parent_layer_not_found",
+        "parent_layer_locked" => "parent_layer_locked",
+        "parent_layer_hidden" => "parent_layer_hidden",
+        "parent_chain_broken" => "parent_chain_broken",
+        "parent_cycle" => "parent_cycle",
+        "layer_depth_limit" => "layer_depth_limit",
+        "layer_limit_reached" => "layer_limit_reached",
+        "duplicate_layer_name" => "duplicate_layer_name",
+        "modeling_layer_unverified" => "modeling_layer_unverified",
+        "create_group_must_be_separate_batch" => "create_group_must_be_separate_batch",
+        "duplicate_group_member" => "duplicate_group_member",
+        "modeling_group_unverified" => "modeling_group_unverified",
+        "group_member_unavailable" => "group_member_unavailable",
+        "group_name_collision" => "group_name_collision",
+        "group_table_limit" => "group_table_limit",
         "viewport_sharing_declined" => "viewport_sharing_declined",
         "viewport_capture_unavailable" => "viewport_capture_unavailable",
+        "viewport_image_budget" => "viewport_image_budget",
+        "visual_context_stale" => "visual_context_stale",
+        "visual_expired" => "visual_expired",
+        "visual_cancelled" => "visual_cancelled",
         "invalid_viewport_image" => "invalid_viewport_image",
         "tool_result_budget" => "tool_result_budget",
         "context_budget" => "context_budget",
@@ -178,6 +216,14 @@ fn safe_code(code: &str) -> &'static str {
         "cancelled" => "cancelled",
         "stale" => "stale",
         "replayed_tool_call" => "replayed_tool_call",
+        "resume_document_changed" => "resume_document_changed",
+        "resume_document_context_mismatch" => "resume_document_context_mismatch",
+        "resume_document_fingerprint_required" => "resume_document_fingerprint_required",
+        "resume_committed_object_missing" => "resume_committed_object_missing",
+        "resume_current_read_required" => "resume_current_read_required",
+        "resume_reads_not_authorized" => "resume_reads_not_authorized",
+        "capsule_forbidden_field" => "capsule_forbidden_field",
+        "capsule_authority_forbidden" => "capsule_authority_forbidden",
         _ => "local_rejection",
     }
 }
@@ -254,6 +300,8 @@ impl Trace {
                     "modeling_rejected" => "modeling_rejected",
                     "visual_decision" => "visual_decision",
                     "compatible_short_reasoning" => "compatible_short_reasoning",
+                    "resume_capsule" => "resume_capsule",
+                    "resumed" => "resumed",
                     _ => "other",
                 };
                 let calls = value["response"]["tool_calls"].as_array();

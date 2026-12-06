@@ -77,7 +77,7 @@ pub struct Binding {
     pub allow_reads: bool,
 }
 impl Binding {
-    fn validate(&self) -> Result<(), &'static str> {
+    pub(crate) fn validate(&self) -> Result<(), &'static str> {
         if self.document_context.is_empty()
             || self.document_context.len() > 256
             || self.config.model.is_empty()
@@ -133,6 +133,7 @@ pub struct Conversation {
     visual_permits: HashSet<String>,
     exports: crate::export_action::Gate,
     external_exports: crate::export_action::ExternalGate,
+    external_visuals: crate::visual::ExternalGate,
     plan_evidence: crate::plan::Evidence,
     verification: crate::verification::Evidence,
     primitive_gate: crate::primitives::Gate,
@@ -140,6 +141,11 @@ pub struct Conversation {
     review_clock: crate::approval_lifecycle::Clock,
     plan_draft: crate::plan_review::Store,
     staged_proposal_calls: HashSet<String>,
+    user_intents: Vec<String>,
+    omitted_intents: usize,
+    retained_committed_objects: Vec<crate::resume_capsule::CommittedObject>,
+    retained_receipts: Vec<crate::resume_capsule::ReceiptProvenance>,
+    retained_unresolved_work: Vec<crate::resume_capsule::UnresolvedItem>,
     #[cfg(test)]
     fixture_primitives: bool,
 }
@@ -170,6 +176,7 @@ impl Conversation {
             visual_permits: HashSet::new(),
             exports: crate::export_action::Gate::default(),
             external_exports: crate::export_action::ExternalGate::default(),
+            external_visuals: crate::visual::ExternalGate::default(),
             plan_evidence: crate::plan::Evidence::default(),
             verification: crate::verification::Evidence::default(),
             primitive_gate: crate::primitives::Gate::default(),
@@ -177,12 +184,18 @@ impl Conversation {
             review_clock: crate::approval_lifecycle::Clock::default(),
             plan_draft: crate::plan_review::Store::default(),
             staged_proposal_calls: HashSet::new(),
+            user_intents: Vec::new(),
+            omitted_intents: 0,
+            retained_committed_objects: Vec::new(),
+            retained_receipts: Vec::new(),
+            retained_unresolved_work: Vec::new(),
             #[cfg(test)]
             fixture_primitives: false,
         })
     }
     pub fn rebind(&mut self, binding: Binding) -> Result<Value, &'static str> {
         binding.validate()?;
+        let cancelled = crate::http_transport::cancel_conversation(self.id);
         self.binding = binding;
         self.plan_draft = crate::plan_review::Store::default();
         self.review_book = crate::approval_lifecycle::Book::default();
@@ -194,6 +207,11 @@ impl Conversation {
         self.verification = crate::verification::Evidence::default();
         self.used_call_ids.clear();
         self.staged_proposal_calls.clear();
+        self.user_intents.clear();
+        self.omitted_intents = 0;
+        self.retained_committed_objects.clear();
+        self.retained_receipts.clear();
+        self.retained_unresolved_work.clear();
         self.proposals.clear();
         self.box_gate.clear();
         self.modeling.clear();
@@ -201,6 +219,7 @@ impl Conversation {
         self.visual_permits.clear();
         self.exports.clear();
         self.external_exports.clear();
+        self.external_visuals.clear();
         self.provider_recovery_enabled = false;
         self.compatible_short_reasoning = false;
         self.provider_retries_spent = 0;
@@ -209,9 +228,62 @@ impl Conversation {
         self.actions = 0;
         self.output_bytes = 0;
         self.reported_tokens = 0;
-        Ok(json!({"status":"reset","generation":self.generation}))
+        Ok(json!({
+            "status": "reset",
+            "generation": self.generation,
+            "physical_http_cancelled": cancelled.physical_http_cancelled,
+        }))
+    }
+    fn archive_gate_provenance(&mut self) {
+        let modeling = self.modeling.capsule_snapshot();
+        if !modeling.undone_serials.is_empty() {
+            self.retained_committed_objects.retain(|obj| {
+                obj.undo_serial
+                    .is_none_or(|s| !modeling.undone_serials.contains(&s))
+            });
+        }
+        let (box_objects, box_receipts) = self.verification.capsule_receipts();
+        let (export_receipts, _) = self.exports.capsule_exports();
+        let (ext_export_receipts, _) = self.external_exports.capsule_exports();
+        for obj in modeling.committed_objects.into_iter().chain(box_objects) {
+            if let Some(existing) = self
+                .retained_committed_objects
+                .iter_mut()
+                .find(|cur| cur.object_id.eq_ignore_ascii_case(&obj.object_id))
+            {
+                *existing = obj;
+            } else {
+                self.retained_committed_objects.push(obj);
+            }
+        }
+        if self.retained_committed_objects.len() > crate::resume_capsule::MAX_COMMITTED_OBJECTS {
+            let drop_count = self.retained_committed_objects.len()
+                - crate::resume_capsule::MAX_COMMITTED_OBJECTS;
+            self.retained_committed_objects.drain(..drop_count);
+        }
+        for receipt in modeling
+            .receipts
+            .into_iter()
+            .chain(box_receipts)
+            .chain(export_receipts)
+            .chain(ext_export_receipts)
+        {
+            if !self
+                .retained_receipts
+                .iter()
+                .any(|cur| cur.source == receipt.source && cur.call_id == receipt.call_id)
+            {
+                self.retained_receipts.push(receipt);
+            }
+        }
+        if self.retained_receipts.len() > crate::resume_capsule::MAX_RECEIPTS {
+            let drop_count = self.retained_receipts.len() - crate::resume_capsule::MAX_RECEIPTS;
+            self.retained_receipts.drain(..drop_count);
+        }
     }
     fn abandon_turn(&mut self) {
+        // Preserve confirmed publication provenance before clearing exchange-scoped gates.
+        self.archive_gate_provenance();
         self.plan_draft = crate::plan_review::Store::default();
         self.review_book.invalidate_all();
         self.primitive_gate.clear();
@@ -222,6 +294,7 @@ impl Conversation {
         self.visual_permits.clear();
         self.exports.clear();
         self.external_exports.clear();
+        self.external_visuals.clear();
         self.generation += 1;
         self.pending = None;
         self.calls = None;
@@ -233,8 +306,9 @@ impl Conversation {
         // conversation and cannot refund limits or renew a spent approval.
     }
     pub fn cancel(&mut self) -> Value {
+        let cancelled = crate::http_transport::cancel_conversation(self.id);
         self.abandon_turn();
-        json!({"status":"cancelled","physical_http_cancelled":false})
+        json!({"status":"cancelled","physical_http_cancelled":cancelled.physical_http_cancelled})
     }
     pub fn poll_timeout(&mut self) -> Value {
         if self
@@ -242,10 +316,31 @@ impl Conversation {
             .as_ref()
             .is_some_and(|pending| Instant::now() >= pending.deadline)
         {
-            self.cancel();
-            return json!({"status":"timeout","physical_http_cancelled":false});
+            let cancelled = self.cancel();
+            return json!({"status":"timeout","physical_http_cancelled":cancelled["physical_http_cancelled"]});
         }
         json!({"status":if self.pending.is_some(){"pending"}else{"idle"}})
+    }
+    pub(crate) fn pending_transport_budget(
+        &self,
+        token: &Token,
+        binding: &Binding,
+    ) -> Result<u64, &'static str> {
+        if &self.binding != binding {
+            return Err("cancelled");
+        }
+        let Some(pending) = self.pending.as_ref() else {
+            return Err("cancelled");
+        };
+        if &pending.token != token {
+            return Err("cancelled");
+        }
+        let now = Instant::now();
+        if now >= pending.deadline {
+            return Err("timeout");
+        }
+        let remaining = pending.deadline.saturating_duration_since(now).as_millis();
+        Ok(remaining.clamp(1, u128::from(u64::MAX)) as u64)
     }
 
     fn cad_state(&self) -> Value {
@@ -268,7 +363,7 @@ impl Conversation {
             "reported_tokens_spent":self.reported_tokens,"used_call_ids":self.used_call_ids.len(),
             "remaining_turns":MAX_TURNS.saturating_sub(self.turns),"remaining_calls":MAX_ACTIONS.saturating_sub(self.actions),
             "read_granted":self.binding.allow_reads && self.binding.config.include_selection,
-            "connection_state":"stateless_http","physical_http_cancellation":false,"cad_state":self.cad_state()})
+            "connection_state":"stateless_http","physical_http_cancellation":self.binding.config.endpoint.starts_with("http://"),"cad_state":self.cad_state()})
     }
 
     pub fn begin(
@@ -295,6 +390,12 @@ impl Conversation {
             return Err("invalid_budget");
         }
         let fresh_user_turn = text.is_some();
+        let captured_intent = text.as_deref().and_then(|request| {
+            crate::resume_capsule::sanitize_bounded_text(
+                request,
+                crate::resume_capsule::MAX_INTENT_BYTES,
+            )
+        });
         if let Some(ref request) = text {
             self.modeling.request_intent(request);
         }
@@ -371,6 +472,15 @@ impl Conversation {
         });
         self.history = history;
         if fresh_user_turn {
+            // Preserve confirmed box provenance across turns while keeping turn-local narwhal_verify reset.
+            self.archive_gate_provenance();
+            if let Some(intent) = captured_intent {
+                if self.user_intents.len() >= crate::resume_capsule::MAX_INTENT_ITEMS {
+                    self.user_intents.remove(0);
+                    self.omitted_intents = self.omitted_intents.saturating_add(1);
+                }
+                self.user_intents.push(intent);
+            }
             self.provider_retries_spent = 0;
             self.review_book.invalidate_all();
             self.primitive_gate.clear();
@@ -408,6 +518,16 @@ impl Conversation {
         raw: Option<String>,
         failure: Option<String>,
     ) -> Value {
+        self.complete_with_physical_cancel(token, binding, raw, failure, false)
+    }
+    pub fn complete_with_physical_cancel(
+        &mut self,
+        token: Token,
+        binding: Binding,
+        raw: Option<String>,
+        failure: Option<String>,
+        physical_http_cancelled: bool,
+    ) -> Value {
         let Some(pending) = self.pending.as_ref() else {
             return json!({"status":"stale"});
         };
@@ -422,7 +542,7 @@ impl Conversation {
         let pending = self.pending.take().unwrap();
         if Instant::now() >= pending.deadline {
             self.abandon_turn();
-            return json!({"status":"timeout","physical_http_cancelled":false});
+            return json!({"status":"timeout","physical_http_cancelled":physical_http_cancelled});
         }
         if failure.is_some() {
             self.abandon_turn();
@@ -442,7 +562,8 @@ impl Conversation {
             } else {
                 "transport_failed"
             };
-            return json!({"status":status,"code":code,"token":token,"physical_http_cancelled":false});
+            let physical = matches!(code, "cancelled" | "timeout") && physical_http_cancelled;
+            return json!({"status":status,"code":code,"token":token,"physical_http_cancelled":physical});
         }
         let raw_bytes = raw.as_ref().map_or(0, String::len);
         // Parse and acceptance are separate: the two parser-level limits
@@ -672,19 +793,28 @@ impl Conversation {
         {
             return Err("invalid_modeling_request_id");
         }
+        // Preserve the active gate's pending contract before checking historical replay.
+        if self.modeling.has_in_flight() {
+            return Err("modeling_pending");
+        }
+        if self.used_call_ids.contains(&request_id) {
+            return Err("modeling_call_replayed");
+        }
         // External metadata consent is never Build authority. Every MCP batch is reviewed locally.
         self.modeling.set_mode(crate::modeling::Mode::Review)?;
         self.sequence += 1;
-        self.modeling.stage(
+        let result = self.modeling.stage(
             Token {
                 conversation: self.id,
                 generation: self.generation,
                 request: self.sequence,
             },
-            request_id,
+            request_id.clone(),
             batch,
             context,
-        )
+        )?;
+        self.used_call_ids.insert(request_id);
+        Ok(result)
     }
     fn external_export_owner(&self, binding: &Binding) -> Result<Token, &'static str> {
         if binding != &self.binding || !binding.allow_reads {
@@ -707,8 +837,14 @@ impl Conversation {
         if context.document_session != binding.document_context {
             return Err("export_context_stale");
         }
-        self.external_exports
-            .stage(owner, request_id, request, context)
+        if self.used_call_ids.contains(&request_id) {
+            return Err("export_replayed_or_budget");
+        }
+        let result = self
+            .external_exports
+            .stage(owner, request_id.clone(), request, context)?;
+        self.used_call_ids.insert(request_id);
+        Ok(result)
     }
     pub fn begin_external_export(
         &mut self,
@@ -746,6 +882,80 @@ impl Conversation {
     ) -> Result<Value, &'static str> {
         let owner = self.external_export_owner(&binding)?;
         self.external_exports.lookup(&owner, &request_id)
+    }
+    fn external_visual_owner(&self, binding: &Binding) -> Result<Token, &'static str> {
+        if binding != &self.binding || !binding.allow_reads {
+            return Err("visual_context_stale");
+        }
+        Ok(Token {
+            conversation: self.id,
+            generation: self.generation,
+            request: 0,
+        })
+    }
+    pub fn external_visual(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+        context: crate::modeling::Context,
+    ) -> Result<Value, &'static str> {
+        let owner = self.external_visual_owner(&binding)?;
+        if context.document_session != binding.document_context {
+            return Err("visual_context_stale");
+        }
+        self.external_visuals.stage(owner, request_id, context)
+    }
+    pub fn decide_external_visual(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+        current: crate::modeling::Context,
+        allow: bool,
+    ) -> Result<Value, &'static str> {
+        let owner = self.external_visual_owner(&binding)?;
+        self.external_visuals
+            .decide(&owner, &request_id, &current, allow)
+    }
+    pub fn consume_external_visual(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+        current: crate::modeling::Context,
+    ) -> Result<Value, &'static str> {
+        let owner = self.external_visual_owner(&binding)?;
+        self.external_visuals.consume(&owner, &request_id, &current)
+    }
+    pub fn finish_external_visual(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+        current: crate::modeling::Context,
+        output: Value,
+    ) -> Result<Value, &'static str> {
+        let owner = self.external_visual_owner(&binding)?;
+        self.external_visuals
+            .finish(&owner, &request_id, &current, output)
+    }
+    pub fn abort_external_visual(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+        code: Option<String>,
+    ) -> Result<Value, &'static str> {
+        let owner = self.external_visual_owner(&binding)?;
+        self.external_visuals.abort(
+            &owner,
+            &request_id,
+            code.as_deref().unwrap_or("viewport_capture_unavailable"),
+        )
+    }
+    pub fn external_visual_result(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+    ) -> Result<Value, &'static str> {
+        let owner = self.external_visual_owner(&binding)?;
+        self.external_visuals.lookup(&owner, &request_id)
     }
     pub fn external_modeling_result(
         &mut self,
@@ -1398,6 +1608,235 @@ impl Conversation {
         self.calls = None;
         Ok(json!({"status":"tool_results_recorded","count":results.len()}))
     }
+
+    /// Export a bounded, authority-free resume capsule capturing user intent,
+    /// committed object UUIDs, receipt provenance, unresolved work, and spent
+    /// call IDs. Never includes credentials, live tickets, image consent, or
+    /// Build authority.
+    pub fn export_resume_capsule(
+        &self,
+        document_fingerprint: Option<String>,
+        units: Option<String>,
+        undo_top_serial: Option<u64>,
+        unresolved_notes: Vec<String>,
+    ) -> Result<crate::resume_capsule::ResumeCapsule, &'static str> {
+        use crate::resume_capsule::{
+            CommittedObject, DocumentAnchor, MAX_COMMITTED_OBJECTS, MAX_RECEIPTS,
+            MAX_SPENT_CALL_IDS, MAX_SUMMARY_BYTES, MAX_UNRESOLVED_ITEMS, ReceiptProvenance,
+            ResumeCapsule, SCHEMA, UnresolvedItem, UnresolvedKind, VERSION, sanitize_bounded_text,
+        };
+        let modeling = self.modeling.capsule_snapshot();
+        let (box_objects, box_receipts) = self.verification.capsule_receipts();
+        let (export_receipts, export_unresolved) = self.exports.capsule_exports();
+        let (ext_export_receipts, ext_export_unresolved) = self.external_exports.capsule_exports();
+
+        let host_supplied_fp = document_fingerprint.is_some();
+        let document = DocumentAnchor {
+            document_context: self.binding.document_context.clone(),
+            document_fingerprint: document_fingerprint.or(modeling.latest_fingerprint),
+            units: units.or(modeling.latest_units),
+            undo_top_serial: if host_supplied_fp {
+                undo_top_serial
+            } else {
+                undo_top_serial.or(modeling.latest_undo_serial)
+            },
+        };
+
+        let mut committed_objects: Vec<CommittedObject> = self.retained_committed_objects.clone();
+        if !modeling.undone_serials.is_empty() {
+            committed_objects.retain(|obj| {
+                obj.undo_serial
+                    .is_none_or(|s| !modeling.undone_serials.contains(&s))
+            });
+        }
+        for obj in modeling.committed_objects.into_iter().chain(box_objects) {
+            if let Some(existing) = committed_objects
+                .iter_mut()
+                .find(|cur| cur.object_id.eq_ignore_ascii_case(&obj.object_id))
+            {
+                *existing = obj;
+            } else {
+                committed_objects.push(obj);
+            }
+        }
+        if committed_objects.len() > MAX_COMMITTED_OBJECTS {
+            let drop_count = committed_objects.len() - MAX_COMMITTED_OBJECTS;
+            committed_objects.drain(..drop_count);
+        }
+
+        let mut receipts: Vec<ReceiptProvenance> = Vec::new();
+        let mut seen_receipt_ids = HashSet::new();
+        for receipt in self
+            .retained_receipts
+            .iter()
+            .cloned()
+            .chain(modeling.receipts)
+            .chain(box_receipts)
+            .chain(export_receipts)
+            .chain(ext_export_receipts)
+        {
+            if seen_receipt_ids.insert((receipt.source, receipt.call_id.clone())) {
+                receipts.push(receipt);
+            }
+        }
+        if receipts.len() > MAX_RECEIPTS {
+            let drop_count = receipts.len() - MAX_RECEIPTS;
+            receipts.drain(..drop_count);
+        }
+
+        let mut unresolved_work: Vec<UnresolvedItem> = self.retained_unresolved_work.clone();
+        if self.pending.is_some() || self.calls.is_some() {
+            if unresolved_work.len() < MAX_UNRESOLVED_ITEMS {
+                unresolved_work.push(UnresolvedItem {
+                    kind: UnresolvedKind::PendingToolCalls,
+                    summary:
+                        "In-flight provider turn or tool calls did not complete; re-read document and continue freshly."
+                            .into(),
+                    related_call_id: None,
+                });
+            }
+        }
+        for call_id in modeling.pending_review_call_ids {
+            if unresolved_work.len() >= MAX_UNRESOLVED_ITEMS {
+                break;
+            }
+            unresolved_work.push(UnresolvedItem {
+                kind: UnresolvedKind::PendingModelingReview,
+                summary:
+                    "A modeling batch was awaiting review or publication; re-read document and re-propose for fresh approval."
+                        .into(),
+                related_call_id: Some(call_id),
+            });
+        }
+        for item in export_unresolved.into_iter().chain(ext_export_unresolved) {
+            if unresolved_work.len() >= MAX_UNRESOLVED_ITEMS {
+                break;
+            }
+            unresolved_work.push(item);
+        }
+        for call_id in self.modeling_failures.keys() {
+            if unresolved_work.len() >= MAX_UNRESOLVED_ITEMS {
+                break;
+            }
+            unresolved_work.push(UnresolvedItem {
+                kind: UnresolvedKind::FailedModelingCall,
+                summary:
+                    "A previous modeling call was rejected; inspect current document and issue a corrected new call."
+                        .into(),
+                related_call_id: Some(call_id.clone()),
+            });
+        }
+        if self.plan_draft.state().is_ok() && unresolved_work.len() < MAX_UNRESOLVED_ITEMS {
+            unresolved_work.push(UnresolvedItem {
+                kind: UnresolvedKind::PlanDraft,
+                summary:
+                    "A plan draft existed prior to resume; plan review never authorizes execution."
+                        .into(),
+                related_call_id: None,
+            });
+        }
+        for note in unresolved_notes {
+            if unresolved_work.len() >= MAX_UNRESOLVED_ITEMS {
+                break;
+            }
+            if let Some(summary) = sanitize_bounded_text(&note, MAX_SUMMARY_BYTES) {
+                unresolved_work.push(UnresolvedItem {
+                    kind: UnresolvedKind::UserFollowUp,
+                    summary,
+                    related_call_id: None,
+                });
+            }
+        }
+
+        let mut spent_set: std::collections::BTreeSet<String> =
+            self.used_call_ids.iter().cloned().collect();
+        for receipt in &receipts {
+            spent_set.insert(receipt.call_id.clone());
+        }
+        for obj in &committed_objects {
+            spent_set.insert(obj.call_id.clone());
+        }
+        let spent_call_ids: Vec<String> = spent_set.into_iter().collect();
+        if spent_call_ids.len() > MAX_SPENT_CALL_IDS {
+            return Err("capsule_spent_calls_budget");
+        }
+
+        let capsule = ResumeCapsule {
+            schema: SCHEMA.into(),
+            version: VERSION,
+            document,
+            user_intent: self.user_intents.clone(),
+            omitted_intents: self.omitted_intents,
+            committed_objects,
+            receipts,
+            unresolved_work,
+            spent_call_ids,
+            authority_carried: false,
+            requires_current_reads: true,
+            requires_fresh_authority: true,
+        };
+        capsule.validate()?;
+        Ok(capsule)
+    }
+
+    /// Resume a conversation from a validated, authority-free capsule against
+    /// a freshly read trusted-host document snapshot. Refuses stale/changed
+    /// documents, missing committed objects, unverified reads, and busy state.
+    /// Always resets to Review mode with no carried tickets or image consent,
+    /// and seeds spent call IDs so prior calls cannot be replayed.
+    pub fn resume_from_capsule(
+        &mut self,
+        binding: Binding,
+        capsule: crate::resume_capsule::ResumeCapsule,
+        current: crate::resume_capsule::ResumeDocumentState,
+    ) -> Result<Value, &'static str> {
+        if self.pending.is_some()
+            || self.calls.is_some()
+            || self.modeling.has_in_flight()
+            || self.exports.has_in_flight()
+            || self.external_exports.has_in_flight()
+        {
+            return Err("resume_busy");
+        }
+        binding.validate()?;
+        if !binding.allow_reads || !binding.config.include_selection {
+            return Err("resume_reads_not_authorized");
+        }
+        if current.document_context != binding.document_context {
+            return Err("resume_document_context_mismatch");
+        }
+        capsule.validate_for_resume(&current)?;
+
+        let summary_message = capsule.prompt_summary_message();
+        let summary_bytes = serde_json::to_vec(&summary_message)
+            .map_err(|_| "context_budget")?
+            .len();
+        if summary_bytes > MAX_CONTEXT {
+            return Err("context_budget");
+        }
+
+        self.rebind(binding)?;
+        self.used_call_ids.extend(capsule.all_spent_call_ids());
+        self.user_intents = capsule.user_intent.clone();
+        self.omitted_intents = capsule.omitted_intents;
+        self.retained_committed_objects = capsule.committed_objects.clone();
+        self.retained_receipts = capsule.receipts.clone();
+        self.retained_unresolved_work = capsule.unresolved_work.clone();
+        self.history.push(summary_message);
+
+        Ok(json!({
+            "status": "resumed",
+            "generation": self.generation,
+            "authority_carried": false,
+            "modeling_mode": "review",
+            "requires_current_reads": true,
+            "requires_fresh_authority": true,
+            "committed_objects": capsule.committed_objects.len(),
+            "receipts": capsule.receipts.len(),
+            "unresolved_work": capsule.unresolved_work.len(),
+            "spent_call_ids": self.used_call_ids.len(),
+        }))
+    }
 }
 
 #[derive(Deserialize)]
@@ -1467,6 +1906,37 @@ pub enum Input {
         request_id: String,
     },
     ExternalExportResult {
+        binding: Binding,
+        request_id: String,
+    },
+    ExternalVisual {
+        binding: Binding,
+        request_id: String,
+        context: crate::modeling::Context,
+    },
+    DecideExternalVisual {
+        binding: Binding,
+        request_id: String,
+        current: crate::modeling::Context,
+        allow: bool,
+    },
+    ConsumeExternalVisual {
+        binding: Binding,
+        request_id: String,
+        current: crate::modeling::Context,
+    },
+    FinishExternalVisual {
+        binding: Binding,
+        request_id: String,
+        current: crate::modeling::Context,
+        output: Value,
+    },
+    AbortExternalVisual {
+        binding: Binding,
+        request_id: String,
+        code: Option<String>,
+    },
+    ExternalVisualResult {
         binding: Binding,
         request_id: String,
     },
@@ -1575,6 +2045,18 @@ pub enum Input {
         ticket: crate::plan_review::Ticket,
         plan: crate::plan::Plan,
     },
+    ExportResumeCapsule {
+        document_fingerprint: Option<String>,
+        units: Option<String>,
+        undo_top_serial: Option<u64>,
+        #[serde(default)]
+        unresolved_notes: Vec<String>,
+    },
+    ResumeFromCapsule {
+        binding: Binding,
+        capsule_json: String,
+        current: crate::resume_capsule::ResumeDocumentState,
+    },
     CheckPrimitiveGeometry {
         arguments: crate::primitives::Arguments,
         facts: crate::primitives::GeometryFacts,
@@ -1596,9 +2078,39 @@ pub enum Input {
         proposal: crate::primitives::Proposal,
         current: crate::primitives::Context,
     },
+    ValidateCreateGroup {
+        groups: Vec<crate::group_state::Row>,
+        objects: Vec<crate::group_state::Member>,
+        layers: Vec<crate::workspace::LayerRow>,
+        name: Option<String>,
+        new_id: String,
+    },
+    VerifyGroupMembers {
+        expected: Vec<String>,
+        actual: Vec<String>,
+    },
+    GroupRestorePlan {
+        current: Vec<crate::group_state::Row>,
+        target: Vec<crate::group_state::Row>,
+        members: Vec<Vec<i64>>,
+    },
     WorkspaceLayers {
         layers: Vec<crate::workspace::LayerRow>,
         targets: Vec<String>,
+    },
+    WorkspaceGroups {
+        offset: usize,
+        limit: usize,
+        total_count: usize,
+        total_objects: usize,
+        groups: Vec<crate::groups::GroupTableRow>,
+        objects: Vec<crate::groups::ObjectGroupRow>,
+    },
+    ValidateCreateLayer {
+        layers: Vec<crate::workspace::NamedLayerRow>,
+        name: String,
+        #[serde(deserialize_with = "crate::workspace::explicit_parent")]
+        parent_id: Option<String>,
     },
     Catalog,
     Poll,
@@ -1654,7 +2166,27 @@ pub enum Input {
         binding: Binding,
         raw: Option<String>,
         failure: Option<String>,
+        #[serde(default)]
+        physical_http_cancelled: bool,
     },
+    HttpSendTurn {
+        #[serde(default)]
+        token: Option<Token>,
+        binding: Binding,
+        body: Value,
+        timeout_ms: u64,
+        #[serde(default)]
+        api_key: Option<String>,
+        #[serde(default)]
+        require_active_session: bool,
+    },
+    HttpCancel {
+        #[serde(default)]
+        conversation: Option<u64>,
+        #[serde(default)]
+        token: Option<Token>,
+    },
+    HttpState,
     Results {
         token: Token,
         binding: Binding,
@@ -2427,7 +2959,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 21);
+        assert_eq!(tools.len(), 22);
         assert!(
             tools
                 .iter()

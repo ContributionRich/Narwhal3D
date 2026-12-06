@@ -72,17 +72,17 @@ class WorkflowTests(unittest.TestCase):
             folder=Path(folder)
             fixture=folder/'old.rs'
             fixture.write_text('#[unsafe(no_mangle)] pub extern "C" fn narwhal_workflow_abi()->u32{1}\n'
-                               '#[unsafe(no_mangle)] pub extern "C" fn narwhal_workflow_api_revision()->u32{8}\n')
+                               '#[unsafe(no_mangle)] pub extern "C" fn narwhal_workflow_api_revision()->u32{9}\n')
             installed=folder/'libnarwhal_automation.so'
             subprocess.run(['rustc','--crate-type','cdylib','--edition','2024',str(fixture),'-o',str(installed)],check=True,capture_output=True)
             old=ctypes.CDLL(str(installed))
-            self.assertEqual(old.narwhal_workflow_api_revision(),8)
+            self.assertEqual(old.narwhal_workflow_api_revision(),9)
             with self.assertRaises(ai.WorkflowUnavailable):
                 ai._load_workflow_library(installed)  # old on disk must remain refused
             candidate=folder/'candidate.so'
             shutil.copyfile(LIBRARY,candidate)
             os.replace(candidate,installed)
-            self.assertEqual(ctypes.CDLL(str(installed)).narwhal_workflow_api_revision(),8,
+            self.assertEqual(ctypes.CDLL(str(installed)).narwhal_workflow_api_revision(),9,
                              'reproduce the OS loader pathname cache before testing recovery')
             failure=None
             try:
@@ -90,8 +90,8 @@ class WorkflowTests(unittest.TestCase):
             except ai.WorkflowUnavailable as exc:
                 failure=str(exc)
             self.assertIsNone(failure,'updated library on disk must be usable without unsafe dlclose or process restart')
-            self.assertEqual(refreshed.narwhal_workflow_api_revision(),9)
-            self.assertEqual(old.narwhal_workflow_api_revision(),8,'old native handles remain mapped and callable')
+            self.assertEqual(refreshed.narwhal_workflow_api_revision(),11)
+            self.assertEqual(old.narwhal_workflow_api_revision(),9,'old native handles remain mapped and callable')
             self.assertIs(ai._load_workflow_library(installed),refreshed,'same installed inode reuses bounded refreshed handle')
             with ai.WorkflowSession(ai.AssistantState(provider=ai.set_provider('openai_compatible','fixture',credential_env='TEST_KEY')),
                                    'new-document',allow_reads=True,library_path=installed) as session:

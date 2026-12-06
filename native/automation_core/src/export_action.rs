@@ -131,6 +131,46 @@ impl Gate {
         }
         Ok(())
     }
+    pub(crate) fn has_in_flight(&self) -> bool {
+        self.attempts.values().any(|a| a.result.is_none())
+    }
+    pub(crate) fn capsule_exports(
+        &self,
+    ) -> (
+        Vec<crate::resume_capsule::ReceiptProvenance>,
+        Vec<crate::resume_capsule::UnresolvedItem>,
+    ) {
+        let mut receipts = Vec::new();
+        let mut unresolved = Vec::new();
+        for (call_id, attempt) in &self.attempts {
+            if let Some(result) = &attempt.result {
+                let object_ids = attempt
+                    .request
+                    .object_ids
+                    .iter()
+                    .map(|id| id.to_ascii_lowercase())
+                    .collect();
+                receipts.push(crate::resume_capsule::ReceiptProvenance {
+                    call_id: call_id.clone(),
+                    tool: "narwhal_export".into(),
+                    source: crate::resume_capsule::ReceiptSource::LocalExport,
+                    applied: false,
+                    undo_performed: false,
+                    undo_serial: None,
+                    object_ids,
+                    confirmed: !result.is_error && result.output["exported"] == true,
+                });
+            } else {
+                unresolved.push(crate::resume_capsule::UnresolvedItem {
+                    kind: crate::resume_capsule::UnresolvedKind::PendingExport,
+                    summary: "Export was not completed; choose destination freshly after resume."
+                        .into(),
+                    related_call_id: Some(call_id.clone()),
+                });
+            }
+        }
+        (receipts, unresolved)
+    }
 }
 
 pub fn request_id_valid(id: &str) -> bool {
@@ -183,6 +223,17 @@ impl ExternalGate {
     pub fn clear(&mut self) {
         self.attempts.clear();
         self.receipts.clear();
+    }
+    pub(crate) fn has_in_flight(&self) -> bool {
+        self.receipts.has_in_flight()
+    }
+    pub(crate) fn capsule_exports(
+        &self,
+    ) -> (
+        Vec<crate::resume_capsule::ReceiptProvenance>,
+        Vec<crate::resume_capsule::UnresolvedItem>,
+    ) {
+        self.receipts.capsule_exports()
     }
     pub fn stage(
         &mut self,

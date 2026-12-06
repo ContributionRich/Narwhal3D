@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import unittest
 import tempfile
 import bpy
+import rhino3dm as r3
 from narwhal3d import model, commands, ai_modeling, ai_workspace, kernel
 DOC = 'modeling-owned-document'
 LIBRARY = ROOT / 'native/automation_core/target/debug/libnarwhal_automation.so'
@@ -883,6 +884,316 @@ class ModelingHost(unittest.TestCase):
             ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
         self.assertEqual(self.m.object_count(), 0)
         self.assertEqual(self.m.file.Strings['outside edit'], 'must survive')
+
+    def test_create_empty_layer_explicit_parent_review_undo_and_save(self):
+        # 1. Review mode creates one root empty layer only after explicit approval.
+        token, descriptor = self.stage([
+            step('root_layer', dict(op='create_layer', name='Assembly', parent_id=None, color=[30, 60, 120]))
+        ])
+        self.assertEqual(descriptor['status'], 'modeling_review_required')
+        with self.assertRaises(base.ai.WorkflowUnavailable):
+            ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+        self.w.modeling_exchange('decide_modeling', DOC, ticket=descriptor['ticket'],
+                                 current=ai_modeling.context(self.app, DOC), allow=True)
+        result = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+        self.w.record_results(token, [result], DOC)
+        self.assertFalse(result['is_error'], result)
+        self.assertEqual(result['output']['objects'], [])
+        root_fact = result['output']['layer']
+        self.assertEqual(root_fact['name'], 'Assembly')
+        self.assertIsNone(root_fact['parent_id'])
+        self.assertEqual(root_fact['color'], [30, 60, 120, 255])
+        self.assertTrue(root_fact['visible'] and root_fact['inherited_visible'])
+        self.assertFalse(root_fact['locked'] or root_fact['inherited_locked'])
+        self.assertEqual(root_fact['object_count'], 0)
+        self.assertEqual(self.m.object_count(), 0)
+        self.assertEqual(self.ctx.undo.current_serial, 0)
+
+        # 2. Child empty layer under explicit parent preserves ParentLayerId across Undo/Redo and .3dm save.
+        self.w.modeling_exchange('modeling_mode', DOC, mode='build')
+        parent_id = root_fact['layer_id']
+        token, descriptor = self.stage([
+            step('child_layer', dict(op='create_layer', name='Fasteners', parent_id=parent_id, color=None))
+        ], continuation=True)
+        result = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+        self.w.record_results(token, [result], DOC)
+        self.assertFalse(result['is_error'], result)
+        child_fact = result['output']['layer']
+        self.assertEqual(child_fact['parent_id'], parent_id)
+        self.assertEqual(child_fact['object_count'], 0)
+        self.assertEqual(len(self.m.file.Layers), 3)
+        self.assertEqual(len(self.ctx.undo.undo_names()), 2)
+
+        self.ctx.undo_last()
+        self.assertEqual(len(self.m.file.Layers), 2)
+        self.ctx.redo_last()
+        self.assertEqual(len(self.m.file.Layers), 3)
+        restored_child = next(l for l in self.m.file.Layers if str(l.Id) == child_fact['layer_id'])
+        self.assertEqual(str(restored_child.ParentLayerId), parent_id)
+
+        with tempfile.TemporaryDirectory(prefix='ai-create-layer-') as folder:
+            path = str(Path(folder) / 'layers.3dm')
+            self.assertTrue(self.m.save(path))
+            reopened = model.NarwhalModel.load(path)
+            saved_child = next(l for l in reopened.file.Layers if str(l.Id) == child_fact['layer_id'])
+            self.assertEqual(saved_child.Name, 'Fasteners')
+            self.assertEqual(str(saved_child.ParentLayerId), parent_id)
+            self.assertEqual(reopened.object_count(), 0)
+
+    def test_create_layer_refuses_duplicates_locked_hidden_parents_and_cancellation(self):
+        self.w.modeling_exchange('modeling_mode', DOC, mode='build')
+        # Duplicate root sibling name is refused without mutating layers or Undo.
+        token, descriptor = self.stage([
+            step('dup_default', dict(op='create_layer', name='default', parent_id=None, color=None))
+        ])
+        result = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+        self.w.record_results(token, [result], DOC)
+        self.assertTrue(result['is_error'])
+        self.assertEqual(result['output']['reason'], 'duplicate_layer_name')
+        self.assertEqual(len(self.m.file.Layers), 1)
+        self.assertFalse(self.ctx.undo.can_undo)
+
+        # Create a locked parent and a hidden parent fixture.
+        self.ctx.undo.begin('Owned parent fixtures')
+        locked_idx = self.m.add_layer('LockedParent')
+        self.m.set_layer_locked(locked_idx, True)
+        hidden_idx = self.m.add_layer('HiddenParent')
+        self.m.set_layer_visible(hidden_idx, False)
+        self.ctx.undo.end()
+        locked_id = str(self.m.file.Layers[locked_idx].Id)
+        hidden_id = str(self.m.file.Layers[hidden_idx].Id)
+        layers_before = len(self.m.file.Layers)
+        undo_before = len(self.ctx.undo.undo_names())
+
+        for parent_id, expected_reason in [(locked_id, 'parent_layer_locked'), (hidden_id, 'parent_layer_hidden')]:
+            token, descriptor = self.stage([
+                step('blocked', dict(op='create_layer', name='Child', parent_id=parent_id, color=None))
+            ], continuation=True)
+            result = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+            self.w.record_results(token, [result], DOC)
+            self.assertTrue(result['is_error'])
+            self.assertEqual(result['output']['reason'], expected_reason)
+            self.assertEqual(len(self.m.file.Layers), layers_before)
+            self.assertEqual(len(self.ctx.undo.undo_names()), undo_before)
+
+        # Cancellation during preparing publishes nothing and opens no Undo record.
+        token, descriptor = self.stage([
+            step('cancelled', dict(op='create_layer', name='Cancelled', parent_id=None, color=None))
+        ], continuation=True)
+        job = ai_modeling.publish_steps(self.app, self.w, descriptor, DOC, lambda: None)
+        self.assertEqual(next(job)['phase'], 'preparing')
+        job.close()
+        self.w.invalidate()
+        self.assertEqual(len(self.m.file.Layers), layers_before)
+        self.assertEqual(len(self.ctx.undo.undo_names()), undo_before)
+
+    def test_create_group_explicit_uuids_undo_redo_save_and_rollback(self):
+        rows = self.apply([
+            step('a', dict(op='box', origin=[0, 0, 0], size=[2, 2, 2])),
+            step('b', dict(op='box', origin=[10, 0, 0], size=[2, 2, 2])),
+            step('c', dict(op='box', origin=[20, 0, 0], size=[2, 2, 2])),
+        ])
+        id_a, id_b, id_c = [row['object_id'] for row in rows]
+        self.assertEqual(len(self.m.file.Groups), 0)
+
+        # Create one group from explicit existing UUIDs (a, b); c stays ungrouped.
+        token, descriptor = self.stage([
+            step('grp', dict(op='create_group', object_ids=[id_a, id_b], name='Hull Pair'))
+        ], continuation=True)
+        result = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+        self.w.record_results(token, [result], DOC)
+        self.assertFalse(result['is_error'], result)
+        grp = result['output']['group']
+        self.assertEqual(grp['identity_scope'], 'stable_uuid_not_name_or_index')
+        self.assertEqual(grp['name'], 'Hull Pair')
+        self.assertEqual(grp['member_ids'], [id_a.lower(), id_b.lower()])
+        self.assertEqual(grp['member_count'], 2)
+        self.assertEqual(len(self.m.file.Groups), 1)
+        self.assertEqual(str(self.m.file.Groups[0].Id).lower(), grp['group_id'])
+        self.assertEqual(list(self.m.file.Objects.FindId(id_a).Attributes.GetGroupList2()), [0])
+        self.assertEqual(list(self.m.file.Objects.FindId(id_b).Attributes.GetGroupList2()), [0])
+        self.assertEqual(list(self.m.file.Objects.FindId(id_c).Attributes.GetGroupList2() or []), [])
+
+        # Undo restores both group table AND object memberships; Redo restores them.
+        self.assertEqual(len(self.ctx.undo.undo_names()), 2)
+        self.ctx.undo_last()
+        self.assertEqual(len(self.m.file.Groups), 0)
+        self.assertEqual(list(self.m.file.Objects.FindId(id_a).Attributes.GetGroupList2() or []), [])
+        self.assertEqual(list(self.m.file.Objects.FindId(id_b).Attributes.GetGroupList2() or []), [])
+        self.ctx.redo_last()
+        self.assertEqual(len(self.m.file.Groups), 1)
+        self.assertEqual(str(self.m.file.Groups[0].Id).lower(), grp['group_id'])
+        self.assertEqual(list(self.m.file.Objects.FindId(id_a).Attributes.GetGroupList2()), [0])
+        self.assertEqual(list(self.m.file.Objects.FindId(id_b).Attributes.GetGroupList2()), [0])
+
+        # Missing object UUID is refused with zero mutation and zero extra Undo records.
+        missing = '99999999-9999-4999-8999-999999999999'
+        token, descriptor = self.stage([
+            step('grp_missing', dict(op='create_group', object_ids=[id_a, missing], name=None))
+        ], continuation=True)
+        res_missing = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+        self.w.record_results(token, [res_missing], DOC)
+        self.assertTrue(res_missing['is_error'])
+        self.assertEqual(res_missing['output']['reason'], 'object_not_found')
+        self.assertIs(res_missing['output']['applied'], False)
+        self.assertTrue(res_missing['output']['rollback_confirmed'])
+        self.assertEqual(len(self.m.file.Groups), 1)
+        self.assertEqual(len(self.ctx.undo.undo_names()), 2)
+
+        # Duplicate explicit name is refused with zero mutation.
+        token, descriptor = self.stage([
+            step('grp_dup_name', dict(op='create_group', object_ids=[id_c], name='hull pair'))
+        ], continuation=True)
+        res_dup = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+        self.w.record_results(token, [res_dup], DOC)
+        self.assertTrue(res_dup['is_error'])
+        self.assertEqual(res_dup['output']['reason'], 'group_name_collision')
+        self.assertEqual(len(self.m.file.Groups), 1)
+
+        # Mid-publication failure rolls back both group table and object memberships.
+        real_exchange = self.w._exchange
+        def fail_receipt(payload):
+            if payload.get('op') == 'check_modeling_receipt':
+                raise base.ai.WorkflowUnavailable('modeling_group_unverified')
+            return real_exchange(payload)
+        token, descriptor = self.stage([
+            step('grp_rb', dict(op='create_group', object_ids=[id_c], name='Rollback Group'))
+        ], continuation=True)
+        with patch.object(self.w, '_exchange', side_effect=fail_receipt):
+            res_rb = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+        self.w.record_results(token, [res_rb], DOC)
+        self.assertTrue(res_rb['is_error'])
+        self.assertIs(res_rb['output']['applied'], False)
+        self.assertTrue(res_rb['output']['rollback_confirmed'])
+        self.assertEqual(len(self.m.file.Groups), 1)
+        self.assertEqual(list(self.m.file.Objects.FindId(id_c).Attributes.GetGroupList2() or []), [])
+        self.assertEqual(len(self.ctx.undo.undo_names()), 2)
+
+        # Save and reload preserves group identity, name, and memberships.
+        with tempfile.TemporaryDirectory(prefix='ai-group-') as folder:
+            path = str(Path(folder) / 'grouped.3dm')
+            self.assertTrue(self.m.save(path))
+            reopened = model.NarwhalModel.load(path)
+            self.assertEqual(len(reopened.file.Groups), 1)
+            self.assertEqual(str(reopened.file.Groups[0].Id).lower(), grp['group_id'])
+            self.assertEqual(reopened.file.Groups[0].Name, 'Hull Pair')
+            self.assertEqual(list(reopened.file.Objects.FindId(id_a).Attributes.GetGroupList2()), [0])
+            self.assertEqual(list(reopened.file.Objects.FindId(id_b).Attributes.GetGroupList2()), [0])
+            self.assertEqual(list(reopened.file.Objects.FindId(id_c).Attributes.GetGroupList2() or []), [])
+
+
+    def sparse_group_fixture(self):
+        for name in ('Deleted','Survivor','Last'):
+            g=r3.Group();g.Name=name;self.m.file.Groups.Add(g)
+        gids=[str(g.Id) for g in self.m.file.Groups]
+        a=r3.ObjectAttributes();a.AddToGroup(1);a.AddToGroup(2)
+        oid=str(self.m.file.Objects.AddPoint(r3.Point3d(1,2,3),a))
+        self.m.file.Groups.Delete(gids[0])
+        return oid,gids
+    def sparse_group_members(self,oid):return list(self.m.file.Objects.FindId(oid).Attributes.GetGroupList2() or [])
+    def test_sparse_create_undo_redo_save(self):
+        oid,gids=self.sparse_group_fixture()
+        baseline=self.m.group_records()
+        self.assertEqual([r['Index'] for r in baseline],[1,2])
+        self.apply([step('new',dict(op='create_group',name='New',object_ids=[oid]))])
+        self.assertEqual(self.sparse_group_members(oid),[1,2,3])
+        created=self.m.group_records()[-1]['Id']
+        self.assertEqual(len(self.ctx.undo.undo_names()),1)
+        self.ctx.undo_last()
+        self.assertEqual(self.m.group_records(),baseline)
+        self.assertEqual(self.sparse_group_members(oid),[1,2])
+        self.ctx.redo_last()
+        self.assertEqual(self.sparse_group_members(oid),[1,2,3])
+        self.assertEqual(self.m.group_records()[-1]['Id'],created)
+        with tempfile.TemporaryDirectory() as folder:
+            path=str(Path(folder)/'sparse.3dm');self.assertTrue(self.m.save(path))
+            fresh=r3.File3dm.Read(path)
+            by_slot={g.Index:str(g.Id) for g in fresh.Groups}
+            self.assertEqual([by_slot[i] for i in fresh.Objects.FindId(oid).Attributes.GetGroupList2()],[gids[1],gids[2],created])
+    def test_sparse_receipt_failure_rolls_back(self):
+        oid,_=self.sparse_group_fixture();before=self.m.group_records();members=self.sparse_group_members(oid)
+        self.w.modeling_exchange('modeling_mode',DOC,mode='build')
+        _,d=self.stage([step('new',dict(op='create_group',name=None,object_ids=[oid]))])
+        exchange=self.w._exchange
+        def fail(data):
+            if data.get('op')=='check_modeling_receipt':raise RuntimeError('injected receipt failure')
+            return exchange(data)
+        with patch.object(self.w,'_exchange',fail):result=ai_modeling.publish(self.app,self.w,d,DOC,lambda:None)
+        self.assertTrue(result['is_error']);self.assertTrue(result['output']['rollback_confirmed'])
+        self.assertEqual(self.m.group_records(),before);self.assertEqual(self.sparse_group_members(oid),members)
+        self.assertEqual(len(self.ctx.undo.undo_names()),0)
+        self.assertEqual(result['output']['before_revision']['fingerprint'],result['output']['after_revision']['fingerprint'])
+    def test_snapshot_failure_finishes_spent_ticket_without_mutation(self):
+        oid,_=self.sparse_group_fixture();before=self.m.file.Encode()
+        self.w.modeling_exchange('modeling_mode',DOC,mode='build')
+        _,d=self.stage([step('new',dict(op='create_group',name=None,object_ids=[oid]))])
+        with patch.object(self.m,'snapshot',side_effect=RuntimeError('injected snapshot failure')):
+            result=ai_modeling.publish(self.app,self.w,d,DOC,lambda:None)
+        self.assertTrue(result['is_error']);self.assertTrue(result['output']['rollback_confirmed'])
+        self.assertEqual(self.m.file.Encode(),before);self.assertEqual(len(self.ctx.undo.undo_names()),0)
+        again=self.w.modeling_exchange('modeling_result',DOC,ticket=d['ticket'])['result']
+        self.assertEqual(result,again)
+        with self.assertRaises(base.ai.WorkflowUnavailable):ai_modeling.publish(self.app,self.w,d,DOC,lambda:None)
+    def test_sparse_cancel_finishes_ticket(self):
+        oid,_=self.sparse_group_fixture();before=self.m.file.Encode()
+        self.w.modeling_exchange('modeling_mode',DOC,mode='build')
+        _,d=self.stage([step('new',dict(op='create_group',name=None,object_ids=[oid]))])
+        job=ai_modeling.publish_steps(self.app,self.w,d,DOC,lambda:None)
+        self.assertEqual(next(job)['phase'],'preparing');job.close()
+        result=self.w.modeling_exchange('modeling_result',DOC,ticket=d['ticket'])['result']
+        self.assertTrue(result['is_error']);self.assertTrue(result['output']['rollback_confirmed'])
+        self.assertEqual(result['output']['reason'],'modeling_cancelled')
+        self.assertEqual(self.m.file.Encode(),before);self.assertEqual(len(self.ctx.undo.undo_names()),0)
+        self.assertEqual(result['output']['before_revision'],result['output']['after_revision'])
+    def test_sparse_document_switch_finishes_without_replaying(self):
+        oid,_=self.sparse_group_fixture();before=self.m.file.Encode();old=self.m
+        self.w.modeling_exchange('modeling_mode',DOC,mode='build')
+        _,d=self.stage([step('new',dict(op='create_group',name=None,object_ids=[oid]))])
+        job=ai_modeling.publish_steps(self.app,self.w,d,DOC,lambda:None)
+        self.assertEqual(next(job)['phase'],'preparing')
+        self.app.model=model.NarwhalModel()
+        try:next(job)
+        except StopIteration as done:result=done.value
+        self.assertTrue(result['is_error']);self.assertEqual(old.file.Encode(),before)
+        self.assertTrue(result['output']['rollback_confirmed'])
+        self.assertEqual(len(self.app.model.file.Groups),0)
+
+
+    def test_sparse_success_revision_receipt_matches_actual_document(self):
+        oid,_=self.sparse_group_fixture();before=ai_modeling.context(self.app,DOC)
+        self.w.modeling_exchange('modeling_mode',DOC,mode='build')
+        _,d=self.stage([step('new',dict(op='create_group',name=None,object_ids=[oid]))])
+        result=ai_modeling.publish(self.app,self.w,d,DOC,lambda:None)
+        after=ai_modeling.context(self.app,DOC)
+        self.assertFalse(result['is_error'])
+        receipt=result['output']
+        self.assertEqual(receipt['before_revision']['fingerprint'],before['fingerprint'])
+        self.assertEqual(receipt['after_revision']['fingerprint'],after['fingerprint'])
+        self.assertNotEqual(before['fingerprint'],after['fingerprint'])
+        self.assertEqual(receipt['after_revision']['undo_top_serial'],self.ctx.undo.top_serial)
+        self.assertEqual(receipt['after_revision']['document_session'],DOC)
+
+
+
+    def test_sparse_callback_group_membership_survives_owned_rollback(self):
+        oid,_=self.sparse_group_fixture();self.w.modeling_exchange('modeling_mode',DOC,mode='build')
+        _,d=self.stage([step('new',dict(op='create_group',name='Owned',object_ids=[oid]))])
+        exchange=self.w._exchange;callback=[]
+        def fail(data):
+            if data.get('op')=='check_modeling_receipt':
+                g=r3.Group();g.Name='External';self.m.file.Groups.Add(g)
+                rec=self.m.group_records()[-1];callback.append(rec['Id'])
+                self.m.file.Objects.FindId(oid).Attributes.AddToGroup(rec['Index'])
+                raise RuntimeError('callback failure after external group edit')
+            return exchange(data)
+        with patch.object(self.w,'_exchange',fail):result=ai_modeling.publish(self.app,self.w,d,DOC,lambda:None)
+        self.assertTrue(result['is_error'])
+        records=self.m.group_records()
+        self.assertEqual([r['Name'] for r in records],['Survivor','Last','External'])
+        slots={r['Index']:r['Id'] for r in records}
+        self.assertEqual([slots[i] for i in self.sparse_group_members(oid)], [records[0]['Id'],records[1]['Id'],callback[0]])
+        self.assertIsNone(result['output']['applied'])
+        self.assertFalse(result['output']['rollback_confirmed'])
 
 
 def host_mutations():

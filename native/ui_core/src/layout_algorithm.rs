@@ -1,9 +1,7 @@
 //! Port of `narwhal3d/textfield.py` lines 165-271: the layout helpers for multi-line text
 //! (`_wrap_paragraph`, `wrap_spans`, `caret_xy`, `index_at`, `selection_rects`).
-//! RUST-PORTS-02 packet 2.
+//! RUST-PORTS-02 packet 2, extended for production host-substring metric qualification (#213).
 //!
-//! TEST-ONLY reuse for layout measurement-contract qualification. Not in the
-//! production ABI; no rasterizer, callbacks across FFI, or replay protocol.
 //! This module does not depend on `textfield_model.rs`: its inputs are plain code points,
 //! spans and a measure callback.
 //!
@@ -15,7 +13,7 @@
 //! substrings, in a specific order. This port makes the same calls in the same order, so a
 //! stateful or non-additive measure gives the same result. Widths are NOT assumed to be
 //! additive: kerning makes `measure("AV") != measure("A") + measure("V")`. Caching
-//! requires an additional purity/epoch contract; public Python callbacks have none.
+//! requires an additional purity/epoch contract (enforced by `text_metrics.rs`).
 //!
 //! Errors (the reference raises or never returns; these are not silently changed):
 //! * `NoSpans`: `caret_xy` and `index_at` index `spans[line]` on an empty list (`IndexError`).
@@ -24,6 +22,7 @@
 //! * `NoProgress`: non-empty paragraph exhausted while measure("") exceeds width.
 //!   The current Python implementation also explicitly refuses this case, rather
 //!   than the historical infinite loop. No fallback or measurement restart is used.
+//! * `MetricFailed`: host substring measurement failed or returned a non-finite width.
 //!
 //! `line_height` (the last parameter of the reference `caret_xy`) is never read there, so it is
 //! not a parameter here. The adapter must ignore it, whatever its Python type.
@@ -39,6 +38,7 @@ pub enum LayoutError {
     NoSpans,
     IndexOutOfRange,
     NoProgress,
+    MetricFailed,
 }
 
 /// Python `lo if v < lo else hi if v > hi else v`, with no assumption that `lo <= hi`.
@@ -84,7 +84,7 @@ fn rstrip_spaces(s: &[u32]) -> &[u32] {
 }
 
 /// `_wrap_paragraph`: append the visual lines of `text[p0:p1]` (no newline inside) to `out`.
-fn wrap_paragraph<F: FnMut(&[u32]) -> f64>(
+fn try_wrap_paragraph<F: FnMut(&[u32]) -> Result<f64, LayoutError>>(
     text: &[u32],
     p0: i64,
     p1: i64,
@@ -94,7 +94,7 @@ fn wrap_paragraph<F: FnMut(&[u32]) -> f64>(
 ) -> Result<(), LayoutError> {
     let mut start = p0;
     loop {
-        if measure(rstrip_spaces(py_slice(text, start, p1))) <= width {
+        if measure(rstrip_spaces(py_slice(text, start, p1)))? <= width {
             out.push((start, p1));
             return Ok(());
         }
@@ -105,7 +105,7 @@ fn wrap_paragraph<F: FnMut(&[u32]) -> f64>(
         let mut best: Option<i64> = None;
         for j in (start + 1)..p1 {
             if text[(j - 1) as usize] == SPACE && text[j as usize] != SPACE {
-                if measure(rstrip_spaces(py_slice(text, start, j))) <= width {
+                if measure(rstrip_spaces(py_slice(text, start, j)))? <= width {
                     best = Some(j);
                 } else {
                     break;
@@ -118,7 +118,7 @@ fn wrap_paragraph<F: FnMut(&[u32]) -> f64>(
             None => {
                 let mut b = start + 1;
                 for k in (start + 2)..=p1 {
-                    if measure(py_slice(text, start, k)) <= width {
+                    if measure(py_slice(text, start, k))? <= width {
                         b = k;
                     } else {
                         break;
@@ -132,9 +132,10 @@ fn wrap_paragraph<F: FnMut(&[u32]) -> f64>(
     }
 }
 
-/// Visual lines of `text` as `(start, end)` spans wrapped to `width`. Paragraphs split on
-/// `\n`, which belongs to no span. Empty text gives `[(0, 0)]`; an empty paragraph gives `(i, i)`.
-pub fn wrap_spans<F: FnMut(&[u32]) -> f64>(
+/// Visual lines of `text` as `(start, end)` spans wrapped to `width` with fallible measurement.
+/// Paragraphs split on `\n`, which belongs to no span. Empty text gives `[(0, 0)]`; an empty
+/// paragraph gives `(i, i)`.
+pub fn try_wrap_spans<F: FnMut(&[u32]) -> Result<f64, LayoutError>>(
     text: &[u32],
     width: f64,
     measure: &mut F,
@@ -150,7 +151,7 @@ pub fn wrap_spans<F: FnMut(&[u32]) -> f64>(
         if p1 == p0 {
             spans.push((p0, p0));
         } else {
-            wrap_paragraph(text, p0, p1, width, measure, &mut spans)?;
+            try_wrap_paragraph(text, p0, p1, width, measure, &mut spans)?;
         }
         match nl {
             None => return Ok(spans),
@@ -159,8 +160,19 @@ pub fn wrap_spans<F: FnMut(&[u32]) -> f64>(
     }
 }
 
-/// `(x, line)` of the caret at `index`. The caret goes on the last line whose start <= index.
-pub fn caret_xy<F: FnMut(&[u32]) -> f64>(
+/// Infallible convenience wrapper around [`try_wrap_spans`].
+#[cfg(test)]
+pub fn wrap_spans<F: FnMut(&[u32]) -> f64>(
+    text: &[u32],
+    width: f64,
+    measure: &mut F,
+) -> Result<Vec<Span>, LayoutError> {
+    try_wrap_spans(text, width, &mut |s| Ok(measure(s)))
+}
+
+/// `(x, line)` of the caret at `index` with fallible measurement. The caret goes on the last
+/// line whose `start <= index`.
+pub fn try_caret_xy<F: FnMut(&[u32]) -> Result<f64, LayoutError>>(
     spans: &[Span],
     text: &[u32],
     index: i64,
@@ -176,13 +188,25 @@ pub fn caret_xy<F: FnMut(&[u32]) -> f64>(
         }
     }
     let &(start, end) = spans.get(line).ok_or(LayoutError::NoSpans)?;
-    Ok((measure(py_slice(text, start, end.min(index))), line))
+    Ok((measure(py_slice(text, start, end.min(index)))?, line))
 }
 
-/// Text index whose boundary is nearest pixel `x` on visual `line`. The line index is clamped
-/// to the valid range. Ties go to the earlier index. On a soft-wrapped line the line's end
-/// index is excluded, because `caret_xy` draws that index at the start of the next line.
-pub fn index_at<F: FnMut(&[u32]) -> f64>(
+/// Infallible convenience wrapper around [`try_caret_xy`].
+#[cfg(test)]
+pub fn caret_xy<F: FnMut(&[u32]) -> f64>(
+    spans: &[Span],
+    text: &[u32],
+    index: i64,
+    measure: &mut F,
+) -> Result<(f64, usize), LayoutError> {
+    try_caret_xy(spans, text, index, &mut |s| Ok(measure(s)))
+}
+
+/// Text index whose boundary is nearest pixel `x` on visual `line` with fallible measurement.
+/// The line index is clamped to the valid range. Ties go to the earlier index. On a soft-wrapped
+/// line the line's end index is excluded, because `caret_xy` draws that index at the start of
+/// the next line.
+pub fn try_index_at<F: FnMut(&[u32]) -> Result<f64, LayoutError>>(
     spans: &[Span],
     text: &[u32],
     x: f64,
@@ -201,13 +225,25 @@ pub fn index_at<F: FnMut(&[u32]) -> f64>(
     let mut best = start;
     let mut best_d: Option<f64> = None;
     for k in start..=last {
-        let d = (measure(py_slice(text, start, k)) - x).abs();
+        let d = (measure(py_slice(text, start, k))? - x).abs();
         if best_d.is_none_or(|bd| d < bd) {
             best = k;
             best_d = Some(d);
         }
     }
     Ok(best)
+}
+
+/// Infallible convenience wrapper around [`try_index_at`].
+#[cfg(test)]
+pub fn index_at<F: FnMut(&[u32]) -> f64>(
+    spans: &[Span],
+    text: &[u32],
+    x: f64,
+    line: i64,
+    measure: &mut F,
+) -> Result<i64, LayoutError> {
+    try_index_at(spans, text, x, line, &mut |s| Ok(measure(s)))
 }
 
 #[test]
@@ -232,10 +268,11 @@ fn nearest_boundary_keeps_first_tie_and_nan() {
     }
 }
 
-/// Highlight rectangles `(line_number, x0, x1)`, one per visual line touched by `sel`.
-/// `sel` is `None` for no selection. A line whose only selected character is its trailing
-/// `\n` (including an empty paragraph inside the selection) gets a zero-width rect.
-pub fn selection_rects<F: FnMut(&[u32]) -> f64>(
+/// Highlight rectangles `(line_number, x0, x1)`, one per visual line touched by `sel`,
+/// with fallible measurement. `sel` is `None` for no selection. A line whose only selected
+/// character is its trailing `\n` (including an empty paragraph inside the selection) gets a
+/// zero-width rect.
+pub fn try_selection_rects<F: FnMut(&[u32]) -> Result<f64, LayoutError>>(
     spans: &[Span],
     text: &[u32],
     sel: Option<(i64, i64)>,
@@ -260,10 +297,21 @@ pub fn selection_rects<F: FnMut(&[u32]) -> f64>(
         if a < b || newline_selected {
             let a = a.min(end);
             let b = a.max(b);
-            let x0 = measure(py_slice(text, start, a));
-            let x1 = measure(py_slice(text, start, b));
+            let x0 = measure(py_slice(text, start, a))?;
+            let x1 = measure(py_slice(text, start, b))?;
             rects.push((i, x0, x1));
         }
     }
     Ok(rects)
+}
+
+/// Infallible convenience wrapper around [`try_selection_rects`].
+#[cfg(test)]
+pub fn selection_rects<F: FnMut(&[u32]) -> f64>(
+    spans: &[Span],
+    text: &[u32],
+    sel: Option<(i64, i64)>,
+    measure: &mut F,
+) -> Result<Vec<(usize, f64, f64)>, LayoutError> {
+    try_selection_rects(spans, text, sel, &mut |s| Ok(measure(s)))
 }
