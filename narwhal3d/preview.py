@@ -1358,23 +1358,24 @@ def preview_coil(args, cursor, plane, cmd=None, spiral=False):
     return [[start, end], points]
 
 
-def preview_handlecurve(args, cursor, plane):
-    values=[tuple(value) for value in (args or []) if _is_point(value)]
-    if not values:return []
-    guides=[values+[tuple(cursor)]]
-    complete=values[:-1] if len(values)%2 else values
-    if len(complete)<4:return guides
-    anchors=complete[0::2];handles=complete[1::2];curve=[]
-    for i in range(len(anchors)-1):
-        a0,a1=anchors[i],anchors[i+1];h0,h1=handles[i],handles[i+1]
-        incoming=tuple(2*a1[k]-h1[k] for k in range(3))
-
-        for sample in range(17):
-            if i and sample==0:continue
-            t=sample/16;s=1-t
-            curve.append(tuple(s**3*a0[k]+3*s*s*t*h0[k]+3*s*t*t*incoming[k]+t**3*a1[k]
-                               for k in range(3)))
-    return guides+([curve] if curve else [])
+def preview_handlecurve(args, cursor, plane, cmd=None):
+    values = [tuple(float(c) for c in value) for value in (args or []) if _is_point(value)]
+    if not values:
+        return []
+    cursor_pt = tuple(float(c) for c in cursor)
+    guides = [values + [cursor_pt]]
+    persistent_close = bool(getattr(cmd, "opt", {}).get("PersistentClose", False))
+    try:
+        from . import handlecurve
+    except ImportError:  # loaded standalone (tests / probes)
+        import handlecurve
+    try:
+        curve = handlecurve.preview_polyline(
+            values, cursor=cursor_pt, persistent_close=persistent_close
+        )
+    except ValueError:
+        curve = []
+    return guides + ([curve] if curve else [])
 
 
 def _quadratic_preview(p0, p1, p2):
@@ -1645,7 +1646,6 @@ PREVIEWS = {
     # shares the preview because it uses the same builder.
     "curve": preview_curve,
     "interpcrv": preview_interpcrv,
-    "handlecurve": preview_handlecurve,
     "circle": preview_circle,
     "box": preview_box,
     "sphere": preview_sphere,
@@ -1692,6 +1692,7 @@ PREVIEWS_WITH_CMD = {
     "parabola3pt": preview_parabola3pt,
     "helix": preview_helix,
     "spiral": preview_spiral,
+    "handlecurve": preview_handlecurve,
 }
 
 

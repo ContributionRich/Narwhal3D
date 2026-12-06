@@ -3146,43 +3146,162 @@ class CurveCmd(Command):
 
 
 class HandleCurveCmd(Command):
-    """Draw chained illustration-style cubic Bézier handles as one C1 NURBS."""
-    name="HandleCurve";description="Draw a chained Bézier handle curve.";variable_points=True
-    options=(opts.Option("AutoClose",opts.TOGGLE,default=False,help="Close near the first point."),
-             opts.Option("PersistentClose",opts.MODE,help="Remain closed while adding points."),
-             opts.Option("Close",opts.MODE,help="Close the curve smoothly."),
-             opts.Option("Sharp",opts.MODE,help="Close with a kink."),
-             opts.Option("Undo",opts.MODE,help="Reverse the last pick."))
+    """Draw chained illustration-style cubic Bézier handles as one NURBS curve."""
+
+    name = "HandleCurve"
+    description = "Draw a chained Bézier handle curve."
+    variable_points = True
+    options = (
+        opts.Option("AutoClose", opts.TOGGLE, default=False,
+                    help="Close near the first point."),
+        opts.Option("PersistentClose", opts.TOGGLE, default=False,
+                    help="Remain closed while adding points."),
+        opts.Option("Close", opts.MODE, help="Close the curve smoothly."),
+        opts.Option("Sharp", opts.MODE, help="Close with a kink."),
+        opts.Option("Undo", opts.MODE, help="Reverse the last pick."),
+    )
+    _PROMPTS = ("Curve point:", "Handle location:", "Next curve point:")
+    _SEAM_NAMES = {0: "open", 1: "smooth", 2: "sharp"}
+
+    def active_modes(self):
+        return set()
+
     @property
     def prompt(self):
+        if self.pending_option is not None:
+            return super().prompt
         # MEASURED (research_preview_14 P39): "Curve point", "Handle location", "Next curve point".
-        base=("Curve point:" if not self.args else
-              "Handle location:" if len(self.args)%2 else "Next curve point:")
-        return opts.format_prompt(base,self.options,self.opt)
-    def _feed(self,text,ctx):
+        # OURS (#42 / #198): Close and Sharp appear only when >= 2 complete pairs exist.
+        prompt_kind, can_close, _ = handlecurve.query_state(
+            self.args,
+            auto_close=bool(self.opt.get("AutoClose", False)),
+            persistent_close=bool(self.opt.get("PersistentClose", False)),
+            auto_close_tol=0.01,
+        )
+        base = self._PROMPTS[prompt_kind]
+        visible = (
+            self.options
+            if can_close
+            else tuple(o for o in self.options if o.name not in ("Close", "Sharp"))
+        )
+        return opts.format_prompt(base, visible, self.opt)
+
+    def _commit_seam(self, ctx, seam_code, terminal=False):
+        seam = self._SEAM_NAMES[seam_code]
+        try:
+            curve = handlecurve.make_handle_curve(self.args, seam_mode=seam)
+        except ValueError as exc:
+            return f"HandleCurve: {exc}", terminal
+        _, display = ctx.add_geometry(curve, "HandleCurve")
+        if seam == "sharp":
+            return f"Created {display} (sharp closed cubic NURBS)", True
+        return f"Created {display} (C1 cubic NURBS)", True
+
+    def on_option_set(self, option, value, ctx):
+        if option.name == "PersistentClose":
+            rc, *_ = handlecurve.step_state(
+                self.args,
+                handlecurve.ACTION_TOGGLE_PERSISTENT_CLOSE,
+                auto_close=bool(self.opt.get("AutoClose", False)),
+                persistent_close=bool(value),
+                auto_close_tol=_document_tolerance(ctx),
+            )
+            if rc != 0:
+                self.opt["PersistentClose"] = False
+                return "HandleCurve: handle curve points must be finite", False
+        return None
+
+    def _feed(self, text, ctx):
         # OURS (#42) AutoClose: a new CURVE POINT within the document tolerance of the
-        # first one closes the curve exactly as Close does; that pick is not kept as an
-        # anchor, so the seam reuses the first anchor's handle and stays C1.
-        raw=(text or "").strip()
-        if (self.opt.get("AutoClose") and raw and self.pending_option is None
-                and len(self.args)>=4 and len(self.args)%2==0
-                and opts.match(raw,self.options,self.opt).status==opts.NONE):
-            try:pick=parse_point(raw,self._active_cplane(ctx),self._last_point())
-            except ValueError:pick=None
-            if pick is not None and math.dist(pick,self.args[0])<=_document_tolerance(ctx):
-                self._close=True;return self.execute(ctx)
-        return super()._feed(text,ctx)
-    def on_mode(self,name,ctx):
-        if name=="Undo":
-            if self.args:self.args.pop();return "HandleCurve: reversed last pick",False
-            return "HandleCurve: nothing to undo",False
-        if name=="Close":self._close=True;return self.execute(ctx)
-        if name in ("PersistentClose","Sharp"):return f"HandleCurve: {name} is not implemented yet",False
-        return super().on_mode(name,ctx)
-    def execute(self,ctx):
-        try:curve=handlecurve.make_handle_curve(self.args,getattr(self,"_close",False))
-        except ValueError as exc:return f"HandleCurve: {exc}",True
-        _,display=ctx.add_geometry(curve,"HandleCurve");return f"Created {display} (C1 cubic NURBS)",True
+        # first one closes the curve smoothly; that pick is not kept as an anchor.
+        raw = (text or "").strip()
+        if self.pending_option is not None:
+            return super()._feed(text, ctx)
+        if self.options and raw:
+            m = opts.match(raw, self.options, self.opt)
+            if m.status != opts.NONE:
+                return self._apply_option(m, ctx)
+        if not raw:
+            return self.execute(ctx)
+        try:
+            pick = self._parse("point", raw, ctx)
+        except ValueError as exc:
+            return str(exc), False
+        rc, _, _, _, done, commit_seam, keep_point = handlecurve.step_state(
+            self.args,
+            handlecurve.ACTION_PICK_POINT,
+            event_point=pick,
+            auto_close=bool(self.opt.get("AutoClose", False)),
+            persistent_close=bool(self.opt.get("PersistentClose", False)),
+            auto_close_tol=_document_tolerance(ctx),
+        )
+        if rc == -4:
+            return "HandleCurve: handle curve points must be finite", False
+        if rc == -2:
+            return "HandleCurve: too many points (limit 50,000 anchor/handle pairs)", False
+        if rc != 0:
+            return "HandleCurve: unable to record curve point", False
+        if keep_point:
+            self.args.append(pick)
+        if done:
+            return self._commit_seam(ctx, commit_seam)
+        return None, False
+
+    def on_mode(self, name, ctx):
+        if name == "Undo":
+            rc, *_ = handlecurve.step_state(
+                self.args,
+                handlecurve.ACTION_UNDO,
+                auto_close=bool(self.opt.get("AutoClose", False)),
+                persistent_close=bool(self.opt.get("PersistentClose", False)),
+                auto_close_tol=_document_tolerance(ctx),
+            )
+            if rc == -8:
+                return "HandleCurve: nothing to undo", False
+            self.args.pop()
+            return "HandleCurve: reversed last pick", False
+        if name in ("Close", "Sharp"):
+            action = (
+                handlecurve.ACTION_SHARP if name == "Sharp"
+                else handlecurve.ACTION_CLOSE
+            )
+            rc, _, _, _, done, commit_seam, _ = handlecurve.step_state(
+                self.args,
+                action,
+                auto_close=bool(self.opt.get("AutoClose", False)),
+                persistent_close=bool(self.opt.get("PersistentClose", False)),
+                auto_close_tol=_document_tolerance(ctx),
+            )
+            if rc == -6:
+                return "HandleCurve: pick a handle for every curve point before closing", done
+            if rc == -7:
+                return f"HandleCurve: {name} needs at least 2 curve point/handle pairs", done
+            if rc == -5:
+                return "HandleCurve: closing span is degenerate", done
+            if rc == -4:
+                return "HandleCurve: handle curve points must be finite", done
+            if rc == 0 and done:
+                return self._commit_seam(ctx, commit_seam, terminal=False)
+            return f"HandleCurve: {name} failed", done
+        return super().on_mode(name, ctx)
+
+    def execute(self, ctx):
+        rc, _, _, _, done, commit_seam, _ = handlecurve.step_state(
+            self.args,
+            handlecurve.ACTION_ENTER,
+            auto_close=bool(self.opt.get("AutoClose", False)),
+            persistent_close=bool(self.opt.get("PersistentClose", False)),
+            auto_close_tol=_document_tolerance(ctx),
+        )
+        if rc == -6:
+            return "HandleCurve: pick a handle for every curve point", done
+        if rc == -7:
+            return "HandleCurve: at least two curve points are required", done
+        if rc == -4:
+            return "HandleCurve: handle curve points must be finite", done
+        if rc == 0 and done:
+            return self._commit_seam(ctx, commit_seam, terminal=True)
+        return "HandleCurve: invalid input", True
 
 
 class InterpCrvCmd(Command):

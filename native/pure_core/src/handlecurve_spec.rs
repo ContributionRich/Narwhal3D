@@ -1472,16 +1472,16 @@ mod tests {
         pairs.iter().flat_map(|p| [p.anchor, p.handle]).collect()
     }
 
-    /// Assert spec `build_control_net` equals `plan_handle_curve` bit for bit.
+    /// Assert spec `build_control_net` equals `plan_handle_curve_with_mode` bit for bit.
     fn assert_matches_plan(pairs: &[AnchorHandle], mode: SeamMode) {
-        let closed = match mode {
-            SeamMode::Open => false,
-            SeamMode::SmoothClosed => true,
-            SeamMode::SharpClosed => unreachable!("Sharp has no #250 counterpart"),
+        let plan_mode = match mode {
+            SeamMode::Open => crate::handlecurve::HandleCurveSeamMode::Open,
+            SeamMode::SmoothClosed => crate::handlecurve::HandleCurveSeamMode::SmoothClosed,
+            SeamMode::SharpClosed => crate::handlecurve::HandleCurveSeamMode::SharpClosed,
         };
         let spec = build_control_net(pairs, mode).expect("spec builds");
-        let plan =
-            crate::handlecurve::plan_handle_curve(&flatten(pairs), closed).expect("plan builds");
+        let plan = crate::handlecurve::plan_handle_curve_with_mode(&flatten(pairs), plan_mode)
+            .expect("plan builds");
         assert_eq!(spec.span_count, plan.segments);
         let spec_controls: Vec<u64> = spec
             .controls
@@ -1519,7 +1519,11 @@ mod tests {
                 handle: [1.3, 0.9, 0.1],
             },
         ];
-        for mode in [SeamMode::Open, SeamMode::SmoothClosed] {
+        for mode in [
+            SeamMode::Open,
+            SeamMode::SmoothClosed,
+            SeamMode::SharpClosed,
+        ] {
             assert_matches_plan(&ulp_case, mode);
         }
 
@@ -1544,7 +1548,11 @@ mod tests {
                     handle: [coord(), coord(), coord()],
                 })
                 .collect();
-            for mode in [SeamMode::Open, SeamMode::SmoothClosed] {
+            for mode in [
+                SeamMode::Open,
+                SeamMode::SmoothClosed,
+                SeamMode::SharpClosed,
+            ] {
                 assert_matches_plan(&pairs, mode);
             }
         }
