@@ -140,6 +140,10 @@ pub struct Conversation {
     review_clock: crate::approval_lifecycle::Clock,
     plan_draft: crate::plan_review::Store,
     staged_proposal_calls: HashSet<String>,
+    user_intents: Vec<String>,
+    omitted_intents: usize,
+    retained_committed_objects: Vec<crate::resume_capsule::CommittedObject>,
+    retained_receipts: Vec<crate::resume_capsule::ReceiptProvenance>,
     #[cfg(test)]
     fixture_primitives: bool,
 }
@@ -177,6 +181,10 @@ impl Conversation {
             review_clock: crate::approval_lifecycle::Clock::default(),
             plan_draft: crate::plan_review::Store::default(),
             staged_proposal_calls: HashSet::new(),
+            user_intents: Vec::new(),
+            omitted_intents: 0,
+            retained_committed_objects: Vec::new(),
+            retained_receipts: Vec::new(),
             #[cfg(test)]
             fixture_primitives: false,
         })
@@ -194,6 +202,10 @@ impl Conversation {
         self.verification = crate::verification::Evidence::default();
         self.used_call_ids.clear();
         self.staged_proposal_calls.clear();
+        self.user_intents.clear();
+        self.omitted_intents = 0;
+        self.retained_committed_objects.clear();
+        self.retained_receipts.clear();
         self.proposals.clear();
         self.box_gate.clear();
         self.modeling.clear();
@@ -211,7 +223,48 @@ impl Conversation {
         self.reported_tokens = 0;
         Ok(json!({"status":"reset","generation":self.generation}))
     }
+    fn archive_gate_provenance(&mut self) {
+        let modeling = self.modeling.capsule_snapshot();
+        let (box_objects, box_receipts) = self.verification.capsule_receipts();
+        let (export_receipts, _) = self.exports.capsule_exports();
+        for obj in modeling.committed_objects.into_iter().chain(box_objects) {
+            if let Some(existing) = self
+                .retained_committed_objects
+                .iter_mut()
+                .find(|cur| cur.object_id.eq_ignore_ascii_case(&obj.object_id))
+            {
+                *existing = obj;
+            } else {
+                self.retained_committed_objects.push(obj);
+            }
+        }
+        if self.retained_committed_objects.len() > crate::resume_capsule::MAX_COMMITTED_OBJECTS {
+            let drop_count = self.retained_committed_objects.len()
+                - crate::resume_capsule::MAX_COMMITTED_OBJECTS;
+            self.retained_committed_objects.drain(..drop_count);
+        }
+        for receipt in modeling
+            .receipts
+            .into_iter()
+            .chain(box_receipts)
+            .chain(export_receipts)
+        {
+            if !self
+                .retained_receipts
+                .iter()
+                .any(|cur| cur.source == receipt.source && cur.call_id == receipt.call_id)
+            {
+                self.retained_receipts.push(receipt);
+            }
+        }
+        if self.retained_receipts.len() > crate::resume_capsule::MAX_RECEIPTS {
+            let drop_count = self.retained_receipts.len() - crate::resume_capsule::MAX_RECEIPTS;
+            self.retained_receipts.drain(..drop_count);
+        }
+    }
     fn abandon_turn(&mut self) {
+        // Preserve confirmed publication provenance before clearing exchange-scoped gates.
+        self.archive_gate_provenance();
         self.plan_draft = crate::plan_review::Store::default();
         self.review_book.invalidate_all();
         self.primitive_gate.clear();
@@ -295,6 +348,12 @@ impl Conversation {
             return Err("invalid_budget");
         }
         let fresh_user_turn = text.is_some();
+        let captured_intent = text.as_deref().and_then(|request| {
+            crate::resume_capsule::sanitize_bounded_text(
+                request,
+                crate::resume_capsule::MAX_INTENT_BYTES,
+            )
+        });
         if let Some(ref request) = text {
             self.modeling.request_intent(request);
         }
@@ -371,6 +430,15 @@ impl Conversation {
         });
         self.history = history;
         if fresh_user_turn {
+            // Preserve confirmed box provenance across turns while keeping turn-local narwhal_verify reset.
+            self.archive_gate_provenance();
+            if let Some(intent) = captured_intent {
+                if self.user_intents.len() >= crate::resume_capsule::MAX_INTENT_ITEMS {
+                    self.user_intents.remove(0);
+                    self.omitted_intents = self.omitted_intents.saturating_add(1);
+                }
+                self.user_intents.push(intent);
+            }
             self.provider_retries_spent = 0;
             self.review_book.invalidate_all();
             self.primitive_gate.clear();
@@ -1398,6 +1466,218 @@ impl Conversation {
         self.calls = None;
         Ok(json!({"status":"tool_results_recorded","count":results.len()}))
     }
+
+    /// Export a bounded, authority-free resume capsule capturing user intent,
+    /// committed object UUIDs, receipt provenance, unresolved work, and spent
+    /// call IDs. Never includes credentials, live tickets, image consent, or
+    /// Build authority.
+    pub fn export_resume_capsule(
+        &self,
+        document_fingerprint: Option<String>,
+        units: Option<String>,
+        undo_top_serial: Option<u64>,
+        unresolved_notes: Vec<String>,
+    ) -> Result<crate::resume_capsule::ResumeCapsule, &'static str> {
+        use crate::resume_capsule::{
+            CommittedObject, DocumentAnchor, MAX_COMMITTED_OBJECTS, MAX_RECEIPTS,
+            MAX_SPENT_CALL_IDS, MAX_SUMMARY_BYTES, MAX_UNRESOLVED_ITEMS, ReceiptProvenance,
+            ResumeCapsule, SCHEMA, UnresolvedItem, UnresolvedKind, VERSION, sanitize_bounded_text,
+        };
+        let modeling = self.modeling.capsule_snapshot();
+        let (box_objects, box_receipts) = self.verification.capsule_receipts();
+        let (export_receipts, export_unresolved) = self.exports.capsule_exports();
+
+        let document = DocumentAnchor {
+            document_context: self.binding.document_context.clone(),
+            document_fingerprint: document_fingerprint.or(modeling.latest_fingerprint),
+            units: units.or(modeling.latest_units),
+            undo_top_serial: undo_top_serial.or(modeling.latest_undo_serial),
+        };
+
+        let mut committed_objects: Vec<CommittedObject> = self.retained_committed_objects.clone();
+        for obj in modeling.committed_objects.into_iter().chain(box_objects) {
+            if let Some(existing) = committed_objects
+                .iter_mut()
+                .find(|cur| cur.object_id.eq_ignore_ascii_case(&obj.object_id))
+            {
+                *existing = obj;
+            } else {
+                committed_objects.push(obj);
+            }
+        }
+        if committed_objects.len() > MAX_COMMITTED_OBJECTS {
+            let drop_count = committed_objects.len() - MAX_COMMITTED_OBJECTS;
+            committed_objects.drain(..drop_count);
+        }
+
+        let mut receipts: Vec<ReceiptProvenance> = Vec::new();
+        let mut seen_receipt_ids = HashSet::new();
+        for receipt in self
+            .retained_receipts
+            .iter()
+            .cloned()
+            .chain(modeling.receipts)
+            .chain(box_receipts)
+            .chain(export_receipts)
+        {
+            if seen_receipt_ids.insert((receipt.source, receipt.call_id.clone())) {
+                receipts.push(receipt);
+            }
+        }
+        if receipts.len() > MAX_RECEIPTS {
+            let drop_count = receipts.len() - MAX_RECEIPTS;
+            receipts.drain(..drop_count);
+        }
+
+        let mut unresolved_work: Vec<UnresolvedItem> = Vec::new();
+        if self.pending.is_some() || self.calls.is_some() {
+            unresolved_work.push(UnresolvedItem {
+                kind: UnresolvedKind::PendingToolCalls,
+                summary:
+                    "In-flight provider turn or tool calls did not complete; re-read document and continue freshly."
+                        .into(),
+                related_call_id: None,
+            });
+        }
+        for call_id in modeling.pending_review_call_ids {
+            if unresolved_work.len() >= MAX_UNRESOLVED_ITEMS {
+                break;
+            }
+            unresolved_work.push(UnresolvedItem {
+                kind: UnresolvedKind::PendingModelingReview,
+                summary:
+                    "A modeling batch was awaiting review or publication; re-read document and re-propose for fresh approval."
+                        .into(),
+                related_call_id: Some(call_id),
+            });
+        }
+        for item in export_unresolved {
+            if unresolved_work.len() >= MAX_UNRESOLVED_ITEMS {
+                break;
+            }
+            unresolved_work.push(item);
+        }
+        for call_id in self.modeling_failures.keys() {
+            if unresolved_work.len() >= MAX_UNRESOLVED_ITEMS {
+                break;
+            }
+            unresolved_work.push(UnresolvedItem {
+                kind: UnresolvedKind::FailedModelingCall,
+                summary:
+                    "A previous modeling call was rejected; inspect current document and issue a corrected new call."
+                        .into(),
+                related_call_id: Some(call_id.clone()),
+            });
+        }
+        if self.plan_draft.state().is_ok() && unresolved_work.len() < MAX_UNRESOLVED_ITEMS {
+            unresolved_work.push(UnresolvedItem {
+                kind: UnresolvedKind::PlanDraft,
+                summary:
+                    "A plan draft existed prior to resume; plan review never authorizes execution."
+                        .into(),
+                related_call_id: None,
+            });
+        }
+        for note in unresolved_notes {
+            if unresolved_work.len() >= MAX_UNRESOLVED_ITEMS {
+                break;
+            }
+            if let Some(summary) = sanitize_bounded_text(&note, MAX_SUMMARY_BYTES) {
+                unresolved_work.push(UnresolvedItem {
+                    kind: UnresolvedKind::UserFollowUp,
+                    summary,
+                    related_call_id: None,
+                });
+            }
+        }
+
+        let mut spent_set: std::collections::BTreeSet<String> =
+            self.used_call_ids.iter().cloned().collect();
+        for receipt in &receipts {
+            spent_set.insert(receipt.call_id.clone());
+        }
+        for obj in &committed_objects {
+            spent_set.insert(obj.call_id.clone());
+        }
+        let spent_call_ids: Vec<String> = spent_set.into_iter().collect();
+        if spent_call_ids.len() > MAX_SPENT_CALL_IDS {
+            return Err("capsule_spent_calls_budget");
+        }
+
+        let capsule = ResumeCapsule {
+            schema: SCHEMA.into(),
+            version: VERSION,
+            document,
+            user_intent: self.user_intents.clone(),
+            omitted_intents: self.omitted_intents,
+            committed_objects,
+            receipts,
+            unresolved_work,
+            spent_call_ids,
+            authority_carried: false,
+            requires_current_reads: true,
+            requires_fresh_authority: true,
+        };
+        capsule.validate()?;
+        Ok(capsule)
+    }
+
+    /// Resume a conversation from a validated, authority-free capsule against
+    /// a freshly read trusted-host document snapshot. Refuses stale/changed
+    /// documents, missing committed objects, unverified reads, and busy state.
+    /// Always resets to Review mode with no carried tickets or image consent,
+    /// and seeds spent call IDs so prior calls cannot be replayed.
+    pub fn resume_from_capsule(
+        &mut self,
+        binding: Binding,
+        capsule: crate::resume_capsule::ResumeCapsule,
+        current: crate::resume_capsule::ResumeDocumentState,
+    ) -> Result<Value, &'static str> {
+        if self.pending.is_some()
+            || self.calls.is_some()
+            || self.modeling.has_in_flight()
+            || self.exports.has_in_flight()
+        {
+            return Err("resume_busy");
+        }
+        binding.validate()?;
+        if !binding.allow_reads || !binding.config.include_selection {
+            return Err("resume_reads_not_authorized");
+        }
+        if current.document_context != binding.document_context {
+            return Err("resume_document_context_mismatch");
+        }
+        capsule.validate_for_resume(&current)?;
+
+        let summary_message = capsule.prompt_summary_message();
+        let summary_bytes = serde_json::to_vec(&summary_message)
+            .map_err(|_| "context_budget")?
+            .len();
+        if summary_bytes > MAX_CONTEXT {
+            return Err("context_budget");
+        }
+
+        self.rebind(binding)?;
+        self.used_call_ids.extend(capsule.all_spent_call_ids());
+        self.user_intents = capsule.user_intent.clone();
+        self.omitted_intents = capsule.omitted_intents;
+        self.retained_committed_objects = capsule.committed_objects.clone();
+        self.retained_receipts = capsule.receipts.clone();
+        self.history.push(summary_message);
+
+        Ok(json!({
+            "status": "resumed",
+            "generation": self.generation,
+            "authority_carried": false,
+            "modeling_mode": "review",
+            "requires_current_reads": true,
+            "requires_fresh_authority": true,
+            "committed_objects": capsule.committed_objects.len(),
+            "receipts": capsule.receipts.len(),
+            "unresolved_work": capsule.unresolved_work.len(),
+            "spent_call_ids": self.used_call_ids.len(),
+        }))
+    }
 }
 
 #[derive(Deserialize)]
@@ -1574,6 +1854,18 @@ pub enum Input {
         binding: Binding,
         ticket: crate::plan_review::Ticket,
         plan: crate::plan::Plan,
+    },
+    ExportResumeCapsule {
+        document_fingerprint: Option<String>,
+        units: Option<String>,
+        undo_top_serial: Option<u64>,
+        #[serde(default)]
+        unresolved_notes: Vec<String>,
+    },
+    ResumeFromCapsule {
+        binding: Binding,
+        capsule_json: String,
+        current: crate::resume_capsule::ResumeDocumentState,
     },
     CheckPrimitiveGeometry {
         arguments: crate::primitives::Arguments,

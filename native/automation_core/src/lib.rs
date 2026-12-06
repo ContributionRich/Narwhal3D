@@ -16,6 +16,7 @@ pub mod plan_review;
 pub mod plan_schema;
 pub mod primitives;
 pub mod provider;
+pub mod resume_capsule;
 pub mod verification;
 pub mod visual;
 pub mod workspace;
@@ -318,6 +319,35 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             binding,
             plan,
         } => conversation.revise_plan_draft(ticket, binding, plan),
+        Input::ExportResumeCapsule {
+            document_fingerprint,
+            units,
+            undo_top_serial,
+            unresolved_notes,
+        } => conversation
+            .export_resume_capsule(
+                document_fingerprint,
+                units,
+                undo_top_serial,
+                unresolved_notes,
+            )
+            .and_then(|capsule| {
+                let capsule_json = capsule.to_json()?;
+                Ok(json!({
+                    "status": "resume_capsule",
+                    "capsule": capsule,
+                    "capsule_json": capsule_json,
+                    "authority_carried": false,
+                    "requires_current_reads": true,
+                    "requires_fresh_authority": true
+                }))
+            }),
+        Input::ResumeFromCapsule {
+            binding,
+            capsule_json,
+            current,
+        } => resume_capsule::ResumeCapsule::parse_json(&capsule_json)
+            .and_then(|capsule| conversation.resume_from_capsule(binding, capsule, current)),
         Input::State => Ok(conversation.public_state()),
         Input::Poll => Ok(conversation.poll_timeout()),
         Input::Cancel => Ok(conversation.cancel()),

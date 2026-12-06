@@ -19,9 +19,14 @@ pub fn classify(code: &str) -> (&'static str, &'static str) {
         "authoritative_identity_unavailable" | "authoritative_selection_unavailable" => {
             ("unavailable_evidence", "choose_document_only_scope")
         }
-        "stale" | "stale_preconditions" | "box_context_stale" | "request_scope_changed" => {
-            ("stale_context", "refresh_scope")
-        }
+        "stale"
+        | "stale_preconditions"
+        | "box_context_stale"
+        | "request_scope_changed"
+        | "resume_document_changed"
+        | "resume_document_context_mismatch"
+        | "resume_committed_object_missing"
+        | "resume_current_read_required" => ("stale_context", "refresh_scope"),
         "cancelled" => ("cancelled", "fresh_request"),
         "timeout" => ("timeout", "fresh_request"),
         "turn_budget"
@@ -46,7 +51,10 @@ pub fn classify(code: &str) -> (&'static str, &'static str) {
         "tools_not_authorized"
         | "context_not_authorized"
         | "approval_required"
-        | "box_approval_required" => ("permission_denied", "request_consent"),
+        | "box_approval_required"
+        | "resume_reads_not_authorized"
+        | "capsule_authority_forbidden"
+        | "capsule_forbidden_field" => ("permission_denied", "request_consent"),
         "unsupported_tool"
         | "unsupported_response_block"
         | "unsupported_response_field"
@@ -143,6 +151,8 @@ fn operation(op: &str) -> bool {
             | "cancel"
             | "reset"
             | "compatible_short_reasoning"
+            | "export_resume_capsule"
+            | "resume_from_capsule"
     )
 }
 fn safe_code(code: &str) -> &'static str {
@@ -178,6 +188,13 @@ fn safe_code(code: &str) -> &'static str {
         "cancelled" => "cancelled",
         "stale" => "stale",
         "replayed_tool_call" => "replayed_tool_call",
+        "resume_document_changed" => "resume_document_changed",
+        "resume_document_context_mismatch" => "resume_document_context_mismatch",
+        "resume_committed_object_missing" => "resume_committed_object_missing",
+        "resume_current_read_required" => "resume_current_read_required",
+        "resume_reads_not_authorized" => "resume_reads_not_authorized",
+        "capsule_forbidden_field" => "capsule_forbidden_field",
+        "capsule_authority_forbidden" => "capsule_authority_forbidden",
         _ => "local_rejection",
     }
 }
@@ -254,6 +271,8 @@ impl Trace {
                     "modeling_rejected" => "modeling_rejected",
                     "visual_decision" => "visual_decision",
                     "compatible_short_reasoning" => "compatible_short_reasoning",
+                    "resume_capsule" => "resume_capsule",
+                    "resumed" => "resumed",
                     _ => "other",
                 };
                 let calls = value["response"]["tool_calls"].as_array();

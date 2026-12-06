@@ -985,6 +985,97 @@ impl Gate {
         }
         Ok(())
     }
+    pub(crate) fn has_in_flight(&self) -> bool {
+        self.records.values().any(|r| r.state != State::Finished)
+    }
+    pub(crate) fn capsule_snapshot(&self) -> ModelingCapsuleSnapshot {
+        let mut records: Vec<_> = self.records.values().collect();
+        records.sort_by_key(|r| r.ticket.serial);
+        let latest_context = records.last().map(|r| &r.context);
+        let mut committed_objects = Vec::new();
+        let mut receipts = Vec::new();
+        let mut pending_review_call_ids = Vec::new();
+        let mut latest_undo_serial: Option<u64> = None;
+        let mut any_mutation = false;
+        for record in records {
+            if record.state != State::Finished {
+                pending_review_call_ids.push(record.ticket.call_id.clone());
+                continue;
+            }
+            let Some(result) = &record.result else {
+                continue;
+            };
+            let undo_performed = !result.is_error && result.output["undo_performed"] == true;
+            let applied = !result.is_error && result.output["applied"] == true;
+            let undo_serial = result.output["undo_serial"].as_u64();
+            if applied && !undo_performed {
+                any_mutation = true;
+                latest_undo_serial = undo_serial;
+            } else if undo_performed {
+                any_mutation = true;
+                // Do not retain the popped serial after Undo; use a new post-Undo serial only if provided.
+                latest_undo_serial = undo_serial;
+            }
+            let mut object_ids = Vec::new();
+            if applied
+                && !undo_performed
+                && let Some(objects) = result.output["objects"].as_array()
+            {
+                for fact in objects {
+                    if let Some(id) = fact["object_id"]
+                        .as_str()
+                        .filter(|id| catalog::uuid(id))
+                        .map(str::to_ascii_lowercase)
+                    {
+                        if !object_ids.contains(&id) {
+                            object_ids.push(id.clone());
+                        }
+                        committed_objects.push(crate::resume_capsule::CommittedObject {
+                            object_id: id,
+                            call_id: record.ticket.call_id.clone(),
+                            step_id: fact["step"].as_str().map(str::to_owned),
+                            operation: "narwhal_model".into(),
+                            undo_serial,
+                        });
+                    }
+                }
+            } else if undo_performed {
+                let undone_serial = record.context.undo_top_serial;
+                committed_objects.retain(|obj| obj.undo_serial != Some(undone_serial));
+            }
+            receipts.push(crate::resume_capsule::ReceiptProvenance {
+                call_id: record.ticket.call_id.clone(),
+                tool: "narwhal_model".into(),
+                source: crate::resume_capsule::ReceiptSource::ModelingPublication,
+                applied,
+                undo_performed,
+                undo_serial,
+                object_ids,
+                confirmed: applied || undo_performed,
+            });
+        }
+        ModelingCapsuleSnapshot {
+            // Do not mix a pre-publication staged fingerprint with a post-publication undo serial.
+            latest_fingerprint: if any_mutation {
+                None
+            } else {
+                latest_context.map(|c| c.fingerprint.clone())
+            },
+            latest_units: latest_context.map(|c| c.units.clone()),
+            latest_undo_serial,
+            committed_objects,
+            receipts,
+            pending_review_call_ids,
+        }
+    }
+}
+pub(crate) struct ModelingCapsuleSnapshot {
+    pub latest_fingerprint: Option<String>,
+    pub latest_units: Option<String>,
+    pub latest_undo_serial: Option<u64>,
+    pub committed_objects: Vec<crate::resume_capsule::CommittedObject>,
+    pub receipts: Vec<crate::resume_capsule::ReceiptProvenance>,
+    pub pending_review_call_ids: Vec<String>,
 }
 pub fn check_planar_output(output: &Value) -> Result<(), &'static str> {
     let objects = output["objects"]
