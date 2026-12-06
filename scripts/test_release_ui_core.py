@@ -45,6 +45,10 @@ EXPORTS = (
     "narwhal_ui_glyph_abi", "narwhal_ui_glyph_batch", "narwhal_ui_glyph_bounds",
     "narwhal_ui_modal_abi", "narwhal_ui_modal_guard", "narwhal_ui_modal_plan",
     "narwhal_ui_route_abi", "narwhal_ui_route_console",
+    "narwhal_ui_text_caret_xy", "narwhal_ui_text_index_at", "narwhal_ui_text_layout_abi",
+    "narwhal_ui_text_metrics_create", "narwhal_ui_text_metrics_destroy",
+    "narwhal_ui_text_metrics_set_epoch", "narwhal_ui_text_metrics_stats",
+    "narwhal_ui_text_selection_rects", "narwhal_ui_text_wrap_spans",
 )
 IDENTITY = {"content_abi": 1, "editor_abi": 1, "popup_abi": 1, "state_bytes": 88,
             "transcript_abi": 1, "transcript_capabilities": 7,
@@ -154,6 +158,7 @@ def fake_library(editor=1, popup=1, missing=(), state_bytes=88, edit_status=0, r
     add_transcript_fixture(lib, transcript, capabilities, request_bytes, reply_bytes, transcript_fault)
     add_content_fixture(lib)
     lib.narwhal_ui_glyph_abi = lambda: 1
+    lib.narwhal_ui_text_layout_abi = lambda: 1
     for name in missing:
         delattr(lib, name)
     return lib
@@ -173,27 +178,27 @@ def execute_probe(command, **kwargs):
 
 def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capabilities=7, content=1):
     """Synthetic mapped PE32+ with distinct, nonoverlapping export tables/code."""
-    data = bytearray(0x2200)
+    data = bytearray(0x3200)
     data[:2] = b"MZ"
     struct.pack_into("<I", data, 0x3c, 0x80)
     data[0x80:0x84] = b"PE\0\0"
     struct.pack_into("<HHIIIHH", data, 0x84, 0x8664, 1, 0, 0, 0, 240, 0x2002)
     struct.pack_into("<H", data, 0x98, 0x20b)
     struct.pack_into("<I", data, 0x98 + 60, 0x200)
-    struct.pack_into("<IIII", data, 0x98 + 112, 0x1000, 0x400, 0x1800, 40)
-    struct.pack_into("<IIII", data, 0x188 + 8, 0x2000, 0x1000, 0x2000, 0x200)
+    struct.pack_into("<IIII", data, 0x98 + 112, 0x1000, 0x1300, 0x2800, 40)
+    struct.pack_into("<IIII", data, 0x188 + 8, 0x3000, 0x1000, 0x3000, 0x200)
     def at(rva):
         return rva - 0x1000 + 0x200
     symbols = [name for name in EXPORTS if name not in missing]
-    # Room for 32 exports: name pointers 0x1040, functions 0x10c0, ordinals 0x1140,
-    # 32-byte name strings from 0x1180, 16-byte code stubs from 0x1600 (< 0x1800).
-    assert len(symbols) <= 32 and max(map(len, symbols)) < 0x20
-    struct.pack_into("<IIIII", data, at(0x1000) + 20, len(symbols), len(symbols), 0x10c0, 0x1040, 0x1140)
+    # Room for 64 exports: name pointers 0x1040, functions 0x1140, ordinals 0x1240,
+    # 64-byte name strings from 0x1300, 16-byte code stubs from 0x2300 (< 0x2800).
+    assert len(symbols) <= 64 and max(map(len, symbols)) < 0x40
+    struct.pack_into("<IIIII", data, at(0x1000) + 20, len(symbols), len(symbols), 0x1140, 0x1040, 0x1240)
     for i, symbol in enumerate(symbols):
-        name_rva, function_rva = 0x1180 + i * 0x20, 0x1600 + i * 0x10
+        name_rva, function_rva = 0x1300 + i * 0x40, 0x2300 + i * 0x10
         struct.pack_into("<I", data, at(0x1040) + 4 * i, name_rva)
-        struct.pack_into("<I", data, at(0x10c0) + 4 * i, function_rva)
-        struct.pack_into("<H", data, at(0x1140) + 2 * i, i)
+        struct.pack_into("<I", data, at(0x1140) + 4 * i, function_rva)
+        struct.pack_into("<H", data, at(0x1240) + 2 * i, i)
         name = symbol.encode() + b"\0"
         data[at(name_rva):at(name_rva) + len(name)] = name
         value = {"narwhal_popup_abi": popup, "narwhal_transcript_abi": transcript,
@@ -201,9 +206,9 @@ def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capab
         data[at(function_rva):at(function_rva) + 6] = b"\xb8" + struct.pack("<I", value) + b"\xc3"
         if unknown and symbol == "narwhal_popup_abi":
             data[at(function_rva)] = 0x90
-    struct.pack_into("<IIIII", data, at(0x1800), 0x1840, 0, 0, 0x1880, 0x1840)
-    struct.pack_into("<QQ", data, at(0x1840), 0x18a0, 0)
-    for rva, value in ((0x1880, b"KERNEL32.dll\0"), (0x18a2, b"Sleep\0")):
+    struct.pack_into("<IIIII", data, at(0x2800), 0x2840, 0, 0, 0x2880, 0x2840)
+    struct.pack_into("<QQ", data, at(0x2840), 0x28a0, 0)
+    for rva, value in ((0x2880, b"KERNEL32.dll\0"), (0x28a2, b"Sleep\0")):
         data[at(rva):at(rva) + len(value)] = value
     return bytes(data)
 
@@ -383,7 +388,7 @@ class UiPackaging(unittest.TestCase):
                 put(source / name, (ROOT / name).read_bytes())
             put(binary / SO)
             receipt = source_receipt(binary, SO, source)
-            self.assertEqual(len(common.UI_CORE_REQUIRED_SOURCE), 50)
+            self.assertEqual(len(common.UI_CORE_REQUIRED_SOURCE), 52)
             for name in common.UI_CORE_REQUIRED_SOURCE:
                 path = source / "native/ui_core" / name
                 data = path.read_bytes()
