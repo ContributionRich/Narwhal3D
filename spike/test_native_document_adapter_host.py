@@ -1,5 +1,5 @@
-"""#234/#219/#224-#227 in the real host: native Point, Line, Copy, Delete, Hide/Lock/Show/Unlock,
-Move, Rotate, Scale and Mirror effects run in the native document adapter (table-driven: one
+"""#234/#219/#220/#224-#227 in the real host: native Point, Line, Circle, Copy, Delete,
+Hide/Lock/Show/Unlock, Move, Rotate, Scale and Mirror effects run in the native document adapter (table-driven: one
 row per scenario).
 
 Python justification: drives Blender, the Python-owned Undo history and display, which no
@@ -18,6 +18,7 @@ Run:
 """
 import contextlib
 import gc
+import math
 import os
 import re
 import sys
@@ -36,7 +37,7 @@ from narwhal3d.state import app_state as st  # noqa: E402
 results = []
 PINNED = uuid.UUID.__init__.__code__
 TOOL = 4    # unassigned sys.monitoring tool id (0-2 and 5 are named defaults)
-DISPLAYED = re.compile(r"^(Point|Line|Copy)\d+$")
+DISPLAYED = re.compile(r"^(Point|Line|Circle|Copy)\d+$")
 
 
 def check(ok, label, detail=""):
@@ -136,8 +137,8 @@ try:
         model_module.SDK_ORIGINALS, model_module.SDK_ORIGINALS_ERROR = saved_originals, None
     check(refused == "rhino3dm original callables unavailable: AttributeError: stub",
           "missing rhino3dm originals are refused by name", refused)
-    check(bool(saved_originals) and len(saved_originals) == 20,
-          "the real rhino3dm yields all 20 original callables", len(saved_originals))
+    check(bool(saved_originals) and len(saved_originals) == 28,
+          "the real rhino3dm yields all 28 original callables", len(saved_originals))
     native_document_adapter.load = load
     native_command.Session.resolve = resolve
     load(native_command.library_path())         # the monitored module, before any row
@@ -308,7 +309,73 @@ try:
                 run("Line", "w5,5,5", "w6,5,5")
         unchanged("Line finalization failure", "Line", finalize, "Error: RuntimeError('finalize failed')")
 
-    for base, lines in (("Point", ["9,9,9"]), ("Line", ["w5,5,5", "w6,5,5"]), ("Copy", ["0,0,0", "7,0,0", ""])):
+    # ------------------------------------------------------------ Circle (#220)
+    from narwhal3d import bridge, cplane
+
+    def circle(centre, radius, plane=cplane.WORLD_TOP):
+        """The Python Circle's own stored geometry (bridge.make_circle)."""
+        return bridge.make_circle(centre, radius, plane)
+
+    circle_options = ("( Deformable=No  2Point  3Point  AroundCurve  FitPoints  Tangent  Vertical  "
+                      "Radius/Diameter=Radius  Orientation  Circumference  Area ):")
+    with forbid(commands.CircleCmd, "Circle"):
+        st.start_command("Circle")
+        check(st.active_command.prompt == "Center of circle " + circle_options, "native Circle centre prompt",
+              st.active_command.prompt)
+        st.feed_line("w1.25,-2.5,3.75")
+        check(st.active_command._native is not None
+              and st.active_command.prompt == "Radius <1.000> " + circle_options,
+              "native Circle shows the host's sticky radius default", st.active_command.prompt)
+        st.cancel()
+        edit("Circle", "Circle", ["w1.25,-2.5,3.75", "2.5"], "Created Circle1 (r=2.5)", undo="Circle", inserts=1,
+             expect=lambda: {"Circle1": circle((1.25, -2.5, 3.75), 2.5)})
+        made = obj("Circle1")
+        g = made.Geometry
+        check(type(g).__name__ == "NurbsCurve" and (g.Degree, g.IsRational, len(g.Points), g.IsCircle())
+              == (2, True, 9, True) and g.UserStringCount == 0
+              and made.Attributes.LayerIndex == model.current_layer_index,
+              "Circle: an exact rational circle (never a polygon) on the current layer, untagged",
+              (type(g).__name__, g.Degree, len(g.Points)))
+        st.start_command("Circle")
+        st.feed_line("w0,0,9")
+        check(st.active_command.prompt.startswith("Radius <2.500> ("), "the created radius is the next default",
+              st.active_command.prompt)
+        st.cancel()
+        edit("Circle Enter default", "Circle", ["w0,0,9", ""], "Created Circle2 (r=2.5)", undo="Circle", inserts=1,
+             expect=lambda: {"Circle2": circle((0.0, 0.0, 9.0), 2.5)})
+        tilted = cplane.CPlane((1.0, -2.0, 0.5), (0.6, 0.8, 0.0), (0.0, 0.0, 1.0))
+        with patched(ctx, "active_cplane", lambda: tilted):
+            edit("Circle on a tilted CPlane", "Circle", ["3,4", "r0.3,0.4,1.2"], "Created Circle3 (r=1.3)",
+                 undo="Circle", inserts=1,
+                 expect=lambda: {"Circle3": circle(tilted.to_world(3.0, 4.0), math.dist(
+                     tilted.to_world(3.0, 4.0), tilted.to_world(3.3, 4.4, 1.2)), tilted)})
+        edit("Circle after a typo, picked radius", "Circle", ["w0,0,0", "abc", "w3,4,0"], "Created Circle4 (r=5)",
+             undo="Circle", inserts=1, expect=lambda: {"Circle4": circle((0.0, 0.0, 0.0), 5.0)})
+        unchanged("Esc mid-Circle", "Circle", lambda: [run("Circle", "w1,1,1"), st.cancel()])
+        unchanged("Enter at the circle centre", "Circle", lambda: run("Circle", ""), "Circle cancelled")
+        unchanged("non-positive radius", "Circle", lambda: run("Circle", "w1,1,1", "-2"), "Radius must be positive")
+        check(commands._NativeCircleCmd._sticky_values[1] == 5.0, "a refused radius is not remembered (as Python)",
+              commands._NativeCircleCmd._sticky_values)
+    # Hand-overs: an option the host performs replays the typed lines into the Python Circle.
+    applied = monitored.applied
+    st.start_command("Circle")
+    st.feed_line("2Point")
+    check(st.history[-1] == "Circle: 2Point mode" and st.active_command._native is None,
+          "2Point handed to the Python Circle", st.history[-1])
+    for text in ("w0,0,0", "w4,0,0"):
+        st.feed_line(text)
+    check(st.history[-1] == "Created Circle5 (r=2)" and monitored.applied == applied
+          and obj("Circle5").Geometry.Encode() == circle((2.0, 0.0, 0.0), 2.0).Encode(),
+          "the Python Circle finished the 2Point circle", st.history[-1])
+    st.start_command("Circle")
+    for text in ("w1,1,1", "Diameter", "4"):
+        st.feed_line(text)
+    check(st.history[-1] == "Created Circle6 (r=2)" and monitored.applied == applied
+          and obj("Circle6").Geometry.Encode() == circle((1.0, 1.0, 1.0), 2.0).Encode(),
+          "a diameter after the centre: handed over with the centre replayed", st.history[-1])
+
+    for base, lines in (("Point", ["9,9,9"]), ("Line", ["w5,5,5", "w6,5,5"]), ("Circle", ["w5,5,5", "1"]),
+                        ("Copy", ["0,0,0", "7,0,0", ""])):
         # Published natively, then the Python display step raises: Undo's restore path rolls back.
         def act(base=base, lines=lines):
             with patched(ctx, "_make_display_object", failing):

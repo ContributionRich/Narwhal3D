@@ -3,7 +3,7 @@
 line	Line	_NativeLineCmd
 point	Point	PointCmd
 points	Points	PointsCmd
-circle	Circle	CircleCmd
+circle	Circle	_NativeCircleCmd
 polyline	Polyline	PolylineCmd
 lines	Lines	LinesCmd
 curve	Curve	CurveCmd

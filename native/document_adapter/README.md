@@ -43,6 +43,7 @@ same pinned rhino3dm 8.35.0 source, pybind11 conduit and PIC openNURBS archives.
 | `Transform.Translation`, `GeometryBase.Transform` / `.Duplicate`, `CommonObject.UserStringCount` fget | Move |
 | `File3dmObjectTable.AddLine`, `Point3d` type plus its original `__init__` | Line (`AddLine(from, to, attributes)`) |
 | `Duplicate`, `Transform.Translation`, `GeometryBase.Transform`, `Add`, attributes as for Point | Copy |
+| `Circle`, `Plane`, `Vector3d` types plus their original `__init__`, `Circle.ToNurbsCurve`, `Transform.PlaneToPlane`, `GeometryBase.Transform`, `Add`, `Point3d` as for Line | Circle |
 
 **MEASURED limitation:** rhino3dm builds AddPoint's return value with the stdlib
 `uuid.UUID(str)` constructor (`bnd_uuid.cpp`, `ON_UUID_to_Binding`). That runs exactly one
@@ -114,6 +115,30 @@ an `ON_LineCurve` whose ends equal the session's points bitwise, 3-D and `IsVali
 OURS: the native line is a `LineCurve`, the type rhino3dm's AddLine stores. The Python `LineCmd`
 stores `LineCurve(...).ToNurbsCurve()`, a degree-1 NURBS with two control points. Both are
 exact lines; they are different object types.
+
+## CREATE_CIRCLE (#220)
+
+`apply_create_circle(adapter, file3dm, slot, generation, request, effect, owner, label, layer)`
+follows the CREATE_POINT steps below (claim, witness, attributes, one publication,
+compensation, fault hooks). The circle is the session's own, read with
+`nc_session_effect_points` after the claim: exactly `{centre, frame x, frame y, {radius, 0, 0}}`,
+finite, the centre equal to the claim's `point`, the radius positive. The insertion is
+`bridge.make_circle`'s exact sequence through rhino3dm's originals: `Circle(radius)` (tp_new +
+original `__init__`), `ToNurbsCurve()`, `Transform.PlaneToPlane(Plane(0, X, Y), Plane(centre, x,
+y))` (each `Plane`/`Vector3d`/`Point3d` built by tp_new + original `__init__`; MEASURED: the
+`(Point3d, Vector3d, Vector3d)` arguments select the direction constructor), the original
+`GeometryBase.Transform`, then the original `Add(curve, attributes)`. Only `Add` starts a Python
+frame: the pinned `uuid.UUID.__init__`.
+
+MEASURED stored geometry (the Python `CircleCmd`, Blender host): an `ON_NurbsCurve`, degree 2,
+rational, 9 control points with weights `1, sqrt(2)/2, ...`, knots `0, 0, pi/2, pi/2, pi, pi,
+3pi/2, 3pi/2, 2pi, 2pi`, domain `[0, 2pi]`, closed, not periodic, no user strings, named
+`Circle<n>` on the current layer. Verification is native and byte-exact: the stored curve must be
+a valid 3-D rational quadratic with 9 CVs and encode (`ON_Write3dmBufferArchive`, archive 60)
+exactly like this module's openNURBS rebuild of the same sequence (`ON_Circle` with only the
+radius set, `GetNurbForm`, `ON_Xform::Rotation` between the two planes as `BND_Plane` builds
+them). The contract suite and the Blender host proof compare the result with
+`bridge.make_circle`'s own Encode for world and tilted CPlanes.
 
 ## COPY_OBJECTS (#224)
 
@@ -221,7 +246,7 @@ tools/blender-patched/5.2/python/bin/python3.13 -B native/document_adapter/test_
     --core <libnarwhal_application_core.so built from this tree> \
     [--observer artifacts/document-observer/linux-x86_64/_narwhal_document_observer.so] \
     [--fault-library /var/tmp/nw-document-adapter/build-<fault>/_narwhal_document_adapter.so ...]
-native/document_adapter/mutate.sh --core <core>          # 39 compiled mutants RED, restored GREEN
+native/document_adapter/mutate.sh --core <core>          # 45 compiled mutants RED, restored GREEN
 ```
 
 `build.sh` needs the observer's cached pinned sdist, verified tree and PIC openNURBS under

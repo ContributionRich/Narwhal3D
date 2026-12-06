@@ -1,7 +1,15 @@
-//! Immutable per-object observation storage. Unchanged records share their archive
-//! bytes across snapshots; charges follow allocation lifetimes, not snapshot count.
+//! Immutable per-object observation storage. Unchanged records are shared across
+//! snapshots; charges follow allocation lifetimes, not snapshot count.
+//!
+//! A record keeps the object's name and a SHA-256 fingerprint of its canonical
+//! geometry/attribute archive bytes, NOT the bytes themselves. The witness only ever
+//! answers "is this object unchanged?"; it is never geometry and nothing is rebuilt
+//! from it. Retaining archive bytes made registry state scale with document bytes:
+//! the synthetic 72 MiB regression exceeds the unchanged 64 MiB per-state bound.
+//! Fingerprints keep the state O(objects); comparisons cover every archive byte.
 use super::{MAX_RETAINED, MAX_STATE, Result};
 use crate::observation::{Object, decode};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     sync::{
@@ -33,38 +41,49 @@ impl Drop for Charge {
     }
 }
 
+/// SHA-256 over both archive fields. The geometry length is framed first so bytes
+/// cannot move between the geometry and attribute fields with the same digest.
+pub(super) fn fingerprint(object: &Object<'_>) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update((object.geometry.len() as u64).to_le_bytes());
+    hash.update(object.geometry);
+    hash.update(object.attributes);
+    hash.finalize().into()
+}
+
+/// Per-record retained bytes: the name, the fingerprint and allocation overhead.
+fn record_bytes(name: &str) -> Result<usize> {
+    288usize.checked_add(name.len()).ok_or("state_limit")
+}
+
 pub(super) struct Record {
     name: String,
-    geometry: Vec<u8>,
-    attributes: Vec<u8>,
+    digest: [u8; 32],
     _charge: Charge,
 }
 impl Record {
     pub(super) fn matches(&self, other: &Object<'_>) -> bool {
-        self.name == other.name
-            && self.geometry == other.geometry
-            && self.attributes == other.attributes
+        self.name == other.name && self.digest == fingerprint(other)
     }
-    fn new(object: &Object<'_>, retained: &Arc<AtomicUsize>) -> Result<Arc<Self>> {
-        let bytes = 256usize
-            .checked_add(object.name.len())
-            .and_then(|n| n.checked_add(object.geometry.len()))
-            .and_then(|n| n.checked_add(object.attributes.len()))
-            .ok_or("state_limit")?;
-        let charge = Charge::new(bytes, retained)?;
+    fn matches_digest(&self, other: &Object<'_>, digest: &[u8; 32]) -> bool {
+        self.name == other.name && self.digest == *digest
+    }
+    fn new(
+        object: &Object<'_>,
+        digest: [u8; 32],
+        retained: &Arc<AtomicUsize>,
+    ) -> Result<Arc<Self>> {
+        let charge = Charge::new(record_bytes(object.name)?, retained)?;
         Ok(Arc::new(Self {
             name: object.name.to_owned(),
-            geometry: object.geometry.to_vec(),
-            attributes: object.attributes.to_vec(),
+            digest,
             _charge: charge,
         }))
     }
 }
 impl PartialEq for Record {
     fn eq(&self, other: &Self) -> bool {
-        self.name == other.name
-            && self.geometry == other.geometry
-            && self.attributes == other.attributes
+        self.name == other.name && self.digest == other.digest
     }
 }
 impl Eq for Record {}
@@ -90,24 +109,27 @@ impl Witness {
             .checked_mul(192)
             .and_then(|n| n.checked_add(128))
             .ok_or("state_limit")?;
-        let records_overhead = objects.len().checked_mul(256).ok_or("state_limit")?;
-        let logical_bytes = data
-            .len()
-            .checked_add(frame_bytes)
-            .and_then(|n| n.checked_add(records_overhead))
-            .ok_or("state_limit")?;
+        // Logical size of what this state retains (not of the transient input batch,
+        // which `decode` already bounds): frame/index entries plus every record.
+        let mut logical_bytes = frame_bytes;
+        for object in &objects {
+            logical_bytes = logical_bytes
+                .checked_add(record_bytes(object.name)?)
+                .ok_or("state_limit")?;
+        }
         if logical_bytes > MAX_STATE {
             return Err("state_limit");
         }
         let charge = Charge::new(frame_bytes, retained)?;
         let mut records = HashMap::with_capacity(objects.len());
         for object in objects {
+            let digest = fingerprint(&object);
             let shared = previous
                 .and_then(|p| p.records.get(object.id))
-                .filter(|record| record.matches(&object));
+                .filter(|record| record.matches_digest(&object, &digest));
             let record = match shared {
                 Some(record) => record.clone(),
-                None => Record::new(&object, retained)?,
+                None => Record::new(&object, digest, retained)?,
             };
             records.insert(object.id.to_owned(), record);
         }
@@ -116,6 +138,15 @@ impl Witness {
             logical_bytes,
             _charge: charge,
         }))
+    }
+
+    /// Test hook: does `other` hold the very same immutable record for `id`?
+    #[cfg(test)]
+    pub(super) fn shares_record(&self, other: &Self, id: &str) -> bool {
+        match (self.records.get(id), other.records.get(id)) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
     }
 
     pub(super) fn matches(&self, data: &[u8]) -> Result<bool> {

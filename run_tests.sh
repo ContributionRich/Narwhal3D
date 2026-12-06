@@ -592,6 +592,7 @@ PURE_SUITES=(
     spike/test_zoom_options.py
     spike/test_menubar_resource.py
     spike/test_rightpanel.py
+    spike/test_linetype_lifetime.py
     spike/test_library_store.py
     spike/test_colordialog.py
     spike/test_glyphs.py
@@ -748,6 +749,7 @@ BLENDER_SUITES=(
     spike/test_background_load.py
     spike/test_import.py
     spike/test_import_narwhal.py
+    spike/test_import_3dm_resources.py
     spike/test_export_cmd.py
     spike/test_print_cmd.py
     spike/test_print_active_view.py
@@ -775,6 +777,8 @@ run "native PDF Picture build" cargo +1.95.0 build --release --locked \
 run "native PDF Picture tests" cargo +1.95.0 test --locked \
     --manifest-path native/picture_pdf/Cargo.toml
 run "native converter supervisor build" cargo +1.95.0 build --release --locked \
+    --manifest-path native/converter_supervisor/Cargo.toml
+run "native converter supervisor tests" cargo +1.95.0 test --release --locked \
     --manifest-path native/converter_supervisor/Cargo.toml
 export NARWHAL_CDR_CORE="$ROOT/native/cdr_core/target/release/libnarwhal_cdr_core.so"
 export NARWHAL_CDR_MULTIVERSION="$ROOT/native/cdr_multiversion/target/release/narwhal-cdr-multiversion"

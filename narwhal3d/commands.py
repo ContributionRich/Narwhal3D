@@ -7404,6 +7404,73 @@ class _NativeLineCmd(_NativeEffectCommand, LineCmd):
         return _keeping_last_created(ctx, lambda: super(_NativeLineCmd, self)._apply_native(ctx, reply))
 
 
+class _NativeCircleCmd(_NativeEffectCommand, CircleCmd):
+    """#220 (opt-in, NARWHAL_DOCUMENT_ADAPTER): `Circle`'s centre-and-radius circle in the active
+    CPlane runs in native/command_core and its CREATE_CIRCLE effect in native/document_adapter
+    (rhino3dm's own Circle/ToNurbsCurve/PlaneToPlane/Transform/Add: the exact rational circle
+    `bridge.make_circle` stores, byte for byte). Deformable, 2Point, 3Point, Tangent, Vertical and
+    the radius-equivalent size options are refused natively; the circle is then handed to the
+    Python `CircleCmd` below (replaying the lines typed so far), never approximated.
+    Host glue: the sticky `Radius <r>` default is `_StickySizeMixin` state Python shares with
+    Sphere/Cylinder/Cone, so the host shows it and feeds it as typed text on Enter (as Scale's
+    factor). Not projected in the native mode yet: the rubber-band preview -- none shows.
+    """
+
+    _native_command_id = native_command.COMMAND_CIRCLE
+    _native_effect = native_command.EFFECT_CREATE_CIRCLE
+    _native_apply = "apply_create_circle"
+    _native_ids = "added"
+    _RADIUS = "Radius"
+    _radius = None
+
+    def begin(self, ctx):
+        if self._native_enabled():
+            self._typed = []
+            return self._native_begin(ctx)
+        return super().begin(ctx)
+
+    @property
+    def prompt(self):
+        # MEASURED: "Radius <5.000> ( Deformable=No ...": the default is host state.
+        base = super().prompt
+        if self._native is not None and base.startswith(self._RADIUS):
+            return f"{self._RADIUS} <{self._sticky_store()[1]:.3f}>" + base[len(self._RADIUS):]
+        return base
+
+    def feed(self, text, ctx):
+        if self._native is None:
+            return super().feed(text, ctx)
+        line = text
+        if not (text or "").strip() and self._native_prompt.startswith(self._RADIUS):
+            line = repr(float(self._sticky_store()[1]))   # MEASURED: Enter takes the default
+        try:
+            msg, done = super().feed(line, ctx)
+        except native_command.Unsupported:
+            # An option the host performs: Python takes the circle over, state replayed.
+            self._native.close()
+            self._native = None
+            for typed in self._typed:
+                CircleCmd.feed(self, typed, ctx)
+            return CircleCmd.feed(self, text, ctx)
+        self._typed.append(text)
+        if done and str(msg or "").startswith("Created") and self._radius is not None:
+            self._sticky_store()[1] = abs(self._radius)   # MEASURED `_StickySizeMixin._feed`
+        return msg, done
+
+    def _native_execute(self, module, adapter, ctx, session, reply, names):
+        self._radius = session.effect_points(reply)[3][0]
+        self._made = (ctx.next_name("Circle"), ctx.model.current_layer_index)
+        return module.apply_create_circle(adapter, ctx.model.file, *session.executor_args(reply),
+                                          ctx.model.object_registry_revision()["owner"], *self._made)
+
+    def _native_display(self, ctx, names, done):
+        (obj_id,), (display_name, layer) = done["added"], self._made
+        _show_native_creations(ctx, [(obj_id, display_name)], layer)
+
+    def _apply_native(self, ctx, reply):
+        return _keeping_last_created(ctx, lambda: super(_NativeCircleCmd, self)._apply_native(ctx, reply))
+
+
 class _NativeTransformCmd(_NativeEffectCommand):
     """#225 Rotate, #226 Scale, #227 Mirror (opt-in, NARWHAL_DOCUMENT_ADAPTER): the protocol and
     its affine matrix run in native/command_core; untagged, ungrouped points and curves are
@@ -16239,13 +16306,18 @@ def _rehydrate_clipboard_geometry(geometry):
             "the analytic clipboard solid could not be rehydrated; faceted paste is refused")
 
 
-def _paste_document_fragment(ctx, fragment):
-    """Apply one validated fragment, returning its fresh display names."""
+def _paste_document_fragment(ctx, fragment, rehydrate=True):
+    """Apply one validated fragment, returning its fresh display names.
+
+    `rehydrate=False` is only for callers whose geometry already holds fresh exact bindings
+    in this process (3DM Import: masters adopted/rehydrated by the Open route).
+    """
     import uuid
 
     file = ctx.model.file
-    for item in fragment.objects:
-        _rehydrate_clipboard_geometry(item.geometry)
+    if rehydrate:
+        for item in fragment.objects:
+            _rehydrate_clipboard_geometry(item.geometry)
 
     ctx.note_change("Paste")
     material_indices = {}
@@ -16347,7 +16419,7 @@ def _paste_document_fragment(ctx, fragment):
     return pasted
 
 
-def _apply_document_fragment(ctx, fragment):
+def _apply_document_fragment(ctx, fragment, rehydrate=True):
     """Apply a fragment transactionally so an insertion failure leaves no document rows."""
     before = ctx.model.snapshot()
     material_ids = {
@@ -16355,7 +16427,7 @@ def _apply_document_fragment(ctx, fragment):
         for index in range(len(ctx.model.file.Materials))
     }
     try:
-        return _paste_document_fragment(ctx, fragment)
+        return _paste_document_fragment(ctx, fragment, rehydrate)
     except Exception:
         ctx.model.restore(before)
         materials = ctx.model.file.Materials
@@ -18631,7 +18703,7 @@ class PipeCmd(Command):
 
 def _build_registry():
     cmds: dict[str, Command] = {}
-    for cls in [_NativeLineCmd, PointCmd, PointsCmd, CircleCmd, PolylineCmd, LinesCmd,
+    for cls in [_NativeLineCmd, PointCmd, PointsCmd, _NativeCircleCmd, PolylineCmd, LinesCmd,
                 CurveCmd, HandleCurveCmd,
                 InterpCrvCmd, CurveThroughPolylineCmd, CurveThroughPtCmd,
                 CurveThroughSrfControlPtCmd, TweenCurvesCmd,

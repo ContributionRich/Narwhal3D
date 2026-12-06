@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+import contextlib
 from copy import deepcopy
 import hashlib
 import importlib
@@ -30,6 +31,8 @@ MAX_MASTER = 256 * 1024 * 1024
 MAX_MASTERS = 10_000
 MAX_EXACT_TOTAL = 2 * 1024 * 1024 * 1024
 MAX_SHAPE_SUMMARIES = 256
+#: `document_worker.PROGRESS_FILE` (not imported: that module edits sys.path on import).
+WORKER_PROGRESS_FILE = "validation-progress"
 _shape_summaries = OrderedDict()
 _SHAPE_TYPES = {
     "TopoDS_Shape", "TopoDS_Compound", "TopoDS_CompSolid", "TopoDS_Solid",
@@ -84,18 +87,23 @@ def _shape_record(file_object, shape, member: str, digest: str, *,
             _shape_summaries.move_to_end(key)
             return dict(deepcopy(cached), object_id=_object_uuid(file_object),
                         member=member, sha256=digest)
+    # Every refusal names the object ("master <uuid> ..."), so Save's per-object repair
+    # (`_refused_master`) can set that one object aside instead of refusing the document.
     if wrapper_type not in _SHAPE_TYPES or not occt_backend.is_valid(shape):
-        raise NarwhalDocumentError(f"unsupported or invalid exact OCCT shape {wrapper_type!r}")
+        raise NarwhalDocumentError(f"master {_object_uuid(file_object)} is an unsupported "
+                                   f"or invalid exact OCCT shape {wrapper_type!r}")
     face_types = {str(key): int(value)
                   for key, value in sorted(occt_backend.face_types(shape).items())}
     lower, upper = occt_backend.tight_bbox(shape)
     bounds = [float(value) for point in (lower, upper) for value in point]
     if not all(math.isfinite(value) for value in bounds):
-        raise NarwhalDocumentError("exact OCCT master has non-finite bounds")
+        raise NarwhalDocumentError(
+            f"master {_object_uuid(file_object)} has non-finite exact bounds")
     airtight = bool(occt_backend.is_airtight(shape))
     volume = float(schema1_volume(shape)) if airtight else None
     if volume is not None and not math.isfinite(volume):
-        raise NarwhalDocumentError("exact OCCT master has non-finite volume")
+        raise NarwhalDocumentError(
+            f"master {_object_uuid(file_object)} has non-finite exact volume")
     summary = {
         "wrapper_type": wrapper_type,
         "shape_enum": int(shape.ShapeType().value),
@@ -275,10 +283,14 @@ def _recover_from_refusal(model, target, exc, notes, attempts, limits):
             refused = None
             break
         refused.append((object_id, kind, file_object, message))
+    if hasattr(exc, "in_progress"):
+        refused = []  # even stderr mentioning "master <uuid>" is not a refusal report
+    # A worker crash identifies where validation stopped, not invalid geometry.
+    # Keep the existing bounded resource retry; never turn progress into a refusal.
+    if not refused and not limits and any(word in text for word in _RESOURCE_FAILURES):
+        notes.append("validation needed more time/memory; retried with larger limits")
+        return {"timeout": 1800, "memory_mib": 8192}
     if not refused:
-        if not limits and any(word in text for word in _RESOURCE_FAILURES):
-            notes.append("validation needed more time/memory; retried with larger limits")
-            return {"timeout": 1800, "memory_mib": 8192}
         emergency = _emergency_copy(model, target)
         if emergency:
             raise NarwhalDocumentError(
@@ -384,8 +396,8 @@ def _stage(model, target: str | os.PathLike) -> StagedSave:
                         master, triangles=False, format_version=bintools_format))
                 except Exception as exc:  # noqa: BLE001
                     raise NarwhalDocumentError(
-                        f"could not serialize exact master for "
-                        f"{file_object.Attributes.Name or object_id}: {exc}") from exc
+                        f"master {object_id} could not be serialized "
+                        f"({file_object.Attributes.Name or 'unnamed'}): {exc}") from exc
                 if not data or len(data) > MAX_MASTER:
                     raise NarwhalDocumentError(
                         f"exact master {object_id} has unsupported size {len(data)}")
@@ -411,8 +423,11 @@ def _stage(model, target: str | os.PathLike) -> StagedSave:
             if len(object_ids) != len(set(object_ids)):
                 raise NarwhalDocumentError("document contains duplicate object UUIDs")
             document_path = root / "document.3dm"
-            if not model.file.Write(str(document_path), 8):
-                raise NarwhalDocumentError("the metadata document writer failed")
+            # The file's own object names, exactly as .3dm Save writes them.
+            names_written = getattr(model, "file_names_written", None)
+            with names_written() if callable(names_written) else contextlib.nullcontext():
+                if not model.file.Write(str(document_path), 8):
+                    raise NarwhalDocumentError("the metadata document writer failed")
         finally:
             for geometry, old in digest_restore:
                 try:
@@ -501,6 +516,14 @@ def _worker_command(root: Path) -> tuple[str, ...]:
     return _worker_argv(executable, worker, root)
 
 
+def _in_progress(root: Path):
+    """The object a worker that died without a report was checking (its progress file)."""
+    try:
+        return str(uuid.UUID((root / WORKER_PROGRESS_FILE).read_text(encoding="ascii").strip()))
+    except (OSError, ValueError, UnicodeError):
+        return None
+
+
 def _validate_in_worker(root: Path, count: int, *, reuse_proofs=False, bounds_scope=None,
                         timeout=600, memory_mib=4096, collect_errors=False, report_out=None) -> Path:
     # Preserve the trusted launcher's kernel selection for recipe replay, not any
@@ -523,21 +546,43 @@ def _validate_in_worker(root: Path, count: int, *, reuse_proofs=False, bounds_sc
     marker = next((line for line in reversed(result.stdout.splitlines())
                    if line.startswith("NARWHAL-DOCUMENT-WORKER ")), None)
     report = None
+    malformed = False
     if marker is not None:
         try:
             report = json.loads(marker.split(" ", 1)[1])
-        except json.JSONDecodeError as exc:
-            raise NarwhalDocumentError("exact-master worker returned malformed output") from exc
-        if isinstance(report, dict) and report.get("error"):
-            error = NarwhalDocumentError(
-                f"exact-master validation worker failed: {report['error']}")
-            errors = report.get("errors")
-            error.errors = ([str(item) for item in errors]
-                            if isinstance(errors, list) else [str(report["error"])])
-            raise error
-    if result.returncode != 0 or result.timed_out or result.error or marker is None:
-        detail = result.error or result.stderr[-2000:] or result.stdout[-2000:]
-        raise NarwhalDocumentError(f"exact-master validation worker failed: {detail}")
+        except json.JSONDecodeError:
+            malformed = True
+    reported_refusal = isinstance(report, dict) and bool(report.get("error"))
+    # The worker deliberately exits 1 after a completed refusal. A flushed report
+    # before a signal/timeout/transport failure is NOT evidence of invalidity.
+    if (result.returncode not in (0, 1) or result.timed_out or result.error
+            or marker is None or malformed or not isinstance(report, dict)
+            or (result.returncode == 1 and not reported_refusal)):
+        detail = (result.error or result.stderr[-2000:] or result.stdout[-2000:]).strip()
+        if malformed and not result.error:
+            detail = "exact-master worker returned malformed output"
+        if result.timed_out and "timed out" not in detail:
+            detail = f"timed out after {timeout:g} seconds; {detail}".rstrip("; ")
+        if not detail:
+            # MEASURED: a validator that died inside native code was reported as "...
+            # worker failed: " with nothing after it. Never leave the reason empty.
+            detail = (f"the validator process exited with status {result.returncode} "
+                      f"without a report")
+        error = NarwhalDocumentError(f"exact-master validation worker failed: {detail}")
+        error.in_progress = _in_progress(root)
+        if error.in_progress:
+            error.args = (f"{error}; validation stopped while checking object "
+                          f"{error.in_progress}; no geometry refusal was established. "
+                          "Exact masters are preserved; retry Save after resolving the "
+                          "validator failure",)
+        raise error
+    if reported_refusal:
+        error = NarwhalDocumentError(
+            f"exact-master validation worker failed: {report['error']}")
+        errors = report.get("errors")
+        error.errors = ([str(item) for item in errors]
+                        if isinstance(errors, list) else [str(report["error"])])
+        raise error
     if not isinstance(report, dict) or report.get("count") != count:
         raise NarwhalDocumentError(f"exact-master worker rejected the document: {report}")
     output = root / "validated"

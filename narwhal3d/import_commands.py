@@ -99,6 +99,9 @@ class Imported:
         # (width, height) in model units, used only for PDF page stacking.
         self.page_size: tuple[float, float] | None = None
         self.native_fragment = None
+        # 3DM only: each fragment object's name in the source file (blank or shared).
+        self.original_names = None
+        self.carried_pictures = 0
 
 
 def _units():
@@ -1232,50 +1235,284 @@ def _merge_narwhal(ctx, path, got):
 # --------------------------------------------------------------------------- 3DM
 
 
+_ZERO_ID = "00000000-0000-0000-0000-000000000000"
+
+
+def _named(label, names, limit=12):
+    """``label: N ('a', 'b', ... and K more)`` -- a dropped resource is reported BY NAME."""
+    names = [str(name) if name else "(unnamed)" for name in names]
+    shown = ", ".join(repr(name) for name in names[:limit])
+    more = f" and {len(names) - limit} more" if len(names) > limit else ""
+    return f"{label}: {len(names)} ({shown}{more})"
+
+
+def _3dm_layer(source_layer):
+    """The source layer fields the single Undo snapshot replays (`_LAYER_FIELDS`)."""
+    from .model import NarwhalModel
+
+    layer = r3.Layer()
+    for field in NarwhalModel._LAYER_FIELDS:
+        setattr(layer, field, getattr(source_layer, field))
+    return layer
+
+
 def _read_3dm(path, model):
     """Read a native model for merging into ``model`` without replacing that document.
 
     ``NarwhalModel.load`` is also the Open path, so recipe-backed analytic geometry is
-    rehydrated before it leaves the source document. Uniform unit conversion goes through
-    ``bridge.transform_geometry`` rather than bare ``Geometry.Transform`` so each exact
-    master and recipe follows its document proxy.
+    rehydrated (and foreign polysurfaces adopted) before it leaves the source document.
+    Uniform unit conversion goes through ``bridge.transform_geometry`` rather than bare
+    ``Geometry.Transform`` so each exact master and recipe follows its document proxy.
+
+    The objects travel as one document fragment -- the same transaction Paste and native
+    Import use -- so groups (by new index), per-object materials (remapped index), object
+    colours, plot settings and attribute user text arrive inside the ONE Import Undo record.
+    Picture images are embedded on the geometry as content-addressed resources. Every
+    source resource that is NOT carried is reported by name in the command message.
+
+    MEASURED (upstream .NET API reference: FileIO.FileReadOptions.ImportMode): an import merges into an existing
+    document, scaling for units, where "There can be existing layers, fonts, materials,
+    dimension styles, hatch patterns ... with the same name as items being read". Units and
+    views are OpenMode concerns. MEASURED (commands/insert.htm): objects go to their
+    original layers, created if they do not already exist (matched by name here).
+    OURS: imported groups get fresh unique names exactly as Paste's; materials are added
+    as new table entries; names an Open generated are recorded so Save writes the file's
+    own names back (`NarwhalModel.app_names`).
     """
-    from . import bridge
+    from . import bridge, document_clipboard as fragments, library_geometry
     from .model import NarwhalModel
 
     source = NarwhalModel.load(path)
+    file = source.file
     factor = _scale(source.unit_system(), model)
     xform = None
     if abs(factor - 1.0) > 1e-15:
         xform = r3.Transform.Scale(r3.Point3d(0.0, 0.0, 0.0), factor)
 
     out = Imported()
-    for index in range(len(source.file.Layers)):
-        layer = source.file.Layers[index]
-        out.layers[layer.Name] = tuple(layer.Color)[:3]
+    notes = []
+    n_layers, n_materials, n_groups = len(file.Layers), len(file.Materials), len(file.Groups)
+    used_layers, used_materials, used_groups = {}, set(), set()
+    holder = r3.File3dm()
+    observer = source._object_registry.observer
+    objects, originals = [], []
+    skipped_blocks = definition_members = 0
+    pictures, picture_files, picture_failures = 0, set(), []
+    linetype_objects = []
 
-    skipped_blocks = 0
-    for fobj in source.file.Objects:
+    def bitmap_names(item):
+        names = set()
+        attrs = item.Attributes
+        indices = [attrs.MaterialIndex]
+        if 0 <= attrs.LayerIndex < n_layers:
+            indices.append(file.Layers[attrs.LayerIndex].RenderMaterialIndex)
+        for index in indices:
+            if 0 <= index < n_materials:
+                texture = file.Materials[index].GetBitmapTexture()
+                if texture is not None and texture.FileName:
+                    names.add(re.split(r"[\\/]", texture.FileName)[-1])
+        return names
+
+    for fobj in file.Objects:
         geom = fobj.Geometry
         if isinstance(geom, r3.InstanceReference):
             skipped_blocks += 1
             continue
+        if fobj.Attributes.IsInstanceDefinitionObject:
+            definition_members += 1       # block geometry, never a loose model object
+            continue
+        if isinstance(geom, r3.Brep) and len(geom.Faces):
+            # a Picture: our frame, or (reference files) an all-planar textured brep
+            written = bitmap_names(fobj)
+            framed = bridge.picture_frame(geom) is not None
+            if framed or (written and all(geom.Faces[i].IsPlanar()
+                                          for i in range(len(geom.Faces)))):
+                try:
+                    if library_geometry._embed_picture(fobj, source) is not None:
+                        pictures += 1
+                        picture_files |= written
+                except (library_geometry.LibraryGeometryError, OSError, ValueError) as exc:
+                    picture_failures.append(f"{fobj.Attributes.Name}: {exc}")
+                geom = fobj.Geometry
         if xform is not None:
-            geom = geom.Duplicate()
-            geom = bridge.transform_geometry(geom, xform)
-        attrs = fobj.Attributes
+            geom = bridge.transform_geometry(geom.Duplicate(), xform)
+        object_id = str(fobj.Attributes.Id)
+        attrs = observer.copy_attributes(file, object_id, holder)
         layer_index = int(attrs.LayerIndex)
-        layer_name = (source.file.Layers[layer_index].Name
-                      if 0 <= layer_index < len(source.file.Layers) else None)
-        out.items.append((geom, attrs.Name or type(geom).__name__ or "Object", layer_name))
+        if not 0 <= layer_index < n_layers:
+            raise ValueError(f"{attrs.Name}: source layer {layer_index} is missing")
+        used_layers[str(layer_index)] = layer_index
+        material_key = None
+        if (attrs.MaterialSource == r3.ObjectMaterialSource.MaterialFromObject
+                and 0 <= attrs.MaterialIndex < n_materials):
+            material_key = str(attrs.MaterialIndex)
+            used_materials.add(attrs.MaterialIndex)
+        if (attrs.LinetypeSource == r3.ObjectLinetypeSource.LinetypeFromObject
+                or attrs.LinetypeIndex >= 0):
+            linetype_objects.append(attrs.Name)
+            attrs.LinetypeSource = r3.ObjectLinetypeSource.LinetypeFromLayer
+            attrs.LinetypeIndex = -1          # a source index would name a DESTINATION linetype
+        memberships = tuple(str(index) for index in (attrs.GetGroupList2() or ())
+                            if 0 <= index < n_groups)
+        used_groups.update(int(key) for key in memberships)
+        objects.append(fragments.DecodedObject(geom, attrs, str(layer_index), material_key,
+                                               memberships))
+        originals.append(source.app_names.get(object_id, (attrs.Name,))[0])
+        out.items.append((geom, attrs.Name or type(geom).__name__ or "Object",
+                          file.Layers[layer_index].Name))
 
-    if abs(factor - 1.0) > 1e-15:
-        out.notes.append(
-            f"scaled from {source.unit_system()} to {model.unit_system()} by {factor:g}")
+    # MEASURED (insert.htm): a layer that already exists is used as it is, so only a
+    # layer this Import creates brings its render material.
+    existing = {(model.file.Layers[i].Name or "").casefold() for i in range(len(model.file.Layers))}
+    layers, flattened, layer_linetypes, layer_text = {}, [], [], []
+    for key, index in used_layers.items():
+        source_layer = file.Layers[index]
+        material = int(source_layer.RenderMaterialIndex)
+        material_key = (str(material) if 0 <= material < n_materials
+                        and (source_layer.Name or "").casefold() not in existing else None)
+        if material_key is not None:
+            used_materials.add(material)
+        layers[key] = fragments.DecodedLayer(_3dm_layer(source_layer), None, material_key)
+        out.layers[source_layer.Name] = tuple(source_layer.Color)[:3]
+        if str(source_layer.ParentLayerId) != _ZERO_ID:
+            flattened.append(source_layer.FullPath or source_layer.Name)
+        if source_layer.LinetypeIndex >= 0:
+            layer_linetypes.append(source_layer.Name)
+        if source_layer.UserStringCount:
+            layer_text.append(source_layer.Name)
+    materials = {str(index): r3.CommonObject.Decode(file.Materials[index].Encode())
+                 for index in sorted(used_materials)}
+    groups, group_text = {}, []
+    for index in sorted(used_groups):
+        source_group = file.Groups.FindIndex(index)
+        group = r3.Group()                    # the fields the Undo snapshot replays
+        group.Name = source_group.Name or ""
+        groups[str(index)] = group
+        if source_group.UserStringCount:
+            group_text.append(source_group.Name)
+    out.native_fragment = fragments.DecodedFragment(tuple(objects), layers, materials, groups)
+    out.original_names = tuple(originals)
+
+    # Everything below is reported, never silently dropped.
+    if xform is not None:
+        notes.append(f"scaled from {source.unit_system()} to {model.unit_system()} by {factor:g}")
+    definitions = [file.InstanceDefinitions[i].Name for i in range(len(file.InstanceDefinitions))]
+    blocks = (f"{_named('definitions', definitions)}, {definition_members} member object(s)"
+              if definitions or definition_members else "")
     if skipped_blocks:
-        out.notes.append(
-            f"skipped {skipped_blocks} block instance(s): importing block definitions is not implemented yet")
+        notes.append(f"skipped {skipped_blocks} block instance(s): importing block definitions "
+                     f"is not implemented yet" + (f" ({blocks})" if blocks else ""))
+    elif blocks:
+        notes.append(f"NOT imported: block definitions are not implemented yet ({blocks})")
+    out.carried_pictures = pictures
+    dropped = []
+    unused = [file.Layers[i].Name for i in range(n_layers) if str(i) not in used_layers]
+    if unused:
+        dropped.append(_named("layers holding no imported object", unused))
+    if flattened:
+        dropped.append(_named("sublayer hierarchy (placed at top level; the Undo snapshot "
+                              "cannot restore nested layers yet)", flattened))
+    if layer_text:
+        dropped.append(_named("layer user text", layer_text))
+    unused = [file.Groups.FindIndex(i).Name for i in range(n_groups) if i not in used_groups]
+    if unused:
+        dropped.append(_named("groups with no imported member", unused))
+    if group_text:
+        dropped.append(_named("group user text", group_text))
+    unused = [file.Materials[i].Name for i in range(n_materials) if i not in used_materials]
+    if unused:
+        dropped.append(_named("materials no imported object or new layer uses", unused))
+    # MEASURED (rhino3dm 8.35): releasing ANY `File3dm.Linetypes` entry wrapper segfaults
+    # the process, so the table is reported by count; objects using one are named below.
+    if len(file.Linetypes):
+        dropped.append(f"linetypes: {len(file.Linetypes)} (the Undo snapshot cannot restore "
+                       "the linetype table yet; names unreadable through rhino3dm)")
+    if linetype_objects:
+        dropped.append(_named("object linetypes (now By Layer)", linetype_objects))
+    if layer_linetypes:
+        dropped.append(_named("layer linetypes (now Continuous)", layer_linetypes))
+    if picture_failures:
+        dropped.append(_named("Picture images", picture_failures))
+    try:
+        embedded = list(file.EmbeddedFilePaths())
+    except Exception:  # noqa: BLE001 -- an unreadable table is reported, not hidden
+        embedded = None
+    if embedded is None:
+        dropped.append("embedded files: the table could not be read")
+    else:
+        unused = [name for name in embedded
+                  if re.split(r"[\\/]", name)[-1] not in picture_files]
+        if unused:
+            dropped.append(_named("embedded files", [re.split(r"[\\/]", name)[-1]
+                                                     for name in unused]))
+    content = [f"{file.RenderContent[i].Kind} {file.RenderContent[i].Name}"
+               for i in range(len(file.RenderContent))]
+    if content:
+        dropped.append(_named("render content", content))
+    views = [file.NamedViews[i].Name for i in range(len(file.NamedViews))]
+    if views:
+        dropped.append(_named("named views", views))
+    strings = [key for key, _value in file.Strings]
+    if strings:
+        dropped.append(_named("document user text entries", strings))
+    if dropped:
+        notes.append("NOT imported -- " + "; ".join(dropped))
+    out.notes.extend(notes)
     return out
+
+
+def _merge_3dm(ctx, path, got):
+    """Publish a 3DM fragment inside the ordinary Import Undo record.
+
+    Unlike native projects, the active document is not refused for table state the Undo
+    snapshot cannot replay -- the previous 3DM route never refused it either.
+    """
+    file = ctx.model.file
+    tables = (len(file.Groups), len(file.Materials))
+    begin = getattr(ctx, "begin_undo", None)
+    undo = getattr(ctx, "undo", None)
+    record = previous_before = None
+    if callable(begin):
+        begin("Import")
+        record = getattr(undo, "_open", None)
+        previous_before = record.before if record is not None else None
+    try:
+        names = commands._apply_document_fragment(ctx, got.native_fragment, rehydrate=False)
+    except Exception as exc:  # noqa: BLE001 -- the fragment transaction restored the model
+        rebuild = getattr(ctx, "rebuild_display", None)
+        if callable(rebuild):
+            rebuild()
+        # As `_merge_narwhal`: drop only this failed operation's lazy capture.
+        if record is not None and getattr(undo, "_open", None) is record:
+            record.before = previous_before
+        return False, f"Import: 3DM publication failed, nothing was imported: {exc}"
+    finally:
+        end = getattr(ctx, "end_undo", None)
+        if callable(begin) and callable(end):
+            end()
+    carried = [f"{count} {label}" for count, label in (
+        (len(file.Groups) - tables[0], "group(s)"), (len(file.Materials) - tables[1], "material(s)"),
+        (got.carried_pictures, "Picture image(s)")) if count]
+    if carried:
+        got.notes.insert(1 if got.notes and got.notes[0].startswith("scaled") else 0,
+                         "carried " + ", ".join(carried))
+    # An Open renames unnamed / duplicate-named objects for the app's unique naming;
+    # record the file's own names so Save (.3dm and .narwhal) writes them back.
+    final = {name: original for name, original in zip(names, got.original_names)
+             if name != original}
+    if final:
+        app_names = ctx.model.app_names
+        for fobj in ctx.model.file.Objects:
+            name = fobj.Attributes.Name
+            if name in final:
+                app_names[str(fobj.Attributes.Id)] = (final.pop(name), name)
+    try:
+        from .state import app_state
+        if app_state.ctx is ctx and app_state.model is ctx.model:
+            app_state._rebuild_layers()
+    except Exception:  # noqa: BLE001 -- independent command contexts have no app state
+        pass
+    return True, _summary(path, got, len(names))
 
 
 # --------------------------------------------------------------------------- meshes
@@ -1459,6 +1696,8 @@ def import_into(ctx, path):
         return False, f"Import: nothing in {os.path.basename(path)} could be imported" + (
             ". " + "; ".join(got.notes) if got.notes else "")
     if got.native_fragment is not None:
+        if getattr(got, "original_names", None) is not None:
+            return _merge_3dm(ctx, path, got)
         return _merge_narwhal(ctx, path, got)
     undo = getattr(ctx, "undo", None)
     undo_was_enabled = bool(getattr(undo, "enabled", False))

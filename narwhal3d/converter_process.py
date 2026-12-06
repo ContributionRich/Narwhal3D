@@ -194,10 +194,12 @@ def _python_run(
         worker.join(2)
     out = stdout[0] if stdout else b""
     err = stderr[0] if stderr else b""
+    error = f"timed out after {timeout:g} seconds" if timed_out else None
+    if error is None and returncode < 0:  # same reason the native supervisor reports
+        error = f"converter was terminated by signal {-returncode}"
     return Result(
         returncode, _decode_tail(out, limit), _decode_tail(err, limit),
-        timed_out=timed_out,
-        error=f"timed out after {timeout:g} seconds" if timed_out else None,
+        timed_out=timed_out, error=error,
     )
 
 

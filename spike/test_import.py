@@ -242,7 +242,10 @@ check(native_layer is not None and native_layer.Name == "Cut"
       and tuple(native_layer.Color)[:3] == (17, 83, 149),
       f"3DM Import creates the source layer with its colour "
       f"({native_layer and native_layer.Name!r}; {native_layer and tuple(native_layer.Color)[:3]})")
-check(native_ctx.selected == [name for name, _geom, _layer in native_ctx.added]
+# The 3DM merge publishes one document fragment (as Paste / native Import), not per-object
+# add_geometry calls, so "newly added" is read from the document itself.
+check(native_ctx.selected == [o.Attributes.Name for o in native_objects
+                              if o.Attributes.Name != "Existing"]
       and len(native_ctx.selected) == 2 and "Existing" not in native_ctx.selected,
       f"Import selects exactly every newly added object ({native_ctx.selected})")
 check(".3dm" in ic.FORMATS

@@ -167,6 +167,22 @@ mutant transform-unjournalled test_exact_affine_transforms \
     '+ ",\"ids\":[" + journal + "],\"moved\":false}");' '+ ",\"ids\":[],\"moved\":false}");'
 mutant mirror-kind-unchecked test_wrong_effect_refused_without_change \
     '(host ? NC_EFFECT_COPY_TRANSFORMED : NC_EFFECT_COPY_OBJECTS)' '(claim.effect_kind)'
+# CREATE_CIRCLE (#220)
+mutant circle-wrong-radius test_exact_create \
+    'PyRef radius(PyFloat_FromDouble(disc[3][0]));' 'PyRef radius(PyFloat_FromDouble(disc[3][0] * 1.5));'
+mutant circle-unverified-plane test_exact_circle_in_the_active_cplane \
+    'PyRef target(plane(disc[0], disc[1], disc[2]));' 'PyRef target(plane(disc[0], disc[2], disc[1]));' \
+    'if (encode(curve) != encode(&reference))' 'if (false)'
+mutant circle-unplaced test_exact_create \
+    'PyRef moved(circle_call(a.geometry_transform, {curve.p, xform.p}, "GeometryBase.Transform failed"));' \
+    'PyRef moved(Py_NewRef(Py_True));' \
+    'if (encode(curve) != encode(&reference))' 'if (false)'
+mutant circle-reference-radius test_exact_create \
+    'shape.radius = disc[3][0];' 'shape.radius = disc[3][0] * 1.5;'
+mutant circle-points-unread test_exact_create \
+    '|| (circle() && !read_circle())' '|| false'
+mutant circle-admit-foreign-type test_python_function_originals_refused \
+    'if (std::strcmp(reinterpret_cast<PyTypeObject*>(type)->tp_name, tp_name) != 0) {' 'if (false) {'
 
 restored="$WORK/restored"; mkdir -p "$restored"
 build "$HERE/adapter.cpp" "$restored" > "$restored/build.out" 2>&1

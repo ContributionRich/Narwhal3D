@@ -25,7 +25,7 @@ _Static_assert(sizeof(NcEffectPoints) == 48, "effect points");
 _Static_assert(sizeof(NcSelectionObject) == 80, "selection object");
 _Static_assert(sizeof(NcSelectionRequest) == 168, "selection request");
 
-static char prompt[128], message[128];
+static char prompt[256], message[128]; /* Circle's prompt is 167 bytes */
 
 static NcReply reply(void) {
     NcReply r;
@@ -245,6 +245,40 @@ int main(void) {
     CHECK(nc_session_effect_points(created.session, &points) == NC_OK && points.count == 2);
     CHECK(ends_out[0][0] == 1.0 && ends_out[0][1] == 2.0 && ends_out[0][2] == 3.0);
     CHECK(ends_out[1][0] == 4.0 && ends_out[1][1] == 6.0 && ends_out[1][2] == 3.0);
+    CHECK(nc_session_destroy(created.session) == NC_OK);
+    CHECK(nc_session_count() == 0);
+    /* Circle (#220): a centre and a typed radius become one CREATE_CIRCLE effect whose
+     * points are {centre, frame x, frame y, {radius, 0, 0}}; the claim's point is the centre. */
+    NcSessionConfig circling = {NC_ABI_VERSION, sizeof circling, NC_COMMAND_CIRCLE, 0, 5, NULL};
+    r = reply();
+    created = nc_session_create(&circling, &r);
+    CHECK(created.status == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    const char *answers[2] = {"1,2,3", "2.5"};
+    for (int i = 0; i < 2; ++i) {
+        memset(&input, 0, sizeof input);
+        input.version = NC_ABI_VERSION;
+        input.size = sizeof input;
+        input.request = (uint64_t)i + 1;
+        input.document_revision = 5;
+        input.kind = NC_INPUT_TEXT;
+        input.text = (const uint8_t *)answers[i];
+        input.text_len = strlen(answers[i]);
+        r = reply();
+        CHECK(nc_session_feed(created.session, &input, &r) == NC_OK);
+    }
+    CHECK(r.transition == NC_TRANSITION_EFFECT && r.effect_kind == NC_EFFECT_CREATE_CIRCLE);
+    CHECK(r.point[0] == 1.0 && r.point[1] == 2.0 && r.point[2] == 3.0);
+    double circle_out[4][3];
+    memset(&points, 0, sizeof points);
+    points.version = NC_ABI_VERSION;
+    points.size = sizeof points;
+    points.request = 2;
+    points.effect = r.effect;
+    points.points = circle_out;
+    points.points_capacity = 4;
+    CHECK(nc_session_effect_points(created.session, &points) == NC_OK && points.count == 4);
+    CHECK(circle_out[0][0] == 1.0 && circle_out[0][1] == 2.0 && circle_out[0][2] == 3.0);
+    CHECK(circle_out[1][0] == 1.0 && circle_out[2][1] == 1.0 && circle_out[3][0] == 2.5);
     CHECK(nc_session_destroy(created.session) == NC_OK);
     CHECK(nc_session_count() == 0);
 

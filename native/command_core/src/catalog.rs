@@ -138,6 +138,7 @@ pub const NATIVE: &[(&str, CommandId)] = &[
     ("rotate", CommandId::Rotate),
     ("scale", CommandId::Scale),
     ("mirror", CommandId::Mirror),
+    ("circle", CommandId::Circle),
 ];
 
 /// `alias_table._MACROS`, verbatim and in source order.

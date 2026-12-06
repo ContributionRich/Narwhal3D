@@ -215,6 +215,33 @@ then the command's defining points (Rotate: its centre, for the host's `UseLastC
 `TRANSLATE_OBJECTS` (7) is kept for Move: it is TRANSFORM_OBJECTS with a translation.
 OURS: a non-finite matrix is refused ("<Command>: the transform is not finite").
 
+## `Circle` (#220)
+
+MEASURED from `commands.py` `CircleCmd` (traces and stored geometry captured in the Blender
+host, 2026-12-04): steps "Center of circle:" (point) and "Radius:" (distance), options
+`Deformable=No 2Point 3Point AroundCurve FitPoints Tangent Vertical Radius/Diameter=Radius
+Orientation Circumference Area`.
+
+| input | result |
+|---|---|
+| centre, then a typed number, a typed (absolute/relative/CPlane) point or a pick | `Effect CREATE_CIRCLE` (12) in the CPlane of the radius input |
+| "2" at the radius | the radius, never a prefix of 2Point; at the centre it is the distance-constraint refusal |
+| a typo / an out-of-range number | re-prompts with the parser's message |
+| radius <= 0 (typed, or a pick at the centre) | finishes "Radius must be positive", nothing created |
+| Enter at the centre / Esc | `Cancelled`, "Circle cancelled" |
+| Deformable, 2Point, 3Point, Tangent, Vertical, Radius/Diameter, Circumference, Area (any step), and the bare words "diameter"/"radius" | `NC_UNSUPPORTED`, nothing changed: the host replays the lines into the Python `CircleCmd` |
+| AroundCurve, FitPoints, Orientation | "Circle: the <mode> option is not implemented yet" (as in Python) |
+| outcome APPLIED(label) | `Done`, "Created <label> (r=<%g radius>)" (the revision must advance) |
+
+`nc_session_effect_points` gives `{centre, frame x, frame y, {radius, 0, 0}}`; the reply/claim
+`point` is the centre. The frame is the active CPlane's x and y axes at the input that
+supplied the radius (Python reads `_active_cplane(ctx)` in `execute`). The Enter default
+`Radius <r>` is `_StickySizeMixin` state the Python Sphere/Cylinder/Cone share, so the host
+shows it and feeds it as typed text on Enter (as Scale's factor default); Enter that reaches the
+session cancels. Measured parity of option resolution: `opts.match("o")` branches 3Point and
+`"a"` AroundCurve, and the native resolver agrees. OURS: a non-finite circle (a radius that
+overflows) is refused ("Circle: the circle is not finite"); Python builds a non-finite curve.
+
 ## Base protocol (#205)
 
 MEASURED parity: `tests/protocol.rs` replays traces captured from the real Python

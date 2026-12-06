@@ -2087,3 +2087,357 @@ fn transform_prompts_refusals_and_outcomes_match_python() {
         nc_session_destroy(s);
     }
 }
+
+// ------------------------------------------------------------------ Circle (#220)
+// MEASURED in the Blender host (2026-12-04, commands.py CircleCmd through app_state): the
+// prompts below are Python's without the host's sticky "<r>" default, which the host owns
+// (it shows it and feeds it as typed text on Enter, as Scale's factor default).
+const CIRCLE_OPTIONS: &str = "( Deformable=No  2Point  3Point  AroundCurve  FitPoints  Tangent  Vertical  Radius/Diameter=Radius  Orientation  Circumference  Area ):";
+
+fn circle_prompt(base: &str) -> String {
+    format!("{base} {CIRCLE_OPTIONS}")
+}
+
+fn circle(revision: u64) -> SessionHandle {
+    let (s, first) = create_command(13, revision, ptr::null());
+    assert_eq!(
+        (first.transition, first.prompt),
+        (1, circle_prompt("Center of circle"))
+    );
+    s
+}
+
+/// The CPlane MEASURED above: origin (1, -2, 0.5), x (0.6, 0.8, 0), y (0, 0, 1).
+fn tilted() -> ContextRecord {
+    ContextRecord {
+        origin: [1.0, -2.0, 0.5],
+        xaxis: [0.6, 0.8, 0.0],
+        yaxis: [0.0, 0.0, 1.0],
+        zaxis: [0.8, -0.6, 0.0],
+        ..front("Millimeters", &[])
+    }
+}
+
+#[test]
+fn circle_creates_one_exact_circle_through_an_acknowledged_effect() {
+    let s = circle(6);
+    let centre = feed(s, &text(1, 6, "w1,2,3")).unwrap();
+    assert_eq!(
+        (centre.transition, centre.prompt, centre.message.as_str()),
+        (1, circle_prompt("Radius"), "")
+    );
+    let pending = feed(s, &text(2, 6, "5")).unwrap();
+    assert_eq!(
+        (
+            pending.transition,
+            pending.effect_kind,
+            pending.effect_revision
+        ),
+        (2, 12, 6),
+        "NC_EFFECT_CREATE_CIRCLE at the bound revision"
+    );
+    assert_eq!(
+        pending.point,
+        [1.0, 2.0, 3.0],
+        "the reply point is the centre"
+    );
+    assert_eq!(
+        pending.message, "",
+        "nothing claims creation before the host acknowledges"
+    );
+    let world = [
+        [1.0, 2.0, 3.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [5.0, 0.0, 0.0],
+    ];
+    assert_eq!(effect_points(s, 2, pending.effect).unwrap(), world);
+    let c = claim(s, 2, pending.effect, 6).unwrap();
+    assert_eq!(
+        (c.effect_kind, c.effect_revision, c.point),
+        (12, 6, [1.0, 2.0, 3.0])
+    );
+    assert_eq!(
+        effect_points(s, 2, pending.effect).unwrap(),
+        world,
+        "readable while claimed"
+    );
+    assert_eq!(
+        resolve(
+            s,
+            &outcome(2, pending.effect, 6, OUTCOME_APPLIED, "Circle1")
+        )
+        .unwrap_err(),
+        MALFORMED,
+        "a created circle must advance the revision"
+    );
+    assert_eq!(
+        resolve(s, &outcome(2, pending.effect, 7, OUTCOME_APPLIED, "")).unwrap_err(),
+        MALFORMED,
+        "a created circle needs its display name"
+    );
+    let done = resolve(
+        s,
+        &outcome(2, pending.effect, 7, OUTCOME_APPLIED, "Circle1"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Circle1 (r=5)")
+    );
+    assert_eq!(effect_points(s, 2, pending.effect).err(), Some(DUPLICATE));
+    assert_eq!(feed(s, &text(3, 7, "1")).err(), Some(CLOSED));
+    nc_session_destroy(s);
+    // A FAILED outcome publishes nothing and reports the reason.
+    let s = circle(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    let e = feed(s, &text(2, 0, "2.5")).unwrap();
+    let failed = resolve(s, &outcome(2, e.effect, 0, OUTCOME_FAILED, "boom")).unwrap();
+    assert_eq!(
+        (failed.transition, failed.message.as_str()),
+        (5, "Error: boom")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn circle_radius_is_typed_picked_or_relative_and_formats_like_python() {
+    // (lines, radius, message) -- MEASURED: "w3,4,0" and "r3,4,0" from 0,0,0 are r=5.
+    for (radius_input, radius, label) in [
+        (text(2, 0, "w3,4,0"), 5.0, "Created Circle3 (r=5)"),
+        (text(2, 0, "r3,4,0"), 5.0, "Created Circle3 (r=5)"),
+        (point(2, 0, [0.0, 0.0, 2.0]), 2.0, "Created Circle3 (r=2)"),
+        // "2" is the radius at a distance step, never a prefix of 2Point (MEASURED).
+        (text(2, 0, "2"), 2.0, "Created Circle3 (r=2)"),
+        (text(2, 0, "0.1"), 0.1, "Created Circle3 (r=0.1)"),
+        (
+            text(2, 0, "1234567.25"),
+            1234567.25,
+            "Created Circle3 (r=1.23457e+06)",
+        ),
+    ] {
+        let s = circle(0);
+        feed(s, &point(1, 0, [0.0; 3])).unwrap();
+        let e = feed(s, &radius_input).unwrap();
+        assert_eq!((e.transition, e.effect_kind), (2, 12));
+        assert_eq!(
+            effect_points(s, 2, e.effect).unwrap()[3],
+            [radius, 0.0, 0.0]
+        );
+        let done = resolve(s, &outcome(2, e.effect, 1, OUTCOME_APPLIED, "Circle3")).unwrap();
+        assert_eq!(done.message, label);
+        nc_session_destroy(s);
+    }
+}
+
+#[test]
+fn circle_lies_in_the_cplane_of_the_radius_input() {
+    // MEASURED: on the tilted CPlane "3,4" then 2.5 makes a circle centred at
+    // (2.8, 0.4, 4.5) whose seam (cv0) is (4.3, 2.4, 4.5): the frame is the CPlane's.
+    let ctx = tilted();
+    let s = circle(0);
+    feed(s, &with_context(text(1, 0, "3,4"), &ctx)).unwrap();
+    let e = feed(s, &with_context(text(2, 0, "2.5"), &ctx)).unwrap();
+    let got = effect_points(s, 2, e.effect).unwrap();
+    let centre = [1.0 + 3.0 * 0.6, -2.0 + 3.0 * 0.8, 0.5 + 4.0];
+    for k in 0..3 {
+        assert!((got[0][k] - centre[k]).abs() < 1e-15, "{got:?}");
+    }
+    assert_eq!(
+        &got[1..],
+        &[[0.6, 0.8, 0.0], [0.0, 0.0, 1.0], [2.5, 0.0, 0.0]]
+    );
+    nc_session_destroy(s);
+    // Python reads `_active_cplane(ctx)` when the radius ARRIVES: a centre typed on Top and
+    // a radius given on the tilted plane uses the tilted frame, and vice versa.
+    let top = top(&[]);
+    let s = circle(0);
+    feed(s, &with_context(text(1, 0, "0,0,0"), &ctx)).unwrap();
+    let e = feed(s, &with_context(text(2, 0, "1"), &top)).unwrap();
+    assert_eq!(
+        &effect_points(s, 2, e.effect).unwrap()[1..3],
+        &[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn circle_invalid_radius_retries_or_ends_like_python_and_enter_escape_cancel() {
+    // A typo re-prompts with the parser's message (MEASURED).
+    let s = circle(0);
+    feed(s, &text(1, 0, "0,0,0")).unwrap();
+    let typo = feed(s, &text(2, 0, "abc")).unwrap();
+    assert_eq!(
+        (typo.transition, typo.message.as_str(), typo.prompt),
+        (
+            1,
+            "'abc' is not a number (unknown name: abc)",
+            circle_prompt("Radius")
+        )
+    );
+    let huge = feed(s, &text(3, 0, "1e400")).unwrap();
+    assert_eq!(
+        (huge.transition, huge.message.as_str()),
+        (1, "coordinate number outside finite range")
+    );
+    let e = feed(s, &text(4, 0, "3")).unwrap();
+    assert_eq!(effect_points(s, 4, e.effect).unwrap()[3], [3.0, 0.0, 0.0]);
+    nc_session_destroy(s);
+    // A non-positive radius ENDS the command with Python's message, creating nothing.
+    for (request, typed) in [(2, "-2"), (2, "0")] {
+        let s = circle(0);
+        feed(s, &text(1, 0, "0,0,0")).unwrap();
+        let r = feed(s, &text(request, 0, typed)).unwrap();
+        assert_eq!(
+            (r.transition, r.effect, r.message.as_str()),
+            (4, 0, "Radius must be positive")
+        );
+        assert_eq!(feed(s, &text(3, 0, "1")).err(), Some(CLOSED));
+        nc_session_destroy(s);
+    }
+    // A pick at the centre is a zero radius too.
+    let s = circle(0);
+    feed(s, &point(1, 0, [1.0, 1.0, 1.0])).unwrap();
+    let r = feed(s, &point(2, 0, [1.0, 1.0, 1.0])).unwrap();
+    assert_eq!(
+        (r.transition, r.message.as_str()),
+        (4, "Radius must be positive")
+    );
+    nc_session_destroy(s);
+    // Enter at either step and Esc cancel ("Circle cancelled", MEASURED). The host turns
+    // Enter at the radius into its sticky default before it reaches the session.
+    for (prefix, last) in [
+        (false, input(1, 0, INPUT_ENTER)),
+        (false, text(1, 0, "  ")),
+        (true, input(2, 0, INPUT_ENTER)),
+        (true, input(2, 0, INPUT_CANCEL)),
+        (false, input(1, 0, INPUT_CANCEL)),
+    ] {
+        let s = circle(0);
+        if prefix {
+            feed(s, &text(1, 0, "0,0,0")).unwrap();
+        }
+        let done = feed(s, &last).unwrap();
+        assert_eq!(
+            (done.transition, done.effect, done.message.as_str()),
+            (4, 0, "Circle cancelled")
+        );
+        nc_session_destroy(s);
+    }
+    // At the centre a typo and a bare number re-prompt (MEASURED).
+    let s = circle(0);
+    let typo = feed(s, &text(1, 0, "x")).unwrap();
+    assert_eq!(typo.message, "'x' is not a number (unknown name: x)");
+    let bare = feed(s, &text(2, 0, "2")).unwrap();
+    assert!(bare
+        .message
+        .starts_with("a bare number is a distance constraint"));
+    assert_eq!(bare.prompt, circle_prompt("Center of circle"));
+    nc_session_destroy(s);
+}
+
+#[test]
+fn circle_refuses_a_circle_that_is_not_finite() {
+    // OURS: a radius that overflows (a pick 2e308 from the centre) creates nothing.
+    let s = circle(0);
+    feed(s, &text(1, 0, "-1e308,0,0")).unwrap();
+    let r = feed(s, &point(2, 0, [1e308, 0.0, 0.0])).unwrap();
+    assert_eq!(
+        (r.transition, r.effect, r.message.as_str()),
+        (4, 0, "Circle: the circle is not finite")
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn circle_options_the_host_performs_are_unsupported_and_change_nothing() {
+    // Every hosted option, by name or prefix (MEASURED: opts.match("o") branches 3Point and
+    // "r" asks for Radius/Diameter's value), at either step; and Python's bare
+    // "diameter"/"radius" words. Nothing changes: the same request id is accepted again.
+    for typed in [
+        "Deformable",
+        "d",
+        "Deformable=Yes",
+        "2Point",
+        "2p",
+        "3Point",
+        "3P",
+        "o",
+        "Tangent",
+        "t",
+        "Vertical",
+        "v",
+        "Radius/Diameter",
+        "Radius/Diameter=Diameter",
+        "r",
+        "Circumference",
+        "c",
+        "Circumference=10",
+        "Area",
+        "Area=3",
+        "diameter",
+        " Diameter ",
+        "radius",
+        "RADIUS",
+    ] {
+        for at_radius in [false, true] {
+            let s = circle(0);
+            let mut request = 1;
+            if at_radius {
+                feed(s, &text(request, 0, "0,0,0")).unwrap();
+                request += 1;
+            }
+            assert_eq!(
+                feed(s, &text(request, 0, typed)).err(),
+                Some(UNSUPPORTED),
+                "{typed} (radius step: {at_radius})"
+            );
+            let next = feed(s, &text(request, 0, if at_radius { "4" } else { "0,0,0" })).unwrap();
+            assert_eq!(
+                next.transition,
+                if at_radius { 2 } else { 1 },
+                "{typed}: nothing changed"
+            );
+            if !at_radius {
+                assert_eq!(next.prompt, circle_prompt("Radius"), "{typed}");
+            }
+            nc_session_destroy(s);
+        }
+    }
+}
+
+#[test]
+fn circle_declared_options_answer_natively_as_python() {
+    // AroundCurve, FitPoints and Orientation are declared only, in Python too: the base
+    // refusal (MEASURED "Circle: the AroundCurve option is not implemented yet").
+    let s = circle(0);
+    for (request, (typed, mode)) in (1..).zip([
+        ("AroundCurve", "AroundCurve"),
+        ("f", "FitPoints"),
+        ("Orientation", "Orientation"),
+        ("a", "AroundCurve"), // MEASURED: opts.match("a") branches AroundCurve, not Area
+    ]) {
+        let r = feed(s, &text(request, 0, typed)).expect(typed);
+        assert_eq!(
+            (r.transition, r.message, r.prompt),
+            (
+                1,
+                format!("Circle: the {mode} option is not implemented yet"),
+                circle_prompt("Center of circle")
+            )
+        );
+    }
+    // "di" matches nothing (MEASURED): at the centre it is a typo.
+    let r = feed(s, &text(5, 0, "di")).unwrap();
+    assert_eq!(r.message, "'di' is not a number (unknown name: di)");
+    feed(s, &text(6, 0, "0,0,0")).unwrap();
+    let r = feed(s, &text(7, 0, "Orientation")).unwrap();
+    assert_eq!(
+        (r.message.as_str(), r.prompt),
+        (
+            "Circle: the Orientation option is not implemented yet",
+            circle_prompt("Radius")
+        )
+    );
+    nc_session_destroy(s);
+}

@@ -29,6 +29,10 @@ MEMORY_LIMIT = 4 * 1024 * 1024 * 1024
 
 #: Object ids whose canonical master is byte-identical to its recipe replay.
 RECIPE_IDENTITY_FILE = "recipe-identity.json"
+#: The object being checked, rewritten before each record and removed after the last. If
+#: the process dies inside native code (no report can be printed), the parent reads it to
+#: name the object diagnostically. A crash is NOT evidence of invalid geometry.
+PROGRESS_FILE = "validation-progress"
 #: Env flag set only by Save: report every per-object refusal instead of the first.
 COLLECT_ERRORS_ENV = "NARWHAL_DOCUMENT_COLLECT_ERRORS"
 MAX_COLLECTED_ERRORS = 1000
@@ -67,6 +71,8 @@ def _corresponds(shape, other, airtight, volume, proofs):
         raise RuntimeError("exact correspondence could not serialize its witnesses")
     if witnesses[0] == witnesses[1]:
         return True
+    if _same_native_value(*witnesses):
+        return True
     # Keep the existing relative Boolean-volume allowance, but do not let a
     # file-supplied model tolerance authorize moving/removing material. Its cubic
     # allowance could hide a displaced cavity even when bounds and volume agree.
@@ -80,6 +86,31 @@ def _corresponds(shape, other, airtight, volume, proofs):
         else:
             proofs[key] = occt_backend.document_same_open_support(shape, other)
     return proofs[key]
+
+
+def _same_native_value(data_a, data_b):
+    """True when two exact encodings differ ONLY in OCCT's cache-state flags.
+
+    MEASURED: an adopted master and the proxy shape rebuilt here from the same stored
+    faces encoded to the same length with different bytes, and to identical bytes once
+    both had their flags cleared (the live master had been analysed and drawn in the
+    parent; see `occt_backend.document_clear_cache_flags`). Without this the proof fell
+    to a bidirectional Boolean of two identical 1,500-face solids: 12 GB resident (a
+    segfault under the 4 GiB worker limit), and on one such solid 595 s returning the
+    whole volume both ways. Each stream is decoded, its flags cleared on that private
+    copy, and re-encoded: every geometric double, type, location and all topology must
+    still match byte for byte. Nothing is approximated; a mismatch proves nothing and the
+    caller's native Boolean proof runs as before.
+    """
+    if len(data_a) != len(data_b):
+        return False  # the flags occupy fixed bytes; any other change is not ours to skip
+    try:
+        canonical = [bytes(occt_backend.shape_to_bytes(
+            _clear_cache_state(occt_backend.shape_from_bytes(data)), triangles=False))
+            for data in (data_a, data_b)]
+    except Exception:  # noqa: BLE001 -- an unreadable stream proves nothing
+        return False
+    return all(canonical) and canonical[0] == canonical[1]
 
 
 def _clear_cache_state(shape):
@@ -274,6 +305,7 @@ def main():
     identity_ids = []
     global _collecting
     _collecting = os.environ.get(COLLECT_ERRORS_ENV) == "1"
+    progress = root / PROGRESS_FILE
     for record in manifest["masters"]:
         proxy_failure = None
         try:
@@ -281,6 +313,7 @@ def main():
                 object_id = str(uuid.UUID(str(record["object_id"])))
             except Exception:  # noqa: BLE001
                 fail("invalid master UUID")
+            progress.write_text(object_id, encoding="ascii")
             if object_id in seen or record.get("member") != f"masters/{object_id}.brep":
                 fail("duplicate or noncanonical master mapping")
             seen.add(object_id)
@@ -382,9 +415,17 @@ def main():
                             # Compare like representations. OCCT's volume integrator gives a
                             # different answer on SurfaceOfExtrusion and its EXACT NURBS form;
                             # openNURBS stores the latter. Keep the saved master unchanged.
+                            # The proxy shape is NOT that NURBS form: `shape_from_brep_data`
+                            # recognises its planes/cylinders as analytic surfaces. MEASURED
+                            # on a STEP solid (6 planes, 2 B-splines) whose master and proxy
+                            # cut each other to exactly 0.0 volume both ways: proxy as built
+                            # 746449.15, master as NURBS 746444.68 (refused at a 0.75
+                            # allowance), proxy as NURBS 746444.68 (1.3e-9 relative). So both
+                            # sides integrate their exact NURBS form; the allowance is unchanged.
                             correlation_shape = occt_backend._nurbs_convert(shape)
                             correlation_volume = float(schema1_volume(correlation_shape))
-                            proxy_volume = float(schema1_volume(proxy_shape))
+                            proxy_volume = float(schema1_volume(
+                                occt_backend._nurbs_convert(proxy_shape)))
                             if (not math.isfinite(proxy_volume) or not math.isfinite(correlation_volume)
                                     or abs(proxy_volume - correlation_volume)
                                     > max(1.0e-9, tolerance ** 3) * max(1.0, abs(correlation_volume))):
@@ -502,6 +543,7 @@ def main():
             if proxy_failure is not None and proxy_failure is not exc:
                 record_errors.append(str(proxy_failure))
             record_errors.append(str(exc))
+    progress.unlink(missing_ok=True)
     _collecting = False
     if record_errors:
         print("NARWHAL-DOCUMENT-WORKER " + json.dumps(

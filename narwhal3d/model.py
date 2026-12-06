@@ -561,6 +561,14 @@ def _sdk_original_table():
         "add_line": table["AddLine"],
         "point3d_type": r3.Point3d,
         "point3d_init": vars(r3.Point3d)["__init__"],
+        "circle_type": r3.Circle,
+        "circle_init": vars(r3.Circle)["__init__"],
+        "circle_to_nurbs": vars(r3.Circle)["ToNurbsCurve"],
+        "plane_type": r3.Plane,
+        "plane_init": vars(r3.Plane)["__init__"],
+        "vector3d_type": r3.Vector3d,
+        "vector3d_init": vars(r3.Vector3d)["__init__"],
+        "plane_to_plane": r3.Transform.PlaneToPlane,
     }
 
 
@@ -1573,18 +1581,8 @@ class NarwhalModel:
         they were in the file (blank, or the shared name), unless the user renamed them."""
         self.snapshot()                    # refuse unmediated writes before persistence
         self.normalize_order()             # the FILE keeps the document's order
-        restore = []
-        for fobj in self.file.Objects:
-            key = str(fobj.Attributes.Id)
-            orig = self.app_names.get(key)
-            if orig is not None and fobj.Attributes.Name == orig[1]:
-                restore.append((fobj, orig[1]))
-                fobj.Attributes.Name = orig[0]
-        try:
+        with self.file_names_written():
             ok = bool(self.file.Write(path, version))
-        finally:
-            for fobj, app_name in restore:
-                fobj.Attributes.Name = app_name
         self.last_save_warnings = self._faceted_warnings() if ok else []
         if self.last_save_warnings:
             import sys
@@ -1594,6 +1592,29 @@ class NarwhalModel:
                 for line in self.last_save_warnings:
                     log(line)
         return ok
+
+    def file_names_written(self):
+        """Context for writing ``self.file``: names `assign_app_names` generated are the
+        file's own again (blank, or the shared duplicate) unless the user renamed them,
+        and the app's unique names are back afterwards. Every document writer -- .3dm
+        Save and the .narwhal metadata document -- uses this one mechanism."""
+        import contextlib
+
+        @contextlib.contextmanager
+        def written():
+            restore = []
+            for fobj in self.file.Objects:
+                orig = self.app_names.get(str(fobj.Attributes.Id))
+                if orig is not None and fobj.Attributes.Name == orig[1]:
+                    restore.append((fobj, orig[1]))
+                    fobj.Attributes.Name = orig[0]
+            try:
+                yield
+            finally:
+                for fobj, app_name in restore:
+                    fobj.Attributes.Name = app_name
+
+        return written()
 
     def _faceted_warnings(self):
         faceted = self.faceted_objects()

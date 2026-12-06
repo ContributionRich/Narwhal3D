@@ -366,7 +366,8 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
             out.point = match &effect.payload {
                 engine::Payload::CreatePoint(p)
                 | engine::Payload::TranslateObjects(_, p)
-                | engine::Payload::CreateLine(p, _) => *p,
+                | engine::Payload::CreateLine(p, _)
+                | engine::Payload::CreateCircle(p, ..) => *p,
                 engine::Payload::CopyObjects(_, vectors) => vectors[0],
                 _ => [0.0; 3],
             };
@@ -625,7 +626,8 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
         let point = match &pending.payload {
             engine::Payload::CreatePoint(p)
             | engine::Payload::TranslateObjects(_, p)
-            | engine::Payload::CreateLine(p, _) => *p,
+            | engine::Payload::CreateLine(p, _)
+            | engine::Payload::CreateCircle(p, ..) => *p,
             engine::Payload::CopyObjects(_, vectors) => vectors[0],
             engine::Payload::DeleteObjects(_)
             | engine::Payload::HideObjects(_)

@@ -447,13 +447,21 @@ fn supervise(config: Config) -> Report {
         .and_then(Result::ok)
         .unwrap_or_default();
     match status {
-        Ok(status) => Report {
-            returncode: status.code().unwrap_or(1),
-            stdout: lossy_tail(&stdout, config.max_output),
-            stderr: lossy_tail(&stderr, config.max_output),
-            timed_out,
-            error: cancelled.then(|| "converter cancelled by owner".to_owned()),
-        },
+        Ok(status) => {
+            #[cfg(unix)]
+            let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+            #[cfg(not(unix))]
+            let signal: Option<i32> = None;
+            let (returncode, error) =
+                exit_outcome(status.code(), signal, timed_out, cancelled, config.timeout);
+            Report {
+                returncode,
+                stdout: lossy_tail(&stdout, config.max_output),
+                stderr: lossy_tail(&stderr, config.max_output),
+                timed_out,
+                error,
+            }
+        }
         Err(error) => Report {
             returncode: -1,
             stdout: lossy_tail(&stdout, config.max_output),
@@ -462,6 +470,44 @@ fn supervise(config: Config) -> Report {
             error: Some(format!("converter wait failed: {error}")),
         },
     }
+}
+
+/// Return code and reason for a finished converter. MEASURED: a document validator killed
+/// by SIGSEGV (an OCCT allocation failure under its memory limit) was reported as status 1
+/// with no error and no output, so Save told the user "validation worker failed: " and
+/// nothing else; a timed-out one was likewise reported without a reason. A signal death is
+/// now `-signal` (the Python fallback's convention) with its name, and every timeout says so.
+fn exit_outcome(
+    code: Option<i32>,
+    signal: Option<i32>,
+    timed_out: bool,
+    cancelled: bool,
+    timeout: Duration,
+) -> (i32, Option<String>) {
+    let returncode = code.unwrap_or_else(|| signal.map_or(1, |number| -number));
+    let error = if cancelled {
+        Some("converter cancelled by owner".to_owned())
+    } else if timed_out {
+        Some(format!(
+            "converter timed out after {} seconds",
+            timeout.as_secs_f64()
+        ))
+    } else {
+        signal.map(|number| {
+            let name = match number {
+                4 => " (SIGILL)",
+                6 => " (SIGABRT)",
+                7 => " (SIGBUS)",
+                8 => " (SIGFPE)",
+                9 => " (SIGKILL, possibly the system out-of-memory killer)",
+                11 => " (SIGSEGV)",
+                15 => " (SIGTERM)",
+                _ => "",
+            };
+            format!("converter was terminated by signal {number}{name}")
+        })
+    };
+    (returncode, error)
 }
 
 fn main() {
@@ -503,7 +549,32 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{lossy_tail, parse_args_from, parse_memory_mib, read_tail, MAX_MEMORY_MIB};
+    use super::{
+        exit_outcome, lossy_tail, parse_args_from, parse_memory_mib, read_tail, MAX_MEMORY_MIB,
+    };
+    use std::time::Duration;
+
+    #[test]
+    fn every_abnormal_exit_carries_a_reason() {
+        let limit = Duration::from_secs(600);
+        assert_eq!(exit_outcome(Some(0), None, false, false, limit), (0, None));
+        assert_eq!(exit_outcome(Some(7), None, false, false, limit), (7, None));
+        let (code, error) = exit_outcome(None, Some(11), false, false, limit);
+        assert_eq!(code, -11);
+        assert_eq!(
+            error.as_deref(),
+            Some("converter was terminated by signal 11 (SIGSEGV)")
+        );
+        let (code, error) = exit_outcome(None, Some(9), true, false, limit);
+        assert_eq!(code, -9);
+        assert_eq!(
+            error.as_deref(),
+            Some("converter timed out after 600 seconds")
+        );
+        let (_, error) = exit_outcome(None, Some(9), false, true, limit);
+        assert_eq!(error.as_deref(), Some("converter cancelled by owner"));
+        assert_eq!(exit_outcome(None, None, false, false, limit), (1, None));
+    }
 
     #[test]
     fn tail_keeps_only_the_latest_bytes() {

@@ -5001,6 +5001,14 @@ def _conversion_outcome(brep, tolerance):
     if brep.IsSolid and not airtight:
         return ("declined", f"a {len(brep.Faces)}-face closed brep did not convert to an "
                             f"airtight solid")
+    # An airtight result was already proven valid; an OPEN shell was not. MEASURED: a
+    # 2-face planar shell from a real file converted to a shape OCCT's BRepCheck rejects,
+    # was adopted, and then Save refused the whole document at that master. Admit only
+    # what Save admits -- the object stays its own exact NURBS polysurface.
+    if not airtight and not occt.is_valid(shape):
+        return ("declined", f"a {len(brep.Faces)}-face brep converted to a shape the kernel "
+                            f"checker rejects (invalid topology or geometry), so it was left "
+                            f"as its exact NURBS polysurface without a kernel solid")
     return ("ok", shape)
 
 

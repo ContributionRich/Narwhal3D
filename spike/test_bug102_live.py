@@ -165,6 +165,30 @@ try:
           and "moved vertex 3" in message and commit_elapsed >= 0.09,
           f"release performs exactly one mandatory native COMMIT solve "
           f"({commit_elapsed * 1000:.2f} ms, calls={calls!r})")
+
+    class RefusingContext:
+        def __init__(self, reason):
+            self.reason = reason
+
+        def note_change(self, _label):
+            raise RuntimeError(self.reason)
+
+    real_rebuild_one = ui._rebuild_one
+    try:
+        for reason in ("object registry: state_limit",
+                       "native observation serialization failed or exceeded limit"):
+            rebuilt = []
+            ui._rebuild_one = lambda name, geom: rebuilt.append(name)
+            app_state.ctx = RefusingContext(reason)
+            app_state.model = Model()
+            message = ui._commit_brep_part_move(state)
+            check(app_state.model.replaced == [] and "was not moved" in message
+                  and "Undo step could not be recorded" in message and rebuilt
+                  and reason in message,
+                  f"capture failure refuses the edit before replacement: {reason}")
+    finally:
+        ui._rebuild_one = real_rebuild_one
+
 finally:
     bridge.move_subobject = real_move
     ui._document_object = real_document_object

@@ -169,6 +169,12 @@ fn catalog_abi_contract() {
     let (_, out) = resolve("circle");
     assert_eq!(
         (out.record.executor, out.record.command),
+        (EXECUTOR_NATIVE, 13)
+    );
+    // A command command_core does not implement stays the host's.
+    let (_, out) = resolve("polyline");
+    assert_eq!(
+        (out.record.executor, out.record.command),
         (EXECUTOR_HOST, 0)
     );
 

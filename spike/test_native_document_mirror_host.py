@@ -11,6 +11,8 @@ Run (headless only):
   [NARWHAL_DOCUMENT_ADAPTER=<adapter .so> [NARWHAL_MIRROR_HOST_FAULT=after_insert|compensation]] \
     tools/blender-5.2.2-linux-x64/blender -b --factory-startup --python-exit-code 1 \
     --python spike/test_native_document_mirror_host.py
+Fault runs require a clean adapter in the sibling build/ directory, as produced by
+the registered harness, to prove a native Circle can succeed after the failure.
 """
 import gc
 import json
@@ -22,7 +24,7 @@ import traceback
 ROOT = os.environ.get("NARWHAL_MIRROR_TEST_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from narwhal3d import native_document_adapter  # noqa: E402
+from narwhal3d import commands, native_command, native_document_adapter  # noqa: E402
 from narwhal3d import native_document_mirror as ndm  # noqa: E402
 from narwhal3d.model import NarwhalModel  # noqa: E402
 from narwhal3d.state import app_state as st  # noqa: E402
@@ -122,7 +124,21 @@ try:
     if ADAPTER:
         check(os.environ.get("NARWHAL_DOCUMENT_ADAPTER"), "adapter enabled for this run")
 
-    # ------------------------------------- creates (Line is a native adapter edit)
+    def circle_state():
+        # Real host state: diagnostic command text is not the Undo history.
+        info = ctx.undo._info()
+        import bpy
+        return {
+            "objects": sorted((str(o.Attributes.Id), str(o.Geometry.Encode()), str(o.Attributes.Encode()))
+                              for o in model.file.Objects),
+            "display": sorted(o.name for o in bpy.data.objects),
+            "undo": (info["undo_count"], info["redo_count"], info["open_record"]),
+            "created": {k: list(v) for k, v in commands.selection_state._state.get(model, {}).items()
+                        if k in ("created", "batch")},
+            "sessions": native_command._lib().nc_session_count(),
+        }
+
+    # ------------------------------------- creates (Line and Circle are native adapter edits)
     for name, lines, created in (
             ("Line", ("w0,0,0", "w5,5,0"), "Created Line1"),
             ("Circle", ("w0,0,0", "3"), "Created Circle1 (r=3)"),
@@ -130,17 +146,33 @@ try:
             ("Box", ("w20,0,0", "w22,3,0", "4"), "Created Box1"),
             ("Cylinder", ("w30,0,0", "1.5", "4"), "Created Cylinder1"),
             ("Curve", ("w0,0,0", "w1,2,0", "w3,1,0", "w5,0,0", ""), "Created Curve1")):
-        if FAULT and name == "Line":
-            # Line now runs through the native adapter, so the fault build fails it too.
+        if FAULT and name in ("Line", "Circle"):
+            # Both commands use the shared native create/compensation contract.
             before = len(model.file.Objects)
+            circle_before = circle_state() if name == "Circle" else None
             got = run(name, *lines)
-            check(got.startswith("Error:"), f"{FAULT} fault Line reported as an error", got)
+            check(got.startswith("Error:"), f"{FAULT} fault {name} reported as an error", got)
             after = len(model.file.Objects)
             check(after == before if FAULT == "after_insert" else after in (before, before + 1),
-                  "document state after the Line fault", (before, after))
+                  f"document state after the {name} fault", (before, after))
             if FAULT == "compensation":
                 model.rebuild_object_registry()
-            equal(f"native Line with the {FAULT} fault")
+            if name == "Circle":
+                circle_after = circle_state()
+                check(st.active_command is None and circle_after["sessions"] == circle_before["sessions"] == 0,
+                      "Circle fault closes the command and native session", circle_after)
+                check(circle_after["undo"] == circle_before["undo"],
+                      "Circle fault leaves no partial Undo record", (circle_before, circle_after))
+                if FAULT == "after_insert":
+                    check("Compensated(" in got and "session resolved FAILED" in got,
+                          "Circle reports verified compensation, never success", got)
+                    check(circle_after == circle_before,
+                          "Circle compensation restores geometry display history and SelLast",
+                          (circle_before, circle_after))
+                else:
+                    check("authority_invalid" in got,
+                          "Circle failed compensation reports invalid authority, never claimed repaired", got)
+            equal(f"native {name} with the {FAULT} fault")
             continue
         got = run(name, *lines)
         check(got == created, f"{name} created", got)
@@ -257,8 +289,9 @@ try:
     check(ndm.status(model)["events"].get("backing_replaced", 0) == replaced + 1,
           "the replaced File3dm rebuilt the mirror", ndm.status(model)["events"])
     equal("layer delete (File3dm replaced)")
-    # A fault build fails every native edit, so its continuing edit is a Python-path one.
-    name, lines = ("Circle", ("w0,0,5", "1")) if FAULT else ("Line", ("w0,0,5", "w1,1,5"))
+    # MEASURED: Sphere succeeds above under both global native-create fault builds.
+    # Use that Python path here; centre/radius Circle is now a native create.
+    name, lines = ("Sphere", ("w0,0,5", "1")) if FAULT else ("Line", ("w0,0,5", "w1,1,5"))
     check(run(name, *lines).startswith(f"Created {name}"), "edits continue after replacement")
     recorded(f"{name} after replacement")
 
@@ -275,19 +308,48 @@ try:
     real_load = ndm.load
     ndm.load = lambda: Broken()
     try:
-        got = run("Circle", "w50,0,0", "1")
+        got = run("Sphere", "w50,0,0", "1")
     finally:
         ndm.load = real_load
-    check(got.startswith("Created Circle"), "the edit succeeded despite the mirror failure", got)
+    check(got.startswith("Created Sphere"), "the edit succeeded despite the mirror failure", got)
     status = ndm.status(model)
     check(not status["available"] and "injected mirror failure" in (status["dropped"] or ""),
           "the mirror was dropped and the reason recorded", status)
     check(ndm.verify(model) is not None and ndm.verify(model).startswith("mirror unavailable"),
           "an absent mirror never reports equality", ndm.verify(model))
-    run(*(("Circle", "w0,0,9", "1") if FAULT else ("Line", "w0,0,9", "w1,1,9")))
+    recovery_name, recovery_lines = (("Sphere", ("w0,0,9", "1")) if FAULT
+                                     else ("Line", ("w0,0,9", "w1,1,9")))
+    got = run(recovery_name, *recovery_lines)
+    check(got.startswith(f"Created {recovery_name}"), "the recovery edit itself succeeded", got)
     model.snapshot()
     check(ndm.status(model)["available"], "the next publication rebuilt the mirror")
     equal("recovery after a dropped mirror")
+
+    if FAULT:
+        # Switch only the test's adapter binding, not production code or installed artifacts.
+        fault_path = os.environ[native_document_adapter.ENV]
+        clean_path = os.path.join(os.path.dirname(os.path.dirname(fault_path)),
+                                  "build", "_narwhal_document_adapter.so")
+        fault_binding = dict(native_document_adapter._loaded)
+        native_document_adapter._loaded.clear()
+        os.environ[native_document_adapter.ENV] = clean_path
+        try:
+            before = len(model.file.Objects)
+            undo_before = ctx.undo._info()["undo_count"]
+            got = run("Circle", "w70,0,0", "2")
+            check(got.startswith("Created Circle") and len(model.file.Objects) == before + 1,
+                  "a clean native Circle succeeds after the fault", got)
+            check(native_document_adapter._loaded.get("key", (None,))[0] == clean_path,
+                  "the recovery Circle used the clean native adapter")
+            check(ctx.undo._info()["undo_count"] == undo_before + 1,
+                  "clean Circle creates exactly one Undo record")
+            check(native_command._lib().nc_session_count() == 0 and st.active_command is None,
+                  "clean Circle leaves no command or native session")
+            equal("clean native Circle after the fault")
+        finally:
+            os.environ[native_document_adapter.ENV] = fault_path
+            native_document_adapter._loaded.clear()
+            native_document_adapter._loaded.update(fault_binding)
 
     # ------------------------------------------------- every publication, every hook
     gc.collect()

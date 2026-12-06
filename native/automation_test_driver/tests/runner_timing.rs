@@ -259,6 +259,20 @@ const PREFLIGHTS: [(&str, &str); 4] = [
 // Intentional future dispatch changes must update this witness, not weaken omissions.
 const ORIGINAL_DISPATCH_SHA: &str =
     "662a8966b7d6b4f54e8fbc09388b465aa0cc1268f7b87807d744e346fd989e0f";
+// Independently compared against public base 352b06c9: removing exactly these
+// five registrations preserves every baseline dispatch byte and suite order.
+const REVIEWED_DISPATCH_SHA: &str =
+    "7e82e074544a7f4e27f79088eeb2f9845e4869717013912c83b31018641161bb";
+const REVIEWED_ADDITIONS: [&str; 5] = [
+    concat!(
+        "run \"native converter supervisor tests\" cargo +1.95.0 test --release --locked ",
+        "\\\n    --manifest-path native/converter_supervisor/Cargo.toml\n"
+    ),
+    "    spike/test_bounding_box_command.py\n",
+    "    spike/test_native_picture_frame.py\n",
+    "    spike/test_linetype_lifetime.py\n",
+    "    spike/test_import_3dm_resources.py\n",
+];
 fn actual_dispatch(source: &str) -> String {
     let mut commands = Vec::new();
     let mut lines = source.lines();
@@ -311,7 +325,18 @@ fn preflight_contract(source: &str) -> Result<(), String> {
             return Err(format!("invented preflight path: {path}"));
         }
     }
-    if automation_test_driver::hash(actual_dispatch(source).as_bytes()) != ORIGINAL_DISPATCH_SHA {
+    let mut baseline = source.to_owned();
+    for registration in REVIEWED_ADDITIONS {
+        if baseline.matches(registration).count() != 1 {
+            return Err(format!(
+                "missing/duplicate reviewed registration: {registration}"
+            ));
+        }
+        baseline = baseline.replacen(registration, "", 1);
+    }
+    if automation_test_driver::hash(actual_dispatch(&baseline).as_bytes()) != ORIGINAL_DISPATCH_SHA
+        || automation_test_driver::hash(actual_dispatch(source).as_bytes()) != REVIEWED_DISPATCH_SHA
+    {
         return Err("actual dispatch/suite omission or unreviewed change".into());
     }
     Ok(())

@@ -40,6 +40,7 @@ pub enum CommandId {
     Rotate = 10,
     Scale = 11,
     Mirror = 12,
+    Circle = 13,
 }
 
 impl CommandId {
@@ -57,6 +58,7 @@ impl CommandId {
             10 => Some(Self::Rotate),
             11 => Some(Self::Scale),
             12 => Some(Self::Mirror),
+            13 => Some(Self::Circle),
             _ => None,
         }
     }
@@ -75,6 +77,7 @@ impl CommandId {
         static ROTATE: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static SCALE: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static MIRROR: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static CIRCLE: OnceLock<Arc<Descriptor>> = OnceLock::new();
         // MEASURED: commands.py RotateCmd / ScaleCmd / MirrorCmd (_TransformCmd: preselect 1,
         // cancel_on_empty_set; options in order; `Copy` defaults No, Mirror's Yes).
         let transform =
@@ -298,6 +301,51 @@ impl CommandId {
                     )
                 })
                 .clone(),
+            // MEASURED: commands.py CircleCmd (steps and options in order; the Enter default
+            // `Radius <r>` is the host's sticky state, fed as typed text). Only the plain
+            // centre-radius circle runs natively; CIRCLE_HOST_OPTIONS are the host's
+            // (`Unsupported`). AroundCurve/FitPoints/Orientation are declared only, so the
+            // base refusal answers them exactly as Python's on_mode does.
+            Self::Circle => CIRCLE
+                .get_or_init(|| {
+                    let option =
+                        |name: &str, kind: OptionKind, default: Option<Value>| OptionSpec {
+                            name: name.into(),
+                            kind,
+                            default,
+                        };
+                    let mode = |name: &str| option(name, OptionKind::Mode, None);
+                    Arc::new(Descriptor {
+                        name: "Circle".into(),
+                        steps: vec![
+                            ("Center of circle:".into(), StepKind::Point),
+                            ("Radius:".into(), StepKind::Distance),
+                        ],
+                        variable_points: false,
+                        options: vec![
+                            option("Deformable", OptionKind::Toggle, Some(Value::Bool(false))),
+                            mode("2Point"),
+                            mode("3Point"),
+                            mode("AroundCurve"),
+                            mode("FitPoints"),
+                            mode("Tangent"),
+                            mode("Vertical"),
+                            option(
+                                "Radius/Diameter",
+                                OptionKind::Enum(vec!["Radius".into(), "Diameter".into()]),
+                                Some(Value::Text("Radius".into())),
+                            ),
+                            mode("Orientation"),
+                            option("Circumference", OptionKind::NumberValue, None),
+                            option("Area", OptionKind::NumberValue, None),
+                        ],
+                        preselect_names: 0,
+                        cancel_on_empty_set: false,
+                        silent_empty_cancel: false,
+                        mode_switches: Vec::new(),
+                    })
+                })
+                .clone(),
             // MEASURED: commands.py CopyCmd (_FromToTransformCmd: preselect 1,
             // cancel_on_empty_set; options in order). The TO step repeats (`Session::
             // copy_to`). Every option is the host's compatibility path (`Unsupported`).
@@ -396,6 +444,9 @@ pub enum EffectKind {
     /// Copies of the named objects transformed by an affine matrix (columns as
     /// TRANSFORM_OBJECTS); Mirror's default. APPLIED(names) as COPY_OBJECTS.
     CopyTransformed = 11,
+    /// One exact rational circle (#220): `nc_session_effect_points` gives the centre, the
+    /// frame's x and y axes and `[radius, 0, 0]`; the reply/claim `point` is the centre.
+    CreateCircle = 12,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -414,6 +465,8 @@ pub enum Payload {
     /// Names, the affine matrix's columns, and the command's defining points.
     TransformObjects(Vec<String>, [[f64; 3]; 4], Vec<[f64; 3]>),
     CopyTransformed(Vec<String>, [[f64; 3]; 4]),
+    /// Centre, radius and the frame's x and y axes (the active CPlane's).
+    CreateCircle([f64; 3], f64, [[f64; 3]; 2]),
     Execute(Vec<Arg>),
 }
 
@@ -442,6 +495,7 @@ impl Effect {
             Payload::CopyObjects(..) => EffectKind::CopyObjects,
             Payload::TransformObjects(..) => EffectKind::TransformObjects,
             Payload::CopyTransformed(..) => EffectKind::CopyTransformed,
+            Payload::CreateCircle(..) => EffectKind::CreateCircle,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -516,6 +570,9 @@ pub struct Session {
     /// Rotate/Scale: the "Second reference point" step was added (MEASURED `_next_step`).
     second: Option<Arg>,
     awaiting_second: bool,
+    /// The active CPlane's x and y axes at the latest input (MEASURED: `CircleCmd.execute`
+    /// builds the circle in `_active_cplane(ctx)` when the radius arrives).
+    frame: [[f64; 3]; 2],
 }
 
 pub const MAX_TEXT: usize = 4096;
@@ -556,6 +613,7 @@ impl Session {
             copy_last: None,
             second: None,
             awaiting_second: false,
+            frame: [ctx.cplane.x, ctx.cplane.y],
         };
         session.after(0, step)
     }
@@ -668,6 +726,21 @@ impl Session {
                     Some(CommandId::Copy) => {
                         Payload::CopyObjects(self.object_set(), self.copies.clone())
                     }
+                    Some(CommandId::Circle) => match self.circle() {
+                        Ok(payload) => payload,
+                        Err(reason) => {
+                            // MEASURED `CircleCmd.execute`: "Radius must be positive" ENDS the
+                            // command (done=True) rather than re-prompting.
+                            self.state = State::Finished;
+                            let reply = self.reply(
+                                request,
+                                Transition::Cancelled,
+                                Some(reason),
+                                clear_selection,
+                            );
+                            return (self, reply);
+                        }
+                    },
                     Some(c @ (CommandId::Rotate | CommandId::Scale | CommandId::Mirror)) => {
                         match self.transform(c) {
                             Ok(Some((m, defining))) if c == CommandId::Mirror => {
@@ -982,6 +1055,29 @@ impl Session {
         LineEnd::Line(p1, p2)
     }
 
+    /// MEASURED `CircleCmd.execute` (centre and radius): `typed <= 0` ends with "Radius must
+    /// be positive"; otherwise the circle lies in the active CPlane at the centre
+    /// (`bridge.make_circle(center, radius, cplane)`). The radius-equivalent size modes are
+    /// the host's, so the typed value IS the radius (`radius_from(v, "radius")`). OURS: a
+    /// circle whose centre, radius or frame is not finite is refused (Python builds a
+    /// non-finite curve there), as is a degenerate frame.
+    fn circle(&self) -> Result<Payload, String> {
+        let (Some(Arg::Point(center)), Some(Arg::Number(radius))) =
+            (self.protocol.args.first(), self.protocol.args.get(1))
+        else {
+            unreachable!("Circle's steps are a point and a distance")
+        };
+        let radius = *radius;
+        if radius <= 0.0 {
+            return Err("Radius must be positive".into());
+        }
+        let finite = |v: &[f64; 3]| v.iter().all(|c| c.is_finite());
+        if !radius.is_finite() || !finite(center) || !self.frame.iter().all(finite) {
+            return Err("Circle: the circle is not finite".into());
+        }
+        Ok(Payload::CreateCircle(*center, radius, self.frame))
+    }
+
     /// The single OBJECTS_MULTI set a selection command collected.
     fn object_set(&self) -> Vec<String> {
         match self.protocol.args.first() {
@@ -1033,10 +1129,19 @@ impl Session {
             last_request: request,
             revision,
             normal: ctx.cplane.z,
+            frame: [ctx.cplane.x, ctx.cplane.y],
             ..self.clone()
         };
         if let Some(hosted) = self.host_options() {
             if let Input::Text(t) = input {
+                // MEASURED `CircleCmd._feed`: a bare "diameter"/"radius" sets the size mode
+                // before any option matching; that mode is the host's.
+                let word = crate::protocol::strip(t).to_lowercase();
+                if self.command == Some(CommandId::Circle)
+                    && (word == "diameter" || word == "radius")
+                {
+                    return Err(Error::Unsupported);
+                }
                 if let Some(option) = self.protocol.peek_option(t, ctx) {
                     if hosted.contains(&option) {
                         return Err(Error::Unsupported); // the host's compatibility path
@@ -1099,6 +1204,7 @@ impl Session {
             CommandId::Rotate => &["Copy", "UseLastCenter"],
             CommandId::Scale => &["Copy", "Rigid"],
             CommandId::Mirror => &["3Point", "Copy", "XAxis", "YAxis", "ZAxis", "Object"],
+            CommandId::Circle => &CIRCLE_HOST_OPTIONS,
             _ => return None,
         })
     }
@@ -1193,6 +1299,9 @@ impl Session {
                 m.iter().chain(defining.iter()).copied().collect()
             }
             Payload::CopyTransformed(_, m) => m.to_vec(),
+            Payload::CreateCircle(center, radius, [x, y]) => {
+                vec![center, x, y, [radius, 0.0, 0.0]]
+            }
             _ => Vec::new(),
         })
     }
@@ -1222,7 +1331,7 @@ impl Session {
         };
         let creates = matches!(
             pending.kind(),
-            EffectKind::CreatePoint | EffectKind::CreateLine
+            EffectKind::CreatePoint | EffectKind::CreateLine | EffectKind::CreateCircle
         );
         let (transition, message) = match outcome {
             Outcome::Applied { revision, text }
@@ -1313,7 +1422,10 @@ impl Session {
                     return Err(Error::Malformed);
                 }
                 next.revision = revision;
-                let message = if creates {
+                let message = if let Payload::CreateCircle(_, radius, _) = pending.payload {
+                    // MEASURED `CircleCmd.execute`: f"Created {name} (r={radius:g})".
+                    format!("Created {text} (r={})", text::format_g(radius))
+                } else if creates {
                     format!("Created {text}")
                 } else {
                     text.to_owned()
@@ -1451,6 +1563,20 @@ pub const LINE_HOST_MODES: [&str; 6] = [
     "Bisector",
     "Perpendicular",
     "Tangent",
+];
+
+/// MEASURED `CircleCmd`: the options the host performs (its compatibility path) at any
+/// step: Deformable (Python stores it and still draws the exact circle), the 2Point,
+/// 3Point, Tangent and Vertical constructions, and the radius-equivalent size options.
+pub const CIRCLE_HOST_OPTIONS: [&str; 8] = [
+    "Deformable",
+    "2Point",
+    "3Point",
+    "Tangent",
+    "Vertical",
+    "Radius/Diameter",
+    "Circumference",
+    "Area",
 ];
 
 enum LineEnd {

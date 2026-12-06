@@ -235,6 +235,206 @@ fn live_snapshots_share_unchanged_object_witness_storage() {
     assert_eq!(r.retained.load(Ordering::Relaxed), 0);
 }
 
+fn large_batch(
+    objects: u64,
+    size: usize,
+    edit: impl Fn(u64, &mut Vec<u8>, &mut Vec<u8>),
+) -> Vec<u8> {
+    let mut data = b"NWOBS01\0".to_vec();
+    data.extend_from_slice(&(objects as u32).to_le_bytes());
+    for n in 1..=objects {
+        let mut geometry = vec![(n % 251) as u8; size];
+        let mut attributes = b"attributes".to_vec();
+        edit(n, &mut geometry, &mut attributes);
+        data.extend_from_slice(row(n)["id"].as_str().unwrap().as_bytes());
+        for field in [b"same".as_slice(), &geometry, &attributes] {
+            data.extend_from_slice(&(field.len() as u32).to_le_bytes());
+            data.extend_from_slice(field);
+        }
+    }
+    data
+}
+
+#[test]
+fn live_capture_of_a_document_larger_than_the_state_bound_keeps_undo_exact() {
+    // Synthetic archives exceed MAX_STATE without exceeding the observation bounds.
+    // Charging every input archive byte as retained state would refuse the capture.
+    let size = 1024 * 1024;
+    let objects = 72;
+    let base = large_batch(objects, size, |_, _, _| {});
+    assert!(
+        base.len() > MAX_STATE,
+        "the input must exceed the per-state bound"
+    );
+    let mut r = Registry::default();
+    let owner = live_owner(&mut r);
+    let revision = info(&mut r, owner)["revision"].as_u64().unwrap();
+    let captured = observed(
+        &mut r,
+        json!({"op":"capture","owner":owner,"revision":revision,"rebuild":false}),
+        &base,
+    );
+    assert!(
+        captured.is_ok(),
+        "assertion: large document capture refused: {captured:?}"
+    );
+    let ticket = captured.unwrap()["ticket"].as_u64().unwrap();
+    let first = call(
+        &mut r,
+        json!({"op":"ticket_rows","owner":owner,"ticket":ticket,"offset":0,"limit":1024}),
+    )
+    .unwrap()["rows"]
+        .clone();
+    commit_observed(&mut r, owner, ticket, &base).unwrap();
+    assert_eq!(first.as_array().unwrap().len(), objects as usize);
+    let snapshot = call(&mut r, json!({"op":"snapshot","owner":owner})).unwrap();
+    assert!(
+        r.retained.load(Ordering::Relaxed) < 1024 * 1024,
+        "the witness must not retain the document's archive bytes"
+    );
+    // The LAST byte of one large archive changes, announced: a fresh payload for it only.
+    let last = large_batch(objects, size, |n, g, _| {
+        if n == 40 {
+            *g.last_mut().unwrap() ^= 1;
+        }
+    });
+    call(
+        &mut r,
+        json!({"op":"mark","owner":owner,"ids":[row(40)["id"]],"moved":false}),
+    )
+    .unwrap();
+    let (ticket, edited) = capture_live(&mut r, owner, &last, false);
+    let changed: Vec<_> = (0..objects as usize)
+        .filter(|i| first[*i]["payload"] != edited[*i]["payload"])
+        .collect();
+    assert_eq!(
+        changed,
+        vec![39],
+        "exactly the edited object needs a new payload"
+    );
+    // Confirmation still compares every byte: the pre-edit host state cannot commit.
+    call(
+        &mut r,
+        json!({"op":"begin_apply","owner":owner,"ticket":ticket}),
+    )
+    .unwrap();
+    assert!(
+        observed(
+            &mut r,
+            json!({"op":"commit","owner":owner,"ticket":ticket}),
+            &base
+        )
+        .is_err()
+    );
+    assert_eq!(info(&mut r, owner)["authoritative"], false);
+    let (ticket, _) = capture_live(&mut r, owner, &last, true);
+    commit_observed(&mut r, owner, ticket, &last).unwrap();
+    // An UNANNOUNCED write moving one byte between the geometry and attribute fields
+    // (same concatenation) is still detected.
+    let shifted = large_batch(objects, size, |n, g, a| {
+        if n == 40 {
+            *g.last_mut().unwrap() ^= 1;
+            let byte = g.pop().unwrap();
+            a.insert(0, byte);
+        }
+    });
+    let revision = info(&mut r, owner)["revision"].as_u64().unwrap();
+    assert_eq!(
+        observed(
+            &mut r,
+            json!({"op":"capture","owner":owner,"revision":revision,"rebuild":false}),
+            &shifted
+        ),
+        Err("unmediated_object_payload_write")
+    );
+    call(
+        &mut r,
+        json!({"op":"release_snapshot","owner":owner,"snapshot":snapshot["snapshot"]}),
+    )
+    .unwrap();
+    call(&mut r, json!({"op":"close","owner":owner})).unwrap();
+    assert_eq!(r.retained.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn unannounced_attribute_archive_change_is_detected() {
+    let mut r = Registry::default();
+    let owner = live_owner(&mut r);
+    let base = large_batch(2, 64, |_, _, _| {});
+    let (ticket, _) = capture_live(&mut r, owner, &base, false);
+    commit_observed(&mut r, owner, ticket, &base).unwrap();
+    let changed = large_batch(2, 64, |n, _, attributes| {
+        if n == 2 {
+            *attributes.last_mut().unwrap() ^= 1;
+        }
+    });
+    let revision = info(&mut r, owner)["revision"].as_u64().unwrap();
+    assert_eq!(
+        observed(
+            &mut r,
+            json!({"op":"capture","owner":owner,"revision":revision,"rebuild":false}),
+            &changed
+        ),
+        Err("unmediated_object_payload_write")
+    );
+    assert_eq!(info(&mut r, owner)["authoritative"], false);
+}
+
+#[test]
+fn unchanged_object_records_are_the_same_allocation_across_states() {
+    let mut r = Registry::default();
+    let owner = live_owner(&mut r);
+    let base = large_batch(8, 64, |_, _, _| {});
+    let (ticket, _) = capture_live(&mut r, owner, &base, false);
+    commit_observed(&mut r, owner, ticket, &base).unwrap();
+    let before = r.owners[&owner].state.observation.clone().unwrap();
+    let edited = large_batch(8, 64, |n, g, _| {
+        if n == 3 {
+            g[0] ^= 1;
+        }
+    });
+    call(
+        &mut r,
+        json!({"op":"mark","owner":owner,"ids":[row(3)["id"]],"moved":false}),
+    )
+    .unwrap();
+    let (ticket, _) = capture_live(&mut r, owner, &edited, false);
+    commit_observed(&mut r, owner, ticket, &edited).unwrap();
+    let after = r.owners[&owner].state.observation.clone().unwrap();
+    for n in 1..=8u64 {
+        let id = row(n)["id"].as_str().unwrap().to_owned();
+        assert_eq!(after.shares_record(&before, &id), n != 3, "object {n}");
+    }
+}
+
+#[test]
+fn witness_confirmation_compares_names_as_well_as_fingerprints() {
+    let mut r = Registry::default();
+    let owner = live_owner(&mut r);
+    let data = witness(1, b"geometry");
+    let renamed = {
+        let mut bytes = data.clone();
+        let at = 12 + 36 + 4;
+        bytes[at..at + 4].copy_from_slice(b"SAME");
+        bytes
+    };
+    let (ticket, _) = capture_live(&mut r, owner, &data, false);
+    call(
+        &mut r,
+        json!({"op":"begin_apply","owner":owner,"ticket":ticket}),
+    )
+    .unwrap();
+    assert!(
+        observed(
+            &mut r,
+            json!({"op":"commit","owner":owner,"ticket":ticket}),
+            &renamed
+        )
+        .is_err()
+    );
+    assert_eq!(info(&mut r, owner)["authoritative"], false);
+}
+
 #[test]
 fn live_journal_capture_reuses_exact_payloads_and_rejects_unmarked_writes() {
     let mut r = Registry::default();

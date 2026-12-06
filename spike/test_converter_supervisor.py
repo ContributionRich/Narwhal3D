@@ -153,6 +153,13 @@ try:
         result = converter_process.run([str(failure)], timeout=2)
         check(result.native and result.returncode == 7 and result.stderr == "specific failure",
               "nonzero converter exits retain actionable diagnostics")
+        # MEASURED: a validator killed by SIGSEGV came back as status 1 with no reason at
+        # all, so Save said only "exact-master validation worker failed: ".
+        crashing = script(work / "crash.sh", "kill -SEGV $$\n")
+        result = converter_process.run([str(crashing)], timeout=2)
+        check(result.native and result.returncode == -11
+              and "signal 11 (SIGSEGV)" in (result.error or ""),
+              "a converter killed by a signal is reported with that signal, never silently")
 
         invalid = script(work / "invalid.sh", "printf '\\377ok'\n")
         result = converter_process.run([str(invalid)], timeout=2)
@@ -168,6 +175,8 @@ try:
         result = converter_process.run([str(hanging)], timeout=0.2)
         check(result.native and result.timed_out,
               "native supervisor reports its own timeout")
+        check("timed out" in (result.error or ""),
+              "a native timeout carries a reason, not an empty error")
         process_ids = [int(value) for value in pidfile.read_text().split()]
         gone = set()
         for _ in range(40):
@@ -186,6 +195,10 @@ try:
         result = converter_process.run([str(success)], timeout=2)
         check(not result.native and result.returncode == 0 and result.stdout == "hello",
               "missing native supervisor uses the behavior-compatible Python fallback")
+        result = converter_process.run([str(crashing)], timeout=2)
+        check(not result.native and result.returncode == -11
+              and "signal 11" in (result.error or ""),
+              "Python fallback names the signal that killed a converter, like the supervisor")
         result = converter_process.run([str(invalid)], timeout=2, max_output=4)
         check(not result.native and result.stdout.endswith("ok")
               and len(result.stdout.encode()) <= 4,

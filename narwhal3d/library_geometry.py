@@ -197,26 +197,32 @@ def _cache_image(record, data):
 
 def _pictures(model):
     for item in model.file.Objects:
-        embedded = _image_data(item, model)
-        if embedded is None:
-            continue
-        record, data = embedded
-        geometry = item.Geometry
-        path = _cache_image(record, data)
-        frame = bridge.picture_frame(geometry)
+        _embed_picture(item, model)
+
+
+def _embed_picture(item, model):
+    """Embed one object's verified Picture image; its persistent path, or None if no image."""
+    embedded = _image_data(item, model)
+    if embedded is None:
+        return None
+    record, data = embedded
+    geometry = item.Geometry
+    path = _cache_image(record, data)
+    frame = bridge.picture_frame(geometry)
+    if frame is None:
+        from .commands import NarwhalContext
+        frame = NarwhalContext(model)._texture_frame(geometry, item)
         if frame is None:
-            from .commands import NarwhalContext
-            frame = NarwhalContext(model)._texture_frame(geometry, item)
-            if frame is None:
-                raise LibraryGeometryError(f'{item.Attributes.Name}: non-planar bitmap mapping is not supported')
-        frame = dict(frame, image=path)
-        from . import picture
-        geometry.SetUserString(picture.KEY, picture.frame_to_json(frame))
-        geometry.SetUserString(_PICTURE, json.dumps(record, separators=(',', ':')))
-        for index in (item.Attributes.MaterialIndex,
-                      model.file.Layers[item.Attributes.LayerIndex].RenderMaterialIndex):
-            if 0 <= index < len(model.file.Materials):
-                model.file.Materials[index].SetBitmapTexture(path)
+            raise LibraryGeometryError(f'{item.Attributes.Name}: non-planar bitmap mapping is not supported')
+    frame = dict(frame, image=path)
+    from . import picture
+    geometry.SetUserString(picture.KEY, picture.frame_to_json(frame))
+    geometry.SetUserString(_PICTURE, json.dumps(record, separators=(',', ':')))
+    for index in (item.Attributes.MaterialIndex,
+                  model.file.Layers[item.Attributes.LayerIndex].RenderMaterialIndex):
+        if 0 <= index < len(model.file.Materials):
+            model.file.Materials[index].SetBitmapTexture(path)
+    return path
 
 
 def _bounds(model):

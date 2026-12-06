@@ -68,8 +68,12 @@ def run(observation=False, witness=False, live=False, sharing=False):
         ]
     if sharing:
         mutations=[
-            ('witness-sharing','.filter(|record| record.matches(&object))','.filter(|_| false)'),
-            ('witness-geometry-equality','self.geometry == other.geometry','true'),
+            ('witness-sharing','.filter(|record| record.matches_digest(&object, &digest))','.filter(|_| false)'),
+            ('witness-geometry-equality','hash.update(object.geometry);','let _ = object.geometry;'),
+            ('witness-attribute-equality','hash.update(object.attributes);','let _ = object.attributes;'),
+            ('witness-state-accounting','let mut logical_bytes = frame_bytes;','let mut logical_bytes = frame_bytes + data.len();'),
+            ('witness-length-frame','hash.update((object.geometry.len() as u64).to_le_bytes());','let _ = object.geometry.len();'),
+            ('witness-name-equality','self.name == other.name && self.digest == fingerprint(other)','self.digest == fingerprint(other)'),
             ('witness-release','self.retained.fetch_sub(self.bytes, Ordering::Relaxed);','let _ = self.bytes;'),
         ]
     if observation:
@@ -96,7 +100,7 @@ def run(observation=False, witness=False, live=False, sharing=False):
     for label,source in [('baseline',baseline)]+[(name,baseline.replace(old,new)) for name,old,new in mutations]+[('restored',baseline)]:
         if label not in ('baseline','restored'):
             old=next(old for name,old,new in mutations if name==label)
-            expected=2 if label in ('applied-abort','live-unreported-write','witness-geometry-equality') else 1
+            expected=2 if label in ('applied-abort','live-unreported-write') else 1
             if baseline.count(old)!=expected:
                 raise RuntimeError(f'stale mutation {label}: expected {expected}, got {baseline.count(old)}')
         path.write_text(source)

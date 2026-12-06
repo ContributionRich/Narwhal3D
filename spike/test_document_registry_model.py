@@ -90,6 +90,31 @@ class ModelRegistryTests(unittest.TestCase):
         self.assertIs(first.by_id[oid], second.by_id[oid])
         self.assertEqual(self.m.object_registry_revision()['revision'], revision)
 
+    def test_document_larger_than_the_state_bound_keeps_exact_undo(self):
+        # Actual rhino3dm integration needs Python host glue. Synthetic curves exceed
+        # the unchanged 64 MiB retained-state bound, not the observation input bound.
+        ids = []
+        for n in range(72):
+            points = [r3.Point3d(float(i), float(n), float((i * 7 + n) % 13)) for i in range(32768)]
+            curve = r3.NurbsCurve.Create(False, 3, points)
+            ids.append(self.m.add_object(curve, f'big{n}')[0])
+        observed = len(self.m._object_registry.observer.observe(self.m.file))
+        self.assertGreater(observed, 64 * 1024 * 1024, 'the fixture must exceed the state bound')
+        before = self.m.snapshot()
+        target = self.m.file.Objects.FindId(ids[40])
+        original = target.Geometry.Points[0].X
+        moved = target.Geometry.Duplicate()
+        moved.Translate(r3.Vector3d(1.0, 0.0, 0.0))
+        self.m.replace_geometry(ids[40], moved)
+        after = self.m.snapshot()
+        self.assertIs(before.by_id[ids[0]], after.by_id[ids[0]], 'unchanged payloads stay shared')
+        self.assertIsNot(before.by_id[ids[40]], after.by_id[ids[40]])
+        self.m.restore(before)
+        self.assertEqual(self.m.file.Objects.FindId(ids[40]).Geometry.Points[0].X, original)
+        self.m.restore(after)
+        self.assertEqual(self.m.file.Objects.FindId(ids[40]).Geometry.Points[0].X, original + 1.0)
+        self.assertTrue(self.m.object_registry_revision()['authoritative'])
+
     def test_payload_copy_failure_does_not_publish_native_snapshot(self):
         self.add()
         self.m.snapshot()

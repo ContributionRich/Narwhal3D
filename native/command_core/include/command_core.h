@@ -46,6 +46,7 @@ extern "C" {
 #define NC_COMMAND_ROTATE 10u /* #225: set, centre, angle or two reference points; Copy/UseLastCenter: host */
 #define NC_COMMAND_SCALE 11u  /* #226: set, base, factor or two reference points; Copy/Rigid/Enter factor: host */
 #define NC_COMMAND_MIRROR 12u /* #227: set, plane start/end (copies); 3Point/Copy/axes/Object: host */
+#define NC_COMMAND_CIRCLE 13u /* #220: centre, radius in the active CPlane; Deformable/2Point/3Point/Tangent/Vertical/size options: host */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -72,10 +73,13 @@ extern "C" {
  * is zero. TRANSLATE_OBJECTS stays: it is TRANSFORM_OBJECTS with a translation matrix. */
 #define NC_EFFECT_TRANSFORM_OBJECTS 10u /* in place, first object per name; APPLIED as TRANSLATE */
 #define NC_EFFECT_COPY_TRANSFORMED 11u  /* transformed copies; APPLIED as COPY_OBJECTS */
+/* One exact rational circle: nc_session_effect_points gives {centre, frame x axis, frame y axis,
+ * {radius, 0, 0}}; point[] = centre. APPLIED as CREATE_POINT; the message adds " (r=<%g>)". */
+#define NC_EFFECT_CREATE_CIRCLE 12u
 
 #define NC_REPLY_CLEAR_SELECTION 1u /* host must clear the viewport selection */
 
-/* APPLIED: CREATE_POINT/CREATE_LINE revision > effect_revision, text = display name.
+/* APPLIED: CREATE_POINT/CREATE_LINE/CREATE_CIRCLE revision > effect_revision, text = display name.
  * HIDE/LOCK/SHOW/UNLOCK/TRANSLATE text = changed count in canonical decimal
  * (HIDE/LOCK/TRANSLATE: no more than the name count); revision >= effect_revision (an attribute edit is journalled
  * and published by the next observed capture).

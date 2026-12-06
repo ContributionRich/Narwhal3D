@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Qualification tests for _narwhal_document_adapter (#234 slices, #219 Line, #224 Copy,
+"""Qualification tests for _narwhal_document_adapter (#234 slices, #219 Line, #220 Circle, #224 Copy,
 #225-#227 Rotate/Scale/Mirror).
 
 Run with the bundled interpreter (has rhino3dm; no Blender needed):
@@ -52,11 +52,15 @@ ORIGINALS = {
     "geometry_transform": _G["Transform"], "duplicate": _G["Duplicate"],
     "user_string_count": vars(r3.CommonObject)["UserStringCount"].fget,
     "add_line": _T["AddLine"], "point3d_type": r3.Point3d, "point3d_init": vars(r3.Point3d)["__init__"],
+    "circle_type": r3.Circle, "circle_init": vars(r3.Circle)["__init__"],
+    "circle_to_nurbs": vars(r3.Circle)["ToNurbsCurve"], "plane_type": r3.Plane,
+    "plane_init": vars(r3.Plane)["__init__"], "vector3d_type": r3.Vector3d,
+    "vector3d_init": vars(r3.Vector3d)["__init__"], "plane_to_plane": r3.Transform.PlaneToPlane,
 }
 
 # ---------------------------------------------------------------- command_core ABI
 NC_OK, NC_STALE, NC_BUSY, NC_CLOSED, NC_DUPLICATE = 0, 4, 5, 7, 8
-POINT, DELETE, HIDE, LOCK, SHOW, UNLOCK, MOVE, LINE, COPY, ROTATE, SCALE, MIRROR = range(1, 13)
+POINT, DELETE, HIDE, LOCK, SHOW, UNLOCK, MOVE, LINE, COPY, ROTATE, SCALE, MIRROR, CIRCLE = range(1, 14)
 INPUT_ENTER, INPUT_TEXT, TRANSITION_EFFECT = 1, 3, 2
 _Bytes = ctypes.POINTER(ctypes.c_uint8)
 _D3 = ctypes.c_double * 3
@@ -131,10 +135,15 @@ class Native:
     """A real native session: the command, a preselection (None: no context) and typed lines
     (None: Enter). The reply to the last line (or to create, with no lines) is the effect."""
 
-    def __init__(self, revision, command, names=None, lines=()):
+    def __init__(self, revision, command, names=None, lines=(), cplane=None):
         self._keep = [(ctypes.c_uint8 * max(len(n.encode()), 1)).from_buffer_copy(n.encode() or b"\0")
                       for n in names or ()]
         context = None
+        if cplane is not None:                 # (origin, x, y, z) of the active CPlane, no selection
+            unit = (ctypes.c_uint8 * 11).from_buffer_copy(b"Millimeters")
+            self._context = Context(1, ctypes.sizeof(Context), *cplane, ctypes.cast(unit, _Bytes), 11, None, 0)
+            self._keep.append(unit)
+            context = ctypes.cast(ctypes.pointer(self._context), ctypes.c_void_p)
         if names is not None:
             texts = (Text * max(len(names), 1))(*[Text(ctypes.cast(k, _Bytes), len(n.encode()))
                                                   for k, n in zip(self._keep, names)])
@@ -148,19 +157,20 @@ class Native:
         result = CORE.nc_session_create(ctypes.byref(config), ctypes.byref(out))
         assert result.status == NC_OK, result.status
         self.handle = Session(result.session.slot, result.session.generation)
+        typed = context if cplane is not None else None   # the CPlane reads every typed line
         for request, text in enumerate(lines, 1):
-            status, out = self.feed_status(text, revision, request)
+            status, out = self.feed_status(text, revision, request, typed)
             assert status == NC_OK, status
         assert out.transition == TRANSITION_EFFECT, (command, out.transition)
         self.request, self.effect, self.point = out.request, out.effect, tuple(out.point)
         self.matrix = out.effect_kind in (10, 11)
 
-    def feed_status(self, text, revision, request=99):
+    def feed_status(self, text, revision, request=99, context=None):
         """`text` None is Enter. Request 99 is above every request the fixtures use."""
         data = (text or "").encode()
         buf = (ctypes.c_uint8 * max(len(data), 1)).from_buffer_copy(data or b"\0")
         record = Input(1, ctypes.sizeof(Input), request, revision, INPUT_ENTER if text is None else INPUT_TEXT,
-                       0, (0.0, 0.0, 0.0), ctypes.cast(buf, _Bytes) if data else None, len(data), None)
+                       0, (0.0, 0.0, 0.0), ctypes.cast(buf, _Bytes) if data else None, len(data), context)
         out, _keep = _reply()
         return CORE.nc_session_feed(self.handle, ctypes.byref(record), ctypes.byref(out)), out
 
@@ -205,6 +215,7 @@ SESSIONS = {
     "rotate": lambda rev, names: Native(rev, ROTATE, names, ["1,1,0", "30"]),
     "scale": lambda rev, names: Native(rev, SCALE, names, ["1,2,0", "2.5"]),
     "mirror": lambda rev, names: Native(rev, MIRROR, names, ["0.3,0.7,0", "2.1,-1.9,0"]),
+    "circle": lambda rev, names=None: Native(rev, CIRCLE, None, ["0.1,0.2,0.3", "2.5"]),
 }
 
 
@@ -360,6 +371,24 @@ def locations(doc):
     return out
 
 
+def python_circle(center, radius, x=(1.0, 0.0, 0.0), y=(0.0, 1.0, 0.0)):
+    """What the Python Circle stores: bridge.make_circle's exact sequence, Circle(r).ToNurbsCurve()
+    moved by PlaneToPlane(world XY, Plane(centre, x, y)) (the host proof compares against
+    bridge.make_circle itself)."""
+    curve = r3.Circle(float(radius)).ToNurbsCurve()
+    world = r3.Plane(r3.Point3d(0.0, 0.0, 0.0), r3.Vector3d(1.0, 0.0, 0.0), r3.Vector3d(0.0, 1.0, 0.0))
+    curve.Transform(r3.Transform.PlaneToPlane(world, r3.Plane(r3.Point3d(*center), r3.Vector3d(*x),
+                                                              r3.Vector3d(*y))))
+    return curve
+
+
+def effect_points(session, capacity=8):
+    buffer = (_D3 * capacity)()
+    record = Points(1, ctypes.sizeof(Points), session.request, session.effect, 0, 0, buffer, capacity)
+    assert CORE.nc_session_effect_points(session.handle, ctypes.byref(record)) == NC_OK
+    return [tuple(buffer[i]) for i in range(record.count)]
+
+
 def python_copy(doc, name, vector):
     """What the Python Copy/Move builds: Duplicate, then Transform(Translation)."""
     dup = doc.file.Objects.FindId(doc.ids[name]).Geometry.Duplicate()
@@ -379,6 +408,7 @@ def _plain(entry):
 
 CALLS = {
     "point": _create("apply_create_point"), "line": _create("apply_create_line"),
+    "circle": _create("apply_create_circle"),
     "copy": lambda a, doc, s, **kw: (ADAPTER.apply_copy_objects, (a, doc.file, *s.args(), doc.owner, "Copy",
                                                                  kw.get("first", 4), kw.get("layer", 1))),
     "delete": _plain("apply_delete_objects"), "mode": _plain("apply_set_mode"),
@@ -416,13 +446,16 @@ class Case(unittest.TestCase):
 
 
 class CreateTests(Case):
-    """#234 Point and #219 Line: one exact object through AddPoint / Point3d + AddLine."""
+    """#234 Point, #219 Line and #220 Circle: one exact object through AddPoint / Point3d + AddLine /
+    Circle + ToNurbsCurve + PlaneToPlane + Add."""
 
-    ROWS = (("point", "Point 7", r3.Point, lambda g: [bits(xyz(g.Location))], [bits(START)]),
-            ("line", "Line 3", r3.LineCurve, lambda g: [bits(p) for p in ends(g)], [bits(START), bits(END)]))
+    ROWS = (("point", "Point 7", r3.Point, lambda g: [bits(xyz(g.Location))], [bits(START)], ""),
+            ("line", "Line 3", r3.LineCurve, lambda g: [bits(p) for p in ends(g)], [bits(START), bits(END)], ""),
+            ("circle", "Circle 2", r3.NurbsCurve, lambda g: [g.Encode()], [python_circle(START, 2.5).Encode()],
+             " (r=2.5)"))
 
     def test_exact_create(self):
-        for family, label, kind, geometry, want in self.ROWS:
+        for family, label, kind, geometry, want, suffix in self.ROWS:
             with self.subTest(family=family):
                 base, before = self.doc.revision(), len(self.doc.file.Objects)
                 session = SESSIONS[family](base)
@@ -430,7 +463,7 @@ class CreateTests(Case):
                 result = applied(self, lambda: self.run_on(family, session, label=label))
                 (new_id,) = result["added"]
                 self.assertEqual((result["revision"], self.doc.revision()), (base + 1, base + 1))  # one step
-                self.assertEqual(result["message"], f"Created {label}")
+                self.assertEqual(result["message"], f"Created {label}{suffix}")
                 self.assertEqual(str(uuid.UUID(new_id)), new_id)
                 self.assertEqual((len(self.doc.file.Objects), self.doc.info()["count"]), (before + 1, before + 1))
                 obj = self.doc.file.Objects.FindId(new_id)
@@ -438,6 +471,10 @@ class CreateTests(Case):
                 self.assertEqual(geometry(obj.Geometry), want)
                 if kind is r3.LineCurve:
                     self.assertEqual((obj.Geometry.Degree, obj.Geometry.IsValid), (1, True))
+                if kind is r3.NurbsCurve:                              # never a polygon
+                    g = obj.Geometry
+                    self.assertEqual((g.Degree, g.IsRational, len(g.Points), g.IsClosed, g.IsCircle()),
+                                     (2, True, 9, True, True))
                 self.assertEqual((obj.Attributes.Name, obj.Attributes.LayerIndex), (label, 1))
                 row = registry("get", owner=self.doc.owner, id=new_id)["row"]
                 self.assertEqual((row["name"], row["display"]), (label, label))
@@ -452,6 +489,32 @@ class CreateTests(Case):
                     self.assertEqual(geometry(again.Geometry), want)
                     self.assertEqual((str(again.Attributes.Id), again.Attributes.Name, again.Attributes.LayerIndex),
                                      (new_id, label, 1))
+                session.destroy()
+
+    # (active CPlane (origin, x, y, z), typed lines): every circle must encode exactly like the
+    # Python Circle's for the session's own centre, radius and frame (read back from the effect).
+    TILTED = ((1.0, -2.0, 0.5), (0.6, 0.8, 0.0), (0.0, 0.0, 1.0), (0.8, -0.6, 0.0))
+    SKEW = ((0.0, 0.0, 0.0), (0.36, 0.48, 0.8), (0.8, -0.6, 0.0), (0.48, 0.64, -0.6))
+    CIRCLES = ((TILTED, ["3,4", "2.5"]), (SKEW, ["w-1.5,2.25,7", "r0.3,0.4,0.5"]), (None, ["0,0,0", "0.001"]),
+               (SKEW, ["1e3,-2e3,5", "1e6"]))
+
+    def test_exact_circle_in_the_active_cplane(self):
+        for cplane, lines in self.CIRCLES:
+            with self.subTest(cplane=cplane, lines=lines):
+                base = self.doc.revision()
+                session = Native(base, CIRCLE, None, lines, cplane=cplane)
+                centre, x, y, (radius, *_zero) = effect_points(session)
+                if cplane is not None:
+                    self.assertEqual((x, y), (cplane[1], cplane[2]))     # the CPlane's own frame
+                result = applied(self, lambda: self.run_on("circle", session, label="Circle 9", layer=0))
+                (new_id,) = result["added"]
+                g = self.doc.file.Objects.FindId(new_id).Geometry
+                want = python_circle(centre, radius, x, y)
+                self.assertEqual(g.Encode(), want.Encode())              # byte-identical to Python's
+                self.assertEqual([p.W for p in g.Points], [p.W for p in want.Points])
+                self.assertEqual((list(g.Knots), g.Domain.T0, g.Domain.T1),
+                                 (list(want.Knots), 0.0, 2 * 3.141592653589793))
+                self.assertEqual(g.UserStringCount, 0)
                 session.destroy()
 
     def test_unknown_session_makes_no_sdk_call(self):
@@ -518,6 +581,9 @@ class CreateTests(Case):
         class Allocating(r3.Point3d):
             def __new__(cls, *a):
                 return super().__new__(cls)
+
+        class Plane(r3.Plane):
+            pass
         for key, value, pattern in (
                 ("add_point", wrapped_add_point, ""), ("delete", lambda *a: None, ""),
                 ("name_set", vars(r3.ObjectAttributes)["Name"].fset.__call__, ""), ("objects_get", len, ""),
@@ -525,6 +591,11 @@ class CreateTests(Case):
                 ("add_line", lambda table, *a: add_line(table, *a), "add_line"),
                 ("point3d_init", lambda *a: None, "point3d_init"), ("point3d_type", Point, "point3d_type"),
                 ("point3d_type", Allocating, "point3d_type"), ("point3d_type", r3.Point2d, "point3d_type"),
+                ("circle_init", lambda *a: None, "circle_init"), ("circle_type", r3.Arc, "circle_type"),
+                ("circle_to_nurbs", lambda c: c.ToNurbsCurve(), "circle_to_nurbs"),
+                ("plane_type", Plane, "plane_type"), ("plane_init", lambda *a: None, "plane_init"),
+                ("vector3d_type", r3.Point3d, "vector3d_type"), ("vector3d_init", print, "vector3d_init"),
+                ("plane_to_plane", lambda *a: r3.Transform.PlaneToPlane(*a), "plane_to_plane"),
                 ("extra", len, "unknown")):
             with self.subTest(key=key, value=value):
                 with outcome(self, ADAPTER.Refused, pattern):
@@ -537,7 +608,8 @@ class DeliveryTests(Case):
     """Every effect: claims, effect kinds, Python frames and verification failures."""
 
     # (family, session, names, first-delivery-must-apply)
-    REPEATS = (("point", "point", None), ("line", "line", None), ("copy", "copy", ["Alpha"]),
+    REPEATS = (("point", "point", None), ("line", "line", None), ("circle", "circle", None),
+               ("copy", "copy", ["Alpha"]),
                ("delete", "delete", ["Alpha"]), ("mode", "hide", ["Alpha"]), ("move", "move", ["Alpha"]),
                ("transform", "rotate", ["Alpha"]), ("transform", "scale", ["Arc"]), ("mirror", "mirror", ["Alpha"]))
 
@@ -567,7 +639,8 @@ class DeliveryTests(Case):
                     s.destroy()
 
     # (family run, session given to it): each must refuse as "unsupported native effect".
-    WRONG = (("line", "point"), ("point", "line"), ("delete", "point"), ("mode", "point"),
+    WRONG = (("line", "point"), ("point", "line"), ("circle", "line"), ("line", "circle"), ("point", "circle"),
+             ("delete", "point"), ("mode", "point"),
              ("mode", "delete"), ("move", "hide"), ("copy", "move"), ("move", "copy"), ("transform", "move"),
              ("move", "rotate"), ("mirror", "copy"), ("copy", "mirror"), ("transform", "mirror"))
 
@@ -584,7 +657,7 @@ class DeliveryTests(Case):
                 session.destroy()
 
     # (family, session, names, extra kwargs, expected Python frames per call)
-    FRAMES = (("point", "point", None, {}, 1), ("line", "line", None, {}, 1),
+    FRAMES = (("point", "point", None, {}, 1), ("line", "line", None, {}, 1), ("circle", "circle", None, {}, 1),
               ("copy", "copy", ["Alpha", "Arc"], {"first": 1, "layer": 0}, 4),
               ("delete", "delete", ["Beta"], {}, 0), ("mode", "hide", ["Beta"], {}, 0),
               ("move", "move", ["Beta"], {}, 0), ("transform", "rotate", ["Beta", "Curve"], {}, 0),
@@ -616,7 +689,7 @@ class DeliveryTests(Case):
     def test_verification_failure_compensates(self):
         # MEASURED: rhino3dm rewrites an absent layer index (5) to 0 on insertion, so the
         # native verification fails AFTER a real insertion -- a production failure path.
-        for family, kind, names in (("point", "point", None), ("line", "line", None),
+        for family, kind, names in (("point", "point", None), ("line", "line", None), ("circle", "circle", None),
                                     ("copy", "copy", ["Alpha", "Arc"]), ("mirror", "mirror", ["Alpha", "Arc"])):
             with self.subTest(family=family):
                 base, index, info = self.doc.revision(), self.doc.index(), self.doc.info()
@@ -945,6 +1018,7 @@ class FaultTests(Case):
 
     # (family, session, names, fault-1 wording, rows re-added by the compensation)
     ROWS = (("point", "point", None, "after insertion", False), ("line", "line", None, "after insertion", False),
+            ("circle", "circle", None, "after insertion", False),
             ("copy", "copy", ["Alpha", "Arc"], "after insertion", False),
             ("delete", "delete", ["Alpha", "Beta"], "after deletion", True),
             ("mode", "lock", ["Alpha", "Beta"], "after deletion", False),
@@ -980,7 +1054,7 @@ class FaultTests(Case):
                     reply = observe({"op": "index", "owner": doc.owner, "revision": doc.revision()}, doc.index())
                     self.assertEqual(reply.get("code"), "authority_invalid", reply)  # owner invalidated
                     self.assertEqual(session.feed_status("x", base)[0], NC_BUSY)     # left for the host
-                    if family in ("point", "line", "copy", "mirror"):
+                    if family in ("point", "line", "circle", "copy", "mirror"):
                         self.assertNotEqual(doc.index(), index)                    # nothing else destroyed
                 else:
                     self.fail(f"unknown fault build {fault}")

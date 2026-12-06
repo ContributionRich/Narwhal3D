@@ -5,6 +5,7 @@ import hashlib
 import inspect
 import io
 import json
+import math
 from pathlib import Path
 import sys
 import tempfile
@@ -216,6 +217,48 @@ class CorrespondenceTests(unittest.TestCase):
         with patch.object(worker, '_exclusive_volume_pair', return_value=(3e-8, 0)):
             self.assertFalse(worker._corresponds(a, b, True, 24, {}))
 
+    def test_cache_flags_alone_never_force_a_boolean_proof(self):
+        # MEASURED: an adopted master and its rebuilt proxy differed only in OCCT cache
+        # flags, so a 1,500-face pair went to a Boolean needing 12 GB (segfault under the
+        # worker limit). Flag-only differences are proven by exact re-encoding instead.
+        from OCP.BRepMesh import BRepMesh_IncrementalMesh
+        shape = ob.make_cylinder(2, 4)
+        data = bytes(ob.shape_to_bytes(shape, triangles=False))
+        drawn = ob.shape_from_bytes(data)
+        BRepMesh_IncrementalMesh(drawn, 0.01, False, 0.5, True)
+        flagged = bytes(ob.shape_to_bytes(drawn, triangles=False))
+        self.assertNotEqual(flagged, data)  # the input must expose the old behaviour
+        self.assertEqual(len(flagged), len(data))
+        with patch.object(worker, '_exclusive_volume_pair',
+                          side_effect=AssertionError('must not compute')):
+            self.assertTrue(worker._corresponds(shape, drawn, True, 16 * math.pi, {}))
+        # Equal-length encodings that differ in geometry are never accepted this way.
+        taller = ob.make_cylinder(2, 5)
+        self.assertEqual(len(bytes(ob.shape_to_bytes(taller, triangles=False))), len(data))
+        self.assertFalse(worker._same_native_value(
+            data, bytes(ob.shape_to_bytes(taller, triangles=False))))
+        with patch.object(worker, '_exclusive_volume_pair', return_value=(1.0, 1.0)) as native:
+            self.assertFalse(worker._corresponds(shape, taller, True, 16 * math.pi, {}))
+            self.assertEqual(native.call_count, 1)
+
+    def test_cache_normalization_keeps_topology_flags_and_inputs(self):
+        shape = ob.make_cylinder(2, 4)
+        data = bytes(ob.shape_to_bytes(shape, triangles=False))
+        for flag in ('Closed', 'Convex', 'Orientable', 'Infinite'):
+            changed = ob.shape_from_bytes(data)
+            getattr(changed, flag)(not getattr(changed, flag)())
+            encoded = bytes(ob.shape_to_bytes(changed, triangles=False))
+            self.assertNotEqual(data, encoded, flag)
+            self.assertFalse(worker._same_native_value(data, encoded), flag)
+            self.assertEqual(encoded, bytes(ob.shape_to_bytes(changed, triangles=False)), flag)
+        for flag in ('Checked', 'Modified'):
+            changed = ob.shape_from_bytes(data)
+            getattr(changed, flag)(not getattr(changed, flag)())
+            encoded = bytes(ob.shape_to_bytes(changed, triangles=False))
+            self.assertNotEqual(data, encoded, flag)
+            self.assertTrue(worker._same_native_value(data, encoded), flag)
+            self.assertEqual(encoded, bytes(ob.shape_to_bytes(changed, triangles=False)), flag)
+
     def test_native_failure_never_publishes_receipts(self):
         geometry, reflected, shape = cavity_pair()
         kernel.record_recipe(geometry, kernel.recipe_of(reflected))
@@ -305,6 +348,10 @@ class CorrespondenceTests(unittest.TestCase):
             return measure_volume(shape)
         def correspondence(shape, other, *args):
             comparisons.append(shape)
+            if len(comparisons) == 1:
+                proxy_normalized = next(result for source, result in converted if source is other)
+                self.assertTrue(any(item is proxy_normalized for item in measured),
+                                'proxy volume must use its exact NURBS form too')
             self.assertIs(shape, decoded[0], 'geometry proof must receive the original decoded master')
             self.assertEqual(ob.face_types(shape), {'CYLINDER': 1, 'PLANE': 2})
             normalized = next(result for source, result in converted if source is decoded[0])
@@ -423,15 +470,40 @@ def run_tests(names=None):
 
 
 def mutations():
+    for target, label, old, new in (
+        ('_corresponds', 'no cache-flag witness', 'if _same_native_value(*witnesses):', 'if False:'),
+        ('_same_native_value', 'flag witness accepts any equal-length stream',
+         'return all(canonical) and canonical[0] == canonical[1]', 'return True')):
+        original = getattr(worker, target)
+        source = inspect.getsource(original)
+        assert old in source, label
+        exec(compile(source.replace(old, new), '<flag-mutant>', 'exec'), worker.__dict__)
+        try:
+            assert not run_tests(['test_cache_flags_alone_never_force_a_boolean_proof']).wasSuccessful(), label
+            print('MUTATION RED:', label, flush=True)
+        finally:
+            setattr(worker, target, original)
+    original_clear = worker._clear_cache_state
+    def clear_topology_too(shape):
+        result = original_clear(shape)
+        result.Closed(False)
+        return result
+    with patch.object(worker, '_clear_cache_state', side_effect=clear_topology_too):
+        assert not run_tests(['test_cache_normalization_keeps_topology_flags_and_inputs']).wasSuccessful()
+        print('MUTATION RED: topology flags normalized away', flush=True)
     main_source = inspect.getsource(worker.main)
     original_main = worker.main
     for label, old, new, names in (
+        ('integrate proxy analytic form against master NURBS',
+         'proxy_volume = float(schema1_volume(\n                                occt_backend._nurbs_convert(proxy_shape)))',
+         'proxy_volume = float(schema1_volume(proxy_shape))',
+         ['test_worker_uses_original_master_for_geometry_and_normalized_volume']),
         ('restore converted geometry operand',
          'if not _corresponds(shape, proxy_shape, True,',
          'if not _corresponds(correlation_shape, proxy_shape, True,',
          ['test_worker_uses_original_master_for_geometry_and_normalized_volume']),
         ('remove recipe geometric proof',
-         'if not _corresponds(shape, recipe_shape, airtight, volume, proofs):',
+         'if not recipe_identity and not _corresponds(shape, recipe_shape, airtight, volume, proofs):',
          'if False:', ['test_reflected_cavity_recipe', 'test_changed_open_recipe',
                        'test_small_cavity_displacement_recipe']),
         ('remove open proxy proof',

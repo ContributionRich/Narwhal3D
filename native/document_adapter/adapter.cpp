@@ -1,5 +1,5 @@
 // Native document adapter (#234 slices): executes ONE claimed native command effect
-// (CREATE_POINT, CREATE_LINE, DELETE_OBJECTS, the mode edits or TRANSLATE_OBJECTS) against the LIVE rhino3dm File3dm without running Narwhal Python.
+// (CREATE_POINT, CREATE_LINE, CREATE_CIRCLE, DELETE_OBJECTS, the mode edits or TRANSLATE_OBJECTS) against the LIVE rhino3dm File3dm without running Narwhal Python.
 //
 // Boundaries (see README.md):
 //  * rhino3dm memory is written ONLY by rhino3dm's own original pybind callables,
@@ -101,6 +101,26 @@ void release_core(void* handle) {
 #endif
 }
 
+// CREATE_CIRCLE (#220): rhino3dm's ORIGINAL Circle/Plane/Vector3d constructors, Circle.ToNurbsCurve
+// and Transform.PlaneToPlane -- the exact sequence of bridge.make_circle (with the shared
+// GeometryBase.Transform and File3dmObjectTable.Add originals).
+struct CircleSdk {
+    PyObject* circle_type = nullptr;
+    PyObject* circle_init = nullptr;
+    PyObject* to_nurbs = nullptr;
+    PyObject* plane_type = nullptr;
+    PyObject* plane_init = nullptr;
+    PyObject* vector3d_type = nullptr;
+    PyObject* vector3d_init = nullptr;
+    PyObject* plane_to_plane = nullptr;
+    void admit(PyObject* originals);
+    ~CircleSdk() {
+        Py_XDECREF(circle_type); Py_XDECREF(circle_init); Py_XDECREF(to_nurbs);
+        Py_XDECREF(plane_type); Py_XDECREF(plane_init);
+        Py_XDECREF(vector3d_type); Py_XDECREF(vector3d_init); Py_XDECREF(plane_to_plane);
+    }
+};
+
 struct Adapter {
     void* handle = nullptr;
     decltype(&nc_session_claim) claim = nullptr;
@@ -130,6 +150,7 @@ struct Adapter {
     PyObject* add_line = nullptr;
     PyObject* point3d_type = nullptr;
     PyObject* point3d_init = nullptr;
+    CircleSdk circle;                   // CREATE_CIRCLE (#220)
     unsigned long main_thread = 0;
     ~Adapter() {
         Py_XDECREF(objects_get); Py_XDECREF(add_point); Py_XDECREF(remove);
@@ -400,6 +421,25 @@ PyObject* admit_type(PyObject* originals, const char* key = "attributes_type",
     return value;
 }
 
+void CircleSdk::admit(PyObject* originals) {
+    const auto exact_type = [&](const char* key, const char* name, const char* tp_name) {
+        PyObject* type = admit_type(originals, key, name);
+        if (std::strcmp(reinterpret_cast<PyTypeObject*>(type)->tp_name, tp_name) != 0) {
+            Py_DECREF(type);
+            throw Failure(Refused, std::string("original '") + key + "' must be " + name);
+        }
+        return type;
+    };
+    circle_init = admit_callable(originals, "circle_init");
+    to_nurbs = admit_callable(originals, "circle_to_nurbs");
+    plane_init = admit_callable(originals, "plane_init");
+    vector3d_init = admit_callable(originals, "vector3d_init");
+    plane_to_plane = admit_callable(originals, "plane_to_plane");
+    circle_type = exact_type("circle_type", "rhino3dm.Circle", "rhino3dm._rhino3dm.Circle");
+    plane_type = exact_type("plane_type", "rhino3dm.Plane", "rhino3dm._rhino3dm.Plane");
+    vector3d_type = exact_type("vector3d_type", "rhino3dm.Vector3d", "rhino3dm._rhino3dm.Vector3d");
+}
+
 template <class T> T symbol(void* handle, const char* name) {
     void* address = core_symbol(handle, name);
     if (!address) throw Failure(Refused, std::string("application core lacks ") + name);
@@ -433,7 +473,9 @@ PyObject* open_adapter(PyObject*, PyObject* args) {
                                                    "object_geometry", "object_attributes", "add",
                                                    "mode_set", "mode_type", "translation",
                                                    "geometry_transform", "duplicate", "user_string_count",
-                                                   "add_line", "point3d_type", "point3d_init"};
+                                                   "add_line", "point3d_type", "point3d_init",
+                                                   "circle_type", "circle_init", "circle_to_nurbs", "plane_type",
+                                                   "plane_init", "vector3d_type", "vector3d_init", "plane_to_plane"};
         PyObject *key, *value; Py_ssize_t position = 0;
         while (PyDict_Next(originals, &position, &key, &value)) {
             const char* text = PyUnicode_Check(key) ? PyUnicode_AsUTF8(key) : nullptr;
@@ -472,6 +514,7 @@ PyObject* open_adapter(PyObject*, PyObject* args) {
         adapter->point3d_type = admit_type(originals, "point3d_type", "rhino3dm.Point3d");
         if (std::strcmp(reinterpret_cast<PyTypeObject*>(adapter->point3d_type)->tp_name, "rhino3dm._rhino3dm.Point3d") != 0)
             throw Failure(Refused, "original 'point3d_type' must be rhino3dm.Point3d");
+        adapter->circle.admit(originals);
         {
             PyObject* type = PyDict_GetItemString(originals, "mode_type");  // borrowed
             if (!type || !PyType_Check(type)
@@ -548,9 +591,14 @@ struct Apply {
     PyObject* table = nullptr;
     uint32_t want = NC_EFFECT_CREATE_POINT;   // or NC_EFFECT_CREATE_LINE (#219)
     double ends[2][3] = {};                    // CREATE_LINE: the session's start and end
+    double disc[4][3] = {};                    // CREATE_CIRCLE: centre, frame x, frame y, {radius, 0, 0}
     ~Apply() { Py_XDECREF(table); }
 
     bool line() const { return want == NC_EFFECT_CREATE_LINE; }
+    bool circle() const { return want == NC_EFFECT_CREATE_CIRCLE; }
+    bool read_circle();                        // CREATE_CIRCLE (#220), defined below
+    PyObject* insert_circle(PyObject* attrs);
+    void verify_circle(const ON_Geometry* geometry);
 
     // CREATE_LINE: the session's own points (never the caller's). Exactly {start, end},
     // finite, distinct, and the start equal to the claim's point.
@@ -587,6 +635,7 @@ struct Apply {
     // The declared SDK boundary: original AddPoint(x, y, z, attributes), or for a line
     // the original AddLine(from, to, attributes), which stores an exact ON_LineCurve.
     PyObject* insert(PyObject* attrs) {
+        if (circle()) return insert_circle(attrs);
         if (line()) {
             PyObject* from = point3d(ends[0]);
             PyObject* to = nullptr;
@@ -611,6 +660,7 @@ struct Apply {
     // the claimed location, or a valid 3-D ON_LineCurve whose ends are bitwise the
     // session's start and end (degree 1 is exact for a line: never a tessellation).
     void verify_geometry(const ON_Geometry* geometry) {
+        if (circle()) return verify_circle(geometry);
         if (line()) {
             const auto* curve = dynamic_cast<const ON_LineCurve*>(geometry);
             if (!curve) throw std::runtime_error("new object is not a native line curve");
@@ -699,7 +749,7 @@ struct Apply {
         // (b) only the requested creation executes natively.
         if (claim.effect_kind != want || claim.effect_revision != info.revision
             || !std::isfinite(claim.point[0]) || !std::isfinite(claim.point[1]) || !std::isfinite(claim.point[2])
-            || (line() && !read_ends())) {
+            || (line() && !read_ends()) || (circle() && !read_circle())) {
             resolve(a, session, claim, NC_OUTCOME_FAILED, claim.effect_revision, "unsupported native effect");
             throw Failure(Refused, "unsupported native effect; session resolved FAILED");
         }
@@ -817,6 +867,124 @@ PyObject* apply_create(PyObject* args, uint32_t want) {
 PyObject* apply_create_point(PyObject*, PyObject* args) { return apply_create(args, NC_EFFECT_CREATE_POINT); }
 // CREATE_LINE (#219): one exact ON_LineCurve through rhino3dm's original AddLine.
 PyObject* apply_create_line(PyObject*, PyObject* args) { return apply_create(args, NC_EFFECT_CREATE_LINE); }
+
+// ---------------------------------------------------------------- CREATE_CIRCLE (#220)
+// The CREATE_POINT steps (claim, witness, attributes, publication, compensation) with
+// bridge.make_circle's insertion: rhino3dm's original Circle(radius).ToNurbsCurve(), moved by
+// Transform.PlaneToPlane(world XY, Plane(centre, x, y)) through GeometryBase.Transform, then
+// the original Add(curve, attributes). MEASURED (Blender host, 2026-12-04): Python stores that
+// ON_NurbsCurve -- degree 2, rational, 9 CVs, weights 1 and sqrt(2)/2, knots 0,0,pi/2,...,2pi.
+Bytes encode(const ON_Object* object);    // rhino3dm's Encode() bytes (defined with the affine helpers)
+
+struct PyRef {
+    PyObject* p;
+    explicit PyRef(PyObject* o) : p(o) {}
+    PyRef(const PyRef&) = delete;
+    PyRef& operator=(const PyRef&) = delete;
+    ~PyRef() { Py_XDECREF(p); }
+    PyObject* release() { PyObject* o = p; p = nullptr; return o; }
+};
+
+// `callable(*items)` through the SDK boundary; a new reference, never null.
+PyObject* circle_call(PyObject* callable, std::initializer_list<PyObject*> items, const char* what) {
+    PyRef args(PyTuple_New(static_cast<Py_ssize_t>(items.size())));
+    if (!args.p) throw std::runtime_error(take_python_error(what));
+    Py_ssize_t i = 0;
+    for (PyObject* item : items) { Py_INCREF(item); PyTuple_SET_ITEM(args.p, i++, item); }
+    PyObject* result = sdk(callable, args.p);
+    if (!result) throw std::runtime_error(take_python_error(what));
+    return result;
+}
+
+// rhino3dm's own object: tp_new + the ORIGINAL __init__ (never a Python override).
+PyObject* circle_construct(PyObject* type, PyObject* init, std::initializer_list<PyObject*> items, const char* what) {
+    auto* t = reinterpret_cast<PyTypeObject*>(type);
+    PyRef empty(PyTuple_New(0));
+    PyRef self(empty.p ? t->tp_new(t, empty.p, nullptr) : nullptr);
+    if (!self.p) throw std::runtime_error(take_python_error(what));
+    PyRef args(PyTuple_New(static_cast<Py_ssize_t>(items.size()) + 1));
+    if (!args.p) throw std::runtime_error(take_python_error(what));
+    Py_INCREF(self.p);
+    PyTuple_SET_ITEM(args.p, 0, self.p);
+    Py_ssize_t i = 1;
+    for (PyObject* item : items) { Py_INCREF(item); PyTuple_SET_ITEM(args.p, i++, item); }
+    PyRef done(sdk(init, args.p));
+    if (!done.p) throw std::runtime_error(take_python_error(what));
+    return self.release();
+}
+
+// The session's own circle (never the caller's): exactly four points, finite, the centre equal
+// to the claim's point, a positive radius and an unused tail.
+bool Apply::read_circle() {
+    NcEffectPoints query{};
+    query.version = NC_ABI_VERSION; query.size = sizeof(NcEffectPoints);
+    query.request = claim.request; query.effect = claim.effect;
+    query.points = disc; query.points_capacity = 4;
+    if (a.effect_points(session, &query) != NC_OK || query.count != 4) return false;
+    for (const auto& p : disc)
+        for (double v : p) if (!std::isfinite(v)) return false;
+    return std::memcmp(disc[0], claim.point, sizeof(disc[0])) == 0 && disc[3][0] > 0.0
+        && disc[3][1] == 0.0 && disc[3][2] == 0.0;
+}
+
+PyObject* Apply::insert_circle(PyObject* attrs) {
+    const CircleSdk& c = a.circle;
+    const auto vector = [&](const double* v) {
+        PyRef x(PyFloat_FromDouble(v[0])), y(PyFloat_FromDouble(v[1])), z(PyFloat_FromDouble(v[2]));
+        if (!x.p || !y.p || !z.p) throw std::runtime_error(take_python_error("Vector3d components failed"));
+        return circle_construct(c.vector3d_type, c.vector3d_init, {x.p, y.p, z.p}, "Vector3d construction failed");
+    };
+    const auto plane = [&](const double* origin, const double* x, const double* y) {
+        PyRef o(point3d(origin));
+        PyRef u(vector(x));
+        PyRef v(vector(y));
+        return circle_construct(c.plane_type, c.plane_init, {o.p, u.p, v.p}, "Plane construction failed");
+    };
+    PyRef radius(PyFloat_FromDouble(disc[3][0]));
+    if (!radius.p) throw std::runtime_error(take_python_error("radius failed"));
+    PyRef shape(circle_construct(c.circle_type, c.circle_init, {radius.p}, "Circle construction failed"));
+    PyRef curve(circle_call(c.to_nurbs, {shape.p}, "Circle.ToNurbsCurve failed"));
+    if (curve.p == Py_None) throw std::runtime_error("Circle.ToNurbsCurve returned None");
+    static const double origin[3] = {0.0, 0.0, 0.0}, xaxis[3] = {1.0, 0.0, 0.0}, yaxis[3] = {0.0, 1.0, 0.0};
+    PyRef world(plane(origin, xaxis, yaxis));
+    PyRef target(plane(disc[0], disc[1], disc[2]));
+    PyRef xform(circle_call(c.plane_to_plane, {world.p, target.p}, "Transform.PlaneToPlane failed"));
+    PyRef moved(circle_call(a.geometry_transform, {curve.p, xform.p}, "GeometryBase.Transform failed"));
+    if (moved.p != Py_True) throw std::runtime_error("GeometryBase.Transform refused the circle");
+    return circle_call(a.add, {objects(), curve.p, attrs}, "File3dmObjectTable.Add failed");
+}
+
+// The stored curve must encode byte-for-byte like bridge.make_circle's, rebuilt here through this
+// module's read-only openNURBS: ON_Circle(radius) (rhino3dm's Circle(double) sets only the radius),
+// GetNurbForm, then ON_Xform::Rotation between the two planes exactly as BND_Plane builds them
+// (ON_Plane(origin, x, y), axes copied, UpdateEquation).
+void Apply::verify_circle(const ON_Geometry* geometry) {
+    const auto* curve = dynamic_cast<const ON_NurbsCurve*>(geometry);
+    if (!curve) throw std::runtime_error("new object is not a native NURBS curve");
+    if (curve->Dimension() != 3 || curve->Order() != 3 || curve->CVCount() != 9 || !curve->IsRational()
+        || !curve->IsValid() || !curve->IsClosed())
+        throw std::runtime_error("new circle is not an exact rational quadratic circle");
+    const auto bnd_plane = [](const ON_Plane& built) {
+        ON_Plane plane;
+        plane.origin = built.origin; plane.xaxis = built.xaxis; plane.yaxis = built.yaxis; plane.zaxis = built.zaxis;
+        plane.UpdateEquation();
+        return plane;
+    };
+    ON_Circle shape;
+    shape.radius = disc[3][0];
+    ON_NurbsCurve reference;
+    if (!shape.GetNurbForm(reference)) throw std::runtime_error("the reference circle could not be built");
+    const ON_Plane world = bnd_plane(ON_Plane(ON_3dPoint(0.0, 0.0, 0.0), ON_3dVector(1.0, 0.0, 0.0),
+                                              ON_3dVector(0.0, 1.0, 0.0)));
+    const ON_Plane target = bnd_plane(ON_Plane(ON_3dPoint(disc[0]), ON_3dVector(disc[1]), ON_3dVector(disc[2])));
+    ON_Xform rotation(1);
+    rotation.Rotation(world, target);
+    if (!reference.Transform(rotation)) throw std::runtime_error("the reference circle could not be placed");
+    if (encode(curve) != encode(&reference))
+        throw std::runtime_error("new circle differs from the exact circle at the claimed centre, radius and plane");
+}
+
+PyObject* apply_create_circle(PyObject*, PyObject* args) { return apply_create(args, NC_EFFECT_CREATE_CIRCLE); }
 
 // DELETE_OBJECTS (#234 slice 2). Names come from the session (never the caller),
 // ids from the registry. Every target is verified present and captured (its live
@@ -2370,6 +2538,8 @@ PyMethodDef methods[] = {
      "apply_create_point(adapter, file3dm, slot, generation, request, effect, owner, label, layer) -> dict"},
     {"apply_create_line", apply_create_line, METH_VARARGS,
      "apply_create_line(adapter, file3dm, slot, generation, request, effect, owner, label, layer) -> dict"},
+    {"apply_create_circle", apply_create_circle, METH_VARARGS,
+     "apply_create_circle(adapter, file3dm, slot, generation, request, effect, owner, label, layer) -> dict"},
     {"apply_copy_objects", apply_copy_objects, METH_VARARGS,
      "apply_copy_objects(adapter, file3dm, slot, generation, request, effect, owner, base, first, layer[, xform]) -> dict"},
     {"apply_transform_objects", apply_transform_objects, METH_VARARGS,

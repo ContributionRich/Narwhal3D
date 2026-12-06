@@ -596,6 +596,15 @@ def verify_document_observer(root: Path, record: object) -> None:
         raise VerificationError("packaged document observer lacks its Python module export")
 
 
+def verify_runtime_appicon(path: Path) -> None:
+    # Python only transports paths; Rust owns bounded PE/resource admission.
+    from source_tools import _rpc, AuditError
+    try:
+        _rpc("pe_appicon", path=path)
+    except AuditError as exc:
+        raise VerificationError(str(exc)) from exc
+
+
 def verify_directory(root: Path, args: argparse.Namespace) -> None:
     manifest_path = root / "windows-release-manifest.json"
     try:
@@ -625,6 +634,7 @@ def verify_directory(root: Path, args: argparse.Namespace) -> None:
             raise VerificationError(f"manifest has invalid {field}")
     if sha256(root / "runtime/blender.exe") != manifest["runtime_binary_sha256"]:
         raise VerificationError("runtime executable hash does not match manifest")
+    verify_runtime_appicon(root / "runtime/blender.exe")
     if sha256(root / "Narwhal3D.exe") != manifest["launcher_sha256"]:
         raise VerificationError("launcher hash does not match manifest")
     launcher_source = Path(__file__).resolve().parents[1] / "packaging/windows/narwhal3d_launcher.c"

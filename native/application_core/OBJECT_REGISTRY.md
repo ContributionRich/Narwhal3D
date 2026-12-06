@@ -166,7 +166,12 @@ Restore and normalization require confirmation of actual host contents before co
 The host validates snapshot payload IDs before mutation. All of this is coordinated
 with the existing Undo owner; there is no additional user history.
 
-Witness storage is immutable and shared PER OBJECT across snapshots. The global
+Witness storage is immutable and shared PER OBJECT across snapshots. A record keeps
+the object name and a SHA-256 fingerprint of its canonical geometry/attribute archive
+fields (geometry length framed), never the archive bytes: comparisons still cover every
+byte, but retained state is O(objects). The synthetic 72 MiB observation regression
+exceeds the unchanged 64 MiB retained-state bound without charging transient archive
+bytes as retained storage. Input batch and per-archive bounds remain unchanged. The global
 retention charge follows actual record/index/row-state lifetimes, not the full input
 batch size multiplied by history depth. A5000-sphere/50-snapshot real-model workload
 passes after the initial whole-batch implementation failed at snapshot17. Logical
