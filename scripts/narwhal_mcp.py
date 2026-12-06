@@ -10,12 +10,14 @@ from __future__ import annotations
 import argparse
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+import hmac
 import json
 import os
 from pathlib import Path
 import platform
 import re
 import secrets
+import select
 import selectors
 import shutil
 import signal
@@ -23,12 +25,16 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import BinaryIO, TextIO
 
 ROOT = Path(__file__).resolve().parents[1]
 OPT_IN = "new-app-read-only-v1"
 READY_PREFIX = b"narwhal-automation-ready-v1 "
+AUTH_PREFIX = b"narwhal-automation-auth-v1 "
+AUTH_OK_PREFIX = b"narwhal-automation-auth-ok-v1 "
+MAX_AUTH_LINE = 128
 MAX_PENDING = 65_536
 CONSENT = (
     "Read-only consent: this launches a NEW visible Narwhal app. Its initial "
@@ -50,14 +56,25 @@ class LaunchError(Exception):
     """Only launcher-authored static messages; never include exception contents."""
 
 
+def is_windows() -> bool:
+    return sys.platform == "win32"
+
+
+def supported_platform():
+    if is_windows():
+        return
+    if os.name != "posix" or sys.platform.startswith(("win", "cygwin", "msys")):
+        raise LaunchError("unsupported application runtime platform")
+
+
 def unix_only():
     if os.name != "posix" or sys.platform.startswith(("win", "cygwin", "msys")):
         raise LaunchError("Unix inherited-FD transport required; Windows is not supported")
 
 
 def runtime_key():
-    unix_only()
-    system = {"linux": "linux", "darwin": "macos"}.get(sys.platform)
+    supported_platform()
+    system = {"linux": "linux", "darwin": "macos", "win32": "windows"}.get(sys.platform)
     machine = platform.machine().lower()
     arch = {"amd64": "x86_64", "aarch64": "arm64"}.get(machine, machine)
     if system is None or arch not in {"x86_64", "arm64"}:
@@ -112,11 +129,15 @@ def resolve_runtime(root: Path = ROOT, env: Mapping[str, str] | None = None) -> 
     env = os.environ if env is None else env
     key = runtime_key()
     root = Path(root).resolve()
-    server = _executable((root / "runtime" / key / "bin/narwhal-automation",
-                          root / "artifacts/automation" / key / "narwhal-automation"))
+    server_name = "narwhal-automation.exe" if key.startswith("windows-") else "narwhal-automation"
+    server = _executable((root / "runtime" / key / "bin" / server_name,
+                          root / "artifacts/automation" / key / server_name))
     if key.startswith("macos-"):
         candidates = (root / "tools/blender-patched/Blender.app/Contents/MacOS/Blender",
                       root / "tools/Blender.app/Contents/MacOS/Blender")
+    elif key.startswith("windows-"):
+        candidates = (root / "tools/blender-patched/blender.exe",
+                      root / "tools/blender-5.2.2-windows-x64/blender.exe")
     else:
         candidates = (root / "tools/blender-patched/blender",)
         if key == "linux-x86_64":
@@ -128,17 +149,30 @@ def resolve_runtime(root: Path = ROOT, env: Mapping[str, str] | None = None) -> 
     return Runtime(root, app, server, bootstrap, key, product_version(root, env))
 
 
-def application_environment(runtime: Runtime, private_dir: Path, fd: int, nonce: str,
-                            environ: Mapping[str, str]) -> dict[str, str]:
+def application_environment(runtime: Runtime, private_dir: Path, fd: int | None, nonce: str,
+                            environ: Mapping[str, str], *,
+                            bridge_addr: str | None = None,
+                            lifetime_addr: str | None = None,
+                            token: str | None = None) -> dict[str, str]:
     # No inherited provider tokens, PYTHONPATH, LD_PRELOAD, shell hooks, startup
     # document/welcome requests or executable overrides. Desktop display authority
     # is necessary for this private visible app, but never passed to Rust.
-    keep = ("HOME", "USER", "LOGNAME", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY",
-            "XDG_RUNTIME_DIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ")
+    if runtime.key.startswith("windows-"):
+        keep = ("SYSTEMROOT", "WINDIR", "COMSPEC", "USERPROFILE", "LOCALAPPDATA",
+                "APPDATA", "TEMP", "TMP", "NUMBER_OF_PROCESSORS",
+                "PROCESSOR_ARCHITECTURE", "PATHEXT")
+    else:
+        keep = ("HOME", "USER", "LOGNAME", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY",
+                "XDG_RUNTIME_DIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ")
     env = {key: environ[key] for key in keep if key in environ}
     bin_dir = runtime.root / "runtime" / runtime.key / "bin"
+    if runtime.key.startswith("windows-"):
+        sys_root = environ.get("SYSTEMROOT", r"C:\Windows")
+        path_val = str(bin_dir) + os.pathsep + str(Path(sys_root) / "System32") + os.pathsep + sys_root
+    else:
+        path_val = str(bin_dir) + os.pathsep + "/usr/bin:/bin"
     env.update({
-        "PATH": str(bin_dir) + os.pathsep + "/usr/bin:/bin",
+        "PATH": path_val,
         "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1",
         "BLENDER_USER_CONFIG": str(private_dir / "blender"),
         "XDG_CONFIG_HOME": str(private_dir / "config"),
@@ -152,24 +186,38 @@ def application_environment(runtime: Runtime, private_dir: Path, fd: int, nonce:
         "NARWHAL3D_DEFER_FIRST_PRESENT": "1", "NARWHAL3D_STATUSBAR_HEIGHT": "37",
         "NARWHAL_AUTOMATION_OPT_IN": OPT_IN,
         "NARWHAL_AUTOMATION_ROOT": str(runtime.root),
-        "NARWHAL_AUTOMATION_FD": str(fd), "NARWHAL_AUTOMATION_SESSION": nonce,
+        "NARWHAL_AUTOMATION_SESSION": nonce,
     })
+    if runtime.key.startswith("windows-"):
+        if bridge_addr is None or lifetime_addr is None or token is None:
+            raise LaunchError("Windows loopback bridge parameters required")
+        env["NARWHAL_AUTOMATION_ADDR"] = bridge_addr
+        env["NARWHAL_AUTOMATION_LIFETIME_ADDR"] = lifetime_addr
+        env["NARWHAL_AUTOMATION_TOKEN"] = token
+    else:
+        env["NARWHAL_AUTOMATION_FD"] = str(fd)
     # Match the normal source launch's fixed native-core precedence without
     # invoking its desktop installer or welcome process (which would own the FD).
     target = {"linux-x86_64": "x86_64-unknown-linux-gnu",
               "linux-arm64": "aarch64-unknown-linux-gnu",
               "macos-x86_64": "x86_64-apple-darwin",
-              "macos-arm64": "aarch64-apple-darwin"}[runtime.key]
-    suffix = ".dylib" if runtime.key.startswith("macos-") else ".so"
+              "macos-arm64": "aarch64-apple-darwin",
+              "windows-x86_64": "x86_64-pc-windows-msvc",
+              "windows-arm64": "aarch64-pc-windows-msvc"}[runtime.key]
+    if runtime.key.startswith("windows-"):
+        prefix, suffix = "", ".dll"
+    else:
+        prefix, suffix = "lib", ".dylib" if runtime.key.startswith("macos-") else ".so"
     for core in ("pure", "selection", "cdr", "geometry", "platform"):
-        name = f"libnarwhal_{core}_core{suffix}"
+        name = f"{prefix}narwhal_{core}_core{suffix}"
         for candidate in (runtime.root / "narwhal3d/native" / name, bin_dir / name,
                           runtime.root / "native" / f"{core}_core" / "target" / target / "release" / name,
                           runtime.root / "native" / f"{core}_core" / "target/release" / name):
             if candidate.is_file():
                 env[f"NARWHAL_{core.upper()}_CORE"] = str(candidate)
                 break
-    document = bin_dir / "narwhal-document-core"
+    doc_name = "narwhal-document-core.exe" if runtime.key.startswith("windows-") else "narwhal-document-core"
+    document = bin_dir / doc_name
     if document.is_file():
         env["NARWHAL_DOCUMENT_CORE"] = str(document)
     if runtime.key.startswith("linux-"):
@@ -261,6 +309,373 @@ class PrivateConfig:
         shutil.rmtree(self.path)
 
 
+def _bind_loopback_listener() -> tuple[socket.socket, str]:
+    """OURS: Bind a single-peer private loopback TCP listener strictly on 127.0.0.1:0."""
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        host, port = listener.getsockname()
+        if host != "127.0.0.1" or port == 0:
+            raise LaunchError("non-loopback bind refused")
+        listener.setblocking(False)
+        return listener, f"{host}:{port}"
+    except Exception:
+        listener.close()
+        raise
+
+
+def _accept_authenticated_peer(listener: socket.socket, token: str, deadline: float,
+                               app: subprocess.Popen[bytes] | None = None,
+                               check_abort=None) -> socket.socket | None:
+    """OURS: Accept ONE loopback peer with constant-time bearer token auth and close listener.
+
+    Returns None if `check_abort()` signals an early client EOF/SIGINT cancel.
+    Enforces the single absolute `deadline` across accept, every read, and ack send.
+    """
+    conn = None
+    try:
+        while True:
+            if check_abort is not None and check_abort():
+                return None
+            if app is not None and app.poll() is not None:
+                raise LaunchError("private application exited; read session closed")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise LaunchError("application readiness timed out; check Main's bootstrap hook and UI readiness")
+            ready, _, _ = select.select([listener], [], [], min(0.05, remaining))
+            if not ready:
+                continue
+            conn, peer = listener.accept()
+            break
+        listener.close()
+        if peer[0] != "127.0.0.1":
+            raise LaunchError("non-loopback peer refused")
+        try:
+            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+        line = bytearray()
+        while True:
+            if check_abort is not None and check_abort():
+                return None
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise LaunchError("bridge authentication failed")
+            conn.settimeout(min(0.05, remaining))
+            try:
+                byte = conn.recv(1)
+            except TimeoutError:
+                continue
+            if not byte:
+                raise LaunchError("bridge authentication failed")
+            if byte == b"\n":
+                break
+            if len(line) >= MAX_AUTH_LINE:
+                raise LaunchError("bridge authentication failed")
+            line.extend(byte)
+        expected = AUTH_PREFIX + token.encode("ascii")
+        if not hmac.compare_digest(bytes(line), expected):
+            raise LaunchError("bridge authentication failed")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise LaunchError("bridge authentication failed")
+        conn.settimeout(remaining)
+        conn.sendall(AUTH_OK_PREFIX + token.encode("ascii") + b"\n")
+        conn.setblocking(False)
+        result = conn
+        conn = None
+        return result
+    except LaunchError:
+        raise
+    except OSError:
+        raise LaunchError("bridge authentication failed") from None
+    finally:
+        listener.close()
+        if conn is not None:
+            conn.close()
+
+
+def _supervise_windows(runtime: Runtime, config: PrivateConfig, input_stream: BinaryIO,
+                       output_stream: BinaryIO, errors: TextIO,
+                       startup_timeout: float = 60.0, *, modeling: bool = False) -> int:
+    """OURS: Windows loopback TCP byte relay + process lifecycle supervision.
+
+    Preserves the one-new-app-per-launch model, read-only default policy,
+    PrivateConfig retention, and immediate teardown on disconnect/revocation.
+    """
+    if not is_windows():
+        raise LaunchError("Windows loopback transport requires win32")
+    children: list[subprocess.Popen[bytes]] = []
+    bridge_listener = life_listener = server_listener = None
+    app_conn = life_conn = server_conn = None
+    server = None
+    stderr_thread = None
+    old_sigint = None
+    cancelled = False
+    stop_event = threading.Event()
+    buf_cond = threading.Condition()
+    pending_stdin = bytearray()
+    stdin_eof = False
+    stdin_overflow = False
+    stdin_write_failed = False
+
+    def cancel(_signum, _frame):
+        nonlocal cancelled
+        cancelled = True
+        stop_event.set()
+        with buf_cond:
+            buf_cond.notify_all()
+
+    def abort_code() -> int | None:
+        if cancelled:
+            return 130
+        with buf_cond:
+            if stdin_overflow:
+                raise LaunchError("client input exceeded bounded startup/relay queue")
+            if stdin_eof and not pending_stdin:
+                return 0
+        return None
+
+    def read_client_input():
+        nonlocal stdin_eof, stdin_overflow
+        read_fn = getattr(input_stream, "read1", None) or getattr(input_stream, "read", None)
+        try:
+            while not stop_event.is_set():
+                chunk = read_fn(4096) if read_fn is not None else b""
+                with buf_cond:
+                    if not chunk:
+                        stdin_eof = True
+                        buf_cond.notify_all()
+                        return
+                    if len(pending_stdin) + len(chunk) > MAX_PENDING:
+                        stdin_overflow = True
+                        stop_event.set()
+                        buf_cond.notify_all()
+                        return
+                    pending_stdin.extend(chunk)
+                    buf_cond.notify_all()
+        except OSError:
+            with buf_cond:
+                stdin_eof = True
+                buf_cond.notify_all()
+
+    def write_server_stdin(pipe: BinaryIO):
+        nonlocal stdin_write_failed
+        try:
+            while True:
+                with buf_cond:
+                    while not pending_stdin and not stdin_eof and not stop_event.is_set():
+                        buf_cond.wait(timeout=0.05)
+                    if stop_event.is_set():
+                        return
+                    if pending_stdin:
+                        chunk = bytes(pending_stdin[:4096])
+                        del pending_stdin[:len(chunk)]
+                        buf_cond.notify_all()
+                    elif stdin_eof:
+                        return
+                    else:
+                        continue
+                pipe.write(chunk)
+                pipe.flush()
+        except OSError:
+            stdin_write_failed = True
+        finally:
+            try:
+                pipe.close()
+            except OSError:
+                pass
+
+    def drain_stderr(pipe: BinaryIO):
+        filt = LogFilter(errors)
+        try:
+            while True:
+                chunk = pipe.read(4096)
+                if not chunk:
+                    return
+                filt.feed(chunk)
+        except OSError:
+            return
+
+    try:
+        old_sigint = signal.signal(signal.SIGINT, cancel)
+        nonce = secrets.token_hex(16)
+        app_token = secrets.token_hex(32)
+        bridge_listener, bridge_addr = _bind_loopback_listener()
+        life_listener, life_addr = _bind_loopback_listener()
+        env = application_environment(
+            runtime, config.path, None, nonce, os.environ,
+            bridge_addr=bridge_addr, lifetime_addr=life_addr, token=app_token,
+        )
+        if modeling:
+            env["NARWHAL_AUTOMATION_OPT_IN"] = "new-app-reviewed-modeling-v1"
+        creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        config.launch_attempted = True
+        app = config.app = subprocess.Popen(
+            [str(runtime.app), "--factory-startup", "--disable-autoexec", "--python", str(runtime.bootstrap)],
+            cwd=runtime.root, env=env,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            close_fds=True, creationflags=creationflags,
+        )
+        reader_thread = threading.Thread(target=read_client_input, daemon=True)
+        reader_thread.start()
+        deadline = time.monotonic() + startup_timeout
+        app_conn = _accept_authenticated_peer(
+            bridge_listener, app_token, deadline, app,
+            check_abort=lambda: abort_code() is not None,
+        )
+        bridge_listener = None
+        if app_conn is None:
+            return abort_code() or 0
+        life_conn = _accept_authenticated_peer(
+            life_listener, app_token, deadline, app,
+            check_abort=lambda: abort_code() is not None,
+        )
+        life_listener = None
+        if life_conn is None:
+            return abort_code() or 0
+        expected = READY_PREFIX + nonce.encode("ascii") + b"\n"
+        ready_buf = bytearray()
+        while bytes(ready_buf) != expected:
+            code = abort_code()
+            if code is not None:
+                return code
+            if app.poll() is not None:
+                raise LaunchError("private application exited; read session closed")
+            if time.monotonic() >= deadline:
+                raise LaunchError("application readiness timed out; check Main's bootstrap hook and UI readiness")
+            readable, _, _ = select.select([app_conn, life_conn], [], [], 0.05)
+            if life_conn in readable:
+                if life_conn.recv(1):
+                    raise LaunchError("invalid host lifetime signal")
+                print("narwhal automation: read_session_closed_relaunch_session",
+                      file=errors, flush=True)
+                return 0
+            if app_conn in readable:
+                chunk = app_conn.recv(len(expected) + 1 - len(ready_buf))
+                if not chunk:
+                    raise LaunchError("application host disconnected before readiness")
+                ready_buf.extend(chunk)
+                if not expected.startswith(ready_buf):
+                    raise LaunchError("invalid application readiness handshake")
+        server_token = secrets.token_hex(32)
+        server_listener, server_addr = _bind_loopback_listener()
+        server_env = {
+            "NARWHAL_AUTOMATION_ADDR": server_addr,
+            "NARWHAL_AUTOMATION_TOKEN": server_token,
+            "NARWHAL_AUTOMATION_SESSION": nonce,
+            **({"SYSTEMROOT": os.environ["SYSTEMROOT"]} if "SYSTEMROOT" in os.environ else {}),
+            **({"NARWHAL_AUTOMATION_MODELING": "reviewed-v1"} if modeling else {}),
+        }
+        server = subprocess.Popen(
+            [str(runtime.server)], cwd=runtime.root, env=server_env,
+            stdin=subprocess.PIPE, stdout=output_stream, stderr=subprocess.PIPE,
+            close_fds=True, creationflags=creationflags,
+        )
+        children.append(server)
+        assert server.stdin is not None and server.stderr is not None
+        stderr_thread = threading.Thread(target=drain_stderr, args=(server.stderr,), daemon=True)
+        stderr_thread.start()
+        server_conn = _accept_authenticated_peer(
+            server_listener, server_token, time.monotonic() + 5.0, app,
+            check_abort=lambda: abort_code() is not None,
+        )
+        server_listener = None
+        if server_conn is None:
+            return abort_code() or 0
+        writer_thread = threading.Thread(target=write_server_stdin, args=(server.stdin,), daemon=True)
+        writer_thread.start()
+        to_app = bytearray()
+        to_server = bytearray()
+        while True:
+            code = abort_code()
+            if code is not None:
+                return code
+            if app.poll() is not None:
+                raise LaunchError("private application exited; read session closed")
+            if server.poll() is not None:
+                return server.returncode
+            if stdin_write_failed:
+                return server.poll() if server.poll() is not None else 0
+            rlist = [life_conn]
+            if len(to_server) < MAX_PENDING:
+                rlist.append(app_conn)
+            if len(to_app) < MAX_PENDING:
+                rlist.append(server_conn)
+            wlist = []
+            if to_app:
+                wlist.append(app_conn)
+            if to_server:
+                wlist.append(server_conn)
+            readable, writable, _ = select.select(rlist, wlist, [], 0.05)
+            if life_conn in readable:
+                if life_conn.recv(1):
+                    raise LaunchError("invalid host lifetime signal")
+                print("narwhal automation: read_session_closed_relaunch_session",
+                      file=errors, flush=True)
+                return 0
+            if app_conn in readable:
+                try:
+                    chunk = app_conn.recv(min(4096, MAX_PENDING - len(to_server)))
+                except OSError:
+                    chunk = b""
+                if not chunk:
+                    return 0
+                to_server.extend(chunk)
+            if server_conn in readable:
+                try:
+                    chunk = server_conn.recv(min(4096, MAX_PENDING - len(to_app)))
+                except OSError:
+                    chunk = b""
+                if not chunk:
+                    return server.poll() if server.poll() is not None else 0
+                to_app.extend(chunk)
+            if app_conn in writable and to_app:
+                try:
+                    sent = app_conn.send(to_app[:4096])
+                except OSError:
+                    return 0
+                if sent == 0:
+                    return 0
+                del to_app[:sent]
+            if server_conn in writable and to_server:
+                try:
+                    sent = server_conn.send(to_server[:4096])
+                except OSError:
+                    return 0
+                if sent == 0:
+                    return 0
+                del to_server[:sent]
+    finally:
+        stop_event.set()
+        with buf_cond:
+            buf_cond.notify_all()
+        for sock in (bridge_listener, life_listener, server_listener, app_conn, life_conn, server_conn):
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+        if server is not None and server.stdin is not None:
+            try:
+                server.stdin.close()
+            except OSError:
+                pass
+        try:
+            reap_owned(children)
+        finally:
+            if stderr_thread is not None:
+                stderr_thread.join(timeout=1.0)
+            if server is not None and server.stderr is not None:
+                try:
+                    server.stderr.close()
+                except OSError:
+                    pass
+            if old_sigint is not None:
+                signal.signal(signal.SIGINT, old_sigint)
+
+
 def supervise(runtime: Runtime, config: PrivateConfig, input_stream: BinaryIO,
               output_stream: BinaryIO, errors: TextIO, startup_timeout: float = 60.0, *, modeling=False):
     """Byte relay + process lifecycle only, not a Python implementation of MCP.
@@ -270,6 +685,9 @@ def supervise(runtime: Runtime, config: PrivateConfig, input_stream: BinaryIO,
     The close-only lifetime socket observes revocation without retaining a copy
     of Rust's bridge endpoint (which would hide cancellation/EOF from the host).
     """
+    if is_windows():
+        return _supervise_windows(runtime, config, input_stream, output_stream, errors,
+                                  startup_timeout, modeling=modeling)
     unix_only()  # Must precede socketpair and ALL child launches.
     children = []
     streams = []
@@ -435,7 +853,7 @@ def main(argv: Sequence[str] | None = None):
                         help="app readiness deadline, 1..120 seconds (default: 60)")
     args = parser.parse_args(argv)
     try:
-        unix_only()
+        supported_platform()
         runtime = resolve_runtime()
         print(CONSENT, file=sys.stderr, flush=True)
         with PrivateConfig() as config:

@@ -95,6 +95,7 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "spike/test_automation_modern.py",
     "spike/test_automation_native.py",
     "spike/test_automation_startup.py",
+    "spike/test_automation_windows_transport.py",
     "spike/test_boolean_multiple.py",
     "spike/test_brep_picker_source_cache.py",
     "spike/test_curve_display_copy_explode.py",

@@ -12,6 +12,7 @@ import hmac
 import json
 import re
 import socket as sockets
+import sys
 import time
 
 from .automation_tools import ReadError, SAFE_ERRORS, TOOLS, require_main_thread, validate_arguments
@@ -57,10 +58,20 @@ class MainThreadBridge:
         require_main_thread()
         if type(session) is not str or not _SESSION.fullmatch(session):
             raise ValueError("invalid_session")
-        if (socket.family != sockets.AF_UNIX
-                or socket.getsockopt(sockets.SOL_SOCKET, sockets.SO_TYPE) != sockets.SOCK_STREAM):
+        if socket.getsockopt(sockets.SOL_SOCKET, sockets.SO_TYPE) != sockets.SOCK_STREAM:
             raise ValueError("invalid_socket")
-        socket.getpeername()  # A connected inherited endpoint, never a listener.
+        if sys.platform == "win32":
+            # OURS: Windows loopback TCP transport; both endpoints must be 127.0.0.1.
+            if socket.family != sockets.AF_INET:
+                raise ValueError("invalid_socket")
+            local = socket.getsockname()
+            peer = socket.getpeername()
+            if local[0] != "127.0.0.1" or peer[0] != "127.0.0.1" or local[1] == 0 or peer[1] == 0:
+                raise ValueError("invalid_socket")
+        else:
+            if socket.family != sockets.AF_UNIX:
+                raise ValueError("invalid_socket")
+            socket.getpeername()  # A connected inherited endpoint, never a listener.
         socket.setblocking(False)
         self._socket = socket
         self._reader = reader

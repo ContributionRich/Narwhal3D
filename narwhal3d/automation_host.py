@@ -6,6 +6,7 @@ Importing this module has no lifecycle effects. Main owns calling attach/close.
 """
 from __future__ import annotations
 
+import hmac
 import os
 from pathlib import Path
 import re
@@ -18,6 +19,11 @@ from .automation_tools import ApplicationReader, require_main_thread
 
 OPT_IN = "new-app-read-only-v1"
 READY_PREFIX = b"narwhal-automation-ready-v1 "
+AUTH_PREFIX = b"narwhal-automation-auth-v1 "
+AUTH_OK_PREFIX = b"narwhal-automation-auth-ok-v1 "
+_TOKEN_RE = re.compile(r"[0-9a-f]{64}\Z")
+_LOOPBACK_ADDR_RE = re.compile(r"127\.0\.0\.1:([1-9][0-9]{0,4})\Z")
+_MAX_AUTH_LINE = 128
 REVOKED = "narwhal automation: document_changed_relaunch_session"
 CLOSED = "narwhal automation: read_session_closed_relaunch_session"
 _ROOT = Path(__file__).resolve().parents[1]
@@ -108,6 +114,62 @@ class _Host:
             return None
 
 
+def _parse_loopback_addr(text):
+    """OURS: Strictly parse 127.0.0.1:<nonzero-port> for Windows loopback transport."""
+    match = _LOOPBACK_ADDR_RE.fullmatch(text)
+    if match is None:
+        raise ValueError
+    port = int(match.group(1))
+    if not (1 <= port <= 65535):
+        raise ValueError
+    return ("127.0.0.1", port)
+
+
+def _connect_windows_loopback(addr, token):
+    """OURS: Connect to launcher loopback listener and mutually authenticate."""
+    channel = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        deadline = time.monotonic() + 5.0
+
+        def set_remaining():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ValueError
+            channel.settimeout(remaining)
+
+        set_remaining()
+        channel.connect(addr)
+        local = channel.getsockname()
+        peer = channel.getpeername()
+        if local[0] != "127.0.0.1" or peer[0] != "127.0.0.1":
+            raise ValueError
+        try:
+            channel.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+        set_remaining()
+        channel.sendall(AUTH_PREFIX + token.encode("ascii") + b"\n")
+        line = bytearray()
+        while True:
+            set_remaining()
+            byte = channel.recv(1)
+            if not byte:
+                raise ValueError
+            if byte == b"\n":
+                break
+            if len(line) >= _MAX_AUTH_LINE:
+                raise ValueError
+            line.extend(byte)
+        expected = AUTH_OK_PREFIX + token.encode("ascii")
+        if not hmac.compare_digest(bytes(line), expected):
+            raise ValueError
+        channel.setblocking(False)
+        return channel
+    except Exception:
+        channel.close()
+        raise
+
+
 def attach_inherited(app_state, version):
     """Main-thread hook AFTER normal add-on registration; returns host or None.
 
@@ -124,26 +186,39 @@ def attach_inherited(app_state, version):
     values = {key: os.environ.pop(key, "") for key in (
         "NARWHAL_AUTOMATION_OPT_IN", "NARWHAL_AUTOMATION_FD",
         "NARWHAL_AUTOMATION_SESSION", "NARWHAL_AUTOMATION_ROOT",
-        "NARWHAL_AUTOMATION_LIFETIME_FD")}
+        "NARWHAL_AUTOMATION_LIFETIME_FD", "NARWHAL_AUTOMATION_ADDR",
+        "NARWHAL_AUTOMATION_LIFETIME_ADDR", "NARWHAL_AUTOMATION_TOKEN")}
     endpoint = lifetime = None
     try:
-        if os.name != "posix" or sys.platform.startswith(("win", "cygwin", "msys")):
-            raise ValueError
-        fd_text = values["NARWHAL_AUTOMATION_FD"]
-        life_text = values["NARWHAL_AUTOMATION_LIFETIME_FD"]
-        if any(not re.fullmatch(r"[0-9]{1,10}", text) or int(text) < 3
-               for text in (fd_text, life_text)) or int(fd_text) == int(life_text):
-            raise ValueError
-        # Both are launcher-owned connected capabilities; never wrap stdin/out/err.
-        endpoint = socket.socket(fileno=int(fd_text))
-        lifetime = socket.socket(fileno=int(life_text))
-        for channel in (endpoint, lifetime):
-            os.set_inheritable(channel.fileno(), False)
-            if (channel.family != socket.AF_UNIX
-                    or channel.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) != socket.SOCK_STREAM
-                    or channel.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)):
+        if sys.platform == "win32":
+            # OURS: Windows authenticated loopback TCP transport (no listener here).
+            token = values["NARWHAL_AUTOMATION_TOKEN"]
+            if not _TOKEN_RE.fullmatch(token):
                 raise ValueError
-            channel.getpeername()
+            bridge_addr = _parse_loopback_addr(values["NARWHAL_AUTOMATION_ADDR"])
+            life_addr = _parse_loopback_addr(values["NARWHAL_AUTOMATION_LIFETIME_ADDR"])
+            if bridge_addr == life_addr:
+                raise ValueError
+            endpoint = _connect_windows_loopback(bridge_addr, token)
+            lifetime = _connect_windows_loopback(life_addr, token)
+        else:
+            if os.name != "posix" or sys.platform.startswith(("win", "cygwin", "msys")):
+                raise ValueError
+            fd_text = values["NARWHAL_AUTOMATION_FD"]
+            life_text = values["NARWHAL_AUTOMATION_LIFETIME_FD"]
+            if any(not re.fullmatch(r"[0-9]{1,10}", text) or int(text) < 3
+                   for text in (fd_text, life_text)) or int(fd_text) == int(life_text):
+                raise ValueError
+            # Both are launcher-owned connected capabilities; never wrap stdin/out/err.
+            endpoint = socket.socket(fileno=int(fd_text))
+            lifetime = socket.socket(fileno=int(life_text))
+            for channel in (endpoint, lifetime):
+                os.set_inheritable(channel.fileno(), False)
+                if (channel.family != socket.AF_UNIX
+                        or channel.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) != socket.SOCK_STREAM
+                        or channel.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)):
+                    raise ValueError
+                channel.getpeername()
         if values["NARWHAL_AUTOMATION_ROOT"] != str(_ROOT):
             raise ValueError
         if not re.fullmatch(r"[0-9a-f]{32}", values["NARWHAL_AUTOMATION_SESSION"]):

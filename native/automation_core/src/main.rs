@@ -2,19 +2,15 @@
 //! Public protocol/security runs here; Blender sees only bounded metadata requests.
 mod policy;
 mod protocol;
+mod transport;
 
 use futures::StreamExt;
 use narwhal_automation::{actions, catalog};
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, model::*, service::RequestContext};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{
-    borrow::Cow,
-    os::fd::{FromRawFd, OwnedFd},
-    sync::Arc,
-    time::Duration,
-};
-use tokio::{io::AsyncWriteExt, net::UnixStream, sync::Mutex};
+use std::{borrow::Cow, sync::Arc, time::Duration};
+use tokio::{io::AsyncWriteExt, sync::Mutex};
 use tokio_util::codec::{FramedRead, LinesCodec};
 
 const MAX_FRAME: usize = 65_536;
@@ -122,7 +118,7 @@ fn tool_list() -> Vec<Tool> {
 }
 
 struct Bridge {
-    io: Option<FramedRead<UnixStream, LinesCodec>>,
+    io: Option<FramedRead<transport::BridgeStream, LinesCodec>>,
     session: String,
     seq: u64,
     last_call: Option<tokio::time::Instant>,
@@ -138,37 +134,8 @@ struct BridgeReply {
 }
 
 impl Bridge {
-    fn from_environment() -> Result<Self, &'static str> {
-        let fd: i32 = std::env::var("NARWHAL_AUTOMATION_FD")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .filter(|fd| *fd >= 3)
-            .ok_or("inherited_bridge_required")?;
-        let session =
-            std::env::var("NARWHAL_AUTOMATION_SESSION").map_err(|_| "session_required")?;
-        if session.len() != 32
-            || !session
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return Err("invalid_session");
-        }
-        // Ownership is explicitly transferred by the trusted launcher via pass_fds.
-        // No path lookup, listening socket, arbitrary process launch or network access.
-        // fcntl validates the descriptor without borrowing an invalid Rust FD.
-        let duplicate = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
-        if duplicate < 0 {
-            return Err("invalid_bridge");
-        }
-        let owned = unsafe { OwnedFd::from_raw_fd(duplicate) };
-        // The launcher transfers this descriptor, so retain no second copy.
-        unsafe {
-            libc::close(fd);
-        }
-        let socket = std::os::unix::net::UnixStream::from(owned);
-        socket.peer_addr().map_err(|_| "invalid_bridge")?;
-        socket.set_nonblocking(true).map_err(|_| "invalid_bridge")?;
-        let socket = UnixStream::from_std(socket).map_err(|_| "invalid_bridge")?;
+    async fn from_environment() -> Result<Self, &'static str> {
+        let (socket, session) = transport::connect_bridge(DEADLINE).await?;
         Ok(Self {
             io: Some(FramedRead::new(
                 socket,
@@ -356,7 +323,7 @@ async fn main() {
 }
 
 async fn run() -> Result<(), &'static str> {
-    let bridge = Arc::new(Mutex::new(Bridge::from_environment()?));
+    let bridge = Arc::new(Mutex::new(Bridge::from_environment().await?));
     let transport = protocol::BoundedTransport::new();
     let shutdown = transport.shutdown_token();
     let server = Server {
@@ -370,8 +337,7 @@ async fn run() -> Result<(), &'static str> {
             _ = tokio::time::sleep(DEADLINE) => {},
         }
     };
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .map_err(|_| "signal_setup_failed")?;
+    let mut terminate = transport::TerminateSignal::new()?;
     // The SDK deliberately keeps serve() pending after discovery. Only the first
     // frame is time-limited; modern clients need not immediately send another RPC.
     let running = tokio::select! {
