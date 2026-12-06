@@ -242,6 +242,8 @@ if [[ -d "$ROOT/native/ui_core" ]] && command -v cargo >/dev/null 2>&1; then
         run "Rust UI-core $suite" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
             "$PYTHON" -B "spike/test_ui_core_$suite.py"
     done
+    run "Rust UI-core cmdbar layout" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
+        "$PYTHON" -B spike/test_ui_cmdbar_layout.py
     run "Rust UI-core post-test source binding" "$PYTHON" scripts/check_ui_core.py --library "$UI_CORE_LIBRARY"
     UI_CORE_READY=1
 else

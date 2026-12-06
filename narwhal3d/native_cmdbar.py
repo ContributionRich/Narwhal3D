@@ -413,6 +413,12 @@ class CmdbarLayout:
         seg_arr = (CmdbarSegment * len(seg_structs))(*seg_structs) if seg_structs else None
         comp_arr = (C.c_uint32 * len(comp_flags_list))(*comp_flags_list) if comp_flags_list else None
 
+        hist_n = int(history_count)
+        scroll_n = int(scroll_offset)
+        max_comp_n = int(max_completions)
+        if hist_n < 0 or scroll_n < 0 or max_comp_n < 0:
+            raise ValueError("history_count, scroll_offset, and max_completions must be >= 0")
+
         op = OP_CREATE if self._handle == 0 else OP_PUBLISH
         req = CmdbarRequest(
             op=op,
@@ -424,9 +430,9 @@ class CmdbarLayout:
             pad_x=float(pad_x),
             pad_y=float(pad_y),
             top_inset=float(top_inset),
-            history_count=int(history_count),
-            scroll_offset=int(scroll_offset),
-            max_completions=int(max_completions),
+            history_count=hist_n,
+            scroll_offset=scroll_n,
+            max_completions=max_comp_n,
             prompt_x_offset=float(prompt_x_offset),
             input_x=float(input_x),
             selection_x0=sel_x0,

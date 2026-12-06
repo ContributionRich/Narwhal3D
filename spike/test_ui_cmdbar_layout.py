@@ -208,6 +208,15 @@ class CmdbarLayoutParityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.layout.publish(width=400.0, height=94.0, segments=segments, measure=None)
 
+        # Negative unsigned counts rejected cleanly before FFI wraparound
+        for kwargs in (
+            {"history_count": -1},
+            {"scroll_offset": -1},
+            {"max_completions": -1},
+        ):
+            with self.assertRaises(ValueError):
+                self.layout.publish(width=400.0, height=94.0, **kwargs)
+
     def test_redraw_layout_micro_benchmark(self):
         segments = [
             ("Radius ( ", None),
