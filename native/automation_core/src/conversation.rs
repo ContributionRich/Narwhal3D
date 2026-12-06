@@ -133,6 +133,7 @@ pub struct Conversation {
     visual_permits: HashSet<String>,
     exports: crate::export_action::Gate,
     external_exports: crate::export_action::ExternalGate,
+    external_visuals: crate::visual::ExternalGate,
     plan_evidence: crate::plan::Evidence,
     verification: crate::verification::Evidence,
     primitive_gate: crate::primitives::Gate,
@@ -170,6 +171,7 @@ impl Conversation {
             visual_permits: HashSet::new(),
             exports: crate::export_action::Gate::default(),
             external_exports: crate::export_action::ExternalGate::default(),
+            external_visuals: crate::visual::ExternalGate::default(),
             plan_evidence: crate::plan::Evidence::default(),
             verification: crate::verification::Evidence::default(),
             primitive_gate: crate::primitives::Gate::default(),
@@ -201,6 +203,7 @@ impl Conversation {
         self.visual_permits.clear();
         self.exports.clear();
         self.external_exports.clear();
+        self.external_visuals.clear();
         self.provider_recovery_enabled = false;
         self.compatible_short_reasoning = false;
         self.provider_retries_spent = 0;
@@ -222,6 +225,7 @@ impl Conversation {
         self.visual_permits.clear();
         self.exports.clear();
         self.external_exports.clear();
+        self.external_visuals.clear();
         self.generation += 1;
         self.pending = None;
         self.calls = None;
@@ -746,6 +750,80 @@ impl Conversation {
     ) -> Result<Value, &'static str> {
         let owner = self.external_export_owner(&binding)?;
         self.external_exports.lookup(&owner, &request_id)
+    }
+    fn external_visual_owner(&self, binding: &Binding) -> Result<Token, &'static str> {
+        if binding != &self.binding || !binding.allow_reads {
+            return Err("visual_context_stale");
+        }
+        Ok(Token {
+            conversation: self.id,
+            generation: self.generation,
+            request: 0,
+        })
+    }
+    pub fn external_visual(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+        context: crate::modeling::Context,
+    ) -> Result<Value, &'static str> {
+        let owner = self.external_visual_owner(&binding)?;
+        if context.document_session != binding.document_context {
+            return Err("visual_context_stale");
+        }
+        self.external_visuals.stage(owner, request_id, context)
+    }
+    pub fn decide_external_visual(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+        current: crate::modeling::Context,
+        allow: bool,
+    ) -> Result<Value, &'static str> {
+        let owner = self.external_visual_owner(&binding)?;
+        self.external_visuals
+            .decide(&owner, &request_id, &current, allow)
+    }
+    pub fn consume_external_visual(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+        current: crate::modeling::Context,
+    ) -> Result<Value, &'static str> {
+        let owner = self.external_visual_owner(&binding)?;
+        self.external_visuals.consume(&owner, &request_id, &current)
+    }
+    pub fn finish_external_visual(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+        current: crate::modeling::Context,
+        output: Value,
+    ) -> Result<Value, &'static str> {
+        let owner = self.external_visual_owner(&binding)?;
+        self.external_visuals
+            .finish(&owner, &request_id, &current, output)
+    }
+    pub fn abort_external_visual(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+        code: Option<String>,
+    ) -> Result<Value, &'static str> {
+        let owner = self.external_visual_owner(&binding)?;
+        self.external_visuals.abort(
+            &owner,
+            &request_id,
+            code.as_deref().unwrap_or("viewport_capture_unavailable"),
+        )
+    }
+    pub fn external_visual_result(
+        &mut self,
+        binding: Binding,
+        request_id: String,
+    ) -> Result<Value, &'static str> {
+        let owner = self.external_visual_owner(&binding)?;
+        self.external_visuals.lookup(&owner, &request_id)
     }
     pub fn external_modeling_result(
         &mut self,
@@ -1467,6 +1545,37 @@ pub enum Input {
         request_id: String,
     },
     ExternalExportResult {
+        binding: Binding,
+        request_id: String,
+    },
+    ExternalVisual {
+        binding: Binding,
+        request_id: String,
+        context: crate::modeling::Context,
+    },
+    DecideExternalVisual {
+        binding: Binding,
+        request_id: String,
+        current: crate::modeling::Context,
+        allow: bool,
+    },
+    ConsumeExternalVisual {
+        binding: Binding,
+        request_id: String,
+        current: crate::modeling::Context,
+    },
+    FinishExternalVisual {
+        binding: Binding,
+        request_id: String,
+        current: crate::modeling::Context,
+        output: Value,
+    },
+    AbortExternalVisual {
+        binding: Binding,
+        request_id: String,
+        code: Option<String>,
+    },
+    ExternalVisualResult {
         binding: Binding,
         request_id: String,
     },

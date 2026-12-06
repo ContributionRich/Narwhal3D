@@ -330,6 +330,7 @@ if command -v cargo >/dev/null 2>&1; then
     run "AI Responses normalization and replay" "$PYTHON" spike/test_ai_responses.py --library "$AUTOMATION_LIBRARY"
     run "AI workspace snapshots" "$PYTHON" spike/test_ai_workspace.py --library "$AUTOMATION_LIBRARY"
     run "AI native CAD reads and proposal policy" "$PYTHON" spike/test_ai_cad.py --library "$AUTOMATION_LIBRARY"
+    run "MCP one-use locally approved viewport sharing" "$PYTHON" spike/test_mcp_visual_consent.py --library "$AUTOMATION_LIBRARY"
     # The driver owns the shared heavy lock; never wrap these calls in another flock.
     AUTOMATION_DRIVER_TARGET="$RUN_SCRATCH/automation-driver"
     mkdir -p "$AUTOMATION_DRIVER_TARGET"

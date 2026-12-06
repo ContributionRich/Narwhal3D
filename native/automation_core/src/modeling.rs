@@ -1006,6 +1006,8 @@ pub fn check_planar_output(output: &Value) -> Result<(), &'static str> {
 }
 pub fn mcp_schema(name: &str) -> Value {
     match name {
+        "narwhal.capture_view" => crate::visual::mcp_schema(false),
+        "narwhal.capture_view_result" => crate::visual::mcp_schema(true),
         "narwhal.export" => crate::export_action::mcp_schema(false),
         "narwhal.export_result" => crate::export_action::mcp_schema(true),
         "narwhal.curve_samples" => crate::curve_inspection::samples_schema(),
@@ -1024,6 +1026,9 @@ pub fn mcp_schema(name: &str) -> Value {
     }
 }
 pub fn validate_mcp(name: &str, args: &serde_json::Map<String, Value>) -> Result<(), &'static str> {
+    if matches!(name, "narwhal.capture_view" | "narwhal.capture_view_result") {
+        return crate::visual::validate_mcp(args);
+    }
     if matches!(name, "narwhal.export" | "narwhal.export_result") {
         return crate::export_action::validate_mcp(args, name == "narwhal.export_result");
     }

@@ -10,7 +10,7 @@ from . import ai_assistant
 
 class ModelingReader:
     """Opt-in MCP host adapter. Metadata consent alone cannot construct this reader."""
-    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result'))
+    modeling_tools = frozenset(('narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.frame', 'narwhal.curve_samples', 'narwhal.compare_curves', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'))
     def __init__(self, app, version, document_session, scope_check):
         from .automation_tools import ApplicationReader
         self._reader = ApplicationReader(app, version)
@@ -18,6 +18,7 @@ class ModelingReader:
         state = ai_assistant.AssistantState(provider=ai_assistant.set_provider('openai_compatible', 'mcp-local-reviewed', 'http://localhost/v1'))
         self._workflow = ai_assistant.WorkflowSession(state, document_session, allow_reads=True)
         self._export_timer = None
+        self._visual_pending = None
 
     def validate(self, tool, arguments):
         from .automation_tools import ReadError, validate_arguments
@@ -34,6 +35,13 @@ class ModelingReader:
         if tool not in self.modeling_tools:
             return self._reader.read(tool, arguments)
         self.validate(tool, arguments)
+        if tool == 'narwhal.capture_view_result':
+            try:
+                return self._workflow._exchange(dict(op='external_visual_result',binding=self._workflow._binding(self._document_session),**arguments))
+            except ai_assistant.WorkflowUnavailable:
+                raise ReadError('object_not_found') from None
+        if tool == 'narwhal.capture_view':
+            return self._stage_visual(arguments)
         if tool == 'narwhal.export_result':
             try:
                 return self._workflow._exchange(dict(op='external_export_result',binding=self._workflow._binding(self._document_session),**arguments))
@@ -69,7 +77,7 @@ class ModelingReader:
             except ai_assistant.WorkflowUnavailable:
                 raise ReadError('object_not_found') from None
         from . import ui
-        if ui._ai.get('external_export_pending') or ui._ai.get('modeling_pending') or ui._ai.get('review_batch') or ui._ai['state'].status == 'sending':
+        if ui._ai.get('external_export_pending') or ui._ai.get('modeling_pending') or ui._ai.get('review_batch') or ui._ai.get('visual_pending') or ui._ai['state'].status == 'sending':
             return dict(status='busy', applied=False)
         try:
             descriptor = workflow._exchange(dict(op='external_modeling', binding=binding,
@@ -124,15 +132,60 @@ class ModelingReader:
             return self._workflow._exchange(dict(op='external_export_result',binding=binding,request_id=arguments['request_id']))
         return descriptor
 
+    def _stage_visual(self,arguments):
+        from . import ui
+        state=ui._ai.get('state')
+        if any(ui._ai.get(key) for key in (
+                'modeling_pending','review_batch','visual_pending','external_export_pending')) or (
+                state is not None and state.status=='sending'):
+            return dict(status='busy',shared=False)
+        binding=self._workflow._binding(self._document_session)
+        ctx=context(self._app,self._document_session)
+        try:
+            descriptor=self._workflow._exchange(dict(op='external_visual',binding=binding,
+                request_id=arguments['request_id'],context=ctx))
+        except ai_assistant.WorkflowUnavailable:
+            return dict(status='refused',shared=False,code='visual_replayed_or_unavailable',
+                        guidance='Poll capture_view_result with the original request_id; never replay image requests.')
+        pending=dict(external=True,reader=self,workflow=self._workflow,
+            document_session=self._document_session,scope_check=self._scope_check,
+            request_id=arguments['request_id'],context=ctx)
+        self._visual_pending=pending
+        ui._ai['visual_pending']=pending
+        try:
+            op_result=ui.bpy.ops.narwhal.ai_visual_consent('INVOKE_DEFAULT')
+        except Exception:
+            op_result={'CANCELLED'}
+        if op_result=={'CANCELLED'} and ui._ai.get('visual_pending') is pending:
+            ui._ai.pop('visual_pending',None)
+            self._visual_pending=None
+            try:
+                self._workflow._exchange(dict(op='abort_external_visual',binding=binding,
+                    request_id=arguments['request_id'],code='viewport_capture_unavailable'))
+            except Exception:
+                pass
+            return self._workflow._exchange(dict(op='external_visual_result',binding=binding,
+                request_id=arguments['request_id']))
+        return descriptor
+
     def close(self):
-        if self._export_timer is not None:
+        if self._export_timer is not None or self._visual_pending is not None:
             from . import ui
-            if ui.bpy.app.timers.is_registered(self._export_timer):
-                ui.bpy.app.timers.unregister(self._export_timer)
-            self._export_timer=None
-            pending=ui._ai.get('external_export_pending')
-            if pending and pending.get('reader') is self:
-                ui._ai.pop('external_export_pending',None)
+            if self._export_timer is not None:
+                if ui.bpy.app.timers.is_registered(self._export_timer):
+                    ui.bpy.app.timers.unregister(self._export_timer)
+                self._export_timer=None
+                pending=ui._ai.get('external_export_pending')
+                if pending and pending.get('reader') is self:
+                    ui._ai.pop('external_export_pending',None)
+            if self._visual_pending is not None:
+                visual_pending=ui._ai.get('visual_pending')
+                if visual_pending and visual_pending.get('reader') is self:
+                    ui._ai.pop('visual_pending',None)
+                    finish_cb=getattr(ui,'_ai_finish_visual_capture',None)
+                    if finish_cb is not None and ui.bpy.app.timers.is_registered(finish_cb):
+                        ui.bpy.app.timers.unregister(finish_cb)
+                self._visual_pending=None
         self._workflow.close()
 
 

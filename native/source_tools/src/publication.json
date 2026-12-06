@@ -1093,6 +1093,7 @@
       "native/automation_core/tests/provider_recovery.rs",
       "native/automation_core/tests/stale_evidence_rejection.rs",
       "spike/test_ai_modeling_host.py",
+      "spike/test_mcp_visual_consent.py",
       "spike/test_ai_nurbs_surface_host.py",
       "native/automation_core/tests/tool_budget.rs",
       "spike/test_async_display_host.py",

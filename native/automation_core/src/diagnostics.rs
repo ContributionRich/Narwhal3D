@@ -140,6 +140,11 @@ fn operation(op: &str) -> bool {
             | "modeling_publication"
             | "external_modeling"
             | "decide_visual"
+            | "external_visual"
+            | "decide_external_visual"
+            | "consume_external_visual"
+            | "finish_external_visual"
+            | "abort_external_visual"
             | "cancel"
             | "reset"
             | "compatible_short_reasoning"
@@ -164,6 +169,10 @@ fn safe_code(code: &str) -> &'static str {
         "attributes_require_existing_replacement" => "attributes_require_existing_replacement",
         "viewport_sharing_declined" => "viewport_sharing_declined",
         "viewport_capture_unavailable" => "viewport_capture_unavailable",
+        "viewport_image_budget" => "viewport_image_budget",
+        "visual_context_stale" => "visual_context_stale",
+        "visual_expired" => "visual_expired",
+        "visual_cancelled" => "visual_cancelled",
         "invalid_viewport_image" => "invalid_viewport_image",
         "tool_result_budget" => "tool_result_budget",
         "context_budget" => "context_budget",

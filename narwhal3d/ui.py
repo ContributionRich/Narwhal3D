@@ -6165,7 +6165,21 @@ def _ai_invalidate(reason="cancelled"):
         # Do not let that failure preserve a grant/worker queue during teardown.
         pass
     finally:
-        _ai.pop('visual_pending', None)
+        visual_pending = _ai.pop('visual_pending', None)
+        if visual_pending is not None:
+            if bpy.app.timers.is_registered(_ai_finish_visual_capture):
+                bpy.app.timers.unregister(_ai_finish_visual_capture)
+            if visual_pending.get('external'):
+                try:
+                    wf = visual_pending['workflow']
+                    wf._exchange(dict(
+                        op='abort_external_visual',
+                        binding=wf._binding(visual_pending['document_session']),
+                        request_id=visual_pending['request_id'],
+                        code='visual_context_stale',
+                    ))
+                except Exception:
+                    pass
         modeling_pending = _ai.pop('modeling_pending', None)
         if modeling_pending is not None and modeling_pending.get('job') is not None:
             modeling_pending['job'].close()
@@ -6569,9 +6583,38 @@ def _ai_complete_box(accepted, pending):
 def _ai_decide_visual(allow, pending):
     if pending is not _ai.get('visual_pending'):
         return False
+    from . import ai_modeling
+    if pending.get('external'):
+        workflow, doc = pending['workflow'], pending['document_session']
+        binding = workflow._binding(doc)
+        request_id = pending['request_id']
+        try:
+            pending['scope_check']()
+            current = ai_modeling.context(app_state, doc)
+            if current != pending['context']:
+                raise ValueError('visual_context_stale')
+            workflow._exchange(dict(op='decide_external_visual', binding=binding,
+                request_id=request_id, current=current, allow=allow))
+        except Exception:
+            if _ai.get('visual_pending') is pending:
+                _ai.pop('visual_pending', None)
+            try:
+                workflow._exchange(dict(op='abort_external_visual', binding=binding,
+                    request_id=request_id, code='visual_context_stale'))
+            except Exception:
+                pass
+            return False
+        if not allow:
+            if _ai.get('visual_pending') is pending:
+                _ai.pop('visual_pending', None)
+            if _ai.get('state') is not None:
+                _ai['state'].add_message('status', 'No viewport image shared for external MCP request.')
+            return True
+        if not bpy.app.timers.is_registered(_ai_finish_visual_capture):
+            bpy.app.timers.register(_ai_finish_visual_capture, first_interval=0.15)
+        return True
     batch = pending['batch']
     scope = _ai_check_review_batch(batch)
-    from . import ai_modeling
     if ai_modeling.context(app_state,scope[0]) != pending['context']:
         _ai_invalidate('document_changed_during_visual_review')
         _ai['state'].status = 'error'
@@ -6589,6 +6632,38 @@ def _ai_decide_visual(allow, pending):
 def _ai_finish_visual_capture():
     pending = _ai.get('visual_pending')
     if pending is None:
+        return None
+    if pending.get('external'):
+        from . import ai_modeling
+        workflow, doc = pending['workflow'], pending['document_session']
+        binding = workflow._binding(doc)
+        request_id = pending['request_id']
+        try:
+            pending['scope_check']()
+            current = ai_modeling.context(app_state, doc)
+            if current != pending['context']:
+                raise ValueError('visual_context_stale')
+            workflow._exchange(dict(op='consume_external_visual', binding=binding,
+                request_id=request_id, current=current))
+            output = ai_modeling.capture_view(app_state)
+            pending['scope_check']()
+            current = ai_modeling.context(app_state, doc)
+            if current != pending['context']:
+                raise ValueError('visual_context_stale')
+            workflow._exchange(dict(op='finish_external_visual', binding=binding,
+                request_id=request_id, current=current, output=output))
+            if _ai.get('state') is not None:
+                _ai['state'].add_message('status', 'Shared a small active-viewport image with MCP client.')
+        except Exception as exc:
+            code = exc.args[0] if exc.args and isinstance(exc.args[0], str) else 'viewport_capture_unavailable'
+            try:
+                workflow._exchange(dict(op='abort_external_visual', binding=binding,
+                    request_id=request_id, code=code))
+            except Exception:
+                pass
+        finally:
+            if _ai.get('visual_pending') is pending:
+                _ai.pop('visual_pending', None)
         return None
     try:
         batch = pending['batch']
@@ -6619,7 +6694,8 @@ class NARWHAL_OT_ai_visual_consent(bpy.types.Operator):
             return {'CANCELLED'}
         return context.window_manager.invoke_props_dialog(self,width=410)
     def draw(self, context):
-        self.layout.label(text='Send a small JPEG of the active viewport to your provider.')
+        recipient = 'the connected MCP client' if self._pending and self._pending.get('external') else 'your provider'
+        self.layout.label(text=f'Send a small JPEG of the active viewport to {recipient}.')
         self.layout.label(text='Visible document objects are included; other panes are not.')
         self.layout.label(text='This is separate from Build authority and applies once.')
     def execute(self, context):

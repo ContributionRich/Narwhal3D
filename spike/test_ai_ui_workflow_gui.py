@@ -803,7 +803,7 @@ def mcp_modeling_round():
         client.request('tools', 'tools/list')
         reply = yield from receive()
         names = {t['name'] for t in reply['result']['tools']}
-        check({'narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.export', 'narwhal.export_result'} <= names, 'opt-in MCP discovers reviewed native modeling and local-destination export contracts')
+        check({'narwhal.model', 'narwhal.model_result', 'narwhal.inspect', 'narwhal.measure', 'narwhal.export', 'narwhal.export_result', 'narwhal.capture_view', 'narwhal.capture_view_result'} <= names, 'opt-in MCP discovers reviewed native modeling, local-destination export, and viewport-sharing contracts')
         before = ui.app_state.model.object_count()
         args = {'request_id':'external_part', 'batch':{'label':'External exact part', 'steps':[
             {'id':'external_sphere','name':'ExternalSphere','publish':True,'replace':None,

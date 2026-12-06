@@ -628,13 +628,13 @@ def _load_workflow_library(library_path=None):
         revision=getattr(lib,'narwhal_workflow_api_revision',None)
         if revision is not None:
             revision.restype=ctypes.c_uint32
-        if revision is None or revision()!=9:
+        if revision is None or revision()!=10:
             lib=_refresh_workflow_library(library_path)
             lib.narwhal_workflow_abi.restype=ctypes.c_uint32
             revision=getattr(lib,'narwhal_workflow_api_revision',None)
             if revision is not None:
                 revision.restype=ctypes.c_uint32
-            if lib.narwhal_workflow_abi()!=1 or revision is None or revision()!=9:
+            if lib.narwhal_workflow_abi()!=1 or revision is None or revision()!=10:
                 raise WorkflowUnavailable('native_modeling_update_required')
         call = lib.narwhal_workflow_json
         call.argtypes = [ctypes.c_uint64, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]

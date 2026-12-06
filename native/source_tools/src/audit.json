@@ -549,6 +549,7 @@
       "spike/test_line_samples.py",
       "spike/test_local_brep_move.py",
       "spike/test_macos_source.py",
+      "spike/test_mcp_visual_consent.py",
       "spike/test_measure.py",
       "spike/test_move_regression_07.py",
       "spike/test_narwhal_document.py",

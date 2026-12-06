@@ -162,6 +162,37 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             binding,
             request_id,
         } => conversation.external_export_result(binding, request_id),
+        Input::ExternalVisual {
+            binding,
+            request_id,
+            context,
+        } => conversation.external_visual(binding, request_id, context),
+        Input::DecideExternalVisual {
+            binding,
+            request_id,
+            current,
+            allow,
+        } => conversation.decide_external_visual(binding, request_id, current, allow),
+        Input::ConsumeExternalVisual {
+            binding,
+            request_id,
+            current,
+        } => conversation.consume_external_visual(binding, request_id, current),
+        Input::FinishExternalVisual {
+            binding,
+            request_id,
+            current,
+            output,
+        } => conversation.finish_external_visual(binding, request_id, current, output),
+        Input::AbortExternalVisual {
+            binding,
+            request_id,
+            code,
+        } => conversation.abort_external_visual(binding, request_id, code),
+        Input::ExternalVisualResult {
+            binding,
+            request_id,
+        } => conversation.external_visual_result(binding, request_id),
         Input::ConsumeExport {
             token,
             binding,
@@ -332,18 +363,18 @@ pub extern "C" fn narwhal_workflow_abi() -> u32 {
     1
 }
 
-/// JSON contract revision, independent of the unchanged buffer ABI. Revision 9
-/// adds asynchronous MCP exports with local-only destination approval.
+/// JSON contract revision, independent of the unchanged buffer ABI. Revision 10
+/// adds asynchronous one-use locally approved MCP viewport image sharing.
 #[unsafe(no_mangle)]
 pub extern "C" fn narwhal_workflow_api_revision() -> u32 {
-    9
+    10
 }
 
 #[cfg(test)]
 #[test]
 fn workflow_modeling_contract_revision() {
     assert_eq!(narwhal_workflow_abi(), 1);
-    assert_eq!(narwhal_workflow_api_revision(), 9);
+    assert_eq!(narwhal_workflow_api_revision(), 10);
 }
 
 /// Caller owns valid nonoverlapping buffers. The full fixed output capacity is
