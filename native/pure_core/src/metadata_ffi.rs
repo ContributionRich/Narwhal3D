@@ -1,5 +1,7 @@
 //! Stateless bridges for reviewed metadata ports. Caller-owned buffers only.
-use crate::{aci_colors, checked_slice, checked_slice_mut, printwidths};
+use crate::{
+    aci_colors, checked_slice, checked_slice_mut, output_layer, printwidths, raw_span_is_valid,
+};
 const MAX_INPUT: usize = 1024 * 1024;
 const MAX_OUTPUT: usize = 64 * 1024 * 1024;
 
@@ -63,6 +65,62 @@ pub unsafe extern "C" fn narwhal_pure_core_printwidths(
     }
     out[..size].copy_from_slice(&encoded);
     0
+}
+
+/// Resolve `Project` `OutputLayer` policy for CPlane projection scope.
+///
+/// Writes `-1` to `out_layer` when the active/current layer should be used, or
+/// the non-negative input layer index when `OutputLayer=Input`.
+/// Returns `0` on acceptance, `1` when `TargetObject` is refused as unimplemented,
+/// `2` on invalid mode or negative input layer, and `-1` on malformed ABI inputs.
+/// On non-zero return codes `out_layer` is never written.
+///
+/// # Safety
+/// `mode` must reference `mode_len` readable bytes (or be null when `mode_len == 0`),
+/// `out_layer` must reference one writable aligned `i32`, and their byte spans
+/// must not overlap.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_project_output_layer(
+    mode: *const u8,
+    mode_len: usize,
+    has_input_layer: u8,
+    input_layer: i32,
+    out_layer: *mut i32,
+) -> i32 {
+    if mode_len > MAX_INPUT || has_input_layer > 1 {
+        return -1;
+    }
+    if !raw_span_is_valid(out_layer.cast_const(), 1) {
+        return -1;
+    }
+    let Some(bytes) = (unsafe { checked_slice(mode, mode_len) }) else {
+        return -1;
+    };
+    if mode_len > 0 {
+        let mode_start = mode as usize;
+        let mode_end = mode_start + mode_len;
+        let out_start = out_layer as usize;
+        let out_end = out_start + std::mem::size_of::<i32>();
+        if mode_start < out_end && out_start < mode_end {
+            return -1;
+        }
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return -1;
+    };
+    let input = (has_input_layer != 0).then_some(input_layer);
+    match output_layer::resolve_project_output_layer(text, input) {
+        Ok(None) => {
+            unsafe { out_layer.write(-1) };
+            0
+        }
+        Ok(Some(layer)) => {
+            unsafe { out_layer.write(layer) };
+            0
+        }
+        Err(output_layer::ProjectOutputLayerError::TargetObjectUnsupported) => 1,
+        Err(output_layer::ProjectOutputLayerError::InvalidMode) => 2,
+    }
 }
 
 #[cfg(test)]
@@ -135,6 +193,102 @@ mod tests {
                 ),
                 -1
             );
+        }
+    }
+    #[test]
+    fn project_output_layer_resolves_current_input_and_refusals() {
+        let mut out = 99i32;
+        unsafe {
+            assert_eq!(
+                narwhal_pure_core_project_output_layer(b"Current".as_ptr(), 7, 1, 2, &mut out),
+                0
+            );
+            assert_eq!(out, -1);
+
+            assert_eq!(
+                narwhal_pure_core_project_output_layer(b"Input".as_ptr(), 5, 1, 2, &mut out),
+                0
+            );
+            assert_eq!(out, 2);
+
+            assert_eq!(
+                narwhal_pure_core_project_output_layer(b"Input".as_ptr(), 5, 0, -1, &mut out),
+                0
+            );
+            assert_eq!(out, -1);
+
+            out = 77;
+            assert_eq!(
+                narwhal_pure_core_project_output_layer(
+                    b"TargetObject".as_ptr(),
+                    12,
+                    1,
+                    2,
+                    &mut out
+                ),
+                1
+            );
+            assert_eq!(out, 77);
+
+            assert_eq!(
+                narwhal_pure_core_project_output_layer(b"Invalid".as_ptr(), 7, 1, 2, &mut out),
+                2
+            );
+            assert_eq!(out, 77);
+
+            assert_eq!(
+                narwhal_pure_core_project_output_layer(b"Input".as_ptr(), 5, 1, -1, &mut out),
+                2
+            );
+            assert_eq!(out, 77);
+
+            assert_eq!(
+                narwhal_pure_core_project_output_layer(std::ptr::null(), 1, 1, 0, &mut out),
+                -1
+            );
+            assert_eq!(
+                narwhal_pure_core_project_output_layer([0xff].as_ptr(), 1, 0, 0, &mut out),
+                -1
+            );
+            assert_eq!(
+                narwhal_pure_core_project_output_layer(b"Current".as_ptr(), 7, 2, 0, &mut out),
+                -1
+            );
+            assert_eq!(
+                narwhal_pure_core_project_output_layer(
+                    b"Current".as_ptr(),
+                    7,
+                    0,
+                    0,
+                    std::ptr::null_mut()
+                ),
+                -1
+            );
+            // Overlapping mode and out_layer pointers must be refused cleanly.
+            let mut overlap = [0i32; 1];
+            assert_eq!(
+                narwhal_pure_core_project_output_layer(
+                    overlap.as_ptr().cast::<u8>(),
+                    4,
+                    0,
+                    0,
+                    overlap.as_mut_ptr()
+                ),
+                -1
+            );
+            // Uninitialized caller-owned out_layer must be accepted and initialized on success.
+            let mut uninit = std::mem::MaybeUninit::<i32>::uninit();
+            assert_eq!(
+                narwhal_pure_core_project_output_layer(
+                    b"Input".as_ptr(),
+                    5,
+                    1,
+                    4,
+                    uninit.as_mut_ptr()
+                ),
+                0
+            );
+            assert_eq!(uninit.assume_init(), 4);
         }
     }
 }

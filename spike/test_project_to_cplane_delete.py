@@ -48,6 +48,7 @@ bridge = _load("narwhal3d.bridge", "narwhal3d/bridge.py")
 project = _load("narwhal3d.project", "narwhal3d/project.py")
 model = _load("narwhal3d.model", "narwhal3d/model.py")
 picture = _load("narwhal3d.picture", "narwhal3d/picture.py")
+native_metadata = _load("narwhal3d.native_metadata", "narwhal3d/native_metadata.py")
 _load("narwhal3d.options", "narwhal3d/options.py")
 commands = _load("narwhal3d.commands", "narwhal3d/commands.py")
 
@@ -95,8 +96,8 @@ class FakeCtx:
     def active_cplane(self):
         return self._plane
 
-    def add_input(self, geom, name):
-        obj_id, _attrs = self.model.add_object(geom, name, 0)
+    def add_input(self, geom, name, layer_index=0):
+        obj_id, _attrs = self.model.add_object(geom, name, layer_index)
         commands._assign_picture_material(self.model, obj_id, geom)
         self._selected.append(name)
         return name
@@ -129,11 +130,13 @@ class FakeCtx:
         if self.frame is not None:
             self.frame["captured"] = True
 
-    def add_geometry(self, geom, base_name, layer_index=0):
+    def add_geometry(self, geom, base_name, layer_index=None):
         display = f"{base_name}{len(self.added) + 1:02d}"
         obj_id, _attrs = self.model.add_object(geom, display, layer_index)
         commands._assign_picture_material(self.model, obj_id, geom)
-        self.added.append((geom, base_name, int(layer_index), display))
+        resolved = (self.model.current_layer_index
+                    if layer_index is None else int(layer_index))
+        self.added.append((geom, base_name, resolved, display))
         return obj_id, display
 
 
@@ -279,6 +282,185 @@ check(isinstance(geom, r3.Curve) and not isinstance(geom, r3.Mesh),
 if isinstance(geom, r3.Curve):
     ends = (geom.PointAtStart, geom.PointAtEnd)
     check(all(abs(p.Z) < 1e-9 for p in ends), "its ends lie in the Top CPlane (z = 0)")
+
+
+# --- #196: Project OutputLayer=Current vs Input two-layer regression ----------
+def layer_index_by_name(ctx, name):
+    for obj in ctx.model.file.Objects:
+        if (obj.Attributes.Name or "").lower() == name.lower():
+            return int(obj.Attributes.LayerIndex)
+    return None
+
+
+def make_two_layer_ctx(geom=None, name="CurveA"):
+    ctx = FakeCtx(cplane.WORLD_TOP)
+    layer_current = ctx.model.add_layer("CurrentTarget")
+    layer_input = ctx.model.add_layer("InputSource")
+    ctx.model.set_current_layer(layer_current)
+    if geom is None:
+        geom = bridge.make_line((1, 2, 5), (4, 6, 8))
+    ctx.add_input(geom, name, layer_index=layer_input)
+    return ctx, layer_current, layer_input
+
+
+print("Project OutputLayer: two distinct layers (Current vs Input)")
+ctx, layer_current, layer_input = make_two_layer_ctx()
+check(layer_current == 1 and layer_input == 2 and layer_current != layer_input,
+      "fixture uses two distinct non-zero layers (current=1, input=2)")
+p = type(commands.COMMANDS["project"])()
+msg, done = p.begin(ctx)
+check(done is True and len(ctx.added) == 1,
+      f"preselected Project executes with default OutputLayer=Current ({msg!r})")
+if ctx.added:
+    out_geom, _base, recorded_layer, display = ctx.added[0]
+    doc_layer = layer_index_by_name(ctx, display)
+    check(recorded_layer == layer_current and doc_layer == layer_current,
+          f"OutputLayer=Current places output on current layer {layer_current} "
+          f"(got recorded={recorded_layer}, doc={doc_layer})")
+    check(layer_index_by_name(ctx, "CurveA") == layer_input,
+          "input object stays on input layer when DeleteInput=No")
+    check(isinstance(out_geom, r3.Curve) and not isinstance(out_geom, r3.Mesh)
+          and abs(out_geom.PointAtStart.Z) < 1e-9 and abs(out_geom.PointAtEnd.Z) < 1e-9,
+          "projected curve stays exact analytic curve on Top CPlane")
+check(ctx.kept == ["Project"], f"Project records one undo step ({ctx.kept})")
+
+ctx, layer_current, layer_input = make_two_layer_ctx()
+ctx._selected = []  # drive interactively so OutputLayer=Input is set before object
+p = type(commands.COMMANDS["project"])()
+p.begin(ctx)
+msg, done = p.feed("OutputLayer=Input", ctx)
+check(done is False and p.opt["OutputLayer"] == "Input" and msg == "OutputLayer=Input",
+      f"OutputLayer=Input is accepted at the prompt ({msg!r})")
+check(ctx.kept == [] and ctx.added == [],
+      "setting OutputLayer=Input does not execute or record undo")
+msg, done = p.feed("CurveA", ctx)
+check(done is True and len(ctx.added) == 1,
+      f"OutputLayer=Input projects CurveA ({msg!r})")
+if ctx.added:
+    _g, _b, recorded_layer, display = ctx.added[0]
+    doc_layer = layer_index_by_name(ctx, display)
+    check(recorded_layer == layer_input and doc_layer == layer_input,
+          f"OutputLayer=Input places output on input layer {layer_input} "
+          f"(got recorded={recorded_layer}, doc={doc_layer})")
+check(ctx.kept == ["Project"], f"interactive Project records one undo step ({ctx.kept})")
+
+print("Project OutputLayer: bare option prompt accepts Input and Current")
+ctx, layer_current, layer_input = make_two_layer_ctx()
+ctx._selected = []
+p = type(commands.COMMANDS["project"])()
+p.begin(ctx)
+msg, done = p.feed("OutputLayer", ctx)
+check(done is False and p.pending_option is not None
+      and "Current" in p.prompt and "Input" in p.prompt,
+      f"bare OutputLayer prompts for value ({p.prompt!r})")
+msg, done = p.feed("Input", ctx)
+check(done is False and p.opt["OutputLayer"] == "Input" and msg == "OutputLayer=Input",
+      f"answering Input sets OutputLayer=Input ({msg!r})")
+msg, done = p.feed("OutputLayer", ctx)
+msg, done = p.feed("Current", ctx)
+check(done is False and p.opt["OutputLayer"] == "Current" and msg == "OutputLayer=Current",
+      f"answering Current restores OutputLayer=Current ({msg!r})")
+
+print("Project OutputLayer: preserves DeleteInput and one Undo across both modes")
+for mode, want_layer_fn in (
+    ("Current", lambda cur, inp: cur),
+    ("Input", lambda cur, inp: inp),
+):
+    ctx, layer_current, layer_input = make_two_layer_ctx()
+    p = type(commands.COMMANDS["project"])()
+    p.opt["OutputLayer"] = mode
+    p.opt["DeleteInput"] = True
+    msg, done = p.begin(ctx)
+    want = want_layer_fn(layer_current, layer_input)
+    doc_layer = layer_index_by_name(ctx, ctx.added[0][3]) if ctx.added else None
+    check(done is True and len(ctx.added) == 1
+          and layer_index_by_name(ctx, "CurveA") is None
+          and ctx.added[0][2] == want and doc_layer == want
+          and ctx.kept == ["Project"],
+          f"OutputLayer={mode} + DeleteInput=Yes deletes input, writes layer {want}, "
+          f"records 1 undo ({msg!r})")
+
+print("Project OutputLayer: point geometry obeys Current vs Input")
+for mode, want_layer_fn in (
+    ("Current", lambda cur, inp: cur),
+    ("Input", lambda cur, inp: inp),
+):
+    ctx, layer_current, layer_input = make_two_layer_ctx(
+        bridge.make_point((3.0, -4.0, 9.0)), name="PtA")
+    p = type(commands.COMMANDS["project"])()
+    p.opt["OutputLayer"] = mode
+    msg, done = p.begin(ctx)
+    want = want_layer_fn(layer_current, layer_input)
+    pt = ctx.added[0][0] if ctx.added else None
+    doc_layer = layer_index_by_name(ctx, ctx.added[0][3]) if ctx.added else None
+    check(done is True and isinstance(pt, r3.Point)
+          and abs(pt.Location.X - 3.0) < 1e-9
+          and abs(pt.Location.Y - (-4.0)) < 1e-9
+          and abs(pt.Location.Z) < 1e-9
+          and doc_layer == want,
+          f"Point with OutputLayer={mode} lands on layer {want} at (3,-4,0)")
+
+print("Project OutputLayer: TargetObject, View, Loose and vertical failures refuse cleanly")
+for opt_line, needle in (
+    ("OutputLayer=TargetObject", "TargetObject"),
+    ("Direction=View", "Direction=View"),
+    ("Loose=Yes", "Loose"),
+):
+    ctx, _cur, layer_input = make_two_layer_ctx()
+    ctx._selected = []
+    p = type(commands.COMMANDS["project"])()
+    p.begin(ctx)
+    msg_opt, done_opt = p.feed(opt_line, ctx)
+    check(done_opt is False and "not implemented yet" in (msg_opt or "")
+          and needle in (msg_opt or ""),
+          f"{opt_line} is refused at on_option_set ({msg_opt!r})")
+    msg_run, done_run = p.feed("CurveA", ctx)
+    check(done_run is True and "not implemented yet" in (msg_run or "")
+          and ctx.added == [] and layer_index_by_name(ctx, "CurveA") == layer_input
+          and ctx.kept == [],
+          f"{opt_line} projects nothing, keeps input, and keeps no undo ({msg_run!r})")
+
+ctx, _cur, layer_input = make_two_layer_ctx(
+    bridge.make_line((1, 2, 0), (1, 2, 5)), name="VerticalLine")
+p = type(commands.COMMANDS["project"])()
+p.opt["OutputLayer"] = "Input"
+p.opt["DeleteInput"] = True
+msg, done = p.begin(ctx)
+check(done is True and "perpendicular" in msg
+      and ctx.added == [] and layer_index_by_name(ctx, "VerticalLine") == layer_input
+      and ctx.kept == [],
+      f"perpendicular refusal preserves input and records no undo ({msg!r})")
+
+print("native_metadata.resolve_project_output_layer: direct Rust contract")
+check(native_metadata.resolve_project_output_layer("Current", 2) is None,
+      "native resolve_project_output_layer('Current', 2) -> None")
+check(native_metadata.resolve_project_output_layer("Input", 2) == 2,
+      "native resolve_project_output_layer('Input', 2) -> 2")
+try:
+    native_metadata.resolve_project_output_layer("TargetObject", 2)
+except ValueError as exc:
+    check("TargetObject" in str(exc) and "not implemented yet" in str(exc),
+          f"native refuses TargetObject explicitly ({exc})")
+else:
+    check(False, "native TargetObject unexpectedly succeeded")
+
+saved_core = os.environ.get("NARWHAL_PURE_CORE")
+try:
+    os.environ["NARWHAL_PURE_CORE"] = "/nonexistent/missing_narwhal_pure_core.so"
+    native_metadata._load_project_output_layer.cache_clear()
+    try:
+        native_metadata.resolve_project_output_layer("Current", 2)
+    except RuntimeError as exc:
+        check("narwhal_pure_core_project_output_layer" in str(exc),
+              f"missing native library raises RuntimeError without fallback ({exc})")
+    else:
+        check(False, "missing native library unexpectedly succeeded")
+finally:
+    if saved_core is None:
+        os.environ.pop("NARWHAL_PURE_CORE", None)
+    else:
+        os.environ["NARWHAL_PURE_CORE"] = saved_core
+    native_metadata._load_project_output_layer.cache_clear()
 
 print()
 print("=" * 60)

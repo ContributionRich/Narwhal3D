@@ -50,6 +50,24 @@ def _load(path):
     return library, rgb, widths
 
 
+@lru_cache(maxsize=4)
+def _load_project_output_layer(path):
+    try:
+        library = ctypes.CDLL(path)
+        version = library.narwhal_pure_core_abi_version
+        version.argtypes = []
+        version.restype = ctypes.c_uint32
+        if version() != 1:
+            return None
+        fn = library.narwhal_pure_core_project_output_layer
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint8,
+                       ctypes.c_int32, ctypes.POINTER(ctypes.c_int32)]
+        fn.restype = ctypes.c_int32
+        return fn
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def _bindings():
     return _load(os.environ.get("NARWHAL_PURE_CORE") or _PACKAGED_LIBRARY)
 
@@ -139,3 +157,70 @@ def widths_from_text(text):
     _CALLS["widths"] += 1
     _STATUS["widths"] = "native"
     return widths, warnings
+
+
+_OUTPUT_LAYER_REQUIRED = (
+    "Project OutputLayer resolution requires native export "
+    "narwhal_pure_core_project_output_layer"
+)
+
+
+def resolve_project_output_layer(mode, input_layer=None):
+    """Resolve `Project` `OutputLayer` (`Current` | `Input`) via Rust pure_core.
+
+    Returns ``None`` when the projected object should land on the active current
+    layer, or the non-negative ``int`` input layer index for ``Input``.
+    Raises ``ValueError`` for excluded/invalid modes (`TargetObject` etc.) and
+    ``RuntimeError`` if the required native export is unavailable or malformed.
+    """
+    if type(mode) is not str:
+        raise ValueError(f"Project: OutputLayer must be Current or Input (got {mode!r})")
+    try:
+        data = mode.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise ValueError(f"Project: OutputLayer must be Current or Input (got {mode!r})") from error
+    if len(data) > _MAX_INPUT:
+        raise ValueError("Project: OutputLayer exceeds maximum size")
+    if input_layer is None:
+        has_input = 0
+        layer_arg = 0
+    else:
+        if isinstance(input_layer, bool) or not isinstance(input_layer, int):
+            raise ValueError(f"Project: invalid input layer index {input_layer!r}")
+        if not -0x8000_0000 <= input_layer <= 0x7fff_ffff:
+            raise ValueError(f"Project: input layer index out of range ({input_layer!r})")
+        has_input = 1
+        layer_arg = input_layer
+    function = _load_project_output_layer(
+        os.environ.get("NARWHAL_PURE_CORE") or _PACKAGED_LIBRARY)
+    if function is None:
+        _STATUS["project_output_layer"] = "native required: export unavailable"
+        raise RuntimeError(f"{_OUTPUT_LAYER_REQUIRED}: export unavailable")
+    out_layer = ctypes.c_int32(-999)
+    try:
+        code = function(data, len(data), has_input, layer_arg, ctypes.byref(out_layer))
+    except (OSError, ctypes.ArgumentError) as error:
+        _STATUS["project_output_layer"] = "native required: call failed"
+        raise RuntimeError(f"{_OUTPUT_LAYER_REQUIRED}: call failed") from error
+    if code == 1:
+        _STATUS["project_output_layer"] = "native"
+        raise ValueError(
+            "Project: OutputLayer=TargetObject is not implemented yet "
+            "(projection targets the active CPlane, so there is no target object)")
+    if code == 2:
+        _STATUS["project_output_layer"] = "native"
+        raise ValueError(f"Project: OutputLayer must be Current or Input (got {mode!r})")
+    if code != 0:
+        _STATUS["project_output_layer"] = f"native required: rejected ({code})"
+        raise RuntimeError(f"{_OUTPUT_LAYER_REQUIRED}: rejected ({code})")
+    resolved = int(out_layer.value)
+    if resolved == -1:
+        result = None
+    elif resolved >= 0:
+        result = resolved
+    else:
+        _STATUS["project_output_layer"] = "native required: invalid result"
+        raise RuntimeError(f"{_OUTPUT_LAYER_REQUIRED}: invalid result")
+    _CALLS["project_output_layer"] = _CALLS.get("project_output_layer", 0) + 1
+    _STATUS["project_output_layer"] = "native"
+    return result

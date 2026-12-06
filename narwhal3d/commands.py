@@ -39,6 +39,7 @@ from . import coords
 # otherwise read as the same thing.
 from . import native_command
 from . import native_document_adapter
+from . import native_metadata
 from . import model as _native_model
 from . import options as opts
 from . import undo
@@ -10079,15 +10080,27 @@ class ProjectCmd(Command):
     (a curve perpendicular to the plane, collapsing to a point) is a message, not
     a crash (the explicit-refusal policy).
 
+    **`OutputLayer` (`Current` | `Input`) is implemented; `TargetObject` is excluded.**
+    Public reference documentation (`Project` command) defines `Current` as
+    placing projected geometry on the current layer, `Input` as placing it on
+    the same layer as the input object, and `TargetObject` as placing it on the
+    target surface's layer. Because this slice projects onto the active CPlane
+    (with no target object), `Current` and `Input` resolve through Rust
+    `narwhal_pure_core_project_output_layer` (`OURS:` `Current` passes `None` to
+    `add_geometry` so `NarwhalModel` uses `current_layer_index`; `Input` passes
+    `_layer_index_of(ctx, name)` captured before `DeleteInput`), while
+    `TargetObject` is explicitly refused.
+
     **`Direction=View` and `Loose` report rather than approximate.** View needs
     the pane's camera, which is supplied by the UI layer. It is unavailable here,
     and projecting with CPlaneZ when the user asked for the view
     direction would be a silent lie. Loose is a *surface* projection mode; onto a
     plane the exact and loose results coincide, so deliberately offers no
-    `loose` argument, and a `Loose` that did nothing would be a lie. `OutputLayer`
-    is out of scope this implementation. All three therefore REPORT "not implemented yet"
-    through `on_option_set` -- and `execute` re-checks them as a guard, so a run
-    reached with one of them set projects nothing rather than the wrong thing.
+    `loose` argument, and a `Loose` that did nothing would be a lie.
+    `Direction=View`, `Loose`, and `OutputLayer=TargetObject` therefore REPORT
+    "not implemented yet" through `on_option_set` -- and `execute` re-checks
+    them as a guard, so a run reached with one of them set projects nothing
+    rather than the wrong thing.
 
     **Selection** is 's `objects` step: satisfied by the SELECTION (or a
     typed name). As with the other `objects`-step commands (ExtrudeCrv, Offset,
@@ -10105,8 +10118,8 @@ class ProjectCmd(Command):
     # preselect_names=1: if something is already selected, `begin` fills the
     # `objects` step from it and runs, as the reference CAD application does (select, then run).
     preselect_names = 1
-    # the four documented options, declared so the prompt is honest. Only
-    # CPlaneZ + DeleteInput are implemented this implementation; the rest REPORT (the explicit-refusal policy).
+    # CPlaneZ, DeleteInput, and OutputLayer=Current|Input are implemented;
+    # View, Loose, and TargetObject REPORT (the explicit-refusal policy).
     options = (
         opts.Option("Direction", opts.ENUM,
                     default="CPlaneZ",
@@ -10127,10 +10140,11 @@ class ProjectCmd(Command):
     def on_option_set(self, option, value, ctx):
         """Apply (or honestly refuse) an option value as it is set.
 
-        CPlaneZ and DeleteInput are implemented and fall through to the default
-        `Name=Value` acknowledgement. View, Loose and OutputLayer are not
-        implementable this implementation, so they REPORT rather than look accepted --
-        an unimplemented option must never look implemented (the explicit-refusal policy).
+        CPlaneZ, DeleteInput, and OutputLayer=Current|Input are implemented and
+        fall through to the default `Name=Value` acknowledgement. View, Loose,
+        and OutputLayer=TargetObject are not implementable in CPlane projection
+        scope, so they REPORT rather than look accepted -- an unimplemented
+        option must never look implemented (the explicit-refusal policy).
         """
         if option.name == "Direction" and value == "View":
             return ("Project: Direction=View is not implemented yet (it needs "
@@ -10139,9 +10153,11 @@ class ProjectCmd(Command):
             return ("Project: Loose is not implemented yet (it is a surface-"
                     "projection mode; onto a plane the exact and loose results "
                     "coincide, so it is deliberately not offered)", False)
-        if option.name == "OutputLayer" and value != "Current":
-            return ("Project: OutputLayer is not implemented yet (projection uses "
-                    "the active CPlane on the current layer)", False)
+        if option.name == "OutputLayer":
+            try:
+                native_metadata.resolve_project_output_layer(value)
+            except (ValueError, RuntimeError) as exc:
+                return str(exc), False
         return None
 
     def execute(self, ctx: NarwhalContext):
@@ -10154,9 +10170,11 @@ class ProjectCmd(Command):
             return ("Project: Loose is not implemented yet (it is a surface-"
                     "projection mode; onto a plane the exact and loose results "
                     "coincide, so it is deliberately not offered)", True)
-        if (self.opt.get("OutputLayer", "Current") or "Current") != "Current":
-            return ("Project: OutputLayer is not implemented yet (projection uses "
-                    "the active CPlane on the current layer)", True)
+        output_layer_mode = self.opt.get("OutputLayer", "Current") or "Current"
+        try:
+            native_metadata.resolve_project_output_layer(output_layer_mode)
+        except (ValueError, RuntimeError) as exc:
+            return str(exc), True
 
         name = self.args[0] if self.args else None
         if not name:
@@ -10187,11 +10205,16 @@ class ProjectCmd(Command):
             return str(e), True
 
         delete_input = bool(self.opt.get("DeleteInput"))
+        input_layer = _layer_index_of(ctx, name)
+        try:
+            layer_index = native_metadata.resolve_project_output_layer(
+                output_layer_mode, input_layer)
+        except (ValueError, RuntimeError) as exc:
+            return str(exc), True
         # one undo record for the whole change. note_change fires BEFORE
         # the document mutates (the add), so a DeleteInput removal + the add are
         # a single undo step -- the same shape as Explode.
         ctx.note_change(self.name)
-        layer_index = _layer_index_of(ctx, name)
         if delete_input:
             ob = ctx.object_by_name(name)
             if ob is not None:

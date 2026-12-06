@@ -1298,6 +1298,7 @@
       "native/pure_core/src/dxf_approx.rs",
       "native/pure_core/src/handlecurve.rs",
       "native/pure_core/src/handlecurve_spec.rs",
+      "native/pure_core/src/output_layer.rs",
       "native/pure_core/src/picture_frame.rs",
       "native/pure_core/src/picture_metadata.rs",
       "native/pure_core/src/planar_area.rs",
