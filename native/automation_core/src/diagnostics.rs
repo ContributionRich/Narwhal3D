@@ -19,9 +19,11 @@ pub fn classify(code: &str) -> (&'static str, &'static str) {
         "authoritative_identity_unavailable" | "authoritative_selection_unavailable" => {
             ("unavailable_evidence", "choose_document_only_scope")
         }
-        "stale" | "stale_preconditions" | "box_context_stale" | "request_scope_changed" => {
-            ("stale_context", "refresh_scope")
-        }
+        "stale"
+        | "stale_preconditions"
+        | "box_context_stale"
+        | "request_scope_changed"
+        | "stale_document_revision" => ("stale_context", "refresh_scope"),
         "cancelled" => ("cancelled", "fresh_request"),
         "timeout" => ("timeout", "fresh_request"),
         "turn_budget"

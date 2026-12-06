@@ -75,7 +75,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         description:"Validate and preflight a CAD plan against current-turn read results and actual executor availability. Never executes or approves. Read workspace/needed objects first; keep arguments under 4096 bytes. Unknown operations/options are rejected; name missing capabilities using unsupported. Questions are unresolved, not assumed answered.".into(),
         parameters:crate::plan_schema::schema() });
     tools.push(ToolDefinition { name:"narwhal_verify".into(),
-        description:"Check a separately approved Box action's host receipt against requested dimensions and a later object-ID read. Does not execute anything. Current geometry verification remains incomplete without fresh authoritative measurements; never infer success from provider prose.".into(),
+        description:"Verify current exact object geometry against explicit claims and document content revision, plus any separately approved Box/primitive receipt. Does not execute anything. Reports verified:true only when fresh authoritative exact measurements support every claimed dimension/topology check at the current revision; never infer success from provider prose or display proxies.".into(),
         parameters:crate::verification::schema() });
     tools.push(crate::modeling::definition());
     tools.push(ToolDefinition { name:"narwhal_inspect".into(), description:"Measure one current object by stable UUID: exact master bounds/volume/airtightness or curve closure/planarity/degree. Not a screenshot or design-quality judgment.".into(), parameters:schema("narwhal.object_summary") });
@@ -288,7 +288,7 @@ pub fn validate(call: &ToolCall) -> Result<(), &'static str> {
         return validate_read("narwhal.object_summary", &call.arguments);
     }
     if call.name == "narwhal_verify" {
-        let request: crate::verification::Request =
+        let request: crate::verification::ToolRequest =
             serde_json::from_value(Value::Object(call.arguments.clone()))
                 .map_err(|_| "invalid_verification_request")?;
         return request.validate();

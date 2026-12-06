@@ -140,6 +140,7 @@ pub struct Conversation {
     review_clock: crate::approval_lifecycle::Clock,
     plan_draft: crate::plan_review::Store,
     staged_proposal_calls: HashSet<String>,
+    verified_outputs: std::collections::BTreeMap<String, Value>,
     #[cfg(test)]
     fixture_primitives: bool,
 }
@@ -177,6 +178,7 @@ impl Conversation {
             review_clock: crate::approval_lifecycle::Clock::default(),
             plan_draft: crate::plan_review::Store::default(),
             staged_proposal_calls: HashSet::new(),
+            verified_outputs: std::collections::BTreeMap::new(),
             #[cfg(test)]
             fixture_primitives: false,
         })
@@ -192,6 +194,7 @@ impl Conversation {
         self.history.clear();
         self.plan_evidence = crate::plan::Evidence::default();
         self.verification = crate::verification::Evidence::default();
+        self.verified_outputs.clear();
         self.used_call_ids.clear();
         self.staged_proposal_calls.clear();
         self.proposals.clear();
@@ -229,6 +232,7 @@ impl Conversation {
         self.history.clear();
         self.plan_evidence = crate::plan::Evidence::default();
         self.verification = crate::verification::Evidence::default();
+        self.verified_outputs.clear();
         // Counters and used IDs deliberately survive: abandonment is not a new
         // conversation and cannot refund limits or renew a spent approval.
     }
@@ -376,6 +380,7 @@ impl Conversation {
             self.primitive_gate.clear();
             self.plan_evidence = crate::plan::Evidence::default();
             self.verification = crate::verification::Evidence::default();
+            self.verified_outputs.clear();
         }
         self.turns += 1;
         Ok(
@@ -880,14 +885,23 @@ impl Conversation {
             return Ok(json!({"kind":"result","output":result.output,"is_error":true}));
         }
         if call.name == "narwhal_verify" {
-            let input = serde_json::from_value(Value::Object(call.arguments.clone()))
-                .map_err(|_| "invalid_verification_request")?;
-            let output = if let Some(value) = self.review_book.verify(&input) {
-                value
-            } else {
-                self.verification.verify(input)?
-            };
-            return Ok(json!({"kind":"result","output":output}));
+            let input: crate::verification::ToolRequest =
+                serde_json::from_value(Value::Object(call.arguments.clone()))
+                    .map_err(|_| "invalid_verification_request")?;
+            input.validate()?;
+            if input.claims.is_none() && input.expected_revision.is_none() {
+                let legacy = crate::verification::Request {
+                    call_id: input.call_id,
+                    object_id: input.object_id,
+                };
+                let output = if let Some(value) = self.review_book.verify(&legacy) {
+                    value
+                } else {
+                    self.verification.verify(legacy)?
+                };
+                return Ok(json!({"kind":"result","output":output}));
+            }
+            return Ok(json!({"kind":"verify_geometry","call_id":call_id,"request":input}));
         }
         if call.name == "narwhal_plan" {
             let plan: crate::plan::Plan =
@@ -932,6 +946,37 @@ impl Conversation {
             return Ok(json!({"kind":"result","output":crate::actions::agent_operations()}));
         }
         Ok(json!({"kind":"application_read","tool":tool,"arguments":call.arguments}))
+    }
+    pub fn verify_geometry(
+        &mut self,
+        token: Token,
+        binding: Binding,
+        call_id: String,
+        measurement: Option<crate::verification::FreshGeometryMeasurement>,
+    ) -> Result<Value, &'static str> {
+        let resolved = self.resolve_call(&token, binding, &call_id)?;
+        if resolved["kind"] != "verify_geometry" && resolved["kind"] != "result" {
+            return Err("not_a_verification_call");
+        }
+        let (_, reply) = self.calls.as_ref().ok_or("no_pending_tools")?;
+        let call = reply
+            .tool_calls
+            .iter()
+            .find(|c| c.id == call_id && c.name == "narwhal_verify")
+            .ok_or("not_a_verification_call")?;
+        let input: crate::verification::ToolRequest =
+            serde_json::from_value(Value::Object(call.arguments.clone()))
+                .map_err(|_| "invalid_verification_request")?;
+        let review_receipt = self
+            .review_book
+            .receipt_status(&input.call_id, &input.object_id);
+        let output = crate::diagnostics::annotate(self.verification.verify_with_measurement(
+            &input,
+            measurement.as_ref(),
+            review_receipt,
+        )?);
+        self.verified_outputs.insert(call_id, output.clone());
+        Ok(output)
     }
     pub fn consume_export(
         &mut self,
@@ -1359,6 +1404,36 @@ impl Conversation {
                     return Err("review_result_mismatch");
                 }
             }
+            if call.name == "narwhal_verify" {
+                let req: crate::verification::ToolRequest =
+                    serde_json::from_value(Value::Object(call.arguments.clone()))
+                        .map_err(|_| "invalid_verification_request")?;
+                if let Some(expected) = self.verified_outputs.get(&call.id) {
+                    if result.is_error
+                        || [
+                            "status",
+                            "code",
+                            "verified",
+                            "current_geometry_verified",
+                            "creation_receipt_verified",
+                            "post_action_object_observed",
+                            "reason",
+                            "remaining",
+                            "revision",
+                            "call_id",
+                            "object_id",
+                            "evidence_stages",
+                            "diagnostic",
+                        ]
+                        .iter()
+                        .any(|key| result.output[*key] != expected[*key])
+                    {
+                        return Err("verification_result_mismatch");
+                    }
+                } else if req.claims.is_some() || req.expected_revision.is_some() {
+                    return Err("verification_result_mismatch");
+                }
+            }
         }
         if serde_json::to_vec(&results).unwrap().len() > 16_384 {
             self.abandon_turn();
@@ -1395,6 +1470,7 @@ impl Conversation {
         }
         self.history.extend(messages);
         self.visual_permits.clear();
+        self.verified_outputs.clear();
         self.calls = None;
         Ok(json!({"status":"tool_results_recorded","count":results.len()}))
     }
@@ -1606,6 +1682,12 @@ pub enum Input {
         token: Token,
         binding: Binding,
         call_id: String,
+    },
+    VerifyGeometry {
+        token: Token,
+        binding: Binding,
+        call_id: String,
+        measurement: Option<crate::verification::FreshGeometryMeasurement>,
     },
     ProposeCircle {
         token: Token,

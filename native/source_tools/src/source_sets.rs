@@ -80,6 +80,7 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "spike/test_ai_responses_settings.py",
     "spike/test_ai_ui_workflow.py",
     "spike/test_ai_ui_workflow_gui.py",
+    "spike/test_ai_verify_geometry.py",
     "spike/test_ai_workflow.py",
     "spike/test_ai_workflow_native.py",
     "spike/test_ai_workflow_transport.py",

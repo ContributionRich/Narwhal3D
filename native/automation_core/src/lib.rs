@@ -228,6 +228,12 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             binding,
             call_id,
         } => conversation.resolve_call(&token, binding, &call_id),
+        Input::VerifyGeometry {
+            token,
+            binding,
+            call_id,
+            measurement,
+        } => conversation.verify_geometry(token, binding, call_id, measurement),
         Input::ProposeCircle {
             token,
             binding,
@@ -332,18 +338,18 @@ pub extern "C" fn narwhal_workflow_abi() -> u32 {
     1
 }
 
-/// JSON contract revision, independent of the unchanged buffer ABI. Revision 9
-/// adds asynchronous MCP exports with local-only destination approval.
+/// JSON contract revision, independent of the unchanged buffer ABI. Revision 10
+/// adds host-measured fresh exact geometry verification (`verify_geometry`).
 #[unsafe(no_mangle)]
 pub extern "C" fn narwhal_workflow_api_revision() -> u32 {
-    9
+    10
 }
 
 #[cfg(test)]
 #[test]
 fn workflow_modeling_contract_revision() {
     assert_eq!(narwhal_workflow_abi(), 1);
-    assert_eq!(narwhal_workflow_api_revision(), 9);
+    assert_eq!(narwhal_workflow_api_revision(), 10);
 }
 
 /// Caller owns valid nonoverlapping buffers. The full fixed output capacity is

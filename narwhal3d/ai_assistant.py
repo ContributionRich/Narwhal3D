@@ -628,13 +628,13 @@ def _load_workflow_library(library_path=None):
         revision=getattr(lib,'narwhal_workflow_api_revision',None)
         if revision is not None:
             revision.restype=ctypes.c_uint32
-        if revision is None or revision()!=9:
+        if revision is None or revision()!=10:
             lib=_refresh_workflow_library(library_path)
             lib.narwhal_workflow_abi.restype=ctypes.c_uint32
             revision=getattr(lib,'narwhal_workflow_api_revision',None)
             if revision is not None:
                 revision.restype=ctypes.c_uint32
-            if lib.narwhal_workflow_abi()!=1 or revision is None or revision()!=9:
+            if lib.narwhal_workflow_abi()!=1 or revision is None or revision()!=10:
                 raise WorkflowUnavailable('native_modeling_update_required')
         call = lib.narwhal_workflow_json
         call.argtypes = [ctypes.c_uint64, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
@@ -908,6 +908,23 @@ class WorkflowSession:
         from .automation_tools import ReadError, SAFE_ERRORS
         self._main_thread()
         plan = self._exchange({"op": "resolve_call", "token": token, "binding": self._binding(document_context), "call_id": call_id})
+        if plan['kind'] == 'verify_geometry':
+            from .automation_tools import measure_current_geometry
+            app = getattr(reader, '_app', None)
+            measurement = None
+            if app is not None:
+                try:
+                    measurement = measure_current_geometry(app, plan['request']['object_id'])
+                except Exception:
+                    measurement = None
+            output = self._exchange({
+                'op': 'verify_geometry',
+                'token': token,
+                'binding': self._binding(document_context),
+                'call_id': call_id,
+                'measurement': measurement,
+            })
+            return {'call_id': call_id, 'output': output, 'is_error': False}
         if plan['kind'] in ('curve_samples','curve_comparison'):
             from .ai_modeling import sample_curve, compare_curves_approx
             try:

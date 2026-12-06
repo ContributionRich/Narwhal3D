@@ -438,3 +438,157 @@ class ApplicationReader:
                 "geometry_source": (None if missing else
                                     "occt_master" if master_present else "document_geometry"),
                 "integrity": "missing_master" if missing else "not_audited"}
+
+
+def document_revision_token(app_state):
+    """OURS: deterministic main-thread content revision token from 3dm + undo serial."""
+    import hashlib
+
+    require_main_thread()
+    model = app_state.model
+    file = model.file
+    encode = getattr(file, "Encode", None)
+    if not callable(encode):
+        return None
+    digest = hashlib.sha256(encode().encode("utf-8")).hexdigest()
+    ctx = getattr(app_state, "ctx", None)
+    undo = getattr(ctx, "undo", None)
+    serial = getattr(undo, "top_serial", None)
+    if type(serial) is int and serial >= 0:
+        return f"docrev:{serial}:{digest}"
+    return f"docrev:0:{digest}"
+
+
+def measure_current_geometry(app_state, object_id):
+    """OURS: thin main-thread host adapter for exact geometry verification.
+
+    Measures only the registered OCCT master (`kernel.master_of`), exact OCCT
+    recipe shape for untagged-master `ANALYTIC` Breps, or exact `r3.Curve` math;
+    display proxies and tessellated meshes are NEVER measured and always report
+    `authoritative_exact_geometry=False`.
+    """
+    import importlib
+
+    require_main_thread()
+    if type(object_id) is not str or not _UUID.fullmatch(object_id):
+        raise ReadError("invalid_arguments")
+    wanted = object_id.lower()
+    model = app_state.model
+    file = model.file
+    objects = file.Objects
+    units = _text(model.unit_system())
+    tolerance = float(model.absolute_tolerance())
+    if not math.isfinite(tolerance) or tolerance <= 0.0:
+        raise ReadError("read_failed")
+    revision_token = document_revision_token(app_state)
+    if revision_token is None:
+        return None
+
+    find_id = getattr(objects, "FindId", None)
+    if callable(find_id):
+        obj = find_id(wanted)
+    else:
+        if MAX_SCAN < len(objects):
+            raise ReadError("scan_limit")
+        obj = None
+        for candidate in itertools.islice(objects, MAX_SCAN):
+            if _object_id(candidate.Attributes) == wanted:
+                obj = candidate
+                break
+    if obj is None:
+        return None
+
+    def non_authoritative():
+        return {
+            "object_id": wanted,
+            "revision_token": revision_token,
+            "units": units,
+            "document_tolerance": tolerance,
+            "authoritative_exact_geometry": False,
+            "source": "document_geometry",
+        }
+
+    geom = getattr(obj, "Geometry", None)
+    if geom is None or not bool(getattr(geom, "IsValid", False)):
+        return non_authoritative()
+
+    from . import kernel
+    import rhino3dm as r3
+
+    if isinstance(geom, r3.Mesh):
+        return non_authoritative()
+
+    if isinstance(geom, (r3.Brep, r3.Extrusion)):
+        declared = kernel.representation_of(geom)
+        if kernel.honesty_problem(geom) is not None or declared in (
+            kernel.MESH_DERIVED,
+            kernel.UNKNOWN,
+        ):
+            return non_authoritative()
+        master = kernel.master_of(geom)
+        occt = importlib.import_module(".kernel.occt_backend", __package__)
+        if declared == kernel.ANALYTIC_MASTER:
+            if master is None:
+                return non_authoritative()
+            shape = master
+            solid_from_master = True
+        else:
+            solid_from_master = False
+            if master is not None:
+                shape = master
+            else:
+                recipe = kernel.recipe_of(geom)
+                if recipe is None:
+                    return non_authoritative()
+                shape = occt.from_recipe(recipe)
+        airtight = bool(occt.is_airtight(shape))
+        master_solid = (
+            bool(occt.solid_count(shape) == 1)
+            if hasattr(occt, "solid_count")
+            else airtight
+        )
+        solid = master_solid if solid_from_master else (
+            bool(getattr(geom, "IsSolid", False)) and master_solid
+        )
+        face_types = {str(k): int(v) for k, v in occt.face_types(shape).items()}
+        volume = float(occt.volume(shape))
+        bounds = [[float(c) for c in pt] for pt in occt.tight_bbox(shape)]
+        if document_revision_token(app_state) != revision_token:
+            return non_authoritative()
+        return {
+            "object_id": wanted,
+            "revision_token": revision_token,
+            "units": units,
+            "document_tolerance": tolerance,
+            "authoritative_exact_geometry": True,
+            "source": "occt_master",
+            "solid": solid,
+            "airtight": airtight,
+            "face_types": face_types,
+            "volume": volume,
+            "bounds": bounds,
+        }
+
+    if isinstance(geom, r3.Curve):
+        from . import arclength
+
+        bbox = geom.GetBoundingBox()
+        bounds = [
+            [float(bbox.Min.X), float(bbox.Min.Y), float(bbox.Min.Z)],
+            [float(bbox.Max.X), float(bbox.Max.Y), float(bbox.Max.Z)],
+        ]
+        curve_length = float(arclength.length_of(geom, tolerance=tolerance))
+        if document_revision_token(app_state) != revision_token:
+            return non_authoritative()
+        return {
+            "object_id": wanted,
+            "revision_token": revision_token,
+            "units": units,
+            "document_tolerance": tolerance,
+            "authoritative_exact_geometry": True,
+            "source": "document_geometry",
+            "bounds": bounds,
+            "curve_length": curve_length,
+        }
+
+    return non_authoritative()
