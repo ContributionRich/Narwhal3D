@@ -974,7 +974,7 @@ class NarwhalModel:
         out = []
         for i in range(len(self.file.Layers)):
             L = self.file.Layers[i]
-            rec = {"Id": str(L.Id)}
+            rec = {"Id": str(L.Id), "ParentLayerId": str(L.ParentLayerId)}
             for f in self._LAYER_FIELDS:
                 v = getattr(L, f)
                 rec[f] = tuple(v) if isinstance(v, (tuple, list)) else v
@@ -1026,7 +1026,12 @@ class NarwhalModel:
         self._round_trip()
 
     def _replace_layer_table(self, records):
-        for lid in [str(self.file.Layers[i].Id) for i in range(len(self.file.Layers))]:
+        import uuid
+        existing_parents = {
+            str(self.file.Layers[i].Id): self.file.Layers[i].ParentLayerId
+            for i in range(len(self.file.Layers))
+        }
+        for lid in list(existing_parents):
             self.file.Layers.Delete(lid)
         for rec in records:
             L = r3.Layer()
@@ -1037,6 +1042,14 @@ class NarwhalModel:
                     pass
             try:
                 L.Id = rec["Id"]
+            except Exception:  # noqa: BLE001
+                pass
+            parent_id = rec.get("ParentLayerId")
+            try:
+                if parent_id is not None:
+                    L.ParentLayerId = uuid.UUID(str(parent_id))
+                elif rec["Id"] in existing_parents:
+                    L.ParentLayerId = existing_parents[rec["Id"]]
             except Exception:  # noqa: BLE001
                 pass
             self.file.Layers.Add(L)

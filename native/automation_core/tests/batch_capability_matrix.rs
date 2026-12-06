@@ -23,7 +23,7 @@ const UUID_A: &str = "00000000-0000-0000-0000-000000000001";
 const UUID_B: &str = "00000000-0000-0000-0000-000000000002";
 
 /// Independent list of every current `modeling::Action` discriminator.
-const EXPECTED_BATCH_ACTIONS: [&str; 22] = [
+const EXPECTED_BATCH_ACTIONS: [&str; 23] = [
     "undo",
     "point",
     "circle",
@@ -46,6 +46,7 @@ const EXPECTED_BATCH_ACTIONS: [&str; 22] = [
     "thickness",
     "outline",
     "attributes",
+    "create_layer",
 ];
 
 /// Exhaustive discriminator match with NO wildcard arm: any new `Action`
@@ -74,6 +75,7 @@ fn action_discriminator(action: &Action) -> &'static str {
         Action::Thickness { .. } => "thickness",
         Action::Outline { .. } => "outline",
         Action::Attributes { .. } => "attributes",
+        Action::CreateLayer { .. } => "create_layer",
     }
 }
 
@@ -195,6 +197,11 @@ fn sample_actions() -> Vec<Action> {
             layer_id: None,
             color: Some([10, 20, 30]),
             visible: Some(true),
+        },
+        Action::CreateLayer {
+            name: "Details".into(),
+            parent_id: None,
+            color: Some([40, 80, 160]),
         },
     ]
 }

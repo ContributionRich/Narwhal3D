@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 const MAX_LAYERS: usize = 512;
 const MAX_TARGETS: usize = 32;
 const MAX_ANCESTORS: usize = 64;
+pub const MAX_LAYER_NAME_BYTES: usize = 96;
+const NIL_UUID: &str = "00000000-0000-0000-0000-000000000000";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -14,6 +16,28 @@ pub struct LayerRow {
     pub parent_id: Option<String>,
     pub visible: bool,
     pub locked: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamedLayerRow {
+    pub id: String,
+    pub name: String,
+    pub parent_id: Option<String>,
+    pub visible: bool,
+    pub locked: bool,
+}
+
+pub fn valid_layer_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.trim() == name
+        && name.len() <= MAX_LAYER_NAME_BYTES
+        && !name.chars().any(char::is_control)
+        && !name.contains("::")
+}
+
+pub fn valid_parent_id(id: &str) -> bool {
+    crate::catalog::uuid(id) && !id.eq_ignore_ascii_case(NIL_UUID)
 }
 
 /// Compute inherited flags from supplied document metadata only.
@@ -76,6 +100,14 @@ fn inherited_flags(
     index: &BTreeMap<String, LayerRow>,
     target: &str,
 ) -> Result<(bool, bool), &'static str> {
+    let (visible, locked, _) = inherited_flags_with_depth(index, target)?;
+    Ok((visible, locked))
+}
+
+fn inherited_flags_with_depth(
+    index: &BTreeMap<String, LayerRow>,
+    target: &str,
+) -> Result<(bool, bool, usize), &'static str> {
     let mut current = target;
     let mut visited = BTreeSet::new();
     let mut ancestors = 0;
@@ -93,7 +125,7 @@ fn inherited_flags(
         visible &= layer.visible;
         locked |= layer.locked;
         let Some(parent) = layer.parent_id.as_deref() else {
-            return Ok((visible, locked));
+            return Ok((visible, locked, ancestors));
         };
         if ancestors == MAX_ANCESTORS {
             return Err("depth_limit");
@@ -101,6 +133,104 @@ fn inherited_flags(
         ancestors += 1;
         current = parent;
     }
+}
+
+/// Validate creating one empty layer against the live document layer table.
+///
+/// Enforces bounded names, explicit parent/root (`None` for root; nil UUID is
+/// refused), table and depth limits, sibling name uniqueness (case-insensitive),
+/// and inherited lock/visibility policy (never bypassing a locked or hidden
+/// parent or ancestor).
+pub fn validate_create_layer(
+    layers: Vec<NamedLayerRow>,
+    name: &str,
+    parent_id: Option<&str>,
+) -> Result<Value, &'static str> {
+    if !valid_layer_name(name) {
+        return Err("invalid_layer_name");
+    }
+    if let Some(pid) = parent_id
+        && !valid_parent_id(pid)
+    {
+        return Err("invalid_parent_id");
+    }
+    if layers.len() > MAX_LAYERS {
+        return Err("too_many_layers");
+    }
+    if layers.len() == MAX_LAYERS {
+        return Err("layer_limit_reached");
+    }
+    let mut index = BTreeMap::new();
+    let mut names = BTreeMap::new();
+    for layer in layers {
+        if !crate::catalog::uuid(&layer.id) {
+            return Err("invalid_layer_id");
+        }
+        if layer
+            .parent_id
+            .as_deref()
+            .is_some_and(|id| !crate::catalog::uuid(id))
+        {
+            return Err("invalid_parent_id");
+        }
+        let id = layer.id.to_ascii_lowercase();
+        let parent = layer.parent_id.map(|p| p.to_ascii_lowercase());
+        if index
+            .insert(
+                id.clone(),
+                LayerRow {
+                    id: id.clone(),
+                    parent_id: parent.clone(),
+                    visible: layer.visible,
+                    locked: layer.locked,
+                },
+            )
+            .is_some()
+        {
+            return Err("duplicate_layer_id");
+        }
+        names.insert(id, (parent, layer.name));
+    }
+    let normalized_parent = parent_id.map(str::to_ascii_lowercase);
+    let depth = if let Some(pid) = normalized_parent.as_deref() {
+        let (visible, locked, ancestors) = match inherited_flags_with_depth(&index, pid) {
+            Ok(result) => result,
+            Err("unknown_target") => return Err("parent_layer_not_found"),
+            Err("missing_parent") => return Err("parent_chain_broken"),
+            Err("cycle") => return Err("parent_cycle"),
+            Err("depth_limit") => return Err("layer_depth_limit"),
+            Err(other) => return Err(other),
+        };
+        if ancestors >= MAX_ANCESTORS {
+            return Err("layer_depth_limit");
+        }
+        if locked {
+            return Err("parent_layer_locked");
+        }
+        if !visible {
+            return Err("parent_layer_hidden");
+        }
+        ancestors + 1
+    } else {
+        0
+    };
+    let needle = name.to_lowercase();
+    if names.values().any(|(parent, existing)| {
+        *parent == normalized_parent && existing.trim().to_lowercase() == needle
+    }) {
+        return Err("duplicate_layer_name");
+    }
+    Ok(json!({
+        "allowed": true,
+        "name": name,
+        "parent_id": normalized_parent,
+        "visible": true,
+        "locked": false,
+        "inherited_visible": true,
+        "inherited_locked": false,
+        "depth": depth,
+        "source": "document_layer_parent_chain",
+    }))
 }
 
 #[cfg(test)]
@@ -419,5 +549,191 @@ mod tests {
         assert!(serde_json::from_str::<LayerRow>(
             r#"{"id":"aaaaaaaa-0000-0000-0000-000000000001","parent_id":null,"visible":true,"visible":false,"locked":false}"#
         ).is_err());
+    }
+
+    fn named_row(
+        id: &str,
+        name: &str,
+        parent: Option<&str>,
+        visible: bool,
+        locked: bool,
+    ) -> NamedLayerRow {
+        NamedLayerRow {
+            id: id.into(),
+            name: name.into(),
+            parent_id: parent.map(str::to_owned),
+            visible,
+            locked,
+        }
+    }
+
+    #[test]
+    fn create_layer_allows_root_and_visible_unlocked_parent_and_enforces_sibling_uniqueness() {
+        let rows = vec![
+            named_row(ROOT, "Default", None, true, false),
+            named_row(CHILD, "Details", Some(ROOT), true, false),
+        ];
+        let root_plan = validate_create_layer(rows, "Details", None).unwrap();
+        assert_eq!(
+            root_plan,
+            json!({
+                "allowed": true,
+                "name": "Details",
+                "parent_id": null,
+                "visible": true,
+                "locked": false,
+                "inherited_visible": true,
+                "inherited_locked": false,
+                "depth": 0,
+                "source": "document_layer_parent_chain",
+            })
+        );
+        let child_plan = validate_create_layer(
+            vec![
+                named_row(ROOT, "Default", None, true, false),
+                named_row(CHILD, "Details", Some(ROOT), true, false),
+            ],
+            "Sub",
+            Some(&CHILD.to_ascii_uppercase()),
+        )
+        .unwrap();
+        assert_eq!(child_plan["parent_id"], json!(CHILD));
+        assert_eq!(child_plan["depth"], json!(2));
+        // Duplicate sibling (case-insensitive) is refused under root and under parent.
+        assert_eq!(
+            validate_create_layer(
+                vec![named_row(ROOT, "Default", None, true, false)],
+                "default",
+                None
+            ),
+            Err("duplicate_layer_name")
+        );
+        assert_eq!(
+            validate_create_layer(
+                vec![
+                    named_row(ROOT, "Default", None, true, false),
+                    named_row(CHILD, "Details", Some(ROOT), true, false),
+                ],
+                "DETAILS",
+                Some(ROOT)
+            ),
+            Err("duplicate_layer_name")
+        );
+    }
+
+    #[test]
+    fn create_layer_never_bypasses_locked_or_hidden_parent_or_ancestor() {
+        // Direct locked / hidden parent
+        assert_eq!(
+            validate_create_layer(
+                vec![named_row(ROOT, "Locked", None, true, true)],
+                "Child",
+                Some(ROOT)
+            ),
+            Err("parent_layer_locked")
+        );
+        assert_eq!(
+            validate_create_layer(
+                vec![named_row(ROOT, "Hidden", None, false, false)],
+                "Child",
+                Some(ROOT)
+            ),
+            Err("parent_layer_hidden")
+        );
+        // Inherited locked / hidden ancestor
+        assert_eq!(
+            validate_create_layer(
+                vec![
+                    named_row(ROOT, "LockedRoot", None, true, true),
+                    named_row(CHILD, "OpenChild", Some(ROOT), true, false),
+                ],
+                "Grandchild",
+                Some(CHILD)
+            ),
+            Err("parent_layer_locked")
+        );
+        assert_eq!(
+            validate_create_layer(
+                vec![
+                    named_row(ROOT, "HiddenRoot", None, false, false),
+                    named_row(CHILD, "OpenChild", Some(ROOT), true, false),
+                ],
+                "Grandchild",
+                Some(CHILD)
+            ),
+            Err("parent_layer_hidden")
+        );
+    }
+
+    #[test]
+    fn create_layer_rejects_bad_names_nil_parent_broken_chains_and_limits() {
+        for bad_name in [
+            "",
+            "   ",
+            " Lead",
+            "Trail ",
+            "A\nB",
+            "A::B",
+            &"x".repeat(97),
+        ] {
+            assert_eq!(
+                validate_create_layer(vec![], bad_name, None),
+                Err("invalid_layer_name"),
+                "{bad_name:?}"
+            );
+        }
+        assert_eq!(
+            validate_create_layer(vec![], "Valid", Some(NIL_UUID)),
+            Err("invalid_parent_id")
+        );
+        assert_eq!(
+            validate_create_layer(vec![], "Valid", Some("not-a-uuid")),
+            Err("invalid_parent_id")
+        );
+        assert_eq!(
+            validate_create_layer(vec![], "Valid", Some(MISSING)),
+            Err("parent_layer_not_found")
+        );
+        assert_eq!(
+            validate_create_layer(
+                vec![named_row(CHILD, "Orphan", Some(MISSING), true, false)],
+                "Sub",
+                Some(CHILD)
+            ),
+            Err("parent_chain_broken")
+        );
+        assert_eq!(
+            validate_create_layer(
+                vec![
+                    named_row(ROOT, "A", Some(CHILD), true, false),
+                    named_row(CHILD, "B", Some(ROOT), true, false),
+                ],
+                "Sub",
+                Some(CHILD)
+            ),
+            Err("parent_cycle")
+        );
+        // Parent with 64 ancestors would make the new child have 65 ancestors.
+        let deep: Vec<NamedLayerRow> = (1..=65)
+            .map(|n| NamedLayerRow {
+                id: numbered_id(n),
+                name: format!("L{n}"),
+                parent_id: (n > 1).then(|| numbered_id(n - 1)),
+                visible: true,
+                locked: false,
+            })
+            .collect();
+        assert_eq!(
+            validate_create_layer(deep, "TooDeep", Some(&numbered_id(65))),
+            Err("layer_depth_limit")
+        );
+        // 512 existing layers cannot add one more.
+        let full: Vec<NamedLayerRow> = (1..=512)
+            .map(|n| named_row(&numbered_id(n), &format!("L{n}"), None, true, false))
+            .collect();
+        assert_eq!(
+            validate_create_layer(full, "Overflow", None),
+            Err("layer_limit_reached")
+        );
     }
 }

@@ -209,6 +209,11 @@ pub enum Action {
         color: Option<[u8; 3]>,
         visible: Option<bool>,
     },
+    CreateLayer {
+        name: String,
+        parent_id: Option<String>,
+        color: Option<[u8; 3]>,
+    },
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -284,6 +289,14 @@ impl Action {
                         !n.trim().is_empty() && n.len() <= 96 && !n.chars().any(char::is_control)
                     })
                     && layer_id.as_ref().is_none_or(|id| catalog::uuid(id))
+            }
+            Self::CreateLayer {
+                name, parent_id, ..
+            } => {
+                crate::workspace::valid_layer_name(name)
+                    && parent_id
+                        .as_deref()
+                        .is_none_or(crate::workspace::valid_parent_id)
             }
             Self::Outline { .. } => true,
             Self::Revolve {
@@ -436,6 +449,14 @@ impl Batch {
         {
             return Err("undo_must_be_separate_batch");
         }
+        if self
+            .steps
+            .iter()
+            .any(|s| matches!(s.action, Action::CreateLayer { .. }))
+            && (self.steps.len() != 1 || !self.steps[0].publish || self.steps[0].replace.is_some())
+        {
+            return Err("create_layer_must_be_separate_batch");
+        }
         let mut ids = HashSet::new();
         let mut replaced = HashSet::new();
         for step in &self.steps {
@@ -486,6 +507,48 @@ impl Batch {
                 Ok(())
             } else {
                 Err("modeling_receipt_invalid")
+            };
+        }
+        if self.steps.len() == 1
+            && let Action::CreateLayer {
+                name,
+                parent_id,
+                color,
+            } = &self.steps[0].action
+        {
+            let layer = &output["layer"];
+            let expected_parent = match parent_id {
+                Some(pid) => Value::String(pid.to_ascii_lowercase()),
+                None => Value::Null,
+            };
+            let expected_color = color.unwrap_or([255, 255, 255]);
+            let layer_id = layer["layer_id"]
+                .as_str()
+                .ok_or("modeling_layer_unverified")?;
+            let actual_parent = layer["parent_id"]
+                .as_str()
+                .map(|s| Value::String(s.to_ascii_lowercase()))
+                .unwrap_or_else(|| layer["parent_id"].clone());
+            let valid = output["applied"] == true
+                && output["objects"] == json!([])
+                && layer["step"] == self.steps[0].id
+                && crate::workspace::valid_parent_id(layer_id)
+                && parent_id
+                    .as_deref()
+                    .is_none_or(|pid| !layer_id.eq_ignore_ascii_case(pid))
+                && layer["name"] == *name
+                && actual_parent == expected_parent
+                && layer["color"]
+                    == json!([expected_color[0], expected_color[1], expected_color[2], 255])
+                && layer["visible"] == true
+                && layer["locked"] == false
+                && layer["inherited_visible"] == true
+                && layer["inherited_locked"] == false
+                && layer["object_count"] == 0;
+            return if valid {
+                Ok(())
+            } else {
+                Err("modeling_layer_unverified")
             };
         }
         let objects = output["objects"]
@@ -711,6 +774,8 @@ impl Gate {
                 "CAD evidence: latest modeling batch did not produce a confirmed success. Inspect its result before retrying.".to_string()
             } else if result.output["undo_performed"]==true {
                 "CAD evidence: latest approved AI change was undone.".to_string()
+            } else if result.output["layer"].is_object() {
+                "CAD evidence: approved empty layer was created.".to_string()
             } else {
                 format!("CAD evidence: approved modeling batch applied; {} object result(s) measured at publication. Appearance was not verified.",result.output["objects"].as_array().map_or(0,Vec::len))
             }
@@ -894,7 +959,10 @@ impl Gate {
                 .batch
                 .steps
                 .iter()
-                .filter(|s| s.publish && !matches!(s.action, Action::Undo { .. }))
+                .filter(|s| {
+                    s.publish
+                        && !matches!(s.action, Action::Undo { .. } | Action::CreateLayer { .. })
+                })
                 .collect();
             if objects.len() != published.len() || output["applied"] != true {
                 return Err("modeling_receipt_invalid");
@@ -1160,6 +1228,14 @@ pub fn schema() -> Value {
             "color":{"type":["array","null"],"items":{"type":"integer","minimum":0,"maximum":255},"minItems":3,"maxItems":3},
             "visible":{"type":["boolean","null"]}}),
         ),
+        (
+            "create_layer",
+            json!({
+                "name":{"type":"string","minLength":1,"maxLength":96},
+                "parent_id":{"type":["string","null"],"format":"uuid"},
+                "color":{"type":["array","null"],"items":{"type":"integer","minimum":0,"maximum":255},"minItems":3,"maxItems":3}
+            }),
+        ),
     ] {
         let mut fields = fields.as_object().unwrap().clone();
         fields.insert("op".into(), json!({"const":op}));
@@ -1195,6 +1271,11 @@ pub fn schema() -> Value {
                 "Cap a single exact Brep's planar boundaries with analytic planar faces, yielding one airtight solid. Nonplanar boundaries cannot be capped and are refused with the kernel reason; there is no faceted fallback. The source is unchanged. For a closed-section Normal loft with planar ends, create the loft surface with publish=false, then cap that earlier step ID; do not boolean an open loft."
             );
         }
+        if op == "create_layer" {
+            variant["description"] = json!(
+                "Create one empty layer in its own single-step batch (publish=true, replace=null), distinct from assigning objects via attributes. Specify parent_id=null for a root layer or an existing unlocked visible parent layer UUID. Duplicate sibling names, locked/hidden parents, deletion, reparenting and mass reassignment are refused."
+            );
+        }
         variants.push(variant);
     }
     obj(
@@ -1206,7 +1287,7 @@ pub fn schema() -> Value {
     )
 }
 pub fn definition() -> crate::provider::ToolDefinition {
-    crate::provider::ToolDefinition{name:"narwhal_model".into(),parameters:schema(),description:"Construct or edit an exact-CAD design in one bounded transaction. Use nurbs_surface for general exact rational tensor-product patches (degrees U/V 1-7, at most32 controls per axis and256 total; homogeneous U rows/V columns; FULL knot vectors). Inspect existing surface_data before editing; reconstruct its full net with replace=UUID to preserve identity. This creates a surface, not a guaranteed solid. Use smooth cubic interpolated curves, explicit rational NURBS (degree2-7, up to64 homogeneous control points and exact knot vector), exact primitives, transforms, extrusion, constant-radius pipe along a curve (cap=true requires verified solidity), exact profile revolve about a specified axis (solid=true requires verified solidity), smooth loft, analytic booleans, exact Join of connected exact Breps (not a boolean), analytic Cap of planar boundaries to an airtight solid, and all-edge fillet/chamfer (bevel). Attributes edits rename, RGB object color, visibility or placement on an existing unlocked layer UUID; source and replace must be the same existing UUID and publish=true. Null attribute fields preserve their values. Thickness edits untransformed extrusion recipes only. Outline recovers/projects a curve or an extrusion's exact profile to World XY; it is not a general Brep silhouette. Earlier step IDs are dependencies; UUIDs refer to existing inspected objects. Set publish=false for construction intermediates; replace=null appends, replace=UUID edits that identity. Review mode requires approval of the batch; Build mode is separately user-authorized. No file or shell actions. Choose coherent defaults in document units for unspecified cosmetic dimensions and state them. Tool receipts, not prose, establish what was built; inspect results and revise across rounds. Assemblies are not unified solids.".into()}
+    crate::provider::ToolDefinition{name:"narwhal_model".into(),parameters:schema(),description:"Construct or edit an exact-CAD design in one bounded transaction. Use nurbs_surface for general exact rational tensor-product patches (degrees U/V 1-7, at most32 controls per axis and256 total; homogeneous U rows/V columns; FULL knot vectors). Inspect existing surface_data before editing; reconstruct its full net with replace=UUID to preserve identity. This creates a surface, not a guaranteed solid. Use smooth cubic interpolated curves, explicit rational NURBS (degree2-7, up to64 homogeneous control points and exact knot vector), exact primitives, transforms, extrusion, constant-radius pipe along a curve (cap=true requires verified solidity), exact profile revolve about a specified axis (solid=true requires verified solidity), smooth loft, analytic booleans, exact Join of connected exact Breps (not a boolean), analytic Cap of planar boundaries to an airtight solid, and all-edge fillet/chamfer (bevel). Attributes edits rename, RGB object color, visibility or placement on an existing unlocked layer UUID; source and replace must be the same existing UUID and publish=true. Null attribute fields preserve their values. CreateLayer creates one empty layer in its own single-step batch (publish=true, replace=null) with an explicit root (parent_id=null) or existing unlocked visible parent layer UUID; deletion, reparenting and mass reassignment are excluded. Thickness edits untransformed extrusion recipes only. Outline recovers/projects a curve or an extrusion's exact profile to World XY; it is not a general Brep silhouette. Earlier step IDs are dependencies; UUIDs refer to existing inspected objects. Set publish=false for construction intermediates; replace=null appends, replace=UUID edits that identity. Review mode requires approval of the batch; Build mode is separately user-authorized. No file or shell actions. Choose coherent defaults in document units for unspecified cosmetic dimensions and state them. Tool receipts, not prose, establish what was built; inspect results and revise across rounds. Assemblies are not unified solids.".into()}
 }
 
 #[cfg(test)]

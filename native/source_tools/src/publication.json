@@ -1229,6 +1229,7 @@
       "native/geometry_core/cpp/cap_adapter.inc",
       "native/geometry_core/cpp/exact_budget.inc",
       "native/automation_core/tests/join_cap_policy.rs",
+      "native/automation_core/tests/create_layer_policy.rs",
       "narwhal3d/cap_worker.py",
       "spike/test_cap_surfaces.py",
       "spike/test_ai_join_cap_host.py",

@@ -884,6 +884,108 @@ class ModelingHost(unittest.TestCase):
         self.assertEqual(self.m.object_count(), 0)
         self.assertEqual(self.m.file.Strings['outside edit'], 'must survive')
 
+    def test_create_empty_layer_explicit_parent_review_undo_and_save(self):
+        # 1. Review mode creates one root empty layer only after explicit approval.
+        token, descriptor = self.stage([
+            step('root_layer', dict(op='create_layer', name='Assembly', parent_id=None, color=[30, 60, 120]))
+        ])
+        self.assertEqual(descriptor['status'], 'modeling_review_required')
+        with self.assertRaises(base.ai.WorkflowUnavailable):
+            ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+        self.w.modeling_exchange('decide_modeling', DOC, ticket=descriptor['ticket'],
+                                 current=ai_modeling.context(self.app, DOC), allow=True)
+        result = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+        self.w.record_results(token, [result], DOC)
+        self.assertFalse(result['is_error'], result)
+        self.assertEqual(result['output']['objects'], [])
+        root_fact = result['output']['layer']
+        self.assertEqual(root_fact['name'], 'Assembly')
+        self.assertIsNone(root_fact['parent_id'])
+        self.assertEqual(root_fact['color'], [30, 60, 120, 255])
+        self.assertTrue(root_fact['visible'] and root_fact['inherited_visible'])
+        self.assertFalse(root_fact['locked'] or root_fact['inherited_locked'])
+        self.assertEqual(root_fact['object_count'], 0)
+        self.assertEqual(self.m.object_count(), 0)
+        self.assertEqual(self.ctx.undo.current_serial, 0)
+
+        # 2. Child empty layer under explicit parent preserves ParentLayerId across Undo/Redo and .3dm save.
+        self.w.modeling_exchange('modeling_mode', DOC, mode='build')
+        parent_id = root_fact['layer_id']
+        token, descriptor = self.stage([
+            step('child_layer', dict(op='create_layer', name='Fasteners', parent_id=parent_id, color=None))
+        ], continuation=True)
+        result = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+        self.w.record_results(token, [result], DOC)
+        self.assertFalse(result['is_error'], result)
+        child_fact = result['output']['layer']
+        self.assertEqual(child_fact['parent_id'], parent_id)
+        self.assertEqual(child_fact['object_count'], 0)
+        self.assertEqual(len(self.m.file.Layers), 3)
+        self.assertEqual(len(self.ctx.undo.undo_names()), 2)
+
+        self.ctx.undo_last()
+        self.assertEqual(len(self.m.file.Layers), 2)
+        self.ctx.redo_last()
+        self.assertEqual(len(self.m.file.Layers), 3)
+        restored_child = next(l for l in self.m.file.Layers if str(l.Id) == child_fact['layer_id'])
+        self.assertEqual(str(restored_child.ParentLayerId), parent_id)
+
+        with tempfile.TemporaryDirectory(prefix='ai-create-layer-') as folder:
+            path = str(Path(folder) / 'layers.3dm')
+            self.assertTrue(self.m.save(path))
+            reopened = model.NarwhalModel.load(path)
+            saved_child = next(l for l in reopened.file.Layers if str(l.Id) == child_fact['layer_id'])
+            self.assertEqual(saved_child.Name, 'Fasteners')
+            self.assertEqual(str(saved_child.ParentLayerId), parent_id)
+            self.assertEqual(reopened.object_count(), 0)
+
+    def test_create_layer_refuses_duplicates_locked_hidden_parents_and_cancellation(self):
+        self.w.modeling_exchange('modeling_mode', DOC, mode='build')
+        # Duplicate root sibling name is refused without mutating layers or Undo.
+        token, descriptor = self.stage([
+            step('dup_default', dict(op='create_layer', name='default', parent_id=None, color=None))
+        ])
+        result = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+        self.w.record_results(token, [result], DOC)
+        self.assertTrue(result['is_error'])
+        self.assertEqual(result['output']['reason'], 'duplicate_layer_name')
+        self.assertEqual(len(self.m.file.Layers), 1)
+        self.assertFalse(self.ctx.undo.can_undo)
+
+        # Create a locked parent and a hidden parent fixture.
+        self.ctx.undo.begin('Owned parent fixtures')
+        locked_idx = self.m.add_layer('LockedParent')
+        self.m.set_layer_locked(locked_idx, True)
+        hidden_idx = self.m.add_layer('HiddenParent')
+        self.m.set_layer_visible(hidden_idx, False)
+        self.ctx.undo.end()
+        locked_id = str(self.m.file.Layers[locked_idx].Id)
+        hidden_id = str(self.m.file.Layers[hidden_idx].Id)
+        layers_before = len(self.m.file.Layers)
+        undo_before = len(self.ctx.undo.undo_names())
+
+        for parent_id, expected_reason in [(locked_id, 'parent_layer_locked'), (hidden_id, 'parent_layer_hidden')]:
+            token, descriptor = self.stage([
+                step('blocked', dict(op='create_layer', name='Child', parent_id=parent_id, color=None))
+            ], continuation=True)
+            result = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+            self.w.record_results(token, [result], DOC)
+            self.assertTrue(result['is_error'])
+            self.assertEqual(result['output']['reason'], expected_reason)
+            self.assertEqual(len(self.m.file.Layers), layers_before)
+            self.assertEqual(len(self.ctx.undo.undo_names()), undo_before)
+
+        # Cancellation during preparing publishes nothing and opens no Undo record.
+        token, descriptor = self.stage([
+            step('cancelled', dict(op='create_layer', name='Cancelled', parent_id=None, color=None))
+        ], continuation=True)
+        job = ai_modeling.publish_steps(self.app, self.w, descriptor, DOC, lambda: None)
+        self.assertEqual(next(job)['phase'], 'preparing')
+        job.close()
+        self.w.invalidate()
+        self.assertEqual(len(self.m.file.Layers), layers_before)
+        self.assertEqual(len(self.ctx.undo.undo_names()), undo_before)
+
 
 def host_mutations():
     """Re-break real SDK producers in memory; never edit working source files."""

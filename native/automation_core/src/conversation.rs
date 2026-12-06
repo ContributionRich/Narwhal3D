@@ -1600,6 +1600,11 @@ pub enum Input {
         layers: Vec<crate::workspace::LayerRow>,
         targets: Vec<String>,
     },
+    ValidateCreateLayer {
+        layers: Vec<crate::workspace::NamedLayerRow>,
+        name: String,
+        parent_id: Option<String>,
+    },
     Catalog,
     Poll,
     ResolveCall {

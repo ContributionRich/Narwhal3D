@@ -73,6 +73,17 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     if let Input::WorkspaceLayers { layers, targets } = request {
         return Ok(json!({"status":"layers","flags":workspace::layer_flags(layers,targets)?}));
     }
+    if let Input::ValidateCreateLayer {
+        layers,
+        name,
+        parent_id,
+    } = request
+    {
+        return Ok(json!({
+            "status": "create_layer_validated",
+            "plan": workspace::validate_create_layer(layers, &name, parent_id.as_deref())?,
+        }));
+    }
     if let Input::CheckPrimitiveGeometry { arguments, facts } = request {
         return arguments.check_geometry(facts);
     }
