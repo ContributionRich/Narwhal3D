@@ -884,6 +884,100 @@ class ModelingHost(unittest.TestCase):
         self.assertEqual(self.m.object_count(), 0)
         self.assertEqual(self.m.file.Strings['outside edit'], 'must survive')
 
+    def test_create_group_explicit_uuids_undo_redo_save_and_rollback(self):
+        rows = self.apply([
+            step('a', dict(op='box', origin=[0, 0, 0], size=[2, 2, 2])),
+            step('b', dict(op='box', origin=[10, 0, 0], size=[2, 2, 2])),
+            step('c', dict(op='box', origin=[20, 0, 0], size=[2, 2, 2])),
+        ])
+        id_a, id_b, id_c = [row['object_id'] for row in rows]
+        self.assertEqual(len(self.m.file.Groups), 0)
+
+        # Create one group from explicit existing UUIDs (a, b); c stays ungrouped.
+        token, descriptor = self.stage([
+            step('grp', dict(op='create_group', object_ids=[id_a, id_b], name='Hull Pair'))
+        ], continuation=True)
+        result = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+        self.w.record_results(token, [result], DOC)
+        self.assertFalse(result['is_error'], result)
+        grp = result['output']['group']
+        self.assertEqual(grp['identity_scope'], 'stable_uuid_not_name_or_index')
+        self.assertEqual(grp['name'], 'Hull Pair')
+        self.assertEqual(grp['member_ids'], [id_a.lower(), id_b.lower()])
+        self.assertEqual(grp['member_count'], 2)
+        self.assertEqual(len(self.m.file.Groups), 1)
+        self.assertEqual(str(self.m.file.Groups[0].Id).lower(), grp['group_id'])
+        self.assertEqual(list(self.m.file.Objects.FindId(id_a).Attributes.GetGroupList2()), [0])
+        self.assertEqual(list(self.m.file.Objects.FindId(id_b).Attributes.GetGroupList2()), [0])
+        self.assertEqual(list(self.m.file.Objects.FindId(id_c).Attributes.GetGroupList2() or []), [])
+
+        # Undo restores both group table AND object memberships; Redo restores them.
+        self.assertEqual(len(self.ctx.undo.undo_names()), 2)
+        self.ctx.undo_last()
+        self.assertEqual(len(self.m.file.Groups), 0)
+        self.assertEqual(list(self.m.file.Objects.FindId(id_a).Attributes.GetGroupList2() or []), [])
+        self.assertEqual(list(self.m.file.Objects.FindId(id_b).Attributes.GetGroupList2() or []), [])
+        self.ctx.redo_last()
+        self.assertEqual(len(self.m.file.Groups), 1)
+        self.assertEqual(str(self.m.file.Groups[0].Id).lower(), grp['group_id'])
+        self.assertEqual(list(self.m.file.Objects.FindId(id_a).Attributes.GetGroupList2()), [0])
+        self.assertEqual(list(self.m.file.Objects.FindId(id_b).Attributes.GetGroupList2()), [0])
+
+        # Missing object UUID is refused with zero mutation and zero extra Undo records.
+        missing = '99999999-9999-4999-8999-999999999999'
+        token, descriptor = self.stage([
+            step('grp_missing', dict(op='create_group', object_ids=[id_a, missing], name=None))
+        ], continuation=True)
+        res_missing = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+        self.w.record_results(token, [res_missing], DOC)
+        self.assertTrue(res_missing['is_error'])
+        self.assertEqual(res_missing['output']['reason'], 'object_not_found')
+        self.assertIs(res_missing['output']['applied'], False)
+        self.assertTrue(res_missing['output']['rollback_confirmed'])
+        self.assertEqual(len(self.m.file.Groups), 1)
+        self.assertEqual(len(self.ctx.undo.undo_names()), 2)
+
+        # Duplicate explicit name is refused with zero mutation.
+        token, descriptor = self.stage([
+            step('grp_dup_name', dict(op='create_group', object_ids=[id_c], name='hull pair'))
+        ], continuation=True)
+        res_dup = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+        self.w.record_results(token, [res_dup], DOC)
+        self.assertTrue(res_dup['is_error'])
+        self.assertEqual(res_dup['output']['reason'], 'group_name_collision')
+        self.assertEqual(len(self.m.file.Groups), 1)
+
+        # Mid-publication failure rolls back both group table and object memberships.
+        real_exchange = self.w._exchange
+        def fail_receipt(payload):
+            if payload.get('op') == 'check_modeling_receipt':
+                raise base.ai.WorkflowUnavailable('modeling_group_unverified')
+            return real_exchange(payload)
+        token, descriptor = self.stage([
+            step('grp_rb', dict(op='create_group', object_ids=[id_c], name='Rollback Group'))
+        ], continuation=True)
+        with patch.object(self.w, '_exchange', side_effect=fail_receipt):
+            res_rb = ai_modeling.publish(self.app, self.w, descriptor, DOC, lambda: None)
+        self.w.record_results(token, [res_rb], DOC)
+        self.assertTrue(res_rb['is_error'])
+        self.assertIs(res_rb['output']['applied'], False)
+        self.assertTrue(res_rb['output']['rollback_confirmed'])
+        self.assertEqual(len(self.m.file.Groups), 1)
+        self.assertEqual(list(self.m.file.Objects.FindId(id_c).Attributes.GetGroupList2() or []), [])
+        self.assertEqual(len(self.ctx.undo.undo_names()), 2)
+
+        # Save and reload preserves group identity, name, and memberships.
+        with tempfile.TemporaryDirectory(prefix='ai-group-') as folder:
+            path = str(Path(folder) / 'grouped.3dm')
+            self.assertTrue(self.m.save(path))
+            reopened = model.NarwhalModel.load(path)
+            self.assertEqual(len(reopened.file.Groups), 1)
+            self.assertEqual(str(reopened.file.Groups[0].Id).lower(), grp['group_id'])
+            self.assertEqual(reopened.file.Groups[0].Name, 'Hull Pair')
+            self.assertEqual(list(reopened.file.Objects.FindId(id_a).Attributes.GetGroupList2()), [0])
+            self.assertEqual(list(reopened.file.Objects.FindId(id_b).Attributes.GetGroupList2()), [0])
+            self.assertEqual(list(reopened.file.Objects.FindId(id_c).Attributes.GetGroupList2() or []), [])
+
 
 def host_mutations():
     """Re-break real SDK producers in memory; never edit working source files."""

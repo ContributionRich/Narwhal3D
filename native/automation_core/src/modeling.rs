@@ -78,6 +78,9 @@ pub fn framing(bounds: Vec<[[f64; 3]; 2]>, projection: [f64; 2]) -> Result<Value
 }
 
 pub const MAX_STEPS: usize = 48;
+pub const MAX_GROUP_MEMBERS: usize = 64;
+pub const GROUP_IDENTITY_SCOPE: &str = "stable_uuid_not_name_or_index";
+const NIL_UUID: &str = "00000000-0000-0000-0000-000000000000";
 const MAX_BATCH_BYTES: usize = 48_000;
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -209,6 +212,10 @@ pub enum Action {
         color: Option<[u8; 3]>,
         visible: Option<bool>,
     },
+    CreateGroup {
+        object_ids: Vec<String>,
+        name: Option<String>,
+    },
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -228,6 +235,18 @@ fn vector(v: &[f64; 3]) -> bool {
 }
 fn direction(v: &[f64; 3]) -> bool {
     vector(v) && v.iter().map(|x| x * x).sum::<f64>() > 1e-18
+}
+fn non_nil_uuid(id: &str) -> bool {
+    catalog::uuid(id) && !id.eq_ignore_ascii_case(NIL_UUID)
+}
+fn canonical_non_nil_uuid(id: &str) -> bool {
+    non_nil_uuid(id) && id.bytes().all(|b| !b.is_ascii_uppercase())
+}
+fn valid_group_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.trim() == name
+        && name.len() <= 96
+        && !name.chars().any(char::is_control)
 }
 impl Action {
     fn attributes_verified(&self, fact: &Value) -> bool {
@@ -265,6 +284,7 @@ impl Action {
             Self::Boolean { left, right, .. } => vec![left, right],
             Self::Loft { sections } => sections.iter().map(String::as_str).collect(),
             Self::Join { sources } => sources.iter().map(String::as_str).collect(),
+            Self::CreateGroup { object_ids, .. } => object_ids.iter().map(String::as_str).collect(),
             Self::Cap { source } => vec![source],
             _ => vec![],
         }
@@ -414,6 +434,11 @@ impl Action {
                             .len()
             }
             Self::Cap { .. } => true,
+            Self::CreateGroup { object_ids, name } => {
+                (1..=MAX_GROUP_MEMBERS).contains(&object_ids.len())
+                    && object_ids.iter().all(|id| non_nil_uuid(id))
+                    && name.as_ref().is_none_or(|n| valid_group_name(n))
+            }
         }
     }
 }
@@ -436,6 +461,14 @@ impl Batch {
         {
             return Err("undo_must_be_separate_batch");
         }
+        if self
+            .steps
+            .iter()
+            .any(|s| matches!(s.action, Action::CreateGroup { .. }))
+            && (self.steps.len() != 1 || !self.steps[0].publish || self.steps[0].replace.is_some())
+        {
+            return Err("create_group_must_be_separate_batch");
+        }
         let mut ids = HashSet::new();
         let mut replaced = HashSet::new();
         for step in &self.steps {
@@ -456,6 +489,14 @@ impl Batch {
                 if !step.publish || !catalog::uuid(source) || step.replace.as_ref() != Some(source)
                 {
                     return Err("attributes_require_existing_replacement");
+                }
+            }
+            if let Action::CreateGroup { object_ids, .. } = &step.action {
+                let mut seen = HashSet::with_capacity(object_ids.len());
+                for id in object_ids {
+                    if !seen.insert(id.to_ascii_lowercase()) {
+                        return Err("duplicate_group_member");
+                    }
                 }
             }
             for source in step.action.references() {
@@ -487,6 +528,45 @@ impl Batch {
             } else {
                 Err("modeling_receipt_invalid")
             };
+        }
+        if self.steps.len() == 1 {
+            if let Action::CreateGroup { object_ids, name } = &self.steps[0].action {
+                if output["applied"] != true || output["objects"] != json!([]) {
+                    return Err("modeling_receipt_invalid");
+                }
+                let group = &output["group"];
+                let gid = group["group_id"]
+                    .as_str()
+                    .ok_or("modeling_group_unverified")?;
+                let actual_name = group["name"].as_str().ok_or("modeling_group_unverified")?;
+                let members = group["member_ids"]
+                    .as_array()
+                    .ok_or("modeling_group_unverified")?;
+                let expected_members: Vec<String> =
+                    object_ids.iter().map(|s| s.to_ascii_lowercase()).collect();
+                let mut actual_members = Vec::with_capacity(members.len());
+                let mut seen = HashSet::with_capacity(members.len());
+                for m in members {
+                    let id = m.as_str().ok_or("modeling_group_unverified")?;
+                    if !canonical_non_nil_uuid(id) || !seen.insert(id) {
+                        return Err("modeling_group_unverified");
+                    }
+                    actual_members.push(id.to_string());
+                }
+                if group["step"] != self.steps[0].id
+                    || group["identity_scope"] != GROUP_IDENTITY_SCOPE
+                    || !canonical_non_nil_uuid(gid)
+                    || !valid_group_name(actual_name)
+                    || name
+                        .as_ref()
+                        .is_some_and(|expected| actual_name != expected)
+                    || group["member_count"].as_u64() != Some(expected_members.len() as u64)
+                    || actual_members != expected_members
+                {
+                    return Err("modeling_group_unverified");
+                }
+                return Ok(());
+            }
         }
         let objects = output["objects"]
             .as_array()
@@ -711,6 +791,8 @@ impl Gate {
                 "CAD evidence: latest modeling batch did not produce a confirmed success. Inspect its result before retrying.".to_string()
             } else if result.output["undo_performed"]==true {
                 "CAD evidence: latest approved AI change was undone.".to_string()
+            } else if result.output["group"].is_object() {
+                format!("CAD evidence: approved group created with {} member(s).",result.output["group"]["member_count"].as_u64().unwrap_or(0))
             } else {
                 format!("CAD evidence: approved modeling batch applied; {} object result(s) measured at publication. Appearance was not verified.",result.output["objects"].as_array().map_or(0,Vec::len))
             }
@@ -894,7 +976,10 @@ impl Gate {
                 .batch
                 .steps
                 .iter()
-                .filter(|s| s.publish && !matches!(s.action, Action::Undo { .. }))
+                .filter(|s| {
+                    s.publish
+                        && !matches!(s.action, Action::Undo { .. } | Action::CreateGroup { .. })
+                })
                 .collect();
             if objects.len() != published.len() || output["applied"] != true {
                 return Err("modeling_receipt_invalid");
@@ -1160,6 +1245,11 @@ pub fn schema() -> Value {
             "color":{"type":["array","null"],"items":{"type":"integer","minimum":0,"maximum":255},"minItems":3,"maxItems":3},
             "visible":{"type":["boolean","null"]}}),
         ),
+        (
+            "create_group",
+            json!({"object_ids":{"type":"array","items":{"type":"string","format":"uuid"},"minItems":1,"maxItems":MAX_GROUP_MEMBERS,"uniqueItems":true},
+            "name":{"type":["string","null"],"minLength":1,"maxLength":96}}),
+        ),
     ] {
         let mut fields = fields.as_object().unwrap().clone();
         fields.insert("op".into(), json!({"const":op}));
@@ -1206,7 +1296,7 @@ pub fn schema() -> Value {
     )
 }
 pub fn definition() -> crate::provider::ToolDefinition {
-    crate::provider::ToolDefinition{name:"narwhal_model".into(),parameters:schema(),description:"Construct or edit an exact-CAD design in one bounded transaction. Use nurbs_surface for general exact rational tensor-product patches (degrees U/V 1-7, at most32 controls per axis and256 total; homogeneous U rows/V columns; FULL knot vectors). Inspect existing surface_data before editing; reconstruct its full net with replace=UUID to preserve identity. This creates a surface, not a guaranteed solid. Use smooth cubic interpolated curves, explicit rational NURBS (degree2-7, up to64 homogeneous control points and exact knot vector), exact primitives, transforms, extrusion, constant-radius pipe along a curve (cap=true requires verified solidity), exact profile revolve about a specified axis (solid=true requires verified solidity), smooth loft, analytic booleans, exact Join of connected exact Breps (not a boolean), analytic Cap of planar boundaries to an airtight solid, and all-edge fillet/chamfer (bevel). Attributes edits rename, RGB object color, visibility or placement on an existing unlocked layer UUID; source and replace must be the same existing UUID and publish=true. Null attribute fields preserve their values. Thickness edits untransformed extrusion recipes only. Outline recovers/projects a curve or an extrusion's exact profile to World XY; it is not a general Brep silhouette. Earlier step IDs are dependencies; UUIDs refer to existing inspected objects. Set publish=false for construction intermediates; replace=null appends, replace=UUID edits that identity. Review mode requires approval of the batch; Build mode is separately user-authorized. No file or shell actions. Choose coherent defaults in document units for unspecified cosmetic dimensions and state them. Tool receipts, not prose, establish what was built; inspect results and revise across rounds. Assemblies are not unified solids.".into()}
+    crate::provider::ToolDefinition{name:"narwhal_model".into(),parameters:schema(),description:"Construct or edit an exact-CAD design in one bounded transaction. Use nurbs_surface for general exact rational tensor-product patches (degrees U/V 1-7, at most32 controls per axis and256 total; homogeneous U rows/V columns; FULL knot vectors). Inspect existing surface_data before editing; reconstruct its full net with replace=UUID to preserve identity. This creates a surface, not a guaranteed solid. Use smooth cubic interpolated curves, explicit rational NURBS (degree2-7, up to64 homogeneous control points and exact knot vector), exact primitives, transforms, extrusion, constant-radius pipe along a curve (cap=true requires verified solidity), exact profile revolve about a specified axis (solid=true requires verified solidity), smooth loft, analytic booleans, exact Join of connected exact Breps (not a boolean), analytic Cap of planar boundaries to an airtight solid, and all-edge fillet/chamfer (bevel). Attributes edits rename, RGB object color, visibility or placement on an existing unlocked layer UUID; source and replace must be the same existing UUID and publish=true. Null attribute fields preserve their values. CreateGroup groups 1-64 explicit existing non-nil UUIDs in its own batch (publish=true, replace=null), returning a stable group_id UUID. Thickness edits untransformed extrusion recipes only. Outline recovers/projects a curve or an extrusion's exact profile to World XY; it is not a general Brep silhouette. Earlier step IDs are dependencies; UUIDs refer to existing inspected objects. Set publish=false for construction intermediates; replace=null appends, replace=UUID edits that identity. Review mode requires approval of the batch; Build mode is separately user-authorized. No file or shell actions. Choose coherent defaults in document units for unspecified cosmetic dimensions and state them. Tool receipts, not prose, establish what was built; inspect results and revise across rounds. Assemblies are not unified solids.".into()}
 }
 
 #[cfg(test)]

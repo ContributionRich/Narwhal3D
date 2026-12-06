@@ -1085,6 +1085,7 @@
       "native/automation_core/src/modeling.rs",
       "native/automation_core/src/modeling_quality.rs",
       "native/automation_core/src/visual.rs",
+      "native/automation_core/tests/create_group_policy.rs",
       "native/automation_core/tests/cross_provider_recovery.rs",
       "native/automation_core/tests/fixtures/modeling_quality_v1.json",
       "native/automation_core/tests/modeling_policy.rs",

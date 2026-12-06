@@ -638,6 +638,239 @@ def publish(app, workflow, descriptor, document_session, scope_check):
             return done.value
 
 
+def _publish_create_group(app, workflow, consumed, document_session, scope_check):
+    """Host SDK glue for Rust-approved `create_group`.
+
+    Creates ONE group row from explicit existing unlocked object UUIDs inside a
+    single Undo transaction, verifies persisted table + membership via Rust, and
+    rolls back both table and memberships on any failure.
+    """
+    import uuid as _uuid
+    import rhino3dm as r3
+    from .ai_workspace import WorkspaceSnapshots
+
+    ticket = consumed['ticket']
+    batch = consumed['batch']
+    expected = consumed['context']
+    step = batch['steps'][0]
+    action = step['action']
+    model, file, ctx = app.model, app.model.file, app.ctx
+    baseline = model.snapshot()
+    baseline_encoded = file.Encode()
+    groups_before = model.group_records()
+    serial = 0
+    committed = False
+    group_added = False
+    created_gi = None
+    modified_members = []
+    code = 'modeling_preparation_failed'
+    active_step = step['id']
+
+    def check():
+        scope_check()
+        if app.model is not model or model.file is not file or app.ctx is not ctx:
+            raise ValueError('modeling_document_changed')
+        from .ai_box import context as append_context
+        live = append_context(app, document_session, record=serial)
+        if (live['units'] != expected['units'] or live['tolerance'] != expected['tolerance']
+                or not live['layer_available'] or not live['command_idle'] or not live['undo_ready']):
+            raise ValueError('modeling_context_changed')
+
+    try:
+        check()
+        if len(file.Groups) >= 1024:
+            raise ValueError('group_table_limit')
+        raw_ids = action['object_ids']
+        target_ids = []
+        seen = set()
+        before_groups = {}
+        layer_ids = []
+        target_layers = {}
+        for oid in raw_ids:
+            lower = oid.lower()
+            if lower in seen:
+                raise ValueError('duplicate_group_member')
+            seen.add(lower)
+            obj = file.Objects.FindId(oid)
+            if obj is None:
+                raise ValueError('object_not_found')
+            if str(obj.Attributes.Id).lower() != lower:
+                raise ValueError('object_not_found')
+            if str(obj.Attributes.Mode).endswith('Locked'):
+                raise ValueError('group_member_unavailable')
+            layer_idx = obj.Attributes.LayerIndex
+            if not (0 <= layer_idx < len(file.Layers)):
+                raise ValueError('group_member_unavailable')
+            layer_id = str(file.Layers[layer_idx].Id)
+            target_layers[lower] = layer_id
+            if layer_id not in layer_ids:
+                layer_ids.append(layer_id)
+            before_groups[lower] = [int(g) for g in (obj.Attributes.GetGroupList2() or [])]
+            target_ids.append(lower)
+
+        # WorkspaceSnapshots.layer_flags validates at most 32 targets per Rust call.
+        flags = {}
+        ws = WorkspaceSnapshots(app)
+        for i in range(0, len(layer_ids), 32):
+            flags.update(ws.layer_flags(layer_ids[i:i + 32]))
+        for lower in target_ids:
+            if flags.get(target_layers[lower], {}).get('locked') is not False:
+                raise ValueError('group_member_unavailable')
+
+        existing_names = {(file.Groups[i].Name or '').casefold() for i in range(len(file.Groups))}
+        if action.get('name') is not None:
+            gname = action['name']
+            if gname.casefold() in existing_names:
+                raise ValueError('group_name_collision')
+            probe = r3.Group()
+            probe.Name = gname
+            if probe.Name != gname:
+                raise ValueError('modeling_group_unverified')
+        else:
+            n = 0
+            while f'group{n}' in existing_names:
+                n += 1
+            gname = f'Group{n}'
+
+        yield dict(phase='preparing', step=step['id'])
+        check()
+        if context(app, document_session) != expected:
+            raise ValueError('modeling_context_stale')
+
+        code = 'modeling_publication_failed'
+        serial = ctx.undo.begin('AI ' + batch['label'])
+        ctx.note_change()
+
+        group = r3.Group()
+        group.Name = gname
+        try:
+            group.Id = str(_uuid.uuid4()).lower()
+        except Exception:
+            pass
+        file.Groups.Add(group)
+        if len(file.Groups) == len(groups_before) + 1:
+            group_added = True
+            created_gi = len(file.Groups) - 1
+        gi = len(file.Groups) - 1
+        if not group_added or gi < 0 or file.Groups[gi].Name != gname:
+            raise ValueError('modeling_group_unverified')
+
+        for lower in target_ids:
+            obj = file.Objects.FindId(lower)
+            if obj is None or str(obj.Attributes.Id).lower() != lower:
+                raise ValueError('object_not_found')
+            obj.Attributes.AddToGroup(gi)
+            modified_members.append((lower, before_groups[lower]))
+
+        check()
+        persisted = file.Groups[gi]
+        group_id = str(persisted.Id).lower()
+        persisted_name = persisted.Name
+        actual_members = []
+        for obj in file.Objects:
+            groups_on_obj = [int(g) for g in (obj.Attributes.GetGroupList2() or [])]
+            if gi in groups_on_obj:
+                actual_members.append(str(obj.Attributes.Id).lower())
+        if len(actual_members) != len(target_ids) or set(actual_members) != set(target_ids):
+            raise ValueError('modeling_group_unverified')
+
+        output = dict(
+            applied=True,
+            label=batch['label'],
+            objects=[],
+            group=dict(
+                step=step['id'],
+                group_id=group_id,
+                identity_scope='stable_uuid_not_name_or_index',
+                name=persisted_name,
+                member_ids=list(target_ids),
+                member_count=len(target_ids),
+            ),
+            units=expected['units'],
+            undo='AI ' + batch['label'],
+            undo_serial=serial,
+            visual_quality_evaluated=False,
+        )
+        workflow._exchange(dict(op='check_modeling_receipt', batch=batch, output=output,
+                                tolerance=expected['tolerance'], require_planar=consumed['require_planar']))
+        try:
+            ctx.undo.end()
+        except Exception:
+            if ctx.undo.current_serial != 0 or ctx.undo.top_serial != serial:
+                raise
+        serial = 0
+        committed = True
+    except Exception as failure:
+        reason = failure.args[0] if failure.args and isinstance(failure.args[0], str) else ''
+        reason = reason if reason in (
+            'object_not_found', 'duplicate_group_member', 'group_member_unavailable',
+            'group_name_collision', 'group_table_limit', 'modeling_group_unverified',
+            'modeling_context_stale', 'modeling_context_changed', 'modeling_document_changed',
+        ) else 'exact_operation_or_publication_failed'
+        unchanged = False
+        try:
+            for lower, prev_groups in reversed(modified_members):
+                obj = file.Objects.FindId(lower)
+                if obj is None:
+                    continue
+                current_groups = [int(g) for g in (obj.Attributes.GetGroupList2() or [])]
+                if created_gi is not None and created_gi in current_groups:
+                    obj.Attributes.RemoveFromAllGroups()
+                    for gidx in prev_groups:
+                        obj.Attributes.AddToGroup(gidx)
+            if group_added and model.file is file:
+                current_records = model.group_records()
+                if len(current_records) == len(groups_before) + 1 and current_records[:-1] == groups_before:
+                    model._replace_group_table(groups_before)
+                    # _replace_group_table round-trips the backing File3dm in place.
+                    file = model.file
+            unchanged = (ctx._same_publication_document(baseline, model.snapshot())
+                         if model.file is file else file.Encode() == baseline_encoded)
+            if serial:
+                if unchanged or model.file is not file:
+                    ctx.undo.abandon()
+                else:
+                    ctx.undo.end()
+                serial = 0
+        except Exception:
+            unchanged = False
+        if serial and ctx.undo.current_serial == serial:
+            if model.file is not file:
+                ctx.undo.abandon()
+            else:
+                ctx.undo.end()
+        output = dict(code=code, reason=reason, failed_step=active_step,
+                      applied=False if unchanged else None, rollback_confirmed=unchanged,
+                      retry_safe=False,
+                      guidance='Inspect current objects and groups, then submit a corrected new batch with new call IDs. Never replay this ticket.')
+        workflow.modeling_exchange('modeling_publication', document_session, ticket=ticket, output=output, is_error=True)
+
+    if committed:
+        result = None
+        try:
+            try:
+                workflow.modeling_exchange('modeling_publication', document_session,
+                    ticket=ticket, output=output, is_error=False)
+            except Exception:
+                try:
+                    result = workflow.modeling_exchange('modeling_result', document_session, ticket=ticket)['result']
+                except ai_assistant.WorkflowUnavailable as failure:
+                    if str(failure) != 'modeling_result_pending':
+                        raise
+                    try:
+                        workflow.modeling_exchange('modeling_publication', document_session,
+                            ticket=ticket, output=output, is_error=False)
+                    except Exception:
+                        pass
+            if result is None:
+                result = workflow.modeling_exchange('modeling_result', document_session, ticket=ticket)['result']
+        except Exception:
+            raise ai_assistant.WorkflowUnavailable(
+                'modeling_committed_acknowledgment_unknown_inspect_no_replay') from None
+        return result
+    return workflow.modeling_exchange('modeling_result', document_session, ticket=ticket)['result']
+
+
 def publish_steps(app, workflow, descriptor, document_session, scope_check):
     """Consume once before work. Prepare all geometry before document publication.
 
@@ -666,6 +899,8 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
             workflow.modeling_exchange('modeling_publication', document_session, ticket=ticket,
                 output=dict(code='undo_outcome_unknown', applied=None, retry_safe=False), is_error=True)
         return workflow.modeling_exchange('modeling_result', document_session, ticket=ticket)['result']
+    if batch['steps'][0]['action']['op'] == 'create_group':
+        return (yield from _publish_create_group(app, workflow, consumed, document_session, scope_check))
     expected = consumed['context']
     prepared, facts, originals, added, replaced = {}, {}, {}, [], []
     display_meshes = {}
