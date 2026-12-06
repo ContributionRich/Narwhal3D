@@ -150,6 +150,12 @@ if [[ -n "${NARWHAL_HOST_CORE_BLENDER:-}" ]]; then
     # The Rust supervisor takes the shared GUI lock and signals only its owned child.
     run "Native host-core owned GUI lifecycle" "$HOST_CORE_TEST_DIR/actual-host" --exact actual_gui --nocapture
 fi
+HOST_SDK_TEST_DIR="$PRECLOSE_TEST_DIR/host-sdk"
+mkdir -p "$HOST_SDK_TEST_DIR"
+run "Rust host-sdk format" cargo +1.95.0 fmt --manifest-path native/host_sdk/Cargo.toml --check
+run "Rust host-sdk Clippy" cargo +1.95.0 clippy --manifest-path native/host_sdk/Cargo.toml --target-dir "$HOST_SDK_TEST_DIR/target" --all-targets --offline --locked -- -D warnings
+run "Rust host-sdk conformance" cargo +1.95.0 test --manifest-path native/host_sdk/Cargo.toml --target-dir "$HOST_SDK_TEST_DIR/target" --offline --locked
+run "Rust host-sdk minimal example" cargo +1.95.0 run --manifest-path native/host_sdk/Cargo.toml --target-dir "$HOST_SDK_TEST_DIR/target" --example minimal_extension --offline --locked
 COMMAND_CORE_TEST_DIR="$PRECLOSE_TEST_DIR/command-core"
 mkdir -p "$COMMAND_CORE_TEST_DIR"
 run "Rust command-core format" cargo +1.95.0 fmt --manifest-path native/command_core/Cargo.toml --check

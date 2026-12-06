@@ -22,6 +22,20 @@ const HOST_CORE_SOURCES: &[&str] = &[
     "native/host_core/host/test_support/witness.cc",
 ];
 
+const HOST_SDK_SOURCES: &[&str] = &[
+    "native/host_sdk/.gitignore",
+    "native/host_sdk/Cargo.toml",
+    "native/host_sdk/Cargo.lock",
+    "native/host_sdk/README.md",
+    "native/host_sdk/src/lib.rs",
+    "native/host_sdk/src/abi.rs",
+    "native/host_sdk/src/input.rs",
+    "native/host_sdk/src/facade.rs",
+    "native/host_sdk/src/fake_host.rs",
+    "native/host_sdk/examples/minimal_extension.rs",
+    "native/host_sdk/tests/conformance.rs",
+];
+
 const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/.gitignore",
     "native/command_core/Cargo.toml",
@@ -154,6 +168,10 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
     (
         "native host-core pilot patcher, ABI, shim and witness source closure",
         HOST_CORE_SOURCES,
+    ),
+    (
+        "native contributor SDK facade, example and offline conformance closure",
+        HOST_SDK_SOURCES,
     ),
     (
         "native command-core session engine, C ABI and witness source closure",
@@ -459,6 +477,33 @@ mod host_core_registration_tests {
             }
         }
         problems
+    }
+
+    #[test]
+    fn host_sdk_publication_audit_and_gate_closure() {
+        let config = config();
+        let native = strings(&config["NATIVE_FILES"]);
+        let required = strings(&config["REQUIRED"]);
+        for path in HOST_SDK_SOURCES {
+            assert!(native.iter().any(|p| p == path), "publication missing {path}");
+            assert!(required.iter().any(|p| p == path), "audit missing {path}");
+            assert!(root().join(path).is_file(), "source missing {path}");
+        }
+        assert!(PROJECT_SOURCE_GROUPS
+            .iter()
+            .any(|(_, paths)| *paths == HOST_SDK_SOURCES));
+        assert!(!native
+            .iter()
+            .any(|p| p.starts_with("native/host_sdk/target/")));
+        let gate = std::fs::read_to_string(root().join("run_tests.sh")).unwrap();
+        for suite in [
+            "Rust host-sdk format",
+            "Rust host-sdk Clippy",
+            "Rust host-sdk conformance",
+            "Rust host-sdk minimal example",
+        ] {
+            assert!(gate.contains(suite), "gate missing {suite}");
+        }
     }
 
     #[test]

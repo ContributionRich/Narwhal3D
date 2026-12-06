@@ -1,0 +1,11 @@
+[package]
+name = "narwhal_host_sdk"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+narwhal_host_core = { path = "../host_core" }
+
+[workspace]
