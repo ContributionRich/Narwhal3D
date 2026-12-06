@@ -25,6 +25,7 @@ pub fn classify(code: &str) -> (&'static str, &'static str) {
         | "request_scope_changed"
         | "resume_document_changed"
         | "resume_document_context_mismatch"
+        | "resume_document_fingerprint_required"
         | "resume_committed_object_missing"
         | "resume_current_read_required" => ("stale_context", "refresh_scope"),
         "cancelled" => ("cancelled", "fresh_request"),
@@ -52,9 +53,10 @@ pub fn classify(code: &str) -> (&'static str, &'static str) {
         | "context_not_authorized"
         | "approval_required"
         | "box_approval_required"
-        | "resume_reads_not_authorized"
-        | "capsule_authority_forbidden"
-        | "capsule_forbidden_field" => ("permission_denied", "request_consent"),
+        | "resume_reads_not_authorized" => ("permission_denied", "request_consent"),
+        "capsule_authority_forbidden" | "capsule_forbidden_field" => {
+            ("permission_denied", "correct_request")
+        }
         "unsupported_tool"
         | "unsupported_response_block"
         | "unsupported_response_field"
@@ -190,6 +192,7 @@ fn safe_code(code: &str) -> &'static str {
         "replayed_tool_call" => "replayed_tool_call",
         "resume_document_changed" => "resume_document_changed",
         "resume_document_context_mismatch" => "resume_document_context_mismatch",
+        "resume_document_fingerprint_required" => "resume_document_fingerprint_required",
         "resume_committed_object_missing" => "resume_committed_object_missing",
         "resume_current_read_required" => "resume_current_read_required",
         "resume_reads_not_authorized" => "resume_reads_not_authorized",

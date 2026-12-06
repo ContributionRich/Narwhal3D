@@ -144,6 +144,7 @@ pub struct Conversation {
     omitted_intents: usize,
     retained_committed_objects: Vec<crate::resume_capsule::CommittedObject>,
     retained_receipts: Vec<crate::resume_capsule::ReceiptProvenance>,
+    retained_unresolved_work: Vec<crate::resume_capsule::UnresolvedItem>,
     #[cfg(test)]
     fixture_primitives: bool,
 }
@@ -185,6 +186,7 @@ impl Conversation {
             omitted_intents: 0,
             retained_committed_objects: Vec::new(),
             retained_receipts: Vec::new(),
+            retained_unresolved_work: Vec::new(),
             #[cfg(test)]
             fixture_primitives: false,
         })
@@ -206,6 +208,7 @@ impl Conversation {
         self.omitted_intents = 0;
         self.retained_committed_objects.clear();
         self.retained_receipts.clear();
+        self.retained_unresolved_work.clear();
         self.proposals.clear();
         self.box_gate.clear();
         self.modeling.clear();
@@ -225,8 +228,15 @@ impl Conversation {
     }
     fn archive_gate_provenance(&mut self) {
         let modeling = self.modeling.capsule_snapshot();
+        if !modeling.undone_serials.is_empty() {
+            self.retained_committed_objects.retain(|obj| {
+                obj.undo_serial
+                    .is_none_or(|s| !modeling.undone_serials.contains(&s))
+            });
+        }
         let (box_objects, box_receipts) = self.verification.capsule_receipts();
         let (export_receipts, _) = self.exports.capsule_exports();
+        let (ext_export_receipts, _) = self.external_exports.capsule_exports();
         for obj in modeling.committed_objects.into_iter().chain(box_objects) {
             if let Some(existing) = self
                 .retained_committed_objects
@@ -248,6 +258,7 @@ impl Conversation {
             .into_iter()
             .chain(box_receipts)
             .chain(export_receipts)
+            .chain(ext_export_receipts)
         {
             if !self
                 .retained_receipts
@@ -740,19 +751,24 @@ impl Conversation {
         {
             return Err("invalid_modeling_request_id");
         }
+        if self.used_call_ids.contains(&request_id) {
+            return Err("modeling_call_replayed");
+        }
         // External metadata consent is never Build authority. Every MCP batch is reviewed locally.
         self.modeling.set_mode(crate::modeling::Mode::Review)?;
         self.sequence += 1;
-        self.modeling.stage(
+        let result = self.modeling.stage(
             Token {
                 conversation: self.id,
                 generation: self.generation,
                 request: self.sequence,
             },
-            request_id,
+            request_id.clone(),
             batch,
             context,
-        )
+        )?;
+        self.used_call_ids.insert(request_id);
+        Ok(result)
     }
     fn external_export_owner(&self, binding: &Binding) -> Result<Token, &'static str> {
         if binding != &self.binding || !binding.allow_reads {
@@ -775,8 +791,14 @@ impl Conversation {
         if context.document_session != binding.document_context {
             return Err("export_context_stale");
         }
-        self.external_exports
-            .stage(owner, request_id, request, context)
+        if self.used_call_ids.contains(&request_id) {
+            return Err("export_replayed_or_budget");
+        }
+        let result = self
+            .external_exports
+            .stage(owner, request_id.clone(), request, context)?;
+        self.used_call_ids.insert(request_id);
+        Ok(result)
     }
     pub fn begin_external_export(
         &mut self,
@@ -1486,15 +1508,27 @@ impl Conversation {
         let modeling = self.modeling.capsule_snapshot();
         let (box_objects, box_receipts) = self.verification.capsule_receipts();
         let (export_receipts, export_unresolved) = self.exports.capsule_exports();
+        let (ext_export_receipts, ext_export_unresolved) = self.external_exports.capsule_exports();
 
+        let host_supplied_fp = document_fingerprint.is_some();
         let document = DocumentAnchor {
             document_context: self.binding.document_context.clone(),
             document_fingerprint: document_fingerprint.or(modeling.latest_fingerprint),
             units: units.or(modeling.latest_units),
-            undo_top_serial: undo_top_serial.or(modeling.latest_undo_serial),
+            undo_top_serial: if host_supplied_fp {
+                undo_top_serial
+            } else {
+                undo_top_serial.or(modeling.latest_undo_serial)
+            },
         };
 
         let mut committed_objects: Vec<CommittedObject> = self.retained_committed_objects.clone();
+        if !modeling.undone_serials.is_empty() {
+            committed_objects.retain(|obj| {
+                obj.undo_serial
+                    .is_none_or(|s| !modeling.undone_serials.contains(&s))
+            });
+        }
         for obj in modeling.committed_objects.into_iter().chain(box_objects) {
             if let Some(existing) = committed_objects
                 .iter_mut()
@@ -1519,6 +1553,7 @@ impl Conversation {
             .chain(modeling.receipts)
             .chain(box_receipts)
             .chain(export_receipts)
+            .chain(ext_export_receipts)
         {
             if seen_receipt_ids.insert((receipt.source, receipt.call_id.clone())) {
                 receipts.push(receipt);
@@ -1529,15 +1564,17 @@ impl Conversation {
             receipts.drain(..drop_count);
         }
 
-        let mut unresolved_work: Vec<UnresolvedItem> = Vec::new();
+        let mut unresolved_work: Vec<UnresolvedItem> = self.retained_unresolved_work.clone();
         if self.pending.is_some() || self.calls.is_some() {
-            unresolved_work.push(UnresolvedItem {
-                kind: UnresolvedKind::PendingToolCalls,
-                summary:
-                    "In-flight provider turn or tool calls did not complete; re-read document and continue freshly."
-                        .into(),
-                related_call_id: None,
-            });
+            if unresolved_work.len() < MAX_UNRESOLVED_ITEMS {
+                unresolved_work.push(UnresolvedItem {
+                    kind: UnresolvedKind::PendingToolCalls,
+                    summary:
+                        "In-flight provider turn or tool calls did not complete; re-read document and continue freshly."
+                            .into(),
+                    related_call_id: None,
+                });
+            }
         }
         for call_id in modeling.pending_review_call_ids {
             if unresolved_work.len() >= MAX_UNRESOLVED_ITEMS {
@@ -1551,7 +1588,7 @@ impl Conversation {
                 related_call_id: Some(call_id),
             });
         }
-        for item in export_unresolved {
+        for item in export_unresolved.into_iter().chain(ext_export_unresolved) {
             if unresolved_work.len() >= MAX_UNRESOLVED_ITEMS {
                 break;
             }
@@ -1637,6 +1674,7 @@ impl Conversation {
             || self.calls.is_some()
             || self.modeling.has_in_flight()
             || self.exports.has_in_flight()
+            || self.external_exports.has_in_flight()
         {
             return Err("resume_busy");
         }
@@ -1663,6 +1701,7 @@ impl Conversation {
         self.omitted_intents = capsule.omitted_intents;
         self.retained_committed_objects = capsule.committed_objects.clone();
         self.retained_receipts = capsule.receipts.clone();
+        self.retained_unresolved_work = capsule.unresolved_work.clone();
         self.history.push(summary_message);
 
         Ok(json!({

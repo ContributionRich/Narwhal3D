@@ -995,6 +995,7 @@ impl Gate {
         let mut committed_objects = Vec::new();
         let mut receipts = Vec::new();
         let mut pending_review_call_ids = Vec::new();
+        let mut undone_serials = Vec::new();
         let mut latest_undo_serial: Option<u64> = None;
         let mut any_mutation = false;
         for record in records {
@@ -1041,6 +1042,7 @@ impl Gate {
                 }
             } else if undo_performed {
                 let undone_serial = record.context.undo_top_serial;
+                undone_serials.push(undone_serial);
                 committed_objects.retain(|obj| obj.undo_serial != Some(undone_serial));
             }
             receipts.push(crate::resume_capsule::ReceiptProvenance {
@@ -1066,6 +1068,7 @@ impl Gate {
             committed_objects,
             receipts,
             pending_review_call_ids,
+            undone_serials,
         }
     }
 }
@@ -1076,6 +1079,7 @@ pub(crate) struct ModelingCapsuleSnapshot {
     pub committed_objects: Vec<crate::resume_capsule::CommittedObject>,
     pub receipts: Vec<crate::resume_capsule::ReceiptProvenance>,
     pub pending_review_call_ids: Vec<String>,
+    pub undone_serials: Vec<u64>,
 }
 pub fn check_planar_output(output: &Value) -> Result<(), &'static str> {
     let objects = output["objects"]

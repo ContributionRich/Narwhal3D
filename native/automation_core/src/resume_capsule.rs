@@ -347,6 +347,9 @@ impl ResumeCapsule {
                 return Err("capsule_invalid_spent_call_id");
             }
         }
+        if self.all_spent_call_ids().len() > MAX_SPENT_CALL_IDS {
+            return Err("capsule_spent_calls_budget");
+        }
         let encoded_len = serde_json::to_vec(self)
             .map_err(|_| "capsule_invalid_schema")?
             .len();
@@ -392,9 +395,10 @@ impl ResumeCapsule {
         if current.document_context != self.document.document_context {
             return Err("resume_document_changed");
         }
-        if let Some(fp) = &self.document.document_fingerprint
-            && fp != &current.document_fingerprint
-        {
+        let Some(fp) = &self.document.document_fingerprint else {
+            return Err("resume_document_fingerprint_required");
+        };
+        if fp != &current.document_fingerprint {
             return Err("resume_document_changed");
         }
         if let Some(units) = &self.document.units

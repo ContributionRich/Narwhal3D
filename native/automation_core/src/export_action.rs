@@ -224,6 +224,17 @@ impl ExternalGate {
         self.attempts.clear();
         self.receipts.clear();
     }
+    pub(crate) fn has_in_flight(&self) -> bool {
+        self.receipts.has_in_flight()
+    }
+    pub(crate) fn capsule_exports(
+        &self,
+    ) -> (
+        Vec<crate::resume_capsule::ReceiptProvenance>,
+        Vec<crate::resume_capsule::UnresolvedItem>,
+    ) {
+        self.receipts.capsule_exports()
+    }
     pub fn stage(
         &mut self,
         owner: Token,

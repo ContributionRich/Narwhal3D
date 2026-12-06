@@ -861,3 +861,175 @@ fn reexport_after_resume_preserves_provenance_and_inflight_modeling_blocks_resum
         "resume_busy"
     );
 }
+
+#[test]
+fn missing_fingerprint_is_refused_on_resume_even_with_matching_document_context() {
+    let fp = "a".repeat(64);
+    let b = binding(DOC_A);
+    let mut c = Conversation::new(50, b.clone()).unwrap();
+    apply_modeling_box(&mut c, &b, "Create part", "c1", &fp, UUID_A, (0, 1));
+
+    // Exporting without a fingerprint after a mutation yields document_fingerprint = None.
+    let no_fp_json = c
+        .export_resume_capsule(None, Some("Millimeters".into()), Some(1), vec![])
+        .unwrap()
+        .to_json()
+        .unwrap();
+    let no_fp_capsule = ResumeCapsule::parse_json(&no_fp_json).unwrap();
+    assert!(no_fp_capsule.document.document_fingerprint.is_none());
+
+    // Resuming a capsule without a document_fingerprint fails closed even when document_context matches.
+    let mut target = Conversation::new(51, b.clone()).unwrap();
+    assert_eq!(
+        target
+            .resume_from_capsule(
+                b,
+                no_fp_capsule,
+                doc_state(DOC_A, &"b".repeat(64), Some(1), vec![UUID_A]),
+            )
+            .unwrap_err(),
+        "resume_document_fingerprint_required"
+    );
+}
+
+#[test]
+fn undo_in_later_turn_prunes_retained_committed_object_and_allows_post_undo_resume() {
+    let fp_after_create = "a".repeat(64);
+    let fp_after_undo = "b".repeat(64);
+    let b = binding(DOC_A);
+    let mut c = Conversation::new(60, b.clone()).unwrap();
+
+    // Turn 1: create box at serial 1.
+    apply_modeling_box(
+        &mut c,
+        &b,
+        "Create part",
+        "c1",
+        &fp_after_create,
+        UUID_A,
+        (0, 1),
+    );
+
+    // Turn 2: explicit "undo" triggers archive_gate_provenance() on begin, then undoes serial 1.
+    let undo_batch = json!({
+        "label": "undo",
+        "steps": [{
+            "id": "undo_1",
+            "name": "Undo",
+            "publish": true,
+            "replace": null,
+            "action": {"op": "undo"}
+        }]
+    });
+    let (undo_tok, undo_out) =
+        turn_tool(&mut c, &b, Some("undo"), "c2", "narwhal_model", &undo_batch);
+    assert_eq!(undo_out["status"], "tool_calls");
+    let undo_ctx = modeling_ctx(DOC_A, &fp_after_create, 1);
+    let staged = c
+        .stage_modeling(undo_tok.clone(), b.clone(), "c2".into(), undo_ctx.clone())
+        .unwrap();
+    let ticket: Ticket = serde_json::from_value(staged["ticket"].clone()).unwrap();
+    c.decide_modeling(ticket.clone(), b.clone(), undo_ctx.clone(), true)
+        .unwrap();
+    c.consume_modeling(ticket.clone(), b.clone(), undo_ctx)
+        .unwrap();
+    let undo_receipt = json!({
+        "applied": true,
+        "undo_performed": true,
+        "objects": []
+    });
+    c.modeling_publication(ticket, b.clone(), undo_receipt.clone(), false)
+        .unwrap();
+    c.results(
+        undo_tok,
+        b.clone(),
+        vec![ToolResult {
+            call_id: "c2".into(),
+            is_error: false,
+            output: undo_receipt,
+        }],
+    )
+    .unwrap();
+
+    // Export capsule after undo: undone object UUID_A must be pruned from committed_objects.
+    let capsule = c
+        .export_resume_capsule(
+            Some(fp_after_undo.clone()),
+            Some("Millimeters".into()),
+            Some(0),
+            vec![],
+        )
+        .unwrap();
+    assert!(
+        capsule.committed_objects.is_empty(),
+        "undone object must not remain in committed_objects: {:?}",
+        capsule.committed_objects
+    );
+
+    // Resuming against the valid post-Undo document (empty object list) succeeds.
+    let mut resumed = Conversation::new(61, b.clone()).unwrap();
+    let ok = resumed
+        .resume_from_capsule(
+            b,
+            capsule,
+            doc_state(DOC_A, &fp_after_undo, Some(0), vec![]),
+        )
+        .unwrap();
+    assert_eq!(ok["status"], "resumed");
+    assert_eq!(ok["committed_objects"], 0);
+}
+
+#[test]
+fn inflight_external_export_blocks_resume_and_external_modeling_refuses_spent_id() {
+    let fp = "a".repeat(64);
+    let b = binding(DOC_A);
+    let mut orig = Conversation::new(70, b.clone()).unwrap();
+    apply_modeling_box(&mut orig, &b, "Create part", "c1", &fp, UUID_A, (0, 1));
+    let capsule = orig
+        .export_resume_capsule(
+            Some(fp.clone()),
+            Some("Millimeters".into()),
+            Some(1),
+            vec![],
+        )
+        .unwrap();
+
+    // Resume into target, then stage an external export -> resume must be refused as busy.
+    let mut target = Conversation::new(71, b.clone()).unwrap();
+    target
+        .resume_from_capsule(
+            b.clone(),
+            capsule.clone(),
+            doc_state(DOC_A, &fp, Some(1), vec![UUID_A]),
+        )
+        .unwrap();
+
+    // Replaying spent call ID "c1" through external_modeling is refused.
+    let batch: narwhal_automation::modeling::Batch =
+        serde_json::from_value(ok_box_batch()).unwrap();
+    assert_eq!(
+        target
+            .external_modeling(b.clone(), "c1".into(), batch, modeling_ctx(DOC_A, &fp, 1))
+            .unwrap_err(),
+        "modeling_call_replayed"
+    );
+
+    let export_req = narwhal_automation::export_action::Request {
+        object_ids: vec![UUID_A.into()],
+        format: narwhal_automation::export_action::Format::Step,
+    };
+    target
+        .external_export(
+            b.clone(),
+            "exp_1".into(),
+            export_req,
+            modeling_ctx(DOC_A, &fp, 1),
+        )
+        .unwrap();
+    assert_eq!(
+        target
+            .resume_from_capsule(b, capsule, doc_state(DOC_A, &fp, Some(1), vec![UUID_A]))
+            .unwrap_err(),
+        "resume_busy"
+    );
+}
