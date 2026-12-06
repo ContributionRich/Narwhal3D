@@ -529,7 +529,7 @@ def run_case(output, variant, era):
                 client.stop()
                 assert action(case, "inspect", app["pid"])["host_closed"]
                 result["eof"] = "Rust/CLI stopped; application stayed alive"
-            result.update(tools=9, counts=[0, 1, 2],
+            result.update(tools=10, counts=[0, 1, 2],
                           version=app["version"], main_thread_read_checks=len(wait_file(case, "reads.json")["tools"]))
         if rustfd is not None:
             assert select.select([rustfd], [], [], 1)[0], "Rust survived MCP shutdown"

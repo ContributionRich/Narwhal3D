@@ -108,7 +108,9 @@ class Controls(unittest.TestCase):
                 app.model.file.Objects = IndexedTable(count=2, factory=lambda i: row(i + 1, "Part"))
             result = self.reader(app).read("narwhal." + key, {"offset": 9000, "limit": 32})
             table = getattr(app.model.file, key.title())
-            self.assertEqual(table.indices, list(range(9000, 9032)))
+            expected_indices = ([0, 8999] + list(range(9000, 9032))
+                                if key == "groups" else list(range(9000, 9032)))
+            self.assertEqual(table.indices, expected_indices)
             self.assertEqual(len(result[key]), 32)
             self.assertEqual((result["offset"], result["limit"], result["total_count"]), (9000, 32, 20000))
             self.assertEqual((result["next_offset"], result["truncated"], result["truncation_reason"]),
@@ -142,11 +144,13 @@ class Controls(unittest.TestCase):
         for key in ("objects", "layers", "groups"):
             app = fixture(32, "\U0001f300" * 300)
             reader = self.reader(app)
-            offset, seen, byte_limited_pages = 0, [], 0
+            offset, seen, byte_limited_pages, prefix_checks = 0, [], 0, 0
             while True:
                 probes_before = len(getattr(app.model.file, key.title()).indices)
                 result = reader.read("narwhal." + key, {"offset": offset, "limit": 32})
                 probes = len(getattr(app.model.file, key.title()).indices) - probes_before
+                extra = 2 if (key == "groups" and offset > 1) else 1 if (key == "groups" and offset > 0) else 0
+                prefix_checks += extra
                 self.assertLessEqual(probes, 32)
                 self.assertLessEqual(len(encoded(result)), 14 * 1024 if key == "groups" else 48 * 1024)
                 self.assertGreater(len(result[key]), 0)
@@ -160,13 +164,14 @@ class Controls(unittest.TestCase):
                 self.assertTrue(result["truncated"])
                 self.assertEqual(result["truncation_reason"], "byte_limit")
                 byte_limited_pages += 1
-                self.assertEqual(probes, len(result[key]) + 1)
+                self.assertEqual(probes, len(result[key]) + 1 + extra)
                 self.assertLess(len(result[key]), 32)
                 offset = result["next_offset"]
                 self.assertLess(offset, 32)
             self.assertEqual(seen, [str(uuid.UUID(int=i + 1)) for i in range(32)])
             # One rejected record per byte-limited page is re-read on resumption.
-            self.assertEqual(len(getattr(app.model.file, key.title()).indices), 32 + byte_limited_pages)
+            self.assertEqual(len(getattr(app.model.file, key.title()).indices),
+                             32 + byte_limited_pages + prefix_checks)
 
     def test_groups_identity_missing_objects_and_bounds(self):
         def member_obj(idx, groups, oid=None, missing=False):

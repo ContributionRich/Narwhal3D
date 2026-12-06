@@ -288,6 +288,38 @@ class GroupDiscoveryTests(unittest.TestCase):
         self.assertEqual(sparse_page["groups"][0]["index"], 1)
         self.assertEqual(sparse_page["groups"][0]["member_object_ids"], [str(uuid.UUID(int=0x7100))])
 
+        # 3d. Multi-page sparse group pagination with offset > 0: [Group(Index=1), Group(Index=2)]
+        # and mid-table hole [Group(Index=0), Group(Index=2), Group(Index=3)] never repeat or skip.
+        g_s1 = types.SimpleNamespace(Id=uuid.UUID(int=0x7011), Index=1, Name="S1")
+        g_s2 = types.SimpleNamespace(Id=uuid.UUID(int=0x7012), Index=2, Name="S2")
+        s_objs = [_member(uuid.UUID(int=0x7201), [1]), _member(uuid.UUID(int=0x7202), [2])]
+        sparse_reader = self.tools.ApplicationReader(
+            _app(SparseGroupTable([g_s1, g_s2]), s_objs), "test-1"
+        )
+        p0 = sparse_reader.read("narwhal.groups", {"offset": 0, "limit": 1})
+        self.assertEqual((p0["groups"][0]["group_id"], p0["groups"][0]["index"], p0["next_offset"]),
+                         (str(g_s1.Id), 1, 1))
+        self.assertEqual(p0["groups"][0]["member_object_ids"], [str(uuid.UUID(int=0x7201))])
+        p1 = sparse_reader.read("narwhal.groups", {"offset": 1, "limit": 1})
+        self.assertEqual((p1["groups"][0]["group_id"], p1["groups"][0]["index"], p1["next_offset"]),
+                         (str(g_s2.Id), 2, None))
+        self.assertEqual(p1["groups"][0]["member_object_ids"], [str(uuid.UUID(int=0x7202))])
+        # Fresh stateless reader starting directly at offset=1 must still return S2, not S1 again.
+        direct_p1 = self.tools.ApplicationReader(
+            _app(SparseGroupTable([g_s1, g_s2]), s_objs), "test-1"
+        ).read("narwhal.groups", {"offset": 1, "limit": 1})
+        self.assertEqual((direct_p1["groups"][0]["group_id"], direct_p1["groups"][0]["index"]),
+                         (str(g_s2.Id), 2))
+        # Mid-table hole [0, 2, 3] queried at offset=2 must return Index=3, not Index=2.
+        g_m0 = types.SimpleNamespace(Id=uuid.UUID(int=0x7020), Index=0, Name="M0")
+        g_m2 = types.SimpleNamespace(Id=uuid.UUID(int=0x7022), Index=2, Name="M2")
+        g_m3 = types.SimpleNamespace(Id=uuid.UUID(int=0x7023), Index=3, Name="M3")
+        mid_p2 = self.tools.ApplicationReader(
+            _app(SparseGroupTable([g_m0, g_m2, g_m3]), []), "test-1"
+        ).read("narwhal.groups", {"offset": 2, "limit": 1})
+        self.assertEqual((mid_p2["groups"][0]["group_id"], mid_p2["groups"][0]["index"]),
+                         (str(g_m3.Id), 3))
+
         # 4. Bad arguments & invalid group IDs fail closed
         for bad_args in ({}, {"offset": 0}, {"offset": 0, "limit": 0}, {"offset": 0, "limit": 33},
                          {"offset": 10_001, "limit": 1}, {"offset": False, "limit": 1},
@@ -325,6 +357,49 @@ class GroupDiscoveryTests(unittest.TestCase):
             0, 32, 2, 3, group_rows, object_rows, library_path=self.library_path)
         self.assertEqual(rust_page, host_page)
 
+        # Verify WorkspaceSnapshots.ready() path through ApplicationReader on sparse offset > 0
+        # (both without FindIndex, exercising prefix probing, and with FindIndex).
+        class SparseNoFindIndex:
+            def __init__(self, items):
+                self._items = items
+
+            def __len__(self):
+                return len(self._items)
+
+            def __iter__(self):
+                return iter(self._items)
+
+            def __getitem__(self, idx):
+                for g in self._items:
+                    if g.Index == idx:
+                        return g
+                raise IndexError("deleted group slot")
+
+        class SparseWithFindIndex(SparseNoFindIndex):
+            def FindIndex(self, idx):
+                return self[idx]
+
+        s1 = types.SimpleNamespace(Id=uuid.UUID(int=0x7301), Index=1, Name="FFIS1")
+        s2 = types.SimpleNamespace(Id=uuid.UUID(int=0x7302), Index=2, Name="FFIS2")
+        s_objs = [_member(uuid.UUID(int=0x7401), [1]), _member(uuid.UUID(int=0x7402), [2])]
+        orig_ws_groups = self.ai.workspace_groups
+        with patch.object(
+            self.ai, "workspace_groups",
+            side_effect=lambda *a, **kw: orig_ws_groups(*a, library_path=self.library_path, **kw),
+        ):
+            for table_cls in (SparseNoFindIndex, SparseWithFindIndex):
+                ffi_reader = self.tools.ApplicationReader(
+                    _app(table_cls([s1, s2]), s_objs), "test-sparse-ffi"
+                )
+                with patch.object(ffi_reader._snapshots, "ready", return_value=True), \
+                     patch.object(ffi_reader._snapshots, "current", return_value=True):
+                    fp1 = ffi_reader.read("narwhal.groups", {"offset": 1, "limit": 1})
+                    self.assertEqual(
+                        (fp1["groups"][0]["group_id"], fp1["groups"][0]["index"], fp1["next_offset"]),
+                        (str(s2.Id), 2, None),
+                    )
+                    self.assertEqual(fp1["groups"][0]["member_object_ids"], [str(uuid.UUID(int=0x7402))])
+
         # Verify catalog op from native DLL matches expected 10-read tool surface
         raw = json.dumps({"op": "catalog"}).encode("utf-8")
         lib = self.ai._load_workflow_library(self.library_path)
@@ -346,6 +421,7 @@ MUTATIONS = (
     ("group missing object counted", 'buckets[gi]["missing"] += 1', 'buckets[gi]["ids"].append(NIL_UUID)'),
     ("group name length bound", "return value[:MAX_NAME]", "return value"),
     ("group page byte budget", "if max_bytes is not None and size + cost > max_bytes:", "if False:"),
+    ("group sparse offset prefix check", "if offset > 0 and not isinstance(groups_table, (list, tuple)):", "if False:"),
 )
 
 

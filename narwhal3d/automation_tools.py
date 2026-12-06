@@ -341,6 +341,23 @@ class ApplicationReader:
         raw_index = getattr(group, "Index", None)
         return raw_index if type(raw_index) is int and raw_index >= 0 else fallback_index
 
+    def _verify_dense_group_slot(self, groups_table, index):
+        group = groups_table[index]
+        if group is None or self._group_table_index(group, index) != index:
+            raise _SparseGroupTable
+        return group
+
+    def _assert_dense_group_prefix(self, groups_table, offset):
+        # Real native group tables expose FindIndex and may have deleted holes
+        # anywhere before offset; verify index 0 and offset - 1 before trusting
+        # groups_table[offset..] on mock/unmarked tables as ordinal positions.
+        if callable(getattr(groups_table, "FindIndex", None)):
+            raise _SparseGroupTable
+        if offset > 0 and not isinstance(groups_table, (list, tuple)):
+            self._verify_dense_group_slot(groups_table, 0)
+            if offset > 1:
+                self._verify_dense_group_slot(groups_table, offset - 1)
+
     def _read_sparse_group_page(self, groups_table, offset, limit):
         try:
             return list(itertools.islice(groups_table, offset, offset + limit))
@@ -365,11 +382,9 @@ class ApplicationReader:
             rows_iter = []
             if offset < end_bound:
                 try:
+                    self._assert_dense_group_prefix(groups_table, offset)
                     for index in range(offset, end_bound):
-                        group = groups_table[index]
-                        if group is None or self._group_table_index(group, index) != index:
-                            raise _SparseGroupTable
-                        rows_iter.append((index, group))
+                        rows_iter.append((index, self._verify_dense_group_slot(groups_table, index)))
                 except (_SparseGroupTable, IndexError):
                     sparse_groups = self._read_sparse_group_page(groups_table, offset, limit)
                     rows_iter = [
@@ -401,9 +416,6 @@ class ApplicationReader:
                 raise ReadError("application_unavailable")
             return result
 
-        if offset < end_bound:
-            buckets = self._collect_group_memberships(objects, range(offset, end_bound))
-
         def build_entry(group, group_index, seen_group_ids, active_buckets):
             gid = self._group_id(group)
             if gid in seen_group_ids:
@@ -423,6 +435,11 @@ class ApplicationReader:
             }
 
         seen_group_ids = set()
+        if offset >= end_bound:
+            return self._page(
+                groups_table, "groups", arguments,
+                lambda g: g, max_bytes=MAX_GROUP_PAGE_BYTES)
+
         slot = itertools.count(offset)
 
         def describe_dense(group):
@@ -432,6 +449,8 @@ class ApplicationReader:
             return build_entry(group, index, seen_group_ids, buckets)
 
         try:
+            self._assert_dense_group_prefix(groups_table, offset)
+            buckets = self._collect_group_memberships(objects, range(offset, end_bound))
             return self._page(
                 groups_table, "groups", arguments, describe_dense, max_bytes=MAX_GROUP_PAGE_BYTES)
         except (_SparseGroupTable, IndexError):
@@ -440,10 +459,7 @@ class ApplicationReader:
                 self._group_table_index(g, offset + pos)
                 for pos, g in enumerate(sparse_groups)
             ]
-            sparse_buckets = (
-                self._collect_group_memberships(objects, sparse_indices)
-                if offset < end_bound else {}
-            )
+            sparse_buckets = self._collect_group_memberships(objects, sparse_indices)
 
             class _SparseSlice:
                 def __len__(self_inner):

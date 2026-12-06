@@ -269,7 +269,7 @@ class ResponsesWire:
 
 
 def tool_arguments(tool):
-    return {"offset": 0, "limit": 32} if tool in ("narwhal_layers", "narwhal_objects") else {}
+    return {"offset": 0, "limit": 32} if tool in ("narwhal_layers", "narwhal_objects", "narwhal_groups") else {}
 
 
 def provider_class():
