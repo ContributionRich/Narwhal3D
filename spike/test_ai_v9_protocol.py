@@ -223,6 +223,11 @@ class Protocol(unittest.TestCase):
 
 if __name__ == '__main__':
     import sys
+    if '--library' in sys.argv:
+        idx = sys.argv.index('--library')
+        LIBRARY = Path(sys.argv[idx + 1]).resolve()
+        life.LIBRARY = LIBRARY
+        del sys.argv[idx:idx + 2]
     if '--adverse-mutation' in sys.argv:
         import inspect
         import textwrap
@@ -230,10 +235,15 @@ if __name__ == '__main__':
         sys.argv.remove('--adverse-mutation')
         source = textwrap.dedent(inspect.getsource(life.base.http.send_turn))
         assert source.count('if cancel_event.is_set():') == 5
+        native_source = textwrap.dedent(inspect.getsource(life.base.http.send_turn_native))
+        assert native_source.count('prepared.cancel_event.is_set()') == 2
         namespace = dict(life.base.http.__dict__)
         exec(compile(source.replace('if cancel_event.is_set():', 'if False:'),
                      '<private-http-cancellation-mutant>', 'exec'), namespace)
-        with patch.object(life.base.http, 'send_turn', namespace['send_turn']):
+        exec(compile(native_source.replace('prepared.cancel_event.is_set()', 'False'),
+                     '<private-native-http-cancellation-mutant>', 'exec'), namespace)
+        with patch.object(life.base.http, 'send_turn', namespace['send_turn']), \
+             patch.object(life.base.http, 'send_turn_native', namespace['send_turn_native']):
             red = unittest.TestResult()
             Protocol('test_loopback_http_error_eof_and_cancel_retire_turn_without_secret_echo').run(red)
             assert len(red.failures) == 4 and not red.errors, (red.failures, red.errors)
