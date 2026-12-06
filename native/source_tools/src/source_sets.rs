@@ -263,6 +263,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/surface_offset.rs",
             "native/pure_core/src/svgpath.rs",
             "native/pure_core/src/tween.rs",
+            "native/pure_core/src/user_text_policy.rs",
             "native/pure_core/src/vector_export.rs",
             "scripts/check_pure_core.py",
             "spike/test_catenary.py",

@@ -13745,17 +13745,128 @@ class SetUserTextCmd(Command):
                     default="Attributes",
                     help="Attributes: the object's attribute user text."),
     )
+    _OBJECT_USER_TEXT_QUALIFIED = False
+
+    @classmethod
+    def _object_attach_qualified(cls):
+        return bool(cls._OBJECT_USER_TEXT_QUALIFIED)
+
+    @staticmethod
+    def _native_metadata():
+        from . import native_metadata
+        return native_metadata
+
+    @staticmethod
+    def _is_object_locked(ctx, obj):
+        if obj is None:
+            return False
+        attrs = getattr(obj, "Attributes", None)
+        if attrs is None:
+            return False
+        if getattr(attrs, "Mode", None) == r3.ObjectMode.Locked:
+            return True
+        model = getattr(ctx, "model", None)
+        file = getattr(model, "file", None) if model is not None else None
+        layers = getattr(file, "Layers", None) if file is not None else None
+        layer_index = getattr(attrs, "LayerIndex", None)
+        if layers is not None and isinstance(layer_index, int) and 0 <= layer_index < len(layers):
+            layer = layers[layer_index]
+            if getattr(layer, "Locked", False) or getattr(layer, "IsLocked", False):
+                return True
+        return False
+
+    @staticmethod
+    def _is_proxy_only_geometry(obj):
+        if obj is None:
+            return False
+        geom = getattr(obj, "Geometry", None)
+        if geom is None:
+            return True
+        from . import kernel
+        if kernel.representation_of(geom) == kernel.ANALYTIC_MASTER:
+            return True
+        if kernel.master_of(geom) is not None or kernel.master_key_of(geom) is not None:
+            return True
+        getter = getattr(geom, "GetUserString", None)
+        if callable(getter):
+            try:
+                if getter(kernel.DOCUMENT_FORM_KEY) == "triangulated":
+                    return True
+            except Exception:  # noqa: BLE001
+                return True
+        return False
 
     def on_option_set(self, option, value, ctx):
         if option.name == "AttachTo" and value != "Attributes":
-            self.opt["AttachTo"] = "Attributes"
-            return "SetUserText: AttachTo=Object is not implemented yet", False
+            if not self._object_attach_qualified():
+                # Keep AttachTo="Object" rather than silently falling back to Attributes;
+                # execute() also enforces native refusal without touching Attributes.
+                return ("SetUserText: AttachTo=Object is not implemented yet "
+                        "(geometry metadata SDK probes unqualified)", False)
+            return None
         return super().on_option_set(option, value, ctx)
+
+    def _execute_object_attach(self, ctx: NarwhalContext, name, key: str, value: str):
+        native_meta = self._native_metadata()
+        obj = _attribute_object(ctx, name)
+        geom = getattr(obj, "Geometry", None) if obj is not None else None
+        removing = value == '""'
+        new = "" if removing else value
+        old = None
+        if geom is not None:
+            getter = getattr(geom, "GetUserString", None)
+            if callable(getter):
+                old = getter(key)
+        decision = native_meta.qualify_object_user_text(
+            attach_to=native_meta.ATTACH_OBJECT,
+            key=key,
+            sdk_qualified=self._object_attach_qualified(),
+            object_found=obj is not None,
+            object_locked=self._is_object_locked(ctx, obj),
+            proxy_only=self._is_proxy_only_geometry(obj),
+            removing=removing,
+            has_existing=bool(old),
+            same_value=(old or "") == new,
+        )
+        if decision == native_meta.DECISION_NOOP_UNCHANGED:
+            return (f"SetUserText: {key!r} is unchanged", True)
+        if decision not in (native_meta.DECISION_ALLOW_SET, native_meta.DECISION_ALLOW_REMOVE):
+            return native_meta.user_text_refusal_message(
+                decision, key=key, object_name=name or ""), True
+        setter = getattr(geom, "SetUserString", None)
+        getter = getattr(geom, "GetUserString", None)
+        if not callable(setter) or not callable(getter):
+            return f"SetUserText: {name!r} geometry does not support user text", True
+        prior = getter(key)
+        mutated = False
+        try:
+            ctx.note_change(self.name)
+            ok = setter(key, new)
+            mutated = True
+            actual = getter(key)
+            if ok is False or (actual or "") != new:
+                raise RuntimeError("geometry SetUserString did not persist expected value")
+        except Exception as exc:  # noqa: BLE001 -- explicit rollback on SDK/undo fault
+            if mutated:
+                try:
+                    setter(key, prior if prior is not None else "")
+                except Exception:  # noqa: BLE001
+                    pass
+            undo_stack = getattr(ctx, "undo", None)
+            if undo_stack is not None and getattr(undo_stack, "recording", False):
+                undo_stack.abandon()
+            return (f"SetUserText: failed to update geometry user text on {name!r} "
+                    f"({exc}); rolled back", True)
+        if removing:
+            return f"SetUserText: removed {key!r} from {name} geometry", True
+        return f"SetUserText: set {key!r} on {name} geometry", True
 
     def execute(self, ctx: NarwhalContext):
         name = self.args[0] if self.args else None
         key = self.args[1] if len(self.args) > 1 else ""
         value = self.args[2] if len(self.args) > 2 else ""
+        if self.opt.get("AttachTo", "Attributes") != "Attributes":
+            return self._execute_object_attach(ctx, name, key, value)
         obj = _attribute_object(ctx, name)
         if obj is None:
             return f"SetUserText: no object named {name!r}", True

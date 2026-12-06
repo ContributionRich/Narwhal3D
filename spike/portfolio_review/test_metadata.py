@@ -152,6 +152,109 @@ class MetadataTests(unittest.TestCase):
             with patch.object(native, "_bindings", return_value=(None, None, broken)):
                 self.assertIsNone(native.widths_from_text("abc"))
 
+    def test_user_text_policy_native_exports_and_refusals(self):
+        before = native.status()["calls"]["user_text"]
+        self.assertEqual(native.classify_user_text_key("Material"), native.KEY_ALLOWED)
+        self.assertEqual(native.classify_user_text_key(".hidden"), native.KEY_ALLOWED)
+        self.assertEqual(native.classify_user_text_key("Part:Code"), native.KEY_ALLOWED)
+        self.assertEqual(native.classify_user_text_key(""), native.KEY_EMPTY)
+        self.assertEqual(native.classify_user_text_key("  \t "), native.KEY_WHITESPACE_ONLY)
+        self.assertEqual(native.classify_user_text_key("bad\0key"), native.KEY_NUL_BYTE)
+        self.assertEqual(native.classify_user_text_key("Narwhal3D:Recipe"), native.KEY_RESERVED_RECIPE)
+        self.assertEqual(native.classify_user_text_key(" narwhal3d:recipe "), native.KEY_RESERVED_RECIPE)
+        for master_key in (
+            "Narwhal3D:KernelShape",
+            "Narwhal3D:Representation",
+            "Narwhal3D:DocumentForm",
+            "Narwhal3D:NativeMasterSHA256",
+        ):
+            self.assertEqual(native.classify_user_text_key(master_key), native.KEY_RESERVED_MASTER, master_key)
+        for identity_key in (
+            "Narwhal3D:Picture",
+            "Narwhal3D:LibraryPicture",
+            "Narwhal3D:Cage",
+            "Narwhal3D:SnapFeature",
+            "NarwhalAI.Batch",
+            "NarwhalAI.Component",
+        ):
+            self.assertEqual(native.classify_user_text_key(identity_key), native.KEY_RESERVED_IDENTITY, identity_key)
+
+        self.assertEqual(
+            native.qualify_object_user_text(
+                attach_to=native.ATTACH_OBJECT, key="Material", object_found=False,
+            ),
+            native.DECISION_REFUSE_MISSING_OBJECT,
+        )
+        self.assertEqual(
+            native.qualify_object_user_text(
+                attach_to=native.ATTACH_OBJECT, key="Narwhal3D:Recipe", object_found=True, sdk_qualified=True,
+            ),
+            native.DECISION_REFUSE_RESERVED_RECIPE_KEY,
+        )
+        self.assertEqual(
+            native.qualify_object_user_text(
+                attach_to=native.ATTACH_OBJECT, key="Narwhal3D:KernelShape", object_found=True, sdk_qualified=True,
+            ),
+            native.DECISION_REFUSE_RESERVED_MASTER_KEY,
+        )
+        self.assertEqual(
+            native.qualify_object_user_text(
+                attach_to=native.ATTACH_OBJECT, key="NarwhalAI.Batch", object_found=True, sdk_qualified=True,
+            ),
+            native.DECISION_REFUSE_RESERVED_IDENTITY_KEY,
+        )
+        self.assertEqual(
+            native.qualify_object_user_text(
+                attach_to=native.ATTACH_OBJECT, key="Material", object_found=True, object_locked=True, sdk_qualified=True,
+            ),
+            native.DECISION_REFUSE_LOCKED_OBJECT,
+        )
+        self.assertEqual(
+            native.qualify_object_user_text(
+                attach_to=native.ATTACH_OBJECT, key="Material", object_found=True, proxy_only=True, sdk_qualified=True,
+            ),
+            native.DECISION_REFUSE_PROXY_ONLY,
+        )
+        self.assertEqual(
+            native.qualify_object_user_text(
+                attach_to=native.ATTACH_OBJECT, key="Material", object_found=True, sdk_qualified=False,
+            ),
+            native.DECISION_REFUSE_SDK_UNQUALIFIED,
+        )
+        self.assertEqual(
+            native.qualify_object_user_text(
+                attach_to=native.ATTACH_OBJECT, key="Material", object_found=True, sdk_qualified=True,
+            ),
+            native.DECISION_ALLOW_SET,
+        )
+        self.assertEqual(
+            native.qualify_object_user_text(
+                attach_to=native.ATTACH_OBJECT, key="Material", object_found=True, sdk_qualified=True,
+                removing=True, has_existing=True,
+            ),
+            native.DECISION_ALLOW_REMOVE,
+        )
+        self.assertEqual(
+            native.qualify_object_user_text(
+                attach_to=native.ATTACH_OBJECT, key="Material", object_found=True, sdk_qualified=True,
+                removing=True, has_existing=False,
+            ),
+            native.DECISION_NOOP_UNCHANGED,
+        )
+        after = native.status()["calls"]["user_text"]
+        self.assertGreater(after, before)
+
+        with patch.object(native, "_user_text_bindings", return_value=(None, None, None)):
+            with self.assertRaises(RuntimeError):
+                native.classify_user_text_key("Material")
+            with self.assertRaises(RuntimeError):
+                native.qualify_object_user_text(attach_to=native.ATTACH_OBJECT, key="Material", object_found=True)
+        with patch.object(native, "_user_text_bindings", return_value=(None, lambda *_: 9999, lambda *_: 9999)):
+            with self.assertRaises(RuntimeError):
+                native.classify_user_text_key("Material")
+            with self.assertRaises(RuntimeError):
+                native.qualify_object_user_text(attach_to=native.ATTACH_OBJECT, key="Material", object_found=True)
+
 
 def median_ns(function, loops):
     rounds = []

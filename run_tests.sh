@@ -602,6 +602,7 @@ PURE_SUITES=(
     spike/test_document_user_text.py
     spike/test_set_document_user_text.py
     spike/test_get_document_user_text.py
+    spike/test_set_user_text_object.py
     spike/review_v4/test_document_import.py
     spike/test_sessionlog.py
     spike/test_bugreport.py

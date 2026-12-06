@@ -1,5 +1,5 @@
 //! Stateless bridges for reviewed metadata ports. Caller-owned buffers only.
-use crate::{aci_colors, checked_slice, checked_slice_mut, printwidths};
+use crate::{aci_colors, checked_slice, checked_slice_mut, printwidths, user_text_policy};
 const MAX_INPUT: usize = 1024 * 1024;
 const MAX_OUTPUT: usize = 64 * 1024 * 1024;
 
@@ -63,6 +63,57 @@ pub unsafe extern "C" fn narwhal_pure_core_printwidths(
     }
     out[..size].copy_from_slice(&encoded);
     0
+}
+
+unsafe fn utf8_key<'a>(key: *const u8, length: usize) -> Option<&'a str> {
+    if length > MAX_INPUT {
+        return None;
+    }
+    let slice = unsafe { checked_slice(key, length) }?;
+    std::str::from_utf8(slice).ok()
+}
+
+/// Stable ABI version for the user-text policy exports.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub extern "C" fn narwhal_pure_core_user_text_policy_abi() -> u32 {
+    user_text_policy::USER_TEXT_POLICY_ABI_VERSION
+}
+
+/// Classify a UTF-8 user-text key against reserved internal recipe/master/identity namespaces.
+/// Returns a `KEY_*` constant on success, or `-1` on invalid pointer/length/UTF-8.
+///
+/// # Safety
+/// For non-zero `length`, `key` must point to `length` readable UTF-8 bytes.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_classify_user_text_key(
+    key: *const u8,
+    length: usize,
+) -> i32 {
+    let Some(key_str) = (unsafe { utf8_key(key, length) }) else {
+        return -1;
+    };
+    user_text_policy::classify_key(key_str)
+}
+
+/// Evaluate `SetUserText` attach policy for a UTF-8 key and caller-supplied state `flags`.
+/// Returns a `DECISION_*` code on success, or `-1` on ABI error (invalid pointer/UTF-8/flags).
+///
+/// # Safety
+/// For non-zero `length`, `key` must point to `length` readable UTF-8 bytes.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_qualify_object_user_text(
+    attach_to: u32,
+    flags: u32,
+    key: *const u8,
+    length: usize,
+) -> i32 {
+    let Some(key_str) = (unsafe { utf8_key(key, length) }) else {
+        return -1;
+    };
+    match user_text_policy::qualify_write(attach_to, flags, key_str) {
+        Ok(decision) => decision,
+        Err(code) => code,
+    }
 }
 
 #[cfg(test)]
@@ -132,6 +183,64 @@ mod tests {
                     buffer.as_mut_ptr(),
                     buffer.len(),
                     std::ptr::null_mut()
+                ),
+                -1
+            );
+        }
+    }
+    #[test]
+    fn user_text_policy_abi_checks_utf8_bounds_and_decisions() {
+        assert_eq!(narwhal_pure_core_user_text_policy_abi(), 1);
+        unsafe {
+            assert_eq!(
+                narwhal_pure_core_classify_user_text_key(std::ptr::null(), 0),
+                user_text_policy::KEY_EMPTY
+            );
+            assert_eq!(
+                narwhal_pure_core_classify_user_text_key(std::ptr::null(), 1),
+                -1
+            );
+            assert_eq!(
+                narwhal_pure_core_classify_user_text_key([0xff].as_ptr(), 1),
+                -1
+            );
+            let recipe = b"Narwhal3D:Recipe";
+            assert_eq!(
+                narwhal_pure_core_classify_user_text_key(recipe.as_ptr(), recipe.len()),
+                user_text_policy::KEY_RESERVED_RECIPE
+            );
+            let nul_key = b"a\0b";
+            assert_eq!(
+                narwhal_pure_core_classify_user_text_key(nul_key.as_ptr(), nul_key.len()),
+                user_text_policy::KEY_NUL_BYTE
+            );
+            let user_key = b"Material";
+            assert_eq!(
+                narwhal_pure_core_qualify_object_user_text(
+                    user_text_policy::ATTACH_OBJECT,
+                    user_text_policy::FLAG_OBJECT_FOUND,
+                    user_key.as_ptr(),
+                    user_key.len(),
+                ),
+                user_text_policy::DECISION_REFUSE_SDK_UNQUALIFIED
+            );
+            assert_eq!(
+                narwhal_pure_core_qualify_object_user_text(
+                    user_text_policy::ATTACH_OBJECT,
+                    user_text_policy::FLAG_OBJECT_FOUND
+                        | user_text_policy::FLAG_SDK_QUALIFIED
+                        | user_text_policy::FLAG_PROXY_ONLY,
+                    user_key.as_ptr(),
+                    user_key.len(),
+                ),
+                user_text_policy::DECISION_REFUSE_PROXY_ONLY
+            );
+            assert_eq!(
+                narwhal_pure_core_qualify_object_user_text(
+                    user_text_policy::ATTACH_OBJECT,
+                    1 << 30,
+                    user_key.as_ptr(),
+                    user_key.len(),
                 ),
                 -1
             );

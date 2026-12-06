@@ -75,6 +75,7 @@ pub mod svgpath;
 pub mod tween;
 pub mod unit_ops;
 pub mod unitformat;
+pub mod user_text_policy;
 pub mod vector_export;
 
 use std::mem::{align_of, size_of};
