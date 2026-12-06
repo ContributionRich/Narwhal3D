@@ -93,6 +93,8 @@ UI_CORE_EXPORTS = (
     "narwhal_transcript_abi", "narwhal_transcript_apply", "narwhal_transcript_capabilities",
     "narwhal_transcript_close", "narwhal_transcript_read", "narwhal_transcript_release",
     "narwhal_transcript_stats",
+    "narwhal_ui_cmdbar_abi", "narwhal_ui_cmdbar_apply",
+    "narwhal_ui_cmdbar_hit", "narwhal_ui_cmdbar_read",
     "narwhal_ui_content_abi", "narwhal_ui_content_read",
     "narwhal_ui_glyph_abi", "narwhal_ui_glyph_batch", "narwhal_ui_glyph_bounds",
     "narwhal_ui_modal_abi", "narwhal_ui_modal_guard", "narwhal_ui_modal_plan",
@@ -112,6 +114,7 @@ UI_CORE_REQUIRED_SOURCE = (
     'src/content.rs',
     'src/routing.rs', 'src/routing_ffi.rs', 'src/routing_tests.rs', 'src/modal_ffi.rs',
     'src/glyphs.rs', 'src/glyphs_ffi.rs',
+    'src/cmdbar.rs', 'src/cmdbar_ffi.rs', 'src/cmdbar_tests.rs',
     'src/content_data/content.json',
     'tests/content13.rs',
     'tests/content13_host.rs',
@@ -278,6 +281,10 @@ lib.narwhal_ui_glyph_abi.argtypes = []
 lib.narwhal_ui_glyph_abi.restype = c.c_uint32
 if lib.narwhal_ui_glyph_abi() != 1:
     raise RuntimeError("ui-core glyph ABI mismatch")
+lib.narwhal_ui_cmdbar_abi.argtypes = []
+lib.narwhal_ui_cmdbar_abi.restype = c.c_uint32
+if lib.narwhal_ui_cmdbar_abi() != 1:
+    raise RuntimeError("ui-core cmdbar ABI mismatch")
 print(json.dumps(result, sort_keys=True))
 '''
 

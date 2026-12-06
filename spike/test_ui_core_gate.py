@@ -30,7 +30,10 @@ EXPORTS = ('narwhal_editor_abi', 'narwhal_editor_close', 'narwhal_editor_edit', 
            'narwhal_popup_hit', 'narwhal_popup_panel', 'narwhal_popup_rows',
            'narwhal_transcript_abi', 'narwhal_transcript_apply', 'narwhal_transcript_capabilities',
            'narwhal_transcript_close', 'narwhal_transcript_read', 'narwhal_transcript_release',
-           'narwhal_transcript_stats', 'narwhal_ui_content_abi', 'narwhal_ui_content_read',
+           'narwhal_transcript_stats',
+           'narwhal_ui_cmdbar_abi', 'narwhal_ui_cmdbar_apply',
+           'narwhal_ui_cmdbar_hit', 'narwhal_ui_cmdbar_read',
+           'narwhal_ui_content_abi', 'narwhal_ui_content_read',
            'narwhal_ui_glyph_abi', 'narwhal_ui_glyph_batch', 'narwhal_ui_glyph_bounds',
            'narwhal_ui_modal_abi', 'narwhal_ui_modal_guard', 'narwhal_ui_modal_plan',
            'narwhal_ui_route_abi', 'narwhal_ui_route_console')
@@ -63,6 +66,7 @@ def fake_library(editor=1, popup=1, size=88, missing=(), read_status=0, close_st
     add_transcript_fixture(lib, transcript, capabilities, request_bytes, reply_bytes, transcript_fault)
     add_content_fixture(lib)
     lib.narwhal_ui_glyph_abi = lambda: 1
+    lib.narwhal_ui_cmdbar_abi = lambda: 1
     for name in missing:
         delattr(lib, name)
     return lib
@@ -213,7 +217,7 @@ class GateTests(unittest.TestCase):
     def test_inventory_complete_and_ignores_only_build_caches(self):
         with self.fixture() as f:
             before = f.gate.source_inventory(f.root)
-            self.assertEqual(len(before), 50)
+            self.assertEqual(len(before), 53)
             for name in ('EXTRA.md', 'EXTRA2.md', 'extra_generator.py', 'src/extra_tests.rs'):
                 (f.crate / name).write_text('input')
             after = f.gate.source_inventory(f.root)

@@ -54,7 +54,12 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
 
 const COMPLETENESS_SOURCES: &[&str] = &[
     "docs/UI_DESIGNER_BUNDLE.md",
+    "narwhal3d/native_cmdbar.py",
     "narwhal3d/native_ui_content.py",
+    "native/ui_core/src/cmdbar.rs",
+    "native/ui_core/src/cmdbar_ffi.rs",
+    "native/ui_core/src/cmdbar_tests.rs",
+    "spike/test_ui_cmdbar_layout.py",
     "native/automation_test_driver/README.md",
     "native/automation_test_driver/tests/cli.rs",
     "native/automation_test_driver/tests/registration.rs",

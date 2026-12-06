@@ -177,6 +177,51 @@ uint32_t narwhal_ui_glyph_bounds(const NarwhalGlyphPoint *vertices,
     size_t vertex_count, double *out_bounds, size_t out_len,
     uint32_t *out_nonempty);
 
+/* Command-bar layout ABI 1 (#212): bounded command-bar layout and immutable
+ * revisioned draw/hit-test snapshots. Host text measurements remain explicit
+ * caller-supplied widths until font-metric qualification (#213 / S11).
+ * Request=128 bytes, Reply=120 bytes, Segment=24 bytes, Item=80 bytes, Hit=56 bytes.
+ * apply op: 0=create+publish (handle==0), 1=publish (handle!=0), 2=destroy.
+ * Status: 0 OK, 1 bad descriptor/pointer/size/argument, 2 stale handle/revision,
+ * 3 bound/range, 4 poisoned registry. */
+typedef struct NarwhalCmdbarRequest {
+    uint32_t op, flags;
+    double width, height, scale, line_h, pad_x, pad_y, top_inset;
+    uint64_t history_count, scroll_offset, max_completions;
+    double prompt_x_offset, input_x, selection_x0, selection_x1, caret_x;
+} NarwhalCmdbarRequest;
+typedef struct NarwhalCmdbarSegment {
+    double width;
+    int64_t option_index;
+    uint32_t flags, reserved;
+} NarwhalCmdbarSegment;
+typedef struct NarwhalCmdbarReply {
+    uint64_t handle, revision, item_count, max_history, visible_history;
+    uint64_t scroll_offset, max_scroll, visible_completions;
+    double prompt_y, clip_rect[4], effective_line_h, effective_scale;
+} NarwhalCmdbarReply;
+typedef struct NarwhalCmdbarItem {
+    uint32_t kind, flags;
+    int64_t index;
+    double rect[4], unclipped_rect[4];
+} NarwhalCmdbarItem;
+typedef struct NarwhalCmdbarHit {
+    uint32_t kind, flags;
+    int64_t index;
+    uint64_t item_index;
+    double rect[4];
+} NarwhalCmdbarHit;
+uint32_t narwhal_ui_cmdbar_abi(void);
+uint32_t narwhal_ui_cmdbar_apply(uint64_t handle,
+    const NarwhalCmdbarRequest *request, size_t request_bytes,
+    const NarwhalCmdbarSegment *segments, size_t segment_count,
+    const uint32_t *completion_flags, size_t completion_count,
+    NarwhalCmdbarReply *output, size_t output_bytes);
+uint32_t narwhal_ui_cmdbar_read(uint64_t handle, uint64_t revision,
+    size_t start, NarwhalCmdbarItem *output, size_t capacity, size_t *total);
+uint32_t narwhal_ui_cmdbar_hit(uint64_t handle, uint64_t revision,
+    double x, double y, NarwhalCmdbarHit *output, size_t output_bytes);
+
 #ifdef __cplusplus
 }
 #endif
