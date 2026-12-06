@@ -1,4 +1,4 @@
-"""Private inherited AF_UNIX stream channel; no listener, workers or auto-start.
+"""Private local stream channel (inherited AF_UNIX on Unix, authenticated loopback TCP on Windows); no listener, workers or auto-start.
 
 This is the minimal Blender-side framing/validation boundary for the Rust owner,
 not a second public protocol server. Frames include their terminating newline in

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""OURS: trusted Unix stdio launch of ONE new, visible, read-only MCP app.
+"""OURS: trusted stdio launch of ONE new, visible, read-only MCP app (inherited AF_UNIX on Unix, authenticated loopback TCP on Windows).
 
 Python only orchestrates processes/FDs and the normal Python bootstrap. All MCP
 framing, tools and security remain in the Rust server. No incoming bytes choose
@@ -327,7 +327,8 @@ def _bind_loopback_listener() -> tuple[socket.socket, str]:
 
 def _accept_authenticated_peer(listener: socket.socket, token: str, deadline: float,
                                app: subprocess.Popen[bytes] | None = None,
-                               check_abort=None) -> socket.socket | None:
+                               check_abort=None,
+                               peer_proc: subprocess.Popen[bytes] | None = None) -> socket.socket | None:
     """OURS: Accept ONE loopback peer with constant-time bearer token auth and close listener.
 
     Returns None if `check_abort()` signals an early client EOF/SIGINT cancel.
@@ -340,6 +341,8 @@ def _accept_authenticated_peer(listener: socket.socket, token: str, deadline: fl
                 return None
             if app is not None and app.poll() is not None:
                 raise LaunchError("private application exited; read session closed")
+            if peer_proc is not None and peer_proc.poll() is not None:
+                raise LaunchError("bridge authentication failed")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise LaunchError("application readiness timed out; check Main's bootstrap hook and UI readiness")
@@ -580,6 +583,7 @@ def _supervise_windows(runtime: Runtime, config: PrivateConfig, input_stream: Bi
         server_conn = _accept_authenticated_peer(
             server_listener, server_token, time.monotonic() + 5.0, app,
             check_abort=lambda: abort_code() is not None,
+            peer_proc=server,
         )
         server_listener = None
         if server_conn is None:
@@ -618,35 +622,47 @@ def _supervise_windows(runtime: Runtime, config: PrivateConfig, input_stream: Bi
             if app_conn in readable:
                 try:
                     chunk = app_conn.recv(min(4096, MAX_PENDING - len(to_server)))
+                except (BlockingIOError, InterruptedError):
+                    chunk = None
                 except OSError:
                     chunk = b""
-                if not chunk:
+                if chunk == b"":
                     return 0
-                to_server.extend(chunk)
+                if chunk:
+                    to_server.extend(chunk)
             if server_conn in readable:
                 try:
                     chunk = server_conn.recv(min(4096, MAX_PENDING - len(to_app)))
+                except (BlockingIOError, InterruptedError):
+                    chunk = None
                 except OSError:
                     chunk = b""
-                if not chunk:
+                if chunk == b"":
                     return server.poll() if server.poll() is not None else 0
-                to_app.extend(chunk)
+                if chunk:
+                    to_app.extend(chunk)
             if app_conn in writable and to_app:
                 try:
                     sent = app_conn.send(to_app[:4096])
+                except (BlockingIOError, InterruptedError):
+                    sent = None
                 except OSError:
                     return 0
                 if sent == 0:
                     return 0
-                del to_app[:sent]
+                if sent:
+                    del to_app[:sent]
             if server_conn in writable and to_server:
                 try:
                     sent = server_conn.send(to_server[:4096])
+                except (BlockingIOError, InterruptedError):
+                    sent = None
                 except OSError:
                     return 0
                 if sent == 0:
                     return 0
-                del to_server[:sent]
+                if sent:
+                    del to_server[:sent]
     finally:
         stop_event.set()
         with buf_cond:
