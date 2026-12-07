@@ -73,6 +73,7 @@ GEOMETRY_CORE_REQUIRED_SOURCE = (
     'cpp/occt_adapter.cpp',
     'cpp/preparation_adapter.inc',
     'cpp/recipe_adapter.inc',
+    'cpp/recipe_profiles.inc',
     'cpp/sweep_adapter.inc',
     'include/narwhal_geometry_core.h',
     'src/cap.rs',
@@ -84,6 +85,7 @@ GEOMETRY_CORE_REQUIRED_SOURCE = (
     'src/lib.rs',
     'src/preparation.rs',
     'src/recipe.rs',
+    'src/recipe_profiles.rs',
     'src/surfacing.rs',
 )
 

@@ -26,6 +26,7 @@ namespace {
 
 struct RecipeReplay {
   std::vector<TopoDS_Shape> stack;
+  std::vector<TopoDS_Wire> wires;  // serialized profile curves, built before their consumer
   std::string serialized;
 };
 

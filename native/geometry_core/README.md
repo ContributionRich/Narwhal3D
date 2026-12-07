@@ -475,7 +475,11 @@ raw-result fallback, similarity transforms through `gp_Trsf`, and non-uniform tr
 through `gp_GTrsf` with analytic face recognition at 1e-9.
 
 Native kinds today: `box`, `cylinder`, `sphere`, `cone`, `torus`, `truncated_cone`, `tube`,
-`boolean` (UNION/DIFFERENCE/INTERSECTION) and `native_master` (BinTools passthrough). Any
+`boolean` (UNION/DIFFERENCE/INTERSECTION), `native_master` (BinTools passthrough), and the
+curve-driven `extrusion` (untapered), `prism`, `revolve` and `planar_face`. Profiles
+(`src/recipe_profiles.rs`, `cpp/recipe_profiles.inc`) cover every serialized curve type:
+circle, trimmed-circle arc, line, polyline, rational NURBS (rhino3dm knots, optional exact G1
+kink splitting) and flat polycurves. Any
 other kind is refused by name with `-10`; it is never approximated.
 `spike/test_native_recipe_replay.py` requires byte-identical BinTools output against the
 Python kernel for every native case.

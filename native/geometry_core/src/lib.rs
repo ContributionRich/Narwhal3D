@@ -18,6 +18,7 @@ pub mod height_field;
 pub mod join;
 pub mod preparation;
 pub mod recipe;
+pub mod recipe_profiles;
 pub mod surfacing;
 
 pub const ABI_VERSION: u32 = 4;

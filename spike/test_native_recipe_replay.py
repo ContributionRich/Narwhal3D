@@ -36,6 +36,29 @@ def scale(x, y, z, t=(0.0, 0.0, 0.0)):
 BOX = {"kind": "box", "dx": 40.0, "dy": 30.0, "dz": 10.0}
 CYL = {"kind": "cylinder", "radius": 6.0, "height": 25.0, "xform": rot_z(0, (20.0, 15.0, -5.0))}
 
+S2 = math.sqrt(0.5)
+NURBS_CIRCLE = {"ctype": "nurbs", "degree": 2,
+                "poles": [[5, 0, 0], [5, 5, 0], [0, 5, 0], [-5, 5, 0], [-5, 0, 0], [-5, -5, 0],
+                          [0, -5, 0], [5, -5, 0], [5, 0, 0]],
+                "weights": [1, S2, 1, S2, 1, S2, 1, S2, 1],
+                "knots": [0, 0, 1, 1, 2, 2, 3, 3, 4, 4]}
+KINKED_SQUARE = {"ctype": "nurbs", "degree": 1, "extrusion_kinks": 1,
+                 "poles": [[0, 0, 0], [6, 0, 0], [6, 4, 0], [0, 4, 0], [0, 0, 0]],
+                 "knots": [0, 1, 2, 3, 4]}
+CIRCLE = {"ctype": "circle", "center": [0, 0, 0], "normal": [0, 0, 1], "radius": 3.0}
+ARC = {"ctype": "arc", "center": [0, 0, 0], "normal": [0, 0, 1], "xaxis": [1, 0, 0],
+       "radius": 4.0, "start": 0.0, "end": math.pi / 2}
+SLOT = {"ctype": "polycurve", "segments": [
+    {"ctype": "line", "a": [0, 0, 0], "b": [10, 0, 0]},
+    {"ctype": "arc", "center": [10, 2, 0], "normal": [0, 0, 1], "xaxis": [0, -1, 0],
+     "radius": 2.0, "start": 0.0, "end": math.pi},
+    {"ctype": "line", "a": [10, 4, 0], "b": [0, 4, 0]},
+    {"ctype": "line", "a": [0, 4, 0], "b": [0, 0, 0]}]}
+RECT = {"ctype": "polyline", "points": [[2, 0, 0], [4, 0, 0], [4, 0, 3], [2, 0, 3], [2, 0, 0]]}
+FACE_WITH_HOLE = {"kind": "planar_face", "loops": [
+    [{"ctype": "polyline", "points": [[-8, -8, 0], [8, -8, 0], [8, 8, 0], [-8, 8, 0], [-8, -8, 0]]}],
+    [CIRCLE]]}
+
 CASES = {
     "box": BOX,
     "cylinder": {"kind": "cylinder", "radius": 3.0, "height": 5.0},
@@ -60,6 +83,26 @@ CASES = {
     "sphere_minus_central_slab": {
         "kind": "boolean", "op": "DIFFERENCE", "a": {"kind": "sphere", "radius": 10.0},
         "b": {"kind": "box", "dx": 30.0, "dy": 30.0, "dz": 2.0, "xform": rot_z(0, (-15.0, -15.0, -1.0))}},
+    "extrude_circle": {"kind": "extrusion", "profile": CIRCLE, "dir": [0, 0, 5]},
+    "extrude_nurbs_circle": {"kind": "extrusion", "profile": NURBS_CIRCLE, "dir": [0, 0, 7]},
+    "extrude_kinked_square": {"kind": "extrusion", "profile": KINKED_SQUARE, "dir": [0, 0, 3],
+                              "solid": True},
+    "extrude_slot_both": {"kind": "extrusion", "profile": SLOT, "dir": [0, 0, 2], "both": True},
+    "extrude_open_arc_surface": {"kind": "extrusion", "profile": ARC, "dir": [0, 0, 4],
+                                 "solid": False},
+    "extrude_closed_surface_only": {"kind": "extrusion", "profile": CIRCLE, "dir": [1, 0, 4],
+                                    "solid": 0, "draft": 0},
+    "planar_face_with_hole": FACE_WITH_HOLE,
+    "prism_face_with_hole_both": {"kind": "prism", "a": FACE_WITH_HOLE, "dir": [0, 0, 3], "both": True},
+    "prism_boundary_only": {"kind": "prism", "a": FACE_WITH_HOLE, "dir": [0, 0, -3], "solid": False},
+    "revolve_rectangle_full": {"kind": "revolve", "profile": RECT, "origin": [0, 0, 0],
+                               "axis": [0, 0, 1], "angle": 360},
+    "revolve_arc_partial": {"kind": "revolve", "profile": ARC, "origin": [0, 0, 0],
+                            "axis": [1, 0, 0], "angle": -135.0},
+    "union_two_extruded_circles": {
+        "kind": "boolean", "op": "UNION",
+        "a": {"kind": "extrusion", "profile": CIRCLE, "dir": [0, 0, 5]},
+        "b": {"kind": "extrusion", "profile": dict(CIRCLE, center=[4, 0, 0]), "dir": [0, 0, 5]}},
     "nested_tree_with_outer_xform": {
         "kind": "boolean", "op": "DIFFERENCE",
         "a": {"kind": "boolean", "op": "UNION", "a": BOX,
@@ -112,6 +155,13 @@ class NativeRecipeReplay(unittest.TestCase):
         torus = K.shape_from_bytes(native(CASES["torus"]).data)
         self.assertEqual(K.face_types(torus), {"TORUS": 1})
         self.assertAlmostEqual(K.volume(torus), 2 * math.pi ** 2 * 5.0 * 1.25 ** 2, places=8)
+        slot = K.shape_from_bytes(native(CASES["extrude_kinked_square"]).data)
+        # Degree-1 B-spline sides extrude to exact surfaces of linear extrusion, one per kink.
+        self.assertEqual(K.face_types(slot), {"EXTRUSION": 4, "PLANE": 2})
+        self.assertAlmostEqual(K.volume(slot), 72.0, places=9)
+        ring = K.shape_from_bytes(native(CASES["revolve_rectangle_full"]).data)
+        self.assertTrue(K.is_airtight(ring))
+        self.assertAlmostEqual(K.volume(ring), math.pi * (16 - 4) * 3, places=8)
         tube = K.shape_from_bytes(native(CASES["tube"]).data)
         self.assertEqual(K.face_types(tube), {"CYLINDER": 2, "PLANE": 2})
         self.assertAlmostEqual(K.volume(tube), math.pi * 8.0 * (25.0 - 12.25), places=8)
@@ -121,7 +171,9 @@ class NativeRecipeReplay(unittest.TestCase):
 
     def test_unsupported_kinds_refused_by_name(self):
         profile = {"ctype": "circle", "center": [0, 0, 0], "normal": [0, 0, 1], "radius": 3.0}
-        for recipe, name in (({"kind": "extrusion", "profile": profile, "dir": [0, 0, 5]}, "extrusion"),
+        for recipe, name in (({"kind": "pipe", "rail": profile, "radius": 0.5}, "pipe"),
+                             ({"kind": "extrusion", "profile": profile, "dir": [0, 0, 5], "draft": 5.0},
+                              "extrusion"),
                              ({"kind": "boolean", "op": "UNION", "a": BOX,
                                "b": {"kind": "fillet", "a": BOX, "size": 1.0}}, "fillet")):
             result = native(recipe)

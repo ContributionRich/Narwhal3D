@@ -29,7 +29,11 @@ pub const NATIVE_KINDS: &[&str] = &[
     "box",
     "cone",
     "cylinder",
+    "extrusion",
     "native_master",
+    "planar_face",
+    "prism",
+    "revolve",
     "sphere",
     "torus",
     "truncated_cone",
@@ -76,14 +80,14 @@ pub struct Refusal {
     pub detail: String,
 }
 
-fn refuse(detail: impl Into<String>) -> Refusal {
+pub(crate) fn refuse(detail: impl Into<String>) -> Refusal {
     Refusal {
         code: ERROR_RECIPE_REFUSED,
         detail: detail.into(),
     }
 }
 
-struct Replay(*mut c_void);
+pub(crate) struct Replay(*mut c_void);
 
 impl Drop for Replay {
     fn drop(&mut self) {
@@ -103,7 +107,11 @@ impl Replay {
         Ok(Self(pointer))
     }
 
-    fn check(&self, status: i32, kind: &str) -> Result<(), Refusal> {
+    pub(crate) fn context(&self) -> *mut c_void {
+        self.0
+    }
+
+    pub(crate) fn check(&self, status: i32, kind: &str) -> Result<(), Refusal> {
         if status == ADAPTER_OK {
             return Ok(());
         }
@@ -373,6 +381,12 @@ fn eval(replay: &Replay, value: &Value, depth: usize) -> Result<(), Refusal> {
             let status = unsafe { narwhal_occt_adapter_replay_boolean(replay.0, op, 1) };
             replay.check(status, kind)?
         }
+        other if crate::recipe_profiles::eval_profile_kind(
+            replay,
+            other,
+            recipe,
+            &mut |operand| eval(replay, operand, depth + 1),
+        )? => {}
         other => {
             return Err(refuse(format!(
                 "no native recipe for {other:?} yet; natively rebuildable kinds are {}. Refused rather than approximated",
