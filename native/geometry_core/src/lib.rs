@@ -20,6 +20,7 @@ pub mod preparation;
 pub mod recipe;
 pub mod recipe_composite;
 pub mod recipe_profiles;
+pub mod step;
 pub mod surfacing;
 
 pub const ABI_VERSION: u32 = 4;
@@ -460,6 +461,7 @@ pub extern "C" fn narwhal_geometry_core_capabilities() -> u64 {
         | join::CAPABILITY
         | cap::CAPABILITY
         | recipe::CAPABILITY
+        | step::CAPABILITY
 }
 
 fn session_import_impl(input: *const u8, input_length: usize, output_handle: *mut u64) -> i32 {
@@ -1232,7 +1234,8 @@ mod tests {
     #[test]
     fn reports_version_capabilities_and_layouts() {
         assert_eq!(narwhal_geometry_core_abi_version(), 4);
-        assert_eq!(narwhal_geometry_core_capabilities(), 0b1111_1111_1111);
+        assert_eq!(narwhal_geometry_core_capabilities(), 0b1_1111_1111_1111);
+        assert_ne!(narwhal_geometry_core_capabilities() & step::CAPABILITY, 0);
         assert_ne!(narwhal_geometry_core_capabilities() & recipe::CAPABILITY, 0);
         assert_eq!(size_of::<surfacing::SweepReport>(), 48);
         assert_eq!(size_of::<NarwhalBrepInspectionV1>(), 136);

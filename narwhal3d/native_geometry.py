@@ -730,3 +730,40 @@ def replay_recipe(recipe_json, *, supervised=False):
             return MoveResult("ok", data=bytes(output), status=0)
         except (TypeError, ValueError, OverflowError, OSError) as exc:
             return MoveResult("error", detail=f"native recipe replay transport failed: {exc}")
+
+
+CAP_STEP_EXPORT = 1 << 12
+
+
+def step_export_available():
+    with _lock:
+        binding = _load_locked()
+        return (binding is not None
+                and bool(int(binding.library.narwhal_geometry_core_capabilities()) & CAP_STEP_EXPORT)
+                and hasattr(binding.library, "narwhal_geometry_core_step_export_v1"))
+
+
+def export_step(brep, unit="MM"):
+    """Exact BinTools bytes -> STEP file bytes (AsIs: analytic faces stay analytic)."""
+    with _lock:
+        if not step_export_available():
+            return MoveResult("unavailable", detail="native STEP export capability unavailable")
+        try:
+            data = bytes(brep)
+            if not data or len(data) > MAX_BUFFER_BYTES:
+                return MoveResult("error", status=-2, detail="STEP export input exceeds transport budget")
+            fn = _load_locked().library.narwhal_geometry_core_step_export_v1
+            fn.argtypes = [_ByteP, ctypes.c_size_t, ctypes.c_char_p, _ByteP, ctypes.c_size_t]
+            fn.restype = ctypes.c_int64
+            source = (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
+            name = str(unit).encode("ascii")
+            required = int(fn(source, len(data), name, None, 0))
+            if required <= 0 or required > MAX_BUFFER_BYTES:
+                return MoveResult("error", status=required, detail=f"native STEP export failed ({required})")
+            output = (ctypes.c_ubyte * required)()
+            written = int(fn(source, len(data), name, output, required))
+            if written != required:
+                return MoveResult("error", status=written, detail="native STEP output changed between passes")
+            return MoveResult("ok", data=bytes(output), status=0)
+        except (TypeError, ValueError, OverflowError, OSError, UnicodeEncodeError) as exc:
+            return MoveResult("error", detail=f"native STEP export transport failed: {exc}")

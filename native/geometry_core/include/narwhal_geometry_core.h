@@ -122,6 +122,13 @@ int32_t narwhal_geometry_core_verify_cap_v1(const uint8_t*, size_t, const uint8_
  * Returns the required size, or -10 for a malformed / not-yet-native recipe. */
 #define NARWHAL_GEOMETRY_CAPABILITY_RECIPE_REPLAY (UINT64_C(1) << 11)
 #define NARWHAL_GEOMETRY_ERROR_RECIPE_REFUSED INT64_C(-10)
+/* Capability bit 12. Exact BinTools -> STEP file bytes (STEPControl_AsIs, so analytic
+ * faces stay analytic) in `unit` (MM CM M KM INCH FT UM MI MIL UIN), declared and assumed;
+ * process-global unit statics are restored. Caller-owned two-pass output. */
+#define NARWHAL_GEOMETRY_CAPABILITY_STEP_EXPORT (UINT64_C(1) << 12)
+int64_t narwhal_geometry_core_step_export_v1(const uint8_t *brep, size_t length,
+                                             const char *unit, uint8_t *output,
+                                             size_t capacity);
 #define NARWHAL_GEOMETRY_REPLAY_FLAG_SUPERVISED UINT32_C(1)
 /* flags: SUPERVISED when the caller runs under a memory/time supervisor; exact Cap
  * closure (cap trees, tapered extrusions) is refused without it. */

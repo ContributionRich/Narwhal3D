@@ -490,3 +490,10 @@ are parsed with correct rounding (`serde_json` `float_roundtrip`), as Python's `
 other kind is refused by name with `-10`; it is never approximated.
 `spike/test_native_recipe_replay.py` requires byte-identical BinTools output against the
 Python kernel for every native case.
+
+## Native STEP export (capability bit 12)
+
+`narwhal_geometry_core_step_export_v1` writes exact BinTools input as a STEP file with
+`STEPControl_AsIs` (a drilled box keeps its `CYLINDRICAL_SURFACE`), declaring and assuming
+the given unit, and restores OCCT's process-global unit statics. It reproduces
+`occt_backend.export_step` byte for byte apart from the header timestamp.

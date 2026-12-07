@@ -299,5 +299,43 @@ class NativeRecipeReplay(unittest.TestCase):
         self.assertIn('"boolean"', failed.detail)
 
 
+class NativeStepExport(unittest.TestCase):
+    """Native STEP export writes the file occt_backend.export_step writes."""
+
+    @staticmethod
+    def normalized(data):
+        import re
+        return re.sub(rb"'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}'", b"'<time>'", data)
+
+    def test_identical_to_python_export(self):
+        import tempfile
+        if not native_geometry.step_export_available():
+            raise RuntimeError("native STEP export unavailable")
+        # Both engines export the same input: the master as it is stored and transported.
+        shapes = {name: K.shape_from_bytes(K.shape_to_bytes(K.from_recipe(CASES[name]), triangles=False))
+                  for name in
+                  ("difference", "torus", "nonuniform_cylinder", "union_two_extruded_circles",
+                   "extrude_open_arc_surface", "planar_face_with_hole", "prism_boundary_only")}
+        # Unit-static restoration is checked in Rust (step.rs): Python's OCP may load a
+        # different OCCT copy whose statics it cannot see.
+        for name, shape in shapes.items():
+            for unit in ("MM", "INCH", "M"):
+                with self.subTest(f"{name} {unit}"):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        path = str(Path(tmp) / "out.step")
+                        K.export_step(shape, path, unit)
+                        expected = Path(path).read_bytes()
+                    result = native_geometry.export_step(K.shape_to_bytes(shape, triangles=False), unit)
+                    self.assertTrue(result.ok, result.detail)
+                    self.assertEqual(self.normalized(result.data), self.normalized(expected))
+        drilled = native_geometry.export_step(K.shape_to_bytes(shapes["difference"], triangles=False))
+        self.assertIn(b"CYLINDRICAL_SURFACE", drilled.data)
+        inch = native_geometry.export_step(K.shape_to_bytes(K.from_recipe(BOX), triangles=False), "INCH")
+        self.assertIn(b"INCH", inch.data)
+        for bad in (("MM", b""), ("PARSEC", K.shape_to_bytes(K.from_recipe(BOX), triangles=False)),
+                    ("MM", b"not a brep")):
+            self.assertFalse(native_geometry.export_step(bad[1], bad[0]).ok, bad[0])
+
+
 if __name__ == "__main__":
     unittest.main()
