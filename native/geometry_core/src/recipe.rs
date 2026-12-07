@@ -27,12 +27,17 @@ pub const ANALYTIC_RECOGNITION_TOL: f64 = 1e-9;
 pub const NATIVE_KINDS: &[&str] = &[
     "boolean",
     "box",
+    "brep_data",
     "cap",
+    "chamfer",
     "cone",
     "cylinder",
     "edge_surface",
     "extrusion",
+    "face",
+    "fillet",
     "join_exact",
+    "local_move",
     "native_master",
     "pipe",
     "planar_face",
@@ -413,6 +418,12 @@ fn eval(replay: &Replay, value: &Value, depth: usize) -> Result<(), Refusal> {
             &mut |operand| eval(replay, operand, depth + 1),
         )? => {}
         other if crate::recipe_surfaces::eval_surface_kind(
+            replay,
+            other,
+            recipe,
+            &mut |operand| eval(replay, operand, depth + 1),
+        )? => {}
+        other if crate::recipe_bevels::eval_bevel_kind(
             replay,
             other,
             recipe,

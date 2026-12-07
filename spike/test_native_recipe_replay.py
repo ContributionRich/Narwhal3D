@@ -279,7 +279,7 @@ class NativeRecipeReplay(unittest.TestCase):
                              ({"kind": "extrusion", "profile": profile, "dir": [0, 0, 5], "draft": 5.0},
                               "extrusion"),
                              ({"kind": "boolean", "op": "UNION", "a": BOX,
-                               "b": {"kind": "fillet", "a": BOX, "size": 1.0}}, "fillet")):
+                               "b": {"kind": "fillet", "a": BOX, "size": -1.0}}, "fillet")):
             result = native(recipe)
             self.assertTrue(result.refused, result.kind)
             self.assertEqual(result.status, native_geometry.STATUS_RECIPE_REFUSED)

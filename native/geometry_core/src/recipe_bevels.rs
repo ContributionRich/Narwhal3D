@@ -1,0 +1,1382 @@
+//! Native recipe replay of the operand-modifying kinds: `fillet` / `chamfer` (uniform,
+//! explicit edges, selective edge targets and variable endpoint laws), `face`,
+//! `local_move` (through the in-process native edit session) and `brep_data`.
+//!
+//! Mirrors `occt_backend.from_recipe`'s branches, `bevel_edges`, `_set_bevel_laws`,
+//! `_local_tolerances`, `_local_resolve_target` and `shape_from_brep_data`. Rust owns the
+//! parsing, validation, signature matching and law orientation; OCCT runs in
+//! `cpp/recipe_bevels.inc`.
+
+use crate::recipe::{refuse, Refusal, Replay};
+use crate::recipe_profiles::{knot_arrays, truthy};
+use crate::{NarwhalLocalMoveCertificateV3, MAX_BUFFER_BYTES, VALIDATION_COMMIT};
+use serde_json::{json, Map, Value};
+use std::ffi::c_void;
+use std::ptr;
+
+/// `occt_backend.ANALYTIC_RECOGNITION_TOL`, the `shape_from_brep_data` default.
+const ANALYTIC_RECOGNITION_TOL: f64 = 1e-9;
+
+extern "C" {
+    fn narwhal_occt_adapter_replay_part_count(
+        context: *mut c_void,
+        kind: u32,
+        count: *mut usize,
+    ) -> i32;
+    fn narwhal_occt_adapter_replay_face_at(context: *mut c_void, index: u64) -> i32;
+    fn narwhal_occt_adapter_replay_tolerance_inputs(context: *mut c_void, out: *mut f64) -> i32;
+    fn narwhal_occt_adapter_replay_signatures(
+        context: *mut c_void,
+        kind: u32,
+        required: *mut usize,
+    ) -> i32;
+    fn narwhal_occt_adapter_replay_bevel_take_bytes(
+        context: *mut c_void,
+        required: *mut usize,
+    ) -> i32;
+    fn narwhal_occt_adapter_replay_take_text(output: *mut u8, capacity: usize) -> i32;
+    fn narwhal_occt_adapter_replay_bevel_pop(context: *mut c_void) -> i32;
+    fn narwhal_occt_adapter_replay_bytes(
+        context: *mut c_void,
+        input: *const u8,
+        length: usize,
+    ) -> i32;
+    fn narwhal_occt_adapter_replay_edge_ends(
+        context: *mut c_void,
+        index: u64,
+        out: *mut f64,
+        usable: *mut u32,
+    ) -> i32;
+    fn narwhal_occt_adapter_replay_bevel_contours(
+        context: *mut c_void,
+        chosen: *const u64,
+        count: usize,
+        out: *mut f64,
+    ) -> i32;
+    fn narwhal_occt_adapter_replay_bevel(
+        context: *mut c_void,
+        chamfer: u32,
+        size: f64,
+        chosen: *const u64,
+        count: usize,
+        laws: *const f64,
+    ) -> i32;
+    fn narwhal_occt_adapter_brep_data_new(sew_tolerance: f64) -> *mut c_void;
+    fn narwhal_occt_adapter_brep_data_free(build: *mut c_void);
+    #[allow(clippy::too_many_arguments)]
+    fn narwhal_occt_adapter_brep_data_edge(
+        build: *mut c_void,
+        poles: *const f64,
+        weights: *const f64,
+        pole_count: usize,
+        knots: *const f64,
+        mults: *const i32,
+        knot_count: usize,
+        degree: i32,
+    ) -> i32;
+    #[allow(clippy::too_many_arguments)]
+    fn narwhal_occt_adapter_brep_data_face(
+        build: *mut c_void,
+        poles: *const f64,
+        weights: *const f64,
+        cu: usize,
+        cv: usize,
+        knots_u: *const f64,
+        mults_u: *const i32,
+        nku: usize,
+        knots_v: *const f64,
+        mults_v: *const i32,
+        nkv: usize,
+        degree_u: i32,
+        degree_v: i32,
+        analytic_tolerance: f64,
+        trims: *const u64,
+        loop_sizes: *const usize,
+        loop_outer: *const u32,
+        loop_count: usize,
+        reversed: u32,
+    ) -> i32;
+    fn narwhal_occt_adapter_brep_data_finish(build: *mut c_void, context: *mut c_void) -> i32;
+}
+
+const FACE: u32 = 1;
+const EDGE: u32 = 2;
+const VERTEX: u32 = 3;
+
+fn component_code(name: &str) -> Option<u32> {
+    match name {
+        "face" => Some(FACE),
+        "edge" => Some(EDGE),
+        "vertex" => Some(VERTEX),
+        _ => None,
+    }
+}
+
+/// `occt_backend._local_tolerances`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tolerances {
+    pub build: f64,
+    pub sew: f64,
+    pub compare: f64,
+    pub extent: f64,
+    pub input: f64,
+}
+
+/// Python `math.ulp` for a finite positive value.
+fn ulp(x: f64) -> f64 {
+    let x = x.abs();
+    if x == f64::MAX {
+        return x - f64::from_bits(x.to_bits() - 1);
+    }
+    f64::from_bits(x.to_bits() + 1) - x
+}
+
+/// `_local_tolerances` from the measured inputs `[lo3, hi3, tolV, tolE, tolF, conf, pconf]`.
+pub fn tolerances_from(m: &[f64; 11]) -> Result<Tolerances, Refusal> {
+    let (low, high) = (&m[0..3], &m[3..6]);
+    let (confusion, pconfusion) = (m[9], m[10]);
+    let span = (0..3)
+        .map(|i| high[i] - low[i])
+        .fold(f64::NEG_INFINITY, |a, b| if b > a { b } else { a });
+    let extent = if confusion > span { confusion } else { span };
+    let coordinate = low
+        .iter()
+        .chain(high)
+        .fold(1.0f64, |a, &v| if v.abs() > a { v.abs() } else { a });
+    let input = [m[6], m[7], m[8]]
+        .into_iter()
+        .fold(m[6], |a, b| if b > a { b } else { a });
+    let loose_limit = (1000.0 * confusion).max(extent * 1e-4);
+    if input > loose_limit {
+        return Err(refuse(format!(
+            "local move refused: input tolerance {input} is too large for shape extent {extent}"
+        )));
+    }
+    let compare = pconfusion
+        .max(64.0 * ulp(coordinate))
+        .max((input / 8.0).min(extent * 1e-10));
+    let build = confusion.max(input).max(8.0 * compare);
+    Ok(Tolerances {
+        build,
+        sew: (4.0 * build).min(loose_limit),
+        compare,
+        extent,
+        input,
+    })
+}
+
+/// Prefix a refusal with the recipe kind unless it already names it.
+fn named(kind: &str, refusal: Refusal) -> Refusal {
+    let quoted = format!("{kind:?}");
+    if refusal.detail.contains(&quoted) {
+        return refusal;
+    }
+    Refusal {
+        code: refusal.code,
+        detail: format!("the {quoted} recipe: {}", refusal.detail),
+    }
+}
+
+fn local_tolerances(replay: &Replay, kind: &str) -> Result<Tolerances, Refusal> {
+    let mut m = [0.0f64; 11];
+    let status =
+        unsafe { narwhal_occt_adapter_replay_tolerance_inputs(replay.context(), m.as_mut_ptr()) };
+    replay.check(status, kind)?;
+    tolerances_from(&m).map_err(|r| named(kind, r))
+}
+
+fn part_count(replay: &Replay, kind: &str, component: u32) -> Result<usize, Refusal> {
+    let mut count = 0usize;
+    let status =
+        unsafe { narwhal_occt_adapter_replay_part_count(replay.context(), component, &mut count) };
+    replay.check(status, kind)?;
+    Ok(count)
+}
+
+fn take_text(
+    replay: &Replay,
+    kind: &str,
+    status: i32,
+    required: usize,
+) -> Result<Vec<u8>, Refusal> {
+    replay.check(status, kind)?;
+    if required > MAX_BUFFER_BYTES {
+        return Err(Refusal {
+            code: crate::ERROR_LIMIT_EXCEEDED,
+            detail: format!("the {kind:?} operand exceeds the 512 MiB transport limit"),
+        });
+    }
+    let mut out = vec![0u8; required];
+    let status = unsafe { narwhal_occt_adapter_replay_take_text(out.as_mut_ptr(), out.len()) };
+    replay.check(status, kind)?;
+    Ok(out)
+}
+
+/// One `local_subobject_signature`, decoded from the C++ measurement.
+#[derive(Debug, Clone)]
+pub struct Signature {
+    pub component: &'static str,
+    pub kind: String,
+    pub measure: f64,
+    pub centroid: [f64; 3],
+    pub bounds: [[f64; 3]; 2],
+    pub adjacency: Value,
+}
+
+fn hex_f64(token: &str) -> Option<f64> {
+    u64::from_str_radix(token, 16).ok().map(f64::from_bits)
+}
+
+fn names(field: &str) -> Vec<String> {
+    let mut list: Vec<String> = if field.is_empty() {
+        Vec::new()
+    } else {
+        field.split(',').map(str::to_string).collect()
+    };
+    list.sort();
+    list
+}
+
+/// Decode the C++ signature lines into Python-shaped signatures (sorted adjacency lists).
+pub fn parse_signatures(text: &str, component: u32) -> Option<Vec<Signature>> {
+    let name = match component {
+        FACE => "face",
+        EDGE => "edge",
+        _ => "vertex",
+    };
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let numbers: Vec<f64> = fields
+            .get(1)?
+            .split(' ')
+            .map(hex_f64)
+            .collect::<Option<_>>()?;
+        if numbers.len() != 10 {
+            return None;
+        }
+        let adjacency = match component {
+            FACE => {
+                let types = names(fields.get(2)?);
+                let degenerated: u64 = fields.get(3)?.parse().ok()?;
+                json!({"edge_types": types, "real_boundaries": types.len(),
+                       "degenerated": degenerated})
+            }
+            EDGE => {
+                let faces = names(fields.get(2)?);
+                let mut valences: Vec<u64> = if fields.get(3)?.is_empty() {
+                    Vec::new()
+                } else {
+                    fields[3]
+                        .split(',')
+                        .map(|v| v.parse().ok())
+                        .collect::<Option<_>>()?
+                };
+                valences.sort_unstable();
+                json!({"face_types": faces, "endpoint_valences": valences})
+            }
+            _ => {
+                let edges = names(fields.get(2)?);
+                let faces = names(fields.get(3)?);
+                let valence: u64 = fields.get(4)?.parse().ok()?;
+                json!({"edge_types": edges, "face_types": faces, "edge_valence": valence})
+            }
+        };
+        out.push(Signature {
+            component: name,
+            kind: fields[0].to_string(),
+            measure: numbers[0],
+            centroid: [numbers[1], numbers[2], numbers[3]],
+            bounds: [
+                [numbers[4], numbers[5], numbers[6]],
+                [numbers[7], numbers[8], numbers[9]],
+            ],
+            adjacency,
+        });
+    }
+    Some(out)
+}
+
+fn signatures(replay: &Replay, kind: &str, component: u32) -> Result<Vec<Signature>, Refusal> {
+    let mut required = 0usize;
+    let status = unsafe {
+        narwhal_occt_adapter_replay_signatures(replay.context(), component, &mut required)
+    };
+    let text = take_text(replay, kind, status, required)?;
+    std::str::from_utf8(&text)
+        .ok()
+        .and_then(|t| parse_signatures(t, component))
+        .ok_or_else(|| {
+            refuse(format!(
+                "the {kind:?} operand's signatures could not be read"
+            ))
+        })
+}
+
+/// Python `==` between JSON values (numbers by value, `True == 1`).
+pub fn py_eq(a: &Value, b: &Value) -> bool {
+    fn num(v: &Value) -> Option<f64> {
+        match v {
+            Value::Bool(b) => Some(f64::from(u8::from(*b))),
+            Value::Number(n) => n.as_f64(),
+            _ => None,
+        }
+    }
+    match (a, b) {
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| py_eq(p, q))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| py_eq(v, w)))
+        }
+        (Value::String(x), Value::String(y)) => x == y,
+        (Value::Null, Value::Null) => true,
+        _ => match (num(a), num(b)) {
+            (Some(x), Some(y)) => x == y,
+            _ => false,
+        },
+    }
+}
+
+/// Python `float(v)`: Ok(None) is the TypeError the matcher treats as "no match". A string
+/// would need Python's float grammar, so it is refused instead of guessed.
+fn py_float(v: &Value) -> Result<Option<f64>, Refusal> {
+    match v {
+        Value::Number(n) => Ok(n.as_f64()),
+        Value::Bool(b) => Ok(Some(f64::from(u8::from(*b)))),
+        Value::String(_) => Err(refuse(
+            "a persisted target signature holds a number as text; refused rather than guessed",
+        )),
+        _ => Ok(None),
+    }
+}
+
+/// `[float(x) for x in v]`; Ok(None) on a TypeError.
+fn py_floats(v: &Value) -> Result<Option<Vec<f64>>, Refusal> {
+    match v {
+        Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                match py_float(item)? {
+                    Some(x) => out.push(x),
+                    None => return Ok(None),
+                }
+            }
+            Ok(Some(out))
+        }
+        Value::String(_) | Value::Object(_) => Err(refuse(
+            "a persisted target signature holds a non-list coordinate; refused rather than guessed",
+        )),
+        _ => Ok(None),
+    }
+}
+
+/// `occt_backend._local_signature_matches`.
+pub fn signature_matches(
+    candidate: &Signature,
+    target: &Value,
+    tolerances: &Tolerances,
+) -> Result<bool, Refusal> {
+    let Some(target) = target.as_object() else {
+        return Ok(false);
+    };
+    if !target
+        .get("version")
+        .is_some_and(|v| py_eq(v, &Value::from(1)))
+    {
+        return Ok(false);
+    }
+    const REQUIRED: [&str; 6] = [
+        "component",
+        "type",
+        "measure",
+        "centroid",
+        "bounds",
+        "adjacency",
+    ];
+    if REQUIRED.iter().any(|k| !target.contains_key(*k)) {
+        return Ok(false);
+    }
+    if !py_eq(&Value::from(candidate.component), &target["component"])
+        || !py_eq(&Value::from(candidate.kind.as_str()), &target["type"])
+    {
+        return Ok(false);
+    }
+    if !py_eq(&candidate.adjacency, &target["adjacency"]) {
+        return Ok(false);
+    }
+    let Some(measure) = py_float(&target["measure"])? else {
+        return Ok(false);
+    };
+    let Some(centroid) = py_floats(&target["centroid"])? else {
+        return Ok(false);
+    };
+    let bounds: Vec<Vec<f64>> =
+        match &target["bounds"] {
+            Value::Array(corners) => {
+                let mut out = Vec::new();
+                for corner in corners {
+                    match py_floats(corner)? {
+                        Some(c) => out.push(c),
+                        None => return Ok(false),
+                    }
+                }
+                out
+            }
+            Value::String(_) | Value::Object(_) => return Err(refuse(
+                "a persisted target signature holds non-list bounds; refused rather than guessed",
+            )),
+            _ => return Ok(false),
+        };
+    if centroid.len() != 3 || bounds.len() != 2 || bounds.iter().any(|c| c.len() != 3) {
+        return Ok(false);
+    }
+    if !std::iter::once(measure)
+        .chain(centroid.iter().copied())
+        .chain(bounds.iter().flatten().copied())
+        .all(f64::is_finite)
+    {
+        return Ok(false);
+    }
+    let mass_tolerance = 2.5e-7 * tolerances.compare.max(measure.abs());
+    if (candidate.measure - measure).abs() > mass_tolerance {
+        return Ok(false);
+    }
+    let compare = tolerances.compare;
+    if (0..3).any(|i| (candidate.centroid[i] - centroid[i]).abs() > compare) {
+        return Ok(false);
+    }
+    Ok((0..2).all(|side| {
+        (0..3).all(|axis| (candidate.bounds[side][axis] - bounds[side][axis]).abs() <= compare)
+    }))
+}
+
+fn distance(a: &[f64; 3], b: &[f64]) -> f64 {
+    (0.0 + (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+/// `occt_backend._local_resolve_target`: the unique 0-based part matching `target`.
+pub fn resolve_in(
+    parts: &[Signature],
+    component: &str,
+    hint: &Value,
+    target: &Value,
+    tolerances: &Tolerances,
+) -> Result<usize, Refusal> {
+    let well_formed = target
+        .as_object()
+        .and_then(|t| t.get("component"))
+        .is_some_and(|c| py_eq(c, &Value::from(component)));
+    if !well_formed {
+        return Err(refuse(
+            "local move refused: persisted target signature is missing or malformed",
+        ));
+    }
+    let mut matches = Vec::new();
+    for (position, candidate) in parts.iter().enumerate() {
+        if signature_matches(candidate, target, tolerances)? {
+            matches.push(position);
+        }
+    }
+    if matches.is_empty() && component == "vertex" {
+        let point = match target.get("centroid") {
+            Some(v) => py_floats(v)?,
+            None => None,
+        };
+        if let Some(point) = point.filter(|p| p.len() == 3) {
+            matches = parts
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| distance(&v.centroid, &point) <= tolerances.compare)
+                .map(|(i, _)| i)
+                .collect();
+        }
+    }
+    if matches.len() != 1 {
+        return Err(refuse(format!(
+            "local move refused: persisted target signature resolved to {} {component}s instead of one (stored index hint {hint})",
+            matches.len()
+        )));
+    }
+    Ok(matches[0])
+}
+
+/// Python `int(x)` on a JSON number (truncation); anything else is refused by name.
+fn py_int(value: &Value, kind: &str, what: &str) -> Result<i64, Refusal> {
+    match value {
+        Value::Bool(b) => Ok(i64::from(*b)),
+        Value::Number(n) => n
+            .as_i64()
+            .or_else(|| {
+                n.as_f64()
+                    .filter(|f| f.is_finite() && f.abs() < 9.0e18)
+                    .map(|f| f.trunc() as i64)
+            })
+            .ok_or_else(|| refuse(format!("the {kind:?} recipe's {what} is not an integer"))),
+        _ => Err(refuse(format!(
+            "the {kind:?} recipe's {what} is not an integer"
+        ))),
+    }
+}
+
+fn number(value: &Value, kind: &str, what: &str) -> Result<f64, Refusal> {
+    match value {
+        Value::Number(n) => n
+            .as_f64()
+            .ok_or_else(|| refuse(format!("the {kind:?} recipe's {what} is not a number"))),
+        _ => Err(refuse(format!(
+            "the {kind:?} recipe's {what} is not a number"
+        ))),
+    }
+}
+
+fn need<'a>(recipe: &'a Map<String, Value>, kind: &str, key: &str) -> Result<&'a Value, Refusal> {
+    recipe
+        .get(key)
+        .ok_or_else(|| refuse(format!("the {kind:?} recipe is missing '{key}'")))
+}
+
+/// `recipe.get(key)` with JSON null read as Python None.
+fn optional<'a>(recipe: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
+    recipe.get(key).filter(|v| !v.is_null())
+}
+
+fn edge_ends(replay: &Replay, kind: &str, index: u64) -> Result<[f64; 6], Refusal> {
+    let mut out = [0.0f64; 6];
+    let mut usable = 0u32;
+    let status = unsafe {
+        narwhal_occt_adapter_replay_edge_ends(
+            replay.context(),
+            index,
+            out.as_mut_ptr(),
+            &mut usable,
+        )
+    };
+    replay.check(status, kind)?;
+    if usable == 0 {
+        return Err(refuse(format!(
+            "the {kind:?} recipe: edge {index} has no usable fillet endpoints"
+        )));
+    }
+    Ok(out)
+}
+
+fn dist(a: &[f64], b: &[f64]) -> f64 {
+    (0.0 + (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+fn bevel(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(), Refusal> {
+    let chamfer = kind == "chamfer";
+    let mut indices: Option<Vec<i64>> = None;
+    let raw_indices = optional(recipe, "edges");
+    let targets = optional(recipe, "edge_targets");
+    if let Some(targets) = targets {
+        let (Some(Value::Array(hints)), Value::Array(targets)) = (raw_indices, targets) else {
+            return Err(refuse(format!(
+                "the {kind:?} recipe: a selective bevel recipe has malformed edge targets"
+            )));
+        };
+        if hints.len() != targets.len() {
+            return Err(refuse(format!(
+                "the {kind:?} recipe: a selective bevel recipe has malformed edge targets"
+            )));
+        }
+        let tolerances = local_tolerances(replay, kind)?;
+        let parts = signatures(replay, kind, EDGE)?;
+        let mut resolved = Vec::with_capacity(hints.len());
+        for (hint, target) in hints.iter().zip(targets) {
+            let found = resolve_in(&parts, "edge", hint, target, &tolerances)
+                .map_err(|r| named(kind, r))?;
+            resolved.push(found as i64 + 1);
+        }
+        indices = Some(resolved);
+    } else if let Some(raw) = raw_indices {
+        let Value::Array(raw) = raw else {
+            return Err(refuse(format!(
+                "the {kind:?} recipe's 'edges' must be a list of edge indices"
+            )));
+        };
+        indices = Some(
+            raw.iter()
+                .map(|v| py_int(v, kind, "edge index"))
+                .collect::<Result<_, _>>()?,
+        );
+    }
+    let radii_value = optional(recipe, "edge_radii");
+    let endpoints_value = optional(recipe, "edge_endpoints");
+    // (index, (r0, r1)) and (index, anchors) in recipe order; ids are unique.
+    let mut laws_in: Option<Vec<(i64, (f64, f64))>> = None;
+    let mut supplied: Option<Vec<(i64, [f64; 6])>> = None;
+    if let Some(radii_value) = radii_value {
+        let malformed = || {
+            refuse(format!(
+                "the {kind:?} recipe: a variable bevel recipe has malformed endpoint laws"
+            ))
+        };
+        let ids = indices
+            .as_ref()
+            .filter(|_| targets.is_some())
+            .ok_or_else(malformed)?;
+        let (Value::Array(radii), Some(Value::Array(ends))) = (radii_value, endpoints_value) else {
+            return Err(malformed());
+        };
+        let mut unique = ids.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        if radii.len() != ids.len() || ends.len() != ids.len() || unique.len() != ids.len() {
+            return Err(malformed());
+        }
+        // _bevel_radius_map
+        let invalid = |why: &str| refuse(format!("the {kind:?} recipe: invalid edge_radii: {why}"));
+        let mut laws = Vec::new();
+        for (&id, pair) in ids.iter().zip(radii) {
+            let Value::Array(pair) = pair else {
+                return Err(invalid("malformed radius pair"));
+            };
+            if pair.len() != 2 {
+                return Err(invalid("malformed radius pair"));
+            }
+            let r0 = number(&pair[0], kind, "edge radius")?;
+            let r1 = number(&pair[1], kind, "edge radius")?;
+            if !(r0.is_finite() && r0 > 0.0 && r1.is_finite() && r1 > 0.0) {
+                return Err(invalid("endpoint radii must be finite and positive"));
+            }
+            laws.push((id, (r0, r1)));
+        }
+        if laws.is_empty() {
+            return Err(invalid("no endpoint radius laws were supplied"));
+        }
+        let invalid = |why: &str| {
+            refuse(format!(
+                "the {kind:?} recipe: invalid edge_endpoints: {why}"
+            ))
+        };
+        let mut anchors = Vec::new();
+        for (&id, pair) in ids.iter().zip(ends) {
+            let Value::Array(pair) = pair else {
+                return Err(invalid("expected two XYZ endpoints per edge"));
+            };
+            let points: Vec<&Vec<Value>> = pair.iter().filter_map(Value::as_array).collect();
+            if pair.len() != 2 || points.len() != 2 || points.iter().any(|p| p.len() != 3) {
+                return Err(invalid("expected two XYZ endpoints per edge"));
+            }
+            let mut a = [0.0f64; 6];
+            for (slot, v) in a.iter_mut().zip(points.iter().flat_map(|p| p.iter())) {
+                *slot = number(v, kind, "edge endpoint")?;
+            }
+            if !a.iter().all(|c| c.is_finite()) {
+                return Err(invalid("endpoint coordinates must be finite"));
+            }
+            anchors.push((id, a));
+        }
+        laws_in = Some(laws);
+        supplied = Some(anchors);
+    } else if endpoints_value.is_some() {
+        return Err(refuse(format!(
+            "the {kind:?} recipe: a bevel recipe has endpoints but no radius laws"
+        )));
+    }
+    let size = number(need(recipe, kind, "size")?, kind, "size")?;
+    if !size.is_finite() || size <= 0.0 {
+        return Err(refuse(format!(
+            "the {kind:?} recipe: a bevel size must be finite and positive (got {size})"
+        )));
+    }
+    if laws_in.is_some() && chamfer {
+        return Err(refuse(
+            "the \"chamfer\" recipe: endpoint radius laws are not supported for chamfers",
+        ));
+    }
+    let edge_count = part_count(replay, kind, EDGE)?;
+    if edge_count == 0 {
+        return Err(refuse(format!(
+            "the {kind:?} recipe: the shape has no edges to bevel"
+        )));
+    }
+    let chosen: Vec<u64> = match &indices {
+        None => (1..=edge_count as u64).collect(),
+        Some(ids) => {
+            let mut sorted = ids.clone();
+            sorted.sort_unstable();
+            sorted.dedup();
+            let bad: Vec<i64> = sorted
+                .iter()
+                .copied()
+                .filter(|&i| i < 1 || i as u64 > edge_count as u64)
+                .collect();
+            if !bad.is_empty() {
+                return Err(refuse(format!(
+                    "the {kind:?} recipe: edge index {bad:?} out of range; this solid has {edge_count} edges numbered 1..{edge_count}"
+                )));
+            }
+            if sorted.is_empty() {
+                return Err(refuse(format!(
+                    "the {kind:?} recipe: no edges were named to bevel"
+                )));
+            }
+            sorted.into_iter().map(|i| i as u64).collect()
+        }
+    };
+    let Some(laws_in) = laws_in else {
+        let status = unsafe {
+            narwhal_occt_adapter_replay_bevel(
+                replay.context(),
+                u32::from(chamfer),
+                size,
+                chosen.as_ptr(),
+                chosen.len(),
+                ptr::null(),
+            )
+        };
+        return replay.check(status, kind);
+    };
+    // _set_bevel_laws
+    let mut anchors: Vec<(u64, [f64; 6])> = Vec::new();
+    for &(id, _) in &laws_in {
+        anchors.push((id as u64, edge_ends(replay, kind, id as u64)?));
+    }
+    for (id, pair) in supplied.unwrap_or_default() {
+        if let Some(slot) = anchors.iter_mut().find(|(i, _)| *i == id as u64) {
+            slot.1 = pair;
+        }
+    }
+    let tolerance = local_tolerances(replay, kind)?.build;
+    let same = |a: &[f64], b: &[f64]| dist(a, b) <= tolerance;
+    for (id, a) in &anchors {
+        let actual = edge_ends(replay, kind, *id)?;
+        let (c, d) = (&actual[0..3], &actual[3..6]);
+        let (p, q) = (&a[0..3], &a[3..6]);
+        if !((same(p, c) && same(q, d)) || (same(p, d) && same(q, c))) {
+            return Err(refuse(format!(
+                "the {kind:?} recipe: edge {id}: radius endpoints do not match the selected edge"
+            )));
+        }
+    }
+    let mut rows = vec![0.0f64; 9 * chosen.len()];
+    let status = unsafe {
+        narwhal_occt_adapter_replay_bevel_contours(
+            replay.context(),
+            chosen.as_ptr(),
+            chosen.len(),
+            rows.as_mut_ptr(),
+        )
+    };
+    replay.check(status, kind)?;
+    // One (r0, r1) per chosen edge, oriented to its contour.
+    let mut laws: Vec<f64> = Vec::with_capacity(2 * chosen.len());
+    let mut assigned: Vec<(i64, (f64, f64))> = Vec::new();
+    for (k, &i) in chosen.iter().enumerate() {
+        let row = &rows[9 * k..9 * k + 9];
+        let contour = row[0] as i64;
+        if contour <= 0 {
+            return Err(refuse(format!(
+                "the {kind:?} recipe: edge {i} has no fillet contour"
+            )));
+        }
+        let (mut r0, mut r1) = laws_in
+            .iter()
+            .find(|(id, _)| *id as u64 == i)
+            .map_or((size, size), |(_, r)| *r);
+        let ends = anchors
+            .iter()
+            .find(|(id, _)| *id == i)
+            .map_or([0.0; 6], |(_, a)| *a);
+        if r0 != r1 && contour_reversed(kind, row, &ends, i, tolerance)? {
+            std::mem::swap(&mut r0, &mut r1);
+        }
+        if let Some((_, law)) = assigned.iter().find(|(c, _)| *c == contour) {
+            if *law != (r0, r1) {
+                return Err(refuse(format!(
+                    "the {kind:?} recipe: edge {i}: conflicting radius laws on one tangent contour"
+                )));
+            }
+        } else {
+            assigned.push((contour, (r0, r1)));
+        }
+        laws.extend([r0, r1]);
+    }
+    let status = unsafe {
+        narwhal_occt_adapter_replay_bevel(
+            replay.context(),
+            0,
+            size,
+            chosen.as_ptr(),
+            chosen.len(),
+            laws.as_ptr(),
+        )
+    };
+    replay.check(status, kind)
+}
+
+/// `occt_backend._bevel_contour_reversed` on one queried contour row.
+fn contour_reversed(
+    kind: &str,
+    row: &[f64],
+    anchors: &[f64; 6],
+    index: u64,
+    tolerance: f64,
+) -> Result<bool, Refusal> {
+    let closed = || {
+        refuse(format!(
+            "the {kind:?} recipe: edge {index}: independent endpoints on a closed contour are unsupported"
+        ))
+    };
+    match row[1] as i64 {
+        0 => {}
+        1 => return Err(closed()),
+        _ => {
+            return Err(refuse(format!(
+                "the {kind:?} recipe: edge {index}: the fillet contour could not be queried"
+            )))
+        }
+    }
+    let (a, b) = (&anchors[0..3], &anchors[3..6]);
+    let (c, d) = (&row[3..6], &row[6..9]);
+    if dist(c, d) <= tolerance {
+        return Err(closed());
+    }
+    if row[2] as i64 != 1 {
+        return Err(refuse(format!(
+            "the {kind:?} recipe: edge {index}: multi-edge tangent contour endpoints are unsupported"
+        )));
+    }
+    if dist(a, c) <= tolerance && dist(b, d) <= tolerance {
+        return Ok(false);
+    }
+    if dist(a, d) <= tolerance && dist(b, c) <= tolerance {
+        return Ok(true);
+    }
+    Err(refuse(format!(
+        "the {kind:?} recipe: edge {index}: fillet contour endpoints differ from selected edge"
+    )))
+}
+
+struct SessionHandle(u64);
+
+impl Drop for SessionHandle {
+    fn drop(&mut self) {
+        let _ = crate::narwhal_geometry_core_edit_session_release(self.0);
+    }
+}
+
+/// `native_geometry.move_component(..., live=False)` in process: import an edit session
+/// from the operand's BinTools bytes, move once in COMMIT mode, release.
+fn native_move(
+    bytes: &[u8],
+    component: u32,
+    index: u64,
+    vector: [f64; 3],
+) -> Result<Vec<u8>, Refusal> {
+    let failed = |code: i64, what: &str| Refusal {
+        code: if code == crate::recipe::ERROR_RECIPE_REFUSED || code >= 0 {
+            crate::ERROR_UNEXPECTED_FAILURE
+        } else {
+            code
+        },
+        detail: format!(
+            "native replay of the \"local_move\" recipe failed: {what} (status {code})"
+        ),
+    };
+    let mut handle = 0u64;
+    let status = unsafe {
+        crate::narwhal_geometry_core_edit_session_import(bytes.as_ptr(), bytes.len(), &mut handle)
+    };
+    if status != 0 || handle == 0 {
+        return Err(failed(
+            i64::from(status),
+            "native session import refused or failed",
+        ));
+    }
+    let session = SessionHandle(handle);
+    let [dx, dy, dz] = vector;
+    let mut certificate = NarwhalLocalMoveCertificateV3::default();
+    let required = unsafe {
+        crate::narwhal_geometry_core_edit_session_move_mode(
+            session.0,
+            VALIDATION_COMMIT,
+            component,
+            index,
+            dx,
+            dy,
+            dz,
+            ptr::null_mut(),
+            0,
+            &mut certificate,
+        )
+    };
+    if required < 0 {
+        let code = if certificate.status < 0 {
+            i64::from(certificate.status)
+        } else {
+            required
+        };
+        return Err(failed(code, "native local move refused or failed"));
+    }
+    if required == 0 || required as usize > MAX_BUFFER_BYTES {
+        return Err(failed(required, "invalid native output size"));
+    }
+    let mut out = vec![0u8; required as usize];
+    let mut certificate = NarwhalLocalMoveCertificateV3::default();
+    let written = unsafe {
+        crate::narwhal_geometry_core_edit_session_move_mode(
+            session.0,
+            VALIDATION_COMMIT,
+            component,
+            index,
+            dx,
+            dy,
+            dz,
+            out.as_mut_ptr(),
+            out.len(),
+            &mut certificate,
+        )
+    };
+    if written != required {
+        return Err(failed(written, "native output size changed"));
+    }
+    if certificate.status != 0 {
+        return Err(failed(
+            i64::from(certificate.status),
+            "native certificate reported failure",
+        ));
+    }
+    Ok(out)
+}
+
+fn local_move(replay: &Replay, recipe: &Map<String, Value>) -> Result<(), Refusal> {
+    let kind = "local_move";
+    let component = need(recipe, kind, "component")?;
+    let hint = need(recipe, kind, "index")?;
+    let target = need(recipe, kind, "target")?;
+    let tolerances = local_tolerances(replay, kind)?;
+    let well_formed = target
+        .as_object()
+        .and_then(|t| t.get("component"))
+        .is_some_and(|c| py_eq(c, component));
+    if !well_formed {
+        return Err(refuse(
+            "the \"local_move\" recipe: local move refused: persisted target signature is missing or malformed",
+        ));
+    }
+    let Some(code) = component.as_str().and_then(component_code) else {
+        return Err(refuse(format!(
+            "the \"local_move\" recipe's component {component} is not one of face, edge, vertex"
+        )));
+    };
+    let name = component.as_str().unwrap_or_default();
+    let parts = signatures(replay, kind, code)?;
+    let resolved =
+        resolve_in(&parts, name, hint, target, &tolerances).map_err(|r| named(kind, r))? as u64 + 1;
+    let vector = need(recipe, kind, "vector")?;
+    let items = vector
+        .as_array()
+        .filter(|v| v.len() >= 3)
+        .ok_or_else(|| refuse("the \"local_move\" recipe's 'vector' must hold 3 numbers"))?;
+    let mut v = [0.0f64; 3];
+    for (slot, item) in v.iter_mut().zip(items) {
+        *slot = match item {
+            Value::Bool(b) => f64::from(u8::from(*b)),
+            other => number(other, kind, "vector")?,
+        };
+    }
+    let mut required = 0usize;
+    let status =
+        unsafe { narwhal_occt_adapter_replay_bevel_take_bytes(replay.context(), &mut required) };
+    let bytes = take_text(replay, kind, status, required)?;
+    let moved = native_move(&bytes, code, resolved, v)?;
+    replay.check(
+        unsafe { narwhal_occt_adapter_replay_bevel_pop(replay.context()) },
+        kind,
+    )?;
+    let status =
+        unsafe { narwhal_occt_adapter_replay_bytes(replay.context(), moved.as_ptr(), moved.len()) };
+    replay.check(status, kind)
+}
+
+struct BrepBuild(*mut c_void);
+
+impl Drop for BrepBuild {
+    fn drop(&mut self) {
+        unsafe { narwhal_occt_adapter_brep_data_free(self.0) };
+    }
+}
+
+fn brep_refuse(what: impl std::fmt::Display) -> Refusal {
+    refuse(format!("the \"brep_data\" recipe: {what}"))
+}
+
+fn brep_f64(v: &Value, what: &str) -> Result<f64, Refusal> {
+    match v {
+        Value::Number(n) => n
+            .as_f64()
+            .ok_or_else(|| brep_refuse(format!("{what} is not a number"))),
+        Value::Bool(b) => Ok(f64::from(u8::from(*b))),
+        _ => Err(brep_refuse(format!("{what} is not a number"))),
+    }
+}
+
+fn brep_floats(v: Option<&Value>, what: &str) -> Result<Vec<f64>, Refusal> {
+    v.and_then(Value::as_array)
+        .ok_or_else(|| brep_refuse(format!("{what} must be a list")))?
+        .iter()
+        .map(|x| brep_f64(x, what))
+        .collect()
+}
+
+fn brep_point(v: &Value, what: &str) -> Result<[f64; 3], Refusal> {
+    let p = v
+        .as_array()
+        .filter(|p| p.len() >= 3)
+        .ok_or_else(|| brep_refuse(format!("{what} must be XYZ points")))?;
+    Ok([
+        brep_f64(&p[0], what)?,
+        brep_f64(&p[1], what)?,
+        brep_f64(&p[2], what)?,
+    ])
+}
+
+fn brep_degree(v: Option<&Value>, what: &str) -> Result<i32, Refusal> {
+    let value = v.ok_or_else(|| brep_refuse(format!("missing '{what}'")))?;
+    let d = py_int(value, "brep_data", what)?;
+    i32::try_from(d).map_err(|_| brep_refuse(format!("{what} is out of range")))
+}
+
+fn knots(v: Option<&Value>, what: &str) -> Result<(Vec<f64>, Vec<i32>), Refusal> {
+    let flat = brep_floats(v, what)?;
+    knot_arrays(&flat).map_err(|r| brep_refuse(r.detail))
+}
+
+/// `occt_backend.shape_from_brep_data` (sew tolerance default 1e-6).
+fn brep_data(replay: &Replay, recipe: &Map<String, Value>) -> Result<(), Refusal> {
+    let kind = "brep_data";
+    let data = need(recipe, kind, "data")?
+        .as_object()
+        .ok_or_else(|| brep_refuse("'data' must be a dict of edges and faces"))?;
+    let tolerance = match recipe.get("tolerance") {
+        None => 1e-6,
+        Some(v) => brep_f64(v, "tolerance")?,
+    };
+    let edges = data
+        .get("edges")
+        .ok_or_else(|| refuse("the \"brep_data\" recipe is missing 'edges'"))?
+        .as_array()
+        .ok_or_else(|| brep_refuse("'edges' must be a list"))?;
+    let faces = data
+        .get("faces")
+        .ok_or_else(|| refuse("the \"brep_data\" recipe is missing 'faces'"))?
+        .as_array()
+        .ok_or_else(|| brep_refuse("'faces' must be a list"))?;
+    let build = BrepBuild(unsafe { narwhal_occt_adapter_brep_data_new(tolerance) });
+    if build.0.is_null() {
+        return Err(Refusal {
+            code: crate::ERROR_UNEXPECTED_FAILURE,
+            detail: "native brep_data context allocation failed".into(),
+        });
+    }
+    for (i, edge) in edges.iter().enumerate() {
+        let edge = edge
+            .as_object()
+            .ok_or_else(|| brep_refuse(format!("edge {i} is not a curve dict")))?;
+        let poles: Vec<[f64; 3]> = edge
+            .get("poles")
+            .and_then(Value::as_array)
+            .ok_or_else(|| brep_refuse(format!("edge {i} has no poles")))?
+            .iter()
+            .map(|p| brep_point(p, "an edge pole"))
+            .collect::<Result<_, _>>()?;
+        // `d.get("weights") or [1.0] * n`, then zip(poles, weights).
+        let weights = match edge.get("weights") {
+            Some(w) if truthy(Some(w), false) => brep_floats(Some(w), "edge weights")?,
+            _ => vec![1.0; poles.len()],
+        };
+        if weights.len() < poles.len() || poles.is_empty() {
+            return Err(brep_refuse(format!(
+                "edge {i} has fewer weights than poles; refused rather than guessed"
+            )));
+        }
+        let (k, m) = knots(edge.get("knots"), "edge knots")?;
+        let degree = brep_degree(edge.get("degree"), "degree")?;
+        let flat: Vec<f64> = poles.iter().flatten().copied().collect();
+        let status = unsafe {
+            narwhal_occt_adapter_brep_data_edge(
+                build.0,
+                flat.as_ptr(),
+                weights.as_ptr(),
+                poles.len(),
+                k.as_ptr(),
+                m.as_ptr(),
+                k.len(),
+                degree,
+            )
+        };
+        replay.check(status, &format!("brep_data edge {i}"))?;
+    }
+    for (fi, face) in faces.iter().enumerate() {
+        let face = face
+            .as_object()
+            .ok_or_else(|| brep_refuse(format!("face {fi} is not a dict")))?;
+        let surface = face
+            .get("surface")
+            .and_then(Value::as_object)
+            .ok_or_else(|| brep_refuse(format!("face {fi} has no surface")))?;
+        let rows = surface
+            .get("poles")
+            .and_then(Value::as_array)
+            .filter(|r| !r.is_empty())
+            .ok_or_else(|| brep_refuse(format!("face {fi} has no poles")))?;
+        let wrows = surface
+            .get("weights")
+            .and_then(Value::as_array)
+            .ok_or_else(|| brep_refuse(format!("face {fi} has no weights")))?;
+        let cv = rows[0].as_array().map_or(0, Vec::len);
+        if cv == 0 || wrows.len() != rows.len() {
+            return Err(brep_refuse(format!("face {fi} has a malformed pole grid")));
+        }
+        let mut poles = Vec::with_capacity(rows.len() * cv * 3);
+        let mut weights = Vec::with_capacity(rows.len() * cv);
+        for (row, wrow) in rows.iter().zip(wrows) {
+            let (Some(row), Some(wrow)) = (row.as_array(), wrow.as_array()) else {
+                return Err(brep_refuse(format!("face {fi} has a malformed pole grid")));
+            };
+            if row.len() != cv || wrow.len() != cv {
+                return Err(brep_refuse(format!(
+                    "face {fi} has a ragged pole grid; refused rather than guessed"
+                )));
+            }
+            for (p, w) in row.iter().zip(wrow) {
+                poles.extend(brep_point(p, "a surface pole")?);
+                weights.push(brep_f64(w, "a surface weight")?);
+            }
+        }
+        let (ku, mu) = knots(surface.get("knots_u"), "knots_u")?;
+        let (kv, mv) = knots(surface.get("knots_v"), "knots_v")?;
+        let degree_u = brep_degree(surface.get("degree_u"), "degree_u")?;
+        let degree_v = brep_degree(surface.get("degree_v"), "degree_v")?;
+        let loops = face
+            .get("loops")
+            .and_then(Value::as_array)
+            .ok_or_else(|| brep_refuse(format!("face {fi} has no loop list")))?;
+        if loops.is_empty() {
+            return Err(brep_refuse(format!("face {fi} has no loop")));
+        }
+        let mut trims: Vec<u64> = Vec::new();
+        let mut sizes: Vec<usize> = Vec::new();
+        let mut outer: Vec<u32> = Vec::new();
+        for lp in loops {
+            let lp = lp
+                .as_object()
+                .ok_or_else(|| brep_refuse(format!("face {fi} has a malformed loop")))?;
+            let list = lp
+                .get("trims")
+                .and_then(Value::as_array)
+                .ok_or_else(|| brep_refuse(format!("face {fi} has a loop without trims")))?;
+            let mut count = 0usize;
+            for trim in list {
+                let pair = trim
+                    .as_array()
+                    .filter(|t| t.len() == 2)
+                    .ok_or_else(|| brep_refuse(format!("face {fi} has a malformed trim")))?;
+                let ei = match &pair[0] {
+                    Value::Number(n) if n.as_i64().is_some() => n.as_i64().unwrap_or(-1),
+                    _ => {
+                        return Err(brep_refuse(format!(
+                            "face {fi} has a trim whose edge index is not an integer"
+                        )))
+                    }
+                };
+                if ei < 0 {
+                    continue; // a singular trim (a pole)
+                }
+                if ei as usize >= edges.len() {
+                    return Err(brep_refuse(format!(
+                        "face {fi} could not be built: trim edge {ei} is out of range"
+                    )));
+                }
+                trims.push(ei as u64);
+                trims.push(u64::from(truthy(Some(&pair[1]), false)));
+                count += 1;
+            }
+            sizes.push(count);
+            let flag = lp
+                .get("outer")
+                .ok_or_else(|| brep_refuse(format!("face {fi} has a loop without 'outer'")))?;
+            outer.push(u32::from(truthy(Some(flag), false)));
+        }
+        let reversed = u32::from(truthy(face.get("reversed"), false));
+        let status = unsafe {
+            narwhal_occt_adapter_brep_data_face(
+                build.0,
+                poles.as_ptr(),
+                weights.as_ptr(),
+                rows.len(),
+                cv,
+                ku.as_ptr(),
+                mu.as_ptr(),
+                ku.len(),
+                kv.as_ptr(),
+                mv.as_ptr(),
+                kv.len(),
+                degree_u,
+                degree_v,
+                ANALYTIC_RECOGNITION_TOL,
+                if trims.is_empty() {
+                    ptr::null()
+                } else {
+                    trims.as_ptr()
+                },
+                sizes.as_ptr(),
+                outer.as_ptr(),
+                sizes.len(),
+                reversed,
+            )
+        };
+        replay.check(status, &format!("brep_data face {fi}"))?;
+    }
+    if faces.is_empty() {
+        return Err(brep_refuse("the brep has no faces"));
+    }
+    let status = unsafe { narwhal_occt_adapter_brep_data_finish(build.0, replay.context()) };
+    replay.check(status, kind)
+}
+
+/// The operand-modifying kinds. Returns Ok(false) when `kind` is not one of them.
+pub(crate) fn eval_bevel_kind(
+    replay: &Replay,
+    kind: &str,
+    recipe: &Map<String, Value>,
+    operand: &mut dyn FnMut(&Value) -> Result<(), Refusal>,
+) -> Result<bool, Refusal> {
+    match kind {
+        "fillet" | "chamfer" => {
+            operand(need(recipe, kind, "a")?)?;
+            bevel(replay, kind, recipe)?;
+        }
+        "face" => {
+            operand(need(recipe, kind, "a")?)?;
+            let index = py_int(need(recipe, kind, "index")?, kind, "'index'")?;
+            let count = part_count(replay, kind, FACE)?;
+            if index < 1 || index as u64 > count as u64 {
+                return Err(refuse(format!(
+                    "the \"face\" recipe: face index {index} out of range; this shape has {count} faces numbered 1..{count}"
+                )));
+            }
+            let status =
+                unsafe { narwhal_occt_adapter_replay_face_at(replay.context(), index as u64) };
+            replay.check(status, kind)?;
+        }
+        "local_move" => {
+            operand(need(recipe, kind, "a")?)?;
+            local_move(replay, recipe)?;
+        }
+        "brep_data" => brep_data(replay, recipe)?,
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sig(kind: &str, measure: f64) -> Signature {
+        Signature {
+            component: "edge",
+            kind: kind.into(),
+            measure,
+            centroid: [1.0, 2.0, 3.0],
+            bounds: [[0.0, 0.0, 0.0], [2.0, 4.0, 6.0]],
+            adjacency: json!({"face_types": ["PLANE", "PLANE"], "endpoint_valences": [3, 3]}),
+        }
+    }
+
+    fn tol() -> Tolerances {
+        Tolerances {
+            build: 1e-7,
+            sew: 4e-7,
+            compare: 1e-9,
+            extent: 10.0,
+            input: 1e-7,
+        }
+    }
+
+    fn target(measure: f64) -> Value {
+        json!({"version": 1, "component": "edge", "type": "LINE", "measure": measure,
+               "centroid": [1, 2, 3], "bounds": [[0, 0, 0], [2, 4, 6]],
+               "adjacency": {"face_types": ["PLANE", "PLANE"], "endpoint_valences": [3, 3]}})
+    }
+
+    #[test]
+    fn signature_matching_follows_python() {
+        let t = tol();
+        assert!(signature_matches(&sig("LINE", 10.0), &target(10.0), &t).unwrap());
+        // Within 2.5e-7 relative mass, but not beyond.
+        assert!(signature_matches(&sig("LINE", 10.0 + 2e-6), &target(10.0), &t).unwrap());
+        assert!(!signature_matches(&sig("LINE", 10.0 + 3e-6), &target(10.0), &t).unwrap());
+        assert!(!signature_matches(&sig("CIRCLE", 10.0), &target(10.0), &t).unwrap());
+        let mut other = target(10.0);
+        other["adjacency"]["endpoint_valences"] = json!([3, 4]);
+        assert!(!signature_matches(&sig("LINE", 10.0), &other, &t).unwrap());
+        let mut moved = target(10.0);
+        moved["centroid"] = json!([1, 2, 3.00001]);
+        assert!(!signature_matches(&sig("LINE", 10.0), &moved, &t).unwrap());
+        let mut v2 = target(10.0);
+        v2["version"] = json!(2);
+        assert!(!signature_matches(&sig("LINE", 10.0), &v2, &t).unwrap());
+        let mut text = target(10.0);
+        text["measure"] = json!("10");
+        assert!(signature_matches(&sig("LINE", 10.0), &text, &t).is_err());
+    }
+
+    #[test]
+    fn resolution_requires_exactly_one_match() {
+        let t = tol();
+        let parts = vec![sig("LINE", 10.0), sig("LINE", 20.0)];
+        assert_eq!(
+            resolve_in(&parts, "edge", &json!(7), &target(20.0), &t).unwrap(),
+            1
+        );
+        let twins = vec![sig("LINE", 10.0), sig("LINE", 10.0)];
+        let r = resolve_in(&twins, "edge", &json!(7), &target(10.0), &t).unwrap_err();
+        assert!(r.detail.contains("resolved to 2 edges"), "{}", r.detail);
+        assert!(resolve_in(&parts, "edge", &json!(1), &json!({"component": "face"}), &t).is_err());
+    }
+
+    #[test]
+    fn tolerances_follow_python() {
+        // A 10 x 10 x 10 box at the origin with OCCT's default 1e-7 tolerances.
+        let m = [
+            0.0, 0.0, 0.0, 10.0, 10.0, 10.0, 1e-7, 1e-7, 1e-7, 1e-7, 1e-9,
+        ];
+        let t = tolerances_from(&m).unwrap();
+        assert_eq!(t.compare, 1e-9);
+        assert_eq!(t.build, 1e-7);
+        assert_eq!(t.sew, 4e-7);
+        let loose = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1e-7, 1e-7, 1e-7, 1e-9];
+        assert!(tolerances_from(&loose).is_err());
+        assert_eq!(ulp(1.0), f64::EPSILON);
+    }
+
+    #[test]
+    fn signature_text_decodes_and_sorts() {
+        let h = |x: f64| format!("{:016x}", x.to_bits());
+        let nums: Vec<String> = [5.0, 1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 2.0, 4.0, 6.0]
+            .iter()
+            .map(|&x| h(x))
+            .collect();
+        let line = format!("LINE\t{}\tPLANE,CYLINDER\t3,2\n", nums.join(" "));
+        let parsed = parse_signatures(&line, EDGE).unwrap();
+        assert_eq!(parsed[0].measure, 5.0);
+        assert_eq!(
+            parsed[0].adjacency,
+            json!({"face_types": ["CYLINDER", "PLANE"], "endpoint_valences": [2, 3]})
+        );
+    }
+
+    #[test]
+    fn python_equality_semantics() {
+        assert!(py_eq(&json!(1), &json!(1.0)));
+        assert!(py_eq(&json!(true), &json!(1)));
+        assert!(!py_eq(&json!("1"), &json!(1)));
+        assert!(py_eq(&json!({"a": [1, 2]}), &json!({"a": [1.0, 2]})));
+    }
+}

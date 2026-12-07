@@ -18,10 +18,11 @@ pub mod height_field;
 pub mod join;
 pub mod preparation;
 pub mod recipe;
+pub mod recipe_bevels;
 pub mod recipe_composite;
 pub mod recipe_profiles;
-pub mod step;
 pub mod recipe_surfaces;
+pub mod step;
 pub mod surfacing;
 
 pub const ABI_VERSION: u32 = 4;

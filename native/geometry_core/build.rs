@@ -947,6 +947,7 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/recipe_composite.inc");
     println!("cargo:rerun-if-changed=cpp/step_adapter.inc");
     println!("cargo:rerun-if-changed=cpp/recipe_surfaces.inc");
+    println!("cargo:rerun-if-changed=cpp/recipe_bevels.inc");
     println!("cargo:rerun-if-changed=include/narwhal_geometry_core.h");
     println!("cargo:rerun-if-env-changed=NARWHAL_OCCT_SOURCE_DIR");
     println!("cargo:rerun-if-env-changed=NARWHAL_OCCT_LIB_DIR");
