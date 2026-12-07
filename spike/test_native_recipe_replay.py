@@ -112,6 +112,24 @@ CASES = {
 }
 
 
+CASE_DIR = ROOT / "spike" / "data" / "native_recipe_cases"
+
+
+def json_cases():
+    """Per-family case files: [{"name", "recipe", "expect"?: {face_types, volume, airtight,
+    places}}] or {"refused": [{"name", "recipe", "kind"}]} entries."""
+    cases, refusals = {}, []
+    for path in sorted(CASE_DIR.glob("*.json")):
+        data = json.loads(path.read_text())
+        for case in data.get("cases", []):
+            key = f"{path.stem}:{case['name']}"
+            if key in cases:
+                raise AssertionError(f"duplicate case {key}")
+            cases[key] = case
+        refusals.extend(data.get("refused", []))
+    return cases, refusals
+
+
 def python_bytes(recipe):
     return K.shape_to_bytes(K.from_recipe(json.loads(json.dumps(recipe))), triangles=False)
 
@@ -135,6 +153,28 @@ class NativeRecipeReplay(unittest.TestCase):
                 self.assertEqual(result.data, expected, f"{name}: native bytes differ from from_recipe")
                 shape = K.shape_from_bytes(result.data)
                 self.assertTrue(K.is_valid(shape), name)
+
+    def test_family_case_files(self):
+        cases, refusals = json_cases()
+        for key, case in cases.items():
+            with self.subTest(key):
+                result = native(case["recipe"])
+                self.assertTrue(result.ok, f"{key}: {result.kind} {result.status} {result.detail}")
+                self.assertEqual(result.data, python_bytes(case["recipe"]), f"{key}: bytes differ")
+                shape = K.shape_from_bytes(result.data)
+                expect = case.get("expect", {})
+                if "face_types" in expect:
+                    self.assertEqual(K.face_types(shape), expect["face_types"], key)
+                if "volume" in expect:
+                    self.assertAlmostEqual(K.volume(shape), expect["volume"],
+                                           places=expect.get("places", 8), msg=key)
+                if "airtight" in expect:
+                    self.assertEqual(K.is_airtight(shape), expect["airtight"], key)
+        for entry in refusals:
+            with self.subTest(entry["name"]):
+                result = native(entry["recipe"])
+                self.assertTrue(result.refused, f"{entry['name']}: {result.kind} {result.detail}")
+                self.assertIn(f'"{entry["kind"]}"', result.detail)
 
     def test_native_master_passthrough(self):
         source = K.from_recipe(CASES["nested_tree_with_outer_xform"])
