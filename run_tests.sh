@@ -875,6 +875,19 @@ run "document observer qualification against the snapshot SDK (disposable copy)"
     --python-include "$OBSERVER_INCLUDE" --rust-check "$OBSERVER_TARGET/debug/examples/observation_check" \
     --core "$NARWHAL_APPLICATION_CORE" --output-root "$MIRROR_WORK/observer-qualification" --mutations --stage-dev
 SNAPSHOT_OBSERVER="$MIRROR_APP/artifacts/document-observer/linux-x86_64"
+# The snapshot-SDK pair gets its own native master lifetime proof (observed GREEN/RED runs
+# bound to the snapshot host hash), then the unmodified lifetime suites under that SDK.
+run "document observer lifetime qualification against the snapshot SDK (disposable copy)" \
+    env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$PYTHON" -B "$MIRROR_APP/native/document_observer/qualify_lifetime.py" \
+    --sdk-source snapshot --receipt "$SNAPSHOT_OBSERVER/build.json" \
+    --library "$SNAPSHOT_OBSERVER/_narwhal_document_observer.so" --python "$PYTHON" \
+    --python-include "$OBSERVER_INCLUDE" --core "$NARWHAL_APPLICATION_CORE" \
+    --rust-check "$OBSERVER_TARGET/debug/examples/observation_check" \
+    --output "$MIRROR_WORK/lifetime-qualification" --stage-dev
+run "document observer native master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
+    "$PYTHON" "$MIRROR_APP/native/document_observer/test_master_lifetime.py"
+run "document observer product master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
+    "$PYTHON" "$MIRROR_APP/native/document_observer/test_master_lifetime_product.py"
 run "document adapter contracts and SDK selection against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
     "$PYTHON" -B native/document_adapter/test_adapter.py --library "$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
     --core "$NARWHAL_APPLICATION_CORE" --observer "$SNAPSHOT_OBSERVER/_narwhal_document_observer.so" \

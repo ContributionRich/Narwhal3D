@@ -33,6 +33,8 @@ def main():
     p.add_argument('--rust-check', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--stage-dev', action='store_true')
+    # The host SDK the pair was qualified against; the proof binds to that host's hash.
+    p.add_argument('--sdk-source', choices=('stock', 'snapshot'), default='stock')
     a = p.parse_args()
     if sys.platform != 'linux':
         p.error('Windows lifetime NOT_QUALIFIED; no proof or installation produced')
@@ -43,7 +45,9 @@ def main():
     # The ordinary build qualifier already verified the pinned sdist inventory,
     # archives, host ABI, observer mutations, loader and registry integration.
     staging.validate(ROOT, a.core.parent, 'linux-x86_64',
-                     observer_directory=a.library.parent, core_path=a.core)
+                     observer_directory=a.library.parent, core_path=a.core, sdk_source=a.sdk_source)
+    if record['host']['sha256'] != staging.selected_host('linux-x86_64', a.sdk_source):
+        raise RuntimeError('observer pair was not qualified against the selected SDK host')
     if 'master_lifetime' in record:
         raise RuntimeError('start with a fresh ordinary build qualification, not a lifetime proof')
     watched = [HERE / name for name in ('observer.cpp', 'lifetime_fixture.py',
@@ -202,7 +206,7 @@ print('passed')
         backup = None
         try:
             staging.stage(ROOT,a.core.parent,assembly,'linux-x86_64',
-                          observer_directory=pair,core_path=a.core)
+                          observer_directory=pair,core_path=a.core,sdk_source=a.sdk_source)
             staged = assembly/'narwhal3d/native/document-observer'
             if destination.exists():
                 backup = Path(tempfile.mkdtemp(prefix='preserved-before-lifetime-',dir=destination.parent))
