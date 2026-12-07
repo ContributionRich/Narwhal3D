@@ -1,0 +1,612 @@
+// Native recipe replay: swept and surface kinds. Mirrors occt_backend.make_pipe /
+// make_pipe_tapered / make_sweep1 / make_edge_surface (+ _bspline_any) / make_shell /
+// make_thick_surface / make_polyhedron / split_piece (+ curve_tools_on_face, split_face,
+// merge_seam_pieces, face_signature). Included after recipe_profiles.inc and
+// exact_conversion.inc. Exact OCCT geometry only; every failure is reported.
+
+#include <BRepAdaptor_CompCurve.hxx>
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepAlgoAPI_Splitter.hxx>
+#include <BRepBuilderAPI_Sewing.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
+#include <BRepOffsetAPI_MakePipe.hxx>
+#include <BRepOffsetAPI_MakePipeShell.hxx>
+#include <BRepOffsetAPI_MakeThickSolid.hxx>
+#include <BRepOffsetAPI_NormalProjection.hxx>
+#include <BRepPrimAPI_MakeCone.hxx>
+#include <BRepProj_Projection.hxx>
+#include <GeomConvert.hxx>
+#include <GeomConvert_CompCurveToBSplineCurve.hxx>
+#include <GeomFill_BSplineCurves.hxx>
+#include <Geom_BezierCurve.hxx>
+#include <Law_Linear.hxx>
+#include <Law_S.hxx>
+#include <TopTools_ListOfShape.hxx>
+#include <gp_Lin.hxx>
+
+namespace {
+
+// A recipe the Python kernel rejects with KernelError (not an OCCT exception).
+struct SurfaceRefusal {};
+
+template <typename Operation>
+std::int32_t surface_guard(void* const context, Operation&& operation) noexcept {
+  return replay_guard(context, [&](RecipeReplay& replay) -> std::int32_t {
+    try {
+      return operation(replay);
+    } catch (const SurfaceRefusal&) {
+      return kPolicyRefused;
+    }
+  });
+}
+
+std::vector<TopoDS_Edge> surface_edges(const TopoDS_Shape& shape) {
+  std::vector<TopoDS_Edge> out;
+  for (TopExp_Explorer e(shape, TopAbs_EDGE); e.More(); e.Next()) {
+    out.push_back(TopoDS::Edge(e.Current()));
+  }
+  return out;
+}
+
+std::vector<TopoDS_Face> surface_explored_faces(const TopoDS_Shape& shape) {
+  std::vector<TopoDS_Face> out;
+  for (TopExp_Explorer e(shape, TopAbs_FACE); e.More(); e.Next()) {
+    out.push_back(TopoDS::Face(e.Current()));
+  }
+  return out;
+}
+
+// occt_backend.unique_faces
+std::vector<TopoDS_Face> surface_unique_faces(const TopoDS_Shape& shape) {
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> map;
+  TopExp::MapShapes(shape, TopAbs_FACE, map);
+  std::vector<TopoDS_Face> out;
+  for (int i = 1; i <= map.Extent(); ++i) {
+    out.push_back(TopoDS::Face(map.FindKey(i)));
+  }
+  return out;
+}
+
+// occt_backend._outward (solid_count counts with an explorer).
+TopoDS_Shape surface_outward(const TopoDS_Shape& shape) {
+  std::size_t solids = 0;
+  for (TopExp_Explorer e(shape, TopAbs_SOLID); e.More(); e.Next()) ++solids;
+  if (solids == 1 && replay_volume(shape) < 0.0) {
+    return shape.Reversed();
+  }
+  return shape;
+}
+
+// occt_backend._wire_is_straight with GeomAbs_Line.
+bool surface_wire_is_straight(const TopoDS_Wire& wire, const gp_Pnt& start, const gp_Pnt& end) {
+  const std::vector<TopoDS_Edge> edges = surface_edges(wire);
+  const double length = start.Distance(end);
+  if (edges.size() != 1 || length <= 1e-12) {
+    return false;
+  }
+  const BRepAdaptor_Curve c(edges[0]);
+  const GeomAbs_CurveType kind = c.GetType();
+  if (kind == GeomAbs_Line) {
+    return true;
+  }
+  std::vector<gp_Pnt> poles;
+  if (kind == GeomAbs_BSplineCurve) {
+    const Handle(Geom_BSplineCurve) geom = c.BSpline();
+    for (int i = 1; i <= geom->NbPoles(); ++i) poles.push_back(geom->Pole(i));
+  } else if (kind == GeomAbs_BezierCurve) {
+    const Handle(Geom_BezierCurve) geom = c.Bezier();
+    for (int i = 1; i <= geom->NbPoles(); ++i) poles.push_back(geom->Pole(i));
+  } else {
+    return false;
+  }
+  const gp_Lin chord(start, gp_Dir(gp_Vec(start, end)));
+  const double tol = 1e-12 * std::max(1.0, length);
+  for (const gp_Pnt& pole : poles) {
+    if (!(chord.Distance(pole) <= tol)) return false;
+  }
+  return true;
+}
+
+// occt_backend._bspline_any: one edge -> its trimmed B-spline; a joined curve's segments
+// concatenated exactly in stored order.
+Handle(Geom_BSplineCurve) surface_bspline_any(const TopoDS_Wire& whole,
+                                              const std::vector<TopoDS_Wire>& segments,
+                                              const bool polycurve) {
+  const std::vector<TopoDS_Edge> edges = surface_edges(whole);
+  if (edges.size() == 1) {
+    const BRepAdaptor_Curve a(edges[0]);
+    double first = 0.0, last = 0.0;
+    const Handle(Geom_Curve) c = BRep_Tool::Curve(edges[0], first, last);
+    return GeomConvert::CurveToBSplineCurve(
+        new Geom_TrimmedCurve(c, a.FirstParameter(), a.LastParameter()));
+  }
+  if (!polycurve || edges.empty()) {
+    throw SurfaceRefusal{};  // an edge-surface boundary must be ONE curve
+  }
+  std::optional<GeomConvert_CompCurveToBSplineCurve> joiner;
+  for (const TopoDS_Wire& segment : segments) {
+    const Handle(Geom_BSplineCurve) bs = surface_bspline_any(segment, {}, false);
+    if (!joiner) {
+      joiner.emplace(bs);
+    } else if (!joiner->Add(bs, 1e-7, true)) {
+      throw SurfaceRefusal{};  // segments do not meet end to end
+    }
+  }
+  if (!joiner) throw SurfaceRefusal{};
+  return joiner->BSplineCurve();
+}
+
+double surface_distance(const TopoDS_Shape& shape, const gp_Pnt& p) {
+  const TopoDS_Vertex v = BRepBuilderAPI_MakeVertex(gp_Pnt(p.X(), p.Y(), p.Z())).Vertex();
+  BRepExtrema_DistShapeShape ext(v, shape);
+  return ext.IsDone() ? ext.Value() : std::numeric_limits<double>::infinity();
+}
+
+// occt_backend.curve_tools_on_face (tol 1e-7, PULL_TOLERANCE 1e-7).
+std::vector<TopoDS_Shape> surface_curve_tools(const TopoDS_Face& face,
+                                              const std::vector<TopoDS_Wire>& wires,
+                                              const double* const normals,
+                                              const std::uint32_t* const has_normal) {
+  const double tol = 1e-7;
+  std::vector<TopoDS_Shape> tools;
+  for (std::size_t i = 0; i < wires.size(); ++i) {
+    const TopoDS_Wire& w = wires[i];
+    const BRepAdaptor_CompCurve a(w);
+    const double t0 = a.FirstParameter(), t1 = a.LastParameter();
+    bool on_surface = true;
+    std::vector<gp_Pnt> pts;
+    for (int k = 0; k < 33; ++k) {
+      pts.push_back(a.Value(t0 + (t1 - t0) * k / 32));
+    }
+    for (const gp_Pnt& p : pts) {
+      if (!(surface_distance(face, p) <= tol)) {
+        on_surface = false;
+        break;
+      }
+    }
+    if (on_surface) {
+      tools.push_back(w);
+      continue;
+    }
+    TopoDS_Compound comp;
+    BRep_Builder b;
+    b.MakeCompound(comp);
+    std::size_t hits = 0;
+    if (has_normal[i] == 1) {
+      const double* n = normals + 3 * i;
+      BRepProj_Projection proj(w, face, gp_Dir(n[0], n[1], n[2]));
+      while (proj.More()) {
+        b.Add(comp, proj.Current());
+        ++hits;
+        proj.Next();
+      }
+    } else {
+      BRepOffsetAPI_NormalProjection np(face);
+      np.Add(w);
+      np.SetParams(1e-7, 1e-7, GeomAbs_C2, 14, 64);
+      np.Compute3d(true);
+      np.Build();
+      TopTools_ListOfShape built;
+      if (np.IsDone() && np.BuildWire(built)) {
+        for (const TopoDS_Shape& wire : built) {
+          b.Add(comp, wire);
+          ++hits;
+        }
+      }
+    }
+    if (hits == 0) continue;  // misses the surface
+    tools.push_back(comp);
+  }
+  return tools;
+}
+
+// occt_backend.split_face
+std::vector<TopoDS_Face> surface_split_face(const TopoDS_Face& face,
+                                            const std::vector<TopoDS_Shape>& tools) {
+  TopTools_ListOfShape args, tool_list;
+  args.Append(face);
+  for (const TopoDS_Shape& t : tools) tool_list.Append(t);
+  BRepAlgoAPI_Splitter sp;
+  sp.SetArguments(args);
+  sp.SetTools(tool_list);
+  sp.Build();
+  if (!sp.IsDone()) throw SurfaceRefusal{};
+  return surface_explored_faces(sp.Shape());
+}
+
+// occt_backend.merge_seam_pieces (tol 1e-7)
+std::vector<TopoDS_Face> surface_merge_seam_pieces(const TopoDS_Face& face,
+                                                   const std::vector<TopoDS_Face>& pieces) {
+  const double tol = 1e-7;
+  std::vector<TopoDS_Edge> seams;
+  for (const TopoDS_Edge& e : surface_edges(face)) {
+    if (BRep_Tool::IsClosed(e, face)) seams.push_back(e);
+  }
+  if (seams.empty() || pieces.size() < 2) return pieces;
+  TopoDS_Compound seam_comp;
+  BRep_Builder builder;
+  builder.MakeCompound(seam_comp);
+  for (const TopoDS_Edge& e : seams) builder.Add(seam_comp, e);
+  auto on_seam = [&](const TopoDS_Edge& e) {
+    const BRepAdaptor_Curve a(e);
+    const double t0 = a.FirstParameter(), t1 = a.LastParameter();
+    for (int k = 0; k < 9; ++k) {
+      if (surface_distance(seam_comp, a.Value(t0 + (t1 - t0) * (k + 0.5) / 9)) > tol) {
+        return false;
+      }
+    }
+    return true;
+  };
+  std::vector<std::size_t> parent(pieces.size());
+  for (std::size_t i = 0; i < parent.size(); ++i) parent[i] = i;
+  auto find = [&](std::size_t i) {
+    while (parent[i] != i) {
+      parent[i] = parent[parent[i]];
+      i = parent[i];
+    }
+    return i;
+  };
+  std::vector<std::vector<TopoDS_Edge>> pe;
+  for (const TopoDS_Face& p : pieces) pe.push_back(surface_edges(p));
+  for (std::size_t i = 0; i < pieces.size(); ++i) {
+    for (std::size_t j = i + 1; j < pieces.size(); ++j) {
+      bool shared = false;
+      for (const TopoDS_Edge& ei : pe[i]) {
+        for (const TopoDS_Edge& ej : pe[j]) {
+          if (ei.IsSame(ej) && on_seam(ei)) {
+            shared = true;
+            break;
+          }
+        }
+        if (shared) break;
+      }
+      if (shared) parent[find(i)] = find(j);
+    }
+  }
+  // Python dict order: groups keyed by root, in order of their first member.
+  std::vector<std::size_t> roots;
+  std::vector<std::vector<TopoDS_Face>> groups;
+  for (std::size_t i = 0; i < pieces.size(); ++i) {
+    const std::size_t r = find(i);
+    std::size_t g = 0;
+    while (g < roots.size() && roots[g] != r) ++g;
+    if (g == roots.size()) {
+      roots.push_back(r);
+      groups.emplace_back();
+    }
+    groups[g].push_back(pieces[i]);
+  }
+  std::vector<TopoDS_Face> out;
+  for (const std::vector<TopoDS_Face>& grp : groups) {
+    if (grp.size() == 1) {
+      out.push_back(grp[0]);
+      continue;
+    }
+    BRepBuilderAPI_Sewing sew(tol);
+    for (const TopoDS_Face& f : grp) sew.Add(f);
+    sew.Perform();
+    ShapeUpgrade_UnifySameDomain uni(sew.SewedShape(), true, true, false);
+    uni.Build();
+    const std::vector<TopoDS_Face> merged = surface_explored_faces(uni.Shape());
+    if (merged.size() == 1) {
+      out.push_back(merged[0]);
+    } else {
+      out.insert(out.end(), grp.begin(), grp.end());
+    }
+  }
+  return out;
+}
+
+// mass_properties(face, solid=False)["area"]: non-elementary faces integrate on their
+// seam-safe NURBS conversion (via BinTools, as occt_backend._nurbs_convert), eps 1e-11.
+double surface_signature_area(const TopoDS_Face& face) {
+  TopoDS_Shape s = face;
+  const GeomAbs_SurfaceType type = BRepAdaptor_Surface(face).GetType();
+  if (type != GeomAbs_Plane && type != GeomAbs_Cylinder && type != GeomAbs_Sphere &&
+      type != GeomAbs_Cone && type != GeomAbs_Torus) {
+    const std::string data = serialize_shape(face);
+    const TopoDS_Shape source =
+        deserialize_shape(reinterpret_cast<const std::uint8_t*>(data.data()), data.size());
+    const TopoDS_Shape clean = BRepBuilderAPI_Copy(source, true, false).Shape();
+    BRepTools::Clean(clean);
+    const std::string converted = serialize_shape(SeamSafeNurbsConvert(clean).Shape());
+    const TopoDS_Shape replacement = deserialize_shape(
+        reinterpret_cast<const std::uint8_t*>(converted.data()), converted.size());
+    BRepTools_ReShape reshape;
+    for (TopExp_Explorer e(face, TopAbs_FACE); e.More(); e.Next()) {
+      reshape.Replace(e.Current(), replacement);
+    }
+    s = reshape.Apply(face);
+  }
+  GProp_GProps props;
+  BRepGProp::SurfaceProperties(s, props, 1e-11);
+  return props.Mass();
+}
+
+// occt_backend.surface_centroid: raw face, eps 1e-9.
+gp_Pnt surface_signature_centroid(const TopoDS_Face& face) {
+  GProp_GProps props;
+  BRepGProp::SurfaceProperties(face, props, 1e-9);
+  return props.CentreOfMass();
+}
+
+}  // namespace
+
+// occt_backend.make_pipe: a circle perpendicular to the rail's start, MakePipe along it.
+extern "C" std::int32_t narwhal_occt_adapter_replay_pipe(void* const context,
+                                                         const double radius) noexcept {
+  return surface_guard(context, [&](RecipeReplay& replay) {
+    const TopoDS_Wire rail = pop_wire(replay);
+    const BRepAdaptor_CompCurve adaptor(rail);
+    const double t0 = adaptor.FirstParameter();
+    const gp_Pnt origin = adaptor.Value(t0);
+    gp_Pnt ignored;
+    gp_Vec tangent;
+    adaptor.D1(t0, ignored, tangent);
+    if (tangent.Magnitude() <= 0.0) return kPolicyRefused;
+    const gp_Ax2 axis(origin, gp_Dir(tangent));
+    const TopoDS_Wire profile =
+        BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(new Geom_Circle(axis, radius)).Edge())
+            .Wire();
+    BRepOffsetAPI_MakePipe mk(rail, profile);
+    mk.Build();
+    if (!mk.IsDone()) return kKernelFailure;
+    replay.stack.push_back(mk.Shape());
+    return kOk;
+  });
+}
+
+// occt_backend.make_pipe_tapered. blend: 0 Global, 1 Local (Law_S), 2 other (Law_Linear,
+// never the cone shortcut).
+extern "C" std::int32_t narwhal_occt_adapter_replay_pipe_tapered(
+    void* const context, const double r0, const double r1, const std::uint32_t blend) noexcept {
+  if (blend > 2) return kInvalidArgument;
+  return surface_guard(context, [&](RecipeReplay& replay) {
+    const TopoDS_Wire rail = pop_wire(replay);
+    const BRepAdaptor_CompCurve adaptor(rail);
+    const double t0 = adaptor.FirstParameter(), t1 = adaptor.LastParameter();
+    gp_Pnt origin;
+    gp_Vec tangent;
+    adaptor.D1(t0, origin, tangent);
+    if (tangent.Magnitude() <= 0.0) return kPolicyRefused;
+    const gp_Pnt end = adaptor.Value(t1);
+    if (blend == 0 && surface_wire_is_straight(rail, origin, end)) {
+      const double length = origin.Distance(end);
+      const gp_Ax2 axis(origin, gp_Dir(gp_Vec(origin, end)));
+      BRepPrimAPI_MakeCone cone(axis, r0, r1, length);
+      replay.stack.push_back(cone.Cone().LateralFace());
+      return kOk;
+    }
+    const TopoDS_Wire profile =
+        BRepBuilderAPI_MakeWire(
+            BRepBuilderAPI_MakeEdge(new Geom_Circle(gp_Ax2(origin, gp_Dir(tangent)), 1.0)).Edge())
+            .Wire();
+    Handle(Law_Function) law;
+    if (blend == 1) {
+      Handle(Law_S) s = new Law_S();
+      s->Set(0.0, r0, 1.0, r1);
+      law = s;
+    } else {
+      Handle(Law_Linear) l = new Law_Linear();
+      l->Set(0.0, r0, 1.0, r1);
+      law = l;
+    }
+    BRepOffsetAPI_MakePipeShell ps(rail);
+    ps.SetMode(false);
+    ps.SetTolerance(1e-7, 1e-7, 1e-4);
+    ps.SetLaw(profile, law, false, false);
+    ps.Build();
+    if (!ps.IsDone()) return kKernelFailure;
+    replay.stack.push_back(ps.Shape());
+    return kOk;
+  });
+}
+
+// occt_backend.make_sweep1: pops section then rail. binormal null = CorrectedFrenet.
+extern "C" std::int32_t narwhal_occt_adapter_replay_sweep1(void* const context,
+                                                           const double* const binormal) noexcept {
+  return surface_guard(context, [&](RecipeReplay& replay) {
+    const TopoDS_Wire profile = pop_wire(replay);
+    const TopoDS_Wire spine = pop_wire(replay);
+    BRepOffsetAPI_MakePipeShell ps(spine);
+    if (binormal == nullptr) {
+      ps.SetMode(false);
+    } else {
+      ps.SetMode(gp_Dir(binormal[0], binormal[1], binormal[2]));
+    }
+    ps.SetTolerance(1e-7, 1e-7, 1e-4);
+    ps.Add(profile);
+    ps.Build();
+    if (!ps.IsDone()) return kKernelFailure;
+    replay.stack.push_back(ps.Shape());
+    return kOk;
+  });
+}
+
+// occt_backend.make_edge_surface. Per curve the wires are [whole, segment...]; segments[i]
+// is how many segment wires follow curve i (0 unless it is a joined curve).
+extern "C" std::int32_t narwhal_occt_adapter_replay_edge_surface(
+    void* const context, const std::size_t count, const std::uint32_t* const segments) noexcept {
+  if (segments == nullptr || count < 3 || count > 4) return kInvalidArgument;
+  return surface_guard(context, [&](RecipeReplay& replay) {
+    std::size_t total = 0;
+    for (std::size_t i = 0; i < count; ++i) total += 1 + segments[i];
+    if (replay.wires.size() < total) return kInvalidArgument;
+    std::size_t k = replay.wires.size() - total;
+    const std::size_t first = k;
+    std::vector<Handle(Geom_BSplineCurve)> bs;
+    for (std::size_t i = 0; i < count; ++i) {
+      const TopoDS_Wire whole = replay.wires[k++];
+      std::vector<TopoDS_Wire> parts(replay.wires.begin() + static_cast<std::ptrdiff_t>(k),
+                                     replay.wires.begin() + static_cast<std::ptrdiff_t>(k + segments[i]));
+      k += segments[i];
+      bs.push_back(surface_bspline_any(whole, parts, segments[i] > 0));
+    }
+    replay.wires.resize(first);
+    const GeomFill_FillingStyle style = GeomFill_StretchStyle;
+    Handle(Geom_BSplineSurface) surf;
+    if (count == 3) {
+      GeomFill_BSplineCurves filler(bs[0], bs[1], bs[2], style);
+      surf = filler.Surface();
+    } else {
+      GeomFill_BSplineCurves filler(bs[0], bs[1], bs[2], bs[3], style);
+      surf = filler.Surface();
+    }
+    replay.stack.push_back(BRepBuilderAPI_MakeFace(surf, 1e-7).Face());
+    return kOk;
+  });
+}
+
+// occt_backend.make_shell. `remove` is sorted, unique and non-empty (validated by Rust).
+extern "C" std::int32_t narwhal_occt_adapter_replay_shell(void* const context,
+                                                          const std::int64_t* const remove,
+                                                          const std::size_t count,
+                                                          const double thickness) noexcept {
+  if (remove == nullptr || count == 0) return kInvalidArgument;
+  return surface_guard(context, [&](RecipeReplay& replay) {
+    const TopoDS_Shape shape = pop_shape(replay);
+    const std::vector<TopoDS_Face> faces = surface_unique_faces(shape);
+    if (count >= faces.size()) return kPolicyRefused;  // leave at least one face
+    if (remove[0] < 1 || remove[count - 1] > static_cast<std::int64_t>(faces.size())) {
+      return kPolicyRefused;  // face index out of range
+    }
+    TopTools_ListOfShape list;
+    for (std::size_t i = 0; i < count; ++i) list.Append(faces[remove[i] - 1]);
+    BRepOffsetAPI_MakeThickSolid mk;
+    mk.MakeThickSolidByJoin(shape, list, -thickness, 1e-6);
+    mk.Build();
+    if (!mk.IsDone()) return kKernelFailure;
+    const TopoDS_Shape out = surface_outward(mk.Shape());
+    // A silent no-op (walls would cross) neither removes volume nor adds inner faces.
+    if (surface_unique_faces(out).size() <= faces.size() ||
+        replay_volume(out) >= replay_volume(shape) * (1 - 1e-9)) {
+      return kPolicyRefused;
+    }
+    replay.stack.push_back(out);
+    return kOk;
+  });
+}
+
+// occt_backend.make_thick_surface (OffsetSrf Solid=Yes).
+extern "C" std::int32_t narwhal_occt_adapter_replay_thick_surface(void* const context,
+                                                                  const double distance) noexcept {
+  return surface_guard(context, [&](RecipeReplay& replay) {
+    const TopoDS_Shape shape = pop_shape(replay);
+    BRepOffsetAPI_MakeThickSolid mk;
+    mk.MakeThickSolidBySimple(shape, distance);
+    mk.Build();
+    if (!mk.IsDone()) return kKernelFailure;
+    replay.stack.push_back(surface_outward(mk.Shape()));
+    return kOk;
+  });
+}
+
+// occt_backend.make_polyhedron. indices are 0-based and range-checked by Rust.
+extern "C" std::int32_t narwhal_occt_adapter_replay_polyhedron(
+    void* const context, const double* const vertices, const std::size_t vertex_count,
+    const std::uint32_t* const face_loops, const std::size_t face_count,
+    const std::uint32_t* const loop_sizes, const std::uint32_t* const indices,
+    const std::uint32_t open) noexcept {
+  if (vertices == nullptr || face_loops == nullptr || loop_sizes == nullptr ||
+      indices == nullptr || face_count == 0 || open > 1) {
+    return kInvalidArgument;
+  }
+  return surface_guard(context, [&](RecipeReplay& replay) {
+    std::vector<gp_Pnt> pts;
+    for (std::size_t i = 0; i < vertex_count; ++i) {
+      pts.emplace_back(vertices[3 * i], vertices[3 * i + 1], vertices[3 * i + 2]);
+    }
+    std::size_t loop = 0, corner = 0;
+    auto wire = [&]() {
+      BRepBuilderAPI_MakePolygon poly;
+      for (std::uint32_t j = 0; j < loop_sizes[loop]; ++j) {
+        const std::uint32_t index = indices[corner++];
+        if (index >= vertex_count) throw std::invalid_argument("vertex index");
+        poly.Add(pts[index]);
+      }
+      ++loop;
+      poly.Close();
+      if (!poly.IsDone()) throw SurfaceRefusal{};  // corners do not make a polygon
+      return poly.Wire();
+    };
+    BRepBuilderAPI_Sewing sew(1e-7);
+    for (std::size_t f = 0; f < face_count; ++f) {
+      const std::uint32_t loops = face_loops[f];
+      BRepBuilderAPI_MakeFace mk(wire(), true);
+      if (!mk.IsDone()) return kPolicyRefused;  // corners are not in one plane
+      for (std::uint32_t h = 1; h < loops; ++h) mk.Add(wire());
+      TopoDS_Face face = mk.Face();
+      if (loops > 1) {
+        ShapeFix_Face fix(face);
+        fix.FixOrientation();
+        fix.Perform();
+        face = fix.Face();
+      }
+      sew.Add(face);
+    }
+    sew.Perform();
+    const TopoDS_Shape sewed = sew.SewedShape();
+    if (sewed.ShapeType() != TopAbs_SHELL) return kPolicyRefused;
+    const TopoDS_Shell shell = TopoDS::Shell(sewed);
+    if (open == 1) {
+      if (!replay_valid(shell)) return kPolicyRefused;
+      if (BRepBuilderAPI_MakeSolid(shell).IsDone() &&
+          replay_airtight(BRepBuilderAPI_MakeSolid(shell).Solid())) {
+        return kPolicyRefused;  // an open polyhedron's faces close into a solid
+      }
+      replay.stack.push_back(shell);
+      return kOk;
+    }
+    TopoDS_Solid solid = BRepBuilderAPI_MakeSolid(shell).Solid();
+    if (!replay_airtight(solid)) return kPolicyRefused;
+    if (replay_volume(solid) < 0.0) solid = TopoDS::Solid(solid.Reversed());
+    if (!BRepAlgoAPI_Check(solid).IsValid()) return kPolicyRefused;
+    replay.stack.push_back(solid);
+    return kOk;
+  });
+}
+
+// occt_backend.split_piece of the operand's ONE face by the last `curve_count` wires.
+extern "C" std::int32_t narwhal_occt_adapter_replay_split_piece(
+    void* const context, const std::size_t curve_count, const double* const normals,
+    const std::uint32_t* const has_normal, const double area, const double* const centroid,
+    const std::size_t centroid_count) noexcept {
+  if ((curve_count > 0 && (normals == nullptr || has_normal == nullptr)) ||
+      (centroid_count > 0 && centroid == nullptr) || centroid_count > 3) {
+    return kInvalidArgument;
+  }
+  return surface_guard(context, [&](RecipeReplay& replay) {
+    if (replay.wires.size() < curve_count) return kInvalidArgument;
+    const std::size_t first = replay.wires.size() - curve_count;
+    const std::vector<TopoDS_Wire> wires(replay.wires.begin() + static_cast<std::ptrdiff_t>(first),
+                                         replay.wires.end());
+    replay.wires.resize(first);
+    const std::vector<TopoDS_Face> base = surface_unique_faces(pop_shape(replay));
+    if (base.size() != 1) return kPolicyRefused;  // the surface must be ONE face
+    const TopoDS_Face& face = base[0];
+    const std::vector<TopoDS_Shape> tools =
+        surface_curve_tools(face, wires, normals, has_normal);
+    const std::vector<TopoDS_Face> pieces =
+        surface_merge_seam_pieces(face, surface_split_face(face, tools));
+    std::optional<TopoDS_Face> best;
+    double err = 0.0;
+    for (const TopoDS_Face& p : pieces) {
+      const double a = surface_signature_area(p);
+      const gp_Pnt c = surface_signature_centroid(p);
+      const double xyz[3] = {c.X(), c.Y(), c.Z()};
+      double sum = 0.0;
+      for (std::size_t i = 0; i < centroid_count; ++i) sum += std::abs(xyz[i] - centroid[i]);
+      const double e = std::abs(a - area) + sum;
+      if (!best || e < err) {
+        best = p;
+        err = e;
+      }
+    }
+    if (!best || err > 1e-6 * std::max(1.0, std::abs(area))) {
+      return kPolicyRefused;  // the split piece could not be found again
+    }
+    replay.stack.push_back(*best);
+    return kOk;
+  });
+}

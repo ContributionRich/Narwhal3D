@@ -211,7 +211,7 @@ class NativeRecipeReplay(unittest.TestCase):
 
     def test_unsupported_kinds_refused_by_name(self):
         profile = {"ctype": "circle", "center": [0, 0, 0], "normal": [0, 0, 1], "radius": 3.0}
-        for recipe, name in (({"kind": "pipe", "rail": profile, "radius": 0.5}, "pipe"),
+        for recipe, name in (({"kind": "loft", "curves": [profile, profile]}, "loft"),
                              ({"kind": "extrusion", "profile": profile, "dir": [0, 0, 5], "draft": 5.0},
                               "extrusion"),
                              ({"kind": "boolean", "op": "UNION", "a": BOX,

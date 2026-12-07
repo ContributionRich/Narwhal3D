@@ -19,6 +19,7 @@ pub mod join;
 pub mod preparation;
 pub mod recipe;
 pub mod recipe_profiles;
+pub mod recipe_surfaces;
 pub mod surfacing;
 
 pub const ABI_VERSION: u32 = 4;

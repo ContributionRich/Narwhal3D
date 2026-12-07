@@ -29,12 +29,19 @@ pub const NATIVE_KINDS: &[&str] = &[
     "box",
     "cone",
     "cylinder",
+    "edge_surface",
     "extrusion",
     "native_master",
+    "pipe",
     "planar_face",
+    "polyhedron",
     "prism",
     "revolve",
+    "shell",
     "sphere",
+    "split_piece",
+    "sweep1",
+    "thick_surface",
     "torus",
     "truncated_cone",
     "tube",
@@ -382,6 +389,12 @@ fn eval(replay: &Replay, value: &Value, depth: usize) -> Result<(), Refusal> {
             replay.check(status, kind)?
         }
         other if crate::recipe_profiles::eval_profile_kind(
+            replay,
+            other,
+            recipe,
+            &mut |operand| eval(replay, operand, depth + 1),
+        )? => {}
+        other if crate::recipe_surfaces::eval_surface_kind(
             replay,
             other,
             recipe,

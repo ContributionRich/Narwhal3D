@@ -48,6 +48,8 @@ const REQUIRED_HEADERS: &[&str] = &[
 const REQUIRED_LIBRARIES: &[&str] = &[
     "TKBin",
     "TKFillet",
+    "TKOffset",
+    "TKBool",
     "TKBO",
     "TKShHealing",
     "TKGeomAlgo",
@@ -939,6 +941,7 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/exact_conversion.inc");
     println!("cargo:rerun-if-changed=cpp/recipe_adapter.inc");
     println!("cargo:rerun-if-changed=cpp/recipe_profiles.inc");
+    println!("cargo:rerun-if-changed=cpp/recipe_surfaces.inc");
     println!("cargo:rerun-if-changed=include/narwhal_geometry_core.h");
     println!("cargo:rerun-if-env-changed=NARWHAL_OCCT_SOURCE_DIR");
     println!("cargo:rerun-if-env-changed=NARWHAL_OCCT_LIB_DIR");
