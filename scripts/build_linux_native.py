@@ -52,11 +52,12 @@ GEOMETRY_CORE_EXPORTS = (
     "narwhal_geometry_core_make_box_brep",
     "narwhal_geometry_core_move_component_brep",
     "narwhal_geometry_core_prepare_freeform_v1",
+    "narwhal_geometry_core_recipe_replay_v1",
     "narwhal_geometry_core_sweep1_freeform_approx_v1",
     "narwhal_geometry_core_sweep1_parallel_v1",
     "narwhal_geometry_core_verify_join_v1",
 )
-GEOMETRY_CORE_REQUIRED_CAPABILITIES = (1 << 11) - 1
+GEOMETRY_CORE_REQUIRED_CAPABILITIES = (1 << 12) - 1
 GEOMETRY_CORE_SOURCE = "geometry-core-source.json"
 GEOMETRY_CORE_REQUIRED_SOURCE = (
     '.gitignore',
@@ -71,6 +72,7 @@ GEOMETRY_CORE_REQUIRED_SOURCE = (
     'cpp/join_adapter.inc',
     'cpp/occt_adapter.cpp',
     'cpp/preparation_adapter.inc',
+    'cpp/recipe_adapter.inc',
     'cpp/sweep_adapter.inc',
     'include/narwhal_geometry_core.h',
     'src/cap.rs',
@@ -81,6 +83,7 @@ GEOMETRY_CORE_REQUIRED_SOURCE = (
     'src/join.rs',
     'src/lib.rs',
     'src/preparation.rs',
+    'src/recipe.rs',
     'src/surfacing.rs',
 )
 

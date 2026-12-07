@@ -16,3 +16,7 @@ codegen-units = 1
 lto = "thin"
 panic = "abort"
 strip = "symbols"
+
+[dependencies]
+base64 = "0.22.1"
+serde_json = "1.0.151"

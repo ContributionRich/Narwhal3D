@@ -373,6 +373,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/platform_core/examples/qualify_windows_dialogs.rs",
             "spike/test_local_brep_move.py",
             "spike/test_native_geometry.py",
+            "spike/test_native_recipe_replay.py",
             "spike/test_native_platform.py",
         ],
     ),

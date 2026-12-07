@@ -463,3 +463,19 @@ audit passes Gate 6's fresh-process conical loft+cap round trip. Capped cone
 volume, face counts, exact document validity, transformed fresh .3dm replay,
 booleans and CONICAL_SURFACE STEP output are also checked. No writer rebuild or
 binary activation is part of this source qualification.
+
+## Native recipe replay (capability bit 11)
+
+`narwhal_geometry_core_recipe_replay_v1` rebuilds a solid from its persisted recipe tree
+(the same JSON the document stores) without Python. Rust (`src/recipe.rs`) owns parsing,
+validation, the depth limit (64) and the construction order; `cpp/recipe_adapter.inc`
+executes each node on OCCT exactly as `narwhal3d/kernel/occt_backend.py::from_recipe` does
+(same OCCT 8.0.1 binaries), including post-boolean same-domain unification with the
+raw-result fallback, similarity transforms through `gp_Trsf`, and non-uniform transforms
+through `gp_GTrsf` with analytic face recognition at 1e-9.
+
+Native kinds today: `box`, `cylinder`, `sphere`, `cone`, `torus`, `truncated_cone`, `tube`,
+`boolean` (UNION/DIFFERENCE/INTERSECTION) and `native_master` (BinTools passthrough). Any
+other kind is refused by name with `-10`; it is never approximated.
+`spike/test_native_recipe_replay.py` requires byte-identical BinTools output against the
+Python kernel for every native case.

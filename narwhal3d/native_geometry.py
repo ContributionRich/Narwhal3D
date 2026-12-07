@@ -680,3 +680,49 @@ def verify_join(data, target, tolerance):
             return MoveResult("ok", status=0) if status == 0 else _join_failure(status)
         except (TypeError, ValueError, OverflowError, OSError) as exc:
             return MoveResult("error", detail=f"exact Join verification transport failed: {exc}")
+
+
+CAP_RECIPE_REPLAY = 1 << 11
+STATUS_RECIPE_REFUSED = -10
+
+
+def recipe_replay_available():
+    with _lock:
+        binding = _load_locked()
+        return (binding is not None
+                and bool(int(binding.library.narwhal_geometry_core_capabilities()) & CAP_RECIPE_REPLAY)
+                and hasattr(binding.library, "narwhal_geometry_core_recipe_replay_v1"))
+
+
+def replay_recipe(recipe_json):
+    """Rebuild a persisted recipe tree natively; returns MoveResult with exact BinTools bytes.
+
+    Recipe parsing, validation and the construction order are Rust-owned; OCCT runs in the
+    native adapter. A kind native replay does not carry yet is "refused" with its name.
+    """
+    with _lock:
+        if not recipe_replay_available():
+            return MoveResult("unavailable", detail="native recipe replay capability unavailable")
+        try:
+            data = recipe_json.encode("utf-8") if isinstance(recipe_json, str) else bytes(recipe_json)
+            if not data or len(data) > MAX_BUFFER_BYTES:
+                return MoveResult("error", status=-2, detail="recipe exceeds transport budget")
+            fn = _load_locked().library.narwhal_geometry_core_recipe_replay_v1
+            fn.argtypes = [_ByteP, ctypes.c_size_t, _ByteP, ctypes.c_size_t, _ByteP, ctypes.c_size_t]
+            fn.restype = ctypes.c_int64
+            source = (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
+            detail = (ctypes.c_ubyte * 1024)()
+            required = int(fn(source, len(data), None, 0, detail, len(detail)))
+            if required <= 0:
+                message = bytes(detail).split(b"\0", 1)[0].decode("utf-8", "replace")
+                return MoveResult("refused" if required == STATUS_RECIPE_REFUSED else "error",
+                                  status=required, detail=message)
+            if required > MAX_BUFFER_BYTES:
+                return MoveResult("error", status=-2, detail="replayed shape exceeds transport budget")
+            output = (ctypes.c_ubyte * required)()
+            written = int(fn(source, len(data), output, required, detail, len(detail)))
+            if written != required:
+                return MoveResult("error", status=written, detail="native replay output changed between passes")
+            return MoveResult("ok", data=bytes(output), status=0)
+        except (TypeError, ValueError, OverflowError, OSError) as exc:
+            return MoveResult("error", detail=f"native recipe replay transport failed: {exc}")

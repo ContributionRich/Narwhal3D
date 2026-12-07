@@ -4203,3 +4203,4 @@ extern "C" std::int32_t narwhal_occt_adapter_make_local_move_fixture(
 #include "cap_adapter.inc"
 
 #include "exact_conversion.inc"
+#include "recipe_adapter.inc"

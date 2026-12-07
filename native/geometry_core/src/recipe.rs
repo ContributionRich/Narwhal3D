@@ -1,0 +1,624 @@
+//! Native recipe-tree replay (#234 blocker A1).
+//!
+//! A solid's persisted recipe (`{"kind": ..., <parameters>, "xform": [16]}`, booleans
+//! nesting `a`/`b`) is parsed and validated here, then executed post-order on a private
+//! C++ OCCT stack that mirrors `narwhal3d/kernel/occt_backend.py::from_recipe` call for
+//! call. Kinds that are not native yet are REFUSED BY NAME, never approximated.
+
+use crate::{
+    adapter_error, output_metadata_is_valid, span_metadata_is_valid, ERROR_KERNEL_FAILURE,
+    ERROR_LIMIT_EXCEEDED, ERROR_UNEXPECTED_FAILURE, MAX_BUFFER_BYTES,
+};
+use base64::Engine as _;
+use serde_json::{Map, Value};
+use std::ffi::c_void;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::ptr;
+use std::sync::Mutex;
+
+pub const CAPABILITY: u64 = 1 << 11;
+/// A malformed recipe, or a kind/feature that native replay does not carry yet.
+pub const ERROR_RECIPE_REFUSED: i64 = -10;
+/// `occt_backend.MAX_RECIPE_DEPTH`.
+pub const MAX_RECIPE_DEPTH: usize = 64;
+/// `occt_backend.ANALYTIC_RECOGNITION_TOL`.
+pub const ANALYTIC_RECOGNITION_TOL: f64 = 1e-9;
+/// Kinds this native replay rebuilds exactly today.
+pub const NATIVE_KINDS: &[&str] = &[
+    "boolean",
+    "box",
+    "cone",
+    "cylinder",
+    "native_master",
+    "sphere",
+    "torus",
+    "truncated_cone",
+    "tube",
+];
+
+const ADAPTER_OK: i32 = 0;
+const ADAPTER_BUFFER_TOO_SMALL: i32 = 1;
+
+extern "C" {
+    fn narwhal_occt_adapter_replay_new() -> *mut c_void;
+    fn narwhal_occt_adapter_replay_free(context: *mut c_void);
+    fn narwhal_occt_adapter_replay_primitive(
+        context: *mut c_void,
+        kind: u32,
+        params: *const f64,
+        count: usize,
+    ) -> i32;
+    fn narwhal_occt_adapter_replay_bytes(
+        context: *mut c_void,
+        input: *const u8,
+        length: usize,
+    ) -> i32;
+    fn narwhal_occt_adapter_replay_boolean(context: *mut c_void, op: u32, merge: u32) -> i32;
+    fn narwhal_occt_adapter_replay_transform(
+        context: *mut c_void,
+        matrix: *const f64,
+        similarity: u32,
+        recognise: u32,
+        tolerance: f64,
+    ) -> i32;
+    fn narwhal_occt_adapter_replay_finish(
+        context: *mut c_void,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
+}
+
+/// A replay failure: stable ABI code plus a human-readable, kind-naming detail.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Refusal {
+    pub code: i64,
+    pub detail: String,
+}
+
+fn refuse(detail: impl Into<String>) -> Refusal {
+    Refusal {
+        code: ERROR_RECIPE_REFUSED,
+        detail: detail.into(),
+    }
+}
+
+struct Replay(*mut c_void);
+
+impl Drop for Replay {
+    fn drop(&mut self) {
+        unsafe { narwhal_occt_adapter_replay_free(self.0) };
+    }
+}
+
+impl Replay {
+    fn new() -> Result<Self, Refusal> {
+        let pointer = unsafe { narwhal_occt_adapter_replay_new() };
+        if pointer.is_null() {
+            return Err(Refusal {
+                code: ERROR_UNEXPECTED_FAILURE,
+                detail: "native replay context allocation failed".into(),
+            });
+        }
+        Ok(Self(pointer))
+    }
+
+    fn check(&self, status: i32, kind: &str) -> Result<(), Refusal> {
+        if status == ADAPTER_OK {
+            return Ok(());
+        }
+        let code = adapter_error(status);
+        let what = if code == ERROR_KERNEL_FAILURE {
+            "the OCCT operation failed"
+        } else {
+            "the native operation was refused"
+        };
+        Err(Refusal {
+            code,
+            detail: format!("native replay of the {kind:?} recipe failed: {what}"),
+        })
+    }
+
+    fn primitive(&self, kind: &str, code: u32, params: &[f64]) -> Result<(), Refusal> {
+        let status = unsafe {
+            narwhal_occt_adapter_replay_primitive(self.0, code, params.as_ptr(), params.len())
+        };
+        self.check(status, kind)
+    }
+}
+
+/// Python `float(x)` on a JSON number. Recipes written by the app hold numbers only.
+fn number(recipe: &Map<String, Value>, kind: &str, key: &str) -> Result<f64, Refusal> {
+    match recipe.get(key) {
+        None => Err(refuse(format!(
+            "the {kind:?} recipe is missing '{key}'; it needs {}",
+            required_keys(kind)
+        ))),
+        Some(value) => value.as_f64().filter(|v| v.is_finite()).ok_or_else(|| {
+            refuse(format!(
+                "the {kind:?} recipe's '{key}' is not a finite number"
+            ))
+        }),
+    }
+}
+
+fn required_keys(kind: &str) -> &'static str {
+    match kind {
+        "box" => "('dx', 'dy', 'dz')",
+        "cylinder" | "cone" => "('radius', 'height')",
+        "sphere" => "('radius',)",
+        "torus" => "('major', 'minor')",
+        "truncated_cone" => "('radius', 'top', 'height')",
+        "tube" => "('outer', 'inner', 'height')",
+        "boolean" => "('op', 'a', 'b')",
+        "native_master" => "('data',)",
+        _ => "its parameters",
+    }
+}
+
+fn child<'a>(recipe: &'a Map<String, Value>, kind: &str, key: &str) -> Result<&'a Value, Refusal> {
+    recipe.get(key).ok_or_else(|| {
+        refuse(format!(
+            "the {kind:?} recipe is missing '{key}'; it needs {}",
+            required_keys(kind)
+        ))
+    })
+}
+
+/// `occt_backend.native_master_bytes`.
+pub fn native_master_bytes(recipe: &Map<String, Value>) -> Result<Vec<u8>, Refusal> {
+    match recipe.get("encoding") {
+        None => {}
+        Some(Value::String(s)) if s == "OCCT BinTools" => {}
+        Some(other) => {
+            return Err(refuse(format!(
+                "unsupported native_master encoding {other}"
+            )))
+        }
+    }
+    let text = match recipe.get("data") {
+        Some(Value::String(text)) => text,
+        Some(_) => return Err(refuse("native_master data is not valid base64")),
+        None => {
+            return Err(refuse(
+                "the \"native_master\" recipe is missing 'data'; it needs ('data',)",
+            ))
+        }
+    };
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(text.as_bytes())
+        .map_err(|e| refuse(format!("native_master data is not valid base64: {e}")))?;
+    if data.is_empty() {
+        return Err(refuse("native_master data is empty"));
+    }
+    Ok(data)
+}
+
+/// Row-major 16-float affine matrix (flat, or 4 rows of 4), `occt_backend.transform`.
+pub fn parse_matrix(value: &Value) -> Result<[f64; 16], Refusal> {
+    let items = value
+        .as_array()
+        .ok_or_else(|| refuse("a transform must be a list of 16 numbers"))?;
+    let mut flat = Vec::with_capacity(16);
+    if items.len() == 4 && items.iter().all(Value::is_array) {
+        for row in items {
+            for v in row.as_array().into_iter().flatten() {
+                flat.push(v.clone());
+            }
+        }
+    } else {
+        flat.extend(items.iter().cloned());
+    }
+    if flat.len() != 16 {
+        return Err(refuse(format!(
+            "a transform needs 16 numbers (got {})",
+            flat.len()
+        )));
+    }
+    let mut m = [0.0; 16];
+    for (slot, v) in m.iter_mut().zip(&flat) {
+        *slot = v
+            .as_f64()
+            .filter(|x| x.is_finite())
+            .ok_or_else(|| refuse("a transform entry is not a finite number"))?;
+    }
+    let last = &m[12..];
+    if last[0].abs() > 1e-12
+        || last[1].abs() > 1e-12
+        || last[2].abs() > 1e-12
+        || (last[3] - 1.0).abs() > 1e-12
+    {
+        return Err(refuse(format!(
+            "only affine transforms can be applied to a solid; this matrix's last row is ({}, {}, {}, {}), not (0, 0, 0, 1)",
+            last[0], last[1], last[2], last[3]
+        )));
+    }
+    Ok(m)
+}
+
+/// `occt_backend.is_similarity`: rotation/reflection times one uniform scale.
+pub fn is_similarity(m: &[f64; 16], tol: f64) -> bool {
+    let cols = [[m[0], m[4], m[8]], [m[1], m[5], m[9]], [m[2], m[6], m[10]]];
+    let mut g = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            g[i][j] = (0..3).map(|k| cols[i][k] * cols[j][k]).sum();
+        }
+    }
+    let s2 = (g[0][0] + g[1][1] + g[2][2]) / 3.0;
+    if s2 <= 0.0 {
+        return false;
+    }
+    (0..3).all(|i| (0..3).all(|j| (g[i][j] - if i == j { s2 } else { 0.0 }).abs() <= tol * s2))
+}
+
+fn determinant(m: &[f64; 16]) -> f64 {
+    m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8])
+        + m[2] * (m[4] * m[9] - m[5] * m[8])
+}
+
+fn apply_transform(replay: &Replay, kind: &str, value: &Value) -> Result<(), Refusal> {
+    let m = parse_matrix(value)?;
+    let similarity = is_similarity(&m, 1e-12);
+    if !similarity && determinant(&m).abs() < 1e-15 {
+        return Err(refuse(
+            "the transform flattens the solid (its matrix is singular) -- a zero scale cannot be applied to a solid",
+        ));
+    }
+    let status = unsafe {
+        narwhal_occt_adapter_replay_transform(
+            replay.0,
+            m.as_ptr(),
+            u32::from(similarity),
+            1,
+            ANALYTIC_RECOGNITION_TOL,
+        )
+    };
+    replay.check(status, kind)
+}
+
+fn eval(replay: &Replay, value: &Value, depth: usize) -> Result<(), Refusal> {
+    if depth > MAX_RECIPE_DEPTH {
+        return Err(refuse(format!(
+            "recipe nested deeper than {MAX_RECIPE_DEPTH}; refusing to rebuild rather than hang on a cyclic or runaway construction tree"
+        )));
+    }
+    let recipe = value.as_object().ok_or_else(|| {
+        refuse(format!(
+            "a recipe must be a dict (got {})",
+            match value {
+                Value::Null => "NoneType",
+                Value::Bool(_) => "bool",
+                Value::Number(_) => "number",
+                Value::String(_) => "str",
+                Value::Array(_) => "list",
+                Value::Object(_) => "dict",
+            }
+        ))
+    })?;
+    let kind = match recipe.get("kind") {
+        Some(Value::String(kind)) => kind.as_str(),
+        other => {
+            return Err(refuse(format!(
+                "no native recipe for {}; natively rebuildable kinds are {}",
+                other.map_or("None".to_string(), Value::to_string),
+                NATIVE_KINDS.join(", ")
+            )))
+        }
+    };
+    let n = |key: &str| number(recipe, kind, key);
+    match kind {
+        "box" => replay.primitive(kind, 1, &[n("dx")?, n("dy")?, n("dz")?])?,
+        "cylinder" => replay.primitive(kind, 2, &[n("radius")?, n("height")?])?,
+        "sphere" => replay.primitive(kind, 3, &[n("radius")?])?,
+        "cone" => replay.primitive(kind, 4, &[n("radius")?, 0.0, n("height")?])?,
+        "torus" => {
+            let (major, minor) = (n("major")?, n("minor")?);
+            if !(0.0 < minor && minor < major) {
+                return Err(refuse(format!(
+                    "a torus needs 0 < minor radius < major radius (got major {major}, minor {minor}); a spindle or horn torus intersects itself"
+                )));
+            }
+            replay.primitive(kind, 5, &[major, minor])?
+        }
+        "truncated_cone" => {
+            let (r1, r2, h) = (n("radius")?, n("top")?, n("height")?);
+            if r1 <= 0.0 || r2 <= 0.0 || h <= 0.0 || (r1 - r2).abs() <= 1e-12 {
+                return Err(refuse(format!(
+                    "a truncated cone needs two DIFFERENT positive radii and a positive height (got {r1}, {r2}, {h})"
+                )));
+            }
+            replay.primitive(kind, 4, &[r1, r2, h])?
+        }
+        "tube" => {
+            let (ro, ri, h) = (n("outer")?, n("inner")?, n("height")?);
+            if !(0.0 < ri && ri < ro) || h <= 0.0 {
+                return Err(refuse(format!(
+                    "a tube needs 0 < inner radius < outer radius and a positive height (got outer {ro}, inner {ri}, height {h})"
+                )));
+            }
+            // occt_backend.make_tube: outer MINUS an inner cutter overshooting both caps.
+            replay.primitive(kind, 2, &[ro, h])?;
+            replay.primitive(kind, 6, &[0.0, 0.0, -h, 0.0, 0.0, 1.0, ri, 3.0 * h])?;
+            let status = unsafe { narwhal_occt_adapter_replay_boolean(replay.0, 2, 1) };
+            replay.check(status, kind)?
+        }
+        "native_master" => {
+            let data = native_master_bytes(recipe)?;
+            if let Some(Value::String(wrapper)) = recipe.get("wrapper_type") {
+                if !wrapper.is_empty() && wrapper != "TopoDS_Shape" && wrapper != "TopoDS_Solid"
+                {
+                    return Err(refuse(format!(
+                        "native replay does not yet carry a native_master wrapper_type {wrapper:?}"
+                    )));
+                }
+            }
+            let status =
+                unsafe { narwhal_occt_adapter_replay_bytes(replay.0, data.as_ptr(), data.len()) };
+            replay.check(status, kind)?
+        }
+        "boolean" => {
+            let op = match child(recipe, kind, "op")? {
+                Value::String(op) if op == "UNION" => 1,
+                Value::String(op) if op == "DIFFERENCE" => 2,
+                Value::String(op) if op == "INTERSECTION" => 3,
+                other => {
+                    return Err(refuse(format!(
+                        "unknown boolean {other}; expected one of ('UNION', 'DIFFERENCE', 'INTERSECTION')"
+                    )))
+                }
+            };
+            eval(replay, child(recipe, kind, "a")?, depth + 1)?;
+            eval(replay, child(recipe, kind, "b")?, depth + 1)?;
+            let status = unsafe { narwhal_occt_adapter_replay_boolean(replay.0, op, 1) };
+            replay.check(status, kind)?
+        }
+        other => {
+            return Err(refuse(format!(
+                "no native recipe for {other:?} yet; natively rebuildable kinds are {}. Refused rather than approximated",
+                NATIVE_KINDS.join(", ")
+            )))
+        }
+    }
+    match recipe.get("xform") {
+        None | Some(Value::Null) => Ok(()),
+        Some(Value::Array(a)) if a.is_empty() => Ok(()),
+        Some(xform) => apply_transform(replay, kind, xform),
+    }
+}
+
+/// Replay one recipe tree to exact BinTools bytes (no triangulation).
+pub fn replay_recipe(json: &[u8]) -> Result<Vec<u8>, Refusal> {
+    let value: Value = serde_json::from_slice(json)
+        .map_err(|e| refuse(format!("the recipe is not valid JSON: {e}")))?;
+    let replay = Replay::new()?;
+    eval(&replay, &value, 0)?;
+    let mut required = 0usize;
+    let status =
+        unsafe { narwhal_occt_adapter_replay_finish(replay.0, ptr::null_mut(), 0, &mut required) };
+    if status != ADAPTER_OK && status != ADAPTER_BUFFER_TOO_SMALL {
+        return Err(Refusal {
+            code: adapter_error(status),
+            detail: "the replayed shape could not be serialized".into(),
+        });
+    }
+    if required > MAX_BUFFER_BYTES {
+        return Err(Refusal {
+            code: ERROR_LIMIT_EXCEEDED,
+            detail: "the replayed shape exceeds the 512 MiB transport limit".into(),
+        });
+    }
+    let mut out = vec![0u8; required];
+    let status = unsafe {
+        narwhal_occt_adapter_replay_finish(replay.0, out.as_mut_ptr(), out.len(), &mut required)
+    };
+    if status != ADAPTER_OK || required != out.len() {
+        return Err(Refusal {
+            code: ERROR_UNEXPECTED_FAILURE,
+            detail: "the replayed shape changed size while serializing".into(),
+        });
+    }
+    Ok(out)
+}
+
+/// One-entry cache so the caller-owned two-pass convention does not replay twice.
+/// (exact input JSON, its replay outcome)
+type CachedReplay = (Vec<u8>, Result<Vec<u8>, Refusal>);
+static LAST: Mutex<Option<CachedReplay>> = Mutex::new(None);
+
+fn write_detail(detail: *mut u8, capacity: usize, text: &str) {
+    if capacity == 0 || !output_metadata_is_valid(detail, capacity) {
+        return;
+    }
+    let bytes = text.as_bytes();
+    let mut n = bytes.len().min(capacity - 1);
+    while n > 0 && !text.is_char_boundary(n) {
+        n -= 1;
+    }
+    unsafe {
+        ptr::copy_nonoverlapping(bytes.as_ptr(), detail, n);
+        ptr::write(detail.add(n), 0);
+    }
+}
+
+fn replay_impl(
+    input: *const u8,
+    input_length: usize,
+    output: *mut u8,
+    capacity: usize,
+    detail: *mut u8,
+    detail_capacity: usize,
+) -> i64 {
+    write_detail(detail, detail_capacity, "");
+    if input_length == 0 || !span_metadata_is_valid(input, input_length) {
+        return crate::ERROR_INVALID_ARGUMENT;
+    }
+    if input_length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !output_metadata_is_valid(output, capacity) {
+        return crate::ERROR_INVALID_ARGUMENT;
+    }
+    let json = unsafe { std::slice::from_raw_parts(input, input_length) };
+    let mut last = match LAST.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let cached = matches!(&*last, Some((key, _)) if key.as_slice() == json);
+    if !cached {
+        *last = Some((json.to_vec(), replay_recipe(json)));
+    }
+    let Some((_, result)) = &*last else {
+        return ERROR_UNEXPECTED_FAILURE;
+    };
+    match result {
+        Err(refusal) => {
+            write_detail(detail, detail_capacity, &refusal.detail);
+            let code = refusal.code;
+            *last = None;
+            code
+        }
+        Ok(bytes) => {
+            if capacity >= bytes.len() {
+                unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len()) };
+                let n = bytes.len() as i64;
+                *last = None;
+                n
+            } else {
+                bytes.len() as i64
+            }
+        }
+    }
+}
+
+/// Replay a persisted recipe tree (UTF-8 JSON) to exact OCCT BinTools bytes.
+///
+/// Two-pass caller-owned output: with a too-small `capacity` the required size is
+/// returned and the result is kept for an immediate second call with the same input.
+/// `detail` (optional, `detail_capacity` bytes) receives a NUL-terminated message
+/// naming the kind on any failure. Returns -10 for a malformed or not-yet-native recipe.
+///
+/// # Safety
+///
+/// `input` must be readable for `input_length` bytes; `output`/`detail` writable for their
+/// capacities when nonzero.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_recipe_replay_v1(
+    input: *const u8,
+    input_length: usize,
+    output: *mut u8,
+    capacity: usize,
+    detail: *mut u8,
+    detail_capacity: usize,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        replay_impl(
+            input,
+            input_length,
+            output,
+            capacity,
+            detail,
+            detail_capacity,
+        )
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refusal(json: &str) -> Refusal {
+        replay_recipe(json.as_bytes()).expect_err("must refuse")
+    }
+
+    #[test]
+    fn unknown_kind_is_refused_by_name() {
+        let r = refusal(r#"{"kind":"loft"}"#);
+        assert_eq!(r.code, ERROR_RECIPE_REFUSED);
+        assert!(r.detail.contains("\"loft\""), "{}", r.detail);
+        assert!(r.detail.contains("truncated_cone"), "{}", r.detail);
+    }
+
+    #[test]
+    fn malformed_inputs_are_refused() {
+        for (json, needle) in [
+            ("[1]", "must be a dict"),
+            (r#"{"kind":"box","dx":1,"dy":2}"#, "missing 'dz'"),
+            (
+                r#"{"kind":"box","dx":"1","dy":2,"dz":3}"#,
+                "'dx' is not a finite number",
+            ),
+            (r#"{"kind":"torus","major":1,"minor":2}"#, "spindle or horn"),
+            (
+                r#"{"kind":"tube","outer":1,"inner":1,"height":2}"#,
+                "inner radius < outer",
+            ),
+            (
+                r#"{"kind":"truncated_cone","radius":2,"top":2,"height":1}"#,
+                "DIFFERENT",
+            ),
+            (
+                r#"{"kind":"boolean","op":"XOR","a":{},"b":{}}"#,
+                "unknown boolean",
+            ),
+            (
+                r#"{"kind":"native_master","data":"!!"}"#,
+                "not valid base64",
+            ),
+            (r#"{"kind":"native_master","data":""}"#, "empty"),
+            (
+                r#"{"kind":"box","dx":1,"dy":1,"dz":1,"xform":[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,1,1]}"#,
+                "only affine",
+            ),
+            (
+                r#"{"kind":"box","dx":1,"dy":1,"dz":1,"xform":[1,0,0]}"#,
+                "16 numbers",
+            ),
+            (
+                r#"{"kind":"box","dx":1,"dy":1,"dz":1,"xform":[0,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]}"#,
+                "singular",
+            ),
+            ("not json", "not valid JSON"),
+        ] {
+            let r = refusal(json);
+            assert_eq!(r.code, ERROR_RECIPE_REFUSED, "{json}");
+            assert!(r.detail.contains(needle), "{json}: {}", r.detail);
+        }
+    }
+
+    #[test]
+    fn runaway_depth_is_refused() {
+        let mut json = String::from(r#"{"kind":"box","dx":1,"dy":1,"dz":1}"#);
+        for _ in 0..=MAX_RECIPE_DEPTH {
+            json = format!(
+                r#"{{"kind":"boolean","op":"UNION","a":{json},"b":{{"kind":"sphere","radius":1}}}}"#
+            );
+        }
+        assert!(refusal(&json).detail.contains("nested deeper than 64"));
+    }
+
+    #[test]
+    fn similarity_classification_matches_python() {
+        let id = [
+            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ];
+        assert!(is_similarity(&id, 1e-12));
+        let uniform = [
+            2., 0., 0., 5., 0., 2., 0., 0., 0., 0., 2., 0., 0., 0., 0., 1.,
+        ];
+        assert!(is_similarity(&uniform, 1e-12));
+        let mirror = [
+            -1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ];
+        assert!(is_similarity(&mirror, 1e-12));
+        let stretch = [
+            2., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ];
+        assert!(!is_similarity(&stretch, 1e-12));
+        let shear = [
+            1., 0.5, 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ];
+        assert!(!is_similarity(&shear, 1e-12));
+    }
+}

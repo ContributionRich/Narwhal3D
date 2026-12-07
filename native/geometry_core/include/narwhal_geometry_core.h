@@ -116,6 +116,16 @@ int64_t narwhal_geometry_core_cap_exact_v1(const uint8_t*, size_t, double, uint8
 int32_t narwhal_geometry_core_verify_cap_v1(const uint8_t*, size_t, const uint8_t*, size_t,
                                           const uint8_t*, size_t, double);
 
+/* Capability bit 11. Replay one persisted recipe tree (UTF-8 JSON, the document's own
+ * recipe format) to exact BinTools bytes without triangulation. Caller-owned two-pass
+ * output; `detail` receives a NUL-terminated message naming the refused kind.
+ * Returns the required size, or -10 for a malformed / not-yet-native recipe. */
+#define NARWHAL_GEOMETRY_CAPABILITY_RECIPE_REPLAY (UINT64_C(1) << 11)
+#define NARWHAL_GEOMETRY_ERROR_RECIPE_REFUSED INT64_C(-10)
+int64_t narwhal_geometry_core_recipe_replay_v1(const uint8_t *recipe_json, size_t length,
+                                               uint8_t *output, size_t capacity,
+                                               uint8_t *detail, size_t detail_capacity);
+
 int64_t narwhal_geometry_core_join_exact_v1(
     const uint8_t *input, size_t length, double tolerance,
     uint8_t *output, size_t capacity);

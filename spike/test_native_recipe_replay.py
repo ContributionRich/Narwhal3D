@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Native recipe replay (#234 A1) is byte-identical to the Python kernel's from_recipe.
+
+Every case replays one persisted recipe tree twice -- through the Rust/C++ native replay
+and through narwhal3d.kernel.occt_backend.from_recipe -- and requires the exact OCCT
+BinTools bytes (no triangulation) to be IDENTICAL. Both link the same OCCT 8.0.1, so any
+difference in construction order, parameters, unification or transform handling shows up.
+Kinds native replay does not carry yet must be refused by name, never approximated.
+Requires NARWHAL_GEOMETRY_CORE and the OCP kernel; run by ./run_tests.sh.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import math
+from pathlib import Path
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from narwhal3d import native_geometry  # noqa: E402
+from narwhal3d.kernel import occt_backend as K  # noqa: E402
+
+
+def rot_z(deg, t=(0.0, 0.0, 0.0), s=1.0):
+    c, n = math.cos(math.radians(deg)) * s, math.sin(math.radians(deg)) * s
+    return [c, -n, 0.0, t[0], n, c, 0.0, t[1], 0.0, 0.0, s, t[2], 0.0, 0.0, 0.0, 1.0]
+
+
+def scale(x, y, z, t=(0.0, 0.0, 0.0)):
+    return [x, 0.0, 0.0, t[0], 0.0, y, 0.0, t[1], 0.0, 0.0, z, t[2], 0.0, 0.0, 0.0, 1.0]
+
+
+BOX = {"kind": "box", "dx": 40.0, "dy": 30.0, "dz": 10.0}
+CYL = {"kind": "cylinder", "radius": 6.0, "height": 25.0, "xform": rot_z(0, (20.0, 15.0, -5.0))}
+
+CASES = {
+    "box": BOX,
+    "cylinder": {"kind": "cylinder", "radius": 3.0, "height": 5.0},
+    "sphere": {"kind": "sphere", "radius": 4.5, "xform": rot_z(30, (1.0, 2.0, 3.0))},
+    "cone": {"kind": "cone", "radius": 3.0, "height": 7.0},
+    "torus": {"kind": "torus", "major": 5.0, "minor": 1.25},
+    "truncated_cone": {"kind": "truncated_cone", "radius": 4.0, "top": 1.5, "height": 6.0},
+    "tube": {"kind": "tube", "outer": 5.0, "inner": 3.5, "height": 8.0, "xform": rot_z(45)},
+    "uniform_scale_rotation": {"kind": "cylinder", "radius": 2.0, "height": 3.0,
+                               "xform": rot_z(17, (4.0, -2.0, 1.0), s=2.5)},
+    "mirror": {"kind": "cone", "radius": 2.0, "height": 3.0, "xform": scale(-1.0, 1.0, 1.0)},
+    "nested_rows_xform": {"kind": "box", "dx": 1.0, "dy": 2.0, "dz": 3.0,
+                          "xform": [[1, 0, 0, 5], [0, 1, 0, 6], [0, 0, 1, 7], [0, 0, 0, 1]]},
+    "nonuniform_box": {"kind": "box", "dx": 4.0, "dy": 4.0, "dz": 4.0, "xform": scale(2.0, 1.0, 1.0)},
+    "nonuniform_cylinder": {"kind": "cylinder", "radius": 3.0, "height": 4.0,
+                            "xform": scale(2.0, 1.0, 1.0, (1.0, 1.0, 0.0))},
+    "nonuniform_mirror": {"kind": "box", "dx": 4.0, "dy": 4.0, "dz": 4.0, "xform": scale(-2.0, 1.0, 1.0)},
+    "union": {"kind": "boolean", "op": "UNION", "a": BOX, "b": CYL},
+    "difference": {"kind": "boolean", "op": "DIFFERENCE", "a": BOX, "b": CYL},
+    "intersection": {"kind": "boolean", "op": "INTERSECTION", "a": BOX,
+                     "b": {"kind": "sphere", "radius": 18.0, "xform": rot_z(0, (20.0, 15.0, 5.0))}},
+    "sphere_minus_central_slab": {
+        "kind": "boolean", "op": "DIFFERENCE", "a": {"kind": "sphere", "radius": 10.0},
+        "b": {"kind": "box", "dx": 30.0, "dy": 30.0, "dz": 2.0, "xform": rot_z(0, (-15.0, -15.0, -1.0))}},
+    "nested_tree_with_outer_xform": {
+        "kind": "boolean", "op": "DIFFERENCE",
+        "a": {"kind": "boolean", "op": "UNION", "a": BOX,
+              "b": {"kind": "torus", "major": 8.0, "minor": 2.0, "xform": rot_z(0, (20.0, 15.0, 10.0))}},
+        "b": {"kind": "tube", "outer": 4.0, "inner": 2.0, "height": 30.0, "xform": rot_z(0, (5.0, 5.0, -10.0))},
+        "xform": rot_z(90, (100.0, 0.0, 0.0))},
+}
+
+
+def python_bytes(recipe):
+    return K.shape_to_bytes(K.from_recipe(json.loads(json.dumps(recipe))), triangles=False)
+
+
+def native(recipe):
+    return native_geometry.replay_recipe(json.dumps(recipe))
+
+
+class NativeRecipeReplay(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not native_geometry.recipe_replay_available():
+            raise RuntimeError("native recipe replay unavailable: " + native_geometry.backend_status())
+
+    def test_byte_identical_to_python_kernel(self):
+        for name, recipe in CASES.items():
+            with self.subTest(name):
+                expected = python_bytes(recipe)
+                result = native(recipe)
+                self.assertTrue(result.ok, f"{name}: {result.kind} {result.status} {result.detail}")
+                self.assertEqual(result.data, expected, f"{name}: native bytes differ from from_recipe")
+                shape = K.shape_from_bytes(result.data)
+                self.assertTrue(K.is_valid(shape), name)
+
+    def test_native_master_passthrough(self):
+        source = K.from_recipe(CASES["nested_tree_with_outer_xform"])
+        data = K.shape_to_bytes(source, triangles=False)
+        recipe = {"kind": "boolean", "op": "UNION",
+                  "a": {"kind": "native_master", "encoding": "OCCT BinTools",
+                        "data": base64.b64encode(data).decode("ascii")},
+                  "b": {"kind": "sphere", "radius": 3.0}}
+        result = native(recipe)
+        self.assertTrue(result.ok, result.detail)
+        self.assertEqual(result.data, python_bytes(recipe))
+
+    def test_exact_measurements(self):
+        # Closed forms, independent of the Python kernel: no facets, exact volumes.
+        cyl = K.shape_from_bytes(native(CASES["cylinder"]).data)
+        self.assertEqual(K.face_types(cyl), {"CYLINDER": 1, "PLANE": 2})
+        self.assertAlmostEqual(K.volume(cyl), math.pi * 9.0 * 5.0, places=9)
+        torus = K.shape_from_bytes(native(CASES["torus"]).data)
+        self.assertEqual(K.face_types(torus), {"TORUS": 1})
+        self.assertAlmostEqual(K.volume(torus), 2 * math.pi ** 2 * 5.0 * 1.25 ** 2, places=8)
+        tube = K.shape_from_bytes(native(CASES["tube"]).data)
+        self.assertEqual(K.face_types(tube), {"CYLINDER": 2, "PLANE": 2})
+        self.assertAlmostEqual(K.volume(tube), math.pi * 8.0 * (25.0 - 12.25), places=8)
+        box = K.shape_from_bytes(native(CASES["nonuniform_box"]).data)
+        self.assertEqual(K.face_types(box), {"PLANE": 6})
+        self.assertAlmostEqual(K.volume(box), 128.0, places=9)
+
+    def test_unsupported_kinds_refused_by_name(self):
+        profile = {"ctype": "circle", "center": [0, 0, 0], "normal": [0, 0, 1], "radius": 3.0}
+        for recipe, name in (({"kind": "extrusion", "profile": profile, "dir": [0, 0, 5]}, "extrusion"),
+                             ({"kind": "boolean", "op": "UNION", "a": BOX,
+                               "b": {"kind": "fillet", "a": BOX, "size": 1.0}}, "fillet")):
+            result = native(recipe)
+            self.assertTrue(result.refused, result.kind)
+            self.assertEqual(result.status, native_geometry.STATUS_RECIPE_REFUSED)
+            self.assertIn(repr(name).replace("'", '"'), result.detail)
+
+    def test_malformed_and_kernel_failures_are_explicit(self):
+        bad = native({"kind": "box", "dx": 1.0, "dy": 2.0})
+        self.assertTrue(bad.refused)
+        self.assertIn("missing 'dz'", bad.detail)
+        # Disjoint operands: the boolean yields no solid, an explicit failure in both engines.
+        disjoint = {"kind": "boolean", "op": "INTERSECTION", "a": BOX,
+                    "b": {"kind": "sphere", "radius": 1.0, "xform": rot_z(0, (500.0, 0.0, 0.0))}}
+        with self.assertRaises(K.KernelError):
+            K.from_recipe(disjoint)
+        failed = native(disjoint)
+        self.assertEqual(failed.kind, "error")
+        self.assertIn('"boolean"', failed.detail)
+
+
+if __name__ == "__main__":
+    unittest.main()

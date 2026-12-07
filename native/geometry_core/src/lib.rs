@@ -17,6 +17,7 @@ pub mod freeform_math;
 pub mod height_field;
 pub mod join;
 pub mod preparation;
+pub mod recipe;
 pub mod surfacing;
 
 pub const ABI_VERSION: u32 = 4;
@@ -253,7 +254,7 @@ extern "C" {
     ) -> i32;
 }
 
-fn span_metadata_is_valid<T>(pointer: *const T, length: usize) -> bool {
+pub(crate) fn span_metadata_is_valid<T>(pointer: *const T, length: usize) -> bool {
     if length == 0 {
         return true;
     }
@@ -282,7 +283,7 @@ fn spans_overlap(
     first_start < second_end && second_start < first_end
 }
 
-fn adapter_error(status: i32) -> i64 {
+pub(crate) fn adapter_error(status: i32) -> i64 {
     match i64::from(status) {
         ERROR_INVALID_ARGUMENT
         | ERROR_LIMIT_EXCEEDED
@@ -296,7 +297,7 @@ fn adapter_error(status: i32) -> i64 {
     }
 }
 
-fn output_metadata_is_valid(output: *mut u8, capacity: usize) -> bool {
+pub(crate) fn output_metadata_is_valid(output: *mut u8, capacity: usize) -> bool {
     if capacity == 0 {
         output.is_null()
     } else {
@@ -456,6 +457,7 @@ pub extern "C" fn narwhal_geometry_core_capabilities() -> u64 {
         | preparation::CAPABILITY
         | join::CAPABILITY
         | cap::CAPABILITY
+        | recipe::CAPABILITY
 }
 
 fn session_import_impl(input: *const u8, input_length: usize, output_handle: *mut u64) -> i32 {
@@ -1228,7 +1230,8 @@ mod tests {
     #[test]
     fn reports_version_capabilities_and_layouts() {
         assert_eq!(narwhal_geometry_core_abi_version(), 4);
-        assert_eq!(narwhal_geometry_core_capabilities(), 0b111_1111_1111);
+        assert_eq!(narwhal_geometry_core_capabilities(), 0b1111_1111_1111);
+        assert_ne!(narwhal_geometry_core_capabilities() & recipe::CAPABILITY, 0);
         assert_eq!(size_of::<surfacing::SweepReport>(), 48);
         assert_eq!(size_of::<NarwhalBrepInspectionV1>(), 136);
         assert_eq!(size_of::<NarwhalLocalMoveCertificateV3>(), 248);
