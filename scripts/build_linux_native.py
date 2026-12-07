@@ -77,6 +77,7 @@ GEOMETRY_CORE_REQUIRED_SOURCE = (
     'cpp/recipe_composite.inc',
     'cpp/recipe_profiles.inc',
     'cpp/step_adapter.inc',
+    'cpp/recipe_surfaces.inc',
     'cpp/sweep_adapter.inc',
     'include/narwhal_geometry_core.h',
     'src/cap.rs',
@@ -91,6 +92,7 @@ GEOMETRY_CORE_REQUIRED_SOURCE = (
     'src/recipe_composite.rs',
     'src/recipe_profiles.rs',
     'src/step.rs',
+    'src/recipe_surfaces.rs',
     'src/surfacing.rs',
 )
 

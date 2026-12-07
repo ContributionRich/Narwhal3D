@@ -1,0 +1,2368 @@
+{
+ "cases": [
+  {
+   "name": "pipe_quarter_arc_is_one_torus_face",
+   "recipe": {
+    "kind": "pipe",
+    "rail": {
+     "ctype": "arc",
+     "center": [
+      0,
+      0,
+      0
+     ],
+     "normal": [
+      0,
+      0,
+      1
+     ],
+     "xaxis": [
+      1,
+      0,
+      0
+     ],
+     "radius": 10.0,
+     "start": 0.0,
+     "end": 1.5707963267948966
+    },
+    "radius": 1.0
+   },
+   "expect": {
+    "face_types": {
+     "TORUS": 1
+    }
+   }
+  },
+  {
+   "name": "pipe_line_rail",
+   "recipe": {
+    "kind": "pipe",
+    "rail": {
+     "ctype": "line",
+     "a": [
+      0,
+      0,
+      0
+     ],
+     "b": [
+      0,
+      0,
+      12
+     ]
+    },
+    "radius": 2.0
+   },
+   "expect": {
+    "face_types": {
+     "CYLINDER": 1
+    }
+   }
+  },
+  {
+   "name": "pipe_free_form_rail",
+   "recipe": {
+    "kind": "pipe",
+    "rail": {
+     "ctype": "nurbs",
+     "degree": 3,
+     "poles": [
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       5,
+       0,
+       2
+      ],
+      [
+       10,
+       5,
+       2
+      ],
+      [
+       15,
+       5,
+       0
+      ]
+     ],
+     "knots": [
+      0,
+      0,
+      0,
+      1,
+      1,
+      1
+     ]
+    },
+    "radius": 0.5
+   }
+  },
+  {
+   "name": "pipe_polycurve_rail_xform",
+   "recipe": {
+    "kind": "pipe",
+    "rail": {
+     "ctype": "polycurve",
+     "segments": [
+      {
+       "ctype": "line",
+       "a": [
+        0,
+        0,
+        0
+       ],
+       "b": [
+        10,
+        0,
+        0
+       ]
+      },
+      {
+       "ctype": "arc",
+       "center": [
+        10,
+        5,
+        0
+       ],
+       "normal": [
+        0,
+        0,
+        1
+       ],
+       "xaxis": [
+        0,
+        -1,
+        0
+       ],
+       "radius": 5.0,
+       "start": 0.0,
+       "end": 1.5707963267948966
+      },
+      {
+       "ctype": "line",
+       "a": [
+        15,
+        5,
+        0
+       ],
+       "b": [
+        15,
+        15,
+        0
+       ]
+      }
+     ]
+    },
+    "radius": 1.5,
+    "xform": [
+     0.8660254037844387,
+     -0.49999999999999994,
+     0,
+     3,
+     0.49999999999999994,
+     0.8660254037844387,
+     0,
+     4,
+     0,
+     0,
+     1,
+     5,
+     0,
+     0,
+     0,
+     1
+    ]
+   }
+  },
+  {
+   "name": "pipe_equal_end_radius_is_plain",
+   "recipe": {
+    "kind": "pipe",
+    "rail": {
+     "ctype": "arc",
+     "center": [
+      0,
+      0,
+      0
+     ],
+     "normal": [
+      0,
+      0,
+      1
+     ],
+     "xaxis": [
+      1,
+      0,
+      0
+     ],
+     "radius": 10.0,
+     "start": 0.0,
+     "end": 1.5707963267948966
+    },
+    "radius": 1.0,
+    "end_radius": 1.0000000000001
+   }
+  },
+  {
+   "name": "pipe_tapered_line_global_is_cone",
+   "recipe": {
+    "kind": "pipe",
+    "rail": {
+     "ctype": "line",
+     "a": [
+      0,
+      0,
+      0
+     ],
+     "b": [
+      0,
+      0,
+      12
+     ]
+    },
+    "radius": 1.0,
+    "end_radius": 3.0
+   },
+   "expect": {
+    "face_types": {
+     "CONE": 1
+    }
+   }
+  },
+  {
+   "name": "pipe_tapered_straight_nurbs_is_cone",
+   "recipe": {
+    "kind": "pipe",
+    "rail": {
+     "ctype": "nurbs",
+     "degree": 2,
+     "poles": [
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       1,
+       2,
+       3
+      ],
+      [
+       2,
+       4,
+       6
+      ]
+     ],
+     "knots": [
+      0,
+      0,
+      1,
+      1
+     ]
+    },
+    "radius": 2.0,
+    "end_radius": 1.0
+   },
+   "expect": {
+    "face_types": {
+     "CONE": 1
+    }
+   }
+  },
+  {
+   "name": "pipe_tapered_arc_global",
+   "recipe": {
+    "kind": "pipe",
+    "rail": {
+     "ctype": "arc",
+     "center": [
+      0,
+      0,
+      0
+     ],
+     "normal": [
+      0,
+      0,
+      1
+     ],
+     "xaxis": [
+      1,
+      0,
+      0
+     ],
+     "radius": 10.0,
+     "start": 0.0,
+     "end": 1.5707963267948966
+    },
+    "radius": 1.0,
+    "end_radius": 2.0,
+    "blend": "Global"
+   }
+  },
+  {
+   "name": "pipe_tapered_arc_local",
+   "recipe": {
+    "kind": "pipe",
+    "rail": {
+     "ctype": "arc",
+     "center": [
+      0,
+      0,
+      0
+     ],
+     "normal": [
+      0,
+      0,
+      1
+     ],
+     "xaxis": [
+      1,
+      0,
+      0
+     ],
+     "radius": 10.0,
+     "start": 0.0,
+     "end": 1.5707963267948966
+    },
+    "radius": 1.0,
+    "end_radius": 2.0,
+    "blend": "Local"
+   }
+  },
+  {
+   "name": "pipe_tapered_line_other_blend_no_cone",
+   "recipe": {
+    "kind": "pipe",
+    "rail": {
+     "ctype": "line",
+     "a": [
+      0,
+      0,
+      0
+     ],
+     "b": [
+      0,
+      0,
+      12
+     ]
+    },
+    "radius": 1.0,
+    "end_radius": 2.0,
+    "blend": null
+   }
+  },
+  {
+   "name": "sweep1_circle_along_quarter_arc_frenet",
+   "recipe": {
+    "kind": "sweep1",
+    "rail": {
+     "ctype": "arc",
+     "center": [
+      0,
+      0,
+      0
+     ],
+     "normal": [
+      0,
+      0,
+      1
+     ],
+     "xaxis": [
+      1,
+      0,
+      0
+     ],
+     "radius": 10.0,
+     "start": 0.0,
+     "end": 1.5707963267948966
+    },
+    "section": {
+     "ctype": "circle",
+     "center": [
+      10,
+      0,
+      0
+     ],
+     "normal": [
+      0,
+      1,
+      0
+     ],
+     "radius": 1.0
+    }
+   },
+   "expect": {
+    "face_types": {
+     "TORUS": 1
+    }
+   }
+  },
+  {
+   "name": "sweep1_rect_along_arc_roadlike",
+   "recipe": {
+    "kind": "sweep1",
+    "rail": {
+     "ctype": "arc",
+     "center": [
+      0,
+      0,
+      0
+     ],
+     "normal": [
+      0,
+      0,
+      1
+     ],
+     "xaxis": [
+      1,
+      0,
+      0
+     ],
+     "radius": 10.0,
+     "start": 0.0,
+     "end": 1.5707963267948966
+    },
+    "section": {
+     "ctype": "polyline",
+     "points": [
+      [
+       9,
+       0,
+       -1
+      ],
+      [
+       11,
+       0,
+       -1
+      ],
+      [
+       11,
+       0,
+       1
+      ],
+      [
+       9,
+       0,
+       1
+      ],
+      [
+       9,
+       0,
+       -1
+      ]
+     ]
+    },
+    "binormal": [
+     0,
+     0,
+     1
+    ]
+   }
+  },
+  {
+   "name": "sweep1_arc_section_free_rail",
+   "recipe": {
+    "kind": "sweep1",
+    "rail": {
+     "ctype": "nurbs",
+     "degree": 3,
+     "poles": [
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       5,
+       0,
+       2
+      ],
+      [
+       10,
+       5,
+       2
+      ],
+      [
+       15,
+       5,
+       0
+      ]
+     ],
+     "knots": [
+      0,
+      0,
+      0,
+      1,
+      1,
+      1
+     ]
+    },
+    "section": {
+     "ctype": "arc",
+     "center": [
+      0,
+      0,
+      0
+     ],
+     "normal": [
+      1,
+      0,
+      0
+     ],
+     "xaxis": [
+      0,
+      1,
+      0
+     ],
+     "radius": 2.0,
+     "start": 0.0,
+     "end": 3.141592653589793
+    },
+    "binormal": null,
+    "xform": [
+     0.9396926207859084,
+     0.3420201433256687,
+     0,
+     1,
+     -0.3420201433256687,
+     0.9396926207859084,
+     0,
+     1,
+     0,
+     0,
+     1,
+     1,
+     0,
+     0,
+     0,
+     1
+    ]
+   }
+  },
+  {
+   "name": "sweep1_polyline_rail_nurbs_section",
+   "recipe": {
+    "kind": "sweep1",
+    "rail": {
+     "ctype": "polyline",
+     "points": [
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       10,
+       0,
+       0
+      ],
+      [
+       10,
+       10,
+       0
+      ]
+     ]
+    },
+    "section": {
+     "ctype": "nurbs",
+     "degree": 2,
+     "poles": [
+      [
+       0,
+       -1,
+       0
+      ],
+      [
+       0,
+       0,
+       2
+      ],
+      [
+       0,
+       1,
+       0
+      ]
+     ],
+     "knots": [
+      0,
+      0,
+      1,
+      1
+     ]
+    }
+   }
+  },
+  {
+   "name": "edge_surface_twisted_square",
+   "recipe": {
+    "kind": "edge_surface",
+    "curves": [
+     {
+      "ctype": "line",
+      "a": [
+       0,
+       0,
+       0
+      ],
+      "b": [
+       1,
+       0,
+       0
+      ]
+     },
+     {
+      "ctype": "line",
+      "a": [
+       1,
+       0,
+       0
+      ],
+      "b": [
+       1,
+       1,
+       1
+      ]
+     },
+     {
+      "ctype": "line",
+      "a": [
+       1,
+       1,
+       1
+      ],
+      "b": [
+       0,
+       1,
+       0
+      ]
+     },
+     {
+      "ctype": "line",
+      "a": [
+       0,
+       1,
+       0
+      ],
+      "b": [
+       0,
+       0,
+       0
+      ]
+     }
+    ]
+   },
+   "expect": {
+    "face_types": {
+     "BSPLINE": 1
+    }
+   }
+  },
+  {
+   "name": "edge_surface_quarter_cylinder_xform",
+   "recipe": {
+    "kind": "edge_surface",
+    "curves": [
+     {
+      "ctype": "arc",
+      "center": [
+       0,
+       0,
+       0
+      ],
+      "normal": [
+       0,
+       0,
+       1
+      ],
+      "xaxis": [
+       1,
+       0,
+       0
+      ],
+      "radius": 5.0,
+      "start": 0.0,
+      "end": 1.5707963267948966
+     },
+     {
+      "ctype": "line",
+      "a": [
+       0,
+       5,
+       0
+      ],
+      "b": [
+       0,
+       5,
+       10
+      ]
+     },
+     {
+      "ctype": "arc",
+      "center": [
+       0,
+       0,
+       10
+      ],
+      "normal": [
+       0,
+       0,
+       -1
+      ],
+      "xaxis": [
+       0,
+       1,
+       0
+      ],
+      "radius": 5.0,
+      "start": 0.0,
+      "end": 1.5707963267948966
+     },
+     {
+      "ctype": "line",
+      "a": [
+       5,
+       0,
+       10
+      ],
+      "b": [
+       5,
+       0,
+       0
+      ]
+     }
+    ],
+    "xform": [
+     0.9659258262890683,
+     -0.25881904510252074,
+     0,
+     2,
+     0.25881904510252074,
+     0.9659258262890683,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1
+    ]
+   }
+  },
+  {
+   "name": "edge_surface_three_curves",
+   "recipe": {
+    "kind": "edge_surface",
+    "curves": [
+     {
+      "ctype": "nurbs",
+      "degree": 2,
+      "poles": [
+       [
+        0,
+        0,
+        0
+       ],
+       [
+        2,
+        -1,
+        1
+       ],
+       [
+        4,
+        0,
+        0
+       ]
+      ],
+      "knots": [
+       0,
+       0,
+       1,
+       1
+      ]
+     },
+     {
+      "ctype": "nurbs",
+      "degree": 2,
+      "poles": [
+       [
+        4,
+        0,
+        0
+       ],
+       [
+        3,
+        2,
+        1
+       ],
+       [
+        2,
+        4,
+        0
+       ]
+      ],
+      "knots": [
+       0,
+       0,
+       1,
+       1
+      ]
+     },
+     {
+      "ctype": "line",
+      "a": [
+       2,
+       4,
+       0
+      ],
+      "b": [
+       0,
+       0,
+       0
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "edge_surface_joined_boundary",
+   "recipe": {
+    "kind": "edge_surface",
+    "curves": [
+     {
+      "ctype": "polycurve",
+      "segments": [
+       {
+        "ctype": "line",
+        "a": [
+         0,
+         0,
+         0
+        ],
+        "b": [
+         1,
+         0,
+         0.5
+        ]
+       },
+       {
+        "ctype": "line",
+        "a": [
+         1,
+         0,
+         0.5
+        ],
+        "b": [
+         2,
+         0,
+         0
+        ]
+       }
+      ]
+     },
+     {
+      "ctype": "line",
+      "a": [
+       2,
+       0,
+       0
+      ],
+      "b": [
+       2,
+       2,
+       0
+      ]
+     },
+     {
+      "ctype": "polycurve",
+      "segments": [
+       {
+        "ctype": "arc",
+        "center": [
+         1,
+         2,
+         0
+        ],
+        "normal": [
+         0,
+         0,
+         1
+        ],
+        "xaxis": [
+         1,
+         0,
+         0
+        ],
+        "radius": 1.0,
+        "start": 0.0,
+        "end": 3.141592653589793
+       }
+      ]
+     },
+     {
+      "ctype": "line",
+      "a": [
+       0,
+       2,
+       0
+      ],
+      "b": [
+       0,
+       0,
+       0
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "shell_cube_open_top",
+   "recipe": {
+    "kind": "shell",
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 10.0,
+     "dz": 10.0
+    },
+    "remove": [
+     6
+    ],
+    "thickness": 1.0
+   },
+   "expect": {
+    "face_types": {
+     "PLANE": 11
+    },
+    "volume": 424.0,
+    "airtight": true
+   }
+  },
+  {
+   "name": "shell_cylinder_open_top_float_dup_index",
+   "recipe": {
+    "kind": "shell",
+    "a": {
+     "kind": "cylinder",
+     "radius": 5.0,
+     "height": 10.0
+    },
+    "remove": [
+     2.0,
+     2
+    ],
+    "thickness": 1
+   },
+   "expect": {
+    "face_types": {
+     "CYLINDER": 2,
+     "PLANE": 3
+    },
+    "volume": 333.0088212805181,
+    "airtight": true
+   }
+  },
+  {
+   "name": "shell_drilled_box_two_faces_xform",
+   "recipe": {
+    "kind": "shell",
+    "a": {
+     "kind": "boolean",
+     "op": "DIFFERENCE",
+     "a": {
+      "kind": "box",
+      "dx": 20.0,
+      "dy": 10.0,
+      "dz": 10.0
+     },
+     "b": {
+      "kind": "cylinder",
+      "radius": 2.0,
+      "height": 30.0,
+      "xform": [
+       1.0,
+       -0.0,
+       0,
+       10,
+       0.0,
+       1.0,
+       0,
+       5,
+       0,
+       0,
+       1,
+       -10,
+       0,
+       0,
+       0,
+       1
+      ]
+     }
+    },
+    "remove": [
+     1,
+     2
+    ],
+    "thickness": 0.5,
+    "xform": [
+     0.7071067811865476,
+     -0.7071067811865475,
+     0,
+     0,
+     0.7071067811865475,
+     0.7071067811865476,
+     0,
+     0,
+     0,
+     0,
+     1,
+     7,
+     0,
+     0,
+     0,
+     1
+    ]
+   }
+  },
+  {
+   "name": "thick_open_cylinder_wall",
+   "recipe": {
+    "kind": "thick_surface",
+    "a": {
+     "kind": "extrusion",
+     "profile": {
+      "ctype": "circle",
+      "center": [
+       0,
+       0,
+       0
+      ],
+      "normal": [
+       0,
+       0,
+       1
+      ],
+      "radius": 5.0
+     },
+     "dir": [
+      0,
+      0,
+      10
+     ],
+     "solid": false
+    },
+    "distance": 1.0
+   },
+   "expect": {
+    "face_types": {
+     "CYLINDER": 2,
+     "PLANE": 2
+    },
+    "volume": 282.7433388230814,
+    "places": 6,
+    "airtight": true
+   }
+  },
+  {
+   "name": "thick_planar_face_negative",
+   "recipe": {
+    "kind": "thick_surface",
+    "a": {
+     "kind": "planar_face",
+     "loops": [
+      [
+       {
+        "ctype": "polyline",
+        "points": [
+         [
+          0,
+          0,
+          0
+         ],
+         [
+          4,
+          0,
+          0
+         ],
+         [
+          4,
+          3,
+          0
+         ],
+         [
+          0,
+          3,
+          0
+         ],
+         [
+          0,
+          0,
+          0
+         ]
+        ]
+       }
+      ]
+     ]
+    },
+    "distance": -2.0
+   },
+   "expect": {
+    "face_types": {
+     "PLANE": 6
+    },
+    "volume": 24.0,
+    "airtight": true
+   }
+  },
+  {
+   "name": "thick_edge_surface_xform",
+   "recipe": {
+    "kind": "thick_surface",
+    "a": {
+     "kind": "edge_surface",
+     "curves": [
+      {
+       "ctype": "line",
+       "a": [
+        0,
+        0,
+        0
+       ],
+       "b": [
+        1,
+        0,
+        0
+       ]
+      },
+      {
+       "ctype": "line",
+       "a": [
+        1,
+        0,
+        0
+       ],
+       "b": [
+        1,
+        1,
+        1
+       ]
+      },
+      {
+       "ctype": "line",
+       "a": [
+        1,
+        1,
+        1
+       ],
+       "b": [
+        0,
+        1,
+        0
+       ]
+      },
+      {
+       "ctype": "line",
+       "a": [
+        0,
+        1,
+        0
+       ],
+       "b": [
+        0,
+        0,
+        0
+       ]
+      }
+     ]
+    },
+    "distance": 0.25,
+    "xform": [
+     0.984807753012208,
+     -0.17364817766693033,
+     0,
+     0,
+     0.17364817766693033,
+     0.984807753012208,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1
+    ]
+   }
+  },
+  {
+   "name": "polyhedron_pyramid",
+   "recipe": {
+    "kind": "polyhedron",
+    "vertices": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      6,
+      0,
+      0
+     ],
+     [
+      6,
+      6,
+      0
+     ],
+     [
+      0,
+      6,
+      0
+     ],
+     [
+      3,
+      3,
+      4
+     ]
+    ],
+    "faces": [
+     [
+      [
+       1,
+       4,
+       3,
+       2
+      ]
+     ],
+     [
+      [
+       1,
+       2,
+       5
+      ]
+     ],
+     [
+      [
+       2,
+       3,
+       5
+      ]
+     ],
+     [
+      [
+       3,
+       4,
+       5
+      ]
+     ],
+     [
+      [
+       4,
+       1,
+       5
+      ]
+     ]
+    ]
+   },
+   "expect": {
+    "face_types": {
+     "PLANE": 5
+    },
+    "volume": 48.0,
+    "airtight": true
+   }
+  },
+  {
+   "name": "polyhedron_inward_wound_is_reversed",
+   "recipe": {
+    "kind": "polyhedron",
+    "vertices": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      6,
+      0,
+      0
+     ],
+     [
+      6,
+      6,
+      0
+     ],
+     [
+      0,
+      6,
+      0
+     ],
+     [
+      3,
+      3,
+      4
+     ]
+    ],
+    "faces": [
+     [
+      [
+       2,
+       3,
+       4,
+       1
+      ]
+     ],
+     [
+      [
+       5,
+       2,
+       1
+      ]
+     ],
+     [
+      [
+       5,
+       3,
+       2
+      ]
+     ],
+     [
+      [
+       5,
+       4,
+       3
+      ]
+     ],
+     [
+      [
+       5,
+       1,
+       4
+      ]
+     ]
+    ],
+    "xform": [
+     0.8660254037844387,
+     -0.49999999999999994,
+     0,
+     1,
+     0.49999999999999994,
+     0.8660254037844387,
+     0,
+     2,
+     0,
+     0,
+     1,
+     3,
+     0,
+     0,
+     0,
+     1
+    ]
+   },
+   "expect": {
+    "volume": 48.0,
+    "airtight": true
+   }
+  },
+  {
+   "name": "polyhedron_open_pyramid",
+   "recipe": {
+    "kind": "polyhedron",
+    "vertices": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      6,
+      0,
+      0
+     ],
+     [
+      6,
+      6,
+      0
+     ],
+     [
+      0,
+      6,
+      0
+     ],
+     [
+      3,
+      3,
+      4
+     ]
+    ],
+    "faces": [
+     [
+      [
+       1,
+       2,
+       5
+      ]
+     ],
+     [
+      [
+       2,
+       3,
+       5
+      ]
+     ],
+     [
+      [
+       3,
+       4,
+       5
+      ]
+     ],
+     [
+      [
+       4,
+       1,
+       5
+      ]
+     ]
+    ],
+    "open": true
+   },
+   "expect": {
+    "face_types": {
+     "PLANE": 4
+    },
+    "airtight": false
+   }
+  },
+  {
+   "name": "polyhedron_with_through_hole",
+   "recipe": {
+    "kind": "polyhedron",
+    "vertices": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      10,
+      0,
+      0
+     ],
+     [
+      10,
+      10,
+      0
+     ],
+     [
+      0,
+      10,
+      0
+     ],
+     [
+      3,
+      3,
+      0
+     ],
+     [
+      7,
+      3,
+      0
+     ],
+     [
+      7,
+      7,
+      0
+     ],
+     [
+      3,
+      7,
+      0
+     ],
+     [
+      0,
+      0,
+      10
+     ],
+     [
+      10,
+      0,
+      10
+     ],
+     [
+      10,
+      10,
+      10
+     ],
+     [
+      0,
+      10,
+      10
+     ],
+     [
+      3,
+      3,
+      10
+     ],
+     [
+      7,
+      3,
+      10
+     ],
+     [
+      7,
+      7,
+      10
+     ],
+     [
+      3,
+      7,
+      10
+     ]
+    ],
+    "faces": [
+     [
+      [
+       1,
+       4,
+       3,
+       2
+      ],
+      [
+       5,
+       6,
+       7,
+       8
+      ]
+     ],
+     [
+      [
+       9,
+       10,
+       11,
+       12
+      ],
+      [
+       13,
+       16,
+       15,
+       14
+      ]
+     ],
+     [
+      [
+       1,
+       2,
+       10,
+       9
+      ]
+     ],
+     [
+      [
+       2,
+       3,
+       11,
+       10
+      ]
+     ],
+     [
+      [
+       3,
+       4,
+       12,
+       11
+      ]
+     ],
+     [
+      [
+       4,
+       1,
+       9,
+       12
+      ]
+     ],
+     [
+      [
+       5,
+       13,
+       14,
+       6
+      ]
+     ],
+     [
+      [
+       6,
+       14,
+       15,
+       7
+      ]
+     ],
+     [
+      [
+       7,
+       15,
+       16,
+       8
+      ]
+     ],
+     [
+      [
+       8,
+       16,
+       13,
+       5
+      ]
+     ]
+    ]
+   },
+   "expect": {
+    "face_types": {
+     "PLANE": 10
+    },
+    "volume": 840.0,
+    "airtight": true
+   }
+  },
+  {
+   "name": "split_plane_by_circle_disc",
+   "recipe": {
+    "kind": "split_piece",
+    "a": {
+     "kind": "planar_face",
+     "loops": [
+      [
+       {
+        "ctype": "polyline",
+        "points": [
+         [
+          -8,
+          -8,
+          0
+         ],
+         [
+          8,
+          -8,
+          0
+         ],
+         [
+          8,
+          8,
+          0
+         ],
+         [
+          -8,
+          8,
+          0
+         ],
+         [
+          -8,
+          -8,
+          0
+         ]
+        ]
+       }
+      ]
+     ]
+    },
+    "curves": [
+     [
+      {
+       "ctype": "circle",
+       "center": [
+        1,
+        1,
+        0
+       ],
+       "normal": [
+        0,
+        0,
+        1
+       ],
+       "radius": 3.0
+      },
+      null
+     ]
+    ],
+    "signature": {
+     "area": 28.274333882308124,
+     "centroid": [
+      0.9999999999999991,
+      1.0000000000000004,
+      0.0
+     ]
+    }
+   }
+  },
+  {
+   "name": "split_plane_by_circle_outer_xform",
+   "recipe": {
+    "kind": "split_piece",
+    "a": {
+     "kind": "planar_face",
+     "loops": [
+      [
+       {
+        "ctype": "polyline",
+        "points": [
+         [
+          -8,
+          -8,
+          0
+         ],
+         [
+          8,
+          -8,
+          0
+         ],
+         [
+          8,
+          8,
+          0
+         ],
+         [
+          -8,
+          8,
+          0
+         ],
+         [
+          -8,
+          -8,
+          0
+         ]
+        ]
+       }
+      ]
+     ],
+     "xform": [
+      0.9396926207859084,
+      -0.3420201433256687,
+      0,
+      0,
+      0.3420201433256687,
+      0.9396926207859084,
+      0,
+      0,
+      0,
+      0,
+      1,
+      4,
+      0,
+      0,
+      0,
+      1
+     ]
+    },
+    "curves": [
+     [
+      {
+       "ctype": "circle",
+       "center": [
+        1,
+        1,
+        0
+       ],
+       "normal": [
+        0,
+        0,
+        1
+       ],
+       "radius": 3.0
+      },
+      null
+     ]
+    ],
+    "signature": {
+     "area": 227.72566612337974,
+     "centroid": [
+      -0.12415962741898234,
+      -0.12415962749363618,
+      4.0
+     ]
+    }
+   }
+  },
+  {
+   "name": "split_cylinder_seam_region_merged",
+   "recipe": {
+    "kind": "split_piece",
+    "a": {
+     "kind": "extrusion",
+     "profile": {
+      "ctype": "circle",
+      "center": [
+       0,
+       0,
+       0
+      ],
+      "normal": [
+       0,
+       0,
+       1
+      ],
+      "radius": 5.0
+     },
+     "dir": [
+      0,
+      0,
+      10
+     ],
+     "solid": false
+    },
+    "curves": [
+     [
+      {
+       "ctype": "line",
+       "a": [
+        2.5000000000000004,
+        4.330127018922193,
+        -1
+       ],
+       "b": [
+        2.5000000000000004,
+        4.330127018922193,
+        11
+       ]
+      },
+      null
+     ],
+     [
+      {
+       "ctype": "line",
+       "a": [
+        2.5000000000000004,
+        -4.330127018922193,
+        -1
+       ],
+       "b": [
+        2.5000000000000004,
+        -4.330127018922193,
+        11
+       ]
+      },
+      null
+     ]
+    ],
+    "signature": {
+     "area": 104.7197551196598,
+     "centroid": [
+      4.134966715663439,
+      -3.753054524126949e-15,
+      5.0
+     ]
+    }
+   }
+  },
+  {
+   "name": "split_cylinder_other_region",
+   "recipe": {
+    "kind": "split_piece",
+    "a": {
+     "kind": "extrusion",
+     "profile": {
+      "ctype": "circle",
+      "center": [
+       0,
+       0,
+       0
+      ],
+      "normal": [
+       0,
+       0,
+       1
+      ],
+      "radius": 5.0
+     },
+     "dir": [
+      0,
+      0,
+      10
+     ],
+     "solid": false
+    },
+    "curves": [
+     [
+      {
+       "ctype": "line",
+       "a": [
+        2.5000000000000004,
+        4.330127018922193,
+        -1
+       ],
+       "b": [
+        2.5000000000000004,
+        4.330127018922193,
+        11
+       ]
+      },
+      null
+     ],
+     [
+      {
+       "ctype": "line",
+       "a": [
+        2.5000000000000004,
+        -4.330127018922193,
+        -1
+       ],
+       "b": [
+        2.5000000000000004,
+        -4.330127018922193,
+        11
+       ]
+      },
+      null
+     ]
+    ],
+    "signature": {
+     "area": 209.43951023931956,
+     "centroid": [
+      -2.0674833578284333,
+      -4.452776554048923e-16,
+      5.0
+     ]
+    }
+   }
+  },
+  {
+   "name": "split_cylinder_projected_hole",
+   "recipe": {
+    "kind": "split_piece",
+    "a": {
+     "kind": "extrusion",
+     "profile": {
+      "ctype": "circle",
+      "center": [
+       0,
+       0,
+       0
+      ],
+      "normal": [
+       0,
+       0,
+       1
+      ],
+      "radius": 5.0
+     },
+     "dir": [
+      0,
+      0,
+      10
+     ],
+     "solid": false
+    },
+    "curves": [
+     [
+      {
+       "ctype": "circle",
+       "center": [
+        10,
+        0,
+        5
+       ],
+       "normal": [
+        1,
+        0,
+        0
+       ],
+       "radius": 2.0
+      },
+      [
+       1,
+       0,
+       0
+      ]
+     ]
+    ],
+    "signature": {
+     "area": 12.834172516158958,
+     "centroid": [
+      4.895668423865652,
+      -1.9096029165684925e-15,
+      4.999999999999998
+     ]
+    }
+   }
+  },
+  {
+   "name": "split_cylinder_pulled_ring",
+   "recipe": {
+    "kind": "split_piece",
+    "a": {
+     "kind": "extrusion",
+     "profile": {
+      "ctype": "circle",
+      "center": [
+       0,
+       0,
+       0
+      ],
+      "normal": [
+       0,
+       0,
+       1
+      ],
+      "radius": 5.0
+     },
+     "dir": [
+      0,
+      0,
+      10
+     ],
+     "solid": false
+    },
+    "curves": [
+     [
+      {
+       "ctype": "circle",
+       "center": [
+        0,
+        0,
+        5
+       ],
+       "normal": [
+        0,
+        0,
+        1
+       ],
+       "radius": 5.2
+      },
+      null
+     ]
+    ],
+    "signature": {
+     "area": 157.07963267948966,
+     "centroid": [
+      4.440892098500626e-15,
+      -2.426880419847472e-16,
+      2.5
+     ]
+    }
+   }
+  },
+  {
+   "name": "split_bspline_face_on_surface_curve",
+   "recipe": {
+    "kind": "split_piece",
+    "a": {
+     "kind": "edge_surface",
+     "curves": [
+      {
+       "ctype": "line",
+       "a": [
+        0,
+        0,
+        0
+       ],
+       "b": [
+        1,
+        0,
+        0
+       ]
+      },
+      {
+       "ctype": "line",
+       "a": [
+        1,
+        0,
+        0
+       ],
+       "b": [
+        1,
+        1,
+        1
+       ]
+      },
+      {
+       "ctype": "line",
+       "a": [
+        1,
+        1,
+        1
+       ],
+       "b": [
+        0,
+        1,
+        0
+       ]
+      },
+      {
+       "ctype": "line",
+       "a": [
+        0,
+        1,
+        0
+       ],
+       "b": [
+        0,
+        0,
+        0
+       ]
+      }
+     ]
+    },
+    "curves": [
+     [
+      {
+       "ctype": "nurbs",
+       "degree": 2,
+       "poles": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0.5,
+         0.5,
+         0
+        ],
+        [
+         1,
+         1,
+         1
+        ]
+       ],
+       "knots": [
+        0,
+        0,
+        1,
+        1
+       ]
+      },
+      null
+     ]
+    ],
+    "signature": {
+     "area": 0.6403946377439244,
+     "centroid": [
+      0.3563123729549119,
+      0.693999722212473,
+      0.27455721460046123
+     ]
+    }
+   }
+  }
+ ],
+ "refused": [
+  {
+   "name": "pipe_zero_radius",
+   "kind": "pipe",
+   "recipe": {
+    "kind": "pipe",
+    "rail": {
+     "ctype": "arc",
+     "center": [
+      0,
+      0,
+      0
+     ],
+     "normal": [
+      0,
+      0,
+      1
+     ],
+     "xaxis": [
+      1,
+      0,
+      0
+     ],
+     "radius": 10.0,
+     "start": 0.0,
+     "end": 1.5707963267948966
+    },
+    "radius": 0.0
+   }
+  },
+  {
+   "name": "sweep1_bad_binormal",
+   "kind": "sweep1",
+   "recipe": {
+    "kind": "sweep1",
+    "rail": {
+     "ctype": "arc",
+     "center": [
+      0,
+      0,
+      0
+     ],
+     "normal": [
+      0,
+      0,
+      1
+     ],
+     "xaxis": [
+      1,
+      0,
+      0
+     ],
+     "radius": 10.0,
+     "start": 0.0,
+     "end": 1.5707963267948966
+    },
+    "section": {
+     "ctype": "circle",
+     "center": [
+      10,
+      0,
+      0
+     ],
+     "normal": [
+      0,
+      1,
+      0
+     ],
+     "radius": 1.0
+    },
+    "binormal": [
+     0,
+     1
+    ]
+   }
+  },
+  {
+   "name": "edge_surface_two_curves",
+   "kind": "edge_surface",
+   "recipe": {
+    "kind": "edge_surface",
+    "curves": [
+     {
+      "ctype": "line",
+      "a": [
+       0,
+       0,
+       0
+      ],
+      "b": [
+       1,
+       0,
+       0
+      ]
+     },
+     {
+      "ctype": "line",
+      "a": [
+       1,
+       0,
+       0
+      ],
+      "b": [
+       1,
+       1,
+       1
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "shell_no_faces_removed",
+   "kind": "shell",
+   "recipe": {
+    "kind": "shell",
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 10.0,
+     "dz": 10.0
+    },
+    "remove": [],
+    "thickness": 1.0
+   }
+  },
+  {
+   "name": "thick_zero",
+   "kind": "thick_surface",
+   "recipe": {
+    "kind": "thick_surface",
+    "a": {
+     "kind": "planar_face",
+     "loops": [
+      [
+       {
+        "ctype": "polyline",
+        "points": [
+         [
+          0,
+          0,
+          0
+         ],
+         [
+          4,
+          0,
+          0
+         ],
+         [
+          4,
+          3,
+          0
+         ],
+         [
+          0,
+          3,
+          0
+         ],
+         [
+          0,
+          0,
+          0
+         ]
+        ]
+       }
+      ]
+     ]
+    },
+    "distance": 0
+   }
+  },
+  {
+   "name": "polyhedron_index_out_of_range",
+   "kind": "polyhedron",
+   "recipe": {
+    "kind": "polyhedron",
+    "vertices": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      6,
+      0,
+      0
+     ],
+     [
+      6,
+      6,
+      0
+     ],
+     [
+      0,
+      6,
+      0
+     ],
+     [
+      3,
+      3,
+      4
+     ]
+    ],
+    "faces": [
+     [
+      [
+       1,
+       2,
+       9
+      ]
+     ]
+    ]
+   }
+  }
+ ]
+}

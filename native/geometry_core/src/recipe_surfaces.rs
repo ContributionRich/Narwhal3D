@@ -1,0 +1,505 @@
+//! Native recipe replay of the swept and surface kinds: pipe (incl. tapered), sweep1,
+//! edge_surface, shell, thick_surface, polyhedron and split_piece. Mirrors
+//! `occt_backend.make_pipe` / `make_pipe_tapered` / `make_sweep1` / `make_edge_surface` /
+//! `make_shell` / `make_thick_surface` / `make_polyhedron` / `split_piece`.
+//! Rust parses and validates; `cpp/recipe_surfaces.inc` executes the OCCT calls.
+
+use crate::recipe::{refuse, Refusal, Replay};
+use crate::recipe_profiles::{push_curve, truthy, vec3};
+use serde_json::{Map, Value};
+use std::ffi::c_void;
+use std::ptr;
+
+extern "C" {
+    fn narwhal_occt_adapter_replay_pipe(context: *mut c_void, radius: f64) -> i32;
+    fn narwhal_occt_adapter_replay_pipe_tapered(
+        context: *mut c_void,
+        r0: f64,
+        r1: f64,
+        blend: u32,
+    ) -> i32;
+    fn narwhal_occt_adapter_replay_sweep1(context: *mut c_void, binormal: *const f64) -> i32;
+    fn narwhal_occt_adapter_replay_edge_surface(
+        context: *mut c_void,
+        count: usize,
+        segments: *const u32,
+    ) -> i32;
+    fn narwhal_occt_adapter_replay_shell(
+        context: *mut c_void,
+        remove: *const i64,
+        count: usize,
+        thickness: f64,
+    ) -> i32;
+    fn narwhal_occt_adapter_replay_thick_surface(context: *mut c_void, distance: f64) -> i32;
+    #[allow(clippy::too_many_arguments)]
+    fn narwhal_occt_adapter_replay_polyhedron(
+        context: *mut c_void,
+        vertices: *const f64,
+        vertex_count: usize,
+        face_loops: *const u32,
+        face_count: usize,
+        loop_sizes: *const u32,
+        indices: *const u32,
+        open: u32,
+    ) -> i32;
+    #[allow(clippy::too_many_arguments)]
+    fn narwhal_occt_adapter_replay_split_piece(
+        context: *mut c_void,
+        curve_count: usize,
+        normals: *const f64,
+        has_normal: *const u32,
+        area: f64,
+        centroid: *const f64,
+        centroid_count: usize,
+    ) -> i32;
+}
+
+/// `make_pipe_tapered`'s `blend`: Global (straight rail -> exact cone), Local (S law),
+/// anything else a linear law without the cone shortcut (`blend == "Global"` is false).
+const BLEND_GLOBAL: u32 = 0;
+const BLEND_LOCAL: u32 = 1;
+const BLEND_OTHER: u32 = 2;
+
+fn number(value: &Value, what: &str) -> Result<f64, Refusal> {
+    value
+        .as_f64()
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| refuse(format!("{what} is not a finite number")))
+}
+
+/// Python `int(x)` on a JSON scalar: integers, truncated floats and booleans.
+fn integer(value: &Value, what: &str) -> Result<i64, Refusal> {
+    match value {
+        Value::Bool(b) => Ok(i64::from(*b)),
+        Value::Number(n) => n
+            .as_i64()
+            .or_else(|| {
+                n.as_f64()
+                    .filter(|v| v.is_finite() && v.abs() < 9.0e15)
+                    .map(|v| v.trunc() as i64)
+            })
+            .ok_or_else(|| refuse(format!("{what} is not an integer"))),
+        _ => Err(refuse(format!("{what} is not an integer"))),
+    }
+}
+
+fn list<'a>(value: &'a Value, what: &str) -> Result<&'a Vec<Value>, Refusal> {
+    value
+        .as_array()
+        .ok_or_else(|| refuse(format!("{what} must be a list")))
+}
+
+fn pipe(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(), Refusal> {
+    let need = |key: &str| {
+        recipe.get(key).ok_or_else(|| {
+            refuse(format!(
+                "the {kind:?} recipe is missing '{key}'; it needs ('rail', 'radius')"
+            ))
+        })
+    };
+    let rail = need("rail")?;
+    let radius = number(need("radius")?, "the pipe radius")?;
+    let end_radius = match recipe.get("end_radius") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(number(v, "the pipe end radius")?),
+    };
+    match end_radius {
+        Some(r1) if (r1 - radius).abs() > 1e-12 => {
+            if radius <= 0.0 || r1 <= 0.0 {
+                return Err(refuse(format!(
+                    "a pipe radius must be positive (got {radius}, {r1})"
+                )));
+            }
+            let blend = match recipe.get("blend") {
+                None => BLEND_GLOBAL,
+                Some(Value::String(s)) if s == "Global" => BLEND_GLOBAL,
+                Some(Value::String(s)) if s == "Local" => BLEND_LOCAL,
+                Some(_) => BLEND_OTHER,
+            };
+            push_curve(replay, rail)?;
+            let status = unsafe {
+                narwhal_occt_adapter_replay_pipe_tapered(replay.context(), radius, r1, blend)
+            };
+            replay.check(status, kind)
+        }
+        _ => {
+            if radius <= 0.0 {
+                return Err(refuse(format!(
+                    "a pipe radius must be positive (got {radius})"
+                )));
+            }
+            push_curve(replay, rail)?;
+            let status = unsafe { narwhal_occt_adapter_replay_pipe(replay.context(), radius) };
+            replay.check(status, kind)
+        }
+    }
+}
+
+fn polyhedron(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(), Refusal> {
+    let need = |key: &str| {
+        recipe.get(key).ok_or_else(|| {
+            refuse(format!(
+                "the {kind:?} recipe is missing '{key}'; it needs ('vertices', 'faces')"
+            ))
+        })
+    };
+    let vertices = list(need("vertices")?, "polyhedron vertices")?
+        .iter()
+        .map(|v| vec3(Some(v), "a polyhedron vertex"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let faces = list(need("faces")?, "polyhedron faces")?;
+    if faces.is_empty() {
+        return Err(refuse("a polyhedron needs at least one face"));
+    }
+    let (mut face_loops, mut loop_sizes, mut indices) = (Vec::new(), Vec::new(), Vec::new());
+    for face in faces {
+        let loops = list(face, "a polyhedron face")?;
+        if loops.is_empty() {
+            return Err(refuse("a polyhedron face has no boundary loop"));
+        }
+        face_loops.push(loops.len() as u32);
+        for boundary in loops {
+            let corners = list(boundary, "a polyhedron face loop")?;
+            loop_sizes.push(corners.len() as u32);
+            for corner in corners {
+                let j = integer(corner, "a polyhedron vertex index")?;
+                if j < 1 || j > vertices.len() as i64 {
+                    return Err(refuse(format!(
+                        "polyhedron vertex index {j} out of range 1..{}",
+                        vertices.len()
+                    )));
+                }
+                indices.push((j - 1) as u32);
+            }
+        }
+    }
+    let flat: Vec<f64> = vertices.iter().flatten().copied().collect();
+    let open = u32::from(truthy(recipe.get("open"), false));
+    let status = unsafe {
+        narwhal_occt_adapter_replay_polyhedron(
+            replay.context(),
+            flat.as_ptr(),
+            vertices.len(),
+            face_loops.as_ptr(),
+            face_loops.len(),
+            loop_sizes.as_ptr(),
+            indices.as_ptr(),
+            open,
+        )
+    };
+    replay.check(status, kind)
+}
+
+fn split_piece(
+    replay: &Replay,
+    kind: &str,
+    recipe: &Map<String, Value>,
+    operand: &mut dyn FnMut(&Value) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    let need = |key: &str| {
+        recipe.get(key).ok_or_else(|| {
+            refuse(format!(
+                "the {kind:?} recipe is missing '{key}'; it needs ('a', 'curves', 'signature')"
+            ))
+        })
+    };
+    let a = need("a")?;
+    let curves = list(need("curves")?, "split curves")?;
+    let signature = need("signature")?
+        .as_object()
+        .ok_or_else(|| refuse("a split piece's signature must be a dict"))?;
+    let area = number(
+        signature
+            .get("area")
+            .ok_or_else(|| refuse("a split piece's signature is missing 'area'"))?,
+        "the signature area",
+    )?;
+    let centroid = list(
+        signature
+            .get("centroid")
+            .ok_or_else(|| refuse("a split piece's signature is missing 'centroid'"))?,
+        "the signature centroid",
+    )?
+    .iter()
+    .take(3) // Python zip() stops at the shorter of the two centroids.
+    .map(|v| number(v, "a signature centroid coordinate"))
+    .collect::<Result<Vec<_>, _>>()?;
+    operand(a)?;
+    let (mut normals, mut has_normal) = (Vec::new(), Vec::new());
+    for entry in curves {
+        let pair = entry
+            .as_array()
+            .filter(|p| p.len() == 2)
+            .ok_or_else(|| refuse("each split curve must be a [curve, normal] pair"))?;
+        push_curve(replay, &pair[0])?;
+        match &pair[1] {
+            Value::Null => {
+                has_normal.push(0);
+                normals.extend([0.0; 3]);
+            }
+            n => {
+                has_normal.push(1);
+                normals.extend(vec3(Some(n), "a split curve normal")?);
+            }
+        }
+    }
+    let status = unsafe {
+        narwhal_occt_adapter_replay_split_piece(
+            replay.context(),
+            curves.len(),
+            normals.as_ptr(),
+            has_normal.as_ptr(),
+            area,
+            centroid.as_ptr(),
+            centroid.len(),
+        )
+    };
+    replay.check(status, kind)
+}
+
+/// The swept/surface kinds. Returns Ok(false) when `kind` is not one of them. Every
+/// refusal names the kind it came from.
+pub(crate) fn eval_surface_kind(
+    replay: &Replay,
+    kind: &str,
+    recipe: &Map<String, Value>,
+    operand: &mut dyn FnMut(&Value) -> Result<(), Refusal>,
+) -> Result<bool, Refusal> {
+    eval_kind(replay, kind, recipe, operand).map_err(|r| {
+        let name = format!("{kind:?}");
+        if r.detail.contains(&name) {
+            r
+        } else {
+            Refusal {
+                detail: format!("the {name} recipe was refused: {}", r.detail),
+                ..r
+            }
+        }
+    })
+}
+
+fn eval_kind(
+    replay: &Replay,
+    kind: &str,
+    recipe: &Map<String, Value>,
+    operand: &mut dyn FnMut(&Value) -> Result<(), Refusal>,
+) -> Result<bool, Refusal> {
+    let need = |key: &str| {
+        recipe
+            .get(key)
+            .ok_or_else(|| refuse(format!("the {kind:?} recipe is missing '{key}'")))
+    };
+    match kind {
+        "pipe" => pipe(replay, kind, recipe)?,
+        "sweep1" => {
+            let (rail, section) = (need("rail")?, need("section")?);
+            let binormal = match recipe.get("binormal") {
+                None | Some(Value::Null) => None,
+                Some(b) => Some(vec3(Some(b), "binormal")?),
+            };
+            push_curve(replay, rail)?;
+            push_curve(replay, section)?;
+            let pointer = binormal.as_ref().map_or(ptr::null(), |b| b.as_ptr());
+            let status = unsafe { narwhal_occt_adapter_replay_sweep1(replay.context(), pointer) };
+            replay.check(status, kind)?;
+        }
+        "edge_surface" => {
+            let curves = list(need("curves")?, "edge-surface curves")?;
+            if !(3..=4).contains(&curves.len()) {
+                return Err(refuse(
+                    "an edge surface needs 3 or 4 curves in loop order (2 curves are closed with straight segments by the caller)",
+                ));
+            }
+            let mut segments = Vec::with_capacity(curves.len());
+            for curve in curves {
+                // `_bspline_any`: the whole wire, then (for a joined curve) each segment.
+                push_curve(replay, curve)?;
+                let mut count = 0u32;
+                if curve.get("ctype").and_then(Value::as_str) == Some("polycurve") {
+                    for segment in curve
+                        .get("segments")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
+                        push_curve(replay, segment)?;
+                        count += 1;
+                    }
+                }
+                segments.push(count);
+            }
+            let status = unsafe {
+                narwhal_occt_adapter_replay_edge_surface(
+                    replay.context(),
+                    curves.len(),
+                    segments.as_ptr(),
+                )
+            };
+            replay.check(status, kind)?;
+        }
+        "shell" => {
+            let a = need("a")?;
+            let remove = list(need("remove")?, "the shell's removed faces")?;
+            let thickness = number(need("thickness")?, "the shell thickness")?;
+            if thickness <= 0.0 {
+                return Err(refuse("the shell thickness must be positive"));
+            }
+            let mut indices = remove
+                .iter()
+                .map(|i| integer(i, "a shell face index"))
+                .collect::<Result<Vec<_>, _>>()?;
+            indices.sort_unstable();
+            indices.dedup();
+            if indices.is_empty() {
+                return Err(refuse("select at least one face to remove"));
+            }
+            operand(a)?;
+            let status = unsafe {
+                narwhal_occt_adapter_replay_shell(
+                    replay.context(),
+                    indices.as_ptr(),
+                    indices.len(),
+                    thickness,
+                )
+            };
+            replay.check(status, kind)?;
+        }
+        "thick_surface" => {
+            let a = need("a")?;
+            let distance = number(need("distance")?, "the offset distance")?;
+            if distance == 0.0 {
+                return Err(refuse("the offset distance must not be zero"));
+            }
+            operand(a)?;
+            let status =
+                unsafe { narwhal_occt_adapter_replay_thick_surface(replay.context(), distance) };
+            replay.check(status, kind)?;
+        }
+        "polyhedron" => polyhedron(replay, kind, recipe)?,
+        "split_piece" => split_piece(replay, kind, recipe, operand)?,
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recipe_floats_parse_exactly_like_python() {
+        // cos(15 deg) as Python's json.dumps writes it; serde_json's default fast path
+        // rounds it one ULP off, which moved a transformed edge surface (float_roundtrip).
+        for text in ["0.9659258262890683", "-0.25881904510252074", "1e-13", "0.1"] {
+            let parsed: Value = serde_json::from_str(text).unwrap();
+            let exact: f64 = text.parse().unwrap();
+            assert_eq!(
+                parsed.as_f64().unwrap().to_bits(),
+                exact.to_bits(),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn python_int_truncates_and_rejects_text() {
+        assert_eq!(integer(&Value::from(3), "i").unwrap(), 3);
+        assert_eq!(integer(&Value::from(2.9), "i").unwrap(), 2);
+        assert_eq!(integer(&Value::from(-2.9), "i").unwrap(), -2);
+        assert_eq!(integer(&Value::Bool(true), "i").unwrap(), 1);
+        assert!(integer(&Value::from("3"), "i").is_err());
+    }
+
+    #[test]
+    fn malformed_surface_recipes_are_refused() {
+        use crate::recipe::{replay_recipe, ERROR_RECIPE_REFUSED};
+        let circle = r#"{"ctype":"circle","center":[0,0,0],"normal":[0,0,1],"radius":3}"#;
+        for (json, needle) in [
+            (
+                format!(r#"{{"kind":"pipe","rail":{circle},"radius":0}}"#),
+                "radius must be positive",
+            ),
+            (
+                format!(r#"{{"kind":"pipe","rail":{circle},"radius":1,"end_radius":-1}}"#),
+                "radius must be positive",
+            ),
+            (r#"{"kind":"pipe","radius":1}"#.into(), "missing 'rail'"),
+            (
+                format!(r#"{{"kind":"sweep1","rail":{circle},"section":{circle},"binormal":[1,0]}}"#),
+                "binormal must be 3 numbers",
+            ),
+            (
+                format!(r#"{{"kind":"edge_surface","curves":[{circle},{circle}]}}"#),
+                "3 or 4 curves",
+            ),
+            (
+                r#"{"kind":"shell","a":{"kind":"box","dx":1,"dy":1,"dz":1},"remove":[],"thickness":0.1}"#.into(),
+                "at least one face",
+            ),
+            (
+                r#"{"kind":"shell","a":{"kind":"box","dx":1,"dy":1,"dz":1},"remove":[1],"thickness":0}"#.into(),
+                "thickness must be positive",
+            ),
+            (
+                r#"{"kind":"thick_surface","a":{"kind":"box","dx":1,"dy":1,"dz":1},"distance":0}"#.into(),
+                "must not be zero",
+            ),
+            (
+                r#"{"kind":"polyhedron","vertices":[[0,0,0],[1,0,0],[0,1,0]],"faces":[[[1,2,4]]]}"#.into(),
+                "out of range",
+            ),
+            (
+                r#"{"kind":"polyhedron","vertices":[[0,0,0]],"faces":[]}"#.into(),
+                "at least one face",
+            ),
+            (
+                r#"{"kind":"split_piece","a":{"kind":"box","dx":1,"dy":1,"dz":1},"curves":[[1]],"signature":{"area":1,"centroid":[0,0,0]}}"#.into(),
+                "[curve, normal] pair",
+            ),
+            (
+                r#"{"kind":"split_piece","a":{"kind":"box","dx":1,"dy":1,"dz":1},"curves":[],"signature":{"centroid":[0,0,0]}}"#.into(),
+                "missing 'area'",
+            ),
+        ] {
+            let r = replay_recipe(json.as_bytes()).expect_err(&json);
+            assert_eq!(r.code, ERROR_RECIPE_REFUSED, "{json}");
+            assert!(r.detail.contains(needle), "{json}: {}", r.detail);
+        }
+    }
+
+    /// Inputs the Python kernel rejects with KernelError: native replay must fail too,
+    /// naming the kind, and never return a shape.
+    #[test]
+    fn kernel_rejections_fail_explicitly() {
+        use crate::recipe::replay_recipe;
+        use crate::ERROR_POLICY_REFUSED;
+        let box10 = r#"{"kind":"box","dx":10,"dy":10,"dz":10}"#;
+        let square = r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[0,0,0],[4,0,0],[4,3,0],[0,3,0],[0,0,0]]}]]}"#;
+        let pyramid_v = "[[0,0,0],[6,0,0],[6,6,0],[0,6,0],[3,3,4]]";
+        for (kind, json) in [
+            // a 6 wall in a 10 cube: OCCT returns the unshelled cube, a silent no-op
+            ("shell", format!(r#"{{"kind":"shell","a":{box10},"remove":[6],"thickness":6}}"#)),
+            ("shell", format!(r#"{{"kind":"shell","a":{box10},"remove":[1,2,3,4,5,6],"thickness":1}}"#)),
+            ("shell", format!(r#"{{"kind":"shell","a":{box10},"remove":[7],"thickness":1}}"#)),
+            // a three-point polyline is two edges, not ONE boundary curve
+            ("edge_surface", r#"{"kind":"edge_surface","curves":[{"ctype":"polyline","points":[[0,0,0],[1,0,0],[1,1,0]]},{"ctype":"line","a":[1,1,0],"b":[0,1,0]},{"ctype":"line","a":[0,1,0],"b":[0,0,0]}]}"#.into()),
+            // the base missing and open=false: the faces do not close into a solid
+            ("polyhedron", format!(r#"{{"kind":"polyhedron","vertices":{pyramid_v},"faces":[[[1,2,5]],[[2,3,5]],[[3,4,5]],[[4,1,5]]]}}"#)),
+            // all five faces and open=true: they close, so it is not an open shell
+            ("polyhedron", format!(r#"{{"kind":"polyhedron","vertices":{pyramid_v},"open":true,"faces":[[[1,4,3,2]],[[1,2,5]],[[2,3,5]],[[3,4,5]],[[4,1,5]]]}}"#)),
+            // a six-face solid is not ONE face
+            ("split_piece", format!(r#"{{"kind":"split_piece","a":{box10},"curves":[],"signature":{{"area":100,"centroid":[5,5,0]}}}}"#)),
+            // no piece has this signature: never a different piece
+            ("split_piece", format!(r#"{{"kind":"split_piece","a":{square},"curves":[[{{"ctype":"line","a":[2,-1,0],"b":[2,4,0]}},null]],"signature":{{"area":5,"centroid":[1,1.5,0]}}}}"#)),
+        ] {
+            let r = replay_recipe(json.as_bytes()).expect_err(&json);
+            assert_eq!(r.code, ERROR_POLICY_REFUSED, "{json}: {}", r.detail);
+            assert!(r.detail.contains(&format!("{kind:?}")), "{json}: {}", r.detail);
+        }
+        // The same split with the true signature (6 x 3 left piece: area 6, centroid (1, 1.5))
+        let found = format!(
+            r#"{{"kind":"split_piece","a":{square},"curves":[[{{"ctype":"line","a":[2,-1,0],"b":[2,4,0]}},null]],"signature":{{"area":6,"centroid":[1,1.5,0]}}}}"#
+        );
+        assert!(replay_recipe(found.as_bytes()).is_ok());
+    }
+}
