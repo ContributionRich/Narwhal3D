@@ -26,6 +26,11 @@ pub const KIND_DOCUMENT: u8 = 3;
 pub const KIND_DIMSTYLE: u8 = 4;
 /// One per `ONX_Model_UserData` entry (e.g. RDK document data); id = plug-in UUID.
 pub const KIND_PLUGIN: u8 = 5;
+/// One per component of the other model-component tables (groups, materials, line
+/// patterns, text styles, hatch patterns, block definitions, images, texture mappings,
+/// history records, section styles), keyed by UUID. Render content and embedded files are
+/// derived from the RDK document user data and are not carried yet.
+pub const KIND_COMPONENT: u8 = 6;
 
 pub const TAG_ID: u8 = 1;
 pub const TAG_NAME: u8 = 2;
@@ -40,6 +45,7 @@ pub const TAG_LAYER_ARCHIVE: u8 = 10;
 pub const TAG_SETTINGS: u8 = 11;
 pub const TAG_PROPERTIES: u8 = 12;
 pub const TAG_PLUGIN_DATA: u8 = 13;
+pub const TAG_TABLE: u8 = 14;
 
 /// Field order is fixed per kind. Semantic fields come before the archives so a
 /// report names the most specific field that differs.
@@ -47,6 +53,7 @@ pub const LAYER_TAGS: [u8; 6] = [TAG_ID, TAG_NAME, TAG_INDEX, TAG_PARENT, TAG_US
 pub const DOCUMENT_TAGS: [u8; 3] = [TAG_SETTINGS, TAG_PROPERTIES, TAG_USER_STRINGS];
 pub const DIMSTYLE_TAGS: [u8; 4] = [TAG_ID, TAG_NAME, TAG_INDEX, TAG_LAYER_ARCHIVE];
 pub const PLUGIN_TAGS: [u8; 2] = [TAG_ID, TAG_PLUGIN_DATA];
+pub const COMPONENT_TAGS: [u8; 5] = [TAG_ID, TAG_TABLE, TAG_NAME, TAG_INDEX, TAG_LAYER_ARCHIVE];
 pub const OBJECT_TAGS: [u8; 8] = [
     TAG_ID, TAG_NAME, TAG_INDEX, TAG_LAYER_ID, TAG_USER_STRINGS, TAG_GEOMETRY_CLASS, TAG_GEOMETRY, TAG_ATTRIBUTES,
 ];
@@ -60,8 +67,9 @@ pub fn field_name(kind: u8, tag: u8) -> &'static str {
     match (kind, tag) {
         (_, TAG_ID) => "id",
         (_, TAG_NAME) => "name",
-        (KIND_LAYER | KIND_DIMSTYLE, TAG_INDEX) => "index",
-        (KIND_DIMSTYLE, TAG_LAYER_ARCHIVE) => "archive",
+        (KIND_LAYER | KIND_DIMSTYLE | KIND_COMPONENT, TAG_INDEX) => "index",
+        (KIND_DIMSTYLE | KIND_COMPONENT, TAG_LAYER_ARCHIVE) => "archive",
+        (_, TAG_TABLE) => "table",
         (_, TAG_INDEX) => "layer_index",
         (_, TAG_LAYER_ID) => "layer_id",
         (_, TAG_USER_STRINGS) => "user_strings",
@@ -83,6 +91,7 @@ fn kind_name(kind: u8) -> &'static str {
         KIND_DOCUMENT => "document",
         KIND_DIMSTYLE => "dimstyle",
         KIND_PLUGIN => "plugin data",
+        KIND_COMPONENT => "component",
         _ => "object",
     }
 }
@@ -93,13 +102,16 @@ fn tags_of(kind: u8) -> &'static [u8] {
         KIND_DOCUMENT => &DOCUMENT_TAGS,
         KIND_DIMSTYLE => &DIMSTYLE_TAGS,
         KIND_PLUGIN => &PLUGIN_TAGS,
+        KIND_COMPONENT => &COMPONENT_TAGS,
         _ => &OBJECT_TAGS,
     }
 }
 
-/// Stream order of the kinds: document, layers, dimstyles, plug-in data, objects.
+/// Stream order of the kinds: document, layers, dimstyles, components, plug-in data, objects.
 fn rank(kind: u8) -> Option<usize> {
-    [KIND_DOCUMENT, KIND_LAYER, KIND_DIMSTYLE, KIND_PLUGIN, KIND_OBJECT].iter().position(|k| *k == kind)
+    [KIND_DOCUMENT, KIND_LAYER, KIND_DIMSTYLE, KIND_COMPONENT, KIND_PLUGIN, KIND_OBJECT]
+        .iter()
+        .position(|k| *k == kind)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,6 +128,7 @@ pub struct Records {
     pub document: Vec<Record>,
     pub layers: Vec<Record>,
     pub dimstyles: Vec<Record>,
+    pub components: Vec<Record>,
     pub plugins: Vec<Record>,
     pub objects: Vec<Record>,
 }
@@ -126,6 +139,7 @@ impl Records {
             KIND_DOCUMENT => &mut self.document,
             KIND_LAYER => &mut self.layers,
             KIND_DIMSTYLE => &mut self.dimstyles,
+            KIND_COMPONENT => &mut self.components,
             KIND_PLUGIN => &mut self.plugins,
             _ => &mut self.objects,
         }
@@ -303,6 +317,7 @@ fn compare_tables(live: &Records, mirror: &Records) -> Option<String> {
     compare_kind(KIND_DOCUMENT, &live.document, &mirror.document)
         .or_else(|| compare_kind(KIND_LAYER, &live.layers, &mirror.layers))
         .or_else(|| compare_kind(KIND_DIMSTYLE, &live.dimstyles, &mirror.dimstyles))
+        .or_else(|| compare_kind(KIND_COMPONENT, &live.components, &mirror.components))
         .or_else(|| compare_kind(KIND_PLUGIN, &live.plugins, &mirror.plugins))
 }
 
@@ -354,12 +369,13 @@ impl Cache {
         for id in order {
             objects.push((*by_id.get(id).ok_or("mirror cache order names an unknown id")?).clone());
         }
-        let Records { document, layers, dimstyles, plugins, .. } = partial;
+        let Records { document, layers, dimstyles, components, plugins, .. } = partial;
         if let Some(document) = document.into_iter().next() {
             self.records.document = vec![document];
         }
         self.records.layers = layers;
         self.records.dimstyles = dimstyles;
+        self.records.components = components;
         self.records.plugins = plugins;
         self.records.objects = objects;
         Ok(())
@@ -374,6 +390,7 @@ impl Cache {
             document: if live.document.is_empty() { Vec::new() } else { self.records.document.clone() },
             layers: self.records.layers.clone(),
             dimstyles: self.records.dimstyles.clone(),
+            components: self.records.components.clone(),
             plugins: self.records.plugins.clone(),
             objects: Vec::new(),
         };
@@ -513,7 +530,14 @@ pub fn plan<'a>(mirror: &[&'a str], live: &[&'a str], changed: &[&str]) -> Resul
 pub fn digests(data: &[u8]) -> Result<Vec<u8>, String> {
     let records = parse(data)?;
     let mut out = Vec::with_capacity((records.layers.len() + records.objects.len()) * (1 + ID_LEN + 32));
-    for record in records.layers.iter().chain(&records.dimstyles).chain(&records.plugins).chain(&records.objects) {
+    for record in records
+        .layers
+        .iter()
+        .chain(&records.dimstyles)
+        .chain(&records.components)
+        .chain(&records.plugins)
+        .chain(&records.objects)
+    {
         out.push(record.kind);
         out.extend_from_slice(record.id.as_bytes());
         out.extend_from_slice(&record.digest);
@@ -529,7 +553,23 @@ pub fn digests(data: &[u8]) -> Result<Vec<u8>, String> {
 
 /// Tables a mirror built from a live document carries. Everything else a document can
 /// hold is NOT carried, and a native write of such a mirror must refuse by name.
-pub const CARRIED: [&str; 5] = ["Layer", "ModelGeometry", "Document", "DimStyle", "PluginUserData"];
+pub const CARRIED: [&str; 15] = [
+    "Layer",
+    "ModelGeometry",
+    "Document",
+    "DimStyle",
+    "PluginUserData",
+    "Group",
+    "RenderMaterial",
+    "LinePattern",
+    "TextStyle",
+    "HatchPattern",
+    "InstanceDefinition",
+    "Image",
+    "TextureMapping",
+    "HistoryRecord",
+    "SectionStyle",
+];
 
 /// `inventory` lines are `Name count`. Returns the uncarried names with a nonzero count,
 /// in input order. Malformed lines refuse (never treated as empty).

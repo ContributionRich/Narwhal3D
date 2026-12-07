@@ -142,13 +142,13 @@ cpp_mutant writer-drops-user-strings parity:test_native_write_then_rhino3dm_read
 cpp_mutant reader-skips-layers parity:test_rhino3dm_write_then_native_read \
     'if (!model->Read(path, &log))' \
     'if (!model->Read(path, ~static_cast<unsigned int>(ON_3dmArchiveTableType::layer_table), 0, &log))'
-cpp_mutant writer-ignores-uncarried parity:test_groups_are_refused_by_name \
+cpp_mutant writer-ignores-uncarried parity:test_render_content_is_refused_by_name \
     'if (!m.uncarried.empty()) {' 'if (false) {'
 cpp_mutant build-drops-settings parity:test_native_write_then_rhino3dm_read \
     'mirror->m_settings = doc.m_settings;' '(void)0;'
 cpp_mutant keep-read-from-path parity:test_rhino3dm_write_then_native_read \
     'properties.m_3dmArchiveFullPathName = ON_wString::EmptyString;' '(void)properties;'
-rust_mutant uncarried-carries-everything parity:test_groups_are_refused_by_name \
+rust_mutant uncarried-carries-everything parity:test_render_content_is_refused_by_name \
     'if count > 0 && !CARRIED.contains(&name) {' 'if false {'
 
 # ------------------------------- carried DimStyle / plug-in data; incremental publication
@@ -156,6 +156,14 @@ cpp_mutant build-skips-dimstyles parity:test_native_write_then_rhino3dm_read \
     'for (const auto* live_style : dimstyles(live)) {' 'for (const auto* live_style : std::vector<const ON_DimStyle*>()) {'
 cpp_mutant build-skips-plugin-data parity:test_native_write_then_rhino3dm_read \
     'mirror->m_userdata_table.Append(new ONX_Model_UserData(*live.m_userdata_table[i]));' '(void)i;'
+cpp_mutant build-skips-components parity:test_groups_are_carried_exactly \
+    'for (const auto* live_component : components(live, table.type)) {' \
+    'for (const auto* live_component : std::vector<const ON_ModelComponent*>()) {'
+cpp_mutant record-omits-components parity:test_materials_and_linetypes_are_carried_exactly \
+    'for (const auto* component : components(model, table.type)) {' \
+    'for (const auto* component : std::vector<const ON_ModelComponent*>()) {'
+rust_mutant component-tables-uncarried parity:test_groups_are_carried_exactly \
+    '    "Group",' '    "NotGroup",'
 cpp_mutant dimstyle-id-digested parity:test_public_historical_fixtures \
     'field(out, 10, serialize_without_id(*style));' 'field(out, 10, serialize(*style, true));'
 cpp_mutant rdk-data-digested parity:test_rdk_entry_is_derived_state \

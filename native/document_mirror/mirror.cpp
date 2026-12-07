@@ -272,6 +272,48 @@ std::vector<const ON_Layer*> layers(const ONX_Model& model) {
 }
 
 // ONE extraction for both the live document and the mirror.
+// The model-component tables carried generically (record kind 6), in stream order.
+// RenderContent and EmbeddedFile are NOT here: openNURBS derives both from the RDK document
+// user data (render content XML, embedded file buffers), not archive objects, and only its
+// private reader creates them, so they stay uncarried and a native write refuses them by
+// name. Each
+// component is copied as its exact archive, keeping its index and references; the full
+// convergence check compares every archive between the live document and the mirror.
+struct ComponentTable { const char* name; ON_ModelComponent::Type type; unsigned code; };
+const ComponentTable kComponentTables[] = {
+    {"Group", ON_ModelComponent::Type::Group, 1},
+    {"RenderMaterial", ON_ModelComponent::Type::RenderMaterial, 2},
+    {"LinePattern", ON_ModelComponent::Type::LinePattern, 3},
+    {"TextStyle", ON_ModelComponent::Type::TextStyle, 4},
+    {"HatchPattern", ON_ModelComponent::Type::HatchPattern, 5},
+    {"InstanceDefinition", ON_ModelComponent::Type::InstanceDefinition, 6},
+    {"Image", ON_ModelComponent::Type::Image, 7},
+    {"TextureMapping", ON_ModelComponent::Type::TextureMapping, 8},
+    {"HistoryRecord", ON_ModelComponent::Type::HistoryRecord, 9},
+    {"SectionStyle", ON_ModelComponent::Type::SectionStyle, 12},
+};
+
+std::vector<const ON_ModelComponent*> components(const ONX_Model& model, ON_ModelComponent::Type type) {
+    std::vector<const ON_ModelComponent*> out;
+    ONX_ModelComponentIterator it(model, type);
+    for (ON_ModelComponentReference ref = it.FirstComponentReference(); !ref.IsEmpty();
+         ref = it.NextComponentReference()) {
+        const auto* component = ref.ModelComponent();
+        if (!component) throw std::runtime_error("null model component");
+        out.push_back(component);
+    }
+    return out;
+}
+
+// A component's record id: its UUID, or (nil UUID) a synthetic id from table and index.
+Bytes component_id(const ComponentTable& table, const ON_ModelComponent& component) {
+    if (!ON_UuidIsNil(component.Id())) return id_bytes(component.Id());
+    char synthetic[37] = {};
+    std::snprintf(synthetic, sizeof synthetic, "00000000-0000-%04x-0000-%012x", table.code,
+                  static_cast<unsigned>(component.Index()));
+    return Bytes(synthetic, synthetic + 36);
+}
+
 std::vector<const ON_DimStyle*> dimstyles(const ONX_Model& model) {
     std::vector<const ON_DimStyle*> out;
     ONX_ModelComponentIterator it(model, ON_ModelComponent::Type::DimStyle);
@@ -345,6 +387,22 @@ Bytes records(const ONX_Model& model, const ONX_Model* document = nullptr,
         field(out, 2, utf8(ON_wString(style->NameIsSet() ? style->NameAsPointer() : L"")));
         field(out, 3, i32(style->Index()));
         field(out, 10, serialize_without_id(*style));
+    }
+    for (const auto& table : kComponentTables) {
+        for (const auto* component : components(model, table.type)) {
+            ++count;
+            out.push_back(6); out.push_back(5);
+            field(out, 1, component_id(table, *component));
+            field(out, 14, Bytes(table.name, table.name + std::strlen(table.name)));
+            field(out, 2, utf8(ON_wString(component->NameIsSet() ? component->NameAsPointer() : L"")));
+            field(out, 3, i32(component->Index()));
+            try {
+                field(out, 10, serialize(*component, true));
+            } catch (const std::exception& exc) {
+                throw std::runtime_error(std::string(exc.what()) + " (" + table.name + " " +
+                                         std::to_string(component->Index()) + ")");
+            }
+        }
     }
     for (int i = 0; i < model.m_userdata_table.Count(); ++i) {
         const auto* entry = model.m_userdata_table[i];
@@ -461,6 +519,31 @@ std::unique_ptr<ONX_Model> build_model(const ONX_Model& live, const ONX_Model& d
         style.release();
         if (ref.ModelComponent()->Index() != live_style->Index())
             throw std::runtime_error("dimension style index gaps are not mirrored yet");
+    }
+    for (const auto& table : kComponentTables) {
+        for (const auto* live_component : components(live, table.type)) {
+            auto component = materialize<ON_ModelComponent>(*live_component);
+            if (live_component->Index() == ON_UNSET_INT_INDEX) {
+                // Unindexed tables (history records): same identity, no index to keep.
+                auto ref = mirror->AddModelComponentForExperts(component.get(), true, false, false);
+                if (ref.IsEmpty()) throw std::runtime_error(std::string("mirror refused a ") + table.name);
+                component.release();
+                continue;
+            }
+            // Same-identity copy with the live index (references elsewhere use it); a
+            // table with deleted entries has index gaps, which refuse like layers.
+            if (live_component->Index() != static_cast<int>(mirror->ActiveComponentCount(table.type)))
+                throw std::runtime_error(std::string(table.name) + " index gaps are not mirrored yet (index " +
+                                         std::to_string(live_component->Index()) + ", expected " +
+                                         std::to_string(mirror->ActiveComponentCount(table.type)) + ")");
+            if (!component->SetIndex(live_component->Index()))
+                throw std::runtime_error(std::string("mirror cannot preserve a ") + table.name + " index");
+            auto ref = mirror->AddModelComponentForExperts(component.get(), true, false, false);
+            if (ref.IsEmpty()) throw std::runtime_error(std::string("mirror refused a ") + table.name);
+            component.release();
+            if (ref.ModelComponent()->Index() != live_component->Index())
+                throw std::runtime_error(std::string(table.name) + " index gaps are not mirrored yet");
+        }
     }
     for (int i = 0; i < live.m_userdata_table.Count(); ++i) {
         if (!live.m_userdata_table[i]) throw std::runtime_error("null plug-in user table entry");

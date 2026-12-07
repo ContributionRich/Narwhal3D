@@ -80,10 +80,20 @@ regenerates its content sections (`UpdateRDKUserData`) from the mirror's copy.
 ## Carried, refused, derived
 
 Carried: layers, model geometry, dimension styles, plug-in user tables, settings, properties,
-document strings. A native write (`write`) REFUSES BY NAME, leaving no file, when the source
-document holds anything else: Group, RenderMaterial, LinePattern, TextStyle, HatchPattern,
-InstanceDefinition, Image, TextureMapping, HistoryRecord, RenderContent, EmbeddedFile,
-SectionStyle. Render lights and layer/dimstyle index gaps refuse at build.
+document strings, and (record kind 6, exact archives with index and references preserved)
+groups, materials, line patterns, text styles, hatch patterns, block definitions, images,
+texture mappings, history records (unindexed) and section styles. A native write (`write`)
+REFUSES BY NAME, leaving no file, when the source document holds RenderContent or
+EmbeddedFile: openNURBS derives both from the RDK document user data (render content XML,
+embedded file buffers) through its private reader, not from archive objects. Render lights
+and table index gaps refuse at build.
+
+MEASURED on the private corpus (21 documents, names withheld): 15 build, converge and write
+natively record-for-record equal to rhino3dm's own version-8 save of the same document (was
+14); 2 build and refuse only RenderContent/EmbeddedFile; 4 still refuse at build (annotation
+style overrides; Brep archives that re-read differently; unknown plug-in user data on a block
+definition). A save upgrades an older material archive in both writers alike, so the reference
+is rhino3dm's save of the live document, not the original file bytes.
 
 OURS digest rules, each MEASURED and each guarded by a compiled mutant: the path a file was
 read from is not document content; dimension styles are keyed by index (a default dimstyle's

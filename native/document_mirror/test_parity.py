@@ -356,16 +356,33 @@ class Parity(unittest.TestCase):
             M.write(mirror, target)
         self.assertFalse(os.path.exists(target), "a refused write leaves no file")
 
-    def test_groups_are_refused_by_name(self):
+    def carried(self, live):
+        """The mirror carries every table: its native write equals rhino3dm's own encoding
+        of the same document record for record (exact archives), and reads back."""
+        mirror = self.built(live)
+        self.assertEqual(M.uncarried(mirror), [])
+        native, encoded = self.path("carried.3dm"), self.path("carried-encoded.3dm")
+        same_second()
+        M.write(mirror, native)
+        Path(encoded).write_bytes(base64.b64decode(live.Encode()))
+        self.assertEqual(M.records(M.read(native)), M.records(M.read(encoded)))
+        return r3.File3dm.Read(native)
+
+    def test_groups_are_carried_exactly(self):
         live, _ids = rich_document()
         group = r3.Group()
         group.Name = "G"
         live.Groups.Add(group)
-        self.refused(live, ["Group"])
+        attributes = r3.ObjectAttributes()
+        attributes.AddToGroup(0)
+        live.Objects.AddPoint(1, 2, 3, attributes)
+        back = self.carried(live)
+        self.assertEqual([g.Name for g in back.Groups], ["G"])
+        self.assertIn([0], [list(o.Attributes.GetGroupList() or []) for o in back.Objects])
 
     def test_standalone_reference_transfer_is_exact(self):
         """Actual SDK integration only: native transfer must not remap absent tables.
-        No private corpus bytes/names. The writer must still refuse table ownership.
+        No private corpus bytes/names. The materials and group tables are carried too.
         """
         live, _ids = rich_document()
         for number in range(3):
@@ -393,15 +410,16 @@ class Parity(unittest.TestCase):
         self.assertEqual(M.records(mirror), before)
         self.assertEqual(M.records(live), before, "live archives unchanged")
         self.assertEqual(live.Layers[0].RenderMaterialIndex, 2)
-        self.assertEqual(M.uncarried(mirror), ["RenderMaterial", "Group"])
-        target = self.path("must-not-write.3dm")
-        with self.assertRaisesRegex(RuntimeError, "native write refused.*RenderMaterial, Group"):
-            M.write(mirror, target)
-        self.assertFalse(Path(target).exists())
-        # Ordinary native read/write owns these tables, unlike a live-built mirror.
+        self.assertEqual(M.uncarried(mirror), [])
+        back = self.carried(live)
+        self.assertEqual(back.Layers[0].RenderMaterialIndex, 2)
+        self.assertEqual([m.Name for m in back.Materials][:3], [f"Public material {n}" for n in range(3)])
+        # The live-built mirror now owns these tables exactly as an ordinary native read does.
         native = M.read(path)
         self.assertIsNone(M.verify(native, live))
         M.write(native, self.path("owned-roundtrip.3dm"))
+        self.assertEqual(M.records(M.read(self.path("carried.3dm"))),
+                         M.records(M.read(self.path("owned-roundtrip.3dm"))))
         back = r3.File3dm.Read(self.path("owned-roundtrip.3dm"))
         self.assertEqual(back.Layers[0].RenderMaterialIndex, 2)
         self.assertEqual([str(m.Id) for m in back.Materials], [str(m.Id) for m in live.Materials])
@@ -412,7 +430,7 @@ class Parity(unittest.TestCase):
         attributes.MaterialSource = r3.ObjectMaterialSource.MaterialFromObject
         attributes.AddToGroup(0)
         brep = r3.Brep.CreateFromBoundingBox(r3.BoundingBox(0, 0, 0, 1, 2, 3))
-        live.Objects.AddBrep(brep, attributes)
+        linked_id = str(live.Objects.AddBrep(brep, attributes))
         before = M.records(live)
         try:
             exact = M.build(live)
@@ -421,18 +439,36 @@ class Parity(unittest.TestCase):
         self.assertIsNone(M.verify(exact, live))
         self.assertEqual(M.records(exact), before)
         self.assertEqual(M.records(live), before)
-        self.assertEqual(M.uncarried(exact), ["RenderMaterial", "Group"])
-        with self.assertRaisesRegex(RuntimeError, "native write refused.*RenderMaterial, Group"):
-            M.write(exact, target)
-        self.assertFalse(Path(target).exists())
+        self.assertEqual(M.uncarried(exact), [])
+        linked = self.path("linked-objects.3dm")
+        M.write(exact, linked)
+        self.assertIsNone(M.verify(M.read(linked), live))
+        back = r3.File3dm.Read(linked)
+        brep_attributes = [o.Attributes for o in back.Objects if str(o.Attributes.Id) == linked_id]
+        self.assertEqual(len(brep_attributes), 1)
+        self.assertEqual(brep_attributes[0].MaterialIndex, 1)
+        self.assertEqual(list(brep_attributes[0].GetGroupList()), [0])
 
-    def test_materials_and_linetypes_are_refused_by_name(self):
+    def test_render_content_is_refused_by_name(self):
+        """RDK render content lives in the RDK document user data, not the archive tables;
+        the mirror does not carry it yet, so a native write refuses it by name."""
         live, _ids = rich_document()
-        live.Materials.Add(r3.Material())
+        live.RenderContent.Add(r3.RenderMaterial())
+        self.refused(live, ["RenderContent"])
+
+    def test_materials_and_linetypes_are_carried_exactly(self):
+        live, _ids = rich_document()
+        material = r3.Material()
+        material.Name = "Brushed"
+        live.Materials.Add(material)
         dashed = r3.Linetype.Dashed           # MEASURED: Linetypes.Add(Linetype()) segfaults in rhino3dm 8.35
         dashed.Name = "Dash2"
         live.Linetypes.Add(dashed)
-        self.refused(live, ["RenderMaterial", "LinePattern"])
+        back = self.carried(live)
+        self.assertIn("Brushed", [m.Name for m in back.Materials])
+        # MEASURED (rhino3dm 8.35, stock too): releasing a File3dm.Linetypes entry wrapper
+        # segfaults, so the carried line pattern is read from the native record stream.
+        self.assertIn("Dash2".encode(), M.records(M.read(self.path("carried.3dm"))))
 
     def test_unsaved_document_gains_only_the_format_defaults(self):
         """MEASURED: ANY 3dm write (rhino3dm's or ours) of a never-saved document differs from
