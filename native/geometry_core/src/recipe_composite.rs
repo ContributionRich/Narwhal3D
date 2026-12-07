@@ -1,0 +1,606 @@
+//! Recipe kinds composed from existing native operations: exact `cap` (supervised only),
+//! `join_exact` verification, `sweep1_parallel`, `sweep1_freeform_approx`, the tapered
+//! `extrusion`, and `native_master` wrapper types. Mirrors `occt_backend.from_recipe` and
+//! `surfacing_backend.replay` / `replay_freeform`.
+
+use crate::recipe::{native_master_bytes, refuse, Refusal, Replay};
+use crate::recipe_profiles::{push_curve, truthy, vec3};
+use serde_json::{Map, Value};
+use std::ffi::c_void;
+use std::ptr;
+
+extern "C" {
+    fn narwhal_occt_adapter_replay_top_bytes(
+        context: *mut c_void,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
+    fn narwhal_occt_adapter_replay_pop(context: *mut c_void, count: usize) -> i32;
+    fn narwhal_occt_adapter_replay_pack(context: *mut c_void, count: usize, source: u32) -> i32;
+    fn narwhal_occt_adapter_replay_bytes(
+        context: *mut c_void,
+        input: *const u8,
+        length: usize,
+    ) -> i32;
+    fn narwhal_occt_adapter_replay_expect_type(context: *mut c_void, expected: u32) -> i32;
+    fn narwhal_occt_adapter_replay_draft(
+        context: *mut c_void,
+        v: *const f64,
+        sharp: u32,
+        inward: u32,
+        solid: u32,
+        needs_cap: *mut u32,
+    ) -> i32;
+}
+
+/// `occt_backend.DRAFT_CORNERS`.
+pub const DRAFT_CORNERS: &[&str] = &["Sharp", "Round"];
+/// Default Cap tolerance of `cap_planar_holes` and historical cap trees.
+pub const CAP_DEFAULT_TOLERANCE: f64 = 1e-6;
+
+fn top_bytes(replay: &Replay, kind: &str) -> Result<Vec<u8>, Refusal> {
+    let mut required = 0usize;
+    let status = unsafe {
+        narwhal_occt_adapter_replay_top_bytes(replay.context(), ptr::null_mut(), 0, &mut required)
+    };
+    if status != 0 && status != 1 {
+        replay.check(status, kind)?;
+    }
+    let mut out = vec![0u8; required];
+    let status = unsafe {
+        narwhal_occt_adapter_replay_top_bytes(
+            replay.context(),
+            out.as_mut_ptr(),
+            out.len(),
+            &mut required,
+        )
+    };
+    replay.check(status, kind)?;
+    Ok(out)
+}
+
+fn pop(replay: &Replay, count: usize, kind: &str) -> Result<(), Refusal> {
+    replay.check(
+        unsafe { narwhal_occt_adapter_replay_pop(replay.context(), count) },
+        kind,
+    )
+}
+
+fn push_bytes(replay: &Replay, data: &[u8], kind: &str) -> Result<(), Refusal> {
+    replay.check(
+        unsafe { narwhal_occt_adapter_replay_bytes(replay.context(), data.as_ptr(), data.len()) },
+        kind,
+    )
+}
+
+/// Two-pass caller-owned native producer -> exact bytes.
+fn produce(
+    kind: &str,
+    mut call: impl FnMut(*mut u8, usize) -> i64,
+    describe: impl Fn(i64) -> String,
+) -> Result<Vec<u8>, Refusal> {
+    let required = call(ptr::null_mut(), 0);
+    if required <= 0 || required as usize > crate::MAX_BUFFER_BYTES {
+        return Err(Refusal {
+            code: if required < 0 {
+                required
+            } else {
+                crate::ERROR_UNEXPECTED_FAILURE
+            },
+            detail: format!(
+                "native replay of the {kind:?} recipe failed: {}",
+                describe(required)
+            ),
+        });
+    }
+    let mut out = vec![0u8; required as usize];
+    let written = call(out.as_mut_ptr(), out.len());
+    if written != required {
+        return Err(Refusal {
+            code: crate::ERROR_UNEXPECTED_FAILURE,
+            detail: format!("native replay of the {kind:?} recipe changed size between passes"),
+        });
+    }
+    Ok(out)
+}
+
+fn exact_cap(source: &[u8], tolerance: f64) -> Result<Vec<u8>, Refusal> {
+    produce(
+        "cap",
+        |out, cap| unsafe {
+            crate::cap::narwhal_geometry_core_cap_exact_v1(
+                source.as_ptr(),
+                source.len(),
+                tolerance,
+                out,
+                cap,
+            )
+        },
+        |code| {
+            format!("exact Cap refused unsafe/non-planar/ambiguous topology, tolerance or resource budget ({code})")
+        },
+    )
+}
+
+fn require_supervised(replay: &Replay, kind: &str) -> Result<(), Refusal> {
+    if replay.1 {
+        Ok(())
+    } else {
+        Err(refuse(format!(
+            "the {kind:?} recipe needs exact Cap closure, which runs only in the supervised worker (REPLAY_FLAG_SUPERVISED)"
+        )))
+    }
+}
+
+fn frozen_master<'a>(recipe: &'a Map<String, Value>, key: &str) -> Option<&'a Map<String, Value>> {
+    let node = recipe.get(key)?.as_object()?;
+    let is_master = node.get("kind").and_then(Value::as_str) == Some("native_master");
+    let no_xform = matches!(node.get("xform"), None | Some(Value::Null));
+    (is_master && no_xform).then_some(node)
+}
+
+fn finite(value: Option<&Value>, what: &str) -> Result<f64, Refusal> {
+    value
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| refuse(format!("{what} is not a finite number")))
+}
+
+fn eval_cap(
+    replay: &Replay,
+    recipe: &Map<String, Value>,
+    operand: &mut dyn FnMut(&Value) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    require_supervised(replay, "cap")?;
+    let a = recipe
+        .get("a")
+        .ok_or_else(|| refuse("the \"cap\" recipe is missing 'a'; it needs ('a',)"))?;
+    replay.2.set(replay.2.get() + 1);
+    let built = operand(a);
+    replay.2.set(replay.2.get() - 1);
+    built?;
+    let source = top_bytes(replay, "cap")?;
+    let result = if recipe.contains_key("version") {
+        let versioned = recipe.get("version").and_then(Value::as_i64) == Some(1)
+            && recipe.get("version").is_some_and(Value::is_i64);
+        let (Some(snapshot), Some(frozen)) = (
+            frozen_master(recipe, "source"),
+            frozen_master(recipe, "result"),
+        ) else {
+            return Err(refuse("unsupported/incomplete exact Cap recipe"));
+        };
+        if !versioned || !recipe.contains_key("tolerance") {
+            return Err(refuse("unsupported/incomplete exact Cap recipe"));
+        }
+        let tolerance = finite(recipe.get("tolerance"), "the Cap tolerance")?;
+        let result = native_master_bytes(frozen)?;
+        let snapshot = native_master_bytes(snapshot)?;
+        let status = unsafe {
+            crate::cap::narwhal_geometry_core_verify_cap_v1(
+                source.as_ptr(),
+                source.len(),
+                snapshot.as_ptr(),
+                snapshot.len(),
+                result.as_ptr(),
+                result.len(),
+                tolerance,
+            )
+        };
+        if status != 0 {
+            return Err(Refusal {
+                code: i64::from(status),
+                detail: format!("exact Cap source snapshot/result binding refused ({status})"),
+            });
+        }
+        result
+    } else {
+        // Historical kind=cap trees had no explicit tolerance/snapshot.
+        let tolerance = match recipe.get("tolerance") {
+            None => CAP_DEFAULT_TOLERANCE,
+            value => finite(value, "the Cap tolerance")?,
+        };
+        exact_cap(&source, tolerance)?
+    };
+    pop(replay, 1, "cap")?;
+    push_bytes(replay, &result, "cap")
+}
+
+fn eval_join(
+    replay: &Replay,
+    recipe: &Map<String, Value>,
+    operand: &mut dyn FnMut(&Value) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    let operands = recipe.get("operands").and_then(Value::as_array);
+    let well_formed = recipe.get("version").is_some_and(Value::is_i64)
+        && recipe.get("version").and_then(Value::as_i64) == Some(1)
+        && operands.is_some_and(|o| (2..=256).contains(&o.len()))
+        && frozen_master(recipe, "result").is_some();
+    let (true, Some(operands), Some(frozen)) =
+        (well_formed, operands, frozen_master(recipe, "result"))
+    else {
+        return Err(refuse(
+            "unsupported/malformed exact Join recipe version/tree/snapshot",
+        ));
+    };
+    for item in operands {
+        operand(item)?;
+    }
+    let target = native_master_bytes(frozen)?;
+    let tolerance = match recipe.get("tolerance") {
+        None => return Err(refuse("the \"join_exact\" recipe is missing 'tolerance'")),
+        value => finite(value, "the Join tolerance")?,
+    };
+    replay.check(
+        unsafe { narwhal_occt_adapter_replay_pack(replay.context(), operands.len(), 0) },
+        "join_exact",
+    )?;
+    let packed = top_bytes(replay, "join_exact")?;
+    let status = unsafe {
+        crate::join::narwhal_geometry_core_verify_join_v1(
+            packed.as_ptr(),
+            packed.len(),
+            target.as_ptr(),
+            target.len(),
+            tolerance,
+        )
+    };
+    if status != 0 {
+        return Err(Refusal {
+            code: i64::from(status),
+            detail: format!(
+                "exact Join refused unsafe/unsupported topology, orientation, trim change, source tolerance/feature-scale budget, resource limits, disconnected input shell, or snapshot binding ({status})"
+            ),
+        });
+    }
+    pop(replay, 1, "join_exact")?;
+    push_bytes(replay, &target, "join_exact")
+}
+
+/// `surfacing_backend._bezier`: a single-span clamped NURBS Bezier of `degree`.
+fn bezier(curve: &Value, degree: i64, label: &str) -> Result<(Vec<[f64; 3]>, Vec<f64>), Refusal> {
+    let c = curve
+        .as_object()
+        .ok_or_else(|| refuse(format!("{label}: expected an exact curve recipe")))?;
+    if c.get("ctype").and_then(Value::as_str) != Some("nurbs")
+        || c.get("degree").and_then(Value::as_f64) != Some(degree as f64)
+    {
+        return Err(refuse(format!(
+            "{label}: only degree-{degree} single-span NURBS Bezier input is supported"
+        )));
+    }
+    if truthy(c.get("periodic"), false) || truthy(c.get("closed"), false) {
+        return Err(refuse(format!(
+            "{label}: closed/periodic curves and seam shifts are unsupported"
+        )));
+    }
+    let expected: Vec<f64> = std::iter::repeat_n(0.0, degree as usize)
+        .chain(std::iter::repeat_n(1.0, degree as usize))
+        .collect();
+    let knots: Option<Vec<f64>> = c
+        .get("knots")
+        .and_then(Value::as_array)
+        .and_then(|k| k.iter().map(Value::as_f64).collect());
+    if knots.as_deref() != Some(expected.as_slice()) {
+        return Err(refuse(format!(
+            "{label}: expected clamped single-span domain [0, 1]; no implicit refit"
+        )));
+    }
+    let n = degree as usize + 1;
+    let malformed = || refuse(format!("{label}: malformed poles/weights"));
+    let poles = c
+        .get("poles")
+        .and_then(Value::as_array)
+        .filter(|p| p.len() == n)
+        .ok_or_else(malformed)?
+        .iter()
+        .map(|p| vec3(Some(p), "pole").map_err(|_| malformed()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let weights = match c.get("weights") {
+        None => vec![1.0; n],
+        Some(w) => w
+            .as_array()
+            .filter(|w| w.len() == n)
+            .ok_or_else(malformed)?
+            .iter()
+            .map(|x| x.as_f64().ok_or_else(malformed))
+            .collect::<Result<Vec<_>, _>>()?,
+    };
+    Ok((poles, weights))
+}
+
+fn reverse_flags(recipe: &Map<String, Value>, n: usize) -> Result<Vec<bool>, Refusal> {
+    let bad = || refuse("one explicit boolean orientation is required per section");
+    match recipe.get("reverse") {
+        Some(Value::Null) => Ok(vec![false; n]),
+        Some(Value::Array(a)) if a.len() == n => {
+            a.iter().map(|v| v.as_bool().ok_or_else(bad)).collect()
+        }
+        _ => Err(bad()),
+    }
+}
+
+fn numbers(value: Option<&Value>, what: &str) -> Result<Vec<f64>, Refusal> {
+    value
+        .and_then(Value::as_array)
+        .ok_or_else(|| refuse(format!("{what} must be a list")))?
+        .iter()
+        .map(|v| {
+            v.as_f64()
+                .ok_or_else(|| refuse(format!("{what} entries must be numbers")))
+        })
+        .collect()
+}
+
+fn eval_sweep1_parallel(replay: &Replay, recipe: &Map<String, Value>) -> Result<(), Refusal> {
+    let version_ok = recipe.get("version").is_some_and(Value::is_i64)
+        && recipe.get("version").and_then(Value::as_i64) == Some(1);
+    if !version_ok {
+        return Err(refuse("unsupported parallel-section sweep recipe version"));
+    }
+    let need = |k: &str| {
+        recipe
+            .get(k)
+            .ok_or_else(|| refuse(format!("the \"sweep1_parallel\" recipe is missing '{k}'")))
+    };
+    let (rail, rw) = bezier(need("rail")?, 3, "rail")?;
+    if rw != [1.0; 4] {
+        return Err(refuse(
+            "parallel-section sweep requires a nonrational cubic rail",
+        ));
+    }
+    let sections = need("sections")?
+        .as_array()
+        .filter(|s| (2..=4).contains(&s.len()))
+        .ok_or_else(|| refuse("parallel-section sweep supports two to four sections"))?;
+    let n = sections.len();
+    let parameters = numbers(Some(need("parameters")?), "parameters")?;
+    if parameters.len() != n {
+        return Err(refuse(
+            "one explicit rail parameter is required per section",
+        ));
+    }
+    let reverse = reverse_flags(recipe, n)?;
+    let axis = vec3(Some(need("axis")?), "parallel-section axis")?;
+    let across = vec3(Some(need("across")?), "parallel-section across")?;
+    let tolerance = finite(Some(need("tolerance")?), "tolerance")?;
+    let profiles = sections
+        .iter()
+        .enumerate()
+        .map(|(i, s)| bezier(s, 2, &format!("section {}", i + 1)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let weights = profiles[0].1.clone();
+    if weights[0] != 1.0 || weights[2] != 1.0 || profiles.iter().any(|(_, w)| *w != weights) {
+        return Err(refuse(
+            "sections require common symmetric weights [1, w, 1]; no implicit rebuild",
+        ));
+    }
+    let mut packed = vec![tolerance, n as f64, weights[1]];
+    packed.extend(axis);
+    packed.extend(across);
+    packed.extend(rail.iter().flatten());
+    packed.extend(&parameters);
+    packed.extend(reverse.iter().map(|&r| f64::from(u8::from(r))));
+    for (poles, _) in &profiles {
+        packed.extend(poles.iter().flatten());
+    }
+    if !(1..=65).contains(&packed.len()) {
+        return Err(refuse("invalid parallel-section input size"));
+    }
+    let mut report = crate::surfacing::SweepReport::default();
+    let data = produce(
+        "sweep1_parallel",
+        |out, cap| unsafe {
+            crate::surfacing::narwhal_geometry_core_sweep1_parallel_v1(
+                packed.as_ptr(),
+                packed.len(),
+                out,
+                cap,
+                &mut report,
+            )
+        },
+        |code| format!("native sweep construction refused ({code})"),
+    )?;
+    push_bytes(replay, &data, "sweep1_parallel")
+}
+
+fn eval_sweep1_freeform(replay: &Replay, recipe: &Map<String, Value>) -> Result<(), Refusal> {
+    let version_ok = recipe.get("version").is_some_and(Value::is_i64)
+        && recipe.get("version").and_then(Value::as_i64) == Some(1);
+    if !version_ok {
+        return Err(refuse("unsupported Freeform sweep recipe version"));
+    }
+    let need = |k: &str| {
+        recipe.get(k).ok_or_else(|| {
+            refuse(format!(
+                "the \"sweep1_freeform_approx\" recipe is missing '{k}'"
+            ))
+        })
+    };
+    let rail = need("rail")?;
+    let sections = need("sections")?
+        .as_array()
+        .filter(|s| (2..=4).contains(&s.len()))
+        .ok_or_else(|| refuse("Freeform requires two to four exact sections"))?;
+    let parameters = numbers(Some(need("parameters")?), "parameters")?;
+    if parameters.len() != sections.len() {
+        return Err(refuse(
+            "one explicit native rail parameter is required per section",
+        ));
+    }
+    let reverse = reverse_flags(recipe, sections.len())?;
+    let tolerance = finite(Some(need("tolerance")?), "tolerance")?;
+    for curve in std::iter::once(rail).chain(sections) {
+        let closed = curve
+            .as_object()
+            .is_none_or(|c| truthy(c.get("closed"), false) || truthy(c.get("periodic"), false));
+        if closed {
+            return Err(refuse(
+                "closed/periodic curves and seam adjustment are unsupported",
+            ));
+        }
+    }
+    for curve in std::iter::once(rail).chain(sections) {
+        push_curve(replay, curve)?;
+    }
+    replay.check(
+        unsafe { narwhal_occt_adapter_replay_pack(replay.context(), sections.len() + 1, 1) },
+        "sweep1_freeform_approx",
+    )?;
+    let inputs = top_bytes(replay, "sweep1_freeform_approx")?;
+    pop(replay, 1, "sweep1_freeform_approx")?;
+    if inputs.len() > 16 * 1024 * 1024 {
+        return Err(refuse("Freeform inputs exceed 16 MiB"));
+    }
+    let stations: Vec<f64> = parameters
+        .iter()
+        .zip(&reverse)
+        .flat_map(|(&p, &r)| [p, f64::from(u8::from(r))])
+        .collect();
+    let mut report = crate::freeform::FreeformReport::default();
+    let data = produce(
+        "sweep1_freeform_approx",
+        |out, cap| unsafe {
+            crate::freeform::narwhal_geometry_core_sweep1_freeform_approx_v1(
+                inputs.as_ptr(),
+                inputs.len(),
+                stations.as_ptr(),
+                parameters.len(),
+                tolerance,
+                out,
+                cap,
+                &mut report,
+            )
+        },
+        |code| format!("native Freeform construction refused ({code})"),
+    )?;
+    push_bytes(replay, &data, "sweep1_freeform_approx")
+}
+
+/// `make_extrusion_ex` with a nonzero draft. Returns Ok(false) when not tapered.
+pub(crate) fn eval_tapered_extrusion(
+    replay: &Replay,
+    recipe: &Map<String, Value>,
+) -> Result<bool, Refusal> {
+    let tapered = match recipe.get("draft") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(v) => v.as_f64() != Some(0.0),
+    };
+    if !tapered {
+        return Ok(false);
+    }
+    let draft = match recipe.get("draft") {
+        Some(Value::Bool(true)) => 1.0,
+        value => finite(value, "the draft angle")?,
+    };
+    let profile = recipe
+        .get("profile")
+        .ok_or_else(|| refuse("the \"extrusion\" recipe is missing 'profile'"))?;
+    let d = vec3(recipe.get("dir"), "dir")?;
+    let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if length <= 0.0 {
+        return Err(refuse("the extrusion distance is zero"));
+    }
+    if truthy(recipe.get("both"), false) {
+        return Err(refuse("a tapered extrusion has no BothSides"));
+    }
+    let corners = match recipe.get("corners") {
+        None => "Sharp",
+        Some(Value::String(c)) => c.as_str(),
+        Some(other) => {
+            return Err(refuse(format!(
+                "Corners={other} is not implemented yet (only Sharp, Round)"
+            )))
+        }
+    };
+    if !DRAFT_CORNERS.contains(&corners) {
+        return Err(refuse(format!(
+            "Corners={corners} is not implemented yet (only {})",
+            DRAFT_CORNERS.join(", ")
+        )));
+    }
+    let a = draft.abs().to_radians();
+    if a >= std::f64::consts::FRAC_PI_2 {
+        return Err(refuse("the draft angle must be less than 90 degrees"));
+    }
+    let inward = (draft > 0.0) != truthy(recipe.get("flip"), false);
+    let solid = truthy(recipe.get("solid"), true);
+    push_curve(replay, profile)?;
+    let v = [
+        d[0] / length,
+        d[1] / length,
+        d[2] / length,
+        a,
+        length / a.cos(),
+    ];
+    let mut needs_cap = 0u32;
+    let status = unsafe {
+        narwhal_occt_adapter_replay_draft(
+            replay.context(),
+            v.as_ptr(),
+            u32::from(corners == "Sharp"),
+            u32::from(inward),
+            u32::from(solid),
+            &mut needs_cap,
+        )
+    };
+    replay.check(status, "extrusion")?;
+    if needs_cap == 1 {
+        require_supervised(replay, "extrusion")?;
+        let shell = top_bytes(replay, "extrusion")?;
+        let capped = exact_cap(&shell, CAP_DEFAULT_TOLERANCE)?;
+        pop(replay, 1, "extrusion")?;
+        push_bytes(replay, &capped, "extrusion")?;
+    }
+    Ok(true)
+}
+
+/// The supervised-worker transport: serialize the replayed subtree and read it back,
+/// exactly as `cap_worker.submit` returns `shape_from_bytes(shape_to_bytes(...))`.
+pub(crate) fn worker_boundary(replay: &Replay) -> Result<(), Refusal> {
+    let data = top_bytes(replay, "cap")?;
+    pop(replay, 1, "cap")?;
+    push_bytes(replay, &data, "cap")
+}
+
+/// `shape_from_bytes(data, wrapper_type)` cast check after a native_master push.
+pub(crate) fn check_wrapper_type(replay: &Replay, wrapper: &str) -> Result<(), Refusal> {
+    let code = match wrapper {
+        "" | "TopoDS_Shape" => 8,
+        "TopoDS_Compound" => 0,
+        "TopoDS_CompSolid" => 1,
+        "TopoDS_Solid" => 2,
+        "TopoDS_Shell" => 3,
+        "TopoDS_Face" => 4,
+        "TopoDS_Wire" => 5,
+        "TopoDS_Edge" => 6,
+        "TopoDS_Vertex" => 7,
+        other => {
+            return Err(refuse(format!(
+                "cannot read a binary BRep back as a {other}"
+            )))
+        }
+    };
+    replay.check(
+        unsafe { narwhal_occt_adapter_replay_expect_type(replay.context(), code) },
+        "native_master",
+    )
+}
+
+/// The composite kinds. Returns Ok(false) when `kind` is not one of them.
+pub(crate) fn eval_composite_kind(
+    replay: &Replay,
+    kind: &str,
+    recipe: &Map<String, Value>,
+    operand: &mut dyn FnMut(&Value) -> Result<(), Refusal>,
+) -> Result<bool, Refusal> {
+    match kind {
+        "cap" => eval_cap(replay, recipe, operand)?,
+        "join_exact" => eval_join(replay, recipe, operand)?,
+        "sweep1_parallel" => eval_sweep1_parallel(replay, recipe)?,
+        "sweep1_freeform_approx" => eval_sweep1_freeform(replay, recipe)?,
+        _ => return Ok(false),
+    }
+    Ok(true)
+}

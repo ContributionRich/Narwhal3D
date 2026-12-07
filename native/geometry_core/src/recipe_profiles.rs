@@ -312,6 +312,9 @@ pub(crate) fn eval_profile_kind(
     };
     match kind {
         "extrusion" => {
+            if crate::recipe_composite::eval_tapered_extrusion(replay, recipe)? {
+                return Ok(true);
+            }
             let profile = need("profile")?;
             let d = vec3(Some(need("dir")?), "dir")?;
             let options = ["both", "solid", "draft"]
@@ -325,11 +328,10 @@ pub(crate) fn eval_profile_kind(
                     Some(Value::Bool(b)) => *b,
                     Some(v) => v.as_f64() != Some(0.0),
                 };
-                if tapered {
-                    return Err(refuse(
-                        "no native recipe for a tapered \"extrusion\" (draft) yet; refused rather than approximated",
-                    ));
-                }
+                debug_assert!(
+                    !tapered,
+                    "tapered extrusions are replayed by recipe_composite"
+                );
                 if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() <= 0.0 {
                     return Err(refuse("the extrusion distance is zero"));
                 }

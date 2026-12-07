@@ -479,7 +479,14 @@ Native kinds today: `box`, `cylinder`, `sphere`, `cone`, `torus`, `truncated_con
 curve-driven `extrusion` (untapered), `prism`, `revolve` and `planar_face`. Profiles
 (`src/recipe_profiles.rs`, `cpp/recipe_profiles.inc`) cover every serialized curve type:
 circle, trimmed-circle arc, line, polyline, rational NURBS (rhino3dm knots, optional exact G1
-kink splitting) and flat polycurves. Any
+kink splitting) and flat polycurves. `src/recipe_composite.rs` composes existing native
+operations: `cap` (historical and versioned snapshot-bound), `join_exact` verification,
+`sweep1_parallel`, `sweep1_freeform_approx`, tapered `extrusion` (`BRepOffsetAPI_MakeDraft`
+then exact Cap), and checked `native_master` wrapper types. Exact Cap closure decodes
+untrusted data, so it runs only with `NARWHAL_GEOMETRY_REPLAY_FLAG_SUPERVISED` (the
+caller is a memory/time-supervised worker); otherwise it is refused by name. A cap with no
+cap ancestor reproduces the worker transport (serialize, read back) exactly. JSON numbers
+are parsed with correct rounding (`serde_json` `float_roundtrip`), as Python's `json` does. Any
 other kind is refused by name with `-10`; it is never approximated.
 `spike/test_native_recipe_replay.py` requires byte-identical BinTools output against the
 Python kernel for every native case.

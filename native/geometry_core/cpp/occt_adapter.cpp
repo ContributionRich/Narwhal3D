@@ -4205,3 +4205,4 @@ extern "C" std::int32_t narwhal_occt_adapter_make_local_move_fixture(
 #include "exact_conversion.inc"
 #include "recipe_adapter.inc"
 #include "recipe_profiles.inc"
+#include "recipe_composite.inc"

@@ -27,14 +27,18 @@ pub const ANALYTIC_RECOGNITION_TOL: f64 = 1e-9;
 pub const NATIVE_KINDS: &[&str] = &[
     "boolean",
     "box",
+    "cap",
     "cone",
     "cylinder",
     "extrusion",
+    "join_exact",
     "native_master",
     "planar_face",
     "prism",
     "revolve",
     "sphere",
+    "sweep1_freeform_approx",
+    "sweep1_parallel",
     "torus",
     "truncated_cone",
     "tube",
@@ -87,7 +91,13 @@ pub(crate) fn refuse(detail: impl Into<String>) -> Refusal {
     }
 }
 
-pub(crate) struct Replay(*mut c_void);
+/// A native replay context. `.1`: the caller runs inside a memory/time supervisor
+/// (`REPLAY_FLAG_SUPERVISED`), which untrusted Cap decode/closure requires.
+pub(crate) struct Replay(
+    *mut c_void,
+    pub(crate) bool,
+    pub(crate) std::cell::Cell<u32>,
+);
 
 impl Drop for Replay {
     fn drop(&mut self) {
@@ -96,7 +106,7 @@ impl Drop for Replay {
 }
 
 impl Replay {
-    fn new() -> Result<Self, Refusal> {
+    fn new(supervised: bool) -> Result<Self, Refusal> {
         let pointer = unsafe { narwhal_occt_adapter_replay_new() };
         if pointer.is_null() {
             return Err(Refusal {
@@ -104,7 +114,7 @@ impl Replay {
                 detail: "native replay context allocation failed".into(),
             });
         }
-        Ok(Self(pointer))
+        Ok(Self(pointer, supervised, std::cell::Cell::new(0)))
     }
 
     pub(crate) fn context(&self) -> *mut c_void {
@@ -174,7 +184,7 @@ fn child<'a>(recipe: &'a Map<String, Value>, kind: &str, key: &str) -> Result<&'
 }
 
 /// `occt_backend.native_master_bytes`.
-pub fn native_master_bytes(recipe: &Map<String, Value>) -> Result<Vec<u8>, Refusal> {
+pub(crate) fn native_master_bytes(recipe: &Map<String, Value>) -> Result<Vec<u8>, Refusal> {
     match recipe.get("encoding") {
         None => {}
         Some(Value::String(s)) if s == "OCCT BinTools" => {}
@@ -353,17 +363,19 @@ fn eval(replay: &Replay, value: &Value, depth: usize) -> Result<(), Refusal> {
         }
         "native_master" => {
             let data = native_master_bytes(recipe)?;
-            if let Some(Value::String(wrapper)) = recipe.get("wrapper_type") {
-                if !wrapper.is_empty() && wrapper != "TopoDS_Shape" && wrapper != "TopoDS_Solid"
-                {
+            let wrapper = match recipe.get("wrapper_type") {
+                None | Some(Value::Null) => "",
+                Some(Value::String(w)) => w.as_str(),
+                Some(other) => {
                     return Err(refuse(format!(
-                        "native replay does not yet carry a native_master wrapper_type {wrapper:?}"
-                    )));
+                        "cannot read a binary BRep back as a {other}"
+                    )))
                 }
-            }
+            };
             let status =
                 unsafe { narwhal_occt_adapter_replay_bytes(replay.0, data.as_ptr(), data.len()) };
-            replay.check(status, kind)?
+            replay.check(status, kind)?;
+            crate::recipe_composite::check_wrapper_type(replay, wrapper)?
         }
         "boolean" => {
             let op = match child(recipe, kind, "op")? {
@@ -381,6 +393,12 @@ fn eval(replay: &Replay, value: &Value, depth: usize) -> Result<(), Refusal> {
             let status = unsafe { narwhal_occt_adapter_replay_boolean(replay.0, op, 1) };
             replay.check(status, kind)?
         }
+        other if crate::recipe_composite::eval_composite_kind(
+            replay,
+            other,
+            recipe,
+            &mut |operand| eval(replay, operand, depth + 1),
+        )? => {}
         other if crate::recipe_profiles::eval_profile_kind(
             replay,
             other,
@@ -395,17 +413,26 @@ fn eval(replay: &Replay, value: &Value, depth: usize) -> Result<(), Refusal> {
         }
     }
     match recipe.get("xform") {
-        None | Some(Value::Null) => Ok(()),
-        Some(Value::Array(a)) if a.is_empty() => Ok(()),
-        Some(xform) => apply_transform(replay, kind, xform),
+        None | Some(Value::Null) => {}
+        Some(Value::Array(a)) if a.is_empty() => {}
+        Some(xform) => apply_transform(replay, kind, xform)?,
     }
+    if kind == "cap" && replay.2.get() == 0 {
+        // A cap with no cap ancestor is where the Python parent hands the whole subtree
+        // (outer xform included) to the supervised worker and reads the result back.
+        crate::recipe_composite::worker_boundary(replay)?;
+    }
+    Ok(())
 }
 
 /// Replay one recipe tree to exact BinTools bytes (no triangulation).
-pub fn replay_recipe(json: &[u8]) -> Result<Vec<u8>, Refusal> {
+pub fn replay_recipe(json: &[u8], flags: u32) -> Result<Vec<u8>, Refusal> {
+    if flags & !REPLAY_FLAG_SUPERVISED != 0 {
+        return Err(refuse(format!("unknown native replay flags {flags:#x}")));
+    }
     let value: Value = serde_json::from_slice(json)
         .map_err(|e| refuse(format!("the recipe is not valid JSON: {e}")))?;
-    let replay = Replay::new()?;
+    let replay = Replay::new(flags & REPLAY_FLAG_SUPERVISED != 0)?;
     eval(&replay, &value, 0)?;
     let mut required = 0usize;
     let status =
@@ -440,6 +467,9 @@ pub fn replay_recipe(json: &[u8]) -> Result<Vec<u8>, Refusal> {
 type CachedReplay = (Vec<u8>, Result<Vec<u8>, Refusal>);
 static LAST: Mutex<Option<CachedReplay>> = Mutex::new(None);
 
+/// The caller is a memory/time-supervised worker (Cap closure may run).
+pub const REPLAY_FLAG_SUPERVISED: u32 = 1;
+
 fn write_detail(detail: *mut u8, capacity: usize, text: &str) {
     if capacity == 0 || !output_metadata_is_valid(detail, capacity) {
         return;
@@ -458,6 +488,7 @@ fn write_detail(detail: *mut u8, capacity: usize, text: &str) {
 fn replay_impl(
     input: *const u8,
     input_length: usize,
+    flags: u32,
     output: *mut u8,
     capacity: usize,
     detail: *mut u8,
@@ -478,9 +509,11 @@ fn replay_impl(
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    let cached = matches!(&*last, Some((key, _)) if key.as_slice() == json);
+    let mut key = json.to_vec();
+    key.extend_from_slice(&flags.to_le_bytes());
+    let cached = matches!(&*last, Some((cached, _)) if *cached == key);
     if !cached {
-        *last = Some((json.to_vec(), replay_recipe(json)));
+        *last = Some((key, replay_recipe(json, flags)));
     }
     let Some((_, result)) = &*last else {
         return ERROR_UNEXPECTED_FAILURE;
@@ -511,6 +544,8 @@ fn replay_impl(
 /// returned and the result is kept for an immediate second call with the same input.
 /// `detail` (optional, `detail_capacity` bytes) receives a NUL-terminated message
 /// naming the kind on any failure. Returns -10 for a malformed or not-yet-native recipe.
+/// `flags`: `REPLAY_FLAG_SUPERVISED` (1) when the caller runs under a memory/time supervisor;
+/// without it, recipes needing exact Cap closure are refused.
 ///
 /// # Safety
 ///
@@ -520,6 +555,7 @@ fn replay_impl(
 pub unsafe extern "C" fn narwhal_geometry_core_recipe_replay_v1(
     input: *const u8,
     input_length: usize,
+    flags: u32,
     output: *mut u8,
     capacity: usize,
     detail: *mut u8,
@@ -529,6 +565,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_recipe_replay_v1(
         replay_impl(
             input,
             input_length,
+            flags,
             output,
             capacity,
             detail,
@@ -543,7 +580,7 @@ mod tests {
     use super::*;
 
     fn refusal(json: &str) -> Refusal {
-        replay_recipe(json.as_bytes()).expect_err("must refuse")
+        replay_recipe(json.as_bytes(), 0).expect_err("must refuse")
     }
 
     #[test]

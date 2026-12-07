@@ -694,11 +694,13 @@ def recipe_replay_available():
                 and hasattr(binding.library, "narwhal_geometry_core_recipe_replay_v1"))
 
 
-def replay_recipe(recipe_json):
+def replay_recipe(recipe_json, *, supervised=False):
     """Rebuild a persisted recipe tree natively; returns MoveResult with exact BinTools bytes.
 
     Recipe parsing, validation and the construction order are Rust-owned; OCCT runs in the
     native adapter. A kind native replay does not carry yet is "refused" with its name.
+    `supervised=True` only inside a memory/time-supervised worker (cap_worker): exact Cap
+    closure (cap trees, tapered extrusions) is refused otherwise.
     """
     with _lock:
         if not recipe_replay_available():
@@ -708,11 +710,13 @@ def replay_recipe(recipe_json):
             if not data or len(data) > MAX_BUFFER_BYTES:
                 return MoveResult("error", status=-2, detail="recipe exceeds transport budget")
             fn = _load_locked().library.narwhal_geometry_core_recipe_replay_v1
-            fn.argtypes = [_ByteP, ctypes.c_size_t, _ByteP, ctypes.c_size_t, _ByteP, ctypes.c_size_t]
+            fn.argtypes = [_ByteP, ctypes.c_size_t, ctypes.c_uint32, _ByteP, ctypes.c_size_t,
+                           _ByteP, ctypes.c_size_t]
             fn.restype = ctypes.c_int64
             source = (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
             detail = (ctypes.c_ubyte * 1024)()
-            required = int(fn(source, len(data), None, 0, detail, len(detail)))
+            flags = 1 if supervised else 0
+            required = int(fn(source, len(data), flags, None, 0, detail, len(detail)))
             if required <= 0:
                 message = bytes(detail).split(b"\0", 1)[0].decode("utf-8", "replace")
                 return MoveResult("refused" if required == STATUS_RECIPE_REFUSED else "error",
@@ -720,7 +724,7 @@ def replay_recipe(recipe_json):
             if required > MAX_BUFFER_BYTES:
                 return MoveResult("error", status=-2, detail="replayed shape exceeds transport budget")
             output = (ctypes.c_ubyte * required)()
-            written = int(fn(source, len(data), output, required, detail, len(detail)))
+            written = int(fn(source, len(data), flags, output, required, detail, len(detail)))
             if written != required:
                 return MoveResult("error", status=written, detail="native replay output changed between passes")
             return MoveResult("ok", data=bytes(output), status=0)

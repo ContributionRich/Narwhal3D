@@ -55,6 +55,7 @@ SLOT = {"ctype": "polycurve", "segments": [
     {"ctype": "line", "a": [10, 4, 0], "b": [0, 4, 0]},
     {"ctype": "line", "a": [0, 4, 0], "b": [0, 0, 0]}]}
 RECT = {"ctype": "polyline", "points": [[2, 0, 0], [4, 0, 0], [4, 0, 3], [2, 0, 3], [2, 0, 0]]}
+RECT_XY = {"ctype": "polyline", "points": [[0, 0, 0], [6, 0, 0], [6, 4, 0], [0, 4, 0], [0, 0, 0]]}
 FACE_WITH_HOLE = {"kind": "planar_face", "loops": [
     [{"ctype": "polyline", "points": [[-8, -8, 0], [8, -8, 0], [8, 8, 0], [-8, 8, 0], [-8, -8, 0]]}],
     [CIRCLE]]}
@@ -175,6 +176,69 @@ class NativeRecipeReplay(unittest.TestCase):
                 result = native(entry["recipe"])
                 self.assertTrue(result.refused, f"{entry['name']}: {result.kind} {result.detail}")
                 self.assertIn(f'"{entry["kind"]}"', result.detail)
+
+    def test_composite_kinds(self):
+        """Cap (supervised only), exact Join, Sweep1 parallel/Freeform, tapered extrusion."""
+        sys.path.insert(0, str(ROOT / "spike"))
+        from test_surfacing_probe import fixture
+        from narwhal3d import surfacing_backend as sb
+
+        rail, sections, stations = fixture(parallel=True)
+        parallel = sb.sweep1_parallel(rail, sections, stations, axis=[0., 0., 1.],
+                                      across=[math.sqrt(.5), math.sqrt(.5), 0.]).recipe
+        rail, sections, stations = fixture()
+        freeform = sb.sweep1_freeform_approx(rail, sections, stations).recipe
+        side = {"kind": "extrusion", "profile": CIRCLE, "dir": [0, 0, 5], "solid": False}
+        faces = K.unique_faces(K.from_recipe({"kind": "cylinder", "radius": 2.0, "height": 3.0}))
+        packed = K.join_pack(faces)
+        joined, groups = native_geometry.join_exact(packed, 0.02)
+        self.assertTrue(joined.ok and len(groups) == 1, joined.detail)
+        join = {"kind": "join_exact", "version": 1, "tolerance": 0.02,
+                "operands": [K.native_master_recipe(f) for f in faces],
+                "result": K.native_master_recipe(K.join_unpack(joined.data)[0])}
+        from narwhal3d import cap_worker
+        box_sides = {"kind": "extrusion", "profile": RECT_XY, "dir": [0, 0, 3], "solid": False}
+        versioned_cap = cap_worker.submit("create", recipe=box_sides, tolerance=1e-6)[1]
+        unsupervised = {
+            "historical_cap": {"kind": "cap", "a": side, "xform": rot_z(30, (1, 2, 3))},
+            "versioned_cap": versioned_cap,
+            "sibling_caps": {"kind": "boolean", "op": "UNION",
+                             "a": {"kind": "cap", "a": side},
+                             "b": {"kind": "cap", "a": side, "xform": rot_z(0, (3.0, 0.0, 1.0))}},
+            "tapered_closed": {"kind": "extrusion", "profile": CIRCLE, "dir": [0, 0, 4], "draft": 10.0},
+            "tapered_square_flip": {"kind": "extrusion", "profile": RECT_XY, "dir": [0, 0, 3],
+                                    "draft": 8.0, "flip": True, "corners": "Sharp"},
+        }
+        plain = {
+            "sweep1_parallel": dict(parallel, xform=scale(1.5, 1.0, 1.0)),
+            "sweep1_freeform": freeform,
+            "join_exact": join,
+            "tapered_open_arc": {"kind": "extrusion", "profile": ARC, "dir": [0, 0, 2], "draft": 5.0},
+            "native_master_wrapper": {"kind": "boolean", "op": "UNION",
+                                      "a": K.native_master_recipe(K.from_recipe(BOX)),
+                                      "b": {"kind": "sphere", "radius": 4.0}},
+        }
+        for name, recipe in {**plain, **unsupervised}.items():
+            with self.subTest(name):
+                expected = python_bytes(recipe)
+                result = native_geometry.replay_recipe(json.dumps(recipe), supervised=True)
+                self.assertTrue(result.ok, f"{name}: {result.kind} {result.status} {result.detail}")
+                self.assertEqual(result.data, expected, f"{name}: bytes differ")
+        for name, recipe in plain.items():
+            with self.subTest("unsupervised " + name):
+                self.assertTrue(native(recipe).ok, name)
+        for name, recipe in unsupervised.items():
+            with self.subTest("refused unsupervised " + name):
+                result = native(recipe)
+                self.assertTrue(result.refused, f"{name}: {result.kind}")
+                self.assertIn("supervised worker", result.detail)
+        capped_shape = K.shape_from_bytes(
+            native_geometry.replay_recipe(json.dumps(unsupervised["tapered_closed"]), supervised=True).data)
+        self.assertTrue(K.is_airtight(capped_shape))
+        bad_wrapper = dict(K.native_master_recipe(K.from_recipe(BOX)), wrapper_type="TopoDS_Face")
+        self.assertEqual(native(bad_wrapper).kind, "error")
+        stale = dict(join, tolerance=0.02, operands=join["operands"][:1] + join["operands"][:1])
+        self.assertFalse(native(stale).ok)
 
     def test_native_master_passthrough(self):
         source = K.from_recipe(CASES["nested_tree_with_outer_xform"])
