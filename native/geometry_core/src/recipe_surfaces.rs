@@ -461,7 +461,7 @@ mod tests {
                 "missing 'area'",
             ),
         ] {
-            let r = replay_recipe(json.as_bytes()).expect_err(&json);
+            let r = replay_recipe(json.as_bytes(), 0).expect_err(&json);
             assert_eq!(r.code, ERROR_RECIPE_REFUSED, "{json}");
             assert!(r.detail.contains(needle), "{json}: {}", r.detail);
         }
@@ -492,7 +492,7 @@ mod tests {
             // no piece has this signature: never a different piece
             ("split_piece", format!(r#"{{"kind":"split_piece","a":{square},"curves":[[{{"ctype":"line","a":[2,-1,0],"b":[2,4,0]}},null]],"signature":{{"area":5,"centroid":[1,1.5,0]}}}}"#)),
         ] {
-            let r = replay_recipe(json.as_bytes()).expect_err(&json);
+            let r = replay_recipe(json.as_bytes(), 0).expect_err(&json);
             assert_eq!(r.code, ERROR_POLICY_REFUSED, "{json}: {}", r.detail);
             assert!(r.detail.contains(&format!("{kind:?}")), "{json}: {}", r.detail);
         }
@@ -500,6 +500,6 @@ mod tests {
         let found = format!(
             r#"{{"kind":"split_piece","a":{square},"curves":[[{{"ctype":"line","a":[2,-1,0],"b":[2,4,0]}},null]],"signature":{{"area":6,"centroid":[1,1.5,0]}}}}"#
         );
-        assert!(replay_recipe(found.as_bytes()).is_ok());
+        assert!(replay_recipe(found.as_bytes(), 0).is_ok());
     }
 }
