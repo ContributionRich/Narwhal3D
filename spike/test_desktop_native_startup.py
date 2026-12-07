@@ -355,7 +355,8 @@ class DesktopNativeStartup(unittest.TestCase):
             result = self.run_launcher()
             self.assert_no_graphical_start(result)
             self.assertIn("exact Join unavailable", result.stderr)
-        for symbol, value in (("narwhal_geometry_core_capabilities", 511),
+        # Every capability EXCEPT exact Join (bit 9), so only Join can be what refuses.
+        for symbol, value in (("narwhal_geometry_core_capabilities", ((1 << 13) - 1) & ~(1 << 9)),
                               ("narwhal_geometry_core_verify_join_v1", 0)):
             data = bytearray(original)
             _entry, address, size, section = entries[symbol]
@@ -388,7 +389,8 @@ class DesktopNativeStartup(unittest.TestCase):
         _, address, size, section = entries["narwhal_geometry_core_capabilities"]
         self.assertGreaterEqual(size, 6)
         offset = section[4] + address - section[3]
-        data[offset:offset+6] = bytes([0xb8]) + struct.pack("<I", 1023) + bytes([0xc3])
+        # Every capability EXCEPT exact Cap (bit 10): bits 0-12 include recipe replay and STEP.
+        data[offset:offset+6] = bytes([0xb8]) + struct.pack("<I", ((1 << 13) - 1) & ~(1 << 10)) + bytes([0xc3])
         path.write_bytes(data)
         result = self.run_launcher()
         self.assert_no_graphical_start(result)
