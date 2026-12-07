@@ -140,6 +140,16 @@ def _worker(root):
             ob.verify_cap_recipe(ob.from_recipe(base), ob.native_master_bytes(tree['source']),
                                  ob.native_master_bytes(tree['result']), tolerance)
             report['recipe'] = tree
+    elif mode == 'native_replay':
+        # Whole persisted tree replayed natively under this supervisor. Native replay
+        # reproduces the parent's per-cap worker transport itself (SUPERVISED, not IN_WORKER).
+        from . import native_geometry
+        if not isinstance(recipe, dict):
+            raise ob.KernelError('cap_invalid_replay')
+        result = native_geometry.replay_recipe(json.dumps(recipe, allow_nan=False), supervised=True)
+        if not result.ok:
+            raise ob.KernelError(result.detail or 'native recipe replay failed')
+        output = result.data
     elif mode == 'replay':
         if not isinstance(recipe, dict) or recipe.get('kind') != 'cap':
             raise ob.KernelError('cap_invalid_replay')

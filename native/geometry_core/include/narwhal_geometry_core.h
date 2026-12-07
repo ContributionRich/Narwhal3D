@@ -130,6 +130,8 @@ int64_t narwhal_geometry_core_step_export_v1(const uint8_t *brep, size_t length,
                                              const char *unit, uint8_t *output,
                                              size_t capacity);
 #define NARWHAL_GEOMETRY_REPLAY_FLAG_SUPERVISED UINT32_C(1)
+/* The caller is the supervised Cap worker itself (requires SUPERVISED). */
+#define NARWHAL_GEOMETRY_REPLAY_FLAG_IN_WORKER UINT32_C(2)
 /* flags: SUPERVISED when the caller runs under a memory/time supervisor; exact Cap
  * closure (cap trees, tapered extrusions) is refused without it. */
 int64_t narwhal_geometry_core_recipe_replay_v1(const uint8_t *recipe_json, size_t length,

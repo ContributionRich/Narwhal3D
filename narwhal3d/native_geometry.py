@@ -694,13 +694,14 @@ def recipe_replay_available():
                 and hasattr(binding.library, "narwhal_geometry_core_recipe_replay_v1"))
 
 
-def replay_recipe(recipe_json, *, supervised=False):
+def replay_recipe(recipe_json, *, supervised=False, in_worker=False):
     """Rebuild a persisted recipe tree natively; returns MoveResult with exact BinTools bytes.
 
     Recipe parsing, validation and the construction order are Rust-owned; OCCT runs in the
     native adapter. A kind native replay does not carry yet is "refused" with its name.
     `supervised=True` only inside a memory/time-supervised worker (cap_worker): exact Cap
-    closure (cap trees, tapered extrusions) is refused otherwise.
+    closure (cap trees, tapered extrusions) is refused otherwise. `in_worker=True` when the
+    caller IS that worker (no worker transport is reproduced).
     """
     with _lock:
         if not recipe_replay_available():
@@ -715,7 +716,7 @@ def replay_recipe(recipe_json, *, supervised=False):
             fn.restype = ctypes.c_int64
             source = (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
             detail = (ctypes.c_ubyte * 1024)()
-            flags = 1 if supervised else 0
+            flags = (1 if supervised else 0) | (2 if in_worker else 0)
             required = int(fn(source, len(data), flags, None, 0, detail, len(detail)))
             if required <= 0:
                 message = bytes(detail).split(b"\0", 1)[0].decode("utf-8", "replace")

@@ -49,11 +49,13 @@ def main():
         check(set(ui.selection_names()) == set(names), 'actual host selection matches request')
     select([a])
     calls = []
-    make_prism = occt.make_prism
-    def counted(*args, **kwargs):
-        calls.append(True)
-        return make_prism(*args, **kwargs)
-    with patch.object(occt, 'make_prism', counted):
+    # Exact replay is native now; its one Python entry is the measured rebuild.
+    from_recipe = occt.from_recipe
+    def counted(recipe, *args, **kwargs):
+        if recipe.get('kind') == 'prism':
+            calls.append(True)
+        return from_recipe(recipe, *args, **kwargs)
+    with patch.object(occt, 'from_recipe', counted):
         rows = dict(ui.properties_rows())
         check(len(calls) == 1, f'cold Properties rebuilds prism ONCE, not twice (calls={len(calls)})')
         check(rows['Faces'] == '3' and rows['Airtight'] == 'yes' and rows['Face types'] == 'PLANE 2, CYLINDER 1',

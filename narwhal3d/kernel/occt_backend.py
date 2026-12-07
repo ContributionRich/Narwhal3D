@@ -926,82 +926,6 @@ def _loop_samples(loop, per=8):
     return pts
 
 
-def make_shell(shape, remove_indices, thickness):
-    """Hollow `shape` to a wall `thickness`, removing the faces at `remove_indices`
-    (1-based, `unique_faces` order) removed. MEASURED (commands/offsetsrf.htm#Shell): "These
-    surfaces are removed and the remainder is offset inward"; "shelling ... always uses
-    sharp corners". `BRepOffsetAPI_MakeThickSolid.MakeThickSolidByJoin` with a NEGATIVE
-    offset (inward). A 10-unit cube shelled by 1 with its top removed is
-    11 planes, airtight, volume 424 (= 1000 - 8*8*9); a cylinder r5 h10 is
-    {CYLINDER: 2, PLANE: 3} with pi (25 - 16) 9 + pi 25 exact.
-    """
-    _need()
-    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeThickSolid
-    from OCP.collections import List_TopoDS_Shape
-
-    t = float(thickness)
-    if not t > 0:
-        raise KernelError("the shell thickness must be positive")
-    faces = unique_faces(shape)
-    idx = sorted({int(i) for i in remove_indices})
-    if not idx:
-        raise KernelError("select at least one face to remove")
-    if len(idx) >= len(faces):
-        raise KernelError("leave at least one face unselected")
-    if idx[0] < 1 or idx[-1] > len(faces):
-        raise KernelError(f"face index out of range 1..{len(faces)}")
-    lst = List_TopoDS_Shape()
-    for i in idx:
-        lst.Append(faces[i - 1])
-    try:
-        mk = BRepOffsetAPI_MakeThickSolid()
-        mk.MakeThickSolidByJoin(shape, lst, -t, 1e-6)
-        mk.Build()
-        if not mk.IsDone():
-            raise KernelError("the shell could not be built (the wall may be too thick)")
-        out = mk.Shape()
-    except KernelError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"the shell could not be built: {e}") from e
-    out = _outward(out)
-    # MEASURED: a 10-cube "shelled" 6 (the walls would cross) came back IsDone with the
-    # UNSHELLED cube -- 6 faces, volume 1000 -- a silent no-op. A real shell removes volume
-    # and adds the inner faces, so a result that did neither is refused by name.
-    if len(unique_faces(out)) <= len(faces) or volume(out) >= volume(shape) * (1 - 1e-9):
-        raise KernelError(f"a {t:g} wall is too thick for this solid -- the walls would "
-                          f"cross")
-    return out
-
-
-def make_thick_surface(shape, distance):
-    """OffsetSrf Solid=Yes -- the closed solid between a surface and its offset by
-    `distance` (signed along the surface normal), joined by ruled side faces (MEASURED,
-    offsetsrf.htm: "Makes a closed solid from the input and offset surfaces by lofting a
-    ruled surface between all of the matching edges"). `MakeThickSolidBySimple`. MEASURED:
-    an open cylinder wall r5 h10 by +1 is {CYLINDER: 2, PLANE: 2} with radii exactly 5 and 6
-    -- but came back INSIDE-OUT (volume -345.58), hence `_outward`.
-    """
-    _need()
-    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeThickSolid
-
-    d = float(distance)
-    if d == 0.0:
-        raise KernelError("the offset distance must not be zero")
-    try:
-        mk = BRepOffsetAPI_MakeThickSolid()
-        mk.MakeThickSolidBySimple(shape, d)
-        mk.Build()
-        if not mk.IsDone():
-            raise KernelError("the offset solid could not be built")
-        out = mk.Shape()
-    except KernelError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"the offset solid could not be built: {e}") from e
-    return _outward(out)
-
-
 def _outward(shape):
     """Reverse a solid whose negative integrated volume shows that it is inside-out."""
     from OCP.TopoDS import TopoDS
@@ -1177,55 +1101,6 @@ def face_summary_list(shape):
         except Exception:  # noqa: BLE001
             out.append((name, 0.0))
     return out
-
-
-def make_pipe(rail, radius):
-    """A round tube of `radius` along a serialized `rail` curve. ANALYTIC.
-
-    MEASURED, and this is far better than the skinned approximation it replaces: a circular
-    profile swept along a quarter-circle rail of radius 10 comes back as **exactly one TORUS
-    face**, and capped its volume is 197.392088 against an exact quarter-torus of 197.392088
-    -- an error of 1.4e-14 %. `sweep.pipe`'s loft route produced a degree-3 surface that
-    missed the true torus by 3.8e-05 and could never be exact, because its stations are
-    samples.
-
-    The profile circle is built PERPENDICULAR to the rail at its start, which is what makes it
-    a pipe rather than an arbitrary sweep -- the same construction `sweep._perp_circle` does.
-    """
-    _need()
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeWire
-    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakePipe
-    from OCP.Geom import Geom_Circle
-    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
-
-    if radius <= 0:
-        raise KernelError(f"a pipe radius must be positive (got {radius})")
-    rail_wire = wire_from_curve(rail)
-    try:
-        # the rail's start point and tangent there define the profile's plane
-        from OCP.BRepAdaptor import BRepAdaptor_CompCurve
-
-        adaptor = BRepAdaptor_CompCurve(rail_wire)
-        t0 = adaptor.FirstParameter()
-        origin = adaptor.Value(t0)
-        from OCP.gp import gp_Vec
-
-        tangent = gp_Vec()
-        adaptor.D1(t0, gp_Pnt(), tangent)
-        if tangent.Magnitude() <= 0:
-            raise KernelError("the rail has no tangent at its start")
-        axis = gp_Ax2(origin, gp_Dir(tangent))
-        profile = BRepBuilderAPI_MakeWire(
-            BRepBuilderAPI_MakeEdge(Geom_Circle(axis, float(radius))).Edge()).Wire()
-        mk = BRepOffsetAPI_MakePipe(rail_wire, profile)
-        mk.Build()
-        if not mk.IsDone():
-            raise KernelError("the pipe could not be built along that rail")
-        return mk.Shape()
-    except KernelError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"pipe failed: {e}") from e
 
 
 def _wire_is_straight(wire, start, end, line_type):
@@ -1593,190 +1468,66 @@ def _recognise_faces(shape, tol=None):
 def from_recipe(recipe, _depth=0):
     """Rebuild an OCCT solid from a `recipe` dict or TREE, exactly where the original sits.
 
-    The recipe is ``{"kind": ..., <parameters>, "xform": [16 floats]}``, and for
-    ``kind == "boolean"`` the parameters are ``op`` plus the nested recipes ``a`` and ``b``
-    -- so the whole construction history rebuilds recursively. An unknown kind is refused
-    BY NAME, listing what IS rebuildable, and that refusal is the feature: the alternative
-    is a boolean quietly falling back to facets.
+    The recipe is ``{"kind": ..., <parameters>, "xform": [16 floats]}``; booleans nest
+    ``a`` and ``b``, so the whole construction history rebuilds recursively. Replay is
+    NATIVE (`narwhal_geometry_core_recipe_replay_v1`): Rust validates the tree and C++ runs
+    the exact OCCT operations. An unknown kind is refused BY NAME rather than approximated.
+
+    Python is only transport glue here: it serializes the dict and reads the exact BinTools
+    result back as an OCP handle for its callers. Trees that need exact Cap closure decode
+    untrusted data, so they replay inside the supervised Cap worker.
     """
+    import json
+
+    native_geometry = _sibling("native_geometry")
+    cap_worker = _sibling("cap_worker")
     _need()
-    if _depth > MAX_RECIPE_DEPTH:
-        raise KernelError(
-            f"recipe nested deeper than {MAX_RECIPE_DEPTH}; refusing to rebuild rather "
-            f"than hang on a cyclic or runaway construction tree")
     if not isinstance(recipe, dict):
         raise KernelError(f"a recipe must be a dict (got {type(recipe).__name__})")
-    kind = recipe.get("kind")
-    if kind not in RECIPE_KINDS:
-        raise KernelError(
-            f"no OCCT recipe for {kind!r}; rebuildable kinds are "
-            f"{', '.join(sorted(RECIPE_KINDS))}. A solid whose recipe is unknown is "
-            f"refused rather than approximated")
     try:
-        if kind == "box":
-            shape = make_box(recipe["dx"], recipe["dy"], recipe["dz"])
-        elif kind == "cylinder":
-            shape = make_cylinder(recipe["radius"], recipe["height"])
-        elif kind == "sphere":
-            shape = make_sphere(recipe["radius"])
-        elif kind == "cone":
-            shape = make_cone(recipe["radius"], recipe["height"])
-        elif kind == "extrusion":
-            if any(k in recipe for k in ("both", "solid", "draft")):
-                shape = make_extrusion_ex(recipe["profile"], recipe["dir"],
-                                          both=bool(recipe.get("both")),
-                                          solid=bool(recipe.get("solid", True)),
-                                          draft_deg=recipe.get("draft"),
-                                          corners=recipe.get("corners", "Sharp"),
-                                          flip=bool(recipe.get("flip")))
-            else:
-                shape = make_extrusion(recipe["profile"], recipe["dir"])
-        elif kind == "pipe":
-            end_radius = recipe.get("end_radius")
-            if end_radius is not None and abs(float(end_radius) - float(recipe["radius"])) > 1e-12:
-                shape = make_pipe_tapered(recipe["rail"], recipe["radius"], end_radius,
-                                          recipe.get("blend", "Global"))
-            else:
-                shape = make_pipe(recipe["rail"], recipe["radius"])
-        elif kind == "cap":
-            from .. import cap_worker
-            if not cap_worker._ACTIVE:
-                # Return early: the worker applies the outer transform exactly once.
-                return cap_worker.submit('replay', recipe=recipe)[0]
-            source = from_recipe(recipe["a"], _depth + 1)
-            if "version" in recipe:
-                if (recipe["version"] != 1 or "tolerance" not in recipe
-                        or any(not isinstance(recipe.get(k), dict)
-                               or recipe[k].get("kind") != "native_master"
-                               or recipe[k].get("xform") is not None
-                               for k in ("source", "result"))):
-                    raise KernelError("unsupported/incomplete exact Cap recipe")
-                result = native_master_bytes(recipe["result"])
-                verify_cap_recipe(source, native_master_bytes(recipe["source"]), result, recipe["tolerance"])
-                shape = shape_from_bytes(result)
-            else:
-                # Historical kind=cap trees had no explicit tolerance/snapshot.
-                shape = cap_planar_holes(source, recipe.get("tolerance", 1e-6))
-        elif kind == "face":
-            shape = face_at(from_recipe(recipe["a"], _depth + 1), recipe["index"])
-        elif kind == "planar_face":
-            shape = face_from_curve_loops(recipe["loops"])
-        elif kind == "sweep1":
-            shape = make_sweep1(recipe["rail"], recipe["section"], recipe.get("binormal"))
-        elif kind == "sweep1_freeform_approx":
-            from ..surfacing_backend import replay_freeform
-            shape = replay_freeform(recipe)
-        elif kind == "sweep1_parallel":
-            from ..surfacing_backend import replay
-            shape = replay(recipe)
-        elif kind == "prism":
-            shape = make_prism(from_recipe(recipe["a"], _depth + 1), recipe["dir"],
-                               both=bool(recipe.get("both")),
-                               solid=bool(recipe.get("solid", True)))
-        elif kind == "edge_surface":
-            shape = make_edge_surface(recipe["curves"])
-        elif kind == "revolve":
-            shape = make_revolve(recipe["profile"], recipe["origin"], recipe["axis"],
-                                 recipe["angle"])
-        elif kind == "shell":
-            shape = make_shell(from_recipe(recipe["a"], _depth + 1), recipe["remove"],
-                               recipe["thickness"])
-        elif kind == "thick_surface":
-            shape = make_thick_surface(from_recipe(recipe["a"], _depth + 1),
-                                       recipe["distance"])
-        elif kind == "split_piece":
-            base = unique_faces(from_recipe(recipe["a"], _depth + 1))
-            if len(base) != 1:
-                raise KernelError("a split piece's surface must be ONE face")
-            shape = split_piece(base[0], [(c, n) for c, n in recipe["curves"]],
-                                recipe["signature"])
-        elif kind == "polyhedron":
-            shape = make_polyhedron(recipe["vertices"], recipe["faces"],
-                                    open_shell=bool(recipe.get("open", False)))
-        elif kind == "local_move":
-            base = from_recipe(recipe["a"], _depth + 1)
-            component = recipe["component"]
-            resolved = _local_resolve_target(
-                base, component, recipe["index"], recipe["target"], _local_tolerances(base)) + 1
-            native_result = None
-            try:
-                from .. import native_geometry
-                native_result = native_geometry.move_component(
-                    base, lambda: shape_to_bytes(base, triangles=False),
-                    {"face": 1, "edge": 2, "vertex": 3}[component], resolved,
-                    recipe["vector"], live=False)
-            except (ImportError, KeyError):
-                native_result = None
-            if native_result is not None and native_result.ok:
-                shape = shape_from_bytes(native_result.data)
-            elif native_result is not None and not native_result.unavailable:
-                raise KernelError(native_result.detail or "native recipe local move failed")
-            else:
-                shape = move_subobject_local(
-                    base, component, resolved, recipe["vector"], target_signature=None)
-        elif kind == "torus":
-            shape = make_torus(recipe["major"], recipe["minor"])
-        elif kind == "truncated_cone":
-            shape = make_truncated_cone(recipe["radius"], recipe["top"], recipe["height"])
-        elif kind == "tube":
-            shape = make_tube(recipe["outer"], recipe["inner"], recipe["height"])
-        elif kind == "brep_data":
-            shape = shape_from_brep_data(recipe["data"],
-                                         sew_tolerance=recipe.get("tolerance", 1e-6))
-        elif kind == "join_exact":
-            if (recipe.get("version") != 1 or not isinstance(recipe.get("operands"), list)
-                    or not 2 <= len(recipe["operands"]) <= 256
-                    or not isinstance(recipe.get("result"), dict)
-                    or recipe["result"].get("kind") != "native_master"
-                    or recipe["result"].get("xform") is not None):
-                raise KernelError("unsupported/malformed exact Join recipe version/tree/snapshot")
-            operands = [from_recipe(operand, _depth + 1) for operand in recipe["operands"]]
-            from .. import native_geometry
-            target = native_master_bytes(recipe["result"])
-            checked = native_geometry.verify_join(join_pack(operands), target, recipe["tolerance"])
-            if not checked.ok:
-                raise KernelError(checked.detail)
-            shape = shape_from_bytes(target)
-        elif kind == "native_master":
-            shape = shape_from_bytes(native_master_bytes(recipe),
-                                     recipe.get("wrapper_type") or "TopoDS_Shape")
-        elif kind in ("fillet", "chamfer"):
-            base = from_recipe(recipe["a"], _depth + 1)
-            indices = recipe.get("edges")
-            targets = recipe.get("edge_targets")
-            if targets is not None:
-                if indices is None or not isinstance(targets, list) or len(targets) != len(indices):
-                    raise KernelError("a selective bevel recipe has malformed edge targets")
-                tolerances = _local_tolerances(base)
-                indices = [
-                    _local_resolve_target(base, "edge", hint, target, tolerances) + 1
-                    for hint, target in zip(indices, targets)]
-            radii = recipe.get("edge_radii")
-            endpoints = recipe.get("edge_endpoints")
-            if radii is not None:
-                if (targets is None or not isinstance(radii, list)
-                        or not isinstance(endpoints, list)
-                        or len(radii) != len(indices) or len(endpoints) != len(indices)
-                        or len(set(indices)) != len(indices)):
-                    raise KernelError("a variable bevel recipe has malformed endpoint laws")
-                radii = dict(zip(indices, radii))
-                endpoints = dict(zip(indices, endpoints))
-            elif endpoints is not None:
-                raise KernelError("a bevel recipe has endpoints but no radius laws")
-            shape = bevel_edges(base, recipe["size"], indices,
-                                chamfer=(kind == "chamfer"), edge_radii=radii,
-                                edge_endpoints=endpoints)
-        else:
-            shape = boolean(from_recipe(recipe["a"], _depth + 1),
-                            from_recipe(recipe["b"], _depth + 1),
-                            recipe["op"])
-    except KeyError as e:
-        raise KernelError(
-            f"the {kind!r} recipe is missing {e}; it needs {RECIPE_KINDS[kind]}") from e
-    xform = recipe.get("xform")
-    if xform:
-        shape = transform(shape, xform)
-    return shape
+        payload = json.dumps(recipe, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise KernelError(f"the recipe is not exact JSON data: {exc}") from exc
+    if native_geometry is None:
+        raise KernelError("native recipe replay is unavailable: geometry-core loader missing")
+    if cap_worker is not None and cap_worker._ACTIVE:
+        result = native_geometry.replay_recipe(payload, supervised=True, in_worker=True)
+    else:
+        result = native_geometry.replay_recipe(payload)
+        if (result.refused and "supervised worker" in (result.detail or "")
+                and cap_worker is not None):
+            return _downcast(cap_worker.submit("native_replay", recipe=recipe)[0])
+    if result.unavailable:
+        raise KernelError("native recipe replay is unavailable; rebuild/install geometry-core")
+    if not result.ok:
+        raise KernelError(result.detail or f"native recipe replay failed ({result.status})")
+    return _downcast(shape_from_bytes(result.data))
+
+
+def _sibling(name):
+    """An application module next to the kernel, in package or path-loaded hosts; None
+    when the host cannot import it (path-loaded hosts lack the supervised Cap worker)."""
+    import importlib
+
+    for qualified in ((__package__ or "").rpartition(".")[0] + "." + name, name):
+        if qualified.startswith("."):
+            continue
+        try:
+            return importlib.import_module(qualified)
+        except ImportError:
+            continue
+    return None
+
+
+def _downcast(shape):
+    """The OCP handle as its exact topological class (a FACE is a TopoDS_Face)."""
+    from OCP.TopoDS import TopoDS
+
+    cast = {"TopAbs_COMPOUND": TopoDS.Compound, "TopAbs_COMPSOLID": TopoDS.CompSolid,
+            "TopAbs_SOLID": TopoDS.Solid, "TopAbs_SHELL": TopoDS.Shell,
+            "TopAbs_FACE": TopoDS.Face, "TopAbs_WIRE": TopoDS.Wire,
+            "TopAbs_EDGE": TopoDS.Edge, "TopAbs_VERTEX": TopoDS.Vertex}.get(shape.ShapeType().name)
+    return cast(shape) if cast is not None else shape
 
 
 # --------------------------------------------------------------------------
@@ -3965,7 +3716,6 @@ def _local_normalize_bezier_weights(curve):
     for index in range(1, curve.NbPoles() + 1):
         curve.SetWeight(
             index, curve.Weight(index) * factor ** (index - 1) / first_weight)
-
 
 
 # Diagnostic reference retained for continuity reports/tests. A larger jump is an accepted

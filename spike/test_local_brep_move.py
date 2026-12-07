@@ -370,6 +370,32 @@ def composite_face_records(shape):
     return records
 
 
+def py_replay(recipe):
+    """The Python/OCP construction of this suite's fixtures (box, sphere, fillet,
+    local_move, xform), with native geometry deliberately absent. Production recipe replay
+    is native; this suite qualifies the Python fallback move itself, so its fixtures are
+    built from the same kernel calls the retired Python replay made."""
+    kind = recipe["kind"]
+    if kind == "box":
+        shape = ob.make_box(recipe["dx"], recipe["dy"], recipe["dz"])
+    elif kind == "sphere":
+        shape = ob.make_sphere(recipe["radius"])
+    elif kind == "fillet":
+        shape = ob.bevel_edges(py_replay(recipe["a"]), recipe["size"], recipe["edges"])
+    elif kind == "local_move":
+        base = py_replay(recipe["a"])
+        resolved = ob._local_resolve_target(
+            base, recipe["component"], recipe["index"], recipe["target"],
+            ob._local_tolerances(base)) + 1
+        shape = ob.move_subobject_local(base, recipe["component"], resolved,
+                                        recipe["vector"], target_signature=None)
+    else:
+        raise AssertionError(f"fixture kind {kind!r} is not part of this suite")
+    if recipe.get("xform"):
+        shape = ob.transform(shape, recipe["xform"])
+    return shape
+
+
 def parent_recipe(scale=1.0, transform=None):
     recipe = {
         "kind": "fillet", "size": scale, "edges": [13],
@@ -398,7 +424,7 @@ def translated_sphere(center, radius):
               0.0, 1.0, 0.0, center[1],
               0.0, 0.0, 1.0, center[2],
               0.0, 0.0, 0.0, 1.0]
-    return ob.from_recipe({"kind": "sphere", "radius": radius, "xform": matrix})
+    return py_replay({"kind": "sphere", "radius": radius, "xform": matrix})
 
 
 def validate_result(before, after, kind, index, vector):
@@ -422,8 +448,8 @@ def fresh_mode(path):
     with open(path, "r", encoding="utf-8") as stream:
         payload = json.load(stream)
     for item in payload:
-        before = ob.from_recipe(item["parent"])
-        after = ob.from_recipe(item["move"])
+        before = py_replay(item["parent"])
+        after = py_replay(item["move"])
         kind, index, vector = item["component"], item["index"], tuple(item["vector"])
         assert validate_result(before, after, kind, index, vector)
         if (kind, index) in (("edge", 20), ("vertex", 11)):
@@ -470,7 +496,7 @@ if __name__ == "__main__":
               "composite-natural GeomFill_BSplineCurves is the allowed boundary-exact Coons primitive")
 
         parent = parent_recipe()
-        base = ob.from_recipe(parent)
+        base = py_replay(parent)
         check(ob.is_airtight(base), "twice-filleted owner solid is valid and airtight")
         check(ob.face_types(base) == {"PLANE": 6, "CYLINDER": 3, "SPHERE": 1},
               f"owner solid retains exact analytic faces ({ob.face_types(base)})")
@@ -555,7 +581,7 @@ if __name__ == "__main__":
         for (kind, index), vector in representatives.items():
             recipe = move_recipe(parent, base, kind, index, vector)
             direct = ob.move_subobject_local(base, kind, index, vector, recipe["target"])
-            rebuilt = ob.from_recipe(recipe)
+            rebuilt = py_replay(recipe)
             check(validate_result(base, rebuilt, kind, index, vector),
                   f"{kind}{index} local_move recipe resolves signature and rebuilds deterministically")
             check(abs(ob.volume(rebuilt) - ob.volume(direct)) <= 1e-8,
@@ -581,7 +607,7 @@ if __name__ == "__main__":
             parts = {"face": ob.unique_faces(base), "edge": ob._unique_edges(base),
                      "vertex": ob._unique_vertices(base)}[kind]
             wrong_hint = index % len(parts) + 1
-            rerouted = ob.from_recipe(move_recipe(parent, base, kind, index, vector, wrong_hint))
+            rerouted = py_replay(move_recipe(parent, base, kind, index, vector, wrong_hint))
             check(validate_result(base, rerouted, kind, index, vector),
                   f"{kind}{index} target signature overrides stale index hint {wrong_hint}")
             fresh_payload.append({"parent": parent, "move": recipe, "component": kind,
@@ -625,7 +651,7 @@ if __name__ == "__main__":
 
         for scale in (1e-3, 1.0, 1e3):
             scaled_parent = parent_recipe(scale)
-            scaled = ob.from_recipe(scaled_parent)
+            scaled = py_replay(scaled_parent)
             tolerances = ob._local_tolerances(scaled)
             check(0.0 < tolerances["compare"] < tolerances["build"] <= tolerances["sew"],
                   f"scale {scale:g} derives bounded comparison/build/sew tolerances {tolerances}")
@@ -655,7 +681,7 @@ if __name__ == "__main__":
                      0.0, 0.0, 1.0, 2.0,
                      0.0, 0.0, 0.0, 1.0]
         rotated_parent = parent_recipe(transform=transform)
-        rotated = ob.from_recipe(rotated_parent)
+        rotated = py_replay(rotated_parent)
         for (kind, index), local_vector in representatives.items():
             vector = (c * local_vector[0] - s * local_vector[1],
                       s * local_vector[0] + c * local_vector[1], local_vector[2])

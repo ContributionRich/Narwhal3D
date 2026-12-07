@@ -451,12 +451,21 @@ fn eval(replay: &Replay, value: &Value, depth: usize) -> Result<(), Refusal> {
 
 /// Replay one recipe tree to exact BinTools bytes (no triangulation).
 pub fn replay_recipe(json: &[u8], flags: u32) -> Result<Vec<u8>, Refusal> {
-    if flags & !REPLAY_FLAG_SUPERVISED != 0 {
+    if flags & !(REPLAY_FLAG_SUPERVISED | REPLAY_FLAG_IN_WORKER) != 0 {
         return Err(refuse(format!("unknown native replay flags {flags:#x}")));
     }
     let value: Value = serde_json::from_slice(json)
         .map_err(|e| refuse(format!("the recipe is not valid JSON: {e}")))?;
     let replay = Replay::new(flags & REPLAY_FLAG_SUPERVISED != 0)?;
+    if flags & REPLAY_FLAG_IN_WORKER != 0 {
+        if flags & REPLAY_FLAG_SUPERVISED == 0 {
+            return Err(refuse(
+                "REPLAY_FLAG_IN_WORKER requires REPLAY_FLAG_SUPERVISED",
+            ));
+        }
+        // Already inside the worker: no cap crosses a transport boundary.
+        replay.2.set(1);
+    }
     eval(&replay, &value, 0)?;
     let mut required = 0usize;
     let status =
@@ -493,6 +502,8 @@ static LAST: Mutex<Option<CachedReplay>> = Mutex::new(None);
 
 /// The caller is a memory/time-supervised worker (Cap closure may run).
 pub const REPLAY_FLAG_SUPERVISED: u32 = 1;
+/// The caller IS the supervised Cap worker (no worker transport to reproduce).
+pub const REPLAY_FLAG_IN_WORKER: u32 = 2;
 
 fn write_detail(detail: *mut u8, capacity: usize, text: &str) {
     if capacity == 0 || !output_metadata_is_valid(detail, capacity) {

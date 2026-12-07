@@ -242,11 +242,13 @@ def main():
     ctx.undo.clear()
     check(kernel.master_of(obj(prism).Geometry) is None, "prism source remains recipe-only")
     prism_calls = []
-    make_prism = occt.make_prism
-    def counted_prism(*args, **kwargs):
-        prism_calls.append(True)
-        return make_prism(*args, **kwargs)
-    with patch.object(occt, "make_prism", counted_prism):
+    # Exact replay is native now; its one Python entry is the measured rebuild.
+    from_recipe = occt.from_recipe
+    def counted_prism(recipe, *args, **kwargs):
+        if recipe.get("kind") == "prism":
+            prism_calls.append(True)
+        return from_recipe(recipe, *args, **kwargs)
+    with patch.object(occt, "from_recipe", counted_prism):
         start = time.perf_counter()
         prism_parts = ui._brep_parts_all()[prism]
         cold_ms = (time.perf_counter()-start)*1000

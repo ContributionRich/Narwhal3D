@@ -1,7 +1,7 @@
 //! Native recipe replay of the swept and surface kinds: pipe (incl. tapered), sweep1,
 //! edge_surface, shell, thick_surface, polyhedron and split_piece. Mirrors
-//! `occt_backend.make_pipe` / `make_pipe_tapered` / `make_sweep1` / `make_edge_surface` /
-//! `make_shell` / `make_thick_surface` / `make_polyhedron` / `split_piece`.
+//! `occt_backend.make_pipe` (retired) / `make_pipe_tapered` / `make_sweep1` / `make_edge_surface` /
+//! `make_shell` (retired) / `make_thick_surface` (retired) / `make_polyhedron` / `split_piece`.
 //! Rust parses and validates; `cpp/recipe_surfaces.inc` executes the OCCT calls.
 
 use crate::recipe::{refuse, Refusal, Replay};

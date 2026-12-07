@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Native recipe replay (#234 A1) is byte-identical to the Python kernel's from_recipe.
+"""Native recipe replay (#234 A1) reproduces the retired Python from_recipe byte for byte.
+
+`spike/data/native_recipe_goldens.json` freezes the SHA-256 of the Python engine's exact
+BinTools output for 107 trees (generated before it was removed). Production `from_recipe`
+is now native: direct native replay must match the goldens exactly, and production must equal
+those bytes after the one BinTools read that hands them to Python.
 
 Every case replays one persisted recipe tree twice -- through the Rust/C++ native replay
 and through narwhal3d.kernel.occt_backend.from_recipe -- and requires the exact OCCT
@@ -131,12 +136,20 @@ def json_cases():
     return cases, refusals
 
 
+def transported(data):
+    """Native bytes as production hands them over: read once into an OCP handle."""
+    return K.shape_to_bytes(K.shape_from_bytes(data), triangles=False)
+
+
 def python_bytes(recipe):
     return K.shape_to_bytes(K.from_recipe(json.loads(json.dumps(recipe))), triangles=False)
 
 
 def native(recipe):
     return native_geometry.replay_recipe(json.dumps(recipe))
+
+
+GOLDENS = ROOT / "spike" / "data" / "native_recipe_goldens.json"
 
 
 class NativeRecipeReplay(unittest.TestCase):
@@ -151,9 +164,28 @@ class NativeRecipeReplay(unittest.TestCase):
                 expected = python_bytes(recipe)
                 result = native(recipe)
                 self.assertTrue(result.ok, f"{name}: {result.kind} {result.status} {result.detail}")
-                self.assertEqual(result.data, expected, f"{name}: native bytes differ from from_recipe")
+                self.assertEqual(transported(result.data), expected, f"{name}: native bytes differ from from_recipe")
                 shape = K.shape_from_bytes(result.data)
                 self.assertTrue(K.is_valid(shape), name)
+
+    def test_retired_python_goldens(self):
+        """Every tree replays to the exact bytes the retired Python from_recipe produced."""
+        import hashlib
+        data = json.loads(GOLDENS.read_text())
+        self.assertGreaterEqual(len(data["goldens"]), 100)
+        for index, golden in enumerate(data["goldens"]):
+            recipe = golden["recipe"]
+            with self.subTest(f"{index} {recipe.get('kind')}"):
+                direct = native_geometry.replay_recipe(json.dumps(recipe), supervised=golden["supervised"])
+                self.assertTrue(direct.ok, direct.detail)
+                self.assertEqual(hashlib.sha256(direct.data).hexdigest(), golden["sha256"],
+                                 "native replay drifted from the retired Python engine's exact bytes")
+                # Production transports those exact bytes into an OCP handle (one BinTools
+                # read, which renormalizes directions/signed zeros like any master load).
+                produced = K.shape_to_bytes(K.from_recipe(recipe), triangles=False)
+                self.assertEqual(produced, transported(direct.data))
+                if golden["supervised"]:
+                    self.assertTrue(native(recipe).refused, "cap closure must not run unsupervised")
 
     def test_family_case_files(self):
         cases, refusals = json_cases()
@@ -161,7 +193,7 @@ class NativeRecipeReplay(unittest.TestCase):
             with self.subTest(key):
                 result = native(case["recipe"])
                 self.assertTrue(result.ok, f"{key}: {result.kind} {result.status} {result.detail}")
-                self.assertEqual(result.data, python_bytes(case["recipe"]), f"{key}: bytes differ")
+                self.assertEqual(transported(result.data), python_bytes(case["recipe"]), f"{key}: bytes differ")
                 shape = K.shape_from_bytes(result.data)
                 expect = case.get("expect", {})
                 if "face_types" in expect:
@@ -223,7 +255,7 @@ class NativeRecipeReplay(unittest.TestCase):
                 expected = python_bytes(recipe)
                 result = native_geometry.replay_recipe(json.dumps(recipe), supervised=True)
                 self.assertTrue(result.ok, f"{name}: {result.kind} {result.status} {result.detail}")
-                self.assertEqual(result.data, expected, f"{name}: bytes differ")
+                self.assertEqual(transported(result.data), expected, f"{name}: bytes differ")
         for name, recipe in plain.items():
             with self.subTest("unsupervised " + name):
                 self.assertTrue(native(recipe).ok, name)
@@ -249,7 +281,7 @@ class NativeRecipeReplay(unittest.TestCase):
                   "b": {"kind": "sphere", "radius": 3.0}}
         result = native(recipe)
         self.assertTrue(result.ok, result.detail)
-        self.assertEqual(result.data, python_bytes(recipe))
+        self.assertEqual(transported(result.data), python_bytes(recipe))
 
     def test_exact_measurements(self):
         # Closed forms, independent of the Python kernel: no facets, exact volumes.
