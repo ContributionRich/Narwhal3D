@@ -59,8 +59,7 @@ _ENUMS = {
     "theme": ("light", "dark"),
     "toolbar": tuple(tab["name"] for tab in toolbar_data.TABS),
     "inspector": ("Layers", "Properties", "Display", "Bug Report", "Library", "AI Assistant"),
-    # Object alignment is declared but not implemented by gumball.ALIGNMENTS.
-    "gumball_alignment": ("CPlane", "World", "View"),
+    "gumball_alignment": ("CPlane", "Object", "World", "View"),
 }
 _OSNAP_MODES = ("Cen", "End", "Int", "Knot", "Mid", "Near", "Perp", "Point", "Quad", "Tan", "Vertex")
 _AI_FIELDS = {

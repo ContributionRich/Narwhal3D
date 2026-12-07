@@ -6,9 +6,9 @@ projects those shapes and feeds pointer input back into the pure drag functions.
 Unsupported modes are declared explicitly and report that they are unavailable
 instead of substituting another transform.
 
-The widget aligns to CPlane, World, or View frames, keeps a constant screen size
-through zoom conversion, and places its origin at the selection's oriented
-bounding-box center. Appearance dimensions are centralized in :data:`SIZES_PX`
+The widget aligns to CPlane, Object, World, or View frames, keeps a constant
+screen size through zoom conversion, and places its origin at the selection's
+oriented bounding-box center. Appearance dimensions are centralized in :data:`SIZES_PX`
 and project-specific proportions are centralized in :data:`PROPORTIONS`.
 """
 from __future__ import annotations
@@ -71,14 +71,14 @@ IMPLEMENTED_MODES = frozenset({MOVE, ROTATE, SCALE, ORIGIN, PLANE,
 #: "Gumball menu"), and whether we build each. MEASURED names; the flags are our
 #: honest record of what is implemented.
 #:
-#: `Object` is False and likely to stay so for a while: the help says only "The
-#: default alignment is different for different object types" and never says WHAT
-#: for which type. CAD SDK has `document object.TryGetGumballFrame` for exactly
-#: this, but rhino3dm does not expose it, so there is nothing to measure against.
-#: Guessing per-type frames would be inventing the reference CAD application behaviour.
+#: `Object` computes a deterministic right-handed orthonormal frame in
+#: `native/pure_core` (`native_gumball_frame.py`) for planar curves/surfaces/faces,
+#: non-planar curves (start tangent + stabilized normal/binormal), and oriented
+#: solid primitives with known axis/frame recipes, while explicitly refusing
+#: unsupported object types and multi-selection without a shared object frame.
 ALIGNMENTS = {
     "CPlane": True,
-    "Object": False,
+    "Object": True,
     "World": True,
     "View": True,
 }
@@ -912,7 +912,11 @@ def numeric_not_available_message(mode):
 #   Align to View   -- "Gumball widgets align to the view plane of the current
 #       viewport."
 #   Align to Object -- "Gumball widgets align to the object. The default alignment
-#       is different for different object types."  <- not enough to implement
+#       is different for different object types."
+#       OURS: per-object frames are computed in `native/pure_core` (`gumball_frame.rs`)
+#       for planar curves/surfaces/faces, non-planar curves (start tangent + stabilized
+#       normal/binormal), Picture frames, and primitive solid recipes; unsupported
+#       object types and multi-selection refuse explicitly with no silent fallback.
 #
 # Note the second sentence of CPlane and World: the alignment decides the frame
 # the BOUNDING BOX is measured in as well as the axis directions. `bbox_center`
@@ -935,12 +939,12 @@ def canonical_alignment(name):
 
 
 def frame_for_alignment(name, cplane_frame=None, world_frame=None,
-                        view_frame=None):
+                        view_frame=None, object_frame=None):
     """The frame the widget should use, or None if we cannot build it.
 
-    The three candidate frames are passed IN rather than looked up: this module is
+    The candidate frames are passed IN rather than looked up: this module is
     deliberately dependency-free (no `cplane`, no `bpy`, no rhino3dm), and the
-    caller already knows all three. Any object with `origin`/`xaxis`/`yaxis` works.
+    caller already knows all four. Any object with `origin`/`xaxis`/`yaxis` works.
 
     Returns None for an alignment we do not implement, or when the caller could
     not supply the frame it needs -- the caller then reports rather than silently
@@ -950,11 +954,13 @@ def frame_for_alignment(name, cplane_frame=None, world_frame=None,
     key = canonical_alignment(name)
     if key == "CPlane":
         return cplane_frame
+    if key == "Object":
+        return object_frame
     if key == "World":
         return world_frame          # "world xyz directions"
     if key == "View":
         return view_frame
-    return None                     # Object, or an unknown name
+    return None                     # an unknown name
 
 
 def alignment_is_implemented(name):
@@ -963,9 +969,11 @@ def alignment_is_implemented(name):
     return bool(key and ALIGNMENTS.get(key, False))
 
 
-def alignment_not_implemented_message(name):
+def alignment_not_implemented_message(name, reason=None):
     """Explain an unavailable alignment without silently using another frame."""
     if canonical_alignment(name) == "Object":
+        if reason:
+            return f"Gumball: Align to Object is not implemented yet for {reason}"
         return ("Gumball: Align to Object is not implemented yet because the "
                 "per-object frame is unavailable")
     return f"Gumball: the {name} alignment is not implemented yet"
@@ -1511,7 +1519,7 @@ MENU_ENTRIES = (
     ("Gumball On", "on", True),
     ("Gumball Off", "off", True),
     ("Align to CPlane", "align_cplane", True),
-    ("Align to Object", "align_object", False),
+    ("Align to Object", "align_object", True),
     ("Align to World", "align_world", True),
     ("Align to View", "align_view", True),
     ("Snappy Dragging", "snappy", True),

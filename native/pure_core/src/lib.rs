@@ -39,6 +39,7 @@ pub mod dxf_approx;
 pub mod earclip;
 pub mod fit;
 pub mod gridsnap;
+pub mod gumball_frame;
 pub mod handlecurve;
 pub mod handlecurve_spec;
 pub mod interpolate;
