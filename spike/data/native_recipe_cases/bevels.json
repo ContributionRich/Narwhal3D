@@ -1,0 +1,9740 @@
+{
+ "cases": [
+  {
+   "name": "fillet_all_box",
+   "recipe": {
+    "kind": "fillet",
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0
+    },
+    "size": 1.0
+   },
+   "expect": {
+    "face_types": {
+     "PLANE": 6,
+     "CYLINDER": 12,
+     "SPHERE": 8
+    },
+    "airtight": true
+   }
+  },
+  {
+   "name": "chamfer_all_box",
+   "recipe": {
+    "kind": "chamfer",
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0
+    },
+    "size": 1.0
+   },
+   "expect": {
+    "face_types": {
+     "PLANE": 26
+    },
+    "airtight": true
+   }
+  },
+  {
+   "name": "fillet_explicit_edges",
+   "recipe": {
+    "kind": "fillet",
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0
+    },
+    "size": 2.0,
+    "edges": [
+     3,
+     1,
+     3
+    ]
+   }
+  },
+  {
+   "name": "chamfer_explicit_float_index",
+   "recipe": {
+    "kind": "chamfer",
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0
+    },
+    "size": 0.5,
+    "edges": [
+     2.0,
+     5
+    ]
+   }
+  },
+  {
+   "name": "fillet_selective_hole_rims",
+   "recipe": {
+    "kind": "fillet",
+    "size": 1.5,
+    "a": {
+     "kind": "boolean",
+     "op": "DIFFERENCE",
+     "a": {
+      "kind": "box",
+      "dx": 40.0,
+      "dy": 30.0,
+      "dz": 10.0
+     },
+     "b": {
+      "kind": "cylinder",
+      "radius": 6.0,
+      "height": 25.0,
+      "xform": [
+       1.0,
+       -0.0,
+       0.0,
+       20.0,
+       0.0,
+       1.0,
+       0.0,
+       15.0,
+       0.0,
+       0.0,
+       1.0,
+       -5.0,
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ]
+     }
+    },
+    "edges": [
+     10,
+     14
+    ],
+    "edge_targets": [
+     {
+      "version": 1,
+      "component": "edge",
+      "type": "CIRCLE",
+      "measure": 37.699111843077524,
+      "centroid": [
+       20.000000000000025,
+       14.999999999999998,
+       9.999999999999998
+      ],
+      "bounds": [
+       [
+        14.0,
+        9.0,
+        10.0
+       ],
+       [
+        26.0,
+        21.0,
+        10.0
+       ]
+      ],
+      "adjacency": {
+       "face_types": [
+        "CYLINDER",
+        "PLANE"
+       ],
+       "endpoint_valences": [
+        2
+       ]
+      }
+     },
+     {
+      "version": 1,
+      "component": "edge",
+      "type": "CIRCLE",
+      "measure": 37.699111843077524,
+      "centroid": [
+       20.000000000000025,
+       14.999999999999998,
+       0.0
+      ],
+      "bounds": [
+       [
+        14.0,
+        9.0,
+        0.0
+       ],
+       [
+        26.0,
+        21.0,
+        0.0
+       ]
+      ],
+      "adjacency": {
+       "face_types": [
+        "CYLINDER",
+        "PLANE"
+       ],
+       "endpoint_valences": [
+        2
+       ]
+      }
+     }
+    ]
+   },
+   "expect": {
+    "airtight": true
+   }
+  },
+  {
+   "name": "chamfer_selective_on_rotated",
+   "recipe": {
+    "kind": "chamfer",
+    "size": 0.75,
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0,
+     "xform": [
+      0.8660254037844387,
+      -0.49999999999999994,
+      0.0,
+      3.0,
+      0.49999999999999994,
+      0.8660254037844387,
+      0.0,
+      -2.0,
+      0.0,
+      0.0,
+      1.0,
+      1.5,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "edges": [
+     1,
+     2,
+     3
+    ],
+    "edge_targets": [
+     {
+      "version": 1,
+      "component": "edge",
+      "type": "LINE",
+      "measure": 6.0,
+      "centroid": [
+       3.0,
+       -2.0,
+       4.5
+      ],
+      "bounds": [
+       [
+        3.0,
+        -2.0,
+        1.5
+       ],
+       [
+        3.0,
+        -2.0,
+        7.5
+       ]
+      ],
+      "adjacency": {
+       "face_types": [
+        "PLANE",
+        "PLANE"
+       ],
+       "endpoint_valences": [
+        3,
+        3
+       ]
+      }
+     },
+     {
+      "version": 1,
+      "component": "edge",
+      "type": "LINE",
+      "measure": 8.0,
+      "centroid": [
+       1.0000000000000002,
+       1.464101615137755,
+       7.5
+      ],
+      "bounds": [
+       [
+        -0.9999999999999996,
+        -2.0,
+        7.5
+       ],
+       [
+        3.0,
+        4.92820323027551,
+        7.5
+       ]
+      ],
+      "adjacency": {
+       "face_types": [
+        "PLANE",
+        "PLANE"
+       ],
+       "endpoint_valences": [
+        3,
+        3
+       ]
+      }
+     },
+     {
+      "version": 1,
+      "component": "edge",
+      "type": "LINE",
+      "measure": 6.0,
+      "centroid": [
+       -0.9999999999999996,
+       4.92820323027551,
+       4.5
+      ],
+      "bounds": [
+       [
+        -0.9999999999999996,
+        4.92820323027551,
+        1.5
+       ],
+       [
+        -0.9999999999999996,
+        4.92820323027551,
+        7.5
+       ]
+      ],
+      "adjacency": {
+       "face_types": [
+        "PLANE",
+        "PLANE"
+       ],
+       "endpoint_valences": [
+        3,
+        3
+       ]
+      }
+     }
+    ],
+    "xform": [
+     0.9659258262890683,
+     0.25881904510252074,
+     0.0,
+     1,
+     -0.25881904510252074,
+     0.9659258262890683,
+     0.0,
+     1,
+     0.0,
+     0.0,
+     1.0,
+     1,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ]
+   }
+  },
+  {
+   "name": "fillet_selective_nonuniform_xform",
+   "recipe": {
+    "kind": "fillet",
+    "size": 1.0,
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0
+    },
+    "edges": [
+     1,
+     4
+    ],
+    "edge_targets": [
+     {
+      "version": 1,
+      "component": "edge",
+      "type": "LINE",
+      "measure": 6.0,
+      "centroid": [
+       0.0,
+       0.0,
+       3.0
+      ],
+      "bounds": [
+       [
+        0.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        6.0
+       ]
+      ],
+      "adjacency": {
+       "face_types": [
+        "PLANE",
+        "PLANE"
+       ],
+       "endpoint_valences": [
+        3,
+        3
+       ]
+      }
+     },
+     {
+      "version": 1,
+      "component": "edge",
+      "type": "LINE",
+      "measure": 8.0,
+      "centroid": [
+       0.0,
+       4.0,
+       0.0
+      ],
+      "bounds": [
+       [
+        0.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        8.0,
+        0.0
+       ]
+      ],
+      "adjacency": {
+       "face_types": [
+        "PLANE",
+        "PLANE"
+       ],
+       "endpoint_valences": [
+        3,
+        3
+       ]
+      }
+     }
+    ],
+    "xform": [
+     2,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1
+    ]
+   }
+  },
+  {
+   "name": "fillet_variable_one_edge",
+   "recipe": {
+    "kind": "fillet",
+    "size": 1.0,
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0
+    },
+    "edges": [
+     1
+    ],
+    "edge_targets": [
+     {
+      "version": 1,
+      "component": "edge",
+      "type": "LINE",
+      "measure": 6.0,
+      "centroid": [
+       0.0,
+       0.0,
+       3.0
+      ],
+      "bounds": [
+       [
+        0.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        6.0
+       ]
+      ],
+      "adjacency": {
+       "face_types": [
+        "PLANE",
+        "PLANE"
+       ],
+       "endpoint_valences": [
+        3,
+        3
+       ]
+      }
+     }
+    ],
+    "edge_radii": [
+     [
+      0.5,
+      1.5
+     ]
+    ],
+    "edge_endpoints": [
+     [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       0.0,
+       6.0
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "name": "fillet_variable_flipped_anchors",
+   "recipe": {
+    "kind": "fillet",
+    "size": 1.0,
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0
+    },
+    "edges": [
+     1,
+     6
+    ],
+    "edge_targets": [
+     {
+      "version": 1,
+      "component": "edge",
+      "type": "LINE",
+      "measure": 6.0,
+      "centroid": [
+       0.0,
+       0.0,
+       3.0
+      ],
+      "bounds": [
+       [
+        0.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        6.0
+       ]
+      ],
+      "adjacency": {
+       "face_types": [
+        "PLANE",
+        "PLANE"
+       ],
+       "endpoint_valences": [
+        3,
+        3
+       ]
+      }
+     },
+     {
+      "version": 1,
+      "component": "edge",
+      "type": "LINE",
+      "measure": 8.0,
+      "centroid": [
+       10.0,
+       4.0,
+       6.0
+      ],
+      "bounds": [
+       [
+        10.0,
+        0.0,
+        6.0
+       ],
+       [
+        10.0,
+        8.0,
+        6.0
+       ]
+      ],
+      "adjacency": {
+       "face_types": [
+        "PLANE",
+        "PLANE"
+       ],
+       "endpoint_valences": [
+        3,
+        3
+       ]
+      }
+     }
+    ],
+    "edge_radii": [
+     [
+      1.5,
+      0.5
+     ],
+     [
+      0.6,
+      1.2
+     ]
+    ],
+    "edge_endpoints": [
+     [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       0.0,
+       6.0
+      ]
+     ],
+     [
+      [
+       10.0,
+       0.0,
+       6.0
+      ],
+      [
+       10.0,
+       8.0,
+       6.0
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "name": "fillet_variable_edge1_forward_anchors",
+   "recipe": {
+    "kind": "fillet",
+    "size": 1.0,
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0
+    },
+    "edges": [
+     1
+    ],
+    "edge_targets": [
+     {
+      "version": 1,
+      "component": "edge",
+      "type": "LINE",
+      "measure": 6.0,
+      "centroid": [
+       0.0,
+       0.0,
+       3.0
+      ],
+      "bounds": [
+       [
+        0.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        6.0
+       ]
+      ],
+      "adjacency": {
+       "face_types": [
+        "PLANE",
+        "PLANE"
+       ],
+       "endpoint_valences": [
+        3,
+        3
+       ]
+      }
+     }
+    ],
+    "edge_radii": [
+     [
+      0.4,
+      1.4
+     ]
+    ],
+    "edge_endpoints": [
+     [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       0.0,
+       6.0
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "name": "fillet_variable_edge1_reversed_anchors",
+   "recipe": {
+    "kind": "fillet",
+    "size": 1.0,
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0
+    },
+    "edges": [
+     1
+    ],
+    "edge_targets": [
+     {
+      "version": 1,
+      "component": "edge",
+      "type": "LINE",
+      "measure": 6.0,
+      "centroid": [
+       0.0,
+       0.0,
+       3.0
+      ],
+      "bounds": [
+       [
+        0.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        6.0
+       ]
+      ],
+      "adjacency": {
+       "face_types": [
+        "PLANE",
+        "PLANE"
+       ],
+       "endpoint_valences": [
+        3,
+        3
+       ]
+      }
+     }
+    ],
+    "edge_radii": [
+     [
+      0.4,
+      1.4
+     ]
+    ],
+    "edge_endpoints": [
+     [
+      [
+       0.0,
+       0.0,
+       6.0
+      ],
+      [
+       0.0,
+       0.0,
+       0.0
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "name": "fillet_variable_edge6_forward_anchors",
+   "recipe": {
+    "kind": "fillet",
+    "size": 1.0,
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0
+    },
+    "edges": [
+     6
+    ],
+    "edge_targets": [
+     {
+      "version": 1,
+      "component": "edge",
+      "type": "LINE",
+      "measure": 8.0,
+      "centroid": [
+       10.0,
+       4.0,
+       6.0
+      ],
+      "bounds": [
+       [
+        10.0,
+        0.0,
+        6.0
+       ],
+       [
+        10.0,
+        8.0,
+        6.0
+       ]
+      ],
+      "adjacency": {
+       "face_types": [
+        "PLANE",
+        "PLANE"
+       ],
+       "endpoint_valences": [
+        3,
+        3
+       ]
+      }
+     }
+    ],
+    "edge_radii": [
+     [
+      0.4,
+      1.4
+     ]
+    ],
+    "edge_endpoints": [
+     [
+      [
+       10.0,
+       8.0,
+       6.0
+      ],
+      [
+       10.0,
+       0.0,
+       6.0
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "name": "fillet_variable_edge6_reversed_anchors",
+   "recipe": {
+    "kind": "fillet",
+    "size": 1.0,
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0
+    },
+    "edges": [
+     6
+    ],
+    "edge_targets": [
+     {
+      "version": 1,
+      "component": "edge",
+      "type": "LINE",
+      "measure": 8.0,
+      "centroid": [
+       10.0,
+       4.0,
+       6.0
+      ],
+      "bounds": [
+       [
+        10.0,
+        0.0,
+        6.0
+       ],
+       [
+        10.0,
+        8.0,
+        6.0
+       ]
+      ],
+      "adjacency": {
+       "face_types": [
+        "PLANE",
+        "PLANE"
+       ],
+       "endpoint_valences": [
+        3,
+        3
+       ]
+      }
+     }
+    ],
+    "edge_radii": [
+     [
+      0.4,
+      1.4
+     ]
+    ],
+    "edge_endpoints": [
+     [
+      [
+       10.0,
+       0.0,
+       6.0
+      ],
+      [
+       10.0,
+       8.0,
+       6.0
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "name": "fillet_variable_mixed_constant",
+   "recipe": {
+    "kind": "fillet",
+    "size": 1.0,
+    "a": {
+     "kind": "boolean",
+     "op": "DIFFERENCE",
+     "a": {
+      "kind": "box",
+      "dx": 40.0,
+      "dy": 30.0,
+      "dz": 10.0
+     },
+     "b": {
+      "kind": "cylinder",
+      "radius": 6.0,
+      "height": 25.0,
+      "xform": [
+       1.0,
+       -0.0,
+       0.0,
+       20.0,
+       0.0,
+       1.0,
+       0.0,
+       15.0,
+       0.0,
+       0.0,
+       1.0,
+       -5.0,
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ]
+     }
+    },
+    "edges": [
+     1,
+     10
+    ],
+    "edge_targets": [
+     {
+      "version": 1,
+      "component": "edge",
+      "type": "LINE",
+      "measure": 10.0,
+      "centroid": [
+       0.0,
+       0.0,
+       5.0
+      ],
+      "bounds": [
+       [
+        0.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        10.0
+       ]
+      ],
+      "adjacency": {
+       "face_types": [
+        "PLANE",
+        "PLANE"
+       ],
+       "endpoint_valences": [
+        3,
+        3
+       ]
+      }
+     },
+     {
+      "version": 1,
+      "component": "edge",
+      "type": "CIRCLE",
+      "measure": 37.699111843077524,
+      "centroid": [
+       20.000000000000025,
+       14.999999999999998,
+       9.999999999999998
+      ],
+      "bounds": [
+       [
+        14.0,
+        9.0,
+        10.0
+       ],
+       [
+        26.0,
+        21.0,
+        10.0
+       ]
+      ],
+      "adjacency": {
+       "face_types": [
+        "CYLINDER",
+        "PLANE"
+       ],
+       "endpoint_valences": [
+        2
+       ]
+      }
+     }
+    ],
+    "edge_radii": [
+     [
+      2.0,
+      1.0
+     ],
+     [
+      1.0,
+      1.0
+     ]
+    ],
+    "edge_endpoints": [
+     [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       0.0,
+       10.0
+      ]
+     ],
+     [
+      [
+       26.0,
+       14.999999999999998,
+       10.0
+      ],
+      [
+       26.0,
+       14.999999999999998,
+       10.0
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "name": "fillet_of_fillet",
+   "recipe": {
+    "kind": "fillet",
+    "a": {
+     "kind": "chamfer",
+     "a": {
+      "kind": "box",
+      "dx": 10.0,
+      "dy": 8.0,
+      "dz": 6.0
+     },
+     "size": 1.0,
+     "edges": [
+      1
+     ]
+    },
+    "size": 0.5,
+    "edges": [
+     2
+    ]
+   }
+  },
+  {
+   "name": "face_planar",
+   "recipe": {
+    "kind": "face",
+    "a": {
+     "kind": "boolean",
+     "op": "DIFFERENCE",
+     "a": {
+      "kind": "box",
+      "dx": 40.0,
+      "dy": 30.0,
+      "dz": 10.0
+     },
+     "b": {
+      "kind": "cylinder",
+      "radius": 6.0,
+      "height": 25.0,
+      "xform": [
+       1.0,
+       -0.0,
+       0.0,
+       20.0,
+       0.0,
+       1.0,
+       0.0,
+       15.0,
+       0.0,
+       0.0,
+       1.0,
+       -5.0,
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ]
+     }
+    },
+    "index": 1
+   }
+  },
+  {
+   "name": "face_cylindrical_xform",
+   "recipe": {
+    "kind": "face",
+    "a": {
+     "kind": "boolean",
+     "op": "DIFFERENCE",
+     "a": {
+      "kind": "box",
+      "dx": 40.0,
+      "dy": 30.0,
+      "dz": 10.0
+     },
+     "b": {
+      "kind": "cylinder",
+      "radius": 6.0,
+      "height": 25.0,
+      "xform": [
+       1.0,
+       -0.0,
+       0.0,
+       20.0,
+       0.0,
+       1.0,
+       0.0,
+       15.0,
+       0.0,
+       0.0,
+       1.0,
+       -5.0,
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ]
+     }
+    },
+    "index": 7,
+    "xform": [
+     0.7071067811865476,
+     -0.7071067811865475,
+     0.0,
+     5,
+     0.7071067811865475,
+     0.7071067811865476,
+     0.0,
+     0,
+     0.0,
+     0.0,
+     1.0,
+     0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ]
+   },
+   "expect": {
+    "face_types": {
+     "CYLINDER": 1
+    }
+   }
+  },
+  {
+   "name": "face_scaled_nonuniform",
+   "recipe": {
+    "kind": "face",
+    "a": {
+     "kind": "sphere",
+     "radius": 3.0
+    },
+    "index": 1,
+    "xform": [
+     1,
+     0,
+     0,
+     0,
+     0,
+     2,
+     0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1
+    ]
+   }
+  },
+  {
+   "name": "face_float_index",
+   "recipe": {
+    "kind": "face",
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0
+    },
+    "index": 2.0
+   }
+  },
+  {
+   "name": "local_move_face",
+   "recipe": {
+    "kind": "local_move",
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0
+    },
+    "component": "face",
+    "index": 2,
+    "vector": [
+     1.5,
+     0,
+     0
+    ],
+    "target": {
+     "version": 1,
+     "component": "face",
+     "type": "PLANE",
+     "measure": 48.00000000000001,
+     "centroid": [
+      10.0,
+      4.0,
+      3.0
+     ],
+     "bounds": [
+      [
+       10.0,
+       0.0,
+       0.0
+      ],
+      [
+       10.0,
+       8.0,
+       6.0
+      ]
+     ],
+     "adjacency": {
+      "edge_types": [
+       "LINE",
+       "LINE",
+       "LINE",
+       "LINE"
+      ],
+      "real_boundaries": 4,
+      "degenerated": 0
+     }
+    }
+   },
+   "expect": {
+    "volume": 552.0,
+    "places": 8,
+    "airtight": true
+   }
+  },
+  {
+   "name": "local_move_edge",
+   "recipe": {
+    "kind": "local_move",
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0
+    },
+    "component": "edge",
+    "index": 3,
+    "vector": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "target": {
+     "version": 1,
+     "component": "edge",
+     "type": "LINE",
+     "measure": 6.0,
+     "centroid": [
+      0.0,
+      8.0,
+      3.0
+     ],
+     "bounds": [
+      [
+       0.0,
+       8.0,
+       0.0
+      ],
+      [
+       0.0,
+       8.0,
+       6.0
+      ]
+     ],
+     "adjacency": {
+      "face_types": [
+       "PLANE",
+       "PLANE"
+      ],
+      "endpoint_valences": [
+       3,
+       3
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "local_move_vertex_on_rotated",
+   "recipe": {
+    "kind": "local_move",
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0,
+     "xform": [
+      0.8660254037844387,
+      -0.49999999999999994,
+      0.0,
+      3.0,
+      0.49999999999999994,
+      0.8660254037844387,
+      0.0,
+      -2.0,
+      0.0,
+      0.0,
+      1.0,
+      1.5,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "component": "vertex",
+    "index": 4,
+    "vector": [
+     0.5,
+     0.5,
+     0.5
+    ],
+    "target": {
+     "version": 1,
+     "component": "vertex",
+     "type": "VERTEX",
+     "measure": 0.0,
+     "centroid": [
+      -0.9999999999999996,
+      4.92820323027551,
+      1.5
+     ],
+     "bounds": [
+      [
+       -0.9999999999999996,
+       4.92820323027551,
+       1.5
+      ],
+      [
+       -0.9999999999999996,
+       4.92820323027551,
+       1.5
+      ]
+     ],
+     "adjacency": {
+      "edge_types": [
+       "LINE",
+       "LINE",
+       "LINE"
+      ],
+      "face_types": [
+       "PLANE",
+       "PLANE",
+       "PLANE"
+      ],
+      "edge_valence": 3
+     }
+    }
+   }
+  },
+  {
+   "name": "local_move_wrong_hint_resolves",
+   "recipe": {
+    "kind": "local_move",
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0
+    },
+    "component": "face",
+    "index": 5,
+    "vector": [
+     0,
+     0,
+     2.0
+    ],
+    "target": {
+     "version": 1,
+     "component": "face",
+     "type": "PLANE",
+     "measure": 48.00000000000001,
+     "centroid": [
+      10.0,
+      4.0,
+      3.0
+     ],
+     "bounds": [
+      [
+       10.0,
+       0.0,
+       0.0
+      ],
+      [
+       10.0,
+       8.0,
+       6.0
+      ]
+     ],
+     "adjacency": {
+      "edge_types": [
+       "LINE",
+       "LINE",
+       "LINE",
+       "LINE"
+      ],
+      "real_boundaries": 4,
+      "degenerated": 0
+     }
+    }
+   }
+  },
+  {
+   "name": "fillet_after_local_move",
+   "recipe": {
+    "kind": "fillet",
+    "size": 0.8,
+    "a": {
+     "kind": "local_move",
+     "a": {
+      "kind": "box",
+      "dx": 10.0,
+      "dy": 8.0,
+      "dz": 6.0
+     },
+     "component": "face",
+     "index": 2,
+     "vector": [
+      1.5,
+      0,
+      0
+     ],
+     "target": {
+      "version": 1,
+      "component": "face",
+      "type": "PLANE",
+      "measure": 48.00000000000001,
+      "centroid": [
+       10.0,
+       4.0,
+       3.0
+      ],
+      "bounds": [
+       [
+        10.0,
+        0.0,
+        0.0
+       ],
+       [
+        10.0,
+        8.0,
+        6.0
+       ]
+      ],
+      "adjacency": {
+       "edge_types": [
+        "LINE",
+        "LINE",
+        "LINE",
+        "LINE"
+       ],
+       "real_boundaries": 4,
+       "degenerated": 0
+      }
+     }
+    },
+    "edges": [
+     1,
+     2
+    ],
+    "edge_targets": [
+     {
+      "version": 1,
+      "component": "edge",
+      "type": "LINE",
+      "measure": 6.0,
+      "centroid": [
+       11.5,
+       0.0,
+       3.0
+      ],
+      "bounds": [
+       [
+        11.5,
+        0.0,
+        0.0
+       ],
+       [
+        11.5,
+        0.0,
+        6.0
+       ]
+      ],
+      "adjacency": {
+       "face_types": [
+        "PLANE",
+        "PLANE"
+       ],
+       "endpoint_valences": [
+        3,
+        3
+       ]
+      }
+     },
+     {
+      "version": 1,
+      "component": "edge",
+      "type": "LINE",
+      "measure": 8.0,
+      "centroid": [
+       11.5,
+       4.0,
+       6.0
+      ],
+      "bounds": [
+       [
+        11.5,
+        0.0,
+        6.0
+       ],
+       [
+        11.5,
+        8.0,
+        6.0
+       ]
+      ],
+      "adjacency": {
+       "face_types": [
+        "PLANE",
+        "PLANE"
+       ],
+       "endpoint_valences": [
+        3,
+        3
+       ]
+      }
+     }
+    ],
+    "xform": [
+     0.984807753012208,
+     -0.17364817766693033,
+     0.0,
+     0.0,
+     0.17364817766693033,
+     0.984807753012208,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ]
+   }
+  },
+  {
+   "name": "local_move_after_local_move",
+   "recipe": {
+    "kind": "local_move",
+    "a": {
+     "kind": "local_move",
+     "a": {
+      "kind": "box",
+      "dx": 10.0,
+      "dy": 8.0,
+      "dz": 6.0
+     },
+     "component": "face",
+     "index": 2,
+     "vector": [
+      1.5,
+      0,
+      0
+     ],
+     "target": {
+      "version": 1,
+      "component": "face",
+      "type": "PLANE",
+      "measure": 48.00000000000001,
+      "centroid": [
+       10.0,
+       4.0,
+       3.0
+      ],
+      "bounds": [
+       [
+        10.0,
+        0.0,
+        0.0
+       ],
+       [
+        10.0,
+        8.0,
+        6.0
+       ]
+      ],
+      "adjacency": {
+       "edge_types": [
+        "LINE",
+        "LINE",
+        "LINE",
+        "LINE"
+       ],
+       "real_boundaries": 4,
+       "degenerated": 0
+      }
+     }
+    },
+    "component": "face",
+    "index": 4,
+    "vector": [
+     0,
+     1.0,
+     0
+    ],
+    "target": {
+     "version": 1,
+     "component": "face",
+     "type": "PLANE",
+     "measure": 69.00000000000001,
+     "centroid": [
+      5.75,
+      8.0,
+      3.0
+     ],
+     "bounds": [
+      [
+       0.0,
+       8.0,
+       0.0
+      ],
+      [
+       11.5,
+       8.0,
+       6.0
+      ]
+     ],
+     "adjacency": {
+      "edge_types": [
+       "LINE",
+       "LINE",
+       "LINE",
+       "LINE"
+      ],
+      "real_boundaries": 4,
+      "degenerated": 0
+     }
+    }
+   }
+  },
+  {
+   "name": "brep_data_box",
+   "recipe": {
+    "kind": "brep_data",
+    "data": {
+     "edges": [
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.0,
+         0.0,
+         0.0
+        ],
+        [
+         0.0,
+         0.0,
+         6.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        6.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.0,
+         0.0,
+         6.0
+        ],
+        [
+         0.0,
+         8.0,
+         6.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        8.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.0,
+         8.0,
+         0.0
+        ],
+        [
+         0.0,
+         8.0,
+         6.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        6.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.0,
+         0.0,
+         0.0
+        ],
+        [
+         0.0,
+         8.0,
+         0.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        8.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         10.0,
+         0.0,
+         0.0
+        ],
+        [
+         10.0,
+         0.0,
+         6.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        6.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         10.0,
+         0.0,
+         6.0
+        ],
+        [
+         10.0,
+         8.0,
+         6.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        8.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         10.0,
+         8.0,
+         0.0
+        ],
+        [
+         10.0,
+         8.0,
+         6.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        6.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         10.0,
+         0.0,
+         0.0
+        ],
+        [
+         10.0,
+         8.0,
+         0.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        8.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.0,
+         0.0,
+         0.0
+        ],
+        [
+         10.0,
+         0.0,
+         0.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        10.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.0,
+         0.0,
+         6.0
+        ],
+        [
+         10.0,
+         0.0,
+         6.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        10.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.0,
+         8.0,
+         0.0
+        ],
+        [
+         10.0,
+         8.0,
+         0.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        10.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.0,
+         8.0,
+         6.0
+        ],
+        [
+         10.0,
+         8.0,
+         6.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        10.0
+       ]
+      }
+     ],
+     "faces": [
+      {
+       "surface": {
+        "degree_u": 1,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           0.0,
+           8.0,
+           0.0
+          ],
+          [
+           0.0,
+           0.0,
+           0.0
+          ]
+         ],
+         [
+          [
+           0.0,
+           8.0,
+           6.0
+          ],
+          [
+           0.0,
+           0.0,
+           6.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         6.0
+        ],
+        "knots_v": [
+         -8.0,
+         0.0
+        ]
+       },
+       "reversed": true,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           0,
+           1
+          ],
+          [
+           3,
+           0
+          ],
+          [
+           2,
+           0
+          ],
+          [
+           1,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 1,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           10.0,
+           8.0,
+           0.0
+          ],
+          [
+           10.0,
+           0.0,
+           0.0
+          ]
+         ],
+         [
+          [
+           10.0,
+           8.0,
+           6.0
+          ],
+          [
+           10.0,
+           0.0,
+           6.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         6.0
+        ],
+        "knots_v": [
+         -8.0,
+         0.0
+        ]
+       },
+       "reversed": false,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           4,
+           1
+          ],
+          [
+           7,
+           0
+          ],
+          [
+           6,
+           0
+          ],
+          [
+           5,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 1,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           0.0,
+           0.0,
+           0.0
+          ],
+          [
+           10.0,
+           0.0,
+           0.0
+          ]
+         ],
+         [
+          [
+           0.0,
+           0.0,
+           6.0
+          ],
+          [
+           10.0,
+           0.0,
+           6.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         6.0
+        ],
+        "knots_v": [
+         0.0,
+         10.0
+        ]
+       },
+       "reversed": true,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           8,
+           1
+          ],
+          [
+           0,
+           0
+          ],
+          [
+           9,
+           0
+          ],
+          [
+           4,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 1,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           0.0,
+           8.0,
+           0.0
+          ],
+          [
+           10.0,
+           8.0,
+           0.0
+          ]
+         ],
+         [
+          [
+           0.0,
+           8.0,
+           6.0
+          ],
+          [
+           10.0,
+           8.0,
+           6.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         6.0
+        ],
+        "knots_v": [
+         0.0,
+         10.0
+        ]
+       },
+       "reversed": false,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           10,
+           1
+          ],
+          [
+           2,
+           0
+          ],
+          [
+           11,
+           0
+          ],
+          [
+           6,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 1,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           0.0,
+           0.0,
+           0.0
+          ],
+          [
+           0.0,
+           8.0,
+           0.0
+          ]
+         ],
+         [
+          [
+           10.0,
+           0.0,
+           0.0
+          ],
+          [
+           10.0,
+           8.0,
+           0.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         10.0
+        ],
+        "knots_v": [
+         0.0,
+         8.0
+        ]
+       },
+       "reversed": true,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           3,
+           1
+          ],
+          [
+           8,
+           0
+          ],
+          [
+           7,
+           0
+          ],
+          [
+           10,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 1,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           0.0,
+           0.0,
+           6.0
+          ],
+          [
+           0.0,
+           8.0,
+           6.0
+          ]
+         ],
+         [
+          [
+           10.0,
+           0.0,
+           6.0
+          ],
+          [
+           10.0,
+           8.0,
+           6.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         10.0
+        ],
+        "knots_v": [
+         0.0,
+         8.0
+        ]
+       },
+       "reversed": false,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           1,
+           1
+          ],
+          [
+           9,
+           0
+          ],
+          [
+           5,
+           0
+          ],
+          [
+           11,
+           1
+          ]
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "expect": {
+    "face_types": {
+     "PLANE": 6
+    },
+    "volume": 480.0,
+    "airtight": true
+   }
+  },
+  {
+   "name": "brep_data_drilled",
+   "recipe": {
+    "kind": "brep_data",
+    "data": {
+     "edges": [
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.0,
+         0.0,
+         0.0
+        ],
+        [
+         0.0,
+         0.0,
+         10.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        10.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.0,
+         0.0,
+         10.0
+        ],
+        [
+         0.0,
+         30.0,
+         10.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        30.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.0,
+         30.0,
+         0.0
+        ],
+        [
+         0.0,
+         30.0,
+         10.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        10.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.0,
+         0.0,
+         0.0
+        ],
+        [
+         0.0,
+         30.0,
+         0.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        30.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.0,
+         0.0,
+         0.0
+        ],
+        [
+         40.0,
+         0.0,
+         0.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        40.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         40.0,
+         0.0,
+         0.0
+        ],
+        [
+         40.0,
+         0.0,
+         10.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        10.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.0,
+         0.0,
+         10.0
+        ],
+        [
+         40.0,
+         0.0,
+         10.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        40.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.0,
+         30.0,
+         10.0
+        ],
+        [
+         40.0,
+         30.0,
+         10.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        40.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         40.0,
+         0.0,
+         10.0
+        ],
+        [
+         40.0,
+         30.0,
+         10.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        30.0
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         26.0,
+         15.0,
+         10.0
+        ],
+        [
+         26.0,
+         25.39230484541326,
+         10.0
+        ],
+        [
+         17.0,
+         20.196152422706632,
+         10.0
+        ],
+        [
+         8.000000000000004,
+         15.000000000000002,
+         10.0
+        ],
+        [
+         16.999999999999996,
+         9.80384757729337,
+         10.0
+        ],
+        [
+         25.999999999999993,
+         4.607695154586734,
+         10.0
+        ],
+        [
+         26.0,
+         14.999999999999998,
+         10.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.5000000000000001,
+        1.0,
+        0.5000000000000001,
+        1.0,
+        0.5000000000000001,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        0.0,
+        2.0943951023931953,
+        2.0943951023931953,
+        4.1887902047863905,
+        4.1887902047863905,
+        6.283185307179586,
+        6.283185307179586
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.0,
+         30.0,
+         0.0
+        ],
+        [
+         40.0,
+         30.0,
+         0.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        40.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         40.0,
+         30.0,
+         0.0
+        ],
+        [
+         40.0,
+         30.0,
+         10.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        10.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         40.0,
+         0.0,
+         0.0
+        ],
+        [
+         40.0,
+         30.0,
+         0.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        30.0
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         26.0,
+         15.0,
+         0.0
+        ],
+        [
+         26.0,
+         25.39230484541326,
+         0.0
+        ],
+        [
+         17.0,
+         20.196152422706632,
+         0.0
+        ],
+        [
+         8.000000000000004,
+         15.000000000000002,
+         0.0
+        ],
+        [
+         16.999999999999996,
+         9.80384757729337,
+         0.0
+        ],
+        [
+         25.999999999999993,
+         4.607695154586734,
+         0.0
+        ],
+        [
+         26.0,
+         14.999999999999998,
+         0.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.5000000000000001,
+        1.0,
+        0.5000000000000001,
+        1.0,
+        0.5000000000000001,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        0.0,
+        2.0943951023931953,
+        2.0943951023931953,
+        4.1887902047863905,
+        4.1887902047863905,
+        6.283185307179586,
+        6.283185307179586
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         26.0,
+         14.999999999999998,
+         0.0
+        ],
+        [
+         26.0,
+         14.999999999999998,
+         10.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        5.0,
+        15.0
+       ]
+      }
+     ],
+     "faces": [
+      {
+       "surface": {
+        "degree_u": 1,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           0.0,
+           30.0,
+           0.0
+          ],
+          [
+           0.0,
+           0.0,
+           0.0
+          ]
+         ],
+         [
+          [
+           0.0,
+           30.0,
+           10.0
+          ],
+          [
+           0.0,
+           0.0,
+           10.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         10.0
+        ],
+        "knots_v": [
+         -30.0,
+         0.0
+        ]
+       },
+       "reversed": true,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           0,
+           1
+          ],
+          [
+           3,
+           0
+          ],
+          [
+           2,
+           0
+          ],
+          [
+           1,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 1,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           0.0,
+           0.0,
+           0.0
+          ],
+          [
+           40.0,
+           0.0,
+           0.0
+          ]
+         ],
+         [
+          [
+           0.0,
+           0.0,
+           10.0
+          ],
+          [
+           40.0,
+           0.0,
+           10.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         10.0
+        ],
+        "knots_v": [
+         0.0,
+         40.0
+        ]
+       },
+       "reversed": true,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           4,
+           1
+          ],
+          [
+           0,
+           0
+          ],
+          [
+           6,
+           0
+          ],
+          [
+           5,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 1,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           0.0,
+           0.0,
+           10.0
+          ],
+          [
+           0.0,
+           30.0,
+           10.0
+          ]
+         ],
+         [
+          [
+           40.0,
+           0.0,
+           10.0
+          ],
+          [
+           40.0,
+           30.0,
+           10.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         40.0
+        ],
+        "knots_v": [
+         0.0,
+         30.0
+        ]
+       },
+       "reversed": false,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           1,
+           1
+          ],
+          [
+           6,
+           0
+          ],
+          [
+           8,
+           0
+          ],
+          [
+           7,
+           1
+          ]
+         ]
+        },
+        {
+         "outer": false,
+         "trims": [
+          [
+           9,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 1,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           0.0,
+           30.0,
+           0.0
+          ],
+          [
+           40.0,
+           30.0,
+           0.0
+          ]
+         ],
+         [
+          [
+           0.0,
+           30.0,
+           10.0
+          ],
+          [
+           40.0,
+           30.0,
+           10.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         10.0
+        ],
+        "knots_v": [
+         0.0,
+         40.0
+        ]
+       },
+       "reversed": false,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           10,
+           1
+          ],
+          [
+           2,
+           0
+          ],
+          [
+           7,
+           0
+          ],
+          [
+           11,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 1,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           0.0,
+           0.0,
+           0.0
+          ],
+          [
+           0.0,
+           30.0,
+           0.0
+          ]
+         ],
+         [
+          [
+           40.0,
+           0.0,
+           0.0
+          ],
+          [
+           40.0,
+           30.0,
+           0.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         40.0
+        ],
+        "knots_v": [
+         0.0,
+         30.0
+        ]
+       },
+       "reversed": true,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           3,
+           1
+          ],
+          [
+           4,
+           0
+          ],
+          [
+           12,
+           0
+          ],
+          [
+           10,
+           1
+          ]
+         ]
+        },
+        {
+         "outer": false,
+         "trims": [
+          [
+           13,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 1,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           40.0,
+           30.0,
+           0.0
+          ],
+          [
+           40.0,
+           0.0,
+           0.0
+          ]
+         ],
+         [
+          [
+           40.0,
+           30.0,
+           10.0
+          ],
+          [
+           40.0,
+           0.0,
+           10.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         10.0
+        ],
+        "knots_v": [
+         -30.0,
+         0.0
+        ]
+       },
+       "reversed": false,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           5,
+           1
+          ],
+          [
+           12,
+           0
+          ],
+          [
+           11,
+           0
+          ],
+          [
+           8,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 2,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           26.0,
+           15.0,
+           0.0
+          ],
+          [
+           26.0,
+           15.0,
+           10.0
+          ]
+         ],
+         [
+          [
+           26.0,
+           25.392304845413264,
+           0.0
+          ],
+          [
+           26.0,
+           25.392304845413264,
+           10.0
+          ]
+         ],
+         [
+          [
+           17.0,
+           20.196152422706632,
+           0.0
+          ],
+          [
+           17.0,
+           20.196152422706632,
+           10.0
+          ]
+         ],
+         [
+          [
+           8.000000000000002,
+           15.000000000000002,
+           0.0
+          ],
+          [
+           8.000000000000002,
+           15.000000000000002,
+           10.0
+          ]
+         ],
+         [
+          [
+           16.999999999999996,
+           9.80384757729337,
+           0.0
+          ],
+          [
+           16.999999999999996,
+           9.80384757729337,
+           10.0
+          ]
+         ],
+         [
+          [
+           25.999999999999993,
+           4.607695154586734,
+           0.0
+          ],
+          [
+           25.999999999999993,
+           4.607695154586734,
+           10.0
+          ]
+         ],
+         [
+          [
+           26.0,
+           15.0,
+           0.0
+          ],
+          [
+           26.0,
+           15.0,
+           10.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          0.5,
+          0.5
+         ],
+         [
+          1.0,
+          1.0
+         ],
+         [
+          0.5,
+          0.5
+         ],
+         [
+          1.0,
+          1.0
+         ],
+         [
+          0.5,
+          0.5
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         0.0,
+         2.0943951023931953,
+         2.0943951023931953,
+         4.1887902047863905,
+         4.1887902047863905,
+         6.283185307179586,
+         6.283185307179586
+        ],
+        "knots_v": [
+         5.0,
+         15.0
+        ]
+       },
+       "reversed": true,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           9,
+           1
+          ],
+          [
+           14,
+           1
+          ],
+          [
+           13,
+           0
+          ],
+          [
+           14,
+           0
+          ]
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    "tolerance": 0.001
+   },
+   "expect": {
+    "face_types": {
+     "PLANE": 6,
+     "CYLINDER": 1
+    },
+    "volume": 10869.026644707674,
+    "places": 6,
+    "airtight": true
+   }
+  },
+  {
+   "name": "brep_data_sphere_xform",
+   "recipe": {
+    "kind": "brep_data",
+    "data": {
+     "edges": [
+      {
+       "degree": 2,
+       "poles": [
+        [
+         -3.6739403974420594e-16,
+         8.998558695971146e-32,
+         -2.0
+        ],
+        [
+         1.9999999999999993,
+         -4.898587196589411e-16,
+         -2.0000000000000004
+        ],
+        [
+         2.0,
+         -4.898587196589413e-16,
+         -4.898587196589413e-16
+        ],
+        [
+         2.0000000000000004,
+         -4.898587196589414e-16,
+         1.9999999999999993
+        ],
+        [
+         6.123233995736766e-16,
+         -1.4997597826618578e-31,
+         2.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.7071067811865476,
+        1.0,
+        0.7071067811865476,
+        1.0
+       ],
+       "knots": [
+        4.71238898038469,
+        4.71238898038469,
+        6.283185307179586,
+        6.283185307179586,
+        7.853981633974483,
+        7.853981633974483
+       ]
+      }
+     ],
+     "faces": [
+      {
+       "surface": {
+        "degree_u": 2,
+        "degree_v": 2,
+        "poles": [
+         [
+          [
+           1.2246467991473532e-16,
+           0.0,
+           -2.0
+          ],
+          [
+           2.0,
+           0.0,
+           -1.9999999999999998
+          ],
+          [
+           2.0,
+           0.0,
+           0.0
+          ],
+          [
+           2.0,
+           0.0,
+           1.9999999999999998
+          ],
+          [
+           1.2246467991473532e-16,
+           0.0,
+           2.0
+          ]
+         ],
+         [
+          [
+           1.2246467991473532e-16,
+           2.121150477449813e-16,
+           -2.0
+          ],
+          [
+           2.0,
+           3.4641016151377535,
+           -1.9999999999999998
+          ],
+          [
+           2.0,
+           3.4641016151377535,
+           0.0
+          ],
+          [
+           2.0,
+           3.4641016151377535,
+           1.9999999999999998
+          ],
+          [
+           1.2246467991473532e-16,
+           2.121150477449813e-16,
+           2.0
+          ]
+         ],
+         [
+          [
+           -6.123233995736764e-17,
+           1.0605752387249069e-16,
+           -2.0
+          ],
+          [
+           -0.9999999999999996,
+           1.7320508075688774,
+           -1.9999999999999998
+          ],
+          [
+           -0.9999999999999996,
+           1.7320508075688774,
+           0.0
+          ],
+          [
+           -0.9999999999999996,
+           1.7320508075688774,
+           1.9999999999999998
+          ],
+          [
+           -6.123233995736764e-17,
+           1.0605752387249069e-16,
+           2.0
+          ]
+         ],
+         [
+          [
+           -2.449293598294706e-16,
+           2.9995195653237147e-32,
+           -2.0
+          ],
+          [
+           -3.9999999999999996,
+           4.898587196589412e-16,
+           -1.9999999999999998
+          ],
+          [
+           -3.999999999999999,
+           4.898587196589412e-16,
+           0.0
+          ],
+          [
+           -3.9999999999999996,
+           4.898587196589412e-16,
+           1.9999999999999998
+          ],
+          [
+           -2.449293598294706e-16,
+           2.9995195653237147e-32,
+           2.0
+          ]
+         ],
+         [
+          [
+           -6.123233995736771e-17,
+           -1.0605752387249065e-16,
+           -2.0
+          ],
+          [
+           -1.0000000000000009,
+           -1.7320508075688767,
+           -1.9999999999999998
+          ],
+          [
+           -1.0000000000000009,
+           -1.7320508075688767,
+           0.0
+          ],
+          [
+           -1.0000000000000009,
+           -1.7320508075688767,
+           1.9999999999999998
+          ],
+          [
+           -6.123233995736771e-17,
+           -1.0605752387249065e-16,
+           2.0
+          ]
+         ],
+         [
+          [
+           1.2246467991473512e-16,
+           -2.1211504774498143e-16,
+           -2.0
+          ],
+          [
+           1.999999999999997,
+           -3.4641016151377553,
+           -1.9999999999999998
+          ],
+          [
+           1.999999999999997,
+           -3.4641016151377553,
+           0.0
+          ],
+          [
+           1.999999999999997,
+           -3.4641016151377553,
+           1.9999999999999998
+          ],
+          [
+           1.2246467991473512e-16,
+           -2.1211504774498143e-16,
+           2.0
+          ]
+         ],
+         [
+          [
+           1.2246467991473532e-16,
+           0.0,
+           -2.0
+          ],
+          [
+           2.0,
+           0.0,
+           -1.9999999999999998
+          ],
+          [
+           2.0,
+           0.0,
+           0.0
+          ],
+          [
+           2.0,
+           0.0,
+           1.9999999999999998
+          ],
+          [
+           1.2246467991473532e-16,
+           0.0,
+           2.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          0.7071067811865476,
+          1.0,
+          0.7071067811865476,
+          1.0
+         ],
+         [
+          0.5,
+          0.3535533905932738,
+          0.5,
+          0.3535533905932738,
+          0.5
+         ],
+         [
+          1.0,
+          0.7071067811865476,
+          1.0,
+          0.7071067811865476,
+          1.0
+         ],
+         [
+          0.5,
+          0.3535533905932738,
+          0.5,
+          0.3535533905932738,
+          0.5
+         ],
+         [
+          1.0,
+          0.7071067811865476,
+          1.0,
+          0.7071067811865476,
+          1.0
+         ],
+         [
+          0.5,
+          0.3535533905932738,
+          0.5,
+          0.3535533905932738,
+          0.5
+         ],
+         [
+          1.0,
+          0.7071067811865476,
+          1.0,
+          0.7071067811865476,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         0.0,
+         2.0943951023931953,
+         2.0943951023931953,
+         4.1887902047863905,
+         4.1887902047863905,
+         6.283185307179586,
+         6.283185307179586
+        ],
+        "knots_v": [
+         -1.5707963267948966,
+         -1.5707963267948966,
+         0.0,
+         0.0,
+         1.5707963267948966,
+         1.5707963267948966
+        ]
+       },
+       "reversed": false,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           -1,
+           0
+          ],
+          [
+           0,
+           1
+          ],
+          [
+           -1,
+           0
+          ],
+          [
+           0,
+           0
+          ]
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    "xform": [
+     0.9396926207859084,
+     -0.3420201433256687,
+     0.0,
+     1,
+     0.3420201433256687,
+     0.9396926207859084,
+     0.0,
+     2,
+     0.0,
+     0.0,
+     1.0,
+     3,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ]
+   },
+   "expect": {
+    "face_types": {
+     "SPHERE": 1
+    },
+    "volume": 33.510321638291124,
+    "places": 6
+   }
+  },
+  {
+   "name": "brep_data_fillet_box",
+   "recipe": {
+    "kind": "brep_data",
+    "data": {
+     "edges": [
+      {
+       "degree": 1,
+       "poles": [
+        [
+         -2.220446049250313e-16,
+         0.9999999999999998,
+         0.9999999999999998
+        ],
+        [
+         -2.220446049250313e-16,
+         0.9999999999999998,
+         5.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.9999999999999998,
+        5.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         -2.220446049250313e-16,
+         0.9999999999999998,
+         0.9999999999999998
+        ],
+        [
+         -2.220446049250313e-16,
+         7.0,
+         0.9999999999999998
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.9999999999999998,
+        7.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         -2.220446049250313e-16,
+         0.9999999999999998,
+         5.0
+        ],
+        [
+         -2.220446049250313e-16,
+         7.0,
+         5.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.9999999999999998,
+        7.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         -2.220446049250313e-16,
+         7.0,
+         0.9999999999999998
+        ],
+        [
+         -2.220446049250313e-16,
+         7.0,
+         5.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.9999999999999998,
+        5.0
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         -2.220446049250313e-16,
+         0.9999999999999998,
+         1.0
+        ],
+        [
+         -2.220446049250313e-16,
+         0.0,
+         1.0
+        ],
+        [
+         0.9999999999999997,
+         -2.220446049250313e-16,
+         1.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.7071067811865476,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        0.0,
+        1.5707963267948966,
+        1.5707963267948966
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         -2.220446049250313e-16,
+         0.9999999999999998,
+         5.0
+        ],
+        [
+         -2.220446049250313e-16,
+         0.0,
+         5.0
+        ],
+        [
+         0.9999999999999997,
+         -2.220446049250313e-16,
+         5.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.7071067811865476,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        0.0,
+        1.5707963267948966,
+        1.5707963267948966
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.9999999999999997,
+         -2.220446049250313e-16,
+         0.9999999999999998
+        ],
+        [
+         0.9999999999999997,
+         -2.220446049250313e-16,
+         5.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.9999999999999998,
+        5.0
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         1.0,
+         0.9999999999999998,
+         0.0
+        ],
+        [
+         1.1102230246251565e-16,
+         0.9999999999999998,
+         -2.220446049250313e-16
+        ],
+        [
+         -2.220446049250313e-16,
+         0.9999999999999998,
+         0.9999999999999998
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.7071067811865476,
+        1.0
+       ],
+       "knots": [
+        4.71238898038469,
+        4.71238898038469,
+        6.283185307179586,
+        6.283185307179586
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.9999999999999997,
+         0.9999999999999997,
+         -2.220446049250313e-16
+        ],
+        [
+         0.9999999999999997,
+         7.0,
+         -2.220446049250313e-16
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.9999999999999997,
+        7.0
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         1.0,
+         7.0,
+         0.0
+        ],
+        [
+         1.1102230246251565e-16,
+         7.0,
+         -2.220446049250313e-16
+        ],
+        [
+         -2.220446049250313e-16,
+         7.0,
+         0.9999999999999998
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.7071067811865476,
+        1.0
+       ],
+       "knots": [
+        4.71238898038469,
+        4.71238898038469,
+        6.283185307179586,
+        6.283185307179586
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         1.0,
+         0.9999999999999998,
+         6.0
+        ],
+        [
+         1.1102230246251565e-16,
+         0.9999999999999998,
+         6.0
+        ],
+        [
+         -2.220446049250313e-16,
+         0.9999999999999998,
+         5.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.7071067811865476,
+        1.0
+       ],
+       "knots": [
+        4.71238898038469,
+        4.71238898038469,
+        6.283185307179586,
+        6.283185307179586
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.9999999999999997,
+         0.9999999999999997,
+         6.0
+        ],
+        [
+         0.9999999999999997,
+         7.0,
+         6.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.9999999999999997,
+        7.0
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         -2.220446049250313e-16,
+         7.0,
+         5.0
+        ],
+        [
+         -2.220446049250313e-16,
+         7.0,
+         6.0
+        ],
+        [
+         0.9999999999999997,
+         7.0,
+         6.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.7071067811865476,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        0.0,
+        1.5707963267948966,
+        1.5707963267948966
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         -2.220446049250313e-16,
+         7.0,
+         1.0
+        ],
+        [
+         -2.220446049250313e-16,
+         8.0,
+         1.0
+        ],
+        [
+         0.9999999999999997,
+         8.0,
+         1.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.7071067811865476,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        0.0,
+        1.5707963267948966,
+        1.5707963267948966
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         1.0,
+         8.0,
+         5.0
+        ],
+        [
+         1.1102230246251565e-16,
+         8.0,
+         5.0
+        ],
+        [
+         -2.220446049250313e-16,
+         7.0,
+         5.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.7071067811865476,
+        1.0
+       ],
+       "knots": [
+        4.71238898038469,
+        4.71238898038469,
+        6.283185307179586,
+        6.283185307179586
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.9999999999999997,
+         8.0,
+         0.9999999999999998
+        ],
+        [
+         0.9999999999999997,
+         8.0,
+         5.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.9999999999999998,
+        5.0
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         0.9999999999999998,
+         1.0,
+         0.0
+        ],
+        [
+         0.9999999999999997,
+         1.1102230246251565e-16,
+         -2.220446049250313e-16
+        ],
+        [
+         0.9999999999999997,
+         -2.220446049250313e-16,
+         0.9999999999999998
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.7071067811865476,
+        1.0
+       ],
+       "knots": [
+        4.71238898038469,
+        4.71238898038469,
+        6.283185307179586,
+        6.283185307179586
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         0.9999999999999998,
+         1.0,
+         6.0
+        ],
+        [
+         0.9999999999999997,
+         1.1102230246251565e-16,
+         6.0
+        ],
+        [
+         0.9999999999999997,
+         -2.220446049250313e-16,
+         5.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.7071067811865476,
+        1.0
+       ],
+       "knots": [
+        4.71238898038469,
+        4.71238898038469,
+        6.283185307179586,
+        6.283185307179586
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.9999999999999997,
+         -2.220446049250313e-16,
+         0.9999999999999998
+        ],
+        [
+         9.0,
+         -2.220446049250313e-16,
+         0.9999999999999998
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.9999999999999997,
+        9.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.9999999999999997,
+         -2.220446049250313e-16,
+         5.0
+        ],
+        [
+         9.0,
+         -2.220446049250313e-16,
+         5.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.9999999999999997,
+        9.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         9.0,
+         -2.220446049250313e-16,
+         0.9999999999999998
+        ],
+        [
+         9.0,
+         -2.220446049250313e-16,
+         5.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.9999999999999998,
+        5.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.9999999999999997,
+         0.9999999999999997,
+         -2.220446049250313e-16
+        ],
+        [
+         9.0,
+         0.9999999999999997,
+         -2.220446049250313e-16
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.9999999999999997,
+        9.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.9999999999999997,
+         7.0,
+         -2.220446049250313e-16
+        ],
+        [
+         9.0,
+         7.0,
+         -2.220446049250313e-16
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.9999999999999997,
+        9.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         9.0,
+         0.9999999999999997,
+         -2.220446049250313e-16
+        ],
+        [
+         9.0,
+         7.0,
+         -2.220446049250313e-16
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.9999999999999997,
+        7.0
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         0.9999999999999998,
+         7.0,
+         0.0
+        ],
+        [
+         0.9999999999999997,
+         8.0,
+         -2.220446049250313e-16
+        ],
+        [
+         0.9999999999999997,
+         8.0,
+         0.9999999999999998
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.7071067811865476,
+        1.0
+       ],
+       "knots": [
+        4.71238898038469,
+        4.71238898038469,
+        6.283185307179586,
+        6.283185307179586
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.9999999999999997,
+         0.9999999999999997,
+         6.0
+        ],
+        [
+         9.0,
+         0.9999999999999997,
+         6.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.9999999999999997,
+        9.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.9999999999999997,
+         7.0,
+         6.0
+        ],
+        [
+         9.0,
+         7.0,
+         6.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.9999999999999997,
+        9.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         9.0,
+         0.9999999999999997,
+         6.0
+        ],
+        [
+         9.0,
+         7.0,
+         6.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.9999999999999997,
+        7.0
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         0.9999999999999998,
+         8.0,
+         5.0
+        ],
+        [
+         0.9999999999999997,
+         8.0,
+         6.0
+        ],
+        [
+         0.9999999999999997,
+         7.0,
+         6.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.7071067811865476,
+        1.0
+       ],
+       "knots": [
+        4.71238898038469,
+        4.71238898038469,
+        6.283185307179586,
+        6.283185307179586
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.9999999999999997,
+         8.0,
+         0.9999999999999998
+        ],
+        [
+         9.0,
+         8.0,
+         0.9999999999999998
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.9999999999999997,
+        9.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         0.9999999999999997,
+         8.0,
+         5.0
+        ],
+        [
+         9.0,
+         8.0,
+         5.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.9999999999999997,
+        9.0
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         9.0,
+         8.0,
+         0.9999999999999998
+        ],
+        [
+         9.0,
+         8.0,
+         5.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.9999999999999998,
+        5.0
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         9.0,
+         1.0,
+         0.0
+        ],
+        [
+         9.0,
+         1.1102230246251565e-16,
+         -2.220446049250313e-16
+        ],
+        [
+         9.0,
+         -2.220446049250313e-16,
+         0.9999999999999998
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.7071067811865476,
+        1.0
+       ],
+       "knots": [
+        4.71238898038469,
+        4.71238898038469,
+        6.283185307179586,
+        6.283185307179586
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         9.0,
+         1.0,
+         6.0
+        ],
+        [
+         9.0,
+         1.1102230246251565e-16,
+         6.0
+        ],
+        [
+         9.0,
+         -2.220446049250313e-16,
+         5.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.7071067811865476,
+        1.0
+       ],
+       "knots": [
+        4.71238898038469,
+        4.71238898038469,
+        6.283185307179586,
+        6.283185307179586
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         10.0,
+         0.9999999999999998,
+         0.9999999999999998
+        ],
+        [
+         10.0,
+         0.9999999999999998,
+         5.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.9999999999999998,
+        5.0
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         10.0,
+         0.9999999999999998,
+         1.0
+        ],
+        [
+         10.0,
+         0.0,
+         1.0
+        ],
+        [
+         9.0,
+         -2.220446049250313e-16,
+         1.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.7071067811865476,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        0.0,
+        1.5707963267948966,
+        1.5707963267948966
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         10.0,
+         0.9999999999999998,
+         5.0
+        ],
+        [
+         10.0,
+         0.0,
+         5.0
+        ],
+        [
+         9.0,
+         -2.220446049250313e-16,
+         5.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.7071067811865476,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        0.0,
+        1.5707963267948966,
+        1.5707963267948966
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         9.0,
+         7.0,
+         0.0
+        ],
+        [
+         9.0,
+         8.0,
+         -2.220446049250313e-16
+        ],
+        [
+         9.0,
+         8.0,
+         0.9999999999999998
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.7071067811865476,
+        1.0
+       ],
+       "knots": [
+        4.71238898038469,
+        4.71238898038469,
+        6.283185307179586,
+        6.283185307179586
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         9.0,
+         0.9999999999999998,
+         0.0
+        ],
+        [
+         10.0,
+         0.9999999999999998,
+         -2.220446049250313e-16
+        ],
+        [
+         10.0,
+         0.9999999999999998,
+         0.9999999999999998
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.7071067811865476,
+        1.0
+       ],
+       "knots": [
+        4.71238898038469,
+        4.71238898038469,
+        6.283185307179586,
+        6.283185307179586
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         10.0,
+         0.9999999999999998,
+         0.9999999999999998
+        ],
+        [
+         10.0,
+         7.0,
+         0.9999999999999998
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.9999999999999998,
+        7.0
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         9.0,
+         7.0,
+         0.0
+        ],
+        [
+         10.0,
+         7.0,
+         -2.220446049250313e-16
+        ],
+        [
+         10.0,
+         7.0,
+         0.9999999999999998
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.7071067811865476,
+        1.0
+       ],
+       "knots": [
+        4.71238898038469,
+        4.71238898038469,
+        6.283185307179586,
+        6.283185307179586
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         9.0,
+         8.0,
+         5.0
+        ],
+        [
+         9.0,
+         8.0,
+         6.0
+        ],
+        [
+         9.0,
+         7.0,
+         6.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.7071067811865476,
+        1.0
+       ],
+       "knots": [
+        4.71238898038469,
+        4.71238898038469,
+        6.283185307179586,
+        6.283185307179586
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         9.0,
+         0.9999999999999998,
+         6.0
+        ],
+        [
+         10.0,
+         0.9999999999999998,
+         6.0
+        ],
+        [
+         10.0,
+         0.9999999999999998,
+         5.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.7071067811865476,
+        1.0
+       ],
+       "knots": [
+        4.71238898038469,
+        4.71238898038469,
+        6.283185307179586,
+        6.283185307179586
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         10.0,
+         0.9999999999999998,
+         5.0
+        ],
+        [
+         10.0,
+         7.0,
+         5.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.9999999999999998,
+        7.0
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         10.0,
+         7.0,
+         5.0
+        ],
+        [
+         10.0,
+         7.0,
+         6.0
+        ],
+        [
+         9.0,
+         7.0,
+         6.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.7071067811865476,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        0.0,
+        1.5707963267948966,
+        1.5707963267948966
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         10.0,
+         7.0,
+         0.9999999999999998
+        ],
+        [
+         10.0,
+         7.0,
+         5.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        0.9999999999999998,
+        5.0
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         10.0,
+         7.0,
+         1.0
+        ],
+        [
+         10.0,
+         8.0,
+         1.0
+        ],
+        [
+         9.0,
+         8.0,
+         1.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.7071067811865476,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        0.0,
+        1.5707963267948966,
+        1.5707963267948966
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         9.0,
+         8.0,
+         5.0
+        ],
+        [
+         10.0,
+         8.0,
+         5.0
+        ],
+        [
+         10.0,
+         7.0,
+         5.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.7071067811865476,
+        1.0
+       ],
+       "knots": [
+        4.71238898038469,
+        4.71238898038469,
+        6.283185307179586,
+        6.283185307179586
+       ]
+      }
+     ],
+     "faces": [
+      {
+       "surface": {
+        "degree_u": 1,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           0.0,
+           7.0,
+           0.9999999999999998
+          ],
+          [
+           0.0,
+           0.9999999999999998,
+           0.9999999999999998
+          ]
+         ],
+         [
+          [
+           0.0,
+           7.0,
+           5.0
+          ],
+          [
+           0.0,
+           0.9999999999999998,
+           5.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.9999999999999998,
+         5.0
+        ],
+        "knots_v": [
+         -7.0,
+         -0.9999999999999998
+        ]
+       },
+       "reversed": true,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           0,
+           1
+          ],
+          [
+           1,
+           0
+          ],
+          [
+           3,
+           0
+          ],
+          [
+           2,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 2,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           -2.220446049250313e-16,
+           0.9999999999999998,
+           0.9999999999999998
+          ],
+          [
+           -2.220446049250313e-16,
+           0.9999999999999998,
+           5.0
+          ]
+         ],
+         [
+          [
+           -2.220446049250313e-16,
+           -1.1102230246251565e-16,
+           0.9999999999999998
+          ],
+          [
+           -2.220446049250313e-16,
+           -1.1102230246251565e-16,
+           5.0
+          ]
+         ],
+         [
+          [
+           0.9999999999999997,
+           -2.220446049250313e-16,
+           0.9999999999999998
+          ],
+          [
+           0.9999999999999997,
+           -2.220446049250313e-16,
+           5.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          0.7071067811865476,
+          0.7071067811865476
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         0.0,
+         1.5707963267948966,
+         1.5707963267948966
+        ],
+        "knots_v": [
+         0.9999999999999998,
+         5.0
+        ]
+       },
+       "reversed": false,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           0,
+           1
+          ],
+          [
+           4,
+           0
+          ],
+          [
+           6,
+           0
+          ],
+          [
+           5,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 2,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           -2.220446049250313e-16,
+           0.9999999999999997,
+           0.9999999999999998
+          ],
+          [
+           -2.220446049250313e-16,
+           7.0,
+           0.9999999999999998
+          ]
+         ],
+         [
+          [
+           -2.220446049250313e-16,
+           0.9999999999999997,
+           -1.1102230246251565e-16
+          ],
+          [
+           -2.220446049250313e-16,
+           7.0,
+           -1.1102230246251565e-16
+          ]
+         ],
+         [
+          [
+           0.9999999999999997,
+           0.9999999999999997,
+           -2.220446049250313e-16
+          ],
+          [
+           0.9999999999999997,
+           7.0,
+           -2.220446049250313e-16
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          0.7071067811865476,
+          0.7071067811865476
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         0.0,
+         1.5707963267948966,
+         1.5707963267948966
+        ],
+        "knots_v": [
+         0.9999999999999997,
+         7.0
+        ]
+       },
+       "reversed": true,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           7,
+           1
+          ],
+          [
+           8,
+           0
+          ],
+          [
+           9,
+           0
+          ],
+          [
+           1,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 2,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           -2.220446049250313e-16,
+           0.9999999999999997,
+           5.0
+          ],
+          [
+           -2.220446049250313e-16,
+           7.0,
+           5.0
+          ]
+         ],
+         [
+          [
+           -2.220446049250313e-16,
+           0.9999999999999997,
+           6.0
+          ],
+          [
+           -2.220446049250313e-16,
+           7.0,
+           6.0
+          ]
+         ],
+         [
+          [
+           0.9999999999999997,
+           0.9999999999999997,
+           6.0
+          ],
+          [
+           0.9999999999999997,
+           7.0,
+           6.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          0.7071067811865476,
+          0.7071067811865476
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         0.0,
+         1.5707963267948966,
+         1.5707963267948966
+        ],
+        "knots_v": [
+         0.9999999999999997,
+         7.0
+        ]
+       },
+       "reversed": false,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           10,
+           1
+          ],
+          [
+           11,
+           0
+          ],
+          [
+           12,
+           1
+          ],
+          [
+           2,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 2,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           -2.220446049250313e-16,
+           7.0,
+           0.9999999999999998
+          ],
+          [
+           -2.220446049250313e-16,
+           7.0,
+           5.0
+          ]
+         ],
+         [
+          [
+           -2.220446049250313e-16,
+           8.0,
+           0.9999999999999998
+          ],
+          [
+           -2.220446049250313e-16,
+           8.0,
+           5.0
+          ]
+         ],
+         [
+          [
+           0.9999999999999997,
+           8.0,
+           0.9999999999999998
+          ],
+          [
+           0.9999999999999997,
+           8.0,
+           5.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          0.7071067811865476,
+          0.7071067811865476
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         0.0,
+         1.5707963267948966,
+         1.5707963267948966
+        ],
+        "knots_v": [
+         0.9999999999999998,
+         5.0
+        ]
+       },
+       "reversed": true,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           3,
+           1
+          ],
+          [
+           13,
+           0
+          ],
+          [
+           15,
+           0
+          ],
+          [
+           14,
+           0
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 2,
+        "degree_v": 2,
+        "poles": [
+         [
+          [
+           0.9999999999999997,
+           0.9999999999999998,
+           0.0
+          ],
+          [
+           -2.220446049250313e-16,
+           0.9999999999999998,
+           1.1102230246251565e-16
+          ],
+          [
+           -2.220446049250313e-16,
+           0.9999999999999998,
+           1.0
+          ]
+         ],
+         [
+          [
+           0.9999999999999997,
+           0.9999999999999997,
+           0.0
+          ],
+          [
+           -2.220446049250313e-16,
+           -1.1102230246251565e-16,
+           1.1102230246251565e-16
+          ],
+          [
+           -2.220446049250313e-16,
+           -1.1102230246251565e-16,
+           1.0
+          ]
+         ],
+         [
+          [
+           0.9999999999999998,
+           0.9999999999999997,
+           0.0
+          ],
+          [
+           0.9999999999999997,
+           -2.220446049250313e-16,
+           1.1102230246251565e-16
+          ],
+          [
+           0.9999999999999997,
+           -2.220446049250313e-16,
+           1.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          0.7071067811865476,
+          1.0
+         ],
+         [
+          0.7071067811865476,
+          0.5000000000000001,
+          0.7071067811865476
+         ],
+         [
+          1.0,
+          0.7071067811865476,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         0.0,
+         1.5707963267948966,
+         1.5707963267948966
+        ],
+        "knots_v": [
+         -1.5707963267948966,
+         -1.5707963267948966,
+         0.0,
+         0.0
+        ]
+       },
+       "reversed": false,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           7,
+           1
+          ],
+          [
+           -1,
+           0
+          ],
+          [
+           16,
+           0
+          ],
+          [
+           4,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 2,
+        "degree_v": 2,
+        "poles": [
+         [
+          [
+           0.9999999999999997,
+           0.9999999999999998,
+           6.0
+          ],
+          [
+           -2.220446049250313e-16,
+           0.9999999999999998,
+           6.0
+          ],
+          [
+           -2.220446049250313e-16,
+           0.9999999999999998,
+           5.0
+          ]
+         ],
+         [
+          [
+           0.9999999999999997,
+           0.9999999999999997,
+           6.0
+          ],
+          [
+           -2.220446049250313e-16,
+           -1.1102230246251565e-16,
+           6.0
+          ],
+          [
+           -2.220446049250313e-16,
+           -1.1102230246251565e-16,
+           5.0
+          ]
+         ],
+         [
+          [
+           0.9999999999999998,
+           0.9999999999999997,
+           6.0
+          ],
+          [
+           0.9999999999999997,
+           -2.220446049250313e-16,
+           6.0
+          ],
+          [
+           0.9999999999999997,
+           -2.220446049250313e-16,
+           5.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          0.7071067811865476,
+          1.0
+         ],
+         [
+          0.7071067811865476,
+          0.5000000000000001,
+          0.7071067811865476
+         ],
+         [
+          1.0,
+          0.7071067811865476,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         0.0,
+         1.5707963267948966,
+         1.5707963267948966
+        ],
+        "knots_v": [
+         -1.5707963267948966,
+         -1.5707963267948966,
+         0.0,
+         0.0
+        ]
+       },
+       "reversed": true,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           10,
+           1
+          ],
+          [
+           -1,
+           0
+          ],
+          [
+           17,
+           0
+          ],
+          [
+           5,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 1,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           0.9999999999999997,
+           0.0,
+           0.9999999999999998
+          ],
+          [
+           9.0,
+           0.0,
+           0.9999999999999998
+          ]
+         ],
+         [
+          [
+           0.9999999999999997,
+           0.0,
+           5.0
+          ],
+          [
+           9.0,
+           0.0,
+           5.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.9999999999999998,
+         5.0
+        ],
+        "knots_v": [
+         0.9999999999999997,
+         9.0
+        ]
+       },
+       "reversed": true,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           6,
+           0
+          ],
+          [
+           19,
+           0
+          ],
+          [
+           20,
+           1
+          ],
+          [
+           18,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 1,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           0.9999999999999997,
+           0.9999999999999997,
+           0.0
+          ],
+          [
+           0.9999999999999997,
+           7.0,
+           0.0
+          ]
+         ],
+         [
+          [
+           9.0,
+           0.9999999999999997,
+           0.0
+          ],
+          [
+           9.0,
+           7.0,
+           0.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.9999999999999997,
+         9.0
+        ],
+        "knots_v": [
+         0.9999999999999997,
+         7.0
+        ]
+       },
+       "reversed": true,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           8,
+           1
+          ],
+          [
+           21,
+           0
+          ],
+          [
+           23,
+           0
+          ],
+          [
+           22,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 2,
+        "degree_v": 2,
+        "poles": [
+         [
+          [
+           0.9999999999999997,
+           7.0,
+           0.0
+          ],
+          [
+           -2.220446049250313e-16,
+           7.0,
+           1.1102230246251565e-16
+          ],
+          [
+           -2.220446049250313e-16,
+           7.0,
+           1.0
+          ]
+         ],
+         [
+          [
+           0.9999999999999997,
+           7.0,
+           0.0
+          ],
+          [
+           -2.220446049250313e-16,
+           8.0,
+           1.1102230246251565e-16
+          ],
+          [
+           -2.220446049250313e-16,
+           8.0,
+           1.0
+          ]
+         ],
+         [
+          [
+           0.9999999999999998,
+           7.0,
+           0.0
+          ],
+          [
+           0.9999999999999997,
+           8.0,
+           1.1102230246251565e-16
+          ],
+          [
+           0.9999999999999997,
+           8.0,
+           1.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          0.7071067811865476,
+          1.0
+         ],
+         [
+          0.7071067811865476,
+          0.5000000000000001,
+          0.7071067811865476
+         ],
+         [
+          1.0,
+          0.7071067811865476,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         0.0,
+         1.5707963267948966,
+         1.5707963267948966
+        ],
+        "knots_v": [
+         -1.5707963267948966,
+         -1.5707963267948966,
+         0.0,
+         0.0
+        ]
+       },
+       "reversed": true,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           9,
+           1
+          ],
+          [
+           -1,
+           0
+          ],
+          [
+           24,
+           0
+          ],
+          [
+           13,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 1,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           0.9999999999999997,
+           0.9999999999999997,
+           6.0
+          ],
+          [
+           0.9999999999999997,
+           7.0,
+           6.0
+          ]
+         ],
+         [
+          [
+           9.0,
+           0.9999999999999997,
+           6.0
+          ],
+          [
+           9.0,
+           7.0,
+           6.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.9999999999999997,
+         9.0
+        ],
+        "knots_v": [
+         0.9999999999999997,
+         7.0
+        ]
+       },
+       "reversed": false,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           11,
+           1
+          ],
+          [
+           25,
+           0
+          ],
+          [
+           27,
+           0
+          ],
+          [
+           26,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 2,
+        "degree_v": 2,
+        "poles": [
+         [
+          [
+           0.9999999999999997,
+           8.0,
+           5.0
+          ],
+          [
+           -2.220446049250313e-16,
+           8.0,
+           5.0
+          ],
+          [
+           -2.220446049250313e-16,
+           7.0,
+           5.0
+          ]
+         ],
+         [
+          [
+           0.9999999999999997,
+           8.0,
+           5.0
+          ],
+          [
+           -2.220446049250313e-16,
+           8.0,
+           6.0
+          ],
+          [
+           -2.220446049250313e-16,
+           7.0,
+           6.0
+          ]
+         ],
+         [
+          [
+           0.9999999999999998,
+           8.0,
+           5.0
+          ],
+          [
+           0.9999999999999997,
+           8.0,
+           6.0
+          ],
+          [
+           0.9999999999999997,
+           7.0,
+           6.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          0.7071067811865476,
+          1.0
+         ],
+         [
+          0.7071067811865476,
+          0.5000000000000001,
+          0.7071067811865476
+         ],
+         [
+          1.0,
+          0.7071067811865476,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         0.0,
+         1.5707963267948966,
+         1.5707963267948966
+        ],
+        "knots_v": [
+         -1.5707963267948966,
+         -1.5707963267948966,
+         0.0,
+         0.0
+        ]
+       },
+       "reversed": true,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           14,
+           1
+          ],
+          [
+           -1,
+           0
+          ],
+          [
+           28,
+           0
+          ],
+          [
+           12,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 1,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           0.9999999999999997,
+           8.0,
+           0.9999999999999998
+          ],
+          [
+           9.0,
+           8.0,
+           0.9999999999999998
+          ]
+         ],
+         [
+          [
+           0.9999999999999997,
+           8.0,
+           5.0
+          ],
+          [
+           9.0,
+           8.0,
+           5.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.9999999999999998,
+         5.0
+        ],
+        "knots_v": [
+         0.9999999999999997,
+         9.0
+        ]
+       },
+       "reversed": false,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           15,
+           0
+          ],
+          [
+           30,
+           0
+          ],
+          [
+           31,
+           1
+          ],
+          [
+           29,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 2,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           0.9999999999999997,
+           -2.220446049250313e-16,
+           0.9999999999999998
+          ],
+          [
+           9.0,
+           -2.220446049250313e-16,
+           0.9999999999999998
+          ]
+         ],
+         [
+          [
+           0.9999999999999997,
+           -2.220446049250313e-16,
+           -1.1102230246251565e-16
+          ],
+          [
+           9.0,
+           -2.220446049250313e-16,
+           -1.1102230246251565e-16
+          ]
+         ],
+         [
+          [
+           0.9999999999999997,
+           0.9999999999999997,
+           -2.220446049250313e-16
+          ],
+          [
+           9.0,
+           0.9999999999999997,
+           -2.220446049250313e-16
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          0.7071067811865476,
+          0.7071067811865476
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         0.0,
+         1.5707963267948966,
+         1.5707963267948966
+        ],
+        "knots_v": [
+         0.9999999999999997,
+         9.0
+        ]
+       },
+       "reversed": false,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           16,
+           1
+          ],
+          [
+           21,
+           0
+          ],
+          [
+           32,
+           0
+          ],
+          [
+           18,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 2,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           0.9999999999999997,
+           -2.220446049250313e-16,
+           5.0
+          ],
+          [
+           9.0,
+           -2.220446049250313e-16,
+           5.0
+          ]
+         ],
+         [
+          [
+           0.9999999999999997,
+           -2.220446049250313e-16,
+           6.0
+          ],
+          [
+           9.0,
+           -2.220446049250313e-16,
+           6.0
+          ]
+         ],
+         [
+          [
+           0.9999999999999997,
+           0.9999999999999997,
+           6.0
+          ],
+          [
+           9.0,
+           0.9999999999999997,
+           6.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          0.7071067811865476,
+          0.7071067811865476
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         0.0,
+         1.5707963267948966,
+         1.5707963267948966
+        ],
+        "knots_v": [
+         0.9999999999999997,
+         9.0
+        ]
+       },
+       "reversed": true,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           17,
+           1
+          ],
+          [
+           25,
+           0
+          ],
+          [
+           33,
+           0
+          ],
+          [
+           19,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 2,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           10.0,
+           0.9999999999999998,
+           0.9999999999999998
+          ],
+          [
+           10.0,
+           0.9999999999999998,
+           5.0
+          ]
+         ],
+         [
+          [
+           10.0,
+           -1.1102230246251565e-16,
+           0.9999999999999998
+          ],
+          [
+           10.0,
+           -1.1102230246251565e-16,
+           5.0
+          ]
+         ],
+         [
+          [
+           9.0,
+           -2.220446049250313e-16,
+           0.9999999999999998
+          ],
+          [
+           9.0,
+           -2.220446049250313e-16,
+           5.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          0.7071067811865476,
+          0.7071067811865476
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         0.0,
+         1.5707963267948966,
+         1.5707963267948966
+        ],
+        "knots_v": [
+         0.9999999999999998,
+         5.0
+        ]
+       },
+       "reversed": true,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           34,
+           1
+          ],
+          [
+           35,
+           0
+          ],
+          [
+           20,
+           0
+          ],
+          [
+           36,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 2,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           0.9999999999999997,
+           8.0,
+           0.9999999999999998
+          ],
+          [
+           9.0,
+           8.0,
+           0.9999999999999998
+          ]
+         ],
+         [
+          [
+           0.9999999999999997,
+           8.0,
+           -1.1102230246251565e-16
+          ],
+          [
+           9.0,
+           8.0,
+           -1.1102230246251565e-16
+          ]
+         ],
+         [
+          [
+           0.9999999999999997,
+           7.0,
+           -2.220446049250313e-16
+          ],
+          [
+           9.0,
+           7.0,
+           -2.220446049250313e-16
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          0.7071067811865476,
+          0.7071067811865476
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         0.0,
+         1.5707963267948966,
+         1.5707963267948966
+        ],
+        "knots_v": [
+         0.9999999999999997,
+         9.0
+        ]
+       },
+       "reversed": true,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           24,
+           1
+          ],
+          [
+           22,
+           0
+          ],
+          [
+           37,
+           0
+          ],
+          [
+           29,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 2,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           10.0,
+           0.9999999999999997,
+           0.9999999999999998
+          ],
+          [
+           10.0,
+           7.0,
+           0.9999999999999998
+          ]
+         ],
+         [
+          [
+           10.0,
+           0.9999999999999997,
+           -1.1102230246251565e-16
+          ],
+          [
+           10.0,
+           7.0,
+           -1.1102230246251565e-16
+          ]
+         ],
+         [
+          [
+           9.0,
+           0.9999999999999997,
+           -2.220446049250313e-16
+          ],
+          [
+           9.0,
+           7.0,
+           -2.220446049250313e-16
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          0.7071067811865476,
+          0.7071067811865476
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         0.0,
+         1.5707963267948966,
+         1.5707963267948966
+        ],
+        "knots_v": [
+         0.9999999999999997,
+         7.0
+        ]
+       },
+       "reversed": false,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           38,
+           1
+          ],
+          [
+           23,
+           0
+          ],
+          [
+           40,
+           0
+          ],
+          [
+           39,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 2,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           0.9999999999999997,
+           8.0,
+           5.0
+          ],
+          [
+           9.0,
+           8.0,
+           5.0
+          ]
+         ],
+         [
+          [
+           0.9999999999999997,
+           8.0,
+           6.0
+          ],
+          [
+           9.0,
+           8.0,
+           6.0
+          ]
+         ],
+         [
+          [
+           0.9999999999999997,
+           7.0,
+           6.0
+          ],
+          [
+           9.0,
+           7.0,
+           6.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          0.7071067811865476,
+          0.7071067811865476
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         0.0,
+         1.5707963267948966,
+         1.5707963267948966
+        ],
+        "knots_v": [
+         0.9999999999999997,
+         9.0
+        ]
+       },
+       "reversed": false,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           28,
+           0
+          ],
+          [
+           26,
+           0
+          ],
+          [
+           41,
+           1
+          ],
+          [
+           30,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 2,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           10.0,
+           0.9999999999999997,
+           5.0
+          ],
+          [
+           10.0,
+           7.0,
+           5.0
+          ]
+         ],
+         [
+          [
+           10.0,
+           0.9999999999999997,
+           6.0
+          ],
+          [
+           10.0,
+           7.0,
+           6.0
+          ]
+         ],
+         [
+          [
+           9.0,
+           0.9999999999999997,
+           6.0
+          ],
+          [
+           9.0,
+           7.0,
+           6.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          0.7071067811865476,
+          0.7071067811865476
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         0.0,
+         1.5707963267948966,
+         1.5707963267948966
+        ],
+        "knots_v": [
+         0.9999999999999997,
+         7.0
+        ]
+       },
+       "reversed": true,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           42,
+           1
+          ],
+          [
+           27,
+           0
+          ],
+          [
+           44,
+           1
+          ],
+          [
+           43,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 2,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           10.0,
+           7.0,
+           0.9999999999999998
+          ],
+          [
+           10.0,
+           7.0,
+           5.0
+          ]
+         ],
+         [
+          [
+           10.0,
+           8.0,
+           0.9999999999999998
+          ],
+          [
+           10.0,
+           8.0,
+           5.0
+          ]
+         ],
+         [
+          [
+           9.0,
+           8.0,
+           0.9999999999999998
+          ],
+          [
+           9.0,
+           8.0,
+           5.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          0.7071067811865476,
+          0.7071067811865476
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         0.0,
+         1.5707963267948966,
+         1.5707963267948966
+        ],
+        "knots_v": [
+         0.9999999999999998,
+         5.0
+        ]
+       },
+       "reversed": false,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           45,
+           1
+          ],
+          [
+           46,
+           0
+          ],
+          [
+           31,
+           0
+          ],
+          [
+           47,
+           0
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 2,
+        "degree_v": 2,
+        "poles": [
+         [
+          [
+           9.0,
+           0.9999999999999998,
+           0.0
+          ],
+          [
+           10.0,
+           0.9999999999999998,
+           1.1102230246251565e-16
+          ],
+          [
+           10.0,
+           0.9999999999999998,
+           1.0
+          ]
+         ],
+         [
+          [
+           9.0,
+           0.9999999999999997,
+           0.0
+          ],
+          [
+           10.0,
+           -1.1102230246251565e-16,
+           1.1102230246251565e-16
+          ],
+          [
+           10.0,
+           -1.1102230246251565e-16,
+           1.0
+          ]
+         ],
+         [
+          [
+           9.0,
+           0.9999999999999997,
+           0.0
+          ],
+          [
+           9.0,
+           -2.220446049250313e-16,
+           1.1102230246251565e-16
+          ],
+          [
+           9.0,
+           -2.220446049250313e-16,
+           1.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          0.7071067811865476,
+          1.0
+         ],
+         [
+          0.7071067811865476,
+          0.5000000000000001,
+          0.7071067811865476
+         ],
+         [
+          1.0,
+          0.7071067811865476,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         0.0,
+         1.5707963267948966,
+         1.5707963267948966
+        ],
+        "knots_v": [
+         -1.5707963267948966,
+         -1.5707963267948966,
+         0.0,
+         0.0
+        ]
+       },
+       "reversed": true,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           38,
+           1
+          ],
+          [
+           -1,
+           0
+          ],
+          [
+           32,
+           0
+          ],
+          [
+           35,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 2,
+        "degree_v": 2,
+        "poles": [
+         [
+          [
+           9.0,
+           0.9999999999999998,
+           6.0
+          ],
+          [
+           10.0,
+           0.9999999999999998,
+           6.0
+          ],
+          [
+           10.0,
+           0.9999999999999998,
+           5.0
+          ]
+         ],
+         [
+          [
+           9.0,
+           0.9999999999999997,
+           6.0
+          ],
+          [
+           10.0,
+           -1.1102230246251565e-16,
+           6.0
+          ],
+          [
+           10.0,
+           -1.1102230246251565e-16,
+           5.0
+          ]
+         ],
+         [
+          [
+           9.0,
+           0.9999999999999997,
+           6.0
+          ],
+          [
+           9.0,
+           -2.220446049250313e-16,
+           6.0
+          ],
+          [
+           9.0,
+           -2.220446049250313e-16,
+           5.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          0.7071067811865476,
+          1.0
+         ],
+         [
+          0.7071067811865476,
+          0.5000000000000001,
+          0.7071067811865476
+         ],
+         [
+          1.0,
+          0.7071067811865476,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         0.0,
+         1.5707963267948966,
+         1.5707963267948966
+        ],
+        "knots_v": [
+         -1.5707963267948966,
+         -1.5707963267948966,
+         0.0,
+         0.0
+        ]
+       },
+       "reversed": false,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           42,
+           1
+          ],
+          [
+           -1,
+           0
+          ],
+          [
+           33,
+           0
+          ],
+          [
+           36,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 1,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           10.0,
+           7.0,
+           0.9999999999999998
+          ],
+          [
+           10.0,
+           0.9999999999999998,
+           0.9999999999999998
+          ]
+         ],
+         [
+          [
+           10.0,
+           7.0,
+           5.0
+          ],
+          [
+           10.0,
+           0.9999999999999998,
+           5.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.9999999999999998,
+         5.0
+        ],
+        "knots_v": [
+         -7.0,
+         -0.9999999999999998
+        ]
+       },
+       "reversed": false,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           34,
+           1
+          ],
+          [
+           39,
+           0
+          ],
+          [
+           45,
+           0
+          ],
+          [
+           43,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 2,
+        "degree_v": 2,
+        "poles": [
+         [
+          [
+           9.0,
+           7.0,
+           0.0
+          ],
+          [
+           10.0,
+           7.0,
+           1.1102230246251565e-16
+          ],
+          [
+           10.0,
+           7.0,
+           1.0
+          ]
+         ],
+         [
+          [
+           9.0,
+           7.0,
+           0.0
+          ],
+          [
+           10.0,
+           8.0,
+           1.1102230246251565e-16
+          ],
+          [
+           10.0,
+           8.0,
+           1.0
+          ]
+         ],
+         [
+          [
+           9.0,
+           7.0,
+           0.0
+          ],
+          [
+           9.0,
+           8.0,
+           1.1102230246251565e-16
+          ],
+          [
+           9.0,
+           8.0,
+           1.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          0.7071067811865476,
+          1.0
+         ],
+         [
+          0.7071067811865476,
+          0.5000000000000001,
+          0.7071067811865476
+         ],
+         [
+          1.0,
+          0.7071067811865476,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         0.0,
+         1.5707963267948966,
+         1.5707963267948966
+        ],
+        "knots_v": [
+         -1.5707963267948966,
+         -1.5707963267948966,
+         0.0,
+         0.0
+        ]
+       },
+       "reversed": false,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           40,
+           1
+          ],
+          [
+           -1,
+           0
+          ],
+          [
+           37,
+           0
+          ],
+          [
+           46,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 2,
+        "degree_v": 2,
+        "poles": [
+         [
+          [
+           9.0,
+           8.0,
+           5.0
+          ],
+          [
+           10.0,
+           8.0,
+           5.0
+          ],
+          [
+           10.0,
+           7.0,
+           5.0
+          ]
+         ],
+         [
+          [
+           9.0,
+           8.0,
+           5.0
+          ],
+          [
+           10.0,
+           8.0,
+           6.0
+          ],
+          [
+           10.0,
+           7.0,
+           6.0
+          ]
+         ],
+         [
+          [
+           9.0,
+           8.0,
+           5.0
+          ],
+          [
+           9.0,
+           8.0,
+           6.0
+          ],
+          [
+           9.0,
+           7.0,
+           6.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          0.7071067811865476,
+          1.0
+         ],
+         [
+          0.7071067811865476,
+          0.5000000000000001,
+          0.7071067811865476
+         ],
+         [
+          1.0,
+          0.7071067811865476,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         0.0,
+         1.5707963267948966,
+         1.5707963267948966
+        ],
+        "knots_v": [
+         -1.5707963267948966,
+         -1.5707963267948966,
+         0.0,
+         0.0
+        ]
+       },
+       "reversed": false,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           47,
+           1
+          ],
+          [
+           -1,
+           0
+          ],
+          [
+           41,
+           0
+          ],
+          [
+           44,
+           1
+          ]
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "brep_data_open_face",
+   "recipe": {
+    "kind": "brep_data",
+    "data": {
+     "edges": [
+      {
+       "degree": 2,
+       "poles": [
+        [
+         26.0,
+         15.0,
+         10.0
+        ],
+        [
+         26.0,
+         25.39230484541326,
+         10.0
+        ],
+        [
+         17.0,
+         20.196152422706632,
+         10.0
+        ],
+        [
+         8.000000000000004,
+         15.000000000000002,
+         10.0
+        ],
+        [
+         16.999999999999996,
+         9.80384757729337,
+         10.0
+        ],
+        [
+         25.999999999999993,
+         4.607695154586734,
+         10.0
+        ],
+        [
+         26.0,
+         14.999999999999998,
+         10.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.5000000000000001,
+        1.0,
+        0.5000000000000001,
+        1.0,
+        0.5000000000000001,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        0.0,
+        2.0943951023931953,
+        2.0943951023931953,
+        4.1887902047863905,
+        4.1887902047863905,
+        6.283185307179586,
+        6.283185307179586
+       ]
+      },
+      {
+       "degree": 1,
+       "poles": [
+        [
+         26.0,
+         14.999999999999998,
+         0.0
+        ],
+        [
+         26.0,
+         14.999999999999998,
+         10.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        1.0
+       ],
+       "knots": [
+        5.0,
+        15.0
+       ]
+      },
+      {
+       "degree": 2,
+       "poles": [
+        [
+         26.0,
+         15.0,
+         0.0
+        ],
+        [
+         26.0,
+         25.39230484541326,
+         0.0
+        ],
+        [
+         17.0,
+         20.196152422706632,
+         0.0
+        ],
+        [
+         8.000000000000004,
+         15.000000000000002,
+         0.0
+        ],
+        [
+         16.999999999999996,
+         9.80384757729337,
+         0.0
+        ],
+        [
+         25.999999999999993,
+         4.607695154586734,
+         0.0
+        ],
+        [
+         26.0,
+         14.999999999999998,
+         0.0
+        ]
+       ],
+       "weights": [
+        1.0,
+        0.5000000000000001,
+        1.0,
+        0.5000000000000001,
+        1.0,
+        0.5000000000000001,
+        1.0
+       ],
+       "knots": [
+        0.0,
+        0.0,
+        2.0943951023931953,
+        2.0943951023931953,
+        4.1887902047863905,
+        4.1887902047863905,
+        6.283185307179586,
+        6.283185307179586
+       ]
+      }
+     ],
+     "faces": [
+      {
+       "surface": {
+        "degree_u": 2,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           26.0,
+           15.0,
+           0.0
+          ],
+          [
+           26.0,
+           15.0,
+           10.0
+          ]
+         ],
+         [
+          [
+           26.0,
+           25.392304845413264,
+           0.0
+          ],
+          [
+           26.0,
+           25.392304845413264,
+           10.0
+          ]
+         ],
+         [
+          [
+           17.0,
+           20.196152422706632,
+           0.0
+          ],
+          [
+           17.0,
+           20.196152422706632,
+           10.0
+          ]
+         ],
+         [
+          [
+           8.000000000000002,
+           15.000000000000002,
+           0.0
+          ],
+          [
+           8.000000000000002,
+           15.000000000000002,
+           10.0
+          ]
+         ],
+         [
+          [
+           16.999999999999996,
+           9.80384757729337,
+           0.0
+          ],
+          [
+           16.999999999999996,
+           9.80384757729337,
+           10.0
+          ]
+         ],
+         [
+          [
+           25.999999999999993,
+           4.607695154586734,
+           0.0
+          ],
+          [
+           25.999999999999993,
+           4.607695154586734,
+           10.0
+          ]
+         ],
+         [
+          [
+           26.0,
+           15.0,
+           0.0
+          ],
+          [
+           26.0,
+           15.0,
+           10.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          0.5,
+          0.5
+         ],
+         [
+          1.0,
+          1.0
+         ],
+         [
+          0.5,
+          0.5
+         ],
+         [
+          1.0,
+          1.0
+         ],
+         [
+          0.5,
+          0.5
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         0.0,
+         2.0943951023931953,
+         2.0943951023931953,
+         4.1887902047863905,
+         4.1887902047863905,
+         6.283185307179586,
+         6.283185307179586
+        ],
+        "knots_v": [
+         5.0,
+         15.0
+        ]
+       },
+       "reversed": true,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           0,
+           1
+          ],
+          [
+           1,
+           1
+          ],
+          [
+           2,
+           0
+          ],
+          [
+           1,
+           0
+          ]
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "fillet_of_brep_data",
+   "recipe": {
+    "kind": "fillet",
+    "a": {
+     "kind": "brep_data",
+     "data": {
+      "edges": [
+       {
+        "degree": 1,
+        "poles": [
+         [
+          0.0,
+          0.0,
+          0.0
+         ],
+         [
+          0.0,
+          0.0,
+          6.0
+         ]
+        ],
+        "weights": [
+         1.0,
+         1.0
+        ],
+        "knots": [
+         0.0,
+         6.0
+        ]
+       },
+       {
+        "degree": 1,
+        "poles": [
+         [
+          0.0,
+          0.0,
+          6.0
+         ],
+         [
+          0.0,
+          8.0,
+          6.0
+         ]
+        ],
+        "weights": [
+         1.0,
+         1.0
+        ],
+        "knots": [
+         0.0,
+         8.0
+        ]
+       },
+       {
+        "degree": 1,
+        "poles": [
+         [
+          0.0,
+          8.0,
+          0.0
+         ],
+         [
+          0.0,
+          8.0,
+          6.0
+         ]
+        ],
+        "weights": [
+         1.0,
+         1.0
+        ],
+        "knots": [
+         0.0,
+         6.0
+        ]
+       },
+       {
+        "degree": 1,
+        "poles": [
+         [
+          0.0,
+          0.0,
+          0.0
+         ],
+         [
+          0.0,
+          8.0,
+          0.0
+         ]
+        ],
+        "weights": [
+         1.0,
+         1.0
+        ],
+        "knots": [
+         0.0,
+         8.0
+        ]
+       },
+       {
+        "degree": 1,
+        "poles": [
+         [
+          10.0,
+          0.0,
+          0.0
+         ],
+         [
+          10.0,
+          0.0,
+          6.0
+         ]
+        ],
+        "weights": [
+         1.0,
+         1.0
+        ],
+        "knots": [
+         0.0,
+         6.0
+        ]
+       },
+       {
+        "degree": 1,
+        "poles": [
+         [
+          10.0,
+          0.0,
+          6.0
+         ],
+         [
+          10.0,
+          8.0,
+          6.0
+         ]
+        ],
+        "weights": [
+         1.0,
+         1.0
+        ],
+        "knots": [
+         0.0,
+         8.0
+        ]
+       },
+       {
+        "degree": 1,
+        "poles": [
+         [
+          10.0,
+          8.0,
+          0.0
+         ],
+         [
+          10.0,
+          8.0,
+          6.0
+         ]
+        ],
+        "weights": [
+         1.0,
+         1.0
+        ],
+        "knots": [
+         0.0,
+         6.0
+        ]
+       },
+       {
+        "degree": 1,
+        "poles": [
+         [
+          10.0,
+          0.0,
+          0.0
+         ],
+         [
+          10.0,
+          8.0,
+          0.0
+         ]
+        ],
+        "weights": [
+         1.0,
+         1.0
+        ],
+        "knots": [
+         0.0,
+         8.0
+        ]
+       },
+       {
+        "degree": 1,
+        "poles": [
+         [
+          0.0,
+          0.0,
+          0.0
+         ],
+         [
+          10.0,
+          0.0,
+          0.0
+         ]
+        ],
+        "weights": [
+         1.0,
+         1.0
+        ],
+        "knots": [
+         0.0,
+         10.0
+        ]
+       },
+       {
+        "degree": 1,
+        "poles": [
+         [
+          0.0,
+          0.0,
+          6.0
+         ],
+         [
+          10.0,
+          0.0,
+          6.0
+         ]
+        ],
+        "weights": [
+         1.0,
+         1.0
+        ],
+        "knots": [
+         0.0,
+         10.0
+        ]
+       },
+       {
+        "degree": 1,
+        "poles": [
+         [
+          0.0,
+          8.0,
+          0.0
+         ],
+         [
+          10.0,
+          8.0,
+          0.0
+         ]
+        ],
+        "weights": [
+         1.0,
+         1.0
+        ],
+        "knots": [
+         0.0,
+         10.0
+        ]
+       },
+       {
+        "degree": 1,
+        "poles": [
+         [
+          0.0,
+          8.0,
+          6.0
+         ],
+         [
+          10.0,
+          8.0,
+          6.0
+         ]
+        ],
+        "weights": [
+         1.0,
+         1.0
+        ],
+        "knots": [
+         0.0,
+         10.0
+        ]
+       }
+      ],
+      "faces": [
+       {
+        "surface": {
+         "degree_u": 1,
+         "degree_v": 1,
+         "poles": [
+          [
+           [
+            0.0,
+            8.0,
+            0.0
+           ],
+           [
+            0.0,
+            0.0,
+            0.0
+           ]
+          ],
+          [
+           [
+            0.0,
+            8.0,
+            6.0
+           ],
+           [
+            0.0,
+            0.0,
+            6.0
+           ]
+          ]
+         ],
+         "weights": [
+          [
+           1.0,
+           1.0
+          ],
+          [
+           1.0,
+           1.0
+          ]
+         ],
+         "knots_u": [
+          0.0,
+          6.0
+         ],
+         "knots_v": [
+          -8.0,
+          0.0
+         ]
+        },
+        "reversed": true,
+        "loops": [
+         {
+          "outer": true,
+          "trims": [
+           [
+            0,
+            1
+           ],
+           [
+            3,
+            0
+           ],
+           [
+            2,
+            0
+           ],
+           [
+            1,
+            1
+           ]
+          ]
+         }
+        ]
+       },
+       {
+        "surface": {
+         "degree_u": 1,
+         "degree_v": 1,
+         "poles": [
+          [
+           [
+            10.0,
+            8.0,
+            0.0
+           ],
+           [
+            10.0,
+            0.0,
+            0.0
+           ]
+          ],
+          [
+           [
+            10.0,
+            8.0,
+            6.0
+           ],
+           [
+            10.0,
+            0.0,
+            6.0
+           ]
+          ]
+         ],
+         "weights": [
+          [
+           1.0,
+           1.0
+          ],
+          [
+           1.0,
+           1.0
+          ]
+         ],
+         "knots_u": [
+          0.0,
+          6.0
+         ],
+         "knots_v": [
+          -8.0,
+          0.0
+         ]
+        },
+        "reversed": false,
+        "loops": [
+         {
+          "outer": true,
+          "trims": [
+           [
+            4,
+            1
+           ],
+           [
+            7,
+            0
+           ],
+           [
+            6,
+            0
+           ],
+           [
+            5,
+            1
+           ]
+          ]
+         }
+        ]
+       },
+       {
+        "surface": {
+         "degree_u": 1,
+         "degree_v": 1,
+         "poles": [
+          [
+           [
+            0.0,
+            0.0,
+            0.0
+           ],
+           [
+            10.0,
+            0.0,
+            0.0
+           ]
+          ],
+          [
+           [
+            0.0,
+            0.0,
+            6.0
+           ],
+           [
+            10.0,
+            0.0,
+            6.0
+           ]
+          ]
+         ],
+         "weights": [
+          [
+           1.0,
+           1.0
+          ],
+          [
+           1.0,
+           1.0
+          ]
+         ],
+         "knots_u": [
+          0.0,
+          6.0
+         ],
+         "knots_v": [
+          0.0,
+          10.0
+         ]
+        },
+        "reversed": true,
+        "loops": [
+         {
+          "outer": true,
+          "trims": [
+           [
+            8,
+            1
+           ],
+           [
+            0,
+            0
+           ],
+           [
+            9,
+            0
+           ],
+           [
+            4,
+            1
+           ]
+          ]
+         }
+        ]
+       },
+       {
+        "surface": {
+         "degree_u": 1,
+         "degree_v": 1,
+         "poles": [
+          [
+           [
+            0.0,
+            8.0,
+            0.0
+           ],
+           [
+            10.0,
+            8.0,
+            0.0
+           ]
+          ],
+          [
+           [
+            0.0,
+            8.0,
+            6.0
+           ],
+           [
+            10.0,
+            8.0,
+            6.0
+           ]
+          ]
+         ],
+         "weights": [
+          [
+           1.0,
+           1.0
+          ],
+          [
+           1.0,
+           1.0
+          ]
+         ],
+         "knots_u": [
+          0.0,
+          6.0
+         ],
+         "knots_v": [
+          0.0,
+          10.0
+         ]
+        },
+        "reversed": false,
+        "loops": [
+         {
+          "outer": true,
+          "trims": [
+           [
+            10,
+            1
+           ],
+           [
+            2,
+            0
+           ],
+           [
+            11,
+            0
+           ],
+           [
+            6,
+            1
+           ]
+          ]
+         }
+        ]
+       },
+       {
+        "surface": {
+         "degree_u": 1,
+         "degree_v": 1,
+         "poles": [
+          [
+           [
+            0.0,
+            0.0,
+            0.0
+           ],
+           [
+            0.0,
+            8.0,
+            0.0
+           ]
+          ],
+          [
+           [
+            10.0,
+            0.0,
+            0.0
+           ],
+           [
+            10.0,
+            8.0,
+            0.0
+           ]
+          ]
+         ],
+         "weights": [
+          [
+           1.0,
+           1.0
+          ],
+          [
+           1.0,
+           1.0
+          ]
+         ],
+         "knots_u": [
+          0.0,
+          10.0
+         ],
+         "knots_v": [
+          0.0,
+          8.0
+         ]
+        },
+        "reversed": true,
+        "loops": [
+         {
+          "outer": true,
+          "trims": [
+           [
+            3,
+            1
+           ],
+           [
+            8,
+            0
+           ],
+           [
+            7,
+            0
+           ],
+           [
+            10,
+            1
+           ]
+          ]
+         }
+        ]
+       },
+       {
+        "surface": {
+         "degree_u": 1,
+         "degree_v": 1,
+         "poles": [
+          [
+           [
+            0.0,
+            0.0,
+            6.0
+           ],
+           [
+            0.0,
+            8.0,
+            6.0
+           ]
+          ],
+          [
+           [
+            10.0,
+            0.0,
+            6.0
+           ],
+           [
+            10.0,
+            8.0,
+            6.0
+           ]
+          ]
+         ],
+         "weights": [
+          [
+           1.0,
+           1.0
+          ],
+          [
+           1.0,
+           1.0
+          ]
+         ],
+         "knots_u": [
+          0.0,
+          10.0
+         ],
+         "knots_v": [
+          0.0,
+          8.0
+         ]
+        },
+        "reversed": false,
+        "loops": [
+         {
+          "outer": true,
+          "trims": [
+           [
+            1,
+            1
+           ],
+           [
+            9,
+            0
+           ],
+           [
+            5,
+            0
+           ],
+           [
+            11,
+            1
+           ]
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    },
+    "size": 1.0,
+    "edges": [
+     1,
+     2
+    ]
+   }
+  }
+ ],
+ "refused": [
+  {
+   "name": "fillet_missing_operand",
+   "kind": "fillet",
+   "recipe": {
+    "kind": "fillet",
+    "size": 1.0
+   }
+  },
+  {
+   "name": "fillet_negative_size",
+   "kind": "fillet",
+   "recipe": {
+    "kind": "fillet",
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0
+    },
+    "size": -1.0
+   }
+  },
+  {
+   "name": "chamfer_edge_out_of_range",
+   "kind": "chamfer",
+   "recipe": {
+    "kind": "chamfer",
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0
+    },
+    "size": 1.0,
+    "edges": [
+     13
+    ]
+   }
+  },
+  {
+   "name": "chamfer_no_edges",
+   "kind": "chamfer",
+   "recipe": {
+    "kind": "chamfer",
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0
+    },
+    "size": 1.0,
+    "edges": []
+   }
+  },
+  {
+   "name": "fillet_targets_without_edges",
+   "kind": "fillet",
+   "recipe": {
+    "kind": "fillet",
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0
+    },
+    "size": 1.0,
+    "edge_targets": [
+     {}
+    ]
+   }
+  },
+  {
+   "name": "fillet_target_unresolved",
+   "kind": "fillet",
+   "recipe": {
+    "kind": "fillet",
+    "size": 1.0,
+    "a": {
+     "kind": "boolean",
+     "op": "DIFFERENCE",
+     "a": {
+      "kind": "box",
+      "dx": 40.0,
+      "dy": 30.0,
+      "dz": 10.0
+     },
+     "b": {
+      "kind": "cylinder",
+      "radius": 6.0,
+      "height": 25.0,
+      "xform": [
+       1.0,
+       -0.0,
+       0.0,
+       20.0,
+       0.0,
+       1.0,
+       0.0,
+       15.0,
+       0.0,
+       0.0,
+       1.0,
+       -5.0,
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ]
+     }
+    },
+    "edges": [
+     1
+    ],
+    "edge_targets": [
+     {
+      "version": 1,
+      "component": "edge",
+      "type": "LINE",
+      "measure": 6.0,
+      "centroid": [
+       0.0,
+       0.0,
+       3.0
+      ],
+      "bounds": [
+       [
+        0.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        6.0
+       ]
+      ],
+      "adjacency": {
+       "face_types": [
+        "PLANE",
+        "PLANE"
+       ],
+       "endpoint_valences": [
+        3,
+        3
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "fillet_endpoints_without_radii",
+   "kind": "fillet",
+   "recipe": {
+    "kind": "fillet",
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0
+    },
+    "size": 1.0,
+    "edge_endpoints": []
+   }
+  },
+  {
+   "name": "chamfer_variable_laws",
+   "kind": "chamfer",
+   "recipe": {
+    "kind": "chamfer",
+    "size": 1.0,
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0
+    },
+    "edges": [
+     1
+    ],
+    "edge_targets": [
+     {
+      "version": 1,
+      "component": "edge",
+      "type": "LINE",
+      "measure": 6.0,
+      "centroid": [
+       0.0,
+       0.0,
+       3.0
+      ],
+      "bounds": [
+       [
+        0.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        6.0
+       ]
+      ],
+      "adjacency": {
+       "face_types": [
+        "PLANE",
+        "PLANE"
+       ],
+       "endpoint_valences": [
+        3,
+        3
+       ]
+      }
+     }
+    ],
+    "edge_radii": [
+     [
+      0.5,
+      1.5
+     ]
+    ],
+    "edge_endpoints": [
+     [
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       0.0,
+       6.0
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "name": "fillet_variable_wrong_anchors",
+   "kind": "fillet",
+   "recipe": {
+    "kind": "fillet",
+    "size": 1.0,
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0
+    },
+    "edges": [
+     1
+    ],
+    "edge_targets": [
+     {
+      "version": 1,
+      "component": "edge",
+      "type": "LINE",
+      "measure": 6.0,
+      "centroid": [
+       0.0,
+       0.0,
+       3.0
+      ],
+      "bounds": [
+       [
+        0.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        6.0
+       ]
+      ],
+      "adjacency": {
+       "face_types": [
+        "PLANE",
+        "PLANE"
+       ],
+       "endpoint_valences": [
+        3,
+        3
+       ]
+      }
+     }
+    ],
+    "edge_radii": [
+     [
+      0.5,
+      1.5
+     ]
+    ],
+    "edge_endpoints": [
+     [
+      [
+       50,
+       50,
+       50
+      ],
+      [
+       60,
+       60,
+       60
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "name": "fillet_variable_duplicate_ids",
+   "kind": "fillet",
+   "recipe": {
+    "kind": "fillet",
+    "size": 1.0,
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0
+    },
+    "edges": [
+     1,
+     1
+    ],
+    "edge_targets": [
+     {
+      "version": 1,
+      "component": "edge",
+      "type": "LINE",
+      "measure": 6.0,
+      "centroid": [
+       0.0,
+       0.0,
+       3.0
+      ],
+      "bounds": [
+       [
+        0.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        6.0
+       ]
+      ],
+      "adjacency": {
+       "face_types": [
+        "PLANE",
+        "PLANE"
+       ],
+       "endpoint_valences": [
+        3,
+        3
+       ]
+      }
+     },
+     {
+      "version": 1,
+      "component": "edge",
+      "type": "LINE",
+      "measure": 6.0,
+      "centroid": [
+       0.0,
+       0.0,
+       3.0
+      ],
+      "bounds": [
+       [
+        0.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        6.0
+       ]
+      ],
+      "adjacency": {
+       "face_types": [
+        "PLANE",
+        "PLANE"
+       ],
+       "endpoint_valences": [
+        3,
+        3
+       ]
+      }
+     }
+    ],
+    "edge_radii": [
+     [
+      1,
+      2
+     ],
+     [
+      1,
+      2
+     ]
+    ],
+    "edge_endpoints": [
+     [
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       1,
+       1,
+       1
+      ]
+     ],
+     [
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       1,
+       1,
+       1
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "name": "face_index_out_of_range",
+   "kind": "face",
+   "recipe": {
+    "kind": "face",
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0
+    },
+    "index": 7
+   }
+  },
+  {
+   "name": "local_move_target_mismatch",
+   "kind": "local_move",
+   "recipe": {
+    "kind": "local_move",
+    "a": {
+     "kind": "box",
+     "dx": 10.0,
+     "dy": 8.0,
+     "dz": 6.0
+    },
+    "component": "edge",
+    "index": 2,
+    "vector": [
+     1,
+     0,
+     0
+    ],
+    "target": {
+     "version": 1,
+     "component": "face",
+     "type": "PLANE",
+     "measure": 48.00000000000001,
+     "centroid": [
+      10.0,
+      4.0,
+      3.0
+     ],
+     "bounds": [
+      [
+       10.0,
+       0.0,
+       0.0
+      ],
+      [
+       10.0,
+       8.0,
+       6.0
+      ]
+     ],
+     "adjacency": {
+      "edge_types": [
+       "LINE",
+       "LINE",
+       "LINE",
+       "LINE"
+      ],
+      "real_boundaries": 4,
+      "degenerated": 0
+     }
+    }
+   }
+  },
+  {
+   "name": "local_move_unresolvable",
+   "kind": "local_move",
+   "recipe": {
+    "kind": "local_move",
+    "a": {
+     "kind": "boolean",
+     "op": "DIFFERENCE",
+     "a": {
+      "kind": "box",
+      "dx": 40.0,
+      "dy": 30.0,
+      "dz": 10.0
+     },
+     "b": {
+      "kind": "cylinder",
+      "radius": 6.0,
+      "height": 25.0,
+      "xform": [
+       1.0,
+       -0.0,
+       0.0,
+       20.0,
+       0.0,
+       1.0,
+       0.0,
+       15.0,
+       0.0,
+       0.0,
+       1.0,
+       -5.0,
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ]
+     }
+    },
+    "component": "face",
+    "index": 2,
+    "vector": [
+     1,
+     0,
+     0
+    ],
+    "target": {
+     "version": 1,
+     "component": "face",
+     "type": "PLANE",
+     "measure": 48.00000000000001,
+     "centroid": [
+      10.0,
+      4.0,
+      3.0
+     ],
+     "bounds": [
+      [
+       10.0,
+       0.0,
+       0.0
+      ],
+      [
+       10.0,
+       8.0,
+       6.0
+      ]
+     ],
+     "adjacency": {
+      "edge_types": [
+       "LINE",
+       "LINE",
+       "LINE",
+       "LINE"
+      ],
+      "real_boundaries": 4,
+      "degenerated": 0
+     }
+    }
+   }
+  },
+  {
+   "name": "brep_data_no_faces",
+   "kind": "brep_data",
+   "recipe": {
+    "kind": "brep_data",
+    "data": {
+     "edges": [],
+     "faces": []
+    }
+   }
+  },
+  {
+   "name": "brep_data_trim_out_of_range",
+   "kind": "brep_data",
+   "recipe": {
+    "kind": "brep_data",
+    "data": {
+     "edges": [],
+     "faces": [
+      {
+       "surface": {
+        "degree_u": 1,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           0.0,
+           8.0,
+           0.0
+          ],
+          [
+           0.0,
+           0.0,
+           0.0
+          ]
+         ],
+         [
+          [
+           0.0,
+           8.0,
+           6.0
+          ],
+          [
+           0.0,
+           0.0,
+           6.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         6.0
+        ],
+        "knots_v": [
+         -8.0,
+         0.0
+        ]
+       },
+       "reversed": true,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           0,
+           1
+          ],
+          [
+           3,
+           0
+          ],
+          [
+           2,
+           0
+          ],
+          [
+           1,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 1,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           10.0,
+           8.0,
+           0.0
+          ],
+          [
+           10.0,
+           0.0,
+           0.0
+          ]
+         ],
+         [
+          [
+           10.0,
+           8.0,
+           6.0
+          ],
+          [
+           10.0,
+           0.0,
+           6.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         6.0
+        ],
+        "knots_v": [
+         -8.0,
+         0.0
+        ]
+       },
+       "reversed": false,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           4,
+           1
+          ],
+          [
+           7,
+           0
+          ],
+          [
+           6,
+           0
+          ],
+          [
+           5,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 1,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           0.0,
+           0.0,
+           0.0
+          ],
+          [
+           10.0,
+           0.0,
+           0.0
+          ]
+         ],
+         [
+          [
+           0.0,
+           0.0,
+           6.0
+          ],
+          [
+           10.0,
+           0.0,
+           6.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         6.0
+        ],
+        "knots_v": [
+         0.0,
+         10.0
+        ]
+       },
+       "reversed": true,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           8,
+           1
+          ],
+          [
+           0,
+           0
+          ],
+          [
+           9,
+           0
+          ],
+          [
+           4,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 1,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           0.0,
+           8.0,
+           0.0
+          ],
+          [
+           10.0,
+           8.0,
+           0.0
+          ]
+         ],
+         [
+          [
+           0.0,
+           8.0,
+           6.0
+          ],
+          [
+           10.0,
+           8.0,
+           6.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         6.0
+        ],
+        "knots_v": [
+         0.0,
+         10.0
+        ]
+       },
+       "reversed": false,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           10,
+           1
+          ],
+          [
+           2,
+           0
+          ],
+          [
+           11,
+           0
+          ],
+          [
+           6,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 1,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           0.0,
+           0.0,
+           0.0
+          ],
+          [
+           0.0,
+           8.0,
+           0.0
+          ]
+         ],
+         [
+          [
+           10.0,
+           0.0,
+           0.0
+          ],
+          [
+           10.0,
+           8.0,
+           0.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         10.0
+        ],
+        "knots_v": [
+         0.0,
+         8.0
+        ]
+       },
+       "reversed": true,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           3,
+           1
+          ],
+          [
+           8,
+           0
+          ],
+          [
+           7,
+           0
+          ],
+          [
+           10,
+           1
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "surface": {
+        "degree_u": 1,
+        "degree_v": 1,
+        "poles": [
+         [
+          [
+           0.0,
+           0.0,
+           6.0
+          ],
+          [
+           0.0,
+           8.0,
+           6.0
+          ]
+         ],
+         [
+          [
+           10.0,
+           0.0,
+           6.0
+          ],
+          [
+           10.0,
+           8.0,
+           6.0
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1.0,
+          1.0
+         ],
+         [
+          1.0,
+          1.0
+         ]
+        ],
+        "knots_u": [
+         0.0,
+         10.0
+        ],
+        "knots_v": [
+         0.0,
+         8.0
+        ]
+       },
+       "reversed": false,
+       "loops": [
+        {
+         "outer": true,
+         "trims": [
+          [
+           1,
+           1
+          ],
+          [
+           9,
+           0
+          ],
+          [
+           5,
+           0
+          ],
+          [
+           11,
+           1
+          ]
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   }
+  }
+ ]
+}
