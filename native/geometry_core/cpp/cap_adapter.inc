@@ -146,7 +146,13 @@ extern "C" std::int32_t narwhal_occt_adapter_verify_cap(
     const auto frozen_result=deserialize_shape(target,target_length);
     exact_shape_budget(source); exact_shape_budget(frozen_source); exact_shape_budget(frozen_result);
     if (join_binding_bytes(source)!=join_binding_bytes(frozen_source)) throw CapRefusal{};
-    if (join_binding_bytes(cap_exact_candidate(source,tolerance))!=join_binding_bytes(frozen_result)) throw CapRefusal{};
+    // The frozen result was produced by cap_exact: serialized, stored and decoded. Put
+    // the rebuilt candidate through that same exact transport before binding, since a
+    // BinTools read renormalizes directions (signed zeros, final-ULP components).
+    const auto candidate_bytes=serialize_shape(cap_exact_candidate(source,tolerance));
+    const auto candidate=deserialize_shape(
+        reinterpret_cast<const std::uint8_t*>(candidate_bytes.data()),candidate_bytes.size());
+    if (join_binding_bytes(candidate)!=join_binding_bytes(frozen_result)) throw CapRefusal{};
     return kOk;
   } catch (const ExactBudgetExceeded&) {return kLimitExceeded;
   } catch (const CapLimit&) {return kLimitExceeded;

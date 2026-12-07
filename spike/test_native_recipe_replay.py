@@ -272,6 +272,22 @@ class NativeRecipeReplay(unittest.TestCase):
         stale = dict(join, tolerance=0.02, operands=join["operands"][:1] + join["operands"][:1])
         self.assertFalse(native(stale).ok)
 
+    def test_versioned_cap_of_curved_surface_binds(self):
+        """Regression: Cap of an extruded circle used to refuse its own frozen binding (-7)
+        because the rebuilt result was compared before the BinTools read the frozen one had."""
+        from narwhal3d import cap_worker
+        side = {"kind": "extrusion", "profile": CIRCLE, "dir": [0, 0, 5], "solid": False}
+        shape, recipe = cap_worker.submit("create", recipe=side, tolerance=1e-6)
+        self.assertTrue(K.is_airtight(shape))
+        self.assertAlmostEqual(K.volume(shape), math.pi * 9.0 * 5.0, places=8)
+        self.assertEqual(recipe["version"], 1)
+        replayed = K.from_recipe(recipe)
+        self.assertEqual(K.face_types(replayed), {"CYLINDER": 1, "PLANE": 2})
+        tampered = dict(recipe, result=K.native_master_recipe(K.from_recipe(
+            {"kind": "cylinder", "radius": 3.0, "height": 5.0001})))
+        with self.assertRaises(K.KernelError):
+            K.from_recipe(tampered)
+
     def test_native_master_passthrough(self):
         source = K.from_recipe(CASES["nested_tree_with_outer_xform"])
         data = K.shape_to_bytes(source, triangles=False)
