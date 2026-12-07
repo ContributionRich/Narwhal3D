@@ -15812,8 +15812,8 @@ class PictureCmd(Command):
     length", "Center of picture", "Corner or length".
 
     The file comes from the file dialog (`filedialog.ask_open_path`), else a typed path.
-    Options built: (Default) two corners, `3Point`, `EdgeMidpoint`, `Vertical`, `Center`, `1to1`;
-    declared: `AroundCurve`.
+    Options built: (Default) two corners, `3Point`, `EdgeMidpoint`, `Vertical`, `Center`,
+    `AroundCurve`, `1to1`.
 
     The surface is EXACT (one planar face). The image FRAME is stored on it
     (`picture.KEY`) so the texture stays registered after a trim, and a Picture material
@@ -15828,6 +15828,7 @@ class PictureCmd(Command):
 
     name = "Picture"
     description = "Place an image on an exact rectangular planar surface."
+    accepts_curve_subobjects = True
     steps = [("Image file name:", TEXT),
              ("First corner of picture:", POINT), ("Other corner or length:", DISTANCE)]
     options = (
@@ -15854,6 +15855,10 @@ class PictureCmd(Command):
         "Vertical": [("First corner of picture:", POINT),
                      ("Other corner or length:", DISTANCE)],
         "Center": [("Center of picture:", POINT), ("Corner or length:", DISTANCE)],
+        # OURS (#71): AroundCurve selects a curve, picks a point on/near it as center,
+        # and accepts a corner pick or positive width in the perpendicular plane.
+        "AroundCurve": [("Select curve:", OBJECTS), ("Center of picture:", POINT),
+                        ("Corner or length:", DISTANCE)],
         "1to1": [("First corner of picture:", POINT)],
     }
 
@@ -15897,6 +15902,78 @@ class PictureCmd(Command):
         except ValueError:
             pass
         return parse_point(stripped, self._active_cplane(ctx), self._last_point())
+
+    def _last_point(self):
+        for value in reversed(self.args):
+            if (isinstance(value, tuple) and len(value) == 3
+                    and all(isinstance(c, (int, float)) and not isinstance(c, bool)
+                            for c in value)):
+                return value
+        return None
+
+    def _resolve_around_curve(self, ctx):
+        """Resolve the selected curve for AroundCurve mode, or return (None, reason)."""
+        ref = self.args[1] if len(self.args) > 1 else None
+        if not ref:
+            return None, "no curve selected"
+        if isinstance(ref, str):
+            getter = getattr(ctx, "geom_by_name", None)
+            if not callable(getter):
+                return None, "no curve source is available"
+            geom = getter(ref)
+            if geom is None:
+                return None, f"no object named {ref!r}"
+            if not isinstance(geom, r3.Curve):
+                return None, f"{ref!r} is not a curve"
+            if not getattr(geom, "IsValid", True):
+                return None, f"{ref!r} is not a valid curve"
+            return geom, None
+        try:
+            return curve_inputs.resolve(ctx, ref), None
+        except curve_inputs.CurveInputError as exc:
+            return None, str(exc)
+
+    @staticmethod
+    def _around_curve_point_and_tangent(curve, pick_pt, ctx=None):
+        """Return ``(curve_point, tangent, None)`` or ``(None, None, refusal)``."""
+        from . import nearest
+
+        try:
+            cp = nearest.closest_point_on_curve(
+                curve,
+                tuple(float(c) for c in pick_pt),
+                tolerance=_document_tolerance(ctx),
+            )
+        except ValueError as exc:
+            return None, None, f"cannot evaluate point on curve ({exc})"
+        if getattr(cp, "ambiguous", False):
+            return None, None, "cannot determine a unique point on the curve from that pick"
+        try:
+            tan = curve.TangentAt(cp.t)
+            tangent = (float(tan.X), float(tan.Y), float(tan.Z))
+        except Exception:  # noqa: BLE001
+            return None, None, "the curve has a degenerate tangent at that point"
+        if (not all(math.isfinite(c) for c in tangent)
+                or math.sqrt(sum(c * c for c in tangent)) <= 1e-12):
+            return None, None, "the curve has a degenerate tangent at that point"
+        return tuple(float(c) for c in cp.point), tangent, None
+
+    def _feed(self, text, ctx):
+        before = self.step_index
+        out = super()._feed(text, ctx)
+        if self._flow == "AroundCurve" and self.step_index > before:
+            if before == 1:
+                _curve, err = self._resolve_around_curve(ctx)
+                if err is not None:
+                    return f"Picture: {err}", True
+            elif before == 2:
+                curve, err = self._resolve_around_curve(ctx)
+                if err is not None:
+                    return f"Picture: {err}", True
+                _pt, _tan, err = self._around_curve_point_and_tangent(curve, self.args[2], ctx)
+                if err is not None:
+                    return f"Picture: {err}", True
+        return out
 
     def on_mode(self, name, ctx):
         if name in self.FLOWS:
@@ -15969,6 +16046,37 @@ class PictureCmd(Command):
             if width <= 1e-12:
                 return "the rectangle has no width"
             return c1, vec(d, width), vec(z, width / aspect)
+        if self._flow == "AroundCurve":
+            # OURS (#71): snap the picked center onto the curve via closest_point_on_curve,
+            # stabilize the perpendicular frame with active CPlane z-axis in Rust pure_core,
+            # and size from a positive width or projected 3D corner pick keeping aspect ratio.
+            if len(picks) != 3:
+                return ("AroundCurve requires a curve, a point on the curve, and a corner "
+                        "or length")
+            _curve_ref, pick_pt, size_or_corner = picks
+            curve, err = self._resolve_around_curve(ctx)
+            if err is not None:
+                return err
+            curve_pt, tangent, err = self._around_curve_point_and_tangent(curve, pick_pt, ctx)
+            if err is not None:
+                return err
+            is_corner_pick = isinstance(size_or_corner, tuple)
+            if not is_corner_pick:
+                try:
+                    width = float(size_or_corner)
+                except (TypeError, ValueError):
+                    return "the rectangle size must be positive"
+                if not math.isfinite(width) or width <= 1e-12:
+                    return "the rectangle size must be positive"
+                arg = width
+            else:
+                arg = size_or_corner
+            try:
+                return picture.around_curve_frame(
+                    curve_pt, tangent, z, aspect, arg, is_corner_pick=is_corner_pick
+                )
+            except ValueError:
+                return "the rectangle has no size"
         # Default and Center: the rectangle runs along the CPlane axes
         c1, a2 = picks
         cu, cv, cw = p.from_world(c1)
@@ -15990,6 +16098,21 @@ class PictureCmd(Command):
             return "the rectangle has no size"
         return world(u0, v0, cw), vec(x, width), vec(y, height)
 
+    @staticmethod
+    def _typed_preview_scalar():
+        import sys as _sys
+
+        pkg_state = f"{__package__}.state" if __package__ else "narwhal3d.state"
+        state_mod = _sys.modules.get("narwhal3d.state") or _sys.modules.get(pkg_state)
+        app_state = getattr(state_mod, "app_state", None)
+        text = (getattr(app_state, "input_buffer", "") or "").strip()
+        if not text:
+            return None
+        try:
+            return parse_number(text)
+        except ValueError:
+            return None
+
     def live_frame(self, cursor, ctx):
         """Return the picture frame preview for ``cursor``, or ``None``.
 
@@ -16001,8 +16124,13 @@ class PictureCmd(Command):
         if self.step_index != len(self.steps) - 1 or self.step_index < 1:
             return None
         saved = list(self.args)
+        preview_arg = tuple(float(c) for c in cursor)
+        if self._flow == "AroundCurve" and self.pending_option is None:
+            scalar = self._typed_preview_scalar()
+            if scalar is not None:
+                preview_arg = scalar
         try:
-            self.args = saved + [tuple(float(c) for c in cursor)]
+            self.args = saved + [preview_arg]
             res = self._frame(ctx)
         except Exception:  # noqa: BLE001
             return None

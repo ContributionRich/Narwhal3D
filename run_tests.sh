@@ -565,6 +565,7 @@ PURE_SUITES=(
     spike/test_picture.py
     spike/test_native_picture_frame.py
     spike/test_picture_edge_midpoint.py
+    spike/test_picture_around_curve.py
     spike/test_cmdbar_hits.py
     spike/test_extrude_distance.py
     spike/test_extrude_preview.py

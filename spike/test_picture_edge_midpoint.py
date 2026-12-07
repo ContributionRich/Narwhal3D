@@ -208,13 +208,14 @@ try:
     msg5, _ = cmd5.on_mode("EdgeMidpoint", ctx5)
     check("before the first corner" in (msg5 or ""), "EdgeMidpoint after first point is refused")
 
-    # Check AroundCurve still explicitly refuses
+    # Check AroundCurve now enters AroundCurve mode (implemented in #71)
     cmd6 = commands.PictureCmd()
     ctx6 = MockCtx()
     cmd6.begin(ctx6)
     msg6, _ = cmd6.on_mode("AroundCurve", ctx6)
-    check("AroundCurve option is not implemented yet" in (msg6 or ""),
-          "AroundCurve continues to be refused by name")
+    check(cmd6._flow == "AroundCurve" and "AroundCurve mode" in (msg6 or "")
+          and "not implemented yet" not in (msg6 or ""),
+          "AroundCurve now enters AroundCurve mode")
 
 finally:
     if os.path.exists(PNG_PATH):
