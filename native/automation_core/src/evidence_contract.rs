@@ -89,6 +89,24 @@ pub fn verification_stages(confirmed: bool, observed: bool) -> Value {
         "current_measurement":{"available":false,"reason":"bounded_authoritative_geometry_and_revision_api_unavailable"}})
 }
 
+pub fn verification_stages_measured(
+    confirmed: bool,
+    observed: bool,
+    source: GeometrySource,
+    revision_token: &str,
+) -> Value {
+    json!({
+        "overall": EvidenceStage::CurrentlyMeasured,
+        "publisher_receipt": if confirmed { EvidenceStage::PublisherReceiptConfirmed } else { EvidenceStage::Unverifiable },
+        "later_read": if observed { EvidenceStage::LaterObjectObserved } else { EvidenceStage::Unverifiable },
+        "current_measurement": {
+            "available": true,
+            "source": source,
+            "revision_token": revision_token
+        }
+    })
+}
+
 pub fn capabilities() -> Value {
     json!({"selection_generation":Identity::unavailable(IdentityKind::SelectionGeneration),
         "content_revision":Identity::unavailable(IdentityKind::ContentRevision),
@@ -121,7 +139,7 @@ pub enum SurfaceClass {
     Nurbs,
     Bezier,
 }
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GeometrySource {
     OcctMaster,

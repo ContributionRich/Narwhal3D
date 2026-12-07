@@ -60,6 +60,64 @@ class PackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'already exists'):
             stage.stage(self.source, self.native, self.app, 'linux-x86_64')
 
+    def compact_proof(self):
+        paths = ['native/document_observer/observer.cpp',
+                 'native/application_core/Cargo.toml', 'native/application_core/Cargo.lock',
+                 'native/command_core/Cargo.toml', 'native/pure_core/Cargo.toml',
+                 'native/application_core/include/narwhal_application_core.h',
+                 'narwhal3d/native_document_observer.py', 'narwhal3d/native_object_registry.py',
+                 'narwhal3d/document_object_registry.py', 'narwhal3d/model.py',
+                 'narwhal3d/native_document_session.py', 'native/application_core/src/lib.rs']
+        for name in paths:
+            path = self.source / name
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('packaging-only fixture: ' + name)
+        return dict(version=1, resource_contract='explicit-opt-in-cooperative-sdk-v1',
+                    observer_sha256=stage.digest(self.library),
+                    core_sha256=stage.digest(self.native / 'libnarwhal_application_core.so'),
+                    sources={name: stage.digest(self.source / name) for name in paths})
+
+    def test_compact_proof_is_preserved_but_never_implicitly_activated(self):
+        self.record['compact'] = self.compact_proof()
+        self.save()
+        stage.stage(self.source, self.native, self.app, 'linux-x86_64')
+        shipped = json.loads((self.app / 'narwhal3d/native/document-observer/build.json').read_text())
+        self.assertEqual(shipped.get('compact'), self.record['compact'])
+        self.assertEqual(shipped['compact']['resource_contract'], 'explicit-opt-in-cooperative-sdk-v1')
+
+    def test_compact_stale_source_or_hard_isolation_claim_is_refused(self):
+        proof = self.compact_proof()
+        self.record['compact'] = proof
+        for key, value in [('core_sha256', '0' * 64),
+                           ('resource_contract', 'hard-isolation'), ('version', 2)]:
+            original = proof[key]
+            proof[key] = value
+            self.save()
+            with self.assertRaisesRegex(ValueError, 'compact'):
+                stage.validate(self.source, self.native, 'linux-x86_64')
+            proof[key] = original
+        (self.source / 'native/application_core/src/lib.rs').write_text('changed')
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'compact'):
+            stage.validate(self.source, self.native, 'linux-x86_64')
+
+    def test_compact_proof_retention_mutation_is_red(self):
+        original = stage.stage
+        source = inspect.getsource(original)
+        old = "compact['compact'] = record['compact']"
+        self.assertEqual(source.count(old), 1)
+        try:
+            exec(compile(source.replace(old, 'pass'), '<dropped-compact-proof>', 'exec'), stage.__dict__)
+            result = unittest.TextTestRunner(stream=io.StringIO()).run(unittest.TestSuite([
+                PackageTests('test_compact_proof_is_preserved_but_never_implicitly_activated')]))
+            # Missing proof must be an assertion failure, not a missing-key error.
+            self.assertEqual(len(result.failures), 1)
+            self.assertEqual(result.errors, [])
+        finally:
+            stage.stage = original
+        print('RED assertion: compact proof dropped during packaging')
+
     def lifetime_proof(self):
         return dict(abi=1, platform='linux-x86_64', library_sha256=stage.digest(self.library),
                     host_sha256=stage._HOSTS['linux-x86_64'],
@@ -113,7 +171,7 @@ class PackageTests(unittest.TestCase):
 
     def test_lifetime_staging_mutations_are_red(self):
         original = stage.validate_lifetime
-        stage.validate_lifetime = lambda *args: None
+        stage.validate_lifetime = lambda *args, **kwargs: None
         try:
             result = unittest.TextTestRunner(stream=io.StringIO()).run(unittest.TestSuite([
                 PackageTests('test_tampered_or_partial_lifetime_proof_refuses')]))
@@ -167,13 +225,15 @@ class PackageTests(unittest.TestCase):
         for message, case in (
             ('observer binary does not match a qualified control', 'test_changed_binary_refuses'),
             ('observer integration qualification missing', 'test_missing_integration_or_changed_source_refuses'),
+            ('invalid compact source-qualified observer/core pair', 'test_compact_stale_source_or_hard_isolation_claim_is_refused'),
         ):
             tree = ast.parse(source)
             replaced = 0
             for node in ast.walk(tree):
                 if isinstance(node, ast.If) and any(
                     isinstance(item, ast.Constant) and item.value == message
-                    for statement in node.body for item in ast.walk(statement)
+                    for statement in node.body if isinstance(statement, ast.Raise)
+                    for item in ast.walk(statement)
                 ):
                     node.body = [ast.Pass()]
                     replaced += 1

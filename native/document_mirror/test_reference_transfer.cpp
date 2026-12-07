@@ -1,0 +1,295 @@
+// Synthetic public native fixture, compiled with build.sh --source this-file.
+// Includes the actual transfer implementation, not a second implementation.
+// Call nwm_test_reference_transfer through PyDLL; nonzero is a failed source line,
+// not an abort/crash. No private data and no owner-runtime installation required.
+#include "mirror.cpp"
+
+extern "C" __attribute__((visibility("default"))) int nwm_test_reference_transfer() {
+    ON::Begin();
+    ONX_Model live;
+    for (int i = 0; i < 3; ++i) {
+        auto material = std::make_unique<ON_Material>();
+        material->SetId();
+        ON_wString name; name.Format(L"Public material %d", i);
+        material->SetName(name);
+        material->SetIndex(i);
+        if (live.AddManagedModelComponent(material.get(), false).IsEmpty()) return __LINE__;
+        material.release();
+    }
+    auto layer = std::make_unique<ON_Layer>();
+    layer->SetId(ON_UuidFromString("10000000-0000-0000-0000-000000000001"));
+    layer->SetName(L"Public exact layer");
+    layer->SetIndex(0);
+    layer->SetRenderMaterialIndex(2);
+    layer->SetUserString(L"Public layer key", L"Exact Unicode payload \u03c0");
+    if (live.AddManagedModelComponent(layer.get(), false).IsEmpty()) return __LINE__;
+    layer.release();
+    const auto source = layers(live).at(0);
+    if (source->RenderMaterialIndex() != 2) return __LINE__;
+    auto imported = materialize<ON_Layer>(*source);
+    if (imported->RenderMaterialIndex() != 2) return __LINE__;
+    if (serialize(*source, true) != serialize(*imported, true)) return __LINE__;
+    auto mirror = build_model(live, live);
+    const auto target = layers(*mirror).at(0);
+    if (target->Id() != source->Id() || target->Index() != source->Index()) return __LINE__;
+    if (target->RenderMaterialIndex() != 2) return __LINE__;
+    if (serialize(*source, true) != serialize(*target, true)) return __LINE__;
+    // Preservation does not imply table ownership or permission to write.
+    if (mirror->ActiveComponentCount(ON_ModelComponent::Type::RenderMaterial) != 0) return __LINE__;
+    if (uncarried_of(live) != std::vector<std::string>{"RenderMaterial"}) return __LINE__;
+    ON_3dmObjectAttributes attributes;
+    attributes.m_uuid = ON_UuidFromString("10000000-0000-0000-0000-000000000002");
+    attributes.m_material_index = 2;
+    attributes.SetMaterialSource(ON::material_from_object);
+    attributes.AddToGroup(4);
+    attributes.AddToGroup(9);
+    attributes.SetUserString(L"Public attributes key", L"Exact payload");
+    auto copied = materialize<ON_3dmObjectAttributes>(attributes);
+    if (serialize(attributes, true) != serialize(*copied, true)) return __LINE__;
+    return 0;
+}
+
+// Test-only actual-host diagnostic: check EVERY layer even when a later object
+// prevents full convergence. The caller supplies only disposable document copies.
+extern "C" __attribute__((visibility("default"))) int nwm_test_layer_parity(PyObject* file) {
+    try {
+        const auto& live = live_model(file);
+        auto doc = document_state(file);
+        auto model = build_model(live, *doc);
+        const auto a = layers(live), b = layers(*model);
+        if (a.size() != b.size()) return __LINE__;
+        for (size_t i = 0; i < a.size(); ++i) {
+            if (a[i]->Id() != b[i]->Id() || a[i]->Index() != b[i]->Index()) return __LINE__;
+            if (a[i]->RenderMaterialIndex() != b[i]->RenderMaterialIndex()) return __LINE__;
+            if (serialize(*a[i], true) != serialize(*b[i], true)) return __LINE__;
+        }
+        return 0;
+    } catch (...) { return -1; }
+}
+
+extern "C" __attribute__((visibility("default"))) int nwm_test_attribute_transfer() {
+    ON::Begin();
+    ONX_Model model;
+    for (int i = 0; i < 3; ++i) {
+        auto layer = std::make_unique<ON_Layer>();
+        layer->SetId();
+        ON_wString name; name.Format(L"Public attribute layer %d", i);
+        layer->SetName(name);
+        if (model.AddManagedModelComponent(layer.get(), false).IsEmpty()) return __LINE__;
+        layer.release();
+    }
+    std::vector<std::unique_ptr<ON_Geometry>> geometries;
+    auto mesh = std::make_unique<ON_Mesh>();
+    mesh->SetVertex(0, ON_3dPoint(0, 0, 0));
+    mesh->SetVertex(1, ON_3dPoint(1, 0, 0));
+    mesh->SetVertex(2, ON_3dPoint(0, 1, 0));
+    mesh->SetTriangle(0, 0, 1, 2);
+    geometries.push_back(std::move(mesh));
+    const ON_3dPoint corners[] = {ON_3dPoint(0,0,0), ON_3dPoint(1,0,0), ON_3dPoint(1,2,0), ON_3dPoint(0,2,0),
+                                  ON_3dPoint(0,0,3), ON_3dPoint(1,0,3), ON_3dPoint(1,2,3), ON_3dPoint(0,2,3)};
+    geometries.emplace_back(ON_BrepBox(corners));
+    auto instance = std::make_unique<ON_InstanceRef>();
+    instance->m_instance_definition_uuid = ON_UuidFromString("20000000-0000-0000-0000-000000000001");
+    instance->m_xform = ON_Xform::TranslationTransformation(3, 5, 7);
+    geometries.push_back(std::move(instance));
+    for (size_t i = 0; i < geometries.size(); ++i) {
+        if (!geometries[i]) return __LINE__;
+        geometries[i]->SetUserString(L"Narwhal3D:Recipe", L"{\"public_exact_witness\":true}");
+        ON_3dmObjectAttributes attributes;
+        attributes.m_uuid = ON_CreateId();
+        attributes.m_name = L"Public exact object \u03c0";
+        attributes.m_layer_index = 2;
+        attributes.m_material_index = 7;
+        attributes.SetMaterialSource(ON::material_from_object);
+        attributes.m_linetype_index = 3;
+        attributes.SetLinetypeSource(ON::linetype_from_object);
+        attributes.AddToGroup(9);
+        attributes.AddToGroup(4);
+        attributes.SetUserString(L"Public attributes key", L"retain exact \u03c0");
+        const auto expected_attributes = serialize(attributes, true);
+        const auto expected_geometry = serialize(*geometries[i], true);
+        const Row source{nullptr, geometries[i].get(), &attributes};
+        append_object(model, source);
+        const auto target = rows(model).at(i);
+        if (target.component->Id() != attributes.m_uuid) return __LINE__;
+        if (target.attributes->m_uuid != attributes.m_uuid) return __LINE__;
+        if (target.attributes->m_layer_index != 2 || target.attributes->m_material_index != 7) return __LINE__;
+        if (target.attributes->m_linetype_index != 3) return __LINE__;
+        if (target.attributes->GroupCount() != 2 || target.attributes->GroupList()[0] != 9
+            || target.attributes->GroupList()[1] != 4) return __LINE__;
+        if (serialize(*target.attributes, true) != expected_attributes) return __LINE__;
+        if (serialize(*target.geometry, true) != expected_geometry) return __LINE__;
+        if (serialize(attributes, true) != expected_attributes) return __LINE__;
+        if (serialize(*geometries[i], true) != expected_geometry) return __LINE__;
+        // A duplicate is refused, not renamed; the rejected copy must clean up safely.
+        bool refused = false;
+        try { append_object(model, source); } catch (const std::runtime_error&) { refused = true; }
+        if (!refused || rows(model).size() != i + 1) return __LINE__;
+        if (serialize(*rows(model).at(i).attributes, true) != expected_attributes) return __LINE__;
+    }
+    // References are not ownership of the absent tables.
+    for (const auto type : {ON_ModelComponent::Type::RenderMaterial, ON_ModelComponent::Type::Group,
+                            ON_ModelComponent::Type::LinePattern, ON_ModelComponent::Type::InstanceDefinition})
+        if (model.ActiveComponentCount(type) != 0) return __LINE__;
+    return 0;
+}
+
+// Test-only diagnostic, independent of geometry convergence: retain every object's
+// exact attribute archive and identity even when an annotation fails elsewhere.
+extern "C" __attribute__((visibility("default"))) int nwm_test_attribute_parity(PyObject* file) {
+    try {
+        const auto& live = live_model(file);
+        auto doc = document_state(file);
+        auto model = build_model(live, *doc);
+        const auto a = rows(live), b = rows(*model);
+        if (a.size() != b.size()) return __LINE__;
+        for (size_t i = 0; i < a.size(); ++i) {
+            if (a[i].attributes->m_uuid != b[i].attributes->m_uuid) return __LINE__;
+            if (a[i].component->Id() != b[i].component->Id()) return __LINE__;
+            if (serialize(*a[i].attributes, true) != serialize(*b[i].attributes, true)) return __LINE__;
+        }
+        return 0;
+    } catch (...) { return -1; }
+}
+
+extern "C" __attribute__((visibility("default"))) PyObject* nwm_test_geometry_diagnostics(PyObject* file) {
+    return guard([&]() -> PyObject* {
+        py::list out;
+        for (const auto& row : rows(live_model(file))) {
+            const auto source = serialize(*row.geometry, true);
+            if (const auto* annotation = dynamic_cast<const ON_Annotation*>(row.geometry)) {
+                if (annotation->HasDimensionStyleOverrides()) {
+                    py::dict refused; refused["kind"] = "annotation-overrides-refused";
+                    out.append(refused); continue;
+                }
+            }
+            auto copy = materialize<ON_Geometry>(*row.geometry);
+            const auto transferred = serialize(*copy, true);
+            if (source == transferred) continue;
+            py::dict d;
+            d["source"] = py::bytes(reinterpret_cast<const char*>(source.data()), source.size());
+            d["transferred"] = py::bytes(reinterpret_cast<const char*>(transferred.data()), transferred.size());
+            if (const auto* annotation = dynamic_cast<const ON_Annotation*>(row.geometry)) {
+                d["kind"] = "annotation";
+                const auto id = id_bytes(annotation->DimensionStyleId());
+                d["source_style"] = std::string(id.begin(), id.end());
+                auto* target = ON_Annotation::Cast(copy.get());
+                const auto tid = id_bytes(target->DimensionStyleId());
+                d["target_style"] = std::string(tid.begin(), tid.end());
+                target->SetDimensionStyleIdForExperts(annotation->DimensionStyleId(), true);
+                d["style_restore_exact"] = serialize(*target, true) == source;
+            } else if (const auto* brep = dynamic_cast<const ON_Brep*>(row.geometry)) {
+                d["kind"] = "brep";
+                auto* target = ON_Brep::Cast(copy.get());
+                // Read-only protected-member access through legal member pointers;
+                // no cast of a base object to a derived instance or cache edits.
+                struct Inspector : ON_Brep {
+                    static auto bounds() { return &Inspector::m_bbox; }
+                    static auto solid() { return &Inspector::m_is_solid; }
+                };
+                const auto box = [](const ON_BoundingBox& b) { return py::make_tuple(b.m_min.x,b.m_min.y,b.m_min.z,b.m_max.x,b.m_max.y,b.m_max.z); };
+                d["brep_boxes"] = py::make_tuple(box(brep->*Inspector::bounds()),box(target->*Inspector::bounds()));
+                d["solid_flags"] = py::make_tuple(brep->*Inspector::solid(),target->*Inspector::solid());
+                d["topology"] = py::make_tuple(brep->m_F.Count(),brep->m_E.Count(),brep->m_V.Count(),brep->m_T.Count());
+                d["topology_counts_equal"] = brep->m_F.Count()==target->m_F.Count() && brep->m_E.Count()==target->m_E.Count()
+                    && brep->m_V.Count()==target->m_V.Count() && brep->m_T.Count()==target->m_T.Count() && brep->m_L.Count()==target->m_L.Count();
+                py::dict arrays;
+                arrays["curves2"] = archive_value(brep->m_C2,true)==archive_value(target->m_C2,true);
+                arrays["curves3"] = archive_value(brep->m_C3,true)==archive_value(target->m_C3,true);
+                arrays["surfaces"] = archive_value(brep->m_S,true)==archive_value(target->m_S,true);
+                arrays["vertices"] = archive_value(brep->m_V,true)==archive_value(target->m_V,true);
+                arrays["edges"] = archive_value(brep->m_E,true)==archive_value(target->m_E,true);
+                arrays["trims"] = archive_value(brep->m_T,true)==archive_value(target->m_T,true);
+                arrays["loops"] = archive_value(brep->m_L,true)==archive_value(target->m_L,true);
+                arrays["faces"] = archive_value(brep->m_F,true)==archive_value(target->m_F,true);
+                d["exact_component_arrays_equal"] = arrays;
+                py::list surface_deltas;
+                for(int i=0;i<brep->m_S.Count();++i) {
+                    bool unknown=false;
+                    for(const auto* u=brep->m_S[i]->FirstUserData();u;u=u->Next()) unknown=unknown||u->IsUnknownUserData();
+                    for(const auto* u=target->m_S[i]->FirstUserData();u;u=u->Next()) unknown=unknown||u->IsUnknownUserData();
+                    if(unknown) {
+                        py::dict detail; detail["class"]=brep->m_S[i]->ClassId()->ClassName();
+                        detail["unsupported"]="nested surface unknown userdata; direct exact serializer refuses";
+                        py::list source_data,target_data;
+                        for(const auto* u=brep->m_S[i]->FirstUserData();u;u=u->Next())
+                            source_data.append(py::make_tuple(u->ClassId()->ClassName(),u->IsUnknownUserData(),u->m_userdata_copycount));
+                        for(const auto* u=target->m_S[i]->FirstUserData();u;u=u->Next())
+                            target_data.append(py::make_tuple(u->ClassId()->ClassName(),u->IsUnknownUserData(),u->m_userdata_copycount));
+                        detail["source_userdata"]=source_data; detail["target_userdata"]=target_data;
+                        surface_deltas.append(detail); continue;
+                    }
+                    const auto x=serialize(*brep->m_S[i],true), y=serialize(*target->m_S[i],true);
+                    if(x==y) continue;
+                    py::dict detail;
+                    detail["class"] = brep->m_S[i]->ClassId()->ClassName();
+                    detail["source"] = py::bytes(reinterpret_cast<const char*>(x.data()),x.size());
+                    detail["transferred"] = py::bytes(reinterpret_cast<const char*>(y.data()),y.size());
+                    surface_deltas.append(detail);
+                }
+                d["surface_deltas"] = surface_deltas;
+                bool eval = brep->m_S.Count() == target->m_S.Count();
+                for(int i=0;eval && i<brep->m_S.Count();++i) {
+                    const auto* s=brep->m_S[i]; const auto* t=target->m_S[i];
+                    for(double u : {0.0,0.37,1.0}) for(double v : {0.0,0.61,1.0}) {
+                        const auto p=s->PointAt(s->Domain(0).ParameterAt(u),s->Domain(1).ParameterAt(v));
+                        const auto q=t->PointAt(t->Domain(0).ParameterAt(u),t->Domain(1).ParameterAt(v));
+                        if(p != q) eval=false;
+                    }
+                }
+                d["surface_evaluations_equal"] = eval;
+            } else d["kind"] = "other";
+            out.append(d);
+        }
+        return out.release().ptr();
+    });
+}
+
+extern "C" __attribute__((visibility("default"))) int nwm_test_annotation_transfer() {
+    ON::Begin();
+    ON_DimStyle style(ON_DimStyle::Default);
+    style.SetId(ON_UuidFromString("30000000-0000-0000-0000-000000000001"));
+    style.SetName(L"Public annotation style");
+    style.SetTextHeight(2.5);
+    ON_Text text;
+    if (!text.Create(L"Public exact \u03c0 {\\b bold} text", &style, ON_Plane::World_xy)) return __LINE__;
+    text.SetUserString(L"Public annotation key", L"preserve exact rich text and overrides");
+    const auto before = serialize(text, true);
+    auto copy = materialize<ON_Text>(text);
+    if (copy->DimensionStyleId() != style.Id()) return __LINE__;
+    if (serialize(*copy, true) != before) return __LINE__;
+    if (serialize(text, true) != before) return __LINE__;
+    if (copy->HasDimensionStyleOverrides()) return __LINE__;
+    text.SetTextHeight(&style, 3.75);
+    if (!text.HasDimensionStyleOverrides()) return __LINE__;
+    bool refused = false;
+    try { auto unsupported = materialize<ON_Text>(text); }
+    catch (const std::runtime_error& e) { refused = std::string(e.what()).find("parent-style archive context") != std::string::npos; }
+    if (!refused) return __LINE__;
+    return 0;
+}
+
+// Known unsupported SDK V8 read repair: detect it without waiving any bytes.
+extern "C" __attribute__((visibility("default"))) int nwm_test_brep_read_repair_boundary() {
+    ON::Begin();
+    struct CachedBoxBrep : ON_Brep {
+        void enlarge_cache() { m_bbox = ON_BoundingBox(ON_3dPoint(-10,-20,-30), ON_3dPoint(10,20,30)); }
+    } source;
+    const ON_3dPoint corners[] = {ON_3dPoint(0,0,0),ON_3dPoint(1,0,0),ON_3dPoint(1,2,0),ON_3dPoint(0,2,0),
+        ON_3dPoint(0,0,3),ON_3dPoint(1,0,3),ON_3dPoint(1,2,3),ON_3dPoint(0,2,3)};
+    if (!ON_BrepBox(corners, &source)) return __LINE__;
+    source.enlarge_cache();
+    source.SetUserString(L"Public Brep key", L"must not disappear");
+    const auto before = serialize(source, true);
+    auto copy = materialize<ON_Brep>(source);
+    if (serialize(*copy, true) == before) return __LINE__; // must remain a detectable refusal
+    if (source.m_F.Count()!=copy->m_F.Count() || source.m_E.Count()!=copy->m_E.Count()
+        || source.m_V.Count()!=copy->m_V.Count() || source.m_T.Count()!=copy->m_T.Count()) return __LINE__;
+    for(int i=0;i<source.m_S.Count();++i) for(double u : {0.0,0.37,1.0}) for(double v : {0.0,0.61,1.0}) {
+        const auto* s=source.m_S[i];const auto* t=copy->m_S[i];
+        if(s->PointAt(s->Domain(0).ParameterAt(u),s->Domain(1).ParameterAt(v))
+            !=t->PointAt(t->Domain(0).ParameterAt(u),t->Domain(1).ParameterAt(v))) return __LINE__;
+    }
+    if (serialize(source, true) != before) return __LINE__;
+    return 0;
+}

@@ -52,7 +52,9 @@ def main():
         root = Path(folder)
         shutil.copytree(ROOT / "narwhal3d", root / "narwhal3d",
                         ignore=shutil.ignore_patterns("__pycache__"))
-        for component in ("application-core", "document-core", "document-observer"):
+        # Group snapshots (Undo) plan stable IDs through the installed workflow library
+        # since PR #271, so the isolated application needs it like the real one does.
+        for component in ("application-core", "automation", "document-core", "document-observer"):
             shutil.copytree(ROOT / "artifacts" / component, root / "artifacts" / component)
         (root / "spike").mkdir()
         shutil.copy2(ROOT / "spike/test_join_surface_command.py", root / "spike")

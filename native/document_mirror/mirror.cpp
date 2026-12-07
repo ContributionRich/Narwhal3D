@@ -18,6 +18,7 @@
 // archive throughout: nothing is tessellated, approximated or reconstructed.
 #include "bindings.h"
 #include <pybind11/conduit/pybind11_conduit_v1.h>
+#include <dlfcn.h>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -35,14 +36,16 @@ int nwm_digests(const unsigned char*, size_t, NwmBuffer*);
 int nwm_plan(const unsigned char*, size_t, const unsigned char*, size_t, const unsigned char*, size_t, NwmBuffer*);
 int nwm_uncarried(const unsigned char*, size_t, NwmBuffer*);
 void nwm_free(NwmBuffer);
-int nwm_base64_decode(const unsigned char*, size_t, NwmBuffer*);
 struct NwmCache;
 NwmCache* nwm_cache_new();
 void nwm_cache_free(NwmCache*);
 int nwm_cache_load(NwmCache*, const unsigned char*, size_t, NwmBuffer*);
 int nwm_cache_publish(NwmCache*, const unsigned char*, size_t, const unsigned char*, size_t, const unsigned char*, size_t, NwmBuffer*);
 int nwm_cache_compare(const NwmCache*, const unsigned char*, size_t, const unsigned char*, size_t, const unsigned char*, size_t, NwmBuffer*);
+int nwm_snapshot_index(const unsigned char*, size_t, uint32_t, NwmBuffer*);
 }
+// Ours (static openNURBS): the mirror's own render settings only.
+ON_XMLNode& ON_GetRdkDocNode(const ON_3dmRenderSettings& rs);
 
 namespace {
 constexpr size_t max_stream = 512u * 1024 * 1024;
@@ -160,14 +163,34 @@ Bytes write_copy(const ON_Object& object, std::unique_ptr<ON_Object> copy, bool 
 // Re-create an object in OUR runtime. T::Cast uses our class registry, so success also
 // proves the object did not come from the other openNURBS copy.
 template <class T> std::unique_ptr<T> materialize(const ON_Object& live) {
+    // Standalone annotation reading needs the parent style before it can retain
+    // overrides. Until that context is transferred exactly, refuse rather than let
+    // the SDK discard them (even when a later archive comparison looks equal).
+    if (const auto* annotation = dynamic_cast<const ON_Annotation*>(&live))
+        if (annotation->HasDimensionStyleOverrides())
+            throw std::runtime_error("annotation style overrides require exact parent-style archive context; not mirrored yet");
     const Bytes bytes = serialize(live, false);
     ON_Read3dmBufferArchive archive(bytes.size(), bytes.data(), false, archive_3dm_version, ON::Version());
+    // MEASURED: opennurbs_model_component.cpp Read3dmReferencedComponentIndex
+    // replaces a material reference with the default and drops group-array entries
+    // when no manifest mapping exists. This standalone object archive has no tables:
+    // preserve its original indices, not a full-file reader's reference fixups.
+    // Table ownership/write refusal and exact archive convergence remain independent.
+    archive.SetReferencedComponentIndexMapping(false);
     ON_Object* raw = nullptr;
     const int rc = archive.ReadObject(&raw);
     std::unique_ptr<ON_Object> owned(raw);
     if (rc != 1 || !owned) throw std::runtime_error("mirror archive read failed");
     T* typed = T::Cast(owned.get());
     if (!typed) throw std::runtime_error("mirror archive produced an unexpected class");
+    // The SDK standalone annotation reader substitutes an absent style-table id.
+    // Retain the source reference, not an invented style/table. Preserve overrides;
+    // the full archive convergence check still refuses any other changed payload.
+    if (const auto* source = dynamic_cast<const ON_Annotation*>(&live)) {
+        auto* annotation = ON_Annotation::Cast(owned.get());
+        if (!annotation) throw std::runtime_error("mirror annotation class changed");
+        annotation->SetDimensionStyleIdForExperts(source->DimensionStyleId(), true);
+    }
     owned.release();
     return std::unique_ptr<T>(typed);
 }
@@ -273,7 +296,7 @@ Bytes plugin_data(const ONX_Model_UserData& entry) {
 }
 
 // `document` supplies settings/properties/document strings: the model itself for a mirror,
-// or a model OUR runtime read from rhino3dm's own Encode() bytes for the live document.
+// or a model OUR runtime built from the host-runtime snapshot (host_snapshot) of the live document.
 // `with_document` false omits that record (a partial stream); `only` limits the OBJECT
 // records to those ids (a partial publication stream). Tables are always complete.
 Bytes records(const ONX_Model& model, const ONX_Model* document = nullptr,
@@ -383,9 +406,20 @@ struct Mirror {
 void append_object(ONX_Model& mirror, const Row& row) {
     auto geometry = materialize<ON_Geometry>(*row.geometry);
     auto attributes = materialize<ON_3dmObjectAttributes>(*row.attributes);
-    auto ref = mirror.AddManagedModelGeometryComponent(geometry.get(), attributes.get(), false);
-    if (ref.IsEmpty()) throw std::runtime_error("mirror refused an object");
+    // Same-identity transfer, not a merge: the managed convenience insertion calls
+    // UpdateReferencedComponents, replacing material indices and dropping groups
+    // absent from this discardable model (opennurbs_3dm_attributes.cpp). Keep the
+    // original references; uncarried-table writer refusal remains independent.
+    if (ON_UuidIsNil(attributes->m_uuid))
+        throw std::runtime_error("mirror refused an object without an identity");
+    std::unique_ptr<ON_ModelGeometryComponent> component(ON_ModelGeometryComponent::CreateForExperts(
+        true, geometry.get(), true, attributes.get(), nullptr));
+    if (!component) throw std::runtime_error("mirror refused an object component");
+    // The component now owns both allocations, including on insertion failure.
     geometry.release(); attributes.release();
+    auto ref = mirror.AddModelComponentForExperts(component.get(), true, false, false);
+    if (ref.IsEmpty()) throw std::runtime_error("mirror refused an object");
+    component.release();
 }
 
 std::unique_ptr<ONX_Model> build_model(const ONX_Model& live, const ONX_Model& doc) {
@@ -406,7 +440,15 @@ std::unique_ptr<ONX_Model> build_model(const ONX_Model& live, const ONX_Model& d
         auto layer = materialize<ON_Layer>(*live_layer);
         // MEASURED: the archive does not carry the model index (it reads back unset);
         // the model assigns the next index. A live table with deleted layers has gaps.
-        auto ref = mirror->AddManagedModelComponent(layer.get(), false);
+        // MEASURED: AddManagedModelComponent calls ON_Layer::UpdateReferencedComponents,
+        // which substitutes default materials when their table is not carried. This is
+        // a same-identity copy, not a merge. Keep references intact; do not claim their
+        // target tables are owned. Require contiguous indices before expert insertion.
+        if (live_layer->Index() != static_cast<int>(mirror->ActiveComponentCount(ON_ModelComponent::Type::Layer)))
+            throw std::runtime_error("layer index gaps are not mirrored yet");
+        if (!layer->SetIndex(live_layer->Index()))
+            throw std::runtime_error("mirror cannot preserve a layer index");
+        auto ref = mirror->AddModelComponentForExperts(layer.get(), true, false, false);
         if (ref.IsEmpty()) throw std::runtime_error("mirror refused a layer");
         layer.release();
         if (ref.ModelComponent()->Index() != live_layer->Index())
@@ -457,31 +499,103 @@ Mirror& mirror_of(PyObject* capsule) {
     return *m;
 }
 
+// ------------------------------------------------------------ host-runtime snapshot
 // Document-level state of the live File3dm. MEASURED: our runtime cannot read the live
 // ON_3dmProperties/ON_3dmSettings in place -- their Write copies ON_wStrings, and a copy of
 // the other runtime's empty-string sentinel is freed by ours ("free(): invalid size").
-// So rhino3dm serializes the whole document in ITS runtime (File3dm.Encode) and our
-// runtime reads back only the properties, settings and user tables from those bytes.
-std::unique_ptr<ONX_Model> document_state(PyObject* file) {
-    (void)live_model(file);                 // the same type admission as every live read
-    py::object encoded = py::reinterpret_borrow<py::object>(file).attr("Encode")();
-    const std::string text = py::cast<std::string>(encoded);
-    Owned raw;
-    if (nwm_base64_decode(reinterpret_cast<const unsigned char*>(text.data()), text.size(), &raw.b) != 0)
-        throw std::runtime_error("rhino3dm Encode output refused: " + raw.text());
-    ON_Read3dmBufferArchive archive(raw.b.len, raw.b.ptr, false, 0, 0);
+// And rhino3dm's File3dm.Encode (ONX_Model::Write, the save path) MUTATES a never-saved
+// document: UpdateRDKUserData appends an RDK user-data entry and NewRevision stamps the
+// revision history. So the HOST serializes that state with its own CONST writers, through
+// the one supported entry point the Narwhal-patched rhino3dm exports
+// (rhino3dm_patches/document_snapshot.patch, ABI v1). The host owns its buffer and frees it;
+// we copy the bytes in the sink, Rust admits the framing (src/snapshot.rs), and our runtime
+// reads each section with its own Read. A stock rhino3dm has no such entry point and is
+// refused by name: nothing falls back to Encode.
+constexpr const char* snapshot_symbol = "narwhal_rhino3dm_document_snapshot_v1";
+using SnapshotSink = int (*)(void*, const unsigned char*, size_t);
+using SnapshotEntry = int (*)(PyObject*, SnapshotSink, void*);
+
+// The entry point of the image that owns the live document's own vtables.
+SnapshotEntry snapshot_entry(const ON_Object& host_object) {
+    Dl_info info{};
+    const void* vtable = *reinterpret_cast<const void* const*>(&host_object);
+    if (!dladdr(vtable, &info) || !info.dli_fbase || !info.dli_fname)
+        throw std::runtime_error("host snapshot refused: the document's runtime image is unknown");
+    Dl_info self{};
+    if (dladdr(reinterpret_cast<const void*>(&snapshot_entry), &self) && self.dli_fbase == info.dli_fbase)
+        throw std::runtime_error("host snapshot refused: the document belongs to this module's runtime");
+    void* image = dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD);   // already loaded: no new code
+    if (!image) throw std::runtime_error("host snapshot refused: the rhino3dm host image cannot be opened");
+    void* entry = dlsym(image, snapshot_symbol);
+    dlclose(image);                                                // balances RTLD_NOLOAD; stays mapped
+    Dl_info owner{};
+    if (!entry || !dladdr(entry, &owner) || owner.dli_fbase != info.dli_fbase)
+        throw std::runtime_error(std::string("host snapshot refused: rhino3dm exports no ") + snapshot_symbol
+                                 + " (a stock build; the Narwhal-patched rhino3dm is required)");
+    return reinterpret_cast<SnapshotEntry>(entry);
+}
+
+const char* snapshot_error(int code) {
+    switch (code) {
+        case -1: return "bad arguments";
+        case -2: return "GIL not held";
+        case -3: return "not a File3dm of the host";
+        case -4: return "a host writer failed";
+        case -5: return "unknown document user data is not mirrored yet";
+        case -6: return "the copy sink refused";
+        case -7: return "host exception";
+        case -8: return "a section exceeds the limit";
+        default: return "unknown error";
+    }
+}
+
+std::unique_ptr<ONX_Model> host_snapshot(PyObject* file, const ONX_Model& live) {
+    const SnapshotEntry entry = snapshot_entry(live.m_settings.m_RenderSettings);
+    Bytes raw;
+    const int code = entry(file, [](void* ctx, const unsigned char* data, size_t size) -> int {
+        try {
+            if (size > max_stream || (size && !data)) return 1;
+            static_cast<Bytes*>(ctx)->assign(data, data + size);
+            return 0;
+        } catch (...) { return 1; }
+    }, &raw);
+    if (code != 0) throw std::runtime_error(std::string("host snapshot failed: ") + snapshot_error(code));
+    Owned index;
+    if (nwm_snapshot_index(raw.data(), raw.size(), static_cast<uint32_t>(sizeof(wchar_t)), &index.b) != 0)
+        throw std::runtime_error(index.text());
     auto doc = std::make_unique<ONX_Model>();
-    const unsigned int tables = static_cast<unsigned int>(ON_3dmArchiveTableType::properties_table)
-        | static_cast<unsigned int>(ON_3dmArchiveTableType::settings_table)
-        // MEASURED: without its layer table, ONX_Model::Read adds a default layer with a
-        // FRESH id and makes it current, so the settings would differ on every read.
-        | static_cast<unsigned int>(ON_3dmArchiveTableType::layer_table)
-        | static_cast<unsigned int>(ON_3dmArchiveTableType::user_table);
-    ON_wString log_text;
-    ON_TextLog log(log_text);
-    if (!doc->Read(archive, tables, 0, &log))
-        throw std::runtime_error("document state read failed: " + log_string(log_text));
+    for (size_t at = 0; at + 20 <= index.b.len; at += 20) {
+        uint32_t tag; uint64_t offset, size;
+        std::memcpy(&tag, index.b.ptr + at, 4);
+        std::memcpy(&offset, index.b.ptr + at + 4, 8);
+        std::memcpy(&size, index.b.ptr + at + 12, 8);
+        const Bytes section(raw.begin() + offset, raw.begin() + offset + size);
+        switch (tag) {
+            case 1: read_value(doc->m_properties, section); break;
+            case 2: read_value(doc->m_settings, section); break;
+            case 3: {
+                ON_UserStringList strings;
+                read_value(strings, section);
+                for (int i = 0; i < strings.m_e.Count(); ++i)
+                    if (!doc->SetDocumentUserString(strings.m_e[i].m_key, strings.m_e[i].m_string_value))
+                        throw std::runtime_error("mirror refused a document user string");
+                break;
+            }
+            case 4: {
+                std::vector<wchar_t> xml(size / sizeof(wchar_t) + 1, L'\0');
+                if (size) std::memcpy(xml.data(), section.data(), size);
+                if (ON_XMLNode::ReadError == ON_GetRdkDocNode(doc->m_settings.m_RenderSettings).ReadFromStream(xml.data(), false, true))
+                    throw std::runtime_error("host RDK document XML refused");
+                break;
+            }
+            default: throw std::runtime_error("host snapshot section unknown");
+        }
+    }
     return doc;
+}
+
+std::unique_ptr<ONX_Model> document_state(PyObject* file) {
+    return host_snapshot(file, live_model(file));
 }
 
 const ONX_Model& source_model(PyObject* obj) {
@@ -540,7 +654,7 @@ void load_cache(Mirror& m, const ONX_Model& mirror) {
 
 // Cheap fingerprint of the live document state that the incremental check cannot see
 // without encoding the whole document: rhino3dm's OWN accessors (safe), never our runtime
-// on its memory. A change triggers the full document-state (Encode) comparison.
+// on its memory. A change triggers the full document-state (host snapshot) comparison.
 // MEASURED limit: settings/properties NOT exposed here (views, render, grid, notes...)
 // are verified only by a full check.
 std::string fingerprint(PyObject* file) {
@@ -627,7 +741,7 @@ PyObject* verify(PyObject*, PyObject* args) {
 //   + witness   -- the observer's NWOBS01 bytes taken at this publication: every object's
 //                  name/geometry/attributes vs the cache, still without serializing;
 //   full        -- every `full_period` publications or on request: everything, incl. the
-//                  document state via rhino3dm's Encode (the original stage-1 compare).
+//                  document state via the host-runtime snapshot (the original stage-1 compare).
 // The document record (settings/properties/strings) is compared incrementally only when the
 // cheap fingerprint changed.
 PyObject* publish(PyObject*, PyObject* args, PyObject* kwargs) {
@@ -789,6 +903,17 @@ PyObject* record_stream(PyObject*, PyObject* obj) {
     });
 }
 
+// Test/diagnostic: the RDK document XML a mirror (or a live document's snapshot) carries.
+PyObject* document_xml(PyObject*, PyObject* obj) {
+    return guard([&]() -> PyObject* {
+        std::unique_ptr<ONX_Model> snapshot;
+        const ONX_Model& model = PyCapsule_IsValid(obj, capsule_name) ? source_model(obj) : *(snapshot = document_state(obj));
+        const ON_wString xml = ON_GetRdkDocNode(model.m_settings.m_RenderSettings).String();
+        const ON_String text(xml);
+        return PyUnicode_FromStringAndSize(text.Array() ? text.Array() : "", text.Length());
+    });
+}
+
 // NWOBS01-layout witness of either side, for byte-parity with the qualified observer.
 PyObject* witness(PyObject*, PyObject* obj) {
     return guard([&]() -> PyObject* {
@@ -897,6 +1022,7 @@ PyMethodDef methods[] = {
     {"set_full_check_period", set_full_check_period, METH_VARARGS, "Publications between automatic full checks (0 = never)."},
     {"digests", digests, METH_O, "Per-record semantic SHA-256 digests of a File3dm or a mirror."},
     {"records", record_stream, METH_O, "Test/diagnostic: canonical NWMRC01 record stream."},
+    {"document_xml", document_xml, METH_O, "Test/diagnostic: the RDK document XML of a mirror or a live snapshot."},
     {"witness", witness, METH_O, "Test/diagnostic: NWOBS01-layout comparison witness."},
     {"isolation", isolation, METH_O, "Test/diagnostic: objects recognized by this module's class registry."},
     {"stats", stats, METH_O, "Mirror generation/rebuild/publication counters."},

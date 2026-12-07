@@ -206,7 +206,8 @@ class HarnessTests(unittest.TestCase):
                     'bin/cargo', 'bin/rustc', 'bin/cc', 'scripts/bootstrap_dev_linux.sh',
                     'scripts/build_blender_linux.sh', 'scripts/source_tools.sh', 'uishot.sh', 'spike/startup_layout_gui.sh',
                     'native/document_adapter/build.sh', 'native/document_adapter/mutate.sh',
-                    'native/document_mirror/mutate.sh', 'native/document_mirror/mutate_hooks.sh'):
+                    'native/document_mirror/mutate.sh', 'native/document_mirror/mutate_hooks.sh',
+                    'rhino3dm_patches/build_rhino3dm.sh', 'rhino3dm_patches/mutate.sh'):
             path = self.root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(self.runtime_fixture, path)
@@ -362,9 +363,55 @@ class HarnessTests(unittest.TestCase):
             ('-B', 'spike/test_document_registry_model.py', '--mutations'),
             ('-B', 'spike/test_ai_v9_races.py', '--mutations'),
         }
+        # In-memory (patch/exec) mutation suites added by PRs #267 and #270; exact argument shapes.
+        library = str(self.root / 'native/automation_core/target/debug/libnarwhal_automation.so')
+        observer = self.root / 'artifacts/document-observer/linux-x86_64'
+        isolated_mutations |= {
+            ('spike/test_ai_http_cancel_native.py', '--library', library, '--mutations'),
+            ('spike/test_ai_verify_geometry.py', '--library', library,
+             '--observer-library', str(observer / '_narwhal_document_observer.so'),
+             '--observer-receipt', str(observer / 'build.json'), '--mutations'),
+        }
+        compact = [args for args in commands
+                   if args[:1] == ['spike/test_ai_verify_geometry.py'] and '--compact' in args]
+        self.assertEqual(len(compact), 1)
+        scratch = Path(compact[0][compact[0].index('--large-fixture') + 1]).parent.parent
+        # run_tests.sh moves per-run scratch out of a project-local TMPDIR into /var/tmp.
+        self.assertEqual(scratch.parent, Path('/var/tmp'))
+        self.assertTrue(scratch.name.startswith('narwhal-run-'))
+        qualified = scratch / 'compact-observer/qualification/qualify-fixture'
+        isolated_mutations.add((
+            'spike/test_ai_verify_geometry.py', '--library', library,
+            '--observer-library', str(qualified / 'control/_narwhal_document_observer.so'),
+            '--observer-receipt', str(qualified / 'receipt.json'), '--compact',
+            '--large-fixture', str(scratch / 'compact-observer/large.3dm'), '--mutations'))
+        # The mirror block qualifies an observer against the installed snapshot SDK inside its
+        # disposable application copy (scratch-only staging); exact argument shape.
+        work, include = Path('/var/tmp/nw-document-observer'), self.root / 'tools/blender-src/lib/linux_x64/python/include/python3.13'
+        isolated_mutations.add((
+            '-B', str(scratch / 'mirror-app/native/document_observer/qualify.py'),
+            '--sdist', str(work / 'rhino3dm-8.35.0.tar.gz'), '--source-tree', str(work / 'rhino3dm-8.35.0'),
+            '--pic-build', str(work / 'on-observe-pic'), '--python', str(self.root / 'tools/blender-patched/5.2/python/bin/python3.13'),
+            '--python-include', str(include), '--rust-check', str(work / 'target/debug/examples/observation_check'),
+            '--core', str(self.root / 'artifacts/application-core/linux-x86_64/libnarwhal_application_core.so'),
+            '--output-root', str(scratch / 'document-mirror/observer-qualification'), '--mutations', '--stage-dev'))
         for args in commands:
             if '--mutations' in args:
                 self.assertIn(tuple(args), isolated_mutations | driver_commands)
+        # Every mirror host mode runs under the installer-made snapshot SDK, never stock.
+        sdk = str(scratch / 'snapshot-sdk')
+        install = [i for i, args in enumerate(commands) if 'snapshot-package' in args and 'install' in args]
+        self.assertEqual(len(install), 1)
+        self.assertEqual(commands[install[0]][-3:], [str(scratch / 'rhino3dm'), sdk,
+                                                    str(self.root / 'tools/blender-patched/5.2/python/bin/python3.13')])
+        hosts = [(i, row) for i, row in enumerate(rows) if 'spike/test_native_document_mirror_host.py' in row['args']]
+        self.assertEqual(len(hosts), 4)
+        for i, row in hosts:
+            self.assertGreater(i, install[0])
+            self.assertIn('--python-use-system-env', row['args'])
+            self.assertEqual(row['env']['PYTHONPATH'].split(os.pathsep)[0], sdk)
+            self.assertEqual(row['env']['NARWHAL_MIRROR_TEST_SDK'], sdk)
+            self.assertEqual(row['env']['NARWHAL_MIRROR_TEST_ROOT'], str(scratch / 'mirror-app'))
         self.assertEqual(self.staged.read_text(), 'preserve the staged product server')
         source = (self.root / 'run_tests.sh').read_text()
         self.assertIn('timeout --kill-after=5s 180s cargo', source)

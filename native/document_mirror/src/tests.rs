@@ -467,3 +467,191 @@ fn cache_c_abi_round_trip() {
     assert_eq!((code, report), (1, format!("object {B} field geometry differs").into_bytes()));
     unsafe { nwm_cache_free(handle) };
 }
+
+// ------------------------------------------------- patched-host document snapshot (ABI v1)
+
+fn snapshot_bytes(sections: &[(u32, &[u8])]) -> Vec<u8> {
+    let mut out = b"NWDSNAP1".to_vec();
+    for v in [1u32, 4, 80, sections.len() as u32] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    for (tag, bytes) in sections {
+        out.extend_from_slice(&tag.to_le_bytes());
+        out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        out.extend_from_slice(bytes);
+    }
+    out
+}
+
+const XML: &[u8] = b"<\0\0\0x\0\0\0>\0\0\0"; // three 4-byte wchar_t
+
+#[test]
+fn snapshot_index_admits_the_canonical_layout() {
+    let bytes = snapshot_bytes(&[
+        (1, b"props"),
+        (2, b"settings"),
+        (3, b"strings-a"),
+        (3, b"strings-b"),
+        (4, XML),
+    ]);
+    let sections = snapshot::index(&bytes, 4).unwrap();
+    let tags: Vec<u32> = sections.iter().map(|s| s.tag).collect();
+    assert_eq!(tags, [1, 2, 3, 3, 4]);
+    let s = sections[1];
+    assert_eq!(
+        &bytes[s.offset as usize..(s.offset + s.len) as usize],
+        b"settings"
+    );
+    // optional sections may be absent
+    assert_eq!(
+        snapshot::index(&snapshot_bytes(&[(1, b"p"), (2, b"s")]), 4)
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn snapshot_index_refuses_an_incomplete_snapshot_by_name() {
+    let no_settings = snapshot_bytes(&[(1, b"props"), (3, b"strings")]);
+    assert_eq!(
+        snapshot::index(&no_settings, 4).unwrap_err(),
+        "host snapshot refused: document strings section out of order"
+    );
+    let only_props = snapshot_bytes(&[(1, b"props")]);
+    assert_eq!(
+        snapshot::index(&only_props, 4).unwrap_err(),
+        "host snapshot refused: no settings section"
+    );
+    let no_props = snapshot_bytes(&[(2, b"settings")]);
+    assert_eq!(
+        snapshot::index(&no_props, 4).unwrap_err(),
+        "host snapshot refused: settings section out of order"
+    );
+    let twice = snapshot_bytes(&[(1, b"p"), (2, b"s"), (2, b"s")]);
+    assert_eq!(
+        snapshot::index(&twice, 4).unwrap_err(),
+        "host snapshot refused: settings section out of order"
+    );
+    let two_xml = snapshot_bytes(&[(1, b"p"), (2, b"s"), (4, XML), (4, XML)]);
+    assert_eq!(
+        snapshot::index(&two_xml, 4).unwrap_err(),
+        "host snapshot refused: RDK document XML section out of order"
+    );
+}
+
+#[test]
+fn snapshot_index_refuses_malformed_framing() {
+    let good = snapshot_bytes(&[(1, b"p"), (2, b"s"), (4, XML)]);
+    assert!(snapshot::index(&good, 4).is_ok());
+    let mut bad = good.clone();
+    bad[0] = b'X';
+    assert_eq!(
+        snapshot::index(&bad, 4).unwrap_err(),
+        "host snapshot refused: not an NWDSNAP1 snapshot"
+    );
+    let mut bad = good.clone();
+    bad[8] = 2;
+    assert_eq!(
+        snapshot::index(&bad, 4).unwrap_err(),
+        "host snapshot refused: unsupported snapshot version 2"
+    );
+    assert_eq!(
+        snapshot::index(&good, 2).unwrap_err(),
+        "host snapshot refused: host wchar_t is 4 bytes, ours 2"
+    );
+    let mut bad = good.clone();
+    bad[16] = 70;
+    assert_eq!(
+        snapshot::index(&bad, 4).unwrap_err(),
+        "host snapshot refused: archive version 70, expected 80"
+    );
+    let mut bad = good.clone();
+    bad.push(0);
+    assert_eq!(
+        snapshot::index(&bad, 4).unwrap_err(),
+        "host snapshot refused: trailing bytes after the last section"
+    );
+    let bad = &good[..good.len() - 1];
+    assert_eq!(
+        snapshot::index(bad, 4).unwrap_err(),
+        "host snapshot refused: truncated RDK document XML section"
+    );
+    let unknown = snapshot_bytes(&[(1, b"p"), (2, b"s"), (5, b"x")]);
+    assert_eq!(
+        snapshot::index(&unknown, 4).unwrap_err(),
+        "host snapshot refused: unknown section tag 5"
+    );
+    let ragged = snapshot_bytes(&[(1, b"p"), (2, b"s"), (4, b"<\0\0")]);
+    assert_eq!(
+        snapshot::index(&ragged, 4).unwrap_err(),
+        "host snapshot refused: RDK document XML is not whole characters"
+    );
+    let mut short = snapshot_bytes(&[(1, b"p"), (2, b"s")]);
+    short[20] = 3; // claims a third section that is not there
+    assert_eq!(
+        snapshot::index(&short, 4).unwrap_err(),
+        "host snapshot refused: truncated section header"
+    );
+}
+
+#[test]
+fn snapshot_index_c_abi() {
+    let bytes = snapshot_bytes(&[(1, b"props"), (2, b"settings")]);
+    let mut out = NwmBuffer {
+        ptr: std::ptr::null_mut(),
+        len: 0,
+    };
+    assert_eq!(
+        unsafe { nwm_snapshot_index(bytes.as_ptr(), bytes.len(), 4, &mut out) },
+        0
+    );
+    let payload = unsafe { std::slice::from_raw_parts(out.ptr, out.len) }.to_vec();
+    unsafe { nwm_free(out) };
+    assert_eq!(
+        payload,
+        snapshot::encode(&snapshot::index(&bytes, 4).unwrap())
+    );
+    assert_eq!(payload.len(), 2 * 20);
+    assert_eq!(
+        u64::from_le_bytes(payload[24..32].try_into().unwrap()),
+        24 + 12 + 5 + 12
+    );
+    let mut out = NwmBuffer {
+        ptr: std::ptr::null_mut(),
+        len: 0,
+    };
+    assert_eq!(
+        unsafe { nwm_snapshot_index(bytes.as_ptr(), bytes.len() - 1, 4, &mut out) },
+        -1
+    );
+    let error = String::from_utf8(unsafe { std::slice::from_raw_parts(out.ptr, out.len) }.to_vec())
+        .unwrap();
+    unsafe { nwm_free(out) };
+    assert_eq!(error, "host snapshot refused: truncated settings section");
+}
+
+// Runtime file reads keep copied mutation crates independent of the checkout layout.
+#[test]
+#[ignore = "requires explicit NARWHAL_MIRROR_SOURCE_ROOT for packaging/loader pin admission"]
+fn snapshot_host_pin_matches_reviewed_packaging() {
+    let root = std::path::PathBuf::from(std::env::var("NARWHAL_MIRROR_SOURCE_ROOT").unwrap());
+    let pins =
+        std::fs::read_to_string(root.join("packaging/linux-x86_64-snapshot-sdk.json")).unwrap();
+    let loader = std::fs::read_to_string(root.join("narwhal3d/native_document_mirror.py")).unwrap();
+    let host = pins
+        .split("\"module_sha256\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .nth(1)
+        .unwrap();
+    assert_eq!(
+        host,
+        "6a6f8e6df1e62a1ff77275ba74b53a4113a55ed23e697404b8e1f29dbb1df98f"
+    );
+    assert!(
+        loader.contains(&format!("_HOSTS = {{\"linux-x86_64\": \"{host}\"}}")),
+        "mirror admission must pin the reviewed final SDK, not the old snapshot or stock"
+    );
+}

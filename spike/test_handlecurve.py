@@ -340,16 +340,19 @@ if "--plan-only" not in sys.argv:
         check(jl.DistanceTo(jr) < 1e-5, "Sharp curve retains C1 continuity at interior anchor")
 
     # Sharp on degenerate closing span refuses non-terminatingly and preserves picks.
+    # The degenerate (anchor == handle == first anchor) pair follows a real span: if it were the
+    # SECOND anchor, the recovered curve would pass back through its start one third of the way
+    # along and openNURBS IsClosed (which samples interior points) could never report it closed.
     cmd_deg = commands.HandleCurveCmd()
     ctx_deg = Ctx()
     cmd_deg.begin(ctx_deg)
-    for pt in ("0,0,0", "1,0,0", "0,0,0", "0,0,0"):
+    for pt in ("0,0,0", "1,0,0", "3,0,0", "4,-1,0", "0,0,0", "0,0,0"):
         cmd_deg.feed(pt, ctx_deg)
     m_deg, d_deg = cmd_deg.feed("Sharp", ctx_deg)
-    check(not d_deg and "degenerate" in m_deg and len(cmd_deg.args) == 4 and not ctx_deg.made,
+    check(not d_deg and "degenerate" in m_deg and len(cmd_deg.args) == 6 and not ctx_deg.made,
           f"Sharp double-degenerate span refuses non-terminatingly and preserves picks: {m_deg!r}")
-    cmd_deg.feed("3,0,0", ctx_deg)
-    cmd_deg.feed("4,-1,0", ctx_deg)
+    cmd_deg.feed("2,-2,0", ctx_deg)
+    cmd_deg.feed("1,-2,0", ctx_deg)
     m_rec, d_rec = cmd_deg.feed("Sharp", ctx_deg)
     check(d_rec and len(ctx_deg.made) == 1 and ctx_deg.made[0].IsClosed,
           f"session recovers after degenerate Sharp refusal and commits after adding another pair: {m_rec!r}")

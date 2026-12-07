@@ -293,7 +293,9 @@ host `1b59225812361ffd89e48eb1caf64a9f505aa1613da2058479b0b766fa976ce7`:
 `narwhal3d/model.py` captures `SDK_ORIGINALS` before `_install_watch` wraps rhino3dm.
 `narwhal3d/native_document_adapter.py` loads the extension only when
 `NARWHAL_DOCUMENT_ADAPTER` names a built library. It checks the pinned rhino3dm host hash
-and opens the adapter against the application core `native_command` already loaded. When
+(the stock baseline; the Linux snapshot SDK only when the installer's
+`.narwhal-sdk-source.json` beside the imported SDK selects it, validated as the observer
+does -- a drifted marker is refused by name, never treated as stock) and opens the adapter against the application core `native_command` already loaded. When
 the adapter is enabled, `PointCmd._apply_native` takes the Undo capture (Python), calls
 `apply_create_point`, then creates the display object and selection record (Python).
 `DeleteCmd`, the four visibility commands and `MoveCmd` share `commands._NativeEffectCommand`.

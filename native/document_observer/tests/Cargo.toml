@@ -1,0 +1,8 @@
+[package]
+name = "compact-observer-check"
+version = "0.1.0"
+edition = "2024"
+publish = false
+[dependencies]
+narwhal-application-core = { path = "../../application_core" }
+sha2 = "=0.10.9"

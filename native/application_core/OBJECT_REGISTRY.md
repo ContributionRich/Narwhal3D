@@ -239,3 +239,57 @@ records absolute p50/p95, memory and FFI traffic; it does not claim a whole-app 
 Still outstanding at this checkpoint: remaining integrated command/GUI/package gates,
 frozen final product validation and audited publication. The previous published
 integration gate must not be repeated merely to establish this baseline.
+
+## Compact witness transport v1 (decoder foundation, not host production)
+
+`NWWIT01\0` is an explicitly versioned alternative to `NWOBS01\0` for
+prepare/check/commit/capture. All integers are unsigned little-endian. Header:
+8-byte magic, u32 fingerprint scheme (1), u32 flags (0), u32 row count.
+Each row: canonical non-nil 36-byte UUID, u32 UTF-8 name byte length, name,
+u64 canonical geometry byte length, u64 canonical attributes byte length,
+32 raw digest bytes. Scheme 1 is SHA256(LE64(geometry length) || canonical
+geometry || canonical attributes), exactly the existing recovered fingerprint.
+Lengths must be nonzero and their sum must fit u64. They describe source bytes,
+not transport allocations; compact lengths may exceed 16 MiB. Names retain the
+4096-byte cap, rows 100000, transport 128 MiB. Full archive fields retain their
+16 MiB caps. Unknown scheme/flags, duplicate IDs, invalid names/UUIDs, truncation,
+overflow and trailing data refuse before publication. Index transport is unchanged.
+
+Both transports normalize to the same immutable name/lengths/digest witness;
+there is no geometry reconstruction, independent geometry store or Undo history.
+Digest correctness is a trusted producer obligation, not something the compact
+decoder can verify. C++ production is NOT implemented here: a future producer
+must hash final canonical bytes from a seekable/backpatch-safe spool, not naive
+SHA updates during writes. This decoder alone does not fix end-to-end >16 MiB.
+
+## Read-only verification witness
+
+`narwhal_object_registry_observe` also accepts `verification_witness` with the
+existing `owner`, expected `revision`, one input `id`, `units`, `tolerance` and
+lowercase hexadecimal `master` bytes (empty for a non-master input). It requires
+fresh full NWOBS01 or compact NWWIT01 data, valid current owner/epoch, no pending transaction and the
+input UUID present in that observation. Invalid/closed owners, stale epochs,
+index-only data and absent inputs refuse. No registry state, dirty marks, payload
+keys, snapshots or Undo records are changed.
+
+Rust returns `revision_token: docobs:<owner>:<revision>:<sha256>`, framed over the
+owner/epoch, input UUID, units/tolerance, ordered canonical object names/lengths/fingerprints
+and exact input-master bytes. This is an **input-scoped observation witness**, not
+full-document or selection/topology authority: other objects' external masters,
+layers/material tables and unrelated document settings are not certified. No new
+revision counter, cache or history exists. The host obtains fresh observations
+before and after measurement. It uses existing OCCT binary serialization without
+triangles and normalizes only analysis-cache flags on a decoded private copy,
+never the live master. Missing masters/proxies cannot become exact measurements.
+
+Bounds reuse the existing 128 MiB/100,000-object decoder admission. Full NWOBS01
+archive fields retain 16 MiB caps; compact source lengths retain their existing
+checked-u64 contract and may exceed 16 MiB. Both forms yield the same witness.
+Lengths are framed alongside the fingerprint, matching native record identity.
+The JSON header parser retains exact tolerance doubles with float_roundtrip; a
+wire round trip must not change the witness for the same input tolerance.
+An input master is limited to 8 MiB binary (16 MiB hex); the existing header bound
+is 32 MiB. SDK serialization allocates its output before that size can be checked;
+no additional unbounded master copies/hex encoding are made after refusal.
+Required Python is limited to SDK extraction/extension/FFI and opaque lifetimes;
+Rust owns witness admission, identity/framing/hash and claim/receipt policy.

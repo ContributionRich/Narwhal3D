@@ -11,11 +11,10 @@ for THIS source, the pinned rhino3dm host and this Python ABI. Nothing here buil
 searches scratch or falls back. rhino3dm stays the authority: a mirror failure never
 breaks the user's edit; the mirror is dropped and the reason recorded (``status``).
 
-DECLARED LIVE SIDE EFFECT (provisional; blocks default-on): to read document-level state
-safely the mirror calls rhino3dm's own ``File3dm.Encode`` (its save path) at build, full
-checks and fingerprint changes. On a NEVER-SAVED document that adds one RDK user-data entry
-and initializes the revision history, as its first save would; on a saved document nothing
-observable changes. MEASURED and tested; see native/document_mirror/README.md.
+No live side effect: document-level state is read through the read-only snapshot entry point
+of the Narwhal-patched rhino3dm (rhino3dm_patches/document_snapshot.patch), never by its
+mutating ``File3dm.Encode``. A stock rhino3dm is refused. MEASURED and tested; see
+native/document_mirror/README.md.
 """
 from __future__ import annotations
 
@@ -32,10 +31,11 @@ from pathlib import Path
 ENV = "NARWHAL_DOCUMENT_MIRROR"
 _MODULE = "_narwhal_document_mirror"
 _RECEIPT_FORMAT = "narwhal-document-mirror-receipt-1"
-# MEASURED: the pinned rhino3dm 8.35.0 cp313 manylinux host extension (the same pin as
-# native_document_observer._HOSTS['linux-x86_64']). Other platforms are not qualified.
-_HOSTS = {"linux-x86_64": "d5fed4447838a0645bfc82cf6ccc684e1c6ca6d4568533e044adf9754de169d4"}
-_SOURCES = ("mirror.cpp", "src/lib.rs", "Cargo.toml", "Cargo.lock")
+# MEASURED: the Narwhal-patched rhino3dm 8.35.0 cp313 linux-x86_64 host extension
+# (rhino3dm_patches/build_rhino3dm.sh with document_snapshot.patch; the stock wheel,
+# d5fed444...69d4, exports no snapshot entry point). Other platforms are not qualified.
+_HOSTS = {"linux-x86_64": "6a6f8e6df1e62a1ff77275ba74b53a4113a55ed23e697404b8e1f29dbb1df98f"}
+_SOURCES = ("mirror.cpp", "src/lib.rs", "src/snapshot.rs", "Cargo.toml", "Cargo.lock")
 _MIN_MUTANTS = 11
 _LOCK = threading.Lock()
 _loaded: dict[str, object] = {}
@@ -151,7 +151,9 @@ def event(model, name):
     try:
         module = load()
         file = model.file
-        if state.mirror is None or state.file is not file or name in ("new", "replaced", "backing_replaced"):
+        # "saved": rhino3dm's own save changed document state (a first save stamps the
+        # revision history), so the document is re-read as a whole -- not a mismatch.
+        if state.mirror is None or state.file is not file or name in ("new", "replaced", "backing_replaced", "saved"):
             state.mirror, state.file = None, None
             state.mirror, state.file = module.build(file), file
         else:

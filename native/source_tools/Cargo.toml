@@ -26,3 +26,11 @@ inherits = "dev"
 opt-level = 0
 debug = 0
 incremental = true
+
+[[bin]]
+name = "snapshot-provenance"
+path = "src/snapshot_provenance.rs"
+
+[[bin]]
+name = "snapshot-package"
+path = "src/snapshot_package.rs"

@@ -76,5 +76,7 @@
       "id": "optional-converters",
       "reason": "Optional converter runtimes are not part of the initial public source release."
     }
-  ]
+  ],
+  "sdk_source": "stock-unpatched-baseline",
+  "sdk_module_sha256": "d5fed4447838a0645bfc82cf6ccc684e1c6ca6d4568533e044adf9754de169d4"
 }

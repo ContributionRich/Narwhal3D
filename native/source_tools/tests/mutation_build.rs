@@ -112,3 +112,53 @@ fn backdated_pristine_mutant_and_restoration_compile_actual_source() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+// Keep repository-relative include paths intact without copying unrelated payloads.
+pub const COMPILE_INPUTS: &[&str] = &[
+    "packaging/linux-x86_64.lock.json",
+    "packaging/linux-x86_64-snapshot-sdk.json",
+    "blender_patches/narwhal3d_window_icons.json",
+    "scripts/bootstrap_dev_linux.sh",
+    "rhino3dm_patches/build_rhino3dm.sh",
+];
+
+pub fn copy_compile_inputs(original: &Path, scratch: &Path) {
+    let root = original.parent().unwrap().parent().unwrap();
+    for relative in COMPILE_INPUTS {
+        let source = root.join(relative);
+        let destination = scratch.join(relative);
+        // Reject symlinks in every component, not just at the leaf.
+        let mut component = root.to_path_buf();
+        for part in Path::new(relative).components() {
+            assert!(matches!(part, std::path::Component::Normal(_)));
+            component.push(part);
+            assert!(
+                !component.is_symlink(),
+                "compile input symlink: {component:?}"
+            );
+        }
+        assert!(source.is_file(), "missing compile input: {source:?}");
+        std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        assert!(
+            !destination.exists(),
+            "do not overwrite mutation input: {destination:?}"
+        );
+        std::fs::copy(source, destination).unwrap();
+    }
+    assert_compile_inputs(original, scratch);
+}
+
+pub fn assert_compile_inputs(original: &Path, scratch: &Path) {
+    let root = original.parent().unwrap().parent().unwrap();
+    for relative in COMPILE_INPUTS {
+        assert!(
+            scratch.join(relative).is_file(),
+            "missing copied compile input: {relative}"
+        );
+        assert_eq!(
+            std::fs::read(scratch.join(relative)).unwrap(),
+            std::fs::read(root.join(relative)).unwrap(),
+            "compile input differs: {relative}"
+        );
+    }
+}

@@ -210,6 +210,15 @@ pub(crate) struct PublishBind {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ObservationRequest {
+    /// Read-only exact-input witness, not a new revision or history owner.
+    VerificationWitness {
+        owner: u64,
+        revision: u64,
+        id: String,
+        units: String,
+        tolerance: f64,
+        master: String,
+    },
     Prepare {
         owner: u64,
         revision: u64,
@@ -442,6 +451,67 @@ impl Registry {
     pub(crate) fn observe(&mut self, request: ObservationRequest, data: &[u8]) -> Result<Value> {
         use crate::observation::decode;
         match request {
+            ObservationRequest::VerificationWitness {
+                owner,
+                revision,
+                id,
+                units,
+                tolerance,
+                master,
+            } => {
+                use sha2::{Digest, Sha256};
+                uuid(&id)?;
+                let current = self.owner(owner)?;
+                current.readable()?;
+                if current.ticket.is_some() {
+                    return Err("transaction_pending");
+                }
+                if current.revision != revision {
+                    return Err("stale_revision");
+                }
+                if !tolerance.is_finite()
+                    || tolerance <= 0.0
+                    || units.is_empty()
+                    || units.len() > 64
+                    || units.chars().any(char::is_control)
+                    || master.len() > 16 * 1024 * 1024
+                    || !master
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                    || master.len() % 2 != 0
+                {
+                    return Err("invalid_verification_witness");
+                }
+                let objects = decode(data)?;
+                if !objects.iter().any(|row| row.id == id) {
+                    return Err("missing_input_id");
+                }
+                // Canonical observer archives, never File3dm.Encode. Reuse the exact
+                // per-record fingerprint contract; include order and all membership.
+                let mut hash = Sha256::new();
+                hash.update(b"narwhal-verification-witness-v1\0");
+                hash.update(owner.to_le_bytes());
+                hash.update(revision.to_le_bytes());
+                hash.update(id.as_bytes());
+                hash.update((units.len() as u64).to_le_bytes());
+                hash.update(units.as_bytes());
+                hash.update(tolerance.to_bits().to_le_bytes());
+                hash.update((objects.len() as u64).to_le_bytes());
+                for object in objects {
+                    hash.update(object.id.as_bytes());
+                    hash.update((object.name.len() as u64).to_le_bytes());
+                    hash.update(object.name.as_bytes());
+                    for length in object_witness::lengths(&object) {
+                        hash.update(length.to_le_bytes());
+                    }
+                    hash.update(object_witness::fingerprint(&object));
+                }
+                hash.update((master.len() as u64).to_le_bytes());
+                hash.update(master.as_bytes());
+                let digest = hash.finalize();
+                let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+                Ok(json!({"revision_token":format!("docobs:{owner}:{revision}:{hex}")}))
+            }
             ObservationRequest::Index { owner, revision } => self.live_index(owner, revision, data),
             ObservationRequest::Publish {
                 owner,

@@ -172,7 +172,9 @@ class ApplicationReader:
             wanted = arguments["object_id"].lower()
             for obj in itertools.islice(objects, MAX_SCAN):
                 if _object_id(obj.Attributes) == wanted:
-                    return self._object(obj)
+                    result = self._object(obj)
+                    result['revision_token'] = document_revision_token(self._app, wanted)
+                    return result
             raise ReadError("object_not_found")
         except ReadError as exc:
             code = exc.args[0] if exc.args else None
@@ -304,11 +306,10 @@ class ApplicationReader:
             # MEASURED: SDK iteration raises at deleted slots too. Only indexed
             # SDK probes can cross holes; stop at the established scan ceiling.
             end = min(len(groups_table), offset + limit)
-            rows = []
             ordinal = 0
             for index in range(MAX_SCAN):
                 if ordinal >= end:
-                    return rows
+                    return
                 try:
                     group = finder(index)
                 except IndexError:
@@ -316,13 +317,13 @@ class ApplicationReader:
                 if group is None:
                     continue
                 if ordinal >= offset:
-                    rows.append(group)
+                    yield group
                 ordinal += 1
             if ordinal >= end:
-                return rows
+                return
             raise ReadError("scan_limit")
         try:
-            return list(itertools.islice(groups_table, offset, offset + limit))
+            yield from itertools.islice(groups_table, offset, offset + limit)
         except Exception as exc:
             raise ReadError("read_failed") from exc
 
@@ -340,15 +341,6 @@ class ApplicationReader:
             total_objects = len(source)
             if total_objects > MAX_SCAN:
                 raise ReadError("scan_limit")
-            try:
-                self._assert_dense_group_prefix(table, offset)
-                groups = [self._verify_dense_group_slot(table, i) for i in range(offset, end)]
-            except (_SparseGroupTable, IndexError):
-                groups = self._read_sparse_group_page(table, offset, limit)
-            for ordinal, group in enumerate(groups, offset):
-                rows.append({"index": self._group_table_index(group, ordinal),
-                             "id": str(getattr(group, "Id", "")),
-                             "name": group.Name})
             source_iter = ((source[i] for i in range(total_objects))
                            if hasattr(source, "__getitem__") else itertools.islice(source, MAX_SCAN))
             for obj in source_iter:
@@ -363,6 +355,31 @@ class ApplicationReader:
                 objects.append({"object_id": None if raw_id is None else str(raw_id),
                                 "group_indices": list(indices or []),
                                 "missing": bool(getattr(obj, "missing", False))})
+            def dense_groups():
+                self._assert_dense_group_prefix(table, offset)
+                for index in range(offset, end):
+                    yield self._verify_dense_group_slot(table, index)
+
+            def extract(groups):
+                rows.clear()
+                page = None
+                for ordinal, group in enumerate(groups, offset):
+                    rows.append({"index": self._group_table_index(group, ordinal),
+                                 "id": str(getattr(group, "Id", "")),
+                                 "name": group.Name})
+                    page = self._snapshots.groups_page(
+                        offset, limit, total, total_objects, rows, objects, prefix=True)
+                    if len(page["groups"]) < len(rows):
+                        return page
+                # A short SDK traversal is not a truthful complete page.
+                if len(rows) != end - offset:
+                    raise ReadError("read_failed")
+                return page
+
+            try:
+                return extract(dense_groups())
+            except (_SparseGroupTable, IndexError):
+                return extract(self._read_sparse_group_page(table, offset, limit))
         return self._snapshots.groups_page(offset, limit, total, total_objects, rows, objects)
 
     @staticmethod
@@ -541,3 +558,175 @@ class ApplicationReader:
                 "geometry_source": (None if missing else
                                     "occt_master" if master_present else "document_geometry"),
                 "integrity": "missing_master" if missing else "not_audited"}
+
+
+def document_revision_token(app_state, object_id):
+    """OURS: fresh existing-registry canonical observation plus exact input master.
+
+    Python only reaches the SDK/OCCT objects. Rust owns bounded witness admission,
+    owner/epoch/input binding and hashing. No Encode, undo counter or cached receipt.
+    """
+    require_main_thread()
+    model = app_state.model
+    binding = getattr(model, '_object_registry', None)
+    if binding is None or type(object_id) is not str or not _UUID.fullmatch(object_id):
+        return None
+    wanted = object_id.lower()
+    obj = model.file.Objects.FindId(wanted)
+    if obj is None:
+        return None
+    from . import kernel
+    import importlib
+    occt = importlib.import_module(".kernel.occt_backend", __package__)
+
+    master = kernel.master_of(obj.Geometry)
+    master_bytes = ''
+    if master is not None:
+        # Decode to a private copy before normalizing analysis cache flags. Never
+        # mutate the live master (including its bookkeeping) to produce a witness.
+        raw = bytes(occt.shape_to_bytes(master, triangles=False))
+        if not raw or len(raw) > 8 * 1024 * 1024:
+            return None
+        private = occt.shape_from_bytes(raw)
+        occt.document_clear_cache_flags(private)
+        canonical = bytes(occt.shape_to_bytes(private, triangles=False))
+        if not canonical or len(canonical) > 8 * 1024 * 1024:
+            return None
+        master_bytes = canonical.hex()
+    return binding.verification_witness(
+        wanted, _text(model.unit_system()), float(model.absolute_tolerance()), master_bytes)
+
+
+def measure_current_geometry(app_state, object_id):
+    """OURS: thin main-thread host adapter for exact geometry verification.
+
+    Measures only the registered OCCT master (`kernel.master_of`), exact OCCT
+    recipe shape for untagged-master `ANALYTIC` Breps, or exact `r3.Curve` math;
+    display proxies and tessellated meshes are NEVER measured and always report
+    `authoritative_exact_geometry=False`.
+    """
+    import importlib
+
+    require_main_thread()
+    if type(object_id) is not str or not _UUID.fullmatch(object_id):
+        raise ReadError("invalid_arguments")
+    wanted = object_id.lower()
+    model = app_state.model
+    file = model.file
+    objects = file.Objects
+    units = _text(model.unit_system())
+    tolerance = float(model.absolute_tolerance())
+    if not math.isfinite(tolerance) or tolerance <= 0.0:
+        raise ReadError("read_failed")
+    revision_token = document_revision_token(app_state, wanted)
+    if revision_token is None:
+        return None
+
+    find_id = getattr(objects, "FindId", None)
+    if callable(find_id):
+        obj = find_id(wanted)
+    else:
+        if MAX_SCAN < len(objects):
+            raise ReadError("scan_limit")
+        obj = None
+        for candidate in itertools.islice(objects, MAX_SCAN):
+            if _object_id(candidate.Attributes) == wanted:
+                obj = candidate
+                break
+    if obj is None:
+        return None
+
+    def non_authoritative():
+        return {
+            "object_id": wanted,
+            "revision_token": revision_token,
+            "units": units,
+            "document_tolerance": tolerance,
+            "authoritative_exact_geometry": False,
+            "source": "document_geometry",
+        }
+
+    geom = getattr(obj, "Geometry", None)
+    if geom is None or not bool(getattr(geom, "IsValid", False)):
+        return non_authoritative()
+
+    from . import kernel
+    import rhino3dm as r3
+
+    if isinstance(geom, r3.Mesh):
+        return non_authoritative()
+
+    if isinstance(geom, (r3.Brep, r3.Extrusion)):
+        declared = kernel.representation_of(geom)
+        if kernel.honesty_problem(geom) is not None or declared in (
+            kernel.MESH_DERIVED,
+            kernel.UNKNOWN,
+        ):
+            return non_authoritative()
+        master = kernel.master_of(geom)
+        occt = importlib.import_module(".kernel.occt_backend", __package__)
+        if declared == kernel.ANALYTIC_MASTER:
+            if master is None:
+                return non_authoritative()
+            shape = master
+            solid_from_master = True
+        else:
+            solid_from_master = False
+            if master is not None:
+                shape = master
+            else:
+                recipe = kernel.recipe_of(geom)
+                if recipe is None:
+                    return non_authoritative()
+                shape = occt.from_recipe(recipe)
+        airtight = bool(occt.is_airtight(shape))
+        master_solid = (
+            bool(occt.solid_count(shape) == 1)
+            if hasattr(occt, "solid_count")
+            else airtight
+        )
+        solid = master_solid if solid_from_master else (
+            bool(getattr(geom, "IsSolid", False)) and master_solid
+        )
+        face_types = {str(k): int(v) for k, v in occt.face_types(shape).items()}
+        volume = float(occt.volume(shape))
+        bounds = [[float(c) for c in pt] for pt in occt.tight_bbox(shape)]
+        if document_revision_token(app_state, wanted) != revision_token:
+            return non_authoritative()
+        return {
+            "object_id": wanted,
+            "revision_token": revision_token,
+            "units": units,
+            "document_tolerance": tolerance,
+            "authoritative_exact_geometry": True,
+            "source": "occt_master",
+            "solid": solid,
+            "airtight": airtight,
+            "face_types": face_types,
+            "volume": volume,
+            "bounds": bounds,
+        }
+
+    if isinstance(geom, r3.Curve):
+        from . import arclength
+
+        bbox = geom.GetBoundingBox()
+        bounds = [
+            [float(bbox.Min.X), float(bbox.Min.Y), float(bbox.Min.Z)],
+            [float(bbox.Max.X), float(bbox.Max.Y), float(bbox.Max.Z)],
+        ]
+        curve_length = float(arclength.length_of(geom, tolerance=tolerance))
+        if document_revision_token(app_state, wanted) != revision_token:
+            return non_authoritative()
+        return {
+            "object_id": wanted,
+            "revision_token": revision_token,
+            "units": units,
+            "document_tolerance": tolerance,
+            "authoritative_exact_geometry": True,
+            "source": "document_geometry",
+            "bounds": bounds,
+            "curve_length": curve_length,
+        }
+
+    return non_authoritative()

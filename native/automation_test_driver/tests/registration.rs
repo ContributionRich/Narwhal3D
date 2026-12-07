@@ -70,7 +70,7 @@ fn retirement_preserves_actual_sdk_clients() {
     for (name, expected) in [
         (
             "spike/test_ai_box.py",
-            "2f5dd67dff026c7d66eb0c087cb06b4d8b2daf2c2b1591578ed4a50f5468e388",
+            "530e521a26b32aa1f588ed7b3f3f3ff39db5bbbc7f8d0a655a8c4bafbb800992",
         ),
         (
             "spike/test_ai_plan.py",
@@ -86,7 +86,7 @@ fn retirement_preserves_actual_sdk_clients() {
         ),
         (
             "spike/test_ai_accepted_review_native.py",
-            "2fc2abfb49d4fbc13c47433474665fc09111b9a45b22daf955335209afa7fb73",
+            "04894fbc86069086ac36ce32d390697e3e278525bb97989e82909f09a38c691d",
         ),
     ] {
         assert_eq!(

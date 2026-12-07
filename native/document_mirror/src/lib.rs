@@ -752,6 +752,17 @@ pub unsafe extern "C" fn nwm_cache_compare(
     })
 }
 
+/// Index the patched host's read-only document snapshot (`snapshot::index`). Output: the
+/// sections (`snapshot::encode`), or the refusal naming what is wrong.
+///
+/// # Safety
+/// `bytes` must reference `len` readable bytes; `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn nwm_snapshot_index(bytes: *const u8, len: usize, wchar_size: u32, out: *mut NwmBuffer) -> i32 {
+    let bytes = slice(bytes, len);
+    guarded(out, || Ok((0, snapshot::encode(&snapshot::index(bytes, wchar_size)?))))
+}
+
 /// # Safety
 /// `buffer` must come from one of the functions above and be freed once.
 #[no_mangle]
@@ -760,6 +771,8 @@ pub unsafe extern "C" fn nwm_free(buffer: NwmBuffer) {
         drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(buffer.ptr, buffer.len)));
     }
 }
+
+pub mod snapshot;
 
 #[cfg(test)]
 mod tests;

@@ -116,8 +116,9 @@ fn producer_faults_are_assertion_red_restored_green() {
     let root = original.parent().unwrap().parent().unwrap();
     let scratch = std::env::temp_dir().join(format!("source-tools-mutants-{}", std::process::id()));
     assert!(!scratch.exists());
-    let crate_ = scratch.join("crate");
+    let crate_ = scratch.join("native/source_tools");
     copy(&original, &crate_);
+    mutation_build::copy_compile_inputs(&original, &scratch);
     let target = scratch.join("target");
     let file = crate_.join("src/lib.rs");
     let before = fs::read_to_string(&file).unwrap();
@@ -272,5 +273,72 @@ fn producer_faults_are_assertion_red_restored_green() {
         fs::read(original.join("src/lib.rs")).unwrap(),
         before.as_bytes()
     );
+    fs::remove_dir_all(scratch).unwrap();
+}
+
+#[test]
+fn isolated_copy_has_exact_resources_and_compiles_all_targets() {
+    let original = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let scratch = std::env::temp_dir().join(format!("source-tools-closure-{}", std::process::id()));
+    assert!(!scratch.exists());
+    let crate_ = scratch.join("native/source_tools");
+    copy(&original, &crate_);
+    mutation_build::copy_compile_inputs(&original, &scratch);
+    let source = fs::read(crate_.join("src/lib.rs")).unwrap();
+    for relative in mutation_build::COMPILE_INPUTS {
+        let file = scratch.join(relative);
+        let bytes = fs::read(&file).unwrap();
+        fs::remove_file(&file).unwrap();
+        assert!(
+            std::panic::catch_unwind(|| {
+                mutation_build::assert_compile_inputs(&original, &scratch);
+            })
+            .is_err(),
+            "omission survived: {relative}"
+        );
+        fs::write(&file, bytes).unwrap();
+        mutation_build::assert_compile_inputs(&original, &scratch);
+        println!("RED actual omitted resource / GREEN restored: {relative}");
+    }
+    let output = Command::new("cargo")
+        .args([
+            "+1.95.0",
+            "test",
+            "--profile",
+            "mutation",
+            "--offline",
+            "--locked",
+            "-j2",
+            "--all-targets",
+            "--no-run",
+            "--manifest-path",
+        ])
+        .arg(crate_.join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(scratch.join("target"))
+        .env("RUSTFLAGS", "-Awarnings")
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.status.success(),
+        "isolated all-target baseline: {text}"
+    );
+    for target in [
+        "snapshot_package",
+        "snapshot_provenance",
+        "narwhal_source_tools",
+    ] {
+        assert!(
+            text.contains(target),
+            "missing compiled target {target}: {text}"
+        );
+    }
+    assert_eq!(fs::read(crate_.join("src/lib.rs")).unwrap(), source);
+    assert_eq!(fs::read(original.join("src/lib.rs")).unwrap(), source);
     fs::remove_dir_all(scratch).unwrap();
 }

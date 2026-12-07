@@ -35,6 +35,7 @@ import uuid
 
 import rhino3dm as r3
 
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ARGS = None
 ADAPTER = None   # the loaded extension module
 CORE = None      # ctypes handle to the ALREADY loaded application core
@@ -1013,6 +1014,94 @@ class LoadTests(unittest.TestCase):
         self.assertEqual(lines[1:], ["CORE_NOT_MAPPED", "OPENED_AFTER_LOAD"])
 
 
+SDK_SELECTION = r"""
+import ctypes, os, sys
+sys.path[:0] = [sys.argv[2], sys.argv[1]]
+os.environ["NARWHAL_DOCUMENT_ADAPTER"] = sys.argv[3]
+ctypes.CDLL(sys.argv[4])
+import rhino3dm._rhino3dm as host
+assert os.path.realpath(host.__file__).startswith(os.path.realpath(sys.argv[2]) + os.sep), host.__file__
+from narwhal3d import native_document_adapter as loader
+try:
+    loader.load(sys.argv[4])
+    print("ADMITTED")
+except loader.AdapterUnavailable as exc:
+    print("UNAVAILABLE:", exc)
+"""
+
+
+class SdkSelectionTests(unittest.TestCase):
+    """Explicit SDK selection at the production loader, from real installed bytes.
+
+    Selected with --snapshot-sdk (a prefix made by `snapshot-package install`). Each row is
+    an isolated child whose only rhino3dm is the given prefix; the stock package is the
+    runtime's own. Refusal happens before the extension is loaded.
+    """
+    REFUSED_HOST = "UNAVAILABLE: rhino3dm host is not the pinned qualified build"
+    REFUSED_MARKER = "UNAVAILABLE: explicit pinned SDK selection required"
+
+    @classmethod
+    def setUpClass(cls):
+        import hashlib
+        import sysconfig
+        sys.path.insert(0, ROOT)
+        from narwhal3d import native_document_adapter as loader
+        sys.path.remove(ROOT)
+        cls.snapshot = os.path.realpath(ARGS.snapshot_sdk)
+        cls.stock = os.path.join(sysconfig.get_paths()["platlib"], "rhino3dm")
+        module = "_rhino3dm.cpython-313-x86_64-linux-gnu.so"
+        digest = lambda path: hashlib.sha256(open(path, "rb").read()).hexdigest()  # noqa: E731
+        # Not vacuous: the rows really hold the two pinned modules and the installer's marker.
+        assert digest(os.path.join(cls.snapshot, "rhino3dm", module)) == loader._SNAPSHOT_HOSTS["linux-x86_64"]
+        assert digest(os.path.join(cls.stock, module)) == loader._HOSTS["linux-x86_64"]
+        with open(os.path.join(cls.snapshot, ".narwhal-sdk-source.json")) as stream:
+            cls.marker = json.load(stream)
+        assert cls.marker["sdk_source"] == "local-built-snapshot", cls.marker
+
+    def admission(self, prefix):
+        out = subprocess.run([sys.executable, "-I", "-B", "-c", SDK_SELECTION, ROOT, prefix, ARGS.library, ARGS.core],
+                             capture_output=True, text=True, timeout=120)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        return out.stdout.strip().splitlines()[-1]
+
+    def prefix(self, package, marker):
+        import shutil
+        folder = tempfile.mkdtemp(prefix="nw-adapter-sdk-", dir="/var/tmp")
+        self.addCleanup(shutil.rmtree, folder)
+        shutil.copytree(package, os.path.join(folder, "rhino3dm"), ignore=shutil.ignore_patterns("__pycache__"))
+        if marker is not None:
+            with open(os.path.join(folder, ".narwhal-sdk-source.json"), "w") as stream:
+                json.dump(marker, stream)
+        return folder
+
+    def test_installed_snapshot_prefix_is_admitted(self):
+        self.assertEqual(self.admission(self.snapshot), "ADMITTED")
+
+    def test_stock_without_marker_stays_admitted(self):
+        self.assertEqual(self.admission(self.prefix(self.stock, None)), "ADMITTED")
+
+    def test_snapshot_module_without_marker_is_refused(self):
+        package = os.path.join(self.snapshot, "rhino3dm")
+        self.assertEqual(self.admission(self.prefix(package, None)), self.REFUSED_HOST)
+
+    def test_stock_module_with_snapshot_marker_is_refused(self):
+        self.assertEqual(self.admission(self.prefix(self.stock, self.marker)), self.REFUSED_HOST)
+
+    def test_snapshot_module_with_stock_marker_is_refused(self):
+        stock = dict(self.marker, sdk_source="stock-unpatched-baseline",
+                     module_sha256="d5fed4447838a0645bfc82cf6ccc684e1c6ca6d4568533e044adf9754de169d4")
+        package = os.path.join(self.snapshot, "rhino3dm")
+        self.assertEqual(self.admission(self.prefix(package, stock)), self.REFUSED_HOST)
+
+    def test_marker_drift_is_refused_by_name(self):
+        package = os.path.join(self.snapshot, "rhino3dm")
+        for key, value in (("module_sha256", "0" * 64), ("wheel_sha256", "0" * 64), ("receipt_sha256", "0" * 64),
+                           ("sdk_source", "automatic"), ("runtime_qualified", True), ("platform", "windows-x86_64")):
+            with self.subTest(key=key):
+                drifted = dict(self.marker, **{key: value})
+                self.assertEqual(self.admission(self.prefix(package, drifted)), self.REFUSED_MARKER)
+
+
 class FaultTests(Case):
     """Run only against a qualification fault build (ADAPTER_FAULT != 0)."""
 
@@ -1069,6 +1158,7 @@ def main():
     parser.add_argument("--observer")
     parser.add_argument("--fault-library", action="append", default=[])
     parser.add_argument("--case")
+    parser.add_argument("--snapshot-sdk", help="installer-made snapshot SDK prefix: adds SdkSelectionTests")
     ARGS, rest = parser.parse_known_args()
     ARGS.core = os.path.abspath(ARGS.core)
     ADAPTER = load_adapter(ARGS.library)
@@ -1076,6 +1166,8 @@ def main():
     loader = unittest.TestLoader()
     groups = [FaultTests] if ADAPTER.fault() else [CreateTests, DeliveryTests, DeleteTests, ModeTests,
                                                    TransformTests, AffineTests, LoadTests]
+    if ARGS.snapshot_sdk and not ADAPTER.fault():
+        groups.append(SdkSelectionTests)
     suite = unittest.TestSuite(loader.loadTestsFromTestCase(g) for g in groups)
     if ARGS.case:
         suite = unittest.TestSuite(t for group in suite for t in group if t.id().endswith(ARGS.case))

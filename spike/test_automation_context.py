@@ -635,6 +635,39 @@ class RealDocument(unittest.TestCase):
         self.assertEqual(model.file.Encode(), before)
         self.assertFalse(reader.read("narwhal.components", {})["available"])
 
+    def test_real_unicode_groups_stop_after_rejected_candidate_without_skips(self):
+        model, reader, ids = self.document()
+        expected = []
+        for index in range(32):
+            group = self.r3.Group()
+            group.Name = f"{index}-" + "🌪" * 300
+            model.file.Groups.Add(group)
+            expected.append(str(model.file.Groups.FindIndex(index).Id).lower())
+            for obj in model.file.Objects:
+                obj.Attributes.AddToGroup(index)
+        before, dirty = model.file.Encode(), dict(model._dirty)
+        seen, offset = [], 0
+        while True:
+            with patch.object(reader, "_group_table_index", wraps=reader._group_table_index) as probe:
+                page = reader.read("narwhal.groups", {"offset": offset, "limit": 32})
+            entries = page["groups"]
+            self.assertTrue(entries)
+            self.assertLessEqual(len(encoded(page)), 14 * 1024)
+            for entry in entries:
+                self.assertEqual(entry["member_count"], len(ids))
+                self.assertEqual(entry["member_object_ids"], [oid.lower() for oid in ids[:64]])
+                self.assertTrue(entry["members_truncated"])
+            seen.extend(entry["group_id"] for entry in entries)
+            rejected = page["truncation_reason"] == "byte_limit"
+            self.assertEqual(probe.call_count, len(entries) + int(rejected))
+            if page["next_offset"] is None:
+                break
+            self.assertEqual(page["next_offset"], offset + len(entries))
+            offset = page["next_offset"]
+        self.assertEqual(seen, expected)
+        self.assertEqual(model.file.Encode(), before)
+        self.assertEqual(model._dirty, dirty)
+
     def test_real_groups_stable_uuid_membership_and_rename_index_shift(self):
         model, reader, ids = self.document()
         g1 = self.r3.Group()
@@ -712,13 +745,11 @@ MUTATIONS = (
     ("workspace callback provenance", 'self._provenance("workspace_snapshot")', 'self._provenance("invented_context")'),
     ("workspace callback once", 'snapshot = snapshot_reader()', 'snapshot = snapshot_reader(); snapshot_reader()'),
     ("main thread", "threading.current_thread() is not threading.main_thread()", "False"),
-    ("group member cap", "MAX_GROUP_MEMBERS = 64", "MAX_GROUP_MEMBERS = 128"),
+    # Group identity/membership/14-KiB policy lives in groups.rs and its native tests;
+    # retired Python policy anchors cannot exercise that implementation.
+    ("group rejected candidate stops SDK extraction", 'if len(page["groups"]) < len(rows):', 'if False:'),
+    ("group sparse prefix validation", 'if offset > 0 and not isinstance(groups_table, (list, tuple)):', 'if False:'),
     ("group scan limit", "if total_objects > MAX_SCAN:", "if False:"),
-    ("group nil id rejected", 'if not _UUID.fullmatch(value) or value.lower() == NIL_UUID:', 'if not _UUID.fullmatch(value):'),
-    ("group duplicate id rejected", "if gid in seen_group_ids:", "if False:"),
-    ("group membership deduplication", 'if oid in bucket["seen"]:', "if False:"),
-    ("group missing object counted", 'buckets[gi]["missing"] += 1', 'buckets[gi]["ids"].append(NIL_UUID)'),
-    ("group page byte budget", "if max_bytes is not None and size + cost > max_bytes:", "if False:"),
 )
 
 

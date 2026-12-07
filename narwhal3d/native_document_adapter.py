@@ -23,6 +23,11 @@ _HOSTS = {
     "linux-x86_64": "d5fed4447838a0645bfc82cf6ccc684e1c6ca6d4568533e044adf9754de169d4",
     "windows-x86_64": "1b59225812361ffd89e48eb1caf64a9f505aa1613da2058479b0b766fa976ce7",
 }
+# MEASURED (run_tests.sh mirror block): adapter contracts, fault builds and compiled mutations
+# under the installer-made snapshot SDK (packaging/linux-x86_64-snapshot-sdk.json module).
+# OURS: admitted only when the installer marker beside the imported SDK explicitly selects it,
+# validated exactly as native_document_observer._selected_hosts does; never a stock fallback.
+_SNAPSHOT_HOSTS = {"linux-x86_64": "6a6f8e6df1e62a1ff77275ba74b53a4113a55ed23e697404b8e1f29dbb1df98f"}
 _LOCK = threading.Lock()
 _loaded: dict[str, object] = {}
 
@@ -33,6 +38,24 @@ class AdapterUnavailable(RuntimeError):
 
 def configured() -> bool:
     return bool(os.environ.get(ENV))
+
+
+def _pinned_host(tag: str):
+    """The host this adapter was qualified against for the explicitly selected SDK.
+
+    No marker: the stock baseline. A valid snapshot marker: the snapshot pin only. A
+    marker that does not validate is refused by name, never treated as stock.
+    """
+    from .native_document_observer import ObservationUnavailable, _selected_hosts
+
+    try:
+        selected = _selected_hosts(tag)
+    except ObservationUnavailable as exc:
+        raise AdapterUnavailable("explicit pinned SDK selection required") from exc
+    snapshot = _SNAPSHOT_HOSTS.get(tag)
+    if snapshot is not None and selected.get(tag) == snapshot:
+        return snapshot
+    return _HOSTS.get(tag)
 
 
 def load(core_path: str):
@@ -51,7 +74,7 @@ def load(core_path: str):
         import rhino3dm._rhino3dm as host
         from .native_document_observer import _platform_tag
 
-        pinned = _HOSTS.get(_platform_tag())
+        pinned = _pinned_host(_platform_tag())
         if pinned is None:
             raise AdapterUnavailable("native document adapter is not qualified for this platform")
         with open(host.__file__, "rb") as stream:

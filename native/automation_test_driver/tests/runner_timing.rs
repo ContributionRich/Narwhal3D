@@ -257,22 +257,104 @@ const PREFLIGHTS: [(&str, &str); 4] = [
 // native document adapter block (build, fault builds, contracts, compiled mutations)
 // plus its Blender-host proof. Preflight additions are checked separately below.
 // Intentional future dispatch changes must update this witness, not weaken omissions.
-const ORIGINAL_DISPATCH_SHA: &str =
-    "662a8966b7d6b4f54e8fbc09388b465aa0cc1268f7b87807d744e346fd989e0f";
-// Independently compared against public base 352b06c9: removing exactly these
-// five registrations preserves every baseline dispatch byte and suite order.
+// Historical preflight baseline: 662a8966b7d6b4f54e8fbc09388b465aa0cc1268f7b87807d744e346fd989e0f.
+// Independently inverted against reviewed integration HEAD9853d5b1: removing
+// only these exact backend registrations/options preserves every existing command,
+// argument and suite-array entry in order, including reviewed PRs256-269/271.
+const REVIEWED_BASE_DISPATCH_SHA: &str =
+    "f695269ad93a6cc4ee42dbd61ff2df3cd7d6b7efcd37657779f3f300280966bb";
+// The mirror host suites run under the installed snapshot SDK (the only host the mirror
+// admits): its install, the disposable app copy with its SDK-qualified observer, the adapter
+// qualification under that SDK and the hook-mutation SDK options are additions; the four
+// host-mode commands are one reviewed replacement whose base text is HEAD9853d5b1's.
 const REVIEWED_DISPATCH_SHA: &str =
-    "7e82e074544a7f4e27f79088eeb2f9845e4869717013912c83b31018641161bb";
-const REVIEWED_ADDITIONS: [&str; 5] = [
-    concat!(
-        "run \"native converter supervisor tests\" cargo +1.95.0 test --release --locked ",
-        "\\\n    --manifest-path native/converter_supervisor/Cargo.toml\n"
-    ),
-    "    spike/test_bounding_box_command.py\n",
-    "    spike/test_native_picture_frame.py\n",
-    "    spike/test_linetype_lifetime.py\n",
-    "    spike/test_import_3dm_resources.py\n",
+    "9598fc8e233127bb0ff750a36687d50c6b8295825988f6e7cd0b65758ddb625e";
+const REVIEWED_ADDITIONS: [&str; 13] = [
+    r#"run "AI current geometry verification" "$PYTHON" spike/test_ai_verify_geometry.py --library "$AUTOMATION_LIBRARY" \
+        --observer-library "$OBSERVER_DIR/_narwhal_document_observer.so" --observer-receipt "$OBSERVER_DIR/build.json" --mutations
+"#,
+    r#"run "AI compact current geometry verification" "$PYTHON" spike/test_ai_verify_geometry.py --library "$AUTOMATION_LIBRARY" \
+        --observer-library "${COMPACT_VERIFY_RECEIPTS[0]%/receipt.json}/control/_narwhal_document_observer.so" \
+        --observer-receipt "${COMPACT_VERIFY_RECEIPTS[0]}" --compact --large-fixture "$RUN_SCRATCH/compact-observer/large.3dm" --mutations
+"#,
+    r#"run "compact observer qualification tools" cargo +1.95.0 build --locked --offline --jobs 2 \
+    --manifest-path native/document_observer/tests/Cargo.toml --target-dir "$RUN_SCRATCH/compact-tools"
+"#,
+    r#"run "compact observer actual-host large fixture, provider and rollback mutations" \
+    "$RUN_SCRATCH/compact-tools/debug/qualify" "$ROOT" "$PYTHON" "$OBSERVER_WORK" "$OBSERVER_INCLUDE" \
+    "$NARWHAL_APPLICATION_CORE" "$RUN_SCRATCH/compact-observer" "$OBSERVER_TARGET/debug/examples/observation_check"
+"#,
+    r#"run "Narwhal rhino3dm build (document snapshot patch)" env NARWHAL_RHINO3DM_SDIST="$OBSERVER_WORK/rhino3dm-8.35.0.tar.gz" \
+    rhino3dm_patches/build_rhino3dm.sh \
+    --keep-build --out "$RHINO3DM_BUILD"
+"#,
+    r#"run "rhino3dm snapshot patch compiled mutations" rhino3dm_patches/mutate.sh --tree-out "$RHINO3DM_BUILD" \
+    --mirror "$MIRROR_LIB" --python "$PYTHON" --document-core "$DOCUMENT_CORE"
+"#,
+    r#" --rhino3dm "$RHINO3DM_BUILD/site""#,
+    r#"run "Narwhal rhino3dm snapshot SDK install (disposable prefix)" cargo +1.95.0 run --offline --locked --quiet --jobs 2 \
+    --manifest-path native/source_tools/Cargo.toml --target-dir "$ROOT/artifacts/snapshot-provenance-target" \
+    --bin snapshot-package -- install "$RHINO3DM_BUILD" "$SNAPSHOT_SDK" "$PYTHON"
+"#,
+    r#"run "document mirror disposable application copy" rsync -a --exclude .git --exclude 'target/' --exclude /tools \
+    --exclude /vendor --exclude /More_Data --include /artifacts/ --include '/artifacts/automation/***' \
+    --exclude '/artifacts/*' --exclude __pycache__ "$ROOT/" "$MIRROR_APP/"
+"#,
+    r#"run "document observer qualification against the snapshot SDK (disposable copy)" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
+    "$PYTHON" -B "$MIRROR_APP/native/document_observer/qualify.py" --sdist "$OBSERVER_WORK/rhino3dm-8.35.0.tar.gz" \
+    --source-tree "$OBSERVER_WORK/rhino3dm-8.35.0" --pic-build "$OBSERVER_WORK/on-observe-pic" --python "$PYTHON" \
+    --python-include "$OBSERVER_INCLUDE" --rust-check "$OBSERVER_TARGET/debug/examples/observation_check" \
+    --core "$NARWHAL_APPLICATION_CORE" --output-root "$MIRROR_WORK/observer-qualification" --mutations --stage-dev
+"#,
+    r#"run "document adapter contracts and SDK selection against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
+    "$PYTHON" -B native/document_adapter/test_adapter.py --library "$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
+    --core "$NARWHAL_APPLICATION_CORE" --observer "$SNAPSHOT_OBSERVER/_narwhal_document_observer.so" \
+    --snapshot-sdk "$SNAPSHOT_SDK" \
+    --fault-library "$ADAPTER_BUILD/build-after_insert/_narwhal_document_adapter.so" \
+    --fault-library "$ADAPTER_BUILD/build-at_publish/_narwhal_document_adapter.so" \
+    --fault-library "$ADAPTER_BUILD/build-compensation/_narwhal_document_adapter.so"
+"#,
+    r#"run "document adapter compiled mutations against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
+    native/document_adapter/mutate.sh --core "$NARWHAL_APPLICATION_CORE" --python "$PYTHON" \
+    --work "$ADAPTER_BUILD/mutants-snapshot"
+"#,
+    r#"    --rhino3dm "$SNAPSHOT_SDK" --observer-dir "$SNAPSHOT_OBSERVER" \
+"#,
 ];
+// (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
+// to its reviewed base before the base identity is checked.
+const REVIEWED_REPLACEMENTS: [(&str, &str); 1] = [(
+    r#"run "native document mirror host exit test (Python edits)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
+    NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" NARWHAL_MIRROR_TEST_SDK="$SNAPSHOT_SDK" PYTHONNOUSERSITE=1 \
+    PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$BLENDER" -b --factory-startup --python-use-system-env \
+    --python-exit-code 1 --python spike/test_native_document_mirror_host.py
+run "native document mirror host exit test (adapter)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
+    NARWHAL_DOCUMENT_ADAPTER="$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
+    NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" NARWHAL_MIRROR_TEST_SDK="$SNAPSHOT_SDK" PYTHONNOUSERSITE=1 \
+    PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$BLENDER" -b --factory-startup --python-use-system-env \
+    --python-exit-code 1 --python spike/test_native_document_mirror_host.py
+for fault in after_insert compensation; do
+    run "native document mirror host exit test (adapter $fault fault)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
+        NARWHAL_DOCUMENT_ADAPTER="$ADAPTER_BUILD/build-$fault/_narwhal_document_adapter.so" \
+        NARWHAL_MIRROR_HOST_FAULT="$fault" \
+        NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" NARWHAL_MIRROR_TEST_SDK="$SNAPSHOT_SDK" PYTHONNOUSERSITE=1 \
+        PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$BLENDER" -b --factory-startup --python-use-system-env \
+        --python-exit-code 1 --python spike/test_native_document_mirror_host.py
+done
+"#,
+    r#"run "native document mirror host exit test (Python edits)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
+    "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_document_mirror_host.py
+run "native document mirror host exit test (adapter)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
+    NARWHAL_DOCUMENT_ADAPTER="$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
+    "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_document_mirror_host.py
+for fault in after_insert compensation; do
+    run "native document mirror host exit test (adapter $fault fault)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
+        NARWHAL_DOCUMENT_ADAPTER="$ADAPTER_BUILD/build-$fault/_narwhal_document_adapter.so" \
+        NARWHAL_MIRROR_HOST_FAULT="$fault" \
+        "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_document_mirror_host.py
+done
+"#,
+)];
 fn actual_dispatch(source: &str) -> String {
     let mut commands = Vec::new();
     let mut lines = source.lines();
@@ -334,7 +416,14 @@ fn preflight_contract(source: &str) -> Result<(), String> {
         }
         baseline = baseline.replacen(registration, "", 1);
     }
-    if automation_test_driver::hash(actual_dispatch(&baseline).as_bytes()) != ORIGINAL_DISPATCH_SHA
+    for (current, base) in REVIEWED_REPLACEMENTS {
+        if baseline.matches(current).count() != 1 {
+            return Err(format!("missing/duplicate reviewed replacement: {current}"));
+        }
+        baseline = baseline.replacen(current, base, 1);
+    }
+    if automation_test_driver::hash(actual_dispatch(&baseline).as_bytes())
+        != REVIEWED_BASE_DISPATCH_SHA
         || automation_test_driver::hash(actual_dispatch(source).as_bytes()) != REVIEWED_DISPATCH_SHA
     {
         return Err("actual dispatch/suite omission or unreviewed change".into());

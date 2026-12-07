@@ -618,6 +618,30 @@ def _purge_groups_api():
     return module
 
 
+def _ai_api():
+    # Group snapshot/restore policy is native (workflow library) behind ai_assistant. Direct
+    # file-path test loading has no package, so load it by path under its package name; a bare
+    # namespace stands in for the package only when none exists (never the Blender add-on entry).
+    if __package__:
+        from . import ai_assistant
+        return ai_assistant
+    import importlib.util
+    import types
+    from pathlib import Path
+    name = 'narwhal3d.ai_assistant'
+    module = sys.modules.get(name)
+    if module is None:
+        if 'narwhal3d' not in sys.modules:
+            package = types.ModuleType('narwhal3d')
+            package.__path__ = [str(Path(__file__).resolve().parent)]
+            sys.modules['narwhal3d'] = package
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name('ai_assistant.py'))
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return module
+
+
 class NarwhalModel:
     @property
     def file(self):
@@ -1017,7 +1041,7 @@ class NarwhalModel:
 
     def group_records(self):
         """Copy sparse SDK slots; native policy validates stable IDs and bounds."""
-        from .ai_assistant import group_restore_plan
+        group_restore_plan = _ai_api().group_restore_plan
         table = self.file.Groups
         rows = []
         # FindIndex is the only SDK traversal that crosses deleted slots.
@@ -1037,7 +1061,7 @@ class NarwhalModel:
 
     def _replace_group_table(self, records):
         """Apply Rust's stable-ID/index plan to a private SDK file before publication."""
-        from .ai_assistant import group_restore_plan
+        group_restore_plan = _ai_api().group_restore_plan
         current = self.group_records()
         # Old snapshots predate Index and used dense ordinal slots.
         target = [dict(rec, Index=rec.get('Index', i)) for i, rec in enumerate(records or ())]
@@ -1670,6 +1694,7 @@ class NarwhalModel:
             finally:
                 for fobj, app_name in restore:
                     fobj.Attributes.Name = app_name
+                self._mirror_event("saved")  # SDK save updates revision history.
 
         return written()
 

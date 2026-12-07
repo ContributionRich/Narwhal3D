@@ -1,0 +1,181 @@
+Narwhal 3D patch for rhino3dm 8.35.0 (sdist sha256 8315ec0c...4b7ec81a): read-only
+document snapshot entry point, ABI v1.
+
+Adds ONE new translation unit, src/bindings/bnd_narwhal_snapshot.cpp (CMake globs
+bindings/*.cpp, so no build file changes); no upstream line is modified. It exports
+narwhal_rhino3dm_document_snapshot_v1, which serializes the document-level state the
+native document mirror needs (properties incl. revision history as-is, settings, document
+user strings, RDK document XML) with CONST writers only. It never calls ONX_Model::Write,
+UpdateRDKUserData or NewRevision (the save path that mutates a never-saved document).
+The format is documented in the file. Apply with:  patch -d <sdist tree> -p1 < this file
+Build: rhino3dm_patches/build_rhino3dm.sh (reproduces the PyPI wheel's toolchain).
+
+diff -Nur a/src/bindings/bnd_narwhal_snapshot.cpp b/src/bindings/bnd_narwhal_snapshot.cpp
+--- a/src/bindings/bnd_narwhal_snapshot.cpp
++++ b/src/bindings/bnd_narwhal_snapshot.cpp
+@@ -0,0 +1,165 @@
++// Narwhal 3D local patch to rhino3dm 8.35.0 (not upstream): a READ-ONLY document snapshot.
++//
++// ABI v1, exported C symbol (the only addition to the module; no upstream line changes):
++//
++//   int narwhal_rhino3dm_document_snapshot_v1(PyObject* file3dm,
++//                                             int (*sink)(void* ctx, const unsigned char* bytes, size_t size),
++//                                             void* ctx);
++//
++// The caller holds the GIL. `file3dm` must be a File3dm of THIS module (checked through its
++// own pybind11 type registry). On success the snapshot is passed to `sink` exactly once, in a
++// buffer this module owns and frees after `sink` returns; the caller copies what it needs.
++// Returns 0, or a negative NARWHAL_SNAPSHOT_E_* code. Nothing is written to the document.
++//
++// Why: File3dm.Encode / Write is ONX_Model::Write, the SAVE path. On a never-saved document it
++// MUTATES the live model (UpdateRDKUserData appends RDK document user data; NewRevision stamps
++// the revision history). This entry point serializes the same document-level state with
++// CONST writers only, and never calls either:
++//
++//   format (little-endian):  "NWDSNAP1" | u32 version=1 | u32 sizeof(wchar_t) | u32 archive
++//   version (80) | u32 section count | sections: u32 tag | u64 size | bytes
++//   tag 1  properties    ON_3dmProperties::Write (revision history as it is)     exactly once
++//   tag 2  settings      ON_3dmSettings::Write                                     exactly once
++//   tag 3  doc strings   each ON_UserStringList on the document list, its Write    0..n, in order
++//   tag 4  RDK doc XML   ON_XMLNode::WriteToStream (wchar_t, no terminator)        0..1
++// Archives are ON_Write3dmBufferArchive(0, 512 MiB, 80, ON::Version()) buffers. Tag 4 is
++// absent while the render settings have no private part (reading it would create one).
++#include "bindings.h"
++
++#if defined(ON_PYTHON_COMPILE) && !defined(NANOBIND)
++#include <cstdint>
++#include <cstring>
++#include <string>
++#include <vector>
++
++#if defined(_WIN32)
++#define NARWHAL_SNAPSHOT_EXPORT extern "C" __declspec(dllexport)
++#else
++#define NARWHAL_SNAPSHOT_EXPORT extern "C" __attribute__((visibility("default")))
++#endif
++
++ON_XMLNode& ON_GetRdkDocNode(const ON_3dmRenderSettings& rs);
++
++namespace narwhal_snapshot_v1 {
++enum : int {
++  E_ARGUMENT = -1, E_GIL = -2, E_NOT_FILE3DM = -3, E_WRITER = -4,
++  E_UNKNOWN_USERDATA = -5, E_SINK = -6, E_EXCEPTION = -7, E_LIMIT = -8,
++};
++constexpr int archive_version = 80;
++constexpr size_t max_section = 512u * 1024 * 1024;
++constexpr size_t max_snapshot = 512u * 1024 * 1024;
++constexpr size_t header_size = 24, section_header_size = 12;
++
++// Keep the upstream seek/backpatch/high-water semantics. Admit writes before its
++// allocation path, including forward-seek writes and size_t overflow attempts.
++struct Archive : ON_Write3dmBufferArchive {
++  const size_t limit;
++  bool exceeded = false;
++  explicit Archive(size_t budget)
++      : ON_Write3dmBufferArchive(0, budget, archive_version, ON::Version()), limit(budget) {}
++  size_t Internal_WriteOverride(size_t size, const void* data) override {
++    const auto position = Internal_CurrentPositionOverride();
++    if (position > limit || size > limit - static_cast<size_t>(position)) {
++      exceeded = true;
++      return 0;
++    }
++    return ON_Write3dmBufferArchive::Internal_WriteOverride(size, data);
++  }
++};
++
++// Read access to two private members (explicit instantiation may name private members).
++template <class Tag, typename Tag::type Member> struct Expose { friend typename Tag::type get(Tag) { return Member; } };
++struct StringsTag { using type = ON_DocumentUserStringList* ONX_Model::*; friend type get(StringsTag); };
++template struct Expose<StringsTag, &ONX_Model::m_model_user_string_list>;
++struct RenderPrivateTag { using type = ON_3dmRenderSettingsPrivate* ON_3dmRenderSettings::*; friend type get(RenderPrivateTag); };
++template struct Expose<RenderPrivateTag, &ON_3dmRenderSettings::m_private>;
++
++void put32(std::string& out, uint32_t v) { for (int i = 0; i < 4; ++i) out.push_back(static_cast<char>(v >> (8 * i))); }
++void put64(std::string& out, uint64_t v) { for (int i = 0; i < 8; ++i) out.push_back(static_cast<char>(v >> (8 * i))); }
++
++struct Builder {
++  std::string body;
++  uint32_t count = 0;
++  size_t remaining() const {
++    return body.size() <= max_snapshot - header_size - section_header_size
++        ? max_snapshot - header_size - section_header_size - body.size() : 0;
++  }
++  int add(uint32_t tag, const void* data, size_t size) {
++    if (body.size() > max_snapshot - header_size - section_header_size ||
++        size > max_section || size > remaining()) return E_LIMIT;
++    put32(body, tag);
++    put64(body, size);
++    if (size) body.append(static_cast<const char*>(data), size);
++    ++count;
++    return 0;
++  }
++  template <class T> int add_archive(uint32_t tag, const T& value) {
++    const size_t budget = remaining();
++    // Upstream interprets zero as UNBOUNDED, never pass it through.
++    if (!budget) return E_LIMIT;
++    Archive archive(budget < max_section ? budget : max_section);
++    const bool written = value.Write(archive);
++    if (archive.exceeded) return E_LIMIT;
++    if (!written) return E_WRITER;
++    return add(tag, archive.Buffer(), archive.SizeOfArchive());
++  }
++};
++
++int build(const ONX_Model& model, std::string& out) {
++  Builder b;
++  int rc = b.add_archive(1, model.m_properties);
++  if (rc == 0) rc = b.add_archive(2, model.m_settings);
++  if (rc) return rc;
++  if (const ON_DocumentUserStringList* list = model.*get(StringsTag())) {
++    for (const ON_UserData* item = list->FirstUserData(); item; item = item->Next()) {
++      const auto* strings = ON_UserStringList::Cast(item);
++      if (!strings) return E_UNKNOWN_USERDATA;
++      if ((rc = b.add_archive(3, *strings))) return rc;
++    }
++  }
++  const ON_3dmRenderSettings& render = model.m_settings.m_RenderSettings;
++  if (render.*get(RenderPrivateTag())) {
++    const ON_XMLNode& node = ON_GetRdkDocNode(render);
++    const ON__UINT32 count = node.WriteToStream(nullptr, 0, true, false, false);
++    if (count > max_section / sizeof(wchar_t) ||
++        count > b.remaining() / sizeof(wchar_t)) return E_LIMIT;
++    std::vector<wchar_t> xml(static_cast<size_t>(count) + 1, L'\0');
++    if (node.WriteToStream(xml.data(), count + 1, true, false, false) != count) return E_WRITER;
++    if ((rc = b.add(4, xml.data(), static_cast<size_t>(count) * sizeof(wchar_t)))) return rc;
++  }
++  out.assign("NWDSNAP1", 8);
++  put32(out, 1);
++  put32(out, static_cast<uint32_t>(sizeof(wchar_t)));
++  put32(out, archive_version);
++  put32(out, b.count);
++  out += b.body;
++  if (out.size() > max_snapshot) return E_LIMIT;
++  return 0;
++}
++}  // namespace narwhal_snapshot_v1
++
++NARWHAL_SNAPSHOT_EXPORT int narwhal_rhino3dm_document_snapshot_v1(
++    PyObject* file3dm, int (*sink)(void*, const unsigned char*, size_t), void* ctx) {
++  using namespace narwhal_snapshot_v1;
++  if (!file3dm || !sink) return E_ARGUMENT;
++  if (!PyGILState_Check()) return E_GIL;
++  std::string out;
++  try {
++    pybind11::handle handle(file3dm);
++    if (!pybind11::isinstance<BND_ONXModel>(handle)) return E_NOT_FILE3DM;
++    // pybind11 pointer casts lazily allocate UNCONSTRUCTED storage for __new__
++    // instances. Reject those before casting or reading any C++ member.
++    const auto* type = pybind11::detail::get_type_info(typeid(BND_ONXModel));
++    if (!type) return E_NOT_FILE3DM;
++    auto value = reinterpret_cast<pybind11::detail::instance*>(file3dm)->get_value_and_holder(type);
++    if (!value.value_ptr() || !value.holder_constructed()) return E_NOT_FILE3DM;
++    const auto* bound = static_cast<const BND_ONXModel*>(value.value_ptr());
++    if (!bound || !bound->m_model) return E_NOT_FILE3DM;
++    if (const int rc = build(*bound->m_model, out)) return rc;
++  } catch (...) {
++    PyErr_Clear();
++    return E_EXCEPTION;
++  }
++  return sink(ctx, reinterpret_cast<const unsigned char*>(out.data()), out.size()) == 0 ? 0 : E_SINK;
++}
++#endif

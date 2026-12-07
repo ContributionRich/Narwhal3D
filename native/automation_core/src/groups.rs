@@ -107,6 +107,16 @@ struct MemberBucket {
 /// Build one bounded, paginated group discovery response from host-supplied
 /// table rows and object memberships.
 pub fn discover_groups(input: GroupTableInput) -> Result<Value, &'static str> {
+    discover_groups_slice(input, false)
+}
+
+/// Probe an extracted prefix using the same envelope and policy as a full page.
+/// No cursor is consumed: the host must stop at the first rejected candidate.
+pub fn discover_groups_prefix(input: GroupTableInput) -> Result<Value, &'static str> {
+    discover_groups_slice(input, true)
+}
+
+fn discover_groups_slice(input: GroupTableInput, prefix: bool) -> Result<Value, &'static str> {
     if input.offset > MAX_SCAN || !(1..=MAX_PAGE).contains(&input.limit) {
         return Err("invalid_arguments");
     }
@@ -114,7 +124,10 @@ pub fn discover_groups(input: GroupTableInput) -> Result<Value, &'static str> {
         .total_count
         .min(input.offset.saturating_add(input.limit));
     let expected_len = expected_end.saturating_sub(input.offset);
-    if input.groups.len() != expected_len {
+    if input.groups.len() > expected_len
+        || (!prefix && input.groups.len() != expected_len)
+        || (expected_len > 0 && input.groups.is_empty())
+    {
         return Err("invalid_group_slice");
     }
     if expected_len > 0 && (input.total_objects > MAX_SCAN || input.objects.len() > MAX_SCAN) {
@@ -144,8 +157,9 @@ pub fn discover_groups(input: GroupTableInput) -> Result<Value, &'static str> {
         group_ids.push(normalized);
     }
 
-    let mut buckets: Vec<MemberBucket> =
-        (0..expected_len).map(|_| MemberBucket::default()).collect();
+    let mut buckets: Vec<MemberBucket> = (0..input.groups.len())
+        .map(|_| MemberBucket::default())
+        .collect();
     if expected_len > 0 {
         for obj in &input.objects {
             let mut matched_slots = BTreeSet::new();
@@ -270,6 +284,78 @@ mod tests {
             group_indices,
             missing,
         }
+    }
+
+    #[test]
+    fn prefix_membership_deduplicates_object_identity_and_counts_missing_rows() {
+        let input = GroupTableInput {
+            offset: 0,
+            limit: 32,
+            total_count: 32,
+            total_objects: 5,
+            groups: vec![group(7, &uid(100), Some("G"))],
+            objects: vec![
+                obj(Some(&uid(10)), vec![7, 7], false),
+                obj(Some(&uid(10).to_ascii_uppercase()), vec![7], false),
+                obj(Some(&uid(11)), vec![7], false),
+                obj(None, vec![7, 7], false),
+                obj(Some(&uid(12)), vec![7], true),
+            ],
+        };
+        let page = discover_groups_prefix(input).unwrap();
+        assert_eq!(page["groups"][0]["member_count"], 2);
+        assert_eq!(
+            page["groups"][0]["member_object_ids"],
+            json!([uid(10), uid(11)])
+        );
+        assert_eq!(page["groups"][0]["missing_member_count"], 2);
+        assert_eq!(page["next_offset"], 1);
+    }
+
+    #[test]
+    fn prefix_probe_matches_full_page_at_first_rejected_unicode_member_row() {
+        let input = GroupTableInput {
+            offset: 9,
+            limit: 32,
+            total_count: 41,
+            total_objects: 70,
+            groups: (9..41)
+                .map(|i| group(i * 2, &uid(i + 100), Some(&"🌪".repeat(300))))
+                .collect(),
+            objects: (1..=70)
+                .map(|i| {
+                    obj(
+                        Some(&uid(i)),
+                        (9..41).map(|g| (g * 2) as i64).collect(),
+                        false,
+                    )
+                })
+                .collect(),
+        };
+        let full = discover_groups(input.clone()).unwrap();
+        let accepted = full["groups"].as_array().unwrap().len();
+        assert!(accepted > 0 && accepted < 32);
+        assert_eq!(full["truncation_reason"], "byte_limit");
+        for count in 1..=accepted + 1 {
+            let mut prefix = input.clone();
+            prefix.groups.truncate(count);
+            assert_eq!(discover_groups(prefix.clone()), Err("invalid_group_slice"));
+            let page = discover_groups_prefix(prefix).unwrap();
+            assert_eq!(page["limit"], 32);
+            assert!(ascii_escaped_json_len(&page) <= MAX_CONTEXT_BYTES);
+            if count <= accepted {
+                assert_eq!(page["groups"].as_array().unwrap().len(), count);
+                assert_eq!(page["next_offset"], 9 + count);
+            } else {
+                assert_eq!(page, full);
+            }
+        }
+        let mut invalid = input.clone();
+        invalid.groups.clear();
+        assert_eq!(discover_groups_prefix(invalid), Err("invalid_group_slice"));
+        let mut invalid = input;
+        invalid.groups.push(group(999, &uid(999), Some("extra")));
+        assert_eq!(discover_groups_prefix(invalid), Err("invalid_group_slice"));
     }
 
     #[test]

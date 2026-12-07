@@ -79,6 +79,9 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir "$RUN_SCRATCH/tmp"
 export TMPDIR="$RUN_SCRATCH/tmp"
+# Host suites place same-filesystem scratch under the ignored repository tmp/.
+# Create it here: the geometry-core block that used to make it can be skipped.
+mkdir -p "$ROOT/tmp"
 printf 'Run scratch: %s\n' "$RUN_SCRATCH"
 # GUI drivers derive the shared GUI lock from TMPDIR; give them the caller's TMPDIR.
 host_tmpdir() {
@@ -208,6 +211,11 @@ OBSERVER_INCLUDE="${NARWHAL_PYTHON_INCLUDE:-$ROOT/tools/cpython-3.13-include/pyt
 [[ -f "$OBSERVER_INCLUDE/Python.h" ]] || OBSERVER_INCLUDE="$ROOT/tools/blender-src/lib/linux_x64/python/include/python3.13"
 OBSERVER_WORK="${NARWHAL_OBSERVER_WORK:-/var/tmp/nw-document-observer}"
 OBSERVER_TARGET="${NARWHAL_OBSERVER_PROBE_TARGET:-$OBSERVER_WORK/target}"
+run "compact observer qualification tools" cargo +1.95.0 build --locked --offline --jobs 2 \
+    --manifest-path native/document_observer/tests/Cargo.toml --target-dir "$RUN_SCRATCH/compact-tools"
+run "compact observer actual-host large fixture, provider and rollback mutations" \
+    "$RUN_SCRATCH/compact-tools/debug/qualify" "$ROOT" "$PYTHON" "$OBSERVER_WORK" "$OBSERVER_INCLUDE" \
+    "$NARWHAL_APPLICATION_CORE" "$RUN_SCRATCH/compact-observer" "$OBSERVER_TARGET/debug/examples/observation_check"
 run "document observer lifetime qualification" "$PYTHON" -B native/document_observer/qualify_lifetime.py \
     --receipt "$OBSERVER_DIR/build.json" --library "$OBSERVER_DIR/_narwhal_document_observer.so" \
     --python "$PYTHON" --python-include "$OBSERVER_INCLUDE" --core "$NARWHAL_APPLICATION_CORE" \
@@ -364,6 +372,14 @@ if command -v cargo >/dev/null 2>&1; then
     done
     run "AI approved additive box policy" "$PYTHON" spike/test_ai_box.py --library "$AUTOMATION_LIBRARY"
     run "AI plans and truthful verification" "$PYTHON" spike/test_ai_plan.py --library "$AUTOMATION_LIBRARY"
+    run "AI current geometry verification" "$PYTHON" spike/test_ai_verify_geometry.py --library "$AUTOMATION_LIBRARY" \
+        --observer-library "$OBSERVER_DIR/_narwhal_document_observer.so" --observer-receipt "$OBSERVER_DIR/build.json" --mutations
+    # Consume exactly the fresh source-qualified compact pair from this run, never staged defaults.
+    COMPACT_VERIFY_RECEIPTS=("$RUN_SCRATCH"/compact-observer/qualification/qualify-*/receipt.json)
+    [[ ${#COMPACT_VERIFY_RECEIPTS[@]} -eq 1 && -f "${COMPACT_VERIFY_RECEIPTS[0]}" ]] || { echo "missing/ambiguous compact verification receipt" >&2; exit 1; }
+    run "AI compact current geometry verification" "$PYTHON" spike/test_ai_verify_geometry.py --library "$AUTOMATION_LIBRARY" \
+        --observer-library "${COMPACT_VERIFY_RECEIPTS[0]%/receipt.json}/control/_narwhal_document_observer.so" \
+        --observer-receipt "${COMPACT_VERIFY_RECEIPTS[0]}" --compact --large-fixture "$RUN_SCRATCH/compact-observer/large.3dm" --mutations
     run "AI disabled primitive prototype policy" "$PYTHON" spike/test_ai_primitives.py --library "$AUTOMATION_LIBRARY"
     run "AI sustained lifecycle" "$PYTHON" spike/test_ai_sustained_lifecycle.py --library "$AUTOMATION_LIBRARY"
     run "AI UI orchestration" "$PYTHON" spike/test_ai_ui_workflow.py --library "$AUTOMATION_LIBRARY"
@@ -822,25 +838,70 @@ run "native document historical compatibility" env PYTHONPATH="$ROOT/vendor/occt
 # Stage-1/3 native document mirror (#234 plan): Linux development only, OFF by default,
 # never staged into releases. rhino3dm stays the document authority.
 MIRROR_WORK="$RUN_SCRATCH/document-mirror"
+# The mirror reads document state only through the Narwhal-patched rhino3dm's read-only
+# snapshot entry point (rhino3dm_patches/): build it reproducibly, then qualify against it.
+RHINO3DM_BUILD="$RUN_SCRATCH/rhino3dm"
+run "Narwhal rhino3dm build (document snapshot patch)" env NARWHAL_RHINO3DM_SDIST="$OBSERVER_WORK/rhino3dm-8.35.0.tar.gz" \
+    rhino3dm_patches/build_rhino3dm.sh \
+    --keep-build --out "$RHINO3DM_BUILD"
+# The mirror admits only that snapshot SDK. The real installer verifies the build's pinned
+# receipt, wheel, module hash, export and import location, then writes the selection marker,
+# into a fresh disposable prefix (before mutate.sh rebuilds the tree); tools/ is never touched.
+SNAPSHOT_SDK="$RUN_SCRATCH/snapshot-sdk"
+run "Narwhal rhino3dm snapshot SDK install (disposable prefix)" cargo +1.95.0 run --offline --locked --quiet --jobs 2 \
+    --manifest-path native/source_tools/Cargo.toml --target-dir "$ROOT/artifacts/snapshot-provenance-target" \
+    --bin snapshot-package -- install "$RHINO3DM_BUILD" "$SNAPSHOT_SDK" "$PYTHON"
 run "document mirror policy (Rust)" cargo +1.95.0 test --manifest-path native/document_mirror/Cargo.toml \
     --target-dir "$MIRROR_WORK/target" --locked --offline --jobs 2
 run "document mirror compiled mutations, parity and receipt" env NARWHAL_MIRROR_WORK="$MIRROR_WORK" \
     native/document_mirror/mutate.sh --python "$PYTHON" --document-core "$DOCUMENT_CORE" \
-    --observer "$OBSERVER_DIR/_narwhal_document_observer.so"
+    --observer "$OBSERVER_DIR/_narwhal_document_observer.so" --rhino3dm "$RHINO3DM_BUILD/site"
 MIRROR_LIB="$MIRROR_WORK/mutants/clean/_narwhal_document_mirror.so"
+run "rhino3dm snapshot patch compiled mutations" rhino3dm_patches/mutate.sh --tree-out "$RHINO3DM_BUILD" \
+    --mirror "$MIRROR_LIB" --python "$PYTHON" --document-core "$DOCUMENT_CORE"
+# Host suites run under that SDK in a disposable application copy (mutate_hooks.sh's source
+# rule plus the staged automation product the app's group records need). Its observer pair is qualified against the SDK by the real qualifier
+# and staged into the copy only; the checkout's stock-qualified pair stays for later suites.
+MIRROR_APP="$RUN_SCRATCH/mirror-app"
+run "document mirror disposable application copy" rsync -a --exclude .git --exclude 'target/' --exclude /tools \
+    --exclude /vendor --exclude /More_Data --include /artifacts/ --include '/artifacts/automation/***' \
+    --exclude '/artifacts/*' --exclude __pycache__ "$ROOT/" "$MIRROR_APP/"
+run "document observer qualification against the snapshot SDK (disposable copy)" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
+    "$PYTHON" -B "$MIRROR_APP/native/document_observer/qualify.py" --sdist "$OBSERVER_WORK/rhino3dm-8.35.0.tar.gz" \
+    --source-tree "$OBSERVER_WORK/rhino3dm-8.35.0" --pic-build "$OBSERVER_WORK/on-observe-pic" --python "$PYTHON" \
+    --python-include "$OBSERVER_INCLUDE" --rust-check "$OBSERVER_TARGET/debug/examples/observation_check" \
+    --core "$NARWHAL_APPLICATION_CORE" --output-root "$MIRROR_WORK/observer-qualification" --mutations --stage-dev
+SNAPSHOT_OBSERVER="$MIRROR_APP/artifacts/document-observer/linux-x86_64"
+run "document adapter contracts and SDK selection against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
+    "$PYTHON" -B native/document_adapter/test_adapter.py --library "$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
+    --core "$NARWHAL_APPLICATION_CORE" --observer "$SNAPSHOT_OBSERVER/_narwhal_document_observer.so" \
+    --snapshot-sdk "$SNAPSHOT_SDK" \
+    --fault-library "$ADAPTER_BUILD/build-after_insert/_narwhal_document_adapter.so" \
+    --fault-library "$ADAPTER_BUILD/build-at_publish/_narwhal_document_adapter.so" \
+    --fault-library "$ADAPTER_BUILD/build-compensation/_narwhal_document_adapter.so"
+run "document adapter compiled mutations against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
+    native/document_adapter/mutate.sh --core "$NARWHAL_APPLICATION_CORE" --python "$PYTHON" \
+    --work "$ADAPTER_BUILD/mutants-snapshot"
 run "native document mirror host exit test (Python edits)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
-    "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_document_mirror_host.py
+    NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" NARWHAL_MIRROR_TEST_SDK="$SNAPSHOT_SDK" PYTHONNOUSERSITE=1 \
+    PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$BLENDER" -b --factory-startup --python-use-system-env \
+    --python-exit-code 1 --python spike/test_native_document_mirror_host.py
 run "native document mirror host exit test (adapter)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_DOCUMENT_ADAPTER="$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
-    "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_document_mirror_host.py
+    NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" NARWHAL_MIRROR_TEST_SDK="$SNAPSHOT_SDK" PYTHONNOUSERSITE=1 \
+    PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$BLENDER" -b --factory-startup --python-use-system-env \
+    --python-exit-code 1 --python spike/test_native_document_mirror_host.py
 for fault in after_insert compensation; do
     run "native document mirror host exit test (adapter $fault fault)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
         NARWHAL_DOCUMENT_ADAPTER="$ADAPTER_BUILD/build-$fault/_narwhal_document_adapter.so" \
         NARWHAL_MIRROR_HOST_FAULT="$fault" \
-        "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_document_mirror_host.py
+        NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" NARWHAL_MIRROR_TEST_SDK="$SNAPSHOT_SDK" PYTHONNOUSERSITE=1 \
+        PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$BLENDER" -b --factory-startup --python-use-system-env \
+        --python-exit-code 1 --python spike/test_native_document_mirror_host.py
 done
 run "native document mirror hook mutations" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_MIRROR_WORK="$MIRROR_WORK" native/document_mirror/mutate_hooks.sh --blender "$BLENDER" \
+    --rhino3dm "$SNAPSHOT_SDK" --observer-dir "$SNAPSHOT_OBSERVER" \
     --adapter "$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
     --fault-adapter "$ADAPTER_BUILD/build-compensation/_narwhal_document_adapter.so"
 run "Rust unified history integration" "$PYTHON" spike/test_rust_history_integration.py --launch

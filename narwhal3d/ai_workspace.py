@@ -117,13 +117,13 @@ class WorkspaceSnapshots:
             return {key: {"available": False, "reason": "document_replaced"} for key in targets}
         return flags
 
-    def groups_page(self, offset, limit, total_count, total_objects, groups, objects):
+    def groups_page(self, offset, limit, total_count, total_objects, groups, objects, *, prefix=False):
         from .automation_tools import ReadError
         if not self.current():
             raise ReadError("application_unavailable")
         from .ai_assistant import workspace_groups, WorkflowUnavailable
         try:
-            page = workspace_groups(offset, limit, total_count, total_objects, groups, objects)
+            page = workspace_groups(offset, limit, total_count, total_objects, groups, objects, prefix=prefix)
         except WorkflowUnavailable as exc:
             code = exc.args[0] if exc.args else "read_failed"
             if code == "scan_limit":

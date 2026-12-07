@@ -44,11 +44,21 @@ impl Drop for Charge {
 /// SHA-256 over both archive fields. The geometry length is framed first so bytes
 /// cannot move between the geometry and attribute fields with the same digest.
 pub(super) fn fingerprint(object: &Object<'_>) -> [u8; 32] {
+    if let Some((_, digest)) = object.compact {
+        return digest;
+    }
     let mut hash = Sha256::new();
     hash.update((object.geometry.len() as u64).to_le_bytes());
     hash.update(object.geometry);
     hash.update(object.attributes);
     hash.finalize().into()
+}
+
+pub(super) fn lengths(object: &Object<'_>) -> [u64; 2] {
+    object
+        .compact
+        .map(|v| v.0)
+        .unwrap_or([object.geometry.len() as u64, object.attributes.len() as u64])
 }
 
 /// Per-record retained bytes: the name, the fingerprint and allocation overhead.
@@ -59,14 +69,17 @@ fn record_bytes(name: &str) -> Result<usize> {
 pub(super) struct Record {
     name: String,
     digest: [u8; 32],
+    lengths: [u64; 2],
     _charge: Charge,
 }
 impl Record {
     pub(super) fn matches(&self, other: &Object<'_>) -> bool {
-        self.name == other.name && self.digest == fingerprint(other)
+        self.name == other.name
+            && self.lengths == lengths(other)
+            && self.digest == fingerprint(other)
     }
     fn matches_digest(&self, other: &Object<'_>, digest: &[u8; 32]) -> bool {
-        self.name == other.name && self.digest == *digest
+        self.name == other.name && self.lengths == lengths(other) && self.digest == *digest
     }
     fn new(
         object: &Object<'_>,
@@ -77,13 +90,14 @@ impl Record {
         Ok(Arc::new(Self {
             name: object.name.to_owned(),
             digest,
+            lengths: lengths(object),
             _charge: charge,
         }))
     }
 }
 impl PartialEq for Record {
     fn eq(&self, other: &Self) -> bool {
-        self.name == other.name && self.digest == other.digest
+        self.name == other.name && self.lengths == other.lengths && self.digest == other.digest
     }
 }
 impl Eq for Record {}

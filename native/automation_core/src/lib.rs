@@ -106,6 +106,7 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
         return Ok(json!({"status":"layers","flags":workspace::layer_flags(layers,targets)?}));
     }
     if let Input::WorkspaceGroups {
+        prefix,
         offset,
         limit,
         total_count,
@@ -116,7 +117,7 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
     {
         return Ok(json!({
             "status": "groups",
-            "page": groups::discover_groups(groups::GroupTableInput {
+            "page": (if prefix { groups::discover_groups_prefix } else { groups::discover_groups })(groups::GroupTableInput {
                 offset,
                 limit,
                 total_count,
@@ -448,6 +449,12 @@ fn exchange(handle: u64, input: &str) -> Result<Value, &'static str> {
             binding,
             call_id,
         } => conversation.resolve_call(&token, binding, &call_id),
+        Input::VerifyGeometry {
+            token,
+            binding,
+            call_id,
+            measurement,
+        } => conversation.verify_geometry(token, binding, call_id, measurement),
         Input::ProposeCircle {
             token,
             binding,
@@ -583,7 +590,8 @@ pub extern "C" fn narwhal_workflow_abi() -> u32 {
 
 /// JSON contract revision, independent of the unchanged buffer ABI. Revision 11
 /// combines group discovery/creation, layer creation, approved MCP viewport sharing,
-/// and native HTTP transport with acknowledged physical TCP cancellation.
+/// native HTTP transport with acknowledged physical TCP cancellation, and
+/// fresh authoritative input-scoped geometry verification (`verify_geometry`).
 #[unsafe(no_mangle)]
 pub extern "C" fn narwhal_workflow_api_revision() -> u32 {
     11
@@ -699,6 +707,8 @@ mod v4_tests {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Request {
+            // Echoed on the reply: the host may wait on several calls at once.
+            id: u64,
             handle: u64,
             // Bytes preserve duplicate keys, invalid UTF-8 and all original ABI input.
             data: Vec<u8>,
@@ -706,9 +716,23 @@ mod v4_tests {
         const MAX_FRAME: usize = MAX_INPUT * 4 + 128;
         let stdin = std::io::stdin();
         let mut reader = stdin.lock();
-        let stdout = std::io::stdout();
-        let mut writer = stdout.lock();
-        let mut output = vec![0u8; OUTPUT_CAPACITY];
+        // The real C ABI is reentrant: since #267 a blocking `http_send_turn` runs on a
+        // worker thread while the UI thread cancels/closes the same session. Serve each
+        // such call on its own thread so the fixture keeps that concurrency contract.
+        let writer = std::sync::Arc::new(std::sync::Mutex::new(std::io::stdout()));
+        let reply =
+            |writer: &std::sync::Mutex<std::io::Stdout>, id: u64, size: isize, data: &str| {
+                let mut out = writer.lock().unwrap();
+                // Leading newline separates this from libtest's `test ...` progress text.
+                writeln!(
+                    out,
+                    "\nNARWHAL_V4_PUBLISHER_JSON:{}",
+                    json!({"id":id,"size":size,"data":data})
+                )
+                .unwrap();
+                out.flush().unwrap();
+            };
+        let mut workers = Vec::new();
         // The launcher additionally bounds total lifetime and each exchange, including
         // partial lines. A message/count limit alone cannot bound a blocked pipe read.
         for _ in 0..4096 {
@@ -719,7 +743,7 @@ mod v4_tests {
                 .read_until(b'\n', &mut line)
                 .unwrap();
             if count == 0 {
-                return;
+                break;
             }
             assert!(
                 count <= MAX_FRAME && line.last() == Some(&b'\n'),
@@ -755,15 +779,35 @@ mod v4_tests {
                     Err(code) => json!({"status":"failed","code":code}),
                 }
                 .to_string();
-                writeln!(
-                    writer,
-                    "\nNARWHAL_V4_PUBLISHER_JSON:{}",
-                    json!({"size":data.len(),"data":data})
-                )
-                .unwrap();
-                writer.flush().unwrap();
+                reply(&writer, request.id, data.len() as isize, &data);
                 continue;
             }
+            let blocking = serde_json::from_slice::<Value>(&request.data)
+                .ok()
+                .is_some_and(|v| v["op"] == "http_send_turn");
+            if blocking {
+                let writer = writer.clone();
+                workers.push(std::thread::spawn(move || {
+                    let mut output = vec![0u8; OUTPUT_CAPACITY];
+                    let size = unsafe {
+                        narwhal_workflow_json(
+                            request.handle,
+                            request.data.as_ptr(),
+                            request.data.len(),
+                            output.as_mut_ptr(),
+                            output.len(),
+                        )
+                    };
+                    let data = if size > 0 {
+                        std::str::from_utf8(&output[..size as usize]).unwrap()
+                    } else {
+                        ""
+                    };
+                    reply(&writer, request.id, size, data);
+                }));
+                continue;
+            }
+            let mut output = vec![0u8; OUTPUT_CAPACITY];
             let size = unsafe {
                 narwhal_workflow_json(
                     request.handle,
@@ -794,14 +838,10 @@ mod v4_tests {
             } else {
                 ""
             };
-            // Leading newline separates this from libtest's `test ...` progress text.
-            writeln!(
-                writer,
-                "\nNARWHAL_V4_PUBLISHER_JSON:{}",
-                json!({"size":size,"data":data})
-            )
-            .unwrap();
-            writer.flush().unwrap();
+            reply(&writer, request.id, size, data);
+        }
+        for worker in workers {
+            worker.join().unwrap();
         }
     }
 

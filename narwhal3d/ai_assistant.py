@@ -684,7 +684,7 @@ def workspace_layer_flags(layers, targets, *, library_path=None):
     return result["flags"]
 
 
-def workspace_groups(offset, limit, total_count, total_objects, groups, objects, *, library_path=None):
+def workspace_groups(offset, limit, total_count, total_objects, groups, objects, *, prefix=False, library_path=None):
     """Read-only native group pagination/refusal calculation; no document state created."""
     import ctypes
     WorkflowSession._main_thread()
@@ -692,6 +692,7 @@ def workspace_groups(offset, limit, total_count, total_objects, groups, objects,
         raise WorkflowUnavailable("group_snapshot_limit")
     raw = json.dumps({
         "op": "workspace_groups",
+        "prefix": prefix,
         "offset": offset,
         "limit": limit,
         "total_count": total_count,
@@ -958,6 +959,23 @@ class WorkflowSession:
         from .automation_tools import ReadError, SAFE_ERRORS
         self._main_thread()
         plan = self._exchange({"op": "resolve_call", "token": token, "binding": self._binding(document_context), "call_id": call_id})
+        if plan['kind'] == 'verify_geometry':
+            from .automation_tools import measure_current_geometry
+            app = getattr(reader, '_app', None)
+            measurement = None
+            if app is not None:
+                try:
+                    measurement = measure_current_geometry(app, plan['request']['object_id'])
+                except Exception:
+                    measurement = None
+            output = self._exchange({
+                'op': 'verify_geometry',
+                'token': token,
+                'binding': self._binding(document_context),
+                'call_id': call_id,
+                'measurement': measurement,
+            })
+            return {'call_id': call_id, 'output': output, 'is_error': False}
         if plan['kind'] in ('curve_samples','curve_comparison'):
             from .ai_modeling import sample_curve, compare_curves_approx
             try:

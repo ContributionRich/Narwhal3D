@@ -6,34 +6,76 @@ place: the mirror is dropped and rebuilt, and a rebuild that does not converge l
 mirror. Geometry crosses only as exact openNURBS archives; nothing is tessellated.
 
 `mirror.cpp` is the openNURBS glue; `src/lib.rs` (Rust) owns record parsing, SHA-256 digests,
-compares, the publication plan, the per-id digest cache, the uncarried-table policy and base64.
+compares, the publication plan, the per-id digest cache, the uncarried-table policy, base64
+and admission of the host's document snapshot (`src/snapshot.rs`).
 
-## DECLARED LIVE SIDE EFFECT — provisional, blocks default-on and stage 4
+**Host requirement:** the mirror runs only on the Narwhal-patched rhino3dm 8.35.0
+(`rhino3dm_patches/`: one added translation unit exporting a read-only snapshot entry point;
+otherwise the upstream source is unchanged; the built module is separately hash-pinned). A stock rhino3dm is refused
+by name.
 
-Reading document-level state (settings, properties, document strings) in place is unsafe
-across the two openNURBS runtimes (MEASURED: copying the other runtime's `ON_wString` frees
-its empty-string sentinel — `free(): invalid size`). The mirror therefore asks rhino3dm to
-serialize the document in ITS runtime (`File3dm.Encode`) and reads those bytes back. That is
-rhino3dm's own save path (`ONX_Model::Write`), and it has these MEASURED effects on the live
-document, and no others (`test_parity.py::test_only_declared_live_change`):
+## Host-runtime snapshot — no live side effect
 
-| live document | effect of the mirror |
-|---|---|
-| saved/loaded (revision ≥ 1) | none observable (objects, tables, settings, document strings, RDK XML, revision, times identical) |
-| never saved (revision 0) | +1 RDK document user-data entry, and the revision history initialized (`NewRevision`: revision 1, Created/LastEdited stamped) — exactly what its first rhino3dm save would do |
+Reading document-level state (settings, properties, document strings, RDK document XML) in
+place is unsafe across the two openNURBS runtimes (MEASURED: copying the other runtime's
+`ON_wString` frees its empty-string sentinel — `free(): invalid size`). Asking rhino3dm for
+`File3dm.Encode` is not acceptable either: that is `ONX_Model::Write`, the save path, and on
+a never-saved document it MUTATES the live document (MEASURED, opennurbs_extensions.cpp:
+`m_private->UpdateRDKUserData(version)` appends an RDK document user-data entry via
+`GetRDKDocumentUserData`, and `const_cast<ONX_Model*>(this)->m_properties.m_RevisionHistory.NewRevision()`
+stamps revision 1 and Created/LastEdited). The mirror never calls it.
 
-`Encode` runs only at build/rebuild, at full checks (every 64 publications by default,
+Instead the HOST serializes that state with its own CONST writers through ONE supported
+entry point that our rhino3dm build exports (`rhino3dm_patches/document_snapshot.patch`):
+
+```
+int narwhal_rhino3dm_document_snapshot_v1(PyObject* file3dm,
+        int (*sink)(void* ctx, const unsigned char* bytes, size_t size), void* ctx);
+```
+
+| state | host writer | section |
+|---|---|---|
+| properties (revision history as it is) | `ON_3dmProperties::Write` | 1, exactly once |
+| settings | `ON_3dmSettings::Write` | 2, exactly once |
+| document strings | each `ON_UserStringList`'s `Write` | 3, 0..n in order |
+| RDK document XML (sun, ground plane, safe frame, ...) | `ON_XMLNode::WriteToStream` | 4, 0..1 |
+
+The mirror resolves the symbol in the very image that owns the live document's vtables
+(`dladdr` → `dlopen(RTLD_NOLOAD)` → `dlsym`), calls it under the GIL, and copies the bytes in
+the sink; the host allocates and frees its own buffer, and checks the File3dm through its own
+pybind11 registry. Rust admits the framing (`src/snapshot.rs`: magic, version, `wchar_t`
+width, archive version 80, canonical section order, properties and settings exactly once,
+nothing unknown or trailing); our runtime then reads each section with its own `Read`. No
+host memory is written by our code and no offset is pinned. A stock rhino3dm exports no such
+symbol: the build is refused by name (`test_stock_host_is_refused_by_name`, which also proves
+the refusal leaves the never-saved document untouched — no fallback to Encode).
+
+MEASURED (`test_parity.py`): for saved and never-saved documents the live document is
+unchanged — rhino3dm accessors, RDK data count and XML, revision and times, and
+byte-for-byte `Encode` of twins (`test_only_declared_live_change`); a later rhino3dm save is
+record-for-record identical with and without the mirror, byte-identical for a never-saved
+document (`test_later_rhino3dm_save_is_semantically_identical`); and the snapshot carries
+everything `Encode` carried — a native save of the mirror equals rhino3dm's `Encode` record
+for record, RDK XML included (`test_snapshot_is_complete_against_rhino3dm_encode`).
+
+MEASURED in the host (`spike/test_native_document_mirror_host.py`): rhino3dm's own save
+(`model.save`) changes live document state — a first save stamps the revision history. The
+Encode path hid that (it had already stamped the live document), so the model now publishes
+a `saved` event after every save and the mirror re-reads the document as a whole; dropping
+that hook turns the host test RED (`mutate_hooks.sh`, `drop-saved`).
+
+One MEASURED difference from the former Encode path: a never-saved rhino3dm document names
+no current layer; `ONX_Model::Read` makes the first visible root layer current, so the
+Encode path reported that derived id. The snapshot reports the live value (none). Files
+written either way read back identically.
+
+The snapshot runs only at build/rebuild, at full checks (every 64 publications by default,
 `full=True`, or `verify`), and when the cheap document fingerprint changes; incremental and
-witness publications never call it. rhino3dm exposes no modified/dirty state on `File3dm`.
-A later rhino3dm save is record-for-record identical with and without the mirror, except, for
-a never-saved document, the revision CREATION time (stamped by the mirror's first `Encode`
-instead of by that save) — `test_later_rhino3dm_save_is_semantically_identical`.
+witness publications never take it.
 
-Non-mutating routes examined (none adopted): `File3dm.Settings` is not assignable, so a
-temporary settings-only `File3dm` cannot be made; rhino3dm's Python settings accessors cover
-a subset only; count-and-remove of the RDK entry plus restoring the revision history would
-mean our runtime WRITING the other runtime's memory (and `UpdateRDKUserData` also rewrites
-render-settings XML), so it was not attempted.
+KNOWN GAP (pre-existing): the record stream does not digest the RDK document XML, so a
+render-settings change held only in that XML is not detected after build; the native writer
+regenerates its content sections (`UpdateRDKUserData`) from the mirror's copy.
 
 ## Carried, refused, derived
 
@@ -45,8 +87,11 @@ SectionStyle. Render lights and layer/dimstyle index gaps refuse at build.
 
 OURS digest rules, each MEASURED and each guarded by a compiled mutant: the path a file was
 read from is not document content; dimension styles are keyed by index (a default dimstyle's
-id is generated on every read); the RDK document entry is derived (every writer regenerates
-it from the render settings, which the settings record covers).
+id is generated on every read); the RDK document user-data entry is derived (every writer
+regenerates it from the RDK document XML, which the snapshot carries into the mirror's render
+settings — but see the KNOWN GAP above: that XML is not digested). MEASURED: a render setting
+changed through rhino3dm after a read updates the live XML but leaves the live entry stale
+until a save (`test_rdk_entry_is_derived_state`).
 
 ## Publication checks
 
@@ -58,14 +103,66 @@ missed publication of an unchanged-marked id; the witness and the periodic full 
 ## Build and test
 
 ```
+rhino3dm_patches/build_rhino3dm.sh --out /var/tmp/nw-rhino3dm/patched   # the patched host
 native/document_mirror/build.sh [--out DIR]                       # needs the observer's PIC openNURBS
 cargo test --offline --manifest-path native/document_mirror/Cargo.toml
 python3.13 -B native/document_mirror/test_mirror.py --library <.so> [--observer <observer .so>]
-python3.13 -B native/document_mirror/test_parity.py --library <.so> --document-core <narwhal-document-core>
-native/document_mirror/mutate.sh --python <py> --observer <.so> --document-core <cli>   # writes build.json
-native/document_mirror/mutate_hooks.sh --blender <blender> --adapter <.so> --fault-adapter <.so>
+PYTHONPATH=<patched site> python3.13 -B native/document_mirror/test_parity.py --library <.so> --document-core <narwhal-document-core>
+native/document_mirror/mutate.sh --python <py> --observer <.so> --document-core <cli> \
+    --rhino3dm /var/tmp/nw-rhino3dm/patched/site                 # writes build.json
+rhino3dm_patches/mutate.sh --tree-out <kept patched build> --mirror <.so> --python <py> --document-core <cli>
+native/document_mirror/mutate_hooks.sh --blender <blender> --adapter <.so> --fault-adapter <.so> \
+    --rhino3dm <installed snapshot prefix> --observer-dir <observer pair qualified against it>
 ```
 
 `narwhal3d/native_document_mirror.py` loads the library only when `NARWHAL_DOCUMENT_MIRROR`
 names it AND its sibling `build.json` qualifies it for these sources, the pinned rhino3dm host
 and this Python ABI. Host proof: `spike/test_native_document_mirror_host.py` (headless).
+
+Because only the snapshot host is admitted, `run_tests.sh` runs the host proof and the hook
+mutations under it: `snapshot-package install` puts the built SDK (and its selection marker)
+into a fresh prefix under the run's scratch; a disposable application copy gets an observer
+pair qualified against that SDK by `native/document_observer/qualify.py --mutations
+--stage-dev` (the checkout's stock-qualified pair is untouched); the adapter contracts,
+marker-selection tests and compiled mutations are re-run under the SDK; and Blender runs with
+`--python-use-system-env` and the prefix first on `PYTHONPATH`. The host test asserts that the
+prefix supplied `rhino3dm` and the marker was honoured. The stock host still refuses by name.
+The observer lifetime proof is not re-qualified under the snapshot SDK
+(`qualify_lifetime.py` stages stock only), so these runs use ordinary observer admission.
+
+
+## Final snapshot SDK admission checkpoint — 2026-12-05
+
+The Linux loader now pins final snapshot module
+`6a6f8e6df1e62a1ff77275ba74b53a4113a55ed23e697404b8e1f29dbb1df98f`,
+coherent with `packaging/linux-x86_64-snapshot-sdk.json`. Independent verification
+found the exact patch payload over 5,918 unchanged upstream source/build files,
+with 5,919 effective inputs. The final schema-2 SDK receipt is not interchangeable
+with the old snapshot or stock baseline. Mirror receipt schema, source binding,
+mutant requirements, explicit opt-in and rhino3dm authority remain unchanged.
+
+MEASURED on the final SDK, in disposable prefixes only: 33 mirror component mutants
+assertion-RED followed by restored controls; 13 native host and 16 native parity
+checks GREEN; 125 real product host checks GREEN through unmodified observer,
+registry and mirror sources. These include side-effect-free never-saved snapshots,
+Undo/Redo, save/reload, exact cylinder topology, closure, canonical geometry archive,
+recipe and volume. The unchanged historical compatibility suite passed 32 checks
+with the mirror equal at all 26 observed publications, including fixed schema-1
+bytes and real BinTools formats 1–4. Actual stock host and wrong-source receipts
+were refused. These are focused development qualifications, not fullgate, release,
+non-Linux, native edit-adapter or production lifetime-cleanup qualification.
+
+**Historical private-file support is NOT solved.** Seven private reference `.3dm`
+files (identities kept private; measured only on disposable local copies) were tried.
+Zero qualify for native writing. In the earliest focused run all seven refused live
+mirror build before any native output was written (first refused field: layer archive
+in three, Brep attributes in two, Text geometry in two); after exact layer/attribute
+reference copying, three converge and four still refuse Text or opaque Brep geometry
+divergence.
+
+All seven contain materials; four contain groups; two contain Text annotations.
+No table or annotation was dropped or approximated to make them pass. Group,
+RenderMaterial and other uncarried-table writer refusals remain in force, separately
+from these build-convergence refusals. The RDK XML digest gap documented above also
+remains. The mirror must stay opt-in and discardable; do not infer historical-file
+coverage or authority transfer from synthetic positives.

@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "platform": "linux-x86_64",
+  "abi": "cp313",
+  "qualification": "Linux source/build/packaging identity verified; not runtime/ABI/release qualification",
+  "wheel": "rhino3dm-8.35.0-cp313-cp313-linux_x86_64.whl",
+  "wheel_sha256": "fdc2e992adbe9924afd6f8a70746855c6c547ceee6f058276bc58d9003888334",
+  "module": "rhino3dm/_rhino3dm.cpython-313-x86_64-linux-gnu.so",
+  "module_sha256": "6a6f8e6df1e62a1ff77275ba74b53a4113a55ed23e697404b8e1f29dbb1df98f",
+  "receipt_sha256": "5958200bf8fdd9a6ccd79b4eac3a7f3793414a726878095a9ab466918226eb13",
+  "receipt_format": "narwhal-rhino3dm-build-2",
+  "patch_sha256": "beeffbafb5d7e18b3542e91e5daac91ae76da94277456f740d1ec171c1b75d58",
+  "snapshot_cpp_sha256": "4198a5ba85ff40e3cd86cb4866a0dbba1e7f3d7c87b61c1ddc203ef29d540748",
+  "sdist_sha256": "8315ec0c177ad4c69e8cc4e6d331c584110e8e8cc9bad294f121f18b4b7ec81a",
+  "export": "narwhal_rhino3dm_document_snapshot_v1",
+  "source_sha256": "5944442af56c2ba26adf9052ff1087f913fb6428d41defc625d430d6a62f7772",
+  "source_file_count": 5919
+}

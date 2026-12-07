@@ -69,7 +69,7 @@ if not status['available']:
     print('NOT_QUALIFIED: conservative strong ownership; lifetime workload not activated', status)
     raise SystemExit(0)
 
-result = {'status': 'failed', 'checks': checks, 'rows': rows, 'mutation': args.mutation}
+result = {'production_lifetime_admitted': not args.qualify_native, 'status': 'failed', 'checks': checks, 'rows': rows, 'mutation': args.mutation}
 try:
     document = model.NarwhalModel()
     document.file = make_file(args.fixture)

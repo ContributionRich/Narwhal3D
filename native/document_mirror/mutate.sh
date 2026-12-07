@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Compiled mutation qualification for the stage-1 document mirror.
 #
-#   native/document_mirror/mutate.sh --python PY --document-core CLI [--observer LIB] [--work DIR]
+#   native/document_mirror/mutate.sh --python PY --document-core CLI --rhino3dm SITE [--observer LIB] [--work DIR]
+#
+# SITE holds the Narwhal-patched rhino3dm package (rhino3dm_patches/build_rhino3dm.sh); it is
+# put first on PYTHONPATH for every host test, so the snapshot entry point is the host's own.
 #
 # A host case named parity:<test> runs test_parity.py (stage-3 native write/read parity).
 #
@@ -22,11 +25,16 @@ while [[ $# -gt 0 ]]; do
         --observer) OBSERVER="$2"; shift 2 ;;
         --document-core) DOCUMENT_CORE="$2"; shift 2 ;;
         --work) WORK="$2"; shift 2 ;;
+        --rhino3dm) RHINO3DM="$2"; shift 2 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
 done
 [[ -n "$PY" ]] || { echo "--python (pinned rhino3dm 8.35.0 CPython 3.13) is required" >&2; exit 2; }
 rm -rf "$WORK"; mkdir -p "$WORK"
+[[ -n "${RHINO3DM:-}" && -d "$RHINO3DM/rhino3dm" ]] || { echo "--rhino3dm SITE (the Narwhal-patched rhino3dm) is required" >&2; exit 2; }
+export PYTHONPATH="$RHINO3DM${PYTHONPATH:+:$PYTHONPATH}"
+"$PY" -c 'import ctypes, os, rhino3dm._rhino3dm as h; ctypes.CDLL(h.__file__, mode=os.RTLD_NOW | os.RTLD_NOLOAD).narwhal_rhino3dm_document_snapshot_v1' \
+    || { echo "the rhino3dm on PYTHONPATH exports no snapshot entry point" >&2; exit 2; }
 SHARED_TARGET="$WORK/rust-target"
 OBS=(); [[ -n "$OBSERVER" ]] && OBS=(--observer "$OBSERVER")
 [[ -n "${DOCUMENT_CORE:-}" ]] || { echo "--document-core (narwhal-document-core CLI) is required" >&2; exit 2; }
@@ -73,7 +81,9 @@ rust_mutant() {   # rust_mutant NAME HOSTCASE|- OLD NEW [OLD NEW]...
     local name="$1" case="$2"; shift 2
     local dir="$WORK/$name"; mkdir -p "$dir"
     cp -r "$HERE/Cargo.toml" "$HERE/Cargo.lock" "$HERE/rust-toolchain.toml" "$HERE/src" "$dir/"
-    patch_file "$dir/src/lib.rs" "$name" "$@"
+    local target="$dir/src/lib.rs"
+    grep -qF -- "$1" "$target" || target="$dir/src/snapshot.rs"
+    patch_file "$target" "$name" "$@"
     set +e
     CARGO_TARGET_DIR="$dir/rust-target" nice -n 19 cargo test --offline -j "${CARGO_BUILD_JOBS:-2}" \
         --manifest-path "$dir/Cargo.toml" > "$dir/cargo-test.log" 2>&1
@@ -138,8 +148,6 @@ cpp_mutant build-drops-settings parity:test_native_write_then_rhino3dm_read \
     'mirror->m_settings = doc.m_settings;' '(void)0;'
 cpp_mutant keep-read-from-path parity:test_rhino3dm_write_then_native_read \
     'properties.m_3dmArchiveFullPathName = ON_wString::EmptyString;' '(void)properties;'
-cpp_mutant document-state-without-layers parity:test_rhino3dm_write_then_native_read \
-    '| static_cast<unsigned int>(ON_3dmArchiveTableType::layer_table)' ''
 rust_mutant uncarried-carries-everything parity:test_groups_are_refused_by_name \
     'if count > 0 && !CARRIED.contains(&name) {' 'if false {'
 
@@ -150,7 +158,7 @@ cpp_mutant build-skips-plugin-data parity:test_native_write_then_rhino3dm_read \
     'mirror->m_userdata_table.Append(new ONX_Model_UserData(*live.m_userdata_table[i]));' '(void)i;'
 cpp_mutant dimstyle-id-digested parity:test_public_historical_fixtures \
     'field(out, 10, serialize_without_id(*style));' 'field(out, 10, serialize(*style, true));'
-cpp_mutant rdk-data-digested parity:test_public_historical_fixtures \
+cpp_mutant rdk-data-digested parity:test_rdk_entry_is_derived_state \
     'entry->m_uuid == rdk ?' 'false ?'
 cpp_mutant constant-fingerprint test_document_state_checked_when_its_fingerprint_changes \
     'return py::cast<std::string>(py::repr(parts));' 'return std::string("constant");'
@@ -158,8 +166,31 @@ rust_mutant witness-skips-geometry test_incremental_check_and_the_witness \
     '[(1, row.0, "name"), (6, row.1, "geometry"), (7, row.2, "attributes")]' '[(1, row.0, "name"), (7, row.2, "attributes")]'
 
 cpp_mutant mirror-mutates-live parity:test_only_declared_live_change \
-    '(void)live_model(file);                 // the same type admission as every live read' \
-    '(void)live_model(file); py::reinterpret_borrow<py::object>(file).attr("Settings").attr("ModelUrl") = "mutated";'
+    'return host_snapshot(file, live_model(file));' \
+    'py::reinterpret_borrow<py::object>(file).attr("Settings").attr("ModelUrl") = "mutated"; return host_snapshot(file, live_model(file));'
+
+# ---------------- host snapshot through the patched rhino3dm entry point (never its mutating Encode)
+cpp_mutant snapshot-calls-encode parity:test_only_declared_live_change \
+    'return host_snapshot(file, live_model(file));' \
+    'py::reinterpret_borrow<py::object>(file).attr("Encode")(); return host_snapshot(file, live_model(file));'
+cpp_mutant snapshot-drops-settings parity:test_snapshot_is_complete_against_rhino3dm_encode \
+    'case 2: read_value(doc->m_settings, section); break;' 'case 2: break;'
+cpp_mutant snapshot-drops-properties parity:test_snapshot_is_complete_against_rhino3dm_encode \
+    'case 1: read_value(doc->m_properties, section); break;' 'case 1: break;'
+cpp_mutant snapshot-drops-document-strings parity:test_snapshot_is_complete_against_rhino3dm_encode \
+    'if (!doc->SetDocumentUserString(strings.m_e[i].m_key, strings.m_e[i].m_string_value))' 'if (false)'
+cpp_mutant snapshot-drops-rdk-xml parity:test_snapshot_is_complete_against_rhino3dm_encode \
+    'case 4: {' 'case 4: break; {'
+# A stock rhino3dm (no entry point) must be refused by name, never served by Encode.
+cpp_mutant stock-host-falls-back-to-encode parity:test_stock_host_is_refused_by_name \
+    'const SnapshotEntry entry = snapshot_entry(live.m_settings.m_RenderSettings);' \
+    'SnapshotEntry entry = nullptr;
+    try { entry = snapshot_entry(live.m_settings.m_RenderSettings); }
+    catch (const std::exception&) { py::reinterpret_borrow<py::object>(file).attr("Encode")(); return std::make_unique<ONX_Model>(); }'
+rust_mutant snapshot-admits-missing-settings - \
+    'for required in [TAG_PROPERTIES, TAG_SETTINGS] {' 'for required in [TAG_PROPERTIES] {'
+rust_mutant snapshot-admits-trailing-bytes - \
+    'if at != bytes.len() {' 'if false {'
 
 echo "rebuilding unmodified sources"
 ( cd "$HERE" && CARGO_TARGET_DIR="$WORK/clean-target" nice -n 19 cargo test --offline -j "${CARGO_BUILD_JOBS:-2}" ) > "$WORK/clean-cargo.log" 2>&1 \
@@ -173,6 +204,11 @@ TMPDIR=/var/tmp "$PY" -B "$HERE/test_parity.py" --library "$WORK/clean/_narwhal_
     --document-core "$DOCUMENT_CORE" > "$WORK/clean-parity.log" 2>&1 \
     || { echo "clean parity suite FAILED; see $WORK/clean-parity.log" >&2; exit 1; }
 tail -1 "$WORK/clean-parity.log"
+# Real SDK copy-boundary fixtures exercise retained references and explicit refusals.
+"$HERE/build.sh" --source "$HERE/test_reference_transfer.cpp" --out "$WORK/reference" \
+    --rust-target "$SHARED_TARGET" > "$WORK/reference-build.log" 2>&1
+"$PY" -B -c 'import ctypes,sys; lib=ctypes.PyDLL(sys.argv[1]); names=("nwm_test_reference_transfer","nwm_test_attribute_transfer","nwm_test_annotation_transfer","nwm_test_brep_read_repair_boundary"); results=[(name,getattr(lib,name)()) for name in names]; assert all(code==0 for _,code in results), results; print(results)' \
+    "$WORK/reference/_narwhal_document_mirror.so" > "$WORK/reference-tests.log" 2>&1
 # Qualification receipt beside the clean library: narwhal3d/native_document_mirror.py admits
 # ONLY this library, these sources, the pinned rhino3dm host and this Python cache tag.
 LIB="$WORK/clean/_narwhal_document_mirror.so"
@@ -184,7 +220,7 @@ cat > "$WORK/clean/build.json" <<JSON
 {"format": "narwhal-document-mirror-receipt-1", "platform": "linux-x86_64",
  "library_sha256": "$(sha256sum "$LIB" | cut -d' ' -f1)",
  "host_sha256": "$(sha256sum "$HOST" | cut -d' ' -f1)", "cache_tag": "$TAG",
- "source_sha256": {"mirror.cpp": "$(src mirror.cpp)", "src/lib.rs": "$(src src/lib.rs)",
+ "source_sha256": {"mirror.cpp": "$(src mirror.cpp)", "src/lib.rs": "$(src src/lib.rs)", "src/snapshot.rs": "$(src src/snapshot.rs)",
                    "Cargo.toml": "$(src Cargo.toml)", "Cargo.lock": "$(src Cargo.lock)"},
  "checks": {"cargo": "GREEN", "host": "GREEN", "parity": "GREEN", "mutants": {${mutants%, }}}}
 JSON

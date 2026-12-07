@@ -9,6 +9,9 @@ CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/narwhal3d/artifacts"
 RUNTIME_DIR="$ROOT_DIR/tools/blender-5.2.2-linux-x64"
 OFFLINE=0
 SELF_CHECK=0
+SDK_SOURCE=""
+SDK_BUILD=""
+SDK_LEGACY=0
 
 usage() {
   cat <<'EOF'
@@ -20,6 +23,9 @@ AppImages must use the separately built native Narwhal runtime and will reject
 this official runtime and its provenance markers.
 
 Options:
+  --sdk-source MODE  Required: stock (unpatched baseline) or snapshot (local build)
+  --sdk-build PATH   Snapshot wheel/build.json directory; never downloaded
+  --sdk-legacy-evidence  Allow exact legacy receipt as packaging evidence, not qualification
   --cache-dir PATH    Artifact cache (default: XDG cache outside repository)
   --runtime-dir PATH  Extracted runtime destination
   --offline           Refuse network access; require a complete verified cache
@@ -30,6 +36,9 @@ EOF
 
 while (($#)); do
   case "$1" in
+    --sdk-source) SDK_SOURCE="$2"; shift 2 ;;
+    --sdk-build) SDK_BUILD="$2"; shift 2 ;;
+    --sdk-legacy-evidence) SDK_LEGACY=1; shift ;;
     --cache-dir)
       [[ $# -ge 2 ]] || { echo "missing value for --cache-dir" >&2; exit 2; }
       CACHE_DIR="$2"
@@ -70,6 +79,17 @@ if ((SELF_CHECK)); then
   exit 0
 fi
 
+[[ "$SDK_SOURCE" == stock || "$SDK_SOURCE" == snapshot ]] || { echo "explicit --sdk-source stock|snapshot required (no fallback)" >&2; exit 2; }
+sdk_args=(--sdk-source "$SDK_SOURCE")
+sdk_legacy_args=()
+if [[ "$SDK_SOURCE" == snapshot ]]; then
+  [[ -n "$SDK_BUILD" ]] || { echo "snapshot requires --sdk-build" >&2; exit 2; }
+  sdk_args+=(--sdk-build "$SDK_BUILD")
+  if ((SDK_LEGACY)); then sdk_args+=(--sdk-legacy-evidence); sdk_legacy_args+=(--legacy-evidence); fi
+else
+  [[ -z "$SDK_BUILD" && "$SDK_LEGACY" == 0 ]] || { echo "snapshot options cannot select stock" >&2; exit 2; }
+  SDK_BUILD="$CACHE_DIR"
+fi
 mkdir -p "$CACHE_DIR"
 fetch_args=(
   "$FETCHER"
@@ -81,19 +101,29 @@ fetch_args=(
 if ((OFFLINE)); then
   fetch_args+=(--offline)
 fi
-python3 "${fetch_args[@]}"
+python3 "${fetch_args[@]}" "${sdk_args[@]}"
 
 BLENDER="$RUNTIME_DIR/blender"
 PYTHON="$RUNTIME_DIR/5.2/python/bin/python3.13"
 [[ -x "$BLENDER" ]] || { echo "locked runtime has no executable Blender binary: $BLENDER" >&2; exit 2; }
 [[ -x "$PYTHON" ]] || { echo "locked runtime has no CPython 3.13 interpreter: $PYTHON" >&2; exit 2; }
 
+# Never turn bootstrap into an implicit installed-runtime SDK switch.
+[[ ! -e "$RUNTIME_DIR/5.2/python/lib/python3.13/site-packages/rhino3dm" ]] || {
+  echo "runtime already contains rhino3dm; use a fresh destination, no in-place SDK switch" >&2
+  exit 2
+}
 "$PYTHON" -m ensurepip --upgrade
 "$PYTHON" -m pip --disable-pip-version-check install \
   --no-index --no-deps --no-compile \
   "$CACHE_DIR/cadquery_ocp_proxy-8.0.1.0.0-py3-none-any.whl" \
-  "$CACHE_DIR/cadquery_ocp_novtk-8.0.1.0.0-cp313-cp313-manylinux_2_28_x86_64.whl" \
-  "$CACHE_DIR/rhino3dm-8.35.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
+  "$CACHE_DIR/cadquery_ocp_novtk-8.0.1.0.0-cp313-cp313-manylinux_2_28_x86_64.whl"
+
+SDK_ACTION=install
+[[ "$SDK_SOURCE" != stock ]] || SDK_ACTION=install-stock
+cargo run --offline --quiet --manifest-path "$ROOT_DIR/native/source_tools/Cargo.toml" \
+  --target-dir "$ROOT_DIR/artifacts/snapshot-packaging-target" --bin snapshot-package -- \
+  "$SDK_ACTION" "$SDK_BUILD" "$RUNTIME_DIR/5.2/python/lib/python3.13/site-packages" "$PYTHON" "${sdk_legacy_args[@]}"
 
 "$PYTHON" - <<'PY'
 import importlib.metadata
@@ -114,7 +144,7 @@ for distribution, version in expected.items():
         raise SystemExit(f"{distribution}: expected {version}, got {actual}")
 PY
 
-"$PYTHON" - "$LOCK_FILE" "$RUNTIME_DIR/.narwhal3d-runtime.json" <<'PY'
+"$PYTHON" - "$LOCK_FILE" "$RUNTIME_DIR/.narwhal3d-runtime.json" "$SDK_SOURCE" "$ROOT_DIR/packaging/linux-x86_64-snapshot-sdk.json" <<'PY'
 import hashlib
 import json
 from pathlib import Path
@@ -138,6 +168,14 @@ marker = {
         "cadquery-ocp-proxy": "8.0.1.0.0",
     },
 }
+marker["sdk_source"] = sys.argv[3]
+if sys.argv[3] == "snapshot":
+    sdk = json.loads(Path(sys.argv[4]).read_text())
+    marker["artifacts"]["rhino3dm"] = sdk["wheel_sha256"]
+    marker["sdk_module_sha256"] = sdk["module_sha256"]
+    marker["sdk_receipt_sha256"] = sdk["receipt_sha256"]
+else:
+    marker["sdk_module_sha256"] = lock["sdk_module_sha256"]
 temporary = marker_path.with_suffix(marker_path.suffix + ".tmp")
 temporary.write_text(json.dumps(marker, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 temporary.replace(marker_path)

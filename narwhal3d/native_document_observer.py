@@ -1,13 +1,19 @@
-"""Explicit candidate loader for the read-only NWOBS01 native host boundary.
+"""Qualified read-only document observation and synchronous native ownership glue.
 
-Python is necessary for extension loading, provenance admission and host lifetimes.
-No model imports this yet. No automatic build, install, fallback or archive decoding.
+Legacy NWOBS01 limits remain the default/platform-unqualified compact contract.
+NARWHAL_COMPACT_OBSERVER=1 additionally requires a source-qualified Linux core pair;
+NWWIT01 failures never retry legacy serialization. SDK budgets are cooperative, not
+hard allocation/latency isolation. Python only admits/loads host binaries and pins
+PyCapsule/ctypes owners; Rust owns validation, witnesses, registry and Undo state.
+No automatic build, install, geometry engine or archive decoding.
 """
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import importlib.util
 import json
+import os
 import platform
 import sys
 import sysconfig
@@ -27,6 +33,13 @@ _SDIST = '8315ec0c177ad4c69e8cc4e6d331c584110e8e8cc9bad294f121f18b4b7ec81a'
 _HOSTS = {
     'linux-x86_64': 'd5fed4447838a0645bfc82cf6ccc684e1c6ca6d4568533e044adf9754de169d4',
     'windows-x86_64': '1b59225812361ffd89e48eb1caf64a9f505aa1613da2058479b0b766fa976ce7',
+}
+# OURS: installer marker is explicit selection, not a runtime qualification claim.
+# Keep stock pins independent; snapshot selection never falls back to stock.
+_SNAPSHOT = {
+    'module_sha256': '6a6f8e6df1e62a1ff77275ba74b53a4113a55ed23e697404b8e1f29dbb1df98f',
+    'wheel_sha256': 'fdc2e992adbe9924afd6f8a70746855c6c547ceee6f058276bc58d9003888334',
+    'receipt_sha256': '5958200bf8fdd9a6ccd79b4eac3a7f3793414a726878095a9ab466918226eb13',
 }
 _LIBRARY_SUFFIX = {'linux-x86_64': '.so', 'windows-x86_64': '.pyd'}
 _LOCK = threading.RLock()
@@ -49,6 +62,33 @@ def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
             raise ObservationUnavailable('duplicate qualification receipt field')
         value[key] = item
     return value
+
+
+def _selected_hosts(tag):
+    """Read only the marker beside the imported SDK, never a scratch search path."""
+    if not isinstance(host.__file__, str):
+        raise ObservationUnavailable('rhino3dm extension path unavailable')
+    marker = Path(host.__file__).resolve().parent.parent / '.narwhal-sdk-source.json'
+    if not marker.exists():
+        return _HOSTS  # Existing explicit stock baseline remains supported.
+    try:
+        if marker.is_symlink() or marker.stat().st_size > 16384:
+            raise ValueError('invalid SDK marker')
+        selected = json.loads(marker.read_text(), object_pairs_hook=_unique)
+        if not isinstance(selected, dict):
+            raise ValueError('SDK marker must be an object')
+        if selected.get('sdk_source') == 'stock-unpatched-baseline':
+            if selected.get('module_sha256') != _HOSTS.get(tag):
+                raise ValueError('stock SDK marker drift')
+            return _HOSTS
+        expected = dict(_SNAPSHOT, schema=1, sdk_source='local-built-snapshot',
+                        platform='linux-x86_64', legacy_evidence=False,
+                        runtime_qualified=False)
+        if tag != 'linux-x86_64' or selected != expected:
+            raise ValueError('snapshot SDK marker drift or unsupported platform')
+        return {tag: _SNAPSHOT['module_sha256']}
+    except (OSError, ValueError, TypeError) as error:
+        raise ObservationUnavailable('explicit pinned SDK selection required') from error
 
 
 def _platform_tag() -> str:
@@ -94,7 +134,7 @@ def _lifetime_allowed(evidence, digest, tag):
     try:
         return (proof.get('abi') == 1 and proof.get('platform') == tag
                 and proof.get('library_sha256') == digest
-                and proof.get('host_sha256') == _HOSTS[tag]
+                and proof.get('host_sha256') == _selected_hosts(tag)[tag]
                 and proof.get('source_sha256') == evidence.get('source_sha256')
                 and proof.get('source_sha256') == _sha(root / 'native/document_observer/observer.cpp')
                 and proof.get('loader_sha256') == _sha(__file__)
@@ -114,6 +154,8 @@ def load_candidate(library: str | Path, receipt: str | Path) -> Observer:
         library, receipt = Path(library).resolve(), Path(receipt).resolve()
         try:
             tag = _platform_tag()
+            # Local selection preserves the independent stock platform table.
+            _HOSTS = _selected_hosts(tag)
             if tag not in _HOSTS:
                 raise ObservationUnavailable('native document observer is not qualified for this platform')
             if receipt.stat().st_size > 4 * 1024 * 1024:
@@ -138,7 +180,8 @@ def load_candidate(library: str | Path, receipt: str | Path) -> Observer:
                 digest, module = _loaded
                 if digest != expected:
                     raise ObservationUnavailable('different observer already loaded; use a fresh process')
-                return Observer(module, lifetime=_lifetime_allowed(evidence, expected, tag))
+                return Observer(module, lifetime=_lifetime_allowed(evidence, expected, tag),
+                                evidence=evidence, digest=expected)
             if _MODULE in sys.modules:
                 raise ObservationUnavailable('observer was loaded outside the qualified boundary')
             spec = importlib.util.spec_from_file_location(_MODULE, library)
@@ -150,7 +193,8 @@ def load_candidate(library: str | Path, receipt: str | Path) -> Observer:
                 raise ObservationUnavailable('observer entry point missing')
             sys.modules[_MODULE] = module
             _loaded = (expected, module)
-            return Observer(module, lifetime=_lifetime_allowed(evidence, expected, tag))
+            return Observer(module, lifetime=_lifetime_allowed(evidence, expected, tag),
+                            evidence=evidence, digest=expected)
         except ObservationUnavailable:
             raise
         except (OSError, ValueError, KeyError, TypeError, ImportError) as error:
@@ -172,7 +216,11 @@ class MasterLifetime:
 
 
 class Observer:
-    def __init__(self, module: ModuleType, *, lifetime=False) -> None:
+    def __init__(self, module: ModuleType, *, lifetime=False, evidence=None, digest=None) -> None:
+        self._module = module
+        self._evidence = evidence
+        self._digest = digest
+        self._compact_provider = None
         self._observe: Callable[[r3.File3dm], bytes] = module.observe
         self._index: Callable[[r3.File3dm], bytes] = module.index
         self._copy_attributes = module.copy_attributes
@@ -184,6 +232,49 @@ class Observer:
                 and callable(getattr(module, 'master_lifetime_abi', None))
                 and module.master_lifetime_abi() == 1):
             self._master_lifetime = MasterLifetime(module)
+
+    def bind_core(self, library):
+        with _LOCK:
+            self._bind_core(library)
+
+    def _bind_core(self, library):
+        """Opt-in only: pin the registry's already-loaded, source-qualified CDLL.
+
+        The capsule is host glue, not provenance. Admission precedes pointer access.
+        SDK duplication/deadlines remain cooperative, not allocator/latency quotas.
+        """
+        if os.environ.get('NARWHAL_COMPACT_OBSERVER') != '1':
+            return
+        if self._compact_provider is not None:
+            if self._compact_provider.library is not library:
+                raise ObservationUnavailable('compact provider already bound to a different core')
+            return
+        if _platform_tag() != 'linux-x86_64':
+            raise ObservationUnavailable('compact observation NOT_QUALIFIED on this platform')
+        if os.environ.get('NARWHAL_DOCUMENT_MIRROR'):
+            raise ObservationUnavailable('compact observation/document mirror pair NOT_QUALIFIED')
+        proof = (self._evidence or {}).get('compact')
+        root = Path(__file__).resolve().parents[1]
+        try:
+            paths = compact_sources(root)
+            if (type(library) is not ctypes.CDLL or not isinstance(proof, dict)
+                    or proof.get('version') != 1
+                    or proof.get('resource_contract') != 'explicit-opt-in-cooperative-sdk-v1'
+                    or proof.get('observer_sha256') != self._digest
+                    or proof.get('core_sha256') != _loaded_core_sha(library)
+                    or proof.get('sources') != {path: _sha(root / path) for path in paths}
+                    or not callable(getattr(self._module, 'observe_compact', None))):
+                raise ObservationUnavailable('source-qualified compact observer/core pair required')
+            provider = _CompactProvider(library)
+        except (OSError, AttributeError, TypeError, ValueError) as error:
+            raise ObservationUnavailable('source-qualified compact observer/core pair required') from error
+        self._compact_provider = provider
+
+    def compact_status(self):
+        return {'available': self._compact_provider is not None,
+                'contract': ('explicit-opt-in-cooperative-sdk-v1' if self._compact_provider else
+                             'NOT_QUALIFIED: legacy archive limits; compact disabled'),
+                'hard_resource_isolation': False}
 
     def master_lifetime(self):
         """None means retain strong masters and never activate native cleanup."""
@@ -211,9 +302,86 @@ class Observer:
     def observe(self, file: r3.File3dm) -> bytes:
         if type(file) is not r3.File3dm:
             raise TypeError('observer requires an exact rhino3dm File3dm, not a conduit proxy')
+        # The local owner pins CDLL, native pointers, table and capsule name even
+        # if a host callback retires the observer during this synchronous call.
+        provider = self._compact_provider
+        if provider is None and os.environ.get('NARWHAL_COMPACT_OBSERVER') == '1':
+            raise ObservationUnavailable('compact requested but core not admitted')
+        if provider is not None:
+            data = self._module.observe_compact(file, provider.capsule)
+            if (type(data) is not bytes or not 20 <= len(data) <= 32 * 1024 * 1024
+                    or data[:8] != b'NWWIT01\0'):
+                raise ObservationUnavailable('malformed native compact observation reply')
+            return data  # Failure never retries legacy serialization.
         data = self._observe(file)
         if (type(data) is not bytes or not 12 <= len(data) <= 128 * 1024 * 1024
                 or data[:8] != b'NWOBS01\0'):
             raise ObservationUnavailable('malformed native observation reply')
         # Structural/UUID/archive-field validation belongs to the Rust decoder.
         return data
+
+
+def compact_sources(root):
+    """Exact source closure for the admitted native pair and its host routing."""
+    paths = ['native/document_observer/observer.cpp',
+             'native/application_core/Cargo.toml', 'native/application_core/Cargo.lock',
+             'native/command_core/Cargo.toml', 'native/pure_core/Cargo.toml',
+             'native/application_core/include/narwhal_application_core.h',
+             'narwhal3d/native_document_observer.py', 'narwhal3d/native_object_registry.py',
+             'narwhal3d/document_object_registry.py', 'narwhal3d/model.py',
+             'narwhal3d/native_document_session.py']
+    for crate in ('application_core', 'command_core', 'pure_core'):
+        paths.extend(str(path.relative_to(root)) for path in
+                     sorted((root / 'native' / crate / 'src').rglob('*.rs')))
+    return paths
+
+
+def _loaded_core_sha(library):
+    """Bind pathname bytes to the *mapped* exports, not a replaced path's bytes.
+
+    Linux process/ELF ownership glue. No symbol search or second CDLL is loaded.
+    Local receipts are qualification evidence, not a hostile-process sandbox.
+    """
+    with Path(library._name).open('rb') as stream:
+        stat = os.fstat(stream.fileno())
+        mappings = Path('/proc/self/maps').read_text().splitlines()
+        for name in ('narwhal_runtime_hash_abi', 'narwhal_runtime_hash_file_v1'):
+            address = ctypes.cast(getattr(library, name), ctypes.c_void_p).value
+            admitted = False
+            for line in mappings:
+                fields = line.split(maxsplit=5)
+                start, end = (int(value, 16) for value in fields[0].split('-'))
+                if address is not None and start <= address < end:
+                    # Btrfs maps exposes the backing-device number, whereas
+                    # fstat exposes the subvolume's anonymous device. Compare
+                    # the kernel's mapping pathname plus live inode instead.
+                    mapped = os.readlink('/proc/self/map_files/' + fields[0])
+                    admitted = ('x' in fields[1] and int(fields[4]) == stat.st_ino
+                                and mapped == str(Path(library._name).resolve())
+                                and os.stat(mapped).st_dev == stat.st_dev)
+                    break
+            if not admitted:
+                raise ObservationUnavailable('compact core exports do not match mapped qualified file')
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+class _CompactProvider:
+    """Unavoidable PyCapsule/ctypes ownership, no hashing or document policy."""
+    def __init__(self, library):
+        self.library = library
+        abi_type = ctypes.CFUNCTYPE(ctypes.c_uint32)
+        hash_type = ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.c_size_t, ctypes.c_uint64,
+                                   ctypes.POINTER(ctypes.c_ubyte), ctypes.c_size_t)
+        class Table(ctypes.Structure):
+            _fields_ = [('size', ctypes.c_uint32), ('version', ctypes.c_uint32),
+                        ('abi', abi_type), ('file', hash_type)]
+        self.table = Table(ctypes.sizeof(Table), 1,
+                           abi_type(('narwhal_runtime_hash_abi', library)),
+                           hash_type(('narwhal_runtime_hash_file_v1', library)))
+        if self.table.abi() != 1:
+            raise ObservationUnavailable('compact runtime hash ABI1 required')
+        self.name = b'narwhal.runtime_hash.v1'
+        create = ctypes.pythonapi.PyCapsule_New
+        create.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
+        create.restype = ctypes.py_object
+        self.capsule = create(ctypes.addressof(self.table), self.name, None)

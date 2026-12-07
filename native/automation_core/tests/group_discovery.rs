@@ -195,3 +195,37 @@ fn ffi_workspace_groups_enforces_identity_bounds_and_missing_objects() {
         json!([o1])
     );
 }
+
+#[test]
+fn ffi_prefix_probe_is_internal_and_preserves_strict_complete_page_admission() {
+    let mut request = json!({
+        "op": "workspace_groups", "offset": 4, "limit": 32,
+        "total_count": 36, "total_objects": 1,
+        "groups": [{"index": 9, "id": uid(101), "name": "Group"}],
+        "objects": [{"object_id": uid(501), "group_indices": [9, 9]}],
+    });
+    assert_eq!(ffi(request.clone())["code"], "invalid_group_slice");
+    request["prefix"] = json!(true);
+    let result = ffi(request.clone());
+    assert_eq!(result["status"], "groups");
+    assert_eq!(result["page"]["limit"], 32);
+    assert_eq!(result["page"]["next_offset"], 5);
+    assert_eq!(result["page"]["groups"][0]["member_count"], 1);
+    assert_eq!(
+        result["page"]["groups"][0]["member_object_ids"],
+        json!([uid(501)])
+    );
+    request["prefix"] = json!(false);
+    assert_eq!(ffi(request.clone())["code"], "invalid_group_slice");
+    assert!(
+        catalog::validate_read(
+            "narwhal.groups",
+            json!({
+                "offset": 4, "limit": 32, "prefix": true,
+            })
+            .as_object()
+            .unwrap()
+        )
+        .is_err()
+    );
+}

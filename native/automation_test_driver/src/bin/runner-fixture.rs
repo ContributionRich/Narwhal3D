@@ -214,6 +214,28 @@ fn run() -> Result<i32> {
         fs::create_dir_all(output.parent().unwrap())?;
         copy_executable(&output)?;
     }
+    // run_tests.sh executes the compact observer qualifier it just built; the stub build
+    // must materialize it (as itself) so the recorded call is the next suite, not exit 127.
+    if name == "cargo"
+        && args.iter().any(|s| s == "build")
+        && args
+            .iter()
+            .any(|s| s == "native/document_observer/tests/Cargo.toml")
+    {
+        let output = Path::new(following(&args, "--target-dir")?).join("debug/qualify");
+        fs::create_dir_all(output.parent().unwrap())?;
+        copy_executable(&output)?;
+    }
+    // The real qualifier leaves exactly one receipt under <output>/qualification/qualify-*/,
+    // which run_tests.sh consumes for the compact verification suite (argument 6 is <output>).
+    if name == "qualify" {
+        let output = args
+            .get(5)
+            .ok_or("qualify: missing output directory argument")?;
+        let receipt = Path::new(output).join("qualification/qualify-fixture");
+        fs::create_dir_all(&receipt)?;
+        fs::write(receipt.join("receipt.json"), "{}\n")?;
+    }
     if name == "automation-test-driver"
         && environment
             .get("HARNESS_FAIL_DRIVER_SUITE")

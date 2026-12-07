@@ -6,10 +6,13 @@ and File3dm replacement, which no Rust test can reach. The mirror's own contract
 (build, digests, compare, plan, drop+rebuild) are covered by native/document_mirror
 (cargo test, test_mirror.py and their compiled mutants).
 
-Run (headless only):
+Run (headless only) under the snapshot SDK the mirror admits, as run_tests.sh does: an
+installer-made prefix (snapshot-package install) and an app copy whose observer pair was
+qualified against it (NARWHAL_MIRROR_TEST_ROOT):
   NARWHAL_DOCUMENT_MIRROR=<qualified _narwhal_document_mirror.so with build.json> \
+  NARWHAL_MIRROR_TEST_ROOT=<app copy> NARWHAL_MIRROR_TEST_SDK=<prefix> PYTHONPATH=<prefix>:vendor/occt \
   [NARWHAL_DOCUMENT_ADAPTER=<adapter .so> [NARWHAL_MIRROR_HOST_FAULT=after_insert|compensation]] \
-    tools/blender-5.2.2-linux-x64/blender -b --factory-startup --python-exit-code 1 \
+    tools/blender-patched/blender -b --factory-startup --python-use-system-env --python-exit-code 1 \
     --python spike/test_native_document_mirror_host.py
 Fault runs require a clean adapter in the sibling build/ directory, as produced by
 the registered harness, to prove a native Circle can succeed after the failure.
@@ -56,6 +59,48 @@ def equal(label, model=None):
     check(got is None, f"mirror equals the live document after {label}", got)
 
 
+CYLINDER_ARCHIVE = None
+
+
+def exact_cylinder(label, model=None):
+    # The primitive Brep is authoritative itself, not a master/proxy pair.
+    # Python reaches host APIs; archive and analytic measurements stay in the kernels.
+    from narwhal3d import kernel
+    from narwhal3d.kernel import occt_backend as occt
+    import math
+    global CYLINDER_ARCHIVE
+    model = model or st.model
+    objects = [obj for obj in model.file.Objects if obj.Attributes.Name == "Cylinder1"]
+    check(len(objects) == 1, f"{label}: the cylinder is still present")
+    if len(objects) != 1:
+        return
+    geometry = objects[0].Geometry
+    check(geometry.IsSolid, f"{label}: document cylinder remains airtight")
+    check(kernel.face_summary(geometry) == (3, 2)
+          and sum(face.UnderlyingSurface().IsCylinder() for face in geometry.Faces) == 1,
+          f"{label}: document cylinder is three analytic faces, not facets")
+    # SDK Encode includes mutable archive bookkeeping. The qualified observer's
+    # canonical witness removes only that bookkeeping, not geometric content.
+    from narwhal3d import native_document_observer
+    import rhino3dm as r3
+    holder = r3.File3dm()
+    attributes = r3.ObjectAttributes()
+    attributes.Id = "c5c5c5c5-0000-0000-0000-000000000001"
+    holder.Objects.AddBrep(geometry, attributes)
+    encoded = native_document_observer.load_observer().observe(holder)
+    if CYLINDER_ARCHIVE is None:
+        CYLINDER_ARCHIVE = encoded
+    check(encoded == CYLINDER_ARCHIVE, f"{label}: canonical exact geometry archive is unchanged")
+    recipe = kernel.recipe_of(geometry)
+    check(recipe is not None, f"{label}: manufacturing recipe survives")
+    if recipe is not None:
+        shape = occt.from_recipe(recipe)
+        check(occt.is_airtight(shape) and occt.face_types(shape) == {"PLANE": 2, "CYLINDER": 1},
+              f"{label}: recipe reconstructs the same analytic cylinder")
+        check(abs(occt.volume(shape) - 9 * math.pi) < 1e-9,
+              f"{label}: exact cylinder volume survives")
+
+
 def recorded(label):
     """A Python-side edit is published when its Undo record closes (`end_undo`): equality
     must hold IMMEDIATELY, with no further publication, and without a mismatch rebuild."""
@@ -78,6 +123,16 @@ def run(name, *lines):
 try:
     ndm.event = watched_event
     check(ndm.configured(), "mirror enabled for this run", os.environ.get(ndm.ENV))
+    SDK = os.environ.get("NARWHAL_MIRROR_TEST_SDK")
+    if SDK:
+        # Run under an installer-made snapshot SDK prefix: prove THIS process imported that
+        # module and that the installer's explicit selection marker beside it is honoured.
+        import rhino3dm._rhino3dm as sdk_host
+        from narwhal3d import native_document_observer as observer
+        check(os.path.realpath(sdk_host.__file__).startswith(os.path.realpath(SDK) + os.sep),
+              "the snapshot SDK prefix supplied rhino3dm", sdk_host.__file__)
+        check(observer._selected_hosts("linux-x86_64") == {"linux-x86_64": observer._SNAPSHOT["module_sha256"]},
+              "the snapshot SDK selection marker is honoured")
     # ------------------------------------------------------------ admission
     library = os.path.realpath(os.environ[ndm.ENV])
     receipt = os.path.join(os.path.dirname(library), "build.json")
@@ -121,6 +176,12 @@ try:
     check(ndm.status(model)["events"].get("new") == 1, "the app's new document built a mirror",
           ndm.status(model))
     equal("startup")
+    before = (model.file.Revision, len(model.file.PlugInData))
+    model.snapshot()
+    ndm.load().records(model.file)
+    equal("read-only startup snapshot")
+    check((model.file.Revision, len(model.file.PlugInData)) == before == (0, 0),
+          "never-saved snapshot leaves revision and RDK userdata untouched")
     if ADAPTER:
         check(os.environ.get("NARWHAL_DOCUMENT_ADAPTER"), "adapter enabled for this run")
 
@@ -181,6 +242,8 @@ try:
     check(b"Narwhal3D:Recipe" in records and b"ON_Brep" in records,
           "mirror carries the exact breps and their recipes")
 
+    exact_cylinder("created")
+
     # ----------------------------------------------------- Python-side edits
     ctx.select_by_names(["Sphere1"])
     check(run("Rotate", "w10,0,0", "45") == "Rotated 1 object(s)", "Rotate applied")
@@ -213,6 +276,7 @@ try:
     for command in ("Undo", "Redo", "Undo", "Undo", "Redo"):
         run(command)
         equal(command)
+        exact_cylinder(command)
     names = sorted(o.Attributes.Name for o in model.file.Objects)
     if not FAULT:
         check("Line1" in names, "Undo restored the deleted line", names)
@@ -267,10 +331,12 @@ try:
         path = os.path.join(directory, "mirror.3dm")
         check(model.save(path), "save")
         equal("save (normalize_order)")
+        exact_cylinder("saved")
         loaded = NarwhalModel.load(path)
         check(ndm.status(loaded)["events"].get("replaced") == 1, "a loaded document built its own mirror",
               ndm.status(loaded))
         equal("load", loaded)
+        exact_cylinder("reloaded", loaded)
         loaded.snapshot()
         equal("snapshot of the loaded document", loaded)
         check(sorted(o.Attributes.Name for o in loaded.file.Objects)
@@ -357,7 +423,7 @@ try:
                 and not (got.startswith("mirror unavailable:") and "injected mirror failure" in got)]
     check(not failures, f"mirror equal at every one of {len(published)} publications", failures[:5])
     kinds = {name for name, _model, _got in published}
-    expected = ({"snapshot", "restore", "backing_replaced", "record_end"} | ({"normalize_order"} if not FAULT else set()) | ({"native_edit"} if ADAPTER else set())
+    expected = ({"snapshot", "restore", "backing_replaced", "record_end", "saved"} | ({"normalize_order"} if not FAULT else set()) | ({"native_edit"} if ADAPTER else set())
                 | ({"rebuild"} if FAULT == "compensation" else set()))
     check(expected <= kinds, "every hook published to the mirror", sorted(kinds))
     checks = ndm.status(model)["checks"]

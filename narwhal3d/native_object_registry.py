@@ -115,6 +115,10 @@ def _validate(op, reply):
     elif op == 'check_observation':
         valid = (keys == {'revision', 'matches'} and _uint(reply['revision'])
                  and type(reply['matches']) is bool)
+    elif op == 'verification_witness':
+        token = reply.get('revision_token')
+        valid = (keys == {'revision_token'} and type(token) is str
+                 and token.startswith('docobs:') and len(token) <= 256)
     elif op == 'find_name':
         valid = (keys == {'revision', 'id'} and _uint(reply['revision'])
                  and (reply['id'] is None or _uuid(reply['id'])))

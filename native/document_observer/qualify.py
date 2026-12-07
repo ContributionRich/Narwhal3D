@@ -32,9 +32,9 @@ MUTATIONS = (
      'test_same_uuid_same_count_raw_replacement_detected'),
     ('omit-attributes', 'archive(output, *attributes, raw, fast_crc);', 'u32(output, 0);',
      'test_attributes_user_text_groups_and_plot_weight_roundtrip'),
-    ('omit-name', 'blob(output, name.Array(), name_length);', 'u32(output, 0);',
+    ('omit-name', '\n            blob(output, name.Array(), name_length);', 'u32(output, 0);',
      'test_unicode_name'),
-    ('wrong-identity', 'append(output, id, 36);',
+    ('wrong-identity', '\n            append(output, id, 36);',
      'append(output, "00000000-0000-0000-0000-000000000001", 36);',
      'test_same_uuid_same_count_raw_replacement_detected'),
     ('lazy-solidity', 'if (auto* brep = dynamic_cast<ON_Brep*>(copy.get())) (void)brep->IsSolid();',
@@ -47,7 +47,7 @@ MUTATIONS = (
      'test_userdata_copy_counters_are_not_geometry_changes'),
     ('crc-witness', 'if (crc && chunk.m_end_offset >= crc)', 'if (false)',
      'test_userdata_copy_counters_are_not_geometry_changes'),
-    ('name-limit', 'if (name_length > max_name)', 'if (false)',
+    ('name-limit', '\n            if (name_length > max_name)', 'if (false)',
      'test_oversized_name_refuses'),
 )
 
@@ -150,6 +150,10 @@ def main():
     parser.add_argument('--mutations', action='store_true')
     parser.add_argument('--core', required=True, type=Path)
     parser.add_argument('--stage-dev', action='store_true')
+    parser.add_argument('--compact-bounds-checker', type=Path, help='Rust model_bounds actual size assertions')
+    parser.add_argument('--compact-checker', type=Path, help='Rust compact-observer-check final-byte oracle')
+    parser.add_argument('--compact-fixture', type=Path,
+                        help='Linux opt-in: native model_fixture.cpp real >128MiB document; no default activation')
     args = parser.parse_args()
     if WINDOWS:
         if args.pic_build is not None or any(item is None for item in (
@@ -188,11 +192,34 @@ def main():
     if host['version'] != '8.35.0':
         raise RuntimeError('candidate requires rhino3dm 8.35.0')
     host['sha256'] = digest(Path(host['extension']))
-    frozen_paths = [SOURCE, TEST, args.core,
+    frozen_paths = [SOURCE, TEST, args.core, Path(__file__),
+                    ROOT / 'scripts/stage_document_observer.py',
+                    ROOT / 'spike/test_document_observer_package.py',
                     ROOT / 'narwhal3d/native_object_registry.py',
                     ROOT / 'narwhal3d/native_document_observer.py',
                     ROOT / 'spike/test_document_registry_observed_abi.py',
                     ROOT / 'spike/test_document_registry_observer_loader.py']
+    if args.compact_fixture is not None:
+        if WINDOWS:
+            raise RuntimeError('compact observer is Linux-only; Windows remains unqualified')
+        if args.compact_checker is None or args.compact_bounds_checker is None:
+            raise RuntimeError('--compact-fixture requires --compact-checker and --compact-bounds-checker')
+        frozen_paths += [ROOT / 'narwhal3d/document_object_registry.py',
+                         ROOT / 'narwhal3d/model.py', ROOT / 'narwhal3d/native_document_session.py',
+                         ROOT / 'spike/test_document_registry_compact.py',
+                         ROOT / 'native/document_observer/tests/model_fixture.cpp',
+                         ROOT / 'native/application_core/Cargo.toml',
+                         ROOT / 'native/command_core/Cargo.toml', ROOT / 'native/pure_core/Cargo.toml',
+                         ROOT / 'native/application_core/Cargo.lock',
+                         ROOT / 'native/application_core/include/narwhal_application_core.h',
+                         args.compact_fixture]
+        for crate in ('application_core', 'command_core', 'pure_core'):
+            frozen_paths += sorted((ROOT / 'native' / crate / 'src').rglob('*.rs'))
+        frozen_paths += [args.compact_checker, args.compact_bounds_checker, SOURCE.with_name('test_compact_fixture.h'),
+                         SOURCE.with_name('test_compact_host.py'),
+                         SOURCE.parent / 'tests/Cargo.toml', SOURCE.parent / 'tests/Cargo.lock',
+                         SOURCE.parent / 'tests/src/main.rs', SOURCE.parent / 'tests/src/bin/model_bounds.rs',
+                         SOURCE.parent / 'tests/src/bin/qualify.rs']
     frozen = {str(p): digest(p) for p in frozen_paths}
     source = SOURCE.read_text()
     archives, needed = link_inputs(args)
@@ -267,6 +294,37 @@ def main():
         if execute(command, timeout=55, log=work / f'{label}.log'):
             raise RuntimeError(f'{label} qualification failed: {work}')
         receipt['integration'][label] = dict(status='GREEN', test_sha256=digest(test))
+    if args.compact_fixture is not None:
+        test = ROOT / 'spike/test_document_registry_compact.py'
+        command = [*_memory_prefix('8192M'), 'timeout', '--kill-after=5s', '180s',
+                   str(args.python.resolve()), '-B', str(test), '--library', str(library),
+                   '--core', str(args.core.resolve()), '--fixture', str(args.compact_fixture.resolve()),
+                   '--bounds-checker', str(args.compact_bounds_checker.resolve())]
+        if execute(command, timeout=190, log=work / 'compact-model.log'):
+            raise RuntimeError(f'compact actual model qualification failed: {work}')
+        producer_test = SOURCE.with_name('test_compact_host.py')
+        parity = [*_memory_prefix('8192M'), 'timeout', '--kill-after=5s', '60s',
+                  str(args.python.resolve()), '-B', str(producer_test), '--library', str(library),
+                  '--core', str(args.core.resolve()), '--checker', str(args.compact_checker.resolve()),
+                  '--case', 'test_actual_host_parity_and_unchanged']
+        if execute(parity, timeout=70, log=work / 'compact-producer-parity.log'):
+            raise RuntimeError(f'compact producer parity qualification failed: {work}')
+        receipt['integration']['compact'] = dict(status='GREEN', test_sha256=digest(test),
+                                                resource_contract='explicit-opt-in-cooperative-sdk-v1')
+        sources = [str(p.relative_to(ROOT)) for p in frozen_paths
+                   if p.is_relative_to(ROOT) and (any(p.is_relative_to(ROOT / 'native' / crate / 'src')
+                       for crate in ('application_core', 'command_core', 'pure_core')) or p in (
+                       SOURCE, ROOT / 'narwhal3d/document_object_registry.py',
+                       ROOT / 'narwhal3d/model.py', ROOT / 'narwhal3d/native_document_session.py',
+                       ROOT / 'narwhal3d/native_object_registry.py',
+                       ROOT / 'narwhal3d/native_document_observer.py',
+                       ROOT / 'native/application_core/Cargo.toml',
+                       ROOT / 'native/command_core/Cargo.toml', ROOT / 'native/pure_core/Cargo.toml',
+                       ROOT / 'native/application_core/Cargo.lock',
+                       ROOT / 'native/application_core/include/narwhal_application_core.h'))]
+        receipt['compact'] = dict(version=1, resource_contract='explicit-opt-in-cooperative-sdk-v1',
+                                  observer_sha256=digest(library), core_sha256=digest(args.core),
+                                  sources={name: digest(ROOT / name) for name in sources})
     if any(digest(p) != frozen[str(p)] for p in frozen_paths):
         raise RuntimeError('qualified input changed during observer integration checks')
     receipt['qualified_inputs'] = frozen

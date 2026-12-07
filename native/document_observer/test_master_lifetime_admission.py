@@ -22,7 +22,7 @@ class LifetimeAdmissionTests(unittest.TestCase):
         }
         self.evidence = {'source_sha256': 'source', 'master_lifetime': {
             'abi': 1, 'platform': 'linux-x86_64', 'library_sha256': 'binary',
-            'host_sha256': loader._HOSTS['linux-x86_64'], 'source_sha256': 'source',
+            'host_sha256': loader._selected_hosts('linux-x86_64')['linux-x86_64'], 'source_sha256': 'source',
             'loader_sha256': 'loader', 'checks': self.checks}}
         self.hashes = patch.object(loader, '_sha', side_effect=lambda path: 'loader' if str(path).endswith('native_document_observer.py') else 'source')
         self.hashes.start()

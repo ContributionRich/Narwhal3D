@@ -841,7 +841,16 @@ def assemble(args: argparse.Namespace) -> tuple[Path, Path, Path]:
         raise ReleaseError("--source-date-epoch must be non-negative")
 
     source_root = args.source_root.resolve()
+    if args.sdk_source != "stock":
+        raise ReleaseError("snapshot SDK is not release-qualified; packaging evidence does not authorize runtime publication")
+    from fetch_locked import sdk_tool, PackagingError
     runtime_dir = args.runtime_dir.resolve()
+    try:
+        sdk_tool("verify-stock", args.sdk_build.resolve(),
+                 str(runtime_dir / "5.2/python/lib/python3.13/site-packages"),
+                 str(runtime_dir / "5.2/python/bin/python3.13"))
+    except PackagingError as exc:
+        raise ReleaseError(str(exc)) from exc
     appimagetool = args.appimagetool.resolve()
     appimage_runtime = args.appimage_runtime.resolve()
     output_dir = args.output_dir.resolve()
@@ -1224,6 +1233,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--source-revision", help="full 40-hex source Git revision")
     parser.add_argument("--source-date-epoch", type=int, help="fixed AppImage build timestamp")
     parser.add_argument("--source-root", type=Path, default=ROOT, help="public source checkout root")
+    parser.add_argument("--sdk-source", choices=("stock", "snapshot"), help="explicit SDK source; snapshot is not yet release-qualified")
+    parser.add_argument("--sdk-build", type=Path, help="verified stock wheel cache for installed-package admission")
     parser.add_argument("--runtime-dir", type=Path, help="verified native Narwhal runtime")
     parser.add_argument("--native-components-dir", type=Path,
                         help="verified native component directory")
@@ -1252,6 +1263,8 @@ def main(argv: list[str] | None = None) -> int:
                 ("--version", args.version),
                 ("--source-revision", args.source_revision),
                 ("--source-date-epoch", args.source_date_epoch),
+                ("--sdk-source", args.sdk_source),
+                ("--sdk-build", args.sdk_build),
                 ("--runtime-dir", args.runtime_dir),
                 ("--native-components-dir", args.native_components_dir),
                 ("--document-core-artifacts", args.document_core_artifacts),

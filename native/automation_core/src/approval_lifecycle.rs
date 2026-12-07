@@ -516,21 +516,30 @@ impl Book {
             self.later_reads.insert(id.to_ascii_lowercase(), request);
         }
     }
-    pub(crate) fn verify(&self, input: &crate::verification::Request) -> Option<Value> {
-        let record = self.entries.get(&input.call_id)?;
+    pub(crate) fn receipt_status(
+        &self,
+        call_id: &str,
+        object_id: &str,
+    ) -> Option<(bool, bool, bool)> {
+        let record = self.entries.get(call_id)?;
         let matches = record.scope_current
             && record
                 .outcome
                 .as_ref()
                 .and_then(|out| out.get("object_id"))
                 .and_then(Value::as_str)
-                .is_some_and(|id| id.eq_ignore_ascii_case(&input.object_id));
+                .is_some_and(|id| id.eq_ignore_ascii_case(object_id));
         let confirmed = matches && record.state == State::PublisherReceiptConfirmed;
         let observed = matches
             && self
                 .later_reads
-                .get(&input.object_id.to_ascii_lowercase())
+                .get(&object_id.to_ascii_lowercase())
                 .is_some_and(|request| *request > record.token.owner.request);
+        Some((matches, confirmed, observed))
+    }
+    pub(crate) fn verify(&self, input: &crate::verification::Request) -> Option<Value> {
+        let (_matches, confirmed, observed) =
+            self.receipt_status(&input.call_id, &input.object_id)?;
         Some(
             json!({"status":"verification_incomplete","call_id":input.call_id,"object_id":input.object_id,
             "creation_receipt_verified":confirmed,"post_action_object_observed":observed,

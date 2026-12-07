@@ -9,12 +9,15 @@ extension). The digest/compare/uncarried/base64 policy is tested in Rust (cargo 
         --document-core <narwhal-document-core> [--case test_name]
 """
 import argparse
+import base64
 import importlib.util
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import textwrap
+import time
 import unittest
 import zlib
 from pathlib import Path
@@ -79,6 +82,40 @@ def rich_document(saved=True):
     return loaded, ids
 
 
+def full_document(saved):
+    """Every kind of document-level state the snapshot carries, non-default: settings (units,
+    tolerances, base point, URL, page units), RDK render settings (ground plane, sun, safe
+    frame, skylight -- held only in the RDK document XML), properties (application),
+    document strings, a child layer with a user string, and a named dimension style."""
+    f, ids = fixture()
+    s = f.Settings
+    s.ModelUnitSystem, s.ModelAbsoluteTolerance, s.PageUnitSystem = r3.UnitSystem.Inches, 0.001, r3.UnitSystem.Feet
+    s.ModelBasePoint, s.ModelUrl = r3.Point3d(1, 2, 3), "https://example.invalid/model"
+    rs = s.RenderSettings
+    rs.GroundPlane.Enabled, rs.GroundPlane.Altitude = True, 2.5
+    rs.Sun.EnableOn, rs.SafeFrame.Enabled, rs.Skylight.Enabled = True, True, True
+    f.ApplicationName, f.ApplicationUrl, f.ApplicationDetails = "Narwhal3D", "https://example.invalid", "snapshot test"
+    f.Strings["Narwhal3D:DocumentNote"] = "kept"
+    f.Strings["Second"] = "two"
+    child = r3.Layer()
+    child.Name, child.ParentLayerId = "Child", f.Layers[1].Id
+    child.SetUserString("LayerNote", "on a child layer")
+    f.Layers.Add(child)
+    style = r3.DimensionStyle()
+    style.Name, style.TextHeight = "Shop", 3.5
+    f.DimStyles.Add(style)
+    if not saved:
+        return f, ids
+    path = Path(tempfile.mkdtemp(dir=WORK)) / "full.3dm"
+    assert f.Write(str(path), 8)
+    return r3.File3dm.Read(str(path)), ids
+
+
+def same_second():
+    """openNURBS stamps revision times in whole seconds: start two first saves together."""
+    time.sleep(1.02 - time.time() % 1.0)
+
+
 class Parity(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(dir=WORK))
@@ -117,6 +154,19 @@ class Parity(unittest.TestCase):
         live, _ids = rich_document()
         M.write(self.built(live), self.path("native.3dm"))
         self.assertIsNone(M.verify(M.read(self.path("native.3dm")), live))
+
+    def test_rdk_entry_is_derived_state(self):
+        """OURS: the RDK document user-data entry is digested as derived. MEASURED: a render
+        setting changed through rhino3dm after a read updates the live RDK document XML but
+        leaves the live RDK user-data entry as read (stale) until a save regenerates it; the
+        snapshot carries the live XML, and the native save regenerates the entry from it."""
+        live, _ids = rich_document()
+        live.Settings.RenderSettings.GroundPlane.Enabled = True
+        live.Settings.RenderSettings.GroundPlane.Altitude = 7.25
+        M.write(self.built(live), self.path("native.3dm"))
+        self.assertIsNone(M.verify(M.read(self.path("native.3dm")), live))
+        back = r3.File3dm.Read(self.path("native.3dm")).Settings.RenderSettings.GroundPlane
+        self.assertEqual((back.Enabled, back.Altitude), (True, 7.25))
 
     def test_settings_and_document_strings_reach_the_digest(self):
         live, _ids = rich_document()
@@ -209,29 +259,37 @@ class Parity(unittest.TestCase):
         return mirror
 
     def test_only_declared_live_change(self):
-        """A SAVED document: the mirror changes nothing observable. An UNSAVED one (revision
-        0): exactly rhino3dm's first-serialization effects -- +1 RDK user-data entry and an
-        initialized revision history (ONX_Model::Write -> NewRevision) -- and nothing else."""
-        import time
+        """The host-runtime snapshot changes NOTHING on the live document, saved or never
+        saved: no RDK user-data entry, no revision history, no times (the former Encode path
+        stamped both on a never-saved document). Checked through rhino3dm's accessors AND
+        byte-for-byte through rhino3dm's own complete serialization of the twins."""
         for saved in (True, False):
             with self.subTest(saved=saved):
                 a, b = self.twins(saved)
+                encoded_before = a.Encode() if saved else None   # Encode leaves a SAVED document unchanged
                 time.sleep(1.1)                       # a revision stamp would now differ
                 self.exercise(a)
+                M.publish(M.build(a), a, [], full=True)
+                M.digests(a), M.records(a), M.document_xml(a)
                 attributes = r3.ObjectAttributes()
                 attributes.Id = "99999999-0000-0000-0000-000000000009"
                 b.Objects.AddPoint(4, 5, 6, attributes)
                 sa, sb = self.state(a), self.state(b)
-                changed = sorted(key for key in sa if sa[key] != sb[key])
-                self.assertEqual(changed, [] if saved else ["plugins", "rdk_xml", "revision", "times"])
-                if not saved:
-                    self.assertEqual((sa["plugins"], sb["plugins"], sa["revision"], sb["revision"]), (1, 0, 1, 0))
+                self.assertEqual(sorted(key for key in sa if sa[key] != sb[key]), [])
+                self.assertEqual((sa["plugins"], sa["revision"]), (1, 1) if saved else (0, 0))
+                if saved:
+                    # (the twins' default dimension style ids differ: generated per READ)
+                    a.Objects.Delete("99999999-0000-0000-0000-000000000009")
+                    self.assertEqual(a.Encode(), encoded_before, "rhino3dm serializes it byte-identically")
+                else:
+                    same_second()
+                    self.assertEqual(a.Encode(), b.Encode(), "the twins serialize byte-identically")
 
     def test_later_rhino3dm_save_is_semantically_identical(self):
-        """A rhino3dm save after mirror activity equals the same save without it. For an
-        unsaved document the only difference is the revision CREATION time (stamped by the
-        mirror's first Encode instead of by the save); every other record is identical."""
-        import time
+        """A rhino3dm save after mirror activity equals the same save without it, record for
+        record, for a never-saved document too: its revision history (creation time included)
+        is stamped by that save, not by the mirror. A never-saved document's files are
+        byte-identical (written to one path; saved twins differ in their per-read dimstyle id)."""
         for saved in (True, False):
             with self.subTest(saved=saved):
                 a, b = self.twins(saved)
@@ -239,15 +297,54 @@ class Parity(unittest.TestCase):
                 attributes = r3.ObjectAttributes()
                 attributes.Id = "99999999-0000-0000-0000-000000000009"
                 b.Objects.AddPoint(4, 5, 6, attributes)
-                time.sleep(1.1)
-                pa, pb = self.path("with-mirror.3dm"), self.path("without-mirror.3dm")
+                time.sleep(1.1)                       # a stamp taken by the mirror would differ
+                pa, pb, one = self.path("with-mirror.3dm"), self.path("without-mirror.3dm"), self.path("one.3dm")
+                same_second()
+                self.assertTrue(a.Write(one, 8))
+                bytes_a = Path(one).read_bytes()
+                self.assertTrue(b.Write(one, 8))
+                if not saved:
+                    self.assertEqual(bytes_a, Path(one).read_bytes())
                 self.assertTrue(a.Write(pa, 8) and b.Write(pb, 8))
                 ra, rb = M.read(pa), M.read(pb)
                 self.assertIsNone(M.verify(ra, r3.File3dm.Read(pa)))
                 da, db = M.digests(ra), M.digests(rb)
-                differing = [(x[0], x[1]) for x, y in zip(da, db) if x != y]
                 self.assertEqual(len(da), len(db))
-                self.assertEqual(differing, [] if saved else [("document", "-" * 36)])
+                self.assertEqual([(x[0], x[1]) for x, y in zip(da, db) if x != y], [])
+
+    def test_snapshot_is_complete_against_rhino3dm_encode(self):
+        """The host-runtime snapshot carries everything the former Encode path carried.
+        Saved document: the mirror's records equal those of a native read of rhino3dm's own
+        Encode bytes, and Encode itself changes nothing. Saved and never saved: the mirror's
+        native save equals rhino3dm's Encode record for record, RDK document XML included."""
+        for saved in (True, False):
+            with self.subTest(saved=saved):
+                live, _ids = full_document(saved)
+                mirror = self.built(live)
+                self.assertEqual(M.uncarried(mirror), [])
+                before = M.records(live)
+                native, encoded = self.path("native.3dm"), self.path("encoded.3dm")
+                same_second()
+                M.write(mirror, native)
+                Path(encoded).write_bytes(base64.b64decode(live.Encode()))
+                if saved:
+                    self.assertEqual(M.records(live), before)
+                    self.assertIsNone(M.verify(M.read(encoded), live))
+                    self.assertEqual(M.records(mirror), M.records(M.read(encoded)))
+                    self.assertEqual(M.document_xml(mirror), M.document_xml(M.read(encoded)))
+                self.assertEqual(M.records(M.read(native)), M.records(M.read(encoded)))
+                self.assertEqual(M.document_xml(M.read(native)), M.document_xml(M.read(encoded)))
+                back = r3.File3dm.Read(native)
+                self.assertEqual(back.RdkXml(), r3.File3dm.Read(encoded).RdkXml())
+                rs = back.Settings.RenderSettings
+                self.assertEqual((rs.GroundPlane.Enabled, rs.GroundPlane.Altitude, rs.Sun.EnableOn,
+                                  rs.SafeFrame.Enabled, rs.Skylight.Enabled), (True, 2.5, True, True, True))
+                self.assertEqual((back.ApplicationName, back.ApplicationDetails), ("Narwhal3D", "snapshot test"))
+                self.assertEqual([tuple(x) for x in back.Strings], [("Narwhal3D:DocumentNote", "kept"), ("Second", "two")])
+                self.assertEqual((back.Settings.ModelUrl, back.Settings.PageUnitSystem), ("https://example.invalid/model", r3.UnitSystem.Feet))
+                self.assertIn("Shop", [x.Name for x in back.DimStyles])
+                child = [x for x in back.Layers if x.Name == "Child"][0]
+                self.assertEqual((str(child.ParentLayerId), child.GetUserString("LayerNote")), (str(back.Layers[1].Id), "on a child layer"))
 
     # ---------------------------------------------------- refusals, never a lossy file
     def refused(self, live, names):
@@ -266,6 +363,69 @@ class Parity(unittest.TestCase):
         live.Groups.Add(group)
         self.refused(live, ["Group"])
 
+    def test_standalone_reference_transfer_is_exact(self):
+        """Actual SDK integration only: native transfer must not remap absent tables.
+        No private corpus bytes/names. The writer must still refuse table ownership.
+        """
+        live, _ids = rich_document()
+        for number in range(3):
+            material = r3.Material()
+            material.Name = f"Public material {number}"
+            live.Materials.Add(material)
+        layer = live.Layers[0]
+        layer.RenderMaterialIndex = 2
+        layer.SetUserString("Public layer key", "retain exact payload")
+        group = r3.Group()
+        group.Name = "Public group"
+        live.Groups.Add(group)
+        attributes = r3.ObjectAttributes()
+        attributes.SetUserString("Public attributes key", "retain exact payload")
+        live.Objects.AddPoint(11, 12, 13, attributes)
+        path = self.path("public-reference-transfer.3dm")
+        self.assertTrue(live.Write(path, 8))
+        live = r3.File3dm.Read(path)
+        before = M.records(live)
+        try:
+            mirror = M.build(live)
+        except RuntimeError as exc:
+            self.fail(f"exact standalone reference transfer failed: {exc}")
+        self.assertIsNone(M.verify(mirror, live))
+        self.assertEqual(M.records(mirror), before)
+        self.assertEqual(M.records(live), before, "live archives unchanged")
+        self.assertEqual(live.Layers[0].RenderMaterialIndex, 2)
+        self.assertEqual(M.uncarried(mirror), ["RenderMaterial", "Group"])
+        target = self.path("must-not-write.3dm")
+        with self.assertRaisesRegex(RuntimeError, "native write refused.*RenderMaterial, Group"):
+            M.write(mirror, target)
+        self.assertFalse(Path(target).exists())
+        # Ordinary native read/write owns these tables, unlike a live-built mirror.
+        native = M.read(path)
+        self.assertIsNone(M.verify(native, live))
+        M.write(native, self.path("owned-roundtrip.3dm"))
+        back = r3.File3dm.Read(self.path("owned-roundtrip.3dm"))
+        self.assertEqual(back.Layers[0].RenderMaterialIndex, 2)
+        self.assertEqual([str(m.Id) for m in back.Materials], [str(m.Id) for m in live.Materials])
+        self.assertEqual([str(g.Id) for g in back.Groups], [str(g.Id) for g in live.Groups])
+        self.assertIsNone(M.verify(M.read(self.path("owned-roundtrip.3dm")), live))
+        # Exact same-identity object insertion must preserve material/group links.
+        attributes.MaterialIndex = 1
+        attributes.MaterialSource = r3.ObjectMaterialSource.MaterialFromObject
+        attributes.AddToGroup(0)
+        brep = r3.Brep.CreateFromBoundingBox(r3.BoundingBox(0, 0, 0, 1, 2, 3))
+        live.Objects.AddBrep(brep, attributes)
+        before = M.records(live)
+        try:
+            exact = M.build(live)
+        except RuntimeError as exc:
+            self.fail(f"exact object attribute insertion failed: {exc}")
+        self.assertIsNone(M.verify(exact, live))
+        self.assertEqual(M.records(exact), before)
+        self.assertEqual(M.records(live), before)
+        self.assertEqual(M.uncarried(exact), ["RenderMaterial", "Group"])
+        with self.assertRaisesRegex(RuntimeError, "native write refused.*RenderMaterial, Group"):
+            M.write(exact, target)
+        self.assertFalse(Path(target).exists())
+
     def test_materials_and_linetypes_are_refused_by_name(self):
         live, _ids = rich_document()
         live.Materials.Add(r3.Material())
@@ -275,19 +435,73 @@ class Parity(unittest.TestCase):
         self.refused(live, ["RenderMaterial", "LinePattern"])
 
     def test_unsaved_document_gains_only_the_format_defaults(self):
-        """MEASURED: ANY 3dm write (rhino3dm's or ours) of a document with no dimension
-        style stores a default one; that is the only difference after a round trip."""
+        """MEASURED: ANY 3dm write (rhino3dm's or ours) of a never-saved document differs from
+        it in exactly three records: a default dimension style (a document with none stores
+        one), the RDK document user data (every writer creates it), and the document record --
+        the first save's revision history, and the reader's current layer (ONX_Model::Read
+        makes the first visible root layer current when the settings name none, as a
+        never-saved rhino3dm document's do). Nothing else. The live document gains none of
+        them from the mirror (the former Encode path gave it the first two of the last three)."""
         live, _ids = rich_document(saved=False)
+        expected = {("document", "-" * 36), ("dimstyle", "00000000-0000-0000-0000-000000000000"),
+                    ("plugin data", "16592d58-4a2f-401d-bf5e-3b87741c1b1b")}
+        unsaved = set(M.digests(live))      # rhino3dm's own save below stamps the live document
+        def differing(path):
+            return {(kind, key) for kind, key, _ in set(M.digests(M.read(path))) ^ unsaved}
         M.write(self.built(live), self.path("native.3dm"))
-        self.assertEqual(M.verify(M.read(self.path("native.3dm")), live), "dimstyle count differs: live 0 mirror 1")
+        self.assertEqual(differing(self.path("native.3dm")), expected)
+        self.assertEqual((live.Revision, len(live.PlugInData)), (0, 0), "the mirror did not stamp the live document")
         self.assertTrue(live.Write(self.path("sdk-written.3dm"), 8))
-        self.assertEqual(M.verify(M.read(self.path("sdk-written.3dm")), live), "dimstyle count differs: live 0 mirror 1")
+        self.assertEqual(differing(self.path("sdk-written.3dm")), expected)
+        self.assertEqual(M.records(M.read(self.path("native.3dm")))[:12], M.records(M.read(self.path("sdk-written.3dm")))[:12])
 
     def test_layer_gaps_are_refused(self):
         live, _ids = rich_document()
         live.Layers.Delete(str(live.Layers[0].Id))
         with self.assertRaisesRegex(RuntimeError, "layer index gaps are not mirrored yet"):
             M.build(live)
+
+    def test_stock_host_is_refused_by_name(self):
+        """A stock rhino3dm (no patched snapshot entry point) is refused BY NAME, and the
+        refusal does not fall back to the mutating Encode: the never-saved document keeps
+        revision 0, no RDK user data and no times. Runs in a child with the patched module
+        removed from sys.path, so the interpreter's own (stock) rhino3dm is the host."""
+        patched = str(Path(r3.__file__).resolve().parents[1])
+        child = textwrap.dedent(f"""
+            import json, sys
+            sys.path = [p for p in sys.path if p and str(__import__("pathlib").Path(p).resolve()) != {patched!r}]
+            sys.path.insert(0, {str(HERE)!r})
+            import rhino3dm as r3
+            from test_mirror import load
+            M = load("_narwhal_document_mirror", {ARGS.library!r})
+            f = r3.File3dm()
+            f.Objects.AddPoint(1, 2, 3)
+            before = (f.Revision, len(f.PlugInData), f.RdkXml())
+            try:
+                M.build(f)
+                outcome = "built"
+            except Exception as exc:
+                outcome = str(exc)
+            print(json.dumps({{"host": r3._rhino3dm.__file__, "outcome": outcome,
+                              "unchanged": before == (f.Revision, len(f.PlugInData), f.RdkXml()),
+                              "revision": f.Revision}}))
+        """)
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        env["PYTHONPATH"] = os.pathsep.join(p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep)
+                                            if p and str(Path(p).resolve()) != patched)
+        run = subprocess.run([sys.executable, "-B", "-c", child], capture_output=True, text=True, env=env, timeout=120)
+        self.assertEqual(run.returncode, 0, run.stderr[-2000:])
+        got = json.loads(run.stdout.strip().splitlines()[-1])
+        self.assertNotEqual(str(Path(got["host"]).resolve().parents[1]), patched, "the child must load the stock host")
+        self.assertIn("rhino3dm exports no narwhal_rhino3dm_document_snapshot_v1", got["outcome"])
+        self.assertTrue(got["unchanged"] and got["revision"] == 0, f"the refusal touched the live document: {got}")
+
+    def test_host_exports_the_snapshot_entry(self):
+        """The host under test is the Narwhal-patched rhino3dm (the entry point is resolvable
+        from the very image that owns File3dm)."""
+        import ctypes
+        lib = ctypes.CDLL(r3._rhino3dm.__file__, mode=os.RTLD_NOW | os.RTLD_NOLOAD)
+        self.assertTrue(hasattr(lib, "narwhal_rhino3dm_document_snapshot_v1"))
 
     def test_unreadable_file_is_refused(self):
         Path(self.path("junk.3dm")).write_bytes(b"not a 3dm file")

@@ -14,6 +14,7 @@ pub struct Object<'a> {
     pub name: &'a str,
     pub geometry: &'a [u8],
     pub attributes: &'a [u8],
+    pub compact: Option<([u64; 2], [u8; 32])>,
 }
 
 struct Reader<'a> {
@@ -46,7 +47,11 @@ impl<'a> Reader<'a> {
 /// any registry operation. Native archive validity is the observer's responsibility;
 /// this parser neither reconstructs geometry nor treats arbitrary input as trusted.
 pub fn decode(bytes: &[u8]) -> Result<Vec<Object<'_>>, &'static str> {
-    decode_kind(bytes, true)
+    if bytes.starts_with(b"NWWIT01\0") {
+        decode_compact(bytes)
+    } else {
+        decode_kind(bytes, true)
+    }
 }
 
 /// Membership/name-only index batch; never a geometry witness.
@@ -101,6 +106,63 @@ fn decode_kind(bytes: &[u8], full: bool) -> Result<Vec<Object<'_>>, &'static str
             name,
             geometry,
             attributes,
+            compact: None,
+        });
+    }
+    if !input.remaining.is_empty() {
+        return Err("observation_trailing_bytes");
+    }
+    Ok(rows)
+}
+
+/// Scheme 1 fingerprints final canonical archive bytes, including backpatches.
+pub const FINGERPRINT_SCHEME: u32 = 1;
+
+fn decode_compact(bytes: &[u8]) -> Result<Vec<Object<'_>>, &'static str> {
+    if bytes.len() > MAX_BATCH {
+        return Err("observation_batch_limit");
+    }
+    let mut input = Reader { remaining: bytes };
+    input.take(8)?;
+    if input.u32()? != FINGERPRINT_SCHEME as usize {
+        return Err("observation_scheme");
+    }
+    if input.u32()? != 0 {
+        return Err("observation_flags");
+    }
+    let count = input.u32()?;
+    if count > MAX_ROWS {
+        return Err("observation_row_limit");
+    }
+    if count > input.remaining.len() / 88 {
+        return Err("observation_truncated");
+    }
+    let mut rows = Vec::with_capacity(count);
+    let mut seen = HashSet::with_capacity(count);
+    for _ in 0..count {
+        let id = std::str::from_utf8(input.take(36)?).map_err(|_| "invalid_uuid")?;
+        super::object_registry::uuid(id)?;
+        if !seen.insert(id) {
+            return Err("duplicate_uuid");
+        }
+        let name =
+            std::str::from_utf8(input.blob(MAX_NAME)?).map_err(|_| "observation_name_utf8")?;
+        if name.contains('\0') {
+            return Err("observation_name_nul");
+        }
+        let g = u64::from_le_bytes(input.take(8)?.try_into().unwrap());
+        let a = u64::from_le_bytes(input.take(8)?.try_into().unwrap());
+        if g == 0 || a == 0 {
+            return Err("observation_empty_archive");
+        }
+        g.checked_add(a).ok_or("observation_length")?;
+        let digest = input.take(32)?.try_into().unwrap();
+        rows.push(Object {
+            id,
+            name,
+            geometry: &[],
+            attributes: &[],
+            compact: Some(([g, a], digest)),
         });
     }
     if !input.remaining.is_empty() {
@@ -208,5 +270,47 @@ mod tests {
             decode(&vec![0; MAX_BATCH + 1]),
             Err("observation_batch_limit")
         );
+    }
+    #[test]
+    fn compact_guards_refuse_independently() {
+        let mut bytes = b"NWWIT01\0".to_vec();
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(FIRST.as_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.push(b'x');
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        bytes.extend_from_slice(&[7; 32]);
+        assert_eq!(decode(&bytes).unwrap().len(), 1);
+        for (offset, value, error) in [
+            (8, 2, "observation_scheme"),
+            (12, 1, "observation_flags"),
+            (16, (MAX_ROWS + 1) as u32, "observation_row_limit"),
+        ] {
+            let mut bad = bytes.clone();
+            bad[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            assert_eq!(decode(&bad), Err(error));
+        }
+        let mut bad = bytes.clone();
+        bad[60] = 0;
+        assert_eq!(decode(&bad), Err("observation_name_nul"));
+        for offset in [61, 69] {
+            let mut bad = bytes.clone();
+            bad[offset..offset + 8].fill(0);
+            assert_eq!(decode(&bad), Err("observation_empty_archive"));
+        }
+        let mut bad = bytes.clone();
+        bad[16..20].copy_from_slice(&2u32.to_le_bytes());
+        bad.extend_from_slice(&bytes[20..]);
+        assert_eq!(decode(&bad), Err("duplicate_uuid"));
+        let mut bad = bytes.clone();
+        bad.push(0);
+        assert_eq!(decode(&bad), Err("observation_trailing_bytes"));
+        bytes.resize(MAX_BATCH + 1, 0);
+        assert_eq!(decode(&bytes), Err("observation_batch_limit"));
+        bytes[..8].copy_from_slice(b"NWIDX01\0");
+        assert_eq!(decode_index(&bytes), Err("observation_batch_limit"));
     }
 }

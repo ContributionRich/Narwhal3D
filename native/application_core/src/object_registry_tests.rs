@@ -1073,3 +1073,341 @@ fn second_prepare_and_repeated_begin_are_refused() {
         Err("possibly_applied")
     );
 }
+
+// Test producer hashes final canonical bytes through the real recovered producer.
+fn compact(full: &[u8]) -> Vec<u8> {
+    let rows = crate::observation::decode(full).unwrap();
+    let mut out = b"NWWIT01\0".to_vec();
+    out.extend_from_slice(&crate::observation::FINGERPRINT_SCHEME.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(rows.len() as u32).to_le_bytes());
+    for row in rows {
+        out.extend_from_slice(row.id.as_bytes());
+        out.extend_from_slice(&(row.name.len() as u32).to_le_bytes());
+        out.extend_from_slice(row.name.as_bytes());
+        out.extend_from_slice(&(row.geometry.len() as u64).to_le_bytes());
+        out.extend_from_slice(&(row.attributes.len() as u64).to_le_bytes());
+        out.extend_from_slice(&super::object_witness::fingerprint(&row));
+    }
+    out
+}
+
+#[test]
+fn compact_full_prepare_check_commit_restore_and_retained_sharing() {
+    for compact_first in [false, true] {
+        let full = witness(1, b"geometry");
+        let packed = compact(&full);
+        let (first, second) = if compact_first {
+            (&packed, &full)
+        } else {
+            (&full, &packed)
+        };
+        let mut r = Registry::default();
+        let owner = create(&mut r, vec![]);
+        let ticket = prepare_observed(&mut r, owner, 0, row(1), first).unwrap();
+        commit_observed(&mut r, owner, ticket, second).unwrap();
+        let saved =
+            call(&mut r, json!({"op":"snapshot","owner":owner})).unwrap()["snapshot"].clone();
+        let before = r.owner(owner).unwrap().state.observation.clone().unwrap();
+        let revision = info(&mut r, owner)["revision"].clone();
+        assert_eq!(
+            observed(
+                &mut r,
+                json!({"op":"check","owner":owner,"revision":revision}),
+                second
+            )
+            .unwrap()["matches"],
+            true
+        );
+        let ticket =
+            prepare_observed(&mut r, owner, revision.as_u64().unwrap(), row(1), second).unwrap();
+        commit_observed(&mut r, owner, ticket, first).unwrap();
+        let after = r.owner(owner).unwrap().state.observation.clone().unwrap();
+        assert!(before.shares_record(&after, row(1)["id"].as_str().unwrap()));
+        assert!(r.retained.load(Ordering::Relaxed) < 16384);
+        let revision = info(&mut r, owner)["revision"].clone();
+        let ticket = call(
+            &mut r,
+            json!({"op":"prepare_restore","owner":owner,"revision":revision,"snapshot":saved}),
+        )
+        .unwrap()["ticket"]
+            .as_u64()
+            .unwrap();
+        commit_observed(&mut r, owner, ticket, second).unwrap();
+        drop(before);
+        drop(after);
+        call(
+            &mut r,
+            json!({"op":"release_snapshot","owner":owner,"snapshot":saved}),
+        )
+        .unwrap();
+        call(&mut r, json!({"op":"close","owner":owner})).unwrap();
+        assert_eq!(r.retained.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[test]
+fn compact_tail_changes_and_malformed_prepare_are_atomic() {
+    let base = large_batch(2, 64, |_, _, _| {});
+    for attribute in [false, true] {
+        let changed = large_batch(2, 64, |n, g, a| {
+            if n == 2 {
+                *if attribute { a } else { g }.last_mut().unwrap() ^= 1;
+            }
+        });
+        let mut r = Registry::default();
+        let owner = live_owner(&mut r);
+        let (ticket, _) = capture_live(&mut r, owner, &compact(&base), false);
+        commit_observed(&mut r, owner, ticket, &base).unwrap();
+        let state = info(&mut r, owner);
+        let retained = r.retained.load(Ordering::Relaxed);
+        let mut bad = compact(&base);
+        bad.push(0);
+        assert!(
+            observed(
+                &mut r,
+                json!({"op":"capture","owner":owner,"revision":state["revision"],"rebuild":false}),
+                &bad
+            )
+            .is_err()
+        );
+        assert_eq!(info(&mut r, owner), state);
+        assert_eq!(r.retained.load(Ordering::Relaxed), retained);
+        assert_eq!(
+            observed(
+                &mut r,
+                json!({"op":"capture","owner":owner,"revision":state["revision"],"rebuild":false}),
+                &compact(&changed)
+            ),
+            Err("unmediated_object_payload_write")
+        );
+    }
+}
+
+#[test]
+fn compact_protocol_bounds_and_cross_transport_lengths() {
+    use crate::observation::{MAX_ARCHIVE, MAX_BATCH, MAX_ROWS, decode, decode_index};
+    let full = witness(1, b"geometry");
+    let packed = compact(&full);
+    assert!(decode_index(&packed).is_err());
+    for end in 0..packed.len() {
+        assert!(decode(&packed[..end]).is_err(), "prefix {end}");
+    }
+    for (offset, value, error) in [
+        (8, 2, "observation_scheme"),
+        (12, 1, "observation_flags"),
+        (16, MAX_ROWS as u32 + 1, "observation_row_limit"),
+    ] {
+        let mut bad = packed.clone();
+        bad[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        assert_eq!(decode(&bad), Err(error));
+    }
+    let mut duplicate = packed.clone();
+    duplicate[16..20].copy_from_slice(&2u32.to_le_bytes());
+    duplicate.extend_from_slice(&packed[20..]);
+    assert_eq!(decode(&duplicate), Err("duplicate_uuid"));
+    for (offset, value, error) in [
+        (20, b'X', "invalid_uuid"),
+        (60, 255, "observation_name_utf8"),
+        (60, 0, "observation_name_nul"),
+    ] {
+        let mut bad = packed.clone();
+        bad[offset] = value;
+        assert_eq!(decode(&bad), Err(error));
+    }
+    let mut name_limit = packed.clone();
+    name_limit[56..60].copy_from_slice(&4097u32.to_le_bytes());
+    assert_eq!(decode(&name_limit), Err("observation_field_limit"));
+    let mut trailing = packed.clone();
+    trailing.push(0);
+    assert_eq!(decode(&trailing), Err("observation_trailing_bytes"));
+    let mut batch_limit = vec![0; MAX_BATCH + 1];
+    batch_limit[..8].copy_from_slice(b"NWWIT01\0");
+    assert_eq!(decode(&batch_limit), Err("observation_batch_limit"));
+    let length_offset = 20 + 36 + 4 + 4;
+    for (g, a, error) in [
+        (0u64, 1u64, "observation_empty_archive"),
+        (u64::MAX, 1, "observation_length"),
+    ] {
+        let mut bad = packed.clone();
+        bad[length_offset..length_offset + 8].copy_from_slice(&g.to_le_bytes());
+        bad[length_offset + 8..length_offset + 16].copy_from_slice(&a.to_le_bytes());
+        assert_eq!(decode(&bad), Err(error));
+    }
+    let mut huge = packed.clone();
+    huge[length_offset..length_offset + 8].copy_from_slice(&(MAX_ARCHIVE as u64 + 1).to_le_bytes());
+    assert!(decode(&huge).is_ok());
+    let retained = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let w = super::object_witness::Witness::build(&full, None, &retained).unwrap();
+    assert!(w.matches(&packed).unwrap());
+    assert!(
+        !w.matches(&huge).unwrap(),
+        "lengths cannot be substituted with an unchanged digest"
+    );
+    let mut oversized = full.clone();
+    oversized[56..60].copy_from_slice(&((MAX_ARCHIVE + 1) as u32).to_le_bytes());
+    assert!(decode(&oversized).is_err());
+    assert_eq!(
+        decode(&vec![0; MAX_BATCH + 1]),
+        Err("observation_batch_limit")
+    );
+}
+
+#[test]
+fn verification_witness_is_stable_scoped_fresh_and_read_only() {
+    let mut r = Registry::default();
+    let owner = create(&mut r, vec![row(1)]);
+    let data = witness(1, b"exact geometry");
+    let request = json!({"op":"verification_witness","owner":owner,"revision":0,
+        "id":row(1)["id"],"units":"Millimeters","tolerance":0.01,"master":"ab12"});
+    let before = info(&mut r, owner);
+    let token = observed(&mut r, request.clone(), &data).unwrap();
+    assert_eq!(token, observed(&mut r, request.clone(), &data).unwrap());
+    assert_eq!(
+        before,
+        info(&mut r, owner),
+        "reads must not publish or create history"
+    );
+    assert_ne!(
+        token,
+        observed(&mut r, request.clone(), &witness(1, b"edited geometry")).unwrap()
+    );
+    for (key, value) in [
+        ("master", json!("ab13")),
+        ("units", json!("Inches")),
+        ("tolerance", json!(0.02)),
+    ] {
+        let mut changed = request.clone();
+        changed[key] = value;
+        assert_ne!(token, observed(&mut r, changed, &data).unwrap(), "{key}");
+    }
+    let other = create(&mut r, vec![row(1)]);
+    let mut changed = request.clone();
+    changed["owner"] = json!(other);
+    assert_ne!(token, observed(&mut r, changed, &data).unwrap());
+    let mut stale = request.clone();
+    stale["revision"] = json!(1);
+    assert_eq!(observed(&mut r, stale, &data), Err("stale_revision"));
+    let mut absent = request.clone();
+    absent["id"] = row(2)["id"].clone();
+    assert_eq!(observed(&mut r, absent, &data), Err("missing_input_id"));
+    assert!(observed(&mut r, request.clone(), b"NWIDX01\0").is_err());
+    let ticket = prepare(&mut r, owner, 0, vec![row(1)]);
+    assert_eq!(
+        observed(&mut r, request.clone(), &data),
+        Err("transaction_pending")
+    );
+    call(&mut r, json!({"op":"abort","owner":owner,"ticket":ticket})).unwrap();
+    call(&mut r, json!({"op":"invalidate","owner":owner})).unwrap();
+    assert_eq!(observed(&mut r, request, &data), Err("authority_invalid"));
+}
+
+#[test]
+fn verification_witness_uses_full_and_compact_canonical_record_identity() {
+    let mut registry = Registry::default();
+    let owner = create(&mut registry, vec![row(1), row(2)]);
+    let request = json!({"op":"verification_witness","owner":owner,"revision":0,
+        "id":row(1)["id"],"units":"Millimeters","tolerance":0.01,"master":"ab12"});
+    let full = witness(1, b"exact geometry");
+    let packed = compact(&full);
+    let before = info(&mut registry, owner);
+    let retained = registry.retained.load(Ordering::Relaxed);
+    let token = observed(&mut registry, request.clone(), &full).unwrap();
+    assert_eq!(
+        token,
+        observed(&mut registry, request.clone(), &packed).unwrap()
+    );
+    // Compact witnesses keep no archive slices. Their canonical lengths must still
+    // bind identity, including lengths larger than the full-archive transport cap.
+    let length_at = 20 + 36 + 4 + 4;
+    for (offset, value) in [
+        (length_at, b"exact geometry".len() as u64 + 1),
+        (length_at, crate::observation::MAX_ARCHIVE as u64 + 1),
+        (length_at + 8, 100),
+    ] {
+        let mut changed = packed.clone();
+        changed[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+        assert_ne!(
+            token,
+            observed(&mut registry, request.clone(), &changed).unwrap(),
+            "compact canonical length substitution must change verification identity"
+        );
+    }
+    for offset in [60, packed.len() - 1] {
+        let mut changed = packed.clone();
+        changed[offset] ^= 1;
+        assert_ne!(
+            token,
+            observed(&mut registry, request.clone(), &changed).unwrap()
+        );
+    }
+    let two = large_batch(2, 8, |_, _, _| {});
+    let compact_two = compact(&two);
+    let ordered = observed(&mut registry, request.clone(), &two).unwrap();
+    assert_eq!(
+        ordered,
+        observed(&mut registry, request.clone(), &compact_two).unwrap()
+    );
+    for (data, header) in [(&two, 12), (&compact_two, 20)] {
+        let row_bytes = (data.len() - header) / 2;
+        let mut reversed = data[..header].to_vec();
+        reversed.extend_from_slice(&data[header + row_bytes..]);
+        reversed.extend_from_slice(&data[header..header + row_bytes]);
+        assert_ne!(
+            ordered,
+            observed(&mut registry, request.clone(), &reversed).unwrap(),
+            "ordered membership is part of verification scope"
+        );
+    }
+    let changed = witness(1, b"new geometry");
+    assert_ne!(
+        token,
+        observed(&mut registry, request.clone(), &compact(&changed)).unwrap()
+    );
+    assert_eq!(
+        before,
+        info(&mut registry, owner),
+        "verification must remain read-only"
+    );
+    assert_eq!(retained, registry.retained.load(Ordering::Relaxed));
+}
+
+#[test]
+fn verification_witness_preserves_tolerance_through_the_json_wire() {
+    let mut registry = Registry::default();
+    let owner = create(&mut registry, vec![row(1)]);
+    let data = witness(1, b"exact geometry");
+    for center in [1e-12_f64, 1e-9, 1e-6, 0.001, 0.01, 1.0] {
+        for delta in 0..32 {
+            let tolerance = f64::from_bits(center.to_bits() + delta);
+            let request = json!({"op":"verification_witness","owner":owner,"revision":0,
+                "id":row(1)["id"],"units":"Millimeters","tolerance":tolerance,"master":""});
+            let expected = observed(&mut registry, request.clone(), &data).unwrap();
+            let actual = registry
+                .observe(serde_json::from_str(&request.to_string()).unwrap(), &data)
+                .unwrap();
+            assert_eq!(
+                actual,
+                expected,
+                "JSON wire changed document tolerance bits {:016x}",
+                tolerance.to_bits()
+            );
+        }
+    }
+}
+
+#[test]
+fn canonical_fingerprint_frames_geometry_independently_of_record_lengths() {
+    let row = |geometry, attributes| crate::observation::Object {
+        id: "00000000-0000-0000-0000-000000000001",
+        name: "",
+        geometry,
+        attributes,
+        compact: None,
+    };
+    assert_ne!(
+        super::object_witness::fingerprint(&row(b"a", b"bc")),
+        super::object_witness::fingerprint(&row(b"ab", b"c")),
+        "canonical digest must frame fields even when record lengths are checked separately"
+    );
+}

@@ -40,7 +40,8 @@ class ExitCleanup(unittest.TestCase):
         self.job_closed = []
         self.state['modeling_pending'] = {'job': SimpleNamespace(
             close=lambda: self.job_closed.append(True))}
-        self.state['visual_pending'] = object()
+        # Production stores a dict (ui.py: _ai['visual_pending'] = dict(batch=..., ...)).
+        self.state['visual_pending'] = {'external': False}
         self.poll, self.models, self.modeling, self.visual = (object() for _ in range(4))
         self.timers = {self.poll, self.models, self.modeling, self.visual}
         self.package = ModuleType('exit_fixture')
@@ -115,6 +116,31 @@ class ExitCleanup(unittest.TestCase):
         self.assertEqual(self.timers, set())
         self.assertEqual(set(self.state), {'state'})
 
+    def test_external_visual_capture_is_aborted_and_failure_cannot_block_cleanup(self):
+        exchanged = []
+        visual_workflow = SimpleNamespace(
+            _binding=lambda session: ('binding', session),
+            _exchange=lambda message: exchanged.append(message))
+        self.state['visual_pending'] = {'external': True, 'workflow': visual_workflow,
+                                        'document_session': 'session-1', 'request_id': 'request-7'}
+        self.exit()
+        self.assertEqual(exchanged, [dict(op='abort_external_visual', binding=('binding', 'session-1'),
+                                          request_id='request-7', code='visual_context_stale')])
+        self.assertEqual(self.timers, set())
+        self.assertEqual(set(self.state), {'state'})
+
+        self.setUp()
+        def refuse(_message):
+            raise RuntimeError('native transport already closed')
+        self.state['visual_pending'] = {'external': True, 'workflow': SimpleNamespace(
+            _binding=lambda session: session, _exchange=refuse),
+            'document_session': 'session-1', 'request_id': 'request-7'}
+        self.exit()
+        self.assertEqual(self.events, ['invalidate', 'close', ('preferences', {'theme': 'dark'}), 'recovery'])
+        self.assertEqual(self.job_closed, [True])
+        self.assertEqual(self.timers, set())
+        self.assertEqual(set(self.state), {'state'})
+
 
 def mutations():
     global MUTATION
@@ -127,6 +153,8 @@ def mutations():
          'test_generic_exit_retires_assistant_before_preferences_and_recovery'),
         ('missing_modeling_job_cancellation', "            modeling_pending['job'].close()", '            pass',
          'test_generic_exit_retires_assistant_before_preferences_and_recovery'),
+        ('missing_external_visual_abort', "op='abort_external_visual'", "op='ignored_external_visual'",
+         'test_external_visual_capture_is_aborted_and_failure_cannot_block_cleanup'),
     ]
     for label, old, new, test in variants:
         MUTATION = (old, new)

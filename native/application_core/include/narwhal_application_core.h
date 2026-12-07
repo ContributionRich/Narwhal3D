@@ -41,7 +41,7 @@ uint32_t narwhal_object_registry_abi(void); /* 1 */
 ptrdiff_t narwhal_object_registry_json(const uint8_t *input, size_t length,
                                       uint8_t *output, size_t capacity);
 /* Additive observation boundary: header is strict JSON prepare/check/commit;
- * observation is a bounded NWOBS01 binary batch. Every operation may mutate
+ * observation is a bounded NWOBS01 or NWWIT01 binary batch. Every operation may mutate
  * (check invalidates on mismatch), replies fit4096 bytes, NEVER retry unknown
  * outcomes. Header <=32 MiB, observation <=128 MiB. Same pointer contract above.
  */

@@ -657,7 +657,8 @@ class Controls(unittest.TestCase):
                              "occt_master" if present else "document_geometry")
             self.assertEqual(set(result), {"object_id", "name", "layer_index", "storage_type",
                                           "representation_declared", "master_present",
-                                          "geometry_source", "integrity"})
+                                          "geometry_source", "integrity", "revision_token"})
+            self.assertIsNone(result["revision_token"])  # No authoritative registry in this mock.
             after = (vars(geom_row.Attributes), geom_row.Geometry.tags,
                      self.kernel._MASTERS, vars(app.model), vars(app))
             self.assertEqual(before, after)

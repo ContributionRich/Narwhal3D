@@ -896,3 +896,57 @@ fn complete_static_manifest_still_audits_import_closure_and_source() {
         .iter()
         .any(|e| e.starts_with("broken.py: Python source does not compile:")));
 }
+
+#[test]
+fn audit_path_globs_are_compiled_per_policy_not_per_entry() {
+    let r = root();
+    let mut c = config();
+    c["FORBIDDEN_GLOBS"] = json!([
+        "spike/gen_*.py",
+        "spike/[!a]lock?.rs",
+        "spike/unterminated[.rs"
+    ]);
+    c["ALLOWED_IMAGES"] = json!(["artwork/qualified[0-9].png"]);
+    let mut entries = Entries::new();
+    for i in 0..4096 {
+        entries.extend(one(&format!("spike/qualified_{i:04}.rs"), b"pass\n"));
+    }
+    let mut expected = Vec::new();
+    for path in [
+        "spike/gen_fixture.py",
+        "spike/block1.rs",
+        "spike/alock1.rs",
+        "spike/unterminated[.rs",
+        "artwork/qualified1.png",
+        "artwork/qualifiedx.png",
+    ] {
+        entries.extend(one(path, b"pass\n"));
+        if let Some(problem) = path_problem(path, &c) {
+            expected.push(format!("{path}: {problem}"));
+        }
+    }
+    expected.sort();
+    assert_eq!(expected.len(), 4);
+    let start = std::time::Instant::now();
+    let mut actual = audit_entries(&r, &entries, false, &c);
+    let elapsed = start.elapsed();
+    actual.sort();
+    assert_eq!(
+        actual, expected,
+        "all path refusals and source diagnostics remain live"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(3),
+        "per-entry glob compilation regressed: {elapsed:?}"
+    );
+    // A changed policy must be evaluated afresh, not reuse earlier audit outcomes.
+    c["FORBIDDEN_GLOBS"] = json!(["spike/qualified_*.rs"]);
+    let changed = audit_entries(&r, &entries, false, &c);
+    assert_eq!(
+        changed
+            .iter()
+            .filter(|e| e.contains("commercial research/mining tool"))
+            .count(),
+        4096
+    );
+}

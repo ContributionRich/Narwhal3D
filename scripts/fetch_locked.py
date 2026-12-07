@@ -12,6 +12,7 @@ import posixpath
 import re
 import shutil
 import sys
+import subprocess
 import tarfile
 import tempfile
 import urllib.error
@@ -344,6 +345,18 @@ def self_check() -> None:
     print("fetch_locked.py self-check: OK")
 
 
+def sdk_tool(action: str, build: Path, *extra: str) -> None:
+    """Transport only: Rust owns SDK pins, receipt/package hashes and export admission."""
+    command = ["cargo", "run", "--offline", "--quiet", "--manifest-path",
+               str(ROOT / "native/source_tools/Cargo.toml"), "--target-dir",
+               str(ROOT / "artifacts/snapshot-packaging-target"), "--bin", "snapshot-package",
+               "--", action, str(build), *extra]
+    try:
+        subprocess.run(command, check=True, timeout=120)
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise PackagingError(f"SDK source verification failed: {exc}") from exc
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Fetch immutable artifacts from a JSON lock and verify SHA-256 before use."
@@ -359,6 +372,9 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="ARTIFACT_ID=DESTINATION",
         help="safely extract a selected locked tar archive",
     )
+    parser.add_argument("--sdk-source", choices=("stock", "snapshot"), help="required explicit SDK source when selecting rhino3dm")
+    parser.add_argument("--sdk-build", type=Path, help="local built SDK directory (wheel + build.json), never downloaded")
+    parser.add_argument("--sdk-legacy-evidence", action="store_true", help="allow the exact pinned legacy build as packaging evidence only")
     parser.add_argument("--self-check", action="store_true", help="run local parser/security checks and exit")
     return parser
 
@@ -377,10 +393,25 @@ def main(argv: list[str] | None = None) -> int:
         if unknown:
             raise PackagingError(f"unknown artifact ids: {', '.join(sorted(unknown))}")
         selected_ids = list(dict.fromkeys([*selected_ids, *extracts]))
+        if "rhino3dm" in selected_ids and args.sdk_source is None:
+            raise PackagingError("rhino3dm requires explicit --sdk-source stock|snapshot; no implicit stock fallback")
+        if args.sdk_source == "snapshot" and args.sdk_build is None:
+            raise PackagingError("snapshot SDK requires --sdk-build containing the local wheel and receipt")
+        if args.sdk_source != "snapshot" and (args.sdk_build or args.sdk_legacy_evidence):
+            raise PackagingError("built SDK options require --sdk-source snapshot")
+        if args.sdk_source == "snapshot":
+            sdk_tool("check", args.sdk_build.resolve(), *(["--legacy-evidence"] if args.sdk_legacy_evidence else []))
         cache_dir = args.cache_dir.expanduser().resolve()
         fetched: dict[str, Path] = {}
         for artifact_id in selected_ids:
+            if artifact_id == "rhino3dm" and args.sdk_source == "snapshot":
+                pins = json.loads((ROOT / "packaging/linux-x86_64-snapshot-sdk.json").read_text())
+                fetched[artifact_id] = args.sdk_build.resolve() / pins["wheel"]
+                print(f"{artifact_id}={fetched[artifact_id]}")
+                continue
             fetched[artifact_id] = fetch_artifact(artifacts[artifact_id], cache_dir, args.offline)
+            if artifact_id == "rhino3dm":
+                sdk_tool("check-stock", cache_dir)
             print(f"{artifact_id}={fetched[artifact_id]}")
         for artifact_id, destination in extracts.items():
             artifact = artifacts[artifact_id]

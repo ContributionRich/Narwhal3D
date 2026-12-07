@@ -3,7 +3,9 @@
 Python orchestrates existing OCCT/openNURBS producers; it implements no geometry.
 An explicit candidate is selected with NARWHAL_TEST_OBSERVER_LIBRARY/RECEIPT (or
 CLI equivalents). Every factory load still runs production load_candidate(); no
-qualification flag, receipt, kernel cache, or native admission check is bypassed.
+receipt, kernel cache, or native host admission check is bypassed. The explicit
+--qualify-native test mode exercises capability without issuing or claiming a
+production lifetime proof; default operation still requires that proof.
 """
 from __future__ import annotations
 
@@ -37,6 +39,8 @@ def bootstrap():
 
 
 def observer_arguments(parser):
+    parser.add_argument('--qualify-native', action='store_true',
+                        help='explicit isolated capability qualification; never issues a production lifetime proof')
     parser.add_argument('--library', default=os.environ.get('NARWHAL_TEST_OBSERVER_LIBRARY'),
                         help='explicit qualified observer; default is production discovery')
     parser.add_argument('--receipt', default=os.environ.get('NARWHAL_TEST_OBSERVER_RECEIPT'),
@@ -80,7 +84,12 @@ def admitted_observer(args, check):
         receipt = Path(args.receipt).resolve() if args.receipt else library.with_name('build.json')
 
         def discover():
-            return loader.load_candidate(library, receipt)
+            ordinary = loader.load_candidate(library, receipt)
+            if args.qualify_native:
+                # Host loading is Python-owned; this tests the native candidate,
+                # not receipt admission or production cleanup activation.
+                return loader.Observer(sys.modules[loader._MODULE], lifetime=True)
+            return ordinary
 
         observer = discover()
         # Only test discovery is redirected. Constructors still execute all the
@@ -89,10 +98,16 @@ def admitted_observer(args, check):
         routing.start()
         atexit.register(routing.stop)
     else:
+        if args.qualify_native:
+            raise ValueError('--qualify-native requires an explicit candidate')
         observer = loader.load_observer()
         module = sys.modules[loader._MODULE]
         library = Path(module.__file__).resolve()
         receipt = library.with_name('build.json')
+    if args.qualify_native:
+        check(observer.master_lifetime() is not None,
+              'explicit native qualification capability; NOT production lifetime admission')
+        return observer, sys.modules[loader._MODULE]
     check(observer.master_lifetime() is not None,
           'real pinned Linux observer passed lifetime admission')
     module = sys.modules[loader._MODULE]
@@ -124,6 +139,10 @@ def admitted_observer(args, check):
 
 def child_observer_arguments(args):
     result = []
+    if args.qualify_native:
+        result += ['--qualify-native']
+    if getattr(args, 'ordinary_only', False):
+        result += ['--ordinary-only']
     if args.library:
         result += ['--library', str(Path(args.library).resolve())]
     if args.receipt:

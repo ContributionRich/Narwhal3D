@@ -1,7 +1,7 @@
 mod audit_cases;
 pub mod checks;
-pub mod pe_appicon;
 pub mod pdf_bundle;
+pub mod pe_appicon;
 pub mod policy;
 pub mod pure_abi;
 pub mod pure_gate;
@@ -173,6 +173,9 @@ fn bytes_repr(data: &[u8]) -> String {
 }
 // Python fnmatchcase: '*' spans separators, bracket classes are case-sensitive.
 pub fn matches(pattern: &str, text: &str) -> bool {
+    glob_regex(pattern).is_ok_and(|r| r.is_match(text))
+}
+fn glob_regex(pattern: &str) -> Result<Regex, regex::Error> {
     let mut rx = String::from("(?s)\\A");
     let chars: Vec<char> = pattern.chars().collect();
     let mut i = 0;
@@ -219,7 +222,7 @@ pub fn matches(pattern: &str, text: &str) -> bool {
         i += 1;
     }
     rx.push_str("\\z");
-    Regex::new(&rx).is_ok_and(|r| r.is_match(text))
+    Regex::new(&rx)
 }
 pub fn retirement_path_problem(path: &str) -> Option<String> {
     let s = path.replace('\\', "/");
@@ -268,7 +271,28 @@ fn legacy_match(data: &[u8], word: bool) -> Option<Vec<u8>> {
     }
     None
 }
+struct PathGlobs {
+    forbidden: Vec<Regex>,
+    images: Vec<Regex>,
+}
+impl PathGlobs {
+    fn new(c: &Value) -> Self {
+        let compile = |key: &str| {
+            strings(&c[key])
+                .iter()
+                .filter_map(|p| glob_regex(p).ok())
+                .collect()
+        };
+        Self {
+            forbidden: compile("FORBIDDEN_GLOBS"),
+            images: compile("ALLOWED_IMAGES"),
+        }
+    }
+}
 pub fn path_problem(path: &str, c: &Value) -> Option<String> {
+    path_problem_with_globs(path, c, None)
+}
+fn path_problem_with_globs(path: &str, c: &Value, globs: Option<&PathGlobs>) -> Option<String> {
     if let Some(problem) = transient_publication_problem(path) {
         return Some(problem);
     }
@@ -290,16 +314,25 @@ pub fn path_problem(path: &str, c: &Value) -> Option<String> {
     {
         return Some("forbidden private directory".into());
     }
-    if strings(&c["FORBIDDEN_GLOBS"])
-        .iter()
-        .any(|s| matches(s, path))
-    {
+    if globs.map_or_else(
+        || {
+            strings(&c["FORBIDDEN_GLOBS"])
+                .iter()
+                .any(|p| matches(p, path))
+        },
+        |g| g.forbidden.iter().any(|r| r.is_match(path)),
+    ) {
         return Some("commercial research/mining tool".into());
     }
     if strings(&c["IMAGE_SUFFIXES"]).contains(&suffix(path).to_lowercase())
-        && !strings(&c["ALLOWED_IMAGES"])
-            .iter()
-            .any(|p| matches(p, path))
+        && !globs.map_or_else(
+            || {
+                strings(&c["ALLOWED_IMAGES"])
+                    .iter()
+                    .any(|p| matches(p, path))
+            },
+            |g| g.images.iter().any(|r| r.is_match(path)),
+        )
     {
         return Some("unexpected image or artwork".into());
     }
@@ -822,12 +855,14 @@ pub fn audit_entries(
             }
         }
     }
+    // Compile policy patterns once per audit, never cache source or diagnostic outcomes.
+    let globs = PathGlobs::new(c);
     for (path, (mode, blob)) in entries {
         if let Some(problem) = transient_publication_problem(path) {
             errors.push(format!("{path}: {problem}"));
             continue;
         }
-        if let Some(p) = path_problem(path, c) {
+        if let Some(p) = path_problem_with_globs(path, c, Some(&globs)) {
             errors.push(format!("{path}: {p}"));
         }
         if parts(path)

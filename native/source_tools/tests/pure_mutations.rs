@@ -41,6 +41,7 @@ fn actual_guards_and_joint_input_are_red_then_restored_green() {
     assert!(!scratch.exists());
     let crate_ = scratch.join("native/source_tools");
     copy(original, &crate_);
+    mutation_build::copy_compile_inputs(original, &scratch);
     copy(
         &original.parent().unwrap().join("pure_core"),
         &scratch.join("native/pure_core"),

@@ -3,8 +3,15 @@ use crate::{catalog, hash};
 use serde_json::Value;
 
 pub const OVERRIDE_SHA: &str = "7ce8c84275afd01897cc7f2acdebc78798e56ff93aee63299f1408601b1e22b1";
-pub const APPLIED_CATALOG_SHA: &str =
+pub const HISTORICAL_APPLIED_CATALOG_SHA: &str =
     "7f2d5151d8e3265bf7fc3e178cbcca45ffac44f0da79e56c8bb263fbe6fc975e";
+pub const APPLIED_CATALOG_SHA: &str =
+    "9e067cb5ef8365dea7fde58d0cd8dfdb99bb3d9d216001d24f83dcdb0ce9df4b";
+/// V2: Main authorization 2026-12-06; provenance archive context only.
+pub const CONTEXT_VERSION: u32 = 2;
+const CANCEL_LABEL: &str = "review_invalidation_cancel";
+const ABANDON_HEAD: &str = "fn abandon_turn(&mut self) {\n";
+const PROVENANCE_PREFIX: &str = "        // Preserve confirmed publication provenance before clearing exchange-scoped gates.\n        self.archive_gate_provenance();\n";
 const AUDIT: &str = include_str!("anchor_overrides_v1.json");
 const REVIEW_PREFIX: &str =
     ".result(&token, &call.id, self.review_clock.now_ms())?;\n                ";
@@ -20,7 +27,7 @@ pub fn audit() -> Value {
 }
 
 /// Only two old/new pairs may differ; labels, files, order, and filters stay frozen.
-pub fn applied_catalog() -> Value {
+fn historical_applied_catalog() -> Value {
     let original = catalog();
     let mut applied = original.clone();
     let audit = audit();
@@ -82,8 +89,46 @@ pub fn applied_catalog() -> Value {
     assert_eq!(differences, 2);
     assert_eq!(
         hash(&serde_json::to_vec(&applied).unwrap()),
-        APPLIED_CATALOG_SHA,
+        HISTORICAL_APPLIED_CATALOG_SHA,
         "applied catalog drift"
+    );
+    applied
+}
+
+/// Frozen v1 is verified first; v2 changes only the context of the same deletion.
+pub fn applied_catalog() -> Value {
+    assert_eq!(CONTEXT_VERSION, 2);
+    let mut applied = historical_applied_catalog();
+    let row = applied["v4"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row[0] == CANCEL_LABEL)
+        .unwrap();
+    assert_eq!(row[1], "conversation.rs");
+    assert_eq!(row[4], "v4_a08");
+    for column in [2, 3] {
+        let old = row[column].as_str().unwrap();
+        assert!(old.starts_with(ABANDON_HEAD));
+        row[column] = old
+            .replacen(
+                ABANDON_HEAD,
+                &format!("{ABANDON_HEAD}{PROVENANCE_PREFIX}"),
+                1,
+            )
+            .into();
+    }
+    assert_eq!(
+        row[2]
+            .as_str()
+            .unwrap()
+            .replace("\n        self.review_book.invalidate_all();", ""),
+        row[3]
+    );
+    assert_eq!(
+        hash(&serde_json::to_vec(&applied).unwrap()),
+        APPLIED_CATALOG_SHA,
+        "v2 applied catalog drift"
     );
     applied
 }
@@ -105,6 +150,28 @@ pub fn apply_anchor(text: &str, old: &str, new: &str, unique: bool) -> Result<St
 }
 
 pub fn apply_variant(suite: &str, row: &Value, text: &str) -> Result<String, String> {
+    if suite == "v4" && row[0] == CANCEL_LABEL {
+        let expected = applied_catalog();
+        let expected = expected["v4"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r[0] == CANCEL_LABEL)
+            .unwrap();
+        if row != expected {
+            return Err("v2 override provenance mismatch".into());
+        }
+        let historical = historical_applied_catalog();
+        let historical = historical["v4"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r[0] == CANCEL_LABEL)
+            .unwrap();
+        if text.matches(historical[2].as_str().unwrap()).count() != 0 {
+            return Err("v2 historical source count drift".into());
+        }
+    }
     if suite == "v4" {
         let a = audit();
         if let Some(entry) = a["overrides"]
@@ -203,5 +270,107 @@ mod tests {
             apply_anchor("old old", "old", "new", false).unwrap(),
             "new old"
         );
+    }
+    #[test]
+    fn v2_cancel_context_preserves_exact_invalidation_mutation_and_rejects_drift() {
+        assert_eq!(CONTEXT_VERSION, 2);
+        let applied = applied_catalog();
+        let row = applied["v4"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r[0] == CANCEL_LABEL)
+            .unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let text =
+            std::fs::read_to_string(root.join("../automation_core/src/conversation.rs")).unwrap();
+        let changed = apply_variant("v4", row, &text).unwrap();
+        let old = row[2].as_str().unwrap();
+        let new = row[3].as_str().unwrap();
+        assert_eq!(text.matches(old).count(), 1);
+        assert_eq!(changed, text.replacen(old, new, 1));
+        assert_eq!(
+            new,
+            old.strip_suffix("\n        self.review_book.invalidate_all();")
+                .unwrap()
+        );
+        assert!(new.contains(PROVENANCE_PREFIX));
+        assert!(new.ends_with("self.plan_draft = crate::plan_review::Store::default();"));
+        // Omitted invalidation, stale archive context, duplicated anchor and mixed eras fail closed.
+        for stale in [
+            changed,
+            text.replace(PROVENANCE_PREFIX, ""),
+            text.replace(
+                "self.archive_gate_provenance();",
+                "self.archive_gate_provenance_changed();",
+            ),
+            format!("{text}\n{old}"),
+            format!("{text}\n{}", old.replace(PROVENANCE_PREFIX, "")),
+        ] {
+            assert!(
+                apply_variant("v4", row, &stale).is_err(),
+                "stale source accepted"
+            );
+        }
+        let mut omitted = row.clone();
+        omitted[3] = omitted[2].clone();
+        assert!(apply_variant("v4", &omitted, &text).is_err());
+        let mut historical = row.clone();
+        for column in [2, 3] {
+            historical[column] = historical[column]
+                .as_str()
+                .unwrap()
+                .replace(PROVENANCE_PREFIX, "")
+                .into();
+        }
+        assert!(apply_variant("v4", &historical, &text).is_err());
+    }
+
+    #[test]
+    fn all_71_campaign_anchors_resolve_against_candidate() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../automation_core/src");
+        let all = crate::execution_catalog();
+        let mut count = 0;
+        for (suite, rows) in all.as_object().unwrap() {
+            for row in rows.as_array().unwrap() {
+                let text = std::fs::read_to_string(root.join(row[1].as_str().unwrap())).unwrap();
+                let changed = apply_variant(suite, row, &text)
+                    .unwrap_or_else(|error| panic!("{suite}/{}: {error}", row[0]));
+                assert_ne!(text, changed);
+                count += 1;
+            }
+        }
+        assert_eq!(count, 71);
+    }
+    #[test]
+    fn registered_http_mutation_targets_resolve_exactly() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let transport = std::fs::read_to_string(root.join("narwhal3d/ai_transport.py")).unwrap();
+        assert_eq!(
+            transport
+                .matches("if urlsplit(endpoint).scheme != \"http\":")
+                .count(),
+            1
+        );
+        let assistant = std::fs::read_to_string(root.join("narwhal3d/ai_assistant.py")).unwrap();
+        assert_eq!(
+            assistant
+                .matches("    def invalidate(self, reason=\"cancelled\")")
+                .count(),
+            1
+        );
+        let fixture =
+            std::fs::read_to_string(root.join("spike/test_ai_http_cancel_native.py")).unwrap();
+        for marker in [
+            "patch.object(ai.WorkflowSession, \"invalidate\"",
+            "mutated_src = src.replace(",
+            "KILLED FFI mutation: invalidate bypass",
+            "KILLED FFI mutation: native routing disabled",
+            "suite2 = unittest.defaultTestLoader",
+        ] {
+            assert!(fixture.contains(marker), "HTTP campaign omitted {marker}");
+        }
+        let runner = std::fs::read_to_string(root.join("run_tests.sh")).unwrap();
+        assert_eq!(runner.matches("spike/test_ai_http_cancel_native.py --library \"$AUTOMATION_LIBRARY\" --mutations").count(), 1);
     }
 }

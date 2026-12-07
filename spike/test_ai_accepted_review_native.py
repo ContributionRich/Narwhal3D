@@ -197,6 +197,18 @@ class NativeLibrary:
     def __init__(self, bridge):
         self.bridge = bridge
 
+        # Since #267 plain-http turns check the API revision before any exchange.
+        # Report the hash-validated sibling library's own export, never a constant.
+        def narwhal_workflow_api_revision():
+            return bridge.api_revision
+        self.narwhal_workflow_api_revision = narwhal_workflow_api_revision
+
+        # Real CDLL exports accept argtypes/restype (ai_transport sets them); bound
+        # methods cannot. Dispatch through the class so tests may still patch it.
+        def narwhal_workflow_json(handle, input, length, output, capacity):
+            return type(self).narwhal_workflow_json(self, handle, input, length, output, capacity)
+        self.narwhal_workflow_json = narwhal_workflow_json
+
     @staticmethod
     def narwhal_workflow_abi():
         return 1
@@ -229,11 +241,18 @@ class NativeBridge:
         self.executable = Path(executable) if executable is not None else None
         self.target = target
         self.timeout, self.rpc_timeout, self.max_messages = timeout, rpc_timeout, max_messages
+        self.api_revision = None  # unknown until __enter__ validates the library
         self.library = NativeLibrary(self)
         self.process = None
         self.messages = 0
         self._buffer = bytearray()
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()  # frame ids, budget and pipe writes
+        # Since #267 a blocking http_send_turn may be in flight on a worker thread while
+        # the UI thread cancels or closes: replies carry ids and one waiter reads at a time.
+        self._replies = threading.Condition()
+        self._ready = {}
+        self._reading = False
+        self._next_id = 0
 
     def __enter__(self):
         if self.process is not None:
@@ -249,6 +268,10 @@ class NativeBridge:
             executable = _validate_discovery(expected.parents[2], expected=expected)
         _check_executable(executable)
         _headroom(512)
+        # _validate_discovery pinned this library's hash to the same source receipt.
+        library = ctypes.CDLL(str(executable.parents[1] / 'libnarwhal_automation.so'))
+        library.narwhal_workflow_api_revision.restype = ctypes.c_uint32
+        self.api_revision = int(library.narwhal_workflow_api_revision())
         env = os.environ.copy()
         env[FIXTURE_ENV] = '1'
         command = ['timeout', '--signal=TERM', '--kill-after=2s', f'{self.timeout}s',
@@ -286,6 +309,15 @@ class NativeBridge:
             self._buffer.extend(data)
 
     def _exchange_bytes(self, handle, raw):
+        try:
+            blocking = json.loads(raw).get('op') == 'http_send_turn'
+            budget = json.loads(raw)['timeout_ms'] / 1000 if blocking else 0
+        except (ValueError, AttributeError, KeyError, TypeError):
+            blocking, budget = False, 0
+        if not (type(budget) in (int, float) and 0 <= budget <= 300):
+            raise ValueError('Native bridge input bound')
+        # A blocking turn waits for its own bounded socket deadline; still capped below.
+        deadline = time.monotonic() + self.rpc_timeout + budget
         with self._lock:
             if self.process is None or self.process.poll() is not None:
                 raise RuntimeError('Native bridge is not running')
@@ -293,31 +325,64 @@ class NativeBridge:
                 raise ValueError('Native bridge input bound')
             if self.messages >= self.max_messages:
                 raise RuntimeError('Native bridge message budget exhausted')
-            frame = json.dumps({'handle': handle, 'data': list(raw)}, separators=(',', ':')).encode() + b'\n'
+            ident = self._next_id
+            frame = json.dumps({'id': ident, 'handle': handle, 'data': list(raw)},
+                               separators=(',', ':')).encode() + b'\n'
             if len(frame) > MAX_FRAME:
                 raise ValueError('Native bridge frame bound')
-            deadline = time.monotonic() + self.rpc_timeout
             try:
+                self._next_id += 1
                 self.messages += 1
                 pending = memoryview(frame)
                 while pending:
                     if not select.select([], [self.process.stdin], [], self._remaining(deadline))[1]:
                         raise TimeoutError('Native bridge write timeout')
                     pending = pending[os.write(self.process.stdin.fileno(), pending):]
+            except BaseException:
+                self.close()
+                raise
+        try:
+            return self._await(ident, deadline)
+        except BaseException:
+            self.close()
+            raise
+
+    def _await(self, ident, deadline):
+        with self._replies:
+            while True:
+                if ident in self._ready:
+                    return self._ready.pop(ident)
+                if not self._reading:
+                    break
+                if not self._replies.wait(self._remaining(deadline)):
+                    raise TimeoutError('Native bridge response timeout')
+            self._reading = True
+        try:
+            while True:
                 # libtest progress is not protocol. Bound even nonprotocol chatter.
                 for _ in range(32):
                     line = self._line(deadline)
                     if line.startswith(PREFIX):
-                        reply = json.loads(line[len(PREFIX):])
-                        size, data = reply['size'], reply['data'].encode('utf-8')
-                        if (type(size) is not int or size < -1 or size > OUTPUT_CAPACITY
-                                or (size == -1 and data) or (size >= 0 and size != len(data))):
-                            raise RuntimeError('Malformed native response')
-                        return size, data
-                raise RuntimeError('Native bridge protocol prefix missing')
-            except BaseException:
-                self.close()
-                raise
+                        break
+                else:
+                    raise RuntimeError('Native bridge protocol prefix missing')
+                reply = json.loads(line[len(PREFIX):])
+                rid, size, data = reply['id'], reply['size'], reply['data'].encode('utf-8')
+                if (type(rid) is not int or not 0 <= rid < self._next_id
+                        or type(size) is not int or size < -1 or size > OUTPUT_CAPACITY
+                        or (size == -1 and data) or (size >= 0 and size != len(data))):
+                    raise RuntimeError('Malformed native response')
+                with self._replies:
+                    if rid in self._ready:
+                        raise RuntimeError('Malformed native response')
+                    self._ready[rid] = (size, data)
+                    self._replies.notify_all()
+                    if ident in self._ready:
+                        return self._ready.pop(ident)
+        finally:
+            with self._replies:
+                self._reading = False
+                self._replies.notify_all()
 
     def rpc(self, handle, data):
         """Low-level diagnostic convenience; application tests should use .library."""

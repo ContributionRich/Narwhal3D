@@ -106,7 +106,10 @@ class PlatformAdmissionTests(unittest.TestCase):
 
     @contextmanager
     def simulated(self, system, machine):
-        with patch.object(loader.sys, 'platform', system), patch.object(loader.platform, 'machine', return_value=machine):
+        sdk = self.root / 'sdk/rhino3dm/_host.so'
+        sdk.parent.mkdir(parents=True, exist_ok=True)
+        sdk.write_bytes(b'synthetic stock SDK; never loaded')
+        with patch.object(loader.sys, 'platform', system), patch.object(loader.platform, 'machine', return_value=machine), patch.object(loader.host, '__file__', str(sdk)):
             yield
 
     def evidence(self, host):
@@ -132,6 +135,14 @@ class PlatformAdmissionTests(unittest.TestCase):
             except loader.ObservationUnavailable:
                 pass
         return offered
+
+    def test_snapshot_marker_cannot_admit_a_windows_pair(self):
+        with self.simulated('win32', 'AMD64'):
+            marker = Path(loader.host.__file__).parent.parent / '.narwhal-sdk-source.json'
+            marker.write_text(json.dumps(dict(loader._SNAPSHOT, schema=1,
+                sdk_source='local-built-snapshot', platform='linux-x86_64',
+                legacy_evidence=False, runtime_qualified=False)))
+            self.refuse(self.evidence(WINDOWS_HOST), 'explicit pinned SDK selection')
 
     def test_hosts_and_library_suffixes_are_per_platform(self):
         self.assertEqual(loader._HOSTS, {'linux-x86_64': LINUX_HOST, 'windows-x86_64': WINDOWS_HOST})

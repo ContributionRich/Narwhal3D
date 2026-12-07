@@ -10,10 +10,12 @@ from pathlib import Path
 from lifetime_fixture import (bootstrap, observer_arguments, admitted_observer,
                               make_file, target_object, child_observer_arguments)
 P=argparse.ArgumentParser();observer_arguments(P)
+P.add_argument('--ordinary-only',action='store_true',help='no explicit unload or shutdown experiments')
 P.add_argument('--fixture');P.add_argument('--cycles',type=int,default=200)
 P.add_argument('--mutation',default='');P.add_argument('--output',default=None)
 P.add_argument('--shutdown-child',action='store_true');P.add_argument('--unload-child',action='store_true')
 P.add_argument('--roundtrip-child');a=P.parse_args()
+if a.ordinary_only and (a.unload_child or a.shutdown_child): P.error('--ordinary-only refuses unload/shutdown children')
 if a.cycles < 2: P.error('--cycles must be at least 2')
 if a.output is None: a.output=tempfile.mkdtemp(prefix='native-master-lifetime-')
 Path(a.output).mkdir(parents=True,exist_ok=True)
@@ -161,10 +163,13 @@ try:
         except RuntimeError as e:errors.append(str(e))
     worker=threading.Thread(target=denied);worker.start();worker.join()
     check(len(errors)==1 and 'main thread' in errors[0],'background Python thread cannot drain releases')
-    child=subprocess.run([sys.executable,'-B',__file__,*child_observer_arguments(a),*(['--fixture',a.fixture] if a.fixture else []),'--shutdown-child'],capture_output=True,text=True,timeout=30)
-    check(child.returncode==0 and 'SHUTDOWN_ARMED' in child.stdout,'native owners and capsules survive interpreter shutdown without unload crash')
-    unload=subprocess.run([sys.executable,'-B',__file__,*child_observer_arguments(a),*(['--fixture',a.fixture] if a.fixture else []),'--unload-child'],capture_output=True,text=True,timeout=30)
-    check(unload.returncode==0 and 'UNLOAD_SAFE' in unload.stdout,'explicit unload requests preserve queued destruction and native calls')
+    if not a.ordinary_only:
+        child=subprocess.run([sys.executable,'-B',__file__,*child_observer_arguments(a),*(['--fixture',a.fixture] if a.fixture else []),'--shutdown-child'],capture_output=True,text=True,timeout=30)
+        check(child.returncode==0 and 'SHUTDOWN_ARMED' in child.stdout,'native owners and capsules survive interpreter shutdown without unload crash')
+        unload=subprocess.run([sys.executable,'-B',__file__,*child_observer_arguments(a),*(['--fixture',a.fixture] if a.fixture else []),'--unload-child'],capture_output=True,text=True,timeout=30)
+        check(unload.returncode==0 and 'UNLOAD_SAFE' in unload.stdout,'explicit unload requests preserve queued destruction and native calls')
+    result['ordinary_only']=a.ordinary_only
+    result['production_lifetime_admitted']=not a.qualify_native
     result.update(status='passed',master_counts=counts,baseline_faces=expected,baseline_volume=initial_volume)
 finally:
     result['elapsed_s']=time.perf_counter()-start

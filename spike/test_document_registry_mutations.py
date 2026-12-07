@@ -73,7 +73,7 @@ def run(observation=False, witness=False, live=False, sharing=False):
             ('witness-attribute-equality','hash.update(object.attributes);','let _ = object.attributes;'),
             ('witness-state-accounting','let mut logical_bytes = frame_bytes;','let mut logical_bytes = frame_bytes + data.len();'),
             ('witness-length-frame','hash.update((object.geometry.len() as u64).to_le_bytes());','let _ = object.geometry.len();'),
-            ('witness-name-equality','self.name == other.name && self.digest == fingerprint(other)','self.digest == fingerprint(other)'),
+            ('witness-name-equality','self.name == other.name\n            && self.lengths == lengths(other)\n            && self.digest == fingerprint(other)','self.lengths == lengths(other) && self.digest == fingerprint(other)'),
             ('witness-release','self.retained.fetch_sub(self.bytes, Ordering::Relaxed);','let _ = self.bytes;'),
         ]
     if observation:
@@ -87,6 +87,33 @@ def run(observation=False, witness=False, live=False, sharing=False):
             ('observation-nul',"if name.contains('\\0') {",'if false {'),
             ('observation-trailing','if !input.remaining.is_empty() {','if false {'),
         ]
+    if observation:
+        # Each decoder guard is independently removed; shared Reader guards stay global.
+        compact_mutations = [
+            ('compact-batch', 'if bytes.len() > MAX_BATCH {', 'if false {'),
+            ('compact-row-limit', 'if count > MAX_ROWS {', 'if false {'),
+            ('compact-duplicate', 'if !seen.insert(id) {', 'if !seen.insert(id) && false {'),
+            ('compact-nul', "if name.contains('\\0') {", 'if false {'),
+            ('compact-empty', 'if g == 0 || a == 0 {', 'if false {'),
+            ('compact-trailing', 'if !input.remaining.is_empty() {', 'if false {'),
+            ('compact-scheme', 'if input.u32()? != FINGERPRINT_SCHEME as usize {', 'if input.u32()? != FINGERPRINT_SCHEME as usize && false {'),
+            ('compact-flags', 'if input.u32()? != 0 {', 'if input.u32()? != 0 && false {'),
+        ]
+        def scoped(items, start, end):
+            begin = baseline.index(start)
+            finish = baseline.index(end, begin)
+            region = baseline[begin:finish]
+            result = []
+            for name, old, new in items:
+                if region.count(old) != 1:
+                    raise RuntimeError(f'stale scoped mutation {name}: {region.count(old)}')
+                # Full function context makes the existing exact-count check fail closed.
+                result.append((name, region, region.replace(old, new)))
+            return result
+        shared = [m for m in mutations if m[0] == 'observation-field-limit']
+        full = [m for m in mutations if m[0] != 'observation-field-limit']
+        mutations = (scoped(full, 'fn decode_kind(', '/// Scheme 1') + shared
+                     + scoped(compact_mutations, 'fn decode_compact(', '#[cfg(test)]'))
     env=dict(os.environ,CARGO_TARGET_DIR=str(SCRATCH/'mutation-build'),CARGO_BUILD_JOBS='1')
     available=int(next(line.split()[1] for line in Path('/proc/meminfo').read_text().splitlines()
                        if line.startswith('MemAvailable:')))

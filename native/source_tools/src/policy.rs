@@ -512,7 +512,12 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
                 r#"run "live document registry mutations" "$PYTHON" -B spike/test_document_registry_model.py --mutations"#,
                 r#"run "AI canonical publisher races and mutations" "$PYTHON" -B spike/test_ai_v9_races.py --mutations"#,
                 r#"run "AI native HTTP physical cancellation + mutations" "$PYTHON" spike/test_ai_http_cancel_native.py --library "$AUTOMATION_LIBRARY" --mutations"#,
+                r#"--observer-library "$OBSERVER_DIR/_narwhal_document_observer.so" --observer-receipt "$OBSERVER_DIR/build.json" --mutations"#,
+                r#"--observer-receipt "${COMPACT_VERIFY_RECEIPTS[0]}" --compact --large-fixture "$RUN_SCRATCH/compact-observer/large.3dm" --mutations"#,
                 r#"--python spike/test_pick_click_local.py -- --mutations"#,
+                // Snapshot-SDK observer qualification: compiled mutants under its own output
+                // root; stages only into the mirror block's disposable application copy.
+                r#"--core "$NARWHAL_APPLICATION_CORE" --output-root "$MIRROR_WORK/observer-qualification" --mutations --stage-dev"#,
                 r#""$AUTOMATION_DRIVER_TARGET/debug/automation-test-driver" --suite "$suite" --mutations \"#,
             ];
             for line in s.lines().filter(|l| l.contains("--mutations")) {

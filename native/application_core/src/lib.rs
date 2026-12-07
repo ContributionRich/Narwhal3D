@@ -287,7 +287,7 @@ pub extern "C" fn narwhal_object_observation_abi() -> u32 {
     1
 }
 
-/// Submit an observation prepare/check/commit header and a binary NWOBS01 batch.
+/// Submit an observation prepare/check/commit header and a binary NWOBS01 or NWWIT01 batch.
 /// All operations can mutate state (check invalidates on mismatch); never retry an
 /// unknown result. Replies fit4096 bytes. This does not deserialize geometry.
 ///

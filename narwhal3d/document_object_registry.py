@@ -106,7 +106,12 @@ class Binding:
         self.file = file
         self.observer = observer_api.load_observer()
         self.native = native.Registry()
-        self.native.track()
+        try:
+            self.observer.bind_core(self.native._library)
+            self.native.track()
+        except BaseException:
+            self.native.close()
+            raise
         self.suspended = False
         self.restore_current = None
         self.restore_changes = None
@@ -130,6 +135,20 @@ class Binding:
         if self.suspended:
             return self.native.info()
         return self.native.sync_index(self.observer.index(self.file))
+
+    def verification_witness(self, object_id, units, tolerance, master):
+        """Read-only host observation; Rust owns framing, admission and identity.
+
+        No snapshot/publication, dirty clearing, revision increment or Undo entry.
+        Never reuse last_witness: it may describe an earlier publication.
+        """
+        if self.suspended or self.file is not self.model().file:
+            raise native.RegistryError('verification_document_unavailable')
+        return self.native._observed(
+            'verification_witness', self.observer.observe(self.file),
+            revision=self.native.info()['revision'], id=object_id,
+            units=units, tolerance=tolerance, master=master,
+        )['revision_token']
 
     def mark(self, ids, moved=False):
         if not self.suspended:
@@ -233,6 +252,7 @@ class Binding:
         except BaseException:
             ticket.abort()
             raise
+        compact = self.observer.compact_status()['available']
         ticket.begin_apply()
         self.suspended, self.restore_current, self.restore_changes = True, current, changes
         try:
@@ -244,7 +264,19 @@ class Binding:
             self.payloads = {entry['_registry_payload']: entry for entry in snapshot.by_id.values()}
             return result
         except BaseException:
-            self.native.invalidate()
+            try:
+                if compact:
+                    # Reuse the existing native diff and exact pre-edit snapshot;
+                    # no second geometry/history engine or archive fallback.
+                    self.restore_changes = {
+                        'removed': {oid: snapshot.names.get(oid) for oid in changes['added']},
+                        'added': list(changes['removed']),
+                    }
+                    apply(current)
+            except BaseException as recovery_error:
+                raise native.RegistryError('compact_restore_rollback_failed') from recovery_error
+            finally:
+                self.native.invalidate()
             raise
         finally:
             self.suspended, self.restore_current, self.restore_changes = False, None, None

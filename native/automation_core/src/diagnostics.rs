@@ -27,7 +27,8 @@ pub fn classify(code: &str) -> (&'static str, &'static str) {
         | "resume_document_context_mismatch"
         | "resume_document_fingerprint_required"
         | "resume_committed_object_missing"
-        | "resume_current_read_required" => ("stale_context", "refresh_scope"),
+        | "resume_current_read_required"
+        | "stale_document_revision" => ("stale_context", "refresh_scope"),
         "cancelled" => ("cancelled", "fresh_request"),
         "timeout" => ("timeout", "fresh_request"),
         "turn_budget"
