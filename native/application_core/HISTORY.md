@@ -98,3 +98,14 @@ failure as unchanged; an exception after model/display restoration starts is
 conservatively unknown. Arbitrary standalone callbacks have no geometry certification.
 Compatibility calls without a restore callback perform prepare+commit immediately,
 as the existing caller is responsible for applying the returned Record payload.
+
+## Stateless group-table restore plan
+
+`{"op":"group_restore_plan","current":[{Id,Name,Index}...],"target":[...],"members":[[slot...]...]}`
+returns `{"status":"ok","result":{"slots","holes","members"},"info":null}`: the stable-ID
+mapping Undo uses to restore a sparse group table and remap object memberships, with ID,
+index and size bounds (`invalid_group_id`, `duplicate_group_id`, `invalid_group_index`,
+`dangling_group_membership`, `scan_limit`, `group_table_limit`). It touches no history
+state. It moved here from the optional automation workflow library so one Undo history
+never depends on the AI library (`spike/test_join_surface_command_mutation.py` runs its
+isolated application without that library).

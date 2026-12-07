@@ -1118,6 +1118,7 @@
       "native/application_core/examples/observation_check.rs",
       "native/application_core/tests/object_registry_protocol.rs",
       "native/application_core/HISTORY.md",
+      "native/application_core/src/group_restore.rs",
       "native/application_core/src/history.rs",
       "native/application_core/src/history_tests.rs",
       "native/application_core/tests/history_protocol.rs",

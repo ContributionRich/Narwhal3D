@@ -178,6 +178,7 @@
       "native/application_core/history_mutations.rs",
       "native/application_core/include/narwhal_application_core.h",
       "native/application_core/mutation_check.rs",
+      "native/application_core/src/group_restore.rs",
       "native/application_core/src/history.rs",
       "native/application_core/src/history_tests.rs",
       "native/application_core/src/lib.rs",

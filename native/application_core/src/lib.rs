@@ -1,6 +1,7 @@
 //! Persistent, process-local document-metadata authority. See README.md for ABI v1.
 /// Native command sessions; linked so their `nc_*` exports ship in this library.
 pub use narwhal_command_core as command_core;
+mod group_restore;
 mod history;
 mod load_jobs;
 mod object_registry;
@@ -137,11 +138,25 @@ struct HistorySuccess {
     #[serde(flatten)]
     reply: history::Reply,
 }
-fn dispatch_history(input: &[u8], registry: &Mutex<history::Registry>) -> Vec<u8> {
+pub(crate) fn dispatch_history(input: &[u8], registry: &Mutex<history::Registry>) -> Vec<u8> {
     let text = match std::str::from_utf8(input) {
         Ok(text) => text,
         Err(_) => return error("invalid_utf8"),
     };
+    // Stateless Undo group-table planning: a pure read, no registry or history state.
+    if group_restore::is_plan_request(text) {
+        let plan: group_restore::PlanRequest = match serde_json::from_str(text) {
+            Ok(plan) => plan,
+            Err(e) => return error(wire::error_code(&e)),
+        };
+        return match group_restore::plan(plan.current, plan.target, plan.members) {
+            Ok(result) => serde_json::to_vec(
+                &serde_json::json!({"status": "ok", "result": result, "info": null}),
+            )
+            .expect("a JSON value serializes infallibly"),
+            Err(code) => error(code),
+        };
+    }
     let request: history::Request = match serde_json::from_str(text) {
         Ok(request) => request,
         Err(e) => return error(wire::error_code(&e)),

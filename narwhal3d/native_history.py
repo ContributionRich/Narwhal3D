@@ -25,7 +25,7 @@ _MAX_OUTPUT = 8 * 1024 * 1024  # OURS: enough for all 100,000 IDs or one bounded
 _MAX_INPUT = 1024 * 1024
 _MAX_ATTEMPTS = 3
 _BYTE_P = ctypes.POINTER(ctypes.c_ubyte)
-_READ_OPS = frozenset(("info", "record", "records", "garbage", "names"))
+_READ_OPS = frozenset(("info", "record", "records", "garbage", "names", "group_restore_plan"))
 _FATAL_CODES = frozenset(("panic", "registry_poisoned", "invalid_history"))
 _CLEANUP_OPS = _READ_OPS | frozenset(("ack_garbage", "release_record",
                                    "retain_record", "drop_payload"))
@@ -100,7 +100,7 @@ def _validate(op, reply):
     if set(reply) != {"status", "result", "info"} or reply["status"] != "ok":
         raise HistoryProtocolError("invalid_reply")
     info, result = reply["info"], reply["result"]
-    if op == "close":
+    if op in ("close", "group_restore_plan"):
         valid_header = info is None
     else:
         valid_header = (type(info) is dict
@@ -129,6 +129,10 @@ def _validate(op, reply):
     elif op == "record":
         valid_result = _shape(result, {"serial": _id, "name": lambda v: isinstance(v, str),
                                        "before": _nullable_id, "after": _nullable_id})
+    elif op == "group_restore_plan":
+        valid_result = (_shape(result, {"slots": lambda v: type(v) is list,
+                                        "holes": lambda v: type(v) is list,
+                                        "members": lambda v: type(v) is list}))
     elif op == "prepare_nav":
         valid_result = result is None or _shape(result, {"ticket": _id, "record": _id,
                                                         "target": _nullable_id})
@@ -222,6 +226,33 @@ def _configure(library):
     except (AttributeError, OSError, TypeError, ctypes.ArgumentError) as exc:
         raise _unavailable("history_exports_invalid") from exc
     return library
+
+
+_NOT_INSTALLED = "history_core_not_installed"
+
+
+def _plan_library():
+    """application-core for stateless history reads (same discovery as try_create)."""
+    explicit = os.environ.get("NARWHAL_HISTORY_CORE")
+    if explicit is not None:
+        if not explicit:
+            raise _unavailable("empty_NARWHAL_HISTORY_CORE")
+        try:
+            return _configure(ctypes.CDLL(str(Path(explicit).expanduser().resolve())))
+        except OSError as exc:
+            raise _unavailable("cannot_load_history_core") from exc
+    found = _session_module().load_library()
+    if found is None:
+        raise _unavailable(_NOT_INSTALLED)
+    return _configure(found)
+
+
+def group_restore_plan(current, target, members):
+    """Undo's stable-ID group table plan, owned by application-core history (not the
+    optional AI workflow library). SDK rows are marshalled; mapping and bounds are Rust."""
+    reply = _call(_plan_library(), dict(op="group_restore_plan", current=current, target=target,
+                                   members=members))
+    return reply["result"]
 
 
 def try_create(limit=100):

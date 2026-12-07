@@ -644,25 +644,6 @@ def _load_workflow_library(library_path=None):
     return lib
 
 
-def group_restore_plan(current, target, members, *, library_path=None):
-    """SDK snapshot marshalling only; stable-ID mapping and bounds belong to Rust."""
-    import ctypes
-    WorkflowSession._main_thread()
-    raw = json.dumps(dict(op='group_restore_plan', current=current, target=target,
-                          members=members), allow_nan=False, separators=(',', ':')).encode()
-    if len(raw) > 1_048_576:
-        raise WorkflowUnavailable('group_snapshot_limit')
-    lib = _load_workflow_library(library_path)
-    output = ctypes.create_string_buffer(524288)
-    size = lib.narwhal_workflow_json(0, raw, len(raw), output, len(output))
-    if not 0 < size <= len(output):
-        raise WorkflowUnavailable('native_group_plan_unavailable')
-    result = json.loads(output.raw[:size])
-    if result.get('status') != 'group_restore_plan':
-        raise WorkflowUnavailable(result.get('code', 'native_group_plan_unavailable'))
-    return result['plan']
-
-
 def workspace_layer_flags(layers, targets, *, library_path=None):
     """Read-only native calculation; no conversation, consent or document state created."""
     import ctypes
