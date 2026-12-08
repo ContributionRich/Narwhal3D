@@ -5,6 +5,7 @@ when ABI-4 bit 6 is missing; --require-native turns that limitation into a faili
 --mutations isolates each deliberate regression in a fresh process, without disk edits.
 """
 
+import gc
 import inspect
 import json
 import math
@@ -122,7 +123,23 @@ def snapshot(geom):
     return geom.Encode(), kernel.recipe_of(geom), kernel.master_of(geom), kernel.master_registry_snapshot()
 
 
-class BridgeContractTests(unittest.TestCase):
+class RegistryTestCase(unittest.TestCase):
+    """Registry before/after comparisons see only what the operation under test changed.
+
+    The registry capture is the native store, which also drops released masters left by
+    EARLIER tests whenever the cyclic GC happens to run mid-test -- a spurious difference.
+    Drain that garbage first and hold the cyclic GC off for the test. Nothing is collected
+    AFTER the operation, so a master it leaks still shows up in the comparison."""
+
+    def setUp(self):
+        super().setUp()
+        gc.collect()
+        kernel.collect_masters()
+        gc.disable()
+        self.addCleanup(gc.enable)
+
+
+class BridgeContractTests(RegistryTestCase):
     def test_exact_conversion_and_arguments(self):
         rail, sections, stations = curves()
         before = [c.Encode() for c in [rail]+sections]
@@ -266,7 +283,7 @@ class BridgeContractTests(unittest.TestCase):
                 self.assertEqual(bridge.last_occt_decline(), decline)
 
 
-class TransformTests(unittest.TestCase):
+class TransformTests(RegistryTestCase):
     def test_open_surface_atomic_transform(self):
         original = ordinary_surface()
         original.SetUserString('test:owner', 'preserved')
@@ -391,7 +408,7 @@ class TransformTests(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_NATIVE, NATIVE_REASON)
-class NativeIntegrationTests(unittest.TestCase):
+class NativeIntegrationTests(RegistryTestCase):
     def test_explicit_producer_audit(self):
         rail, sections, stations = curves()
         before = [c.Encode() for c in [rail]+sections]
