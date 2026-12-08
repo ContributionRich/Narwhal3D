@@ -299,7 +299,7 @@ run "Rust live-registry mutations" "$PYTHON" -B spike/test_document_registry_mut
 run "Rust shared-witness mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --sharing
 export NARWHAL_APPLICATION_CORE="$ROOT/artifacts/application-core/linux-x86_64/libnarwhal_application_core.so"
 export NARWHAL_HISTORY_CORE="$NARWHAL_APPLICATION_CORE"
-gate_group observer --after app-core,library-pure,geometry-build --uses heavy
+gate_group observer-gate --after app-core --uses heavy
 run "document observer packaging contracts" "$PYTHON" -B spike/test_document_observer_package.py
 run "document observer build-gate contracts" "$PYTHON" -B spike/test_document_observer_gate.py
 run "document observer qualify command shapes" "$PYTHON" -B spike/test_document_observer_qualify.py
@@ -307,6 +307,7 @@ run "document observer lifetime admission" "$PYTHON" native/document_observer/te
 run "document observer source gate" "$PYTHON" -B scripts/check_document_observer.py --stage-dev --mutations
 # The ordinary gate above replaces the staged receipt WITHOUT lifetime proof. Re-qualify the
 # freshly staged pair (observed RED/GREEN runs, then production admission) before any lifetime suite.
+gate_group observer --after observer-gate,library-pure,geometry-build --uses heavy
 OBSERVER_DIR="$ROOT/artifacts/document-observer/linux-x86_64"
 OBSERVER_INCLUDE="${NARWHAL_PYTHON_INCLUDE:-$ROOT/tools/cpython-3.13-include/python3.13}"
 [[ -f "$OBSERVER_INCLUDE/Python.h" ]] || OBSERVER_INCLUDE="$ROOT/tools/blender-src/lib/linux_x64/python/include/python3.13"
