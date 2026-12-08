@@ -5384,7 +5384,22 @@ class _CoilCmd(Command):
         self._coil_mode = "Turns"
         self._reverse_twist = False
         self._vertical = False
+        self._around_curve = False
+        self._around_radial_hint = None
+        self._around_size_modes = {}
         self.size_mode = "radius"
+
+    def active_modes(self):
+        out = set()
+        if self._around_curve:
+            out.add("AroundCurve")
+        if self._vertical:
+            out.add("Vertical")
+        if getattr(self, "_flat", False):
+            out.add("Flat")
+        if self._reverse_twist:
+            out.add("ReverseTwist")
+        return out
 
     def _normal(self, ctx):
         return tuple(float(value) for value in self._active_cplane(ctx).zaxis)
@@ -5401,6 +5416,177 @@ class _CoilCmd(Command):
             if cplane.dot(projected, projected) > 1e-20:
                 return projected
         raise ValueError("the axis has no usable radial direction")
+
+    def _around_radial_direction(self, ctx, start_tangent):
+        # OURS: orient the initial rotation-minimizing frame from a picked start point
+        # when given, otherwise project the active CPlane X/Y axes perpendicular to the
+        # spine start tangent (matching straight-axis Helix/Spiral).
+        t_sq = cplane.dot(start_tangent, start_tangent)
+        if t_sq <= 1e-24:
+            raise ValueError("spine curve has a degenerate start tangent")
+        candidates = []
+        if self._around_radial_hint is not None:
+            candidates.append(self._around_radial_hint)
+        plane = self._active_cplane(ctx)
+        candidates.append(tuple(float(value) for value in plane.xaxis))
+        candidates.append(tuple(float(value) for value in plane.yaxis))
+        for direction in candidates:
+            projected = tuple(
+                direction[i] - start_tangent[i] * cplane.dot(direction, start_tangent) / t_sq
+                for i in range(3))
+            if cplane.dot(projected, projected) > 1e-20:
+                return projected
+        raise ValueError("the spine curve has no usable initial radial direction")
+
+    def _resolve_spine_curve(self, ctx):
+        name = self.args[0] if self.args else None
+        if not name:
+            raise ValueError("no spine curve selected")
+        geom = ctx.geom_by_name(name)
+        if geom is None:
+            raise ValueError(f"no curve named {name!r}")
+        if not isinstance(geom, r3.Curve):
+            raise ValueError(f"{name!r} is not a curve")
+        return geom
+
+    def _prepare_around_curve(self, ctx):
+        from . import arclength
+        curve = self._resolve_spine_curve(ctx)
+        prepared = arclength.PreparedLength(curve)
+        spine_length = float(prepared.total)
+        if not math.isfinite(spine_length) or spine_length <= 1e-12:
+            raise ValueError("spine curve has zero length")
+        turns = self._turn_count(spine_length)
+        if not math.isfinite(turns) or turns <= 0.0 or turns > coil.MAX_TURNS:
+            raise ValueError(f"Turns must be greater than zero and at most {coil.MAX_TURNS:g}")
+        tol = _document_tolerance(ctx)
+        dom = curve.Domain
+        span_count = max(1, int(getattr(curve, "SpanCount", 1) or 1))
+        sample_count = max(65, span_count * 16 + 1, int(math.ceil(turns * 24.0)) + 1)
+        sample_count = min(2049, sample_count)
+
+        def _sample_at(count):
+            # Evaluate both endpoints explicitly and use a station-inversion tolerance
+            # smaller than station spacing so short spines never collapse to dom.T0.
+            station_tol = max(1e-12, min(tol * 0.01, spine_length / (count * 16.0), 1e-9))
+            if count > 2:
+                interior_lengths = [spine_length * i / (count - 1) for i in range(1, count - 1)]
+                interior_params = list(prepared.parameters_at(interior_lengths, station_tol))
+            else:
+                interior_params = []
+            params = [float(dom.T0)] + interior_params + [float(dom.T1)]
+            pts = []
+            tans = []
+            for param in params:
+                pt = curve.PointAt(param)
+                tan = curve.TangentAt(param)
+                pts.append((float(pt.X), float(pt.Y), float(pt.Z)))
+                tans.append((float(tan.X), float(tan.Y), float(tan.Z)))
+            return pts, tans
+
+        points, tangents = _sample_at(sample_count)
+        # Adaptively refine spine stations if a localized bend between stations deviates
+        # from the cubic Hermite spine by more than a quarter of document tolerance.
+        while sample_count < 2049:
+            n_seg = sample_count - 1
+            ds = spine_length / n_seg
+            mid_lengths = [spine_length * (i + 0.5) / n_seg for i in range(n_seg)]
+            mid_tol = max(1e-12, min(tol * 0.01, ds / 16.0, 1e-9))
+            mid_params = prepared.parameters_at(mid_lengths, mid_tol)
+            max_mid_err = 0.0
+            for i, mparam in enumerate(mid_params):
+                actual = curve.PointAt(mparam)
+                p0, p1 = points[i], points[i + 1]
+                t0, t1 = tangents[i], tangents[i + 1]
+                # Cubic Hermite midpoint at tau=0.5: 0.5*(p0+p1) + (ds/8)*(t0-t1)
+                hx = 0.5 * (p0[0] + p1[0]) + (ds / 8.0) * (t0[0] - t1[0])
+                hy = 0.5 * (p0[1] + p1[1]) + (ds / 8.0) * (t0[1] - t1[1])
+                hz = 0.5 * (p0[2] + p1[2]) + (ds / 8.0) * (t0[2] - t1[2])
+                err = math.sqrt(
+                    (float(actual.X) - hx) ** 2
+                    + (float(actual.Y) - hy) ** 2
+                    + (float(actual.Z) - hz) ** 2
+                )
+                if err > max_mid_err:
+                    max_mid_err = err
+            if max_mid_err <= tol * 0.25:
+                break
+            sample_count = min(2049, n_seg * 2 + 1)
+            points, tangents = _sample_at(sample_count)
+
+        radial = self._around_radial_direction(ctx, tangents[0])
+        return points, tangents, spine_length, radial, turns, tol
+
+    def _record_around_radial_pick(self, text, ctx):
+        """Extract and store the radial direction hint from a picked start point."""
+        stripped = (text or "").strip()
+        if not stripped:
+            return None
+        curve = self._resolve_spine_curve(ctx)
+        dom = curve.Domain
+        base_pt = curve.PointAt(dom.T0)
+        base = (float(base_pt.X), float(base_pt.Y), float(base_pt.Z))
+        point = parse_point(stripped, self._active_cplane(ctx), base)
+        delta = tuple(point[i] - base[i] for i in range(3))
+        tan = curve.TangentAt(dom.T0)
+        t_vec = (float(tan.X), float(tan.Y), float(tan.Z))
+        t_sq = cplane.dot(t_vec, t_vec)
+        if t_sq > 1e-24:
+            proj = tuple(
+                delta[i] - t_vec[i] * cplane.dot(delta, t_vec) / t_sq
+                for i in range(3))
+            proj_sq = cplane.dot(proj, proj)
+            if proj_sq > 1e-20:
+                self._around_radial_hint = proj
+                return math.sqrt(proj_sq)
+        return math.dist(base, point)
+
+    def _enter_around_curve(self, ctx):
+        # OURS: AroundCurve replaces the straight-axis start/end prompts with a curve
+        # selection step followed by the command's existing radius/diameter step(s).
+        if self.step_index > 0 or self.args:
+            return f"{self.name}: AroundCurve must be chosen before the axis start", False
+        if self._vertical:
+            return f"{self.name}: AroundCurve cannot be combined with Vertical", False
+        if getattr(self, "_flat", False):
+            return f"{self.name}: AroundCurve cannot be combined with Flat", False
+        self._around_curve = True
+        self._around_radial_hint = None
+        self._around_size_modes = {}
+        self._sticky_defaults = {}
+        radius_steps = []
+        for orig_label, kind in type(self).steps[2:]:
+            label = (orig_label.replace("radius", "diameter").replace("Radius", "Diameter")
+                     if self.size_mode == "diameter" else orig_label)
+            radius_steps.append((label, kind))
+        self.steps = [("Select curve:", OBJECTS)] + radius_steps
+        self._radius_step_index = 1
+        self._size_step_index = 1
+        if hasattr(self, "_radius_step_indices"):
+            self._radius_step_indices = tuple(range(1, len(self.steps)))
+        return f"{self.name}: AroundCurve -- select a spine curve", False
+
+    def _feed_objects_step(self, text, ctx):
+        if self._around_curve and self.step_index == 0:
+            if not text:
+                getter = getattr(ctx, "selected_objects", None)
+                try:
+                    selected = list(getter()) if callable(getter) else []
+                except Exception:  # noqa: BLE001
+                    selected = []
+                if not selected:
+                    return f"{self.name}: no curve selected -- select a curve, then press Enter", False
+                name = selected[0].name
+                geom = ctx.geom_by_name(name)
+                if not isinstance(geom, r3.Curve):
+                    return f"{self.name}: {name} is not a curve -- select a curve", False
+                return super()._feed_objects_step(name, ctx)
+            geom = ctx.geom_by_name(text)
+            if geom is None:
+                return f"{self.name}: no curve named {text!r}", False
+            if not isinstance(geom, r3.Curve):
+                return f"{self.name}: {text} is not a curve -- select a curve", False
+        return super()._feed_objects_step(text, ctx)
 
     def _axis_end(self, ctx):
         start, second = self.args[:2]
@@ -5421,8 +5607,9 @@ class _CoilCmd(Command):
             raise ValueError("Turns must be greater than zero")
         return turns
 
-    def _radius(self, value):
-        radius = float(value) / 2.0 if self.size_mode == "diameter" else float(value)
+    def _radius(self, value, size_mode=None):
+        mode = self.size_mode if size_mode is None else size_mode
+        radius = float(value) / 2.0 if mode == "diameter" else float(value)
         if radius <= 0.0:
             raise ValueError("Radius must be greater than zero")
         return radius
@@ -5437,10 +5624,24 @@ class _CoilCmd(Command):
                 point = parse_point(stripped, self._active_cplane(ctx), start)
                 normal = self._normal(ctx)
                 return sum((point[i] - start[i]) * normal[i] for i in range(3))
+        if self._around_curve and self.step_index >= 1:
+            self._around_size_modes[self.step_index] = self.size_mode
+            stripped = (text or "").strip()
+            try:
+                return parse_number(stripped)
+            except ValueError:
+                if self.step_index == 1:
+                    return self._record_around_radial_pick(stripped, ctx)
+                curve = self._resolve_spine_curve(ctx)
+                dom = curve.Domain
+                base_pt = curve.PointAt(dom.T1)
+                base = (float(base_pt.X), float(base_pt.Y), float(base_pt.Z))
+                point = parse_point(stripped, self._active_cplane(ctx), base)
+                return math.dist(base, point)
         return super()._parse_distance(text, ctx)
 
     def _distance_base(self):
-        if self.step_index >= 2 and self.args:
+        if not self._around_curve and self.step_index >= 2 and self.args:
             return self.args[0]
         return super()._distance_base()
 
@@ -5451,8 +5652,7 @@ class _CoilCmd(Command):
 
     def on_mode(self, name, ctx):
         if name == "AroundCurve":
-            return (f"{self.name}: AroundCurve is not implemented yet -- its "
-                    "moving-frame behavior has not been measured"), False
+            return self._enter_around_curve(ctx)
         if name == "Mode":
             return (f"{self.name}: {self._coil_mode} takes precedence; "
                     f"ReverseTwist={'Yes' if self._reverse_twist else 'No'}"), False
@@ -5460,6 +5660,8 @@ class _CoilCmd(Command):
             self._reverse_twist = not self._reverse_twist
             return f"{self.name}: ReverseTwist={'Yes' if self._reverse_twist else 'No'}", False
         if name == "Vertical":
+            if self._around_curve:
+                return f"{self.name}: Vertical cannot be combined with AroundCurve", False
             if self.step_index > 1:
                 return f"{self.name}: Vertical must be chosen before the axis end", False
             self._vertical = True
@@ -5473,7 +5675,8 @@ class _CoilCmd(Command):
             indices = getattr(self, "_radius_step_indices", (self._radius_step_index,))
             for index in indices:
                 _label, kind = self.steps[index]
-                original = type(self).steps[index][0]
+                orig_index = index + 1 if self._around_curve else index
+                original = type(self).steps[orig_index][0]
                 diameter = original.replace("radius", "diameter").replace("Radius", "Diameter")
                 self.steps[index] = (
                     diameter if self.size_mode == "diameter" else original, kind)
@@ -5550,27 +5753,41 @@ class HelixCmd(_StickySizeMixin, _CoilCmd):
                     return None, False
             if getattr(self, "_locked_radius", None) is not None and (
                     not raw or "," in raw or "<" in raw):
+                if self._around_curve and ("," in raw or "<" in raw):
+                    try:
+                        self._record_around_radial_pick(raw, ctx)
+                    except ValueError:
+                        pass
                 text = repr(self._locked_radius)
         result = super()._feed(text, ctx)
         # MEASURED (research_all_13 #068 item 8): an axis end ON the start returns to
         # Command: silently -- no radius prompt, no object, no message.
-        if (not self._vertical and len(self.args) == 2 and _is_point(self.args[1])
+        if (not self._vertical and not self._around_curve and len(self.args) == 2
+                and _is_point(self.args[1])
                 and math.dist(self.args[0], self.args[1]) <= 1e-12):
             return None, True
         return result
 
     def execute(self, ctx):
         try:
-            start, end = self._axis_end(ctx)
-            axis_length = math.dist(start, end)
-            if axis_length <= 1e-12:
-                raise ValueError("axis start and end must be different")
-            radius = self._radius(self.args[2])
-            turns = self._turn_count(axis_length)
-            radial = self._radial_direction(ctx, start, end)
-            curve, deviation = coil.make_curve(
-                start, end, radial, radius, radius, turns,
-                self._reverse_twist, _document_tolerance(ctx))
+            if self._around_curve:
+                radius = self._radius(self.args[1])
+                points, tangents, axis_length, radial, turns, tol = (
+                    self._prepare_around_curve(ctx))
+                curve, deviation = coil.make_curve_around_curve(
+                    points, tangents, axis_length, radial, radius, radius,
+                    turns, self._reverse_twist, tol)
+            else:
+                start, end = self._axis_end(ctx)
+                axis_length = math.dist(start, end)
+                if axis_length <= 1e-12:
+                    raise ValueError("axis start and end must be different")
+                radius = self._radius(self.args[2])
+                turns = self._turn_count(axis_length)
+                radial = self._radial_direction(ctx, start, end)
+                curve, deviation = coil.make_curve(
+                    start, end, radial, radius, radius, turns,
+                    self._reverse_twist, _document_tolerance(ctx))
         except ValueError as exc:
             return f"Helix: {exc}", True
         _, display_name = ctx.add_geometry(curve, "Helix")
@@ -5601,21 +5818,23 @@ class SpiralCmd(_StickySizeMixin, _CoilCmd):
 
     def _sticky_on(self):
         # a 0 second radius is a default the user can see but Enter must not build
-        return super()._sticky_on() and not (self.step_index == 3
-                                             and self._sticky_store()[3] <= 0.0)
+        return (not self._around_curve and super()._sticky_on()
+                and not (self.step_index == 3 and self._sticky_store()[3] <= 0.0))
 
     @property
     def prompt(self):
         base = super().prompt
-        if self.step_index == 3 and self.pending_option is None and base.startswith("Second radius") \
-                and "<" not in base.split("(")[0]:
+        if (not self._around_curve and self.step_index == 3
+                and self.pending_option is None and base.startswith("Second radius")
+                and "<" not in base.split("(")[0]):
             value = self._sticky_store()[3]
             return f"Second radius <{value:.3f}>" + base[len("Second radius"):]
         return base
 
     def _feed(self, text, ctx):
         raw = (text or "").strip()
-        if (self.step_index == 2 and self.pending_option is None and len(self.args) == 2):
+        if (self.step_index == self._radius_step_index and self.pending_option is None
+                and len(self.args) == self._radius_step_index):
             if raw and not (self.options and opts.match(raw, self.options, self.opt).status
                             != opts.NONE):
                 try:
@@ -5627,6 +5846,11 @@ class SpiralCmd(_StickySizeMixin, _CoilCmd):
                     return None, False
             if getattr(self, "_locked_radius", None) is not None and (
                     not raw or "," in raw or "<" in raw):
+                if self._around_curve and ("," in raw or "<" in raw):
+                    try:
+                        self._record_around_radial_pick(raw, ctx)
+                    except ValueError:
+                        pass
                 text = repr(self._locked_radius)
                 self._locked_radius = None
         return super()._feed(text, ctx)
@@ -5637,6 +5861,8 @@ class SpiralCmd(_StickySizeMixin, _CoilCmd):
 
     def on_mode(self, name, ctx):
         if name == "Flat":
+            if self._around_curve:
+                return "Spiral: Flat cannot be combined with AroundCurve", False
             self._flat = True
             return "Spiral: Flat=Yes -- the curve remains in the axis-start plane", False
         return super().on_mode(name, ctx)
@@ -5644,6 +5870,8 @@ class SpiralCmd(_StickySizeMixin, _CoilCmd):
 
     def _parse_distance(self, text, ctx):
         if self._vertical and self.step_index == 1:
+            return super()._parse_distance(text, ctx)
+        if self._around_curve:
             return super()._parse_distance(text, ctx)
         if self.step_index in self._radius_step_indices:
             stripped = (text or "").strip()
@@ -5658,19 +5886,28 @@ class SpiralCmd(_StickySizeMixin, _CoilCmd):
 
     def execute(self, ctx):
         try:
-            start, end = self._axis_end(ctx)
-            axis_length = math.dist(start, end)
-            if axis_length <= 1e-12:
-                raise ValueError("axis start and end must be different")
-            if self._flat and self._coil_mode == "Pitch":
-                raise ValueError("Pitch cannot take precedence in Flat mode")
-            radius0 = self._radius(self.args[2])
-            radius1 = self._radius(self.args[3])
-            turns = self._turn_count(axis_length)
-            radial = self._radial_direction(ctx, start, end)
-            curve, deviation = coil.make_curve(
-                start, end, radial, radius0, radius1, turns,
-                self._reverse_twist, _document_tolerance(ctx), self._flat)
+            if self._around_curve:
+                radius0 = self._radius(self.args[1], self._around_size_modes.get(1))
+                radius1 = self._radius(self.args[2], self._around_size_modes.get(2))
+                points, tangents, axis_length, radial, turns, tol = (
+                    self._prepare_around_curve(ctx))
+                curve, deviation = coil.make_curve_around_curve(
+                    points, tangents, axis_length, radial, radius0, radius1,
+                    turns, self._reverse_twist, tol)
+            else:
+                start, end = self._axis_end(ctx)
+                axis_length = math.dist(start, end)
+                if axis_length <= 1e-12:
+                    raise ValueError("axis start and end must be different")
+                if self._flat and self._coil_mode == "Pitch":
+                    raise ValueError("Pitch cannot take precedence in Flat mode")
+                radius0 = self._radius(self.args[2])
+                radius1 = self._radius(self.args[3])
+                turns = self._turn_count(axis_length)
+                radial = self._radial_direction(ctx, start, end)
+                curve, deviation = coil.make_curve(
+                    start, end, radial, radius0, radius1, turns,
+                    self._reverse_twist, _document_tolerance(ctx), self._flat)
         except ValueError as exc:
             return f"Spiral: {exc}", True
         _, display_name = ctx.add_geometry(curve, "Spiral")

@@ -586,6 +586,7 @@ PURE_SUITES=(
     spike/test_polygon_behavior.py
     spike/test_helix.py
     spike/test_spiral.py
+    spike/test_coil_around_curve.py
     spike/test_curve_through_polyline.py
     spike/test_curve_through_pt.py
     spike/test_tween_curves.py

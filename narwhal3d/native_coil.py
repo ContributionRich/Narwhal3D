@@ -22,8 +22,11 @@ _catenary_mode_signature = None
 _catenary_mode_binding = None
 _preview_signature = None
 _preview_binding = None
+_around_signature = None
+_around_binding = None
 _native_calls = 0
 _native_catenary_calls = 0
+_native_around_calls = 0
 
 
 def _library_name():
@@ -421,11 +424,145 @@ def catenary_mode_plan(mode, start, end, axis_point, value, tolerance):
             apex_tuple, solved_param, solved_len)
 
 
+def _around_binding_for_library():
+    global _around_signature, _around_binding
+    explicit = os.environ.get(_ENV)
+    signature = explicit or "<packaged>"
+    if _around_signature == signature and _around_binding is not None:
+        return _around_binding
+    with _lock:
+        if _around_signature == signature and _around_binding is not None:
+            return _around_binding
+        packaged = Path(__file__).resolve().parent / "native" / _library_name()
+        candidates = (Path(explicit).expanduser(),) if explicit else (packaged,)
+        for path in candidates:
+            if not path.is_file():
+                continue
+            try:
+                library = ctypes.CDLL(str(path))
+                version = library.narwhal_pure_core_abi_version
+                version.argtypes = []
+                version.restype = ctypes.c_uint32
+                if version() != _ABI:
+                    continue
+                fn = library.narwhal_pure_core_coil_around_curve_plan
+                fn.argtypes = [
+                    ctypes.POINTER(ctypes.c_double),
+                    ctypes.POINTER(ctypes.c_double),
+                    ctypes.c_size_t,
+                    ctypes.c_double,
+                    ctypes.POINTER(ctypes.c_double),
+                    ctypes.c_double, ctypes.c_double, ctypes.c_double,
+                    ctypes.c_ubyte, ctypes.c_double,
+                    ctypes.POINTER(ctypes.c_double), ctypes.c_size_t,
+                    ctypes.POINTER(ctypes.c_double), ctypes.c_size_t,
+                    ctypes.POINTER(ctypes.c_uint64),
+                    ctypes.POINTER(ctypes.c_uint64),
+                    ctypes.POINTER(ctypes.c_uint64),
+                    ctypes.POINTER(ctypes.c_double),
+                    ctypes.POINTER(ctypes.c_uint32),
+                ]
+                fn.restype = ctypes.c_int32
+            except (AttributeError, OSError):
+                continue
+            _around_signature, _around_binding = signature, fn
+            return fn
+        # Do not cache failed loads so rebuilding/staging the library recovers on the next call.
+        raise RuntimeError("required around-curve coil native library is missing or incompatible; rebuild pure_core or set NARWHAL_PURE_CORE")
+
+
+def plan_around_curve(spine_points, spine_tangents, spine_length, radial,
+                      radius0, radius1, turns, reverse, tolerance):
+    """Required native planner for rotation-minimizing AroundCurve Helix/Spiral.
+
+    OURS: Rotation-minimizing (Bishop / double-reflection) moving frame computed
+    in Rust `native/pure_core/src/coil.rs` with zero Python math fallback.
+    """
+    global _native_around_calls
+    fn = _around_binding_for_library()
+    pts = [tuple(float(c) for c in p) for p in spine_points]
+    tans = [tuple(float(c) for c in t) for t in spine_tangents]
+    radial = tuple(float(c) for c in radial)
+    if (len(pts) < 2 or len(pts) != len(tans)
+            or any(len(p) != 3 for p in pts)
+            or any(len(t) != 3 for t in tans)
+            or len(radial) != 3):
+        raise ValueError("around-curve spine requires at least two 3D points/tangents and a 3D radial direction")
+    sample_count = len(pts)
+    spine_length = float(spine_length)
+    radius0, radius1 = float(radius0), float(radius1)
+    turns, tolerance = float(turns), float(tolerance)
+    flat_pts = array.array("d", (c for p in pts for c in p))
+    flat_tans = array.array("d", (c for t in tans for c in t))
+    radial_arr = array.array("d", radial)
+    pts_view = (ctypes.c_double * len(flat_pts)).from_buffer(flat_pts)
+    tans_view = (ctypes.c_double * len(flat_tans)).from_buffer(flat_tans)
+    rad_view = (ctypes.c_double * 3).from_buffer(radial_arr)
+    if math.isfinite(turns) and 0.0 < turns <= _MAX_TURNS:
+        maximum_spans = max(16, math.ceil(turns * _MAX_SPANS_PER_TURN))
+    else:
+        maximum_spans = 16
+    pole_capacity = 3 * (3 * maximum_spans + 1)
+    knot_capacity = 3 * maximum_spans + 3
+    poles = array.array("d", [0.0]) * pole_capacity
+    knots = array.array("d", [0.0]) * knot_capacity
+    pole_view = (ctypes.c_double * pole_capacity).from_buffer(poles)
+    knot_view = (ctypes.c_double * knot_capacity).from_buffer(knots)
+    pole_count = ctypes.c_uint64(0)
+    knot_count = ctypes.c_uint64(0)
+    span_count = ctypes.c_uint64(0)
+    deviation = ctypes.c_double(0.0)
+    reason = ctypes.c_uint32(0)
+    try:
+        code = fn(
+            pts_view, tans_view, sample_count, spine_length, rad_view,
+            radius0, radius1, turns, int(bool(reverse)), tolerance,
+            pole_view, pole_capacity, knot_view, knot_capacity,
+            ctypes.byref(pole_count), ctypes.byref(knot_count),
+            ctypes.byref(span_count), ctypes.byref(deviation),
+            ctypes.byref(reason),
+        )
+    except (ctypes.ArgumentError, OSError) as exc:
+        raise RuntimeError("required around-curve coil native invocation failed") from exc
+    errors = {
+        1: "around-curve coil parameters must be finite; radii, turns and tolerance must be positive",
+        2: "spine curve is degenerate or has zero length",
+        3: "spine start tangent and radial direction must not be parallel",
+        4: "requested coil tolerance was not achieved",
+        5: "around-curve coil arithmetic could not resolve a finite curve",
+    }
+    if code in (-2, -4) and reason.value in errors:
+        if code != (-4 if reason.value == 4 else -2):
+            raise RuntimeError("required around-curve coil native planner returned an invalid reason")
+        raise ValueError(errors[reason.value])
+    npoles = int(pole_count.value)
+    nknots = int(knot_count.value)
+    nspans = int(span_count.value)
+    achieved = float(deviation.value)
+    if (code != 0 or reason.value != 0
+            or npoles > pole_capacity or nknots > knot_capacity
+            or npoles < 12 or npoles % 3
+            or nknots != npoles // 3 + 2 or nspans < 1
+            or npoles != 3 * (3 * nspans + 1)
+            or not math.isfinite(achieved) or not 0.0 <= achieved <= tolerance
+            or any(not math.isfinite(value) for value in poles[:npoles])
+            or any(not math.isfinite(value) for value in knots[:nknots])):
+        raise RuntimeError("required around-curve coil native planner returned an invalid plan")
+    used_knots = tuple(knots[:nknots])
+    if (used_knots != tuple(sorted(used_knots))
+            or used_knots[:3] != (0.0, 0.0, 0.0)
+            or used_knots[-3:] != (1.0, 1.0, 1.0)):
+        raise RuntimeError("required around-curve coil native planner returned an invalid plan")
+    _native_around_calls += 1
+    return tuple(poles[:npoles]), used_knots, nspans, achieved
+
+
 def _reset_for_tests():
     global _signature, _binding, _catenary_signature, _catenary_binding
     global _catenary_mode_signature, _catenary_mode_binding
     global _preview_signature, _preview_binding
-    global _native_calls, _native_catenary_calls
+    global _around_signature, _around_binding
+    global _native_calls, _native_catenary_calls, _native_around_calls
     with _lock:
         _signature = None
         _binding = None
@@ -435,5 +572,8 @@ def _reset_for_tests():
         _catenary_mode_binding = None
         _preview_signature = None
         _preview_binding = None
+        _around_signature = None
+        _around_binding = None
         _native_calls = 0
         _native_catenary_calls = 0
+        _native_around_calls = 0
