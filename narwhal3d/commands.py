@@ -4316,6 +4316,7 @@ class EllipseCmd(Command):
             if self.args:
                 return f"Ellipse: {name} is chosen before the first point", False
             self._flow = name
+            self._corner = False
             self.steps = ([("Start of first axis:", POINT), ("End of first axis:", POINT),
                            ("End of second axis:", POINT)] if name == "Diameter" else
                           [("First focus:", POINT), ("Second focus:", POINT),
@@ -4325,14 +4326,108 @@ class EllipseCmd(Command):
             if self.args:
                 return "Ellipse: Vertical is chosen before the first point", False
             self._flow = name
+            self._corner = False
+            self.steps = list(type(self).steps)
             return "Ellipse: Vertical mode -- the ellipse stands on the construction plane", False
+        if name == "AroundCurve":
+            if self.args:
+                return "Ellipse: AroundCurve is chosen before the first point", False
+            self._flow = name
+            self._corner = False
+            # OURS (#37): AroundCurve selects a target curve, picks center on/near
+            # the curve, picks first axis endpoint (projected onto the perpendicular
+            # plane), and picks second axis point or typed distance.
+            self.steps = [("Select curve:", OBJECTS),
+                          ("Ellipse center:", POINT),
+                          ("End of first axis:", POINT),
+                          ("End of second axis:", DISTANCE)]
+            self.step_index = 0
+            return "Ellipse: AroundCurve mode -- select a curve", False
         if name == "Corner":
             if self.args:
                 return "Ellipse: Corner is chosen before the first point", False
             self.steps = [("First corner:", POINT), ("Other corner:", POINT)]
+            self._flow = None
             self._corner = True
             return "Ellipse: Corner mode -- pick two opposite corners", False
         return super().on_mode(name, ctx)
+
+    def _distance_base(self):
+        if getattr(self, "_flow", None) == "AroundCurve" and len(self.args) >= 2:
+            return self.args[1]
+        return super()._distance_base()
+
+    def _parse_distance(self, text, ctx):
+        if getattr(self, "_flow", None) == "AroundCurve" and self.step_index == 3:
+            stripped = (text or "").strip()
+            try:
+                return float(parse_number(stripped))
+            except ValueError:
+                pass
+            base = self._distance_base()
+            if base is None:
+                raise ValueError("Ellipse: pick the ellipse center first")
+            return parse_point(stripped, self._active_cplane(ctx), base)
+        return super()._parse_distance(text, ctx)
+
+    @staticmethod
+    def _resolve_around_curve_target(ctx_or_resolve, curve_ref):
+        if callable(ctx_or_resolve) or isinstance(curve_ref, str):
+            getter = ctx_or_resolve if callable(ctx_or_resolve) else ctx_or_resolve.geom_by_name
+            curve = getter(curve_ref) if curve_ref else None
+            if curve is None:
+                raise ValueError(f"Ellipse: no object named {curve_ref!r}")
+            if not isinstance(curve, r3.Curve):
+                raise ValueError(
+                    f"Ellipse: {curve_ref!r} is not a curve (AroundCurve requires a curve)"
+                )
+            return curve
+        try:
+            return curve_inputs.resolve(ctx_or_resolve, curve_ref)
+        except curve_inputs.CurveInputError as exc:
+            raise ValueError(f"Ellipse: {exc}") from exc
+
+    def _around_curve_eval(self, ctx_or_resolve, curve_ref, center_pick, plane=None):
+        from . import nearest
+
+        curve = self._resolve_around_curve_target(ctx_or_resolve, curve_ref)
+        tol = None if callable(ctx_or_resolve) else _document_tolerance(ctx_or_resolve)
+        cp = nearest.closest_point_on_curve(curve, tuple(center_pick), tolerance=tol)
+        if cp.ambiguous:
+            raise ValueError(
+                "Ellipse: pick a point on or near the curve "
+                "(center pick is equidistant from the curve)"
+            )
+        try:
+            tan = curve.TangentAt(cp.t)
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError("Ellipse: curve tangent is unavailable at the selected point") from exc
+        up_hint = (tuple(float(c) for c in plane.zaxis) if plane is not None
+                   else tuple(float(c) for c in self._active_cplane(ctx_or_resolve).zaxis))
+        return cp.point, (tan.X, tan.Y, tan.Z), up_hint
+
+    def _around_curve_solve(self, ctx_or_resolve, curve_ref, center_pick, p1, p2, plane=None):
+        from . import native_ellipse_around_curve
+
+        center_pt, tangent, up_hint = self._around_curve_eval(
+            ctx_or_resolve, curve_ref, center_pick, plane=plane)
+        return native_ellipse_around_curve.solve_ellipse_around_curve(
+            center_pt, tangent, p1, p2, up_hint=up_hint)
+
+    def axis_constraint(self, plane, resolve=None):
+        if (getattr(self, "_flow", None) == "AroundCurve"
+                and self.step_index == 3 and len(self.args) >= 3
+                and resolve is not None):
+            try:
+                sol = self._around_curve_solve(
+                    resolve, self.args[0], self.args[1], self.args[2], 1.0, plane=plane)
+                v_dir = _sub3(sol.axis2, sol.center)
+                v_unit = cplane.normalize(v_dir)
+                if v_unit is not None:
+                    return sol.center, v_unit
+            except (ValueError, RuntimeError):
+                return None
+        return None
 
     def execute(self, ctx: NarwhalContext):
         if getattr(self, "_corner", False):
@@ -4387,6 +4482,13 @@ class EllipseCmd(Command):
             if self.opt.get("MarkFoci"):
                 for f in (f1, f2):
                     ctx.add_geometry(bridge.make_point(f), "Point")
+        elif flow == "AroundCurve":
+            curve_ref, center_pick, p1, p2 = self.args
+            try:
+                sol = self._around_curve_solve(ctx, curve_ref, center_pick, p1, p2)
+            except (ValueError, RuntimeError) as exc:
+                return str(exc), True
+            self.args = [sol.center, sol.axis1, sol.axis2]
         center, a1, a2 = self.args
         a2 = self.second_axis_end(center, a1, a2)
         la = math.dist(center, a1)

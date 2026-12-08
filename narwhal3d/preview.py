@@ -366,7 +366,7 @@ def polygon_polyline(plane, center, radius, sides, inscribed=True, *,
 
 
 
-def _variant_preview(name, args, cursor, plane, cmd):
+def _variant_preview(name, args, cursor, plane, cmd, resolve=None):
     """Previews of the measured command variants (research_preview_14 R10), or None when the
     running command is not in one. Display only."""
     pts = [tuple(a) for a in args if _is_point(a)]
@@ -400,6 +400,31 @@ def _variant_preview(name, args, cursor, plane, cmd):
         locked = getattr(cmd, "_locked_radius", None)
         r = float(locked) if locked is not None else _length(_sub(cur, center))
         return [_ring(center, u, n, r), [center, cur]]
+    if name == "ellipse" and getattr(cmd, "_flow", None) == "AroundCurve":
+        if resolve is None or len(args) < 2 or not _is_point(args[1]):
+            return []
+        if len(args) == 2:
+            try:
+                sol = cmd._around_curve_solve(
+                    resolve, args[0], args[1], cur, 1.0, plane=plane)
+                return [[sol.center, sol.axis1]]
+            except (ValueError, RuntimeError):
+                try:
+                    center_pt, _tan, _up = cmd._around_curve_eval(
+                        resolve, args[0], args[1], plane=plane)
+                    return [[center_pt, cur]]
+                except (ValueError, RuntimeError):
+                    return [[args[1], cur]]
+        if len(args) >= 3 and _is_point(args[2]):
+            try:
+                from .native_preview import picked_ellipse
+                sol = cmd._around_curve_solve(
+                    resolve, args[0], args[1], args[2], cur, plane=plane)
+                rows = picked_ellipse([sol.center, sol.axis1, sol.axis2], cur, CIRCLE_SEGMENTS)
+                return list(rows) + [[sol.center, sol.axis1], [sol.center, sol.axis2]]
+            except (ValueError, RuntimeError):
+                return []
+        return []
     if name == "ellipse" and getattr(cmd, "_flow", None) in ("Diameter", "FromFoci") and pts:
         if len(pts) == 1:
             return [[pts[0], cur]]
@@ -1852,7 +1877,7 @@ def segments(name, args, cursor, plane, resolve=None, cmd=None):
     if fn is None and cmd_fn is None and doc_fn is None:
         return []
     try:
-        variant = (_variant_preview(key, list(args or []), cursor, plane, cmd)
+        variant = (_variant_preview(key, list(args or []), cursor, plane, cmd, resolve=resolve)
                    if cmd is not None else None)
         if variant is not None:
             out = variant
