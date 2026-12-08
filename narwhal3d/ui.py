@@ -10132,6 +10132,10 @@ class NARWHAL_OT_command_input(Operator):
                 if (subobject.is_subobject_chord(shift=event.shift, ctrl=event.ctrl)
                         or _shift_length_component_pick(area, sp, region, rx, ry,
                                                         shift=event.shift, ctrl=event.ctrl)):
+                    if (subobject.is_subobject_chord(shift=event.shift, ctrl=event.ctrl)
+                            and _ctrl_shift_group_member_click(area, sp, region, rx, ry)):
+                        self._redraw()
+                        return {'RUNNING_MODAL'}
                     if _open_selection_choices(area, sp, region, rx, ry, 'part',
                                                shift=event.shift, ctrl=event.ctrl):
                         self._redraw()
@@ -21902,6 +21906,38 @@ def _shift_length_component_pick(area, space, region, rx, ry, shift=False, ctrl=
             and len(app_state.ctx.expand_group_names([hit[0]])) == 1)
 
 
+def _ctrl_shift_group_member_click(area, space, region, rx, ry):
+    """Ctrl+Shift-click on a GROUPED object toggles that one member. True if handled.
+
+    MEASURED (commands/selection_commands.htm, sub-object parts selectable with
+    "Ctrl(CMD) + Shift and left mouse click": "Objects and sub-objects within a group");
+    MEASURED (options/mouse.htm): "When disabled, Ctrl+Shift+Click does not select
+    sub-objects ... but it still selects objects in groups." The same chord deselects
+    ("To de-select sub object parts ... Ctrl(CMD)+Shift+Left mouse click",
+    user_interface/keyboard modifiers), so it toggles. Ungrouped objects, and a click
+    whose candidates are not exactly one grouped object, keep the part route.
+    """
+    import sys
+    try:
+        candidates = pick_candidates.at(sys.modules[__name__], area, space, region,
+                                        rx, ry, "object")
+    except Exception:  # noqa: BLE001 -- no object pick: the part route decides
+        return False
+    names = {c.key[0] for c in candidates or ()}
+    if len(names) != 1:
+        return False
+    name = names.pop()
+    if len(app_state.ctx.expand_group_names([name])) < 2:
+        return False
+    current = list(selection_names())
+    wanted = ([n for n in current if n != name] if name in current
+              else current + [name])
+    apply_selection(wanted, already_expanded=True)
+    redraw_cmdbar()
+    _tag_redraw_viewports()
+    return True
+
+
 def _select_object_hit(hit, shift=False, ctrl=False, area=None):
     global _last_click_hit
     if not (shift or ctrl):
@@ -21913,9 +21949,13 @@ def _select_object_hit(hit, shift=False, ctrl=False, area=None):
     # Expand the HIT before modifier semantics so Ctrl removes the whole clicked group;
     # expanding only the final selection would immediately re-add the clicked member from
     # its still-selected partners.
-    # OURS: Shift-click may select an individual grouped object, as requested;
-    # ordinary clicks and Ctrl-removal still treat the whole group as one unit.
-    if hits and not shift:
+    # MEASURED (commands/group.htm): "Grouping allows all grouped objects to be selected
+    # as one." and (commands/selection_commands.htm) "To add objects to a selection Press
+    # and hold Shift while clicking" -- so a Shift-click ADDS the whole group too. A
+    # single member is picked only with Ctrl+Shift (`_ctrl_shift_group_member_click`).
+    # Reports #147/#148: Shift used to add ONE member, so a second group joined the
+    # selection partially and Rotate/Move tore it apart.
+    if hits:
         hits = app_state.ctx.expand_group_names(hits)
     cmd = _sweep_selection_command()
     pick = None
@@ -23004,7 +23044,8 @@ def _open_selection_choices(area, space, region, rx, ry, mode, shift=False, ctrl
                 and steps[index][1] == commands.OBJECTS):
             mode = 'object'
             candidates = pick_candidates.at(sys.modules[__name__], area, space, region, rx, ry, mode)
-    if mode == "object" and not shift:
+    if mode == "object":
+        # Shift adds the whole group (commands/group.htm), so it collapses as well
         candidates = grouped_pick_candidates(candidates)
     def choose(hit):
         if mode == 'edge':

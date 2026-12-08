@@ -1,7 +1,6 @@
-"""Groups are one ordinary overlap-pick candidate; Shift can pick individual members.
-
-Reference help treats groups as selection units and Ctrl+Shift as member picking.
-OURS: Shift-click also picks members, as explicitly requested for this application.
+"""Groups are one ordinary overlap-pick candidate; click/Shift/Ctrl act on the WHOLE
+group and only Ctrl+Shift picks an individual member (the reference rules, MEASURED from
+commands/group.htm, commands/selection_commands.htm and options/mouse.htm).
 """
 import os
 import sys
@@ -41,6 +40,10 @@ try:
     assert ui._open_selection_choices(None, None, None, 0, 0, "object"), "single group consumes the filtered click"
     assert ui.selection_menu.current() is None, "one group opens no chooser"
     assert set(ui.selection_names()) == {one, two}, "filtered single candidate selects the whole group"
+    ui.apply_selection([], already_expanded=True)
+    assert ui._open_selection_choices(None, None, None, 0, 0, "object", shift=True)
+    assert ui.selection_menu.current() is None and set(ui.selection_names()) == {one, two}, \
+        "Shift over a group is one candidate and adds the whole group"
 finally:
     pick_candidates.at = old_at
 
@@ -49,10 +52,43 @@ ui._select_object_hit(one)
 assert set(ui.selection_names()) == {one, two}, "plain click selects the group"
 ui._select_object_hit(one, ctrl=True)
 assert ui.selection_names() == [], "Ctrl removes the whole group"
+# MEASURED (commands/group.htm) "Grouping allows all grouped objects to be selected as
+# one" + (commands/selection_commands.htm) "To add objects to a selection Press and hold
+# Shift while clicking": Shift ADDS THE WHOLE GROUP (was: one member -- reports #147/#148).
 ui._select_object_hit(one, shift=True)
-assert ui.selection_names() == [one], "Shift selects only the clicked group member"
-ui._select_object_hit(two, shift=True)
-assert set(ui.selection_names()) == {one, two}, "Shift can add another member"
+assert set(ui.selection_names()) == {one, two}, "Shift adds the whole group"
+# Reports #147/#148: click one group, Shift-click a SECOND -> the whole second group is
+# added; adding one member let a gumball Rotate / Move tear that group apart.
+_, three = ctx.add_geometry(bridge.make_line((5, 0, 0), (7, 0, 0)), "Line")
+_, four = ctx.add_geometry(bridge.make_line((5, 0, 0), (5, 2, 0)), "Line")
+ctx.select_by_names([three, four])
+commands.GroupCmd().begin(ctx)
+ui.apply_selection([], already_expanded=True)
+ui._select_object_hit(one)
+ui._select_object_hit(four, shift=True)
+assert set(ui.selection_names()) == {one, two, three, four}, \
+    f"#147/#148: Shift-click adds the whole second group ({ui.selection_names()})"
+commands.apply_transform(ctx, bridge.rotation_xform(1.0, (1.0, 0.0, 0.0), (6.0, 1.0, 0.0)))
+s3, s4 = ctx.geom_by_name(three).PointAtStart, ctx.geom_by_name(four).PointAtStart
+assert abs(s3.Z) > 0.5 and max(abs(s3.X - s4.X), abs(s3.Y - s4.Y), abs(s3.Z - s4.Z)) < 1e-9, \
+    "#147: a rotated second group stays joined at its shared corner"
+ui._select_object_hit(three, ctrl=True)
+assert set(ui.selection_names()) == {one, two}, "Ctrl removes the whole clicked group"
+# MEASURED (selection_commands.htm: Ctrl+Shift selects "Objects and sub-objects within a
+# group"; options/mouse.htm: Ctrl+Shift+Click "still selects objects in groups"): the
+# ONLY single-member pick, and the same chord deselects it.
+old_at = pick_candidates.at
+try:
+    pick_candidates.at = lambda *args: [row(three)]
+    assert ui._ctrl_shift_group_member_click(None, None, None, 0, 0)
+    assert set(ui.selection_names()) == {one, two, three}, "Ctrl+Shift adds ONE member"
+    assert ui._ctrl_shift_group_member_click(None, None, None, 0, 0)
+    assert set(ui.selection_names()) == {one, two}, "Ctrl+Shift again deselects that member"
+    pick_candidates.at = lambda *args: [row(other)]
+    assert not ui._ctrl_shift_group_member_click(None, None, None, 0, 0), \
+        "an ungrouped object keeps the sub-object (part) route"
+finally:
+    pick_candidates.at = old_at
 assert ctx.expand_group_names([one]) == [one, two], "picking members never dissolves the group"
 # Shift edge convenience must not steal group-member selection or other commands.
 old_pick = ui.pick_subobject
@@ -170,4 +206,4 @@ try:
 finally:
     ui._open_selection_choices = original_choices
 edge_owner_routing()
-print("PASS: grouped picks, Shift members, exact Length convenience and filtered edge-command owner routing")
+print("PASS: grouped picks, whole-group Shift/Ctrl, Ctrl+Shift members, exact Length convenience and filtered edge-command owner routing")
