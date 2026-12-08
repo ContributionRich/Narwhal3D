@@ -834,6 +834,28 @@ g, m, msg, ctx, c, done = run("sweep1", [("Blk", box), ("Sec", CIRC)], ["Blk", "
 check(done and not ctx.added and "Rail curve is not valid" in (msg or ""),
       f"a whole solid rail is refused without guessing one of its edges ({msg!r})")
 
+# The exact route FAILING (MEASURED in the field: the supervised worker could not start) is
+# refused by name with NOTHING added -- it once fell through to a sampled skin whose master
+# was one invalid PLANE face. Both the Freeform and Roadlike planar routes are held.
+_real_replay = ob.from_recipe
+
+
+def _worker_down(recipe, _depth=0):
+    raise ob.KernelError("the supervised Cap worker could not start (forced by the test)")
+
+
+ob.from_recipe = _worker_down
+try:
+    for _opts in ([], ["Roadlike"]):
+        g, m, msg, ctx, c, done = run("sweep1", [("Rail", ARC), ("Sec", CIRC)],
+                                      _opts + ["Rail", "Sec", ""])
+        check(done and not ctx.added and ctx.names() == ["Rail", "Sec"]
+              and "exact sweep refused" in (msg or "") and "could not start" in (msg or ""),
+              f"Sweep1 {_opts or ['Freeform']}: a failed exact route is refused by name and "
+              f"adds nothing ({msg!r}; added {len(ctx.added)})")
+finally:
+    ob.from_recipe = _real_replay
+
 print("\n-- Sweep1 / Sweep2: exact surface edges as rails --")
 edge1 = bridge.extract_subobject(box, "edge", 1)
 edge2 = bridge.extract_subobject(box, "edge", 2)

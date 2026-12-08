@@ -37,9 +37,28 @@ def _arclength():
     except ImportError:
         import os
         import sys
-        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        # APPENDED, never inserted first: this directory holds `select.py`, and ahead of the
+        # stdlib it shadows `select` -- MEASURED, `subprocess` then fails to import and the
+        # supervised kernel worker cannot start.
+        sys.path.append(os.path.dirname(os.path.abspath(__file__)))
         import arclength
     return arclength
+
+
+class ExactSweepRefused(ValueError):
+    """A sweep whose EXACT route applies but could not run, refused by name.
+
+    There is deliberately no fallback behind this. The sampled skin (`loft_brep` through
+    rail stations) used to stand in silently when the kernel failed -- MEASURED, with the
+    supervised worker unable to start, a closed-rail sweep came back as ONE invalid face
+    recorded as an exact master. A ValueError, so a sweep command reports it and adds
+    nothing to the document.
+    """
+
+    def __init__(self, operation, reason):
+        self.reason = str(reason)
+        super().__init__(f"{operation}: exact sweep refused: {self.reason}; nothing was "
+                         f"built (no sampled substitute)")
 
 
 def _bridge():
@@ -48,7 +67,7 @@ def _bridge():
     except ImportError:
         import os
         import sys
-        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        sys.path.append(os.path.dirname(os.path.abspath(__file__)))   # see `_arclength`
         import bridge
     return bridge
 
@@ -269,7 +288,8 @@ def sweep1(rail, section, style="Freeform", up=None, stations=None):
     A CLOSED rail yields a geometrically closed surface automatically: its first and last
     stations coincide, so the first and last sections do too (use `Roadlike` with a
     fixed up for a clean seam -- a rotation-minimising frame has holonomy around a loop
-    and would meet itself twisted). Raises ValueError for an unbuilt style.
+    and would meet itself twisted). Raises ValueError for an unbuilt style, and
+    `ExactSweepRefused` when the exact route applies but cannot run.
     """
     st = str(style).lower()
     if st not in ("freeform", "roadlike"):
@@ -279,6 +299,10 @@ def sweep1(rail, section, style="Freeform", up=None, stations=None):
     # 3.8e-15, where the skinned sweep below missed the ideal torus by 1.7e-5. It carries a
     # `sweep1` recipe, so it booleans and survives save/reload. An explicit `stations` asks
     # for the sampled construction, which is kept for that.
+    #
+    # When that exact route APPLIES but cannot run (no kernel, an unserializable curve, a
+    # replay failure such as the supervised worker not starting), the sweep is REFUSED by
+    # name (`ExactSweepRefused`). It never falls through to the sampled skin below.
     if stations is None:
         exact = _sweep1_occt(rail, section, st, up)
         if exact is not None:
@@ -288,17 +312,13 @@ def sweep1(rail, section, style="Freeform", up=None, stations=None):
 
 
 def _sweep1_occt(rail, section, style, up):
-    """The OCCT sweep, or None when the kernel or a curve recipe is unavailable.
+    """The OCCT sweep; None ONLY when the exact route does not apply (a non-planar rail, or
+    a Roadlike up that is not the rail-plane normal), which keeps the documented sampled
+    construction. Where it applies, any failure raises `ExactSweepRefused`.
     Freeform = corrected Frenet (rotation-minimising); Roadlike = a constant binormal, which
     IS sweep1.htm's construction (x = tangent x up, y = x x tangent: y is `up` projected
     perpendicular to the tangent, OCCT's binormal)."""
     b = _bridge()
-    occt = b._occt()
-    if occt is None:
-        return None
-    rail_r, sec_r = b.curve_recipe(rail), b.curve_recipe(section)
-    if rail_r is None or sec_r is None:
-        return None
     # ONLY A PLANAR RAIL. For a rectangle swept along a non-planar cubic, OCCT's frames
     # differ: corrected Frenet sits 5.7e-3 off
     # the converged rotation-minimising frame, and its constant-binormal law 2.8e-2 off
@@ -320,13 +340,22 @@ def _sweep1_occt(rail, section, style, up):
         if axis is None or abs(abs(_dot(axis, normal)) - 1.0) > 1e-9:
             return None              # an up that is not the plane normal: OCCT differs
         binormal = list(normal)
+    occt = b._occt()
+    if occt is None:
+        b._decline("sweep1: the OCCT kernel is unavailable")
+        raise ExactSweepRefused("sweep1", "the OCCT kernel is unavailable")
+    rail_r, sec_r = b.curve_recipe(rail), b.curve_recipe(section)
+    if rail_r is None or sec_r is None:
+        which = "rail" if rail_r is None else "cross-section"
+        b._decline(f"sweep1: the {which} could not be serialized for the kernel")
+        raise ExactSweepRefused("sweep1", f"the {which} could not be serialized for the kernel")
     recipe = {"kind": "sweep1", "rail": rail_r, "section": sec_r, "binormal": binormal}
     try:
-        shape = occt.from_recipe(recipe)
-        return b.occt_backed(shape, recipe)
+        return b.occt_backed(occt.from_recipe(recipe), recipe)
     except Exception as e:  # noqa: BLE001
-        b._decline(f"sweep1: {type(e).__name__}: {e}")
-        return None
+        reason = f"{type(e).__name__}: {e}"
+        b._decline(f"sweep1: {reason}")
+        raise ExactSweepRefused("sweep1", reason) from e
 
 
 # ---------------------------------------------------------------------------
@@ -380,9 +409,15 @@ def pipe(rail, radius, cap="None", style="Freeform", up=None, stations=None):
     cp = str(cap).lower()
     if up is None and stations is None and str(style).lower() == "freeform":
         if cp in ("none", "flat"):
-            analytic = _bridge().pipe_occt(rail, radius, cap=(cp == "flat"))
+            b = _bridge()
+            analytic = b.pipe_occt(rail, radius, cap=(cp == "flat"))
             if analytic is not None:
                 return analytic
+            # The exact route applied and could not run: refuse by name. Never substitute
+            # the sampled skin (which an explicit style/up/stations still asks for below).
+            raise ExactSweepRefused("pipe", "the OCCT kernel is unavailable"
+                                    if b._occt() is None
+                                    else b.last_occt_decline() or "the kernel declined")
     brep = sweep1(rail, _perp_circle(rail, radius), style=style, up=up,
                   stations=stations)
     if cp == "none":
