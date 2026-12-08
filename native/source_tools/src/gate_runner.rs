@@ -10,6 +10,8 @@
 //!   holds one of its `--uses` resources, and a lane is free; the most critical ready
 //!   group (longest remaining dependency chain, weighted by the previous run's suite
 //!   seconds when known) starts first, file order breaking ties;
+//! * a group that uses `solo` (suites with wall-clock budgets) runs only when no other
+//!   group is running, and nothing else starts until it finishes;
 //! * the first failure starts nothing new; running groups finish and are reported;
 //! * each group's combined output and timing rows are emitted in the file's order, so
 //!   the `PASS:`/`FAIL:`/`TIME:` lines and the timing ledger read as a serial run would;
@@ -267,6 +269,10 @@ fn blocked(deps: &[Vec<usize>], states: &[State], i: usize) -> bool {
 }
 
 /// Pick the next group to start, or None.
+/// `--uses solo`: the group's suites hold wall-clock budgets, so it runs with no other
+/// group alongside it. It never drains running lanes; it starts when they are empty.
+pub const SOLO: &str = "solo";
+
 fn pick(
     groups: &[Group],
     deps: &[Vec<usize>],
@@ -280,15 +286,28 @@ fn pick(
     if running.len() >= lanes {
         return None;
     }
+    let solo = |i: usize| groups[i].uses.iter().any(|u| u == SOLO);
+    if running.iter().any(|&i| solo(i)) {
+        return None;
+    }
     let held: BTreeSet<&str> = running
         .iter()
         .flat_map(|&i| groups[i].uses.iter().map(String::as_str))
         .collect();
-    (0..groups.len())
-        .filter(|&i| states[i] == State::Pending)
-        .filter(|&i| deps[i].iter().all(|&d| states[d] == State::Done(0)))
-        .filter(|&i| groups[i].uses.iter().all(|u| !held.contains(u.as_str())))
-        .min_by_key(|&i| (std::cmp::Reverse(prio[i]), i))
+    let ready = || {
+        (0..groups.len())
+            .filter(|&i| states[i] == State::Pending)
+            .filter(|&i| deps[i].iter().all(|&d| states[d] == State::Done(0)))
+            .filter(|&i| groups[i].uses.iter().all(|u| !held.contains(u.as_str())))
+    };
+    let best = |i: &usize| (std::cmp::Reverse(prio[*i]), *i);
+    // A solo group runs only on an idle machine, and takes it as soon as it is idle.
+    if running.is_empty() {
+        if let Some(i) = ready().filter(|&i| solo(i)).min_by_key(best) {
+            return Some(i);
+        }
+    }
+    ready().filter(|&i| !solo(i)).min_by_key(best)
 }
 
 struct Options {
@@ -652,6 +671,29 @@ mod tests {
         assert_eq!(pick(&groups, &deps, &prio, &s, 4), Some(2));
         s[0] = State::Done(1);
         assert_eq!(pick(&groups, &deps, &prio, &s, 4), Some(1));
+    }
+
+    #[test]
+    fn a_solo_group_runs_alone_and_first_once_idle() {
+        let groups = [
+            g("a", &[], &[], 1),
+            g("s", &[], &["solo"], 1),
+            g("b", &[], &[], 1),
+        ];
+        let deps = dependencies(&groups).unwrap();
+        let prio = priorities(&[1, 1, 100], &deps);
+        let mut s = vec![State::Pending; 3];
+        // Idle: the solo group goes first even though b is more critical.
+        assert_eq!(pick(&groups, &deps, &prio, &s, 4), Some(1));
+        s[1] = State::Running;
+        // Nothing joins a running solo group.
+        assert_eq!(pick(&groups, &deps, &prio, &s, 4), None);
+        s[1] = State::Pending;
+        s[2] = State::Running;
+        // A solo group never joins running work; others still start.
+        assert_eq!(pick(&groups, &deps, &prio, &s, 4), Some(0));
+        s[0] = State::Running;
+        assert_eq!(pick(&groups, &deps, &prio, &s, 4), None);
     }
 
     #[test]

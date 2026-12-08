@@ -332,8 +332,14 @@ fn group_contract(source: &str) -> Result<(), String> {
         return Err("a suite precedes the first gate group".into());
     }
     // Holders of the shared heavy-build lock (several try it without waiting) and GUI
-    // drivers must never overlap one another: their groups share `heavy`.
-    for label in [
+    // drivers must never overlap one another: their groups share `heavy`. Suites with
+    // per-operation wall-clock budgets run alone: their groups use `solo`.
+    let solo = [
+        "run \"Rust geometry-core multi-arc extrusion movability matrix\"",
+        "run \"Rust geometry-core movability catalog",
+        "run \"Rust geometry-core surface movability",
+    ];
+    let heavy = [
         "run \"Rust application-core source gate\"",
         "run \"Rust object-registry compiled mutations\"",
         "run \"document observer source gate\"",
@@ -347,7 +353,9 @@ fn group_contract(source: &str) -> Result<(), String> {
         "run \"Rust unified history integration\"",
         "run \"UI screenshot suite\"",
         "run \"AI integrated lifecycle: $ai_case\"",
-    ] {
+    ];
+    let required = solo.iter().map(|l| (*l, "solo"));
+    for (label, resource) in heavy.iter().map(|l| (*l, "heavy")).chain(required) {
         let (group, _) = suites
             .iter()
             .find(|(_, s)| s.starts_with(label))
@@ -358,9 +366,9 @@ fn group_contract(source: &str) -> Result<(), String> {
             .skip_while(|w| *w != "--uses")
             .nth(1)
             .unwrap_or("");
-        if !uses.split(',').any(|u| u == "heavy") {
+        if !uses.split(',').any(|u| u == resource) {
             return Err(format!(
-                "{label} runs in a group without the heavy resource: {group}"
+                "{label} runs in a group without the {resource} resource: {group}"
             ));
         }
     }
@@ -378,6 +386,10 @@ fn the_real_file_declares_a_closed_group_graph_and_serializes_lock_holders() {
             "gate_group ai --after automation-core",
         ),
         ("gate_group packaging --uses heavy\n", ""),
+        (
+            "gate_group movability --after geometry-build,ui-core,observer --uses solo",
+            "gate_group movability --after geometry-build,ui-core,observer",
+        ),
         (
             "gate_group app-core --after packaging --uses heavy",
             "gate_group observer --after packaging --uses heavy",

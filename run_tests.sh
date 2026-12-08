@@ -64,7 +64,8 @@ printf 'suite\tstatus\telapsed_seconds\n' > "$TEST_TIMINGS_FILE"
 # Parallel groups are contiguous slices of this file, in order. --after names groups
 # whose products or effects this group consumes; --uses names exclusive resources
 # (heavy: the shared heavy-build/GUI-lock holders; gui: the display; repo-tmp: writers
-# of the repository tmp/ versus whole-checkout copies). Serial runs ignore both.
+# of the repository tmp/ versus whole-checkout copies; solo: suites with wall-clock
+# budgets, run with no other group alongside). Serial runs ignore both.
 gate_group() {
     local name=$1
     shift
@@ -291,7 +292,7 @@ PURE_CORE="$ROOT/native/pure_core/target/x86_64-unknown-linux-gnu/release/libnar
 export NARWHAL_PURE_CORE="$PURE_CORE"
 gate_group app-core --after packaging --uses heavy
 run "Rust application-core source gate" "$PYTHON" scripts/check_application_core.py --stage-dev
-gate_group registry-mutations --after app-core --uses heavy
+gate_group registry-mutations --after app-core,observer,ui-core --uses heavy
 run "Rust object-registry compiled mutations" "$PYTHON" -B spike/test_document_registry_mutations.py
 run "Rust observation decoder mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --observation
 run "Rust witnessed-registry mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --witness
@@ -593,7 +594,7 @@ if command -v cargo >/dev/null 2>&1; then
         run "Rust geometry-core sequential six-edge cap edits" env \
             NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
             LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_bug109.py
-        gate_group movability --after geometry-build,ui-core,observer
+        gate_group movability --after geometry-build,ui-core,observer --uses solo
         run "Rust geometry-core multi-arc extrusion movability matrix" env \
             NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
             LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_bug110.py
