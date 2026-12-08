@@ -1656,6 +1656,9 @@ class NarwhalModel:
         self.normalize_order()             # the FILE keeps the document's order
         with self.file_names_written():
             ok = bool(self.file.Write(path, version))
+        if ok:
+            from . import file_preview     # display-only; never fails the save
+            file_preview.attach(path, self)
         self.last_save_warnings = self._faceted_warnings() if ok else []
         if self.last_save_warnings:
             import sys

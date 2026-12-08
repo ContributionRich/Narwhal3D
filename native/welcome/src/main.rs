@@ -4,6 +4,7 @@ mod child_process;
 #[cfg(target_os = "linux")]
 mod linux_recovery;
 mod native_stacking;
+mod recent_previews;
 mod shutdown_approval;
 mod theme;
 
@@ -209,6 +210,7 @@ struct WelcomeApp {
     theme: theme::Theme,
     tab: Tab,
     recent: Vec<PathBuf>,
+    previews: recent_previews::RecentPreviews,
     request: PathBuf,
     events: Receiver<RuntimeEvent>,
     sender: Sender<RuntimeEvent>,
@@ -1390,6 +1392,7 @@ impl WelcomeApp {
             theme,
             tab: Tab::Recent,
             recent: recent_files(),
+            previews: recent_previews::RecentPreviews::default(),
             request: config.request.clone(),
             events,
             sender,
@@ -1960,16 +1963,17 @@ impl WelcomeApp {
                         .unwrap_or("Model.3dm");
                     ui.vertical(|ui| {
                         ui.set_width(tile_width);
-                        let preview = egui::Button::new(
-                            RichText::new("NARWHAL\n3DM")
-                                .size(10.0)
-                                .strong()
-                                .color(palette.chrome_text),
-                        )
-                        .fill(palette.chrome)
-                        .stroke(Stroke::new(1.0, palette.border_strong))
-                        .corner_radius(8)
-                        .min_size(Vec2::new(tile_width, 78.0));
+                        let style = recent_previews::TileStyle {
+                            fill: palette.chrome,
+                            text: palette.chrome_text,
+                            border: palette.border_strong,
+                        };
+                        let preview = recent_previews::tile_button(
+                            self.previews.get(ui.ctx(), path),
+                            path,
+                            Vec2::new(tile_width, 78.0),
+                            &style,
+                        );
                         if ui
                             .add(preview)
                             .on_hover_text(path.display().to_string())
@@ -2446,6 +2450,7 @@ mod tests {
             theme: theme::Theme::Light,
             tab: Tab::Recent,
             recent: vec![],
+            previews: recent_previews::RecentPreviews::default(),
             request: root.join("request"),
             events,
             sender,

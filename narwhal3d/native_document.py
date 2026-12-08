@@ -126,6 +126,12 @@ def inspect(source: str | os.PathLike) -> tuple[tuple[str, int, str], ...]:
     return tuple(rows)
 
 
+def embed_preview(document: str | os.PathLike, capture: str | os.PathLike) -> None:
+    """Store a PNG capture as the preview image of the 3dm archive ``document`` (Rust)."""
+    _run(("embed-preview", os.fspath(document), os.fspath(capture)),
+         timeout=60, feature="file-preview-v1")
+
+
 def compare_display_proxies(left: Path, right: Path) -> bool:
     """Qualified Rust comparison of schema-1 display surfaces, not manufacturing geometry."""
     answer = _run(("compare-display-proxies", os.fspath(left), os.fspath(right)),

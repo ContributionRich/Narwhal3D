@@ -17,7 +17,7 @@ import uuid
 
 import rhino3dm as r3
 
-from . import converter_process, kernel, native_document
+from . import converter_process, file_preview, kernel, native_document
 from .kernel import occt_backend
 from .document_compat import schema1_volume
 
@@ -428,6 +428,8 @@ def _stage(model, target: str | os.PathLike) -> StagedSave:
             with names_written() if callable(names_written) else contextlib.nullcontext():
                 if not model.file.Write(str(document_path), 8):
                     raise NarwhalDocumentError("the metadata document writer failed")
+            # Display-only preview for file managers and Recent; never fails the save.
+            file_preview.attach(document_path, model)
         finally:
             for geometry, old in digest_restore:
                 try:

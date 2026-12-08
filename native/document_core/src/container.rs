@@ -291,6 +291,69 @@ where
     Ok(())
 }
 
+/// Byte range `(offset, size)` of the member `name` in an open container, read from the
+/// header and entry table only. Bounds are checked against the file length, but member
+/// checksums are NOT verified: this serves non-authoritative readers (file previews)
+/// that must stay fast on large projects. Loading a document always uses `unpack`.
+pub fn locate_member(file: &mut File, name: &str) -> Result<Option<(u64, u64)>> {
+    let file_size = file
+        .metadata()
+        .map_err(|error| CoreError::new(format!("inspect container: {error}")))?
+        .len();
+    if !(HEADER_SIZE..=MAX_CONTAINER_SIZE).contains(&file_size) {
+        return Err(CoreError::new("container size is out of range"));
+    }
+    file.seek(SeekFrom::Start(0))
+        .map_err(|error| CoreError::new(format!("seek container: {error}")))?;
+    let mut magic = [0u8; 8];
+    read_exact(file, &mut magic, "container magic")?;
+    if magic != MAGIC {
+        return Err(CoreError::new("invalid container magic"));
+    }
+    if read_u32(file, "format version")? != FORMAT_VERSION {
+        return Err(CoreError::new("unsupported format version"));
+    }
+    let entry_count = read_u32(file, "entry count")?;
+    if entry_count > MAX_ENTRIES {
+        return Err(CoreError::new("entry count exceeds limit"));
+    }
+    let table_size = read_u64(file, "table size")?;
+    let _payload_size = read_u64(file, "payload size")?;
+    let table_end = checked_add(HEADER_SIZE, table_size, "entry table end")?;
+    if table_end > file_size {
+        return Err(CoreError::new("entry table extends beyond the container"));
+    }
+    let mut position = HEADER_SIZE;
+    for _ in 0..entry_count {
+        let path_length = read_u32(file, "path length")?;
+        if path_length > MAX_PATH_FIELD_SIZE {
+            return Err(CoreError::new("path field exceeds 1024 bytes"));
+        }
+        position = checked_add(
+            position,
+            ENTRY_FIXED_SIZE + u64::from(path_length),
+            "entry table position",
+        )?;
+        if position > table_end {
+            return Err(CoreError::new("entry record extends beyond entry table"));
+        }
+        let mut path = vec![0u8; path_length as usize];
+        read_exact(file, &mut path, "member path")?;
+        let offset = read_u64(file, "payload offset")?;
+        let size = read_u64(file, "member size")?;
+        let mut digest = [0u8; 32];
+        read_exact(file, &mut digest, "member checksum")?;
+        if path == name.as_bytes() {
+            let end = checked_add(offset, size, "member range")?;
+            if offset < table_end || end > file_size || size > MAX_MEMBER_SIZE {
+                return Err(CoreError::new("member range is out of bounds"));
+            }
+            return Ok(Some((offset, size)));
+        }
+    }
+    Ok(None)
+}
+
 pub fn inspect(source_file: &Path, output: &mut dyn Write) -> Result<()> {
     let container = validate_container(source_file)?;
     for entry in container.entries {

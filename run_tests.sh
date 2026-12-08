@@ -836,6 +836,8 @@ run "ordered mouse and typed Sweep1 command" "$PYTHON" spike/test_sweep1_interac
 
 run "native document core build" cargo +1.95.0 build --release --locked \
     --manifest-path native/document_core/Cargo.toml
+run "native document core and file previews (Rust)" cargo +1.95.0 test --locked --offline \
+    --manifest-path native/document_core/Cargo.toml
 DOCUMENT_CORE="$ROOT/native/document_core/target/release/narwhal-document-core"
 run "native document round trip" env PYTHONPATH="$ROOT/vendor/occt" \
     NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$BLENDER" -b --factory-startup --python-exit-code 1 \

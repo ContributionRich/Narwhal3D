@@ -412,6 +412,77 @@ with tempfile.TemporaryDirectory(prefix="narwhal-coils-") as directory:
                   for curve in curves_3dm + curves_native),
           "Helix and Spiral survive fresh .3dm and .narwhal round trips as smooth NURBS")
 
+# Display-only file previews: Save stores the viewport capture through the Rust core; a
+# failed capture or a capture Rust refuses omits the preview and never fails the save.
+from narwhal3d import file_preview  # noqa: E402
+import struct  # noqa: E402
+import subprocess  # noqa: E402
+import zlib  # noqa: E402
+
+
+def _capture_png(folder):
+    width, height = 24, 12
+    rows = b"".join(b"\0" + bytes((x * 9 + y) & 255 for x in range(width * 3)) for y in range(height))
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    path = Path(folder) / "capture.png"
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+    return str(path)
+
+
+def _has_preview(path, output):
+    core = native_document.require("file-preview-v1")
+    return subprocess.run((str(core), "thumbnail", str(path), str(output), "64"),
+                          capture_output=True, timeout=60).returncode == 0
+
+
+def _saved(model, target):
+    try:
+        if str(target).endswith(".3dm"):
+            return model.save(str(target))
+        return narwhal_document.save_model(model, target)
+    except Exception as exc:  # noqa: BLE001
+        print(f"    save raised: {exc}")
+        return False
+
+
+with tempfile.TemporaryDirectory(prefix="narwhal-preview-") as directory:
+    root = Path(directory)
+    source = NarwhalModel()
+    source.add_object(bridge.make_line((0, 0, 0), (2, 1, 0)), "PreviewLine", 0)
+    check(file_preview._capture(source, directory) is None,
+          "a background session has no viewport to capture and saves without a preview")
+    original_capture = file_preview._capture
+    try:
+        file_preview._capture = lambda model, folder: _capture_png(folder) if model is source else None
+        saved = all(_saved(source, root / name) for name in ("with.narwhal", "with.3dm"))
+        check(saved and _has_preview(root / "with.narwhal", root / "a.png")
+              and _has_preview(root / "with.3dm", root / "b.png"),
+              "Save stores the viewport preview in .narwhal and .3dm files")
+        check(len(narwhal_document.load_model(root / "with.narwhal").file.Objects) == 1
+              and len(r3.File3dm.Read(str(root / "with.3dm")).Objects) == 1,
+              "files carrying a preview reopen with their objects")
+
+        def failing_capture(model, folder):
+            raise RuntimeError("simulated capture failure")
+
+        def refused_capture(model, folder):
+            path = Path(folder) / "capture.png"
+            path.write_bytes(b"not a png image")
+            return str(path)
+
+        for label, capture in (("failed capture", failing_capture), ("refused capture", refused_capture)):
+            file_preview._capture = capture
+            names = [f"{label.split()[0]}.narwhal", f"{label.split()[0]}.3dm"]
+            saved = all(_saved(source, root / name) for name in names)
+            check(saved and not any(_has_preview(root / name, root / "c.png") for name in names)
+                  and len(narwhal_document.load_model(root / names[0]).file.Objects) == 1,
+                  f"a {label} omits the preview and the save still succeeds")
+    finally:
+        file_preview._capture = original_capture
+
 print(f"\n{checks - len(failures)}/{checks} native-document checks passed")
 if failures:
     raise SystemExit("FAIL: " + ", ".join(failures))

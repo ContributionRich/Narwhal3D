@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 pub mod container;
+pub mod png;
+pub mod preview;
 pub mod proxy;
 pub mod sha256;
+pub mod zlib;
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -24,7 +27,7 @@ where
     }
 
     if args.len() == 1 && args[0] == "--capabilities" {
-        return if writeln!(stdout, "display-proxy-equivalence-v1").is_ok() {
+        return if writeln!(stdout, "display-proxy-equivalence-v1\nfile-preview-v1").is_ok() {
             0
         } else {
             1
@@ -47,6 +50,25 @@ where
             };
         }
     }
+    if let [command, input, output, size] = args.as_slice() {
+        if command == "thumbnail" {
+            let side = size.to_str().and_then(|text| text.parse::<u32>().ok());
+            let result = match side {
+                Some(side) => {
+                    preview::write_thumbnail(&PathBuf::from(input), &PathBuf::from(output), side)
+                }
+                None => Err("thumbnail size is not a number".to_string()),
+            };
+            return report_preview(result, stderr);
+        }
+    }
+    if let [command, document, capture] = args.as_slice() {
+        if command == "embed-preview" {
+            let result =
+                preview::embed_preview_from_png(&PathBuf::from(document), &PathBuf::from(capture));
+            return report_preview(result, stderr);
+        }
+    }
     let result = match args.as_slice() {
         [command, staging, target] if command == "pack" => {
             container::pack(&PathBuf::from(staging), &PathBuf::from(target))
@@ -60,12 +82,22 @@ where
         _ => {
             let _ = writeln!(
                 stderr,
-                "usage: {PROGRAM_NAME} --version | pack <staging-dir> <target-file> | unpack <source-file> <output-dir> | inspect <source-file> | --capabilities | compare-display-proxies <saved.bin> <canonical.bin>"
+                "usage: {PROGRAM_NAME} --version | pack <staging-dir> <target-file> | unpack <source-file> <output-dir> | inspect <source-file> | --capabilities | compare-display-proxies <saved.bin> <canonical.bin> | thumbnail <file> <output.png> <size> | embed-preview <document.3dm> <capture.png>"
             );
             return 2;
         }
     };
 
+    match result {
+        Ok(()) => 0,
+        Err(error) => {
+            let _ = writeln!(stderr, "{PROGRAM_NAME}: {error}");
+            1
+        }
+    }
+}
+
+fn report_preview(result: Result<(), String>, stderr: &mut dyn Write) -> i32 {
     match result {
         Ok(()) => 0,
         Err(error) => {

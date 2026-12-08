@@ -1,0 +1,4 @@
+[Thumbnailer Entry]
+TryExec=__DOCUMENT_CORE__
+Exec="__DOCUMENT_CORE__" thumbnail %i %o %s
+MimeType=__MIME_TYPES__
