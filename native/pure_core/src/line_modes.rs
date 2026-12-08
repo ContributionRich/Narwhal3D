@@ -24,6 +24,8 @@ pub const CURVE_LINE: u32 = 0;
 pub const CURVE_ARC: u32 = 1;
 pub const CURVE_SAMPLED_OPEN: u32 = 2;
 pub const CURVE_SAMPLED_CLOSED: u32 = 3;
+pub const CURVE_NURBS_OPEN: u32 = 4;
+pub const CURVE_NURBS_CLOSED: u32 = 5;
 
 /// `Perpendicular` vs `Tangent` mode kind.
 pub const KIND_PERPENDICULAR: u32 = 0;
@@ -117,10 +119,12 @@ unsafe fn write_f64_array<const N: usize>(out: *mut f64, vals: [f64; N]) {
 
 /// Compute the unit normal direction for `Line Normal`.
 ///
-/// OURS: for a surface pick (`is_surface = true`), the unit surface normal is used directly.
-/// For a curve pick (`is_surface = false`), the in-CPlane curve normal `normalize(cplane_normal x tangent)`
-/// is used; if the tangent is parallel to `cplane_normal`, the curve's principal normal (curvature
-/// orthogonalized against the tangent) is used, falling back to `normalize(cplane_xaxis x tangent)`.
+/// For a surface pick (`is_surface = true`), the unit surface normal is used directly.
+/// For a curve pick (`is_surface = false`), the curve's principal normal (curvature vector
+/// orthogonalized against the unit tangent, matching the reference CAD application's curvature
+/// graph normal) is preferred when non-zero; on straight segments or inflection points where
+/// curvature vanishes, falls back to the in-CPlane perpendicular `normalize(cplane_normal x tangent)`
+/// and then `normalize(cplane_xaxis x tangent)`.
 pub fn solve_normal(
     is_surface: bool,
     primary_vec: [f64; 3],
@@ -139,12 +143,13 @@ pub fn solve_normal(
         return normalize(primary_vec).ok_or(ERR_DEGENERATE);
     }
     let tan = normalize(primary_vec).ok_or(ERR_DEGENERATE)?;
-    if let Some(n) = normalize(cross(cplane_normal, tan)) {
-        return Ok(n);
-    }
-    // Curve tangent is parallel to the CPlane normal: use orthogonalized curvature if non-zero.
+    // Prefer the curve's principal normal (orthogonalized curvature) when non-zero.
     let curv_perp = sub(curvature_vec, scale(tan, dot(curvature_vec, tan)));
     if let Some(n) = normalize(curv_perp) {
+        return Ok(n);
+    }
+    // Straight curve or inflection point: fall back to in-CPlane perpendicular.
+    if let Some(n) = normalize(cross(cplane_normal, tan)) {
         return Ok(n);
     }
     normalize(cross(cplane_xaxis, tan)).ok_or(ERR_DEGENERATE)
@@ -280,10 +285,17 @@ pub fn solve_point_on_curve(
 }
 
 // ---------------------------------------------------------------------------
-// 2Curves solver: exact Line, exact Circle/Arc, and C1 cubic Hermite sampled curves
+// 2Curves solver: exact Line, exact Circle/Arc, exact NURBS, and Hermite sampled curves
 // ---------------------------------------------------------------------------
 
-enum CurveRep {
+struct CurveDerivs {
+    pos: [f64; 3],
+    d1: [f64; 3],
+    tan: [f64; 3],
+    dt: [f64; 3],
+}
+
+enum CurveRep<'a> {
     Line {
         p0: [f64; 3],
         p1: [f64; 3],
@@ -299,6 +311,10 @@ enum CurveRep {
         a1: f64,
         closed: bool,
     },
+    Nurbs {
+        nurbs: crate::nearest::Nurbs<'a>,
+        closed: bool,
+    },
     Hermite {
         s: Vec<f64>,
         pts: Vec<[f64; 3]>,
@@ -308,8 +324,8 @@ enum CurveRep {
     },
 }
 
-impl CurveRep {
-    fn from_slice(kind: u32, data: &[f64]) -> Result<Self, i32> {
+impl<'a> CurveRep<'a> {
+    fn from_slice(kind: u32, data: &'a [f64]) -> Result<Self, i32> {
         if !data.iter().all(|v| v.is_finite()) {
             return Err(ERR_INPUT);
         }
@@ -356,6 +372,47 @@ impl CurveRep {
                     closed,
                 })
             }
+            CURVE_NURBS_OPEN | CURVE_NURBS_CLOSED => {
+                if data.len() < 4 {
+                    return Err(ERR_INPUT);
+                }
+                let order_f = data[0];
+                let rational_f = data[1];
+                let knot_count_f = data[2];
+                let cv_count_f = data[3];
+                if order_f.fract() != 0.0
+                    || knot_count_f.fract() != 0.0
+                    || cv_count_f.fract() != 0.0
+                    || (rational_f != 0.0 && rational_f != 1.0)
+                    || order_f < 2.0
+                    || knot_count_f < 2.0
+                    || !(2.0..=65_536.0).contains(&cv_count_f)
+                {
+                    return Err(ERR_INPUT);
+                }
+                let order = order_f as usize;
+                let knot_count = knot_count_f as usize;
+                let cv_count = cv_count_f as usize;
+                let expected_len = 4usize
+                    .checked_add(knot_count)
+                    .and_then(|n| n.checked_add(cv_count.checked_mul(4)?))
+                    .ok_or(ERR_INPUT)?;
+                if data.len() != expected_len {
+                    return Err(ERR_INPUT);
+                }
+                let knots = &data[4..4 + knot_count];
+                let cvs = &data[4 + knot_count..expected_len];
+                let nurbs = crate::nearest::Nurbs::new(order, knots, cvs, rational_f == 1.0)
+                    .ok_or(ERR_INPUT)?;
+                let (t0, t1) = nurbs.domain();
+                if !t0.is_finite() || !t1.is_finite() || t1 <= t0 {
+                    return Err(ERR_DEGENERATE);
+                }
+                Ok(Self::Nurbs {
+                    nurbs,
+                    closed: kind == CURVE_NURBS_CLOSED,
+                })
+            }
             CURVE_SAMPLED_OPEN | CURVE_SAMPLED_CLOSED => {
                 if data.len() < 12 || !data.len().is_multiple_of(6) {
                     return Err(ERR_INPUT);
@@ -399,6 +456,10 @@ impl CurveRep {
         match self {
             Self::Line { len, .. } => (0.0, *len, false),
             Self::Arc { a0, a1, closed, .. } => (*a0, *a1, *closed),
+            Self::Nurbs { nurbs, closed } => {
+                let (t0, t1) = nurbs.domain();
+                (t0, t1, *closed)
+            }
             Self::Hermite { total, closed, .. } => (0.0, *total, *closed),
         }
     }
@@ -414,6 +475,61 @@ impl CurveRep {
             t0 + r
         } else {
             u.clamp(t0, t1)
+        }
+    }
+
+    /// Exact `(position, dC/du, unit_tangent, d(unit_tangent)/du)` for analytic & NURBS curves.
+    /// Returns `None` for Hermite sampled curves or at a zero-speed parameter.
+    fn eval_derivs(&self, u: f64) -> Option<CurveDerivs> {
+        let u = self.wrap_or_clamp(u);
+        match self {
+            Self::Line { p0, p1, dir, len } => {
+                let pos = if u <= 0.0 {
+                    *p0
+                } else if u >= *len {
+                    *p1
+                } else {
+                    add(*p0, scale(*dir, u))
+                };
+                Some(CurveDerivs {
+                    pos,
+                    d1: *dir,
+                    tan: *dir,
+                    dt: [0.0, 0.0, 0.0],
+                })
+            }
+            Self::Arc {
+                center,
+                xaxis,
+                yaxis,
+                radius,
+                ..
+            } => {
+                let (s, c) = u.sin_cos();
+                let pos = add(
+                    *center,
+                    add(scale(*xaxis, *radius * c), scale(*yaxis, *radius * s)),
+                );
+                let tan = add(scale(*xaxis, -s), scale(*yaxis, c));
+                let d1 = scale(tan, *radius);
+                let dt = add(scale(*xaxis, -c), scale(*yaxis, -s));
+                Some(CurveDerivs { pos, d1, tan, dt })
+            }
+            Self::Nurbs { nurbs, .. } => {
+                let [pos, d1, d2] = nurbs.derivatives(u);
+                if !finite3(pos) || !finite3(d1) || !finite3(d2) {
+                    return None;
+                }
+                let speed = norm(d1);
+                if speed <= EPS_LEN {
+                    return None;
+                }
+                let tan = scale(d1, 1.0 / speed);
+                let d2_perp = sub(d2, scale(tan, dot(d2, tan)));
+                let dt = scale(d2_perp, 1.0 / speed);
+                Some(CurveDerivs { pos, d1, tan, dt })
+            }
+            Self::Hermite { .. } => None,
         }
     }
 
@@ -443,6 +559,11 @@ impl CurveRep {
                     add(scale(*xaxis, *radius * c), scale(*yaxis, *radius * s)),
                 );
                 let tan = add(scale(*xaxis, -s), scale(*yaxis, c));
+                (pos, tan)
+            }
+            Self::Nurbs { nurbs, .. } => {
+                let [pos, d1] = nurbs.point_and_tangent(u);
+                let tan = normalize(d1).unwrap_or([0.0, 0.0, 0.0]);
                 (pos, tan)
             }
             Self::Hermite { s, pts, tans, .. } => {
@@ -520,6 +641,88 @@ impl CurveRep {
                         *a1
                     }
                 }
+            }
+            Self::Nurbs { nurbs, .. } => {
+                let (t0, t1) = nurbs.domain();
+                let (_, knots) = nurbs.degree_and_knots();
+                let grain = (t1 - t0).abs() * 1e-12;
+                let mut breaks = vec![t0, t1];
+                for &k in knots {
+                    if t0 + grain < k && k < t1 - grain {
+                        breaks.push(k);
+                    }
+                }
+                breaks.sort_by(f64::total_cmp);
+                let mut uniq = vec![breaks[0]];
+                for &b in &breaks[1..] {
+                    if b - uniq[uniq.len() - 1] > grain {
+                        uniq.push(b);
+                    }
+                }
+                let samples_per_span = 8usize;
+                let mut samples: Vec<(f64, f64)> =
+                    Vec::with_capacity(uniq.len().saturating_sub(1) * samples_per_span + 1);
+                for w in uniq.windows(2) {
+                    let a = w[0];
+                    let b = w[1];
+                    for i in 0..samples_per_span {
+                        let t = a + (b - a) * (i as f64 / samples_per_span as f64);
+                        samples.push((t, dist(nurbs.point(t), pick)));
+                    }
+                }
+                samples.push((t1, dist(nurbs.point(t1), pick)));
+
+                let mut seeds: Vec<f64> = Vec::new();
+                for i in 0..samples.len() {
+                    let d = samples[i].1;
+                    let left = if i > 0 {
+                        samples[i - 1].1
+                    } else {
+                        f64::INFINITY
+                    };
+                    let right = if i + 1 < samples.len() {
+                        samples[i + 1].1
+                    } else {
+                        f64::INFINITY
+                    };
+                    if d <= left && d <= right {
+                        seeds.push(samples[i].0);
+                    }
+                }
+
+                let mut best_u = samples[0].0;
+                let mut best_d = samples[0].1;
+                for &(t, d) in &samples {
+                    if d < best_d {
+                        best_d = d;
+                        best_u = t;
+                    }
+                }
+
+                let span = (t1 - t0).max(1.0);
+                for seed in seeds {
+                    let mut u = seed;
+                    for _ in 0..40 {
+                        let [p, d1, d2] = nurbs.derivatives(u);
+                        let diff = sub(p, pick);
+                        let g = dot(diff, d1);
+                        let dg = dot(d1, d1) + dot(diff, d2);
+                        if !dg.is_finite() || dg.abs() <= 1e-15 {
+                            break;
+                        }
+                        let step = (g / dg).clamp(-0.25 * span, 0.25 * span);
+                        u = self.wrap_or_clamp(u - step);
+                        if step.abs() <= 1e-13 * span {
+                            break;
+                        }
+                    }
+                    let d = dist(nurbs.point(u), pick);
+                    if d < best_d {
+                        best_d = d;
+                        best_u = u;
+                    }
+                }
+                best_u
             }
             Self::Hermite { s, pts, .. } => {
                 let mut best_i = 0usize;
@@ -618,24 +821,77 @@ fn verify_2curves_solution(
     }
 }
 
+fn eval_2curves_jacobian(
+    kind: u32,
+    c1: &CurveRep<'_>,
+    c2: &CurveRep<'_>,
+    uv: (f64, f64),
+    huv: (f64, f64),
+    cplane_normal: [f64; 3],
+) -> Option<(f64, f64, f64, f64)> {
+    let (u, v) = uv;
+    let (hu, hv) = huv;
+    if let (Some(e1), Some(e2)) = (c1.eval_derivs(u), c2.eval_derivs(v)) {
+        let vec = sub(e2.pos, e1.pos);
+        let (j11, j12, j21, j22) = if kind == KIND_PERPENDICULAR {
+            (
+                dot(scale(e1.d1, -1.0), e1.tan) + dot(vec, e1.dt),
+                dot(e2.d1, e1.tan),
+                dot(scale(e1.d1, -1.0), e2.tan),
+                dot(e2.d1, e2.tan) + dot(vec, e2.dt),
+            )
+        } else {
+            (
+                dot(cross(vec, e1.dt), cplane_normal),
+                dot(cross(e2.d1, e1.tan), cplane_normal),
+                dot(cross(scale(e1.d1, -1.0), e2.tan), cplane_normal),
+                dot(cross(vec, e2.dt), cplane_normal),
+            )
+        };
+        if j11.is_finite() && j12.is_finite() && j21.is_finite() && j22.is_finite() {
+            return Some((j11, j12, j21, j22));
+        }
+    }
+    let (u_plus, u_minus, du_denom) = c1.fd_pair(u, hu);
+    let (v_plus, v_minus, dv_denom) = c2.fd_pair(v, hv);
+    if du_denom.abs() <= 1e-15 || dv_denom.abs() <= 1e-15 {
+        return None;
+    }
+    let (_, _, _, _, f1_up, f2_up) = eval_2curves_residual(kind, c1, c2, u_plus, v, cplane_normal);
+    let (_, _, _, _, f1_um, f2_um) = eval_2curves_residual(kind, c1, c2, u_minus, v, cplane_normal);
+    let (_, _, _, _, f1_vp, f2_vp) = eval_2curves_residual(kind, c1, c2, u, v_plus, cplane_normal);
+    let (_, _, _, _, f1_vm, f2_vm) = eval_2curves_residual(kind, c1, c2, u, v_minus, cplane_normal);
+    Some((
+        (f1_up - f1_um) / du_denom,
+        (f1_vp - f1_vm) / dv_denom,
+        (f2_up - f2_um) / du_denom,
+        (f2_vp - f2_vm) / dv_denom,
+    ))
+}
+
 /// Solve 1D Newton on `c2` with `p1` fixed (used for parallel-line perpendiculars where the 2x2
 /// Jacobian is rank-1).
-fn solve_1d_perp_on_c2(c2: &CurveRep, p1: [f64; 3], v0: f64) -> f64 {
+fn solve_1d_perp_on_c2(c2: &CurveRep<'_>, p1: [f64; 3], v0: f64) -> f64 {
     let (v_lo, v_hi, _) = c2.domain();
     let span = (v_hi - v_lo).max(1.0);
     let h = 1e-6 * span;
     let mut v = c2.wrap_or_clamp(v0);
     for _ in 0..40 {
-        let (p2, t2) = c2.eval(v);
-        let f = dot(sub(p2, p1), t2);
-        let (v_hi, v_lo, denom) = c2.fd_pair(v, h);
-        if denom.abs() <= 1e-15 {
-            break;
-        }
-        let (pa, ta) = c2.eval(v_hi);
-        let (pb, tb) = c2.eval(v_lo);
-        let df = (dot(sub(pa, p1), ta) - dot(sub(pb, p1), tb)) / denom;
-        if df.abs() <= 1e-15 {
+        let (f, df) = if let Some(e2) = c2.eval_derivs(v) {
+            let diff = sub(e2.pos, p1);
+            (dot(diff, e2.tan), dot(e2.d1, e2.tan) + dot(diff, e2.dt))
+        } else {
+            let (p2, t2) = c2.eval(v);
+            let f = dot(sub(p2, p1), t2);
+            let (v_hi, v_lo, denom) = c2.fd_pair(v, h);
+            if denom.abs() <= 1e-15 {
+                break;
+            }
+            let (pa, ta) = c2.eval(v_hi);
+            let (pb, tb) = c2.eval(v_lo);
+            (f, (dot(sub(pa, p1), ta) - dot(sub(pb, p1), tb)) / denom)
+        };
+        if !df.is_finite() || df.abs() <= 1e-15 {
             break;
         }
         let step = (f / df).clamp(-0.25 * span, 0.25 * span);
@@ -695,20 +951,11 @@ pub fn solve_2curves(
         if err <= 1e-14 {
             break;
         }
-        let (u_plus, u_minus, du_denom) = c1.fd_pair(u, hu);
-        let (v_plus, v_minus, dv_denom) = c2.fd_pair(v, hv);
-        if du_denom.abs() <= 1e-15 || dv_denom.abs() <= 1e-15 {
+        let Some((j11, j12, j21, j22)) =
+            eval_2curves_jacobian(kind, &c1, &c2, (u, v), (hu, hv), n_cp)
+        else {
             break;
-        }
-        let (_, _, _, _, f1_up, f2_up) = eval_2curves_residual(kind, &c1, &c2, u_plus, v, n_cp);
-        let (_, _, _, _, f1_um, f2_um) = eval_2curves_residual(kind, &c1, &c2, u_minus, v, n_cp);
-        let (_, _, _, _, f1_vp, f2_vp) = eval_2curves_residual(kind, &c1, &c2, u, v_plus, n_cp);
-        let (_, _, _, _, f1_vm, f2_vm) = eval_2curves_residual(kind, &c1, &c2, u, v_minus, n_cp);
-
-        let j11 = (f1_up - f1_um) / du_denom;
-        let j21 = (f2_up - f2_um) / du_denom;
-        let j12 = (f1_vp - f1_vm) / dv_denom;
-        let j22 = (f2_vp - f2_vm) / dv_denom;
+        };
 
         let det = j11 * j22 - j12 * j21;
         let scale_j = (j11 * j11 + j12 * j12 + j21 * j21 + j22 * j22).sqrt();
@@ -1141,6 +1388,19 @@ mod tests {
         .unwrap();
         assert_near3(d, [0.0, 1.0, 0.0], 1e-12);
 
+        // 3D curve (tangent in XZ plane, curvature in XZ plane) with Top CPlane:
+        // principal normal (curvature) is preferred over in-CPlane perpendicular (0, -1, 0).
+        let inv_s2 = std::f64::consts::FRAC_1_SQRT_2;
+        let d = solve_normal(
+            false,
+            [-inv_s2, 0.0, inv_s2],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            [-inv_s2, 0.0, -inv_s2],
+        )
+        .unwrap();
+        assert_near3(d, [-inv_s2, 0.0, -inv_s2], 1e-12);
+
         // Vertical curve along +Z in Top CPlane: curvature fallback.
         let d = solve_normal(
             false,
@@ -1518,5 +1778,111 @@ mod tests {
         .unwrap();
         assert_near3(p1, [2.0, 0.0, 0.0], 1e-9);
         assert_near3(p2, [2.0, 10.0, 0.0], 1e-9);
+    }
+
+    /// Build the exact openNURBS rational degree-2 (order-3) 9-CV representation of an
+    /// axis-aligned ellipse in the XY plane centered at `(cx, cy, 0)` with semi-axes `(a, b)`.
+    fn nurbs_ellipse_desc(cx: f64, cy: f64, a: f64, b: f64) -> Vec<f64> {
+        let half_pi = std::f64::consts::FRAC_PI_2;
+        let pi = std::f64::consts::PI;
+        let tau = std::f64::consts::TAU;
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let knots = [
+            0.0,
+            0.0,
+            half_pi,
+            half_pi,
+            pi,
+            pi,
+            3.0 * half_pi,
+            3.0 * half_pi,
+            tau,
+            tau,
+        ];
+        let cvs: [[f64; 4]; 9] = [
+            [cx + a, cy, 0.0, 1.0],
+            [(cx + a) * w, (cy + b) * w, 0.0, w],
+            [cx, cy + b, 0.0, 1.0],
+            [(cx - a) * w, (cy + b) * w, 0.0, w],
+            [cx - a, cy, 0.0, 1.0],
+            [(cx - a) * w, (cy - b) * w, 0.0, w],
+            [cx, cy - b, 0.0, 1.0],
+            [(cx + a) * w, (cy - b) * w, 0.0, w],
+            [cx + a, cy, 0.0, 1.0],
+        ];
+        let mut out = Vec::with_capacity(4 + knots.len() + 4 * cvs.len());
+        out.extend_from_slice(&[3.0, 1.0, knots.len() as f64, cvs.len() as f64]);
+        out.extend_from_slice(&knots);
+        for cv in cvs {
+            out.extend_from_slice(&cv);
+        }
+        out
+    }
+
+    #[test]
+    fn two_curves_exact_nurbs_ellipses_analytical_tangent_and_perpendicular() {
+        // Two congruent rational NURBS ellipses (a=4, b=2) centered at (0, 0, 0) and (10, 4, 0).
+        // By translation symmetry, the upper common external tangent has exact slope m = 4/10 = 2/5,
+        // with exact tangency points:
+        //   P1 = (-16 / sqrt(41), 10 / sqrt(41), 0)
+        //   P2 = (10 - 16 / sqrt(41), 4 + 10 / sqrt(41), 0)
+        // Neither point sits on a quadrant or knot (theta ~ 128.66 deg, interior to span 1).
+        let e1 = nurbs_ellipse_desc(0.0, 0.0, 4.0, 2.0);
+        let e2 = nurbs_ellipse_desc(10.0, 4.0, 4.0, 2.0);
+
+        let sqrt41 = 41.0_f64.sqrt();
+        let exp_p1 = [-16.0 / sqrt41, 10.0 / sqrt41, 0.0];
+        let exp_p2 = [10.0 - 16.0 / sqrt41, 4.0 + 10.0 / sqrt41, 0.0];
+
+        // Seed picks intentionally off the exact tangency points so Newton must converge on NURBS.
+        let (p1, p2) = solve_2curves(
+            KIND_TANGENT,
+            CURVE_NURBS_CLOSED,
+            &e1,
+            CURVE_NURBS_CLOSED,
+            &e2,
+            [-2.0, 1.8, 0.0],
+            [8.0, 5.8, 0.0],
+            [0.0, 0.0, 1.0],
+            false,
+        )
+        .unwrap();
+
+        assert_near3(p1, exp_p1, 1e-11);
+        assert_near3(p2, exp_p2, 1e-11);
+
+        // Verify endpoints lie on the exact ellipses to < 1e-12.
+        let eq1 = (p1[0] / 4.0).powi(2) + (p1[1] / 2.0).powi(2) - 1.0;
+        let eq2 = ((p2[0] - 10.0) / 4.0).powi(2) + ((p2[1] - 4.0) / 2.0).powi(2) - 1.0;
+        assert!(eq1.abs() < 1e-12, "p1 off ellipse 1: {eq1}");
+        assert!(eq2.abs() < 1e-12, "p2 off ellipse 2: {eq2}");
+
+        // Verify tangency angle error < 1e-9 deg against the exact direction (10, 4, 0).
+        let dir = normalize(sub(p2, p1)).unwrap();
+        let exp_dir = normalize([10.0, 4.0, 0.0]).unwrap();
+        let sin_err = norm(cross(dir, exp_dir));
+        let deg_err = sin_err.clamp(0.0, 1.0).asin().to_degrees();
+        assert!(
+            deg_err < 1e-9,
+            "tangency angle error too large: {deg_err} deg"
+        );
+
+        // Exact NURBS ellipse (a=4, b=2 at origin) perpendicular to circle at (10, 0, 0) r=2:
+        // exact common perpendicular across the closed seam is (4, 0, 0)-(8, 0, 0).
+        let c2_x = circle_desc(10.0, 0.0, 0.0, 2.0);
+        let (q1, q2) = solve_2curves(
+            KIND_PERPENDICULAR,
+            CURVE_NURBS_CLOSED,
+            &e1,
+            CURVE_ARC,
+            &c2_x,
+            [3.9, 0.1, 0.0],
+            [8.0, 0.1, 0.0],
+            [0.0, 0.0, 1.0],
+            false,
+        )
+        .unwrap();
+        assert_near3(q1, [4.0, 0.0, 0.0], 1e-11);
+        assert_near3(q2, [8.0, 0.0, 0.0], 1e-11);
     }
 }

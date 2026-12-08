@@ -218,6 +218,61 @@ ctx, cmd, msgs, prompts, done = run(["Tangent", "2Curves", "0,2,0", "0,5,0"],
 check(done and not ctx.added and "no tangent line" in (msgs[-1] or ""),
       f"Tangent 2Curves concentric circles refused ({msgs[-1]!r})")
 
+# Exact rational NURBS ellipses: upper external tangent between congruent ellipses (a=4, b=2)
+# centered at (0,0,0) and (10,4,0) has exact slope m = 2/5 and exact tangency points
+# P1 = (-16/sqrt(41), 10/sqrt(41), 0), P2 = (10 - 16/sqrt(41), 4 + 10/sqrt(41), 0).
+e1 = bridge.make_ellipse((0, 0, 0), (4, 0, 0), (0, 2, 0))
+e2 = bridge.make_ellipse((10, 4, 0), (14, 4, 0), (10, 6, 0))
+ctx, cmd, msgs, prompts, done = run(["Tangent", "2Curves", "-2,1.8,0", "8,5.8,0"],
+                                    plane=cplane.WORLD_TOP, seed_geoms=[e1, e2])
+s41 = math.sqrt(41.0)
+exp_e1 = (-16.0 / s41, 10.0 / s41, 0.0)
+exp_e2 = (10.0 - 16.0 / s41, 4.0 + 10.0 / s41, 0.0)
+if done and len(ctx.added) == 1:
+    gp = ctx.added[0]
+    ep1 = (gp.PointAtStart.X, gp.PointAtStart.Y, gp.PointAtStart.Z)
+    ep2 = (gp.PointAtEnd.X, gp.PointAtEnd.Y, gp.PointAtEnd.Z)
+    d_dir = (ep2[0] - ep1[0], ep2[1] - ep1[1], ep2[2] - ep1[2])
+    dn = math.sqrt(sum(c * c for c in d_dir))
+    u_dir = tuple(c / dn for c in d_dir)
+    ex_dir = (10.0 / math.hypot(10.0, 4.0), 4.0 / math.hypot(10.0, 4.0), 0.0)
+    deg_err = math.degrees(math.asin(min(1.0, abs(u_dir[0] * ex_dir[1] - u_dir[1] * ex_dir[0]))))
+    ok_ell = (math.dist(ep1, exp_e1) < 1e-11 and math.dist(ep2, exp_e2) < 1e-11 and deg_err < 1e-9)
+else:
+    ep1 = ep2 = None
+    deg_err = float("inf")
+    ok_ell = False
+check(ok_ell, f"Tangent 2Curves exact NURBS ellipses (<1e-11 pos, <1e-9 deg; deg={deg_err:.2e})")
+
+# Hidden curves and out-of-tolerance picks refused in Extension, PointOnCurve, 2Curves, Normal
+ctx_hid = Ctx(cplane.WORLD_TOP)
+ctx_hid.model.add_object(bridge.make_line((0, 0, 0), (10, 0, 0)), "HiddenLine", 0)
+ctx_hid.model.file.Objects[0].Attributes.Mode = r3.ObjectMode.Hidden
+for label, inputs in (
+    ("Extension", ["Extension", "9.5,0.1,0", "4"]),
+    ("PointOnCurve", ["Perpendicular", "PointOnCurve", "4,0.1,0", "4,3,0"]),
+    ("2Curves", ["Tangent", "2Curves", "2,0,0", "8,0,0"]),
+    ("Normal", ["Normal", "3,0.1,0", "5"]),
+):
+    c_h = commands.LineCmd()
+    m_h, d_h = c_h.begin(ctx_hid)
+    for ln in inputs:
+        if d_h:
+            break
+        m_h, d_h = c_h.feed(ln, ctx_hid)
+    check(d_h and not ctx_hid.added and "pick tolerance" in (m_h or ""),
+          f"{label} skips ObjectMode.Hidden curve ({m_h!r})")
+
+for label, inputs, geoms in (
+    ("Extension", ["Extension", "100,100,0", "4"], [base_line]),
+    ("PointOnCurve", ["Perpendicular", "PointOnCurve", "100,100,0", "100,103,0"], [base_line]),
+    ("2Curves", ["Tangent", "2Curves", "100,100,0", "110,100,0"], [c1, c2]),
+    ("Normal", ["Normal", "100,100,0", "5"], [base_line]),
+):
+    ctx_far, _, msgs_far, _, done_far = run(inputs, plane=cplane.WORLD_TOP, seed_geoms=geoms)
+    check(done_far and not ctx_far.added and "pick tolerance" in (msgs_far[-1] or ""),
+          f"{label} refuses out-of-tolerance pick ({msgs_far[-1]!r})")
+
 failed = [label for ok, label in checks if not ok]
 print(f"\n{len(checks) - len(failed)}/{len(checks)} passed")
 sys.exit(1 if failed else 0)

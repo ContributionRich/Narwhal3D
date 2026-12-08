@@ -26,11 +26,11 @@ CURVE_LINE = 0
 CURVE_ARC = 1
 CURVE_SAMPLED_OPEN = 2
 CURVE_SAMPLED_CLOSED = 3
+CURVE_NURBS_OPEN = 4
+CURVE_NURBS_CLOSED = 5
 
 KIND_PERPENDICULAR = 0
 KIND_TANGENT = 1
-
-_SAMPLED_SEGMENTS = 128
 
 
 class NativeLineModesError(RuntimeError):
@@ -253,11 +253,31 @@ def _unwrap_try(res):
     return res if getattr(res, "IsValid", True) else None
 
 
+def _pack_nurbs_record(curve):
+    """Extract `(order, rational, knots, cvs)` in openNURBS form from a Curve or NurbsCurve."""
+    nc = curve if (hasattr(curve, "Knots") and hasattr(curve, "Points")) else curve.ToNurbsCurve()
+    if nc is None:
+        raise ValueError("curve cannot be converted to an exact NurbsCurve")
+    try:
+        from . import nurbs_data
+        order, rational, knots, cvs = nurbs_data.arrays(nc)
+        return int(order), bool(rational), [float(k) for k in knots], [float(v) for v in cvs]
+    except Exception:  # noqa: BLE001
+        pass
+    knots_raw = nc.Knots.ToList() if hasattr(nc.Knots, "ToList") else list(nc.Knots)
+    knots = [float(k) for k in knots_raw]
+    cvs = []
+    for cv in nc.Points:
+        cvs.extend((float(cv.X), float(cv.Y), float(cv.Z), float(getattr(cv, "W", 1.0))))
+    return int(nc.Order), bool(getattr(nc, "IsRational", False)), knots, cvs
+
+
 def pack_curve(curve):
     """Pack a curve into `(kind, list[float])` for `solve_2curves`.
 
-    Analytic lines and circles/arcs are passed in exact closed form; general curves
-    are sampled with exact positions and unit tangents for Rust's C1 cubic Hermite solver.
+    Analytic lines and circles/arcs are passed in exact closed form; all other curves
+    are passed as exact openNURBS records `(order, rational, knots, homogeneous CVs)`
+    for Rust's exact `Nurbs` evaluator and analytical-Jacobian Newton solver.
     """
     try:
         circ = _unwrap_try(curve.TryGetCircle())
@@ -308,37 +328,16 @@ def pack_curve(curve):
         p1 = _xyz(curve.PointAtEnd)
         return CURVE_LINE, [p0[0], p0[1], p0[2], p1[0], p1[1], p1[2]]
 
-    dom = curve.Domain
-    t0, t1 = float(dom.T0), float(dom.T1)
-    if not (math.isfinite(t0) and math.isfinite(t1) and t1 > t0):
-        raise ValueError("curve has a degenerate domain")
-    n = _SAMPLED_SEGMENTS
-    pts = []
-    tans = []
-    for i in range(n + 1):
-        t = t0 + (t1 - t0) * i / n
-        pts.append(_xyz(curve.PointAt(t)))
-        tan = None
-        try:
-            tv = _xyz(curve.TangentAt(t))
-            if math.sqrt(tv[0] * tv[0] + tv[1] * tv[1] + tv[2] * tv[2]) > 1e-12:
-                tan = tv
-        except Exception:  # noqa: BLE001
-            tan = None
-        tans.append(tan)
-    data = []
-    for i in range(n + 1):
-        p = pts[i]
-        tan = tans[i]
-        if tan is None:
-            p_prev = pts[max(0, i - 1)]
-            p_next = pts[min(n, i + 1)]
-            d = (p_next[0] - p_prev[0], p_next[1] - p_prev[1], p_next[2] - p_prev[2])
-            if math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) <= 1e-12:
-                raise ValueError("curve has a degenerate tangent")
-            tan = d
-        data.extend((p[0], p[1], p[2], tan[0], tan[1], tan[2]))
-    kind = CURVE_SAMPLED_CLOSED if bool(getattr(curve, "IsClosed", False)) else CURVE_SAMPLED_OPEN
+    order, rational, knots, cvs = _pack_nurbs_record(curve)
+    if order < 2 or len(cvs) < 4 * order or len(cvs) % 4 != 0:
+        raise ValueError("curve has an invalid NURBS control point record")
+    cv_count = len(cvs) // 4
+    if len(knots) != cv_count + order - 2:
+        raise ValueError("curve has an invalid openNURBS knot count")
+    data = [float(order), 1.0 if rational else 0.0, float(len(knots)), float(cv_count)]
+    data.extend(knots)
+    data.extend(cvs)
+    kind = CURVE_NURBS_CLOSED if bool(getattr(curve, "IsClosed", False)) else CURVE_NURBS_OPEN
     return kind, data
 
 

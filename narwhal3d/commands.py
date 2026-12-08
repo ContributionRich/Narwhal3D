@@ -2118,17 +2118,50 @@ class SizeStepMixin:
                f"accepts a {m} value.", False
 
 
+_CURVE_PICK_FRACTION = 0.05  # OURS: match RadiusCmd.PICK_FRACTION
+
+
+def _is_visible_object(fobj):
+    """True when `fobj` is neither marked invisible nor in `ObjectMode.Hidden`."""
+    attrs = getattr(fobj, "Attributes", None)
+    if attrs is None:
+        return True
+    if not getattr(attrs, "Visible", True):
+        return False
+    hidden = getattr(getattr(r3, "ObjectMode", None), "Hidden", None)
+    if hidden is not None and getattr(attrs, "Mode", None) == hidden:
+        return False
+    return True
+
+
+def _pick_tolerance(geom, ctx):
+    """Maximum pick distance to attach to `geom`: 5% of its bbox diagonal (min doc tol)."""
+    tol = max(_document_tolerance(ctx), 1e-6)
+    try:
+        bb = geom.GetBoundingBox()
+        size = math.dist((bb.Min.X, bb.Min.Y, bb.Min.Z), (bb.Max.X, bb.Max.Y, bb.Max.Z))
+        if math.isfinite(size):
+            return max(_CURVE_PICK_FRACTION * size, tol)
+    except Exception:  # noqa: BLE001
+        pass
+    return tol
+
+
 def _curve_near(ctx, point):
-    """The document curve nearest `point` (the one a pick on a curve means), or None."""
+    """The nearest visible document curve within pick tolerance of `point`, or None."""
     from . import nearest
     best = None
     for fobj in ctx.model.file.Objects:
+        if not _is_visible_object(fobj):
+            continue
         g = fobj.Geometry
         if not isinstance(g, r3.Curve):
             continue
         try:
             d = nearest.distance_to_curve(g, tuple(point))
         except ValueError:
+            continue
+        if d > _pick_tolerance(g, ctx):
             continue
         if best is None or d < best[0]:
             best = (d, g)
@@ -2196,8 +2229,10 @@ class LineCmd(Command):
     description = "Draw a line segment. Enter two points."
     steps = [("Start of line:", POINT), ("End of line:", POINT)]
     _MODE_STEPS = {
-        # OURS: Normal resolves the start pick to the closest point on a surface or curve,
-        # then accepts a typed length or picked end projected onto the exact normal.
+        # Normal resolves the start pick to the closest point on a visible surface or curve
+        # within pick tolerance (preferring the curve's principal/curvature normal and falling
+        # back to the CPlane perpendicular on straight/inflection points), then accepts a typed
+        # length or picked end projected onto that normal.
         "Normal": [("Start of line:", POINT), ("End of line:", DISTANCE)],
         "Vertical": [("Start of line:", POINT), ("End of line:", DISTANCE)],
         "Angled": [("Start of base line:", POINT), ("End of base line:", POINT),
@@ -2350,11 +2385,11 @@ class LineCmd(Command):
 
         trimmed_skipped = False
         for fobj in ctx.model.file.Objects:
-            attrs = getattr(fobj, "Attributes", None)
-            if attrs is not None and not getattr(attrs, "Visible", True):
+            if not _is_visible_object(fobj):
                 continue
             g = fobj.Geometry
             if isinstance(g, (r3.Brep, r3.Surface)):
+                pick_tol = _pick_tolerance(g, ctx)
                 master = kernel_mod.master_of(g) if kernel_mod is not None else None
                 if master is None and kernel_mod is not None and occt_mod is not None:
                     recipe = kernel_mod.recipe_of(g)
@@ -2367,8 +2402,8 @@ class LineCmd(Command):
                     hit = occt_mod.closest_point_and_normal_on_shape(master, pick)
                     if hit is not None:
                         d_s, foot, nrm = hit
-                        if best is None or d_s < best[0] - 1e-9 or (
-                                abs(d_s - best[0]) <= 1e-9 and not best[1]):
+                        if d_s <= pick_tol and (best is None or d_s < best[0] - 1e-9 or (
+                                abs(d_s - best[0]) <= 1e-9 and not best[1])):
                             best = (d_s, True, foot, nrm, (0.0, 0.0, 0.0))
                         continue
                 faces = list(g.Faces) if isinstance(g, r3.Brep) else [g]
@@ -2381,6 +2416,8 @@ class LineCmd(Command):
                         n_vec = face.NormalAt(cp.u, cp.v)
                     except Exception:  # noqa: BLE001
                         continue
+                    if cp.distance > pick_tol:
+                        continue
                     nrm = (float(n_vec.X), float(n_vec.Y), float(n_vec.Z))
                     if getattr(face, "OrientationIsReversed", False):
                         nrm = (-nrm[0], -nrm[1], -nrm[2])
@@ -2388,10 +2425,13 @@ class LineCmd(Command):
                             abs(cp.distance - best[0]) <= 1e-9 and not best[1]):
                         best = (cp.distance, True, cp.point, nrm, (0.0, 0.0, 0.0))
             elif isinstance(g, r3.Curve):
+                pick_tol = _pick_tolerance(g, ctx)
                 try:
                     cp = nearest.closest_point_on_curve(g, tuple(pick))
                     t_vec = g.TangentAt(cp.t)
                 except Exception:  # noqa: BLE001
+                    continue
+                if cp.distance > pick_tol:
                     continue
                 tan = (float(t_vec.X), float(t_vec.Y), float(t_vec.Z))
                 curv = (0.0, 0.0, 0.0)
@@ -2406,7 +2446,7 @@ class LineCmd(Command):
         if best is None:
             if trimmed_skipped:
                 return "cannot evaluate normal on a trimmed Brep face without exact OCCT master"
-            return "pick a surface or curve for the normal"
+            return "no visible surface or curve within pick tolerance for Normal"
         _, is_surface, foot, primary_vec, curvature_vec = best
         direction = native_line_modes.solve_normal(
             is_surface,
@@ -2426,7 +2466,7 @@ class LineCmd(Command):
 
         curve = _curve_near(ctx, pick)
         if curve is None:
-            return "pick a curve to extend"
+            return "no visible curve within pick tolerance to extend"
         if getattr(curve, "IsClosed", False):
             return "cannot extend a closed curve"  # OURS
         sp, ep = curve.PointAtStart, curve.PointAtEnd
@@ -2443,24 +2483,13 @@ class LineCmd(Command):
         return res
 
     def _parse_distance(self, text, ctx):
-        """The mode's end: a typed length, or the SIGNED projection of a picked point on the
-        mode's direction (a pick below the CPlane draws Vertical downward, as
-        `ExtrudeCrv`)."""
+        """The mode's end: a typed length, or a picked point (projected in Rust `project_end`)."""
         stripped = (text or "").strip()
         try:
             return parse_number(stripped)
         except ValueError:
             pass
-        mode = getattr(self, "_line_mode", None)
-        submode = getattr(self, "_curve_submode", None)
-        if mode in ("Normal", "Extension") or submode == "PointOnCurve":
-            return parse_point(stripped, self._active_cplane(ctx), self._last_point())
-        found = self._direction(ctx)
-        if isinstance(found, str):
-            raise ValueError(f"Line: {found}")
-        origin, d = found
-        p = parse_point(stripped, self._active_cplane(ctx), self._last_point())
-        return sum((p[i] - origin[i]) * d[i] for i in range(3))
+        return parse_point(stripped, self._active_cplane(ctx), self._last_point())
 
     def _reprompt_end(self):
         # MEASURED: a zero-length line re-prompts "End of line" with no message.
@@ -2480,7 +2509,7 @@ class LineCmd(Command):
                 pick, end_val = self.args
                 curve = _curve_near(ctx, pick)
                 if curve is None:
-                    return "Line: pick a curve for the start of the line", True
+                    return "Line: no visible curve within pick tolerance for PointOnCurve", True
                 cp = nearest.closest_point_on_curve(curve, tuple(pick))
                 t_vec = curve.TangentAt(cp.t)
                 curv = (0.0, 0.0, 0.0)
@@ -2519,7 +2548,7 @@ class LineCmd(Command):
                 c1 = _curve_near(ctx, pick1)
                 c2 = _curve_near(ctx, pick2)
                 if c1 is None or c2 is None:
-                    return "Line: pick two curves", True
+                    return "Line: no visible curve within pick tolerance for 2Curves", True
                 plane = self._active_cplane(ctx)
                 kind = (native_line_modes.KIND_PERPENDICULAR
                         if to_curve == "Perpendicular"
@@ -2557,7 +2586,7 @@ class LineCmd(Command):
             p2 = _solve_on_curve(curve, p1, pick, cond)
             if p2 is None:
                 return f"Line: no {to_curve.lower()} point on that curve near the pick", True
-        elif mode in ("Normal", "Extension"):
+        elif mode is not None:
             from . import native_line_modes
 
             found = self._direction(ctx)
@@ -2580,15 +2609,8 @@ class LineCmd(Command):
             geom = bridge.make_line(p1, p2)
             _, display_name = ctx.add_geometry(geom, "Line")
             return f"Created {display_name}", True
-        elif mode is None:
-            p1, p2 = self.args
         else:
-            found = self._direction(ctx)
-            if isinstance(found, str):
-                return f"Line: {found}", True
-            p1, d = found
-            length = float(self.args[-1])
-            p2 = tuple(p1[i] + d[i] * length for i in range(3))
+            p1, p2 = self.args
         if math.dist(p1, p2) <= 0.0:
             return self._reprompt_end()
         if both_sides:
