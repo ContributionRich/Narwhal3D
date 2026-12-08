@@ -1,6 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Parallel gate (NARWHAL_GATE_LANES>1): `scripts/source_tools.sh gate-run` replays this
+# file as a planner (GATE_MODE=plan: record groups and labels, run nothing) and once per
+# group (GATE_MODE=exec: run only that group's suites). Shell variables only: suites
+# never inherit the mode.
+GATE_MODE="${NARWHAL_GATE_MODE-}" GATE_GROUP="${NARWHAL_GATE_GROUP-}"
+GATE_SCRATCH="${NARWHAL_GATE_SCRATCH-}" GATE_PLAN="${NARWHAL_GATE_PLAN-}" GATE_CURRENT=""
+GATE_TMPDIR="${NARWHAL_GATE_TMPDIR-}"
+GATE_LANES="${NARWHAL_GATE_LANES:-1}" GATE_KEEP_GOING="${NARWHAL_GATE_KEEP_GOING:-0}"
+unset NARWHAL_GATE_MODE NARWHAL_GATE_GROUP NARWHAL_GATE_SCRATCH NARWHAL_GATE_PLAN NARWHAL_GATE_LANES NARWHAL_GATE_TMPDIR \
+    NARWHAL_GATE_KEEP_GOING
+case "$GATE_MODE" in
+    "" | plan | exec) ;;
+    *) echo "error: unknown gate mode: $GATE_MODE" >&2; exit 2 ;;
+esac
+# The runner's children start from the caller's environment, not this file's prefixes.
+GATE_ENTRY_PYTHONPATH="${PYTHONPATH-}" GATE_ENTRY_LD_LIBRARY_PATH="${LD_LIBRARY_PATH-}"
+GATE_ENTRY_WINEDLLOVERRIDES="${WINEDLLOVERRIDES-}"
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Prefer the patched runtime; a source checkout uses the bootstrapped official runtime.
 RUNTIME_ROOT="${NARWHAL_RUNTIME_ROOT:-$ROOT/tools/blender-patched}"
@@ -15,7 +33,7 @@ PYTHON="$RUNTIME_ROOT/5.2/python/bin/python3.13"
          "run scripts/bootstrap_dev_linux.sh and scripts/setup_dev_native.sh" >&2
     exit 2
 }
-echo "runtime: $RUNTIME_ROOT"
+[[ -n "$GATE_MODE" ]] || echo "runtime: $RUNTIME_ROOT"
 # Exact-Brep suites need the openNURBS helper; use the one scripts/setup_dev_native.sh built.
 DEV_BREP_WRITER="$ROOT/artifacts/brep-writer/linux-x86_64/brep_writer-linux-x86_64"
 if [[ -z "${NARWHAL3D_BREP_WRITER:-}" && -x "$DEV_BREP_WRITER" ]]; then
@@ -36,15 +54,56 @@ export LD_LIBRARY_PATH="$RUNTIME_ROOT/5.2/python/lib/python3.13/site-packages/ca
 export NARWHAL_PURE_CORE="${NARWHAL_PURE_CORE:-$ROOT/native/pure_core/target/x86_64-unknown-linux-gnu/release/libnarwhal_pure_core.so}"
 export NARWHAL_GEOMETRY_CORE="${NARWHAL_GEOMETRY_CORE:-$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so}"
 
-find narwhal3d spike scripts -type d -name __pycache__ -prune -exec rm -rf {} +
+# Once per run: never while parallel groups are executing.
+[[ -n "$GATE_MODE" ]] || find narwhal3d spike scripts -type d -name __pycache__ -prune -exec rm -rf {} +
 
 # Per-run incremental evidence survives failures; never a cache of test outcomes.
 TEST_TIMINGS_FILE="${NARWHAL_TEST_TIMINGS_FILE:-${TMPDIR:-/var/tmp}/narwhal-test-timings-$$.tsv}"
 printf 'suite\tstatus\telapsed_seconds\n' > "$TEST_TIMINGS_FILE"
-printf 'Suite timings: %s\n' "$TEST_TIMINGS_FILE"
+[[ -n "${GATE_MODE:-}" ]] || printf 'Suite timings: %s\n' "$TEST_TIMINGS_FILE"
+# Parallel groups are contiguous slices of this file, in order. --after names groups
+# whose products or effects this group consumes; --uses names exclusive resources
+# (heavy: the shared heavy-build/GUI-lock holders; gui: the display; repo-tmp: writers
+# of the repository tmp/ versus whole-checkout copies; solo: suites with wall-clock
+# budgets, run with no other group alongside). Serial runs ignore both.
+gate_group() {
+    local name=$1
+    shift
+    [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "error: bad gate group: $name" >&2; exit 2; }
+    if [[ "${GATE_MODE:-}" == plan ]]; then
+        local after="" uses=""
+        while (($#)); do
+            case "$1" in
+                --after) after=$2; shift 2 ;;
+                --uses) uses=$2; shift 2 ;;
+                *) echo "error: bad gate_group option: $1" >&2; exit 2 ;;
+            esac
+        done
+        printf 'G\t%s\t%s\t%s\n' "$name" "$after" "$uses" >> "$GATE_PLAN"
+    elif [[ "${GATE_MODE:-}" == exec && -n "${GATE_CURRENT:-}" && "$GATE_CURRENT" == "$GATE_GROUP" ]]; then
+        exit 0  # this process's group is complete
+    fi
+    GATE_CURRENT=$name
+}
+# True where this process owns the current position: always when serial.
+gate_live() {
+    [[ -z "${GATE_MODE:-}" || ("$GATE_MODE" == exec && "${GATE_CURRENT:-}" == "$GATE_GROUP") ]]
+}
+gate_note() {
+    if gate_live; then
+        printf "$@"
+    fi
+}
 run() {
     local label=$1
     shift
+    if [[ "${GATE_MODE:-}" == plan ]]; then
+        [[ -n "${GATE_CURRENT:-}" && "$label" != *$'\t'* && "$label" != *$'\n'* ]] \
+            || { echo "error: suite outside a gate group or unplannable label: $label" >&2; exit 2; }
+        printf 'S\t%s\n' "$label" >> "$GATE_PLAN"
+        return 0
+    fi
+    gate_live || return 0
     local started=$SECONDS status elapsed
     printf '\n==> %s\n' "$label"
     if "$@"; then
@@ -72,17 +131,33 @@ RUN_SCRATCH_BASE="${TMPDIR:-/var/tmp}"
 case "$(realpath -m -- "$RUN_SCRATCH_BASE")/" in
     "$(realpath -- "$ROOT")"/*) RUN_SCRATCH_BASE=/var/tmp ;;
 esac
+if [[ -z "${GATE_MODE:-}" ]]; then
 RUN_SCRATCH="$(mktemp -d "$RUN_SCRATCH_BASE/narwhal-run-XXXXXX")"
 trap 'rm -rf -- "$RUN_SCRATCH"' EXIT
+else
+    # Planner and group processes share the root their top-level run owns and removes.
+    RUN_SCRATCH="$GATE_SCRATCH"
+    [[ -d "$RUN_SCRATCH" ]] || { echo "error: gate scratch root missing: $RUN_SCRATCH" >&2; exit 2; }
+fi
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+if [[ -z "${GATE_MODE:-}" ]]; then
 mkdir "$RUN_SCRATCH/tmp"
 export TMPDIR="$RUN_SCRATCH/tmp"
+elif [[ "$GATE_MODE" == exec ]]; then
+    # The runner's per-group directory: concurrent groups never share fixed tempfile
+    # names, and the path is no longer than the serial one (Unix socket paths).
+    [[ -d "$GATE_TMPDIR" ]] || { echo "error: gate group TMPDIR missing: $GATE_TMPDIR" >&2; exit 2; }
+    export TMPDIR="$GATE_TMPDIR"
+else
+    mkdir -p "$RUN_SCRATCH/gp"
+    export TMPDIR="$RUN_SCRATCH/gp"
+fi
 # Host suites place same-filesystem scratch under the ignored repository tmp/.
 # Create it here: the geometry-core block that used to make it can be skipped.
 mkdir -p "$ROOT/tmp"
-printf 'Run scratch: %s\n' "$RUN_SCRATCH"
+[[ -n "${GATE_MODE:-}" ]] || printf 'Run scratch: %s\n' "$RUN_SCRATCH"
 # GUI drivers derive the shared GUI lock from TMPDIR; give them the caller's TMPDIR.
 host_tmpdir() {
     if [[ -n "$HOST_TMPDIR" ]]; then
@@ -94,6 +169,27 @@ host_tmpdir() {
 # Wine prefixes created by suites must not register desktop file associations.
 export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}winemenubuilder.exe=d"
 
+# Opt-in (NARWHAL_GATE_LANES=N, N>1): independent groups run in N bounded parallel lanes
+# (native runner; logs, PASS/FAIL/TIME lines and timing rows are emitted in this file's
+# order; the first failure starts nothing new). Its children start from the caller's
+# TMPDIR and environment. Unset or 1: the original single-process run below.
+# NARWHAL_GATE_KEEP_GOING=1 (diagnosis only, never a qualifying run) keeps starting
+# groups that do not wait on a failed one, to find every independent failure at once.
+if [[ -z "$GATE_MODE" && "$GATE_LANES" != 1 ]]; then
+    gate_status=0 gate_flags=()
+    [[ "$GATE_KEEP_GOING" != 1 ]] || gate_flags+=(--keep-going)
+    host_tmpdir env PYTHONPATH="$GATE_ENTRY_PYTHONPATH" LD_LIBRARY_PATH="$GATE_ENTRY_LD_LIBRARY_PATH" \
+        WINEDLLOVERRIDES="$GATE_ENTRY_WINEDLLOVERRIDES" scripts/source_tools.sh gate-run \
+        --script "$ROOT/run_tests.sh" --scratch "$RUN_SCRATCH" --timings "$TEST_TIMINGS_FILE" \
+        --lanes "$GATE_LANES" "${gate_flags[@]}" --history "${XDG_CACHE_HOME:-$HOME/.cache}/narwhal3d/gate-history.tsv" \
+        || gate_status=$?
+    if ((gate_status == 0)); then
+        printf '\nAll public tests passed.\n'
+    fi
+    exit "$gate_status"
+fi
+
+gate_group packaging --uses heavy
 run "packaging: fetch lock" "$PYTHON" scripts/fetch_locked.py --self-check
 run "packaging: assemble release" "$PYTHON" scripts/assemble_linux_release.py --self-check
 run "packaging: assemble Windows release" "$PYTHON" scripts/assemble_windows_release.py --self-check
@@ -119,8 +215,10 @@ run "preflight: exact native provenance" "$PYTHON" -B spike/test_native_runtime_
 run "preflight: native presentation provenance" "$PYTHON" -B spike/test_deferred_present_patch.py
 run "preflight: Windows build contracts" "$PYTHON" -B spike/test_windows_build.py
 run "preflight: Linux release contracts" "$PYTHON" -B spike/test_linux_release.py
+gate_group source-tools --after packaging
 run "source-tools Rust contracts" scripts/source_tools.sh test
 run "public preview and document producer qualification" "$PYTHON" scripts/test_source_tools_host.py
+gate_group host-native --after packaging
 run "packaging: bootstrap" scripts/bootstrap_dev_linux.sh --self-check
 run "development setup: runtime, headers and pinned inputs" "$PYTHON" -B spike/test_dev_setup.py
 run "memory bound: systemd user scope or RLIMIT_AS" "$PYTHON" -B spike/test_memory_bound.py
@@ -184,6 +282,7 @@ run "native presentation: OpenGL and Metal-only guards" "$PYTHON" scripts/test_p
 
 # Required parsers and document sessions must be ready before UI caller imports.
 command -v cargo >/dev/null 2>&1 || { printf 'ERROR: required native source compiler unavailable\n' >&2; exit 2; }
+gate_group library-pure --after packaging,geometry-build
 run "Rust library-core format" cargo +1.95.0 fmt --manifest-path native/library_core/Cargo.toml --check
 run "Rust library-core Clippy" cargo +1.95.0 clippy --manifest-path native/library_core/Cargo.toml --all-targets --offline --locked -- -D warnings
 run "Rust library-core tests" cargo +1.95.0 test --manifest-path native/library_core/Cargo.toml --offline --locked
@@ -192,7 +291,9 @@ export NARWHAL_LIBRARY_CORE="$ROOT/native/library_core/target/release/narwhal-li
 run "Rust pure-core source gate" scripts/source_tools.sh pure-gate
 PURE_CORE="$ROOT/native/pure_core/target/x86_64-unknown-linux-gnu/release/libnarwhal_pure_core.so"
 export NARWHAL_PURE_CORE="$PURE_CORE"
+gate_group app-core --after packaging --uses heavy
 run "Rust application-core source gate" "$PYTHON" scripts/check_application_core.py --stage-dev
+gate_group registry-mutations --after app-core,observer,ui-core --uses heavy
 run "Rust object-registry compiled mutations" "$PYTHON" -B spike/test_document_registry_mutations.py
 run "Rust observation decoder mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --observation
 run "Rust witnessed-registry mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --witness
@@ -200,6 +301,7 @@ run "Rust live-registry mutations" "$PYTHON" -B spike/test_document_registry_mut
 run "Rust shared-witness mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --sharing
 export NARWHAL_APPLICATION_CORE="$ROOT/artifacts/application-core/linux-x86_64/libnarwhal_application_core.so"
 export NARWHAL_HISTORY_CORE="$NARWHAL_APPLICATION_CORE"
+gate_group observer-gate --after app-core --uses heavy
 run "document observer packaging contracts" "$PYTHON" -B spike/test_document_observer_package.py
 run "document observer build-gate contracts" "$PYTHON" -B spike/test_document_observer_gate.py
 run "document observer qualify command shapes" "$PYTHON" -B spike/test_document_observer_qualify.py
@@ -207,6 +309,7 @@ run "document observer lifetime admission" "$PYTHON" native/document_observer/te
 run "document observer source gate" "$PYTHON" -B scripts/check_document_observer.py --stage-dev --mutations
 # The ordinary gate above replaces the staged receipt WITHOUT lifetime proof. Re-qualify the
 # freshly staged pair (observed RED/GREEN runs, then production admission) before any lifetime suite.
+gate_group observer --after observer-gate,library-pure,geometry-build --uses heavy
 OBSERVER_DIR="$ROOT/artifacts/document-observer/linux-x86_64"
 OBSERVER_INCLUDE="${NARWHAL_PYTHON_INCLUDE:-$ROOT/tools/cpython-3.13-include/python3.13}"
 [[ -f "$OBSERVER_INCLUDE/Python.h" ]] || OBSERVER_INCLUDE="$ROOT/tools/blender-src/lib/linux_x64/python/include/python3.13"
@@ -230,11 +333,13 @@ run "document observer product master lifetime" "$PYTHON" native/document_observ
 # #234 native document adapter: Linux development only, OFF by default, never staged into
 # releases. Built per run against the pinned observer sources; fault builds are qualification-only.
 ADAPTER_BUILD="$RUN_SCRATCH/document-adapter"
+gate_group adapter-build --after observer
 run "document adapter build" native/document_adapter/build.sh --out "$ADAPTER_BUILD/build"
 for fault in after_insert at_publish compensation; do
     run "document adapter fault build: $fault" native/document_adapter/build.sh --fault "$fault" \
         --out "$ADAPTER_BUILD/build-$fault"
 done
+gate_group adapter-tests --after adapter-build
 run "document adapter contracts (claim, create, delete, modes, move, copy, rotate, scale, mirror, compensation)" "$PYTHON" -B \
     native/document_adapter/test_adapter.py --library "$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
     --core "$NARWHAL_APPLICATION_CORE" --observer "$OBSERVER_DIR/_narwhal_document_observer.so" \
@@ -245,6 +350,7 @@ run "document adapter compiled mutations" native/document_adapter/mutate.sh \
     --core "$NARWHAL_APPLICATION_CORE" --python "$PYTHON" --work "$ADAPTER_BUILD/mutants"
 run "live document registry mutations" "$PYTHON" -B spike/test_document_registry_model.py --mutations
 
+gate_group ui-core --after app-core,library-pure,geometry-build --uses heavy
 # UI core source qualification (no deployment).
 UI_CORE_READY=0
 UI_CORE_TARGET="${NARWHAL_UI_CORE_GATE_TARGET:-/var/tmp/nwug/target}"
@@ -281,9 +387,11 @@ run "Rust UI authored content and registry equivalence" cargo +1.95.0 test \
 run "Rust UI content producer mutations" cargo +1.95.0 test \
     --manifest-path native/ui_core/Cargo.toml --target-dir "$UI_CORE_TARGET" --locked --offline \
     --test content13_mutations -- --ignored --nocapture
+gate_group desktop-startup --after ui-core,observer
 run "desktop native startup/preflight" "$PYTHON" -B spike/test_desktop_native_startup.py
 run "native admission and cache ownership" "$PYTHON" -B spike/test_native_admission_owned.py
 run "AI generic exit cleanup" "$PYTHON" -B spike/test_ai_v8_exit.py
+gate_group desktop --after ui-core,observer,adapter-build --uses heavy,gui
 run "Rust document-session integration" "$PYTHON" spike/test_document_session_integration.py --launch
 run "native Point command pilot (Blender host, one Undo record)" \
     "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_point_pilot.py
@@ -291,6 +399,7 @@ run "native document adapter host proof (create, delete, modes, move, copy, rota
     env NARWHAL_DOCUMENT_ADAPTER="$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
     "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_document_adapter_host.py
 
+gate_group selection --after ui-core,observer
 run "Rust selection-core tests (static, random, registration)" cargo +1.95.0 test \
     --manifest-path native/selection_core/Cargo.toml --locked --offline --jobs 2 \
     --test selection26_static --test selection26_random --test selection26_registration
@@ -327,7 +436,7 @@ if [[ -f "$SELECTION_CORE" ]]; then
         "$BLENDER" -b --factory-startup --python-exit-code 1 \
         --python spike/test_snap_cache.py
 else
-    printf '\nSKIP: Rust selection-core runtime checks (no local artifact)\n'
+    gate_note '\nSKIP: Rust selection-core runtime checks (no local artifact)\n'
 fi
 
 if command -v cargo >/dev/null 2>&1; then
@@ -335,6 +444,7 @@ if command -v cargo >/dev/null 2>&1; then
     AUTOMATION_TARGET="$ROOT/native/automation_core/target"
     AUTOMATION_SERVER="$AUTOMATION_TARGET/debug/narwhal-automation"
     AUTOMATION_LIBRARY="$AUTOMATION_TARGET/debug/libnarwhal_automation.so"
+    gate_group automation-core --after ui-core,observer
     run "Rust automation-core tests" timeout --kill-after=5s 180s cargo +1.95.0 test \
         --manifest-path native/automation_core/Cargo.toml --target-dir "$AUTOMATION_TARGET" \
         --locked --offline --jobs "${CARGO_BUILD_JOBS:-2}"
@@ -357,6 +467,7 @@ if command -v cargo >/dev/null 2>&1; then
     # The driver owns the shared heavy lock; never wrap these calls in another flock.
     AUTOMATION_DRIVER_TARGET="$RUN_SCRATCH/automation-driver"
     mkdir -p "$AUTOMATION_DRIVER_TARGET"
+    gate_group automation-drivers --after automation-core --uses heavy
     run "Rust automation test-driver format" cargo +1.95.0 fmt \
         --manifest-path native/automation_test_driver/Cargo.toml --check
     run "Rust automation test-driver Clippy" cargo +1.95.0 clippy \
@@ -373,13 +484,16 @@ if command -v cargo >/dev/null 2>&1; then
             "$AUTOMATION_DRIVER_TARGET/debug/automation-test-driver" --suite "$suite" --mutations \
             --target-dir "$AUTOMATION_DRIVER_TARGET/runs" --python "$PYTHON"
     done
+    gate_group ai --after automation-core --uses heavy
     run "AI approved additive box policy" "$PYTHON" spike/test_ai_box.py --library "$AUTOMATION_LIBRARY"
     run "AI plans and truthful verification" "$PYTHON" spike/test_ai_plan.py --library "$AUTOMATION_LIBRARY"
     run "AI current geometry verification" "$PYTHON" spike/test_ai_verify_geometry.py --library "$AUTOMATION_LIBRARY" \
         --observer-library "$OBSERVER_DIR/_narwhal_document_observer.so" --observer-receipt "$OBSERVER_DIR/build.json" --mutations
     # Consume exactly the fresh source-qualified compact pair from this run, never staged defaults.
     COMPACT_VERIFY_RECEIPTS=("$RUN_SCRATCH"/compact-observer/qualification/qualify-*/receipt.json)
-    [[ ${#COMPACT_VERIFY_RECEIPTS[@]} -eq 1 && -f "${COMPACT_VERIFY_RECEIPTS[0]}" ]] || { echo "missing/ambiguous compact verification receipt" >&2; exit 1; }
+    if gate_live; then
+        [[ ${#COMPACT_VERIFY_RECEIPTS[@]} -eq 1 && -f "${COMPACT_VERIFY_RECEIPTS[0]}" ]] || { echo "missing/ambiguous compact verification receipt" >&2; exit 1; }
+    fi
     run "AI compact current geometry verification" "$PYTHON" spike/test_ai_verify_geometry.py --library "$AUTOMATION_LIBRARY" \
         --observer-library "${COMPACT_VERIFY_RECEIPTS[0]%/receipt.json}/control/_narwhal_document_observer.so" \
         --observer-receipt "${COMPACT_VERIFY_RECEIPTS[0]}" --compact --large-fixture "$RUN_SCRATCH/compact-observer/large.3dm" --mutations
@@ -405,16 +519,17 @@ if command -v cargo >/dev/null 2>&1; then
     run "automation source live bridge (background Blender)" timeout --kill-after=5s 120s "$PYTHON" \
         spike/test_automation_mcp.py --server "$AUTOMATION_SERVER" --live "$BLENDER"
 else
-    printf '\nSKIP: Rust automation source/protocol/live checks (cargo is unavailable)\n'
+    gate_note '\nSKIP: Rust automation source/protocol/live checks (cargo is unavailable)\n'
 fi
 
 if command -v cargo >/dev/null 2>&1; then
+    gate_group welcome --after packaging
     run "Rust welcome window" cargo +1.95.0 test \
         --manifest-path native/welcome/Cargo.toml --locked --offline
     run "Rust portable installer" cargo +1.95.0 test \
         --manifest-path packaging/windows/portable/Cargo.toml --locked --offline
 else
-    printf '\nSKIP: Rust welcome-window checks (cargo is unavailable)\n'
+    gate_note '\nSKIP: Rust welcome-window checks (cargo is unavailable)\n'
 fi
 
 if command -v cargo >/dev/null 2>&1; then
@@ -422,6 +537,7 @@ if command -v cargo >/dev/null 2>&1; then
     OCCT_SOURCE="$ROOT/vendor/occt-src"
     OCCT_LIBS="$RUNTIME_ROOT/5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs"
     if [[ -d "$OCCT_SOURCE/src" && -d "$OCCT_LIBS" ]]; then
+        gate_group geometry-build --after packaging --uses repo-tmp
         run "Rust geometry-core required source closure" "$PYTHON" -B -c \
             "import sys; from pathlib import Path; sys.path.insert(0, \"scripts\"); from build_linux_native import geometry_source_inventory; print(geometry_source_inventory(Path.cwd()))"
         run "Rust geometry-core format" cargo +1.95.0 fmt --manifest-path native/geometry_core/Cargo.toml --check
@@ -440,6 +556,7 @@ if command -v cargo >/dev/null 2>&1; then
         run "Rust geometry-core release" env NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" \
             NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" LD_LIBRARY_PATH="$OCCT_LIBS" \
             cargo +1.95.0 build --release --manifest-path native/geometry_core/Cargo.toml
+        gate_group geometry-suites --after geometry-build,ui-core,observer --uses repo-tmp
         run "Rust geometry-core Python boundary" env \
             NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
             LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_native_geometry.py
@@ -478,6 +595,7 @@ if command -v cargo >/dev/null 2>&1; then
         run "Rust geometry-core sequential six-edge cap edits" env \
             NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
             LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_bug109.py
+        gate_group movability --after geometry-build,ui-core,observer --uses solo
         run "Rust geometry-core multi-arc extrusion movability matrix" env \
             NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
             LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_bug110.py
@@ -487,6 +605,7 @@ if command -v cargo >/dev/null 2>&1; then
         run "Rust geometry-core surface movability (every open surface, every part)" env \
             NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
             LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_surface_movability.py
+        gate_group platform --after packaging
         run "Rust platform-core format" cargo +1.95.0 fmt --manifest-path native/platform_core/Cargo.toml --check
         run "Rust platform-core Clippy" cargo +1.95.0 clippy \
             --manifest-path native/platform_core/Cargo.toml --all-targets -- -D warnings
@@ -499,10 +618,10 @@ if command -v cargo >/dev/null 2>&1; then
             --target x86_64-pc-windows-gnu --manifest-path native/platform_core/Cargo.toml
         run "Rust platform-core Python boundary" "$PYTHON" spike/test_native_platform.py
     else
-        printf '\nSKIP: Rust geometry-core gate (pinned OCCT source/runtime unavailable)\n'
+        gate_note '\nSKIP: Rust geometry-core gate (pinned OCCT source/runtime unavailable)\n'
     fi
 else
-    printf '\nSKIP: Rust source gates (cargo is unavailable)\n'
+    gate_note '\nSKIP: Rust source gates (cargo is unavailable)\n'
 fi
 
 PURE_SUITES=(
@@ -814,6 +933,7 @@ BLENDER_SUITES=(
     spike/test_document_worker_bounds.py
 )
 
+gate_group native-products --after packaging
 run "native CDR core build" cargo +1.95.0 build --release --locked \
     --manifest-path native/cdr_core/Cargo.toml
 run "native CDR multiversion build" cargo +1.95.0 build --release --locked \
@@ -833,15 +953,24 @@ export NARWHAL_CDR_CORE="$ROOT/native/cdr_core/target/release/libnarwhal_cdr_cor
 export NARWHAL_CDR_MULTIVERSION="$ROOT/native/cdr_multiversion/target/release/narwhal-cdr-multiversion"
 export NARWHAL_CONVERTER_SUPERVISOR="$ROOT/native/converter_supervisor/target/release/narwhal-converter-supervisor"
 
+gate_index=0
 for suite in "${PURE_SUITES[@]}"; do
+    if ((gate_index % 40 == 0)); then
+        gate_uses=""
+        ((gate_index > 0)) || gate_uses="--uses repo-tmp"
+        gate_group "pure-$((gate_index / 40 + 1))" --after native-products,ui-core,observer $gate_uses
+    fi
+    gate_index=$((gate_index + 1))
     run "$suite" "$PYTHON" "$suite"
 done
 
 # Fail on a stale/missing surfacing capability, rather than passing with native cases skipped.
+gate_group surfacing-sweep --after native-products,ui-core,observer --uses heavy,gui
 run "surfacing bridge integration (native required)" "$PYTHON" \
     spike/test_surfacing_integration.py --require-native
 run "ordered mouse and typed Sweep1 command" "$PYTHON" spike/test_sweep1_interaction_checks.py --launch
 
+gate_group document-core --after native-products,ui-core,observer
 run "native document core build" cargo +1.95.0 build --release --locked \
     --manifest-path native/document_core/Cargo.toml
 run "native document core and file previews (Rust)" cargo +1.95.0 test --locked --offline \
@@ -859,6 +988,7 @@ MIRROR_WORK="$RUN_SCRATCH/document-mirror"
 # The mirror reads document state only through the Narwhal-patched rhino3dm's read-only
 # snapshot entry point (rhino3dm_patches/): build it reproducibly, then qualify against it.
 RHINO3DM_BUILD="$RUN_SCRATCH/rhino3dm"
+gate_group mirror-build --after document-core
 run "Narwhal rhino3dm build (document snapshot patch)" env NARWHAL_RHINO3DM_SDIST="$OBSERVER_WORK/rhino3dm-8.35.0.tar.gz" \
     rhino3dm_patches/build_rhino3dm.sh \
     --keep-build --out "$RHINO3DM_BUILD"
@@ -871,6 +1001,7 @@ run "Narwhal rhino3dm snapshot SDK install (disposable prefix)" cargo +1.95.0 ru
     --bin snapshot-package -- install "$RHINO3DM_BUILD" "$SNAPSHOT_SDK" "$PYTHON"
 run "document mirror policy (Rust)" cargo +1.95.0 test --manifest-path native/document_mirror/Cargo.toml \
     --target-dir "$MIRROR_WORK/target" --locked --offline --jobs 2
+gate_group mirror-mutations --after mirror-build
 run "document mirror compiled mutations, parity and receipt" env NARWHAL_MIRROR_WORK="$MIRROR_WORK" \
     native/document_mirror/mutate.sh --python "$PYTHON" --document-core "$DOCUMENT_CORE" \
     --observer "$OBSERVER_DIR/_narwhal_document_observer.so" --rhino3dm "$RHINO3DM_BUILD/site"
@@ -881,6 +1012,7 @@ run "rhino3dm snapshot patch compiled mutations" rhino3dm_patches/mutate.sh --tr
 # rule plus the staged automation product the app's group records need). Its observer pair is qualified against the SDK by the real qualifier
 # and staged into the copy only; the checkout's stock-qualified pair stays for later suites.
 MIRROR_APP="$RUN_SCRATCH/mirror-app"
+gate_group mirror-app --after mirror-build,adapter-build --uses heavy,repo-tmp
 run "document mirror disposable application copy" rsync -a --exclude .git --exclude 'target/' --exclude /tools \
     --exclude /vendor --exclude /More_Data --include /artifacts/ --include '/artifacts/automation/***' \
     --exclude '/artifacts/*' --exclude __pycache__ "$ROOT/" "$MIRROR_APP/"
@@ -919,9 +1051,11 @@ run "document adapter contracts and SDK selection against the snapshot SDK" env 
     --fault-library "$ADAPTER_BUILD/build-after_insert/_narwhal_document_adapter.so" \
     --fault-library "$ADAPTER_BUILD/build-at_publish/_narwhal_document_adapter.so" \
     --fault-library "$ADAPTER_BUILD/build-compensation/_narwhal_document_adapter.so"
+gate_group adapter-snapshot --after mirror-build
 run "document adapter compiled mutations against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
     native/document_adapter/mutate.sh --core "$NARWHAL_APPLICATION_CORE" --python "$PYTHON" \
     --work "$ADAPTER_BUILD/mutants-snapshot"
+gate_group mirror-hosts --after mirror-mutations,mirror-app,adapter-build --uses repo-tmp
 run "native document mirror host exit test (Python edits)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" NARWHAL_MIRROR_TEST_SDK="$SNAPSHOT_SDK" PYTHONNOUSERSITE=1 \
     PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$BLENDER" -b --factory-startup --python-use-system-env \
@@ -947,15 +1081,24 @@ run "native document mirror hook mutations" env NARWHAL_DOCUMENT_MIRROR="$MIRROR
     --rhino3dm "$SNAPSHOT_SDK" --observer-dir "$SNAPSHOT_OBSERVER" \
     --adapter "$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
     --fault-adapter "$ADAPTER_BUILD/build-compensation/_narwhal_document_adapter.so"
+gate_group history --after native-products,ui-core,observer --uses heavy,gui
 run "Rust unified history integration" "$PYTHON" spike/test_rust_history_integration.py --launch
 run "Exact polygon component movement" "$BLENDER" -b -t 1 --factory-startup \
     --python-exit-code 1 --python spike/test_move_regression_07.py
 
+gate_index=0
 for suite in "${BLENDER_SUITES[@]}"; do
+    if ((gate_index % 32 == 0)); then
+        gate_uses=""
+        ((gate_index > 0)) || gate_uses="--uses repo-tmp"
+        gate_group "blender-$((gate_index / 32 + 1))" --after native-products,ui-core,observer $gate_uses
+    fi
+    gate_index=$((gate_index + 1))
     run "$suite" "$BLENDER" -b --factory-startup --python-exit-code 1 --python "$suite"
 done
 
 if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
+    gate_group gui --after ai,native-products,ui-core,observer --uses heavy,gui
     run "UI screenshot suite" host_tmpdir ./uishot.sh
     if [[ -n "${NARWHAL_GUI_CANDIDATE:-}" ]]; then
         run "Rust isolated native-close GUI qualifier build" cargo +1.95.0 build \
@@ -993,7 +1136,7 @@ if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
     if [[ -f "$ROOT/artifacts/automation/linux-x86_64/libnarwhal_automation.so" && -f "$ROOT/artifacts/automation/linux-x86_64/narwhal-automation" ]]; then
         run "installed AI workflow live" "$PYTHON" spike/test_ai_ui_workflow_gui.py --launch --modeling --installed
     else
-        printf '\nSKIP: installed AI GUI acceptance (stage reviewed automation executable/library first)\n'
+        gate_note '\nSKIP: installed AI GUI acceptance (stage reviewed automation executable/library first)\n'
     fi
     run "preview responsiveness live" "$PYTHON" spike/test_preview_responsiveness_gui.py --run integration
     run "Library actual capture, insertion, drag and Undo" "$PYTHON" spike/test_library_gui.py --launch
@@ -1011,7 +1154,8 @@ if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
     if [[ -n "${AI_REVIEW_TARGET:-}" ]]; then
         run "AI visible approval and fresh geometry round-trip" "$PYTHON" spike/test_ai_v7_visible.py --launch --target-dir "$AI_REVIEW_TARGET"
         run "AI close-test UI source binding" "$PYTHON" scripts/check_ui_core.py --library "$UI_CORE_LIBRARY"
-        UI_CORE_SHA256=$("$PYTHON" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$UI_CORE_LIBRARY")
+        UI_CORE_SHA256=""  # hashed only where this process runs these suites (after the UI-core gate)
+        gate_live && UI_CORE_SHA256=$("$PYTHON" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$UI_CORE_LIBRARY")
         for close_case in close_review close_request; do
             run "AI actual window close: $close_case" "$PYTHON" -B spike/test_ai_v8_visible.py --launch \
                 --case "$close_case" --ui-library "$UI_CORE_LIBRARY" --ui-sha256 "$UI_CORE_SHA256"
@@ -1024,10 +1168,12 @@ if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
     run "typed multi-section Sweep1 live" "$PYTHON" spike/test_sweep1_command_gui.py --launch
     run "ordered mouse Sweep1 live" "$PYTHON" spike/test_sweep1_interaction_gui.py --launch
     # The actual CLI resolves staged artifacts, not AUTOMATION_SERVER. Do not overwrite them.
-    printf '\nSKIP: staged-product automation startup acceptance; run python3 -B spike/test_automation_startup.py separately after staging the reviewed server\n'
+    gate_note '\nSKIP: staged-product automation startup acceptance; run python3 -B spike/test_automation_startup.py separately after staging the reviewed server\n'
     run "startup layout via the welcome's X11 route" host_tmpdir spike/startup_layout_gui.sh
 else
-    printf '\nSKIP: UI screenshot suite (no display)\n'
+    gate_note '\nSKIP: UI screenshot suite (no display)\n'
 fi
 
-printf '\nAll public tests passed.\n'
+if [[ -z "$GATE_MODE" ]]; then
+    printf '\nAll public tests passed.\n'
+fi
