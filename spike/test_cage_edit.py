@@ -227,34 +227,57 @@ def run_controller(named, select, mode, feeds, opts_=()):
 
 lin_opts = [("PointCountX", 2), ("PointCountY", 2), ("PointCountZ", 2),
             ("DegreeX", 1), ("DegreeY", 1), ("DegreeZ", 1)]
-# Line controller around planar circle: lifting end point lifts far side proportionally.
+# Line controller around planar circle: lifting u=1 corners by +2 lifts each CV by 2u.
 ctx, msg = run_controller([("ring", circle)], ["ring"], "Line", ["1,3,2", "9,3,2"], lin_opts)
 check(ctx.added == ["Cage_1"], f"Line controller creates cage ({msg!r})")
 knots_before = [circle.Knots[i] for i in range(len(circle.Knots))]
 edit_cage(ctx, "Cage_1", {1: (0.0, 0.0, 2.0), 3: (0.0, 0.0, 2.0)})
 moved_line = ctx.geom_by_name("ring")
+line_coords_ok = all(
+    abs(x - x0) < 1e-12 and abs(y - y0) < 1e-12
+    and abs(z - (2.0 + 2.0 * (x0 - 1.0) / 8.0)) < 1e-12 and abs(w - w0) < 1e-15
+    for (x, y, z, w), (x0, y0, z0, w0) in zip(euclid(moved_line), euclid(circle))
+)
+check(line_coords_ok, "Line controller lifts every circle CV by exact closed-form 2u")
 check(isinstance(moved_line, r3.NurbsCurve) and moved_line.Degree == circle.Degree
       and [moved_line.Knots[i] for i in range(len(moved_line.Knots))] == knots_before
       and moved_line.IsRational and moved_line.IsClosed,
       "Line controller preserves exact NURBS degree, knot vector, and rationality")
 
-# Rectangle controller around planar circle.
+# Rectangle controller around planar circle: lifting (u=1,v=1) by +4 lifts each CV by 4uv.
 ctx, msg = run_controller([("ring", circle)], ["ring"], "Rectangle", ["1,-1,2", "9,7,2"], lin_opts)
 check(ctx.added == ["Cage_1"] and "2 x 2 x 1" in (msg or ""),
       f"Rectangle controller creates planar 2x2x1 cage ({msg!r})")
 edit_cage(ctx, "Cage_1", {3: (0.0, 0.0, 4.0)})
 moved_rect = ctx.geom_by_name("ring")
+rect_coords_ok = all(
+    abs(x - x0) < 1e-12 and abs(y - y0) < 1e-12
+    and abs(z - (2.0 + 4.0 * ((x0 - 1.0) / 8.0) * ((y0 + 1.0) / 8.0))) < 1e-12
+    and abs(w - w0) < 1e-15
+    for (x, y, z, w), (x0, y0, z0, w0) in zip(euclid(moved_rect), euclid(circle))
+)
+check(rect_coords_ok, "Rectangle controller lifts every circle CV by exact closed-form 4uv")
 check(isinstance(moved_rect, r3.NurbsCurve) and moved_rect.Degree == circle.Degree
       and [moved_rect.Knots[i] for i in range(len(moved_rect.Knots))] == knots_before,
       "Rectangle controller preserves exact NURBS degree and knot vector")
 
-# Box controller around 3D pair of rings.
+# Box controller around 3D pair of rings: lifting (1,1,1) by +3 leaves w=0 fixed, lifts w=1 by 3uv.
 ctx, msg = run_controller([("ring", circle), ("top", lifted)], ["ring", "top"],
                           "Box", ["1,-1,2", "9,7,2", "4"], lin_opts)
 check(ctx.added == ["Cage_1"] and "2 x 2 x 2" in (msg or ""),
       f"Box controller creates 2x2x2 cage ({msg!r})")
 edit_cage(ctx, "Cage_1", {7: (0.0, 0.0, 3.0)})
+moved_box_bottom = ctx.geom_by_name("ring")
 moved_box = ctx.geom_by_name("top")
+box_bottom_ok = all(abs(z - 2.0) < 1e-12 for _x, _y, z, _w in euclid(moved_box_bottom))
+box_top_ok = all(
+    abs(x - x0) < 1e-12 and abs(y - y0) < 1e-12
+    and abs(z - (6.0 + 3.0 * ((x0 - 1.0) / 8.0) * ((y0 + 1.0) / 8.0))) < 1e-12
+    and abs(w - w0) < 1e-15
+    for (x, y, z, w), (x0, y0, z0, w0) in zip(euclid(moved_box), euclid(lifted))
+)
+check(box_bottom_ok and box_top_ok,
+      "Box controller leaves w=0 untouched and lifts w=1 by exact closed-form 3uv")
 check(isinstance(moved_box, r3.NurbsCurve) and moved_box.Degree == lifted.Degree
       and len(moved_box.Points) == 9 and moved_box.IsRational and moved_box.IsClosed,
       "Box controller preserves exact NURBS structure")

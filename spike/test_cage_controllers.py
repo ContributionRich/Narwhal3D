@@ -477,6 +477,30 @@ class NativeControllerFrameTests(unittest.TestCase):
         deformed = self.native.deform(origin, axes, deg, cnt, moved, [(5.0, 0.0, 0.0)])
         self.assertAlmostEqual(deformed[0][2], 2.0, places=12)
 
+        # Asymmetric diagonal Line (1,2,3)->(9,8,3), length 10: unit X=(0.8,0.6,0), Y=(-0.6,0.8,0).
+        # Captive points span Y in [-2, +6] (length 8) at z=3 -> 2 x 2 x 1 planar frame.
+        # Query at u=0.25, v=0.75: p = (1,2,3) + 2.5*(0.8,0.6,0) + (-2 + 0.75*8)*(-0.6,0.8,0)
+        #                            = (1+2-2.4, 2+1.5+3.2, 3) = (0.6, 6.7, 3.0).
+        # Lifting corner (1,0,0) (index 1) by +4 in Z lifts p by 4*u*(1-v) = 4*0.25*0.25 = 0.25.
+        p_y_lo = (1.0 - 2.0 * (-0.6), 2.0 - 2.0 * 0.8, 3.0)
+        p_y_hi = (1.0 + 6.0 * (-0.6), 2.0 + 6.0 * 0.8, 3.0)
+        p_asym = (0.6, 6.7, 3.0)
+        diag_frame = self.native.line_frame(
+            (1, 2, 3), (9, 8, 3), top, [p_y_lo, p_y_hi, p_asym],
+            degrees=(1, 1, 1), counts=(2, 2, 2),
+        )
+        self.assertIsNotNone(diag_frame)
+        d_origin, d_axes, d_deg, d_cnt = diag_frame
+        self.assertEqual(d_cnt, [2, 2, 1])
+        self.assertEqual(d_deg, [1, 1, 0])
+        d_rest = self.native.rest_points(d_origin, d_axes, d_deg, d_cnt)
+        d_moved = list(d_rest)
+        d_moved[1] = (d_moved[1][0], d_moved[1][1], d_moved[1][2] + 4.0)
+        d_def = self.native.deform(d_origin, d_axes, d_deg, d_cnt, d_moved, [p_asym])
+        self.assertAlmostEqual(d_def[0][0], p_asym[0], places=12)
+        self.assertAlmostEqual(d_def[0][1], p_asym[1], places=12)
+        self.assertAlmostEqual(d_def[0][2], 3.25, places=12)
+
         # Degenerate coincident line endpoints -> None.
         self.assertIsNone(
             self.native.line_frame((1, 2, 3), (1, 2, 3), top, [(1, 2, 3)], (1, 1, 1), (2, 2, 2))
@@ -495,9 +519,14 @@ class NativeControllerFrameTests(unittest.TestCase):
         self.assertEqual(deg, [1, 1, 0])
         rest = self.native.rest_points(origin, axes, deg, cnt)
         moved = list(rest)
-        moved[3] = (moved[3][0], moved[3][1], moved[3][2] + 4.0)
-        deformed = self.native.deform(origin, axes, deg, cnt, moved, [(6.0, 5.0, 0.0), (20.0, 5.0, 0.0)])
-        self.assertAlmostEqual(deformed[0][2], 1.0, places=12)
+        # Lift corner (1,0,0) (index 1) by +8 in Z so swapping u and v fails:
+        # At asymmetric (4.0, 6.5, 0.0) -> u=0.25, v=0.75 -> lift = 8*u*(1-v) = 0.5
+        # (swapped u,v would give 8*0.75*0.75 = 4.5).
+        moved[1] = (moved[1][0], moved[1][1], moved[1][2] + 8.0)
+        deformed = self.native.deform(
+            origin, axes, deg, cnt, moved, [(4.0, 6.5, 0.0), (20.0, 5.0, 0.0)]
+        )
+        self.assertAlmostEqual(deformed[0][2], 0.5, places=12)
         self.assertEqual(deformed[1], (20.0, 5.0, 0.0))
 
         # Degenerate zero-width rectangle -> None.
@@ -518,8 +547,11 @@ class NativeControllerFrameTests(unittest.TestCase):
         rest = self.native.rest_points(origin, axes, deg, cnt)
         moved = list(rest)
         moved[7] = (moved[7][0], moved[7][1], moved[7][2] + 8.0)
-        deformed = self.native.deform(origin, axes, deg, cnt, moved, [(6.0, 4.0, 3.0)])
-        self.assertAlmostEqual(deformed[0][2], 4.0, places=12)
+        # Asymmetric point (4.0, 4.0, 4.0) in [2..10]x[2..6]x[1..5] -> (u=0.25, v=0.5, w=0.75).
+        # Lifting corner (1,1,1) by +8 lifts it by 8 * 0.25 * 0.5 * 0.75 = 0.75 -> z = 4.75
+        # (inverted w = 1 - 0.75 would give 4.25).
+        deformed = self.native.deform(origin, axes, deg, cnt, moved, [(4.0, 4.0, 4.0)])
+        self.assertAlmostEqual(deformed[0][2], 4.75, places=12)
 
         # Zero height -> None.
         self.assertIsNone(self.native.box_frame((0, 0, 0), (4, 4, 0), 0.0, top, (1, 1, 1), (2, 2, 2)))
@@ -629,7 +661,8 @@ class CageEditControllerCommandTests(unittest.TestCase):
         self.assertAlmostEqual(moved.Points[1].Z / moved.Points[1].W, 1.0, places=12)
 
     def test_box_controller_height_typed_and_picked_point_and_axis_constraint(self):
-        pt = self.env.r3.Point(self.env.r3.Point3d(6.0, 5.0, 2.0))
+        # Asymmetric dot at (4.0, 6.5, 3.0) -> (u=0.25, v=0.75, w=0.75) in [2..10]x[2..8]x[0..4].
+        pt = self.env.r3.Point(self.env.r3.Point3d(4.0, 6.5, 3.0))
         ctx = _FakeCtx([("dot", pt)], selection=[])
         cmd = self.env.surface_commands.CageEditCmd()
         for k, v in [("PointCountX", 2), ("PointCountY", 2), ("PointCountZ", 2),
@@ -655,9 +688,9 @@ class CageEditControllerCommandTests(unittest.TestCase):
 
         binding = self.env.cage.binding_of(ctx.geom_by_name("Cage_1"))
         self.assertEqual(binding["counts"], [2, 2, 2])
-        # Corner (1,1,1) is lattice index 7; dot at (6,5,2) has (u,v,w)=(0.5,0.5,0.5).
+        # Corner (1,1,1) is lattice index 7; lifting by +8 lifts dot by 8*0.25*0.75*0.75 = 1.125.
         self.assertEqual(self._move_cage_point(ctx, "Cage_1", 7, (0.0, 0.0, 8.0)), 1)
-        self.assertAlmostEqual(ctx.geom_by_name("dot").Location.Z, 3.0, places=12)
+        self.assertAlmostEqual(ctx.geom_by_name("dot").Location.Z, 4.125, places=12)
 
     def test_degenerate_picks_and_trimmed_breps_refused_cleanly_without_undo(self):
         trimmed = self.env.r3.Brep(is_surface=False, face_count=1)
