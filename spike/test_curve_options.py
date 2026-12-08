@@ -415,6 +415,53 @@ check(preview.segments("circle", cmd.args, (2, 0, 0), cplane.WORLD_TOP, cmd=cmd)
       == [[(0, 0, 0), (2, 0, 0)]],
       "before three points exist, show an endpoint guide instead of a centre-radius circle")
 
+# ------------------------------------------- Rectangle + Shift (Ortho), report #152
+print("\n-- Rectangle: Shift/Ortho does not collapse it; no zero-area rectangle --")
+# The report's Center-mode picks: centre and corner on one horizontal -- a LINE was created.
+g, msg, c = draw("rectangle", ["Center", "5.482477681235807,-23.67823920135443,0",
+                               "8.191059112548828,-23.67823920135443,0"])
+check(g is None and "no area" in (msg or ""),
+      f"#152: a Center rectangle with the corner level with the centre is refused ({msg!r})")
+for a, b in (("0,0,0", "10,0,0"), ("0,0,0", "0,6,0")):
+    g, msg, c = draw("rectangle", [a, b])
+    check(g is None and "no area" in (msg or ""),
+          f"#152: corners {a} / {b} on one ortho line make no rectangle ({msg!r})")
+g, msg, c = draw("rectangle", ["0,0,0", "10,6,0"])
+check(g is not None and g.IsClosed and abs(length(g) - 32.0) < 1e-12,
+      f"...while a real 10x6 rectangle is still built ({msg!r})")
+
+import ast  # noqa: E402
+
+ortho_mod = _load("narwhal3d.ortho", "narwhal3d/ortho.py")
+ui_src = open(os.path.join(ROOT, "narwhal3d/ui.py")).read()
+fn = next(n for n in ast.parse(ui_src).body
+          if isinstance(n, ast.FunctionDef) and n.name == "apply_ortho")
+ui_ns = dict(ortho=ortho_mod, _ortho_on=False, _ortho_angle=90.0,
+             get_cplane=lambda area: cplane.WORLD_TOP,
+             _snap_base=lambda running: running._last_point())
+exec(compile(ast.Module(body=[fn], type_ignores=[]), "ui.apply_ortho", "exec"), ui_ns)
+apply_ortho = ui_ns["apply_ortho"]
+
+
+def shift_pick(key, lines, raw=(10.0, 6.0, 0.0)):
+    """The point a Shift-held click at `raw` gives after `lines` were fed to `key`."""
+    ctx = FakeCtx(cplane.WORLD_TOP)
+    cmd = type(commands.COMMANDS[key])()
+    cmd.begin(ctx)
+    for line in lines:
+        cmd.feed(line, ctx)
+    return apply_ortho(cmd, raw, None, True)
+
+
+check(near(shift_pick("line", ["0,0,0"]), (10, 0, 0)),
+      "control: Shift holds a Line's second point to the ortho line")
+check(near(shift_pick("rectangle", ["0,0,0"]), (10, 6, 0)),
+      "#152: Shift does NOT pull a Rectangle's opposite corner onto an ortho line")
+check(near(shift_pick("rectangle", ["Center", "0,0,0"]), (10, 6, 0)),
+      "#152: ...nor a Center rectangle's corner")
+check(near(shift_pick("rectangle", ["3Point", "0,0,0"]), (10, 0, 0)),
+      "3Point's second corner is an edge direction: Shift still holds it to ortho")
+
 print(f"\n{checks - len(failures)}/{checks} checks passed")
 if failures:
     for f in failures:

@@ -14626,6 +14626,9 @@ def apply_ortho(cmd, point, area, shift_held):
     never restricted. In the plane of the pane the pick is made in."""
     if point is None or cmd is None or not ortho.effective(_ortho_on, shift_held):
         return point
+    permits = getattr(cmd, "permits_ortho", None)
+    if callable(permits) and not permits():
+        return point                      # e.g. a Rectangle's opposite corner (#152)
     base = _snap_base(cmd)
     if base is None:
         return point
