@@ -42,6 +42,14 @@ extern "C" {
         d: *const f64,
         both: u32,
         solid: u32,
+        split_at_tangents: u32,
+    ) -> i32;
+    fn narwhal_occt_adapter_replay_extrude_to_boundary(
+        context: *mut c_void,
+        d: *const f64,
+        source_kind: u32,
+        solid: u32,
+        split_at_tangents: u32,
     ) -> i32;
     fn narwhal_occt_adapter_replay_revolve(context: *mut c_void, v: *const f64) -> i32;
     fn narwhal_occt_adapter_replay_planar_face(context: *mut c_void, count: usize) -> i32;
@@ -257,10 +265,11 @@ fn push_nurbs(replay: &Replay, profile: &Map<String, Value>) -> Result<(), Refus
         .and_then(Value::as_i64)
         .filter(|d| (1..=25).contains(d))
         .ok_or_else(|| refuse("a \"nurbs\" profile has no valid integer 'degree'"))?;
-    // Versioned at the profile: missing/zero keeps the historical one-edge reading.
+    // Versioned at the profile: missing/zero keeps the historical one-edge reading;
+    // 1 splits G1 kinks; 2 also splits tangent-continuous interior span joints (OURS).
     let kinks = match profile.get("extrusion_kinks") {
         None => 0,
-        Some(v) if v.is_i64() && matches!(v.as_i64(), Some(0 | 1)) => {
+        Some(v) if v.is_i64() && matches!(v.as_i64(), Some(0 | 1 | 2)) => {
             v.as_i64().unwrap_or(0) as u32
         }
         Some(other) => {
@@ -358,8 +367,62 @@ pub(crate) fn eval_profile_kind(
             }
             let both = u32::from(truthy(recipe.get("both"), false));
             let solid = u32::from(truthy(recipe.get("solid"), true));
+            let split_at_tangents = u32::from(truthy(recipe.get("split_at_tangents"), false));
             let status = unsafe {
-                narwhal_occt_adapter_replay_prism(replay.context(), d.as_ptr(), both, solid)
+                narwhal_occt_adapter_replay_prism(
+                    replay.context(),
+                    d.as_ptr(),
+                    both,
+                    solid,
+                    split_at_tangents,
+                )
+            };
+            replay.check(status, kind)?;
+        }
+        "extrude_to_boundary" => {
+            if truthy(recipe.get("both"), false) {
+                return Err(refuse("ToBoundary cannot be combined with BothSides"));
+            }
+            let tapered = match recipe.get("draft") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(b)) => *b,
+                Some(v) => v.as_f64() != Some(0.0),
+            };
+            if tapered {
+                return Err(refuse("ToBoundary cannot be combined with DraftAngle yet"));
+            }
+            let source_kind = match recipe.get("source_kind") {
+                None | Some(Value::Null) => 0u32,
+                Some(Value::String(s)) if s == "curve" => 0u32,
+                Some(Value::String(s)) if s == "shape" => 1u32,
+                Some(other) => {
+                    return Err(refuse(format!(
+                        "unsupported boundary extrusion source_kind {other}"
+                    )))
+                }
+            };
+            let d = vec3(Some(need("dir")?), "dir")?;
+            if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() <= 1e-12 {
+                return Err(refuse("the extrusion direction is zero"));
+            }
+            let source = need("source")?;
+            let boundary = need("boundary")?;
+            if source_kind == 0 {
+                push_curve(replay, source)?;
+            } else {
+                operand(source)?;
+            }
+            operand(boundary)?;
+            let solid = u32::from(truthy(recipe.get("solid"), true));
+            let split_at_tangents = u32::from(truthy(recipe.get("split_at_tangents"), false));
+            let status = unsafe {
+                narwhal_occt_adapter_replay_extrude_to_boundary(
+                    replay.context(),
+                    d.as_ptr(),
+                    source_kind,
+                    solid,
+                    split_at_tangents,
+                )
             };
             replay.check(status, kind)?;
         }

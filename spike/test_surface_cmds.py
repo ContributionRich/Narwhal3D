@@ -205,9 +205,9 @@ ctx, msg = run("extrudesrf", [("holed_srf", holed)],
 dm_dir = kernel.master_of(ctx.added[0]) if ctx.added else None
 want_oblique = (100 - 4 * math.pi) * 4 / math.sqrt(2)
 check(dm_dir is not None and ob.is_airtight(dm_dir)
-      and ob.face_types(dm_dir) == {"PLANE": 6, "CYLINDER": 1}
+      and ob.face_types(dm_dir) == {"PLANE": 6, "EXTRUSION": 1}
       and rel(ob.volume(dm_dir), want_oblique) < 1e-9,
-      f"Direction (0,0,0)->(1,0,1), d=4: oblique prism {{PLANE:6, CYLINDER:1}}, volume exact "
+      f"Direction (0,0,0)->(1,0,1), d=4: oblique prism {{PLANE:6, EXTRUSION:1}}, volume exact "
       f"({dm_dir and ob.volume(dm_dir)!r}; {msg!r})")
 ctx, msg = run("extrudesrf", [("holed_srf", holed)],
                ["holed_srf", "SetBasePoint", "0,0,2", "w0,0,7"], opts_=[("Solid", True)])

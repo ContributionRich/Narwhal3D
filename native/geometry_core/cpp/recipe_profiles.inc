@@ -3,12 +3,20 @@
 // make_prism / make_revolve / face_from_curve_loops. Included after recipe_adapter.inc.
 
 #include <BRepAlgoAPI_Check.hxx>
+#include <BRepAlgoAPI_Splitter.hxx>
+#include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepCheck_Shell.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
+#include <Bnd_Box.hxx>
+#include <GeomAbs_Shape.hxx>
 #include <ShapeFix_Face.hxx>
+#include <ShapeUpgrade_ShapeDivideContinuity.hxx>
 #include <TColgp_Array1OfPnt.hxx>
+#include <TopTools_ListOfShape.hxx>
 #include <TopoDS_Compound.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Vec.hxx>
@@ -39,11 +47,16 @@ bool replay_airtight(const TopoDS_Shape& shape) {
   return true;
 }
 
-// occt_backend.extrusion_kink_parameters: exact interior G1 breaks (1 degree).
-std::vector<double> replay_kink_parameters(const Handle(Geom_BSplineCurve)& curve) {
+// occt_backend.extrusion_kink_parameters: exact interior G1 breaks (1 degree),
+// plus tangent-continuous interior span joints (mult >= max(1, degree - 1)) when
+// split_at_tangents is true (extrusion_kinks == 2).
+std::vector<double> replay_kink_parameters(const Handle(Geom_BSplineCurve)& curve,
+                                           const bool split_at_tangents) {
   const double angle = M_PI / 180.0;
+  const int degree = curve->Degree();
+  const int min_tangent_mult = (degree > 1) ? (degree - 1) : 1;
   auto one_sided = [&](const double u, const int first, const int last, const bool left) {
-    for (int order = 1; order <= curve->Degree(); ++order) {
+    for (int order = 1; order <= degree; ++order) {
       gp_Vec tangent = curve->LocalDN(u, first, last, order);
       if (tangent.Magnitude() > 0.0) {
         if (left && order % 2 == 0) {
@@ -62,7 +75,11 @@ std::vector<double> replay_kink_parameters(const Handle(Geom_BSplineCurve)& curv
     }
     const gp_Vec left = one_sided(u, i - 1, i, true);
     const gp_Vec right = one_sided(u, i, i + 1, false);
-    if (left.Angle(right) >= angle) {
+    const bool is_kink = left.Angle(right) >= angle;
+    const bool is_tangent_joint =
+        split_at_tangents && !is_kink && curve->Multiplicity(i) >= min_tangent_mult;
+    if ((is_kink || is_tangent_joint) &&
+        (out.empty() || std::abs(u - out.back()) > 1e-12)) {
       out.push_back(u);
     }
   }
@@ -148,7 +165,7 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_wire_bspline(
     const std::size_t pole_count, const double* const knots, const std::int32_t* const mults,
     const std::size_t knot_count, const std::int32_t degree, const std::uint32_t kinks) noexcept {
   if (poles == nullptr || weights == nullptr || knots == nullptr || mults == nullptr ||
-      pole_count == 0 || knot_count == 0 || kinks > 1) {
+      pole_count == 0 || knot_count == 0 || kinks > 2) {
     return kInvalidArgument;
   }
   return replay_guard(context, [&](RecipeReplay& replay) {
@@ -165,9 +182,9 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_wire_bspline(
       ma.SetValue(static_cast<int>(i) + 1, mults[i]);
     }
     const Handle(Geom_BSplineCurve) curve = new Geom_BSplineCurve(pa, wa, ka, ma, degree, false);
-    if (kinks == 1) {
+    if (kinks == 1 || kinks == 2) {
       std::vector<double> parameters{curve->FirstParameter()};
-      const std::vector<double> breaks = replay_kink_parameters(curve);
+      const std::vector<double> breaks = replay_kink_parameters(curve, kinks == 2);
       parameters.insert(parameters.end(), breaks.begin(), breaks.end());
       parameters.push_back(curve->LastParameter());
       if (parameters.size() > 2) {
@@ -248,46 +265,291 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_extrusion(
   });
 }
 
+namespace {
+
+std::int32_t replay_make_prism_shape(TopoDS_Shape base, const double* const d,
+                                     const std::uint32_t both, const std::uint32_t solid,
+                                     const std::uint32_t split_at_tangents,
+                                     TopoDS_Shape& out) {
+  if (split_at_tangents == 1) {
+    // OURS: split C1/G1 tangent joints on general OCCT surfaces/edges while
+    // preserving analytic and C2 smooth geometry exactly.
+    ShapeUpgrade_ShapeDivideContinuity divider(base);
+    divider.SetBoundaryCriterion(GeomAbs_C2);
+    divider.SetSurfaceCriterion(GeomAbs_C2);
+    divider.Perform();
+    base = divider.Result();
+  }
+  if (solid == 0) {
+    TopoDS_Compound compound;
+    BRep_Builder builder;
+    builder.MakeCompound(compound);
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> faces;
+    TopExp::MapShapes(base, TopAbs_FACE, faces);
+    for (int i = 1; i <= faces.Extent(); ++i) {
+      const TopoDS_Face face = TopoDS::Face(faces.FindKey(i));
+      const TopoDS_Wire outer = BRepTools::OuterWire(face);
+      builder.Add(compound, outer);
+      for (TopExp_Explorer wires(face, TopAbs_WIRE); wires.More(); wires.Next()) {
+        if (!wires.Current().IsSame(outer)) builder.Add(compound, wires.Current());
+      }
+    }
+    base = compound;
+  }
+  double v[3] = {d[0], d[1], d[2]};
+  if (both == 1) {
+    base = translated(base, d, -1.0);
+    for (double& x : v) x *= 2.0;
+  }
+  BRepPrimAPI_MakePrism maker(base, gp_Vec(v[0], v[1], v[2]));
+  maker.Build();
+  if (!maker.IsDone()) return kKernelFailure;
+  out = maker.Shape();
+  const std::size_t solids = replay_count(out, TopAbs_SOLID);
+  if (solid == 1 && solids > 0 && !BRepAlgoAPI_Check(out, true, true).IsValid()) {
+    return kPolicyRefused;  // invalid or self-intersecting solid extrusion
+  }
+  if (solid == 1 && solids == 1 && replay_volume(out) < 0.0) {
+    out = out.Reversed();
+  }
+  return kOk;
+}
+
+bool replay_tight_bbox(const TopoDS_Shape& shape, std::array<double, 3>& lo,
+                       std::array<double, 3>& hi) {
+  Bnd_Box box;
+  box.SetGap(0.0);
+  BRepBndLib::AddOptimal(shape, box, false, false);
+  if (box.IsVoid() || box.IsOpen()) {
+    return false;
+  }
+  const gp_Pnt a = box.CornerMin();
+  const gp_Pnt b = box.CornerMax();
+  lo = {a.X(), a.Y(), a.Z()};
+  hi = {b.X(), b.Y(), b.Z()};
+  for (int i = 0; i < 3; ++i) {
+    if (!std::isfinite(lo[i]) || !std::isfinite(hi[i]) || lo[i] > hi[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::pair<double, double> replay_project_box(const std::array<double, 3>& lo,
+                                             const std::array<double, 3>& hi,
+                                             const std::array<double, 3>& unit) {
+  double t_lo = std::numeric_limits<double>::infinity();
+  double t_hi = -std::numeric_limits<double>::infinity();
+  for (double x : {lo[0], hi[0]}) {
+    for (double y : {lo[1], hi[1]}) {
+      for (double z : {lo[2], hi[2]}) {
+        const double t = x * unit[0] + y * unit[1] + z * unit[2];
+        if (t < t_lo) t_lo = t;
+        if (t > t_hi) t_hi = t;
+      }
+    }
+  }
+  return {t_lo, t_hi};
+}
+
+double replay_box_diag(const std::array<double, 3>& lo, const std::array<double, 3>& hi) {
+  const double dx = hi[0] - lo[0];
+  const double dy = hi[1] - lo[1];
+  const double dz = hi[2] - lo[2];
+  return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+}  // namespace
+
 // occt_backend.make_prism (ExtrudeSrf) of the top operand shape.
 extern "C" std::int32_t narwhal_occt_adapter_replay_prism(
     void* const context, const double* const d, const std::uint32_t both,
-    const std::uint32_t solid) noexcept {
-  if (d == nullptr || both > 1 || solid > 1) return kInvalidArgument;
+    const std::uint32_t solid, const std::uint32_t split_at_tangents) noexcept {
+  if (d == nullptr || both > 1 || solid > 1 || split_at_tangents > 1) return kInvalidArgument;
   return replay_guard(context, [&](RecipeReplay& replay) {
     TopoDS_Shape base = pop_shape(replay);
-    if (solid == 0) {
-      TopoDS_Compound compound;
-      BRep_Builder builder;
-      builder.MakeCompound(compound);
-      NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> faces;
-      TopExp::MapShapes(base, TopAbs_FACE, faces);
-      for (int i = 1; i <= faces.Extent(); ++i) {
-        const TopoDS_Face face = TopoDS::Face(faces.FindKey(i));
-        const TopoDS_Wire outer = BRepTools::OuterWire(face);
-        builder.Add(compound, outer);
-        for (TopExp_Explorer wires(face, TopAbs_WIRE); wires.More(); wires.Next()) {
-          if (!wires.Current().IsSame(outer)) builder.Add(compound, wires.Current());
+    TopoDS_Shape out;
+    const std::int32_t status =
+        replay_make_prism_shape(base, d, both, solid, split_at_tangents, out);
+    if (status != kOk) return status;
+    replay.stack.push_back(out);
+    return kOk;
+  });
+}
+
+// ExtrudeCrv / ExtrudeSrf ToBoundary: build prism over the planned span, split
+// against the boundary shape via BRepAlgoAPI_Splitter, and keep the piece
+// touching the source profile/surface.
+// source_kind: 0 = curve (wire on replay.wires), 1 = shape (shape on replay.stack).
+extern "C" std::int32_t narwhal_occt_adapter_replay_extrude_to_boundary(
+    void* const context, const double* const d, const std::uint32_t source_kind,
+    const std::uint32_t solid, const std::uint32_t split_at_tangents) noexcept {
+  if (d == nullptr || source_kind > 1 || solid > 1 || split_at_tangents > 1) {
+    return kInvalidArgument;
+  }
+  return replay_guard(context, [&](RecipeReplay& replay) {
+    const TopoDS_Shape boundary = pop_shape(replay);
+    TopoDS_Wire source_wire;
+    TopoDS_Shape source_shape;
+    TopoDS_Shape anchor;
+    if (source_kind == 0) {
+      source_wire = pop_wire(replay);
+      anchor = source_wire;
+    } else {
+      source_shape = pop_shape(replay);
+      anchor = source_shape;
+    }
+
+    const double d_len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (!std::isfinite(d_len) || d_len <= 1e-12) {
+      return kPolicyRefused;
+    }
+    const std::array<double, 3> unit = {d[0] / d_len, d[1] / d_len, d[2] / d_len};
+
+    std::array<double, 3> src_lo{}, src_hi{}, bnd_lo{}, bnd_hi{};
+    if (!replay_tight_bbox(anchor, src_lo, src_hi) ||
+        !replay_tight_bbox(boundary, bnd_lo, bnd_hi)) {
+      return kPolicyRefused;
+    }
+
+    constexpr double kBoundaryEps = 1e-9;
+    const auto [s_lo, s_hi] = replay_project_box(src_lo, src_hi, unit);
+    const auto [b_lo, b_hi] = replay_project_box(bnd_lo, bnd_hi, unit);
+    const double pos_reach = b_hi - s_lo;
+    const double neg_reach = s_hi - b_lo;
+    double sign = 1.0;
+    double reach = pos_reach;
+    if (b_hi > s_lo + kBoundaryEps && b_lo >= s_lo - kBoundaryEps) {
+      sign = 1.0;
+      reach = pos_reach;
+    } else if (b_lo < s_hi - kBoundaryEps && b_hi <= s_hi + kBoundaryEps) {
+      sign = -1.0;
+      reach = neg_reach;
+    } else {
+      const double s_mid = 0.5 * (s_lo + s_hi);
+      const double b_mid = 0.5 * (b_lo + b_hi);
+      if (b_mid >= s_mid) {
+        sign = 1.0;
+        reach = pos_reach;
+      } else {
+        sign = -1.0;
+        reach = neg_reach;
+      }
+    }
+    if (!std::isfinite(reach) || reach <= kBoundaryEps) {
+      return kPolicyRefused;
+    }
+    const double diag =
+        std::max(replay_box_diag(src_lo, src_hi), replay_box_diag(bnd_lo, bnd_hi));
+    const double margin = std::max(1.0, 0.25 * std::max(reach, diag));
+    const double signed_over = sign * (reach + margin);
+    if (!std::isfinite(signed_over)) {
+      return kPolicyRefused;
+    }
+    const double over_arr[3] = {
+        unit[0] * signed_over,
+        unit[1] * signed_over,
+        unit[2] * signed_over,
+    };
+
+    TopoDS_Shape raw;
+    if (source_kind == 0) {
+      TopoDS_Shape base = source_wire;
+      if (source_wire.Closed() && solid == 1) {
+        try {
+          BRepBuilderAPI_MakeFace make(source_wire, true);
+          if (make.IsDone()) base = make.Face();
+        } catch (...) {
         }
       }
-      base = compound;
+      BRepPrimAPI_MakePrism maker(base, gp_Vec(over_arr[0], over_arr[1], over_arr[2]));
+      maker.Build();
+      if (!maker.IsDone()) return kKernelFailure;
+      raw = maker.Shape();
+    } else {
+      const std::int32_t status =
+          replay_make_prism_shape(source_shape, over_arr, 0, solid, split_at_tangents, raw);
+      if (status != kOk) return status;
     }
-    double v[3] = {d[0], d[1], d[2]};
-    if (both == 1) {
-      base = translated(base, d, -1.0);
-      for (double& x : v) x *= 2.0;
+
+    TopTools_ListOfShape args;
+    TopTools_ListOfShape tools;
+    args.Append(raw);
+    tools.Append(boundary);
+    BRepAlgoAPI_Splitter splitter;
+    splitter.SetArguments(args);
+    splitter.SetTools(tools);
+    splitter.Build();
+    if (!splitter.IsDone()) return kKernelFailure;
+    const TopoDS_Shape split_shape = splitter.Shape();
+
+    auto dist_to_anchor = [&](const TopoDS_Shape& piece) -> double {
+      BRepExtrema_DistShapeShape ext(piece, anchor);
+      ext.Perform();
+      if (!ext.IsDone() || ext.NbSolution() <= 0 || !std::isfinite(ext.Value())) {
+        return std::numeric_limits<double>::infinity();
+      }
+      return ext.Value();
+    };
+
+    if (solid == 1 && replay_count(raw, TopAbs_SOLID) >= 1) {
+      NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> solids;
+      TopExp::MapShapes(split_shape, TopAbs_SOLID, solids);
+      if (solids.Extent() < 2) {
+        return kPolicyRefused;
+      }
+      double best_dist = std::numeric_limits<double>::infinity();
+      TopoDS_Shape kept;
+      for (int i = 1; i <= solids.Extent(); ++i) {
+        const TopoDS_Shape piece = solids.FindKey(i);
+        const double dist = dist_to_anchor(piece);
+        if (dist < best_dist) {
+          best_dist = dist;
+          kept = piece;
+        }
+      }
+      if (kept.IsNull() || best_dist > 1e-4) {
+        return kPolicyRefused;
+      }
+      if (replay_volume(kept) < 0.0) {
+        kept = kept.Reversed();
+      }
+      if (!replay_airtight(kept)) {
+        return kPolicyRefused;
+      }
+      replay.stack.push_back(kept);
+      return kOk;
     }
-    BRepPrimAPI_MakePrism maker(base, gp_Vec(v[0], v[1], v[2]));
-    maker.Build();
-    if (!maker.IsDone()) return kKernelFailure;
-    TopoDS_Shape out = maker.Shape();
-    const std::size_t solids = replay_count(out, TopAbs_SOLID);
-    if (solid == 1 && solids > 0 && !BRepAlgoAPI_Check(out, true, true).IsValid()) {
-      return kPolicyRefused;  // invalid or self-intersecting solid extrusion
+
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> split_faces;
+    TopExp::MapShapes(split_shape, TopAbs_FACE, split_faces);
+    if (static_cast<std::size_t>(split_faces.Extent()) <= replay_count(raw, TopAbs_FACE)) {
+      return kPolicyRefused;
     }
-    if (solid == 1 && solids == 1 && replay_volume(out) < 0.0) {
-      out = out.Reversed();
+    std::vector<TopoDS_Shape> attached;
+    for (int i = 1; i <= split_faces.Extent(); ++i) {
+      const TopoDS_Shape face = split_faces.FindKey(i);
+      if (dist_to_anchor(face) <= 1e-4) {
+        attached.push_back(face);
+      }
     }
-    replay.stack.push_back(out);
+    if (attached.empty()) {
+      return kPolicyRefused;
+    }
+    if (attached.size() == 1) {
+      replay.stack.push_back(attached[0]);
+      return kOk;
+    }
+    BRepBuilderAPI_Sewing sewing(1e-6);
+    for (const TopoDS_Shape& face : attached) {
+      sewing.Add(face);
+    }
+    sewing.Perform();
+    const TopoDS_Shape sewed = sewing.SewedShape();
+    if (sewed.IsNull()) {
+      return kKernelFailure;
+    }
+    replay.stack.push_back(sewed);
     return kOk;
   });
 }
