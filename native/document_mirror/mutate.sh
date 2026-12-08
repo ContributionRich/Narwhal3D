@@ -15,6 +15,48 @@
 # and, where named, a host test too. A build failure is NOT a kill. The unmodified
 # sources are then rebuilt and every suite must be GREEN.
 set -euo pipefail
+# Focused registration for PREBUILT C++ fixture libraries only. No build.sh,
+# Cargo, systemd scopes or shared locks on this path. Run control before mutants,
+# require ordinary unittest AssertionError/exit 1, then rerun unchanged control.
+# PYTHONPATH must select the intended SDK explicitly; this does not qualify it.
+if [[ "${1:-}" == --annotation-focused ]]; then
+    shift
+    if [[ $# != 7 ]]; then
+        echo "usage: mutate.sh --annotation-focused PY CONTROL ORIGINAL_REFUSAL DROP_PARENT STRIP_OVERRIDE COMPARE_TRANSPORT_PARENT PRIVATE_LOG_DIR" >&2
+        exit 2
+    fi
+    PY="$1"; CONTROL="$2"; ORIGINAL="$3"; DROP="$4"; STRIP="$5"; TRANSPORT="$6"; LOG="$7"
+    [[ ! -e "$LOG" ]] || { echo "focused log directory must be new" >&2; exit 2; }
+    mkdir -p "$LOG"
+    HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    focused_case() {
+        timeout 20s nice -n 19 taskset -c 0 "$PY" -B "$HERE/test_parity.py" \
+            --library "$1" --case test_annotation_override_transfer
+    }
+    focused_case "$CONTROL" > "$LOG/control-before.log" 2>&1 \
+        || { cat "$LOG/control-before.log"; echo "control RED: no mutation qualification" >&2; exit 1; }
+    for item in original-refusal drop-parent-context strip-override compare-transport-parent; do
+        case "$item" in
+            original-refusal) LIB="$ORIGINAL" ;;
+            drop-parent-context) LIB="$DROP" ;;
+            strip-override) LIB="$STRIP" ;;
+            compare-transport-parent) LIB="$TRANSPORT" ;;
+        esac
+        set +e
+        focused_case "$LIB" > "$LOG/$item.log" 2>&1
+        CODE=$?
+        set -e
+        if [[ "$CODE" != 1 ]] || ! grep -q "^FAIL:" "$LOG/$item.log" \
+                || ! grep -q AssertionError "$LOG/$item.log" || grep -q "^ERROR:" "$LOG/$item.log"; then
+            echo "$item did not produce an ordinary assertion RED" >&2; exit 1
+        fi
+        echo "MUTANT $item: assertion RED"
+    done
+    focused_case "$CONTROL" > "$LOG/control-restored.log" 2>&1 || { echo "restored control RED" >&2; exit 1; }
+    echo "annotation C++ fixture control GREEN / original + three mutants assertion RED / restored GREEN"
+    echo "NOT current-policy, cross-runtime or product qualification"
+    exit 0
+fi
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY=""
 OBSERVER=""
@@ -114,7 +156,7 @@ cpp_mutant skip-in-place-update test_publication_edit_sequence \
 cpp_mutant keep-stale-mirror test_missed_publication_rebuilds \
     'const bool rebuilt = !report.empty();' 'const bool rebuilt = false;'
 cpp_mutant record-omits-geometry test_mirror_is_independent_copy \
-    'field(out, 7, serialize(*row.geometry, true));' 'field(out, 7, Bytes());'
+    'field(out, 7, serialize(*row.geometry, true, &model));' 'field(out, 7, Bytes());'
 cpp_mutant record-omits-layers test_layer_change_rebuilds \
     'for (const auto* layer : layer_list) {' 'for (const auto* layer : std::vector<const ON_Layer*>()) {'
 cpp_mutant keep-rebuild-failure-mirror test_unmirrorable_document_drops_the_mirror \

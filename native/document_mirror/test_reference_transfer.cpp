@@ -156,15 +156,10 @@ extern "C" __attribute__((visibility("default"))) PyObject* nwm_test_geometry_di
     return guard([&]() -> PyObject* {
         py::list out;
         for (const auto& row : rows(live_model(file))) {
-            const auto source = serialize(*row.geometry, true);
-            if (const auto* annotation = dynamic_cast<const ON_Annotation*>(row.geometry)) {
-                if (annotation->HasDimensionStyleOverrides()) {
-                    py::dict refused; refused["kind"] = "annotation-overrides-refused";
-                    out.append(refused); continue;
-                }
-            }
-            auto copy = materialize<ON_Geometry>(*row.geometry);
-            const auto transferred = serialize(*copy, true);
+            const auto& context = live_model(file);
+            const auto source = serialize(*row.geometry, true, &context);
+            auto copy = materialize<ON_Geometry>(*row.geometry, &context);
+            const auto transferred = serialize(*copy, true, &context);
             if (source == transferred) continue;
             py::dict d;
             d["source"] = py::bytes(reinterpret_cast<const char*>(source.data()), source.size());
@@ -177,7 +172,7 @@ extern "C" __attribute__((visibility("default"))) PyObject* nwm_test_geometry_di
                 const auto tid = id_bytes(target->DimensionStyleId());
                 d["target_style"] = std::string(tid.begin(), tid.end());
                 target->SetDimensionStyleIdForExperts(annotation->DimensionStyleId(), true);
-                d["style_restore_exact"] = serialize(*target, true) == source;
+                d["style_restore_exact"] = serialize(*target, true, &context) == source;
             } else if (const auto* brep = dynamic_cast<const ON_Brep*>(row.geometry)) {
                 d["kind"] = "brep";
                 auto* target = ON_Brep::Cast(copy.get());
@@ -246,6 +241,7 @@ extern "C" __attribute__((visibility("default"))) PyObject* nwm_test_geometry_di
 }
 
 extern "C" __attribute__((visibility("default"))) int nwm_test_annotation_transfer() {
+    try {
     ON::Begin();
     ON_DimStyle style(ON_DimStyle::Default);
     style.SetId(ON_UuidFromString("30000000-0000-0000-0000-000000000001"));
@@ -260,13 +256,72 @@ extern "C" __attribute__((visibility("default"))) int nwm_test_annotation_transf
     if (serialize(*copy, true) != before) return __LINE__;
     if (serialize(text, true) != before) return __LINE__;
     if (copy->HasDimensionStyleOverrides()) return __LINE__;
+    style.SetArrowSize(1.0);
+    style.SetLeaderArrowSize(1.0);
+    ONX_Model live;
+    auto parent = std::make_unique<ON_DimStyle>(style);
+    if (!parent->SetIndex(0)) return __LINE__;
+    if (live.AddModelComponentForExperts(parent.get(), true, false, false).IsEmpty()) return __LINE__;
+    parent.release();
     text.SetTextHeight(&style, 3.75);
+    text.SetArrowSize(&style, 0.5);
+    text.SetLeaderArrowSize(&style, 0.75);
     if (!text.HasDimensionStyleOverrides()) return __LINE__;
+    const auto source_before = serialize(text, true, &live);
+    if (serialize(text, true, &live) != source_before) return __LINE__;
+    const auto raw_before = serialize(text, false, &live);
+    if (serialize(text, false, &live) != raw_before) return __LINE__;
+    const auto parent_before = serialize(*dimstyles(live).at(0), true);
+    const auto settings_before = archive_value(live.m_settings, true);
+    const auto properties_before = archive_value(live.m_properties, true);
+    // Literal semantic assertions are independent of both archive writers. Never
+    // call DimensionStyle(parent) on the live annotation: it mutates its cache.
+    const auto exact = [&](const ON_Annotation& a) {
+        return a.HasDimensionStyleOverrides() && a.DimensionStyleId() == style.Id()
+            && a.FieldIsOverridden(ON_DimStyle::field::TextHeight)
+            && a.FieldIsOverridden(ON_DimStyle::field::Arrowsize)
+            && a.FieldIsOverridden(ON_DimStyle::field::LeaderArrowsize)
+            && a.TextHeight(&style) == 3.75 && a.ArrowSize(&style) == 0.5
+            && a.LeaderArrowSize(&style) == 0.75;
+    };
+    if (!exact(text)) return __LINE__;
+    auto overridden = materialize<ON_Text>(text, &live);
+    if (!exact(*overridden)) return __LINE__;
+    if (serialize(*overridden, true, &live) != source_before) return __LINE__;
+    ON_3dmObjectAttributes attributes;
+    attributes.m_uuid = ON_UuidFromString("30000000-0000-0000-0000-000000000010");
+    const Row first{nullptr, &text, &attributes};
+    append_object(live, first, &live);
+    attributes.m_uuid = ON_UuidFromString("30000000-0000-0000-0000-000000000011");
+    const Row second{nullptr, &text, &attributes};
+    append_object(live, second, &live);
+    auto mirrored = build_model(live, live);
+    if (dimstyles(*mirrored).size() != 1 || rows(*mirrored).size() != 2) return __LINE__;
+    if (dimstyles(*mirrored).at(0)->Id() != style.Id()) return __LINE__;
+    for (size_t i = 0; i < 2; ++i) {
+        const auto target = rows(*mirrored).at(i);
+        const auto source_row = rows(live).at(i);
+        const auto* a = ON_Annotation::Cast(target.geometry);
+        if (!a || !exact(*a)) return __LINE__;
+        if (target.attributes->m_uuid != source_row.attributes->m_uuid) return __LINE__;
+        if (serialize(*a, true, mirrored.get()) != source_before) return __LINE__;
+    }
+    if (serialize(text, true, &live) != source_before || !exact(text)) return __LINE__;
+    if (serialize(*dimstyles(live).at(0), true) != parent_before) return __LINE__;
+    if (serialize(*dimstyles(*mirrored).at(0), true) != parent_before) return __LINE__;
+    if (archive_value(live.m_settings, true) != settings_before
+        || archive_value(mirrored->m_settings, true) != settings_before) return __LINE__;
+    if (archive_value(live.m_properties, true) != properties_before) return __LINE__;
+    ONX_Model absent;
     bool refused = false;
-    try { auto unsupported = materialize<ON_Text>(text); }
-    catch (const std::runtime_error& e) { refused = std::string(e.what()).find("parent-style archive context") != std::string::npos; }
-    if (!refused) return __LINE__;
+    try { auto unsupported = materialize<ON_Text>(text, &absent); }
+    catch (const std::runtime_error& e) {
+        refused = std::string(e.what()).find("parent dimstyle is missing") != std::string::npos;
+    }
+    if (!refused || serialize(text, true, &live) != source_before) return __LINE__;
     return 0;
+    } catch (const std::exception& e) { std::fprintf(stderr, "annotation transfer: %s\n", e.what()); return -1; }
+      catch (...) { return -2; } // ctypes caller reports assertion failure, never unwinds.
 }
 
 // Known unsupported SDK V8 read repair: detect it without waiving any bytes.

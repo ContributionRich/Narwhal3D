@@ -116,6 +116,19 @@ def same_second():
     time.sleep(1.02 - time.time() % 1.0)
 
 
+class AnnotationTransfer(unittest.TestCase):
+    # Minimal unavoidable CPython glue: all fixture state/assertions live in C++.
+    # Run separately with test_reference_transfer.cpp as --library. This is a
+    # same-runtime component test, never a product/host-policy qualification.
+    def test_annotation_override_transfer(self):
+        import ctypes
+        library = ctypes.PyDLL(ARGS.library)
+        check = library.nwm_test_annotation_transfer
+        check.argtypes = []
+        check.restype = ctypes.c_int
+        self.assertEqual(check(), 0, "native annotation override fixture failed; see SDK diagnostic/source line")
+
+
 class Parity(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(dir=WORK))
@@ -549,16 +562,20 @@ def main():
     global ARGS, M, WORK
     parser = argparse.ArgumentParser()
     parser.add_argument("--library", required=True)
-    parser.add_argument("--document-core", required=True)
+    parser.add_argument("--document-core")
     parser.add_argument("--case")
     ARGS = parser.parse_args()
     if r3.__version__ != "8.35.0":
         sys.exit(f"pinned rhino3dm 8.35.0 required, found {r3.__version__}")
-    M = load("_narwhal_document_mirror", ARGS.library)
-    import test_mirror
-    test_mirror.M = M
+    annotation_only = ARGS.case == "test_annotation_override_transfer"
+    if not annotation_only:
+        if not ARGS.document_core:
+            parser.error("--document-core is required except for the annotation component fixture")
+        M = load("_narwhal_document_mirror", ARGS.library)
+        import test_mirror
+        test_mirror.M = M
     WORK = tempfile.mkdtemp(prefix="nw-mirror-parity-", dir=os.environ.get("TMPDIR", "/var/tmp"))
-    suite = (unittest.defaultTestLoader.loadTestsFromName(ARGS.case, Parity) if ARGS.case
+    suite = (unittest.defaultTestLoader.loadTestsFromName(ARGS.case, AnnotationTransfer if annotation_only else Parity) if ARGS.case
              else unittest.defaultTestLoader.loadTestsFromTestCase(Parity))
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     import shutil

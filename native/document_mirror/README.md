@@ -95,6 +95,17 @@ style overrides; Brep archives that re-read differently; unknown plug-in user da
 definition). A save upgrades an older material archive in both writers alike, so the reference
 is rhino3dm's save of the live document, not the original file bytes.
 
+Annotation style overrides (synthetic fixture only; the corpus counts above predate this and
+were not re-measured): an annotation with overrides crosses runtimes inside a minimal
+complete private archive whose dimension style table holds its parent, because
+`Internal_Write3dmDimStyleOverrides` writes overrides only when the writer manifest knows the
+parent. The convergence witness writes source and transferred annotation against the SAME
+source parent. MEASURED: the private archive's parent never re-reads byte-equal, since
+`BeginRead3dmDimStyleTable` applies `SetUnitSystemFromContext` to every table dimstyle and a
+`None` unit system becomes Millimeters; every other byte, including the whole object table,
+is equal. The mirror's own parent is the separately transferred dimension style row. A missing
+parent refuses by name. `mutate.sh --annotation-focused` holds this with four compiled mutants.
+
 OURS digest rules, each MEASURED and each guarded by a compiled mutant: the path a file was
 read from is not document content; dimension styles are keyed by index (a default dimstyle's
 id is generated on every read); the RDK document user-data entry is derived (every writer

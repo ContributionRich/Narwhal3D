@@ -101,6 +101,7 @@ protected:
     size_t Internal_WriteOverride(size_t count, const void* data) override {
         ON_3DM_BIG_CHUNK chunk;
         const auto position = CurrentPosition();
+        if (position > max_object || count > max_object - position) return 0;
         if (canonical && count == 8 && GetCurrentChunk(chunk) > 0 && chunk.m_bLongChunk
             && position + count == chunk.m_start_offset) {
             const auto crc = chunk.SizeofCRC();
@@ -125,7 +126,15 @@ void canonicalize(Bytes& out, const std::vector<std::pair<size_t, size_t>>& book
 // canonical=true: comparison witness (never imported). canonical=false: a complete,
 // CRC-checked archive used ONLY to carry an object into our runtime.
 Bytes write_copy(const ON_Object& object, std::unique_ptr<ON_Object> copy, bool canonical);
-Bytes serialize(const ON_Object& object, bool canonical) {
+Bytes annotation_archive(const ON_Annotation&, const ONX_Model&, bool);
+std::unique_ptr<ON_Object> read_annotation(const ON_Annotation&, const ONX_Model&);
+Bytes serialize(const ON_Object& object, bool canonical, const ONX_Model* context = nullptr) {
+    if (const auto* annotation = dynamic_cast<const ON_Annotation*>(&object)) {
+        if (annotation->HasDimensionStyleOverrides()) {
+            if (!context) throw std::runtime_error("annotation overrides require a source model context");
+            return annotation_archive(*annotation, *context, canonical);
+        }
+    }
     // Userdata may DeleteAfterWrite: always write a private duplicate made by the
     // object's OWN runtime, never the document object itself.
     return write_copy(object, std::unique_ptr<ON_Object>(object.Duplicate()), canonical);
@@ -162,13 +171,17 @@ Bytes write_copy(const ON_Object& object, std::unique_ptr<ON_Object> copy, bool 
 
 // Re-create an object in OUR runtime. T::Cast uses our class registry, so success also
 // proves the object did not come from the other openNURBS copy.
-template <class T> std::unique_ptr<T> materialize(const ON_Object& live) {
-    // Standalone annotation reading needs the parent style before it can retain
-    // overrides. Until that context is transferred exactly, refuse rather than let
-    // the SDK discard them (even when a later archive comparison looks equal).
-    if (const auto* annotation = dynamic_cast<const ON_Annotation*>(&live))
-        if (annotation->HasDimensionStyleOverrides())
-            throw std::runtime_error("annotation style overrides require exact parent-style archive context; not mirrored yet");
+template <class T> std::unique_ptr<T> materialize(const ON_Object& live, const ONX_Model* context = nullptr) {
+    if (const auto* annotation = dynamic_cast<const ON_Annotation*>(&live)) {
+        if (annotation->HasDimensionStyleOverrides()) {
+            if (!context) throw std::runtime_error("annotation overrides require a source model context");
+            auto owned = read_annotation(*annotation, *context);
+            T* typed = T::Cast(owned.get());
+            if (!typed) throw std::runtime_error("mirror annotation class changed");
+            owned.release();
+            return std::unique_ptr<T>(typed);
+        }
+    }
     const Bytes bytes = serialize(live, false);
     ON_Read3dmBufferArchive archive(bytes.size(), bytes.data(), false, archive_3dm_version, ON::Version());
     // MEASURED: opennurbs_model_component.cpp Read3dmReferencedComponentIndex
@@ -325,6 +338,125 @@ std::vector<const ON_DimStyle*> dimstyles(const ONX_Model& model) {
     return out;
 }
 
+// OURS: a minimal complete V8 file, not a table prefix followed by ReadObject.
+// MEASURED: Internal_Write3dmDimStyleOverrides requires the parent in Manifest().
+// Keep all owning-runtime objects behind virtual Duplicate/Write; parent styles enter
+// our model only through their standalone CRC-checked archive. In particular, neither
+// DimensionStyle(parent) nor ONX_Model::Write is ever called on live state.
+Bytes annotation_archive(const ON_Annotation& source, const ONX_Model& live, bool canonical) {
+    const ON_UUID parent_id = source.DimensionStyleId();
+    const ON_DimStyle* parent = nullptr;
+    for (const auto* candidate : dimstyles(live)) {
+        if (candidate->Id() != parent_id) continue;
+        if (parent) throw std::runtime_error("annotation override parent dimstyle is ambiguous");
+        parent = candidate;
+    }
+    if (!parent) {
+        // System parents are immutable SDK constants; they need not be live table rows.
+        const auto& system = ON_DimStyle::SystemDimstyleFromId(parent_id);
+        if (ON_UuidIsNil(parent_id) || system.Id() != parent_id)
+            throw std::runtime_error("annotation override parent dimstyle is missing from source model");
+        parent = &system;
+    }
+    if (parent->IsDeleted() || parent->ParentIdIsNotNil() || parent->HasOverrides())
+        throw std::runtime_error("annotation override parent dimstyle is not a plain active parent");
+    auto style = materialize<ON_DimStyle>(*parent);
+    // A private one-style table has index zero; the source table is never changed.
+    // UUID references, not source table indices, identify the annotation parent.
+    if (!style->SetIndex(0)) throw std::runtime_error("mirror cannot index private parent dimstyle");
+    ONX_Model private_model;
+    auto ref = private_model.AddModelComponentForExperts(style.get(), true, false, false);
+    if (ref.IsEmpty()) throw std::runtime_error("mirror cannot retain private parent dimstyle");
+    style.release();
+    if (ref.ModelComponent()->Id() != parent_id)
+        throw std::runtime_error("mirror private parent dimstyle identity changed");
+    std::unique_ptr<ON_Object> copy(source.Duplicate());
+    if (!copy) throw std::runtime_error("mirror annotation duplication failed");
+    for (const auto* item = source.FirstUserData(); item; item = item->Next()) {
+        if (item->IsUnknownUserData()) throw std::runtime_error("unknown native userdata is not mirrored yet");
+        auto* copied = copy->GetUserData(item->m_userdata_uuid);
+        if (!copied) throw std::runtime_error("native userdata cannot be copied for the mirror");
+        copied->m_userdata_copycount = item->m_userdata_copycount;
+    }
+    Archive archive(canonical);
+    const auto require = [](bool ok) {
+        if (!ok) throw std::runtime_error("mirror annotation context archive failed or exceeded limit");
+    };
+    // Same table order as ONX_Model::Write, without its RDK/revision mutations.
+    require(archive.Write3dmStartSection(archive_3dm_version, "Narwhal3D private annotation transfer"));
+    require(archive.Write3dmProperties(private_model.m_properties));
+    require(archive.Write3dmSettings(private_model.m_settings));
+    require(archive.BeginWrite3dmBitmapTable());
+    require(archive.EndWrite3dmBitmapTable());
+    require(archive.BeginWrite3dmTextureMappingTable());
+    require(archive.EndWrite3dmTextureMappingTable());
+    require(archive.BeginWrite3dmMaterialTable());
+    require(archive.EndWrite3dmMaterialTable());
+    require(archive.BeginWrite3dmLinetypeTable());
+    require(archive.EndWrite3dmLinetypeTable());
+    require(archive.BeginWrite3dmLayerTable());
+    ON_Layer private_layer(ON_Layer::Default);
+    require(private_layer.SetId(ON_UuidFromString("4d7e7f4a-a82d-4cad-9d48-0a6828e47210")));
+    require(private_layer.SetIndex(0));
+    require(archive.Write3dmLayer(private_layer));
+    require(archive.EndWrite3dmLayerTable());
+    require(archive.BeginWrite3dmGroupTable());
+    require(archive.EndWrite3dmGroupTable());
+    require(archive.BeginWrite3dmDimStyleTable());
+    require(archive.Write3dmDimStyleComponent(ref));
+    require(archive.EndWrite3dmDimStyleTable());
+    require(archive.BeginWrite3dmLightTable());
+    require(archive.EndWrite3dmLightTable());
+    require(archive.BeginWrite3dmHatchPatternTable());
+    require(archive.EndWrite3dmHatchPatternTable());
+    require(archive.BeginWrite3dmInstanceDefinitionTable());
+    require(archive.EndWrite3dmInstanceDefinitionTable());
+    require(archive.BeginWrite3dmObjectTable());
+    require(archive.Write3dmObject(*copy, nullptr));
+    require(archive.EndWrite3dmObjectTable());
+    require(archive.BeginWrite3dmHistoryRecordTable());
+    require(archive.EndWrite3dmHistoryRecordTable());
+    require(archive.Write3dmEndMark());
+    const auto* data = static_cast<const unsigned char*>(archive.Buffer());
+    Bytes out(data, data + archive.SizeOfArchive());
+    canonicalize(out, archive.bookkeeping);
+    return out;
+}
+
+std::unique_ptr<ON_Object> read_annotation(const ON_Annotation& source, const ONX_Model& live) {
+    const auto bytes = annotation_archive(source, live, false);
+    // A complete-file reader must discover the versions from its start/properties sections.
+    ON_Read3dmBufferArchive archive(bytes.size(), bytes.data(), false, 0, 0);
+    ONX_Model private_model;
+    ON_wString read_messages;
+    ON_TextLog read_log(read_messages);
+    if (!private_model.Read(archive, 0, 0, &read_log)) {
+        const ON_String message(read_messages);
+        throw std::runtime_error(std::string("mirror annotation model archive read failed (critical=") + std::to_string(archive.CriticalErrorCount()) + ", crc=" + std::to_string(archive.BadCRCCount()) + "): "
+            + (message.Array() ? message.Array() : "no SDK diagnostic"));
+    }
+    const auto transferred = rows(private_model);
+    if (transferred.size() != 1) throw std::runtime_error("mirror annotation model membership changed");
+    const auto* annotation = ON_Annotation::Cast(transferred[0].geometry);
+    if (!annotation || !annotation->HasDimensionStyleOverrides()
+        || annotation->DimensionStyleId() != source.DimensionStyleId())
+        throw std::runtime_error("mirror annotation override or parent identity lost");
+    // Comparison uses the same manifest-bearing writer, so raw override flags and
+    // values participate; the old standalone witness silently omitted all of them.
+    // Both sides are written against the SOURCE parent: only the annotation varies.
+    // MEASURED: the private model's parent is never the source parent byte-for-byte.
+    // BeginRead3dmDimStyleTable (opennurbs_archive.cpp) calls SetUnitSystemFromContext
+    // on every table dimstyle, and that never leaves None (falls back to Millimeters),
+    // so a None-unit parent cannot survive a complete-file read. The mirror's own
+    // parent is the separately transferred, separately compared dimstyle-table row;
+    // the private parent exists only to carry the overrides and is discarded here.
+    if (annotation_archive(*annotation, live, true) != annotation_archive(source, live, true))
+        throw std::runtime_error("mirror annotation override archive did not converge");
+    std::unique_ptr<ON_Object> result(annotation->Duplicate());
+    if (!result) throw std::runtime_error("mirror private annotation duplication failed");
+    return result;
+}
+
 // Plug-in user tables (e.g. RDK document data). POD + an onmemdup'd byte buffer: reading
 // either runtime's entry copies no reference-counted state.
 Bytes plugin_data(const ONX_Model_UserData& entry) {
@@ -434,7 +566,7 @@ Bytes records(const ONX_Model& model, const ONX_Model* document = nullptr,
         std::string class_text = std::string(cls ? cls->ClassName() : "?") + " ";
         if (cls) { char u[37] = {}; ON_UuidToString(cls->Uuid(), u); class_text += u; }
         field(out, 6, Bytes(class_text.begin(), class_text.end()));
-        field(out, 7, serialize(*row.geometry, true));
+        field(out, 7, serialize(*row.geometry, true, &model));
         field(out, 8, serialize(a, true));
     }
     for (int i = 0; i < 4; ++i) out[8 + i] = static_cast<unsigned char>(count >> (8 * i));
@@ -461,8 +593,8 @@ struct Mirror {
     ~Mirror() { nwm_cache_free(cache); }
 };
 
-void append_object(ONX_Model& mirror, const Row& row) {
-    auto geometry = materialize<ON_Geometry>(*row.geometry);
+void append_object(ONX_Model& mirror, const Row& row, const ONX_Model* source = nullptr) {
+    auto geometry = materialize<ON_Geometry>(*row.geometry, source);
     auto attributes = materialize<ON_3dmObjectAttributes>(*row.attributes);
     // Same-identity transfer, not a merge: the managed convenience insertion calls
     // UpdateReferencedComponents, replacing material indices and dropping groups
@@ -550,7 +682,7 @@ std::unique_ptr<ONX_Model> build_model(const ONX_Model& live, const ONX_Model& d
         // Our runtime's copy constructor: POD fields + ON_3dmGoo::operator= (onmemdup).
         mirror->m_userdata_table.Append(new ONX_Model_UserData(*live.m_userdata_table[i]));
     }
-    for (const auto& row : rows(live)) append_object(*mirror, row);
+    for (const auto& row : rows(live)) append_object(*mirror, row, &live);
     return mirror;
 }
 
@@ -882,7 +1014,7 @@ PyObject* publish(PyObject*, PyObject* args, PyObject* kwargs) {
                         ON_Geometry* g = c ? c->ExclusiveGeometry() : nullptr;
                         ON_3dmObjectAttributes* a = c ? c->ExclusiveAttributes() : nullptr;
                         if (!g || !a) throw std::runtime_error("mirror object is not exclusively owned");
-                        auto geometry = materialize<ON_Geometry>(*row.geometry);
+                        auto geometry = materialize<ON_Geometry>(*row.geometry, &live);
                         auto attributes = materialize<ON_3dmObjectAttributes>(*row.attributes);
                         // Both objects are OUR runtime's; CopyFrom refuses a class change.
                         if (!g->CopyFrom(geometry.get())) throw std::runtime_error("in-place class change is not mirrored incrementally");
@@ -890,7 +1022,7 @@ PyObject* publish(PyObject*, PyObject* args, PyObject* kwargs) {
                         touched.insert(text);
                         ++updated;
                     } else if (op == 'A') {
-                        append_object(*m.model, live_row(id));
+                        append_object(*m.model, live_row(id), &live);
                         touched.insert(text);
                         ++appended;
                     } else {
@@ -1009,7 +1141,7 @@ PyObject* witness(PyObject*, PyObject* obj) {
             append(out, id.data(), id.size());
             const auto name = utf8(row.attributes->m_name);
             blob(out, name.data(), name.size());
-            const auto g = serialize(*row.geometry, true), a = serialize(*row.attributes, true);
+            const auto g = serialize(*row.geometry, true, &source_model(obj)), a = serialize(*row.attributes, true);
             blob(out, g.data(), g.size());
             blob(out, a.data(), a.size());
         }
