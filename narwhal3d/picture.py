@@ -139,6 +139,10 @@ def _binding():
                                     "narwhal_pure_core_picture_transform_frame_v1"),
                 "fit_size": ([ctypes.c_double, ctypes.c_double, ctypes.c_double, dp, sz],
                              "narwhal_pure_core_picture_fit_size_v1"),
+                "around_curve_frame": (
+                    [dp, sz, dp, sz, dp, sz, ctypes.c_double, dp, sz, ctypes.c_uint8, dp, sz],
+                    "narwhal_pure_core_picture_around_curve_frame_v1",
+                ),
             }
             fns = {"_lib": lib}
             for name, (argtypes, symbol) in specs.items():
@@ -384,6 +388,46 @@ def fit_size(aspect, du, dv):
     if out[0] < 0.0 or out[1] < 0.0 or out[2] not in (-1.0, 1.0) or out[3] not in (-1.0, 1.0):
         raise NativePictureError("Picture native returned invalid fit_size output")
     return out[0], out[1], out[2], out[3]
+
+
+def around_curve_frame(point, tangent, up_hint, aspect, size_or_corner, is_corner_pick=False):
+    """``(origin, u, v)`` of a Picture plane perpendicular to a curve tangent.
+
+    OURS (#71): delegates perpendicular curve-frame stabilization, aspect-locked sizing,
+    and corner placement to ``narwhal_pure_core_picture_around_curve_frame_v1`` (no Python
+    fallback math).
+    """
+    fn = _binding()["around_curve_frame"]
+    p_buf = array.array("d", _vec3(point, "point"))
+    t_buf = array.array("d", _vec3(tangent, "tangent"))
+    u_buf = array.array("d", _vec3(up_hint, "up_hint"))
+    try:
+        a = float(aspect)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("Picture: aspect must be a real number") from exc
+    if is_corner_pick:
+        s_vec = _vec3(size_or_corner, "corner")
+    elif isinstance(size_or_corner, (int, float)) and not isinstance(size_or_corner, bool):
+        s_vec = (float(size_or_corner), 0.0, 0.0)
+    else:
+        s_vec = _vec3(size_or_corner, "size")
+    s_buf = array.array("d", s_vec)
+    c3 = ctypes.c_double * 3
+    res = _call_out(
+        fn,
+        c3.from_buffer(p_buf), 3,
+        c3.from_buffer(t_buf), 3,
+        c3.from_buffer(u_buf), 3,
+        a,
+        c3.from_buffer(s_buf), 3,
+        1 if is_corner_pick else 0,
+        out_len=9,
+    )
+    return (
+        (res[0], res[1], res[2]),
+        (res[3], res[4], res[5]),
+        (res[6], res[7], res[8]),
+    )
 
 
 def print_size(info, model_unit, convert):

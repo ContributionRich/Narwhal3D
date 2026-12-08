@@ -95,6 +95,65 @@ class PictureFrameNativeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 picture.fit_size(bad_aspect, 1.0, 1.0)
 
+    def test_around_curve_frame_basis_aspect_corner_and_refusals(self):
+        # Horizontal tangent +X, up_hint +Z -> x=(0,1,0), y=(0,0,1), width=6, height=3
+        o, u, v = picture.around_curve_frame(
+            (5.0, 1.0, 2.0), (4.0, 0.0, 0.0), (0.0, 0.0, 1.0), 2.0, 6.0
+        )
+        self.assertEqual(o, (5.0, -2.0, 0.5))
+        self.assertEqual(u, (0.0, 6.0, 0.0))
+        self.assertEqual(v, (0.0, 0.0, 3.0))
+
+        # Vertical tangent +Z collinear with up_hint +Z -> deterministic XY fallback
+        vo, vu, vv = picture.around_curve_frame(
+            (1.0, 2.0, 3.0), (0.0, 0.0, 5.0), (0.0, 0.0, 1.0), 2.0, 4.0
+        )
+        self.assertEqual(vo, (-1.0, 1.0, 3.0))
+        self.assertEqual(vu, (4.0, 0.0, 0.0))
+        self.assertEqual(vv, (0.0, 2.0, 0.0))
+
+        # 3D corner pick with off-plane component along tangent (+X):
+        # du=5, dv=1 -> fit_size(2.0, 10.0, 2.0) -> width=10, height=5
+        co, cu, cv = picture.around_curve_frame(
+            (5.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0),
+            2.0, (99.0, 5.0, 1.0), is_corner_pick=True,
+        )
+        self.assertEqual(co, (5.0, -5.0, -2.5))
+        self.assertEqual(cu, (0.0, 10.0, 0.0))
+        self.assertEqual(cv, (0.0, 0.0, 5.0))
+        cs = picture.corners(picture.make_frame("ac.png", co, cu, cv))
+        for corner in cs:
+            self.assertAlmostEqual(corner[0], 5.0, places=13)
+
+        # Oblique 3D tangent: verify perpendicularity, orthogonality, aspect, and center
+        pt = (2.0, -3.0, 4.0)
+        tan = (1.0, 2.0, -2.0)
+        oo, ou, ov = picture.around_curve_frame(pt, tan, (0.0, 0.0, 1.0), 1.5, 9.0)
+        self.assertAlmostEqual(math.sqrt(sum(c * c for c in ou)), 9.0, places=13)
+        self.assertAlmostEqual(math.sqrt(sum(c * c for c in ov)), 6.0, places=13)
+        self.assertAlmostEqual(sum(a * b for a, b in zip(ou, tan)), 0.0, places=13)
+        self.assertAlmostEqual(sum(a * b for a, b in zip(ov, tan)), 0.0, places=13)
+        self.assertAlmostEqual(sum(a * b for a, b in zip(ou, ov)), 0.0, places=13)
+        center = tuple(oo[i] + 0.5 * ou[i] + 0.5 * ov[i] for i in range(3))
+        for i in range(3):
+            self.assertAlmostEqual(center[i], pt[i], places=13)
+
+        # Explicit refusals
+        for bad_tan in ((0.0, 0.0, 0.0), (1e-15, 0.0, 0.0), (float("nan"), 0.0, 0.0)):
+            with self.assertRaises(ValueError):
+                picture.around_curve_frame(pt, bad_tan, (0.0, 0.0, 1.0), 2.0, 4.0)
+        for bad_size in (0.0, -4.0, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                picture.around_curve_frame(pt, (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), 2.0, bad_size)
+        with self.assertRaises(ValueError):
+            picture.around_curve_frame(
+                pt, (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), 2.0, (5.0, -3.0, 4.0), is_corner_pick=True
+            )
+        for bad_aspect in (0.0, -1.5, float("nan")):
+            with self.assertRaises(ValueError):
+                picture.around_curve_frame(pt, (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), bad_aspect, 4.0)
+        self.assertGreater(picture._NATIVE_CALLS, self.before)
+
     def test_fail_closed_when_native_library_missing_or_empty(self):
         saved_env = os.environ.get("NARWHAL_PURE_CORE")
         saved_cache = picture._BINDING_CACHE

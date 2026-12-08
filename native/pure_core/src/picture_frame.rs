@@ -35,6 +35,41 @@ fn dot3(a: Vec3, b: Vec3) -> f64 {
 }
 
 #[inline]
+fn scale3(a: Vec3, s: f64) -> Vec3 {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+
+#[inline]
+fn cross3(a: Vec3, b: Vec3) -> Vec3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+#[inline]
+fn norm3(a: Vec3) -> f64 {
+    dot3(a, a).sqrt()
+}
+
+#[inline]
+fn normalize3(a: Vec3) -> Option<Vec3> {
+    if !all_finite(&a) {
+        return None;
+    }
+    let n = norm3(a);
+    if !n.is_finite() || n <= 1e-12 {
+        return None;
+    }
+    let out = [a[0] / n, a[1] / n, a[2] / n];
+    if !all_finite(&out) {
+        return None;
+    }
+    Some(out)
+}
+
+#[inline]
 fn read_vec3(slice: &[f64]) -> Vec3 {
     [slice[0], slice[1], slice[2]]
 }
@@ -154,6 +189,86 @@ pub fn fit_size(aspect: f64, du: f64, dv: f64) -> Option<[f64; 4]> {
     let sign_u = if du < 0.0 { -1.0 } else { 1.0 };
     let sign_v = if dv < 0.0 { -1.0 } else { 1.0 };
     Some([width, height, sign_u, sign_v])
+}
+
+/// Orthonormal right-handed basis `[x_axis, y_axis, z_axis]` perpendicular to `tangent`,
+/// stabilized toward `up_hint` with deterministic world-axis fallbacks.
+///
+/// OURS (#71): `z_axis = unit(tangent)`. When `up_hint` is non-degenerate and non-collinear
+/// with `z_axis`, `x_axis = unit(up_hint x z_axis)` and `y_axis = unit(z_axis x x_axis)` so
+/// `y_axis` projects positively onto `up_hint` and `x_axis x y_axis = z_axis`. When
+/// `up_hint` is zero or collinear with `z_axis`, fall back deterministically across world Z,
+/// world Y, and world X.
+pub fn perpendicular_curve_basis(tangent: Vec3, up_hint: Vec3) -> Option<[Vec3; 3]> {
+    if !all_finite(&tangent) || !all_finite(&up_hint) {
+        return None;
+    }
+    let z_axis = normalize3(tangent)?;
+    let candidates = [up_hint, [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]];
+    for cand in candidates {
+        let Some(unit_cand) = normalize3(cand) else {
+            continue;
+        };
+        let Some(x_axis) = normalize3(cross3(unit_cand, z_axis)) else {
+            continue;
+        };
+        let y_axis = normalize3(cross3(z_axis, x_axis))?;
+        return Some([x_axis, y_axis, z_axis]);
+    }
+    None
+}
+
+/// Compute a Picture frame `[origin, u, v]` perpendicular to a curve at `point`
+/// with tangent `tangent` and up stabilization `up_hint`.
+///
+/// OURS (#71):
+/// - `is_corner_pick == false`: `size_or_corner[0]` is a positive explicit width;
+///   `height = width / aspect`.
+/// - `is_corner_pick == true`: `size_or_corner` is a 3D corner pick projected onto the
+///   perpendicular plane around `point`, sized via `fit_size(aspect, 2 * du, 2 * dv)`.
+/// - The rectangle is centered at `point`: `origin = point - 0.5 * u - 0.5 * v`,
+///   `u = width * x_axis`, `v = height * y_axis`.
+pub fn around_curve_frame(
+    point: Vec3,
+    tangent: Vec3,
+    up_hint: Vec3,
+    aspect: f64,
+    size_or_corner: Vec3,
+    is_corner_pick: bool,
+) -> Option<[Vec3; 3]> {
+    if !all_finite(&point) || !aspect.is_finite() || aspect <= 0.0 {
+        return None;
+    }
+    let [x_axis, y_axis, _z_axis] = perpendicular_curve_basis(tangent, up_hint)?;
+    let (width, height) = if is_corner_pick {
+        if !all_finite(&size_or_corner) {
+            return None;
+        }
+        let d = sub3(size_or_corner, point);
+        let du = dot3(d, x_axis);
+        let dv = dot3(d, y_axis);
+        let [w, h, _, _] = fit_size(aspect, 2.0 * du, 2.0 * dv)?;
+        (w, h)
+    } else {
+        let w = size_or_corner[0];
+        if !w.is_finite() || w <= 1e-12 {
+            return None;
+        }
+        let h = w / aspect;
+        (w, h)
+    };
+    if !width.is_finite() || !height.is_finite() || width <= 1e-12 || height <= 1e-12 {
+        return None;
+    }
+    let u = scale3(x_axis, width);
+    let v = scale3(y_axis, height);
+    let origin = [
+        point[0] - 0.5 * u[0] - 0.5 * v[0],
+        point[1] - 0.5 * u[1] - 0.5 * v[1],
+        point[2] - 0.5 * u[2] - 0.5 * v[2],
+    ];
+    corners(origin, u, v)?;
+    Some([origin, u, v])
 }
 
 /// Compute the four corners `[o, o + u, (o + u) + v, o + v]` of a Picture frame.
@@ -333,6 +448,100 @@ pub unsafe extern "C" fn narwhal_pure_core_picture_fit_size_v1(
         return ERR_NULL_OR_LAYOUT;
     };
     out_slice.copy_from_slice(&res);
+    0
+}
+
+/// Compute a Picture frame `[origin[3], u[3], v[3]]` perpendicular to a curve tangent.
+///
+/// `point`, `tangent`, `up_hint`, and `size_or_corner` each hold 3 `f64` values;
+/// `is_corner_pick` is `0` (explicit positive width in `size_or_corner[0]`) or `1` (3D corner
+/// pick); `out` receives 9 `f64` values (`origin[3], u[3], v[3]`).
+/// Returns `0` on success, `-1` on pointer/length/alignment/overlap failure, `-2` on
+/// non-finite input, invalid flag, degenerate tangent, invalid aspect, or zero/negative size.
+/// No bytes are written to `out` on error.
+///
+/// # Safety
+/// `point`, `tangent`, `up_hint`, and `size_or_corner` must each reference 3 readable `f64`
+/// values and `out` must reference 9 writable `f64` values in disjoint caller-owned buffers.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_picture_around_curve_frame_v1(
+    point: *const f64,
+    point_len: usize,
+    tangent: *const f64,
+    tangent_len: usize,
+    up_hint: *const f64,
+    up_hint_len: usize,
+    aspect: f64,
+    size_or_corner: *const f64,
+    size_or_corner_len: usize,
+    is_corner_pick: u8,
+    out: *mut f64,
+    out_len: usize,
+) -> i32 {
+    if point_len != 3
+        || tangent_len != 3
+        || up_hint_len != 3
+        || size_or_corner_len != 3
+        || out_len != 9
+        || !crate::raw_span_is_valid(point, point_len)
+        || !crate::raw_span_is_valid(tangent, tangent_len)
+        || !crate::raw_span_is_valid(up_hint, up_hint_len)
+        || !crate::raw_span_is_valid(size_or_corner, size_or_corner_len)
+        || !crate::raw_span_is_valid(out.cast_const(), out_len)
+        || spans_overlap(point, point_len, out.cast_const(), out_len)
+        || spans_overlap(tangent, tangent_len, out.cast_const(), out_len)
+        || spans_overlap(up_hint, up_hint_len, out.cast_const(), out_len)
+        || spans_overlap(
+            size_or_corner,
+            size_or_corner_len,
+            out.cast_const(),
+            out_len,
+        )
+    {
+        return ERR_NULL_OR_LAYOUT;
+    }
+    let corner_pick = match is_corner_pick {
+        0 => false,
+        1 => true,
+        _ => return ERR_INPUT,
+    };
+    let Some(p) = (unsafe { crate::checked_slice(point, point_len) }) else {
+        return ERR_NULL_OR_LAYOUT;
+    };
+    let Some(t) = (unsafe { crate::checked_slice(tangent, tangent_len) }) else {
+        return ERR_NULL_OR_LAYOUT;
+    };
+    let Some(u) = (unsafe { crate::checked_slice(up_hint, up_hint_len) }) else {
+        return ERR_NULL_OR_LAYOUT;
+    };
+    let Some(s) = (unsafe { crate::checked_slice(size_or_corner, size_or_corner_len) }) else {
+        return ERR_NULL_OR_LAYOUT;
+    };
+    let Some(result) = around_curve_frame(
+        read_vec3(p),
+        read_vec3(t),
+        read_vec3(u),
+        aspect,
+        read_vec3(s),
+        corner_pick,
+    ) else {
+        return ERR_INPUT;
+    };
+    let flat = [
+        result[0][0],
+        result[0][1],
+        result[0][2],
+        result[1][0],
+        result[1][1],
+        result[1][2],
+        result[2][0],
+        result[2][1],
+        result[2][2],
+    ];
+    // Write directly without forming `&mut [f64]` over potentially uninitialized output memory.
+    unsafe {
+        std::ptr::copy_nonoverlapping(flat.as_ptr(), out, 9);
+    }
     0
 }
 
@@ -772,6 +981,261 @@ mod tests {
                 0
             );
             assert_eq!(out4, [14.0, 7.0, 1.0, 1.0]);
+        }
+    }
+
+    #[test]
+    fn around_curve_frame_basis_aspect_and_corner_projection() {
+        // Tangent along +X, up_hint +Z -> x=(0,1,0), y=(0,0,1), width=6, height=3
+        let [o, u, v] = around_curve_frame(
+            [5.0, 1.0, 2.0],
+            [4.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            2.0,
+            [6.0, 0.0, 0.0],
+            false,
+        )
+        .unwrap();
+        assert_eq!(u, [0.0, 6.0, 0.0]);
+        assert_eq!(v, [0.0, 0.0, 3.0]);
+        assert_eq!(o, [5.0, -2.0, 0.5]);
+
+        // Vertical tangent along +Z collinear with up_hint +Z -> deterministic XY fallback
+        let [vo, vu, vv] = around_curve_frame(
+            [1.0, 2.0, 3.0],
+            [0.0, 0.0, 5.0],
+            [0.0, 0.0, 1.0],
+            2.0,
+            [4.0, 0.0, 0.0],
+            false,
+        )
+        .unwrap();
+        assert_eq!(vu, [4.0, 0.0, 0.0]);
+        assert_eq!(vv, [0.0, 2.0, 0.0]);
+        assert_eq!(vo, [-1.0, 1.0, 3.0]);
+
+        // Corner pick in 3D with off-plane component along tangent (+X):
+        // x_axis=(0,1,0), y_axis=(0,0,1), point=(5,0,0), corner=(99, 5, 1) -> du=5, dv=1
+        // fit_size(2.0, 10.0, 2.0) -> width=10, height=5
+        let [co, cu, cv] = around_curve_frame(
+            [5.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            2.0,
+            [99.0, 5.0, 1.0],
+            true,
+        )
+        .unwrap();
+        assert_eq!(cu, [0.0, 10.0, 0.0]);
+        assert_eq!(cv, [0.0, 0.0, 5.0]);
+        assert_eq!(co, [5.0, -5.0, -2.5]);
+        let cs = corners(co, cu, cv).unwrap();
+        for c in cs {
+            // Every corner lies in the plane perpendicular to tangent at point=(5,0,0)
+            approx(dot3(sub3(c, [5.0, 0.0, 0.0]), [1.0, 0.0, 0.0]), 0.0, 1e-14);
+        }
+
+        // Oblique 3D tangent: verify orthogonality, right-handedness, aspect, and center
+        let pt = [2.0, -3.0, 4.0];
+        let tan = [1.0, 2.0, -2.0]; // norm = 3
+        let [oo, ou, ov] =
+            around_curve_frame(pt, tan, [0.0, 0.0, 1.0], 1.5, [9.0, 0.0, 0.0], false).unwrap();
+        approx(norm3(ou), 9.0, 1e-13);
+        approx(norm3(ov), 6.0, 1e-13);
+        approx(dot3(ou, tan), 0.0, 1e-13);
+        approx(dot3(ov, tan), 0.0, 1e-13);
+        approx(dot3(ou, ov), 0.0, 1e-13);
+        let center = [
+            oo[0] + 0.5 * ou[0] + 0.5 * ov[0],
+            oo[1] + 0.5 * ou[1] + 0.5 * ov[1],
+            oo[2] + 0.5 * ou[2] + 0.5 * ov[2],
+        ];
+        approx(center[0], pt[0], 1e-13);
+        approx(center[1], pt[1], 1e-13);
+        approx(center[2], pt[2], 1e-13);
+    }
+
+    #[test]
+    fn around_curve_frame_refuses_degenerate_and_invalid_inputs() {
+        let pt = [0.0, 0.0, 0.0];
+        let tan = [1.0, 0.0, 0.0];
+        let up = [0.0, 0.0, 1.0];
+        // Degenerate / zero tangent
+        assert!(around_curve_frame(pt, [0.0, 0.0, 0.0], up, 2.0, [4.0, 0.0, 0.0], false).is_none());
+        assert!(
+            around_curve_frame(pt, [1e-15, 0.0, 0.0], up, 2.0, [4.0, 0.0, 0.0], false).is_none()
+        );
+        // Zero, negative, or non-finite width
+        assert!(around_curve_frame(pt, tan, up, 2.0, [0.0, 0.0, 0.0], false).is_none());
+        assert!(around_curve_frame(pt, tan, up, 2.0, [-4.0, 0.0, 0.0], false).is_none());
+        assert!(around_curve_frame(pt, tan, up, 2.0, [f64::NAN, 0.0, 0.0], false).is_none());
+        // Corner pick on tangent line (du == 0, dv == 0)
+        assert!(around_curve_frame(pt, tan, up, 2.0, [5.0, 0.0, 0.0], true).is_none());
+        // Invalid aspect
+        assert!(around_curve_frame(pt, tan, up, 0.0, [4.0, 0.0, 0.0], false).is_none());
+        assert!(around_curve_frame(pt, tan, up, -2.0, [4.0, 0.0, 0.0], false).is_none());
+        // Non-finite point/tangent/up_hint
+        assert!(around_curve_frame(
+            [f64::INFINITY, 0.0, 0.0],
+            tan,
+            up,
+            2.0,
+            [4.0, 0.0, 0.0],
+            false
+        )
+        .is_none());
+        assert!(
+            around_curve_frame(pt, [f64::NAN, 0.0, 0.0], up, 2.0, [4.0, 0.0, 0.0], false).is_none()
+        );
+        assert!(
+            around_curve_frame(pt, tan, [0.0, f64::NAN, 1.0], 2.0, [4.0, 0.0, 0.0], false)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn around_curve_frame_ffi_maybe_uninit_contracts() {
+        use std::mem::MaybeUninit;
+
+        let pt = [5.0, 1.0, 2.0];
+        let tan = [1.0, 0.0, 0.0];
+        let up = [0.0, 0.0, 1.0];
+        let size = [6.0, 0.0, 0.0];
+        let raw = [0u8; 256];
+        let misaligned = unsafe { raw.as_ptr().add(1) }.cast::<f64>();
+
+        let mut uninit_out = [MaybeUninit::<f64>::uninit(); 9];
+        let out_ptr = uninit_out.as_mut_ptr().cast::<f64>();
+
+        unsafe {
+            // ERR_SHORT / wrong lengths / null / misaligned / overlap -> -1 without touching uninit_out
+            assert_eq!(
+                narwhal_pure_core_picture_around_curve_frame_v1(
+                    pt.as_ptr(),
+                    3,
+                    tan.as_ptr(),
+                    3,
+                    up.as_ptr(),
+                    3,
+                    2.0,
+                    size.as_ptr(),
+                    3,
+                    0,
+                    out_ptr,
+                    8,
+                ),
+                ERR_NULL_OR_LAYOUT
+            );
+            assert_eq!(
+                narwhal_pure_core_picture_around_curve_frame_v1(
+                    std::ptr::null(),
+                    3,
+                    tan.as_ptr(),
+                    3,
+                    up.as_ptr(),
+                    3,
+                    2.0,
+                    size.as_ptr(),
+                    3,
+                    0,
+                    out_ptr,
+                    9,
+                ),
+                ERR_NULL_OR_LAYOUT
+            );
+            assert_eq!(
+                narwhal_pure_core_picture_around_curve_frame_v1(
+                    pt.as_ptr(),
+                    3,
+                    misaligned,
+                    3,
+                    up.as_ptr(),
+                    3,
+                    2.0,
+                    size.as_ptr(),
+                    3,
+                    0,
+                    out_ptr,
+                    9,
+                ),
+                ERR_NULL_OR_LAYOUT
+            );
+            let mut alias = [0.0f64; 9];
+            assert_eq!(
+                narwhal_pure_core_picture_around_curve_frame_v1(
+                    alias.as_ptr(),
+                    3,
+                    tan.as_ptr(),
+                    3,
+                    up.as_ptr(),
+                    3,
+                    2.0,
+                    size.as_ptr(),
+                    3,
+                    0,
+                    alias.as_mut_ptr(),
+                    9,
+                ),
+                ERR_NULL_OR_LAYOUT
+            );
+
+            // ERR_INPUT cases -> -2
+            assert_eq!(
+                narwhal_pure_core_picture_around_curve_frame_v1(
+                    pt.as_ptr(),
+                    3,
+                    tan.as_ptr(),
+                    3,
+                    up.as_ptr(),
+                    3,
+                    2.0,
+                    size.as_ptr(),
+                    3,
+                    2,
+                    out_ptr,
+                    9,
+                ),
+                ERR_INPUT
+            );
+            let zero_tan = [0.0, 0.0, 0.0];
+            assert_eq!(
+                narwhal_pure_core_picture_around_curve_frame_v1(
+                    pt.as_ptr(),
+                    3,
+                    zero_tan.as_ptr(),
+                    3,
+                    up.as_ptr(),
+                    3,
+                    2.0,
+                    size.as_ptr(),
+                    3,
+                    0,
+                    out_ptr,
+                    9,
+                ),
+                ERR_INPUT
+            );
+
+            // OK -> 0, initializes all 9 elements of uninit_out
+            assert_eq!(
+                narwhal_pure_core_picture_around_curve_frame_v1(
+                    pt.as_ptr(),
+                    3,
+                    tan.as_ptr(),
+                    3,
+                    up.as_ptr(),
+                    3,
+                    2.0,
+                    size.as_ptr(),
+                    3,
+                    0,
+                    out_ptr,
+                    9,
+                ),
+                0
+            );
+            let init: [f64; 9] = uninit_out.map(|x| x.assume_init());
+            assert_eq!(init, [5.0, -2.0, 0.5, 0.0, 6.0, 0.0, 0.0, 0.0, 3.0]);
         }
     }
 }

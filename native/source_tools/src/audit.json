@@ -663,6 +663,7 @@
       "spike/test_parabola3pt.py",
       "spike/test_pick_candidates.py",
       "spike/test_pick_click_local.py",
+      "spike/test_picture_around_curve.py",
       "spike/test_picture_pdf.py",
       "spike/test_polycurve_joint_delete.py",
       "spike/test_polycurve_samples.py",
