@@ -428,6 +428,9 @@ def _stage(model, target: str | os.PathLike) -> StagedSave:
             with names_written() if callable(names_written) else contextlib.nullcontext():
                 if not model.file.Write(str(document_path), 8):
                     raise NarwhalDocumentError("the metadata document writer failed")
+                shadow = getattr(model, "_mirror_shadow", None)
+                if callable(shadow):   # S2 native shadow: before the preview rewrites the file
+                    shadow(document_path, 8)
             # Display-only preview for file managers and Recent; never fails the save.
             file_preview.attach(document_path, model)
         finally:

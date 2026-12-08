@@ -765,6 +765,16 @@ class NarwhalModel:
             from . import native_document_mirror
             native_document_mirror.event(self, event)
 
+    def _mirror_shadow(self, path, version):
+        """Stage-2 save shadow (OFF unless NARWHAL_DOCUMENT_MIRROR is set): call right after a
+        successful rhino3dm Write, inside `file_names_written`, while the document is exactly
+        as written. The native writer's copy is compared off the main thread; the saved file
+        is never touched and a refusal never fails the save."""
+        import os
+        if os.environ.get("NARWHAL_DOCUMENT_MIRROR") and hasattr(self, "_object_registry"):
+            from . import native_document_mirror
+            native_document_mirror.shadow_save(self, path, version)
+
     def object_texture_path(self, fobj):
         """The image file of `fobj`'s render material's bitmap texture, found on THIS
         machine, or None.
@@ -1673,6 +1683,8 @@ class NarwhalModel:
         self.normalize_order()             # the FILE keeps the document's order
         with self.file_names_written():
             ok = bool(self.file.Write(path, version))
+            if ok:
+                self._mirror_shadow(path, version)   # S2 native shadow; reads, never writes `path`
         if ok:
             self._attach_preview(path)     # display-only; never fails the save
         self.last_save_warnings = self._faceted_warnings() if ok else []
