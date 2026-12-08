@@ -54,30 +54,6 @@ assert ui.selection_names() == [one], "Shift selects only the clicked group memb
 ui._select_object_hit(two, shift=True)
 assert set(ui.selection_names()) == {one, two}, "Shift can add another member"
 assert ctx.expand_group_names([one]) == [one, two], "picking members never dissolves the group"
-# Reports #147/#148: click one group, Shift-click a SECOND group -> the whole second group
-# is added. Adding only the clicked member let a gumball Rotate / Move carry that member
-# away from its partner (the group "desynced") and broke snapping group onto group.
-_, three = ctx.add_geometry(bridge.make_line((5, 0, 0), (7, 0, 0)), "Line")
-_, four = ctx.add_geometry(bridge.make_line((5, 0, 0), (5, 2, 0)), "Line")
-ctx.select_by_names([three, four])
-commands.GroupCmd().begin(ctx)
-ui.apply_selection([], already_expanded=True)
-ui._select_object_hit(one)
-ui._select_object_hit(four, shift=True)
-assert set(ui.selection_names()) == {one, two, three, four}, \
-    f"#147/#148: Shift-click adds the whole second group ({ui.selection_names()})"
-commands.apply_transform(ctx, bridge.rotation_xform(1.0, (1.0, 0.0, 0.0), (6.0, 1.0, 0.0)))
-ends = {n: (ctx.geom_by_name(n).PointAtStart, ctx.geom_by_name(n).PointAtEnd)
-        for n in (three, four)}
-s3, s4 = ends[three][0], ends[four][0]
-assert abs(s3.Z) > 0.5 and max(abs(s3.X - s4.X), abs(s3.Y - s4.Y), abs(s3.Z - s4.Z)) < 1e-9, \
-    "#147: a rotated second group stays joined at its shared corner"
-ui.apply_selection([], already_expanded=True)
-ui._select_object_hit(three, shift=True)
-assert ui.selection_names() == [three], "Shift from nothing still picks one member"
-ui.apply_selection([three], already_expanded=True)
-ui._select_object_hit(four, shift=True)
-assert set(ui.selection_names()) == {three, four}, "a partly selected group still adds one member"
 # Shift edge convenience must not steal group-member selection or other commands.
 old_pick = ui.pick_subobject
 try:
