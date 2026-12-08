@@ -270,10 +270,11 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // #234 blockers: the native recipe replay parity suite and the snapshot-SDK observer
 // lifetime qualification plus its two lifetime suites are additions, as are reviewed
 // PRs #272-#274 (Gumball Object frame, Picture AroundCurve, completion layout) and the
-// Gumball Align-to-Object production UI suite.
+// Gumball Align-to-Object production UI suite, and reviewed PRs #276/#278/#279 (Revolve
+// options under Blender, Catenary modes, Ellipse AroundCurve).
 const REVIEWED_DISPATCH_SHA: &str =
-    "5d2d5fec0dbc4179c59353032188620cd1f9ec89bd4b9ec79191be3814c8eaf5";
-const REVIEWED_ADDITIONS: [&str; 19] = [
+    "35ff89c630b35999d05d51d745806e064cc3fe8ce94bf655dca06cc8b8005722";
+const REVIEWED_ADDITIONS: [&str; 22] = [
     r#"run "AI current geometry verification" "$PYTHON" spike/test_ai_verify_geometry.py --library "$AUTOMATION_LIBRARY" \
         --observer-library "$OBSERVER_DIR/_narwhal_document_observer.so" --observer-receipt "$OBSERVER_DIR/build.json" --mutations
 "#,
@@ -348,6 +349,12 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_picture_around_curve.py
 "#,
     r#"    spike/test_gumball_align_object_ui.py
+"#,
+    r#"    spike/test_ellipse_around_curve.py
+"#,
+    r#"    spike/test_catenary_modes.py
+"#,
+    r#"    spike/test_revolve_options.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
