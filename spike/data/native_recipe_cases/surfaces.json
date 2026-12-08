@@ -2363,6 +2363,246 @@
      ]
     ]
    }
+  },
+  {
+   "name": "pipe_unknown_cap_option",
+   "kind": "pipe",
+   "recipe": {
+    "kind": "pipe",
+    "rail": {
+     "ctype": "arc",
+     "center": [
+      0,
+      0,
+      0
+     ],
+     "normal": [
+      0,
+      0,
+      1
+     ],
+     "xaxis": [
+      1,
+      0,
+      0
+     ],
+     "radius": 10.0,
+     "start": 0.0,
+     "end": 1.5707963267948966
+    },
+    "radius": 1.0,
+    "cap": "Round"
+   }
+  },
+  {
+   "name": "pipe_unknown_inner_radius",
+   "kind": "pipe",
+   "recipe": {
+    "kind": "pipe",
+    "rail": {
+     "ctype": "arc",
+     "center": [
+      0,
+      0,
+      0
+     ],
+     "normal": [
+      0,
+      0,
+      1
+     ],
+     "xaxis": [
+      1,
+      0,
+      0
+     ],
+     "radius": 10.0,
+     "start": 0.0,
+     "end": 1.5707963267948966
+    },
+    "radius": 2.0,
+    "inner_radius": 1.0
+   }
+  },
+  {
+   "name": "prism_unknown_split_at_tangents",
+   "kind": "prism",
+   "recipe": {
+    "kind": "prism",
+    "a": {
+     "kind": "planar_face",
+     "loops": [
+      [
+       {
+        "ctype": "polyline",
+        "points": [
+         [
+          0,
+          0,
+          0
+         ],
+         [
+          4,
+          0,
+          0
+         ],
+         [
+          4,
+          4,
+          0
+         ],
+         [
+          0,
+          4,
+          0
+         ],
+         [
+          0,
+          0,
+          0
+         ]
+        ]
+       }
+      ]
+     ]
+    },
+    "dir": [
+     0,
+     0,
+     3
+    ],
+    "both": false,
+    "solid": true,
+    "split_at_tangents": true
+   }
+  },
+  {
+   "name": "sweep1_unknown_closed",
+   "kind": "sweep1",
+   "recipe": {
+    "kind": "sweep1",
+    "rail": {
+     "ctype": "line",
+     "a": [
+      0,
+      0,
+      0
+     ],
+     "b": [
+      0,
+      0,
+      10
+     ]
+    },
+    "section": {
+     "ctype": "circle",
+     "center": [
+      0,
+      0,
+      0
+     ],
+     "normal": [
+      0,
+      0,
+      1
+     ],
+     "radius": 1.0
+    },
+    "binormal": null,
+    "closed": true
+   }
+  },
+  {
+   "name": "planar_face_unknown_shrink",
+   "kind": "planar_face",
+   "recipe": {
+    "kind": "planar_face",
+    "loops": [
+     [
+      {
+       "ctype": "polyline",
+       "points": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         4,
+         0,
+         0
+        ],
+        [
+         4,
+         4,
+         0
+        ],
+        [
+         0,
+         4,
+         0
+        ],
+        [
+         0,
+         0,
+         0
+        ]
+       ]
+      }
+     ]
+    ],
+    "shrink": true
+   }
+  },
+  {
+   "name": "boolean_operand_unknown_key",
+   "kind": "box",
+   "recipe": {
+    "kind": "boolean",
+    "op": "UNION",
+    "a": {
+     "kind": "box",
+     "dx": 4.0,
+     "dy": 4.0,
+     "dz": 4.0
+    },
+    "b": {
+     "kind": "box",
+     "dx": 2.0,
+     "dy": 2.0,
+     "dz": 8.0,
+     "fillet_all": true
+    }
+   }
+  },
+  {
+   "name": "pipe_radius_wrong_type",
+   "kind": "pipe",
+   "recipe": {
+    "kind": "pipe",
+    "rail": {
+     "ctype": "arc",
+     "center": [
+      0,
+      0,
+      0
+     ],
+     "normal": [
+      0,
+      0,
+      1
+     ],
+     "xaxis": [
+      1,
+      0,
+      0
+     ],
+     "radius": 10.0,
+     "start": 0.0,
+     "end": 1.5707963267948966
+    },
+    "radius": "1.0"
+   }
   }
  ]
 }
