@@ -151,6 +151,55 @@ def blend_curves(curve1, end1, curve2, end2, cont1="Curvature", cont2="Curvature
     return bezier_curve(pts), {"degree": k0 + k1 + 1, "lambda": tuple(lam)}
 
 
+def _raw_derivatives_at(curve, t, count):
+    """Flat xyz list `[P, D1, ..., D_count]` at parameter `t` from exact openNURBS derivatives."""
+    raw = curve.DerivativeAt(t, count) if count else [curve.PointAt(t)]
+    return [c for v in raw[:count + 1] for c in _xyz(v)]
+
+
+def _native_blend_crv():
+    try:
+        from . import native_blend_crv
+    except ImportError:
+        import native_blend_crv
+    return native_blend_crv
+
+
+def blend_curves_at(curve1, t1, sign1, curve2, t2, sign2,
+                    cont1="Curvature", cont2="Curvature", flip1=False, flip2=False):
+    """Blend `curve1` at parameter `t1` (oriented by `sign1`) to `curve2` at `t2` (`sign2`).
+
+    All orientation, chord-length speed scaling, and Bezier control-point solving run in
+    Rust (`native_blend_crv.solve_blend`); no Python math fallback.
+    """
+    for c in (cont1, cont2):
+        if c not in ORDER:
+            raise ValueError(f"unknown continuity {c!r}; use {', '.join(CONTINUITIES)}")
+    k0, k1 = ORDER[cont1], ORDER[cont2]
+    raw0 = _raw_derivatives_at(curve1, t1, k0)
+    raw1 = _raw_derivatives_at(curve2, t2, k1)
+    s0 = -sign1 if flip1 else sign1
+    s1 = -sign2 if flip2 else sign2
+    pts, lam0, lam1 = _native_blend_crv().solve_blend(raw0, raw1, k0, k1, s0, s1)
+    return bezier_curve(pts), {"degree": k0 + k1 + 1, "lambda": (lam0, lam1)}
+
+
+def blend_curve_to_point(curve1, t1, sign1, target_point, cont1="Curvature", flip1=False):
+    """Blend `curve1` at parameter `t1` (oriented by `sign1`) to a 3D `target_point`.
+
+    OURS: matches `cont1` (Position..G4) at `curve1(t1)` and Position (`k1=0`) at
+    `target_point`, yielding a single exact clamped Bezier of degree `k0 + 1`.
+    """
+    if cont1 not in ORDER:
+        raise ValueError(f"unknown continuity {cont1!r}; use {', '.join(CONTINUITIES)}")
+    k0 = ORDER[cont1]
+    raw0 = _raw_derivatives_at(curve1, t1, k0)
+    raw1 = [float(target_point[0]), float(target_point[1]), float(target_point[2])]
+    s0 = -sign1 if flip1 else sign1
+    pts, lam0, lam1 = _native_blend_crv().solve_blend(raw0, raw1, k0, 0, s0, 1.0)
+    return bezier_curve(pts), {"degree": k0 + 1, "lambda": (lam0, lam1)}
+
+
 def nearer_end(curve, point):
     """"start" or "end" -- which end of `curve` is nearer `point` (BlendStart=CurveEnd:
     "Starts the blend at the end of the curve where the curve was selected")."""

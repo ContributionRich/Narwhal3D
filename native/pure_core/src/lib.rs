@@ -22,6 +22,7 @@ pub mod array_polar_spec;
 pub mod bearing;
 pub mod bearing_owned;
 pub mod blend;
+pub mod blend_crv;
 pub mod bounding_box;
 pub mod bspline;
 pub mod cage;
