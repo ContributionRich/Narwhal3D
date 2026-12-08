@@ -1,7 +1,8 @@
-"""Required Rust-backed option validation and station scaling for ``Sweep1`` and ``Sweep2``.
+"""Required Rust-backed option validation, Sweep2 station scaling, and rail-refit
+search planning for ``Sweep1`` and ``Sweep2``.
 
-Python owns only command/UI orchestration and ctypes marshalling to
-``narwhal_pure_core``. No Python fallback implementation exists.
+Python owns only host glue and ctypes marshalling to ``narwhal_pure_core``.
+No Python fallback implementation exists.
 """
 from __future__ import annotations
 
@@ -20,7 +21,6 @@ _ENV_PATH = "NARWHAL_PURE_CORE"
 _SENTINEL_U32 = 0xA5A5_5A5A
 _SENTINEL_LEN = 0xDEAD_BEEF
 
-_U8P = ctypes.POINTER(ctypes.c_uint8)
 _U32P = ctypes.POINTER(ctypes.c_uint32)
 _F64P = ctypes.POINTER(ctypes.c_double)
 _SIZEP = ctypes.POINTER(ctypes.c_size_t)
@@ -37,39 +37,29 @@ class NativeSweepOptionsError(RuntimeError):
 class _SweepOptionPlanC(ctypes.Structure):
     _fields_ = [
         ("rail_count", ctypes.c_uint32),
-        ("closed_sweep", ctypes.c_uint8),
-        ("has_start_point", ctypes.c_uint8),
-        ("has_end_point", ctypes.c_uint8),
         ("maintain_height", ctypes.c_uint8),
-        ("shape_blending", ctypes.c_uint32),
         ("refit_enabled", ctypes.c_uint8),
-        ("_pad", ctypes.c_uint8 * 3),
+        ("_pad", ctypes.c_uint8 * 2),
         ("refit_tolerance", ctypes.c_double),
     ]
 
 
 class SweepOptionPlan(NamedTuple):
     rail_count: int
-    closed_sweep: bool
-    has_start_point: bool
-    has_end_point: bool
     maintain_height: bool
-    shape_blending: str
     refit_enabled: bool
     refit_tolerance: float
 
 
-_BLENDING_NAMES = {0: "Local", 1: "Global"}
-
 _DOMAIN_MESSAGES = {
     2: "Sweep rail_count must be 1 (Sweep1) or 2 (Sweep2)",
     3: "Sweep requires at least one cross-section curve (all-point sweep is not supported)",
-    4: "ClosedSweep requires closed rail curve(s)",
-    5: "ClosedSweep cannot be combined with Point apex sections",
+    4: "ClosedSweep is not implemented yet",
+    5: "Point is not implemented yet",
     6: "MaintainHeight is only supported for Sweep2",
-    7: "ShapeBlending must be 'Local' or 'Global'",
-    8: "RefitRail/RefitRails tolerance must be a positive finite number (or 0 to disable)",
-    9: "Sweep station count or rail span is invalid or degenerate",
+    7: "RefitRail/RefitRails tolerance must be a positive finite number (or 0 to disable)",
+    8: "Sweep station count, rail length, or rail span is invalid or degenerate",
+    9: "RefitRail/RefitRails could not fit the rail within tolerance",
 }
 
 
@@ -118,21 +108,14 @@ def _binding():
                     f"Sweep options native ABI mismatch: {path}"
                 )
 
-            parse_blending = lib.narwhal_pure_core_sweep_parse_blending_v1
-            parse_blending.argtypes = [_U8P, ctypes.c_size_t, _U32P]
-            parse_blending.restype = ctypes.c_int32
-
             validate = lib.narwhal_pure_core_sweep_validate_v1
             validate.argtypes = [
                 ctypes.c_uint32,
-                ctypes.c_uint8,
-                ctypes.c_uint8,
                 ctypes.c_size_t,
                 ctypes.c_uint8,
                 ctypes.c_uint8,
                 ctypes.c_uint8,
                 ctypes.c_uint8,
-                ctypes.c_uint32,
                 ctypes.c_double,
                 ctypes.POINTER(_SweepOptionPlanC),
             ]
@@ -141,14 +124,10 @@ def _binding():
             scales = lib.narwhal_pure_core_sweep_station_scales_v1
             scales.argtypes = [
                 ctypes.c_size_t,
-                ctypes.c_uint32,
                 ctypes.c_double,
                 _F64P,
                 ctypes.c_size_t,
                 ctypes.c_uint8,
-                ctypes.c_uint8,
-                ctypes.c_uint8,
-                ctypes.c_uint32,
                 _F64P,
                 ctypes.c_size_t,
                 _SIZEP,
@@ -158,6 +137,15 @@ def _binding():
             refit_budget = lib.narwhal_pure_core_sweep_refit_budget_v1
             refit_budget.argtypes = [ctypes.c_double, ctypes.c_double, _U32P]
             refit_budget.restype = ctypes.c_int32
+
+            refit_step_fn = lib.narwhal_pure_core_sweep_refit_step_v1
+            refit_step_fn.argtypes = [
+                ctypes.c_uint32,
+                ctypes.c_double,
+                ctypes.c_double,
+                _U32P,
+            ]
+            refit_step_fn.restype = ctypes.c_int32
         except (AttributeError, OSError) as exc:
             raise NativeSweepOptionsError(
                 f"required Sweep options native library missing or stale: {path}: {exc}"
@@ -165,19 +153,13 @@ def _binding():
 
         bundle = {
             "lib": lib,
-            "parse_blending": parse_blending,
             "validate": validate,
             "scales": scales,
             "refit_budget": refit_budget,
+            "refit_step": refit_step_fn,
         }
         _cache = (signature, bundle)
         return bundle
-
-
-def require_support():
-    """Verify the required native sweep-options ABI is available."""
-    _binding()
-    return True
 
 
 def _raise_for_rc(rc, context):
@@ -186,44 +168,14 @@ def _raise_for_rc(rc, context):
     raise NativeSweepOptionsError(f"Sweep options native {context} failed ({rc})")
 
 
-def _parse_blending_code(mode):
-    global _native_calls
-    if not isinstance(mode, str):
-        raise ValueError(f"ShapeBlending must be 'Local' or 'Global' (got {mode!r})")
-    raw = mode.encode("utf-8")
-    buf = (ctypes.c_uint8 * len(raw)).from_buffer_copy(raw) if raw else None
-    out_code = ctypes.c_uint32(_SENTINEL_U32)
-    bundle = _binding()
-    try:
-        rc = bundle["parse_blending"](buf, len(raw), ctypes.byref(out_code))
-    except (ctypes.ArgumentError, OSError, TypeError, ValueError) as exc:
-        raise NativeSweepOptionsError(f"Sweep options parse_blending call failed: {exc}") from exc
-    if rc != 0:
-        if out_code.value != _SENTINEL_U32:
-            raise NativeSweepOptionsError("Sweep options native error wrote out_code")
-        _raise_for_rc(rc, "parse_blending")
-    if out_code.value not in _BLENDING_NAMES:
-        raise NativeSweepOptionsError(f"Sweep options returned invalid blending code {out_code.value}")
-    _native_calls += 1
-    return int(out_code.value)
-
-
-def parse_shape_blending(mode):
-    """Validate and canonicalize a ``ShapeBlending`` name via Rust."""
-    return _BLENDING_NAMES[_parse_blending_code(mode)]
-
-
 def validate_sweep_options(
     *,
     rail_count,
-    rail_a_closed,
-    rail_b_closed=False,
     section_count=1,
     closed_sweep=False,
     has_start_point=False,
     has_end_point=False,
     maintain_height=False,
-    shape_blending="Local",
     refit_tolerance=0.0,
 ):
     """Validate and normalize ``Sweep1`` / ``Sweep2`` options in Rust."""
@@ -235,23 +187,19 @@ def validate_sweep_options(
     try:
         tol = float(refit_tolerance)
     except (TypeError, ValueError) as exc:
-        raise ValueError(_DOMAIN_MESSAGES[8]) from exc
+        raise ValueError(_DOMAIN_MESSAGES[7]) from exc
 
-    blending_code = _parse_blending_code(shape_blending)
     out_plan = _SweepOptionPlanC()
     out_plan.rail_count = _SENTINEL_U32
     bundle = _binding()
     try:
         rc = bundle["validate"](
             rail_count,
-            int(bool(rail_a_closed)),
-            int(bool(rail_b_closed)),
             section_count,
             int(bool(closed_sweep)),
             int(bool(has_start_point)),
             int(bool(has_end_point)),
             int(bool(maintain_height)),
-            blending_code,
             tol,
             ctypes.byref(out_plan),
         )
@@ -263,16 +211,10 @@ def validate_sweep_options(
             raise NativeSweepOptionsError("Sweep options native error wrote out_plan")
         _raise_for_rc(rc, "validate")
 
-    if out_plan.shape_blending not in _BLENDING_NAMES:
-        raise NativeSweepOptionsError("Sweep options returned invalid plan shape_blending")
     _native_calls += 1
     return SweepOptionPlan(
         rail_count=int(out_plan.rail_count),
-        closed_sweep=bool(out_plan.closed_sweep),
-        has_start_point=bool(out_plan.has_start_point),
-        has_end_point=bool(out_plan.has_end_point),
         maintain_height=bool(out_plan.maintain_height),
-        shape_blending=_BLENDING_NAMES[int(out_plan.shape_blending)],
         refit_enabled=bool(out_plan.refit_enabled),
         refit_tolerance=float(out_plan.refit_tolerance),
     )
@@ -281,20 +223,15 @@ def validate_sweep_options(
 def compute_station_scales(
     station_count,
     *,
-    rail_count=1,
-    base_span=1.0,
-    station_spans=None,
+    base_span,
+    station_spans,
     maintain_height=False,
-    has_start_point=False,
-    has_end_point=False,
-    shape_blending="Local",
 ):
-    """Compute per-station ``(sx, sy, sz)`` scale triples in Rust."""
+    """Compute per-station ``(sx, sy, sz)`` scale triples for ``Sweep2`` in Rust."""
     global _native_calls
     if type(station_count) is bool or not isinstance(station_count, int) or station_count < 0:
-        raise ValueError(_DOMAIN_MESSAGES[9])
-    blending_code = _parse_blending_code(shape_blending)
-    spans_list = list(station_spans) if station_spans is not None else []
+        raise ValueError(_DOMAIN_MESSAGES[8])
+    spans_list = list(station_spans)
     if spans_list:
         in_buf = array.array("d", (float(s) for s in spans_list))
         in_ptr = (ctypes.c_double * len(in_buf)).from_buffer(in_buf)
@@ -310,14 +247,10 @@ def compute_station_scales(
     try:
         rc = bundle["scales"](
             station_count,
-            int(rail_count),
             float(base_span),
             in_ptr,
             len(spans_list),
             int(bool(maintain_height)),
-            int(bool(has_start_point)),
-            int(bool(has_end_point)),
-            blending_code,
             out_ptr,
             needed,
             ctypes.byref(out_len),
@@ -351,6 +284,28 @@ def refit_initial_point_count(rail_length, tolerance):
         _raise_for_rc(rc, "refit_budget")
     _native_calls += 1
     return int(out_pts.value)
+
+
+def refit_step(current_points, deviation, tolerance):
+    """Return ``0`` when refit converged, or the next point budget to try, via Rust."""
+    global _native_calls
+    out_next = ctypes.c_uint32(_SENTINEL_U32)
+    bundle = _binding()
+    try:
+        rc = bundle["refit_step"](
+            int(current_points),
+            float(deviation),
+            float(tolerance),
+            ctypes.byref(out_next),
+        )
+    except (ctypes.ArgumentError, OSError, TypeError, ValueError) as exc:
+        raise NativeSweepOptionsError(f"Sweep options refit_step call failed: {exc}") from exc
+    if rc != 0:
+        if out_next.value != _SENTINEL_U32:
+            raise NativeSweepOptionsError("Sweep options native error wrote out_next_points")
+        _raise_for_rc(rc, "refit_step")
+    _native_calls += 1
+    return int(out_next.value)
 
 
 def _reset_for_tests():

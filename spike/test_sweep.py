@@ -380,7 +380,7 @@ check(math.dist((first.PointAtStart.X, first.PointAtStart.Y, first.PointAtStart.
       "sweep2 start section does not span the two rail starts")
 
 # 4. Sweep2 MaintainHeight=True scales width only while preserving height;
-#    ClosedSweep=True refuses open rails and succeeds on closed rails.
+#    ClosedSweep=True and Point are refused by name as not implemented yet.
 ra_div = _line((0, 0, 0), (10, 0, 0))
 rb_div = _line((0, 4, 0), (10, 8, 0))   # span doubles from 4 -> 8
 arch = r3.NurbsCurve.CreateControlPointCurve(
@@ -400,27 +400,21 @@ s2_mh = sweep.sweep2(ra_div, rb_div, arch, maintain_height=True)
 check(s2_mh is not None and len(s2_mh.Faces) == 1 and s2_mh.IsValid,
       f"MaintainHeight sweep2 must produce a valid exact Brep, got {s2_mh}")
 
-# ClosedSweep on open rails must refuse by name.
-raised = False
-msg = ""
-try:
-    sweep.sweep2(ra, rb, sect, closed=True)
-except ValueError as e:
-    raised = True
-    msg = str(e)
-check(raised and "ClosedSweep" in msg,
-      f"sweep2 closed=True on open rails must refuse by name (raised={raised}, msg={msg!r})")
-
-# ClosedSweep on closed concentric circles succeeds with zero seam gap.
-c_in = r3.Circle(r3.Point3d(0, 0, 0), 4.0).ToNurbsCurve()
-c_out = r3.Circle(r3.Point3d(0, 0, 0), 6.0).ToNurbsCurve()
-c_sec = _line((4, 0, 0), (6, 0, 0))
-c2_secs = sweep.sweep2_sections(c_in, c_out, c_sec, stations=17, closed=True)
-c2_seam = math.dist(_vec(c2_secs[0].PointAtStart), _vec(c2_secs[-1].PointAtStart))
-check(c2_seam < 1e-6, f"closed sweep2 seam gap {c2_seam:.2e}")
-s2_closed = sweep.sweep2(c_in, c_out, c_sec, closed=True)
-check(s2_closed is not None and len(s2_closed.Faces) == 1 and s2_closed.IsValid,
-      f"closed sweep2 must produce a valid exact Brep, got {s2_closed}")
+# ClosedSweep and Point must refuse by name as not implemented yet.
+for label, kwargs, needle in (
+    ("closed=True", {"closed": True}, "ClosedSweep"),
+    ("start_point", {"start_point": (0, 0, 0)}, "Point"),
+    ("end_point", {"end_point": (10, 0, 0)}, "Point"),
+):
+    raised = False
+    msg = ""
+    try:
+        sweep.sweep2(ra, rb, sect, **kwargs)
+    except ValueError as e:
+        raised = True
+        msg = str(e)
+    check(raised and needle in msg and "not implemented" in msg.lower(),
+          f"sweep2 {label} must refuse by name (raised={raised}, msg={msg!r})")
 
 # 5. a section whose endpoints coincide cannot span two rails -> refused by name.
 raised = False

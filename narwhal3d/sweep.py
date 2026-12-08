@@ -29,9 +29,6 @@ except ImportError:  # pragma: no cover
 
 SWEEP_MAX_STATIONS = 96          # never flood the loft, however curved the rail
 SWEEP_STATION_ANGLE_DEG = 5.0    # approximately one station per 5° of rail turning
-# OURS: tiny positive scale floor at Point apexes keeps NURBS transforms invertible
-# while converging to the exact apex vertex within 1e-6 of section size.
-_APEX_SCALE_FLOOR = 1e-6
 
 
 def _native_sweep_options():
@@ -43,34 +40,6 @@ def _native_sweep_options():
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import native_sweep_options
     return native_sweep_options
-
-
-def _is_closed_rail(rail):
-    return bool(getattr(rail, "IsClosed", False))
-
-
-def _close_freeform_holonomy(frames):
-    """OURS: distribute RMF holonomy twist smoothly around a closed rail loop so
-    the closing frame aligns with frame 0 without a seam kink."""
-    if len(frames) < 3:
-        return frames
-    x0, y0, z0 = frames[0][1], frames[0][2], frames[0][3]
-    x_end = frames[-1][1]
-    cos_a = max(-1.0, min(1.0, _dot(x0, x_end)))
-    sin_a = _dot(y0, x_end)
-    theta = math.atan2(sin_a, cos_a)
-    if abs(theta) < 1e-12:
-        return frames
-    n = len(frames)
-    closed = [frames[0]]
-    for i in range(1, n):
-        ang = -theta * i / (n - 1)
-        ca, sa = math.cos(ang), math.sin(ang)
-        o, xi, yi, zi = frames[i]
-        rx = _unit(_add(_scale(xi, ca), _scale(yi, sa))) or xi
-        ry = _unit(_cross(zi, rx)) or yi
-        closed.append((o, rx, ry, zi))
-    return closed
 
 
 def _arclength():
@@ -278,14 +247,14 @@ def _frame_plane(frame):
 
 def sweep1_sections(rail, section, style="Freeform", up=None, stations=None, *,
                     closed=False, start_point=None, end_point=None,
-                    shape_blending="Local", refit_tolerance=0.0):
+                    refit_tolerance=0.0):
     """The cross-section curve oriented into the frame at each station along `rail`.
 
-    Returns a list of NurbsCurve copies of `section`, one per station, each moved
-    from the rail-start frame into that station's frame (with optional `ClosedSweep`
-    holonomy closure, `Point` start/end apex taper via `ShapeBlending`, and
-    `RefitRail` rail refitting). This is the frame half of the sweep; :func:`sweep1`
-    lofts the result.
+    Returns a list of NurbsCurve copies of `section`, one per station, each rigidly
+    moved from the rail-start frame into that station's frame (with optional
+    `RefitRail` rail refitting). Unimplemented options (`closed=True`, `start_point`,
+    `end_point`) are refused by name in Rust (`native_sweep_options`). This is the
+    frame half of the sweep; :func:`sweep1` lofts the result.
     """
     st = style.lower()
     if st not in ("freeform", "roadlike"):
@@ -294,67 +263,30 @@ def sweep1_sections(rail, section, style="Freeform", up=None, stations=None, *,
             f"(rotation-minimising) and 'Roadlike' (fixed up-axis) are built")
     plan = _native_sweep_options().validate_sweep_options(
         rail_count=1,
-        rail_a_closed=_is_closed_rail(rail),
         section_count=0 if section is None else 1,
         closed_sweep=closed,
         has_start_point=start_point is not None,
         has_end_point=end_point is not None,
         maintain_height=False,
-        shape_blending=shape_blending,
         refit_tolerance=refit_tolerance,
     )
     if plan.refit_enabled:
         rail = _bridge().refit_rail_curve(rail, plan.refit_tolerance)
     n = _default_stations(rail) if stations is None else int(stations)
     n = max(2, n)
-    if plan.has_start_point or plan.has_end_point:
-        # Ensure enough interior stations to express Local vs Global ShapeBlending.
-        n = max(n, 9)
     params = _station_params(rail, n)
     if st == "roadlike":
         axis = _rail_up(rail, params) if up is None else _unit((up[0], up[1], up[2]))
         if axis is None:
             raise ValueError("sweep (Roadlike): the up axis is degenerate")
         frames = _roadlike_frames(rail, params, axis)
-        if plan.closed_sweep and len(frames) >= 2:
-            # OURS: snap the closing frame to frame 0 so ClosedSweep closes cleanly
-            # with zero seam gap even when the rail tangent has a corner at the seam.
-            frames[-1] = frames[0]
     else:
         frames = _freeform_frames(rail, params)
-        if plan.closed_sweep:
-            frames = _close_freeform_holonomy(frames)
-            if len(frames) >= 2:
-                frames[-1] = frames[0]
-    scales = _native_sweep_options().compute_station_scales(
-        len(frames),
-        rail_count=1,
-        has_start_point=plan.has_start_point,
-        has_end_point=plan.has_end_point,
-        shape_blending=plan.shape_blending,
-    )
     base = section if isinstance(section, r3.NurbsCurve) else section.ToNurbsCurve()
     plane0 = _frame_plane(frames[0])
     out = []
-    last_idx = len(frames) - 1
-    for i, (fr, (sx, sy, sz)) in enumerate(zip(frames, scales)):
-        origin = fr[0]
-        if i == 0 and start_point is not None:
-            origin = tuple(float(c) for c in start_point)
-        elif i == last_idx and end_point is not None:
-            origin = tuple(float(c) for c in end_point)
-        target_plane = _frame_plane((origin, fr[1], fr[2], fr[3]))
-        p2p = r3.Transform.PlaneToPlane(plane0, target_plane)
-        if plan.has_start_point or plan.has_end_point:
-            sc = r3.Transform.Scale(
-                plane0,
-                max(sx, _APEX_SCALE_FLOOR),
-                max(sy, _APEX_SCALE_FLOOR),
-                max(sz, _APEX_SCALE_FLOOR),
-            )
-            xf = r3.Transform.Multiply(p2p, sc)
-        else:
-            xf = p2p
+    for fr in frames:
+        xf = r3.Transform.PlaneToPlane(plane0, _frame_plane(fr))
         sec = base.Duplicate()
         sec.Transform(xf)
         out.append(sec)
@@ -363,7 +295,7 @@ def sweep1_sections(rail, section, style="Freeform", up=None, stations=None, *,
 
 def sweep1(rail, section, style="Freeform", up=None, stations=None, *,
            closed=False, start_point=None, end_point=None,
-           shape_blending="Local", refit_tolerance=0.0):
+           refit_tolerance=0.0):
     """Sweep `section` along `rail`. Returns a Brep.
 
     The section is oriented into the frame at each station (`sweep1_sections`) and the
@@ -371,10 +303,8 @@ def sweep1(rail, section, style="Freeform", up=None, stations=None, *,
     station AND is smooth (degree 3) along the rail.
 
     Options validated in Rust (`native_sweep_options`):
-    * `closed=True`: requires a closed rail and cannot combine with `Point`.
-    * `start_point` / `end_point`: tapers start and/or end toward an apex point using
-      `shape_blending` (`'Local'` cubic Hermite S-curve or `'Global'` linear taper).
     * `refit_tolerance > 0`: refits the rail to a smooth cubic NURBS within tolerance.
+    * `closed=True`, `start_point`, `end_point`: refused by name as not implemented yet.
 
     The stations are still SAMPLES of the rail, so the surface remains an approximation of
     the ideal swept surface -- but a SMOOTH one that passes through its samples, which is
@@ -383,21 +313,20 @@ def sweep1(rail, section, style="Freeform", up=None, stations=None, *,
     A CLOSED rail yields a geometrically closed surface automatically: its first and last
     stations coincide, so the first and last sections do too (use `Roadlike` with a
     fixed up for a clean seam -- a rotation-minimising frame has holonomy around a loop
-    and would meet itself twisted). Raises ValueError for an unbuilt style or invalid
-    option combination, and `ExactSweepRefused` when the exact route applies but cannot run.
+    and would meet itself twisted). Raises ValueError for an unbuilt style or
+    invalid/unsupported option, and `ExactSweepRefused` when the exact route applies but
+    cannot run.
     """
     st = str(style).lower()
     if st not in ("freeform", "roadlike"):
         sweep1_sections(rail, section, style=style, up=up, stations=2)   # raises by name
     plan = _native_sweep_options().validate_sweep_options(
         rail_count=1,
-        rail_a_closed=_is_closed_rail(rail),
         section_count=0 if section is None else 1,
         closed_sweep=closed,
         has_start_point=start_point is not None,
         has_end_point=end_point is not None,
         maintain_height=False,
-        shape_blending=shape_blending,
         refit_tolerance=refit_tolerance,
     )
     # EXACT FIRST. OCCT's MakePipeShell sweeps the section itself: a circle along a quarter
@@ -409,20 +338,18 @@ def sweep1(rail, section, style="Freeform", up=None, stations=None, *,
     # When that exact route APPLIES but cannot run (no kernel, an unserializable curve, a
     # replay failure such as the supervised worker not starting), the sweep is REFUSED by
     # name (`ExactSweepRefused`). It never falls through to the sampled skin below.
-    if (stations is None and not plan.has_start_point
-            and not plan.has_end_point and not plan.refit_enabled):
-        exact = _sweep1_occt(rail, section, st, up, closed=plan.closed_sweep)
+    if stations is None and not plan.refit_enabled:
+        exact = _sweep1_occt(rail, section, st, up)
         if exact is not None:
             return exact
     sections = sweep1_sections(
         rail, section, style=style, up=up, stations=stations,
-        closed=plan.closed_sweep, start_point=start_point, end_point=end_point,
-        shape_blending=plan.shape_blending, refit_tolerance=plan.refit_tolerance,
+        refit_tolerance=plan.refit_tolerance,
     )
     return _bridge().loft_brep(sections, style="Smooth", align=False)
 
 
-def _sweep1_occt(rail, section, style, up, *, closed=False):
+def _sweep1_occt(rail, section, style, up):
     """The OCCT sweep; None ONLY when the exact route does not apply (a non-planar rail, or
     a Roadlike up that is not the rail-plane normal), which keeps the documented sampled
     construction. Where it applies, any failure raises `ExactSweepRefused`.
@@ -461,8 +388,6 @@ def _sweep1_occt(rail, section, style, up, *, closed=False):
         b._decline(f"sweep1: the {which} could not be serialized for the kernel")
         raise ExactSweepRefused("sweep1", f"the {which} could not be serialized for the kernel")
     recipe = {"kind": "sweep1", "rail": rail_r, "section": sec_r, "binormal": binormal}
-    if closed:
-        recipe["closed"] = True
     try:
         return b.occt_backed(occt.from_recipe(recipe), recipe)
     except Exception as e:  # noqa: BLE001
@@ -574,7 +499,7 @@ def _transport_up(up, direction):
 
 def sweep2_sections(rail_a, rail_b, section, stations=None, *,
                     maintain_height=False, closed=False, start_point=None,
-                    end_point=None, shape_blending="Local", refit_tolerance=0.0):
+                    end_point=None, refit_tolerance=0.0):
     """The cross-section scaled+oriented to SPAN the two rails at each station.
 
     At station `i` the two rails are sampled at the SAME normalised arc-length
@@ -582,21 +507,16 @@ def sweep2_sections(rail_a, rail_b, section, stations=None, *,
     * Default (`maintain_height=False`): uniform similarity scale (width and height).
     * `maintain_height=True`: width-only scale along the rail-to-rail span axis,
       preserving the cross-section's height.
-    * `closed=True`: requires both rails closed and closes the seam smoothly.
-    * `start_point` / `end_point`: tapers start and/or end toward an apex point
-      using `shape_blending` (`'Local'` or `'Global'`).
     * `refit_tolerance > 0`: refits both rails to cubic NURBS within tolerance.
+    * `closed=True`, `start_point`, `end_point`: refused by name as not implemented yet.
     """
     plan = _native_sweep_options().validate_sweep_options(
         rail_count=2,
-        rail_a_closed=_is_closed_rail(rail_a),
-        rail_b_closed=_is_closed_rail(rail_b),
         section_count=0 if section is None else 1,
         closed_sweep=closed,
         has_start_point=start_point is not None,
         has_end_point=end_point is not None,
         maintain_height=maintain_height,
-        shape_blending=shape_blending,
         refit_tolerance=refit_tolerance,
     )
     if plan.refit_enabled:
@@ -621,8 +541,6 @@ def sweep2_sections(rail_a, rail_b, section, stations=None, *,
     n = stations if stations is not None else max(_default_stations(rail_a),
                                                   _default_stations(rail_b))
     n = max(2, int(n))
-    if plan.has_start_point or plan.has_end_point:
-        n = max(n, 9)
 
     station_pts = []
     spans = []
@@ -641,40 +559,19 @@ def sweep2_sections(rail_a, rail_b, section, stations=None, *,
 
     scales = _native_sweep_options().compute_station_scales(
         n,
-        rail_count=2,
         base_span=base_len,
         station_spans=spans,
         maintain_height=plan.maintain_height,
-        has_start_point=plan.has_start_point,
-        has_end_point=plan.has_end_point,
-        shape_blending=plan.shape_blending,
     )
 
     out = []
-    last_idx = n - 1
-    up0 = _transport_up(up_base, station_pts[0][1])
-    for i, ((a, dir_i), (sx, sy, sz)) in enumerate(zip(station_pts, scales)):
-        origin = a
-        if i == 0 and start_point is not None:
-            origin = tuple(float(c) for c in start_point)
-        elif i == last_idx and end_point is not None:
-            origin = tuple(float(c) for c in end_point)
-        up_i = up0 if (plan.closed_sweep and i == last_idx) else _transport_up(up_base, dir_i)
-        if plan.closed_sweep and i == last_idx:
-            # OURS: close Sweep2's closing frame onto station 0 so the first and last
-            # swept sections coincide geometrically at the seam (< 1e-6).
-            origin, dir_i = station_pts[0]
-            sx, sy, sz = scales[0]
-        plane_i = r3.Plane(r3.Point3d(*origin), r3.Vector3d(*dir_i), r3.Vector3d(*up_i))
-        if not plan.maintain_height and not plan.has_start_point and not plan.has_end_point:
-            sc = r3.Transform.Scale(r3.Point3d(*P0), sx)
+    for (a, dir_i), (sx, sy, sz) in zip(station_pts, scales):
+        up_i = _transport_up(up_base, dir_i)
+        plane_i = r3.Plane(r3.Point3d(*a), r3.Vector3d(*dir_i), r3.Vector3d(*up_i))
+        if plan.maintain_height:
+            sc = r3.Transform.Scale(plane0, sx, sy, sz)
         else:
-            sc = r3.Transform.Scale(
-                plane0,
-                max(sx, _APEX_SCALE_FLOOR),
-                max(sy, _APEX_SCALE_FLOOR),
-                max(sz, _APEX_SCALE_FLOOR),
-            )
+            sc = r3.Transform.Scale(r3.Point3d(*P0), sx)
         xf = r3.Transform.Multiply(r3.Transform.PlaneToPlane(plane0, plane_i), sc)
         sec = base.Duplicate()
         sec.Transform(xf)
@@ -684,7 +581,7 @@ def sweep2_sections(rail_a, rail_b, section, stations=None, *,
 
 def sweep2(rail_a, rail_b, section, stations=None, maintain_height=False,
            closed=False, *, start_point=None, end_point=None,
-           shape_blending="Local", refit_tolerance=0.0):
+           refit_tolerance=0.0):
     """Sweep `section` along TWO rails. Returns a Brep.
 
     The section's START follows `rail_a` and its END follows `rail_b`; both rails are
@@ -693,16 +590,14 @@ def sweep2(rail_a, rail_b, section, stations=None, maintain_height=False,
     Options validated in Rust (`native_sweep_options`):
     * `maintain_height=True`: scale width only along the rail-to-rail span, keeping
       section height unchanged.
-    * `closed=True`: requires both rails closed and closes the sweep loop smoothly.
-    * `start_point` / `end_point`: tapers start and/or end toward an apex point using
-      `shape_blending` (`'Local'` or `'Global'`).
     * `refit_tolerance > 0`: refits both rails to cubic NURBS within tolerance.
+    * `closed=True`, `start_point`, `end_point`: refused by name as not implemented yet.
     """
     sections = sweep2_sections(
         rail_a, rail_b, section, stations=stations,
         maintain_height=maintain_height, closed=closed,
         start_point=start_point, end_point=end_point,
-        shape_blending=shape_blending, refit_tolerance=refit_tolerance,
+        refit_tolerance=refit_tolerance,
     )
     # SKINNED, not ruled: lofting 'Straight' made a sweep along curved rails a fan of flat
     # strips. `loft_brep` records the result's own faces as its recipe (`brep_data`), so a

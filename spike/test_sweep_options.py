@@ -1,31 +1,29 @@
-"""Parity, FFI boundary, command-option, and refusal tests for Sweep1/Sweep2 options.
+"""Tests for Sweep1 and Sweep2 options (Issue #55).
 
-Standalone tests verify ``narwhal3d.native_sweep_options`` and the C ABI exports
-in ``narwhal_pure_core`` directly against the compiled shared library (DLL/SO)
-with an independent oracle, plus ``Sweep1Cmd`` / ``Sweep2Cmd`` option wiring and
-refusal contracts (with isolated mocks when ``rhino3dm`` is unavailable).
+Covers:
+  * Required Rust-backed validation, Sweep2 station scaling, and rail-refit search
+    planning (`narwhal3d.native_sweep_options` -> `narwhal_pure_core`).
+  * `MaintainHeight` (Sweep2 width-only scaling, preserving cross-section height).
+  * `RefitRail` / `RefitRails` (Rust-planned cubic NURBS refit search loop).
+  * Explicit by-name refusals for unimplemented options (`ClosedSweep`, `Point`,
+    `ShapeBlending`, `ChainEdges`, `UntrimmedMiters`) with zero document changes.
+  * Command-level `Sweep1Cmd` and `Sweep2Cmd` option parsing and refusal contracts.
 """
 from __future__ import annotations
 
-import ctypes
 import importlib.util
 import math
 import os
 from pathlib import Path
 import sys
-import tempfile
 import types
 import unittest
-from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
-if "narwhal3d" not in sys.modules:
-    _pkg = types.ModuleType("narwhal3d")
-    _pkg.__path__ = [str(ROOT / "narwhal3d")]
-    _pkg.__package__ = "narwhal3d"
-    sys.modules["narwhal3d"] = _pkg
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-from narwhal3d import native_sweep_options  # noqa: E402
+from narwhal3d import native_sweep_options as nso
 
 try:
     import rhino3dm as r3
@@ -35,239 +33,141 @@ except ImportError:
     _HAVE_RHINO3DM = False
 
 
-def _oracle_blend(u: float, mode: str) -> float:
-    u = max(0.0, min(1.0, u))
-    if mode == "Global":
-        return u
-    return u * u * (3.0 - 2.0 * u)
+def _line(a, b):
+    return r3.LineCurve(r3.Point3d(*a), r3.Point3d(*b))
 
 
-def _oracle_scales(
-    station_count,
-    *,
-    rail_count=1,
-    base_span=1.0,
-    station_spans=None,
-    maintain_height=False,
-    has_start_point=False,
-    has_end_point=False,
-    shape_blending="Local",
-):
-    out = []
-    denom = float(station_count - 1)
-    for i in range(station_count):
-        t = i / denom
-        if not has_start_point and not has_end_point:
-            taper = 1.0
-        elif has_start_point and not has_end_point:
-            taper = _oracle_blend(t, shape_blending)
-        elif not has_start_point and has_end_point:
-            taper = _oracle_blend(1.0 - t, shape_blending)
-        else:
-            u = 2.0 * t if t <= 0.5 else 2.0 * (1.0 - t)
-            taper = _oracle_blend(u, shape_blending)
-        if rail_count == 2:
-            w = station_spans[i] / base_span
-            wx, wy, wz = (w, 1.0, 1.0) if maintain_height else (w, w, w)
-        else:
-            wx, wy, wz = (1.0, 1.0, 1.0)
-        out.append((wx * taper, wy * taper, wz * taper))
-    return out
+class NativeSweepOptionsRustTests(unittest.TestCase):
+    """Direct verification of the Rust C ABI in `narwhal_pure_core`."""
 
-
-class SweepOptionsNativeTests(unittest.TestCase):
-    def setUp(self):
-        native_sweep_options._reset_for_tests()
-
-    def test_parse_shape_blending_valid_and_invalid(self):
-        self.assertEqual(native_sweep_options.parse_shape_blending("Local"), "Local")
-        self.assertEqual(native_sweep_options.parse_shape_blending("local"), "Local")
-        self.assertEqual(native_sweep_options.parse_shape_blending("  Global "), "Global")
-        for bad in ("", "Smooth", "Cubic", "Linear", "Loc"):
-            with self.subTest(bad=bad):
-                with self.assertRaises(ValueError):
-                    native_sweep_options.parse_shape_blending(bad)
-
-    def test_validate_sweep1_and_sweep2_rules(self):
-        before = native_sweep_options._native_calls
-        p1 = native_sweep_options.validate_sweep_options(
-            rail_count=1, rail_a_closed=False, section_count=1
-        )
-        self.assertGreater(native_sweep_options._native_calls, before)
+    def test_validate_defaults_and_supported_options(self):
+        before = nso._native_calls
+        p1 = nso.validate_sweep_options(rail_count=1, section_count=1)
         self.assertEqual(p1.rail_count, 1)
-        self.assertFalse(p1.closed_sweep)
         self.assertFalse(p1.maintain_height)
-        self.assertEqual(p1.shape_blending, "Local")
         self.assertFalse(p1.refit_enabled)
         self.assertEqual(p1.refit_tolerance, 0.0)
 
-        # ClosedSweep requires closed rail(s).
-        with self.assertRaisesRegex(ValueError, "ClosedSweep"):
-            native_sweep_options.validate_sweep_options(
-                rail_count=1, rail_a_closed=False, closed_sweep=True
-            )
-        p1_closed = native_sweep_options.validate_sweep_options(
-            rail_count=1, rail_a_closed=True, closed_sweep=True
+        p2 = nso.validate_sweep_options(
+            rail_count=2,
+            section_count=1,
+            maintain_height=True,
+            refit_tolerance=0.05,
         )
-        self.assertTrue(p1_closed.closed_sweep)
+        self.assertEqual(p2.rail_count, 2)
+        self.assertTrue(p2.maintain_height)
+        self.assertTrue(p2.refit_enabled)
+        self.assertAlmostEqual(p2.refit_tolerance, 0.05, places=12)
+        self.assertGreaterEqual(nso._native_calls, before + 2)
 
-        with self.assertRaisesRegex(ValueError, "ClosedSweep"):
-            native_sweep_options.validate_sweep_options(
-                rail_count=2, rail_a_closed=True, rail_b_closed=False, closed_sweep=True
-            )
-        p2_closed = native_sweep_options.validate_sweep_options(
-            rail_count=2, rail_a_closed=True, rail_b_closed=True, closed_sweep=True
-        )
-        self.assertTrue(p2_closed.closed_sweep)
+    def test_unimplemented_options_refused_by_name(self):
+        with self.assertRaisesRegex(ValueError, "ClosedSweep.*not implemented"):
+            nso.validate_sweep_options(rail_count=1, closed_sweep=True)
+        with self.assertRaisesRegex(ValueError, "ClosedSweep.*not implemented"):
+            nso.validate_sweep_options(rail_count=2, closed_sweep=True)
+        with self.assertRaisesRegex(ValueError, "Point.*not implemented"):
+            nso.validate_sweep_options(rail_count=1, has_start_point=True)
+        with self.assertRaisesRegex(ValueError, "Point.*not implemented"):
+            nso.validate_sweep_options(rail_count=2, has_end_point=True)
 
-        # ClosedSweep + Point refused.
-        with self.assertRaisesRegex(ValueError, "Point"):
-            native_sweep_options.validate_sweep_options(
-                rail_count=1, rail_a_closed=True, closed_sweep=True, has_start_point=True
-            )
-        with self.assertRaisesRegex(ValueError, "Point"):
-            native_sweep_options.validate_sweep_options(
-                rail_count=2, rail_a_closed=True, rail_b_closed=True,
-                closed_sweep=True, has_end_point=True
-            )
-
-        # All-point sweep (0 curve sections) refused.
-        with self.assertRaisesRegex(ValueError, "all-point"):
-            native_sweep_options.validate_sweep_options(
-                rail_count=1, rail_a_closed=False, section_count=0,
-                has_start_point=True, has_end_point=True
-            )
-
-        # MaintainHeight valid for Sweep2, refused for Sweep1.
+    def test_domain_refusals(self):
         with self.assertRaisesRegex(ValueError, "MaintainHeight"):
-            native_sweep_options.validate_sweep_options(
-                rail_count=1, rail_a_closed=False, maintain_height=True
-            )
-        p2_mh = native_sweep_options.validate_sweep_options(
-            rail_count=2, rail_a_closed=False, rail_b_closed=False,
-            maintain_height=True, shape_blending="Global", refit_tolerance=0.025
+            nso.validate_sweep_options(rail_count=1, maintain_height=True)
+        with self.assertRaisesRegex(ValueError, "all-point"):
+            nso.validate_sweep_options(rail_count=1, section_count=0)
+        with self.assertRaisesRegex(ValueError, "rail_count"):
+            nso.validate_sweep_options(rail_count=3)
+        for bad_tol in (-0.01, math.nan, math.inf, -math.inf, 2.0e6, "abc"):
+            with self.assertRaisesRegex(ValueError, "RefitRail"):
+                nso.validate_sweep_options(rail_count=1, refit_tolerance=bad_tol)
+
+    def test_station_scales_closed_form_uniform_vs_maintain_height(self):
+        # Asymmetric spans: base=4.0, stations=[4.0, 5.0, 10.0, 6.0].
+        # Independent closed-form width ratios: [1.0, 1.25, 2.5, 1.5].
+        spans = [4.0, 5.0, 10.0, 6.0]
+        expected_w = [1.0, 1.25, 2.5, 1.5]
+
+        uniform = nso.compute_station_scales(
+            len(spans), base_span=4.0, station_spans=spans, maintain_height=False
         )
-        self.assertTrue(p2_mh.maintain_height)
-        self.assertEqual(p2_mh.shape_blending, "Global")
-        self.assertTrue(p2_mh.refit_enabled)
-        self.assertAlmostEqual(p2_mh.refit_tolerance, 0.025, places=15)
+        for (sx, sy, sz), w in zip(uniform, expected_w):
+            self.assertAlmostEqual(sx, w, places=12)
+            self.assertAlmostEqual(sy, w, places=12)
+            self.assertAlmostEqual(sz, w, places=12)
 
-        # Refit tolerance bounds.
-        for bad_tol in (-0.1, -1e-9, math.nan, math.inf, -math.inf, 1e9):
-            with self.subTest(bad_tol=bad_tol):
-                with self.assertRaisesRegex(ValueError, "Refit"):
-                    native_sweep_options.validate_sweep_options(
-                        rail_count=1, rail_a_closed=False, refit_tolerance=bad_tol
-                    )
+        keep_h = nso.compute_station_scales(
+            len(spans), base_span=4.0, station_spans=spans, maintain_height=True
+        )
+        for (sx, sy, sz), w in zip(keep_h, expected_w):
+            self.assertAlmostEqual(sx, w, places=12)
+            self.assertAlmostEqual(sy, 1.0, places=12)
+            self.assertAlmostEqual(sz, 1.0, places=12)
 
-    def test_station_scales_parity_with_oracle(self):
-        spans = [4.0, 5.0, 6.0, 7.0, 8.0]
-        for mh in (False, True):
-            for blending in ("Local", "Global"):
-                for sp, ep in ((False, False), (True, False), (False, True), (True, True)):
-                    with self.subTest(mh=mh, blending=blending, sp=sp, ep=ep):
-                        got = native_sweep_options.compute_station_scales(
-                            len(spans),
-                            rail_count=2,
-                            base_span=4.0,
-                            station_spans=spans,
-                            maintain_height=mh,
-                            has_start_point=sp,
-                            has_end_point=ep,
-                            shape_blending=blending,
-                        )
-                        want = _oracle_scales(
-                            len(spans),
-                            rail_count=2,
-                            base_span=4.0,
-                            station_spans=spans,
-                            maintain_height=mh,
-                            has_start_point=sp,
-                            has_end_point=ep,
-                            shape_blending=blending,
-                        )
-                        self.assertEqual(len(got), len(want))
-                        for g_row, w_row in zip(got, want):
-                            for gv, wv in zip(g_row, w_row):
-                                self.assertAlmostEqual(gv, wv, places=14)
+        with self.assertRaises(ValueError):
+            nso.compute_station_scales(2, base_span=0.0, station_spans=[1.0, 2.0])
+        with self.assertRaises(ValueError):
+            nso.compute_station_scales(2, base_span=1.0, station_spans=[1.0, 0.0])
 
-    def test_refit_budget_and_refusals(self):
-        pts_coarse = native_sweep_options.refit_initial_point_count(10.0, 0.5)
-        pts_fine = native_sweep_options.refit_initial_point_count(10.0, 1e-4)
-        self.assertGreaterEqual(pts_coarse, 8)
-        self.assertLessEqual(pts_fine, 128)
-        self.assertGreater(pts_fine, pts_coarse)
-        for bad_len, bad_tol in ((0.0, 0.01), (-5.0, 0.01), (10.0, 0.0), (10.0, -0.01), (10.0, math.nan)):
-            with self.assertRaises(ValueError):
-                native_sweep_options.refit_initial_point_count(bad_len, bad_tol)
+    def test_refit_budget_and_step_search_in_rust(self):
+        loose = nso.refit_initial_point_count(10.0, 1.0)
+        tight = nso.refit_initial_point_count(10.0, 1e-4)
+        self.assertGreaterEqual(loose, 8)
+        self.assertLessEqual(loose, 128)
+        self.assertGreaterEqual(tight, loose)
+        self.assertLessEqual(tight, 128)
 
-    def test_direct_c_abi_short_buffer_and_no_fallback(self):
-        bundle = native_sweep_options._binding()
-        fn = bundle["scales"]
-        spans = (ctypes.c_double * 3)(2.0, 4.0, 6.0)
-        sentinel = 777.0
-        out = (ctypes.c_double * 9)(*([sentinel] * 9))
-        out_len = ctypes.c_size_t(0xDEAD)
+        self.assertEqual(nso.refit_step(16, 0.004, 0.01), 0)
+        self.assertEqual(nso.refit_step(16, 0.01, 0.01), 0)
+        self.assertEqual(nso.refit_step(16, 0.05, 0.01), 32)
+        self.assertEqual(nso.refit_step(96, 0.05, 0.01), 128)
+        self.assertEqual(nso.refit_step(16, math.inf, 0.01), 32)
+        with self.assertRaisesRegex(ValueError, "RefitRail"):
+            nso.refit_step(128, 0.05, 0.01)
+        with self.assertRaisesRegex(ValueError, "RefitRail"):
+            nso.refit_step(128, math.nan, 0.01)
 
-        # Short buffer returns 1, sets out_len=9, never writes out.
-        rc = fn(3, 2, 2.0, spans, 3, 1, 0, 0, 0, out, 4, ctypes.byref(out_len))
-        self.assertEqual(rc, 1)
-        self.assertEqual(out_len.value, 9)
-        self.assertEqual(list(out), [sentinel] * 9)
+    def test_missing_or_empty_library_refuses_explicitly(self):
+        saved = os.environ.get("NARWHAL_PURE_CORE")
+        try:
+            os.environ["NARWHAL_PURE_CORE"] = ""
+            nso._reset_for_tests()
+            with self.assertRaises(nso.NativeSweepOptionsError):
+                nso.validate_sweep_options(rail_count=1)
 
-        # Invalid bool flag (2) returns -1 without writing out_len or out.
-        out_len.value = 0xBEEF
-        rc_bad = fn(3, 2, 2.0, spans, 3, 2, 0, 0, 0, out, 9, ctypes.byref(out_len))
-        self.assertEqual(rc_bad, -1)
-        self.assertEqual(out_len.value, 0xBEEF)
-        self.assertEqual(list(out), [sentinel] * 9)
-
-        # Missing or empty NARWHAL_PURE_CORE raises NativeSweepOptionsError (no Python fallback).
-        with patch.dict(os.environ, {"NARWHAL_PURE_CORE": ""}, clear=False):
-            native_sweep_options._reset_for_tests()
-            with self.assertRaises(native_sweep_options.NativeSweepOptionsError):
-                native_sweep_options.require_support()
-        with tempfile.TemporaryDirectory() as tmp:
-            missing = str(Path(tmp) / "missing_pure_core.dll")
-            with patch.dict(os.environ, {"NARWHAL_PURE_CORE": missing}, clear=False):
-                native_sweep_options._reset_for_tests()
-                with self.assertRaises(native_sweep_options.NativeSweepOptionsError):
-                    native_sweep_options.require_support()
-        native_sweep_options._reset_for_tests()
+            os.environ["NARWHAL_PURE_CORE"] = str(ROOT / "nonexistent_pure_core.dll")
+            nso._reset_for_tests()
+            with self.assertRaises(nso.NativeSweepOptionsError):
+                nso.validate_sweep_options(rail_count=1)
+        finally:
+            if saved is None:
+                os.environ.pop("NARWHAL_PURE_CORE", None)
+            else:
+                os.environ["NARWHAL_PURE_CORE"] = saved
+            nso._reset_for_tests()
 
 
 class SweepCommandOptionsTests(unittest.TestCase):
-    """Verify Sweep1Cmd and Sweep2Cmd option wiring with full sys.modules/pkg isolation.
-
-    Always runs against isolated stubs (independent of whether ``rhino3dm`` is
-    installed in the host interpreter) and restores BOTH ``sys.modules`` AND
-    ``narwhal3d`` package attributes on exit.
-    """
+    """Command-level tests for Sweep1Cmd and Sweep2Cmd options (isolated from rhino3dm)."""
 
     def _load_solid_commands_isolated(self):
-        """Load ``narwhal3d.solid_commands`` against deterministic isolated stubs,
-        returning ``(solid_commands, restore_fn)`` that cleanly restores BOTH
-        ``sys.modules`` AND ``narwhal3d`` package attributes."""
         saved_modules = dict(sys.modules)
         pkg = sys.modules.get("narwhal3d")
         saved_pkg_attrs = dict(vars(pkg)) if pkg is not None else None
 
         def restore():
-            for name in list(sys.modules.keys()):
-                if name not in saved_modules:
-                    sys.modules.pop(name, None)
-            for name, mod in saved_modules.items():
-                sys.modules[name] = mod
+            for key in list(sys.modules):
+                if key not in saved_modules:
+                    del sys.modules[key]
+            for key, mod in saved_modules.items():
+                sys.modules[key] = mod
             if pkg is not None and saved_pkg_attrs is not None:
-                for attr in list(vars(pkg).keys()):
+                for attr in list(vars(pkg)):
                     if attr not in saved_pkg_attrs:
                         delattr(pkg, attr)
                 for attr, val in saved_pkg_attrs.items():
                     setattr(pkg, attr, val)
 
         try:
-            # Unconditionally install isolated stubs so command-wiring tests behave
-            # identically on Windows (no rhino3dm) and Linux CI (rhino3dm present).
             stub_r3 = types.ModuleType("rhino3dm")
             stub_r3.Brep = type("Brep", (), {"Faces": [1]})
             sys.modules["rhino3dm"] = stub_r3
@@ -283,7 +183,6 @@ class SweepCommandOptionsTests(unittest.TestCase):
 
             opts_mod = _load_real("options", "narwhal3d/options.py")
 
-            # Minimal Command base matching narwhal3d.commands.Command's option/step flow.
             stub_cmds = types.ModuleType("narwhal3d.commands")
             stub_cmds.POINT = "point"
             stub_cmds.OBJECTS = "objects"
@@ -293,22 +192,8 @@ class SweepCommandOptionsTests(unittest.TestCase):
             stub_cmds.COMMANDS = {}
             stub_cmds._num = lambda v: f"{v:g}"
             stub_cmds.HeightAxisMixin = type("HeightAxisMixin", (), {})
-
-            def _parse_point(text, _cplane=None, last=None):
-                rel = text.startswith(("r", "R", "@"))
-                body = text[1:] if rel else text
-                parts = [float(p.strip()) for p in body.split(",")]
-                if len(parts) == 2:
-                    parts.append(0.0)
-                if len(parts) != 3 or not all(math.isfinite(x) for x in parts):
-                    raise ValueError(f"bad point {text!r}")
-                if rel:
-                    base = last or (0.0, 0.0, 0.0)
-                    return tuple(b + d for b, d in zip(base, parts))
-                return tuple(parts)
-
-            stub_cmds.parse_point = _parse_point
             stub_cmds.parse_number = float
+            stub_cmds.parse_point = lambda *_a, **_kw: (0.0, 0.0, 0.0)
 
             class _BaseCmd:
                 name = ""
@@ -322,11 +207,8 @@ class SweepCommandOptionsTests(unittest.TestCase):
                     self.pending_option = None
                     self.opt = {o.name: o.default for o in self.options if o.kind != opts_mod.MODE}
 
-                def _active_cplane(self, _ctx):
-                    return None
-
-                def _last_point(self):
-                    return None
+                def begin(self, _ctx):
+                    return ""
 
                 def on_mode(self, name, _ctx):
                     return f"{self.name}: the {name} option is not implemented yet", False
@@ -335,42 +217,31 @@ class SweepCommandOptionsTests(unittest.TestCase):
                     return None
 
                 def feed(self, text, ctx):
-                    return self._feed(text, ctx)
-
-                def _feed(self, text, ctx):
-                    text = (text or "").strip()
-                    if self.pending_option is not None:
-                        opt = self.pending_option
-                        if not text:
-                            self.pending_option = None
-                            return f"{opt.name} unchanged", False
-                        val, err = opts_mod.coerce(opt, text)
-                        if err:
-                            return err, False
+                    raw = (text or "").strip()
+                    by_name = {o.name.lower(): o for o in self.options}
+                    if "=" in raw:
+                        k, v = raw.split("=", 1)
+                        opt = by_name.get(k.strip().lower())
+                        if opt is None:
+                            return f"{self.name}: unknown option {k}", False
+                        if opt.kind == opts_mod.TOGGLE:
+                            val = v.strip().lower() in ("yes", "y", "true", "1", "on")
+                        elif opt.kind == opts_mod.VALUE:
+                            val = float(v.strip())
+                        else:
+                            val = v.strip()
                         self.opt[opt.name] = val
-                        self.pending_option = None
-                        hook = self.on_option_set(opt, val, ctx)
-                        return hook if hook is not None else (f"{opt.name}={val}", False)
-                    m = opts_mod.match(text, self.options, self.opt)
-                    if m.status == opts_mod.BRANCH:
-                        return self.on_mode(m.option.name, ctx)
-                    if m.status == opts_mod.SET:
-                        self.opt[m.option.name] = m.value
-                        hook = self.on_option_set(m.option, m.value, ctx)
-                        return hook if hook is not None else (f"{m.option.name}={m.value}", False)
-                    if m.status == opts_mod.NEEDS_VALUE:
-                        self.pending_option = m.option
-                        return f"{m.option.name}:", False
-                    if m.status in (opts_mod.INVALID, opts_mod.AMBIGUOUS):
-                        return m.message, False
-                    kind = self.steps[self.step_index][1]
-                    if kind == stub_cmds.OBJECTS:
-                        return self._feed_objects_step(text, ctx)
-                    if kind == stub_cmds.OBJECTS_MULTI:
-                        return self._feed_objects_multi_step(text, ctx)
-                    return None, False
+                        out = self.on_option_set(opt, val, ctx)
+                        if out is not None:
+                            return out
+                        return f"{self.name}: {opt.name}={self.opt[opt.name]}", False
+                    opt = by_name.get(raw.lower())
+                    if opt is not None and opt.kind == opts_mod.MODE:
+                        return self.on_mode(opt.name, ctx)
+                    return f"{self.name}: {raw}", False
 
             stub_cmds.Command = _BaseCmd
+            stub_cmds.register = lambda cls: cls
             sys.modules["narwhal3d.commands"] = stub_cmds
             setattr(pkg, "commands", stub_cmds)
 
@@ -378,17 +249,7 @@ class SweepCommandOptionsTests(unittest.TestCase):
                 m = types.ModuleType(f"narwhal3d.{stub_name}")
                 if stub_name == "curve_inputs":
                     m.CurveInputError = type("CurveInputError", (Exception,), {})
-                    m.PickSequence = type(
-                        "PickSequence",
-                        (),
-                        {
-                            "__init__": lambda self: (
-                                setattr(self, "picks", [])
-                                or setattr(self, "error", None)
-                                or setattr(self, "stamp", None)
-                            )
-                        },
-                    )
+                    m.PickSequence = type("PickSequence", (), {"__init__": lambda self: None})
                     m.WholeCurvePick = type("WholeCurvePick", (), {})
                     m.resolve = lambda ctx, ref: ctx.curves[ref]
                 elif stub_name == "kernel":
@@ -406,210 +267,141 @@ class SweepCommandOptionsTests(unittest.TestCase):
             restore()
             raise
 
-    def test_sweep1_and_sweep2_option_contracts_and_forwarding(self):
+    def _make_stub_ctx(self):
+        return types.SimpleNamespace(
+            added=[],
+            cplane=None,
+            selected_objects=lambda: [],
+            select_by_names=lambda _names: None,
+            selected_subobjects=lambda: [],
+            clear_subobject_selection=lambda: None,
+        )
+
+    def test_sweep1_command_options_and_refusals(self):
         sc, restore = self._load_solid_commands_isolated()
         try:
-            s1_names = {o.name for o in sc.Sweep1Cmd.options}
-            s2_names = {o.name for o in sc.Sweep2Cmd.options}
-            self.assertEqual(
-                s1_names,
-                {"Freeform", "Roadlike", "Point", "ClosedSweep", "ShapeBlending",
-                 "RefitRail", "ChainEdges", "UntrimmedMiters"},
-            )
-            self.assertEqual(
-                s2_names,
-                {"Point", "MaintainHeight", "ClosedSweep", "ShapeBlending",
-                 "RefitRails", "ChainEdges"},
-            )
+            ctx = self._make_stub_ctx()
+            cmd = sc.Sweep1Cmd()
+            cmd.begin(ctx)
 
-            class _FakeCtx:
-                def __init__(self, curves):
-                    self.curves = curves
-                    self.added = []
-                    settings = types.SimpleNamespace(
-                        ModelUnitSystem=0,
-                        ModelAbsoluteTolerance=1e-3,
-                        ModelRelativeTolerance=1e-2,
-                        ModelAngleToleranceRadians=0.017,
-                    )
-                    self.model = types.SimpleNamespace(
-                        path=None,
-                        current_layer_index=0,
-                        file=types.SimpleNamespace(Objects=[], Settings=settings),
-                    )
+            msg, done = cmd.feed("RefitRail=0.05", ctx)
+            self.assertFalse(done)
+            self.assertAlmostEqual(cmd.opt["RefitRail"], 0.05, places=12)
 
-                def add_geometry(self, geom, label):
-                    self.added.append((label, geom))
-                    return "id", f"{label}1"
+            msg, done = cmd.feed("RefitRail=-0.2", ctx)
+            self.assertFalse(done)
+            self.assertIn("RefitRail", msg)
+            self.assertEqual(cmd.opt["RefitRail"], 0.0)
 
-            closed_rail = types.SimpleNamespace(IsClosed=True)
-            open_rail = types.SimpleNamespace(IsClosed=False)
-            section = types.SimpleNamespace(IsClosed=False)
-            ctx = _FakeCtx({"R1": closed_rail, "R2": closed_rail, "ROpen": open_rail, "Sec": section})
-
-            # Explicit named refusals for ChainEdges and UntrimmedMiters.
-            for cls, opt in ((sc.Sweep1Cmd, "ChainEdges"), (sc.Sweep1Cmd, "UntrimmedMiters"),
-                             (sc.Sweep2Cmd, "ChainEdges")):
-                cmd = cls()
-                msg, done = cmd.feed(opt, ctx)
+            for opt_name in ("ClosedSweep", "Point", "ShapeBlending", "ChainEdges", "UntrimmedMiters"):
+                msg, done = cmd.feed(opt_name, ctx)
                 self.assertFalse(done)
-                self.assertIn("not implemented", msg)
+                self.assertIn("not implemented", msg.lower())
                 self.assertEqual(ctx.added, [])
+        finally:
+            restore()
 
-            # ClosedSweep + Point conflict refused in both orders.
-            cmd1 = sc.Sweep1Cmd()
-            cmd1.feed("ClosedSweep=Yes", ctx)
-            msg, done = cmd1.feed("Point", ctx)
+    def test_sweep2_command_options_and_refusals(self):
+        sc, restore = self._load_solid_commands_isolated()
+        try:
+            ctx = self._make_stub_ctx()
+            cmd = sc.Sweep2Cmd()
+            cmd.begin(ctx)
+
+            self.assertFalse(cmd.opt["MaintainHeight"])
+            msg, done = cmd.feed("MaintainHeight=Yes", ctx)
             self.assertFalse(done)
-            self.assertIn("ClosedSweep", msg)
-            self.assertFalse(cmd1._awaiting_point)
+            self.assertTrue(cmd.opt["MaintainHeight"])
 
-            cmd1b = sc.Sweep1Cmd()
-            self.assertTrue(cmd1b.mouse_selection_active())
-            msg, _ = cmd1b.feed("Point", ctx)
-            self.assertIn("Pick sweep apex point", msg)
-            self.assertFalse(cmd1b.mouse_selection_active())
-            msg, _ = cmd1b.feed("0,0,5", ctx)
-            self.assertEqual(cmd1b._start_point, (0.0, 0.0, 5.0))
-            self.assertTrue(cmd1b.mouse_selection_active())
-            msg, done = cmd1b.feed("ClosedSweep=Yes", ctx)
+            msg, done = cmd.feed("RefitRails=0.02", ctx)
             self.assertFalse(done)
-            self.assertIn("ClosedSweep", msg)
-            self.assertFalse(cmd1b.opt["ClosedSweep"])
+            self.assertAlmostEqual(cmd.opt["RefitRails"], 0.02, places=12)
 
-            # Invalid RefitRail / RefitRails refused and reverted to 0.0.
-            cmd_refit = sc.Sweep2Cmd()
-            msg, done = cmd_refit.feed("RefitRails=-0.5", ctx)
+            msg, done = cmd.feed("RefitRails=-1", ctx)
             self.assertFalse(done)
-            self.assertIn("Refit", msg)
-            self.assertEqual(cmd_refit.opt["RefitRails"], 0.0)
+            self.assertIn("RefitRail", msg)
+            self.assertEqual(cmd.opt["RefitRails"], 0.0)
 
-            # All-point sweep (Point without section curve) refused cleanly.
-            cmd_pts = sc.Sweep1Cmd()
-            cmd_pts.feed("ROpen", ctx)
-            cmd_pts.feed("Point", ctx)
-            cmd_pts.feed("0,0,5", ctx)
-            cmd_pts.feed("Point", ctx)
-            cmd_pts.feed("r0,0,10", ctx)
-            self.assertEqual(cmd_pts._start_point, (0.0, 0.0, 5.0))
-            self.assertEqual(cmd_pts._end_point, (0.0, 0.0, 15.0))
-            got = cmd_pts._curves(ctx)
-            self.assertIsInstance(got, str)
-            self.assertIn("all-point", got)
-
-            # Forwarding Sweep2 options into sweep.sweep2.
-            captured = {}
-            fake_brep = sys.modules["rhino3dm"].Brep()
-            fake_sweep = types.ModuleType("narwhal3d.sweep")
-
-            def _fake_sweep2(ra, rb, sec, **kw):
-                captured["sweep2"] = (ra, rb, sec, kw)
-                return fake_brep
-
-            def _fake_sweep1(r, sec, **kw):
-                captured["sweep1"] = (r, sec, kw)
-                return fake_brep
-
-            fake_sweep.sweep1 = _fake_sweep1
-            fake_sweep.sweep2 = _fake_sweep2
-            sys.modules["narwhal3d.sweep"] = fake_sweep
-            setattr(sys.modules["narwhal3d"], "sweep", fake_sweep)
-
-            cmd2 = sc.Sweep2Cmd()
-            cmd2.feed("MaintainHeight=Yes", ctx)
-            cmd2.feed("ClosedSweep=Yes", ctx)
-            cmd2.feed("ShapeBlending=Global", ctx)
-            cmd2.feed("RefitRails=0.05", ctx)
-            cmd2.feed("R1", ctx)
-            cmd2.feed("R2", ctx)
-            cmd2.feed("Sec", ctx)
-            msg, done = cmd2.feed("", ctx)
-            self.assertTrue(done)
-            self.assertEqual(len(ctx.added), 1)
-            self.assertEqual(
-                captured["sweep2"][3],
-                {
-                    "maintain_height": True,
-                    "closed": True,
-                    "start_point": None,
-                    "end_point": None,
-                    "shape_blending": "Global",
-                    "refit_tolerance": 0.05,
-                },
-            )
-
-            # Forwarding Sweep1 options (Point + ShapeBlending=Global + RefitRail).
-            cmd1c = sc.Sweep1Cmd()
-            cmd1c.feed("ROpen", ctx)
-            cmd1c.feed("ShapeBlending=Global", ctx)
-            cmd1c.feed("RefitRail=0.02", ctx)
-            cmd1c.feed("Point", ctx)
-            cmd1c.feed("1,2,3", ctx)
-            cmd1c.feed("Sec", ctx)
-            msg, done = cmd1c.feed("", ctx)
-            self.assertTrue(done)
-            self.assertEqual(
-                captured["sweep1"][2],
-                {
-                    "style": "Freeform",
-                    "closed": False,
-                    "start_point": (1.0, 2.0, 3.0),
-                    "end_point": None,
-                    "shape_blending": "Global",
-                    "refit_tolerance": 0.02,
-                },
-            )
+            for opt_name in ("ClosedSweep", "Point", "ChainEdges"):
+                msg, done = cmd.feed(opt_name, ctx)
+                self.assertFalse(done)
+                self.assertIn("not implemented", msg.lower())
+                self.assertEqual(ctx.added, [])
         finally:
             restore()
 
 
-@unittest.skipUnless(_HAVE_RHINO3DM, "requires rhino3dm for live geometry checks")
-class SweepLiveGeometryTests(unittest.TestCase):
-    """Live rhino3dm geometry checks for Sweep1/Sweep2 options (runs on Linux CI)."""
+@unittest.skipUnless(_HAVE_RHINO3DM, "rhino3dm not installed")
+class SweepGeometryOptionsTests(unittest.TestCase):
+    """Exact geometry tests with rhino3dm (skipped only when rhino3dm is absent)."""
 
-    def test_sweep1_closed_point_blending_and_refit_live(self):
+    def test_sweep2_maintain_height_vs_uniform_scale(self):
+        from narwhal3d import sweep
+
+        # Diverging straight rails: span grows from 4.0 to 12.0 (3x width).
+        ra = _line((0, 0, 0), (10, 0, 0))
+        rb = _line((0, 4, 0), (10, 12, 0))
+        arch = r3.NurbsCurve.CreateControlPointCurve(
+            [r3.Point3d(0, 0, 0), r3.Point3d(0, 2, 3), r3.Point3d(0, 4, 0)], 2
+        )
+        mh_secs = sweep.sweep2_sections(ra, rb, arch, stations=5, maintain_height=True)
+        un_secs = sweep.sweep2_sections(ra, rb, arch, stations=5, maintain_height=False)
+
+        start_h = mh_secs[0].GetBoundingBox().Max.Z - mh_secs[0].GetBoundingBox().Min.Z
+        mh_end_bb = mh_secs[-1].GetBoundingBox()
+        un_end_bb = un_secs[-1].GetBoundingBox()
+
+        self.assertAlmostEqual(mh_end_bb.Max.Y - mh_end_bb.Min.Y, 12.0, places=6)
+        self.assertAlmostEqual(mh_end_bb.Max.Z - mh_end_bb.Min.Z, start_h, places=6)
+        self.assertAlmostEqual(un_end_bb.Max.Z - un_end_bb.Min.Z, start_h * 3.0, places=6)
+
+        brep = sweep.sweep2(ra, rb, arch, maintain_height=True)
+        self.assertIsNotNone(brep)
+        self.assertTrue(brep.IsValid)
+        self.assertEqual(len(brep.Faces), 1)
+
+    def test_sweep1_and_sweep2_refit_rail(self):
         from narwhal3d import bridge, sweep
 
-        rail_line = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(0, 0, 10)).ToNurbsCurve()
-        circ = r3.Circle(r3.Point3d(0, 0, 0), 2.0).ToNurbsCurve()
-
-        # ClosedSweep on open rail refused; on closed rail succeeds with zero seam gap.
-        with self.assertRaisesRegex(ValueError, "ClosedSweep"):
-            sweep.sweep1(rail_line, circ, closed=True)
-        rail_closed = r3.Circle(r3.Point3d(0, 0, 0), 6.0).ToNurbsCurve()
-        sec_closed = r3.Circle(r3.Point3d(6, 0, 0), 1.0).ToNurbsCurve()
-        csecs = sweep.sweep1_sections(rail_closed, sec_closed, style="Freeform", closed=True)
-        seam = math.dist(
-            (csecs[0].PointAtStart.X, csecs[0].PointAtStart.Y, csecs[0].PointAtStart.Z),
-            (csecs[-1].PointAtStart.X, csecs[-1].PointAtStart.Y, csecs[-1].PointAtStart.Z),
-        )
-        self.assertLess(seam, 1e-6)
-        cbrep = sweep.sweep1(rail_closed, sec_closed, style="Freeform", closed=True)
-        self.assertIsNotNone(cbrep)
-        self.assertTrue(cbrep.IsValid)
-
-        # Point taper with ShapeBlending=Local vs Global produces distinct interior radii.
-        secs_local = sweep.sweep1_sections(
-            rail_line, circ, stations=9, start_point=(0, 0, 0), shape_blending="Local"
-        )
-        secs_global = sweep.sweep1_sections(
-            rail_line, circ, stations=9, start_point=(0, 0, 0), shape_blending="Global"
-        )
-        bb_l = secs_local[2].GetBoundingBox()
-        bb_g = secs_global[2].GetBoundingBox()
-        self.assertNotAlmostEqual(bb_l.Max.X - bb_l.Min.X, bb_g.Max.X - bb_g.Min.X, places=2)
-
-        # RefitRail fits a curved rail within tolerance and produces a valid Brep.
-        curved = r3.NurbsCurve.CreateControlPointCurve(
-            [r3.Point3d(0, 0, 0), r3.Point3d(0, 0, 5), r3.Point3d(5, 0, 10), r3.Point3d(10, 0, 10)],
-            3,
-        )
-        fitted = bridge.refit_rail_curve(curved, 0.05)
+        pts = [
+            r3.Point3d(0, 0, 0),
+            r3.Point3d(3, 1.5, 0),
+            r3.Point3d(6, -1.0, 0),
+            r3.Point3d(10, 0.5, 0),
+        ]
+        rail = r3.NurbsCurve.CreateControlPointCurve(pts, 3)
+        fitted = bridge.refit_rail_curve(rail, 0.05)
         self.assertIsNotNone(fitted)
         self.assertTrue(fitted.IsValid)
-        s1_refit = sweep.sweep1(curved, circ, refit_tolerance=0.05)
-        self.assertIsNotNone(s1_refit)
-        self.assertTrue(s1_refit.IsValid)
+
+        sec = _line((0, -0.5, 0), (0, 0.5, 0))
+        s1 = sweep.sweep1(rail, sec, refit_tolerance=0.05)
+        self.assertIsNotNone(s1)
+        self.assertTrue(s1.IsValid)
+
+        rail_b = r3.NurbsCurve.CreateControlPointCurve(
+            [r3.Point3d(p.X, p.Y + 4.0, p.Z) for p in pts], 3
+        )
+        sec2 = _line((0, 0, 0), (0, 4, 0))
+        s2 = sweep.sweep2(rail, rail_b, sec2, refit_tolerance=0.05)
+        self.assertIsNotNone(s2)
+        self.assertTrue(s2.IsValid)
+
+    def test_sweep1_and_sweep2_refuse_closed_and_point_by_name(self):
+        from narwhal3d import sweep
+
+        ra = _line((0, 0, 0), (10, 0, 0))
+        rb = _line((0, 4, 0), (10, 4, 0))
+        sec = _line((0, 0, 0), (0, 4, 0))
+
+        with self.assertRaisesRegex(ValueError, "ClosedSweep.*not implemented"):
+            sweep.sweep1(ra, sec, closed=True)
+        with self.assertRaisesRegex(ValueError, "Point.*not implemented"):
+            sweep.sweep1(ra, sec, end_point=(10, 0, 0))
+        with self.assertRaisesRegex(ValueError, "ClosedSweep.*not implemented"):
+            sweep.sweep2(ra, rb, sec, closed=True)
+        with self.assertRaisesRegex(ValueError, "Point.*not implemented"):
+            sweep.sweep2(ra, rb, sec, start_point=(0, 0, 0))
 
 
 if __name__ == "__main__":

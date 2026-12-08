@@ -6257,30 +6257,22 @@ def sweep1_freeform_from_sources(rail, sections, *, source_ids, resolve_sources,
 def refit_rail_curve(rail, tolerance):
     """Refit a sweep rail curve to a cubic NURBS curve within ``tolerance``.
 
-    OURS: uses Rust ``native_sweep_options.refit_initial_point_count`` for the
-    initial control-point budget and Rust-backed ``rebuild.rebuild_curve`` until
-    measured deviation is within ``tolerance`` (doubling up to 128 points).
-    Refuses explicitly if ``tolerance`` is invalid or cannot be met.
+    Python owns only host rhino3dm glue (measuring arc length and invoking
+    ``rebuild.rebuild_curve``). Initial point budget, convergence checks,
+    doubling progression, and cap refusal live in Rust (``native_sweep_options``).
     """
     from . import arclength, native_sweep_options, rebuild
 
     tol = float(tolerance)
     rail_len = float(arclength.length_of(rail))
     pts = native_sweep_options.refit_initial_point_count(rail_len, tol)
-    last_dev = None
-    while pts <= 128:
+    while True:
         fitted, report = rebuild.rebuild_curve(rail, pts, degree=3)
         dev = float(report.get("deviation", math.inf))
-        last_dev = dev
-        if math.isfinite(dev) and dev <= tol:
+        next_pts = native_sweep_options.refit_step(pts, dev, tol)
+        if next_pts == 0:
             return fitted
-        if pts == 128:
-            break
-        pts = min(128, pts * 2)
-    raise ValueError(
-        f"RefitRail could not fit rail within tolerance {tol:g} "
-        f"(achieved deviation {last_dev})"
-    )
+        pts = next_pts
 
 
 def record_exact_recipe(geom, tolerance=1e-6):
