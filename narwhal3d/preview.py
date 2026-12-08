@@ -1656,14 +1656,7 @@ def preview_conic(args, cursor, plane, cmd=None):
                 points[2],
                 through_point=tuple(cursor),
             )
-            weight = weights[1]
-            curve = []
-            for index in range(65):
-                t = index / 64.0
-                s = 1.0 - t
-                divisor = s * s + 2.0 * weight * s * t + t * t
-                curve.append(tuple((s * s * p0[k] + 2.0 * weight * s * t * p1[k]
-                                    + t * t * p2[k]) / divisor for k in range(3)))
+            curve = native_conic_modes.sample_conic(p0, p1, p2, weights[1], segments=64)
             return [[p0, p1, p2], curve]
         except (ValueError, native_conic_modes.NativeConicModesError):
             try:

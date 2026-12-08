@@ -251,6 +251,25 @@ finally:
 check(missing_failed, "missing/empty NARWHAL_PURE_CORE raises NativeConicModesError (no Python fallback)")
 check(native_conic_modes.native_calls() > calls_before, "native pure_core solver was invoked")
 
+# Direct Rust conic preview sampler verification (exact quarter circle, w = sqrt(2)/2)
+sample_calls_before = native_conic_modes.native_sample_calls()
+w_q = math.sqrt(0.5)
+q_pts = native_conic_modes.sample_conic((1.0, 0.0, 0.0), (1.0, 1.0, 0.0), (0.0, 1.0, 0.0), w_q, segments=64)
+check(
+    len(q_pts) == 65
+    and math.dist(q_pts[0], (1.0, 0.0, 0.0)) < 1e-15
+    and math.dist(q_pts[64], (0.0, 1.0, 0.0)) < 1e-15
+    and math.dist(q_pts[32], (w_q, w_q, 0.0)) < 1e-12
+    and all(abs(math.hypot(p[0], p[1]) - 1.0) < 1e-12 for p in q_pts)
+    and native_conic_modes.native_sample_calls() > sample_calls_before,
+    "DLL sample_conic evaluates exact 65-point quarter circle in Rust",
+)
+check(
+    _raises_value_error(lambda: native_conic_modes.sample_conic((0, 0, 0), (1, 0, 0), (1, 1, 0), 0.0, 64))
+    and _raises_value_error(lambda: native_conic_modes.sample_conic((0, 0, 0), (1, 0, 0), (1, 1, 0), 1.0, 0)),
+    "DLL sample_conic refuses non-positive weight and zero segments",
+)
+
 # ---------------------------------------------------------------------------
 # 2. Command & preview integration tests (real rhino3dm if installed, else isolated mocks)
 # ---------------------------------------------------------------------------
@@ -327,15 +346,92 @@ if HAS_RHINO3DM:
         "real rhino3dm Conic end-Tangent constrains end tangent (< 1e-9 rad)",
     )
 
+    # Curved reference test: circle of radius 5 centered at (0,0,0), start picked near (0.2, 5.3, 0).
+    # Independently derived literal values:
+    #   r = sqrt(0.2^2 + 5.3^2) = sqrt(28.13) = 5.303772242470448
+    #   start = (5*0.2/r, 5*5.3/r, 0) = (0.18854504950126014, 4.996443811783394, 0.0)
+    #   unit radius = (0.03770900990025203, 0.9992887623566786, 0.0)
+    #   unit tangent (CCW, perpendicular to radius) = (-0.9992887623566786, 0.03770900990025203, 0.0)
+    _circle_exp_start = (0.18854504950126014, 4.996443811783394, 0.0)
+    _circle_exp_rad = (0.03770900990025203, 0.9992887623566786, 0.0)
+    _circle_exp_tan = (-0.9992887623566786, 0.03770900990025203, 0.0)
+    circle_ref = r3.Circle(r3.Point3d(0, 0, 0), 5.0).ToNurbsCurve()
+    ctx, cmd, msg, done = _run_real(circle_ref, ["Tangent", "0.2,5.3,0", "-5,8,0", "-5,5,0", "0.6"])
+    c = ctx.made[0] if ctx.made else None
+    t0 = c.TangentAt(c.Domain.T0) if c else None
+    p0_pt = (c.PointAtStart.X, c.PointAtStart.Y, c.PointAtStart.Z) if c else None
+    check(
+        done and c is not None and c.Degree == 2 and c.IsRational and len(c.Points) == 3
+        and math.dist(p0_pt, _circle_exp_start) < 1e-6
+        and _norm(_cross((t0.X, t0.Y, t0.Z), _circle_exp_tan)) < 1e-6
+        and abs(_dot((t0.X, t0.Y, t0.Z), _circle_exp_rad)) < 1e-6
+        and abs(c.Points[1].W - 1.5) < 1e-12,
+        "real rhino3dm Conic Tangent on r=5 circle at (0.2,5.3) matches literal start, tangent perp to radius, and Rust weight",
+    )
+
+    ctx, cmd, msg, done = _run_real(circle_ref, ["Perpendicular", "0.2,5.3,0", "4,10,0", "4,8,0", "0.5"])
+    c = ctx.made[0] if ctx.made else None
+    t0 = c.TangentAt(c.Domain.T0) if c else None
+    p0_pt = (c.PointAtStart.X, c.PointAtStart.Y, c.PointAtStart.Z) if c else None
+    check(
+        done and c is not None
+        and math.dist(p0_pt, _circle_exp_start) < 1e-6
+        and _norm(_cross((t0.X, t0.Y, t0.Z), _circle_exp_rad)) < 1e-6,
+        "real rhino3dm Conic Perpendicular on r=5 circle at (0.2,5.3) matches literal start and radial tangent",
+    )
+
+    # Hidden curve must be skipped / refused
+    ctx_hid = _RealCtx()
+    ctx_hid.model.add_object(r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(4, 0, 0)), "HiddenRef", 0)
+    ctx_hid.model.file.Objects[0].Attributes.Mode = r3.ObjectMode.Hidden
+    cmd_hid = commands.ConicCmd()
+    cmd_hid.begin(ctx_hid)
+    cmd_hid.feed("Tangent", ctx_hid)
+    msg_hid, done_hid = cmd_hid.feed("0,0,0", ctx_hid)
+    check(
+        not done_hid and not ctx_hid.made and cmd_hid.step_index == 0
+        and "no visible curve" in msg_hid.lower(),
+        "real rhino3dm Conic Tangent skips hidden curves and refuses by name",
+    )
+
+    # Out-of-tolerance curve at (1000,1000) with pick at (0,0) must be refused
+    far_ref = r3.LineCurve(r3.Point3d(1000, 1000, 0), r3.Point3d(1004, 1000, 0))
+    ctx, cmd, msg, done = _run_real(far_ref, ["Tangent", "0,0,0"])
+    check(
+        not done and not ctx.made and cmd.step_index == 0
+        and "pick tolerance" in msg.lower(),
+        "real rhino3dm Conic Tangent refuses curve at (1000,1000) when picking at (0,0)",
+    )
+
     # No curve in document refuses immediately at the curve pick and re-prompts
     ctx, cmd, msg, done = _run_real(None, ["Tangent", "0,0,0"])
-    check(not done and not ctx.made and cmd.step_index == 0 and "select a curve" in msg.lower(),
+    check(not done and not ctx.made and cmd.step_index == 0 and "no visible curve" in msg.lower(),
           "real rhino3dm Conic Tangent refuses immediately when document has no curve")
 
     # SubCrv remains refused
     ctx, cmd, msg, done = _run_real(ref, ["SubCrv"])
     check(not done and not ctx.made and "not implemented yet" in msg,
           "real rhino3dm Conic SubCrv remains explicitly refused")
+
+    # Real rhino3dm constrained preview samples in Rust
+    from narwhal3d import native_conic_modes as pkg_native_conic_modes
+    sc_before = pkg_native_conic_modes.native_sample_calls()
+    cmd_pv = commands.ConicCmd()
+    cmd_pv._constraint_mode = "Perpendicular"
+    cmd_pv._constraint_end = "start"
+    cmd_pv._resolved_constraint = ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0))
+    rows_pv = preview.preview_conic(
+        [(0.0, 0.0, 0.0), (2.0, 2.0, 0.0), (1.0, 2.0, 0.0)],
+        (0.5, 1.5, 0.0),
+        model.NarwhalModel().cplane,
+        cmd=cmd_pv,
+    )
+    check(
+        len(rows_pv) == 2 and len(rows_pv[1]) == 65
+        and math.dist(rows_pv[1][32], (0.5, 1.5, 0.0)) < 1e-10
+        and pkg_native_conic_modes.native_sample_calls() > sc_before,
+        "real rhino3dm preview_conic samples constrained curve in Rust",
+    )
 else:
     # Isolated mock-command + preview verification on hosts without rhino3dm (e.g. Windows).
     # Snapshot both sys.modules AND narwhal3d package attributes so zero state leaks.
@@ -361,14 +457,57 @@ else:
                 self.Knots = [0.0] * (order + cv_count - 2)
                 self.IsValid = True
 
-        class _StubLineCurve:
+        class _StubCurve:
+            pass
+
+        class _StubLineCurve(_StubCurve):
             def __init__(self, a, b):
                 self.a = tuple(float(c) for c in a)
                 self.b = tuple(float(c) for c in b)
+                self.Domain = types.SimpleNamespace(T0=0.0, T1=1.0)
+
+            def PointAt(self, t):
+                return types.SimpleNamespace(
+                    X=self.a[0] + t * (self.b[0] - self.a[0]),
+                    Y=self.a[1] + t * (self.b[1] - self.a[1]),
+                    Z=self.a[2] + t * (self.b[2] - self.a[2]),
+                )
 
             def TangentAt(self, _t):
                 d = _unit(_sub(self.b, self.a))
                 return types.SimpleNamespace(X=d[0], Y=d[1], Z=d[2])
+
+            def GetBoundingBox(self):
+                lo = tuple(min(self.a[i], self.b[i]) for i in range(3))
+                hi = tuple(max(self.a[i], self.b[i]) for i in range(3))
+                return types.SimpleNamespace(
+                    Min=types.SimpleNamespace(X=lo[0], Y=lo[1], Z=lo[2]),
+                    Max=types.SimpleNamespace(X=hi[0], Y=hi[1], Z=hi[2]),
+                )
+
+        class _StubCircleCurve(_StubCurve):
+            def __init__(self, center, radius):
+                self.center = tuple(float(c) for c in center)
+                self.radius = float(radius)
+                self.Domain = types.SimpleNamespace(T0=0.0, T1=2.0 * math.pi)
+
+            def PointAt(self, t):
+                return types.SimpleNamespace(
+                    X=self.center[0] + self.radius * math.cos(t),
+                    Y=self.center[1] + self.radius * math.sin(t),
+                    Z=self.center[2],
+                )
+
+            def TangentAt(self, t):
+                return types.SimpleNamespace(X=-math.sin(t), Y=math.cos(t), Z=0.0)
+
+            def GetBoundingBox(self):
+                cx, cy, cz = self.center
+                r = self.radius
+                return types.SimpleNamespace(
+                    Min=types.SimpleNamespace(X=cx - r, Y=cy - r, Z=cz),
+                    Max=types.SimpleNamespace(X=cx + r, Y=cy + r, Z=cz),
+                )
 
         class _StubEnumMeta(type):
             def __getattr__(cls, name):
@@ -377,10 +516,11 @@ else:
                 return f"{cls.__name__}.{name}"
 
         class _R3Stub(types.ModuleType):
-            Curve = _StubLineCurve
+            Curve = _StubCurve
             Point4d = _StubPoint4d
             NurbsCurve = _StubNurbsCurve
             UnitSystem = types.SimpleNamespace(Millimeters=2)
+            ObjectMode = types.SimpleNamespace(Normal=0, Hidden=1, Locked=2)
 
             def __getattr__(self, name):
                 if name.startswith("__"):
@@ -396,8 +536,20 @@ else:
         import narwhal3d.nearest as nearest_mod
         import narwhal3d.preview as preview_mod
 
-        # Patch closest_point_on_curve / distance_to_curve for _StubLineCurve
+        # Patch closest_point_on_curve / distance_to_curve for stub curves
         def _stub_closest(curve, pt):
+            if isinstance(curve, _StubCircleCurve):
+                dx = pt[0] - curve.center[0]
+                dy = pt[1] - curve.center[1]
+                t = math.atan2(dy, dx)
+                if t < 0.0:
+                    t += 2.0 * math.pi
+                p = (
+                    curve.center[0] + curve.radius * math.cos(t),
+                    curve.center[1] + curve.radius * math.sin(t),
+                    curve.center[2],
+                )
+                return types.SimpleNamespace(point=p, t=t, distance=math.dist(p, pt))
             ab = _sub(curve.b, curve.a)
             denom = _dot(ab, ab)
             t = max(0.0, min(1.0, _dot(_sub(pt, curve.a), ab) / denom)) if denom > 0 else 0.0
@@ -414,7 +566,13 @@ else:
 
         class _MockCtx:
             def __init__(self, curves):
-                objs = [types.SimpleNamespace(Geometry=g) for g in curves]
+                objs = []
+                for item in curves:
+                    if isinstance(item, tuple):
+                        g, attrs = item
+                    else:
+                        g, attrs = item, types.SimpleNamespace(Mode=0, Visible=True)
+                    objs.append(types.SimpleNamespace(Geometry=g, Attributes=attrs))
                 self.model = _MockModel(objs, cplane_mod.WORLD_TOP)
                 self.made = []
 
@@ -480,9 +638,77 @@ else:
             end_tan_ok = False
         check(done and end_tan_ok, "ConicCmd end-Tangent constrains end tangent (< 1e-9 rad)")
 
+        # Curved reference test: circle of radius 5 centered at (0,0,0), start picked near (0.2, 5.3, 0).
+        # Literal expected values derived independently from circle geometry:
+        #   r = sqrt(0.2^2 + 5.3^2) = 5.303772242470448
+        #   start = (0.18854504950126014, 4.996443811783394, 0.0)
+        #   unit radius = (0.03770900990025203, 0.9992887623566786, 0.0)
+        #   unit tangent = (-0.9992887623566786, 0.03770900990025203, 0.0)
+        _circle_exp_start = (0.18854504950126014, 4.996443811783394, 0.0)
+        _circle_exp_rad = (0.03770900990025203, 0.9992887623566786, 0.0)
+        _circle_exp_tan = (-0.9992887623566786, 0.03770900990025203, 0.0)
+        circle_ref = _StubCircleCurve((0, 0, 0), 5.0)
+        ctx, cmd, msg, done = _run_mock([circle_ref], ["Tangent", "0.2,5.3,0", "-5,8,0", "-5,5,0", "0.6"])
+        c = ctx.made[0] if ctx.made else None
+        if c is not None:
+            p0 = (c.Points[0].X / c.Points[0].W, c.Points[0].Y / c.Points[0].W, c.Points[0].Z / c.Points[0].W)
+            p1 = (c.Points[1].X / c.Points[1].W, c.Points[1].Y / c.Points[1].W, c.Points[1].Z / c.Points[1].W)
+            t0 = _unit(_sub(p1, p0))
+            circle_tan_ok = (
+                math.dist(p0, _circle_exp_start) < 1e-10
+                and _norm(_cross(t0, _circle_exp_tan)) < 1e-9
+                and abs(_dot(t0, _circle_exp_rad)) < 1e-9
+                and abs(c.Points[1].W - 1.5) < 1e-12
+            )
+        else:
+            circle_tan_ok = False
+        check(
+            done and circle_tan_ok,
+            "ConicCmd Tangent on r=5 circle at (0.2,5.3) matches literal start, tangent perp to radius, and Rust weight",
+        )
+
+        ctx, cmd, msg, done = _run_mock([circle_ref], ["Perpendicular", "0.2,5.3,0", "4,10,0", "4,8,0", "0.5"])
+        c = ctx.made[0] if ctx.made else None
+        if c is not None:
+            p0 = (c.Points[0].X / c.Points[0].W, c.Points[0].Y / c.Points[0].W, c.Points[0].Z / c.Points[0].W)
+            p1 = (c.Points[1].X / c.Points[1].W, c.Points[1].Y / c.Points[1].W, c.Points[1].Z / c.Points[1].W)
+            t0 = _unit(_sub(p1, p0))
+            circle_perp_ok = (
+                math.dist(p0, _circle_exp_start) < 1e-10
+                and _norm(_cross(t0, _circle_exp_rad)) < 1e-9
+            )
+        else:
+            circle_perp_ok = False
+        check(
+            done and circle_perp_ok,
+            "ConicCmd Perpendicular on r=5 circle at (0.2,5.3) matches literal start and radial tangent",
+        )
+
+        # Hidden curves (ObjectMode.Hidden or Visible=False) must be skipped and refused
+        hidden_mode_ref = (ref, types.SimpleNamespace(Mode=1, Visible=True))
+        ctx, cmd, msg, done = _run_mock([hidden_mode_ref], ["Tangent", "0,0,0"])
+        check(
+            not done and not ctx.made and cmd.step_index == 0 and "no visible curve" in msg.lower(),
+            "ConicCmd Tangent skips ObjectMode.Hidden curve and refuses by name",
+        )
+        hidden_vis_ref = (ref, types.SimpleNamespace(Mode=0, Visible=False))
+        ctx, cmd, msg, done = _run_mock([hidden_vis_ref], ["Tangent", "0,0,0"])
+        check(
+            not done and not ctx.made and cmd.step_index == 0 and "no visible curve" in msg.lower(),
+            "ConicCmd Tangent skips Visible=False curve and refuses by name",
+        )
+
+        # Out-of-tolerance curve at (1000,1000) when picking at (0,0) must be refused
+        far_ref = _StubLineCurve((1000, 1000, 0), (1004, 1000, 0))
+        ctx, cmd, msg, done = _run_mock([far_ref], ["Tangent", "0,0,0"])
+        check(
+            not done and not ctx.made and cmd.step_index == 0 and "pick tolerance" in msg.lower(),
+            "ConicCmd Tangent refuses curve at (1000,1000) when picking at (0,0)",
+        )
+
         # No curve in document refuses immediately at the curve pick and re-prompts
         ctx, cmd, msg, done = _run_mock([], ["Tangent", "0,0,0"])
-        check(not done and not ctx.made and cmd.step_index == 0 and "select a curve" in msg.lower(),
+        check(not done and not ctx.made and cmd.step_index == 0 and "no visible curve" in msg.lower(),
               "ConicCmd Tangent refuses immediately when no curve is in the document")
 
         # SubCrv remains refused
@@ -512,7 +738,9 @@ else:
             "preview_conic Tangent snaps apex onto start tangent ray",
         )
 
-        # Live preview at through-point step produces 65-point rational curve through cursor
+        # Live preview at through-point step samples 65-point rational curve in Rust
+        import narwhal3d.native_conic_modes as pkg_native_conic_modes
+        sc_before = pkg_native_conic_modes.native_sample_calls()
         perp_cmd = _MockCmd(
             "Perpendicular", "start", ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0))
         )
@@ -526,8 +754,9 @@ else:
             len(rows_curve) == 2
             and len(rows_curve[1]) == 65
             and math.dist(rows_curve[0][1], (0.0, 2.0, 0.0)) < 1e-12
-            and math.dist(rows_curve[1][32], (0.5, 1.5, 0.0)) < 1e-10,
-            "preview_conic Perpendicular renders exact 65-sample rational curve through cursor",
+            and math.dist(rows_curve[1][32], (0.5, 1.5, 0.0)) < 1e-10
+            and pkg_native_conic_modes.native_sample_calls() > sc_before,
+            "preview_conic Perpendicular samples exact 65-point rational curve in Rust",
         )
     finally:
         for k in list(sys.modules.keys()):

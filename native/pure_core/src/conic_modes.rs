@@ -34,6 +34,7 @@ const EPS_PARALLEL_DENOM: f64 = 1e-16;
 const EPS_PLANE_TOL: f64 = 1e-8;
 const EPS_BARY_DET: f64 = 1e-14;
 const EPS_APEX_PARAM: f64 = 1e-9;
+const MAX_SAMPLE_SEGMENTS: usize = 100_000;
 
 /// Exact rational quadratic Bezier conic `(P0, P1, P2)` with weights `(1, w, 1)`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -327,19 +328,120 @@ pub fn solve_conic_mode(
     })
 }
 
-/// Evaluate a rational quadratic Bezier conic `(p0, p1, p2)` with weights `(1, w, 1)`.
-#[cfg(test)]
-fn eval_conic(sol: &ConicModeSolution, t: f64) -> [f64; 3] {
+/// Evaluate a rational quadratic Bezier conic `(p0, p1, p2)` with weights `(1, weight, 1)`.
+#[inline]
+pub fn eval_rational_quadratic(
+    p0: [f64; 3],
+    p1: [f64; 3],
+    p2: [f64; 3],
+    weight: f64,
+    t: f64,
+) -> [f64; 3] {
     let s = 1.0 - t;
-    let w0 = s * s * sol.weights[0];
-    let w1 = 2.0 * s * t * sol.weights[1];
-    let w2 = t * t * sol.weights[2];
+    let w0 = s * s;
+    let w1 = 2.0 * s * t * weight;
+    let w2 = t * t;
     let denom = w0 + w1 + w2;
     [
-        (w0 * sol.p0[0] + w1 * sol.p1[0] + w2 * sol.p2[0]) / denom,
-        (w0 * sol.p0[1] + w1 * sol.p1[1] + w2 * sol.p2[1]) / denom,
-        (w0 * sol.p0[2] + w1 * sol.p1[2] + w2 * sol.p2[2]) / denom,
+        (w0 * p0[0] + w1 * p1[0] + w2 * p2[0]) / denom,
+        (w0 * p0[1] + w1 * p1[1] + w2 * p2[1]) / denom,
+        (w0 * p0[2] + w1 * p1[2] + w2 * p2[2]) / denom,
     ]
+}
+
+/// Sample a rational quadratic Bezier conic `(p0, p1, p2)` with weights `(1, weight, 1)`
+/// into `segments + 1` uniform-parameter display points for live preview.
+pub fn sample_rational_quadratic(
+    p0: [f64; 3],
+    p1: [f64; 3],
+    p2: [f64; 3],
+    weight: f64,
+    segments: usize,
+) -> Result<Vec<[f64; 3]>, ConicModeError> {
+    if !is_finite_vec(p0)
+        || !is_finite_vec(p1)
+        || !is_finite_vec(p2)
+        || !weight.is_finite()
+        || weight <= 0.0
+        || !(1..=MAX_SAMPLE_SEGMENTS).contains(&segments)
+    {
+        return Err(ConicModeError::InvalidInput);
+    }
+    let mut out = Vec::with_capacity(segments + 1);
+    let denom = segments as f64;
+    for i in 0..=segments {
+        let t = i as f64 / denom;
+        let pt = eval_rational_quadratic(p0, p1, p2, weight, t);
+        if !is_finite_vec(pt) {
+            return Err(ConicModeError::InvalidInput);
+        }
+        out.push(pt);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+fn eval_conic(sol: &ConicModeSolution, t: f64) -> [f64; 3] {
+    eval_rational_quadratic(sol.p0, sol.p1, sol.p2, sol.weights[1], t)
+}
+
+/// Sample a rational quadratic Bezier conic across the C ABI into a caller-owned
+/// disjoint output buffer for live preview rendering.
+///
+/// Returns:
+/// - `0`: success; writes `(segments + 1) * 3` `f64` values to `out_points`.
+/// - `-1`: invalid input, null/misaligned/overlapping buffers, non-finite values,
+///   non-positive weight, invalid `segments`, or insufficient `out_capacity`.
+///
+/// # Safety
+/// - `control_points` must reference 9 initialized `f64` values (`P0, P1, P2`).
+/// - `out_points` must reference at least `(segments + 1) * 3` writable `f64`
+///   slots (and `out_capacity` must accurately describe its capacity in `f64`s).
+/// - `control_points` and `out_points` must not overlap.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_conic_sample_v1(
+    control_points: *const f64,
+    weight: f64,
+    segments: usize,
+    out_points: *mut f64,
+    out_capacity: usize,
+) -> i32 {
+    if !(1..=MAX_SAMPLE_SEGMENTS).contains(&segments) {
+        return ERR_INVALID;
+    }
+    let Some(point_count) = segments.checked_add(1) else {
+        return ERR_INVALID;
+    };
+    let Some(required_values) = point_count.checked_mul(3) else {
+        return ERR_INVALID;
+    };
+    if out_capacity < required_values
+        || control_points.is_null()
+        || out_points.is_null()
+        || !raw_span_is_valid(out_points.cast_const(), required_values)
+    {
+        return ERR_INVALID;
+    }
+    if ranges_overlap(control_points, 9, out_points.cast_const(), required_values) {
+        return ERR_INVALID;
+    }
+    let Some(cp_s) = (unsafe { checked_slice(control_points, 9) }) else {
+        return ERR_INVALID;
+    };
+    let p0 = [cp_s[0], cp_s[1], cp_s[2]];
+    let p1 = [cp_s[3], cp_s[4], cp_s[5]];
+    let p2 = [cp_s[6], cp_s[7], cp_s[8]];
+    let Ok(samples) = sample_rational_quadratic(p0, p1, p2, weight, segments) else {
+        return ERR_INVALID;
+    };
+    let mut flat = Vec::with_capacity(required_values);
+    for pt in samples {
+        flat.extend_from_slice(&pt);
+    }
+    unsafe {
+        ptr::copy_nonoverlapping(flat.as_ptr(), out_points, required_values);
+    }
+    OK
 }
 
 /// Solve a `Conic` `Tangent` or `Perpendicular` rational quadratic Bezier
@@ -807,5 +909,73 @@ mod tests {
             )
         };
         assert_eq!(null_status, ERR_INVALID);
+    }
+
+    #[test]
+    fn sample_rational_quadratic_matches_exact_quarter_circle_and_ffi_contracts() {
+        // Exact quarter circle of radius 1: P0=(1,0,0), P1=(1,1,0), P2=(0,1,0), w1=sqrt(2)/2.
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let pts =
+            sample_rational_quadratic([1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], w, 64)
+                .expect("quarter circle sample should succeed");
+        assert_eq!(pts.len(), 65);
+        assert!(dist(pts[0], [1.0, 0.0, 0.0]) < 1e-15);
+        assert!(dist(pts[64], [0.0, 1.0, 0.0]) < 1e-15);
+        for p in &pts {
+            let r = norm(*p);
+            assert!((r - 1.0).abs() < 1e-12, "point not on unit circle: r={r}");
+        }
+        assert!(dist(pts[32], [w, w, 0.0]) < 1e-12);
+
+        // FFI MaybeUninit write
+        let ctrl: [f64; 9] = [1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0];
+        let mut out = MaybeUninit::<[f64; 195]>::uninit();
+        let status = unsafe {
+            narwhal_pure_core_conic_sample_v1(
+                ctrl.as_ptr(),
+                w,
+                64,
+                out.as_mut_ptr().cast::<f64>(),
+                195,
+            )
+        };
+        assert_eq!(status, OK);
+        let sampled = unsafe { out.assume_init() };
+        assert!((sampled[32 * 3] - w).abs() < 1e-12);
+        assert!((sampled[32 * 3 + 1] - w).abs() < 1e-12);
+
+        // Reject insufficient capacity, overlap, null, non-positive weight, zero segments
+        let mut small = [9.0_f64; 12];
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_conic_sample_v1(ctrl.as_ptr(), w, 64, small.as_mut_ptr(), 12)
+            },
+            ERR_INVALID
+        );
+        assert_eq!(small, [9.0_f64; 12]);
+
+        let mut overlap = [1.0_f64; 15];
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_conic_sample_v1(overlap.as_ptr(), w, 4, overlap.as_mut_ptr(), 15)
+            },
+            ERR_INVALID
+        );
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_conic_sample_v1(ctrl.as_ptr(), 0.0, 4, overlap.as_mut_ptr(), 15)
+            },
+            ERR_INVALID
+        );
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_conic_sample_v1(ctrl.as_ptr(), w, 0, overlap.as_mut_ptr(), 15)
+            },
+            ERR_INVALID
+        );
+        assert_eq!(
+            unsafe { narwhal_pure_core_conic_sample_v1(ctrl.as_ptr(), w, 4, ptr::null_mut(), 15) },
+            ERR_INVALID
+        );
     }
 }

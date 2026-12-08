@@ -37,6 +37,7 @@ _SENTINEL = float("nan")
 _lock = threading.Lock()
 _cache = None
 _native_calls = 0
+_native_sample_calls = 0
 
 
 class NativeConicModesError(RuntimeError):
@@ -98,12 +99,22 @@ def _binding():
                 _F64P,
             ]
             fn.restype = ctypes.c_int32
+            sample_fn = lib.narwhal_pure_core_conic_sample_v1
+            sample_fn.argtypes = [
+                _F64P,
+                ctypes.c_double,
+                ctypes.c_size_t,
+                _F64P,
+                ctypes.c_size_t,
+            ]
+            sample_fn.restype = ctypes.c_int32
         except (AttributeError, OSError) as exc:
             raise NativeConicModesError(
                 f"required Conic modes native library missing or stale: {path}: {exc}"
             ) from exc
-        _cache = (signature, fn, lib)
-        return fn
+        pair = (fn, sample_fn)
+        _cache = (signature, pair, lib)
+        return pair
 
 
 def _vec3(value, label):
@@ -181,7 +192,7 @@ def solve_conic_mode(
     out_w = (ctypes.c_double * 3)(*([_SENTINEL] * 3))
     out_rho = ctypes.c_double(_SENTINEL)
 
-    fn = _binding()
+    fn, _sample_fn = _binding()
     status = fn(
         mode_code,
         end_code,
@@ -226,9 +237,48 @@ def solve_conic_mode(
     raise NativeConicModesError(f"Conic modes native solver returned unexpected status {status}")
 
 
+def sample_conic(p0, p1, p2, weight, segments=64):
+    """Sample a rational quadratic Bezier conic via ``narwhal_pure_core`` for live preview."""
+    global _native_sample_calls
+    if not isinstance(segments, int) or isinstance(segments, bool) or segments < 1:
+        raise ValueError("segments must be a positive integer")
+    try:
+        w_val = float(weight)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("weight must be finite and positive") from exc
+    if not (math.isfinite(w_val) and w_val > 0.0):
+        raise ValueError("weight must be finite and positive")
+    c0 = _vec3(p0, "p0")
+    c1 = _vec3(p1, "p1")
+    c2 = _vec3(p2, "p2")
+    ctrl = (ctypes.c_double * 9)(c0[0], c0[1], c0[2], c1[0], c1[1], c1[2], c2[0], c2[1], c2[2])
+    count = segments + 1
+    cap = count * 3
+    out_buf = (ctypes.c_double * cap)(*([_SENTINEL] * cap))
+    _solve_fn, sample_fn = _binding()
+    status = sample_fn(ctrl, w_val, segments, out_buf, cap)
+    _native_sample_calls += 1
+    if status == _OK:
+        pts = [
+            (float(out_buf[3 * i]), float(out_buf[3 * i + 1]), float(out_buf[3 * i + 2]))
+            for i in range(count)
+        ]
+        if not all(math.isfinite(c) for pt in pts for c in pt):
+            raise NativeConicModesError("Conic modes native sampler returned non-finite output")
+        return pts
+    if status == _ERR_INVALID:
+        raise ValueError("invalid conic preview sampling inputs")
+    raise NativeConicModesError(f"Conic modes native sampler returned unexpected status {status}")
+
+
 def native_calls():
     """Return the number of native ``narwhal_pure_core_conic_mode_solve_v1`` calls."""
     return _native_calls
+
+
+def native_sample_calls():
+    """Return the number of native ``narwhal_pure_core_conic_sample_v1`` calls."""
+    return _native_sample_calls
 
 
 def reset_cache():

@@ -2118,17 +2118,34 @@ class SizeStepMixin:
                f"accepts a {m} value.", False
 
 
-def _curve_near(ctx, point):
-    """The document curve nearest `point` (the one a pick on a curve means), or None."""
+def _is_hidden_file_object(fobj):
+    """True when a document object is hidden via ObjectMode.Hidden or Visible == False."""
+    attrs = getattr(fobj, "Attributes", None)
+    if attrs is None:
+        return False
+    hidden = getattr(getattr(r3, "ObjectMode", None), "Hidden", None)
+    if hidden is not None and getattr(attrs, "Mode", None) == hidden:
+        return True
+    if getattr(attrs, "Visible", True) is False:
+        return True
+    return False
+
+
+def _curve_near(ctx, point, pick_fraction=0.05):
+    """The nearest visible document curve within pick tolerance of `point`, or None."""
     from . import nearest
     best = None
     for fobj in ctx.model.file.Objects:
+        if _is_hidden_file_object(fobj):
+            continue
         g = fobj.Geometry
         if not isinstance(g, r3.Curve):
             continue
         try:
             d = nearest.distance_to_curve(g, tuple(point))
         except ValueError:
+            continue
+        if not _within_pick_range(g, d, pick_fraction):
             continue
         if best is None or d < best[0]:
             best = (d, g)
@@ -5096,7 +5113,8 @@ class ConicCmd(Command):
         curve = _curve_near(ctx, pick)
         if curve is None:
             raise ValueError(
-                f"select a curve for the {self._constraint_mode} constraint"
+                f"no visible curve within pick tolerance -- select a visible curve for the "
+                f"{self._constraint_mode} constraint"
             )
         cp = nearest.closest_point_on_curve(curve, tuple(pick))
         tan = curve.TangentAt(cp.t)
@@ -5151,7 +5169,7 @@ class ConicCmd(Command):
                     if isinstance(shape, (int, float))
                     else {"through_point": shape}
                 )
-                p0, p1, p2, _weights, rho = native_conic_modes.solve_conic_mode(
+                p0, p1, p2, weights, rho = native_conic_modes.solve_conic_mode(
                     self._constraint_mode,
                     self._constraint_end,
                     curve_point,
@@ -5161,7 +5179,7 @@ class ConicCmd(Command):
                     apex_guide,
                     **kwargs,
                 )
-                curve = conics.make_conic(p0, p2, p1, rho)
+                curve = conics.make_rational_quadratic(p0, p1, p2, weights)
             except (ValueError, native_conic_modes.NativeConicModesError) as exc:
                 return f"Conic: {exc}", True
             _, display = ctx.add_geometry(curve, "Conic")
