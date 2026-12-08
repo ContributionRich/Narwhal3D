@@ -9,6 +9,7 @@ No builds, staging, UI interaction, or shared artifact writes.
 import hashlib
 import inspect
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -30,8 +31,8 @@ sys.modules["narwhal3d"] = pkg
 from narwhal3d import bridge, kernel, native_geometry as native, undo
 from narwhal3d.kernel import occt_backend as ob
 from narwhal3d.model import NarwhalModel
-from test_local_brep_move import (independent_translated_matches,
-                                  strict_vertex_containment, unchanged_faces_preserved)
+from local_brep_move_oracle import (independent_translated_matches,
+                                    strict_vertex_containment, unchanged_faces_preserved)
 
 VECTOR = (1.0, 2.0, 3.0)
 RECT = [(0, 0, 0), (30, 0, 0), (30, 20, 0), (0, 20, 0)]
@@ -62,7 +63,7 @@ def assert_same(test, shape, expected):
     test.assertEqual(got["topology"], expected["topology"])
     test.assertAlmostEqual(got["volume"], expected["volume"], delta=1e-7)
     for a, b in zip(got["vertices"], expected["vertices"]):
-        test.assertLess(ob._local_distance(a, b), 1e-8)
+        test.assertLess(math.dist(a, b), 1e-8)
     test.assertTrue(ob.is_valid(shape) and ob.is_airtight(shape))
 
 
@@ -122,7 +123,7 @@ class MoveRegression(unittest.TestCase):
         self.assertEqual(after[-1], target)
         moved = bridge.transform_geometry(curve, r3.Transform.Translation(*VECTOR))
         for old, new in zip(after, bridge.control_points(moved)):
-            self.assertLess(ob._local_distance(
+            self.assertLess(math.dist(
                 tuple(old[a] + VECTOR[a] for a in range(3)), new), 1e-9)
 
     def test_standalone_surface_parts_remain_exact_and_open(self):

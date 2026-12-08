@@ -33,14 +33,17 @@ real_subobjects = set(ui._selected_subobjects)
 display_source = bridge.make_box((0, 0, 0), (4, 4, 0), 4)
 display_recipe = kernel.recipe_of(display_source)
 display_occt = bridge._occt()
-# Build the fixture directly in OCCT: this Blender-only gate intentionally does not
-# load the Rust core that normally rehydrates the rhino3dm box's analytic master.
+# Build the fixture directly in OCCT and move it with the native core (exact local
+# moves are native-only); the box is not rehydrated through the document.
 display_shape = display_occt.make_box(4, 4, 4)
 display_vector = (0.5, 0.2, 1.0)
 display_target = display_occt.local_subobject_signature(
     display_shape, "vertex", 1)
-display_master = display_occt.move_subobject_local(
-    display_shape, "vertex", 1, display_vector, display_target)
+display_move = bridge._native_geometry().move_component(
+    display_shape, lambda: display_occt.shape_to_bytes(display_shape, triangles=False),
+    3, 1, display_vector, live=False)
+assert display_move.ok, f"native vertex move: {display_move.kind}: {display_move.detail}"
+display_master = display_occt.shape_from_bytes(display_move.data)
 display_solid = bridge.occt_backed(display_master, {
     "kind": "local_move", "a": display_recipe, "component": "vertex",
     "index": 1, "vector": list(display_vector), "target": display_target})

@@ -1,5 +1,6 @@
 """Bug #106: move a six-edge extrusion-cap vertex along the extrusion axis exactly."""
 import importlib.util
+import math
 import os
 import sys
 import time
@@ -72,7 +73,7 @@ assert kernel.honesty_problem(moved) is None
 assert recipe["kind"] == "local_move" and recipe["a"] == kernel.recipe_of(extrusion)
 new_points = [occt._local_point(vertex) for vertex in occt._unique_vertices(moved_shape)]
 target = tuple(old_point[index] + vector[index] for index in range(3))
-assert sum(occt._local_distance(target, point) <= 1e-8 for point in new_points) == 1
+assert sum(math.dist(target, point) <= 1e-8 for point in new_points) == 1
 assert occt.face_types(moved_shape) == {"PLANE": 6, "BSPLINE": 2}
 assert elapsed < 5.0, f"first six-edge exact move blocked for {elapsed:.3f}s"
 

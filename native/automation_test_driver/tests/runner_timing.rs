@@ -274,7 +274,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // options under Blender, Catenary modes, Ellipse AroundCurve), and the document-core
 // Rust suite (container plus .3dm/.narwhal file previews and the launcher thumbnailer).
 const REVIEWED_DISPATCH_SHA: &str =
-    "2db7a7f033a3b77dff412549dee5fbff061d7cf3f9c4e1ff79df6b6d750ee0df";
+    "06a8669ad429902f4bd5e5f0db5a0993bdb950a681bfd425071e5e8cf2884bda";
 const REVIEWED_ADDITIONS: [&str; 23] = [
     r#"run "native document core and file previews (Rust)" cargo +1.95.0 test --locked --offline \
     --manifest-path native/document_core/Cargo.toml
@@ -363,7 +363,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 1] = [(
+const REVIEWED_REPLACEMENTS: [(&str, &str); 2] = [
+    (
     r#"run "native document mirror host exit test (Python edits)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" NARWHAL_MIRROR_TEST_SDK="$SNAPSHOT_SDK" PYTHONNOUSERSITE=1 \
     PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$BLENDER" -b --factory-startup --python-use-system-env \
@@ -394,7 +395,20 @@ for fault in after_insert compensation; do
         "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_document_mirror_host.py
 done
 "#,
-)];
+    ),
+    // The Python local-move suite retired with its fallback; the native-only oracle
+    // suite qualifies the same matrix and runs after the native replay suite.
+    (
+        r#"    spike/test_kernel.py
+    spike/test_native_local_brep_replay.py
+    spike/test_local_brep_move_oracle.py
+"#,
+        r#"    spike/test_kernel.py
+    spike/test_local_brep_move.py
+    spike/test_native_local_brep_replay.py
+"#,
+    ),
+];
 fn actual_dispatch(source: &str) -> String {
     let mut commands = Vec::new();
     let mut lines = source.lines();

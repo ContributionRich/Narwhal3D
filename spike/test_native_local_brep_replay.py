@@ -10,9 +10,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from unittest.mock import patch
 
-import test_local_brep_move as oracle
+import local_brep_move_oracle as oracle
 from narwhal3d import native_geometry as native
 
 ob = oracle.ob
@@ -79,6 +78,24 @@ def run():
         validate(rebuilt, before, kind, index, f"recipe {kind}{index}", expected)
         payload.append({"recipe": recipe, "expected": expected})
 
+    for kind, index in REPRESENTATIVES:
+        parts = {"face": ob.unique_faces, "edge": ob._unique_edges,
+                 "vertex": ob._unique_vertices}[kind](before)
+        wrong = index % len(parts) + 1
+        rerouted = ob.from_recipe(oracle.move_recipe(parent, before, kind, index, VECTOR, wrong))
+        assert oracle.validate_result(before, rerouted, kind, index, VECTOR), (
+            f"{kind}{index}: target signature must override stale index hint {wrong}")
+        print(f"  ok   {kind}{index}: signature overrides stale hint {wrong}", flush=True)
+    tampered = oracle.move_recipe(parent, before, "face", 2, VECTOR)
+    tampered["target"]["type"] = "PLANE"
+    try:
+        ob.from_recipe(tampered)
+    except ob.KernelError as exc:
+        assert "resolved to 0" in str(exc), exc
+        print(f"  ok   tampered target refused: {exc}", flush=True)
+    else:
+        raise AssertionError("a tampered target signature must refuse")
+
     process = subprocess.run(
         [sys.executable, str(Path(__file__).resolve()), "--fresh"],
         input=json.dumps(payload), cwd=oracle.ROOT, text=True, capture_output=True,
@@ -87,19 +104,18 @@ def run():
         f"fresh native replay failed (exit {process.returncode}):\n"
         f"{process.stdout}\n{process.stderr}")
     print(process.stdout.strip())
-    print("15/15 native direct/recipe/fresh local B-rep replay cases passed")
+    print("21/21 native direct/recipe/stale-hint/tampered/fresh local B-rep replay cases passed")
 
 
 def main():
     require_native()
-    # Even a transient unavailable result must not silently exercise the fallback.
-    with patch.object(ob, "move_subobject_local", side_effect=AssertionError(
-            "native replay must not use the Python/OCP fallback")):
-        if sys.argv[1:] == ["--fresh"]:
-            fresh_mode(json.load(sys.stdin))
-        else:
-            assert not sys.argv[1:], "usage: test_native_local_brep_replay.py [--fresh]"
-            run()
+    # The Python/OCP move fallback is retired: nothing but native code can move a part.
+    assert not hasattr(ob, "move_subobject_local"), "the retired Python move fallback is back"
+    if sys.argv[1:] == ["--fresh"]:
+        fresh_mode(json.load(sys.stdin))
+    else:
+        assert not sys.argv[1:], "usage: test_native_local_brep_replay.py [--fresh]"
+        run()
 
 
 if __name__ == "__main__":

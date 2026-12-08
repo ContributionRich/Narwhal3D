@@ -1,5 +1,6 @@
 """Bug #105: general exact extrusion-part movement reaches the certified native core."""
 import importlib.util
+import math
 import os
 import sys
 import types
@@ -23,6 +24,7 @@ def load(name, relative):
 kernel = load("narwhal3d.kernel", "narwhal3d/kernel/__init__.py")
 bridge = load("narwhal3d.bridge", "narwhal3d/bridge.py")
 from narwhal3d.kernel import occt_backend as occt  # noqa: E402
+import local_brep_move_oracle as oracle  # noqa: E402
 
 if not occt.available():
     print(f"SKIP: bug #105 needs OCCT ({occt.unavailable_reason()})")
@@ -39,16 +41,8 @@ def topology(shape):
 
 
 def translated_matches(before, after, kind, index, vector):
-    tables = {"face": occt.unique_faces, "edge": occt._unique_edges,
-              "vertex": occt._unique_vertices}
-    old_part = tables[kind](shape_of(before))[index - 1]
-    candidates = tables[kind](shape_of(after))
-    if kind == "vertex":
-        target = occt._local_add(occt._local_point(old_part), vector)
-        return [candidate for candidate in candidates
-                if occt._local_distance(target, occt._local_point(candidate)) <= 1e-8]
-    return [candidate for candidate in candidates
-            if occt._local_translated_match(old_part, candidate, kind, vector, 1e-8)]
+    return oracle.independent_translated_matches(
+        shape_of(before), shape_of(after), kind, index, vector, 1e-8)
 
 
 P = r3.Point3d
@@ -94,7 +88,7 @@ assert occt.face_types(moved_cylinder) == occt.face_types(shape_of(cylinder))
 assert abs(occt.volume(moved_cylinder) - occt.volume(shape_of(cylinder))) <= 1e-9
 before = sorted(occt._local_point(v) for v in occt._unique_vertices(shape_of(cylinder)))
 after = sorted(occt._local_point(v) for v in occt._unique_vertices(moved_cylinder))
-assert all(occt._local_distance((a[0] + 0.2, a[1], a[2]), b) <= 1e-9 for a, b in zip(before, after))
+assert all(math.dist((a[0] + 0.2, a[1], a[2]), b) <= 1e-9 for a, b in zip(before, after))
 print("PASS: a cylinder wall move translates the whole cylinder exactly")
 # Real SDK/master boundary: imported solids can have no construction recipe.
 # A native-master parent preserves exact replay without editing the source.
