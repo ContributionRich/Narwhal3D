@@ -6588,11 +6588,17 @@ class ShellCmd(Command):
     """`Shell` -- the command behavior "creates a hollowed out shell from
     a solid"; "These surfaces are removed and the remainder is offset inward"; prompt
     in the command UI "Select faces to remove from closed polysurface. Leave at least one face
-    unselected"; options Thickness, DeleteInput (built), EditThickness (declared, not built:
-    it needs History). the faces are PICKED as points on them (no sub-object click
-    here), each pick taking the face nearest it; a pick on an edge is refused. The default
-    Thickness is 1 (- the help's figure uses 20, not a documented default). The input
-    solid is replaced unless DeleteInput=No."""
+    unselected"; options Thickness, DeleteInput, EditThickness (all built). The faces are
+    PICKED as points on them (or viewport face clicks), each pick taking the face nearest it;
+    a pick on an edge is refused. The default Thickness is 1 (- the help's figure uses 20, not
+    a documented default). The input solid is replaced unless DeleteInput=No.
+
+    OURS (`EditThickness`): Replays the durable `"shell"` recipe stored on a shelled solid
+    with the new thickness, preserving its base solid recipe, removed face indices, and any
+    post-shell transform (`xform`). May be chosen either before selecting the shelled solid
+    (step 0) or at the face-removal prompt (step 1). Pressing Enter at the new-thickness
+    prompt uses the current `Thickness` option value. Non-shelled or recipe-less objects are
+    refused by name with no document change."""
     name = "Shell"
     description = "Hollow a solid to a wall thickness, removing the picked faces."
     steps = [("Select the solid to shell:", OBJECTS),
@@ -6605,21 +6611,48 @@ class ShellCmd(Command):
         opts.Option("DeleteInput", opts.TOGGLE, default=True,
                     help="Specify if the input object will be deleted."),
         opts.Option("EditThickness", opts.MODE,
-                    help="Change a shelled object's thickness (needs History)."),
+                    help="Change a shelled object's thickness."),
     )
 
     def __init__(self):
         super().__init__()
         self._picks = []
         self._faces = []
+        self._edit_thickness = False
 
     def _picked(self):
         return len(self._picks) + len(self._faces)
 
+    def on_mode(self, name, ctx):
+        if name == "EditThickness":
+            # OURS: Switch to editing an existing shelled solid's thickness by replaying
+            # its durable "shell" recipe; works at both step 0 (before selecting the solid)
+            # and step 1 (after preselecting or selecting the solid).
+            self._edit_thickness = True
+            self._picks.clear()
+            self._faces.clear()
+            self.steps[0] = ("Select shelled solid to edit thickness:", OBJECTS)
+            self.steps[1] = ("New shell thickness:", NUMBER)
+            return None, False
+        return super().on_mode(name, ctx)
+
+    def on_option_set(self, option, value, ctx):
+        if option.name == "Thickness":
+            from . import native_offset_shell
+
+            try:
+                d = native_offset_shell.validate_shell_thickness(float(value))
+            except (TypeError, ValueError) as e:
+                self.opt["Thickness"] = option.default
+                return f"Shell: {e}", False
+            self.opt["Thickness"] = d
+            return None
+        return super().on_option_set(option, value, ctx)
+
     def pick_face(self, name, face_id, point, ctx):
         """A viewport click at the face prompt: the face under the cursor, never the
         CPlane point behind it. None when this is not the face prompt."""
-        if self.step_index != 1 or self.pending_option is not None:
+        if self._edit_thickness or self.step_index != 1 or self.pending_option is not None:
             return None
         if name is None:
             return "Shell: there is no face of the solid under the cursor", False
@@ -6633,6 +6666,12 @@ class ShellCmd(Command):
     def _feed(self, text, ctx):
         if self.step_index == 1 and self.pending_option is None:
             raw = (text or "").strip()
+            if self._edit_thickness:
+                if not raw:
+                    self.args.append(None)
+                    self.step_index += 1
+                    return self.execute(ctx)
+                return super()._feed(text, ctx)
             if not raw:
                 if not self._picked():
                     return "Shell: pick at least one face to remove", False
@@ -6653,6 +6692,22 @@ class ShellCmd(Command):
         geom = ctx.geom_by_name(name) if name else None
         if geom is None:
             return f"Shell: no object named {name!r}", True
+        if self._edit_thickness:
+            raw_t = self.args[1] if len(self.args) > 1 else None
+            thickness = float(self.opt.get("Thickness", 1.0)) if raw_t is None else float(raw_t)
+            try:
+                out = bridge.edit_shell_thickness_occt(geom, thickness)
+            except ValueError as e:
+                return f"Shell: {e}", True
+            if self.opt.get("DeleteInput", True):
+                ob = ctx.object_by_name(name) if hasattr(ctx, "object_by_name") else None
+                if ob is not None:
+                    _remove_object_from_scene(ob)
+                oid = ctx.model.object_id_by_name(name)
+                if oid is not None:
+                    ctx.model.remove_object(oid)
+            _, display = ctx.add_geometry(out, "Shell")
+            return f"Updated {display} (thickness {_num(thickness)})", True
         try:
             out = bridge.shell_occt(geom, self._picks, float(self.opt.get("Thickness", 1.0)),
                                     remove_faces=self._faces)
@@ -6724,7 +6779,7 @@ class OffsetSrfCmd(Command):
     def on_mode(self, name, ctx):
         if name == "ThroughPoint":
             if self.step_index != 1:
-                return "OffsetSrf: choose ThroughPoint after selecting the surface", False
+                return "OffsetSrf: select the surface first, then choose ThroughPoint", False
             self._through = True
             self.steps[1] = ("Point to offset through:", POINT)
             return None, False
@@ -6773,17 +6828,20 @@ class OffsetSrfCmd(Command):
         return super().on_option_set(option, value, ctx)
 
     @staticmethod
-    def _through_distance(geom, point):
+    def _through_distance(geom, point, tolerance=0.0):
         """ThroughPoint: `point`'s signed distance from the surface, along the normal at
         the closest point. Both offset routes take positive along the underlying
-        surface's own normal (MEASURED, also on a flipped face), so that normal signs it."""
-        from . import nearest
+        surface's own normal (MEASURED, also on a flipped face), so that normal signs it.
+        Signed-distance projection, normal normalization, and tolerance refusal run in
+        Rust pure_core (`native_offset_shell.through_point_distance`)."""
+        from . import native_offset_shell, nearest
 
         ns = geom.Faces[0].ToNurbsSurface()
         foot = nearest.closest_point_on_surface(ns, point)
         n = ns.NormalAt(foot.u, foot.v)
-        n = cplane.normalize((n.X, n.Y, n.Z))
-        return cplane.dot(_sub3(point, foot.point), n) if n is not None else 0.0
+        return native_offset_shell.through_point_distance(
+            point, foot.point, (n.X, n.Y, n.Z), tolerance
+        )
 
     def execute(self, ctx: NarwhalContext):
         name, typed = self.args[0], self.args[1]
@@ -6791,9 +6849,10 @@ class OffsetSrfCmd(Command):
             geom = ctx.geom_by_name(name) if name else None
             if not isinstance(geom, r3.Brep) or not bridge.is_single_surface(geom):
                 return f"OffsetSrf: ThroughPoint needs a single surface; {name!r} is not one", True
-            distance = self._through_distance(geom, typed)
-            if abs(distance) <= _document_tolerance(ctx):
-                return "OffsetSrf: the point lies on the surface, so the offset would be zero", True
+            try:
+                distance = self._through_distance(geom, typed, _document_tolerance(ctx))
+            except ValueError as e:
+                return f"OffsetSrf: {e}", True
         elif typed is None:
             distance = float(self.opt.get("Distance", 1.0)) * (-1.0 if self._flip else 1.0)
         else:
