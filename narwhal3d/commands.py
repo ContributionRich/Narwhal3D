@@ -21245,8 +21245,8 @@ def _sync_layer_state_manager(ctx, manager):
         saver(manager)
 
 
-def _read_3dm_layer_states(path):
-    """Read and validate saved layer states from a `.3dm` file without mutating live layers."""
+def _read_3dm_layer_states_and_layers(path):
+    """Read and validate saved layer states plus source layer hierarchy from a `.3dm` file."""
     if not os.path.isfile(path):
         raise ValueError(f"could not read {path!r}: file does not exist")
     source_file = r3.File3dm.Read(path)
@@ -21265,7 +21265,34 @@ def _read_3dm_layer_states(path):
     incoming = layer_states.LayerStateManager.from_dict(data)
     if len(incoming) == 0:
         raise ValueError(f"{path!r} contains no saved layer states")
-    return incoming
+    source_layers = []
+    for i in range(len(source_file.Layers)):
+        layer = source_file.Layers[i]
+        rec = {
+            "Id": str(layer.Id),
+            "Name": str(layer.Name),
+            "ParentLayerId": str(layer.ParentLayerId),
+        }
+        full_path = getattr(layer, "FullPath", None)
+        if full_path:
+            rec["FullPath"] = str(full_path)
+        source_layers.append(rec)
+    return incoming, source_layers
+
+
+def _current_layer_records_with_hierarchy(ctx):
+    """Read live layer records retaining hierarchy metadata (ParentLayerId / FullPath)."""
+    adapter = getattr(ctx, "document", None) or getattr(ctx, "model", None) or ctx
+    getter = getattr(adapter, "layer_records", None)
+    if callable(getter):
+        records = getter()
+    else:
+        records = getattr(adapter, "layers", None)
+        if callable(records):
+            records = records()
+    if records is None:
+        return None
+    return list(records)
 
 
 def _current_layer_records(ctx):
@@ -21404,19 +21431,25 @@ class LayerStateManagerCmd(Command):
                 if not raw_path:
                     raise ValueError("a .3dm file path is required")
                 path = os.path.abspath(os.path.expanduser(raw_path))
-                incoming = _read_3dm_layer_states(path)
-                from . import native_units_layer_states
-                _decisions, added, skipped = native_units_layer_states.plan_layer_state_import(
-                    manager.list(), incoming.list()
+                incoming, source_layers = _read_3dm_layer_states_and_layers(path)
+                target_layers = _current_layer_records_with_hierarchy(ctx)
+                # All-or-nothing: validate every state name and remap every layer
+                # on a staged copy before recording Undo or mutating the document.
+                staged = layer_states.LayerStateManager.from_dict(manager.to_dict())
+                result = staged.merge_from(
+                    incoming,
+                    target_layers=target_layers,
+                    source_layers=source_layers,
                 )
-                if not added:
+                if not result["added"]:
                     return (
                         f"LayerStateManager: no layer states imported from {path}; "
-                        f"colliding state(s) kept without overwriting: {', '.join(skipped)}",
+                        f"colliding state(s) kept without overwriting: {', '.join(result['skipped'])}",
                         True,
                     )
                 _layer_state_note_change(ctx)
-                result = manager.merge_from(incoming)
+                manager._order = staged._order
+                manager._states = staged._states
                 _sync_layer_state_manager(ctx, manager)
                 msg = (
                     f"Imported {len(result['added'])} layer state(s) from {path}: "

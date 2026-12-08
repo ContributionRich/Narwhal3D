@@ -105,12 +105,12 @@ class CustomUnitsAndLayerStateNativeTests(unittest.TestCase):
         native_uls._reset_for_tests()
 
     def test_custom_unit_scale_validation_and_conversion_parity(self):
-        for meters in (0.25, 1.0, 0.001, 2.54, 1e-6, 1e4):
+        for meters in (1e-9, 0.25, 1.0, 0.001, 2.54, 1e-6, 1e4, 1e9):
             before = native_uls._native_calls
             validated, scale_mm = native_uls.validate_custom_unit_scale(meters)
             self.assertEqual(native_uls._native_calls, before + 1)
             self.assertEqual(validated, float(meters))
-            self.assertAlmostEqual(scale_mm, meters * 1000.0, places=12)
+            self.assertAlmostEqual(scale_mm, meters * 1000.0, delta=abs(meters * 1000.0) * 1e-12)
             self.assertEqual(units.validate_custom_scale(meters), float(meters))
 
         # String representations stored in File3dm.Strings must also validate to float.
@@ -148,13 +148,27 @@ class CustomUnitsAndLayerStateNativeTests(unittest.TestCase):
             places=12,
         )
 
-    def test_custom_unit_scale_refuses_invalid_values(self):
-        for bad in (0, 0.0, -0.0, -1.5, math.nan, math.inf, -math.inf, 1e308, True, False, "bad", "nan", "inf", None):
+    def test_custom_unit_scale_refuses_invalid_and_out_of_range_values(self):
+        for bad in (
+            0, 0.0, -0.0, -1.5, math.nan, math.inf, -math.inf,
+            1e309, "1e309", 1e308, 1e300, 1e10, 1e-10, 1e-300,
+            True, False, "bad", "nan", "inf", None,
+        ):
             with self.subTest(bad=bad):
                 with self.assertRaises(ValueError):
                     native_uls.validate_custom_unit_scale(bad)
                 with self.assertRaises(ValueError):
                     units.validate_custom_scale(bad)
+
+        # Out-of-range finite scales must report the documented range [1e-9, 1e9] by name
+        # and must also be refused through units.conversion_scale / units.scale_factor.
+        for oor in (1e-10, 1e10, 1e300):
+            with self.assertRaisesRegex(ValueError, r"1e-0?9.*1e\+0?9"):
+                native_uls.validate_custom_unit_scale(oor)
+            with self.assertRaisesRegex(ValueError, r"1e-0?9.*1e\+0?9"):
+                units.conversion_scale("CustomUnits", "Millimeters", from_meters_per_custom=oor)
+            with self.assertRaisesRegex(ValueError, r"1e-0?9.*1e\+0?9"):
+                units.scale_factor("CustomUnits", "Millimeters", meters_per_custom=oor)
 
         with self.assertRaises(ValueError):
             units.conversion_scale("CustomUnits", "Millimeters")
@@ -186,6 +200,99 @@ class CustomUnitsAndLayerStateNativeTests(unittest.TestCase):
         self.assertEqual(mgr.restore("Base"), base_rec)
         self.assertEqual(mgr.restore("Draft")[0]["Visible"], False)
         self.assertEqual(mgr.restore("Print")[0]["Locked"], True)
+
+    def test_layer_state_import_atomic_all_or_nothing_on_second_state_refusal(self):
+        # Case 1: 2nd of 2 incoming states has a refused (blank) name -> zero states added.
+        mgr = layer_states.LayerStateManager()
+        base_rec = _sample_records("1", visible=True, locked=False)
+        mgr.save("Existing", base_rec)
+
+        malformed = layer_states.LayerStateManager()
+        malformed._order = ["GoodFirst", "   "]
+        malformed._states = {
+            "goodfirst": ("GoodFirst", _sample_records("2", visible=False, locked=True)),
+            "": ("   ", _sample_records("3", visible=False, locked=False)),
+        }
+        with self.assertRaisesRegex(ValueError, "blank or duplicate"):
+            mgr.merge_from(malformed)
+        self.assertEqual(mgr.list(), ["Existing"])
+        self.assertEqual(mgr.restore("Existing"), base_rec)
+
+        # Case 2: 2nd of 2 states fails layer-mapping ambiguity -> zero states added (not even 1st!).
+        target_layers = [
+            {"Id": "dst-0", "Name": "Default", "ParentLayerId": "00000000-0000-0000-0000-000000000000"},
+            {"Id": "dst-arch", "Name": "Arch", "ParentLayerId": "00000000-0000-0000-0000-000000000000"},
+            {"Id": "dst-struct", "Name": "Struct", "ParentLayerId": "00000000-0000-0000-0000-000000000000"},
+            {"Id": "dst-w1", "Name": "Walls", "ParentLayerId": "dst-arch"},
+            {"Id": "dst-w2", "Name": "Walls", "ParentLayerId": "dst-struct"},
+        ]
+        inc = layer_states.LayerStateManager()
+        inc.save("FirstValid", [{
+            "Id": "src-0", "Name": "Default", "Color": (10, 20, 30, 255),
+            "Visible": False, "Locked": False, "PlotColor": (0, 0, 0, 255), "PlotWeight": 0.25,
+        }])
+        inc.save("SecondAmbiguous", [{
+            "Id": "src-amb", "Name": "Walls", "Color": (10, 20, 30, 255),
+            "Visible": False, "Locked": True, "PlotColor": (0, 0, 0, 255), "PlotWeight": 0.25,
+        }])
+        with self.assertRaisesRegex(ValueError, "SecondAmbiguous.*ambiguous.*Walls"):
+            mgr.merge_from(inc, target_layers=target_layers)
+        # Atomic guarantee: "FirstValid" must NOT have been added.
+        self.assertEqual(mgr.list(), ["Existing"])
+        self.assertEqual(mgr.restore("Existing"), base_rec)
+
+    def test_layer_state_import_remaps_ids_by_full_path_and_leaf_name(self):
+        zero = "00000000-0000-0000-0000-000000000000"
+        target_layers = [
+            {"Id": "dst-0", "Name": "Default", "ParentLayerId": zero,
+             "Color": (0, 0, 0, 255), "Visible": True, "Locked": False,
+             "PlotColor": (0, 0, 0, 255), "PlotWeight": 0.0},
+            {"Id": "dst-arch", "Name": "Arch", "ParentLayerId": zero,
+             "Color": (0, 0, 0, 255), "Visible": True, "Locked": False,
+             "PlotColor": (0, 0, 0, 255), "PlotWeight": 0.0},
+            {"Id": "dst-struct", "Name": "Struct", "ParentLayerId": zero,
+             "Color": (0, 0, 0, 255), "Visible": True, "Locked": False,
+             "PlotColor": (0, 0, 0, 255), "PlotWeight": 0.0},
+            {"Id": "dst-arch-walls", "Name": "Walls", "ParentLayerId": "dst-arch",
+             "Color": (255, 0, 0, 255), "Visible": True, "Locked": False,
+             "PlotColor": (0, 0, 0, 255), "PlotWeight": 0.0},
+            {"Id": "dst-struct-walls", "Name": "Walls", "ParentLayerId": "dst-struct",
+             "Color": (0, 0, 255, 255), "Visible": True, "Locked": False,
+             "PlotColor": (0, 0, 0, 255), "PlotWeight": 0.0},
+            {"Id": "dst-doors", "Name": "Doors", "ParentLayerId": zero,
+             "Color": (0, 255, 0, 255), "Visible": True, "Locked": False,
+             "PlotColor": (0, 0, 0, 255), "PlotWeight": 0.0},
+        ]
+        source_layers = [
+            {"Id": "src-arch", "Name": "Arch", "ParentLayerId": zero},
+            {"Id": "src-arch-walls", "Name": "Walls", "ParentLayerId": "src-arch"},
+            {"Id": "src-legacy", "Name": "Legacy", "ParentLayerId": zero},
+            {"Id": "src-doors", "Name": "Doors", "ParentLayerId": "src-legacy"},
+        ]
+        inc = layer_states.LayerStateManager()
+        inc.save("Imported", [
+            {"Id": "src-arch-walls", "Name": "Walls", "Color": (255, 0, 0, 255),
+             "Visible": False, "Locked": True, "PlotColor": (0, 0, 0, 255), "PlotWeight": 0.5},
+            {"Id": "src-doors", "Name": "Doors", "Color": (0, 255, 0, 255),
+             "Visible": False, "Locked": False, "PlotColor": (0, 0, 0, 255), "PlotWeight": 0.25},
+        ])
+
+        mgr = layer_states.LayerStateManager()
+        report = mgr.merge_from(inc, target_layers=target_layers, source_layers=source_layers)
+        self.assertEqual(report, {"added": ("Imported",), "skipped": ()})
+
+        live_records = [
+            {k: rec[k] for k in layer_states.LAYER_FIELDS} for rec in target_layers
+        ]
+        restored = mgr.restore("Imported", live_records)
+        by_id = {rec["Id"]: rec for rec in restored}
+        # Exact full-path match changed Arch::Walls and left Struct::Walls untouched
+        self.assertFalse(by_id["dst-arch-walls"]["Visible"])
+        self.assertTrue(by_id["dst-arch-walls"]["Locked"])
+        self.assertTrue(by_id["dst-struct-walls"]["Visible"])
+        self.assertFalse(by_id["dst-struct-walls"]["Locked"])
+        # Unique leaf-name fallback changed Doors
+        self.assertFalse(by_id["dst-doors"]["Visible"])
 
     def test_layer_state_import_refuses_empty_blank_and_duplicate_inputs(self):
         with self.assertRaisesRegex(ValueError, "no saved layer states"):
@@ -251,12 +358,54 @@ class CustomUnitsAndLayerStateNativeTests(unittest.TestCase):
         self.assertEqual(out_len.value, 3)
         self.assertEqual(list(out_buf), [1, 0, 0, sentinel])
 
-        # Custom scale C ABI leaves sentinel untouched on refusal and writes on OK.
+        # Custom scale C ABI leaves sentinel untouched on refusal (2) and out-of-range (5), writes on OK (0).
         box = native_uls._sentinel_f64()
         self.assertEqual(scale_fn(-1.0, ctypes.byref(box)), 2)
         self.assertTrue(native_uls._untouched_f64(box))
+        self.assertEqual(scale_fn(1e300, ctypes.byref(box)), 5)
+        self.assertTrue(native_uls._untouched_f64(box))
+        self.assertEqual(scale_fn(1e-10, ctypes.byref(box)), 5)
+        self.assertTrue(native_uls._untouched_f64(box))
         self.assertEqual(scale_fn(0.25, ctypes.byref(box)), 0)
         self.assertEqual(box.value, 250.0)
+
+        # Layer remap C ABI: short buffer (1), OK (0), ambiguous target (6), ambiguous source (7).
+        remap_fn = lib.narwhal_pure_core_remap_layer_state_targets_v1
+        tp = _pack_blob(["Default", "Arch::Walls", "Struct::Walls"])
+        tn = _pack_blob(["Default", "Walls", "Walls"])
+        sp = _pack_blob(["Arch::Walls", "Missing"])
+        sn = _pack_blob(["Walls", "Missing"])
+        tp_b = (ctypes.c_uint8 * len(tp)).from_buffer_copy(tp)
+        tn_b = (ctypes.c_uint8 * len(tn)).from_buffer_copy(tn)
+        sp_b = (ctypes.c_uint8 * len(sp)).from_buffer_copy(sp)
+        sn_b = (ctypes.c_uint8 * len(sn)).from_buffer_copy(sn)
+        u32_sent = native_uls._SENTINEL_U32
+        r_out = (ctypes.c_uint32 * 3)(u32_sent, u32_sent, u32_sent)
+        r_len = ctypes.c_size_t(0xDEAD)
+
+        self.assertEqual(
+            remap_fn(tp_b, len(tp), tn_b, len(tn), sp_b, len(sp), sn_b, len(sn), r_out, 1, ctypes.byref(r_len)),
+            1,
+        )
+        self.assertEqual(r_len.value, 2)
+        self.assertEqual(list(r_out), [u32_sent] * 3)
+
+        self.assertEqual(
+            remap_fn(tp_b, len(tp), tn_b, len(tn), sp_b, len(sp), sn_b, len(sn), r_out, 3, ctypes.byref(r_len)),
+            0,
+        )
+        self.assertEqual(r_len.value, 2)
+        self.assertEqual(list(r_out), [1, native_uls.LAYER_UNMAPPED, u32_sent])
+
+        amb = _pack_blob(["Default", "Walls"])
+        amb_b = (ctypes.c_uint8 * len(amb)).from_buffer_copy(amb)
+        r_out2 = (ctypes.c_uint32 * 2)(u32_sent, u32_sent)
+        self.assertEqual(
+            remap_fn(tp_b, len(tp), tn_b, len(tn), amb_b, len(amb), amb_b, len(amb), r_out2, 2, ctypes.byref(r_len)),
+            6,
+        )
+        self.assertEqual(r_len.value, 1)
+        self.assertEqual(list(r_out2), [u32_sent, u32_sent])
 
     def test_missing_empty_stale_and_corrupted_native_refuse_without_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -296,7 +445,7 @@ class CustomUnitsAndLayerStateNativeTests(unittest.TestCase):
             return 2
 
         with patch.object(
-            native_uls, "_binding", return_value=(corrupt_scale_write, None, None)
+            native_uls, "_binding", return_value=(corrupt_scale_write, None, None, None)
         ):
             with self.assertRaisesRegex(
                 native_uls.NativeUnitsLayerStatesError, "wrote output on refusal"
@@ -308,7 +457,7 @@ class CustomUnitsAndLayerStateNativeTests(unittest.TestCase):
             return 0
 
         with patch.object(
-            native_uls, "_binding", return_value=(None, None, corrupt_plan_len)
+            native_uls, "_binding", return_value=(None, None, corrupt_plan_len, None)
         ):
             with self.assertRaisesRegex(
                 native_uls.NativeUnitsLayerStatesError, "out-of-range length"
@@ -380,7 +529,7 @@ class CustomUnitsAndLayerStateHostTests(unittest.TestCase):
         cmd.begin(ctx)
         _msg, done = cmd.feed("Custom", ctx)
         self.assertFalse(done)
-        for bad in ("0", "-2", "nan", "inf", "not-a-number"):
+        for bad in ("0", "-2", "nan", "inf", "1e309", "1e300", "1e-10", "not-a-number"):
             msg, done = cmd.feed(bad, ctx)
             self.assertFalse(done)
             self.assertIn("Units:", msg)
@@ -433,15 +582,21 @@ class CustomUnitsAndLayerStateHostTests(unittest.TestCase):
         src_ctx.model.add_layer("Walls", (255, 0, 0))
         self._drive(src_ctx, "layerstatemanager", ["Save", "Base"])
         src_ctx.model.set_layer_visible(1, False)
+        src_ctx.model.set_layer_locked(1, True)
         self._drive(src_ctx, "layerstatemanager", ["Save", "Draft"])
+        src_walls_id = str(src_ctx.model.file.Layers[1].Id)
         # Restore "Base" on real NarwhalModel (layer_records() includes ParentLayerId)
         _c, msg_res, done_res = self._drive(src_ctx, "layerstatemanager", ["Restore", "Base"])
         self.assertTrue(done_res)
         self.assertIn("Restored layer state", msg_res)
         self.assertTrue(src_ctx.model.file.Layers[1].Visible)
+        self.assertFalse(src_ctx.model.file.Layers[1].Locked)
 
         dest_ctx = self._make_ctx()
+        dest_ctx.model.add_layer("Walls", (255, 0, 0))
         dest_ctx.model.add_layer("DestOnly", (0, 255, 0))
+        dest_walls_id = str(dest_ctx.model.file.Layers[1].Id)
+        self.assertNotEqual(src_walls_id, dest_walls_id)
         self._drive(dest_ctx, "layerstatemanager", ["Save", "Base"])
         dest_layers_before = dest_ctx.model.layer_records()
         dest_base_before = dest_ctx.model.layer_state_manager.restore("Base")
@@ -497,11 +652,88 @@ class CustomUnitsAndLayerStateHostTests(unittest.TestCase):
             reloaded = self.model.NarwhalModel.load(dest_path)
             self.assertEqual(reloaded.layer_state_manager.list(), ["Base", "Draft"])
 
-        # One Undo step reverts the import; Redo restores it
+        # Restoring the imported "Draft" state MUST actually change target document's
+        # Walls visible/locked flags despite different source vs target layer UUIDs!
+        self.assertTrue(dest_ctx.model.file.Layers[1].Visible)
+        self.assertFalse(dest_ctx.model.file.Layers[1].Locked)
+        _c, msg_restore_imp, done_restore_imp = self._drive(
+            dest_ctx, "layerstatemanager", ["Restore", "Draft"]
+        )
+        self.assertTrue(done_restore_imp)
+        self.assertIn("Restored layer state", msg_restore_imp)
+        self.assertFalse(dest_ctx.model.file.Layers[1].Visible)
+        self.assertTrue(dest_ctx.model.file.Layers[1].Locked)
+        # DestOnly layer remains untouched
+        self.assertTrue(dest_ctx.model.file.Layers[2].Visible)
+        self.assertFalse(dest_ctx.model.file.Layers[2].Locked)
+
+        # Undo restores live layers before Restore, then second Undo reverts Import
+        self.assertEqual(dest_ctx.undo_last(), "LayerStateManager")
+        self.assertTrue(dest_ctx.model.file.Layers[1].Visible)
+        self.assertFalse(dest_ctx.model.file.Layers[1].Locked)
         self.assertEqual(dest_ctx.undo_last(), "LayerStateManager")
         self.assertEqual(dest_ctx.model.layer_state_manager.list(), ["Base"])
         self.assertEqual(dest_ctx.redo_last(), "LayerStateManager")
         self.assertEqual(dest_ctx.model.layer_state_manager.list(), ["Base", "Draft"])
+
+    def test_layer_state_import_atomic_ambiguity_refusal_and_full_path_host(self):
+        # Target document has two child layers sharing the leaf name "Walls":
+        # Arch::Walls and Struct::Walls.
+        dest_ctx = self._make_ctx()
+        arch_idx = dest_ctx.model.add_layer("Arch")
+        struct_idx = dest_ctx.model.add_layer("Struct")
+        arch_walls_idx = dest_ctx.model.add_layer("Walls")
+        struct_walls_idx = dest_ctx.model.add_layer("Walls")
+        dest_ctx.model.file.Layers[arch_walls_idx].ParentLayerId = dest_ctx.model.file.Layers[arch_idx].Id
+        dest_ctx.model.file.Layers[struct_walls_idx].ParentLayerId = dest_ctx.model.file.Layers[struct_idx].Id
+        dest_ctx.undo.clear()
+
+        # Source .3dm has 2 states: 1st ("OnlyDefault") is clean, 2nd ("AmbWalls") has top-level "Walls"
+        src_amb = self._make_ctx()
+        self._drive(src_amb, "layerstatemanager", ["Save", "OnlyDefault"])
+        src_amb.model.add_layer("Walls")
+        src_amb.model.set_layer_visible(1, False)
+        self._drive(src_amb, "layerstatemanager", ["Save", "AmbWalls"])
+
+        # Source .3dm with matching hierarchy Arch::Walls disambiguates cleanly by full path
+        src_hier = self._make_ctx()
+        s_arch = src_hier.model.add_layer("Arch")
+        s_walls = src_hier.model.add_layer("Walls")
+        src_hier.model.file.Layers[s_walls].ParentLayerId = src_hier.model.file.Layers[s_arch].Id
+        src_hier.model.set_layer_visible(s_walls, False)
+        src_hier.model.set_layer_locked(s_walls, True)
+        self._drive(src_hier, "layerstatemanager", ["Save", "ArchHidden"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            amb_path = str(Path(tmp) / "ambiguous.3dm")
+            hier_path = str(Path(tmp) / "hierarchical.3dm")
+            self.assertTrue(src_amb.model.save(amb_path))
+            self.assertTrue(src_hier.model.save(hier_path))
+
+            # Importing ambiguous.3dm refuses 2nd state and adds ZERO states (not even OnlyDefault)
+            _c, msg_amb, done_amb = self._drive(
+                dest_ctx, "layerstatemanager", ["Import", amb_path]
+            )
+            self.assertTrue(done_amb)
+            self.assertIn("ambiguous", msg_amb.lower())
+            self.assertEqual(dest_ctx.model.layer_state_manager.list(), [])
+            self.assertEqual(dest_ctx.undo.undo_names(), [])
+
+            # Importing hierarchical.3dm matches Arch::Walls unambiguously and restoring changes only Arch::Walls
+            _c, msg_hier, done_hier = self._drive(
+                dest_ctx, "layerstatemanager", ["Import", hier_path]
+            )
+            self.assertTrue(done_hier)
+            self.assertIn("Imported 1 layer state(s)", msg_hier)
+            _c, msg_res, done_res = self._drive(
+                dest_ctx, "layerstatemanager", ["Restore", "ArchHidden"]
+            )
+            self.assertTrue(done_res)
+            self.assertIn("Restored layer state", msg_res)
+            self.assertFalse(dest_ctx.model.file.Layers[arch_walls_idx].Visible)
+            self.assertTrue(dest_ctx.model.file.Layers[arch_walls_idx].Locked)
+            self.assertTrue(dest_ctx.model.file.Layers[struct_walls_idx].Visible)
+            self.assertFalse(dest_ctx.model.file.Layers[struct_walls_idx].Locked)
 
 
 if __name__ == "__main__":

@@ -5,14 +5,22 @@
 //!
 //! OURS:
 //! - Custom unit scale (`meters_per_custom_unit`) must be finite, strictly positive,
-//!   and remain finite when scaled to millimetres (`* 1000.0`).
+//!   and within the explicit physical range `[MIN_CUSTOM_UNIT_SCALE_M, MAX_CUSTOM_UNIT_SCALE_M]`
+//!   (`[1e-9, 1e9]` metres per custom unit, nanometre to gigametre scale) so neither
+//!   millimetre representation (`* 1000.0`) nor cross-unit conversion overflows `f64`.
 //! - Layer-state import collision policy: names are matched case-insensitively after
 //!   trimming whitespace; existing states are preserved without overwriting on clash,
 //!   non-colliding incoming states are merged in source order, and skipped clashes
 //!   are reported explicitly by name.
+//! - Layer-state import layer-ID remapping policy: imported layer records are matched
+//!   to the target document by canonical full path (`Parent::Child`, case-insensitive,
+//!   segment-trimmed) first, falling back to unique leaf layer name only when no
+//!   full-path match exists. Ambiguous matches (multiple target layers sharing the
+//!   same full path or leaf name, or multiple source records mapping to one target
+//!   layer) are refused explicitly by name with no partial import.
 
 use crate::{checked_slice, python_text::is_space, raw_span_is_valid};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 use std::ptr;
 
@@ -22,10 +30,21 @@ pub const ERR_REJECTED: i32 = 2;
 pub const ERR_EMPTY_INCOMING: i32 = 2;
 pub const ERR_INVALID_INCOMING: i32 = 3;
 pub const ERR_INVALID_EXISTING: i32 = 4;
+pub const ERR_OUT_OF_RANGE: i32 = 5;
+pub const ERR_AMBIGUOUS_TARGET: i32 = 6;
+pub const ERR_AMBIGUOUS_SOURCE: i32 = 7;
 pub const ERR_INVALID: i32 = -1;
 
 pub const DECISION_ADD: u8 = 0;
 pub const DECISION_SKIP_COLLISION: u8 = 1;
+pub const LAYER_UNMAPPED: u32 = u32::MAX;
+
+/// OURS: Explicit finite physical scale bounds for custom units (metres per custom unit).
+/// Covers nanometre (`1e-9` m) through gigametre (`1e9` m) scale so neither millimetre
+/// conversion (`* 1000.0`) nor cross-unit conversion against any fixed-scale unit
+/// overflows `f64` or collapses into subnormals.
+pub const MIN_CUSTOM_UNIT_SCALE_M: f64 = 1e-9;
+pub const MAX_CUSTOM_UNIT_SCALE_M: f64 = 1e9;
 
 /// OURS: Conservative admission caps to bound pure-core allocations against
 /// malformed or hostile inputs.
@@ -34,11 +53,24 @@ pub const MAX_STATE_NAME_BYTES: usize = 16 * 1024;
 pub const MAX_STATE_BLOB_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustomUnitScaleError {
+    NonFiniteOrNonPositive,
+    OutOfRange,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayerStateImportError {
     Malformed,
     EmptyIncoming,
     InvalidIncoming,
     InvalidExisting,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerRemapError {
+    Malformed,
+    AmbiguousTarget(usize),
+    AmbiguousSource(usize),
 }
 
 fn ranges_overlap<T, U>(a: *const T, a_len: usize, b: *const U, b_len: usize) -> bool {
@@ -60,19 +92,31 @@ fn ranges_overlap<T, U>(a: *const T, a_len: usize, b: *const U, b_len: usize) ->
 }
 
 /// Validate a custom unit scale in metres per custom unit and return its
-/// millimetre scale (`meters_per_custom * 1000.0`).
+/// millimetre scale (`meters_per_custom * 1000.0`), distinguishing
+/// non-finite/non-positive inputs from out-of-range finite inputs.
 ///
-/// Rejects `<= 0`, `NaN`, `Inf`, and scales whose millimetre representation
-/// overflows `f64`.
-pub fn validate_custom_unit_scale(meters_per_custom: f64) -> Option<f64> {
+/// Rejects `<= 0`, `NaN`, `Inf`, and finite values outside
+/// `[MIN_CUSTOM_UNIT_SCALE_M, MAX_CUSTOM_UNIT_SCALE_M]` (`[1e-9, 1e9]`).
+pub fn validate_custom_unit_scale_checked(
+    meters_per_custom: f64,
+) -> Result<f64, CustomUnitScaleError> {
     if !meters_per_custom.is_finite() || meters_per_custom <= 0.0 {
-        return None;
+        return Err(CustomUnitScaleError::NonFiniteOrNonPositive);
+    }
+    if !(MIN_CUSTOM_UNIT_SCALE_M..=MAX_CUSTOM_UNIT_SCALE_M).contains(&meters_per_custom) {
+        return Err(CustomUnitScaleError::OutOfRange);
     }
     let scale_mm = meters_per_custom * 1000.0;
     if !scale_mm.is_finite() || scale_mm <= 0.0 {
-        return None;
+        return Err(CustomUnitScaleError::OutOfRange);
     }
-    Some(scale_mm)
+    Ok(scale_mm)
+}
+
+/// Validate a custom unit scale in metres per custom unit and return its
+/// millimetre scale (`meters_per_custom * 1000.0`).
+pub fn validate_custom_unit_scale(meters_per_custom: f64) -> Option<f64> {
+    validate_custom_unit_scale_checked(meters_per_custom).ok()
 }
 
 /// Compute a validated physical unit conversion factor `from_mm / to_mm`.
@@ -104,6 +148,118 @@ pub fn canonical_layer_state_key(name: &str) -> String {
         }
     }
     out
+}
+
+/// Compute the canonical comparison key for a hierarchical layer full path
+/// (`Parent::Child`), normalizing each `"::"`-delimited segment.
+pub fn canonical_layer_path_key(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for (idx, segment) in path.split("::").enumerate() {
+        if idx > 0 {
+            out.push_str("::");
+        }
+        out.push_str(&canonical_layer_state_key(segment));
+    }
+    out
+}
+
+/// Map imported layer entries `(source_paths[i], source_names[i])` to target
+/// document layer indices `(target_paths[j], target_names[j])`.
+///
+/// OURS:
+/// 1. Try exact canonical full-path match first (`Parent::Child`, case-insensitive,
+///    segment-trimmed). If multiple target layers share that full path, refuse with
+///    `Err(LayerRemapError::AmbiguousTarget(i))`.
+/// 2. If no full-path match exists, fall back to canonical leaf-name match. If
+///    multiple target layers share that leaf name, refuse with
+///    `Err(LayerRemapError::AmbiguousTarget(i))`.
+/// 3. If two source entries in the same state resolve to the same target layer,
+///    refuse with `Err(LayerRemapError::AmbiguousSource(i))`.
+/// 4. If no target layer matches, record `LAYER_UNMAPPED` (`u32::MAX`).
+pub fn remap_layer_state_targets(
+    target_paths: &[&str],
+    target_names: &[&str],
+    source_paths: &[&str],
+    source_names: &[&str],
+) -> Result<Vec<u32>, LayerRemapError> {
+    if target_paths.len() != target_names.len()
+        || source_paths.len() != source_names.len()
+        || target_paths.len() > MAX_LAYER_STATES
+        || source_paths.len() > MAX_LAYER_STATES
+    {
+        return Err(LayerRemapError::Malformed);
+    }
+
+    let mut by_path: HashMap<String, Vec<u32>> = HashMap::with_capacity(target_paths.len());
+    let mut by_name: HashMap<String, Vec<u32>> = HashMap::with_capacity(target_names.len());
+    for (idx, (&path, &name)) in target_paths.iter().zip(target_names.iter()).enumerate() {
+        let idx_u32 = idx as u32;
+        let path_key = canonical_layer_path_key(path);
+        if !path_key.is_empty() {
+            by_path.entry(path_key).or_default().push(idx_u32);
+        }
+        let name_key = canonical_layer_state_key(name);
+        if !name_key.is_empty() {
+            by_name.entry(name_key).or_default().push(idx_u32);
+        }
+    }
+
+    let mut claimed_targets = HashSet::with_capacity(source_paths.len());
+    let mut mapped = Vec::with_capacity(source_paths.len());
+    for (src_idx, (&src_path, &src_name)) in
+        source_paths.iter().zip(source_names.iter()).enumerate()
+    {
+        let path_key = canonical_layer_path_key(src_path);
+        let matched = if !path_key.is_empty() {
+            if let Some(matches) = by_path.get(&path_key) {
+                if matches.len() == 1 {
+                    Some(matches[0])
+                } else {
+                    return Err(LayerRemapError::AmbiguousTarget(src_idx));
+                }
+            } else {
+                let name_key = canonical_layer_state_key(src_name);
+                if !name_key.is_empty() {
+                    if let Some(matches) = by_name.get(&name_key) {
+                        if matches.len() == 1 {
+                            Some(matches[0])
+                        } else {
+                            return Err(LayerRemapError::AmbiguousTarget(src_idx));
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            }
+        } else {
+            let name_key = canonical_layer_state_key(src_name);
+            if !name_key.is_empty() {
+                if let Some(matches) = by_name.get(&name_key) {
+                    if matches.len() == 1 {
+                        Some(matches[0])
+                    } else {
+                        return Err(LayerRemapError::AmbiguousTarget(src_idx));
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
+        if let Some(target_idx) = matched {
+            if !claimed_targets.insert(target_idx) {
+                return Err(LayerRemapError::AmbiguousSource(src_idx));
+            }
+            mapped.push(target_idx);
+        } else {
+            mapped.push(LAYER_UNMAPPED);
+        }
+    }
+    Ok(mapped)
 }
 
 /// Plan a `LayerStateManager` `.3dm` import under the `OURS:` non-overwriting
@@ -182,9 +338,11 @@ fn decode_name_blob(bytes: &[u8]) -> Option<Vec<&str>> {
 /// Validate a custom unit scale (metres per custom unit) and write its
 /// millimetre factor (`meters_per_custom * 1000.0`) to `out_mm`.
 ///
-/// Returns `0` on success, `2` if `meters_per_custom` is non-positive,
-/// non-finite, or overflows in millimetres, and `-1` on invalid/null/misaligned
-/// output pointer. On non-zero return codes `out_mm` is never written.
+/// Returns `0` on success, `2` if `meters_per_custom` is non-positive or
+/// non-finite, `5` (`ERR_OUT_OF_RANGE`) if finite and positive but outside
+/// `[MIN_CUSTOM_UNIT_SCALE_M, MAX_CUSTOM_UNIT_SCALE_M]` (`[1e-9, 1e9]`), and
+/// `-1` on invalid/null/misaligned output pointer. On non-zero return codes
+/// `out_mm` is never written.
 ///
 /// # Safety
 /// `out_mm` must point to one writable, properly aligned `f64` slot (may be
@@ -197,8 +355,10 @@ pub unsafe extern "C" fn narwhal_pure_core_validate_custom_unit_scale_v1(
     if out_mm.is_null() || !raw_span_is_valid(out_mm.cast_const(), 1) {
         return ERR_INVALID;
     }
-    let Some(scale_mm) = validate_custom_unit_scale(meters_per_custom) else {
-        return ERR_REJECTED;
+    let scale_mm = match validate_custom_unit_scale_checked(meters_per_custom) {
+        Ok(mm) => mm,
+        Err(CustomUnitScaleError::NonFiniteOrNonPositive) => return ERR_REJECTED,
+        Err(CustomUnitScaleError::OutOfRange) => return ERR_OUT_OF_RANGE,
     };
     unsafe {
         ptr::write(out_mm, scale_mm);
@@ -331,6 +491,133 @@ pub unsafe extern "C" fn narwhal_pure_core_plan_layer_state_import_v1(
     OK
 }
 
+/// Remap imported layer-state entries to target document layer indices across
+/// a C ABI boundary into caller-owned buffers.
+///
+/// Blob format: little-endian `u32 count`, followed by `count` entries of
+/// `(u32 byte_len, UTF-8 bytes)`.
+///
+/// Returns:
+/// - `0`: success; `*out_len` holds `source_count` and `out_indices[..*out_len]`
+///   holds each matched target index or `LAYER_UNMAPPED` (`u32::MAX`).
+/// - `1`: `out_cap < source_count`; `*out_len` receives `source_count` and
+///   `out_indices` is untouched.
+/// - `6` (`ERR_AMBIGUOUS_TARGET`): a source entry matched multiple target layers;
+///   `*out_len` receives the offending `source_index` and `out_indices` is untouched.
+/// - `7` (`ERR_AMBIGUOUS_SOURCE`): multiple source entries mapped to the same target
+///   layer; `*out_len` receives the offending `source_index` and `out_indices` is untouched.
+/// - `-1`: malformed blob, count mismatch, invalid UTF-8, exceeded cap, null/misaligned
+///   span, or overlapping buffers; outputs are untouched.
+///
+/// # Safety
+/// Input spans must reference readable bytes; `out_indices` must reference `out_cap`
+/// writable, properly aligned `u32` slots (may be uninitialized); `out_len` must
+/// reference one writable, properly aligned `usize` slot (may be uninitialized).
+/// All spans must be disjoint.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_pure_core_remap_layer_state_targets_v1(
+    target_paths_blob: *const u8,
+    target_paths_len: usize,
+    target_names_blob: *const u8,
+    target_names_len: usize,
+    source_paths_blob: *const u8,
+    source_paths_len: usize,
+    source_names_blob: *const u8,
+    source_names_len: usize,
+    out_indices: *mut u32,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if target_paths_len > MAX_STATE_BLOB_BYTES
+        || target_names_len > MAX_STATE_BLOB_BYTES
+        || source_paths_len > MAX_STATE_BLOB_BYTES
+        || source_names_len > MAX_STATE_BLOB_BYTES
+        || out_cap > MAX_LAYER_STATES
+    {
+        return ERR_INVALID;
+    }
+    if out_len.is_null() || !raw_span_is_valid(out_len.cast_const(), 1) {
+        return ERR_INVALID;
+    }
+    if !raw_span_is_valid(out_indices.cast_const(), out_cap) {
+        return ERR_INVALID;
+    }
+    let inputs = [
+        (target_paths_blob, target_paths_len),
+        (target_names_blob, target_names_len),
+        (source_paths_blob, source_paths_len),
+        (source_names_blob, source_names_len),
+    ];
+    for (in_ptr, in_len) in inputs {
+        if ranges_overlap(in_ptr, in_len, out_indices.cast_const(), out_cap)
+            || ranges_overlap(in_ptr, in_len, out_len.cast_const(), 1)
+        {
+            return ERR_INVALID;
+        }
+    }
+    if ranges_overlap(out_indices.cast_const(), out_cap, out_len.cast_const(), 1) {
+        return ERR_INVALID;
+    }
+    let Some(tp_bytes) = (unsafe { checked_slice(target_paths_blob, target_paths_len) }) else {
+        return ERR_INVALID;
+    };
+    let Some(tn_bytes) = (unsafe { checked_slice(target_names_blob, target_names_len) }) else {
+        return ERR_INVALID;
+    };
+    let Some(sp_bytes) = (unsafe { checked_slice(source_paths_blob, source_paths_len) }) else {
+        return ERR_INVALID;
+    };
+    let Some(sn_bytes) = (unsafe { checked_slice(source_names_blob, source_names_len) }) else {
+        return ERR_INVALID;
+    };
+    let Some(target_paths) = decode_name_blob(tp_bytes) else {
+        return ERR_INVALID;
+    };
+    let Some(target_names) = decode_name_blob(tn_bytes) else {
+        return ERR_INVALID;
+    };
+    let Some(source_paths) = decode_name_blob(sp_bytes) else {
+        return ERR_INVALID;
+    };
+    let Some(source_names) = decode_name_blob(sn_bytes) else {
+        return ERR_INVALID;
+    };
+
+    let mapped =
+        match remap_layer_state_targets(&target_paths, &target_names, &source_paths, &source_names)
+        {
+            Ok(m) => m,
+            Err(LayerRemapError::AmbiguousTarget(src_idx)) => {
+                unsafe {
+                    ptr::write(out_len, src_idx);
+                }
+                return ERR_AMBIGUOUS_TARGET;
+            }
+            Err(LayerRemapError::AmbiguousSource(src_idx)) => {
+                unsafe {
+                    ptr::write(out_len, src_idx);
+                }
+                return ERR_AMBIGUOUS_SOURCE;
+            }
+            Err(LayerRemapError::Malformed) => return ERR_INVALID,
+        };
+
+    let needed = mapped.len();
+    unsafe {
+        ptr::write(out_len, needed);
+    }
+    if out_cap < needed {
+        return ERR_SHORT;
+    }
+    if needed > 0 {
+        unsafe {
+            ptr::copy_nonoverlapping(mapped.as_ptr(), out_indices, needed);
+        }
+    }
+    OK
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,13 +637,38 @@ mod tests {
     fn custom_unit_scale_validation_and_conversion() {
         assert_eq!(validate_custom_unit_scale(0.25), Some(250.0));
         assert_eq!(validate_custom_unit_scale(1.0), Some(1000.0));
-        assert_eq!(validate_custom_unit_scale(0.0), None);
-        assert_eq!(validate_custom_unit_scale(-0.0), None);
-        assert_eq!(validate_custom_unit_scale(-2.5), None);
-        assert_eq!(validate_custom_unit_scale(f64::NAN), None);
-        assert_eq!(validate_custom_unit_scale(f64::INFINITY), None);
-        assert_eq!(validate_custom_unit_scale(f64::NEG_INFINITY), None);
-        assert_eq!(validate_custom_unit_scale(1e308), None);
+        // Exact boundary values within [1e-9, 1e9] are accepted.
+        let min_mm = validate_custom_unit_scale_checked(MIN_CUSTOM_UNIT_SCALE_M).unwrap();
+        assert!((min_mm - 1e-6).abs() < 1e-18);
+        assert_eq!(
+            validate_custom_unit_scale_checked(MAX_CUSTOM_UNIT_SCALE_M),
+            Ok(1e12)
+        );
+        // Non-finite and non-positive values are refused as NonFiniteOrNonPositive.
+        for bad in [0.0, -0.0, -2.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                validate_custom_unit_scale_checked(bad),
+                Err(CustomUnitScaleError::NonFiniteOrNonPositive)
+            );
+            assert_eq!(validate_custom_unit_scale(bad), None);
+        }
+        // Finite positive values outside [1e-9, 1e9] (including 1e300 / 1e308 overflow risks)
+        // are refused explicitly as OutOfRange.
+        for out_of_range in [
+            MIN_CUSTOM_UNIT_SCALE_M * 0.5,
+            1e-10,
+            1e-300,
+            MAX_CUSTOM_UNIT_SCALE_M * 1.0001,
+            1e10,
+            1e300,
+            1e308,
+        ] {
+            assert_eq!(
+                validate_custom_unit_scale_checked(out_of_range),
+                Err(CustomUnitScaleError::OutOfRange)
+            );
+            assert_eq!(validate_custom_unit_scale(out_of_range), None);
+        }
 
         assert_eq!(custom_unit_conversion_factor(500.0, 250.0), Some(2.0));
         assert_eq!(custom_unit_conversion_factor(1.0, 500.0), Some(0.002));
@@ -375,18 +687,17 @@ mod tests {
         assert_eq!(unsafe { out_mm.assume_init() }, 500.0);
 
         let mut sentinel: f64 = -99.5;
-        for bad in [
-            0.0,
-            -0.0,
-            -1.0,
-            f64::NAN,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            1e308,
-        ] {
+        for bad in [0.0, -0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let rc_bad =
                 unsafe { narwhal_pure_core_validate_custom_unit_scale_v1(bad, &mut sentinel) };
             assert_eq!(rc_bad, ERR_REJECTED);
+            assert_eq!(sentinel, -99.5);
+        }
+        for out_of_range in [1e-10, 1e10, 1e300, 1e308] {
+            let rc_oor = unsafe {
+                narwhal_pure_core_validate_custom_unit_scale_v1(out_of_range, &mut sentinel)
+            };
+            assert_eq!(rc_oor, ERR_OUT_OF_RANGE);
             assert_eq!(sentinel, -99.5);
         }
         assert_eq!(
@@ -587,5 +898,116 @@ mod tests {
         assert_eq!(rc_empty, ERR_EMPTY_INCOMING);
         assert_eq!(out_len, 0xDEAD);
         assert_eq!(out_buf, [0xAAu8; 4]);
+    }
+
+    #[test]
+    fn layer_state_remap_full_path_leaf_and_ambiguity_policy() {
+        let target_paths = ["Default", "Arch::Walls", "Struct::Walls", "Doors"];
+        let target_names = ["Default", "Walls", "Walls", "Doors"];
+
+        // Exact full-path disambiguates duplicate leaf names; unique leaf falls back; missing stays unmapped.
+        let mapped = remap_layer_state_targets(
+            &target_paths,
+            &target_names,
+            &["default", " arch :: walls ", "Other::Doors", "Missing"],
+            &["default", "walls", "Doors", "Missing"],
+        )
+        .unwrap();
+        assert_eq!(mapped, vec![0, 1, 3, LAYER_UNMAPPED]);
+
+        // Leaf-name fallback when multiple target layers share "Walls" without a full-path match refuses by index.
+        assert_eq!(
+            remap_layer_state_targets(
+                &target_paths,
+                &target_names,
+                &["Default", "MEP::Walls"],
+                &["Default", "Walls"],
+            ),
+            Err(LayerRemapError::AmbiguousTarget(1))
+        );
+
+        // Two source entries resolving to the same target layer refuse by index.
+        assert_eq!(
+            remap_layer_state_targets(
+                &["Default", "Doors"],
+                &["Default", "Doors"],
+                &["A::Doors", "B::Doors"],
+                &["Doors", "Doors"],
+            ),
+            Err(LayerRemapError::AmbiguousSource(1))
+        );
+    }
+
+    #[test]
+    fn layer_state_remap_ffi_maybe_uninit_and_errors() {
+        let tp = pack_names(&["Default", "Arch::Walls", "Struct::Walls"]);
+        let tn = pack_names(&["Default", "Walls", "Walls"]);
+        let sp = pack_names(&["Arch::Walls", "Missing"]);
+        let sn = pack_names(&["Walls", "Missing"]);
+
+        let mut out_len = MaybeUninit::<usize>::uninit();
+        let rc_q = unsafe {
+            narwhal_pure_core_remap_layer_state_targets_v1(
+                tp.as_ptr(),
+                tp.len(),
+                tn.as_ptr(),
+                tn.len(),
+                sp.as_ptr(),
+                sp.len(),
+                sn.as_ptr(),
+                sn.len(),
+                ptr::null_mut(),
+                0,
+                out_len.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_q, ERR_SHORT);
+        assert_eq!(unsafe { out_len.assume_init() }, 2);
+
+        let mut out_buf = [MaybeUninit::<u32>::uninit(); 3];
+        let mut out_len2 = MaybeUninit::<usize>::uninit();
+        let rc_ok = unsafe {
+            narwhal_pure_core_remap_layer_state_targets_v1(
+                tp.as_ptr(),
+                tp.len(),
+                tn.as_ptr(),
+                tn.len(),
+                sp.as_ptr(),
+                sp.len(),
+                sn.as_ptr(),
+                sn.len(),
+                out_buf.as_mut_ptr().cast::<u32>(),
+                out_buf.len(),
+                out_len2.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_ok, OK);
+        assert_eq!(unsafe { out_len2.assume_init() }, 2);
+        assert_eq!(unsafe { out_buf[0].assume_init() }, 1);
+        assert_eq!(unsafe { out_buf[1].assume_init() }, LAYER_UNMAPPED);
+
+        // Ambiguous target writes offending source index to out_len and leaves out_indices untouched.
+        let amb_p = pack_names(&["Default", "Walls"]);
+        let amb_n = pack_names(&["Default", "Walls"]);
+        let mut sentinel_buf = [0xCAFE_BABEu32; 2];
+        let mut err_idx = 99usize;
+        let rc_amb = unsafe {
+            narwhal_pure_core_remap_layer_state_targets_v1(
+                tp.as_ptr(),
+                tp.len(),
+                tn.as_ptr(),
+                tn.len(),
+                amb_p.as_ptr(),
+                amb_p.len(),
+                amb_n.as_ptr(),
+                amb_n.len(),
+                sentinel_buf.as_mut_ptr(),
+                sentinel_buf.len(),
+                &mut err_idx,
+            )
+        };
+        assert_eq!(rc_amb, ERR_AMBIGUOUS_TARGET);
+        assert_eq!(err_idx, 1);
+        assert_eq!(sentinel_buf, [0xCAFE_BABEu32; 2]);
     }
 }

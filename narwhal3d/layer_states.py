@@ -13,7 +13,17 @@ Collision policy for `.3dm` import is OURS (the help is silent): incoming state
 names are matched case-insensitively after trimming whitespace via Rust
 ``native_units_layer_states``; existing states are preserved without overwriting
 on name clash, non-colliding incoming states are merged in source order, and
-skipped clashes are reported explicitly by name.
+skipped clashes are reported explicitly by name. Import is atomic all-or-nothing:
+every state name, record, and target layer mapping is validated on a staged copy
+before mutating the manager.
+
+Layer-ID remapping on import is OURS (the help is silent): imported layer records
+are matched to the current document's layers in Rust by canonical full path
+(``Parent::Child``, case-insensitive, segment-trimmed) first, falling back to
+unique leaf layer name only when no full-path match exists. Ambiguous matches
+(multiple target layers sharing the same full path or leaf name, or multiple
+source records mapping to one target layer) are refused explicitly by name with
+no partial import.
 
 Restore policy for layers added or removed after a save is OURS (the help is
 silent): records are matched by ``Id``; existing live layers receive the
@@ -161,23 +171,64 @@ class LayerStateManager:
             raise ValueError("states contains a name absent from order")
         return result
 
-    def merge_from(self, incoming):
-        """Merge non-colliding states from `incoming` using Rust collision planning.
+    def merge_from(self, incoming, *, target_layers=None, source_layers=None):
+        """Atomically merge non-colliding states from `incoming` using Rust policy.
 
-        OURS: Name collisions (whitespace-trimmed, case-insensitive) keep the
-        existing state untouched without overwriting; non-colliding states are
-        appended in incoming order. Returns ``{"added": (...), "skipped": (...)}``.
+        OURS:
+        - All-or-nothing: every state name, record, and layer-ID mapping is
+          validated on a staged copy before mutating ``self``; if any state is
+          refused, zero states are added.
+        - Name collisions (whitespace-trimmed, case-insensitive) keep the
+          existing state untouched without overwriting; non-colliding states are
+          appended in incoming order.
+        - When ``target_layers`` is supplied, imported layer records are remapped
+          to the target document's layer ``Id`` values by canonical full path
+          first and unique leaf name second (via Rust), refusing ambiguous
+          matches by name.
+        Returns ``{"added": (...), "skipped": (...)}``.
         """
         if not isinstance(incoming, LayerStateManager):
             raise TypeError("incoming must be a LayerStateManager")
         native = _native_units_layer_states()
 
+        incoming_names = incoming.list()
         decisions, added, skipped = native.plan_layer_state_import(
-            self._order, incoming.list()
+            self._order, incoming_names
         )
-        for name, decision in zip(incoming.list(), decisions):
-            if decision == native.DECISION_ADD:
-                self.save(name, incoming.restore(name))
+
+        # Stage the entire merge on an isolated copy so any refusal on a later
+        # state leaves `self` completely untouched.
+        staged = LayerStateManager.from_dict(self.to_dict())
+        target_list = list(target_layers) if target_layers is not None else None
+        if target_list is not None:
+            target_paths = _layer_full_paths(target_list)
+            target_names = [str(layer.get("Name", "")) for layer in target_list]
+        else:
+            target_paths = None
+            target_names = None
+        source_path_by_id = (
+            _layer_full_path_map(source_layers) if source_layers is not None else {}
+        )
+
+        for name, decision in zip(incoming_names, decisions):
+            if decision != native.DECISION_ADD:
+                continue
+            records = incoming.restore(name)
+            if target_list is not None:
+                records = _remap_state_records(
+                    records,
+                    target_list,
+                    target_paths,
+                    target_names,
+                    source_path_by_id,
+                    native,
+                    state_name=name,
+                )
+            staged.save(name, records)
+
+        # Commit atomically only after every incoming state validated cleanly.
+        self._order = staged._order
+        self._states = staged._states
         return {"added": added, "skipped": skipped}
 
     @staticmethod
@@ -205,6 +256,81 @@ def _copy_records(records):
     return copied
 
 
+_ZERO_UUID = "00000000-0000-0000-0000-000000000000"
+
+
+def _layer_full_paths(layer_records):
+    """Derive hierarchical ``Parent::Child`` full paths for each layer record."""
+    records = list(layer_records)
+    by_id = {str(rec["Id"]): rec for rec in records if isinstance(rec, dict) and "Id" in rec}
+    paths = []
+    for rec in records:
+        explicit = rec.get("FullPath") if isinstance(rec, dict) else None
+        if explicit:
+            paths.append(str(explicit))
+            continue
+        segments = []
+        seen = set()
+        cur = rec
+        while isinstance(cur, dict):
+            cur_id = str(cur.get("Id", ""))
+            if cur_id and cur_id in seen:
+                break
+            if cur_id:
+                seen.add(cur_id)
+            segments.append(str(cur.get("Name", "")))
+            parent_id = str(cur.get("ParentLayerId", "") or "")
+            if not parent_id or parent_id == _ZERO_UUID or parent_id not in by_id:
+                break
+            cur = by_id[parent_id]
+        segments.reverse()
+        paths.append("::".join(segments))
+    return paths
+
+
+def _layer_full_path_map(layer_records):
+    records = list(layer_records)
+    paths = _layer_full_paths(records)
+    return {
+        str(rec["Id"]): path
+        for rec, path in zip(records, paths)
+        if isinstance(rec, dict) and "Id" in rec
+    }
+
+
+def _remap_state_records(
+    records,
+    target_list,
+    target_paths,
+    target_names,
+    source_path_by_id,
+    native,
+    *,
+    state_name,
+):
+    """Remap saved layer records' Id values onto matching target document layers."""
+    source_paths = [
+        source_path_by_id.get(str(rec["Id"]), str(rec["Name"])) for rec in records
+    ]
+    source_names = [str(rec["Name"]) for rec in records]
+    mapped_indices = native.remap_layer_state_targets(
+        target_paths,
+        target_names,
+        source_paths,
+        source_names,
+        state_name=state_name,
+    )
+    remapped = []
+    for rec, target_idx in zip(records, mapped_indices):
+        updated = copy.deepcopy(rec)
+        if target_idx is not None:
+            target = target_list[target_idx]
+            updated["Id"] = str(target["Id"])
+            updated["Name"] = str(target["Name"])
+        remapped.append(updated)
+    return remapped
+
+
 def _merged_record(live, saved):
     if saved is None:
         return copy.deepcopy(live)
@@ -225,6 +351,8 @@ def rules():
         "missing_and_new_layers":
             "OURS (help is silent: match Id; retain new; ignore missing)",
         "three_dm_import":
-            "OURS (keep existing on case-insensitive name collision without overwriting; "
-            "merge non-colliding states in source order; report skipped collisions)",
+            "OURS (atomic all-or-nothing merge; keep existing on case-insensitive name "
+            "collision without overwriting; merge non-colliding states in source order; "
+            "remap imported layer IDs by full path then unique leaf name, refusing "
+            "ambiguous matches by name)",
     }

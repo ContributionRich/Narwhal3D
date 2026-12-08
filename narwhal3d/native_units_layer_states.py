@@ -26,15 +26,24 @@ _RC_REJECTED = 2
 _RC_EMPTY_INCOMING = 2
 _RC_INVALID_INCOMING = 3
 _RC_INVALID_EXISTING = 4
+_RC_OUT_OF_RANGE = 5
+_RC_AMBIGUOUS_TARGET = 6
+_RC_AMBIGUOUS_SOURCE = 7
 
 DECISION_ADD = 0
 DECISION_SKIP_COLLISION = 1
+LAYER_UNMAPPED = 0xFFFF_FFFF
+
+MIN_CUSTOM_UNIT_SCALE_M = 1e-9
+MAX_CUSTOM_UNIT_SCALE_M = 1e9
 
 _SENTINEL_U8 = 0xA5
+_SENTINEL_U32 = 0xCAFE_BABE
 _SENTINEL_LEN = 0xDEAD_BEEF
 _SENTINEL_F64_BITS = 0x7FF8_0000_0000_0029
 
 _U8P = ctypes.POINTER(ctypes.c_uint8)
+_U32P = ctypes.POINTER(ctypes.c_uint32)
 _F64P = ctypes.POINTER(ctypes.c_double)
 _SIZEP = ctypes.POINTER(ctypes.c_size_t)
 
@@ -104,11 +113,27 @@ def _binding():
                 _SIZEP,
             ]
             plan_import.restype = ctypes.c_int32
+
+            remap_targets = lib.narwhal_pure_core_remap_layer_state_targets_v1
+            remap_targets.argtypes = [
+                _U8P,
+                ctypes.c_size_t,
+                _U8P,
+                ctypes.c_size_t,
+                _U8P,
+                ctypes.c_size_t,
+                _U8P,
+                ctypes.c_size_t,
+                _U32P,
+                ctypes.c_size_t,
+                _SIZEP,
+            ]
+            remap_targets.restype = ctypes.c_int32
         except (AttributeError, OSError) as exc:
             raise NativeUnitsLayerStatesError(
                 f"required pure_core units/layer-states native library missing or stale: {path}: {exc}"
             ) from exc
-        exports = (validate_scale, conversion_factor, plan_import)
+        exports = (validate_scale, conversion_factor, plan_import, remap_targets)
         _cache = (signature, exports, lib)
         return exports
 
@@ -137,7 +162,7 @@ def custom_unit_scale_mm(meters_per_custom):
     """Validate `meters_per_custom` in Rust and return its millimetre scale."""
     global _native_calls
     value = _coerce_float(meters_per_custom, "custom unit scale")
-    validate_scale, _, _ = _binding()
+    validate_scale, _, _, _ = _binding()
     out_mm = _sentinel_f64()
     _native_calls += 1
     try:
@@ -149,6 +174,13 @@ def custom_unit_scale_mm(meters_per_custom):
             raise NativeUnitsLayerStatesError("native validation wrote output on refusal")
         raise ValueError(
             f"custom unit scale must be positive and finite (got {meters_per_custom!r})"
+        )
+    if rc == _RC_OUT_OF_RANGE:
+        if not _untouched_f64(out_mm):
+            raise NativeUnitsLayerStatesError("native validation wrote output on range refusal")
+        raise ValueError(
+            f"custom unit scale out of supported range [{MIN_CUSTOM_UNIT_SCALE_M:g}, "
+            f"{MAX_CUSTOM_UNIT_SCALE_M:g}] meters/unit (got {meters_per_custom!r})"
         )
     if rc != _RC_OK:
         if not _untouched_f64(out_mm):
@@ -171,7 +203,7 @@ def custom_unit_conversion_factor(from_mm, to_mm):
     global _native_calls
     sf = _coerce_float(from_mm, "source unit scale")
     st = _coerce_float(to_mm, "target unit scale")
-    _, conversion_factor, _ = _binding()
+    _, conversion_factor, _, _ = _binding()
     out_factor = _sentinel_f64()
     _native_calls += 1
     try:
@@ -231,7 +263,7 @@ def plan_layer_state_import(existing_names, incoming_names):
     existing_buf, existing_len = _pack_names(existing_list, "existing")
     incoming_buf, incoming_len = _pack_names(incoming_list, "incoming")
 
-    _, _, plan_import = _binding()
+    _, _, plan_import, _ = _binding()
     cap = len(incoming_list)
     out_buf = (ctypes.c_uint8 * cap)(*([_SENTINEL_U8] * cap)) if cap > 0 else None
     out_len = ctypes.c_size_t(_SENTINEL_LEN)
@@ -282,6 +314,108 @@ def plan_layer_state_import(existing_names, incoming_names):
         else:
             raise NativeUnitsLayerStatesError(f"native import planner returned invalid decision {decision!r}")
     return decisions, tuple(added), tuple(skipped)
+
+
+def remap_layer_state_targets(
+    target_paths,
+    target_names,
+    source_paths,
+    source_names,
+    *,
+    state_name=None,
+):
+    """Map imported layer-state entries to target document layer indices in Rust.
+
+    Returns a tuple of ``int | None`` (one per source entry) where ``None`` means
+    the source layer has no matching layer in the target document. Raises
+    ``ValueError`` naming the offending layer on ambiguous target or source matches.
+    """
+    global _native_calls
+    tp_list = list(target_paths)
+    tn_list = list(target_names)
+    sp_list = list(source_paths)
+    sn_list = list(source_names)
+    if len(tp_list) != len(tn_list):
+        raise ValueError("target layer paths and names must have the same length")
+    if len(sp_list) != len(sn_list):
+        raise ValueError("source layer paths and names must have the same length")
+
+    tp_buf, tp_len = _pack_names(tp_list, "target_paths")
+    tn_buf, tn_len = _pack_names(tn_list, "target_names")
+    sp_buf, sp_len = _pack_names(sp_list, "source_paths")
+    sn_buf, sn_len = _pack_names(sn_list, "source_names")
+
+    _, _, _, remap_targets = _binding()
+    cap = len(sp_list)
+    out_buf = (ctypes.c_uint32 * cap)(*([_SENTINEL_U32] * cap)) if cap > 0 else None
+    out_len = ctypes.c_size_t(_SENTINEL_LEN)
+
+    _native_calls += 1
+    try:
+        rc = remap_targets(
+            tp_buf,
+            tp_len,
+            tn_buf,
+            tn_len,
+            sp_buf,
+            sp_len,
+            sn_buf,
+            sn_len,
+            out_buf,
+            cap,
+            ctypes.byref(out_len),
+        )
+    except (OSError, ctypes.ArgumentError) as exc:
+        raise NativeUnitsLayerStatesError(f"native layer-state remap call failed: {exc}") from exc
+
+    prefix = f"layer state {state_name!r}: " if state_name is not None else ""
+    if rc == _RC_AMBIGUOUS_TARGET:
+        if out_buf is not None and any(v != _SENTINEL_U32 for v in out_buf):
+            raise NativeUnitsLayerStatesError("native layer remap wrote output on ambiguity refusal")
+        idx = out_len.value
+        if idx >= cap:
+            raise NativeUnitsLayerStatesError(
+                f"native layer remap returned out-of-range ambiguity index {idx}"
+            )
+        label = sp_list[idx] or sn_list[idx]
+        raise ValueError(
+            f"{prefix}ambiguous layer match for {label!r}: multiple target layers match "
+            f"without a unique full path"
+        )
+    if rc == _RC_AMBIGUOUS_SOURCE:
+        if out_buf is not None and any(v != _SENTINEL_U32 for v in out_buf):
+            raise NativeUnitsLayerStatesError("native layer remap wrote output on source-collision refusal")
+        idx = out_len.value
+        if idx >= cap:
+            raise NativeUnitsLayerStatesError(
+                f"native layer remap returned out-of-range collision index {idx}"
+            )
+        label = sp_list[idx] or sn_list[idx]
+        raise ValueError(
+            f"{prefix}ambiguous layer mapping: multiple source layers (including {label!r}) "
+            f"map to the same target layer"
+        )
+    if rc != _RC_OK:
+        if out_len.value != _SENTINEL_LEN or (out_buf is not None and any(v != _SENTINEL_U32 for v in out_buf)):
+            raise NativeUnitsLayerStatesError("native layer remap wrote output on ABI error")
+        raise NativeUnitsLayerStatesError(f"native layer-state remap error status {rc}")
+
+    if out_len.value != cap:
+        raise NativeUnitsLayerStatesError(
+            f"native layer remap returned out-of-range length {out_len.value} (expected {cap})"
+        )
+    out = []
+    for i in range(cap):
+        val = int(out_buf[i])
+        if val == LAYER_UNMAPPED:
+            out.append(None)
+        elif val < len(tp_list):
+            out.append(val)
+        else:
+            raise NativeUnitsLayerStatesError(
+                f"native layer remap returned out-of-range target index {val}"
+            )
+    return tuple(out)
 
 
 def _reset_for_tests():
