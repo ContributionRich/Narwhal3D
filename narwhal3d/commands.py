@@ -12652,7 +12652,11 @@ class ProjectCmd(Command):
         layers_fn = getattr(ctx.model, "layers", None)
         if callable(layers_fn):
             try:
-                return tuple(str(layer.Name) for layer in layers_fn())
+                return tuple(
+                    str(layer["name"]) if isinstance(layer, dict)
+                    else str(getattr(layer, "Name", ""))
+                    for layer in layers_fn()
+                )
             except Exception:  # noqa: BLE001
                 return ()
         return ()
@@ -12661,6 +12665,12 @@ class ProjectCmd(Command):
         """Validate option updates as they are entered."""
         if option.name == "Loose":
             self._sync_steps()
+            if not value and self.step_index >= len(self.steps):
+                if self.args:
+                    # OURS: Object was already picked for Loose; disabling Loose
+                    # leaves all CPlane inputs satisfied, so execute immediately.
+                    return self.execute(ctx)
+                self.step_index = max(0, len(self.steps) - 1)
             return None
         if option.name == "Direction":
             if value not in ("CPlaneZ", "View"):

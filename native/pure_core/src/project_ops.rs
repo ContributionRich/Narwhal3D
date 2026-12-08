@@ -245,9 +245,6 @@ fn find_span(n: usize, degree: usize, u: f64, full_knots: &[f64]) -> usize {
     if u >= full_knots[n] {
         return n - 1;
     }
-    if u <= full_knots[degree] {
-        return degree;
-    }
     let mut low = degree;
     let mut high = n;
     let mut mid = (low + high) / 2;

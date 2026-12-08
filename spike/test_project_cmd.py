@@ -16,6 +16,7 @@ Runs both standalone (Windows / no `rhino3dm`) and in Linux CI `PURE_SUITES`
 """
 from __future__ import annotations
 
+import ast
 import ctypes
 import importlib.util
 import math
@@ -438,6 +439,96 @@ class ProjectLooseSdkBoundaryTests(unittest.TestCase):
                 line, tess_brep, (0.0, 0.0, -1.0), tolerance=0.01, target_name="TessBrep"
             )
 
+    def test_project_cmd_layer_names_and_loose_off_at_step_one(self):
+        """Regression tests for B1 (Loose=No at step 1) and B2 (_layer_names on dicts).
+
+        Compiles the real `ProjectCmd` class AST from `narwhal3d/commands.py` so
+        the exact production methods run on both Windows (no rhino3dm) and Linux CI.
+        """
+        src = (ROOT / "narwhal3d" / "commands.py").read_text(encoding="utf-8")
+        tree = ast.parse(src, filename=str(ROOT / "narwhal3d" / "commands.py"))
+        cls_node = next(
+            node for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "ProjectCmd"
+        )
+        mod_ast = ast.Module(body=[cls_node], type_ignores=[])
+        ast.fix_missing_locations(mod_ast)
+
+        executed = []
+
+        class _BaseCommand:
+            def __init__(self):
+                self.steps = list(type(self).steps)
+                self.step_index = 0
+                self.args = []
+                self.opt = {"Direction": "CPlaneZ", "Loose": False, "DeleteInput": False, "OutputLayer": "Current"}
+
+            def begin(self, ctx):
+                return (None, False)
+
+        fake_opts = types.SimpleNamespace(
+            ENUM="enum",
+            TOGGLE="toggle",
+            Option=lambda *a, **kw: types.SimpleNamespace(name=a[0]),
+        )
+        ns = {
+            "Command": _BaseCommand,
+            "OBJECTS": "objects",
+            "opts": fake_opts,
+            "NarwhalContext": object,
+            "native_project": native_project,
+        }
+        exec(compile(mod_ast, str(ROOT / "narwhal3d" / "commands.py"), "exec"), ns)
+        ProjectCmd = ns["ProjectCmd"]
+
+        # B2: NarwhalModel.layers() returns dicts ({'index': i, 'name': ...}), not Layer objects.
+        dict_ctx = types.SimpleNamespace(
+            model=types.SimpleNamespace(
+                layers=lambda: [
+                    {"index": 0, "name": "Default", "visible": True},
+                    {"index": 1, "name": "Curves", "visible": True},
+                    {"index": 2, "name": "Surfaces", "visible": True},
+                ]
+            )
+        )
+        names = ProjectCmd._layer_names(dict_ctx)
+        self.assertEqual(names, ("Default", "Curves", "Surfaces"))
+        self.assertEqual(
+            native_project.resolve_output_layer("surfaces", layer_names=names), 2
+        )
+
+        # B1: Loose=Yes -> pick Object (step_index=1) -> Loose=No must NOT leave
+        # step_index >= len(steps) or raise IndexError; it executes immediately.
+        cmd = ProjectCmd()
+        cmd.execute = lambda ctx: (executed.append(list(cmd.args)) or "Projected CurveA", True)
+        loose_opt = types.SimpleNamespace(name="Loose")
+
+        cmd.opt["Loose"] = True
+        self.assertIsNone(cmd.on_option_set(loose_opt, True, dict_ctx))
+        self.assertEqual(len(cmd.steps), 2)
+
+        # Simulate step 0 answered ("CurveA") -> step_index advances to 1.
+        cmd.args.append("CurveA")
+        cmd.step_index = 1
+
+        # Now toggle Loose=No at step 1: steps shrinks to 1, and execute runs cleanly.
+        cmd.opt["Loose"] = False
+        res = cmd.on_option_set(loose_opt, False, dict_ctx)
+        self.assertEqual(len(cmd.steps), 1)
+        self.assertEqual(res, ("Projected CurveA", True))
+        self.assertEqual(executed, [["CurveA"]])
+
+        # Defensive case: step_index >= len(steps) with empty args clamps step_index.
+        cmd2 = ProjectCmd()
+        cmd2.opt["Loose"] = True
+        cmd2.on_option_set(loose_opt, True, dict_ctx)
+        cmd2.step_index = 1
+        cmd2.opt["Loose"] = False
+        res2 = cmd2.on_option_set(loose_opt, False, dict_ctx)
+        self.assertIsNone(res2)
+        self.assertEqual(cmd2.step_index, 0)
+        self.assertLess(cmd2.step_index, len(cmd2.steps))
+
 
 @unittest.skipUnless(_HAVE_RHINO3DM, "requires rhino3dm host environment")
 class ProjectCmdHostTests(unittest.TestCase):
@@ -580,6 +671,33 @@ class ProjectCmdHostTests(unittest.TestCase):
         self.assertIsNotNone(rec)
         self.assertEqual(rec.name, "Project")
         self.assertFalse(ctx.undo.can_undo)
+
+    def test_loose_toggle_off_at_step_one_and_named_layer_host(self):
+        ctx, bridge, commands = self._make_ctx()
+        layer_named = ctx.model.add_layer("CustomOut")
+        ctx.add_input(bridge.make_line((0.0, 0.0, 5.0), (4.0, 0.0, 5.0)), "LineB")
+        ctx._selected = []
+
+        # Verify _layer_names reads real NarwhalModel.layers() dicts.
+        self.assertIn("CustomOut", commands.ProjectCmd._layer_names(ctx))
+        self.assertEqual(
+            native_project.resolve_output_layer(
+                "customout", layer_names=commands.ProjectCmd._layer_names(ctx)
+            ),
+            layer_named,
+        )
+
+        # Verify Loose=Yes -> pick Object (step 1) -> Loose=No executes cleanly.
+        cmd = commands.ProjectCmd()
+        cmd.begin(ctx)
+        cmd.feed("Loose=Yes", ctx)
+        msg1, done1 = cmd.feed("LineB", ctx)
+        self.assertFalse(done1)
+        self.assertEqual(cmd.step_index, 1)
+        msg2, done2 = cmd.feed("Loose=No", ctx)
+        self.assertTrue(done2)
+        self.assertIn("Projected LineB", msg2)
+        self.assertEqual(len(ctx.added), 1)
 
 
 if __name__ == "__main__":
