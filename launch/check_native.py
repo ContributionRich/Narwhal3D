@@ -108,7 +108,8 @@ def check_pure_consumers():
         plane = types.SimpleNamespace(xaxis=(1., 0., 0.), yaxis=(0., 1., 0.), zaxis=(0., 0., 1.),
                                       from_world=lambda point: point, to_world=lambda *point: tuple(point))
         rectangle = native_preview.rectangle(plane, (0., -0., 1.), (3., 4., 9.))
-        expected = [(0., -0., 9.), (3., -0., 9.), (3., 4., 9.), (0., 4., 9.), (0., -0., 9.)]
+        # at the FIRST corner's depth, as the rectangle is committed (#151)
+        expected = [(0., -0., 1.), (3., -0., 1.), (3., 4., 1.), (0., 4., 1.), (0., -0., 1.)]
         if (len(rectangle) != 5 or struct.pack('<15d', *(v for point in rectangle for v in point))
                 != struct.pack('<15d', *(v for point in expected for v in point))):
             raise RuntimeError('primitive preview lost startup depth/order/signed zero')
