@@ -42,6 +42,7 @@ from . import native_command
 from . import native_document_adapter
 from . import native_metadata
 from . import native_revolve
+from . import native_transform_normal
 from . import model as _native_model
 from . import options as opts
 from . import undo
@@ -8189,10 +8190,66 @@ class _FromToTransformCmd(Command):
         return _translation(self._delta_of(p_from, tuple(float(c) for c in cursor)))
 
 
+def _surface_faces(geom):
+    """Return ``[(nurbs_surface, is_reversed), ...]`` for a surface or Brep, or ``[]``.
+
+    Accepts ``r3.Surface`` and non-empty ``r3.Brep`` geometries; curves, points,
+    meshes, and ``None`` return an empty list so callers refuse them by name.
+    """
+    if geom is None:
+        return []
+    surface_cls = getattr(r3, "Surface", None)
+    if surface_cls is not None and isinstance(geom, surface_cls):
+        ns = geom.ToNurbsSurface() if hasattr(geom, "ToNurbsSurface") else geom
+        return [(ns, False)] if ns is not None else []
+    brep_cls = getattr(r3, "Brep", None)
+    if brep_cls is not None and isinstance(geom, brep_cls):
+        faces = []
+        for face in getattr(geom, "Faces", ()):
+            ns = face.ToNurbsSurface() if hasattr(face, "ToNurbsSurface") else None
+            if ns is not None:
+                faces.append((ns, bool(getattr(face, "OrientationIsReversed", False))))
+        return faces
+    return []
+
+
+def _surface_normal_at_point(geom, point, name):
+    """Evaluate the closest point and unit normal on ``geom`` near ``point``.
+
+    Uses ``nearest.closest_point_on_surface`` and ``NormalAt`` at the closest
+    face, then normalizes and computes the unit axis endpoint in Rust
+    (``native_transform_normal.surface_normal_axis``). Returns
+    ``(origin, unit_normal, axis_end, None)`` on success or
+    ``(None, None, None, error_message)`` on refusal.
+    """
+    from . import nearest
+
+    faces = _surface_faces(geom)
+    if not faces:
+        return None, None, None, f"{name} is not a surface, so it gives no surface normal"
+    best = None
+    for ns, rev in faces:
+        foot = nearest.closest_point_on_surface(ns, point)
+        if best is None or foot.distance < best[0].distance:
+            best = (foot, ns, rev)
+    foot, ns, rev = best
+    n = ns.NormalAt(foot.u, foot.v)
+    raw_normal = (float(n.X), float(n.Y), float(n.Z))
+    try:
+        unit_normal, axis_end = native_transform_normal.surface_normal_axis(
+            foot.point, raw_normal, flip=rev
+        )
+    except ValueError:
+        return (None, None, None,
+                f"the surface normal at the picked point on {name} is undefined")
+    return tuple(float(c) for c in foot.point), unit_normal, axis_end, None
+
+
 class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
     """`Move` -- the command behavior. `Vertical` built ("Moves objects perpendicular
     to the current construction plane"; the TO point is projected onto the normal through
-    the FROM point, or a distance is typed); `Normal` and `SubCrv` are declared."""
+    the FROM point, or a distance is typed); `Normal` built (moves along a picked
+    surface's normal at a picked point); `SubCrv` is declared."""
 
     name = "Move"
     description = "Move selected objects: a point to move from, then a point to move to."
@@ -8209,16 +8266,60 @@ class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
         opts.Option("SubCrv", opts.MODE, help="Selects part of a curve as input."),
     )
 
+    def __init__(self):
+        super().__init__()
+        self._normal_mode = False
+        self._normal_surface = None
+        self._normal_origin = None
+        self._normal_dir = None
+
     def on_mode(self, name, ctx):
         if name == "Vertical":
+            if self._normal_mode:
+                return "Move: Vertical cannot be combined with Normal", False
             if self.step_index >= len(self.steps) - 1 and len(self.args) >= len(self.steps):
                 return "Move: Vertical is chosen before the point to move to", False
             self._vertical = True
             self.steps[-1] = ("Point to move to:", DISTANCE)
             return "Move: Vertical -- the move is along the CPlane normal", False
+        if name == "Normal":
+            # OURS (#61): Move Normal picks a surface and a point on it (resolved via
+            # closest_point_on_surface), then constrains the move to that surface normal
+            # (typed signed distance or projected destination point).
+            if self._vertical:
+                return "Move: Normal cannot be combined with Vertical", False
+            if not self.args:
+                return "Move: select the objects before Normal", False
+            if self.step_index > 1 or len(self.args) > 1:
+                return "Move: Normal is chosen before the point to move from", False
+            self._normal_mode = True
+            self.steps[1:] = [
+                ("Select surface for normal direction:", OBJECTS),
+                ("Point on surface for normal direction:", POINT),
+                ("Point to move to:", DISTANCE),
+            ]
+            return "Move: Normal -- select a surface and point to define the normal direction", False
         return super().on_mode(name, ctx)
 
+    def _enter_default(self, ctx):
+        if self._normal_mode:
+            return None
+        return super()._enter_default(ctx)
+
+    def _delta_of(self, p_from, p_to):
+        if self._normal_dir is not None:
+            if not _is_point(p_to):
+                return native_transform_normal.normal_displacement_distance(
+                    self._normal_dir, float(p_to)
+                )
+            return native_transform_normal.normal_displacement_to_point(
+                p_from, p_to, self._normal_dir
+            )
+        return super()._delta_of(p_from, p_to)
+
     def axis_constraint(self, plane, resolve=None):
+        if self._normal_dir is not None and self.step_index == len(self.steps) - 1:
+            return (self._normal_origin, self._normal_dir)
         if not self._vertical or self.step_index != len(self.steps) - 1 or plane is None:
             return None
         p_from = self.args[-1] if self.args else None
@@ -8234,6 +8335,28 @@ class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
             pass
         return parse_point(stripped, self._active_cplane(ctx), self._last_point())
 
+    def _feed(self, text, ctx):
+        prev_len = len(self.args)
+        msg, done = super()._feed(text, ctx)
+        if self._normal_mode and not done and len(self.args) > prev_len:
+            if len(self.args) == 2:
+                surface_name = self.args[1]
+                geom = ctx.geom_by_name(surface_name)
+                if not _surface_faces(geom):
+                    return (f"Move: {surface_name} is not a surface, so it gives no "
+                            f"surface normal"), True
+                self._normal_surface = geom
+            elif len(self.args) == 3:
+                origin, unit_normal, _axis_end, err = _surface_normal_at_point(
+                    self._normal_surface, self.args[2], self.args[1]
+                )
+                if err is not None:
+                    return f"Move: {err}", True
+                self._normal_origin = origin
+                self._normal_dir = unit_normal
+                self.args[2] = origin
+        return msg, done
+
     # #234 transform slice (opt-in, NARWHAL_DOCUMENT_ADAPTER). Untagged geometry moves
     # in native/document_adapter; geometry with a master, recipe or tag is refused there
     # (NotNative) and moves through bridge.transform_geometry below, exactly as before.
@@ -8248,8 +8371,25 @@ class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
 
     def begin(self, ctx):
         if self._native_enabled():
+            self._typed = []
             return self._native_begin(ctx)
         return super().begin(ctx)
+
+    def feed(self, text, ctx):
+        if self._native is None:
+            return super().feed(text, ctx)
+        try:
+            result = super().feed(text, ctx)
+        except native_command.Unsupported:
+            # Normal is owned by the host: close the native session and replay typed lines.
+            self._native.close()
+            self._native = None
+            super(_NativeEffectCommand, self).begin(ctx)
+            for line in self._typed:
+                self.feed(line, ctx)
+            return self.feed(text, ctx)
+        self._typed.append(text)
+        return result
 
     def _native_input(self, text, ctx):
         # MEASURED `_enter_default`: Enter at the FROM step is the selection's tight
@@ -8302,11 +8442,21 @@ class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
         return super()._native_step(ctx, reply)
 
     def execute(self, ctx: NarwhalContext):
-        if not ctx.selected_objects():
+        names = (list(self.args[0]) if self.args and isinstance(self.args[0], list)
+                 else [o.name for o in ctx.selected_objects()])
+        if not names:
             return "Nothing selected", True
         dx, dy, dz = self._delta()
         xform = r3.Transform.Translation(dx, dy, dz)
-        moved = _apply_transform_to_selection(ctx, xform)
+        previous = [o.name for o in ctx.selected_objects()]
+        if self._normal_mode and previous != names and hasattr(ctx, "select_by_names"):
+            ctx.select_by_names(names)
+            try:
+                moved = _apply_transform_to_selection(ctx, xform)
+            finally:
+                ctx.select_by_names(previous)
+        else:
+            moved = _apply_transform_to_selection(ctx, xform)
         return f"Moved {len(moved)} object(s)", True
 
 
@@ -8422,9 +8572,9 @@ class Rotate3DCmd(_AngleCmd):
     """`Rotate3D` -- the command behavior. steps: "Select the objects. Pick the
     start of the rotation axis. Pick the end of the rotation axis. Type the angle, or pick
     two reference points." Positive is right-handed about start -> end (the help
-    does not say). Options: `Copy` and `UseLastAxis` built (the start and end of the
-    last Rotate3D axis this session answer both axis prompts); `SurfaceNormal`, `SubCrv`
-    declared."""
+    does not say). Options: `Copy`, `SurfaceNormal` (the surface normal at a picked
+    point defines the rotation axis) and `UseLastAxis` built (the start and end of the
+    last Rotate3D axis this session answer both axis prompts); `SubCrv` declared."""
 
     name = "Rotate3D"
     description = "Rotate selected objects about an axis given by two points."
@@ -8442,7 +8592,68 @@ class Rotate3DCmd(_AngleCmd):
     _n_axis_args = 2
     _reuse_option, _reuse_noun = "UseLastAxis", "rotation axis"
 
+    def __init__(self):
+        super().__init__()
+        self._surface_normal = False
+        self._surface_geom = None
+        self._surface_name = None
+
+    def on_mode(self, name, ctx):
+        if name == "SurfaceNormal":
+            # OURS (#61): SurfaceNormal selects a surface and a point on it (resolved via
+            # closest_point_on_surface), then uses the unit surface normal at that foot
+            # point as the rotation axis (also saved for subsequent UseLastAxis).
+            if not self.args:
+                return "Rotate3D: select the objects before SurfaceNormal", False
+            if self.step_index != 1 or len(self.args) != 1:
+                return "Rotate3D: SurfaceNormal answers the rotation axis prompt", False
+            self._surface_normal = True
+            self.steps[1:3] = [
+                ("Select surface for normal axis:", OBJECTS),
+                ("Point on surface for rotation axis:", POINT),
+            ]
+            return "Rotate3D: SurfaceNormal -- select a surface and point for the axis", False
+        return super().on_mode(name, ctx)
+
+    def _feed(self, text, ctx):
+        prev_len = len(self.args)
+        msg, done = super()._feed(text, ctx)
+        if self._surface_normal and not done and len(self.args) > prev_len:
+            if len(self.args) == 2:
+                surface_name = self.args[1]
+                geom = ctx.geom_by_name(surface_name)
+                if not _surface_faces(geom):
+                    return (f"Rotate3D: {surface_name} is not a surface, so it gives no "
+                            f"surface normal"), True
+                self._surface_geom = geom
+                self._surface_name = surface_name
+            elif len(self.args) == 3:
+                origin, _unit_normal, axis_end, err = _surface_normal_at_point(
+                    self._surface_geom, self.args[2], self._surface_name
+                )
+                if err is not None:
+                    return f"Rotate3D: {err}", True
+                self.args[1] = origin
+                self.args[2] = axis_end
+                self._surface_normal = False
+        return msg, done
+
+    def _commit(self, ctx, xform):
+        names = (list(self.args[0]) if self.args and isinstance(self.args[0], list)
+                 else [o.name for o in ctx.selected_objects()])
+        previous = [o.name for o in ctx.selected_objects()]
+        if (self._surface_geom is not None and not self.opt.get("Copy", False)
+                and previous != names and hasattr(ctx, "select_by_names")):
+            ctx.select_by_names(names)
+            try:
+                return super()._commit(ctx, xform)
+            finally:
+                ctx.select_by_names(previous)
+        return super()._commit(ctx, xform)
+
     def _axis_and_origin(self, args):
+        if self._surface_normal:
+            return None, "pick a surface and point for the rotation axis"
         axis = cplane.normalize(_sub3(args[2], args[1]))
         if axis is None:
             return None, "the two ends of the rotation axis are the same point"

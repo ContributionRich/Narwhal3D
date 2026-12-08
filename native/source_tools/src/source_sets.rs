@@ -316,6 +316,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/revolve_options.rs",
             "native/pure_core/src/surface_offset.rs",
             "native/pure_core/src/svgpath.rs",
+            "native/pure_core/src/transform_normal.rs",
             "native/pure_core/src/tween.rs",
             "native/pure_core/src/user_text_policy.rs",
             "native/pure_core/src/vector_export.rs",
@@ -376,6 +377,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "spike/test_gumball_align_object_ui.py",
             "spike/test_purge_groups.py",
             "spike/test_revolve_options.py",
+            "spike/test_transform_normal_options.py",
         ],
     ),
     (

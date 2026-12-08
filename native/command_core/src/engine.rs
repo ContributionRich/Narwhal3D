@@ -170,8 +170,9 @@ impl CommandId {
             Self::Show => SHOW.get_or_init(|| all("Show")).clone(),
             Self::Unlock => UNLOCK.get_or_init(|| all("Unlock")).clone(),
             // MEASURED: commands.py MoveCmd (_FromToTransformCmd: preselect 1,
-            // cancel_on_empty_set). Vertical is implemented (on_mode); Normal and SubCrv
-            // are declared only, so the base refusal answers them.
+            // cancel_on_empty_set). Vertical is implemented natively (on_mode); Normal is
+            // handed to the host (`Unsupported`); SubCrv is declared only, so the base
+            // refusal answers it.
             Self::Move => MOVE
                 .get_or_init(|| {
                     let mode = |name: &str| OptionSpec {
@@ -1194,6 +1195,7 @@ impl Session {
     /// The options the host performs (`Unsupported`, nothing changed), per command.
     fn host_options(&self) -> Option<&'static [&'static str]> {
         Some(match self.command? {
+            CommandId::Move => &["Normal"],
             CommandId::Copy => &[
                 "Vertical",
                 "InPlace",
