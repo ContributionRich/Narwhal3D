@@ -27,6 +27,7 @@ pub mod bspline;
 pub mod cage;
 pub mod calc;
 pub mod calc_owned;
+pub mod catenary;
 pub mod coil;
 pub mod command_search;
 pub mod coords;

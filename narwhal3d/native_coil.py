@@ -18,6 +18,8 @@ _signature = None
 _binding = None
 _catenary_signature = None
 _catenary_binding = None
+_catenary_mode_signature = None
+_catenary_mode_binding = None
 _preview_signature = None
 _preview_binding = None
 _native_calls = 0
@@ -123,6 +125,55 @@ def _catenary_binding_for_library():
             return fn
         _catenary_signature, _catenary_binding = signature, None
         raise RuntimeError("required catenary native v2 library is missing or incompatible; rebuild pure_core or set NARWHAL_PURE_CORE")
+
+
+def _catenary_mode_binding_for_library():
+    global _catenary_mode_signature, _catenary_mode_binding
+    explicit = os.environ.get(_ENV)
+    signature = explicit or "<packaged>"
+    if _catenary_mode_signature == signature:
+        if _catenary_mode_binding is None:
+            raise RuntimeError("required catenary mode native v1 library is missing or incompatible; rebuild pure_core or set NARWHAL_PURE_CORE")
+        return _catenary_mode_binding
+    with _lock:
+        if _catenary_mode_signature == signature:
+            if _catenary_mode_binding is None:
+                raise RuntimeError("required catenary mode native v1 library is missing or incompatible; rebuild pure_core or set NARWHAL_PURE_CORE")
+            return _catenary_mode_binding
+        packaged = Path(__file__).resolve().parent / "native" / _library_name()
+        candidates = (Path(explicit).expanduser(),) if explicit else (packaged,)
+        for path in candidates:
+            if not path.is_file():
+                continue
+            try:
+                library = ctypes.CDLL(str(path))
+                version = library.narwhal_pure_core_abi_version
+                version.argtypes = []
+                version.restype = ctypes.c_uint32
+                if version() != _ABI:
+                    continue
+                fn = library.narwhal_pure_core_catenary_mode_plan_v1
+                fn.argtypes = [
+                    ctypes.c_uint32,
+                    ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double),
+                    ctypes.POINTER(ctypes.c_double),
+                    ctypes.c_double,
+                    ctypes.POINTER(ctypes.c_double),
+                    ctypes.c_double,
+                    ctypes.POINTER(ctypes.c_double), ctypes.c_size_t,
+                    ctypes.POINTER(ctypes.c_double), ctypes.c_size_t,
+                    ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint64),
+                    ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_double),
+                    ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double),
+                    ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_uint32),
+                ]
+                fn.restype = ctypes.c_int32
+            except (AttributeError, OSError):
+                continue
+            _catenary_mode_signature, _catenary_mode_binding = signature, fn
+            return fn
+        _catenary_mode_signature, _catenary_mode_binding = signature, None
+        raise RuntimeError("required catenary mode native v1 library is missing or incompatible; rebuild pure_core or set NARWHAL_PURE_CORE")
 
 
 def _preview_binding_for_library():
@@ -275,8 +326,104 @@ def catenary_plan(start, end, axis_point, through, tolerance):
     return tuple(poles[:npoles]), used_knots, nspans, achieved
 
 
+_CATENARY_MODE_IDS = {"Length": 1, "Parameter": 2, "Apex": 3}
+
+
+def catenary_mode_plan(mode, start, end, axis_point, value, tolerance):
+    """Required native v1 planner for Length, Parameter, and Apex catenary modes.
+
+    OURS: all nonlinear solving and curve sampling live in Rust pure_core with
+    no Python solver fallback. Returns (poles, knots, spans, deviation, apex,
+    parameter, arc_length).
+    """
+    global _native_catenary_calls
+    fn = _catenary_mode_binding_for_library()
+    mode_id = _CATENARY_MODE_IDS.get(mode)
+    if mode_id is None:
+        raise ValueError(f"unsupported catenary mode: {mode}")
+    inputs = [array.array("d", point) for point in (start, end, axis_point)]
+    if any(len(item) != 3 for item in inputs):
+        raise ValueError("catenary points must contain three coordinates")
+    views = [(ctypes.c_double * 3).from_buffer(item) for item in inputs]
+    if mode == "Apex":
+        apex_arr = array.array("d", value)
+        if len(apex_arr) != 3:
+            raise ValueError("catenary apex point must contain three coordinates")
+        apex_view = (ctypes.c_double * 3).from_buffer(apex_arr)
+        scalar_value = 0.0
+    else:
+        apex_arr = None
+        apex_view = ctypes.POINTER(ctypes.c_double)()
+        scalar_value = float(value)
+    tolerance = float(tolerance)
+    pole_capacity, knot_capacity = 3 * (3 * 128 + 1), 3 * 128 + 3
+    poles = array.array("d", [0.0]) * pole_capacity
+    knots = array.array("d", [0.0]) * knot_capacity
+    out_apex = array.array("d", [0.0, 0.0, 0.0])
+    pole_view = (ctypes.c_double * pole_capacity).from_buffer(poles)
+    knot_view = (ctypes.c_double * knot_capacity).from_buffer(knots)
+    out_apex_view = (ctypes.c_double * 3).from_buffer(out_apex)
+    npoles = ctypes.c_uint64(0)
+    nknots = ctypes.c_uint64(0)
+    nspans = ctypes.c_uint64(0)
+    deviation = ctypes.c_double(0.0)
+    parameter = ctypes.c_double(0.0)
+    arc_length = ctypes.c_double(0.0)
+    reason = ctypes.c_uint32(0)
+    try:
+        code = fn(
+            mode_id, views[0], views[1], views[2], scalar_value, apex_view,
+            tolerance, pole_view, pole_capacity, knot_view, knot_capacity,
+            ctypes.byref(npoles), ctypes.byref(nknots), ctypes.byref(nspans),
+            ctypes.byref(deviation), out_apex_view, ctypes.byref(parameter),
+            ctypes.byref(arc_length), ctypes.byref(reason),
+        )
+    except (ctypes.ArgumentError, OSError) as exc:
+        raise RuntimeError("required catenary mode native invocation failed") from exc
+    errors = {
+        1: "catenary parameters must be finite; tolerance must be positive",
+        2: "direction must be non-zero",
+        3: "catenary endpoints must have a non-zero horizontal span perpendicular to the axis",
+        4: "unsupported catenary mode",
+        5: "catenary length must be greater than the chord length between endpoints",
+        6: "catenary parameter must be positive",
+        7: "catenary apex must lie strictly below both endpoints along the catenary axis",
+        8: "requested catenary tolerance was not achieved",
+        9: "catenary arithmetic could not resolve a finite curve",
+    }
+    if code in (-2, -4) and reason.value in errors:
+        if code != (-4 if reason.value == 8 else -2):
+            raise RuntimeError("required catenary mode native planner returned an invalid reason")
+        raise ValueError(errors[reason.value])
+    npoles, nknots, nspans = int(npoles.value), int(nknots.value), int(nspans.value)
+    achieved = float(deviation.value)
+    solved_param = float(parameter.value)
+    solved_len = float(arc_length.value)
+    apex_tuple = (float(out_apex[0]), float(out_apex[1]), float(out_apex[2]))
+    if (code != 0 or reason.value != 0
+            or npoles > pole_capacity or nknots > knot_capacity
+            or npoles < 12 or npoles % 3 or not 8 <= nspans <= 128
+            or nknots != npoles // 3 + 2 or npoles != 3 * (3 * nspans + 1)
+            or not math.isfinite(achieved) or not 0.0 <= achieved <= tolerance
+            or not math.isfinite(solved_param) or solved_param <= 0.0
+            or not math.isfinite(solved_len) or solved_len <= 0.0
+            or any(not math.isfinite(v) for v in apex_tuple)
+            or any(not math.isfinite(v) for v in poles[:npoles])
+            or any(not math.isfinite(v) for v in knots[:nknots])):
+        raise RuntimeError("required catenary mode native planner returned an invalid plan")
+    used_knots = tuple(knots[:nknots])
+    if (used_knots != tuple(sorted(used_knots))
+            or used_knots[:3] != (0.0, 0.0, 0.0)
+            or used_knots[-3:] != (1.0, 1.0, 1.0)):
+        raise RuntimeError("required catenary mode native planner returned an invalid plan")
+    _native_catenary_calls += 1
+    return (tuple(poles[:npoles]), used_knots, nspans, achieved,
+            apex_tuple, solved_param, solved_len)
+
+
 def _reset_for_tests():
     global _signature, _binding, _catenary_signature, _catenary_binding
+    global _catenary_mode_signature, _catenary_mode_binding
     global _preview_signature, _preview_binding
     global _native_calls, _native_catenary_calls
     with _lock:
@@ -284,6 +431,8 @@ def _reset_for_tests():
         _binding = None
         _catenary_signature = None
         _catenary_binding = None
+        _catenary_mode_signature = None
+        _catenary_mode_binding = None
         _preview_signature = None
         _preview_binding = None
         _native_calls = 0

@@ -1,5 +1,6 @@
 """Catenary command smooth approximation and explicit output modes."""
 import importlib.util
+import math
 import os
 import sys
 import types
@@ -100,9 +101,67 @@ ctx, command, message, done = run(
     ["-5,0,0", "5,0,0", "0,-1,0", "1,-2,0"])
 check(done and not ctx.made and "midpoint sag" in message,
       "unsupported asymmetric ThroughPoint refuses explicitly")
-ctx, command, message, done = run(["Mode=Length"] + inputs)
-check(done and not ctx.made and "not implemented yet" in message,
-      "unbuilt Length mode refuses explicitly")
+ctx, command, message, done = run(
+    ["Mode=Length", "-5,0,0", "5,0,0", "0,-1,0", "12"])
+curve_l = ctx.made[0][1] if ctx.made else None
+check(done and curve_l is not None and curve_l.Degree == 3 and not curve_l.IsPolyline()
+      and "not implemented yet" not in message and "approximate NURBS deviation" in message,
+      "Length mode creates one smooth cubic NURBS and reports deviation")
+if curve_l is not None:
+    dom = curve_l.Domain
+    pts_l = [curve_l.PointAt(dom.T0 + (dom.T1 - dom.T0) * i / 256) for i in range(257)]
+    est_len = sum(pts_l[i].DistanceTo(pts_l[i + 1]) for i in range(256))
+    check(abs(est_len - 12.0) < 0.01
+          and curve_l.PointAtStart.DistanceTo(r3.Point3d(-5, 0, 0)) < 1e-12
+          and curve_l.PointAtEnd.DistanceTo(r3.Point3d(5, 0, 0)) < 1e-12,
+          "Length mode curve matches requested length and endpoints")
+else:
+    check(False, "Length mode curve matches requested length and endpoints")
+
+ctx, command, message, done = run(
+    ["Mode=Length", "-5,0,0", "5,0,0", "0,-1,0", "10"])
+check(done and not ctx.made and "chord length" in message,
+      "Length <= chord refuses explicitly")
+
+ctx, command, message, done = run(
+    ["Mode=Parameter", "MarkApex=Yes", "-5,0,0", "5,0,0", "0,-1,0", "3"])
+curve_p = ctx.made[0][1] if ctx.made else None
+expected_sag = 3.0 * (math.cosh(5.0 / 3.0) - 1.0)
+mid_p = curve_p.PointAt((curve_p.Domain.T0 + curve_p.Domain.T1) / 2) if curve_p else None
+apex_pts_p = [geom for kind, geom in ctx.made if kind == "Point"]
+check(done and curve_p is not None and "not implemented yet" not in message
+      and "approximate NURBS deviation" in message
+      and mid_p.DistanceTo(r3.Point3d(0, -expected_sag, 0)) < 0.01
+      and len(apex_pts_p) == 1
+      and apex_pts_p[0].Location.DistanceTo(r3.Point3d(0, -expected_sag, 0)) < 1e-9,
+      "Parameter mode matches analytic catenary parameter and MarkApex")
+
+ctx, command, message, done = run(
+    ["Mode=Parameter", "-5,0,0", "5,0,0", "0,-1,0", "0"])
+check(done and not ctx.made and "parameter must be positive" in message,
+      "Parameter <= 0 refuses explicitly")
+
+ctx, command, message, done = run(
+    ["Mode=Apex", "MarkApex=Yes", "0,0,0", "10,3,0", "5,-5,0", "5,-2,0"])
+curve_a = ctx.made[0][1] if ctx.made else None
+apex_pts_a = [geom for kind, geom in ctx.made if kind == "Point"]
+if curve_a is not None:
+    dom_a = curve_a.Domain
+    min_y = min(curve_a.PointAt(dom_a.T0 + (dom_a.T1 - dom_a.T0) * i / 256).Y
+                for i in range(257))
+    check(done and "not implemented yet" not in message
+          and "approximate NURBS deviation" in message
+          and abs(min_y - (-2.0)) < 0.01
+          and len(apex_pts_a) == 1
+          and abs(apex_pts_a[0].Location.Y - (-2.0)) < 1e-9,
+          "Apex mode builds inclined catenary with requested lowest elevation and MarkApex")
+else:
+    check(False, "Apex mode builds inclined catenary with requested lowest elevation and MarkApex")
+
+ctx, command, message, done = run(
+    ["Mode=Apex", "0,0,0", "10,3,0", "5,-5,0", "5,1,0"])
+check(done and not ctx.made and "strictly below both endpoints" in message,
+      "unreachable Apex refuses explicitly")
 check("catenary" in commands.COMMANDS, "Catenary is registered")
 preview_rows = preview.segments(
     "Catenary", [(-5, 0, 0), (5, 0, 0), (0, -1, 0)], (0, -2, 0),
