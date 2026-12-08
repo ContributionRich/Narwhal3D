@@ -49,6 +49,61 @@ checks = 0
 failures = []
 
 
+class Node:
+    """One inspected RIFF record (test-only structure probe of the writer output)."""
+
+    def __init__(self, tag, payload):
+        self.tag, self.payload, self.kind, self.children = tag, payload, b"", []
+
+
+def riff_records(data, start, end, lengths=None):
+    """Walk RIFF records the way the Rust reader does, for structural assertions.
+
+    The production decoder is Rust (native/cdr_core/src/reader.rs); this probe only
+    lets the test name the writer's records. Malformed input is an assertion error.
+    """
+    result, pos = [], start
+    while pos + 8 <= end:
+        tag = data[pos:pos + 4]
+        raw = struct.unpack_from("<I", data, pos + 4)[0]
+        length = lengths[raw] if lengths is not None and raw < len(lengths) else raw
+        stop = pos + 8 + length
+        assert pos < stop <= end, "invalid RIFF record length in writer output"
+        node = Node(tag, data[pos + 8:stop])
+        if tag in (b"LIST", b"RIFF") and length >= 4:
+            node.kind = node.payload[:4]
+            if node.kind not in (b"cmpr", b"stlt"):
+                node.children = riff_records(data, pos + 12, stop, lengths)
+                node.payload = b""
+        result.append(node)
+        pos = stop + (length & 1)
+    return result
+
+
+def decompress(node):
+    span = struct.unpack_from("<I", node.payload, 4)[0]
+    body = zlib.decompress(node.payload[28:28 + span - 8])
+    lengths = [value[0] for value in struct.iter_unpack("<I", zlib.decompress(
+        node.payload[28 + span:]))]
+    return riff_records(body, 0, len(body), lengths)
+
+
+def all_tagged(nodes, tag):
+    for node in nodes:
+        if node.tag == tag:
+            yield node
+        yield from all_tagged(node.children, tag)
+
+
+def loda_args(payload):
+    """``{argument type: bytes}`` of one v15 loda record (types stored reversed)."""
+    total, count, offsets_at, types_at, _kind = struct.unpack_from("<IIIII", payload)
+    offsets = struct.unpack_from("<" + "I" * count, payload, offsets_at)
+    kinds = tuple(reversed(struct.unpack_from("<" + "I" * count, payload, types_at)))
+    return {kinds[index]: payload[offset:offsets[index + 1] if index + 1 < count else total]
+            for index, offset in enumerate(offsets)}
+
+
 def check(condition, label, detail=""):
     global checks
     checks += 1
@@ -136,20 +191,20 @@ check("Cut & Score".encode("utf-16le") + b"\0\0" in expanded
       "native layer descriptors carry Corel UTF-16LE names")
 expanded_nodes = []
 for records, lengths in zip(compressed_records, compressed_tables):
-    expanded_nodes.extend(reader._records(records, 0, len(records), lengths))
-mcfg_nodes = list(reader._all(expanded_nodes, b"mcfg"))
+    expanded_nodes.extend(riff_records(records, 0, len(records), lengths))
+mcfg_nodes = list(all_tagged(expanded_nodes, b"mcfg"))
 pages = [node for node in expanded_nodes if node.tag == b"LIST" and node.kind == b"page"]
-objects = [node for node in reader._all(expanded_nodes, b"LIST") if node.kind == b"obj "]
+objects = [node for node in all_tagged(expanded_nodes, b"LIST") if node.kind == b"obj "]
 check(len(mcfg_nodes) == 1 and len(mcfg_nodes[0].payload) == 8323
       and len(pages) == 2 and len(objects) == 2
       and all({b"flgs", b"bbox", b"obbx", b"usdn", b"LIST"}
               <= {child.tag for child in obj.children} for obj in objects),
       "Corel-valid RIFF has fixed mcfg, master+document pages, and full object wrappers")
-object_loda = next(reader._all(objects[0].children, b"loda"))
+object_loda = next(all_tagged(objects[0].children, b"loda"))
 argument_count = struct.unpack_from("<I", object_loda.payload, 4)[0]
 offsets_at, types_at = struct.unpack_from("<II", object_loda.payload, 8)
 offsets = struct.unpack_from(f"<{argument_count + 1}I", object_loda.payload, offsets_at)
-_kind, object_args = reader._args(object_loda.payload)
+object_args = loda_args(object_loda.payload)
 shape = object_args[0x1E]
 node_count = struct.unpack_from("<H", shape)[0]
 check(types_at == offsets_at + 4 * (argument_count + 1)
@@ -201,14 +256,14 @@ register_drawing = reader.read_cdr(register_path)
 with zipfile.ZipFile(register_path) as archive:
     register_riff = archive.read("content/riffData.cdr")
     register_metadata = archive.read("metadata/metadata.xml").decode()
-state, expanded_state, register_nodes = [0], [0], []
-for node in reader._records(register_riff, 12, len(register_riff), state=state):
+register_nodes = []
+for node in riff_records(register_riff, 12, len(register_riff)):
     if node.tag == b"LIST" and node.kind == b"cmpr":
-        register_nodes.extend(reader._decompress(node, state, expanded_state))
-register_objects = [node for node in reader._all(register_nodes, b"LIST")
+        register_nodes.extend(decompress(node))
+register_objects = [node for node in all_tagged(register_nodes, b"LIST")
                     if node.kind == b"obj "]
-_register_kind, register_args = reader._args(
-    next(reader._all(register_objects[1].children, b"loda")).payload)
+register_args = loda_args(
+    next(all_tagged(register_objects[1].children, b"loda")).payload)
 register_shape = register_args[0x1E]
 register_nodes_count = struct.unpack_from("<H", register_shape)[0]
 register_types = register_shape[4 + 8 * register_nodes_count:4 + 9 * register_nodes_count]
@@ -235,13 +290,6 @@ check(metadata_less.width_mm == 100.0 and metadata_less.height_mm == 80.0
       "native reader derives mcfg dimensions and curves without package metadata")
 check(native_cdr.read_v15(riff, b"") is not None,
       "source-built Rust v15 reader accepts an empty metadata span natively")
-
-opaque = (b"LIST" + struct.pack("<I", 12) + b"stlt"
-          + bytes((5, 0, 0, 0, 2, 0, 0, 0)))
-opaque_nodes = reader._records(opaque, 0, len(opaque))
-check(len(opaque_nodes) == 1 and opaque_nodes[0].kind == b"stlt"
-      and not opaque_nodes[0].children,
-      "Python compatibility reader also treats real-v15 stlt as opaque")
 
 # Independent decode: LibreOffice's CDR filter is backed by libcdr.  This proves
 # our generated records are interpreted as vector paths, not merely ZIP-valid.

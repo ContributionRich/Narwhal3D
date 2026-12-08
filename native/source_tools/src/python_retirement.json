@@ -444,17 +444,26 @@
       ],
       "bytes": 18110,
       "native_adapter": "narwhal3d/native_cdr.py",
-      "native_replacement": "native/cdr_core/src/reader.rs narwhal_cdr_v15_read",
-      "status": "twin",
-      "reachable": "libnarwhal_cdr_core is optional at runtime; any validation failure or exception runs the Python reader",
+      "native_replacement": "native/cdr_core/src/reader.rs narwhal_cdr_v15_read and narwhal_cdr_v15_read_error",
+      "status": "retired",
+      "reachable": "none: libnarwhal_cdr_core is required (startup check and named CDRCoreUnavailable refusal); decoder refusals carry the Rust reason via narwhal_cdr_v15_read_error",
       "evidence": {
         "tests": [
-          "spike/test_native_cdr.py"
+          "spike/test_native_cdr.py",
+          "spike/test_cdr.py",
+          "spike/test_embedded_cdr.py",
+          "native/cdr_core/tests/data/python_reader_capture_v15.json"
         ],
-        "mutants": []
+        "mutants": [
+          "native/cdr_core/src/reader.rs padding-byte refusal text changed: frozen Python-reason parity check RED",
+          "native/cdr_core/src/reader.rs non-curve refusal text changed: Rust unit tests RED",
+          "narwhal3d/native_cdr.py explicit NARWHAL_CDR_CORE no longer exclusive: missing-library refusal check RED",
+          "narwhal3d/cdr_reader.py library absence converted to CDRReadError: missing-library refusal check RED",
+          "narwhal3d/native_cdr.py narwhal_cdr_v15_read_error dropped from required exports: stale-library refusal check RED"
+        ]
       },
       "issue": 12,
-      "note": "No dedicated retirement issue; tracked under the interchange roadmap until one is filed."
+      "note": "No dedicated retirement issue exists; tracked under the interchange roadmap (#12). The Python reader drawing and refusal reasons were frozen before deletion; three refusal texts differ (RIFF size/order and page-less wording), none is a converter-routing marker."
     },
     {
       "id": "obj-reader-diagnostics",
