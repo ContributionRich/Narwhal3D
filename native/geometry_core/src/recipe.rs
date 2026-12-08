@@ -400,9 +400,28 @@ fn eval(replay: &Replay, value: &Value, depth: usize) -> Result<(), Refusal> {
                     )))
                 }
             };
+            // Optional, default true: merge same-domain faces after the boolean. The live
+            // plural boolean keeps the builder's exact topology (`merge_coplanar: false`).
+            let merge = match recipe.get("merge_coplanar") {
+                None | Some(Value::Null) | Some(Value::Bool(true)) => 1,
+                Some(Value::Bool(false)) => 0,
+                Some(other) => {
+                    return Err(refuse(format!(
+                        "the \"boolean\" recipe's 'merge_coplanar' must be true or false (got {other})"
+                    )))
+                }
+            };
             eval(replay, child(recipe, kind, "a")?, depth + 1)?;
             eval(replay, child(recipe, kind, "b")?, depth + 1)?;
-            let status = unsafe { narwhal_occt_adapter_replay_boolean(replay.0, op, 1) };
+            let status = unsafe { narwhal_occt_adapter_replay_boolean(replay.0, op, merge) };
+            if adapter_error(status) == ERROR_KERNEL_FAILURE {
+                return Err(Refusal {
+                    code: ERROR_KERNEL_FAILURE,
+                    detail: format!(
+                        "native replay of the {kind:?} recipe failed: the exact boolean failed or produced no solid -- the inputs may not overlap"
+                    ),
+                });
+            }
             replay.check(status, kind)?
         }
         other if crate::recipe_composite::eval_composite_kind(
@@ -671,6 +690,46 @@ mod tests {
             assert_eq!(r.code, ERROR_RECIPE_REFUSED, "{json}");
             assert!(r.detail.contains(needle), "{json}: {}", r.detail);
         }
+    }
+
+    const BOX: &str = r#"{"kind":"box","dx":4,"dy":4,"dz":4}"#;
+
+    fn union(merge: &str) -> Vec<u8> {
+        // Two overlapping cylinders sharing top and bottom planes: the builder leaves
+        // 9 faces with seams on both lids; unification merges them to 4.
+        let a = r#"{"kind":"cylinder","radius":3,"height":5}"#;
+        let b = r#"{"kind":"cylinder","radius":3,"height":5,"xform":[1,0,0,2, 0,1,0,0, 0,0,1,0, 0,0,0,1]}"#;
+        let json = format!(r#"{{"kind":"boolean","op":"UNION","a":{a},"b":{b}{merge}}}"#);
+        replay_recipe(json.as_bytes(), 0).expect("cylinder UNION cylinder replays")
+    }
+
+    #[test]
+    fn boolean_merge_coplanar_flag_selects_unification() {
+        let merged = union("");
+        assert_eq!(merged, union(r#","merge_coplanar":true"#));
+        let raw = union(r#","merge_coplanar":false"#);
+        assert_ne!(merged, raw);
+        // The raw builder result carries the extra seam faces, so it serializes larger.
+        assert!(
+            raw.len() > merged.len(),
+            "{} vs {}",
+            raw.len(),
+            merged.len()
+        );
+        let bad =
+            format!(r#"{{"kind":"boolean","op":"UNION","a":{BOX},"b":{BOX},"merge_coplanar":1}}"#);
+        let r = refusal(&bad);
+        assert_eq!(r.code, ERROR_RECIPE_REFUSED);
+        assert!(r.detail.contains("must be true or false"), "{}", r.detail);
+    }
+
+    #[test]
+    fn disjoint_intersection_is_refused_not_empty() {
+        let far = r#"{"kind":"sphere","radius":1,"xform":[1,0,0,500, 0,1,0,0, 0,0,1,0, 0,0,0,1]}"#;
+        let json = format!(r#"{{"kind":"boolean","op":"INTERSECTION","a":{BOX},"b":{far}}}"#);
+        let r = replay_recipe(json.as_bytes(), 0).expect_err("disjoint intersection");
+        assert_eq!(r.code, ERROR_KERNEL_FAILURE);
+        assert!(r.detail.contains("no solid"), "{}", r.detail);
     }
 
     #[test]

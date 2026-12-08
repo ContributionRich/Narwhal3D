@@ -3558,24 +3558,18 @@ def _skin_surface_from_sections(nurbs, degree_v=3, style=None):
 
 
 # ---------------------------------------------------------------------------
-# Boolean operations (routed through Blender's mesh solver)
+# Welded mesh input for the MESH-ONLY paths (planar Cap of an untracked brep, edge picking)
 #
-# rhino3dm has no booleans. We tessellate both inputs to welded meshes, run a
-# BOOLEAN modifier with the EXACT solver, and convert the result back to a Brep
-# via CreateFromMesh. The result is therefore a *mesh-* brep: it loses
-# analytic surfaces (a union of two boxes comes back as faceted NURBS patches,
-# not flat planes). Documented tradeoff — see README "Known gaps".
-#
-# Two verified gotchas that silently break the EXACT solver:
-#   1. Duplicate vertices make CreateFromMesh hard-crash under Blender, so both
-#      inputs and the output must be welded first (Blender 5.x: merge_by_dist).
-#   2. The solver needs consistent outward normals. brep_to_bmesh recalcs
-#      normals *before* welding, on still-non-manifold topology, which leaves
-#      some faces pointing inward -> wrong result with no error. So we weld,
-#      THEN recalc normals.
+# Solid booleans no longer use this: they are exact (OCCT via native replay) or refused by
+# name -- see `boolean_brep`. What remains here is the welded tessellation those mesh-only
+# callers need. Two verified gotchas when feeding Blender's mesh operators:
+#   1. Duplicate vertices make CreateFromMesh hard-crash under Blender, so inputs and
+#      outputs must be welded first (Blender 5.x: merge_by_dist).
+#   2. Consistent outward normals require welding BEFORE recalculating normals, or
+#      some faces are left pointing inward with no error.
 # ---------------------------------------------------------------------------
 
-BOOLEAN_NU = 32  # tessellation density for boolean inputs (see note above)
+BOOLEAN_NU = 32  # fallback grid density for `_welded_brep_mesh` (see note above)
 
 
 def _weld(bm, dist: float = 1e-6):
@@ -3589,7 +3583,7 @@ def _weld(bm, dist: float = 1e-6):
 
 
 def _welded_brep_mesh(geom, nu: int = BOOLEAN_NU):
-    """Tessellate a brep to a welded, outward-normalled bmesh (boolean / cap input).
+    """Tessellate a brep to a welded, outward-normalled bmesh (mesh-only Cap input).
 
     ADAPTIVE + ear-clipped planar faces: a PLANAR face is triangulated inside
     its boundary (`tessellate.ear_clip`) with NO interior grid, and a CURVED face gets
@@ -3690,20 +3684,29 @@ def _occt_operand(geom):
     has no primitive recipe, only a master, and that is precisely the case a recipe-only
     scheme would lose.
     """
+    return _occt_operand_or_reason(geom)[0]
+
+
+def _occt_operand_or_reason(geom):
+    """``(shape, None)`` for an exact operand, else ``(None, why)`` naming what is missing.
+
+    The reason distinguishes "nothing exact to work from" (no master, no recipe) from "a
+    recipe exists but native replay refused it", because the user's remedy differs.
+    """
     occt = _occt()
     if occt is None:
-        return None
+        return None, "the analytic kernel is unavailable"
     k = _kernel()
     master = k.master_of(geom)
     if master is not None:
-        return master
+        return master, None
     recipe = k.recipe_of(geom)
     if not recipe:
-        return None
+        return None, "has no exact master or recipe"
     try:
-        return occt.from_recipe(recipe)
-    except Exception:  # noqa: BLE001
-        return None
+        return occt.from_recipe(recipe), None
+    except Exception as e:  # noqa: BLE001
+        return None, f"has a recipe that could not be rebuilt exactly ({type(e).__name__}: {e})"
 
 
 def curve_from_recipe(d):
@@ -6235,11 +6238,11 @@ def _decline(reason):
 
 
 def last_occt_decline():
-    """Why the most recent boolean fell back to the mesh route, or None.
+    """Why the most recent exact (OCCT) operation declined, or None if it succeeded.
 
     Exists because a SILENT fallback is how the faceted-boolean defect survived: the
     result looked like a solid, nothing complained, and the facets only showed up at
-    export. Callers can query the reason explicitly.
+    export. A declined boolean now raises `ExactBooleanRefused` carrying this reason.
     """
     return _LAST_OCCT_DECLINE[0]
 
@@ -7638,17 +7641,19 @@ def boolean_occt(geom_a, geom_b, operation):
     """
     occt = _occt()
     if occt is None:
+        _decline("the analytic kernel is unavailable")
         return None
     op = _OCCT_OPS.get(operation)
     if op is None:
+        _decline(f"unknown boolean operation {operation!r}")
         return None
-    a = _occt_operand(geom_a)
-    b = _occt_operand(geom_b)
+    a, why_a = _occt_operand_or_reason(geom_a)
     if a is None:
-        _decline("operand A has no registered master and no rebuildable recipe")
+        _decline(f"operand A {why_a}")
         return None
+    b, why_b = _occt_operand_or_reason(geom_b)
     if b is None:
-        _decline("operand B has no registered master and no rebuildable recipe")
+        _decline(f"operand B {why_b}")
         return None
     try:
         result = occt.boolean(a, b, op)
@@ -7703,22 +7708,27 @@ def boolean_breps(geom_a, geom_b, operation):
     """
     occt = _occt()
     if occt is None:
-        raise RuntimeError("analytic boolean kernel is unavailable")
+        _decline("the analytic kernel is unavailable")
+        raise ExactBooleanRefused("the analytic kernel is unavailable")
     op = _OCCT_OPS.get(operation)
     if op is None:
         raise RuntimeError(f"unknown boolean operation {operation!r}")
 
-    def operand(geometry):
-        if isinstance(geometry, (list, tuple)):
-            shapes = [_occt_operand(g) for g in geometry]
-            if not shapes or any(s is None for s in shapes):
-                return None
-            return occt.compound(shapes)
-        return _occt_operand(geometry)
+    def operand(geometry, label):
+        items = list(geometry) if isinstance(geometry, (list, tuple)) else [geometry]
+        if not items:
+            raise ExactBooleanRefused(f"operand {label} is empty")
+        shapes = []
+        for index, item in enumerate(items):
+            shape, why = _occt_operand_or_reason(item)
+            if shape is None:
+                name = label if len(items) == 1 else f"{label}[{index}]"
+                _decline(f"operand {name} {why}")
+                raise ExactBooleanRefused(f"operand {name} {why}")
+            shapes.append(shape)
+        return shapes[0] if len(shapes) == 1 else occt.compound(shapes)
 
-    a, b = operand(geom_a), operand(geom_b)
-    if a is None or b is None:
-        raise RuntimeError("analytic boolean requires exact masters or rebuildable recipes")
+    a, b = operand(geom_a, "A"), operand(geom_b, "B")
     k = _kernel()
     proxies = []
     try:
@@ -7742,106 +7752,44 @@ def boolean_breps(geom_a, geom_b, operation):
     return proxies
 
 
-def boolean_brep(geom_a, geom_b, operation: str, nu: int = BOOLEAN_NU) -> r3.Brep:
-    """Boolean of two solids. ANALYTIC via OpenCASCADE when it can be; mesh otherwise.
+class ExactBooleanRefused(RuntimeError):
+    """A solid boolean that cannot be computed EXACTLY, refused by name.
+
+    There is no approximate route behind this. The former Blender mesh-solver fallback
+    produced a faceted, usually leaky solid (514 faces, `IsSolid=False` for a box UNION a
+    cylinder) and was removed rather than ported: a solid boolean is exact or it does not
+    happen. The message always names the operand and the analytic route's reason
+    (`last_occt_decline`), and nothing has been added to or removed from the document.
+    """
+
+    def __init__(self, reason):
+        self.reason = str(reason)
+        super().__init__(f"exact boolean refused: {self.reason}")
+
+
+def boolean_brep(geom_a, geom_b, operation: str) -> r3.Brep:
+    """Boolean of two solids, ANALYTIC via OpenCASCADE, or :class:`ExactBooleanRefused`.
 
     ``operation`` is one of ``"UNION" | "DIFFERENCE" | "INTERSECT"`` (Blender's
-    modifier enum values). Returns a new Brep in world coordinates. Raises
-    RuntimeError if the solver produces no geometry (e.g. disjoint inputs for
-    INTERSECT).
+    modifier enum values). Returns the display PROXY of the result, with its analytic
+    master registered (`kernel.master_of`) and, when both operands carry recipes, the
+    boolean recipe tree recorded, so it rebuilds after save and reload.
 
-    OCCT IS TRIED FIRST. When both operands carry a registered master or a
-    rebuildable recipe, the boolean happens in OpenCASCADE and the result keeps analytic
-    surfaces and is verified airtight -- a box unioned with a cylinder is 9 faces
-    {PLANE: 8, CYLINDER: 1} instead of 514 faces of which 512 are planar, and it is
-    `IsSolid` where the mesh route was NOT.
-
-    The returned object is the display PROXY with its analytic master registered
-    (`kernel.master_of`), so the viewport, osnaps and hit-tests keep working on a mesh
-    while measurement, further booleans and STEP export use the real surfaces. That split
-    is what the reference CAD application does too -- it draws a render mesh over analytic geometry.
-
-    THE FALLBACK IS AUDIBLE, not silent: if OCCT is unavailable or either operand has no
-    recipe (a loft, a sweep, an imported mesh), this drops to the Blender mesh solver and
-    the result is tagged MESH_DERIVED, so `kernel.describe` reports "faceted" and STEP
-    export refuses it. A quiet fallback is how the original defect stayed hidden.
+    Both operands must carry a registered master or a rebuildable recipe. A box unioned
+    with a cylinder is 9 faces {PLANE: 8, CYLINDER: 1}, verified airtight. When either
+    operand has neither (an untracked brep with no construction history), or the kernel
+    declines, this raises :class:`ExactBooleanRefused` with the operand and the reason.
+    It NEVER tessellates the operands and booleans the facets: that route was removed.
     """
     valid = ("UNION", "DIFFERENCE", "INTERSECT")
     if operation not in valid:
         raise ValueError(
             f"boolean operation {operation!r} unknown; use one of {valid} "
             f"(Blender's modifier enum values -- note 'INTERSECT', not 'INTERSECTION')")
-
     analytic = boolean_occt(geom_a, geom_b, operation)
-    if analytic is not None:
-        return analytic
-
-    import bpy
-    import bmesh
-
-    objs: list = []
-    try:
-        # 1. tessellate + weld both inputs, link as scene objects
-        for i, geom in enumerate((geom_a, geom_b)):
-            bm = _welded_brep_mesh(geom, nu)
-            me = bpy.data.meshes.new(f"narwhal_bool_{i}")
-            bm.to_mesh(me)
-            bm.free()
-            ob = bpy.data.objects.new(f"narwhal_bool_{i}", me)
-            bpy.context.scene.collection.objects.link(ob)
-            objs.append(ob)
-
-        # 2. run the boolean on object A against B, evaluate out of the depsgraph
-        mod = objs[0].modifiers.new("NarwhalBool", "BOOLEAN")
-        mod.operation = operation
-        mod.object = objs[1]
-        mod.solver = "EXACT"
-        depsgraph = bpy.context.evaluated_depsgraph_get()
-        out_me = objs[0].evaluated_get(depsgraph).to_mesh()
-
-        # 3. weld the output, fan-triangulate into a rhino3dm Mesh
-        bm2 = bmesh.new()
-        bm2.from_mesh(out_me)
-        _weld(bm2)
-        mesh = r3.Mesh()
-        for v in bm2.verts:
-            mesh.Vertices.Add(v.co.x, v.co.y, v.co.z)
-        for f in bm2.faces:
-            idx = [v.index for v in f.verts]
-            if len(idx) == 3:
-                mesh.Faces.AddFace(*idx)
-            else:  # fan-triangulate any n-gon the solver left behind
-                for k in range(1, len(idx) - 1):
-                    mesh.Faces.AddFace(idx[0], idx[k], idx[k + 1])
-        bm2.free()
-
-        if len(mesh.Vertices) == 0 or len(mesh.Faces) == 0:
-            raise RuntimeError("boolean produced no geometry")
-
-        # arg False = exact bounds (True inflates the bbox to the NURBS hull).
-        # Note: mesh-breps report IsValid=False even when usable
-        # (correct bbox + IsSolid=True), so we only reject a truly empty result.
-        brep = r3.Brep.CreateFromMesh(mesh, False)
-        if brep is None or len(brep.Faces) == 0:
-            raise RuntimeError("CreateFromMesh returned an empty brep")
-        # This result is mesh-derived and must identify itself accordingly. A mesh boolean
-        # subdivides curved walls into planar facets; the tag exposes that approximation to
-        # `kernel.honesty_problem` and `kernel.require_analytic`, allowing manufacturing
-        # exports to reject it rather than silently shipping faceted geometry.
-        try:
-            from .kernel import tag as _tag, MESH_DERIVED as _MD
-
-            _tag(brep, _MD)
-        except Exception:  # noqa: BLE001
-            pass            # never let provenance bookkeeping break a boolean
-        return brep
-    finally:
-        for ob in objs:
-            me = ob.data
-            bpy.context.scene.collection.objects.unlink(ob)
-            bpy.data.objects.remove(ob, do_unlink=True)
-            if me is not None and me.users == 0:
-                bpy.data.meshes.remove(me)
+    if analytic is None:
+        raise ExactBooleanRefused(last_occt_decline() or "the analytic boolean declined")
+    return analytic
 
 
 # ---------------------------------------------------------------------------

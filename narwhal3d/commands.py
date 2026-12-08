@@ -9492,15 +9492,11 @@ class ArrayPolarCmd(Command):
 # ---------------------------------------------------------------------------
 # boolean commands (BooleanUnion / BooleanDifference / BooleanIntersection)
 #
-# this comment used to say booleans "route through Blender's EXACT mesh solver" and
-# that "the result is a mesh-brep: it loses analytic surfaces". That has been FALSE
-# since the OCCT migration. `bridge.boolean_brep` tries OpenCASCADE first and a box unioned
-# with a cylinder is 8 analytic faces {PLANE:7, CYLINDER:1}, airtight -- the mesh solver is
-# now only an AUDIBLE fallback for operands with no recipe.
-#
-# The once-per-session warning flag that lived here is gone with it: the message is
-# from the result (`kernel.describe`) every time, so it reports a mesh fallback WHENEVER one
-# happens rather than once, and says nothing when the result is analytic.
+# Booleans are EXACT or REFUSED. `bridge.boolean_breps` runs OpenCASCADE (native recipe
+# replay) on each operand's exact master or recipe; an operand with neither is refused by
+# name ("exact boolean refused: operand B has no exact master or recipe") and the command
+# reports "Boolean failed ... -- nothing changed". There is no mesh-solver fallback: it was
+# removed rather than ported, because it produced faceted, often leaky solids.
 # ---------------------------------------------------------------------------
 
 
@@ -9531,12 +9527,10 @@ def _world_geom(ctx: NarwhalContext, name: str):
 def _solid_brep_from_extrusion(ext):
     """A capped `r3.Extrusion` as a `r3.Brep`, carrying its analytic master.
 
-    A capped extrusion is a valid solid, but it has no ``.Faces`` collection,
-    which `boolean_brep`'s mesh fallback iterates (`Extrusion.Faces`
-    raises `AttributeError`), so it must be handed to the kernel in Brep form.
-    `ToBrep` DROPS the master and recipe (both user strings empty after
-    the conversion), and losing the master would demote a correct analytic boolean
-    to the faceted mesh route -- so carry both over onto the new Brep.
+    A capped extrusion is a valid solid, handed to the kernel in Brep form. `ToBrep`
+    DROPS the master and recipe (both user strings empty after the conversion), and
+    losing them would turn a correct analytic boolean into a refusal -- so carry both
+    over onto the new Brep.
     """
     from . import kernel
 

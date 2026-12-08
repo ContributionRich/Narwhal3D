@@ -104,6 +104,74 @@ check(bc is not None and bc.IsSolid is True,
       f"box + cylinder union must be a solid, got {bc}")
 print(f"mixed: box+cylinder union faces={len(bc.Faces)}, solid={bc.IsSolid}")
 
+# --- 6b. EXACT OR REFUSED. The Blender mesh-solver fallback was REMOVED, not ported:
+#         an operand with no exact master and no recipe used to come back as a faceted
+#         MESH_DERIVED "solid" (an untracked sphere UNION cylinder was 4460 planar faces),
+#         and a kernel-declined operand (an open revolved surface) as a 366-face proxy with
+#         IsSolid=False. Both must now raise a typed, named refusal and change nothing.
+_kern = bridge._kernel()
+box9 = bridge.make_box((0, 0, 0), (4, 4, 0), 4.0)
+cyl9 = bridge.make_cylinder((2, 2, 0), 1.5, 6.0)
+u9 = bridge.boolean_brep(box9.Duplicate(), cyl9.Duplicate(), "UNION")
+m9 = _kern.master_of(u9)
+# MEASURED: the shared bottom plane merges (boolean_brep unifies same-domain faces), so
+# the single-result route is 8 faces; the command route (boolean_breps) keeps the builder's
+# exact topology, 9 faces {PLANE:8, CYLINDER:1}. Volume is the closed form either way.
+want9 = 64.0 + math.pi * 1.5 ** 2 * 2.0
+check(m9 is not None and occt.face_types(m9) == {"PLANE": 7, "CYLINDER": 1}
+      and occt.is_airtight(m9) and abs(occt.volume(m9) - want9) < 1e-9,
+      f"box UNION cylinder must stay analytic {{PLANE:7, CYLINDER:1}}, airtight, volume "
+      f"{want9:.9f}: {occt.face_types(m9) if m9 is not None else None}")
+check(_kern.recipe_of(u9).get("kind") == "boolean",
+      f"and it records its boolean recipe tree: {_kern.recipe_of(u9)}")
+p9 = bridge.boolean_breps([box9.Duplicate()], cyl9.Duplicate(), "UNION")
+pm9 = _kern.master_of(p9[0]) if len(p9) == 1 else None
+check(pm9 is not None and occt.face_count(pm9) == 9
+      and occt.face_types(pm9) == {"PLANE": 8, "CYLINDER": 1}
+      and occt.is_airtight(pm9) and abs(occt.volume(pm9) - want9) < 1e-9,
+      f"the command route's box UNION cylinder is 9 faces {{PLANE:8, CYLINDER:1}}, "
+      f"airtight: {occt.face_types(pm9) if pm9 is not None else p9}")
+
+untracked = r3.Brep.CreateFromSphere(r3.Sphere(r3.Point3d(2, 2, 2), 1.2))
+check(_kern.master_of(untracked) is None and not _kern.recipe_of(untracked),
+      "fixture: a bare rhino3dm brep has neither a master nor a recipe")
+for label, args in (("A", (untracked, cyl9.Duplicate())),
+                    ("B", (box9.Duplicate(), untracked))):
+    n_obj, n_mesh = len(bpy.data.objects), len(bpy.data.meshes)
+    got, err = None, None
+    try:
+        got = bridge.boolean_brep(*args, "UNION")
+    except bridge.ExactBooleanRefused as e:
+        err = str(e)
+    check(got is None and err is not None,
+          f"operand {label} without master/recipe must be REFUSED, not faceted: "
+          f"got {type(got).__name__} with "
+          f"{len(got.Faces) if got is not None else 0} faces "
+          f"({_kern.representation_of(got) if got is not None else '-'})")
+    check(err is not None and err.startswith("exact boolean refused:")
+          and f"operand {label} has no exact master or recipe" in err,
+          f"the refusal names operand {label} and why: {err!r}")
+    check(bridge.last_occt_decline() == f"operand {label} has no exact master or recipe",
+          f"last_occt_decline carries the same reason: {bridge.last_occt_decline()!r}")
+    check((len(bpy.data.objects), len(bpy.data.meshes)) == (n_obj, n_mesh),
+          "a refused boolean leaves no scene objects or meshes behind")
+check(issubclass(bridge.ExactBooleanRefused, RuntimeError),
+      "the refusal is a RuntimeError, which every command boolean path reports")
+
+# A kernel decline (operand HAS a recipe, but the open revolved surface is not a solid)
+# surfaces the kernel's own reason instead of quietly meshing.
+open_rev = bridge.make_revolve(bridge.make_line((1.5, 0, 0), (1.5, 0, 2)), (0, 0, 0), (0, 0, 1))
+rev_err = None
+try:
+    bridge.boolean_brep(open_rev, cyl9.Duplicate(), "UNION")
+except bridge.ExactBooleanRefused as e:
+    rev_err = str(e)
+check(rev_err is not None and "KernelError" in rev_err
+      and bridge.last_occt_decline() in rev_err,
+      f"a kernel decline is refused with the kernel's reason: {rev_err!r}")
+print(f"exact-or-refused: box+cyl {occt.face_types(m9) if m9 is not None else None}; "
+      f"refusals: {err!r}; {rev_err!r}")
+
 # --- 7. operation names: the three valid ones work; a wrong one refuses by name.
 raised = False
 msg = ""

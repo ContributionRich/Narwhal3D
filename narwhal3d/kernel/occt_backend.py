@@ -1935,90 +1935,33 @@ def _ruled_strip(face, tri, tri_list, verts, base):
 OPERATIONS = ("UNION", "DIFFERENCE", "INTERSECTION")
 
 
-def unify(shape):
-    """Merge faces and edges lying on the SAME underlying surface. Returns a new shape.
-
-    OCCT booleans do not automatically merge faces lying on the same surface. Without this
-    step, unioning two extruded circles leaves the flat top as three coplanar faces with
-    spurious seams, whereas the reference CAD application merges them.
-
-    The display mesh was measured FIRST and was innocent (336 welded triangles, area 194.38
-    against the master's 194.73 -- 0.2 % chord error, no doubling), so this was a TOPOLOGY
-    problem, not a shading one. What gave it away was `edge_curves`: the top rim's arcs summed
-    to exactly TWO circumferences, so the internal crossing edges were still present.
-
-    MEASURED. The column that matters is the volume: this is purely topological and must not
-    move a single point.
-
-        union of two extruded circles  9 faces {PLANE:6,CYLINDER:3} 15 edges vol 200.241262510
-                            unified    4 faces {PLANE:2,CYLINDER:2}  6 edges vol 200.241262510
-        box UNION cylinder            10 {PLANE:9,CYLINDER:1} -> 8 {PLANE:7,CYLINDER:1}
-        box MINUS cylinder             7 -> 7   (nothing to merge)
-        box INTERSECT sphere           4 -> 4
-        box with 12 edges filleted    26 -> 26  (a real fillet is NOT degraded)
-
-    Every volume matched to 9 decimal places and every result stayed airtight. The filleted
-    box is the case that proves this cannot over-merge: its 12 cylindrical and 8 spherical
-    faces are distinct surfaces, and all 26 survive.
-    """
-    _need()
-    from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
-
-    try:
-        # (shape, unify EDGES, unify FACES, concatenate B-splines)
-        tool = ShapeUpgrade_UnifySameDomain(shape, True, True, True)
-        tool.Build()
-        out = tool.Shape()
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"could not unify same-domain faces: {e}") from e
-    if out is None:
-        raise KernelError("unification produced nothing")
-    return out
-
-
 def boolean(shape_a, shape_b, operation, *, merge_coplanar=True):
     """`shape_a` OP `shape_b`, keeping analytic faces. Raises KernelError on failure.
 
-    `BRepAlgoAPI_*` requires an explicit `Build()`/`IsDone()` check before `Shape()`. A
-    boolean that silently returns an empty shape must not reach the caller.
+    NATIVE: the operands travel as exact `native_master` BinTools snapshots inside a
+    transient `boolean` recipe, and `narwhal_geometry_core_recipe_replay_v1` runs the OCCT
+    Fuse/Cut/Common in C++ -- the same code path that rebuilds a saved boolean, so a live
+    result and its replay cannot drift apart. Python only serializes the handles.
+
+    `merge_coplanar` merges faces on the SAME surface afterwards (OCCT leaves a boolean's
+    coplanar pieces split, which the user SEES as seams). MEASURED, and purely topological:
+
+        union of two extruded circles  9 faces {PLANE:6,CYLINDER:3} -> 4 {PLANE:2,CYLINDER:2}
+        box UNION cylinder            10 {PLANE:9,CYLINDER:1}      -> 8 {PLANE:7,CYLINDER:1}
+        box with 12 edges filleted    26 -> 26  (distinct surfaces are never over-merged)
+
+    A unification failure keeps the exact raw result. A boolean producing no solid
+    (disjoint INTERSECTION) is refused, never returned as an empty shape.
     """
     _need()
     if operation not in OPERATIONS:
         raise KernelError(
             f"unknown boolean {operation!r}; expected one of {OPERATIONS}")
-    from OCP.BRepAlgoAPI import (BRepAlgoAPI_Fuse, BRepAlgoAPI_Cut,
-                                 BRepAlgoAPI_Common)
-
-    builder_for = {"UNION": BRepAlgoAPI_Fuse,
-                   "DIFFERENCE": BRepAlgoAPI_Cut,
-                   "INTERSECTION": BRepAlgoAPI_Common}
-    try:
-        builder = builder_for[operation](shape_a, shape_b)
-        builder.Build()
-        if not builder.IsDone():
-            raise KernelError(f"the {operation.lower()} could not be computed")
-        result = builder.Shape()
-    except KernelError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"{operation.lower()} failed: {e}") from e
-    if solid_count(result) < 1:
-        raise KernelError(
-            f"the {operation.lower()} produced no solid -- the inputs may not "
-            f"overlap")
+    recipe = {"kind": "boolean", "op": operation,
+              "a": native_master_recipe(shape_a), "b": native_master_recipe(shape_b)}
     if not merge_coplanar:
-        return result
-    # MERGE same-surface faces before handing the result back. OCCT leaves a boolean's
-    # coplanar pieces split, which the user SEES as seams on a flat top (see `unify`). A
-    # unification failure must not lose the boolean, so the raw result is kept on error --
-    # worse topology is still correct geometry, and silently returning nothing would not be.
-    try:
-        unified = unify(result)
-        # A sphere cut by a central slab exposes a seam-unification defect in OCCT:
-        # valid caps can become invalid and lose volume. Keep the exact raw result.
-        return unified if is_valid(unified) and solid_count(unified) >= 1 else result
-    except KernelError:
-        return result
+        recipe["merge_coplanar"] = False
+    return from_recipe(recipe)
 
 
 # --------------------------------------------------------------------------
