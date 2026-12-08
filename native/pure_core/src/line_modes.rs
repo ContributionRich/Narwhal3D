@@ -537,9 +537,13 @@ impl CurveRep {
                 for _ in 0..20 {
                     let (p, t) = self.eval(u);
                     let f = dot(sub(p, pick), t);
-                    let (p_hi, t_hi) = self.eval(self.wrap_or_clamp(u + h));
-                    let (p_lo, t_lo) = self.eval(self.wrap_or_clamp(u - h));
-                    let df = (dot(sub(p_hi, pick), t_hi) - dot(sub(p_lo, pick), t_lo)) / (2.0 * h);
+                    let (u_hi, u_lo, denom) = self.fd_pair(u, h);
+                    if denom.abs() <= 1e-15 {
+                        break;
+                    }
+                    let (p_hi, t_hi) = self.eval(u_hi);
+                    let (p_lo, t_lo) = self.eval(u_lo);
+                    let df = (dot(sub(p_hi, pick), t_hi) - dot(sub(p_lo, pick), t_lo)) / denom;
                     if df.abs() <= 1e-15 {
                         break;
                     }
@@ -551,6 +555,20 @@ impl CurveRep {
                 }
                 u
             }
+        }
+    }
+
+    /// Return `(u_plus, u_minus, denom)` for central/one-sided finite differences around `u`.
+    /// On closed curves, `eval` wraps internally so `denom = 2.0 * h` stays exact across the seam.
+    /// On open curves, `u +/- h` are clamped to `[t0, t1]` and `denom = u_plus - u_minus`.
+    fn fd_pair(&self, u: f64, h: f64) -> (f64, f64, f64) {
+        let (t0, t1, closed) = self.domain();
+        if closed {
+            (u + h, u - h, 2.0 * h)
+        } else {
+            let u_plus = (u + h).clamp(t0, t1);
+            let u_minus = (u - h).clamp(t0, t1);
+            (u_plus, u_minus, u_plus - u_minus)
         }
     }
 }
@@ -610,9 +628,13 @@ fn solve_1d_perp_on_c2(c2: &CurveRep, p1: [f64; 3], v0: f64) -> f64 {
     for _ in 0..40 {
         let (p2, t2) = c2.eval(v);
         let f = dot(sub(p2, p1), t2);
-        let (pa, ta) = c2.eval(c2.wrap_or_clamp(v + h));
-        let (pb, tb) = c2.eval(c2.wrap_or_clamp(v - h));
-        let df = (dot(sub(pa, p1), ta) - dot(sub(pb, p1), tb)) / (2.0 * h);
+        let (v_hi, v_lo, denom) = c2.fd_pair(v, h);
+        if denom.abs() <= 1e-15 {
+            break;
+        }
+        let (pa, ta) = c2.eval(v_hi);
+        let (pb, tb) = c2.eval(v_lo);
+        let df = (dot(sub(pa, p1), ta) - dot(sub(pb, p1), tb)) / denom;
         if df.abs() <= 1e-15 {
             break;
         }
@@ -673,12 +695,8 @@ pub fn solve_2curves(
         if err <= 1e-14 {
             break;
         }
-        let u_plus = c1.wrap_or_clamp(u + hu);
-        let u_minus = c1.wrap_or_clamp(u - hu);
-        let du_denom = u_plus - u_minus;
-        let v_plus = c2.wrap_or_clamp(v + hv);
-        let v_minus = c2.wrap_or_clamp(v - hv);
-        let dv_denom = v_plus - v_minus;
+        let (u_plus, u_minus, du_denom) = c1.fd_pair(u, hu);
+        let (v_plus, v_minus, dv_denom) = c2.fd_pair(v, hv);
         if du_denom.abs() <= 1e-15 || dv_denom.abs() <= 1e-15 {
             break;
         }
@@ -1429,5 +1447,76 @@ mod tests {
             )
         };
         assert_eq!(rc2_overlap, ERR_NULL);
+    }
+
+    #[test]
+    fn two_curves_closed_seam_jacobian_regression() {
+        // 1. Offset circles with pick1 directly on circle 1's angle=0 seam (2, 0, 0).
+        let c1 = circle_desc(0.0, 0.0, 0.0, 2.0);
+        let c2 = circle_desc(10.0, 0.5, 0.0, 2.0);
+        let (p1, p2) = solve_2curves(
+            KIND_PERPENDICULAR,
+            CURVE_ARC,
+            &c1,
+            CURVE_ARC,
+            &c2,
+            [2.0, 0.0, 0.0],
+            [8.0, 0.5, 0.0],
+            [0.0, 0.0, 1.0],
+            false,
+        )
+        .unwrap();
+        let d_ctr = (10.0_f64).hypot(0.5);
+        let ux = 10.0 / d_ctr;
+        let uy = 0.5 / d_ctr;
+        assert_near3(p1, [2.0 * ux, 2.0 * uy, 0.0], 1e-9);
+        assert_near3(p2, [10.0 - 2.0 * ux, 0.5 - 2.0 * uy, 0.0], 1e-9);
+
+        // 2. Closed Hermite ellipse (a=4, b=2, seam at (4,0,0)) + circle at (10,0,0) r=2.
+        let n = 128usize;
+        let mut ellipse = Vec::with_capacity(6 * (n + 1));
+        for i in 0..=n {
+            let th = std::f64::consts::TAU * (i as f64) / (n as f64);
+            let (s, c) = th.sin_cos();
+            let px = 4.0 * c;
+            let py = 2.0 * s;
+            let tx = -4.0 * s;
+            let ty = 2.0 * c;
+            let tn = tx.hypot(ty);
+            ellipse.extend_from_slice(&[px, py, 0.0, tx / tn, ty / tn, 0.0]);
+        }
+        let c2_x = circle_desc(10.0, 0.0, 0.0, 2.0);
+        let (p1, p2) = solve_2curves(
+            KIND_PERPENDICULAR,
+            CURVE_SAMPLED_CLOSED,
+            &ellipse,
+            CURVE_ARC,
+            &c2_x,
+            [3.9, 0.1, 0.0],
+            [8.0, 0.1, 0.0],
+            [0.0, 0.0, 1.0],
+            false,
+        )
+        .unwrap();
+        assert_near3(p1, [4.0, 0.0, 0.0], 1e-7);
+        assert_near3(p2, [8.0, 0.0, 0.0], 1e-7);
+
+        // 3. Tangent directly across the angle=0 seam on both circles:
+        //    circles at (0,0,0) and (0,10,0) r=2 have exact right tangent (2,0,0)-(2,10,0).
+        let c2_y = circle_desc(0.0, 10.0, 0.0, 2.0);
+        let (p1, p2) = solve_2curves(
+            KIND_TANGENT,
+            CURVE_ARC,
+            &c1,
+            CURVE_ARC,
+            &c2_y,
+            [2.0, 1e-7, 0.0],
+            [2.0, 10.0 - 1e-7, 0.0],
+            [0.0, 0.0, 1.0],
+            false,
+        )
+        .unwrap();
+        assert_near3(p1, [2.0, 0.0, 0.0], 1e-9);
+        assert_near3(p2, [2.0, 10.0, 0.0], 1e-9);
     }
 }

@@ -2239,6 +2239,8 @@ class LineCmd(Command):
                 return f"Line: {name} is chosen before the start point", False
             self._to_curve = name
             self._curve_submode = None
+            self._line_mode = None
+            self._vertical = False
             self.steps = [("Start of line:", POINT), ("End of line:", POINT)]
             keep = tuple(o for o in self.options if o.name == "BothSides")
             self.options = keep + (
