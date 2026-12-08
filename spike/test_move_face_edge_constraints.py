@@ -265,22 +265,20 @@ class SolidCommandFlowTests(unittest.TestCase):
     """Exercise the real MoveFaceCmd / MoveEdgeCmd state machine and native DLL."""
 
     @staticmethod
-    def _load_real_or_mock_solid_commands():
-        if _HAVE_RHINO3DM:
-            _load_pkg_module("cplane", "narwhal3d/cplane.py")
-            _load_pkg_module("options", "narwhal3d/options.py")
-            _load_pkg_module("commands", "narwhal3d/commands.py")
-            _load_pkg_module("bridge", "narwhal3d/bridge.py")
-            return _load_pkg_module("solid_commands", "narwhal3d/solid_commands.py"), False
-
-        # On hosts without rhino3dm/OCP wheels, install tiny local stubs for the
-        # command-framework modules that solid_commands imports so MoveFaceCmd and
-        # MoveEdgeCmd execute directly against the real Rust DLL.
-        saved = {k: sys.modules.get(k) for k in (
-            "rhino3dm", "narwhal3d.cplane", "narwhal3d.options",
-            "narwhal3d.commands", "narwhal3d.bridge", "narwhal3d.curve_inputs",
-            "narwhal3d.kernel", "narwhal3d.solid_commands",
+    def _load_mock_solid_commands():
+        # Always install isolated local stubs for the command-framework modules
+        # that solid_commands imports so MoveFaceCmd and MoveEdgeCmd execute
+        # directly against the real Rust DLL on every host (Windows and Linux CI).
+        pkg_attrs = (
+            "cplane", "options", "commands", "bridge",
+            "curve_inputs", "kernel", "solid_commands",
+        )
+        saved_modules = {k: sys.modules.get(k) for k in (
+            "rhino3dm", *(f"narwhal3d.{a}" for a in pkg_attrs)
         )}
+        _sentinel = object()
+        saved_pkg_attrs = {a: getattr(pkg, a, _sentinel) for a in pkg_attrs}
+        sys.modules.pop("narwhal3d.solid_commands", None)
 
         class _MockBrep:
             pass
@@ -431,17 +429,25 @@ class SolidCommandFlowTests(unittest.TestCase):
         sys.modules["narwhal3d.curve_inputs"] = ci_stub
         sys.modules["narwhal3d.kernel"] = types.ModuleType("narwhal3d.kernel")
 
+        def _cleanup():
+            for k, v in saved_modules.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+            for a, v in saved_pkg_attrs.items():
+                if v is _sentinel:
+                    if hasattr(pkg, a):
+                        delattr(pkg, a)
+                else:
+                    setattr(pkg, a, v)
+
         sc = _load_pkg_module("solid_commands", "narwhal3d/solid_commands.py")
-        sc._test_cleanup = lambda: [
-            sys.modules.pop(k, None) if v is None else sys.modules.__setitem__(k, v)
-            for k, v in saved.items()
-        ]
-        return sc, True
+        sc._test_cleanup = _cleanup
+        return sc
 
     def test_mock_command_flow_and_refusals(self):
-        sc, is_mock = self._load_real_or_mock_solid_commands()
-        if not is_mock:
-            return  # Covered by RealOcctSolidConstraintsTests below.
+        sc = self._load_mock_solid_commands()
         try:
             r3_mod = sys.modules["rhino3dm"]
             bridge_mod = sc.bridge
@@ -765,12 +771,20 @@ class RealOcctSolidConstraintsTests(unittest.TestCase):
                 ctx.add(bridge.make_box((0, 0, 0), (4, 4, 0), 3), "B")
                 box_before = ctx.geom_by_name("B")
                 shape_before = kernel.master_of(box_before)
-                edge_id = solid_edge = sc_mod = sys.modules["narwhal3d.solid_commands"]
+                sc_mod = sys.modules["narwhal3d.solid_commands"]
                 eid = sc_mod._edge_at(shape_before, (2, 0, 3), 0.01)
                 planes = ob.edge_adjacent_face_planes(shape_before, eid)
                 expected_vec = _oracle_edge_constrain(
                     mode_name, (0.0, 1.0, 2.0), [p[3] if p else None for p in planes]
                 )
+                verts_before = [ob._local_point(v) for v in ob._unique_vertices(shape_before)]
+                moved_endpoints = ((0.0, 0.0, 3.0), (4.0, 0.0, 3.0))
+                expected_verts = sorted(
+                    tuple(p[i] + expected_vec[i] for i in range(3))
+                    if any(math.dist(p, ep) <= 1e-9 for ep in moved_endpoints) else p
+                    for p in verts_before
+                )
+
                 undo_depth_before = len(ctx.undo._undo)
                 _cmd, msg, done = drive(
                     "moveedge",
@@ -782,22 +796,36 @@ class RealOcctSolidConstraintsTests(unittest.TestCase):
                 self.assertIn("Moved edge", msg)
                 self.assertEqual(len(ctx.undo._undo), undo_depth_before + 1)
 
+                # Verify reported displacement matches the constraint oracle.
+                msg_vec = tuple(float(c) for c in msg.split(" by ", 1)[1].split(","))
+                self.assertEqual(len(msg_vec), 3)
+                for a, b in zip(msg_vec, expected_vec):
+                    self.assertAlmostEqual(a, b, delta=1e-9)
+
                 moved = ctx.geom_by_name("B")
                 self.assertTrue(moved.IsSolid)
                 master = kernel.master_of(moved)
                 self.assertTrue(ob.is_airtight(master))
+                verts_after = sorted(ob._local_point(v) for v in ob._unique_vertices(master))
+                self.assertEqual(len(verts_after), len(expected_verts))
+                for actual_pt, exp_pt in zip(verts_after, expected_verts):
+                    for a, b in zip(actual_pt, exp_pt):
+                        self.assertAlmostEqual(a, b, delta=1e-7)
+
                 rec = kernel.recipe_of(moved)
                 rebuilt = ob.from_recipe(rec)
                 self.assertTrue(ob.is_airtight(rebuilt))
+                verts_rebuilt = sorted(ob._local_point(v) for v in ob._unique_vertices(rebuilt))
+                self.assertEqual(len(verts_rebuilt), len(expected_verts))
+                for actual_pt, exp_pt in zip(verts_rebuilt, expected_verts):
+                    for a, b in zip(actual_pt, exp_pt):
+                        self.assertAlmostEqual(a, b, delta=1e-7)
 
                 # Undo restores original box in one step.
                 self.assertEqual(ctx.undo_last(), "MoveEdge")
                 restored = ctx.geom_by_name("B")
                 _, hi_restored = ob.tight_bbox(kernel.master_of(restored))
                 self.assertAlmostEqual(hi_restored[2], 3.0, delta=1e-9)
-
-                # Sanity check expected displacement direction.
-                self.assertEqual(len(expected_vec), 3)
 
         # --- MoveEdge refusals on cylinder edge (curved wall face) ---
         ctx_cyl = RealCtx()
