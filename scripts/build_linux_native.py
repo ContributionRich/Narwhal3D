@@ -109,6 +109,8 @@ UI_CORE_EXPORTS = (
     "narwhal_transcript_stats",
     "narwhal_ui_cmdbar_abi", "narwhal_ui_cmdbar_apply",
     "narwhal_ui_cmdbar_hit", "narwhal_ui_cmdbar_read",
+    "narwhal_ui_completion_abi", "narwhal_ui_completion_apply",
+    "narwhal_ui_completion_hit", "narwhal_ui_completion_read",
     "narwhal_ui_content_abi", "narwhal_ui_content_read",
     "narwhal_ui_glyph_abi", "narwhal_ui_glyph_batch", "narwhal_ui_glyph_bounds",
     "narwhal_ui_modal_abi", "narwhal_ui_modal_guard", "narwhal_ui_modal_plan",
@@ -133,6 +135,7 @@ UI_CORE_REQUIRED_SOURCE = (
     'src/routing.rs', 'src/routing_ffi.rs', 'src/routing_tests.rs', 'src/modal_ffi.rs',
     'src/glyphs.rs', 'src/glyphs_ffi.rs',
     'src/cmdbar.rs', 'src/cmdbar_ffi.rs', 'src/cmdbar_tests.rs',
+    'src/completion.rs', 'src/completion_ffi.rs', 'src/completion_tests.rs',
     'src/text_metrics.rs', 'src/text_metrics_ffi.rs',
     'src/content_data/content.json',
     'tests/content13.rs',
@@ -304,6 +307,10 @@ lib.narwhal_ui_cmdbar_abi.argtypes = []
 lib.narwhal_ui_cmdbar_abi.restype = c.c_uint32
 if lib.narwhal_ui_cmdbar_abi() != 1:
     raise RuntimeError("ui-core cmdbar ABI mismatch")
+lib.narwhal_ui_completion_abi.argtypes = []
+lib.narwhal_ui_completion_abi.restype = c.c_uint32
+if lib.narwhal_ui_completion_abi() != 1:
+    raise RuntimeError("ui-core completion ABI mismatch")
 lib.narwhal_ui_text_layout_abi.argtypes = []
 lib.narwhal_ui_text_layout_abi.restype = c.c_uint32
 if lib.narwhal_ui_text_layout_abi() != 1:

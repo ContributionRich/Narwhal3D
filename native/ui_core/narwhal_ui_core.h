@@ -280,6 +280,53 @@ uint32_t narwhal_ui_text_selection_rects(uint64_t handle,
     NarwhalTextSelectionRect *out_rects, size_t rect_capacity,
     size_t *out_count);
 
+/* Completion popup layout ABI 1 (#212): bounded completion popup layout and
+ * immutable revisioned draw/hit-test snapshots. Host text measurements remain
+ * explicit caller-supplied label widths until font-metric qualification (#213 / S11).
+ * EntryInput=16 bytes, Request=128 bytes, Reply=168 bytes, Item=80 bytes, Hit=56 bytes.
+ * apply op: 0=create+publish (handle==0), 1=publish (handle!=0), 2=destroy.
+ * Status: 0 OK, 1 bad descriptor/pointer/size/aliasing/argument, 2 stale handle/revision,
+ * 3 bound/range, 4 poisoned registry. */
+typedef struct NarwhalCompletionEntryInput {
+    double label_width;
+    uint32_t flags, reserved;
+} NarwhalCompletionEntryInput;
+typedef struct NarwhalCompletionRequest {
+    uint32_t op, flags;
+    double anchor_x, anchor_y, bounds_x, bounds_y, bounds_width, bounds_height;
+    double scale, line_h, pad_x, pad_y, min_width, max_width;
+    uint64_t max_rows, scroll_offset;
+    int64_t highlighted_index;
+} NarwhalCompletionRequest;
+typedef struct NarwhalCompletionReply {
+    uint64_t handle, revision, item_count, max_rows_fit, visible_rows;
+    uint64_t scroll_offset, max_scroll;
+    int64_t highlighted_index;
+    double popup_rect[4], clip_rect[4];
+    double effective_width, effective_line_h, effective_scale;
+    double effective_pad_x, effective_pad_y;
+} NarwhalCompletionReply;
+typedef struct NarwhalCompletionDrawItem {
+    uint32_t kind, flags;
+    int64_t index;
+    double rect[4], unclipped_rect[4];
+} NarwhalCompletionDrawItem;
+typedef struct NarwhalCompletionHitResult {
+    uint32_t kind, flags;
+    int64_t index;
+    uint64_t item_index;
+    double rect[4];
+} NarwhalCompletionHitResult;
+uint32_t narwhal_ui_completion_abi(void);
+uint32_t narwhal_ui_completion_apply(uint64_t handle,
+    const NarwhalCompletionRequest *request, size_t request_bytes,
+    const NarwhalCompletionEntryInput *entries, size_t entry_count,
+    NarwhalCompletionReply *output, size_t output_bytes);
+uint32_t narwhal_ui_completion_read(uint64_t handle, uint64_t revision,
+    size_t start, NarwhalCompletionDrawItem *output, size_t capacity, size_t *total);
+uint32_t narwhal_ui_completion_hit(uint64_t handle, uint64_t revision,
+    double x, double y, NarwhalCompletionHitResult *output, size_t output_bytes);
+
 #ifdef __cplusplus
 }
 #endif

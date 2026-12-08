@@ -5,6 +5,10 @@ mod cmdbar;
 mod cmdbar_ffi;
 #[cfg(test)]
 mod cmdbar_tests;
+mod completion;
+mod completion_ffi;
+#[cfg(test)]
+mod completion_tests;
 mod content;
 mod editor;
 mod glyphs;

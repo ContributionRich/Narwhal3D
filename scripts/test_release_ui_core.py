@@ -43,6 +43,8 @@ EXPORTS = (
     "narwhal_transcript_stats",
     "narwhal_ui_cmdbar_abi", "narwhal_ui_cmdbar_apply",
     "narwhal_ui_cmdbar_hit", "narwhal_ui_cmdbar_read",
+    "narwhal_ui_completion_abi", "narwhal_ui_completion_apply",
+    "narwhal_ui_completion_hit", "narwhal_ui_completion_read",
     "narwhal_ui_content_abi", "narwhal_ui_content_read",
     "narwhal_ui_glyph_abi", "narwhal_ui_glyph_batch", "narwhal_ui_glyph_bounds",
     "narwhal_ui_modal_abi", "narwhal_ui_modal_guard", "narwhal_ui_modal_plan",
@@ -161,6 +163,7 @@ def fake_library(editor=1, popup=1, missing=(), state_bytes=88, edit_status=0, r
     add_content_fixture(lib)
     lib.narwhal_ui_glyph_abi = lambda: 1
     lib.narwhal_ui_cmdbar_abi = lambda: 1
+    lib.narwhal_ui_completion_abi = lambda: 1
     lib.narwhal_ui_text_layout_abi = lambda: 1
     for name in missing:
         delattr(lib, name)
@@ -179,7 +182,7 @@ def execute_probe(command, **kwargs):
     return types.SimpleNamespace(stdout=output.getvalue())
 
 
-def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capabilities=7, content=1, cmdbar=1, text_layout=1):
+def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capabilities=7, content=1, cmdbar=1, completion=1, text_layout=1):
     """Synthetic mapped PE32+ with distinct, nonoverlapping export tables/code."""
     data = bytearray(0x3200)
     data[:2] = b"MZ"
@@ -206,6 +209,7 @@ def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capab
         data[at(name_rva):at(name_rva) + len(name)] = name
         value = {"narwhal_popup_abi": popup, "narwhal_transcript_abi": transcript,
                  "narwhal_transcript_capabilities": capabilities, "narwhal_ui_cmdbar_abi": cmdbar,
+                 "narwhal_ui_completion_abi": completion,
                  "narwhal_ui_content_abi": content, "narwhal_ui_text_layout_abi": text_layout}.get(symbol, editor)
         data[at(function_rva):at(function_rva) + 6] = b"\xb8" + struct.pack("<I", value) + b"\xc3"
         if unknown and symbol == "narwhal_popup_abi":
@@ -392,7 +396,7 @@ class UiPackaging(unittest.TestCase):
                 put(source / name, (ROOT / name).read_bytes())
             put(binary / SO)
             receipt = source_receipt(binary, SO, source)
-            self.assertEqual(len(common.UI_CORE_REQUIRED_SOURCE), 55)
+            self.assertEqual(len(common.UI_CORE_REQUIRED_SOURCE), 58)
             for name in common.UI_CORE_REQUIRED_SOURCE:
                 path = source / "native/ui_core" / name
                 data = path.read_bytes()
@@ -602,7 +606,7 @@ class UiPackaging(unittest.TestCase):
                 self.assertFalse(mac_build.reuse_output(source, output))
 
     def test_windows_static_abi_old_editor_missing_exports_and_unknown_codegen(self):
-        cases = [{}, {"editor": 2}, {"popup": 2}, {"transcript": 2}, {"capabilities": 3}, {"content": 2}, {"cmdbar": 2}, {"text_layout": 2}, {"unknown": True},
+        cases = [{}, {"editor": 2}, {"popup": 2}, {"transcript": 2}, {"capabilities": 3}, {"content": 2}, {"cmdbar": 2}, {"completion": 2}, {"text_layout": 2}, {"unknown": True},
                  {"missing": tuple(n for n in EXPORTS if n.startswith("narwhal_popup"))}]
         cases += [{"missing": (name,)} for name in EXPORTS]
         with tempfile.TemporaryDirectory() as directory:

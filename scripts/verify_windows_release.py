@@ -442,8 +442,8 @@ def verify_ui_core_identity(path: Path) -> dict[str, object]:
     identity = inspect_pe_dll(path, constant_exports={
         "narwhal_editor_abi": 1, "narwhal_popup_abi": 1,
         "narwhal_transcript_abi": 1, "narwhal_transcript_capabilities": 7,
-        "narwhal_ui_cmdbar_abi": 1, "narwhal_ui_content_abi": 1,
-        "narwhal_ui_text_layout_abi": 1,
+        "narwhal_ui_cmdbar_abi": 1, "narwhal_ui_completion_abi": 1,
+        "narwhal_ui_content_abi": 1, "narwhal_ui_text_layout_abi": 1,
     })
     if identity["exports"] != UI_CORE_EXPORTS:
         raise VerificationError("Windows ui-core lacks the exact editor/popup/transcript/content ABI exports")
