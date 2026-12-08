@@ -2679,16 +2679,23 @@ def make_rectangle(corner1, corner2, plane=None):
     curve (verified: `IsClosed == True`).
 
     With `plane=None` this is the old world-XY behaviour.
+
+    The rectangle lies in the plane PARALLEL to `plane` through `corner1` -- its
+    elevation `w` is kept, never dropped to w=0. DERIVED (as a circle sits at its
+    centre's elevation, `make_circle`): a first corner snapped to a point above the
+    CPlane draws the rectangle there. Report #151: both corners snapped at z=4.5
+    and the rectangle was created at z=0 ("pushed to cplane").
     """
     if plane is None:
         u0, v0 = min(corner1[0], corner2[0]), min(corner1[1], corner2[1])
         u1, v1 = max(corner1[0], corner2[0]), max(corner1[1], corner2[1])
+        w = float(corner1[2])
     else:
-        u1c, v1c, _w1 = plane.from_world(corner1)
+        u1c, v1c, w = plane.from_world(corner1)
         u2c, v2c, _w2 = plane.from_world(corner2)
         u0, u1 = min(u1c, u2c), max(u1c, u2c)
         v0, v1 = min(v1c, v2c), max(v1c, v2c)
-    pts = [plane.to_world(u, v) if plane else (u, v, 0.0) for u, v in
+    pts = [plane.to_world(u, v, w) if plane else (u, v, w) for u, v in
            [(u0, v0), (u1, v0), (u1, v1), (u0, v1), (u0, v0)]]
     return make_polyline(pts, degree=1)
 

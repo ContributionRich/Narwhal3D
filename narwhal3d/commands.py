@@ -4044,6 +4044,8 @@ class RectangleCmd(_VerticalRectMixin, Command):
             ku, kv, _wk = p.from_world(corner)
             if abs(ku - cu) < 1e-9 or abs(kv - cv) < 1e-9:
                 return self.ZERO_AREA.format(what="the centre and the corner")
+            # at the CENTRE's elevation (#151): the corner is laid into that plane
+            corner = p.to_world(ku, kv, _wc)
             opposite = tuple(2 * centre[i] - corner[i] for i in range(3))
             return bridge.make_rectangle(corner, opposite, p)
         if self.mode == "3Point":
@@ -4089,6 +4091,8 @@ class RectangleCmd(_VerticalRectMixin, Command):
             ku, kv, _wk = p.from_world(corner)
             if abs(ku - cu) < 1e-9 or abs(kv - cv) < 1e-9:
                 return self.ZERO_AREA.format(what="the centre and the corner"), True
+            # at the CENTRE's elevation (#151): the corner is laid into that plane
+            corner = p.to_world(ku, kv, _wc)
             opposite = (2 * centre[0] - corner[0],
                         2 * centre[1] - corner[1],
                         2 * centre[2] - corner[2])

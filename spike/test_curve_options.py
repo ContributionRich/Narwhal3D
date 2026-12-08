@@ -179,6 +179,32 @@ ac = analysis.planar_curve_area_centroid(g) if g is not None else None
 check(ac is not None and abs(ac[0] - (60 - (4 - math.pi))) < 1e-9 and near(ac[2], (5, 3, 0)),
       f"Rounded combines with Center: 10x6 about (5,3), R1 ({msg!r})")
 
+# ------------------------------------------- 3b. Rectangle keeps its elevation (#151)
+print("\n-- 3b. Rectangle elevation (report #151) --")
+# The owner's own picks: both corners object-snapped at z=4.5, and the rectangle was
+# created at z=0 -- "pushed to cplane, even though the snap was not on cplane".
+g, msg, c = draw("rectangle", ["w-6.275389785766601,-10.82041358947754,4.500000476837158",
+                               "w-12.2753897857666,-16.820413589477536,4.500000476837158"])
+v = verts(g)
+check(v is not None and all(abs(p[2] - 4.500000476837158) < 1e-9 for p in v),
+      f"#151: corners snapped at z=4.5 give a rectangle AT z=4.5, not on the CPlane ({v})")
+g, msg, c = draw("rectangle", ["w0,0,3", "w4,2,0"])
+v = verts(g)
+check(v is not None and sorted(set(v)) == [(0, 0, 3), (0, 2, 3), (4, 0, 3), (4, 2, 3)],
+      f"...the FIRST corner's elevation sets the plane; corner 2 is laid into it ({v})")
+g, msg, c = draw("rectangle", ["w1,2,5", "w3,2,-4"], plane=cplane.WORLD_FRONT)
+v = verts(g)
+check(v is not None and all(abs(p[1] - 2) < 1e-12 for p in v),
+      f"...on Front the elevation is the CPlane normal (world y = 2) ({v})")
+g, msg, c = draw("rectangle", ["Center", "w5,3,2", "w10,6,0"])
+v = verts(g)
+check(v is not None and sorted(set(v)) == [(0, 0, 2), (0, 6, 2), (10, 0, 2), (10, 6, 2)],
+      f"...Center mode sits at the CENTRE's elevation ({v})")
+g, msg, c = draw("plane", ["w0,0,1.5", "w2,3,1.5"])
+bb = g.GetBoundingBox() if g is not None else None
+check(bb is not None and abs(bb.Min.Z - 1.5) < 1e-9 and abs(bb.Max.Z - 1.5) < 1e-9,
+      f"...and Plane (its surface twin) keeps the same elevation ({msg!r})")
+
 # ---------------------------------------------------------------- 4. Line BothSides
 print("\n-- 4. Line BothSides --")
 g, msg, c = draw("line", ["BothSides=Yes", "0,0,0", "3,4,0"])
