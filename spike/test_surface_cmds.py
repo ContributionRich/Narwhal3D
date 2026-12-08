@@ -231,18 +231,21 @@ else:
 # Closed=Yes requires >= 3 curves and builds an exact periodic closed surface.
 torus_rings = []
 for idx, ang in enumerate((0.0, 0.5 * math.pi, math.pi, 1.5 * math.pi)):
-    ca, sa = math.cos(ang), math.sin(ang)
-    pl = r3.Plane(r3.Point3d(10.0 * ca, 10.0 * sa, 0.0),
-                  r3.Vector3d(ca, sa, 0.0),
-                  r3.Vector3d(0.0, 0.0, 1.0))
-    torus_rings.append((f"t{idx}", r3.Circle(pl, 3.0).ToNurbsCurve()))
+    ring = r3.Circle(r3.Point3d(0.0, 0.0, 0.0), 3.0).ToNurbsCurve()
+    ring = bridge.transform_geometry(
+        ring, r3.Transform.Rotation(0.5 * math.pi, r3.Vector3d(1.0, 0.0, 0.0), r3.Point3d(0.0, 0.0, 0.0)))
+    ring = bridge.transform_geometry(ring, r3.Transform.Translation(10.0, 0.0, 0.0))
+    if ang != 0.0:
+        ring = bridge.transform_geometry(
+            ring, r3.Transform.Rotation(ang, r3.Vector3d(0.0, 0.0, 1.0), r3.Point3d(0.0, 0.0, 0.0)))
+    torus_rings.append((f"t{idx}", ring))
 ctx, msg = run("loft", torus_rings, [""], select=["t0", "t1", "t2", "t3"], opts_=[("Closed", True)])
 cm = kernel.master_of(ctx.added[0]) if ctx.added else None
 check(cm is not None and kernel.honesty_problem(ctx.added[0]) is None
       and "Closed" in (msg or "") and not ob.looks_tessellated(cm),
       f"Closed=Yes with 4 ring curves builds an exact closed surface ({msg!r})")
 ctx, msg = run("loft", torus_rings[:2], [""], select=["t0", "t1"], opts_=[("Closed", True)])
-check(not ctx.added and "at least three" in (msg or "").lower(),
+check(not ctx.added and "at least 3" in (msg or "").lower(),
       f"Closed=Yes with <3 curves is refused ({msg!r})")
 ctx, msg = run("loft", rings, ["r1", "Point", "0,0,10"])
 pm = kernel.master_of(ctx.added[0]) if ctx.added else None

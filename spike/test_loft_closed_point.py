@@ -120,7 +120,7 @@ class NativeLoftAbiTests(unittest.TestCase):
         with self.assertRaisesRegex(native_loft.NativeLoftError, "curve"):
             native_loft.plan_loft("Normal", False, (0.0, 0.0, 0.0), (0.0, 0.0, 5.0), [])
         # Single open curve without point refused
-        with self.assertRaisesRegex(native_loft.NativeLoftError, "at least 2"):
+        with self.assertRaisesRegex(native_loft.NativeLoftError, "at least two"):
             native_loft.plan_loft("Normal", False, None, None, [False])
         # Mixed open/closed curves refused
         with self.assertRaisesRegex(native_loft.NativeLoftError, "all open or all closed"):
@@ -270,14 +270,33 @@ class MockLoftCmdTests(unittest.TestCase):
         bridge, commands, _undo = self._load_commands_for_mock()
         ci_mod = sys.modules["narwhal3d.curve_inputs"]
 
-        class FakeCurve(ci_mod.r3.Curve):
-            IsValid = True
+        if HAVE_RHINO3DM:
+            curves = {
+                "c1": r3.Circle(r3.Point3d(0, 0, 0), 5.0).ToNurbsCurve(),
+                "c2": r3.Circle(r3.Point3d(0, 0, 5), 5.0).ToNurbsCurve(),
+                "c3": r3.Circle(r3.Point3d(0, 0, 10), 5.0).ToNurbsCurve(),
+                "open1": r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(5, 0, 0)).ToNurbsCurve(),
+            }
+        else:
+            class FakeCurve(ci_mod.r3.Curve):
+                IsValid = True
 
-            def __init__(self, closed):
-                self.IsClosed = closed
+                def __init__(self, closed):
+                    self._closed = bool(closed)
 
-            def Duplicate(self):
-                return FakeCurve(self.IsClosed)
+                @property
+                def IsClosed(self):
+                    return self._closed
+
+                def Duplicate(self):
+                    return FakeCurve(self._closed)
+
+            curves = {
+                "c1": FakeCurve(True),
+                "c2": FakeCurve(True),
+                "c3": FakeCurve(True),
+                "open1": FakeCurve(False),
+            }
 
         class FakeUndo:
             def __init__(self):
@@ -325,13 +344,6 @@ class MockLoftCmdTests(unittest.TestCase):
 
             def selected_objects(self):
                 return [types.SimpleNamespace(name=n) for n in self.selection]
-
-        curves = {
-            "c1": FakeCurve(True),
-            "c2": FakeCurve(True),
-            "c3": FakeCurve(True),
-            "open1": FakeCurve(False),
-        }
 
         calls = []
 
@@ -414,7 +426,7 @@ class MockLoftCmdTests(unittest.TestCase):
             ctx5.selection = ["c1", "c2"]
             msg, done = cmd5.begin(ctx5)
             self.assertTrue(done)
-            self.assertIn("three", msg.lower())
+            self.assertIn("at least 3", msg.lower())
             self.assertEqual(ctx5.added, [])
 
             # 6. End-point only via typed curve -> Point -> coordinates, and Closed=Yes toggled after start point.
@@ -633,13 +645,16 @@ class ExactKernelLoftClosedPointTests(unittest.TestCase):
         # 4 upright circles forming a closed torus loop (exact periodic in both U and V).
         rings = []
         for ang in (0.0, 0.5 * math.pi, math.pi, 1.5 * math.pi):
-            ca, sa = math.cos(ang), math.sin(ang)
-            plane = r3.Plane(
-                r3.Point3d(10.0 * ca, 10.0 * sa, 0.0),
-                r3.Vector3d(ca, sa, 0.0),
-                r3.Vector3d(0.0, 0.0, 1.0),
+            ring = r3.Circle(r3.Point3d(0.0, 0.0, 0.0), 3.0).ToNurbsCurve()
+            ring = self.bridge.transform_geometry(
+                ring, r3.Transform.Rotation(0.5 * math.pi, r3.Vector3d(1.0, 0.0, 0.0), r3.Point3d(0.0, 0.0, 0.0))
             )
-            rings.append(r3.Circle(plane, 3.0).ToNurbsCurve())
+            ring = self.bridge.transform_geometry(ring, r3.Transform.Translation(10.0, 0.0, 0.0))
+            if ang != 0.0:
+                ring = self.bridge.transform_geometry(
+                    ring, r3.Transform.Rotation(ang, r3.Vector3d(0.0, 0.0, 1.0), r3.Point3d(0.0, 0.0, 0.0))
+                )
+            rings.append(ring)
 
         for style in ("Normal", "Tight", "Uniform", "Loose", "Straight"):
             with self.subTest(style=style):

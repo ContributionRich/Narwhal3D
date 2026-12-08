@@ -48,7 +48,7 @@ _ERR_MESSAGES = {
     -2: "unsupported loft style",
     -3: "closed loft cannot be combined with Point option",
     -4: "loft needs at least one curve section (all-point loft is invalid)",
-    -5: "loft needs at least 2 sections",
+    -5: "loft needs at least two sections",
     -6: "closed loft needs at least 3 section curves",
     -7: "loft curves must be all open or all closed",
     -8: "loft taper point must have finite coordinates",
@@ -267,7 +267,7 @@ def plan_loft(style, closed, start_point, end_point, curve_closed_flags):
             msg = _ERR_MESSAGES[code]
             if code == -5:
                 total = n + (1 if sp is not None else 0) + (1 if ep is not None else 0)
-                msg = f"loft needs at least 2 sections (got {total})"
+                msg = f"loft needs at least two sections (got {total})"
             elif code == -6:
                 msg = f"closed loft needs at least 3 section curves (got {n})"
             raise NativeLoftError(code, msg)

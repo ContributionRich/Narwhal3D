@@ -7202,17 +7202,6 @@ class LoftCmd(Command):
             return f"Loft: only curves can be lofted ({', '.join(bad)})", True
         closed_opt = bool(self.opt.get("Closed"))
         has_point = self._start_point is not None or self._end_point is not None
-        if closed_opt and has_point:
-            return "Loft: Closed and Point cannot be used together. Nothing was created.", True
-        if not curves:
-            return "Loft: select at least one curve", True
-        if not closed_opt and not has_point and len(curves) < 2:
-            return "Loft: select at least two curves", True
-        if closed_opt and len(curves) < 3:
-            return "Loft: closed loft needs at least three curves", True
-        closed = {bool(g.IsClosed) for _n, g in curves}
-        if len(closed) > 1:
-            return "Loft: the curves must be all open or all closed", True
         style = self.opt.get("Style", "Normal")
         try:
             kwargs = {"style": style}
