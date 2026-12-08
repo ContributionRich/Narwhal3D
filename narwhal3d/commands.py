@@ -3397,6 +3397,20 @@ class _LengthWidthMixin:
     def _current_label(self):
         return self.steps[self.step_index][0] if self.step_index < len(self.steps) else None
 
+    def permits_ortho(self):
+        """No Ortho for the other corner of the base: on an ortho line from the first corner
+        it makes a zero-area base. OURS, as `RectangleCmd.permits_ortho` (report #152)."""
+        return self._current_label() != self.OTHER_PROMPT
+
+    def _zero_area(self, c1, c2, plane):
+        """A refusal naming a base with no area (corners level along a CPlane axis), or None."""
+        u1, v1, _w1 = plane.from_world(c1)
+        u2, v2, _w2 = plane.from_world(c2)
+        if abs(u1 - u2) < 1e-9 or abs(v1 - v2) < 1e-9:
+            return (f"{self.name}: the two corners must differ in both directions -- "
+                    "that rectangle would have no area")
+        return None
+
     def _typed_length(self):
         """The SIGNED length typed at the other-corner prompt, or None (a picked corner)."""
         if len(self.args) < 2:
@@ -3505,6 +3519,9 @@ class BoxCmd(_LengthWidthMixin, HeightAxisMixin, Command):
         c1, c2, h = self.args[0], self._corner2(self._active_cplane(ctx)), self.args[-1]
         if h <= 0:
             return "Height must be positive", True
+        flat = self._zero_area(c1, c2, self._active_cplane(ctx))
+        if flat is not None:
+            return flat, True
         geom = bridge.make_box(c1, c2, h, self._active_cplane(ctx))
         _, display_name = ctx.add_geometry(geom, "Box")
         return f"Created {display_name}", True
@@ -4201,10 +4218,9 @@ class PlaneCmd(_VerticalRectMixin, _LengthWidthMixin, Command):
         # args = [corner1, corner2] (two OPPOSITE corners, the default mode).
         p = self._active_cplane(ctx)
         c1, c2 = self.args[0], self._corner2(p)
-        u1, v1, _w1 = p.from_world(c1)
-        u2, v2, _w2 = p.from_world(c2)
-        if abs(u1 - u2) < 1e-9 and abs(v1 - v2) < 1e-9:
-            return "Plane: the two corners must differ", True
+        flat = self._zero_area(c1, c2, p)
+        if flat is not None:
+            return flat, True
         boundary = bridge.make_rectangle(c1, c2, p)
         try:
             pieces = bridge.make_planar_srf([boundary])
@@ -4272,6 +4288,11 @@ class EllipseCmd(Command):
         opts.Option("AroundCurve", opts.MODE,
                     help="Draws the ellipse around a curve."),
     )
+
+    def permits_ortho(self):
+        """Corner mode: no Ortho for the other corner of the enclosing rectangle, which on
+        an ortho line has no area. OURS, as `RectangleCmd.permits_ortho` (report #152)."""
+        return not (getattr(self, "_corner", False) and self.step_index == 1)
 
     def on_mode(self, name, ctx):
         """`Corner` ("Draws the ellipse from the corners of an enclosing

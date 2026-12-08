@@ -462,6 +462,30 @@ check(near(shift_pick("rectangle", ["Center", "0,0,0"]), (10, 6, 0)),
 check(near(shift_pick("rectangle", ["3Point", "0,0,0"]), (10, 0, 0)),
       "3Point's second corner is an edge direction: Shift still holds it to ortho")
 
+# The other two-corner rectangle pickers: Box's base, Plane, Ellipse Corner.
+for key, lines in (("box", ["0,0,0"]), ("plane", ["0,0,0"]), ("ellipse", ["Corner", "0,0,0"])):
+    check(near(shift_pick(key, lines), (10, 6, 0)),
+          f"#152: Shift does NOT pull {key} {lines[:-1]}'s other corner onto an ortho line")
+box_cmd = type(commands.COMMANDS["box"])()
+box_cmd.begin(FakeCtx(cplane.WORLD_TOP))
+for line in ("0,0,0", "10,6,0"):
+    box_cmd.feed(line, FakeCtx(cplane.WORLD_TOP))
+check(box_cmd.permits_ortho(), "Box's height pick keeps Ortho (only the base corner is exempt)")
+check(near(shift_pick("plane", ["3Point", "0,0,0"]), (10, 0, 0)),
+      "Plane 3Point's second corner (an edge) keeps Ortho")
+for key, lines in (("box", ["0,0,0", "10,0,0", "5"]), ("plane", ["0,0,0", "0,6,0"])):
+    ctx = FakeCtx(cplane.WORLD_TOP)
+    cmd = type(commands.COMMANDS[key])()
+    msg, done = cmd.begin(ctx)
+    for line in lines:
+        if done:
+            break
+        msg, done = cmd.feed(line, ctx)
+    check(not ctx.geoms() and "no area" in (msg or ""),
+          f"#152: a {key} whose corners share an ortho line is refused by name ({msg!r})")
+g, msg, c = draw("plane", ["0,0,0", "10,6,0"])
+check(g is not None, f"...while a real 10x6 Plane is still built ({msg!r})")
+
 print(f"\n{checks - len(failures)}/{checks} checks passed")
 if failures:
     for f in failures:
