@@ -158,8 +158,8 @@ class PickCandidateTests(unittest.TestCase):
                      is_perspective=False, view_perspective='ORTHO')
         self.space = NS(region_3d=self.rv, shading=NS(type='WIREFRAME'))
 
-    def hits(self, mode='object', xy=(400, 300), fallback=False):
-        if fallback:
+    def hits(self, mode='object', xy=(400, 300), declined=False):
+        if declined:
             with patch.object(native, 'nearest_projected_polylines', return_value=None):
                 return picker.at(self.ui, None, self.space, self.region, *xy, mode=mode)
         real = native.nearest_projected_polylines
@@ -177,8 +177,11 @@ class PickCandidateTests(unittest.TestCase):
 
     def keys(self, mode='object', xy=(400, 300)):
         actual = [c.key for c in self.hits(mode, xy)]
-        self.assertEqual(actual, [c.key for c in self.hits(mode, xy, fallback=True)],
-                         'native with_distances / forced fallback ordered parity')
+        # The selection core is required: a declined batch measures no curve, edge or
+        # point candidate (there is no Python distance loop), so it can only drop hits.
+        declined = [c.key for c in self.hits(mode, xy, declined=True)]
+        self.assertEqual(declined, [key for key in actual if key in declined],
+                         'a declined native batch only drops candidates, in order')
         self.assertEqual(len(actual), len(set(actual)), 'no duplicated face/edge candidates')
         return actual
 
@@ -194,6 +197,21 @@ class PickCandidateTests(unittest.TestCase):
         self.assertEqual(self.keys(xy=(750, 550)), [])
         self.assertEqual(set(self.keys('part')), {(a.name, 'Segment', 0), (b.name, 'Segment', 0)})
         self.assertEqual(self.keys('edge'), [])
+
+    def test_declined_or_missing_core_never_measures_curves_in_python(self):
+        a = self.ui.line('decline0')
+        p = self.ui.add('point', r3.Point(r3.Point3d(.01, 0, 0)))
+        self.assertEqual(self.keys(), [(a.name, 'Object', 0), (p.name, 'Object', 0)])
+        self.assertEqual([c.key for c in self.hits(declined=True)], [])
+        self.assertFalse(hasattr(picker, '_fallback_hits'))
+        with patch.dict('os.environ', {'NARWHAL_SELECTION_CORE': '/nonexistent/libnarwhal_selection_core.so'}):
+            native._reset_for_tests()
+            try:
+                with self.assertRaisesRegex(native.SelectionCoreUnavailable,
+                                            'required native selection core'):
+                    picker.at(self.ui, None, self.space, self.region, 400, 300, mode='object')
+            finally:
+                native._reset_for_tests()
 
     def test_component_samples_accept_native_point3d(self):
         curve = self.ui.line('native_points')
@@ -535,6 +553,9 @@ def mutations():
          'test_native_distance_contract_keeps_default_world_points'),
         ('pick_candidates', 'if parts and known is not None and known[0] is parts:',
          'if False:', 'test_unrelated_edit_rebuilds_only_the_new_object'),
+        ('pick_candidates', '        measured = (None,) * len(lines)',
+         '        measured = tuple((tuple(line[0]), 0.0) if len(line) else None for line in lines)',
+         'test_declined_or_missing_core_never_measures_curves_in_python'),
         ('pick_candidates', 'if parts and known is not None and known[0] is parts:',
          'if known is not None:', 'test_changed_parts_are_rebuilt_and_match_fresh'),
         ('pick_candidates', "max(dg.get('changed', {}).values(), default=0)", "dg['serial']",

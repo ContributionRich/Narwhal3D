@@ -1,4 +1,10 @@
-"""Optional checked Rust codec for Narwhal's declared CorelDRAW v15 vector subset."""
+"""Required checked Rust codec for Narwhal's declared CorelDRAW v15 vector subset.
+
+``libnarwhal_cdr_core`` is a required runtime library. A missing, unloadable or
+wrong-ABI library (or one lacking a required export) raises
+:class:`CDRCoreUnavailable` by name; there is no Python reader or writer to fall
+back to.
+"""
 from __future__ import annotations
 
 import ctypes
@@ -11,9 +17,21 @@ import sys
 import uuid
 
 _ABI = 3
+_REQUIRED_EXPORTS = (
+    "narwhal_cdr_v15_riff", "narwhal_cdr_v15_package", "narwhal_cdr_v15_validate_package",
+    "narwhal_cdr_v15_read", "narwhal_cdr_v15_read_error",
+)
 _library = None
 _checked = False
 _status = "not checked"
+
+
+class CDRCoreUnavailable(RuntimeError):
+    """The required native CDR core is missing, unloadable, stale or incomplete."""
+
+
+class NativeCDRRefusal(ValueError):
+    """The native reader refused the drawing; the message is the decoder's reason."""
 
 
 def _names():
@@ -27,7 +45,10 @@ def _names():
 def _candidates():
     explicit = os.environ.get("NARWHAL_CDR_CORE")
     if explicit:
+        # An explicit library is the only candidate: a missing override must
+        # refuse, never silently load some other copy.
         yield Path(explicit)
+        return
     root = Path(__file__).resolve().parents[1]
     name = _names()
     yield Path(__file__).resolve().parent / "native" / name
@@ -52,6 +73,10 @@ def _load():
             if library.narwhal_cdr_abi_version() != _ABI:
                 _status = f"wrong ABI at {path}"
                 continue
+            missing = [name for name in _REQUIRED_EXPORTS if not hasattr(library, name)]
+            if missing:
+                _status = f"{path} lacks required export {missing[0]}"
+                continue
             function = library.narwhal_cdr_v15_riff
             function.argtypes = [
                 ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t,
@@ -65,8 +90,8 @@ def _load():
             validate_package = library.narwhal_cdr_v15_validate_package
             validate_package.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t]
             validate_package.restype = ctypes.c_int32
-            try:
-                read_function = library.narwhal_cdr_v15_read
+            for name in ("narwhal_cdr_v15_read", "narwhal_cdr_v15_read_error"):
+                read_function = getattr(library, name)
                 read_function.argtypes = [
                     ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t,
                     ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t,
@@ -74,14 +99,13 @@ def _load():
                     ctypes.POINTER(ctypes.c_size_t),
                 ]
                 read_function.restype = ctypes.c_int32
-            except AttributeError:
-                pass
             _library = library
             _status = f"ready: {path}"
             return library
         except (OSError, AttributeError, ValueError) as exc:
             _status = f"declined {path}: {exc}"
-    _status = "native CDR core unavailable"
+    if _status == "not checked":
+        _status = "no library at " + ", ".join(str(path) for path in _candidates())
     return None
 
 
@@ -95,6 +119,16 @@ def reset_for_tests():
 def status():
     _load()
     return _status
+
+
+def require():
+    """Return the loaded library or raise :class:`CDRCoreUnavailable` by name."""
+    library = _load()
+    if library is None:
+        raise CDRCoreUnavailable(
+            f"required native CDR core libnarwhal_cdr_core is unavailable ({_status}); "
+            "rebuild or reinstall matching native components")
+    return library
 
 
 def _valid_riff(data: bytes) -> bool:
@@ -157,29 +191,57 @@ def _valid_drawing(value):
     return True
 
 
+def _read_call(function, riff, metadata):
+    """Run one reader export through the caller-owned sizing protocol."""
+    riff_source = (ctypes.c_uint8 * len(riff)).from_buffer_copy(riff)
+    metadata_source = (ctypes.c_uint8 * len(metadata)).from_buffer_copy(metadata)
+    required = ctypes.c_size_t()
+    code = function(riff_source, len(riff), metadata_source, len(metadata),
+                    None, 0, ctypes.byref(required))
+    if code != 1:
+        return code, None
+    if required.value < 1 or required.value > 512 * 1024 * 1024:
+        raise CDRCoreUnavailable(
+            f"native CDR reader reported an invalid output size {required.value}")
+    output = (ctypes.c_uint8 * required.value)()
+    code = function(riff_source, len(riff), metadata_source, len(metadata),
+                    output, len(output), ctypes.byref(required))
+    if code != 0 or required.value != len(output):
+        raise CDRCoreUnavailable(f"native CDR reader output protocol failed with code {code}")
+    return 0, bytes(output)
+
+
 def read_v15(riff: bytes, metadata: bytes):
-    """Return a validated native drawing dictionary, or None for Python fallback."""
-    library = _load()
-    function = getattr(library, "narwhal_cdr_v15_read", None) if library else None
-    if function is None or not isinstance(riff, bytes) or not isinstance(metadata, bytes):
-        return None
-    try:
-        riff_source = (ctypes.c_uint8 * len(riff)).from_buffer_copy(riff)
-        metadata_source = (ctypes.c_uint8 * len(metadata)).from_buffer_copy(metadata)
-        required = ctypes.c_size_t()
-        code = function(riff_source, len(riff), metadata_source, len(metadata),
-                        None, 0, ctypes.byref(required))
-        if code != 1 or required.value < 2 or required.value > 512 * 1024 * 1024:
-            return None
-        output = (ctypes.c_uint8 * required.value)()
-        code = function(riff_source, len(riff), metadata_source, len(metadata),
-                        output, len(output), ctypes.byref(required))
-        if code != 0 or required.value != len(output):
-            return None
-        value = json.loads(bytes(output))
-        return value if _valid_drawing(value) else None
-    except (MemoryError, OverflowError, TypeError, ValueError, ctypes.ArgumentError):
-        return None
+    """Return the validated native drawing dictionary.
+
+    Raises :class:`NativeCDRRefusal` with the decoder's own reason when the
+    drawing is malformed or unsupported, and :class:`CDRCoreUnavailable` when
+    the required library is absent or breaks its output contract.
+    """
+    library = require()
+    if not isinstance(riff, bytes) or not isinstance(metadata, bytes):
+        raise TypeError("CDR RIFF and metadata must be bytes")
+    code, data = _read_call(library.narwhal_cdr_v15_read, riff, metadata)
+    if code == 0:
+        try:
+            value = json.loads(data)
+        except ValueError as exc:
+            raise CDRCoreUnavailable("native CDR reader returned invalid JSON") from exc
+        if not _valid_drawing(value):
+            raise CDRCoreUnavailable("native CDR reader returned an invalid drawing")
+        return value
+    if code == -4:
+        version = struct.unpack_from("<H", riff, 20)[0]
+        raise NativeCDRRefusal(f"native CDR reader supports version 15, not {version}")
+    if code == -3:
+        raise NativeCDRRefusal("the CDR drawing exceeds the native reader output limit")
+    if code == -2:
+        error_code, message = _read_call(library.narwhal_cdr_v15_read_error, riff, metadata)
+        if error_code == 0 and message:
+            raise NativeCDRRefusal(message.decode("utf-8", "replace"))
+        raise CDRCoreUnavailable(
+            f"native CDR reader refused the drawing but reported no reason (code {error_code})")
+    raise NativeCDRRefusal(f"native CDR reader rejected the input (code {code})")
 
 
 def _request_packet(strokes, page_w_mm, page_h_mm, hairline=False, title=""):
@@ -232,22 +294,21 @@ def _call_bytes(function, packet, minimum):
 
 
 def riff_v15(strokes, page_w_mm, page_h_mm, hairline=False):
-    """Return the Rust-built compressed RIFF stream, or ``None``."""
-    library = _load()
-    function = getattr(library, "narwhal_cdr_v15_riff", None) if library else None
+    """Return the Rust-built compressed RIFF stream, or ``None`` for a refused request."""
+    function = require().narwhal_cdr_v15_riff
     data = _call_bytes(function, _request_packet(
         strokes, page_w_mm, page_h_mm, hairline), 12)
     return data if data is not None and _valid_riff(data) else None
 
 
 def package_v15(strokes, page_w_mm, page_h_mm, title="", hairline=False):
-    """Return the complete Rust-built CorelDRAW v15 package, or ``None``."""
-    library = _load()
-    function = getattr(library, "narwhal_cdr_v15_package", None) if library else None
+    """Return the complete Rust-built CorelDRAW v15 package, or ``None`` for a refused request."""
+    library = require()
+    function = library.narwhal_cdr_v15_package
     data = _call_bytes(function, _request_packet(
         strokes, page_w_mm, page_h_mm, hairline, title), 22)
-    validator = getattr(library, "narwhal_cdr_v15_validate_package", None) if library else None
-    if data is None or validator is None:
+    validator = library.narwhal_cdr_v15_validate_package
+    if data is None:
         return None
     try:
         source = (ctypes.c_uint8 * len(data)).from_buffer_copy(data)

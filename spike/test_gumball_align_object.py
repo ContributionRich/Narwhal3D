@@ -40,6 +40,7 @@ def _load_pkg_module(name, rel):
 cplane = _load_pkg_module("cplane", "narwhal3d/cplane.py")
 gumball = _load_pkg_module("gumball", "narwhal3d/gumball.py")
 native_gumball_frame = _load_pkg_module("native_gumball_frame", "narwhal3d/native_gumball_frame.py")
+native_selection = _load_pkg_module("native_selection", "narwhal3d/native_selection.py")
 
 try:
     import rhino3dm as r3
@@ -451,7 +452,8 @@ class GumballModuleAlignmentTests(unittest.TestCase):
         self.assertIn("not implemented yet", msg)
 
     def test_oriented_bbox_center_and_axes_follow_object_transform(self):
-        # Verify full pipeline: Rust pure_core -> native_gumball_frame -> gumball.frame_for_alignment -> gumball.bbox_center.
+        # Verify full pipeline: Rust pure_core -> native_gumball_frame -> gumball.frame_for_alignment
+        # -> the required selection core's CPlane-oriented bbox centre.
         dx, dy, dz = 4.0, 2.0, 6.0
         local_corners = [
             (x, y, z)
@@ -466,7 +468,11 @@ class GumballModuleAlignmentTests(unittest.TestCase):
         plane0 = gumball.frame_for_alignment(
             "Object", object_frame=cplane.CPlane(f0[0], f0[1], f0[2]))
         pts0 = [_mat_mul_pt(xf0, p) for p in local_corners]
-        center0 = gumball.bbox_center(plane0, pts0)
+        center0 = native_selection.oriented_bbox_center(pts0, plane0)
+        # Independent: the object frame is the box frame, so the centre is the
+        # transformed local box centre (dx/2, dy/2, dz/2).
+        self.assertAlmostEqual(
+            _norm(_sub(center0, _mat_mul_pt(xf0, (dx / 2, dy / 2, dz / 2)))), 0.0, delta=1e-11)
 
         delta = _rot_z_translate(math.radians(55.0), -12.0, 9.0, 4.5)
         xf1 = _mat4_mul(delta, xf0)
@@ -476,7 +482,7 @@ class GumballModuleAlignmentTests(unittest.TestCase):
         plane1 = gumball.frame_for_alignment(
             "Object", object_frame=cplane.CPlane(f1[0], f1[1], f1[2]))
         pts1 = [_mat_mul_pt(xf1, p) for p in local_corners]
-        center1 = gumball.bbox_center(plane1, pts1)
+        center1 = native_selection.oriented_bbox_center(pts1, plane1)
 
         expected_center1 = _mat_mul_pt(delta, center0)
         expected_x1 = _mat_mul_vec(delta, plane0.xaxis)

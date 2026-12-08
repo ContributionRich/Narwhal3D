@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Direct ABI, routing, and reader-fallback tests for the Rust CDR v15 codec."""
+"""Direct ABI, routing and required-library tests for the Rust CDR v15 codec."""
 from __future__ import annotations
 
 import ctypes
@@ -32,6 +32,19 @@ LIB = crate / "target" / "release" / "libnarwhal_cdr_core.so"
 # engine and the addressable uncompressed fixture for the security probes.
 LEGACY_RIFF = crate / "tests" / "data" / "legacy_riff_v15_python.bin"
 LEGACY_RIFF_SHA256 = "883e1a0443104303f6e44f198c506058f0a38127ac374c39475f729ac295143f"
+# The retired Python CDR reader's own results, captured before it was deleted:
+# its drawing for the legacy fixture and its refusal text for malformed inputs.
+PYTHON_READER_CAPTURE = json.loads(
+    (crate / "tests" / "data" / "python_reader_capture_v15.json").read_text())
+# Rust's RIFF walker checks the declared size and the record tree before the
+# metadata, and names page-less packages differently. None of these reasons is a
+# converter-routing marker (import_commands._cdr_unsupported_reason).
+READER_MESSAGE_DIVERGENCES = {
+    "truncated/no_metadata": "invalid CDR RIFF size",
+    "truncated/bad_utf8_metadata": "invalid CDR RIFF size",
+    "no_pages/no_metadata": "CDR package has no measurable page dimensions",
+}
+RIFF_DEPTH_LIMIT = 256  # reader.rs MAX_DEPTH
 
 pkg = types.ModuleType("narwhal3d")
 pkg.__path__ = [str(ROOT / "narwhal3d")]
@@ -89,46 +102,35 @@ try:
 
     check(not any(hasattr(writer, name) for name in ("_riff", "_riff_python", "_loda")),
           "the retired Python RIFF writer is absent; the Rust package is the only writer")
-    old_reader_fallback = reader._read_cdr_python
-    try:
-        with tempfile.TemporaryDirectory(prefix="narwhal_native_cdr_") as temporary:
-            path = Path(temporary) / "native.cdr"
-            writer.write_cdr(str(path), strokes, 100.0, 80.0, "Native", hairline=True)
-
-            with zipfile.ZipFile(path) as archive:
-                sample_riff = archive.read("content/riffData.cdr")
-                sample_metadata = archive.read("metadata/metadata.xml")
-            python_drawing = old_reader_fallback(sample_riff, sample_metadata)
-            reader._read_cdr_python = lambda *_a, **_k: (_ for _ in ()).throw(
-                AssertionError("Python CDR reader fallback was used"))
-            try:
-                drawing = reader.read_cdr(str(path))
-                ordinary = Path(temporary) / "ordinary.cdr"
-                writer.write_cdr(str(ordinary), strokes, 100.0, 80.0, "Widths")
-                ordinary_drawing = reader.read_cdr(str(ordinary))
-            finally:
-                reader._read_cdr_python = old_reader_fallback
-            check(drawing == python_drawing,
-                  "source-built Rust reader exactly matches the complete Python drawing")
-            check(len(drawing.objects) == 2 and drawing.objects[1].paths[0].closed,
-                  "production writer and reader execute Rust and preserve closed paths")
-            expected = [point for bezier in strokes[0].beziers for point in bezier]
-            actual = [point for bezier in drawing.objects[0].paths[0].beziers
-                      for point in bezier]
-            check(len(actual) == len(expected)
-                  and max(abs(a - b) for pair_a, pair_b in zip(actual, expected)
-                          for a, b in zip(pair_a, pair_b)) <= 0.0001,
-                  "native coordinates round-trip exactly within one CDR unit")
-            check([obj.layer for obj in drawing.objects] == ["Cut", "Outline"]
-                  and [obj.rgb for obj in drawing.objects] == [(255, 0, 0), (0, 0, 255)],
-                  "native route preserves layer grouping and RGB styles")
-            check(all(obj.hairline for obj in drawing.objects),
-                  "native Hairline remains exactly 0.003 inch")
-            check([round(obj.width_mm, 6) for obj in ordinary_drawing.objects]
-                  == [0.25, 0.5],
-                  "native route preserves distinct ordinary outline widths")
-    finally:
-        reader._read_cdr_python = old_reader_fallback
+    check(not any(hasattr(reader, name) for name in (
+              "_read_cdr_python", "_records", "_inflate", "_args", "_collect_objects")),
+          "the retired Python CDR reader is absent; the Rust reader is the only decoder")
+    with tempfile.TemporaryDirectory(prefix="narwhal_native_cdr_") as temporary:
+        path = Path(temporary) / "native.cdr"
+        writer.write_cdr(str(path), strokes, 100.0, 80.0, "Native", hairline=True)
+        with zipfile.ZipFile(path) as archive:
+            sample_metadata = archive.read("metadata/metadata.xml")
+        drawing = reader.read_cdr(str(path))
+        ordinary = Path(temporary) / "ordinary.cdr"
+        writer.write_cdr(str(ordinary), strokes, 100.0, 80.0, "Widths")
+        ordinary_drawing = reader.read_cdr(str(ordinary))
+        check(len(drawing.objects) == 2 and drawing.objects[1].paths[0].closed,
+              "production writer and reader execute Rust and preserve closed paths")
+        expected = [point for bezier in strokes[0].beziers for point in bezier]
+        actual = [point for bezier in drawing.objects[0].paths[0].beziers
+                  for point in bezier]
+        check(len(actual) == len(expected)
+              and max(abs(a - b) for pair_a, pair_b in zip(actual, expected)
+                      for a, b in zip(pair_a, pair_b)) <= 0.0001,
+              "native coordinates round-trip exactly within one CDR unit")
+        check([obj.layer for obj in drawing.objects] == ["Cut", "Outline"]
+              and [obj.rgb for obj in drawing.objects] == [(255, 0, 0), (0, 0, 255)],
+              "native route preserves layer grouping and RGB styles")
+        check(all(obj.hairline for obj in drawing.objects),
+              "native Hairline remains exactly 0.003 inch")
+        check([round(obj.width_mm, 6) for obj in ordinary_drawing.objects]
+              == [0.25, 0.5],
+              "native route preserves distinct ordinary outline widths")
 
     # Security mutations below target individual RIFF records. Keep those probes
     # on the legacy uncompressed fixture so each malformed field remains directly
@@ -139,6 +141,21 @@ try:
     check(native.read_v15(sample_riff, sample_metadata) == native.read_v15(
               native.riff_v15(strokes, 100.0, 80.0, True), sample_metadata),
           "Rust RIFF decodes to exactly the drawing the retired Python writer produced")
+    legacy_drawing = native.read_v15(sample_riff, b"")
+    check(legacy_drawing == PYTHON_READER_CAPTURE["ok"]["legacy_riff_no_metadata"],
+          "Rust reader equals the retired Python reader's frozen drawing")
+    # Independent of both engines: the fixture is the two strokes above, hairline.
+    check(legacy_drawing["width_mm"] == 100.0 and legacy_drawing["height_mm"] == 80.0
+          and [obj["layer"] for obj in legacy_drawing["objects"]] == ["Cut", "Outline"]
+          and [obj["rgb"] for obj in legacy_drawing["objects"]] == [[255, 0, 0], [0, 0, 255]]
+          and [obj["width_mm"] for obj in legacy_drawing["objects"]] == [0.0762, 0.0762]
+          and [path["closed"] for obj in legacy_drawing["objects"]
+               for path in obj["paths"]] == [False, True]
+          and legacy_drawing["objects"][0]["paths"][0]["beziers"]
+          == [[[10.0, 20.0], [20.0, 35.0], [30.0, 5.0], [40.0, 20.0]]]
+          and legacy_drawing["objects"][1]["paths"][0]["beziers"][1]
+          == [[70.0, 15.0], [70.0, 25.0], [70.0, 35.0], [70.0, 45.0]],
+          "legacy fixture decodes to its hand-derived strokes, layers, colors and Hairline")
 
     library = ctypes.CDLL(str(LIB))
     function = library.narwhal_cdr_v15_riff
@@ -241,14 +258,6 @@ try:
                         len(sample_metadata), None, 0,
                         ctypes.byref(read_required)) == -2,
           "reader rejects invalid loda argument offsets")
-    try:
-        old_reader_fallback(bytes(invalid_loda), sample_metadata)
-    except reader.CDRReadError:
-        bounded_fallback_rejected = True
-    else:
-        bounded_fallback_rejected = False
-    check(bounded_fallback_rejected,
-          "Python fallback cannot weaken native malformed-loda rejection")
 
     overlap_loda = bytearray(sample_riff)
     overlap_loda[payload_at + 12:payload_at + 16] = (20).to_bytes(4, "little")
@@ -273,7 +282,7 @@ try:
         return value + (b"\0" if len(payload) & 1 else b"")
 
     nested = chunk(b"JUNK", b"")
-    for _ in range(reader.MAX_DEPTH + 2):
+    for _ in range(RIFF_DEPTH_LIMIT + 2):
         nested = chunk(b"LIST", b"nest" + nested)
     nested_body = b"CDRF" + chunk(b"vrsn", (1500).to_bytes(2, "little")) + nested
     nested_riff = b"RIFF" + len(nested_body).to_bytes(4, "little") + nested_body
@@ -282,44 +291,6 @@ try:
                         len(sample_metadata), None, 0,
                         ctypes.byref(read_required)) == -2,
           "reader enforces the RIFF nesting-depth limit")
-    try:
-        old_reader_fallback(nested_riff, sample_metadata)
-    except reader.CDRReadError:
-        fallback_depth_rejected = True
-    else:
-        fallback_depth_rejected = False
-    check(fallback_depth_rejected,
-          "Python fallback enforces the same RIFF nesting-depth limit")
-    try:
-        reader._inflate(zlib.compress(b"x" * 4096), 1024)
-    except reader.CDRReadError:
-        fallback_bomb_rejected = True
-    else:
-        fallback_bomb_rejected = False
-    check(fallback_bomb_rejected,
-          "Python fallback bounds compressed-stream expansion")
-
-    oversized_name = b"a" * (reader.MAX_LAYER_NAME_BYTES + 2)
-    loda_total = 28 + len(oversized_name)
-    oversized_loda = b"".join([
-        loda_total.to_bytes(4, "little"),
-        (1).to_bytes(4, "little"),
-        (20).to_bytes(4, "little"),
-        (24).to_bytes(4, "little"),
-        (0).to_bytes(4, "little"),
-        (28).to_bytes(4, "little"),
-        (0x03e8).to_bytes(4, "little"),
-        oversized_name,
-    ])
-    try:
-        reader._args(oversized_loda)
-    except reader.CDRReadError:
-        fallback_name_rejected = True
-    else:
-        fallback_name_rejected = False
-    check(fallback_name_rejected,
-          "Python fallback rejects oversized layer names before decoding them")
-
     with tempfile.TemporaryDirectory(prefix="narwhal_cdr_metadata_") as temporary:
         malformed_metadata_path = Path(temporary) / "malformed-metadata.cdr"
         with zipfile.ZipFile(malformed_metadata_path, "w") as archive:
@@ -332,7 +303,7 @@ try:
         else:
             malformed_metadata_rejected = False
         check(malformed_metadata_rejected,
-              "malformed UTF-8 metadata cannot fail open through Python fallback")
+              "malformed UTF-8 metadata is refused by the production reader")
 
     def find_layer(data, start, end, ancestors=()):
         pos = start
@@ -366,14 +337,45 @@ try:
                         len(sample_metadata), None, 0,
                         ctypes.byref(read_required)) == -2,
           "mixed supported and unsupported objects fail instead of importing partially")
-    try:
-        old_reader_fallback(bytes(mixed), sample_metadata)
-    except reader.CDRReadError:
-        fallback_mixed_rejected = True
-    else:
-        fallback_mixed_rejected = False
-    check(fallback_mixed_rejected,
-          "Python fallback also refuses partial mixed-object reconstruction")
+
+    empty_body = b"CDRF" + chunk(b"vrsn", (1500).to_bytes(2, "little"))
+    malformed_cases = {
+        "truncated": truncated, "invalid_loda": bytes(invalid_loda),
+        "overlap_loda": bytes(overlap_loda), "missing_padding": missing_padding,
+        "nested": nested_riff, "mixed_object": bytes(mixed),
+        "no_pages": b"RIFF" + len(empty_body).to_bytes(4, "little") + empty_body,
+    }
+    captured = PYTHON_READER_CAPTURE["errors"]
+    reasons = {}
+    for name, data in malformed_cases.items():
+        for metadata_name, metadata in (("no_metadata", b""), ("bad_utf8_metadata", b"\xff")):
+            try:
+                native.read_v15(data, metadata)
+            except native.NativeCDRRefusal as exc:
+                reasons[f"{name}/{metadata_name}"] = str(exc)
+            else:
+                reasons[f"{name}/{metadata_name}"] = "<decoded>"
+    expected_reasons = {key: READER_MESSAGE_DIVERGENCES.get(key, value["python"])
+                        for key, value in captured.items() if key in reasons}
+    check(len(expected_reasons) == 14 and reasons == expected_reasons,
+          "every malformed input is refused with the retired Python reader's reason "
+          "(three recorded, non-routing divergences)")
+    check(all(value["rust"] == expected_reasons[key]
+              for key, value in captured.items() if key in expected_reasons),
+          "frozen capture records the same Rust reasons the production reader reports")
+    with tempfile.TemporaryDirectory(prefix="narwhal_cdr_reason_") as temporary:
+        mixed_path = Path(temporary) / "mixed.cdr"
+        with zipfile.ZipFile(mixed_path, "w") as archive:
+            archive.writestr("content/riffData.cdr", bytes(mixed))
+            archive.writestr("metadata/metadata.xml", sample_metadata)
+        try:
+            reader.read_cdr(str(mixed_path))
+        except reader.CDRReadError as exc:
+            mixed_reason = str(exc)
+        else:
+            mixed_reason = None
+        check(mixed_reason == "the CDR contains an unsupported non-curve object",
+              "production reader raises the decoder's routing reason as CDRReadError")
 
     with tempfile.TemporaryDirectory(prefix="narwhal_cdr_member_limit_") as temporary:
         limited_path = Path(temporary) / "limited.cdr"
@@ -392,7 +394,7 @@ try:
         finally:
             reader.MAX_RIFF_BYTES = saved_limit
         check(member_limit_rejected,
-              "package member limits apply before native or Python decoding")
+              "package member limits apply before native decoding")
 
     with tempfile.TemporaryDirectory(prefix="narwhal_unsupported_cdr_") as temporary:
         unsupported_path = Path(temporary) / "unsupported.cdr"
@@ -445,8 +447,14 @@ try:
 
     native._library, native._checked = MalformedReadLibrary(), True
     try:
-        check(native.read_v15(sample_riff, sample_metadata) is None,
-              "adapter rejects malformed or incomplete native reader JSON")
+        try:
+            native.read_v15(sample_riff, sample_metadata)
+        except native.CDRCoreUnavailable as exc:
+            invalid_json_refused = "invalid drawing" in str(exc)
+        else:
+            invalid_json_refused = False
+        check(invalid_json_refused,
+              "adapter refuses malformed or incomplete native reader JSON by name")
     finally:
         native._library, native._checked = saved_library, saved_checked
 
@@ -506,16 +514,101 @@ try:
             many_riff = archive.read("content/riffData.cdr")
             many_metadata = archive.read("metadata/metadata.xml")
         started = time.perf_counter()
-        python_many = old_reader_fallback(many_riff, many_metadata)
-        python_read_ms = (time.perf_counter() - started) * 1000
-        started = time.perf_counter()
         native_many = native.read_v15(many_riff, many_metadata)
         rust_read_ms = (time.perf_counter() - started) * 1000
         check(native_many is not None
-              and len(native_many["objects"]) == len(python_many.objects) == 500,
+              and len(native_many["objects"]) == 500,
               "large source-built Rust reader returns every object")
-        print(f"  measured 500-object read: Python {python_read_ms:.3f} ms, "
-              f"native adapter {rust_read_ms:.3f} ms")
+        print(f"  measured 500-object read: native adapter {rust_read_ms:.3f} ms")
+
+    # The CDR core is REQUIRED: an absent or foreign library refuses by name and
+    # never reaches another copy, the converter or a Python decoder.
+    def refusal_without(library_path):
+        os.environ["NARWHAL_CDR_CORE"] = str(library_path)
+        native.reset_for_tests()
+        outcomes = []
+        with tempfile.TemporaryDirectory(prefix="narwhal_cdr_required_") as temporary:
+            source = Path(temporary) / "source.cdr"
+            os.environ["NARWHAL_CDR_CORE"] = str(LIB)
+            native.reset_for_tests()
+            writer.write_cdr(str(source), strokes, 100.0, 80.0, "Required")
+            os.environ["NARWHAL_CDR_CORE"] = str(library_path)
+            native.reset_for_tests()
+            before = source.read_bytes()
+            for action in (lambda: reader.read_cdr(str(source)),
+                           lambda: writer.write_cdr(str(Path(temporary) / "out.cdr"),
+                                                    strokes, 100.0, 80.0)):
+                try:
+                    action()
+                except native.CDRCoreUnavailable as exc:
+                    outcomes.append(str(exc))
+                except Exception as exc:  # noqa: BLE001 -- any other outcome fails below
+                    outcomes.append(f"wrong error {type(exc).__name__}: {exc}")
+                else:
+                    outcomes.append("no refusal")
+            untouched = (source.read_bytes() == before
+                         and not (Path(temporary) / "out.cdr").exists())
+        return outcomes, untouched, native.status()
+
+    missing = LIB.with_name("libnarwhal_cdr_core_missing.so")
+    outcomes, untouched, status = refusal_without(missing)
+    check(len(outcomes) == 2 and all(
+              outcome.startswith("required native CDR core libnarwhal_cdr_core is unavailable")
+              and str(missing) in outcome for outcome in outcomes)
+          and untouched and status == f"no library at {missing}",
+          "a missing explicit CDR core refuses read and write by name, touches no file "
+          "and never loads another copy")
+    foreign = ROOT / "narwhal3d" / "native" / "libnarwhal_pure_core.so"
+    if foreign.is_file():
+        outcomes, untouched, status = refusal_without(foreign)
+        check(len(outcomes) == 2 and all("is unavailable (declined" in outcome
+                                         and "narwhal_cdr_abi_version" in outcome
+                                         for outcome in outcomes) and untouched,
+              "a foreign library without the CDR ABI refuses by name")
+    class StaleFunction:
+        def __init__(self, value=0):
+            self.value = value
+
+        def __call__(self, *_args):
+            return self.value
+
+    class StaleLibrary:
+        """An ABI-3 library from before the reader-reason export existed."""
+        narwhal_cdr_abi_version = StaleFunction(3)
+        narwhal_cdr_v15_riff = StaleFunction()
+        narwhal_cdr_v15_package = StaleFunction()
+        narwhal_cdr_v15_validate_package = StaleFunction()
+        narwhal_cdr_v15_read = StaleFunction()
+
+    os.environ["NARWHAL_CDR_CORE"] = str(LIB)
+    native.reset_for_tests()
+    saved_cdll = native.ctypes.CDLL
+    native.ctypes.CDLL = lambda _path: StaleLibrary()
+    try:
+        try:
+            native.require()
+        except native.CDRCoreUnavailable as exc:
+            stale_reason = str(exc)
+        else:
+            stale_reason = ""
+    finally:
+        native.ctypes.CDLL = saved_cdll
+        native.reset_for_tests()
+    check(f"{LIB} lacks required export narwhal_cdr_v15_read_error" in stale_reason,
+          "a stale library without the reader-reason export refuses by name")
+    saved_load = native._load
+    native._load = lambda: None
+    try:
+        try:
+            refusal_reason = None
+            native.require()
+        except native.CDRCoreUnavailable as exc:
+            refusal_reason = str(exc)
+        check(refusal_reason is not None
+              and not isinstance(native.CDRCoreUnavailable("x"), reader.CDRReadError),
+              "library absence is not a CDRReadError, so import never routes it to the converter")
+    finally:
+        native._load = saved_load
 finally:
     if prior is None:
         os.environ.pop("NARWHAL_CDR_CORE", None)

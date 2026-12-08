@@ -1739,6 +1739,69 @@ pub unsafe extern "C" fn narwhal_cdr_v15_read(
     0
 }
 
+/// Report why `narwhal_cdr_v15_read` refused a RIFF stream, as UTF-8 text.
+///
+/// The reader itself only returns a status code; the import command needs the
+/// decoder's own reason to tell an unsupported drawing from a malformed one.
+/// Returns `0` after writing the message, `1` when the caller must allocate
+/// `required` bytes, `-5` when the input decodes (there is no refusal to
+/// report), and `-1` for invalid arguments.
+///
+/// # Safety
+/// Same contract as `narwhal_cdr_v15_read`.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_cdr_v15_read_error(
+    riff: *const u8,
+    riff_len: usize,
+    metadata: *const u8,
+    metadata_len: usize,
+    output: *mut u8,
+    output_capacity: usize,
+    required: *mut usize,
+) -> i32 {
+    if required.is_null() {
+        return -1;
+    }
+    // SAFETY: required was checked non-null.
+    unsafe { *required = 0 };
+    if riff_len > MAX_INPUT_BYTES
+        || metadata_len > MAX_METADATA_BYTES
+        || riff_len > isize::MAX as usize
+        || metadata_len > isize::MAX as usize
+        || (riff.is_null() && riff_len != 0)
+        || (metadata.is_null() && metadata_len != 0)
+        || (output.is_null() && output_capacity != 0)
+        || output_capacity > isize::MAX as usize
+    {
+        return -1;
+    }
+    let riff = if riff_len == 0 {
+        &[]
+    } else {
+        // SAFETY: the non-empty pointer and bounded span were validated above.
+        unsafe { slice::from_raw_parts(riff, riff_len) }
+    };
+    let metadata = if metadata_len == 0 {
+        &[]
+    } else {
+        // SAFETY: the non-empty pointer and bounded span were validated above.
+        unsafe { slice::from_raw_parts(metadata, metadata_len) }
+    };
+    let message = match reader::decode(riff, metadata) {
+        Ok(_) => return -5,
+        Err(message) => message,
+    };
+    let data = message.as_bytes();
+    // SAFETY: required was checked non-null.
+    unsafe { *required = data.len() };
+    if output_capacity < data.len() || output.is_null() {
+        return 1;
+    }
+    // SAFETY: caller promises output_capacity writable bytes; it is large enough.
+    unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), output, data.len()) };
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1865,5 +1928,54 @@ mod tests {
         };
         assert!(output.write_all(b"four").is_err());
         assert!(output.bytes.is_empty());
+    }
+
+    #[test]
+    fn read_error_reports_the_decoder_reason_and_declines_valid_input() {
+        let riff = encode(&package_request()).unwrap();
+        let mut required = 0usize;
+        // SAFETY: spans address live slices; required is a live usize.
+        let code = unsafe {
+            super::narwhal_cdr_v15_read_error(
+                riff.as_ptr(),
+                riff.len(),
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                &mut required,
+            )
+        };
+        assert_eq!((code, required), (-5, 0));
+        let truncated = &riff[..riff.len() - 1];
+        // SAFETY: as above.
+        let code = unsafe {
+            super::narwhal_cdr_v15_read_error(
+                truncated.as_ptr(),
+                truncated.len(),
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                &mut required,
+            )
+        };
+        let expected = b"invalid CDR RIFF size";
+        assert_eq!((code, required), (1, expected.len()));
+        let mut output = vec![0u8; required];
+        // SAFETY: output addresses `required` writable bytes.
+        let code = unsafe {
+            super::narwhal_cdr_v15_read_error(
+                truncated.as_ptr(),
+                truncated.len(),
+                std::ptr::null(),
+                0,
+                output.as_mut_ptr(),
+                output.len(),
+                &mut required,
+            )
+        };
+        assert_eq!(code, 0);
+        assert_eq!(output.as_slice(), expected);
     }
 }

@@ -169,7 +169,11 @@ class ClickLocalTests(base.PickCandidateTests):
         # instead gives z=2, incorrectly behind this occluder at z=2.5.
         self.ui.box('behind_true_hit', low=(-.2, -.2, 2), high=(.2, .2, 2.5))
         self.space.shading.type = 'SOLID'
-        self.assertIn((curve.name, 'Object', 0), self.keys())
+        keys = self.keys()
+        self.assertIn((curve.name, 'Object', 0), keys)
+        # Independent depth: the curve's true hit (z=3) is nearer the eye (z=5) than
+        # the box top (z=2.5), so it sorts first; screen-linear depth (z=2) would not.
+        self.assertEqual(keys[0], (curve.name, 'Object', 0))
 
     def test_display_revision_invalidates_visibility_without_doc_change(self):
         curve = self.ui.line('revision')

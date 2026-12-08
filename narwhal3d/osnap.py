@@ -63,10 +63,11 @@ from __future__ import annotations
 import math
 import numbers
 
-try:
-    from . import native_selection
-except ImportError:  # loaded directly, without a package
-    native_selection = None
+from . import native_selection
+
+# Library absence and native contract faults are refusals, never fallback cues.
+_NATIVE_REFUSALS = (native_selection.SelectionCoreUnavailable,
+                    native_selection.SelectionCoreFault)
 
 # ---------------------------------------------------------------------------
 # the snap modes, named exactly as the reference CAD application's Osnap control names them
@@ -577,168 +578,7 @@ def segment_midpoints(vertices, closed=False):
 # the method is OURS: the help states what the snaps mean, not how to compute
 # them off a sample. Each function says what its error depends on.
 
-def _cross(u, v):
-    """3-D cross product of two vectors."""
-    return (u[1] * v[2] - u[2] * v[1],
-            u[2] * v[0] - u[0] * v[2],
-            u[0] * v[1] - u[1] * v[0])
-
-
-def perpendicular_points(points, base):
-    """`Perp` candidates: feet of the perpendicular from `base` onto the curve.
-
-    APPROXIMATE and OURS. For each consecutive sample pair (a short straight
-    segment) this drops the perpendicular from `base` onto that segment and keeps
-    the foot only when it lands STRICTLY INSIDE the segment (0 < t < 1) -- a foot
-    exactly at a shared vertex is an `End` snap, not a `Perp`, so it is left out.
-    The foot's error from the true perpendicular point is the segment's sagitta,
-    about ``spacing**2 / (8 * radius)`` for a smooth curve, so it is tiny for a
-    dense sample. Returns world points; a circle seen from an outside `base`
-    yields the two points where the line ``base -> centre`` crosses it.
-    """
-    pts = tuple(points or ())
-    if base is None or len(pts) < 2:
-        return []
-    out = []
-    for i in range(len(pts) - 1):
-        a, b = pts[i], pts[i + 1]
-        dx, dy, dz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
-        denom = dx * dx + dy * dy + dz * dz
-        if denom <= 0.0:
-            continue
-        t = ((base[0] - a[0]) * dx + (base[1] - a[1]) * dy
-             + (base[2] - a[2]) * dz) / denom
-        if t <= 0.0 or t >= 1.0:        # foot at/beyond an endpoint -> not a Perp
-            continue
-        foot = (a[0] + dx * t, a[1] + dy * t, a[2] + dz * t)
-        if not any(_dist(foot, q) < 1e-9 for q in out):
-            out.append(foot)
-    return out
-
-
-def tangent_points(points, base, closed=False):
-    """`Tan` candidates: points where the line from `base` is tangent to the curve.
-
-    APPROXIMATE and OURS. A point is tangent when the direction from `base` to it
-    is PARALLEL to the curve's tangent there, i.e. the cross product
-    ``(sample - base) x tangent`` vanishes. Walking the dense sample, this tracks
-    that cross product -- projected onto a stable reference normal taken from the
-    sample itself, so it works for a planar curve lying in ANY plane -- and
-    brackets a tangent point wherever the projected value changes sign, then
-    refines linearly between the two straddling samples. The refined point lies
-    within about one sample spacing of the true tangent point, so accuracy scales
-    with sample density. Assumes an (approximately) planar curve: tangency from a
-    point to a general 3-D curve is not well defined. `closed` makes the sample a
-    cycle (a dropped duplicate closing sample is handled).
-    """
-    pts = tuple(points or ())
-    if base is None or len(pts) < 3:
-        return []
-    if closed and _dist(pts[0], pts[-1]) < 1e-9:
-        pts = pts[:-1]                  # a clean cycle, no repeated seam sample
-    n = len(pts)
-    if n < 3:
-        return []
-
-    def tangent_at(i):
-        if closed:
-            prv, nxt = pts[(i - 1) % n], pts[(i + 1) % n]
-        else:
-            prv, nxt = pts[max(0, i - 1)], pts[min(n - 1, i + 1)]
-        return (nxt[0] - prv[0], nxt[1] - prv[1], nxt[2] - prv[2])
-
-    cross = []
-    for i in range(n):
-        v = (pts[i][0] - base[0], pts[i][1] - base[1], pts[i][2] - base[2])
-        cross.append(_cross(v, tangent_at(i)))
-    # a stable reference normal: the largest cross vector. Near a tangent point
-    # the cross shrinks to zero, so the largest one is safely away from a flip
-    # and (for a planar curve) points along the curve's plane normal.
-    ref = max(cross, key=lambda c: c[0] * c[0] + c[1] * c[1] + c[2] * c[2])
-    if ref[0] * ref[0] + ref[1] * ref[1] + ref[2] * ref[2] <= 0.0:
-        return []                       # degenerate (e.g. base lies on the curve)
-    scal = [c[0] * ref[0] + c[1] * ref[1] + c[2] * ref[2] for c in cross]
-
-    out = []
-    limit = n if closed else n - 1
-    for i in range(limit):
-        j = (i + 1) % n
-        si, sj = scal[i], scal[j]
-        if si == 0.0:
-            p = pts[i]
-        elif si * sj < 0.0:          # linear zero-crossing between i and j
-            t = si / (si - sj)
-            a, b = pts[i], pts[j]
-            p = (a[0] + (b[0] - a[0]) * t,
-                 a[1] + (b[1] - a[1]) * t,
-                 a[2] + (b[2] - a[2]) * t)
-        else:
-            continue
-        if not any(_dist(p, q) < 1e-9 for q in out):
-            out.append(p)
-    return out
-
-
 # -- `Int`: where two curves cross -------------------------------------------
-
-def _seg_bbox(a, b):
-    """Axis-aligned box around segment a-b -- the cheap pre-filter below."""
-    return ((min(a[0], b[0]), min(a[1], b[1]), min(a[2], b[2])),
-            (max(a[0], b[0]), max(a[1], b[1]), max(a[2], b[2])))
-
-
-def _bbox_overlap(lo1, hi1, lo2, hi2, tol):
-    """True when the two boxes are within `tol` on every axis (may still cross).
-
-    A single cheap test that rejects most segment pairs without touching the
-    exact intersection math -- that is the O(n^2) bound: the expensive test runs
-    only for pairs whose boxes actually reach each other.
-    """
-    return (lo1[0] <= hi2[0] + tol and lo2[0] <= hi1[0] + tol
-            and lo1[1] <= hi2[1] + tol and lo2[1] <= hi1[1] + tol
-            and lo1[2] <= hi2[2] + tol and lo2[2] <= hi1[2] + tol)
-
-
-def _segments_cross(a1, a2, b1, b2, tol):
-    """The point where segments a1-a2 and b1-b2 cross, or None.
-
-    A true crossing has closest points that coincide, so this uses the standard
-    closest-points-between-segments test: compute the parameters of the closest
-    pair, and accept the pair only when that distance is within `tol`. This is
-    correct for planar crossings (the reference CAD application's `Int` case) and degrades gracefully to
-    "no crossing" for segments that merely run near each other.
-    """
-    d1 = (a2[0] - a1[0], a2[1] - a1[1], a2[2] - a1[2])
-    d2 = (b2[0] - b1[0], b2[1] - b1[1], b2[2] - b1[2])
-    r = (a1[0] - b1[0], a1[1] - b1[1], a1[2] - b1[2])
-    A = d1[0] * d1[0] + d1[1] * d1[1] + d1[2] * d1[2]
-    B = d1[0] * d2[0] + d1[1] * d2[1] + d1[2] * d2[2]
-    D = d2[0] * d2[0] + d2[1] * d2[1] + d2[2] * d2[2]
-    E = r[0] * d1[0] + r[1] * d1[1] + r[2] * d1[2]
-    F = r[0] * d2[0] + r[1] * d2[1] + r[2] * d2[2]
-    denom = A * D - B * B
-    if denom > 1e-30:
-        s = (B * F - D * E) / denom
-        t = (A * F - B * E) / denom
-    else:                              # parallel (or degenerate) segments
-        s, t = 0.0, (F / D if D > 1e-30 else 0.0)
-    if s < 0.0:                        # closest point is the segment's start
-        s = 0.0
-        t = F / D if D > 1e-30 else 0.0
-    elif s > 1.0:                      # ...or its end
-        s = 1.0
-        t = (B + F) / D if D > 1e-30 else 0.0
-    if t < 0.0:
-        t = 0.0
-    elif t > 1.0:
-        t = 1.0
-    pa = (a1[0] + d1[0] * s, a1[1] + d1[1] * s, a1[2] + d1[2] * s)
-    pb = (b1[0] + d2[0] * t, b1[1] + d2[1] * t, b1[2] + d2[2] * t)
-    if math.dist(pa, pb) <= tol:
-        return ((pa[0] + pb[0]) / 2.0, (pa[1] + pb[1]) / 2.0,
-                (pa[2] + pb[2]) / 2.0)
-    return None
-
 
 def _int_targets(targets):
     """The targets `Int` intersects: curves with at least one segment."""
@@ -746,52 +586,54 @@ def _int_targets(targets):
 
 
 def _native_intersections(curve_targets, tol=1e-6):
-    """`Int`'s ``(point, target)`` rows from selection_core, or None to compute
-    them in Python. Rows keep the native order, which is the Python pair order."""
-    if native_selection is None:
-        return None
-    try:
-        native = native_selection.intersection_points(
-            tuple(target.points for target in curve_targets), tol)
-        if native is None:
-            return None
-        rows = []
-        for point, target_index in native:
-            if (not isinstance(target_index, numbers.Integral)
-                    or not 0 <= int(target_index) < len(curve_targets)
-                    or len(point) != 3
-                    or not all(math.isfinite(float(value)) for value in point)):
-                raise ValueError("invalid native intersection row")
-            rows.append((point, curve_targets[int(target_index)]))
-        return rows
-    except Exception:  # noqa: BLE001 -- complete scalar intersection fallback
-        return None
+    """`Int`'s ``(point, target)`` rows from the required selection_core.
+
+    Rows keep the native order: target pairs, then segment pairs, first-seen
+    deduplicated. Each sampled segment pair is tested by its closest points, so a
+    crossing is accepted within `tol`. A declined input (non-finite display samples)
+    offers no `Int`; there is no Python intersection pipeline to fall back to.
+    """
+    native = native_selection.intersection_points(
+        tuple(target.points for target in curve_targets), tol)
+    if native is None:
+        return []
+    rows = []
+    for point, target_index in native:
+        if (not isinstance(target_index, numbers.Integral)
+                or not 0 <= int(target_index) < len(curve_targets)
+                or len(point) != 3
+                or not all(math.isfinite(float(value)) for value in point)):
+            raise native_selection.SelectionCoreFault("invalid native intersection row")
+        rows.append((point, curve_targets[int(target_index)]))
+    return rows
 
 
 def _native_perp_tan(targets, wanted, base):
-    """`Perp`/`Tan` points from selection_core as one ``{PERP: [...], TAN: [...]}``
-    per target, or None to compute them in Python."""
-    if native_selection is None:
-        return None
-    try:
-        dynamic = native_selection.perpendicular_tangent_points(
-            tuple(target.points for target in targets),
-            tuple(target.closed for target in targets), base,
-            perp=PERP in wanted, tan=TAN in wanted)
-        if dynamic is None:
-            return None
-        by_target = [{PERP: [], TAN: []} for _target in targets]
-        for point, target_index, mode in dynamic:
-            if (not isinstance(target_index, numbers.Integral)
-                    or not 0 <= int(target_index) < len(targets)
-                    or mode not in (PERP, TAN) or mode not in wanted
-                    or len(point) != 3
-                    or not all(math.isfinite(float(value)) for value in point)):
-                raise ValueError("invalid native Perp/Tan row")
-            by_target[int(target_index)][mode].append(point)
+    """`Perp`/`Tan` points from the required selection_core, one
+    ``{PERP: [...], TAN: [...]}`` per target.
+
+    APPROXIMATE and OURS, as the sampled display polyline is: `Perp` keeps feet of
+    the perpendicular from `base` strictly inside a sample segment; `Tan` brackets
+    sign changes of ``(sample - base) x tangent`` against a stable reference normal
+    and refines linearly. A declined input (non-finite samples or base) offers
+    neither; there is no Python pipeline to fall back to.
+    """
+    by_target = [{PERP: [], TAN: []} for _target in targets]
+    dynamic = native_selection.perpendicular_tangent_points(
+        tuple(target.points for target in targets),
+        tuple(target.closed for target in targets), base,
+        perp=PERP in wanted, tan=TAN in wanted)
+    if dynamic is None:
         return by_target
-    except Exception:  # noqa: BLE001 -- complete scalar dynamic-snap fallback
-        return None
+    for point, target_index, mode in dynamic:
+        if (not isinstance(target_index, numbers.Integral)
+                or not 0 <= int(target_index) < len(targets)
+                or mode not in (PERP, TAN) or mode not in wanted
+                or len(point) != 3
+                or not all(math.isfinite(float(value)) for value in point)):
+            raise native_selection.SelectionCoreFault("invalid native Perp/Tan row")
+        by_target[int(target_index)][mode].append(point)
+    return by_target
 
 
 def intersection_targets(targets, cursor, tol=1e-6):
@@ -800,8 +642,8 @@ def intersection_targets(targets, cursor, tol=1e-6):
     `Int` is "intersections of curves" (user_interface/object_snaps.htm) -- a
     CROSS-TARGET computation, so it is a separate pass over PAIRS of targets,
     not part of the per-target loop in :func:`candidates`. Each target's
-    segments are pre-filtered by bounding box (see :func:`_bbox_overlap`) before
-    the exact test, which bounds the O(n^2) cost. Self-intersection of one curve
+    sampled segments are pre-filtered by bounding box in selection_core before the
+    closest-points test, which bounds the O(n^2) cost. Self-intersection of one curve
     is not attempted: the reference CAD application's `Int` is between objects, and a single straight
     line correctly yields none.
     """
@@ -809,31 +651,8 @@ def intersection_targets(targets, cursor, tol=1e-6):
     curve_targets = _int_targets(targets)
     if len(curve_targets) < 2:
         return found
-    native = _native_intersections(curve_targets, tol)
-    if native is not None:
-        return [Snap(point, INT, _dist(point, cursor), target) for point, target in native]
-    segs = []
-    for t in curve_targets:
-        out = []
-        for i in range(len(t.points) - 1):
-            a, b = t.points[i], t.points[i + 1]
-            out.append((a, b, _seg_bbox(a, b)))
-        segs.append(out)
-    seen = []
-    for i in range(len(curve_targets)):
-        for j in range(i + 1, len(curve_targets)):
-            for (a, b, box_a) in segs[i]:
-                for (c, d, box_b) in segs[j]:
-                    if not _bbox_overlap(box_a[0], box_a[1], box_b[0], box_b[1], tol):
-                        continue
-                    p = _segments_cross(a, b, c, d, tol)
-                    if p is None:
-                        continue
-                    if any(_dist(p, q) < 1e-9 for q in seen):
-                        continue
-                    seen.append(p)
-                    found.append(Snap(p, INT, _dist(p, cursor), curve_targets[i]))
-    return found
+    return [Snap(point, INT, _dist(point, cursor), target)
+            for point, target in _native_intersections(curve_targets, tol)]
 
 
 # ---------------------------------------------------------------------------
@@ -946,17 +765,11 @@ def candidates(targets, cursor, modes, plane=None, *, base=None):
         # `Perp`/`Tan`: only with a previous point. No `base` -> no contribution,
         # never a silent fallback (house rule 4).
         if PERP in wanted and base is not None:
-            points = (perpendicular_points(target.points, base)
-                      if dynamic_by_target is None
-                      else dynamic_by_target[target_index][PERP])
-            for p in points:
+            for p in dynamic_by_target[target_index][PERP]:
                 found.append(Snap(p, PERP, _dist(p, cursor), target))
 
         if TAN in wanted and base is not None:
-            points = (tangent_points(target.points, base, target.closed)
-                      if dynamic_by_target is None
-                      else dynamic_by_target[target_index][TAN])
-            for p in points:
+            for p in dynamic_by_target[target_index][TAN]:
                 found.append(Snap(p, TAN, _dist(p, cursor), target))
 
     if INT in wanted:
@@ -1082,8 +895,6 @@ def _native_dynamic_scored(targets, wanted, base, mouse, radius_px,
     world = []
     if base is not None and (PERP in wanted or TAN in wanted):
         by_target = _native_perp_tan(targets, wanted, base)
-        if by_target is None:
-            return None
         for mode in (PERP, TAN):
             if mode in wanted:
                 for target, points in zip(targets, by_target):
@@ -1092,8 +903,6 @@ def _native_dynamic_scored(targets, wanted, base, mouse, radius_px,
         curve_targets = _int_targets(targets)
         if len(curve_targets) >= 2:
             rows = _native_intersections(curve_targets)
-            if rows is None:
-                return None
             world.extend((point, INT, target) for point, target in rows)
     if not world:
         return []
@@ -1176,6 +985,8 @@ def best_on_screen(targets, cursor, modes, project, radius_px, plane=None, *,
                 raise ValueError("native Int/Perp/Tan snaps unavailable")
             found = native_found + dynamic
             native_static = True
+        except _NATIVE_REFUSALS:
+            raise
         except Exception:  # noqa: BLE001 -- complete candidate fallback
             found = None
     if native_static and found:
@@ -1203,6 +1014,8 @@ def best_on_screen(targets, cursor, modes, project, radius_px, plane=None, *,
                                               or not all(math.isfinite(float(value))
                                                          for value in point)):
                         raise ValueError("projected Near points must be finite XYZ")
+            except _NATIVE_REFUSALS:
+                raise
             except Exception:  # noqa: BLE001 -- complete scalar Near fallback
                 coarse = None
         if coarse is None:
@@ -1245,6 +1058,8 @@ def best_on_screen(targets, cursor, modes, project, radius_px, plane=None, *,
                 distance_scored.append(Snap(s.point, s.mode, distance, s.target))
                 previous = index
             scored = distance_scored
+        except _NATIVE_REFUSALS:
+            raise
         except Exception:  # noqa: BLE001 -- projected-pixel fallback remains complete
             scored = None
     if scored is None and project_batch is not None and found:
@@ -1276,6 +1091,8 @@ def best_on_screen(targets, cursor, modes, project, radius_px, plane=None, *,
                     if radius_px is None or d <= radius_px:
                         batch_scored.append(Snap(s.point, s.mode, d, s.target))
                 scored = batch_scored
+        except _NATIVE_REFUSALS:
+            raise
         except Exception:  # noqa: BLE001 -- optional acceleration must fail closed
             scored = None
     if scored is None:
@@ -1492,55 +1309,6 @@ def rects_distance2(rects, mouse):
     dx = np.where(mx < x0, x0 - mx, np.where(mx > x1, mx - x1, 0.0))
     dy = np.where(my < y0, y0 - my, np.where(my > y1, my - y1, 0.0))
     return dx * dx + dy * dy
-
-
-def segments_screen_distance(coords, matrix, width, height, mouse):
-    """The smallest SCREEN distance (pixels) from `mouse` to any of the line segments
-    `coords` -- an ``(2E, 3)`` array of world points, consecutive pairs being one
-    segment (the layout of a GL ``LINES`` batch) -- or ``inf`` if none is visible.
-
-    Projected exactly as `location_3d_to_region_2d` (``half + half * prj / prj.w``).
-    A segment crossing the eye plane is CLIPPED to the part in front of the eye
-    (``w >= eps``) before dividing, so a long curve passing beside the camera can still
-    be picked; a segment wholly behind the eye is ignored.
-    """
-    import numpy as np
-
-    c = np.asarray(coords, dtype=np.float64).reshape(-1, 3)
-    if len(c) < 2:
-        return math.inf
-    c = c[: len(c) // 2 * 2]
-    m = np.asarray(matrix, dtype=np.float64).reshape(4, 4)
-    hom = c @ m[:, :3].T + m[:, 3]
-    a = hom[0::2]
-    b = hom[1::2]
-    wa = a[:, 3]
-    wb = b[:, 3]
-    eps = 1e-9 * max(1.0, float(np.abs(hom[:, 3]).max()))
-    keep = (wa >= eps) | (wb >= eps)
-    if not keep.any():
-        return math.inf
-    a, b, wa, wb = a[keep], b[keep], wa[keep], wb[keep]
-    d = b - a
-    with np.errstate(divide="ignore", invalid="ignore"):
-        ta = np.where(wa < eps, (eps - wa) / (wb - wa), 0.0)
-        tb = np.where(wb < eps, (eps - wa) / (wb - wa), 1.0)
-    a2 = a + ta[:, None] * d
-    b2 = a + tb[:, None] * d
-    wh = width / 2.0
-    hh = height / 2.0
-    sa = np.stack([wh + wh * a2[:, 0] / a2[:, 3], hh + hh * a2[:, 1] / a2[:, 3]], 1)
-    sb = np.stack([wh + wh * b2[:, 0] / b2[:, 3], hh + hh * b2[:, 1] / b2[:, 3]], 1)
-    p = np.array([float(mouse[0]), float(mouse[1])])
-    ab = sb - sa
-    ll = (ab * ab).sum(1)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        t = np.where(ll > 0.0, ((p - sa) * ab).sum(1) / ll, 0.0)
-    t = np.clip(t, 0.0, 1.0)
-    q = sa + t[:, None] * ab
-    dist = np.sqrt(((q - p) ** 2).sum(1))
-    dist = dist[np.isfinite(dist)]
-    return float(dist.min()) if len(dist) else math.inf
 
 
 def apply_projection(snap, plane, project):

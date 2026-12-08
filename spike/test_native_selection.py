@@ -277,7 +277,7 @@ try:
           "empty native input succeeds as an empty projected tuple")
     check(native_selection.project_segments(np.empty((3, 3), dtype=np.float32),
                                             matrix, 800, 600) is None,
-          "invalid segment shape requests Python fallback")
+          "invalid segment shape is declined (None)")
 
     intersection_lines = (
         ((0.0, 0.0, 0.0), (5.0, 0.0, 0.0), (10.0, 0.0, 0.0)),
@@ -297,7 +297,7 @@ try:
     check(boundary is not None and ((2.0, 0.0, 0.5), 0) in boundary,
           "adapter preserves inclusive intersection tolerance", repr(boundary))
     check(native_selection.intersection_points(intersection_lines, -1.0) is None,
-          "invalid intersection tolerance requests scalar fallback")
+          "invalid intersection tolerance is declined (None)")
 
     dynamic_lines = (
         ((0.0, 0.0, 0.0), (10.0, 0.0, 0.0)),
@@ -316,7 +316,7 @@ try:
           "adapter preserves strict interior Perp feet", repr(perp_rows))
     check(native_selection.perpendicular_tangent_points(
         dynamic_lines, (False,), (4.0, 3.0, 0.0)) is None,
-          "invalid Perp/Tan target metadata requests scalar fallback")
+          "invalid Perp/Tan target metadata is declined (None)")
 
     identity = np.identity(4, dtype=np.float64)
     query_lines = np.array((((-1.0, 0.0, 0.0), (1.0, 0.0, 0.0)),), dtype=np.float32)
@@ -340,7 +340,7 @@ try:
           "empty native rectangle input has no projectable evidence")
     check(native_selection.projected_segments_rect_query(
         query_lines, identity, 800, 600, (10.0, 0.0, 0.0, 10.0)) is None,
-          "unordered rectangle requests Python fallback")
+          "unordered rectangle is declined (None)")
     miss_lines = np.array((((-1.0, -1.0, 0.0), (-0.9, -0.9, 0.0)),),
                           dtype=np.float32)
     check(native_selection.projected_curves_rect_query(
@@ -382,12 +382,10 @@ try:
     finite_and_nan = np.concatenate((query_lines, no_evidence), axis=0)
     mixed_pick = native_selection.nearest_projected_curve(
         (finite_and_nan,), identity, 800, 600, (400.0, 300.0), 1.0)
-    numpy_mixed = ui.osnap.segments_screen_distance(
-        finite_and_nan, identity, 800, 600, (400.0, 300.0))
-    check(mixed_pick is not None and mixed_pick[0] == 0
-          and abs(mixed_pick[1] - numpy_mixed) < 1e-9,
+    # Hand-derived: the finite segment runs through the view centre (400, 300).
+    check(mixed_pick is not None and mixed_pick[0] == 0 and abs(mixed_pick[1]) < 1e-9,
           "one NaN segment does not hide another finite segment in its curve",
-          repr((mixed_pick, numpy_mixed)))
+          repr(mixed_pick))
     screen_pixels = np.array(((0.0, 0.0), (10.0, 0.0),
                               (0.0, 0.0), (10.0, 0.0)), dtype=np.float64)
     screen_visible = np.ones(4, dtype=np.uint8)
@@ -505,7 +503,7 @@ try:
     check(native_selection.screen_boxes_from_clip(
         clip_values, np.array((0, 4, 3), dtype=np.uint64), clip_flags,
         800, 600) is None,
-          "malformed clip-box offsets request NumPy fallback")
+          "malformed clip-box offsets are declined (None)")
 
     screen_pick = native_selection.nearest_screen_polyline(
         screen_pixels, screen_visible, screen_offsets, (5.0, 1.0), 9.0)
@@ -518,7 +516,7 @@ try:
     check(native_selection.nearest_screen_polyline(
         screen_pixels, screen_visible, np.array((0, 4, 2), dtype=np.uint64),
         (5.0, 1.0), 9.0) is None,
-          "malformed screen-polyline offsets request Python fallback")
+          "malformed screen-polyline offsets are declined (None)")
 
     point_values = np.array(((0.0, 0.0, 0.0), (0.0, 0.0, 0.0),
                              (1.0, 1.0, 0.0)), dtype=np.float64)
@@ -582,12 +580,17 @@ try:
     check(native_selection.nearest_projected_point(
         np.empty((2, 2), dtype=np.float64), identity, 800, 600,
         (400.0, 300.0), 1.0) is None,
-          "malformed point shape requests scalar picker fallback")
+          "malformed point shape is declined (None)")
     check(native_selection.projected_points_in_rect(
         point_values, identity, 800, 600, (800.0, 300.0, 400.0, 600.0)) is None,
-          "unordered point rectangle requests scalar selection fallback")
+          "unordered point rectangle is declined (None)")
 
     rng = np.random.default_rng(0x5049434B)
+    # Expected rows of the retired NumPy picker, frozen before it was deleted.
+    NEAREST_CURVE_CAPTURE = __import__("json").loads(
+        (ROOT / "native/selection_core/tests/data/nearest_curve_numpy_capture.json")
+        .read_text())["random"]
+    nearest_cases = []
     nearest_equivalent = True
     saw_hit = saw_miss = 0
     for _ in range(100):
@@ -597,13 +600,8 @@ try:
         cursor = (float(rng.uniform(-200.0, 1000.0)),
                   float(rng.uniform(-200.0, 800.0)))
         limit = float(rng.uniform(0.0, 300.0))
-        expected_index = native_selection.PICK_NO_HIT
-        expected_distance = limit
-        for index, curve in enumerate(curves):
-            distance = ui.osnap.segments_screen_distance(
-                curve, matrix, 800, 600, cursor)
-            if distance <= expected_distance:
-                expected_index, expected_distance = index, distance
+        expected_index, expected_distance = NEAREST_CURVE_CAPTURE[len(nearest_cases)]
+        nearest_cases.append(expected_index)
         actual = native_selection.nearest_projected_curve(
             curves, matrix, 800, 600, cursor, limit)
         if expected_index == native_selection.PICK_NO_HIT:
@@ -620,7 +618,7 @@ try:
             nearest_equivalent = False
             break
     check(nearest_equivalent and saw_hit and saw_miss,
-          "100 randomized nearest batches match the actual NumPy picker",
+          "100 randomized nearest batches match the retired NumPy picker's frozen rows",
           repr((saw_hit, saw_miss)))
 
     signature = os.environ["NARWHAL_SELECTION_CORE"]
@@ -639,7 +637,7 @@ try:
         None, None, None, None, None, Path("old-abi1-native"))
     check(native_selection.projected_segments_rect_query(
         query_lines, identity, 800, 600, (0.0, 0.0, 10.0, 10.0)) is None,
-          "older ABI-1 library without additive query uses Python fallback")
+          "a forged binding without the rect query declines (None); real loads refuse it")
     native_selection._native_binding = (
         None, None, None, lambda *_args: 7, None, Path("bad-batch-native"))
     check(native_selection.projected_curves_rect_query(
@@ -659,7 +657,7 @@ try:
         None, None, None, None, None, Path("old-abi1-native"))
     check(native_selection.projected_curves_rect_query(
         (query_lines,), identity, 800, 600, (0.0, 0.0, 10.0, 10.0)) is None,
-          "older ABI-1 library without batch query uses per-curve fallback")
+          "older ABI-1 library without batch query declines (None)")
 
     def invalid_no_hit(*args):
         ctypes.cast(args[-2], ctypes.POINTER(ctypes.c_uint64))[0] = 0
@@ -670,7 +668,7 @@ try:
         None, None, None, None, invalid_no_hit, Path("bad-nearest-native"))
     check(native_selection.nearest_projected_curve(
         (query_lines,), identity, 800, 600, (400.0, 300.0), 10.0) is None,
-          "inconsistent native no-hit output requests NumPy fallback")
+          "inconsistent native no-hit output is declined (None)")
 
     def negative_infinity_no_hit(*args):
         ctypes.cast(args[-2], ctypes.POINTER(ctypes.c_uint64))[0] = (1 << 64) - 1
@@ -681,12 +679,12 @@ try:
         None, None, None, None, negative_infinity_no_hit, Path("bad-nearest-native"))
     check(native_selection.nearest_projected_curve(
         (query_lines,), identity, 800, 600, (400.0, 300.0), 10.0) is None,
-          "negative infinity no-hit distance requests NumPy fallback")
+          "negative infinity no-hit distance is declined (None)")
     native_selection._native_binding = (
         None, None, None, None, None, Path("old-abi1-native"))
     check(native_selection.nearest_projected_curve(
         (query_lines,), identity, 800, 600, (400.0, 300.0), 10.0) is None,
-          "older ABI-1 library without nearest query uses NumPy fallback")
+          "older ABI-1 library without nearest query declines (None)")
 
     def invalid_point_hit(*args):
         ctypes.cast(args[-2], ctypes.POINTER(ctypes.c_uint64))[0] = len(point_values)
@@ -730,7 +728,7 @@ try:
             clip_values[:3], np.array((0, 3), dtype=np.uint64),
             np.array((point_flag,), dtype=np.uint8), 800, 600) is None
     check(malformed_clip_fallback,
-          "malformed native clip-box masks and rectangles request NumPy fallback")
+          "malformed native clip-box masks and rectangles are declined (None)")
 
     malformed_world_fallback = True
     for world_call, point_flag in malformed_clip_cases:
@@ -742,7 +740,7 @@ try:
             world_values[:3], identity, np.array((0, 3), dtype=np.uint64),
             np.array((point_flag,), dtype=np.uint8), 800, 600) is None
     check(malformed_world_fallback,
-          "malformed fused world-box masks and rectangles request clip fallback")
+          "malformed fused world-box masks and rectangles are declined (None)")
 
     def malformed_aabb_rects(unbounded_value, behind_value, values):
         def call(*args):
@@ -773,7 +771,7 @@ try:
         malformed_aabb_fallback &= native_selection.screen_rects_from_aabbs(
             aabb_lower[:1], aabb_upper[:1], identity, 800, 600) is None
     check(malformed_aabb_fallback,
-          "malformed native AABB masks and rectangles request NumPy fallback")
+          "malformed native AABB masks and rectangles are declined (None)")
 
     def malformed_projected_near(validity, segment, parameter, distance):
         def call(*args):
@@ -872,7 +870,7 @@ try:
         fake_polyline_library, None, None, None, None, Path("bad-polyline-native"))
     check(native_selection.nearest_screen_polyline(
         screen_pixels, screen_visible, screen_offsets, (5.0, 1.0), 9.0) is None,
-          "out-of-range native screen-polyline index requests Python fallback")
+          "out-of-range native screen-polyline index is declined (None)")
 
     def invalid_polyline_no_hit(*args):
         ctypes.cast(args[-2], ctypes.POINTER(ctypes.c_uint64))[0] = 0
@@ -882,7 +880,7 @@ try:
     fake_polyline_library.narwhal_nearest_screen_polyline_f64 = invalid_polyline_no_hit
     check(native_selection.nearest_screen_polyline(
         screen_pixels, screen_visible, screen_offsets, (5.0, 1.0), 9.0) is None,
-          "inconsistent native screen-polyline no-hit requests Python fallback")
+          "inconsistent native screen-polyline no-hit is declined (None)")
 
     fake_point_library = types.SimpleNamespace(
         narwhal_nearest_projected_point_f64=invalid_point_hit)
@@ -890,7 +888,7 @@ try:
         fake_point_library, None, None, None, None, Path("bad-point-native"))
     check(native_selection.nearest_projected_point(
         point_values, identity, 800, 600, (400.0, 300.0), 10.0) is None,
-          "out-of-range native point index requests scalar fallback")
+          "out-of-range native point index is declined (None)")
 
     def undocumented_point_mask(*args):
         ctypes.cast(args[-1], ctypes.POINTER(ctypes.c_ubyte))[0] = 2
@@ -902,7 +900,7 @@ try:
         fake_rect_library, None, None, None, None, Path("bad-point-native"))
     check(native_selection.projected_points_in_rect(
         point_values, identity, 800, 600, (0.0, 0.0, 800.0, 600.0)) is None,
-          "undocumented native point mask requests scalar fallback")
+          "undocumented native point mask is declined (None)")
     native_selection._native_binding = (
         types.SimpleNamespace(), None, None, None, None, Path("old-abi1-native"))
     check(native_selection.nearest_projected_point(
@@ -923,13 +921,65 @@ try:
               near_polylines, identity, 800, 600, (400.0, 300.0)) is None
           and native_selection.projected_snap_distances(
               point_values, identity, 800, 600, (400.0, 300.0), 10.0) is None,
-          "older ABI-1 library without later point, polyline, or box symbols uses fallbacks")
+          "older ABI-1 library without later point, polyline, or box symbols declines (None)")
 
-    os.environ["NARWHAL_SELECTION_CORE"] = str(ROOT / "missing-selection-core.so")
+    # The selection core is REQUIRED: absence or staleness refuses by name.
+    missing_library = ROOT / "missing-selection-core.so"
+    os.environ["NARWHAL_SELECTION_CORE"] = str(missing_library)
     native_selection._reset_for_tests()
-    check(not native_selection.available(), "missing explicit library remains optional")
-    check(native_selection.project_segments(lines, matrix, 800, 600) is None,
-          "missing library returns the Python-fallback sentinel")
+    refusals = []
+    for query in (
+            lambda: native_selection.project_segments(lines, matrix, 800, 600),
+            lambda: native_selection.nearest_projected_point(
+                point_values, identity, 800, 600, (400.0, 300.0), 10.0),
+            lambda: native_selection.perpendicular_tangent_points(
+                [((0.0, 0.0, 0.0), (4.0, 0.0, 0.0))], [False], (1.0, 3.0, 0.0)),
+            lambda: native_selection.intersection_points(
+                [((0.0, 0.0, 0.0), (2.0, 0.0, 0.0))]),
+            lambda: native_selection.oriented_bbox_center(((0.0, 0.0, 0.0),), rotated_plane),
+            lambda: native_selection.nearest_projected_polylines(
+                near_polylines, identity, 800, 600, (400.0, 300.0)),
+            native_selection.require):
+        try:
+            query()
+        except native_selection.SelectionCoreUnavailable as exc:
+            refusals.append(str(exc))
+        else:
+            refusals.append(None)
+    check(not native_selection.available() and len(refusals) == 7 and all(
+              refusal is not None and refusal.startswith(
+                  "required native selection core libnarwhal_selection_core is unavailable")
+              and str(missing_library) in refusal for refusal in refusals),
+          "a missing explicit selection core refuses every query by name")
+
+    class StaleSelectionLibrary:
+        """An ABI-1 library from before the dynamic Perp/Tan export existed."""
+
+        def __init__(self, real):
+            self._real = real
+
+        def __getattr__(self, name):
+            if name == "narwhal_dynamic_perp_tan_snaps_f64":
+                raise AttributeError(name)
+            return getattr(self._real, name)
+
+    os.environ["NARWHAL_SELECTION_CORE"] = str(LIBRARY)
+    native_selection._reset_for_tests()
+    real_cdll = native_selection.ctypes.CDLL
+    native_selection.ctypes.CDLL = lambda path: StaleSelectionLibrary(real_cdll(path))
+    try:
+        try:
+            native_selection.require()
+        except native_selection.SelectionCoreUnavailable as exc:
+            stale_refusal = str(exc)
+        else:
+            stale_refusal = ""
+    finally:
+        native_selection.ctypes.CDLL = real_cdll
+        native_selection._reset_for_tests()
+    check(f"{LIBRARY} lacks required export narwhal_dynamic_perp_tan_snaps_f64"
+          in stale_refusal,
+          "a stale selection core missing one required export refuses by name")
 finally:
     if old_path is None:
         os.environ.pop("NARWHAL_SELECTION_CORE", None)
@@ -1098,9 +1148,6 @@ real_curve_crosses = ui._curve_crosses_selection_rect
 real_curve_sync = ui._curve_sync
 real_unpickable = ui._unpickable_names_cached
 real_boxes_reach = ui.osnap.boxes_reach
-real_segment_distance = ui.osnap.segments_screen_distance
-real_projected_segments = ui._projected_selection_segments
-real_screen_crosses = ui._screen_segment_crosses_rect
 real_project = ui._project_2d
 real_native_available = ui.native_selection.available
 real_native_point = ui.native_selection.nearest_projected_point
@@ -1114,21 +1161,17 @@ real_point_loc_cache = dict(ui._point_loc_cache)
 real_hover_native_data = ui._hover_curve_native_data
 real_hover_world_data = ui._hover_curve_world_data
 real_hover_curve_object = ui._hover_curve_object
-real_native_screen_boxes = ui._native_selection_screen_boxes
 real_native_rect_names = ui._native_selection_rect_names
 real_world_rect_indices = ui.native_selection.world_rect_hit_indices
 real_selection_box_inputs = ui._selection_world_box_inputs
-real_object_screen_bboxes = ui._object_screen_bboxes
 real_rectangle_selection_hits = ui._rectangle_selection_hits
 real_ordered_selection_apply = ui.native_selection.ordered_selection_apply
 real_oriented_bbox_center = ui.native_selection.oriented_bbox_center
-real_gumball_bbox_center = ui.gumball.bbox_center
 real_selection_world_points = ui._selection_world_points
 real_gumball_pts_cache = dict(ui._gumball_pts_cache)
 real_bulk_selection_min = ui.NATIVE_BULK_SELECTION_MIN
 real_world_boxes = ui.native_selection.screen_boxes_from_world
 real_clip_boxes = ui.native_selection.screen_boxes_from_clip
-real_project_many = ui._project_many_2d
 real_curve_candidates = ui._curve_selection_candidates
 real_unpickable_for_boxes = ui._unpickable_names_cached
 real_doc_rows = ui._doc_rows
@@ -1161,19 +1204,18 @@ try:
     ui.native_selection.oriented_bbox_center = (
         lambda points, plane: gumball_native_calls.append((points, plane))
         or (9.0, 8.0, 7.0))
-    ui.gumball.bbox_center = lambda *_args: (_ for _ in ()).throw(
-        AssertionError("native Gumball center should bypass scalar bounds"))
     check(ui._oriented_gumball_center(rotated_plane, ((0.0, 0.0, 0.0),))
           == (9.0, 8.0, 7.0) and len(gumball_native_calls) == 1,
           "Gumball center uses the native oriented-bounds route")
     ui.native_selection.oriented_bbox_center = lambda *_args: None
-    ui.gumball.bbox_center = lambda *_args: (1.0, 2.0, 3.0)
     check(ui._oriented_gumball_center(
-        rotated_plane, np.array(((0.0, 0.0, 0.0),), dtype=np.float64))
-          == (1.0, 2.0, 3.0),
-          "native Gumball decline converts cached arrays for scalar bbox fallback")
+        rotated_plane, np.array(((0.0, 0.0, 0.0),), dtype=np.float64)) is None
+          and not hasattr(ui.gumball, "bbox_center"),
+          "a declined native Gumball centre places no Gumball; no Python bounds remain")
+    ui.native_selection.oriented_bbox_center = lambda *_args: ()
+    check(ui._oriented_gumball_center(rotated_plane, ()) is None,
+          "an empty selection places no Gumball")
     ui.native_selection.oriented_bbox_center = real_oriented_bbox_center
-    ui.gumball.bbox_center = real_gumball_bbox_center
 
     cached_sources = [[(1.0, 2.0, 3.0)]]
     ui._selection_world_points = lambda: list(cached_sources[0])
@@ -1201,82 +1243,27 @@ try:
         (2.0, 2.0, 0.0), (3.0, 3.0, 0.0),
     ), dtype=np.float32)}
     ui._curve_record = lambda _ob: record
-    native_calls = []
-    scalar_calls = []
-    native_result = (((10.0, 20.0), (30.0, 40.0)),)
-    ui.native_selection.project_segments = lambda *args: native_calls.append(args) or native_result
-    ui._project_2d = lambda *_args: scalar_calls.append(_args) or (99.0, 99.0)
     region = type("Region", (), {"width": 800, "height": 600})()
     rv3d = type("RV3D", (), {"perspective_matrix": tuple(
         tuple(float(row == col) for col in range(4)) for row in range(4))})()
-    entry = {"segments": {}, "segment_indexes": {}}
-    first = ui._projected_selection_segments(name, region, rv3d, entry)
-    second = ui._projected_selection_segments(name, region, rv3d, entry)
-    check(first == native_result and second is first,
-          "successful native output populates the existing warm tuple cache", repr((first, second)))
-    check(len(native_calls) == 1 and not scalar_calls,
-          "warm cache avoids repeated native and scalar projection calls",
-          repr((len(native_calls), len(scalar_calls))))
-    check(entry["segment_indexes"][name]["count"] == 1,
-          "native output builds the unchanged Python segment index")
-
-    ui.native_selection.project_segments = lambda *_args: None
-    fallback_entry = {"segments": {}, "segment_indexes": {}}
-    scalar_calls.clear()
-    fallback = ui._projected_selection_segments(name, region, rv3d, fallback_entry)
-    check(len(fallback) == 2 and len(scalar_calls) == 4,
-          "native-unavailable sentinel runs every original scalar endpoint projection",
-          repr((fallback, len(scalar_calls))))
-    check(fallback_entry["segments"][name] is fallback
-          and fallback_entry["segment_indexes"][name]["count"] == 2,
-          "fallback output populates the same warm cache and index")
-
     query_calls = []
-    materialized = []
-    ui.native_selection.projected_segments_rect_query = (
-        lambda *_args: query_calls.append(_args) or native_selection.RECT_HIT)
-    ui._projected_selection_segments = (
-        lambda *_args: materialized.append(_args) or (((0.0, 0.0), (1.0, 1.0)),))
-    crossing_entry = {"segments": {}, "segment_indexes": {}}
-    check(ui._curve_crosses_selection_rect(
-        name, region, rv3d, (10.0, 10.0, 20.0, 20.0), crossing_entry),
-          "authoritative native hit keeps the crossing candidate")
-    check(len(query_calls) == 1 and not materialized,
-          "native hit bypasses Python tuple and index materialization")
-
-    ui.native_selection.projected_segments_rect_query = lambda *_args: native_selection.RECT_MISS
-    check(not ui._curve_crosses_selection_rect(
-        name, region, rv3d, (10.0, 10.0, 20.0, 20.0),
-        {"segments": {}, "segment_indexes": {}}),
-          "authoritative native miss rejects the crossing candidate")
-    check(not materialized, "native miss also bypasses Python materialization")
-
-    ui.native_selection.projected_segments_rect_query = (
-        lambda *_args: native_selection.RECT_NO_EVIDENCE)
-    check(ui._curve_crosses_selection_rect(
-        name, region, rv3d, (10.0, 10.0, 20.0, 20.0),
-        {"segments": {}, "segment_indexes": {}}),
-          "native no-evidence result remains conservatively selected")
-
-    ui.native_selection.projected_segments_rect_query = lambda *_args: None
-    ui._screen_segment_crosses_rect = lambda *_args: False
-    check(not ui._curve_crosses_selection_rect(
-        name, region, rv3d, (10.0, 10.0, 20.0, 20.0),
-        {"segments": {}, "segment_indexes": {}})
-          and len(materialized) == 1,
-          "native error enters the unchanged Python refinement path")
-
-    cached_entry = {
-        "segments": {name: (((0.0, 0.0), (1.0, 1.0)),)},
-        "segment_indexes": {name: None},
-    }
-    query_calls.clear()
-    ui.native_selection.projected_segments_rect_query = (
-        lambda *_args: query_calls.append(_args) or native_selection.RECT_HIT)
-    check(not ui._curve_crosses_selection_rect(
-        name, region, rv3d, (10.0, 10.0, 20.0, 20.0), cached_entry)
-          and not query_calls,
-          "existing warm Python cache remains authoritative without a native call")
+    crossing_rect = (10.0, 10.0, 20.0, 20.0)
+    for status, expected, label in (
+            (native_selection.RECT_HIT, True, "authoritative native hit keeps the crossing candidate"),
+            (native_selection.RECT_MISS, False, "authoritative native miss rejects the crossing candidate"),
+            (native_selection.RECT_NO_EVIDENCE, True,
+             "native no-evidence result remains conservatively selected"),
+            (None, True, "a declined native query keeps the bbox result (no Python refinement)")):
+        ui.native_selection.projected_segments_rect_query = (
+            lambda *args, status=status: query_calls.append(args) or status)
+        check(ui._curve_crosses_selection_rect(name, region, rv3d, crossing_rect) is expected
+              and query_calls[-1][0] is record["lines"] and query_calls[-1][4] == crossing_rect,
+              label)
+    check(len(query_calls) == 4 and not any(hasattr(ui, retired) for retired in (
+              "_projected_selection_segments", "_screen_segment_crosses_rect",
+              "_build_selection_segment_index", "_indexed_selection_segment_numbers")),
+          "every crossing decision is one native query; the Python segment index is gone")
+    ui.native_selection.projected_segments_rect_query = real_native_query
 
     batch_names = ["RustBatchMiss", "RustBatchHit", "RustBatchNoEvidence"]
     batch_objects = [bpy.data.objects.get(item) or bpy.data.objects.new(item, None)
@@ -1288,15 +1275,13 @@ try:
             native_selection.RECT_HIT,
             native_selection.RECT_NO_EVIDENCE,
         ))
-    batch_entry = {"segments": {}, "segment_indexes": {}}
     filtered = ui._curves_cross_selection_rect(
         [*batch_names, "MissingRustBatchObject"], region, rv3d,
-        (10.0, 10.0, 20.0, 20.0), batch_entry)
+        (10.0, 10.0, 20.0, 20.0))
     check(filtered == [batch_names[1], batch_names[2], "MissingRustBatchObject"],
           "one native batch preserves ordered hit, miss, no-evidence, and non-curve semantics",
           repr(filtered))
-    check(len(batch_calls) == 1 and len(batch_calls[0][0]) == 3
-          and not batch_entry["segments"],
+    check(len(batch_calls) == 1 and len(batch_calls[0][0]) == 3,
           "uncached curves cross one native boundary without Python materialization")
 
     fallback_calls = []
@@ -1304,17 +1289,15 @@ try:
     ui._curve_crosses_selection_rect = (
         lambda item, *_args: fallback_calls.append(item) or item != batch_names[0])
     fallback_filtered = ui._curves_cross_selection_rect(
-        batch_names, region, rv3d, (10.0, 10.0, 20.0, 20.0),
-        {"segments": {}, "segment_indexes": {}})
+        batch_names, region, rv3d, (10.0, 10.0, 20.0, 20.0))
     check(fallback_filtered == batch_names[1:] and fallback_calls == batch_names,
-          "batch failure reruns the established per-curve route for every candidate",
+          "a declined batch re-asks the native per-curve query for every candidate",
           repr((fallback_filtered, fallback_calls)))
 
     many_calls = []
     single_calls = []
-    broad_candidates = [(item, (0.0, 0.0, 5.0, 5.0)) for item in batch_names]
     many_hits = ui._rectangle_selection_hits(
-        broad_candidates, (0.0, 0.0, 10.0, 10.0), ui.select.CROSSING,
+        batch_names, (0.0, 0.0, 10.0, 10.0), ui.select.CROSSING,
         curve_crosses=lambda item: single_calls.append(item) or False,
         curve_crosses_many=lambda items: many_calls.append(tuple(items)) or items[1:])
     check(many_hits == batch_names[1:] and many_calls == [tuple(batch_names)]
@@ -1335,26 +1318,29 @@ try:
     ui._unpickable_names_cached = lambda: frozenset()
     ui.osnap.boxes_reach = lambda *_args: np.array((True, True))
     nearest_calls = []
-    distance_calls = []
     ui.native_selection.nearest_projected_curve = (
         lambda *args: nearest_calls.append(args) or (1, 0.5))
-    ui.osnap.segments_screen_distance = (
-        lambda *args: distance_calls.append(args) or 0.5)
     pick_space = type("Space", (), {"region_3d": rv3d})()
     check(ui.pick_curve_object(None, pick_space, region, 400.0, 300.0) == pick_names[1]
-          and len(nearest_calls) == 1 and not distance_calls,
-          "curve picker uses one native nearest batch and bypasses per-curve NumPy")
+          and len(nearest_calls) == 1 and not hasattr(ui.osnap, "segments_screen_distance"),
+          "curve picker uses one native nearest batch; the NumPy picker is gone")
 
     ui.native_selection.nearest_projected_curve = (
         lambda *_args: (native_selection.PICK_NO_HIT, math.inf))
     check(ui.pick_curve_object(None, pick_space, region, 400.0, 300.0) is None,
-          "authoritative native no-hit does not enter the NumPy fallback")
+          "authoritative native no-hit picks nothing")
 
     ui.native_selection.nearest_projected_curve = lambda *_args: None
-    distance_calls.clear()
-    check(ui.pick_curve_object(None, pick_space, region, 400.0, 300.0) == pick_names[1]
-          and len(distance_calls) == 2,
-          "native picker failure preserves per-curve NumPy and later-wins ties")
+    check(ui.pick_curve_object(None, pick_space, region, 400.0, 300.0) is None,
+          "a declined native curve batch picks nothing (no NumPy picker)")
+    ui.native_selection.nearest_projected_curve = lambda *_args: (7, 0.5)
+    try:
+        ui.pick_curve_object(None, pick_space, region, 400.0, 300.0)
+    except native_selection.SelectionCoreFault:
+        curve_fault = True
+    else:
+        curve_fault = False
+    check(curve_fault, "an out-of-range native curve index is a named fault")
 
     hover_pixels = np.array(((0.0, 0.0), (10.0, 0.0),
                              (0.0, 0.0), (10.0, 0.0)), dtype=np.float64)
@@ -1390,11 +1376,16 @@ try:
     check(ui._hover_curve_object(region, rv3d, 5.0, 1.0) is None,
           "authoritative native screen-polyline miss bypasses Python distance")
     ui.native_selection.nearest_screen_polyline = lambda *_args: (-2, 0.0)
-    check(ui._hover_curve_object(region, rv3d, 5.0, 1.0) == "HoverFirst",
-          "malformed UI screen-polyline result uses projected-array fallback")
+    try:
+        ui._hover_curve_object(region, rv3d, 5.0, 1.0)
+    except native_selection.SelectionCoreFault:
+        hover_fault = True
+    else:
+        hover_fault = False
+    check(hover_fault, "a malformed screen-polyline result is a named fault, not a Python rerun")
     ui.native_selection.nearest_screen_polyline = lambda *_args: None
-    check(ui._hover_curve_object(region, rv3d, 5.0, 1.0) == "HoverFirst",
-          "missing or failed screen-polyline query preserves projected-array fallback")
+    check(ui._hover_curve_object(region, rv3d, 5.0, 1.0) is None,
+          "a declined screen-polyline query hovers nothing (no Python distance)")
     ui.native_selection.nearest_screen_polyline = real_native_screen
 
     ray_curve_calls = []
@@ -1450,22 +1441,6 @@ try:
 
     box_points = [(-1.0, -1.0, 0.0), (1.0, 1.0, 0.0), (0.0, 0.0, 0.0)]
     box_slices = [("BoxFirst", 0, 2, False), ("PointSecond", 2, 3, True)]
-    fused_route_calls = []
-    ui.native_selection.screen_boxes_from_world = (
-        lambda *args: fused_route_calls.append(args)
-        or (np.array(((0.0, 0.0, 800.0, 600.0),
-                      (400.0, 300.0, 400.0, 300.0))),
-            np.array((1, 1), dtype=np.uint8)))
-    ui.native_selection.screen_boxes_from_clip = lambda *_args: (_ for _ in ()).throw(
-        AssertionError("clip reducer should be bypassed by fused projection"))
-    native_box_rows = ui._native_selection_screen_boxes(
-        region, rv3d, box_points, box_slices)
-    check(native_box_rows == [
-        ("BoxFirst", (0.0, 0.0, 800.0, 600.0)),
-        ("PointSecond", (400.0, 300.0, 400.0, 300.0))]
-          and len(fused_route_calls) == 1,
-          "UI box helper routes fused world projection and preserves source names")
-
     compact_route_calls = []
     ui.native_selection.world_rect_hit_indices = (
         lambda *args, **kwargs: compact_route_calls.append((args, kwargs)) or (0, 1))
@@ -1477,39 +1452,45 @@ try:
           and compact_route_calls[0][1].get("crossing") is True,
           "UI compact mask maps multiple hit indices back to ordered names")
     ui.native_selection.world_rect_hit_indices = lambda *_args, **_kwargs: (1, 0)
+    try:
+        ui._native_selection_rect_names(
+            region, rv3d, box_points, box_slices,
+            (390.0, 290.0, 410.0, 310.0), ui.select.CROSSING)
+    except native_selection.SelectionCoreFault:
+        descending_fault = True
+    else:
+        descending_fault = False
+    check(descending_fault, "descending compact indices are a named native fault")
+    ui.native_selection.world_rect_hit_indices = lambda *_args, **_kwargs: None
     check(ui._native_selection_rect_names(
         region, rv3d, box_points, box_slices,
         (390.0, 290.0, 410.0, 310.0), ui.select.CROSSING) is None,
-          "descending compact indices request the complete box fallback")
+          "a declined compact mask reports no broad-phase names")
     ui.native_selection.world_rect_hit_indices = real_world_rect_indices
 
     compact_production_calls = []
     ui._selection_world_box_inputs = lambda _projection: (tuple(box_points), tuple(box_slices))
     ui._native_selection_rect_names = (
         lambda *args: compact_production_calls.append(args) or ["PointSecond"])
-    ui._object_screen_bboxes = lambda *_args: [
-        ("WrongFallback", (0.0, 0.0, 1.0, 1.0))]
     ui._rectangle_selection_hits = (
-        lambda candidates, _rect, _mode, **kwargs:
-        [tuple(candidates), tuple(kwargs.get("preclassified") or ())])
+        lambda preclassified, _rect, _mode, **_kwargs: tuple(preclassified))
     compact_production = ui._object_rectangle_hits(
         None, types.SimpleNamespace(region_3d=rv3d), region, rv3d,
-        {"boxes": None, "box_inputs": None},
-        (390.0, 290.0, 410.0, 310.0), ui.select.WINDOW)
-    check(compact_production == [(), ("PointSecond",)]
-          and len(compact_production_calls) == 1,
-          "selection release consumes compact native names without materializing boxes")
+        {"box_inputs": None}, (390.0, 290.0, 410.0, 310.0), ui.select.WINDOW)
+    check(compact_production == ("PointSecond",)
+          and len(compact_production_calls) == 1
+          and not any(hasattr(ui, retired) for retired in (
+              "_object_screen_bboxes", "_native_selection_screen_boxes", "_project_many_2d"))
+          and not hasattr(ui.select, "in_rect"),
+          "selection release consumes compact native names; no Python box path remains")
     ui._native_selection_rect_names = lambda *_args: None
     compact_decline = ui._object_rectangle_hits(
         None, types.SimpleNamespace(region_3d=rv3d), region, rv3d,
-        {"boxes": None, "box_inputs": None},
-        (0.0, 0.0, 2.0, 2.0), ui.select.WINDOW)
-    check(compact_decline == [
-        (("WrongFallback", (0.0, 0.0, 1.0, 1.0)),), ()],
-          "compact-mask decline enters the connected screen-box fallback branch")
+        {"box_inputs": None}, (0.0, 0.0, 2.0, 2.0), ui.select.WINDOW)
+    check(compact_decline == (),
+          "a declined compact mask selects nothing (no Python screen boxes)")
     ui._selection_world_box_inputs = real_selection_box_inputs
     ui._native_selection_rect_names = real_native_rect_names
-    ui._object_screen_bboxes = real_object_screen_bboxes
     ui._rectangle_selection_hits = real_rectangle_selection_hits
 
     # #134: crossing hits that are not app-drawn curves are refined by their drawn
@@ -1530,11 +1511,11 @@ try:
         lambda _ui, _region, _rv3d, names, rect: display_calls.append((tuple(names), rect))
         or [item for item in names if item != "CrossRing134"])
     ui._rectangle_selection_hits = (
-        lambda _candidates, _rect, _mode, **kwargs:
-        list(kwargs["curve_crosses_many"](kwargs["preclassified"])))
+        lambda preclassified, _rect, _mode, **kwargs:
+        list(kwargs["curve_crosses_many"](preclassified)))
     crossing_hits = ui._object_rectangle_hits(
         None, types.SimpleNamespace(region_3d=rv3d), region, rv3d,
-        {"boxes": None, "box_inputs": None},
+        {"box_inputs": None},
         (390.0, 290.0, 410.0, 310.0), ui.select.CROSSING)
     check(crossing_hits == ["CrossMissing134", "CrossPlate134"]
           and curve_calls == [("CrossRing134", "CrossMissing134", "CrossPlate134")]
@@ -1570,68 +1551,9 @@ try:
     check(forgotten == [{"movedcurve134"}, {"editedcurve134"}],
           "reported in-place changes drop those objects' click candidates", repr(forgotten))
 
-    clip_route_calls = []
-    ui.native_selection.screen_boxes_from_world = lambda *_args: None
-    ui.native_selection.screen_boxes_from_clip = (
-        lambda *args: clip_route_calls.append(args)
-        or (np.array(((0.0, 0.0, 800.0, 600.0),
-                      (400.0, 300.0, 400.0, 300.0))),
-            np.array((1, 1), dtype=np.uint8)))
-    clip_fallback_rows = ui._native_selection_screen_boxes(
-        region, rv3d, box_points, box_slices)
-    check(clip_fallback_rows == native_box_rows and len(clip_route_calls) == 1
-          and clip_route_calls[0][0].shape == (3, 4),
-          "fused decline uses the existing NumPy-clip native reducer")
-
-    ui.native_selection.screen_boxes_from_clip = lambda *_args: None
-    check(ui._native_selection_screen_boxes(region, rv3d, box_points, box_slices) is None,
-          "both native box stages declining requests the complete tuple fallback")
-    ui.native_selection.screen_boxes_from_world = real_world_boxes
-    ui.native_selection.screen_boxes_from_clip = real_clip_boxes
-    box_route_calls = []
-    ui._curve_selection_candidates = lambda *_args: (
-        [], set(bpy.data.objects.keys()))
-    ui._document_point_locations = lambda: []
-    ui._unpickable_names_cached = lambda: frozenset()
-    ui._native_selection_screen_boxes = (
-        lambda *args: box_route_calls.append(args)
-        or [("NativeBox", (1.0, 2.0, 3.0, 4.0))])
-    ui._project_many_2d = lambda *_args: (_ for _ in ()).throw(
-        AssertionError("tuple projection should be bypassed"))
-    routed_projection = {"boxes": None}
-    routed_boxes = ui._object_screen_bboxes(
-        None, types.SimpleNamespace(region_3d=rv3d), region, routed_projection)
-    check(routed_boxes == [("NativeBox", (1.0, 2.0, 3.0, 4.0))]
-          and len(box_route_calls) == 1
-          and routed_projection["boxes"] == tuple(routed_boxes),
-          "object screen boxes route one native reduction and cache its result")
-    ui._native_selection_screen_boxes = lambda *_args: None
-    fallback_record = {"n": 1, "lo": (-1.0, -1.0, 0.0),
-                       "hi": (1.0, 1.0, 0.0)}
-    ui._curve_selection_candidates = lambda *_args: (
-        [("FallbackBox", object(), fallback_record)],
-        set(bpy.data.objects.keys()) | {"FallbackBox"})
-    ui._project_many_2d = lambda _region, _rv3d, points: (
-        [(0.0, 0.0), (10.0, 10.0)] * (len(points) // 2))
-    fallback_projection = {"boxes": None}
-    fallback_boxes = ui._object_screen_bboxes(
-        None, types.SimpleNamespace(region_3d=rv3d), region,
-        fallback_projection)
-    check(fallback_boxes == [("FallbackBox", (0.0, 0.0, 10.0, 10.0))]
-          and fallback_projection["boxes"] == tuple(fallback_boxes),
-          "native clip-box decline runs the complete tuple/reduction fallback")
-    ui._native_selection_screen_boxes = real_native_screen_boxes
-    ui._native_selection_rect_names = real_native_rect_names
     ui.native_selection.world_rect_hit_indices = real_world_rect_indices
-    ui._selection_world_box_inputs = real_selection_box_inputs
-    ui._object_screen_bboxes = real_object_screen_bboxes
-    ui._rectangle_selection_hits = real_rectangle_selection_hits
     ui.native_selection.ordered_selection_apply = real_ordered_selection_apply
     ui.NATIVE_BULK_SELECTION_MIN = real_bulk_selection_min
-    ui._project_many_2d = real_project_many
-    ui._curve_selection_candidates = real_curve_candidates
-    ui._document_point_locations = real_document_points
-    ui._unpickable_names_cached = real_unpickable_for_boxes
 
     hover_object_names = ("RustHoverCacheA", "RustHoverCacheB")
     hover_objects = [bpy.data.objects.get(item) or bpy.data.objects.new(item, None)
@@ -1679,9 +1601,9 @@ try:
     ui.native_selection.project_display_points = lambda *_args: None
     ui._project_2d = lambda _region, _rv3d, world: (
         hover_scalar_calls.append(world) or (float(world[0]) * 10.0, 0.0))
-    check(ui._hover_curve_object(region, rv3d, 5.0, 0.0) == hover_object_names[0]
-          and len(hover_scalar_calls) == 4,
-          "native hover projection failure runs the complete scalar curve path")
+    check(ui._hover_curve_object(region, rv3d, 5.0, 0.0) is None
+          and not hover_scalar_calls,
+          "a declined hover projection hovers nothing (no scalar curve path)")
 
     point_object_rows = [("", (-1.0, 0.0, 0.0)),
                          ("LockedPoint", (0.0, 0.0, 0.0)),
@@ -1743,17 +1665,17 @@ try:
     for bad_index in (-2, True, 99):
         ui.native_selection.nearest_projected_point = (
             lambda *_args, bad_index=bad_index: (bad_index, 0.0))
-        malformed_point_object = ui.pick_point_object(
-            None, pick_space, region, 400.0, 300.0)
-        check(malformed_point_object == "PointThird",
-              f"malformed point-object index {bad_index!r} uses scalar fallback")
-    check(len(point_object_scalar) == 9,
-          "malformed point-object outputs preserve unnamed/locked filtering")
+        try:
+            ui.pick_point_object(None, pick_space, region, 400.0, 300.0)
+        except native_selection.SelectionCoreFault:
+            point_fault = True
+        else:
+            point_fault = False
+        check(point_fault, f"malformed point-object index {bad_index!r} is a named fault")
     ui.native_selection.nearest_projected_point = lambda *_args: None
-    point_object_scalar.clear()
-    check(ui.pick_point_object(None, pick_space, region, 400.0, 300.0) == "PointThird"
-          and len(point_object_scalar) == 3,
-          "native point-object failure runs the unchanged scalar picker")
+    check(ui.pick_point_object(None, pick_space, region, 400.0, 300.0) is None
+          and not point_object_scalar,
+          "a declined point-object query picks nothing (no scalar picker)")
 
     grip_rows = [("Grip", 0, (0.0, 0.0, 0.0)),
                  ("Grip", 1, (0.0, 0.0, 0.0)),
@@ -1787,34 +1709,23 @@ try:
           and not scalar_grips,
           "authoritative native point no-hit does not enter scalar fallback")
 
-    ui._project_2d = lambda _region, _rv3d, world: (
-        400.0 + 400.0 * world[0], 300.0 + 300.0 * world[1])
     ui.native_selection.nearest_projected_point = lambda *_args: (99, 0.0)
-    malformed_pick = ui.pick_control_point(None, pick_space, region, 400.0, 300.0)
     ui.native_selection.projected_points_in_rect = lambda *_args: (99,)
-    malformed_rect = ui._control_points_in_rect(
-        region, rv3d, (400.0, 300.0, 800.0, 600.0))
-
-    def broken_available():
-        raise RuntimeError("discovery failure")
-
-    ui.native_selection.available = broken_available
-    discovery_pick = ui.pick_control_point(None, pick_space, region, 400.0, 300.0)
-    check(malformed_pick == grip_rows[1]
-          and malformed_rect == [("Grip", 0), ("Grip", 1), ("Grip", 2)]
-          and discovery_pick == grip_rows[1] and len(scalar_grips) == 3,
-          "malformed UI native results and discovery exceptions use scalar fallbacks")
-
-    ui.native_selection.available = lambda: True
+    faults = []
+    for action in (lambda: ui.pick_control_point(None, pick_space, region, 400.0, 300.0),
+                   lambda: ui._control_points_in_rect(region, rv3d, (400.0, 300.0, 800.0, 600.0))):
+        try:
+            action()
+        except native_selection.SelectionCoreFault:
+            faults.append(True)
+    check(faults == [True, True] and not scalar_grips,
+          "malformed native grip pick and rectangle indices are named faults")
     ui.native_selection.nearest_projected_point = lambda *_args: None
     ui.native_selection.projected_points_in_rect = lambda *_args: None
-    scalar_grips.clear()
-    fallback_grip = ui.pick_control_point(None, pick_space, region, 400.0, 300.0)
-    fallback_rect = ui._control_points_in_rect(
-        region, rv3d, (400.0, 300.0, 800.0, 600.0))
-    check(fallback_grip == grip_rows[1] and fallback_rect == [
-        ("Grip", 0), ("Grip", 1), ("Grip", 2)] and len(scalar_grips) == 2,
-          "native point failures preserve scalar later ties and inclusive rectangle edges")
+    check(ui.pick_control_point(None, pick_space, region, 400.0, 300.0) is None
+          and ui._control_points_in_rect(region, rv3d, (400.0, 300.0, 800.0, 600.0)) == []
+          and not scalar_grips,
+          "declined native grip queries pick and select nothing (no scalar path)")
 finally:
     ui.bridge.is_app_drawn = real_app_drawn
     ui._curve_record = real_record
@@ -1827,9 +1738,6 @@ finally:
     ui._curve_sync = real_curve_sync
     ui._unpickable_names_cached = real_unpickable
     ui.osnap.boxes_reach = real_boxes_reach
-    ui.osnap.segments_screen_distance = real_segment_distance
-    ui._projected_selection_segments = real_projected_segments
-    ui._screen_segment_crosses_rect = real_screen_crosses
     ui._project_2d = real_project
     ui.native_selection.available = real_native_available
     ui.native_selection.nearest_projected_point = real_native_point
@@ -1844,17 +1752,14 @@ finally:
     ui._hover_curve_native_data = real_hover_native_data
     ui._hover_curve_world_data = real_hover_world_data
     ui._hover_curve_object = real_hover_curve_object
-    ui._native_selection_screen_boxes = real_native_screen_boxes
     ui.native_selection.ordered_selection_apply = real_ordered_selection_apply
     ui.native_selection.oriented_bbox_center = real_oriented_bbox_center
-    ui.gumball.bbox_center = real_gumball_bbox_center
     ui._selection_world_points = real_selection_world_points
     ui._gumball_pts_cache.clear()
     ui._gumball_pts_cache.update(real_gumball_pts_cache)
     ui.NATIVE_BULK_SELECTION_MIN = real_bulk_selection_min
     ui.native_selection.screen_boxes_from_world = real_world_boxes
     ui.native_selection.screen_boxes_from_clip = real_clip_boxes
-    ui._project_many_2d = real_project_many
     ui._curve_selection_candidates = real_curve_candidates
     ui._document_point_locations = real_document_points
     ui._unpickable_names_cached = real_unpickable_for_boxes
@@ -1877,9 +1782,6 @@ finally:
                  *locals().get("hover_objects", ())):
         if item.users == 0:
             bpy.data.objects.remove(item)
-
-check(not any(math.isnan(value) for segment in native_result for point in segment for value in point),
-      "acceptance fixture itself contains only finite display coordinates")
 
 if failures:
     print(f"\nFAIL: {len(failures)}/{checks} checks failed: {failures}")

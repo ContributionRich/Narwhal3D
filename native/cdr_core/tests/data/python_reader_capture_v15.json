@@ -1,0 +1,198 @@
+{
+ "about": "Outputs of the retired Python CDR v15 reader (cdr_reader._read_cdr_python), captured before deletion on 2026-12-08 together with the Rust reader's refusal text for the same input. Inputs are rebuilt by spike/test_native_cdr.py from legacy_riff_v15_python.bin.",
+ "errors": {
+  "invalid_loda/bad_utf8_metadata": {
+   "python": "CDR metadata is not UTF-8",
+   "rust": "CDR metadata is not UTF-8"
+  },
+  "invalid_loda/no_metadata": {
+   "python": "invalid CDR loda argument offset",
+   "rust": "invalid CDR loda argument offset"
+  },
+  "legacy/bad_utf8_metadata": {
+   "python": "CDR metadata is not UTF-8",
+   "rust": "CDR metadata is not UTF-8"
+  },
+  "missing_padding/bad_utf8_metadata": {
+   "python": "CDR metadata is not UTF-8",
+   "rust": "CDR metadata is not UTF-8"
+  },
+  "missing_padding/no_metadata": {
+   "python": "CDR record is missing its padding byte",
+   "rust": "CDR record is missing its padding byte"
+  },
+  "mixed_object/bad_utf8_metadata": {
+   "python": "CDR metadata is not UTF-8",
+   "rust": "CDR metadata is not UTF-8"
+  },
+  "mixed_object/no_metadata": {
+   "python": "the CDR contains an unsupported non-curve object",
+   "rust": "the CDR contains an unsupported non-curve object"
+  },
+  "nested/bad_utf8_metadata": {
+   "python": "CDR metadata is not UTF-8",
+   "rust": "CDR metadata is not UTF-8"
+  },
+  "nested/no_metadata": {
+   "python": "CDR RIFF nesting is too deep",
+   "rust": "CDR RIFF nesting is too deep"
+  },
+  "no_pages/bad_utf8_metadata": {
+   "python": "CDR metadata is not UTF-8",
+   "rust": "CDR metadata is not UTF-8"
+  },
+  "no_pages/no_metadata": {
+   "python": "CDR RIFF has no measurable mcfg page dimensions",
+   "rust": "CDR package has no measurable page dimensions"
+  },
+  "overlap_loda/bad_utf8_metadata": {
+   "python": "CDR metadata is not UTF-8",
+   "rust": "CDR metadata is not UTF-8"
+  },
+  "overlap_loda/no_metadata": {
+   "python": "invalid CDR loda argument table",
+   "rust": "invalid CDR loda argument table"
+  },
+  "truncated/bad_utf8_metadata": {
+   "python": "CDR metadata is not UTF-8",
+   "rust": "invalid CDR RIFF size"
+  },
+  "truncated/no_metadata": {
+   "python": "invalid CDR RIFF record length",
+   "rust": "invalid CDR RIFF size"
+  }
+ },
+ "ok": {
+  "legacy_riff_no_metadata": {
+   "height_mm": 80.0,
+   "objects": [
+    {
+     "hairline": true,
+     "layer": "Cut",
+     "paths": [
+      {
+       "beziers": [
+        [
+         [
+          10.0,
+          20.0
+         ],
+         [
+          20.0,
+          35.0
+         ],
+         [
+          30.0,
+          5.0
+         ],
+         [
+          40.0,
+          20.0
+         ]
+        ]
+       ],
+       "closed": false
+      }
+     ],
+     "rgb": [
+      255,
+      0,
+      0
+     ],
+     "width_mm": 0.0762
+    },
+    {
+     "hairline": true,
+     "layer": "Outline",
+     "paths": [
+      {
+       "beziers": [
+        [
+         [
+          55.0,
+          15.0
+         ],
+         [
+          60.0,
+          15.0
+         ],
+         [
+          65.0,
+          15.0
+         ],
+         [
+          70.0,
+          15.0
+         ]
+        ],
+        [
+         [
+          70.0,
+          15.0
+         ],
+         [
+          70.0,
+          25.0
+         ],
+         [
+          70.0,
+          35.0
+         ],
+         [
+          70.0,
+          45.0
+         ]
+        ],
+        [
+         [
+          70.0,
+          45.0
+         ],
+         [
+          65.0,
+          45.0
+         ],
+         [
+          60.0,
+          45.0
+         ],
+         [
+          55.0,
+          45.0
+         ]
+        ],
+        [
+         [
+          55.0,
+          45.0
+         ],
+         [
+          55.0,
+          35.0
+         ],
+         [
+          55.0,
+          25.0
+         ],
+         [
+          55.0,
+          15.0
+         ]
+        ]
+       ],
+       "closed": true
+      }
+     ],
+     "rgb": [
+      0,
+      0,
+      255
+     ],
+     "width_mm": 0.0762
+    }
+   ],
+   "version": 1500,
+   "width_mm": 100.0
+  }
+ }
+}

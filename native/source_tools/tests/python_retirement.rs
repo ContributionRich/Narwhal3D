@@ -61,7 +61,7 @@ fn reintroducing_any_retired_symbol_is_red() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|e| e["status"] == "retired")
+        .filter(|e| e["status"] == "retired" && e["inline"] != json!(true))
         .collect();
     assert!(
         !retired.is_empty(),
@@ -230,4 +230,41 @@ fn definitions_cover_functions_classes_methods_and_constants() {
     for no in ["inner", "m", "C.n", "Z", "D.m", "fx"] {
         assert!(!defines(src, no), "{no}");
     }
+}
+
+#[test]
+fn inline_retirement_needs_its_hosts_and_a_note() {
+    let base = ledger();
+    let i = base["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|e| e["status"] == "retired" && e["inline"] == json!(true))
+        .expect("the ledger records an inline retirement");
+    let read = tree(BTreeMap::new());
+    let red = |mutate: &dyn Fn(&mut Value), needle: &str| {
+        let mut m = base.clone();
+        mutate(&mut m["entries"][i]);
+        let problems = evaluate(&m, &read, &adapters());
+        assert!(
+            problems.iter().any(|p| p.contains(needle)),
+            "{needle}: {problems:#?}"
+        );
+    };
+    red(
+        &|e| e["symbols"] = json!(["_no_such_host_anywhere"]),
+        "inline-retired host",
+    );
+    red(&|e| e["note"] = json!(""), "needs a `note`");
+    red(
+        &|e| e["evidence"]["mutants"] = json!([]),
+        "requires evidence.mutants",
+    );
+    // Without the inline flag the remaining hosts read as revived retired symbols.
+    red(
+        &|e| {
+            e.as_object_mut().unwrap().remove("inline");
+        },
+        "retired symbol",
+    );
 }

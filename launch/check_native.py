@@ -300,6 +300,45 @@ def check_cap_consumers():
             "recipe_verified": True, "supervised": True, "shifted_cone": True}
 
 
+def check_selection_consumers():
+    """Require the native selection core: picks, snaps and rectangles have no Python twin."""
+    from narwhal3d import native_selection
+    native_selection.require()
+    # Identity view of a 200 x 100 region: world (x, y) maps to pixel ((x+1)*100, (y+1)*50).
+    identity = ((1., 0., 0., 0.), (0., 1., 0., 0.), (0., 0., 1., 0.), (0., 0., 0., 1.))
+    if native_selection.nearest_projected_point(
+            [(0., 0., 0.), (.5, .5, 0.)], identity, 200, 100, (151., 75.), 3.) != (1, 1.):
+        raise RuntimeError('point pick returned an invalid startup result')
+    rows = native_selection.perpendicular_tangent_points(
+        [((0., 0., 0.), (4., 0., 0.))], [False], (1., 3., 0.), perp=True, tan=False)
+    if rows != (((1., 0., 0.), 0, 'Perp'),):
+        raise RuntimeError('Perp snap returned an invalid startup foot')
+    if native_selection.intersection_points(
+            [((0., 0., 0.), (2., 0., 0.)), ((1., -1., 0.), (1., 1., 0.))]) != (((1., 0., 0.), 0),):
+        raise RuntimeError('Int snap returned an invalid startup crossing')
+
+
+def check_cdr_consumers():
+    """Require the native CorelDRAW v15 core: reading and writing have no Python twin."""
+    from narwhal3d import native_cdr
+    native_cdr.require()
+    stroke = types.SimpleNamespace(beziers=(((10., 20.), (20., 35.), (30., 5.), (40., 20.)),),
+                                   closed=False, rgb=(1., 0., 0.), width_mm=.25, layer='Cut')
+    riff = native_cdr.riff_v15([stroke], 100., 80.)
+    drawing = native_cdr.read_v15(riff, b'') if riff else None
+    if (drawing is None or drawing['width_mm'] != 100. or drawing['height_mm'] != 80.
+            or [obj['layer'] for obj in drawing['objects']] != ['Cut']
+            or drawing['objects'][0]['rgb'] != [255, 0, 0]):
+        raise RuntimeError('CDR codec did not round-trip the startup drawing')
+    try:
+        native_cdr.read_v15(riff[:-1], b'')
+    except native_cdr.NativeCDRRefusal as error:
+        if str(error) != 'invalid CDR RIFF size':
+            raise RuntimeError('CDR reader returned an invalid startup refusal') from error
+    else:
+        raise RuntimeError('CDR reader accepted a truncated startup stream')
+
+
 def check():
     package = types.ModuleType('narwhal3d')
     package.__path__ = [str(ROOT / 'narwhal3d')]
@@ -366,6 +405,11 @@ def check():
     if parse_length('27cm', 'Meters') != (0.27, None):
         raise RuntimeError('native numeric parser returned an invalid startup result')
     check_pure_consumers()
+    for owner, probe in (('selection', check_selection_consumers), ('CDR', check_cdr_consumers)):
+        try:
+            probe()
+        except Exception as error:
+            raise RuntimeError(f'required {owner} native startup support failed: {error}') from error
     check_geometry_consumers()
     check_cap_consumers()
     print('[narwhal3d] required native startup checks passed', flush=True)

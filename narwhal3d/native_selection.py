@@ -1,11 +1,15 @@
-"""Optional Rust acceleration for display-only selection projection.
+"""Required Rust selection core for display-only selection projection.
 
 The native library never receives document geometry. It sees packed copies of a
 viewport matrix, float32 display segments, float64 display-marker points, and cached
 screen polylines. It can return ordinary screen tuples to an existing cache, answer nearest/rectangle queries
-with stable indices, or classify curve crossings without materializing tuples. Any
-discovery, ABI, input, or call failure returns ``None`` so callers preserve their
-scalar paths.
+with stable indices, or classify curve crossings without materializing tuples.
+
+``libnarwhal_selection_core`` is a required runtime library: a missing, unloadable,
+wrong-ABI or incomplete library raises :class:`SelectionCoreUnavailable` by name from
+every query. A query still returns ``None`` when it declines one input (non-finite
+display data, a malformed batch); callers that have retired their Python twins treat
+that as "no result", never as a cue to run Python.
 """
 from __future__ import annotations
 
@@ -34,6 +38,46 @@ _dynamic_snap_pack_cache: dict[str, Any] = {
     "source": None, "arrays": None, "packed": None, "offsets": None, "total": 0,
 }
 _discrete_snap_pack_cache: dict[str, Any] = {"signature": None, "packed": None}
+
+# Every export the adapter binds. A library lacking any of them is stale and refused.
+_REQUIRED_EXPORTS = (
+    "narwhal_project_points_f32",
+    "narwhal_projected_segments_rect_query_f32",
+    "narwhal_projected_curves_rect_query_f32",
+    "narwhal_nearest_projected_curve_f32",
+    "narwhal_projected_snap_distances_f64",
+    "narwhal_project_display_points_f64",
+    "narwhal_nearest_projected_polylines_f64",
+    "narwhal_nearest_projected_polylines_clipped_f64",
+    "narwhal_nearest_screen_polyline_f64",
+    "narwhal_gumball_polyline_distances_f64",
+    "narwhal_screen_rects_from_aabbs_f64",
+    "narwhal_reached_screen_rect_indices_f64",
+    "narwhal_screen_boxes_from_world_f64",
+    "narwhal_discrete_snap_survivors_f64",
+    "narwhal_oriented_bbox_center_f64",
+    "narwhal_ordered_selection_apply_u32",
+    "narwhal_world_rect_hit_mask_f64",
+    "narwhal_screen_boxes_from_clip_f64",
+    "narwhal_nearest_projected_point_f64",
+    "narwhal_nearest_projected_sample_f64",
+    "narwhal_projected_points_rect_query_f64",
+    "narwhal_intersection_snaps_f64",
+    "narwhal_dynamic_perp_tan_snaps_f64",
+)
+
+
+class SelectionCoreUnavailable(RuntimeError):
+    """The required native selection core is missing, unloadable, stale or incomplete."""
+
+
+class SelectionCoreFault(RuntimeError):
+    """The native selection core returned output that breaks its contract."""
+
+
+#: Errors a caller must propagate: they are refusals, never cues to run Python.
+REFUSALS = (SelectionCoreUnavailable, SelectionCoreFault)
+
 
 RECT_MISS = 0
 RECT_HIT = 1
@@ -65,7 +109,7 @@ def _binding():
                       else (_PACKAGED_LIBRARY,))
         _signature = signature
         _native_binding = None
-        _status = "native selection library unavailable"
+        _status = "no library at " + ", ".join(str(path) for path in candidates)
         for path in candidates:
             if not path.is_file():
                 continue
@@ -76,6 +120,10 @@ def _binding():
                 version.restype = ctypes.c_uint32
                 if version() != _ABI_VERSION:
                     _status = f"native selection ABI mismatch: {path}"
+                    continue
+                missing = [name for name in _REQUIRED_EXPORTS if not hasattr(library, name)]
+                if missing:
+                    _status = f"{path} lacks required export {missing[0]}"
                     continue
                 project = library.narwhal_project_points_f32
                 project.argtypes = [
@@ -312,6 +360,16 @@ def _binding():
         return None
 
 
+def _require():
+    """The loaded binding, or :class:`SelectionCoreUnavailable` naming why not."""
+    binding = _binding()
+    if binding is None:
+        raise SelectionCoreUnavailable(
+            f"required native selection core libnarwhal_selection_core is unavailable "
+            f"({_status}); rebuild or reinstall matching native components")
+    return binding
+
+
 def _segment_array(np, lines):
     """Contiguous f32 ``(E, 2, 3)`` view for either production segment layout."""
     segments = np.ascontiguousarray(lines, dtype=np.float32)
@@ -330,12 +388,17 @@ def _point_array(np, points):
 
 
 def available() -> bool:
-    """Whether an ABI-compatible optional native projector is available."""
+    """Whether the required native selection core is loaded (diagnostic only)."""
     return _binding() is not None
 
 
+def require() -> None:
+    """Raise :class:`SelectionCoreUnavailable` unless the required core is loaded."""
+    _require()
+
+
 def backend_status() -> str:
-    """A diagnostic status; acceleration absence is not a feature failure."""
+    """A diagnostic status of the required native selection core."""
     _binding()
     return _status
 
@@ -343,9 +406,7 @@ def backend_status() -> str:
 def discrete_snap_survivors(targets, modes, plane, matrix, width, height, mouse, radius):
     """Return ordered in-radius static Osnap rows, or ``None`` for full fallback."""
     global _status
-    binding = _binding()
-    if binding is None:
-        return None
+    binding = _require()
     library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
     query = getattr(library, "narwhal_discrete_snap_survivors_f64", None)
     if query is None:
@@ -591,9 +652,7 @@ def discrete_snap_survivors(targets, modes, plane, matrix, width, height, mouse,
 def oriented_bbox_center(points, plane):
     """Return a CPlane-oriented world bbox center, ``()`` for empty, or fallback."""
     global _status
-    binding = _binding()
-    if binding is None:
-        return None
+    binding = _require()
     library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
     query = getattr(library, "narwhal_oriented_bbox_center_f64", None)
     if query is None:
@@ -639,9 +698,7 @@ def ordered_selection_apply(current, hits, action):
     requests the established ``select.apply`` fallback.
     """
     global _status
-    binding = _binding()
-    if binding is None:
-        return None
+    binding = _require()
     library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
     query = getattr(library, "narwhal_ordered_selection_apply_u32", None)
     if query is None:
@@ -714,9 +771,7 @@ def project_segments(lines, matrix, width, height):
     endpoint behind the eye plane are omitted, matching the current UI behavior.
     """
     global _status
-    binding = _binding()
-    if binding is None:
-        return None
+    binding = _require()
     try:
         import numpy as np
 
@@ -772,14 +827,11 @@ def projected_segments_rect_query(lines, matrix, width, height, rect):
 
     Returns ``RECT_HIT``, ``RECT_MISS``, or ``RECT_NO_EVIDENCE``. The last state
     means no complete segment had two projectable endpoints and lets the UI retain
-    its conservative behavior. ``None`` requests the unchanged Python fallback.
-    Existing ABI-1 libraries without the additive query symbol remain valid but use
-    that fallback.
+    its conservative behavior. ``None`` (declined input) is treated as conservatively
+    as ``RECT_NO_EVIDENCE``; there is no Python classifier.
     """
     global _status
-    binding = _binding()
-    if binding is None:
-        return None
+    binding = _require()
     _library, _project, rect_query, _batch_query, _nearest_curve, path = binding
     if rect_query is None:
         _status = f"native selection rectangle query unavailable: {path}"
@@ -840,9 +892,7 @@ def projected_curves_rect_query(lines_by_curve, matrix, width, height, rect):
     per-curve fallback.
     """
     global _status
-    binding = _binding()
-    if binding is None:
-        return None
+    binding = _require()
     _library, _project, _rect_query, batch_query, _nearest_curve, path = binding
     if batch_query is None:
         _status = f"native selection batch query unavailable: {path}"
@@ -918,9 +968,7 @@ def nearest_projected_curve(lines_by_curve, matrix, width, height, mouse, max_di
     the native implementation preserves the existing later-candidate tie rule.
     """
     global _status
-    binding = _binding()
-    if binding is None:
-        return None
+    binding = _require()
     _library, _project, _rect_query, _batch_query, nearest_curve, path = binding
     if nearest_curve is None:
         _status = f"native selection nearest-curve query unavailable: {path}"
@@ -1008,9 +1056,7 @@ def project_display_points(points, matrix, width, height):
     symbols, malformed inputs or outputs, native errors, and call exceptions.
     """
     global _status
-    binding = _binding()
-    if binding is None:
-        return None
+    binding = _require()
     library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
     display_points = getattr(library, "narwhal_project_display_points_f64", None)
     if display_points is None:
@@ -1063,9 +1109,7 @@ def project_display_points(points, matrix, width, height):
 def projected_snap_distances(points, matrix, width, height, mouse, radius):
     """Return compact source-ordered survivor indices/distances, or pixel fallback."""
     global _status
-    binding = _binding()
-    if binding is None:
-        return None
+    binding = _require()
     library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
     query = getattr(library, "narwhal_projected_snap_distances_f64", None)
     if query is None:
@@ -1134,14 +1178,12 @@ def projected_snap_distances(points, matrix, width, height, mouse, radius):
 def nearest_screen_polyline(pixels, visible, offsets, mouse, max_distance):
     """Return the nearest cached display polyline with strict earlier-tie semantics.
 
-    ``(PICK_NO_HIT, inf)`` is an authoritative no-hit. ``None`` requests the
-    established projected-array/Python-distance fallback. Rust receives only cached
+    ``(PICK_NO_HIT, inf)`` is an authoritative no-hit. ``None`` (declined input)
+    hovers nothing; there is no Python distance fallback. Rust receives only cached
     pixels, visibility and stable point offsets; curve names remain in Python.
     """
     global _status
-    binding = _binding()
-    if binding is None:
-        return None
+    binding = _require()
     library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
     nearest_polyline = getattr(library, "narwhal_nearest_screen_polyline_f64", None)
     if nearest_polyline is None:
@@ -1229,9 +1271,7 @@ def gumball_polyline_distances(points, offsets, matrix, width, height, mouse):
     ``None`` requests the Python projection and distance path.
     """
     global _status
-    binding = _binding()
-    if binding is None:
-        return None
+    binding = _require()
     library, *_unused, path = binding
     query = getattr(library, "narwhal_gumball_polyline_distances_f64", None)
     if query is None:
@@ -1274,9 +1314,7 @@ def nearest_projected_polylines(polylines, matrix, width, height, mouse, *,
     Python. The default Near-snap return contract remains unchanged.
     """
     global _status
-    binding = _binding()
-    if binding is None:
-        return None
+    binding = _require()
     library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
     symbol = ("narwhal_nearest_projected_polylines_clipped_f64" if clipped
               else "narwhal_nearest_projected_polylines_f64")
@@ -1391,12 +1429,10 @@ def perpendicular_tangent_points(polylines, closed, base, *, perp=True, tan=True
     """Return ordered native sampled Perp/Tan rows for all target polylines.
 
     Rows are ``((x, y, z), target_index, "Perp" | "Tan")``. Input packing is
-    shared with native intersection snaps; ``None`` requests scalar fallback.
+    shared with native intersection snaps; ``None`` means the query declined (no rows).
     """
     global _status
-    binding = _binding()
-    if binding is None:
-        return None
+    binding = _require()
     library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
     query = getattr(library, "narwhal_dynamic_perp_tan_snaps_f64", None)
     if query is None:
@@ -1500,12 +1536,10 @@ def intersection_points(polylines, tol=1.0e-6):
 
     Inputs are immutable sampled display polylines. The native result mirrors the
     scalar target-pair/segment-pair traversal and global first-seen deduplication;
-    ``None`` requests the complete Python fallback.
+    ``None`` (declined input) offers no Int rows; there is no Python fallback.
     """
     global _status
-    binding = _binding()
-    if binding is None:
-        return None
+    binding = _require()
     library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
     query = getattr(library, "narwhal_intersection_snaps_f64", None)
     if query is None:
@@ -1598,9 +1632,7 @@ def screen_boxes_from_clip(clip, offsets, point_flags, width, height):
     metadata; object names and world/document geometry remain outside Rust.
     """
     global _status
-    binding = _binding()
-    if binding is None:
-        return None
+    binding = _require()
     library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
     clip_boxes = getattr(library, "narwhal_screen_boxes_from_clip_f64", None)
     if clip_boxes is None:
@@ -1686,9 +1718,7 @@ def screen_boxes_from_world(points, matrix, offsets, point_flags, width, height)
     clip-buffer reducer. Object names and document geometry remain outside Rust.
     """
     global _status
-    binding = _binding()
-    if binding is None:
-        return None
+    binding = _require()
     library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
     world_boxes = getattr(library, "narwhal_screen_boxes_from_world_f64", None)
     if world_boxes is None:
@@ -1777,12 +1807,10 @@ def world_rect_hit_indices(points, matrix, offsets, point_flags, width, height,
     """Return compact ordered object indices hit by a window/crossing rectangle.
 
     Rust fuses projection, grouped reduction and classification into one byte per
-    object. ``None`` requests the established screen-box fallback.
+    object. ``None`` (declined input) selects nothing; there is no screen-box fallback.
     """
     global _status
-    binding = _binding()
-    if binding is None:
-        return None
+    binding = _require()
     library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
     query = getattr(library, "narwhal_world_rect_hit_mask_f64", None)
     if query is None:
@@ -1851,9 +1879,7 @@ def world_rect_hit_indices(points, matrix, offsets, point_flags, width, height,
 def screen_rects_from_aabbs(lower, upper, matrix, width, height):
     """Project f64 world AABBs to cached screen rectangles, or request NumPy fallback."""
     global _status
-    binding = _binding()
-    if binding is None:
-        return None
+    binding = _require()
     library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
     aabb_rects = getattr(library, "narwhal_screen_rects_from_aabbs_f64", None)
     if aabb_rects is None:
@@ -1926,9 +1952,7 @@ def screen_rects_from_aabbs(lower, upper, matrix, width, height):
 def reached_screen_rect_indices(rects, has_extent, mouse, radius, margin=4.0):
     """Return only ordered cached-rectangle indices that can reach the cursor."""
     global _status
-    binding = _binding()
-    if binding is None:
-        return None
+    binding = _require()
     library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
     query = getattr(library, "narwhal_reached_screen_rect_indices_f64", None)
     if query is None:
@@ -1981,14 +2005,12 @@ def reached_screen_rect_indices(rects, has_extent, mouse, radius, margin=4.0):
 def nearest_projected_point(points, matrix, width, height, mouse, max_distance):
     """Return ``(point_index, pixel_distance)`` from one native f64 point query.
 
-    ``(PICK_NO_HIT, inf)`` is a successful no-hit result. ``None`` requests the
-    unchanged scalar projection loop. Input order is stable and exact ties prefer
+    ``(PICK_NO_HIT, inf)`` is a successful no-hit result. ``None`` (declined input)
+    picks nothing; there is no scalar projection loop. Input order is stable and exact ties prefer
     the later point, matching the current picker.
     """
     global _status
-    binding = _binding()
-    if binding is None:
-        return None
+    binding = _require()
     library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
     nearest_point = getattr(library, "narwhal_nearest_projected_point_f64", None)
     if nearest_point is None:
@@ -2052,9 +2074,7 @@ def nearest_projected_point(points, matrix, width, height, mouse, max_distance):
 def nearest_projected_sample(points, matrix, width, height, mouse):
     """Return nearest visible ``(earliest_index, squared_distance)`` or fallback."""
     global _status
-    binding = _binding()
-    if binding is None:
-        return None
+    binding = _require()
     library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
     query = getattr(library, "narwhal_nearest_projected_sample_f64", None)
     if query is None:
@@ -2093,13 +2113,11 @@ def nearest_projected_sample(points, matrix, width, height, mouse):
 def projected_points_in_rect(points, matrix, width, height, rect):
     """Return ordered indices of f64 points projected inside ``rect``, or ``None``.
 
-    Rectangle edges are inclusive. Missing additive symbols, malformed input/output,
-    native errors, or call exceptions request the unchanged scalar fallback.
+    Rectangle edges are inclusive. Malformed input/output, native errors, or call
+    exceptions return ``None`` and select no points; there is no scalar fallback.
     """
     global _status
-    binding = _binding()
-    if binding is None:
-        return None
+    binding = _require()
     library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
     points_rect = getattr(library, "narwhal_projected_points_rect_query_f64", None)
     if points_rect is None:
