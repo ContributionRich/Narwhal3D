@@ -518,7 +518,6 @@ PURE_SUITES=(
     spike/test_research13_selection.py
     spike/test_set_group_name.py
     spike/test_purge.py
-    spike/test_primitive_modes.py
     spike/test_purge_groups.py
     spike/test_gumball_align_object.py
     spike/test_measure.py
@@ -529,6 +528,7 @@ PURE_SUITES=(
     spike/test_line_modes.py
     spike/test_pyramid_preview.py
     spike/test_solid_previews.py
+    spike/test_primitive_modes.py
     spike/test_t117.py
     spike/test_research13_commands.py
     spike/test_what.py
