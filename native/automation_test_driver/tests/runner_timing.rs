@@ -275,10 +275,11 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // options under Blender, Catenary modes, Ellipse AroundCurve), and the document-core
 // Rust suite (container plus .3dm/.narwhal file previews and the launcher thumbnailer),
 // and the stage-S2 native save shadow suite under the snapshot SDK,
-// and the source-tools Python retirement ledger check.
+// and the source-tools Python retirement ledger check,
+// and reviewed PR #294 (Cylinder/Cone/Sphere construction modes).
 const REVIEWED_DISPATCH_SHA: &str =
-    "e55bbca6e8cfe32330058f2b6f4250281a258a682887baada793cadb5ce3769c";
-const REVIEWED_ADDITIONS: [&str; 27] = [
+    "4949652912255dacf80feb37fa2d01896e7d884ea51715b22cf4f7cde0c35346";
+const REVIEWED_ADDITIONS: [&str; 28] = [
     r#"run "native document mirror save shadow (stage S2)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" PYTHONNOUSERSITE=1 PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
     "$PYTHON" -B spike/test_native_document_mirror_shadow.py
@@ -378,6 +379,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_revolve_options.py
 "#,
     r#"    spike/test_native_master_store.py
+"#,
+    r#"    spike/test_primitive_modes.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored

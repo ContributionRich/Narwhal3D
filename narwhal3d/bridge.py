@@ -2441,14 +2441,18 @@ def make_box(corner1, corner2, height, plane=None):
     return to_plane(brep, plane.origin, plane)
 
 
-def make_sphere(center, radius):
-    brep = r3.Sphere(r3.Point3d(*center), float(radius)).ToBrep()
-    # a sphere is rotationally symmetric, so only the translation matters.
-    _record(brep, "sphere",
-            r3.Transform.Translation(float(center[0]), float(center[1]),
-                                     float(center[2])),
-            radius=float(radius))
-    return brep
+def make_sphere(center, radius, plane=None):
+    if plane is None:
+        brep = r3.Sphere(r3.Point3d(*center), float(radius)).ToBrep()
+        # a sphere is rotationally symmetric, so only the translation matters.
+        _record(brep, "sphere",
+                r3.Transform.Translation(float(center[0]), float(center[1]),
+                                         float(center[2])),
+                radius=float(radius))
+        return brep
+    brep = r3.Sphere(r3.Point3d(0.0, 0.0, 0.0), float(radius)).ToBrep()
+    _record(brep, "sphere", _plane_xform(center, plane), radius=float(radius))
+    return to_plane(brep, center, plane)
 
 
 def make_cylinder(center, radius, height, plane=None):
