@@ -8847,6 +8847,7 @@ class OffsetCmd(Command):
         super().__init__()
         self.opt["Distance"] = OffsetCmd._sticky_distance[0]
         self._side_point = None
+        self._output_layer_explicit = False
         self._preview_memo = {}
     # the top-level options the the reference CAD application 8 help documents for Offset
     # (the command behavior).  Sub-options (Yes/No under Loose, Sharp/Round/
@@ -8862,16 +8863,16 @@ class OffsetCmd(Command):
         opts.Option("Distance", opts.VALUE, value_kind="number", default=1.0,
                     help="The offset distance used with a picked side."),
         opts.Option("Loose", opts.TOGGLE, default=False,
-                    help="Yes: offset by moving control points (preserves degree "
-                         "and knots).  No: offset the curve shape within Tolerance."),
+                    help="Yes: offset by moving edit points (segments break at "
+                         "corners).  No: offset the curve shape within Tolerance."),
         opts.Option("Corner", opts.ENUM,
                     choices=("Sharp", "Round", "Smooth", "Chamfer"),
                     default="Sharp",
                     help="How convex corners are filled when the offset is "
                          "convex.  Sharp: extend adjacent segments.  Chamfer: "
                          "straight segment.  Round: exact circular arc.  "
-                         "Smooth: exact G2 blend."),
-        opts.Option("Trim", opts.TOGGLE, default=True,
+                         "Smooth: degree-3 tangent segment."),
+        opts.Option("Trim", opts.TOGGLE, default=False,
                     help="Trim the offset segments at concave corners."),
         opts.Option("Tolerance", opts.VALUE, value_kind="number", default=1e-3,
                     help="Tolerance for the offset curve.  0 uses the system "
@@ -8908,9 +8909,11 @@ class OffsetCmd(Command):
         if option.name == "Cap" and value not in ("None", "Flat", "Round"):
             self.opt[option.name] = option.default
             return f"Offset: Cap must be None, Flat, or Round (got {value!r})", False
-        if option.name == "OutputLayer" and value not in ("Current", "Input"):
-            self.opt[option.name] = option.default
-            return f"Offset: OutputLayer must be Current or Input (got {value!r})", False
+        if option.name == "OutputLayer":
+            if value not in ("Current", "Input"):
+                self.opt[option.name] = option.default
+                return f"Offset: OutputLayer must be Current or Input (got {value!r})", False
+            self._output_layer_explicit = True
         return None
 
     accepts_subcrv = True
@@ -8944,7 +8947,7 @@ class OffsetCmd(Command):
         corner = self.opt.get("Corner", "Sharp")
         tol = self.opt.get("Tolerance", 1e-3) or 1e-3
         loose = bool(self.opt.get("Loose", False))
-        trim = bool(self.opt.get("Trim", True))
+        trim = bool(self.opt.get("Trim", False))
         cap = self.opt.get("Cap", "None")
         source = _offset_input_key(geom)
         key = (None if source is None
@@ -9033,11 +9036,16 @@ class OffsetCmd(Command):
         corner = self.opt.get("Corner", "Sharp")
         tol = self.opt.get("Tolerance", 1e-3) or self._document_tolerance(ctx)
         loose = bool(self.opt.get("Loose", False))
-        trim = bool(self.opt.get("Trim", True))
+        trim = bool(self.opt.get("Trim", False))
         cap = self.opt.get("Cap", "None")
         both_sides = bool(self.opt.get("BothSides", False))
         output_layer = self.opt.get("OutputLayer", "Current")
-        layer_index = _layer_index_of(ctx, name) if output_layer == "Input" else None
+        # Reference: Cap=Flat/Round puts the result on the input object's layer,
+        # unless the user explicitly overrode OutputLayer=Current.
+        if output_layer == "Input" or (cap != "None" and not self._output_layer_explicit):
+            layer_index = _layer_index_of(ctx, name)
+        else:
+            layer_index = None
         if cap != "None" and bool(geom.IsClosed):
             return "Offset: Cap cannot be applied to a closed curve", True
         plane_normal = self._offset_plane_normal(ctx)
@@ -9056,7 +9064,8 @@ class OffsetCmd(Command):
                 if res.curve is None:
                     reasons.append(getattr(res, "warning", None) or "no curve")
                     continue
-                gap = bridge.distance_to_curve(res.curve, self._side_point)
+                gap = min(bridge.distance_to_curve(c, self._side_point)
+                          for c in getattr(res, "curves", (res.curve,)))
                 if best is None or gap < best[0]:
                     best = (gap, d)
             if best is None:
@@ -9080,6 +9089,10 @@ class OffsetCmd(Command):
             results.append(res)
         if len(results) == 2:
             if cap != "None":
+                if (len(getattr(results[0], "curves", (results[0].curve,))) > 1
+                        or len(getattr(results[1], "curves", (results[1].curve,))) > 1):
+                    return ("Offset: Cap cannot be applied when Loose breaks the "
+                            "curve into separate segments", True)
                 try:
                     capped = bridge.cap_offset_curves(
                         results[0].curve, results[1].curve, cap=cap
@@ -9088,14 +9101,25 @@ class OffsetCmd(Command):
                     return f"Offset: {e}", True
                 _, display_name = ctx.add_geometry(capped, "Offset", layer_index)
                 return f"Created {display_name} (both sides, Cap={cap})", True
-            # BothSides: add both curves, report both
+            # BothSides: add all offset curves, report count
             first_name = None
+            added = 0
             for res in results:
-                _, dn = ctx.add_geometry(res.curve, "Offset", layer_index)
+                for crv in getattr(res, "curves", (res.curve,)):
+                    _, dn = ctx.add_geometry(crv, "Offset", layer_index)
+                    if first_name is None:
+                        first_name = dn
+                    added += 1
+            return f"Created {first_name} and {added - 1} more (both sides)", True
+        out_curves = getattr(results[0], "curves", (results[0].curve,))
+        if len(out_curves) > 1:
+            first_name = None
+            for crv in out_curves:
+                _, dn = ctx.add_geometry(crv, "Offset", layer_index)
                 if first_name is None:
                     first_name = dn
-            return f"Created {first_name} and 1 more (both sides)", True
-        out = results[0].curve
+            return f"Created {first_name} and {len(out_curves) - 1} more (d={dist:g}, loose)", True
+        out = out_curves[0]
         _, display_name = ctx.add_geometry(out, "Offset", layer_index)
         # For a circle, report the radius (expects "r=7" for r=5 offset by 2).
         try:

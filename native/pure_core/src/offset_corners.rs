@@ -1,12 +1,12 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
 //!
 //! Pure-core geometry for curve `Offset` corner styles (`Sharp`, `Chamfer`,
-//! `Round`, `Smooth`), open-end caps (`Flat`, `Round`), `Loose` control-point
-//! offsets, and `Trim` inner-corner control.
+//! `Round`, `Smooth`), open-end caps (`Flat`, `Round`), `Loose` edit-point and
+//! segment-independent offsets, and `Trim` inner-corner control.
 //!
 //! All geometric outputs are exact primitives (line segments, circular arcs
-//! specified by start/mid/end on the exact circle, and degree-5 G2 Bezier
-//! spans) — never faceted polylines. Python owns only `rhino3dm` object
+//! specified by start/mid/end on the exact circle, and degree-3 tangent cubic
+//! Bezier spans) — never faceted polylines. Python owns only `rhino3dm` object
 //! construction and command orchestration.
 
 use crate::{checked_slice, raw_span_is_valid};
@@ -98,7 +98,7 @@ impl Vec3 {
 pub enum OffsetSegment {
     Line(Vec3, Vec3),
     Arc { start: Vec3, mid: Vec3, end: Vec3 },
-    SmoothBezier([Vec3; 6]),
+    SmoothBezier([Vec3; 4]),
 }
 
 impl OffsetSegment {
@@ -114,7 +114,7 @@ impl OffsetSegment {
         match self {
             OffsetSegment::Line(_, _) => 6,
             OffsetSegment::Arc { .. } => 9,
-            OffsetSegment::SmoothBezier(_) => 18,
+            OffsetSegment::SmoothBezier(_) => 12,
         }
     }
 
@@ -169,27 +169,25 @@ fn intersect_lines_in_plane(s0: Vec3, t0: Vec3, s1: Vec3, t1: Vec3, n: Vec3) -> 
     p.is_finite().then_some(p)
 }
 
-/// Build an exact degree-5 G2 Bezier blend connecting `e0` (tangent `t0`,
-/// curvature 0) to `s1` (tangent `t1`, curvature 0).
+/// Build an exact degree-3 tangent Bezier segment connecting `e0` (unit
+/// tangent `t0`) to `s1` (unit tangent `t1`), matching the reference CAD
+/// application's "degree 3 tangent segment" description for `Corner=Smooth`.
 ///
-/// OURS: `lam = ||s1 - e0||` gives control handles `0.2 * lam` and `0.4 * lam`
-/// along `t0` and `-t1`. Because `0.4 < 0.5 <= 0.5 / cos(theta / 2)` for every
-/// convex turn angle `theta in (0, pi]`, the collinear triplets `(P0, P1, P2)`
-/// and `(P3, P4, P5)` stay strictly inside the sharp-corner hull while
-/// guaranteeing exact G1 tangent and G2 zero-curvature continuity at both ends.
+/// OURS: symmetric tangent handle length `chord / 3` along `t0` and `-t1`.
+/// Because `1/3 < 1/2 <= 1 / (2 * cos(theta / 2))` for every convex turn angle
+/// `theta in (0, pi]`, `P1` and `P2` stay strictly inside the sharp-corner
+/// hull while guaranteeing exact G1 tangent continuity at both ends.
 fn build_smooth_corner(e0: Vec3, t0: Vec3, s1: Vec3, t1: Vec3) -> Option<OffsetSegment> {
     let chord = e0.dist(s1);
     if !chord.is_finite() || chord <= EPS_LEN {
         return None;
     }
-    let step = chord / 5.0;
+    let handle = chord / 3.0;
     let p0 = e0;
-    let p1 = e0.add(t0.scale(step));
-    let p2 = e0.add(t0.scale(2.0 * step));
-    let p3 = s1.sub(t1.scale(2.0 * step));
-    let p4 = s1.sub(t1.scale(step));
-    let p5 = s1;
-    let pts = [p0, p1, p2, p3, p4, p5];
+    let p1 = e0.add(t0.scale(handle));
+    let p2 = s1.sub(t1.scale(handle));
+    let p3 = s1;
+    let pts = [p0, p1, p2, p3];
     if pts.iter().any(|p| !p.is_finite()) {
         return None;
     }
@@ -395,34 +393,78 @@ pub fn offset_cap_segment(
     }
 }
 
-/// Offset NURBS control points along local in-plane offset normals (`Loose=Yes`),
-/// preserving control-point count, degree, weights, and knot vector.
+/// Offset each segment of a planar polyline independently (`Loose=Yes`),
+/// letting segments break apart at corners (`Corner` and `Tolerance` unused).
 ///
-/// OURS: each control point moves along the unit bisector of its adjacent
-/// control-polygon offset normals (projected perpendicular to `normal`), so
-/// collinear control nets offset exactly and closed curves keep coincident
-/// seam control points.
+/// Every output line segment remains strictly parallel to its source segment at
+/// exact signed offset `distance` along `unit(normal x tangent)`.
+pub fn offset_loose_polyline(
+    raw_verts: &[Vec3],
+    normal: Vec3,
+    distance: f64,
+    closed: bool,
+) -> Option<Vec<OffsetSegment>> {
+    if raw_verts.len() > MAX_VERTS || !distance.is_finite() || distance.abs() <= 1e-15 {
+        return None;
+    }
+    if raw_verts.iter().any(|v| !v.is_finite()) || !normal.is_finite() {
+        return None;
+    }
+    let n = normal.unit()?;
+
+    let mut verts: Vec<Vec3> = raw_verts.to_vec();
+    if closed && verts.len() >= 2 && verts[0].dist(*verts.last()?) < 1e-9 {
+        verts.pop();
+    }
+    let m = verts.len();
+    if (closed && m < 3) || (!closed && m < 2) {
+        return None;
+    }
+
+    let ns = if closed { m } else { m - 1 };
+    let mut out = Vec::with_capacity(ns);
+    for i in 0..ns {
+        let a = verts[i];
+        let b = verts[(i + 1) % m];
+        let t = b.sub(a).unit()?;
+        let off_n = n.cross(t).unit()?;
+        let shift = off_n.scale(distance);
+        let s = a.add(shift);
+        let e = b.add(shift);
+        if !s.is_finite() || !e.is_finite() {
+            return None;
+        }
+        out.push(OffsetSegment::Line(s, e));
+    }
+    Some(out)
+}
+
+/// Offset smooth NURBS control points along the in-plane curve normals at their
+/// Greville edit-point tangents (`Loose=Yes`), preserving control-point count,
+/// degree, weights, knot vector, and periodic/clamped seam closure.
 pub fn offset_loose_points(
     points: &[Vec3],
+    tangents: &[Vec3],
     normal: Vec3,
     distance: f64,
     closed: bool,
 ) -> Option<Vec<Vec3>> {
     let n_pts = points.len();
-    if n_pts > MAX_VERTS || !distance.is_finite() || !normal.is_finite() {
+    if n_pts > MAX_VERTS || tangents.len() != n_pts || !distance.is_finite() || !normal.is_finite()
+    {
         return None;
     }
     if (closed && n_pts < 3) || (!closed && n_pts < 2) {
         return None;
     }
-    if points.iter().any(|p| !p.is_finite()) {
+    if points.iter().any(|p| !p.is_finite()) || tangents.iter().any(|t| !t.is_finite()) {
         return None;
     }
     let n = normal.unit()?;
 
     // Detect maximal periodic control-point wrap (e.g. overlap=1 for clamped
     // closed curves with P[0]==P[n-1], or overlap=degree for periodic NURBS
-    // with P[0..d]==P[n-d..n]) so ring indexing and seam closure stay exact.
+    // with P[0..d]==P[n-d..n]) so seam closure stays exact.
     let overlap = if closed {
         let mut found = 0usize;
         for k in (1..=(n_pts / 2)).rev() {
@@ -440,75 +482,12 @@ pub fn offset_loose_points(
         return None;
     }
 
-    let prev_dir = |idx: usize| -> Option<Vec3> {
-        if closed {
-            let cur = points[idx % ring_len];
-            for step in 1..ring_len {
-                let prev = points[(idx % ring_len + ring_len - step) % ring_len];
-                if let Some(d) = cur.sub(prev).unit() {
-                    if let Some(off) = n.cross(d).unit() {
-                        return Some(off);
-                    }
-                }
-            }
-            None
-        } else {
-            let cur = points[idx];
-            for k in (0..idx).rev() {
-                if let Some(d) = cur.sub(points[k]).unit() {
-                    if let Some(off) = n.cross(d).unit() {
-                        return Some(off);
-                    }
-                }
-            }
-            None
-        }
-    };
-
-    let next_dir = |idx: usize| -> Option<Vec3> {
-        if closed {
-            let cur = points[idx % ring_len];
-            for step in 1..ring_len {
-                let next = points[(idx % ring_len + step) % ring_len];
-                if let Some(d) = next.sub(cur).unit() {
-                    if let Some(off) = n.cross(d).unit() {
-                        return Some(off);
-                    }
-                }
-            }
-            None
-        } else {
-            let cur = points[idx];
-            for &next in &points[(idx + 1)..] {
-                if let Some(d) = next.sub(cur).unit() {
-                    if let Some(off) = n.cross(d).unit() {
-                        return Some(off);
-                    }
-                }
-            }
-            None
-        }
-    };
-
     let mut out = Vec::with_capacity(n_pts);
     let unique_count = if closed { ring_len } else { n_pts };
-    for (i, &pt) in points[..unique_count].iter().enumerate() {
-        let d_in = prev_dir(i);
-        let d_out = next_dir(i);
-        let dir = match (d_in, d_out) {
-            (Some(a), Some(b)) => {
-                let s = a.add(b);
-                if s.norm() > 1e-9 {
-                    s.unit()?
-                } else {
-                    a
-                }
-            }
-            (Some(a), None) => a,
-            (None, Some(b)) => b,
-            (None, None) => return None,
-        };
-        let moved = pt.add(dir.scale(distance));
+    for i in 0..unique_count {
+        let t = tangents[i].unit()?;
+        let off_n = n.cross(t).unit()?;
+        let moved = points[i].add(off_n.scale(distance));
         if !moved.is_finite() {
             return None;
         }
@@ -756,7 +735,88 @@ pub unsafe extern "C" fn narwhal_pure_core_offset_cap_v1(
     OK
 }
 
-/// C ABI: offset NURBS control points along local offset normals (`Loose=Yes`).
+/// C ABI: offset each segment of a planar polyline independently (`Loose=Yes`),
+/// letting segments break apart at corners.
+///
+/// # Safety
+/// Caller must pass valid, disjoint buffers for all non-empty spans.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_pure_core_offset_loose_polyline_v1(
+    verts: *const f64,
+    vert_count: usize,
+    normal: *const f64,
+    distance: f64,
+    closed: u32,
+    out_points: *mut f64,
+    point_double_cap: usize,
+    out_point_doubles: *mut usize,
+) -> i32 {
+    if !(2..=MAX_VERTS).contains(&vert_count) || closed > 1 {
+        return ERR_INVALID;
+    }
+    let Some(vert_doubles) = vert_count.checked_mul(3) else {
+        return ERR_INVALID;
+    };
+    if out_point_doubles.is_null()
+        || !raw_span_is_valid(out_point_doubles.cast_const(), 1)
+        || !raw_span_is_valid(out_points.cast_const(), point_double_cap)
+    {
+        return ERR_INVALID;
+    }
+    let Some(verts_slice) = (unsafe { checked_slice(verts, vert_doubles) }) else {
+        return ERR_INVALID;
+    };
+    let Some(normal_slice) = (unsafe { checked_slice(normal, 3) }) else {
+        return ERR_INVALID;
+    };
+
+    if ranges_overlap(
+        verts,
+        vert_doubles,
+        out_points.cast_const(),
+        point_double_cap,
+    ) || ranges_overlap(verts, vert_doubles, out_point_doubles.cast_const(), 1)
+        || ranges_overlap(normal, 3, out_points.cast_const(), point_double_cap)
+        || ranges_overlap(normal, 3, out_point_doubles.cast_const(), 1)
+        || ranges_overlap(
+            out_points.cast_const(),
+            point_double_cap,
+            out_point_doubles.cast_const(),
+            1,
+        )
+    {
+        return ERR_INVALID;
+    }
+
+    let Some(pts) = unpack_vec3s(verts_slice) else {
+        return ERR_INVALID;
+    };
+    let n = Vec3(normal_slice[0], normal_slice[1], normal_slice[2]);
+    let Some(segs) = offset_loose_polyline(&pts, n, distance, closed != 0) else {
+        return ERR_INVALID;
+    };
+
+    let needed_doubles = segs.len() * 6;
+    unsafe {
+        out_point_doubles.write(needed_doubles);
+    }
+    if point_double_cap < needed_doubles {
+        return ERR_SHORT;
+    }
+
+    let mut flat_points = Vec::with_capacity(needed_doubles);
+    for seg in &segs {
+        seg.push_doubles(&mut flat_points);
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(flat_points.as_ptr(), out_points, needed_doubles);
+    }
+    OK
+}
+
+/// C ABI: offset smooth NURBS control points along Greville edit-point offset
+/// normals (`Loose=Yes`).
 ///
 /// # Safety
 /// Caller must pass valid, disjoint buffers for all non-empty spans.
@@ -764,6 +824,7 @@ pub unsafe extern "C" fn narwhal_pure_core_offset_cap_v1(
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn narwhal_pure_core_offset_loose_points_v1(
     points: *const f64,
+    tangents: *const f64,
     point_count: usize,
     normal: *const f64,
     distance: f64,
@@ -787,12 +848,22 @@ pub unsafe extern "C" fn narwhal_pure_core_offset_loose_points_v1(
     let Some(pts_slice) = (unsafe { checked_slice(points, in_doubles) }) else {
         return ERR_INVALID;
     };
+    let Some(tans_slice) = (unsafe { checked_slice(tangents, in_doubles) }) else {
+        return ERR_INVALID;
+    };
     let Some(normal_slice) = (unsafe { checked_slice(normal, 3) }) else {
         return ERR_INVALID;
     };
 
     if ranges_overlap(points, in_doubles, out_points.cast_const(), out_double_cap)
         || ranges_overlap(points, in_doubles, out_doubles.cast_const(), 1)
+        || ranges_overlap(
+            tangents,
+            in_doubles,
+            out_points.cast_const(),
+            out_double_cap,
+        )
+        || ranges_overlap(tangents, in_doubles, out_doubles.cast_const(), 1)
         || ranges_overlap(normal, 3, out_points.cast_const(), out_double_cap)
         || ranges_overlap(normal, 3, out_doubles.cast_const(), 1)
         || ranges_overlap(
@@ -808,8 +879,11 @@ pub unsafe extern "C" fn narwhal_pure_core_offset_loose_points_v1(
     let Some(pts) = unpack_vec3s(pts_slice) else {
         return ERR_INVALID;
     };
+    let Some(tans) = unpack_vec3s(tans_slice) else {
+        return ERR_INVALID;
+    };
     let n = Vec3(normal_slice[0], normal_slice[1], normal_slice[2]);
-    let Some(moved) = offset_loose_points(&pts, n, distance, closed != 0) else {
+    let Some(moved) = offset_loose_points(&pts, &tans, n, distance, closed != 0) else {
         return ERR_INVALID;
     };
 
@@ -910,7 +984,54 @@ mod tests {
     }
 
     #[test]
-    fn smooth_corner_has_exact_g2_collinear_endpoint_triplets() {
+    fn sharp_corner_open_and_closed_exact_literal_coords() {
+        // Open L-shape (0,0)-(4,0)-(4,4): outer d=-1 meets at (5,-1,0); inner d=+1 meets at (3,1,0).
+        let verts = [
+            Vec3(0.0, 0.0, 0.0),
+            Vec3(4.0, 0.0, 0.0),
+            Vec3(4.0, 4.0, 0.0),
+        ];
+        let outer = offset_polyline(&verts, Z, -1.0, CORNER_SHARP, true, false).unwrap();
+        assert_eq!(outer.len(), 2);
+        match (&outer[0], &outer[1]) {
+            (OffsetSegment::Line(a0, b0), OffsetSegment::Line(a1, b1)) => {
+                assert!(a0.dist(Vec3(0.0, -1.0, 0.0)) < 1e-12);
+                assert!(b0.dist(Vec3(5.0, -1.0, 0.0)) < 1e-12);
+                assert!(a1.dist(Vec3(5.0, -1.0, 0.0)) < 1e-12);
+                assert!(b1.dist(Vec3(5.0, 4.0, 0.0)) < 1e-12);
+            }
+            _ => panic!("expected Sharp outer lines"),
+        }
+
+        // Closed square (0,0)-(4,0)-(4,4)-(0,4): outer d=-1 -> (-1,-1)-(5,-1)-(5,5)-(-1,5).
+        let sq = [
+            Vec3(0.0, 0.0, 0.0),
+            Vec3(4.0, 0.0, 0.0),
+            Vec3(4.0, 4.0, 0.0),
+            Vec3(0.0, 4.0, 0.0),
+            Vec3(0.0, 0.0, 0.0),
+        ];
+        let sq_out = offset_polyline(&sq, Z, -1.0, CORNER_SHARP, true, true).unwrap();
+        assert_eq!(sq_out.len(), 4);
+        let expected = [
+            (Vec3(-1.0, -1.0, 0.0), Vec3(5.0, -1.0, 0.0)),
+            (Vec3(5.0, -1.0, 0.0), Vec3(5.0, 5.0, 0.0)),
+            (Vec3(5.0, 5.0, 0.0), Vec3(-1.0, 5.0, 0.0)),
+            (Vec3(-1.0, 5.0, 0.0), Vec3(-1.0, -1.0, 0.0)),
+        ];
+        for (seg, (ea, eb)) in sq_out.iter().zip(expected.iter()) {
+            match seg {
+                OffsetSegment::Line(a, b) => {
+                    assert!(a.dist(*ea) < 1e-12);
+                    assert!(b.dist(*eb) < 1e-12);
+                }
+                _ => panic!("expected Sharp closed square lines"),
+            }
+        }
+    }
+
+    #[test]
+    fn smooth_corner_has_exact_g1_degree3_tangents() {
         let verts = [
             Vec3(0.0, 0.0, 0.0),
             Vec3(4.0, 0.0, 0.0),
@@ -921,19 +1042,18 @@ mod tests {
         match segs[1] {
             OffsetSegment::SmoothBezier(p) => {
                 assert!(p[0].dist(Vec3(4.0, -1.0, 0.0)) < 1e-12);
-                assert!(p[5].dist(Vec3(5.0, 0.0, 0.0)) < 1e-12);
-                // G1 & G2 at start: P0, P1, P2 strictly collinear along +X with equal steps
+                assert!(p[3].dist(Vec3(5.0, 0.0, 0.0)) < 1e-12);
+                // G1 tangent at start: P1 - P0 strictly along +X with length chord/3
+                let expected_handle = std::f64::consts::SQRT_2 / 3.0;
                 let d01 = p[1].sub(p[0]);
-                let d12 = p[2].sub(p[1]);
                 assert!(d01.cross(Vec3(1.0, 0.0, 0.0)).norm() < 1e-12);
-                assert!(d01.sub(d12).norm() < 1e-12);
-                // G1 & G2 at end: P3, P4, P5 strictly collinear along +Y with equal steps
-                let d45 = p[5].sub(p[4]);
-                let d34 = p[4].sub(p[3]);
-                assert!(d45.cross(Vec3(0.0, 1.0, 0.0)).norm() < 1e-12);
-                assert!(d45.sub(d34).norm() < 1e-12);
+                assert!((d01.norm() - expected_handle).abs() < 1e-12);
+                // G1 tangent at end: P3 - P2 strictly along +Y with length chord/3
+                let d23 = p[3].sub(p[2]);
+                assert!(d23.cross(Vec3(0.0, 1.0, 0.0)).norm() < 1e-12);
+                assert!((d23.norm() - expected_handle).abs() < 1e-12);
             }
-            _ => panic!("expected SmoothBezier at convex Smooth corner"),
+            _ => panic!("expected degree-3 SmoothBezier at convex Smooth corner"),
         }
     }
 
@@ -959,40 +1079,59 @@ mod tests {
     }
 
     #[test]
+    fn loose_polyline_offsets_segments_independently_and_breaks_corners() {
+        // Polyline (0,0)-(4,0)-(4,4) with d=+1:
+        // seg 0 -> (0,1)->(4,1), seg 1 -> (3,0)->(3,4) (parallel to source, broken at corner).
+        let verts = [
+            Vec3(0.0, 0.0, 0.0),
+            Vec3(4.0, 0.0, 0.0),
+            Vec3(4.0, 4.0, 0.0),
+        ];
+        let segs = offset_loose_polyline(&verts, Z, 1.0, false).unwrap();
+        assert_eq!(segs.len(), 2);
+        match (&segs[0], &segs[1]) {
+            (OffsetSegment::Line(a0, b0), OffsetSegment::Line(a1, b1)) => {
+                assert!(a0.dist(Vec3(0.0, 1.0, 0.0)) < 1e-12);
+                assert!(b0.dist(Vec3(4.0, 1.0, 0.0)) < 1e-12);
+                assert!(a1.dist(Vec3(3.0, 0.0, 0.0)) < 1e-12);
+                assert!(b1.dist(Vec3(3.0, 4.0, 0.0)) < 1e-12);
+            }
+            _ => panic!("expected independent line segments for Loose polyline"),
+        }
+    }
+
+    #[test]
     fn loose_points_preserve_count_and_closed_seam() {
         let open = [
             Vec3(0.0, 0.0, 0.0),
             Vec3(2.0, 0.0, 0.0),
             Vec3(4.0, 0.0, 0.0),
         ];
-        let moved = offset_loose_points(&open, Z, 1.5, false).unwrap();
+        let open_tans = [
+            Vec3(1.0, 0.0, 0.0),
+            Vec3(1.0, 0.0, 0.0),
+            Vec3(1.0, 0.0, 0.0),
+        ];
+        let moved = offset_loose_points(&open, &open_tans, Z, 1.5, false).unwrap();
         assert_eq!(moved.len(), 3);
         for (orig, off) in open.iter().zip(moved.iter()) {
             assert!(off.dist(Vec3(orig.0, 1.5, 0.0)) < 1e-12);
         }
 
-        let closed_sq = [
-            Vec3(0.0, 0.0, 0.0),
-            Vec3(4.0, 0.0, 0.0),
-            Vec3(4.0, 4.0, 0.0),
-            Vec3(0.0, 4.0, 0.0),
-            Vec3(0.0, 0.0, 0.0),
-        ];
-        let moved_sq = offset_loose_points(&closed_sq, Z, -1.0, true).unwrap();
-        assert_eq!(moved_sq.len(), 5);
-        assert_eq!(moved_sq[0], moved_sq[4]);
-
         // Periodic cubic closed NURBS: 14 unique CVs + 3 wrapped CVs (total 17).
         let mut periodic = Vec::with_capacity(17);
+        let mut periodic_tans = Vec::with_capacity(17);
         for i in 0..14 {
             let ang = std::f64::consts::TAU * (i as f64) / 14.0;
             let r = 3.0 + 0.4 * (3.0 * ang).cos();
             periodic.push(Vec3(r * ang.cos(), r * ang.sin(), 0.0));
+            periodic_tans.push(Vec3(-ang.sin(), ang.cos(), 0.0));
         }
         for i in 0..3 {
             periodic.push(periodic[i]);
+            periodic_tans.push(periodic_tans[i]);
         }
-        let moved_periodic = offset_loose_points(&periodic, Z, -0.5, true).unwrap();
+        let moved_periodic = offset_loose_points(&periodic, &periodic_tans, Z, -0.5, true).unwrap();
         assert_eq!(moved_periodic.len(), 17);
         for i in 0..3 {
             assert_eq!(moved_periodic[i], moved_periodic[14 + i]);
@@ -1124,14 +1263,53 @@ mod tests {
         let mid_x = unsafe { pts[3].assume_init() };
         assert!((mid_x - 5.0).abs() < 1e-12);
 
+        // Loose polyline MaybeUninit + overlap check
+        let lp_verts = [0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 4.0, 4.0, 0.0];
+        let normal = [0.0, 0.0, 1.0];
+        let mut lp_len = MaybeUninit::<usize>::uninit();
+        let mut lp_out = [MaybeUninit::<f64>::uninit(); 12];
+        let rc_lp_short = unsafe {
+            narwhal_pure_core_offset_loose_polyline_v1(
+                lp_verts.as_ptr(),
+                3,
+                normal.as_ptr(),
+                1.0,
+                0,
+                std::ptr::null_mut(),
+                0,
+                lp_len.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_lp_short, ERR_SHORT);
+        assert_eq!(unsafe { lp_len.assume_init() }, 12);
+
+        let rc_lp_ok = unsafe {
+            narwhal_pure_core_offset_loose_polyline_v1(
+                lp_verts.as_ptr(),
+                3,
+                normal.as_ptr(),
+                1.0,
+                0,
+                lp_out.as_mut_ptr().cast::<f64>(),
+                lp_out.len(),
+                lp_len.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_lp_ok, OK);
+        assert!((unsafe { lp_out[3].assume_init() } - 4.0).abs() < 1e-12);
+        assert!((unsafe { lp_out[4].assume_init() } - 1.0).abs() < 1e-12);
+        assert!((unsafe { lp_out[6].assume_init() } - 3.0).abs() < 1e-12);
+        assert!((unsafe { lp_out[7].assume_init() } - 0.0).abs() < 1e-12);
+
         // Loose points MaybeUninit + overlap check
         let in_pts = [0.0, 0.0, 0.0, 4.0, 0.0, 0.0];
-        let normal = [0.0, 0.0, 1.0];
+        let in_tans = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         let mut out_len = MaybeUninit::<usize>::uninit();
         let mut out_pts = [MaybeUninit::<f64>::uninit(); 6];
         let rc_l_short = unsafe {
             narwhal_pure_core_offset_loose_points_v1(
                 in_pts.as_ptr(),
+                in_tans.as_ptr(),
                 2,
                 normal.as_ptr(),
                 1.0,
@@ -1147,6 +1325,7 @@ mod tests {
         let rc_l_ok = unsafe {
             narwhal_pure_core_offset_loose_points_v1(
                 in_pts.as_ptr(),
+                in_tans.as_ptr(),
                 2,
                 normal.as_ptr(),
                 1.0,
@@ -1164,6 +1343,7 @@ mod tests {
         let rc_l_overlap = unsafe {
             narwhal_pure_core_offset_loose_points_v1(
                 alias.as_ptr(),
+                in_tans.as_ptr(),
                 2,
                 normal.as_ptr(),
                 1.0,

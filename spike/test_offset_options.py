@@ -151,7 +151,35 @@ class TestNativeOffsetCornersABI(unittest.TestCase):
         self.assertLess(_dist(segs[1][2], (3.0, 0.0, 0.0)), 1e-12)
         self.assertLess(_dist(segs[2][1], (3.0, 0.0, 0.0)), 1e-12)
 
-    def test_smooth_corner_produces_exact_g2_degree5_bezier(self):
+    def test_sharp_corner_open_and_closed_literal_coords(self):
+        verts = [(0.0, 0.0, 0.0), (4.0, 0.0, 0.0), (4.0, 4.0, 0.0)]
+        outer = native_offset_corners.offset_polyline(
+            verts, (0.0, 0.0, 1.0), -1.0, corner="Sharp", trim=True, closed=False
+        )
+        self.assertEqual(len(outer), 2)
+        self.assertEqual([s[0] for s in outer], ["line", "line"])
+        self.assertLess(_dist(outer[0][1], (0.0, -1.0, 0.0)), 1e-12)
+        self.assertLess(_dist(outer[0][2], (5.0, -1.0, 0.0)), 1e-12)
+        self.assertLess(_dist(outer[1][1], (5.0, -1.0, 0.0)), 1e-12)
+        self.assertLess(_dist(outer[1][2], (5.0, 4.0, 0.0)), 1e-12)
+
+        sq = [(0.0, 0.0, 0.0), (4.0, 0.0, 0.0), (4.0, 4.0, 0.0), (0.0, 4.0, 0.0)]
+        sq_out = native_offset_corners.offset_polyline(
+            sq, (0.0, 0.0, 1.0), -1.0, corner="Sharp", trim=True, closed=True
+        )
+        self.assertEqual(len(sq_out), 4)
+        expected = [
+            ((-1.0, -1.0, 0.0), (5.0, -1.0, 0.0)),
+            ((5.0, -1.0, 0.0), (5.0, 5.0, 0.0)),
+            ((5.0, 5.0, 0.0), (-1.0, 5.0, 0.0)),
+            ((-1.0, 5.0, 0.0), (-1.0, -1.0, 0.0)),
+        ]
+        for seg, (ea, eb) in zip(sq_out, expected):
+            self.assertEqual(seg[0], "line")
+            self.assertLess(_dist(seg[1], ea), 1e-12)
+            self.assertLess(_dist(seg[2], eb), 1e-12)
+
+    def test_smooth_corner_produces_exact_g1_degree3_bezier(self):
         verts = [(0.0, 0.0, 0.0), (4.0, 0.0, 0.0), (4.0, 4.0, 0.0)]
         segs = native_offset_corners.offset_polyline(
             verts, (0.0, 0.0, 1.0), -1.0, corner="Smooth", trim=True, closed=False
@@ -159,19 +187,17 @@ class TestNativeOffsetCornersABI(unittest.TestCase):
         self.assertEqual(len(segs), 3)
         self.assertEqual(segs[1][0], "smooth_bezier")
         cps = segs[1][1]
-        self.assertEqual(len(cps), 6)
+        self.assertEqual(len(cps), 4)
         self.assertLess(_dist(cps[0], (4.0, -1.0, 0.0)), 1e-12)
-        self.assertLess(_dist(cps[5], (5.0, 0.0, 0.0)), 1e-12)
-        # G2 zero-curvature check at start: P0, P1, P2 collinear with equal steps along +X
+        self.assertLess(_dist(cps[3], (5.0, 0.0, 0.0)), 1e-12)
+        # G1 tangent check at start (+X) and end (+Y) with chord/3 handle length
+        expected_handle = math.sqrt(2.0) / 3.0
         d01 = _sub(cps[1], cps[0])
-        d12 = _sub(cps[2], cps[1])
         self.assertLess(_dist(_cross(d01, (1.0, 0.0, 0.0)), (0.0, 0.0, 0.0)), 1e-12)
-        self.assertLess(_dist(d01, d12), 1e-12)
-        # G2 zero-curvature check at end: P3, P4, P5 collinear with equal steps along +Y
-        d45 = _sub(cps[5], cps[4])
-        d34 = _sub(cps[4], cps[3])
-        self.assertLess(_dist(_cross(d45, (0.0, 1.0, 0.0)), (0.0, 0.0, 0.0)), 1e-12)
-        self.assertLess(_dist(d45, d34), 1e-12)
+        self.assertLess(abs(_dist(cps[1], cps[0]) - expected_handle), 1e-12)
+        d23 = _sub(cps[3], cps[2])
+        self.assertLess(_dist(_cross(d23, (0.0, 1.0, 0.0)), (0.0, 0.0, 0.0)), 1e-12)
+        self.assertLess(abs(_dist(cps[3], cps[2]) - expected_handle), 1e-12)
 
     def test_cap_flat_and_round_exact_geometry(self):
         flat = native_offset_corners.offset_cap(
@@ -191,37 +217,41 @@ class TestNativeOffsetCornersABI(unittest.TestCase):
             self.assertLess(abs(_dist(pt, center) - 0.5), 1e-9)
         self.assertLess(_dist(mid, (4.5, 0.5, 0.0)), 1e-12)
 
+    def test_loose_polyline_offsets_segments_independently(self):
+        # Polyline (0,0)-(4,0)-(4,4) with d=1: (0,1)->(4,1) and (3,0)->(3,4)
+        verts = [(0.0, 0.0, 0.0), (4.0, 0.0, 0.0), (4.0, 4.0, 0.0)]
+        segs = native_offset_corners.offset_loose_polyline(
+            verts, (0.0, 0.0, 1.0), 1.0, closed=False
+        )
+        self.assertEqual(len(segs), 2)
+        self.assertEqual([s[0] for s in segs], ["line", "line"])
+        self.assertLess(_dist(segs[0][1], (0.0, 1.0, 0.0)), 1e-12)
+        self.assertLess(_dist(segs[0][2], (4.0, 1.0, 0.0)), 1e-12)
+        self.assertLess(_dist(segs[1][1], (3.0, 0.0, 0.0)), 1e-12)
+        self.assertLess(_dist(segs[1][2], (3.0, 4.0, 0.0)), 1e-12)
+
     def test_loose_points_offset_and_seam_closure(self):
         pts = [(0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (4.0, 0.0, 0.0)]
+        tans = [(1.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 0.0, 0.0)]
         moved = native_offset_corners.offset_loose_points(
-            pts, (0.0, 0.0, 1.0), 2.0, closed=False
+            pts, tans, (0.0, 0.0, 1.0), 2.0, closed=False
         )
         self.assertEqual(len(moved), 3)
         for orig, off in zip(pts, moved):
             self.assertLess(_dist(off, (orig[0], 2.0, 0.0)), 1e-12)
 
-        sq = [
-            (0.0, 0.0, 0.0),
-            (4.0, 0.0, 0.0),
-            (4.0, 4.0, 0.0),
-            (0.0, 4.0, 0.0),
-            (0.0, 0.0, 0.0),
-        ]
-        moved_sq = native_offset_corners.offset_loose_points(
-            sq, (0.0, 0.0, 1.0), -1.0, closed=True
-        )
-        self.assertEqual(len(moved_sq), 5)
-        self.assertEqual(moved_sq[0], moved_sq[-1])
-
         # Periodic cubic closed NURBS control polygon (14 unique + 3 wrapped = 17 CVs)
         periodic = []
+        periodic_tans = []
         for i in range(14):
             ang = math.tau * i / 14.0
             r = 3.0 + 0.4 * math.cos(3.0 * ang)
             periodic.append((r * math.cos(ang), r * math.sin(ang), 0.0))
+            periodic_tans.append((-math.sin(ang), math.cos(ang), 0.0))
         periodic.extend(periodic[:3])
+        periodic_tans.extend(periodic_tans[:3])
         moved_periodic = native_offset_corners.offset_loose_points(
-            periodic, (0.0, 0.0, 1.0), -0.5, closed=True
+            periodic, periodic_tans, (0.0, 0.0, 1.0), -0.5, closed=True
         )
         self.assertEqual(len(moved_periodic), 17)
         for i in range(3):
@@ -274,7 +304,25 @@ class TestOffsetOptionsRhino3dm(unittest.TestCase):
             p = arc_seg.PointAt(t)
             self.assertLess(abs(_dist((p.X, p.Y, p.Z), corner) - 1.0), 1e-9)
 
-    def test_smooth_corner_polyline_exact_degree5_span(self):
+    def test_sharp_corner_polyline_routed_through_rust_literal_coords(self):
+        pl = r3.PolylineCurve([
+            r3.Point3d(0.0, 0.0, 0.0),
+            r3.Point3d(4.0, 0.0, 0.0),
+            r3.Point3d(4.0, 4.0, 0.0),
+        ])
+        before = native_offset_corners._native_calls
+        res = self.offset.curve_offset(pl, -1.0, corner="Sharp")
+        self.assertGreater(native_offset_corners._native_calls, before)
+        self.assertIsNotNone(res.curve)
+        self.assertTrue(res.exact)
+        self.assertIsInstance(res.curve, r3.PolylineCurve)
+        self.assertEqual(res.curve.PointCount, 3)
+        expected = [(0.0, -1.0, 0.0), (5.0, -1.0, 0.0), (5.0, 4.0, 0.0)]
+        for i, exp in enumerate(expected):
+            p = res.curve.Point(i)
+            self.assertLess(_dist((p.X, p.Y, p.Z), exp), 1e-12)
+
+    def test_smooth_corner_polyline_exact_degree3_span(self):
         pl = r3.PolylineCurve([
             r3.Point3d(0.0, 0.0, 0.0),
             r3.Point3d(4.0, 0.0, 0.0),
@@ -285,7 +333,40 @@ class TestOffsetOptionsRhino3dm(unittest.TestCase):
         self.assertTrue(res.exact)
         self.assertEqual(res.curve.SegmentCount, 3)
         blend = res.curve.SegmentCurve(1)
-        self.assertEqual(blend.Degree, 5)
+        self.assertEqual(blend.Degree, 3)
+        self.assertEqual(len(blend.Points), 4)
+
+    def test_round_smooth_chamfer_refused_on_line_arc_polycurve(self):
+        pc = r3.PolyCurve()
+        pc.Append(r3.LineCurve(r3.Point3d(0.0, 0.0, 0.0), r3.Point3d(4.0, 0.0, 0.0)))
+        arc = r3.Arc(
+            r3.Point3d(4.0, 0.0, 0.0),
+            r3.Point3d(5.0, 2.0, 0.0),
+            r3.Point3d(4.0, 4.0, 0.0),
+        )
+        pc.Append(r3.NurbsCurve.CreateFromArc(arc))
+        for style in ("Round", "Smooth", "Chamfer"):
+            for dist in (1.0, -1.0):
+                res = self.offset.curve_offset(pc, dist, corner=style)
+                self.assertIsNone(res.curve)
+                self.assertIn(style, res.warning)
+                self.assertIn("not implemented yet", res.warning)
+
+    def test_loose_polyline_breaks_at_corner_with_parallel_segments(self):
+        pl = r3.PolylineCurve([
+            r3.Point3d(0.0, 0.0, 0.0),
+            r3.Point3d(4.0, 0.0, 0.0),
+            r3.Point3d(4.0, 4.0, 0.0),
+        ])
+        res = self.offset.curve_offset(pl, 1.0, loose=True)
+        self.assertIsNotNone(res.curve)
+        self.assertTrue(res.exact)
+        self.assertEqual(len(res.curves), 2)
+        s0, s1 = res.curves
+        self.assertLess(_dist((s0.PointAtStart.X, s0.PointAtStart.Y, s0.PointAtStart.Z), (0.0, 1.0, 0.0)), 1e-12)
+        self.assertLess(_dist((s0.PointAtEnd.X, s0.PointAtEnd.Y, s0.PointAtEnd.Z), (4.0, 1.0, 0.0)), 1e-12)
+        self.assertLess(_dist((s1.PointAtStart.X, s1.PointAtStart.Y, s1.PointAtStart.Z), (3.0, 0.0, 0.0)), 1e-12)
+        self.assertLess(_dist((s1.PointAtEnd.X, s1.PointAtEnd.Y, s1.PointAtEnd.Z), (3.0, 4.0, 0.0)), 1e-12)
 
     def test_cap_flat_and_round_on_open_line_and_refusal_on_closed(self):
         line = r3.LineCurve(r3.Point3d(0.0, 0.0, 0.0), r3.Point3d(4.0, 0.0, 0.0))
@@ -375,22 +456,42 @@ class TestOffsetOptionsRhino3dm(unittest.TestCase):
         layer2.Name = "InputLayer"
         idx2 = mdl.file.Layers.Add(layer2)
         ctx = _Ctx(mdl)
-        ctx.add(r3.LineCurve(r3.Point3d(0.0, 0.0, 0.0), r3.Point3d(4.0, 0.0, 0.0)), "L", idx2)
+        ctx.add(r3.LineCurve(r3.Point3d(0.0, 0.0, 0.0), r3.Point3d(4.0, 0.0, 0.0)), "Crv1", idx2)
 
+        # 1. Cap=Flat without explicit OutputLayer goes on input object's layer;
+        #    Trim defaults to False (No); "Crv1" selects the curve without toggling Loose.
         cmd = self.commands.OffsetCmd()
-        msg, done = cmd.feed("L", ctx)
+        self.assertFalse(cmd.opt.get("Trim"))
+        msg, done = cmd.feed("Crv1", ctx)
         self.assertFalse(done)
+        self.assertFalse(cmd.opt.get("Loose"))
         msg, done = cmd.feed("SubCrv", ctx)
         self.assertFalse(done)
         self.assertIn("not implemented yet", msg)
-        msg, done = cmd.feed("OutputLayer=Input", ctx)
-        self.assertFalse(done)
         msg, done = cmd.feed("Cap=Flat", ctx)
         self.assertFalse(done)
         msg, done = cmd.feed("2,1,0", ctx)
         self.assertTrue(done)
         self.assertEqual(ctx.added_layers, [idx2])
         self.assertTrue(ctx.added[0].IsClosed)
+
+        # 2. Explicit OutputLayer=Current overrides Cap's default input-layer placement.
+        cmd2 = self.commands.OffsetCmd()
+        cmd2.feed("Crv1", ctx)
+        cmd2.feed("OutputLayer=Current", ctx)
+        cmd2.feed("Cap=Round", ctx)
+        _, done2 = cmd2.feed("2,1,0", ctx)
+        self.assertTrue(done2)
+        self.assertEqual(ctx.added_layers[-1], None)
+        self.assertTrue(ctx.added[-1].IsClosed)
+
+        # 3. OutputLayer=Input without Cap places result on input object's layer.
+        cmd3 = self.commands.OffsetCmd()
+        cmd3.feed("Crv1", ctx)
+        cmd3.feed("OutputLayer=Input", ctx)
+        _, done3 = cmd3.feed("2,1,0", ctx)
+        self.assertTrue(done3)
+        self.assertEqual(ctx.added_layers[-1], idx2)
 
 
 if __name__ == "__main__":

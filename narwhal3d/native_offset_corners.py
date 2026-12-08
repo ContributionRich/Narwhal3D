@@ -106,9 +106,17 @@ def _binding():
             ]
             fn_cap.restype = ctypes.c_int32
 
+            fn_loose_poly = lib.narwhal_pure_core_offset_loose_polyline_v1
+            fn_loose_poly.argtypes = [
+                _F64P, ctypes.c_size_t,
+                _F64P, ctypes.c_double, ctypes.c_uint32,
+                _F64P, ctypes.c_size_t, _SIZEP,
+            ]
+            fn_loose_poly.restype = ctypes.c_int32
+
             fn_loose = lib.narwhal_pure_core_offset_loose_points_v1
             fn_loose.argtypes = [
-                _F64P, ctypes.c_size_t,
+                _F64P, _F64P, ctypes.c_size_t,
                 _F64P, ctypes.c_double, ctypes.c_uint32,
                 _F64P, ctypes.c_size_t, _SIZEP,
             ]
@@ -117,7 +125,7 @@ def _binding():
             raise NativeOffsetCornersError(
                 f"required Offset corners native library missing or stale: {path}: {exc}"
             ) from exc
-        fns = (fn_poly, fn_cap, fn_loose)
+        fns = (fn_poly, fn_cap, fn_loose, fn_loose_poly)
         _cache = (signature, fns, lib)
         return fns
 
@@ -162,7 +170,7 @@ def _unpack_segments(kinds, pts, seg_count, double_count):
         elif kind == _SEG_ARC:
             need = 9
         elif kind == _SEG_SMOOTH_BEZIER:
-            need = 18
+            need = 12
         else:
             raise NativeOffsetCornersError(f"unknown segment kind from native core: {kind}")
         if offset + need > double_count:
@@ -181,7 +189,7 @@ def _unpack_segments(kinds, pts, seg_count, double_count):
                 (vals[6], vals[7], vals[8]),
             ))
         else:
-            cps = tuple((vals[k * 3], vals[k * 3 + 1], vals[k * 3 + 2]) for k in range(6))
+            cps = tuple((vals[k * 3], vals[k * 3 + 1], vals[k * 3 + 2]) for k in range(4))
             out.append(("smooth_bezier", cps))
     if offset != double_count:
         raise NativeOffsetCornersError("trailing coordinate data returned from native core")
@@ -254,13 +262,56 @@ def offset_cap(p0, p1, outward_tangent, cap="Flat"):
     return segs[0]
 
 
-def offset_loose_points(points, normal, distance, closed=False):
-    """Offset NURBS control points along local in-plane offset normals in Rust."""
+def offset_loose_polyline(verts, normal, distance, closed=False):
+    """Offset each polyline segment independently in Rust (segments break at corners)."""
+    global _native_calls
+    dist = float(distance)
+    if not math.isfinite(dist) or abs(dist) <= 1e-15:
+        raise ValueError("offset distance must be finite and non-zero")
+    vert_count, vert_buf = _pack_points(verts)
+    norm_buf = _pack_vec3(normal, "normal")
+    fn_loose_poly = _binding()[3]
+
+    out_doubles = ctypes.c_size_t(0)
+    rc = fn_loose_poly(
+        vert_buf, vert_count, norm_buf, dist, 1 if closed else 0,
+        None, 0, ctypes.byref(out_doubles),
+    )
+    if rc != _ERR_SHORT:
+        raise ValueError(f"native loose polyline offset rejected input (status {rc})")
+    need_doubles = int(out_doubles.value)
+    if need_doubles == 0 or need_doubles % 6 != 0:
+        raise NativeOffsetCornersError("native loose polyline offset returned invalid sizing")
+    pts_buf = (ctypes.c_double * need_doubles)()
+    rc = fn_loose_poly(
+        vert_buf, vert_count, norm_buf, dist, 1 if closed else 0,
+        pts_buf, need_doubles, ctypes.byref(out_doubles),
+    )
+    if rc != _OK:
+        raise NativeOffsetCornersError(f"native loose polyline offset failed on fill pass ({rc})")
+    actual = int(out_doubles.value)
+    if actual != need_doubles:
+        raise NativeOffsetCornersError("native loose polyline offset returned mismatched length")
+    segs = []
+    for i in range(0, actual, 6):
+        vals = [float(pts_buf[i + k]) for k in range(6)]
+        if not all(math.isfinite(v) for v in vals):
+            raise NativeOffsetCornersError("non-finite coordinate returned from native core")
+        segs.append(("line", (vals[0], vals[1], vals[2]), (vals[3], vals[4], vals[5])))
+    _native_calls += 1
+    return segs
+
+
+def offset_loose_points(points, tangents, normal, distance, closed=False):
+    """Offset smooth NURBS control points along Greville edit-point offset normals in Rust."""
     global _native_calls
     dist = float(distance)
     if not math.isfinite(dist):
         raise ValueError("offset distance must be finite")
     count, pts_buf = _pack_points(points)
+    tan_count, tan_buf = _pack_points(tangents)
+    if tan_count != count:
+        raise ValueError("tangents length must match points length")
     norm_buf = _pack_vec3(normal, "normal")
     fn_loose = _binding()[2]
 
@@ -268,7 +319,7 @@ def offset_loose_points(points, normal, distance, closed=False):
     out_buf = (ctypes.c_double * need)()
     out_doubles = ctypes.c_size_t(0)
     rc = fn_loose(
-        pts_buf, count, norm_buf, dist, 1 if closed else 0,
+        pts_buf, tan_buf, count, norm_buf, dist, 1 if closed else 0,
         out_buf, need, ctypes.byref(out_doubles),
     )
     if rc != _OK:

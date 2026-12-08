@@ -659,7 +659,7 @@ def offset_curve(curve, distance, plane_normal=None, corner="Sharp", tolerance=1
         raise ValueError(res.warning or "the offset is degenerate")
     if not res.exact:
         if loose:
-            res.warning = (f"loose: control-point offset (degree and knots preserved; "
+            res.warning = (f"loose: edit-point offset (degree and knots preserved; "
                            f"measured max deviation {res.max_deviation:.2e})")
         else:
             res.warning = ("approx: a free-form curve has no exact offset curve; fitted to "
