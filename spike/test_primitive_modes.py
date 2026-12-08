@@ -103,6 +103,10 @@ class _IsolatedCommandsEnv:
                 self.model = _load_direct("narwhal3d.model", "narwhal3d/model.py")
                 _load_direct("narwhal3d.options", "narwhal3d/options.py")
                 self.commands = _load_direct("narwhal3d.commands", "narwhal3d/commands.py")
+                from narwhal3d import kernel as _kernel
+                from narwhal3d.kernel import occt_backend as _ob
+                self.kernel = _kernel
+                self.ob = _ob
                 return self
 
             # Build isolated stub environment for hosts without rhino3dm/Blender.
@@ -457,6 +461,37 @@ class TestPrimitiveModeCommands(unittest.TestCase):
                 break
         return cmd, ctx, msg, done
 
+    def _assert_exact_solid(
+        self, env, geom, expected_types, expected_volume, expected_bbox=None, tol=1e-9
+    ):
+        """Verify exact rhino3dm + OCCT solid, bbox, face types, volume, and recipe replay."""
+        recipe = env.kernel.recipe_of(geom)
+        self.assertTrue(recipe, "solid must carry a durable construction recipe")
+        if expected_bbox is not None:
+            bb = geom.GetBoundingBox()
+            got_bb = (bb.Min.X, bb.Min.Y, bb.Min.Z, bb.Max.X, bb.Max.Y, bb.Max.Z)
+            for got, exp in zip(got_bb, expected_bbox):
+                self.assertAlmostEqual(got, exp, places=5)
+        if env.ob.available():
+            master = env.kernel.master_of(geom)
+            self.assertIsNotNone(master)
+            self.assertTrue(env.ob.is_airtight(master))
+            self.assertEqual(env.ob.face_types(master), expected_types)
+            vol = env.ob.volume(master)
+            self.assertLess(abs(vol - expected_volume) / expected_volume, tol)
+            self.assertIsNone(env.kernel.honesty_problem(geom))
+            # Durable recipe replay (e.g. save/reload rehydration, including oriented spheres).
+            rebuilt = env.ob.from_recipe(recipe)
+            self.assertIsNotNone(rebuilt)
+            self.assertTrue(env.ob.is_airtight(rebuilt))
+            self.assertEqual(env.ob.face_types(rebuilt), expected_types)
+            rebuilt_vol = env.ob.volume(rebuilt)
+            self.assertLess(abs(rebuilt_vol - expected_volume) / expected_volume, tol)
+            if expected_bbox is not None:
+                lo, hi = env.ob.tight_bbox(rebuilt)
+                for got, exp in zip(tuple(lo) + tuple(hi), expected_bbox):
+                    self.assertAlmostEqual(got, exp, places=5)
+
     def test_default_modes_unchanged(self):
         with _IsolatedCommandsEnv() as env:
             _, ctx, msg, done = self._run(env, env.commands.SphereCmd, ["1,2,3", "4"])
@@ -465,16 +500,40 @@ class TestPrimitiveModeCommands(unittest.TestCase):
             self.assertEqual(len(ctx.undo_records), 1)
             if not env.using_real_r3:
                 self.assertEqual(env.recorded_calls[-1], ("sphere", (1.0, 2.0, 3.0), 4.0, None))
+            else:
+                self._assert_exact_solid(
+                    env,
+                    ctx.added[-1][1],
+                    {"SPHERE": 1},
+                    4.0 / 3.0 * math.pi * 4.0 ** 3,
+                    expected_bbox=(-3.0, -2.0, -1.0, 5.0, 6.0, 7.0),
+                )
 
             _, ctx, msg, done = self._run(env, env.commands.CylinderCmd, ["0,0,0", "2", "5"])
             self.assertTrue(done)
             self.assertIn("Created Cylinder", msg)
             self.assertEqual(len(ctx.undo_records), 1)
+            if env.using_real_r3:
+                self._assert_exact_solid(
+                    env,
+                    ctx.added[-1][1],
+                    {"CYLINDER": 1, "PLANE": 2},
+                    math.pi * 2.0 ** 2 * 5.0,
+                    expected_bbox=(-2.0, -2.0, 0.0, 2.0, 2.0, 5.0),
+                )
 
             _, ctx, msg, done = self._run(env, env.commands.ConeCmd, ["0,0,0", "3", "6"])
             self.assertTrue(done)
             self.assertIn("Created Cone", msg)
             self.assertEqual(len(ctx.undo_records), 1)
+            if env.using_real_r3:
+                self._assert_exact_solid(
+                    env,
+                    ctx.added[-1][1],
+                    {"CONE": 1, "PLANE": 1},
+                    math.pi * 3.0 ** 2 * 6.0 / 3.0,
+                    expected_bbox=(-3.0, -3.0, 0.0, 3.0, 3.0, 6.0),
+                )
 
     def test_2point_and_3point_all_three_primitives(self):
         with _IsolatedCommandsEnv() as env:
@@ -490,6 +549,14 @@ class TestPrimitiveModeCommands(unittest.TestCase):
                 self.assertEqual(kind, "sphere")
                 self.assertEqual(center, (3.0, 0.0, 0.0))
                 self.assertAlmostEqual(radius, 3.0, places=12)
+            else:
+                self._assert_exact_solid(
+                    env,
+                    ctx.added[-1][1],
+                    {"SPHERE": 1},
+                    4.0 / 3.0 * math.pi * 3.0 ** 3,
+                    expected_bbox=(0.0, -3.0, -3.0, 6.0, 3.0, 3.0),
+                )
 
             # Sphere 3Point
             _, ctx, msg, done = self._run(
@@ -503,6 +570,14 @@ class TestPrimitiveModeCommands(unittest.TestCase):
                 for g, e in zip(center, (0.0, 0.0, 0.0)):
                     self.assertAlmostEqual(g, e, places=12)
                 self.assertAlmostEqual(radius, 5.0, places=12)
+            else:
+                self._assert_exact_solid(
+                    env,
+                    ctx.added[-1][1],
+                    {"SPHERE": 1},
+                    4.0 / 3.0 * math.pi * 5.0 ** 3,
+                    expected_bbox=(-5.0, -5.0, -5.0, 5.0, 5.0, 5.0),
+                )
 
             # Cylinder 2Point in Front CPlane
             front_ctx = _FakeCtx(plane=env.cplane.WORLD_FRONT)
@@ -522,6 +597,14 @@ class TestPrimitiveModeCommands(unittest.TestCase):
                 self.assertAlmostEqual(radius, 2.0, places=12)
                 self.assertAlmostEqual(height, 10.0, places=12)
                 self.assertAlmostEqual(pl.zaxis[1], -1.0, places=12)
+            else:
+                self._assert_exact_solid(
+                    env,
+                    ctx.added[-1][1],
+                    {"CYLINDER": 1, "PLANE": 2},
+                    math.pi * 2.0 ** 2 * 10.0,
+                    expected_bbox=(0.0, -10.0, -2.0, 4.0, 0.0, 2.0),
+                )
 
             # Cone 3Point
             _, ctx, msg, done = self._run(
@@ -538,6 +621,14 @@ class TestPrimitiveModeCommands(unittest.TestCase):
                 self.assertAlmostEqual(radius, 3.0, places=12)
                 self.assertAlmostEqual(height, 9.0, places=12)
                 self.assertTrue(solid)
+            else:
+                self._assert_exact_solid(
+                    env,
+                    ctx.added[-1][1],
+                    {"CONE": 1, "PLANE": 1},
+                    math.pi * 3.0 ** 2 * 9.0 / 3.0,
+                    expected_bbox=(-3.0, -3.0, 0.0, 3.0, 3.0, 9.0),
+                )
 
     def test_vertical_cylinder_and_cone(self):
         with _IsolatedCommandsEnv() as env:
@@ -556,6 +647,14 @@ class TestPrimitiveModeCommands(unittest.TestCase):
                 # Base circle stands vertically (yaxis == world +Z, zaxis horizontal).
                 self.assertAlmostEqual(pl.yaxis[2], 1.0, places=12)
                 self.assertAlmostEqual(pl.zaxis[2], 0.0, places=12)
+            else:
+                self._assert_exact_solid(
+                    env,
+                    ctx.added[-1][1],
+                    {"CYLINDER": 1, "PLANE": 2},
+                    math.pi * 3.0 ** 2 * 8.0,
+                    expected_bbox=(-3.0, -8.0, -3.0, 3.0, 0.0, 3.0),
+                )
 
             # Locked radius typed before direction pick on Cone
             _, ctx, msg, done = self._run(
@@ -567,6 +666,14 @@ class TestPrimitiveModeCommands(unittest.TestCase):
                 _, _center, radius, height, _pl, _solid = env.recorded_calls[-1]
                 self.assertAlmostEqual(radius, 4.5, places=12)
                 self.assertAlmostEqual(height, 7.0, places=12)
+            else:
+                self._assert_exact_solid(
+                    env,
+                    ctx.added[-1][1],
+                    {"CONE": 1, "PLANE": 1},
+                    math.pi * 4.5 ** 2 * 7.0 / 3.0,
+                    expected_bbox=(-4.5, -7.0, -4.5, 4.5, 0.0, 4.5),
+                )
 
     def test_orientation_sphere(self):
         with _IsolatedCommandsEnv() as env:
@@ -585,6 +692,14 @@ class TestPrimitiveModeCommands(unittest.TestCase):
                 self.assertIsNotNone(pl)
                 self.assertAlmostEqual(pl.zaxis[1], 0.6, places=12)
                 self.assertAlmostEqual(pl.zaxis[2], 0.8, places=12)
+            else:
+                self._assert_exact_solid(
+                    env,
+                    ctx.added[-1][1],
+                    {"SPHERE": 1},
+                    4.0 / 3.0 * math.pi * 3.0 ** 3,
+                    expected_bbox=(-2.0, -1.0, 0.0, 4.0, 5.0, 6.0),
+                )
 
     def test_around_curve_all_three(self):
         with _IsolatedCommandsEnv() as env:
@@ -611,6 +726,14 @@ class TestPrimitiveModeCommands(unittest.TestCase):
                 self.assertAlmostEqual(radius, 2.5, places=12)
                 self.assertAlmostEqual(height, 6.0, places=12)
                 self.assertAlmostEqual(pl.zaxis[1], 1.0, places=12)
+            else:
+                self._assert_exact_solid(
+                    env,
+                    ctx.added[-1][1],
+                    {"CYLINDER": 1, "PLANE": 2},
+                    math.pi * 2.5 ** 2 * 6.0,
+                    expected_bbox=(-0.5, 4.0, -1.5, 4.5, 10.0, 3.5),
+                )
 
             ctx_s = _FakeCtx(plane=env.cplane.WORLD_TOP, objects={"Crv1": crv}, selected=["Crv1"])
             _, ctx_s, msg, done = self._run(
@@ -618,6 +741,14 @@ class TestPrimitiveModeCommands(unittest.TestCase):
             )
             self.assertTrue(done)
             self.assertIn("Created Sphere", msg)
+            if env.using_real_r3:
+                self._assert_exact_solid(
+                    env,
+                    ctx_s.added[-1][1],
+                    {"SPHERE": 1},
+                    4.0 / 3.0 * math.pi * 1.5 ** 3,
+                    expected_bbox=(0.5, 1.5, -0.5, 3.5, 4.5, 2.5),
+                )
 
             ctx_c = _FakeCtx(plane=env.cplane.WORLD_TOP, objects={"Crv1": crv}, selected=["Crv1"])
             _, ctx_c, msg, done = self._run(
@@ -625,6 +756,14 @@ class TestPrimitiveModeCommands(unittest.TestCase):
             )
             self.assertTrue(done)
             self.assertIn("Created Cone", msg)
+            if env.using_real_r3:
+                self._assert_exact_solid(
+                    env,
+                    ctx_c.added[-1][1],
+                    {"CONE": 1, "PLANE": 1},
+                    math.pi * 2.0 ** 2 * 5.0 / 3.0,
+                    expected_bbox=(0.0, 3.0, -1.0, 4.0, 8.0, 3.0),
+                )
 
     def test_fit_points_sphere_cylinder_cone(self):
         with _IsolatedCommandsEnv() as env:
@@ -654,6 +793,14 @@ class TestPrimitiveModeCommands(unittest.TestCase):
                 for g, e in zip(center, (0.0, 0.0, 0.0)):
                     self.assertAlmostEqual(g, e, places=11)
                 self.assertAlmostEqual(radius, 3.0, places=11)
+            else:
+                self._assert_exact_solid(
+                    env,
+                    ctx_s.added[-1][1],
+                    {"SPHERE": 1},
+                    4.0 / 3.0 * math.pi * 3.0 ** 3,
+                    expected_bbox=(-3.0, -3.0, -3.0, 3.0, 3.0, 3.0),
+                )
 
             circle_objs = {
                 "C1": mk_pt((4.0, 0.0, 0.0)),
@@ -678,6 +825,14 @@ class TestPrimitiveModeCommands(unittest.TestCase):
                     self.assertAlmostEqual(g, e, places=11)
                 self.assertAlmostEqual(radius, 4.0, places=11)
                 self.assertAlmostEqual(height, 7.0, places=12)
+            else:
+                self._assert_exact_solid(
+                    env,
+                    ctx_cyl.added[-1][1],
+                    {"CYLINDER": 1, "PLANE": 2},
+                    math.pi * 4.0 ** 2 * 7.0,
+                    expected_bbox=(-4.0, -4.0, 0.0, 4.0, 4.0, 7.0),
+                )
 
             ctx_cone = _FakeCtx(
                 plane=env.cplane.WORLD_TOP,
@@ -689,6 +844,80 @@ class TestPrimitiveModeCommands(unittest.TestCase):
             )
             self.assertTrue(done)
             self.assertIn("Created Cone", msg)
+            if env.using_real_r3:
+                self._assert_exact_solid(
+                    env,
+                    ctx_cone.added[-1][1],
+                    {"CONE": 1, "PLANE": 1},
+                    math.pi * 4.0 ** 2 * 9.0 / 3.0,
+                    expected_bbox=(-4.0, -4.0, 0.0, 4.0, 4.0, 9.0),
+                )
+
+    def test_fit_points_prompted_selection(self):
+        """Prompted (non-preselected) FitPoints by typing object names + Enter."""
+        with _IsolatedCommandsEnv() as env:
+            if env.using_real_r3:
+                import rhino3dm as r3
+                mk_pt = lambda p: r3.Point(r3.Point3d(*p))
+            else:
+                mk_pt = lambda p: types.SimpleNamespace(fit_points=[p])
+
+            sphere_objs = {
+                "P1": mk_pt((2.0, 0.0, 0.0)),
+                "P2": mk_pt((-2.0, 0.0, 0.0)),
+                "P3": mk_pt((0.0, 2.0, 0.0)),
+                "P4": mk_pt((0.0, 0.0, 2.0)),
+            }
+            ctx_s = _FakeCtx(plane=env.cplane.WORLD_TOP, objects=sphere_objs)
+            _, ctx_s, msg, done = self._run(
+                env,
+                env.commands.SphereCmd,
+                ["FitPoints", "P1", "P2", "P3", "P4", ""],
+                ctx=ctx_s,
+            )
+            self.assertTrue(done)
+            self.assertIn("Created Sphere", msg)
+            self.assertEqual(len(ctx_s.undo_records), 1)
+            if not env.using_real_r3:
+                _, center, radius, _ = env.recorded_calls[-1]
+                for g, e in zip(center, (0.0, 0.0, 0.0)):
+                    self.assertAlmostEqual(g, e, places=11)
+                self.assertAlmostEqual(radius, 2.0, places=11)
+            else:
+                self._assert_exact_solid(
+                    env,
+                    ctx_s.added[-1][1],
+                    {"SPHERE": 1},
+                    4.0 / 3.0 * math.pi * 2.0 ** 3,
+                    expected_bbox=(-2.0, -2.0, -2.0, 2.0, 2.0, 2.0),
+                )
+
+            circle_objs = {
+                "C1": mk_pt((3.0, 0.0, 0.0)),
+                "C2": mk_pt((0.0, 3.0, 0.0)),
+                "C3": mk_pt((-3.0, 0.0, 0.0)),
+            }
+            ctx_c = _FakeCtx(plane=env.cplane.WORLD_TOP, objects=circle_objs)
+            _, ctx_c, msg, done = self._run(
+                env,
+                env.commands.CylinderCmd,
+                ["FitPoints", "C1", "C2", "C3", "", "w0,0,4"],
+                ctx=ctx_c,
+            )
+            self.assertTrue(done)
+            self.assertIn("Created Cylinder", msg)
+            if not env.using_real_r3:
+                _, _center, radius, height, _pl = env.recorded_calls[-1]
+                self.assertAlmostEqual(radius, 3.0, places=11)
+                self.assertAlmostEqual(height, 4.0, places=12)
+            else:
+                self._assert_exact_solid(
+                    env,
+                    ctx_c.added[-1][1],
+                    {"CYLINDER": 1, "PLANE": 2},
+                    math.pi * 3.0 ** 2 * 4.0,
+                    expected_bbox=(-3.0, -3.0, 0.0, 3.0, 3.0, 4.0),
+                )
 
     def test_unbuilt_modes_and_degenerate_inputs_refuse_cleanly(self):
         with _IsolatedCommandsEnv() as env:
@@ -759,6 +988,13 @@ class TestPrimitiveModeCommands(unittest.TestCase):
                 _, _c, r, h, _pl = env.recorded_calls[-1]
                 self.assertAlmostEqual(r, 2.0, places=12)
                 self.assertAlmostEqual(h, 6.0, places=12)
+            else:
+                self._assert_exact_solid(
+                    env,
+                    ctx.added[-1][1],
+                    {"CYLINDER": 1, "PLANE": 2},
+                    math.pi * 2.0 ** 2 * 6.0,
+                )
 
             # 2. Refused mode switch keeps active mode unchanged.
             ctx2 = _FakeCtx(plane=env.cplane.WORLD_TOP)
@@ -788,6 +1024,14 @@ class TestPrimitiveModeCommands(unittest.TestCase):
                 _, _c, r, h, _pl = env.recorded_calls[-1]
                 self.assertAlmostEqual(r, 1.0, places=12)
                 self.assertAlmostEqual(h, 5.0, places=12)
+            else:
+                self._assert_exact_solid(
+                    env,
+                    ctx3.added[-1][1],
+                    {"CYLINDER": 1, "PLANE": 2},
+                    math.pi * 1.0 ** 2 * 5.0,
+                    expected_bbox=(-1.0, -1.0, 0.0, 1.0, 1.0, 5.0),
+                )
 
             # 4. FitPoints Cylinder solves base before height prompt so location w0,0,5 works,
             #    and does not pollute default sticky radius history.
@@ -813,6 +1057,14 @@ class TestPrimitiveModeCommands(unittest.TestCase):
                 _, _c, r, h, _pl = env.recorded_calls[-1]
                 self.assertAlmostEqual(r, 2.0, places=12)
                 self.assertAlmostEqual(h, 5.0, places=12)
+            else:
+                self._assert_exact_solid(
+                    env,
+                    ctx4.added[-1][1],
+                    {"CYLINDER": 1, "PLANE": 2},
+                    math.pi * 2.0 ** 2 * 5.0,
+                    expected_bbox=(-2.0, -2.0, 0.0, 2.0, 2.0, 5.0),
+                )
 
             # 5. AroundCurve uses rail tangent for axis_constraint and keeps cached frame.
             if not env.using_real_r3:
