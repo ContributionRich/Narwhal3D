@@ -626,7 +626,7 @@ class RevolveExactKernelTests(unittest.TestCase):
     def test_closed_profile_solid_recipe_delete_input_and_single_undo(self):
         ctx = self._new_ctx()
         rect = self.bridge.make_polyline(
-            [(1, 0, 0), (3, 0, 0), (3, 0, 5), (1, 0, 5), (1, 0, 0)]
+            [(1, 0, 0), (3, 0, 0), (3, 0, 5), (1, 0, 5), (1, 0, 0)], degree=1
         )
         ctx.model.add_object(rect, "RingProf", 0)
         cmd, msg, done = self._drive(

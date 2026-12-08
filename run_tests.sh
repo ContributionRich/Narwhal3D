@@ -530,7 +530,6 @@ PURE_SUITES=(
     spike/test_solid_previews.py
     spike/test_t117.py
     spike/test_research13_commands.py
-    spike/test_revolve_options.py
     spike/test_what.py
     spike/test_curve_tools.py
     spike/test_insertknot.py
@@ -780,6 +779,7 @@ BLENDER_SUITES=(
     spike/test_bug102_live.py
     spike/test_control_point_osnap.py
     spike/test_sweep.py
+    spike/test_revolve_options.py
     spike/test_loft.py
     spike/test_interpolate.py
     spike/test_length_cmd.py
