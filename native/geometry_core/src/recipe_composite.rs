@@ -3,7 +3,7 @@
 //! `extrusion`, and `native_master` wrapper types. Mirrors `occt_backend.from_recipe` and
 //! `surfacing_backend.replay` / `replay_freeform`.
 
-use crate::recipe::{native_master_bytes, refuse, Refusal, Replay};
+use crate::recipe::{check_recipe_keys, native_master_bytes, refuse, Refusal, Replay};
 use crate::recipe_profiles::{push_curve, truthy, vec3};
 use serde_json::{Map, Value};
 use std::ffi::c_void;
@@ -160,6 +160,15 @@ fn eval_cap(
     let built = operand(a);
     replay.2.set(replay.2.get() - 1);
     built?;
+    if !recipe.contains_key("version")
+        && ["source", "result"].iter().any(|k| recipe.contains_key(*k))
+    {
+        // A historical cap is rebuilt from `a` alone; a snapshot without the version that
+        // binds it would be silently ignored.
+        return Err(refuse(
+            "the \"cap\" recipe carries a 'source'/'result' snapshot but no 'version'; refused rather than closed without its binding",
+        ));
+    }
     let source = top_bytes(replay, "cap")?;
     let result = if recipe.contains_key("version") {
         let versioned = recipe.get("version").and_then(Value::as_i64) == Some(1)
@@ -173,6 +182,8 @@ fn eval_cap(
         if !versioned || !recipe.contains_key("tolerance") {
             return Err(refuse("unsupported/incomplete exact Cap recipe"));
         }
+        check_recipe_keys("native_master", snapshot)?;
+        check_recipe_keys("native_master", frozen)?;
         let tolerance = finite(recipe.get("tolerance"), "the Cap tolerance")?;
         let result = native_master_bytes(frozen)?;
         let snapshot = native_master_bytes(snapshot)?;
@@ -223,6 +234,7 @@ fn eval_join(
             "unsupported/malformed exact Join recipe version/tree/snapshot",
         ));
     };
+    check_recipe_keys("native_master", frozen)?;
     for item in operands {
         operand(item)?;
     }

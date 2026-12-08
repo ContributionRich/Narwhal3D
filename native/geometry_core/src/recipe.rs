@@ -103,6 +103,339 @@ pub(crate) fn refuse(detail: impl Into<String>) -> Refusal {
     }
 }
 
+/// The JSON type a recipe key must carry. Python producers wrote these with `float()`,
+/// `int()`, `bool()`, `str()`, lists and dicts; each variant accepts exactly the forms the
+/// replay below reads and every historical save holds (see `RECIPE_SCHEMAS`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyType {
+    /// A finite JSON number.
+    Number,
+    /// A finite JSON number or null.
+    NumberOrNull,
+    /// A JSON integer (recipe format versions).
+    Integer,
+    /// A Python-truthy option flag as written: a bool, or a number (historical `solid: 0`).
+    Flag,
+    /// true, false or null (null = the default).
+    BoolOrNull,
+    /// The extrusion draft angle in degrees: a number, a bool (true = 1 degree) or null.
+    Draft,
+    Str,
+    StrOrNull,
+    List,
+    ListOrNull,
+    /// A JSON object: a nested operand recipe, a serialized curve or a data record.
+    Dict,
+}
+
+impl KeyType {
+    fn accepts(self, value: &Value) -> bool {
+        let finite = |v: &Value| v.as_f64().is_some_and(f64::is_finite);
+        match self {
+            KeyType::Number => finite(value),
+            KeyType::NumberOrNull => value.is_null() || finite(value),
+            KeyType::Integer => value.is_i64() || value.is_u64(),
+            KeyType::Flag => value.is_boolean() || finite(value),
+            KeyType::BoolOrNull => value.is_boolean() || value.is_null(),
+            KeyType::Draft => value.is_boolean() || value.is_null() || finite(value),
+            KeyType::Str => value.is_string(),
+            KeyType::StrOrNull => value.is_string() || value.is_null(),
+            KeyType::List => value.is_array(),
+            KeyType::ListOrNull => value.is_array() || value.is_null(),
+            KeyType::Dict => value.is_object(),
+        }
+    }
+
+    fn expectation(self) -> &'static str {
+        match self {
+            KeyType::Number => "is not a finite number",
+            KeyType::NumberOrNull => "must be a finite number or null",
+            KeyType::Integer => "must be an integer",
+            KeyType::Flag => "must be true or false",
+            KeyType::BoolOrNull => "must be true or false",
+            KeyType::Draft => "must be a draft angle in degrees",
+            KeyType::Str => "must be a string",
+            KeyType::StrOrNull => "must be a string or null",
+            KeyType::List => "must be a list",
+            KeyType::ListOrNull => "must be a list or null",
+            KeyType::Dict => "must be a dict",
+        }
+    }
+}
+
+/// One accepted recipe key. `required` documents the keys the kind's replay cannot run
+/// without; the kind's own parser refuses their absence (with its own message).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct KeySpec {
+    pub key: &'static str,
+    pub ty: KeyType,
+    pub required: bool,
+}
+
+const fn req(key: &'static str, ty: KeyType) -> KeySpec {
+    KeySpec {
+        key,
+        ty,
+        required: true,
+    }
+}
+
+const fn opt(key: &'static str, ty: KeyType) -> KeySpec {
+    KeySpec {
+        key,
+        ty,
+        required: false,
+    }
+}
+
+use KeyType::{
+    BoolOrNull, Dict, Draft, Flag, Integer, List, ListOrNull, Number, NumberOrNull, Str, StrOrNull,
+};
+
+/// Every key each native kind accepts, besides `kind` and the universal optional `xform`
+/// (a 16-number list or null). MEASURED (2026-12-08) against every producer on main
+/// (`bridge.py`, `sweep.py`, `surfacing_backend.py`, `cap_worker.py`, `occt_backend.py`),
+/// the 107 retired-Python goldens and the family case files: every key any of them writes
+/// is listed. Anything else is REFUSED BY NAME -- a key replay does not understand would
+/// otherwise be silently ignored and a different solid rebuilt after save/reload.
+pub(crate) const RECIPE_SCHEMAS: &[(&str, &[KeySpec])] = &[
+    (
+        "boolean",
+        &[
+            req("op", Str),
+            req("a", Dict),
+            req("b", Dict),
+            opt("merge_coplanar", BoolOrNull),
+        ],
+    ),
+    (
+        "box",
+        &[req("dx", Number), req("dy", Number), req("dz", Number)],
+    ),
+    ("brep_data", &[req("data", Dict), opt("tolerance", Number)]),
+    (
+        "cap",
+        &[
+            req("a", Dict),
+            // Versioned (exact snapshot-bound) caps; historical caps carry only `a`.
+            opt("version", Integer),
+            opt("tolerance", Number),
+            opt("source", Dict),
+            opt("result", Dict),
+        ],
+    ),
+    ("chamfer", BEVEL_KEYS),
+    ("cone", &[req("radius", Number), req("height", Number)]),
+    ("cylinder", &[req("radius", Number), req("height", Number)]),
+    ("edge_surface", &[req("curves", List)]),
+    (
+        "extrusion",
+        &[
+            req("profile", Dict),
+            req("dir", List),
+            opt("both", Flag),
+            opt("solid", Flag),
+            opt("draft", Draft),
+            opt("corners", Str),
+            opt("flip", Flag),
+        ],
+    ),
+    ("face", &[req("a", Dict), req("index", Number)]),
+    ("fillet", BEVEL_KEYS),
+    (
+        "join_exact",
+        &[
+            req("version", Integer),
+            req("operands", List),
+            req("tolerance", Number),
+            req("result", Dict),
+        ],
+    ),
+    (
+        "local_move",
+        &[
+            req("a", Dict),
+            req("component", Str),
+            req("index", Number),
+            req("vector", List),
+            req("target", Dict),
+        ],
+    ),
+    (
+        "native_master",
+        &[
+            req("data", Str),
+            opt("encoding", Str),
+            opt("wrapper_type", StrOrNull),
+        ],
+    ),
+    (
+        "pipe",
+        &[
+            req("rail", Dict),
+            req("radius", Number),
+            opt("end_radius", NumberOrNull),
+            opt("blend", StrOrNull),
+        ],
+    ),
+    ("planar_face", &[req("loops", List)]),
+    (
+        "polyhedron",
+        &[req("vertices", List), req("faces", List), opt("open", Flag)],
+    ),
+    (
+        "prism",
+        &[
+            req("a", Dict),
+            req("dir", List),
+            opt("both", Flag),
+            opt("solid", Flag),
+        ],
+    ),
+    (
+        "revolve",
+        &[
+            req("profile", Dict),
+            req("origin", List),
+            req("axis", List),
+            req("angle", Number),
+        ],
+    ),
+    (
+        "shell",
+        &[
+            req("a", Dict),
+            req("remove", List),
+            req("thickness", Number),
+        ],
+    ),
+    ("sphere", &[req("radius", Number)]),
+    (
+        "split_piece",
+        &[req("a", Dict), req("curves", List), req("signature", Dict)],
+    ),
+    (
+        "sweep1",
+        &[
+            req("rail", Dict),
+            req("section", Dict),
+            opt("binormal", ListOrNull),
+        ],
+    ),
+    (
+        "sweep1_freeform_approx",
+        &[
+            req("version", Integer),
+            req("rail", Dict),
+            req("sections", List),
+            req("parameters", List),
+            req("reverse", ListOrNull),
+            req("tolerance", Number),
+            // Construction provenance (source ids/hashes); recorded, never geometry.
+            opt("source_provenance", Dict),
+        ],
+    ),
+    (
+        "sweep1_parallel",
+        &[
+            req("version", Integer),
+            req("rail", Dict),
+            req("sections", List),
+            req("parameters", List),
+            req("axis", List),
+            req("across", List),
+            req("reverse", ListOrNull),
+            req("tolerance", Number),
+        ],
+    ),
+    ("thick_surface", &[req("a", Dict), req("distance", Number)]),
+    ("torus", &[req("major", Number), req("minor", Number)]),
+    (
+        "truncated_cone",
+        &[
+            req("radius", Number),
+            req("top", Number),
+            req("height", Number),
+        ],
+    ),
+    (
+        "tube",
+        &[
+            req("outer", Number),
+            req("inner", Number),
+            req("height", Number),
+        ],
+    ),
+];
+
+const BEVEL_KEYS: &[KeySpec] = &[
+    req("a", Dict),
+    req("size", Number),
+    opt("edges", ListOrNull),
+    opt("edge_targets", ListOrNull),
+    opt("edge_radii", ListOrNull),
+    opt("edge_endpoints", ListOrNull),
+];
+
+pub(crate) fn schema(kind: &str) -> Option<&'static [KeySpec]> {
+    RECIPE_SCHEMAS
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map(|(_, keys)| *keys)
+}
+
+/// Refuse, by kind and key name, any key `kind` does not accept or any accepted key of the
+/// wrong JSON type. Kinds without a schema are refused elsewhere (not native yet).
+pub(crate) fn check_recipe_keys(kind: &str, recipe: &Map<String, Value>) -> Result<(), Refusal> {
+    let Some(keys) = schema(kind) else {
+        return Ok(());
+    };
+    for (key, value) in recipe {
+        let ty = match key.as_str() {
+            "kind" => continue,
+            "xform" => ListOrNull,
+            _ => match keys.iter().find(|s| s.key == key) {
+                Some(spec) => spec.ty,
+                None => {
+                    let listed = |required: bool, base: &'static str| {
+                        std::iter::once(base)
+                            .filter(|b| !b.is_empty())
+                            .chain(
+                                keys.iter()
+                                    .filter(|s| s.required == required)
+                                    .map(|s| s.key),
+                            )
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    };
+                    return Err(refuse(format!(
+                        "recipe kind {kind:?} has unsupported key '{key}'; the {kind:?} recipe accepts only required ({}) and optional ({}). Refused rather than ignored, which would rebuild a different solid",
+                        listed(true, "kind"),
+                        listed(false, "xform")
+                    )));
+                }
+            },
+        };
+        if !ty.accepts(value) {
+            return Err(refuse(format!(
+                "the {kind:?} recipe's '{key}' {} (got {})",
+                ty.expectation(),
+                shown(value)
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// A JSON value for a refusal message, cut short so a misplaced payload cannot flood it.
+fn shown(value: &Value) -> String {
+    let text = value.to_string();
+    match text.char_indices().nth(60) {
+        Some((cut, _)) => format!("{}...", &text[..cut]),
+        None => text,
+    }
+}
+
 /// A native replay context. `.1`: the caller runs inside a memory/time supervisor
 /// (`REPLAY_FLAG_SUPERVISED`), which untrusted Cap decode/closure requires.
 pub(crate) struct Replay(
@@ -336,6 +669,7 @@ fn eval(replay: &Replay, value: &Value, depth: usize) -> Result<(), Refusal> {
             )))
         }
     };
+    check_recipe_keys(kind, recipe)?;
     let n = |key: &str| number(recipe, kind, key);
     match kind {
         "box" => replay.primitive(kind, 1, &[n("dx")?, n("dy")?, n("dz")?])?,
@@ -741,6 +1075,198 @@ mod tests {
             );
         }
         assert!(refusal(&json).detail.contains("nested deeper than 64"));
+    }
+
+    /// A value of exactly the type `ty` declares (the replay never reads it: these tests
+    /// exercise the key gate only, which runs before any kind-specific parsing).
+    fn sample(ty: KeyType) -> Value {
+        match ty {
+            KeyType::Number | KeyType::NumberOrNull => Value::from(1.5),
+            KeyType::Integer => Value::from(1),
+            KeyType::Flag | KeyType::BoolOrNull | KeyType::Draft => Value::Bool(true),
+            KeyType::Str | KeyType::StrOrNull => Value::from("x"),
+            KeyType::List | KeyType::ListOrNull => Value::Array(vec![]),
+            KeyType::Dict => Value::Object(Map::new()),
+        }
+    }
+
+    /// A value of the wrong type for `ty`.
+    fn wrong(ty: KeyType) -> Value {
+        match ty {
+            KeyType::Str | KeyType::StrOrNull | KeyType::List | KeyType::ListOrNull => {
+                Value::from(7)
+            }
+            KeyType::Dict => Value::from("not a dict"),
+            KeyType::Integer => Value::from(1.5),
+            _ => Value::from("seven"),
+        }
+    }
+
+    fn full(kind: &str) -> Map<String, Value> {
+        let mut map = Map::new();
+        map.insert("kind".into(), Value::from(kind));
+        map.insert("xform".into(), Value::Null);
+        for spec in schema(kind).unwrap() {
+            map.insert(spec.key.into(), sample(spec.ty));
+        }
+        map
+    }
+
+    #[test]
+    fn every_native_kind_declares_its_keys() {
+        let declared: Vec<&str> = RECIPE_SCHEMAS.iter().map(|(k, _)| *k).collect();
+        assert_eq!(
+            declared, NATIVE_KINDS,
+            "schema table and NATIVE_KINDS diverge"
+        );
+        for (kind, keys) in RECIPE_SCHEMAS {
+            for (i, spec) in keys.iter().enumerate() {
+                assert!(
+                    !["kind", "xform"].contains(&spec.key)
+                        && keys[..i].iter().all(|s| s.key != spec.key),
+                    "{kind}: duplicate or reserved key {}",
+                    spec.key
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_declared_key_is_accepted_and_its_type_enforced() {
+        for (kind, keys) in RECIPE_SCHEMAS {
+            check_recipe_keys(kind, &full(kind)).unwrap_or_else(|r| panic!("{kind}: {r:?}"));
+            for spec in *keys {
+                let mut map = full(kind);
+                map.insert(spec.key.into(), wrong(spec.ty));
+                let r = check_recipe_keys(kind, &map).expect_err(spec.key);
+                assert_eq!(r.code, ERROR_RECIPE_REFUSED);
+                let name = format!("the {kind:?} recipe's '{}'", spec.key);
+                assert!(
+                    r.detail.contains(&name),
+                    "{kind}/{}: {}",
+                    spec.key,
+                    r.detail
+                );
+                if !spec.required {
+                    // An optional key may be left out entirely.
+                    let mut map = full(kind);
+                    map.remove(spec.key);
+                    check_recipe_keys(kind, &map).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_key_is_refused_by_name_for_every_kind() {
+        for (kind, _) in RECIPE_SCHEMAS {
+            let mut map = full(kind);
+            map.insert("zz_future_option".into(), Value::Bool(true));
+            let r = check_recipe_keys(kind, &map).expect_err(kind);
+            assert_eq!(r.code, ERROR_RECIPE_REFUSED);
+            let name = format!("recipe kind {kind:?} has unsupported key 'zz_future_option'");
+            assert!(r.detail.contains(&name), "{}", r.detail);
+        }
+    }
+
+    #[test]
+    fn options_from_other_producers_are_refused_through_replay() {
+        // Keys newer/other producers record but native replay does not implement: each
+        // used to be silently ignored and rebuilt a DIFFERENT solid after reload.
+        let rail = r#"{"ctype":"line","a":[0,0,0],"b":[0,0,10]}"#;
+        let square =
+            r#"[[{"ctype":"polyline","points":[[0,0,0],[1,0,0],[1,1,0],[0,1,0],[0,0,0]]}]]"#;
+        let face = format!(r#"{{"kind":"planar_face","loops":{square}}}"#);
+        for (json, kind, key) in [
+            (
+                format!(r#"{{"kind":"pipe","rail":{rail},"radius":1,"cap":"Round"}}"#),
+                "pipe",
+                "cap",
+            ),
+            (
+                format!(r#"{{"kind":"pipe","rail":{rail},"radius":2,"inner_radius":1}}"#),
+                "pipe",
+                "inner_radius",
+            ),
+            (
+                format!(
+                    r#"{{"kind":"pipe","rail":{rail},"radius":2,"end_radius":3,"inner_end_radius":1}}"#
+                ),
+                "pipe",
+                "inner_end_radius",
+            ),
+            (
+                format!(r#"{{"kind":"prism","a":{face},"dir":[0,0,1],"split_at_tangents":true}}"#),
+                "prism",
+                "split_at_tangents",
+            ),
+            (
+                format!(
+                    r#"{{"kind":"sweep1","rail":{rail},"section":{rail},"binormal":null,"closed":true}}"#
+                ),
+                "sweep1",
+                "closed",
+            ),
+            (
+                format!(r#"{{"kind":"planar_face","loops":{square},"shrink":true}}"#),
+                "planar_face",
+                "shrink",
+            ),
+            (
+                format!(
+                    r#"{{"kind":"split_piece","a":{face},"curves":[],"signature":{{}},"shrink":true}}"#
+                ),
+                "split_piece",
+                "shrink",
+            ),
+            // Nested operands are checked too, at any depth.
+            (
+                format!(
+                    r#"{{"kind":"boolean","op":"UNION","a":{BOX},"b":{{"kind":"fillet","size":0.1,"a":{{"kind":"box","dx":1,"dy":1,"dz":1,"rounded":true}}}}}}"#
+                ),
+                "box",
+                "rounded",
+            ),
+        ] {
+            let r = refusal(&json);
+            assert_eq!(r.code, ERROR_RECIPE_REFUSED, "{json}");
+            let name = format!("recipe kind {kind:?} has unsupported key '{key}'");
+            assert!(r.detail.contains(&name), "{json}: {}", r.detail);
+        }
+        let r = refusal(&format!(
+            r#"{{"kind":"pipe","rail":{rail},"radius":1,"cap":"Round"}}"#
+        ));
+        assert!(
+            r.detail.contains(
+                "accepts only required (kind, rail, radius) and optional (xform, end_radius, blend)"
+            ),
+            "{}",
+            r.detail
+        );
+        // The same planar face without the unknown key does replay.
+        replay_recipe(face.as_bytes(), 0).expect("plain planar face replays");
+    }
+
+    #[test]
+    fn frozen_cap_and_join_snapshots_are_checked_and_bound() {
+        // A frozen snapshot with an unknown key, and a snapshot with no binding version.
+        let master = |extra: &str| {
+            format!(r#"{{"kind":"native_master","encoding":"OCCT BinTools","data":"AAAA"{extra}}}"#)
+        };
+        let join = format!(
+            r#"{{"kind":"join_exact","version":1,"tolerance":0.001,"operands":[{BOX},{BOX}],"result":{}}}"#,
+            master(r#","units":"mm""#)
+        );
+        let r = refusal(&join);
+        assert!(
+            r.detail
+                .contains("recipe kind \"native_master\" has unsupported key 'units'"),
+            "{}",
+            r.detail
+        );
+        let cap = format!(r#"{{"kind":"cap","a":{BOX},"result":{}}}"#, master(""));
+        let r = replay_recipe(cap.as_bytes(), REPLAY_FLAG_SUPERVISED).expect_err("unbound cap");
+        assert!(r.detail.contains("no 'version'"), "{}", r.detail);
     }
 
     #[test]
