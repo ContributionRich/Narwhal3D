@@ -3,14 +3,15 @@
 
 Tests:
 1. Direct Rust C ABI parity and refusal tests via ``narwhal3d/native_cplane_ops.py``
-   against the compiled ``narwhal_pure_core`` library (``3Point``, ``Rotate``,
-   ``Curve``, ``Surface``, ``Through``, ``from_xz``, missing-library refusal, and
-   degenerate/non-finite input refusals).
-2. Bounded per-viewport ``CPlaneHistory`` unit tests in ``narwhal3d/cplane.py``.
-3. End-to-end ``CPlaneCmd`` command-flow tests (using real ``rhino3dm`` when
-   installed, or cleanly isolated mock ``rhino3dm``/submodules on platforms
-   without ``rhino3dm`` that restore ``sys.modules`` and ``narwhal3d`` package
-   attributes completely on exit).
+   against the compiled ``narwhal_pure_core`` library (``3Point``, two-point ``Rotate``
+   with typed angle and two reference points, ``Curve``, ``Surface``, ``Through``,
+   ``from_xz``, missing-library refusal, degenerate/non-finite input refusals, and
+   Rust-owned bounded per-viewport ``CPlaneHistory``).
+2. Located-face ``occt_backend.nearest_face_frame`` regression test (verifying
+   ``BRep_Tool.Surface_s(face)`` is not double-transformed by ``face.Location()``).
+3. End-to-end ``CPlaneCmd`` command-flow tests running all checks unconditionally on
+   both the real ``rhino3dm``/OCCT environment and the isolated mock path (restoring
+   ``sys.modules`` and ``narwhal3d`` package attributes completely on exit).
 """
 from __future__ import annotations
 
@@ -56,6 +57,11 @@ def _cross(a, b):
         a[2] * b[0] - a[0] * b[2],
         a[0] * b[1] - a[1] * b[0],
     )
+
+
+def _unit(v):
+    n = math.sqrt(_dot(v, v))
+    return (v[0] / n, v[1] / n, v[2] / n)
 
 
 def _is_orthonormal(plane, tol=1e-9):
@@ -142,7 +148,7 @@ def _isolated_narwhal_modules():
 
 
 def _run_native_and_history_tests():
-    print("-- Native pure_core DLL parity & refusal tests --")
+    print("-- Native pure_core DLL parity & Rust history tests --")
     with _isolated_narwhal_modules() as (_pkg, cplane, native_ops):
         native_ops.reload_binding()
 
@@ -175,36 +181,46 @@ def _run_native_and_history_tests():
                 raised = True
             check(raised, f"DLL 3Point refuses {label}")
 
-        # 2. Rotate parity around X, Y, Z & invalid axis refusal
-        rz = native_ops.cplane_rotate(cplane.WORLD_TOP, "Z", 90.0)
+        # 2. Rotate parity around two-point axis (typed angle, offset axis, two ref points)
+        rz = native_ops.cplane_rotate_axis(cplane.WORLD_TOP, (0, 0, 0), (0, 0, 5), 90.0)
         check(
             _is_orthonormal(rz)
             and _vec_close(rz.origin, (0.0, 0.0, 0.0))
             and _vec_close(rz.xaxis, (0.0, 1.0, 0.0))
             and _vec_close(rz.yaxis, (-1.0, 0.0, 0.0)),
-            "DLL Rotate Z +90 turns World Top X->Y, Y->-X",
+            "DLL Rotate about two-point Z axis +90 turns World Top X->Y, Y->-X",
         )
-        rx = native_ops.cplane_rotate(cplane.WORLD_TOP, "x", 90.0)
+        r_off = native_ops.cplane_rotate_axis(cplane.WORLD_TOP, (10, 0, 0), (10, 0, 1), 90.0)
         check(
-            _is_orthonormal(rx)
-            and _vec_close(rx.xaxis, (1.0, 0.0, 0.0))
-            and _vec_close(rx.yaxis, (0.0, 0.0, 1.0))
-            and _vec_close(rx.zaxis, (0.0, -1.0, 0.0)),
-            "DLL Rotate X +90 matches World Front",
+            _is_orthonormal(r_off)
+            and _vec_close(r_off.origin, (10.0, -10.0, 0.0))
+            and _vec_close(r_off.xaxis, (0.0, 1.0, 0.0)),
+            "DLL Rotate about offset two-point axis rigidly rotates CPlane origin",
         )
-        ry = native_ops.cplane_rotate(cplane.WORLD_TOP, "Y", -90.0)
+        r_ref = native_ops.cplane_rotate_axis_ref(
+            cplane.WORLD_TOP, (0, 0, 0), (2, 0, 0), (0, 1, 0), (0, 0, 1)
+        )
         check(
-            _is_orthonormal(ry)
-            and _vec_close(ry.xaxis, (0.0, 0.0, 1.0))
-            and _vec_close(ry.yaxis, (0.0, 1.0, 0.0)),
-            "DLL Rotate Y -90 turns X->+Z",
+            _is_orthonormal(r_ref)
+            and _vec_close(r_ref.xaxis, (1.0, 0.0, 0.0))
+            and _vec_close(r_ref.yaxis, (0.0, 0.0, 1.0))
+            and _vec_close(r_ref.zaxis, (0.0, -1.0, 0.0)),
+            "DLL Rotate with two reference points about +X matches World Front",
         )
         bad_axis = False
         try:
-            native_ops.cplane_rotate(cplane.WORLD_TOP, "W", 45.0)
+            native_ops.cplane_rotate_axis(cplane.WORLD_TOP, (1, 2, 3), (1, 2, 3), 45.0)
         except ValueError:
             bad_axis = True
-        check(bad_axis, "DLL Rotate refuses unknown axis 'W'")
+        check(bad_axis, "DLL Rotate refuses coincident axis start/end points")
+        bad_ref = False
+        try:
+            native_ops.cplane_rotate_axis_ref(
+                cplane.WORLD_TOP, (0, 0, 0), (0, 0, 1), (0, 0, 5), (1, 0, 0)
+            )
+        except ValueError:
+            bad_ref = True
+        check(bad_ref, "DLL Rotate refuses reference point lying on the rotation axis")
 
         # 3. Curve perpendicular frame
         c_perp = native_ops.cplane_curve_perp((3, 4, 5), (1, 0, 0), hint_x=(1, 0, 0))
@@ -270,7 +286,7 @@ def _run_native_and_history_tests():
             th_ovf = True
         check(th_ovf, "DLL Through refuses overflowing coordinate offsets cleanly")
 
-        # 6. Missing library refuses explicitly with no Python fallback
+        # 6. Missing library refuses explicitly with no Python fallback (frame ops & history)
         saved_env = os.environ.get("NARWHAL_PURE_CORE")
         try:
             os.environ["NARWHAL_PURE_CORE"] = str(ROOT / "native/pure_core/nonexistent_lib.dll")
@@ -284,6 +300,15 @@ def _run_native_and_history_tests():
                 missing_err is not None and "narwhal_pure_core" in missing_err,
                 "Missing native library raises RuntimeError without Python fallback",
             )
+            missing_hist = False
+            try:
+                cplane.CPlaneHistory(max_entries=4)
+            except RuntimeError:
+                missing_hist = True
+            check(
+                missing_hist,
+                "Missing native library refuses CPlaneHistory without Python fallback",
+            )
         finally:
             if saved_env is None:
                 os.environ.pop("NARWHAL_PURE_CORE", None)
@@ -291,7 +316,7 @@ def _run_native_and_history_tests():
                 os.environ["NARWHAL_PURE_CORE"] = saved_env
             native_ops.reload_binding()
 
-        # 7. Bounded per-viewport CPlaneHistory
+        # 7. Rust-owned bounded per-viewport CPlaneHistory
         hist = cplane.CPlaneHistory(max_entries=3)
         p0 = cplane.WORLD_TOP
         p1 = cplane.WORLD_FRONT
@@ -299,7 +324,7 @@ def _run_native_and_history_tests():
         p3 = cplane.CPlane((1, 2, 3), (1, 0, 0), (0, 1, 0))
         p4 = cplane.CPlane((4, 5, 6), (1, 0, 0), (0, 1, 0))
         hist.record("vpA", p0, p0)  # no-op ignored
-        check(not hist.can_undo("vpA"), "CPlaneHistory ignores identical plane transitions")
+        check(not hist.can_undo("vpA"), "Rust CPlaneHistory ignores identical plane transitions")
         hist.record("vpA", p0, p1)
         hist.record("vpA", p1, p2)
         hist.record("vpA", p2, p3)
@@ -313,14 +338,230 @@ def _run_native_and_history_tests():
         check(
             u1 == p3 and u2 == p2 and u3 == p1 and u4 is None and r1 == p2
             and hist.can_undo("vpB") and not hist.can_redo("vpB"),
-            "CPlaneHistory enforces bound, undo/redo sequence, and per-viewport isolation",
+            "Rust CPlaneHistory enforces bound, undo/redo sequence, and per-viewport isolation",
         )
+        hist.clear("vpB")
+        check(
+            not hist.can_undo("vpB") and hist.can_undo("vpA"),
+            "Rust CPlaneHistory clear(vp) clears only the targeted viewport",
+        )
+        hist.close()
+
+
+def _run_located_face_test():
+    print("-- Located-face occt_backend.nearest_face_frame regression test --")
+    saved_modules = dict(sys.modules)
+    existing_pkg = sys.modules.get("narwhal3d")
+    saved_pkg_attrs = dict(existing_pkg.__dict__) if existing_pkg is not None else None
+    try:
+        try:
+            import OCP  # noqa: F401
+            has_ocp = True
+        except ModuleNotFoundError:
+            has_ocp = False
+
+        if has_ocp:
+            from narwhal3d.kernel import occt_backend as occt
+            from OCP.TopLoc import TopLoc_Location
+            from OCP.gp import gp_Trsf, gp_Vec
+
+            cyl = occt.make_cylinder(2.0, 5.0)
+            trsf = gp_Trsf()
+            trsf.SetTranslation(gp_Vec(100.0, 0.0, 0.0))
+            moved = cyl.Moved(TopLoc_Location(trsf))
+            res = occt.nearest_face_frame(moved, (105.0, 0.0, 2.5))
+            check(res is not None, "Located cylinder nearest_face_frame returns a frame")
+            if res is not None:
+                foot, _du, _dv, normal = res
+                n_hat = _unit(normal)
+                check(
+                    _vec_close(foot, (102.0, 0.0, 2.5), tol=1e-6)
+                    and _vec_close(n_hat, (1.0, 0.0, 0.0), tol=1e-6),
+                    f"Located cylinder (+100 X) pick (105,0,2.5) -> foot (102,0,2.5), normal +X (got {foot}, {n_hat})",
+                )
+            return
+
+        # Mock OCP verifying `BRep_Tool.Surface_s(face)` is NOT double-transformed.
+        class _GpPnt:
+            def __init__(self, x=0.0, y=0.0, z=0.0):
+                self._x, self._y, self._z = float(x), float(y), float(z)
+
+            def X(self):
+                return self._x
+
+            def Y(self):
+                return self._y
+
+            def Z(self):
+                return self._z
+
+            def SetCoord(self, x, y, z):
+                self._x, self._y, self._z = float(x), float(y), float(z)
+
+            def Transformed(self, trsf):
+                return _GpPnt(self._x + trsf.dx, self._y + trsf.dy, self._z + trsf.dz)
+
+        class _GpVec:
+            def __init__(self, x=0.0, y=0.0, z=0.0):
+                self._x, self._y, self._z = float(x), float(y), float(z)
+
+            def X(self):
+                return self._x
+
+            def Y(self):
+                return self._y
+
+            def Z(self):
+                return self._z
+
+            def SetCoord(self, x, y, z):
+                self._x, self._y, self._z = float(x), float(y), float(z)
+
+            def Crossed(self, other):
+                return _GpVec(*_cross((self._x, self._y, self._z), (other._x, other._y, other._z)))
+
+            def Reverse(self):
+                self._x, self._y, self._z = -self._x, -self._y, -self._z
+
+        class _Trsf:
+            def __init__(self, dx, dy, dz):
+                self.dx, self.dy, self.dz = dx, dy, dz
+
+            def Inverted(self):
+                return _Trsf(-self.dx, -self.dy, -self.dz)
+
+        class _Loc:
+            def __init__(self, dx):
+                self._dx = dx
+
+            def IsIdentity(self):
+                return self._dx == 0.0
+
+            def Transformation(self):
+                return _Trsf(self._dx, 0.0, 0.0)
+
+        class _LocatedCylinderFace:
+            # Cylinder r=2, h=5, translated +100 X.
+            def __init__(self):
+                self.cx, self.r = 100.0, 2.0
+
+            def Location(self):
+                return _Loc(100.0)
+
+            def Orientation(self):
+                return 0
+
+        class _LocatedCylinderSurface:
+            # Mirrors OCCT `BRep_Tool.Surface_s(face)` which ALREADY includes `face.Location()`.
+            def __init__(self, cx, r):
+                self.cx, self.r = cx, r
+
+        class _ShapeAnalysisSurface:
+            def __init__(self, surf):
+                self._surf = surf
+
+            def ValueOfUV(self, pnt, _tol):
+                ang = math.atan2(pnt.Y(), pnt.X() - self._surf.cx)
+                return _GpPnt(ang, pnt.Z(), 0.0)
+
+        class _BRepAdaptorSurface:
+            def __init__(self, face):
+                self._face = face
+
+            def D1(self, u, v, pnt, d1u, d1v):
+                c, s = math.cos(u), math.sin(u)
+                pnt.SetCoord(self._face.cx + self._face.r * c, self._face.r * s, v)
+                d1u.SetCoord(-self._face.r * s, self._face.r * c, 0.0)
+                d1v.SetCoord(0.0, 0.0, 1.0)
+
+        class _Dist:
+            def __init__(self, vertex, face):
+                self._vx, self._vy, self._vz = vertex
+                self._face = face
+
+            def IsDone(self):
+                return True
+
+            def NbSolution(self):
+                return 1
+
+            def Value(self):
+                return abs(math.hypot(self._vx - self._face.cx, self._vy) - self._face.r)
+
+            def PointOnShape2(self, _idx):
+                ang = math.atan2(self._vy, self._vx - self._face.cx)
+                return _GpPnt(
+                    self._face.cx + self._face.r * math.cos(ang),
+                    self._face.r * math.sin(ang),
+                    self._vz,
+                )
+
+        ocp_root = types.ModuleType("OCP")
+        sys.modules["OCP"] = ocp_root
+        for sub, attrs in (
+            ("OCP.BRep", {
+                "BRep_Tool": types.SimpleNamespace(
+                    Tolerance_s=lambda _f: 1e-7,
+                    Surface_s=lambda f: _LocatedCylinderSurface(f.cx, f.r),
+                )
+            }),
+            ("OCP.BRepAdaptor", {"BRepAdaptor_Surface": _BRepAdaptorSurface}),
+            ("OCP.BRepBuilderAPI", {
+                "BRepBuilderAPI_MakeVertex": lambda p: types.SimpleNamespace(
+                    Vertex=lambda: (p.X(), p.Y(), p.Z())
+                )
+            }),
+            ("OCP.BRepExtrema", {"BRepExtrema_DistShapeShape": _Dist}),
+            ("OCP.ShapeAnalysis", {"ShapeAnalysis_Surface": _ShapeAnalysisSurface}),
+            ("OCP.TopAbs", {"TopAbs_REVERSED": 1}),
+            ("OCP.gp", {"gp_Pnt": _GpPnt, "gp_Vec": _GpVec}),
+        ):
+            m = types.ModuleType(sub)
+            for k, v in attrs.items():
+                setattr(m, k, v)
+            sys.modules[sub] = m
+
+        if "narwhal3d" not in sys.modules:
+            pkg = types.ModuleType("narwhal3d")
+            pkg.__path__ = [str(ROOT / "narwhal3d")]
+            sys.modules["narwhal3d"] = pkg
+        if "narwhal3d.kernel" not in sys.modules:
+            kpkg = types.ModuleType("narwhal3d.kernel")
+            kpkg.__path__ = [str(ROOT / "narwhal3d/kernel")]
+            kpkg.KernelError = RuntimeError
+            kpkg.ANALYTIC = "analytic"
+            kpkg.MESH_DERIVED = "mesh_derived"
+            sys.modules["narwhal3d.kernel"] = kpkg
+
+        occt = _load_direct("narwhal3d.kernel.occt_backend", "narwhal3d/kernel/occt_backend.py")
+        occt._need = lambda: None
+        face = _LocatedCylinderFace()
+        occt.unique_faces = lambda _shape: [face]
+        res = occt.nearest_face_frame(face, (105.0, 0.0, 2.5))
+        check(res is not None, "Located cylinder nearest_face_frame returns a frame")
+        if res is not None:
+            foot, _du, _dv, normal = res
+            n_hat = _unit(normal)
+            check(
+                _vec_close(foot, (102.0, 0.0, 2.5), tol=1e-6)
+                and _vec_close(n_hat, (1.0, 0.0, 0.0), tol=1e-6),
+                f"Located cylinder (+100 X) pick (105,0,2.5) -> foot (102,0,2.5), normal +X (got {foot}, {n_hat})",
+            )
+    finally:
+        for key in list(sys.modules.keys()):
+            if key not in saved_modules:
+                sys.modules.pop(key, None)
+            elif sys.modules[key] is not saved_modules[key]:
+                sys.modules[key] = saved_modules[key]
+        if existing_pkg is not None and saved_pkg_attrs is not None:
+            existing_pkg.__dict__.clear()
+            existing_pkg.__dict__.update(saved_pkg_attrs)
 
 
 @contextmanager
 def _isolated_commands_env():
-    """Yield `(commands, cplane, make_geom)` using real `rhino3dm` if installed, or
-    isolated mock modules if `rhino3dm` is absent. Always restores `sys.modules`
+    """Yield `(commands, cplane, helpers, has_r3)` using real `rhino3dm`/OCCT if installed,
+    or isolated mock modules if `rhino3dm` is absent. Always restores `sys.modules`
     and `narwhal3d` package attributes cleanly."""
     saved_modules = dict(sys.modules)
     existing_pkg = sys.modules.get("narwhal3d")
@@ -333,6 +574,7 @@ def _isolated_commands_env():
             has_r3 = False
 
         if has_r3:
+            import rhino3dm as r3
             if "narwhal3d" not in sys.modules:
                 pkg = types.ModuleType("narwhal3d")
                 pkg.__path__ = [str(ROOT / "narwhal3d")]
@@ -340,17 +582,31 @@ def _isolated_commands_env():
             cplane = _load_direct("narwhal3d.cplane", "narwhal3d/cplane.py")
             commands = _load_direct("narwhal3d.commands", "narwhal3d/commands.py")
             bridge = sys.modules["narwhal3d.bridge"]
+            from narwhal3d import kernel
+
+            def _make_single_facet_triangulated_proxy(z_val=1.0):
+                mesh = r3.Mesh()
+                mesh.Vertices.Add(0.0, 0.0, z_val)
+                mesh.Vertices.Add(2.0, 0.0, z_val)
+                mesh.Vertices.Add(2.0, 2.0, z_val)
+                mesh.Vertices.Add(0.0, 2.0, z_val)
+                mesh.Faces.AddFace(0, 1, 2, 3)
+                brep = r3.Brep.CreateFromMesh(mesh, False)
+                brep.SetUserString(kernel.DOCUMENT_FORM_KEY, "triangulated")
+                return brep
 
             def make_line(a, b):
                 return bridge.make_line(a, b)
 
-            def make_planar_face():
-                # 4x4 square in YZ at x=3, facing +X
-                b = bridge.make_box((3, 0, 0), (3, 4, 4), 1)
-                return b
+            def make_planar_curve():
+                return bridge.make_polyline(
+                    [(2, 0, 5), (0, 2, 5), (-2, 0, 5)], degree=1, closed=True
+                )
+
+            def make_circle_xy():
+                return bridge.make_circle((0, 0, 5), 3.0)
 
             def make_plane_srf():
-                import rhino3dm as r3
                 pl = r3.Plane(
                     r3.Point3d(0, 0, 5),
                     r3.Vector3d(1, 0, 0),
@@ -358,24 +614,53 @@ def _isolated_commands_env():
                 )
                 return r3.PlaneSurface(pl, r3.Interval(0, 10), r3.Interval(0, 10))
 
+            def make_curved_srf():
+                return bridge.make_sphere((0, 0, 0), 3.0).Faces[0].ToNurbsSurface()
+
+            def make_triangulated_with_master():
+                occt = bridge._occt()
+                # Proxy sits at z=1 while exact OCCT box master has top face at z=7,
+                # so bypassing `master_of` fails loudly.
+                proxy = _make_single_facet_triangulated_proxy(z_val=1.0)
+                master = occt.make_box(4.0, 4.0, 7.0)
+                kernel.register_master(proxy, master)
+                return proxy
+
+            def make_triangulated_without_master():
+                return _make_single_facet_triangulated_proxy(z_val=1.0)
+
+            def make_triangulated_nonplanar_master():
+                occt = bridge._occt()
+                proxy = _make_single_facet_triangulated_proxy(z_val=1.0)
+                master = occt.make_cylinder(2.0, 5.0)
+                kernel.register_master(proxy, master)
+                return proxy
+
+            def make_trimmed_brep():
+                outer = bridge.make_circle((0, 0, 5), 5.0)
+                inner = bridge.make_circle((0, 0, 5), 2.0)
+                return bridge.make_planar_srf([outer, inner])[0]
+
             def make_point(xyz):
-                import rhino3dm as r3
                 return r3.Point(r3.Point3d(*xyz))
 
             def make_nonplanar():
                 return bridge.make_box((0, 0, 0), (2, 2, 0), 2)
 
-            def make_planar_curve():
-                return bridge.make_circle((0, 0, 5), 3.0)
-
             class _Helpers:
                 line = staticmethod(make_line)
                 planar_curve_xy = staticmethod(make_planar_curve)
+                circle_xy = staticmethod(make_circle_xy)
                 plane_surface = staticmethod(make_plane_srf)
+                curved_surface = staticmethod(make_curved_srf)
+                triangulated_with_master = staticmethod(make_triangulated_with_master)
+                triangulated_without_master = staticmethod(make_triangulated_without_master)
+                triangulated_nonplanar_master = staticmethod(make_triangulated_nonplanar_master)
+                trimmed_brep = staticmethod(make_trimmed_brep)
                 point = staticmethod(make_point)
                 nonplanar = staticmethod(make_nonplanar)
 
-            yield commands, cplane, _Helpers
+            yield commands, cplane, _Helpers, True
             return
 
         # Platform without rhino3dm: install minimal mock modules in an isolated scope.
@@ -508,8 +793,6 @@ def _isolated_commands_env():
         bridge_stub.LOFT_STYLES = ("Normal", "Loose", "Tight", "Straight", "Uniform")
 
         def _stub_planar_face_shape(g):
-            # Mirror real bridge.planar_face_shape: inspect master when present,
-            # otherwise fall back to a 1-face planar Brep without checking DocumentForm.
             master = getattr(g, "_master", None)
             if master is not None:
                 return getattr(g, "_planar_master", None)
@@ -670,7 +953,6 @@ def _isolated_commands_env():
 
             @staticmethod
             def triangulated_nonplanar_master():
-                # Non-planar master (`_planar_master` absent), planar single proxy facet.
                 return _MockTriangulatedBrep(master=lambda pick: (pick, (1, 0, 0), (0, 1, 0), (0, 0, 1)))
 
             @staticmethod
@@ -691,7 +973,7 @@ def _isolated_commands_env():
             def nonplanar():
                 return _MockNonPlanar()
 
-        yield commands, cplane, _Helpers
+        yield commands, cplane, _Helpers, False
     finally:
         for key in list(sys.modules.keys()):
             if key not in saved_modules:
@@ -705,7 +987,7 @@ def _isolated_commands_env():
 
 def _run_command_tests():
     print("-- CPlaneCmd end-to-end command option tests --")
-    with _isolated_commands_env() as (commands, cplane, helpers):
+    with _isolated_commands_env() as (commands, cplane, helpers, has_r3):
 
         class _Sel:
             def __init__(self, name):
@@ -776,7 +1058,7 @@ def _run_command_tests():
             and not d_all
             and "All=Yes" in (m_all or "")
             and not cmd.opt["All"]
-            and ctx.active_cplane() is cplane.WORLD_TOP,
+            and ctx.active_cplane() == cplane.WORLD_TOP,
             "CPlane prompt matches measured contract and All=Yes explicitly refuses",
         )
 
@@ -801,7 +1083,7 @@ def _run_command_tests():
         # Undo -> Redo -> Undo
         _, m_u1, d_u1 = drive(["Undo"], ctx)
         check(
-            d_u1 and ctx.active_cplane() is cplane.WORLD_TOP,
+            d_u1 and ctx.active_cplane() == cplane.WORLD_TOP,
             f"CPlane Undo restores previous CPlane ({m_u1!r})",
         )
         _, m_r1, d_r1 = drive(["Redo"], ctx)
@@ -812,26 +1094,51 @@ def _run_command_tests():
         drive(["Undo"], ctx)
         _, m_u_empty, d_u_empty = drive(["Undo"], ctx)
         check(
-            d_u_empty and "Undo" in (m_u_empty or "") and ctx.active_cplane() is cplane.WORLD_TOP,
+            d_u_empty and "Undo" in (m_u_empty or "") and ctx.active_cplane() == cplane.WORLD_TOP,
             "CPlane Undo on empty stack reports nothing to Undo cleanly",
         )
 
-        # 3. Rotate (X, Y, Z + Enter default Z)
+        # 3. Rotate (reference two-point axis + typed angle, offset axis, and two reference points)
         ctx_rot = _MockCtx(cplane.WORLD_TOP)
-        _, m_rz, d_rz = drive(["Rotate", "", "90"], ctx_rot)
+        cmd_rot, _, _ = drive(["Rotate"], ctx_rot)
+        check(
+            "Start of rotation axis" in cmd_rot.prompt,
+            f"CPlane Rotate prompts for start of rotation axis (got {cmd_rot.prompt!r})",
+        )
+        _, m_rz, d_rz = drive(["Rotate", "0,0,0", "0,0,5", "90"], ctx_rot)
         check(
             d_rz and m_rz is None
+            and _vec_close(ctx_rot.active_cplane().origin, (0, 0, 0))
             and _vec_close(ctx_rot.active_cplane().xaxis, (0, 1, 0))
             and _vec_close(ctx_rot.active_cplane().yaxis, (-1, 0, 0)),
-            "CPlane Rotate with Enter default axis uses Z and rotates 90 deg",
+            "CPlane Rotate about two-point Z axis by 90 deg rotates X->Y, Y->-X",
         )
-        _, m_rx, d_rx = drive(["Rotate", "X", "90"], _MockCtx(cplane.WORLD_TOP))
-        ctx_rx = _MockCtx(cplane.WORLD_TOP)
-        drive(["Rotate", "X", "90"], ctx_rx)
+        ctx_off = _MockCtx(cplane.WORLD_TOP)
+        _, m_off, d_off = drive(["Rotate", "10,0,0", "10,0,1", "90"], ctx_off)
         check(
-            _vec_close(ctx_rx.active_cplane().yaxis, (0, 0, 1))
-            and _vec_close(ctx_rx.active_cplane().zaxis, (0, -1, 0)),
-            "CPlane Rotate X 90 matches Front orientation",
+            d_off and m_off is None
+            and _vec_close(ctx_off.active_cplane().origin, (10, -10, 0))
+            and _vec_close(ctx_off.active_cplane().xaxis, (0, 1, 0)),
+            "CPlane Rotate about offset two-point axis rigidly moves CPlane origin",
+        )
+        ctx_ref = _MockCtx(cplane.WORLD_TOP)
+        _, m_ref, d_ref = drive(["Rotate", "0,0,0", "2,0,0", "0,1,0", "0,0,1"], ctx_ref)
+        check(
+            d_ref and m_ref is None
+            and _vec_close(ctx_ref.active_cplane().yaxis, (0, 0, 1))
+            and _vec_close(ctx_ref.active_cplane().zaxis, (0, -1, 0)),
+            "CPlane Rotate with two reference points about +X matches Front orientation",
+        )
+        ctx_rbad = _MockCtx(cplane.WORLD_TOP)
+        _, m_rbad, d_rbad = drive(["Rotate", "1,1,1", "1,1,1", "90"], ctx_rbad)
+        check(
+            d_rbad and "Rotate" in (m_rbad or "") and ctx_rbad.active_cplane() == cplane.WORLD_TOP,
+            "CPlane Rotate refuses coincident axis endpoints without changing CPlane",
+        )
+        _, m_rbad2, d_rbad2 = drive(["Rotate", "0,0,0", "0,0,1", "0,0,5", "1,0,0"], ctx_rbad)
+        check(
+            d_rbad2 and "Rotate" in (m_rbad2 or "") and ctx_rbad.active_cplane() == cplane.WORLD_TOP,
+            "CPlane Rotate refuses reference point on axis without changing CPlane",
         )
 
         # 4. Through
@@ -866,7 +1173,7 @@ def _run_command_tests():
             "CPlane Surface sets tangent plane at closest surface point",
         )
 
-        # 7. Object (planar surface, point, circle center, planar curve, and refusals)
+        # 7. Object (planar surface, point, planar curve, circle center, non-planar refusal)
         ctx_obj = _MockCtx(cplane.WORLD_TOP)
         ctx_obj.add("S", helpers.plane_surface())
         ctx_obj.add("P", helpers.point((5, 6, 7)))
@@ -889,62 +1196,78 @@ def _run_command_tests():
             d_oc and m_oc is None and _vec_close(ctx_obj.active_cplane().zaxis, (0, 0, 1)),
             "CPlane Object aligns to planar curve",
         )
-        if hasattr(helpers, "circle_xy"):
-            ctx_obj.add("CIR", helpers.circle_xy())
-            _, m_cir, d_cir = drive(["Object", "CIR"], ctx_obj)
+        ctx_obj.add("CIR", helpers.circle_xy())
+        _, m_cir, d_cir = drive(["Object", "CIR"], ctx_obj)
+        check(
+            d_cir and m_cir is None
+            and _vec_close(ctx_obj.active_cplane().origin, (0, 0, 5))
+            and _vec_close(ctx_obj.active_cplane().zaxis, (0, 0, 1)),
+            "CPlane Object uses circle center (0,0,5) via direct TryGetCircle",
+        )
+        ctx_obj.add("CURVED", helpers.curved_surface())
+        before_cs = ctx_obj.active_cplane()
+        _, m_cs, d_cs = drive(["Object", "CURVED"], ctx_obj)
+        check(
+            d_cs and "not implemented yet" in (m_cs or "") and ctx_obj.active_cplane() == before_cs,
+            "CPlane Object refuses non-planar surface as not implemented yet",
+        )
+
+        # Unconditional exact-master, triangulated-proxy, and trimmed-Brep checks
+        ctx_tri = _MockCtx(cplane.WORLD_TOP)
+        ctx_tri.add("TRI_M", helpers.triangulated_with_master())
+        ctx_tri.add("TRI_NO", helpers.triangulated_without_master())
+        _, m_tm, d_tm = drive(["Surface", "TRI_M", "1,2,10"], ctx_tri)
+        check(
+            d_tm and m_tm is None
+            and _vec_close(ctx_tri.active_cplane().origin, (1, 2, 7), tol=1e-6)
+            and _vec_close(ctx_tri.active_cplane().zaxis, (0, 0, 1), tol=1e-6),
+            "CPlane Surface evaluates exact master (z=7) when Brep is triangulated proxy (z=1)",
+        )
+        before_tno = ctx_tri.active_cplane()
+        _, m_tno, d_tno = drive(["Surface", "TRI_NO", "1,2,0"], ctx_tri)
+        check(
+            d_tno and "triangulated" in (m_tno or "") and ctx_tri.active_cplane() == before_tno,
+            "CPlane Surface refuses triangulated proxy without an exact master",
+        )
+        _, m_ono, d_ono = drive(["Object", "TRI_NO"], ctx_tri)
+        check(
+            d_ono and "triangulated" in (m_ono or "") and ctx_tri.active_cplane() == before_tno,
+            "CPlane Object refuses single-facet triangulated proxy without an exact master",
+        )
+        ctx_tri.add("TRI_NP", helpers.triangulated_nonplanar_master())
+        _, m_onp_m, d_onp_m = drive(["Object", "TRI_NP"], ctx_tri)
+        check(
+            d_onp_m
+            and "not implemented yet" in (m_onp_m or "")
+            and ctx_tri.active_cplane() == before_tno,
+            "CPlane Object refuses non-planar master-backed proxy without leaking proxy facet",
+        )
+        ctx_tri.add("TRIM", helpers.trimmed_brep())
+        if has_r3:
+            # Real holed planar face (outer r=5, inner hole r=2 at z=5): picking hole center
+            # (0,0,5) must land on the hole rim (radius 2), proving trim-aware evaluation.
+            _, m_trim, d_trim = drive(["Surface", "TRIM", "0,0,5"], ctx_tri)
+            trim_pl = ctx_tri.active_cplane()
+            rim_r = math.hypot(trim_pl.origin[0], trim_pl.origin[1])
             check(
-                d_cir and m_cir is None
-                and _vec_close(ctx_obj.active_cplane().origin, (0, 0, 5))
-                and _vec_close(ctx_obj.active_cplane().zaxis, (0, 0, 1)),
-                "CPlane Object uses circle center (0,0,5) via direct TryGetCircle",
+                d_trim and m_trim is None
+                and abs(rim_r - 2.0) < 1e-4
+                and abs(trim_pl.origin[2] - 5.0) < 1e-6
+                and abs(abs(trim_pl.zaxis[2]) - 1.0) < 1e-6,
+                f"CPlane Surface on holed planar face snaps hole-center pick to r=2 rim (got r={rim_r:.4f})",
             )
-        if hasattr(helpers, "curved_surface"):
-            ctx_obj.add("CURVED", helpers.curved_surface())
-            before_cs = ctx_obj.active_cplane()
-            _, m_cs, d_cs = drive(["Object", "CURVED"], ctx_obj)
-            check(
-                d_cs and "not planar" in (m_cs or "") and ctx_obj.active_cplane() == before_cs,
-                "CPlane Object refuses non-planar surface",
-            )
-        if hasattr(helpers, "triangulated_with_master"):
-            ctx_tri = _MockCtx(cplane.WORLD_TOP)
-            ctx_tri.add("TRI_M", helpers.triangulated_with_master())
-            ctx_tri.add("TRI_NO", helpers.triangulated_without_master())
-            _, m_tm, d_tm = drive(["Surface", "TRI_M", "1,2,7"], ctx_tri)
-            check(
-                d_tm and m_tm is None
-                and _vec_close(ctx_tri.active_cplane().origin, (1, 2, 7))
-                and _vec_close(ctx_tri.active_cplane().zaxis, (0, 0, 1)),
-                "CPlane Surface evaluates exact master when Brep is triangulated proxy",
-            )
-            before_tno = ctx_tri.active_cplane()
-            _, m_tno, d_tno = drive(["Surface", "TRI_NO", "1,2,0"], ctx_tri)
-            check(
-                d_tno and "triangulated" in (m_tno or "") and ctx_tri.active_cplane() == before_tno,
-                "CPlane Surface refuses triangulated proxy without an exact master",
-            )
-            _, m_ono, d_ono = drive(["Object", "TRI_NO"], ctx_tri)
-            check(
-                d_ono and "triangulated" in (m_ono or "") and ctx_tri.active_cplane() == before_tno,
-                "CPlane Object refuses single-facet triangulated proxy without an exact master",
-            )
-            ctx_tri.add("TRI_NP", helpers.triangulated_nonplanar_master())
-            _, m_onp_m, d_onp_m = drive(["Object", "TRI_NP"], ctx_tri)
-            check(
-                d_onp_m and "not planar" in (m_onp_m or "") and ctx_tri.active_cplane() == before_tno,
-                "CPlane Object refuses non-planar master-backed proxy without leaking proxy facet",
-            )
-            ctx_tri.add("TRIM", helpers.trimmed_brep())
+        else:
             _, m_trim, d_trim = drive(["Surface", "TRIM", "2,2,10"], ctx_tri)
             check(
                 d_trim and "trimmed Brep" in (m_trim or "") and ctx_tri.active_cplane() == before_tno,
                 "CPlane Surface refuses trimmed Brep face when OCCT trim evaluator is unavailable",
             )
+
         before_np = ctx_obj.active_cplane()
         _, m_onp, d_onp = drive(["Object", "NP"], ctx_obj)
         check(
-            d_onp and "Object" in (m_onp or "") and ctx_obj.active_cplane() == before_np,
-            "CPlane Object explicitly refuses non-planar solid/polysurface",
+            d_onp and "not implemented yet" in (m_onp or "") and ctx_obj.active_cplane() == before_np,
+            "CPlane Object explicitly refuses non-planar solid/polysurface as not implemented yet",
         )
 
         # Curve step-0 exact option precedence vs non-option object names
@@ -954,7 +1277,7 @@ def _run_command_tests():
         drive(["World", "Front"], ctx_prec)
         _, m_prec_u, d_prec_u = drive(["Curve", "Undo"], ctx_prec)
         check(
-            d_prec_u and "restored" in (m_prec_u or "") and ctx_prec.active_cplane() is cplane.WORLD_TOP,
+            d_prec_u and "restored" in (m_prec_u or "") and ctx_prec.active_cplane() == cplane.WORLD_TOP,
             "CPlane Curve gives exact option Undo precedence over curve named 'Undo'",
         )
         _, m_prec_r, d_prec_r = drive(["Curve", "Rail", "0,5,2"], ctx_prec)
@@ -998,7 +1321,7 @@ def _run_command_tests():
         ctx_noview = _MockCtx(cplane.WORLD_TOP, view_frame=None)
         _, m_nv, d_nv = drive(["View"], ctx_noview)
         check(
-            d_nv and "View" in (m_nv or "") and ctx_noview.active_cplane() is cplane.WORLD_TOP,
+            d_nv and "View" in (m_nv or "") and ctx_noview.active_cplane() == cplane.WORLD_TOP,
             "CPlane View explicitly refuses when viewport camera frame is unavailable",
         )
 
@@ -1016,7 +1339,7 @@ def _run_command_tests():
         ctx_nogb = _MockCtx(cplane.WORLD_TOP, gumball=None)
         _, m_ngb, d_ngb = drive(["Gumball"], ctx_nogb)
         check(
-            d_ngb and "Gumball" in (m_ngb or "") and ctx_nogb.active_cplane() is cplane.WORLD_TOP,
+            d_ngb and "Gumball" in (m_ngb or "") and ctx_nogb.active_cplane() == cplane.WORLD_TOP,
             "CPlane Gumball explicitly refuses when gumball frame is unavailable",
         )
 
@@ -1028,12 +1351,12 @@ def _run_command_tests():
         drive(["0,0,5"], ctx_multi)
         drive(["Undo"], ctx_multi)
         check(
-            ctx_multi.planes["Front"] is cplane.WORLD_FRONT
+            ctx_multi.planes["Front"] == cplane.WORLD_FRONT
             and _vec_close(ctx_multi.planes["Top"].origin, (1, 0, 0)),
             "CPlane Undo in Front viewport does not alter Top viewport",
         )
 
-        # 11. NamedCPlane Restore shares CPlaneHistory with CPlane Undo/Redo
+        # 11. NamedCPlane Restore shares Rust CPlaneHistory with CPlane Undo/Redo
         ctx_ncp = _MockCtx(cplane.WORLD_TOP)
         ncp_save = type(commands.COMMANDS["namedcplane"])()
         ncp_save.begin(ctx_ncp)
@@ -1047,14 +1370,14 @@ def _run_command_tests():
         restored_plane = ctx_ncp.active_cplane()
         _, m_nr_empty, d_nr_empty = drive(["Redo"], ctx_ncp)  # stale Right Redo cleared
         _, m_nu, d_nu = drive(["Undo"], ctx_ncp)  # must restore Front, not Top
-        undone_to_front = ctx_ncp.active_cplane() is cplane.WORLD_FRONT
+        undone_to_front = ctx_ncp.active_cplane() == cplane.WORLD_FRONT
         _, m_nredo, d_nredo = drive(["Redo"], ctx_ncp)  # must restore SavedTop, not Right
         check(
-            d_nr and restored_plane is cplane.WORLD_TOP
+            d_nr and restored_plane == cplane.WORLD_TOP
             and d_nr_empty and "nothing to Redo" in (m_nr_empty or "")
             and d_nu and undone_to_front
-            and d_nredo and ctx_ncp.active_cplane() is cplane.WORLD_TOP,
-            "NamedCPlane Restore records in shared CPlaneHistory, clears stale Redo, and Undo restores Front",
+            and d_nredo and ctx_ncp.active_cplane() == cplane.WORLD_TOP,
+            "NamedCPlane Restore records in shared Rust CPlaneHistory, clears stale Redo, and Undo restores Front",
         )
 
 
@@ -1062,6 +1385,7 @@ def main():
     before_mods = set(sys.modules.keys())
     with _scoped_pure_core_env():
         _run_native_and_history_tests()
+        _run_located_face_test()
         _run_command_tests()
     after_mods = set(sys.modules.keys())
     check(

@@ -20860,19 +20860,15 @@ class CPlaneCmd(Command):
             return "Choose world CPlane ( " + "  ".join(self.WORLD_CHOICES) + " ):"
         return super().prompt
 
-    def _enter_default(self, ctx):
-        # OURS: pressing Enter at `Rotate`'s axis prompt defaults to Z (plane normal).
-        if self.mode == "Rotate" and self.step_index == 0:
-            return "Z"
-        return super()._enter_default(ctx)
-
-    def _parse(self, kind: str, text: str, ctx=None):
-        if self.mode == "Rotate" and self.step_index == 0:
-            axis = (text or "").strip().upper()
-            if axis not in ("X", "Y", "Z"):
-                raise ValueError(f"CPlane Rotate: axis must be X, Y, or Z (got {text!r})")
-            return axis
-        return super()._parse(kind, text, ctx)
+    def _parse_distance(self, text, ctx):
+        if self.mode == "Rotate":
+            stripped = (text or "").strip()
+            try:
+                return parse_number(stripped)
+            except ValueError:
+                pass
+            return parse_point(stripped, self._active_cplane(ctx), self._last_point())
+        return super()._parse_distance(text, ctx)
 
     def _feed(self, text, ctx):
         if getattr(self, "_choosing_world", False) and self.pending_option is None:
@@ -21032,6 +21028,12 @@ class CPlaneCmd(Command):
         return False
 
     def _surface_point_derivs_normal(self, geom, pick, tol):
+        """Host glue querying OCCT or rhino3dm surface evaluators for `(pt, du, dv, normal)`.
+
+        Stays in Python only because `OCP` (OCCT) and `rhino3dm.Surface` are C++ SDK
+        objects bound to Python with no Rust FFI; orthonormal tangent-frame construction
+        runs in Rust (`native_cplane_ops.cplane_surface_tangent`).
+        """
         from . import kernel, nearest
 
         master = kernel.master_of(geom)
@@ -21093,6 +21095,12 @@ class CPlaneCmd(Command):
         return pt, du, dv, n
 
     def _frame_from_object(self, geom, ctx):
+        """Host glue extracting plane/surface/curve/point queries from OCCT and rhino3dm.
+
+        Stays in Python only because `OCP` and `rhino3dm` geometry objects are bound to
+        Python; right-handed orthonormal frame construction runs in Rust
+        (`native_cplane_ops.cplane_from_xz`).
+        """
         # Point object: keep orientation, move origin to point.
         if hasattr(geom, "Location") and not hasattr(geom, "Domain"):
             return self._active_cplane(ctx).moved_to(self._xyz3(geom.Location))
@@ -21119,7 +21127,7 @@ class CPlaneCmd(Command):
             except Exception:  # noqa: BLE001
                 pass
             if master is not None:
-                raise ValueError("surface is not planar")
+                raise ValueError("non-planar surface/polysurface is not implemented yet")
             target = geom.Faces[0] if (hasattr(geom, "Faces") and len(geom.Faces) == 1) else geom
             is_planar_fn = getattr(target, "IsPlanar", None)
             if callable(is_planar_fn):
@@ -21128,7 +21136,7 @@ class CPlaneCmd(Command):
                 except Exception:  # noqa: BLE001
                     planar = False
                 if not planar:
-                    raise ValueError("surface is not planar")
+                    raise ValueError("non-planar surface is not implemented yet")
                 du_dom, dv_dom = target.Domain(0), target.Domain(1)
                 um = 0.5 * (float(du_dom.T0) + float(du_dom.T1))
                 vm = 0.5 * (float(dv_dom.T0) + float(dv_dom.T1))
@@ -21154,7 +21162,7 @@ class CPlaneCmd(Command):
                 if rev:
                     z = (-z[0], -z[1], -z[2])
                 return ops.cplane_from_xz(origin, du, z)
-            raise ValueError("surface is not planar")
+            raise ValueError("non-planar surface/polysurface is not implemented yet")
 
         # Planar Curve (Circle, Arc, planar Nurbs/Polyline/PolyCurve).
         if hasattr(geom, "PointAt") and hasattr(geom, "TangentAt") and hasattr(geom, "Domain"):
@@ -21195,8 +21203,9 @@ class CPlaneCmd(Command):
             "3Point": [("CPlane origin:", POINT),
                        ("CPlane X axis direction:", POINT),
                        ("CPlane orientation:", POINT)],
-            "Rotate": [("Rotation axis ( X  Y  Z ):", TEXT),
-                       ("Rotation angle (degrees):", NUMBER)],
+            "Rotate": [("Start of rotation axis:", POINT),
+                       ("End of rotation axis:", POINT),
+                       ("Angle or first reference point:", DISTANCE)],
             "Through": [("Point for CPlane to pass through:", POINT)],
             "Curve": [("Select curve:", OBJECTS),
                       ("Point on curve for CPlane:", POINT)],
@@ -21225,10 +21234,19 @@ class CPlaneCmd(Command):
             return msg, True
 
         if self.mode == "Rotate":
+            axis_start, axis_end, third = self.args[0], self.args[1], self.args[2]
+            if isinstance(third, tuple) and len(self.args) == 3:
+                self.steps.append(("Second reference point:", POINT))
+                return None, False
             try:
-                plane = self._native_cplane_ops().cplane_rotate(
-                    self._active_cplane(ctx), self.args[0], self.args[1]
-                )
+                if isinstance(third, tuple):
+                    plane = self._native_cplane_ops().cplane_rotate_axis_ref(
+                        self._active_cplane(ctx), axis_start, axis_end, third, self.args[3]
+                    )
+                else:
+                    plane = self._native_cplane_ops().cplane_rotate_axis(
+                        self._active_cplane(ctx), axis_start, axis_end, third
+                    )
             except (ValueError, RuntimeError) as exc:
                 return f"CPlane: Rotate failed ({exc})", True
             msg, _done = self._apply(plane, ctx)

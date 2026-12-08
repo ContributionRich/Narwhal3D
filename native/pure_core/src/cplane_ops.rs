@@ -1,39 +1,50 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
 //!
-//! Pure construction-plane (CPlane) orthonormal frame builders and rotation math.
+//! Pure construction-plane (CPlane) orthonormal frame builders, two-point axis
+//! rotation math, and bounded per-viewport CPlane undo/redo history.
+//!
+//! Frame construction delegates to [`crate::gumball_frame::frame_from_plane`] and
+//! [`crate::gumball_frame::frame_from_normal`] so right-handed orthonormal basis
+//! math has a single Rust implementation.
 //!
 //! All frame outputs are right-handed orthonormal frames `(origin, xaxis, yaxis)`
 //! where `zaxis = xaxis × yaxis` and `|xaxis · yaxis| <= 1e-6`.
 //!
 //! `OURS:` self-selected conventions where public docs are underspecified:
 //! * `3Point`: origin at `p1`, X axis toward `p2`, Y axis in the `(p1, p2, p3)` half-plane
-//!   toward `p3`, Z axis `xaxis × yaxis` (re-orthonormalized via `z = unit(x × y)`).
+//!   toward `p3`, Z axis `xaxis × yaxis` (via `gumball_frame::frame_from_plane`).
 //! * `Curve`: origin at the curve point, Z axis = unit tangent, X axis = projection of
 //!   `hint_x` (current CPlane X) onto the plane perpendicular to Z, falling back to
-//!   canonical `[1,0,0]`, `[0,1,0]`, `[0,0,1]` when parallel to Z.
+//!   canonical `[1,0,0]`, `[0,1,0]`, `[0,0,1]` when parallel to Z
+//!   (via `gumball_frame::frame_from_normal`).
 //! * `Surface`: origin at the surface point, Z axis = unit normal, X axis = projection
-//!   of `du` (else `dv`, else canonical fallback) onto the tangent plane, Y = `z × x`.
+//!   of `du` (else `dv`, else canonical fallback) onto the tangent plane, Y = `z × x`
+//!   (via `gumball_frame::frame_from_normal`).
 //! * `Through`: shifts origin along `zaxis` by `dot(through_pt - origin, zaxis)` so
 //!   the plane passes through `through_pt` while preserving its orientation.
+//! * `Rotate`: rigid right-handed rotation of `(origin, xaxis, yaxis)` around the
+//!   line through `axis_start` toward `axis_end` by `angle_deg` (or the signed angle
+//!   between `ref1` and `ref2` projected perpendicular to the axis).
 
+use std::collections::{HashMap, VecDeque};
 use std::ptr;
 
+use crate::gumball_frame::{frame_from_normal, frame_from_plane, ObjectFrame};
 use crate::raw_span_is_valid;
 
-pub const CPLANE_ABI_VERSION: u32 = 1;
+pub const CPLANE_ABI_VERSION: u32 = 2;
 
 pub const OK: i32 = 0;
 pub const ERR_SHORT: i32 = 1;
+pub const STATUS_EMPTY: i32 = 2;
 pub const ERR_ABI: i32 = -1;
 pub const ERR_DEGENERATE: i32 = -2;
 
-pub const AXIS_X: u32 = 0;
-pub const AXIS_Y: u32 = 1;
-pub const AXIS_Z: u32 = 2;
-
 const NORM_EPS: f64 = 1.0e-9;
 const ORTHO_TOL: f64 = 1.0e-6;
+const FRAME_EQ_TOL: f64 = 1.0e-9;
 const FRAME_DOUBLES: usize = 9;
+const MAX_VIEWPORT_KEY_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CPlaneFrame {
@@ -43,6 +54,14 @@ pub struct CPlaneFrame {
 }
 
 impl CPlaneFrame {
+    fn from_object_frame(frame: ObjectFrame) -> Self {
+        Self {
+            origin: frame.origin,
+            xaxis: frame.xaxis,
+            yaxis: frame.yaxis,
+        }
+    }
+
     pub fn to_array(self) -> [f64; 9] {
         [
             self.origin[0],
@@ -55,6 +74,14 @@ impl CPlaneFrame {
             self.yaxis[1],
             self.yaxis[2],
         ]
+    }
+
+    fn approx_eq(self, other: Self) -> bool {
+        let a = self.to_array();
+        let b = other.to_array();
+        a.iter()
+            .zip(b.iter())
+            .all(|(x, y)| (x - y).abs() < FRAME_EQ_TOL)
     }
 }
 
@@ -148,39 +175,19 @@ fn rotate_vec_rodrigues(v: [f64; 3], unit_axis: [f64; 3], angle_rad: f64) -> [f6
     ]
 }
 
-fn project_orthogonal(v: [f64; 3], unit_normal: [f64; 3]) -> Option<[f64; 3]> {
-    if !finite3(v) {
-        return None;
-    }
-    let proj = sub(v, scale(unit_normal, dot(v, unit_normal)));
-    normalize(proj)
-}
-
-/// Build an orthonormal right-handed frame given `origin`, a `z_raw` normal direction,
-/// and ordered candidate X-axis hints (followed by canonical world axes as fallback).
-fn frame_from_origin_z_hints(
-    origin: [f64; 3],
-    z_raw: [f64; 3],
-    x_hints: &[[f64; 3]],
+fn rotate_frame_about_line(
+    f: CPlaneFrame,
+    axis_start: [f64; 3],
+    unit_axis: [f64; 3],
+    angle_rad: f64,
 ) -> Result<CPlaneFrame, i32> {
-    if !finite3(origin) {
-        return Err(ERR_DEGENERATE);
-    }
-    let z = normalize(z_raw).ok_or(ERR_DEGENERATE)?;
-    let canonical = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    let x = x_hints
-        .iter()
-        .chain(canonical.iter())
-        .find_map(|hint| project_orthogonal(*hint, z))
-        .ok_or(ERR_DEGENERATE)?;
-    let y = normalize(cross(z, x)).ok_or(ERR_DEGENERATE)?;
-    // Re-derive x from y × z to guarantee exact orthogonality.
-    let x_exact = normalize(cross(y, z)).ok_or(ERR_DEGENERATE)?;
-    Ok(CPlaneFrame {
-        origin,
-        xaxis: x_exact,
-        yaxis: y,
-    })
+    let rel = sub(f.origin, axis_start);
+    let new_origin = add(axis_start, rotate_vec_rodrigues(rel, unit_axis, angle_rad));
+    let x_rot = rotate_vec_rodrigues(f.xaxis, unit_axis, angle_rad);
+    let y_rot = rotate_vec_rodrigues(f.yaxis, unit_axis, angle_rad);
+    frame_from_plane(new_origin, x_rot, y_rot)
+        .map(CPlaneFrame::from_object_frame)
+        .ok_or(ERR_DEGENERATE)
 }
 
 /// `3Point`: origin at `p1`, X axis toward `p2`, plane through `p3`.
@@ -188,51 +195,72 @@ pub fn cplane_3point(p1: [f64; 3], p2: [f64; 3], p3: [f64; 3]) -> Result<CPlaneF
     if !finite3(p1) || !finite3(p2) || !finite3(p3) {
         return Err(ERR_DEGENERATE);
     }
-    let x = normalize(sub(p2, p1)).ok_or(ERR_DEGENERATE)?;
-    let v = sub(p3, p1);
-    let y_proj = sub(v, scale(x, dot(v, x)));
-    let y = normalize(y_proj).ok_or(ERR_DEGENERATE)?;
-    let z = normalize(cross(x, y)).ok_or(ERR_DEGENERATE)?;
-    let y_exact = normalize(cross(z, x)).ok_or(ERR_DEGENERATE)?;
-    Ok(CPlaneFrame {
-        origin: p1,
-        xaxis: x,
-        yaxis: y_exact,
-    })
+    let x_hint = sub(p2, p1);
+    let y_hint = sub(p3, p1);
+    if normalize(x_hint).is_none() || normalize(y_hint).is_none() {
+        return Err(ERR_DEGENERATE);
+    }
+    frame_from_plane(p1, x_hint, y_hint)
+        .map(CPlaneFrame::from_object_frame)
+        .ok_or(ERR_DEGENERATE)
 }
 
-/// `Rotate`: rotate `frame` around X (`0`), Y (`1`), or Z (`2`) by `angle_deg` degrees.
-pub fn cplane_rotate(frame: &[f64; 9], axis_code: u32, angle_deg: f64) -> Result<CPlaneFrame, i32> {
-    if !angle_deg.is_finite() {
+/// `Rotate` (typed angle): rigidly rotate `frame` around the line `(axis_start -> axis_end)`
+/// by `angle_deg` degrees (right-handed about `axis_end - axis_start`).
+pub fn cplane_rotate_axis(
+    frame: &[f64; 9],
+    axis_start: [f64; 3],
+    axis_end: [f64; 3],
+    angle_deg: f64,
+) -> Result<CPlaneFrame, i32> {
+    if !finite3(axis_start) || !finite3(axis_end) || !angle_deg.is_finite() {
         return Err(ERR_DEGENERATE);
     }
     let f = validate_frame(frame)?;
-    let z = normalize(cross(f.xaxis, f.yaxis)).ok_or(ERR_DEGENERATE)?;
-    let axis = match axis_code {
-        AXIS_X => f.xaxis,
-        AXIS_Y => f.yaxis,
-        AXIS_Z => z,
-        _ => return Err(ERR_ABI),
-    };
-    let rad = angle_deg.to_radians();
-    let x_rot = normalize(rotate_vec_rodrigues(f.xaxis, axis, rad)).ok_or(ERR_DEGENERATE)?;
-    let y_rot = normalize(rotate_vec_rodrigues(f.yaxis, axis, rad)).ok_or(ERR_DEGENERATE)?;
-    let z_rot = normalize(cross(x_rot, y_rot)).ok_or(ERR_DEGENERATE)?;
-    let y_exact = normalize(cross(z_rot, x_rot)).ok_or(ERR_DEGENERATE)?;
-    Ok(CPlaneFrame {
-        origin: f.origin,
-        xaxis: x_rot,
-        yaxis: y_exact,
-    })
+    let unit_axis = normalize(sub(axis_end, axis_start)).ok_or(ERR_DEGENERATE)?;
+    rotate_frame_about_line(f, axis_start, unit_axis, angle_deg.to_radians())
 }
 
-/// `Curve` (and general perpendicular-to-vector frame): origin at `point`, Z along `tangent`.
+/// `Rotate` (two reference points): rigidly rotate `frame` around `(axis_start -> axis_end)`
+/// by the signed angle from `ref1` to `ref2` projected perpendicular to the rotation axis.
+pub fn cplane_rotate_axis_ref(
+    frame: &[f64; 9],
+    axis_start: [f64; 3],
+    axis_end: [f64; 3],
+    ref1: [f64; 3],
+    ref2: [f64; 3],
+) -> Result<CPlaneFrame, i32> {
+    if !finite3(axis_start) || !finite3(axis_end) || !finite3(ref1) || !finite3(ref2) {
+        return Err(ERR_DEGENERATE);
+    }
+    let f = validate_frame(frame)?;
+    let unit_axis = normalize(sub(axis_end, axis_start)).ok_or(ERR_DEGENERATE)?;
+    let v1 = sub(ref1, axis_start);
+    let v2 = sub(ref2, axis_start);
+    let u = sub(v1, scale(unit_axis, dot(v1, unit_axis)));
+    let w = sub(v2, scale(unit_axis, dot(v2, unit_axis)));
+    let u_hat = normalize(u).ok_or(ERR_DEGENERATE)?;
+    let w_hat = normalize(w).ok_or(ERR_DEGENERATE)?;
+    let angle_rad = dot(cross(u_hat, w_hat), unit_axis).atan2(dot(u_hat, w_hat));
+    if !angle_rad.is_finite() {
+        return Err(ERR_DEGENERATE);
+    }
+    rotate_frame_about_line(f, axis_start, unit_axis, angle_rad)
+}
+
+/// `Curve` (and general perpendicular-to-vector frame): origin at `point`, Z along `z_axis`.
 pub fn cplane_from_xz(
     origin: [f64; 3],
     x_hint: [f64; 3],
     z_axis: [f64; 3],
 ) -> Result<CPlaneFrame, i32> {
-    frame_from_origin_z_hints(origin, z_axis, &[x_hint])
+    if !finite3(origin) || !finite3(x_hint) || !finite3(z_axis) {
+        return Err(ERR_DEGENERATE);
+    }
+    let z = normalize(z_axis).ok_or(ERR_DEGENERATE)?;
+    frame_from_normal(origin, z, Some(x_hint))
+        .map(CPlaneFrame::from_object_frame)
+        .ok_or(ERR_DEGENERATE)
 }
 
 /// `Surface`: origin at `point`, Z along `normal` (or `du × dv` if `normal` is zero),
@@ -243,12 +271,12 @@ pub fn cplane_surface_tangent(
     dv: [f64; 3],
     normal: [f64; 3],
 ) -> Result<CPlaneFrame, i32> {
-    if !finite3(du) || !finite3(dv) || !finite3(normal) {
+    if !finite3(point) || !finite3(du) || !finite3(dv) || !finite3(normal) {
         return Err(ERR_DEGENERATE);
     }
     let du_hat = normalize_direction(du);
     let dv_hat = normalize_direction(dv);
-    let z_raw = if let Some(n_hat) = normalize_direction(normal) {
+    let z_unit = if let Some(n_hat) = normalize_direction(normal) {
         n_hat
     } else {
         let u = du_hat.ok_or(ERR_DEGENERATE)?;
@@ -256,17 +284,12 @@ pub fn cplane_surface_tangent(
         // Cross product of unit derivatives has length |sin(theta)|; reject parallel tangents.
         normalize(cross(u, v)).ok_or(ERR_DEGENERATE)?
     };
-    let mut hints = [[0.0_f64; 3]; 2];
-    let mut n_hints = 0;
-    if let Some(u) = du_hat {
-        hints[n_hints] = u;
-        n_hints += 1;
-    }
-    if let Some(v) = dv_hat {
-        hints[n_hints] = v;
-        n_hints += 1;
-    }
-    frame_from_origin_z_hints(point, z_raw, &hints[..n_hints])
+    let ref_dir = du_hat
+        .filter(|&u| normalize(sub(u, scale(z_unit, dot(u, z_unit)))).is_some())
+        .or(dv_hat);
+    frame_from_normal(point, z_unit, ref_dir)
+        .map(CPlaneFrame::from_object_frame)
+        .ok_or(ERR_DEGENERATE)
 }
 
 /// `Through`: translate `frame.origin` along `zaxis` so the plane passes through `point`.
@@ -286,6 +309,98 @@ pub fn cplane_through(frame: &[f64; 9], point: [f64; 3]) -> Result<CPlaneFrame, 
         xaxis: f.xaxis,
         yaxis: f.yaxis,
     })
+}
+
+/// Bounded per-viewport CPlane undo/redo stack owned in Rust.
+#[derive(Debug, Default)]
+struct ViewportStacks {
+    undo: VecDeque<CPlaneFrame>,
+    redo: VecDeque<CPlaneFrame>,
+}
+
+/// Bounded per-viewport construction-plane history (`CPlane Undo` / `CPlane Redo`).
+#[derive(Debug)]
+pub struct CPlaneHistory {
+    max_entries: usize,
+    viewports: HashMap<String, ViewportStacks>,
+}
+
+impl CPlaneHistory {
+    pub fn new(max_entries: usize) -> Option<Self> {
+        if max_entries == 0 {
+            return None;
+        }
+        Some(Self {
+            max_entries,
+            viewports: HashMap::new(),
+        })
+    }
+
+    pub fn record(&mut self, viewport_key: &str, previous: CPlaneFrame, next: CPlaneFrame) -> bool {
+        if previous.approx_eq(next) {
+            return false;
+        }
+        let stacks = self.viewports.entry(viewport_key.to_owned()).or_default();
+        if stacks.undo.len() >= self.max_entries {
+            stacks.undo.pop_front();
+        }
+        stacks.undo.push_back(previous);
+        stacks.redo.clear();
+        true
+    }
+
+    pub fn can_undo(&self, viewport_key: &str) -> bool {
+        self.viewports
+            .get(viewport_key)
+            .is_some_and(|s| !s.undo.is_empty())
+    }
+
+    pub fn can_redo(&self, viewport_key: &str) -> bool {
+        self.viewports
+            .get(viewport_key)
+            .is_some_and(|s| !s.redo.is_empty())
+    }
+
+    pub fn peek_undo(&self, viewport_key: &str) -> Option<CPlaneFrame> {
+        self.viewports
+            .get(viewport_key)
+            .and_then(|s| s.undo.back().copied())
+    }
+
+    pub fn commit_undo(&mut self, viewport_key: &str, current: CPlaneFrame) -> Option<CPlaneFrame> {
+        let stacks = self.viewports.get_mut(viewport_key)?;
+        let prev = stacks.undo.pop_back()?;
+        if stacks.redo.len() >= self.max_entries {
+            stacks.redo.pop_front();
+        }
+        stacks.redo.push_back(current);
+        Some(prev)
+    }
+
+    pub fn peek_redo(&self, viewport_key: &str) -> Option<CPlaneFrame> {
+        self.viewports
+            .get(viewport_key)
+            .and_then(|s| s.redo.back().copied())
+    }
+
+    pub fn commit_redo(&mut self, viewport_key: &str, current: CPlaneFrame) -> Option<CPlaneFrame> {
+        let stacks = self.viewports.get_mut(viewport_key)?;
+        let next = stacks.redo.pop_back()?;
+        if stacks.undo.len() >= self.max_entries {
+            stacks.undo.pop_front();
+        }
+        stacks.undo.push_back(current);
+        Some(next)
+    }
+
+    pub fn clear(&mut self, viewport_key: Option<&str>) {
+        match viewport_key {
+            None => self.viewports.clear(),
+            Some(key) => {
+                self.viewports.remove(key);
+            }
+        }
+    }
 }
 
 fn spans_overlap<T, U>(a: *const T, a_len: usize, b: *const U, b_len: usize) -> bool {
@@ -316,6 +431,14 @@ unsafe fn read_f64_array<const N: usize>(ptr: *const f64) -> Option<[f64; N]> {
     let mut out = [0.0_f64; N];
     unsafe { ptr::copy_nonoverlapping(ptr, out.as_mut_ptr(), N) };
     Some(out)
+}
+
+unsafe fn read_utf8_key<'a>(ptr: *const u8, len: usize) -> Option<&'a str> {
+    if len == 0 || len > MAX_VIEWPORT_KEY_BYTES || ptr.is_null() || !raw_span_is_valid(ptr, len) {
+        return None;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+    std::str::from_utf8(bytes).ok()
 }
 
 unsafe fn write_frame_out(
@@ -380,24 +503,73 @@ pub unsafe extern "C" fn narwhal_pure_core_cplane_3point(
     }
 }
 
-/// Rotate an existing CPlane (`frame` = 9 `f64`s) around `axis_code` (0=X, 1=Y, 2=Z) by `angle_deg`.
+/// Rigidly rotate `frame` (9 `f64`s) around the line `(axis_start -> axis_end)` by `angle_deg`.
 ///
 /// # Safety
-/// `frame` must point to 9 readable `f64`s; `out_frame` must point to `out_len` writable
-/// `f64`s without overlapping `frame`.
+/// `frame` must point to 9 readable `f64`s; `axis_start` and `axis_end` must each point to
+/// 3 readable `f64`s; `out_frame` must point to `out_len` writable `f64`s without overlapping
+/// any input.
 #[cfg_attr(feature = "c-abi", no_mangle)]
-pub unsafe extern "C" fn narwhal_pure_core_cplane_rotate(
+pub unsafe extern "C" fn narwhal_pure_core_cplane_rotate_axis(
     frame: *const f64,
-    axis_code: u32,
+    axis_start: *const f64,
+    axis_end: *const f64,
     angle_deg: f64,
     out_frame: *mut f64,
     out_len: usize,
 ) -> i32 {
     unsafe {
-        write_frame_out(out_frame, out_len, &[(frame, 9)], || {
-            let f = read_f64_array::<9>(frame).ok_or(ERR_ABI)?;
-            cplane_rotate(&f, axis_code, angle_deg)
-        })
+        write_frame_out(
+            out_frame,
+            out_len,
+            &[(frame, 9), (axis_start, 3), (axis_end, 3)],
+            || {
+                let f = read_f64_array::<9>(frame).ok_or(ERR_ABI)?;
+                let a0 = read_f64_array::<3>(axis_start).ok_or(ERR_ABI)?;
+                let a1 = read_f64_array::<3>(axis_end).ok_or(ERR_ABI)?;
+                cplane_rotate_axis(&f, a0, a1, angle_deg)
+            },
+        )
+    }
+}
+
+/// Rigidly rotate `frame` (9 `f64`s) around `(axis_start -> axis_end)` by the angle from
+/// `ref1` to `ref2` projected perpendicular to the rotation axis.
+///
+/// # Safety
+/// `frame` must point to 9 readable `f64`s; `axis_start`, `axis_end`, `ref1`, `ref2` must
+/// each point to 3 readable `f64`s; `out_frame` must point to `out_len` writable `f64`s
+/// without overlapping any input.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_cplane_rotate_axis_ref(
+    frame: *const f64,
+    axis_start: *const f64,
+    axis_end: *const f64,
+    ref1: *const f64,
+    ref2: *const f64,
+    out_frame: *mut f64,
+    out_len: usize,
+) -> i32 {
+    unsafe {
+        write_frame_out(
+            out_frame,
+            out_len,
+            &[
+                (frame, 9),
+                (axis_start, 3),
+                (axis_end, 3),
+                (ref1, 3),
+                (ref2, 3),
+            ],
+            || {
+                let f = read_f64_array::<9>(frame).ok_or(ERR_ABI)?;
+                let a0 = read_f64_array::<3>(axis_start).ok_or(ERR_ABI)?;
+                let a1 = read_f64_array::<3>(axis_end).ok_or(ERR_ABI)?;
+                let r1 = read_f64_array::<3>(ref1).ok_or(ERR_ABI)?;
+                let r2 = read_f64_array::<3>(ref2).ok_or(ERR_ABI)?;
+                cplane_rotate_axis_ref(&f, a0, a1, r1, r2)
+            },
+        )
     }
 }
 
@@ -508,6 +680,240 @@ pub unsafe extern "C" fn narwhal_pure_core_cplane_from_xz(
     }
 }
 
+/// Allocate a bounded per-viewport `CPlaneHistory` handle. Returns null if `max_entries == 0`.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub extern "C" fn narwhal_pure_core_cplane_history_new(max_entries: usize) -> *mut CPlaneHistory {
+    match CPlaneHistory::new(max_entries) {
+        Some(hist) => Box::into_raw(Box::new(hist)),
+        None => ptr::null_mut(),
+    }
+}
+
+/// Free a `CPlaneHistory` handle created by `narwhal_pure_core_cplane_history_new`.
+///
+/// # Safety
+/// `handle` must be null or a live pointer returned by `narwhal_pure_core_cplane_history_new`
+/// that has not already been freed.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_cplane_history_free(handle: *mut CPlaneHistory) {
+    if !handle.is_null() {
+        unsafe { drop(Box::from_raw(handle)) };
+    }
+}
+
+/// Record a CPlane transition for `vp_key`. Returns `1` if recorded, `0` if identical/no-op,
+/// or negative error code on invalid handle/key/frame.
+///
+/// # Safety
+/// `handle` must be a live `CPlaneHistory` pointer; `vp_key` must point to `vp_len` valid UTF-8
+/// bytes; `prev_frame` and `new_frame` must each point to 9 readable `f64`s.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_cplane_history_record(
+    handle: *mut CPlaneHistory,
+    vp_key: *const u8,
+    vp_len: usize,
+    prev_frame: *const f64,
+    new_frame: *const f64,
+) -> i32 {
+    if handle.is_null() {
+        return ERR_ABI;
+    }
+    let Some(key) = (unsafe { read_utf8_key(vp_key, vp_len) }) else {
+        return ERR_ABI;
+    };
+    let Some(prev_arr) = (unsafe { read_f64_array::<9>(prev_frame) }) else {
+        return ERR_ABI;
+    };
+    let Some(new_arr) = (unsafe { read_f64_array::<9>(new_frame) }) else {
+        return ERR_ABI;
+    };
+    let Ok(prev) = validate_frame(&prev_arr) else {
+        return ERR_DEGENERATE;
+    };
+    let Ok(next) = validate_frame(&new_arr) else {
+        return ERR_DEGENERATE;
+    };
+    let hist = unsafe { &mut *handle };
+    i32::from(hist.record(key, prev, next))
+}
+
+/// Query whether `vp_key` has an undo entry (`1` = yes, `0` = no, `< 0` = error).
+///
+/// # Safety
+/// `handle` must be a live `CPlaneHistory` pointer; `vp_key` must point to `vp_len` valid UTF-8 bytes.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_cplane_history_can_undo(
+    handle: *const CPlaneHistory,
+    vp_key: *const u8,
+    vp_len: usize,
+) -> i32 {
+    if handle.is_null() {
+        return ERR_ABI;
+    }
+    let Some(key) = (unsafe { read_utf8_key(vp_key, vp_len) }) else {
+        return ERR_ABI;
+    };
+    i32::from(unsafe { &*handle }.can_undo(key))
+}
+
+/// Query whether `vp_key` has a redo entry (`1` = yes, `0` = no, `< 0` = error).
+///
+/// # Safety
+/// `handle` must be a live `CPlaneHistory` pointer; `vp_key` must point to `vp_len` valid UTF-8 bytes.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_cplane_history_can_redo(
+    handle: *const CPlaneHistory,
+    vp_key: *const u8,
+    vp_len: usize,
+) -> i32 {
+    if handle.is_null() {
+        return ERR_ABI;
+    }
+    let Some(key) = (unsafe { read_utf8_key(vp_key, vp_len) }) else {
+        return ERR_ABI;
+    };
+    i32::from(unsafe { &*handle }.can_redo(key))
+}
+
+/// Peek the top undo frame for `vp_key`. Returns `OK` (0), `STATUS_EMPTY` (2), `ERR_SHORT` (1), or `< 0`.
+///
+/// # Safety
+/// `handle` must be a live `CPlaneHistory` pointer; `vp_key` must point to `vp_len` valid UTF-8 bytes;
+/// `out_frame` must point to `out_len` writable `f64`s.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_cplane_history_peek_undo(
+    handle: *const CPlaneHistory,
+    vp_key: *const u8,
+    vp_len: usize,
+    out_frame: *mut f64,
+    out_len: usize,
+) -> i32 {
+    if handle.is_null() {
+        return ERR_ABI;
+    }
+    let Some(key) = (unsafe { read_utf8_key(vp_key, vp_len) }) else {
+        return ERR_ABI;
+    };
+    unsafe {
+        write_frame_out(out_frame, out_len, &[], || {
+            (&*handle).peek_undo(key).ok_or(STATUS_EMPTY)
+        })
+    }
+}
+
+/// Pop the top undo frame for `vp_key` and push `current_frame` to redo.
+/// Returns `OK` (0), `STATUS_EMPTY` (2), `ERR_SHORT` (1), or `< 0`.
+///
+/// # Safety
+/// `handle` must be a live `CPlaneHistory` pointer; `vp_key` must point to `vp_len` valid UTF-8 bytes;
+/// `current_frame` must point to 9 readable `f64`s; `out_frame` must point to `out_len` writable
+/// `f64`s without overlapping `current_frame`.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_cplane_history_commit_undo(
+    handle: *mut CPlaneHistory,
+    vp_key: *const u8,
+    vp_len: usize,
+    current_frame: *const f64,
+    out_frame: *mut f64,
+    out_len: usize,
+) -> i32 {
+    if handle.is_null() {
+        return ERR_ABI;
+    }
+    let Some(key) = (unsafe { read_utf8_key(vp_key, vp_len) }) else {
+        return ERR_ABI;
+    };
+    unsafe {
+        write_frame_out(out_frame, out_len, &[(current_frame, 9)], || {
+            let cur_arr = read_f64_array::<9>(current_frame).ok_or(ERR_ABI)?;
+            let cur = validate_frame(&cur_arr)?;
+            (&mut *handle).commit_undo(key, cur).ok_or(STATUS_EMPTY)
+        })
+    }
+}
+
+/// Peek the top redo frame for `vp_key`. Returns `OK` (0), `STATUS_EMPTY` (2), `ERR_SHORT` (1), or `< 0`.
+///
+/// # Safety
+/// `handle` must be a live `CPlaneHistory` pointer; `vp_key` must point to `vp_len` valid UTF-8 bytes;
+/// `out_frame` must point to `out_len` writable `f64`s.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_cplane_history_peek_redo(
+    handle: *const CPlaneHistory,
+    vp_key: *const u8,
+    vp_len: usize,
+    out_frame: *mut f64,
+    out_len: usize,
+) -> i32 {
+    if handle.is_null() {
+        return ERR_ABI;
+    }
+    let Some(key) = (unsafe { read_utf8_key(vp_key, vp_len) }) else {
+        return ERR_ABI;
+    };
+    unsafe {
+        write_frame_out(out_frame, out_len, &[], || {
+            (&*handle).peek_redo(key).ok_or(STATUS_EMPTY)
+        })
+    }
+}
+
+/// Pop the top redo frame for `vp_key` and push `current_frame` to undo.
+/// Returns `OK` (0), `STATUS_EMPTY` (2), `ERR_SHORT` (1), or `< 0`.
+///
+/// # Safety
+/// `handle` must be a live `CPlaneHistory` pointer; `vp_key` must point to `vp_len` valid UTF-8 bytes;
+/// `current_frame` must point to 9 readable `f64`s; `out_frame` must point to `out_len` writable
+/// `f64`s without overlapping `current_frame`.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_cplane_history_commit_redo(
+    handle: *mut CPlaneHistory,
+    vp_key: *const u8,
+    vp_len: usize,
+    current_frame: *const f64,
+    out_frame: *mut f64,
+    out_len: usize,
+) -> i32 {
+    if handle.is_null() {
+        return ERR_ABI;
+    }
+    let Some(key) = (unsafe { read_utf8_key(vp_key, vp_len) }) else {
+        return ERR_ABI;
+    };
+    unsafe {
+        write_frame_out(out_frame, out_len, &[(current_frame, 9)], || {
+            let cur_arr = read_f64_array::<9>(current_frame).ok_or(ERR_ABI)?;
+            let cur = validate_frame(&cur_arr)?;
+            (&mut *handle).commit_redo(key, cur).ok_or(STATUS_EMPTY)
+        })
+    }
+}
+
+/// Clear history for `vp_key` (or all viewports when `vp_key` is null and `vp_len == 0`).
+///
+/// # Safety
+/// `handle` must be a live `CPlaneHistory` pointer; when `vp_len > 0`, `vp_key` must point
+/// to `vp_len` valid UTF-8 bytes.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_cplane_history_clear(
+    handle: *mut CPlaneHistory,
+    vp_key: *const u8,
+    vp_len: usize,
+) -> i32 {
+    if handle.is_null() {
+        return ERR_ABI;
+    }
+    if vp_key.is_null() && vp_len == 0 {
+        unsafe { (&mut *handle).clear(None) };
+        return OK;
+    }
+    let Some(key) = (unsafe { read_utf8_key(vp_key, vp_len) }) else {
+        return ERR_ABI;
+    };
+    unsafe { (&mut *handle).clear(Some(key)) };
+    OK
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -542,24 +948,51 @@ mod tests {
     }
 
     #[test]
-    fn rotate_about_x_y_z_preserves_origin_and_right_handedness() {
+    fn rotate_about_two_point_axis_and_ref_points() {
         let top = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
-        let rz = cplane_rotate(&top, AXIS_Z, 90.0).unwrap();
+
+        // Z axis through origin: +90 turns X->Y, Y->-X.
+        let rz = cplane_rotate_axis(&top, [0.0, 0.0, 0.0], [0.0, 0.0, 5.0], 90.0).unwrap();
         assert_orthonormal(rz);
+        assert_eq!(rz.origin, [0.0, 0.0, 0.0]);
         assert!((rz.xaxis[1] - 1.0).abs() < 1e-12);
         assert!((rz.yaxis[0] + 1.0).abs() < 1e-12);
 
-        let rx = cplane_rotate(&top, AXIS_X, 90.0).unwrap();
-        assert_orthonormal(rx);
-        assert!((rx.xaxis[0] - 1.0).abs() < 1e-12);
-        assert!((rx.yaxis[2] - 1.0).abs() < 1e-12);
+        // Offset Z axis through (10, 0, 0): +90 rigidly rotates origin (0,0,0) -> (10, -10, 0).
+        let r_off = cplane_rotate_axis(&top, [10.0, 0.0, 0.0], [10.0, 0.0, 1.0], 90.0).unwrap();
+        assert_orthonormal(r_off);
+        assert!((r_off.origin[0] - 10.0).abs() < 1e-12);
+        assert!((r_off.origin[1] + 10.0).abs() < 1e-12);
+        assert!(r_off.origin[2].abs() < 1e-12);
 
-        let ry = cplane_rotate(&top, AXIS_Y, 90.0).unwrap();
-        assert_orthonormal(ry);
-        assert!((ry.xaxis[2] + 1.0).abs() < 1e-12);
-        assert!((ry.yaxis[1] - 1.0).abs() < 1e-12);
+        // Two reference points about X axis: ref1=(0,1,0) -> ref2=(0,0,1) is +90 deg about +X.
+        let r_ref = cplane_rotate_axis_ref(
+            &top,
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        )
+        .unwrap();
+        assert_orthonormal(r_ref);
+        assert!((r_ref.xaxis[0] - 1.0).abs() < 1e-12);
+        assert!((r_ref.yaxis[2] - 1.0).abs() < 1e-12);
 
-        assert_eq!(cplane_rotate(&top, 99, 45.0), Err(ERR_ABI));
+        // Coincident axis points and ref point on axis are rejected.
+        assert_eq!(
+            cplane_rotate_axis(&top, [1.0, 2.0, 3.0], [1.0, 2.0, 3.0], 45.0),
+            Err(ERR_DEGENERATE)
+        );
+        assert_eq!(
+            cplane_rotate_axis_ref(
+                &top,
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, 5.0],
+                [1.0, 0.0, 0.0],
+            ),
+            Err(ERR_DEGENERATE)
+        );
     }
 
     #[test]
@@ -617,6 +1050,91 @@ mod tests {
     }
 
     #[test]
+    fn history_enforces_bound_per_viewport_isolation_and_ffi_lifecycle() {
+        let mut hist = CPlaneHistory::new(2).unwrap();
+        let p0 = CPlaneFrame {
+            origin: [0.0, 0.0, 0.0],
+            xaxis: [1.0, 0.0, 0.0],
+            yaxis: [0.0, 1.0, 0.0],
+        };
+        let p1 = CPlaneFrame {
+            origin: [1.0, 0.0, 0.0],
+            xaxis: [1.0, 0.0, 0.0],
+            yaxis: [0.0, 1.0, 0.0],
+        };
+        let p2 = CPlaneFrame {
+            origin: [2.0, 0.0, 0.0],
+            xaxis: [1.0, 0.0, 0.0],
+            yaxis: [0.0, 1.0, 0.0],
+        };
+        let p3 = CPlaneFrame {
+            origin: [3.0, 0.0, 0.0],
+            xaxis: [1.0, 0.0, 0.0],
+            yaxis: [0.0, 1.0, 0.0],
+        };
+        assert!(!hist.record("vpA", p0, p0));
+        assert!(hist.record("vpA", p0, p1));
+        assert!(hist.record("vpA", p1, p2));
+        assert!(hist.record("vpA", p2, p3)); // p0 evicted (bound=2)
+        assert!(hist.record("vpB", p0, p2));
+
+        assert_eq!(hist.peek_undo("vpA"), Some(p2));
+        assert_eq!(hist.commit_undo("vpA", p3), Some(p2));
+        assert_eq!(hist.commit_undo("vpA", p2), Some(p1));
+        assert_eq!(hist.commit_undo("vpA", p1), None);
+        assert_eq!(hist.commit_redo("vpA", p1), Some(p2));
+        assert!(hist.can_undo("vpB"));
+        assert!(!hist.can_redo("vpB"));
+
+        // FFI handle lifecycle & STATUS_EMPTY
+        assert!(narwhal_pure_core_cplane_history_new(0).is_null());
+        let h = narwhal_pure_core_cplane_history_new(4);
+        assert!(!h.is_null());
+        let vp = b"Top";
+        let mut out = [MaybeUninit::<f64>::uninit(); 9];
+        let rc_empty = unsafe {
+            narwhal_pure_core_cplane_history_peek_undo(
+                h,
+                vp.as_ptr(),
+                vp.len(),
+                out.as_mut_ptr().cast::<f64>(),
+                9,
+            )
+        };
+        assert_eq!(rc_empty, STATUS_EMPTY);
+        let a0 = p0.to_array();
+        let a1 = p1.to_array();
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_cplane_history_record(
+                    h,
+                    vp.as_ptr(),
+                    vp.len(),
+                    a0.as_ptr(),
+                    a1.as_ptr(),
+                )
+            },
+            1
+        );
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_cplane_history_commit_undo(
+                    h,
+                    vp.as_ptr(),
+                    vp.len(),
+                    a1.as_ptr(),
+                    out.as_mut_ptr().cast::<f64>(),
+                    9,
+                )
+            },
+            OK
+        );
+        let init: [f64; 9] = unsafe { std::mem::transmute(out) };
+        assert_eq!(init, a0);
+        unsafe { narwhal_pure_core_cplane_history_free(h) };
+    }
+
+    #[test]
     fn abi_handles_maybe_uninit_short_ok_and_overlap_checks() {
         let p1 = [1.0, 0.0, 0.0];
         let p2 = [2.0, 0.0, 0.0];
@@ -655,10 +1173,13 @@ mod tests {
         // Overlapping input and output buffer is refused before any read/write.
         let mut overlap = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
         let before = overlap;
+        let a0 = [0.0, 0.0, 0.0];
+        let a1 = [0.0, 0.0, 1.0];
         let rc_overlap = unsafe {
-            narwhal_pure_core_cplane_rotate(
+            narwhal_pure_core_cplane_rotate_axis(
                 overlap.as_ptr(),
-                AXIS_Z,
+                a0.as_ptr(),
+                a1.as_ptr(),
                 90.0,
                 overlap.as_mut_ptr(),
                 overlap.len(),

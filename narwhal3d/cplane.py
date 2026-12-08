@@ -322,72 +322,56 @@ def ray_axis_point(origin, direction, axis_origin, axis_direction):
 DEFAULT_CPLANE_HISTORY_LIMIT = 100
 
 
-class CPlaneHistory:
-    """Bounded per-viewport undo/redo stack for construction plane changes.
+def _native_cplane_ops():
+    """Load the required Rust `native_cplane_ops` adapter without relative imports."""
+    try:
+        from narwhal3d import native_cplane_ops
+        return native_cplane_ops
+    except ImportError:
+        import native_cplane_ops
+        return native_cplane_ops
 
-    Each viewport is keyed independently (by pane key in the UI, or ``"default"``
-    in headless contexts). Only pure ``CPlane`` values are stored so this module
-    keeps zero ``bpy`` or ``rhino3dm`` dependencies.
+
+class CPlaneHistory:
+    """Thin wrapper around the Rust-owned bounded per-viewport CPlane undo/redo stack.
+
+    All undo/redo stack storage, eviction, and frame equality checks live in
+    ``native/pure_core/src/cplane_ops.rs`` via ``native_cplane_ops.NativeCPlaneHistory``.
+    No Python stack fallback exists.
     """
 
-    __slots__ = ("max_entries", "_undo", "_redo")
+    __slots__ = ("max_entries", "_native")
 
     def __init__(self, max_entries: int = DEFAULT_CPLANE_HISTORY_LIMIT):
-        limit = int(max_entries)
-        if limit < 1:
-            raise ValueError("max_entries must be at least 1")
-        self.max_entries = limit
-        self._undo: dict = {}
-        self._redo: dict = {}
+        self._native = _native_cplane_ops().NativeCPlaneHistory(max_entries)
+        self.max_entries = self._native.max_entries
+
+    def close(self):
+        self._native.close()
 
     def record(self, viewport_key, previous_plane, new_plane) -> bool:
         """Record a transition from `previous_plane` to `new_plane` for `viewport_key`."""
-        if previous_plane is None or new_plane is None or previous_plane == new_plane:
-            return False
-        stack = self._undo.setdefault(viewport_key, [])
-        if len(stack) >= self.max_entries:
-            stack.pop(0)
-        stack.append(previous_plane)
-        self._redo[viewport_key] = []
-        return True
+        return self._native.record(viewport_key, previous_plane, new_plane)
 
     def can_undo(self, viewport_key) -> bool:
-        return bool(self._undo.get(viewport_key))
+        return self._native.can_undo(viewport_key)
 
     def can_redo(self, viewport_key) -> bool:
-        return bool(self._redo.get(viewport_key))
+        return self._native.can_redo(viewport_key)
 
     def peek_undo(self, viewport_key):
-        stack = self._undo.get(viewport_key)
-        return stack[-1] if stack else None
+        return self._native.peek_undo(viewport_key, plane_cls=CPlane)
 
     def commit_undo(self, viewport_key, current_plane):
         """Pop the top undo entry and push `current_plane` to redo."""
-        stack = self._undo.get(viewport_key)
-        if not stack:
-            return None
-        prev = stack.pop()
-        rstack = self._redo.setdefault(viewport_key, [])
-        if len(rstack) >= self.max_entries:
-            rstack.pop(0)
-        rstack.append(current_plane)
-        return prev
+        return self._native.commit_undo(viewport_key, current_plane, plane_cls=CPlane)
 
     def peek_redo(self, viewport_key):
-        stack = self._redo.get(viewport_key)
-        return stack[-1] if stack else None
+        return self._native.peek_redo(viewport_key, plane_cls=CPlane)
 
     def commit_redo(self, viewport_key, current_plane):
         """Pop the top redo entry and push `current_plane` to undo."""
-        rstack = self._redo.get(viewport_key)
-        if not rstack:
-            return None
-        nxt = rstack.pop()
-        ustack = self._undo.setdefault(viewport_key, [])
-        if len(ustack) >= self.max_entries:
-            ustack.pop(0)
-        ustack.append(current_plane)
-        return nxt
+        return self._native.commit_redo(viewport_key, current_plane, plane_cls=CPlane)
 
     def undo(self, viewport_key, current_plane):
         return self.commit_undo(viewport_key, current_plane)
@@ -396,12 +380,7 @@ class CPlaneHistory:
         return self.commit_redo(viewport_key, current_plane)
 
     def clear(self, viewport_key=None):
-        if viewport_key is None:
-            self._undo.clear()
-            self._redo.clear()
-        else:
-            self._undo.pop(viewport_key, None)
-            self._redo.pop(viewport_key, None)
+        self._native.clear(viewport_key)
 
 
 def ray_plane_intersect(origin, direction, plane_origin, plane_normal):

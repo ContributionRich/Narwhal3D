@@ -1,7 +1,7 @@
-"""Required ctypes adapter for Rust CPlane frame operations in ``native/pure_core``.
+"""Required ctypes adapter for Rust CPlane frame operations and history in ``native/pure_core``.
 
-No Python geometry-frame fallback exists when the native library or export is
-unavailable: callers receive an explicit ``RuntimeError`` or ``ValueError``.
+No Python geometry-frame or history-stack fallback exists when the native library or
+export is unavailable: callers receive an explicit ``RuntimeError`` or ``ValueError``.
 """
 from __future__ import annotations
 
@@ -13,17 +13,17 @@ import sys
 import threading
 
 _ABI_VERSION = 1
-_CPLANE_ABI_VERSION = 1
+_CPLANE_ABI_VERSION = 2
 _FRAME_LEN = 9
 
 OK = 0
 ERR_SHORT = 1
+STATUS_EMPTY = 2
 ERR_ABI = -1
 ERR_DEGENERATE = -2
 
-AXIS_CODES = {"x": 0, "y": 1, "z": 2}
-
 _DoubleP = ctypes.POINTER(ctypes.c_double)
+_UInt8P = ctypes.POINTER(ctypes.c_uint8)
 _LIBRARY_NAME = (
     "narwhal_pure_core.dll"
     if sys.platform == "win32"
@@ -75,15 +75,28 @@ def _load_exports():
             fn_3pt.argtypes = [_DoubleP, _DoubleP, _DoubleP, _DoubleP, ctypes.c_size_t]
             fn_3pt.restype = ctypes.c_int32
 
-            fn_rot = lib.narwhal_pure_core_cplane_rotate
-            fn_rot.argtypes = [
+            fn_rot_axis = lib.narwhal_pure_core_cplane_rotate_axis
+            fn_rot_axis.argtypes = [
                 _DoubleP,
-                ctypes.c_uint32,
+                _DoubleP,
+                _DoubleP,
                 ctypes.c_double,
                 _DoubleP,
                 ctypes.c_size_t,
             ]
-            fn_rot.restype = ctypes.c_int32
+            fn_rot_axis.restype = ctypes.c_int32
+
+            fn_rot_ref = lib.narwhal_pure_core_cplane_rotate_axis_ref
+            fn_rot_ref.argtypes = [
+                _DoubleP,
+                _DoubleP,
+                _DoubleP,
+                _DoubleP,
+                _DoubleP,
+                _DoubleP,
+                ctypes.c_size_t,
+            ]
+            fn_rot_ref.restype = ctypes.c_int32
 
             fn_curve = lib.narwhal_pure_core_cplane_curve_perp
             fn_curve.argtypes = [_DoubleP, _DoubleP, _DoubleP, _DoubleP, ctypes.c_size_t]
@@ -108,13 +121,96 @@ def _load_exports():
             fn_xz.argtypes = [_DoubleP, _DoubleP, _DoubleP, _DoubleP, ctypes.c_size_t]
             fn_xz.restype = ctypes.c_int32
 
+            fn_h_new = lib.narwhal_pure_core_cplane_history_new
+            fn_h_new.argtypes = [ctypes.c_size_t]
+            fn_h_new.restype = ctypes.c_void_p
+
+            fn_h_free = lib.narwhal_pure_core_cplane_history_free
+            fn_h_free.argtypes = [ctypes.c_void_p]
+            fn_h_free.restype = None
+
+            fn_h_record = lib.narwhal_pure_core_cplane_history_record
+            fn_h_record.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_char_p,
+                ctypes.c_size_t,
+                _DoubleP,
+                _DoubleP,
+            ]
+            fn_h_record.restype = ctypes.c_int32
+
+            fn_h_can_undo = lib.narwhal_pure_core_cplane_history_can_undo
+            fn_h_can_undo.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t]
+            fn_h_can_undo.restype = ctypes.c_int32
+
+            fn_h_can_redo = lib.narwhal_pure_core_cplane_history_can_redo
+            fn_h_can_redo.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t]
+            fn_h_can_redo.restype = ctypes.c_int32
+
+            fn_h_peek_undo = lib.narwhal_pure_core_cplane_history_peek_undo
+            fn_h_peek_undo.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_char_p,
+                ctypes.c_size_t,
+                _DoubleP,
+                ctypes.c_size_t,
+            ]
+            fn_h_peek_undo.restype = ctypes.c_int32
+
+            fn_h_commit_undo = lib.narwhal_pure_core_cplane_history_commit_undo
+            fn_h_commit_undo.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_char_p,
+                ctypes.c_size_t,
+                _DoubleP,
+                _DoubleP,
+                ctypes.c_size_t,
+            ]
+            fn_h_commit_undo.restype = ctypes.c_int32
+
+            fn_h_peek_redo = lib.narwhal_pure_core_cplane_history_peek_redo
+            fn_h_peek_redo.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_char_p,
+                ctypes.c_size_t,
+                _DoubleP,
+                ctypes.c_size_t,
+            ]
+            fn_h_peek_redo.restype = ctypes.c_int32
+
+            fn_h_commit_redo = lib.narwhal_pure_core_cplane_history_commit_redo
+            fn_h_commit_redo.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_char_p,
+                ctypes.c_size_t,
+                _DoubleP,
+                _DoubleP,
+                ctypes.c_size_t,
+            ]
+            fn_h_commit_redo.restype = ctypes.c_int32
+
+            fn_h_clear = lib.narwhal_pure_core_cplane_history_clear
+            fn_h_clear.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t]
+            fn_h_clear.restype = ctypes.c_int32
+
             exports = {
                 "3point": fn_3pt,
-                "rotate": fn_rot,
+                "rotate_axis": fn_rot_axis,
+                "rotate_axis_ref": fn_rot_ref,
                 "curve_perp": fn_curve,
                 "surface_tangent": fn_srf,
                 "through": fn_through,
                 "from_xz": fn_xz,
+                "history_new": fn_h_new,
+                "history_free": fn_h_free,
+                "history_record": fn_h_record,
+                "history_can_undo": fn_h_can_undo,
+                "history_can_redo": fn_h_can_redo,
+                "history_peek_undo": fn_h_peek_undo,
+                "history_commit_undo": fn_h_commit_undo,
+                "history_peek_redo": fn_h_peek_redo,
+                "history_commit_redo": fn_h_commit_redo,
+                "history_clear": fn_h_clear,
             }
         except (OSError, AttributeError) as exc:
             raise RuntimeError(
@@ -139,6 +235,16 @@ def _frame9(plane):
     if len(vals) != _FRAME_LEN or not all(math.isfinite(v) for v in vals):
         raise ValueError("CPlane frame values must be 9 finite coordinates")
     return (ctypes.c_double * _FRAME_LEN)(*vals)
+
+
+def _vp_bytes(viewport_key) -> bytes:
+    if isinstance(viewport_key, str):
+        raw = f"s:{viewport_key}".encode("utf-8")
+    else:
+        raw = f"r:{viewport_key!r}".encode("utf-8")
+    if not raw:
+        raise ValueError("viewport key must not be empty")
+    return raw
 
 
 def _make_plane(out_buf, op_name, plane_cls=None):
@@ -171,18 +277,43 @@ def cplane_from_3point(p1, p2, p3, *, plane_cls=None):
     return _make_plane(out, "3Point", plane_cls=plane_cls)
 
 
-def cplane_rotate(plane, axis_name, angle_deg, *, plane_cls=None):
-    """Rotate `plane` around its X, Y, or Z axis by `angle_deg` degrees."""
-    key = str(axis_name or "").strip().lower()
-    if key not in AXIS_CODES:
-        raise ValueError(f"CPlane Rotate: axis must be X, Y, or Z (got {axis_name!r})")
+def cplane_rotate_axis(plane, axis_start, axis_end, angle_deg, *, plane_cls=None):
+    """Rigidly rotate `plane` around the two-point axis `(axis_start -> axis_end)` by `angle_deg`."""
     angle = float(angle_deg)
     if not math.isfinite(angle):
         raise ValueError("CPlane Rotate: angle must be finite")
-    fn = _load_exports()["rotate"]
+    fn = _load_exports()["rotate_axis"]
     out = (ctypes.c_double * _FRAME_LEN)()
-    rc = fn(_frame9(plane), AXIS_CODES[key], angle, out, _FRAME_LEN)
-    _check_status(rc, "Rotate", "degenerate CPlane frame or angle")
+    rc = fn(
+        _frame9(plane),
+        _vec3(axis_start, "axis_start"),
+        _vec3(axis_end, "axis_end"),
+        angle,
+        out,
+        _FRAME_LEN,
+    )
+    _check_status(rc, "Rotate", "axis start and end points must be distinct")
+    return _make_plane(out, "Rotate", plane_cls=plane_cls)
+
+
+def cplane_rotate_axis_ref(plane, axis_start, axis_end, ref1, ref2, *, plane_cls=None):
+    """Rigidly rotate `plane` around `(axis_start -> axis_end)` by the angle from `ref1` to `ref2`."""
+    fn = _load_exports()["rotate_axis_ref"]
+    out = (ctypes.c_double * _FRAME_LEN)()
+    rc = fn(
+        _frame9(plane),
+        _vec3(axis_start, "axis_start"),
+        _vec3(axis_end, "axis_end"),
+        _vec3(ref1, "ref1"),
+        _vec3(ref2, "ref2"),
+        out,
+        _FRAME_LEN,
+    )
+    _check_status(
+        rc,
+        "Rotate",
+        "axis endpoints must be distinct and reference points must not lie on the axis",
+    )
     return _make_plane(out, "Rotate", plane_cls=plane_cls)
 
 
@@ -239,3 +370,125 @@ def cplane_from_xz(origin, x_hint, z_axis, *, plane_cls=None):
     )
     _check_status(rc, "Object", "degenerate plane normal or axes")
     return _make_plane(out, "Object", plane_cls=plane_cls)
+
+
+class NativeCPlaneHistory:
+    """Thin ctypes owner for the Rust-backed per-viewport CPlane undo/redo stack."""
+
+    __slots__ = ("max_entries", "_handle", "_exports")
+
+    def __init__(self, max_entries: int = 100):
+        limit = int(max_entries)
+        if limit < 1:
+            raise ValueError("max_entries must be at least 1")
+        exports = _load_exports()
+        handle = exports["history_new"](limit)
+        if not handle:
+            raise RuntimeError("CPlane native history allocation failed")
+        self.max_entries = limit
+        self._handle = handle
+        self._exports = exports
+
+    def close(self):
+        handle = getattr(self, "_handle", None)
+        if handle:
+            self._handle = None
+            self._exports["history_free"](handle)
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _require_handle(self):
+        if not self._handle:
+            raise RuntimeError("CPlaneHistory handle has been closed")
+        return self._handle
+
+    def record(self, viewport_key, previous_plane, new_plane) -> bool:
+        if previous_plane is None or new_plane is None:
+            return False
+        vp = _vp_bytes(viewport_key)
+        rc = self._exports["history_record"](
+            self._require_handle(),
+            vp,
+            len(vp),
+            _frame9(previous_plane),
+            _frame9(new_plane),
+        )
+        if rc < 0:
+            _check_status(rc, "History.record", "invalid CPlane frame")
+        return rc == 1
+
+    def can_undo(self, viewport_key) -> bool:
+        vp = _vp_bytes(viewport_key)
+        rc = self._exports["history_can_undo"](self._require_handle(), vp, len(vp))
+        if rc < 0:
+            _check_status(rc, "History.can_undo", "invalid viewport key")
+        return rc == 1
+
+    def can_redo(self, viewport_key) -> bool:
+        vp = _vp_bytes(viewport_key)
+        rc = self._exports["history_can_redo"](self._require_handle(), vp, len(vp))
+        if rc < 0:
+            _check_status(rc, "History.can_redo", "invalid viewport key")
+        return rc == 1
+
+    def peek_undo(self, viewport_key, *, plane_cls=None):
+        vp = _vp_bytes(viewport_key)
+        out = (ctypes.c_double * _FRAME_LEN)()
+        rc = self._exports["history_peek_undo"](
+            self._require_handle(), vp, len(vp), out, _FRAME_LEN
+        )
+        if rc == STATUS_EMPTY:
+            return None
+        _check_status(rc, "History.peek_undo", "failed to read undo frame")
+        return _make_plane(out, "History.peek_undo", plane_cls=plane_cls)
+
+    def commit_undo(self, viewport_key, current_plane, *, plane_cls=None):
+        vp = _vp_bytes(viewport_key)
+        out = (ctypes.c_double * _FRAME_LEN)()
+        rc = self._exports["history_commit_undo"](
+            self._require_handle(), vp, len(vp), _frame9(current_plane), out, _FRAME_LEN
+        )
+        if rc == STATUS_EMPTY:
+            return None
+        _check_status(rc, "History.commit_undo", "invalid current CPlane frame")
+        return _make_plane(out, "History.commit_undo", plane_cls=plane_cls)
+
+    def peek_redo(self, viewport_key, *, plane_cls=None):
+        vp = _vp_bytes(viewport_key)
+        out = (ctypes.c_double * _FRAME_LEN)()
+        rc = self._exports["history_peek_redo"](
+            self._require_handle(), vp, len(vp), out, _FRAME_LEN
+        )
+        if rc == STATUS_EMPTY:
+            return None
+        _check_status(rc, "History.peek_redo", "failed to read redo frame")
+        return _make_plane(out, "History.peek_redo", plane_cls=plane_cls)
+
+    def commit_redo(self, viewport_key, current_plane, *, plane_cls=None):
+        vp = _vp_bytes(viewport_key)
+        out = (ctypes.c_double * _FRAME_LEN)()
+        rc = self._exports["history_commit_redo"](
+            self._require_handle(), vp, len(vp), _frame9(current_plane), out, _FRAME_LEN
+        )
+        if rc == STATUS_EMPTY:
+            return None
+        _check_status(rc, "History.commit_redo", "invalid current CPlane frame")
+        return _make_plane(out, "History.commit_redo", plane_cls=plane_cls)
+
+    def undo(self, viewport_key, current_plane, *, plane_cls=None):
+        return self.commit_undo(viewport_key, current_plane, plane_cls=plane_cls)
+
+    def redo(self, viewport_key, current_plane, *, plane_cls=None):
+        return self.commit_redo(viewport_key, current_plane, plane_cls=plane_cls)
+
+    def clear(self, viewport_key=None):
+        if viewport_key is None:
+            rc = self._exports["history_clear"](self._require_handle(), None, 0)
+        else:
+            vp = _vp_bytes(viewport_key)
+            rc = self._exports["history_clear"](self._require_handle(), vp, len(vp))
+        _check_status(rc, "History.clear", "invalid viewport key")

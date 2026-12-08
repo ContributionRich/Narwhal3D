@@ -3700,12 +3700,11 @@ def nearest_face_frame(shape, point):
     if best is None:
         return None
     _dist, face, foot = best
-    foot_local = gp_Pnt(*foot)
-    loc = face.Location()
-    if not loc.IsIdentity():
-        foot_local = foot_local.Transformed(loc.Transformation().Inverted())
+    # `BRep_Tool.Surface_s(face)` (1-arg overload) already returns the surface
+    # transformed by `face.Location()`, so `foot` must remain in world coordinates.
+    foot_pnt = gp_Pnt(*foot)
     tol = max(float(BRep_Tool.Tolerance_s(face)), 1e-7)
-    uv = ShapeAnalysis_Surface(BRep_Tool.Surface_s(face)).ValueOfUV(foot_local, tol)
+    uv = ShapeAnalysis_Surface(BRep_Tool.Surface_s(face)).ValueOfUV(foot_pnt, tol)
     surf = BRepAdaptor_Surface(face)
     pnt, d1u, d1v = gp_Pnt(), gp_Vec(), gp_Vec()
     surf.D1(uv.X(), uv.Y(), pnt, d1u, d1v)
