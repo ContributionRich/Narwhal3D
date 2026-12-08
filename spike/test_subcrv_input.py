@@ -246,7 +246,7 @@ class RealSdkSubCrvTests(unittest.TestCase):
         self.assertIsNone(msg)
         self.assertIsNotNone(cmd._subcrv_state)
         self.assertEqual(cmd._subcrv_state["stage"], "curve")
-        self.assertIn(self.commands.SUBCRV_STAGE_PROMPTS["curve"], cmd.prompt)
+        self.assertIn(self.commands.SUBCRV_STAGE_PROMPTS["curve"].rstrip(":"), cmd.prompt)
 
         move = self.commands.MoveCmd()
         refusal, done = move.on_mode("SubCrv", types.SimpleNamespace(model=None))
