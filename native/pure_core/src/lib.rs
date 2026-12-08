@@ -55,6 +55,7 @@ mod nurbs_trim;
 pub mod obj;
 pub mod offset;
 mod offset_boundary;
+pub mod offset_shell;
 pub mod options_ffi;
 pub mod options_owned;
 pub mod options_prompt;
