@@ -14,6 +14,7 @@ Python remains because the oracle reads OCCT shapes through OCP, which has no Ru
 binding in this tree; the verdict logic is small and shared with the native replay suite.
 """
 import ast
+import json
 import math
 import os
 from pathlib import Path
@@ -25,7 +26,9 @@ import local_brep_move_oracle as orc  # noqa: E402
 from narwhal3d import native_geometry as native  # noqa: E402
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon  # noqa: E402
 from OCP.BRepTools import BRepTools  # noqa: E402
-from OCP.gp import gp_Pnt  # noqa: E402
+from OCP.BRepAdaptor import BRepAdaptor_Surface  # noqa: E402
+from OCP.GeomAbs import GeomAbs_BSplineSurface  # noqa: E402
+from OCP.gp import gp_Pnt, gp_Vec  # noqa: E402
 
 ob = orc.ob
 REPRESENTATIVES = (("face", 2), ("edge", 20), ("edge", 5), ("vertex", 1), ("vertex", 11))
@@ -189,6 +192,92 @@ def negative_controls():
           f"face samples reach the interior of a curved fillet ({len(interior)} off-boundary)")
 
 
+# MEASURED: identical for native and the retired Python fallback. A move reports the
+# continuity it loses instead of claiming G1 preservation.
+CONTINUITY_AFTER_X = {("face", 2): {"C0": 18, "C1": 1, "G1": 2},
+                      ("edge", 20): {"C0": 13, "C1": 1, "G1": 7},
+                      ("edge", 5): {"C0": 19, "G1": 2},
+                      ("vertex", 1): {"C0": 17, "G1": 4},
+                      ("vertex", 11): {"C0": 13, "C1": 1, "G1": 7}}
+NORMAL_JUMP_LIMIT = 2e-6  # radians; the retired fallback's composite smoothness bound
+
+
+def knot_normal_jumps(surface):
+    """Normal-angle jump across every interior knot of full multiplicity (C0 lines)."""
+    u0, u1, v0, v1 = surface.Bounds()
+    jumps = []
+    for axis in (0, 1):
+        degree, count = ((surface.UDegree(), surface.NbUKnots()) if axis == 0 else
+                         (surface.VDegree(), surface.NbVKnots()))
+        knot = surface.UKnot if axis == 0 else surface.VKnot
+        multiplicity = surface.UMultiplicity if axis == 0 else surface.VMultiplicity
+        for index in range(2, count):
+            if multiplicity(index) < degree:
+                continue
+            value = knot(index)
+            delta = min(value - knot(index - 1), knot(index + 1) - value) * 1e-6
+            for sample in range(1, 10):
+                cross = (v0 + (v1 - v0) * sample / 10.0 if axis == 0 else
+                         u0 + (u1 - u0) * sample / 10.0)
+                normals = []
+                for side in (-1.0, 1.0):
+                    u, v = ((value + side * delta, cross) if axis == 0 else
+                            (cross, value + side * delta))
+                    p, du, dv = gp_Pnt(), gp_Vec(), gp_Vec()
+                    surface.D1(u, v, p, du, dv)
+                    normals.append(du.Crossed(dv).Normalized())
+                jumps.append(math.acos(max(-1.0, min(1.0, normals[0].Dot(normals[1])))))
+    return jumps
+
+
+def native_contract():
+    """Assertions carried over from the retired Python move suite, now on native results."""
+    base = orc.parent_shape()
+    check(ob.is_airtight(base) and ob.face_types(base) == {"PLANE": 6, "CYLINDER": 3, "SPHERE": 1}
+          and ob.local_continuity_report(base) == {"C0": 12, "G1": 9},
+          "owner solid: airtight, exact analytic faces, explicit continuity baseline")
+    measured_jumps = []
+    for kind, index in REPRESENTATIVES:
+        signature = ob.local_subobject_signature(base, kind, index)
+        check(json.loads(json.dumps(signature)) == signature, f"{kind}{index} signature is JSON-safe")
+        moved = native_move(base, kind, index, VECTOR)[1]
+        report = ob.local_continuity_report(moved)
+        check(report == CONTINUITY_AFTER_X[(kind, index)],
+              f"{kind}{index} continuity loss is explicit ({report})")
+        vectors = ((VECTOR, (-0.5, 0.0, 0.0), (0.0, 0.0, 0.5), (0.0, 0.0, -0.5))
+                   if (kind, index) in (("edge", 20), ("vertex", 11)) else (VECTOR,))
+        for vector in vectors:
+            moved = native_move(base, kind, index, vector)[1]
+            jumps = [jump for face in ob.unique_faces(moved)
+                     if BRepAdaptor_Surface(face).GetType() == GeomAbs_BSplineSurface
+                     for jump in knot_normal_jumps(BRepAdaptor_Surface(face).BSpline())]
+            measured_jumps.extend(jumps)
+            check(all(jump <= NORMAL_JUMP_LIMIT for jump in jumps),
+                  f"{kind}{index} {vector}: no interior knot crease in a rebuilt face "
+                  f"(max {max(jumps, default=0.0):.2e} rad)")
+    check(measured_jumps, f"knot smoothness was actually measured ({len(measured_jumps)} samples)")
+    for vector in ((0.0, 0.5, 0.0), (0.0, -0.5, 0.0)):
+        report = ob.local_continuity_report(native_move(base, "face", 2, vector)[1])
+        check(report == {"C0": 17, "C1": 2, "G1": 2},
+              f"face2 {vector} accepts its measured crease explicitly ({report})")
+    check(ob.local_subobject_signature(base, "face", 6)["adjacency"]["degenerated"] == 1,
+          "owner sphere patch records one unchanged zero-length pole boundary")
+    result = native_move(base, "vertex", 8, VECTOR)[0]
+    check(result.kind == "refused", f"vertex8 (changed degenerate pole) refuses: {result.detail}")
+    cylinder = ob.make_cylinder(2.0, 5.0)
+    cap = next(i for i, face in enumerate(ob.unique_faces(cylinder), 1)
+               if ob.face_plane(face) is not None)
+    moved = native_move(cylinder, "face", cap, (0.0, 0.0, 0.5))[1]
+    check(moved is not None and orc.validate_result(cylinder, moved, "face", cap, (0.0, 0.0, 0.5))
+          and ob.face_types(moved) == {"CYLINDER": 1, "PLANE": 2}
+          and abs(ob.volume(moved) - ob.volume(cylinder) - math.pi * 4.0 * 0.5) <= 1e-9,
+          "a cylinder cap moves exactly along the axis (the retired fallback refused it)")
+    for scale in (1e-3, 1.0, 1e3):
+        tolerances = ob._local_tolerances(orc.parent_shape(scale))
+        check(0.0 < tolerances["compare"] < tolerances["build"] <= tolerances["sew"],
+              f"scale {scale:g} derives ordered compare/build/sew tolerances")
+
+
 def main():
     configured = os.environ.get("NARWHAL_GEOMETRY_CORE")
     assert configured and Path(configured).expanduser().is_file(), (
@@ -199,6 +288,7 @@ def main():
     ast_independence_guard()
     native_matrix_under_guard()
     negative_controls()
+    native_contract()
     print(f"\n{checks - len(failures)}/{checks} local B-rep move oracle checks passed",
           flush=True)
     if failures:

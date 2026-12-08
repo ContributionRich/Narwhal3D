@@ -539,7 +539,6 @@ PURE_SUITES=(
     spike/test_document_registry_baseline.py
     spike/test_document_registry_model.py
     spike/test_kernel.py
-    spike/test_local_brep_move.py
     spike/test_native_local_brep_replay.py
     spike/test_local_brep_move_oracle.py
     spike/test_meshed_master_transform.py

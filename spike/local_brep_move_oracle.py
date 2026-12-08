@@ -215,12 +215,13 @@ def moved_vertex_indices(shape, kind, index):
     return {index - 1}
 
 
-def independent_translated_matches(before, after, kind, index, vector):
+def independent_translated_matches(before, after, kind, index, vector, tolerance=None):
     """1-based indices of `after` parts matching the selected `before` part moved by
-    `vector`."""
+    `vector`. Callers whose source carries looser stored tolerances (rebuilt fillets)
+    pass their own bound; the default is the tight ULP bound."""
     old_faces, old_edges, old_vertices = topology(before)
     new_faces, new_edges, new_vertices = topology(after)
-    tolerance = independent_tolerance(before)
+    tolerance = independent_tolerance(before) if tolerance is None else tolerance
     if kind == "vertex":
         target = add(point(old_vertices[index - 1]), vector)
         return [i for i, vertex in enumerate(new_vertices, 1)

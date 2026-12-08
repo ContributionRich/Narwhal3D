@@ -15,6 +15,7 @@ rebuilds exactly):
   * a file saved before a rebuild change could not replay its later recipe steps.
 """
 import importlib.util
+import json
 import math
 import os
 import sys
@@ -91,8 +92,8 @@ def topology(shape):
 
 def vertex_index(shape, point):
     points = [occt._local_point(vertex) for vertex in occt._unique_vertices(shape)]
-    index = min(range(len(points)), key=lambda k: occt._local_distance(points[k], point))
-    assert occt._local_distance(points[index], point) < 1e-6, (point, points[index])
+    index = min(range(len(points)), key=lambda k: math.dist(points[k], point))
+    assert math.dist(points[index], point) < 1e-6, (point, points[index])
     return index + 1
 
 
@@ -223,15 +224,18 @@ assert abs(occt.volume(replay) - occt.volume(shape_of(third))) <= 1e-6 * occt.vo
 # Legacy replay: a stored vertex target whose neighbourhood TYPES no longer match (the
 # kernel rebuilt its curves differently since the file was saved) still resolves by its
 # exact position -- and only uniquely.
-base = shape_of(first)
-index = vertex_index(base, lifted)
-target = occt.local_subobject_signature(base, "vertex", index)
-target["adjacency"] = dict(target["adjacency"], edge_types=["CIRCLE", "CIRCLE", "CIRCLE"])
-tolerances = occt._local_tolerances(base)
-assert occt._local_resolve_target(base, "vertex", index, target, tolerances) == index - 1
-target["centroid"] = [value + 1.0 for value in target["centroid"]]
+# Native replay of the second edit's recipe is the resolver under test.
+legacy = json.loads(json.dumps(kernel.recipe_of(second)))
+assert legacy["kind"] == "local_move" and legacy["component"] == "vertex"
+legacy["target"]["adjacency"] = dict(legacy["target"]["adjacency"],
+                                     edge_types=["CIRCLE", "CIRCLE", "CIRCLE"])
+legacy_replay = occt.from_recipe(legacy)
+assert topology(legacy_replay) == (8, 18, 12) and occt.is_airtight(legacy_replay)
+assert abs(occt.volume(legacy_replay) - occt.volume(shape_of(second))) <= (
+    1e-9 * occt.volume(legacy_replay))
+legacy["target"]["centroid"] = [value + 1.0 for value in legacy["target"]["centroid"]]
 try:
-    occt._local_resolve_target(base, "vertex", index, target, tolerances)
+    occt.from_recipe(legacy)
 except occt.KernelError:
     pass
 else:

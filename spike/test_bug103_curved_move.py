@@ -30,6 +30,7 @@ load("narwhal3d.cplane", "narwhal3d/cplane.py")
 bridge = load("narwhal3d.bridge", "narwhal3d/bridge.py")
 from narwhal3d import kernel  # noqa: E402
 from narwhal3d.kernel import occt_backend as occt, onbrep  # noqa: E402
+import local_brep_move_oracle as oracle  # noqa: E402
 
 if not occt.available():
     print(f"SKIP: bug #103 needs OCCT ({occt.unavailable_reason()})")
@@ -41,16 +42,8 @@ def shape_of(geom):
 
 
 def translated_matches(before, after, kind, index, vector):
-    tables = {"face": occt.unique_faces, "edge": occt._unique_edges,
-              "vertex": occt._unique_vertices}
-    old_part = tables[kind](shape_of(before))[index - 1]
-    candidates = tables[kind](shape_of(after))
-    if kind == "vertex":
-        target = occt._local_add(occt._local_point(old_part), vector)
-        return [position for position, candidate in enumerate(candidates, 1)
-                if occt._local_distance(target, occt._local_point(candidate)) <= 1e-8]
-    return [position for position, candidate in enumerate(candidates, 1)
-            if occt._local_translated_match(old_part, candidate, kind, vector, 1e-8)]
+    return oracle.independent_translated_matches(
+        shape_of(before), shape_of(after), kind, index, vector, 1e-8)
 
 
 # Public-safe deterministic reconstruction of private report file 0103.3dm.
@@ -75,38 +68,12 @@ assert len(source_recipe.get("edge_targets", ())) == 1
 
 
 
-def fallback_replay(recipe):
-    """The parent as the Python fallback move builds it (no native geometry). Production
-    recipe replay is native, so the fallback's construction is made from the same kernel
-    calls the retired Python replay used (as in spike/test_local_brep_move.py)."""
-    kind = recipe["kind"]
-    if kind == "box":
-        shape = occt.make_box(recipe["dx"], recipe["dy"], recipe["dz"])
-    elif kind == "local_move":
-        base = fallback_replay(recipe["a"])
-        resolved = occt._local_resolve_target(
-            base, recipe["component"], recipe["index"], recipe["target"],
-            occt._local_tolerances(base)) + 1
-        shape = occt.move_subobject_local(base, recipe["component"], resolved,
-                                          recipe["vector"], target_signature=None)
-    else:
-        raise AssertionError(f"fixture kind {kind!r} is not part of this suite")
-    if recipe.get("xform"):
-        shape = occt.transform(shape, recipe["xform"])
-    return shape
-
-
-# The fallback numbers the parent's edges differently, so a fillet recorded there carries
-# a different edge hint. Without this the edge_targets checks below could not fail.
-compatibility_parent = fallback_replay(source_recipe["a"])
-compatibility_index = occt._local_resolve_target(
-    compatibility_parent, "edge", source_recipe["edges"][0],
-    source_recipe["edge_targets"][0], occt._local_tolerances(compatibility_parent)) + 1
+# The retired Python fallback numbered the parent's edges differently, so a fillet it
+# recorded carries the stale edge hint 1 (MEASURED with that fallback before its removal)
+# for the target the native parent calls edge 8. Without this the edge_targets checks
+# below could not fail.
+compatibility_index = 1
 assert compatibility_index != source_recipe["edges"][0]
-compatibility_fillet = occt.bevel_edges(
-    compatibility_parent, source_recipe["size"], [compatibility_index])
-assert occt.is_valid(compatibility_fillet) and occt.is_airtight(compatibility_fillet)
-assert occt.face_types(compatibility_fillet) == occt.face_types(source_shape)
 
 # Native replay of that fallback-recorded recipe must re-resolve the edge from its target
 # and rebuild the same solid; the stale hint alone fillets a different edge.

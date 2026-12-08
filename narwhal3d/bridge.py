@@ -4223,6 +4223,12 @@ def _move_modified_box_face(geom, shape, selected, vector, recipe, base, occt):
 
 
 
+def _native_move_unavailable(result):
+    """Exact local moves are native-only; say so by name instead of approximating."""
+    detail = result.detail if result is not None and result.detail else "native_geometry not importable"
+    return f"native geometry core unavailable: exact local move refused ({detail})"
+
+
 def _move_modified_box_subobject(geom, shape, kind, sub_id, vector, recipe, _base, occt,
                                  live=False, native_only=False):
     """Move only the selected final B-rep component; stretch its incident topology."""
@@ -4248,10 +4254,7 @@ def _move_modified_box_subobject(geom, shape, kind, sub_id, vector, recipe, _bas
     elif native_only:
         return None
     else:
-        try:
-            solid = occt.move_subobject_local(shape, kind, sub_id, vector, target)
-        except _kernel().KernelError as e:
-            raise ValueError(str(e)) from e
+        raise ValueError(_native_move_unavailable(result))
     if result is not None and result.ok and recipe.get("kind") == "native_master":
         # Snapshot-origin edits persist their certified result, not a new replay
         # dependency on opaque source history (whose stored tolerances may be loose).
@@ -6315,8 +6318,7 @@ def _transform_local_move_recipe(recipe, matrix, occt):
                          f"native local move failed ({result.status}, "
                          f"{result.refusal_reason})")
     else:
-        shape = occt.move_subobject_local(
-            parent_shape, component, index, vector, target)
+        raise ValueError(_native_move_unavailable(result))
     return updated, shape
 
 

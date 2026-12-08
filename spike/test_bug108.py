@@ -175,9 +175,9 @@ def assert_tolerances_bound_true_gaps(shape):
 source = shape_of(extrusion)
 assert topology(source) == (8, 18, 12)
 points = [occt._local_point(vertex) for vertex in occt._unique_vertices(source)]
-selected = 1 + min(range(len(points)), key=lambda index: occt._local_distance(
+selected = 1 + min(range(len(points)), key=lambda index: math.dist(
     points[index], (16.123, 27.192, TOP)))
-assert occt._local_distance(points[selected - 1], (16.123, 27.192, TOP)) < 1e-6
+assert math.dist(points[selected - 1], (16.123, 27.192, TOP)) < 1e-6
 
 
 def lift(dz):

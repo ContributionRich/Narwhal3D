@@ -31,6 +31,7 @@ bridge = load("narwhal3d.bridge", "narwhal3d/bridge.py")
 
 from narwhal3d import native_geometry  # noqa: E402
 from narwhal3d.kernel import occt_backend as occt  # noqa: E402
+import local_brep_move_oracle as oracle  # noqa: E402
 
 if not occt.available():
     print(f"SKIP: bug #104 needs OCCT ({occt.unavailable_reason()})")
@@ -42,16 +43,8 @@ def shape_of(geom):
 
 
 def translated_matches(before, after, kind, index, vector):
-    tables = {"face": occt.unique_faces, "edge": occt._unique_edges,
-              "vertex": occt._unique_vertices}
-    old_part = tables[kind](shape_of(before))[index - 1]
-    candidates = tables[kind](shape_of(after))
-    if kind == "vertex":
-        target = occt._local_add(occt._local_point(old_part), vector)
-        return [candidate for candidate in candidates
-                if occt._local_distance(target, occt._local_point(candidate)) <= 1e-8]
-    return [candidate for candidate in candidates
-            if occt._local_translated_match(old_part, candidate, kind, vector, 1e-8)]
+    return oracle.independent_translated_matches(
+        shape_of(before), shape_of(after), kind, index, vector, 1e-8)
 
 
 def topology(shape):
@@ -127,16 +120,22 @@ for kind, index in (("vertex", 3), ("edge", 1), ("face", 1)):
     replay_area, _ = occt._local_part_measure(replay, "face")
     assert abs(old_area - replay_area) <= 1e-8
 
-# Complete compatibility fallback: unavailable native code still moves all Sweep1 parts.
+# Exact local moves are native-only: without the core, every Sweep1 part is refused BY
+# NAME and the source is left untouched -- never moved by a Python approximation.
+REFUSAL = "native geometry core unavailable: exact local move refused"
 saved_native_move = native_geometry.move_component
-native_geometry.move_component = lambda *_args, **_kwargs: native_geometry.MoveResult("unavailable")
+native_geometry.move_component = lambda *_args, **_kwargs: native_geometry.MoveResult(
+    "unavailable", detail="test: core absent")
 try:
     for kind, index in (("vertex", 3), ("edge", 1), ("face", 1)):
-        moved = bridge.move_subobject(swept, kind, index, vector)
-        moved_shape = shape_of(moved)
-        assert topology(moved_shape) == (1, 4, 4)
-        assert occt.is_valid(moved_shape) and not occt.is_airtight(moved_shape)
-        assert len(translated_matches(swept, moved, kind, index, vector)) == 1
+        try:
+            bridge.move_subobject(swept, kind, index, vector)
+        except ValueError as exc:
+            assert str(exc) == f"{REFUSAL} (test: core absent)", exc
+        else:
+            raise AssertionError(f"{kind}{index} moved without the native core")
+        assert kernel.recipe_of(swept)["kind"] == "brep_data"
+        assert topology(shape_of(swept)) == (1, 4, 4)
 finally:
     native_geometry.move_component = saved_native_move
 
