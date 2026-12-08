@@ -111,6 +111,7 @@ run "packaging: verify release" "$PYTHON" scripts/verify_linux_release.py --self
 run "packaging: cross-platform completeness" "$PYTHON" spike/test_package_completeness.py
 run "packaging: public-tree audit" scripts/source_tools.sh audit --self-check
 run "native-only retirement policy + mutations" "$PYTHON" -B spike/test_native_only_policy.py
+run "Python retirement ledger" scripts/source_tools.sh python-retirement
 run "public project organization" scripts/source_tools.sh project
 # Cheap cross-platform/source contracts first: catch integration drift before
 # expensive native mutation campaigns. Their later full-suite runs stay intact.

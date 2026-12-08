@@ -272,10 +272,13 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // PRs #272-#274 (Gumball Object frame, Picture AroundCurve, completion layout) and the
 // Gumball Align-to-Object production UI suite, reviewed PRs #276/#278/#279 (Revolve
 // options under Blender, Catenary modes, Ellipse AroundCurve), and the document-core
-// Rust suite (container plus .3dm/.narwhal file previews and the launcher thumbnailer).
+// Rust suite (container plus .3dm/.narwhal file previews and the launcher thumbnailer),
+// and the source-tools Python retirement ledger check.
 const REVIEWED_DISPATCH_SHA: &str =
-    "9e8051d957c0f3f87856de4852092c786f19c38e5d7cbd0c85c51d7fa68184a1";
-const REVIEWED_ADDITIONS: [&str; 24] = [
+    "557bdae559bb7426813bc57eaff83c1c13ea2726fc3ffdcde4c5510956679180";
+const REVIEWED_ADDITIONS: [&str; 25] = [
+    r#"run "Python retirement ledger" scripts/source_tools.sh python-retirement
+"#,
     r#"run "native document core and file previews (Rust)" cargo +1.95.0 test --locked --offline \
     --manifest-path native/document_core/Cargo.toml
 "#,

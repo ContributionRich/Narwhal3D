@@ -1,4 +1,4 @@
-"""Required native bearing routes, literal expected data, and compatibility ABI.
+"""Required native bearing routes and literal expected data; the legacy compatibility route is retired.
 
 The independent Python oracle (``spike/bearing_reference.py``) is retired and
 archived; the exact replies it produced are now carried as LITERAL data below
@@ -197,28 +197,13 @@ def _():
             assert brg.parse_surveyor(text) == reply, (text, brg.parse_surveyor(text), reply)
 
 
-@check('legacy native_pure direct ABI remains compatibility-only, not public routing')
+@check('the retired legacy native_pure bearing route is absent; public routing is native')
 def _():
-    compat._reset_for_tests()
-    assert compat._bearing_binding() is not None, 'old exports required for coords compatibility'
-    before = compat._native_bearing_calls
-    for text, want in VALID_BEARING:
-        value = compat._native_bearing_angle(text)
-        assert value is not None and value == want, (text, value, want)
-    for text, distance, want in VALID_SURVEYOR:
-        value = compat._native_parse_surveyor(text)
-        assert value is not None and value[0] == distance and value[1] == want, (text, value, (distance, want))
-    assert compat._native_bearing_calls - before == len(VALID_BEARING) + len(VALID_SURVEYOR)
-    before = compat._native_bearing_calls
-    for text, _want in BEARING_REJECTED:
-        assert compat._native_bearing_angle(text) is None, text
-    for text, _want in SURVEYOR_REJECTED:
-        assert compat._native_parse_surveyor(text) is None, text
-    assert compat._native_bearing_calls == before
+    for name in ('_native_bearing_angle', '_native_parse_surveyor', '_bearing_binding'):
+        assert not hasattr(compat, name), name
     with _native_calls(2):
         assert brg.bearing_angle('N30E') == (60.0, None)
         assert brg.parse_surveyor('5<N45E') == ((5.0, 45.0), None)
-    assert compat._native_bearing_calls == before, 'public API used compatibility parser'
 
 
 def _failure_inputs():

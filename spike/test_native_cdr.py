@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Direct ABI, routing, and fallback tests for the Rust CDR v15 codec."""
+"""Direct ABI, routing, and reader-fallback tests for the Rust CDR v15 codec."""
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import importlib
 import json
 import os
@@ -26,6 +27,11 @@ build = subprocess.run(
     cwd=crate, text=True, capture_output=True,
 )
 LIB = crate / "target" / "release" / "libnarwhal_cdr_core.so"
+# The retired Python RIFF writer's own output (hairline, the two strokes below),
+# captured once before it was deleted. It is the independent record of the old
+# engine and the addressable uncompressed fixture for the security probes.
+LEGACY_RIFF = crate / "tests" / "data" / "legacy_riff_v15_python.bin"
+LEGACY_RIFF_SHA256 = "883e1a0443104303f6e44f198c506058f0a38127ac374c39475f729ac295143f"
 
 pkg = types.ModuleType("narwhal3d")
 pkg.__path__ = [str(ROOT / "narwhal3d")]
@@ -81,10 +87,9 @@ try:
     check(native.status() == f"ready: {LIB}",
           "adapter verifies ABI 3 on the exact source-built library")
 
-    old_fallback = writer._riff_python
+    check(not any(hasattr(writer, name) for name in ("_riff", "_riff_python", "_loda")),
+          "the retired Python RIFF writer is absent; the Rust package is the only writer")
     old_reader_fallback = reader._read_cdr_python
-    writer._riff_python = lambda *_a, **_k: (_ for _ in ()).throw(
-        AssertionError("Python RIFF fallback was used"))
     try:
         with tempfile.TemporaryDirectory(prefix="narwhal_native_cdr_") as temporary:
             path = Path(temporary) / "native.cdr"
@@ -123,13 +128,17 @@ try:
                   == [0.25, 0.5],
                   "native route preserves distinct ordinary outline widths")
     finally:
-        writer._riff_python = old_fallback
         reader._read_cdr_python = old_reader_fallback
 
     # Security mutations below target individual RIFF records. Keep those probes
     # on the legacy uncompressed fixture so each malformed field remains directly
     # addressable; production package assertions above exercise the compressed ABI.
-    sample_riff = old_fallback(strokes, 100.0, 80.0, True)
+    sample_riff = LEGACY_RIFF.read_bytes()
+    check(hashlib.sha256(sample_riff).hexdigest() == LEGACY_RIFF_SHA256,
+          "frozen capture of the retired Python RIFF writer is unchanged")
+    check(native.read_v15(sample_riff, sample_metadata) == native.read_v15(
+              native.riff_v15(strokes, 100.0, 80.0, True), sample_metadata),
+          "Rust RIFF decodes to exactly the drawing the retired Python writer produced")
 
     library = ctypes.CDLL(str(LIB))
     function = library.narwhal_cdr_v15_riff
@@ -455,21 +464,8 @@ try:
                    ctypes.byref(required)) == -3 and required.value == 0,
           "raw ABI rejects absent layers before allocation and clears required size")
 
-    calls = []
-    original_native = native.riff_v15
-    native.riff_v15 = lambda *_a, **_k: None
-    writer._riff_python = lambda *_a, **_k: calls.append(True) or b"python"
-    try:
-        check(writer._riff(strokes, 100.0, 80.0) == b"python" and calls == [True],
-              "malformed or unavailable native output runs complete Python fallback")
-    finally:
-        native.riff_v15 = original_native
-        writer._riff_python = old_fallback
-
     original_package = native.package_v15
     native.package_v15 = lambda *_a, **_k: None
-    writer._riff_python = lambda *_a, **_k: (_ for _ in ()).throw(
-        AssertionError("legacy Python writer must not run"))
     try:
         with tempfile.TemporaryDirectory(prefix="narwhal_no_cdr_fallback_") as temporary:
             refused_path = Path(temporary) / "refused.cdr"
@@ -482,7 +478,6 @@ try:
         check(refused, "production writer refuses when the Rust package ABI is unavailable")
     finally:
         native.package_v15 = original_package
-        writer._riff_python = old_fallback
 
     close_widths = [
         vector.Stroke(beziers=strokes[0].beziers, rgb=(0.0, 0.0, 0.0),
@@ -497,16 +492,12 @@ try:
 
     many = strokes * 250
     started = time.perf_counter()
-    python_data = old_fallback(many, 100.0, 80.0, False)
-    python_write_ms = (time.perf_counter() - started) * 1000
-    started = time.perf_counter()
     rust_data = native.riff_v15(many, 100.0, 80.0, False)
     rust_write_ms = (time.perf_counter() - started) * 1000
-    check(rust_data is not None and rust_data[:4] == python_data[:4] == b"RIFF"
-          and rust_data[8:12] == python_data[8:12] == b"CDRF",
+    check(rust_data is not None and rust_data[:4] == sample_riff[:4] == b"RIFF"
+          and rust_data[8:12] == sample_riff[8:12] == b"CDRF",
           "large native and legacy fixtures share the genuine RIFF/CDRF envelope")
-    print(f"  measured 500-stroke RIFF: Python {python_write_ms:.3f} ms, "
-          f"native adapter {rust_write_ms:.3f} ms")
+    print(f"  measured 500-stroke RIFF: native adapter {rust_write_ms:.3f} ms")
 
     with tempfile.TemporaryDirectory(prefix="narwhal_native_cdr_bench_") as temporary:
         many_path = Path(temporary) / "many.cdr"
