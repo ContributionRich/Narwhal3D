@@ -34,9 +34,21 @@ extern "C" __attribute__((visibility("default"))) int nwm_test_reference_transfe
     if (target->Id() != source->Id() || target->Index() != source->Index()) return __LINE__;
     if (target->RenderMaterialIndex() != 2) return __LINE__;
     if (serialize(*source, true) != serialize(*target, true)) return __LINE__;
-    // Preservation does not imply table ownership or permission to write.
-    if (mirror->ActiveComponentCount(ON_ModelComponent::Type::RenderMaterial) != 0) return __LINE__;
-    if (uncarried_of(live) != std::vector<std::string>{"RenderMaterial"}) return __LINE__;
+    // The material table the layer references is CARRIED (record kind 6): every material
+    // keeps its id, index, name and exact archive. A native write is still gated
+    // separately by the uncarried-table refusal; this document holds no uncarried table.
+    const auto live_materials = components(live, ON_ModelComponent::Type::RenderMaterial);
+    const auto mirror_materials = components(*mirror, ON_ModelComponent::Type::RenderMaterial);
+    if (live_materials.size() != 3 || mirror_materials.size() != live_materials.size()) return __LINE__;
+    if (mirror->ActiveComponentCount(ON_ModelComponent::Type::RenderMaterial) != 3) return __LINE__;
+    for (size_t i = 0; i < live_materials.size(); ++i) {
+        const auto* a = live_materials[i];
+        const auto* b = mirror_materials[i];
+        if (a->Id() != b->Id() || a->Index() != b->Index() || a->Index() != static_cast<int>(i)) return __LINE__;
+        if (!ON_wString::EqualOrdinal(a->Name(), b->Name(), false)) return __LINE__;
+        if (serialize(*a, true) != serialize(*b, true)) return __LINE__;
+    }
+    if (!uncarried_of(live).empty()) return __LINE__;
     ON_3dmObjectAttributes attributes;
     attributes.m_uuid = ON_UuidFromString("10000000-0000-0000-0000-000000000002");
     attributes.m_material_index = 2;
