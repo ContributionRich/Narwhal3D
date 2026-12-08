@@ -3669,6 +3669,58 @@ def nearest_face_radius(shape, point):
     return out
 
 
+def nearest_face_frame(shape, point):
+    """Exact ``(foot, du, dv, normal)`` on the face of `shape` closest to `point`, or None.
+
+    Evaluates the exact OCCT master surface via ``BRepExtrema_ExtPF`` and
+    ``BRepAdaptor_Surface::D1`` (accounting for ``TopAbs_REVERSED``) so marked
+    triangulated display proxies are never evaluated in place of the exact master.
+    """
+    _need()
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape, BRepExtrema_ExtPF
+    from OCP.TopAbs import TopAbs_REVERSED
+    from OCP.gp import gp_Pnt, gp_Vec
+
+    vertex = BRepBuilderAPI_MakeVertex(gp_Pnt(*[float(c) for c in point])).Vertex()
+    best = None
+    for face in unique_faces(shape):
+        ext = BRepExtrema_DistShapeShape(vertex, face)
+        if not ext.IsDone() or ext.NbSolution() < 1:
+            continue
+        d = ext.Value()
+        q = ext.PointOnShape2(1)
+        if best is None or d < best[0]:
+            best = (d, face, (q.X(), q.Y(), q.Z()))
+    if best is None:
+        return None
+    _dist, face, foot = best
+    ext_pf = BRepExtrema_ExtPF(vertex, face)
+    if not ext_pf.IsDone() or ext_pf.NbExt() < 1:
+        return None
+    best_i = 1
+    best_sq = ext_pf.SquareDistance(1)
+    for idx in range(2, ext_pf.NbExt() + 1):
+        sq = ext_pf.SquareDistance(idx)
+        if sq < best_sq:
+            best_sq = sq
+            best_i = idx
+    u, v = ext_pf.Parameter(best_i)
+    surf = BRepAdaptor_Surface(face)
+    pnt, d1u, d1v = gp_Pnt(), gp_Vec(), gp_Vec()
+    surf.D1(u, v, pnt, d1u, d1v)
+    normal = d1u.Crossed(d1v)
+    if face.Orientation() == TopAbs_REVERSED:
+        normal.Reverse()
+    return (
+        (pnt.X(), pnt.Y(), pnt.Z()),
+        (d1u.X(), d1u.Y(), d1u.Z()),
+        (d1v.X(), d1v.Y(), d1v.Z()),
+        (normal.X(), normal.Y(), normal.Z()),
+    )
+
+
 # --------------------------------------------------------------------------
 # Exact Trim / Split of a planar face by curves
 # --------------------------------------------------------------------------
