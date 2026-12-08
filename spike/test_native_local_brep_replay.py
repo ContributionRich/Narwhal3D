@@ -12,7 +12,7 @@ import subprocess
 import sys
 from unittest.mock import patch
 
-import test_local_brep_move as oracle
+import local_brep_move_oracle as oracle
 from narwhal3d import native_geometry as native
 
 ob = oracle.ob
