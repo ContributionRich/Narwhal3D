@@ -305,7 +305,7 @@ if [[ -f "$SELECTION_CORE" ]]; then
     run "Rust selection adapter/UI" env NARWHAL_SELECTION_CORE="$SELECTION_CORE" \
         "$BLENDER" -b --factory-startup --python-exit-code 1 \
         --python spike/test_native_selection.py
-    run "overlap pick candidates (native/fallback)" env NARWHAL_SELECTION_CORE="$SELECTION_CORE" \
+    run "overlap pick candidates (native selection core)" env NARWHAL_SELECTION_CORE="$SELECTION_CORE" \
         "$BLENDER" -b --factory-startup --python-exit-code 1 \
         --python spike/test_pick_candidates.py
     run "click-local selection (native/fallback/mutations)" env NARWHAL_SELECTION_CORE="$SELECTION_CORE" \
@@ -314,10 +314,10 @@ if [[ -f "$SELECTION_CORE" ]]; then
     run "solid part hover culling (exact/budget/fresh)" env NARWHAL_SELECTION_CORE="$SELECTION_CORE" \
         "$BLENDER" -b --factory-startup --python-exit-code 1 \
         --python spike/test_brep_pick_culling.py
-    run "Gumball handle picking (native/Python parity)" env NARWHAL_SELECTION_CORE="$SELECTION_CORE" \
+    run "Gumball handle picking (native selection core)" env NARWHAL_SELECTION_CORE="$SELECTION_CORE" \
         "$BLENDER" -b --factory-startup --python-exit-code 1 \
         --python spike/test_gumball_native_pick.py
-    run "object snaps (native/Python parity)" env NARWHAL_SELECTION_CORE="$SELECTION_CORE" \
+    run "object snaps (native selection core vs retired-Python capture)" env NARWHAL_SELECTION_CORE="$SELECTION_CORE" \
         "$BLENDER" -b --factory-startup --python-exit-code 1 \
         --python spike/test_osnap_native_parity.py
     run "snap index master-source reuse (exact/bounded)" \

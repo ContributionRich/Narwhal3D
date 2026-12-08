@@ -277,7 +277,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the stage-S2 native save shadow suite under the snapshot SDK,
 // and the source-tools Python retirement ledger check.
 const REVIEWED_DISPATCH_SHA: &str =
-    "1c207d41da79068d038be1024462b490e36eda2d63ff2b6477917f4b95206147";
+    "e55bbca6e8cfe32330058f2b6f4250281a258a682887baada793cadb5ce3769c";
 const REVIEWED_ADDITIONS: [&str; 27] = [
     r#"run "native document mirror save shadow (stage S2)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" PYTHONNOUSERSITE=1 PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
@@ -382,7 +382,7 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 2] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 5] = [
     (
         r#"run "native document mirror host exit test (Python edits)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" NARWHAL_MIRROR_TEST_SDK="$SNAPSHOT_SDK" PYTHONNOUSERSITE=1 \
@@ -426,6 +426,20 @@ done
     spike/test_local_brep_move.py
     spike/test_native_local_brep_replay.py
 "#,
+    ),
+    // The selection core is required and its Python fallbacks are retired, so these
+    // three labels no longer name a fallback or a live Python parity path.
+    (
+        r#"run "overlap pick candidates (native selection core)""#,
+        r#"run "overlap pick candidates (native/fallback)""#,
+    ),
+    (
+        r#"run "Gumball handle picking (native selection core)""#,
+        r#"run "Gumball handle picking (native/Python parity)""#,
+    ),
+    (
+        r#"run "object snaps (native selection core vs retired-Python capture)""#,
+        r#"run "object snaps (native/Python parity)""#,
     ),
 ];
 fn actual_dispatch(source: &str) -> String {
