@@ -17,8 +17,6 @@ native-equivalent) and is preserved unchanged.
 """
 from __future__ import annotations
 
-import json
-
 import importlib.util
 import sys
 from pathlib import Path
@@ -27,11 +25,6 @@ __all__ = [
     "MacroPlanError", "NonNestableCommandError", "NESTABLE_COMMANDS",
     "plan", "plan_macro", "build_plan",
 ]
-
-# The native planner refuses input above 1 MiB (Rust
-# ``MACRO_MAX_INPUT_BYTES``); the guard here gives the fast-path class.
-_INPUT_MAX_BYTES = 1 << 20
-
 
 class MacroPlanError(ValueError):
     """A macro token stream cannot be represented as a safe execution plan."""
@@ -146,111 +139,6 @@ def build_plan(tokens):
         else:
             raise MacroPlanError("unsupported token kind %r" % kind)
     return actions
-
-
-def _actions_from_json(payload):
-    """Convert the native JSON action list into the Python action contract.
-
-    ``json.loads`` returns the ``prefixes`` as a *list*; the Python reference
-    emits a *tuple*, so each action's ``prefixes`` is converted back to a
-    tuple so the result is byte-for-byte the Python output. Everything else
-    (action kinds, names, values, booleans, flag keys) round-trips exactly
-    through JSON.
-    """
-    actions = json.loads(payload)
-    for action in actions:
-        if isinstance(action, dict) and isinstance(action.get("prefixes"), list):
-            action["prefixes"] = tuple(action["prefixes"])
-    return actions
-
-
-_PACKED_CANCEL = 0
-_PACKED_COMMAND = 1
-_PACKED_PAUSE = 2
-_PACKED_ENTER = 3
-_PACKED_TEXT = 4
-_PACKED_OPTION = 5
-
-_PACKED_DASH = 1 << 0
-_PACKED_UNDERSCORE = 1 << 1
-_PACKED_TRANSPARENT = 1 << 2
-_PACKED_HISTORY_LOCK_OFF = 1 << 3
-_PACKED_REPEAT = 1 << 4
-_PACKED_SUPPRESS_OPTIONS = 1 << 5
-_PACKED_HISTORY_ON = 1 << 6
-_PACKED_HISTORY_OFF = 1 << 7
-
-
-def _actions_from_packed(packed):
-    """Convert a native packed action list into the Python action contract.
-
-    ``packed`` is the ``(kinds, flags, s0, s1, s2, strings, n_actions,
-    n_bytes)`` tuple from ``native_pure._native_macro_plan_packed``: per-action
-    ``kind`` / flag bitmasks, three ``(offset << 32) | length`` fields per
-    action, and the shared ``strings`` byte buffer they all index into. No
-    JSON is involved.
-
-    The layout mirrors the Q117-04 packed tokenizer: cancel -> s0="!";
-    command -> s0=name, s1=prefixes; pause / enter -> s0=special, s1=prefixes;
-    text -> s0=value; option -> s0=name, s1=value, s2=prefixes. The flag bits
-    on a command are the same ``CMD_*`` bits the tokenizer uses, so the
-    ``dash`` / ``underscore`` / ``transparent`` booleans and the five optional
-    flag keys (present only when set) are rebuilt exactly as the Python
-    reference emits them, and every ``prefixes`` is a tuple -- the result is
-    byte-for-byte the Python planner output.
-    """
-    kinds, flags, s0, s1, s2, strings, n_actions, _n_bytes = packed
-    str_buf = bytes(strings)
-
-    def field(arr, i):
-        pair = arr[i]
-        if pair == 0:
-            return ""
-        off = pair >> 32
-        ln = pair & 0xFFFFFFFF
-        return str_buf[off:off + ln].decode("utf-8")
-
-    actions = []
-    for i in range(n_actions):
-        kind = kinds[i]
-        f = flags[i]
-        if kind == _PACKED_CANCEL:
-            actions.append({"action": "cancel", "prefixes": ("!",)})
-        elif kind == _PACKED_COMMAND:
-            action = {"action": "command", "name": field(s0, i),
-                      "prefixes": tuple(field(s1, i)),
-                      "dash": bool(f & _PACKED_DASH),
-                      "underscore": bool(f & _PACKED_UNDERSCORE),
-                      "transparent": bool(f & _PACKED_TRANSPARENT)}
-            if f & _PACKED_HISTORY_LOCK_OFF:
-                action["history_lock_off"] = True
-            if f & _PACKED_REPEAT:
-                action["repeat"] = True
-            if f & _PACKED_SUPPRESS_OPTIONS:
-                action["suppress_options"] = True
-            if f & _PACKED_HISTORY_ON:
-                action["history_on"] = True
-            if f & _PACKED_HISTORY_OFF:
-                action["history_off"] = True
-            actions.append(action)
-        elif kind == _PACKED_PAUSE:
-            actions.append({"action": "pause", "special": field(s0, i),
-                            "prefixes": tuple(field(s1, i))})
-        elif kind == _PACKED_ENTER:
-            actions.append({"action": "enter", "special": field(s0, i),
-                            "prefixes": tuple(field(s1, i))})
-        elif kind == _PACKED_TEXT:
-            actions.append({"action": "text", "value": field(s0, i)})
-        else:  # _PACKED_OPTION
-            actions.append({"action": "option", "name": field(s0, i),
-                            "value": field(s1, i),
-                            "prefixes": tuple(field(s2, i))})
-    return actions
-
-
-# The production native route is the legacy two-pass JSON ABI in a measured
-# win-band, and nothing else: production Rust activates only when the complete
-# route is at least 10% faster.
 
 
 def _native_macro_plan_adapter():

@@ -73,14 +73,11 @@ def _():
     assert binding is not None and len(binding) == 2 and callable(binding[0]) and callable(binding[1]), 'the macro binding must resolve (size, encode)'
     assert hasattr(native, '_native_macro_calls')
 
-@check('the packed one-pass macro ABI (Q117-04) is present and resolvable')
+@check('the never-activated packed macro route (Q117-04) is retired, not a parallel engine')
 def _():
-    _reset()
-    packed = native._macro_packed_binding()
-    assert packed is not None, 'the packed macro export must resolve'
-    assert callable(packed), 'the packed handle must be callable'
-    assert native._macro_packed_native_active(LONG_MACRO) is True
-    assert native._macro_packed_native_active(5) is False, 'a non-string is never a packed-route candidate'
+    for name in ('_macro_packed_binding', '_valid_macro_packed', '_native_macro_packed', '_macro_packed_native_active'):
+        assert not hasattr(native, name), 'retired packed macro route is back: ' + name
+    assert not hasattr(macro, '_steps_from_packed'), 'retired packed macro converter is back'
 
 @check("a SHORT macro is native (the counter moves) -- no 'short stays Python' band")
 def _():
@@ -124,16 +121,6 @@ def _():
             got_native = tokenize(text, lossless=lossless)
             got_ref = ORACLE.tokenize(text, lossless=lossless)
             assert got_native == got_ref, (text[:40], lossless, got_native[:3], 'expected', got_ref[:3])
-
-@check('the _3Point text rule holds on the packed route (host converter)')
-def _():
-    _reset()
-    packed = native._native_macro_packed('_3Point', False)
-    assert packed is not None, 'the packed call must succeed for _3Point'
-    steps = macro._steps_from_packed(packed, False)
-    assert steps == [{'kind': 'text', 'value': '_3Point'}], steps
-    packed_lossless = native._native_macro_packed('_3Point', True)
-    assert macro._steps_from_packed(packed_lossless, True) == [{'kind': 'text', 'value': '_3Point'}]
 
 @check('the _3Point text rule holds on the native route (mutation target)')
 def _():
@@ -259,12 +246,6 @@ def _():
         native._macro_binding = real_binding
         _reset()
 
-@check('packed macro validator rejects invalid UTF-8, gaps, and trailing bytes')
-def _():
-    assert native._valid_macro_packed(1, 1, [4], [0], [1], [0], [0], bytearray(b'x')) is True
-    assert native._valid_macro_packed(1, 1, [4], [0], [1], [0], [0], bytearray(b'\xff')) is False
-    gap = 1 << 32 | 1
-    assert native._valid_macro_packed(1, 2, [4], [0], [gap], [0], [0], bytearray(b'xy')) is False
 failed = 0
 for name, status, detail in results:
     print(f'[{status}] {name}' + (f'  -- {detail}' if detail else ''))

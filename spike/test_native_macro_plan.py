@@ -74,7 +74,7 @@ def python_reference(text):
 def _no_python_replay():
     """Load-bearing guard: success, typed refusal and faults cannot replay."""
     with ExitStack() as stack:
-        for module, name in [(plan_mod, 'tokenize'), (plan_mod, 'build_plan'), (macro, 'tokenize'), (compat, '_native_macro_plan'), (compat, '_native_macro_plan_packed')]:
+        for module, name in [(plan_mod, 'tokenize'), (plan_mod, 'build_plan'), (macro, 'tokenize')]:
             stack.enter_context(patch.object(module, name, side_effect=AssertionError('production Python/legacy planner replay: ' + name), create=True))
         yield
 
@@ -99,13 +99,17 @@ CASEFOLD_MACROS = ["'_ſnap", "'_selcroßing"]
 NON_NESTABLE = ["'_Box", "'_Box _Pause", "'_Circle 5,5 10"]
 INVALID_OPTIONS = ['=value', '_Zoom =value', "=value '_Box"]
 
-@check('required checked ABI resolves; legacy resolver remains compatibility only')
+RETIRED_LEGACY_ROUTES = ('_macro_plan_binding', '_native_macro_plan', '_macro_plan_packed_binding', '_native_macro_plan_packed', '_macro_plan_packed_native_active')
+
+@check('required checked ABI resolves; the legacy JSON and packed planner routes are retired')
 def _():
     assert callable(native._checked_binding()), 'checked planner export is required'
     assert plan_mod._native_macro_plan_adapter() is native
     assert compat is not native
-    assert callable(compat._macro_plan_binding()[0])
-    assert callable(compat._macro_plan_packed_binding())
+    for name in RETIRED_LEGACY_ROUTES:
+        assert not hasattr(compat, name), 'retired legacy planner route is back: ' + name
+    for name in ('_actions_from_json', '_actions_from_packed'):
+        assert not hasattr(plan_mod, name), 'retired legacy planner converter is back: ' + name
 
 @check('empty, short, long and beyond-former-ceiling strings all call checked Rust')
 def _():
@@ -128,7 +132,6 @@ def _():
             if text in ('', '_Line'):
                 assert len(calls) - count_before == 1
     assert native._native_macro_plan_calls == len(calls)
-    assert compat._native_macro_plan_calls == 0
 
 @check('checked planner equals independent baseline for the full valid corpus')
 def _():
@@ -275,62 +278,6 @@ def _():
                 before = native._native_macro_plan_calls
                 _raises(RuntimeError, lambda: plan_macro(text))
                 assert native._native_macro_plan_calls == before + 1, 'attempted ABI calls count'
-
-@check('compatibility ONLY: legacy JSON ABI equals independent planner on valid corpus')
-def _():
-    _reset()
-    assert compat._macro_plan_binding() is not None
-    for text in VALID_MACROS + [LONG_MACRO] + CASEFOLD_MACROS:
-        before = compat._native_macro_plan_calls
-        payload = compat._native_macro_plan(text)
-        assert payload is not None, text
-        assert plan_mod._actions_from_json(payload) == python_reference(text), text
-        assert compat._native_macro_plan_calls == before + 1
-    assert native._native_macro_plan_calls == 0
-
-@check('compatibility ONLY: legacy JSON and packed ABIs retain all semantic refusals')
-def _():
-    _reset()
-    for direct in [compat._native_macro_plan, compat._native_macro_plan_packed]:
-        for text in NON_NESTABLE + INVALID_OPTIONS:
-            assert direct(text) is None, (direct.__name__, text)
-    assert compat._native_macro_plan_calls == 0
-    assert native._native_macro_plan_calls == 0
-
-@check('compatibility ONLY: malformed successful JSON is declined without counting')
-def _():
-    _reset()
-    payload = b'[{"action":"command","name":"Zoom","prefixes":["_"],"dash":0,"underscore":true,"transparent":false}]'
-
-    def size_fn(_text, _length):
-        return len(payload)
-
-    def encode_fn(_text, _length, out, capacity):
-        assert capacity == len(payload)
-        ctypes.memmove(out, payload, len(payload))
-        return 0
-    with patch.object(compat, '_macro_plan_binding', return_value=(size_fn, encode_fn)):
-        assert compat._native_macro_plan('_Zoom') is None
-    assert compat._native_macro_plan_calls == 0
-
-@check('compatibility ONLY: packed ABI counter, refusals and raw converters remain exact')
-def _():
-    _reset()
-    assert compat._macro_plan_packed_binding() is not None
-    packed = compat._native_macro_plan_packed("! '-_Zoom")
-    assert packed is not None and packed[6] == 2, packed
-    assert compat._native_macro_plan_calls == 1
-    assert compat._native_macro_plan_packed("'_Box") is None
-    assert compat._native_macro_plan_calls == 1
-    for text in VALID_MACROS + [LONG_MACRO] + CASEFOLD_MACROS:
-        packed = compat._native_macro_plan_packed(text)
-        assert packed is not None, text
-        actual = plan_mod._actions_from_packed(packed)
-        assert actual == python_reference(text), (text, actual)
-        for action in actual:
-            if 'prefixes' in action:
-                assert isinstance(action['prefixes'], tuple), action
-    assert native._native_macro_plan_calls == 0
 
 @check('checked raw ABI: short buffers do not write, typed refusals and spans stay distinct')
 def _():

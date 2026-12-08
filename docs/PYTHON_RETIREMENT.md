@@ -18,7 +18,7 @@ One entry per retirement slice:
 | `python_file`, `symbols` | the Python file and the top-level functions, classes, `Class.method`s or module constants that form the twin |
 | `bytes` | measured size of those symbols when the entry was written (informational) |
 | `native_adapter` | the `narwhal3d/native_*.py` adapter whose decline reaches the twin, or `null` |
-| `native_replacement` | the Rust file (first token must exist) and export that replaces it |
+| `native_replacement` | the Rust file (first token must exist) and export that replaces it; a `retired` entry for dead code (Python no production path could reach) instead says `none: <why>` |
 | `status` | `twin`, `retire-ready` or `retired` |
 | `reachable` | how production can still reach the Python (what blocks retirement) |
 | `evidence.tests` | tests that prove parity; paths must exist (`path::case` is allowed) |
@@ -68,7 +68,8 @@ parallel engine.
 * a `twin` or `retire-ready` symbol no longer exists (the entry is stale: mark it
   `retired` with its evidence, or correct it);
 * an entry has no test evidence, names a test or native replacement that does not
-  exist, or (`twin`/`retire-ready`) has no tracking issue;
+  exist (`none:` is accepted only on a `retired` dead-code entry, with a reason), or
+  (`twin`/`retire-ready`) has no tracking issue;
 * a `retire-ready` or `retired` entry records no mutants;
 * a `narwhal3d/native_*.py` adapter shows an established Python fallback pattern —
   a broad `except` documented as handing control back to Python, or a docstring

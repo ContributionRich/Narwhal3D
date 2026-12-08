@@ -28,7 +28,6 @@ def _load(name, relpath):
 
 bridge = _load("narwhal3d.bridge", "narwhal3d/bridge.py")
 trim = _load("narwhal3d.trim", "narwhal3d/trim.py")
-intersect = _load("narwhal3d.intersect", "narwhal3d/intersect.py")
 
 failures = []
 checks = 0
@@ -106,8 +105,8 @@ print(f"miss: missed={miss.missed}, kept {miss.kept_area:.4f}, "
       f"boundary {len(miss.boundary)}")
 
 # --- 4. the trimmed boundary lies on the intersection curve. Every crossing
-#        point must be at radius 5 and height z=5 (the closed-form circle), AND
-#        within tolerance of the surface_surface polyline. --------------------------
+#        point must be at radius 5 and height z=5 (the closed-form circle), and the
+#        points must close one loop round it. ---------------------------------------
 worst_r = max(abs(math.hypot(p[0], p[1]) - R) for p in disc.boundary)
 worst_z = max(abs(p[2] - 5.0) for p in disc.boundary)
 check(worst_r < 1e-4, f"boundary not on radius {R}: worst {worst_r:.2e}")
@@ -115,32 +114,22 @@ check(worst_z < 1e-4, f"boundary not at z=5: worst {worst_z:.2e}")
 check(disc.max_deviation < 1e-4,
       f"boundary max deviation off the cutter: {disc.max_deviation:.2e}")
 
-ssx = intersect.surface_surface(PLANE, CYL)
-check(len(ssx) == 1 and ssx[0].closed,
-      f"expected one closed intersection loop here ({ssx})")
-if ssx:
-    poly = ssx[0].polyline
-
-    def _pt_seg(p, a, b):
-        abx, aby, abz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
-        ap = (p[0] - a[0], p[1] - a[1], p[2] - a[2])
-        dd = abx * abx + aby * aby + abz * abz
-        t = 0.0 if dd == 0 else (ap[0] * abx + ap[1] * aby + ap[2] * abz) / dd
-        t = 0.0 if t < 0 else (1.0 if t > 1 else t)
-        q = (a[0] + abx * t, a[1] + aby * t, a[2] + abz * t)
-        return math.dist(p, q)
-
-    worst_to_curve = 0.0
-    for p in disc.boundary:
-        d = min(_pt_seg(p, poly[k], poly[k + 1]) for k in range(len(poly) - 1))
-        worst_to_curve = max(worst_to_curve, d)
-    # Distance to the intersection polyline (nearest segment, not vertex) is bounded by the
-    # polyline's chord sagitta from the true circle, so it is tiny -- it proves the
-    # cut lands where the surfaces meet.
-    check(worst_to_curve < 0.01,
-          f"trim boundary strays from the intersection curve: {worst_to_curve:.5f}")
-    print(f"boundary: r err {worst_r:.1e}, z err {worst_z:.1e}, "
-          f"to intersection curve {worst_to_curve:.5f}")
+# The boundary is ONE closed loop on the closed-form circle (the cylinder x plane
+# intersection, radius 5 at z=5): every point's 3-D distance to that circle is tiny, and
+# the points sweep the full angle with no gap -- an open arc, a missing piece or a
+# second branch elsewhere would leave one. (Independent of any intersection routine.)
+angles = sorted(math.atan2(p[1], p[0]) for p in disc.boundary)
+gaps = ([b - a for a, b in zip(angles, angles[1:])] + [angles[0] + 2 * math.pi - angles[-1]]
+        if angles else [2 * math.pi])
+worst_gap = max(gaps)
+check(worst_gap < 2 * math.pi / N,
+      f"trim boundary is not one closed loop round the circle: angular gap {worst_gap:.4f}")
+worst_to_curve = max((math.hypot(math.hypot(p[0], p[1]) - R, p[2] - 5.0)
+                      for p in disc.boundary), default=math.inf)
+check(worst_to_curve < 1e-4,
+      f"trim boundary strays from the intersection circle: {worst_to_curve:.2e}")
+print(f"boundary: r err {worst_r:.1e}, z err {worst_z:.1e}, "
+      f"to intersection circle {worst_to_curve:.1e}, widest angular gap {worst_gap:.4f}")
 
 # --- 5. the result TESSELLATES and DRAWS. Under Blender, drive the real display
 #        path trim_result_to_bmesh and assert a non-empty, finite mesh. -----------

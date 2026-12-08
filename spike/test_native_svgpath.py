@@ -1,4 +1,4 @@
-"""Required owned SVG primary route plus direct legacy packed/JSON compatibility.
+"""Required owned SVG primary route; the legacy packed/JSON routes are retired.
 
 Default: live public svgpath and its required adapter, independently compared
 with fixed original-Python fixture anchors. --candidate/--library qualify inactive work.
@@ -7,7 +7,6 @@ No source-tree library discovery, building, Python replay, or size routing.
 import argparse
 import ctypes
 import importlib.util
-import json
 import math
 import os
 from pathlib import Path
@@ -35,6 +34,7 @@ def _load(name, path):
 svg = _load('svgpath_primary_test', options.candidate)
 reference = _load('svgpath_independent_oracle', ROOT / 'spike/svgpath_reference.py')
 compat = _load('svgpath_legacy_compat', ROOT / 'narwhal3d/native_pure.py')
+RETIRED_COMPAT = ('_svgpath_binding', '_native_svgpath', '_validate_svgpath_json', '_cached_svgpath_json', '_valid_svgpath_json', '_svgpath_packed_binding', '_valid_svgpath_packed', '_native_svgpath_packed', '_svg_import_native_active', '_svg_packed_native_active', '_SVG_NATIVE_MIN_CHARS', '_SVG_IMPORT_NATIVE_MIN_CHARS')
 native = (svg._adapter() if hasattr(svg, '_adapter') else
           svg if hasattr(svg, '_required_binding') else svg.native_svgpath)
 parse_path = svg.parse_path
@@ -86,9 +86,7 @@ def _():
     assert svg._adapter() is native
     again = _load('svgpath_primary_again', options.candidate)
     assert again._adapter() is native
-    for name, values in [('parse_path', ('M0 0',)),
-                         ('_subpaths_from_packed', ([], [], [], 0, 0)),
-                         ('_subpaths_from_json', ('[]',))]:
+    for name, values in [('parse_path', ('M0 0',))]:
         sentinel = object()
         with patch.object(native, name, return_value=sentinel) as forwarded:
             assert getattr(svg, name)(*values) is sentinel, name
@@ -225,42 +223,13 @@ def _():
     assert sp["beziers"][2][3] == (0.0, 0.0)
 
 
-@check('COMPAT only: packed binding equals fixed original-Python answers on original corpus')
+@check('the never-activated legacy JSON and packed SVG routes are retired')
 def _():
-    assert compat._svgpath_packed_binding() is not None
-    for text in VALID_PATHS:
-        packed = compat._native_svgpath_packed(text)
-        assert packed is not None, text
-        assert _bits(svg._subpaths_from_packed(*packed)) == _bits(reference.expected(text)), text
-
-
-@check('COMPAT only: packed capacity/partition/finite/flag validators remain strict')
-def _():
-    valid = compat._valid_svgpath_packed
-    pts = [0.0] * 8
-    assert not valid(1, 1, pts, [1], [0])
-    assert not valid(1, 0, pts, [], [])
-    assert valid(0, 0, [], [], [])
-    assert not valid(1, 1, pts, [0], [2])
-    assert not valid(1, 1, [math.inf] * 8, [0], [0])
-    assert not valid(1, 1, pts[:-1], [0], [0])
-    assert not valid(1, 2, pts, [0], [0])
-
-
-@check('COMPAT only: JSON payload, converter and schema/finite validation')
-def _():
-    payload = compat._native_svgpath('M 0 0 10 0 Z')
-    assert payload is not None
-    data = json.loads(payload)
-    assert isinstance(data, list) and len(data) == 1 and data[0]['closed'] is True
-    # Legacy JSON formats integral floats as integers; preserve its historical
-    # numeric equality contract, not the primary owned ABI's float-bit contract.
-    assert svg._subpaths_from_json(payload) == reference.expected('M 0 0 10 0 Z')
-    assert compat._valid_svgpath_json(payload.encode() if isinstance(payload, str) else payload)
-    for bad in [b'{}', b'[{"closed":0,"beziers":[]}]',
-                b'[{"closed":false,"beziers":[[[0,0]]]}]',
-                b'[{"closed":false,"beziers":[[[0,0],[0,0],[0,0],[NaN,0]]]}]']:
-        assert not compat._valid_svgpath_json(bad), bad
+    for name in RETIRED_COMPAT:
+        assert not hasattr(compat, name), 'retired legacy SVG route is back: ' + name
+    for name in ('_subpaths_from_packed', '_subpaths_from_json'):
+        assert not hasattr(svg, name), 'retired public SVG converter wrapper is back: ' + name
+    assert not hasattr(native, '_subpaths_from_json'), 'retired SVG JSON converter is back'
 
 
 failed = 0

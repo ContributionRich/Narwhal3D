@@ -139,14 +139,6 @@ def _subpaths_from_packed(pts, offs, flags, n_pts, n_subs):
              "closed": bool(flags[s])} for s in range(n_subs)]
 
 
-def _subpaths_from_json(payload):
-    import json
-    subs = json.loads(payload)
-    for sub in subs:
-        sub["beziers"] = [tuple(tuple(pt) for pt in bez) for bez in sub["beziers"]]
-    return subs
-
-
 def parse_path(d):
     global _native_svgpath_calls
     if not isinstance(d, str):

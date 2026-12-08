@@ -7,7 +7,8 @@
 //!
 //! * a `retired` symbol must no longer be defined in its Python file;
 //! * a `twin` / `retire-ready` symbol must still exist (otherwise the entry is stale);
-//! * every entry names a native replacement that exists and has test evidence on disk;
+//! * every entry names a native replacement that exists and has test evidence on disk
+//!   (only a `retired` entry for dead code may say `none: <why it was unreachable>`);
 //!   `twin`/`retire-ready` entries name a tracking issue; `retire-ready`/`retired` entries
 //!   name the mutants that were seen RED;
 //! * every `narwhal3d/native_*.py` adapter whose source shows an established Python
@@ -19,6 +20,9 @@ use std::{collections::BTreeSet, fs, path::Path};
 pub const LEDGER: &str = include_str!("python_retirement.json");
 pub const LEDGER_PATH: &str = "native/source_tools/src/python_retirement.json";
 const STATUSES: [&str; 3] = ["twin", "retire-ready", "retired"];
+/// `native_replacement` prefix for retired Python that no production path could
+/// reach (dead code): nothing replaced it, and the text after it says why.
+pub const DEAD_CODE: &str = "none:";
 
 /// Established fallback patterns in `narwhal3d/native_*.py`, measured at 46296c44:
 /// a broad `except` documented as handing the caller back to Python, and adapter
@@ -126,7 +130,15 @@ pub fn evaluate(
         }
         let native = entry["native_replacement"].as_str().unwrap_or("");
         let native_path = native.split_whitespace().next().unwrap_or("");
-        if native_path.is_empty() || !exists(native_path) {
+        if native_path == DEAD_CODE && status != "retired" {
+            out.push(format!(
+                "{tag}: only a `retired` entry may name no native replacement (`{DEAD_CODE}`)"
+            ));
+        } else if native_path == DEAD_CODE && native.trim().len() <= DEAD_CODE.len() {
+            out.push(format!(
+                "{tag}: `{DEAD_CODE}` must say why the code was dead"
+            ));
+        } else if native_path != DEAD_CODE && (native_path.is_empty() || !exists(native_path)) {
             out.push(format!(
                 "{tag}: native replacement `{native_path}` does not exist"
             ));

@@ -10,7 +10,6 @@ import os
 import subprocess
 import sys
 import tempfile
-import time
 import types
 import zipfile
 
@@ -534,24 +533,17 @@ if os.path.isfile(PURE_LIB):
     open(long_svg, "w").write(
         '<svg xmlns="http://www.w3.org/2000/svg" width="400mm" height="10mm" '
         f'viewBox="0 0 400 10"><path d="{long_d}"/></svg>')
-    packed = native_pure._native_svgpath_packed(long_d)
-    calls = []
-    real_active = native_pure._svg_import_native_active
-    real_packed = native_pure._native_svgpath_packed
-    native_pure._svg_import_native_active = lambda value: True
-    native_pure._native_svgpath_packed = lambda value: (calls.append(value) or packed)
-    try:
-        long_result = ic.read_foreign(long_svg, doc())
-    finally:
-        native_pure._svg_import_native_active = real_active
-        native_pure._native_svgpath_packed = real_packed
+    long_result = ic.read_foreign(long_svg, doc())
     long_curve = long_result.items[0][0] if long_result.items else None
-    check(packed is not None and calls == [long_d]
-          and isinstance(long_curve, r3.PolylineCurve)
-          and long_curve.PointCount == 301,
-          "SVG Import can consume validated packed Rust cubics directly")
-    check(native_pure._SVG_IMPORT_NATIVE_MIN_CHARS > 1024 * 1024,
-          "packed SVG Import stays production-inactive without a 10% win")
+    check(isinstance(long_curve, r3.PolylineCurve) and long_curve.PointCount == 301
+          and math.dist((long_curve.PointAtEnd.X, long_curve.PointAtEnd.Y), (300.0, 9.0)) < 1e-9,
+          "a long SVG path imports as one exact polyline through the live parser "
+          f"({long_curve and long_curve.PointCount} points)")
+    retired = [name for name in ("_native_svgpath_packed", "_svg_import_native_active",
+                                 "_SVG_IMPORT_NATIVE_MIN_CHARS")
+               if hasattr(native_pure, name)]
+    check(not retired and not hasattr(ic, "_packed_bezier_curve"),
+          f"the never-activated packed SVG Import route stays retired ({retired})")
     if prior_pure is None:
         os.environ.pop("NARWHAL_PURE_CORE", None)
     else:
@@ -912,63 +904,18 @@ if os.path.isfile(PURE_LIB):
         "o Quad\n"
         "v 10 0 0\nv 11 0 0\nv 11 1 0\nv 10 1 0\n"
         "f 6 7 8 9\n")
-    multi_data = open(multi_obj, "rb").read()
-    packed = native_pure.decode_obj_packed(multi_data, "multi-packed")
-    built, ignored = ic._obj_meshes_from_packed(packed) if packed else ([], {})
-    calls = []
-    real_active = native_pure._obj_import_native_active
-    real_decode = native_pure.decode_obj_packed
-    real_min = native_pure._OBJ_IMPORT_NATIVE_MIN_BYTES
-    native_pure._OBJ_IMPORT_NATIVE_MIN_BYTES = 0
-    native_pure._obj_import_native_active = lambda value: True
-    native_pure.decode_obj_packed = lambda value, base=None: (
-        calls.append((len(value), base)) or packed)
-    try:
-        imported = ic.read_foreign(multi_obj, doc())
-    finally:
-        native_pure._obj_import_native_active = real_active
-        native_pure.decode_obj_packed = real_decode
-        native_pure._OBJ_IMPORT_NATIVE_MIN_BYTES = real_min
-    check(packed is not None and [name for name, _mesh in built] == ["Five", "Quad"]
-          and [len(item.Faces) for _name, item in built] == [3, 1]
-          and [len(item.Vertices) for _name, item in built] == [5, 4]
-          and built[1][1].Vertices[0].X == 10.0
-          and ignored == {"usemtl": 1}
-          and calls == [(len(multi_data), "multi-packed")]
-          and [len(item[0].Faces) for item in imported.items] == [3, 1],
-          "OBJ Import consumes validated packed meshes directly with names, n-gons, local indices and ignored kinds")
-
-    perf_obj = os.path.join(TMP, "packed-perf.obj")
-    perf_vertices = [(float(i), float(i % 17), float(i % 31)) for i in range(15000)]
-    perf_faces = [(i, i + 1, i + 2) for i in range(0, 15000, 3)]
-    obj_writer.write_obj(perf_obj, [("Perf", perf_vertices, perf_faces)])
-    perf_data = open(perf_obj, "rb").read()
-
-    def _best(fn):
-        elapsed = float("inf")
-        for _ in range(3):
-            start = time.perf_counter()
-            fn()
-            elapsed = min(elapsed, time.perf_counter() - start)
-        return elapsed
-
-    def _expanded_import():
-        decoded = native_pure.decode_obj(perf_data, "packed-perf")
-        return [bridge.mesh_from_triangles(vertices, faces)
-                for _name, vertices, faces in decoded[0]]
-
-    def _packed_import():
-        decoded = native_pure.decode_obj_packed(perf_data, "packed-perf")
-        return ic._obj_meshes_from_packed(decoded)[0]
-
-    expanded_time = _best(_expanded_import)
-    packed_time = _best(_packed_import)
-    ratio = packed_time / expanded_time
-    print("  OBJ packed import expanded=%.5fs direct=%.5fs ratio=%.3f" %
-          (expanded_time, packed_time, ratio))
-    check(native_pure._OBJ_IMPORT_NATIVE_MIN_BYTES
-          > native_pure._MAX_INTERCHANGE_INPUT_BYTES,
-          "direct packed OBJ Import stays production-inactive without a 10% win")
+    imported = ic.read_foreign(multi_obj, doc())
+    ignored = sys.modules["narwhal3d.obj_reader"].ignored_kinds()
+    check([len(item[0].Faces) for item in imported.items] == [3, 1]
+          and [len(item[0].Vertices) for item in imported.items] == [5, 4]
+          and imported.items[1][0].Vertices[0].X == 10.0
+          and ignored == {"usemtl": 1},
+          "OBJ Import keeps n-gons, per-object local indices and ignored kinds "
+          f"through the live reader ({[len(item[0].Faces) for item in imported.items]}, {ignored})")
+    retired = [name for name in ("decode_obj_packed", "_obj_import_native_active",
+                                 "_OBJ_IMPORT_NATIVE_MIN_BYTES") if hasattr(native_pure, name)]
+    check(not retired and not hasattr(ic, "_obj_meshes_from_packed"),
+          f"the never-activated packed OBJ Import route stays retired ({retired})")
     if prior_pure is None:
         os.environ.pop("NARWHAL_PURE_CORE", None)
     else:
