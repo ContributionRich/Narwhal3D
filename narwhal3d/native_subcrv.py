@@ -1,10 +1,11 @@
-"""Required Rust-backed ``SubCrv`` domain/interval normalization and NURBS trim.
+"""Required Rust-backed ``SubCrv`` domain/interval normalization and seam-wrap planning.
 
-Python owns SDK object picking/wrapping (`WholeCurvePick`, `r3.Curve.Trim`,
-`r3.PolyCurve` seam joining) and command prompts; Rust (`native/pure_core/src/subcrv.rs`)
-owns all interval normalization, coincidence/out-of-domain validation,
-closed-curve seam/wrap planning, and exact NURBS trim math. No Python fallback
-exists when the native library is missing, stale, or refuses an input.
+Python owns SDK object picking/trimming (`WholeCurvePick`, `r3.Curve.Trim`,
+`r3.PolyCurve` seam joining), exact arc-length integration (`arclength.length_of`),
+and command prompts; Rust (`native/pure_core/src/subcrv.rs`) owns all interval
+normalization, coincidence/out-of-domain validation, and closed-curve shortest-arc
+and seam/wrap planning. No Python fallback exists when the native library is
+missing, stale, or refuses an input.
 """
 from __future__ import annotations
 
@@ -78,12 +79,12 @@ def _bindings():
     global _cache
     signature = _signature_from_env()
     if _cache is not None and _cache[0] == signature:
-        return _cache[1], _cache[2]
+        return _cache[1]
     path = (Path(signature[1]).expanduser() if signature[0] == "env"
             else Path(__file__).resolve().parent / "native" / _library_name())
     with _lock:
         if _cache is not None and _cache[0] == signature:
-            return _cache[1], _cache[2]
+            return _cache[1]
         try:
             lib = ctypes.CDLL(str(path))
             core_ver = lib.narwhal_pure_core_abi_version
@@ -105,37 +106,21 @@ def _bindings():
                 ctypes.c_ubyte,
                 ctypes.c_uint32,
                 ctypes.c_double,
-                _DP,
-                ctypes.c_size_t,
-                _SIZEP,
-                _U8P,
-            ]
-            plan_fn.restype = ctypes.c_int32
-
-            trim_fn = lib.narwhal_pure_core_subcrv_trim_nurbs
-            trim_fn.argtypes = [
-                ctypes.c_size_t,
-                _DP,
-                ctypes.c_size_t,
-                _DP,
-                ctypes.c_size_t,
                 ctypes.c_ubyte,
                 ctypes.c_double,
                 ctypes.c_double,
                 _DP,
                 ctypes.c_size_t,
                 _SIZEP,
-                _DP,
-                ctypes.c_size_t,
-                _SIZEP,
+                _U8P,
             ]
-            trim_fn.restype = ctypes.c_int32
+            plan_fn.restype = ctypes.c_int32
         except (AttributeError, OSError) as exc:
             raise NativeSubCrvError(
                 f"required SubCrv native library missing or stale: {path}: {exc}"
             ) from exc
-        _cache = (signature, plan_fn, trim_fn, lib)
-        return plan_fn, trim_fn
+        _cache = (signature, plan_fn, lib)
+        return plan_fn
 
 
 def available():
@@ -180,8 +165,14 @@ def plan_interval(
     eps=0.0,
     mode=MODE_SHORTEST,
     side_t=0.0,
+    arc_lengths=None,
 ):
-    """Normalize `[t0, t1]` in `[t_min, t_max]` via Rust and return `(wrapped, intervals)`."""
+    """Normalize `[t0, t1]` in `[t_min, t_max]` via Rust and return `(wrapped, intervals)`.
+
+    When ``arc_lengths=(direct_len, wrap_len)`` is provided for a closed curve
+    with ``mode=MODE_SHORTEST``, Rust selects the geometrically shorter arc
+    instead of comparing parameter spans.
+    """
     global _native_calls
     if type(closed) is not bool:
         raise SubCrvInputError("SubCrv: closed must be a bool")
@@ -195,7 +186,22 @@ def plan_interval(
     f_eps = _as_float(eps, "eps")
     f_side = _as_float(side_t, "side_t")
 
-    plan_fn, _ = _bindings()
+    if arc_lengths is None:
+        has_arc = 0
+        f_direct_len = 0.0
+        f_wrap_len = 0.0
+    else:
+        try:
+            d_raw, w_raw = arc_lengths
+        except (TypeError, ValueError) as exc:
+            raise SubCrvInputError(
+                f"SubCrv: arc_lengths must be a (direct_len, wrap_len) pair: {arc_lengths!r}"
+            ) from exc
+        has_arc = 1
+        f_direct_len = _as_float(d_raw, "direct_arc_len")
+        f_wrap_len = _as_float(w_raw, "wrap_arc_len")
+
+    plan_fn = _bindings()
     out_buf = array.array("d", [_SENTINEL_F64] * 4)
     out_ptr = (ctypes.c_double * 4).from_buffer(out_buf)
     needed = ctypes.c_size_t(_SENTINEL_LEN)
@@ -211,6 +217,9 @@ def plan_interval(
             1 if closed else 0,
             mode,
             f_side,
+            has_arc,
+            f_direct_len,
+            f_wrap_len,
             out_ptr,
             4,
             ctypes.byref(needed),
@@ -240,81 +249,6 @@ def plan_interval(
             raise NativeSubCrvError(f"SubCrv native returned invalid interval {(a, b)!r}")
     _native_calls += 1
     return wrapped.value == 1, intervals
-
-
-def trim_nurbs_arrays(order, knots, cvs, rational, t0, t1):
-    """Exact Rust NURBS trim (`nurbs_trim::Curve::trim`), returning `(knots, cvs)`."""
-    global _native_calls
-    if type(order) is bool or not isinstance(order, int) or order < 2:
-        raise SubCrvInputError(f"SubCrv: invalid NURBS order {order!r}")
-    if type(rational) is not bool:
-        raise SubCrvInputError("SubCrv: rational must be a bool")
-
-    in_knots = array.array("d", (float(k) for k in knots))
-    in_cvs = array.array("d", (float(v) for v in cvs))
-    if len(in_cvs) % 4 != 0:
-        raise SubCrvInputError("SubCrv: homogeneous CVs length must be a multiple of 4")
-    cv_count = len(in_cvs) // 4
-
-    c_knots = (ctypes.c_double * len(in_knots)).from_buffer(in_knots) if in_knots else None
-    c_cvs = (ctypes.c_double * len(in_cvs)).from_buffer(in_cvs) if in_cvs else None
-    f_t0 = _as_float(t0, "t0")
-    f_t1 = _as_float(t1, "t1")
-
-    _, trim_fn = _bindings()
-    k_need = ctypes.c_size_t(_SENTINEL_LEN)
-    c_need = ctypes.c_size_t(_SENTINEL_LEN)
-
-    try:
-        code = trim_fn(
-            order,
-            c_knots,
-            len(in_knots),
-            c_cvs,
-            cv_count,
-            1 if rational else 0,
-            f_t0,
-            f_t1,
-            None,
-            0,
-            ctypes.byref(k_need),
-            None,
-            0,
-            ctypes.byref(c_need),
-        )
-    except (ctypes.ArgumentError, OSError, TypeError, ValueError) as exc:
-        raise NativeSubCrvError(f"SubCrv trim size query failed: {exc}") from exc
-
-    if code not in (_OK, _ERR_SHORT):
-        _raise_for_code(code)
-
-    kn = int(k_need.value)
-    cn = int(c_need.value)
-    if kn == 0 or cn == 0 or cn % 4 != 0:
-        raise NativeSubCrvError(f"SubCrv trim returned invalid output sizes ({kn}, {cn})")
-
-    out_k = array.array("d", bytes(8 * kn))
-    out_c = array.array("d", bytes(8 * cn))
-    code = trim_fn(
-        order,
-        c_knots,
-        len(in_knots),
-        c_cvs,
-        cv_count,
-        1 if rational else 0,
-        f_t0,
-        f_t1,
-        (ctypes.c_double * kn).from_buffer(out_k),
-        kn,
-        ctypes.byref(k_need),
-        (ctypes.c_double * cn).from_buffer(out_c),
-        cn,
-        ctypes.byref(c_need),
-    )
-    if code != _OK:
-        _raise_for_code(code)
-    _native_calls += 1
-    return list(out_k), list(out_c)
 
 
 def _reset_for_tests():

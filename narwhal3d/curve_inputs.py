@@ -12,6 +12,7 @@ Bridge imports are late so command registration can import this module safely.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 
 import rhino3dm as r3
 
@@ -293,6 +294,33 @@ def project_point_to_curve(curve, point, tolerance=None):
     return float(cp.t), tuple(float(c) for c in cp.point), float(cp.distance)
 
 
+def _closed_arc_lengths(curve, t_min, t_max, t0, t1):
+    """Return ``(direct_len, wrap_len)`` via exact arc length, or ``None`` if out of domain."""
+    if isinstance(t0, bool) or isinstance(t1, bool):
+        return None
+    try:
+        f0, f1 = float(t0), float(t1)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(f0) and math.isfinite(f1)):
+        return None
+    if f0 < t_min or f0 > t_max or f1 < t_min or f1 > t_max:
+        return None
+    lo, hi = (f0, f1) if f0 <= f1 else (f1, f0)
+    from . import arclength
+
+    direct_len = float(arclength.length_of(curve, lo, hi))
+    wrap_len = (
+        float(arclength.length_of(curve, hi, t_max))
+        + float(arclength.length_of(curve, t_min, lo))
+    )
+    if not (math.isfinite(direct_len) and math.isfinite(wrap_len)):
+        return None
+    if direct_len == 0.0 and wrap_len == 0.0:
+        return None
+    return (direct_len, wrap_len)
+
+
 def trim_subcurve(
     curve,
     t0,
@@ -307,10 +335,10 @@ def trim_subcurve(
     """Return a detached exact ``SubCurveSelection`` without mutating ``curve``.
 
     # OURS: On closed curves without an explicit side hint (``mode == 0``),
-    # ``SubCrv`` selects the shortest-parameter arc between ``t0`` and ``t1``
-    # (preferring the direct interval on an exact half-span tie, and wrapping
-    # across the seam via two exact ``Curve.Trim`` segments joined in a
-    # ``PolyCurve`` when shorter).
+    # ``SubCrv`` selects the geometrically shorter arc between ``t0`` and ``t1``
+    # using exact arc length (``arclength.length_of``), preferring the direct
+    # interval on an exact half-length tie, and wrapping across the seam via two
+    # exact ``Curve.Trim`` segments joined in a ``PolyCurve`` when shorter.
     """
     if not isinstance(curve, r3.Curve):
         raise CurveInputError("SubCrv: selected object is not a curve")
@@ -319,6 +347,11 @@ def trim_subcurve(
     dom = curve.Domain
     t_min, t_max = float(dom.T0), float(dom.T1)
     is_closed = bool(curve.IsClosed) if closed is None else bool(closed)
+    arc_lengths = (
+        _closed_arc_lengths(curve, t_min, t_max, t0, t1)
+        if is_closed and mode == native_subcrv.MODE_SHORTEST
+        else None
+    )
     try:
         wrapped, intervals = native_subcrv.plan_interval(
             t_min,
@@ -328,6 +361,7 @@ def trim_subcurve(
             closed=is_closed,
             mode=mode,
             side_t=side_t,
+            arc_lengths=arc_lengths,
         )
     except native_subcrv.SubCrvInputError as exc:
         raise CurveInputError(str(exc)) from exc
@@ -410,6 +444,11 @@ def sample_subcurve_preview(
     dom = curve.Domain
     t_min, t_max = float(dom.T0), float(dom.T1)
     is_closed = bool(curve.IsClosed) if closed is None else bool(closed)
+    arc_lengths = (
+        _closed_arc_lengths(curve, t_min, t_max, t0, t1)
+        if is_closed and mode == native_subcrv.MODE_SHORTEST
+        else None
+    )
     try:
         _, intervals = native_subcrv.plan_interval(
             t_min,
@@ -419,6 +458,7 @@ def sample_subcurve_preview(
             closed=is_closed,
             mode=mode,
             side_t=side_t,
+            arc_lengths=arc_lengths,
         )
     except (native_subcrv.SubCrvInputError, native_subcrv.NativeSubCrvError):
         return []
