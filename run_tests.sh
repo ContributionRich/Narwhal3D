@@ -338,8 +338,8 @@ run "document adapter compiled mutations" native/document_adapter/mutate.sh \
     --core "$NARWHAL_APPLICATION_CORE" --python "$PYTHON" --work "$ADAPTER_BUILD/mutants"
 run "live document registry mutations" "$PYTHON" -B spike/test_document_registry_model.py --mutations
 
-# UI core source qualification (no deployment).
 gate_group ui-core --after app-core,library-pure,geometry-build --uses heavy
+# UI core source qualification (no deployment).
 UI_CORE_READY=0
 UI_CORE_TARGET="${NARWHAL_UI_CORE_GATE_TARGET:-/var/tmp/nwug/target}"
 UI_CORE_LIBRARY="$UI_CORE_TARGET/release/libnarwhal_ui_core.so"
