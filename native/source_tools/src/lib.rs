@@ -5,6 +5,7 @@ pub mod pe_appicon;
 pub mod policy;
 pub mod pure_abi;
 pub mod pure_gate;
+pub mod python_retirement;
 pub mod python_sdk;
 mod strict_json;
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -1528,6 +1529,7 @@ pub fn dispatch(request: &Value) -> Result<Value, String> {
         )?,
         "self_check" => audit_cases::self_check(&root, &c)?,
         "project" => checks::project(&root, &c)?,
+        "python_retirement" => python_retirement::check(&root)?,
         "completeness" => checks::completeness(&root, &c)?,
         "public_files" => json!(public_files(&root, &c)?),
         "recursive_files" => json!(recursive_files(&root, path, &c)?),

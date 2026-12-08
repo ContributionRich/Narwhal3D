@@ -1,9 +1,9 @@
-"""Required calculator routing plus explicitly separate compatibility ABI tests.
+"""Required calculator routing; the legacy compatibility route is retired.
 
 The production adapter owns successful AND rejected formulas. calc_reference
 only decodes captured original-Python answers; it contains no evaluator. Missing/stale
 calculator ABIs or malformed replies raise RuntimeError, never replay Python.
-Legacy native_pure._native_calc tests below qualify compatibility only.
+The legacy native_pure._native_calc route is retired; the export keeps Rust ABI tests.
 The unchanged original performance report is archived privately, not replaced by fixture timings.
 """
 import ctypes
@@ -193,14 +193,12 @@ def _():
 def _():
     _reset()
     before = native._native_calc_calls
-    with patch.object(compat, "_native_calc", side_effect=AssertionError("legacy route used")):
-        for text, unit, want in VALID:
-            value, error = calc.evaluate(text, unit)
-            assert error is None and value is not None, (text, unit, value, error)
-            assert math.isfinite(value), (text, value)
-            assert abs(value - want) <= 1e-9 * max(1.0, abs(want)), (text, value, want)
+    for text, unit, want in VALID:
+        value, error = calc.evaluate(text, unit)
+        assert error is None and value is not None, (text, unit, value, error)
+        assert math.isfinite(value), (text, value)
+        assert abs(value - want) <= 1e-9 * max(1.0, abs(want)), (text, value, want)
     _assert_native_ran(before, len(VALID), "valid evaluate")
-    assert compat._native_calc_calls == 0, "production must not call compatibility ABI"
 
 
 @check("native evaluate equals fixed original-Python answers on the SAME valid inputs")
@@ -221,17 +219,15 @@ def _():
 @check("every rejected formula is native-owned with byte-identical captured errors")
 def _():
     _reset()
-    with patch.object(compat, "_native_calc", side_effect=AssertionError("legacy route used")):
-        for text, unit in REJECTED:
-            before = native._native_calc_calls
-            expected = reference.expected(text, unit)
-            assert expected[0] is None and isinstance(expected[1], str) and expected[1], (
-                text, "reference must be an error", expected)
-            assert native._native_calc_calls == before, "oracle used production expression adapter"
-            actual = calc.evaluate(text, unit)
-            assert actual == expected, (text, unit, actual, "expected", expected)
-            _assert_native_ran(before, 1, text)
-    assert compat._native_calc_calls == 0
+    for text, unit in REJECTED:
+        before = native._native_calc_calls
+        expected = reference.expected(text, unit)
+        assert expected[0] is None and isinstance(expected[1], str) and expected[1], (
+            text, "reference must be an error", expected)
+        assert native._native_calc_calls == before, "oracle used production expression adapter"
+        actual = calc.evaluate(text, unit)
+        assert actual == expected, (text, unit, actual, "expected", expected)
+        _assert_native_ran(before, 1, text)
 
 
 @check("documented rejection strings remain EXACT and increment native ownership counter")
@@ -323,43 +319,10 @@ def _():
     assert native._native_calc_calls == 0, "invalid replies must not count as classified results"
 
 
-@check("compatibility ONLY: legacy direct success ABI retains values and finite results")
+@check("the retired legacy calculator route is absent from native_pure")
 def _():
-    compat._reset_for_tests()
-    assert callable(compat._calc_binding()), "compatibility calculator ABI missing"
-    before = compat._native_calc_calls
-    for text, unit, want in VALID:
-        value = compat._native_calc(text, unit)
-        assert value is not None and math.isfinite(value), (text, value)
-        assert abs(value - want) <= 1e-9 * max(1.0, abs(want)), (text, value, want)
-    assert compat._native_calc_calls == before + len(VALID)
-
-
-@check("compatibility ONLY: legacy direct ABI declines errors, domains and bad arities")
-def _():
-    compat._reset_for_tests()
-    texts = [(text, unit) for text, unit in REJECTED]
-    texts += [(text, "Millimeters") for text in ["sin()", "sin(1,2)", "atan2(1)",
-              "pow(1,2,3)", "1e308*2", "sinh(1000)", "cosh(1000)", "1e999"]]
-    for text, unit in texts:
-        assert compat._native_calc(text, unit) is None, (text, unit)
-    assert compat._native_calc_calls == 0
-
-
-@check("compatibility ONLY: malformed ABI spans clear finite outputs and reject")
-def _():
-    binding = compat._calc_binding()
-    assert callable(binding)
-    model = b"Millimeters"
-    for text, size in [(None, 1), (b"1", 1025), (b"\xff", 1)]:
-        out = ctypes.c_double(42)
-        status = binding(text, size, model, len(model), ctypes.byref(out))
-        assert status != 0, (text, size, status)
-        assert out.value == 0.0 and math.isfinite(out.value), (text, out.value)
-    assert binding(b"1", 1, model, len(model), None) != 0
-    out = ctypes.c_double(42)
-    assert binding(b"1", 1, None, 1, ctypes.byref(out)) != 0
-    assert out.value == 0.0 and math.isfinite(out.value)
+    for name in ("_native_calc", "_calc_binding", "_native_calc_calls"):
+        assert not hasattr(compat, name), name
 
 
 failed = 0

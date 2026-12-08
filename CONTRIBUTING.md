@@ -25,6 +25,7 @@ Narwhal 3D project code is **GPL-3.0-or-later**. By submitting a contribution, y
 - Put computational regression engines and case loops in Rust tests. Keep independently captured expectations; Python host/GUI/process tests are appropriate only for the boundary they actually exercise.
 - Do not add a second Python implementation or silently replay legacy algorithms when Rust is missing, stale or refuses input. Required native paths must report actionable installation/protocol errors without partially changing the document.
 - Retire replaced code only after independent parity, refusal/error, mutation, performance and supported-platform qualification. Preserve originals in a local ignored backup, not executable public reference engines. Do not delete necessary host glue or unconverted behavior to improve language statistics.
+- Track every Python twin of a shipped native replacement in the retirement ledger until it is deleted; see [docs/PYTHON_RETIREMENT.md](docs/PYTHON_RETIREMENT.md) for the twin → retire-ready → retired lifecycle and its check.
 - Preserve exact OCCT/openNURBS manufacturing geometry, historical project compatibility and the existing single Undo history. Rust coordination/display acceleration must never substitute a tessellated proxy for exact geometry.
 - New or changed native exports must have safe metadata/capacity/error contracts and matching qualified native libraries before live callers are activated. Account for platform math and package/runtime effects; Linux tests alone do not certify Windows.
 

@@ -26,6 +26,7 @@ A focused draft with real completed work and an explicit unavailable host/platfo
 - [ ] New computation/parsing/state policy and computational test engines are Rust, not Python
 - [ ] Any new Python is necessary host/UI/ctypes integration, with the concrete API reason explained
 - [ ] Replaced Python is retired only after independent parity, error, mutation, performance and platform qualification; no silent fallback/replay
+- [ ] A new or activated native replacement either removes its Python twin or adds a `twin` entry with a linked issue to `native/source_tools/src/python_retirement.json` ([process](../docs/PYTHON_RETIREMENT.md))
 - [ ] Changed native ABI callers use matching qualified libraries and package inputs
 - [ ] Unsupported behavior remains explicit and does not silently fall back
 - [ ] Manufacturing geometry remains exact; viewport tessellation is display-only

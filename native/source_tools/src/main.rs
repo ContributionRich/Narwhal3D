@@ -183,6 +183,18 @@ fn run() -> Result<(), String> {
                 );
             }
         }
+        "python-retirement" => {
+            let v = python_retirement::check(&root)?;
+            for p in v["problems"].as_array().into_iter().flatten() {
+                eprintln!("- {}", p.as_str().unwrap_or(""))
+            }
+            if v["ok"] == true {
+                println!("Python retirement ledger: OK {}", v["summary"]);
+                return Ok(());
+            }
+            eprintln!("Python retirement ledger FAILED");
+            std::process::exit(1)
+        }
         "project" | "completeness" | "self-check" => {
             return report(dispatch(
                 &json!({"op":match command{"self-check"=>"self_check",x=>x},"root":root}),

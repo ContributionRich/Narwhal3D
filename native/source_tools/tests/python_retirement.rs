@@ -1,0 +1,233 @@
+//! Python retirement ledger: the committed ledger passes against this tree, and every
+//! rule goes RED on a mutant (retired symbol reintroduced, entry dropped, evidence or
+//! issue removed, uncovered adapter fallback).
+use narwhal_source_tools::python_retirement::{
+    defines, evaluate, fallback_markers, parse_ledger, read_tree, LEDGER,
+};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
+
+fn root() -> PathBuf {
+    if let Some(p) = std::env::var_os("NARWHAL_SOURCE_TEST_ROOT") {
+        return p.into();
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+/// The real tree, with optional per-file overrides (`None` deletes a file).
+fn tree(overlay: BTreeMap<String, Option<String>>) -> impl Fn(&str) -> Option<String> {
+    let base = root();
+    move |p: &str| {
+        if let Some(v) = overlay.get(p) {
+            return v.clone();
+        }
+        read_tree(&base, p)
+    }
+}
+
+fn adapters() -> Vec<String> {
+    narwhal_source_tools::python_retirement::adapter_paths(&root()).unwrap()
+}
+
+fn ledger() -> Value {
+    parse_ledger(LEDGER).unwrap()
+}
+
+#[test]
+fn committed_ledger_passes_against_this_tree() {
+    let committed =
+        fs::read_to_string(root().join("native/source_tools/src/python_retirement.json")).unwrap();
+    assert_eq!(
+        committed, LEDGER,
+        "the compiled ledger is the committed ledger"
+    );
+    let problems = evaluate(&ledger(), &tree(BTreeMap::new()), &adapters());
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+#[test]
+fn reintroducing_any_retired_symbol_is_red() {
+    let ledger = ledger();
+    let retired: Vec<&Value> = ledger["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["status"] == "retired")
+        .collect();
+    assert!(
+        !retired.is_empty(),
+        "the ledger records at least one retirement"
+    );
+    for entry in retired {
+        let file = entry["python_file"].as_str().unwrap();
+        for symbol in entry["symbols"].as_array().unwrap() {
+            let symbol = symbol.as_str().unwrap();
+            let original = tree(BTreeMap::new())(file).unwrap_or_default();
+            let revived = match symbol.split_once('.') {
+                Some((class, method)) => {
+                    format!("{original}\nclass {class}:\n    def {method}(self):\n        pass\n")
+                }
+                None => format!("{original}\n\ndef {symbol}():\n    pass\n"),
+            };
+            let read = tree(BTreeMap::from([(file.to_string(), Some(revived))]));
+            let problems = evaluate(&ledger, &read, &adapters());
+            assert!(
+                problems
+                    .iter()
+                    .any(|p| p.contains(&format!("retired symbol `{symbol}`"))),
+                "reviving {file}:{symbol} must be RED: {problems:#?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn dropping_any_adapter_entry_is_red() {
+    let base = ledger();
+    let entries = base["entries"].as_array().unwrap();
+    let mut adapters_seen = 0;
+    for (i, entry) in entries.iter().enumerate() {
+        let Some(adapter) = entry["native_adapter"].as_str() else {
+            continue;
+        };
+        if entry["status"] == "retired" {
+            continue;
+        }
+        let read = tree(BTreeMap::new());
+        let has_markers = !fallback_markers(&read(adapter).unwrap()).is_empty();
+        let others = entries
+            .iter()
+            .enumerate()
+            .any(|(j, e)| j != i && e["native_adapter"] == adapter && e["status"] != "retired");
+        if !has_markers || others {
+            continue;
+        }
+        adapters_seen += 1;
+        let mut mutant = base.clone();
+        mutant["entries"].as_array_mut().unwrap().remove(i);
+        let problems = evaluate(&mutant, &read, &adapters());
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.starts_with(adapter) && p.contains("Python fallback")),
+            "dropping the only entry for {adapter} must be RED: {problems:#?}"
+        );
+    }
+    assert!(
+        adapters_seen > 5,
+        "fallback adapters exercised: {adapters_seen}"
+    );
+}
+
+#[test]
+fn stale_twin_missing_issue_missing_evidence_are_red() {
+    let base = ledger();
+    let first_twin = base["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|e| e["status"] == "twin")
+        .unwrap();
+    let read = tree(BTreeMap::new());
+    let red = |mutate: &dyn Fn(&mut Value), needle: &str| {
+        let mut m = base.clone();
+        mutate(&mut m["entries"][first_twin]);
+        let problems = evaluate(&m, &read, &adapters());
+        assert!(
+            problems.iter().any(|p| p.contains(needle)),
+            "{needle}: {problems:#?}"
+        );
+    };
+    red(&|e| e["issue"] = Value::Null, "has no tracking issue");
+    red(
+        &|e| e["evidence"]["tests"] = json!([]),
+        "no parity evidence",
+    );
+    red(
+        &|e| e["evidence"]["tests"] = json!(["spike/no_such_test.py"]),
+        "does not exist",
+    );
+    red(
+        &|e| e["symbols"] = json!(["_no_such_symbol_anywhere"]),
+        "is not defined",
+    );
+    red(
+        &|e| e["status"] = json!("retire-ready"),
+        "requires evidence.mutants",
+    );
+    red(&|e| e["status"] = json!("done"), "is not one of");
+    red(
+        &|e| e["native_replacement"] = json!("native/no_such_crate/src/x.rs"),
+        "native replacement",
+    );
+}
+
+#[test]
+fn deleting_a_retired_entrys_evidence_is_red() {
+    let base = ledger();
+    let i = base["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|e| e["status"] == "retired")
+        .unwrap();
+    let test = base["entries"][i]["evidence"]["tests"][0]
+        .as_str()
+        .unwrap()
+        .split("::")
+        .next()
+        .unwrap()
+        .to_string();
+    let read = tree(BTreeMap::from([(test.clone(), None)]));
+    let problems = evaluate(&base, &read, &adapters());
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains(&format!("`{test}` does not exist"))),
+        "{problems:#?}"
+    );
+}
+
+#[test]
+fn fallback_markers_match_established_patterns_only() {
+    for positive in [
+        "    except Exception:  # noqa: BLE001 -- the Python recursion remains the fallback",
+        "    except Exception:  # noqa: BLE001 -- command entry retains Python fallback",
+        "    \"\"\"Return a validated native drawing dictionary, or None for Python fallback.\"\"\"",
+        "    ``None`` requests the complete Python fallback.",
+        "    \"\"\"True/False from Rust, or None to fall back.\"\"\"",
+        "    \"\"\"Return nearest visible ``(i, d)`` or fallback.\"\"\"",
+        "fails, so the caller runs its complete Python fallback.",
+    ] {
+        assert_eq!(fallback_markers(positive).len(), 1, "{positive}");
+    }
+    for negative in [
+        "No Python fallback layout engine is constructed here.",
+        "    raise RuntimeError(\"native macro planner unavailable; no Python fallback\")",
+        "No development /tmp path, build invocation or fallback implementation is used.",
+        "    \"\"\"Classify a key via the native policy export (no Python fallback).\"\"\"",
+        "def available():",
+    ] {
+        assert!(fallback_markers(negative).is_empty(), "{negative}");
+    }
+}
+
+#[test]
+fn definitions_cover_functions_classes_methods_and_constants() {
+    let src = "X = 1\nY: int = 2\nasync def f():\n    pass\nclass C:\n    def m(self):\n        pass\n\ndef g():\n    def inner():\n        pass\n";
+    for yes in ["X", "Y", "f", "C", "C.m", "g"] {
+        assert!(defines(src, yes), "{yes}");
+    }
+    for no in ["inner", "m", "C.n", "Z", "D.m", "fx"] {
+        assert!(!defines(src, no), "{no}");
+    }
+}

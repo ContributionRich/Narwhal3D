@@ -1,0 +1,252 @@
+//! Python retirement ledger check.
+//!
+//! A Python implementation that has a shipped native replacement is a "twin" until the
+//! native path is the only production route and its parity is proven with independent
+//! expected values; then it is deleted and its ledger entry becomes `retired`. This check
+//! keeps the declarative ledger (`python_retirement.json`) honest:
+//!
+//! * a `retired` symbol must no longer be defined in its Python file;
+//! * a `twin` / `retire-ready` symbol must still exist (otherwise the entry is stale);
+//! * every entry names a native replacement that exists and has test evidence on disk;
+//!   `twin`/`retire-ready` entries name a tracking issue; `retire-ready`/`retired` entries
+//!   name the mutants that were seen RED;
+//! * every `narwhal3d/native_*.py` adapter whose source shows an established Python
+//!   fallback pattern is covered by a non-retired ledger entry.
+use regex::Regex;
+use serde_json::{json, Value};
+use std::{collections::BTreeSet, fs, path::Path};
+
+pub const LEDGER: &str = include_str!("python_retirement.json");
+pub const LEDGER_PATH: &str = "native/source_tools/src/python_retirement.json";
+const STATUSES: [&str; 3] = ["twin", "retire-ready", "retired"];
+
+/// Established fallback patterns in `narwhal3d/native_*.py`, measured at 46296c44:
+/// a broad `except` documented as handing the caller back to Python, and adapter
+/// docstrings that return `None` so the caller runs its Python implementation.
+/// Negative statements ("no Python fallback") do not match, and a bare `available()`
+/// probe is not a fallback: several required adapters keep one only for diagnostics.
+pub const FALLBACK_PATTERNS: [&str; 4] = [
+    r"noqa: BLE001\s*--.*\b(?:fallback|fall back)\b",
+    r"(?i)\bNone\b`{0,2}\s+(?:for|to|requests?)\b.{0,60}\b(?:fallback|fall back)\b",
+    r"(?i)\bor (?:request )?(?:\w+ )?fallback\.",
+    r"(?i)\bcaller runs (?:its|the) (?:complete|unchanged) Python",
+];
+
+/// Lines of `source` that show an established Python fallback pattern.
+pub fn fallback_markers(source: &str) -> Vec<(usize, String)> {
+    let patterns: Vec<Regex> = FALLBACK_PATTERNS
+        .iter()
+        .map(|p| Regex::new(p).expect("fallback pattern"))
+        .collect();
+    source
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| patterns.iter().any(|p| p.is_match(line)))
+        .map(|(i, line)| (i + 1, line.trim().to_string()))
+        .collect()
+}
+
+/// True when `symbol` (`name` or `Class.method`) is defined in `source`. Module-level
+/// assignments count, so parity tables and platform constants can be ledgered too.
+pub fn defines(source: &str, symbol: &str) -> bool {
+    let def = |name: &str, indent: &str| {
+        Regex::new(&format!(
+            r"(?m)^{indent}(?:async[ \t]+)?def[ \t]+{n}\b|^{indent}class[ \t]+{n}\b",
+            n = regex::escape(name)
+        ))
+        .expect("definition pattern")
+    };
+    if let Some((class, method)) = symbol.split_once('.') {
+        let head = def(class, "");
+        let Some(found) = head.find(source) else {
+            return false;
+        };
+        let body: String = source[found.end()..]
+            .lines()
+            .skip(1)
+            .take_while(|l| l.is_empty() || l.starts_with([' ', '\t']) || l.starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        return def(method, r"[ \t]+").is_match(&body);
+    }
+    let assign = Regex::new(&format!(
+        r"(?m)^{}[ \t]*(?::[^=\n]*)?=",
+        regex::escape(symbol)
+    ))
+    .expect("assignment pattern");
+    def(symbol, "").is_match(source) || assign.is_match(source)
+}
+
+fn strings<'a>(entry: &'a Value, key: &str) -> Vec<&'a str> {
+    entry[key]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default()
+}
+
+/// Every problem with `ledger` against a tree. `read` returns a repository file's text,
+/// `adapters` lists the repository's `narwhal3d/native_*.py` paths.
+pub fn evaluate(
+    ledger: &Value,
+    read: &dyn Fn(&str) -> Option<String>,
+    adapters: &[String],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(entries) = ledger["entries"].as_array() else {
+        return vec!["ledger has no `entries` array".into()];
+    };
+    if ledger["schema"] != json!(1) {
+        out.push("ledger `schema` must be 1".into());
+    }
+    let exists = |p: &str| read(p).is_some();
+    let mut ids = BTreeSet::new();
+    let mut covered = BTreeSet::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let id = entry["id"].as_str().unwrap_or("").to_string();
+        let tag = format!("ledger entry {index} `{id}`");
+        if id.is_empty() || !ids.insert(id.clone()) {
+            out.push(format!("{tag}: `id` must be non-empty and unique"));
+        }
+        let status = entry["status"].as_str().unwrap_or("");
+        if !STATUSES.contains(&status) {
+            out.push(format!(
+                "{tag}: status `{status}` is not one of {STATUSES:?}"
+            ));
+            continue;
+        }
+        let file = entry["python_file"].as_str().unwrap_or("");
+        if !file.starts_with("narwhal3d/") || !file.ends_with(".py") {
+            out.push(format!(
+                "{tag}: `python_file` must be a narwhal3d/*.py path"
+            ));
+        }
+        let symbols = strings(entry, "symbols");
+        if symbols.is_empty() {
+            out.push(format!("{tag}: names no Python symbols"));
+        }
+        let native = entry["native_replacement"].as_str().unwrap_or("");
+        let native_path = native.split_whitespace().next().unwrap_or("");
+        if native_path.is_empty() || !exists(native_path) {
+            out.push(format!(
+                "{tag}: native replacement `{native_path}` does not exist"
+            ));
+        }
+        let tests = strings(&entry["evidence"], "tests");
+        let mutants = strings(&entry["evidence"], "mutants");
+        if tests.is_empty() {
+            out.push(format!(
+                "{tag}: no parity evidence (evidence.tests is empty)"
+            ));
+        }
+        for test in &tests {
+            let path = test.split("::").next().unwrap_or("");
+            if !exists(path) {
+                out.push(format!("{tag}: evidence test `{path}` does not exist"));
+            }
+        }
+        if status != "twin" && mutants.is_empty() {
+            out.push(format!(
+                "{tag}: `{status}` requires evidence.mutants seen RED"
+            ));
+        }
+        if status != "retired" && entry["issue"].as_u64().unwrap_or(0) == 0 {
+            out.push(format!("{tag}: `{status}` entry has no tracking issue"));
+        }
+        let source = read(file);
+        if status == "retired" {
+            if let Some(text) = &source {
+                for symbol in &symbols {
+                    if defines(text, symbol) {
+                        out.push(format!(
+                            "{tag}: retired symbol `{symbol}` is still defined in {file}"
+                        ));
+                    }
+                }
+            }
+            continue;
+        }
+        match &source {
+            None => out.push(format!("{tag}: python_file {file} does not exist")),
+            Some(text) => {
+                for symbol in &symbols {
+                    if !defines(text, symbol) {
+                        out.push(format!(
+                            "{tag}: `{symbol}` is not defined in {file}; mark it retired or fix the entry"
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some(adapter) = entry["native_adapter"].as_str() {
+            if !exists(adapter) {
+                out.push(format!("{tag}: native adapter {adapter} does not exist"));
+            }
+            covered.insert(adapter.to_string());
+        }
+    }
+    for adapter in adapters {
+        let Some(text) = read(adapter) else { continue };
+        let markers = fallback_markers(&text);
+        if let Some((line, marker)) = markers.first() {
+            if !covered.contains(adapter) {
+                out.push(format!(
+                    "{adapter}:{line} keeps a Python fallback ({marker:?}, {} marker(s)) without a non-retired ledger entry naming it as native_adapter",
+                    markers.len()
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// The repository's `narwhal3d/native_*.py` adapter paths.
+pub fn adapter_paths(root: &Path) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for item in fs::read_dir(root.join("narwhal3d")).map_err(|e| e.to_string())? {
+        let name = item.map_err(|e| e.to_string())?.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("native_") && name.ends_with(".py") {
+            out.push(format!("narwhal3d/{name}"));
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// A repository path's text; directories and binary files exist with empty text.
+pub fn read_tree(root: &Path, relative: &str) -> Option<String> {
+    let path = root.join(relative);
+    if path.is_dir() {
+        return Some(String::new());
+    }
+    path.is_file()
+        .then(|| fs::read_to_string(&path).unwrap_or_default())
+}
+
+pub fn parse_ledger(text: &str) -> Result<Value, String> {
+    crate::strict_json::parse(text.as_bytes()).map_err(|e| format!("{LEDGER_PATH}: {e}"))
+}
+
+/// Summary counts per status, used by the report.
+pub fn summary(ledger: &Value) -> Value {
+    let mut counts = serde_json::Map::new();
+    for status in STATUSES {
+        let chosen: Vec<&Value> = ledger["entries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|e| e["status"] == status)
+            .collect();
+        let bytes: u64 = chosen.iter().filter_map(|e| e["bytes"].as_u64()).sum();
+        counts.insert(status.into(), json!({"entries":chosen.len(),"bytes":bytes}));
+    }
+    Value::Object(counts)
+}
+
+/// Check the committed ledger against the tree at `root`.
+pub fn check(root: &Path) -> Result<Value, String> {
+    let text = fs::read_to_string(root.join(LEDGER_PATH)).map_err(|e| e.to_string())?;
+    let ledger = parse_ledger(&text)?;
+    let problems = evaluate(&ledger, &|p| read_tree(root, p), &adapter_paths(root)?);
+    Ok(json!({"ok":problems.is_empty(),"problems":problems,"summary":summary(&ledger)}))
+}

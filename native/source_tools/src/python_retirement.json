@@ -1,0 +1,622 @@
+{
+  "schema": 1,
+  "about": "Python implementations with a shipped native replacement. See docs/PYTHON_RETIREMENT.md.",
+  "measured_at": "46296c44",
+  "entries": [
+    {
+      "id": "cdr-python-riff-writer",
+      "python_file": "narwhal3d/cdr_writer.py",
+      "symbols": [
+        "_riff",
+        "_riff_python",
+        "_u16",
+        "_u32",
+        "_i32",
+        "_chunk",
+        "_list",
+        "_coord",
+        "_rgb8",
+        "_color",
+        "_outline",
+        "_path_nodes",
+        "_loda",
+        "_loda_path",
+        "_layer_descriptor",
+        "_bounds",
+        "_bbox",
+        "_union",
+        "_textinfo",
+        "_metadata",
+        "_writestr",
+        "_I32_MIN",
+        "_I32_MAX",
+        "Bounds"
+      ],
+      "bytes": 11220,
+      "native_adapter": null,
+      "native_replacement": "native/cdr_core/src/lib.rs narwhal_cdr_v15_package (production) and narwhal_cdr_v15_riff",
+      "status": "retired",
+      "reachable": "none: write_cdr already refused without the Rust package; the legacy uncompressed writer was reachable only from tests",
+      "evidence": {
+        "tests": [
+          "spike/test_native_cdr.py",
+          "spike/test_cdr.py",
+          "native/cdr_core/tests/data/legacy_riff_v15_python.bin"
+        ],
+        "mutants": [
+          "native/cdr_core/src/lib.rs closing-node flag 0x08 -> 0x00: closed-path check RED",
+          "native/cdr_core/src/lib.rs rgb8 scale 255 -> 254: Rust unit tests and the RGB/layer checks RED",
+          "native/cdr_core/src/lib.rs coord() + 1 unit: coordinate round-trip check RED",
+          "frozen Python capture byte flipped: capture SHA-256 check RED",
+          "def _riff reintroduced in cdr_writer.py: ledger check and writer-absence check RED"
+        ]
+      },
+      "issue": null,
+      "note": "Output of the deleted writer was frozen before deletion (1168 bytes, SHA-256 883e1a04...). The Rust RIFF decodes to exactly the same drawing."
+    },
+    {
+      "id": "native-pure-legacy-calc",
+      "python_file": "narwhal3d/native_pure.py",
+      "symbols": [
+        "_calc_binding",
+        "_native_calc",
+        "_c_signature",
+        "_c_binding",
+        "_native_calc_calls"
+      ],
+      "bytes": 2378,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/calc_owned.rs narwhal_pure_core_calc_v2 via narwhal3d/native_calc.py",
+      "status": "retired",
+      "reachable": "none: production calc/bearing/coords use the required native_calc/native_bearing/native_coords adapters; the legacy native_pure route had test-only callers",
+      "evidence": {
+        "tests": [
+          "spike/test_native_calc.py",
+          "native/pure_core/tests/calc_golden.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/calc_owned.rs term product v *= f -> v += f: calc_golden RED",
+          "retired symbol reintroduced in native_pure.py: ledger check RED"
+        ]
+      },
+      "issue": 324,
+      "note": "Superseded legacy Python route to the older v1 exports; those Rust exports keep their Rust unit tests."
+    },
+    {
+      "id": "native-pure-legacy-bearing",
+      "python_file": "narwhal3d/native_pure.py",
+      "symbols": [
+        "_bearing_binding",
+        "_native_bearing_angle",
+        "_native_parse_surveyor",
+        "_b_signature",
+        "_b_binding",
+        "_native_bearing_calls"
+      ],
+      "bytes": 3348,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/bearing_owned.rs narwhal_pure_core_bearing_v2 via narwhal3d/native_bearing.py",
+      "status": "retired",
+      "reachable": "none: production calc/bearing/coords use the required native_calc/native_bearing/native_coords adapters; the legacy native_pure route had test-only callers",
+      "evidence": {
+        "tests": [
+          "spike/test_native_bearing.py",
+          "native/pure_core/tests/bearing_golden.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/bearing_owned.rs south quadrant base 270 -> 260: bearing_golden RED",
+          "retired symbol reintroduced in native_pure.py: ledger check RED"
+        ]
+      },
+      "issue": 324,
+      "note": "Superseded legacy Python route to the older v1 exports; those Rust exports keep their Rust unit tests."
+    },
+    {
+      "id": "native-pure-legacy-coords",
+      "python_file": "narwhal3d/native_pure.py",
+      "symbols": [
+        "_coords_binding",
+        "_native_parse",
+        "_co_signature",
+        "_co_binding",
+        "_native_coords_calls",
+        "_text_bytes"
+      ],
+      "bytes": 3255,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/coords_owned.rs narwhal_pure_core_coords_owned_v1 via narwhal3d/native_coords.py",
+      "status": "retired",
+      "reachable": "none: production calc/bearing/coords use the required native_calc/native_bearing/native_coords adapters; the legacy native_pure route had test-only callers",
+      "evidence": {
+        "tests": [
+          "spike/test_native_coords.py",
+          "spike/test_coords_owned.py",
+          "native/pure_core/tests/coords_golden.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/coords_owned.rs polar x cos -> sin: coords_golden RED (2 cases)",
+          "retired symbol reintroduced in native_pure.py: ledger check RED"
+        ]
+      },
+      "issue": 324,
+      "note": "Superseded legacy Python route to the older v1 exports; those Rust exports keep their Rust unit tests."
+    },
+    {
+      "id": "intersect-curve-curve-recursion",
+      "python_file": "narwhal3d/intersect.py",
+      "symbols": [
+        "_subdivide",
+        "_base_case",
+        "_newton",
+        "_solve2",
+        "_boxes_overlap",
+        "_segment_closest"
+      ],
+      "bytes": 4795,
+      "native_adapter": "narwhal3d/native_intersect.py",
+      "native_replacement": "native/pure_core/src/curvex.rs narwhal_pure_core_curve_curve_hits",
+      "status": "twin",
+      "reachable": "ArcCurve and other unsupported classes always run Python; NURBS is native only on Linux, polylines only on linux-x86_64 after a runtime parity check; a missing library or any exception replays Python",
+      "evidence": {
+        "tests": [
+          "spike/test_native_intersect.py",
+          "spike/test_pure_core_curve_hits_gate.py",
+          "spike/test_pure_core_curve_record_hits_gate.py",
+          "spike/test_polyline_curve_hits.py"
+        ],
+        "mutants": []
+      },
+      "issue": 306,
+      "note": "Evidence is mostly native-versus-Python parity; frozen Rust goldens are required before retirement."
+    },
+    {
+      "id": "intersect-polyline-parity-witnesses",
+      "python_file": "narwhal3d/native_intersect.py",
+      "symbols": [
+        "_python_hits",
+        "_hit_bits",
+        "_polyline_witnesses",
+        "_polyline_parity"
+      ],
+      "bytes": 5444,
+      "native_adapter": "narwhal3d/native_intersect.py",
+      "native_replacement": "native/pure_core/src/curvex.rs narwhal_pure_core_curve_curve_record_hits",
+      "status": "twin",
+      "reachable": "runtime parity witnesses re-run the Python recursion before the native polyline route activates",
+      "evidence": {
+        "tests": [
+          "spike/test_polyline_curve_hits.py",
+          "spike/test_pure_core_curve_record_hits_gate.py"
+        ],
+        "mutants": []
+      },
+      "issue": 306
+    },
+    {
+      "id": "offset-compact-fit",
+      "python_file": "narwhal3d/offset.py",
+      "symbols": [
+        "_python_compact_offset",
+        "_compact_offset_boundaries",
+        "_line_piece",
+        "_inner_trim_param",
+        "_offset_speed",
+        "_offset_direction",
+        "_cusp_parameters",
+        "_dist_point_to_line",
+        "_offset_correspondence_error"
+      ],
+      "bytes": 15634,
+      "native_adapter": "narwhal3d/native_nearest.py",
+      "native_replacement": "native/pure_core/src/offset.rs narwhal_pure_core_offset_fit",
+      "status": "twin",
+      "reachable": "non-NurbsCurve input, platforms outside linux-x86_64, a failed parity witness, a missing library, an exception, or a Rust hand-back all run Python",
+      "evidence": {
+        "tests": [
+          "spike/test_offset_fit.py",
+          "spike/test_pure_core_offset_fit_gate.py",
+          "spike/test_offset_compact.py",
+          "spike/test_offset_fit_native.py"
+        ],
+        "mutants": [
+          "spike/test_offset_compact.py mutation controls"
+        ]
+      },
+      "issue": 309
+    },
+    {
+      "id": "offset-surface-refinement",
+      "python_file": "narwhal3d/offset.py",
+      "symbols": [
+        "_python_surface_offset",
+        "_refine_surface",
+        "_offset_control_net",
+        "_greville",
+        "_offset_surface_quality"
+      ],
+      "bytes": 3279,
+      "native_adapter": "narwhal3d/native_nearest.py",
+      "native_replacement": "native/pure_core/src/surface_offset.rs narwhal_pure_core_surface_offset",
+      "status": "twin",
+      "reachable": "same platform/parity gates as the curve offset; Rust also refuses periodic knots and zero weights",
+      "evidence": {
+        "tests": [
+          "spike/test_pure_core_surface_offset_gate.py",
+          "spike/test_surface_offset.py"
+        ],
+        "mutants": []
+      },
+      "issue": 310
+    },
+    {
+      "id": "surface-grid-parity",
+      "python_file": "narwhal3d/native_nearest.py",
+      "symbols": [
+        "_point_normal_grid",
+        "_grid_bits",
+        "_surface_grid_parity"
+      ],
+      "bytes": 1320,
+      "native_adapter": "narwhal3d/native_nearest.py",
+      "native_replacement": "native/pure_core/src/surface_offset.rs narwhal_pure_core_surface_grid",
+      "status": "twin",
+      "reachable": "linux-x86_64 plus a runtime parity check; otherwise bridge._build_grid evaluates points/normals in Python",
+      "evidence": {
+        "tests": [
+          "spike/test_surface_grid.py"
+        ],
+        "mutants": []
+      },
+      "issue": 311,
+      "note": "The Python grid fallback itself lives in narwhal3d/bridge.py (owned by another worker this round)."
+    },
+    {
+      "id": "surface-display-params",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "_python_surface_axis_params"
+      ],
+      "bytes": 1085,
+      "native_adapter": "narwhal3d/native_nearest.py",
+      "native_replacement": "native/pure_core/src/surface_display.rs narwhal_pure_core_surface_display_params",
+      "status": "twin",
+      "reachable": "linux-x86_64 plus parity; Rust hands overflowed chord distances back to Python",
+      "evidence": {
+        "tests": [
+          "spike/test_surface_display_params.py"
+        ],
+        "mutants": []
+      },
+      "issue": 311,
+      "note": "bridge.py was out of scope this round."
+    },
+    {
+      "id": "display-samples-nurbs",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "_python_display_samples"
+      ],
+      "bytes": 2599,
+      "native_adapter": "narwhal3d/native_display.py",
+      "native_replacement": "native/pure_core/src/display.rs",
+      "status": "twin",
+      "reachable": "native only for NurbsCurve on Linux/glibc with the library present; it is also the normal path for other curve classes",
+      "evidence": {
+        "tests": [
+          "spike/test_native_display_samples.py",
+          "native/pure_core/tests/nurbs_golden.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 312,
+      "note": "bridge.py was out of scope this round."
+    },
+    {
+      "id": "loft-section-alignment",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "_should_reverse_python",
+        "_corner_problem_python"
+      ],
+      "bytes": 1539,
+      "native_adapter": "narwhal3d/native_surface.py",
+      "native_replacement": "native/pure_core/src/surface.rs",
+      "status": "twin",
+      "reachable": "missing library, ABI mismatch, mismatched sample lengths, more than 16 corners or an empty candidate list run Python",
+      "evidence": {
+        "tests": [
+          "spike/test_loft.py"
+        ],
+        "mutants": []
+      },
+      "issue": 230,
+      "note": "No dedicated retirement issue; tracked under the Loft native-execution issue. bridge.py was out of scope this round."
+    },
+    {
+      "id": "dxf-approx-points",
+      "python_file": "narwhal3d/export_commands.py",
+      "symbols": [
+        "_python_approx_points"
+      ],
+      "bytes": 1025,
+      "native_adapter": "narwhal3d/native_nearest.py",
+      "native_replacement": "native/pure_core/src/dxf_approx.rs",
+      "status": "twin",
+      "reachable": "linux-x86_64 plus a runtime parity check, or any decline",
+      "evidence": {
+        "tests": [
+          "spike/test_dxf_approx.py"
+        ],
+        "mutants": []
+      },
+      "issue": 327,
+      "note": "No dedicated retirement issue; tracked under the exchange-format test move."
+    },
+    {
+      "id": "planar-area-centroid",
+      "python_file": "narwhal3d/analysis.py",
+      "symbols": [
+        "_python_planar_curve_area_centroid",
+        "_green_moments"
+      ],
+      "bytes": 2704,
+      "native_adapter": "narwhal3d/native_nearest.py",
+      "native_replacement": "native/pure_core/src/planar_area.rs narwhal_pure_core_planar_area_centroid",
+      "status": "twin",
+      "reachable": "linux-x86_64 plus parity; only NurbsCurve, PolyCurve and PolylineCurve go native",
+      "evidence": {
+        "tests": [
+          "spike/test_planar_area.py"
+        ],
+        "mutants": []
+      },
+      "issue": 313
+    },
+    {
+      "id": "arclength-inversion",
+      "python_file": "narwhal3d/arclength.py",
+      "symbols": [
+        "_invert"
+      ],
+      "bytes": 1043,
+      "native_adapter": "narwhal3d/native_arclength.py",
+      "native_replacement": "native/pure_core/src/arclength.rs narwhal_pure_core_parameters_at_lengths",
+      "status": "twin",
+      "reachable": "every non-NurbsCurve, every length Rust marks PYTHON, a missing library or any exception",
+      "evidence": {
+        "tests": [
+          "spike/test_native_arclength.py",
+          "native/pure_core/tests/arclength_golden.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 331,
+      "note": "Shared with the normal path for non-NURBS curves; retirement needs native coverage of those classes first."
+    },
+    {
+      "id": "command-search-matching",
+      "python_file": "narwhal3d/cmdbar.py",
+      "symbols": [
+        "match_commands",
+        "fuzzy_matches",
+        "_fuzzy_positions",
+        "_fuzzy_score",
+        "_fuzzy_tiebreak"
+      ],
+      "bytes": 4717,
+      "native_adapter": "narwhal3d/native_command_search.py",
+      "native_replacement": "native/pure_core/src/command_search.rs",
+      "status": "twin",
+      "reachable": "fewer than 128 names without force, non-ASCII text, size caps, a missing library or any exception run Python",
+      "evidence": {
+        "tests": [
+          "spike/test_native_command_search.py",
+          "spike/test_native_search02_consumers.py",
+          "spike/test_native_search02_adapter.py"
+        ],
+        "mutants": []
+      },
+      "issue": 362,
+      "note": "match_commands/fuzzy_matches are the public entry points; only their inline Python bodies and the fuzzy helpers are the twin."
+    },
+    {
+      "id": "cdr-python-reader",
+      "python_file": "narwhal3d/cdr_reader.py",
+      "symbols": [
+        "_read_cdr_python",
+        "_Node",
+        "_i32",
+        "_records",
+        "_inflate",
+        "_decompress",
+        "_all",
+        "_args",
+        "_layer_name",
+        "_rgb",
+        "_outlines",
+        "_own_records",
+        "_transform",
+        "_compose",
+        "_path_data",
+        "_object",
+        "_mcfg_dimensions",
+        "_collect_objects"
+      ],
+      "bytes": 18110,
+      "native_adapter": "narwhal3d/native_cdr.py",
+      "native_replacement": "native/cdr_core/src/reader.rs narwhal_cdr_v15_read",
+      "status": "twin",
+      "reachable": "libnarwhal_cdr_core is optional at runtime; any validation failure or exception runs the Python reader",
+      "evidence": {
+        "tests": [
+          "spike/test_native_cdr.py"
+        ],
+        "mutants": []
+      },
+      "issue": 12,
+      "note": "No dedicated retirement issue; tracked under the interchange roadmap until one is filed."
+    },
+    {
+      "id": "obj-reader-diagnostics",
+      "python_file": "narwhal3d/obj_reader.py",
+      "symbols": [
+        "read_obj"
+      ],
+      "bytes": 3167,
+      "native_adapter": "narwhal3d/native_pure.py",
+      "native_replacement": "native/pure_core/src/obj.rs narwhal_pure_core_decode_obj",
+      "status": "twin",
+      "reachable": "malformed OBJ input: Rust error codes carry no line number, so Python re-parses to raise the line-numbered ValueError; also inputs over 512 MiB",
+      "evidence": {
+        "tests": [
+          "spike/test_obj_reader.py",
+          "spike/test_native_obj.py",
+          "native/pure_core/tests/obj_golden.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 327,
+      "note": "Inline: the Python parser body of read_obj (lines 111-201 at 46296c44), not the whole function."
+    },
+    {
+      "id": "osnap-intersection-perp-tan",
+      "python_file": "narwhal3d/osnap.py",
+      "symbols": [
+        "perpendicular_points",
+        "tangent_points",
+        "_cross",
+        "_segments_cross",
+        "_bbox_overlap",
+        "_seg_bbox",
+        "_near_on_screen",
+        "segments_screen_distance"
+      ],
+      "bytes": 10159,
+      "native_adapter": "narwhal3d/native_selection.py",
+      "native_replacement": "native/selection_core/src/lib.rs",
+      "status": "twin",
+      "reachable": "libnarwhal_selection_core is optional (narwhal3d.sh exports it only when built); stale ABI, missing optional exports, malformed input or any exception run Python",
+      "evidence": {
+        "tests": [
+          "spike/test_native_selection.py",
+          "spike/test_osnap_native_parity.py",
+          "native/selection_core/tests/selection26_static.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 330
+    },
+    {
+      "id": "rect-selection-projection",
+      "python_file": "narwhal3d/ui.py",
+      "symbols": [
+        "_build_selection_segment_index",
+        "_indexed_selection_segment_numbers",
+        "_screen_segment_crosses_rect",
+        "_project_many_2d",
+        "_object_screen_bboxes"
+      ],
+      "bytes": 6184,
+      "native_adapter": "narwhal3d/native_selection.py",
+      "native_replacement": "native/selection_core/src/lib.rs",
+      "status": "twin",
+      "reachable": "optional selection library; older ABI-1 libraries lacking the rect-query exports decline by design",
+      "evidence": {
+        "tests": [
+          "spike/test_native_selection.py",
+          "native/selection_core/tests/selection26_static.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 384
+    },
+    {
+      "id": "rect-selection-in-rect",
+      "python_file": "narwhal3d/select.py",
+      "symbols": [
+        "in_rect"
+      ],
+      "bytes": 520,
+      "native_adapter": "narwhal3d/native_selection.py",
+      "native_replacement": "native/selection_core/src/lib.rs",
+      "status": "twin",
+      "reachable": "optional selection library (world_rect_hit_indices decline)",
+      "evidence": {
+        "tests": [
+          "spike/test_native_selection.py"
+        ],
+        "mutants": []
+      },
+      "issue": 384
+    },
+    {
+      "id": "click-pick-fallback-hits",
+      "python_file": "narwhal3d/pick_candidates.py",
+      "symbols": [
+        "_fallback_hits"
+      ],
+      "bytes": 1891,
+      "native_adapter": "narwhal3d/native_selection.py",
+      "native_replacement": "native/selection_core/src/lib.rs",
+      "status": "twin",
+      "reachable": "optional selection library (nearest_projected_polylines decline)",
+      "evidence": {
+        "tests": [
+          "spike/test_pick_candidates.py",
+          "spike/test_pick_click_local.py"
+        ],
+        "mutants": [
+          "spike/test_pick_candidates.py --mutations",
+          "spike/test_pick_click_local.py --mutations"
+        ]
+      },
+      "issue": 316
+    },
+    {
+      "id": "gumball-oriented-bbox-center",
+      "python_file": "narwhal3d/gumball.py",
+      "symbols": [
+        "bbox_center"
+      ],
+      "bytes": 936,
+      "native_adapter": "narwhal3d/native_selection.py",
+      "native_replacement": "native/selection_core/src/lib.rs",
+      "status": "twin",
+      "reachable": "optional selection library (oriented_bbox_center decline)",
+      "evidence": {
+        "tests": [
+          "spike/test_native_selection.py",
+          "spike/test_gumball_align_object.py"
+        ],
+        "mutants": []
+      },
+      "issue": 380
+    },
+    {
+      "id": "viewport-pick-inline-scalar",
+      "python_file": "narwhal3d/ui.py",
+      "symbols": [
+        "pick_point_object",
+        "pick_control_point",
+        "_control_points_in_rect",
+        "_hover_curve_object",
+        "pick_curve_object",
+        "object_pick_location"
+      ],
+      "bytes": 2900,
+      "native_adapter": "narwhal3d/native_selection.py",
+      "native_replacement": "native/selection_core/src/lib.rs",
+      "status": "twin",
+      "reachable": "optional selection library; each function keeps an inline scalar Python loop after a native decline",
+      "evidence": {
+        "tests": [
+          "spike/test_native_selection.py",
+          "native/selection_core/tests/selection26_static.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 383,
+      "note": "Inline fallbacks (~2.9 KB in total) inside these functions; the functions themselves remain as host glue. Hover/curve/sample picks are tracked with #385."
+    }
+  ]
+}

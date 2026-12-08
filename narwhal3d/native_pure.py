@@ -531,21 +531,8 @@ def grid_snap_3d(point, origin, x_axis, y_axis, z_axis, spacing):
     return result
 
 
-
 # Required number/length parser is independent of the older bulk I/O bindings.
 _native_numparse_calls = 0
-
-
-def _text_bytes(text):
-    """Encode *text* to UTF-8 ``bytes`` for a ``c_char_p`` input slot.
-
-    ``c_char_p`` takes a ``bytes`` (or ``None`` for an empty input) and passes
-    its length via the adjacent ``c_size_t``; no per-call ctypes array is built,
-    which keeps the short-input path as fast as the Python regex.
-    """
-    b = str(text).encode("utf-8")
-    return (b, len(b)) if b else (None, 0)
-
 
 
 class ParseReply(ctypes.Structure):
@@ -625,209 +612,8 @@ def parse_owned(text, model_unit=None):
     return None, '%s: %r' % (label, text[out.start:out.end])
 
 
-# ---------------------------------------------------------------------------
-# Native calculator (Q106-09). One export: ``narwhal_pure_core_evaluate``
-# (``CALC_OK == 0`` on success with the value in an out-param, a negative code
-# on rejection). The Python layer uses the native route ONLY on a success code
-# -- on any error code it runs the unchanged Python evaluator (``calc.py``),
-# so the exact public error string (which embeds the input) is always produced
-# by the original code. A fallback is therefore a correctness fallback, not a
-# slower one: the measured success path never touches the Python evaluator.
-# ---------------------------------------------------------------------------
-
-_c_signature: str | None = None
-_c_binding: Any = None
-_native_calc_calls = 0
-
-
-def _calc_binding():
-    """Return the ctypes handle for ``narwhal_pure_core_evaluate``, or ``None``.
-
-    Resolved as OPTIONAL (``None`` when absent) so a library built before the
-    calculator export keeps every existing route and only the calculator route
-    falls back to Python. (The state globals are ``_c_*`` -- distinct from this
-    function's name, as ``_np_*`` are distinct from ``_numparse_binding``.)
-    """
-    global _c_signature, _c_binding
-    explicit = os.environ.get(_ENV_PATH)
-    signature = explicit or "<packaged>"
-    if _c_signature == signature:
-        return _c_binding
-    with _lock:
-        if _c_signature == signature:
-            return _c_binding
-        _c_signature = signature
-        _c_binding = None
-        candidates = ((Path(explicit).expanduser(),) if explicit
-                      else (_PACKAGED_LIBRARY,))
-        for path in candidates:
-            if not path.is_file():
-                continue
-            try:
-                library = ctypes.CDLL(str(path))
-                version = library.narwhal_pure_core_abi_version
-                version.argtypes = []
-                version.restype = ctypes.c_uint32
-                if version() != _ABI_VERSION:
-                    continue
-                evaluate = library.narwhal_pure_core_evaluate
-                evaluate.argtypes = [
-                    ctypes.c_char_p, ctypes.c_size_t,
-                    ctypes.c_char_p, ctypes.c_size_t, _DoubleP,
-                ]
-                evaluate.restype = ctypes.c_int32
-            except (AttributeError, OSError):
-                continue
-            _c_binding = evaluate
-            return _c_binding
-        return None
-
-
-def _native_calc(text, model_unit):
-    """Native ``calc.evaluate``; ``None`` when the native route is unavailable,
-    rejected (the caller runs the Python evaluator), or failed."""
-    global _native_calc_calls
-    evaluate = _calc_binding()
-    if evaluate is None:
-        return None
-    tarr, tn = _text_bytes(text)
-    marr, mn = _text_bytes(model_unit)
-    out = ctypes.c_double(0.0)
-    try:
-        code = evaluate(tarr, tn, marr, mn, ctypes.byref(out))
-    except (ctypes.ArgumentError, OSError):
-        return None
-    if code != 0:
-        return None
-    _native_calc_calls += 1
-    return out.value
-
-
-# ---------------------------------------------------------------------------
-# Native surveyor bearing parser (Q106-10). Two exports:
-#   ``narwhal_pure_core_bearing``  -- bearing string -> CCW-from-+X degrees
-#   ``narwhal_pure_core_surveyor`` -- distance<bearing -> (distance, degrees)
-# (``BEARING_OK == 0`` on success with the value(s) in an out-param, a negative
-# code on rejection). The Python layer uses the native route ONLY on a success
-# code -- on any error code it runs the unchanged Python parser (``bearing.py``),
-# so the exact public error string (which embeds the input) is always produced
-# by the original code. A fallback is therefore a correctness fallback, not a
-# slower one: the measured success path never touches the Python parser.
-# ---------------------------------------------------------------------------
-
-_b_signature: str | None = None
-_b_binding: Any = None
-_native_bearing_calls = 0
-
-
-def _bearing_binding():
-    """Return ``(bearing, surveyor)`` ctypes handles, or ``None``.
-
-    Both are resolved as OPTIONAL (``None`` when absent) so a library built
-    before the bearing exports keeps every existing route and only the bearing
-    route falls back to Python. The two are always returned together or ``None``
-    (a half-resolved binding is a load error). (The state globals are ``_b_*``
-    -- distinct from this function's name, as ``_c_*`` are distinct from
-    ``_calc_binding`` and ``_np_*`` from ``_numparse_binding``.)
-    """
-    global _b_signature, _b_binding
-    explicit = os.environ.get(_ENV_PATH)
-    signature = explicit or "<packaged>"
-    if _b_signature == signature:
-        return _b_binding
-    with _lock:
-        if _b_signature == signature:
-            return _b_binding
-        _b_signature = signature
-        _b_binding = None
-        candidates = ((Path(explicit).expanduser(),) if explicit
-                      else (_PACKAGED_LIBRARY,))
-        for path in candidates:
-            if not path.is_file():
-                continue
-            try:
-                library = ctypes.CDLL(str(path))
-                version = library.narwhal_pure_core_abi_version
-                version.argtypes = []
-                version.restype = ctypes.c_uint32
-                if version() != _ABI_VERSION:
-                    continue
-                bearing = library.narwhal_pure_core_bearing
-                bearing.argtypes = [ctypes.c_char_p, ctypes.c_size_t, _DoubleP]
-                bearing.restype = ctypes.c_int32
-                surveyor = library.narwhal_pure_core_surveyor
-                surveyor.argtypes = [
-                    ctypes.c_char_p, ctypes.c_size_t,
-                    _DoubleP, _DoubleP,
-                ]
-                surveyor.restype = ctypes.c_int32
-            except (AttributeError, OSError):
-                continue
-            _b_binding = (bearing, surveyor)
-            return _b_binding
-        return None
-
-
-def _native_bearing_angle(text):
-    """Native ``bearing_angle``; ``None`` when the native route is unavailable,
-    rejected (the caller runs the Python parser), or failed."""
-    global _native_bearing_calls
-    binding = _bearing_binding()
-    if binding is None:
-        return None
-    bearing, _ = binding
-    arr, n = _text_bytes(text)
-    out = ctypes.c_double(0.0)
-    try:
-        code = bearing(arr, n, ctypes.byref(out))
-    except (ctypes.ArgumentError, OSError):
-        return None
-    if code != 0:
-        return None
-    _native_bearing_calls += 1
-    return out.value
-
-
-def _native_parse_surveyor(text):
-    """Native ``parse_surveyor`` -> ``(distance, angle_deg)``; ``None`` when the
-    native route is unavailable, rejected (the caller runs the Python parser),
-    or failed."""
-    global _native_bearing_calls
-    binding = _bearing_binding()
-    if binding is None:
-        return None
-    _, surveyor = binding
-    arr, n = _text_bytes(text)
-    dist = ctypes.c_double(0.0)
-    ang = ctypes.c_double(0.0)
-    try:
-        code = surveyor(arr, n, ctypes.byref(dist), ctypes.byref(ang))
-    except (ctypes.ArgumentError, OSError):
-        return None
-    if code != 0:
-        return None
-    _native_bearing_calls += 1
-    return (dist.value, ang.value)
-
-
-# ---------------------------------------------------------------------------
-# Native coordinate text parser (Q106-11). One export:
-#   ``narwhal_pure_core_coords`` -- typed text -> (x, y, z, is_world,
-#                                    is_relative), in the system the flags describe
-# (``COORDS_OK == 0`` on success with the values in the out-params, a negative
-# code on rejection). The Python layer uses the native route ONLY on a success
-# code -- on any error code it runs the unchanged Python parser (``coords.py``),
-# so the exact public error string (which embeds the input) is always produced
-# by the original code. A fallback is therefore a correctness fallback, not a
-# slower one: the measured success path never touches the Python parser.
-# ---------------------------------------------------------------------------
-
-_co_signature: str | None = None
-_co_binding: Any = None
-_native_coords_calls = 0
-
 # macro tokenizer (Q106-12): the state globals are ``_m_*`` -- distinct from the
-# ``_macro_binding`` resolver (the same ``_co_*`` / ``_b_*`` collision trap).
+# ``_macro_binding`` resolver (a resolver/global name collision trap).
 _m_signature: str | None = None
 _m_binding: Any = None  # (size_fn, encode_fn) or None
 _native_macro_calls = 0
@@ -852,80 +638,6 @@ _native_svgpath_calls = 0
 _jc_signature: str | None = None
 _jc_binding: Any = None  # narwhal_pure_core_joinchain or None
 _native_joinchain_calls = 0
-
-def _coords_binding():
-    """Return the ``narwhal_pure_core_coords`` ctypes handle, or ``None``.
-
-    Resolved as OPTIONAL (``None`` when absent) so a library built before the
-    coordinate export keeps every existing route and only the coordinate route
-    falls back to Python. (The state globals are ``_co_*`` -- distinct from this
-    function's name, as ``_b_*`` are distinct from ``_bearing_binding``.)
-    """
-    global _co_signature, _co_binding
-    explicit = os.environ.get(_ENV_PATH)
-    signature = explicit or "<packaged>"
-    if _co_signature == signature:
-        return _co_binding
-    with _lock:
-        if _co_signature == signature:
-            return _co_binding
-        _co_signature = signature
-        _co_binding = None
-        candidates = ((Path(explicit).expanduser(),) if explicit
-                      else (_PACKAGED_LIBRARY,))
-        for path in candidates:
-            if not path.is_file():
-                continue
-            try:
-                library = ctypes.CDLL(str(path))
-                version = library.narwhal_pure_core_abi_version
-                version.argtypes = []
-                version.restype = ctypes.c_uint32
-                if version() != _ABI_VERSION:
-                    continue
-                coords = library.narwhal_pure_core_coords
-                coords.argtypes = [
-                    ctypes.c_char_p, ctypes.c_size_t,
-                    ctypes.c_char_p, ctypes.c_size_t,
-                    _DoubleP, _DoubleP, _DoubleP,
-                    ctypes.POINTER(ctypes.c_uint8),
-                    ctypes.POINTER(ctypes.c_uint8),
-                ]
-                coords.restype = ctypes.c_int32
-            except (AttributeError, OSError):
-                continue
-            _co_binding = coords
-            return _co_binding
-        return None
-
-
-def _native_parse(text, model_unit):
-    """Native ``coords.parse`` -> ``(x, y, z, is_world, is_relative)``;
-    ``None`` when the native route is unavailable, rejected (the caller runs the
-    Python parser), or failed."""
-    global _native_coords_calls
-    coords = _coords_binding()
-    if coords is None:
-        return None
-    tarr, tn = _text_bytes(text)
-    marr, mn = _text_bytes(model_unit)
-    x = ctypes.c_double(0.0)
-    y = ctypes.c_double(0.0)
-    z = ctypes.c_double(0.0)
-    world = ctypes.c_uint8(0)
-    rel = ctypes.c_uint8(0)
-    try:
-        code = coords(
-            tarr, tn, marr, mn,
-            ctypes.byref(x), ctypes.byref(y), ctypes.byref(z),
-            ctypes.byref(world), ctypes.byref(rel),
-        )
-    except (ctypes.ArgumentError, OSError):
-        return None
-    if code != 0:
-        return None
-    _native_coords_calls += 1
-    return (x.value, y.value, z.value, bool(world.value), bool(rel.value))
 
 
 def _macro_binding():
@@ -1953,7 +1665,6 @@ def _macro_plan_packed_native_active(text):
     return isinstance(text, str)
 
 
-
 def _pack_obj_unchecked(meshes):
     """Pack *meshes* into the native OBJ layout (one contiguous array per
     parameter), in the exact layout the encoder reads. Returns a dict of the
@@ -2214,9 +1925,6 @@ def _reset_for_tests() -> None:
     global _signature, _native_binding, _status
     global _native_decode_obj_calls
     global _owned_parse_signature, _owned_parse_binding, _native_numparse_calls
-    global _c_signature, _c_binding, _native_calc_calls
-    global _b_signature, _b_binding, _native_bearing_calls
-    global _co_signature, _co_binding, _native_coords_calls
     global _m_signature, _m_binding, _native_macro_calls
     global _mp_signature, _mp_binding, _native_macro_plan_calls
     global _macropp_signature, _macropp_binding
@@ -2240,15 +1948,6 @@ def _reset_for_tests() -> None:
         _owned_parse_signature = None
         _owned_parse_binding = None
         _native_numparse_calls = 0
-        _c_signature = None
-        _c_binding = None
-        _native_calc_calls = 0
-        _b_signature = None
-        _b_binding = None
-        _native_bearing_calls = 0
-        _co_signature = None
-        _co_binding = None
-        _native_coords_calls = 0
         _m_signature = None
         _m_binding = None
         _native_macro_calls = 0

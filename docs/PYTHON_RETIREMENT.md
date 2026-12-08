@@ -1,0 +1,89 @@
+# Retiring Python after a native replacement
+
+Many native (Rust) features land as direct replacements for an older Python
+implementation. Until the old Python is removed, the repository carries two engines
+for the same behavior, and the Python one can quietly keep running whenever the
+native path declines. This document is the process that takes such a Python "twin"
+from shipped replacement to deletion, and the check that keeps the process honest.
+
+## The ledger
+
+Every Python implementation that has a shipped native replacement is recorded in
+[`native/source_tools/src/python_retirement.json`](../native/source_tools/src/python_retirement.json).
+One entry per retirement slice:
+
+| field | meaning |
+|---|---|
+| `id` | unique slug |
+| `python_file`, `symbols` | the Python file and the top-level functions, classes, `Class.method`s or module constants that form the twin |
+| `bytes` | measured size of those symbols when the entry was written (informational) |
+| `native_adapter` | the `narwhal3d/native_*.py` adapter whose decline reaches the twin, or `null` |
+| `native_replacement` | the Rust file (first token must exist) and export that replaces it |
+| `status` | `twin`, `retire-ready` or `retired` |
+| `reachable` | how production can still reach the Python (what blocks retirement) |
+| `evidence.tests` | tests that prove parity; paths must exist (`path::case` is allowed) |
+| `evidence.mutants` | mutants that were observed RED against those tests |
+| `issue` | the tracking issue number |
+
+## Lifecycle
+
+1. **`twin`** — a native replacement ships, but a production path can still run the
+   Python: an optional library that may be absent, a platform outside the qualified
+   set, an input cap, an unsupported case, or an error path that replays Python. The
+   entry names the issue that will remove the route and the tests that exist today.
+2. **`retire-ready`** — all retirement criteria below hold and the mutants are
+   recorded. Nothing production-visible changes yet; this is the state a reviewer
+   signs off.
+3. **`retired`** — the Python symbols are deleted, Python-only tests made redundant
+   are deleted (real host/API coverage stays), and the entry stays in the ledger so
+   that the check refuses any reintroduction.
+
+## Retirement criteria
+
+A twin may be deleted only when **all** of these hold:
+
+* **The native path is the only production route.** No fallback, feature flag,
+  platform gate, input limit or error path can reach the Python. A missing or stale
+  library is a named, actionable error, never a silent replay. Show the `git grep`
+  evidence for every symbol before and after.
+* **Parity is proven with independent expected values.** Tests assert literal
+  values derived by hand, from a closed form, or captured from the Python
+  implementation *before* it is deleted. Native-versus-Python or native-versus-native
+  comparisons alone are not evidence once one side is gone.
+* **Mutants go RED.** Break the native behavior the twin used to provide, watch the
+  independent test fail, restore it, watch it pass. Record each mutant in the entry.
+* **Exact geometry, saved-file compatibility and the single Undo history are
+  unchanged.** Display acceleration never becomes document geometry.
+* **Accounting.** Report whole-repository tracked Python bytes and production
+  (`narwhal3d/`) bytes before and after.
+
+Originals may be kept in a local, ignored backup for reference; never as a public
+parallel engine.
+
+## The check
+
+`scripts/source_tools.sh python-retirement` (run by `./run_tests.sh`) fails when:
+
+* a `retired` symbol is still defined in its file;
+* a `twin` or `retire-ready` symbol no longer exists (the entry is stale: mark it
+  `retired` with its evidence, or correct it);
+* an entry has no test evidence, names a test or native replacement that does not
+  exist, or (`twin`/`retire-ready`) has no tracking issue;
+* a `retire-ready` or `retired` entry records no mutants;
+* a `narwhal3d/native_*.py` adapter shows an established Python fallback pattern —
+  a broad `except` documented as handing control back to Python, or a docstring
+  returning `None` so the caller runs Python — and no non-retired ledger entry names
+  it as `native_adapter`. (A bare `available()` probe is not a fallback by itself.)
+
+The check's own contracts and mutants live in
+`native/source_tools/tests/python_retirement.rs`.
+
+## Pull requests
+
+A pull request that adds or activates a native replacement for Python must do one
+of two things:
+
+* remove the Python twin in the same pull request (and add a `retired` entry), or
+* add a `twin` ledger entry linked to an issue that tracks the removal.
+
+The pull request template carries the matching checkbox.

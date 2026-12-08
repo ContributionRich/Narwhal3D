@@ -274,13 +274,16 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // Gumball Align-to-Object production UI suite, reviewed PRs #276/#278/#279 (Revolve
 // options under Blender, Catenary modes, Ellipse AroundCurve), and the document-core
 // Rust suite (container plus .3dm/.narwhal file previews and the launcher thumbnailer),
-// and the stage-S2 native save shadow suite under the snapshot SDK.
+// and the stage-S2 native save shadow suite under the snapshot SDK,
+// and the source-tools Python retirement ledger check.
 const REVIEWED_DISPATCH_SHA: &str =
-    "40c2c17a198b8b98617c01000bc0bafba4bd85e2a1a68804a7e2c43d2440606d";
-const REVIEWED_ADDITIONS: [&str; 26] = [
+    "1c207d41da79068d038be1024462b490e36eda2d63ff2b6477917f4b95206147";
+const REVIEWED_ADDITIONS: [&str; 27] = [
     r#"run "native document mirror save shadow (stage S2)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" PYTHONNOUSERSITE=1 PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
     "$PYTHON" -B spike/test_native_document_mirror_shadow.py
+"#,
+    r#"run "Python retirement ledger" scripts/source_tools.sh python-retirement
 "#,
     r#"run "native document core and file previews (Rust)" cargo +1.95.0 test --locked --offline \
     --manifest-path native/document_core/Cargo.toml
