@@ -3911,6 +3911,34 @@ def face_plane(face):
     return t(ax.Location()), t(ax.XDirection()), t(ax.YDirection()), n
 
 
+def edge_adjacent_face_planes(shape, edge_index):
+    """Return ``[face_plane(face), ...]`` for faces incident to 1-based ``edge_index``.
+
+    OURS: Adjacent faces are collected in ascending ``unique_faces(shape)`` 1-based
+    index order so ``FirstFaceNormal`` / ``SecondFaceNormal`` are deterministic and
+    independent of viewport pick order.
+    """
+    _need()
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    edges = _unique_edges(shape)
+    i = int(edge_index)
+    if i < 1 or i > len(edges):
+        raise KernelError(f"edge {i} is out of range; this shape has {len(edges)} edges")
+    target = edges[i - 1]
+    out = []
+    for face in unique_faces(shape):
+        explorer = TopExp_Explorer(face, TopAbs_EDGE)
+        while explorer.More():
+            if TopoDS.Edge(explorer.Current()).IsSame(target):
+                out.append(face_plane(face))
+                break
+            explorer.Next()
+    return out
+
+
 def split_face(face, tool_wires):
     """The pieces of `face` cut by `tool_wires` (curves IN its plane): a list of faces.
 

@@ -13,7 +13,7 @@ import types
 
 import rhino3dm as r3
 
-from . import bridge, commands, curve_inputs
+from . import bridge, commands, curve_inputs, native_solid_constraints
 from . import options as opts
 from .commands import OBJECTS, OBJECTS_MULTI, POINT, Command, _num
 
@@ -1074,19 +1074,10 @@ class _MoveSubObjectCmd(Command):
                         for k, p in enumerate(w)])
         return out
 
-    def execute(self, ctx):
-        name, geom = self._solid(ctx)
-        if geom is None or self._sub_id is None or len(self.args) < 4:
-            return f"{self.name}: nothing to move", True
-        a, b = self.args[2], self.args[3]
-        vec = tuple(b[i] - a[i] for i in range(3))
-        try:
-            vec = self._constrain(vec, geom, ctx)
-            if max(abs(c) for c in vec) <= 0.0:
-                return f"{self.name}: the move is zero -- nothing changed", True
-            new = bridge.move_subobject(geom, self.kind, self._sub_id, vec)
-        except ValueError as e:
-            return f"{self.name}: {e}. Nothing was changed.", True
+    def _commit_move(self, ctx, name, geom, vec):
+        if max(abs(c) for c in vec) <= 0.0:
+            return f"{self.name}: the move is zero -- nothing changed", True
+        new = bridge.move_subobject(geom, self.kind, self._sub_id, vec)
         oid = ctx.model.object_id_by_name(name)
         note = getattr(ctx, "note_change", None)
         if callable(note):
@@ -1106,12 +1097,26 @@ class _MoveSubObjectCmd(Command):
         return (f"Moved {self.kind} {self._sub_id} of {name} by "
                 f"{_num(vec[0])},{_num(vec[1])},{_num(vec[2])}"), True
 
+    def execute(self, ctx):
+        name, geom = self._solid(ctx)
+        if geom is None or self._sub_id is None or len(self.args) < 4:
+            return f"{self.name}: nothing to move", True
+        a, b = self.args[2], self.args[3]
+        vec = tuple(b[i] - a[i] for i in range(3))
+        try:
+            vec = self._constrain(vec, geom, ctx)
+            return self._commit_move(ctx, name, geom, vec)
+        except (ValueError, native_solid_constraints.NativeSolidConstraintsError) as e:
+            return f"{self.name}: {e}. Nothing was changed.", True
+
 
 class MoveFaceCmd(_MoveSubObjectCmd):
     __doc__ = _MoveSubObjectCmd.__doc__ + """
     DirectionConstraint: None ("The face can be moved any direction") and Normal
     ("the face can only be moved in the positive or normal direction") are both
-    built; the default is None, as listed first. ToBoundary is declared, not built.
+    built; the default is None, as listed first.
+    ToBoundary: OURS: selects a planar boundary surface or face and translates the
+    picked planar face along its outward normal to the target boundary plane.
     """
     name = "MoveFace"
     description = "Move a face of a solid; the surrounding faces follow, exactly."
@@ -1123,8 +1128,152 @@ class MoveFaceCmd(_MoveSubObjectCmd):
     options = (
         opts.Option("DirectionConstraint", opts.ENUM, choices=("None", "Normal"),
                     default="None", help="Restrict the move to the face normal."),
-        opts.Option("ToBoundary", opts.MODE, help="Not implemented yet."),
+        opts.Option("ToBoundary", opts.MODE,
+                    help="Move the selected face to a planar boundary object or face."),
     )
+
+    def __init__(self):
+        super().__init__()
+        self._to_boundary = False
+        self._boundary_name = None
+        self._boundary_face_id = None
+
+    def on_mode(self, name, ctx):
+        if name == "ToBoundary":
+            if self._to_boundary:
+                return f"{self.name}: ToBoundary mode is already active", False
+            self._to_boundary = True
+            self._boundary_name = None
+            self._boundary_face_id = None
+            self.steps = list(self.steps[:2]) + [("Select boundary object or face:", OBJECTS)]
+            if self.step_index >= 2:
+                self.args = list(self.args[:2])
+                self.step_index = 2
+            return f"{self.name}: ToBoundary mode -- select a planar boundary object or face", False
+        return super().on_mode(name, ctx)
+
+    def preview_wires(self, resolve, cursor):
+        if self._to_boundary:
+            return []
+        return super().preview_wires(resolve, cursor)
+
+    def _clear_picked_subobjects(self, ctx):
+        clearer = getattr(ctx, "clear_subobject_selection", None)
+        try:
+            if callable(clearer):
+                clearer()
+            else:
+                from . import ui
+                ui.clear_subobject_selection()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _accept_boundary_object(self, bname, ctx):
+        bgeom = ctx.geom_by_name(bname)
+        if bgeom is None:
+            return f"{self.name}: no object named {bname!r}. Nothing was changed.", True
+        if not isinstance(bgeom, (r3.Brep, r3.Extrusion)):
+            return (f"{self.name}: boundary object {bname!r} is not a surface or "
+                    f"polysurface. Nothing was changed."), True
+        occt = bridge._occt()
+        if occt is None:
+            return f"{self.name}: moving a face requires the OCCT kernel", True
+        bshape = bridge._occt_operand(bgeom)
+        if bshape is not None:
+            bfaces = occt.unique_faces(bshape)
+            if not bfaces:
+                return (f"{self.name}: boundary object {bname!r} has no faces. "
+                        f"Nothing was changed."), True
+            self._boundary_name = bname
+            self.args.append(bname)
+            self.step_index += 1
+            if len(bfaces) == 1:
+                self._boundary_face_id = 1
+                return self.execute(ctx)
+            self._boundary_face_id = None
+            self.steps.append(("Select boundary face:", POINT))
+            return f"Select a face on boundary object {bname}", False
+        single = bridge.planar_face_shape(bgeom)
+        if single is not None:
+            self._boundary_name = bname
+            self._boundary_face_id = 1
+            self.args.append(bname)
+            self.step_index += 1
+            return self.execute(ctx)
+        return (f"{self.name}: boundary object {bname!r} is not a planar surface or "
+                f"exact solid. Nothing was changed."), True
+
+    def pick_face(self, name, face_id, point, ctx):
+        if self.step_index == 1:
+            return super().pick_face(name, face_id, point, ctx)
+        if not self._to_boundary or self.pending_option is not None:
+            return None
+        if self.step_index == 2:
+            if name is None:
+                return f"{self.name}: there is no boundary face under the cursor", False
+            bgeom = ctx.geom_by_name(name)
+            if bgeom is None or (bridge._occt_operand(bgeom) is None
+                                 and bridge.planar_face_shape(bgeom) is None):
+                return (f"{self.name}: that object has no exact solid or planar surface, "
+                        f"so it cannot be used as a boundary. Nothing was changed."), True
+            self._boundary_name = name
+            self._boundary_face_id = int(face_id)
+            self.args.append(name)
+            self.step_index += 1
+            return self._recorded(ctx, lambda: self.execute(ctx))
+        if self.step_index == 3:
+            if name is None:
+                return f"{self.name}: there is no boundary face under the cursor", False
+            if name != self._boundary_name:
+                return (f"{self.name}: that face belongs to {name}, not to "
+                        f"{self._boundary_name}"), False
+            self._boundary_face_id = int(face_id)
+            self.args.append(None)
+            self.step_index += 1
+            return self._recorded(ctx, lambda: self.execute(ctx))
+        return None
+
+    def _feed(self, text, ctx):
+        raw = (text or "").strip()
+        if (self._to_boundary and self.pending_option is None
+                and self.step_index in (2, 3)
+                and (not raw or opts.match(raw, self.options, self.opt).status == opts.NONE)):
+            if self.step_index == 2:
+                if not raw:
+                    parts = self._picked_parts(ctx)
+                    if len(parts) > 1:
+                        return f"{self.name}: select one boundary face", False
+                    if len(parts) == 1:
+                        bname, _bkind, bface_id = parts[0]
+                        self._clear_picked_subobjects(ctx)
+                        self._boundary_name = bname
+                        self._boundary_face_id = int(bface_id)
+                        self.args.append(bname)
+                        self.step_index += 1
+                        return self.execute(ctx)
+                    getter = getattr(ctx, "selected_objects", None)
+                    try:
+                        selected = list(getter()) if callable(getter) else []
+                    except Exception:  # noqa: BLE001
+                        selected = []
+                    if not selected:
+                        return "Nothing selected", False
+                    raw = selected[0].name
+                return self._accept_boundary_object(raw, ctx)
+            if self.step_index == 3 and raw:
+                bname = self._boundary_name
+                bgeom = ctx.geom_by_name(bname)
+                try:
+                    point = self._parse(POINT, raw, ctx)
+                    self._boundary_face_id = self._resolve(bgeom, point, ctx)
+                except LookupError as e:
+                    return f"{self.name}: {e}. Nothing was changed.", True
+                except ValueError as e:
+                    return f"{self.name}: {e}", False
+                self.args.append(point)
+                self.step_index += 1
+                return self.execute(ctx)
+        return super()._feed(text, ctx)
 
     def _resolve(self, geom, point, ctx):
         if bridge._occt_operand(geom) is None:
@@ -1143,12 +1292,77 @@ class MoveFaceCmd(_MoveSubObjectCmd):
         d = sum(v * c for v, c in zip(vec, n))
         return tuple(c * d for c in n)
 
+    @staticmethod
+    def _face_anchor(occt, face, plane):
+        centroid = getattr(occt, "surface_centroid", None)
+        if callable(centroid):
+            try:
+                return tuple(float(c) for c in centroid(face))
+            except Exception:  # noqa: BLE001
+                pass
+        return tuple(float(c) for c in plane[0])
+
+    def _boundary_displacement(self, geom, ctx):
+        occt = bridge._occt()
+        shape = bridge._occt_operand(geom) if occt is not None else None
+        if occt is None or shape is None:
+            raise ValueError("that object has no exact solid, so its faces cannot be moved")
+        faces = occt.unique_faces(shape)
+        if not 1 <= int(self._sub_id) <= len(faces):
+            raise ValueError(f"face {self._sub_id} is out of range")
+        face = faces[int(self._sub_id) - 1]
+        f_plane = occt.face_plane(face)
+
+        bgeom = ctx.geom_by_name(self._boundary_name)
+        if bgeom is None:
+            raise ValueError(f"no object named {self._boundary_name!r}")
+        bshape = bridge._occt_operand(bgeom)
+        if bshape is not None:
+            bfaces = occt.unique_faces(bshape)
+            if not 1 <= int(self._boundary_face_id) <= len(bfaces):
+                raise ValueError(f"boundary face {self._boundary_face_id} is out of range")
+            bface = bfaces[int(self._boundary_face_id) - 1]
+        elif int(self._boundary_face_id) == 1:
+            bface = bridge.planar_face_shape(bgeom)
+        else:
+            bface = None
+        b_plane = occt.face_plane(bface) if bface is not None else None
+
+        f_origin = self._face_anchor(occt, face, f_plane) if f_plane is not None else (0.0, 0.0, 0.0)
+        f_normal = tuple(float(c) for c in f_plane[3]) if f_plane is not None else (0.0, 0.0, 0.0)
+        b_origin = self._face_anchor(occt, bface, b_plane) if b_plane is not None else (0.0, 0.0, 0.0)
+        b_normal = tuple(float(c) for c in b_plane[3]) if b_plane is not None else (0.0, 0.0, 0.0)
+
+        vec = native_solid_constraints.move_face_to_boundary(
+            f_origin,
+            f_normal,
+            b_origin,
+            b_normal,
+            face_planar=(f_plane is not None),
+            boundary_planar=(b_plane is not None),
+        )
+        return self._constrain(vec, geom, ctx)
+
+    def execute(self, ctx):
+        if not self._to_boundary:
+            return super().execute(ctx)
+        name, geom = self._solid(ctx)
+        if (geom is None or self._sub_id is None
+                or self._boundary_name is None or self._boundary_face_id is None):
+            return f"{self.name}: nothing to move", True
+        try:
+            vec = self._boundary_displacement(geom, ctx)
+            return self._commit_move(ctx, name, geom, vec)
+        except (ValueError, native_solid_constraints.NativeSolidConstraintsError) as e:
+            return f"{self.name}: {e}. Nothing was changed.", True
+
 
 class MoveEdgeCmd(_MoveSubObjectCmd):
     __doc__ = _MoveSubObjectCmd.__doc__ + """
-    DirectionConstraint: None and Vertical ("Restricts movement vertical to the
-    construction plane") are built. FirstFaceNormal, SecondFaceNormal and
-    AverageFacesNormal are declared and refused: they depend on the reference CAD application's face-pick order.
+    DirectionConstraint: None, Vertical ("Restricts movement vertical to the
+    construction plane"), FirstFaceNormal, SecondFaceNormal, and AverageFacesNormal.
+    OURS: Adjacent faces of the picked edge are ordered deterministically by ascending
+    ``unique_faces(shape)`` index (independent of viewport pick order).
     """
     name = "MoveEdge"
     description = "Move an edge of a solid; the faces on either side follow, exactly."
@@ -1162,12 +1376,6 @@ class MoveEdgeCmd(_MoveSubObjectCmd):
                              "AverageFacesNormal", "Vertical"),
                     default="None", help="Restrict the direction of the move."),
     )
-
-    def on_option_set(self, option, value, ctx):
-        if option.name == "DirectionConstraint" and value not in ("None", "Vertical"):
-            self.opt[option.name] = option.default
-            return f"{self.name}: DirectionConstraint={value} is not implemented yet", False
-        return super().on_option_set(option, value, ctx)
 
     def _resolve(self, geom, point, ctx):
         operand = bridge._occt_operand(geom)
@@ -1202,12 +1410,24 @@ class MoveEdgeCmd(_MoveSubObjectCmd):
         return f"{self.kind} {self._sub_id} of {solid_name} selected", False
 
     def _constrain(self, vec, geom, ctx):
-        if self.opt.get("DirectionConstraint") != "Vertical":
-            return vec
-        z = getattr(self._active_cplane(ctx), "zaxis", (0.0, 0.0, 1.0))
-        z = tuple(float(c) for c in z)
-        d = sum(v * c for v, c in zip(vec, z))
-        return tuple(c * d for c in z)
+        mode = self.opt.get("DirectionConstraint")
+        if mode == "Vertical":
+            z = getattr(self._active_cplane(ctx), "zaxis", (0.0, 0.0, 1.0))
+            z = tuple(float(c) for c in z)
+            d = sum(v * c for v, c in zip(vec, z))
+            return tuple(c * d for c in z)
+        if mode in ("FirstFaceNormal", "SecondFaceNormal", "AverageFacesNormal"):
+            if geom is None or self._sub_id is None:
+                raise ValueError("no edge selected for DirectionConstraint")
+            occt = bridge._occt()
+            shape = bridge._occt_operand(geom) if occt is not None else None
+            if occt is None or shape is None:
+                raise ValueError("that object has no exact solid")
+            planes = occt.edge_adjacent_face_planes(shape, self._sub_id)
+            normals = [(tuple(float(c) for c in p[3]) if p is not None else None)
+                       for p in planes]
+            return native_solid_constraints.move_edge_constrain(mode, vec, normals)
+        return vec
 
 
 # ---------------------------------------------------------------------------
