@@ -33,6 +33,11 @@ def _units():
     return units
 
 
+def _loaded_kernel():
+    """The kernel module if this process has loaded it, else None (then no masters)."""
+    return sys.modules.get("narwhal3d.kernel")
+
+
 class _Snapshot(list):
     """An undo snapshot: the object list (what `restore` always took) plus the document
     settings that a command may change, including unit system and tolerance. A list
@@ -48,6 +53,9 @@ class _Snapshot(list):
     groups = None
     materials = None
     material_layers = None
+    #: The native exact master/recipe capture (`kernel.MasterStoreSnapshot`) taken with
+    #: this record, so Undo/Redo restores exact masters from application_core.
+    masters = None
     by_id = None
     names = None
 
@@ -1431,6 +1439,9 @@ class NarwhalModel:
         out.extend(by_id.values())
         out.by_id = by_id
         out.names = dict(names)
+        kernel = _loaded_kernel()
+        if kernel is not None:   # no kernel loaded means no master can exist yet
+            out.masters = kernel.master_store_snapshot()
         return out
 
     def _set_base(self, snap):
@@ -1458,6 +1469,12 @@ class NarwhalModel:
         if snap is None:
             return self.object_count()
         self.validate_restore(snap)
+        kernel = _loaded_kernel()
+        if kernel is not None and getattr(snap, 'masters', None) is not None:
+            # Additive and exact: the record's own native entries for the masters its
+            # proxies name come back before any proxy does.
+            kernel.master_store_restore(snap.masters,
+                                        (entry['geometry'] for entry in snap))
         try:
             return self._object_registry.restore(snap, self._restore_objects)
         finally:

@@ -274,8 +274,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // options under Blender, Catenary modes, Ellipse AroundCurve), and the document-core
 // Rust suite (container plus .3dm/.narwhal file previews and the launcher thumbnailer).
 const REVIEWED_DISPATCH_SHA: &str =
-    "06a8669ad429902f4bd5e5f0db5a0993bdb950a681bfd425071e5e8cf2884bda";
-const REVIEWED_ADDITIONS: [&str; 23] = [
+    "9e8051d957c0f3f87856de4852092c786f19c38e5d7cbd0c85c51d7fa68184a1";
+const REVIEWED_ADDITIONS: [&str; 24] = [
     r#"run "native document core and file previews (Rust)" cargo +1.95.0 test --locked --offline \
     --manifest-path native/document_core/Cargo.toml
 "#,
@@ -360,12 +360,14 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"    spike/test_revolve_options.py
 "#,
+    r#"    spike/test_native_master_store.py
+"#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
 const REVIEWED_REPLACEMENTS: [(&str, &str); 2] = [
     (
-    r#"run "native document mirror host exit test (Python edits)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
+        r#"run "native document mirror host exit test (Python edits)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" NARWHAL_MIRROR_TEST_SDK="$SNAPSHOT_SDK" PYTHONNOUSERSITE=1 \
     PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$BLENDER" -b --factory-startup --python-use-system-env \
     --python-exit-code 1 --python spike/test_native_document_mirror_host.py
@@ -383,7 +385,7 @@ for fault in after_insert compensation; do
         --python-exit-code 1 --python spike/test_native_document_mirror_host.py
 done
 "#,
-    r#"run "native document mirror host exit test (Python edits)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
+        r#"run "native document mirror host exit test (Python edits)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_document_mirror_host.py
 run "native document mirror host exit test (adapter)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_DOCUMENT_ADAPTER="$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \

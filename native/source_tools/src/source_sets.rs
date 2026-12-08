@@ -403,6 +403,15 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "the public allowlist includes the native exact master/recipe store and its tests",
+        &[
+            "native/application_core/src/master_store.rs",
+            "native/application_core/src/master_store_tests.rs",
+            "native/application_core/tests/master_store_protocol.rs",
+            "spike/test_native_master_store.py",
+        ],
+    ),
+    (
         "the public allowlist includes bounded AI Assistant state and transport tests",
         &["spike/test_ai_assistant.py", "spike/test_ai_transport.py"],
     ),
