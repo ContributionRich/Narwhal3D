@@ -279,6 +279,68 @@ class InstanceDefinitionUserDataTransfer(unittest.TestCase):
             self.assertEqual([d.Name for d in r3.File3dm.Read(str(path)).InstanceDefinitions], ["Public block"])
 
 
+class SlotUserDataTransfer(unittest.TestCase):
+    # Minimal unavoidable CPython glue, as for block definitions: the live documents are
+    # rhino3dm File3dm objects read from version-70 files our runtime writes, and rhino3dm's
+    # own save is the reference. Assertions live in C++ (test_reference_transfer.cpp, as
+    # --library). Slots: 0 geometry, 1 attributes, 2 layer, 3 dimension style, 4 annotation,
+    # 5 annotation with overrides, 6 inside an annotation's override style; -1 all at once.
+    def test_slot_userdata_transfer(self):
+        import ctypes
+        library = ctypes.PyDLL(ARGS.library)
+        write, check, files = (library.nwm_test_slot_goo_write, library.nwm_test_slot_goo_transfer,
+                               library.nwm_test_slot_goo_files)
+        write.argtypes, write.restype = [ctypes.c_char_p, ctypes.c_int], ctypes.c_int
+        check.argtypes, check.restype = [ctypes.py_object, ctypes.c_char_p, ctypes.c_int], ctypes.c_int
+        files.argtypes, files.restype = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int], ctypes.c_int
+        for slot in (0, 1, 2, 3, 4, 5, 6, -1):
+            with self.subTest(slot=slot):
+                work = Path(tempfile.mkdtemp(dir=WORK))
+                source, native, encoded = work / "slot_goo_v7.3dm", work / "native.3dm", work / "encoded.3dm"
+                self.assertEqual(write(str(source).encode(), slot), 0, "native fixture file was not written")
+                self.assertEqual(r3.File3dm.ReadArchiveVersion(str(source)), 70)
+                live = r3.File3dm.Read(str(source))
+                self.assertEqual([layer.Name for layer in live.Layers], ["Goo layer"])
+                self.assertEqual(check(live, str(native).encode(), slot), 0,
+                                 "native slot userdata fixture failed; see source line")
+                encoded.write_bytes(base64.b64decode(live.Encode()))
+                self.assertEqual(files(str(native).encode(), str(encoded).encode(), slot), 0,
+                                 "native save differs from rhino3dm's save; see source line")
+                for path in (native, encoded):
+                    self.assertEqual([layer.Name for layer in r3.File3dm.Read(str(path)).Layers], ["Goo layer"])
+                if slot == -1:
+                    self.publications(live)
+
+    def publications(self, live):
+        """Incremental and witness publications of objects holding goo update in place:
+        a dropped or reordered goo item would fail the post-publication record check and
+        rebuild instead."""
+        mod = load("_narwhal_document_mirror", ARGS.library)
+        mirror = mod.build(live)
+        self.assertIsNone(mod.verify(mirror, live))
+        curve, overridden = "71000000-0000-0000-0000-00000000000a", "71000000-0000-0000-0000-00000000000f"
+        live.Objects.FindId(curve).Attributes.Name = "Goo curve renamed"
+        result = mod.publish(mirror, live, [curve])
+        self.assertEqual((result["rebuilt"], result["updated"], result["check"]), (False, 1, "incremental"),
+                         result["report"])
+        live.Objects.FindId(overridden).Geometry.Transform(r3.Transform.Translation(0, 0, 2))
+        try:
+            witness = mod.witness(live)
+        except RuntimeError as error:
+            self.fail(f"witness refused: {error}")
+        result = mod.publish(mirror, live, [overridden], witness=witness)
+        self.assertEqual((result["rebuilt"], result["updated"], result["check"]), (False, 1, "witness"),
+                         result["report"])
+        self.assertEqual(mod.witness(mirror), witness)
+        # An annotation whose override style holds a user string, then goo (nested order).
+        nested = "71000000-0000-0000-0000-000000000010"
+        live.Objects.FindId(nested).Geometry.Transform(r3.Transform.Translation(0, 1, 0))
+        result = mod.publish(mirror, live, [nested])
+        self.assertEqual((result["rebuilt"], result["updated"], result["check"]), (False, 1, "incremental"),
+                         result["report"])
+        self.assertIsNone(mod.verify(mirror, live))
+
+
 class Parity(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(dir=WORK))
@@ -339,6 +401,26 @@ class Parity(unittest.TestCase):
         live.Settings.ModelUnitSystem = r3.UnitSystem.Inches
         live.Strings["Narwhal3D:DocumentNote"] = "changed"
         self.assertEqual(M.verify(mirror, live), "document field user_strings differs")
+
+    def test_render_settings_reach_the_digest(self):
+        """MEASURED: a render setting held only in the RDK document XML (ground plane, safe
+        frame, ...) changes no other record -- ON_3dmSettings::Write omits that XML -- so the
+        mirror missed it after build. The document record now digests the XML."""
+        live, _ids = rich_document()
+        mirror = self.built(live)
+        self.assertIsNone(M.verify(mirror, live))
+        live.Settings.RenderSettings.GroundPlane.Altitude = 7.25
+        self.assertEqual(M.verify(mirror, live), "document field rdk_document_xml differs")
+        live.Settings.RenderSettings.GroundPlane.Altitude = 0.0
+        self.assertIsNone(M.verify(mirror, live))
+        live.Settings.RenderSettings.SafeFrame.Enabled = not live.Settings.RenderSettings.SafeFrame.Enabled
+        self.assertEqual(M.verify(mirror, live), "document field rdk_document_xml differs")
+        result = M.publish(mirror, live, [], full=True)
+        self.assertEqual((result["rebuilt"], result["report"]), (True, "document field rdk_document_xml differs"))
+        self.assertIsNone(M.verify(mirror, live))
+        M.write(mirror, self.path("native.3dm"))
+        self.assertEqual(r3.File3dm.Read(self.path("native.3dm")).Settings.RenderSettings.SafeFrame.Enabled,
+                         live.Settings.RenderSettings.SafeFrame.Enabled)
 
     # (d) every historical fixture in the public tree
     def test_public_historical_fixtures(self):
@@ -763,7 +845,8 @@ def main():
                   "test_embedded_file_transfer": EmbeddedFileTransfer,
                   "test_render_content_transfer": RenderContentTransfer,
                   "test_uncarried_write_refusal": RenderContentTransfer,
-                  "test_idef_userdata_transfer": InstanceDefinitionUserDataTransfer}
+                  "test_idef_userdata_transfer": InstanceDefinitionUserDataTransfer,
+                  "test_slot_userdata_transfer": SlotUserDataTransfer}
     component_only = ARGS.case in components
     if not component_only:
         if not ARGS.document_core:

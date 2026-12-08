@@ -428,8 +428,16 @@ extern "C" __attribute__((visibility("default"))) int nwm_test_unknown_userdata_
     }
     if (serialize(*copy, true) != before) return __LINE__;
     if (serialize(*nested, true) != before || version_of(*nested->m_S[0]) != 70) return __LINE__;
-    // Top-level goo of a live object cannot be written by our writer (it skips it): refuse
-    // by name, never transfer an object with its plug-in data silently missing.
+    // Top-level goo of a live object: our writer skips the other runtime's goo, so the
+    // mirror carries our runtime's clone (goo_carried, every goo-bearing slot). Where goo is
+    // not carried (embedded files) it still refuses by name, never transferring an object
+    // with its plug-in data silently missing.
+    const auto top_before = serialize(*top, true, nullptr, true);
+    auto carried = materialize<ON_Brep>(*top, nullptr, true);
+    const auto* goo = carried->FirstUserData();
+    if (!goo || goo->Next() || !ON_UnknownUserData::Cast(goo)) return __LINE__;
+    if (ON_UnknownUserData::Cast(goo)->m_3dm_version != 70) return __LINE__;
+    if (serialize(*carried, true, nullptr, true) != top_before || version_of(*top) != 70) return __LINE__;
     bool refused = false;
     try { auto dropped = materialize<ON_Brep>(*top); }
     catch (const std::runtime_error& e) { refused = std::string(e.what()) == "unknown native userdata is not mirrored yet"; }
@@ -814,5 +822,180 @@ extern "C" __attribute__((visibility("default"))) int nwm_test_idef_goo_files(co
     }
     return 0;
     } catch (const std::exception& e) { std::fprintf(stderr, "idef goo files: %s\n", e.what()); return -1; }
+      catch (...) { return -2; }
+}
+
+// ------------------------------- unknown plug-in userdata on every other goo-bearing slot
+// Slots: 0 object geometry (top level), 1 object attributes, 2 layer, 3 dimension style,
+// 4 annotation without overrides (top level), 5 annotation with overrides (top level),
+// 6 inside an annotation's override dimension style (nested; written by the annotation's own
+// runtime through Internal_Write3dmDimStyleOverrides -> WriteObject).
+constexpr int goo_slots = 7;
+ON_UUID slot_id(int n) {
+    char text[37] = {};
+    std::snprintf(text, sizeof text, "71000000-0000-0000-0000-%012x", static_cast<unsigned>(n));
+    return ON_UuidFromString(text);
+}
+
+// A version-70 file holding goo (probe_goo) on `slot`, or on every slot when slot < 0. The
+// curve, its attributes and the layer hold a user string first, then the goo.
+extern "C" __attribute__((visibility("default"))) int nwm_test_slot_goo_write(const char* path, int slot) {
+    ON::Begin();
+    const auto has = [slot](int s) { return slot < 0 || slot == s; };
+    ONX_Model model;
+    auto layer = std::make_unique<ON_Layer>();
+    if (!layer->SetId(slot_id(1)) || !layer->SetName(L"Goo layer")) return __LINE__;
+    if (!layer->SetUserString(L"Goo layer key", L"kept in order")) return __LINE__;
+    if (has(2) && !layer->AttachUserData(probe_goo())) return __LINE__;
+    if (model.AddManagedModelComponent(layer.get(), false).IsEmpty()) return __LINE__;
+    layer.release();
+    auto style = std::make_unique<ON_DimStyle>(ON_DimStyle::Default);
+    if (!style->ClearIndex() || !style->SetId(slot_id(2)) || !style->SetName(L"Goo style")) return __LINE__;
+    style->SetTextHeight(2.5);
+    // Annotations are made before the style holds goo, so no override copy inherits it.
+    auto plain = std::make_unique<ON_Text>(), overridden = std::make_unique<ON_Text>(), nested = std::make_unique<ON_Text>();
+    if (!plain->Create(L"Goo plain text", style.get(), ON_Plane::World_xy)) return __LINE__;
+    if (!overridden->Create(L"Goo overridden text", style.get(), ON_Plane::World_xy)) return __LINE__;
+    overridden->SetTextHeight(style.get(), 3.75);
+    if (!overridden->HasDimensionStyleOverrides()) return __LINE__;
+    if (!nested->Create(L"Goo nested text", style.get(), ON_Plane::World_xy)) return __LINE__;
+    nested->SetTextHeight(style.get(), 4.5);
+    if (!nested->HasDimensionStyleOverrides() || !override_style(*nested)) return __LINE__;
+    if (!override_style(*nested)->SetUserString(L"Goo override key", L"kept in order")) return __LINE__;
+    if (!override_style(*nested)->AttachUserData(probe_goo())) return __LINE__;
+    if (has(3) && !style->AttachUserData(probe_goo())) return __LINE__;
+    if (model.AddManagedModelComponent(style.get(), false).IsEmpty()) return __LINE__;
+    style.release();
+    auto* curve = new ON_LineCurve(ON_3dPoint(0, 0, 0), ON_3dPoint(1, 2, 3));
+    if (!curve->SetUserString(L"Goo curve key", L"kept in order")) return __LINE__;
+    if (has(0) && !curve->AttachUserData(probe_goo())) return __LINE__;
+    auto* attributes = new ON_3dmObjectAttributes();
+    attributes->m_uuid = slot_id(10);
+    attributes->m_name = L"Goo curve";
+    attributes->m_layer_index = 0;
+    if (!attributes->SetUserString(L"Goo attributes key", L"kept in order")) return __LINE__;
+    if (has(1) && !attributes->AttachUserData(probe_goo())) return __LINE__;
+    if (model.AddManagedModelGeometryComponent(curve, attributes).IsEmpty()) return __LINE__;
+    const std::pair<std::unique_ptr<ON_Text>*, int> texts[] = {{&plain, 4}, {&overridden, 5}, {&nested, 6}};
+    for (const auto& [text, at] : texts) {
+        if (at == 6 && !has(6)) continue;
+        if (at != 6 && has(at) && !(*text)->AttachUserData(probe_goo())) return __LINE__;
+        auto* text_attributes = new ON_3dmObjectAttributes();
+        text_attributes->m_uuid = slot_id(10 + at);
+        text_attributes->m_layer_index = 0;
+        if (model.AddManagedModelGeometryComponent(text->release(), text_attributes).IsEmpty()) return __LINE__;
+    }
+    return model.Write(path, 70) ? 0 : __LINE__;
+}
+
+// The owners of every slot in a model (nullptr where the model has none), by identity.
+std::vector<const ON_Object*> slot_owners(const ONX_Model& model) {
+    std::vector<const ON_Object*> out(goo_slots, nullptr);
+    for (const auto* layer : layers(model)) if (layer->Id() == slot_id(1)) out[2] = layer;
+    for (const auto* style : dimstyles(model)) if (style->Id() == slot_id(2)) out[3] = style;
+    for (const auto& row : rows(model)) {
+        const ON_UUID id = row.attributes->m_uuid;
+        if (id == slot_id(10)) { out[0] = row.geometry; out[1] = row.attributes; }
+        if (id == slot_id(14)) out[4] = row.geometry;
+        if (id == slot_id(15)) out[5] = row.geometry;
+        if (id == slot_id(16)) {
+            const auto* text = dynamic_cast<const ON_Annotation*>(row.geometry);
+            out[6] = text ? override_style(*text) : nullptr;
+        }
+    }
+    return out;
+}
+
+// The live document is a rhino3dm File3dm (the OTHER runtime) read from that file; the
+// mirror's native save goes to `native`. Every carried slot keeps its goo exactly: our
+// runtime's ON_UnknownUserData, the source's identity, payload, version 70 and order.
+extern "C" __attribute__((visibility("default"))) int nwm_test_slot_goo_transfer(PyObject* file, const char* native, int slot) {
+    try {
+    const auto& live = live_model(file);
+    const auto has = [slot](int s) { return slot < 0 || slot == s; };
+    const auto sources = slot_owners(live);
+    // The fixture reaches the state under test: foreign goo recorded as version 70 exactly
+    // where requested, and on no other slot.
+    for (int s = 0; s < goo_slots; ++s) {
+        if (s == 6 && !has(6)) { if (sources[6]) return __LINE__; continue; }
+        if (!sources[s]) return __LINE__;
+        if (has(s) && goo_version(*sources[s]) != 70) return __LINE__;
+        if (!has(s) && goo_version(*sources[s]) != 0) return __LINE__;
+    }
+    for (int s : {0, 1, 2}) if (userdata_order(*sources[s]) != (has(s) ? "SG" : "S")) return __LINE__;
+    if (has(6) && userdata_order(*sources[6]) != "SG") return __LINE__;
+    const auto doc = document_state(file);
+    const auto live_records = records(live, doc.get());
+    std::unique_ptr<ONX_Model> mirror;
+    try { mirror = build_model(live, *doc); }
+    catch (const std::exception& e) { std::fprintf(stderr, "slot goo build refused: %s\n", e.what()); return __LINE__; }
+    const std::string report = compare(live, *doc, *mirror);
+    if (!report.empty()) { std::fprintf(stderr, "slot goo compare: %s\n", report.c_str()); return __LINE__; }
+    const auto targets = slot_owners(*mirror);
+    for (int s = 0; s < goo_slots; ++s) {
+        if (!has(s)) continue;
+        if (!targets[s] || goo_version(*targets[s]) != 70) return __LINE__;
+        const ON_UserData* goo = nullptr;
+        for (auto* u = targets[s]->FirstUserData(); u; u = u->Next()) if (dynamic_cast<const ON_UnknownUserData*>(u)) goo = u;
+        if (!ON_UnknownUserData::Cast(goo)) return __LINE__;   // our runtime's goo, written by our writer
+    }
+    for (int s : {0, 1, 2}) if (userdata_order(*targets[s]) != (has(s) ? "SG" : "S")) return __LINE__;
+    if (has(6) && userdata_order(*targets[6]) != "SG") return __LINE__;
+    ON_wString kept;
+    if (!targets[0]->GetUserString(L"Goo curve key", kept) || text_of(kept) != "kept in order") return __LINE__;
+    if (!targets[1]->GetUserString(L"Goo attributes key", kept) || text_of(kept) != "kept in order") return __LINE__;
+    if (!targets[2]->GetUserString(L"Goo layer key", kept) || text_of(kept) != "kept in order") return __LINE__;
+    if (has(6) && (!targets[6]->GetUserString(L"Goo override key", kept) || text_of(kept) != "kept in order")) return __LINE__;
+    // the source is unchanged by the transfer
+    if (records(live, doc.get()) != live_records) return __LINE__;
+    for (int s = 0; s < goo_slots; ++s) if (has(s) && goo_version(*slot_owners(live)[s]) != 70) return __LINE__;
+    if (!uncarried_of(live).empty()) return __LINE__;
+    ON_wString log_text;
+    ON_TextLog log(log_text);
+    if (!mirror->Write(native, 8, &log)) return __LINE__;
+    return 0;
+    } catch (const std::exception& e) { std::fprintf(stderr, "slot goo transfer: %s\n", e.what()); return -1; }
+      catch (...) { return -2; }
+}
+
+// The goo headers a .3dm file holds for probe_goo's class: the file_format_ver each records
+// (WriteObjectUserData: class id, item id, copy count, xform, application id, goo flag, then
+// file_format_ver).
+std::vector<int> goo_header_versions(const char* path) {
+    Bytes bytes;
+    if (FILE* f = std::fopen(path, "rb")) {
+        unsigned char chunk[65536];
+        for (size_t n; (n = std::fread(chunk, 1, sizeof chunk, f)) > 0;) bytes.insert(bytes.end(), chunk, chunk + n);
+        std::fclose(f);
+    }
+    const ON_UUID cls = ON_UuidFromString("40000000-0000-0000-0000-0000000000a0");
+    std::vector<int> versions;
+    for (size_t at = 0; at + 16 + 185 <= bytes.size(); ++at) {
+        if (std::memcmp(bytes.data() + at, &cls, 16) != 0) continue;
+        int32_t version = 0;
+        std::memcpy(&version, bytes.data() + at + 16 + 16 + 4 + 128 + 16 + 1, 4);
+        versions.push_back(version);
+    }
+    return versions;
+}
+
+// Our runtime reads the mirror's native save and rhino3dm's own save of the live document:
+// record for record equal, and each file holds one goo header per goo-bearing slot (the
+// nested override style's goo included), every one recording version 70.
+extern "C" __attribute__((visibility("default"))) int nwm_test_slot_goo_files(const char* native, const char* encoded, int slot) {
+    try {
+    ONX_Model a, b;
+    if (!a.Read(native) || !b.Read(encoded)) return __LINE__;
+    const auto has = [slot](int s) { return slot < 0 || slot == s; };
+    for (const ONX_Model* model : {&a, &b}) {
+        const auto owners = slot_owners(*model);
+        // MEASURED: a read stamps goo with the reading archive's version, alike for both saves.
+        for (int s = 0; s < goo_slots; ++s) if (has(s) && (!owners[s] || goo_version(*owners[s]) != 80)) return __LINE__;
+    }
+    if (records(a) != records(b)) return __LINE__;
+    const std::vector<int> expected(slot < 0 ? goo_slots : 1, 70);
+    if (goo_header_versions(native) != expected || goo_header_versions(encoded) != expected) return __LINE__;
+    return 0;
+    } catch (const std::exception& e) { std::fprintf(stderr, "slot goo files: %s\n", e.what()); return -1; }
       catch (...) { return -2; }
 }
