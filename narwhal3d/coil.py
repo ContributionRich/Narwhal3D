@@ -57,18 +57,20 @@ def make_curve(start, end, radial, radius0, radius1, turns,
     return curve_from_plan(planned), planned[3]
 
 
-def plan_around_curve(spine_points, spine_tangents, spine_length, radial,
-                      radius0, radius1, turns, reverse=False, tolerance=0.01):
-    """Return (poles, knots, spans, deviation) for an AroundCurve coil from Rust."""
+def plan_around_curve(spine_order, spine_knots, spine_cvs, spine_rational, radial,
+                      radius0, radius1, turns_or_pitch, use_pitch=False,
+                      reverse=False, tolerance=0.01):
+    """Return (poles, knots, spans, deviation, spine_length, turns) from Rust."""
     from . import native_coil
     return native_coil.plan_around_curve(
-        spine_points, spine_tangents, spine_length, radial,
-        radius0, radius1, turns, reverse, tolerance)
+        spine_order, spine_knots, spine_cvs, spine_rational, radial,
+        radius0, radius1, turns_or_pitch, use_pitch, reverse, tolerance)
 
 
-def make_curve_around_curve(spine_points, spine_tangents, spine_length, radial,
-                            radius0, radius1, turns, reverse=False, tolerance=0.01):
+def make_curve_around_curve(spine_order, spine_knots, spine_cvs, spine_rational, radial,
+                            radius0, radius1, turns_or_pitch, use_pitch=False,
+                            reverse=False, tolerance=0.01):
     planned = plan_around_curve(
-        spine_points, spine_tangents, spine_length, radial,
-        radius0, radius1, turns, reverse, tolerance)
-    return curve_from_plan(planned), planned[3]
+        spine_order, spine_knots, spine_cvs, spine_rational, radial,
+        radius0, radius1, turns_or_pitch, use_pitch, reverse, tolerance)
+    return curve_from_plan(planned[:4]), planned[3], planned[4], planned[5]

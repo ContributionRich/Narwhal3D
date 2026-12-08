@@ -129,7 +129,7 @@ check(done and vertical is not None
 import math
 ctx = Ctx(cplane.WORLD_TOP)
 spine_arc = commands.r3.Arc(
-    commands.r3.Circle(commands.r3.Plane.WorldXY(), 10.0), math.pi
+    commands.r3.Circle(commands.r3.Point3d(0, 0, 0), 10.0), math.pi
 ).ToNurbsCurve()
 ctx.model.add_object(spine_arc, "SpineArc", 0)
 command = commands.SpiralCmd()
@@ -164,7 +164,13 @@ line_spine = commands.r3.LineCurve(
 ctx_p.model.add_object(line_spine, "SpineLine", 0)
 cmd_p = commands.SpiralCmd()
 cmd_p.begin(ctx_p)
-for line in ("AroundCurve", "Pitch=2", "ReverseTwist", "SpineLine", "1", "", "2"):
+for line in ("AroundCurve", "Pitch=2", "ReverseTwist", "SpineLine", "1"):
+    msg_p, done_p = cmd_p.feed(line, ctx_p)
+# Malformed radial pick after locking a radius must refuse explicitly, not silently swallow.
+bad_msg, bad_done = cmd_p.feed("1,notanumber", ctx_p)
+check(not bad_done and bad_msg and bad_msg.startswith("Spiral:"),
+      f"Spiral AroundCurve refuses malformed radial pick after locked radius ({bad_msg!r})")
+for line in ("", "2"):
     msg_p, done_p = cmd_p.feed(line, ctx_p)
 rev_spiral = ctx_p.made[0][1] if ctx_p.made else None
 check(done_p and rev_spiral is not None and "5 turns" in (msg_p or "")

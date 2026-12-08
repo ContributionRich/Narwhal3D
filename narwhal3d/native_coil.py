@@ -447,18 +447,22 @@ def _around_binding_for_library():
                     continue
                 fn = library.narwhal_pure_core_coil_around_curve_plan
                 fn.argtypes = [
-                    ctypes.POINTER(ctypes.c_double),
+                    ctypes.c_size_t,
                     ctypes.POINTER(ctypes.c_double),
                     ctypes.c_size_t,
-                    ctypes.c_double,
+                    ctypes.POINTER(ctypes.c_double),
+                    ctypes.c_size_t,
+                    ctypes.c_ubyte,
                     ctypes.POINTER(ctypes.c_double),
                     ctypes.c_double, ctypes.c_double, ctypes.c_double,
-                    ctypes.c_ubyte, ctypes.c_double,
+                    ctypes.c_ubyte, ctypes.c_ubyte, ctypes.c_double,
                     ctypes.POINTER(ctypes.c_double), ctypes.c_size_t,
                     ctypes.POINTER(ctypes.c_double), ctypes.c_size_t,
                     ctypes.POINTER(ctypes.c_uint64),
                     ctypes.POINTER(ctypes.c_uint64),
                     ctypes.POINTER(ctypes.c_uint64),
+                    ctypes.POINTER(ctypes.c_double),
+                    ctypes.POINTER(ctypes.c_double),
                     ctypes.POINTER(ctypes.c_double),
                     ctypes.POINTER(ctypes.c_uint32),
                 ]
@@ -471,59 +475,76 @@ def _around_binding_for_library():
         raise RuntimeError("required around-curve coil native library is missing or incompatible; rebuild pure_core or set NARWHAL_PURE_CORE")
 
 
-def plan_around_curve(spine_points, spine_tangents, spine_length, radial,
-                      radius0, radius1, turns, reverse, tolerance):
+def plan_around_curve(spine_order, spine_knots, spine_cvs, spine_rational, radial,
+                      radius0, radius1, turns_or_pitch, use_pitch, reverse, tolerance):
     """Required native planner for rotation-minimizing AroundCurve Helix/Spiral.
 
-    OURS: Rotation-minimizing (Bishop / double-reflection) moving frame computed
-    in Rust `native/pure_core/src/coil.rs` with zero Python math fallback.
+    OURS: Exact NURBS spine arc-length parameterization, adaptive rotation-minimizing
+    (Bishop / double-reflection) moving frame, and tolerance-qualified cubic NURBS
+    fitting all execute in Rust `native/pure_core/src/coil.rs` with zero Python math
+    fallback. Returns `(poles, knots, spans, deviation, spine_length, turns)`.
     """
     global _native_around_calls
     fn = _around_binding_for_library()
-    pts = [tuple(float(c) for c in p) for p in spine_points]
-    tans = [tuple(float(c) for c in t) for t in spine_tangents]
+    order = int(spine_order)
+    knots_arr = (spine_knots if isinstance(spine_knots, array.array) and spine_knots.typecode == "d"
+                 else array.array("d", (float(v) for v in spine_knots)))
+    cvs_arr = (spine_cvs if isinstance(spine_cvs, array.array) and spine_cvs.typecode == "d"
+               else array.array("d", (float(v) for v in spine_cvs)))
     radial = tuple(float(c) for c in radial)
-    if (len(pts) < 2 or len(pts) != len(tans)
-            or any(len(p) != 3 for p in pts)
-            or any(len(t) != 3 for t in tans)
-            or len(radial) != 3):
-        raise ValueError("around-curve spine requires at least two 3D points/tangents and a 3D radial direction")
-    sample_count = len(pts)
-    spine_length = float(spine_length)
+    if len(radial) != 3 or len(cvs_arr) % 4 != 0 or len(cvs_arr) < 8 or not knots_arr:
+        raise ValueError("around-curve spine requires a valid openNURBS record and 3D radial direction")
+    cv_count = len(cvs_arr) // 4
+    knot_count = len(knots_arr)
     radius0, radius1 = float(radius0), float(radius1)
-    turns, tolerance = float(turns), float(tolerance)
-    flat_pts = array.array("d", (c for p in pts for c in p))
-    flat_tans = array.array("d", (c for t in tans for c in t))
+    turns_or_pitch = float(turns_or_pitch)
+    tolerance = float(tolerance)
+    sk_view = (ctypes.c_double * knot_count).from_buffer(knots_arr)
+    scv_view = (ctypes.c_double * len(cvs_arr)).from_buffer(cvs_arr)
     radial_arr = array.array("d", radial)
-    pts_view = (ctypes.c_double * len(flat_pts)).from_buffer(flat_pts)
-    tans_view = (ctypes.c_double * len(flat_tans)).from_buffer(flat_tans)
     rad_view = (ctypes.c_double * 3).from_buffer(radial_arr)
-    if math.isfinite(turns) and 0.0 < turns <= _MAX_TURNS:
-        maximum_spans = max(16, math.ceil(turns * _MAX_SPANS_PER_TURN))
+    if not use_pitch and math.isfinite(turns_or_pitch) and 0.0 < turns_or_pitch <= _MAX_TURNS:
+        maximum_spans = max(16, math.ceil(turns_or_pitch * _MAX_SPANS_PER_TURN))
     else:
-        maximum_spans = 16
+        maximum_spans = 1024
     pole_capacity = 3 * (3 * maximum_spans + 1)
     knot_capacity = 3 * maximum_spans + 3
-    poles = array.array("d", [0.0]) * pole_capacity
-    knots = array.array("d", [0.0]) * knot_capacity
-    pole_view = (ctypes.c_double * pole_capacity).from_buffer(poles)
-    knot_view = (ctypes.c_double * knot_capacity).from_buffer(knots)
-    pole_count = ctypes.c_uint64(0)
-    knot_count = ctypes.c_uint64(0)
-    span_count = ctypes.c_uint64(0)
-    deviation = ctypes.c_double(0.0)
-    reason = ctypes.c_uint32(0)
-    try:
-        code = fn(
-            pts_view, tans_view, sample_count, spine_length, rad_view,
-            radius0, radius1, turns, int(bool(reverse)), tolerance,
-            pole_view, pole_capacity, knot_view, knot_capacity,
-            ctypes.byref(pole_count), ctypes.byref(knot_count),
-            ctypes.byref(span_count), ctypes.byref(deviation),
-            ctypes.byref(reason),
+
+    def _invoke(p_cap, k_cap):
+        poles_buf = array.array("d", [0.0]) * p_cap
+        knots_buf = array.array("d", [0.0]) * k_cap
+        pole_view = (ctypes.c_double * p_cap).from_buffer(poles_buf)
+        knot_view = (ctypes.c_double * k_cap).from_buffer(knots_buf)
+        p_count = ctypes.c_uint64(0)
+        k_count = ctypes.c_uint64(0)
+        s_count = ctypes.c_uint64(0)
+        dev = ctypes.c_double(0.0)
+        s_len = ctypes.c_double(0.0)
+        out_t = ctypes.c_double(0.0)
+        rsn = ctypes.c_uint32(0)
+        try:
+            rc = fn(
+                order, sk_view, knot_count, scv_view, cv_count, int(bool(spine_rational)),
+                rad_view, radius0, radius1, turns_or_pitch, int(bool(use_pitch)),
+                int(bool(reverse)), tolerance,
+                pole_view, p_cap, knot_view, k_cap,
+                ctypes.byref(p_count), ctypes.byref(k_count), ctypes.byref(s_count),
+                ctypes.byref(dev), ctypes.byref(s_len), ctypes.byref(out_t),
+                ctypes.byref(rsn),
+            )
+        except (ctypes.ArgumentError, OSError) as exc:
+            raise RuntimeError("required around-curve coil native invocation failed") from exc
+        return rc, poles_buf, knots_buf, p_count, k_count, s_count, dev, s_len, out_t, rsn
+
+    code, poles, knots, pole_count, knot_count_out, span_count, deviation, spine_len, out_turns, reason = (
+        _invoke(pole_capacity, knot_capacity)
+    )
+    if code == -3 and int(pole_count.value) > 0 and int(knot_count_out.value) > 0:
+        pole_capacity = int(pole_count.value)
+        knot_capacity = int(knot_count_out.value)
+        code, poles, knots, pole_count, knot_count_out, span_count, deviation, spine_len, out_turns, reason = (
+            _invoke(pole_capacity, knot_capacity)
         )
-    except (ctypes.ArgumentError, OSError) as exc:
-        raise RuntimeError("required around-curve coil native invocation failed") from exc
     errors = {
         1: "around-curve coil parameters must be finite; radii, turns and tolerance must be positive",
         2: "spine curve is degenerate or has zero length",
@@ -536,15 +557,19 @@ def plan_around_curve(spine_points, spine_tangents, spine_length, radial,
             raise RuntimeError("required around-curve coil native planner returned an invalid reason")
         raise ValueError(errors[reason.value])
     npoles = int(pole_count.value)
-    nknots = int(knot_count.value)
+    nknots = int(knot_count_out.value)
     nspans = int(span_count.value)
     achieved = float(deviation.value)
+    resolved_len = float(spine_len.value)
+    resolved_turns = float(out_turns.value)
     if (code != 0 or reason.value != 0
             or npoles > pole_capacity or nknots > knot_capacity
             or npoles < 12 or npoles % 3
             or nknots != npoles // 3 + 2 or nspans < 1
             or npoles != 3 * (3 * nspans + 1)
             or not math.isfinite(achieved) or not 0.0 <= achieved <= tolerance
+            or not math.isfinite(resolved_len) or resolved_len <= 0.0
+            or not math.isfinite(resolved_turns) or resolved_turns <= 0.0
             or any(not math.isfinite(value) for value in poles[:npoles])
             or any(not math.isfinite(value) for value in knots[:nknots])):
         raise RuntimeError("required around-curve coil native planner returned an invalid plan")
@@ -554,7 +579,7 @@ def plan_around_curve(spine_points, spine_tangents, spine_length, radial,
             or used_knots[-3:] != (1.0, 1.0, 1.0)):
         raise RuntimeError("required around-curve coil native planner returned an invalid plan")
     _native_around_calls += 1
-    return tuple(poles[:npoles]), used_knots, nspans, achieved
+    return tuple(poles[:npoles]), used_knots, nspans, achieved, resolved_len, resolved_turns
 
 
 def _reset_for_tests():

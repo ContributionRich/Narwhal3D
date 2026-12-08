@@ -8,7 +8,28 @@ const ERR_SIZE: i32 = -3;
 const ERR_TOLERANCE: i32 = -4;
 const MAX_TURNS: f64 = 1_000.0;
 const MAX_SPANS_PER_TURN: usize = 96;
-const MAX_SPINE_SAMPLES: usize = 16_384;
+const MAX_SPINE_CVS: usize = 1 << 20;
+const MAX_RMF_SEGMENTS: usize = 4_096;
+const SPINE_CV_STRIDE: usize = 4;
+
+// Positive-half Gauss-Legendre quadrature nodes and weights on [-1, 1].
+const GL8_HALF: [(f64, f64); 4] = [
+    (0.960_289_856_497_536_3, 0.101_228_536_290_376_79),
+    (0.796_666_477_413_626_8, 0.222_381_034_453_374_45),
+    (0.525_532_409_916_329, 0.313_706_645_877_887_4),
+    (0.183_434_642_495_649_78, 0.362_683_783_378_362),
+];
+
+const GL16_HALF: [(f64, f64); 8] = [
+    (0.989_400_934_991_649_9, 0.027_152_459_411_754_058),
+    (0.944_575_023_073_232_6, 0.062_253_523_938_647_776),
+    (0.865_631_202_387_831_8, 0.095_158_511_682_492_9),
+    (0.755_404_408_355_003, 0.124_628_971_255_533_95),
+    (0.617_876_244_402_643_8, 0.149_595_988_816_576_82),
+    (0.458_016_777_657_227_37, 0.169_156_519_395_002_56),
+    (0.281_603_550_779_258_9, 0.182_603_415_044_923_6),
+    (0.095_012_509_837_637_44, 0.189_450_610_455_068_47),
+];
 
 #[derive(Clone, Copy)]
 struct V3([f64; 3]);
@@ -669,110 +690,339 @@ fn transport_frame(p0: V3, t0: V3, r0: V3, p1: V3, t1: V3) -> Option<(V3, V3)> {
     Some((r_ortho, s_ortho))
 }
 
-struct AroundCurveCoil {
-    points: Vec<V3>,
-    tangents: Vec<V3>,
+struct NurbsSpine<'a> {
+    curve: crate::nearest::Nurbs<'a>,
+    t0: f64,
+    t1: f64,
+    cuts: Vec<f64>,
+    cum: Vec<f64>,
+    total: f64,
+}
+
+impl<'a> NurbsSpine<'a> {
+    fn new(curve: crate::nearest::Nurbs<'a>) -> Result<Self, AroundCurveReason> {
+        let (t0, t1) = curve.domain();
+        if !t0.is_finite() || !t1.is_finite() || t1 <= t0 {
+            return Err(AroundCurveReason::SpineDegenerate);
+        }
+        let span = t1 - t0;
+        let grain = span.abs() * 1.0e-12;
+        let (_, knots) = curve.degree_and_knots();
+        let mut raw_cuts = Vec::with_capacity(knots.len() + 2);
+        raw_cuts.push(t0);
+        for &k in knots {
+            if k > t0 + grain && k < t1 - grain {
+                raw_cuts.push(k);
+            }
+        }
+        raw_cuts.push(t1);
+        raw_cuts.sort_by(f64::total_cmp);
+        let mut cuts = Vec::with_capacity(raw_cuts.len());
+        cuts.push(raw_cuts[0]);
+        for &v in &raw_cuts[1..] {
+            if v - *cuts.last().unwrap() > grain {
+                cuts.push(v);
+            }
+        }
+        if cuts.len() < 2 {
+            cuts = vec![t0, t1];
+        } else {
+            *cuts.last_mut().unwrap() = t1;
+        }
+
+        let mut cum = Vec::with_capacity(cuts.len());
+        cum.push(0.0);
+        let mut total = 0.0_f64;
+        for pair in cuts.windows(2) {
+            let ds = Self::gauss16(&curve, pair[0], pair[1])
+                .ok_or(AroundCurveReason::SpineDegenerate)?;
+            total += ds;
+            if !total.is_finite() {
+                return Err(AroundCurveReason::Arithmetic);
+            }
+            cum.push(total);
+        }
+        if !total.is_finite() || total <= 1.0e-12 {
+            return Err(AroundCurveReason::SpineDegenerate);
+        }
+        Ok(Self {
+            curve,
+            t0,
+            t1,
+            cuts,
+            cum,
+            total,
+        })
+    }
+
+    fn speed(curve: &crate::nearest::Nurbs<'_>, t: f64) -> Option<f64> {
+        let [_, d] = curve.point_and_tangent(t);
+        let s = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        s.is_finite().then_some(s)
+    }
+
+    fn gauss8(curve: &crate::nearest::Nurbs<'_>, lo: f64, hi: f64) -> Option<f64> {
+        let half = 0.5 * (hi - lo);
+        if half <= 0.0 {
+            return Some(0.0);
+        }
+        let mid = 0.5 * (hi + lo);
+        let mut acc = 0.0;
+        for &(x, w) in &GL8_HALF {
+            let sp = Self::speed(curve, mid + half * x)?;
+            let sm = Self::speed(curve, mid - half * x)?;
+            acc += w * (sp + sm);
+        }
+        let val = half * acc;
+        val.is_finite().then_some(val)
+    }
+
+    fn gauss16(curve: &crate::nearest::Nurbs<'_>, lo: f64, hi: f64) -> Option<f64> {
+        let half = 0.5 * (hi - lo);
+        if half <= 0.0 {
+            return Some(0.0);
+        }
+        let mid = 0.5 * (hi + lo);
+        let mut acc = 0.0;
+        for &(x, w) in &GL16_HALF {
+            let sp = Self::speed(curve, mid + half * x)?;
+            let sm = Self::speed(curve, mid - half * x)?;
+            acc += w * (sp + sm);
+        }
+        let val = half * acc;
+        val.is_finite().then_some(val)
+    }
+
+    /// Exact arc length over `[lo, hi]`, splitting at any interior knot cuts.
+    fn length_interval(&self, lo: f64, hi: f64) -> Option<f64> {
+        if hi <= lo {
+            return Some(0.0);
+        }
+        let first_cut = self.cuts.partition_point(|&k| k <= lo);
+        let mut cur = lo;
+        let mut acc = 0.0;
+        let mut had_cut = false;
+        for &cut in &self.cuts[first_cut..] {
+            if cut >= hi {
+                break;
+            }
+            had_cut = true;
+            acc += Self::gauss16(&self.curve, cur, cut)?;
+            cur = cut;
+        }
+        acc += if had_cut {
+            Self::gauss16(&self.curve, cur, hi)?
+        } else {
+            Self::gauss8(&self.curve, cur, hi)?
+        };
+        acc.is_finite().then_some(acc)
+    }
+
+    /// Invert global arc length `s in [0, total]` to parameter `t in [t0, t1]`.
+    fn param_at_length(&self, s: f64) -> Result<f64, AroundCurveReason> {
+        if !s.is_finite() {
+            return Err(AroundCurveReason::Arithmetic);
+        }
+        if s <= 0.0 {
+            return Ok(self.t0);
+        }
+        if s >= self.total {
+            return Ok(self.t1);
+        }
+        let idx = self.cum.partition_point(|&c| c < s);
+        let span = idx.saturating_sub(1).min(self.cuts.len() - 2);
+        let mut lo = self.cuts[span];
+        let mut hi = self.cuts[span + 1];
+        let s_base = self.cum[span];
+        let span_len = (self.cum[span + 1] - s_base).max(1.0e-30);
+        let target = (s - s_base).clamp(0.0, span_len);
+        let tol = 1.0e-12 * self.total.max(1.0);
+        let mut t = lo + (hi - lo) * (target / span_len);
+        for _ in 0..60 {
+            let f = Self::gauss16(&self.curve, self.cuts[span], t)
+                .ok_or(AroundCurveReason::Arithmetic)?
+                - target;
+            if f.abs() <= tol || (hi - lo).abs() <= 1.0e-14 * (self.t1 - self.t0).max(1.0) {
+                break;
+            }
+            if f > 0.0 {
+                hi = t;
+            } else {
+                lo = t;
+            }
+            let spd = Self::speed(&self.curve, t).ok_or(AroundCurveReason::Arithmetic)?;
+            let next = if spd > 1.0e-12 {
+                t - f / spd
+            } else {
+                0.5 * (lo + hi)
+            };
+            t = if lo < next && next < hi {
+                next
+            } else {
+                0.5 * (lo + hi)
+            };
+        }
+        Ok(t.clamp(self.t0, self.t1))
+    }
+
+    /// Fast arc-length inversion inside a precomputed station bracket `[t_lo, t_hi]`.
+    fn param_in_bracket(
+        &self,
+        s: f64,
+        s_lo: f64,
+        s_hi: f64,
+        t_lo: f64,
+        t_hi: f64,
+    ) -> Result<f64, AroundCurveReason> {
+        if s <= s_lo || t_hi <= t_lo {
+            return Ok(t_lo);
+        }
+        if s >= s_hi {
+            return Ok(t_hi);
+        }
+        let target = s - s_lo;
+        let span_len = (s_hi - s_lo).max(1.0e-30);
+        let tol = 1.0e-12 * self.total.max(1.0);
+        let mut lo = t_lo;
+        let mut hi = t_hi;
+        let mut t = lo + (hi - lo) * (target / span_len);
+        for _ in 0..40 {
+            let f = self
+                .length_interval(t_lo, t)
+                .ok_or(AroundCurveReason::Arithmetic)?
+                - target;
+            if f.abs() <= tol || (hi - lo).abs() <= 1.0e-14 * (self.t1 - self.t0).max(1.0) {
+                break;
+            }
+            if f > 0.0 {
+                hi = t;
+            } else {
+                lo = t;
+            }
+            let spd = Self::speed(&self.curve, t).ok_or(AroundCurveReason::Arithmetic)?;
+            let next = if spd > 1.0e-12 {
+                t - f / spd
+            } else {
+                0.5 * (lo + hi)
+            };
+            t = if lo < next && next < hi {
+                next
+            } else {
+                0.5 * (lo + hi)
+            };
+        }
+        Ok(t.clamp(t_lo, t_hi))
+    }
+
+    fn eval_point_unit_tangent(&self, t: f64) -> Result<(V3, V3), AroundCurveReason> {
+        let [p_arr, d_arr] = self.curve.point_and_tangent(t);
+        if p_arr.iter().chain(d_arr.iter()).any(|v| !v.is_finite()) {
+            return Err(AroundCurveReason::Arithmetic);
+        }
+        let tan = V3(d_arr).unit().ok_or(AroundCurveReason::SpineDegenerate)?;
+        Ok((V3(p_arr), tan))
+    }
+}
+
+struct AroundCurveCoil<'a> {
+    spine: NurbsSpine<'a>,
+    station_t: Vec<f64>,
+    station_p: Vec<V3>,
+    station_tan: Vec<V3>,
     frames_r: Vec<V3>,
     frames_s: Vec<V3>,
-    spine_length: f64,
     radius0: f64,
     radius1: f64,
     theta_total: f64,
 }
 
-impl AroundCurveCoil {
-    fn hermite_second_deriv(&self, seg: usize, tau: f64) -> V3 {
-        let n_seg = (self.points.len() - 1) as f64;
-        let ds = self.spine_length / n_seg;
-        let p0 = self.points[seg];
-        let p1 = self.points[seg + 1];
-        let m0 = self.tangents[seg].scale(ds);
-        let m1 = self.tangents[seg + 1].scale(ds);
-        let h00_dd = 12.0 * tau - 6.0;
-        let h10_dd = 6.0 * tau - 4.0;
-        let h01_dd = -12.0 * tau + 6.0;
-        let h11_dd = 6.0 * tau - 2.0;
-        let p_tt = p0
-            .scale(h00_dd)
-            .add(m0.scale(h10_dd))
-            .add(p1.scale(h01_dd))
-            .add(m1.scale(h11_dd));
-        p_tt.scale(n_seg * n_seg)
+impl<'a> AroundCurveCoil<'a> {
+    fn eval_exact_spine_and_frame(
+        &self,
+        u: f64,
+    ) -> Result<(f64, V3, V3, V3, V3), AroundCurveReason> {
+        let n_seg_usize = self.station_t.len() - 1;
+        let n_seg = n_seg_usize as f64;
+        let u_clamped = u.clamp(0.0, 1.0);
+        let scaled = (u_clamped * n_seg).clamp(0.0, n_seg);
+        let seg = (scaled.floor() as usize).min(n_seg_usize - 1);
+        let tau = (scaled - seg as f64).clamp(0.0, 1.0);
+        if tau <= 1.0e-14 {
+            return Ok((
+                self.station_t[seg],
+                self.station_p[seg],
+                self.station_tan[seg],
+                self.frames_r[seg],
+                self.frames_s[seg],
+            ));
+        }
+        if tau >= 1.0 - 1.0e-14 {
+            return Ok((
+                self.station_t[seg + 1],
+                self.station_p[seg + 1],
+                self.station_tan[seg + 1],
+                self.frames_r[seg + 1],
+                self.frames_s[seg + 1],
+            ));
+        }
+        let s_lo = self.spine.total * seg as f64 / n_seg;
+        let s_hi = self.spine.total * (seg + 1) as f64 / n_seg;
+        let s_target = u_clamped * self.spine.total;
+        let t = self.spine.param_in_bracket(
+            s_target,
+            s_lo,
+            s_hi,
+            self.station_t[seg],
+            self.station_t[seg + 1],
+        )?;
+        let (spine_p, tangent) = self.spine.eval_point_unit_tangent(t)?;
+        let (r, s) = transport_frame(
+            self.station_p[seg],
+            self.station_tan[seg],
+            self.frames_r[seg],
+            spine_p,
+            tangent,
+        )
+        .ok_or(AroundCurveReason::FrameDegenerate)?;
+        Ok((t, spine_p, tangent, r, s))
+    }
+
+    fn point_only(&self, u: f64) -> Result<V3, AroundCurveReason> {
+        let (_t, spine_p, _tangent, r, s) = self.eval_exact_spine_and_frame(u)?;
+        let u_clamped = u.clamp(0.0, 1.0);
+        let theta = self.theta_total * u_clamped;
+        let (sin_t, cos_t) = theta.sin_cos();
+        let radius = self.radius0 + (self.radius1 - self.radius0) * u_clamped;
+        let e_rad = r.scale(cos_t).add(s.scale(sin_t));
+        let q = spine_p.add(e_rad.scale(radius));
+        if q.0.iter().any(|v| !v.is_finite()) {
+            return Err(AroundCurveReason::Arithmetic);
+        }
+        Ok(q)
     }
 
     fn point_derivative(&self, u: f64) -> Result<(V3, V3), AroundCurveReason> {
-        let n_seg_usize = self.points.len() - 1;
-        let n_seg = n_seg_usize as f64;
-        let ds = self.spine_length / n_seg;
-        let scaled = (u * n_seg).clamp(0.0, n_seg);
-        let seg = (scaled.floor() as usize).min(n_seg_usize - 1);
-        let tau = (scaled - seg as f64).clamp(0.0, 1.0);
-
-        let p0 = self.points[seg];
-        let p1 = self.points[seg + 1];
-        let t0 = self.tangents[seg];
-        let t1 = self.tangents[seg + 1];
-        let m0 = t0.scale(ds);
-        let m1 = t1.scale(ds);
-
-        let tau2 = tau * tau;
-        let tau3 = tau2 * tau;
-        let h00 = 2.0 * tau3 - 3.0 * tau2 + 1.0;
-        let h10 = tau3 - 2.0 * tau2 + tau;
-        let h01 = -2.0 * tau3 + 3.0 * tau2;
-        let h11 = tau3 - tau2;
-        let spine_p = p0
-            .scale(h00)
-            .add(m0.scale(h10))
-            .add(p1.scale(h01))
-            .add(m1.scale(h11));
-
-        let h00_d = 6.0 * tau2 - 6.0 * tau;
-        let h10_d = 3.0 * tau2 - 4.0 * tau + 1.0;
-        let h01_d = -6.0 * tau2 + 6.0 * tau;
-        let h11_d = 3.0 * tau2 - 2.0 * tau;
-        let spine_dp = p0
-            .scale(h00_d)
-            .add(m0.scale(h10_d))
-            .add(p1.scale(h01_d))
-            .add(m1.scale(h11_d))
-            .scale(n_seg);
-
-        let speed = spine_dp.norm();
+        let (t, spine_p, tangent, r, s) = self.eval_exact_spine_and_frame(u)?;
+        let [_, d1_arr, d2_arr] = self.spine.curve.derivatives(t);
+        if d1_arr.iter().chain(d2_arr.iter()).any(|v| !v.is_finite()) {
+            return Err(AroundCurveReason::Arithmetic);
+        }
+        let speed = V3(d1_arr).norm();
         if !speed.is_finite() || speed <= 1.0e-12 {
             return Err(AroundCurveReason::SpineDegenerate);
         }
-        let tangent = if tau == 0.0 {
-            t0
-        } else if tau == 1.0 {
-            t1
-        } else {
-            spine_dp.scale(1.0 / speed)
-        };
+        let c2 = V3(d2_arr);
+        // Exact tangent derivative w.r.t. normalized arc-length parameter u:
+        // dT/dt = (C'' - T (C'' . T)) / |C'|, and dt/du = L / |C'|.
+        let t_prime = c2
+            .sub(tangent.scale(c2.dot(tangent)))
+            .scale(self.spine.total / (speed * speed));
+        let spine_dp = tangent.scale(self.spine.total);
 
-        let spine_ddp = if tau == 0.0 && seg > 0 {
-            self.hermite_second_deriv(seg - 1, 1.0)
-                .add(self.hermite_second_deriv(seg, 0.0))
-                .scale(0.5)
-        } else {
-            self.hermite_second_deriv(seg, tau)
-        };
-        let t_prime = spine_ddp
-            .sub(tangent.scale(spine_ddp.dot(tangent)))
-            .scale(1.0 / speed);
-
-        let (r, s) = if tau == 0.0 {
-            (self.frames_r[seg], self.frames_s[seg])
-        } else if tau == 1.0 {
-            (self.frames_r[seg + 1], self.frames_s[seg + 1])
-        } else {
-            transport_frame(p0, t0, self.frames_r[seg], spine_p, tangent)
-                .ok_or(AroundCurveReason::FrameDegenerate)?
-        };
-
-        let theta = self.theta_total * u;
+        let u_clamped = u.clamp(0.0, 1.0);
+        let theta = self.theta_total * u_clamped;
         let (sin_t, cos_t) = theta.sin_cos();
-        let radius = self.radius0 + (self.radius1 - self.radius0) * u;
+        let radius = self.radius0 + (self.radius1 - self.radius0) * u_clamped;
         let dr = self.radius1 - self.radius0;
         let e_rad = r.scale(cos_t).add(s.scale(sin_t));
         let e_tan = r.scale(-sin_t).add(s.scale(cos_t));
@@ -791,78 +1041,81 @@ impl AroundCurveCoil {
     }
 }
 
+struct AroundCurvePlan {
+    plan: Plan,
+    spine_length: f64,
+    turns: f64,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn around_curve_plan(
-    spine_points: &[f64],
-    spine_tangents: &[f64],
-    sample_count: usize,
-    spine_length: f64,
+    spine_order: usize,
+    spine_knots: &[f64],
+    spine_cvs: &[f64],
+    spine_rational: bool,
     radial: [f64; 3],
     radius0: f64,
     radius1: f64,
-    turns: f64,
+    turns_or_pitch: f64,
+    use_pitch: bool,
     reverse: bool,
     tolerance: f64,
-) -> Result<Plan, AroundCurveReason> {
-    if !(2..=MAX_SPINE_SAMPLES).contains(&sample_count)
-        || spine_points.len() != sample_count * 3
-        || spine_tangents.len() != sample_count * 3
-    {
-        return Err(AroundCurveReason::Parameters);
-    }
-    if spine_points
+) -> Result<AroundCurvePlan, AroundCurveReason> {
+    if spine_knots
         .iter()
-        .chain(spine_tangents.iter())
+        .chain(spine_cvs.iter())
         .chain(radial.iter())
-        .any(|value| !value.is_finite())
-        || !spine_length.is_finite()
+        .any(|v| !v.is_finite())
         || !radius0.is_finite()
         || !radius1.is_finite()
-        || !turns.is_finite()
+        || !turns_or_pitch.is_finite()
         || !tolerance.is_finite()
         || radius0 <= 0.0
         || radius1 <= 0.0
-        || turns <= 0.0
-        || turns > MAX_TURNS
+        || turns_or_pitch <= 0.0
         || tolerance <= 0.0
     {
         return Err(AroundCurveReason::Parameters);
     }
-    if spine_length <= 1.0e-12 {
-        return Err(AroundCurveReason::SpineDegenerate);
+
+    let nurbs = crate::nearest::Nurbs::new(spine_order, spine_knots, spine_cvs, spine_rational)
+        .ok_or(AroundCurveReason::SpineDegenerate)?;
+    let spine = NurbsSpine::new(nurbs)?;
+
+    let turns = if use_pitch {
+        spine.total / turns_or_pitch
+    } else {
+        turns_or_pitch
+    };
+    if !turns.is_finite() || turns <= 0.0 || turns > MAX_TURNS {
+        return Err(AroundCurveReason::Parameters);
     }
 
-    let mut points = Vec::with_capacity(sample_count);
-    let mut tangents = Vec::with_capacity(sample_count);
-    for i in 0..sample_count {
-        let p = V3([
-            spine_points[3 * i],
-            spine_points[3 * i + 1],
-            spine_points[3 * i + 2],
-        ]);
-        let t_raw = V3([
-            spine_tangents[3 * i],
-            spine_tangents[3 * i + 1],
-            spine_tangents[3 * i + 2],
-        ]);
-        let t = t_raw.unit().ok_or(AroundCurveReason::SpineDegenerate)?;
-        points.push(p);
-        tangents.push(t);
+    // Build initial uniform arc-length RMF stations in Rust.
+    let knot_spans = spine.cuts.len().saturating_sub(1).max(1);
+    let mut n_seg = 64usize
+        .max(knot_spans.saturating_mul(16))
+        .max((turns * 24.0).ceil() as usize)
+        .min(2048);
+
+    let mut station_t = Vec::with_capacity(n_seg + 1);
+    let mut station_p = Vec::with_capacity(n_seg + 1);
+    let mut station_tan = Vec::with_capacity(n_seg + 1);
+    for i in 0..=n_seg {
+        let t = if i == 0 {
+            spine.t0
+        } else if i == n_seg {
+            spine.t1
+        } else {
+            spine.param_at_length(spine.total * i as f64 / n_seg as f64)?
+        };
+        let (p, tan) = spine.eval_point_unit_tangent(t)?;
+        station_t.push(t);
+        station_p.push(p);
+        station_tan.push(tan);
     }
 
-    let mut chord_sum = 0.0_f64;
-    for i in 0..sample_count - 1 {
-        let d = points[i].distance(points[i + 1]);
-        if !d.is_finite() {
-            return Err(AroundCurveReason::Arithmetic);
-        }
-        chord_sum += d;
-    }
-    if !chord_sum.is_finite() || chord_sum <= 1.0e-12 {
-        return Err(AroundCurveReason::SpineDegenerate);
-    }
-
-    let t0 = tangents[0];
+    let t0 = station_tan[0];
     let radial_v = V3(radial);
     let r0 = radial_v
         .sub(t0.scale(radial_v.dot(t0)))
@@ -873,30 +1126,95 @@ fn around_curve_plan(
         .unit()
         .ok_or(AroundCurveReason::FrameDegenerate)?;
 
-    let mut frames_r = Vec::with_capacity(sample_count);
-    let mut frames_s = Vec::with_capacity(sample_count);
-    frames_r.push(r0);
-    frames_s.push(s0);
-    for i in 0..sample_count - 1 {
-        let (r_next, s_next) = transport_frame(
-            points[i],
-            tangents[i],
-            frames_r[i],
-            points[i + 1],
-            tangents[i + 1],
-        )
-        .ok_or(AroundCurveReason::FrameDegenerate)?;
-        frames_r.push(r_next);
-        frames_s.push(s_next);
+    let transport_all =
+        |pts: &[V3], tans: &[V3]| -> Result<(Vec<V3>, Vec<V3>), AroundCurveReason> {
+            let mut fr = Vec::with_capacity(pts.len());
+            let mut fs = Vec::with_capacity(pts.len());
+            fr.push(r0);
+            fs.push(s0);
+            for i in 0..pts.len() - 1 {
+                let (rn, sn) = transport_frame(pts[i], tans[i], fr[i], pts[i + 1], tans[i + 1])
+                    .ok_or(AroundCurveReason::FrameDegenerate)?;
+                fr.push(rn);
+                fs.push(sn);
+            }
+            Ok((fr, fs))
+        };
+
+    let (mut frames_r, mut frames_s) = transport_all(&station_p, &station_tan)?;
+
+    // Adaptively refine the RMF station table in Rust until the double-reflection
+    // frame discretization error scaled by max radius is well below tolerance.
+    let max_radius = radius0.max(radius1);
+    let rmf_target = tolerance * 0.05;
+    while n_seg < MAX_RMF_SEGMENTS {
+        let mut mid_t = Vec::with_capacity(n_seg);
+        let mut mid_p = Vec::with_capacity(n_seg);
+        let mut mid_tan = Vec::with_capacity(n_seg);
+        let mut max_rmf_err = 0.0_f64;
+        for i in 0..n_seg {
+            let s_lo = spine.total * i as f64 / n_seg as f64;
+            let s_hi = spine.total * (i + 1) as f64 / n_seg as f64;
+            let s_mid = 0.5 * (s_lo + s_hi);
+            let tm = spine.param_in_bracket(s_mid, s_lo, s_hi, station_t[i], station_t[i + 1])?;
+            let (pm, tanm) = spine.eval_point_unit_tangent(tm)?;
+            let (r_mid, _) = transport_frame(station_p[i], station_tan[i], frames_r[i], pm, tanm)
+                .ok_or(AroundCurveReason::FrameDegenerate)?;
+            let (r_refined, _) =
+                transport_frame(pm, tanm, r_mid, station_p[i + 1], station_tan[i + 1])
+                    .ok_or(AroundCurveReason::FrameDegenerate)?;
+            let err = r_refined.distance(frames_r[i + 1]) * max_radius;
+            if !err.is_finite() {
+                return Err(AroundCurveReason::Arithmetic);
+            }
+            if err > max_rmf_err {
+                max_rmf_err = err;
+            }
+            mid_t.push(tm);
+            mid_p.push(pm);
+            mid_tan.push(tanm);
+        }
+        if max_rmf_err <= rmf_target {
+            break;
+        }
+        let mut next_t = Vec::with_capacity(2 * n_seg + 1);
+        let mut next_p = Vec::with_capacity(2 * n_seg + 1);
+        let mut next_tan = Vec::with_capacity(2 * n_seg + 1);
+        for i in 0..n_seg {
+            next_t.push(station_t[i]);
+            next_p.push(station_p[i]);
+            next_tan.push(station_tan[i]);
+            next_t.push(mid_t[i]);
+            next_p.push(mid_p[i]);
+            next_tan.push(mid_tan[i]);
+        }
+        next_t.push(*station_t.last().unwrap());
+        next_p.push(*station_p.last().unwrap());
+        next_tan.push(*station_tan.last().unwrap());
+        n_seg *= 2;
+        station_t = next_t;
+        station_p = next_p;
+        station_tan = next_tan;
+        let (fr, fs) = transport_all(&station_p, &station_tan)?;
+        frames_r = fr;
+        frames_s = fs;
     }
 
+    // Normalized arc-length fractions of interior spine knots so localized NURBS
+    // features are explicitly checked during deviation qualification.
+    let interior_knot_u: Vec<f64> = spine.cum[1..spine.cum.len() - 1]
+        .iter()
+        .map(|&c| (c / spine.total).clamp(0.0, 1.0))
+        .collect();
+    let spine_length = spine.total;
     let theta_total = if reverse { -TAU * turns } else { TAU * turns };
     let coil = AroundCurveCoil {
-        points,
-        tangents,
+        spine,
+        station_t,
+        station_p,
+        station_tan,
         frames_r,
         frames_s,
-        spine_length,
         radius0,
         radius1,
         theta_total,
@@ -926,33 +1244,27 @@ fn around_curve_plan(
             for sample in 1..16 {
                 let t = sample as f64 / 16.0;
                 let actual = bezier_point(control, t);
-                let expected = coil.point_derivative(u0 + h * t)?.0;
+                let expected = coil.point_only(u0 + h * t)?;
                 let err = actual.distance(expected);
                 if !err.is_finite() {
                     return Err(AroundCurveReason::Arithmetic);
                 }
                 max_deviation = max_deviation.max(err);
             }
-            // Also check every input spine station strictly inside (u0, u1) so a
-            // localized spine excursion between the 15 fixed samples cannot pass
-            // the tolerance check undetected.
-            let n_seg = (sample_count - 1) as f64;
-            let k_lo = (u0 * n_seg).floor() as usize + 1;
-            let k_hi = ((u1 * n_seg).ceil() as usize)
-                .saturating_sub(1)
-                .min(sample_count - 1);
-            for k in k_lo..=k_hi {
-                let uk = k as f64 / n_seg;
-                if uk > u0 && uk < u1 {
-                    let t = (uk - u0) / h;
-                    let actual = bezier_point(control, t);
-                    let expected = coil.point_derivative(uk)?.0;
-                    let err = actual.distance(expected);
-                    if !err.is_finite() {
-                        return Err(AroundCurveReason::Arithmetic);
-                    }
-                    max_deviation = max_deviation.max(err);
+            // Check every interior spine knot inside (u0, u1) against the true NURBS spine.
+            let k_start = interior_knot_u.partition_point(|&uk| uk <= u0);
+            for &uk in &interior_knot_u[k_start..] {
+                if uk >= u1 {
+                    break;
                 }
+                let t = (uk - u0) / h;
+                let actual = bezier_point(control, t);
+                let expected = coil.point_only(uk)?;
+                let err = actual.distance(expected);
+                if !err.is_finite() {
+                    return Err(AroundCurveReason::Arithmetic);
+                }
+                max_deviation = max_deviation.max(err);
             }
         }
         if max_deviation <= tolerance {
@@ -963,11 +1275,15 @@ fn around_curve_plan(
                 knots.extend([value; 3]);
             }
             knots.extend([1.0; 3]);
-            return Ok(Plan {
-                poles,
-                knots,
-                max_deviation,
-                spans,
+            return Ok(AroundCurvePlan {
+                plan: Plan {
+                    poles,
+                    knots,
+                    max_deviation,
+                    spans,
+                },
+                spine_length,
+                turns,
             });
         }
         if spans >= maximum {
@@ -989,14 +1305,16 @@ fn byte_ranges_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
 }
 
 /// Build one cubic C1 NURBS plan for a rotation-minimizing Helix or Spiral
-/// wound around a sampled spine curve.
+/// wound around an openNURBS spine curve `(order, knots, homogeneous cvs, rational)`.
 ///
 /// Output buffers may be uninitialized (`MaybeUninit`); this function never
 /// forms `&mut [T]` over uninitialized caller memory and validates all pointer
 /// spans and byte-range overlaps before any reads or writes. Pointer/overlap
-/// rejections (`ERR_NULL`) leave all caller buffers untouched; capacity
-/// (`ERR_SIZE`) and domain (`ERR_INPUT` / `ERR_TOLERANCE`) failures initialize
-/// all scalar outputs (`0` / `0.0` / reason).
+/// rejections (`ERR_NULL`) leave all caller buffers untouched. Domain failures
+/// (`ERR_INPUT` / `ERR_TOLERANCE`) initialize all scalar outputs (`0` / `0.0` /
+/// reason). Capacity failures (`ERR_SIZE`) initialize all scalar outputs with
+/// the required `out_poles` and `out_knots` capacities (`out_reason = 0`) without
+/// writing `poles` or `knots`.
 ///
 /// # Safety
 ///
@@ -1006,14 +1324,17 @@ fn byte_ranges_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_coil_around_curve_plan(
-    spine_points: *const f64,
-    spine_tangents: *const f64,
-    sample_count: usize,
-    spine_length: f64,
+    spine_order: usize,
+    spine_knots: *const f64,
+    spine_knot_count: usize,
+    spine_cvs: *const f64,
+    spine_cv_count: usize,
+    spine_rational: u8,
     radial: *const f64,
     radius0: f64,
     radius1: f64,
-    turns: f64,
+    turns_or_pitch: f64,
+    use_pitch: u8,
     reverse: u8,
     tolerance: f64,
     poles: *mut f64,
@@ -1024,6 +1345,8 @@ pub unsafe extern "C" fn narwhal_pure_core_coil_around_curve_plan(
     out_knots: *mut u64,
     out_spans: *mut u64,
     out_deviation: *mut f64,
+    out_spine_length: *mut f64,
+    out_turns: *mut f64,
     out_reason: *mut u32,
 ) -> i32 {
     // 1. Validate all scalar output pointers before any dereference.
@@ -1031,6 +1354,8 @@ pub unsafe extern "C" fn narwhal_pure_core_coil_around_curve_plan(
         || !crate::raw_span_is_valid(out_knots.cast_const(), 1)
         || !crate::raw_span_is_valid(out_spans.cast_const(), 1)
         || !crate::raw_span_is_valid(out_deviation.cast_const(), 1)
+        || !crate::raw_span_is_valid(out_spine_length.cast_const(), 1)
+        || !crate::raw_span_is_valid(out_turns.cast_const(), 1)
         || !crate::raw_span_is_valid(out_reason.cast_const(), 1)
     {
         return ERR_NULL;
@@ -1044,37 +1369,50 @@ pub unsafe extern "C" fn narwhal_pure_core_coil_around_curve_plan(
     }
 
     // 3. Validate input metadata.
-    let Some(spine_values) = sample_count.checked_mul(3) else {
+    let Some(cv_values) = spine_cv_count.checked_mul(SPINE_CV_STRIDE) else {
         return ERR_INPUT;
     };
-    if !crate::raw_span_is_valid(spine_points, spine_values)
-        || !crate::raw_span_is_valid(spine_tangents, spine_values)
+    if !crate::raw_span_is_valid(spine_knots, spine_knot_count)
+        || !crate::raw_span_is_valid(spine_cvs, cv_values)
         || !crate::raw_span_is_valid(radial, 3)
     {
         return ERR_NULL;
     }
 
     // 4. Reject any input/output or output/output byte-range overlap BEFORE reads/writes.
-    let (Some(r_pts), Some(r_tans), Some(r_rad)) = (
-        byte_range(spine_points, spine_values),
-        byte_range(spine_tangents, spine_values),
+    let (Some(r_sk), Some(r_scv), Some(r_rad)) = (
+        byte_range(spine_knots, spine_knot_count),
+        byte_range(spine_cvs, cv_values),
         byte_range(radial, 3),
     ) else {
         return ERR_NULL;
     };
-    let (Some(r_poles), Some(r_knots), Some(r_op), Some(r_ok), Some(r_os), Some(r_od), Some(r_or)) = (
+    let (
+        Some(r_poles),
+        Some(r_knots),
+        Some(r_op),
+        Some(r_ok),
+        Some(r_os),
+        Some(r_od),
+        Some(r_ol),
+        Some(r_ot),
+        Some(r_or),
+    ) = (
         byte_range(poles.cast_const(), pole_capacity),
         byte_range(knots.cast_const(), knot_capacity),
         byte_range(out_poles.cast_const(), 1),
         byte_range(out_knots.cast_const(), 1),
         byte_range(out_spans.cast_const(), 1),
         byte_range(out_deviation.cast_const(), 1),
+        byte_range(out_spine_length.cast_const(), 1),
+        byte_range(out_turns.cast_const(), 1),
         byte_range(out_reason.cast_const(), 1),
-    ) else {
+    )
+    else {
         return ERR_NULL;
     };
-    let inputs = [r_pts, r_tans, r_rad];
-    let outputs = [r_poles, r_knots, r_op, r_ok, r_os, r_od, r_or];
+    let inputs = [r_sk, r_scv, r_rad];
+    let outputs = [r_poles, r_knots, r_op, r_ok, r_os, r_od, r_ol, r_ot, r_or];
     for (i, &out_r) in outputs.iter().enumerate() {
         if out_r.0 == out_r.1 {
             continue;
@@ -1098,18 +1436,20 @@ pub unsafe extern "C" fn narwhal_pure_core_coil_around_curve_plan(
         std::ptr::write(out_knots, 0);
         std::ptr::write(out_spans, 0);
         std::ptr::write(out_deviation, 0.0);
+        std::ptr::write(out_spine_length, 0.0);
+        std::ptr::write(out_turns, 0.0);
         std::ptr::write(out_reason, 0);
     }
 
-    if reverse > 1 || !(2..=MAX_SPINE_SAMPLES).contains(&sample_count) {
+    if spine_rational > 1 || use_pitch > 1 || reverse > 1 || spine_cv_count > MAX_SPINE_CVS {
         unsafe { std::ptr::write(out_reason, AroundCurveReason::Parameters as u32) };
         return ERR_INPUT;
     }
 
-    let Some(pts_slice) = (unsafe { crate::checked_slice(spine_points, spine_values) }) else {
+    let Some(sk_slice) = (unsafe { crate::checked_slice(spine_knots, spine_knot_count) }) else {
         return ERR_NULL;
     };
-    let Some(tans_slice) = (unsafe { crate::checked_slice(spine_tangents, spine_values) }) else {
+    let Some(scv_slice) = (unsafe { crate::checked_slice(spine_cvs, cv_values) }) else {
         return ERR_NULL;
     };
     let Some(rad_slice) = (unsafe { crate::checked_slice(radial, 3) }) else {
@@ -1117,15 +1457,16 @@ pub unsafe extern "C" fn narwhal_pure_core_coil_around_curve_plan(
     };
     let radial_arr = [rad_slice[0], rad_slice[1], rad_slice[2]];
 
-    let plan = match around_curve_plan(
-        pts_slice,
-        tans_slice,
-        sample_count,
-        spine_length,
+    let result = match around_curve_plan(
+        spine_order,
+        sk_slice,
+        scv_slice,
+        spine_rational != 0,
         radial_arr,
         radius0,
         radius1,
-        turns,
+        turns_or_pitch,
+        use_pitch != 0,
         reverse != 0,
         tolerance,
     ) {
@@ -1136,10 +1477,20 @@ pub unsafe extern "C" fn narwhal_pure_core_coil_around_curve_plan(
         }
     };
 
+    let plan = &result.plan;
     let Some(pole_values) = plan.poles.len().checked_mul(3) else {
         return ERR_SIZE;
     };
     if pole_values > pole_capacity || plan.knots.len() > knot_capacity {
+        unsafe {
+            std::ptr::write(out_poles, pole_values as u64);
+            std::ptr::write(out_knots, plan.knots.len() as u64);
+            std::ptr::write(out_spans, plan.spans as u64);
+            std::ptr::write(out_deviation, plan.max_deviation);
+            std::ptr::write(out_spine_length, result.spine_length);
+            std::ptr::write(out_turns, result.turns);
+            std::ptr::write(out_reason, 0);
+        }
         return ERR_SIZE;
     }
 
@@ -1153,6 +1504,8 @@ pub unsafe extern "C" fn narwhal_pure_core_coil_around_curve_plan(
         std::ptr::write(out_knots, plan.knots.len() as u64);
         std::ptr::write(out_spans, plan.spans as u64);
         std::ptr::write(out_deviation, plan.max_deviation);
+        std::ptr::write(out_spine_length, result.spine_length);
+        std::ptr::write(out_turns, result.turns);
         std::ptr::write(out_reason, 0);
     }
     0
@@ -1456,32 +1809,132 @@ mod tests {
         );
     }
 
-    fn line_spine(n: usize, length: f64) -> (Vec<f64>, Vec<f64>) {
-        let mut pts = Vec::with_capacity(n * 3);
-        let mut tans = Vec::with_capacity(n * 3);
-        for i in 0..n {
-            let u = i as f64 / (n - 1) as f64;
-            pts.extend_from_slice(&[0.0, 0.0, length * u]);
-            tans.extend_from_slice(&[0.0, 0.0, 1.0]);
-        }
-        (pts, tans)
+    /// OpenNURBS line segment from `(0, 0, 0)` to `(0, 0, length)` (order 2, non-rational).
+    fn line_nurbs(length: f64) -> (usize, Vec<f64>, Vec<f64>, bool) {
+        let knots = vec![0.0, 1.0];
+        let cvs = vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, length, 1.0];
+        (2, knots, cvs, false)
     }
 
-    fn circle_arc_spine(n: usize, major_r: f64, sweep: f64) -> (Vec<f64>, Vec<f64>, f64) {
-        let mut pts = Vec::with_capacity(n * 3);
-        let mut tans = Vec::with_capacity(n * 3);
-        for i in 0..n {
-            let a = sweep * i as f64 / (n - 1) as f64;
-            let (s, c) = a.sin_cos();
-            pts.extend_from_slice(&[major_r * c, major_r * s, 0.0]);
-            tans.extend_from_slice(&[-s, c, 0.0]);
+    /// Exact rational quadratic NURBS semicircle of radius `r` in XY plane (`[0, pi]`).
+    fn semicircle_nurbs(r: f64) -> (usize, Vec<f64>, Vec<f64>, bool) {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        // Two 90-degree rational quadratic Bezier spans joined at knot 1.0 (openNURBS: 5 CVs, order 3 -> 6 knots).
+        let knots = vec![0.0, 0.0, 1.0, 1.0, 2.0, 2.0];
+        let cvs = vec![
+            r,
+            0.0,
+            0.0,
+            1.0, // P0 = (r, 0, 0)
+            r * w,
+            r * w,
+            0.0,
+            w, // P1 = (r, r, 0) * w
+            0.0,
+            r,
+            0.0,
+            1.0, // P2 = (0, r, 0)
+            -r * w,
+            r * w,
+            0.0,
+            w, // P3 = (-r, r, 0) * w
+            -r,
+            0.0,
+            0.0,
+            1.0, // P4 = (-r, 0, 0)
+        ];
+        (3, knots, cvs, true)
+    }
+
+    /// Exact rational quadratic NURBS full circle of radius `r` in XY plane (`[0, 2*pi]`).
+    fn full_circle_nurbs(r: f64) -> (usize, Vec<f64>, Vec<f64>, bool) {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        // Four 90-degree spans: 9 CVs, order 3 -> 10 knots.
+        let knots = vec![0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0];
+        let cvs = vec![
+            r,
+            0.0,
+            0.0,
+            1.0,
+            r * w,
+            r * w,
+            0.0,
+            w,
+            0.0,
+            r,
+            0.0,
+            1.0,
+            -r * w,
+            r * w,
+            0.0,
+            w,
+            -r,
+            0.0,
+            0.0,
+            1.0,
+            -r * w,
+            -r * w,
+            0.0,
+            w,
+            0.0,
+            -r,
+            0.0,
+            1.0,
+            r * w,
+            -r * w,
+            0.0,
+            w,
+            r,
+            0.0,
+            0.0,
+            1.0,
+        ];
+        (3, knots, cvs, true)
+    }
+
+    /// High-accuracy cubic C1 NURBS approximation of 3D circular helix
+    /// `C(phi) = (a cos phi, a sin phi, b phi)` for `phi in [0, phi_max]`.
+    fn helix_3d_nurbs(
+        a: f64,
+        b: f64,
+        phi_max: f64,
+        spans: usize,
+    ) -> (usize, Vec<f64>, Vec<f64>, bool) {
+        let h = phi_max / spans as f64;
+        let mut poles = Vec::with_capacity(3 * spans + 1);
+        for s in 0..spans {
+            let p0_phi = h * s as f64;
+            let p1_phi = h * (s + 1) as f64;
+            let (s0, c0) = p0_phi.sin_cos();
+            let (s1, c1) = p1_phi.sin_cos();
+            let q0 = V3([a * c0, a * s0, b * p0_phi]);
+            let d0 = V3([-a * s0, a * c0, b]);
+            let q1 = V3([a * c1, a * s1, b * p1_phi]);
+            let d1 = V3([-a * s1, a * c1, b]);
+            let ctrl = [q0, q0.add(d0.scale(h / 3.0)), q1.sub(d1.scale(h / 3.0)), q1];
+            if s == 0 {
+                poles.extend(ctrl);
+            } else {
+                poles.extend_from_slice(&ctrl[1..]);
+            }
         }
-        (pts, tans, major_r * sweep)
+        let mut knots = Vec::with_capacity(3 * spans + 3);
+        knots.extend([0.0; 3]);
+        for boundary in 1..spans {
+            let v = boundary as f64 / spans as f64;
+            knots.extend([v; 3]);
+        }
+        knots.extend([1.0; 3]);
+        let mut cvs = Vec::with_capacity(poles.len() * 4);
+        for p in poles {
+            cvs.extend_from_slice(&[p.0[0], p.0[1], p.0[2], 1.0]);
+        }
+        (4, knots, cvs, false)
     }
 
     #[test]
     fn around_curve_straight_line_matches_axis_helix_and_spiral() {
-        let (pts, tans) = line_spine(33, 10.0);
+        let (order, knots, cvs, rat) = line_nurbs(10.0);
         let straight = plan(
             [0.0, 0.0, 0.0],
             [0.0, 0.0, 10.0],
@@ -1495,24 +1948,28 @@ mod tests {
         )
         .expect("straight helix");
         let around = around_curve_plan(
-            &pts,
-            &tans,
-            33,
-            10.0,
+            order,
+            &knots,
+            &cvs,
+            rat,
             [1.0, 0.0, 0.0],
             2.0,
             2.0,
             3.0,
             false,
+            false,
             0.001,
         )
         .expect("around line helix");
-        assert_eq!(around.poles.len(), 3 * around.spans + 1);
-        assert_eq!(around.knots.len(), around.poles.len() + 2);
-        assert!(around.max_deviation <= 0.001);
-        assert!(around.poles[0].distance(straight.poles[0]) < 1.0e-12);
+        assert!((around.spine_length - 10.0).abs() < 1.0e-12);
+        assert!((around.turns - 3.0).abs() < 1.0e-12);
+        assert_eq!(around.plan.poles.len(), 3 * around.plan.spans + 1);
+        assert_eq!(around.plan.knots.len(), around.plan.poles.len() + 2);
+        assert!(around.plan.max_deviation <= 0.001);
+        assert!(around.plan.poles[0].distance(straight.poles[0]) < 1.0e-12);
         assert!(
             around
+                .plan
                 .poles
                 .last()
                 .unwrap()
@@ -1520,37 +1977,63 @@ mod tests {
                 < 1.0e-10
         );
 
+        // Pitch mode derives turns = spine_length / pitch inside Rust
+        let pitch_res = around_curve_plan(
+            order,
+            &knots,
+            &cvs,
+            rat,
+            [1.0, 0.0, 0.0],
+            2.0,
+            2.0,
+            2.0,
+            true,
+            false,
+            0.001,
+        )
+        .expect("around line pitch mode");
+        assert!((pitch_res.turns - 5.0).abs() < 1.0e-12);
+
         // Variable-radius spiral + ReverseTwist
         let fwd = around_curve_plan(
-            &pts,
-            &tans,
-            33,
-            10.0,
+            order,
+            &knots,
+            &cvs,
+            rat,
             [1.0, 0.0, 0.0],
             1.0,
             3.0,
             2.0,
             false,
+            false,
             0.001,
         )
         .expect("around spiral fwd");
         let rev = around_curve_plan(
-            &pts,
-            &tans,
-            33,
-            10.0,
+            order,
+            &knots,
+            &cvs,
+            rat,
             [1.0, 0.0, 0.0],
             1.0,
             3.0,
             2.0,
+            false,
             true,
             0.001,
         )
         .expect("around spiral rev");
-        assert!(fwd.poles[0].distance(V3([1.0, 0.0, 0.0])) < 1.0e-12);
-        assert!(fwd.poles.last().unwrap().distance(V3([3.0, 0.0, 10.0])) < 1.0e-10);
-        assert!(fwd.poles[1].0[1] > 0.0);
-        assert!(rev.poles[1].0[1] < 0.0);
+        assert!(fwd.plan.poles[0].distance(V3([1.0, 0.0, 0.0])) < 1.0e-12);
+        assert!(
+            fwd.plan
+                .poles
+                .last()
+                .unwrap()
+                .distance(V3([3.0, 0.0, 10.0]))
+                < 1.0e-10
+        );
+        assert!(fwd.plan.poles[1].0[1] > 0.0);
+        assert!(rev.plan.poles[1].0[1] < 0.0);
     }
 
     #[test]
@@ -1559,25 +2042,28 @@ mod tests {
         // out-of-plane radial vector (+Z) parallel to +Z throughout the full loop.
         let major_r = 10.0;
         let minor_r = 1.5;
-        let (pts, tans, length) = circle_arc_spine(129, major_r, TAU);
+        let (order, knots, cvs, rat) = full_circle_nurbs(major_r);
         let result = around_curve_plan(
-            &pts,
-            &tans,
-            129,
-            length,
+            order,
+            &knots,
+            &cvs,
+            rat,
             [0.0, 0.0, 1.0],
             minor_r,
             minor_r,
             6.0,
             false,
+            false,
             0.001,
         )
         .expect("torus coil");
-        assert!(result.max_deviation <= 0.001);
+        assert!((result.spine_length - TAU * major_r).abs() < 1.0e-10);
+        assert!(result.plan.max_deviation <= 0.001);
         // Start and end must both sit at (major_r, 0, +minor_r) after integer turns.
-        assert!(result.poles[0].distance(V3([major_r, 0.0, minor_r])) < 1.0e-11);
+        assert!(result.plan.poles[0].distance(V3([major_r, 0.0, minor_r])) < 1.0e-11);
         assert!(
             result
+                .plan
                 .poles
                 .last()
                 .unwrap()
@@ -1585,8 +2071,8 @@ mod tests {
                 < 1.0e-6
         );
         // Every span endpoint sits at exact minor_r from the circular spine.
-        for s in 0..=result.spans {
-            let p = result.poles[3 * s];
+        for s in 0..=result.plan.spans {
+            let p = result.plan.poles[3 * s];
             let rho = (p.0[0] * p.0[0] + p.0[1] * p.0[1]).sqrt();
             let dist_to_circle = ((rho - major_r).powi(2) + p.0[2].powi(2)).sqrt();
             assert!(
@@ -1597,23 +2083,26 @@ mod tests {
 
         // In-plane radial (+X) around a semicircle: RMF transports +X to -X at pi,
         // so after integer turns the endpoint sits at (-major_r - minor_r, 0, 0).
-        let (semi_pts, semi_tans, semi_len) = circle_arc_spine(65, major_r, std::f64::consts::PI);
+        let (s_ord, s_knots, s_cvs, s_rat) = semicircle_nurbs(major_r);
         let in_plane = around_curve_plan(
-            &semi_pts,
-            &semi_tans,
-            65,
-            semi_len,
+            s_ord,
+            &s_knots,
+            &s_cvs,
+            s_rat,
             [1.0, 0.0, 0.0],
             minor_r,
             minor_r,
             3.0,
             false,
+            false,
             0.001,
         )
         .expect("in-plane semicircle coil");
-        assert!(in_plane.poles[0].distance(V3([major_r + minor_r, 0.0, 0.0])) < 1.0e-11);
+        assert!((in_plane.spine_length - std::f64::consts::PI * major_r).abs() < 1.0e-10);
+        assert!(in_plane.plan.poles[0].distance(V3([major_r + minor_r, 0.0, 0.0])) < 1.0e-11);
         assert!(
             in_plane
+                .plan
                 .poles
                 .last()
                 .unwrap()
@@ -1623,29 +2112,129 @@ mod tests {
     }
 
     #[test]
+    fn transport_frame_matches_closed_form_rmf_on_3d_helix() {
+        // Closed-form Bishop (rotation-minimizing) frame on a 3D circular helix:
+        //   C(phi) = (a cos phi, a sin phi, b phi), c = sqrt(a^2 + b^2), s = c * phi
+        //   T(phi) = (-a sin phi, a cos phi, b) / c
+        //   N(phi) = (-cos phi, -sin phi, 0)
+        //   B(phi) = (b sin phi, -b cos phi, a) / c
+        // Torsion tau = b / c^2 is constant, so Bishop phase is psi(phi) = psi0 - (b/c) * phi.
+        // With initial radial r(0) = (1, 0, 0) = -N(0) (psi0 = pi):
+        //   r(phi) = -cos((b/c) phi) N(phi) + sin((b/c) phi) B(phi)
+        //   s(phi) = -sin((b/c) phi) N(phi) - cos((b/c) phi) B(phi)
+        // Dropping the second reflection in `transport_frame` breaks O(h^4) parallel
+        // transport on this non-planar curve and produces a large O(1) frame twist error.
+        let a = 6.0_f64;
+        let b = 4.0_f64;
+        let c = (a * a + b * b).sqrt();
+        let phi_max = TAU;
+        let steps = 64usize;
+
+        let helix_pt = |phi: f64| V3([a * phi.cos(), a * phi.sin(), b * phi]);
+        let helix_tan = |phi: f64| V3([-a * phi.sin() / c, a * phi.cos() / c, b / c]);
+        let exact_rmf = |phi: f64| {
+            let n = V3([-phi.cos(), -phi.sin(), 0.0]);
+            let bn = V3([b * phi.sin() / c, -b * phi.cos() / c, a / c]);
+            let alpha = (b / c) * phi;
+            let (sa, ca) = alpha.sin_cos();
+            let r = n.scale(-ca).add(bn.scale(sa));
+            let s = n.scale(-sa).add(bn.scale(-ca));
+            (r, s)
+        };
+
+        let run_rmf_steps = |steps: usize| -> (f64, f64) {
+            let mut p_prev = helix_pt(0.0);
+            let mut t_prev = helix_tan(0.0);
+            let mut r_prev = V3([1.0, 0.0, 0.0]);
+            let mut max_r_err = 0.0_f64;
+            let mut max_s_err = 0.0_f64;
+            for k in 1..=steps {
+                let phi = phi_max * k as f64 / steps as f64;
+                let p_cur = helix_pt(phi);
+                let t_cur = helix_tan(phi);
+                let (r_cur, s_cur) = transport_frame(p_prev, t_prev, r_prev, p_cur, t_cur)
+                    .expect("3d helix RMF step");
+                let (r_exact, s_exact) = exact_rmf(phi);
+                max_r_err = max_r_err.max(r_cur.distance(r_exact));
+                max_s_err = max_s_err.max(s_cur.distance(s_exact));
+                p_prev = p_cur;
+                t_prev = t_cur;
+                r_prev = r_cur;
+            }
+            (max_r_err, max_s_err)
+        };
+
+        let (err_r_32, _) = run_rmf_steps(32);
+        let (max_r_err, max_s_err) = run_rmf_steps(steps);
+        // Double reflection is O(h^4) accurate (~9.6e-8 at 64 steps, ratio ~16x from 32->64).
+        // Dropping the second reflection degrades to O(h^3) (~2.5e-6 at 64 steps, ratio ~7.9x).
+        assert!(
+            max_r_err < 2.0e-7 && max_s_err < 2.0e-7,
+            "3D helix RMF drift exceeded O(h^4) bound: max_r_err={max_r_err:.3e}, max_s_err={max_s_err:.3e}"
+        );
+        assert!(
+            err_r_32 / max_r_err > 12.0,
+            "expected O(h^4) convergence ratio (~16x), got {:.2}x (err_32={err_r_32:.3e}, err_64={max_r_err:.3e})",
+            err_r_32 / max_r_err
+        );
+
+        // Also pin the full NURBS around_curve_plan endpoint against the closed-form RMF
+        // at phi = 2*pi after 3 integer turns (so theta = 6*pi -> cos=1, sin=0 -> C(2pi) + R * r(2pi)).
+        let (order, knots, cvs, rat) = helix_3d_nurbs(a, b, phi_max, 64);
+        let radius = 1.25;
+        let result = around_curve_plan(
+            order,
+            &knots,
+            &cvs,
+            rat,
+            [1.0, 0.0, 0.0],
+            radius,
+            radius,
+            3.0,
+            false,
+            false,
+            0.001,
+        )
+        .expect("coil around 3D helix");
+        let (r_end, _) = exact_rmf(phi_max);
+        let expected_end = helix_pt(phi_max).add(r_end.scale(radius));
+        let end_err = result.plan.poles.last().unwrap().distance(expected_end);
+        assert!(
+            end_err < 1.0e-4,
+            "3D helix AroundCurve coil endpoint drifted from closed-form RMF: err={end_err:.3e}"
+        );
+    }
+
+    #[test]
     fn around_curve_ffi_maybe_uninit_err_size_ok_and_overlap() {
         use std::mem::MaybeUninit;
-        let (pts, tans, length) = circle_arc_spine(65, 8.0, std::f64::consts::PI);
+        let (order, sknots, scvs, rat) = semicircle_nurbs(8.0);
+        let cv_count = scvs.len() / 4;
         let radial = [0.0, 0.0, 1.0];
 
-        // 1. Uninitialized outputs with tiny buffer -> ERR_SIZE, scalar counts zeroed.
+        // 1. Uninitialized outputs with tiny buffer -> ERR_SIZE, required capacities reported.
         let mut small_poles: [MaybeUninit<f64>; 3] = [MaybeUninit::uninit(); 3];
         let mut small_knots: [MaybeUninit<f64>; 3] = [MaybeUninit::uninit(); 3];
         let mut out_poles = MaybeUninit::<u64>::uninit();
         let mut out_knots = MaybeUninit::<u64>::uninit();
         let mut out_spans = MaybeUninit::<u64>::uninit();
         let mut out_dev = MaybeUninit::<f64>::uninit();
+        let mut out_len = MaybeUninit::<f64>::uninit();
+        let mut out_turns = MaybeUninit::<f64>::uninit();
         let mut out_reason = MaybeUninit::<u32>::uninit();
         let rc = unsafe {
             narwhal_pure_core_coil_around_curve_plan(
-                pts.as_ptr(),
-                tans.as_ptr(),
-                65,
-                length,
+                order,
+                sknots.as_ptr(),
+                sknots.len(),
+                scvs.as_ptr(),
+                cv_count,
+                u8::from(rat),
                 radial.as_ptr(),
                 1.0,
                 2.0,
                 2.0,
+                0,
                 0,
                 0.01,
                 small_poles.as_mut_ptr().cast::<f64>(),
@@ -1656,31 +2245,41 @@ mod tests {
                 out_knots.as_mut_ptr(),
                 out_spans.as_mut_ptr(),
                 out_dev.as_mut_ptr(),
+                out_len.as_mut_ptr(),
+                out_turns.as_mut_ptr(),
                 out_reason.as_mut_ptr(),
             )
         };
         assert_eq!(rc, ERR_SIZE);
-        unsafe {
-            assert_eq!(out_poles.assume_init(), 0);
-            assert_eq!(out_knots.assume_init(), 0);
-            assert_eq!(out_spans.assume_init(), 0);
-            assert_eq!(out_dev.assume_init(), 0.0);
+        let (req_poles, req_knots) = unsafe {
+            let np = out_poles.assume_init() as usize;
+            let nk = out_knots.assume_init() as usize;
+            let ns = out_spans.assume_init() as usize;
+            assert!(np > 3 && nk > 3 && ns >= 4);
+            assert_eq!(np, 3 * (3 * ns + 1));
+            assert_eq!(nk, 3 * ns + 3);
+            assert!((out_len.assume_init() - std::f64::consts::PI * 8.0).abs() < 1.0e-10);
+            assert!((out_turns.assume_init() - 2.0).abs() < 1.0e-12);
             assert_eq!(out_reason.assume_init(), 0);
-        }
+            (np, nk)
+        };
 
-        // 2. Uninitialized full buffers -> OK, all published values initialized & valid.
-        let mut poles_buf: Vec<MaybeUninit<f64>> = vec![MaybeUninit::uninit(); 3 * (3 * 256 + 1)];
-        let mut knots_buf: Vec<MaybeUninit<f64>> = vec![MaybeUninit::uninit(); 3 * 256 + 3];
+        // 2. Uninitialized exact-sized buffers -> OK, all published values initialized & valid.
+        let mut poles_buf: Vec<MaybeUninit<f64>> = vec![MaybeUninit::uninit(); req_poles];
+        let mut knots_buf: Vec<MaybeUninit<f64>> = vec![MaybeUninit::uninit(); req_knots];
         let rc_ok = unsafe {
             narwhal_pure_core_coil_around_curve_plan(
-                pts.as_ptr(),
-                tans.as_ptr(),
-                65,
-                length,
+                order,
+                sknots.as_ptr(),
+                sknots.len(),
+                scvs.as_ptr(),
+                cv_count,
+                u8::from(rat),
                 radial.as_ptr(),
                 1.0,
                 2.0,
                 2.0,
+                0,
                 0,
                 0.01,
                 poles_buf.as_mut_ptr().cast::<f64>(),
@@ -1691,6 +2290,8 @@ mod tests {
                 out_knots.as_mut_ptr(),
                 out_spans.as_mut_ptr(),
                 out_dev.as_mut_ptr(),
+                out_len.as_mut_ptr(),
+                out_turns.as_mut_ptr(),
                 out_reason.as_mut_ptr(),
             )
         };
@@ -1701,6 +2302,8 @@ mod tests {
             let ns = out_spans.assume_init() as usize;
             let dev = out_dev.assume_init();
             assert_eq!(out_reason.assume_init(), 0);
+            assert_eq!(np, req_poles);
+            assert_eq!(nk, req_knots);
             assert_eq!(np, 3 * (3 * ns + 1));
             assert_eq!(nk, 3 * ns + 3);
             assert!(dev <= 0.01);
@@ -1713,23 +2316,28 @@ mod tests {
         }
 
         // 3. Input/output overlap -> ERR_NULL before any writes.
-        let mut aliased = pts.clone();
-        let mut knots_ok = vec![0.0; 3 * 256 + 3];
+        let mut aliased = scvs.clone();
+        let mut knots_ok = vec![0.0; req_knots];
         let mut np = 77_u64;
         let mut nk = 77_u64;
         let mut ns = 77_u64;
         let mut dev = 77.0_f64;
+        let mut slen = 77.0_f64;
+        let mut turns = 77.0_f64;
         let mut reason = 77_u32;
         let rc_overlap = unsafe {
             narwhal_pure_core_coil_around_curve_plan(
+                order,
+                sknots.as_ptr(),
+                sknots.len(),
                 aliased.as_ptr(),
-                tans.as_ptr(),
-                65,
-                length,
+                cv_count,
+                u8::from(rat),
                 radial.as_ptr(),
                 1.0,
                 2.0,
                 2.0,
+                0,
                 0,
                 0.01,
                 aliased.as_mut_ptr(),
@@ -1740,6 +2348,8 @@ mod tests {
                 &mut nk,
                 &mut ns,
                 &mut dev,
+                &mut slen,
+                &mut turns,
                 &mut reason,
             )
         };
@@ -1749,36 +2359,38 @@ mod tests {
 
     #[test]
     fn around_curve_refuses_degenerate_spine_and_invalid_inputs() {
-        let (pts, tans) = line_spine(17, 5.0);
-        // Zero-length spine
+        let (order, knots, cvs, rat) = line_nurbs(5.0);
+        // Zero-length collapsed spine
+        let (z_ord, z_knots, z_cvs, z_rat) = line_nurbs(0.0);
         assert_eq!(
             around_curve_plan(
-                &pts,
-                &tans,
-                17,
-                0.0,
+                z_ord,
+                &z_knots,
+                &z_cvs,
+                z_rat,
                 [1.0, 0.0, 0.0],
                 1.0,
                 1.0,
                 2.0,
+                false,
                 false,
                 0.01
             )
             .err(),
             Some(AroundCurveReason::SpineDegenerate)
         );
-        // Collapsed spine points despite positive spine_length
-        let collapsed = vec![0.0; 17 * 3];
+        // Malformed NURBS (bad knot count)
         assert_eq!(
             around_curve_plan(
-                &collapsed,
-                &tans,
-                17,
-                5.0,
+                order,
+                &[0.0],
+                &cvs,
+                rat,
                 [1.0, 0.0, 0.0],
                 1.0,
                 1.0,
                 2.0,
+                false,
                 false,
                 0.01
             )
@@ -1788,30 +2400,15 @@ mod tests {
         // Zero radius / negative turns / NaN
         assert_eq!(
             around_curve_plan(
-                &pts,
-                &tans,
-                17,
-                5.0,
+                order,
+                &knots,
+                &cvs,
+                rat,
                 [1.0, 0.0, 0.0],
                 0.0,
                 1.0,
                 2.0,
                 false,
-                0.01
-            )
-            .err(),
-            Some(AroundCurveReason::Parameters)
-        );
-        assert_eq!(
-            around_curve_plan(
-                &pts,
-                &tans,
-                17,
-                5.0,
-                [1.0, 0.0, 0.0],
-                1.0,
-                1.0,
-                -1.0,
                 false,
                 0.01
             )
@@ -1820,14 +2417,32 @@ mod tests {
         );
         assert_eq!(
             around_curve_plan(
-                &pts,
-                &tans,
-                17,
-                5.0,
+                order,
+                &knots,
+                &cvs,
+                rat,
+                [1.0, 0.0, 0.0],
+                1.0,
+                1.0,
+                -1.0,
+                false,
+                false,
+                0.01
+            )
+            .err(),
+            Some(AroundCurveReason::Parameters)
+        );
+        assert_eq!(
+            around_curve_plan(
+                order,
+                &knots,
+                &cvs,
+                rat,
                 [f64::NAN, 0.0, 0.0],
                 1.0,
                 1.0,
                 2.0,
+                false,
                 false,
                 0.01
             )
@@ -1837,14 +2452,15 @@ mod tests {
         // Radial parallel to start tangent -> FrameDegenerate
         assert_eq!(
             around_curve_plan(
-                &pts,
-                &tans,
-                17,
-                5.0,
+                order,
+                &knots,
+                &cvs,
+                rat,
                 [0.0, 0.0, 1.0],
                 1.0,
                 1.0,
                 2.0,
+                false,
                 false,
                 0.01
             )
@@ -1854,56 +2470,46 @@ mod tests {
     }
 
     #[test]
-    fn around_curve_detects_localized_spine_station_excursion() {
-        // 1025 stations along +Z with a 0.2-unit smooth lateral bump centered at station 5
-        // (between the coarse 4-span 1/16 interior samples). The planner must detect it
-        // and either refine to <= 0.01 or refuse with Tolerance, never falsely pass.
-        let n = 1025usize;
-        let len = 100.0;
-        let mut pts = Vec::with_capacity(n * 3);
-        let mut tans = Vec::with_capacity(n * 3);
-        for i in 0..n {
-            let z = len * i as f64 / (n - 1) as f64;
-            let bump = if i > 0 && i < 10 {
-                let s = i as f64 / 10.0;
-                0.2 * (std::f64::consts::PI * s).sin().powi(2)
-            } else {
-                0.0
-            };
-            let dbump_dz = if i > 0 && i < 10 {
-                let s = i as f64 / 10.0;
-                let ds_dz = (n - 1) as f64 / (10.0 * len);
-                0.2 * 2.0
-                    * (std::f64::consts::PI * s).sin()
-                    * (std::f64::consts::PI * s).cos()
-                    * std::f64::consts::PI
-                    * ds_dz
-            } else {
-                0.0
-            };
-            pts.extend_from_slice(&[bump, 0.0, z]);
-            let t = V3([dbump_dz, 0.0, 1.0]).unit().unwrap();
-            tans.extend_from_slice(&t.0);
+    fn around_curve_detects_localized_nurbs_spine_bump() {
+        // Multi-span cubic B-spline along +Z (0..100) with a sharp 0.5-unit lateral bump
+        // concentrated near z = 1.5 (between coarse initial coil spans). Because the Rust
+        // planner evaluates the exact NURBS spine at interior knots and samples, it must
+        // refine well beyond the initial 6 spans (or refuse with Tolerance), never falsely pass.
+        let n_cvs = 64usize;
+        let order = 4usize;
+        let degree = order - 1;
+        let interior = n_cvs - order;
+        let mut knots = Vec::with_capacity(n_cvs + order - 2);
+        knots.extend(std::iter::repeat_n(0.0, degree));
+        for i in 1..=interior {
+            knots.push(i as f64 / (interior + 1) as f64);
+        }
+        knots.extend(std::iter::repeat_n(1.0, degree));
+        let mut cvs = Vec::with_capacity(n_cvs * 4);
+        for i in 0..n_cvs {
+            let z = 100.0 * i as f64 / (n_cvs - 1) as f64;
+            let x = if i == 2 { 0.8 } else { 0.0 };
+            cvs.extend_from_slice(&[x, 0.0, z, 1.0]);
         }
         match around_curve_plan(
-            &pts,
-            &tans,
-            n,
-            len,
+            order,
+            &knots,
+            &cvs,
+            false,
             [1.0, 0.0, 0.0],
             1.0,
             1.0,
             1.0,
             false,
+            false,
             0.01,
         ) {
-            Ok(plan) => {
-                assert!(plan.max_deviation <= 0.01);
-                // Must have refined well beyond the initial 6 spans to capture the station-5 bump.
+            Ok(res) => {
+                assert!(res.plan.max_deviation <= 0.01);
                 assert!(
-                    plan.spans > 16,
-                    "expected refinement for station-5 bump, got {} spans",
-                    plan.spans
+                    res.plan.spans > 16,
+                    "expected refinement for localized NURBS bump, got {} spans",
+                    res.plan.spans
                 );
             }
             Err(AroundCurveReason::Tolerance) => {}

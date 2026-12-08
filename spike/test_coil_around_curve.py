@@ -79,54 +79,102 @@ def _c1_check(poles):
     return max_tan_err
 
 
-def _line_spine(n, length):
-    pts = [(0.0, 0.0, length * i / (n - 1)) for i in range(n)]
-    tans = [(0.0, 0.0, 1.0) for _ in range(n)]
-    return pts, tans, length
+def _line_nurbs(length):
+    """OpenNURBS line segment from (0,0,0) to (0,0,length)."""
+    return 2, [0.0, 1.0], [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, length, 1.0], False
 
 
-def _circle_spine(n, major_r, sweep):
-    pts = []
-    tans = []
-    for i in range(n):
-        a = sweep * i / (n - 1)
-        pts.append((major_r * math.cos(a), major_r * math.sin(a), 0.0))
-        tans.append((-math.sin(a), math.cos(a), 0.0))
-    return pts, tans, major_r * sweep
+def _semicircle_nurbs(r):
+    """Exact rational quadratic NURBS semicircle of radius r in XY plane."""
+    w = math.sqrt(0.5)
+    knots = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0]
+    cvs = [
+        r, 0.0, 0.0, 1.0,
+        r * w, r * w, 0.0, w,
+        0.0, r, 0.0, 1.0,
+        -r * w, r * w, 0.0, w,
+        -r, 0.0, 0.0, 1.0,
+    ]
+    return 3, knots, cvs, True
 
 
-def _space_curve_spine(n):
-    # Smooth 3D helical spine: C(u) = (6 cos(pi*u), 6 sin(pi*u), 8*u), constant speed.
-    pts = []
-    tans = []
-    speed = math.hypot(6.0 * math.pi, 8.0)
-    for i in range(n):
-        u = i / (n - 1)
-        a = math.pi * u
-        pts.append((6.0 * math.cos(a), 6.0 * math.sin(a), 8.0 * u))
-        tans.append((-6.0 * math.pi * math.sin(a) / speed,
-                     6.0 * math.pi * math.cos(a) / speed,
-                     8.0 / speed))
-    return pts, tans, speed
+def _full_circle_nurbs(r):
+    """Exact rational quadratic NURBS full circle of radius r in XY plane."""
+    w = math.sqrt(0.5)
+    knots = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0]
+    cvs = [
+        r, 0.0, 0.0, 1.0,
+        r * w, r * w, 0.0, w,
+        0.0, r, 0.0, 1.0,
+        -r * w, r * w, 0.0, w,
+        -r, 0.0, 0.0, 1.0,
+        -r * w, -r * w, 0.0, w,
+        0.0, -r, 0.0, 1.0,
+        r * w, -r * w, 0.0, w,
+        r, 0.0, 0.0, 1.0,
+    ]
+    return 3, knots, cvs, True
+
+
+def _helix_3d_nurbs(a, b, phi_max, spans=64):
+    """Cubic C1 NURBS approximation of 3D helix C(phi) = (a cos phi, a sin phi, b phi)."""
+    h = phi_max / spans
+    poles = []
+    for s in range(spans):
+        p0 = h * s
+        p1 = h * (s + 1)
+        q0 = (a * math.cos(p0), a * math.sin(p0), b * p0)
+        d0 = (-a * math.sin(p0), a * math.cos(p0), b)
+        q1 = (a * math.cos(p1), a * math.sin(p1), b * p1)
+        d1 = (-a * math.sin(p1), a * math.cos(p1), b)
+        ctrl = [
+            q0,
+            tuple(q0[k] + d0[k] * (h / 3.0) for k in range(3)),
+            tuple(q1[k] - d1[k] * (h / 3.0) for k in range(3)),
+            q1,
+        ]
+        if s == 0:
+            poles.extend(ctrl)
+        else:
+            poles.extend(ctrl[1:])
+    knots = [0.0, 0.0, 0.0]
+    for boundary in range(1, spans):
+        v = boundary / spans
+        knots.extend((v, v, v))
+    knots.extend((1.0, 1.0, 1.0))
+    cvs = []
+    for p in poles:
+        cvs.extend((p[0], p[1], p[2], 1.0))
+    return 4, knots, cvs, False
 
 
 native_coil._reset_for_tests()
 
-# 1. Straight-line spine parity with axis-based Helix & Spiral
-pts, tans, length = _line_spine(65, 10.0)
+# 1. Straight-line NURBS spine parity with axis-based Helix & Spiral
+l_ord, l_knots, l_cvs, l_rat = _line_nurbs(10.0)
 straight = native_coil.plan((0, 0, 0), (0, 0, 10), (1, 0, 0), 2.0, 2.0, 3.0, False, 0.001)
-around = native_coil.plan_around_curve(pts, tans, length, (1, 0, 0), 2.0, 2.0, 3.0, False, 0.001)
+around = native_coil.plan_around_curve(
+    l_ord, l_knots, l_cvs, l_rat, (1, 0, 0), 2.0, 2.0, 3.0, False, False, 0.001)
 s_pts = _unpack_poles(straight[0])
 a_pts = _unpack_poles(around[0])
-check(around[3] <= 0.001 and _dist(a_pts[0], s_pts[0]) < 1e-12
+check(around[3] <= 0.001 and abs(around[4] - 10.0) < 1e-12 and abs(around[5] - 3.0) < 1e-12
+      and _dist(a_pts[0], s_pts[0]) < 1e-12
       and _dist(a_pts[-1], s_pts[-1]) < 1e-10,
-      "straight-line AroundCurve Helix matches straight-axis endpoints and tolerance")
+      "straight-line AroundCurve Helix matches straight-axis endpoints, length, turns and tolerance")
 check(_c1_check(around[0]) < 1e-10,
       "straight-line AroundCurve Helix is C1 tangent-continuous at every internal knot")
 
+# Pitch mode computed directly in Rust
+pitch_plan = native_coil.plan_around_curve(
+    l_ord, l_knots, l_cvs, l_rat, (1, 0, 0), 2.0, 2.0, 2.0, True, False, 0.001)
+check(abs(pitch_plan[4] - 10.0) < 1e-12 and abs(pitch_plan[5] - 5.0) < 1e-12,
+      "AroundCurve Pitch mode derives turns from exact NURBS arc length in Rust")
+
 # Variable-radius Spiral + ReverseTwist on straight line
-sp_fwd = native_coil.plan_around_curve(pts, tans, length, (1, 0, 0), 1.0, 3.5, 2.0, False, 0.001)
-sp_rev = native_coil.plan_around_curve(pts, tans, length, (1, 0, 0), 1.0, 3.5, 2.0, True, 0.001)
+sp_fwd = native_coil.plan_around_curve(
+    l_ord, l_knots, l_cvs, l_rat, (1, 0, 0), 1.0, 3.5, 2.0, False, False, 0.001)
+sp_rev = native_coil.plan_around_curve(
+    l_ord, l_knots, l_cvs, l_rat, (1, 0, 0), 1.0, 3.5, 2.0, False, True, 0.001)
 fwd_pts = _unpack_poles(sp_fwd[0])
 rev_pts = _unpack_poles(sp_rev[0])
 check(_dist(fwd_pts[0], (1.0, 0.0, 0.0)) < 1e-12
@@ -134,11 +182,13 @@ check(_dist(fwd_pts[0], (1.0, 0.0, 0.0)) < 1e-12
       and fwd_pts[1][1] > 0.0 and rev_pts[1][1] < 0.0,
       "AroundCurve Spiral interpolates radius and honors ReverseTwist")
 
-# 2. Circular torus coil (OURS: rotation-minimizing frame has zero spurious twist)
-c_pts, c_tans, c_len = _circle_spine(129, 10.0, math.tau)
-torus = native_coil.plan_around_curve(c_pts, c_tans, c_len, (0, 0, 1), 1.5, 1.5, 6.0, False, 0.001)
+# 2. Exact rational NURBS full circle torus coil (OURS: zero spurious twist)
+c_ord, c_knots, c_cvs, c_rat = _full_circle_nurbs(10.0)
+torus = native_coil.plan_around_curve(
+    c_ord, c_knots, c_cvs, c_rat, (0, 0, 1), 1.5, 1.5, 6.0, False, False, 0.001)
 t_poles = _unpack_poles(torus[0])
-check(_dist(t_poles[0], (10.0, 0.0, 1.5)) < 1e-11
+check(abs(torus[4] - 10.0 * math.tau) < 1e-10
+      and _dist(t_poles[0], (10.0, 0.0, 1.5)) < 1e-11
       and _dist(t_poles[-1], (10.0, 0.0, 1.5)) < 1e-6,
       "RMF torus Helix closes with zero spurious twist after integer turns")
 spans = torus[2]
@@ -150,32 +200,44 @@ for s in range(spans + 1):
 check(max_r_err < 1e-4 and _c1_check(torus[0]) < 1e-9,
       f"RMF torus Helix maintains exact minor radius and C1 continuity (r_err={max_r_err:.3g})")
 
-# Variable-radius Spiral around semicircular arc
-arc_pts, arc_tans, arc_len = _circle_spine(97, 8.0, math.pi)
-arc_sp = native_coil.plan_around_curve(arc_pts, arc_tans, arc_len, (0, 0, 1), 0.75, 2.25, 4.0, False, 0.001)
+# Variable-radius Spiral around exact rational semicircular arc
+a_ord, a_knots, a_cvs, a_rat = _semicircle_nurbs(8.0)
+arc_sp = native_coil.plan_around_curve(
+    a_ord, a_knots, a_cvs, a_rat, (0, 0, 1), 0.75, 2.25, 4.0, False, False, 0.001)
 ap = _unpack_poles(arc_sp[0])
 r0_actual = math.hypot(math.hypot(ap[0][0], ap[0][1]) - 8.0, ap[0][2])
 r1_actual = math.hypot(math.hypot(ap[-1][0], ap[-1][1]) - 8.0, ap[-1][2])
 check(abs(r0_actual - 0.75) < 1e-10 and abs(r1_actual - 2.25) < 1e-6,
-      "AroundCurve Spiral around arc matches exact start and end radii")
+      "AroundCurve Spiral around rational arc matches exact start and end radii")
 
 # In-plane radial (+X) around semicircular arc verifies RMF transport across 180 deg turn
-in_plane = native_coil.plan_around_curve(arc_pts, arc_tans, arc_len, (1, 0, 0), 1.5, 1.5, 3.0, False, 0.001)
+in_plane = native_coil.plan_around_curve(
+    a_ord, a_knots, a_cvs, a_rat, (1, 0, 0), 1.5, 1.5, 3.0, False, False, 0.001)
 ip_poles = _unpack_poles(in_plane[0])
 check(_dist(ip_poles[0], (9.5, 0.0, 0.0)) < 1e-11
       and _dist(ip_poles[-1], (-9.5, 0.0, 0.0)) < 1e-6,
       "in-plane RMF transports radial vector smoothly across 180-degree semicircular spine")
 
-# 3. Non-planar 3D space curve spine
-sc_pts, sc_tans, sc_len = _space_curve_spine(129)
-sc_coil = native_coil.plan_around_curve(sc_pts, sc_tans, sc_len, (1, 0, 0), 1.0, 2.0, 5.0, False, 0.001)
+# 3. Non-planar 3D helical NURBS spine pinned against closed-form Bishop RMF
+a_h, b_h, phi_max = 6.0, 4.0, math.tau
+c_h = math.hypot(a_h, b_h)
+h_ord, h_knots, h_cvs, h_rat = _helix_3d_nurbs(a_h, b_h, phi_max, 64)
+sc_coil = native_coil.plan_around_curve(
+    h_ord, h_knots, h_cvs, h_rat, (1, 0, 0), 1.25, 1.25, 3.0, False, False, 0.001)
 sc_poles = _unpack_poles(sc_coil[0])
+alpha = (b_h / c_h) * phi_max
+n_end = (-math.cos(phi_max), -math.sin(phi_max), 0.0)
+b_end = (b_h * math.sin(phi_max) / c_h, -b_h * math.cos(phi_max) / c_h, a_h / c_h)
+r_end = tuple(-math.cos(alpha) * n_end[k] + math.sin(alpha) * b_end[k] for k in range(3))
+expected_end = (a_h * math.cos(phi_max) + 1.25 * r_end[0],
+                a_h * math.sin(phi_max) + 1.25 * r_end[1],
+                b_h * phi_max + 1.25 * r_end[2])
 check(sc_coil[3] <= 0.001 and _c1_check(sc_coil[0]) < 1e-9
-      and abs(_dist(sc_poles[0], sc_pts[0]) - 1.0) < 1e-10
-      and abs(_dist(sc_poles[-1], sc_pts[-1]) - 2.0) < 1e-5,
-      "3D space-curve AroundCurve Spiral is C1 smooth and matches endpoint radii")
-check(native_coil._native_around_calls >= 6,
+      and _dist(sc_poles[-1], expected_end) < 1e-4,
+      "3D helical NURBS spine coil is C1 smooth and matches closed-form Bishop RMF endpoint")
+check(native_coil._native_around_calls >= 8,
       "native_coil.plan_around_curve executed in Rust without Python fallback")
+
 
 # 4. Explicit refusals
 def _expect_error(exc_type, fn, *args):
@@ -186,34 +248,34 @@ def _expect_error(exc_type, fn, *args):
     return None
 
 
+z_ord, z_knots, z_cvs, z_rat = _line_nurbs(0.0)
 err_zero_len = _expect_error(
-    ValueError, native_coil.plan_around_curve, pts, tans, 0.0, (1, 0, 0), 1.0, 1.0, 2.0, False, 0.01)
-check(err_zero_len is not None and "degenerate" in err_zero_len,
-      "zero-length spine is refused explicitly")
-
-err_collapsed = _expect_error(
     ValueError, native_coil.plan_around_curve,
-    [(0.0, 0.0, 0.0)] * 17, [(0.0, 0.0, 1.0)] * 17, 5.0, (1, 0, 0), 1.0, 1.0, 2.0, False, 0.01)
-check(err_collapsed is not None and "degenerate" in err_collapsed,
-      "collapsed spine points are refused explicitly")
+    z_ord, z_knots, z_cvs, z_rat, (1, 0, 0), 1.0, 1.0, 2.0, False, False, 0.01)
+check(err_zero_len is not None and "degenerate" in err_zero_len,
+      "zero-length NURBS spine is refused explicitly")
 
 err_bad_rad = _expect_error(
-    ValueError, native_coil.plan_around_curve, pts, tans, length, (1, 0, 0), 0.0, 1.0, 2.0, False, 0.01)
+    ValueError, native_coil.plan_around_curve,
+    l_ord, l_knots, l_cvs, l_rat, (1, 0, 0), 0.0, 1.0, 2.0, False, False, 0.01)
 check(err_bad_rad is not None and "positive" in err_bad_rad,
       "zero radius is refused explicitly")
 
 err_bad_turns = _expect_error(
-    ValueError, native_coil.plan_around_curve, pts, tans, length, (1, 0, 0), 1.0, 1.0, -2.0, False, 0.01)
+    ValueError, native_coil.plan_around_curve,
+    l_ord, l_knots, l_cvs, l_rat, (1, 0, 0), 1.0, 1.0, -2.0, False, False, 0.01)
 check(err_bad_turns is not None and "positive" in err_bad_turns,
       "negative turns are refused explicitly")
 
 err_nan = _expect_error(
-    ValueError, native_coil.plan_around_curve, pts, tans, length, (float("nan"), 0, 0), 1.0, 1.0, 2.0, False, 0.01)
+    ValueError, native_coil.plan_around_curve,
+    l_ord, l_knots, l_cvs, l_rat, (float("nan"), 0, 0), 1.0, 1.0, 2.0, False, False, 0.01)
 check(err_nan is not None and "finite" in err_nan,
       "non-finite input is refused explicitly")
 
 err_parallel = _expect_error(
-    ValueError, native_coil.plan_around_curve, pts, tans, length, (0, 0, 1), 1.0, 1.0, 2.0, False, 0.01)
+    ValueError, native_coil.plan_around_curve,
+    l_ord, l_knots, l_cvs, l_rat, (0, 0, 1), 1.0, 1.0, 2.0, False, False, 0.01)
 check(err_parallel is not None and "parallel" in err_parallel,
       "radial parallel to start tangent is refused explicitly")
 
@@ -224,7 +286,7 @@ try:
     native_coil._reset_for_tests()
     err_missing = _expect_error(
         RuntimeError, native_coil.plan_around_curve,
-        pts, tans, length, (1, 0, 0), 1.0, 1.0, 2.0, False, 0.01)
+        l_ord, l_knots, l_cvs, l_rat, (1, 0, 0), 1.0, 1.0, 2.0, False, False, 0.01)
     check(err_missing is not None and "missing or incompatible" in err_missing,
           "missing native library raises RuntimeError with zero Python fallback")
 finally:
@@ -234,7 +296,8 @@ finally:
         os.environ["NARWHAL_PURE_CORE"] = saved_env
 
 # Verify recovery after failed load WITHOUT _reset_for_tests()
-recovered = native_coil.plan_around_curve(pts, tans, length, (1, 0, 0), 1.0, 1.0, 2.0, False, 0.01)
+recovered = native_coil.plan_around_curve(
+    l_ord, l_knots, l_cvs, l_rat, (1, 0, 0), 1.0, 1.0, 2.0, False, False, 0.01)
 check(recovered is not None and recovered[3] <= 0.01,
       "planner recovers on next call after library path becomes available without cache reset")
 native_coil._reset_for_tests()

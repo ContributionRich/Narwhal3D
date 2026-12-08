@@ -5450,72 +5450,27 @@ class _CoilCmd(Command):
         return geom
 
     def _prepare_around_curve(self, ctx):
-        from . import arclength
+        from . import nurbs_data
         curve = self._resolve_spine_curve(ctx)
-        prepared = arclength.PreparedLength(curve)
-        spine_length = float(prepared.total)
-        if not math.isfinite(spine_length) or spine_length <= 1e-12:
-            raise ValueError("spine curve has zero length")
-        turns = self._turn_count(spine_length)
-        if not math.isfinite(turns) or turns <= 0.0 or turns > coil.MAX_TURNS:
-            raise ValueError(f"Turns must be greater than zero and at most {coil.MAX_TURNS:g}")
-        tol = _document_tolerance(ctx)
+        nurbs = curve if isinstance(curve, r3.NurbsCurve) else curve.ToNurbsCurve()
+        if nurbs is None:
+            raise ValueError("spine curve could not be represented as NURBS")
+        order, rational, knots, cvs = nurbs_data.arrays(nurbs)
         dom = curve.Domain
-        span_count = max(1, int(getattr(curve, "SpanCount", 1) or 1))
-        sample_count = max(65, span_count * 16 + 1, int(math.ceil(turns * 24.0)) + 1)
-        sample_count = min(2049, sample_count)
-
-        def _sample_at(count):
-            # Evaluate both endpoints explicitly and use a station-inversion tolerance
-            # smaller than station spacing so short spines never collapse to dom.T0.
-            station_tol = max(1e-12, min(tol * 0.01, spine_length / (count * 16.0), 1e-9))
-            if count > 2:
-                interior_lengths = [spine_length * i / (count - 1) for i in range(1, count - 1)]
-                interior_params = list(prepared.parameters_at(interior_lengths, station_tol))
-            else:
-                interior_params = []
-            params = [float(dom.T0)] + interior_params + [float(dom.T1)]
-            pts = []
-            tans = []
-            for param in params:
-                pt = curve.PointAt(param)
-                tan = curve.TangentAt(param)
-                pts.append((float(pt.X), float(pt.Y), float(pt.Z)))
-                tans.append((float(tan.X), float(tan.Y), float(tan.Z)))
-            return pts, tans
-
-        points, tangents = _sample_at(sample_count)
-        # Adaptively refine spine stations if a localized bend between stations deviates
-        # from the cubic Hermite spine by more than a quarter of document tolerance.
-        while sample_count < 2049:
-            n_seg = sample_count - 1
-            ds = spine_length / n_seg
-            mid_lengths = [spine_length * (i + 0.5) / n_seg for i in range(n_seg)]
-            mid_tol = max(1e-12, min(tol * 0.01, ds / 16.0, 1e-9))
-            mid_params = prepared.parameters_at(mid_lengths, mid_tol)
-            max_mid_err = 0.0
-            for i, mparam in enumerate(mid_params):
-                actual = curve.PointAt(mparam)
-                p0, p1 = points[i], points[i + 1]
-                t0, t1 = tangents[i], tangents[i + 1]
-                # Cubic Hermite midpoint at tau=0.5: 0.5*(p0+p1) + (ds/8)*(t0-t1)
-                hx = 0.5 * (p0[0] + p1[0]) + (ds / 8.0) * (t0[0] - t1[0])
-                hy = 0.5 * (p0[1] + p1[1]) + (ds / 8.0) * (t0[1] - t1[1])
-                hz = 0.5 * (p0[2] + p1[2]) + (ds / 8.0) * (t0[2] - t1[2])
-                err = math.sqrt(
-                    (float(actual.X) - hx) ** 2
-                    + (float(actual.Y) - hy) ** 2
-                    + (float(actual.Z) - hz) ** 2
-                )
-                if err > max_mid_err:
-                    max_mid_err = err
-            if max_mid_err <= tol * 0.25:
-                break
-            sample_count = min(2049, n_seg * 2 + 1)
-            points, tangents = _sample_at(sample_count)
-
-        radial = self._around_radial_direction(ctx, tangents[0])
-        return points, tangents, spine_length, radial, turns, tol
+        tan0 = curve.TangentAt(dom.T0)
+        start_tangent = (float(tan0.X), float(tan0.Y), float(tan0.Z))
+        radial = self._around_radial_direction(ctx, start_tangent)
+        use_pitch = self._coil_mode == "Pitch"
+        if use_pitch:
+            turns_or_pitch = float(self.opt.get("Pitch", 0.0))
+            if not math.isfinite(turns_or_pitch) or turns_or_pitch <= 0.0:
+                raise ValueError("Pitch must be greater than zero")
+        else:
+            turns_or_pitch = float(self.opt.get("Turns", self.DEFAULT_TURNS))
+            if not math.isfinite(turns_or_pitch) or turns_or_pitch <= 0.0 or turns_or_pitch > coil.MAX_TURNS:
+                raise ValueError(f"Turns must be greater than zero and at most {coil.MAX_TURNS:g}")
+        tol = _document_tolerance(ctx)
+        return order, knots, cvs, rational, radial, turns_or_pitch, use_pitch, tol
 
     def _record_around_radial_pick(self, text, ctx):
         """Extract and store the radial direction hint from a picked start point."""
@@ -5756,8 +5711,8 @@ class HelixCmd(_StickySizeMixin, _CoilCmd):
                 if self._around_curve and ("," in raw or "<" in raw):
                     try:
                         self._record_around_radial_pick(raw, ctx)
-                    except ValueError:
-                        pass
+                    except ValueError as exc:
+                        return f"{self.name}: {exc}", False
                 text = repr(self._locked_radius)
         result = super()._feed(text, ctx)
         # MEASURED (research_all_13 #068 item 8): an axis end ON the start returns to
@@ -5772,11 +5727,11 @@ class HelixCmd(_StickySizeMixin, _CoilCmd):
         try:
             if self._around_curve:
                 radius = self._radius(self.args[1])
-                points, tangents, axis_length, radial, turns, tol = (
+                order, knots, cvs, rational, radial, turns_or_pitch, use_pitch, tol = (
                     self._prepare_around_curve(ctx))
-                curve, deviation = coil.make_curve_around_curve(
-                    points, tangents, axis_length, radial, radius, radius,
-                    turns, self._reverse_twist, tol)
+                curve, deviation, axis_length, turns = coil.make_curve_around_curve(
+                    order, knots, cvs, rational, radial, radius, radius,
+                    turns_or_pitch, use_pitch, self._reverse_twist, tol)
             else:
                 start, end = self._axis_end(ctx)
                 axis_length = math.dist(start, end)
@@ -5849,8 +5804,8 @@ class SpiralCmd(_StickySizeMixin, _CoilCmd):
                 if self._around_curve and ("," in raw or "<" in raw):
                     try:
                         self._record_around_radial_pick(raw, ctx)
-                    except ValueError:
-                        pass
+                    except ValueError as exc:
+                        return f"{self.name}: {exc}", False
                 text = repr(self._locked_radius)
                 self._locked_radius = None
         return super()._feed(text, ctx)
@@ -5889,11 +5844,11 @@ class SpiralCmd(_StickySizeMixin, _CoilCmd):
             if self._around_curve:
                 radius0 = self._radius(self.args[1], self._around_size_modes.get(1))
                 radius1 = self._radius(self.args[2], self._around_size_modes.get(2))
-                points, tangents, axis_length, radial, turns, tol = (
+                order, knots, cvs, rational, radial, turns_or_pitch, use_pitch, tol = (
                     self._prepare_around_curve(ctx))
-                curve, deviation = coil.make_curve_around_curve(
-                    points, tangents, axis_length, radial, radius0, radius1,
-                    turns, self._reverse_twist, tol)
+                curve, deviation, axis_length, turns = coil.make_curve_around_curve(
+                    order, knots, cvs, rational, radial, radius0, radius1,
+                    turns_or_pitch, use_pitch, self._reverse_twist, tol)
             else:
                 start, end = self._axis_end(ctx)
                 axis_length = math.dist(start, end)
