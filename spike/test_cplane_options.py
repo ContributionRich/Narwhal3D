@@ -506,11 +506,31 @@ def _isolated_commands_env():
         # Minimal stubs for unrelated modules imported at top level by `commands.py`.
         bridge_stub = types.ModuleType("narwhal3d.bridge")
         bridge_stub.LOFT_STYLES = ("Normal", "Loose", "Tight", "Straight", "Uniform")
+
+        def _stub_planar_face_shape(g):
+            # Mirror real bridge.planar_face_shape: inspect master when present,
+            # otherwise fall back to a 1-face planar Brep without checking DocumentForm.
+            master = getattr(g, "_master", None)
+            if master is not None:
+                return getattr(g, "_planar_master", None)
+            faces = getattr(g, "Faces", None)
+            if faces and len(faces) == 1:
+                srf = faces[0].ToNurbsSurface() if callable(getattr(faces[0], "ToNurbsSurface", None)) else faces[0]
+                if callable(getattr(srf, "IsPlanar", None)) and srf.IsPlanar():
+                    return srf
+            return None
+
+        def _stub_face_plane(face):
+            if callable(getattr(face, "IsPlanar", None)) and face.IsPlanar():
+                return (face._o, face._x, face._y, face._z)
+            return None
+
         occt_stub = types.SimpleNamespace(
-            nearest_face_frame=lambda master, pick: master(pick)
+            nearest_face_frame=lambda master, pick: master(pick),
+            face_plane=_stub_face_plane,
         )
         bridge_stub._occt = lambda: occt_stub
-        bridge_stub.planar_face_shape = lambda _g: None
+        bridge_stub.planar_face_shape = _stub_planar_face_shape
         bridge_stub._true_plane_normal = lambda g: (
             (g._plane.ZAxis.X, g._plane.ZAxis.Y, g._plane.ZAxis.Z)
             if getattr(g, "_plane", None) is not None else None
@@ -647,6 +667,11 @@ def _isolated_commands_env():
             @staticmethod
             def triangulated_without_master():
                 return _MockTriangulatedBrep(master=None)
+
+            @staticmethod
+            def triangulated_nonplanar_master():
+                # Non-planar master (`_planar_master` absent), planar single proxy facet.
+                return _MockTriangulatedBrep(master=lambda pick: (pick, (1, 0, 0), (0, 1, 0), (0, 0, 1)))
 
             @staticmethod
             def trimmed_brep():
@@ -902,6 +927,12 @@ def _run_command_tests():
             check(
                 d_ono and "triangulated" in (m_ono or "") and ctx_tri.active_cplane() == before_tno,
                 "CPlane Object refuses single-facet triangulated proxy without an exact master",
+            )
+            ctx_tri.add("TRI_NP", helpers.triangulated_nonplanar_master())
+            _, m_onp_m, d_onp_m = drive(["Object", "TRI_NP"], ctx_tri)
+            check(
+                d_onp_m and "not planar" in (m_onp_m or "") and ctx_tri.active_cplane() == before_tno,
+                "CPlane Object refuses non-planar master-backed proxy without leaking proxy facet",
             )
             ctx_tri.add("TRIM", helpers.trimmed_brep())
             _, m_trim, d_trim = drive(["Surface", "TRIM", "2,2,10"], ctx_tri)

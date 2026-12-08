@@ -21106,6 +21106,8 @@ class CPlaneCmd(Command):
             from . import kernel
 
             master = kernel.master_of(geom)
+            if master is None:
+                self._reject_triangulated_proxy(geom)
             try:
                 occt = bridge._occt()
                 face = bridge.planar_face_shape(geom) if occt is not None else None
@@ -21118,7 +21120,6 @@ class CPlaneCmd(Command):
                 pass
             if master is not None:
                 raise ValueError("surface is not planar")
-            self._reject_triangulated_proxy(geom)
             target = geom.Faces[0] if (hasattr(geom, "Faces") and len(geom.Faces) == 1) else geom
             is_planar_fn = getattr(target, "IsPlanar", None)
             if callable(is_planar_fn):
