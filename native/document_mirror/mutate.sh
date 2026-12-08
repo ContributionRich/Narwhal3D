@@ -118,6 +118,16 @@ cpp_mutant() {   # cpp_mutant NAME CASE OLD NEW [OLD NEW]...
     host_red "$name" "$dir" "$case"
 }
 
+ref_mutant() {   # ref_mutant NAME CASE OLD NEW [OLD NEW]...: mirror.cpp under the native component fixtures
+    local name="$1" case="$2"; shift 2
+    local dir="$WORK/$name"; mkdir -p "$dir"
+    cp "$HERE/mirror.cpp" "$HERE/test_reference_transfer.cpp" "$dir/"   # the fixture includes "mirror.cpp"
+    patch_file "$dir/mirror.cpp" "$name" "$@"
+    "$HERE/build.sh" --source "$dir/test_reference_transfer.cpp" --out "$dir" --rust-target "$SHARED_TARGET" > "$dir/build.out" 2>&1 \
+        || { echo "build failed, not a kill: $name" >&2; cat "$dir/build.out" >&2; exit 1; }
+    host_red "$name" "$dir" "$case"
+}
+
 rust_mutant() {   # rust_mutant NAME HOSTCASE|- OLD NEW [OLD NEW]...
     local name="$1" case="$2"; shift 2
     local dir="$WORK/$name"; mkdir -p "$dir"
@@ -183,13 +193,15 @@ cpp_mutant writer-drops-user-strings parity:test_native_write_then_rhino3dm_read
 cpp_mutant reader-skips-layers parity:test_rhino3dm_write_then_native_read \
     'if (!model->Read(path, &log))' \
     'if (!model->Read(path, ~static_cast<unsigned int>(ON_3dmArchiveTableType::layer_table), 0, &log))'
-cpp_mutant writer-ignores-uncarried parity:test_render_content_is_refused_by_name \
+# Every inventory table is now carried (render lights refuse at build), so the writer's
+# refusal is driven through the native fixture with a mirror naming uncarried tables.
+ref_mutant writer-ignores-uncarried parity:test_uncarried_write_refusal \
     'if (!m.uncarried.empty()) {' 'if (false) {'
 cpp_mutant build-drops-settings parity:test_native_write_then_rhino3dm_read \
     'mirror->m_settings = doc.m_settings;' '(void)0;'
 cpp_mutant keep-read-from-path parity:test_rhino3dm_write_then_native_read \
     'properties.m_3dmArchiveFullPathName = ON_wString::EmptyString;' '(void)properties;'
-rust_mutant uncarried-carries-everything parity:test_render_content_is_refused_by_name \
+rust_mutant uncarried-carries-everything - \
     'if count > 0 && !CARRIED.contains(&name) {' 'if false {'
 
 # ------------------------------- carried DimStyle / plug-in data; incremental publication
@@ -217,7 +229,20 @@ cpp_mutant embedded-loaded-length parity:test_embedded_files_are_carried_exactly
 cpp_mutant embedded-drops-identity parity:test_embedded_files_are_carried_exactly \
     'if (!file->SetId(source.Id()))' 'if (false && !file->SetId(source.Id()))'
 rust_mutant embedded-file-uncarried parity:test_embedded_files_are_carried_exactly \
-    '    "EmbeddedFile",' '' 'pub const CARRIED: [&str; 16] = [' 'pub const CARRIED: [&str; 15] = ['
+    '    "EmbeddedFile",' '' 'pub const CARRIED: [&str; 17] = [' 'pub const CARRIED: [&str; 16] = ['
+# Render content (record kind 6): the host's XML text read twice, identity of content and children.
+cpp_mutant build-drops-render-content parity:test_render_content_is_carried_exactly \
+    '    {"RenderContent", ON_ModelComponent::Type::RenderContent, 13},' ''
+cpp_mutant render-content-one-read parity:test_render_content_is_carried_exactly \
+    'if (!rc->SetXML(reversed->XML(true)))' 'if (!rc->SetXML(source.XML(true)))'
+ref_mutant render-content-drops-identity parity:test_render_content_transfer \
+    'copy_identity(source, *rc);' '(void)source;'
+ref_mutant render-content-drops-child-identity parity:test_render_content_transfer \
+    'for (; a && b; a = from.GetNextChild(), b = to.GetNextChild()) copy_identity(*a, *b);' 'a = nullptr; b = nullptr;'
+ref_mutant content-record-omits-children parity:test_render_content_transfer \
+    '    content_children(out, rc);' '    (void)0;'
+rust_mutant render-content-uncarried parity:test_render_content_is_carried_exactly \
+    '    "RenderContent",' '' 'pub const CARRIED: [&str; 17] = [' 'pub const CARRIED: [&str; 16] = ['
 cpp_mutant dimstyle-id-digested parity:test_public_historical_fixtures \
     'field(out, 10, serialize_without_id(*style));' 'field(out, 10, serialize(*style, true));'
 cpp_mutant rdk-data-digested parity:test_rdk_entry_is_derived_state \
@@ -269,7 +294,7 @@ tail -1 "$WORK/clean-parity.log"
 # Real SDK copy-boundary fixtures exercise retained references and explicit refusals.
 "$HERE/build.sh" --source "$HERE/test_reference_transfer.cpp" --out "$WORK/reference" \
     --rust-target "$SHARED_TARGET" > "$WORK/reference-build.log" 2>&1
-"$PY" -B -c 'import ctypes,sys; lib=ctypes.PyDLL(sys.argv[1]); names=("nwm_test_reference_transfer","nwm_test_attribute_transfer","nwm_test_annotation_transfer","nwm_test_brep_read_repair_boundary","nwm_test_embedded_file_refusals"); results=[(name,getattr(lib,name)()) for name in names]; assert all(code==0 for _,code in results), results; print(results)' \
+"$PY" -B -c 'import ctypes,sys; lib=ctypes.PyDLL(sys.argv[1]); names=("nwm_test_reference_transfer","nwm_test_attribute_transfer","nwm_test_annotation_transfer","nwm_test_brep_read_repair_boundary","nwm_test_embedded_file_refusals","nwm_test_render_content_same_runtime"); results=[(name,getattr(lib,name)()) for name in names]; assert all(code==0 for _,code in results), results; print(results)' \
     "$WORK/reference/_narwhal_document_mirror.so" > "$WORK/reference-tests.log" 2>&1
 # Cross-runtime component fixture: a live rhino3dm File3dm against the reference library.
 TMPDIR=/var/tmp "$PY" -B "$HERE/test_parity.py" --library "$WORK/reference/_narwhal_document_mirror.so" \
@@ -278,6 +303,11 @@ TMPDIR=/var/tmp "$PY" -B "$HERE/test_parity.py" --library "$WORK/reference/_narw
 TMPDIR=/var/tmp "$PY" -B "$HERE/test_parity.py" --library "$WORK/reference/_narwhal_document_mirror.so" \
     --case test_embedded_file_transfer > "$WORK/reference-embedded.log" 2>&1 \
     || { echo "embedded file transfer fixture FAILED; see $WORK/reference-embedded.log" >&2; exit 1; }
+for case in test_render_content_transfer test_uncarried_write_refusal; do
+    TMPDIR=/var/tmp "$PY" -B "$HERE/test_parity.py" --library "$WORK/reference/_narwhal_document_mirror.so" \
+        --case "$case" > "$WORK/reference-$case.log" 2>&1 \
+        || { echo "$case fixture FAILED; see $WORK/reference-$case.log" >&2; exit 1; }
+done
 # Qualification receipt beside the clean library: narwhal3d/native_document_mirror.py admits
 # ONLY this library, these sources, the pinned rhino3dm host and this Python cache tag.
 LIB="$WORK/clean/_narwhal_document_mirror.so"

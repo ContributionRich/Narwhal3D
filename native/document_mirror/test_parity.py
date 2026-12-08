@@ -191,6 +191,63 @@ class EmbeddedFileTransfer(unittest.TestCase):
         self.assertEqual(refusals(), 0, "native embedded file refusal fixture failed; see source line")
 
 
+def render_content_document():
+    """Read from a saved document: a material "Public red" holding a texture child in slot
+    "bitmap-texture" and a double parameter (amount 100/3), an environment "Public sky";
+    then a texture added after the read (never saved). MEASURED: rhino3dm's
+    RenderMaterial.SetChild rejects its own RenderTexture, so the child is given as XML."""
+    work = Path(tempfile.mkdtemp(dir=WORK))
+    f, _ids = fixture()
+    red = r3.RenderMaterial()
+    assert red.SetParameter("diffuse", "0.25,0.5,0.75,1")
+    child = ('<texture instance-name="Public texture" child-slot-name="bitmap-texture" '
+             'plug-in-id="16592D58-4A2F-401D-BF5E-3B87741C1B1B"><parameters>'
+             '<filename type="string">C:/public/tex.png</filename></parameters></texture>')
+    assert red.SetXML(red.XML(False).rstrip().replace("</material>", child + "</material>"))
+    red.Name = "Public red"
+    assert red.SetChildSlotAmount(100 / 3, "bitmap-texture")
+    f.RenderContent.Add(red)
+    sky = r3.RenderEnvironment()
+    sky.Name = "Public sky"
+    f.RenderContent.Add(sky)
+    assert f.Write(str(work / "content.3dm"), 8)
+    live = r3.File3dm.Read(str(work / "content.3dm"))
+    added = r3.RenderTexture()
+    added.FileName = "C:/public/added.png"
+    assert added.SetChildSlotAmount(100 / 3, "bump")
+    live.RenderContent.Add(added)
+    return live
+
+
+class RenderContentTransfer(unittest.TestCase):
+    # Minimal unavoidable CPython glue (the live document must be a rhino3dm File3dm);
+    # literal assertions live in C++. Run with test_reference_transfer.cpp as --library.
+    def test_render_content_transfer(self):
+        import ctypes
+        library = ctypes.PyDLL(ARGS.library)
+        live = render_content_document()
+        self.assertEqual([(c.Kind, c.Name) for c in live.RenderContent],
+                         [("material", "Public red"), ("environment", "Public sky"), ("texture", "")])
+        check = library.nwm_test_render_content_transfer
+        check.argtypes = [ctypes.py_object]
+        check.restype = ctypes.c_int
+        self.assertEqual(check(live), 0, "native render content fixture failed; see source line")
+        same = library.nwm_test_render_content_same_runtime
+        same.argtypes = []
+        same.restype = ctypes.c_int
+        self.assertEqual(same(), 0, "native render content same-runtime fixture failed; see source line")
+
+    def test_uncarried_write_refusal(self):
+        import ctypes
+        library = ctypes.PyDLL(ARGS.library)
+        target = Path(tempfile.mkdtemp(dir=WORK)) / "refused.3dm"
+        check = library.nwm_test_uncarried_write_refusal
+        check.argtypes = [ctypes.c_char_p]
+        check.restype = ctypes.c_int
+        self.assertEqual(check(str(target).encode()), 0, "uncarried write refusal fixture failed; see source line")
+        self.assertFalse(target.exists())
+
+
 class Parity(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(dir=WORK))
@@ -422,15 +479,6 @@ class Parity(unittest.TestCase):
                 self.assertEqual((str(child.ParentLayerId), child.GetUserString("LayerNote")), (str(back.Layers[1].Id), "on a child layer"))
 
     # ---------------------------------------------------- refusals, never a lossy file
-    def refused(self, live, names):
-        mirror = self.built(live)
-        self.assertEqual(M.uncarried(mirror), names)
-        target = self.path("refused.3dm")
-        with self.assertRaisesRegex(RuntimeError, "native write refused: the mirror does not carry "
-                                    + ", ".join(names) + "$"):
-            M.write(mirror, target)
-        self.assertFalse(os.path.exists(target), "a refused write leaves no file")
-
     def carried(self, live):
         """The mirror carries every table: its native write equals rhino3dm's own encoding
         of the same document record for record (exact archives), and reads back."""
@@ -524,12 +572,32 @@ class Parity(unittest.TestCase):
         self.assertEqual(brep_attributes[0].MaterialIndex, 1)
         self.assertEqual(list(brep_attributes[0].GetGroupList()), [0])
 
-    def test_render_content_is_refused_by_name(self):
-        """RDK render content lives in the RDK document user data, not the archive tables;
-        the mirror does not carry it yet, so a native write refuses it by name."""
-        live, _ids = rich_document()
-        live.RenderContent.Add(r3.RenderMaterial())
-        self.refused(live, ["RenderContent"])
+    def test_render_content_is_carried_exactly(self):
+        """Render content is carried: the mirror's native save equals rhino3dm's own save of
+        the same document record for record (each content's XML text, kind and identity
+        included), and the RDK document XML too. MEASURED boundary: both saves persist the
+        never-saved texture's in-memory 1/3 as %.15g text, the form every openNURBS writer
+        keeps; the mirror holds that form."""
+        live = render_content_document()
+        mirror = self.built(live)
+        self.assertEqual(M.uncarried(mirror), [])
+        self.assertEqual(M.records(mirror), M.records(live))
+        back = self.carried(live)
+        self.assertEqual(M.document_xml(M.read(self.path("carried.3dm"))),
+                         M.document_xml(M.read(self.path("carried-encoded.3dm"))))
+        encoded = r3.File3dm.Read(self.path("carried-encoded.3dm"))
+        for read in (back, encoded):
+            self.assertEqual([(c.Kind, c.Name) for c in read.RenderContent],
+                             [("material", "Public red"), ("environment", "Public sky"), ("texture", "")])
+            self.assertEqual([c.XML(True) for c in read.RenderContent], [c.XML(True) for c in back.RenderContent])
+            red = read.RenderContent[0]
+            self.assertEqual((red.GetParameter("diffuse"), red.FirstChild.Name, red.FirstChild.ChildSlotName),
+                             ("0.25,0.5,0.75,1", "Public texture", "bitmap-texture"))
+            self.assertEqual(red.FirstChild.GetParameter("filename"), "C:/public/tex.png")
+            self.assertEqual(read.RenderContent[2].GetParameter("filename"), "C:/public/added.png")
+            self.assertEqual(red.ChildSlotAmount("bitmap-texture"), 33.3333333333333)
+            self.assertEqual(read.RenderContent[2].ChildSlotAmount("bump"), 33.3333333333333)
+        self.assertEqual(live.RenderContent[2].ChildSlotAmount("bump"), 100 / 3)
 
     def test_embedded_files_are_carried_exactly(self):
         """MEASURED: every reader gives an embedded file a FRESH component id (it is not
@@ -661,7 +729,9 @@ def main():
         sys.exit(f"pinned rhino3dm 8.35.0 required, found {r3.__version__}")
     components = {"test_annotation_override_transfer": AnnotationTransfer,
                   "test_unknown_userdata_provenance_transfer": UnknownUserDataTransfer,
-                  "test_embedded_file_transfer": EmbeddedFileTransfer}
+                  "test_embedded_file_transfer": EmbeddedFileTransfer,
+                  "test_render_content_transfer": RenderContentTransfer,
+                  "test_uncarried_write_refusal": RenderContentTransfer}
     component_only = ARGS.case in components
     if not component_only:
         if not ARGS.document_core:

@@ -531,3 +531,166 @@ extern "C" __attribute__((visibility("default"))) int nwm_test_embedded_file_ref
     } catch (const std::exception& e) { std::fprintf(stderr, "embedded file refusals: %s\n", e.what()); return -1; }
       catch (...) { return -2; }
 }
+
+// ------------------------------------------------------------------ render content
+std::string text_of(const ON_wString& s) { const auto b = utf8(s); return std::string(b.begin(), b.end()); }
+std::string upper_id(const ON_UUID& id) {
+    const auto b = id_bytes(id);
+    std::string out(b.begin(), b.end());
+    for (auto& c : out) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return out;
+}
+
+// The live document is a rhino3dm File3dm (the OTHER runtime), read from a saved file:
+// index 0 a material "Public red" holding a texture child "Public texture" in slot
+// "bitmap-texture" and a double parameter (amount 100/3), index 1 an environment
+// "Public sky"; index 2 a texture added after the read (never saved).
+extern "C" __attribute__((visibility("default"))) int nwm_test_render_content_transfer(PyObject* file) {
+    try {
+    const auto& live = live_model(file);
+    const auto& table = kComponentTables[11];
+    if (std::strcmp(table.name, "RenderContent") != 0) return __LINE__;
+    const auto sources = components(live, ON_ModelComponent::Type::RenderContent);
+    if (sources.size() != 3) return __LINE__;
+    std::vector<Bytes> before;
+    std::vector<std::string> xml_before;
+    for (const auto* source : sources) {
+        before.push_back(component_archive(table, *source));
+        xml_before.push_back(text_of(dynamic_cast<const ON_RenderContent*>(source)->XML(true)));
+    }
+    const auto doc = document_state(file);
+    const auto live_records = records(live, doc.get());
+    auto mirror = build_model(live, *doc);
+    if (!compare(live, *doc, *mirror).empty()) return __LINE__;
+    const auto targets = components(*mirror, ON_ModelComponent::Type::RenderContent);
+    if (targets.size() != 3 || mirror->ActiveComponentCount(ON_ModelComponent::Type::RenderContent) != 3) return __LINE__;
+    const auto* red = ON_RenderMaterial::Cast(targets[0]);       // our runtime's classes
+    const auto* sky = ON_RenderEnvironment::Cast(targets[1]);
+    const auto* added = ON_RenderTexture::Cast(targets[2]);
+    if (!red || !sky || !added) return __LINE__;
+    for (size_t i = 0; i < 3; ++i) {
+        if (targets[i]->Id() != sources[i]->Id() || targets[i]->Index() != static_cast<int>(i)
+            || sources[i]->Index() != static_cast<int>(i)) return __LINE__;
+        if (component_archive(table, *targets[i]) != before[i]) return __LINE__;
+        if (text_of(ON_RenderContent::Cast(targets[i])->XML(true)) != xml_before[i]) return __LINE__;
+    }
+    if (ON_UuidIsNil(red->Id()) || ON_UuidIsNil(sky->Id()) || ON_UuidIsNil(added->Id())) return __LINE__;
+    // MEASURED: the added texture holds an id and a set, empty name (rhino3dm's binding
+    // reports neither: it reads the never-written XML instance id and name).
+    if (text_of(red->Name()) != "Public red" || text_of(sky->Name()) != "Public sky") return __LINE__;
+    if (!added->NameIsSet() || !text_of(added->Name()).empty()) return __LINE__;
+    // The exact text, attribute order included (MEASURED from the live document).
+    if (xml_before[1] != "<environment plug-in-id=\"16592D58-4A2F-401D-BF5E-3B87741C1B1B\" render-engine-id=\""
+                         "99999999-9999-9999-9999-999999999999\" instance-name=\"Public sky\" instance-id=\"" +
+                         upper_id(sky->Id()) + "\"/>\r\n") return __LINE__;
+    if (xml_before[0].find("<parameter name=\"bitmap-texture-double-amount\" type=\"double\">0.333333333333333</parameter>")
+        == std::string::npos) return __LINE__;
+    if (text_of(red->GetParameter(L"diffuse").AsString()) != "0.25,0.5,0.75,1") return __LINE__;
+    if (red->GetParameter(L"bitmap-texture-double-amount").AsDouble() != 0.333333333333333) return __LINE__;
+    if (red->ChildSlotAmount(L"bitmap-texture") != 0.333333333333333 * 100.0) return __LINE__;
+    // MEASURED boundary: openNURBS persists numbers as %.15g text (ConvertDoubleToString).
+    // The never-saved texture holds 1/3 in memory at full precision; the mirror holds it at
+    // the precision every writer saves, as rhino3dm's own save and re-read hold it
+    // (test_render_content_is_carried_exactly).
+    const auto* live_added = dynamic_cast<const ON_RenderTexture*>(sources[2]);
+    if (live_added->ChildSlotAmount(L"bump") != 100.0 / 3.0) return __LINE__;
+    if (added->ChildSlotAmount(L"bump") != 0.333333333333333 * 100.0) return __LINE__;
+    const auto* child = red->FindChild(L"bitmap-texture");
+    if (!ON_RenderTexture::Cast(child) || text_of(child->Name()) != "Public texture") return __LINE__;
+    if (text_of(child->ChildSlotName()) != "bitmap-texture") return __LINE__;
+    if (text_of(child->GetParameter(L"filename").AsString()) != "C:/public/tex.png") return __LINE__;
+    if (text_of(added->GetParameter(L"filename").AsString()) != "C:/public/added.png") return __LINE__;
+    // the source is unchanged by the transfer
+    for (size_t i = 0; i < 3; ++i) {
+        if (component_archive(table, *sources[i]) != before[i]) return __LINE__;
+        if (text_of(dynamic_cast<const ON_RenderContent*>(sources[i])->XML(true)) != xml_before[i]) return __LINE__;
+    }
+    if (records(live, doc.get()) != live_records) return __LINE__;
+    if (!uncarried_of(live).empty()) return __LINE__;
+    return 0;
+    } catch (const std::exception& e) { std::fprintf(stderr, "render content transfer: %s\n", e.what()); return -1; }
+      catch (...) { return -2; }
+}
+
+// Same runtime: component identity that differs from the XML (content and child) is kept,
+// and what cannot be carried refuses by name.
+extern "C" __attribute__((visibility("default"))) int nwm_test_render_content_same_runtime() {
+    try {
+    ON::Begin();
+    const auto& table = kComponentTables[11];
+    ONX_Model live;
+    auto material = std::make_unique<ON_RenderMaterial>();
+    if (!material->SetXML(L"<material instance-name=\"Stale name\" instance-id=\"60000000-0000-0000-0000-000000000009\">"
+                          L"<texture instance-name=\"Stale child\" child-slot-name=\"bitmap-texture\"/></material>"))
+        return __LINE__;
+    if (!material->SetId(ON_UuidFromString("60000000-0000-0000-0000-000000000001"))) return __LINE__;
+    if (!material->SetName(L"Component name")) return __LINE__;
+    auto* child = material->FindChild(L"bitmap-texture");
+    if (!child || !child->SetName(L"Renamed child")) return __LINE__;
+    if (!child->SetId(ON_UuidFromString("60000000-0000-0000-0000-000000000002"))) return __LINE__;
+    material->SetIndex(0);
+    if (live.AddModelComponentForExperts(material.get(), true, false, false).IsEmpty()) return __LINE__;
+    material.release();
+    const auto source = components(live, ON_ModelComponent::Type::RenderContent).at(0);
+    const auto archive = component_archive(table, *source);
+    auto mirror = build_model(live, live);
+    const auto* copy = ON_RenderMaterial::Cast(components(*mirror, ON_ModelComponent::Type::RenderContent).at(0));
+    if (!copy || component_archive(table, *copy) != archive) return __LINE__;
+    if (copy->Id() != ON_UuidFromString("60000000-0000-0000-0000-000000000001")) return __LINE__;
+    if (text_of(copy->Name()) != "Component name") return __LINE__;
+    const auto* copied_child = copy->FindChild(L"bitmap-texture");
+    if (!copied_child || text_of(copied_child->Name()) != "Renamed child") return __LINE__;
+    if (copied_child->Id() != ON_UuidFromString("60000000-0000-0000-0000-000000000002")) return __LINE__;
+    if (text_of(copy->XML(true)).find("instance-name=\"Stale child\"") == std::string::npos) return __LINE__;
+    // The record holds child identity: a differently named child is a different record.
+    ON_RenderMaterial other;
+    other = *ON_RenderMaterial::Cast(source);
+    if (!other.SetId(source->Id()) || !other.SetName(L"Component name")) return __LINE__;
+    if (component_archive(table, other) == archive) return __LINE__;   // child identity came from XML
+    const auto refusal = [](ON_RenderContent* rc) -> std::string {
+        ONX_Model model;
+        rc->SetIndex(0);
+        if (model.AddModelComponentForExperts(rc, true, false, false).IsEmpty()) return "not added";
+        try { auto m = build_model(model, model); } catch (const std::runtime_error& e) { return e.what(); }
+        return "carried";
+    };
+    struct OtherKind : ON_RenderContent {
+        OtherKind() : ON_RenderContent(L"material") {}
+        ON_RenderContent* NewRenderContent() const override { return new OtherKind; }
+    };
+    if (refusal(new OtherKind) != "unsupported render content kind") return __LINE__;
+    auto* noted = new ON_RenderTexture;
+    noted->SetUserString(L"Public key", L"not written by any writer");
+    if (refusal(noted) != "render content userdata is not mirrored") return __LINE__;
+    return 0;
+    } catch (const std::exception& e) { std::fprintf(stderr, "render content same runtime: %s\n", e.what()); return -1; }
+      catch (...) { return -2; }
+}
+
+// A native write of a mirror that does not carry a table refuses by name and leaves no file.
+// No live document holds such a table any more (every inventory table is carried, and
+// render lights refuse at build), so the refusal is driven through the module's own entry.
+extern "C" __attribute__((visibility("default"))) int nwm_test_uncarried_write_refusal(const char* path) {
+    ON::Begin();
+    auto m = std::make_unique<Mirror>();
+    m->model = std::make_unique<ONX_Model>();
+    m->uncarried = {"FutureTable", "RenderLight"};
+    PyObject* capsule = PyCapsule_New(m.get(), capsule_name, capsule_release);
+    if (!capsule) return __LINE__;
+    m.release();
+    PyObject* args = Py_BuildValue("(Os)", capsule, path);
+    Py_DECREF(capsule);
+    if (!args) return __LINE__;
+    PyObject* result = write(nullptr, args);
+    // Fetch first: releasing the capsule (args holds the last reference) clears the error.
+    PyObject* raised = PyErr_GetRaisedException();
+    Py_DECREF(args);
+    if (result) { Py_DECREF(result); Py_XDECREF(raised); return __LINE__; }
+    if (!raised || !PyErr_GivenExceptionMatches(raised, PyExc_RuntimeError)) { Py_XDECREF(raised); return __LINE__; }
+    PyObject* text = PyObject_Str(raised);
+    const std::string message = text ? PyUnicode_AsUTF8(text) : "";
+    Py_XDECREF(text); Py_DECREF(raised);
+    if (message != "native write refused: the mirror does not carry FutureTable, RenderLight") return __LINE__;
+    if (FILE* f = std::fopen(path, "rb")) { std::fclose(f); return __LINE__; }
+    return 0;
+}
