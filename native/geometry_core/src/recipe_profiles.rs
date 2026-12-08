@@ -386,6 +386,7 @@ pub(crate) fn eval_profile_kind(
                 .as_array()
                 .filter(|l| !l.is_empty())
                 .ok_or_else(|| refuse("a planar face needs at least its outer boundary"))?;
+            let shrink = crate::recipe_surfaces::optional_bool(recipe, kind, "shrink")?;
             for boundary in loops {
                 let curves = boundary
                     .as_array()
@@ -395,6 +396,9 @@ pub(crate) fn eval_profile_kind(
             let status =
                 unsafe { narwhal_occt_adapter_replay_planar_face(replay.context(), loops.len()) };
             replay.check(status, kind)?;
+            if shrink {
+                crate::recipe_surfaces::shrink_top(replay, kind)?;
+            }
         }
         _ => return Ok(false),
     }

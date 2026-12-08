@@ -274,8 +274,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // options under Blender, Catenary modes, Ellipse AroundCurve), and the document-core
 // Rust suite (container plus .3dm/.narwhal file previews and the launcher thumbnailer).
 const REVIEWED_DISPATCH_SHA: &str =
-    "9e8051d957c0f3f87856de4852092c786f19c38e5d7cbd0c85c51d7fa68184a1";
-const REVIEWED_ADDITIONS: [&str; 24] = [
+    "ce46acf9a21c5af575eeae6773d194d28e17cb5e6c3b10f136e890a7a0b3fc19";
+const REVIEWED_ADDITIONS: [&str; 25] = [
     r#"run "native document core and file previews (Rust)" cargo +1.95.0 test --locked --offline \
     --manifest-path native/document_core/Cargo.toml
 "#,
@@ -361,6 +361,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_revolve_options.py
 "#,
     r#"    spike/test_native_master_store.py
+"#,
+    r#"    spike/test_split_isocurve_shrink.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored

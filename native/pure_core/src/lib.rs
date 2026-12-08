@@ -73,6 +73,7 @@ pub mod python_norm;
 mod python_text;
 pub mod remove_join_cv;
 pub mod revolve_options;
+pub mod split_isocurve;
 pub mod stl;
 pub mod surface;
 pub mod surface_display;
