@@ -232,11 +232,51 @@ def parse_unit(text):
     return _unit_adapter("native_unit_ops").parse_unit(text, tuple(list_units()))
 
 
-def scale_factor(from_unit, to_unit):
+def validate_custom_scale(meters_per_custom):
+    """Validate `meters_per_custom` in Rust and return it as a positive finite float."""
+    validated, _scale_mm = _unit_adapter("native_units_layer_states").validate_custom_unit_scale(
+        meters_per_custom
+    )
+    return validated
+
+
+def _unit_mm_scale(name, meters_per_custom=None):
+    if name in UNIT_SCALE_MM:
+        return UNIT_SCALE_MM[name]
+    if name == "CustomUnits":
+        if meters_per_custom is None:
+            raise ValueError(
+                "CustomUnits has no fixed scale; pass meters_per_custom "
+                "(the user's 'meters per custom unit')"
+            )
+        return _unit_adapter("native_units_layer_states").custom_unit_scale_mm(meters_per_custom)
+    if name in NON_UNITS:
+        raise ValueError(f"{name!r} is not a unit system (it is a placeholder)")
+    valid = ", ".join(UNIT_SCALE_MM) + ", CustomUnits"
+    raise ValueError(f"unknown unit system {name!r}; valid: {valid}")
+
+
+def conversion_scale(from_unit, to_unit, *, from_meters_per_custom=None, to_meters_per_custom=None):
+    """Exact Rust-validated scale factor from `from_unit` to `to_unit`, supporting CustomUnits."""
+    sf = _unit_mm_scale(from_unit, from_meters_per_custom)
+    st = _unit_mm_scale(to_unit, to_meters_per_custom)
+    return _unit_adapter("native_units_layer_states").custom_unit_conversion_factor(sf, st)
+
+
+def scale_factor(from_unit, to_unit, meters_per_custom=None, to_meters_per_custom=None):
     """The factor that keeps a model's PHYSICAL size when its unit changes: a length of 1
     `from_unit` becomes this many `to_unit` (mm -> in: 1/25.4). This is the `{2}` of
     the reference CAD application's "Model units change from {0} to {1}, scale model by {2}?"."""
-    return convert(1.0, from_unit, to_unit)
+    if meters_per_custom is None and to_meters_per_custom is None:
+        return convert(1.0, from_unit, to_unit)
+    return conversion_scale(
+        from_unit,
+        to_unit,
+        from_meters_per_custom=meters_per_custom,
+        to_meters_per_custom=(
+            to_meters_per_custom if to_meters_per_custom is not None else meters_per_custom
+        ),
+    )
 
 
 def document_tolerance(model=None):

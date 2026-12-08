@@ -6,9 +6,14 @@ public document layer-record shape used here is also MEASURED from
 ``NarwhalModel.layer_records``: every record has ``Id``, ``Name``, ``Color``,
 ``Visible``, ``Locked``, ``PlotColor`` and ``PlotWeight``.
 
-This module deliberately stores records; it does not open or import a .3dm.
-A caller owns applying a returned state to its document.  .3dm import is
-explicitly deferred.
+This module deliberately stores records and merges saved state collections; it
+does not read `.3dm` files directly (the command/model layer owns `File3dm` I/O).
+
+Collision policy for `.3dm` import is OURS (the help is silent): incoming state
+names are matched case-insensitively after trimming whitespace via Rust
+``native_units_layer_states``; existing states are preserved without overwriting
+on name clash, non-colliding incoming states are merged in source order, and
+skipped clashes are reported explicitly by name.
 
 Restore policy for layers added or removed after a save is OURS (the help is
 silent): records are matched by ``Id``; existing live layers receive the
@@ -24,6 +29,26 @@ import copy
 LAYER_FIELDS = (
     "Id", "Name", "Color", "Visible", "Locked", "PlotColor", "PlotWeight",
 )
+
+
+def _native_units_layer_states():
+    if __package__:
+        from . import native_units_layer_states
+        return native_units_layer_states
+    import importlib.util
+    from pathlib import Path
+    import sys
+
+    name = "narwhal3d.native_units_layer_states"
+    module = sys.modules.get(name)
+    if module is None:
+        spec = importlib.util.spec_from_file_location(
+            name, Path(__file__).with_name("native_units_layer_states.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return module
 
 
 class LayerStateManager:
@@ -136,6 +161,25 @@ class LayerStateManager:
             raise ValueError("states contains a name absent from order")
         return result
 
+    def merge_from(self, incoming):
+        """Merge non-colliding states from `incoming` using Rust collision planning.
+
+        OURS: Name collisions (whitespace-trimmed, case-insensitive) keep the
+        existing state untouched without overwriting; non-colliding states are
+        appended in incoming order. Returns ``{"added": (...), "skipped": (...)}``.
+        """
+        if not isinstance(incoming, LayerStateManager):
+            raise TypeError("incoming must be a LayerStateManager")
+        native = _native_units_layer_states()
+
+        decisions, added, skipped = native.plan_layer_state_import(
+            self._order, incoming.list()
+        )
+        for name, decision in zip(incoming.list(), decisions):
+            if decision == native.DECISION_ADD:
+                self.save(name, incoming.restore(name))
+        return {"added": added, "skipped": skipped}
+
     @staticmethod
     def _key(name):
         return str(name).strip().casefold()
@@ -181,5 +225,6 @@ def rules():
         "missing_and_new_layers":
             "OURS (help is silent: match Id; retain new; ignore missing)",
         "three_dm_import":
-            "DEFERRED (not implemented by this pure model)",
+            "OURS (keep existing on case-insensitive name collision without overwriting; "
+            "merge non-colliding states in source order; report skipped collisions)",
     }
