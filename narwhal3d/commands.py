@@ -5128,6 +5128,14 @@ class CatenaryCmd(Command):
     steps = [("Start of catenary:", POINT), ("End of catenary:", POINT),
              ("Catenary axis direction. Press Enter for default:", POINT),
              ("Point on catenary:", POINT)]
+    # OURS: Length, Parameter, and Apex share the (start, end, axis_point)
+    # prefix and adapt only the final defining step.
+    _MODE_FINAL_STEP = {
+        "ThroughPoint": ("Point on catenary:", POINT),
+        "Length": ("Length of catenary:", NUMBER),
+        "Parameter": ("Catenary parameter:", NUMBER),
+        "Apex": ("Apex point of catenary:", POINT),
+    }
     options = (
         opts.Option("Mode", opts.ENUM,
                     choices=("ThroughPoint", "Length", "Parameter", "Apex"),
@@ -5139,6 +5147,11 @@ class CatenaryCmd(Command):
         opts.Option("MarkApex", opts.TOGGLE, default=False,
                     help="Place a point object at the analytic apex."),
     )
+
+    def on_option_set(self, option, value, ctx):
+        if option.name == "Mode" and value in self._MODE_FINAL_STEP:
+            self.steps[3] = self._MODE_FINAL_STEP[value]
+        return None
 
     def _enter_default(self, ctx):
         """DERIVED from P30: the default axis lies in the CPlane, perpendicular to the chord,
@@ -5159,13 +5172,16 @@ class CatenaryCmd(Command):
 
     def execute(self, ctx):
         mode = self.opt.get("Mode", "ThroughPoint")
-        if mode != "ThroughPoint":
-            return (f"Catenary: Mode={mode} is not implemented yet -- "
-                    "ThroughPoint midpoint sag is supported"), True
         try:
-            curve, deviation = catenary.make_curve(
-                self.args[0], self.args[1], self.args[2], self.args[3],
-                _document_tolerance(ctx))
+            if mode == "ThroughPoint":
+                curve, deviation = catenary.make_curve(
+                    self.args[0], self.args[1], self.args[2], self.args[3],
+                    _document_tolerance(ctx))
+                apex = self.args[3]
+            else:
+                curve, deviation, apex, _parameter, _length = catenary.make_mode_curve(
+                    mode, self.args[0], self.args[1], self.args[2], self.args[3],
+                    _document_tolerance(ctx))
         except ValueError as exc:
             return f"Catenary: {exc}", True
         output = self.opt.get("Output", "Smooth")
@@ -5182,7 +5198,7 @@ class CatenaryCmd(Command):
             result = curve
         _, display = ctx.add_geometry(result, "Catenary")
         if self.opt.get("MarkApex"):
-            ctx.add_geometry(bridge.make_point(self.args[3]), "Point")
+            ctx.add_geometry(bridge.make_point(apex), "Point")
         return (f"Created {display} ({output}; approximate NURBS deviation "
                 f"{deviation:.3g})"), True
 
