@@ -6779,7 +6779,7 @@ class OffsetSrfCmd(Command):
     def on_mode(self, name, ctx):
         if name == "ThroughPoint":
             if self.step_index != 1:
-                return "OffsetSrf: choose ThroughPoint after selecting the surface", False
+                return "OffsetSrf: select the surface first, then choose ThroughPoint", False
             self._through = True
             self.steps[1] = ("Point to offset through:", POINT)
             return None, False

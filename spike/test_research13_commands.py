@@ -1256,7 +1256,8 @@ check(done and rec is not None and rec.get("remove") == [top_id] and top_id != b
       f"{rec and rec.get('remove')}, top {top_id}, bottom {bottom_id})")
 # EditThickness (#54): replay the durable shell recipe with a new wall thickness; refuse
 # non-shelled solids by name with no document change.
-c_ed, msg_ed, done_ed = drive("shell", ["EditThickness", "0.5"], ctx, select=["Shell"])
+shell_name = f"Shell{len(ctx.added)}"
+c_ed, msg_ed, done_ed = drive("shell", ["EditThickness", "0.5"], ctx, select=[shell_name])
 ed_out = ctx.added[-1] if ctx.added else None
 ed_rec = kernel.recipe_of(ed_out) if ed_out is not None else None
 ed_m = kernel.master_of(ed_out) if ed_out is not None else None
