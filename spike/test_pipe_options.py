@@ -144,14 +144,52 @@ class _FakeCurve:
         self.name = name
 
 
-class _FakeCtx:
-    """Minimal command context recording geometry additions and undo boundaries."""
+class _FakeModel:
+    """Realistic minimal NarwhalModel double exposing `remove_object(obj_id)`."""
 
-    def __init__(self, objects: dict[str, object], selected: list[str] | None = None,
-                 fail_on_add: int | None = None):
+    def __init__(self):
+        self.objects: dict[str, tuple[object, str]] = {}
+        self.removed_ids: list[str] = []
+
+    def remove_object(self, obj_id) -> bool:
+        key = str(obj_id)
+        if key not in self.objects:
+            return False
+        del self.objects[key]
+        self.removed_ids.append(key)
+        return True
+
+
+class _FakeDisplayStore:
+    """Minimal bpy.data.objects stand-in keyed by display name."""
+
+    def __init__(self):
+        self.by_name: dict[str, object] = {}
+        self.removed_names: list[str] = []
+
+    def get(self, name):
+        return self.by_name.get(name)
+
+    def remove(self, ob, do_unlink=True):
+        self.by_name.pop(ob.name, None)
+        self.removed_names.append(ob.name)
+
+
+class _FakeCtx:
+    """Minimal command context recording distinct `(obj_id, display)` pairs and undo boundaries."""
+
+    def __init__(
+        self,
+        objects: dict[str, object],
+        selected: list[str] | None = None,
+        fail_on_add: int | None = None,
+        display_store: _FakeDisplayStore | None = None,
+    ):
         self._objects = dict(objects)
         self._selected = list(selected or [])
         self._fail_on_add = fail_on_add
+        self._display_store = display_store if display_store is not None else _FakeDisplayStore()
+        self.model = _FakeModel()
         self.added: list[tuple[object, str]] = []
         self.undo_events: list[tuple[str, str | None]] = []
         self.undo = types.SimpleNamespace(
@@ -160,6 +198,9 @@ class _FakeCtx:
 
     def geom_by_name(self, name):
         return self._objects.get(name)
+
+    def object_by_name(self, name):
+        return self._display_store.get(name)
 
     def selected_objects(self):
         return [
@@ -172,14 +213,17 @@ class _FakeCtx:
         self._selected = list(names)
 
     def add_geometry(self, geom, label):
-        if self._fail_on_add is not None and len(self.added) + 1 == self._fail_on_add:
+        idx = len(self.added) + 1
+        if self._fail_on_add is not None and idx == self._fail_on_add:
             raise RuntimeError("simulated publication failure")
-        display = f"{label}_{len(self.added) + 1}"
+        obj_id = f"uuid-{idx}"
+        display = f"{label}_{idx}"
+        self.model.objects[obj_id] = (geom, display)
+        self._display_store.by_name[display] = types.SimpleNamespace(
+            name=display, data=None
+        )
         self.added.append((geom, display))
-        return display, display
-
-    def remove_geometry(self, name):
-        self.added = [(g, d) for (g, d) in self.added if d != name]
+        return obj_id, display
 
     def begin_undo(self, name):
         self.undo_events.append(("begin", name))
@@ -258,8 +302,18 @@ class PipeCmdWiringTests(unittest.TestCase):
             bridge_stub.pipe_occt = fake_pipe_occt
             bridge_stub.last_occt_decline = lambda: None
             bridge_stub.LOFT_STYLES = ("Normal",)
+            bridge_stub.note_display_changed = lambda *args, **kwargs: None
+            bridge_stub.is_app_drawn = lambda _ob: True
             sys.modules["narwhal3d.bridge"] = bridge_stub
             narwhal3d.bridge = bridge_stub
+
+            display_store = _FakeDisplayStore()
+            bpy_stub = types.ModuleType("bpy")
+            bpy_stub.data = types.SimpleNamespace(
+                objects=display_store,
+                meshes=types.SimpleNamespace(remove=lambda _m: None),
+            )
+            sys.modules["bpy"] = bpy_stub
 
             for stub_name in (
                 "narwhal3d.curve_inputs",
@@ -463,13 +517,40 @@ class PipeCmdWiringTests(unittest.TestCase):
             self.assertIn("<2.000>", cmd3.steps[2][0])
 
             # 4) Batch publication failure on 2nd rail rolls back 1st rail cleanly
+            #    via real `model.remove_object(obj_id)` and display removal by `display_name`.
             calls.clear()
-            ctx4 = _FakeCtx({"R1": r1, "R2": r2}, fail_on_add=2)
-            with self.assertRaisesRegex(RuntimeError, "simulated publication failure"):
-                self._drive(
-                    PipeCmd, ["Multiple=Yes", "R1", "R2", "", "1.5", "1.5", ""], ctx4
+            import bpy
+            from narwhal3d import commands as active_commands
+            if isinstance(bpy.data.objects, _FakeDisplayStore):
+                display_store = bpy.data.objects
+                orig_remove = None
+            else:
+                display_store = _FakeDisplayStore()
+                orig_remove = active_commands._remove_object_from_scene
+                active_commands._remove_object_from_scene = (
+                    lambda ob: display_store.remove(ob)
                 )
-            self.assertEqual(len(ctx4.added), 0)
+            try:
+                ctx4 = _FakeCtx(
+                    {"R1": r1, "R2": r2}, fail_on_add=2, display_store=display_store
+                )
+                self.assertFalse(hasattr(ctx4, "remove_geometry"))
+                with self.assertRaisesRegex(RuntimeError, "simulated publication failure"):
+                    self._drive(
+                        PipeCmd, ["Multiple=Yes", "R1", "R2", "", "1.5", "1.5", ""], ctx4
+                    )
+                self.assertEqual(ctx4.model.objects, {})
+                self.assertEqual(ctx4.model.removed_ids, ["uuid-1"])
+                self.assertIsNone(display_store.get("Pipe_1"))
+                self.assertEqual(display_store.removed_names, ["Pipe_1"])
+            finally:
+                if orig_remove is not None:
+                    active_commands._remove_object_from_scene = orig_remove
+
+            # 5) _preview_radius handles non-positive values without raising
+            cmd5 = PipeCmd()
+            self.assertEqual(cmd5._preview_radius(0.0), 0.0)
+            self.assertEqual(cmd5._preview_radius(-2.0), 0.0)
 
         self._run_with_mocked_host(body)
 

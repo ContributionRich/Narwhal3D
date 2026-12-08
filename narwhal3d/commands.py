@@ -19509,8 +19509,11 @@ class PipeCmd(Command):
 
     def _preview_radius(self, raw_value):
         from . import native_pipe
-        return native_pipe.radius_from_input(
-            float(raw_value), is_diameter=(self.size_mode == "diameter"))
+        try:
+            return native_pipe.radius_from_input(
+                float(raw_value), is_diameter=(self.size_mode == "diameter"))
+        except ValueError:
+            return 0.0
 
     def preview_circles(self, resolve, cursor):
         """The live radius circle(s), across the rail at its start (and end)."""
@@ -19703,36 +19706,37 @@ class PipeCmd(Command):
             built.append(out)
 
         displays = []
-        added_names = []
+        published = []
         use_guarded = hasattr(ctx, "_guarded_geometry_add")
         try:
             for out in built:
                 if use_guarded:
-                    name, display = ctx.add_geometry(
+                    obj_id, display = ctx.add_geometry(
                         out, "Pipe", publication_check=lambda: None)
                 else:
-                    name, display = ctx.add_geometry(out, "Pipe")
-                added_names.append(name)
+                    obj_id, display = ctx.add_geometry(out, "Pipe")
+                published.append((obj_id, display))
                 displays.append(display)
         except Exception:
             # Roll back any earlier pipes published in this batch before propagating.
-            remover = getattr(ctx, "remove_geometry", None)
-            if callable(remover):
-                for name in reversed(added_names):
-                    remover(name)
-            elif hasattr(ctx, "model"):
-                for name in reversed(added_names):
+            for obj_id, display in reversed(published):
+                if hasattr(ctx, "model") and hasattr(ctx.model, "remove_object"):
                     try:
-                        ctx.model.delete(name)
+                        ctx.model.remove_object(obj_id)
                     except Exception:  # noqa: BLE001
                         pass
-                    try:
+                try:
+                    ob = None
+                    getter = getattr(ctx, "object_by_name", None)
+                    if callable(getter):
+                        ob = getter(display)
+                    if ob is None:
                         import bpy
-                        ob = bpy.data.objects.get(name)
-                        if ob is not None:
-                            _remove_object_from_scene(ob)
-                    except Exception:  # noqa: BLE001
-                        pass
+                        ob = bpy.data.objects.get(display)
+                    if ob is not None:
+                        _remove_object_from_scene(ob)
+                except Exception:  # noqa: BLE001
+                    pass
             raise
 
         target_label = displays[0] if len(displays) == 1 else f"{len(displays)} pipe(s)"
