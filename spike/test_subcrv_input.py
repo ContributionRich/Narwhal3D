@@ -241,7 +241,7 @@ class RealSdkSubCrvTests(unittest.TestCase):
 
     def test_command_subcrv_prompt_and_refusal_smoke(self):
         cmd = self.commands.DivideCmd()
-        msg, done = cmd.on_action_option("SubCrv", types.SimpleNamespace(model=None))
+        msg, done = cmd.on_mode("SubCrv", types.SimpleNamespace(model=None))
         self.assertFalse(done)
         self.assertIsNone(msg)
         self.assertIsNotNone(cmd._subcrv_state)
@@ -249,7 +249,7 @@ class RealSdkSubCrvTests(unittest.TestCase):
         self.assertIn(self.commands.SUBCRV_STAGE_PROMPTS["curve"], cmd.prompt)
 
         move = self.commands.MoveCmd()
-        refusal, done = move.on_action_option("SubCrv", types.SimpleNamespace(model=None))
+        refusal, done = move.on_mode("SubCrv", types.SimpleNamespace(model=None))
         self.assertFalse(done)
         self.assertIn("Move", refusal)
 
