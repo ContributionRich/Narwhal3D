@@ -194,17 +194,20 @@ _, m_split, msg_split, _ = run("extrudecrv", [("Tan", tan_crv)],
                                ["Tan", "SplitAtTangents=Yes", "2"])
 check(m_no_split is not None and m_split is not None
       and len(ob.unique_faces(m_no_split)) == 1
-      and len(ob.unique_faces(m_split)) == 2,
-      f"SplitAtTangents=Yes splits tangent-joined NURBS spans into 2 lateral faces "
-      f"({m_no_split and len(ob.unique_faces(m_no_split))} -> "
-      f"{m_split and len(ob.unique_faces(m_split))}; {msg_split!r})")
+      and len(ob.unique_faces(m_split)) == 2
+      and ob.face_types(m_no_split) == {"BSPLINE": 1}
+      and ob.face_types(m_split) == {"BSPLINE": 2}
+      and rel(area(m_split), area(m_no_split)) < 1e-12,
+      f"SplitAtTangents=Yes splits tangent-joined NURBS spans into 2 lateral BSPLINE faces "
+      f"({m_no_split and ob.face_types(m_no_split)} -> "
+      f"{m_split and ob.face_types(m_split)}; {msg_split!r})")
 
-# ToBoundary: exact OCCT boolean split against a planar boundary at z=6, plus save/reload
+# ToBoundary: exact OCCT boolean split against a planar boundary at z=6, plus save/reload + single Undo
 WALL_SQ = r3.PolylineCurve([r3.Point3d(*p) for p in
                             [(-10, -10, 6), (10, -10, 6), (10, 10, 6), (-10, 10, 6), (-10, -10, 6)]])
 WALL_SRF = bridge.make_planar_srf([WALL_SQ])[0]
-g_tb, m_tb, msg_tb, _ = run("extrudecrv", [("Prof", CIRC), ("Wall", WALL_SRF)],
-                            ["Prof", "ToBoundary", "Wall"])
+g_tb, m_tb, msg_tb, ctx_tb = run("extrudecrv", [("Prof", CIRC), ("Wall", WALL_SRF)],
+                                 ["Prof", "ToBoundary", "Wall"])
 tb_recipe = kernel.recipe_of(g_tb) or {} if g_tb is not None else {}
 check(m_tb is not None and ob.is_airtight(m_tb)
       and ob.face_types(m_tb) == {"CYLINDER": 1, "PLANE": 2}
@@ -222,8 +225,14 @@ if g_tb is not None:
     restored_tb, lost_tb = bridge.rehydrate_document([tb_back])
     m_tb_back = kernel.master_of(tb_back)
     check(restored_tb == 1 and lost_tb == 0 and m_tb_back is not None
+          and ob.face_types(m_tb_back) == {"CYLINDER": 1, "PLANE": 2}
           and rel(ob.volume(m_tb_back), math.pi * 9.0 * 6.0) < 1e-9,
           f"ToBoundary result rebuilds exactly after save/reload ({restored_tb}/{lost_tb})")
+    # Single-Undo check: removing the single added object restores the exact initial object set.
+    undo_oid = ctx_tb.model.object_id_by_name("Extrusion_1")
+    ctx_tb.model.remove_object(undo_oid)
+    check(len(ctx_tb.model.file.Objects) == 2 and ctx_tb.geom_by_name("Extrusion_1") is None,
+          "ToBoundary adds exactly one document object (one Undo step reverts it)")
 
 print("\n-- selected closed coplanar profiles become exact regions --")
 OUTER = bridge.make_circle((0, 0, 0), 10.0)

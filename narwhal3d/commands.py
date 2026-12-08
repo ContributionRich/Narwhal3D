@@ -7373,11 +7373,21 @@ class ExtrudeCmd(_StickyDistanceMixin, Command):
             return None, False
         return super()._feed_objects_multi_step(text, ctx)
 
+    def _direction_pending(self):
+        return (getattr(self, "_dir_mode", False)
+                and len(self.args) < getattr(self, "_dir_arg_index", 1) + 2)
+
+    def _base_point_pending(self):
+        idx = getattr(self, "_base_point_arg_index", None)
+        return idx is not None and len(self.args) <= idx
+
     def on_mode(self, name, ctx):
         """Handle `Direction`, `SetBasePoint`, and `ToBoundary` modes after curve selection."""
         if name == "Direction":
             if self.step_index < 1 or getattr(self, "_dir_mode", False):
                 return f"{self.name}: choose the curve first", False
+            if self._base_point_pending():
+                return f"{self.name}: finish picking SetBasePoint before Direction", False
             self._dir_arg_index = self.step_index
             self.steps = (self.steps[:self.step_index] + list(self.DIRECTION_STEPS)
                           + self.steps[self.step_index:])
@@ -7388,6 +7398,10 @@ class ExtrudeCmd(_StickyDistanceMixin, Command):
                 return f"{self.name}: choose the curve first", False
             if getattr(self, "_boundary_mode", False):
                 return f"{self.name}: SetBasePoint does not apply in ToBoundary mode", False
+            if self._direction_pending():
+                return f"{self.name}: finish picking Direction before SetBasePoint", False
+            if self._base_point_pending():
+                return f"{self.name}: pick the base point first", False
             self._base_point_arg_index = self.step_index
             self.steps = (self.steps[:self.step_index] + list(self.BASE_POINT_STEPS)
                           + self.steps[self.step_index:])
@@ -7397,6 +7411,10 @@ class ExtrudeCmd(_StickyDistanceMixin, Command):
                 return f"{self.name}: choose the curve first", False
             if getattr(self, "_boundary_mode", False):
                 return f"{self.name}: select a boundary surface", False
+            if self._base_point_pending():
+                idx = self._base_point_arg_index
+                self.steps = self.steps[:idx] + self.steps[idx + len(self.BASE_POINT_STEPS):]
+                self._base_point_arg_index = None
             if self.steps and self.steps[-1][1] == DISTANCE:
                 self.steps = self.steps[:-1] + [self.BOUNDARY_STEP]
             else:
@@ -8190,11 +8208,21 @@ class ExtrudeSrfCmd(_StickyDistanceMixin, Command):
             return f"{self.name}: ToBoundary=No", False
         return super()._feed(text, ctx)
 
+    def _direction_pending(self):
+        return (getattr(self, "_dir_mode", False)
+                and len(self.args) < getattr(self, "_dir_arg_index", 1) + 2)
+
+    def _base_point_pending(self):
+        idx = getattr(self, "_base_point_arg_index", None)
+        return idx is not None and len(self.args) <= idx
+
     def on_mode(self, name, ctx):
         """Handle `Direction`, `SetBasePoint`, and `ToBoundary` after surface selection."""
         if name == "Direction":
             if self.step_index < 1 or getattr(self, "_dir_mode", False):
                 return f"{self.name}: choose the surface first", False
+            if self._base_point_pending():
+                return f"{self.name}: finish picking SetBasePoint before Direction", False
             self._dir_arg_index = self.step_index
             self.steps = (self.steps[:self.step_index] + list(self.DIRECTION_STEPS)
                           + self.steps[self.step_index:])
@@ -8205,6 +8233,10 @@ class ExtrudeSrfCmd(_StickyDistanceMixin, Command):
                 return f"{self.name}: choose the surface first", False
             if getattr(self, "_boundary_mode", False):
                 return f"{self.name}: SetBasePoint does not apply in ToBoundary mode", False
+            if self._direction_pending():
+                return f"{self.name}: finish picking Direction before SetBasePoint", False
+            if self._base_point_pending():
+                return f"{self.name}: pick the base point first", False
             self._base_point_arg_index = self.step_index
             self.steps = (self.steps[:self.step_index] + list(self.BASE_POINT_STEPS)
                           + self.steps[self.step_index:])
@@ -8214,6 +8246,10 @@ class ExtrudeSrfCmd(_StickyDistanceMixin, Command):
                 return f"{self.name}: choose the surface first", False
             if getattr(self, "_boundary_mode", False):
                 return f"{self.name}: select a boundary surface", False
+            if self._base_point_pending():
+                idx = self._base_point_arg_index
+                self.steps = self.steps[:idx] + self.steps[idx + len(self.BASE_POINT_STEPS):]
+                self._base_point_arg_index = None
             if self.steps and self.steps[-1][1] == DISTANCE:
                 self.steps = self.steps[:-1] + [self.BOUNDARY_STEP]
             else:

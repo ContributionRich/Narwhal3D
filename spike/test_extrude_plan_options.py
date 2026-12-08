@@ -277,12 +277,30 @@ def _run_command_wiring_tests():
             def __init__(self, objs):
                 self._objs = dict(objs)
                 self.added = []
+                self._undo_stack = []
+                self._undo_open = False
+
+            def begin_undo(self, label=""):
+                self._undo_open = True
+                self._undo_stack.append((label, dict(self._objs), list(self.added)))
+
+            def end_undo(self):
+                self._undo_open = False
+
+            def undo_one(self):
+                if not self._undo_stack:
+                    return False
+                _label, prev_objs, prev_added = self._undo_stack.pop()
+                self._objs = prev_objs
+                self.added = prev_added
+                return True
 
             def geom_by_name(self, name):
                 return self._objs.get(name)
 
             def add_geometry(self, geom, base_name, layer_index=None):
                 nm = f"{base_name}_{len(self.added) + 1}"
+                self._objs[nm] = geom
                 self.added.append((nm, geom))
                 return nm, nm
 
@@ -298,12 +316,14 @@ def _run_command_wiring_tests():
         def _drive(cmd_cls, objs, lines):
             calls.clear()
             ctx = _Ctx(objs)
+            ctx.begin_undo(cmd_cls.name)
             cmd = cmd_cls()
             msg, done = cmd.begin(ctx)
             for line in lines:
                 if done:
                     break
                 msg, done = cmd.feed(line, ctx)
+            ctx.end_undo()
             return cmd, msg, done, ctx, list(calls)
 
         print("\n-- ExtrudeCrv command option wiring --")
@@ -425,6 +445,65 @@ def _run_command_wiring_tests():
             ax == ((0.0, 2.0, 0.0), (0.0, 1.0, 0.0)),
             f"ExtrudeSrf Direction + SetBasePoint axis_constraint matches ({ax})",
         )
+
+        # 11. B3 regression: mid-Direction SetBasePoint refused without corrupting steps/args
+        for label, cls, obj_name, obj in (
+            ("ExtrudeCrv", commands.ExtrudeCmd, "Prof", crv),
+            ("ExtrudeSrf", commands.ExtrudeSrfCmd, "Srf", srf),
+        ):
+            calls.clear()
+            ctx = _Ctx({obj_name: obj})
+            cmd = cls()
+            cmd.begin(ctx)
+            cmd.feed(obj_name, ctx)
+            cmd.feed("Direction", ctx)
+            cmd.feed("0,0,0", ctx)
+            msg_mid, done_mid = cmd.feed("SetBasePoint", ctx)
+            check(
+                not done_mid and "finish picking Direction" in (msg_mid or ""),
+                f"{label} refuses SetBasePoint mid-Direction ({msg_mid!r})",
+            )
+            msg_d2, done_d2 = cmd.feed("1,0,1", ctx)
+            msg_fin, done_fin = cmd.feed("4", ctx)
+            d_fin = calls[0][2].get("direction") if calls else None
+            check(
+                done_fin and len(calls) == 1 and d_fin is not None
+                and abs(d_fin[0] - inv_sqrt2) < 1e-12 and abs(d_fin[2] - inv_sqrt2) < 1e-12,
+                f"{label} completes Direction cleanly after refused mid-Direction SetBasePoint ({d_fin}; {msg_fin!r})",
+            )
+
+        # 12. B3 regression: repeated pending SetBasePoint refused without duplicating steps
+        for label, cls, obj_name, obj in (
+            ("ExtrudeCrv", commands.ExtrudeCmd, "Prof", crv),
+            ("ExtrudeSrf", commands.ExtrudeSrfCmd, "Srf", srf),
+        ):
+            ctx = _Ctx({obj_name: obj})
+            cmd = cls()
+            cmd.begin(ctx)
+            cmd.feed(obj_name, ctx)
+            cmd.feed("SetBasePoint", ctx)
+            step_count = len(cmd.steps)
+            msg_rep, done_rep = cmd.feed("SetBasePoint", ctx)
+            check(
+                not done_rep and "pick the base point first" in (msg_rep or "")
+                and len(cmd.steps) == step_count,
+                f"{label} refuses duplicate pending SetBasePoint ({msg_rep!r})",
+            )
+
+        # 13. B3 regression: pending SetBasePoint -> ToBoundary strips base-point step cleanly
+        for label, cls, obj_name, obj, expected_fn in (
+            ("ExtrudeCrv", commands.ExtrudeCmd, "Prof", crv, "extrude_curve_to_boundary"),
+            ("ExtrudeSrf", commands.ExtrudeSrfCmd, "Srf", srf, "make_extrude_srf_to_boundary"),
+        ):
+            cmd, msg, done, ctx, rec = _drive(
+                cls, {obj_name: obj, "Wall": bnd},
+                [obj_name, "SetBasePoint", "ToBoundary", "Wall"],
+            )
+            check(
+                done and len(rec) == 1 and rec[0][0] == expected_fn
+                and len(ctx.added) == 1 and ctx.undo_one() and len(ctx.added) == 0,
+                f"{label} SetBasePoint -> ToBoundary strips pending base step and reverts in 1 Undo ({rec}; {msg!r})",
+            )
     finally:
         for full_name, old in saved_sys.items():
             if old is _SENTINEL:

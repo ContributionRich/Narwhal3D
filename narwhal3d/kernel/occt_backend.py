@@ -745,7 +745,7 @@ def make_prism(shape, direction, both=False, solid=True, split_at_tangents=False
         comp = TopoDS_Compound()
         builder = BRep_Builder()
         builder.MakeCompound(comp)
-        for f in unique_faces(shape):
+        for f in unique_faces(base):
             builder.Add(comp, BRepTools.OuterWire_s(f))
             for w in _inner_wires(f):
                 builder.Add(comp, w)

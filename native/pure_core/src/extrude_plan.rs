@@ -425,9 +425,6 @@ pub unsafe extern "C" fn narwhal_pure_core_extrude_split_knots_v1(
     let Some(tan_len) = knot_count.checked_mul(3) else {
         return ERR_INVALID;
     };
-    let Some(len_slot) = (unsafe { checked_uninit_slice_mut(out_len, 1) }) else {
-        return ERR_INVALID;
-    };
     if spans_overlap(knots, knot_count, out_knots, out_cap)
         || spans_overlap(mults, knot_count, out_knots, out_cap)
         || spans_overlap(left_tangents, tan_len, out_knots, out_cap)
@@ -440,6 +437,9 @@ pub unsafe extern "C" fn narwhal_pure_core_extrude_split_knots_v1(
     {
         return ERR_INVALID;
     }
+    let Some(len_slot) = (unsafe { checked_uninit_slice_mut(out_len, 1) }) else {
+        return ERR_INVALID;
+    };
     let Some(k_slice) = (unsafe { crate::checked_slice(knots, knot_count) }) else {
         return ERR_INVALID;
     };

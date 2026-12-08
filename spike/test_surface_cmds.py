@@ -205,26 +205,72 @@ ctx, msg = run("extrudesrf", [("holed_srf", holed)],
 dm_dir = kernel.master_of(ctx.added[0]) if ctx.added else None
 want_oblique = (100 - 4 * math.pi) * 4 / math.sqrt(2)
 check(dm_dir is not None and ob.is_airtight(dm_dir)
+      and ob.face_types(dm_dir) == {"PLANE": 6, "CYLINDER": 1}
       and rel(ob.volume(dm_dir), want_oblique) < 1e-9,
-      f"Direction (0,0,0)->(1,0,1), d=4: oblique prism, volume exact ({dm_dir and ob.volume(dm_dir)!r}; {msg!r})")
+      f"Direction (0,0,0)->(1,0,1), d=4: oblique prism {{PLANE:6, CYLINDER:1}}, volume exact "
+      f"({dm_dir and ob.volume(dm_dir)!r}; {msg!r})")
 ctx, msg = run("extrudesrf", [("holed_srf", holed)],
                ["holed_srf", "SetBasePoint", "0,0,2", "w0,0,7"], opts_=[("Solid", True)])
 dm_bp = kernel.master_of(ctx.added[0]) if ctx.added else None
-check(dm_bp is not None and rel(ob.volume(dm_bp), (100 - 4 * math.pi) * 5) < 1e-12,
+check(dm_bp is not None and ob.face_types(dm_bp) == {"PLANE": 6, "CYLINDER": 1}
+      and rel(ob.volume(dm_bp), (100 - 4 * math.pi) * 5) < 1e-12,
       f"SetBasePoint (0,0,2)->(0,0,7) extrudes d=5 ({msg!r})")
-ctx, msg = run("extrudesrf", [("holed_srf", holed)],
-               ["holed_srf", "SplitAtTangents=Yes", "3"], opts_=[("Solid", True)])
-dm_st = kernel.master_of(ctx.added[0]) if ctx.added else None
-check(dm_st is not None and ob.is_airtight(dm_st) and rel(ob.volume(dm_st), V) < 1e-12,
-      f"SplitAtTangents=Yes builds exact solid ({msg!r})")
+
+# SplitAtTangents on a planar face with a tangent-joined cubic NURBS edge (u=0.5, mult=2):
+# verify BOTH Solid=True and default Solid=No produce strictly more lateral faces when enabled.
+tan_edge = r3.NurbsCurve(3, False, 4, 6)
+for idx, pt in enumerate([(0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0), (4, 1, 0), (5, 2, 0)]):
+    tan_edge.Points.SetPoint(idx, r3.Point3d(*pt))
+for idx, kv in enumerate([0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]):
+    tan_edge.Knots[idx] = kv
+tan_loop = [tan_edge, L((5, 2, 0), (5, 5, 0)), L((5, 5, 0), (0, 5, 0)), L((0, 5, 0), (0, 0, 0))]
+tan_srf = bridge.make_planar_srf(tan_loop)[0]
+for solid_opt, label_opt in ((True, "Solid=Yes"), (False, "Solid=No (default)")):
+    ctx_no, _ = run("extrudesrf", [("tan_srf", tan_srf)], ["tan_srf", "3"],
+                    opts_=[("Solid", solid_opt)])
+    ctx_yes, msg_st = run("extrudesrf", [("tan_srf", tan_srf)],
+                          ["tan_srf", "SplitAtTangents=Yes", "3"],
+                          opts_=[("Solid", solid_opt)])
+    m_no = kernel.master_of(ctx_no.added[0]) if ctx_no.added else None
+    m_yes = kernel.master_of(ctx_yes.added[0]) if ctx_yes.added else None
+    check(m_no is not None and m_yes is not None
+          and len(ob.unique_faces(m_yes)) == len(ob.unique_faces(m_no)) + 1
+          and (ob.is_airtight(m_yes) and rel(ob.volume(m_yes), ob.volume(m_no)) < 1e-12
+               if solid_opt else
+               not ob.is_airtight(m_yes)
+               and rel(ob.mass_properties(m_yes, solid=False)["area"],
+                       ob.mass_properties(m_no, solid=False)["area"]) < 1e-12),
+          f"SplitAtTangents=Yes ({label_opt}) splits tangent NURBS edge into +1 lateral face "
+          f"({m_no and len(ob.unique_faces(m_no))} -> {m_yes and len(ob.unique_faces(m_yes))}; {msg_st!r})")
+
 wall_sq = poly([(-5, -5, 6), (15, -5, 6), (15, 15, 6), (-5, 15, 6), (-5, -5, 6)])
 wall_srf = bridge.make_planar_srf([wall_sq])[0]
-ctx, msg = run("extrudesrf", [("holed_srf", holed), ("Wall", wall_srf)],
-               ["holed_srf", "_ToBoundary=_Yes", "Wall"], opts_=[("Solid", True)])
-dm_tb = kernel.master_of(ctx.added[0]) if ctx.added else None
+ctx_tb, msg = run("extrudesrf", [("holed_srf", holed), ("Wall", wall_srf)],
+                  ["holed_srf", "_ToBoundary=_Yes", "Wall"], opts_=[("Solid", True)])
+g_tb = ctx_tb.added[0] if ctx_tb.added else None
+dm_tb = kernel.master_of(g_tb) if g_tb is not None else None
 check(dm_tb is not None and ob.is_airtight(dm_tb)
+      and ob.face_types(dm_tb) == {"PLANE": 6, "CYLINDER": 1}
       and rel(ob.volume(dm_tb), (100 - 4 * math.pi) * 6) < 1e-9,
-      f"ToBoundary (_ToBoundary=_Yes macro) to z=6 plane: exact volume ({msg!r})")
+      f"ToBoundary (_ToBoundary=_Yes macro) to z=6 plane: {{PLANE:6, CYLINDER:1}}, exact volume ({msg!r})")
+if g_tb is not None:
+    tb_dir = tempfile.mkdtemp(prefix="issue51_srf_tb_")
+    tb_path = os.path.join(tb_dir, "srf_tb.3dm")
+    f_tb = r3.File3dm()
+    f_tb.Objects.Add(g_tb, None)
+    f_tb.Write(tb_path, 8)
+    kernel.forget_masters()
+    tb_back = r3.File3dm.Read(tb_path).Objects[0].Geometry
+    restored_tb, lost_tb = bridge.rehydrate_document([tb_back])
+    dm_tb_back = kernel.master_of(tb_back)
+    check(restored_tb == 1 and lost_tb == 0 and dm_tb_back is not None
+          and ob.face_types(dm_tb_back) == {"PLANE": 6, "CYLINDER": 1}
+          and rel(ob.volume(dm_tb_back), (100 - 4 * math.pi) * 6) < 1e-9,
+          f"ExtrudeSrf ToBoundary rebuilds exactly after save/reload ({restored_tb}/{lost_tb})")
+    undo_oid = ctx_tb.model.object_id_by_name("Extrusion_1")
+    ctx_tb.model.remove_object(undo_oid)
+    check(len(ctx_tb.model.file.Objects) == 2 and ctx_tb.geom_by_name("Extrusion_1") is None,
+          "ExtrudeSrf ToBoundary adds one document object (one Undo step reverts it)")
 
 print("\n-- Loft --")
 # MEASURED before: the command lofted exactly two named curves with a ruled surface and
