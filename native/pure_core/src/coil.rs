@@ -1370,7 +1370,7 @@ pub unsafe extern "C" fn narwhal_pure_core_coil_around_curve_plan(
 
     // 3. Validate input metadata.
     let Some(cv_values) = spine_cv_count.checked_mul(SPINE_CV_STRIDE) else {
-        return ERR_INPUT;
+        return ERR_NULL;
     };
     if !crate::raw_span_is_valid(spine_knots, spine_knot_count)
         || !crate::raw_span_is_valid(spine_cvs, cv_values)
@@ -2355,6 +2355,46 @@ mod tests {
         };
         assert_eq!(rc_overlap, ERR_NULL);
         assert_eq!((np, nk, ns, reason), (77, 77, 77, 77));
+
+        // 4. Overflowing spine_cv_count (usize::MAX) with MaybeUninit outputs -> ERR_NULL before any writes.
+        let mut uninit_poles: [MaybeUninit<f64>; 4] = [MaybeUninit::uninit(); 4];
+        let mut uninit_knots: [MaybeUninit<f64>; 4] = [MaybeUninit::uninit(); 4];
+        let mut u_op = MaybeUninit::<u64>::uninit();
+        let mut u_ok = MaybeUninit::<u64>::uninit();
+        let mut u_os = MaybeUninit::<u64>::uninit();
+        let mut u_od = MaybeUninit::<f64>::uninit();
+        let mut u_ol = MaybeUninit::<f64>::uninit();
+        let mut u_ot = MaybeUninit::<f64>::uninit();
+        let mut u_or = MaybeUninit::<u32>::uninit();
+        let rc_overflow = unsafe {
+            narwhal_pure_core_coil_around_curve_plan(
+                order,
+                sknots.as_ptr(),
+                sknots.len(),
+                scvs.as_ptr(),
+                usize::MAX,
+                u8::from(rat),
+                radial.as_ptr(),
+                1.0,
+                2.0,
+                2.0,
+                0,
+                0,
+                0.01,
+                uninit_poles.as_mut_ptr().cast::<f64>(),
+                uninit_poles.len(),
+                uninit_knots.as_mut_ptr().cast::<f64>(),
+                uninit_knots.len(),
+                u_op.as_mut_ptr(),
+                u_ok.as_mut_ptr(),
+                u_os.as_mut_ptr(),
+                u_od.as_mut_ptr(),
+                u_ol.as_mut_ptr(),
+                u_ot.as_mut_ptr(),
+                u_or.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_overflow, ERR_NULL);
     }
 
     #[test]
