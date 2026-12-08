@@ -152,11 +152,68 @@ Bytes serialize_without_id(const ON_ModelComponent& component) {
     return write_copy(component, std::move(copy), true);
 }
 
+// Unknown plug-in userdata (goo) from EITHER runtime. MEASURED: IsUnknownUserData() and
+// UserDataClassUuid() are non-virtual class-id POINTER compares, so on the other runtime's
+// goo both answer as if it were known; our top-level writer then skips it (its class uuid
+// is ON_UnknownUserData's) and source and copy would compare equal with it missing.
+bool is_goo(const ON_UserData& item) {
+    return item.IsUnknownUserData() || dynamic_cast<const ON_UnknownUserData*>(&item) != nullptr;
+}
+
+// MEASURED (opennurbs_userdata.cpp ON_UnknownUserData::Read): reading goo overwrites its
+// m_3dm_version with the READING archive's version, replacing the header value
+// ReadObjectUserData had just copied. That value is provenance, not bookkeeping:
+// ON_UnknownUserData::Convert decodes the opaque payload with
+// SetArchive3dmVersion(m_3dm_version), and the writer stores it as the header's
+// file_format_ver, which a reader that knows the class decodes the payload with. Our
+// transport is version 80, so goo first written by an older archive would come back
+// claiming 80. Restore each copied item's value from its source item, after proving
+// identity and payload equal. Items this walk does not reach keep the read value, and
+// the exact archive comparison still refuses them; nothing is zeroed or skipped.
+void restore_goo(const ON_Object& source, ON_Object& target) {
+    for (auto* item = target.FirstUserData(); item; item = item->Next()) {
+        auto* goo = ON_UnknownUserData::Cast(item);
+        if (!goo) continue;
+        const auto* original = dynamic_cast<const ON_UnknownUserData*>(source.GetUserData(goo->m_userdata_uuid));
+        if (!original || original->m_unknownclass_uuid != goo->m_unknownclass_uuid
+            || original->m_sizeof_buffer != goo->m_sizeof_buffer
+            || original->m_3dm_opennurbs_version_number != goo->m_3dm_opennurbs_version_number
+            || (goo->m_sizeof_buffer > 0 && std::memcmp(original->m_buffer, goo->m_buffer, goo->m_sizeof_buffer) != 0))
+            throw std::runtime_error("unknown native userdata changed in transfer");
+        goo->m_3dm_version = original->m_3dm_version;
+    }
+    const auto curves = [&](const ON_CurveArray& from, ON_CurveArray& to) {
+        if (from.Count() != to.Count()) return;
+        for (int i = 0; i < to.Count(); ++i) if (from[i] && to[i]) restore_goo(*from[i], *to[i]);
+    };
+    if (const auto* brep = dynamic_cast<const ON_Brep*>(&source)) {
+        auto* copy = dynamic_cast<ON_Brep*>(&target);
+        if (!copy) return;
+        curves(brep->m_C2, copy->m_C2);
+        curves(brep->m_C3, copy->m_C3);
+        if (brep->m_S.Count() == copy->m_S.Count())
+            for (int i = 0; i < copy->m_S.Count(); ++i)
+                if (brep->m_S[i] && copy->m_S[i]) restore_goo(*brep->m_S[i], *copy->m_S[i]);
+    } else if (const auto* rev = dynamic_cast<const ON_RevSurface*>(&source)) {
+        auto* copy = dynamic_cast<ON_RevSurface*>(&target);
+        if (copy && rev->m_curve && copy->m_curve) restore_goo(*rev->m_curve, *copy->m_curve);
+    } else if (const auto* sum = dynamic_cast<const ON_SumSurface*>(&source)) {
+        auto* copy = dynamic_cast<ON_SumSurface*>(&target);
+        for (int i = 0; copy && i < 2; ++i)
+            if (sum->m_curve[i] && copy->m_curve[i]) restore_goo(*sum->m_curve[i], *copy->m_curve[i]);
+    } else if (const auto* poly = dynamic_cast<const ON_PolyCurve*>(&source)) {
+        auto* copy = dynamic_cast<ON_PolyCurve*>(&target);
+        if (copy && poly->Count() == copy->Count())
+            for (int i = 0; i < copy->Count(); ++i)
+                if (poly->SegmentCurve(i) && copy->SegmentCurve(i)) restore_goo(*poly->SegmentCurve(i), *copy->SegmentCurve(i));
+    }
+}
+
 Bytes write_copy(const ON_Object& object, std::unique_ptr<ON_Object> copy, bool canonical) {
     if (!copy) throw std::runtime_error("mirror duplication failed");
     if (auto* brep = dynamic_cast<ON_Brep*>(copy.get())) { (void)brep->IsSolid(); (void)brep->BoundingBox(); }
     for (const auto* item = object.FirstUserData(); item; item = item->Next()) {
-        if (item->IsUnknownUserData()) throw std::runtime_error("unknown native userdata is not mirrored yet");
+        if (is_goo(*item)) throw std::runtime_error("unknown native userdata is not mirrored yet");
         auto* copied = copy->GetUserData(item->m_userdata_uuid);
         if (!copied) throw std::runtime_error("native userdata cannot be copied for the mirror");
         copied->m_userdata_copycount = item->m_userdata_copycount;
@@ -204,6 +261,7 @@ template <class T> std::unique_ptr<T> materialize(const ON_Object& live, const O
         if (!annotation) throw std::runtime_error("mirror annotation class changed");
         annotation->SetDimensionStyleIdForExperts(source->DimensionStyleId(), true);
     }
+    restore_goo(live, *owned);
     owned.release();
     return std::unique_ptr<T>(typed);
 }
@@ -373,7 +431,7 @@ Bytes annotation_archive(const ON_Annotation& source, const ONX_Model& live, boo
     std::unique_ptr<ON_Object> copy(source.Duplicate());
     if (!copy) throw std::runtime_error("mirror annotation duplication failed");
     for (const auto* item = source.FirstUserData(); item; item = item->Next()) {
-        if (item->IsUnknownUserData()) throw std::runtime_error("unknown native userdata is not mirrored yet");
+        if (is_goo(*item)) throw std::runtime_error("unknown native userdata is not mirrored yet");
         auto* copied = copy->GetUserData(item->m_userdata_uuid);
         if (!copied) throw std::runtime_error("native userdata cannot be copied for the mirror");
         copied->m_userdata_copycount = item->m_userdata_copycount;

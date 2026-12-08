@@ -15,46 +15,45 @@
 # and, where named, a host test too. A build failure is NOT a kill. The unmodified
 # sources are then rebuilt and every suite must be GREEN.
 set -euo pipefail
-# Focused registration for PREBUILT C++ fixture libraries only. No build.sh,
-# Cargo, systemd scopes or shared locks on this path. Run control before mutants,
-# require ordinary unittest AssertionError/exit 1, then rerun unchanged control.
-# PYTHONPATH must select the intended SDK explicitly; this does not qualify it.
-if [[ "${1:-}" == --annotation-focused ]]; then
+# Focused registration for PREBUILT C++ component fixture libraries only (built from
+# test_reference_transfer.cpp and copy-patched mutants of it). No build.sh, Cargo,
+# systemd scopes or shared locks on this path. Runs the unchanged control first, then
+# requires an ordinary unittest AssertionError/exit 1 from every NAME=LIBRARY mutant,
+# then reruns the unchanged control. PYTHONPATH selects the rhino3dm runtime explicitly;
+# this does not qualify it.
+#   mutate.sh --focused CASE PY CONTROL NEW_LOG_DIR NAME=LIBRARY [NAME=LIBRARY]...
+if [[ "${1:-}" == --focused ]]; then
     shift
-    if [[ $# != 7 ]]; then
-        echo "usage: mutate.sh --annotation-focused PY CONTROL ORIGINAL_REFUSAL DROP_PARENT STRIP_OVERRIDE COMPARE_TRANSPORT_PARENT PRIVATE_LOG_DIR" >&2
+    if [[ $# -lt 5 ]]; then
+        echo "usage: mutate.sh --focused CASE PY CONTROL NEW_LOG_DIR NAME=LIBRARY [NAME=LIBRARY]..." >&2
         exit 2
     fi
-    PY="$1"; CONTROL="$2"; ORIGINAL="$3"; DROP="$4"; STRIP="$5"; TRANSPORT="$6"; LOG="$7"
+    CASE="$1"; PY="$2"; CONTROL="$3"; LOG="$4"; shift 4
     [[ ! -e "$LOG" ]] || { echo "focused log directory must be new" >&2; exit 2; }
     mkdir -p "$LOG"
     HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     focused_case() {
-        timeout 20s nice -n 19 taskset -c 0 "$PY" -B "$HERE/test_parity.py" \
-            --library "$1" --case test_annotation_override_transfer
+        TMPDIR=/var/tmp timeout 20s nice -n 19 taskset -c 0 "$PY" -B "$HERE/test_parity.py" \
+            --library "$1" --case "$CASE"
     }
     focused_case "$CONTROL" > "$LOG/control-before.log" 2>&1 \
         || { cat "$LOG/control-before.log"; echo "control RED: no mutation qualification" >&2; exit 1; }
-    for item in original-refusal drop-parent-context strip-override compare-transport-parent; do
-        case "$item" in
-            original-refusal) LIB="$ORIGINAL" ;;
-            drop-parent-context) LIB="$DROP" ;;
-            strip-override) LIB="$STRIP" ;;
-            compare-transport-parent) LIB="$TRANSPORT" ;;
-        esac
+    for item in "$@"; do
+        NAME="${item%%=*}"; LIB="${item#*=}"
+        [[ "$NAME" != "$item" && -n "$NAME" && "$NAME" != control-* ]] || { echo "bad mutant $item" >&2; exit 2; }
         set +e
-        focused_case "$LIB" > "$LOG/$item.log" 2>&1
+        focused_case "$LIB" > "$LOG/$NAME.log" 2>&1
         CODE=$?
         set -e
-        if [[ "$CODE" != 1 ]] || ! grep -q "^FAIL:" "$LOG/$item.log" \
-                || ! grep -q AssertionError "$LOG/$item.log" || grep -q "^ERROR:" "$LOG/$item.log"; then
-            echo "$item did not produce an ordinary assertion RED" >&2; exit 1
+        if [[ "$CODE" != 1 ]] || ! grep -q "^FAIL:" "$LOG/$NAME.log" \
+                || ! grep -q AssertionError "$LOG/$NAME.log" || grep -q "^ERROR:" "$LOG/$NAME.log"; then
+            echo "$NAME did not produce an ordinary assertion RED" >&2; exit 1
         fi
-        echo "MUTANT $item: assertion RED"
+        echo "MUTANT $NAME -> $CASE: assertion RED ($(grep -m1 -E '^AssertionError' "$LOG/$NAME.log"))"
     done
     focused_case "$CONTROL" > "$LOG/control-restored.log" 2>&1 || { echo "restored control RED" >&2; exit 1; }
-    echo "annotation C++ fixture control GREEN / original + three mutants assertion RED / restored GREEN"
-    echo "NOT current-policy, cross-runtime or product qualification"
+    echo "$CASE: control GREEN / $# mutants assertion RED / restored GREEN"
+    echo "NOT current-policy, product or full-campaign qualification"
     exit 0
 fi
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -259,6 +258,10 @@ tail -1 "$WORK/clean-parity.log"
     --rust-target "$SHARED_TARGET" > "$WORK/reference-build.log" 2>&1
 "$PY" -B -c 'import ctypes,sys; lib=ctypes.PyDLL(sys.argv[1]); names=("nwm_test_reference_transfer","nwm_test_attribute_transfer","nwm_test_annotation_transfer","nwm_test_brep_read_repair_boundary"); results=[(name,getattr(lib,name)()) for name in names]; assert all(code==0 for _,code in results), results; print(results)' \
     "$WORK/reference/_narwhal_document_mirror.so" > "$WORK/reference-tests.log" 2>&1
+# Cross-runtime component fixture: a live rhino3dm File3dm against the reference library.
+TMPDIR=/var/tmp "$PY" -B "$HERE/test_parity.py" --library "$WORK/reference/_narwhal_document_mirror.so" \
+    --case test_unknown_userdata_provenance_transfer > "$WORK/reference-goo.log" 2>&1 \
+    || { echo "unknown userdata provenance fixture FAILED; see $WORK/reference-goo.log" >&2; exit 1; }
 # Qualification receipt beside the clean library: narwhal3d/native_document_mirror.py admits
 # ONLY this library, these sources, the pinned rhino3dm host and this Python cache tag.
 LIB="$WORK/clean/_narwhal_document_mirror.so"

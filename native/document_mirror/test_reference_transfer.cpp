@@ -348,3 +348,81 @@ extern "C" __attribute__((visibility("default"))) int nwm_test_brep_read_repair_
     if (serialize(source, true) != before) return __LINE__;
     return 0;
 }
+
+// Plug-in userdata NEITHER runtime knows (goo): an opaque payload of a class id no
+// runtime registers, recorded as written by a version-70 archive.
+ON_UserData* probe_goo() {
+    auto* goo = new ON_UnknownUserData();
+    goo->m_unknownclass_uuid = ON_UuidFromString("40000000-0000-0000-0000-0000000000a0");
+    goo->m_userdata_uuid = ON_UuidFromString("40000000-0000-0000-0000-0000000000a2");
+    goo->m_application_uuid = ON_UuidFromString("40000000-0000-0000-0000-0000000000a1");
+    goo->m_userdata_copycount = 1;
+    goo->m_3dm_version = 70;
+    goo->m_3dm_opennurbs_version_number = ON::Version();
+    const unsigned char payload[] = {'N','W','M','1',0,0,0,0,0,0,0x0a,0x40};
+    goo->m_sizeof_buffer = sizeof payload;
+    goo->m_buffer = onmalloc(sizeof payload);
+    std::memcpy(goo->m_buffer, payload, sizeof payload);
+    return goo;
+}
+
+// Two Breps in a version-70 file: goo nested on a surface and a 3d curve of the first,
+// and at the top level of the second.
+extern "C" __attribute__((visibility("default"))) int nwm_test_unknown_userdata_write(const char* path) {
+    ON::Begin();
+    const ON_3dPoint corners[] = {ON_3dPoint(0,0,0),ON_3dPoint(1,0,0),ON_3dPoint(1,2,0),ON_3dPoint(0,2,0),
+        ON_3dPoint(0,0,3),ON_3dPoint(1,0,3),ON_3dPoint(1,2,3),ON_3dPoint(0,2,3)};
+    ONX_Model model;
+    for (int which = 0; which < 2; ++which) {
+        auto* brep = ON_BrepBox(corners);
+        if (!brep) return __LINE__;
+        if (which == 0) {
+            if (!brep->m_S[0]->AttachUserData(probe_goo())) return __LINE__;
+            if (!brep->m_C3[0]->AttachUserData(probe_goo())) return __LINE__;
+        } else if (!brep->AttachUserData(probe_goo())) return __LINE__;
+        auto* attributes = new ON_3dmObjectAttributes();
+        attributes->m_uuid = ON_UuidFromString(which ? "40000000-0000-0000-0000-000000000002" : "40000000-0000-0000-0000-000000000001");
+        if (model.AddManagedModelGeometryComponent(brep, attributes).IsEmpty()) return __LINE__;
+    }
+    return model.Write(path, 70) ? 0 : __LINE__;
+}
+
+// The live document is a rhino3dm File3dm (the OTHER openNURBS runtime). ON_UnknownUserData
+// m_3dm_version selects how the opaque payload is decoded later (ON_UnknownUserData::Convert
+// and a class-aware reader both use it), so the mirror must retain it exactly.
+extern "C" __attribute__((visibility("default"))) int nwm_test_unknown_userdata_transfer(PyObject* file) {
+    try {
+    const auto& live = live_model(file);
+    const auto all = rows(live);
+    if (all.size() != 2) return __LINE__;
+    const auto version_of = [](const ON_Object& owner) {
+        int version = -1, count = 0;
+        for (const auto* u = owner.FirstUserData(); u; u = u->Next())
+            if (const auto* goo = dynamic_cast<const ON_UnknownUserData*>(u)) { version = goo->m_3dm_version; ++count; }
+        return count == 1 ? version : -count;
+    };
+    const auto* nested = dynamic_cast<const ON_Brep*>(all[0].geometry);
+    const auto* top = dynamic_cast<const ON_Brep*>(all[1].geometry);
+    if (!nested || !top) return __LINE__;
+    // The fixture reaches the state under test: foreign goo recorded as version 70.
+    if (version_of(*nested->m_S[0]) != 70 || version_of(*nested->m_C3[0]) != 70 || version_of(*top) != 70) return __LINE__;
+    const auto before = serialize(*nested, true);
+    auto copy = materialize<ON_Brep>(*nested);
+    for (const ON_Object* owner : {static_cast<const ON_Object*>(copy->m_S[0]), static_cast<const ON_Object*>(copy->m_C3[0])}) {
+        const auto* goo = owner->FirstUserData();
+        if (!goo || goo->Next() || !goo->IsUnknownUserData()) return __LINE__;
+        if (ON_UnknownUserData::Cast(goo)->m_3dm_version != 70) return __LINE__;
+        if (ON_UnknownUserData::Cast(goo)->m_unknownclass_uuid != ON_UuidFromString("40000000-0000-0000-0000-0000000000a0")) return __LINE__;
+    }
+    if (serialize(*copy, true) != before) return __LINE__;
+    if (serialize(*nested, true) != before || version_of(*nested->m_S[0]) != 70) return __LINE__;
+    // Top-level goo of a live object cannot be written by our writer (it skips it): refuse
+    // by name, never transfer an object with its plug-in data silently missing.
+    bool refused = false;
+    try { auto dropped = materialize<ON_Brep>(*top); }
+    catch (const std::runtime_error& e) { refused = std::string(e.what()) == "unknown native userdata is not mirrored yet"; }
+    if (!refused || version_of(*top) != 70) return __LINE__;
+    return 0;
+    } catch (const std::exception& e) { std::fprintf(stderr, "unknown userdata transfer: %s\n", e.what()); return -1; }
+      catch (...) { return -2; }
+}

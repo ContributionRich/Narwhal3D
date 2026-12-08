@@ -129,6 +129,27 @@ class AnnotationTransfer(unittest.TestCase):
         self.assertEqual(check(), 0, "native annotation override fixture failed; see SDK diagnostic/source line")
 
 
+class UnknownUserDataTransfer(unittest.TestCase):
+    # Minimal unavoidable CPython glue: the live document must be a real rhino3dm File3dm
+    # (the other openNURBS runtime). Fixture state and assertions live in C++; run with
+    # test_reference_transfer.cpp as --library. Not a product/host-policy qualification.
+    def test_unknown_userdata_provenance_transfer(self):
+        import ctypes
+        library = ctypes.PyDLL(ARGS.library)
+        path = Path(tempfile.mkdtemp(dir=WORK)) / "foreign_userdata_v7.3dm"
+        write = library.nwm_test_unknown_userdata_write
+        write.argtypes = [ctypes.c_char_p]
+        write.restype = ctypes.c_int
+        self.assertEqual(write(str(path).encode()), 0, "native fixture file was not written")
+        self.assertEqual(r3.File3dm.ReadArchiveVersion(str(path)), 70)
+        live = r3.File3dm.Read(str(path))
+        self.assertIsNotNone(live)
+        check = library.nwm_test_unknown_userdata_transfer
+        check.argtypes = [ctypes.py_object]
+        check.restype = ctypes.c_int
+        self.assertEqual(check(live), 0, "native unknown userdata fixture failed; see source line")
+
+
 class Parity(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(dir=WORK))
@@ -567,15 +588,17 @@ def main():
     ARGS = parser.parse_args()
     if r3.__version__ != "8.35.0":
         sys.exit(f"pinned rhino3dm 8.35.0 required, found {r3.__version__}")
-    annotation_only = ARGS.case == "test_annotation_override_transfer"
-    if not annotation_only:
+    components = {"test_annotation_override_transfer": AnnotationTransfer,
+                  "test_unknown_userdata_provenance_transfer": UnknownUserDataTransfer}
+    component_only = ARGS.case in components
+    if not component_only:
         if not ARGS.document_core:
-            parser.error("--document-core is required except for the annotation component fixture")
+            parser.error("--document-core is required except for the native component fixtures")
         M = load("_narwhal_document_mirror", ARGS.library)
         import test_mirror
         test_mirror.M = M
     WORK = tempfile.mkdtemp(prefix="nw-mirror-parity-", dir=os.environ.get("TMPDIR", "/var/tmp"))
-    suite = (unittest.defaultTestLoader.loadTestsFromName(ARGS.case, AnnotationTransfer if annotation_only else Parity) if ARGS.case
+    suite = (unittest.defaultTestLoader.loadTestsFromName(ARGS.case, components.get(ARGS.case, Parity)) if ARGS.case
              else unittest.defaultTestLoader.loadTestsFromTestCase(Parity))
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     import shutil

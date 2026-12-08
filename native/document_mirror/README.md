@@ -104,7 +104,21 @@ source parent. MEASURED: the private archive's parent never re-reads byte-equal,
 `BeginRead3dmDimStyleTable` applies `SetUnitSystemFromContext` to every table dimstyle and a
 `None` unit system becomes Millimeters; every other byte, including the whole object table,
 is equal. The mirror's own parent is the separately transferred dimension style row. A missing
-parent refuses by name. `mutate.sh --annotation-focused` holds this with four compiled mutants.
+parent refuses by name. `mutate.sh --focused test_annotation_override_transfer` holds this
+with four compiled mutants.
+
+Unknown plug-in userdata (goo) nested in a Brep (synthetic cross-runtime fixture only; the
+corpus counts above were not re-measured): `ON_UnknownUserData::Read` stamps the goo's
+`m_3dm_version` with the reading archive's version, so goo first written by a version-70
+file came back from our version-80 transport claiming 80. That field is provenance, not
+bookkeeping: `ON_UnknownUserData::Convert` and a reader that knows the class both decode the
+opaque payload with it. The mirror restores each nested item's version from its source item
+(Brep 2d/3d curves and surfaces, revolution and sum surface curves, polycurve segments),
+after checking class, item id and payload are equal; anything unreached still meets the exact
+archive comparison and refuses. MEASURED: `IsUnknownUserData()` is a class-id pointer compare,
+false on the other runtime's goo, and our writer then skips top-level goo; top-level goo on a
+live object now refuses by name instead of transferring with its data missing.
+`mutate.sh --focused test_unknown_userdata_provenance_transfer` holds both with four mutants.
 
 OURS digest rules, each MEASURED and each guarded by a compiled mutant: the path a file was
 read from is not document content; dimension styles are keyed by index (a default dimstyle's
