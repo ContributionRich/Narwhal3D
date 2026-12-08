@@ -73,21 +73,33 @@ The snapshot runs only at build/rebuild, at full checks (every 64 publications b
 `full=True`, or `verify`), and when the cheap document fingerprint changes; incremental and
 witness publications never take it.
 
-KNOWN GAP (pre-existing): the record stream does not digest the RDK document XML, so a
-render-settings change held only in that XML is not detected after build; the native writer
-regenerates its content sections (`UpdateRDKUserData`) from the mirror's render content
-components, which ARE digested (see "Carried, refused, derived").
+The RDK document XML is digested (closed 2026-12-08; it was a KNOWN GAP): the document record
+carries it as field `rdk_document_xml` (tag 15), the text our runtime holds after reading the
+snapshot's section 4 (live side) or the mirror's copy of it. MEASURED
+(`test_parity.py --case test_render_settings_reach_the_digest`): `ON_3dmSettings::Write` omits
+that XML, so a render setting held only there (ground plane altitude, safe frame) reached no
+record and a built mirror stayed "equal" after it changed; the test went RED on the previous
+module and is GREEN now, and a full publication rebuilds and a native save carries the change.
+The content sections stay in the digested text: every writer replaces them from the render
+content components (`UpdateRDKUserData`), which are their own records, and both sides hold the
+same snapshot text, so they cause no false mismatch. Like settings, the document record is
+compared at build, at full checks and when the cheap fingerprint changes; an RDK-only change
+does not move that fingerprint, so between full checks it is found at the next full check.
 
 ## Carried, refused, derived
 
-Carried: layers, model geometry, dimension styles, plug-in user tables, settings, properties,
-document strings, and (record kind 6, exact archives with index and references preserved)
+Carried: layers, model geometry, dimension styles, plug-in user tables, settings (with the RDK
+document XML), properties, document strings, unknown plug-in userdata (goo) on every
+goo-bearing slot (object geometry and attributes, layers, dimension styles, annotations and
+their override styles, model components), and (record kind 6, exact archives with index and references preserved)
 groups, materials, line patterns, text styles, hatch patterns, block definitions, images,
 texture mappings, history records (unindexed), section styles, embedded files and render
 content. A native write (`write`) REFUSES BY NAME, leaving no file, when the source document
 holds a table the mirror does not carry; every table of today's inventory is carried, so
-the refusal is held by a native fixture (`test_uncarried_write_refusal`). Render lights and
-table index gaps refuse at build.
+the refusal is held by a native fixture (`test_uncarried_write_refusal`). Render lights,
+table index gaps, goo on embedded files and render content, and nested goo the provenance walk
+does not reach whose version changed in transport refuse at build, by name or by the exact
+archive comparison.
 
 Render content (source: `opennurbs_extensions.cpp` `PopulateRDKComponents` /
 `UpdateRDKUserData`, `opennurbs_render_content.cpp`, `opennurbs_xml.cpp`): the reader creates
@@ -97,8 +109,7 @@ nested content nodes) plus the component identity. Every writer REPLACES the con
 of the RDK document XML with the components (`CreateXMLFromRenderContent`), first copying
 each content's and child's component name and id into its `instance-name`/`instance-id`
 (`SetRenderContentNodeRecursive`). So the stale content sections the snapshot's RDK document
-XML may hold are never written, and the KNOWN GAP below does not hide a render content
-change: each content is its own record (kind, the owning runtime's `XML(true)` text, and the
+XML may hold are never written, and a render content change is not left to that XML: each content is its own record (kind, the owning runtime's `XML(true)` text, and the
 identity of the content and of every child), compared at every publication. There is no
 archive `Write`: the mirror builds its copy with our runtime's `SetXML` (what the reader's
 `NewRenderContentFromNode` does) and restores the identity of content and children, which
@@ -184,16 +195,50 @@ version-70 file (block definition holding a user string, then goo) read by rhino
 it (`test_parity.py --case test_idef_userdata_transfer`): identity, name, user string, order
 and version 70 survive, the source is unchanged, and the mirror's native save and rhino3dm's
 own save read back record for record equal with exactly one goo header recording version 70
-in each file. Top-level goo on model GEOMETRY and attributes, on layers and dimension styles,
-and inside annotations still refuses by name (unchanged). `mutate.sh` holds this with four
-mutants (component goo refused in copy and in record, order not restored, version not
-restored).
+in each file. `mutate.sh` holds this with four mutants (component goo refused in copy and in
+record, order not restored, version not restored).
+
+Unknown plug-in userdata on EVERY other goo-bearing slot is now carried the same way (2026-12-08):
+top level of object geometry, object attributes, layers, dimension styles and annotations (with
+or without dimension style overrides), and nested inside an annotation's override dimension
+style. MEASURED before the change, one synthetic version-70 file per slot read by rhino3dm: the
+first six refused by name ("unknown native userdata is not mirrored yet", already when the live
+record stream was taken) and the nested override goo refused unnamed ("mirror annotation
+override archive did not converge": read back stamped version 80). Now: records, build,
+incremental and witness publications carry our runtime's clone with every field and in the
+source's order. Annotations with overrides cross in their private archive with the clone and
+the parent's goo; after the private read, provenance and order are restored on the copy
+(top level and the override style) before the convergence check. The override style is
+reached through the private member the annotation's writer itself writes, named by an
+explicit template instantiation (no hard-coded offset), because the public accessor
+`DimensionStyle(parent)` may rewrite the override and must never run on live state; the
+pointee is only read. MEASURED for in-place (incremental) updates: `ON_Annotation::operator=`
+copies NO userdata, so an annotation updated in place kept its OLD userdata (an edited user
+string or a transformed goo xform forced a mismatch rebuild), and copy constructors re-attach
+nested userdata in reverse; the update now moves the fresh copy's whole top-level list
+(`MoveUserData` into an empty list keeps it as is) and restores nested order and provenance.
+`test_parity.py --case test_slot_userdata_transfer` holds this for each slot alone and all
+together: build and compare equal, our runtime's goo with version 70 and user-string order on
+every slot, the source unchanged, the mirror's native save and rhino3dm's own save record for
+record equal with one goo header per slot recording 70, and (all slots) incremental and witness
+publications updating in place without a rebuild. `mutate.sh` adds twelve mutants (record,
+build and witness refusing goo per slot, annotation carry, annotation/override provenance and
+order, in-place userdata assignment and nested restore). Goo on embedded files and render
+content still refuses by name (no writer persists it); goo nested elsewhere that the
+provenance walk does not reach (e.g. inside extrusions, hatches, SubD) still meets the exact
+archive comparison and refuses at build if its version changed; nothing is dropped silently.
+Not covered, MEASURED on the slot fixtures: the qualified observer's NWOBS01 witness differs
+from the mirror's on every row whose geometry or attributes hold goo (the observer's writer
+skips the other runtime's top-level goo), and -- pre-existing, goo or not -- on every
+annotation with dimension style overrides (the mirror writes those in their private-file
+form). A registry witness publication touching such a row therefore rebuilds the mirror:
+detected and correct, but not incremental. The observer is outside this change.
 
 OURS digest rules, each MEASURED and each guarded by a compiled mutant: the path a file was
 read from is not document content; dimension styles are keyed by index (a default dimstyle's
 id is generated on every read); the RDK document user-data entry is derived (every writer
 regenerates it from the RDK document XML, which the snapshot carries into the mirror's render
-settings — but see the KNOWN GAP above: that XML is not digested). MEASURED: a render setting
+settings, and which the document record digests as `rdk_document_xml`). MEASURED: a render setting
 changed through rhino3dm after a read updates the live XML but leaves the live entry stale
 until a save (`test_rdk_entry_is_derived_state`).
 
@@ -268,5 +313,5 @@ All seven contain materials; four contain groups; two contain Text annotations.
 No table or annotation was dropped or approximated to make them pass. Group,
 RenderMaterial and other uncarried-table writer refusals remain in force, separately
 from these build-convergence refusals. The RDK XML digest gap documented above also
-remains. The mirror must stay opt-in and discardable; do not infer historical-file
+remained at this checkpoint (closed 2026-12-08). The mirror must stay opt-in and discardable; do not infer historical-file
 coverage or authority transfer from synthetic positives.

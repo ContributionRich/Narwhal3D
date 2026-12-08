@@ -46,11 +46,13 @@ pub const TAG_SETTINGS: u8 = 11;
 pub const TAG_PROPERTIES: u8 = 12;
 pub const TAG_PLUGIN_DATA: u8 = 13;
 pub const TAG_TABLE: u8 = 14;
+/// The RDK document XML text (render settings `ON_3dmSettings::Write` omits).
+pub const TAG_RDK_XML: u8 = 15;
 
 /// Field order is fixed per kind. Semantic fields come before the archives so a
 /// report names the most specific field that differs.
 pub const LAYER_TAGS: [u8; 6] = [TAG_ID, TAG_NAME, TAG_INDEX, TAG_PARENT, TAG_USER_STRINGS, TAG_LAYER_ARCHIVE];
-pub const DOCUMENT_TAGS: [u8; 3] = [TAG_SETTINGS, TAG_PROPERTIES, TAG_USER_STRINGS];
+pub const DOCUMENT_TAGS: [u8; 4] = [TAG_SETTINGS, TAG_PROPERTIES, TAG_USER_STRINGS, TAG_RDK_XML];
 pub const DIMSTYLE_TAGS: [u8; 4] = [TAG_ID, TAG_NAME, TAG_INDEX, TAG_LAYER_ARCHIVE];
 pub const PLUGIN_TAGS: [u8; 2] = [TAG_ID, TAG_PLUGIN_DATA];
 pub const COMPONENT_TAGS: [u8; 5] = [TAG_ID, TAG_TABLE, TAG_NAME, TAG_INDEX, TAG_LAYER_ARCHIVE];
@@ -81,6 +83,7 @@ pub fn field_name(kind: u8, tag: u8) -> &'static str {
         (_, TAG_SETTINGS) => "settings",
         (_, TAG_PROPERTIES) => "properties",
         (_, TAG_PLUGIN_DATA) => "data",
+        (_, TAG_RDK_XML) => "rdk_document_xml",
         _ => "unknown",
     }
 }
