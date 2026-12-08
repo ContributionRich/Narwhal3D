@@ -63,9 +63,15 @@ class AppState:
             host = sys.modules.get(__package__ + ".automation_host")
             if host is not None:
                 host.close()
+            # File > Open / New: the published document claims the exact-master object
+            # bindings now, not at its first edit, so `kernel.object_master(oid)` answers
+            # for an untouched reopened/imported document.
+            model.rebind_object_masters()
         except Exception:
             for name, value in previous.items():
                 setattr(self, name, value)
+            # The bindings return to the restored document (a no-op if never claimed).
+            previous['model'].rebind_object_masters()
             raise
 
     # ------------------------------------------------------------- file

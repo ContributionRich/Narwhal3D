@@ -386,14 +386,32 @@ class ProductionBindingTests(unittest.TestCase):
         self.assertIsNotNone(kernel.object_master_handle(fresh))
         self.assertIsNone(kernel.object_master_handle(oid), 'a closed document stays bound')
 
+    def test_published_document_binds_without_an_edit(self):
+        # Built while another model is the document, so nothing bound it yet (a reopened
+        # or imported model); publishing it alone must bind -- no edit, no snapshot.
+        model = NarwhalModel()
+        oid, _ = model.add_object(drilled_box(), 'opened', 0)
+        self.assertIsNone(kernel.object_master(oid), 'a candidate model wrote bindings')
+        published(model)
+        master = kernel.object_master(oid)
+        self.assertIsNotNone(master, 'set_model left the published document unbound')
+        self.assertEqual(summary(master)[1], {'PLANE': 6, 'CYLINDER': 1})
+
     def test_closed_document_releases_its_bindings(self):
         model = published()
         oid, _ = model.add_object(drilled_box(), 'part', 0)
         self.assertIsNotNone(kernel.object_master_handle(oid))
-        published()                          # File > New; nothing is edited afterwards
-        del model
-        gc.collect()
-        self.assertIsNone(kernel.object_master_handle(oid), 'a dead document pins masters')
+        # `set_model` (File > New) now claims the bindings at once, which releases these
+        # before any collection (test_published_document_binds_without_an_edit). The owner's
+        # GC release covers an owner dropped with NO successor claim, so drop it that way.
+        successor = NarwhalModel()
+        state.app_state.model, state.app_state.ctx = successor, commands.NarwhalContext(successor)
+        try:
+            del model
+            gc.collect()
+            self.assertIsNone(kernel.object_master_handle(oid), 'a dead document pins masters')
+        finally:
+            published()
 
     def test_bound_master_is_collected_once_unbound(self):
         if kernel.master_lifetime() is None:
@@ -494,6 +512,8 @@ MUTANTS = [
     # Undo/Redo does not return objects to the record's bindings.
     ('narwhal3d/model.py', '            binding.master_store_restore(masters, (), objects=ever)',
      '            pass'),
+    # Publishing a document (File > Open / New) does not claim its bindings.
+    ('narwhal3d/state.py', '            model.rebind_object_masters()', '            pass'),
     # A committed reload does not bind the reopened document.
     ('narwhal3d/narwhal_document.py', '        model.rebind_object_masters()', '        pass'),
     # Any model -- a library candidate too -- writes the document's bindings.
