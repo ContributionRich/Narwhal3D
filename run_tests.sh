@@ -886,6 +886,15 @@ run "document observer qualification against the snapshot SDK (disposable copy)"
     --python-include "$OBSERVER_INCLUDE" --rust-check "$OBSERVER_TARGET/debug/examples/observation_check" \
     --core "$NARWHAL_APPLICATION_CORE" --output-root "$MIRROR_WORK/observer-qualification" --mutations --stage-dev
 SNAPSHOT_OBSERVER="$MIRROR_APP/artifacts/document-observer/linux-x86_64"
+# Qualifier mutants that bind the proof to stock at each SDK-selection site are identities on
+# the stock path; against the ordinary snapshot pair each must be refused at its own site.
+run "document observer lifetime qualifier snapshot-SDK mutations (disposable copy)" \
+    env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$RUN_SCRATCH/compact-tools/debug/lifetime_sdk_mutations" \
+    "$MIRROR_APP" "$PYTHON" "$MIRROR_WORK/lifetime-sdk-mutations" -- \
+    --sdk-source snapshot --receipt "$SNAPSHOT_OBSERVER/build.json" \
+    --library "$SNAPSHOT_OBSERVER/_narwhal_document_observer.so" --python "$PYTHON" \
+    --python-include "$OBSERVER_INCLUDE" --core "$NARWHAL_APPLICATION_CORE" \
+    --rust-check "$OBSERVER_TARGET/debug/examples/observation_check"
 # The snapshot-SDK pair gets its own native master lifetime proof (observed GREEN/RED runs
 # bound to the snapshot host hash), then the unmodified lifetime suites under that SDK.
 run "document observer lifetime qualification against the snapshot SDK (disposable copy)" \

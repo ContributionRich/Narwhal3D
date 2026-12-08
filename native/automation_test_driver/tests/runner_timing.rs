@@ -268,14 +268,15 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // qualification under that SDK and the hook-mutation SDK options are additions; the four
 // host-mode commands are one reviewed replacement whose base text is HEAD9853d5b1's.
 // #234 blockers: the native recipe replay parity suite and the snapshot-SDK observer
-// lifetime qualification plus its two lifetime suites are additions, as are reviewed
+// lifetime qualification, its snapshot-only qualifier mutations and its two lifetime suites
+// are additions, as are reviewed
 // PRs #272-#274 (Gumball Object frame, Picture AroundCurve, completion layout) and the
 // Gumball Align-to-Object production UI suite, reviewed PRs #276/#278/#279 (Revolve
 // options under Blender, Catenary modes, Ellipse AroundCurve), and the document-core
 // Rust suite (container plus .3dm/.narwhal file previews and the launcher thumbnailer).
 const REVIEWED_DISPATCH_SHA: &str =
-    "9e8051d957c0f3f87856de4852092c786f19c38e5d7cbd0c85c51d7fa68184a1";
-const REVIEWED_ADDITIONS: [&str; 24] = [
+    "52a75001d6a5344947e0606553fa49d511b373fbb2131df41b42d538c333c2f4";
+const REVIEWED_ADDITIONS: [&str; 25] = [
     r#"run "native document core and file previews (Rust)" cargo +1.95.0 test --locked --offline \
     --manifest-path native/document_core/Cargo.toml
 "#,
@@ -332,6 +333,14 @@ const REVIEWED_ADDITIONS: [&str; 24] = [
     r#"run "Rust geometry-core native recipe replay parity" env \
             NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
             LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_native_recipe_replay.py
+"#,
+    r#"run "document observer lifetime qualifier snapshot-SDK mutations (disposable copy)" \
+    env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$RUN_SCRATCH/compact-tools/debug/lifetime_sdk_mutations" \
+    "$MIRROR_APP" "$PYTHON" "$MIRROR_WORK/lifetime-sdk-mutations" -- \
+    --sdk-source snapshot --receipt "$SNAPSHOT_OBSERVER/build.json" \
+    --library "$SNAPSHOT_OBSERVER/_narwhal_document_observer.so" --python "$PYTHON" \
+    --python-include "$OBSERVER_INCLUDE" --core "$NARWHAL_APPLICATION_CORE" \
+    --rust-check "$OBSERVER_TARGET/debug/examples/observation_check"
 "#,
     r#"run "document observer lifetime qualification against the snapshot SDK (disposable copy)" \
     env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$PYTHON" -B "$MIRROR_APP/native/document_observer/qualify_lifetime.py" \

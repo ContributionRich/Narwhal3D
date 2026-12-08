@@ -1053,6 +1053,7 @@
       "native/document_observer/tests/Cargo.lock",
       "native/document_observer/tests/model_fixture.cpp",
       "native/document_observer/tests/src/main.rs",
+      "native/document_observer/tests/src/bin/lifetime_sdk_mutations.rs",
       "native/document_observer/tests/src/bin/model_bounds.rs",
       "native/document_observer/tests/src/bin/qualify.rs",
       "spike/test_document_registry_compact.py",
