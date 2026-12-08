@@ -637,12 +637,12 @@ class Controls(unittest.TestCase):
                                   ("", False)):
             geom_row = row(name="N" * 300, tags={"Narwhal3D:Representation": declared,
                                                "Narwhal3D:KernelShape": "test-master"})
-            self.kernel._MASTERS.clear()
+            self.kernel.forget_masters()
             if present:
-                self.kernel._MASTERS["test-master"] = object()
+                self.kernel._publish_master("test-master", object())
             app = app_fixture([geom_row], [geom_row.Attributes.Name])
             before = (copy.deepcopy(vars(geom_row.Attributes)), dict(geom_row.Geometry.tags),
-                      dict(self.kernel._MASTERS), dict(vars(app.model)), dict(vars(app)))
+                      self.kernel.master_store().stats(), dict(vars(app.model)), dict(vars(app)))
             reader = self.reader(app)
             result = reader.read("narwhal.object_summary", {"object_id": str(geom_row.Attributes.Id)})
             reader.read(TOOL, {})
@@ -660,7 +660,7 @@ class Controls(unittest.TestCase):
                                           "geometry_source", "integrity", "revision_token"})
             self.assertIsNone(result["revision_token"])  # No authoritative registry in this mock.
             after = (vars(geom_row.Attributes), geom_row.Geometry.tags,
-                     self.kernel._MASTERS, vars(app.model), vars(app))
+                     self.kernel.master_store().stats(), vars(app.model), vars(app))
             self.assertEqual(before, after)
 
     def test_timer_is_explicit_idempotent_and_does_not_own_close(self):

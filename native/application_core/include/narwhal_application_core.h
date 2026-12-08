@@ -72,13 +72,13 @@ ptrdiff_t narwhal_save_jobs_json(const uint8_t *input, size_t length,
 uint32_t narwhal_runtime_hash_abi(void);
 int32_t narwhal_runtime_hash_file_v1(uintptr_t descriptor, uint64_t expected_size,
                                     uint8_t *output, size_t capacity);
-/* Exact master/recipe store ABI1 (master_store.rs). Per master key: OCCT BinTools
+/* Exact master/recipe store ABI2 (master_store.rs). Per master key: OCCT BinTools
  * bytes (opaque here, SHA256-verified on read), wrapper type, recipe JSON object.
  * Live keys are immutable (put on a live key -> 4); generations are unique, >0.
  * Snapshots are O(1) copy-on-write captures for the single document Undo history;
  * restore reinstates named keys ('\n'-separated; NULL/0 = all) all-or-nothing.
  * Status: 0 ok, 1 absent, 2 generation mismatch, 3 invalid, 4 exists, 5 limit,
- * 6 corrupt, 7 panic, 8 poisoned. read_v1 returns the required length (copies
+ * 6 corrupt, 7 panic, 8 poisoned, 9 bound. read_v1 returns the required length (copies
  * only when it fits) or a negated status. clear_v1 resets every live entry (a new
  * process); snapshots stay valid until their holder releases them.
  */
@@ -105,6 +105,28 @@ int32_t narwhal_master_store_restore_v1(uint64_t handle, const uint8_t *keys,
 int32_t narwhal_master_store_release_v1(uint64_t handle);
 int32_t narwhal_master_store_stats_v1(uint64_t *entries, uint64_t *snapshots,
                                       uint64_t *data_bytes);
+/* ABI2 object identity. A document object (16-byte UUID, never nil) is bound to the
+ * live handle (key, generation) its geometry names; snapshots capture the bindings
+ * with the entries. object_v1 resolves only while that exact entry is live (returns
+ * the key length, copying when it fits, or a negated status; generation 0 when
+ * none). copy_v1 binds target to source's handle (copies stay independent: a changed
+ * object is rebound to a NEW key). drop_v1 on a key a live object is bound to -> 9.
+ * restore_objects_v1 takes `count` concatenated ids: each returns to its captured
+ * binding (exact entry reinstated) or, if the capture had none, is unbound; validated
+ * as a whole first. restore_v1 with NULL keys also restores every binding.
+ */
+int32_t narwhal_master_store_bind_object_v1(const uint8_t *object, const uint8_t *key,
+                                            size_t key_len, uint64_t generation);
+int32_t narwhal_master_store_unbind_object_v1(const uint8_t *object);
+int32_t narwhal_master_store_copy_object_v1(const uint8_t *source, const uint8_t *target);
+int64_t narwhal_master_store_object_v1(const uint8_t *object, uint64_t *generation,
+                                       uint8_t *key, size_t capacity);
+int32_t narwhal_master_store_restore_objects_v1(uint64_t handle, const uint8_t *objects,
+                                                size_t count, uint64_t *changed);
+int32_t narwhal_master_store_object_stats_v1(uint64_t *bound);
+/* 1 in *equal when two snapshots hold the same (key, generation, recipe) entries and
+ * the same object bindings. */
+int32_t narwhal_master_store_snapshot_equal_v1(uint64_t a, uint64_t b, uint8_t *equal);
 #ifdef __cplusplus
 }
 #endif

@@ -60,7 +60,7 @@ def bind(g):
 def collect():
     gc.collect();released=n.lease_drain()
     if a.mutation!='unconditional-retention' or not WORKLOAD:
-        for key in released:kernel._MASTERS.pop(key,None)
+        for key in released:kernel._evict(key)
     return released
 
 def exact(g,expected):
@@ -128,29 +128,29 @@ try:
     held=n.lease_hold(g);payload=g.Encode();fw=weakref.ref(f);gw=weakref.ref(g);del g,f;collect()
     check(fw() is None and gw() is None,'source file and temporary geometry wrappers collected')
     live=geometry(h,oid)
-    # The native store is the authority (A1 stage 1); _MASTERS is only its decode cache,
-    # so a premature eviction must remove the authoritative entry to be a real defect.
-    if a.mutation=='premature-eviction':kernel._MASTERS.pop(key,None);kernel.master_store().drop(key)
+    # The native store is the authority (A1 S3: there is no Python registry), so a
+    # premature eviction removes the authoritative entry.
+    if a.mutation=='premature-eviction':kernel._evict(key)
     exact(live,expected)
     check(n.lease_count(live)==2,'explicit serialized owner and other file retain exactly two leases')
     del live,h;collect()
-    check(key in kernel._MASTERS,'explicit payload owner survives all native geometry owners')
+    check(kernel.master_held(key),'explicit payload owner survives all native geometry owners')
     restored=r.CommonObject.Decode(payload);n.lease_bind(restored,key);del held;collect();exact(restored,expected)
     check(abs(occt.volume(kernel.master_of(restored))-initial_volume)<1e-8,'volume survives explicit serialized payload ownership')
     # Native destruction on a thread without the GIL, with the lease as final owner.
     held=n.lease_hold_native(restored);del restored;collect();n.lease_thread_release(held);del held
     check(key in collect(),'last owner destruction without GIL queues release for main thread')
-    check(key not in kernel._MASTERS,'final owner release reclaims exact master')
+    check(not kernel.master_held(key),'final owner release reclaims exact master')
     del decoded,decoded_file
     # Cross-library transforms/rebinds and pruned-redo-shaped workload. Detached
     # original, a second file, and current redo must each remain manufacturable.
     f,g=new_fixture();key=bind(g);other=ORIGINAL_DUPLICATE(g);h=r.File3dm();oid=h.Objects.AddBrep(other,r.ObjectAttributes());del other
-    base=len(kernel._MASTERS);redo=None;counts=[];WORKLOAD=True
+    base=kernel.master_count();redo=None;counts=[];WORKLOAD=True
     for i in range(a.cycles):
         moved=ORIGINAL_DUPLICATE(g)
         moved=bridge.transform_geometry(moved,r.Transform.Translation(.125,0,0));bind(moved)
         redo=moved;del moved
-        collect();counts.append(len(kernel._MASTERS))
+        collect();counts.append(kernel.master_count())
         if i in (0,a.cycles//2,a.cycles-1):
             exact(g,expected);exact(geometry(h,oid),expected);exact(redo,expected)
     check(max(counts)<=base+1,f'{a.cycles} pruned redo cycles bound retained master count')

@@ -2,14 +2,25 @@
 //!
 //! A master key (`m-<uuid>`, written on a display proxy) resolves here to the exact
 //! OCCT BinTools bytes of its shape, their SHA256, the shape's wrapper type and the
-//! recipe tree JSON recorded for it. Python holds only a decoded-shape cache keyed
-//! by `(key, generation)`; a cache miss decodes these bytes, never a mesh.
+//! recipe tree JSON recorded for it. Python holds only master HANDLES (key plus
+//! generation) and a decoded-shape cache keyed by `(key, generation)` that is consulted
+//! only after this store confirms that exact pair; a cache miss decodes these bytes,
+//! never a mesh.
 //!
 //! Keys are immutable: a live key never changes generation, so a stale key resolves
 //! to NOTHING or to its own exact bytes, never to another shape. History integration
 //! is copy-on-write: a snapshot shares the current table in O(1) and a restore
 //! reinstates the named keys' exact entries, so Undo/Redo does not depend on the
 //! Python cache still holding them. Bytes are opaque here; OCCT stays the kernel.
+//!
+//! OBJECT IDENTITY (ABI2). A document object (16-byte UUID) is bound to the master
+//! handle `(key, generation)` its geometry names. The binding map is captured in the
+//! same copy-on-write snapshot as the entries, so one Undo record restores both:
+//! an object the snapshot held comes back bound to its exact entry, and an object it
+//! did not hold comes back UNBOUND. A copy binds the same immutable handle; it stays
+//! independent because a changed object is always rebound to a NEW key, never by
+//! rewriting the shared entry. A key still bound by a live object is never dropped,
+//! and a binding whose entry is gone or has another generation resolves to nothing.
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
@@ -36,6 +47,12 @@ pub const LIMIT: i32 = 5;
 pub const CORRUPT: i32 = 6;
 pub const PANIC: i32 = 7;
 pub const POISONED: i32 = 8;
+/// `drop` refused: a live document object is still bound to this key.
+pub const BOUND: i32 = 9;
+
+/// A document object's identity: its UUID's 16 bytes (never the nil UUID).
+pub type ObjectId = [u8; 16];
+const MAX_OBJECT_LIST: usize = 1 << 30;
 
 #[derive(Debug)]
 pub(crate) struct Entry {
@@ -48,12 +65,34 @@ pub(crate) struct Entry {
 
 type Table = HashMap<Arc<str>, Arc<Entry>>;
 
+/// The master handle a document object is bound to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Binding {
+    key: Arc<str>,
+    generation: u64,
+}
+
+type Objects = HashMap<ObjectId, Binding>;
+
+/// One copy-on-write capture: the entry table and the object bindings together.
+#[derive(Clone)]
+pub(crate) struct Capture {
+    table: Arc<Table>,
+    objects: Arc<Objects>,
+}
+
 #[derive(Default)]
 pub(crate) struct Store {
     table: Arc<Table>,
-    snapshots: HashMap<u64, Arc<Table>>,
+    objects: Arc<Objects>,
+    snapshots: HashMap<u64, Capture>,
     next_generation: u64,
     next_snapshot: u64,
+}
+
+fn valid_object(object: &[u8]) -> Option<ObjectId> {
+    let id: ObjectId = object.try_into().ok()?;
+    (id != [0; 16]).then_some(id)
 }
 
 fn valid_key(key: &[u8]) -> Option<&str> {
@@ -172,23 +211,91 @@ impl Store {
     pub(crate) fn drop_key(&mut self, key: &[u8], expected: u64) -> Result<(), i32> {
         self.checked(key, expected)?;
         let name = valid_key(key).ok_or(INVALID)?;
+        // A bound document object still names this entry: dropping it would leave a
+        // live object without its exact master.
+        if self.objects.values().any(|b| &*b.key == name) {
+            return Err(BOUND);
+        }
         Arc::make_mut(&mut self.table).remove(name);
         Ok(())
     }
 
-    /// Destructive reset of the LIVE table, as in a new process. Snapshots are owned
-    /// by their holders (Undo records, rollback values) and are released only by them.
+    /// Destructive reset of the LIVE table and bindings, as in a new process. Snapshots
+    /// are owned by their holders (Undo records, rollback values) and released only by them.
     pub(crate) fn clear(&mut self) {
         self.table = Arc::default();
+        self.objects = Arc::default();
     }
 
-    /// O(1) copy-on-write capture of every live entry.
+    /// Bind a document object to the live master handle `(key, generation)`.
+    /// Rebinding replaces only this object's binding; other objects (copies) that
+    /// share the old handle keep it.
+    pub(crate) fn bind_object(
+        &mut self,
+        object: &[u8],
+        key: &[u8],
+        generation: u64,
+    ) -> Result<(), i32> {
+        let id = valid_object(object).ok_or(INVALID)?;
+        if generation == 0 {
+            return Err(INVALID);
+        }
+        let name = valid_key(key).ok_or(INVALID)?;
+        let (name, entry) = self.table.get_key_value(name).ok_or(ABSENT)?;
+        if entry.generation != generation {
+            return Err(GENERATION_MISMATCH);
+        }
+        if !self.objects.contains_key(&id) && self.objects.len() >= MAX_ENTRIES {
+            return Err(LIMIT);
+        }
+        let binding = Binding {
+            key: name.clone(),
+            generation,
+        };
+        Arc::make_mut(&mut self.objects).insert(id, binding);
+        Ok(())
+    }
+
+    pub(crate) fn unbind_object(&mut self, object: &[u8]) -> Result<(), i32> {
+        let id = valid_object(object).ok_or(INVALID)?;
+        if !self.objects.contains_key(&id) {
+            return Err(ABSENT);
+        }
+        Arc::make_mut(&mut self.objects).remove(&id);
+        Ok(())
+    }
+
+    /// A copy (paste, Duplicate) binds `target` to `source`'s exact handle.
+    pub(crate) fn copy_object(&mut self, source: &[u8], target: &[u8]) -> Result<(), i32> {
+        let from = valid_object(source).ok_or(INVALID)?;
+        valid_object(target).ok_or(INVALID)?;
+        let binding = self.objects.get(&from).cloned().ok_or(ABSENT)?;
+        self.bind_object(target, binding.key.as_bytes(), binding.generation)
+    }
+
+    /// The handle an object is bound to, only while its exact entry is live at
+    /// that generation: a binding never serves another or a missing shape.
+    pub(crate) fn object_master(&self, object: &[u8]) -> Result<(Arc<str>, u64), i32> {
+        let id = valid_object(object).ok_or(INVALID)?;
+        let binding = self.objects.get(&id).ok_or(ABSENT)?;
+        let entry = self.table.get(&binding.key).ok_or(ABSENT)?;
+        if entry.generation != binding.generation {
+            return Err(GENERATION_MISMATCH);
+        }
+        Ok((binding.key.clone(), binding.generation))
+    }
+
+    /// O(1) copy-on-write capture of every live entry and object binding.
     pub(crate) fn snapshot(&mut self) -> Result<u64, i32> {
         if self.snapshots.len() >= MAX_SNAPSHOTS {
             return Err(LIMIT);
         }
         let handle = self.next_snapshot.checked_add(1).ok_or(LIMIT)?;
-        self.snapshots.insert(handle, self.table.clone());
+        let capture = Capture {
+            table: self.table.clone(),
+            objects: self.objects.clone(),
+        };
+        self.snapshots.insert(handle, capture);
         self.next_snapshot = handle;
         Ok(handle)
     }
@@ -205,20 +312,10 @@ impl Store {
     pub(crate) fn restore(&mut self, handle: u64, keys: Option<&[u8]>) -> Result<u64, i32> {
         let captured = self.snapshots.get(&handle).ok_or(ABSENT)?.clone();
         let mut chosen: Vec<(Arc<str>, Arc<Entry>)> = Vec::new();
-        let mut consider = |name: &Arc<str>, entry: &Arc<Entry>| -> Result<(), i32> {
-            match self.table.get(name) {
-                Some(live) if Arc::ptr_eq(live, entry) => Ok(()),
-                Some(live) if live.generation != entry.generation => Err(GENERATION_MISMATCH),
-                _ => {
-                    chosen.push((name.clone(), entry.clone()));
-                    Ok(())
-                }
-            }
-        };
         match keys {
             None => {
-                for (name, entry) in captured.iter() {
-                    consider(name, entry)?;
+                for (name, entry) in captured.table.iter() {
+                    self.consider(&mut chosen, name, entry)?;
                 }
             }
             Some(list) => {
@@ -227,12 +324,39 @@ impl Store {
                 }
                 for raw in list.split(|b| *b == b'\n') {
                     let name = valid_key(raw).ok_or(INVALID)?;
-                    if let Some((name, entry)) = captured.get_key_value(name) {
-                        consider(name, entry)?;
+                    if let Some((name, entry)) = captured.table.get_key_value(name) {
+                        self.consider(&mut chosen, name, entry)?;
                     }
                 }
             }
         }
+        let count = self.reinstate(chosen)?;
+        if keys.is_none() {
+            // A whole-registry rollback also returns every object binding to its capture.
+            self.objects = captured.objects.clone();
+        }
+        Ok(count)
+    }
+
+    /// Queue `entry` for reinstatement unless the live one is identical; refuse a
+    /// live key with another generation, because keys never change meaning.
+    fn consider(
+        &self,
+        chosen: &mut Vec<(Arc<str>, Arc<Entry>)>,
+        name: &Arc<str>,
+        entry: &Arc<Entry>,
+    ) -> Result<(), i32> {
+        match self.table.get(name) {
+            Some(live) if Arc::ptr_eq(live, entry) => Ok(()),
+            Some(live) if live.generation != entry.generation => Err(GENERATION_MISMATCH),
+            _ => {
+                chosen.push((name.clone(), entry.clone()));
+                Ok(())
+            }
+        }
+    }
+
+    fn reinstate(&mut self, chosen: Vec<(Arc<str>, Arc<Entry>)>) -> Result<u64, i32> {
         let added = chosen
             .iter()
             .filter(|(name, _)| !self.table.contains_key(name))
@@ -250,9 +374,79 @@ impl Store {
         Ok(count)
     }
 
+    /// Undo/Redo for the named objects (concatenated 16-byte UUIDs): each comes back
+    /// exactly as captured -- bound to its captured entry (reinstated if collected
+    /// since) or, if the capture did not bind it, unbound. Validated as a whole before
+    /// anything changes. Returns how many bindings changed.
+    pub(crate) fn restore_objects(&mut self, handle: u64, list: &[u8]) -> Result<u64, i32> {
+        if !list.len().is_multiple_of(16) {
+            return Err(INVALID);
+        }
+        if list.len() > MAX_OBJECT_LIST {
+            return Err(LIMIT);
+        }
+        let captured = self.snapshots.get(&handle).ok_or(ABSENT)?.clone();
+        let mut chosen: Vec<(Arc<str>, Arc<Entry>)> = Vec::new();
+        let mut plan: Vec<(ObjectId, Option<Binding>)> = Vec::new();
+        for raw in list.chunks_exact(16) {
+            let id = valid_object(raw).ok_or(INVALID)?;
+            let want = captured.objects.get(&id).cloned();
+            if let Some(binding) = &want {
+                let (name, entry) = captured.table.get_key_value(&binding.key).ok_or(CORRUPT)?;
+                if entry.generation != binding.generation {
+                    return Err(CORRUPT);
+                }
+                self.consider(&mut chosen, name, entry)?;
+            }
+            if self.objects.get(&id) != want.as_ref() {
+                plan.push((id, want));
+            }
+        }
+        let grown = plan
+            .iter()
+            .filter(|(id, want)| want.is_some() && !self.objects.contains_key(id))
+            .count();
+        if self.objects.len() + grown > MAX_ENTRIES {
+            return Err(LIMIT);
+        }
+        self.reinstate(chosen)?;
+        let count = plan.len() as u64;
+        if !plan.is_empty() {
+            let objects = Arc::make_mut(&mut self.objects);
+            for (id, want) in plan {
+                match want {
+                    Some(binding) => objects.insert(id, binding),
+                    None => objects.remove(&id),
+                };
+            }
+        }
+        Ok(count)
+    }
+
     pub(crate) fn stats(&self) -> (u64, u64, u64) {
         let bytes = self.table.values().map(|e| e.data.len() as u64).sum();
         (self.table.len() as u64, self.snapshots.len() as u64, bytes)
+    }
+
+    /// Whether two captures hold the same masters (key, generation, recipe) and the
+    /// same object bindings. O(1) when nothing changed between them (shared tables).
+    pub(crate) fn snapshots_equal(&self, a: u64, b: u64) -> Result<bool, i32> {
+        let (a, b) = (
+            self.snapshots.get(&a).ok_or(ABSENT)?,
+            self.snapshots.get(&b).ok_or(ABSENT)?,
+        );
+        let tables = Arc::ptr_eq(&a.table, &b.table)
+            || (a.table.len() == b.table.len()
+                && a.table.iter().all(|(name, x)| {
+                    b.table.get(name).is_some_and(|y| {
+                        Arc::ptr_eq(x, y) || (x.generation == y.generation && x.recipe == y.recipe)
+                    })
+                }));
+        Ok(tables && (Arc::ptr_eq(&a.objects, &b.objects) || a.objects == b.objects))
+    }
+
+    pub(crate) fn bound_objects(&self) -> u64 {
+        self.objects.len() as u64
     }
 }
 
@@ -288,7 +482,7 @@ fn code(result: Result<(), i32>) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn narwhal_master_store_abi() -> u32 {
-    1
+    2
 }
 
 /// Store a NEW key's exact BinTools bytes. Writes the generation (>0) and SHA256.
@@ -543,6 +737,176 @@ pub unsafe extern "C" fn narwhal_master_store_stats_v1(
                 *snapshots = n;
                 *data_bytes = b;
             }
+            OK
+        }
+        Err(status) => status,
+    }
+}
+
+/// # Safety
+/// `object` addresses 16 bytes (or is null, which is refused).
+unsafe fn object_bytes<'a>(object: *const u8) -> Option<&'a [u8]> {
+    // SAFETY: caller contract.
+    unsafe { bytes(object, if object.is_null() { 0 } else { 16 }) }.filter(|b| b.len() == 16)
+}
+
+/// Bind document object `object` (16-byte UUID) to the live handle `(key, generation)`.
+///
+/// # Safety
+/// `object` addresses 16 bytes and `key` `key_len` bytes. No pointer is retained.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn narwhal_master_store_bind_object_v1(
+    object: *const u8,
+    key: *const u8,
+    key_len: usize,
+    generation: u64,
+) -> i32 {
+    // SAFETY: caller contract.
+    let (Some(object), Some(key)) = (unsafe { object_bytes(object) }, unsafe {
+        bytes(key, key_len)
+    }) else {
+        return INVALID;
+    };
+    code(with_store(|s| s.bind_object(object, key, generation)))
+}
+
+/// Remove a deleted object's binding (status 1 when it had none).
+///
+/// # Safety
+/// `object` addresses 16 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn narwhal_master_store_unbind_object_v1(object: *const u8) -> i32 {
+    // SAFETY: caller contract.
+    let Some(object) = (unsafe { object_bytes(object) }) else {
+        return INVALID;
+    };
+    code(with_store(|s| s.unbind_object(object)))
+}
+
+/// Bind `target` to the exact handle `source` is bound to (copy/paste).
+///
+/// # Safety
+/// `source` and `target` each address 16 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn narwhal_master_store_copy_object_v1(
+    source: *const u8,
+    target: *const u8,
+) -> i32 {
+    // SAFETY: caller contract.
+    let (Some(source), Some(target)) = (unsafe { object_bytes(source) }, unsafe {
+        object_bytes(target)
+    }) else {
+        return INVALID;
+    };
+    code(with_store(|s| s.copy_object(source, target)))
+}
+
+/// The live handle bound to `object`: writes its generation (0 when none) and copies
+/// the key when it fits. Returns the key length or a negated status.
+///
+/// # Safety
+/// `object` addresses 16 bytes, `generation` one u64, `key` `capacity` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn narwhal_master_store_object_v1(
+    object: *const u8,
+    generation: *mut u64,
+    key: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if generation.is_null() || (key.is_null() && capacity != 0) {
+        return -(INVALID as i64);
+    }
+    // SAFETY: caller contract.
+    let Some(object) = (unsafe { object_bytes(object) }) else {
+        return -(INVALID as i64);
+    };
+    match with_store(|s| s.object_master(object)) {
+        Ok((name, value)) => {
+            // SAFETY: caller provided exclusive outputs; capacity checked.
+            unsafe {
+                *generation = value;
+                if name.len() <= capacity {
+                    std::ptr::copy_nonoverlapping(name.as_ptr(), key, name.len());
+                }
+            }
+            name.len() as i64
+        }
+        Err(status) => {
+            // SAFETY: as above.
+            unsafe { *generation = 0 };
+            -(status as i64)
+        }
+    }
+}
+
+/// Undo/Redo the bindings of `count` objects (`objects` holds `16 * count` bytes)
+/// from a snapshot. Writes how many bindings changed.
+///
+/// # Safety
+/// `objects` addresses `16 * count` bytes; `changed` one writable u64.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn narwhal_master_store_restore_objects_v1(
+    handle: u64,
+    objects: *const u8,
+    count: usize,
+    changed: *mut u64,
+) -> i32 {
+    if changed.is_null() {
+        return INVALID;
+    }
+    let Some(len) = count.checked_mul(16) else {
+        return LIMIT;
+    };
+    // SAFETY: caller contract.
+    let Some(list) = (unsafe { bytes(objects, len) }) else {
+        return INVALID;
+    };
+    match with_store(|s| s.restore_objects(handle, list)) {
+        Ok(value) => {
+            // SAFETY: caller provided one exclusive u64.
+            unsafe { *changed = value };
+            OK
+        }
+        Err(status) => status,
+    }
+}
+
+/// Writes 1 when snapshots `a` and `b` hold the same masters and bindings, else 0.
+///
+/// # Safety
+/// `equal` addresses one writable byte.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn narwhal_master_store_snapshot_equal_v1(
+    a: u64,
+    b: u64,
+    equal: *mut u8,
+) -> i32 {
+    if equal.is_null() {
+        return INVALID;
+    }
+    match with_store(|s| s.snapshots_equal(a, b)) {
+        Ok(value) => {
+            // SAFETY: caller provided one exclusive byte.
+            unsafe { *equal = u8::from(value) };
+            OK
+        }
+        Err(status) => status,
+    }
+}
+
+/// Number of live object bindings.
+///
+/// # Safety
+/// `bound` addresses one writable u64.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn narwhal_master_store_object_stats_v1(bound: *mut u64) -> i32 {
+    if bound.is_null() {
+        return INVALID;
+    }
+    match with_store(|s| Ok(s.bound_objects())) {
+        Ok(value) => {
+            // SAFETY: caller provided one exclusive u64.
+            unsafe { *bound = value };
             OK
         }
         Err(status) => status,
