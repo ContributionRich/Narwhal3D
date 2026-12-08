@@ -176,6 +176,11 @@ reported = subprocess.run([str(ROOT / "narwhal3d.sh")], cwd=ROOT, env=paths_env,
 check(reported.returncode == 0
       and "NARWHAL3D_BREP_WRITER=/custom/brep_writer" in reported.stdout.splitlines(),
       "the launcher's native-paths report carries the exact-save helper to GUI suites")
+# The geometry core finds OCCT only through the launcher's library path; without it exact recipe
+# replay is unavailable and GUI suites cannot publish solids.
+occt_rows = [row for row in reported.stdout.splitlines() if row.startswith("LD_LIBRARY_PATH=")]
+check(len(occt_rows) == 1 and (sys.platform != "linux" or occt_rows[0].endswith("cadquery_ocp_novtk.libs")),
+      "the launcher's native-paths report carries the OCCT library path to GUI suites")
 
 print(f"\n{checks - len(failures)}/{checks} development setup checks passed")
 raise SystemExit(bool(failures))

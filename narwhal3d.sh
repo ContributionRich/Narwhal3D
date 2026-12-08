@@ -112,6 +112,8 @@ if [[ "${NARWHAL3D_LAUNCHER_TEST:-}" == native-paths ]]; then
   printf 'NARWHAL_GEOMETRY_CORE=%s\n' "${NARWHAL_GEOMETRY_CORE:-}"
   printf 'NARWHAL_PLATFORM_CORE=%s\n' "${NARWHAL_PLATFORM_CORE:-}"
   printf 'NARWHAL3D_BREP_WRITER=%s\n' "${NARWHAL3D_BREP_WRITER:-}"
+  # The geometry core resolves its OCCT dependencies through this path (exact recipe replay).
+  printf 'LD_LIBRARY_PATH=%s\n' "${LD_LIBRARY_PATH:-}"
   exit 0
 fi
 BOOTSTRAP="${ROOT}/launch/bootstrap.py"
