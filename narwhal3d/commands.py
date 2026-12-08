@@ -5032,18 +5032,99 @@ class ConicCmd(Command):
     def __init__(self):
         super().__init__()
         self._apex_first = False
+        self._constraint_mode = None
+        self._constraint_end = None
+        self._resolved_constraint = None
 
     def on_mode(self, name, ctx):
         if name == "Apex":
+            if self._constraint_mode is not None:
+                return (
+                    f"Conic: Apex pick order cannot be combined with {self._constraint_mode}",
+                    False,
+                )
             if len(self.args) > 1:
                 return "Conic: Apex must be chosen before the end point", False
             self._apex_first = True
             self.steps = [("Start of conic:", POINT), ("Apex:", POINT),
                           ("End of conic:", POINT), (self.RHO_PROMPT, POINT)]
             return "Conic: pick start, apex, then end", False
-        if name in ("Tangent", "Perpendicular", "SubCrv"):
-            return f"Conic: {name} is not implemented yet", False
+        if name in ("Tangent", "Perpendicular"):
+            # OURS: Tangent/Perpendicular constrains either the start (chosen
+            # before step 0) or the end (chosen after step 0, before step 1) to
+            # the nearest document curve at the picked point; the apex is then
+            # solved in Rust `native/pure_core/src/conic_modes.rs` as the
+            # intersection of the constrained tangent line and the opposite-end
+            # tangent guide line.
+            if self._apex_first:
+                return f"Conic: {name} cannot be combined with Apex mode", False
+            if self._constraint_mode is not None:
+                return f"Conic: {self._constraint_mode} is already active", False
+            if len(self.args) == 0:
+                self._constraint_mode = name
+                self._constraint_end = "start"
+                self.steps = [
+                    (f"Start of conic ({name} to curve):", POINT),
+                    ("End of conic:", POINT),
+                    ("Apex:", POINT),
+                    (self.RHO_PROMPT, POINT),
+                ]
+                return (
+                    f"Conic: pick start on curve ({name}), end, apex, then curvature point or rho",
+                    False,
+                )
+            if len(self.args) == 1:
+                self._constraint_mode = name
+                self._constraint_end = "end"
+                self.steps = [
+                    ("Start of conic:", POINT),
+                    (f"End of conic ({name} to curve):", POINT),
+                    ("Apex:", POINT),
+                    (self.RHO_PROMPT, POINT),
+                ]
+                return (
+                    f"Conic: pick end on curve ({name}), apex, then curvature point or rho",
+                    False,
+                )
+            return f"Conic: {name} must be chosen before the end point is placed", False
+        if name == "SubCrv":
+            return "Conic: SubCrv is not implemented yet", False
         return super().on_mode(name, ctx)
+
+    def _resolve_curve_constraint(self, ctx, pick):
+        from . import nearest
+        curve = _curve_near(ctx, pick)
+        if curve is None:
+            raise ValueError(
+                f"select a curve for the {self._constraint_mode} constraint"
+            )
+        cp = nearest.closest_point_on_curve(curve, tuple(pick))
+        tan = curve.TangentAt(cp.t)
+        point = (float(cp.point[0]), float(cp.point[1]), float(cp.point[2]))
+        tangent = (
+            (float(tan.X), float(tan.Y), float(tan.Z))
+            if hasattr(tan, "X")
+            else (float(tan[0]), float(tan[1]), float(tan[2]))
+        )
+        plane_normal = tuple(float(c) for c in self._active_cplane(ctx).zaxis)
+        return point, tangent, plane_normal
+
+    def _feed(self, text, ctx):
+        prev_len = len(self.args)
+        msg, done = super()._feed(text, ctx)
+        if not done and self._constraint_mode is not None and len(self.args) > prev_len:
+            constrained_idx = 0 if self._constraint_end == "start" else 1
+            if prev_len == constrained_idx and len(self.args) > constrained_idx:
+                try:
+                    self._resolved_constraint = self._resolve_curve_constraint(
+                        ctx, self.args[constrained_idx]
+                    )
+                except ValueError as exc:
+                    self.args.pop()
+                    self.step_index = len(self.args)
+                    self._resolved_constraint = None
+                    return f"Conic: {exc}", False
+        return msg, done
 
     def _parse(self, kind, text, ctx=None):
         if self.step_index == 3:
@@ -5054,6 +5135,40 @@ class ConicCmd(Command):
         return super()._parse(kind, text, ctx)
 
     def execute(self, ctx):
+        if self._constraint_mode is not None:
+            from . import native_conic_modes
+            start_arg, end_arg, apex_guide, shape = self.args
+            if self._constraint_end == "start":
+                curve_pick, other_end = start_arg, end_arg
+            else:
+                curve_pick, other_end = end_arg, start_arg
+            try:
+                curve_point, curve_tangent, plane_normal = self._resolve_curve_constraint(
+                    ctx, curve_pick
+                )
+                kwargs = (
+                    {"rho": float(shape)}
+                    if isinstance(shape, (int, float))
+                    else {"through_point": shape}
+                )
+                p0, p1, p2, _weights, rho = native_conic_modes.solve_conic_mode(
+                    self._constraint_mode,
+                    self._constraint_end,
+                    curve_point,
+                    curve_tangent,
+                    plane_normal,
+                    other_end,
+                    apex_guide,
+                    **kwargs,
+                )
+                curve = conics.make_conic(p0, p2, p1, rho)
+            except (ValueError, native_conic_modes.NativeConicModesError) as exc:
+                return f"Conic: {exc}", True
+            _, display = ctx.add_geometry(curve, "Conic")
+            return (
+                f"Created {display} (rho {rho:g}, exact rational quadratic, {self._constraint_mode})",
+                True,
+            )
         if self._apex_first:
             start, apex, end, shape = self.args
         else:
