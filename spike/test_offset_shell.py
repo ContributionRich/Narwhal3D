@@ -871,6 +871,12 @@ class CommandWiringTests(_IsolatedCommandsTestBase):
         self.assertIsNotNone(ctx3.geom_by_name("S3"))
         self.assertEqual(ctx3.added, [])
 
+        # Choosing ThroughPoint before selecting a surface is refused without activating the mode
+        cmd0, msg0, done0 = self._drive(self.env.OffsetSrfCmd, ["ThroughPoint"], ctx3)
+        self.assertFalse(done0)
+        self.assertIn("first", msg0)
+        self.assertEqual(cmd0.active_modes(), set())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
