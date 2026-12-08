@@ -75,24 +75,76 @@ witness publications never take it.
 
 KNOWN GAP (pre-existing): the record stream does not digest the RDK document XML, so a
 render-settings change held only in that XML is not detected after build; the native writer
-regenerates its content sections (`UpdateRDKUserData`) from the mirror's copy.
+regenerates its content sections (`UpdateRDKUserData`) from the mirror's render content
+components, which ARE digested (see "Carried, refused, derived").
 
 ## Carried, refused, derived
 
 Carried: layers, model geometry, dimension styles, plug-in user tables, settings, properties,
 document strings, and (record kind 6, exact archives with index and references preserved)
 groups, materials, line patterns, text styles, hatch patterns, block definitions, images,
-texture mappings, history records (unindexed) and section styles. A native write (`write`)
-REFUSES BY NAME, leaving no file, when the source document holds RenderContent or
-EmbeddedFile: openNURBS derives both from the RDK document user data (render content XML,
-embedded file buffers) through its private reader, not from archive objects. Render lights
-and table index gaps refuse at build.
+texture mappings, history records (unindexed), section styles, embedded files and render
+content. A native write (`write`) REFUSES BY NAME, leaving no file, when the source document
+holds a table the mirror does not carry; every table of today's inventory is carried, so
+the refusal is held by a native fixture (`test_uncarried_write_refusal`). Render lights and
+table index gaps refuse at build.
 
-MEASURED on the private corpus (21 documents, names withheld): 15 build, converge and write
+Render content (source: `opennurbs_extensions.cpp` `PopulateRDKComponents` /
+`UpdateRDKUserData`, `opennurbs_render_content.cpp`, `opennurbs_xml.cpp`): the reader creates
+one `ON_RenderContent` component per material/environment/texture node of the RDK document
+XML; its state is that XML node hierarchy (children are `ON_RenderContent`s built from
+nested content nodes) plus the component identity. Every writer REPLACES the content sections
+of the RDK document XML with the components (`CreateXMLFromRenderContent`), first copying
+each content's and child's component name and id into its `instance-name`/`instance-id`
+(`SetRenderContentNodeRecursive`). So the stale content sections the snapshot's RDK document
+XML may hold are never written, and the KNOWN GAP below does not hide a render content
+change: each content is its own record (kind, the owning runtime's `XML(true)` text, and the
+identity of the content and of every child), compared at every publication. There is no
+archive `Write`: the mirror builds its copy with our runtime's `SetXML` (what the reader's
+`NewRenderContentFromNode` does) and restores the identity of content and children, which
+may differ from the XML (MEASURED: a content rhino3dm adds holds an id and an empty name its
+XML does not). MEASURED: `ReadFromStream` attaches each attribute at the FRONT of a node's
+property list (`AttachProperty`) and a node copy keeps order, so one read reverses every
+node's attribute order, which the written text follows; the copy is read twice, and the
+record compares the text, attribute order included. Userdata on a content (no writer
+persists it) and a content of another kind refuse by name.
+
+MEASURED precision boundary: the XML holds numbers as `%.15g` text (`ConvertDoubleToString`).
+A never-saved content's in-memory double (rhino3dm `SetChildSlotAmount(100/3)`: 33.333333333333336)
+is carried as the text every writer persists (33.3333333333333), exactly what rhino3dm's own
+save and re-read give; the RDK document XML already crosses the runtimes in the same form.
+`test_parity.py --case test_render_content_transfer` (native fixture, literal names, kinds,
+text, parameters and this boundary) and `test_render_content_is_carried_exactly` (native save
+equals rhino3dm's save record for record, RDK document XML included) hold this; `mutate.sh`
+drops the carry, the second read, the content and child identity, the child record, and the
+Rust CARRIED entry.
+
+Embedded files (source: `opennurbs_extensions.cpp` `GetEntireRDKDocument` and
+`SetRDKDocumentInformation`, `opennurbs_embedded_file.cpp`): the reader creates one
+`ON_EmbeddedFile` component per file held in the RDK document user data, and every writer
+regenerates that user data from the components, in order, through `ON_EmbeddedFile::Write`
+(original file name + uncompressed bytes). The mirror copies each file by having OUR runtime
+`Read` what the source's own `Write` emits, and keeps, exactly: the name as written
+(MEASURED: `Read` cleans it, `C:/a/b.bin` becomes `/a/b.bin`), the bytes, the component id,
+name and index (not part of `Write`), and `CompressedLength()`. That length is not written by
+anyone: `Read` records the size of the segment it consumed and loading leaves zero. MEASURED:
+the same 300 bytes give 298 when read from a version-8 save (the RDK user data archive is
+written with the version `Write` was given: 4-byte sizes) and 302 from a version-80 archive.
+The copy is read in each archive family and kept only if it reproduces the source's value;
+otherwise the build refuses by name, as it does for a file in error state (`Write` refuses
+it) and for userdata on an embedded file (no writer persists it). MEASURED: every reader gives
+an embedded file a fresh component id; the mirror carries the live one. A file larger than
+the 16 MiB object limit refuses. `test_parity.py --case test_embedded_file_transfer` (native
+fixture, literal values) and `test_embedded_files_are_carried_exactly` hold this; `mutate.sh`
+drops the carry, the exact name, one archive family, the loaded length and the identity.
+
+MEASURED on the private corpus (21 documents, names withheld; before embedded files, render
+content and component goo were carried, not re-measured since): 15 build, converge and write
 natively record-for-record equal to rhino3dm's own version-8 save of the same document (was
-14); 2 build and refuse only RenderContent/EmbeddedFile; 4 still refuse at build (annotation
-style overrides; Brep archives that re-read differently; unknown plug-in user data on a block
-definition). A save upgrades an older material archive in both writers alike, so the reference
+14); 2 build and refuse only RenderContent/EmbeddedFile (both carried since); 4 still refuse
+at build (annotation style overrides; Brep archives that re-read differently; unknown plug-in
+user data on a block definition, carried since -- synthetic proof only). A save upgrades an
+older material archive in both writers alike, so the reference
 is rhino3dm's save of the live document, not the original file bytes.
 
 Annotation style overrides (synthetic fixture only; the corpus counts above predate this and
@@ -119,6 +171,23 @@ archive comparison and refuses. MEASURED: `IsUnknownUserData()` is a class-id po
 false on the other runtime's goo, and our writer then skips top-level goo; top-level goo on a
 live object now refuses by name instead of transferring with its data missing.
 `mutate.sh --focused test_unknown_userdata_provenance_transfer` holds both with four mutants.
+
+Unknown plug-in userdata at the top level of a carried MODEL COMPONENT (the block definition
+case refused at build on the private corpus) is now carried: the comparison and transport
+archives hold our runtime's clone of each goo item (every field: class, item and application
+ids, copy count, xform, payload, `m_3dm_version`, openNURBS version), which our writer writes
+with its original class id, in the source's place in the userdata list; the copy's version
+is then restored as above. MEASURED: reading an object reverses its userdata list
+(`ReadObjectUserData` -> `AttachUserData` prepends) and every writer writes the list in
+order, so the copy's top-level items are put back in the source's order. A synthetic
+version-70 file (block definition holding a user string, then goo) read by rhino3dm proves
+it (`test_parity.py --case test_idef_userdata_transfer`): identity, name, user string, order
+and version 70 survive, the source is unchanged, and the mirror's native save and rhino3dm's
+own save read back record for record equal with exactly one goo header recording version 70
+in each file. Top-level goo on model GEOMETRY and attributes, on layers and dimension styles,
+and inside annotations still refuses by name (unchanged). `mutate.sh` holds this with four
+mutants (component goo refused in copy and in record, order not restored, version not
+restored).
 
 OURS digest rules, each MEASURED and each guarded by a compiled mutant: the path a file was
 read from is not document content; dimension styles are keyed by index (a default dimstyle's

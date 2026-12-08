@@ -19,6 +19,7 @@
 #include "bindings.h"
 #include <pybind11/conduit/pybind11_conduit_v1.h>
 #include <dlfcn.h>
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -46,6 +47,9 @@ int nwm_snapshot_index(const unsigned char*, size_t, uint32_t, NwmBuffer*);
 }
 // Ours (static openNURBS): the mirror's own render settings only.
 ON_XMLNode& ON_GetRdkDocNode(const ON_3dmRenderSettings& rs);
+// Ours (static openNURBS, opennurbs_render_content.cpp): what ONX_ModelPrivate's reader calls
+// on each render content it adds to a model. Only ever applied to the mirror's own copies.
+void SetModel(const ON_RenderContent& rc, ONX_Model& model);
 
 namespace {
 constexpr size_t max_stream = 512u * 1024 * 1024;
@@ -125,10 +129,11 @@ void canonicalize(Bytes& out, const std::vector<std::pair<size_t, size_t>>& book
 
 // canonical=true: comparison witness (never imported). canonical=false: a complete,
 // CRC-checked archive used ONLY to carry an object into our runtime.
-Bytes write_copy(const ON_Object& object, std::unique_ptr<ON_Object> copy, bool canonical);
+Bytes write_copy(const ON_Object& object, std::unique_ptr<ON_Object> copy, bool canonical, bool goo_carried = false);
 Bytes annotation_archive(const ON_Annotation&, const ONX_Model&, bool);
 std::unique_ptr<ON_Object> read_annotation(const ON_Annotation&, const ONX_Model&);
-Bytes serialize(const ON_Object& object, bool canonical, const ONX_Model* context = nullptr) {
+// goo_carried: top-level unknown plug-in userdata is carried (model components only).
+Bytes serialize(const ON_Object& object, bool canonical, const ONX_Model* context = nullptr, bool goo_carried = false) {
     if (const auto* annotation = dynamic_cast<const ON_Annotation*>(&object)) {
         if (annotation->HasDimensionStyleOverrides()) {
             if (!context) throw std::runtime_error("annotation overrides require a source model context");
@@ -137,7 +142,7 @@ Bytes serialize(const ON_Object& object, bool canonical, const ONX_Model* contex
     }
     // Userdata may DeleteAfterWrite: always write a private duplicate made by the
     // object's OWN runtime, never the document object itself.
-    return write_copy(object, std::unique_ptr<ON_Object>(object.Duplicate()), canonical);
+    return write_copy(object, std::unique_ptr<ON_Object>(object.Duplicate()), canonical, goo_carried);
 }
 
 // OURS: a dimension style is digested WITHOUT its id. MEASURED: a 3dm whose dimstyle
@@ -209,14 +214,83 @@ void restore_goo(const ON_Object& source, ON_Object& target) {
     }
 }
 
-Bytes write_copy(const ON_Object& object, std::unique_ptr<ON_Object> copy, bool canonical) {
+// OUR runtime's copy of unknown plug-in userdata from EITHER runtime, every field kept.
+// MEASURED (opennurbs_archive.cpp WriteObjectUserData): our writer skips the other
+// runtime's goo -- ON_UnknownUserData::Cast is a class-id pointer compare, so it is not
+// recognised as goo, and its class uuid is ON_UnknownUserData's, which is never written --
+// while our own goo is written with its original class id, application id, payload and the
+// m_3dm_version / openNURBS version it was first written with.
+std::unique_ptr<ON_UnknownUserData> clone_goo(const ON_UserData& item) {
+    const auto* from = dynamic_cast<const ON_UnknownUserData*>(&item);
+    if (!from) throw std::runtime_error("unknown native userdata has an unexpected class");
+    if (from->m_sizeof_buffer < 0 || (from->m_sizeof_buffer > 0 && !from->m_buffer)
+        || static_cast<size_t>(from->m_sizeof_buffer) > max_object)
+        throw std::runtime_error("unknown native userdata has an invalid payload");
+    auto goo = std::make_unique<ON_UnknownUserData>();
+    goo->m_userdata_uuid = from->m_userdata_uuid;
+    goo->m_application_uuid = from->m_application_uuid;
+    goo->m_userdata_copycount = from->m_userdata_copycount;
+    goo->m_userdata_xform = from->m_userdata_xform;
+    goo->m_unknownclass_uuid = from->m_unknownclass_uuid;
+    goo->m_3dm_version = from->m_3dm_version;
+    goo->m_3dm_opennurbs_version_number = from->m_3dm_opennurbs_version_number;
+    if (from->m_sizeof_buffer > 0) {
+        goo->m_buffer = onmalloc(static_cast<size_t>(from->m_sizeof_buffer));
+        if (!goo->m_buffer) throw std::bad_alloc();
+        std::memcpy(goo->m_buffer, from->m_buffer, static_cast<size_t>(from->m_sizeof_buffer));
+        goo->m_sizeof_buffer = from->m_sizeof_buffer;
+    }
+    return goo;
+}
+
+// MEASURED (opennurbs_archive.cpp ReadObjectUserData -> ON_Object::AttachUserData, which
+// PREPENDS): reading an object reverses the order of its userdata list, and every writer
+// writes the list in order. Put the copy's top-level items back in the source's order (by
+// userdata id). Anything unmatched is left as read; the exact comparison still refuses it.
+void restore_userdata_order(const ON_Object& source, ON_Object& target) {
+    std::vector<ON_UserData*> order;
+    for (const auto* item = source.FirstUserData(); item; item = item->Next()) {
+        auto* match = target.GetUserData(item->m_userdata_uuid);
+        if (!match) return;
+        order.push_back(match);
+    }
+    size_t count = 0;
+    for (const auto* u = target.FirstUserData(); u; u = u->Next()) ++count;
+    if (count != order.size() || count < 2) return;
+    for (auto* u : order) if (!target.DetachUserData(u)) throw std::runtime_error("mirror cannot order userdata");
+    for (auto it = order.rbegin(); it != order.rend(); ++it)
+        if (!target.AttachUserData(*it)) throw std::runtime_error("mirror cannot order userdata");
+}
+
+Bytes write_copy(const ON_Object& object, std::unique_ptr<ON_Object> copy, bool canonical, bool goo_carried) {
     if (!copy) throw std::runtime_error("mirror duplication failed");
     if (auto* brep = dynamic_cast<ON_Brep*>(copy.get())) { (void)brep->IsSolid(); (void)brep->BoundingBox(); }
+    // The copy's userdata in the SOURCE's order; goo replaced by our runtime's clone.
+    std::vector<ON_UserData*> order;
+    std::vector<std::unique_ptr<ON_UnknownUserData>> clones;
     for (const auto* item = object.FirstUserData(); item; item = item->Next()) {
-        if (is_goo(*item)) throw std::runtime_error("unknown native userdata is not mirrored yet");
+        if (is_goo(*item)) {
+            if (!goo_carried) throw std::runtime_error("unknown native userdata is not mirrored yet");
+            clones.push_back(clone_goo(*item));
+            order.push_back(clones.back().get());
+            continue;
+        }
         auto* copied = copy->GetUserData(item->m_userdata_uuid);
         if (!copied) throw std::runtime_error("native userdata cannot be copied for the mirror");
         copied->m_userdata_copycount = item->m_userdata_copycount;
+        order.push_back(copied);
+    }
+    if (!clones.empty()) {
+        std::vector<ON_UserData*> held;
+        for (auto* u = copy->FirstUserData(); u; u = u->Next()) held.push_back(u);
+        for (auto* u : held) {
+            if (!copy->DetachUserData(u)) throw std::runtime_error("mirror cannot replace unknown native userdata");
+            if (std::find(order.begin(), order.end(), u) == order.end()) delete u;   // the copy's own goo
+        }
+        for (auto it = order.rbegin(); it != order.rend(); ++it) {   // AttachUserData prepends
+            if (!copy->AttachUserData(*it)) throw std::runtime_error("mirror cannot attach unknown native userdata");
+            for (auto& clone : clones) if (clone.get() == *it) clone.release();
+        }
     }
     Archive archive(canonical);
     if (!archive.WriteObject(*copy)) throw std::runtime_error("mirror serialization failed or exceeded limit");
@@ -228,7 +302,8 @@ Bytes write_copy(const ON_Object& object, std::unique_ptr<ON_Object> copy, bool 
 
 // Re-create an object in OUR runtime. T::Cast uses our class registry, so success also
 // proves the object did not come from the other openNURBS copy.
-template <class T> std::unique_ptr<T> materialize(const ON_Object& live, const ONX_Model* context = nullptr) {
+template <class T> std::unique_ptr<T> materialize(const ON_Object& live, const ONX_Model* context = nullptr,
+                                                  bool goo_carried = false) {
     if (const auto* annotation = dynamic_cast<const ON_Annotation*>(&live)) {
         if (annotation->HasDimensionStyleOverrides()) {
             if (!context) throw std::runtime_error("annotation overrides require a source model context");
@@ -239,7 +314,7 @@ template <class T> std::unique_ptr<T> materialize(const ON_Object& live, const O
             return std::unique_ptr<T>(typed);
         }
     }
-    const Bytes bytes = serialize(live, false);
+    const Bytes bytes = serialize(live, false, nullptr, goo_carried);
     ON_Read3dmBufferArchive archive(bytes.size(), bytes.data(), false, archive_3dm_version, ON::Version());
     // MEASURED: opennurbs_model_component.cpp Read3dmReferencedComponentIndex
     // replaces a material reference with the default and drops group-array entries
@@ -262,6 +337,7 @@ template <class T> std::unique_ptr<T> materialize(const ON_Object& live, const O
         annotation->SetDimensionStyleIdForExperts(source->DimensionStyleId(), true);
     }
     restore_goo(live, *owned);
+    restore_userdata_order(live, *owned);
     owned.release();
     return std::unique_ptr<T>(typed);
 }
@@ -344,10 +420,9 @@ std::vector<const ON_Layer*> layers(const ONX_Model& model) {
 
 // ONE extraction for both the live document and the mirror.
 // The model-component tables carried generically (record kind 6), in stream order.
-// RenderContent and EmbeddedFile are NOT here: openNURBS derives both from the RDK document
-// user data (render content XML, embedded file buffers), not archive objects, and only its
-// private reader creates them, so they stay uncarried and a native write refuses them by
-// name. Each
+// RenderContent and EmbeddedFile are carried too, though neither is an archive object:
+// openNURBS creates both from the RDK document user data and every writer regenerates that
+// from them (see copy_render_content and copy_embedded_file). Each other
 // component is copied as its exact archive, keeping its index and references; the full
 // convergence check compares every archive between the live document and the mirror.
 struct ComponentTable { const char* name; ON_ModelComponent::Type type; unsigned code; };
@@ -362,6 +437,8 @@ const ComponentTable kComponentTables[] = {
     {"TextureMapping", ON_ModelComponent::Type::TextureMapping, 8},
     {"HistoryRecord", ON_ModelComponent::Type::HistoryRecord, 9},
     {"SectionStyle", ON_ModelComponent::Type::SectionStyle, 12},
+    {"EmbeddedFile", ON_ModelComponent::Type::EmbeddedFile, 14},
+    {"RenderContent", ON_ModelComponent::Type::RenderContent, 13},
 };
 
 std::vector<const ON_ModelComponent*> components(const ONX_Model& model, ON_ModelComponent::Type type) {
@@ -383,6 +460,171 @@ Bytes component_id(const ComponentTable& table, const ON_ModelComponent& compone
     std::snprintf(synthetic, sizeof synthetic, "00000000-0000-%04x-0000-%012x", table.code,
                   static_cast<unsigned>(component.Index()));
     return Bytes(synthetic, synthetic + 36);
+}
+
+// MEASURED from source (opennurbs_extensions.cpp, opennurbs_embedded_file.cpp): an embedded
+// file is a model component created by the RDK document reader (GetEntireRDKDocument) and
+// written back by every writer, in component order, inside the regenerated RDK document
+// user data (SetRDKDocumentInformation -> ON_EmbeddedFile::Write). Write emits the original
+// file name and the UNCOMPRESSED bytes (WriteCompressedBuffer); it carries neither the
+// component identity nor CompressedLength(), which Read sets to the size of the archive
+// segment it consumed and LoadFromFile/LoadFromBuffer leave zero. The mirror therefore
+// carries the archive (name + bytes), the identity (id, name, index) and the compressed
+// length exactly, and refuses what it cannot reproduce.
+const ON_EmbeddedFile& embedded_file(const ON_ModelComponent& component) {
+    const auto* file = dynamic_cast<const ON_EmbeddedFile*>(&component);
+    if (!file) throw std::runtime_error("unsupported native embedded file component");
+    // ON_EmbeddedFile::Write refuses a file in error state; every writer would then emit a
+    // count that disagrees with the files written (SetRDKDocumentInformation ignores it).
+    if (file->Error()) throw std::runtime_error("an embedded file in error state is not mirrored");
+    return *file;
+}
+
+// CompressedLength() depends on the archive the bytes were read from, not on the file:
+// MEASURED, the same 300 bytes read back 298 from a version-8 save (the RDK user data
+// archive is written with the version Write was given, 4-byte sizes) and 302 from a
+// version-80 archive (8-byte sizes). The copy is therefore READ by our runtime from the
+// source's own Write, in each archive family in turn, and kept only when it reproduces the
+// source's value; a file read from anything else (another compressor) is refused.
+std::unique_ptr<ON_ModelComponent> copy_embedded_file(const ON_ModelComponent& live) {
+    const auto& source = embedded_file(live);
+    // No writer persists userdata on an embedded file (SetRDKDocumentInformation calls
+    // ON_EmbeddedFile::Write, never WriteObject): it could not be carried, so refuse it.
+    if (source.FirstUserData()) throw std::runtime_error("embedded file userdata is not mirrored");
+    const size_t compressed = source.CompressedLength();
+    std::string tried;
+    for (const int version : {archive_3dm_version, 5}) {
+        ON_Write3dmBufferArchive out(0, max_object, version, ON::Version());
+        if (!source.Write(out)) throw std::runtime_error("mirror cannot serialize an embedded file");
+        // MEASURED: Read applies ON_FileSystemPath::CleanPath to the stored name ("C:/a/b.bin"
+        // reads back "/a/b.bin" on Linux): keep the name exactly as the source writes it.
+        ON_wString name;
+        ON_Read3dmBufferArchive names(out.SizeOfArchive(), out.Buffer(), false, version, ON::Version());
+        if (!names.ReadString(name)) throw std::runtime_error("mirror cannot read an embedded file name");
+        auto file = std::make_unique<ON_EmbeddedFile>();
+        ON_Read3dmBufferArchive in(out.SizeOfArchive(), out.Buffer(), false, version, ON::Version());
+        if (!file->Read(in) || file->Error() || in.CurrentPosition() != out.SizeOfArchive())
+            throw std::runtime_error("mirror cannot read an embedded file");
+        if (compressed == 0) {
+            // Loaded, not read, at the source: load the same bytes the same way.
+            ON_Buffer buffer;
+            if (!file->SaveToBuffer(buffer) || !buffer.SeekFromStart(0) || !file->LoadFromBuffer(buffer))
+                throw std::runtime_error("mirror cannot reload an embedded file");
+        }
+        file->SetFilename(name);                            // exact, not cleaned
+        if (file->CompressedLength() != compressed) {
+            tried += (tried.empty() ? "" : ", ") + std::to_string(file->CompressedLength());
+            continue;
+        }
+        if (!file->SetId(source.Id())) throw std::runtime_error("mirror cannot preserve an embedded file id");
+        if (source.NameIsSet() && !file->SetName(source.NameAsPointer()))
+            throw std::runtime_error("mirror cannot preserve an embedded file name");
+        return file;
+    }
+    throw std::runtime_error("embedded file compressed length is not reproducible exactly (source " +
+                             std::to_string(compressed) + "; archive families give " + tried + ")");
+}
+
+// MEASURED from source (opennurbs_extensions.cpp PopulateRDKComponents/UpdateRDKUserData,
+// opennurbs_render_content.cpp): a render content is a model component the reader creates
+// from the RDK document XML (NewRenderContentFromNode, then its name made unused); its state
+// is its XML node hierarchy, one ON_RenderContent per <material>/<environment>/<texture>
+// node, plus the component identity. Every writer replaces the content sections of the RDK
+// document XML with the components (CreateXMLFromRenderContent), writing each one's XML after
+// copying its component name and id into its instance-name/instance-id
+// (SetRenderContentNodeRecursive), recursively over the children. ON_RenderContent has no
+// archive Write: the mirror carries the host's own text of the hierarchy (the virtual
+// XML(true), the form SetXML reads and every writer emits) and the identity of the content
+// and of each child, which may differ from the instance-name/instance-id held in the XML.
+// MEASURED (opennurbs_xml.cpp ConvertDoubleToString): that text holds numbers as %.15g, the
+// precision every writer persists; the RDK document XML already crosses in the same form.
+const ON_RenderContent& render_content(const ON_ModelComponent& component) {
+    const auto* rc = dynamic_cast<const ON_RenderContent*>(&component);
+    if (!rc) throw std::runtime_error("unsupported native render content component");
+    // No writer persists userdata on a render content (only its XML is written).
+    if (rc->FirstUserData()) throw std::runtime_error("render content userdata is not mirrored");
+    return *rc;
+}
+
+// Children of a content, depth first: identity of each, as the component holds it.
+void content_children(Bytes& out, const ON_RenderContent& rc) {
+    auto it = rc.GetChildIterator();
+    for (const ON_RenderContent* child = it.GetNextChild(); child; child = it.GetNextChild()) {
+        out.push_back('(');
+        blob(out, id_bytes(child->Id()).data(), 36);
+        const auto name = utf8(ON_wString(child->NameIsSet() ? child->NameAsPointer() : L""));
+        out.push_back(child->NameIsSet() ? 1 : 0);
+        blob(out, name.data(), name.size());
+        content_children(out, *child);
+        out.push_back(')');
+    }
+}
+
+Bytes content_archive(const ON_RenderContent& rc) {
+    Bytes out;
+    const char* kind = dynamic_cast<const ON_RenderMaterial*>(&rc) ? "material"
+                     : dynamic_cast<const ON_RenderEnvironment*>(&rc) ? "environment"
+                     : dynamic_cast<const ON_RenderTexture*>(&rc) ? "texture" : nullptr;
+    if (!kind) throw std::runtime_error("unsupported render content kind");
+    blob(out, kind, std::strlen(kind));
+    const auto xml = utf8(rc.XML(true));          // the owning runtime's own text
+    blob(out, xml.data(), xml.size());
+    out.push_back(rc.NameIsSet() ? 1 : 0);
+    content_children(out, rc);
+    return out;
+}
+
+void copy_identity(const ON_RenderContent& source, ON_RenderContent& target) {
+    if (!target.SetId(source.Id())) throw std::runtime_error("mirror cannot preserve a render content id");
+    if (source.NameIsSet() ? !target.SetName(source.NameAsPointer()) : !target.ClearName())
+        throw std::runtime_error("mirror cannot preserve a render content name");
+    auto from = source.GetChildIterator();
+    auto to = target.GetChildIterator();
+    const ON_RenderContent* a = from.GetNextChild();
+    ON_RenderContent* b = to.GetNextChild();
+    for (; a && b; a = from.GetNextChild(), b = to.GetNextChild()) copy_identity(*a, *b);
+    if (a || b) throw std::runtime_error("mirror render content children changed");
+}
+
+std::unique_ptr<ON_ModelComponent> copy_render_content(const ON_ModelComponent& live) {
+    const auto& source = render_content(live);
+    const auto make = [&]() -> std::unique_ptr<ON_RenderContent> {
+        if (dynamic_cast<const ON_RenderMaterial*>(&source)) return std::make_unique<ON_RenderMaterial>();
+        if (dynamic_cast<const ON_RenderEnvironment*>(&source)) return std::make_unique<ON_RenderEnvironment>();
+        if (dynamic_cast<const ON_RenderTexture*>(&source)) return std::make_unique<ON_RenderTexture>();
+        throw std::runtime_error("unsupported render content kind");
+    };
+    // SetXML (our runtime) builds the children exactly as the reader's
+    // NewRenderContentFromNode does, then takes name and id from the XML. MEASURED
+    // (opennurbs_xml.cpp): ON_XMLNode::ReadFromStream ATTACHES each attribute at the front of
+    // the node's property list (AttachProperty) while a node copy keeps the order, so one
+    // read of the text reverses the attribute order of every node -- and the text every
+    // writer emits follows that order. Read twice: the order the source holds.
+    auto reversed = make();
+    if (!reversed->SetXML(source.XML(true)))
+        throw std::runtime_error("mirror cannot read a render content's XML");
+    auto rc = make();
+    if (!rc->SetXML(reversed->XML(true)))
+        throw std::runtime_error("mirror cannot read a render content's XML");
+    copy_identity(source, *rc);
+    return rc;
+}
+
+// The comparison archive of a carried component.
+Bytes component_archive(const ComponentTable& table, const ON_ModelComponent& component) {
+    if (table.type == ON_ModelComponent::Type::RenderContent) return content_archive(render_content(component));
+    if (table.type != ON_ModelComponent::Type::EmbeddedFile) return serialize(component, true, nullptr, true);
+    const auto& file = embedded_file(component);
+    Bytes out = serialize(file, true);
+    const uint64_t compressed = file.CompressedLength();
+    u32(out, static_cast<uint32_t>(compressed)); u32(out, static_cast<uint32_t>(compressed >> 32));
+    return out;
+}
+
+std::unique_ptr<ON_ModelComponent> copy_component(const ComponentTable& table, const ON_ModelComponent& live) {
+    if (table.type == ON_ModelComponent::Type::EmbeddedFile) return copy_embedded_file(live);
+    if (table.type == ON_ModelComponent::Type::RenderContent) return copy_render_content(live);
+    return materialize<ON_ModelComponent>(live, nullptr, true);
 }
 
 std::vector<const ON_DimStyle*> dimstyles(const ONX_Model& model) {
@@ -587,7 +829,7 @@ Bytes records(const ONX_Model& model, const ONX_Model* document = nullptr,
             field(out, 2, utf8(ON_wString(component->NameIsSet() ? component->NameAsPointer() : L"")));
             field(out, 3, i32(component->Index()));
             try {
-                field(out, 10, serialize(*component, true));
+                field(out, 10, component_archive(table, *component));
             } catch (const std::exception& exc) {
                 throw std::runtime_error(std::string(exc.what()) + " (" + table.name + " " +
                                          std::to_string(component->Index()) + ")");
@@ -712,7 +954,7 @@ std::unique_ptr<ONX_Model> build_model(const ONX_Model& live, const ONX_Model& d
     }
     for (const auto& table : kComponentTables) {
         for (const auto* live_component : components(live, table.type)) {
-            auto component = materialize<ON_ModelComponent>(*live_component);
+            auto component = copy_component(table, *live_component);
             if (live_component->Index() == ON_UNSET_INT_INDEX) {
                 // Unindexed tables (history records): same identity, no index to keep.
                 auto ref = mirror->AddModelComponentForExperts(component.get(), true, false, false);
@@ -731,6 +973,7 @@ std::unique_ptr<ONX_Model> build_model(const ONX_Model& live, const ONX_Model& d
             auto ref = mirror->AddModelComponentForExperts(component.get(), true, false, false);
             if (ref.IsEmpty()) throw std::runtime_error(std::string("mirror refused a ") + table.name);
             component.release();
+            if (const auto* rc = ON_RenderContent::Cast(ref.ModelComponent())) SetModel(*rc, *mirror);
             if (ref.ModelComponent()->Index() != live_component->Index())
                 throw std::runtime_error(std::string(table.name) + " index gaps are not mirrored yet");
         }

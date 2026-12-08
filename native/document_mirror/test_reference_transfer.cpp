@@ -438,3 +438,381 @@ extern "C" __attribute__((visibility("default"))) int nwm_test_unknown_userdata_
     } catch (const std::exception& e) { std::fprintf(stderr, "unknown userdata transfer: %s\n", e.what()); return -1; }
       catch (...) { return -2; }
 }
+
+// ------------------------------------------------------------------ embedded files
+// The public payload every embedded-file fixture uses: 300 bytes, sha256 9b854f0a...f300f2.
+Bytes public_payload() {
+    Bytes out(300);
+    for (size_t i = 0; i < out.size(); ++i) out[i] = static_cast<unsigned char>((i * 37 + 11) % 256);
+    return out;
+}
+
+Bytes embedded_bytes(const ON_EmbeddedFile& file) {
+    ON_Buffer buffer;
+    if (!file.SaveToBuffer(buffer) || !buffer.SeekFromStart(0)) return Bytes();
+    Bytes out(static_cast<size_t>(buffer.Size()));
+    if (buffer.Read(out.size(), out.data()) != out.size()) return Bytes();
+    return out;
+}
+
+// The live document is a rhino3dm File3dm (the OTHER runtime) holding two embedded files,
+// both of the public payload: index 0 READ from a saved file (non-zero compressed length,
+// name cleaned by the reader) and index 1 ADDED after the read (loaded: compressed length
+// zero, name exactly as set, not cleaned).
+extern "C" __attribute__((visibility("default"))) int nwm_test_embedded_file_transfer(PyObject* file) {
+    try {
+    const auto& live = live_model(file);
+    const auto sources = components(live, ON_ModelComponent::Type::EmbeddedFile);
+    if (sources.size() != 2) return __LINE__;
+    const wchar_t* const names[] = {L"/public/first.bin", L"C:/public/second.bin"};
+    const wchar_t* const names_in_model[] = {L"EmbeddedFile 01", L"EmbeddedFile 02"};   // MEASURED
+    const size_t compressed[] = {298, 0};          // MEASURED: the version-8 save, 4-byte sizes
+    std::vector<Bytes> before;
+    for (const auto* source : sources) before.push_back(component_archive(kComponentTables[10], *source));
+    if (std::strcmp(kComponentTables[10].name, "EmbeddedFile") != 0) return __LINE__;
+    const auto doc = document_state(file);
+    const auto live_records = records(live, doc.get());
+    auto mirror = build_model(live, *doc);
+    if (!compare(live, *doc, *mirror).empty()) return __LINE__;
+    const auto targets = components(*mirror, ON_ModelComponent::Type::EmbeddedFile);
+    if (targets.size() != 2 || mirror->ActiveComponentCount(ON_ModelComponent::Type::EmbeddedFile) != 2) return __LINE__;
+    for (size_t i = 0; i < 2; ++i) {
+        const auto* target = ON_EmbeddedFile::Cast(targets[i]);    // our runtime's class
+        if (!target) return __LINE__;
+        if (target->Id() != sources[i]->Id() || ON_UuidIsNil(target->Id())) return __LINE__;
+        if (target->Index() != static_cast<int>(i) || sources[i]->Index() != static_cast<int>(i)) return __LINE__;
+        if (!target->NameIsSet() || !ON_wString::EqualOrdinal(target->NameAsPointer(), names_in_model[i], false)
+            || !ON_wString::EqualOrdinal(sources[i]->NameAsPointer(), names_in_model[i], false)) return __LINE__;
+        if (target->Filename() != names[i]) return __LINE__;
+        if (target->Length() != 300 || target->CompressedLength() != compressed[i]) return __LINE__;
+        if (dynamic_cast<const ON_EmbeddedFile*>(sources[i])->CompressedLength() != compressed[i]) return __LINE__;
+        if (embedded_bytes(*target) != public_payload()) return __LINE__;
+        if (component_archive(kComponentTables[10], *target) != before[i]) return __LINE__;
+        // the source is unchanged by the transfer
+        if (component_archive(kComponentTables[10], *sources[i]) != before[i]) return __LINE__;
+    }
+    if (records(live, doc.get()) != live_records) return __LINE__;
+    if (!uncarried_of(live).empty()) return __LINE__;
+    return 0;
+    } catch (const std::exception& e) { std::fprintf(stderr, "embedded file transfer: %s\n", e.what()); return -1; }
+      catch (...) { return -2; }
+}
+
+// Same-runtime refusals: what the mirror cannot reproduce exactly refuses by name.
+extern "C" __attribute__((visibility("default"))) int nwm_test_embedded_file_refusals() {
+    try {
+    ON::Begin();
+    const auto refusal = [](ON_EmbeddedFile* file) -> std::string {
+        ONX_Model live;
+        file->SetIndex(0);
+        file->SetId(ON_UuidFromString("50000000-0000-0000-0000-000000000001"));
+        file->SetName(L"EmbeddedFile 01");
+        if (live.AddModelComponentForExperts(file, true, false, false).IsEmpty()) return "not added";
+        try { auto mirror = build_model(live, live); } catch (const std::runtime_error& e) { return e.what(); }
+        return "carried";
+    };
+    // A compressed length the transfer cannot reproduce (it is not written by any writer).
+    struct ForeignLength : ON_EmbeddedFile { size_t CompressedLength() const override { return 7; } };
+    auto* foreign = new ForeignLength;
+    const auto payload = public_payload();
+    ON_Buffer loaded;
+    loaded.Write(payload.size(), payload.data());
+    if (!loaded.SeekFromStart(0) || !foreign->LoadFromBuffer(loaded)) return __LINE__;
+    foreign->SetFilename(L"C:/public/foreign.bin");
+    if (refusal(foreign) != "embedded file compressed length is not reproducible exactly (source 7; archive families give 302, 298)")
+        return __LINE__;
+    // A file in error state cannot be written by ON_EmbeddedFile::Write.
+    auto* broken = new ON_EmbeddedFile;
+    ON_Buffer unread;
+    unread.Write(payload.size(), payload.data());               // position left at the end
+    if (broken->LoadFromBuffer(unread) || !broken->Error()) return __LINE__;
+    if (refusal(broken) != "an embedded file in error state is not mirrored") return __LINE__;
+    return 0;
+    } catch (const std::exception& e) { std::fprintf(stderr, "embedded file refusals: %s\n", e.what()); return -1; }
+      catch (...) { return -2; }
+}
+
+// ------------------------------------------------------------------ render content
+std::string text_of(const ON_wString& s) { const auto b = utf8(s); return std::string(b.begin(), b.end()); }
+std::string upper_id(const ON_UUID& id) {
+    const auto b = id_bytes(id);
+    std::string out(b.begin(), b.end());
+    for (auto& c : out) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return out;
+}
+
+// The live document is a rhino3dm File3dm (the OTHER runtime), read from a saved file:
+// index 0 a material "Public red" holding a texture child "Public texture" in slot
+// "bitmap-texture" and a double parameter (amount 100/3), index 1 an environment
+// "Public sky"; index 2 a texture added after the read (never saved).
+extern "C" __attribute__((visibility("default"))) int nwm_test_render_content_transfer(PyObject* file) {
+    try {
+    const auto& live = live_model(file);
+    const auto& table = kComponentTables[11];
+    if (std::strcmp(table.name, "RenderContent") != 0) return __LINE__;
+    const auto sources = components(live, ON_ModelComponent::Type::RenderContent);
+    if (sources.size() != 3) return __LINE__;
+    std::vector<Bytes> before;
+    std::vector<std::string> xml_before;
+    for (const auto* source : sources) {
+        before.push_back(component_archive(table, *source));
+        xml_before.push_back(text_of(dynamic_cast<const ON_RenderContent*>(source)->XML(true)));
+    }
+    const auto doc = document_state(file);
+    const auto live_records = records(live, doc.get());
+    auto mirror = build_model(live, *doc);
+    if (!compare(live, *doc, *mirror).empty()) return __LINE__;
+    const auto targets = components(*mirror, ON_ModelComponent::Type::RenderContent);
+    if (targets.size() != 3 || mirror->ActiveComponentCount(ON_ModelComponent::Type::RenderContent) != 3) return __LINE__;
+    const auto* red = ON_RenderMaterial::Cast(targets[0]);       // our runtime's classes
+    const auto* sky = ON_RenderEnvironment::Cast(targets[1]);
+    const auto* added = ON_RenderTexture::Cast(targets[2]);
+    if (!red || !sky || !added) return __LINE__;
+    for (size_t i = 0; i < 3; ++i) {
+        if (targets[i]->Id() != sources[i]->Id() || targets[i]->Index() != static_cast<int>(i)
+            || sources[i]->Index() != static_cast<int>(i)) return __LINE__;
+        if (component_archive(table, *targets[i]) != before[i]) return __LINE__;
+        if (text_of(ON_RenderContent::Cast(targets[i])->XML(true)) != xml_before[i]) return __LINE__;
+    }
+    if (ON_UuidIsNil(red->Id()) || ON_UuidIsNil(sky->Id()) || ON_UuidIsNil(added->Id())) return __LINE__;
+    // MEASURED: the added texture holds an id and a set, empty name (rhino3dm's binding
+    // reports neither: it reads the never-written XML instance id and name).
+    if (text_of(red->Name()) != "Public red" || text_of(sky->Name()) != "Public sky") return __LINE__;
+    if (!added->NameIsSet() || !text_of(added->Name()).empty()) return __LINE__;
+    // The exact text, attribute order included (MEASURED from the live document).
+    if (xml_before[1] != "<environment plug-in-id=\"16592D58-4A2F-401D-BF5E-3B87741C1B1B\" render-engine-id=\""
+                         "99999999-9999-9999-9999-999999999999\" instance-name=\"Public sky\" instance-id=\"" +
+                         upper_id(sky->Id()) + "\"/>\r\n") return __LINE__;
+    if (xml_before[0].find("<parameter name=\"bitmap-texture-double-amount\" type=\"double\">0.333333333333333</parameter>")
+        == std::string::npos) return __LINE__;
+    if (text_of(red->GetParameter(L"diffuse").AsString()) != "0.25,0.5,0.75,1") return __LINE__;
+    if (red->GetParameter(L"bitmap-texture-double-amount").AsDouble() != 0.333333333333333) return __LINE__;
+    if (red->ChildSlotAmount(L"bitmap-texture") != 0.333333333333333 * 100.0) return __LINE__;
+    // MEASURED boundary: openNURBS persists numbers as %.15g text (ConvertDoubleToString).
+    // The never-saved texture holds 1/3 in memory at full precision; the mirror holds it at
+    // the precision every writer saves, as rhino3dm's own save and re-read hold it
+    // (test_render_content_is_carried_exactly).
+    const auto* live_added = dynamic_cast<const ON_RenderTexture*>(sources[2]);
+    if (live_added->ChildSlotAmount(L"bump") != 100.0 / 3.0) return __LINE__;
+    if (added->ChildSlotAmount(L"bump") != 0.333333333333333 * 100.0) return __LINE__;
+    const auto* child = red->FindChild(L"bitmap-texture");
+    if (!ON_RenderTexture::Cast(child) || text_of(child->Name()) != "Public texture") return __LINE__;
+    if (text_of(child->ChildSlotName()) != "bitmap-texture") return __LINE__;
+    if (text_of(child->GetParameter(L"filename").AsString()) != "C:/public/tex.png") return __LINE__;
+    if (text_of(added->GetParameter(L"filename").AsString()) != "C:/public/added.png") return __LINE__;
+    // the source is unchanged by the transfer
+    for (size_t i = 0; i < 3; ++i) {
+        if (component_archive(table, *sources[i]) != before[i]) return __LINE__;
+        if (text_of(dynamic_cast<const ON_RenderContent*>(sources[i])->XML(true)) != xml_before[i]) return __LINE__;
+    }
+    if (records(live, doc.get()) != live_records) return __LINE__;
+    if (!uncarried_of(live).empty()) return __LINE__;
+    return 0;
+    } catch (const std::exception& e) { std::fprintf(stderr, "render content transfer: %s\n", e.what()); return -1; }
+      catch (...) { return -2; }
+}
+
+// Same runtime: component identity that differs from the XML (content and child) is kept,
+// and what cannot be carried refuses by name.
+extern "C" __attribute__((visibility("default"))) int nwm_test_render_content_same_runtime() {
+    try {
+    ON::Begin();
+    const auto& table = kComponentTables[11];
+    ONX_Model live;
+    auto material = std::make_unique<ON_RenderMaterial>();
+    if (!material->SetXML(L"<material instance-name=\"Stale name\" instance-id=\"60000000-0000-0000-0000-000000000009\">"
+                          L"<texture instance-name=\"Stale child\" child-slot-name=\"bitmap-texture\"/></material>"))
+        return __LINE__;
+    if (!material->SetId(ON_UuidFromString("60000000-0000-0000-0000-000000000001"))) return __LINE__;
+    if (!material->SetName(L"Component name")) return __LINE__;
+    auto* child = material->FindChild(L"bitmap-texture");
+    if (!child || !child->SetName(L"Renamed child")) return __LINE__;
+    if (!child->SetId(ON_UuidFromString("60000000-0000-0000-0000-000000000002"))) return __LINE__;
+    material->SetIndex(0);
+    if (live.AddModelComponentForExperts(material.get(), true, false, false).IsEmpty()) return __LINE__;
+    material.release();
+    const auto source = components(live, ON_ModelComponent::Type::RenderContent).at(0);
+    const auto archive = component_archive(table, *source);
+    auto mirror = build_model(live, live);
+    const auto* copy = ON_RenderMaterial::Cast(components(*mirror, ON_ModelComponent::Type::RenderContent).at(0));
+    if (!copy || component_archive(table, *copy) != archive) return __LINE__;
+    if (copy->Id() != ON_UuidFromString("60000000-0000-0000-0000-000000000001")) return __LINE__;
+    if (text_of(copy->Name()) != "Component name") return __LINE__;
+    const auto* copied_child = copy->FindChild(L"bitmap-texture");
+    if (!copied_child || text_of(copied_child->Name()) != "Renamed child") return __LINE__;
+    if (copied_child->Id() != ON_UuidFromString("60000000-0000-0000-0000-000000000002")) return __LINE__;
+    if (text_of(copy->XML(true)).find("instance-name=\"Stale child\"") == std::string::npos) return __LINE__;
+    // The record holds child identity: a differently named child is a different record.
+    ON_RenderMaterial other;
+    other = *ON_RenderMaterial::Cast(source);
+    if (!other.SetId(source->Id()) || !other.SetName(L"Component name")) return __LINE__;
+    if (component_archive(table, other) == archive) return __LINE__;   // child identity came from XML
+    const auto refusal = [](ON_RenderContent* rc) -> std::string {
+        ONX_Model model;
+        rc->SetIndex(0);
+        if (model.AddModelComponentForExperts(rc, true, false, false).IsEmpty()) return "not added";
+        try { auto m = build_model(model, model); } catch (const std::runtime_error& e) { return e.what(); }
+        return "carried";
+    };
+    struct OtherKind : ON_RenderContent {
+        OtherKind() : ON_RenderContent(L"material") {}
+        ON_RenderContent* NewRenderContent() const override { return new OtherKind; }
+    };
+    if (refusal(new OtherKind) != "unsupported render content kind") return __LINE__;
+    auto* noted = new ON_RenderTexture;
+    noted->SetUserString(L"Public key", L"not written by any writer");
+    if (refusal(noted) != "render content userdata is not mirrored") return __LINE__;
+    return 0;
+    } catch (const std::exception& e) { std::fprintf(stderr, "render content same runtime: %s\n", e.what()); return -1; }
+      catch (...) { return -2; }
+}
+
+// A native write of a mirror that does not carry a table refuses by name and leaves no file.
+// No live document holds such a table any more (every inventory table is carried, and
+// render lights refuse at build), so the refusal is driven through the module's own entry.
+extern "C" __attribute__((visibility("default"))) int nwm_test_uncarried_write_refusal(const char* path) {
+    ON::Begin();
+    auto m = std::make_unique<Mirror>();
+    m->model = std::make_unique<ONX_Model>();
+    m->uncarried = {"FutureTable", "RenderLight"};
+    PyObject* capsule = PyCapsule_New(m.get(), capsule_name, capsule_release);
+    if (!capsule) return __LINE__;
+    m.release();
+    PyObject* args = Py_BuildValue("(Os)", capsule, path);
+    Py_DECREF(capsule);
+    if (!args) return __LINE__;
+    PyObject* result = write(nullptr, args);
+    // Fetch first: releasing the capsule (args holds the last reference) clears the error.
+    PyObject* raised = PyErr_GetRaisedException();
+    Py_DECREF(args);
+    if (result) { Py_DECREF(result); Py_XDECREF(raised); return __LINE__; }
+    if (!raised || !PyErr_GivenExceptionMatches(raised, PyExc_RuntimeError)) { Py_XDECREF(raised); return __LINE__; }
+    PyObject* text = PyObject_Str(raised);
+    const std::string message = text ? PyUnicode_AsUTF8(text) : "";
+    Py_XDECREF(text); Py_DECREF(raised);
+    if (message != "native write refused: the mirror does not carry FutureTable, RenderLight") return __LINE__;
+    if (FILE* f = std::fopen(path, "rb")) { std::fclose(f); return __LINE__; }
+    return 0;
+}
+
+// ------------------------------------------------- unknown plug-in userdata on a block definition
+// A version-70 file whose block definition "Public block" holds a user string and, after it,
+// plug-in userdata no runtime knows (probe_goo: version 70, 12-byte payload).
+extern "C" __attribute__((visibility("default"))) int nwm_test_idef_goo_write(const char* path) {
+    ON::Begin();
+    ONX_Model model;
+    auto idef = std::make_unique<ON_InstanceDefinition>();
+    idef->SetId(ON_UuidFromString("70000000-0000-0000-0000-000000000001"));
+    idef->SetName(L"Public block");
+    if (!idef->SetUserString(L"Public block key", L"kept in order")) return __LINE__;
+    if (!idef->AttachUserData(probe_goo())) return __LINE__;
+    if (model.AddManagedModelComponent(idef.get(), false).IsEmpty()) return __LINE__;
+    idef.release();
+    return model.Write(path, 70) ? 0 : __LINE__;
+}
+
+const unsigned char goo_payload[] = {'N','W','M','1',0,0,0,0,0,0,0x0a,0x40};
+
+// Exactly one goo item on `owner`, with probe_goo's identity and payload: its m_3dm_version.
+int goo_version(const ON_Object& owner) {
+    int version = -1, count = 0;
+    for (const auto* u = owner.FirstUserData(); u; u = u->Next()) {
+        const auto* goo = dynamic_cast<const ON_UnknownUserData*>(u);
+        if (!goo) continue;
+        ++count;
+        if (goo->m_unknownclass_uuid != ON_UuidFromString("40000000-0000-0000-0000-0000000000a0")
+            || goo->m_userdata_uuid != ON_UuidFromString("40000000-0000-0000-0000-0000000000a2")
+            || goo->m_application_uuid != ON_UuidFromString("40000000-0000-0000-0000-0000000000a1")
+            || goo->m_sizeof_buffer != static_cast<int>(sizeof goo_payload)
+            || std::memcmp(goo->m_buffer, goo_payload, sizeof goo_payload) != 0) return -100;
+        version = goo->m_3dm_version;
+    }
+    return count == 1 ? version : -count;
+}
+
+// Userdata order on an object: 'S' user strings, 'G' goo, '?' other.
+std::string userdata_order(const ON_Object& owner) {
+    std::string out;
+    for (const auto* u = owner.FirstUserData(); u; u = u->Next())
+        out += dynamic_cast<const ON_UnknownUserData*>(u) ? 'G' : dynamic_cast<const ON_UserStringList*>(u) ? 'S' : '?';
+    return out;
+}
+
+// The live document is a rhino3dm File3dm (the OTHER runtime) read from that file; the
+// mirror's native save goes to `native`.
+extern "C" __attribute__((visibility("default"))) int nwm_test_idef_goo_transfer(PyObject* file, const char* native) {
+    try {
+    const auto& live = live_model(file);
+    const auto& table = kComponentTables[5];
+    if (std::strcmp(table.name, "InstanceDefinition") != 0) return __LINE__;
+    const auto sources = components(live, ON_ModelComponent::Type::InstanceDefinition);
+    if (sources.size() != 1) return __LINE__;
+    const auto* source = dynamic_cast<const ON_InstanceDefinition*>(sources[0]);
+    // The fixture reaches the state under test: foreign goo recorded as version 70.
+    if (!source || goo_version(*source) != 70 || userdata_order(*source) != "SG") return __LINE__;
+    const auto before = component_archive(table, *source);
+    const auto doc = document_state(file);
+    const auto live_records = records(live, doc.get());
+    auto mirror = build_model(live, *doc);
+    if (!compare(live, *doc, *mirror).empty()) return __LINE__;
+    const auto targets = components(*mirror, ON_ModelComponent::Type::InstanceDefinition);
+    if (targets.size() != 1) return __LINE__;
+    const auto* target = ON_InstanceDefinition::Cast(targets[0]);   // our runtime's class
+    if (!target || target->Id() != ON_UuidFromString("70000000-0000-0000-0000-000000000001")) return __LINE__;
+    if (target->Index() != 0 || text_of(target->Name()) != "Public block") return __LINE__;
+    ON_wString kept;
+    if (!target->GetUserString(L"Public block key", kept) || text_of(kept) != "kept in order") return __LINE__;
+    if (goo_version(*target) != 70 || userdata_order(*target) != "SG") return __LINE__;
+    if (!ON_UnknownUserData::Cast(target->FirstUserData()->Next())) return __LINE__;   // our runtime's goo
+    if (component_archive(table, *target) != before) return __LINE__;
+    // the source is unchanged by the transfer
+    if (component_archive(table, *source) != before || goo_version(*source) != 70) return __LINE__;
+    if (records(live, doc.get()) != live_records) return __LINE__;
+    if (!uncarried_of(live).empty()) return __LINE__;
+    ON_wString log_text;
+    ON_TextLog log(log_text);
+    if (!mirror->Write(native, 8, &log)) return __LINE__;
+    return 0;
+    } catch (const std::exception& e) { std::fprintf(stderr, "idef goo transfer: %s\n", e.what()); return -1; }
+      catch (...) { return -2; }
+}
+
+// Our runtime reads the mirror's native save and rhino3dm's own save of the live document:
+// the same block definition, userdata order and goo provenance, record for record.
+extern "C" __attribute__((visibility("default"))) int nwm_test_idef_goo_files(const char* native, const char* encoded) {
+    try {
+    ONX_Model a, b;
+    if (!a.Read(native) || !b.Read(encoded)) return __LINE__;
+    for (const ONX_Model* model : {&a, &b}) {
+        const auto idefs = components(*model, ON_ModelComponent::Type::InstanceDefinition);
+        if (idefs.size() != 1) return __LINE__;
+        const auto* idef = ON_InstanceDefinition::Cast(idefs[0]);
+        // MEASURED: a read reverses the userdata order and stamps goo with the reading
+        // archive's version, identically for both saves.
+        if (!idef || goo_version(*idef) != 80 || userdata_order(*idef) != "GS") return __LINE__;
+    }
+    if (records(a) != records(b)) return __LINE__;
+    // Both version-80 saves keep the goo's provenance in its userdata header
+    // (WriteObjectUserData: class id, item id, copy count, xform, application id, goo flag,
+    // then file_format_ver): exactly one goo header in each file, recording version 70.
+    for (const char* path : {native, encoded}) {
+        Bytes bytes;
+        if (FILE* f = std::fopen(path, "rb")) {
+            unsigned char chunk[65536];
+            for (size_t n; (n = std::fread(chunk, 1, sizeof chunk, f)) > 0;) bytes.insert(bytes.end(), chunk, chunk + n);
+            std::fclose(f);
+        }
+        const ON_UUID cls = ON_UuidFromString("40000000-0000-0000-0000-0000000000a0");
+        std::vector<int> versions;
+        for (size_t at = 0; at + 16 + 185 <= bytes.size(); ++at) {
+            if (std::memcmp(bytes.data() + at, &cls, 16) != 0) continue;
+            int32_t version = 0;
+            std::memcpy(&version, bytes.data() + at + 16 + 16 + 4 + 128 + 16 + 1, 4);
+            versions.push_back(version);
+        }
+        if (versions != std::vector<int>{70}) return __LINE__;
+    }
+    return 0;
+    } catch (const std::exception& e) { std::fprintf(stderr, "idef goo files: %s\n", e.what()); return -1; }
+      catch (...) { return -2; }
+}

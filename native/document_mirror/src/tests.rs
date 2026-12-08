@@ -287,12 +287,13 @@ fn document_record_is_required_once_and_first() {
 fn uncarried_tables_are_named_in_order() {
     let inventory = "Layer 3\nModelGeometry 9\nDocument 1\nGroup 2\nRenderLight 1\nDimStyle 1\nPluginUserData 1\n";
     assert_eq!(uncarried(inventory).unwrap(), vec!["RenderLight"]);
-    assert_eq!(uncarried("RenderContent 2\nGroup 1\nEmbeddedFile 1\n").unwrap(),
-               vec!["RenderContent", "EmbeddedFile"]);
+    assert_eq!(uncarried("RenderContent 2\nGroup 1\nEmbeddedFile 1\nRenderLight 1\n").unwrap(),
+               vec!["RenderLight"]);
     assert_eq!(uncarried("TextStyle 1\nFutureTable 2\nPluginUserData 1\nHatchPattern 3\nRenderLight 0\n").unwrap(),
                vec!["FutureTable"]);
     for carried in ["Group", "RenderMaterial", "LinePattern", "TextStyle", "HatchPattern", "InstanceDefinition",
-                    "Image", "TextureMapping", "HistoryRecord", "SectionStyle"] {
+                    "Image", "TextureMapping", "HistoryRecord", "SectionStyle", "EmbeddedFile",
+                    "RenderContent"] {
         assert_eq!(uncarried(&format!("{carried} 4\n")).unwrap(), Vec::<String>::new(), "{carried}");
     }
     assert_eq!(uncarried("Layer 1\nModelGeometry 0\n").unwrap(), Vec::<String>::new());
