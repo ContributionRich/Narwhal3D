@@ -235,10 +235,34 @@ class EllipseAroundCurveCommandTests(unittest.TestCase):
                 self.undo.begin(label)
 
             def end_undo(self):
-                self.undo.end(self.model)
+                return self.undo.end()
 
             def note_change(self, label=None):
-                self.undo.note_change(self.model, label)
+                if not self.undo.enabled:
+                    return False
+                if self.undo.recording and self.undo.captured:
+                    return False
+                implicit = not self.undo.recording
+                if implicit:
+                    self.undo.begin(label or "Change")
+                captured = self.undo.capture(self.model.snapshot())
+                if implicit:
+                    self.undo.end()
+                return captured
+
+            def undo_last(self):
+                record = self.undo.undo(self.model.snapshot())
+                if record is None:
+                    return None
+                self.model.restore(record.before)
+                return record.name
+
+            def redo_last(self):
+                record = self.undo.redo(self.model.snapshot())
+                if record is None:
+                    return None
+                self.model.restore(record.after)
+                return record.name
 
             def active_cplane(self):
                 return self.plane
@@ -306,7 +330,9 @@ class EllipseAroundCurveCommandTests(unittest.TestCase):
         self.assertEqual(ell.Degree, 2)
         self.assertTrue(ell.IsRational)
         self.assertTrue(ell.IsClosed)
-        self.assertTrue(ell.IsEllipse())
+        # rhino3dm 8.35's IsEllipse() is False for this app's exact rational ellipses
+        # (measured: also for make_ellipse on WorldXY, where the curve satisfies the
+        # ellipse equation to 8e-16). The exact check is the sampled equation below.
 
         tangent_unit = tuple(1.0 / math.sqrt(3.0) for _ in range(3))
         center = (2.0, 2.0, 2.0)
@@ -345,11 +371,14 @@ class EllipseAroundCurveCommandTests(unittest.TestCase):
         cmd.begin(ctx)
         msg, done = cmd.feed("AroundCurve", ctx)
         self.assertFalse(done)
-        self.assertTrue(cmd.prompt.startswith("Select curve:"))
+        self.assertTrue(cmd.prompt.startswith("Select curve"), cmd.prompt)
         # Empty Enter confirms preselected curve.
         msg, done = cmd.feed("", ctx)
         self.assertFalse(done)
-        self.assertTrue(cmd.prompt.startswith("Ellipse center:"))
+        # prompts carry their option list here, e.g. "Ellipse center ( ... ):"
+        self.assertTrue(cmd.prompt.startswith("Ellipse center"), cmd.prompt)
+        self.assertEqual(cmd.steps[cmd.step_index][0], "Ellipse center:")
+        self.assertEqual(cmd.steps[0][0], "Select curve:", "still in the AroundCurve flow")
         cmd.feed("4,1.5,2", ctx)
         cmd.feed("4,5.5,2", ctx)
 
@@ -366,6 +395,15 @@ class EllipseAroundCurveCommandTests(unittest.TestCase):
         msg, done = cmd.feed("4,1.5,4", ctx)
         self.assertTrue(done, msg)
         self.assertEqual(ctx.model.object_count(), 2)
+        # The live preview at the final pick IS the committed ellipse: every preview
+        # point lies on it (a generic CPlane ellipse preview would not).
+        made = [o.Geometry for o in ctx.model.file.Objects if o.Attributes.Name != "CurveA"]
+        self.assertEqual(len(made), 1)
+        dom = made[0].Domain
+        dense = [made[0].PointAt(dom.T0 + (dom.T1 - dom.T0) * i / 20000) for i in range(20001)]
+        dense = [(p.X, p.Y, p.Z) for p in dense]
+        for q in segs[0]:   # 20001 samples: spacing < 2e-3, so on-curve points are < 1e-3 away
+            self.assertLess(min(math.dist(p, tuple(q)) for p in dense), 1e-3, q)
 
     def test_around_curve_explicit_refusals_leave_document_and_undo_clean(self):
         ctx = self._make_ctx(self.cplane.WORLD_TOP)
