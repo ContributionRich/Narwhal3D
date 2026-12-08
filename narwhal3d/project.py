@@ -445,3 +445,228 @@ def _unit(v):
     if n < 1e-300:
         return None
     return (p[0] / n, p[1] / n, p[2] / n)
+
+
+# ---------------------------------------------------------------------------
+# Loose surface projection (Rust-backed exact NURBS ray projection)
+# ---------------------------------------------------------------------------
+
+class LooseProjectResult:
+    """Result of `Project` `Loose=Yes` onto a target exact surface.
+
+    * ``curve``         -- the projected `NurbsCurve` with the same degree,
+      knots, and weights as the input and its control points projected onto
+      the target surface along the projection direction.
+    * ``exact``         -- False for curved surface Loose projection (control
+      points lie on the surface, interior points may deviate).
+    * ``max_deviation`` -- measured worst Euclidean distance from the resulting
+      curve to the target surface, computed in Rust `project_ops`.
+    * ``warning``       -- human-readable approximation note with deviation.
+    """
+
+    __slots__ = ("curve", "exact", "max_deviation", "warning")
+
+    def __init__(self, curve, exact, max_deviation=0.0, warning=""):
+        self.curve = curve
+        self.exact = exact
+        self.max_deviation = max_deviation
+        self.warning = warning
+
+
+def _native_project():
+    try:
+        from . import native_project
+    except ImportError:
+        import native_project
+    return native_project
+
+
+def _extract_exact_nurbs_surfaces(target, target_name="target"):
+    """Extract exact `r3.NurbsSurface` face(s) from `target`, refusing proxies.
+
+    OURS: Refuses meshes, Breps tagged `triangulated` or `MESH_DERIVED`, and
+    tessellated display proxies rather than projecting onto facetted geometry.
+    """
+    if isinstance(target, r3.Mesh):
+        raise ValueError(
+            f"Project: Loose target {target_name!r} is a mesh; exact surface "
+            "projection refuses tessellated geometry"
+        )
+    try:
+        from . import kernel as _k
+    except ImportError:
+        _k = None
+
+    if _k is not None:
+        if _k.representation_of(target) == _k.MESH_DERIVED:
+            raise ValueError(
+                f"Project: Loose target {target_name!r} is a triangulated proxy "
+                "and cannot be used for exact surface projection"
+            )
+        try:
+            if target.GetUserString(_k.DOCUMENT_FORM_KEY) == "triangulated":
+                raise ValueError(
+                    f"Project: Loose target {target_name!r} is a triangulated proxy "
+                    "and cannot be used for exact surface projection"
+                )
+        except ValueError:
+            raise
+        except Exception:  # noqa: BLE001
+            pass
+
+    if isinstance(target, r3.NurbsSurface):
+        return [target]
+    if isinstance(target, r3.Surface):
+        ns = target.ToNurbsSurface()
+        if ns is None:
+            raise ValueError(
+                f"Project: could not convert target surface {target_name!r} to NURBS"
+            )
+        return [ns]
+    if isinstance(target, (r3.Brep, r3.Extrusion)):
+        brep = target if isinstance(target, r3.Brep) else target.ToBrep(False)
+        if brep is None or len(brep.Faces) == 0:
+            raise ValueError(
+                f"Project: Loose target {target_name!r} has no surface faces"
+            )
+        if _k is not None and _k.looks_tessellated(brep):
+            raise ValueError(
+                f"Project: Loose target {target_name!r} measures as a triangulated "
+                "proxy and is refused for exact surface projection"
+            )
+        surfaces = []
+        for i in range(len(brep.Faces)):
+            ns = brep.Faces[i].ToNurbsSurface()
+            if ns is None:
+                raise ValueError(
+                    f"Project: face {i} of {target_name!r} could not convert to NURBS"
+                )
+            surfaces.append(ns)
+        return surfaces
+    raise ValueError(
+        f"Project: Loose target {target_name!r} is not a surface "
+        f"(got {type(target).__name__})"
+    )
+
+
+def _nurbs_surface_arrays(srf):
+    """Extract `(degree_u, degree_v, cv_u, cv_v, knots_u, knots_v, cvs_xyzw)`."""
+    degree_u = int(srf.OrderU) - 1
+    degree_v = int(srf.OrderV) - 1
+    cv_u = int(srf.Points.CountU)
+    cv_v = int(srf.Points.CountV)
+    knots_u = [float(srf.KnotsU[i]) for i in range(len(srf.KnotsU))]
+    knots_v = [float(srf.KnotsV[i]) for i in range(len(srf.KnotsV))]
+    cvs = []
+    for i in range(cv_u):
+        for j in range(cv_v):
+            p = srf.Points[i, j]
+            w = float(p.W)
+            if w <= 0.0:
+                raise ValueError("Project: target NURBS surface has non-positive weight")
+            cvs.extend((float(p.X) / w, float(p.Y) / w, float(p.Z) / w, w))
+    return degree_u, degree_v, cv_u, cv_v, knots_u, knots_v, cvs
+
+
+def project_point_loose(point, target, direction, tolerance=None, target_name="target"):
+    """Project a single 3D point onto an exact target surface along `direction` via Rust."""
+    tol = default_tolerance() if tolerance is None else float(tolerance)
+    surfaces = _extract_exact_nurbs_surfaces(target, target_name=target_name)
+    p = _pt(point)
+    d = _pt(direction)
+    np_mod = _native_project()
+    last_err = None
+    best = None
+    best_dist = float("inf")
+    for srf in surfaces:
+        args = _nurbs_surface_arrays(srf)
+        try:
+            hit = np_mod.project_points_onto_nurbs_surface(
+                *args, [p], d, tol
+            )[0]
+        except ValueError as exc:
+            last_err = exc
+            continue
+        dist = math.dist(p, hit)
+        if dist < best_dist:
+            best_dist = dist
+            best = hit
+    if best is not None:
+        return best
+    raise last_err or ValueError(
+        f"Project: Loose projection missed target surface {target_name!r}"
+    )
+
+
+def project_curve_loose(curve, target, direction, tolerance=None, target_name="target"):
+    """Project `curve` control points onto an exact target surface along `direction`.
+
+    Uses Rust `native_project` to ray-project every control point onto the
+    exact NURBS surface and measure the true Euclidean `max_deviation` of the
+    resulting curve. Refuses meshes, triangulated proxies, missed rays, and
+    collapsed curves without fallback.
+    """
+    tol = default_tolerance() if tolerance is None else float(tolerance)
+    surfaces = _extract_exact_nurbs_surfaces(target, target_name=target_name)
+    out = curve.ToNurbsCurve() if not isinstance(curve, r3.NurbsCurve) else curve.Duplicate()
+    if out is None:
+        raise ValueError(f"cannot convert a {type(curve).__name__} to a NurbsCurve")
+
+    before = _bbox_diagonal(out)
+    n_pts = len(out.Points)
+    orig_pts = []
+    weights = []
+    for i in range(n_pts):
+        p = out.Points[i]
+        w = float(p.W)
+        if w <= 0.0:
+            raise ValueError("Project: curve has non-positive control-point weight")
+        orig_pts.append((float(p.X) / w, float(p.Y) / w, float(p.Z) / w))
+        weights.append(w)
+
+    d = _pt(direction)
+    np_mod = _native_project()
+    chosen_srf_args = None
+    projected = None
+    last_err = None
+    for srf in surfaces:
+        srf_args = _nurbs_surface_arrays(srf)
+        try:
+            projected = np_mod.project_points_onto_nurbs_surface(
+                *srf_args, orig_pts, d, tol
+            )
+            chosen_srf_args = srf_args
+            break
+        except ValueError as exc:
+            last_err = exc
+            continue
+
+    if projected is None or chosen_srf_args is None:
+        raise last_err or ValueError(
+            f"Project: Loose projection missed target surface {target_name!r}"
+        )
+
+    curve_cvs_unweighted = []
+    for i, (qx, qy, qz) in enumerate(projected):
+        w = weights[i]
+        out.Points[i] = r3.Point4d(qx * w, qy * w, qz * w, w)
+        curve_cvs_unweighted.extend((qx, qy, qz, w))
+
+    after = _bbox_diagonal(out)
+    if after <= tol and (before > tol or after <= before * 1e-6):
+        raise ValueError(
+            f"Project: Loose projection collapsed the curve from diagonal "
+            f"{before:.6g} to {after:.6g}, within tolerance {tol:.6g}"
+        )
+
+    curve_knots = [float(out.Knots[i]) for i in range(len(out.Knots))]
+    max_dev = np_mod.measure_loose_deviation(
+        int(out.Degree),
+        curve_knots,
+        curve_cvs_unweighted,
+        *chosen_srf_args,
+        d,
+        65,
+    )
+    warning = f"approximate: Loose control-point projection (max deviation {max_dev:.3e})"
+    return LooseProjectResult(out, False, max_dev, warning)

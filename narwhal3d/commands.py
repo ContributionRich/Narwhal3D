@@ -42,6 +42,7 @@ from . import native_command
 from . import native_document_adapter
 from . import native_metadata
 from . import native_primitive_modes
+from . import native_project
 from . import native_revolve
 from . import native_transform_normal
 from . import model as _native_model
@@ -306,6 +307,20 @@ class Command:
             if plane is not None:
                 return plane
         return cplane.WORLD_TOP
+
+    def _active_view_direction(self, ctx):
+        """World-space look direction of the active viewport camera, or None.
+
+        OURS: Never falls back to CPlaneZ; commands that require the viewport
+        camera (`Project Direction=View`) refuse cleanly when None is returned.
+        """
+        getter = getattr(ctx, "active_view_direction", None)
+        if callable(getter):
+            try:
+                return getter()
+            except Exception:  # noqa: BLE001
+                return None
+        return None
 
     def variable_prompt(self, n):
         """The prompt for the `n`-th point of a variable-point command."""
@@ -1542,6 +1557,17 @@ class NarwhalContext:
             return bool(ui.set_cplane(ui.active_pane_area(), plane))
         except Exception:  # noqa: BLE001
             return False
+
+    def active_view_direction(self):
+        """World-space look direction of the ACTIVE viewport camera, or None."""
+        try:
+            from . import ui
+        except Exception:  # noqa: BLE001
+            return None
+        try:
+            return ui.active_view_direction()
+        except Exception:  # noqa: BLE001
+            return None
 
     # -- selection (Blender objects)
     def selected_objects(self):
@@ -12568,68 +12594,30 @@ class ExplodeCmd(Command):
 
 
 class ProjectCmd(Command):
-    """`Project` -- project selected curves and points onto the active CPlane.
+    """`Project` -- project selected curves and points onto the active CPlane or a target surface.
 
-    (the command behavior):
-
-        Steps: *"Select curves and points to project. Select the target object."*
-        Options:
-          * ``Loose``       -- "Projects edit points toward the specified
-                               direction onto the surface..." (a surface mode)
-          * ``DeleteInput`` -- "Controls whether the original geometry is
-                               deleted."
-          * ``OutputLayer`` -- Current | Input | TargetObject
-          * ``Direction``   -- CPlaneZ ("...construction plane z direction") or
-                               View ("...view direction")
-
-    **Scope this implementation: onto the ACTIVE CPlane, direction CPlaneZ.**
-    The kernel half is exact (`narwhal3d/project.py`): a NURBS projects
-    to the NURBS of its projected control points -- same knots, weights, domain --
-    and a single point projects to a single point. `project_curve` / `project_point`
-    raise ValueError with a message written to be surfaced verbatim, so a refusal
-    (a curve perpendicular to the plane, collapsing to a point) is a message, not
-    a crash (the explicit-refusal policy).
-
-    **`OutputLayer` (`Current` | `Input`) is implemented; `TargetObject` is excluded.**
-    Public reference documentation (`Project` command) defines `Current` as
-    placing projected geometry on the current layer, `Input` as placing it on
-    the same layer as the input object, and `TargetObject` as placing it on the
-    target surface's layer. Because this slice projects onto the active CPlane
-    (with no target object), `Current` and `Input` resolve through Rust
-    `narwhal_pure_core_project_output_layer` (`OURS:` `Current` passes `None` to
-    `add_geometry` so `NarwhalModel` uses `current_layer_index`; `Input` passes
-    `_layer_index_of(ctx, name)` captured before `DeleteInput`), while
-    `TargetObject` is explicitly refused.
-
-    **`Direction=View` and `Loose` report rather than approximate.** View needs
-    the pane's camera, which is supplied by the UI layer. It is unavailable here,
-    and projecting with CPlaneZ when the user asked for the view
-    direction would be a silent lie. Loose is a *surface* projection mode; onto a
-    plane the exact and loose results coincide, so deliberately offers no
-    `loose` argument, and a `Loose` that did nothing would be a lie.
-    `Direction=View`, `Loose`, and `OutputLayer=TargetObject` therefore REPORT
-    "not implemented yet" through `on_option_set` -- and `execute` re-checks
-    them as a guard, so a run reached with one of them set projects nothing
-    rather than the wrong thing.
-
-    **Selection** is 's `objects` step: satisfied by the SELECTION (or a
-    typed name). As with the other `objects`-step commands (ExtrudeCrv, Offset,
-    BoundingBox) it takes the first selected object -- a multi-selection projects
-    the first, which is the step's shape, not a special case here.
+    Options:
+      * ``Direction``   -- ``CPlaneZ`` (construction plane z direction) or
+                           ``View`` (active viewport camera direction; refuses
+                           cleanly when no viewport camera is available).
+      * ``Loose``       -- when enabled, adds a ``Target surface:`` step and
+                           ray-projects control points (or single points) onto
+                           the exact NURBS target surface via Rust
+                           `native_project`, reporting the measured maximum
+                           Euclidean deviation and refusing triangulated proxies.
+      * ``DeleteInput`` -- controls whether the original geometry is deleted.
+      * ``OutputLayer`` -- ``Current`` | ``Input`` | ``TargetObject`` (and
+                           named layer routing via Rust `native_project`).
     """
 
     name = "Project"
     description = ("Project the selected curve or point onto the active "
-                   "construction plane (CPlaneZ).")
-    # One `objects` step: the curve or point to project. It is the ONLY prompt --
-    # the reference CAD application's "select the target object" step is the active CPlane here (the
-    # scope for this implementation), so there is no second selection to ask for.
+                   "construction plane or a target surface.")
+    # Default CPlane flow keeps one `Object:` step so preselected CPlane runs
+    # execute immediately. OURS: enabling `Loose=Yes` appends the
+    # `Target surface:` step dynamically via `_sync_steps()`.
     steps = [("Object:", OBJECTS)]
-    # preselect_names=1: if something is already selected, `begin` fills the
-    # `objects` step from it and runs, as the reference CAD application does (select, then run).
     preselect_names = 1
-    # CPlaneZ, DeleteInput, and OutputLayer=Current|Input are implemented;
-    # View, Loose, and TargetObject REPORT (the explicit-refusal policy).
     options = (
         opts.Option("Direction", opts.ENUM,
                     default="CPlaneZ",
@@ -12637,8 +12625,9 @@ class ProjectCmd(Command):
                     help=("CPlaneZ projects in the construction plane z "
                           "direction; View projects in the view direction.")),
         opts.Option("Loose", opts.TOGGLE, default=False,
-                    help=("Projects edit points toward the direction onto the "
-                          "surface (a surface mode; not offered for a plane).")),
+                    help=("Projects control points toward the direction onto a "
+                          "selected exact target surface (approximate; reports "
+                          "deviation).")),
         opts.Option("DeleteInput", opts.TOGGLE, default=False,
                     help="Controls whether the original geometry is deleted."),
         opts.Option("OutputLayer", opts.ENUM,
@@ -12647,42 +12636,62 @@ class ProjectCmd(Command):
                     help="The layer the projected geometry is placed on."),
     )
 
-    def on_option_set(self, option, value, ctx):
-        """Apply (or honestly refuse) an option value as it is set.
+    def _sync_steps(self):
+        """OURS: Include `Target surface:` step when `Loose=Yes`, else CPlane single step."""
+        if self.opt.get("Loose"):
+            self.steps = [("Object:", OBJECTS), ("Target surface:", OBJECTS)]
+        else:
+            self.steps = [("Object:", OBJECTS)]
 
-        CPlaneZ, DeleteInput, and OutputLayer=Current|Input are implemented and
-        fall through to the default `Name=Value` acknowledgement. View, Loose,
-        and OutputLayer=TargetObject are not implementable in CPlane projection
-        scope, so they REPORT rather than look accepted -- an unimplemented
-        option must never look implemented (the explicit-refusal policy).
-        """
-        if option.name == "Direction" and value == "View":
-            return ("Project: Direction=View is not implemented yet (it needs "
-                    "the viewport's camera, which is not available here)", False)
-        if option.name == "Loose" and value:
-            return ("Project: Loose is not implemented yet (it is a surface-"
-                    "projection mode; onto a plane the exact and loose results "
-                    "coincide, so it is deliberately not offered)", False)
-        if option.name == "OutputLayer":
+    def begin(self, ctx):
+        self._sync_steps()
+        return super().begin(ctx)
+
+    @staticmethod
+    def _layer_names(ctx):
+        layers_fn = getattr(ctx.model, "layers", None)
+        if callable(layers_fn):
             try:
-                native_metadata.resolve_project_output_layer(value)
+                return tuple(str(layer.Name) for layer in layers_fn())
+            except Exception:  # noqa: BLE001
+                return ()
+        return ()
+
+    def on_option_set(self, option, value, ctx):
+        """Validate option updates as they are entered."""
+        if option.name == "Loose":
+            self._sync_steps()
+            return None
+        if option.name == "Direction":
+            if value not in ("CPlaneZ", "View"):
+                return f"Project: Direction must be CPlaneZ or View (got {value!r})", False
+            return None
+        if option.name == "OutputLayer":
+            # OURS: Allow `OutputLayer=TargetObject` to be set before `Loose=Yes`;
+            # `execute` enforces that a target surface is actually present.
+            if value == "TargetObject":
+                return None
+            try:
+                native_project.resolve_output_layer(
+                    value, layer_names=self._layer_names(ctx))
             except (ValueError, RuntimeError) as exc:
                 return str(exc), False
         return None
 
     def execute(self, ctx: NarwhalContext):
-        # Guard the not-implemented options here too, so a run that IS reached
-        # with one set projects NOTHING rather than the wrong thing (the explicit-refusal policy).
-        if (self.opt.get("Direction", "CPlaneZ") or "CPlaneZ") != "CPlaneZ":
-            return ("Project: Direction=View is not implemented yet (it needs "
-                    "the viewport's camera, which is not available here)", True)
-        if self.opt.get("Loose"):
-            return ("Project: Loose is not implemented yet (it is a surface-"
-                    "projection mode; onto a plane the exact and loose results "
-                    "coincide, so it is deliberately not offered)", True)
+        direction_mode = self.opt.get("Direction", "CPlaneZ") or "CPlaneZ"
+        loose = bool(self.opt.get("Loose"))
         output_layer_mode = self.opt.get("OutputLayer", "Current") or "Current"
+
+        plane = self._active_cplane(ctx)
+        view_dir = self._active_view_direction(ctx) if direction_mode == "View" else None
         try:
-            native_metadata.resolve_project_output_layer(output_layer_mode)
+            direction = native_project.resolve_direction(
+                direction_mode,
+                plane.zaxis,
+                view_dir,
+                check_plane_angle=not loose,
+            )
         except (ValueError, RuntimeError) as exc:
             return str(exc), True
 
@@ -12702,25 +12711,62 @@ class ProjectCmd(Command):
             return (f"Project: {name!r} is not a curve or a point (projecting "
                     "other geometry is not implemented yet)", True)
 
-        # scope: onto the ACTIVE CPlane, along its normal (CPlaneZ).
-        plane = self._active_cplane(ctx)
+        target_name = None
+        target_geom = None
+        target_layer = None
+        if loose:
+            target_name = self.args[1] if len(self.args) > 1 else None
+            if not target_name:
+                return "Project: select a target surface for Loose projection", True
+            if target_name.lower() == name.lower():
+                return "Project: input object and Loose target surface must be distinct", True
+            target_geom = ctx.geom_by_name(target_name)
+            if target_geom is None:
+                return f"No target surface named {target_name!r}", True
+            target_layer = _layer_index_of(ctx, target_name)
+
+        input_layer = _layer_index_of(ctx, name)
         try:
-            if is_curve:
-                result = project.project_curve(geom, plane,
-                                               tolerance=_document_tolerance(ctx))
+            layer_index = native_project.resolve_output_layer(
+                output_layer_mode,
+                input_layer=input_layer,
+                target_layer=target_layer,
+                layer_names=self._layer_names(ctx),
+            )
+        except (ValueError, RuntimeError) as exc:
+            return str(exc), True
+
+        tol = _document_tolerance(ctx)
+        loose_dev = None
+        try:
+            if loose:
+                if is_curve:
+                    loose_res = project.project_curve_loose(
+                        geom, target_geom, direction,
+                        tolerance=tol, target_name=target_name,
+                    )
+                    result = loose_res.curve
+                    loose_dev = loose_res.max_deviation
+                else:
+                    loc = geom.Location
+                    pt = project.project_point_loose(
+                        loc, target_geom, direction,
+                        tolerance=tol, target_name=target_name,
+                    )
+                    result = bridge.make_point(pt)
             else:
-                loc = geom.Location
-                result = bridge.make_point(project.project_point(loc, plane))
-        except ValueError as e:
+                proj_dir = direction if direction_mode == "View" else None
+                if is_curve:
+                    result = project.project_curve(
+                        geom, plane, direction=proj_dir, tolerance=tol)
+                else:
+                    loc = geom.Location
+                    result = bridge.make_point(
+                        project.project_point(loc, plane, direction=proj_dir))
+        except (ValueError, RuntimeError) as e:
             return str(e), True
 
         delete_input = bool(self.opt.get("DeleteInput"))
-        input_layer = _layer_index_of(ctx, name)
-        try:
-            layer_index = native_metadata.resolve_project_output_layer(
-                output_layer_mode, input_layer)
-        except (ValueError, RuntimeError) as exc:
-            return str(exc), True
         # Resolve the source before publication can allocate or rename displays.
         source_id = ctx.model.object_id_by_name(name)
         source_display = ctx.object_by_name(name) if delete_input else None
@@ -12777,6 +12823,13 @@ class ProjectCmd(Command):
         if owns_undo:
             ctx.end_undo()
         extra = " (input deleted)" if delete_input else ""
+        if loose:
+            if is_curve:
+                return (f"Projected {name} onto {target_name} "
+                        f"(Loose, approximate; max deviation {loose_dev:.3e}) -> "
+                        f"{display_name}{extra}"), True
+            return (f"Projected {name} onto {target_name} (Loose) -> "
+                    f"{display_name}{extra}"), True
         return (f"Projected {name} onto the construction plane -> "
                 f"{display_name}{extra}"), True
 

@@ -74,6 +74,7 @@ pub mod planar_area;
 pub mod preview_primitives;
 pub mod primitive_modes;
 pub mod printwidths;
+pub mod project_ops;
 pub mod purge_groups;
 pub mod python_norm;
 mod python_text;

@@ -402,25 +402,36 @@ for mode, want_layer_fn in (
           and doc_layer == want,
           f"Point with OutputLayer={mode} lands on layer {want} at (3,-4,0)")
 
-print("Project OutputLayer: TargetObject, View, Loose and vertical failures refuse cleanly")
+print("Project OutputLayer: TargetObject without Loose, View without camera, and Loose step handling")
 for opt_line, needle in (
     ("OutputLayer=TargetObject", "TargetObject"),
-    ("Direction=View", "Direction=View"),
-    ("Loose=Yes", "Loose"),
+    ("Direction=View", "viewport camera"),
 ):
     ctx, _cur, layer_input = make_two_layer_ctx()
     ctx._selected = []
     p = type(commands.COMMANDS["project"])()
     p.begin(ctx)
     msg_opt, done_opt = p.feed(opt_line, ctx)
-    check(done_opt is False and "not implemented yet" in (msg_opt or "")
-          and needle in (msg_opt or ""),
-          f"{opt_line} is refused at on_option_set ({msg_opt!r})")
+    check(done_opt is False and "not implemented yet" not in (msg_opt or ""),
+          f"{opt_line} is accepted at on_option_set ({msg_opt!r})")
     msg_run, done_run = p.feed("CurveA", ctx)
-    check(done_run is True and "not implemented yet" in (msg_run or "")
+    check(done_run is True and needle in (msg_run or "")
           and ctx.added == [] and layer_index_by_name(ctx, "CurveA") == layer_input
           and ctx.kept == [],
-          f"{opt_line} projects nothing, keeps input, and keeps no undo ({msg_run!r})")
+          f"{opt_line} refuses cleanly without target/camera, keeps input, and keeps no undo ({msg_run!r})")
+
+ctx, _cur, layer_input = make_two_layer_ctx()
+ctx._selected = []
+p = type(commands.COMMANDS["project"])()
+p.begin(ctx)
+msg_loose, done_loose = p.feed("Loose=Yes", ctx)
+check(done_loose is False and "not implemented yet" not in (msg_loose or "")
+      and len(p.steps) == 2,
+      f"Loose=Yes is accepted and adds target surface step ({msg_loose!r})")
+msg_step1, done_step1 = p.feed("CurveA", ctx)
+check(done_step1 is False and "Target surface:" in p.prompt
+      and ctx.added == [] and ctx.kept == [],
+      f"Loose=Yes prompts for Target surface after CurveA ({p.prompt!r})")
 
 ctx, _cur, layer_input = make_two_layer_ctx(
     bridge.make_line((1, 2, 0), (1, 2, 5)), name="VerticalLine")
