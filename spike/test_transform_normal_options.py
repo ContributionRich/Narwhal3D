@@ -329,9 +329,29 @@ class _FakeFileObj:
         self.Geometry = geom
 
 
+class _FakeObjects(list):
+    """The document object table: a list plus ``FindId``, as main's copy path needs."""
+
+    def FindId(self, oid):
+        return next((o for o in self if o.Attributes.Id == oid), None)
+
+
+class _FakeObserver:
+    """Stands in for the registry observer's ``copy_attributes`` (complete attributes)."""
+
+    @staticmethod
+    def copy_attributes(file, oid, _holder):
+        src = file.Objects.FindId(oid)
+        return types.SimpleNamespace(
+            Name=src.Attributes.Name, Id=oid, LayerIndex=0,
+            RemoveFromAllGroups=lambda: None,
+        )
+
+
 class _FakeModel:
     def __init__(self, objs, replace_geometry, object_id_by_name):
-        self.file = types.SimpleNamespace(Objects=objs)
+        self.file = types.SimpleNamespace(Objects=objs, Groups=[])
+        self._object_registry = types.SimpleNamespace(observer=_FakeObserver())
         self.replace_geometry = replace_geometry
         self.object_id_by_name = object_id_by_name
 
@@ -346,7 +366,7 @@ class _FakeModel:
 
 class _FakeCtx:
     def __init__(self):
-        self._objs = []
+        self._objs = _FakeObjects()
         self._selected = []
         self._next_id = 1
         self.undo_changes = []
@@ -373,7 +393,7 @@ class _FakeCtx:
         if select:
             self._selected.append(name)
 
-    def add_geometry(self, geom, base_name, layer_index=None):
+    def add_geometry(self, geom, base_name, layer_index=None, attributes=None):
         name = f"{base_name}_{self._next_id}"
         self.add(name, geom, select=False)
         return name, name
