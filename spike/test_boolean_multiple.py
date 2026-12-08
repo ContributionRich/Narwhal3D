@@ -240,6 +240,28 @@ def main():
             assert {n: o.Geometry.Encode() for n, o in objects(ctx).items()} == before
             assert ctx.undo_last() is None
 
+    # An operand with no exact master and no recipe is refused by the command, audibly
+    # and by name, with zero document change. No faceted mesh boolean stands behind it.
+    ctx = context()
+    untracked = r3.Brep.CreateFromSphere(r3.Sphere(r3.Point3d(0, 0, 0), 1.5))
+    assert kernel.master_of(untracked) is None and not kernel.recipe_of(untracked)
+    ctx.model.replace_geometry(ctx.model.object_id_by_name("Cutter1"), untracked)
+    stored = objects(ctx)["Cutter1"].Geometry
+    if kernel.master_of(stored) is None and not kernel.recipe_of(stored):
+        before = {n: o.Geometry.Encode() for n, o in objects(ctx).items()}
+        command = commands.BooleanDifferenceCmd()
+        command.args = [["Target1"], ["Cutter1"]]
+        message, _ = command._recorded(ctx, lambda: command.execute(ctx))
+        assert message.startswith("Boolean failed on Target1: exact boolean refused: "
+                                  "operand B has no exact master or recipe"), message
+        assert message.endswith("nothing changed"), message
+        assert {n: o.Geometry.Encode() for n, o in objects(ctx).items()} == before
+        assert ctx.undo_last() is None
+        print("recipe-less operand refused by name, document unchanged: GREEN")
+    else:
+        raise AssertionError("document admission attached exact data to an untracked brep; "
+                             "the recipe-less refusal fixture needs a different operand")
+
     # Union retains disjoint outputs, then can rejoin ALL intermediate pieces.
     for reconnect in (False, True):
         ctx = context()
