@@ -3244,6 +3244,7 @@ def loft_brep(sections, style="Straight", closed=False, align=True):
         if brep is None:
             raise ValueError("Brep.CreateFromSurface failed")
         record_exact_recipe(brep)
+        _refuse_invalid_loft_master(brep)
         return brep
 
     nurbs = _loft_compatible_sections(sections)
@@ -3262,7 +3263,27 @@ def loft_brep(sections, style="Straight", closed=False, align=True):
     # built from them bit-for-bit. OCCT's ThruSections approximates a skin, so
     # rebuilding through it would silently change the surface.
     record_exact_recipe(brep)
+    _refuse_invalid_loft_master(brep)
     return brep
+
+
+def _refuse_invalid_loft_master(brep):
+    """Refuse a loft whose exact master the kernel itself calls INVALID.
+
+    MEASURED: a circle lying IN the plane of a closed circular rail, swept Roadlike, skins
+    to a surface that covers the planar annulus twice; OCCT rightly recognises it as a PLANE
+    and the bounded face fails `BRepCheck` (the rhino3dm B-Rep: 1 face, 2 seam edges). Registering it
+    as the exact master shipped an unmanufacturable face as if it were geometry, so the
+    binding is rolled back and the loft refused by name."""
+    k = _kernel()
+    master = k.master_of(brep)
+    occt = _occt()
+    if master is None or occt is None or occt.is_valid(master):
+        return
+    k.discard_master_binding(k.master_key_of(brep), master)
+    _decline("loft: the lofted surface is not a valid face (BRepCheck)")
+    raise ValueError("loft refused: the lofted surface is not a valid face -- its sections "
+                     "make it overlap or fold through itself; nothing was built")
 
 
 def _corner_problem_python(pts, tolerance):

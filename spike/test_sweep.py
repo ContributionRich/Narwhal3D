@@ -7,7 +7,9 @@ import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-sys.path.insert(0, os.path.join(ROOT, "narwhal3d"))
+# NOT `ROOT/narwhal3d`: that directory holds `select.py`, which then shadows the stdlib
+# `select` -- MEASURED, `subprocess` failed to import, the supervised kernel worker could not
+# start, and the sweep's exact route never ran under this interpreter.
 
 import rhino3dm as r3  # noqa: E402
 
@@ -145,12 +147,97 @@ seam = math.dist(_vec(csecs[0].PointAtStart), _vec(csecs[-1].PointAtStart))
 check(seam < 1e-6,
       f"closed rail: first and last sections do not coincide (seam {seam:.2e}) -- "
       f"the surface is not closed")
-cbrep = sweep.sweep1(rail_closed, sec_closed, style="Roadlike", up=(0, 0, 1))
+try:
+    cbrep = sweep.sweep1(rail_closed, sec_closed, style="Roadlike", up=(0, 0, 1))
+except ValueError as e:      # ExactSweepRefused: the exact route could not run here
+    cbrep = None
+    check(False, f"closed sweep: the exact route must run under this interpreter ({e})")
 cbrep_master = kernel.master_of(cbrep) if cbrep is not None else None
 occt = bridge._occt()
 check(cbrep_master is not None and occt is not None and occt.is_valid(cbrep_master),
       f"closed sweep analytic master invalid: {cbrep_master}")
 print(f"closed: {len(csecs)} stations, seam gap {seam:.2e}")
+
+# ===========================================================================
+# 4b. the EXACT route failing is REFUSED by name -- never the sampled skin. ----
+#     The failure is the one MEASURED in the field: the supervised worker cannot start.
+# ===========================================================================
+import select as _select  # noqa: E402
+
+check(hasattr(_select, "select") and not os.path.abspath(
+          getattr(_select, "__file__", "") or "").startswith(os.path.join(ROOT, "narwhal3d")),
+      f"the stdlib `select` is shadowed by {getattr(_select, '__file__', None)}")
+_ob = sys.modules.get("narwhal3d.kernel.occt_backend")
+check(_ob is not None and occt is _ob, "the sweep's kernel is the occt_backend under test")
+_real_replay, _real_loft = _ob.from_recipe, bridge.loft_brep
+_lofts = []
+
+
+def _worker_down(recipe, _depth=0):
+    raise _ob.KernelError("the supervised Cap worker could not start (forced by the test)")
+
+
+def _counting_loft(*a, **k):
+    _lofts.append(1)
+    return _real_loft(*a, **k)
+
+
+_NONPLANAR = r3.NurbsCurve.CreateControlPointCurve(
+    [r3.Point3d(0, 0, 0), r3.Point3d(5, 0, 3), r3.Point3d(10, 5, 0), r3.Point3d(10, 10, 4)], 3)
+check(not _NONPLANAR.IsPlanar(), "the non-planar rail really is non-planar")
+_ob.from_recipe, bridge.loft_brep = _worker_down, _counting_loft
+try:
+    for _label, _call in (
+            ("closed Roadlike", lambda: sweep.sweep1(rail_closed, sec_closed,
+                                                     style="Roadlike", up=(0, 0, 1))),
+            ("curved Freeform", lambda: sweep.sweep1(rail_closed, sec_closed)),
+            ("pipe", lambda: sweep.pipe(rail_closed, 1.0, cap="None")),
+            # NON-PLANAR: Sweep1 itself would take the sampled route here, so only the pipe's
+            # own refusal stands between a failed exact pipe and a sampled skin.
+            ("pipe on a non-planar rail", lambda: sweep.pipe(_NONPLANAR, 1.0, cap="Flat"))):
+        _out, _err = None, None
+        try:
+            _out = _call()
+        except Exception as e:  # noqa: BLE001 -- the TYPE is checked below
+            _err = e
+        check(isinstance(_err, sweep.ExactSweepRefused),
+              f"{_label}: the refusal must be ExactSweepRefused, got {_err!r}")
+        check(_out is None and _err is not None and "exact sweep refused" in str(_err)
+              and "could not start" in str(_err),
+              f"{_label}: a failed exact route must refuse by name, got {_out!r} / {_err!r}")
+    check(not _lofts, f"a failed exact route fell back to the sampled loft {len(_lofts)}x")
+    check("could not start" in (bridge.last_occt_decline() or ""),
+          f"the refusal reason is recorded ({bridge.last_occt_decline()!r})")
+finally:
+    _ob.from_recipe, bridge.loft_brep = _real_replay, _real_loft
+
+# No kernel at all: the planar-rail sweep and the pipe still refuse rather than skin.
+_real_occt = bridge._occt
+bridge._occt = lambda: None
+try:
+    for _label, _call in (("sweep1", lambda: sweep.sweep1(rail_closed, sec_closed)),
+                          ("pipe", lambda: sweep.pipe(rail_closed, 1.0))):
+        _err = None
+        try:
+            _call()
+        except Exception as e:  # noqa: BLE001
+            _err = e
+        check(isinstance(_err, sweep.ExactSweepRefused) and "unavailable" in str(_err),
+              f"{_label} without a kernel must refuse by name, got {_err!r}")
+finally:
+    bridge._occt = _real_occt
+
+# The SAMPLED route (an explicit station count asks for it) on the same input: the section lies
+# IN the rail's plane, so the skin covers the planar annulus twice and its master is an
+# invalid PLANE face. That must be refused, not registered as exact geometry.
+_out, _err = None, None
+try:
+    _out = sweep.sweep1(rail_closed, sec_closed, style="Roadlike", up=(0, 0, 1), stations=73)
+except ValueError as e:
+    _err = e
+check(_out is None and _err is not None and "not a valid face" in str(_err),
+      f"an invalid sampled skin must be refused, got {_out!r} / {_err!r}")
+print("exact-route failure: refused by name, no sampled substitute; invalid skin refused")
 
 # ===========================================================================
 # 5. an unbuilt frame style is REFUSED with its own name. --------------------
