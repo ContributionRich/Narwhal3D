@@ -894,7 +894,7 @@ g, m, msg, ctx, c, done = run("sweep2", [("RailA", RA), ("RailB", RB), ("Sec", C
                               ["RailA", "RailB", "Sec", ""])
 check(done and not ctx.added and "coincide" in (msg or ""),
       f"Sweep2 with a closed section cannot span two rails: refused ({msg!r})")
-for key, opt in (("sweep1", "ClosedSweep"), ("sweep2", "MaintainHeight")):
+for key, opt in (("sweep1", "UntrimmedMiters"), ("sweep2", "ChainEdges")):
     g, m, msg, ctx, c, done = run(key, [("Rail", ARC)], [opt])
     check("not implemented" in (msg or "") and not ctx.added, f"{key} {opt} says so ({msg!r})")
 

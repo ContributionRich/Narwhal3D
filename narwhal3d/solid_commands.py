@@ -1227,6 +1227,131 @@ class _SweepCmd(Command):
     rails = 1
     preselect_names = 0     # rails and sections must be told apart; never guess from a set
     accepts_subobjects = True
+    _refit_option_name = "RefitRail"
+
+    def __init__(self):
+        super().__init__()
+        self._start_point = None
+        self._end_point = None
+        self._awaiting_point = False
+
+    def _feed(self, text: str, ctx):
+        # OURS: Point mode opens a one-shot apex coordinate sub-prompt so coordinates
+        # are never misread as option prefixes or curve names.
+        if self._awaiting_point:
+            raw = (text or "").strip()
+            if not raw:
+                self._awaiting_point = False
+                return f"{self.name}: Point cancelled", False
+            try:
+                origin = self._end_point or self._start_point or self._last_point()
+                pt = commands.parse_point(raw, self._active_cplane(ctx), origin)
+            except ValueError as exc:
+                return f"{self.name}: invalid apex point ({exc})", False
+            self._awaiting_point = False
+            if not self._pending_multi and self._start_point is None:
+                self._start_point = tuple(float(c) for c in pt)
+                return f"{self.name}: start Point set to {self._start_point}", False
+            if self._end_point is None:
+                self._end_point = tuple(float(c) for c in pt)
+                return f"{self.name}: end Point set to {self._end_point}", False
+            return f"{self.name}: at most two Point apexes (start and end) are supported", False
+        return super()._feed(text, ctx)
+
+    def _validate_current_options(self, *, rail_a_closed=True, rail_b_closed=True, section_count=1):
+        from . import native_sweep_options
+
+        return native_sweep_options.validate_sweep_options(
+            rail_count=self.rails,
+            rail_a_closed=rail_a_closed,
+            rail_b_closed=rail_b_closed,
+            section_count=section_count,
+            closed_sweep=bool(self.opt.get("ClosedSweep", False)),
+            has_start_point=self._start_point is not None,
+            has_end_point=self._end_point is not None,
+            maintain_height=bool(self.opt.get("MaintainHeight", False)),
+            shape_blending=self.opt.get("ShapeBlending", "Local"),
+            refit_tolerance=float(self.opt.get(self._refit_option_name, 0.0)),
+        )
+
+    def on_mode(self, name, ctx):
+        if name == "Point":
+            if bool(self.opt.get("ClosedSweep", False)):
+                try:
+                    self._validate_current_options(section_count=1)
+                except ValueError as exc:
+                    return f"{self.name}: {exc}", False
+                # Explicitly validate ClosedSweep + Point through Rust.
+                from . import native_sweep_options
+                try:
+                    native_sweep_options.validate_sweep_options(
+                        rail_count=self.rails,
+                        rail_a_closed=True,
+                        rail_b_closed=True,
+                        section_count=1,
+                        closed_sweep=True,
+                        has_start_point=True,
+                        has_end_point=False,
+                        maintain_height=bool(self.opt.get("MaintainHeight", False)),
+                        shape_blending=self.opt.get("ShapeBlending", "Local"),
+                        refit_tolerance=float(self.opt.get(self._refit_option_name, 0.0)),
+                    )
+                except ValueError as exc:
+                    return f"{self.name}: {exc}", False
+            if self._start_point is not None and self._end_point is not None:
+                return f"{self.name}: at most two Point apexes (start and end) are supported", False
+            self._awaiting_point = True
+            return f"{self.name}: Pick sweep apex point:", False
+        return super().on_mode(name, ctx)
+
+    def on_option_set(self, option, value, ctx):
+        from . import native_sweep_options
+
+        if option.name == "ClosedSweep":
+            if value and (self._start_point is not None or self._end_point is not None):
+                self.opt["ClosedSweep"] = False
+                try:
+                    native_sweep_options.validate_sweep_options(
+                        rail_count=self.rails,
+                        rail_a_closed=True,
+                        rail_b_closed=True,
+                        section_count=1,
+                        closed_sweep=True,
+                        has_start_point=self._start_point is not None,
+                        has_end_point=self._end_point is not None,
+                        maintain_height=bool(self.opt.get("MaintainHeight", False)),
+                        shape_blending=self.opt.get("ShapeBlending", "Local"),
+                        refit_tolerance=float(self.opt.get(self._refit_option_name, 0.0)),
+                    )
+                except ValueError as exc:
+                    return f"{self.name}: {exc}", False
+            return None
+        if option.name == "ShapeBlending":
+            try:
+                self.opt["ShapeBlending"] = native_sweep_options.parse_shape_blending(value)
+            except ValueError as exc:
+                self.opt["ShapeBlending"] = "Local"
+                return f"{self.name}: {exc}", False
+            return None
+        if option.name == self._refit_option_name:
+            try:
+                native_sweep_options.validate_sweep_options(
+                    rail_count=self.rails,
+                    rail_a_closed=True,
+                    rail_b_closed=True,
+                    section_count=1,
+                    closed_sweep=False,
+                    has_start_point=False,
+                    has_end_point=False,
+                    maintain_height=False,
+                    shape_blending=self.opt.get("ShapeBlending", "Local"),
+                    refit_tolerance=value,
+                )
+            except ValueError as exc:
+                self.opt[self._refit_option_name] = 0.0
+                return f"{self.name}: {exc}", False
+            return None
+        return super().on_option_set(option, value, ctx)
 
     @staticmethod
     def _selected_subobjects(ctx):
@@ -1325,6 +1450,11 @@ class _SweepCmd(Command):
                          ("First", "Second")[i] + " rail curve is not valid")
                 return f"{which} ({exc})"
         if not section_names:
+            if self._start_point is not None or self._end_point is not None:
+                try:
+                    self._validate_current_options(section_count=0)
+                except ValueError as exc:
+                    return str(exc)
             return "no cross-section curve was selected"
         if len(section_names) > 1:
             return (f"sweeping through {len(section_names)} cross-sections is not "
@@ -1374,8 +1504,15 @@ class Sweep1Cmd(_SweepCmd):
                     help="The cross-section keeps its angle to the rail (the default)."),
         opts.Option("Roadlike", opts.MODE,
                     help="The cross-section rotates about a fixed axis."),
-    ) + _not_built(("ChainEdges", "Point", "ClosedSweep", "ShapeBlending",
-                    "UntrimmedMiters", "RefitRail"))
+        opts.Option("Point", opts.MODE,
+                    help="Add a start or end apex point to taper the sweep."),
+        opts.Option("ClosedSweep", opts.TOGGLE, default=False,
+                    help="Close the sweep smoothly back to the start along a closed rail."),
+        opts.Option("ShapeBlending", opts.ENUM, choices=("Local", "Global"), default="Local",
+                    help="Local (smooth S-curve) or Global (linear) taper blending."),
+        opts.Option("RefitRail", opts.VALUE, default=0.0, value_kind="number",
+                    help="Refit the rail curve within this positive tolerance (0 disables refit)."),
+    ) + _not_built(("ChainEdges", "UntrimmedMiters"))
 
     def __init__(self):
         super().__init__()
@@ -1642,6 +1779,12 @@ class Sweep1Cmd(_SweepCmd):
         if self.style != "Freeform" or not 2 <= len(sections) <= 4:
             return (f"Sweep1: {self.style} with {len(sections)} cross-sections is not implemented yet; "
                     "bounded Freeform supports two to four. Nothing was created."), True
+        if (bool(self.opt.get("ClosedSweep", False))
+                or self._start_point is not None
+                or self._end_point is not None
+                or float(self.opt.get("RefitRail", 0.0)) > 0.0):
+            return ("Sweep1: ClosedSweep, Point, and RefitRail are not implemented yet "
+                    "for multi-section Freeform sweeps. Nothing was created."), True
         refs = (self.args[0], *sections)
         for ref in refs:
             if not isinstance(ref, (str, curve_inputs.WholeCurvePick)):
@@ -1695,28 +1838,58 @@ class Sweep1Cmd(_SweepCmd):
     def _build(self, rails, section):
         from . import sweep
 
-        return sweep.sweep1(rails[0], section, style=self.style)
+        return sweep.sweep1(
+            rails[0],
+            section,
+            style=self.style,
+            closed=bool(self.opt.get("ClosedSweep", False)),
+            start_point=self._start_point,
+            end_point=self._end_point,
+            shape_blending=self.opt.get("ShapeBlending", "Local"),
+            refit_tolerance=float(self.opt.get("RefitRail", 0.0)),
+        )
 
 
 class Sweep2Cmd(_SweepCmd):
     __doc__ = _SweepCmd.__doc__ + """
-    Sweep2: the section's START follows the first rail and its END the second. It is
-    scaled in both height and width to span them. A section whose ends coincide (a closed
-    curve) cannot span two rails,
-    so it is refused.
+    Sweep2: the section's START follows the first rail and its END the second. By default
+    it scales in both height and width to span them; ``MaintainHeight=Yes`` scales width
+    only. A section whose ends coincide (a closed curve) cannot span two rails, so it is
+    refused.
     """
     name = "Sweep2"
     description = "Sweep a cross-section curve along two rails into a smooth surface."
     rails = 2
+    _refit_option_name = "RefitRails"
     steps = [("Select first rail:", OBJECTS), ("Select second rail:", OBJECTS),
              ("Select cross-section curves. Press Enter when done:", OBJECTS_MULTI)]
-    options = _not_built(("ChainEdges", "Point", "MaintainHeight", "ClosedSweep",
-                          "RefitRails"))
+    options = (
+        opts.Option("Point", opts.MODE,
+                    help="Add a start or end apex point to taper the sweep."),
+        opts.Option("MaintainHeight", opts.TOGGLE, default=False,
+                    help="Scale the cross-section in width only, maintaining its height."),
+        opts.Option("ClosedSweep", opts.TOGGLE, default=False,
+                    help="Close the sweep smoothly back to the start along closed rails."),
+        opts.Option("ShapeBlending", opts.ENUM, choices=("Local", "Global"), default="Local",
+                    help="Local (smooth S-curve) or Global (linear) taper blending."),
+        opts.Option("RefitRails", opts.VALUE, default=0.0, value_kind="number",
+                    help="Refit both rail curves within this positive tolerance (0 disables refit)."),
+    ) + _not_built(("ChainEdges",))
 
     def _build(self, rails, section):
         from . import sweep
 
-        return sweep.sweep2(rails[0], rails[1], section)
+        return sweep.sweep2(
+            rails[0],
+            rails[1],
+            section,
+            maintain_height=bool(self.opt.get("MaintainHeight", False)),
+            closed=bool(self.opt.get("ClosedSweep", False)),
+            start_point=self._start_point,
+            end_point=self._end_point,
+            shape_blending=self.opt.get("ShapeBlending", "Local"),
+            refit_tolerance=float(self.opt.get("RefitRails", 0.0)),
+        )
 
 
 # ---------------------------------------------------------------------------

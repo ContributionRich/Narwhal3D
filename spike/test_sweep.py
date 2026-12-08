@@ -379,17 +379,48 @@ check(math.dist((first.PointAtStart.X, first.PointAtStart.Y, first.PointAtStart.
                     (arc_b.PointAtStart.X, arc_b.PointAtStart.Y, arc_b.PointAtStart.Z)) < 1e-9,
       "sweep2 start section does not span the two rail starts")
 
-# 4. unbuilt options refuse by name.
-for kw in ("maintain_height", "closed"):
-    raised = False
-    msg = ""
-    try:
-        sweep.sweep2(ra, rb, sect, **{kw: True})
-    except ValueError as e:
-        raised = True
-        msg = str(e)
-    check(raised and kw.split("_")[0] in msg,
-          f"sweep2 {kw}=True must refuse by name (raised={raised}, msg={msg!r})")
+# 4. Sweep2 MaintainHeight=True scales width only while preserving height;
+#    ClosedSweep=True refuses open rails and succeeds on closed rails.
+ra_div = _line((0, 0, 0), (10, 0, 0))
+rb_div = _line((0, 4, 0), (10, 8, 0))   # span doubles from 4 -> 8
+arch = r3.NurbsCurve.CreateControlPointCurve(
+    [r3.Point3d(0, 0, 0), r3.Point3d(0, 2, 3), r3.Point3d(0, 4, 0)], 2)
+mh_secs = sweep.sweep2_sections(ra_div, rb_div, arch, stations=5, maintain_height=True)
+un_secs = sweep.sweep2_sections(ra_div, rb_div, arch, stations=5, maintain_height=False)
+mh_end_bb = mh_secs[-1].GetBoundingBox()
+un_end_bb = un_secs[-1].GetBoundingBox()
+mh_start_bb = mh_secs[0].GetBoundingBox()
+check(abs((mh_end_bb.Max.Y - mh_end_bb.Min.Y) - 8.0) < 1e-6,
+      f"MaintainHeight end width should double to 8, got {mh_end_bb.Max.Y - mh_end_bb.Min.Y}")
+check(abs((mh_end_bb.Max.Z - mh_end_bb.Min.Z) - (mh_start_bb.Max.Z - mh_start_bb.Min.Z)) < 1e-6,
+      f"MaintainHeight end height must stay constant ({mh_start_bb.Max.Z} vs {mh_end_bb.Max.Z})")
+check(un_end_bb.Max.Z > mh_end_bb.Max.Z * 1.5,
+      f"default Sweep2 must scale height with width ({un_end_bb.Max.Z} vs {mh_end_bb.Max.Z})")
+s2_mh = sweep.sweep2(ra_div, rb_div, arch, maintain_height=True)
+check(s2_mh is not None and len(s2_mh.Faces) == 1 and s2_mh.IsValid,
+      f"MaintainHeight sweep2 must produce a valid exact Brep, got {s2_mh}")
+
+# ClosedSweep on open rails must refuse by name.
+raised = False
+msg = ""
+try:
+    sweep.sweep2(ra, rb, sect, closed=True)
+except ValueError as e:
+    raised = True
+    msg = str(e)
+check(raised and "ClosedSweep" in msg,
+      f"sweep2 closed=True on open rails must refuse by name (raised={raised}, msg={msg!r})")
+
+# ClosedSweep on closed concentric circles succeeds with zero seam gap.
+c_in = r3.Circle(r3.Point3d(0, 0, 0), 4.0).ToNurbsCurve()
+c_out = r3.Circle(r3.Point3d(0, 0, 0), 6.0).ToNurbsCurve()
+c_sec = _line((4, 0, 0), (6, 0, 0))
+c2_secs = sweep.sweep2_sections(c_in, c_out, c_sec, stations=17, closed=True)
+c2_seam = math.dist(_vec(c2_secs[0].PointAtStart), _vec(c2_secs[-1].PointAtStart))
+check(c2_seam < 1e-6, f"closed sweep2 seam gap {c2_seam:.2e}")
+s2_closed = sweep.sweep2(c_in, c_out, c_sec, closed=True)
+check(s2_closed is not None and len(s2_closed.Faces) == 1 and s2_closed.IsValid,
+      f"closed sweep2 must produce a valid exact Brep, got {s2_closed}")
 
 # 5. a section whose endpoints coincide cannot span two rails -> refused by name.
 raised = False
