@@ -84,16 +84,16 @@ class Ctx:
         if not self.undo.can_undo:
             return None
         name = self.undo.undo_name
-        snap = self.undo.undo(self.model.snapshot())
-        self.model.restore(snap)
+        record = self.undo.undo(self.model.snapshot())
+        self.model.restore(record.before)
         return name
 
     def redo_last(self):
         if not self.undo.can_redo:
             return None
         name = self.undo.redo_name
-        snap = self.undo.redo(self.model.snapshot())
-        self.model.restore(snap)
+        record = self.undo.redo(self.model.snapshot())
+        self.model.restore(record.after)
         return name
 
     def active_cplane(self):
@@ -323,7 +323,7 @@ try:
 
     # 2. Non-curve object (Brep box)
     ctx_r2 = Ctx()
-    box = r3.Brep.CreateFromBox(r3.BoundingBox(r3.Point3d(0, 0, 0), r3.Point3d(2, 2, 2)))
+    box = r3.Brep.CreateFromBox(r3.Box(r3.BoundingBox(r3.Point3d(0, 0, 0), r3.Point3d(2, 2, 2))))
     ctx_r2.add_geometry(box, "SolidBox")
     ctx_r2.undo.clear()
     _, p_r2, m_r2, d_r2 = run_around_curve(ctx_r2, ["AroundCurve", "SolidBox_1"])
