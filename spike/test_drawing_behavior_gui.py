@@ -61,7 +61,7 @@ def launch():
     occt_libs = runtime.parent/'5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs'
     if occt_libs.is_dir():
         env['LD_LIBRARY_PATH'] = str(occt_libs)
-    watched = [ROOT/p for p in SOURCES] + [Path(v) for v in native.values() if v]
+    watched = [ROOT/p for p in SOURCES] + [Path(v) for k, v in native.items() if v and k != 'LD_LIBRARY_PATH']  # that row is a DSO directory
     initial = {str(p): digest(p) for p in watched}
     locks = []
     try:

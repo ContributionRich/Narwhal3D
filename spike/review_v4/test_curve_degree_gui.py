@@ -54,7 +54,7 @@ def launch():
     watched += [ROOT / 'narwhal3d' / name for name in (
         'ui.py', 'state.py', 'commands.py', 'bridge.py', 'model.py', 'preview.py',
         'ai_evidence.py', 'ai_assistant.py', 'ai_presentation.py')]
-    watched += [Path(value) for value in native.values() if value]
+    watched += [Path(value) for key, value in native.items() if value and key != 'LD_LIBRARY_PATH']  # a DSO directory
     locks = []
     try:
         deadline = time.monotonic() + 90
