@@ -7,8 +7,10 @@ set -euo pipefail
 # never inherit the mode.
 GATE_MODE="${NARWHAL_GATE_MODE-}" GATE_GROUP="${NARWHAL_GATE_GROUP-}"
 GATE_SCRATCH="${NARWHAL_GATE_SCRATCH-}" GATE_PLAN="${NARWHAL_GATE_PLAN-}" GATE_CURRENT=""
-GATE_LANES="${NARWHAL_GATE_LANES:-1}"
-unset NARWHAL_GATE_MODE NARWHAL_GATE_GROUP NARWHAL_GATE_SCRATCH NARWHAL_GATE_PLAN NARWHAL_GATE_LANES
+GATE_TMPDIR="${NARWHAL_GATE_TMPDIR-}"
+GATE_LANES="${NARWHAL_GATE_LANES:-1}" GATE_KEEP_GOING="${NARWHAL_GATE_KEEP_GOING:-0}"
+unset NARWHAL_GATE_MODE NARWHAL_GATE_GROUP NARWHAL_GATE_SCRATCH NARWHAL_GATE_PLAN NARWHAL_GATE_LANES NARWHAL_GATE_TMPDIR \
+    NARWHAL_GATE_KEEP_GOING
 case "$GATE_MODE" in
     "" | plan | exec) ;;
     *) echo "error: unknown gate mode: $GATE_MODE" >&2; exit 2 ;;
@@ -142,10 +144,14 @@ trap 'exit 143' TERM
 if [[ -z "${GATE_MODE:-}" ]]; then
 mkdir "$RUN_SCRATCH/tmp"
 export TMPDIR="$RUN_SCRATCH/tmp"
+elif [[ "$GATE_MODE" == exec ]]; then
+    # The runner's per-group directory: concurrent groups never share fixed tempfile
+    # names, and the path is no longer than the serial one (Unix socket paths).
+    [[ -d "$GATE_TMPDIR" ]] || { echo "error: gate group TMPDIR missing: $GATE_TMPDIR" >&2; exit 2; }
+    export TMPDIR="$GATE_TMPDIR"
 else
-    # Concurrent groups never share fixed tempfile names.
-    mkdir -p "$RUN_SCRATCH/lanes/${GATE_GROUP:-planner}/tmp"
-    export TMPDIR="$RUN_SCRATCH/lanes/${GATE_GROUP:-planner}/tmp"
+    mkdir -p "$RUN_SCRATCH/gp"
+    export TMPDIR="$RUN_SCRATCH/gp"
 fi
 # Host suites place same-filesystem scratch under the ignored repository tmp/.
 # Create it here: the geometry-core block that used to make it can be skipped.
@@ -166,12 +172,15 @@ export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}winemenubuilder.
 # (native runner; logs, PASS/FAIL/TIME lines and timing rows are emitted in this file's
 # order; the first failure starts nothing new). Its children start from the caller's
 # TMPDIR and environment. Unset or 1: the original single-process run below.
+# NARWHAL_GATE_KEEP_GOING=1 (diagnosis only, never a qualifying run) keeps starting
+# groups that do not wait on a failed one, to find every independent failure at once.
 if [[ -z "$GATE_MODE" && "$GATE_LANES" != 1 ]]; then
-    gate_status=0
+    gate_status=0 gate_flags=()
+    [[ "$GATE_KEEP_GOING" != 1 ]] || gate_flags+=(--keep-going)
     host_tmpdir env PYTHONPATH="$GATE_ENTRY_PYTHONPATH" LD_LIBRARY_PATH="$GATE_ENTRY_LD_LIBRARY_PATH" \
         WINEDLLOVERRIDES="$GATE_ENTRY_WINEDLLOVERRIDES" scripts/source_tools.sh gate-run \
         --script "$ROOT/run_tests.sh" --scratch "$RUN_SCRATCH" --timings "$TEST_TIMINGS_FILE" \
-        --lanes "$GATE_LANES" --history "${XDG_CACHE_HOME:-$HOME/.cache}/narwhal3d/gate-history.tsv" \
+        --lanes "$GATE_LANES" "${gate_flags[@]}" --history "${XDG_CACHE_HOME:-$HOME/.cache}/narwhal3d/gate-history.tsv" \
         || gate_status=$?
     if ((gate_status == 0)); then
         printf '\nAll public tests passed.\n'
@@ -375,10 +384,11 @@ run "Rust UI authored content and registry equivalence" cargo +1.95.0 test \
 run "Rust UI content producer mutations" cargo +1.95.0 test \
     --manifest-path native/ui_core/Cargo.toml --target-dir "$UI_CORE_TARGET" --locked --offline \
     --test content13_mutations -- --ignored --nocapture
-gate_group desktop --after ui-core,observer,adapter-build --uses heavy,gui
+gate_group desktop-startup --after ui-core,observer
 run "desktop native startup/preflight" "$PYTHON" -B spike/test_desktop_native_startup.py
 run "native admission and cache ownership" "$PYTHON" -B spike/test_native_admission_owned.py
 run "AI generic exit cleanup" "$PYTHON" -B spike/test_ai_v8_exit.py
+gate_group desktop --after ui-core,observer,adapter-build --uses heavy,gui
 run "Rust document-session integration" "$PYTHON" spike/test_document_session_integration.py --launch
 run "native Point command pilot (Blender host, one Undo record)" \
     "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_point_pilot.py

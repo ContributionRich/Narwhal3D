@@ -257,6 +257,15 @@ enum State {
     Done(i32),
 }
 
+/// A pending group that can never start: something it waits on failed.
+fn blocked(deps: &[Vec<usize>], states: &[State], i: usize) -> bool {
+    deps[i].iter().any(|&d| match states[d] {
+        State::Done(code) => code != 0,
+        State::Pending => blocked(deps, states, d),
+        State::Running => false,
+    })
+}
+
 /// Pick the next group to start, or None.
 fn pick(
     groups: &[Group],
@@ -288,12 +297,18 @@ struct Options {
     timings: PathBuf,
     lanes: usize,
     history: Option<PathBuf>,
+    keep_going: bool,
 }
 
 fn options(args: &[String]) -> Result<Options, String> {
     let mut map: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut keep_going = false;
     let mut it = args.iter();
     while let Some(key) = it.next() {
+        if key == "--keep-going" {
+            keep_going = true;
+            continue;
+        }
         let value = it.next().ok_or(format!("{key} needs a value"))?;
         match key.as_str() {
             "--script" | "--scratch" | "--timings" | "--lanes" | "--history" => {
@@ -323,6 +338,7 @@ fn options(args: &[String]) -> Result<Options, String> {
         timings: need("--timings")?,
         lanes,
         history: map.get("--history").map(PathBuf::from),
+        keep_going,
     })
 }
 
@@ -383,6 +399,10 @@ fn plan(o: &Options, work: &Path) -> Result<Vec<Group>, String> {
 }
 
 /// Entry point; returns the process exit code.
+///
+/// `--keep-going` (diagnostic only) keeps starting groups whose dependencies all
+/// passed after a failure, to surface every independent failure in one run; the exit
+/// status is still the earliest failure's.
 pub fn main(args: &[String]) -> i32 {
     match drive(args) {
         Ok(code) => code,
@@ -429,15 +449,20 @@ fn drive(args: &[String]) -> Result<i32, String> {
         )
     };
     loop {
-        while failure.is_none() {
+        while failure.is_none() || o.keep_going {
             let Some(i) = pick(&groups, &deps, &prio, &states, o.lanes) else {
                 break;
             };
             let (log, tsv) = paths(i);
+            // A private TMPDIR no longer than the serial `$RUN_SCRATCH/tmp`: suites bind
+            // Unix sockets under it (SUN_LEN) and must not share fixed tempfile names.
+            let tmp = o.scratch.join(format!("g{i:02}"));
+            fs::create_dir(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
             let env = [
                 ("NARWHAL_GATE_MODE", "exec".to_string()),
                 ("NARWHAL_GATE_GROUP", groups[i].name.clone()),
                 ("NARWHAL_GATE_SCRATCH", o.scratch.display().to_string()),
+                ("NARWHAL_GATE_TMPDIR", tmp.display().to_string()),
                 ("NARWHAL_TEST_TIMINGS_FILE", tsv.display().to_string()),
             ];
             let child = spawn(&o.script, &env, &log)?;
@@ -507,7 +532,11 @@ fn drive(args: &[String]) -> Result<i32, String> {
                     all_rows.push_str(&rows);
                     emitted += 1;
                 }
-                State::Pending if failure.is_some() => emitted += 1,
+                State::Pending
+                    if failure.is_some() && (!o.keep_going || blocked(&deps, &states, emitted)) =>
+                {
+                    emitted += 1
+                }
                 _ => break,
             }
         }

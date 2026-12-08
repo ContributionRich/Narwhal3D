@@ -24,7 +24,12 @@ fn producer() -> String {
     let start = source.find("TEST_TIMINGS_FILE=").expect("timing producer");
     let function = source[start..].find("\nrun() {\n").expect("run function") + start;
     let end = source[function + 1..].find("\n}\n").expect("run end") + function + 4;
-    format!("{modes}{}", &source[start..end])
+    let scratch = between(
+        &source,
+        "# One per-run scratch root",
+        "winemenubuilder.exe=d\"\n",
+    );
+    format!("{modes}{}{scratch}", &source[start..end])
 }
 
 struct Scratch(PathBuf);
@@ -56,8 +61,9 @@ fn gate(suites: &str, lanes: usize) -> (Output, String, PathBuf, Scratch) {
     fs::write(
         &script,
         format!(
-            "set -euo pipefail\nexport E={}\n{}\n{suites}\n",
+            "set -euo pipefail\nexport E={}\nROOT={}\n{}\n{suites}\n",
             effects.display(),
+            s.0.display(),
             producer()
         ),
     )
@@ -387,4 +393,86 @@ fn the_real_file_declares_a_closed_group_graph_and_serializes_lock_holders() {
             "survived: {old}"
         );
     }
+}
+
+#[test]
+fn each_group_gets_a_private_tmpdir_no_longer_than_the_serial_one() {
+    let (out, _, effects, s) = gate(
+        r#"
+gate_group first
+run "first" bash -c 'printf "%s\n" "$TMPDIR" >> "$E"; [[ -d "$TMPDIR" ]]'
+gate_group second
+run "second" bash -c 'printf "%s\n" "$TMPDIR" >> "$E"; [[ -d "$TMPDIR" ]]'
+"#,
+        2,
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let serial = s.0.join("scratch").join("tmp").display().to_string();
+    let dirs: Vec<String> = read(&effects).lines().map(str::to_owned).collect();
+    assert_eq!(dirs.len(), 2);
+    assert_ne!(dirs[0], dirs[1]);
+    for d in &dirs {
+        assert!(
+            d.starts_with(&s.0.join("scratch").display().to_string()),
+            "{d}"
+        );
+        assert!(d.len() <= serial.len(), "{d} longer than {serial}");
+    }
+}
+
+#[test]
+fn keep_going_runs_every_group_not_waiting_on_a_failure() {
+    let s = Scratch::new();
+    let script = s.0.join("run_tests.sh");
+    let scratch = s.0.join("scratch");
+    fs::create_dir_all(&scratch).unwrap();
+    let effects = s.0.join("effects");
+    fs::write(
+        &script,
+        format!(
+            "set -euo pipefail\nexport E={}\nROOT={}\n{}\n{}\n",
+            effects.display(),
+            s.0.display(),
+            producer(),
+            r#"
+gate_group broken
+run "broken" bash -c 'exit 4'
+gate_group after-broken --after broken
+run "after broken" bash -c 'echo after-broken >> "$E"'
+gate_group independent
+run "independent" bash -c 'sleep 1; echo independent >> "$E"'
+gate_group after-independent --after independent
+run "after independent" bash -c 'echo after-independent >> "$E"'
+"#
+        ),
+    )
+    .unwrap();
+    let timings = s.0.join("timings.tsv");
+    fs::write(&timings, "suite\tstatus\telapsed_seconds\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_narwhal-source-tools"))
+        .args(["gate-run", "--keep-going", "--script"])
+        .arg(&script)
+        .arg("--scratch")
+        .arg(&scratch)
+        .arg("--timings")
+        .arg(&timings)
+        .args(["--lanes", "1"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(4));
+    assert_eq!(read(&effects), "independent\nafter-independent\n");
+    assert_eq!(
+        labels(&fs::read_to_string(&timings).unwrap()),
+        [
+            ("broken", "4"),
+            ("independent", "0"),
+            ("after independent", "0")
+        ]
+        .map(|(a, b)| (a.to_owned(), b.to_owned()))
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("after-broken"));
 }
