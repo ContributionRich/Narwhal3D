@@ -1254,6 +1254,22 @@ check(done and rec is not None and rec.get("remove") == [top_id] and top_id != b
       and ctx.geom_by_name("B") is None,
       f"...and Enter shells with the TOP face removed, not the bottom ({msg!r}, "
       f"{rec and rec.get('remove')}, top {top_id}, bottom {bottom_id})")
+# EditThickness (#54): replay the durable shell recipe with a new wall thickness; refuse
+# non-shelled solids by name with no document change.
+c_ed, msg_ed, done_ed = drive("shell", ["EditThickness", "0.5"], ctx, select=["Shell"])
+ed_out = ctx.added[-1] if ctx.added else None
+ed_rec = kernel.recipe_of(ed_out) if ed_out is not None else None
+ed_m = kernel.master_of(ed_out) if ed_out is not None else None
+check(done_ed and ed_rec is not None and ed_rec.get("kind") == "shell"
+      and ed_rec.get("remove") == [top_id] and abs(ed_rec.get("thickness", 0.0) - 0.5) < 1e-9
+      and ed_m is not None and abs(ob.volume(ed_m) - (48.0 - 3.0 * 3.0 * 2.5)) < 1e-6,
+      f"Shell EditThickness: replays durable shell recipe to t=0.5 ({msg_ed!r}, "
+      f"vol={ed_m and ob.volume(ed_m)})")
+n_before_refuse = len(ctx.added)
+c_ns, msg_ns, done_ns = drive("shell", ["EditThickness", "0.5"], ctx, select=["Other"])
+check(done_ns and "not created by Shell" in msg_ns and len(ctx.added) == n_before_refuse
+      and ctx.geom_by_name("Other") is not None,
+      f"Shell EditThickness refuses a non-shelled solid without changing the document ({msg_ns!r})")
 ctx = Ctx(TOP)
 ctx.add(bridge.make_box((0, 0, 0), (4, 4, 0), 3), "B")
 c, msg, done = drive("shell", [], ctx, select=["B"])

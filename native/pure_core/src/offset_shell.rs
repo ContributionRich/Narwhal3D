@@ -1,0 +1,596 @@
+//! SPDX-License-Identifier: GPL-3.0-or-later
+//!
+//! Pure-Rust validation and signed-distance helpers for `OffsetSrf ThroughPoint`
+//! and `Shell EditThickness`.
+//!
+//! Python owns only host geometry queries (`rhino3dm.NurbsSurface` closest-point
+//! and normal evaluation, OCCT `from_recipe` replay) and command/Undo
+//! orchestration. Signed normal projection, tolerance refusal, thickness
+//! validation, and shell-recipe editability normalization live here.
+
+use crate::{checked_slice, raw_span_is_valid};
+use std::mem::size_of;
+
+const OK: i32 = 0;
+const ERR_SHORT_BUFFER: i32 = 1;
+const ERR_ZERO_DISTANCE: i32 = 2;
+const ERR_NOT_SHELL: i32 = 2;
+const ERR_INVALID_RECIPE: i32 = 3;
+const ERR_INVALID_THICKNESS: i32 = 4;
+const ERR_INVALID: i32 = -1;
+const ERR_DEGENERATE_NORMAL: i32 = -2;
+
+/// Minimum acceptable surface-normal length before refusing as degenerate.
+/// OURS: Matches the 1e-12 normalization floor used across Narwhal 3D geometry helpers.
+pub const NORMAL_LEN_FLOOR: f64 = 1e-12;
+
+/// OURS: Conservative admission cap for removed-face index arrays in a shell recipe.
+pub const MAX_REMOVE_FACES: usize = 65_536;
+
+/// Errors returned by [`through_point_distance`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThroughPointError {
+    InvalidInput,
+    DegenerateNormal,
+    ZeroDistance,
+}
+
+/// Errors returned by [`validate_shell_thickness`] and [`validate_shell_edit`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellEditError {
+    InvalidInput,
+    NotShell,
+    InvalidRecipe,
+    InvalidThickness,
+}
+
+fn ranges_overlap<T, U>(a: *const T, a_len: usize, b: *const U, b_len: usize) -> bool {
+    if a_len == 0 || b_len == 0 {
+        return false;
+    }
+    let Some(a_bytes) = a_len.checked_mul(size_of::<T>()) else {
+        return true;
+    };
+    let Some(b_bytes) = b_len.checked_mul(size_of::<U>()) else {
+        return true;
+    };
+    let a0 = a as usize;
+    let b0 = b as usize;
+    let (Some(a1), Some(b1)) = (a0.checked_add(a_bytes), b0.checked_add(b_bytes)) else {
+        return true;
+    };
+    a0 < b1 && b0 < a1
+}
+
+/// Compute the signed offset distance from `foot` to `point` along the unit
+/// direction of `normal`, refusing degenerate normals and distances within
+/// `tolerance`.
+///
+/// The sign follows `normal` (positive on the `normal` side, negative on the
+/// opposite side). Using the projection `(point - foot) . unit(normal)` rather
+/// than Euclidean distance handles points whose closest foot lies on a surface
+/// boundary edge.
+pub fn through_point_distance(
+    point: [f64; 3],
+    foot: [f64; 3],
+    normal: [f64; 3],
+    tolerance: f64,
+) -> Result<f64, ThroughPointError> {
+    if !tolerance.is_finite() || tolerance < 0.0 {
+        return Err(ThroughPointError::InvalidInput);
+    }
+    if !point.iter().all(|v| v.is_finite())
+        || !foot.iter().all(|v| v.is_finite())
+        || !normal.iter().all(|v| v.is_finite())
+    {
+        return Err(ThroughPointError::InvalidInput);
+    }
+    let nx = normal[0];
+    let ny = normal[1];
+    let nz = normal[2];
+    // Scale-safe Euclidean norm so large/small normals do not overflow/underflow.
+    let max_n = nx.abs().max(ny.abs()).max(nz.abs());
+    if max_n == 0.0 {
+        return Err(ThroughPointError::DegenerateNormal);
+    }
+    let sx = nx / max_n;
+    let sy = ny / max_n;
+    let sz = nz / max_n;
+    let n_len = max_n * (sx * sx + sy * sy + sz * sz).sqrt();
+    if !n_len.is_finite() || n_len <= NORMAL_LEN_FLOOR {
+        return Err(ThroughPointError::DegenerateNormal);
+    }
+    let ux = nx / n_len;
+    let uy = ny / n_len;
+    let uz = nz / n_len;
+
+    let dx = point[0] - foot[0];
+    let dy = point[1] - foot[1];
+    let dz = point[2] - foot[2];
+    let dist = dx * ux + dy * uy + dz * uz;
+    if !dist.is_finite() {
+        return Err(ThroughPointError::InvalidInput);
+    }
+    if dist.abs() <= tolerance {
+        return Err(ThroughPointError::ZeroDistance);
+    }
+    Ok(dist)
+}
+
+/// Validate a shell wall thickness: must be finite, strictly positive, and
+/// strictly greater than `tolerance` (which must be finite and `>= 0.0`).
+pub fn validate_shell_thickness(thickness: f64, tolerance: f64) -> Result<f64, ShellEditError> {
+    if !tolerance.is_finite() || tolerance < 0.0 {
+        return Err(ShellEditError::InvalidInput);
+    }
+    if !thickness.is_finite() || thickness <= 0.0 || thickness <= tolerance {
+        return Err(ShellEditError::InvalidThickness);
+    }
+    Ok(thickness)
+}
+
+/// Validate and normalize parameters for `Shell EditThickness`.
+///
+/// OURS: Editing a shell replays its durable `"shell"` recipe with the new
+/// thickness. The removed-face indices are validated as 1-based positive `u32`
+/// values, deduplicated, and returned in ascending order so recipe replay is
+/// deterministic.
+pub fn validate_shell_edit(
+    is_shell_recipe: bool,
+    has_base_recipe: bool,
+    remove_faces: &[i64],
+    old_thickness: f64,
+    new_thickness: f64,
+) -> Result<(Vec<u32>, f64), ShellEditError> {
+    if remove_faces.len() > MAX_REMOVE_FACES {
+        return Err(ShellEditError::InvalidInput);
+    }
+    if !is_shell_recipe {
+        return Err(ShellEditError::NotShell);
+    }
+    if !has_base_recipe || remove_faces.is_empty() {
+        return Err(ShellEditError::InvalidRecipe);
+    }
+    if !old_thickness.is_finite() || old_thickness <= 0.0 {
+        return Err(ShellEditError::InvalidRecipe);
+    }
+    if !new_thickness.is_finite() || new_thickness <= 0.0 {
+        return Err(ShellEditError::InvalidThickness);
+    }
+    let mut normalized = Vec::with_capacity(remove_faces.len());
+    for &raw in remove_faces {
+        if raw <= 0 {
+            return Err(ShellEditError::InvalidRecipe);
+        }
+        let Ok(face_id) = u32::try_from(raw) else {
+            return Err(ShellEditError::InvalidRecipe);
+        };
+        normalized.push(face_id);
+    }
+    normalized.sort_unstable();
+    normalized.dedup();
+    Ok((normalized, new_thickness))
+}
+
+/// Compute signed through-point offset distance across the C ABI boundary.
+///
+/// Returns:
+/// - `0`: success; `*out_distance` receives the signed distance.
+/// - `2`: point lies on the surface (`|distance| <= tolerance`); `out_distance` untouched.
+/// - `-2`: degenerate/zero surface normal; `out_distance` untouched.
+/// - `-1`: null/misaligned/overlapping pointers or non-finite inputs; `out_distance` untouched.
+///
+/// # Safety
+/// `point`, `foot`, and `normal` must each reference 3 initialized `f64` values,
+/// and `out_distance` must reference 1 writable `f64` disjoint from all inputs.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_through_point_distance_v1(
+    point: *const f64,
+    foot: *const f64,
+    normal: *const f64,
+    tolerance: f64,
+    out_distance: *mut f64,
+) -> i32 {
+    if out_distance.is_null() || !raw_span_is_valid(out_distance.cast_const(), 1) {
+        return ERR_INVALID;
+    }
+    let Some(pt) = (unsafe { checked_slice(point, 3) }) else {
+        return ERR_INVALID;
+    };
+    let Some(ft) = (unsafe { checked_slice(foot, 3) }) else {
+        return ERR_INVALID;
+    };
+    let Some(nm) = (unsafe { checked_slice(normal, 3) }) else {
+        return ERR_INVALID;
+    };
+    if ranges_overlap(point, 3, out_distance.cast_const(), 1)
+        || ranges_overlap(foot, 3, out_distance.cast_const(), 1)
+        || ranges_overlap(normal, 3, out_distance.cast_const(), 1)
+    {
+        return ERR_INVALID;
+    }
+    match through_point_distance(
+        [pt[0], pt[1], pt[2]],
+        [ft[0], ft[1], ft[2]],
+        [nm[0], nm[1], nm[2]],
+        tolerance,
+    ) {
+        Ok(dist) => {
+            unsafe {
+                out_distance.write(dist);
+            }
+            OK
+        }
+        Err(ThroughPointError::ZeroDistance) => ERR_ZERO_DISTANCE,
+        Err(ThroughPointError::DegenerateNormal) => ERR_DEGENERATE_NORMAL,
+        Err(ThroughPointError::InvalidInput) => ERR_INVALID,
+    }
+}
+
+/// Validate a shell thickness across the C ABI boundary.
+///
+/// Returns:
+/// - `0`: success; `*out_thickness` receives the validated thickness.
+/// - `4`: non-positive, non-finite, or `<= tolerance` thickness; `out_thickness` untouched.
+/// - `-1`: null/misaligned output pointer or invalid tolerance; `out_thickness` untouched.
+///
+/// # Safety
+/// `out_thickness` must reference 1 writable `f64`.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_validate_shell_thickness_v1(
+    thickness: f64,
+    tolerance: f64,
+    out_thickness: *mut f64,
+) -> i32 {
+    if out_thickness.is_null() || !raw_span_is_valid(out_thickness.cast_const(), 1) {
+        return ERR_INVALID;
+    }
+    match validate_shell_thickness(thickness, tolerance) {
+        Ok(valid) => {
+            unsafe {
+                out_thickness.write(valid);
+            }
+            OK
+        }
+        Err(ShellEditError::InvalidThickness) => ERR_INVALID_THICKNESS,
+        Err(_) => ERR_INVALID,
+    }
+}
+
+/// Validate and normalize a `Shell EditThickness` request across the C ABI boundary.
+///
+/// Returns:
+/// - `0`: success; `*out_len` holds the deduplicated face count,
+///   `out_remove[..*out_len]` holds the sorted 1-based face indices, and
+///   `*out_thickness` holds the validated new thickness.
+/// - `1`: `out_capacity` is smaller than the required count; `*out_len` receives
+///   the required count, and `out_remove` / `out_thickness` are not written.
+/// - `2`: object is not a shell (`is_shell_recipe == 0`); nothing written.
+/// - `3`: shell recipe is incomplete or malformed; nothing written.
+/// - `4`: `new_thickness` is non-positive or non-finite; nothing written.
+/// - `-1`: null/misaligned/overlapping pointers or admission cap exceeded; nothing written.
+///
+/// # Safety
+/// For non-empty spans, `remove_faces` must reference `remove_len` initialized
+/// `i64` values, `out_remove` must reference `out_capacity` writable `u32` slots,
+/// `out_len` must reference 1 writable `usize`, and `out_thickness` must reference
+/// 1 writable `f64`. All output buffers must be disjoint from each other and from
+/// `remove_faces`.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_pure_core_validate_shell_edit_v1(
+    is_shell_recipe: u8,
+    has_base_recipe: u8,
+    remove_faces: *const i64,
+    remove_len: usize,
+    old_thickness: f64,
+    new_thickness: f64,
+    out_remove: *mut u32,
+    out_capacity: usize,
+    out_len: *mut usize,
+    out_thickness: *mut f64,
+) -> i32 {
+    if remove_len > MAX_REMOVE_FACES || out_capacity > MAX_REMOVE_FACES {
+        return ERR_INVALID;
+    }
+    if out_len.is_null() || !raw_span_is_valid(out_len.cast_const(), 1) {
+        return ERR_INVALID;
+    }
+    if out_thickness.is_null() || !raw_span_is_valid(out_thickness.cast_const(), 1) {
+        return ERR_INVALID;
+    }
+    let Some(faces_slice) = (unsafe { checked_slice(remove_faces, remove_len) }) else {
+        return ERR_INVALID;
+    };
+    if !raw_span_is_valid(out_remove.cast_const(), out_capacity) {
+        return ERR_INVALID;
+    }
+    if ranges_overlap(
+        remove_faces,
+        remove_len,
+        out_remove.cast_const(),
+        out_capacity,
+    ) || ranges_overlap(remove_faces, remove_len, out_len.cast_const(), 1)
+        || ranges_overlap(remove_faces, remove_len, out_thickness.cast_const(), 1)
+        || ranges_overlap(
+            out_remove.cast_const(),
+            out_capacity,
+            out_len.cast_const(),
+            1,
+        )
+        || ranges_overlap(
+            out_remove.cast_const(),
+            out_capacity,
+            out_thickness.cast_const(),
+            1,
+        )
+        || ranges_overlap(out_len.cast_const(), 1, out_thickness.cast_const(), 1)
+    {
+        return ERR_INVALID;
+    }
+
+    let (normalized, valid_t) = match validate_shell_edit(
+        is_shell_recipe != 0,
+        has_base_recipe != 0,
+        faces_slice,
+        old_thickness,
+        new_thickness,
+    ) {
+        Ok(pair) => pair,
+        Err(ShellEditError::NotShell) => return ERR_NOT_SHELL,
+        Err(ShellEditError::InvalidRecipe) => return ERR_INVALID_RECIPE,
+        Err(ShellEditError::InvalidThickness) => return ERR_INVALID_THICKNESS,
+        Err(ShellEditError::InvalidInput) => return ERR_INVALID,
+    };
+
+    let needed = normalized.len();
+    unsafe {
+        out_len.write(needed);
+    }
+    if out_capacity < needed {
+        return ERR_SHORT_BUFFER;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(normalized.as_ptr(), out_remove, needed);
+        out_thickness.write(valid_t);
+    }
+    OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn through_point_signed_projection_handles_positive_negative_and_off_edge() {
+        // Point directly above XY plane at z=3 -> +3
+        let d_pos = through_point_distance([1.0, 1.0, 3.0], [1.0, 1.0, 0.0], [0.0, 0.0, 5.0], 1e-6)
+            .expect("positive normal side");
+        assert!((d_pos - 3.0).abs() < 1e-12);
+
+        // Point beyond surface edge at (9, 9, -1.5) with foot on corner (4, 4, 0):
+        // signed normal projection is -1.5, NOT Euclidean distance (~7.23).
+        let d_neg =
+            through_point_distance([9.0, 9.0, -1.5], [4.0, 4.0, 0.0], [0.0, 0.0, 1.0], 1e-6)
+                .expect("negative normal side off-edge");
+        assert!((d_neg - (-1.5)).abs() < 1e-12);
+
+        // Oblique unnormalized normal (1, 1, 0) -> unit (1/sqrt(2), 1/sqrt(2), 0)
+        let d_obl =
+            through_point_distance([3.0, 3.0, 7.0], [1.0, 1.0, 0.0], [10.0, 10.0, 0.0], 1e-6)
+                .expect("oblique normal");
+        let expected = 2.0 * 2.0_f64.sqrt();
+        assert!((d_obl - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn through_point_rejects_on_surface_degenerate_normal_and_non_finite() {
+        assert_eq!(
+            through_point_distance([2.0, 2.0, 0.0], [2.0, 2.0, 0.0], [0.0, 0.0, 1.0], 1e-6),
+            Err(ThroughPointError::ZeroDistance)
+        );
+        assert_eq!(
+            through_point_distance([2.0, 2.0, 5e-7], [2.0, 2.0, 0.0], [0.0, 0.0, 1.0], 1e-6),
+            Err(ThroughPointError::ZeroDistance)
+        );
+        assert_eq!(
+            through_point_distance([2.0, 2.0, 3.0], [2.0, 2.0, 0.0], [0.0, 0.0, 0.0], 1e-6),
+            Err(ThroughPointError::DegenerateNormal)
+        );
+        assert_eq!(
+            through_point_distance([2.0, 2.0, 3.0], [2.0, 2.0, 0.0], [0.0, 0.0, 1e-15], 1e-6),
+            Err(ThroughPointError::DegenerateNormal)
+        );
+        assert_eq!(
+            through_point_distance([f64::NAN, 0.0, 1.0], [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 1e-6),
+            Err(ThroughPointError::InvalidInput)
+        );
+        assert_eq!(
+            through_point_distance([0.0, 0.0, 1.0], [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], -1e-6),
+            Err(ThroughPointError::InvalidInput)
+        );
+    }
+
+    #[test]
+    fn shell_thickness_and_edit_validation_rules() {
+        assert_eq!(validate_shell_thickness(1.5, 0.0), Ok(1.5));
+        assert_eq!(
+            validate_shell_thickness(0.0, 0.0),
+            Err(ShellEditError::InvalidThickness)
+        );
+        assert_eq!(
+            validate_shell_thickness(-0.5, 0.0),
+            Err(ShellEditError::InvalidThickness)
+        );
+        assert_eq!(
+            validate_shell_thickness(f64::INFINITY, 0.0),
+            Err(ShellEditError::InvalidThickness)
+        );
+        assert_eq!(
+            validate_shell_thickness(1e-7, 1e-6),
+            Err(ShellEditError::InvalidThickness)
+        );
+        assert_eq!(
+            validate_shell_thickness(1.0, -1e-6),
+            Err(ShellEditError::InvalidInput)
+        );
+
+        let (faces, t) =
+            validate_shell_edit(true, true, &[6, 2, 6, 1], 1.0, 2.5).expect("valid shell edit");
+        assert_eq!(faces, vec![1, 2, 6]);
+        assert_eq!(t, 2.5);
+
+        assert_eq!(
+            validate_shell_edit(false, true, &[1], 1.0, 2.0),
+            Err(ShellEditError::NotShell)
+        );
+        assert_eq!(
+            validate_shell_edit(true, false, &[1], 1.0, 2.0),
+            Err(ShellEditError::InvalidRecipe)
+        );
+        assert_eq!(
+            validate_shell_edit(true, true, &[], 1.0, 2.0),
+            Err(ShellEditError::InvalidRecipe)
+        );
+        assert_eq!(
+            validate_shell_edit(true, true, &[0], 1.0, 2.0),
+            Err(ShellEditError::InvalidRecipe)
+        );
+        assert_eq!(
+            validate_shell_edit(true, true, &[-2], 1.0, 2.0),
+            Err(ShellEditError::InvalidRecipe)
+        );
+        assert_eq!(
+            validate_shell_edit(true, true, &[i64::from(u32::MAX) + 1], 1.0, 2.0),
+            Err(ShellEditError::InvalidRecipe)
+        );
+        assert_eq!(
+            validate_shell_edit(true, true, &[1], 0.0, 2.0),
+            Err(ShellEditError::InvalidRecipe)
+        );
+        assert_eq!(
+            validate_shell_edit(true, true, &[1], 1.0, 0.0),
+            Err(ShellEditError::InvalidThickness)
+        );
+        assert_eq!(
+            validate_shell_edit(true, true, &[1], 1.0, -3.0),
+            Err(ShellEditError::InvalidThickness)
+        );
+    }
+
+    #[test]
+    fn abi_contracts_preserve_sentinels_and_support_two_pass_short_buffer() {
+        let pt = [1.0, 2.0, 4.0];
+        let ft = [1.0, 2.0, 1.0];
+        let nm = [0.0, 0.0, 2.0];
+        let mut out_d = -999.0_f64;
+
+        let rc = unsafe {
+            narwhal_pure_core_through_point_distance_v1(
+                pt.as_ptr(),
+                ft.as_ptr(),
+                nm.as_ptr(),
+                1e-6,
+                &mut out_d,
+            )
+        };
+        assert_eq!(rc, OK);
+        assert!((out_d - 3.0).abs() < 1e-12);
+
+        // Zero distance leaves out_d untouched
+        let mut sentinel_d = -777.0_f64;
+        let rc_zero = unsafe {
+            narwhal_pure_core_through_point_distance_v1(
+                ft.as_ptr(),
+                ft.as_ptr(),
+                nm.as_ptr(),
+                1e-6,
+                &mut sentinel_d,
+            )
+        };
+        assert_eq!(rc_zero, ERR_ZERO_DISTANCE);
+        assert_eq!(sentinel_d, -777.0);
+
+        // Overlapping input & output rejected without write
+        let mut shared = [1.0, 2.0, 4.0];
+        let rc_ov = unsafe {
+            narwhal_pure_core_through_point_distance_v1(
+                shared.as_ptr(),
+                ft.as_ptr(),
+                nm.as_ptr(),
+                1e-6,
+                shared.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_ov, ERR_INVALID);
+        assert_eq!(shared, [1.0, 2.0, 4.0]);
+
+        // Two-pass short buffer on validate_shell_edit
+        let remove = [5_i64, 2, 5, 1];
+        let mut out_buf = [0xA5A5_5A5A_u32; 4];
+        let mut out_len = 0xDEAD_usize;
+        let mut out_t = -555.0_f64;
+
+        let rc_short = unsafe {
+            narwhal_pure_core_validate_shell_edit_v1(
+                1,
+                1,
+                remove.as_ptr(),
+                remove.len(),
+                1.0,
+                2.25,
+                out_buf.as_mut_ptr(),
+                2,
+                &mut out_len,
+                &mut out_t,
+            )
+        };
+        assert_eq!(rc_short, ERR_SHORT_BUFFER);
+        assert_eq!(out_len, 3);
+        assert_eq!(out_buf, [0xA5A5_5A5A; 4]);
+        assert_eq!(out_t, -555.0);
+
+        // Sufficient buffer succeeds and leaves trailing slot untouched
+        let rc_ok = unsafe {
+            narwhal_pure_core_validate_shell_edit_v1(
+                1,
+                1,
+                remove.as_ptr(),
+                remove.len(),
+                1.0,
+                2.25,
+                out_buf.as_mut_ptr(),
+                4,
+                &mut out_len,
+                &mut out_t,
+            )
+        };
+        assert_eq!(rc_ok, OK);
+        assert_eq!(out_len, 3);
+        assert_eq!(out_buf, [1, 2, 5, 0xA5A5_5A5A]);
+        assert_eq!(out_t, 2.25);
+
+        // Non-shell refusal writes nothing
+        let mut buf2 = [0xA5A5_5A5A_u32; 2];
+        let mut len2 = 99_usize;
+        let mut t2 = -123.0_f64;
+        let rc_ns = unsafe {
+            narwhal_pure_core_validate_shell_edit_v1(
+                0,
+                1,
+                remove.as_ptr(),
+                remove.len(),
+                1.0,
+                2.25,
+                buf2.as_mut_ptr(),
+                2,
+                &mut len2,
+                &mut t2,
+            )
+        };
+        assert_eq!(rc_ns, ERR_NOT_SHELL);
+        assert_eq!(len2, 99);
+        assert_eq!(buf2, [0xA5A5_5A5A; 2]);
+        assert_eq!(t2, -123.0);
+    }
+}
