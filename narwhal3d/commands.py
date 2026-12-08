@@ -20887,7 +20887,9 @@ class CPlaneCmd(Command):
                 and self.step_index == 0
                 and self.pending_option is None):
             stripped = (text or "").strip()
-            if stripped and ctx.geom_by_name(stripped) is not None:
+            exact_opts = {o.name.lower() for o in self.options}
+            head = stripped.split("=", 1)[0].strip().lower()
+            if stripped and head not in exact_opts and ctx.geom_by_name(stripped) is not None:
                 return self._feed_objects_step(stripped, ctx)
         return super()._feed(text, ctx)
 
@@ -21003,15 +21005,9 @@ class CPlaneCmd(Command):
             t = cp.t
         return self._xyz3(geom.PointAt(t)), self._xyz3(geom.TangentAt(t))
 
-    def _surface_point_derivs_normal(self, geom, pick, tol):
-        from . import kernel, nearest
-
-        master = kernel.master_of(geom)
-        if master is not None:
-            occt = bridge._occt()
-            if occt is None:
-                raise ValueError("exact master surface evaluation requires the OCCT kernel")
-            return occt.nearest_face_frame(master, pick)
+    @staticmethod
+    def _reject_triangulated_proxy(geom):
+        from . import kernel
 
         doc_form = (
             geom.GetUserString(kernel.DOCUMENT_FORM_KEY)
@@ -21025,11 +21021,43 @@ class CPlaneCmd(Command):
         ):
             raise ValueError("surface is a triangulated proxy without an exact master")
 
+    @staticmethod
+    def _is_trimmed_brep(geom):
+        if getattr(geom, "IsSurface", None) is False:
+            return True
+        for face in getattr(geom, "Faces", ()):
+            loops = getattr(face, "Loops", None)
+            if loops is not None and len(loops) > 1:
+                return True
+        return False
+
+    def _surface_point_derivs_normal(self, geom, pick, tol):
+        from . import kernel, nearest
+
+        master = kernel.master_of(geom)
+        if master is not None:
+            occt = bridge._occt()
+            if occt is None:
+                raise ValueError("exact master surface evaluation requires the OCCT kernel")
+            return occt.nearest_face_frame(master, pick)
+
+        self._reject_triangulated_proxy(geom)
+
         candidates = []
         if hasattr(geom, "Faces"):
             faces = list(geom.Faces)
             if not faces:
                 return None
+            if self._is_trimmed_brep(geom):
+                occt = bridge._occt()
+                if (
+                    occt is not None
+                    and callable(getattr(bridge, "brep_data", None))
+                    and callable(getattr(occt, "shape_from_brep_data", None))
+                ):
+                    shape = occt.shape_from_brep_data(bridge.brep_data(geom))
+                    return occt.nearest_face_frame(shape, pick)
+                raise ValueError("trimmed Brep face evaluation requires the OCCT kernel")
             for face in faces:
                 srf = face.ToNurbsSurface() if callable(getattr(face, "ToNurbsSurface", None)) else face
                 candidates.append((srf, bool(getattr(face, "OrientationIsReversed", False))))
@@ -21075,6 +21103,9 @@ class CPlaneCmd(Command):
         if hasattr(geom, "Faces") or (
             hasattr(geom, "PointAt") and hasattr(geom, "NormalAt") and hasattr(geom, "Domain")
         ):
+            from . import kernel
+
+            master = kernel.master_of(geom)
             try:
                 occt = bridge._occt()
                 face = bridge.planar_face_shape(geom) if occt is not None else None
@@ -21085,6 +21116,9 @@ class CPlaneCmd(Command):
                         return ops.cplane_from_xz(origin, xdir, normal)
             except Exception:  # noqa: BLE001
                 pass
+            if master is not None:
+                raise ValueError("surface is not planar")
+            self._reject_triangulated_proxy(geom)
             target = geom.Faces[0] if (hasattr(geom, "Faces") and len(geom.Faces) == 1) else geom
             is_planar_fn = getattr(target, "IsPlanar", None)
             if callable(is_planar_fn):

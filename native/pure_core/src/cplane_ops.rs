@@ -97,6 +97,29 @@ fn normalize(v: [f64; 3]) -> Option<[f64; 3]> {
     Some([v[0] / len, v[1] / len, v[2] / len])
 }
 
+/// Normalize a direction vector without an absolute length floor (scale-invariant).
+/// Rejects only zero, subnormal-underflow, or non-finite vectors.
+fn normalize_direction(v: [f64; 3]) -> Option<[f64; 3]> {
+    if !finite3(v) {
+        return None;
+    }
+    let max_abs = v[0].abs().max(v[1].abs()).max(v[2].abs());
+    if max_abs == 0.0 || !max_abs.is_finite() {
+        return None;
+    }
+    let scaled = [v[0] / max_abs, v[1] / max_abs, v[2] / max_abs];
+    let len = dot(scaled, scaled).sqrt();
+    if !len.is_finite() || len == 0.0 {
+        return None;
+    }
+    let unit = [scaled[0] / len, scaled[1] / len, scaled[2] / len];
+    if finite3(unit) {
+        Some(unit)
+    } else {
+        None
+    }
+}
+
 fn validate_frame(frame: &[f64; 9]) -> Result<CPlaneFrame, i32> {
     if !frame.iter().all(|c| c.is_finite()) {
         return Err(ERR_DEGENERATE);
@@ -223,12 +246,27 @@ pub fn cplane_surface_tangent(
     if !finite3(du) || !finite3(dv) || !finite3(normal) {
         return Err(ERR_DEGENERATE);
     }
-    let z_raw = if normalize(normal).is_some() {
-        normal
+    let du_hat = normalize_direction(du);
+    let dv_hat = normalize_direction(dv);
+    let z_raw = if let Some(n_hat) = normalize_direction(normal) {
+        n_hat
     } else {
-        cross(du, dv)
+        let u = du_hat.ok_or(ERR_DEGENERATE)?;
+        let v = dv_hat.ok_or(ERR_DEGENERATE)?;
+        // Cross product of unit derivatives has length |sin(theta)|; reject parallel tangents.
+        normalize(cross(u, v)).ok_or(ERR_DEGENERATE)?
     };
-    frame_from_origin_z_hints(point, z_raw, &[du, dv])
+    let mut hints = [[0.0_f64; 3]; 2];
+    let mut n_hints = 0;
+    if let Some(u) = du_hat {
+        hints[n_hints] = u;
+        n_hints += 1;
+    }
+    if let Some(v) = dv_hat {
+        hints[n_hints] = v;
+        n_hints += 1;
+    }
+    frame_from_origin_z_hints(point, z_raw, &hints[..n_hints])
 }
 
 /// `Through`: translate `frame.origin` along `zaxis` so the plane passes through `point`.
@@ -240,6 +278,9 @@ pub fn cplane_through(frame: &[f64; 9], point: [f64; 3]) -> Result<CPlaneFrame, 
     let z = normalize(cross(f.xaxis, f.yaxis)).ok_or(ERR_DEGENERATE)?;
     let dist = dot(sub(point, f.origin), z);
     let new_origin = add(f.origin, scale(z, dist));
+    if !dist.is_finite() || !finite3(new_origin) {
+        return Err(ERR_DEGENERATE);
+    }
     Ok(CPlaneFrame {
         origin: new_origin,
         xaxis: f.xaxis,
@@ -543,6 +584,36 @@ mod tests {
         assert_eq!(th.origin, [1.0, 2.0, 7.5]);
         assert_eq!(th.xaxis, [1.0, 0.0, 0.0]);
         assert_eq!(th.yaxis, [0.0, 1.0, 0.0]);
+
+        // Regular surface with small derivatives (1e-5) and small normal (1e-10) succeeds,
+        // preserving reversed normal orientation, while parallel derivatives are rejected.
+        let small_srf = cplane_surface_tangent(
+            [1.0, 2.0, 3.0],
+            [1.0e-5, 0.0, 0.0],
+            [0.0, 1.0e-5, 0.0],
+            [0.0, 0.0, -1.0e-10],
+        )
+        .unwrap();
+        assert_orthonormal(small_srf);
+        assert!((small_srf.xaxis[0] - 1.0).abs() < 1e-12);
+        assert!((cross(small_srf.xaxis, small_srf.yaxis)[2] + 1.0).abs() < 1e-12);
+
+        assert_eq!(
+            cplane_surface_tangent(
+                [0.0, 0.0, 0.0],
+                [1.0e-5, 0.0, 0.0],
+                [2.0e-5, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+            ),
+            Err(ERR_DEGENERATE)
+        );
+
+        // Overflowing Through offset returns ERR_DEGENERATE rather than non-finite Ok.
+        let huge = [0.0, 0.0, -1.0e308, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        assert_eq!(
+            cplane_through(&huge, [0.0, 0.0, 1.0e308]),
+            Err(ERR_DEGENERATE)
+        );
     }
 
     #[test]

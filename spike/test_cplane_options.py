@@ -92,10 +92,23 @@ def _default_pure_core_path() -> Path | None:
     return None
 
 
-if not os.environ.get("NARWHAL_PURE_CORE"):
-    _found_lib = _default_pure_core_path()
-    if _found_lib is not None:
-        os.environ["NARWHAL_PURE_CORE"] = str(_found_lib)
+@contextmanager
+def _scoped_pure_core_env():
+    """Scope build-tree `NARWHAL_PURE_CORE` fallback to the runner and restore
+    the original environment (including unset state) on exit."""
+    had_key = "NARWHAL_PURE_CORE" in os.environ
+    saved_val = os.environ.get("NARWHAL_PURE_CORE")
+    try:
+        if not saved_val:
+            found_lib = _default_pure_core_path()
+            if found_lib is not None:
+                os.environ["NARWHAL_PURE_CORE"] = str(found_lib)
+        yield
+    finally:
+        if had_key:
+            os.environ["NARWHAL_PURE_CORE"] = saved_val
+        else:
+            os.environ.pop("NARWHAL_PURE_CORE", None)
 
 
 @contextmanager
@@ -208,7 +221,7 @@ def _run_native_and_history_tests():
             zero_tan = True
         check(zero_tan, "DLL Curve perp refuses zero-length tangent")
 
-        # 4. Surface tangent frame
+        # 4. Surface tangent frame (including small regular derivatives & parallel refusal)
         s_tan = native_ops.cplane_surface_tangent(
             (1, 2, 3), (0, 1, 0), (0, 0, 1), (1, 0, 0)
         )
@@ -220,8 +233,23 @@ def _run_native_and_history_tests():
             and _vec_close(s_tan.zaxis, (1.0, 0.0, 0.0)),
             "DLL Surface tangent aligns X with du and Z with surface normal",
         )
+        s_small = native_ops.cplane_surface_tangent(
+            (1, 2, 3), (1e-5, 0, 0), (0, 1e-5, 0), (0, 0, -1e-10)
+        )
+        check(
+            _is_orthonormal(s_small)
+            and _vec_close(s_small.xaxis, (1.0, 0.0, 0.0))
+            and _vec_close(s_small.zaxis, (0.0, 0.0, -1.0)),
+            "DLL Surface tangent accepts regular small derivatives and preserves reversed normal",
+        )
+        s_par = False
+        try:
+            native_ops.cplane_surface_tangent((0, 0, 0), (1e-5, 0, 0), (2e-5, 0, 0), (0, 0, 0))
+        except ValueError:
+            s_par = True
+        check(s_par, "DLL Surface tangent refuses parallel derivatives")
 
-        # 5. Through frame
+        # 5. Through frame & overflow refusal
         base = cplane.CPlane((1, 2, 0), (1, 0, 0), (0, 1, 0))
         th = native_ops.cplane_through(base, (9, -5, 6.25))
         check(
@@ -232,6 +260,15 @@ def _run_native_and_history_tests():
             and abs(th.from_world((9, -5, 6.25))[2]) < 1e-9,
             "DLL Through shifts origin along normal so target lies on plane",
         )
+        th_ovf = False
+        try:
+            native_ops.cplane_through(
+                cplane.CPlane((0, 0, -1e308), (1, 0, 0), (0, 1, 0)),
+                (0, 0, 1e308),
+            )
+        except ValueError:
+            th_ovf = True
+        check(th_ovf, "DLL Through refuses overflowing coordinate offsets cleanly")
 
         # 6. Missing library refuses explicitly with no Python fallback
         saved_env = os.environ.get("NARWHAL_PURE_CORE")
@@ -612,6 +649,16 @@ def _isolated_commands_env():
                 return _MockTriangulatedBrep(master=None)
 
             @staticmethod
+            def trimmed_brep():
+                srf = _MockSurface((0, 0, 5), (1, 0, 0), (0, 1, 0), planar=True)
+                face = types.SimpleNamespace(
+                    ToNurbsSurface=lambda: srf,
+                    OrientationIsReversed=False,
+                    Loops=[object(), object()],
+                )
+                return types.SimpleNamespace(Faces=[face], IsSurface=False)
+
+            @staticmethod
             def point(xyz):
                 return _MockPointObj(xyz)
 
@@ -851,11 +898,40 @@ def _run_command_tests():
                 d_tno and "triangulated" in (m_tno or "") and ctx_tri.active_cplane() == before_tno,
                 "CPlane Surface refuses triangulated proxy without an exact master",
             )
+            _, m_ono, d_ono = drive(["Object", "TRI_NO"], ctx_tri)
+            check(
+                d_ono and "triangulated" in (m_ono or "") and ctx_tri.active_cplane() == before_tno,
+                "CPlane Object refuses single-facet triangulated proxy without an exact master",
+            )
+            ctx_tri.add("TRIM", helpers.trimmed_brep())
+            _, m_trim, d_trim = drive(["Surface", "TRIM", "2,2,10"], ctx_tri)
+            check(
+                d_trim and "trimmed Brep" in (m_trim or "") and ctx_tri.active_cplane() == before_tno,
+                "CPlane Surface refuses trimmed Brep face when OCCT trim evaluator is unavailable",
+            )
         before_np = ctx_obj.active_cplane()
         _, m_onp, d_onp = drive(["Object", "NP"], ctx_obj)
         check(
             d_onp and "Object" in (m_onp or "") and ctx_obj.active_cplane() == before_np,
             "CPlane Object explicitly refuses non-planar solid/polysurface",
+        )
+
+        # Curve step-0 exact option precedence vs non-option object names
+        ctx_prec = _MockCtx(cplane.WORLD_TOP)
+        ctx_prec.add("Undo", helpers.line((0, 0, 0), (10, 0, 0)))
+        ctx_prec.add("Rail", helpers.line((0, 0, 2), (0, 10, 2)))
+        drive(["World", "Front"], ctx_prec)
+        _, m_prec_u, d_prec_u = drive(["Curve", "Undo"], ctx_prec)
+        check(
+            d_prec_u and "restored" in (m_prec_u or "") and ctx_prec.active_cplane() is cplane.WORLD_TOP,
+            "CPlane Curve gives exact option Undo precedence over curve named 'Undo'",
+        )
+        _, m_prec_r, d_prec_r = drive(["Curve", "Rail", "0,5,2"], ctx_prec)
+        check(
+            d_prec_r and m_prec_r is None
+            and _vec_close(ctx_prec.active_cplane().origin, (0, 5, 2))
+            and _vec_close(ctx_prec.active_cplane().zaxis, (0, 1, 0)),
+            "CPlane Curve advances non-option curve name 'Rail' to point prompt",
         )
 
         # Curve / Surface type refusals and set_active_cplane failure
@@ -937,19 +1013,25 @@ def _run_command_tests():
         ncp_rest = type(commands.COMMANDS["namedcplane"])()
         ncp_rest.begin(ctx_ncp)
         m_nr, d_nr = ncp_rest.feed("Restore=SavedTop", ctx_ncp)
+        restored_plane = ctx_ncp.active_cplane()
+        _, m_nr_empty, d_nr_empty = drive(["Redo"], ctx_ncp)  # stale Right Redo cleared
         _, m_nu, d_nu = drive(["Undo"], ctx_ncp)  # must restore Front, not Top
+        undone_to_front = ctx_ncp.active_cplane() is cplane.WORLD_FRONT
         _, m_nredo, d_nredo = drive(["Redo"], ctx_ncp)  # must restore SavedTop, not Right
         check(
-            d_nr and d_nu and d_nredo
-            and ctx_ncp.active_cplane() is cplane.WORLD_TOP,
-            "NamedCPlane Restore records in shared CPlaneHistory and clears stale Redo",
+            d_nr and restored_plane is cplane.WORLD_TOP
+            and d_nr_empty and "nothing to Redo" in (m_nr_empty or "")
+            and d_nu and undone_to_front
+            and d_nredo and ctx_ncp.active_cplane() is cplane.WORLD_TOP,
+            "NamedCPlane Restore records in shared CPlaneHistory, clears stale Redo, and Undo restores Front",
         )
 
 
 def main():
     before_mods = set(sys.modules.keys())
-    _run_native_and_history_tests()
-    _run_command_tests()
+    with _scoped_pure_core_env():
+        _run_native_and_history_tests()
+        _run_command_tests()
     after_mods = set(sys.modules.keys())
     check(
         before_mods == after_mods,

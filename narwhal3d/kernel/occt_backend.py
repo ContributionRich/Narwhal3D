@@ -3672,14 +3672,18 @@ def nearest_face_radius(shape, point):
 def nearest_face_frame(shape, point):
     """Exact ``(foot, du, dv, normal)`` on the face of `shape` closest to `point`, or None.
 
-    Evaluates the exact OCCT master surface via ``BRepExtrema_ExtPF`` and
+    Uses trim-aware ``BRepExtrema_DistShapeShape`` to find the closest face point
+    (including trimmed boundaries and hole rims), recovers ``(u, v)`` on that
+    face via ``ShapeAnalysis_Surface::ValueOfUV``, and evaluates
     ``BRepAdaptor_Surface::D1`` (accounting for ``TopAbs_REVERSED``) so marked
     triangulated display proxies are never evaluated in place of the exact master.
     """
     _need()
+    from OCP.BRep import BRep_Tool
     from OCP.BRepAdaptor import BRepAdaptor_Surface
     from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
-    from OCP.BRepExtrema import BRepExtrema_DistShapeShape, BRepExtrema_ExtPF
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.ShapeAnalysis import ShapeAnalysis_Surface
     from OCP.TopAbs import TopAbs_REVERSED
     from OCP.gp import gp_Pnt, gp_Vec
 
@@ -3696,20 +3700,15 @@ def nearest_face_frame(shape, point):
     if best is None:
         return None
     _dist, face, foot = best
-    ext_pf = BRepExtrema_ExtPF(vertex, face)
-    if not ext_pf.IsDone() or ext_pf.NbExt() < 1:
-        return None
-    best_i = 1
-    best_sq = ext_pf.SquareDistance(1)
-    for idx in range(2, ext_pf.NbExt() + 1):
-        sq = ext_pf.SquareDistance(idx)
-        if sq < best_sq:
-            best_sq = sq
-            best_i = idx
-    u, v = ext_pf.Parameter(best_i)
+    foot_local = gp_Pnt(*foot)
+    loc = face.Location()
+    if not loc.IsIdentity():
+        foot_local = foot_local.Transformed(loc.Transformation().Inverted())
+    tol = max(float(BRep_Tool.Tolerance_s(face)), 1e-7)
+    uv = ShapeAnalysis_Surface(BRep_Tool.Surface_s(face)).ValueOfUV(foot_local, tol)
     surf = BRepAdaptor_Surface(face)
     pnt, d1u, d1v = gp_Pnt(), gp_Vec(), gp_Vec()
-    surf.D1(u, v, pnt, d1u, d1v)
+    surf.D1(uv.X(), uv.Y(), pnt, d1u, d1v)
     normal = d1u.Crossed(d1v)
     if face.Orientation() == TopAbs_REVERSED:
         normal.Reverse()
