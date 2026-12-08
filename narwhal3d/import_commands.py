@@ -363,40 +363,6 @@ def _bezier_curve(beziers, m, closed):
     return c
 
 
-def _packed_bezier_curve(points, start, end, m, closed):
-    """Construct one exact curve directly from packed native cubic rows."""
-    def point(cubic, pair):
-        offset = cubic * 8 + pair * 2
-        return points[offset], points[offset + 1]
-
-    def straight(cubic):
-        p0, c1, c2, p1 = (point(cubic, i) for i in range(4))
-        e1 = (p0[0] + (p1[0] - p0[0]) / 3,
-              p0[1] + (p1[1] - p0[1]) / 3)
-        e2 = (p0[0] + 2 * (p1[0] - p0[0]) / 3,
-              p0[1] + 2 * (p1[1] - p0[1]) / 3)
-        length = max(1e-300, math.dist(p0, p1))
-        return (math.dist(c1, e1) <= 1e-12 * length
-                and math.dist(c2, e2) <= 1e-12 * length)
-
-    if all(straight(cubic) for cubic in range(start, end)):
-        source = [point(start, 0)] + [point(cubic, 3)
-                                     for cubic in range(start, end)]
-        return r3.PolylineCurve(
-            [r3.Point3d(*_apply(m, value), 0.0) for value in source])
-    count = end - start
-    curve = r3.NurbsCurve(3, False, 4, 1 + 3 * count)
-    controls = [point(start, 0)]
-    for cubic in range(start, end):
-        controls.extend((point(cubic, 1), point(cubic, 2), point(cubic, 3)))
-    for i, value in enumerate(controls):
-        x, y = _apply(m, value)
-        curve.Points[i] = r3.Point4d(x, y, 0.0, 1.0)
-    for i, knot in enumerate(float(k) for k in range(count + 1) for _ in range(3)):
-        curve.Knots[i] = knot
-    return curve
-
-
 def _conic(cx, cy, rx, ry, m):
     """The EXACT rational ellipse (circle when rx == ry), mapped through the affine `m` --
     an affine map of a rational curve is the curve of the mapped control points (weights
@@ -453,7 +419,7 @@ def _svg_rgb(value):
 
 
 def _read_svg(path, model, offset=(0.0, 0.0)):
-    from . import native_pure, svgpath
+    from . import svgpath
 
     root = ET.parse(path).getroot()
     vb = [float(v) for v in re.split(r"[\s,]+", (root.get("viewBox") or "").strip()) if v]
@@ -510,20 +476,6 @@ def _read_svg(path, model, offset=(0.0, 0.0)):
         out.items.append((geom, base_name, item_layer(label, style)))
 
     def add_path_data(d, transform, label, style, force_closed=None):
-        packed = None
-        if native_pure._svg_import_native_active(d):
-            packed = native_pure._native_svgpath_packed(d)
-        if packed is not None:
-            points, offsets, flags, cubic_count, subpath_count = packed
-            for subpath in range(subpath_count):
-                start = offsets[subpath]
-                end = offsets[subpath + 1] if subpath + 1 < subpath_count else cubic_count
-                if end > start:
-                    add(_packed_bezier_curve(
-                        points, start, end, transform,
-                        bool(flags[subpath]) if force_closed is None else force_closed),
-                        "Curve", label, style)
-            return
         for subpath in svgpath.parse_path(d):
             if subpath["beziers"]:
                 add(_bezier_curve(
@@ -1517,70 +1469,13 @@ def _merge_3dm(ctx, path, got):
 
 # --------------------------------------------------------------------------- meshes
 
-def _obj_meshes_from_packed(packed):
-    """Build OBJ meshes directly from a validated native flat-buffer result."""
-    names, vcounts, fcounts, arities, vertices, indices, ignored = packed
-    built = []
-    vertex_offset = face_offset = arity_offset = 0
-    for mesh_index, name in enumerate(names):
-        coordinate_count = vcounts[mesh_index]
-        face_count = fcounts[mesh_index]
-        mesh = r3.Mesh() if face_count else None
-        if mesh is not None:
-            for offset in range(vertex_offset, vertex_offset + coordinate_count, 3):
-                mesh.Vertices.Add(float(vertices[offset]), float(vertices[offset + 1]),
-                                  float(vertices[offset + 2]))
-        vertex_offset += coordinate_count
-        for _ in range(face_count):
-            arity = arities[arity_offset]
-            arity_offset += 1
-            end = face_offset + arity
-            if mesh is not None:
-                if arity == 3:
-                    mesh.Faces.AddFace(int(indices[face_offset]),
-                                       int(indices[face_offset + 1]),
-                                       int(indices[face_offset + 2]))
-                elif arity == 4:
-                    mesh.Faces.AddFace(int(indices[face_offset]),
-                                       int(indices[face_offset + 1]),
-                                       int(indices[face_offset + 2]),
-                                       int(indices[face_offset + 3]))
-                else:
-                    for corner in range(face_offset + 1, end - 1):
-                        mesh.Faces.AddFace(int(indices[face_offset]), int(indices[corner]),
-                                           int(indices[corner + 1]))
-            face_offset = end
-        if mesh is not None:
-            built.append((name, mesh))
-    return built, ignored
-
-
 def _read_obj(path, model):
-    from . import bridge, native_pure, obj_reader
+    from . import bridge, obj_reader
 
     out = Imported()
-    packed_meshes = None
-    try:
-        if os.path.getsize(path) >= native_pure._OBJ_IMPORT_NATIVE_MIN_BYTES:
-            with open(path, "rb") as stream:
-                data = stream.read()
-            if native_pure._obj_import_native_active(data):
-                packed = native_pure.decode_obj_packed(
-                    data, os.path.splitext(os.path.basename(path))[0])
-                if packed is not None:
-                    packed_meshes, ignored = _obj_meshes_from_packed(packed)
-                    obj_reader._last_ignored.clear()
-                    obj_reader._last_ignored.update(ignored)
-    except (OSError, ValueError, OverflowError):
-        packed_meshes = None
-
-    if packed_meshes is not None:
-        for _name, mesh in packed_meshes:
-            out.items.append((mesh, "Mesh", None))
-    else:
-        for name, verts, faces in obj_reader.read_obj(path):
-            if faces:
-                out.items.append((bridge.mesh_from_triangles(verts, faces), "Mesh", None))
+    for name, verts, faces in obj_reader.read_obj(path):
+        if faces:
+            out.items.append((bridge.mesh_from_triangles(verts, faces), "Mesh", None))
     out.notes.append("imported as MESH objects (OBJ carries no units: taken as model units)")
     return out
 

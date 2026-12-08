@@ -2,7 +2,7 @@
 //! rule goes RED on a mutant (retired symbol reintroduced, entry dropped, evidence or
 //! issue removed, uncovered adapter fallback).
 use narwhal_source_tools::python_retirement::{
-    defines, evaluate, fallback_markers, parse_ledger, read_tree, LEDGER,
+    defines, evaluate, fallback_markers, parse_ledger, read_tree, DEAD_CODE, LEDGER,
 };
 use serde_json::{json, Value};
 use std::{
@@ -168,6 +168,44 @@ fn stale_twin_missing_issue_missing_evidence_are_red() {
     red(
         &|e| e["native_replacement"] = json!("native/no_such_crate/src/x.rs"),
         "native replacement",
+    );
+}
+
+#[test]
+fn dead_code_replacement_is_only_for_retired_entries_with_a_reason() {
+    let base = ledger();
+    let entries = base["entries"].as_array().unwrap();
+    let dead = entries
+        .iter()
+        .position(|e| {
+            e["status"] == "retired"
+                && e["native_replacement"]
+                    .as_str()
+                    .is_some_and(|n| n.starts_with(DEAD_CODE))
+        })
+        .expect("the ledger records at least one dead-code retirement");
+    let twin = entries.iter().position(|e| e["status"] == "twin").unwrap();
+    let read = tree(BTreeMap::new());
+    assert!(evaluate(&base, &read, &adapters()).is_empty());
+    let red = |index: usize, value: Value, needle: &str| {
+        let mut m = base.clone();
+        m["entries"][index]["native_replacement"] = value;
+        let problems = evaluate(&m, &read, &adapters());
+        assert!(
+            problems.iter().any(|p| p.contains(needle)),
+            "{needle}: {problems:#?}"
+        );
+    };
+    red(
+        twin,
+        json!("none: a twin always has a replacement"),
+        "only a `retired` entry may name no native replacement",
+    );
+    red(dead, json!(DEAD_CODE), "must say why the code was dead");
+    red(
+        dead,
+        json!("nothing"),
+        "native replacement `nothing` does not exist",
     );
 }
 

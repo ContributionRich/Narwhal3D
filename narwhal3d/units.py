@@ -133,22 +133,6 @@ DEFAULT_ABSOLUTE_TOLERANCE_MM = 0.01
 DEFAULT_ANGLE_TOLERANCE_DEG = 1.0
 
 
-def is_unit(name):
-    """True if `name` is a real, fixed-scale unit (convertible, non-run-time)."""
-    return name in UNIT_SCALE_MM
-
-
-def is_runtime_unit(name):
-    """True if `name` is a real unit whose scale is set at run time
-    (only ``CustomUnits``)."""
-    return name in RUNTIME_UNITS
-
-
-def is_non_unit(name):
-    """True if `name` is one of the two placeholder members (``None``, ``Unset``)."""
-    return name in NON_UNITS
-
-
 def _resolve(name, meters_per_custom=None):
     """The mm-scale for `name`, or raise a ValueError naming the problem.
 

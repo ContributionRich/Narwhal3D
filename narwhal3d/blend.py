@@ -157,14 +157,3 @@ def nearer_end(curve, point):
     s, e = _xyz(curve.PointAtStart), _xyz(curve.PointAtEnd)
     return "start" if math.dist(s, point) <= math.dist(e, point) else "end"
 
-
-def curvature_vector(curve, t):
-    """The curvature vector at `t` from DERIVATIVES (never samples):
-    kappa = (d1 x d2) x d1 / |d1|^4."""
-    _p, d1, d2 = (_xyz(v) for v in curve.DerivativeAt(t, 2)[:3])
-
-    def cross(u, v):
-        return (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
-
-    s = _norm(d1)
-    return _mul(cross(cross(d1, d2), d1), 1.0 / s ** 4)

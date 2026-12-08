@@ -80,10 +80,9 @@ def _():
 
 @check('the retired Python parser is GONE from the production module')
 def _():
-    for gone in ('_split_tokens', '_classify', '_strip_flags', '_command_step', '_clean_value', '_is_fully_quoted', '_find_eq_outside_quotes', '_with_cancel', '_FLAG_CHARS', 'NATIVE_MACRO_MIN_BYTES', 'NATIVE_MACRO_JSON_MAX_BYTES', 'NATIVE_MACRO_PACKED_MIN_BYTES'):
+    for gone in ('_split_tokens', '_classify', '_strip_flags', '_command_step', '_clean_value', '_is_fully_quoted', '_find_eq_outside_quotes', '_with_cancel', '_FLAG_CHARS', 'NATIVE_MACRO_MIN_BYTES', 'NATIVE_MACRO_JSON_MAX_BYTES', 'NATIVE_MACRO_PACKED_MIN_BYTES', '_steps_from_packed'):
         assert not hasattr(PROD, gone), 'the module still carries the retired %r' % gone
     assert callable(PROD._steps_from_json)
-    assert callable(PROD._steps_from_packed)
 
 @check('the production module delegates to the SAME qualified adapter (by-path route)')
 def _():

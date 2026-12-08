@@ -72,7 +72,8 @@
       "evidence": {
         "tests": [
           "spike/test_native_calc.py",
-          "native/pure_core/tests/calc_golden.rs"
+          "native/pure_core/tests/calc_golden.rs",
+          "native/pure_core/tests/legacy_v1_cases.rs"
         ],
         "mutants": [
           "native/pure_core/src/calc_owned.rs term product v *= f -> v += f: calc_golden RED",
@@ -80,7 +81,7 @@
         ]
       },
       "issue": 324,
-      "note": "Superseded legacy Python route to the older v1 exports; those Rust exports keep their Rust unit tests."
+      "note": "Superseded legacy Python route to the older v1 exports. Batch 2 retired those v1 Rust modules (calc.rs, bearing.rs, coords.rs) too; their hand-derived unit-test cases were replayed against the current v2 exports first (legacy_v1_cases.rs)."
     },
     {
       "id": "native-pure-legacy-bearing",
@@ -101,15 +102,17 @@
       "evidence": {
         "tests": [
           "spike/test_native_bearing.py",
-          "native/pure_core/tests/bearing_golden.rs"
+          "native/pure_core/tests/bearing_golden.rs",
+          "native/pure_core/tests/legacy_v1_cases.rs"
         ],
         "mutants": [
           "native/pure_core/src/bearing_owned.rs south quadrant base 270 -> 260: bearing_golden RED",
+          "native/pure_core/src/bearing_owned.rs south quadrant base 270 -> 260: legacy_v1_cases RED",
           "retired symbol reintroduced in native_pure.py: ledger check RED"
         ]
       },
       "issue": 324,
-      "note": "Superseded legacy Python route to the older v1 exports; those Rust exports keep their Rust unit tests."
+      "note": "Superseded legacy Python route to the older v1 exports. Batch 2 retired those v1 Rust modules (calc.rs, bearing.rs, coords.rs) too; their hand-derived unit-test cases were replayed against the current v2 exports first (legacy_v1_cases.rs)."
     },
     {
       "id": "native-pure-legacy-coords",
@@ -131,15 +134,17 @@
         "tests": [
           "spike/test_native_coords.py",
           "spike/test_coords_owned.py",
-          "native/pure_core/tests/coords_golden.rs"
+          "native/pure_core/tests/coords_golden.rs",
+          "native/pure_core/tests/legacy_v1_cases.rs"
         ],
         "mutants": [
           "native/pure_core/src/coords_owned.rs polar x cos -> sin: coords_golden RED (2 cases)",
+          "native/pure_core/src/coords_owned.rs rw prefix flags 3 -> 2: legacy_v1_cases RED",
           "retired symbol reintroduced in native_pure.py: ledger check RED"
         ]
       },
       "issue": 324,
-      "note": "Superseded legacy Python route to the older v1 exports; those Rust exports keep their Rust unit tests."
+      "note": "Superseded legacy Python route to the older v1 exports. Batch 2 retired those v1 Rust modules (calc.rs, bearing.rs, coords.rs) too; their hand-derived unit-test cases were replayed against the current v2 exports first (legacy_v1_cases.rs)."
     },
     {
       "id": "intersect-curve-curve-recursion",
@@ -668,6 +673,559 @@
       "issue": 383,
       "note": "Inline retirement: the scalar projection/distance loops inside these host functions were deleted (ui.py originals backed up locally); the functions remain as Blender host glue. Hover/curve/sample picks were tracked with #385.",
       "inline": true
+    },
+    {
+      "id": "native-pure-legacy-macro-plan",
+      "python_file": "narwhal3d/native_pure.py",
+      "symbols": [
+        "_macro_plan_binding",
+        "_native_macro_plan",
+        "_mp_signature",
+        "_mp_binding",
+        "_native_macro_plan_calls",
+        "_macro_plan_packed_binding",
+        "_native_macro_plan_packed",
+        "_macro_plan_packed_native_active",
+        "_macroppp_signature",
+        "_macroppp_binding"
+      ],
+      "bytes": 10307,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/macro_plan.rs narwhal_pure_core_macro_plan_checked via narwhal3d/native_macro_plan.py",
+      "status": "retired",
+      "reachable": "none: macro_plan.plan_macro calls only the checked planner adapter; the legacy JSON and packed planner routes had test-only callers and no getattr/string dispatch",
+      "evidence": {
+        "tests": [
+          "spike/test_native_macro_plan.py",
+          "native/pure_core/tests/macro_golden.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/macro_plan.rs nestable allow-list cplane -> cplanex: macro_golden RED",
+          "def _native_macro_plan reintroduced in native_pure.py: test_native_macro_plan retired-route check RED",
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
+        ]
+      },
+      "issue": null,
+      "note": "The checked planner already answers the same valid corpus, refusals and long inputs against the independent fixed planner answers; the compatibility-only checks were deleted with the routes."
+    },
+    {
+      "id": "macro-plan-legacy-converters",
+      "python_file": "narwhal3d/macro_plan.py",
+      "symbols": [
+        "_actions_from_json",
+        "_actions_from_packed",
+        "_INPUT_MAX_BYTES",
+        "_PACKED_CANCEL",
+        "_PACKED_COMMAND",
+        "_PACKED_PAUSE",
+        "_PACKED_ENTER",
+        "_PACKED_TEXT",
+        "_PACKED_OPTION",
+        "_PACKED_DASH",
+        "_PACKED_UNDERSCORE",
+        "_PACKED_TRANSPARENT",
+        "_PACKED_HISTORY_LOCK_OFF",
+        "_PACKED_REPEAT",
+        "_PACKED_SUPPRESS_OPTIONS",
+        "_PACKED_HISTORY_ON",
+        "_PACKED_HISTORY_OFF"
+      ],
+      "bytes": 4012,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/macro_plan.rs narwhal_pure_core_macro_plan_checked via narwhal3d/native_macro_plan.py",
+      "status": "retired",
+      "reachable": "none: converters for the retired legacy planner routes; plan_macro never called them",
+      "evidence": {
+        "tests": [
+          "spike/test_native_macro_plan.py",
+          "spike/test_macro_plan.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "native-pure-legacy-macro-packed",
+      "python_file": "narwhal3d/native_pure.py",
+      "symbols": [
+        "_macro_packed_binding",
+        "_valid_macro_packed",
+        "_native_macro_packed",
+        "_macro_packed_native_active",
+        "_macropp_signature",
+        "_macropp_binding"
+      ],
+      "bytes": 8307,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/macro_parse.rs narwhal_pure_core_macro_size/_encode via narwhal3d/macro.py",
+      "status": "retired",
+      "reachable": "none: macro.tokenize calls only the checked JSON tokenizer route; the packed route had test-only callers",
+      "evidence": {
+        "tests": [
+          "spike/test_native_macro.py",
+          "spike/test_macro_owned.py",
+          "native/pure_core/tests/macro_golden.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/macro_parse.rs is_pause drops multipause: macro_golden RED",
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "macro-packed-converter",
+      "python_file": "narwhal3d/macro.py",
+      "symbols": [
+        "_steps_from_packed",
+        "_PACKED_CANCEL",
+        "_PACKED_COMMAND",
+        "_PACKED_PAUSE",
+        "_PACKED_ENTER",
+        "_PACKED_TEXT",
+        "_PACKED_OPTION",
+        "_PACKED_DASH",
+        "_PACKED_UNDERSCORE",
+        "_PACKED_TRANSPARENT",
+        "_PACKED_HISTORY_LOCK_OFF",
+        "_PACKED_REPEAT",
+        "_PACKED_SUPPRESS_OPTIONS",
+        "_PACKED_HISTORY_ON",
+        "_PACKED_HISTORY_OFF"
+      ],
+      "bytes": 3388,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/macro_parse.rs narwhal_pure_core_macro_size/_encode via narwhal3d/macro.py",
+      "status": "retired",
+      "reachable": "none: converter for the retired packed tokenizer route; tokenize never called it",
+      "evidence": {
+        "tests": [
+          "spike/test_native_macro.py",
+          "spike/test_macro_owned.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "native-pure-legacy-svgpath",
+      "python_file": "narwhal3d/native_pure.py",
+      "symbols": [
+        "_svgpath_binding",
+        "_native_svgpath",
+        "_validate_svgpath_json",
+        "_cached_svgpath_json",
+        "_valid_svgpath_json",
+        "_sv_signature",
+        "_sv_binding",
+        "_native_svgpath_calls",
+        "_svgpath_packed_binding",
+        "_valid_svgpath_packed",
+        "_native_svgpath_packed",
+        "_svg_import_native_active",
+        "_svg_packed_native_active",
+        "_SVG_NATIVE_MIN_CHARS",
+        "_SVG_IMPORT_NATIVE_MIN_CHARS",
+        "_svgpp_signature",
+        "_svgpp_binding"
+      ],
+      "bytes": 12113,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/svgpath.rs narwhal_pure_core_svgpath_owned via narwhal3d/native_svgpath.py",
+      "status": "retired",
+      "reachable": "none: the JSON route had test-only callers; Import's packed route required >= 2,000,000 UTF-8 bytes while _native_svgpath_packed refused anything over the 1 MiB structured-input cap, so it could never return a result",
+      "evidence": {
+        "tests": [
+          "spike/test_native_svgpath.py",
+          "spike/test_svgpath_owned.py",
+          "spike/test_import.py",
+          "native/pure_core/tests/svgpath_golden.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/svgpath.rs line_cubic first handle (x1 - x0) / 3.0 -> / 3.1: svgpath_golden RED (2 tests)",
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "svgpath-legacy-converter-wrappers",
+      "python_file": "narwhal3d/svgpath.py",
+      "symbols": [
+        "_subpaths_from_packed",
+        "_subpaths_from_json"
+      ],
+      "bytes": 220,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/svgpath.rs narwhal_pure_core_svgpath_owned via narwhal3d/native_svgpath.py",
+      "status": "retired",
+      "reachable": "none: public forwarders used only by the retired compatibility tests; parse_path converts inside native_svgpath",
+      "evidence": {
+        "tests": [
+          "spike/test_native_svgpath.py",
+          "spike/test_svgpath_owned.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "native-svgpath-json-converter",
+      "python_file": "narwhal3d/native_svgpath.py",
+      "symbols": [
+        "_subpaths_from_json"
+      ],
+      "bytes": 201,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/svgpath.rs narwhal_pure_core_svgpath_owned via narwhal3d/native_svgpath.py",
+      "status": "retired",
+      "reachable": "none: converted the retired legacy JSON route's output; the owned ABI is packed",
+      "evidence": {
+        "tests": [
+          "spike/test_native_svgpath.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "native-pure-packed-obj-import",
+      "python_file": "narwhal3d/native_pure.py",
+      "symbols": [
+        "decode_obj_packed",
+        "_obj_import_native_active",
+        "_OBJ_IMPORT_NATIVE_MIN_BYTES"
+      ],
+      "bytes": 791,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/obj.rs narwhal_pure_core_obj_decode via narwhal3d/obj_reader.py",
+      "status": "retired",
+      "reachable": "none: Import activated it only for files of at least 512 MiB + 1 byte, while _decode_obj_raw refuses any input over 512 MiB, so it could never return a result",
+      "evidence": {
+        "tests": [
+          "spike/test_import.py",
+          "spike/test_native_obj.py",
+          "native/pure_core/tests/obj_golden.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/obj.rs decoded vertex x/y swapped: test_native_obj RED (3) and test_obj_reader RED (3); local face bound len/3 -> len: obj unit test decode_face_index_in_coordinate_window_is_rejected RED",
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "import-packed-svg-obj-builders",
+      "python_file": "narwhal3d/import_commands.py",
+      "symbols": [
+        "_packed_bezier_curve",
+        "_obj_meshes_from_packed"
+      ],
+      "bytes": 3285,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/svgpath.rs narwhal_pure_core_svgpath_owned (SVG) and native/pure_core/src/obj.rs (OBJ) through the live readers",
+      "status": "retired",
+      "reachable": "none: builders for the two never-activated packed Import routes above",
+      "evidence": {
+        "tests": [
+          "spike/test_import.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
+        ]
+      },
+      "issue": null,
+      "note": "Import now reads SVG paths only through svgpath.parse_path and OBJ only through obj_reader.read_obj, as production already did."
+    },
+    {
+      "id": "intersect-plane-surface-unreached",
+      "python_file": "narwhal3d/intersect.py",
+      "symbols": [
+        "curve_plane",
+        "curve_surface",
+        "_cp_subdiv",
+        "_cp_base",
+        "_cp_newton",
+        "_curve_in_plane",
+        "_bbox_signed_range",
+        "_bisect",
+        "_surface_closest",
+        "_spt",
+        "_golden",
+        "_sub3",
+        "_dot",
+        "_dist",
+        "_unit3",
+        "SurfaceX",
+        "surface_surface",
+        "_surface_as_plane",
+        "_ss_brackets",
+        "_ss_refine",
+        "_ss_march",
+        "_project_local",
+        "_srf_partial",
+        "_srf_normal_local",
+        "_wrapclamp",
+        "_srf_closed",
+        "_cross3",
+        "_dup",
+        "_srf_bbox_diag"
+      ],
+      "bytes": 18221,
+      "native_adapter": null,
+      "native_replacement": "none: no production caller; exact needs go to the OCCT geometry kernel, never a Rust port of an approximate marcher (issue #307)",
+      "status": "retired",
+      "reachable": "none: only the three unused bridge wrappers and a test oracle reached them; no getattr/string dispatch",
+      "evidence": {
+        "tests": [
+          "spike/test_trim.py",
+          "spike/test_curve_tools.py",
+          "spike/test_native_intersect.py"
+        ],
+        "mutants": [
+          "narwhal3d/trim.py _refine_crossing bisection skipped: test_trim radius and circle-distance checks RED (11/16)",
+          "narwhal3d/trim.py boundary drops the +x/+y quadrant crossings: test_trim closed-loop check RED (15/16), the replacement for the removed surface_surface oracle",
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
+        ]
+      },
+      "issue": 307,
+      "note": "Two of the three were documented approximations (sampled curve/surface, marched polyline surface/surface). test_trim's oracle is now the closed-form circle: one closed loop, every point on it."
+    },
+    {
+      "id": "bridge-unreached-intersection-wrappers",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "curve_plane_intersections",
+        "curve_surface_intersections",
+        "surface_surface_intersections"
+      ],
+      "bytes": 1051,
+      "native_adapter": null,
+      "native_replacement": "none: no production caller (issue #307)",
+      "status": "retired",
+      "reachable": "none: no caller in the repository",
+      "evidence": {
+        "tests": [
+          "spike/test_trim.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
+        ]
+      },
+      "issue": 307
+    },
+    {
+      "id": "named-views-model-unused",
+      "python_file": "narwhal3d/named_views.py",
+      "symbols": [
+        "PROJECTIONS",
+        "_VIEW_KEYS",
+        "_check_vec3",
+        "check_view",
+        "NamedViews"
+      ],
+      "bytes": 10123,
+      "native_adapter": null,
+      "native_replacement": "none: no module, test or script imported named_views.py",
+      "status": "retired",
+      "reachable": "none: the module name appeared nowhere else in the repository",
+      "evidence": {
+        "tests": [
+          "spike/test_import.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
+        ]
+      },
+      "issue": null,
+      "note": "Named views are still reported as dropped on 3DM import; this unused model never backed a command."
+    },
+    {
+      "id": "save-options-model-unused",
+      "python_file": "narwhal3d/save_options.py",
+      "symbols": [
+        "OPTION_NAMES",
+        "Capability",
+        "CAPABILITIES",
+        "UnsupportedSaveOption",
+        "InvalidSaveOption",
+        "SaveOptions",
+        "validate",
+        "capability_matrix",
+        "file_behavior"
+      ],
+      "bytes": 4819,
+      "native_adapter": null,
+      "native_replacement": "none: no module, test or script imported save_options.py",
+      "status": "retired",
+      "reachable": "none: the module name appeared nowhere else in the repository",
+      "evidence": {
+        "tests": [
+          "spike/test_file_commands.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "blend-uncalled-helpers",
+      "python_file": "narwhal3d/blend.py",
+      "symbols": [
+        "curvature_vector"
+      ],
+      "bytes": 399,
+      "native_adapter": null,
+      "native_replacement": "none: defined but never called",
+      "status": "retired",
+      "reachable": "none: git grep -w finds only the definition, repository-wide; no getattr/string dispatch",
+      "evidence": {
+        "tests": [
+          "spike/test_native_blend.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "divide-uncalled-helpers",
+      "python_file": "narwhal3d/divide.py",
+      "symbols": [
+        "by_count_on_curve",
+        "by_length_on_curve"
+      ],
+      "bytes": 2103,
+      "native_adapter": null,
+      "native_replacement": "none: defined but never called",
+      "status": "retired",
+      "reachable": "none: git grep -w finds only the definition, repository-wide; no getattr/string dispatch",
+      "evidence": {
+        "tests": [
+          "spike/test_t117.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "osnap-uncalled-helpers",
+      "python_file": "narwhal3d/osnap.py",
+      "symbols": [
+        "world_radius"
+      ],
+      "bytes": 671,
+      "native_adapter": null,
+      "native_replacement": "none: defined but never called",
+      "status": "retired",
+      "reachable": "none: git grep -w finds only the definition, repository-wide; no getattr/string dispatch",
+      "evidence": {
+        "tests": [
+          "spike/test_native_nearest.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "runtime-tools-uncalled-helpers",
+      "python_file": "narwhal3d/runtime_tools.py",
+      "symbols": [
+        "bundled_bin_dir"
+      ],
+      "bytes": 404,
+      "native_adapter": null,
+      "native_replacement": "none: defined but never called",
+      "status": "retired",
+      "reachable": "none: git grep -w finds only the definition, repository-wide; no getattr/string dispatch",
+      "evidence": {
+        "tests": [
+          "spike/test_runtime_tools.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "units-uncalled-helpers",
+      "python_file": "narwhal3d/units.py",
+      "symbols": [
+        "is_unit",
+        "is_runtime_unit",
+        "is_non_unit"
+      ],
+      "bytes": 428,
+      "native_adapter": null,
+      "native_replacement": "none: defined but never called",
+      "status": "retired",
+      "reachable": "none: git grep -w finds only the definition, repository-wide; no getattr/string dispatch",
+      "evidence": {
+        "tests": [
+          "spike/test_native_unit_table.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "stl-writer-uncalled-helpers",
+      "python_file": "narwhal3d/stl_writer.py",
+      "symbols": [
+        "_tok"
+      ],
+      "bytes": 84,
+      "native_adapter": null,
+      "native_replacement": "none: defined but never called",
+      "status": "retired",
+      "reachable": "none: git grep -w finds only the definition, repository-wide; no getattr/string dispatch",
+      "evidence": {
+        "tests": [
+          "spike/test_stl_writer.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "cmdbar-uncalled-helpers",
+      "python_file": "narwhal3d/cmdbar.py",
+      "symbols": [
+        "select_completion"
+      ],
+      "bytes": 494,
+      "native_adapter": null,
+      "native_replacement": "none: defined but never called",
+      "status": "retired",
+      "reachable": "none: git grep -w finds only the definition, repository-wide; no getattr/string dispatch",
+      "evidence": {
+        "tests": [
+          "spike/test_cmdbar_hits.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
+        ]
+      },
+      "issue": null
     }
   ]
 }

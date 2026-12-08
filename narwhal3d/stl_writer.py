@@ -76,7 +76,3 @@ def _facet_normal(a, b, c):
 def _f(x):
     return "%.9g" % (x,)
 
-
-def _tok(line):
-    parts = line.split(None, 1)
-    return parts[0] if parts else ""

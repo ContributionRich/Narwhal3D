@@ -190,9 +190,3 @@ def resolve_tool(
         + (" (PATH disabled by strict mode)" if strict_bundled else "")
     )
 
-
-def bundled_bin_dir(*, app_root: str | os.PathLike[str] | None = None,
-                    platform: str | None = None, arch: str | None = None) -> Path:
-    """Return the app-local bundle bin directory (whether or not it exists)."""
-    root = Path(app_root) if app_root is not None else Path(__file__).resolve().parents[1]
-    return root / "runtime" / runtime_key(platform=platform, arch=arch) / "bin"

@@ -35,11 +35,3 @@ def _adapter():
 
 def parse_path(d):
     return _adapter().parse_path(d)
-
-
-def _subpaths_from_packed(pts, offs, flags, n_pts, n_subs):
-    return _adapter()._subpaths_from_packed(pts, offs, flags, n_pts, n_subs)
-
-
-def _subpaths_from_json(payload):
-    return _adapter()._subpaths_from_json(payload)

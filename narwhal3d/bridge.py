@@ -772,31 +772,6 @@ def _intersect():
     return intersect
 
 
-def curve_plane_intersections(curve, origin, normal, tol: float = 1e-6):
-    """Thin wrapper over `intersect.curve_plane` for exact curve/plane intersection.
-
-    Returns a list of `intersect.CurveX`.
-    """
-    return _intersect().curve_plane(curve, origin, normal, tol)
-
-
-def curve_surface_intersections(curve, surface, tol: float = 1e-6):
-    """Thin wrapper over `intersect.curve_surface`. Approximate curve/
-    general-surface intersection (tolerance stated in the module). Cannot decide
-    trim membership -- rhino3dm exposes no trim pcurves; reported, not faked.
-    """
-    return _intersect().curve_surface(curve, surface, tol)
-
-
-def surface_surface_intersections(a, b, tol: float = 1e-6):
-    """Thin wrapper over `intersect.surface_surface`. Returns a list of
-    `intersect.SurfaceX`, one per branch -- the curve(s) where two surfaces meet.
-    Plane/plane is exact; every other pair is a marched polyline with its deviation
-    reported. This is the curve `trim_surface` cuts along.
-    """
-    return _intersect().surface_surface(a, b, tol)
-
-
 def _trim():
     try:
         from . import trim

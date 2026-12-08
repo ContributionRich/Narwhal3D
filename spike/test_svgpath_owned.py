@@ -68,9 +68,9 @@ class OwnedSVG(unittest.TestCase):
         # A fresh file-path import must share the canonical adapter as well.
         again = load(OPTIONS.candidate, 'svgpath_subject_again')
         self.assertIs(again._adapter(), HOST)
-        for name, values in [('parse_path', ('M0 0',)),
-                             ('_subpaths_from_packed', ([], [], [], 0, 0)),
-                             ('_subpaths_from_json', ('[]',))]:
+        for name in ('_subpaths_from_packed', '_subpaths_from_json'):
+            self.assertFalse(hasattr(SUBJECT, name), 'retired converter wrapper is back: ' + name)
+        for name, values in [('parse_path', ('M0 0',))]:
             sentinel = object()
             with self.subTest(helper=name), patch.object(HOST, name, return_value=sentinel) as forwarded:
                 self.assertIs(getattr(SUBJECT, name)(*values), sentinel)

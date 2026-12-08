@@ -1323,19 +1323,3 @@ def apply_projection(snap, plane, project):
     u, v, _w = plane.from_world(snap.point)
     return Snap(plane.to_world(u, v, 0.0), snap.mode, snap.distance, snap.target)
 
-
-def world_radius(radius_px, pixels_per_unit):
-    """the reference CAD application's pixel snap radius -> a world distance at this zoom level.
-
-    Kept here, next to the rule it serves, so the conversion is tested rather
-    than improvised at the call site. `pixels_per_unit` is how many screen pixels
-    one world unit currently covers in the pane being picked in. Returns None when
-    that is unknown or nonsensical, which :func:`best` reads as "no limit".
-    """
-    try:
-        ppu = float(pixels_per_unit)
-    except (TypeError, ValueError):
-        return None
-    if ppu <= 0.0 or not math.isfinite(ppu):
-        return None
-    return float(radius_px) / ppu

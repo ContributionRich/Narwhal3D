@@ -370,16 +370,3 @@ def clamp_completion_index(length, index):
         return length - 1
     return index
 
-
-def select_completion(rows, index):
-    """The candidate at the clamped ``index``, or ``None`` when the list is empty.
-
-    This is the single source of truth for "what Enter/Tab accepts": the bar
-    highlights ``index``, the keyboard selects ``index``, and the click handler
-    picks the row under the pointer -- and they agree because they all go
-    through this one function.
-    """
-    i = clamp_completion_index(len(rows), index)
-    if i < 0:
-        return None
-    return rows[i][0]
