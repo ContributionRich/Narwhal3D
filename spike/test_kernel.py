@@ -639,11 +639,19 @@ if occt.available():
     check(len(occt.edge_curves(joined)) == 6,
           f"and 6 edges, not 15 ({len(occt.edge_curves(joined))}) -- the internal crossing "
           f"edges are gone")
-    # PROPERTY 1: unification must not move a single point.
+    # PROPERTY 1: unification must not move a single point. Checked against an INDEPENDENT
+    # closed form (two r=3 discs 2 apart, extruded 5), not against our own pipeline.
     import math as _m
-    hand = occt.unify(joined)
-    check(abs(occt.volume(hand) - occt.volume(joined)) < 1e-9,
-          "unify() is idempotent on an already-unified shape")
+    lens = 2 * 9.0 * _m.acos(2.0 / 6.0) - 1.0 * _m.sqrt(36.0 - 4.0)
+    want_vol = (2 * _m.pi * 9.0 - lens) * 5.0
+    check(abs(occt.volume(joined) - want_vol) < 1e-6,
+          f"the unified union's volume is the closed form {want_vol:.9f} "
+          f"({occt.volume(joined):.9f}) -- merging seams moved no geometry")
+    raw = occt.boolean(raw_a, raw_b, "UNION", merge_coplanar=False)
+    check(occt.face_count(raw) > occt.face_count(joined)
+          and abs(occt.volume(raw) - occt.volume(joined)) < 1e-9,
+          f"merge_coplanar=False keeps the builder's split faces ({occt.face_count(raw)} vs "
+          f"{occt.face_count(joined)}) with the identical volume")
     # The outline arc of each circle is r*(2*pi - 2*acos(1/3)) for centres 2 apart, r=3.
     # An INDEPENDENT closed form, so it checks the geometry rather than our own pipeline.
     want_arc = 3.0 * (2 * _m.pi - 2 * _m.acos(1.0 / 3.0))
@@ -653,12 +661,17 @@ if occt.available():
           f"and the closed form says each outline arc is r*(2pi-2acos(1/3)) = "
           f"{want_arc:.4f}, which is what ExtractWireframe measures")
     # PROPERTY 2: it must NOT over-merge. A real fillet's faces are distinct surfaces.
+    # Union with a box strictly INSIDE it leaves the filleted box itself, so the result is
+    # exactly what unification makes of the 26-face blend.
     filleted_raw = occt.fillet_all_edges(occt.make_box(10, 10, 10), 1.0)
-    check(occt.face_types(occt.unify(filleted_raw))
+    inner = occt.from_recipe({"kind": "box", "dx": 2, "dy": 2, "dz": 2,
+                              "xform": shifted(4, 4, 4)})
+    filleted_unified = occt.boolean(filleted_raw, inner, "UNION")
+    check(occt.face_types(filleted_unified)
           == {"PLANE": 6, "CYLINDER": 12, "SPHERE": 8},
           "and a box with all 12 edges filleted keeps ALL 26 faces through unification -- "
           "12 cylinders and 8 spheres are distinct surfaces, so nothing is over-merged")
-    check(abs(occt.volume(occt.unify(filleted_raw)) - occt.volume(filleted_raw)) < 1e-9,
+    check(abs(occt.volume(filleted_unified) - occt.volume(filleted_raw)) < 1e-9,
           "with its volume unchanged")
 
     # composition: a boolean of a boolean, which is what a recipe-only scheme would lose

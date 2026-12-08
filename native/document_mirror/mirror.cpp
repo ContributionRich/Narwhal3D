@@ -132,7 +132,7 @@ void canonicalize(Bytes& out, const std::vector<std::pair<size_t, size_t>>& book
 Bytes write_copy(const ON_Object& object, std::unique_ptr<ON_Object> copy, bool canonical, bool goo_carried = false);
 Bytes annotation_archive(const ON_Annotation&, const ONX_Model&, bool);
 std::unique_ptr<ON_Object> read_annotation(const ON_Annotation&, const ONX_Model&);
-// goo_carried: top-level unknown plug-in userdata is carried (model components only).
+// goo_carried: top-level unknown plug-in userdata is carried (every goo-bearing slot; not embedded files).
 Bytes serialize(const ON_Object& object, bool canonical, const ONX_Model* context = nullptr, bool goo_carried = false) {
     if (const auto* annotation = dynamic_cast<const ON_Annotation*>(&object)) {
         if (annotation->HasDimensionStyleOverrides()) {
@@ -154,7 +154,7 @@ Bytes serialize_without_id(const ON_ModelComponent& component) {
     auto* private_copy = dynamic_cast<ON_ModelComponent*>(copy.get());
     if (!private_copy || !private_copy->ClearId())
         throw std::runtime_error("mirror cannot clear a private dimension style copy's id");
-    return write_copy(component, std::move(copy), true);
+    return write_copy(component, std::move(copy), true, true);
 }
 
 // Unknown plug-in userdata (goo) from EITHER runtime. MEASURED: IsUnknownUserData() and
@@ -163,6 +163,28 @@ Bytes serialize_without_id(const ON_ModelComponent& component) {
 // is ON_UnknownUserData's) and source and copy would compare equal with it missing.
 bool is_goo(const ON_UserData& item) {
     return item.IsUnknownUserData() || dynamic_cast<const ON_UnknownUserData*>(&item) != nullptr;
+}
+
+// OURS: an annotation's override dimension style, read WITHOUT the mutating accessor.
+// MEASURED (opennurbs_annotationbase.h/.cpp): ON_Annotation exposes it only through
+// DimensionStyle(parent), which rewrites the override from the parent when the parent's
+// content hash changed, and so must never be called on live state; the member itself is
+// private. An explicit template instantiation may name a private member
+// ([temp.spec.general]: access checking does not apply to the names in an explicit
+// instantiation), so this reads the same declared member the annotation's own writer
+// (Internal_Write3dmDimStyleOverrides) writes, by the compiler's layout of the pinned header --
+// no offset is hard-coded. The pointee is only read through RTTI, its userdata list and
+// virtual calls, as for any live object; nothing is written.
+template <auto Member, class Tag> struct ExposeMember {
+    friend constexpr auto exposed(Tag) { return Member; }
+};
+struct OverrideStyleTag { friend constexpr auto exposed(OverrideStyleTag); };
+template struct ExposeMember<&ON_Annotation::m_override_dimstyle, OverrideStyleTag>;
+const ON_DimStyle* override_style(const ON_Annotation& annotation) {
+    return annotation.*exposed(OverrideStyleTag{});
+}
+ON_DimStyle* override_style(ON_Annotation& annotation) {
+    return annotation.*exposed(OverrideStyleTag{});
 }
 
 // MEASURED (opennurbs_userdata.cpp ON_UnknownUserData::Read): reading goo overwrites its
@@ -175,6 +197,7 @@ bool is_goo(const ON_UserData& item) {
 // claiming 80. Restore each copied item's value from its source item, after proving
 // identity and payload equal. Items this walk does not reach keep the read value, and
 // the exact archive comparison still refuses them; nothing is zeroed or skipped.
+void restore_userdata_order(const ON_Object& source, ON_Object& target);
 void restore_goo(const ON_Object& source, ON_Object& target) {
     for (auto* item = target.FirstUserData(); item; item = item->Next()) {
         auto* goo = ON_UnknownUserData::Cast(item);
@@ -211,6 +234,17 @@ void restore_goo(const ON_Object& source, ON_Object& target) {
         if (copy && poly->Count() == copy->Count())
             for (int i = 0; i < copy->Count(); ++i)
                 if (poly->SegmentCurve(i) && copy->SegmentCurve(i)) restore_goo(*poly->SegmentCurve(i), *copy->SegmentCurve(i));
+    } else if (const auto* annotation = dynamic_cast<const ON_Annotation*>(&source)) {
+        // The override style is written by the annotation's own runtime (WriteObject inside
+        // Internal_Write3dmDimStyleOverrides), so its goo crosses, but is read back stamped
+        // with the transport's version and in reversed userdata order.
+        auto* copy = dynamic_cast<ON_Annotation*>(&target);
+        const ON_DimStyle* from = override_style(*annotation);
+        ON_DimStyle* to = copy ? override_style(*copy) : nullptr;
+        if (from && to) {
+            restore_goo(*from, *to);
+            restore_userdata_order(*from, *to);
+        }
     }
 }
 
@@ -262,10 +296,11 @@ void restore_userdata_order(const ON_Object& source, ON_Object& target) {
         if (!target.AttachUserData(*it)) throw std::runtime_error("mirror cannot order userdata");
 }
 
-Bytes write_copy(const ON_Object& object, std::unique_ptr<ON_Object> copy, bool canonical, bool goo_carried) {
-    if (!copy) throw std::runtime_error("mirror duplication failed");
-    if (auto* brep = dynamic_cast<ON_Brep*>(copy.get())) { (void)brep->IsSolid(); (void)brep->BoundingBox(); }
-    // The copy's userdata in the SOURCE's order; goo replaced by our runtime's clone.
+// The private duplicate `copy` of `object` gets the source's top-level userdata exactly: each
+// item's copy count, in the SOURCE's order, with every goo item replaced by our runtime's
+// clone (goo_carried), so our writer writes it. Without goo_carried, goo refuses by name.
+void carry_userdata(const ON_Object& object, ON_Object& target, bool goo_carried) {
+    ON_Object* copy = &target;
     std::vector<ON_UserData*> order;
     std::vector<std::unique_ptr<ON_UnknownUserData>> clones;
     for (const auto* item = object.FirstUserData(); item; item = item->Next()) {
@@ -292,6 +327,12 @@ Bytes write_copy(const ON_Object& object, std::unique_ptr<ON_Object> copy, bool 
             for (auto& clone : clones) if (clone.get() == *it) clone.release();
         }
     }
+}
+
+Bytes write_copy(const ON_Object& object, std::unique_ptr<ON_Object> copy, bool canonical, bool goo_carried) {
+    if (!copy) throw std::runtime_error("mirror duplication failed");
+    if (auto* brep = dynamic_cast<ON_Brep*>(copy.get())) { (void)brep->IsSolid(); (void)brep->BoundingBox(); }
+    carry_userdata(object, *copy, goo_carried);
     Archive archive(canonical);
     if (!archive.WriteObject(*copy)) throw std::runtime_error("mirror serialization failed or exceeded limit");
     const auto* data = static_cast<const unsigned char*>(archive.Buffer());
@@ -660,7 +701,7 @@ Bytes annotation_archive(const ON_Annotation& source, const ONX_Model& live, boo
     }
     if (parent->IsDeleted() || parent->ParentIdIsNotNil() || parent->HasOverrides())
         throw std::runtime_error("annotation override parent dimstyle is not a plain active parent");
-    auto style = materialize<ON_DimStyle>(*parent);
+    auto style = materialize<ON_DimStyle>(*parent, nullptr, true);
     // A private one-style table has index zero; the source table is never changed.
     // UUID references, not source table indices, identify the annotation parent.
     if (!style->SetIndex(0)) throw std::runtime_error("mirror cannot index private parent dimstyle");
@@ -672,12 +713,7 @@ Bytes annotation_archive(const ON_Annotation& source, const ONX_Model& live, boo
         throw std::runtime_error("mirror private parent dimstyle identity changed");
     std::unique_ptr<ON_Object> copy(source.Duplicate());
     if (!copy) throw std::runtime_error("mirror annotation duplication failed");
-    for (const auto* item = source.FirstUserData(); item; item = item->Next()) {
-        if (is_goo(*item)) throw std::runtime_error("unknown native userdata is not mirrored yet");
-        auto* copied = copy->GetUserData(item->m_userdata_uuid);
-        if (!copied) throw std::runtime_error("native userdata cannot be copied for the mirror");
-        copied->m_userdata_copycount = item->m_userdata_copycount;
-    }
+    carry_userdata(source, *copy, true);
     Archive archive(canonical);
     const auto require = [](bool ok) {
         if (!ok) throw std::runtime_error("mirror annotation context archive failed or exceeded limit");
@@ -750,10 +786,15 @@ std::unique_ptr<ON_Object> read_annotation(const ON_Annotation& source, const ON
     // so a None-unit parent cannot survive a complete-file read. The mirror's own
     // parent is the separately transferred, separately compared dimstyle-table row;
     // the private parent exists only to carry the overrides and is discarded here.
-    if (annotation_archive(*annotation, live, true) != annotation_archive(source, live, true))
-        throw std::runtime_error("mirror annotation override archive did not converge");
+    // The private model's annotation was read from a version-80 archive: goo provenance and
+    // userdata order are restored on our copy (as materialize does), then it must converge.
     std::unique_ptr<ON_Object> result(annotation->Duplicate());
-    if (!result) throw std::runtime_error("mirror private annotation duplication failed");
+    auto* copy = ON_Annotation::Cast(result.get());
+    if (!copy) throw std::runtime_error("mirror private annotation duplication failed");
+    restore_goo(source, *copy);
+    restore_userdata_order(source, *copy);
+    if (annotation_archive(*copy, live, true) != annotation_archive(source, live, true))
+        throw std::runtime_error("mirror annotation override archive did not converge");
     return result;
 }
 
@@ -767,6 +808,17 @@ Bytes plugin_data(const ONX_Model_UserData& entry) {
     u32(out, entry.m_usertable_opennurbs_version);
     if (entry.m_goo.m_value > 0 && entry.m_goo.m_goo) append(out, entry.m_goo.m_goo, static_cast<size_t>(entry.m_goo.m_value));
     return out;
+}
+
+// The RDK document XML (sun, ground plane, safe frame, dithering, skylight, linear workflow,
+// render channels, post effects, ... and the content sections), as our runtime holds it: the
+// host snapshot's section 4 read by ON_XMLNode::ReadFromStream, or the mirror's copy of it.
+// MEASURED (test_render_settings_reach_the_digest): ON_3dmSettings::Write omits it, so a
+// render setting held only in this XML reached no record. The content sections are kept:
+// every writer replaces them from the render content components (each its own record), so
+// they are derived there; both sides hold the same snapshot text and any change rebuilds.
+Bytes rdk_document_xml(const ONX_Model& doc) {
+    return utf8(ON_GetRdkDocNode(doc.m_settings.m_RenderSettings).String());
 }
 
 // `document` supplies settings/properties/document strings: the model itself for a mirror,
@@ -785,7 +837,7 @@ Bytes records(const ONX_Model& model, const ONX_Model* document = nullptr,
     uint32_t count = 0;
     if (with_document) {
         ++count;
-        out.push_back(3); out.push_back(3);
+        out.push_back(3); out.push_back(4);
         field(out, 11, archive_value(doc.m_settings, true));
         {
             // OURS: the path a file was READ FROM (TCODE_PROPERTIES_AS_FILE_NAME) is reader
@@ -796,6 +848,7 @@ Bytes records(const ONX_Model& model, const ONX_Model* document = nullptr,
             field(out, 12, archive_value(properties, true));
         }
         field(out, 5, document_strings(doc));
+        field(out, 15, rdk_document_xml(doc));
     }
     for (const auto* layer : layer_list) {
         ++count;
@@ -808,7 +861,7 @@ Bytes records(const ONX_Model& model, const ONX_Model* document = nullptr,
         field(out, 9, ON_UuidIsNil(layer->ParentLayerId()) ? Bytes() : id_bytes(layer->ParentLayerId()));
         Bytes strings; user_strings(strings, *layer, 0);
         field(out, 5, strings);
-        field(out, 10, serialize(*layer, true));
+        field(out, 10, serialize(*layer, true, nullptr, true));
     }
     for (const auto* style : style_list) {
         ++count;
@@ -866,8 +919,8 @@ Bytes records(const ONX_Model& model, const ONX_Model* document = nullptr,
         std::string class_text = std::string(cls ? cls->ClassName() : "?") + " ";
         if (cls) { char u[37] = {}; ON_UuidToString(cls->Uuid(), u); class_text += u; }
         field(out, 6, Bytes(class_text.begin(), class_text.end()));
-        field(out, 7, serialize(*row.geometry, true, &model));
-        field(out, 8, serialize(a, true));
+        field(out, 7, serialize(*row.geometry, true, &model, true));
+        field(out, 8, serialize(a, true, nullptr, true));
     }
     for (int i = 0; i < 4; ++i) out[8 + i] = static_cast<unsigned char>(count >> (8 * i));
     return out;
@@ -894,8 +947,8 @@ struct Mirror {
 };
 
 void append_object(ONX_Model& mirror, const Row& row, const ONX_Model* source = nullptr) {
-    auto geometry = materialize<ON_Geometry>(*row.geometry, source);
-    auto attributes = materialize<ON_3dmObjectAttributes>(*row.attributes);
+    auto geometry = materialize<ON_Geometry>(*row.geometry, source, true);
+    auto attributes = materialize<ON_3dmObjectAttributes>(*row.attributes, nullptr, true);
     // Same-identity transfer, not a merge: the managed convenience insertion calls
     // UpdateReferencedComponents, replacing material indices and dropping groups
     // absent from this discardable model (opennurbs_3dm_attributes.cpp). Keep the
@@ -927,7 +980,7 @@ std::unique_ptr<ONX_Model> build_model(const ONX_Model& live, const ONX_Model& d
         }
     }
     for (const auto* live_layer : layers(live)) {
-        auto layer = materialize<ON_Layer>(*live_layer);
+        auto layer = materialize<ON_Layer>(*live_layer, nullptr, true);
         // MEASURED: the archive does not carry the model index (it reads back unset);
         // the model assigns the next index. A live table with deleted layers has gaps.
         // MEASURED: AddManagedModelComponent calls ON_Layer::UpdateReferencedComponents,
@@ -945,7 +998,7 @@ std::unique_ptr<ONX_Model> build_model(const ONX_Model& live, const ONX_Model& d
             throw std::runtime_error("layer index gaps are not mirrored yet");
     }
     for (const auto* live_style : dimstyles(live)) {
-        auto style = materialize<ON_DimStyle>(*live_style);
+        auto style = materialize<ON_DimStyle>(*live_style, nullptr, true);
         auto ref = mirror->AddManagedModelComponent(style.get(), false);
         if (ref.IsEmpty()) throw std::runtime_error("mirror refused a dimension style");
         style.release();
@@ -1315,11 +1368,23 @@ PyObject* publish(PyObject*, PyObject* args, PyObject* kwargs) {
                         ON_Geometry* g = c ? c->ExclusiveGeometry() : nullptr;
                         ON_3dmObjectAttributes* a = c ? c->ExclusiveAttributes() : nullptr;
                         if (!g || !a) throw std::runtime_error("mirror object is not exclusively owned");
-                        auto geometry = materialize<ON_Geometry>(*row.geometry, &live);
-                        auto attributes = materialize<ON_3dmObjectAttributes>(*row.attributes);
+                        auto geometry = materialize<ON_Geometry>(*row.geometry, &live, true);
+                        auto attributes = materialize<ON_3dmObjectAttributes>(*row.attributes, nullptr, true);
                         // Both objects are OUR runtime's; CopyFrom refuses a class change.
                         if (!g->CopyFrom(geometry.get())) throw std::runtime_error("in-place class change is not mirrored incrementally");
                         *a = *attributes;
+                        // The top-level userdata is the fresh copy's own, moved whole (an empty
+                        // target takes the source list as it is). MEASURED
+                        // (opennurbs_annotationbase.cpp): ON_Annotation::operator= copies NO
+                        // userdata (it never calls the base assignment), so an annotation kept
+                        // its old items; other assignments re-attach copies by prepending.
+                        g->PurgeUserData();
+                        g->MoveUserData(*geometry);
+                        a->PurgeUserData();
+                        a->MoveUserData(*attributes);
+                        // Nested copies (an annotation's override style) were re-attached in
+                        // reverse by the copy constructor: restore their order and provenance.
+                        restore_goo(*row.geometry, *g);
                         touched.insert(text);
                         ++updated;
                     } else if (op == 'A') {
@@ -1442,7 +1507,8 @@ PyObject* witness(PyObject*, PyObject* obj) {
             append(out, id.data(), id.size());
             const auto name = utf8(row.attributes->m_name);
             blob(out, name.data(), name.size());
-            const auto g = serialize(*row.geometry, true, &source_model(obj)), a = serialize(*row.attributes, true);
+            const auto g = serialize(*row.geometry, true, &source_model(obj), true),
+                       a = serialize(*row.attributes, true, nullptr, true);
             blob(out, g.data(), g.size());
             blob(out, a.data(), a.size());
         }

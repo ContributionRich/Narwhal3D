@@ -45,6 +45,7 @@ fn document() -> Vec<(u8, Vec<u8>)> {
         (TAG_SETTINGS, b"settings-archive".to_vec()),
         (TAG_PROPERTIES, b"properties-archive".to_vec()),
         (TAG_USER_STRINGS, b"\0Narwhal3D:Doc\0x".to_vec()),
+        (TAG_RDK_XML, b"<xml>rdk</xml>".to_vec()),
     ]
 }
 

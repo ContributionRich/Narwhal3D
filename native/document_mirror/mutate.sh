@@ -165,7 +165,7 @@ cpp_mutant skip-in-place-update test_publication_edit_sequence \
 cpp_mutant keep-stale-mirror test_missed_publication_rebuilds \
     'const bool rebuilt = !report.empty();' 'const bool rebuilt = false;'
 cpp_mutant record-omits-geometry test_mirror_is_independent_copy \
-    'field(out, 7, serialize(*row.geometry, true, &model));' 'field(out, 7, Bytes());'
+    'field(out, 7, serialize(*row.geometry, true, &model, true));' 'field(out, 7, Bytes());'
 cpp_mutant record-omits-layers test_layer_change_rebuilds \
     'for (const auto* layer : layer_list) {' 'for (const auto* layer : std::vector<const ON_Layer*>()) {'
 cpp_mutant keep-rebuild-failure-mirror test_unmirrorable_document_drops_the_mirror \
@@ -253,6 +253,38 @@ ref_mutant userdata-order-not-restored parity:test_idef_userdata_transfer \
     '    restore_userdata_order(live, *owned);' '    (void)0;'
 ref_mutant component-goo-version-not-restored parity:test_idef_userdata_transfer \
     'goo->m_3dm_version = original->m_3dm_version;' '(void)original;'
+# Unknown plug-in userdata on every other goo-bearing slot (geometry, attributes, layers,
+# dimension styles, annotations, inside an annotation's override style): carried in records,
+# build, incremental and witness publications, with provenance and order restored.
+ref_mutant geometry-goo-record-refused parity:test_slot_userdata_transfer \
+    'field(out, 7, serialize(*row.geometry, true, &model, true));' 'field(out, 7, serialize(*row.geometry, true, &model, false));'
+ref_mutant attributes-goo-record-refused parity:test_slot_userdata_transfer \
+    'field(out, 8, serialize(a, true, nullptr, true));' 'field(out, 8, serialize(a, true, nullptr, false));'
+ref_mutant object-goo-build-refused parity:test_slot_userdata_transfer \
+    'auto geometry = materialize<ON_Geometry>(*row.geometry, source, true);' 'auto geometry = materialize<ON_Geometry>(*row.geometry, source, false);'
+ref_mutant layer-goo-build-refused parity:test_slot_userdata_transfer \
+    'auto layer = materialize<ON_Layer>(*live_layer, nullptr, true);' 'auto layer = materialize<ON_Layer>(*live_layer, nullptr, false);'
+ref_mutant dimstyle-goo-record-refused parity:test_slot_userdata_transfer \
+    'return write_copy(component, std::move(copy), true, true);' 'return write_copy(component, std::move(copy), true, false);'
+ref_mutant annotation-goo-refused parity:test_slot_userdata_transfer \
+    'carry_userdata(source, *copy, true);' 'carry_userdata(source, *copy, false);'
+ref_mutant annotation-goo-version-not-restored parity:test_slot_userdata_transfer \
+    'restore_goo(source, *copy);' '(void)0;'
+ref_mutant override-goo-version-not-restored parity:test_slot_userdata_transfer \
+    'restore_goo(*from, *to);' '(void)0;'
+ref_mutant override-userdata-order-not-restored parity:test_slot_userdata_transfer \
+    'restore_userdata_order(*from, *to);' '(void)0;'
+ref_mutant in-place-userdata-assigned parity:test_slot_userdata_transfer \
+    'g->PurgeUserData();' '' 'g->MoveUserData(*geometry);' ''
+ref_mutant in-place-nested-userdata-not-restored parity:test_slot_userdata_transfer \
+    'restore_goo(*row.geometry, *g);' '(void)0;'
+ref_mutant witness-refuses-goo parity:test_slot_userdata_transfer \
+    'const auto g = serialize(*row.geometry, true, &source_model(obj), true),' 'const auto g = serialize(*row.geometry, true, &source_model(obj), false),'
+# The RDK document XML (render settings ON_3dmSettings::Write omits) in the document record.
+cpp_mutant rdk-xml-not-digested parity:test_render_settings_reach_the_digest \
+    'field(out, 15, rdk_document_xml(doc));' 'field(out, 15, Bytes());'
+rust_mutant digest-skips-rdk-xml - \
+    'hasher.update(field);' 'if *tag != TAG_RDK_XML { hasher.update(field); }'
 cpp_mutant dimstyle-id-digested parity:test_public_historical_fixtures \
     'field(out, 10, serialize_without_id(*style));' 'field(out, 10, serialize(*style, true));'
 cpp_mutant rdk-data-digested parity:test_rdk_entry_is_derived_state \
@@ -313,7 +345,8 @@ TMPDIR=/var/tmp "$PY" -B "$HERE/test_parity.py" --library "$WORK/reference/_narw
 TMPDIR=/var/tmp "$PY" -B "$HERE/test_parity.py" --library "$WORK/reference/_narwhal_document_mirror.so" \
     --case test_embedded_file_transfer > "$WORK/reference-embedded.log" 2>&1 \
     || { echo "embedded file transfer fixture FAILED; see $WORK/reference-embedded.log" >&2; exit 1; }
-for case in test_render_content_transfer test_uncarried_write_refusal test_idef_userdata_transfer; do
+for case in test_render_content_transfer test_uncarried_write_refusal test_idef_userdata_transfer \
+        test_slot_userdata_transfer; do
     TMPDIR=/var/tmp "$PY" -B "$HERE/test_parity.py" --library "$WORK/reference/_narwhal_document_mirror.so" \
         --case "$case" > "$WORK/reference-$case.log" 2>&1 \
         || { echo "$case fixture FAILED; see $WORK/reference-$case.log" >&2; exit 1; }
