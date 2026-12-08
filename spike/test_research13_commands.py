@@ -58,10 +58,10 @@ class Ctx:
     def add(self, geom, name):
         self.model.add_object(geom, name, 0)
 
-    def add_geometry(self, geom, base_name, layer_index=None):
+    def add_geometry(self, geom, base_name, layer_index=None, attributes=None):
         self.added.append(geom)
         name = f"{base_name}{len(self.added)}"
-        self.model.add_object(geom, name, 0)
+        self.model.add_object(geom, name, 0, attributes=attributes)
         return name, name
 
     def geom_by_name(self, name):

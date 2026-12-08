@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import uuid
 
 import rhino3dm as r3
 
@@ -1354,10 +1355,15 @@ class NarwhalContext:
 
     # -- create a Blender object from rhino3dm geometry
     def add_geometry(self, geom, base_name: str,
-                     layer_index: int | None = None, *, publication_check=None) -> tuple[str, str]:
+                     layer_index: int | None = None, *, publication_check=None,
+                     attributes=None) -> tuple[str, str]:
+        """`attributes`: a complete r3.ObjectAttributes for the new object (a copy's
+        source attributes); its Name and LayerIndex are set here, everything else kept."""
         if publication_check is not None:
+            if attributes is not None:
+                raise TypeError("a guarded publication takes no source attributes")
             return self._guarded_geometry_add(geom, base_name, layer_index, publication_check)
-        return self._add_geometry(geom, base_name, layer_index)
+        return self._add_geometry(geom, base_name, layer_index, attributes=attributes)
 
     @staticmethod
     def _same_publication_document(before, after):
@@ -1499,7 +1505,7 @@ class NarwhalContext:
             if model.before_change is before_insert:
                 model.before_change = previous_hook
 
-    def _add_geometry(self, geom, base_name, layer_index, publication=None):
+    def _add_geometry(self, geom, base_name, layer_index, publication=None, attributes=None):
         import bpy
 
         def check():
@@ -1511,7 +1517,8 @@ class NarwhalContext:
         check()
         _tag_representation(geom)
         display_name = self.next_name(base_name)
-        obj_id, _attr = self.model.add_object(geom, display_name, layer_index)
+        obj_id, _attr = self.model.add_object(geom, display_name, layer_index,
+                                              attributes=attributes)
         check()
         # wiring: `layer_index=None` means "the current layer" --
         # `model.add_object` resolves it to `model.current_layer_index`. Resolve
@@ -8571,10 +8578,52 @@ def _duplicate_with_transform(ctx: NarwhalContext, name: str, xform: r3.Transfor
     except bridge.NonUniformTransformError as e:
         app_state.log(f"{name}: {e}")
         return None
-    # #149/#154: a copy stays on its ORIGINAL's layer (Rhino copies keep their layer);
-    # a fresh object would land on the current layer.
-    _, display_name = ctx.add_geometry(dup, base_name, _source_layer_index(ctx, name))
+    # #149/#154: a copy carries its ORIGINAL's attributes wholesale -- layer, colour,
+    # linetype, print colour/width, material, display mode, user text (Rhino duplicates
+    # the object). A fresh object would land on the current layer with defaults. Only the
+    # Id, the name (OURS: a unique display name, which this app keys objects on) and the
+    # groups (`_group_copies` maps them to NEW groups) are not copied.
+    attrs, _holder = _source_attributes(ctx, name)      # the holder owns attrs: keep it
+    layer = int(attrs.LayerIndex) if attrs is not None else None
+    _, display_name = ctx.add_geometry(dup, base_name, layer, attributes=attrs)
     return display_name
+
+
+_NIL_ID = uuid.UUID(int=0)
+
+
+def _full_attributes(ctx: NarwhalContext, name: str):
+    """``(attributes, holder)``: a complete private copy of the named object's attributes
+    (the observer's `copy_attributes`, as Undo snapshots use), or ``(None, None)``. The
+    holder File3dm owns the copy, so it must outlive every use of it."""
+    oid = ctx.model.object_id_by_name(name)
+    if oid is None or ctx.model.file.Objects.FindId(oid) is None:
+        return None, None
+    holder = r3.File3dm()
+    observer = ctx.model._object_registry.observer
+    return observer.copy_attributes(ctx.model.file, oid, holder), holder
+
+
+def _source_attributes(ctx: NarwhalContext, name: str):
+    """The named object's attributes for a COPY of it: complete, with a nil Id (the
+    document assigns a fresh one) and no group memberships."""
+    attrs, holder = _full_attributes(ctx, name)
+    if attrs is not None:
+        attrs.Id = _NIL_ID
+        attrs.RemoveFromAllGroups()
+    return attrs, holder
+
+
+def _has_only_fresh_attributes(ctx: NarwhalContext, name: str) -> bool:
+    """True when the object's attributes are exactly a fresh object's apart from its Id,
+    name and layer -- the only fields the native copy effect writes. Anything else
+    (colour, linetype, user text, groups...) would be dropped by it."""
+    attrs, _holder = _full_attributes(ctx, name)
+    if attrs is None:
+        return False
+    fresh = r3.ObjectAttributes()
+    fresh.Id, fresh.Name, fresh.LayerIndex = attrs.Id, attrs.Name, attrs.LayerIndex
+    return fresh.Encode() == attrs.Encode()
 
 
 def _source_layer_index(ctx: NarwhalContext, name: str):
@@ -8587,10 +8636,11 @@ def _source_layer_index(ctx: NarwhalContext, name: str):
 
 def _native_copy_layer(ctx: NarwhalContext, names):
     """The one layer the native copy effect may put every copy on: the sources' shared
-    layer. None when they span layers (the adapter takes ONE layer), so the caller copies
-    through the Python path, which keeps each source's own layer (#149)."""
+    layer. None when they span layers (the adapter takes ONE layer) or when any source
+    carries attributes the adapter's fresh attributes would drop; the caller then copies
+    through the Python path, which keeps each source's own attributes (#149)."""
     layers = {_source_layer_index(ctx, n) for n in names}
-    if len(layers) != 1:
+    if len(layers) != 1 or not all(_has_only_fresh_attributes(ctx, n) for n in names):
         return None
     (layer,) = layers
     return ctx.model.current_layer_index if layer is None else layer
@@ -9087,18 +9137,19 @@ class ArrayLinearCmd(Command):
             return "Array: 1 x 1 x 1 is only the original -- nothing was created", True
         plane = self._active_cplane(ctx)
         x, y, z = (tuple(float(c) for c in a) for a in (plane.xaxis, plane.yaxis, plane.zaxis))
+        # DERIVED from the Copy help ("a new group is created from the copied objects"):
+        # each array element is one copy set, so a grouped selection gives one NEW group
+        # per element.
+        names = [ob.name for ob in ctx.selected_objects()]
         made = []
-        for ob in ctx.selected_objects():
-            for k in range(nz):
-                for j in range(ny):
-                    for i in range(nx):
-                        if i == j == k == 0:
-                            continue          # the count includes the original
-                        d = [i * sx * x[c] + j * sy * y[c] + k * sz * z[c] for c in range(3)]
-                        name = _duplicate_with_transform(ctx, ob.name,
-                                                         r3.Transform.Translation(*d), "Array")
-                        if name:
-                            made.append(name)
+        for k in range(nz):
+            for j in range(ny):
+                for i in range(nx):
+                    if i == j == k == 0:
+                        continue          # the count includes the original
+                    d = [i * sx * x[c] + j * sy * y[c] + k * sz * z[c] for c in range(3)]
+                    xform = r3.Transform.Translation(*d)
+                    made += _copy_set(ctx, names, lambda _nm, t=xform: t, "Array")
         return f"Created {len(made)} array element(s)", True
 
 
@@ -9154,15 +9205,13 @@ class ArrayPolarCmd(Command):
         count = int(count)
         axis = r3.Vector3d(*(float(c) for c in self._active_cplane(ctx).zaxis))
         step = math.radians(360.0 / count)
+        names = [ob.name for ob in ctx.selected_objects()]
         made = []
-        for ob in ctx.selected_objects():
-            # the count INCLUDES the original; going to count+1 would put a copy back on
-            # top of the original after a full turn.
-            for i in range(1, count):
-                xform = r3.Transform.Rotation(step * i, axis, r3.Point3d(*center))
-                name = _duplicate_with_transform(ctx, ob.name, xform, "Array")
-                if name:
-                    made.append(name)
+        # the count INCLUDES the original; going to count+1 would put a copy back on
+        # top of the original after a full turn. One copy set (one new group) per element.
+        for i in range(1, count):
+            xform = r3.Transform.Rotation(step * i, axis, r3.Point3d(*center))
+            made += _copy_set(ctx, names, lambda _nm, t=xform: t, "Array")
         return f"Created {len(made)} array element(s)", True
 
 

@@ -137,9 +137,9 @@ class FakeCtx:
     def active_cplane(self):
         return None
 
-    def add_geometry(self, geom, base_name, layer_index=0):
+    def add_geometry(self, geom, base_name, layer_index=0, attributes=None):
         display = f"{base_name}{len(self.added) + 1:02d}"
-        self.model.add_object(geom, display, layer_index)
+        self.model.add_object(geom, display, layer_index, attributes=attributes)
         self.added.append((geom, base_name, int(layer_index), display))
         return display, display
 

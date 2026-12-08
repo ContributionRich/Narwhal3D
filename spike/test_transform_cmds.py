@@ -71,10 +71,10 @@ class Ctx:
         self.model.add_object(geom, name, 0)
         self.sel.append(name)
 
-    def add_geometry(self, geom, base_name, layer_index=None):
+    def add_geometry(self, geom, base_name, layer_index=None, attributes=None):
         self.n += 1
         nm = f"{base_name}_{self.n}"
-        self.model.add_object(geom, nm, 0)
+        self.model.add_object(geom, nm, 0, attributes=attributes)
         return nm, nm
 
     def selected_objects(self):

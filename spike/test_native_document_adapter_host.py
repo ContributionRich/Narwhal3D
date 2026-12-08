@@ -574,6 +574,19 @@ try:
         check(obj("Mirror2").Attributes.LayerIndex == 0,
               "#149: the native mirror copy keeps its source's layer", obj("Mirror2").Attributes.LayerIndex)
         obj("Line2").Attributes.LayerIndex = model.current_layer_index
+        # A source attribute the native copy cannot carry (an object colour) sends the copy
+        # through the Python path, which duplicates the attributes wholesale. The host decides
+        # that before calling the adapter, so there is no native application at all.
+        attrs = obj("Line2").Attributes
+        attrs.ObjectColor, attrs.ColorSource = (9, 99, 199, 255), r3.ObjectColorSource.ColorFromObject
+        edit("coloured Mirror (Python path)", "Mirror", ["0,0,0", "1,1,0"], "Mirrored 1 copy(ies): Mirror3",
+             undo="Mirror", python=True, handed=True)
+        image = obj("Mirror3").Attributes
+        check(tuple(image.ObjectColor) == (9, 99, 199, 255)
+              and image.ColorSource == r3.ObjectColorSource.ColorFromObject,
+              "the mirror copy keeps its source's object colour", (image.ObjectColor, image.ColorSource))
+        attrs = obj("Line2").Attributes
+        attrs.ObjectColor, attrs.ColorSource = (0, 0, 0, 255), r3.ObjectColorSource.ColorFromLayer
     edit("Scale Enter default (handed to Python)", "Scale", ["1,2,0", ""], "Scaled 1 object(s)", undo="Scale",
          handed=True, expect=lambda: {"Line2": xf("Line2", scale)})
     # MEASURED `_ScaleBase._feed`: even a refused zero factor becomes the next default.
