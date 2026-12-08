@@ -214,17 +214,21 @@ fn run() -> Result<i32> {
         fs::create_dir_all(output.parent().unwrap())?;
         copy_executable(&output)?;
     }
-    // run_tests.sh executes the compact observer qualifier it just built; the stub build
-    // must materialize it (as itself) so the recorded call is the next suite, not exit 127.
+    // run_tests.sh executes the compact observer qualifier and the snapshot-SDK lifetime
+    // qualifier mutations it just built; the stub build must materialize both (as itself)
+    // so each recorded call is the next suite, not exit 127.
     if name == "cargo"
         && args.iter().any(|s| s == "build")
         && args
             .iter()
             .any(|s| s == "native/document_observer/tests/Cargo.toml")
     {
-        let output = Path::new(following(&args, "--target-dir")?).join("debug/qualify");
-        fs::create_dir_all(output.parent().unwrap())?;
-        copy_executable(&output)?;
+        let target = Path::new(following(&args, "--target-dir")?);
+        for binary in ["debug/qualify", "debug/lifetime_sdk_mutations"] {
+            let output = target.join(binary);
+            fs::create_dir_all(output.parent().unwrap())?;
+            copy_executable(&output)?;
+        }
     }
     // The real qualifier leaves exactly one receipt under <output>/qualification/qualify-*/,
     // which run_tests.sh consumes for the compact verification suite (argument 6 is <output>).
