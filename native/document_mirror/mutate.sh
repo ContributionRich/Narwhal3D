@@ -15,6 +15,47 @@
 # and, where named, a host test too. A build failure is NOT a kill. The unmodified
 # sources are then rebuilt and every suite must be GREEN.
 set -euo pipefail
+# Focused registration for PREBUILT C++ component fixture libraries only (built from
+# test_reference_transfer.cpp and copy-patched mutants of it). No build.sh, Cargo,
+# systemd scopes or shared locks on this path. Runs the unchanged control first, then
+# requires an ordinary unittest AssertionError/exit 1 from every NAME=LIBRARY mutant,
+# then reruns the unchanged control. PYTHONPATH selects the rhino3dm runtime explicitly;
+# this does not qualify it.
+#   mutate.sh --focused CASE PY CONTROL NEW_LOG_DIR NAME=LIBRARY [NAME=LIBRARY]...
+if [[ "${1:-}" == --focused ]]; then
+    shift
+    if [[ $# -lt 5 ]]; then
+        echo "usage: mutate.sh --focused CASE PY CONTROL NEW_LOG_DIR NAME=LIBRARY [NAME=LIBRARY]..." >&2
+        exit 2
+    fi
+    CASE="$1"; PY="$2"; CONTROL="$3"; LOG="$4"; shift 4
+    [[ ! -e "$LOG" ]] || { echo "focused log directory must be new" >&2; exit 2; }
+    mkdir -p "$LOG"
+    HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    focused_case() {
+        TMPDIR=/var/tmp timeout 20s nice -n 19 taskset -c 0 "$PY" -B "$HERE/test_parity.py" \
+            --library "$1" --case "$CASE"
+    }
+    focused_case "$CONTROL" > "$LOG/control-before.log" 2>&1 \
+        || { cat "$LOG/control-before.log"; echo "control RED: no mutation qualification" >&2; exit 1; }
+    for item in "$@"; do
+        NAME="${item%%=*}"; LIB="${item#*=}"
+        [[ "$NAME" != "$item" && -n "$NAME" && "$NAME" != control-* ]] || { echo "bad mutant $item" >&2; exit 2; }
+        set +e
+        focused_case "$LIB" > "$LOG/$NAME.log" 2>&1
+        CODE=$?
+        set -e
+        if [[ "$CODE" != 1 ]] || ! grep -q "^FAIL:" "$LOG/$NAME.log" \
+                || ! grep -q AssertionError "$LOG/$NAME.log" || grep -q "^ERROR:" "$LOG/$NAME.log"; then
+            echo "$NAME did not produce an ordinary assertion RED" >&2; exit 1
+        fi
+        echo "MUTANT $NAME -> $CASE: assertion RED ($(grep -m1 -E '^AssertionError' "$LOG/$NAME.log"))"
+    done
+    focused_case "$CONTROL" > "$LOG/control-restored.log" 2>&1 || { echo "restored control RED" >&2; exit 1; }
+    echo "$CASE: control GREEN / $# mutants assertion RED / restored GREEN"
+    echo "NOT current-policy, product or full-campaign qualification"
+    exit 0
+fi
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY=""
 OBSERVER=""
@@ -114,7 +155,7 @@ cpp_mutant skip-in-place-update test_publication_edit_sequence \
 cpp_mutant keep-stale-mirror test_missed_publication_rebuilds \
     'const bool rebuilt = !report.empty();' 'const bool rebuilt = false;'
 cpp_mutant record-omits-geometry test_mirror_is_independent_copy \
-    'field(out, 7, serialize(*row.geometry, true));' 'field(out, 7, Bytes());'
+    'field(out, 7, serialize(*row.geometry, true, &model));' 'field(out, 7, Bytes());'
 cpp_mutant record-omits-layers test_layer_change_rebuilds \
     'for (const auto* layer : layer_list) {' 'for (const auto* layer : std::vector<const ON_Layer*>()) {'
 cpp_mutant keep-rebuild-failure-mirror test_unmirrorable_document_drops_the_mirror \
@@ -217,6 +258,10 @@ tail -1 "$WORK/clean-parity.log"
     --rust-target "$SHARED_TARGET" > "$WORK/reference-build.log" 2>&1
 "$PY" -B -c 'import ctypes,sys; lib=ctypes.PyDLL(sys.argv[1]); names=("nwm_test_reference_transfer","nwm_test_attribute_transfer","nwm_test_annotation_transfer","nwm_test_brep_read_repair_boundary"); results=[(name,getattr(lib,name)()) for name in names]; assert all(code==0 for _,code in results), results; print(results)' \
     "$WORK/reference/_narwhal_document_mirror.so" > "$WORK/reference-tests.log" 2>&1
+# Cross-runtime component fixture: a live rhino3dm File3dm against the reference library.
+TMPDIR=/var/tmp "$PY" -B "$HERE/test_parity.py" --library "$WORK/reference/_narwhal_document_mirror.so" \
+    --case test_unknown_userdata_provenance_transfer > "$WORK/reference-goo.log" 2>&1 \
+    || { echo "unknown userdata provenance fixture FAILED; see $WORK/reference-goo.log" >&2; exit 1; }
 # Qualification receipt beside the clean library: narwhal3d/native_document_mirror.py admits
 # ONLY this library, these sources, the pinned rhino3dm host and this Python cache tag.
 LIB="$WORK/clean/_narwhal_document_mirror.so"

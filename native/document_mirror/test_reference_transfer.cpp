@@ -34,9 +34,21 @@ extern "C" __attribute__((visibility("default"))) int nwm_test_reference_transfe
     if (target->Id() != source->Id() || target->Index() != source->Index()) return __LINE__;
     if (target->RenderMaterialIndex() != 2) return __LINE__;
     if (serialize(*source, true) != serialize(*target, true)) return __LINE__;
-    // Preservation does not imply table ownership or permission to write.
-    if (mirror->ActiveComponentCount(ON_ModelComponent::Type::RenderMaterial) != 0) return __LINE__;
-    if (uncarried_of(live) != std::vector<std::string>{"RenderMaterial"}) return __LINE__;
+    // The material table the layer references is CARRIED (record kind 6): every material
+    // keeps its id, index, name and exact archive. A native write is still gated
+    // separately by the uncarried-table refusal; this document holds no uncarried table.
+    const auto live_materials = components(live, ON_ModelComponent::Type::RenderMaterial);
+    const auto mirror_materials = components(*mirror, ON_ModelComponent::Type::RenderMaterial);
+    if (live_materials.size() != 3 || mirror_materials.size() != live_materials.size()) return __LINE__;
+    if (mirror->ActiveComponentCount(ON_ModelComponent::Type::RenderMaterial) != 3) return __LINE__;
+    for (size_t i = 0; i < live_materials.size(); ++i) {
+        const auto* a = live_materials[i];
+        const auto* b = mirror_materials[i];
+        if (a->Id() != b->Id() || a->Index() != b->Index() || a->Index() != static_cast<int>(i)) return __LINE__;
+        if (!ON_wString::EqualOrdinal(a->Name(), b->Name(), false)) return __LINE__;
+        if (serialize(*a, true) != serialize(*b, true)) return __LINE__;
+    }
+    if (!uncarried_of(live).empty()) return __LINE__;
     ON_3dmObjectAttributes attributes;
     attributes.m_uuid = ON_UuidFromString("10000000-0000-0000-0000-000000000002");
     attributes.m_material_index = 2;
@@ -156,15 +168,10 @@ extern "C" __attribute__((visibility("default"))) PyObject* nwm_test_geometry_di
     return guard([&]() -> PyObject* {
         py::list out;
         for (const auto& row : rows(live_model(file))) {
-            const auto source = serialize(*row.geometry, true);
-            if (const auto* annotation = dynamic_cast<const ON_Annotation*>(row.geometry)) {
-                if (annotation->HasDimensionStyleOverrides()) {
-                    py::dict refused; refused["kind"] = "annotation-overrides-refused";
-                    out.append(refused); continue;
-                }
-            }
-            auto copy = materialize<ON_Geometry>(*row.geometry);
-            const auto transferred = serialize(*copy, true);
+            const auto& context = live_model(file);
+            const auto source = serialize(*row.geometry, true, &context);
+            auto copy = materialize<ON_Geometry>(*row.geometry, &context);
+            const auto transferred = serialize(*copy, true, &context);
             if (source == transferred) continue;
             py::dict d;
             d["source"] = py::bytes(reinterpret_cast<const char*>(source.data()), source.size());
@@ -177,7 +184,7 @@ extern "C" __attribute__((visibility("default"))) PyObject* nwm_test_geometry_di
                 const auto tid = id_bytes(target->DimensionStyleId());
                 d["target_style"] = std::string(tid.begin(), tid.end());
                 target->SetDimensionStyleIdForExperts(annotation->DimensionStyleId(), true);
-                d["style_restore_exact"] = serialize(*target, true) == source;
+                d["style_restore_exact"] = serialize(*target, true, &context) == source;
             } else if (const auto* brep = dynamic_cast<const ON_Brep*>(row.geometry)) {
                 d["kind"] = "brep";
                 auto* target = ON_Brep::Cast(copy.get());
@@ -246,6 +253,7 @@ extern "C" __attribute__((visibility("default"))) PyObject* nwm_test_geometry_di
 }
 
 extern "C" __attribute__((visibility("default"))) int nwm_test_annotation_transfer() {
+    try {
     ON::Begin();
     ON_DimStyle style(ON_DimStyle::Default);
     style.SetId(ON_UuidFromString("30000000-0000-0000-0000-000000000001"));
@@ -260,13 +268,72 @@ extern "C" __attribute__((visibility("default"))) int nwm_test_annotation_transf
     if (serialize(*copy, true) != before) return __LINE__;
     if (serialize(text, true) != before) return __LINE__;
     if (copy->HasDimensionStyleOverrides()) return __LINE__;
+    style.SetArrowSize(1.0);
+    style.SetLeaderArrowSize(1.0);
+    ONX_Model live;
+    auto parent = std::make_unique<ON_DimStyle>(style);
+    if (!parent->SetIndex(0)) return __LINE__;
+    if (live.AddModelComponentForExperts(parent.get(), true, false, false).IsEmpty()) return __LINE__;
+    parent.release();
     text.SetTextHeight(&style, 3.75);
+    text.SetArrowSize(&style, 0.5);
+    text.SetLeaderArrowSize(&style, 0.75);
     if (!text.HasDimensionStyleOverrides()) return __LINE__;
+    const auto source_before = serialize(text, true, &live);
+    if (serialize(text, true, &live) != source_before) return __LINE__;
+    const auto raw_before = serialize(text, false, &live);
+    if (serialize(text, false, &live) != raw_before) return __LINE__;
+    const auto parent_before = serialize(*dimstyles(live).at(0), true);
+    const auto settings_before = archive_value(live.m_settings, true);
+    const auto properties_before = archive_value(live.m_properties, true);
+    // Literal semantic assertions are independent of both archive writers. Never
+    // call DimensionStyle(parent) on the live annotation: it mutates its cache.
+    const auto exact = [&](const ON_Annotation& a) {
+        return a.HasDimensionStyleOverrides() && a.DimensionStyleId() == style.Id()
+            && a.FieldIsOverridden(ON_DimStyle::field::TextHeight)
+            && a.FieldIsOverridden(ON_DimStyle::field::Arrowsize)
+            && a.FieldIsOverridden(ON_DimStyle::field::LeaderArrowsize)
+            && a.TextHeight(&style) == 3.75 && a.ArrowSize(&style) == 0.5
+            && a.LeaderArrowSize(&style) == 0.75;
+    };
+    if (!exact(text)) return __LINE__;
+    auto overridden = materialize<ON_Text>(text, &live);
+    if (!exact(*overridden)) return __LINE__;
+    if (serialize(*overridden, true, &live) != source_before) return __LINE__;
+    ON_3dmObjectAttributes attributes;
+    attributes.m_uuid = ON_UuidFromString("30000000-0000-0000-0000-000000000010");
+    const Row first{nullptr, &text, &attributes};
+    append_object(live, first, &live);
+    attributes.m_uuid = ON_UuidFromString("30000000-0000-0000-0000-000000000011");
+    const Row second{nullptr, &text, &attributes};
+    append_object(live, second, &live);
+    auto mirrored = build_model(live, live);
+    if (dimstyles(*mirrored).size() != 1 || rows(*mirrored).size() != 2) return __LINE__;
+    if (dimstyles(*mirrored).at(0)->Id() != style.Id()) return __LINE__;
+    for (size_t i = 0; i < 2; ++i) {
+        const auto target = rows(*mirrored).at(i);
+        const auto source_row = rows(live).at(i);
+        const auto* a = ON_Annotation::Cast(target.geometry);
+        if (!a || !exact(*a)) return __LINE__;
+        if (target.attributes->m_uuid != source_row.attributes->m_uuid) return __LINE__;
+        if (serialize(*a, true, mirrored.get()) != source_before) return __LINE__;
+    }
+    if (serialize(text, true, &live) != source_before || !exact(text)) return __LINE__;
+    if (serialize(*dimstyles(live).at(0), true) != parent_before) return __LINE__;
+    if (serialize(*dimstyles(*mirrored).at(0), true) != parent_before) return __LINE__;
+    if (archive_value(live.m_settings, true) != settings_before
+        || archive_value(mirrored->m_settings, true) != settings_before) return __LINE__;
+    if (archive_value(live.m_properties, true) != properties_before) return __LINE__;
+    ONX_Model absent;
     bool refused = false;
-    try { auto unsupported = materialize<ON_Text>(text); }
-    catch (const std::runtime_error& e) { refused = std::string(e.what()).find("parent-style archive context") != std::string::npos; }
-    if (!refused) return __LINE__;
+    try { auto unsupported = materialize<ON_Text>(text, &absent); }
+    catch (const std::runtime_error& e) {
+        refused = std::string(e.what()).find("parent dimstyle is missing") != std::string::npos;
+    }
+    if (!refused || serialize(text, true, &live) != source_before) return __LINE__;
     return 0;
+    } catch (const std::exception& e) { std::fprintf(stderr, "annotation transfer: %s\n", e.what()); return -1; }
+      catch (...) { return -2; } // ctypes caller reports assertion failure, never unwinds.
 }
 
 // Known unsupported SDK V8 read repair: detect it without waiving any bytes.
@@ -292,4 +359,82 @@ extern "C" __attribute__((visibility("default"))) int nwm_test_brep_read_repair_
     }
     if (serialize(source, true) != before) return __LINE__;
     return 0;
+}
+
+// Plug-in userdata NEITHER runtime knows (goo): an opaque payload of a class id no
+// runtime registers, recorded as written by a version-70 archive.
+ON_UserData* probe_goo() {
+    auto* goo = new ON_UnknownUserData();
+    goo->m_unknownclass_uuid = ON_UuidFromString("40000000-0000-0000-0000-0000000000a0");
+    goo->m_userdata_uuid = ON_UuidFromString("40000000-0000-0000-0000-0000000000a2");
+    goo->m_application_uuid = ON_UuidFromString("40000000-0000-0000-0000-0000000000a1");
+    goo->m_userdata_copycount = 1;
+    goo->m_3dm_version = 70;
+    goo->m_3dm_opennurbs_version_number = ON::Version();
+    const unsigned char payload[] = {'N','W','M','1',0,0,0,0,0,0,0x0a,0x40};
+    goo->m_sizeof_buffer = sizeof payload;
+    goo->m_buffer = onmalloc(sizeof payload);
+    std::memcpy(goo->m_buffer, payload, sizeof payload);
+    return goo;
+}
+
+// Two Breps in a version-70 file: goo nested on a surface and a 3d curve of the first,
+// and at the top level of the second.
+extern "C" __attribute__((visibility("default"))) int nwm_test_unknown_userdata_write(const char* path) {
+    ON::Begin();
+    const ON_3dPoint corners[] = {ON_3dPoint(0,0,0),ON_3dPoint(1,0,0),ON_3dPoint(1,2,0),ON_3dPoint(0,2,0),
+        ON_3dPoint(0,0,3),ON_3dPoint(1,0,3),ON_3dPoint(1,2,3),ON_3dPoint(0,2,3)};
+    ONX_Model model;
+    for (int which = 0; which < 2; ++which) {
+        auto* brep = ON_BrepBox(corners);
+        if (!brep) return __LINE__;
+        if (which == 0) {
+            if (!brep->m_S[0]->AttachUserData(probe_goo())) return __LINE__;
+            if (!brep->m_C3[0]->AttachUserData(probe_goo())) return __LINE__;
+        } else if (!brep->AttachUserData(probe_goo())) return __LINE__;
+        auto* attributes = new ON_3dmObjectAttributes();
+        attributes->m_uuid = ON_UuidFromString(which ? "40000000-0000-0000-0000-000000000002" : "40000000-0000-0000-0000-000000000001");
+        if (model.AddManagedModelGeometryComponent(brep, attributes).IsEmpty()) return __LINE__;
+    }
+    return model.Write(path, 70) ? 0 : __LINE__;
+}
+
+// The live document is a rhino3dm File3dm (the OTHER openNURBS runtime). ON_UnknownUserData
+// m_3dm_version selects how the opaque payload is decoded later (ON_UnknownUserData::Convert
+// and a class-aware reader both use it), so the mirror must retain it exactly.
+extern "C" __attribute__((visibility("default"))) int nwm_test_unknown_userdata_transfer(PyObject* file) {
+    try {
+    const auto& live = live_model(file);
+    const auto all = rows(live);
+    if (all.size() != 2) return __LINE__;
+    const auto version_of = [](const ON_Object& owner) {
+        int version = -1, count = 0;
+        for (const auto* u = owner.FirstUserData(); u; u = u->Next())
+            if (const auto* goo = dynamic_cast<const ON_UnknownUserData*>(u)) { version = goo->m_3dm_version; ++count; }
+        return count == 1 ? version : -count;
+    };
+    const auto* nested = dynamic_cast<const ON_Brep*>(all[0].geometry);
+    const auto* top = dynamic_cast<const ON_Brep*>(all[1].geometry);
+    if (!nested || !top) return __LINE__;
+    // The fixture reaches the state under test: foreign goo recorded as version 70.
+    if (version_of(*nested->m_S[0]) != 70 || version_of(*nested->m_C3[0]) != 70 || version_of(*top) != 70) return __LINE__;
+    const auto before = serialize(*nested, true);
+    auto copy = materialize<ON_Brep>(*nested);
+    for (const ON_Object* owner : {static_cast<const ON_Object*>(copy->m_S[0]), static_cast<const ON_Object*>(copy->m_C3[0])}) {
+        const auto* goo = owner->FirstUserData();
+        if (!goo || goo->Next() || !goo->IsUnknownUserData()) return __LINE__;
+        if (ON_UnknownUserData::Cast(goo)->m_3dm_version != 70) return __LINE__;
+        if (ON_UnknownUserData::Cast(goo)->m_unknownclass_uuid != ON_UuidFromString("40000000-0000-0000-0000-0000000000a0")) return __LINE__;
+    }
+    if (serialize(*copy, true) != before) return __LINE__;
+    if (serialize(*nested, true) != before || version_of(*nested->m_S[0]) != 70) return __LINE__;
+    // Top-level goo of a live object cannot be written by our writer (it skips it): refuse
+    // by name, never transfer an object with its plug-in data silently missing.
+    bool refused = false;
+    try { auto dropped = materialize<ON_Brep>(*top); }
+    catch (const std::runtime_error& e) { refused = std::string(e.what()) == "unknown native userdata is not mirrored yet"; }
+    if (!refused || version_of(*top) != 70) return __LINE__;
+    return 0;
+    } catch (const std::exception& e) { std::fprintf(stderr, "unknown userdata transfer: %s\n", e.what()); return -1; }
+      catch (...) { return -2; }
 }
