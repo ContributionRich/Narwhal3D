@@ -258,3 +258,179 @@ def resolve(ctx, ref):
         return _segment(geom, index) if kind == "segment" else _edge(geom, index)
     except Exception as exc:
         raise CurveInputError(f"{label}: {exc}") from exc
+
+
+@dataclass(frozen=True)
+class SubCurveSelection:
+    """Detached exact sub-curve produced by the shared ``SubCrv`` input step."""
+
+    source_id: str | None
+    source_name: str
+    t0: float
+    t1: float
+    intervals: tuple[tuple[float, float], ...]
+    wrapped: bool
+    curve: object = field(repr=False)
+    start_point: tuple[float, float, float]
+    end_point: tuple[float, float, float]
+
+
+def _curve_point_xyz(curve, t):
+    pt = curve.PointAt(float(t))
+    return (float(pt.X), float(pt.Y), float(pt.Z))
+
+
+def project_point_to_curve(curve, point, tolerance=None):
+    """Return ``(t, point_on_curve, distance)`` using exact curve closest-point search."""
+    if not isinstance(curve, r3.Curve):
+        raise CurveInputError("SubCrv: selected object is not a curve")
+    from . import nearest
+
+    try:
+        cp = nearest.closest_point_on_curve(curve, point, tolerance=tolerance)
+    except Exception as exc:
+        raise CurveInputError(f"SubCrv: could not project point onto curve: {exc}") from exc
+    return float(cp.t), tuple(float(c) for c in cp.point), float(cp.distance)
+
+
+def trim_subcurve(
+    curve,
+    t0,
+    t1,
+    *,
+    closed=None,
+    mode=0,
+    side_t=0.0,
+    source_id=None,
+    source_name="",
+):
+    """Return a detached exact ``SubCurveSelection`` without mutating ``curve``.
+
+    # OURS: On closed curves without an explicit side hint (``mode == 0``),
+    # ``SubCrv`` selects the shortest-parameter arc between ``t0`` and ``t1``
+    # (preferring the direct interval on an exact half-span tie, and wrapping
+    # across the seam via two exact ``Curve.Trim`` segments joined in a
+    # ``PolyCurve`` when shorter).
+    """
+    if not isinstance(curve, r3.Curve):
+        raise CurveInputError("SubCrv: selected object is not a curve")
+    from . import native_subcrv
+
+    dom = curve.Domain
+    t_min, t_max = float(dom.T0), float(dom.T1)
+    is_closed = bool(curve.IsClosed) if closed is None else bool(closed)
+    try:
+        wrapped, intervals = native_subcrv.plan_interval(
+            t_min,
+            t_max,
+            t0,
+            t1,
+            closed=is_closed,
+            mode=mode,
+            side_t=side_t,
+        )
+    except native_subcrv.SubCrvInputError as exc:
+        raise CurveInputError(str(exc)) from exc
+
+    pieces = []
+    for a, b in intervals:
+        piece = curve.Trim(float(a), float(b))
+        if not isinstance(piece, r3.Curve) or not piece.IsValid:
+            raise CurveInputError(f"SubCrv: could not extract exact sub-curve on [{a:g}, {b:g}]")
+        pieces.append(_detached(piece))
+
+    if len(pieces) == 1:
+        trimmed = pieces[0]
+    else:
+        joined = r3.PolyCurve()
+        for piece in pieces:
+            if not joined.Append(piece):
+                raise CurveInputError("SubCrv: could not join wrapped sub-curve segments")
+        if not joined.IsValid:
+            raise CurveInputError("SubCrv: wrapped sub-curve is invalid")
+        trimmed = joined
+
+    start_pt = trimmed.PointAtStart
+    end_pt = trimmed.PointAtEnd
+    return SubCurveSelection(
+        source_id=source_id,
+        source_name=str(source_name or ""),
+        t0=float(intervals[0][0]),
+        t1=float(intervals[-1][1]),
+        intervals=tuple((float(a), float(b)) for a, b in intervals),
+        wrapped=bool(wrapped),
+        curve=trimmed,
+        start_point=(float(start_pt.X), float(start_pt.Y), float(start_pt.Z)),
+        end_point=(float(end_pt.X), float(end_pt.Y), float(end_pt.Z)),
+    )
+
+
+def extract_subcurve_from_points(
+    curve,
+    start_point,
+    end_point,
+    *,
+    tolerance=None,
+    closed=None,
+    mode=0,
+    side_t=0.0,
+    source_id=None,
+    source_name="",
+):
+    """Project ``start_point`` and ``end_point`` onto ``curve`` and extract an exact sub-curve."""
+    t0, _, _ = project_point_to_curve(curve, start_point, tolerance=tolerance)
+    t1, _, _ = project_point_to_curve(curve, end_point, tolerance=tolerance)
+    return trim_subcurve(
+        curve,
+        t0,
+        t1,
+        closed=closed,
+        mode=mode,
+        side_t=side_t,
+        source_id=source_id,
+        source_name=source_name,
+    )
+
+
+def sample_subcurve_preview(
+    curve,
+    t0,
+    t1,
+    *,
+    samples=48,
+    closed=None,
+    mode=0,
+    side_t=0.0,
+):
+    """Display-only polyline samples for a live ``SubCrv`` span between ``t0`` and ``t1``."""
+    if not isinstance(curve, r3.Curve):
+        return []
+    from . import native_subcrv
+
+    dom = curve.Domain
+    t_min, t_max = float(dom.T0), float(dom.T1)
+    is_closed = bool(curve.IsClosed) if closed is None else bool(closed)
+    try:
+        _, intervals = native_subcrv.plan_interval(
+            t_min,
+            t_max,
+            t0,
+            t1,
+            closed=is_closed,
+            mode=mode,
+            side_t=side_t,
+        )
+    except (native_subcrv.SubCrvInputError, native_subcrv.NativeSubCrvError):
+        return []
+
+    total_span = sum(b - a for a, b in intervals)
+    if total_span <= 0.0:
+        return []
+    points = []
+    for idx, (a, b) in enumerate(intervals):
+        n = max(4, int(round(samples * (b - a) / total_span)))
+        start_i = 0 if idx == 0 else 1
+        for i in range(start_i, n + 1):
+            t = a + (b - a) * (i / n)
+            points.append(_curve_point_xyz(curve, t))
+    return points
