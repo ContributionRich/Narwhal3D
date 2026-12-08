@@ -40,6 +40,7 @@ from . import coords
 from . import native_command
 from . import native_document_adapter
 from . import native_metadata
+from . import native_primitive_modes
 from . import model as _native_model
 from . import options as opts
 from . import undo
@@ -535,8 +536,10 @@ class Command:
         msg = (out[0] if isinstance(out, tuple) and out else "") or ""
         if name in self.ACTION_MODES or "not implemented" in msg.lower():
             return
-        if "first" in msg.lower() and "choose" in msg.lower():
-            return                          # "choose the curve first": refused
+        if "first" in msg.lower() and ("choose" in msg.lower() or "chosen" in msg.lower()):
+            return                          # "choose the curve first" / "chosen before the first point": refused
+        if "committed" in msg.lower() or "fix the size" in msg.lower():
+            return
         self._active_mode = name
 
     def active_modes(self):
@@ -1945,7 +1948,8 @@ class _StickySizeMixin:
         # Each command defines its own `execute`, which comes BEFORE this mixin in the MRO,
         # so the value is recorded around `_feed` (which runs `execute` at the last step).
         msg, done = super()._feed(text, ctx)
-        if done and str(msg or "").startswith("Created"):
+        if (done and str(msg or "").startswith("Created")
+                and not getattr(self, "_points_mode", None)):
             store = self._sticky_store()
             for idx in self._sticky_defaults:
                 if idx < len(self.args) and isinstance(self.args[idx], (int, float)):
@@ -3503,9 +3507,462 @@ class BoxCmd(_LengthWidthMixin, HeightAxisMixin, Command):
         return f"Created {display_name}", True
 
 
-class SphereCmd(_StickySizeMixin, SizeStepMixin, Command):
+def _append_point4d(pts, cp):
+    """Append a rhino3dm `Point4d` (or `Point3d`/tuple) as a world 3D tuple."""
+    if hasattr(cp, "Location"):
+        loc = cp.Location
+        pts.append((float(loc.X), float(loc.Y), float(loc.Z)))
+        return
+    if hasattr(cp, "W"):
+        w = float(cp.W)
+        if w != 0.0 and math.isfinite(w):
+            pts.append((float(cp.X) / w, float(cp.Y) / w, float(cp.Z) / w))
+        return
+    pts.append((float(cp.X), float(cp.Y), float(cp.Z)))
+
+
+def _append_nurbs_surface_points(pts, ns):
+    """Traverse a rhino3dm `NurbsSurface` control grid by `(u, v)`."""
+    grid = ns.Points
+    for u in range(grid.CountU):
+        for v in range(grid.CountV):
+            _append_point4d(pts, grid.GetPoint(u, v))
+
+
+def _extract_fit_points(names, ctx):
+    """Collect 3D world points from selected document objects for `FitPoints`.
+
+    OURS: Extracts locations from `r3.Point`, `r3.PointCloud`, `r3.Mesh`
+    vertices, `r3.Curve` NURBS control points (`Point4d` divided by `W`),
+    `r3.NurbsSurface` `(u, v)` control grids, single-face `r3.Brep` surface
+    control grids, and multi-face `r3.Brep` vertices (plus duck-typed test
+    doubles).
+    """
+    pts = []
+    for name in names:
+        geom = ctx.geom_by_name(name)
+        if geom is None:
+            continue
+        if isinstance(geom, r3.Point):
+            loc = geom.Location
+            pts.append((float(loc.X), float(loc.Y), float(loc.Z)))
+        elif isinstance(geom, r3.PointCloud):
+            raw_pts = geom.GetPoints() if hasattr(geom, "GetPoints") else ()
+            for p in raw_pts:
+                pts.append((float(p.X), float(p.Y), float(p.Z)))
+        elif isinstance(geom, r3.Mesh):
+            for v in geom.Vertices:
+                pts.append((float(v.X), float(v.Y), float(v.Z)))
+        elif isinstance(geom, r3.Curve):
+            nc = geom.ToNurbsCurve()
+            if nc is not None:
+                for cp in nc.Points:
+                    _append_point4d(pts, cp)
+        elif isinstance(geom, r3.NurbsSurface):
+            _append_nurbs_surface_points(pts, geom)
+        elif isinstance(geom, r3.Brep):
+            extracted_surface = False
+            if len(geom.Faces) == 1:
+                try:
+                    ns = geom.Faces[0].UnderlyingSurface().ToNurbsSurface()
+                    if ns is not None:
+                        _append_nurbs_surface_points(pts, ns)
+                        extracted_surface = True
+                except Exception:  # noqa: BLE001
+                    extracted_surface = False
+            if not extracted_surface:
+                for v in geom.Vertices:
+                    loc = v.Location
+                    pts.append((float(loc.X), float(loc.Y), float(loc.Z)))
+        elif hasattr(geom, "fit_points"):
+            for p in geom.fit_points:
+                pts.append((float(p[0]), float(p[1]), float(p[2])))
+        elif hasattr(geom, "Location"):
+            loc = geom.Location
+            pts.append((float(loc.X), float(loc.Y), float(loc.Z)))
+    return pts
+
+
+def _resolve_curve_point_and_tangent(curve_name, pick, ctx):
+    """Project `pick` onto the named curve and return ``(point, tangent)``."""
+    geom = ctx.geom_by_name(curve_name)
+    if geom is None:
+        raise ValueError(f"curve {curve_name!r} was not found")
+    if isinstance(geom, r3.Curve):
+        from . import nearest
+        cp = nearest.closest_point_on_curve(geom, tuple(pick))
+        tan = geom.TangentAt(cp.t)
+        return cp.point, (float(tan.X), float(tan.Y), float(tan.Z))
+    if hasattr(geom, "closest_point_and_tangent"):
+        pt, tan = geom.closest_point_and_tangent(tuple(pick))
+        return (
+            (float(pt[0]), float(pt[1]), float(pt[2])),
+            (float(tan[0]), float(tan[1]), float(tan[2])),
+        )
+    raise ValueError(f"{curve_name!r} is not a curve")
+
+
+class _PrimitiveModesMixin:
+    """Shared Rust-backed construction modes for Sphere, Cylinder, and Cone.
+
+    Default `Center` + `Radius` (+ `Height`) behaviour is completely unchanged
+    when `_mode` is ``None``. Supported modes delegate geometric frame/radius
+    solving to `narwhal3d.native_primitive_modes` (no Python fallback); unbuilt
+    modes (`Tangent`, `ProjectOsnap`) continue to refuse explicitly by name.
+    """
+
+    _primitive_kind = ""
+    _primitive_modes = frozenset()
+    _base_prompt = ""
+    _height_prompt = ""
+
+    def _apply_size_mode(self):
+        idx = self._size_step_index
+        if idx < 0 or idx >= len(self.steps):
+            return
+        kind = self.steps[idx][1]
+        if self.size_mode in ("diameter", "circumference", "area"):
+            label = self.size_mode.capitalize() + ":"
+        else:
+            default_idx = type(self)._size_step_index
+            label = type(self).steps[default_idx][0]
+        self.steps[idx] = (label, kind)
+
+    def _has_height(self) -> bool:
+        return self._primitive_kind in ("cylinder", "cone")
+
+    def on_mode(self, name, ctx):
+        mode = getattr(self, "_mode", None)
+        if self._size_mode_for(name) is not None:
+            if mode in ("2Point", "3Point", "FitPoints"):
+                self.mode = mode
+                return (
+                    f"{self.name}: {name} sets the size of a centre-and-radius "
+                    f"{self._primitive_kind}; in {mode} mode the points fix the size"
+                ), False
+            if mode in ("Vertical", "AroundCurve") and self.step_index > self._size_step_index:
+                self.mode = mode
+                return (
+                    f"{self.name}: {name} is chosen before the radius is committed"
+                ), False
+        if name not in self._primitive_modes:
+            return super().on_mode(name, ctx)
+        if self.args or mode is not None:
+            if mode is not None:
+                self.mode = mode
+            return f"{self.name}: {name} is chosen before the first point", False
+
+        self._mode = name
+        self._points_mode = name
+        self._locked_radius = None
+        self._vertical_frame = None
+        self._around_curve_point = None
+        self._around_curve_tangent = None
+        self._cached_base_frame = None
+
+        if name == "2Point":
+            steps = [("Start of diameter:", POINT), ("End of diameter:", POINT)]
+            if self._has_height():
+                steps.append((self._height_prompt, DISTANCE))
+                self._height_step_index = 2
+            self.steps = steps
+            return f"{self.name}: 2Point mode", False
+
+        if name == "3Point":
+            steps = [
+                ("First point:", POINT),
+                ("Second point:", POINT),
+                ("Third point:", POINT),
+            ]
+            if self._has_height():
+                steps.append((self._height_prompt, DISTANCE))
+                self._height_step_index = 3
+            self.steps = steps
+            return f"{self.name}: 3Point mode", False
+
+        if name == "Vertical":
+            # OURS: Base circle lies perpendicular to the active CPlane
+            # (mirroring `Circle Vertical`), and height runs along that
+            # vertical plane's normal.
+            self.steps = [
+                (self._base_prompt, POINT),
+                ("Radius:", POINT),
+                (self._height_prompt, DISTANCE),
+            ]
+            self._size_step_index = 1
+            self._height_step_index = 2
+            self._apply_size_mode()
+            return f"{self.name}: Vertical mode", False
+
+        if name == "Orientation":
+            # OURS: Sphere pole direction from center to axis endpoint, then
+            # equator radius (supporting Diameter/Circumference/Area).
+            self.steps = [
+                ("Center of sphere:", POINT),
+                ("End of axis:", POINT),
+                ("Radius:", DISTANCE),
+            ]
+            self._size_step_index = 2
+            self._apply_size_mode()
+            return f"{self.name}: Orientation mode", False
+
+        if name == "AroundCurve":
+            # OURS: Select curve, pick point on/near curve, specify radius,
+            # and (for Cylinder/Cone) height along the curve tangent.
+            on_curve_prompt = (
+                "Center of sphere on curve:"
+                if not self._has_height()
+                else f"{self._base_prompt[:-1]} on curve:"
+            )
+            steps = [
+                ("Select curve:", OBJECTS),
+                (on_curve_prompt, POINT),
+                ("Radius:", DISTANCE),
+            ]
+            self._size_step_index = 2
+            if self._has_height():
+                steps.append((self._height_prompt, DISTANCE))
+                self._height_step_index = 3
+            self.steps = steps
+            self._apply_size_mode()
+            self.preselect_names = 1
+            self._take_objects_selection(ctx)
+            return f"{self.name}: AroundCurve mode", False
+
+        if name == "FitPoints":
+            # OURS: Fit sphere (>=4 non-coplanar points) or base circle (>=3
+            # non-collinear points) to selected objects' points/vertices.
+            steps = [("Select points to fit:", OBJECTS_MULTI)]
+            if self._has_height():
+                steps.append((self._height_prompt, DISTANCE))
+                self._height_step_index = 1
+            self.steps = steps
+            self.preselect_names = 1
+            self._take_objects_selection(ctx)
+            if self.step_index >= len(self.steps):
+                return self.execute(ctx)
+            if self._has_height() and self.step_index == 1 and len(self.args) == 1:
+                err = self._cache_base_frame_if_ready(ctx)
+                if err is not None:
+                    return err, True
+            return f"{self.name}: FitPoints mode", False
+
+        return super().on_mode(name, ctx)
+
+    def _cache_base_frame_if_ready(self, ctx):
+        """Pre-solve the base circle for Cylinder/Cone height measurement and
+        viewport axis constraint once all base inputs are collected.
+
+        Returns an error message string if the base inputs are degenerate, or
+        ``None`` when cached successfully (or not yet ready).
+        """
+        mode = getattr(self, "_mode", None)
+        plane = self._active_cplane(ctx)
+        try:
+            if mode == "2Point" and len(self.args) == 2:
+                self._cached_base_frame = native_primitive_modes.solve_2point(
+                    self.args[0], self.args[1], plane.xaxis, plane.yaxis
+                )
+            elif mode == "3Point" and len(self.args) == 3:
+                self._cached_base_frame = native_primitive_modes.solve_3point(
+                    self.args[0], self.args[1], self.args[2]
+                )
+            elif mode == "FitPoints" and self._has_height() and len(self.args) == 1:
+                pts = _extract_fit_points(self.args[0], ctx)
+                self._cached_base_frame = native_primitive_modes.solve_fit_circle(pts)
+        except (ValueError, native_primitive_modes.NativePrimitiveModesError) as exc:
+            return f"{self.name}: {exc}"
+        return None
+
+    def _distance_base(self):
+        mode = getattr(self, "_mode", None)
+        if mode is None:
+            return super()._distance_base()
+        if mode == "Orientation" and len(self.args) >= 1:
+            return self.args[0]
+        if mode == "AroundCurve":
+            if getattr(self, "_around_curve_point", None) is not None:
+                return self._around_curve_point
+            if len(self.args) >= 2:
+                return self.args[1]
+        if mode == "Vertical" and getattr(self, "_vertical_frame", None) is not None:
+            return self._vertical_frame.center
+        if getattr(self, "_cached_base_frame", None) is not None:
+            return self._cached_base_frame.center
+        if mode == "2Point" and len(self.args) >= 2:
+            a, b = self.args[0], self.args[1]
+            return ((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5)
+        return super()._distance_base()
+
+    def axis_constraint(self, plane, resolve=None):
+        mode = getattr(self, "_mode", None)
+        if mode is None or not self._has_height():
+            return super().axis_constraint(plane, resolve)
+        if len(self.args) != self._height_step_index:
+            return None
+        if mode == "Vertical" and getattr(self, "_vertical_frame", None) is not None:
+            f = self._vertical_frame
+            return (f.center, f.zaxis)
+        if mode == "AroundCurve" and getattr(self, "_around_curve_point", None) is not None:
+            tan = getattr(self, "_around_curve_tangent", None)
+            if tan is not None:
+                unit = cplane.normalize(tan)
+                if unit is not None:
+                    return (self._around_curve_point, unit)
+        if getattr(self, "_cached_base_frame", None) is not None:
+            f = self._cached_base_frame
+            return (f.center, f.zaxis)
+        if mode == "2Point" and len(self.args) >= 2 and plane is not None:
+            a, b = self.args[0], self.args[1]
+            center = ((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5)
+            return (center, tuple(float(c) for c in plane.zaxis))
+        return super().axis_constraint(plane, resolve)
+
+    def _feed(self, text, ctx):
+        mode = getattr(self, "_mode", None)
+        raw = (text or "").strip()
+        if mode == "Vertical" and self.step_index == 1 and self.pending_option is None:
+            if not raw:
+                return None, False
+            # Parse numeric radius BEFORE option prefix matching so bare "2"
+            # locks radius 2 rather than prefix-matching "2Point".
+            try:
+                val = parse_number(raw)
+            except ValueError:
+                val = None
+            if val is not None:
+                if not math.isfinite(val) or val <= 0.0:
+                    return "Radius must be positive", False
+                self._locked_radius = val
+                return None, False
+            if not (raw and opts.match(raw, self.options, self.opt).status != opts.NONE):
+                try:
+                    pick = parse_point(raw, self._active_cplane(ctx), self.args[0])
+                except ValueError as exc:
+                    return str(exc), False
+                center = self.args[0]
+                plane = self._active_cplane(ctx)
+                if self._locked_radius is not None:
+                    locked = self.radius_from(self._locked_radius, self.size_mode)
+                elif self.size_mode in ("diameter", "circumference", "area"):
+                    locked = self.radius_from(math.dist(center, pick), self.size_mode)
+                else:
+                    locked = 0.0
+                try:
+                    frame = native_primitive_modes.solve_vertical(
+                        center, pick, plane.zaxis, locked
+                    )
+                except ValueError as exc:
+                    return f"{self.name}: {exc}", False
+                except native_primitive_modes.NativePrimitiveModesError as exc:
+                    return f"{self.name}: {exc}", True
+                self._vertical_frame = frame
+                self._cached_base_frame = frame
+                self.args.append(pick)
+                self.step_index = 2
+                return None, False
+
+        prev_step = self.step_index
+        msg, done = super()._feed(text, ctx)
+        if not done and self.step_index != prev_step:
+            if mode == "AroundCurve" and prev_step == 1 and self.step_index == 2:
+                try:
+                    pt, tan = _resolve_curve_point_and_tangent(self.args[0], self.args[1], ctx)
+                    self._around_curve_point = pt
+                    self._around_curve_tangent = tan
+                except ValueError as exc:
+                    return f"{self.name}: {exc}", True
+            elif self._has_height() and self.step_index == self._height_step_index:
+                err = self._cache_base_frame_if_ready(ctx)
+                if err is not None:
+                    return err, True
+        return msg, done
+
+    def _solve_mode_frame(self, ctx):
+        """Return ``(PrimitiveFrame, height_or_None)`` for the active mode."""
+        mode = self._mode
+        plane = self._active_cplane(ctx)
+
+        if mode == "2Point":
+            frame = getattr(self, "_cached_base_frame", None)
+            if frame is None:
+                p1, p2 = self.args[0], self.args[1]
+                frame = native_primitive_modes.solve_2point(
+                    p1, p2, plane.xaxis, plane.yaxis
+                )
+            height = self.args[2] if self._has_height() else None
+            return frame, height
+
+        if mode == "3Point":
+            frame = getattr(self, "_cached_base_frame", None)
+            if frame is None:
+                p1, p2, p3 = self.args[0], self.args[1], self.args[2]
+                frame = native_primitive_modes.solve_3point(p1, p2, p3)
+            height = self.args[3] if self._has_height() else None
+            return frame, height
+
+        if mode == "Vertical":
+            frame = getattr(self, "_vertical_frame", None)
+            if frame is None:
+                center, pick = self.args[0], self.args[1]
+                locked = (
+                    self.radius_from(self._locked_radius, self.size_mode)
+                    if self._locked_radius is not None
+                    else 0.0
+                )
+                frame = native_primitive_modes.solve_vertical(
+                    center, pick, plane.zaxis, locked
+                )
+            height = self.args[2]
+            return frame, height
+
+        if mode == "Orientation":
+            center, axis_pt, typed = self.args[0], self.args[1], self.args[2]
+            if typed <= 0:
+                raise ValueError("Radius must be positive")
+            radius = self.radius_from(typed, self.size_mode)
+            frame = native_primitive_modes.solve_orientation(
+                center, axis_pt, radius, plane.xaxis, plane.yaxis
+            )
+            return frame, None
+
+        if mode == "AroundCurve":
+            curve_name, pick, typed = self.args[0], self.args[1], self.args[2]
+            if typed <= 0:
+                raise ValueError("Radius must be positive")
+            radius = self.radius_from(typed, self.size_mode)
+            pt = getattr(self, "_around_curve_point", None)
+            tangent = getattr(self, "_around_curve_tangent", None)
+            if pt is None or tangent is None:
+                pt, tangent = _resolve_curve_point_and_tangent(curve_name, pick, ctx)
+            frame = native_primitive_modes.solve_around_curve(
+                pt, tangent, radius, plane.zaxis
+            )
+            height = self.args[3] if self._has_height() else None
+            return frame, height
+
+        if mode == "FitPoints":
+            if self._primitive_kind == "sphere":
+                pts = _extract_fit_points(self.args[0], ctx)
+                frame = native_primitive_modes.solve_fit_sphere(pts)
+                return frame, None
+            frame = getattr(self, "_cached_base_frame", None)
+            if frame is None:
+                pts = _extract_fit_points(self.args[0], ctx)
+                frame = native_primitive_modes.solve_fit_circle(pts)
+            height = self.args[1]
+            return frame, height
+
+        raise ValueError(f"unsupported mode {mode!r}")
+
+
+class SphereCmd(_PrimitiveModesMixin, _StickySizeMixin, SizeStepMixin, Command):
     name = "Sphere"
     description = "Draw a sphere. Center then radius."
+    _primitive_kind = "sphere"
+    _primitive_modes = frozenset(
+        {"2Point", "3Point", "Orientation", "AroundCurve", "FitPoints"}
+    )
     # the radius step takes a picked location as well as a typed number.
     # the command behavior: "Radius -- Creates a sphere by picking the center
     # point and a radius point." A picked radius location is from the
@@ -3533,11 +3990,9 @@ class SphereCmd(_StickySizeMixin, SizeStepMixin, Command):
         opts.Option("Area", opts.MODE,
                     help="Enter the area of the sphere's equator circle "
                           "(r = sqrt(A / pi))."),
-        # the other documented top-level options, declared so that typing
-        # them reports "not implemented yet" (the explicit-refusal policy: an unimplemented thing must
-        # never look implemented) rather than a confusing parse error. This
-        # copies CircleCmd's pattern. None are implemented here -- they are on
-        # the implementation's Do-NOT list (geometry / picking we do not have).
+        # Construction modes: 2Point, 3Point, Orientation, AroundCurve, and
+        # FitPoints are implemented via Rust `native_primitive_modes`;
+        # ProjectOsnap and Tangent remain explicit named refusals until built.
         opts.Option("Orientation", opts.MODE,
                     help="Pick the perpendicular direction of the sphere."),
         opts.Option("ProjectOsnap", opts.MODE,
@@ -3557,6 +4012,23 @@ class SphereCmd(_StickySizeMixin, SizeStepMixin, Command):
     )
 
     def execute(self, ctx: NarwhalContext):
+        if getattr(self, "_mode", None) is not None:
+            try:
+                frame, _ = self._solve_mode_frame(ctx)
+            except (ValueError, native_primitive_modes.NativePrimitiveModesError) as exc:
+                return f"{self.name}: {exc}", True
+            plane = (
+                frame.to_cplane()
+                if self._mode in ("Orientation", "AroundCurve", "3Point")
+                else None
+            )
+            geom = (
+                bridge.make_sphere(frame.center, frame.radius, plane)
+                if plane is not None
+                else bridge.make_sphere(frame.center, frame.radius)
+            )
+            _, display_name = ctx.add_geometry(geom, "Sphere")
+            return f"Created {display_name} (r={frame.radius:g})", True
         center, typed = self.args
         if typed <= 0:
             return "Radius must be positive", True
@@ -3569,9 +4041,15 @@ class SphereCmd(_StickySizeMixin, SizeStepMixin, Command):
         return f"Created {display_name} (r={radius:g})", True
 
 
-class CylinderCmd(_StickySizeMixin, HeightAxisMixin, SizeStepMixin, Command):
+class CylinderCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeStepMixin, Command):
     name = "Cylinder"
     description = "Draw a cylinder. Center then radius then height."
+    _primitive_kind = "cylinder"
+    _primitive_modes = frozenset(
+        {"2Point", "3Point", "Vertical", "AroundCurve", "FitPoints"}
+    )
+    _base_prompt = "Base of cylinder:"
+    _height_prompt = "End of cylinder:"
     # the radius and the height both take a picked location as well as a
     # typed number.
     #   the command behavior: "Radius -- Draws the base circle by picking the
@@ -3597,11 +4075,9 @@ class CylinderCmd(_StickySizeMixin, HeightAxisMixin, SizeStepMixin, Command):
                     help="Enter the circumference of the base circle."),
         opts.Option("Area", opts.MODE,
                     help="Enter the area of the base circle (r = sqrt(A / pi))."),
-        # the other documented top-level options, declared so that typing
-        # them reports "not implemented yet" (the explicit-refusal policy) rather than a confusing
-        # parse error. This copies CircleCmd's pattern. None are implemented
-        # here -- they are on the implementation's Do-NOT list (geometry / picking we do
-        # not have).
+        # Construction modes: 2Point, 3Point, Vertical, AroundCurve, and
+        # FitPoints are implemented via Rust `native_primitive_modes`;
+        # ProjectOsnap and Tangent remain explicit named refusals until built.
         opts.Option("Vertical", opts.MODE,
                     help="Creates a cylinder perpendicular to the construction plane."),
         opts.Option("AroundCurve", opts.MODE,
@@ -3620,6 +4096,16 @@ class CylinderCmd(_StickySizeMixin, HeightAxisMixin, SizeStepMixin, Command):
     )
 
     def execute(self, ctx: NarwhalContext):
+        if getattr(self, "_mode", None) is not None:
+            try:
+                frame, height = self._solve_mode_frame(ctx)
+            except (ValueError, native_primitive_modes.NativePrimitiveModesError) as exc:
+                return f"{self.name}: {exc}", True
+            if height <= 0:
+                return "Radius and height must be positive", True
+            geom = bridge.make_cylinder(frame.center, frame.radius, height, frame.to_cplane())
+            _, display_name = ctx.add_geometry(geom, "Cylinder")
+            return f"Created {display_name}", True
         center, typed, height = self.args
         if typed <= 0 or height <= 0:
             return "Radius and height must be positive", True
@@ -3635,9 +4121,15 @@ class CylinderCmd(_StickySizeMixin, HeightAxisMixin, SizeStepMixin, Command):
         return f"Created {display_name}", True
 
 
-class ConeCmd(_StickySizeMixin, HeightAxisMixin, SizeStepMixin, Command):
+class ConeCmd(_PrimitiveModesMixin, _StickySizeMixin, HeightAxisMixin, SizeStepMixin, Command):
     name = "Cone"
     description = "Draw a cone. Center then base radius then height."
+    _primitive_kind = "cone"
+    _primitive_modes = frozenset(
+        {"2Point", "3Point", "Vertical", "AroundCurve", "FitPoints"}
+    )
+    _base_prompt = "Base of cone:"
+    _height_prompt = "End of cone:"
     # the base radius and the height both take a picked location as well
     # as a typed number.
     #   the command behavior: "Radius -- Draws the base circle by picking the
@@ -3662,11 +4154,9 @@ class ConeCmd(_StickySizeMixin, HeightAxisMixin, SizeStepMixin, Command):
                     help="Enter the circumference of the base circle."),
         opts.Option("Area", opts.MODE,
                     help="Enter the area of the base circle (r = sqrt(A / pi))."),
-        # the other documented top-level options, declared so that typing
-        # them reports "not implemented yet" (the explicit-refusal policy) rather than a confusing
-        # parse error. This copies CircleCmd's pattern. None are implemented
-        # here -- they are on the implementation's Do-NOT list (geometry / picking we do
-        # not have).
+        # Construction modes: 2Point, 3Point, Vertical, AroundCurve, and
+        # FitPoints are implemented via Rust `native_primitive_modes`;
+        # ProjectOsnap and Tangent remain explicit named refusals until built.
         opts.Option("Vertical", opts.MODE,
                     help="Creates a cone perpendicular to the construction plane."),
         opts.Option("AroundCurve", opts.MODE,
@@ -3685,6 +4175,16 @@ class ConeCmd(_StickySizeMixin, HeightAxisMixin, SizeStepMixin, Command):
     )
 
     def execute(self, ctx: NarwhalContext):
+        if getattr(self, "_mode", None) is not None:
+            try:
+                frame, h = self._solve_mode_frame(ctx)
+            except (ValueError, native_primitive_modes.NativePrimitiveModesError) as exc:
+                return f"{self.name}: {exc}", True
+            if h <= 0:
+                return "Radius and height must be positive", True
+            geom = bridge.make_cone(frame.center, frame.radius, h, frame.to_cplane())
+            _, display_name = ctx.add_geometry(geom, "Cone")
+            return f"Created {display_name}", True
         center, typed, h = self.args
         if typed <= 0 or h <= 0:
             return "Radius and height must be positive", True
