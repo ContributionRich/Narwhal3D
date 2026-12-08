@@ -228,9 +228,12 @@ class _IsolatedCommandsEnv:
             raise
 
     def __exit__(self, exc_type, exc, tb):
-        # Restore sys.modules completely.
+        # Restore sys.modules completely, except native extension packages (OCP,
+        # rhino3dm): a compiled module cannot be re-imported once dropped, so a later
+        # lazy `from OCP.X import ...` would find a half-registered package.
         for key in list(sys.modules.keys()):
-            if key not in self._saved_modules:
+            if (key not in self._saved_modules
+                    and key.split(".")[0] not in ("OCP", "rhino3dm")):
                 del sys.modules[key]
         for key, mod in self._saved_modules.items():
             sys.modules[key] = mod
