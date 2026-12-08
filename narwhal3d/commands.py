@@ -8854,26 +8854,25 @@ class OffsetCmd(Command):
     # OutputLayer) are NOT declared separately -- the framework answers them
     # honestly through the ENUM choices or the refuse-by-name default.
     #
-    # against `bridge.offset_curve`: it already accepts
-    # `corner` (Sharp/Chamfer built; Round/Smooth refuse), `tolerance`, and
-    # `plane_normal` (InCPlane).  BothSides runs the route with +d and -d.
-    # Loose, Trim, Cap and OutputLayer need geometry or machinery we do
-    # not have and are refused by name, never silently ignored.
+    # against `bridge.offset_curve`: supports `corner` (Sharp/Round/Smooth/Chamfer),
+    # `tolerance`, `plane_normal` (InCPlane), `loose`, `trim`, `cap` (None/Flat/Round),
+    # `OutputLayer` (Current/Input), and `BothSides` (+d and -d).
     # SubCrv uses the shared SubCrv curve input step.
     options = (
         opts.Option("Distance", opts.VALUE, value_kind="number", default=1.0,
                     help="The offset distance used with a picked side."),
         opts.Option("Loose", opts.TOGGLE, default=False,
-                    help="Yes: offset by moving edit points (segments break at "
-                         "corners).  No: offset the curve shape within Tolerance."),
+                    help="Yes: offset by moving control points (preserves degree "
+                         "and knots).  No: offset the curve shape within Tolerance."),
         opts.Option("Corner", opts.ENUM,
                     choices=("Sharp", "Round", "Smooth", "Chamfer"),
                     default="Sharp",
                     help="How convex corners are filled when the offset is "
                          "convex.  Sharp: extend adjacent segments.  Chamfer: "
-                         "straight segment.  Round/Smooth: not implemented."),
-        opts.Option("Trim", opts.TOGGLE, default=False,
-                    help="Trim the offset segments to the corners."),
+                         "straight segment.  Round: exact circular arc.  "
+                         "Smooth: exact G2 blend."),
+        opts.Option("Trim", opts.TOGGLE, default=True,
+                    help="Trim the offset segments at concave corners."),
         opts.Option("Tolerance", opts.VALUE, value_kind="number", default=1e-3,
                     help="Tolerance for the offset curve.  0 uses the system "
                          "default."),
@@ -8882,24 +8881,20 @@ class OffsetCmd(Command):
         opts.Option("InCPlane", opts.TOGGLE, default=False,
                     help="Offset in the current construction plane instead of "
                          "the curve's own plane."),
-        opts.Option("Cap", opts.TOGGLE, default=False,
-                    help="Close the gap at open curve ends (Flat or Round)."),
-        opts.Option("OutputLayer", opts.MODE,
+        opts.Option("Cap", opts.ENUM,
+                    choices=("None", "Flat", "Round"),
+                    default="None",
+                    help="Close the gap at open curve ends (None, Flat, or Round)."),
+        opts.Option("OutputLayer", opts.ENUM,
+                    choices=("Current", "Input"),
+                    default="Current",
                     help="Place the result on the Current or Input layer."),
         opts.Option("SubCrv", opts.MODE,
                     help="Select part of a curve as input."),
     )
 
     def on_option_set(self, option, value, ctx):
-        """Refuse the options that need geometry we do not have, and let the
-        built ones through.  Returning (msg, done) keeps the command alive;
-        returning None falls through to the standard acknowledgement.
-
-        The framework has already stored `value` in `self.opt` before calling
-        this hook (see `_apply_option`), so a refused option would show as
-        in-use in the prompt (``Loose=Yes``) -- exactly the dishonesty the
-        framework exists to prevent.  Reset to the default on refusal so the
-        prompt reflects what is actually in effect."""
+        """Validate option values and keep the sticky Distance synchronized."""
         if option.name == "Distance":
             try:
                 d = float(value)
@@ -8910,22 +8905,12 @@ class OffsetCmd(Command):
                 return "Offset: the distance must be positive", False
             OffsetCmd._sticky_distance[0] = d
             return None
-        if option.name == "Loose":
+        if option.name == "Cap" and value not in ("None", "Flat", "Round"):
             self.opt[option.name] = option.default
-            return ("Offset: the Loose option (offset by moving edit points) is "
-                    "not implemented yet", False)
-        if option.name == "Trim":
+            return f"Offset: Cap must be None, Flat, or Round (got {value!r})", False
+        if option.name == "OutputLayer" and value not in ("Current", "Input"):
             self.opt[option.name] = option.default
-            return ("Offset: the Trim option (trim offset segments to corners) "
-                    "is not implemented yet", False)
-        if option.name == "Cap":
-            self.opt[option.name] = option.default
-            return ("Offset: the Cap option (close the gap at open ends) is "
-                    "not implemented yet", False)
-        if option.name == "Corner" and value in ("Round", "Smooth"):
-            self.opt[option.name] = option.default
-            return (f"Offset: the {value} corner style is not implemented yet "
-                    f"(Sharp and Chamfer are)", False)
+            return f"Offset: OutputLayer must be Current or Input (got {value!r})", False
         return None
 
     accepts_subcrv = True
@@ -8958,22 +8943,38 @@ class OffsetCmd(Command):
         """
         corner = self.opt.get("Corner", "Sharp")
         tol = self.opt.get("Tolerance", 1e-3) or 1e-3
+        loose = bool(self.opt.get("Loose", False))
+        trim = bool(self.opt.get("Trim", True))
+        cap = self.opt.get("Cap", "None")
         source = _offset_input_key(geom)
-        key = None if source is None else (source, dist, corner, tol, bool(self.opt.get("InCPlane")))
+        key = (None if source is None
+               else (source, dist, corner, tol, bool(self.opt.get("InCPlane")),
+                     loose, trim, cap))
         sides = self._preview_memo.get(key) if key is not None else None
         if sides is None:
             sides = []
             for d in (dist, -dist):
                 try:
-                    res = bridge.offset_curve(geom, d, corner=corner, tolerance=tol)
+                    # Select preview side against the uncapped offset (matching execute),
+                    # then apply open-end caps to the displayed preview curve.
+                    res = bridge.offset_curve(geom, d, corner=corner, tolerance=tol,
+                                              loose=loose, trim=trim, cap="None")
                 except ValueError:
                     res = None
                 if res is None or res.curve is None:
                     sides.append(None)
                     continue
                 curve = res.curve
-                sides.append((curve, tuple(bridge.sample_curve_xyz(curve, 256)),
-                              tuple(bridge.sample_curve_xyz(curve, 2 if curve.IsLinear() else 96))))
+                display_curve = curve
+                if cap != "None" and not bool(geom.IsClosed):
+                    try:
+                        display_curve = bridge.cap_offset_curves(geom, curve, cap=cap)
+                    except (ValueError, RuntimeError):
+                        sides.append(None)
+                        continue
+                sides.append((display_curve, tuple(bridge.sample_curve_xyz(curve, 256)),
+                              tuple(bridge.sample_curve_xyz(
+                                  display_curve, 2 if display_curve.IsLinear() else 96))))
             if key is not None:
                 if len(self._preview_memo) >= self._PREVIEW_MEMO_LIMIT:
                     self._preview_memo.pop(next(iter(self._preview_memo)))
@@ -9008,12 +9009,6 @@ class OffsetCmd(Command):
             return []
         return [list(best[1])]
 
-    def on_mode(self, name, ctx):
-        """OutputLayer needs layer-management machinery that is not built. Refuse by name."""
-        if name == "OutputLayer":
-            return (f"Offset: the {name} option is not implemented yet", False)
-        return super().on_mode(name, ctx)
-
     def _offset_plane_normal(self, ctx):
         """InCPlane: the active CPlane's normal, or None to use the curve's own
         plane (the bridge default)."""
@@ -9037,15 +9032,24 @@ class OffsetCmd(Command):
         # free-form curve.
         corner = self.opt.get("Corner", "Sharp")
         tol = self.opt.get("Tolerance", 1e-3) or self._document_tolerance(ctx)
+        loose = bool(self.opt.get("Loose", False))
+        trim = bool(self.opt.get("Trim", True))
+        cap = self.opt.get("Cap", "None")
+        both_sides = bool(self.opt.get("BothSides", False))
+        output_layer = self.opt.get("OutputLayer", "Current")
+        layer_index = _layer_index_of(ctx, name) if output_layer == "Input" else None
+        if cap != "None" and bool(geom.IsClosed):
+            return "Offset: Cap cannot be applied to a closed curve", True
         plane_normal = self._offset_plane_normal(ctx)
-        if self._side_point is not None and not self.opt.get("BothSides"):
+        if self._side_point is not None and not both_sides:
             # The side is whichever signed offset lands nearer the picked point.
             best = None
             reasons = []
             for d in (dist, -dist):
                 try:
                     res = bridge.offset_curve(geom, d, plane_normal=plane_normal,
-                                              corner=corner, tolerance=tol)
+                                              corner=corner, tolerance=tol,
+                                              loose=loose, trim=trim, cap="None")
                 except ValueError as e:
                     reasons.append(str(e))
                     continue
@@ -9060,11 +9064,14 @@ class OffsetCmd(Command):
                 return "Offset failed" + (f": {why}" if why else " (degenerate)"), True
             dist = best[1]
         results = []
-        for d in ([dist, -dist] if self.opt.get("BothSides") else [dist]):
+        per_side_cap = "None" if both_sides else cap
+        for d in ([dist, -dist] if both_sides else [dist]):
             try:
                 res = bridge.offset_curve(geom, d,
                                           plane_normal=plane_normal,
-                                          corner=corner, tolerance=tol)
+                                          corner=corner, tolerance=tol,
+                                          loose=loose, trim=trim,
+                                          cap=per_side_cap)
             except ValueError as e:
                 return f"Offset: {e}", True
             if res.curve is None:
@@ -9072,15 +9079,24 @@ class OffsetCmd(Command):
                 return "Offset failed" + (f": {why}" if why else " (degenerate)"), True
             results.append(res)
         if len(results) == 2:
+            if cap != "None":
+                try:
+                    capped = bridge.cap_offset_curves(
+                        results[0].curve, results[1].curve, cap=cap
+                    )
+                except (ValueError, RuntimeError) as e:
+                    return f"Offset: {e}", True
+                _, display_name = ctx.add_geometry(capped, "Offset", layer_index)
+                return f"Created {display_name} (both sides, Cap={cap})", True
             # BothSides: add both curves, report both
             first_name = None
             for res in results:
-                _, dn = ctx.add_geometry(res.curve, "Offset")
+                _, dn = ctx.add_geometry(res.curve, "Offset", layer_index)
                 if first_name is None:
                     first_name = dn
             return f"Created {first_name} and 1 more (both sides)", True
         out = results[0].curve
-        _, display_name = ctx.add_geometry(out, "Offset")
+        _, display_name = ctx.add_geometry(out, "Offset", layer_index)
         # For a circle, report the radius (expects "r=7" for r=5 offset by 2).
         try:
             c = out.TryGetCircle(1e-9)
