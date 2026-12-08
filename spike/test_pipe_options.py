@@ -3,8 +3,8 @@
 Covers:
   * Rust `native/pure_core/src/pipe_options.rs` via `narwhal3d/native_pipe.py`
     (Diameter/Radius halving, Thick wall ordering and equal-wall refusal, Cap
-    modes, ShapeBlending, radius schedule sorting/validation, and no-fallback
-    enforcement when `NARWHAL_PURE_CORE` is invalid).
+    modes, ShapeBlending, and no-fallback enforcement when `NARWHAL_PURE_CORE`
+    is invalid).
   * `PipeCmd` prompt/option/Undo orchestration for `Diameter/Radius`, `Cap=Round`,
     `Thick`, `Multiple`, and explicit named refusals (`FitRail`, `Output=SubD`,
     `ChainEdges`, and intermediate radius-at-a-point).
@@ -106,20 +106,6 @@ class NativePipeDllTests(unittest.TestCase):
             native_pipe.plan_pipe(size_mode="Width", start_value=1.0, end_value=1.0)
         with self.assertRaisesRegex(ValueError, "ShapeBlending"):
             native_pipe.plan_pipe(blend="Cubic", start_value=1.0, end_value=1.0)
-
-    def test_radius_schedule_sorts_halves_and_refuses_bad_stations(self):
-        stations = native_pipe.normalize_radius_schedule(
-            [1.0, 0.0, 0.5], [6.0, 2.0, 4.0], is_diameter=True
-        )
-        self.assertEqual(stations, [(0.0, 1.0), (0.5, 2.0), (1.0, 3.0)])
-        with self.assertRaises(ValueError):
-            native_pipe.normalize_radius_schedule([0.0], [1.0])
-        with self.assertRaises(ValueError):
-            native_pipe.normalize_radius_schedule([0.0, 0.5, 0.5], [1.0, 2.0, 3.0])
-        with self.assertRaises(ValueError):
-            native_pipe.normalize_radius_schedule([-0.1, 1.0], [1.0, 2.0])
-        with self.assertRaises(ValueError):
-            native_pipe.normalize_radius_schedule([0.0, 1.0], [1.0, 0.0])
 
     def test_empty_env_var_refuses_silent_fallback(self):
         old_env = os.environ.get("NARWHAL_PURE_CORE")
@@ -236,9 +222,19 @@ class PipeCmdWiringTests(unittest.TestCase):
     """Tests `PipeCmd` options, refusals, and single-Undo multi-rail execution."""
 
     def _run_with_mocked_host(self, fn):
-        """Load `PipeCmd` cleanly, stubbing `rhino3dm`/`bridge` only if absent,
-        and restoring BOTH `sys.modules` and `narwhal3d` package attributes."""
+        """Load `PipeCmd` cleanly, stubbing `rhino3dm`/`bpy`/`bridge` only if absent,
+        keeping `commands.r3` and `sys.modules["rhino3dm"]` the exact same module
+        object, and restoring BOTH `sys.modules` and `narwhal3d` package attrs."""
         import narwhal3d
+
+        # Ensure real rhino3dm (if installed) is loaded BEFORE snapshotting
+        # sys.modules so it is never evicted or reloaded as a second module object.
+        real_r3 = None
+        try:
+            import rhino3dm as _real_r3
+            real_r3 = _real_r3
+        except ImportError:
+            pass
 
         saved_modules = dict(sys.modules)
         saved_pkg_attrs = dict(narwhal3d.__dict__)
@@ -271,32 +267,35 @@ class PipeCmdWiringTests(unittest.TestCase):
         try:
             try:
                 from narwhal3d import commands
-                curve_cls = commands.r3.Curve
+                self.assertIs(commands.r3, sys.modules["rhino3dm"])
                 orig_pipe_occt = commands.bridge.pipe_occt
                 commands.bridge.pipe_occt = fake_pipe_occt
                 try:
-                    fn(commands.PipeCmd, curve_cls, pipe_calls)
+                    fn(commands.PipeCmd, commands.r3, pipe_calls)
                 finally:
                     commands.bridge.pipe_occt = orig_pipe_occt
                 return
             except ImportError:
                 pass
 
-            # Lightweight host stub when rhino3dm/bpy are not installed on this host.
-            class _EnumMeta(type):
-                def __getattr__(cls, name):
-                    return f"{cls.__name__}.{name}"
+            # Lightweight host stub when rhino3dm and/or bpy are not installed.
+            if real_r3 is None:
+                class _EnumMeta(type):
+                    def __getattr__(cls, name):
+                        return f"{cls.__name__}.{name}"
 
-            class _R3Stub(types.ModuleType):
-                Curve = _FakeCurve
-                Point3d = staticmethod(lambda x, y, z: (x, y, z))
-                Transform = types.SimpleNamespace(Identity=lambda: None)
+                class _R3Stub(types.ModuleType):
+                    Curve = _FakeCurve
+                    Point3d = staticmethod(lambda x, y, z: (x, y, z))
+                    Transform = types.SimpleNamespace(Identity=lambda: None)
 
-                def __getattr__(self, item):
-                    return _EnumMeta(item, (), {})
+                    def __getattr__(self, item):
+                        return _EnumMeta(item, (), {})
 
-            r3_stub = _R3Stub("rhino3dm")
-            sys.modules["rhino3dm"] = r3_stub
+                r3_stub = _R3Stub("rhino3dm")
+                sys.modules["rhino3dm"] = r3_stub
+            else:
+                sys.modules["rhino3dm"] = real_r3
 
             bridge_stub = types.ModuleType("narwhal3d.bridge")
             bridge_stub.pipe_occt = fake_pipe_occt
@@ -348,9 +347,12 @@ class PipeCmdWiringTests(unittest.TestCase):
 
             # Import commands.py freshly under stubs.
             sys.modules.pop("narwhal3d.commands", None)
+            if hasattr(narwhal3d, "commands"):
+                delattr(narwhal3d, "commands")
             from narwhal3d import commands as stubbed_commands
 
-            fn(stubbed_commands.PipeCmd, _FakeCurve, pipe_calls)
+            self.assertIs(stubbed_commands.r3, sys.modules["rhino3dm"])
+            fn(stubbed_commands.PipeCmd, stubbed_commands.r3, pipe_calls)
         finally:
             # Restore BOTH sys.modules AND narwhal3d package attributes cleanly.
             for key in list(sys.modules):
@@ -363,6 +365,14 @@ class PipeCmdWiringTests(unittest.TestCase):
             for key, val in saved_pkg_attrs.items():
                 setattr(narwhal3d, key, val)
 
+    def _make_rails(self, r3_mod):
+        if r3_mod.Curve is _FakeCurve:
+            return _FakeCurve("R1"), _FakeCurve("R2")
+        return (
+            r3_mod.LineCurve(r3_mod.Point3d(0, 0, 0), r3_mod.Point3d(10, 0, 0)),
+            r3_mod.LineCurve(r3_mod.Point3d(0, 5, 0), r3_mod.Point3d(10, 5, 0)),
+        )
+
     def _drive(self, cmd_cls, inputs, ctx):
         cmd = cmd_cls()
         cmd.begin(ctx)
@@ -374,7 +384,7 @@ class PipeCmdWiringTests(unittest.TestCase):
         return cmd, msg, done
 
     def test_defaults_preserved(self):
-        def body(PipeCmd, _curve_cls, _calls):
+        def body(PipeCmd, _r3_mod, _calls):
             cmd = PipeCmd()
             self.assertEqual(cmd.opt["Cap"], "Flat")
             self.assertEqual(cmd.opt["Thick"], False)
@@ -386,14 +396,8 @@ class PipeCmdWiringTests(unittest.TestCase):
         self._run_with_mocked_host(body)
 
     def test_diameter_round_cap_thick_and_multiple_flow(self):
-        def body(PipeCmd, curve_cls, calls):
-            # Make curve objects that pass isinstance(..., curve_cls)
-            if curve_cls is _FakeCurve:
-                r1, r2 = _FakeCurve("R1"), _FakeCurve("R2")
-            else:
-                import rhino3dm as r3
-                r1 = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(10, 0, 0))
-                r2 = r3.LineCurve(r3.Point3d(0, 5, 0), r3.Point3d(10, 5, 0))
+        def body(PipeCmd, r3_mod, calls):
+            r1, r2 = self._make_rails(r3_mod)
 
             # 1) Diameter/Radius=Diameter + Cap=Round
             ctx = _FakeCtx({"R1": r1}, selected=["R1"])
@@ -448,12 +452,8 @@ class PipeCmdWiringTests(unittest.TestCase):
         self._run_with_mocked_host(body)
 
     def test_explicit_named_refusals_add_nothing(self):
-        def body(PipeCmd, curve_cls, calls):
-            if curve_cls is _FakeCurve:
-                r1 = _FakeCurve("R1")
-            else:
-                import rhino3dm as r3
-                r1 = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(10, 0, 0))
+        def body(PipeCmd, r3_mod, calls):
+            r1, _ = self._make_rails(r3_mod)
 
             for opt_input, expected in (
                 ("FitRail", "FitRail"),
@@ -481,13 +481,8 @@ class PipeCmdWiringTests(unittest.TestCase):
         self._run_with_mocked_host(body)
 
     def test_mid_command_mode_switch_option_restore_prompt_and_batch_rollback(self):
-        def body(PipeCmd, curve_cls, calls):
-            if curve_cls is _FakeCurve:
-                r1, r2 = _FakeCurve("R1"), _FakeCurve("R2")
-            else:
-                import rhino3dm as r3
-                r1 = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(10, 0, 0))
-                r2 = r3.LineCurve(r3.Point3d(0, 5, 0), r3.Point3d(10, 5, 0))
+        def body(PipeCmd, r3_mod, calls):
+            r1, r2 = self._make_rails(r3_mod)
 
             # 1) Start radius 4, then switch to Diameter mode, then end diameter 8 -> constant r=4
             calls.clear()
@@ -607,6 +602,49 @@ class PipeOcctExactGeometryTests(unittest.TestCase):
         rebuilt = ob.from_recipe(recipe)
         self.assertTrue(ob.is_airtight(rebuilt))
         self.assertAlmostEqual(ob.volume(rebuilt), expected_vol, delta=1e-6 * expected_vol)
+
+    def test_thick_pipe_round_cap_and_open_none_and_unknown_key_refusal(self):
+        from narwhal3d import bridge, kernel
+        from narwhal3d.kernel import occt_backend as ob
+
+        rail = bridge.make_line((0, 0, 0), (10, 0, 0))
+        ro, ri = 3.0, 1.5
+
+        # Thick + Cap=Round: hollow capsule = outer capsule - inner capsule
+        proxy_round = bridge.pipe_occt(rail, ro, cap_mode="Round", inner_radius=ri)
+        self.assertIsNotNone(proxy_round, bridge.last_occt_decline())
+        master_round = kernel.master_of(proxy_round)
+        self.assertTrue(ob.is_airtight(master_round))
+        self.assertEqual(ob.face_types(master_round), {"CYLINDER": 2, "SPHERE": 4})
+        expected_round = (
+            math.pi * 10.0 * (ro * ro - ri * ri)
+            + (4.0 / 3.0) * math.pi * (ro ** 3 - ri ** 3)
+        )
+        self.assertAlmostEqual(
+            ob.volume(master_round), expected_round, delta=1e-6 * expected_round
+        )
+        rebuilt_round = ob.from_recipe(kernel.recipe_of(proxy_round))
+        self.assertTrue(ob.is_airtight(rebuilt_round))
+        self.assertEqual(ob.face_types(rebuilt_round), {"CYLINDER": 2, "SPHERE": 4})
+        self.assertAlmostEqual(
+            ob.volume(rebuilt_round), expected_round, delta=1e-6 * expected_round
+        )
+
+        # Thick + Cap=None: two open concentric cylinder shells
+        proxy_open = bridge.pipe_occt(rail, ro, cap_mode="None", inner_radius=ri)
+        self.assertIsNotNone(proxy_open, bridge.last_occt_decline())
+        master_open = kernel.master_of(proxy_open)
+        self.assertFalse(ob.is_airtight(master_open))
+        self.assertEqual(ob.face_types(master_open), {"CYLINDER": 2})
+        rebuilt_open = ob.from_recipe(kernel.recipe_of(proxy_open))
+        self.assertFalse(ob.is_airtight(rebuilt_open))
+        self.assertEqual(ob.face_types(rebuilt_open), {"CYLINDER": 2})
+
+        # Unknown key in pipe recipe must be refused by name
+        bad_recipe = dict(kernel.recipe_of(proxy_round))
+        bad_recipe["bogus_pipe_key"] = 123
+        with self.assertRaisesRegex(ob.KernelError, "bogus_pipe_key"):
+            ob.from_recipe(bad_recipe)
 
 
 if __name__ == "__main__":

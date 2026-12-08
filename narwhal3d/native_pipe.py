@@ -7,7 +7,6 @@ implementation exists; if the native library is missing or stale, a named
 """
 from __future__ import annotations
 
-import array
 import ctypes
 from dataclasses import dataclass
 import os
@@ -17,24 +16,20 @@ import threading
 
 _ABI_VERSION = 1
 _ENV_PATH = "NARWHAL_PURE_CORE"
-_MAX_SCHEDULE_POINTS = 1024
 
 _PIPE_OK = 0
-_PIPE_ERR_SHORT = 1
 _PIPE_ERR_INVALID_ABI = -1
 _PIPE_ERR_NON_POSITIVE = -2
 _PIPE_ERR_EQUAL_WALLS = -3
 _PIPE_ERR_INVALID_CAP = -4
 _PIPE_ERR_INVALID_SIZE_MODE = -5
 _PIPE_ERR_INVALID_BLEND = -6
-_PIPE_ERR_INVALID_SCHEDULE = -7
 
 _CAP_NAMES = {0: "None", 1: "Flat", 2: "Round"}
 _BLEND_NAMES = {0: "Local", 1: "Global"}
 
 _U8P = ctypes.POINTER(ctypes.c_uint8)
 _F64P = ctypes.POINTER(ctypes.c_double)
-_SIZEP = ctypes.POINTER(ctypes.c_size_t)
 
 
 class _PipePlanC(ctypes.Structure):
@@ -135,24 +130,11 @@ def _binding():
                 _PLANP,
             ]
             fn_plan.restype = ctypes.c_int32
-
-            fn_schedule = lib.narwhal_pure_core_pipe_schedule_v1
-            fn_schedule.argtypes = [
-                _F64P,
-                _F64P,
-                ctypes.c_size_t,
-                ctypes.c_uint8,
-                _F64P,
-                _F64P,
-                ctypes.c_size_t,
-                _SIZEP,
-            ]
-            fn_schedule.restype = ctypes.c_int32
         except (AttributeError, OSError) as exc:
             raise NativePipeError(
                 f"required Pipe native library missing or stale: {path}: {exc}"
             ) from exc
-        bundle = (fn_radius, fn_plan, fn_schedule)
+        bundle = (fn_radius, fn_plan)
         _cache = (signature, bundle, lib)
         return bundle
 
@@ -182,17 +164,12 @@ def _raise_for_status(rc: int, context: str) -> None:
         raise ValueError(
             f"{context}: invalid ShapeBlending mode (expected Local or Global)"
         )
-    if rc == _PIPE_ERR_INVALID_SCHEDULE:
-        raise ValueError(
-            f"{context}: radius schedule requires 2..{_MAX_SCHEDULE_POINTS} distinct "
-            "parameters in [0, 1]"
-        )
     raise NativePipeError(f"{context}: native ABI error ({rc})")
 
 
 def radius_from_input(value: float, *, is_diameter: bool = False) -> float:
     """Convert a single entered radius or diameter to a validated radius in Rust."""
-    fn_radius, _, _ = _binding()
+    fn_radius, _ = _binding()
     out = ctypes.c_double(0.0)
     rc = int(fn_radius(float(value), 1 if is_diameter else 0, ctypes.byref(out)))
     if rc != _PIPE_OK:
@@ -212,7 +189,7 @@ def plan_pipe(
     second_end_value: float = 0.0,
 ) -> PipePlan:
     """Validate and normalize Pipe options via ``narwhal_pure_core``."""
-    _, fn_plan, _ = _binding()
+    _, fn_plan = _binding()
     cap_buf, cap_len = _utf8_buf(cap)
     size_buf, size_len = _utf8_buf(size_mode)
     blend_buf, blend_len = _utf8_buf(blend)
@@ -251,61 +228,3 @@ def plan_pipe(
         inner_start=float(out.inner_start),
         inner_end=float(out.inner_end),
     )
-
-
-def normalize_radius_schedule(
-    params, values, *, is_diameter: bool = False
-) -> list[tuple[float, float]]:
-    """Validate, convert, and sort a ``(param, radius)`` schedule in Rust."""
-    _, _, fn_schedule = _binding()
-    p_list = [float(x) for x in params]
-    v_list = [float(x) for x in values]
-    if len(p_list) != len(v_list):
-        raise ValueError("Pipe: parameter and radius counts must match")
-    count = len(p_list)
-    if count < 2 or count > _MAX_SCHEDULE_POINTS:
-        raise ValueError(
-            f"Pipe: radius schedule requires 2..{_MAX_SCHEDULE_POINTS} distinct "
-            "parameters in [0, 1]"
-        )
-
-    p_arr = array.array("d", p_list)
-    v_arr = array.array("d", v_list)
-    p_view = (ctypes.c_double * count).from_buffer(p_arr)
-    v_view = (ctypes.c_double * count).from_buffer(v_arr)
-    needed = ctypes.c_size_t(0)
-    diam_flag = 1 if is_diameter else 0
-
-    rc = int(
-        fn_schedule(
-            p_view, v_view, count, diam_flag, None, None, 0, ctypes.byref(needed)
-        )
-    )
-    if rc != _PIPE_ERR_SHORT:
-        _raise_for_status(rc, "Pipe")
-    req = int(needed.value)
-    if req != count:
-        raise NativePipeError(
-            f"Pipe: native schedule length mismatch ({req} vs {count})"
-        )
-
-    out_p_arr = array.array("d", [0.0] * req)
-    out_r_arr = array.array("d", [0.0] * req)
-    out_p_view = (ctypes.c_double * req).from_buffer(out_p_arr)
-    out_r_view = (ctypes.c_double * req).from_buffer(out_r_arr)
-
-    rc2 = int(
-        fn_schedule(
-            p_view,
-            v_view,
-            count,
-            diam_flag,
-            out_p_view,
-            out_r_view,
-            req,
-            ctypes.byref(needed),
-        )
-    )
-    if rc2 != _PIPE_OK:
-        _raise_for_status(rc2, "Pipe")
-    return list(zip(out_p_arr, out_r_arr))

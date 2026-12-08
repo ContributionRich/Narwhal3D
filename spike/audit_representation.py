@@ -8,6 +8,7 @@ survives a .3dm round trip. Viewport tessellation is intentionally outside the
 representation gate.
 """
 import importlib.util
+import math
 import os
 import sys
 import types
@@ -321,6 +322,17 @@ try:
         lambda: sweep.pipe(_RAIL, 2.0, cap="None"), closure="open")
     row("sweep.pipe(cap=Flat)", "curved, CLOSED",
         lambda: sweep.pipe(_RAIL, 2.0, cap="Flat"), closure="solid")
+    row("pipe_occt(cap=Round)", "1 CYLINDER + 2 SPHERE, CLOSED",
+        lambda: bridge.pipe_occt(_RAIL, 2.0, cap_mode="Round"), closure="solid")
+    row("pipe_occt(Thick, cap=Flat)", "2 CYLINDER + 2 PLANE, CLOSED",
+        lambda: bridge.pipe_occt(_RAIL, 3.0, cap_mode="Flat", inner_radius=1.0),
+        closure="solid")
+    row("pipe_occt(Thick, cap=Round)", "2 CYLINDER + 4 SPHERE, CLOSED",
+        lambda: bridge.pipe_occt(_RAIL, 3.0, cap_mode="Round", inner_radius=1.0),
+        closure="solid")
+    row("pipe_occt(Thick, cap=None)", "2 CYLINDER, open",
+        lambda: bridge.pipe_occt(_RAIL, 3.0, cap_mode="None", inner_radius=1.0),
+        closure="open")
     # Sweep2's section must SPAN the two rails -- its endpoints land on each rail's
     # start. An arc from (0,0,0) to (8,0,0) does; a circle does not, and the earlier
     # version of this row was refused by name for exactly that reason (a correct
@@ -568,6 +580,8 @@ EXPECTED_OPEN = {
         "four corners define one open bilinear patch, not a solid",
     "split_surface (cylinder wall, projected circle)":
         "a trimmed curved SURFACE -- open is correct",
+    "pipe_occt(Thick, cap=None)":
+        "Cap=None explicitly requests open concentric tube shells",
 }
 
 # Known exceptions for producers that should be closed but are not.
@@ -977,6 +991,59 @@ try:
             ROUNDTRIP.append(("airtight after reload", _ob6.is_airtight(_m6b), ""))
             ROUNDTRIP.append(("and honest again", kernel.honesty_problem(_g6) is None,
                               f"describe: {kernel.describe(_g6)[:46]}"))
+
+    # Pipe Cap=Round and Thick (Flat/Round/None) save/reload round trips
+    _pipe_cases = [
+        ("pipe Cap=Round",
+         bridge.pipe_occt(_RAIL, 2.0, cap_mode="Round"),
+         {"CYLINDER": 1, "SPHERE": 2}, True,
+         math.pi * 4.0 * 10.0 + (4.0 / 3.0) * math.pi * 8.0),
+        ("pipe Thick Cap=Flat",
+         bridge.pipe_occt(_RAIL, 3.0, cap_mode="Flat", inner_radius=1.0),
+         {"CYLINDER": 2, "PLANE": 2}, True,
+         math.pi * (9.0 - 1.0) * 10.0),
+        ("pipe Thick Cap=Round",
+         bridge.pipe_occt(_RAIL, 3.0, cap_mode="Round", inner_radius=1.0),
+         {"CYLINDER": 2, "SPHERE": 4}, True,
+         math.pi * (9.0 - 1.0) * 10.0 + (4.0 / 3.0) * math.pi * (27.0 - 1.0)),
+        ("pipe Thick Cap=None",
+         bridge.pipe_occt(_RAIL, 3.0, cap_mode="None", inner_radius=1.0),
+         {"CYLINDER": 2}, False, None),
+    ]
+    _pipe_path = os.path.join(ROOT, "artifacts", "audit_pipe_roundtrip.3dm")
+    os.makedirs(os.path.dirname(_pipe_path), exist_ok=True)
+    _fp = r3.File3dm()
+    for _label, _geom, _types, _air, _vol in _pipe_cases:
+        if _geom is None:
+            ROUNDTRIP.append((f"{_label} built for round trip", False,
+                              f"declined: {bridge.last_occt_decline()}"))
+        else:
+            _fp.Objects.AddBrep(_geom)
+    if len(_fp.Objects) == len(_pipe_cases):
+        _fp.Write(_pipe_path, 8)
+        _pback = r3.File3dm.Read(_pipe_path)
+        _pgeoms = [o.Geometry for o in _pback.Objects]
+        kernel.forget_masters()
+        _prest, _plost = bridge.rehydrate_document(_pgeoms)
+        ROUNDTRIP.append(("pipe variants rehydrate after reload",
+                          _prest == len(_pipe_cases) and _plost == 0,
+                          f"restored={_prest} lost={_plost}"))
+        for (_label, _orig_g, _want_t, _want_air, _want_v), _pg in zip(_pipe_cases, _pgeoms):
+            _pm = kernel.master_of(_pg)
+            if _pm is None:
+                ROUNDTRIP.append((f"{_label} rebuilt exact master", False, "no master"))
+                continue
+            _got_t = _ob6.face_types(_pm)
+            _got_air = _ob6.is_airtight(_pm)
+            _vol_ok = True
+            _vol_str = ""
+            if _want_v is not None:
+                _got_v = _ob6.volume(_pm)
+                _vol_ok = abs(_got_v - _want_v) <= 1e-6 * _want_v
+                _vol_str = f" vol {_got_v:.4f} (want {_want_v:.4f})"
+            ROUNDTRIP.append((f"{_label} reload exact",
+                              _got_t == _want_t and _got_air == _want_air and _vol_ok,
+                              f"{_got_t} airtight={_got_air}{_vol_str}"))
 
     # a TRIANGULATED proxy with NO recipe must be DEMOTED, not left claiming a master
     _orphan = bridge._triangulated_proxy(_ob6.from_recipe({"kind": "sphere", "radius": 2}))

@@ -1,7 +1,7 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
 //!
-//! `Pipe` command option validation, size-mode conversion, thick-wall ordering,
-//! and radius-schedule normalization.
+//! `Pipe` command option validation, size-mode conversion, and thick-wall
+//! ordering.
 //!
 //! This module is pure Rust with a caller-owned C ABI. Python owns command
 //! prompting, document state, and OCCT shape construction; all option
@@ -17,9 +17,6 @@
 //!     explicitly refused.
 //!   * `Cap`: accepts `None`, `Flat` (default), and `Round` (exact hemispherical
 //!     end caps).
-//!   * `Radius schedule`: parameters must be finite in `[0.0, 1.0]`, distinct
-//!     beyond `PARAM_DUP_TOL` (`1e-9`), with at least 2 stations and at most
-//!     `MAX_SCHEDULE_POINTS` (`1024`), sorted ascending by parameter.
 
 use std::mem::size_of;
 use std::ptr;
@@ -27,21 +24,17 @@ use std::ptr;
 use crate::{checked_slice, raw_span_is_valid};
 
 const MAX_TEXT_INPUT: usize = 4096;
-const MAX_SCHEDULE_POINTS: usize = 1024;
 const WALL_EQUAL_TOL: f64 = 1e-12;
 const TAPER_TOL: f64 = 1e-9;
-const PARAM_DUP_TOL: f64 = 1e-9;
 
 /// C ABI status codes for `pipe_options` entry points.
 pub const PIPE_OK: i32 = 0;
-pub const PIPE_ERR_SHORT: i32 = 1;
 pub const PIPE_ERR_INVALID_ABI: i32 = -1;
 pub const PIPE_ERR_NON_POSITIVE: i32 = -2;
 pub const PIPE_ERR_EQUAL_WALLS: i32 = -3;
 pub const PIPE_ERR_INVALID_CAP: i32 = -4;
 pub const PIPE_ERR_INVALID_SIZE_MODE: i32 = -5;
 pub const PIPE_ERR_INVALID_BLEND: i32 = -6;
-pub const PIPE_ERR_INVALID_SCHEDULE: i32 = -7;
 
 /// Size input interpretation for `Pipe` (`Diameter/Radius`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +69,6 @@ pub enum PipeOptionError {
     InvalidCap,
     InvalidSizeMode,
     InvalidBlend,
-    InvalidSchedule,
 }
 
 impl PipeOptionError {
@@ -87,7 +79,6 @@ impl PipeOptionError {
             Self::InvalidCap => PIPE_ERR_INVALID_CAP,
             Self::InvalidSizeMode => PIPE_ERR_INVALID_SIZE_MODE,
             Self::InvalidBlend => PIPE_ERR_INVALID_BLEND,
-            Self::InvalidSchedule => PIPE_ERR_INVALID_SCHEDULE,
         }
     }
 }
@@ -242,35 +233,6 @@ pub fn resolve_pipe_plan(
     })
 }
 
-/// Validate, convert, and sort a multi-station radius schedule `(param, radius)`.
-///
-/// Every parameter must be finite in `[0.0, 1.0]`, every value must be positive
-/// and finite, and no two parameters may coincide within `PARAM_DUP_TOL`.
-pub fn normalize_radius_schedule(
-    params: &[f64],
-    values: &[f64],
-    mode: PipeSizeMode,
-) -> Result<Vec<(f64, f64)>, PipeOptionError> {
-    if params.len() != values.len() || params.len() < 2 || params.len() > MAX_SCHEDULE_POINTS {
-        return Err(PipeOptionError::InvalidSchedule);
-    }
-    let mut stations = Vec::with_capacity(params.len());
-    for (&t, &v) in params.iter().zip(values.iter()) {
-        if !t.is_finite() || !(0.0..=1.0).contains(&t) {
-            return Err(PipeOptionError::InvalidSchedule);
-        }
-        let r = normalize_size_to_radius(v, mode)?;
-        stations.push((t, r));
-    }
-    stations.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for pair in stations.windows(2) {
-        if (pair[1].0 - pair[0].0).abs() <= PARAM_DUP_TOL {
-            return Err(PipeOptionError::InvalidSchedule);
-        }
-    }
-    Ok(stations)
-}
-
 fn byte_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
     if len == 0 {
         return None;
@@ -398,94 +360,6 @@ pub unsafe extern "C" fn narwhal_pure_core_pipe_plan_v1(
     }
 }
 
-/// C ABI: validate, convert, and sort a pipe radius schedule using a two-pass
-/// caller-owned buffer contract.
-///
-/// Returns `PIPE_OK` (`0`) on success, `PIPE_ERR_SHORT` (`1`) when `capacity`
-/// is smaller than the required station count (after writing `*needed`), or a
-/// negative status code on error without touching `out_params` / `out_radii`.
-///
-/// # Safety
-/// `params` and `values` must each reference `count` readable `f64` values (or
-/// be null when `count == 0`). `needed` must point to one writable aligned
-/// `usize`. When `capacity > 0`, `out_params` and `out_radii` must each point
-/// to `capacity` writable aligned `f64` slots (may be uninitialized). None of
-/// the output spans may overlap any input span or each other.
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn narwhal_pure_core_pipe_schedule_v1(
-    params: *const f64,
-    values: *const f64,
-    count: usize,
-    is_diameter: u8,
-    out_params: *mut f64,
-    out_radii: *mut f64,
-    capacity: usize,
-    needed: *mut usize,
-) -> i32 {
-    if is_diameter > 1
-        || count > MAX_SCHEDULE_POINTS
-        || capacity > MAX_SCHEDULE_POINTS
-        || !raw_span_is_valid(needed.cast_const(), 1)
-        || !raw_span_is_valid(params, count)
-        || !raw_span_is_valid(values, count)
-        || !raw_span_is_valid(out_params.cast_const(), capacity)
-        || !raw_span_is_valid(out_radii.cast_const(), capacity)
-    {
-        return PIPE_ERR_INVALID_ABI;
-    }
-
-    let in_ranges = [byte_range(params, count), byte_range(values, count)];
-    let out_p_range = byte_range(out_params.cast_const(), capacity);
-    let out_r_range = byte_range(out_radii.cast_const(), capacity);
-    let needed_range = byte_range(needed.cast_const(), 1);
-
-    if ranges_overlap(out_p_range, out_r_range)
-        || ranges_overlap(out_p_range, needed_range)
-        || ranges_overlap(out_r_range, needed_range)
-    {
-        return PIPE_ERR_INVALID_ABI;
-    }
-    for in_r in in_ranges {
-        if ranges_overlap(in_r, out_p_range)
-            || ranges_overlap(in_r, out_r_range)
-            || ranges_overlap(in_r, needed_range)
-        {
-            return PIPE_ERR_INVALID_ABI;
-        }
-    }
-
-    let Some(param_slice) = (unsafe { checked_slice(params, count) }) else {
-        return PIPE_ERR_INVALID_ABI;
-    };
-    let Some(value_slice) = (unsafe { checked_slice(values, count) }) else {
-        return PIPE_ERR_INVALID_ABI;
-    };
-
-    let mode = if is_diameter != 0 {
-        PipeSizeMode::Diameter
-    } else {
-        PipeSizeMode::Radius
-    };
-    let stations = match normalize_radius_schedule(param_slice, value_slice, mode) {
-        Ok(stations) => stations,
-        Err(err) => return err.status_code(),
-    };
-
-    unsafe { ptr::write(needed, stations.len()) };
-    if capacity < stations.len() {
-        return PIPE_ERR_SHORT;
-    }
-
-    for (idx, &(t, r)) in stations.iter().enumerate() {
-        unsafe {
-            ptr::write(out_params.add(idx), t);
-            ptr::write(out_radii.add(idx), r);
-        }
-    }
-    PIPE_OK
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -578,35 +452,6 @@ mod tests {
     }
 
     #[test]
-    fn schedule_sorts_and_validates_stations() {
-        let sorted =
-            normalize_radius_schedule(&[1.0, 0.0, 0.5], &[4.0, 2.0, 6.0], PipeSizeMode::Diameter)
-                .expect("valid schedule");
-        assert_eq!(sorted, vec![(0.0, 1.0), (0.5, 3.0), (1.0, 2.0)]);
-
-        assert_eq!(
-            normalize_radius_schedule(&[0.0], &[1.0], PipeSizeMode::Radius),
-            Err(PipeOptionError::InvalidSchedule)
-        );
-        assert_eq!(
-            normalize_radius_schedule(
-                &[0.0, 0.5, 0.5 + 1e-10],
-                &[1.0, 2.0, 3.0],
-                PipeSizeMode::Radius
-            ),
-            Err(PipeOptionError::InvalidSchedule)
-        );
-        assert_eq!(
-            normalize_radius_schedule(&[-0.1, 1.0], &[1.0, 2.0], PipeSizeMode::Radius),
-            Err(PipeOptionError::InvalidSchedule)
-        );
-        assert_eq!(
-            normalize_radius_schedule(&[0.0, 1.0], &[1.0, -2.0], PipeSizeMode::Radius),
-            Err(PipeOptionError::NonPositive)
-        );
-    }
-
-    #[test]
     fn ffi_plan_accepts_uninit_output_and_rejects_overlap() {
         let cap = b"Round";
         let size = b"Diameter";
@@ -658,83 +503,6 @@ mod tests {
             )
         };
         assert_eq!(overlap_rc, PIPE_ERR_INVALID_ABI);
-    }
-
-    #[test]
-    fn ffi_schedule_two_pass_uninit_and_overlap_checks() {
-        let params = [1.0, 0.25, 0.0];
-        let values = [6.0, 4.0, 2.0];
-        let mut needed = MaybeUninit::<usize>::uninit();
-
-        // First pass: capacity 0 -> ERR_SHORT with needed == 3.
-        let rc_short = unsafe {
-            narwhal_pure_core_pipe_schedule_v1(
-                params.as_ptr(),
-                values.as_ptr(),
-                params.len(),
-                1,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                0,
-                needed.as_mut_ptr(),
-            )
-        };
-        assert_eq!(rc_short, PIPE_ERR_SHORT);
-        assert_eq!(unsafe { needed.assume_init() }, 3);
-
-        // Second pass: uninitialized output buffers -> OK.
-        let mut out_p = [MaybeUninit::<f64>::uninit(); 3];
-        let mut out_r = [MaybeUninit::<f64>::uninit(); 3];
-        let rc_ok = unsafe {
-            narwhal_pure_core_pipe_schedule_v1(
-                params.as_ptr(),
-                values.as_ptr(),
-                params.len(),
-                1,
-                out_p.as_mut_ptr().cast::<f64>(),
-                out_r.as_mut_ptr().cast::<f64>(),
-                3,
-                needed.as_mut_ptr(),
-            )
-        };
-        assert_eq!(rc_ok, PIPE_OK);
-        let got_p = unsafe { out_p.map(|slot| slot.assume_init()) };
-        let got_r = unsafe { out_r.map(|slot| slot.assume_init()) };
-        assert_eq!(got_p, [0.0, 0.25, 1.0]);
-        assert_eq!(got_r, [1.0, 2.0, 3.0]);
-
-        // Input/output overlap must be rejected.
-        let mut aliased = [0.0_f64, 1.0_f64];
-        let mut out_r2 = [MaybeUninit::<f64>::uninit(); 2];
-        let rc_overlap = unsafe {
-            narwhal_pure_core_pipe_schedule_v1(
-                aliased.as_ptr(),
-                values.as_ptr(),
-                2,
-                0,
-                aliased.as_mut_ptr(),
-                out_r2.as_mut_ptr().cast::<f64>(),
-                2,
-                needed.as_mut_ptr(),
-            )
-        };
-        assert_eq!(rc_overlap, PIPE_ERR_INVALID_ABI);
-
-        // Output/output overlap must be rejected.
-        let mut shared_out = [MaybeUninit::<f64>::uninit(); 2];
-        let rc_out_overlap = unsafe {
-            narwhal_pure_core_pipe_schedule_v1(
-                params.as_ptr(),
-                values.as_ptr(),
-                2,
-                0,
-                shared_out.as_mut_ptr().cast::<f64>(),
-                shared_out.as_mut_ptr().cast::<f64>(),
-                2,
-                needed.as_mut_ptr(),
-            )
-        };
-        assert_eq!(rc_out_overlap, PIPE_ERR_INVALID_ABI);
     }
 
     #[test]

@@ -7022,10 +7022,10 @@ def pipe_occt(rail, radius, cap=False, end_radius=None, blend="Global", *,
     the ideal by 3.8e-05 and could never be exact, because its stations are samples.
 
     `end_radius` (different from `radius`) is the linear taper, ShapeBlending=Global: an
-    exact CONE face on a line rail, a smooth B-spline law sweep otherwise
-    (`occt_backend.make_pipe_tapered`). `cap_mode="Round"` closes open ends with exact
-    OCCT hemispherical ``SPHERE`` faces (`make_pipe_round_cap`). `inner_radius` builds a
-    two-wall hollow solid (`make_pipe_thick`). All variants record durable recipes.
+    exact CONE face on a line rail, a smooth B-spline law sweep otherwise. `cap_mode="Round"`
+    closes open ends with exact OCCT hemispherical ``SPHERE`` faces, and `inner_radius` builds
+    a two-wall hollow solid — all built and replayed natively via ``geometry_core``. All
+    variants record durable recipes.
     """
     occt = _occt()
     if occt is None:
