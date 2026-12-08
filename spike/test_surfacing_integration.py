@@ -697,7 +697,8 @@ def inject_mutation(name):
             shared_key = geom.GetUserString(kernel.MASTER_KEY)
             moved = real(geom, xf)
             # Simulate updating a Duplicate's shared master slot in place.
-            kernel._MASTERS[shared_key] = kernel.master_of(moved)
+            kernel._evict(shared_key)
+            kernel._publish_master(shared_key, kernel.master_of(moved))
             return moved
         bridge.transform_geometry = corrupt_original
         return 'NativeIntegrationTests.test_explicit_producer_audit'
