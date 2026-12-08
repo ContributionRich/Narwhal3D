@@ -3911,12 +3911,11 @@ def face_plane(face):
     return t(ax.Location()), t(ax.XDirection()), t(ax.YDirection()), n
 
 
-def edge_adjacent_face_planes(shape, edge_index):
-    """Return ``[face_plane(face), ...]`` for faces incident to 1-based ``edge_index``.
+def edge_adjacent_face_indices(shape, edge_index):
+    """Return 1-based ``unique_faces(shape)`` indices incident to 1-based ``edge_index``.
 
-    OURS: Adjacent faces are collected in ascending ``unique_faces(shape)`` 1-based
-    index order so ``FirstFaceNormal`` / ``SecondFaceNormal`` are deterministic and
-    independent of viewport pick order.
+    OURS: Returned in ascending 1-based face index order so ``MoveEdge`` can echo
+    which face is "first" and "second" in its prompt and status line.
     """
     _need()
     from OCP.TopAbs import TopAbs_EDGE
@@ -3929,14 +3928,25 @@ def edge_adjacent_face_planes(shape, edge_index):
         raise KernelError(f"edge {i} is out of range; this shape has {len(edges)} edges")
     target = edges[i - 1]
     out = []
-    for face in unique_faces(shape):
+    for idx, face in enumerate(unique_faces(shape), 1):
         explorer = TopExp_Explorer(face, TopAbs_EDGE)
         while explorer.More():
             if TopoDS.Edge(explorer.Current()).IsSame(target):
-                out.append(face_plane(face))
+                out.append(idx)
                 break
             explorer.Next()
     return out
+
+
+def edge_adjacent_face_planes(shape, edge_index):
+    """Return ``[face_plane(face), ...]`` for faces incident to 1-based ``edge_index``.
+
+    OURS: Adjacent faces are collected in ascending ``unique_faces(shape)`` 1-based
+    index order so ``FirstFaceNormal`` / ``SecondFaceNormal`` are deterministic and
+    independent of viewport pick order.
+    """
+    faces = unique_faces(shape)
+    return [face_plane(faces[idx - 1]) for idx in edge_adjacent_face_indices(shape, edge_index)]
 
 
 def split_face(face, tool_wires):

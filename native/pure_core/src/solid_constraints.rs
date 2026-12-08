@@ -31,6 +31,8 @@ pub const FACE_ERR_NON_PLANAR_BOUNDARY: i32 = 2;
 pub const FACE_ERR_DEGENERATE_NORMAL: i32 = 3;
 pub const FACE_ERR_PARALLEL_BOUNDARY: i32 = 4;
 pub const FACE_ERR_ZERO_MOVE: i32 = 5;
+pub const FACE_ERR_TILTED_BOUNDARY: i32 = 6;
+pub const FACE_ERR_BOUNDARY_OUT_OF_REACH: i32 = 7;
 
 /// OURS: Conservative bound on adjacent faces per edge passed across the ABI.
 pub const MAX_ADJACENT_FACES: usize = 16;
@@ -38,17 +40,34 @@ pub const MAX_ADJACENT_FACES: usize = 16;
 const NORM_EPS: f64 = 1.0e-12;
 const OPPOSING_EPS: f64 = 1.0e-9;
 const PARALLEL_EPS: f64 = 1.0e-9;
+/// OURS: Maximum `|u_f x u_b|` (sine of angle) accepted as a parallel boundary plane.
+const TILT_EPS: f64 = 1.0e-6;
+/// OURS: Tolerance on projected 2D footprint coverage in the boundary plane.
+const REACH_TOL: f64 = 1.0e-6;
 const ZERO_MOVE_EPS: f64 = 1.0e-12;
 const PROJECTION_ZERO_EPS: f64 = 1.0e-14;
 
 type Vec3 = [f64; 3];
+type BBox3 = [f64; 6];
 
 fn finite_vec(v: Vec3) -> bool {
     v.iter().all(|c| c.is_finite())
 }
 
+fn valid_bbox(b: BBox3) -> bool {
+    b.iter().all(|c| c.is_finite()) && b[0] <= b[3] && b[1] <= b[4] && b[2] <= b[5]
+}
+
 fn dot(a: Vec3, b: Vec3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 
 fn sub(a: Vec3, b: Vec3) -> Vec3 {
@@ -73,6 +92,44 @@ fn normalize(v: Vec3, eps: f64) -> Option<Vec3> {
     }
     let unit = [v[0] / len, v[1] / len, v[2] / len];
     finite_vec(unit).then_some(unit)
+}
+
+fn plane_basis(unit_normal: Vec3) -> Option<(Vec3, Vec3)> {
+    let ref_axis = if unit_normal[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let u = normalize(cross(unit_normal, ref_axis), NORM_EPS)?;
+    let v = cross(unit_normal, u);
+    finite_vec(v).then_some((u, v))
+}
+
+fn project_bbox_uv(bbox: BBox3, u: Vec3, v: Vec3) -> Option<(f64, f64, f64, f64)> {
+    let xs = [bbox[0], bbox[3]];
+    let ys = [bbox[1], bbox[4]];
+    let zs = [bbox[2], bbox[5]];
+    let mut u_min = f64::INFINITY;
+    let mut u_max = f64::NEG_INFINITY;
+    let mut v_min = f64::INFINITY;
+    let mut v_max = f64::NEG_INFINITY;
+    for &x in &xs {
+        for &y in &ys {
+            for &z in &zs {
+                let p = [x, y, z];
+                let pu = dot(p, u);
+                let pv = dot(p, v);
+                if !pu.is_finite() || !pv.is_finite() {
+                    return None;
+                }
+                u_min = u_min.min(pu);
+                u_max = u_max.max(pu);
+                v_min = v_min.min(pv);
+                v_max = v_max.max(pv);
+            }
+        }
+    }
+    Some((u_min, u_max, v_min, v_max))
 }
 
 fn ranges_overlap<T, U>(a: *const T, a_len: usize, b: *const U, b_len: usize) -> bool {
@@ -177,19 +234,28 @@ pub fn move_edge_constrain(
 }
 
 /// Compute the translation vector moving a planar face along its normal to a
-/// planar target boundary plane.
+/// parallel planar target boundary whose trimmed surface covers the translated
+/// face footprint.
 ///
-/// OURS: Displacement runs along the moved face's outward unit normal `u_f`,
-/// solving `((face_origin + t * u_f) - boundary_origin) . u_b = 0`.
+/// OURS: `ToBoundary` currently supports only parallel planar boundaries whose
+/// projected 2D bounding footprint covers the moved face's projected footprint.
 /// Non-planar faces/boundaries, move directions parallel to the boundary plane
-/// (`|u_f . u_b| <= 1e-9`), and zero-distance moves (`|t| <= 1e-12`) are refused.
+/// (`|u_f . u_b| <= 1e-9`), tilted/non-parallel boundaries (`|u_f x u_b| > 1e-6`),
+/// out-of-reach boundaries whose footprint does not cover the translated face,
+/// and zero-distance moves (`|t| <= 1e-12`) are refused explicitly by error code.
 pub fn move_face_to_boundary(
     face_origin: Vec3,
     face_normal: Option<Vec3>,
+    face_bbox: BBox3,
     boundary_origin: Vec3,
     boundary_normal: Option<Vec3>,
+    boundary_bbox: BBox3,
 ) -> Result<Vec3, i32> {
-    if !finite_vec(face_origin) || !finite_vec(boundary_origin) {
+    if !finite_vec(face_origin)
+        || !finite_vec(boundary_origin)
+        || !valid_bbox(face_bbox)
+        || !valid_bbox(boundary_bbox)
+    {
         return Err(ERR_INVALID);
     }
     let Some(nf_raw) = face_normal else {
@@ -210,6 +276,26 @@ pub fn move_face_to_boundary(
     }
     if denom.abs() <= PARALLEL_EPS {
         return Err(FACE_ERR_PARALLEL_BOUNDARY);
+    }
+    let sin_tilt = norm(cross(nf, nb));
+    if !sin_tilt.is_finite() {
+        return Err(ERR_INVALID);
+    }
+    if sin_tilt > TILT_EPS {
+        return Err(FACE_ERR_TILTED_BOUNDARY);
+    }
+
+    let (u_axis, v_axis) = plane_basis(nb).ok_or(ERR_INVALID)?;
+    let (fu_min, fu_max, fv_min, fv_max) =
+        project_bbox_uv(face_bbox, u_axis, v_axis).ok_or(ERR_INVALID)?;
+    let (bu_min, bu_max, bv_min, bv_max) =
+        project_bbox_uv(boundary_bbox, u_axis, v_axis).ok_or(ERR_INVALID)?;
+    if bu_min > fu_min + REACH_TOL
+        || bu_max < fu_max - REACH_TOL
+        || bv_min > fv_min + REACH_TOL
+        || bv_max < fv_max - REACH_TOL
+    {
+        return Err(FACE_ERR_BOUNDARY_OUT_OF_REACH);
     }
 
     let delta = sub(boundary_origin, face_origin);
@@ -322,24 +408,30 @@ pub unsafe extern "C" fn narwhal_pure_core_move_edge_constrain_v1(
 ///
 /// # Safety
 /// Each of `face_origin`, `face_normal`, `boundary_origin`, and `boundary_normal`
-/// must reference 3 readable `f64` values, and `out_vec` must reference 3 writable
-/// `f64` slots disjoint from all four input spans.
+/// must reference 3 readable `f64` values, each of `face_bbox` and `boundary_bbox`
+/// must reference 6 readable `f64` values (`[xmin, ymin, zmin, xmax, ymax, zmax]`),
+/// and `out_vec` must reference 3 writable `f64` slots disjoint from all six input spans.
 #[cfg_attr(feature = "c-abi", no_mangle)]
+#[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn narwhal_pure_core_move_face_to_boundary_v1(
     face_planar: u8,
     face_origin: *const f64,
     face_normal: *const f64,
+    face_bbox: *const f64,
     boundary_planar: u8,
     boundary_origin: *const f64,
     boundary_normal: *const f64,
+    boundary_bbox: *const f64,
     out_vec: *mut f64,
 ) -> i32 {
     if face_planar > 1
         || boundary_planar > 1
         || face_origin.is_null()
         || face_normal.is_null()
+        || face_bbox.is_null()
         || boundary_origin.is_null()
         || boundary_normal.is_null()
+        || boundary_bbox.is_null()
         || out_vec.is_null()
         || !raw_span_is_valid(out_vec.cast_const(), 3)
     {
@@ -347,8 +439,10 @@ pub unsafe extern "C" fn narwhal_pure_core_move_face_to_boundary_v1(
     }
     if ranges_overlap(face_origin, 3, out_vec.cast_const(), 3)
         || ranges_overlap(face_normal, 3, out_vec.cast_const(), 3)
+        || ranges_overlap(face_bbox, 6, out_vec.cast_const(), 3)
         || ranges_overlap(boundary_origin, 3, out_vec.cast_const(), 3)
         || ranges_overlap(boundary_normal, 3, out_vec.cast_const(), 3)
+        || ranges_overlap(boundary_bbox, 6, out_vec.cast_const(), 3)
     {
         return ERR_INVALID;
     }
@@ -358,24 +452,32 @@ pub unsafe extern "C" fn narwhal_pure_core_move_face_to_boundary_v1(
     let Some(fn_raw) = (unsafe { checked_slice(face_normal, 3) }) else {
         return ERR_INVALID;
     };
+    let Some(fb) = (unsafe { checked_slice(face_bbox, 6) }) else {
+        return ERR_INVALID;
+    };
     let Some(bo) = (unsafe { checked_slice(boundary_origin, 3) }) else {
         return ERR_INVALID;
     };
     let Some(bn_raw) = (unsafe { checked_slice(boundary_normal, 3) }) else {
         return ERR_INVALID;
     };
+    let Some(bb) = (unsafe { checked_slice(boundary_bbox, 6) }) else {
+        return ERR_INVALID;
+    };
 
     let f_ori = [fo[0], fo[1], fo[2]];
     let f_norm_vec = [fn_raw[0], fn_raw[1], fn_raw[2]];
+    let f_box = [fb[0], fb[1], fb[2], fb[3], fb[4], fb[5]];
     let b_ori = [bo[0], bo[1], bo[2]];
     let b_norm_vec = [bn_raw[0], bn_raw[1], bn_raw[2]];
+    let b_box = [bb[0], bb[1], bb[2], bb[3], bb[4], bb[5]];
     if !finite_vec(f_norm_vec) || !finite_vec(b_norm_vec) {
         return ERR_INVALID;
     }
 
     let f_norm = (face_planar == 1).then_some(f_norm_vec);
     let b_norm = (boundary_planar == 1).then_some(b_norm_vec);
-    match move_face_to_boundary(f_ori, f_norm, b_ori, b_norm) {
+    match move_face_to_boundary(f_ori, f_norm, f_box, b_ori, b_norm, b_box) {
         Ok(vec) => {
             unsafe {
                 std::ptr::copy_nonoverlapping(vec.as_ptr(), out_vec, 3);
@@ -494,43 +596,91 @@ mod tests {
     }
 
     #[test]
-    fn move_face_to_boundary_computes_exact_outward_inward_and_oblique_displacements() {
+    fn move_face_to_boundary_computes_exact_outward_and_inward_parallel_displacements() {
+        let face_box = [0.0, 0.0, 3.0, 4.0, 4.0, 3.0];
+        let outward_box = [-1.0, -1.0, 7.5, 5.0, 5.0, 7.5];
         let outward = move_face_to_boundary(
             [2.0, 2.0, 3.0],
             Some([0.0, 0.0, 1.0]),
-            [10.0, 10.0, 7.5],
+            face_box,
+            [2.0, 2.0, 7.5],
             Some([0.0, 0.0, -2.0]),
+            outward_box,
         )
         .unwrap();
         assert_vec_close(outward, [0.0, 0.0, 4.5], 1e-12);
 
+        let tall_face_box = [0.0, 0.0, 10.0, 4.0, 4.0, 10.0];
+        let inward_box = [0.0, 0.0, 6.0, 4.0, 4.0, 6.0];
         let inward = move_face_to_boundary(
             [2.0, 2.0, 10.0],
             Some([0.0, 0.0, 1.0]),
-            [0.0, 0.0, 6.0],
+            tall_face_box,
+            [2.0, 2.0, 6.0],
             Some([0.0, 0.0, 1.0]),
+            inward_box,
         )
         .unwrap();
         assert_vec_close(inward, [0.0, 0.0, -4.0], 1e-12);
-
-        let oblique = move_face_to_boundary(
-            [2.0, 2.0, 3.0],
-            Some([0.0, 0.0, 1.0]),
-            [2.0, 2.0, 5.0],
-            Some([0.0, 1.0, 1.0]),
-        )
-        .unwrap();
-        assert_vec_close(oblique, [0.0, 0.0, 2.0], 1e-12);
     }
 
     #[test]
-    fn move_face_to_boundary_refuses_non_planar_parallel_degenerate_and_zero_moves() {
+    fn move_face_to_boundary_refuses_tilted_distant_partial_non_planar_parallel_and_zero() {
+        let face_box = [0.0, 0.0, 3.0, 4.0, 4.0, 3.0];
+        let cover_box = [-1.0, -1.0, 8.0, 5.0, 5.0, 8.0];
+
+        // 30-degree tilted plane through (2, 2, 6): refused explicitly as tilted.
+        let tilt_rad = 30.0_f64.to_radians();
+        let tilted_normal = [0.0, -tilt_rad.sin(), tilt_rad.cos()];
+        let tilted_box = [-1.0, -1.0, 4.0, 5.0, 5.0, 8.0];
+        assert_eq!(
+            move_face_to_boundary(
+                [2.0, 2.0, 3.0],
+                Some([0.0, 0.0, 1.0]),
+                face_box,
+                [2.0, 2.0, 6.0],
+                Some(tilted_normal),
+                tilted_box,
+            ),
+            Err(FACE_ERR_TILTED_BOUNDARY)
+        );
+
+        // Distant small planar surface at (100..104, 100..104, 8): refused as out of reach.
+        let distant_box = [100.0, 100.0, 8.0, 104.0, 104.0, 8.0];
+        assert_eq!(
+            move_face_to_boundary(
+                [2.0, 2.0, 3.0],
+                Some([0.0, 0.0, 1.0]),
+                face_box,
+                [102.0, 102.0, 8.0],
+                Some([0.0, 0.0, 1.0]),
+                distant_box,
+            ),
+            Err(FACE_ERR_BOUNDARY_OUT_OF_REACH)
+        );
+
+        // Partially overlapping parallel boundary at (2..6, 0..4, 8): does not cover face.
+        let partial_box = [2.0, 0.0, 8.0, 6.0, 4.0, 8.0];
+        assert_eq!(
+            move_face_to_boundary(
+                [2.0, 2.0, 3.0],
+                Some([0.0, 0.0, 1.0]),
+                face_box,
+                [4.0, 2.0, 8.0],
+                Some([0.0, 0.0, 1.0]),
+                partial_box,
+            ),
+            Err(FACE_ERR_BOUNDARY_OUT_OF_REACH)
+        );
+
         assert_eq!(
             move_face_to_boundary(
                 [0.0, 0.0, 0.0],
                 None,
+                face_box,
                 [0.0, 0.0, 5.0],
-                Some([0.0, 0.0, 1.0])
+                Some([0.0, 0.0, 1.0]),
+                cover_box,
             ),
             Err(FACE_ERR_NON_PLANAR_FACE)
         );
@@ -538,8 +688,10 @@ mod tests {
             move_face_to_boundary(
                 [0.0, 0.0, 0.0],
                 Some([0.0, 0.0, 1.0]),
+                face_box,
                 [0.0, 0.0, 5.0],
-                None
+                None,
+                cover_box,
             ),
             Err(FACE_ERR_NON_PLANAR_BOUNDARY)
         );
@@ -547,17 +699,21 @@ mod tests {
             move_face_to_boundary(
                 [0.0, 0.0, 0.0],
                 Some([0.0, 0.0, 1.0]),
+                face_box,
                 [5.0, 0.0, 0.0],
-                Some([1.0, 0.0, 0.0])
+                Some([1.0, 0.0, 0.0]),
+                [5.0, 0.0, 0.0, 5.0, 4.0, 4.0],
             ),
             Err(FACE_ERR_PARALLEL_BOUNDARY)
         );
         assert_eq!(
             move_face_to_boundary(
-                [2.0, 2.0, 5.0],
+                [2.0, 2.0, 3.0],
                 Some([0.0, 0.0, 1.0]),
-                [8.0, -3.0, 5.0],
-                Some([0.0, 0.0, 1.0])
+                face_box,
+                [2.0, 2.0, 3.0],
+                Some([0.0, 0.0, 1.0]),
+                [0.0, 0.0, 3.0, 4.0, 4.0, 3.0],
             ),
             Err(FACE_ERR_ZERO_MOVE)
         );
@@ -565,10 +721,24 @@ mod tests {
             move_face_to_boundary(
                 [0.0, 0.0, 0.0],
                 Some([0.0, 0.0, 0.0]),
+                face_box,
                 [0.0, 0.0, 5.0],
-                Some([0.0, 0.0, 1.0])
+                Some([0.0, 0.0, 1.0]),
+                cover_box,
             ),
             Err(FACE_ERR_DEGENERATE_NORMAL)
+        );
+        // Inverted bbox (min > max) is rejected as invalid input.
+        assert_eq!(
+            move_face_to_boundary(
+                [2.0, 2.0, 3.0],
+                Some([0.0, 0.0, 1.0]),
+                [4.0, 0.0, 3.0, 0.0, 4.0, 3.0],
+                [2.0, 2.0, 8.0],
+                Some([0.0, 0.0, 1.0]),
+                cover_box,
+            ),
+            Err(ERR_INVALID)
         );
     }
 
@@ -642,8 +812,11 @@ mod tests {
     fn ffi_face_to_boundary_handles_maybe_uninit_errors_and_overlaps() {
         let fo = [2.0, 2.0, 3.0];
         let fn_v = [0.0, 0.0, 1.0];
+        let fb = [0.0, 0.0, 3.0, 4.0, 4.0, 3.0];
         let bo = [2.0, 2.0, 8.0];
         let bn_v = [0.0, 0.0, 1.0];
+        let bb = [-1.0, -1.0, 8.0, 5.0, 5.0, 8.0];
+        let distant_bb = [100.0, 100.0, 8.0, 104.0, 104.0, 8.0];
 
         let mut uninit_out = MaybeUninit::<[f64; 3]>::uninit();
         let rc_parallel = unsafe {
@@ -651,22 +824,56 @@ mod tests {
                 1,
                 fo.as_ptr(),
                 fn_v.as_ptr(),
+                fb.as_ptr(),
                 1,
                 bo.as_ptr(),
                 [1.0, 0.0, 0.0].as_ptr(),
+                bb.as_ptr(),
                 uninit_out.as_mut_ptr().cast(),
             )
         };
         assert_eq!(rc_parallel, FACE_ERR_PARALLEL_BOUNDARY);
+
+        let rc_tilted = unsafe {
+            narwhal_pure_core_move_face_to_boundary_v1(
+                1,
+                fo.as_ptr(),
+                fn_v.as_ptr(),
+                fb.as_ptr(),
+                1,
+                bo.as_ptr(),
+                [0.0, -0.5, 0.866_025_403_784_438_6].as_ptr(),
+                bb.as_ptr(),
+                uninit_out.as_mut_ptr().cast(),
+            )
+        };
+        assert_eq!(rc_tilted, FACE_ERR_TILTED_BOUNDARY);
+
+        let rc_distant = unsafe {
+            narwhal_pure_core_move_face_to_boundary_v1(
+                1,
+                fo.as_ptr(),
+                fn_v.as_ptr(),
+                fb.as_ptr(),
+                1,
+                [102.0, 102.0, 8.0].as_ptr(),
+                bn_v.as_ptr(),
+                distant_bb.as_ptr(),
+                uninit_out.as_mut_ptr().cast(),
+            )
+        };
+        assert_eq!(rc_distant, FACE_ERR_BOUNDARY_OUT_OF_REACH);
 
         let rc_ok = unsafe {
             narwhal_pure_core_move_face_to_boundary_v1(
                 1,
                 fo.as_ptr(),
                 fn_v.as_ptr(),
+                fb.as_ptr(),
                 1,
                 bo.as_ptr(),
                 bn_v.as_ptr(),
+                bb.as_ptr(),
                 uninit_out.as_mut_ptr().cast(),
             )
         };
@@ -680,9 +887,11 @@ mod tests {
                 1,
                 fo.as_ptr(),
                 fn_v.as_ptr(),
+                fb.as_ptr(),
                 1,
                 aliased.as_ptr(),
                 bn_v.as_ptr(),
+                bb.as_ptr(),
                 aliased.as_mut_ptr(),
             )
         };
@@ -695,9 +904,11 @@ mod tests {
                 1,
                 [f64::NAN, 0.0, 0.0].as_ptr(),
                 fn_v.as_ptr(),
+                fb.as_ptr(),
                 1,
                 bo.as_ptr(),
                 bn_v.as_ptr(),
+                bb.as_ptr(),
                 nan_sentinel.as_mut_ptr(),
             )
         };

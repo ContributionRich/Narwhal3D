@@ -40,6 +40,8 @@ _FACE_REFUSALS = {
     3: "the face or boundary normal is degenerate",
     4: "the boundary plane is parallel to the move direction (unreachable)",
     5: "the face already lies on the boundary plane",
+    6: "ToBoundary with a tilted (non-parallel) boundary plane is not implemented yet",
+    7: "the boundary surface does not reach the moved face footprint",
 }
 
 _FP = ctypes.POINTER(ctypes.c_double)
@@ -110,7 +112,9 @@ def _binding():
                 ctypes.c_uint8,
                 _FP,
                 _FP,
+                _FP,
                 ctypes.c_uint8,
+                _FP,
                 _FP,
                 _FP,
                 _FP,
@@ -159,6 +163,17 @@ def _validate_vec3(vec, label):
     out = tuple(float(c) for c in vec)
     if not all(math.isfinite(c) for c in out):
         raise ValueError(f"{label} must contain finite numbers")
+    return out
+
+
+def _validate_bbox6(bbox, label):
+    if len(bbox) != 6:
+        raise ValueError(f"{label} must have 6 components (xmin,ymin,zmin,xmax,ymax,zmax)")
+    out = tuple(float(c) for c in bbox)
+    if not all(math.isfinite(c) for c in out):
+        raise ValueError(f"{label} must contain finite numbers")
+    if out[0] > out[3] or out[1] > out[4] or out[2] > out[5]:
+        raise ValueError(f"{label} has min > max")
     return out
 
 
@@ -227,8 +242,10 @@ def move_edge_constrain(mode_name, displacement, adjacent_normals):
 def move_face_to_boundary(
     face_origin,
     face_normal,
+    face_bbox,
     boundary_origin,
     boundary_normal,
+    boundary_bbox,
     *,
     face_planar=True,
     boundary_planar=True,
@@ -237,14 +254,18 @@ def move_face_to_boundary(
     global _native_calls
     fo = _validate_vec3(face_origin, "face origin")
     fn = _validate_vec3(face_normal, "face normal") if face_planar else (0.0, 0.0, 0.0)
+    fb = _validate_bbox6(face_bbox, "face bbox")
     bo = _validate_vec3(boundary_origin, "boundary origin")
     bn = _validate_vec3(boundary_normal, "boundary normal") if boundary_planar else (0.0, 0.0, 0.0)
+    bb = _validate_bbox6(boundary_bbox, "boundary bbox")
 
     _edge_fn, face_fn = _binding()
     _fo_owner, fo_ptr = _pack_f64(fo)
     _fn_owner, fn_ptr = _pack_f64(fn)
+    _fb_owner, fb_ptr = _pack_f64(fb)
     _bo_owner, bo_ptr = _pack_f64(bo)
     _bn_owner, bn_ptr = _pack_f64(bn)
+    _bb_owner, bb_ptr = _pack_f64(bb)
     out_buf, out_ptr = _alloc_out_vec3()
 
     try:
@@ -252,9 +273,11 @@ def move_face_to_boundary(
             1 if face_planar else 0,
             fo_ptr,
             fn_ptr,
+            fb_ptr,
             1 if boundary_planar else 0,
             bo_ptr,
             bn_ptr,
+            bb_ptr,
             out_ptr,
         )
     except (ctypes.ArgumentError, OSError, TypeError, ValueError) as exc:
