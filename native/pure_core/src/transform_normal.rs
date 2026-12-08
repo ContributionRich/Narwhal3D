@@ -306,6 +306,15 @@ mod tests {
         let (unit_f, end_f) = surface_normal_axis([1.0, 2.0, 3.0], [0.0, 3.0, 4.0], true).unwrap();
         assert!(approx_eq3(unit_f, [0.0, -0.6, -0.8], 1e-12));
         assert!(approx_eq3(end_f, [1.0, 1.4, 2.2], 1e-12));
+
+        // Fully 3D oblique normal (2, -3, 6) has exact norm 7 -> unit (2/7, -3/7, 6/7).
+        let (u3, e3) = surface_normal_axis([1.5, -2.0, 4.0], [2.0, -3.0, 6.0], true).unwrap();
+        assert!(approx_eq3(u3, [-2.0 / 7.0, 3.0 / 7.0, -6.0 / 7.0], 1e-12));
+        assert!(approx_eq3(
+            e3,
+            [1.5 - 2.0 / 7.0, -2.0 + 3.0 / 7.0, 4.0 - 6.0 / 7.0],
+            1e-12
+        ));
     }
 
     #[test]
@@ -337,6 +346,13 @@ mod tests {
             normal_displacement_to_point([0.0, 0.0, 0.0], [5.0, -2.0, 0.0], [0.0, 1.0, 0.0])
                 .unwrap();
         assert!(approx_eq3(d_neg, [0.0, -2.0, 0.0], 1e-12));
+
+        // Fully 3D oblique normal (2, -3, 6) (norm 7) with orthogonal component (3, 2, 0):
+        // diff = 2*(2, -3, 6) + (3, 2, 0) = (7, -4, 12); projection = (4, -6, 12).
+        let d_oblique =
+            normal_displacement_to_point([1.5, -2.0, 4.0], [8.5, -6.0, 16.0], [2.0, -3.0, 6.0])
+                .unwrap();
+        assert!(approx_eq3(d_oblique, [4.0, -6.0, 12.0], 1e-12));
 
         // Non-finite target refused
         assert!(normal_displacement_to_point(

@@ -630,6 +630,38 @@ if ob.available():
     check(done and "L is not a surface" in (msg or "")
           and ends(ctx.geom_by_name("L")) == [(1, 0, 0), (2, 0, 0)],
           f"Move Normal with a curve is refused by name ({msg!r})")
+
+    # Non-axis-aligned tilted planar surface: plane through origin with x=(1,0,0),
+    # y=(0, 0.8, -0.6) -> exact unit normal +/-(0, 0.6, 0.8).
+    def tilted_normal_ctx():
+        ctx = line_ctx((1, 0, 0), (2, 0, 0))
+        tilted = cplane.CPlane((0, 0, 0), (1, 0, 0), (0, 4, -3))
+        srf = bridge.make_planar_srf([bridge.make_rectangle((0, 0, 0), (4, 4, -3), plane=tilted)])
+        ctx.model.add_object(srf[0] if isinstance(srf, (list, tuple)) else srf, "TiltWall", 0)
+        return ctx
+
+    ctx = tilted_normal_ctx()
+    c, msg, done = run(ctx, "move", ["Normal", "TiltWall", "2,2,-1.5", "5"])
+    got_tilt_dist = ends(ctx.geom_by_name("L"))
+    check(done and got_tilt_dist in ([(1, 3, 4), (2, 3, 4)], [(1, -3, -4), (2, -3, -4)]),
+          f"Move Normal on tilted plane (dist 5 along +/-(0,0.6,0.8)): ({got_tilt_dist}, {msg!r})")
+
+    # Picked point (9, 5, 2.5): diff from (2, 2, -1.5) is (7, 3, 4), dot with (0,0.6,0.8) = 5.0 -> delta (0,3,4).
+    ctx = tilted_normal_ctx()
+    c, msg, done = run(ctx, "move", ["Normal", "TiltWall", "2,2,-1.5", "9,5,2.5"])
+    got_tilt_proj = ends(ctx.geom_by_name("L"))
+    check(done and got_tilt_proj == [(1, 3, 4), (2, 3, 4)],
+          f"Move Normal on tilted plane (picked point projection): ({got_tilt_proj}, {msg!r})")
+
+    # Rotate3D SurfaceNormal 90 deg about TiltWall normal +/-(0,0.6,0.8) at origin:
+    # u x (1,0,0) = +/-(0, 0.8, -0.6).
+    ctx = tilted_normal_ctx()
+    c, msg, done = run(ctx, "rotate3d", ["SurfaceNormal", "TiltWall", "0,0,0", "90"])
+    got_tilt_rot = ends(ctx.geom_by_name("L"))
+    check(done and got_tilt_rot in (
+        [(0, 0.8, -0.6), (0, 1.6, -1.2)],
+        [(0, -0.8, 0.6), (0, -1.6, 1.2)],
+    ), f"Rotate3D SurfaceNormal 90 deg on tilted plane: ({got_tilt_rot}, {msg!r})")
 else:
     print("  skip  Rotate3D SurfaceNormal & Move Normal (no OCCT)")
 

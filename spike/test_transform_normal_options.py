@@ -269,7 +269,7 @@ def _install_isolated_commands(test_case):
 
     for dummy_name in (
         "curve_inputs", "coil", "conics", "catenary", "tween", "handlecurve",
-        "nurbs_data", "gumball", "native_metadata", "model", "undo",
+        "nurbs_data", "gumball", "native_metadata", "native_revolve", "model", "undo",
         "divide", "project", "extend", "trim", "offset", "intersect", "fillet",
         "blend", "curve_bool", "planar_area", "user_text",
         "named_cplanes", "isolate_state", "layer_states",
@@ -329,9 +329,14 @@ class _FakeFileObj:
         self.Geometry = geom
 
 
+class _FakeObjectList(list):
+    def FindId(self, _oid):
+        return None
+
+
 class _FakeModel:
     def __init__(self, objs, replace_geometry, object_id_by_name):
-        self.file = types.SimpleNamespace(Objects=objs)
+        self.file = types.SimpleNamespace(Objects=objs, Groups=[])
         self.replace_geometry = replace_geometry
         self.object_id_by_name = object_id_by_name
 
@@ -346,7 +351,7 @@ class _FakeModel:
 
 class _FakeCtx:
     def __init__(self):
-        self._objs = []
+        self._objs = _FakeObjectList()
         self._selected = []
         self._next_id = 1
         self.undo_changes = []
@@ -373,7 +378,7 @@ class _FakeCtx:
         if select:
             self._selected.append(name)
 
-    def add_geometry(self, geom, base_name, layer_index=None):
+    def add_geometry(self, geom, base_name, layer_index=None, attributes=None):
         name = f"{base_name}_{self._next_id}"
         self.add(name, geom, select=False)
         return name, name
@@ -536,6 +541,56 @@ class TransformNormalCommandWiringTests(unittest.TestCase):
         self.assertTrue(done2, msg2)
         self.assertEqual(_ends(ctx2.geom_by_name("L")), [(1, 4, 0), (2, 4, 0)])
         self.assertEqual(len(ctx2.undo_changes), 1)
+
+    def test_oblique_multiface_brep_move_normal_and_rotate3d_surface_normal(self):
+        # OURS: (#61) Non-axis-aligned, non-origin, multi-face Brep oracle:
+        # Face 0 is far away at (10,10,10); Face 1 is closest to (1.5,-1.5,4.0)
+        # with foot (1.5, -2.0, 4.0), raw normal (2, -3, 6) (norm 7), reversed=True
+        # -> unit normal u = (-2/7, 3/7, -6/7).
+        far_face = _StubBrepFace(_StubSurface((10, 10, 10), (0, 0, 1)), False)
+        near_face = _StubBrepFace(_StubSurface((1.5, -2.0, 4.0), (2, -3, 6)), True)
+        oblique_brep = _StubBrep([far_face, near_face])
+
+        # Move Normal typed distance 7 -> delta = 7 * (-2/7, 3/7, -6/7) = (-2, 3, -6).
+        ctx = _FakeCtx()
+        ctx.add("L", _StubCurve((1, 2, 3), (4, -1, 5)), select=True)
+        ctx.add("Oblique", oblique_brep)
+        _, msg, done = self._run(ctx, self.commands.MoveCmd(), ["Normal", "Oblique", "1.5,-1.5,4.0", "7"])
+        self.assertTrue(done, msg)
+        self.assertEqual(_ends(ctx.geom_by_name("L")), [(-1.0, 5.0, -3.0), (2.0, 2.0, -1.0)])
+
+        # Move Normal picked point (8.5, -6.0, 16.0):
+        # diff from foot (1.5,-2,4) is (7, -4, 12) = 2*(2,-3,6) + (3,2,0) where (3,2,0).u = 0.
+        # Projection onto u is (4, -6, 12).
+        ctx_p = _FakeCtx()
+        ctx_p.add("L", _StubCurve((1, 2, 3), (4, -1, 5)), select=True)
+        ctx_p.add("Oblique", oblique_brep)
+        _, msg_p, done_p = self._run(
+            ctx_p, self.commands.MoveCmd(), ["Normal", "Oblique", "1.5,-1.5,4.0", "8.5,-6,16"]
+        )
+        self.assertTrue(done_p, msg_p)
+        self.assertEqual(_ends(ctx_p.geom_by_name("L")), [(5.0, -4.0, 15.0), (8.0, -7.0, 17.0)])
+
+        # Rotate3D SurfaceNormal by 90 deg right-handed about u = (-2/7, 3/7, -6/7)
+        # through foot o = (1.5, -2.0, 4.0).
+        # Start point p0 = o + (3, 2, 0) = (4.5, 0.0, 4.0) is orthogonal to u.
+        # Hand-derived Rodrigues 90 deg: o + (u x (3,2,0))
+        # u x (3,2,0) = (12/7, -18/7, -13/7).
+        # End point p1 = o + (2, -3, 6) = (3.5, -5.0, 10.0) lies on the axis -> invariant!
+        ctx_r = _FakeCtx()
+        ctx_r.add("L", _StubCurve((4.5, 0.0, 4.0), (3.5, -5.0, 10.0)), select=True)
+        ctx_r.add("Oblique", oblique_brep)
+        _, msg_r, done_r = self._run(
+            ctx_r, self.commands.Rotate3DCmd(), ["SurfaceNormal", "Oblique", "1.5,-1.5,4.0", "90"]
+        )
+        self.assertTrue(done_r, msg_r)
+        exp0 = (
+            round(1.5 + 12.0 / 7.0, 9),
+            round(-2.0 - 18.0 / 7.0, 9),
+            round(4.0 - 13.0 / 7.0, 9),
+        )
+        exp1 = (3.5, -5.0, 10.0)
+        self.assertEqual(_ends(ctx_r.geom_by_name("L")), [exp0, exp1])
 
     def test_move_normal_refusals_and_native_handoff(self):
         ctx = _FakeCtx()

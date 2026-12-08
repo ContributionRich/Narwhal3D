@@ -8321,7 +8321,7 @@ class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
             self.steps[-1] = ("Point to move to:", DISTANCE)
             return "Move: Vertical -- the move is along the CPlane normal", False
         if name == "Normal":
-            # OURS (#61): Move Normal picks a surface and a point on it (resolved via
+            # OURS: (#61) Move Normal picks a surface and a point on it (resolved via
             # closest_point_on_surface), then constrains the move to that surface normal
             # (typed signed distance or projected destination point).
             if self._vertical:
@@ -8637,7 +8637,7 @@ class Rotate3DCmd(_AngleCmd):
 
     def on_mode(self, name, ctx):
         if name == "SurfaceNormal":
-            # OURS (#61): SurfaceNormal selects a surface and a point on it (resolved via
+            # OURS: (#61) SurfaceNormal selects a surface and a point on it (resolved via
             # closest_point_on_surface), then uses the unit surface normal at that foot
             # point as the rotation axis (also saved for subsequent UseLastAxis).
             if self._surface_normal:
