@@ -28,7 +28,7 @@ def load(name, relative):
 
 load("narwhal3d.cplane", "narwhal3d/cplane.py")
 bridge = load("narwhal3d.bridge", "narwhal3d/bridge.py")
-from narwhal3d import kernel, native_geometry  # noqa: E402
+from narwhal3d import kernel  # noqa: E402
 from narwhal3d.kernel import occt_backend as occt, onbrep  # noqa: E402
 
 if not occt.available():
@@ -73,19 +73,51 @@ if writer_available:
     assert onbrep.exact_brep(source_shape, occt) is not None, onbrep.last_error()
 assert len(source_recipe.get("edge_targets", ())) == 1
 
-saved_native_move = native_geometry.move_component
-native_geometry.move_component = lambda *_args, **_kwargs: native_geometry.MoveResult("unavailable")
-try:
-    compatibility_parent = occt.from_recipe(source_recipe["a"])
-    compatibility_index = occt._local_resolve_target(
-        compatibility_parent, "edge", source_recipe["edges"][0],
-        source_recipe["edge_targets"][0], occt._local_tolerances(compatibility_parent)) + 1
-    assert compatibility_index != source_recipe["edges"][0]
-    compatibility_fillet = occt.from_recipe(source_recipe)
-    assert occt.is_valid(compatibility_fillet) and occt.is_airtight(compatibility_fillet)
-    assert occt.face_types(compatibility_fillet) == occt.face_types(source_shape)
-finally:
-    native_geometry.move_component = saved_native_move
+
+
+def fallback_replay(recipe):
+    """The parent as the Python fallback move builds it (no native geometry). Production
+    recipe replay is native, so the fallback's construction is made from the same kernel
+    calls the retired Python replay used (as in spike/test_local_brep_move.py)."""
+    kind = recipe["kind"]
+    if kind == "box":
+        shape = occt.make_box(recipe["dx"], recipe["dy"], recipe["dz"])
+    elif kind == "local_move":
+        base = fallback_replay(recipe["a"])
+        resolved = occt._local_resolve_target(
+            base, recipe["component"], recipe["index"], recipe["target"],
+            occt._local_tolerances(base)) + 1
+        shape = occt.move_subobject_local(base, recipe["component"], resolved,
+                                          recipe["vector"], target_signature=None)
+    else:
+        raise AssertionError(f"fixture kind {kind!r} is not part of this suite")
+    if recipe.get("xform"):
+        shape = occt.transform(shape, recipe["xform"])
+    return shape
+
+
+# The fallback numbers the parent's edges differently, so a fillet recorded there carries
+# a different edge hint. Without this the edge_targets checks below could not fail.
+compatibility_parent = fallback_replay(source_recipe["a"])
+compatibility_index = occt._local_resolve_target(
+    compatibility_parent, "edge", source_recipe["edges"][0],
+    source_recipe["edge_targets"][0], occt._local_tolerances(compatibility_parent)) + 1
+assert compatibility_index != source_recipe["edges"][0]
+compatibility_fillet = occt.bevel_edges(
+    compatibility_parent, source_recipe["size"], [compatibility_index])
+assert occt.is_valid(compatibility_fillet) and occt.is_airtight(compatibility_fillet)
+assert occt.face_types(compatibility_fillet) == occt.face_types(source_shape)
+
+# Native replay of that fallback-recorded recipe must re-resolve the edge from its target
+# and rebuild the same solid; the stale hint alone fillets a different edge.
+source_volume = occt.volume(source_shape)
+stale_recipe = dict(source_recipe, edges=[compatibility_index])
+replayed = occt.from_recipe(stale_recipe)
+assert occt.is_valid(replayed) and occt.is_airtight(replayed)
+assert occt.face_types(replayed) == occt.face_types(source_shape)
+assert abs(occt.volume(replayed) - source_volume) <= 1e-9 * source_volume, occt.volume(replayed)
+hint_only = {k: v for k, v in stale_recipe.items() if k != "edge_targets"}
+assert abs(occt.volume(occt.from_recipe(hint_only)) - source_volume) > 1e-6 * source_volume
 
 cases = (
     ("vertex", 3, {"BSPLINE": 4, "PLANE": 3}),
