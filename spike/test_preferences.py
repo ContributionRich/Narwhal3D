@@ -114,8 +114,10 @@ class PreferencesTests(unittest.TestCase):
                     self.assertEqual(prefs.load()[key], default)
 
     def test_bad_enum_does_not_hide_other_valid_settings(self):
+        self.write({"gumball_alignment": "Object"})
+        self.assertEqual(prefs.load()["gumball_alignment"], "Object")
         for key, bad in (("theme", "blue"), ("toolbar", "Made up"),
-                         ("inspector", "Materials"), ("gumball_alignment", "Object"),
+                         ("inspector", "Materials"), ("gumball_alignment", "Tangent"),
                          ("osnap_modes", ["End", "fake"]), ("osnap_modes", [{}])):
             self.write({key: bad, "ortho": True})
             values = prefs.load()

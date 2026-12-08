@@ -17240,7 +17240,9 @@ class GumballAlignmentCmd(Command):
         except Exception:  # noqa: BLE001
             return "GumballAlignment: no viewport session", True
         if now is None:
-            return gumball.alignment_not_implemented_message(name), True
+            refusal_fn = getattr(ui, "gumball_alignment_refusal", None)
+            reason = refusal_fn(name) if callable(refusal_fn) else None
+            return gumball.alignment_not_implemented_message(name, reason=reason), True
         return f"Gumball aligned to {now}", True
 
 

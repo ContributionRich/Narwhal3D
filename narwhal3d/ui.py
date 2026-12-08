@@ -115,6 +115,8 @@ from . import osnap
 # records `osnap` consumes. (Imported here as well as in `commands`, since the
 # snap query happens on mouse-move in this module.)
 from . import bridge
+from . import kernel
+from . import native_gumball_frame
 from . import grid_settings as grid_store
 # the Gumball transform widget. Its placement, drawable geometry,
 # hit-testing and drag math are all pure and live in `gumball` (unit-tested by
@@ -20593,6 +20595,8 @@ def _attach_preview_handler():
 _gumball_enabled = True
 #: The active `GumballAlignment` (the reference CAD application documentation). CPlane is the reference CAD application's default.
 _gumball_alignment = gumball.DEFAULT_ALIGNMENT
+_gumball_alignment_refusal = None
+_gumball_object_refusal_key = None
 _gumball_handlers = []
 #: the key of the handle under the cursor, so it can highlight BEFORE you grab it
 #: (the reference CAD application: "Point the mouse cursor to a handle to show the tooltip").
@@ -20852,6 +20856,65 @@ def gumball_alignment():
     return _gumball_alignment
 
 
+def gumball_alignment_refusal(name=None):
+    """Reason the last `set_gumball_alignment` refused `name`, or None."""
+    if name is not None and gumball.canonical_alignment(name) != "Object":
+        return None
+    return _gumball_alignment_refusal
+
+
+def _object_frame_for_selection():
+    """Return ``(CPlane | None, refusal_reason | None)`` for the current selection."""
+    names = sorted(selected_display_names())
+    if not names:
+        return None, "no object selected"
+    if len(names) > 1:
+        return None, "multiple selected objects (select one supported object)"
+    fobj = _document_object(names[0])
+    geom = getattr(fobj, "Geometry", None) if fobj is not None else None
+    if geom is None:
+        return None, f"selected object {names[0]!r}"
+    recipe = kernel.recipe_of(geom)
+    pic = bridge.picture_frame(geom)
+    raw, reason = native_gumball_frame.object_frame_for_geometry(
+        geom, recipe=recipe, picture_frame=pic)
+    if raw is None:
+        return None, reason or type(geom).__name__
+    origin, xaxis, yaxis, _zaxis = raw
+    try:
+        return cplane.CPlane(origin, xaxis, yaxis), None
+    except ValueError as exc:
+        return None, str(exc)
+
+
+def _selected_object_frame_status(cplane_frame):
+    """Resolve ``(CPlane | None, refusal_reason | None, has_selection)``."""
+    if gumball_targets_control_points():
+        return None, "control point selection", True
+    if gumball_targets_subobjects():
+        if gumball_targets_brep_part() and len(_selected_subobjects) == 1:
+            parts = _selected_brep_parts()
+            if len(parts) == 1 and parts[0][1] == subobject.FACE:
+                face_plane = _brep_part_frame(cplane_frame)
+                if face_plane is not None:
+                    return face_plane, None, True
+        return None, "sub-object selection", True
+    names = selected_display_names()
+    if not names:
+        return None, None, False
+    frame, reason = _object_frame_for_selection()
+    return frame, reason, True
+
+
+def _note_gumball_object_refusal(skey, reason):
+    global _gumball_object_refusal_key
+    if _gumball_object_refusal_key == skey:
+        return
+    _gumball_object_refusal_key = skey
+    app_state.log(gumball.alignment_not_implemented_message("Object", reason=reason))
+    redraw_cmdbar()
+
+
 def set_gumball_alignment(name):
     """Set the alignment. Returns the name in force afterwards, or None if refused.
 
@@ -20859,13 +20922,22 @@ def set_gumball_alignment(name):
     and then falling back to CPlane would leave the widget claiming an alignment it
     is not using.
     """
-    global _gumball_alignment, _gumball_turn
+    global _gumball_alignment, _gumball_turn, _gumball_alignment_refusal, _gumball_object_refusal_key
+    _gumball_alignment_refusal = None
     key = gumball.canonical_alignment(name)
     if key is None:
         return None
     if not gumball.alignment_is_implemented(key):
         return None
+    if key == "Object":
+        area = active_pane_area()
+        cp = get_cplane(area) if area is not None else cplane.WORLD_TOP
+        obj_frame, reason, has_selection = _selected_object_frame_status(cp)
+        if has_selection and obj_frame is None:
+            _gumball_alignment_refusal = reason
+            return None
     _gumball_alignment = key
+    _gumball_object_refusal_key = None
     _remember_preferences({'gumball_alignment': key})
     _gumball_turn = None                  # choosing an alignment re-aligns the widget
     _tag_redraw_viewports()
@@ -20965,12 +21037,20 @@ def gumball_frame():
         return None
     area = active_pane_area()
     cp = get_cplane(area) if area is not None else cplane.WORLD_TOP
+    object_frame = None
+    object_refusal = None
+    if _gumball_alignment == "Object":
+        object_frame, object_refusal, _has_sel = _selected_object_frame_status(cp)
     plane = gumball.frame_for_alignment(
         _gumball_alignment,
         cplane_frame=cp,
         world_frame=cplane.WORLD_TOP,
-        view_frame=_view_frame(area))
+        view_frame=_view_frame(area),
+        object_frame=object_frame)
     if plane is None:
+        if _gumball_alignment == "Object":
+            _note_gumball_object_refusal(skey, object_refusal)
+            return None
         # the alignment could not be honoured -- fall back to the CPlane, which is
         # the reference CAD application's documented default, rather than drawing nothing
         plane = cp
@@ -23929,13 +24009,14 @@ def _gumball_menu_action(key):
         set_gumball(False)
         return "Gumball off"
     if key.startswith("align_"):
-        want = {"align_cplane": "CPlane", "align_world": "World",
-                "align_view": "View"}.get(key)
+        want = {"align_cplane": "CPlane", "align_object": "Object",
+                "align_world": "World", "align_view": "View"}.get(key)
         if want is None:
-            return gumball.alignment_not_implemented_message("Object")
+            return gumball.alignment_not_implemented_message(key)
         got = set_gumball_alignment(want)
         if got is None:
-            return gumball.alignment_not_implemented_message(want)
+            return gumball.alignment_not_implemented_message(
+                want, reason=gumball_alignment_refusal(want))
         return f"Gumball aligned to {got}"
     if key == "autoreset":
         on = set_gumball_autoreset(not gumball_autoreset())
