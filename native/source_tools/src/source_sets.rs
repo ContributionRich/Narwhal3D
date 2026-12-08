@@ -286,6 +286,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/README.md",
             "native/pure_core/src/arclength.rs",
             "native/pure_core/src/array_polar_spec.rs",
+            "native/pure_core/src/bevel_options.rs",
             "native/pure_core/src/bounding_box.rs",
             "native/pure_core/src/bspline.rs",
             "native/pure_core/src/cage.rs",
@@ -412,6 +413,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "spike/test_transform_normal_options.py",
             "spike/test_subcrv_input.py",
             "spike/test_split_isocurve_shrink.py",
+            "spike/test_fillet_chamfer_options.py",
         ],
     ),
     (
