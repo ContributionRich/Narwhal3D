@@ -303,9 +303,8 @@ impl CommandId {
                 .clone(),
             // MEASURED: commands.py CircleCmd (steps and options in order; the Enter default
             // `Radius <r>` is the host's sticky state, fed as typed text). Only the plain
-            // centre-radius circle runs natively; CIRCLE_HOST_OPTIONS are the host's
-            // (`Unsupported`). AroundCurve/FitPoints/Orientation are declared only, so the
-            // base refusal answers them exactly as Python's on_mode does.
+            // centre-radius circle runs natively; CIRCLE_HOST_OPTIONS (including AroundCurve,
+            // FitPoints, and Orientation) are handed off to the host (`Unsupported`).
             Self::Circle => CIRCLE
                 .get_or_init(|| {
                     let option =
@@ -1567,14 +1566,18 @@ pub const LINE_HOST_MODES: [&str; 6] = [
 
 /// MEASURED `CircleCmd`: the options the host performs (its compatibility path) at any
 /// step: Deformable (Python stores it and still draws the exact circle), the 2Point,
-/// 3Point, Tangent and Vertical constructions, and the radius-equivalent size options.
-pub const CIRCLE_HOST_OPTIONS: [&str; 8] = [
+/// 3Point, AroundCurve, FitPoints, Tangent, Vertical and Orientation constructions,
+/// and the radius-equivalent size options.
+pub const CIRCLE_HOST_OPTIONS: [&str; 11] = [
     "Deformable",
     "2Point",
     "3Point",
+    "AroundCurve",
+    "FitPoints",
     "Tangent",
     "Vertical",
     "Radius/Diameter",
+    "Orientation",
     "Circumference",
     "Area",
 ];

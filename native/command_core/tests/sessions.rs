@@ -2362,6 +2362,11 @@ fn circle_options_the_host_performs_are_unsupported_and_change_nothing() {
         "2p",
         "3Point",
         "3P",
+        "AroundCurve",
+        "a",
+        "FitPoints",
+        "f",
+        "Orientation",
         "o",
         "Tangent",
         "t",
@@ -2407,37 +2412,20 @@ fn circle_options_the_host_performs_are_unsupported_and_change_nothing() {
 }
 
 #[test]
-fn circle_declared_options_answer_natively_as_python() {
-    // AroundCurve, FitPoints and Orientation are declared only, in Python too: the base
-    // refusal (MEASURED "Circle: the AroundCurve option is not implemented yet").
+fn circle_unknown_option_token_still_reports_invalid_number_natively() {
+    // AroundCurve, FitPoints and Orientation are now implemented on the host and
+    // handed off via CIRCLE_HOST_OPTIONS (verified above). Unknown tokens like
+    // "di" still stay in native/command_core as an invalid coordinate/number.
     let s = circle(0);
-    for (request, (typed, mode)) in (1..).zip([
-        ("AroundCurve", "AroundCurve"),
-        ("f", "FitPoints"),
-        ("Orientation", "Orientation"),
-        ("a", "AroundCurve"), // MEASURED: opts.match("a") branches AroundCurve, not Area
-    ]) {
-        let r = feed(s, &text(request, 0, typed)).expect(typed);
-        assert_eq!(
-            (r.transition, r.message, r.prompt),
-            (
-                1,
-                format!("Circle: the {mode} option is not implemented yet"),
-                circle_prompt("Center of circle")
-            )
-        );
-    }
-    // "di" matches nothing (MEASURED): at the centre it is a typo.
-    let r = feed(s, &text(5, 0, "di")).unwrap();
+    let r = feed(s, &text(1, 0, "di")).unwrap();
     assert_eq!(r.message, "'di' is not a number (unknown name: di)");
-    feed(s, &text(6, 0, "0,0,0")).unwrap();
-    let r = feed(s, &text(7, 0, "Orientation")).unwrap();
+    assert_eq!(r.transition, 1);
+    assert_eq!(r.prompt, circle_prompt("Center of circle"));
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
     assert_eq!(
-        (r.message.as_str(), r.prompt),
-        (
-            "Circle: the Orientation option is not implemented yet",
-            circle_prompt("Radius")
-        )
+        feed(s, &text(3, 0, "Orientation")).err(),
+        Some(UNSUPPORTED),
+        "Orientation at radius step hands off to host"
     );
     nc_session_destroy(s);
 }

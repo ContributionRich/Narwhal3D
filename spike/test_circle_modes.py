@@ -425,7 +425,36 @@ else:
         f"CircleCmd parked Circumference transfers into Orientation placement ({msg_pk!r})",
     )
 
-    # 3f. Mode chosen after first point is refused for all three options
+    # 3f. _NativeCircleCmd hands off AroundCurve, FitPoints, Orientation on Unsupported
+    native_command = _load("narwhal3d.native_command", "narwhal3d/native_command.py")
+    for mode_name in ("AroundCurve", "FitPoints", "Orientation"):
+        ctx_ho = UndoTrackingCtx()
+        cmd_ho = type(commands.COMMANDS["circle"])()
+
+        class _StubNativeSession:
+            def __init__(self):
+                self.closed = False
+
+            def feed_text(self, _text):
+                raise native_command.Unsupported(f"host option {mode_name}")
+
+            def close(self):
+                self.closed = True
+
+        stub = _StubNativeSession()
+        cmd_ho._native = stub
+        cmd_ho._native_prompt = "Center of circle:"
+        cmd_ho._typed = []
+        m_ho, d_ho = cmd_ho.feed(mode_name, ctx_ho)
+        check(
+            stub.closed
+            and cmd_ho._native is None
+            and not d_ho
+            and f"{mode_name} mode" in (m_ho or ""),
+            f"_NativeCircleCmd hands off {mode_name} cleanly on Unsupported ({m_ho!r})",
+        )
+
+    # 3g. Mode chosen after first point is refused for all three options
     for mode_name in ("AroundCurve", "FitPoints", "Orientation"):
         ctx_late = UndoTrackingCtx()
         cmd_late = type(commands.COMMANDS["circle"])()

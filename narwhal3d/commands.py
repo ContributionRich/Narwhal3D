@@ -8109,9 +8109,10 @@ class _NativeCircleCmd(_NativeEffectCommand, CircleCmd):
     """#220 (opt-in, NARWHAL_DOCUMENT_ADAPTER): `Circle`'s centre-and-radius circle in the active
     CPlane runs in native/command_core and its CREATE_CIRCLE effect in native/document_adapter
     (rhino3dm's own Circle/ToNurbsCurve/PlaneToPlane/Transform/Add: the exact rational circle
-    `bridge.make_circle` stores, byte for byte). Deformable, 2Point, 3Point, Tangent, Vertical and
-    the radius-equivalent size options are refused natively; the circle is then handed to the
-    Python `CircleCmd` below (replaying the lines typed so far), never approximated.
+    `bridge.make_circle` stores, byte for byte). Deformable, 2Point, 3Point, AroundCurve,
+    FitPoints, Tangent, Vertical, Orientation and the radius-equivalent size options are refused
+    natively; the circle is then handed to the Python `CircleCmd` below (replaying the lines
+    typed so far), never approximated.
     Host glue: the sticky `Radius <r>` default is `_StickySizeMixin` state Python shares with
     Sphere/Cylinder/Cone, so the host shows it and feeds it as typed text on Enter (as Scale's
     factor). Not projected in the native mode yet: the rubber-band preview -- none shows.
