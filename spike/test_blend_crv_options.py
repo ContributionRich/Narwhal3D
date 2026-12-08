@@ -5,8 +5,10 @@ Covers:
    and `solve_blend` across C0..G4 (curve-to-curve and curve-to-point) plus fail-closed
    missing-library refusal (no Python fallback).
 2. Mock `BlendCrvCmd` integration (isolated `sys.modules` + `narwhal3d` package attributes)
-   for `BlendStart=PickPoint`, `Trim=Yes|No`, `Trim=Yes` refusal under `CurveEnd`,
-   `Point` mode, and explicit named refusals for `Edges`, `SubCrv`, `ShowCurvature`.
+   for `BlendStart=PickPoint`, `Trim=Yes|No`, `CurveEnd + Trim=Yes` still building the
+   blend, outward-tangent kept-side facing the other curve, retired `blend.end_derivatives`
+   with independent-value `CurveEnd` verification, `Point` mode, and explicit named
+   refusals for `Edges`, `SubCrv`, `ShowCurvature`.
 3. Full `rhino3dm` / `NarwhalModel` end-to-end checks (exact NURBS output, G2 curvature
    matching at interior `PickPoint`, exact input-curve trimming, `Point` mode, `Join=Yes`,
    and single-Undo rollback) when `rhino3dm` is available.
@@ -98,28 +100,55 @@ def check_native_dll():
     nbc = _load("native_blend_crv")
     check(nbc.available() is True, "native_blend_crv DLL loads cleanly")
 
-    # OURS: PickPoint keeps the longer side (toward the farther end, midpoint tie -> [t0, mid]).
-    t0, t1, sgn, needs = nbc.plan_pick(0.0, 10.0, 7.5)
+    # PickPoint kept-side regression (Issue #44): line (0,0)-(10,0) picked at x=7 with
+    # second pick at x=-5 -> outward tangent toward x=-5 is -x, so keep [7, 10] with -1.
+    t0, t1, sgn, needs = nbc.plan_pick(
+        0.0, 10.0, 7.0, (7.0, 0.0, 0.0), (1.0, 0.0, 0.0), (-5.0, 0.0, 0.0)
+    )
+    check(
+        (t0, t1, sgn, needs) == (7.0, 10.0, -1.0, True),
+        f"plan_pick (0,0)-(10,0) at x=7 facing x=-5 keeps [7, 10] with -1 outward: {(t0, t1, sgn, needs)!r}",
+    )
+    # Opposite facing: picked at x=3 with second pick at x=15 -> +x faces other -> keep [0, 3], +1.
+    t0, t1, sgn, needs = nbc.plan_pick(
+        0.0, 10.0, 3.0, (3.0, 0.0, 0.0), (1.0, 0.0, 0.0), (15.0, 0.0, 0.0)
+    )
+    check(
+        (t0, t1, sgn, needs) == (0.0, 3.0, 1.0, True),
+        f"plan_pick (0,0)-(10,0) at x=3 facing x=15 keeps [0, 3] with +1 outward: {(t0, t1, sgn, needs)!r}",
+    )
+    # Orthogonal / symmetric picks fall back to the longer side (midpoint tie -> [t0, mid]).
+    t0, t1, sgn, needs = nbc.plan_pick(
+        0.0, 10.0, 7.5, (7.5, 0.0, 0.0), (1.0, 0.0, 0.0), (7.5, 5.0, 0.0)
+    )
     check(
         (t0, t1, sgn, needs) == (0.0, 7.5, 1.0, True),
-        f"plan_pick upper interior keeps [0, 7.5] with +1 outward: {(t0, t1, sgn, needs)!r}",
+        f"plan_pick orthogonal upper interior keeps [0, 7.5] with +1 outward: {(t0, t1, sgn, needs)!r}",
     )
-    t0, t1, sgn, needs = nbc.plan_pick(0.0, 10.0, 2.5)
+    t0, t1, sgn, needs = nbc.plan_pick(
+        0.0, 10.0, 2.5, (2.5, 0.0, 0.0), (1.0, 0.0, 0.0), (2.5, 5.0, 0.0)
+    )
     check(
         (t0, t1, sgn, needs) == (2.5, 10.0, -1.0, True),
-        f"plan_pick lower interior keeps [2.5, 10] with -1 outward: {(t0, t1, sgn, needs)!r}",
+        f"plan_pick orthogonal lower interior keeps [2.5, 10] with -1 outward: {(t0, t1, sgn, needs)!r}",
     )
-    t0, t1, sgn, needs = nbc.plan_pick(0.0, 10.0, 5.0)
+    t0, t1, sgn, needs = nbc.plan_pick(
+        0.0, 10.0, 5.0, (5.0, 0.0, 0.0), (1.0, 0.0, 0.0), (5.0, 5.0, 0.0)
+    )
     check(
         (t0, t1, sgn, needs) == (0.0, 5.0, 1.0, True),
-        f"plan_pick midpoint tie keeps [0, 5] with +1 outward: {(t0, t1, sgn, needs)!r}",
+        f"plan_pick orthogonal midpoint tie keeps [0, 5] with +1 outward: {(t0, t1, sgn, needs)!r}",
     )
-    t0, t1, sgn, needs = nbc.plan_pick(0.0, 10.0, 0.0)
+    t0, t1, sgn, needs = nbc.plan_pick(
+        0.0, 10.0, 0.0, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (15.0, 0.0, 0.0)
+    )
     check(
         (t0, t1, sgn, needs) == (0.0, 10.0, -1.0, False),
         "plan_pick at start endpoint requires no trim",
     )
-    t0, t1, sgn, needs = nbc.plan_pick(0.0, 10.0, 10.0)
+    t0, t1, sgn, needs = nbc.plan_pick(
+        0.0, 10.0, 10.0, (10.0, 0.0, 0.0), (1.0, 0.0, 0.0), (-5.0, 0.0, 0.0)
+    )
     check(
         (t0, t1, sgn, needs) == (0.0, 10.0, 1.0, False),
         "plan_pick at end endpoint requires no trim",
@@ -185,7 +214,7 @@ def check_native_dll():
     nbc._reset_for_tests()
     try:
         try:
-            nbc.plan_pick(0.0, 1.0, 0.5)
+            nbc.plan_pick(0.0, 1.0, 0.5, (0.5, 0.0, 0.0), (1.0, 0.0, 0.0), (2.0, 0.0, 0.0))
             failed_closed = False
         except nbc.NativeBlendCrvError:
             failed_closed = True
@@ -325,7 +354,7 @@ def check_mock_blendcrv_command():
         _load("cplane")
         _load("options")
         _load("native_blend_crv")
-        _load("blend")
+        blend = _load("blend")
         commands = _load("commands")
 
         class FakeModel:
@@ -413,18 +442,63 @@ def check_mock_blendcrv_command():
                 f"mock BlendCrv refuses {opt_name} by name: {msg!r}",
             )
 
-        # 2. Trim=Yes with BlendStart=CurveEnd is refused by name at execute(), nothing changed.
-        ctx_ref = FakeCtx({"Curve_1": c1, "Curve_2": c2})
-        cmd_ref = commands.BlendCrvCmd()
-        cmd_ref.begin(ctx_ref)
-        m_opt, d_opt = cmd_ref.feed("Trim=Yes", ctx_ref)
+        # 2. CurveEnd + Trim=Yes still builds the blend cleanly (nothing to trim at curve ends).
+        l_a = FakeLineCurve((0, 0, 0), (10, 0, 0))
+        l_b = FakeLineCurve((15, 5, 0), (25, 5, 0))
+        ctx_ce = FakeCtx({"Curve_1": l_a, "Curve_2": l_b})
+        cmd_ce = commands.BlendCrvCmd()
+        cmd_ce.begin(ctx_ce)
+        m_opt, d_opt = cmd_ce.feed("Trim=Yes", ctx_ce)
         check((not d_opt) and ("BlendStart=PickPoint" in m_opt),
-              f"Trim=Yes under CurveEnd is not silent: {m_opt!r}")
-        cmd_ref.feed("9,0,0", ctx_ref)
-        m_exec, d_exec = cmd_ref.feed("15,0,0", ctx_ref)
+              f"Trim=Yes under CurveEnd keeps option-set note: {m_opt!r}")
+        cmd_ce.feed("9,0,0", ctx_ce)
+        m_exec, d_exec = cmd_ce.feed("16,5,0", ctx_ce)
+        ce_blends = [g for _, g in ctx_ce.added if isinstance(g, FakeNurbsCurve)]
         check(
-            d_exec and ("Trim=Yes requires BlendStart=PickPoint" in m_exec) and not ctx_ref.added,
-            f"Trim=Yes under CurveEnd refuses cleanly without mutating doc: {m_exec!r}",
+            d_exec and ("degree-5 blend" in m_exec) and len(ce_blends) == 1
+            and "Curve_1" in ctx_ce._curves and "Curve_2" in ctx_ce._curves,
+            f"CurveEnd + Trim=Yes still builds blend without trimming inputs: {m_exec!r}",
+        )
+
+        # 2b. Retired Python twin check + independent-value CurveEnd verification (G1 cubic).
+        check(
+            not hasattr(blend, "end_derivatives"),
+            "narwhal3d.blend retired duplicated Python end_derivatives twin",
+        )
+        g1_crv, g1_info = blend.blend_curves(l_a, "end", l_b, "start", "Tangency", "Tangency")
+        chord = math.hypot(5.0, 5.0)
+        want_pts = [
+            (10.0, 0.0, 0.0),
+            (10.0 + chord / 3.0, 0.0, 0.0),
+            (15.0 - chord / 3.0, 5.0, 0.0),
+            (15.0, 5.0, 0.0),
+        ]
+        got_pts = [(p.X, p.Y, p.Z) for p in g1_crv.Points]
+        check(
+            g1_info["degree"] == 3
+            and all(math.dist(g, w) < 1e-12 for g, w in zip(got_pts, want_pts)),
+            f"CurveEnd G1 cubic matches independent closed-form Bezier points: {got_pts!r}",
+        )
+
+        # 2c. PickPoint kept-side faces other curve: (0,0)-(10,0) picked at x=7, other at x=-5.
+        l_pos = FakeLineCurve((0, 0, 0), (10, 0, 0))
+        l_neg = FakeLineCurve((-15, 0, 0), (-5, 0, 0))
+        ctx_face = FakeCtx({"Curve_1": l_pos, "Curve_2": l_neg})
+        cmd_face = commands.BlendCrvCmd()
+        cmd_face.begin(ctx_face)
+        cmd_face.feed("BlendStart=PickPoint", ctx_face)
+        cmd_face.feed("Trim=Yes", ctx_face)
+        cmd_face.feed("7,0,0", ctx_face)
+        m_face, d_face = cmd_face.feed("-5,0,0", ctx_face)
+        face_lines = [g for _, g in ctx_face.added if isinstance(g, FakeLineCurve)]
+        face_blends = [g for _, g in ctx_face.added if isinstance(g, FakeNurbsCurve)]
+        face_bpts = [(p.X, p.Y, p.Z) for p in face_blends[0].Points] if face_blends else []
+        check(
+            d_face and len(face_lines) == 1 and len(face_blends) == 1
+            and math.dist(face_lines[0].p0, (7.0, 0.0, 0.0)) < 1e-9
+            and math.dist(face_lines[0].p1, (10.0, 0.0, 0.0)) < 1e-9
+            and face_bpts[1][0] < 7.0,
+            f"PickPoint (0,0)-(10,0) at x=7 facing x=-5 keeps [7,10] and leaves toward -x: {m_face!r}",
         )
 
         # 3. BlendStart=PickPoint + Trim=Yes trims both curves to picked points in 1 undo step.
@@ -527,6 +601,7 @@ def check_real_rhino3dm():
     _load("cplane")
     _load("bridge")
     model = _load("model")
+    undo = _load("undo")
     _load("options")
     _load("preview")
     _load("native_blend_crv")
@@ -536,8 +611,15 @@ def check_real_rhino3dm():
     class Ctx:
         def __init__(self):
             self.model = model.NarwhalModel()
-            self.undo = commands.UndoStack(self.model)
+            self.undo = undo.UndoStack()
             self.counters = {}
+
+        def seed(self, g, base="Curve", layer_index=0):
+            n = self.counters.get(base, 0) + 1
+            self.counters[base] = n
+            nm = f"{base}_{n}"
+            oid, _attr = self.model.add_object(g, nm, int(layer_index))
+            return oid, nm
 
         def begin_undo(self, name):
             return self.undo.begin(name)
@@ -546,18 +628,21 @@ def check_real_rhino3dm():
             return self.undo.end()
 
         def note_change(self, name=None):
-            self.undo.note_change(name)
+            return self.undo.capture(self.model.snapshot())
+
+        def undo_last(self):
+            record = self.undo.undo(self.model.snapshot())
+            if record is None:
+                return None
+            self.model.restore(record.before)
+            return record.name
 
         def add_geometry(self, g, base="Curve", layer_index=None):
             self.note_change(base)
             n = self.counters.get(base, 0) + 1
             self.counters[base] = n
             nm = f"{base}_{n}"
-            attrs = r3.ObjectAttributes()
-            attrs.Name = nm
-            if layer_index is not None:
-                attrs.LayerIndex = layer_index
-            oid = self.model.add_object(g, attrs)
+            oid, _attr = self.model.add_object(g, nm, int(layer_index or 0))
             return oid, nm
 
         def geom_by_name(self, nm):
@@ -583,58 +668,84 @@ def check_real_rhino3dm():
 
     # Real rhino3dm test 1: two arcs with BlendStart=PickPoint, Trim=Yes, G2 curvature match, Undo.
     ctx = Ctx()
-    arc1 = r3.ArcCurve(r3.Arc(r3.Point3d(0, 0, 0), r3.Point3d(2, 2, 0), r3.Point3d(4, 0, 0)))
-    arc2 = r3.ArcCurve(r3.Arc(r3.Point3d(8, 0, 0), r3.Point3d(10, 2, 0), r3.Point3d(12, 0, 0)))
-    _, n1 = ctx.add_geometry(arc1, "Curve")
-    _, n2 = ctx.add_geometry(arc2, "Curve")
-    p1 = arc1.PointAt(arc1.Domain.T0 + 0.75 * (arc1.Domain.T1 - arc1.Domain.T0))
-    p2 = arc2.PointAt(arc2.Domain.T0 + 0.25 * (arc2.Domain.T1 - arc2.Domain.T0))
-    undo_before = len(ctx.undo._undo)
-    _, msg, done = run_cmd(ctx, [
-        "BlendStart=PickPoint",
-        "Trim=Yes",
-        f"{p1.X},{p1.Y},{p1.Z}",
-        f"{p2.X},{p2.Y},{p2.Z}",
-    ])
-    check(done and "inputs trimmed" in msg, f"real rhino3dm PickPoint+Trim=Yes: {msg!r}")
-    check(len(ctx.undo._undo) == undo_before + 1, "PickPoint+Trim=Yes records exactly 1 Undo step")
-    objs = list(ctx.model.file.Objects)
-    blend_obj = next((o for o in objs if o.Attributes.Name.startswith("Blend_")), None)
-    check(blend_obj is not None and isinstance(blend_obj.Geometry, r3.NurbsCurve)
-          and not blend_obj.Geometry.IsPolyline() and blend_obj.Geometry.Degree == 5,
-          "real rhino3dm PickPoint blend is exact degree-5 NURBS (never polyline)")
-    if blend_obj is not None:
-        bg = blend_obj.Geometry
-        check(bg.PointAtStart.DistanceTo(p1) < 1e-6 and bg.PointAtEnd.DistanceTo(p2) < 1e-6,
-              "real rhino3dm PickPoint blend starts and ends at picked points")
-        t1_orig = arc1.Domain.T0 + 0.75 * (arc1.Domain.T1 - arc1.Domain.T0)
-        k_orig = blend.curvature_vector(arc1, t1_orig)
-        k_blend = blend.curvature_vector(bg, bg.Domain.T0)
-        check(math.dist(k_orig, k_blend) < 1e-6,
-              f"real rhino3dm PickPoint G2 curvature matches original arc: {k_orig} vs {k_blend}")
-    # Verify single Undo restores both original untrimmed arcs.
-    ctx.undo.undo()
-    names_after_undo = sorted(o.Attributes.Name for o in ctx.model.file.Objects)
-    check(names_after_undo == sorted([n1, n2]),
-          f"single Undo restores original curves: {names_after_undo!r}")
+    try:
+        arc1 = r3.NurbsCurve.CreateFromArc(
+            r3.Arc(r3.Point3d(0, 0, 0), r3.Point3d(2, 2, 0), r3.Point3d(4, 0, 0))
+        )
+        arc2 = r3.NurbsCurve.CreateFromArc(
+            r3.Arc(r3.Point3d(8, 0, 0), r3.Point3d(10, 2, 0), r3.Point3d(12, 0, 0))
+        )
+        _, n1 = ctx.seed(arc1, "Curve")
+        _, n2 = ctx.seed(arc2, "Curve")
+        p1 = arc1.PointAt(arc1.Domain.T0 + 0.75 * (arc1.Domain.T1 - arc1.Domain.T0))
+        p2 = arc2.PointAt(arc2.Domain.T0 + 0.25 * (arc2.Domain.T1 - arc2.Domain.T0))
+        undo_before = len(ctx.undo.undo_names())
+        _, msg, done = run_cmd(ctx, [
+            "BlendStart=PickPoint",
+            "Trim=Yes",
+            f"{p1.X},{p1.Y},{p1.Z}",
+            f"{p2.X},{p2.Y},{p2.Z}",
+        ])
+        check(done and "inputs trimmed" in msg, f"real rhino3dm PickPoint+Trim=Yes: {msg!r}")
+        check(len(ctx.undo.undo_names()) == undo_before + 1,
+              "PickPoint+Trim=Yes records exactly 1 Undo step")
+        objs = list(ctx.model.file.Objects)
+        blend_obj = next((o for o in objs if o.Attributes.Name.startswith("Blend_")), None)
+        check(blend_obj is not None and isinstance(blend_obj.Geometry, r3.NurbsCurve)
+              and not blend_obj.Geometry.IsPolyline() and blend_obj.Geometry.Degree == 5,
+              "real rhino3dm PickPoint blend is exact degree-5 NURBS (never polyline)")
+        if blend_obj is not None:
+            bg = blend_obj.Geometry
+            check(bg.PointAtStart.DistanceTo(p1) < 1e-6 and bg.PointAtEnd.DistanceTo(p2) < 1e-6,
+                  "real rhino3dm PickPoint blend starts and ends at picked points")
+            t1_orig = arc1.Domain.T0 + 0.75 * (arc1.Domain.T1 - arc1.Domain.T0)
+            k_orig = blend.curvature_vector(arc1, t1_orig)
+            k_blend = blend.curvature_vector(bg, bg.Domain.T0)
+            check(math.dist(k_orig, k_blend) < 1e-6,
+                  f"real rhino3dm PickPoint G2 curvature matches original arc: {k_orig} vs {k_blend}")
+        # Verify single Undo restores both original untrimmed arcs.
+        check(ctx.undo_last() == "BlendCrv", "single Undo pops BlendCrv record")
+        names_after_undo = sorted(o.Attributes.Name for o in ctx.model.file.Objects)
+        check(names_after_undo == sorted([n1, n2]),
+              f"single Undo restores original curves: {names_after_undo!r}")
+    finally:
+        ctx.undo.clear()
 
     # Real rhino3dm test 2: Point mode with G2 continuity and PickPoint + Trim=Yes.
     ctx2 = Ctx()
-    ctx2.add_geometry(arc1, "Curve")
-    _, msg2, done2 = run_cmd(ctx2, [
-        "Point",
-        "BlendStart=PickPoint",
-        "Trim=Yes",
-        f"{p1.X},{p1.Y},{p1.Z}",
-        "7,3,0",
-    ])
-    check(done2 and "point blend" in msg2 and "input trimmed" in msg2,
-          f"real rhino3dm Point mode + PickPoint + Trim=Yes: {msg2!r}")
-    pb_obj = next((o for o in ctx2.model.file.Objects if o.Attributes.Name.startswith("Blend_")), None)
-    check(pb_obj is not None and isinstance(pb_obj.Geometry, r3.NurbsCurve)
-          and pb_obj.Geometry.Degree == 3
-          and pb_obj.Geometry.PointAtEnd.DistanceTo(r3.Point3d(7, 3, 0)) < 1e-9,
-          "real rhino3dm Point mode produces exact degree-3 G2 NURBS ending at target point")
+    try:
+        ctx2.seed(arc1, "Curve")
+        _, msg2, done2 = run_cmd(ctx2, [
+            "Point",
+            "BlendStart=PickPoint",
+            "Trim=Yes",
+            f"{p1.X},{p1.Y},{p1.Z}",
+            "7,3,0",
+        ])
+        check(done2 and "point blend" in msg2 and "input trimmed" in msg2,
+              f"real rhino3dm Point mode + PickPoint + Trim=Yes: {msg2!r}")
+        pb_obj = next((o for o in ctx2.model.file.Objects if o.Attributes.Name.startswith("Blend_")), None)
+        check(pb_obj is not None and isinstance(pb_obj.Geometry, r3.NurbsCurve)
+              and pb_obj.Geometry.Degree == 3
+              and pb_obj.Geometry.PointAtEnd.DistanceTo(r3.Point3d(7, 3, 0)) < 1e-9,
+              "real rhino3dm Point mode produces exact degree-3 G2 NURBS ending at target point")
+    finally:
+        ctx2.undo.clear()
+
+    # Real rhino3dm test 3: CurveEnd + Trim=Yes still builds the blend cleanly.
+    ctx3 = Ctx()
+    try:
+        l1 = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(10, 0, 0))
+        l2 = r3.LineCurve(r3.Point3d(15, 5, 0), r3.Point3d(25, 5, 0))
+        ctx3.seed(l1, "Curve")
+        ctx3.seed(l2, "Curve")
+        _, msg3, done3 = run_cmd(ctx3, ["Trim=Yes", "9,0,0", "16,5,0"])
+        ce_obj = next((o for o in ctx3.model.file.Objects if o.Attributes.Name.startswith("Blend_")), None)
+        check(done3 and ce_obj is not None and isinstance(ce_obj.Geometry, r3.NurbsCurve)
+              and ce_obj.Geometry.Degree == 5,
+              f"real rhino3dm CurveEnd + Trim=Yes builds degree-5 NURBS blend: {msg3!r}")
+    finally:
+        ctx3.undo.clear()
 
 
 check_native_dll()

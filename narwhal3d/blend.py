@@ -11,15 +11,17 @@ derivatives at one end and m at the other fixes k + m + 2 control points, so the
 k + m + 1: Position (k=0) both ends -> 1 (a line), Tangency (1) -> 3, Curvature (2) -> 5,
 G3 -> 7, and G4 -> 9.
 
-THE SOLVE -- the endpoint-derivative control-point solve is NATIVE at every supported
-order: `blend_bezier_points` runs the exact Rust solver in the pure-core library
-(`native_blend`, the `narwhal_pure_core_blend_bezier_points` export) for all 25
-`(k0, k1)` pairs up to G4. The retired pure-Python endpoint solver and the
+THE SOLVE -- all blend orientation, chord-length speed scaling, and endpoint-derivative
+control-point solving are NATIVE at every supported order: `blend_curves`,
+`blend_curves_at`, and `blend_curve_to_point` all route through Rust
+`native_blend_crv.solve_blend` (`narwhal_pure_core_blend_crv_solve`), while
+`blend_bezier_points` wraps `native_blend` (`narwhal_pure_core_blend_bezier_points`) for
+all 25 `(k0, k1)` pairs up to G4. The retired pure-Python endpoint solver and the
 break-even dispatch threshold are retired (see the native ownership document): a
-missing / stale / refused library, or a library that rejects validated inputs, is an
-explicit `native_blend.NativeBlendError` -- never a silent Python replay. What stays
-Python is the host glue -- the openNURBS `DerivativeAt` extraction, the `NurbsCurve`
-construction and the `blend_curves` continuity / flip / scale logic.
+missing / stale / refused library, or a library that rejects validated inputs, raises an
+explicit native error (`NativeBlendCrvError` / `NativeBlendError`) -- never a silent
+Python replay. What stays Python is the host glue -- the openNURBS `DerivativeAt`
+extraction and the `NurbsCurve` construction.
 
 The blend B(t), t in [0, 1], takes the input curve's derivatives SCALED by a reparameter-
 isation with constant speed factor lambda: B^(j)(0) = lambda^j C^(j). A reparameterisation
@@ -47,31 +49,12 @@ def _xyz(v):
     return (v.X, v.Y, v.Z)
 
 
-def _sub(a, b):
-    return tuple(x - y for x, y in zip(a, b))
-
-
 def _mul(a, s):
     return tuple(x * s for x in a)
 
 
 def _norm(a):
     return math.sqrt(sum(x * x for x in a))
-
-
-def end_derivatives(curve, at_end, count, outward=True):
-    """``[P, D1, ..., D_count]`` at a curve END (`at_end` True) or START, with the parameter
-    oriented to run OUT of the curve (`outward`) or INTO it (`outward=False`).
-
-    Running backwards along the curve (s = -t) multiplies the j-th derivative by (-1)^j.
-    """
-    d = curve.Domain
-    t = d.T1 if at_end else d.T0
-    raw = curve.DerivativeAt(t, count) if count else [curve.PointAt(t)]
-    vals = [_xyz(v) for v in raw]
-    # at the END the natural direction already runs out of the curve; at the START it runs in
-    flip = (not at_end) if outward else at_end
-    return [_mul(v, (-1.0) ** j if flip else 1.0) for j, v in enumerate(vals)]
 
 
 def blend_bezier_points(p0_derivs, p1_derivs, k0, k1, lam0, lam1):
@@ -121,34 +104,19 @@ def blend_curves(curve1, end1, curve2, end2, cont1="Curvature", cont2="Curvature
                  flip1=False, flip2=False):
     """The blend from `curve1` at `end1` ("start"/"end") to `curve2` at `end2`.
 
+    Routes through `blend_curves_at` (backed by Rust `native_blend_crv.solve_blend`).
     Returns ``(blend_curve, info)``; `info` carries the degree and the two scale factors.
     Raises ValueError (by name) for an unknown continuity, a degenerate input end (a zero
     derivative where continuity needs it), or two ends that coincide.
     """
-    for c in (cont1, cont2):
-        if c not in ORDER:
-            raise ValueError(f"unknown continuity {c!r}; use {', '.join(CONTINUITIES)}")
-    k0, k1 = ORDER[cont1], ORDER[cont2]
-    a = end_derivatives(curve1, end1 == "end", k0, outward=True)
-    b = end_derivatives(curve2, end2 == "end", k1, outward=False)
-    if flip1:
-        a = [v if j % 2 == 0 else _mul(v, -1.0) for j, v in enumerate(a)]
-    if flip2:
-        b = [v if j % 2 == 0 else _mul(v, -1.0) for j, v in enumerate(b)]
-    chord = _norm(_sub(b[0], a[0]))
-    if chord <= 1e-12:
-        raise ValueError("the two ends are at the same point -- there is nothing to blend")
-    lam = []
-    for derivs, k, which in ((a, k0, "first"), (b, k1, "second")):
-        if k == 0:
-            lam.append(1.0)
-            continue
-        speed = _norm(derivs[1])
-        if speed <= 1e-14:
-            raise ValueError(f"the {which} curve has no tangent at that end")
-        lam.append(chord / speed)
-    pts = blend_bezier_points(a, b, k0, k1, lam[0], lam[1])
-    return bezier_curve(pts), {"degree": k0 + k1 + 1, "lambda": tuple(lam)}
+    d1, d2 = curve1.Domain, curve2.Domain
+    t1 = d1.T1 if end1 == "end" else d1.T0
+    sign1 = 1.0 if end1 == "end" else -1.0
+    t2 = d2.T1 if end2 == "end" else d2.T0
+    sign2 = -1.0 if end2 == "end" else 1.0
+    return blend_curves_at(
+        curve1, t1, sign1, curve2, t2, sign2, cont1, cont2, flip1, flip2
+    )
 
 
 def _raw_derivatives_at(curve, t, count):

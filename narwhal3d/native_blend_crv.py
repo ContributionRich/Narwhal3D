@@ -102,6 +102,9 @@ def _binding() -> _Record:
                 ctypes.POINTER(ctypes.c_double),
                 ctypes.POINTER(ctypes.c_double),
                 ctypes.POINTER(ctypes.c_double),
+                ctypes.POINTER(ctypes.c_double),
+                ctypes.POINTER(ctypes.c_double),
+                ctypes.POINTER(ctypes.c_double),
                 ctypes.POINTER(ctypes.c_uint32),
             ]
             fn_plan.restype = ctypes.c_int32
@@ -151,21 +154,42 @@ def available() -> bool:
     return True
 
 
-def plan_pick(t0: float, t1: float, t_pick: float) -> tuple[float, float, float, bool]:
+def plan_pick(
+    t0: float,
+    t1: float,
+    t_pick: float,
+    pick_pt: tuple[float, float, float] | list[float],
+    tangent: tuple[float, float, float] | list[float],
+    other_pt: tuple[float, float, float] | list[float],
+) -> tuple[float, float, float, bool]:
     """Plan kept trim interval and outward sign for a `BlendStart=PickPoint` curve pick.
+
+    Chooses the kept side whose outward tangent at `t_pick` points toward `other_pt`
+    (positive dot product with `other_pt - pick_pt`), falling back to the longer
+    parameter side only when near-orthogonal / ambiguous.
 
     Returns ``(trim_t0, trim_t1, outward_sign, needs_trim)``.
     """
+    if len(pick_pt) != 3 or len(tangent) != 3 or len(other_pt) != 3:
+        raise NativeBlendCrvError(
+            "plan_pick requires 3-component pick_pt, tangent, and other_pt vectors"
+        )
     rec = _binding()
     out_t0 = ctypes.c_double()
     out_t1 = ctypes.c_double()
     out_sign = ctypes.c_double()
     out_needs = ctypes.c_uint32()
     try:
+        p_buf = _doubles(pick_pt)
+        t_buf = _doubles(tangent)
+        q_buf = _doubles(other_pt)
         rc = rec.plan_pick(
             float(t0),
             float(t1),
             float(t_pick),
+            p_buf,
+            t_buf,
+            q_buf,
             ctypes.byref(out_t0),
             ctypes.byref(out_t1),
             ctypes.byref(out_sign),

@@ -15962,7 +15962,8 @@ class BlendCrvCmd(Command):
     Position 1, Tangency 3, Curvature 5, G3 7, G4 9 (mixed ends add; `Point` mode uses
     k1 = 0, so degree is k0 + 1). With `BlendStart=PickPoint` and `Trim=Yes`, the input
     curves are trimmed to their kept portions inside the same single Undo transaction.
-    With `BlendStart=CurveEnd`, `Trim=Yes` is refused by name so it is never silently ignored.
+    With `BlendStart=CurveEnd`, `Trim=Yes` has nothing to remove at the curve ends and
+    still builds the blend.
     """
 
     name = "BlendCrv"
@@ -16075,9 +16076,6 @@ class BlendCrvCmd(Command):
         flip2 = bool(self.opt.get("Flip2"))
         tol = _document_tolerance(ctx)
 
-        if trim and blend_start != "PickPoint":
-            return "BlendCrv: Trim=Yes requires BlendStart=PickPoint (nothing changed)", True
-
         if self._point_mode:
             n1, c1 = _curve_under_pick(ctx, self.args[0])
             if n1 is None:
@@ -16089,8 +16087,11 @@ class BlendCrvCmd(Command):
             try:
                 if blend_start == "PickPoint":
                     cp1 = nearest.closest_point_on_curve(c1, self.args[0], tolerance=tol)
+                    d1_raw = c1.DerivativeAt(cp1.t, 1)
+                    p1_xyz = (d1_raw[0].X, d1_raw[0].Y, d1_raw[0].Z)
+                    tan1 = (d1_raw[1].X, d1_raw[1].Y, d1_raw[1].Z)
                     trim_t0, trim_t1, sign1, needs_trim1 = native_blend_crv.plan_pick(
-                        dom1.T0, dom1.T1, cp1.t)
+                        dom1.T0, dom1.T1, cp1.t, p1_xyz, tan1, target)
                     t1 = cp1.t
                 else:
                     e1 = blend.nearer_end(c1, self.args[0])
@@ -16143,10 +16144,16 @@ class BlendCrvCmd(Command):
                         c1, cp1.t, sign1, c1, cp2.t, sign2, cont1, cont2, flip1, flip2)
                 else:
                     dom1, dom2 = c1.Domain, c2.Domain
+                    d1_raw = c1.DerivativeAt(cp1.t, 1)
+                    d2_raw = c2.DerivativeAt(cp2.t, 1)
+                    p1_xyz = (d1_raw[0].X, d1_raw[0].Y, d1_raw[0].Z)
+                    tan1 = (d1_raw[1].X, d1_raw[1].Y, d1_raw[1].Z)
+                    p2_xyz = (d2_raw[0].X, d2_raw[0].Y, d2_raw[0].Z)
+                    tan2 = (d2_raw[1].X, d2_raw[1].Y, d2_raw[1].Z)
                     t1_lo, t1_hi, sign1, needs_trim1 = native_blend_crv.plan_pick(
-                        dom1.T0, dom1.T1, cp1.t)
+                        dom1.T0, dom1.T1, cp1.t, p1_xyz, tan1, p2_xyz)
                     t2_lo, t2_hi, out_sign2, needs_trim2 = native_blend_crv.plan_pick(
-                        dom2.T0, dom2.T1, cp2.t)
+                        dom2.T0, dom2.T1, cp2.t, p2_xyz, tan2, p1_xyz)
                     sign2 = -out_sign2
                     crv, info = blend.blend_curves_at(
                         c1, cp1.t, sign1, c2, cp2.t, sign2, cont1, cont2, flip1, flip2)
@@ -16220,7 +16227,7 @@ class BlendCrvCmd(Command):
         try:
             crv, info = blend.blend_curves(
                 c1, e1, c2, e2, cont1, cont2, flip1, flip2)
-        except ValueError as e:
+        except (ValueError, native_blend_crv.NativeBlendCrvError) as e:
             return f"BlendCrv: {e}", True
         if join:
             items = [(0, c1), (1, crv)] + ([(2, c2)] if n2.lower() != n1.lower() else [])

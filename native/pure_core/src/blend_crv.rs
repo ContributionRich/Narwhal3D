@@ -11,10 +11,11 @@
 //!
 //! Self-selected design choices (`OURS:`):
 //! - `BlendStart=PickPoint` kept side: for a strictly interior pick `t_pick` on `[t0, t1]`,
-//!   keep the longer parameter side (toward the curve end farther from `t_pick`, breaking
-//!   exact midpoint ties in favour of `[t0, t_pick]`) and orient the blend outward from
-//!   the kept portion. Picks within `1e-9 * (t1 - t0)` of an endpoint keep the full domain
-//!   with `needs_trim = 0`.
+//!   choose the side whose outward tangent at `t_pick` points toward the other pick
+//!   (positive dot product with `other_pick - this_pick`), falling back to the longer
+//!   parameter side (breaking exact midpoint ties in favour of `[t0, t_pick]`) only when
+//!   ambiguous (near-orthogonal / symmetric or degenerate direction). Picks within
+//!   `1e-9 * (t1 - t0)` of an endpoint keep the full domain with `needs_trim = 0`.
 //! - Same-curve `BlendStart=PickPoint`: for two distinct picks on one curve, keep the
 //!   interval `[min(t1, t2), max(t1, t2)]` and orient the blend to leave `t1` away from
 //!   the kept interval and enter `t2` into it (continuous with `BlendStart=CurveEnd`).
@@ -49,6 +50,7 @@ pub const BLEND_CRV_ERR_DEGENERATE: i32 = -3;
 const ENDPOINT_REL_TOL: f64 = 1e-9;
 const CHORD_MIN: f64 = 1e-12;
 const SPEED_MIN: f64 = 1e-14;
+const ORTHO_COS_TOL: f64 = 1e-6;
 
 /// Return `true` if two non-empty byte ranges overlap (or if range arithmetic overflows).
 fn byte_ranges_overlap(a_addr: usize, a_bytes: usize, b_addr: usize, b_bytes: usize) -> bool {
@@ -81,9 +83,28 @@ fn any_output_pair_overlaps(outputs: &[(usize, usize)]) -> bool {
 
 /// Pure `PickPoint` kept-side & trim-interval planner for a single curve.
 ///
+/// Chooses the kept side whose outward tangent at `t_pick` points toward `other_pt`
+/// (positive dot product with `other_pt - pick_pt`), falling back to the longer
+/// parameter side (breaking exact midpoint ties in favour of `[t0, t_pick]`) only
+/// when ambiguous (near-orthogonal or degenerate tangent/direction).
+///
 /// Returns `(trim_t0, trim_t1, outward_sign, needs_trim)`.
-pub fn plan_pick_pure(t0: f64, t1: f64, t_pick: f64) -> Result<(f64, f64, f64, bool), i32> {
-    if !t0.is_finite() || !t1.is_finite() || !t_pick.is_finite() || t1 <= t0 {
+pub fn plan_pick_pure(
+    t0: f64,
+    t1: f64,
+    t_pick: f64,
+    pick_pt: [f64; 3],
+    tangent: [f64; 3],
+    other_pt: [f64; 3],
+) -> Result<(f64, f64, f64, bool), i32> {
+    if !t0.is_finite()
+        || !t1.is_finite()
+        || !t_pick.is_finite()
+        || t1 <= t0
+        || pick_pt.iter().any(|v| !v.is_finite())
+        || tangent.iter().any(|v| !v.is_finite())
+        || other_pt.iter().any(|v| !v.is_finite())
+    {
         return Err(BLEND_CRV_ERR_INPUT);
     }
     let span = t1 - t0;
@@ -103,8 +124,30 @@ pub fn plan_pick_pure(t0: f64, t1: f64, t_pick: f64) -> Result<(f64, f64, f64, b
         // At end endpoint: keep full curve, blend leaves in +t direction.
         return Ok((t0, t1, 1.0, false));
     }
-    // OURS: for a strictly interior pick, keep the longer parameter side (toward the
-    // farther end, breaking exact midpoint ties toward [t0, tp]) and orient outward.
+
+    let to_other = [
+        other_pt[0] - pick_pt[0],
+        other_pt[1] - pick_pt[1],
+        other_pt[2] - pick_pt[2],
+    ];
+    let tan_len = norm3(tangent);
+    let dir_len = norm3(to_other);
+    if tan_len.is_finite() && dir_len.is_finite() && tan_len > SPEED_MIN && dir_len > CHORD_MIN {
+        let dot = tangent[0] * to_other[0] + tangent[1] * to_other[1] + tangent[2] * to_other[2];
+        let cos_angle = dot / (tan_len * dir_len);
+        if cos_angle.is_finite() && cos_angle.abs() > ORTHO_COS_TOL {
+            // Positive dot -> +tangent faces other_pt -> keep [t0, tp], leave in +t.
+            // Negative dot -> -tangent faces other_pt -> keep [tp, t1], leave in -t.
+            return if cos_angle > 0.0 {
+                Ok((t0, tp, 1.0, true))
+            } else {
+                Ok((tp, t1, -1.0, true))
+            };
+        }
+    }
+
+    // Ambiguous (near-orthogonal / symmetric / degenerate direction): fall back to
+    // the longer parameter side, breaking exact midpoint ties toward [t0, tp].
     if (tp - t0) >= (t1 - tp) {
         Ok((t0, tp, 1.0, true))
     } else {
@@ -247,13 +290,18 @@ pub fn solve_blend_pure(
 ///
 /// # Safety
 ///
-/// Each `out_*` pointer must be valid and writable for one scalar of its type,
-/// and all four output pointers must be pairwise non-overlapping.
+/// `pick_pt`, `tangent`, and `other_pt` must each be readable for 3 `f64` values,
+/// each `out_*` pointer must be valid and writable for one scalar of its type,
+/// and no output may overlap any input or another output.
 #[cfg_attr(feature = "c-abi", no_mangle)]
+#[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn narwhal_pure_core_blend_crv_plan_pick(
     t0: f64,
     t1: f64,
     t_pick: f64,
+    pick_pt: *const f64,
+    tangent: *const f64,
+    other_pt: *const f64,
     out_trim_t0: *mut f64,
     out_trim_t1: *mut f64,
     out_outward_sign: *mut f64,
@@ -266,6 +314,12 @@ pub unsafe extern "C" fn narwhal_pure_core_blend_crv_plan_pick(
     {
         return BLEND_CRV_ERR_OUT;
     }
+    if !crate::raw_span_is_valid(pick_pt, 3)
+        || !crate::raw_span_is_valid(tangent, 3)
+        || !crate::raw_span_is_valid(other_pt, 3)
+    {
+        return BLEND_CRV_ERR_INPUT;
+    }
     let outputs = [
         (out_trim_t0 as usize, size_of::<f64>()),
         (out_trim_t1 as usize, size_of::<f64>()),
@@ -275,11 +329,36 @@ pub unsafe extern "C" fn narwhal_pure_core_blend_crv_plan_pick(
     if any_output_pair_overlaps(&outputs) {
         return BLEND_CRV_ERR_INPUT;
     }
-
-    let (trim_t0, trim_t1, outward_sign, needs_trim) = match plan_pick_pure(t0, t1, t_pick) {
-        Ok(v) => v,
-        Err(code) => return code,
+    let Some(vec_bytes) = span_bytes::<f64>(3) else {
+        return BLEND_CRV_ERR_INPUT;
     };
+    for &(o_addr, o_bytes) in &outputs {
+        if byte_ranges_overlap(pick_pt as usize, vec_bytes, o_addr, o_bytes)
+            || byte_ranges_overlap(tangent as usize, vec_bytes, o_addr, o_bytes)
+            || byte_ranges_overlap(other_pt as usize, vec_bytes, o_addr, o_bytes)
+        {
+            return BLEND_CRV_ERR_INPUT;
+        }
+    }
+
+    let Some(p_slice) = (unsafe { crate::checked_slice(pick_pt, 3) }) else {
+        return BLEND_CRV_ERR_INPUT;
+    };
+    let Some(t_slice) = (unsafe { crate::checked_slice(tangent, 3) }) else {
+        return BLEND_CRV_ERR_INPUT;
+    };
+    let Some(q_slice) = (unsafe { crate::checked_slice(other_pt, 3) }) else {
+        return BLEND_CRV_ERR_INPUT;
+    };
+    let p = [p_slice[0], p_slice[1], p_slice[2]];
+    let d1 = [t_slice[0], t_slice[1], t_slice[2]];
+    let q = [q_slice[0], q_slice[1], q_slice[2]];
+
+    let (trim_t0, trim_t1, outward_sign, needs_trim) =
+        match plan_pick_pure(t0, t1, t_pick, p, d1, q) {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
 
     unsafe {
         ptr::write(out_trim_t0, trim_t0);
@@ -492,20 +571,124 @@ mod tests {
     }
 
     #[test]
-    fn plan_pick_selects_longer_side_and_endpoint_no_trim() {
+    fn plan_pick_faces_other_curve_and_falls_back_when_orthogonal() {
+        // Regression (Issue #44): line (0,0)-(10,0) picked at x=7 with second pick at x=-5.
+        // Outward tangent toward x=-5 is -x, so keep [7, 10] with outward_sign=-1.0
+        // (even though [0, 7] is the longer side).
+        assert_eq!(
+            plan_pick_pure(
+                0.0,
+                10.0,
+                7.0,
+                [7.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [-5.0, 0.0, 0.0],
+            ),
+            Ok((7.0, 10.0, -1.0, true))
+        );
+        // Same line picked at x=3 with second pick at x=15 -> +x faces other -> keep [0, 3], +1.
+        assert_eq!(
+            plan_pick_pure(
+                0.0,
+                10.0,
+                3.0,
+                [3.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [15.0, 0.0, 0.0],
+            ),
+            Ok((0.0, 3.0, 1.0, true))
+        );
+        // Orthogonal / symmetric pick falls back to the longer side:
         // Near upper end -> keep [0, 0.8], leave in +t.
-        assert_eq!(plan_pick_pure(0.0, 1.0, 0.8), Ok((0.0, 0.8, 1.0, true)));
+        assert_eq!(
+            plan_pick_pure(
+                0.0,
+                1.0,
+                0.8,
+                [0.8, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.8, 5.0, 0.0],
+            ),
+            Ok((0.0, 0.8, 1.0, true))
+        );
         // Near lower end -> keep [0.2, 1.0], leave in -t.
-        assert_eq!(plan_pick_pure(0.0, 1.0, 0.2), Ok((0.2, 1.0, -1.0, true)));
-        // Exact midpoint tie-break -> keep [0, 0.5], leave in +t.
-        assert_eq!(plan_pick_pure(0.0, 1.0, 0.5), Ok((0.0, 0.5, 1.0, true)));
+        assert_eq!(
+            plan_pick_pure(
+                0.0,
+                1.0,
+                0.2,
+                [0.2, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.2, 5.0, 0.0],
+            ),
+            Ok((0.2, 1.0, -1.0, true))
+        );
+        // Exact midpoint orthogonal tie-break -> keep [0, 0.5], leave in +t.
+        assert_eq!(
+            plan_pick_pure(
+                0.0,
+                1.0,
+                0.5,
+                [0.5, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.5, 5.0, 0.0],
+            ),
+            Ok((0.0, 0.5, 1.0, true))
+        );
         // Endpoints -> no trim.
-        assert_eq!(plan_pick_pure(2.0, 5.0, 2.0), Ok((2.0, 5.0, -1.0, false)));
-        assert_eq!(plan_pick_pure(2.0, 5.0, 5.0), Ok((2.0, 5.0, 1.0, false)));
-        // Out of range / invalid domain refused.
-        assert_eq!(plan_pick_pure(1.0, 1.0, 1.0), Err(BLEND_CRV_ERR_INPUT));
-        assert_eq!(plan_pick_pure(0.0, 1.0, 1.1), Err(BLEND_CRV_ERR_INPUT));
-        assert_eq!(plan_pick_pure(0.0, 1.0, f64::NAN), Err(BLEND_CRV_ERR_INPUT));
+        assert_eq!(
+            plan_pick_pure(
+                2.0,
+                5.0,
+                2.0,
+                [2.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [10.0, 0.0, 0.0],
+            ),
+            Ok((2.0, 5.0, -1.0, false))
+        );
+        assert_eq!(
+            plan_pick_pure(
+                2.0,
+                5.0,
+                5.0,
+                [5.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [-10.0, 0.0, 0.0],
+            ),
+            Ok((2.0, 5.0, 1.0, false))
+        );
+        // Out of range / invalid domain / non-finite refused.
+        assert_eq!(
+            plan_pick_pure(1.0, 1.0, 1.0, [0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]),
+            Err(BLEND_CRV_ERR_INPUT)
+        );
+        assert_eq!(
+            plan_pick_pure(0.0, 1.0, 1.1, [0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]),
+            Err(BLEND_CRV_ERR_INPUT)
+        );
+        assert_eq!(
+            plan_pick_pure(
+                0.0,
+                1.0,
+                f64::NAN,
+                [0.0; 3],
+                [1.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+            ),
+            Err(BLEND_CRV_ERR_INPUT)
+        );
+        assert_eq!(
+            plan_pick_pure(
+                0.0,
+                1.0,
+                0.5,
+                [f64::NAN, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+            ),
+            Err(BLEND_CRV_ERR_INPUT)
+        );
     }
 
     #[test]
@@ -587,7 +770,10 @@ mod tests {
 
     #[test]
     fn ffi_maybe_uninit_outputs_and_error_contracts() {
-        // 1. plan_pick with MaybeUninit outputs.
+        // 1. plan_pick with MaybeUninit outputs (facing other_pt at x=-5 from x=7).
+        let pick_pt = [7.0, 0.0, 0.0];
+        let tangent = [1.0, 0.0, 0.0];
+        let other_pt = [-5.0, 0.0, 0.0];
         let mut t0 = MaybeUninit::<f64>::uninit();
         let mut t1 = MaybeUninit::<f64>::uninit();
         let mut sign = MaybeUninit::<f64>::uninit();
@@ -596,7 +782,10 @@ mod tests {
             narwhal_pure_core_blend_crv_plan_pick(
                 0.0,
                 10.0,
-                7.5,
+                7.0,
+                pick_pt.as_ptr(),
+                tangent.as_ptr(),
+                other_pt.as_ptr(),
                 t0.as_mut_ptr(),
                 t1.as_mut_ptr(),
                 sign.as_mut_ptr(),
@@ -605,9 +794,9 @@ mod tests {
         };
         assert_eq!(rc, BLEND_CRV_OK);
         unsafe {
-            assert_eq!(t0.assume_init(), 0.0);
-            assert_eq!(t1.assume_init(), 7.5);
-            assert_eq!(sign.assume_init(), 1.0);
+            assert_eq!(t0.assume_init(), 7.0);
+            assert_eq!(t1.assume_init(), 10.0);
+            assert_eq!(sign.assume_init(), -1.0);
             assert_eq!(needs.assume_init(), 1);
         }
 
@@ -619,7 +808,10 @@ mod tests {
             narwhal_pure_core_blend_crv_plan_pick(
                 0.0,
                 10.0,
-                7.5,
+                7.0,
+                pick_pt.as_ptr(),
+                tangent.as_ptr(),
+                other_pt.as_ptr(),
                 &mut shared,
                 &mut shared,
                 &mut sign_ok,
@@ -631,12 +823,34 @@ mod tests {
         assert_eq!(sign_ok, 7.0);
         assert_eq!(needs_ok, 9);
 
+        // Input/output overlap is rejected before any write.
+        let mut in_out_vec = [7.0, 0.0, 0.0];
+        let rc_in_ov = unsafe {
+            narwhal_pure_core_blend_crv_plan_pick(
+                0.0,
+                10.0,
+                7.0,
+                in_out_vec.as_ptr(),
+                tangent.as_ptr(),
+                other_pt.as_ptr(),
+                in_out_vec.as_mut_ptr(),
+                &mut shared,
+                &mut sign_ok,
+                &mut needs_ok,
+            )
+        };
+        assert_eq!(rc_in_ov, BLEND_CRV_ERR_INPUT);
+        assert_eq!(in_out_vec[0], 7.0);
+
         // Null output pointer is rejected with BLEND_CRV_ERR_OUT.
         let rc_null = unsafe {
             narwhal_pure_core_blend_crv_plan_pick(
                 0.0,
                 10.0,
-                7.5,
+                7.0,
+                pick_pt.as_ptr(),
+                tangent.as_ptr(),
+                other_pt.as_ptr(),
                 ptr::null_mut(),
                 t1.as_mut_ptr(),
                 sign.as_mut_ptr(),
