@@ -23235,17 +23235,18 @@ def _gumball_begin(area, space, region, mouse_x, mouse_y, shift=False, ctrl=Fals
         app_state.log(gumball.mode_not_implemented_message(mode, hit.kind))
         redraw_cmdbar()
         return False
-    # Ctrl on a move arrow extrudes -- it needs something to extrude
+    # Ctrl on a move arrow, Move-2D plane, or scale handle extrudes -- it needs
+    # something to extrude.
     ext_targets = None
-    if mode == gumball.EXTRUDE_AXIS:
+    if mode in gumball.EXTRUDE_MODES:
         ext_targets = _extrude_targets()
         if ext_targets is None:
-            app_state.log("Gumball extrude: select a curve, a surface or a solid's face")
+            app_state.log("Gumball extrude: select a curve, a surface, an open polysurface, or a solid's face")
             redraw_cmdbar()
             return True
     # a solid's face/edge/vertex can be MOVED; anything else says why not
     brep_part = None
-    if mode != gumball.EXTRUDE_AXIS and gumball_targets_brep_part():
+    if mode not in gumball.EXTRUDE_MODES and gumball_targets_brep_part():
         why = _brep_part_refusal(mode)
         if why:
             app_state.log(why)
@@ -23314,26 +23315,39 @@ def _gumball_begin(area, space, region, mouse_x, mouse_y, shift=False, ctrl=Fals
         state["axis_dir"] = axis
         state["last_world"] = pt
     elif hit.kind == gumball.PLANE:
-        # a Move-2D drag. `hit.axis` is the axis the plane is
-        # NORMAL to, and the drag is tracked on that very plane through the
-        # widget origin, so the cursor and the object stay together.
+        # a Move-2D drag. `hit.axis` is the axis the plane is NORMAL to.
         normal = axes[hit.axis]
-        pt = _ray_plane_point(space, region, mouse_x - region.x,
-                              mouse_y - region.y, origin, normal)
-        if pt is None:
-            return False
-        state["axis_dir"] = normal
-        state["last_world"] = pt
-        # the two axes the plane SPANS -- what Scale2D scales along
-        j, k = (hit.axis + 1) % 3, (hit.axis + 2) % 3
-        state["plane_axes"] = (axes[j], axes[k])
-        if mode == gumball.SCALE_2D:
-            # "The Gumball origin is the base point of scaling", so the ratio is
-            # taken against how far the grab point already is from the origin,
-            # measured IN the plane.
-            ref = gumball.plane_delta(normal, origin, pt)
-            state["ref_dist"] = (ref[0] ** 2 + ref[1] ** 2 + ref[2] ** 2) ** 0.5
-            state["accum"] = 1.0
+        if mode == gumball.EXTRUDE_PLANE:
+            # OURS: Ctrl-drag on a Move-2D plane handle extrudes along the plane's
+            # normal by the signed screen-projected distance along that normal.
+            tip = tuple(origin[i] + normal[i] * size for i in range(3))
+            p0 = _project_2d(region, rv3d, origin)
+            p1 = _project_2d(region, rv3d, tip)
+            if p0 is None or p1 is None:
+                return False
+            state["axis_dir"] = normal
+            state["axis_2d"] = (p0, p1)
+            state["axis_len"] = size
+            state["last"] = 0.0
+        else:
+            # Plain Move-2D / Scale2D: tracked on that very plane through the
+            # widget origin, so the cursor and the object stay together.
+            pt = _ray_plane_point(space, region, mouse_x - region.x,
+                                  mouse_y - region.y, origin, normal)
+            if pt is None:
+                return False
+            state["axis_dir"] = normal
+            state["last_world"] = pt
+            # the two axes the plane SPANS -- what Scale2D scales along
+            j, k = (hit.axis + 1) % 3, (hit.axis + 2) % 3
+            state["plane_axes"] = (axes[j], axes[k])
+            if mode == gumball.SCALE_2D:
+                # "The Gumball origin is the base point of scaling", so the ratio is
+                # taken against how far the grab point already is from the origin,
+                # measured IN the plane.
+                ref = gumball.plane_delta(normal, origin, pt)
+                state["ref_dist"] = (ref[0] ** 2 + ref[1] ** 2 + ref[2] ** 2) ** 0.5
+                state["accum"] = 1.0
     else:  # the origin marker -- free movement in the pane's drag plane
         pt = _gumball_free_drag_point(area, space, region, mouse_x, mouse_y, origin)
         if pt is None:
@@ -24372,7 +24386,7 @@ def _extrude_handle_available():
                     continue
             except Exception:  # noqa: BLE001
                 pass
-        if isinstance(geom, r3.Brep) and len(geom.Faces) == 1:
+        if isinstance(geom, r3.Brep) and len(geom.Faces) >= 1 and not getattr(geom, "IsSolid", False):
             continue
         return False
     return True
@@ -24413,7 +24427,19 @@ def _prepare_extrude_preview(st):
     guide = extrude_preview.prepare(sources)
     if not guide:
         raise ValueError("selected inputs have no drawable extrusion boundary")
-    guide.update(st["axis_dir"], float(st.get("total") or 0.0))
+    preview_dir = st["axis_dir"]
+    if st.get("mode") == gumball.EXTRUDE_SCALE and kind == "part" and sources:
+        occt = bridge._occt()
+        shape = bridge._occt_operand(sources[0][0]) if occt is not None else None
+        if shape is not None:
+            faces = occt.unique_faces(shape)
+            face_idx = int(what[1])
+            if 1 <= face_idx <= len(faces):
+                pl = occt.face_plane(faces[face_idx - 1])
+                if pl is not None:
+                    preview_dir = tuple(pl[3])
+    st["extrude_dir"] = preview_dir
+    guide.update(preview_dir, float(st.get("total") or 0.0))
     st.update(ext_preview=guide, ext_source_key=_doc_key(), ext_cands=[],
               ext_d=None, ext_ghost=(), ext_why=None)
 
@@ -24426,7 +24452,7 @@ def _update_extrude_preview(st):
     if "ext_preview" not in st:
         _prepare_extrude_preview(st)
     if st["ext_preview"]:
-        st["ext_preview"].update(st["axis_dir"], st["total"])
+        st["ext_preview"].update(st.get("extrude_dir") or st["axis_dir"], st["total"])
 
 
 #: Retained for explicit exact-candidate callers; live pointer updates do not use this gate.
@@ -24474,7 +24500,9 @@ def _extrude_compute(st, force=False):
             if fobj is None:
                 continue
             try:
-                new = bridge.gumball_extrude(fobj.Geometry, st["axis_dir"], d, part=part)
+                new = bridge.gumball_extrude(
+                    fobj.Geometry, st["axis_dir"], d, part=part, mode=st.get("mode")
+                )
             except Exception as e:  # noqa: BLE001
                 print(f"[narwhal3d] Gumball extrusion preview failed for {name}: {e!r}")
                 why = f"{name}: {e}"
@@ -24688,7 +24716,7 @@ def _gumball_update(mouse_x, mouse_y, shift_held=None):
     st["mouse_last"] = (mouse_x, mouse_y)
     if shift_held is not None:
         st["shift_now"] = bool(shift_held)
-    if st["kind"] == gumball.SCALE and shift_held is not None:
+    if st["kind"] == gumball.SCALE and st.get("mode") not in gumball.EXTRUDE_MODES and shift_held is not None:
         # Shift selects Scale3D while held; release returns to Scale1D.
         # The ratio so far is undone in the old mode and redone in the new one.
         want_mode = gumball.SCALE_3D if shift_held else gumball.SCALE
@@ -24716,7 +24744,7 @@ def _gumball_update(mouse_x, mouse_y, shift_held=None):
     # `_gumball_begin`.
     shift = None
 
-    if kind == gumball.EXTRUDE_AXIS:
+    if kind in gumball.EXTRUDE_MODES:
         # the distance along the arrow, exactly as a move measures it; nothing
         # is transformed -- the ghost shows the extrusion, the release builds it
         d = gumball.move_distance(st["axis_2d"][0], st["axis_2d"][1], st["axis_len"],

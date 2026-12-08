@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import math
 
+from . import native_gumball_extrude
+
 # --- handle kinds ----------------------------------------------------------
 
 MOVE = "move"
@@ -43,9 +45,9 @@ PLANE = "plane"
 SCALE_2D = "scale2d"
 SCALE_3D = "scale3d"
 
-# Reached with CTRL, and NOT implemented -- they need the extrude/boolean kernel
-# work. Named here so the widget can say "not implemented yet" instead of
-# silently performing the unmodified drag, which would look like it worked
+# Reached with CTRL on handles whose Ctrl extrusion is still unimplemented
+# (Rotate + Ctrl "straight loft between angles"). Named here so the widget can
+# say "not implemented yet" instead of silently performing the unmodified drag
 # (rule 4).
 EXTRUDE = "extrude"
 #: The visible spherical dot on an axis. Distinct from EXTRUDE, which is a
@@ -737,7 +739,7 @@ def plane_delta(normal, start_world, cursor_world):
 def drag_mode(kind, shift=False, ctrl=False):
     """What a drag on handle `kind` DOES, given the modifiers held.
 
-    The whole table is quoted from commands/gumball.htm; nothing here is inferred:
+    Routed deterministically through Rust (`native_gumball_extrude.drag_mode`):
 
     =============  ==========  ====================  =====================
     handle         plain       Shift                 Ctrl
@@ -749,40 +751,34 @@ def drag_mode(kind, shift=False, ctrl=False):
     origin         free move   (none documented)     (none documented)
     =============  ==========  ====================  =====================
 
-    Ctrl always means extrude, which we cannot do yet, so it maps to
-    :data:`EXTRUDE` -- a mode deliberately NOT in :data:`IMPLEMENTED_MODES`, so
-    the caller reports it rather than silently performing the plain drag.
+    OURS: Ctrl on Move-2D (`PLANE`) maps to :data:`EXTRUDE_PLANE` and Ctrl on
+    a scale handle (`SCALE`) maps to :data:`EXTRUDE_SCALE`; both are implemented.
+    Ctrl on `ROTATE` ("straight loft between angles") remains :data:`EXTRUDE`
+    and is explicitly refused by name.
 
     Shift on a handle with no documented Shift behaviour returns the plain mode:
     the reference CAD application does not invent an action there, so neither do we.
     """
-    if kind == EXTRUDE_HANDLE:
-        if ctrl:
-            return EXTRUDE_OPEN
-        if shift:
-            return EXTRUDE_BOTH
-        return EXTRUDE_AXIS
-    if ctrl and kind == MOVE:
-        # The move arrow's extrusion is implemented by `bridge.gumball_extrude`.
-        return EXTRUDE_AXIS
-    if ctrl and kind in (PLANE, SCALE, ROTATE):
-        return EXTRUDE
-    if shift:
-        if kind == PLANE:
-            return SCALE_2D
-        if kind == SCALE:
-            return SCALE_3D
-    return kind
+    mode, _implemented = native_gumball_extrude.drag_mode(
+        kind, shift=bool(shift), ctrl=bool(ctrl)
+    )
+    return mode
 
 
-#: Ctrl-drag on a move arrow extrudes along that axis. Other Ctrl handles remain
-#: unavailable `EXTRUDE` modes.
+#: Ctrl-drag on a move arrow (or plain Extrude dot) extrudes along that axis.
 EXTRUDE_AXIS = "extrude_axis"
+#: OURS: Ctrl-drag on a Move-2D plane handle extrudes along that plane's normal.
+EXTRUDE_PLANE = "extrude_plane"
+#: OURS: Ctrl-drag on a scale handle extrudes a selected planar face inward/outward
+#: along its own normal via the exact push/pull extrusion kernel.
+EXTRUDE_SCALE = "extrude_scale"
+#: All implemented Gumball extrude drag modes.
+EXTRUDE_MODES = frozenset({EXTRUDE_AXIS, EXTRUDE_PLANE, EXTRUDE_SCALE})
 
 
 def mode_is_implemented(mode):
     """True if :func:`drag_mode` returned something we can actually perform."""
-    return mode in IMPLEMENTED_MODES or mode == EXTRUDE_AXIS
+    return mode in IMPLEMENTED_MODES or mode in EXTRUDE_MODES
 
 
 def mode_not_implemented_message(mode, kind=None):
@@ -792,6 +788,8 @@ def mode_not_implemented_message(mode, kind=None):
     if mode == EXTRUDE_BOTH:
         return "Gumball: Shift-drag Both Sides from the dot is not implemented yet"
     if mode == EXTRUDE:
+        if kind == ROTATE:
+            return "Gumball: Ctrl-drag Rotate (straight loft between angles) is not implemented yet"
         return "Gumball: Ctrl-drag Extrude is not implemented yet"
     if mode == CUT:
         return "Gumball: the Cut handle is not implemented yet"
