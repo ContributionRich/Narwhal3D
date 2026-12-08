@@ -186,7 +186,7 @@ check(bb_bp is not None and abs(bb_bp.Min.Z) < 1e-9 and abs(bb_bp.Max.Z - 5.0) <
 # SplitAtTangents: two cubic NURBS spans meeting tangentially at u=0.5 (mult=2 == degree-1)
 tan_crv = r3.NurbsCurve(3, False, 4, 6)
 for idx, pt in enumerate([(0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0), (4, 1, 0), (5, 2, 0)]):
-    tan_crv.Points.SetPoint(idx, r3.Point3d(*pt))
+    tan_crv.Points[idx] = r3.Point4d(*pt, 1.0)
 for idx, kv in enumerate([0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]):
     tan_crv.Knots[idx] = kv
 _, m_no_split, _, _ = run("extrudecrv", [("Tan", tan_crv)], ["Tan", "2"])

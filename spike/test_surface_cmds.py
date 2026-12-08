@@ -220,11 +220,14 @@ check(dm_bp is not None and ob.face_types(dm_bp) == {"PLANE": 6, "CYLINDER": 1}
 # verify BOTH Solid=True and default Solid=No produce strictly more lateral faces when enabled.
 tan_edge = r3.NurbsCurve(3, False, 4, 6)
 for idx, pt in enumerate([(0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0), (4, 1, 0), (5, 2, 0)]):
-    tan_edge.Points.SetPoint(idx, r3.Point3d(*pt))
+    tan_edge.Points[idx] = r3.Point4d(*pt, 1.0)
 for idx, kv in enumerate([0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]):
     tan_edge.Knots[idx] = kv
 tan_loop = [tan_edge, L((5, 2, 0), (5, 5, 0)), L((5, 5, 0), (0, 5, 0)), L((0, 5, 0), (0, 0, 0))]
-tan_srf = bridge.make_planar_srf(tan_loop)[0]
+tan_pc = r3.PolyCurve()
+for seg in tan_loop:
+    tan_pc.Append(seg)
+tan_srf = bridge.make_planar_srf([tan_pc])[0]
 for solid_opt, label_opt in ((True, "Solid=Yes"), (False, "Solid=No (default)")):
     ctx_no, _ = run("extrudesrf", [("tan_srf", tan_srf)], ["tan_srf", "3"],
                     opts_=[("Solid", solid_opt)])
