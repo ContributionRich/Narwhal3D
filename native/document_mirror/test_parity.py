@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 import zlib
@@ -339,6 +340,62 @@ class SlotUserDataTransfer(unittest.TestCase):
         self.assertEqual((result["rebuilt"], result["updated"], result["check"]), (False, 1, "incremental"),
                          result["report"])
         self.assertIsNone(mod.verify(mirror, live))
+
+
+class NestedUserDataTransfer(unittest.TestCase):
+    # Minimal unavoidable CPython glue, as for the slots: live documents are rhino3dm File3dm
+    # objects read from version-70 files our runtime writes; rhino3dm's own save is the
+    # reference. Assertions live in C++ (test_reference_transfer.cpp, as --library).
+    # Containers: 0 extrusion profile, 1 extrusion cached mesh, 2 Brep face mesh, 3 hatch loop,
+    # 4 curve-on-surface, 5 material texture, 6 texture mapping primitive, 7 render settings,
+    # 8 view viewports, 9 history record value (unreachable: refused); -1 all but 9.
+    def test_nested_userdata_transfer(self):
+        import ctypes
+        library = ctypes.PyDLL(ARGS.library)
+        write, check, files = (library.nwm_test_nested_goo_write, library.nwm_test_nested_goo_transfer,
+                               library.nwm_test_nested_goo_files)
+        write.argtypes, write.restype = [ctypes.c_char_p, ctypes.c_int], ctypes.c_int
+        check.argtypes, check.restype = [ctypes.py_object, ctypes.c_char_p, ctypes.c_int], ctypes.c_int
+        files.argtypes, files.restype = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int], ctypes.c_int
+        for container in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, -1):
+            with self.subTest(container=container):
+                work = Path(tempfile.mkdtemp(dir=WORK))
+                source, native, encoded = work / "nested_goo_v7.3dm", work / "native.3dm", work / "encoded.3dm"
+                self.assertEqual(write(str(source).encode(), container), 0, "native fixture file was not written")
+                self.assertEqual(r3.File3dm.ReadArchiveVersion(str(source)), 70)
+                live = r3.File3dm.Read(str(source))
+                self.assertEqual([layer.Name for layer in live.Layers], ["Nested layer"])
+                self.assertEqual(check(live, str(native).encode(), container), 0,
+                                 "native nested userdata fixture failed; see source line")
+                if container == 9:
+                    self.assertFalse(native.exists())
+                    continue
+                encoded.write_bytes(base64.b64decode(live.Encode()))
+                self.assertEqual(files(str(native).encode(), str(encoded).encode(), container), 0,
+                                 "native save differs from rhino3dm's save; see source line")
+
+
+class RdkAttributeOrder(unittest.TestCase):
+    # Minimal unavoidable CPython glue: the live document is a rhino3dm File3dm read from a
+    # file our runtime writes (rhino3dm exposes no raw RDK document XML), and rhino3dm's own
+    # save is the reference. Assertions live in C++ (test_reference_transfer.cpp, as --library).
+    def test_rdk_attribute_order(self):
+        import ctypes
+        library = ctypes.PyDLL(ARGS.library)
+        write, check, files = (library.nwm_test_rdk_order_write, library.nwm_test_rdk_order_transfer,
+                               library.nwm_test_rdk_order_files)
+        write.argtypes, write.restype = [ctypes.c_char_p], ctypes.c_int
+        check.argtypes, check.restype = [ctypes.py_object, ctypes.c_char_p], ctypes.c_int
+        files.argtypes, files.restype = [ctypes.c_char_p, ctypes.c_char_p], ctypes.c_int
+        work = Path(tempfile.mkdtemp(dir=WORK))
+        source, native, encoded = work / "rdk_order.3dm", work / "native.3dm", work / "encoded.3dm"
+        self.assertEqual(write(str(source).encode()), 0, "native fixture file was not written")
+        live = r3.File3dm.Read(str(source))
+        self.assertIsNotNone(live)
+        self.assertEqual(check(live, str(native).encode()), 0, "native RDK order fixture failed; see source line")
+        encoded.write_bytes(base64.b64decode(live.Encode()))
+        self.assertEqual(files(str(native).encode(), str(encoded).encode()), 0,
+                         "native save differs from rhino3dm's save; see source line")
 
 
 class Parity(unittest.TestCase):
@@ -825,6 +882,89 @@ class Parity(unittest.TestCase):
         lib = ctypes.CDLL(r3._rhino3dm.__file__, mode=os.RTLD_NOW | os.RTLD_NOLOAD)
         self.assertTrue(hasattr(lib, "narwhal_rhino3dm_document_snapshot_v1"))
 
+    def heavy(self):
+        """A saved document whose native write, read and digests each take long enough
+        (MEASURED: ~0.3 s apiece) for a thread to be seen running, or not, meanwhile."""
+        f = r3.File3dm()
+        for k in range(6):
+            mesh, n = r3.Mesh(), 60
+            for i in range(n):
+                for j in range(n):
+                    mesh.Vertices.Add(i + 100 * k, j, (i * j) % 7)
+            for i in range(n - 1):
+                for j in range(n - 1):
+                    mesh.Faces.AddFace(i * n + j, i * n + j + 1, (i + 1) * n + j + 1, (i + 1) * n + j)
+            f.Objects.AddMesh(mesh)
+        path = self.path("heavy.3dm")
+        self.assertTrue(f.Write(path, 8))
+        live = r3.File3dm.Read(path)
+        return live, M.build(live), path
+
+    def test_native_calls_release_the_gil(self):
+        """write, read and digests run GIL-free: this thread keeps running while each runs in a
+        worker (a call holding the GIL would let it tick only at the call's edges)."""
+        _live, mirror, path = self.heavy()
+        calls = {"write": lambda: M.write(mirror, self.path("heavy-native.3dm")),
+                 "read": lambda: M.read(path), "digests": lambda: M.digests(mirror)}
+        for name, call in calls.items():
+            with self.subTest(call=name):
+                window, done = [], threading.Event()
+
+                def run():
+                    start = time.perf_counter()
+                    call()
+                    window.extend((start, time.perf_counter()))
+                    done.set()
+                ticks = []
+                worker = threading.Thread(target=run)
+                worker.start()
+                while not done.is_set():
+                    ticks.append(time.perf_counter())
+                    time.sleep(0.001)
+                worker.join()
+                start, end = window
+                self.assertGreater(end - start, 0.08, "the input is too small to expose a held GIL")
+                inside = [t for t in ticks if start + 0.02 < t < end - 0.02]
+                self.assertGreater(len(inside), 10, f"{name}: this thread ran {len(inside)} times in {end - start:.3f} s")
+
+    def test_concurrent_native_calls_are_exact_and_serialized(self):
+        """Two threads read and digest at once with exact results, and a mutator waits for a
+        GIL-free native write of the same mirror (the mirror's lock) instead of running inside it."""
+        _live, mirror, path = self.heavy()
+        expected_file, expected_mirror = M.digests(M.read(path)), M.digests(mirror)
+        results, errors = [], []
+
+        def reader():
+            try:
+                for _ in range(2):
+                    results.append((M.digests(M.read(path)), M.digests(mirror)))
+            except Exception as error:  # noqa: BLE001 -- reported below
+                errors.append(error)
+        threads = [threading.Thread(target=reader) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(results, [(expected_file, expected_mirror)] * 4)
+        start = time.perf_counter()
+        M.write(mirror, self.path("timed.3dm"))
+        duration = time.perf_counter() - start
+        self.assertGreater(duration, 0.08, "the input is too small to expose a missing lock")
+        began = []
+        writer = threading.Thread(target=lambda: (began.append(time.perf_counter()),
+                                                  M.write(mirror, self.path("locked.3dm"))))
+        writer.start()
+        while not began:
+            time.sleep(0.001)
+        time.sleep(duration * 0.25)
+        M.set_full_check_period(mirror, 64)     # exclusive: must wait for the write to finish
+        returned = time.perf_counter()
+        writer.join()
+        self.assertGreater(returned - began[0], duration * 0.6,
+                           f"the mutator ran inside the write ({returned - began[0]:.3f} s of {duration:.3f} s)")
+        self.assertEqual(M.digests(M.read(self.path("locked.3dm"))), M.digests(M.read(self.path("timed.3dm"))))
+
     def test_unreadable_file_is_refused(self):
         Path(self.path("junk.3dm")).write_bytes(b"not a 3dm file")
         with self.assertRaisesRegex(RuntimeError, "native read failed"):
@@ -846,7 +986,9 @@ def main():
                   "test_render_content_transfer": RenderContentTransfer,
                   "test_uncarried_write_refusal": RenderContentTransfer,
                   "test_idef_userdata_transfer": InstanceDefinitionUserDataTransfer,
-                  "test_slot_userdata_transfer": SlotUserDataTransfer}
+                  "test_slot_userdata_transfer": SlotUserDataTransfer,
+                  "test_nested_userdata_transfer": NestedUserDataTransfer,
+                  "test_rdk_attribute_order": RdkAttributeOrder}
     component_only = ARGS.case in components
     if not component_only:
         if not ARGS.document_core:

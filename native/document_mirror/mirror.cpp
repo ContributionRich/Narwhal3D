@@ -27,6 +27,8 @@
 #include <memory>
 #include <stdexcept>
 #include <set>
+#include <shared_mutex>
+#include <exception>
 #include <string>
 #include <vector>
 
@@ -198,6 +200,17 @@ ON_DimStyle* override_style(ON_Annotation& annotation) {
 // identity and payload equal. Items this walk does not reach keep the read value, and
 // the exact archive comparison still refuses them; nothing is zeroed or skipped.
 void restore_userdata_order(const ON_Object& source, ON_Object& target);
+void restore_goo(const ON_Object& source, ON_Object& target);
+// A NESTED object (written by its owner's Write through WriteObject, so with its own
+// userdata): provenance as above and, MEASURED (ReadObjectUserData prepends), the order the
+// read reversed. Pointers come from the same position in source and copy.
+void restore_nested(const ON_Object* from, const ON_Object* to) {
+    if (!from || !to) return;
+    // Our own freshly read copy: its nested objects are reached through const accessors only.
+    auto* copy = const_cast<ON_Object*>(to);
+    restore_goo(*from, *copy);
+    restore_userdata_order(*from, *copy);
+}
 void restore_goo(const ON_Object& source, ON_Object& target) {
     for (auto* item = target.FirstUserData(); item; item = item->Next()) {
         auto* goo = ON_UnknownUserData::Cast(item);
@@ -210,9 +223,24 @@ void restore_goo(const ON_Object& source, ON_Object& target) {
             throw std::runtime_error("unknown native userdata changed in transfer");
         goo->m_3dm_version = original->m_3dm_version;
     }
-    const auto curves = [&](const ON_CurveArray& from, ON_CurveArray& to) {
+    // Every nested WriteObject openNURBS 8.35 archives (MEASURED by source: every
+    // WriteObject call outside the table writers): Brep 2d/3d curves and surfaces
+    // (ON_CurveArray/ON_SurfaceArray::Write) and per-face render/analysis meshes
+    // (opennurbs_brep_io.cpp), revolution and sum surface curves, polycurve segments,
+    // curve-on-surface curves and surface, extrusion profile and cached meshes under the
+    // SDK's named cache ids (opennurbs_beam.cpp, ON_MeshCacheItem::Write), hatch loop
+    // curves, material textures,
+    // texture mapping custom primitives (opennurbs_mesh.cpp) and an annotation's override
+    // style. NOT reachable through any declaration the SDK headers make, so left to the exact
+    // archive comparison (refused at build if their goo version changed): history record
+    // geometry values (ON_GeometryValue, defined only in opennurbs_object_history.cpp), a
+    // linked block definition's layer copies (ON_ReferencedComponentSettingsImpl, defined
+    // only in opennurbs_instance.cpp) and cached meshes under custom ids (ON_MeshCacheItem,
+    // defined only in opennurbs_mesh.cpp; the ids are not enumerable). ON_V5_BrepRegionTopologyUserData is attached only for
+    // version-50 archives (Internal_AttachV5RegionTopologyAsUserData) and never crosses.
+    const auto curves = [&](const ON_CurveArray& from, const ON_CurveArray& to) {
         if (from.Count() != to.Count()) return;
-        for (int i = 0; i < to.Count(); ++i) if (from[i] && to[i]) restore_goo(*from[i], *to[i]);
+        for (int i = 0; i < to.Count(); ++i) restore_nested(from[i], to[i]);
     };
     if (const auto* brep = dynamic_cast<const ON_Brep*>(&source)) {
         auto* copy = dynamic_cast<ON_Brep*>(&target);
@@ -220,20 +248,47 @@ void restore_goo(const ON_Object& source, ON_Object& target) {
         curves(brep->m_C2, copy->m_C2);
         curves(brep->m_C3, copy->m_C3);
         if (brep->m_S.Count() == copy->m_S.Count())
-            for (int i = 0; i < copy->m_S.Count(); ++i)
-                if (brep->m_S[i] && copy->m_S[i]) restore_goo(*brep->m_S[i], *copy->m_S[i]);
+            for (int i = 0; i < copy->m_S.Count(); ++i) restore_nested(brep->m_S[i], copy->m_S[i]);
+        if (brep->m_F.Count() == copy->m_F.Count())
+            for (int i = 0; i < copy->m_F.Count(); ++i)
+                for (const auto type : {ON::render_mesh, ON::analysis_mesh})
+                    restore_nested(brep->m_F[i].Mesh(type), copy->m_F[i].Mesh(type));
     } else if (const auto* rev = dynamic_cast<const ON_RevSurface*>(&source)) {
         auto* copy = dynamic_cast<ON_RevSurface*>(&target);
-        if (copy && rev->m_curve && copy->m_curve) restore_goo(*rev->m_curve, *copy->m_curve);
+        if (copy) restore_nested(rev->m_curve, copy->m_curve);
     } else if (const auto* sum = dynamic_cast<const ON_SumSurface*>(&source)) {
         auto* copy = dynamic_cast<ON_SumSurface*>(&target);
-        for (int i = 0; copy && i < 2; ++i)
-            if (sum->m_curve[i] && copy->m_curve[i]) restore_goo(*sum->m_curve[i], *copy->m_curve[i]);
+        for (int i = 0; copy && i < 2; ++i) restore_nested(sum->m_curve[i], copy->m_curve[i]);
     } else if (const auto* poly = dynamic_cast<const ON_PolyCurve*>(&source)) {
         auto* copy = dynamic_cast<ON_PolyCurve*>(&target);
         if (copy && poly->Count() == copy->Count())
-            for (int i = 0; i < copy->Count(); ++i)
-                if (poly->SegmentCurve(i) && copy->SegmentCurve(i)) restore_goo(*poly->SegmentCurve(i), *copy->SegmentCurve(i));
+            for (int i = 0; i < copy->Count(); ++i) restore_nested(poly->SegmentCurve(i), copy->SegmentCurve(i));
+    } else if (const auto* cos = dynamic_cast<const ON_CurveOnSurface*>(&source)) {
+        auto* copy = dynamic_cast<ON_CurveOnSurface*>(&target);
+        if (copy) {
+            restore_nested(cos->m_c2, copy->m_c2);
+            restore_nested(cos->m_c3, copy->m_c3);
+            restore_nested(cos->m_s, copy->m_s);
+        }
+    } else if (const auto* extrusion = dynamic_cast<const ON_Extrusion*>(&source)) {
+        auto* copy = dynamic_cast<ON_Extrusion*>(&target);
+        if (!copy) return;
+        restore_nested(extrusion->m_profile, copy->m_profile);
+        for (const ON_UUID& id : {ON_MeshCache::RenderMeshId, ON_MeshCache::AnalysisMeshId, ON_MeshCache::PreviewMeshId,
+                                  ON_MeshCache::CoarseMeshId, ON_MeshCache::FineMeshId})
+            restore_nested(extrusion->m_mesh_cache.Mesh(id), copy->m_mesh_cache.Mesh(id));
+    } else if (const auto* hatch = dynamic_cast<const ON_Hatch*>(&source)) {
+        auto* copy = dynamic_cast<ON_Hatch*>(&target);
+        if (copy && hatch->LoopCount() == copy->LoopCount())
+            for (int i = 0; i < copy->LoopCount(); ++i)
+                if (hatch->Loop(i) && copy->Loop(i)) restore_nested(hatch->Loop(i)->Curve(), copy->Loop(i)->Curve());
+    } else if (const auto* material = dynamic_cast<const ON_Material*>(&source)) {
+        auto* copy = dynamic_cast<ON_Material*>(&target);
+        if (copy && material->m_textures.Count() == copy->m_textures.Count())
+            for (int i = 0; i < copy->m_textures.Count(); ++i) restore_nested(&material->m_textures[i], &copy->m_textures[i]);
+    } else if (const auto* mapping = dynamic_cast<const ON_TextureMapping*>(&source)) {
+        auto* copy = dynamic_cast<ON_TextureMapping*>(&target);
+        if (copy) restore_nested(mapping->CustomMappingPrimitive(), copy->CustomMappingPrimitive());
     } else if (const auto* annotation = dynamic_cast<const ON_Annotation*>(&source)) {
         // The override style is written by the annotation's own runtime (WriteObject inside
         // Internal_Write3dmDimStyleOverrides), so its goo crosses, but is read back stamped
@@ -579,11 +634,21 @@ std::unique_ptr<ON_ModelComponent> copy_embedded_file(const ON_ModelComponent& l
 // and of each child, which may differ from the instance-name/instance-id held in the XML.
 // MEASURED (opennurbs_xml.cpp ConvertDoubleToString): that text holds numbers as %.15g, the
 // precision every writer persists; the RDK document XML already crosses in the same form.
+bool child_has_userdata(const ON_RenderContent& rc) {
+    auto it = rc.GetChildIterator();
+    for (const ON_RenderContent* child = it.GetNextChild(); child; child = it.GetNextChild())
+        if (child->FirstUserData() || child_has_userdata(*child)) return true;
+    return false;
+}
+
 const ON_RenderContent& render_content(const ON_ModelComponent& component) {
     const auto* rc = dynamic_cast<const ON_RenderContent*>(&component);
     if (!rc) throw std::runtime_error("unsupported native render content component");
-    // No writer persists userdata on a render content (only its XML is written).
-    if (rc->FirstUserData()) throw std::runtime_error("render content userdata is not mirrored");
+    // No writer persists userdata on a render content or on any of its children: every writer
+    // emits only the XML (CreateXMLFromRenderContent -> SetRenderContentNodeRecursive), and
+    // the reader builds contents from that XML alone. MEASURED (nwm_test_render_content_same_runtime):
+    // a native write and read loses it, so it could not be carried; refuse it by name.
+    if (rc->FirstUserData() || child_has_userdata(*rc)) throw std::runtime_error("render content userdata is not mirrored");
     return *rc;
 }
 
@@ -940,6 +1005,11 @@ struct Mirror {
     NwmCache* cache = nwm_cache_new();      // Rust-owned per-id digests of the MIRROR side
     std::string fingerprint;                // live document-state fingerprint at the last check
     unsigned long long full_period = 64, since_full = 0;
+    // Every access to the mirror holds this lock (lock_mirror / without_gil); mutators and
+    // ONX_Model::Write (const, but UpdateRDKUserData and NewRevision change the model) hold it
+    // exclusively. The Mirror itself lives as long as its capsule, and every caller holds a
+    // strong reference to the capsule for the whole call, so it cannot be freed meanwhile.
+    std::shared_mutex lock;
     Mirror() = default;
     Mirror(const Mirror&) = delete;
     Mirror& operator=(const Mirror&) = delete;
@@ -965,10 +1035,26 @@ void append_object(ONX_Model& mirror, const Row& row, const ONX_Model* source = 
     component.release();
 }
 
+// MEASURED (opennurbs_3dm_settings.cpp): settings archive the userdata of the render settings
+// and of every named and current view's viewport (WriteObjectUserData), so goo there keeps
+// its provenance in a file -- but our Read stamps it with the reading archive's version and
+// reverses each list, and an assignment (ON_Object::CopyUserData, which attaches by
+// prepending) reverses each list again. Both sides of the settings record come from such a
+// copy, so only restoring them keeps the provenance and order every writer persists.
+void restore_settings(const ON_3dmSettings& from, ON_3dmSettings& to) {
+    restore_nested(&from.m_RenderSettings, &to.m_RenderSettings);
+    const std::pair<const ON_ClassArray<ON_3dmView>*, ON_ClassArray<ON_3dmView>*> views[] = {
+        {&from.m_named_views, &to.m_named_views}, {&from.m_views, &to.m_views}};
+    for (const auto& [a, b] : views)
+        if (a->Count() == b->Count())
+            for (int i = 0; i < b->Count(); ++i) restore_nested(&(*a)[i].m_vp, &(*b)[i].m_vp);
+}
+
 std::unique_ptr<ONX_Model> build_model(const ONX_Model& live, const ONX_Model& doc) {
     auto mirror = std::make_unique<ONX_Model>();
     // `doc` is OUR runtime's model: plain copies are safe here (never live memory).
     mirror->m_settings = doc.m_settings;
+    restore_settings(doc.m_settings, mirror->m_settings);
     mirror->m_properties = doc.m_properties;
     {
         ON_ClassArray<ON_UserString> strings;
@@ -1062,6 +1148,39 @@ const ONX_Model& live_model(PyObject* file) {
     return *bound->m_model;
 }
 
+// Pure C++ work with the GIL RELEASED, so the UI thread keeps running during long native
+// writes, reads and digests. `work` must touch no Python object and call no Python API;
+// an exception is carried out and rethrown after the GIL is held again.
+template <class F> void without_gil(F&& work) {
+    std::exception_ptr error;
+    Py_BEGIN_ALLOW_THREADS
+    try { work(); } catch (...) { error = std::current_exception(); }
+    Py_END_ALLOW_THREADS
+    if (error) std::rethrow_exception(error);
+}
+
+// The lock of the mirror a capsule holds (nothing for a live File3dm), taken by a caller that
+// HOLDS the GIL: it waits for the lock WITHOUT the GIL, so a holder working GIL-free can always
+// finish (and a holder that lets the interpreter switch threads cannot deadlock a waiter).
+struct MirrorLock {
+    std::shared_lock<std::shared_mutex> shared;
+    std::unique_lock<std::shared_mutex> unique;
+};
+Mirror& mirror_of(PyObject* capsule);
+MirrorLock lock_mirror(PyObject* obj, bool exclusive) {
+    MirrorLock out;
+    if (!PyCapsule_IsValid(obj, capsule_name)) return out;
+    auto& mu = mirror_of(obj).lock;
+    if (exclusive) {
+        out.unique = std::unique_lock<std::shared_mutex>(mu, std::try_to_lock);
+        if (!out.unique.owns_lock()) { Py_BEGIN_ALLOW_THREADS out.unique.lock(); Py_END_ALLOW_THREADS }
+    } else {
+        out.shared = std::shared_lock<std::shared_mutex>(mu, std::try_to_lock);
+        if (!out.shared.owns_lock()) { Py_BEGIN_ALLOW_THREADS out.shared.lock(); Py_END_ALLOW_THREADS }
+    }
+    return out;
+}
+
 Mirror& mirror_of(PyObject* capsule) {
     auto* m = static_cast<Mirror*>(PyCapsule_GetPointer(capsule, capsule_name));
     if (!m) throw py::error_already_set();
@@ -1153,13 +1272,26 @@ std::unique_ptr<ONX_Model> host_snapshot(PyObject* file, const ONX_Model& live) 
             case 4: {
                 std::vector<wchar_t> xml(size / sizeof(wchar_t) + 1, L'\0');
                 if (size) std::memcpy(xml.data(), section.data(), size);
-                if (ON_XMLNode::ReadError == ON_GetRdkDocNode(doc->m_settings.m_RenderSettings).ReadFromStream(xml.data(), false, true))
+                // MEASURED (opennurbs_xml.cpp, as for render content): ReadFromStream attaches
+                // each attribute at the FRONT of its node, so one read reverses every node's
+                // attribute order, and a writer (UpdateRDKUserData: doc_node.String()) then
+                // emits the reversed text (test_rdk_attribute_order). Read the host's text,
+                // write it, read that back: the node holds, and writes, the host's order.
+                ON_3dmRenderSettings reversed;
+                if (ON_XMLNode::ReadError == ON_GetRdkDocNode(reversed).ReadFromStream(xml.data(), false, true))
+                    throw std::runtime_error("host RDK document XML refused");
+                const ON_wString text = ON_GetRdkDocNode(reversed).String();
+                if (ON_XMLNode::ReadError == ON_GetRdkDocNode(doc->m_settings.m_RenderSettings).ReadFromStream(
+                                                 static_cast<const wchar_t*>(text), false, true))
                     throw std::runtime_error("host RDK document XML refused");
                 break;
             }
             default: throw std::runtime_error("host snapshot section unknown");
         }
     }
+    // The host wrote the settings' userdata with its provenance and order; our read did not
+    // keep them (restore_settings). Restored from the live objects, read only.
+    restore_settings(live.m_settings, doc->m_settings);
     return doc;
 }
 
@@ -1297,6 +1429,7 @@ PyObject* verify(PyObject*, PyObject* args) {
     PyObject *capsule, *file;
     if (!PyArg_ParseTuple(args, "OO", &capsule, &file)) return nullptr;
     return guard([&]() -> PyObject* {
+        const auto lock = lock_mirror(capsule, false);
         const auto report = compare(live_model(file), *document_state(file), source_model(capsule));
         if (report.empty()) Py_RETURN_NONE;
         return PyUnicode_FromStringAndSize(report.data(), static_cast<Py_ssize_t>(report.size()));
@@ -1321,6 +1454,7 @@ PyObject* publish(PyObject*, PyObject* args, PyObject* kwargs) {
                                      &capsule, &file, &changed_obj, &witness_obj, &force_full))
         return nullptr;
     return guard([&]() -> PyObject* {
+        const auto lock = lock_mirror(capsule, true);
         auto& m = mirror_of(capsule);
         const auto& live = live_model(file);
         Bytes changed;
@@ -1451,17 +1585,34 @@ PyObject* set_full_check_period(PyObject*, PyObject* args) {
     PyObject* capsule; unsigned long long period;
     if (!PyArg_ParseTuple(args, "OK", &capsule, &period)) return nullptr;
     return guard([&]() -> PyObject* {
+        const auto lock = lock_mirror(capsule, true);
         mirror_of(capsule).full_period = period;
         Py_RETURN_NONE;
     });
 }
 
+// The capsule's record stream, serialized GIL-free under the mirror's shared lock; a live
+// File3dm's needs the GIL (the host snapshot calls into the host).
+Bytes record_bytes(PyObject* obj) {
+    if (!PyCapsule_IsValid(obj, capsule_name)) return records(live_model(obj), document_state(obj).get());
+    auto& m = mirror_of(obj);
+    const py::object held = py::reinterpret_borrow<py::object>(obj);   // the Mirror outlives the work
+    Bytes stream;
+    without_gil([&] {
+        std::shared_lock<std::shared_mutex> lock(m.lock);
+        if (!m.model) throw std::runtime_error("mirror was dropped and is unavailable");
+        stream = records(*m.model);
+    });
+    return stream;
+}
+
 PyObject* digests(PyObject*, PyObject* obj) {
     return guard([&]() -> PyObject* {
-        const Bytes stream = PyCapsule_IsValid(obj, capsule_name) ? records(source_model(obj))
-                                                                   : records(live_model(obj), document_state(obj).get());
+        const Bytes stream = record_bytes(obj);
         Owned out;
-        if (nwm_digests(stream.data(), stream.size(), &out.b) != 0) throw std::runtime_error("mirror digests refused: " + out.text());
+        int code = 0;
+        without_gil([&] { code = nwm_digests(stream.data(), stream.size(), &out.b); });
+        if (code != 0) throw std::runtime_error("mirror digests refused: " + out.text());
         py::list result;
         static const char hex[] = "0123456789abcdef";
         for (size_t at = 0; at + 69 <= out.b.len; at += 69) {
@@ -1478,8 +1629,7 @@ PyObject* digests(PyObject*, PyObject* obj) {
 
 PyObject* record_stream(PyObject*, PyObject* obj) {
     return guard([&]() -> PyObject* {
-        const Bytes s = PyCapsule_IsValid(obj, capsule_name) ? records(source_model(obj))
-                                                              : records(live_model(obj), document_state(obj).get());
+        const Bytes s = record_bytes(obj);
         return PyBytes_FromStringAndSize(reinterpret_cast<const char*>(s.data()), static_cast<Py_ssize_t>(s.size()));
     });
 }
@@ -1488,6 +1638,7 @@ PyObject* record_stream(PyObject*, PyObject* obj) {
 PyObject* document_xml(PyObject*, PyObject* obj) {
     return guard([&]() -> PyObject* {
         std::unique_ptr<ONX_Model> snapshot;
+        const auto lock = lock_mirror(obj, false);
         const ONX_Model& model = PyCapsule_IsValid(obj, capsule_name) ? source_model(obj) : *(snapshot = document_state(obj));
         const ON_wString xml = ON_GetRdkDocNode(model.m_settings.m_RenderSettings).String();
         const ON_String text(xml);
@@ -1498,6 +1649,7 @@ PyObject* document_xml(PyObject*, PyObject* obj) {
 // NWOBS01-layout witness of either side, for byte-parity with the qualified observer.
 PyObject* witness(PyObject*, PyObject* obj) {
     return guard([&]() -> PyObject* {
+        const auto lock = lock_mirror(obj, false);
         const auto row_list = rows(source_model(obj));
         Bytes out;
         append(out, "NWOBS01\0", 8);
@@ -1519,6 +1671,7 @@ PyObject* witness(PyObject*, PyObject* obj) {
 // Measures the two-runtime boundary: how many objects OUR class registry recognizes.
 PyObject* isolation(PyObject*, PyObject* obj) {
     return guard([&]() -> PyObject* {
+        const auto lock = lock_mirror(obj, false);
         const auto row_list = rows(source_model(obj));
         unsigned long ours = 0;
         for (const auto& row : row_list)
@@ -1532,6 +1685,7 @@ PyObject* isolation(PyObject*, PyObject* obj) {
 
 PyObject* stats(PyObject*, PyObject* capsule) {
     return guard([&]() -> PyObject* {
+        const auto lock = lock_mirror(capsule, false);
         auto& m = mirror_of(capsule);
         py::dict out;
         out["available"] = static_cast<bool>(m.model);
@@ -1550,16 +1704,22 @@ PyObject* write(PyObject*, PyObject* args) {
     if (!PyArg_ParseTuple(args, "Os", &capsule, &path)) return nullptr;
     return guard([&]() -> PyObject* {
         auto& m = mirror_of(capsule);
-        if (!m.model) throw std::runtime_error("mirror was dropped and is unavailable");
-        if (!m.uncarried.empty()) {
-            std::string names;
-            for (const auto& name : m.uncarried) names += (names.empty() ? "" : ", ") + name;
-            throw std::runtime_error("native write refused: the mirror does not carry " + names);
-        }
-        ON_wString log_text;
-        ON_TextLog log(log_text);
-        if (!m.model->Write(path, 8, &log))
-            throw std::runtime_error("native write failed: " + log_string(log_text));
+        const py::object held = py::reinterpret_borrow<py::object>(capsule);   // the Mirror outlives the work
+        const std::string target(path);
+        without_gil([&] {
+            // Exclusive: ONX_Model::Write changes the model (RDK user data, revision history).
+            std::unique_lock<std::shared_mutex> lock(m.lock);
+            if (!m.model) throw std::runtime_error("mirror was dropped and is unavailable");
+            if (!m.uncarried.empty()) {
+                std::string names;
+                for (const auto& name : m.uncarried) names += (names.empty() ? "" : ", ") + name;
+                throw std::runtime_error("native write refused: the mirror does not carry " + names);
+            }
+            ON_wString log_text;
+            ON_TextLog log(log_text);
+            if (!m.model->Write(target.c_str(), 8, &log))
+                throw std::runtime_error("native write failed: " + log_string(log_text));
+        });
         Py_RETURN_NONE;
     });
 }
@@ -1572,11 +1732,14 @@ PyObject* read(PyObject*, PyObject* args) {
     return guard([&]() -> PyObject* {
         auto m = std::make_unique<Mirror>();
         auto model = std::make_unique<ONX_Model>();
-        ON_wString log_text;
-        ON_TextLog log(log_text);
-        if (!model->Read(path, &log))
-            throw std::runtime_error("native read failed: " + log_string(log_text));
-        load_cache(*m, *model);             // also refuses render lights / malformed rows by name
+        const std::string source(path);
+        without_gil([&] {                   // new objects only: nothing shared until the capsule exists
+            ON_wString log_text;
+            ON_TextLog log(log_text);
+            if (!model->Read(source.c_str(), &log))
+                throw std::runtime_error("native read failed: " + log_string(log_text));
+            load_cache(*m, *model);         // also refuses render lights / malformed rows by name
+        });
         m->model = std::move(model);
         m->generation = 1;
         auto* capsule = PyCapsule_New(m.get(), capsule_name, capsule_release);
@@ -1587,6 +1750,7 @@ PyObject* read(PyObject*, PyObject* args) {
 
 PyObject* uncarried(PyObject*, PyObject* capsule) {
     return guard([&]() -> PyObject* {
+        const auto lock = lock_mirror(capsule, false);
         py::list out;
         for (const auto& name : mirror_of(capsule).uncarried) out.append(name);
         return out.release().ptr();
