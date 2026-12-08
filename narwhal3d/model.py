@@ -1189,18 +1189,19 @@ class NarwhalModel:
         self.current_layer_index = int(index)
 
     def add_object(self, geom, name: str | None = None,
-                   layer_index: int | None = None):
+                   layer_index: int | None = None, attributes=None):
         """Add rhino3dm geometry to the model; returns (object_id, attributes).
 
         ``layer_index`` defaults to the model's current layer when not
         given, so a new object lands on the current layer -- the reference CAD application's behaviour.
         Callers that pass an explicit index (e.g. rebuilding from a loaded file)
-        are unaffected.
+        are unaffected. ``attributes`` (a copy's source attributes) replaces the fresh
+        ObjectAttributes; the name and layer are still set from the arguments.
         """
         if layer_index is None:
             layer_index = self.current_layer_index
         self._will_change()
-        attr = r3.ObjectAttributes()
+        attr = r3.ObjectAttributes() if attributes is None else attributes
         if name:
             attr.Name = name
         attr.LayerIndex = int(layer_index)

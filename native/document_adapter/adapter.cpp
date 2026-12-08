@@ -1883,8 +1883,11 @@ ON_Xform require_host_matrix(PyObject* xform, const std::array<std::array<double
 
 // COPY_OBJECTS (#224). Exactly the Python Copy's result for points and curves: per copy
 // vector, per target (registry's first object per name), an exact Duplicate translated
-// by the vector and added with FRESH attributes (name "<base><n>", the current layer;
-// MEASURED: Python's copy keeps neither the source layer nor its other attributes).
+// by the vector and added with FRESH attributes (name "<base><n>", the layer the host
+// passes). The host claims this effect only for sources on ONE layer whose attributes
+// are a fresh object's apart from name and layer (commands._native_copy_layer), and
+// passes that layer; any other set -- an object colour, linetype, user text, sources on
+// several layers -- the host copies itself, duplicating the attributes wholesale.
 // Anything the Python path treats specially is NotNative BEFORE any change, with the
 // effect left claimed and pending: user strings (masters, recipes, tags), group members
 // (Python makes new groups) and every type other than a point or curve (solids are

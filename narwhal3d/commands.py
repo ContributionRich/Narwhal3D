@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import uuid
 
 import rhino3dm as r3
 
@@ -1354,10 +1355,15 @@ class NarwhalContext:
 
     # -- create a Blender object from rhino3dm geometry
     def add_geometry(self, geom, base_name: str,
-                     layer_index: int | None = None, *, publication_check=None) -> tuple[str, str]:
+                     layer_index: int | None = None, *, publication_check=None,
+                     attributes=None) -> tuple[str, str]:
+        """`attributes`: a complete r3.ObjectAttributes for the new object (a copy's
+        source attributes); its Name and LayerIndex are set here, everything else kept."""
         if publication_check is not None:
+            if attributes is not None:
+                raise TypeError("a guarded publication takes no source attributes")
             return self._guarded_geometry_add(geom, base_name, layer_index, publication_check)
-        return self._add_geometry(geom, base_name, layer_index)
+        return self._add_geometry(geom, base_name, layer_index, attributes=attributes)
 
     @staticmethod
     def _same_publication_document(before, after):
@@ -1499,7 +1505,7 @@ class NarwhalContext:
             if model.before_change is before_insert:
                 model.before_change = previous_hook
 
-    def _add_geometry(self, geom, base_name, layer_index, publication=None):
+    def _add_geometry(self, geom, base_name, layer_index, publication=None, attributes=None):
         import bpy
 
         def check():
@@ -1511,7 +1517,8 @@ class NarwhalContext:
         check()
         _tag_representation(geom)
         display_name = self.next_name(base_name)
-        obj_id, _attr = self.model.add_object(geom, display_name, layer_index)
+        obj_id, _attr = self.model.add_object(geom, display_name, layer_index,
+                                              attributes=attributes)
         check()
         # wiring: `layer_index=None` means "the current layer" --
         # `model.add_object` resolves it to `model.current_layer_index`. Resolve
@@ -7712,7 +7719,9 @@ class _NativeTransformCmd(_NativeEffectCommand):
             if not self._native_copies:
                 return module.apply_transform_objects(adapter, ctx.model.file, *session.executor_args(reply),
                                                       owner, xform)
-            first, layer = ctx.counters.get(self.name, 0) + 1, ctx.model.current_layer_index
+            first, layer = ctx.counters.get(self.name, 0) + 1, _native_copy_layer(ctx, names)
+            if layer is None:
+                raise module.NotNative("sources on several layers")
             done = module.apply_copy_objects(adapter, ctx.model.file, *session.executor_args(reply), owner,
                                              self.name, first, layer, xform)
             if done["names"]:
@@ -7726,7 +7735,7 @@ class _NativeTransformCmd(_NativeEffectCommand):
         ctx.select_by_names(names)
         try:
             if self._native_copies:
-                made = [n for n in (_duplicate_with_transform(ctx, nm, xform, self.name) for nm in names) if n]
+                made = _copy_set(ctx, names, lambda _nm: xform, self.name)
             else:
                 made = _apply_transform_to_selection(ctx, xform)
         finally:
@@ -7824,8 +7833,7 @@ class _TransformCmd(Command):
             return "Nothing selected", True
         copy = bool(self.opt.get("Copy", False))
         if copy:
-            made = [n for n in (_duplicate_with_transform(ctx, nm, xform, self.name)
-                                for nm in names) if n]
+            made = _copy_set(ctx, names, lambda _nm: xform, self.name)
             return f"{self.verb} {len(made)} copy(ies): {', '.join(made)}", True
         moved = _apply_transform_to_selection(ctx, xform)
         return f"{self.verb} {len(moved)} object(s)", True
@@ -8284,9 +8292,8 @@ class _ScaleBase(_TransformCmd):
         if not names:
             return "Nothing selected", True
         if self.opt.get("Copy", False):
-            made = [n for n in (_duplicate_with_transform(
-                ctx, nm, self._rigid(xform, ctx.geom_by_name(nm)), self.name)
-                for nm in names) if n]
+            made = _copy_set(ctx, names, lambda nm: self._rigid(xform, ctx.geom_by_name(nm)),
+                             self.name)
             return f"Moved {len(made)} copy(ies) rigidly: {', '.join(made)}", True
         moved = _apply_transform_to_selection(ctx, xform,
                                               per_object=lambda g, o: self._rigid(xform, g, o))
@@ -8571,8 +8578,86 @@ def _duplicate_with_transform(ctx: NarwhalContext, name: str, xform: r3.Transfor
     except bridge.NonUniformTransformError as e:
         app_state.log(f"{name}: {e}")
         return None
-    _, display_name = ctx.add_geometry(dup, base_name)
+    # #149/#154: a copy carries its ORIGINAL's attributes wholesale -- layer, colour,
+    # linetype, print colour/width, material, display mode, user text (Rhino duplicates
+    # the object). A fresh object would land on the current layer with defaults. Only the
+    # Id, the name (OURS: a unique display name, which this app keys objects on) and the
+    # groups (`_group_copies` maps them to NEW groups) are not copied.
+    attrs, _holder = _source_attributes(ctx, name)      # the holder owns attrs: keep it
+    layer = int(attrs.LayerIndex) if attrs is not None else None
+    _, display_name = ctx.add_geometry(dup, base_name, layer, attributes=attrs)
     return display_name
+
+
+_NIL_ID = uuid.UUID(int=0)
+
+
+def _full_attributes(ctx: NarwhalContext, name: str):
+    """``(attributes, holder)``: a complete private copy of the named object's attributes
+    (the observer's `copy_attributes`, as Undo snapshots use), or ``(None, None)``. The
+    holder File3dm owns the copy, so it must outlive every use of it."""
+    oid = ctx.model.object_id_by_name(name)
+    if oid is None or ctx.model.file.Objects.FindId(oid) is None:
+        return None, None
+    holder = r3.File3dm()
+    observer = ctx.model._object_registry.observer
+    return observer.copy_attributes(ctx.model.file, oid, holder), holder
+
+
+def _source_attributes(ctx: NarwhalContext, name: str):
+    """The named object's attributes for a COPY of it: complete, with a nil Id (the
+    document assigns a fresh one) and no group memberships."""
+    attrs, holder = _full_attributes(ctx, name)
+    if attrs is not None:
+        attrs.Id = _NIL_ID
+        attrs.RemoveFromAllGroups()
+    return attrs, holder
+
+
+def _has_only_fresh_attributes(ctx: NarwhalContext, name: str) -> bool:
+    """True when the object's attributes are exactly a fresh object's apart from its Id,
+    name and layer -- the only fields the native copy effect writes. Anything else
+    (colour, linetype, user text, groups...) would be dropped by it."""
+    attrs, _holder = _full_attributes(ctx, name)
+    if attrs is None:
+        return False
+    fresh = r3.ObjectAttributes()
+    fresh.Id, fresh.Name, fresh.LayerIndex = attrs.Id, attrs.Name, attrs.LayerIndex
+    return fresh.Encode() == attrs.Encode()
+
+
+def _source_layer_index(ctx: NarwhalContext, name: str):
+    """The layer index the named document object sits on, or None (the current layer)
+    when it is not in the document."""
+    oid = ctx.model.object_id_by_name(name)
+    fobj = ctx.model.file.Objects.FindId(oid) if oid is not None else None
+    return int(fobj.Attributes.LayerIndex) if fobj is not None else None
+
+
+def _native_copy_layer(ctx: NarwhalContext, names):
+    """The one layer the native copy effect may put every copy on: the sources' shared
+    layer. None when they span layers (the adapter takes ONE layer) or when any source
+    carries attributes the adapter's fresh attributes would drop; the caller then copies
+    through the Python path, which keeps each source's own attributes (#149)."""
+    layers = {_source_layer_index(ctx, n) for n in names}
+    if len(layers) != 1 or not all(_has_only_fresh_attributes(ctx, n) for n in names):
+        return None
+    (layer,) = layers
+    return ctx.model.current_layer_index if layer is None else layer
+
+
+def _copy_set(ctx: NarwhalContext, names, xform_of, base_name):
+    """ONE copy set: each named object duplicated by ``xform_of(name)`` (an r3.Transform),
+    then grouped like its original (`_group_copies`; #150: a mirrored group stays a
+    group). Returns the copies' display names in creation order."""
+    made, pairs = [], []
+    for nm in names:
+        copy = _duplicate_with_transform(ctx, nm, xform_of(nm), base_name)
+        if copy:
+            made.append(copy)
+            pairs.append((nm, copy))
+    _group_copies(ctx, pairs)
+    return made
 
 
 def _group_copies(ctx: NarwhalContext, pairs):
@@ -8841,8 +8926,10 @@ class CopyCmd(_NativeEffectCommand, _FromToTransformCmd):
         return _keeping_last_created(ctx, lambda: super(CopyCmd, self)._apply_native(ctx, reply))
 
     def _native_execute(self, module, adapter, ctx, session, reply, names):
-        first, layer = ctx.counters.get("Copy", 0) + 1, ctx.model.current_layer_index
+        first, layer = ctx.counters.get("Copy", 0) + 1, _native_copy_layer(ctx, names)
         try:
+            if layer is None:
+                raise module.NotNative("sources on several layers")
             done = module.apply_copy_objects(adapter, ctx.model.file, *session.executor_args(reply),
                                              ctx.model.object_registry_revision()["owner"], "Copy", first, layer)
         except module.NotNative:
@@ -8877,13 +8964,8 @@ def _copy_sets(ctx, vectors):
     made = []
     for dx, dy, dz in vectors:       # one independent copy set per to-point
         xform = r3.Transform.Translation(dx, dy, dz)
-        pairs = []
-        for ob in ctx.selected_objects():
-            name = _duplicate_with_transform(ctx, ob.name, xform, "Copy")
-            if name:
-                made.append(name)
-                pairs.append((ob.name, name))
-        _group_copies(ctx, pairs)
+        made += _copy_set(ctx, [ob.name for ob in ctx.selected_objects()],
+                          lambda _nm, x=xform: x, "Copy")
     return made
 
 
@@ -9055,18 +9137,19 @@ class ArrayLinearCmd(Command):
             return "Array: 1 x 1 x 1 is only the original -- nothing was created", True
         plane = self._active_cplane(ctx)
         x, y, z = (tuple(float(c) for c in a) for a in (plane.xaxis, plane.yaxis, plane.zaxis))
+        # DERIVED from the Copy help ("a new group is created from the copied objects"):
+        # each array element is one copy set, so a grouped selection gives one NEW group
+        # per element.
+        names = [ob.name for ob in ctx.selected_objects()]
         made = []
-        for ob in ctx.selected_objects():
-            for k in range(nz):
-                for j in range(ny):
-                    for i in range(nx):
-                        if i == j == k == 0:
-                            continue          # the count includes the original
-                        d = [i * sx * x[c] + j * sy * y[c] + k * sz * z[c] for c in range(3)]
-                        name = _duplicate_with_transform(ctx, ob.name,
-                                                         r3.Transform.Translation(*d), "Array")
-                        if name:
-                            made.append(name)
+        for k in range(nz):
+            for j in range(ny):
+                for i in range(nx):
+                    if i == j == k == 0:
+                        continue          # the count includes the original
+                    d = [i * sx * x[c] + j * sy * y[c] + k * sz * z[c] for c in range(3)]
+                    xform = r3.Transform.Translation(*d)
+                    made += _copy_set(ctx, names, lambda _nm, t=xform: t, "Array")
         return f"Created {len(made)} array element(s)", True
 
 
@@ -9122,15 +9205,13 @@ class ArrayPolarCmd(Command):
         count = int(count)
         axis = r3.Vector3d(*(float(c) for c in self._active_cplane(ctx).zaxis))
         step = math.radians(360.0 / count)
+        names = [ob.name for ob in ctx.selected_objects()]
         made = []
-        for ob in ctx.selected_objects():
-            # the count INCLUDES the original; going to count+1 would put a copy back on
-            # top of the original after a full turn.
-            for i in range(1, count):
-                xform = r3.Transform.Rotation(step * i, axis, r3.Point3d(*center))
-                name = _duplicate_with_transform(ctx, ob.name, xform, "Array")
-                if name:
-                    made.append(name)
+        # the count INCLUDES the original; going to count+1 would put a copy back on
+        # top of the original after a full turn. One copy set (one new group) per element.
+        for i in range(1, count):
+            xform = r3.Transform.Rotation(step * i, axis, r3.Point3d(*center))
+            made += _copy_set(ctx, names, lambda _nm, t=xform: t, "Array")
         return f"Created {len(made)} array element(s)", True
 
 
@@ -18968,8 +19049,11 @@ class SnapToLockedCmd(_NewValueMixin, Command):
 class ExtractWireframeCmd(Command):
     """Create wireframe curves from selected surfaces and polysurfaces.
 
-    The command is selection-driven. ``OutputLayer`` is declared but not implemented and
-    reports that explicitly when used.
+    The command is selection-driven. ``OutputLayer`` (MEASURED commands/extractwireframe.htm:
+    "Current -- Places the results on the current layer. Input -- Places the results on the
+    same layer as the input") defaults to ``Current`` -- DERIVED from the measured
+    DupEdge/DupBorder prompts ``( OutputLayer=Current )`` (research_all_13 notes 042/043);
+    bug #153 was the curves landing on the source's layer instead.
 
     Master-backed solids return analytic OCCT edges, such as arcs and lines, rather than
     display-mesh triangle edges. The result message identifies whether edges came from the
@@ -18982,17 +19066,23 @@ class ExtractWireframeCmd(Command):
     preselect_names = 1
     cancel_on_empty_set = True
     options = (
-        opts.Option("OutputLayer", opts.MODE,
-                    help="Specifies the layer for the results (Current or Input)."),
+        opts.Option("OutputLayer", opts.ENUM,
+                    default="Current", choices=("Current", "Input"),
+                    help=("Current places the curves on the current layer; "
+                          "Input places them on the same layer as each input.")),
     )
 
-    def on_mode(self, name, ctx):
-        return f"ExtractWireframe: the {name} option is not implemented yet", False
+    def on_option_set(self, option, value, ctx):
+        if option.name == "OutputLayer" and value not in ("Current", "Input"):
+            return (f"ExtractWireframe: OutputLayer must be Current or Input "
+                    f"(got {value!r})"), False
+        return None
 
     def execute(self, ctx: NarwhalContext):
         names = [ob.name for ob in ctx.selected_objects()]
         if not names:
             return "ExtractWireframe: select surfaces or polysurfaces", True
+        to_input = (self.opt.get("OutputLayer") or "Current") == "Input"
 
         made = 0
         sources = set()
@@ -19008,7 +19098,7 @@ class ExtractWireframeCmd(Command):
                 skipped.append(name)
                 continue
             sources.add(source)
-            layer_index = _layer_index_of(ctx, name)
+            layer_index = _layer_index_of(ctx, name) if to_input else None   # None: current
             if made == 0:
                 ctx.note_change("ExtractWireframe")
             for curve in curves:
