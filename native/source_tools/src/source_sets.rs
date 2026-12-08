@@ -353,6 +353,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "spike/test_tween_curves.py",
             "spike/test_bounding_box_command.py",
             "spike/test_gumball_align_object.py",
+            "spike/test_gumball_align_object_ui.py",
             "spike/test_purge_groups.py",
         ],
     ),

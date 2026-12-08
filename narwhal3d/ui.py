@@ -20597,6 +20597,9 @@ _gumball_enabled = True
 _gumball_alignment = gumball.DEFAULT_ALIGNMENT
 _gumball_alignment_refusal = None
 _gumball_object_refusal_key = None
+#: Object-alignment frame for one selection key and CPlane (asked by every pane on every
+#: redraw; resolving it samples the curve/surface and calls the native frame core).
+_gumball_object_frame_cache = {"key": None, "value": None}
 _gumball_handlers = []
 #: the key of the handle under the cursor, so it can highlight BEFORE you grab it
 #: (the reference CAD application: "Point the mouse cursor to a handle to show the tooltip").
@@ -20911,8 +20914,21 @@ def _note_gumball_object_refusal(skey, reason):
     if _gumball_object_refusal_key == skey:
         return
     _gumball_object_refusal_key = skey
-    app_state.log(gumball.alignment_not_implemented_message("Object", reason=reason))
+    # Said once per selection, and the widget stays usable: it is drawn in the CPlane
+    # (the documented default) and the message names that frame, so the fallback is
+    # never silent and Move/Rotate never vanish for a selection Object cannot align.
+    app_state.log(gumball.alignment_not_implemented_message("Object", reason=reason)
+                  + " -- the Gumball uses the CPlane instead")
     redraw_cmdbar()
+
+
+def _cached_object_frame_status(skey, cp):
+    """`_selected_object_frame_status` memoised per selection key and CPlane."""
+    key = (skey, tuple(cp.origin), tuple(cp.xaxis), tuple(cp.yaxis))
+    cache = _gumball_object_frame_cache
+    if skey[0] is None or cache["key"] != key:
+        cache["key"], cache["value"] = key, _selected_object_frame_status(cp)
+    return cache["value"]
 
 
 def set_gumball_alignment(name):
@@ -21040,7 +21056,7 @@ def gumball_frame():
     object_frame = None
     object_refusal = None
     if _gumball_alignment == "Object":
-        object_frame, object_refusal, _has_sel = _selected_object_frame_status(cp)
+        object_frame, object_refusal, _has_sel = _cached_object_frame_status(skey, cp)
     plane = gumball.frame_for_alignment(
         _gumball_alignment,
         cplane_frame=cp,
@@ -21050,7 +21066,6 @@ def gumball_frame():
     if plane is None:
         if _gumball_alignment == "Object":
             _note_gumball_object_refusal(skey, object_refusal)
-            return None
         # the alignment could not be honoured -- fall back to the CPlane, which is
         # the reference CAD application's documented default, rather than drawing nothing
         plane = cp
