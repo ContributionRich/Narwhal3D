@@ -565,6 +565,15 @@ try:
             with patched(ctx, "_make_display_object", failing):
                 run("Mirror", "0,0,0", "1,1,0")
         unchanged("Mirror display failure", "Mirror", mirror_fails, "Error: RuntimeError('display failed')")
+        # #149: a native copy stays on its SOURCE's layer, never the current one.
+        obj("Line2").Attributes.LayerIndex = 0
+        check(obj("Line2").Attributes.LayerIndex == 0 != model.current_layer_index,
+              "Line2 sits off the current layer")
+        edit("Mirror off the current layer", "Mirror", ["0,0,0", "1,1,0"], "Mirrored 1 copy(ies): Mirror2",
+             undo="Mirror", inserts=1)
+        check(obj("Mirror2").Attributes.LayerIndex == 0,
+              "#149: the native mirror copy keeps its source's layer", obj("Mirror2").Attributes.LayerIndex)
+        obj("Line2").Attributes.LayerIndex = model.current_layer_index
     edit("Scale Enter default (handed to Python)", "Scale", ["1,2,0", ""], "Scaled 1 object(s)", undo="Scale",
          handed=True, expect=lambda: {"Line2": xf("Line2", scale)})
     # MEASURED `_ScaleBase._feed`: even a refused zero factor becomes the next default.

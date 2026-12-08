@@ -1,4 +1,5 @@
-"""Copies of grouped objects form NEW groups -- Gumball Alt-copy and the Copy command.
+"""Copies of grouped objects form NEW groups and keep their LAYERS -- Gumball Alt-copy,
+the Copy command and Mirror (bugs #149, #150, #154); ExtractWireframe's OutputLayer (#153).
 
 MEASURED (the reference CAD application's Copy help page): "If the selected objects are in a group,
 a new group is created from the copied objects. The copied objects are not added to the
@@ -11,6 +12,11 @@ and nothing re-grouped the copies. `commands._group_copies` is now shared by bot
 The fixture holds the inputs that can fail: a 2-member group, a SECOND group (so "one
 new group for everything" fails), and an ungrouped object (so "group every copy" fails).
 The suite then re-runs itself with `_group_copies` disabled and requires RED.
+
+Layers (#149 Mirror, #154 gumball Alt-copy): Rhino copies stay on their original's layer;
+`_duplicate_with_transform` used to add every copy to the CURRENT layer. The fixture puts
+the a-group on layer "LA" and the loose line on "LL" while "Default" stays current, so a
+copy on the current layer fails. Re-run with `_source_layer_index` disabled: RED.
 """
 import os
 import sys
@@ -34,10 +40,15 @@ def fresh():
         bpy.data.objects.remove(ob, do_unlink=True)
     ui.app_state.set_model(NarwhalModel())
     ctx = ui.app_state.ctx
+    current = ctx.model.current_layer_index
+    la, ll = ctx.model.add_layer("LA"), ctx.model.add_layer("LL")
+    assert len({current, la, ll}) == 3 and ctx.model.current_layer_index == current
+    layer_of = {"a1": la, "a2": la, "loose": ll}
     names = {}
     for key, (x, y) in LAYOUT.items():
         _, names[key] = ctx.add_geometry(
-            bridge.make_line((x, y, 0.0), (x + 1.0, y + 1.0, 0.0)), "Line")
+            bridge.make_line((x, y, 0.0), (x + 1.0, y + 1.0, 0.0)), "Line",
+            layer_of.get(key, current))
     for pair in (("a1", "a2"), ("b1", "b2")):
         ctx.select_by_names([names[k] for k in pair], already_expanded=True)
         message, done = commands.GroupCmd().begin(ctx)
@@ -58,20 +69,33 @@ def groups_of(ctx, name):
     raise AssertionError(f"{name} is not in the document")
 
 
+def layer_of(ctx, name):
+    for f in ctx.model.file.Objects:
+        if f.Attributes.Name == name:
+            return int(f.Attributes.LayerIndex)
+    raise AssertionError(f"{name} is not in the document")
+
+
 def start_xy(ctx, name):
     bb = ctx.geom_by_name(name).GetBoundingBox()
     return round(bb.Min.X, 6), round(bb.Min.Y, 6)
 
 
-def check_copy_set(ctx, names, original_groups, copies, dx, label):
-    """`copies` are one copy set, offset by `dx` from the originals' start."""
+def check_copy_set(ctx, names, original_groups, copies, dx, label, place=None):
+    """`copies` are one copy set, offset by `dx` from the originals' start (or at
+    `place(x, y)`, the expected start of a copy of the line starting at (x, y))."""
+    place = place or (lambda kx, ky: (kx + dx, ky))
     by_key = {}
     for c in copies:
         x, y = start_xy(ctx, c)
         key = next(k for k, (kx, ky) in LAYOUT.items()
-                   if abs(kx + dx - x) < 1e-6 and abs(ky - y) < 1e-6)
+                   if abs(place(kx, ky)[0] - x) < 1e-6 and abs(place(kx, ky)[1] - y) < 1e-6)
         by_key[key] = c
     assert set(by_key) == set(LAYOUT), f"{label}: one copy per original {by_key}"
+    for key in LAYOUT:
+        assert layer_of(ctx, by_key[key]) == layer_of(ctx, names[key]), \
+            (f"{label}: the copy of {key} stays on its original's layer "
+             f"({layer_of(ctx, by_key[key])} != {layer_of(ctx, names[key])})")
     old = set().union(*original_groups.values())
     for key in LAYOUT:
         assert groups_of(ctx, names[key]) == original_groups[key], \
@@ -155,9 +179,74 @@ def copy_command():
     print("PASS: Copy command -> each copy set forms its own new groups")
 
 
+def mirror_command():
+    """#149 + #150: Mirror (Copy=Yes) of grouped objects on several layers."""
+    ctx, names = fresh()
+    ctx.select_by_names([names["a1"], names["b1"], names["loose"]])
+    original = {k: groups_of(ctx, n) for k, n in names.items()}
+    groups_before = len(ctx.model.file.Groups)
+    before = doc_names(ctx)
+    cmd = commands.MirrorCmd()
+    assert cmd._native is None and not cmd._native_enabled(), "the Python Mirror is under test"
+    cmd.begin(ctx)
+    cmd.feed("0,-10,0", ctx)
+    message, done = cmd.feed("1,-10,0", ctx)     # the mirror plane y = -10
+    assert done and "Mirrored 5 copy(ies)" in message, message
+    copies = doc_names(ctx) - before
+    # (x, y)-(x+1, y+1) mirrored in y = -10 starts (bbox min) at (x, -21 - y)
+    check_copy_set(ctx, names, original, copies, 0.0, "Mirror",
+                   place=lambda kx, ky: (kx, -21.0 - ky))
+    assert len(ctx.model.file.Groups) == groups_before + 2, "exactly two new groups"
+    assert ctx.undo.undo_names() == ["Mirror"], ctx.undo.undo_names()
+    ctx.undo_last()
+    assert doc_names(ctx) == before and len(ctx.model.file.Groups) == groups_before, \
+        "one Undo removes the mirrored copies and their groups"
+    print("PASS: Mirror -> copies keep their layers, grouped copies form new groups")
+
+
+def native_copy_layer():
+    """The opt-in native copy effect takes ONE layer: the sources' shared layer, and
+    no native claim (None) when they span layers -- never the current layer."""
+    ctx, names = fresh()
+    la = layer_of(ctx, names["a1"])
+    assert la != ctx.model.current_layer_index
+    assert commands._native_copy_layer(ctx, [names["a1"], names["a2"]]) == la, \
+        "native copies of LA objects go to LA"
+    assert commands._native_copy_layer(ctx, [names["a1"], names["b1"]]) is None, \
+        "sources on two layers are copied by the Python path"
+    print("PASS: native copy layer = the sources' layer")
+
+
+def extract_wireframe():
+    """#153: ExtractWireframe's OutputLayer -- Current (default) or Input."""
+    ctx, _names = fresh()
+    la = ctx.model.add_layer("Solid")
+    current = ctx.model.current_layer_index
+    _, box = ctx.add_geometry(bridge.make_box((0, 0, 0), (2, 3, 0), 4), "Box", la)
+    for mode, want in ((None, current), ("Input", la)):
+        ctx.undo.clear()
+        before = doc_names(ctx)
+        ctx.select_by_names([box], already_expanded=True)
+        cmd = commands.ExtractWireframeCmd()
+        if mode is not None:
+            cmd.opt["OutputLayer"] = mode
+        assert (cmd.opt.get("OutputLayer") or "Current") == (mode or "Current")
+        cmd.args = [[box]]
+        message, done = cmd.execute(ctx)
+        made = doc_names(ctx) - before
+        assert done and len(made) == 12 and "Extracted 12" in message, message
+        layers = {layer_of(ctx, n) for n in made}
+        assert layers == {want}, \
+            f"ExtractWireframe OutputLayer={mode or 'Current'}: curves on {layers}, want {want}"
+    print("PASS: ExtractWireframe -> current layer by default, input layer with Input")
+
+
 def run():
     gumball_alt_copy()
     copy_command()
+    mirror_command()
+    native_copy_layer()
+    extract_wireframe()
 
 
 run()
@@ -180,7 +269,30 @@ try:
         print("RED verified: Copy command copies lose their group without _group_copies")
     else:
         raise AssertionError("mutation survived: Copy copies kept no group yet passed")
+    try:
+        mirror_command()
+    except AssertionError as error:
+        assert "share ONE group" in str(error), error
+        print("RED verified: mirrored copies lose their group without _group_copies")
+    else:
+        raise AssertionError("mutation survived: mirrored copies kept no group yet passed")
 finally:
     commands._group_copies = real
+
+# RED check: with the source layer dropped (the old behaviour) copies land on the
+# current layer, and every copy path must fail.
+real_layer = commands._source_layer_index
+commands._source_layer_index = lambda ctx, name: None
+try:
+    for case in (gumball_alt_copy, copy_command, mirror_command):
+        try:
+            case()
+        except AssertionError as error:
+            assert "stays on its original's layer" in str(error), error
+            print(f"RED verified: {case.__name__} copies leave their layer without the fix")
+        else:
+            raise AssertionError(f"mutation survived: {case.__name__} ignored the layer")
+finally:
+    commands._source_layer_index = real_layer
 run()
 print("PASS: group copy")
