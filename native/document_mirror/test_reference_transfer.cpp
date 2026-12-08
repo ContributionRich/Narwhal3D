@@ -3,6 +3,7 @@
 // Call nwm_test_reference_transfer through PyDLL; nonzero is a failed source line,
 // not an abort/crash. No private data and no owner-runtime installation required.
 #include "mirror.cpp"
+#include <unistd.h>
 
 extern "C" __attribute__((visibility("default"))) int nwm_test_reference_transfer() {
     ON::Begin();
@@ -506,6 +507,22 @@ extern "C" __attribute__((visibility("default"))) int nwm_test_embedded_file_tra
       catch (...) { return -2; }
 }
 
+std::string text_of(const ON_wString& s);
+// A model saved by our runtime's own writer (version 8) and read back by its own reader.
+std::unique_ptr<ONX_Model> saved_and_read(const ONX_Model& model) {
+    char path[] = "/var/tmp/nwm-saved-XXXXXX";
+    const int fd = mkstemp(path);
+    if (fd < 0) return nullptr;
+    close(fd);
+    ON_wString log_text;
+    ON_TextLog log(log_text);
+    auto back = std::make_unique<ONX_Model>();
+    const bool ok = model.Write(path, 8, &log) && back->Read(path, &log);
+    std::remove(path);
+    if (!ok) std::fprintf(stderr, "saved_and_read: %s\n", text_of(log_text).c_str());
+    return ok ? std::move(back) : nullptr;
+}
+
 // Same-runtime refusals: what the mirror cannot reproduce exactly refuses by name.
 extern "C" __attribute__((visibility("default"))) int nwm_test_embedded_file_refusals() {
     try {
@@ -535,6 +552,31 @@ extern "C" __attribute__((visibility("default"))) int nwm_test_embedded_file_ref
     unread.Write(payload.size(), payload.data());               // position left at the end
     if (broken->LoadFromBuffer(unread) || !broken->Error()) return __LINE__;
     if (refusal(broken) != "an embedded file in error state is not mirrored") return __LINE__;
+    // Userdata on an embedded file. MEASURED: no writer persists it -- every writer regenerates
+    // the files from ON_EmbeddedFile::Write (name and bytes) -- so a save and read loses it;
+    // the mirror could not carry it and refuses it by name.
+    const auto noted = [&payload](ON_EmbeddedFile* file) {
+        ON_Buffer bytes;
+        bytes.Write(payload.size(), payload.data());
+        if (!bytes.SeekFromStart(0) || !file->LoadFromBuffer(bytes)) return false;
+        file->SetFilename(L"C:/public/noted.bin");
+        return file->SetUserString(L"Public key", L"not written by any writer");
+    };
+    {
+        ONX_Model model;
+        auto* file = new ON_EmbeddedFile;
+        if (!noted(file) || !file->SetId(ON_UuidFromString("50000000-0000-0000-0000-000000000002"))) return __LINE__;
+        file->SetName(L"EmbeddedFile 02");
+        file->SetIndex(0);
+        if (model.AddModelComponentForExperts(file, true, false, false).IsEmpty()) return __LINE__;
+        const auto back = saved_and_read(model);
+        if (!back) return __LINE__;
+        const auto files = components(*back, ON_ModelComponent::Type::EmbeddedFile);
+        if (files.size() != 1 || files[0]->FirstUserData()) return __LINE__;
+    }
+    auto* userdata = new ON_EmbeddedFile;
+    if (!noted(userdata)) return __LINE__;
+    if (refusal(userdata) != "embedded file userdata is not mirrored") return __LINE__;
     return 0;
     } catch (const std::exception& e) { std::fprintf(stderr, "embedded file refusals: %s\n", e.what()); return -1; }
       catch (...) { return -2; }
@@ -670,6 +712,41 @@ extern "C" __attribute__((visibility("default"))) int nwm_test_render_content_sa
     auto* noted = new ON_RenderTexture;
     noted->SetUserString(L"Public key", L"not written by any writer");
     if (refusal(noted) != "render content userdata is not mirrored") return __LINE__;
+    // Userdata on a CHILD content. MEASURED: no writer persists userdata on a content or a
+    // child (only the XML is written), so a save and read loses both; refused by name.
+    // depth 1: the child holds userdata; depth 2: only the child's own child (a grandchild).
+    const auto parent = [](int depth) -> ON_RenderMaterial* {
+        auto* material = new ON_RenderMaterial;
+        if (!material->SetXML(L"<material instance-name=\"Noted\"><texture instance-name=\"Noted child\" "
+                              L"child-slot-name=\"bitmap-texture\"><texture instance-name=\"Noted grandchild\" "
+                              L"child-slot-name=\"inner-texture\"/></texture></material>")) return nullptr;
+        auto* child = material->FindChild(L"bitmap-texture");
+        auto* grandchild = child ? child->FindChild(L"inner-texture") : nullptr;
+        if (!grandchild || !(depth == 1 ? child : grandchild)->SetUserString(L"Public key", L"not written by any writer"))
+            return nullptr;
+        if (!material->SetUserString(L"Public key", L"not written by any writer")) return nullptr;
+        return material;
+    };
+    {
+        ONX_Model model;
+        auto* material = parent(1);
+        if (!material || !material->SetId(ON_UuidFromString("60000000-0000-0000-0000-000000000003"))) return __LINE__;
+        material->SetIndex(0);
+        if (model.AddModelComponentForExperts(material, true, false, false).IsEmpty()) return __LINE__;
+        const auto back = saved_and_read(model);
+        if (!back) return __LINE__;
+        const auto contents = components(*back, ON_ModelComponent::Type::RenderContent);
+        if (contents.size() != 1) return __LINE__;
+        const auto* read = ON_RenderMaterial::Cast(contents[0]);
+        const auto* read_child = read ? read->FindChild(L"bitmap-texture") : nullptr;
+        if (!read_child || read->FirstUserData() || read_child->FirstUserData()) return __LINE__;
+    }
+    for (const int depth : {1, 2}) {
+        auto* child_noted = parent(depth);
+        if (!child_noted) return __LINE__;
+        child_noted->PurgeUserData();              // the parent holds none: only a descendant does
+        if (refusal(child_noted) != "render content userdata is not mirrored") return __LINE__;
+    }
     return 0;
     } catch (const std::exception& e) { std::fprintf(stderr, "render content same runtime: %s\n", e.what()); return -1; }
       catch (...) { return -2; }
@@ -997,5 +1074,329 @@ extern "C" __attribute__((visibility("default"))) int nwm_test_slot_goo_files(co
     if (goo_header_versions(native) != expected || goo_header_versions(encoded) != expected) return __LINE__;
     return 0;
     } catch (const std::exception& e) { std::fprintf(stderr, "slot goo files: %s\n", e.what()); return -1; }
+      catch (...) { return -2; }
+}
+
+// --------------------------- unknown plug-in userdata NESTED in every container openNURBS archives
+// Each container is an ON_Object its owner's Write archives through WriteObject (so with its
+// own userdata), here holding a user string, then goo (probe_goo, version 70):
+//   0 extrusion profile, 1 extrusion cached render mesh, 2 Brep face render mesh,
+//   3 hatch loop curve, 4 curve-on-surface 2d curve and surface, 5 material texture,
+//   6 texture mapping custom primitive, 7 render settings, 8 named and current view viewports;
+//   9 history record geometry value: NOT reachable (ON_GeometryValue is defined only in
+//     opennurbs_object_history.cpp), so it must REFUSE, never cross with its version changed.
+constexpr int nested_containers = 10;
+ON_UUID nested_id(int n) {
+    char text[37] = {};
+    std::snprintf(text, sizeof text, "72000000-0000-0000-0000-%012x", static_cast<unsigned>(n));
+    return ON_UuidFromString(text);
+}
+
+ON_Mesh* nested_mesh() {
+    auto* mesh = new ON_Mesh(1, 3, false, false);
+    mesh->SetVertex(0, ON_3dPoint(0, 0, 0));
+    mesh->SetVertex(1, ON_3dPoint(1, 0, 0));
+    mesh->SetVertex(2, ON_3dPoint(0, 1, 0));
+    mesh->SetTriangle(0, 0, 1, 2);
+    return mesh;
+}
+
+bool hold_goo(ON_Object& owner) {
+    return owner.SetUserString(L"Nested key", L"kept in order") && owner.AttachUserData(probe_goo());
+}
+
+// A version-70 file holding goo in `container`, or in every reachable container when container < 0.
+extern "C" __attribute__((visibility("default"))) int nwm_test_nested_goo_write(const char* path, int container) {
+    ON::Begin();
+    const auto has = [container](int c) { return (container < 0 && c < nested_containers - 1) || container == c; };
+    ONX_Model model;
+    auto layer = std::make_unique<ON_Layer>();
+    if (!layer->SetId(nested_id(1)) || !layer->SetName(L"Nested layer")) return __LINE__;
+    if (model.AddManagedModelComponent(layer.get(), false).IsEmpty()) return __LINE__;
+    layer.release();
+    const auto add = [&model](ON_Geometry* geometry, int id) {
+        auto* attributes = new ON_3dmObjectAttributes();
+        attributes->m_uuid = nested_id(id);
+        attributes->m_layer_index = 0;
+        return !model.AddManagedModelGeometryComponent(geometry, attributes).IsEmpty();
+    };
+    const ON_Cylinder cylinder(ON_Circle(ON_Plane::World_xy, 2.0), 5.0);
+    if (has(0) || has(1)) {
+        auto* extrusion = ON_Extrusion::Cylinder(cylinder, true, true);
+        if (!extrusion || !extrusion->m_profile) return __LINE__;
+        if (has(0) && !hold_goo(*extrusion->m_profile)) return __LINE__;
+        if (has(1)) {
+            auto* mesh = nested_mesh();
+            if (!hold_goo(*mesh) || !extrusion->SetMesh(ON::render_mesh, mesh)) return __LINE__;
+        }
+        if (!add(extrusion, 10)) return __LINE__;
+    }
+    if (has(2)) {
+        const ON_3dPoint corners[] = {ON_3dPoint(0,0,0),ON_3dPoint(1,0,0),ON_3dPoint(1,2,0),ON_3dPoint(0,2,0),
+            ON_3dPoint(0,0,3),ON_3dPoint(1,0,3),ON_3dPoint(1,2,3),ON_3dPoint(0,2,3)};
+        auto* brep = ON_BrepBox(corners);
+        if (!brep) return __LINE__;
+        auto* mesh = nested_mesh();
+        if (!hold_goo(*mesh) || !brep->m_F[0].SetMesh(ON::render_mesh, mesh)) return __LINE__;
+        if (!add(brep, 12)) return __LINE__;
+    }
+    if (has(3)) {
+        ON_Polyline square;
+        for (const auto& p : {ON_3dPoint(0,0,0), ON_3dPoint(4,0,0), ON_3dPoint(4,4,0), ON_3dPoint(0,4,0), ON_3dPoint(0,0,0)})
+            square.Append(p);
+        auto* boundary = new ON_PolylineCurve(square);
+        if (!hold_goo(*boundary)) return __LINE__;
+        auto* hatch = new ON_Hatch();
+        hatch->SetPlane(ON_Plane::World_xy);
+        hatch->AddLoop(new ON_HatchLoop(boundary, ON_HatchLoop::ltOuter));
+        hatch->SetPatternIndex(0);
+        if (!add(hatch, 13)) return __LINE__;
+    }
+    if (has(4)) {
+        auto* surface = new ON_PlaneSurface(ON_Plane::World_xy);
+        surface->SetDomain(0, 0.0, 4.0);
+        surface->SetDomain(1, 0.0, 4.0);
+        surface->SetExtents(0, ON_Interval(0.0, 4.0));
+        surface->SetExtents(1, ON_Interval(0.0, 4.0));
+        auto* uv = new ON_LineCurve(ON_2dPoint(0.5, 0.5), ON_2dPoint(3.5, 2.5));
+        if (!hold_goo(*uv) || !hold_goo(*surface)) return __LINE__;
+        auto* curve = new ON_CurveOnSurface(uv, nullptr, surface);
+        if (!add(curve, 14)) return __LINE__;
+    }
+    if (has(5)) {
+        auto material = std::make_unique<ON_Material>();
+        if (!material->SetId(nested_id(2)) || !material->SetName(L"Nested material")) return __LINE__;
+        ON_Texture texture;
+        texture.m_image_file_reference.SetFullPath(L"/public/nested.png", false);
+        if (material->AddTexture(texture) < 0 || material->m_textures.Count() != 1) return __LINE__;
+        if (!hold_goo(material->m_textures[0])) return __LINE__;
+        if (model.AddManagedModelComponent(material.get(), false).IsEmpty()) return __LINE__;
+        material.release();
+    }
+    if (has(6)) {
+        auto mapping = std::make_unique<ON_TextureMapping>();
+        if (!mapping->SetId(nested_id(3)) || !mapping->SetName(L"Nested mapping")) return __LINE__;
+        mapping->m_type = ON_TextureMapping::TYPE::mesh_mapping_primitive;
+        auto* primitive = nested_mesh();
+        if (!hold_goo(*primitive)) return __LINE__;
+        mapping->SetCustomMappingPrimitive(primitive);
+        if (model.AddManagedModelComponent(mapping.get(), false).IsEmpty()) return __LINE__;
+        mapping.release();
+    }
+    if (has(7) && !hold_goo(model.m_settings.m_RenderSettings)) return __LINE__;
+    if (has(8)) {
+        ON_3dmView& named = model.m_settings.m_named_views.AppendNew();
+        named.m_name = L"Nested named view";
+        ON_3dmView& current = model.m_settings.m_views.AppendNew();
+        current.m_name = L"Nested view";
+        if (!hold_goo(named.m_vp) || !hold_goo(current.m_vp)) return __LINE__;
+    }
+    if (has(9)) {
+        auto* line = new ON_LineCurve(ON_3dPoint(0, 0, 0), ON_3dPoint(0, 0, 7));
+        if (!add(line, 19)) return __LINE__;
+        auto history = std::make_unique<ON_HistoryRecord>();
+        if (!history->SetId(nested_id(4))) return __LINE__;
+        history->m_antecedents.AddUuid(nested_id(19));
+        auto* value = new ON_LineCurve(ON_3dPoint(0, 0, 0), ON_3dPoint(0, 0, 7));
+        if (!hold_goo(*value) || !history->SetGeometryValue(1, value)) return __LINE__;
+        if (model.AddManagedModelComponent(history.get(), false).IsEmpty()) return __LINE__;
+        history.release();
+    }
+    return model.Write(path, 70) ? 0 : __LINE__;
+}
+
+// The nested owners of `container` in a model, by identity (none where the model has none).
+std::vector<const ON_Object*> nested_owners(const ONX_Model& model, int container) {
+    std::vector<const ON_Object*> out;
+    const auto geometry = [&model](int id) -> const ON_Geometry* {
+        for (const auto& row : rows(model)) if (row.attributes->m_uuid == nested_id(id)) return row.geometry;
+        return nullptr;
+    };
+    const auto component = [&model](ON_ModelComponent::Type type, int id) -> const ON_ModelComponent* {
+        for (const auto* c : components(model, type)) if (c->Id() == nested_id(id)) return c;
+        return nullptr;
+    };
+    switch (container) {
+        case 0: if (const auto* e = dynamic_cast<const ON_Extrusion*>(geometry(10))) out.push_back(e->m_profile); break;
+        case 1: if (const auto* e = dynamic_cast<const ON_Extrusion*>(geometry(10)))
+                    out.push_back(e->m_mesh_cache.Mesh(ON_MeshCache::RenderMeshId)); break;
+        case 2: if (const auto* b = dynamic_cast<const ON_Brep*>(geometry(12)); b && b->m_F.Count() > 0)
+                    out.push_back(b->m_F[0].Mesh(ON::render_mesh)); break;
+        case 3: if (const auto* h = dynamic_cast<const ON_Hatch*>(geometry(13)); h && h->LoopCount() == 1)
+                    out.push_back(h->Loop(0)->Curve()); break;
+        case 4: if (const auto* c = dynamic_cast<const ON_CurveOnSurface*>(geometry(14))) { out.push_back(c->m_c2); out.push_back(c->m_s); } break;
+        case 5: if (const auto* m = dynamic_cast<const ON_Material*>(component(ON_ModelComponent::Type::RenderMaterial, 2));
+                    m && m->m_textures.Count() == 1) out.push_back(&m->m_textures[0]); break;
+        case 6: if (const auto* t = dynamic_cast<const ON_TextureMapping*>(component(ON_ModelComponent::Type::TextureMapping, 3)))
+                    out.push_back(t->CustomMappingPrimitive()); break;
+        case 7: out.push_back(&model.m_settings.m_RenderSettings); break;
+        case 8: if (model.m_settings.m_named_views.Count() == 1 && model.m_settings.m_views.Count() == 1) {
+                    out.push_back(&model.m_settings.m_named_views[0].m_vp); out.push_back(&model.m_settings.m_views[0].m_vp); } break;
+        default: break;
+    }
+    return out;
+}
+
+// The live document is a rhino3dm File3dm (the OTHER runtime) read from that file; the
+// mirror's native save goes to `native`. Every reachable container keeps its goo exactly:
+// our runtime's ON_UnknownUserData, the source's identity, payload, version 70 and order.
+extern "C" __attribute__((visibility("default"))) int nwm_test_nested_goo_transfer(PyObject* file, const char* native, int container) {
+    try {
+    const auto& live = live_model(file);
+    const auto has = [container](int c) { return (container < 0 && c < nested_containers - 1) || container == c; };
+    // The fixture reaches the state under test: foreign goo recorded as version 70, after a
+    // user string (the read reversed the written order), in every requested container. A mesh
+    // also holds openNURBS' own userdata ('?'), which the order check keeps in place.
+    for (int c = 0; c < nested_containers - 1; ++c) {
+        if (!has(c)) continue;
+        const auto owners = nested_owners(live, c);
+        if (owners.empty()) { std::fprintf(stderr, "nested goo: container %d missing in the live document\n", c); return __LINE__; }
+        for (const auto* owner : owners)
+            if (!owner || goo_version(*owner) != 70 || userdata_order(*owner).rfind("SG", 0) != 0) {
+                std::fprintf(stderr, "nested goo: container %d source %d %s\n", c, owner ? goo_version(*owner) : -9,
+                             owner ? userdata_order(*owner).c_str() : "none");
+                return __LINE__;
+            }
+    }
+    const auto doc = document_state(file);
+    const auto live_records = records(live, doc.get());
+    std::unique_ptr<ONX_Model> mirror;
+    try { mirror = build_model(live, *doc); }
+    catch (const std::exception& e) { std::fprintf(stderr, "nested goo build refused: %s\n", e.what()); return __LINE__; }
+    const std::string report = compare(live, *doc, *mirror);
+    if (has(9)) {
+        // Unreachable: the exact archive comparison refuses the history record's archive.
+        if (report != "component 72000000-0000-0000-0000-000000000004 field archive differs") {
+            std::fprintf(stderr, "nested goo: history record not refused: '%s'\n", report.c_str());
+            return __LINE__;
+        }
+        return container == 9 ? 0 : __LINE__;
+    }
+    if (!report.empty()) { std::fprintf(stderr, "nested goo compare: %s\n", report.c_str()); return __LINE__; }
+    for (int c = 0; c < nested_containers - 1; ++c) {
+        if (!has(c)) continue;
+        const auto owners = nested_owners(*mirror, c);
+        const auto sources = nested_owners(live, c);
+        if (owners.empty() || owners.size() != sources.size()) return __LINE__;
+        for (size_t k = 0; k < owners.size(); ++k) {
+            const auto* owner = owners[k];
+            if (!owner || goo_version(*owner) != 70 || userdata_order(*owner) != userdata_order(*sources[k])) {
+                std::fprintf(stderr, "nested goo: container %d copy %d %s\n", c, owner ? goo_version(*owner) : -9,
+                             owner ? userdata_order(*owner).c_str() : "none");
+                return __LINE__;
+            }
+            const ON_UserData* goo = nullptr;
+            for (auto* u = owner->FirstUserData(); u; u = u->Next()) if (dynamic_cast<const ON_UnknownUserData*>(u)) goo = u;
+            if (!ON_UnknownUserData::Cast(goo)) return __LINE__;   // our runtime's goo, written by our writer
+            ON_wString kept;
+            if (!owner->GetUserString(L"Nested key", kept) || text_of(kept) != "kept in order") return __LINE__;
+        }
+    }
+    // the source is unchanged by the transfer
+    if (records(live, doc.get()) != live_records) return __LINE__;
+    for (int c = 0; c < nested_containers - 1; ++c)
+        if (has(c)) for (const auto* owner : nested_owners(live, c)) if (goo_version(*owner) != 70) return __LINE__;
+    ON_wString log_text;
+    ON_TextLog log(log_text);
+    if (!mirror->Write(native, 8, &log)) return __LINE__;
+    return 0;
+    } catch (const std::exception& e) { std::fprintf(stderr, "nested goo transfer: %s\n", e.what()); return -1; }
+      catch (...) { return -2; }
+}
+
+// Our runtime reads the mirror's native save and rhino3dm's own save of the live document:
+// record for record equal, and each file holds one goo header per nested owner, every one
+// recording version 70.
+extern "C" __attribute__((visibility("default"))) int nwm_test_nested_goo_files(const char* native, const char* encoded, int container) {
+    try {
+    ONX_Model a, b;
+    if (!a.Read(native) || !b.Read(encoded)) return __LINE__;
+    size_t owners = 0;
+    for (int c = 0; c < nested_containers - 1; ++c) {
+        if (container >= 0 && container != c) continue;
+        for (const ONX_Model* model : {&a, &b}) {
+            const auto found = nested_owners(*model, c);
+            if (found.empty()) return __LINE__;
+            // MEASURED: a read stamps goo with the reading archive's version, alike for both saves.
+            for (const auto* owner : found) if (!owner || goo_version(*owner) != 80) return __LINE__;
+            if (model == &a) owners += found.size();
+        }
+    }
+    if (records(a) != records(b)) return __LINE__;
+    const std::vector<int> expected(owners, 70);
+    if (goo_header_versions(native) != expected || goo_header_versions(encoded) != expected) {
+        std::fprintf(stderr, "nested goo headers: native %zu encoded %zu expected %zu\n", goo_header_versions(native).size(),
+                     goo_header_versions(encoded).size(), owners);
+        for (int v : goo_header_versions(native)) std::fprintf(stderr, " native %d", v);
+        for (int v : goo_header_versions(encoded)) std::fprintf(stderr, " encoded %d", v);
+        std::fprintf(stderr, "\n");
+        return __LINE__;
+    }
+    return 0;
+    } catch (const std::exception& e) { std::fprintf(stderr, "nested goo files: %s\n", e.what()); return -1; }
+      catch (...) { return -2; }
+}
+
+// ------------------------------------------------ RDK document XML attribute order
+// A version-8 file whose RDK document XML holds a node with three attributes outside the
+// content sections (which every writer regenerates from the components). MEASURED: one read
+// reverses a node's attributes, so the live document (rhino3dm's read) holds them reversed
+// and rhino3dm's own save writes them so; the mirror's native save must write the same text.
+const wchar_t* const rdk_public_node = L"narwhal-public-order";
+std::string rdk_public_order(const ONX_Model& model);
+extern "C" __attribute__((visibility("default"))) int nwm_test_rdk_order_write(const char* path) {
+    ON::Begin();
+    ONX_Model model;
+    ON_XMLNode& doc = ON_GetRdkDocNode(model.m_settings.m_RenderSettings);
+    auto* node = doc.AttachChildNode(new ON_XMLNode(rdk_public_node));
+    for (const auto& [name, value] : {std::pair{L"alpha", L"1"}, std::pair{L"beta", L"2"}, std::pair{L"gamma", L"3"}})
+        node->AttachProperty(new ON_XMLProperty(name, value));
+    if (rdk_public_order(model) != "cba") return __LINE__;   // AttachProperty prepends
+    return model.Write(path, 8) ? 0 : __LINE__;
+}
+
+// The order of the public node's attributes in a model's RDK document XML, as text.
+std::string rdk_public_order(const ONX_Model& model) {
+    const std::string text = text_of(ON_GetRdkDocNode(model.m_settings.m_RenderSettings).String());
+    const auto at = text.find("<narwhal-public-order ");
+    if (at == std::string::npos) return "missing";
+    const auto a = text.find("alpha=", at), b = text.find("beta=", at), c = text.find("gamma=", at);
+    if (a == std::string::npos || b == std::string::npos || c == std::string::npos) return "incomplete";
+    return a < b && b < c ? "abc" : c < b && b < a ? "cba" : "mixed";
+}
+
+// The live document is a rhino3dm File3dm read from that file. The mirror converges and its
+// native save goes to `native`.
+extern "C" __attribute__((visibility("default"))) int nwm_test_rdk_order_transfer(PyObject* file, const char* native) {
+    try {
+    const auto& live = live_model(file);
+    // The fixture reaches the state under test: the file holds the attributes "cba", so the
+    // live node (one read) holds them "abc", the order rhino3dm's own save writes.
+    if (rdk_public_order(live) != "abc") { std::fprintf(stderr, "rdk order: live %s\n", rdk_public_order(live).c_str()); return __LINE__; }
+    const auto doc = document_state(file);
+    if (rdk_public_order(*doc) != "abc") { std::fprintf(stderr, "rdk order: snapshot %s\n", rdk_public_order(*doc).c_str()); return __LINE__; }
+    auto mirror = build_model(live, *doc);
+    if (!compare(live, *doc, *mirror).empty()) return __LINE__;
+    if (rdk_public_order(*mirror) != "abc") return __LINE__;
+    ON_wString log_text;
+    ON_TextLog log(log_text);
+    return mirror->Write(native, 8, &log) ? 0 : __LINE__;
+    } catch (const std::exception& e) { std::fprintf(stderr, "rdk order transfer: %s\n", e.what()); return -1; }
+      catch (...) { return -2; }
+}
+
+// Our runtime reads the mirror's native save and rhino3dm's own save: the same RDK document
+// XML, the public node read back from both as one read of "abc" gives, and every record equal.
+extern "C" __attribute__((visibility("default"))) int nwm_test_rdk_order_files(const char* native, const char* encoded) {
+    try {
+    ONX_Model a, b;
+    if (!a.Read(native) || !b.Read(encoded)) return __LINE__;
+    if (rdk_public_order(a) != "cba" || rdk_public_order(b) != "cba") {
+        std::fprintf(stderr, "rdk order: native %s encoded %s\n", rdk_public_order(a).c_str(), rdk_public_order(b).c_str());
+        return __LINE__;
+    }
+    if (rdk_document_xml(a) != rdk_document_xml(b)) return __LINE__;
+    return records(a) == records(b) ? 0 : __LINE__;
+    } catch (const std::exception& e) { std::fprintf(stderr, "rdk order files: %s\n", e.what()); return -1; }
       catch (...) { return -2; }
 }

@@ -198,6 +198,17 @@ ON_DimStyle* override_style(ON_Annotation& annotation) {
 // identity and payload equal. Items this walk does not reach keep the read value, and
 // the exact archive comparison still refuses them; nothing is zeroed or skipped.
 void restore_userdata_order(const ON_Object& source, ON_Object& target);
+void restore_goo(const ON_Object& source, ON_Object& target);
+// A NESTED object (written by its owner's Write through WriteObject, so with its own
+// userdata): provenance as above and, MEASURED (ReadObjectUserData prepends), the order the
+// read reversed. Pointers come from the same position in source and copy.
+void restore_nested(const ON_Object* from, const ON_Object* to) {
+    if (!from || !to) return;
+    // Our own freshly read copy: its nested objects are reached through const accessors only.
+    auto* copy = const_cast<ON_Object*>(to);
+    restore_goo(*from, *copy);
+    restore_userdata_order(*from, *copy);
+}
 void restore_goo(const ON_Object& source, ON_Object& target) {
     for (auto* item = target.FirstUserData(); item; item = item->Next()) {
         auto* goo = ON_UnknownUserData::Cast(item);
@@ -210,9 +221,24 @@ void restore_goo(const ON_Object& source, ON_Object& target) {
             throw std::runtime_error("unknown native userdata changed in transfer");
         goo->m_3dm_version = original->m_3dm_version;
     }
-    const auto curves = [&](const ON_CurveArray& from, ON_CurveArray& to) {
+    // Every nested WriteObject openNURBS 8.35 archives (MEASURED by source: every
+    // WriteObject call outside the table writers): Brep 2d/3d curves and surfaces
+    // (ON_CurveArray/ON_SurfaceArray::Write) and per-face render/analysis meshes
+    // (opennurbs_brep_io.cpp), revolution and sum surface curves, polycurve segments,
+    // curve-on-surface curves and surface, extrusion profile and cached meshes under the
+    // SDK's named cache ids (opennurbs_beam.cpp, ON_MeshCacheItem::Write), hatch loop
+    // curves, material textures,
+    // texture mapping custom primitives (opennurbs_mesh.cpp) and an annotation's override
+    // style. NOT reachable through any declaration the SDK headers make, so left to the exact
+    // archive comparison (refused at build if their goo version changed): history record
+    // geometry values (ON_GeometryValue, defined only in opennurbs_object_history.cpp), a
+    // linked block definition's layer copies (ON_ReferencedComponentSettingsImpl, defined
+    // only in opennurbs_instance.cpp) and cached meshes under custom ids (ON_MeshCacheItem,
+    // defined only in opennurbs_mesh.cpp; the ids are not enumerable). ON_V5_BrepRegionTopologyUserData is attached only for
+    // version-50 archives (Internal_AttachV5RegionTopologyAsUserData) and never crosses.
+    const auto curves = [&](const ON_CurveArray& from, const ON_CurveArray& to) {
         if (from.Count() != to.Count()) return;
-        for (int i = 0; i < to.Count(); ++i) if (from[i] && to[i]) restore_goo(*from[i], *to[i]);
+        for (int i = 0; i < to.Count(); ++i) restore_nested(from[i], to[i]);
     };
     if (const auto* brep = dynamic_cast<const ON_Brep*>(&source)) {
         auto* copy = dynamic_cast<ON_Brep*>(&target);
@@ -220,20 +246,47 @@ void restore_goo(const ON_Object& source, ON_Object& target) {
         curves(brep->m_C2, copy->m_C2);
         curves(brep->m_C3, copy->m_C3);
         if (brep->m_S.Count() == copy->m_S.Count())
-            for (int i = 0; i < copy->m_S.Count(); ++i)
-                if (brep->m_S[i] && copy->m_S[i]) restore_goo(*brep->m_S[i], *copy->m_S[i]);
+            for (int i = 0; i < copy->m_S.Count(); ++i) restore_nested(brep->m_S[i], copy->m_S[i]);
+        if (brep->m_F.Count() == copy->m_F.Count())
+            for (int i = 0; i < copy->m_F.Count(); ++i)
+                for (const auto type : {ON::render_mesh, ON::analysis_mesh})
+                    restore_nested(brep->m_F[i].Mesh(type), copy->m_F[i].Mesh(type));
     } else if (const auto* rev = dynamic_cast<const ON_RevSurface*>(&source)) {
         auto* copy = dynamic_cast<ON_RevSurface*>(&target);
-        if (copy && rev->m_curve && copy->m_curve) restore_goo(*rev->m_curve, *copy->m_curve);
+        if (copy) restore_nested(rev->m_curve, copy->m_curve);
     } else if (const auto* sum = dynamic_cast<const ON_SumSurface*>(&source)) {
         auto* copy = dynamic_cast<ON_SumSurface*>(&target);
-        for (int i = 0; copy && i < 2; ++i)
-            if (sum->m_curve[i] && copy->m_curve[i]) restore_goo(*sum->m_curve[i], *copy->m_curve[i]);
+        for (int i = 0; copy && i < 2; ++i) restore_nested(sum->m_curve[i], copy->m_curve[i]);
     } else if (const auto* poly = dynamic_cast<const ON_PolyCurve*>(&source)) {
         auto* copy = dynamic_cast<ON_PolyCurve*>(&target);
         if (copy && poly->Count() == copy->Count())
-            for (int i = 0; i < copy->Count(); ++i)
-                if (poly->SegmentCurve(i) && copy->SegmentCurve(i)) restore_goo(*poly->SegmentCurve(i), *copy->SegmentCurve(i));
+            for (int i = 0; i < copy->Count(); ++i) restore_nested(poly->SegmentCurve(i), copy->SegmentCurve(i));
+    } else if (const auto* cos = dynamic_cast<const ON_CurveOnSurface*>(&source)) {
+        auto* copy = dynamic_cast<ON_CurveOnSurface*>(&target);
+        if (copy) {
+            restore_nested(cos->m_c2, copy->m_c2);
+            restore_nested(cos->m_c3, copy->m_c3);
+            restore_nested(cos->m_s, copy->m_s);
+        }
+    } else if (const auto* extrusion = dynamic_cast<const ON_Extrusion*>(&source)) {
+        auto* copy = dynamic_cast<ON_Extrusion*>(&target);
+        if (!copy) return;
+        restore_nested(extrusion->m_profile, copy->m_profile);
+        for (const ON_UUID& id : {ON_MeshCache::RenderMeshId, ON_MeshCache::AnalysisMeshId, ON_MeshCache::PreviewMeshId,
+                                  ON_MeshCache::CoarseMeshId, ON_MeshCache::FineMeshId})
+            restore_nested(extrusion->m_mesh_cache.Mesh(id), copy->m_mesh_cache.Mesh(id));
+    } else if (const auto* hatch = dynamic_cast<const ON_Hatch*>(&source)) {
+        auto* copy = dynamic_cast<ON_Hatch*>(&target);
+        if (copy && hatch->LoopCount() == copy->LoopCount())
+            for (int i = 0; i < copy->LoopCount(); ++i)
+                if (hatch->Loop(i) && copy->Loop(i)) restore_nested(hatch->Loop(i)->Curve(), copy->Loop(i)->Curve());
+    } else if (const auto* material = dynamic_cast<const ON_Material*>(&source)) {
+        auto* copy = dynamic_cast<ON_Material*>(&target);
+        if (copy && material->m_textures.Count() == copy->m_textures.Count())
+            for (int i = 0; i < copy->m_textures.Count(); ++i) restore_nested(&material->m_textures[i], &copy->m_textures[i]);
+    } else if (const auto* mapping = dynamic_cast<const ON_TextureMapping*>(&source)) {
+        auto* copy = dynamic_cast<ON_TextureMapping*>(&target);
+        if (copy) restore_nested(mapping->CustomMappingPrimitive(), copy->CustomMappingPrimitive());
     } else if (const auto* annotation = dynamic_cast<const ON_Annotation*>(&source)) {
         // The override style is written by the annotation's own runtime (WriteObject inside
         // Internal_Write3dmDimStyleOverrides), so its goo crosses, but is read back stamped
@@ -579,11 +632,21 @@ std::unique_ptr<ON_ModelComponent> copy_embedded_file(const ON_ModelComponent& l
 // and of each child, which may differ from the instance-name/instance-id held in the XML.
 // MEASURED (opennurbs_xml.cpp ConvertDoubleToString): that text holds numbers as %.15g, the
 // precision every writer persists; the RDK document XML already crosses in the same form.
+bool child_has_userdata(const ON_RenderContent& rc) {
+    auto it = rc.GetChildIterator();
+    for (const ON_RenderContent* child = it.GetNextChild(); child; child = it.GetNextChild())
+        if (child->FirstUserData() || child_has_userdata(*child)) return true;
+    return false;
+}
+
 const ON_RenderContent& render_content(const ON_ModelComponent& component) {
     const auto* rc = dynamic_cast<const ON_RenderContent*>(&component);
     if (!rc) throw std::runtime_error("unsupported native render content component");
-    // No writer persists userdata on a render content (only its XML is written).
-    if (rc->FirstUserData()) throw std::runtime_error("render content userdata is not mirrored");
+    // No writer persists userdata on a render content or on any of its children: every writer
+    // emits only the XML (CreateXMLFromRenderContent -> SetRenderContentNodeRecursive), and
+    // the reader builds contents from that XML alone. MEASURED (nwm_test_render_content_same_runtime):
+    // a native write and read loses it, so it could not be carried; refuse it by name.
+    if (rc->FirstUserData() || child_has_userdata(*rc)) throw std::runtime_error("render content userdata is not mirrored");
     return *rc;
 }
 
@@ -965,10 +1028,26 @@ void append_object(ONX_Model& mirror, const Row& row, const ONX_Model* source = 
     component.release();
 }
 
+// MEASURED (opennurbs_3dm_settings.cpp): settings archive the userdata of the render settings
+// and of every named and current view's viewport (WriteObjectUserData), so goo there keeps
+// its provenance in a file -- but our Read stamps it with the reading archive's version and
+// reverses each list, and an assignment (ON_Object::CopyUserData, which attaches by
+// prepending) reverses each list again. Both sides of the settings record come from such a
+// copy, so only restoring them keeps the provenance and order every writer persists.
+void restore_settings(const ON_3dmSettings& from, ON_3dmSettings& to) {
+    restore_nested(&from.m_RenderSettings, &to.m_RenderSettings);
+    const std::pair<const ON_ClassArray<ON_3dmView>*, ON_ClassArray<ON_3dmView>*> views[] = {
+        {&from.m_named_views, &to.m_named_views}, {&from.m_views, &to.m_views}};
+    for (const auto& [a, b] : views)
+        if (a->Count() == b->Count())
+            for (int i = 0; i < b->Count(); ++i) restore_nested(&(*a)[i].m_vp, &(*b)[i].m_vp);
+}
+
 std::unique_ptr<ONX_Model> build_model(const ONX_Model& live, const ONX_Model& doc) {
     auto mirror = std::make_unique<ONX_Model>();
     // `doc` is OUR runtime's model: plain copies are safe here (never live memory).
     mirror->m_settings = doc.m_settings;
+    restore_settings(doc.m_settings, mirror->m_settings);
     mirror->m_properties = doc.m_properties;
     {
         ON_ClassArray<ON_UserString> strings;
@@ -1153,13 +1232,26 @@ std::unique_ptr<ONX_Model> host_snapshot(PyObject* file, const ONX_Model& live) 
             case 4: {
                 std::vector<wchar_t> xml(size / sizeof(wchar_t) + 1, L'\0');
                 if (size) std::memcpy(xml.data(), section.data(), size);
-                if (ON_XMLNode::ReadError == ON_GetRdkDocNode(doc->m_settings.m_RenderSettings).ReadFromStream(xml.data(), false, true))
+                // MEASURED (opennurbs_xml.cpp, as for render content): ReadFromStream attaches
+                // each attribute at the FRONT of its node, so one read reverses every node's
+                // attribute order, and a writer (UpdateRDKUserData: doc_node.String()) then
+                // emits the reversed text (test_rdk_attribute_order). Read the host's text,
+                // write it, read that back: the node holds, and writes, the host's order.
+                ON_3dmRenderSettings reversed;
+                if (ON_XMLNode::ReadError == ON_GetRdkDocNode(reversed).ReadFromStream(xml.data(), false, true))
+                    throw std::runtime_error("host RDK document XML refused");
+                const ON_wString text = ON_GetRdkDocNode(reversed).String();
+                if (ON_XMLNode::ReadError == ON_GetRdkDocNode(doc->m_settings.m_RenderSettings).ReadFromStream(
+                                                 static_cast<const wchar_t*>(text), false, true))
                     throw std::runtime_error("host RDK document XML refused");
                 break;
             }
             default: throw std::runtime_error("host snapshot section unknown");
         }
     }
+    // The host wrote the settings' userdata with its provenance and order; our read did not
+    // keep them (restore_settings). Restored from the live objects, read only.
+    restore_settings(live.m_settings, doc->m_settings);
     return doc;
 }
 

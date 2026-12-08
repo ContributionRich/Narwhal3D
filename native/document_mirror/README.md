@@ -89,17 +89,18 @@ does not move that fingerprint, so between full checks it is found at the next f
 ## Carried, refused, derived
 
 Carried: layers, model geometry, dimension styles, plug-in user tables, settings (with the RDK
-document XML), properties, document strings, unknown plug-in userdata (goo) on every
-goo-bearing slot (object geometry and attributes, layers, dimension styles, annotations and
-their override styles, model components), and (record kind 6, exact archives with index and references preserved)
+document XML and the userdata of render settings and views), properties, document strings,
+unknown plug-in userdata (goo) on every goo-bearing slot (object geometry and attributes,
+layers, dimension styles, annotations and their override styles, model components) and nested
+in every container the SDK headers reach, and (record kind 6, exact archives with index and references preserved)
 groups, materials, line patterns, text styles, hatch patterns, block definitions, images,
 texture mappings, history records (unindexed), section styles, embedded files and render
 content. A native write (`write`) REFUSES BY NAME, leaving no file, when the source document
 holds a table the mirror does not carry; every table of today's inventory is carried, so
 the refusal is held by a native fixture (`test_uncarried_write_refusal`). Render lights,
-table index gaps, goo on embedded files and render content, and nested goo the provenance walk
-does not reach whose version changed in transport refuse at build, by name or by the exact
-archive comparison.
+table index gaps and userdata on embedded files and on render content or any of its
+descendants (no writer persists it, MEASURED below) refuse at build by name; goo nested where
+no SDK declaration reaches (below) refuses at build by the exact archive comparison.
 
 Render content (source: `opennurbs_extensions.cpp` `PopulateRDKComponents` /
 `UpdateRDKUserData`, `opennurbs_render_content.cpp`, `opennurbs_xml.cpp`): the reader creates
@@ -117,8 +118,13 @@ may differ from the XML (MEASURED: a content rhino3dm adds holds an id and an em
 XML does not). MEASURED: `ReadFromStream` attaches each attribute at the FRONT of a node's
 property list (`AttachProperty`) and a node copy keeps order, so one read reverses every
 node's attribute order, which the written text follows; the copy is read twice, and the
-record compares the text, attribute order included. Userdata on a content (no writer
-persists it) and a content of another kind refuse by name.
+record compares the text, attribute order included. Userdata on a content or on any child or
+grandchild content, and a content of another kind, refuse by name. No writer persists that
+userdata (every writer emits only the XML, `CreateXMLFromRenderContent` ->
+`SetRenderContentNodeRecursive`, and the reader builds contents from the XML alone); MEASURED
+(`nwm_test_render_content_same_runtime`): a save and read by our runtime loses it on the content
+and on its child. Before 2026-12-08 only the content itself was checked, so a child's userdata
+was dropped silently; `mutate.sh` drops each of the three checks.
 
 MEASURED precision boundary: the XML holds numbers as `%.15g` text (`ConvertDoubleToString`).
 A never-saved content's in-memory double (rhino3dm `SetChildSlotAmount(100/3)`: 33.333333333333336)
@@ -143,7 +149,10 @@ the same 300 bytes give 298 when read from a version-8 save (the RDK user data a
 written with the version `Write` was given: 4-byte sizes) and 302 from a version-80 archive.
 The copy is read in each archive family and kept only if it reproduces the source's value;
 otherwise the build refuses by name, as it does for a file in error state (`Write` refuses
-it) and for userdata on an embedded file (no writer persists it). MEASURED: every reader gives
+it) and for userdata on an embedded file. No writer persists that userdata: every writer
+regenerates the files from `ON_EmbeddedFile::Write` (name and bytes; `SetRDKDocumentInformation`),
+and MEASURED (`nwm_test_embedded_file_refusals`) a save and read by our runtime loses it, so it
+could not be carried exactly; `mutate.sh` drops the refusal (`embedded-userdata-dropped`). MEASURED: every reader gives
 an embedded file a fresh component id; the mirror carries the live one. A file larger than
 the 16 MiB object limit refuses. `test_parity.py --case test_embedded_file_transfer` (native
 fixture, literal values) and `test_embedded_files_are_carried_exactly` hold this; `mutate.sh`
@@ -224,15 +233,54 @@ record equal with one goo header per slot recording 70, and (all slots) incremen
 publications updating in place without a rebuild. `mutate.sh` adds twelve mutants (record,
 build and witness refusing goo per slot, annotation carry, annotation/override provenance and
 order, in-place userdata assignment and nested restore). Goo on embedded files and render
-content still refuses by name (no writer persists it); goo nested elsewhere that the
-provenance walk does not reach (e.g. inside extrusions, hatches, SubD) still meets the exact
-archive comparison and refuses at build if its version changed; nothing is dropped silently.
+content still refuses by name (no writer persists it); for nested goo see below.
 Not covered, MEASURED on the slot fixtures: the qualified observer's NWOBS01 witness differs
 from the mirror's on every row whose geometry or attributes hold goo (the observer's writer
 skips the other runtime's top-level goo), and -- pre-existing, goo or not -- on every
 annotation with dimension style overrides (the mirror writes those in their private-file
 form). A registry witness publication touching such a row therefore rebuilds the mirror:
 detected and correct, but not incremental. The observer is outside this change.
+
+Unknown plug-in userdata NESTED in every container openNURBS archives (2026-12-08). MEASURED by
+source: every `WriteObject` outside the table writers -- an object a container's own `Write`
+archives with its userdata. Read by our runtime, each such goo item claims the transport's
+version 80 and each nested list is reversed; the walk (`restore_goo`/`restore_nested`) now
+restores provenance and order in: Brep 2d/3d curves, surfaces and per-face render/analysis
+meshes; revolution and sum surface curves; polycurve segments; curve-on-surface curves and
+surface; extrusion profile and meshes cached under the SDK's named ids (render, analysis,
+preview, coarse, fine); hatch loop curves; material textures; texture mapping custom
+primitives; an annotation's override style. Settings archive the userdata of the render
+settings and of every named and current view's viewport (`WriteObjectUserData`); the host
+snapshot carries it, but our read stamped version 80 and reversed it, and the settings
+assignment reversed it again (`ON_Object::CopyUserData` prepends). Both sides of the settings
+record come from those copies, so a lone goo item there crossed with version 80 unseen by any
+comparison (DERIVED from the code path; with two or more items the reversed order made the build
+refuse, MEASURED); both copies are now restored from their source (`restore_settings`).
+MEASURED before the change, one synthetic version-70 file per container read by rhino3dm: every
+container refused at build ("field geometry/archive/settings differs"). Now
+`test_parity.py --case test_nested_userdata_transfer` holds each container alone and all
+together: build and compare equal, our runtime's goo with version 70 and the source's order,
+the source unchanged, and the mirror's native save and rhino3dm's own save record for record
+equal with one goo header per nested owner recording 70. NOT reachable through any declaration
+the SDK headers make, so left to the exact archive comparison, which refuses at build if their
+version changed: history record geometry values (`ON_GeometryValue`, defined only in
+`opennurbs_object_history.cpp`; the same test holds this refusal), a linked block definition's
+layer copies (`ON_ReferencedComponentSettingsImpl`, only in `opennurbs_instance.cpp`) and
+extrusion meshes cached under custom ids (`ON_MeshCacheItem`, only in `opennurbs_mesh.cpp`).
+`ON_V5_BrepRegionTopologyUserData` is attached only when writing version-50 archives and never
+crosses. `mutate.sh` adds twelve mutants (each container, nested order, the snapshot and copy
+settings restores, the view viewports).
+
+RDK document XML attribute order (2026-12-08). MEASURED (`ReadFromStream` attaches each
+attribute at the front of its node): one read by our runtime reversed every node's attributes,
+and a writer (`UpdateRDKUserData`: `doc_node.String()`) emits the node's order, so a native
+save of a mirror wrote the RDK document XML of a node with two or more attributes (outside the
+content sections, which are regenerated from the components) reversed relative to rhino3dm's
+own save, although both sides of the record agreed. The snapshot's XML is now read, written
+and read again, as render content already was. `test_parity.py --case test_rdk_attribute_order`
+(a three-attribute node in a file our runtime writes, read by rhino3dm) went RED on the
+previous module ("snapshot cba") and is GREEN now; `mutate.sh` restores the single read
+(`rdk-xml-one-read`).
 
 OURS digest rules, each MEASURED and each guarded by a compiled mutant: the path a file was
 read from is not document content; dimension styles are keyed by index (a default dimstyle's

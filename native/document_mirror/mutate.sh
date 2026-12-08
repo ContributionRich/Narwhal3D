@@ -280,6 +280,45 @@ ref_mutant in-place-nested-userdata-not-restored parity:test_slot_userdata_trans
     'restore_goo(*row.geometry, *g);' '(void)0;'
 ref_mutant witness-refuses-goo parity:test_slot_userdata_transfer \
     'const auto g = serialize(*row.geometry, true, &source_model(obj), true),' 'const auto g = serialize(*row.geometry, true, &source_model(obj), false),'
+# Unknown plug-in userdata NESTED in every container openNURBS archives through WriteObject:
+# provenance and order restored per container; settings goo restored from the live objects.
+ref_mutant nested-brep-curves-not-restored parity:test_unknown_userdata_provenance_transfer \
+    'for (int i = 0; i < to.Count(); ++i) restore_nested(from[i], to[i]);' '(void)to;'
+ref_mutant nested-order-not-restored parity:test_nested_userdata_transfer \
+    'restore_userdata_order(*from, *copy);' '(void)0;'
+ref_mutant nested-extrusion-profile-not-restored parity:test_nested_userdata_transfer \
+    'restore_nested(extrusion->m_profile, copy->m_profile);' '(void)0;'
+ref_mutant nested-extrusion-mesh-not-restored parity:test_nested_userdata_transfer \
+    'restore_nested(extrusion->m_mesh_cache.Mesh(id), copy->m_mesh_cache.Mesh(id));' '(void)id;'
+ref_mutant nested-brep-face-mesh-not-restored parity:test_nested_userdata_transfer \
+    'restore_nested(brep->m_F[i].Mesh(type), copy->m_F[i].Mesh(type));' '(void)type;'
+ref_mutant nested-hatch-loop-not-restored parity:test_nested_userdata_transfer \
+    'restore_nested(hatch->Loop(i)->Curve(), copy->Loop(i)->Curve());' '(void)0;'
+ref_mutant nested-curve-on-surface-not-restored parity:test_nested_userdata_transfer \
+    'restore_nested(cos->m_s, copy->m_s);' '(void)0;'
+ref_mutant nested-texture-not-restored parity:test_nested_userdata_transfer \
+    'restore_nested(&material->m_textures[i], &copy->m_textures[i]);' '(void)i;'
+ref_mutant nested-mapping-primitive-not-restored parity:test_nested_userdata_transfer \
+    'restore_nested(mapping->CustomMappingPrimitive(), copy->CustomMappingPrimitive());' '(void)0;'
+ref_mutant snapshot-settings-goo-not-restored parity:test_nested_userdata_transfer \
+    '    restore_settings(live.m_settings, doc->m_settings);' '    (void)live;'
+ref_mutant settings-copy-order-not-restored parity:test_nested_userdata_transfer \
+    '    restore_settings(doc.m_settings, mirror->m_settings);' '    (void)0;'
+ref_mutant settings-views-not-restored parity:test_nested_userdata_transfer \
+    'for (int i = 0; i < b->Count(); ++i) restore_nested(&(*a)[i].m_vp, &(*b)[i].m_vp);' '(void)0;'
+# Userdata on embedded files and render content (and any descendant content): no writer
+# persists it (measured by the fixtures), so it refuses by name.
+ref_mutant embedded-userdata-dropped parity:test_embedded_file_transfer \
+    'if (source.FirstUserData()) throw std::runtime_error("embedded file userdata is not mirrored");' ''
+ref_mutant content-userdata-dropped parity:test_render_content_transfer \
+    'if (rc->FirstUserData() || child_has_userdata(*rc))' 'if (child_has_userdata(*rc))'
+ref_mutant content-child-userdata-dropped parity:test_render_content_transfer \
+    'if (child->FirstUserData() || child_has_userdata(*child)) return true;' 'if (child_has_userdata(*child)) return true;'
+ref_mutant content-grandchild-userdata-dropped parity:test_render_content_transfer \
+    'if (child->FirstUserData() || child_has_userdata(*child)) return true;' 'if (child->FirstUserData()) return true;'
+# The RDK document XML read twice, so the mirror holds (and writes) the host's attribute order.
+ref_mutant rdk-xml-one-read parity:test_rdk_attribute_order \
+    'static_cast<const wchar_t*>(text), false, true))' 'xml.data(), false, true))'
 # The RDK document XML (render settings ON_3dmSettings::Write omits) in the document record.
 cpp_mutant rdk-xml-not-digested parity:test_render_settings_reach_the_digest \
     'field(out, 15, rdk_document_xml(doc));' 'field(out, 15, Bytes());'
@@ -346,7 +385,7 @@ TMPDIR=/var/tmp "$PY" -B "$HERE/test_parity.py" --library "$WORK/reference/_narw
     --case test_embedded_file_transfer > "$WORK/reference-embedded.log" 2>&1 \
     || { echo "embedded file transfer fixture FAILED; see $WORK/reference-embedded.log" >&2; exit 1; }
 for case in test_render_content_transfer test_uncarried_write_refusal test_idef_userdata_transfer \
-        test_slot_userdata_transfer; do
+        test_slot_userdata_transfer test_nested_userdata_transfer test_rdk_attribute_order; do
     TMPDIR=/var/tmp "$PY" -B "$HERE/test_parity.py" --library "$WORK/reference/_narwhal_document_mirror.so" \
         --case "$case" > "$WORK/reference-$case.log" 2>&1 \
         || { echo "$case fixture FAILED; see $WORK/reference-$case.log" >&2; exit 1; }

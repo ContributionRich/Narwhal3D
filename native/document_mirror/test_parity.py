@@ -341,6 +341,62 @@ class SlotUserDataTransfer(unittest.TestCase):
         self.assertIsNone(mod.verify(mirror, live))
 
 
+class NestedUserDataTransfer(unittest.TestCase):
+    # Minimal unavoidable CPython glue, as for the slots: live documents are rhino3dm File3dm
+    # objects read from version-70 files our runtime writes; rhino3dm's own save is the
+    # reference. Assertions live in C++ (test_reference_transfer.cpp, as --library).
+    # Containers: 0 extrusion profile, 1 extrusion cached mesh, 2 Brep face mesh, 3 hatch loop,
+    # 4 curve-on-surface, 5 material texture, 6 texture mapping primitive, 7 render settings,
+    # 8 view viewports, 9 history record value (unreachable: refused); -1 all but 9.
+    def test_nested_userdata_transfer(self):
+        import ctypes
+        library = ctypes.PyDLL(ARGS.library)
+        write, check, files = (library.nwm_test_nested_goo_write, library.nwm_test_nested_goo_transfer,
+                               library.nwm_test_nested_goo_files)
+        write.argtypes, write.restype = [ctypes.c_char_p, ctypes.c_int], ctypes.c_int
+        check.argtypes, check.restype = [ctypes.py_object, ctypes.c_char_p, ctypes.c_int], ctypes.c_int
+        files.argtypes, files.restype = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int], ctypes.c_int
+        for container in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, -1):
+            with self.subTest(container=container):
+                work = Path(tempfile.mkdtemp(dir=WORK))
+                source, native, encoded = work / "nested_goo_v7.3dm", work / "native.3dm", work / "encoded.3dm"
+                self.assertEqual(write(str(source).encode(), container), 0, "native fixture file was not written")
+                self.assertEqual(r3.File3dm.ReadArchiveVersion(str(source)), 70)
+                live = r3.File3dm.Read(str(source))
+                self.assertEqual([layer.Name for layer in live.Layers], ["Nested layer"])
+                self.assertEqual(check(live, str(native).encode(), container), 0,
+                                 "native nested userdata fixture failed; see source line")
+                if container == 9:
+                    self.assertFalse(native.exists())
+                    continue
+                encoded.write_bytes(base64.b64decode(live.Encode()))
+                self.assertEqual(files(str(native).encode(), str(encoded).encode(), container), 0,
+                                 "native save differs from rhino3dm's save; see source line")
+
+
+class RdkAttributeOrder(unittest.TestCase):
+    # Minimal unavoidable CPython glue: the live document is a rhino3dm File3dm read from a
+    # file our runtime writes (rhino3dm exposes no raw RDK document XML), and rhino3dm's own
+    # save is the reference. Assertions live in C++ (test_reference_transfer.cpp, as --library).
+    def test_rdk_attribute_order(self):
+        import ctypes
+        library = ctypes.PyDLL(ARGS.library)
+        write, check, files = (library.nwm_test_rdk_order_write, library.nwm_test_rdk_order_transfer,
+                               library.nwm_test_rdk_order_files)
+        write.argtypes, write.restype = [ctypes.c_char_p], ctypes.c_int
+        check.argtypes, check.restype = [ctypes.py_object, ctypes.c_char_p], ctypes.c_int
+        files.argtypes, files.restype = [ctypes.c_char_p, ctypes.c_char_p], ctypes.c_int
+        work = Path(tempfile.mkdtemp(dir=WORK))
+        source, native, encoded = work / "rdk_order.3dm", work / "native.3dm", work / "encoded.3dm"
+        self.assertEqual(write(str(source).encode()), 0, "native fixture file was not written")
+        live = r3.File3dm.Read(str(source))
+        self.assertIsNotNone(live)
+        self.assertEqual(check(live, str(native).encode()), 0, "native RDK order fixture failed; see source line")
+        encoded.write_bytes(base64.b64decode(live.Encode()))
+        self.assertEqual(files(str(native).encode(), str(encoded).encode()), 0,
+                         "native save differs from rhino3dm's save; see source line")
+
+
 class Parity(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(dir=WORK))
@@ -846,7 +902,9 @@ def main():
                   "test_render_content_transfer": RenderContentTransfer,
                   "test_uncarried_write_refusal": RenderContentTransfer,
                   "test_idef_userdata_transfer": InstanceDefinitionUserDataTransfer,
-                  "test_slot_userdata_transfer": SlotUserDataTransfer}
+                  "test_slot_userdata_transfer": SlotUserDataTransfer,
+                  "test_nested_userdata_transfer": NestedUserDataTransfer,
+                  "test_rdk_attribute_order": RdkAttributeOrder}
     component_only = ARGS.case in components
     if not component_only:
         if not ARGS.document_core:
