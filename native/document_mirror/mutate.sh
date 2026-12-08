@@ -185,14 +185,14 @@ rust_mutant plan-ignores-changed test_publication_edit_sequence \
 
 # ---------------------------------------------------- stage 3: native write/read parity
 cpp_mutant writer-drops-user-strings parity:test_native_write_then_rhino3dm_read \
-    'if (!m.model->Write(path, 8, &log))' \
+    'if (!m.model->Write(target.c_str(), 8, &log))' \
     '{ ONX_ModelComponentIterator it(*m.model, ON_ModelComponent::Type::ModelGeometry);
           for (auto ref = it.FirstComponentReference(); !ref.IsEmpty(); ref = it.NextComponentReference())
               if (auto* c = ON_ModelGeometryComponent::Cast(ref.ModelComponent())) if (auto* g = c->ExclusiveGeometry()) g->PurgeUserData(); }
-        if (!m.model->Write(path, 8, &log))'
+        if (!m.model->Write(target.c_str(), 8, &log))'
 cpp_mutant reader-skips-layers parity:test_rhino3dm_write_then_native_read \
-    'if (!model->Read(path, &log))' \
-    'if (!model->Read(path, ~static_cast<unsigned int>(ON_3dmArchiveTableType::layer_table), 0, &log))'
+    'if (!model->Read(source.c_str(), &log))' \
+    'if (!model->Read(source.c_str(), ~static_cast<unsigned int>(ON_3dmArchiveTableType::layer_table), 0, &log))'
 # Every inventory table is now carried (render lights refuse at build), so the writer's
 # refusal is driven through the native fixture with a mirror naming uncarried tables.
 ref_mutant writer-ignores-uncarried parity:test_uncarried_write_refusal \
@@ -324,6 +324,12 @@ cpp_mutant rdk-xml-not-digested parity:test_render_settings_reach_the_digest \
     'field(out, 15, rdk_document_xml(doc));' 'field(out, 15, Bytes());'
 rust_mutant digest-skips-rdk-xml - \
     'hasher.update(field);' 'if *tag != TAG_RDK_XML { hasher.update(field); }'
+# Native write/read/digests run GIL-free under the mirror's lock (writes exclusive).
+cpp_mutant native-calls-hold-the-gil parity:test_native_calls_release_the_gil \
+    'try { work(); } catch (...) { error = std::current_exception(); }' \
+    'Py_BLOCK_THREADS try { work(); } catch (...) { error = std::current_exception(); } Py_UNBLOCK_THREADS'
+cpp_mutant write-without-the-mirror-lock parity:test_concurrent_native_calls_are_exact_and_serialized \
+    'std::unique_lock<std::shared_mutex> lock(m.lock);' '(void)m.lock;'
 cpp_mutant dimstyle-id-digested parity:test_public_historical_fixtures \
     'field(out, 10, serialize_without_id(*style));' 'field(out, 10, serialize(*style, true));'
 cpp_mutant rdk-data-digested parity:test_rdk_entry_is_derived_state \

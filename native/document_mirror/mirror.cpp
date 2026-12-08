@@ -27,6 +27,8 @@
 #include <memory>
 #include <stdexcept>
 #include <set>
+#include <shared_mutex>
+#include <exception>
 #include <string>
 #include <vector>
 
@@ -1003,6 +1005,11 @@ struct Mirror {
     NwmCache* cache = nwm_cache_new();      // Rust-owned per-id digests of the MIRROR side
     std::string fingerprint;                // live document-state fingerprint at the last check
     unsigned long long full_period = 64, since_full = 0;
+    // Every access to the mirror holds this lock (lock_mirror / without_gil); mutators and
+    // ONX_Model::Write (const, but UpdateRDKUserData and NewRevision change the model) hold it
+    // exclusively. The Mirror itself lives as long as its capsule, and every caller holds a
+    // strong reference to the capsule for the whole call, so it cannot be freed meanwhile.
+    std::shared_mutex lock;
     Mirror() = default;
     Mirror(const Mirror&) = delete;
     Mirror& operator=(const Mirror&) = delete;
@@ -1139,6 +1146,39 @@ const ONX_Model& live_model(PyObject* file) {
     }
     if (!bound->m_model) throw std::runtime_error("native model unavailable");
     return *bound->m_model;
+}
+
+// Pure C++ work with the GIL RELEASED, so the UI thread keeps running during long native
+// writes, reads and digests. `work` must touch no Python object and call no Python API;
+// an exception is carried out and rethrown after the GIL is held again.
+template <class F> void without_gil(F&& work) {
+    std::exception_ptr error;
+    Py_BEGIN_ALLOW_THREADS
+    try { work(); } catch (...) { error = std::current_exception(); }
+    Py_END_ALLOW_THREADS
+    if (error) std::rethrow_exception(error);
+}
+
+// The lock of the mirror a capsule holds (nothing for a live File3dm), taken by a caller that
+// HOLDS the GIL: it waits for the lock WITHOUT the GIL, so a holder working GIL-free can always
+// finish (and a holder that lets the interpreter switch threads cannot deadlock a waiter).
+struct MirrorLock {
+    std::shared_lock<std::shared_mutex> shared;
+    std::unique_lock<std::shared_mutex> unique;
+};
+Mirror& mirror_of(PyObject* capsule);
+MirrorLock lock_mirror(PyObject* obj, bool exclusive) {
+    MirrorLock out;
+    if (!PyCapsule_IsValid(obj, capsule_name)) return out;
+    auto& mu = mirror_of(obj).lock;
+    if (exclusive) {
+        out.unique = std::unique_lock<std::shared_mutex>(mu, std::try_to_lock);
+        if (!out.unique.owns_lock()) { Py_BEGIN_ALLOW_THREADS out.unique.lock(); Py_END_ALLOW_THREADS }
+    } else {
+        out.shared = std::shared_lock<std::shared_mutex>(mu, std::try_to_lock);
+        if (!out.shared.owns_lock()) { Py_BEGIN_ALLOW_THREADS out.shared.lock(); Py_END_ALLOW_THREADS }
+    }
+    return out;
 }
 
 Mirror& mirror_of(PyObject* capsule) {
@@ -1389,6 +1429,7 @@ PyObject* verify(PyObject*, PyObject* args) {
     PyObject *capsule, *file;
     if (!PyArg_ParseTuple(args, "OO", &capsule, &file)) return nullptr;
     return guard([&]() -> PyObject* {
+        const auto lock = lock_mirror(capsule, false);
         const auto report = compare(live_model(file), *document_state(file), source_model(capsule));
         if (report.empty()) Py_RETURN_NONE;
         return PyUnicode_FromStringAndSize(report.data(), static_cast<Py_ssize_t>(report.size()));
@@ -1413,6 +1454,7 @@ PyObject* publish(PyObject*, PyObject* args, PyObject* kwargs) {
                                      &capsule, &file, &changed_obj, &witness_obj, &force_full))
         return nullptr;
     return guard([&]() -> PyObject* {
+        const auto lock = lock_mirror(capsule, true);
         auto& m = mirror_of(capsule);
         const auto& live = live_model(file);
         Bytes changed;
@@ -1543,17 +1585,34 @@ PyObject* set_full_check_period(PyObject*, PyObject* args) {
     PyObject* capsule; unsigned long long period;
     if (!PyArg_ParseTuple(args, "OK", &capsule, &period)) return nullptr;
     return guard([&]() -> PyObject* {
+        const auto lock = lock_mirror(capsule, true);
         mirror_of(capsule).full_period = period;
         Py_RETURN_NONE;
     });
 }
 
+// The capsule's record stream, serialized GIL-free under the mirror's shared lock; a live
+// File3dm's needs the GIL (the host snapshot calls into the host).
+Bytes record_bytes(PyObject* obj) {
+    if (!PyCapsule_IsValid(obj, capsule_name)) return records(live_model(obj), document_state(obj).get());
+    auto& m = mirror_of(obj);
+    const py::object held = py::reinterpret_borrow<py::object>(obj);   // the Mirror outlives the work
+    Bytes stream;
+    without_gil([&] {
+        std::shared_lock<std::shared_mutex> lock(m.lock);
+        if (!m.model) throw std::runtime_error("mirror was dropped and is unavailable");
+        stream = records(*m.model);
+    });
+    return stream;
+}
+
 PyObject* digests(PyObject*, PyObject* obj) {
     return guard([&]() -> PyObject* {
-        const Bytes stream = PyCapsule_IsValid(obj, capsule_name) ? records(source_model(obj))
-                                                                   : records(live_model(obj), document_state(obj).get());
+        const Bytes stream = record_bytes(obj);
         Owned out;
-        if (nwm_digests(stream.data(), stream.size(), &out.b) != 0) throw std::runtime_error("mirror digests refused: " + out.text());
+        int code = 0;
+        without_gil([&] { code = nwm_digests(stream.data(), stream.size(), &out.b); });
+        if (code != 0) throw std::runtime_error("mirror digests refused: " + out.text());
         py::list result;
         static const char hex[] = "0123456789abcdef";
         for (size_t at = 0; at + 69 <= out.b.len; at += 69) {
@@ -1570,8 +1629,7 @@ PyObject* digests(PyObject*, PyObject* obj) {
 
 PyObject* record_stream(PyObject*, PyObject* obj) {
     return guard([&]() -> PyObject* {
-        const Bytes s = PyCapsule_IsValid(obj, capsule_name) ? records(source_model(obj))
-                                                              : records(live_model(obj), document_state(obj).get());
+        const Bytes s = record_bytes(obj);
         return PyBytes_FromStringAndSize(reinterpret_cast<const char*>(s.data()), static_cast<Py_ssize_t>(s.size()));
     });
 }
@@ -1580,6 +1638,7 @@ PyObject* record_stream(PyObject*, PyObject* obj) {
 PyObject* document_xml(PyObject*, PyObject* obj) {
     return guard([&]() -> PyObject* {
         std::unique_ptr<ONX_Model> snapshot;
+        const auto lock = lock_mirror(obj, false);
         const ONX_Model& model = PyCapsule_IsValid(obj, capsule_name) ? source_model(obj) : *(snapshot = document_state(obj));
         const ON_wString xml = ON_GetRdkDocNode(model.m_settings.m_RenderSettings).String();
         const ON_String text(xml);
@@ -1590,6 +1649,7 @@ PyObject* document_xml(PyObject*, PyObject* obj) {
 // NWOBS01-layout witness of either side, for byte-parity with the qualified observer.
 PyObject* witness(PyObject*, PyObject* obj) {
     return guard([&]() -> PyObject* {
+        const auto lock = lock_mirror(obj, false);
         const auto row_list = rows(source_model(obj));
         Bytes out;
         append(out, "NWOBS01\0", 8);
@@ -1611,6 +1671,7 @@ PyObject* witness(PyObject*, PyObject* obj) {
 // Measures the two-runtime boundary: how many objects OUR class registry recognizes.
 PyObject* isolation(PyObject*, PyObject* obj) {
     return guard([&]() -> PyObject* {
+        const auto lock = lock_mirror(obj, false);
         const auto row_list = rows(source_model(obj));
         unsigned long ours = 0;
         for (const auto& row : row_list)
@@ -1624,6 +1685,7 @@ PyObject* isolation(PyObject*, PyObject* obj) {
 
 PyObject* stats(PyObject*, PyObject* capsule) {
     return guard([&]() -> PyObject* {
+        const auto lock = lock_mirror(capsule, false);
         auto& m = mirror_of(capsule);
         py::dict out;
         out["available"] = static_cast<bool>(m.model);
@@ -1642,16 +1704,22 @@ PyObject* write(PyObject*, PyObject* args) {
     if (!PyArg_ParseTuple(args, "Os", &capsule, &path)) return nullptr;
     return guard([&]() -> PyObject* {
         auto& m = mirror_of(capsule);
-        if (!m.model) throw std::runtime_error("mirror was dropped and is unavailable");
-        if (!m.uncarried.empty()) {
-            std::string names;
-            for (const auto& name : m.uncarried) names += (names.empty() ? "" : ", ") + name;
-            throw std::runtime_error("native write refused: the mirror does not carry " + names);
-        }
-        ON_wString log_text;
-        ON_TextLog log(log_text);
-        if (!m.model->Write(path, 8, &log))
-            throw std::runtime_error("native write failed: " + log_string(log_text));
+        const py::object held = py::reinterpret_borrow<py::object>(capsule);   // the Mirror outlives the work
+        const std::string target(path);
+        without_gil([&] {
+            // Exclusive: ONX_Model::Write changes the model (RDK user data, revision history).
+            std::unique_lock<std::shared_mutex> lock(m.lock);
+            if (!m.model) throw std::runtime_error("mirror was dropped and is unavailable");
+            if (!m.uncarried.empty()) {
+                std::string names;
+                for (const auto& name : m.uncarried) names += (names.empty() ? "" : ", ") + name;
+                throw std::runtime_error("native write refused: the mirror does not carry " + names);
+            }
+            ON_wString log_text;
+            ON_TextLog log(log_text);
+            if (!m.model->Write(target.c_str(), 8, &log))
+                throw std::runtime_error("native write failed: " + log_string(log_text));
+        });
         Py_RETURN_NONE;
     });
 }
@@ -1664,11 +1732,14 @@ PyObject* read(PyObject*, PyObject* args) {
     return guard([&]() -> PyObject* {
         auto m = std::make_unique<Mirror>();
         auto model = std::make_unique<ONX_Model>();
-        ON_wString log_text;
-        ON_TextLog log(log_text);
-        if (!model->Read(path, &log))
-            throw std::runtime_error("native read failed: " + log_string(log_text));
-        load_cache(*m, *model);             // also refuses render lights / malformed rows by name
+        const std::string source(path);
+        without_gil([&] {                   // new objects only: nothing shared until the capsule exists
+            ON_wString log_text;
+            ON_TextLog log(log_text);
+            if (!model->Read(source.c_str(), &log))
+                throw std::runtime_error("native read failed: " + log_string(log_text));
+            load_cache(*m, *model);         // also refuses render lights / malformed rows by name
+        });
         m->model = std::move(model);
         m->generation = 1;
         auto* capsule = PyCapsule_New(m.get(), capsule_name, capsule_release);
@@ -1679,6 +1750,7 @@ PyObject* read(PyObject*, PyObject* args) {
 
 PyObject* uncarried(PyObject*, PyObject* capsule) {
     return guard([&]() -> PyObject* {
+        const auto lock = lock_mirror(capsule, false);
         py::list out;
         for (const auto& name : mirror_of(capsule).uncarried) out.append(name);
         return out.release().ptr();

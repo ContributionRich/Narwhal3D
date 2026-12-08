@@ -297,6 +297,25 @@ order in full, records of the changed ids only), witness (the registry's committ
 bytes prove every object without serializing), or full. Incremental alone cannot see a
 missed publication of an unchanged-marked id; the witness and the periodic full check can.
 
+## Threads and the GIL
+
+`write`, `read` and `digests`/`records` of a mirror do their native work with the GIL
+RELEASED (`without_gil`; nothing inside touches a Python object), so a background save shadow
+no longer stalls the UI thread for the whole native write/read/compare. Every access to a
+mirror holds its `std::shared_mutex`: `write` holds it exclusively (`ONX_Model::Write` is const
+but changes the model: `UpdateRDKUserData`, `NewRevision`), as do `publish` and
+`set_full_check_period`; `records`/`digests`, `verify`, `witness`, `document_xml`, `stats` and
+`uncarried` share it. A caller holding the GIL waits for the lock without it (`lock_mirror`), and
+a GIL-free holder releases the lock before taking the GIL back, so neither order deadlocks. The
+Mirror lives as long as its capsule and every call holds a strong reference to the capsule.
+`read` builds new objects only. A live File3dm's records still need the GIL (the host snapshot
+calls into the host). MEASURED (`test_parity.py`): on the previous module this thread ran 0
+times during a 0.37-0.41 s native write, read or digests in a worker
+(`test_native_calls_release_the_gil`); now it runs throughout; two threads reading and
+digesting at once give exact results, and a mutator started during a write returns only after
+it (`test_concurrent_native_calls_are_exact_and_serialized`). `mutate.sh` re-takes the GIL
+around the work and drops the write's lock.
+
 ## Build and test
 
 ```
