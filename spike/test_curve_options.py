@@ -76,6 +76,12 @@ class FakeCtx:
     def geoms(self):
         return [o.Geometry for o in self.model.file.Objects]
 
+    def geom_by_name(self, name):
+        for o in self.model.file.Objects:
+            if (o.Attributes.Name or "").lower() == name.lower():
+                return o.Geometry
+        return None
+
 
 def draw(key, lines, plane=None):
     """Run command `key` fed `lines`; ``(the one new curve or None, last message, cmd)``."""
@@ -147,6 +153,70 @@ check(a is not None and a.IsCircle and near(xyz(a.Center), (3, 4, 0))
       f"diameter (0,0)-(6,8) -> centre (3,4), R5 ({msg!r})")
 check(c is not None and c.steps[0][0].startswith("Start of diameter"),
       "2Point uses the measured `Start of diameter` / `End of diameter` prompts")
+
+# ---------------------------------------------------------------- 2b. Circle AroundCurve, FitPoints, Orientation (#35)
+print("\n-- 2b. Circle AroundCurve / FitPoints / Orientation --")
+# AroundCurve: line along (0,0,0) -> (10,0,0); pick (4,3,0) snaps to closest point (4,0,0),
+# normal parallel to tangent (1,0,0) within 1e-9, radius 2.5.
+ctx_ac = FakeCtx()
+line_geom = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(10, 0, 0))
+ctx_ac.add_geometry(line_geom, "Line")
+cmd_ac = type(commands.COMMANDS["circle"])()
+cmd_ac.begin(ctx_ac)
+for step_text in ("AroundCurve", "Line_1", "4,3,0", "2.5"):
+    msg_ac, done_ac = cmd_ac.feed(step_text, ctx_ac)
+g_ac = ctx_ac.geoms()[-1] if len(ctx_ac.geoms()) == 2 else None
+a_ac = arc_of(g_ac)
+check(a_ac is not None and a_ac.IsCircle and true_arc(g_ac)
+      and "not implemented" not in (msg_ac or "")
+      and near(xyz(a_ac.Center), (4, 0, 0))
+      and abs(a_ac.Radius - 2.5) < 1e-9
+      and abs(abs(a_ac.Plane.ZAxis.X) - 1.0) < 1e-9
+      and abs(a_ac.Plane.ZAxis.Y) < 1e-9 and abs(a_ac.Plane.ZAxis.Z) < 1e-9,
+      f"Circle AroundCurve: centre at closest point (4,0,0), normal parallel to tangent (1,0,0) ({msg_ac!r})")
+
+# FitPoints: four point objects on circle of radius 5 at origin -> centre (0,0,0), R5 within 1e-9.
+ctx_fp = FakeCtx()
+for pt in ((5, 0, 0), (0, 5, 0), (-5, 0, 0), (0, -5, 0)):
+    ctx_fp.add_geometry(r3.Point(r3.Point3d(*pt)), "Pt")
+cmd_fp = type(commands.COMMANDS["circle"])()
+cmd_fp.begin(ctx_fp)
+for step_text in ("FitPoints", "Pt_1", "Pt_2", "Pt_3", "Pt_4", ""):
+    msg_fp, done_fp = cmd_fp.feed(step_text, ctx_fp)
+g_fp = ctx_fp.geoms()[-1] if len(ctx_fp.geoms()) == 5 else None
+a_fp = arc_of(g_fp)
+check(a_fp is not None and a_fp.IsCircle and true_arc(g_fp)
+      and "not implemented" not in (msg_fp or "")
+      and near(xyz(a_fp.Center), (0, 0, 0))
+      and abs(a_fp.Radius - 5.0) < 1e-9
+      and "max deviation" in (msg_fp or ""),
+      f"Circle FitPoints: 4 points on R5 origin circle -> exact circle + max deviation ({msg_fp!r})")
+
+# FitPoints refuses mesh vertices by name.
+ctx_mesh = FakeCtx()
+mesh_geom = r3.Mesh()
+mesh_geom.Vertices.Add(0, 0, 0)
+mesh_geom.Vertices.Add(1, 0, 0)
+mesh_geom.Vertices.Add(0, 1, 0)
+ctx_mesh.add_geometry(mesh_geom, "MeshObj")
+cmd_fm = type(commands.COMMANDS["circle"])()
+cmd_fm.begin(ctx_mesh)
+for step_text in ("FitPoints", "MeshObj_1", ""):
+    msg_fm, done_fm = cmd_fm.feed(step_text, ctx_mesh)
+check(len(ctx_mesh.geoms()) == 1 and "mesh vertices" in (msg_fm or "").lower(),
+      f"Circle FitPoints refuses mesh vertices by name ({msg_fm!r})")
+
+# Orientation: centre (1,2,3), normal toward (1,5,7) -> unit normal (0, 0.6, 0.8), radius 4.
+g_or, msg_or, _c_or = draw("circle", ["Orientation", "1,2,3", "1,5,7", "4"])
+a_or = arc_of(g_or)
+check(a_or is not None and a_or.IsCircle and true_arc(g_or)
+      and "not implemented" not in (msg_or or "")
+      and near(xyz(a_or.Center), (1, 2, 3))
+      and abs(a_or.Radius - 4.0) < 1e-9
+      and abs(a_or.Plane.ZAxis.X) < 1e-9
+      and abs(abs(a_or.Plane.ZAxis.Y) - 0.6) < 1e-9
+      and abs(abs(a_or.Plane.ZAxis.Z) - 0.8) < 1e-9,
+      f"Circle Orientation: centre (1,2,3), normal (0,0.6,0.8), R4 ({msg_or!r})")
 
 # ---------------------------------------------------------------- 3. Rectangle Rounded
 print("\n-- 3. Rectangle Rounded --")
@@ -398,12 +468,11 @@ check("before the first point" in (msg or ""),
 
 # ---------------------------------------------------------------- the rest stay honest
 print("\n-- unbuilt options still say so --")
-# Circle/Arc Tangent are covered in spike/test_tangent_circle.py; AroundCurve
-# remains an explicit unbuilt pin here (Arc Midpoint is built and checked above).
+# Circle/Arc Tangent are covered in spike/test_tangent_circle.py; Circle AroundCurve,
+# FitPoints, and Orientation are built and checked above (#35) and in spike/test_circle_modes.py.
 # Line Tangent and Polygon Star are now built from their measured flows
 # (research_preview_14 R10; covered in spike/test_research13_commands.py).
-for key, opt in (("line", "Normal"), ("circle", "AroundCurve"),
-                 ("rectangle", "EdgeMidpoint")):
+for key, opt in (("line", "Normal"), ("rectangle", "EdgeMidpoint")):
     cmd = type(commands.COMMANDS[key])()
     m, _d = cmd.feed(opt, None)
     check("not implemented yet" in (m or ""), f"{key} {opt}: {m!r}")
