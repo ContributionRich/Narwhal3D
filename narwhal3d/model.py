@@ -1657,8 +1657,7 @@ class NarwhalModel:
         with self.file_names_written():
             ok = bool(self.file.Write(path, version))
         if ok:
-            from . import file_preview     # display-only; never fails the save
-            file_preview.attach(path, self)
+            self._attach_preview(path)     # display-only; never fails the save
         self.last_save_warnings = self._faceted_warnings() if ok else []
         if self.last_save_warnings:
             import sys
@@ -1668,6 +1667,17 @@ class NarwhalModel:
                 for line in self.last_save_warnings:
                     log(line)
         return ok
+
+    def _attach_preview(self, path):
+        """Embed the viewport preview in the file just written. Display-only: neither a
+        missing preview module nor a failed capture may cost the user a save."""
+        try:
+            from . import file_preview
+        except ImportError:                  # direct file-path loading, without a package
+            file_preview = sys.modules.get("narwhal3d.file_preview")
+            if file_preview is None:         # no app, so no viewport to capture
+                return
+        file_preview.attach(path, self)
 
     def file_names_written(self):
         """Context for writing ``self.file``: names `assign_app_names` generated are the
