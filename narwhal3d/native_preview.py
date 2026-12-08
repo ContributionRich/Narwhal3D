@@ -128,8 +128,12 @@ def polygon(plane, center, radius, sides, inscribed=True, *, start_angle=0.0, di
 
 
 def rectangle(plane, corner, opposite):
-    local = _sample(6, _point(plane.from_world(corner)) +
-                    _point(plane.from_world(opposite)), 0)[0]
+    # The native op draws at the elevation (w) of its SECOND point; the rectangle
+    # lies at the FIRST corner's elevation, exactly as `bridge.make_rectangle`
+    # commits it (report #151), so the opposite corner is passed at that w.
+    first = _point(plane.from_world(corner))
+    other = _point(plane.from_world(opposite))
+    local = _sample(6, first + other[:2] + first[2:], 0)[0]
     return [plane.to_world(*p) for p in local]
 
 

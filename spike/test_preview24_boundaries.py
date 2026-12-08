@@ -85,7 +85,8 @@ class PreviewBoundaries(unittest.TestCase):
                 return ("host", p)
         p = Plane()
         got = preview.rectangle_polyline(p, "corner", "opposite")
-        wanted = [(1, 2, 6), (4, 2, 6), (4, 5, 6), (1, 5, 6), (1, 2, 6)]
+        # the FIRST corner's depth (3), as bridge.make_rectangle commits it (#151)
+        wanted = [(1, 2, 3), (4, 2, 3), (4, 5, 3), (1, 5, 3), (1, 2, 3)]
         self.assertEqual(got, [("host", v) for v in wanted])
         self.assertEqual(p.calls, [("from", "corner"), ("from", "opposite")] + [("to", v) for v in wanted])
 
