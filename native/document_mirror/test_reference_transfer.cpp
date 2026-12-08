@@ -438,3 +438,96 @@ extern "C" __attribute__((visibility("default"))) int nwm_test_unknown_userdata_
     } catch (const std::exception& e) { std::fprintf(stderr, "unknown userdata transfer: %s\n", e.what()); return -1; }
       catch (...) { return -2; }
 }
+
+// ------------------------------------------------------------------ embedded files
+// The public payload every embedded-file fixture uses: 300 bytes, sha256 9b854f0a...f300f2.
+Bytes public_payload() {
+    Bytes out(300);
+    for (size_t i = 0; i < out.size(); ++i) out[i] = static_cast<unsigned char>((i * 37 + 11) % 256);
+    return out;
+}
+
+Bytes embedded_bytes(const ON_EmbeddedFile& file) {
+    ON_Buffer buffer;
+    if (!file.SaveToBuffer(buffer) || !buffer.SeekFromStart(0)) return Bytes();
+    Bytes out(static_cast<size_t>(buffer.Size()));
+    if (buffer.Read(out.size(), out.data()) != out.size()) return Bytes();
+    return out;
+}
+
+// The live document is a rhino3dm File3dm (the OTHER runtime) holding two embedded files,
+// both of the public payload: index 0 READ from a saved file (non-zero compressed length,
+// name cleaned by the reader) and index 1 ADDED after the read (loaded: compressed length
+// zero, name exactly as set, not cleaned).
+extern "C" __attribute__((visibility("default"))) int nwm_test_embedded_file_transfer(PyObject* file) {
+    try {
+    const auto& live = live_model(file);
+    const auto sources = components(live, ON_ModelComponent::Type::EmbeddedFile);
+    if (sources.size() != 2) return __LINE__;
+    const wchar_t* const names[] = {L"/public/first.bin", L"C:/public/second.bin"};
+    const wchar_t* const names_in_model[] = {L"EmbeddedFile 01", L"EmbeddedFile 02"};   // MEASURED
+    const size_t compressed[] = {298, 0};          // MEASURED: the version-8 save, 4-byte sizes
+    std::vector<Bytes> before;
+    for (const auto* source : sources) before.push_back(component_archive(kComponentTables[10], *source));
+    if (std::strcmp(kComponentTables[10].name, "EmbeddedFile") != 0) return __LINE__;
+    const auto doc = document_state(file);
+    const auto live_records = records(live, doc.get());
+    auto mirror = build_model(live, *doc);
+    if (!compare(live, *doc, *mirror).empty()) return __LINE__;
+    const auto targets = components(*mirror, ON_ModelComponent::Type::EmbeddedFile);
+    if (targets.size() != 2 || mirror->ActiveComponentCount(ON_ModelComponent::Type::EmbeddedFile) != 2) return __LINE__;
+    for (size_t i = 0; i < 2; ++i) {
+        const auto* target = ON_EmbeddedFile::Cast(targets[i]);    // our runtime's class
+        if (!target) return __LINE__;
+        if (target->Id() != sources[i]->Id() || ON_UuidIsNil(target->Id())) return __LINE__;
+        if (target->Index() != static_cast<int>(i) || sources[i]->Index() != static_cast<int>(i)) return __LINE__;
+        if (!target->NameIsSet() || !ON_wString::EqualOrdinal(target->NameAsPointer(), names_in_model[i], false)
+            || !ON_wString::EqualOrdinal(sources[i]->NameAsPointer(), names_in_model[i], false)) return __LINE__;
+        if (target->Filename() != names[i]) return __LINE__;
+        if (target->Length() != 300 || target->CompressedLength() != compressed[i]) return __LINE__;
+        if (dynamic_cast<const ON_EmbeddedFile*>(sources[i])->CompressedLength() != compressed[i]) return __LINE__;
+        if (embedded_bytes(*target) != public_payload()) return __LINE__;
+        if (component_archive(kComponentTables[10], *target) != before[i]) return __LINE__;
+        // the source is unchanged by the transfer
+        if (component_archive(kComponentTables[10], *sources[i]) != before[i]) return __LINE__;
+    }
+    if (records(live, doc.get()) != live_records) return __LINE__;
+    if (!uncarried_of(live).empty()) return __LINE__;
+    return 0;
+    } catch (const std::exception& e) { std::fprintf(stderr, "embedded file transfer: %s\n", e.what()); return -1; }
+      catch (...) { return -2; }
+}
+
+// Same-runtime refusals: what the mirror cannot reproduce exactly refuses by name.
+extern "C" __attribute__((visibility("default"))) int nwm_test_embedded_file_refusals() {
+    try {
+    ON::Begin();
+    const auto refusal = [](ON_EmbeddedFile* file) -> std::string {
+        ONX_Model live;
+        file->SetIndex(0);
+        file->SetId(ON_UuidFromString("50000000-0000-0000-0000-000000000001"));
+        file->SetName(L"EmbeddedFile 01");
+        if (live.AddModelComponentForExperts(file, true, false, false).IsEmpty()) return "not added";
+        try { auto mirror = build_model(live, live); } catch (const std::runtime_error& e) { return e.what(); }
+        return "carried";
+    };
+    // A compressed length the transfer cannot reproduce (it is not written by any writer).
+    struct ForeignLength : ON_EmbeddedFile { size_t CompressedLength() const override { return 7; } };
+    auto* foreign = new ForeignLength;
+    const auto payload = public_payload();
+    ON_Buffer loaded;
+    loaded.Write(payload.size(), payload.data());
+    if (!loaded.SeekFromStart(0) || !foreign->LoadFromBuffer(loaded)) return __LINE__;
+    foreign->SetFilename(L"C:/public/foreign.bin");
+    if (refusal(foreign) != "embedded file compressed length is not reproducible exactly (source 7; archive families give 302, 298)")
+        return __LINE__;
+    // A file in error state cannot be written by ON_EmbeddedFile::Write.
+    auto* broken = new ON_EmbeddedFile;
+    ON_Buffer unread;
+    unread.Write(payload.size(), payload.data());               // position left at the end
+    if (broken->LoadFromBuffer(unread) || !broken->Error()) return __LINE__;
+    if (refusal(broken) != "an embedded file in error state is not mirrored") return __LINE__;
+    return 0;
+    } catch (const std::exception& e) { std::fprintf(stderr, "embedded file refusals: %s\n", e.what()); return -1; }
+      catch (...) { return -2; }
+}

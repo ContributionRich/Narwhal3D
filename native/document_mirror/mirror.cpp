@@ -344,10 +344,9 @@ std::vector<const ON_Layer*> layers(const ONX_Model& model) {
 
 // ONE extraction for both the live document and the mirror.
 // The model-component tables carried generically (record kind 6), in stream order.
-// RenderContent and EmbeddedFile are NOT here: openNURBS derives both from the RDK document
-// user data (render content XML, embedded file buffers), not archive objects, and only its
-// private reader creates them, so they stay uncarried and a native write refuses them by
-// name. Each
+// RenderContent is NOT here: openNURBS derives it from the RDK document user data (render
+// content XML), not an archive object, so it stays uncarried and a native write refuses it
+// by name. EmbeddedFile IS here, through its own Write/Read (see copy_embedded_file). Each
 // component is copied as its exact archive, keeping its index and references; the full
 // convergence check compares every archive between the live document and the mirror.
 struct ComponentTable { const char* name; ON_ModelComponent::Type type; unsigned code; };
@@ -362,6 +361,7 @@ const ComponentTable kComponentTables[] = {
     {"TextureMapping", ON_ModelComponent::Type::TextureMapping, 8},
     {"HistoryRecord", ON_ModelComponent::Type::HistoryRecord, 9},
     {"SectionStyle", ON_ModelComponent::Type::SectionStyle, 12},
+    {"EmbeddedFile", ON_ModelComponent::Type::EmbeddedFile, 14},
 };
 
 std::vector<const ON_ModelComponent*> components(const ONX_Model& model, ON_ModelComponent::Type type) {
@@ -383,6 +383,84 @@ Bytes component_id(const ComponentTable& table, const ON_ModelComponent& compone
     std::snprintf(synthetic, sizeof synthetic, "00000000-0000-%04x-0000-%012x", table.code,
                   static_cast<unsigned>(component.Index()));
     return Bytes(synthetic, synthetic + 36);
+}
+
+// MEASURED from source (opennurbs_extensions.cpp, opennurbs_embedded_file.cpp): an embedded
+// file is a model component created by the RDK document reader (GetEntireRDKDocument) and
+// written back by every writer, in component order, inside the regenerated RDK document
+// user data (SetRDKDocumentInformation -> ON_EmbeddedFile::Write). Write emits the original
+// file name and the UNCOMPRESSED bytes (WriteCompressedBuffer); it carries neither the
+// component identity nor CompressedLength(), which Read sets to the size of the archive
+// segment it consumed and LoadFromFile/LoadFromBuffer leave zero. The mirror therefore
+// carries the archive (name + bytes), the identity (id, name, index) and the compressed
+// length exactly, and refuses what it cannot reproduce.
+const ON_EmbeddedFile& embedded_file(const ON_ModelComponent& component) {
+    const auto* file = dynamic_cast<const ON_EmbeddedFile*>(&component);
+    if (!file) throw std::runtime_error("unsupported native embedded file component");
+    // ON_EmbeddedFile::Write refuses a file in error state; every writer would then emit a
+    // count that disagrees with the files written (SetRDKDocumentInformation ignores it).
+    if (file->Error()) throw std::runtime_error("an embedded file in error state is not mirrored");
+    return *file;
+}
+
+// CompressedLength() depends on the archive the bytes were read from, not on the file:
+// MEASURED, the same 300 bytes read back 298 from a version-8 save (the RDK user data
+// archive is written with the version Write was given, 4-byte sizes) and 302 from a
+// version-80 archive (8-byte sizes). The copy is therefore READ by our runtime from the
+// source's own Write, in each archive family in turn, and kept only when it reproduces the
+// source's value; a file read from anything else (another compressor) is refused.
+std::unique_ptr<ON_ModelComponent> copy_embedded_file(const ON_ModelComponent& live) {
+    const auto& source = embedded_file(live);
+    // No writer persists userdata on an embedded file (SetRDKDocumentInformation calls
+    // ON_EmbeddedFile::Write, never WriteObject): it could not be carried, so refuse it.
+    if (source.FirstUserData()) throw std::runtime_error("embedded file userdata is not mirrored");
+    const size_t compressed = source.CompressedLength();
+    std::string tried;
+    for (const int version : {archive_3dm_version, 5}) {
+        ON_Write3dmBufferArchive out(0, max_object, version, ON::Version());
+        if (!source.Write(out)) throw std::runtime_error("mirror cannot serialize an embedded file");
+        // MEASURED: Read applies ON_FileSystemPath::CleanPath to the stored name ("C:/a/b.bin"
+        // reads back "/a/b.bin" on Linux): keep the name exactly as the source writes it.
+        ON_wString name;
+        ON_Read3dmBufferArchive names(out.SizeOfArchive(), out.Buffer(), false, version, ON::Version());
+        if (!names.ReadString(name)) throw std::runtime_error("mirror cannot read an embedded file name");
+        auto file = std::make_unique<ON_EmbeddedFile>();
+        ON_Read3dmBufferArchive in(out.SizeOfArchive(), out.Buffer(), false, version, ON::Version());
+        if (!file->Read(in) || file->Error() || in.CurrentPosition() != out.SizeOfArchive())
+            throw std::runtime_error("mirror cannot read an embedded file");
+        if (compressed == 0) {
+            // Loaded, not read, at the source: load the same bytes the same way.
+            ON_Buffer buffer;
+            if (!file->SaveToBuffer(buffer) || !buffer.SeekFromStart(0) || !file->LoadFromBuffer(buffer))
+                throw std::runtime_error("mirror cannot reload an embedded file");
+        }
+        file->SetFilename(name);                            // exact, not cleaned
+        if (file->CompressedLength() != compressed) {
+            tried += (tried.empty() ? "" : ", ") + std::to_string(file->CompressedLength());
+            continue;
+        }
+        if (!file->SetId(source.Id())) throw std::runtime_error("mirror cannot preserve an embedded file id");
+        if (source.NameIsSet() && !file->SetName(source.NameAsPointer()))
+            throw std::runtime_error("mirror cannot preserve an embedded file name");
+        return file;
+    }
+    throw std::runtime_error("embedded file compressed length is not reproducible exactly (source " +
+                             std::to_string(compressed) + "; archive families give " + tried + ")");
+}
+
+// The comparison archive of a carried component.
+Bytes component_archive(const ComponentTable& table, const ON_ModelComponent& component) {
+    if (table.type != ON_ModelComponent::Type::EmbeddedFile) return serialize(component, true);
+    const auto& file = embedded_file(component);
+    Bytes out = serialize(file, true);
+    const uint64_t compressed = file.CompressedLength();
+    u32(out, static_cast<uint32_t>(compressed)); u32(out, static_cast<uint32_t>(compressed >> 32));
+    return out;
+}
+
+std::unique_ptr<ON_ModelComponent> copy_component(const ComponentTable& table, const ON_ModelComponent& live) {
+    if (table.type == ON_ModelComponent::Type::EmbeddedFile) return copy_embedded_file(live);
+    return materialize<ON_ModelComponent>(live);
 }
 
 std::vector<const ON_DimStyle*> dimstyles(const ONX_Model& model) {
@@ -587,7 +665,7 @@ Bytes records(const ONX_Model& model, const ONX_Model* document = nullptr,
             field(out, 2, utf8(ON_wString(component->NameIsSet() ? component->NameAsPointer() : L"")));
             field(out, 3, i32(component->Index()));
             try {
-                field(out, 10, serialize(*component, true));
+                field(out, 10, component_archive(table, *component));
             } catch (const std::exception& exc) {
                 throw std::runtime_error(std::string(exc.what()) + " (" + table.name + " " +
                                          std::to_string(component->Index()) + ")");
@@ -712,7 +790,7 @@ std::unique_ptr<ONX_Model> build_model(const ONX_Model& live, const ONX_Model& d
     }
     for (const auto& table : kComponentTables) {
         for (const auto* live_component : components(live, table.type)) {
-            auto component = materialize<ON_ModelComponent>(*live_component);
+            auto component = copy_component(table, *live_component);
             if (live_component->Index() == ON_UNSET_INT_INDEX) {
                 // Unindexed tables (history records): same identity, no index to keep.
                 auto ref = mirror->AddModelComponentForExperts(component.get(), true, false, false);

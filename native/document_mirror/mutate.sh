@@ -205,6 +205,19 @@ cpp_mutant record-omits-components parity:test_materials_and_linetypes_are_carri
     'for (const auto* component : std::vector<const ON_ModelComponent*>()) {'
 rust_mutant component-tables-uncarried parity:test_groups_are_carried_exactly \
     '    "Group",' '    "NotGroup",'
+# Embedded files (record kind 6): identity, exact name, bytes and compressed length.
+cpp_mutant build-drops-embedded-files parity:test_embedded_files_are_carried_exactly \
+    '    {"EmbeddedFile", ON_ModelComponent::Type::EmbeddedFile, 14},' ''
+cpp_mutant embedded-name-cleaned parity:test_embedded_files_are_carried_exactly \
+    'file->SetFilename(name);                            // exact, not cleaned' '(void)name;'
+cpp_mutant embedded-one-archive-family parity:test_embedded_files_are_carried_exactly \
+    'for (const int version : {archive_3dm_version, 5}) {' 'for (const int version : {archive_3dm_version}) {'
+cpp_mutant embedded-loaded-length parity:test_embedded_files_are_carried_exactly \
+    'if (compressed == 0) {' 'if (false) {'
+cpp_mutant embedded-drops-identity parity:test_embedded_files_are_carried_exactly \
+    'if (!file->SetId(source.Id()))' 'if (false && !file->SetId(source.Id()))'
+rust_mutant embedded-file-uncarried parity:test_embedded_files_are_carried_exactly \
+    '    "EmbeddedFile",' '' 'pub const CARRIED: [&str; 16] = [' 'pub const CARRIED: [&str; 15] = ['
 cpp_mutant dimstyle-id-digested parity:test_public_historical_fixtures \
     'field(out, 10, serialize_without_id(*style));' 'field(out, 10, serialize(*style, true));'
 cpp_mutant rdk-data-digested parity:test_rdk_entry_is_derived_state \
@@ -256,12 +269,15 @@ tail -1 "$WORK/clean-parity.log"
 # Real SDK copy-boundary fixtures exercise retained references and explicit refusals.
 "$HERE/build.sh" --source "$HERE/test_reference_transfer.cpp" --out "$WORK/reference" \
     --rust-target "$SHARED_TARGET" > "$WORK/reference-build.log" 2>&1
-"$PY" -B -c 'import ctypes,sys; lib=ctypes.PyDLL(sys.argv[1]); names=("nwm_test_reference_transfer","nwm_test_attribute_transfer","nwm_test_annotation_transfer","nwm_test_brep_read_repair_boundary"); results=[(name,getattr(lib,name)()) for name in names]; assert all(code==0 for _,code in results), results; print(results)' \
+"$PY" -B -c 'import ctypes,sys; lib=ctypes.PyDLL(sys.argv[1]); names=("nwm_test_reference_transfer","nwm_test_attribute_transfer","nwm_test_annotation_transfer","nwm_test_brep_read_repair_boundary","nwm_test_embedded_file_refusals"); results=[(name,getattr(lib,name)()) for name in names]; assert all(code==0 for _,code in results), results; print(results)' \
     "$WORK/reference/_narwhal_document_mirror.so" > "$WORK/reference-tests.log" 2>&1
 # Cross-runtime component fixture: a live rhino3dm File3dm against the reference library.
 TMPDIR=/var/tmp "$PY" -B "$HERE/test_parity.py" --library "$WORK/reference/_narwhal_document_mirror.so" \
     --case test_unknown_userdata_provenance_transfer > "$WORK/reference-goo.log" 2>&1 \
     || { echo "unknown userdata provenance fixture FAILED; see $WORK/reference-goo.log" >&2; exit 1; }
+TMPDIR=/var/tmp "$PY" -B "$HERE/test_parity.py" --library "$WORK/reference/_narwhal_document_mirror.so" \
+    --case test_embedded_file_transfer > "$WORK/reference-embedded.log" 2>&1 \
+    || { echo "embedded file transfer fixture FAILED; see $WORK/reference-embedded.log" >&2; exit 1; }
 # Qualification receipt beside the clean library: narwhal3d/native_document_mirror.py admits
 # ONLY this library, these sources, the pinned rhino3dm host and this Python cache tag.
 LIB="$WORK/clean/_narwhal_document_mirror.so"

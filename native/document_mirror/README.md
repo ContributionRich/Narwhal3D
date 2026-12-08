@@ -82,15 +82,35 @@ regenerates its content sections (`UpdateRDKUserData`) from the mirror's copy.
 Carried: layers, model geometry, dimension styles, plug-in user tables, settings, properties,
 document strings, and (record kind 6, exact archives with index and references preserved)
 groups, materials, line patterns, text styles, hatch patterns, block definitions, images,
-texture mappings, history records (unindexed) and section styles. A native write (`write`)
-REFUSES BY NAME, leaving no file, when the source document holds RenderContent or
-EmbeddedFile: openNURBS derives both from the RDK document user data (render content XML,
-embedded file buffers) through its private reader, not from archive objects. Render lights
-and table index gaps refuse at build.
+texture mappings, history records (unindexed), section styles and embedded files. A native
+write (`write`) REFUSES BY NAME, leaving no file, when the source document holds
+RenderContent: openNURBS derives it from the RDK document user data (render content XML)
+through its private reader, not from archive objects. Render lights and table index gaps
+refuse at build.
 
-MEASURED on the private corpus (21 documents, names withheld): 15 build, converge and write
-natively record-for-record equal to rhino3dm's own version-8 save of the same document (was
-14); 2 build and refuse only RenderContent/EmbeddedFile; 4 still refuse at build (annotation
+Embedded files (source: `opennurbs_extensions.cpp` `GetEntireRDKDocument` and
+`SetRDKDocumentInformation`, `opennurbs_embedded_file.cpp`): the reader creates one
+`ON_EmbeddedFile` component per file held in the RDK document user data, and every writer
+regenerates that user data from the components, in order, through `ON_EmbeddedFile::Write`
+(original file name + uncompressed bytes). The mirror copies each file by having OUR runtime
+`Read` what the source's own `Write` emits, and keeps, exactly: the name as written
+(MEASURED: `Read` cleans it, `C:/a/b.bin` becomes `/a/b.bin`), the bytes, the component id,
+name and index (not part of `Write`), and `CompressedLength()`. That length is not written by
+anyone: `Read` records the size of the segment it consumed and loading leaves zero. MEASURED:
+the same 300 bytes give 298 when read from a version-8 save (the RDK user data archive is
+written with the version `Write` was given: 4-byte sizes) and 302 from a version-80 archive.
+The copy is read in each archive family and kept only if it reproduces the source's value;
+otherwise the build refuses by name, as it does for a file in error state (`Write` refuses
+it) and for userdata on an embedded file (no writer persists it). MEASURED: every reader gives
+an embedded file a fresh component id; the mirror carries the live one. A file larger than
+the 16 MiB object limit refuses. `test_parity.py --case test_embedded_file_transfer` (native
+fixture, literal values) and `test_embedded_files_are_carried_exactly` hold this; `mutate.sh`
+drops the carry, the exact name, one archive family, the loaded length and the identity.
+
+MEASURED on the private corpus (21 documents, names withheld; before embedded files were
+carried, not re-measured since): 15 build, converge and write natively record-for-record
+equal to rhino3dm's own version-8 save of the same document (was 14); 2 build and refuse only
+RenderContent/EmbeddedFile; 4 still refuse at build (annotation
 style overrides; Brep archives that re-read differently; unknown plug-in user data on a block
 definition). A save upgrades an older material archive in both writers alike, so the reference
 is rhino3dm's save of the live document, not the original file bytes.

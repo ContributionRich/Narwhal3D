@@ -150,6 +150,47 @@ class UnknownUserDataTransfer(unittest.TestCase):
         self.assertEqual(check(live), 0, "native unknown userdata fixture failed; see source line")
 
 
+PUBLIC_PAYLOAD = bytes((i * 37 + 11) % 256 for i in range(300))   # sha256 9b854f0a...f300f2
+
+
+def embedded_document():
+    """Two embedded files of the public payload: index 0 READ from a saved document (the
+    reader cleans its name and records a compressed length), index 1 ADDED afterwards
+    (loaded: compressed length zero, name exactly as set)."""
+    work = Path(tempfile.mkdtemp(dir=WORK))
+    (work / "payload.bin").write_bytes(PUBLIC_PAYLOAD)
+    f, _ids = fixture()
+    first = r3.EmbeddedFile.Read(str(work / "payload.bin"))
+    first.Filename = "C:/public/first.bin"
+    f.EmbeddedFiles.Add(first)
+    assert f.Write(str(work / "embedded.3dm"), 8)
+    live = r3.File3dm.Read(str(work / "embedded.3dm"))
+    second = r3.EmbeddedFile.Read(str(work / "payload.bin"))
+    second.Filename = "C:/public/second.bin"
+    live.EmbeddedFiles.Add(second)
+    return live
+
+
+class EmbeddedFileTransfer(unittest.TestCase):
+    # Minimal unavoidable CPython glue: the live document must be a real rhino3dm File3dm
+    # (the other openNURBS runtime). Literal assertions live in C++; run with
+    # test_reference_transfer.cpp as --library.
+    def test_embedded_file_transfer(self):
+        import ctypes
+        library = ctypes.PyDLL(ARGS.library)
+        live = embedded_document()
+        self.assertEqual([(x.Filename, x.Length) for x in live.EmbeddedFiles],
+                         [("/public/first.bin", 300), ("C:/public/second.bin", 300)])
+        check = library.nwm_test_embedded_file_transfer
+        check.argtypes = [ctypes.py_object]
+        check.restype = ctypes.c_int
+        self.assertEqual(check(live), 0, "native embedded file fixture failed; see source line")
+        refusals = library.nwm_test_embedded_file_refusals
+        refusals.argtypes = []
+        refusals.restype = ctypes.c_int
+        self.assertEqual(refusals(), 0, "native embedded file refusal fixture failed; see source line")
+
+
 class Parity(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(dir=WORK))
@@ -490,6 +531,36 @@ class Parity(unittest.TestCase):
         live.RenderContent.Add(r3.RenderMaterial())
         self.refused(live, ["RenderContent"])
 
+    def test_embedded_files_are_carried_exactly(self):
+        """MEASURED: every reader gives an embedded file a FRESH component id (it is not
+        written), so two reads are compared record for record except those two records, and
+        the files themselves through rhino3dm: names, lengths and bytes, in order."""
+        live = embedded_document()
+        mirror = self.built(live)
+        self.assertEqual(M.uncarried(mirror), [])
+        self.assertEqual(M.records(mirror), M.records(live))
+        native, encoded = self.path("embedded-native.3dm"), self.path("embedded-encoded.3dm")
+        same_second()
+        M.write(mirror, native)
+        Path(encoded).write_bytes(base64.b64decode(live.Encode()))
+        def without_files(path):
+            # rhino3dm exposes no embedded file id: the two records of a read that no other
+            # read shares are its embedded files (every other id is written and re-read).
+            once, twice = M.digests(M.read(path)), M.digests(M.read(path))
+            kept = [d for d in once if d in twice]
+            self.assertEqual(len(once) - len(kept), 2)
+            return kept
+        self.assertEqual(without_files(native), without_files(encoded))
+        for path in (native, encoded):
+            back = r3.File3dm.Read(path)
+            self.assertEqual(list(back.EmbeddedFilePaths()), ["/public/first.bin", "C:/public/second.bin"])
+            self.assertEqual([(x.Filename, x.Length) for x in back.EmbeddedFiles],
+                             [("/public/first.bin", 300), ("/public/second.bin", 300)])
+            for name in back.EmbeddedFilePaths():
+                self.assertEqual(base64.b64decode(back.GetEmbeddedFileAsBase64(name)), PUBLIC_PAYLOAD)
+        self.assertEqual([(x.Filename, x.Length) for x in live.EmbeddedFiles],
+                         [("/public/first.bin", 300), ("C:/public/second.bin", 300)])
+
     def test_materials_and_linetypes_are_carried_exactly(self):
         live, _ids = rich_document()
         material = r3.Material()
@@ -589,7 +660,8 @@ def main():
     if r3.__version__ != "8.35.0":
         sys.exit(f"pinned rhino3dm 8.35.0 required, found {r3.__version__}")
     components = {"test_annotation_override_transfer": AnnotationTransfer,
-                  "test_unknown_userdata_provenance_transfer": UnknownUserDataTransfer}
+                  "test_unknown_userdata_provenance_transfer": UnknownUserDataTransfer,
+                  "test_embedded_file_transfer": EmbeddedFileTransfer}
     component_only = ARGS.case in components
     if not component_only:
         if not ARGS.document_core:
