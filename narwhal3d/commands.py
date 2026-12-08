@@ -16183,7 +16183,6 @@ class PictureCmd(Command):
 
     name = "Picture"
     description = "Place an image on an exact rectangular planar surface."
-    accepts_curve_subobjects = True
     steps = [("Image file name:", TEXT),
              ("First corner of picture:", POINT), ("Other corner or length:", DISTANCE)]
     options = (
