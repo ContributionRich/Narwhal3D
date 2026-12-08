@@ -2366,7 +2366,6 @@ fn circle_options_the_host_performs_are_unsupported_and_change_nothing() {
         "a",
         "FitPoints",
         "f",
-        "Orientation",
         "o",
         "Tangent",
         "t",
@@ -2413,19 +2412,35 @@ fn circle_options_the_host_performs_are_unsupported_and_change_nothing() {
 
 #[test]
 fn circle_unknown_option_token_still_reports_invalid_number_natively() {
-    // AroundCurve, FitPoints and Orientation are now implemented on the host and
-    // handed off via CIRCLE_HOST_OPTIONS (verified above). Unknown tokens like
-    // "di" still stay in native/command_core as an invalid coordinate/number.
+    // AroundCurve and FitPoints hand off via CIRCLE_HOST_OPTIONS (verified above).
+    // Unknown tokens like "di" stay in native/command_core as an invalid number.
+    // Orientation belongs at the Radius prompt: before the center it refuses natively
+    // matching Python's CircleCmd.on_mode; after picking the center it hands off to
+    // the host (UNSUPPORTED) without mutating session state.
     let s = circle(0);
     let r = feed(s, &text(1, 0, "di")).unwrap();
     assert_eq!(r.message, "'di' is not a number (unknown name: di)");
     assert_eq!(r.transition, 1);
     assert_eq!(r.prompt, circle_prompt("Center of circle"));
-    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    let r = feed(s, &text(2, 0, "Orientation")).unwrap();
     assert_eq!(
-        feed(s, &text(3, 0, "Orientation")).err(),
-        Some(UNSUPPORTED),
-        "Orientation at radius step hands off to host"
+        (r.transition, r.message.as_str(), r.prompt),
+        (
+            1,
+            "Circle: Orientation is chosen at the Radius prompt (pick the center first)",
+            circle_prompt("Center of circle")
+        )
     );
+    feed(s, &text(3, 0, "0,0,0")).unwrap();
+    for typed in ["Orientation", "ori"] {
+        assert_eq!(
+            feed(s, &text(4, 0, typed)).err(),
+            Some(UNSUPPORTED),
+            "{typed} at radius step hands off to host"
+        );
+    }
+    // Hand-off changed nothing: the same request id still completes natively.
+    let done = feed(s, &text(4, 0, "4")).unwrap();
+    assert_eq!(done.transition, 2);
     nc_session_destroy(s);
 }

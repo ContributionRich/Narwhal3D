@@ -206,8 +206,8 @@ for step_text in ("FitPoints", "MeshObj_1", ""):
 check(len(ctx_mesh.geoms()) == 1 and "mesh vertices" in (msg_fm or "").lower(),
       f"Circle FitPoints refuses mesh vertices by name ({msg_fm!r})")
 
-# Orientation: centre (1,2,3), normal toward (1,5,7) -> unit normal (0, 0.6, 0.8), radius 4.
-g_or, msg_or, _c_or = draw("circle", ["Orientation", "1,2,3", "1,5,7", "4"])
+# Orientation: centre (1,2,3), Orientation at Radius prompt, normal toward (1,5,7) -> unit normal (0, 0.6, 0.8), radius 4.
+g_or, msg_or, _c_or = draw("circle", ["1,2,3", "Orientation", "1,5,7", "4"])
 a_or = arc_of(g_or)
 check(a_or is not None and a_or.IsCircle and true_arc(g_or)
       and "not implemented" not in (msg_or or "")

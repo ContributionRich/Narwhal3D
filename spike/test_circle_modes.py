@@ -308,7 +308,9 @@ else:
 
     # 3a. AroundCurve on a curved arc (non-linear curve) + Diameter option + single Undo
     ctx = UndoTrackingCtx()
-    arc_curve = r3.Arc(r3.Plane.WorldXY(), 10.0, math.pi).ToNurbsCurve()
+    arc_curve = r3.NurbsCurve.CreateFromArc(
+        r3.Arc(r3.Point3d(10.0, 0.0, 0.0), r3.Point3d(0.0, 10.0, 0.0), r3.Point3d(-10.0, 0.0, 0.0))
+    )
     ctx.add_geometry(arc_curve, "ArcRail")
     cmd = type(commands.COMMANDS["circle"])()
     cmd.begin(ctx)
@@ -342,7 +344,14 @@ else:
         names2.append(nm)
     cmd2 = type(commands.COMMANDS["circle"])()
     cmd2.begin(ctx2)
-    for line in ["FitPoints"] + names2 + [""]:
+    msg_fp_enter, done_fp_enter = cmd2.feed("FitPoints", ctx2)
+    check(
+        not done_fp_enter
+        and cmd2.steps[0][0] == "Select points to build a circle from:"
+        and "all its control points" in (msg_fp_enter or ""),
+        f"CircleCmd FitPoints uses measured prompt and documents OURS control-point extension ({msg_fp_enter!r})",
+    )
+    for line in names2 + [""]:
         msg2, done2 = cmd2.feed(line, ctx2)
     g2 = ctx2.geoms()[-1] if len(ctx2.geoms()) == len(tilted_pts) + 1 else None
     a2 = arc_of(g2)
@@ -374,11 +383,19 @@ else:
         f"CircleCmd FitPoints accepts typed coordinates ({msg3!r})",
     )
 
-    # 3d. Orientation with Circumference option
+    # 3d. Orientation at the Radius prompt (after picking center) with Circumference option
     ctx4 = UndoTrackingCtx()
     cmd4 = type(commands.COMMANDS["circle"])()
     cmd4.begin(ctx4)
-    for line in ("Orientation", "1,2,3", "1,5,7", f"Circumference={2 * math.pi * 4.0:.12f}"):
+    cmd4.feed("1,2,3", ctx4)
+    msg4_mode, done4_mode = cmd4.feed("Orientation", ctx4)
+    check(
+        not done4_mode
+        and "Orientation mode" in (msg4_mode or "")
+        and cmd4.prompt.startswith("Perpendicular direction"),
+        f"CircleCmd Orientation at Radius prompt advances to Perpendicular direction ({msg4_mode!r})",
+    )
+    for line in ("1,5,7", f"Circumference={2 * math.pi * 4.0:.12f}"):
         msg4, done4 = cmd4.feed(line, ctx4)
     g4 = ctx4.geoms()[0] if len(ctx4.geoms()) == 1 else None
     a4 = arc_of(g4)
@@ -398,7 +415,7 @@ else:
     ctx_sw = UndoTrackingCtx()
     cmd_sw = type(commands.COMMANDS["circle"])()
     cmd_sw.begin(ctx_sw)
-    for line in ("Orientation", "2Point", "0,0,0", "4,0,0"):
+    for line in ("AroundCurve", "2Point", "0,0,0", "4,0,0"):
         msg_sw, done_sw = cmd_sw.feed(line, ctx_sw)
     g_sw = ctx_sw.geoms()[0] if len(ctx_sw.geoms()) == 1 else None
     a_sw = arc_of(g_sw)
@@ -407,13 +424,13 @@ else:
         and a_sw is not None
         and near3((a_sw.Center.X, a_sw.Center.Y, a_sw.Center.Z), (2.0, 0.0, 0.0), 1e-9)
         and abs(a_sw.Radius - 2.0) < 1e-9,
-        f"CircleCmd Orientation -> 2Point mode switch resets stale state ({msg_sw!r})",
+        f"CircleCmd AroundCurve -> 2Point mode switch resets stale state ({msg_sw!r})",
     )
 
     ctx_pk = UndoTrackingCtx()
     cmd_pk = type(commands.COMMANDS["circle"])()
     cmd_pk.begin(ctx_pk)
-    for line in (f"Circumference={2 * math.pi * 3.0:.12f}", "Orientation", "0,0,0", "0,0,5"):
+    for line in ("0,0,0", "Orientation", f"Circumference={2 * math.pi * 3.0:.12f}", "0,0,5"):
         msg_pk, done_pk = cmd_pk.feed(line, ctx_pk)
     g_pk = ctx_pk.geoms()[0] if len(ctx_pk.geoms()) == 1 else None
     a_pk = arc_of(g_pk)
@@ -425,26 +442,32 @@ else:
         f"CircleCmd parked Circumference transfers into Orientation placement ({msg_pk!r})",
     )
 
-    # 3f. _NativeCircleCmd hands off AroundCurve, FitPoints, Orientation on Unsupported
-    native_command = _load("narwhal3d.native_command", "narwhal3d/native_command.py")
-    for mode_name in ("AroundCurve", "FitPoints", "Orientation"):
+    # 3f. _NativeCircleCmd hands off AroundCurve, FitPoints (at center) and Orientation (at radius)
+    # Reuse commands.native_command directly (do NOT reload into a second Unsupported class).
+    native_command = commands.native_command
+    for mode_name, start_prompt, typed_before in (
+        ("AroundCurve", "Center of circle:", []),
+        ("FitPoints", "Center of circle:", []),
+        ("Orientation", "Radius:", ["0,0,0"]),
+    ):
         ctx_ho = UndoTrackingCtx()
         cmd_ho = type(commands.COMMANDS["circle"])()
 
         class _StubNativeSession:
-            def __init__(self):
+            def __init__(self, target_mode):
                 self.closed = False
+                self.target_mode = target_mode
 
-            def feed_text(self, _text):
-                raise native_command.Unsupported(f"host option {mode_name}")
+            def feed(self, kind, text, revision=0, plane=None, unit=None, selection=(), point=(0.0, 0.0, 0.0)):
+                raise native_command.Unsupported(f"host option {self.target_mode}")
 
             def close(self):
                 self.closed = True
 
-        stub = _StubNativeSession()
+        stub = _StubNativeSession(mode_name)
         cmd_ho._native = stub
-        cmd_ho._native_prompt = "Center of circle:"
-        cmd_ho._typed = []
+        cmd_ho._native_prompt = start_prompt
+        cmd_ho._typed = list(typed_before)
         m_ho, d_ho = cmd_ho.feed(mode_name, ctx_ho)
         check(
             stub.closed
@@ -453,9 +476,21 @@ else:
             and f"{mode_name} mode" in (m_ho or ""),
             f"_NativeCircleCmd hands off {mode_name} cleanly on Unsupported ({m_ho!r})",
         )
+        if mode_name == "Orientation":
+            cmd_ho.feed("0,0,5", ctx_ho)
+            m_fin, d_fin = cmd_ho.feed("3", ctx_ho)
+            g_fin = ctx_ho.geoms()[0] if len(ctx_ho.geoms()) == 1 else None
+            a_fin = arc_of(g_fin)
+            check(
+                d_fin
+                and a_fin is not None
+                and near3((a_fin.Center.X, a_fin.Center.Y, a_fin.Center.Z), (0.0, 0.0, 0.0), 1e-9)
+                and abs(a_fin.Radius - 3.0) < 1e-9,
+                f"_NativeCircleCmd Orientation hand-off replays 0,0,0 and builds R3 circle ({m_fin!r})",
+            )
 
-    # 3g. Mode chosen after first point is refused for all three options
-    for mode_name in ("AroundCurve", "FitPoints", "Orientation"):
+    # 3g. Step-order refusals: AroundCurve/FitPoints after center; Orientation before center
+    for mode_name in ("AroundCurve", "FitPoints"):
         ctx_late = UndoTrackingCtx()
         cmd_late = type(commands.COMMANDS["circle"])()
         cmd_late.begin(ctx_late)
@@ -465,6 +500,14 @@ else:
             not d_late and "before the first point" in (m_late or ""),
             f"CircleCmd {mode_name} after first point is refused ({m_late!r})",
         )
+    ctx_early = UndoTrackingCtx()
+    cmd_early = type(commands.COMMANDS["circle"])()
+    cmd_early.begin(ctx_early)
+    m_early, d_early = cmd_early.feed("Orientation", ctx_early)
+    check(
+        not d_early and "Radius prompt" in (m_early or ""),
+        f"CircleCmd Orientation before center is refused ({m_early!r})",
+    )
 
 print(f"\n{checks - len(failures)}/{checks} checks passed")
 if failures:

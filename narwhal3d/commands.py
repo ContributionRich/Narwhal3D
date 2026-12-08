@@ -2630,8 +2630,10 @@ class CircleCmd(_StickySizeMixin, SizeStepMixin, Command):
         opts.Option("AroundCurve", opts.MODE,
                     help="Draw a circle perpendicular to a curve."),
         opts.Option("FitPoints", opts.MODE,
-                    help="Draw a circle by fitting to selected point objects, "
-                         "curve/surface control points, and mesh vertices."),
+                    help="Draw a circle by fitting to selected point objects or "
+                         "curve/surface control points (OURS: selecting a whole curve "
+                         "or surface uses all of its control points; mesh vertices are "
+                         "not supported yet)."),
         opts.Option("Tangent", opts.MODE,
                     help="Draw a circle tangent to curves."),
         opts.Option("Vertical", opts.MODE,
@@ -2640,7 +2642,8 @@ class CircleCmd(_StickySizeMixin, SizeStepMixin, Command):
                     choices=("Radius", "Diameter"), default="Radius",
                     help="Toggle between accepting a radius value and a diameter value."),
         opts.Option("Orientation", opts.MODE,
-                    help="Specify an orientation not on the construction plane."),
+                    help="Specify an orientation not on the construction plane "
+                         "(available at the Radius prompt after picking the center)."),
         opts.Option("Circumference", opts.VALUE, value_kind="number",
                     help="Specify the circle's circumference."),
         opts.Option("Area", opts.VALUE, value_kind="number",
@@ -2722,31 +2725,39 @@ class CircleCmd(_StickySizeMixin, SizeStepMixin, Command):
             self._apply_size_mode()
             return "Circle: AroundCurve mode", False
         if name == "FitPoints":
-            # OURS: select point objects / curve or surface control points (or type
-            # coordinates) and confirm with Enter; mesh vertices are refused by name.
+            # MEASURED (research_all_13 #021): prompt is "Select points to build a circle from:".
+            # OURS: selecting a whole curve or single-face surface uses all of its control
+            # points (in addition to point objects, point clouds, and typed coordinates);
+            # mesh vertices are refused by name.
             if self.args:
                 return "Circle: FitPoints is chosen before the first point", False
             self._reset_circle_modes()
             self._pending_size_value = None
-            self.steps = [("Select points to fit circle:", OBJECTS_MULTI)]
+            self.steps = [("Select points to build a circle from:", OBJECTS_MULTI)]
             self._fit_points = True
-            return "Circle: FitPoints mode", False
+            return ("Circle: FitPoints mode "
+                    "(selecting a whole curve or surface uses all its control points)"), False
         if name == "Orientation":
-            # OURS: Orientation takes (center, normal direction point, radius/diameter),
-            # building a right-handed circle plane whose normal is normal_point - center.
-            if self.args:
-                return "Circle: Orientation is chosen before the first point", False
-            parked = getattr(self, "_pending_size_value", None)
-            if parked is None:
-                parked = getattr(self, "_mode_pending_size_value", None)
-            self._reset_circle_modes()
-            self._pending_size_value = None
-            self._mode_pending_size_value = parked
+            # MEASURED (research_all_13 #021): Orientation belongs at the Radius prompt
+            # (after the center is picked), not before the center.
+            # OURS: center already picked -> Orientation -> Perpendicular direction -> Radius,
+            # building a right-handed circle plane whose normal is direction_point - center.
+            if not self.args:
+                return "Circle: Orientation is chosen at the Radius prompt (pick the center first)", False
+            if (getattr(self, "_points_mode", None)
+                    or getattr(self, "_tangent", False)
+                    or getattr(self, "_around_curve", False)
+                    or getattr(self, "_fit_points", False)
+                    or getattr(self, "_vertical_circle", False)
+                    or len(self.args) != 1):
+                return ("Circle: Orientation is only available at the Radius prompt "
+                        "after picking the center"), False
             self.steps = [
                 ("Center of circle:", POINT),
-                ("Normal direction:", POINT),
+                ("Perpendicular direction:", POINT),
                 ("Radius:", DISTANCE),
             ]
+            self.step_index = 1
             self._orientation_circle = True
             self._size_step_index = 2
             self._apply_size_mode()
@@ -2888,6 +2899,7 @@ class CircleCmd(_StickySizeMixin, SizeStepMixin, Command):
     def _extract_fit_points(self, items, ctx):
         """Resolve FitPoints items (object names or typed coordinates) into 3D points.
 
+        OURS: selecting a whole curve or single-face surface uses all of its control points.
         Returns a list of ``(x, y, z)`` tuples, or an explicit refusal string.
         Mesh vertices are explicitly refused by name.
         """
@@ -8110,9 +8122,9 @@ class _NativeCircleCmd(_NativeEffectCommand, CircleCmd):
     CPlane runs in native/command_core and its CREATE_CIRCLE effect in native/document_adapter
     (rhino3dm's own Circle/ToNurbsCurve/PlaneToPlane/Transform/Add: the exact rational circle
     `bridge.make_circle` stores, byte for byte). Deformable, 2Point, 3Point, AroundCurve,
-    FitPoints, Tangent, Vertical, Orientation and the radius-equivalent size options are refused
-    natively; the circle is then handed to the Python `CircleCmd` below (replaying the lines
-    typed so far), never approximated.
+    FitPoints, Tangent, Vertical, Orientation (at the Radius prompt) and the radius-equivalent
+    size options are refused natively; the circle is then handed to the Python `CircleCmd` below
+    (replaying the lines typed so far), never approximated.
     Host glue: the sticky `Radius <r>` default is `_StickySizeMixin` state Python shares with
     Sphere/Cylinder/Cone, so the host shows it and feeds it as typed text on Enter (as Scale's
     factor). Not projected in the native mode yet: the rubber-band preview -- none shows.
