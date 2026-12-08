@@ -627,7 +627,7 @@ def _inspect(layout_was_ready):
 
     mode_slot = has_mode_slot(caption_rows)
     check("viewport title menu exposes all implemented display modes",
-          mode_slot and implemented_modes == ("Wireframe", "Shaded", "Rendered"),
+          mode_slot and implemented_modes == ("Wireframe", "Shaded", "Rendered", "Ghosted"),
           ", ".join(implemented_modes))
 
     active_view = ui.active_pane_area()

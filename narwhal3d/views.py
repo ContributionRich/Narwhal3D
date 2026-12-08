@@ -872,24 +872,17 @@ def hit_osnap_panel_row(x, y, boxes):
 # shaded mode", "Rendered Shades the viewport with a simulation of the rendered view",
 # "Ghosted ... translucent", "X-Ray"; SetDisplayMode shortcuts "Ctrl (CMD) + Alt + G
 # Ghosted, R Rendered, S Shaded, W Wireframe, X XRay"; options "Viewport Active / All".
-# All five shortcut modes are implemented; the other built-ins (Technical, Artistic,
-# Pen, Monochrome, ...) are not listed in DISPLAY_MODES and remain refused by name.
+# Wireframe, Shaded, Rendered, and Ghosted (`OURS (#65)` SOLID_GHOSTED) are implemented
+# in Rust (`native/pure_core/src/display_modes.rs`). X-Ray and other built-in reference
+# modes (Technical, Artistic, Pen, Arctic, Raytraced, Monochrome) are recognized and
+# refused by name as "not implemented yet".
 
 #: (name, Ctrl+Alt shortcut letter, implemented, Blender shading type)
-DISPLAY_MODES = (
-    ("Wireframe", "W", True, "WIREFRAME"),
-    ("Shaded", "S", True, "SOLID"),
-    # OURS, MEASURED: Blender's MATERIAL preview put a dark studio backdrop behind
-    # every viewport and drew an unmaterialled cylinder near-black -- not the reference CAD application's
-    # Rendered, which keeps the viewport background. "SOLID_LIT" is Solid shading with
-    # studio light, shadows, specular and cavity: lit and shadowed, background intact.
-    ("Rendered", "R", True, "SOLID_LIT"),
-    # OURS (#65): Semi-transparent SOLID shading (show_xray=True, xray_alpha=0.5)
-    # with boundary/crease edges visible; picking and selection stay on real geometry.
-    ("Ghosted", "G", True, "SOLID_GHOSTED"),
-    # OURS (#65): Translucent SOLID shading (show_xray=True, xray_alpha=0.35) so
-    # hidden boundary/crease edges read clearly through shaded surfaces.
-    ("X-Ray", "X", True, "SOLID_XRAY"),
+#: Derived directly from Rust `native_display_modes.catalog()` so menus and
+#: commands cannot drift from the native policy table.
+DISPLAY_MODES = tuple(
+    (policy.name, policy.shortcut, policy.implemented, policy.shading)
+    for policy in native_display_modes.catalog()
 )
 #: the caption-menu placeholder the reference CAD application fills with its display-mode list (MEASURED in the
 #: resource tree: the row's label is literally this string)

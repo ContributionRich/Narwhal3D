@@ -5,9 +5,10 @@ Viewport: Active Sets the display mode for only the active viewport. All Sets th
 mode for all viewports. Mode Lists all of the current display modes in the model."
 Shortcuts "Ctrl (CMD) + Alt + G Ghosted, R Rendered, S Shaded, W Wireframe, X XRay".
 
-Wireframe, Shaded, Rendered, Ghosted, and X-Ray are implemented via the Rust
-display-mode policy (`native/pure_core/src/display_modes.rs`). Any unbuilt mode
-(such as Monochrome) is refused by name.
+Wireframe, Shaded, Rendered, and Ghosted are implemented via the Rust
+display-mode policy (`native/pure_core/src/display_modes.rs`). X-Ray and other
+unbuilt reference modes (such as Monochrome, Technical, Artistic, Pen, Arctic,
+and Raytraced) are recognized and refused by name ("not implemented yet").
 The viewport work happens in `ui.set_display_mode`, reached through `mode_setter`
 (set by the app); headless there are no viewports and the command says so.
 """

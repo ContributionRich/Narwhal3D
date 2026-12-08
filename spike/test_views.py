@@ -529,7 +529,7 @@ def _():
     ], shape
     modes = tuple(name for name, _key, implemented, _shading in views.DISPLAY_MODES
                   if implemented)
-    assert modes == ("Wireframe", "Shaded", "Rendered", "Ghosted", "X-Ray"), modes
+    assert modes == ("Wireframe", "Shaded", "Rendered", "Ghosted"), modes
     routed = {row[1]: views.caption_action((), row[1]) for row in _CAP if row[0] == "item"}
     assert {k: v for k, v in routed.items() if v} == {
         "Maximize": views.ACTION_MAXIMIZE, "Set CPlane": "CPlane", "Grid Options...": "Grid"}

@@ -2,9 +2,11 @@
 //!
 //! Deterministic viewport display-mode policy and lookup for `SetDisplayMode`.
 //!
-//! Owns the canonical display-mode catalog (`Wireframe`, `Shaded`, `Rendered`,
-//! `Ghosted`, `X-Ray`), shading/overlay parameters, case-insensitive lookup,
-//! shortcut resolution, and Blender viewport shading readback classification.
+//! Owns the canonical shortcut display-mode catalog (`Wireframe`, `Shaded`,
+//! `Rendered`, `Ghosted`, `X-Ray`), unbuilt reference display-mode names
+//! (`Technical`, `Artistic`, `Pen`, `Arctic`, `Raytraced`, `Monochrome`),
+//! shading/overlay parameters, case-insensitive lookup, shortcut resolution,
+//! and Blender viewport shading readback classification.
 
 use crate::{checked_slice, raw_span_is_valid};
 use std::mem::size_of;
@@ -12,22 +14,36 @@ use std::ptr;
 
 const MAX_INPUT: usize = 4096;
 
-/// Number of canonical viewport display modes in the catalog.
+/// Number of canonical shortcut viewport display modes in the catalog.
 pub const DISPLAY_MODE_COUNT: usize = 5;
 
-/// Canonical display-mode IDs (stable catalog order).
+/// Number of additional recognized but unbuilt reference display modes.
+pub const UNBUILT_MODE_COUNT: usize = 6;
+
+/// Total number of recognized display mode IDs (`0..TOTAL_MODE_COUNT`).
+pub const TOTAL_MODE_COUNT: usize = DISPLAY_MODE_COUNT + UNBUILT_MODE_COUNT;
+
+/// Canonical shortcut display-mode IDs (stable catalog order).
 pub const DISPLAY_MODE_WIREFRAME: u32 = 0;
 pub const DISPLAY_MODE_SHADED: u32 = 1;
 pub const DISPLAY_MODE_RENDERED: u32 = 2;
 pub const DISPLAY_MODE_GHOSTED: u32 = 3;
 pub const DISPLAY_MODE_XRAY: u32 = 4;
 
+/// Additional recognized unbuilt reference display-mode IDs (no Ctrl+Alt shortcut).
+pub const DISPLAY_MODE_TECHNICAL: u32 = 5;
+pub const DISPLAY_MODE_ARTISTIC: u32 = 6;
+pub const DISPLAY_MODE_PEN: u32 = 7;
+pub const DISPLAY_MODE_ARCTIC: u32 = 8;
+pub const DISPLAY_MODE_RAYTRACED: u32 = 9;
+pub const DISPLAY_MODE_MONOCHROME: u32 = 10;
+
 /// Host shading-mode tags returned in `DisplayModePolicy::shading_kind`.
 pub const SHADING_WIREFRAME: u32 = 0;
 pub const SHADING_SOLID: u32 = 1;
 pub const SHADING_SOLID_LIT: u32 = 2;
 pub const SHADING_SOLID_GHOSTED: u32 = 3;
-pub const SHADING_SOLID_XRAY: u32 = 4;
+pub const SHADING_NONE: u32 = 4;
 
 /// C ABI return codes.
 pub const DISPLAY_MODE_OK: i32 = 0;
@@ -41,16 +57,7 @@ pub const DISPLAY_MODE_ERR_INVALID: i32 = -1;
 /// surfaces remain legible while revealing interior geometry and edges.
 pub const GHOSTED_XRAY_ALPHA: f64 = 0.5;
 
-/// OURS (#65): Lower solid shading alpha for `X-Ray` mode so hidden edges and
-/// back faces read clearly through shaded surfaces.
-pub const XRAY_ALPHA: f64 = 0.35;
-
-/// OURS (#65): Midpoint between `XRAY_ALPHA` (0.35) and `GHOSTED_XRAY_ALPHA`
-/// (0.5) used to classify Blender `SOLID` + `show_xray=True` viewports back to
-/// `X-Ray` vs `Ghosted`.
-pub const XRAY_ALPHA_MIDPOINT: f64 = 0.425;
-
-/// C ABI viewport shading policy for one canonical display mode.
+/// C ABI viewport shading policy for one recognized display mode.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DisplayModePolicy {
@@ -70,11 +77,38 @@ pub struct DisplayModePolicy {
 const CANONICAL_KEYS: [&str; DISPLAY_MODE_COUNT] =
     ["wireframe", "shaded", "rendered", "ghosted", "xray"];
 
-/// Canonical display-mode policies in menu/command order.
+const UNBUILT_KEYS: [&str; UNBUILT_MODE_COUNT] = [
+    "technical",
+    "artistic",
+    "pen",
+    "arctic",
+    "raytraced",
+    "monochrome",
+];
+
+const fn unbuilt_policy(mode_id: u32, shortcut_ascii: u8) -> DisplayModePolicy {
+    DisplayModePolicy {
+        mode_id,
+        shading_kind: SHADING_NONE,
+        shortcut_ascii,
+        implemented: 0,
+        show_xray: 0,
+        show_wireframes: 0,
+        lit: 0,
+        _pad: [0; 3],
+        xray_alpha: 1.0,
+        wireframe_threshold: 0.0,
+        wireframe_opacity: 1.0,
+    }
+}
+
+/// Canonical shortcut display-mode policies in menu/command order.
 ///
 /// `Wireframe`, `Shaded`, and `Rendered` preserve existing viewport behavior.
-/// `Ghosted` and `X-Ray` use `OURS:` alpha and edge-overlay settings in
-/// Blender `SOLID` shading so picking/selection on real geometry is unaffected.
+/// `Ghosted` uses `OURS (#65)` semi-transparent Blender `SOLID` shading so
+/// picking/selection on real geometry is unaffected.
+/// `X-Ray` stays explicitly unimplemented (`implemented = 0`) until opaque
+/// shading with curves/points/isocurves drawn through surfaces is built.
 pub const POLICIES: [DisplayModePolicy; DISPLAY_MODE_COUNT] = [
     DisplayModePolicy {
         mode_id: DISPLAY_MODE_WIREFRAME,
@@ -130,26 +164,32 @@ pub const POLICIES: [DisplayModePolicy; DISPLAY_MODE_COUNT] = [
         wireframe_threshold: 0.0,
         wireframe_opacity: 1.0,
     },
-    // OURS (#65): X-Ray uses SOLID shading with show_xray=true, alpha=0.35,
-    // and boundary/crease wireframe edges visible through surfaces.
-    DisplayModePolicy {
-        mode_id: DISPLAY_MODE_XRAY,
-        shading_kind: SHADING_SOLID_XRAY,
-        shortcut_ascii: b'X',
-        implemented: 1,
-        show_xray: 1,
-        show_wireframes: 1,
-        lit: 0,
-        _pad: [0; 3],
-        xray_alpha: XRAY_ALPHA,
-        wireframe_threshold: 0.0,
-        wireframe_opacity: 1.0,
-    },
+    // X-Ray in the reference CAD application is opaque shading with curves,
+    // points, and isocurves visible through surfaces; keep refused until built.
+    unbuilt_policy(DISPLAY_MODE_XRAY, b'X'),
 ];
 
-/// Return the policy for a canonical `mode_id`, if in range.
+/// Recognized reference display modes without Ctrl+Alt shortcuts; all refused
+/// by name as "not implemented yet".
+pub const UNBUILT_REFERENCE_POLICIES: [DisplayModePolicy; UNBUILT_MODE_COUNT] = [
+    unbuilt_policy(DISPLAY_MODE_TECHNICAL, 0),
+    unbuilt_policy(DISPLAY_MODE_ARTISTIC, 0),
+    unbuilt_policy(DISPLAY_MODE_PEN, 0),
+    unbuilt_policy(DISPLAY_MODE_ARCTIC, 0),
+    unbuilt_policy(DISPLAY_MODE_RAYTRACED, 0),
+    unbuilt_policy(DISPLAY_MODE_MONOCHROME, 0),
+];
+
+/// Return the policy for any recognized `mode_id`, if in range.
 pub fn policy_by_id(mode_id: u32) -> Option<DisplayModePolicy> {
-    POLICIES.get(mode_id as usize).copied()
+    let idx = mode_id as usize;
+    if idx < DISPLAY_MODE_COUNT {
+        Some(POLICIES[idx])
+    } else if idx < TOTAL_MODE_COUNT {
+        Some(UNBUILT_REFERENCE_POLICIES[idx - DISPLAY_MODE_COUNT])
+    } else {
+        None
+    }
 }
 
 /// Result of resolving a user-typed display mode string.
@@ -162,7 +202,9 @@ pub enum LookupResult {
 }
 
 /// Resolve a display mode name (case-insensitive, `_`/`-` macro prefixes and
-/// hyphens stripped, exact match preferred over unique prefix match).
+/// hyphens stripped). Exact matches win; shortcut catalog prefixes take
+/// precedence over unbuilt non-shortcut modes so single-letter prefixes like
+/// `r` continue to resolve unambiguously to `Rendered`.
 pub fn lookup_mode(text: &str) -> LookupResult {
     let trimmed = text.trim().trim_start_matches(['_', '-']);
     let normalized: String = trimmed
@@ -178,6 +220,11 @@ pub fn lookup_mode(text: &str) -> LookupResult {
             return LookupResult::Found(POLICIES[idx]);
         }
     }
+    for (idx, key) in UNBUILT_KEYS.iter().enumerate() {
+        if *key == normalized {
+            return LookupResult::Found(UNBUILT_REFERENCE_POLICIES[idx]);
+        }
+    }
     let mut mask: u32 = 0;
     let mut last_idx: usize = 0;
     for (idx, key) in CANONICAL_KEYS.iter().enumerate() {
@@ -187,9 +234,22 @@ pub fn lookup_mode(text: &str) -> LookupResult {
         }
     }
     match mask.count_ones() {
+        1 => return LookupResult::Found(POLICIES[last_idx]),
+        n if n > 1 => return LookupResult::Ambiguous(mask),
+        _ => {}
+    }
+    let mut unbuilt_mask: u32 = 0;
+    let mut last_unbuilt: usize = 0;
+    for (idx, key) in UNBUILT_KEYS.iter().enumerate() {
+        if key.starts_with(normalized.as_str()) {
+            unbuilt_mask |= 1u32 << (DISPLAY_MODE_COUNT + idx);
+            last_unbuilt = idx;
+        }
+    }
+    match unbuilt_mask.count_ones() {
         0 => LookupResult::Unknown,
-        1 => LookupResult::Found(POLICIES[last_idx]),
-        _ => LookupResult::Ambiguous(mask),
+        1 => LookupResult::Found(UNBUILT_REFERENCE_POLICIES[last_unbuilt]),
+        _ => LookupResult::Ambiguous(unbuilt_mask),
     }
 }
 
@@ -200,7 +260,7 @@ pub fn policy_by_shortcut(shortcut: u8) -> Option<DisplayModePolicy> {
 }
 
 /// Classify a Blender viewport's live shading state back to a canonical mode ID.
-pub fn mode_from_shading(shading_type: &str, lit: bool, show_xray: bool, xray_alpha: f64) -> u32 {
+pub fn mode_from_shading(shading_type: &str, lit: bool, show_xray: bool, _xray_alpha: f64) -> u32 {
     if shading_type == "WIREFRAME" {
         return DISPLAY_MODE_WIREFRAME;
     }
@@ -208,9 +268,6 @@ pub fn mode_from_shading(shading_type: &str, lit: bool, show_xray: bool, xray_al
         return DISPLAY_MODE_RENDERED;
     }
     if show_xray {
-        if xray_alpha <= XRAY_ALPHA_MIDPOINT {
-            return DISPLAY_MODE_XRAY;
-        }
         return DISPLAY_MODE_GHOSTED;
     }
     DISPLAY_MODE_SHADED
@@ -233,7 +290,7 @@ fn ranges_overlap(a: Option<(usize, usize)>, b: Option<(usize, usize)>) -> bool 
     }
 }
 
-/// Return the number of canonical display modes in the catalog.
+/// Return the number of canonical shortcut display modes in the catalog.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub extern "C" fn narwhal_pure_core_display_mode_count() -> u32 {
     DISPLAY_MODE_COUNT as u32
@@ -261,7 +318,7 @@ pub unsafe extern "C" fn narwhal_pure_core_display_mode_policy(
     DISPLAY_MODE_OK
 }
 
-/// Two-pass catalog copy of all canonical display-mode policies.
+/// Two-pass catalog copy of all canonical shortcut display-mode policies.
 ///
 /// Always writes `DISPLAY_MODE_COUNT` to `out_written`. If `capacity < DISPLAY_MODE_COUNT`,
 /// returns `DISPLAY_MODE_ERR_SHORT` (4) without writing to `out_policies`.
@@ -419,7 +476,7 @@ mod tests {
     use std::mem::MaybeUninit;
 
     #[test]
-    fn catalog_defines_all_five_modes_with_expected_policies() {
+    fn catalog_defines_four_implemented_modes_and_unbuilt_xray() {
         assert_eq!(narwhal_pure_core_display_mode_count(), 5);
 
         let wf = policy_by_id(DISPLAY_MODE_WIREFRAME).unwrap();
@@ -433,6 +490,7 @@ mod tests {
         let sh = policy_by_id(DISPLAY_MODE_SHADED).unwrap();
         assert_eq!(sh.shading_kind, SHADING_SOLID);
         assert_eq!(sh.shortcut_ascii, b'S');
+        assert_eq!(sh.implemented, 1);
         assert_eq!(sh.show_xray, 0);
         assert_eq!(sh.show_wireframes, 1);
         assert_eq!(sh.wireframe_threshold, 0.0);
@@ -440,6 +498,7 @@ mod tests {
         let rd = policy_by_id(DISPLAY_MODE_RENDERED).unwrap();
         assert_eq!(rd.shading_kind, SHADING_SOLID_LIT);
         assert_eq!(rd.shortcut_ascii, b'R');
+        assert_eq!(rd.implemented, 1);
         assert_eq!(rd.lit, 1);
         assert_eq!(rd.show_xray, 0);
         assert_eq!(rd.show_wireframes, 0);
@@ -454,19 +513,20 @@ mod tests {
         assert_eq!(gh.wireframe_threshold, 0.0);
 
         let xr = policy_by_id(DISPLAY_MODE_XRAY).unwrap();
-        assert_eq!(xr.shading_kind, SHADING_SOLID_XRAY);
+        assert_eq!(xr.shading_kind, SHADING_NONE);
         assert_eq!(xr.shortcut_ascii, b'X');
-        assert_eq!(xr.implemented, 1);
-        assert_eq!(xr.show_xray, 1);
-        assert_eq!(xr.show_wireframes, 1);
-        assert_eq!(xr.xray_alpha, XRAY_ALPHA);
-        assert_eq!(xr.wireframe_threshold, 0.0);
+        assert_eq!(xr.implemented, 0);
+
+        let mono = policy_by_id(DISPLAY_MODE_MONOCHROME).unwrap();
+        assert_eq!(mono.shading_kind, SHADING_NONE);
+        assert_eq!(mono.shortcut_ascii, 0);
+        assert_eq!(mono.implemented, 0);
 
         assert!(policy_by_id(99).is_none());
     }
 
     #[test]
-    fn lookup_handles_exact_prefix_macro_syntax_and_unknowns() {
+    fn lookup_handles_exact_prefix_macro_unbuilt_and_unknowns() {
         assert_eq!(
             lookup_mode("Ghosted"),
             LookupResult::Found(POLICIES[DISPLAY_MODE_GHOSTED as usize])
@@ -491,13 +551,37 @@ mod tests {
             lookup_mode("sh"),
             LookupResult::Found(POLICIES[DISPLAY_MODE_SHADED as usize])
         );
-        assert_eq!(lookup_mode("Monochrome"), LookupResult::Unknown);
+        // Single-letter 'r' must stay unambiguous for Rendered despite Raytraced.
+        assert_eq!(
+            lookup_mode("r"),
+            LookupResult::Found(POLICIES[DISPLAY_MODE_RENDERED as usize])
+        );
+        // Real unbuilt reference modes resolve with implemented == 0.
+        assert_eq!(
+            lookup_mode("Monochrome"),
+            LookupResult::Found(policy_by_id(DISPLAY_MODE_MONOCHROME).unwrap())
+        );
+        assert_eq!(
+            lookup_mode("_mono"),
+            LookupResult::Found(policy_by_id(DISPLAY_MODE_MONOCHROME).unwrap())
+        );
+        assert_eq!(
+            lookup_mode("Raytraced"),
+            LookupResult::Found(policy_by_id(DISPLAY_MODE_RAYTRACED).unwrap())
+        );
+        assert_eq!(
+            lookup_mode("ar"),
+            LookupResult::Ambiguous(
+                (1u32 << DISPLAY_MODE_ARTISTIC) | (1u32 << DISPLAY_MODE_ARCTIC)
+            )
+        );
+        assert_eq!(lookup_mode("NotARealMode"), LookupResult::Unknown);
         assert_eq!(lookup_mode("   "), LookupResult::Empty);
         assert_eq!(lookup_mode("_-"), LookupResult::Empty);
     }
 
     #[test]
-    fn shading_readback_distinguishes_all_five_modes() {
+    fn shading_readback_distinguishes_all_implemented_modes() {
         assert_eq!(
             mode_from_shading("WIREFRAME", false, false, 1.0),
             DISPLAY_MODE_WIREFRAME
@@ -519,15 +603,7 @@ mod tests {
             DISPLAY_MODE_GHOSTED
         );
         assert_eq!(
-            mode_from_shading("SOLID", false, true, XRAY_ALPHA),
-            DISPLAY_MODE_XRAY
-        );
-        assert_eq!(
-            mode_from_shading("SOLID", false, true, XRAY_ALPHA_MIDPOINT),
-            DISPLAY_MODE_XRAY
-        );
-        assert_eq!(
-            mode_from_shading("SOLID", false, true, XRAY_ALPHA_MIDPOINT + 0.001),
+            mode_from_shading("SOLID", false, true, 0.35),
             DISPLAY_MODE_GHOSTED
         );
     }

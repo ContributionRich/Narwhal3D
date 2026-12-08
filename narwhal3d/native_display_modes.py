@@ -23,8 +23,21 @@ _ERR_UNKNOWN = 2
 _ERR_AMBIGUOUS = 3
 _ERR_SHORT = 4
 
-_MODE_NAMES = ("Wireframe", "Shaded", "Rendered", "Ghosted", "X-Ray")
-_SHADING_NAMES = ("WIREFRAME", "SOLID", "SOLID_LIT", "SOLID_GHOSTED", "SOLID_XRAY")
+_CATALOG_COUNT = 5
+_MODE_NAMES = (
+    "Wireframe",
+    "Shaded",
+    "Rendered",
+    "Ghosted",
+    "X-Ray",
+    "Technical",
+    "Artistic",
+    "Pen",
+    "Arctic",
+    "Raytraced",
+    "Monochrome",
+)
+_SHADING_NAMES = ("WIREFRAME", "SOLID", "SOLID_LIT", "SOLID_GHOSTED", None)
 _SENTINEL_U32 = 0xA5A55A5A
 _SENTINEL_SIZE = 0xDEAD_BEEF
 
@@ -61,7 +74,7 @@ class DisplayModePolicy:
     name: str
     shortcut: str
     implemented: bool
-    shading: str
+    shading: str | None
     show_xray: bool
     xray_alpha: float
     show_wireframes: bool
@@ -193,7 +206,7 @@ def _decode_policy(raw: _CDisplayModePolicy) -> DisplayModePolicy:
             or raw.lit not in (0, 1)
             or tuple(raw._pad) != (0, 0, 0)):
         raise NativeDisplayModesError("invalid native display-mode flags")
-    if not (65 <= raw.shortcut_ascii <= 90):
+    if raw.shortcut_ascii != 0 and not (65 <= raw.shortcut_ascii <= 90):
         raise NativeDisplayModesError(
             f"invalid native shortcut ASCII: {raw.shortcut_ascii}"
         )
@@ -209,7 +222,7 @@ def _decode_policy(raw: _CDisplayModePolicy) -> DisplayModePolicy:
     return DisplayModePolicy(
         mode_id=int(raw.mode_id),
         name=_MODE_NAMES[raw.mode_id],
-        shortcut=chr(raw.shortcut_ascii),
+        shortcut="" if raw.shortcut_ascii == 0 else chr(raw.shortcut_ascii),
         implemented=bool(raw.implemented),
         shading=_SHADING_NAMES[raw.shading_kind],
         show_xray=bool(raw.show_xray),
@@ -227,19 +240,22 @@ def catalog() -> tuple[DisplayModePolicy, ...]:
     _, _, _, catalog_fn, _, _, _ = _binding()
     written = ctypes.c_size_t(_SENTINEL_SIZE)
     rc = catalog_fn(None, 0, ctypes.byref(written))
-    if rc != _ERR_SHORT or written.value != len(_MODE_NAMES):
+    if rc != _ERR_SHORT or written.value != _CATALOG_COUNT:
         raise NativeDisplayModesError(
             f"unexpected native catalog size reply: rc={rc}, count={written.value}"
         )
     buf = (_CDisplayModePolicy * written.value)()
     written2 = ctypes.c_size_t(_SENTINEL_SIZE)
     rc2 = catalog_fn(buf, len(buf), ctypes.byref(written2))
-    if rc2 != _OK or written2.value != len(_MODE_NAMES):
+    if rc2 != _OK or written2.value != _CATALOG_COUNT:
         raise NativeDisplayModesError(
             f"unexpected native catalog fill reply: rc={rc2}, count={written2.value}"
         )
     _native_calls += 1
-    return tuple(_decode_policy(buf[i]) for i in range(written2.value))
+    policies = tuple(_decode_policy(buf[i]) for i in range(written2.value))
+    if any(not p.shortcut for p in policies):
+        raise NativeDisplayModesError("catalog display mode missing shortcut")
+    return policies
 
 
 def policy_by_id(mode_id: int) -> DisplayModePolicy | None:
@@ -341,7 +357,7 @@ def from_shading(
         ctypes.c_double(alpha),
         ctypes.byref(out_id),
     )
-    if rc != _OK or out_id.value >= len(_MODE_NAMES):
+    if rc != _OK or out_id.value >= _CATALOG_COUNT:
         raise NativeDisplayModesError(
             f"native shading classification failed: rc={rc}, mode_id={out_id.value}"
         )

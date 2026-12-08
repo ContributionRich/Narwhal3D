@@ -12998,8 +12998,8 @@ def set_display_mode(area, name):
       duplicate shadow pass is deliberately off:  measured 232 ms/frame on 0070.3dm.
     * Ghosted -> SOLID with `show_xray=True`, `xray_alpha=0.5`, and boundary/crease edges
       visible (`OURS (#65)`). Picking and selection remain on the real document geometry.
-    * X-Ray -> SOLID with `show_xray=True`, `xray_alpha=0.35`, and boundary/crease edges
-      visible through shaded surfaces (`OURS (#65)`).
+    * X-Ray -> recognized and explicitly refused as "not implemented yet" until opaque
+      shading with curves, points, and isocurves drawn through surfaces is built.
     """
     policy, err = views.display_mode_policy(name)
     if policy is None:
@@ -13019,9 +13019,9 @@ def set_display_mode(area, name):
     #  matter: sub-object picking (Ctrl+Shift) needs them visible.
     # * Rendered: WHITE background, NO grid or axes, a white object, no edges, soft
     #  shading (faces 226/200/253 grey).
-    # * Ghosted / X-Ray: semi-transparent SOLID shading with boundary/crease edges visible.
+    # * Ghosted: semi-transparent SOLID shading with boundary/crease edges visible.
     # Patched Blender's CAD mesh flag reserves factor 1 to hide manifold display tessellation.
-    # Shaded/Ghosted/X-Ray use threshold 0 for useful boundaries/creases only; Wireframe uses 1
+    # Shaded/Ghosted use threshold 0 for useful boundaries/creases only; Wireframe uses 1
     # so actual mesh objects retain all polygon topology. `the rendered boundary-wire checks` gates both.
     ov.wireframe_threshold = policy.wireframe_threshold
     # Blender's own (infinite) grid stays off in every mode: ours draws instead, and
@@ -19402,8 +19402,8 @@ def _picture_tris(ob):
 
 
 def rendered_picture_objects(space):
-    """Pictures painted unlit in Shaded/Rendered; none in Wireframe."""
-    if display_mode_of_space(space) not in ("Shaded", "Rendered"):
+    """Pictures painted unlit in Shaded/Rendered/Ghosted; none in Wireframe."""
+    if display_mode_of_space(space) not in ("Shaded", "Rendered", "Ghosted"):
         return []
     return [ob for ob in bpy.data.objects
             if ob.get("narwhal_picture") and ob.type == "MESH" and ob.visible_get()]
