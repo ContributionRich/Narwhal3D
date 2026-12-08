@@ -296,6 +296,13 @@ class Command:
                 return value
         return None
 
+    def permits_ortho(self):
+        """False when Ortho must not restrict the CURRENT pick (`ui.apply_ortho`).
+
+        RhinoCommon's `GetPoint.PermitOrthoSnap`: "Controls availability of ortho snap.
+        Default is true." A command whose pick is meaningless on an ortho line says so."""
+        return True
+
     def axis_constraint(self, plane, resolve=None):
         """``(origin, direction)`` to constrain a click to, or None for the CPlane.
 
@@ -3397,6 +3404,20 @@ class _LengthWidthMixin:
     def _current_label(self):
         return self.steps[self.step_index][0] if self.step_index < len(self.steps) else None
 
+    def permits_ortho(self):
+        """No Ortho for the other corner of the base: on an ortho line from the first corner
+        it makes a zero-area base. OURS, as `RectangleCmd.permits_ortho` (report #152)."""
+        return self._current_label() != self.OTHER_PROMPT
+
+    def _zero_area(self, c1, c2, plane):
+        """A refusal naming a base with no area (corners level along a CPlane axis), or None."""
+        u1, v1, _w1 = plane.from_world(c1)
+        u2, v2, _w2 = plane.from_world(c2)
+        if abs(u1 - u2) < 1e-9 or abs(v1 - v2) < 1e-9:
+            return (f"{self.name}: the two corners must differ in both directions -- "
+                    "that rectangle would have no area")
+        return None
+
     def _typed_length(self):
         """The SIGNED length typed at the other-corner prompt, or None (a picked corner)."""
         if len(self.args) < 2:
@@ -3505,6 +3526,9 @@ class BoxCmd(_LengthWidthMixin, HeightAxisMixin, Command):
         c1, c2, h = self.args[0], self._corner2(self._active_cplane(ctx)), self.args[-1]
         if h <= 0:
             return "Height must be positive", True
+        flat = self._zero_area(c1, c2, self._active_cplane(ctx))
+        if flat is not None:
+            return flat, True
         geom = bridge.make_box(c1, c2, h, self._active_cplane(ctx))
         _, display_name = ctx.add_geometry(geom, "Box")
         return f"Created {display_name}", True
@@ -3834,6 +3858,8 @@ class RectangleCmd(_VerticalRectMixin, Command):
         return f"Rectangle: the {name} option is not implemented yet", False
 
     ROUNDED_PROMPT = "Radius or point for rounded corner to pass through:"
+    ZERO_AREA = ("Rectangle: {what} must differ in both directions -- "
+                 "that rectangle would have no area")
 
     def __init__(self):
         super().__init__()
@@ -3870,6 +3896,16 @@ class RectangleCmd(_VerticalRectMixin, Command):
         if self.step_index < len(self.steps):
             return self.steps[self.step_index][0]
         return None
+
+    def permits_ortho(self):
+        """No Ortho for the OPPOSITE corner (default and Center modes). OURS (report #152):
+        Ortho holds a pick to "multiples of a specified angle from the last point created"
+        (commands/ortho.htm), and Shift toggles it; the opposite corner at 0 or 90 degrees
+        from the first corner is a zero-area rectangle, so Shift turned it into a line.
+        3Point's second corner is an EDGE direction, and keeps Ortho."""
+        if self.mode == "3Point" or getattr(self, "_vertical_rect", False):
+            return True
+        return self._current_label() not in (self.OTHER_PROMPT, "Corner:")
 
     def _typed_length(self):
         """The SIGNED length typed at "Other corner or length", or None (a click)."""
@@ -4006,8 +4042,8 @@ class RectangleCmd(_VerticalRectMixin, Command):
             centre, corner = self.args[:2]
             cu, cv, _wc = p.from_world(centre)
             ku, kv, _wk = p.from_world(corner)
-            if abs(ku - cu) < 1e-9 and abs(kv - cv) < 1e-9:
-                return "Rectangle: the centre and the corner must differ in the plane"
+            if abs(ku - cu) < 1e-9 or abs(kv - cv) < 1e-9:
+                return self.ZERO_AREA.format(what="the centre and the corner")
             opposite = tuple(2 * centre[i] - corner[i] for i in range(3))
             return bridge.make_rectangle(corner, opposite, p)
         if self.mode == "3Point":
@@ -4018,8 +4054,8 @@ class RectangleCmd(_VerticalRectMixin, Command):
         c1, c2 = self.args[0], self._opposite_corner(p)
         u1, v1, _w1 = p.from_world(c1)
         u2, v2, _w2 = p.from_world(c2)
-        if abs(u1 - u2) < 1e-9 and abs(v1 - v2) < 1e-9:
-            return "Rectangle: the two corners must differ"
+        if abs(u1 - u2) < 1e-9 or abs(v1 - v2) < 1e-9:
+            return self.ZERO_AREA.format(what="the two corners")
         return bridge.make_rectangle(c1, c2, p)
 
     def execute(self, ctx: NarwhalContext):
@@ -4051,9 +4087,8 @@ class RectangleCmd(_VerticalRectMixin, Command):
             centre, corner = self.args
             cu, cv, _wc = p.from_world(centre)
             ku, kv, _wk = p.from_world(corner)
-            if abs(ku - cu) < 1e-9 and abs(kv - cv) < 1e-9:
-                return ("Rectangle: the centre and the corner must differ in "
-                        "the plane", True)
+            if abs(ku - cu) < 1e-9 or abs(kv - cv) < 1e-9:
+                return self.ZERO_AREA.format(what="the centre and the corner"), True
             opposite = (2 * centre[0] - corner[0],
                         2 * centre[1] - corner[1],
                         2 * centre[2] - corner[2])
@@ -4075,12 +4110,12 @@ class RectangleCmd(_VerticalRectMixin, Command):
             # Default: two OPPOSITE corners (the behaviour), or corner 1 +
             # a typed length and width.
             c1, c2 = self.args[0], self._opposite_corner(p)
-            # The two corners must differ in at least one CPlane axis, otherwise
-            # the rectangle has zero area and there is nothing to build.
+            # The two corners must differ along BOTH CPlane axes, otherwise the
+            # rectangle has zero area: a line, never built silently (report #152).
             u1, v1, _w1 = p.from_world(c1)
             u2, v2, _w2 = p.from_world(c2)
-            if abs(u1 - u2) < 1e-9 and abs(v1 - v2) < 1e-9:
-                return "Rectangle: the two corners must differ", True
+            if abs(u1 - u2) < 1e-9 or abs(v1 - v2) < 1e-9:
+                return self.ZERO_AREA.format(what="the two corners"), True
             geom = bridge.make_rectangle(c1, c2, p)
         _, display_name = ctx.add_geometry(geom, "Rectangle")
         return f"Created {display_name}", True
@@ -4190,10 +4225,9 @@ class PlaneCmd(_VerticalRectMixin, _LengthWidthMixin, Command):
         # args = [corner1, corner2] (two OPPOSITE corners, the default mode).
         p = self._active_cplane(ctx)
         c1, c2 = self.args[0], self._corner2(p)
-        u1, v1, _w1 = p.from_world(c1)
-        u2, v2, _w2 = p.from_world(c2)
-        if abs(u1 - u2) < 1e-9 and abs(v1 - v2) < 1e-9:
-            return "Plane: the two corners must differ", True
+        flat = self._zero_area(c1, c2, p)
+        if flat is not None:
+            return flat, True
         boundary = bridge.make_rectangle(c1, c2, p)
         try:
             pieces = bridge.make_planar_srf([boundary])
@@ -4261,6 +4295,11 @@ class EllipseCmd(Command):
         opts.Option("AroundCurve", opts.MODE,
                     help="Draws the ellipse around a curve."),
     )
+
+    def permits_ortho(self):
+        """Corner mode: no Ortho for the other corner of the enclosing rectangle, which on
+        an ortho line has no area. OURS, as `RectangleCmd.permits_ortho` (report #152)."""
+        return not (getattr(self, "_corner", False) and self.step_index == 1)
 
     def on_mode(self, name, ctx):
         """`Corner` ("Draws the ellipse from the corners of an enclosing

@@ -703,14 +703,34 @@ def trim_split_pieces(curve, pieces, keep_point):
     box = curve.GetBoundingBox()
     near = 1e-9 * max(1.0, box.Min.DistanceTo(box.Max))
 
+    drift = (t1 - t0) * 1e-6
+
+    def own_param(t, end):
+        """`curve`'s own parameter of the piece end `end`, whose piece domain says `t`.
+
+        MEASURED (report #146): splitting an open PolyCurve (an earlier trim's seam join)
+        at a parameter 8.8e-8 past a segment joint snaps the cut onto the joint and
+        reparameterises the tail, so the pieces' domains drift up to ~1e-7 from where
+        their ends really lie: `curve.PointAt(t)` missed the piece end by 5.3e-7 and
+        every later trim of that curve failed. The end itself IS on `curve`, so its
+        exact closest parameter is used, provided it stays next to `t`.
+        """
+        if curve.PointAt(t).DistanceTo(end) <= near:
+            return t
+        q = _intersect()._closest_param(curve, (end.X, end.Y, end.Z))
+        if abs(q - t) <= drift and curve.PointAt(q).DistanceTo(end) <= near:
+            return q
+        return None
+
     def own_span(piece):
         """The piece's interval on `curve`'s own parameters, or None (the rejoined seam piece)."""
         a, b = piece.Domain.T0, piece.Domain.T1
         if not (t0 - eps <= a < b <= t1 + eps):
             return None
-        on = (curve.PointAt(a).DistanceTo(piece.PointAtStart) <= near
-              and curve.PointAt(b).DistanceTo(piece.PointAtEnd) <= near)
-        return (max(a, t0), min(b, t1)) if on else None
+        a, b = own_param(a, piece.PointAtStart), own_param(b, piece.PointAtEnd)
+        if a is None or b is None:
+            return None
+        return (max(a, t0), min(b, t1))
 
     spans = [own_span(p) for p in pieces]
     sub = curve.Trim

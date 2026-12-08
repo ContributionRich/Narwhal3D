@@ -551,23 +551,33 @@ def _clamp(x, lo, hi):
 def split_curve_at(curve, params):
     """Split `curve` at each parameter in `params`; pieces returned in order.
 
-    Works LEFT TO RIGHT on the shrinking tail. `Curve.Split(t)` PRESERVES the
-    original parameterisation, so after splitting off
-    ``[start..t1]`` the remaining tail still spans ``[t1..end]`` and the later
-    parameters stay valid -- no re-mapping is needed. Parameters at the curve's
-    own ends are ignored (they would only shave off an empty piece).
+    Every piece is cut from the ORIGINAL curve with `Curve.Trim(a, b)`, so each one
+    keeps `curve`'s own parameterisation. MEASURED (report #146): splitting the shrinking
+    tail instead is wrong for a PolyCurve. `Split(t)` 8.8e-8 past a segment joint drops
+    the sliver and maps the tail's domain ``[t..end]`` onto a segment that really starts
+    at the joint, so every later cut on that tail landed up to 5e-7 off its crossing.
+    A cut too close to the previous one for `Trim` to make a piece is skipped, as `Split`
+    skipped it. Parameters at the curve's own ends are ignored (they would only shave
+    off an empty piece).
     """
     d = curve.Domain
     ordered = sorted(t for t in params if d.T0 + 1e-9 < t < d.T1 - 1e-9)
-    pieces = []
-    remaining = curve
+    pieces, starts = [], []
+    a = d.T0
     for t in ordered:
-        res = remaining.Split(t)
-        if not res or len(res) < 2 or res[0] is None or res[1] is None:
+        head = curve.Trim(a, t)
+        if head is None:
             continue
-        pieces.append(res[0])
-        remaining = res[1]
-    pieces.append(remaining)
+        pieces.append(head)
+        starts.append(a)
+        a = t
+    if not pieces:
+        return [curve]
+    tail = curve.Trim(a, d.T1)
+    if tail is None:                  # the last cut is too near the end: no piece after it
+        tail = curve.Trim(starts.pop(), d.T1)
+        pieces.pop()
+    pieces.append(tail)
     return pieces
 
 
@@ -588,7 +598,7 @@ def split_curve_by(curve, cutters, tol=1e-6):
         hits = curve_curve(curve, cutter, tol)
         overlap = next((x for x in hits if x.overlap), None)
         if overlap is None:
-            params.extend(x.t_a for x in hits)
+            params.extend(_snap_to_cutter_ends(curve, cutter, [x.t_a for x in hits], tol))
         else:
             params.extend(_overlap_cut_params(curve, cutter, overlap, tol))
     return split_curve_at_params(curve, params)
@@ -619,6 +629,33 @@ def _overlap_cut_params(curve, cutter, overlap, tol):
     keep.append(_departure(curve, cutter, lo - h, lo, min(starts) if starts else lo, tol))
     keep.append(_departure(curve, cutter, hi, hi + h, max(ends) if ends else hi, tol))
     return keep
+
+
+def _snap_to_cutter_ends(curve, cutter, params, tol):
+    """`params` (crossings of `cutter` on `curve`), each moved onto the exact parameter of a
+    cutter END lying on `curve` when it is that end's crossing.
+
+    MEASURED (report #146): a C-shaped cutter whose end touches a rectangle's corner, its end
+    leg collinear with the rectangle's edge, came back from the point solver at t=6.000000108
+    for the corner at t=6, 6.5e-7 along the edge, so Trim left that much of the picked piece
+    on the remainder. A grazing contact is the solver's weak case; the touching end itself is
+    exact, so its nearest-point parameter is used. Parameters further than 1e-6 of the span
+    from every such end are kept as the solver gave them.
+    """
+    if not params:
+        return params
+    d = curve.Domain
+    near = (d.T1 - d.T0) * 1e-6
+    ends = []
+    for p in (cutter.PointAtStart, cutter.PointAtEnd):
+        pt = (p.X, p.Y, p.Z)
+        if _dist_point_to_curve(curve, pt) <= tol:
+            ends.append(_closest_param(curve, pt))
+    out = []
+    for t in params:
+        q = min(ends, key=lambda e: abs(e - t), default=None)
+        out.append(q if q is not None and abs(q - t) <= near else t)
+    return out
 
 
 def _departure(curve, cutter, window_lo, window_hi, solver_t, tol):

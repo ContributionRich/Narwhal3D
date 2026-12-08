@@ -270,6 +270,73 @@ check(kept_d and on(removed_d[0], (0, 10, 0)) and not on(kept_d[0], (0, 10, 0), 
                                          (10 * math.cos(math.pi / 6), -5.0, 0.0))),
       "closed, off the seam: the kept curve runs right cap, bottom, left cap across the seam")
 
+# ---- #146 as reported (coordinates from the report's document): a closed rectangle whose
+# edges are touched, at their corners too, by eight small C-shaped cutters. The first pick
+# removes the top of the left edge; the rest is the seam-joined PolyCurve the report's Curve1
+# was. Splitting THAT at a crossing 8.8e-8 past its segment joint (the corner) drifted the
+# pieces' domains off the curve's own parameters, so every later pick failed with "a split
+# piece is not on the curve's own parameters".
+X0, X1, XC = -5.287117004394531, 0.7128829956054688, 0.12
+Y = (1.9801878929138184, 0.6944878929138181, -0.5912121070861822, -1.8769121070861825,
+     -3.162712107086178, -4.448412107086179, -5.7341121070861805, -7.019812107086182)
+
+
+def poly(points):
+    return r3.PolylineCurve([r3.Point3d(x, y, 0.0) for x, y in points])
+
+
+rect = poly([(X0, Y[7]), (X1, Y[7]), (X1, Y[0]), (X0, Y[0]), (X0, Y[7])])
+c_shapes = []
+for top, bot in ((Y[0], Y[1]), (Y[2], Y[3]), (Y[4], Y[5]), (Y[6], Y[7])):
+    c_shapes.append(poly([(X0, top), (X0 - XC, top), (X0 - XC, bot), (X0, bot)]))
+    c_shapes.append(poly([(X1, bot), (X1 + XC, bot), (X1 + XC, top), (X1, top)]))
+cut_names = [f"C{i}" for i in range(len(c_shapes))]
+picks_146 = [(X0, 1.4, 0.0), (X1, 1.1988101005554208, 0.0), (X0, -1.2874542474746722, 0.0)]
+msgs, ctx = trim_sequence(
+    [scene_object("Rect", rect)] + [scene_object(n, c) for n, c in zip(cut_names, c_shapes)],
+    cut_names, picks_146)
+check(all(m.startswith("Trimmed ") for m in msgs),
+      "#146: the joined remainder of a trimmed rectangle can be trimmed again, twice", repr(msgs))
+left = curves_of(ctx, set(cut_names))
+ends = sorted(sorted([tuple(round(c, 12) for c in xyz(k.PointAtStart)),
+                      tuple(round(c, 12) for c in xyz(k.PointAtEnd))]) for k in left)
+want = sorted(sorted([tuple(round(c, 12) for c in a), tuple(round(c, 12) for c in b)]) for a, b in (
+    ((X0, Y[1], 0.0), (X0, Y[2], 0.0)),           # left edge between the first two cutters
+    ((X0, Y[3], 0.0), (X1, Y[1], 0.0)),           # left edge down, bottom, right edge up
+    ((X1, Y[0], 0.0), (X0, Y[0], 0.0))))          # the top edge
+check(ends == want, "#146: the three remainders end EXACTLY at the cutters' crossings",
+      repr(ends))
+check(any(on(k, (X1, Y[7], 0.0)) and on(k, (X0, Y[7], 0.0)) for k in left),
+      "#146: the remainder still turns both bottom corners exactly")
+check(not any(on(k, p, 1e-6) for k in left for p in picks_146),
+      "#146: every picked part is gone")
+
+# The mechanism underneath, with a cut placed 8.85e-8 past the joined curve's segment joint
+# (the bottom-left corner, t=4) as the report's solver placed it. Splitting the shrinking
+# tail there re-mapped the tail's domain, so the LATER cuts at 5.5 and 6.5 landed 4e-7 off
+# the curve's own points; and the piece ending at the joint ends AT the joint, not at
+# PointAt(4 + 8.85e-8), which the trim's parameter check refused.
+joined = bridge.trim_split_pieces(rect, bridge.split_curve(rect, c_shapes), picks_146[0])[0][0]
+check(isinstance(joined, r3.PolyCurve) and close(xyz(joined.PointAt(4.0)), (X0, Y[7], 0.0), 1e-12),
+      "#146: the first trim leaves a PolyCurve jointed at the bottom-left corner, t=4",
+      type(joined).__name__)
+cuts = [4.0 + 8.85e-8, 5.5, 6.5]
+split_j = intersect.split_curve_at(joined, cuts)
+check(len(split_j) == 4 and all(
+          close(xyz(pc.PointAtEnd), xyz(joined.PointAt(t)), 1e-12)
+          for pc, t in zip(split_j[1:3], cuts[1:])),
+      "#146: cuts after a near-joint cut land exactly on the curve's own points",
+      repr([(xyz(pc.PointAtEnd), xyz(joined.PointAt(t))) for pc, t in zip(split_j[1:3], cuts[1:])]))
+try:
+    kept_j, removed_j = bridge.trim_split_pieces(joined, split_j, joined.PointAt(6.0))
+    trimmed_j = None
+except ValueError as e:
+    kept_j, removed_j, trimmed_j = [], [], str(e)
+check(trimmed_j is None and len(kept_j) == 2
+      and close(xyz(kept_j[0].PointAtEnd), xyz(joined.PointAt(5.5)), 1e-12)
+      and close(xyz(kept_j[1].PointAtStart), xyz(joined.PointAt(6.5)), 1e-12),
+      "#146: a piece ending at the joint still trims, exactly at the cuts", trimmed_j or "")
+
 print(f"{checks} checks, {len(failures)} failed")
 if failures:
     raise SystemExit(1)
