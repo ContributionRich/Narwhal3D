@@ -114,10 +114,13 @@ prompts = [c.prompt]
 for line in ("0,0,0", "", "", ""):
     msg, done = c.feed(line, ctx)
     prompts.append(c.prompt)
-check(prompts[:4] ==
+check([p.split(" ( ")[0].rstrip(":") + ":" for p in prompts[:4]] ==
       ["Start of revolve axis:",
        "End of revolve axis (Press Enter to use CPlane z-axis direction):",
        "Start angle <0>:", "Revolution angle <360>:"], f"Revolve prompts ({prompts[:4]})")
+check(all(tok in prompts[0] for tok in (
+    "Output=Surface", "DeleteInput=No", "FullCircle", "SplitAtTangents=No", "Deformable=No")),
+      f"Revolve options in prompt ({prompts[0]!r})")
 m = kernel.master_of(ctx.added[0]) if ctx.added else None
 check(done and m is not None and ctx.geom_by_name("Prof") is not None,
       f"Enter, Enter, Enter: one exact revolved surface, profile kept ({msg!r})")
@@ -132,6 +135,27 @@ m = kernel.master_of(ctx.added[0]) if ctx.added else None
 lo, hi = ob.tight_bbox(m) if m is not None else ((0, 0, 0), (0, 0, 0))
 check(done and m is not None and lo[0] < -1.999 and hi[0] < 1e-6 and lo[1] > -1e-6,
       f"start 90 + revolution 90: the quarter from 90 to 180 degrees ({lo}, {hi})")
+# OURS (#52): DeleteInput=Yes deletes the profile; FullCircle skips revolution-angle prompt;
+# Output=SubD, SplitAtTangents=Yes, and Deformable=Yes refuse explicitly by name.
+ctx = Ctx()
+ctx.add(bridge.make_line((1, 0, 0), (2, 0, 0)), "ProfDel")
+c, msg, done = drive("revolve", ["DeleteInput=Yes", "0,0,0", "0,0,1", "0", "FullCircle"], ctx, select=["ProfDel"])
+m = kernel.master_of(ctx.added[0]) if ctx.added else None
+check(done and m is not None and ctx.geom_by_name("ProfDel") is None,
+      f"DeleteInput=Yes + FullCircle: creates exact revolve and deletes input ({msg!r})")
+ctx = Ctx()
+ctx.add(bridge.make_line((1, 0, 0), (2, 0, 0)), "ProfKeep")
+c, msg, done = drive("revolve", [], ctx, select=["ProfKeep"])
+for opt_input, expected_key in (
+    ("Output=SubD", "Output=SubD"),
+    ("SplitAtTangents=Yes", "SplitAtTangents"),
+    ("Deformable=Yes", "Deformable"),
+):
+    omsg, odone = c.feed(opt_input, ctx)
+    check((not odone) and ("not implemented yet" in (omsg or "")) and (expected_key in (omsg or "")),
+          f"Revolve {opt_input} refused by name ({omsg!r})")
+check(c.opt["Output"] == "Surface" and c.opt["SplitAtTangents"] is False and c.opt["Deformable"] is False,
+      "Revolve refused options do not stick")
 
 # --- 092 Offset ----------------------------------------------------------------------
 print("-- 092 Offset --")
