@@ -7908,13 +7908,44 @@ class _FromToTransformCmd(Command):
         return _translation(self._delta_of(p_from, tuple(float(c) for c in cursor)))
 
 
-def _surface_faces(geom):
-    """Return ``[(nurbs_surface, is_reversed), ...]`` for a surface or Brep, or ``[]``.
+def _is_faceted_or_triangulated_proxy(geom):
+    """True if ``geom`` is a triangulated display proxy or mesh-derived/faceted Brep.
 
-    Accepts ``r3.Surface`` and non-empty ``r3.Brep`` geometries; curves, points,
+    Exact surface-normal operations must refuse tessellated proxies by name
+    rather than computing a normal from a display triangle facet.
+    """
+    from . import kernel
+
+    rep = getattr(kernel, "representation_of", None)
+    mesh_derived = getattr(kernel, "MESH_DERIVED", None)
+    if callable(rep) and mesh_derived is not None and rep(geom) == mesh_derived:
+        return True
+    form_key = getattr(kernel, "DOCUMENT_FORM_KEY", "narwhal_document_form")
+    getter = getattr(geom, "GetUserString", None)
+    if callable(getter):
+        try:
+            if getter(form_key) == "triangulated":
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+    faceted = getattr(kernel, "faceted_in_file", None)
+    if callable(faceted):
+        try:
+            if faceted(geom):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+    return False
+
+
+def _surface_faces(geom):
+    """Return ``[(nurbs_surface, is_reversed), ...]`` for an exact surface or Brep, or ``[]``.
+
+    Accepts exact ``r3.Surface`` and non-empty exact ``r3.Brep`` geometries;
+    triangulated display proxies, mesh-derived/faceted Breps, curves, points,
     meshes, and ``None`` return an empty list so callers refuse them by name.
     """
-    if geom is None:
+    if geom is None or _is_faceted_or_triangulated_proxy(geom):
         return []
     surface_cls = getattr(r3, "Surface", None)
     if surface_cls is not None and isinstance(geom, surface_cls):
@@ -7931,6 +7962,13 @@ def _surface_faces(geom):
     return []
 
 
+def _surface_refusal_reason(geom, name):
+    """Named refusal message when ``geom`` cannot supply an exact surface normal."""
+    if geom is not None and _is_faceted_or_triangulated_proxy(geom):
+        return f"{name} is a triangulated or faceted proxy, so it gives no exact surface normal"
+    return f"{name} is not a surface, so it gives no surface normal"
+
+
 def _surface_normal_at_point(geom, point, name):
     """Evaluate the closest point and unit normal on ``geom`` near ``point``.
 
@@ -7944,7 +7982,7 @@ def _surface_normal_at_point(geom, point, name):
 
     faces = _surface_faces(geom)
     if not faces:
-        return None, None, None, f"{name} is not a surface, so it gives no surface normal"
+        return None, None, None, _surface_refusal_reason(geom, name)
     best = None
     for ns, rev in faces:
         foot = nearest.closest_point_on_surface(ns, point)
@@ -8061,8 +8099,7 @@ class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
                 surface_name = self.args[1]
                 geom = ctx.geom_by_name(surface_name)
                 if not _surface_faces(geom):
-                    return (f"Move: {surface_name} is not a surface, so it gives no "
-                            f"surface normal"), True
+                    return f"Move: {_surface_refusal_reason(geom, surface_name)}", True
                 self._normal_surface = geom
             elif len(self.args) == 3:
                 origin, unit_normal, _axis_end, err = _surface_normal_at_point(
@@ -8321,6 +8358,8 @@ class Rotate3DCmd(_AngleCmd):
             # OURS (#61): SurfaceNormal selects a surface and a point on it (resolved via
             # closest_point_on_surface), then uses the unit surface normal at that foot
             # point as the rotation axis (also saved for subsequent UseLastAxis).
+            if self._surface_normal:
+                return "Rotate3D: SurfaceNormal is already active", False
             if not self.args:
                 return "Rotate3D: select the objects before SurfaceNormal", False
             if self.step_index != 1 or len(self.args) != 1:
@@ -8331,6 +8370,8 @@ class Rotate3DCmd(_AngleCmd):
                 ("Point on surface for rotation axis:", POINT),
             ]
             return "Rotate3D: SurfaceNormal -- select a surface and point for the axis", False
+        if name == "UseLastAxis" and self._surface_normal:
+            return "Rotate3D: UseLastAxis cannot be combined with SurfaceNormal", False
         return super().on_mode(name, ctx)
 
     def _feed(self, text, ctx):
@@ -8341,8 +8382,7 @@ class Rotate3DCmd(_AngleCmd):
                 surface_name = self.args[1]
                 geom = ctx.geom_by_name(surface_name)
                 if not _surface_faces(geom):
-                    return (f"Rotate3D: {surface_name} is not a surface, so it gives no "
-                            f"surface normal"), True
+                    return f"Rotate3D: {_surface_refusal_reason(geom, surface_name)}", True
                 self._surface_geom = geom
                 self._surface_name = surface_name
             elif len(self.args) == 3:

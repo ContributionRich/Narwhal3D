@@ -135,8 +135,14 @@ class _StubBrepFace:
 
 
 class _StubBrep:
-    def __init__(self, faces):
+    def __init__(self, faces, user_strings=None, representation=None, faceted=False):
         self.Faces = list(faces)
+        self._user_strings = dict(user_strings or {})
+        self._representation = representation
+        self._faceted = bool(faceted)
+
+    def GetUserString(self, key):
+        return self._user_strings.get(key)
 
 
 class _StubClosestPoint:
@@ -253,6 +259,13 @@ def _install_isolated_commands(test_case):
     nda_stub = types.ModuleType("narwhal3d.native_document_adapter")
     nda_stub.configured = lambda: False
     _set_mod("narwhal3d.native_document_adapter", nda_stub)
+
+    kernel_stub = types.ModuleType("narwhal3d.kernel")
+    kernel_stub.DOCUMENT_FORM_KEY = "narwhal_document_form"
+    kernel_stub.MESH_DERIVED = "mesh-derived"
+    kernel_stub.representation_of = lambda g: getattr(g, "_representation", None)
+    kernel_stub.faceted_in_file = lambda g: bool(getattr(g, "_faceted", False))
+    _set_mod("narwhal3d.kernel", kernel_stub)
 
     for dummy_name in (
         "curve_inputs", "coil", "conics", "catenary", "tween", "handlecurve",
@@ -622,6 +635,42 @@ class TransformNormalCommandWiringTests(unittest.TestCase):
         self.assertIn("L is not a surface", msg3)
         self.assertEqual(_ends(ctx3.geom_by_name("L")), [(1, 0, 0), (2, 0, 0)])
         self.assertEqual(ctx3.undo_changes, [])
+
+        # Repeated SurfaceNormal and UseLastAxis while SurfaceNormal is active are refused cleanly.
+        ctx4 = _FakeCtx()
+        ctx4.add("L", _StubCurve((1, 0, 0), (2, 0, 0)), select=True)
+        cmd4 = self.commands.Rotate3DCmd()
+        cmd4.begin(ctx4)
+        cmd4.feed("SurfaceNormal", ctx4)
+        msg_rep, done_rep = cmd4.feed("SurfaceNormal", ctx4)
+        self.assertFalse(done_rep)
+        self.assertIn("already active", msg_rep)
+        msg_ula, done_ula = cmd4.feed("UseLastAxis", ctx4)
+        self.assertFalse(done_ula)
+        self.assertIn("cannot be combined", msg_ula)
+
+    def test_refuses_triangulated_and_faceted_proxies_for_move_normal_and_rotate3d_surface_normal(self):
+        face = _StubBrepFace(_StubSurface((0, 0, 0), (0, 0, 1)), False)
+        proxies = [
+            ("TriProxy", _StubBrep([face], user_strings={"narwhal_document_form": "triangulated"})),
+            ("MeshBrep", _StubBrep([face], representation="mesh-derived")),
+            ("FacetedBrep", _StubBrep([face], faceted=True)),
+        ]
+        for proxy_name, proxy_geom in proxies:
+            for cls, opt in (
+                (self.commands.MoveCmd, "Normal"),
+                (self.commands.Rotate3DCmd, "SurfaceNormal"),
+            ):
+                with self.subTest(cmd=cls.name, proxy=proxy_name):
+                    ctx = _FakeCtx()
+                    ctx.add("L", _StubCurve((1, 0, 0), (2, 0, 0)), select=True)
+                    ctx.add(proxy_name, proxy_geom)
+                    _, msg, done = self._run(ctx, cls(), [opt, proxy_name])
+                    self.assertTrue(done)
+                    self.assertIn(proxy_name, msg)
+                    self.assertIn("triangulated or faceted proxy", msg)
+                    self.assertEqual(_ends(ctx.geom_by_name("L")), [(1, 0, 0), (2, 0, 0)])
+                    self.assertEqual(ctx.undo_changes, [])
 
     def test_subcrv_keeps_refusing_by_name_on_all_transform_commands(self):
         for cls in (
