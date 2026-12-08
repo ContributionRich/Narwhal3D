@@ -73,7 +73,8 @@
       "launch/narwhal3d.desktop.in",
       "launch/narwhal3d-3dm.xml",
       "launch/narwhal3d-project.xml",
-      "launch/narwhal3d.png"
+      "launch/narwhal3d.png",
+      "launch/narwhal3d.thumbnailer.in"
     ]
   },
   "WELCOME_FILES": {
@@ -85,7 +86,8 @@
       "native/welcome/src/child_process.rs",
       "native/welcome/src/linux_recovery.rs",
       "native/welcome/src/native_stacking.rs",
-      "native/welcome/src/theme.rs"
+      "native/welcome/src/theme.rs",
+      "native/welcome/src/recent_previews.rs"
     ]
   },
   "PATCH_FILES": {
@@ -770,6 +772,7 @@
       "spike/test_properties_source_cache.py",
       "spike/test_linetype_lifetime.py",
       "narwhal3d/native_cmdbar.py",
+      "narwhal3d/file_preview.py",
       "narwhal3d/native_ui_content.py",
       "native/ui_core/src/content.rs",
       "native/ui_core/src/content_data/content.json",
@@ -1228,7 +1231,14 @@
       "native/document_core/src/main.rs",
       "native/document_core/src/sha256.rs",
       "native/document_core/src/proxy.rs",
+      "native/document_core/src/png.rs",
+      "native/document_core/src/preview.rs",
+      "native/document_core/src/zlib.rs",
       "native/document_core/tests/document_core.rs",
+      "native/document_core/tests/file_preview.rs",
+      "native/document_core/tests/thumbnailer_install.rs",
+      "native/document_core/tests/support/mod.rs",
+      "native/document_core/tests/support/opennurbs_preview_probe.cpp",
       "native/pure_core/.cargo/config.toml",
       "native/pure_core/.gitignore",
       "native/pure_core/Cargo.lock",

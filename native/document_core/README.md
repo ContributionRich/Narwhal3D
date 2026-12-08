@@ -147,3 +147,44 @@ patches, not missing faces, changed curved facets, winding or duplicate triangle
 This is DISPLAY validation only. Exact manufacturing masters retain independent hashes,
 recipes and kernel validation. The fixed legacy float32 rounding budget is never applied
 to those masters. See `docs/technical-reference.md` for the permanent reader contract.
+
+## File-preview capability
+
+`--capabilities` also advertises `file-preview-v1`:
+
+```text
+narwhal-document-core thumbnail <file.3dm|file.narwhal> <output.png> <size>
+narwhal-document-core embed-preview <document.3dm> <capture.png>
+```
+
+A `.3dm` archive keeps its file-explorer preview in the openNURBS properties table
+(`TCODE_PROPERTIES_COMPRESSED_PREVIEWIMAGE`: a BITMAPINFOHEADER and a compressed DIB). A
+`.narwhal` project keeps the same record inside its `document.3dm` member, so the container
+format and its member set are unchanged and older readers still open new projects.
+
+`thumbnail` reads only the archive header, the properties table and (for a project) the
+container entry table, never the geometry, and writes a PNG no larger than `size` (1..=1024)
+pixels; it exits 1 when the file has no preview. It is the freedesktop thumbnailer that
+`narwhal3d.sh --install` registers (`launch/narwhal3d.thumbnailer.in`) and `--uninstall`
+removes. `embed-preview` scales a PNG capture to at most 256 pixels and rewrites the archive
+atomically with that preview record, replacing any earlier one; it refuses archives whose
+structure or end mark it does not fully recognise and leaves them untouched. Previews are
+display-only: they never contribute to geometry, recipes or exactness checks.
+
+The compression helpers (`zlib.rs`, `png.rs`) are bounded and local to keep the crate
+dependency-free. The reference preview records in `tests/support/mod.rs` were cut from
+archives the openNURBS writer itself produced (`tests/support/opennurbs_preview_probe.cpp`),
+and that probe's reader accepts this crate's rewritten archives with no CRC or critical
+errors.
+
+### Windows (design, not implemented)
+
+Explorer thumbnails will come from an in-process `IThumbnailProvider` COM server (a small
+Rust `cdylib`, registered per-user under `HKCU\Software\Classes` for `.narwhal` and, only
+when the user chooses Narwhal as the `.3dm` handler, `.3dm`). `IInitializeWithStream`
+supplies an `IStream`; the provider reads it through the same bounded `preview` module (an
+`IStream`-backed reader in place of `File`), scales with `preview::fit` to the requested
+`cx`, and returns a 32-bit top-down `HBITMAP` with `WTSAT_RGB`. It must never execute other
+code, never write, and must fail with `E_FAIL` on any parse error so Explorer shows the
+default icon. The portable installer registers and unregisters it symmetrically; the
+Recent grid of the welcome window already uses the same reader on every platform.

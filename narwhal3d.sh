@@ -126,6 +126,11 @@ DESKTOP_FILE="${APP_DIR}/narwhal3d.desktop"
 MIME_XML="${ROOT}/launch/narwhal3d-3dm.xml"
 PROJECT_MIME_XML="${ROOT}/launch/narwhal3d-project.xml"
 MIME_DIR="${HOME}/.local/share/mime"
+# File-manager previews (freedesktop thumbnailer spec): the document core's `thumbnail`
+# command reads the preview image stored in .narwhal and .3dm files.
+THUMBNAILER_TEMPLATE="${ROOT}/launch/narwhal3d.thumbnailer.in"
+THUMBNAILER_FILE="${XDG_DATA_HOME:-${HOME}/.local/share}/thumbnailers/narwhal3d.thumbnailer"
+THREE_DM_TYPE=
 
 
 register_project() {
@@ -157,11 +162,54 @@ register_3dm() {
   fi
   rm -rf "$probe_dir"
   [[ -n "$type" && "$type" != application/octet-stream ]] || return 0
+  THREE_DM_TYPE="$type"
   if ! grep -q "^MimeType=.*${type};" "$DESKTOP_FILE"; then
     sed -i "s|^MimeType=|MimeType=${type};|" "$DESKTOP_FILE"
   fi
   xdg-mime default narwhal3d.desktop "$type" >/dev/null 2>&1 || true
   echo "[narwhal3d] .3dm files ($type) open with Narwhal 3D"
+}
+
+install_thumbnailer() {
+  # Only a document core that reports file previews may be named; otherwise remove any
+  # entry an earlier install wrote, so the file manager never runs an incapable core.
+  local core="" candidate capabilities types
+  for candidate in "${NARWHAL_DOCUMENT_CORE:-}" "$LOCAL_RUNTIME_BIN/$document_core_name" \
+      "$ROOT/artifacts/document-core/${runtime_platform}-${runtime_arch}/$document_core_name" \
+      "$ROOT/native/document_core/target/release/$document_core_name"; do
+    [[ -n "$candidate" && -x "$candidate" ]] || continue
+    capabilities="$("$candidate" --capabilities 2>/dev/null || true)"
+    if [[ $'\n'"$capabilities"$'\n' == *$'\nfile-preview-v1\n'* ]]; then
+      core="$candidate"
+      break
+    fi
+  done
+  if [[ -z "$core" || ! -f "$THUMBNAILER_TEMPLATE" ]]; then
+    rm -f "$THUMBNAILER_FILE"
+    echo "[narwhal3d] no document core with file previews; file-manager thumbnails not installed"
+    return 0
+  fi
+  types="application/x-narwhal3d-project;application/x-3dm;"
+  if [[ -n "$THREE_DM_TYPE" && "$types" != *"${THREE_DM_TYPE};"* ]]; then
+    types="${types}${THREE_DM_TYPE};"
+  fi
+  mkdir -p "$(dirname "$THUMBNAILER_FILE")" || return 0
+  sed -e "s|__DOCUMENT_CORE__|${core}|g" -e "s|__MIME_TYPES__|${types}|" \
+    "$THUMBNAILER_TEMPLATE" > "$THUMBNAILER_FILE"
+  echo "[narwhal3d] file-manager thumbnails: $THUMBNAILER_FILE"
+}
+
+uninstall_desktop() {
+  # Remove exactly what install_desktop writes for this user.
+  rm -f "$DESKTOP_FILE" "$THUMBNAILER_FILE" \
+    "${MIME_DIR}/packages/$(basename "$PROJECT_MIME_XML")" "${MIME_DIR}/packages/$(basename "$MIME_XML")"
+  if command -v update-mime-database >/dev/null 2>&1 && [[ -d "$MIME_DIR" ]]; then
+    update-mime-database "$MIME_DIR" >/dev/null 2>&1 || true
+  fi
+  if command -v update-desktop-database >/dev/null 2>&1 && [[ -d "$APP_DIR" ]]; then
+    update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
+  fi
+  echo "[narwhal3d] removed the desktop entry, file types and thumbnailer"
 }
 
 install_desktop() {
@@ -175,6 +223,7 @@ install_desktop() {
   sed "s|__ROOT__|${ROOT}|g" "$template" > "$DESKTOP_FILE"
   register_project || true
   register_3dm || true
+  install_thumbnailer || true
   if command -v desktop-file-validate >/dev/null 2>&1; then
     desktop-file-validate "$DESKTOP_FILE" || true
   fi
@@ -196,16 +245,21 @@ if [[ "$runtime_platform" == linux ]]; then
         install_desktop
         exit 0
         ;;
+      --uninstall)
+        uninstall_desktop
+        exit 0
+        ;;
     esac
-    # Reinstall when the template changed since the entry was written.
-    if [[ ! -f "$DESKTOP_FILE" || "$DESKTOP_TEMPLATE" -nt "$DESKTOP_FILE" ]]; then
+    # Reinstall when a template changed since the entry was written.
+    if [[ ! -f "$DESKTOP_FILE" || "$DESKTOP_TEMPLATE" -nt "$DESKTOP_FILE" \
+          || "$THUMBNAILER_TEMPLATE" -nt "$DESKTOP_FILE" ]]; then
       install_desktop
     fi
-  elif [[ "${1:-}" == --install ]]; then
+  elif [[ "${1:-}" == --install || "${1:-}" == --uninstall ]]; then
     echo "[narwhal3d] AppImage desktop integration is managed by the desktop environment"
     exit 0
   fi
-elif [[ "${1:-}" == --install ]]; then
+elif [[ "${1:-}" == --install || "${1:-}" == --uninstall ]]; then
   echo "[narwhal3d] desktop integration is not implemented for $runtime_platform source builds"
   exit 0
 fi

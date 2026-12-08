@@ -457,7 +457,8 @@ def probe_geometry_core_join(library, root=None, python=None, *, env=None):
 def inventory(root: Path, crate: str) -> dict[str, str]:
     roots = [root / "native" / crate]
     if crate == "welcome":
-        roots.append(root / "launch/narwhal3d.png")
+        # The icon, and the path crate that reads Recent-file previews (Cargo.toml).
+        roots += [root / "launch/narwhal3d.png", root / "native/document_core"]
     if crate == "cdr_multiversion":
         roots.append(root / "native/vendor/tracedraw")
     if crate == "application_core":

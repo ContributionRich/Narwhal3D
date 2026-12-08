@@ -270,11 +270,15 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // #234 blockers: the native recipe replay parity suite and the snapshot-SDK observer
 // lifetime qualification plus its two lifetime suites are additions, as are reviewed
 // PRs #272-#274 (Gumball Object frame, Picture AroundCurve, completion layout) and the
-// Gumball Align-to-Object production UI suite, and reviewed PRs #276/#278/#279 (Revolve
-// options under Blender, Catenary modes, Ellipse AroundCurve).
+// Gumball Align-to-Object production UI suite, reviewed PRs #276/#278/#279 (Revolve
+// options under Blender, Catenary modes, Ellipse AroundCurve), and the document-core
+// Rust suite (container plus .3dm/.narwhal file previews and the launcher thumbnailer).
 const REVIEWED_DISPATCH_SHA: &str =
-    "35ff89c630b35999d05d51d745806e064cc3fe8ce94bf655dca06cc8b8005722";
-const REVIEWED_ADDITIONS: [&str; 22] = [
+    "2db7a7f033a3b77dff412549dee5fbff061d7cf3f9c4e1ff79df6b6d750ee0df";
+const REVIEWED_ADDITIONS: [&str; 23] = [
+    r#"run "native document core and file previews (Rust)" cargo +1.95.0 test --locked --offline \
+    --manifest-path native/document_core/Cargo.toml
+"#,
     r#"run "AI current geometry verification" "$PYTHON" spike/test_ai_verify_geometry.py --library "$AUTOMATION_LIBRARY" \
         --observer-library "$OBSERVER_DIR/_narwhal_document_observer.so" --observer-receipt "$OBSERVER_DIR/build.json" --mutations
 "#,
