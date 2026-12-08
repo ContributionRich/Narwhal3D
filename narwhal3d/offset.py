@@ -166,7 +166,10 @@ def _segment_to_curve(spec):
         return r3.LineCurve(r3.Point3d(*spec[1]), r3.Point3d(*spec[2]))
     if kind == "arc":
         arc = r3.Arc(r3.Point3d(*spec[1]), r3.Point3d(*spec[2]), r3.Point3d(*spec[3]))
-        return r3.ArcCurve(arc)
+        crv = r3.NurbsCurve.CreateFromArc(arc)
+        if crv is None:
+            raise ValueError("degenerate circular arc")
+        return crv
     if kind == "smooth_bezier":
         # OURS: exact degree-5 clamped Bezier (6 control points) for G2 corner blend.
         cps = spec[1]

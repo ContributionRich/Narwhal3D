@@ -213,6 +213,20 @@ class TestNativeOffsetCornersABI(unittest.TestCase):
         self.assertEqual(len(moved_sq), 5)
         self.assertEqual(moved_sq[0], moved_sq[-1])
 
+        # Periodic cubic closed NURBS control polygon (14 unique + 3 wrapped = 17 CVs)
+        periodic = []
+        for i in range(14):
+            ang = math.tau * i / 14.0
+            r = 3.0 + 0.4 * math.cos(3.0 * ang)
+            periodic.append((r * math.cos(ang), r * math.sin(ang), 0.0))
+        periodic.extend(periodic[:3])
+        moved_periodic = native_offset_corners.offset_loose_points(
+            periodic, (0.0, 0.0, 1.0), -0.5, closed=True
+        )
+        self.assertEqual(len(moved_periodic), 17)
+        for i in range(3):
+            self.assertEqual(moved_periodic[i], moved_periodic[14 + i])
+
     def test_refuses_empty_env_and_invalid_inputs_without_fallback(self):
         with self.assertRaises(ValueError):
             native_offset_corners.offset_polyline(
@@ -308,6 +322,20 @@ class TestOffsetOptionsRhino3dm(unittest.TestCase):
         self.assertIsNotNone(res.curve)
         self.assertEqual(res.curve.Degree, nurbs.Degree)
         self.assertEqual(len(res.curve.Points), len(nurbs.Points))
+
+        pts = [
+            r3.Point3d(
+                (3.0 + 0.4 * math.cos(3.0 * math.tau * i / 14.0)) * math.cos(math.tau * i / 14.0),
+                (3.0 + 0.4 * math.cos(3.0 * math.tau * i / 14.0)) * math.sin(math.tau * i / 14.0),
+                0.0,
+            )
+            for i in range(14)
+        ]
+        periodic = r3.NurbsCurve.Create(True, 3, pts)
+        pres = self.offset.curve_offset(periodic, -0.5, loose=True)
+        self.assertIsNotNone(pres.curve)
+        self.assertTrue(pres.curve.IsClosed)
+        self.assertEqual(len(pres.curve.Points), len(periodic.Points))
 
     def test_offset_cmd_output_layer_input_and_subcrv_refusal(self):
         class _Ctx:

@@ -420,8 +420,22 @@ pub fn offset_loose_points(
     }
     let n = normal.unit()?;
 
-    let seam_coincident = closed && points[0].dist(points[n_pts - 1]) < 1e-12;
-    let ring_len = if seam_coincident { n_pts - 1 } else { n_pts };
+    // Detect maximal periodic control-point wrap (e.g. overlap=1 for clamped
+    // closed curves with P[0]==P[n-1], or overlap=degree for periodic NURBS
+    // with P[0..d]==P[n-d..n]) so ring indexing and seam closure stay exact.
+    let overlap = if closed {
+        let mut found = 0usize;
+        for k in (1..=(n_pts / 2)).rev() {
+            if (0..k).all(|i| points[i].dist(points[n_pts - k + i]) < 1e-12) {
+                found = k;
+                break;
+            }
+        }
+        found
+    } else {
+        0
+    };
+    let ring_len = n_pts - overlap;
     if closed && ring_len < 2 {
         return None;
     }
@@ -477,7 +491,8 @@ pub fn offset_loose_points(
     };
 
     let mut out = Vec::with_capacity(n_pts);
-    for (i, &pt) in points.iter().enumerate() {
+    let unique_count = if closed { ring_len } else { n_pts };
+    for (i, &pt) in points[..unique_count].iter().enumerate() {
         let d_in = prev_dir(i);
         let d_out = next_dir(i);
         let dir = match (d_in, d_out) {
@@ -500,8 +515,8 @@ pub fn offset_loose_points(
         out.push(moved);
     }
 
-    if seam_coincident {
-        out[n_pts - 1] = out[0];
+    for i in 0..overlap {
+        out.push(out[i]);
     }
     Some(out)
 }
@@ -966,6 +981,22 @@ mod tests {
         let moved_sq = offset_loose_points(&closed_sq, Z, -1.0, true).unwrap();
         assert_eq!(moved_sq.len(), 5);
         assert_eq!(moved_sq[0], moved_sq[4]);
+
+        // Periodic cubic closed NURBS: 14 unique CVs + 3 wrapped CVs (total 17).
+        let mut periodic = Vec::with_capacity(17);
+        for i in 0..14 {
+            let ang = std::f64::consts::TAU * (i as f64) / 14.0;
+            let r = 3.0 + 0.4 * (3.0 * ang).cos();
+            periodic.push(Vec3(r * ang.cos(), r * ang.sin(), 0.0));
+        }
+        for i in 0..3 {
+            periodic.push(periodic[i]);
+        }
+        let moved_periodic = offset_loose_points(&periodic, Z, -0.5, true).unwrap();
+        assert_eq!(moved_periodic.len(), 17);
+        for i in 0..3 {
+            assert_eq!(moved_periodic[i], moved_periodic[14 + i]);
+        }
     }
 
     #[test]
