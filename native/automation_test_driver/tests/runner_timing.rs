@@ -268,10 +268,12 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // qualification under that SDK and the hook-mutation SDK options are additions; the four
 // host-mode commands are one reviewed replacement whose base text is HEAD9853d5b1's.
 // #234 blockers: the native recipe replay parity suite and the snapshot-SDK observer
-// lifetime qualification plus its two lifetime suites are additions.
+// lifetime qualification plus its two lifetime suites are additions, as are reviewed
+// PRs #272-#274 (Gumball Object frame, Picture AroundCurve, completion layout) and the
+// Gumball Align-to-Object production UI suite.
 const REVIEWED_DISPATCH_SHA: &str =
-    "ee9db768340d4196ea1fdf7fdf891e2ed23588db79f07774cf5bf21d336828b2";
-const REVIEWED_ADDITIONS: [&str; 15] = [
+    "5d2d5fec0dbc4179c59353032188620cd1f9ec89bd4b9ec79191be3814c8eaf5";
+const REVIEWED_ADDITIONS: [&str; 19] = [
     r#"run "AI current geometry verification" "$PYTHON" spike/test_ai_verify_geometry.py --library "$AUTOMATION_LIBRARY" \
         --observer-library "$OBSERVER_DIR/_narwhal_document_observer.so" --observer-receipt "$OBSERVER_DIR/build.json" --mutations
 "#,
@@ -337,6 +339,15 @@ run "document observer native master lifetime against the snapshot SDK" env PYTH
     "$PYTHON" "$MIRROR_APP/native/document_observer/test_master_lifetime.py"
 run "document observer product master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
     "$PYTHON" "$MIRROR_APP/native/document_observer/test_master_lifetime_product.py"
+"#,
+    r#"    run "Rust UI-core completion layout" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
+        "$PYTHON" -B spike/test_ui_completion_layout.py
+"#,
+    r#"    spike/test_gumball_align_object.py
+"#,
+    r#"    spike/test_picture_around_curve.py
+"#,
+    r#"    spike/test_gumball_align_object_ui.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
