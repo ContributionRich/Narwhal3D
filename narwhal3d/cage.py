@@ -171,14 +171,28 @@ def bounding_frame(geoms, counts, degrees):
     return tuple(box[0]), axes, out_degrees, out_counts
 
 
-def make_cage(captives, counts=(4, 4, 4), degrees=(3, 3, 3)):
-    """A cage polyline around `captives` [(object id, geometry)], with the binding
-    stored on it. Raises CageError by name."""
-    if not native_cage.available():
-        raise CageError("CageEdit needs the Rust pure core, which is not available")
-    for _oid, geom in captives:
-        captive_points(geom)            # refuse unsupported captives before building
-    origin, axes, deg, cnt = bounding_frame([g for _oid, g in captives], counts, degrees)
+def _plane_axes(plane):
+    """Extract orthonormal ``(xaxis, yaxis, zaxis)`` from `plane`, defaulting to World Top."""
+    if plane is None:
+        return ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+    return (
+        tuple(float(c) for c in plane.xaxis),
+        tuple(float(c) for c in plane.yaxis),
+        tuple(float(c) for c in plane.zaxis),
+    )
+
+
+def _validated_captive_points(captives):
+    """Validate every captive up front and return all their exact control points."""
+    if not captives:
+        raise CageError("select the objects to edit")
+    points = [p for _oid, geom in captives for p in captive_points(geom)]
+    if not points:
+        raise CageError("select the objects to edit")
+    return points
+
+
+def _build_cage_from_frame(captives, origin, axes, deg, cnt):
     lattice = native_cage.rest_points(origin, axes, deg, cnt)
     if lattice is None:
         raise CageError("the cage frame is not valid")
@@ -187,10 +201,62 @@ def make_cage(captives, counts=(4, 4, 4), degrees=(3, 3, 3)):
     if len(pts) == 1:
         raise CageError("the captives are a single point; there is nothing to cage")
     cage = r3.PolylineCurve(pts)
-    binding = {"origin": list(origin), "axes": axes, "degrees": deg, "counts": cnt,
+    binding = {"origin": list(origin), "axes": [list(a) for a in axes],
+               "degrees": list(deg), "counts": list(cnt),
                "captives": [{"id": str(oid), "rest": geom.Encode()} for oid, geom in captives]}
     cage.SetUserString(CAGE_KEY, json.dumps(binding))
     return cage
+
+
+def make_cage(captives, counts=(4, 4, 4), degrees=(3, 3, 3)):
+    """A bounding-box cage polyline around `captives` [(object id, geometry)], with the
+    binding stored on it. Raises CageError by name."""
+    if not native_cage.available():
+        raise CageError("CageEdit needs the Rust pure core, which is not available")
+    for _oid, geom in captives:
+        captive_points(geom)            # refuse unsupported captives before building
+    origin, axes, deg, cnt = bounding_frame([g for _oid, g in captives], counts, degrees)
+    return _build_cage_from_frame(captives, origin, axes, deg, cnt)
+
+
+def _require_controller_core():
+    if not native_cage.available() or not native_cage.controller_available():
+        raise CageError("CageEdit needs the Rust pure core, which is not available")
+
+
+def make_line_cage(captives, start, end, plane=None, counts=(4, 4, 4), degrees=(3, 3, 3)):
+    """OURS: Build a Line-controller cage spanning `start..end` around `captives`."""
+    _require_controller_core()
+    points = _validated_captive_points(captives)
+    frame = native_cage.line_frame(start, end, _plane_axes(plane), points, degrees, counts)
+    if frame is None:
+        raise CageError("Line controller requires two distinct points")
+    return _build_cage_from_frame(captives, *frame)
+
+
+def make_rectangle_cage(captives, corner1, corner2, plane=None,
+                        counts=(4, 4, 4), degrees=(3, 3, 3)):
+    """OURS: Build a Rectangle-controller cage from two opposite corners in `plane`."""
+    _require_controller_core()
+    points = _validated_captive_points(captives)
+    frame = native_cage.rectangle_frame(
+        corner1, corner2, _plane_axes(plane), points, degrees, counts)
+    if frame is None:
+        raise CageError("Rectangle controller requires two corners with nonzero width and length")
+    return _build_cage_from_frame(captives, *frame)
+
+
+def make_box_cage(captives, corner1, corner2, height, plane=None,
+                  counts=(4, 4, 4), degrees=(3, 3, 3)):
+    """OURS: Build a Box-controller cage from two base corners and `height` in `plane`."""
+    _require_controller_core()
+    _validated_captive_points(captives)
+    frame = native_cage.box_frame(corner1, corner2, height, _plane_axes(plane), degrees, counts)
+    if frame is None:
+        raise CageError(
+            "Box controller requires two base corners with nonzero width and length "
+            "and a nonzero height")
+    return _build_cage_from_frame(captives, *frame)
 
 
 def binding_of(geom):

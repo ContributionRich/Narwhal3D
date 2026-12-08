@@ -15,7 +15,12 @@
 
 const ERR_NULL: i32 = -1;
 const ERR_INPUT: i32 = -2;
+const ERR_SHORT_BUFFER: i32 = -3;
 const MAX_COUNT: usize = 64;
+const MAX_POINTS: usize = 10_000_000;
+const CONTROLLER_LINE: u32 = 1;
+const CONTROLLER_RECTANGLE: u32 = 2;
+const CONTROLLER_BOX: u32 = 3;
 
 /// A validated cage frame and lattice shape.
 #[derive(Clone, Copy, Debug)]
@@ -28,6 +33,65 @@ pub struct Cage {
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn scale(v: [f64; 3], s: f64) -> [f64; 3] {
+    [v[0] * s, v[1] * s, v[2] * s]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn finite3(v: [f64; 3]) -> bool {
+    v[0].is_finite() && v[1].is_finite() && v[2].is_finite()
+}
+
+fn normalize_unit(v: [f64; 3]) -> Option<[f64; 3]> {
+    if !finite3(v) {
+        return None;
+    }
+    let norm2 = dot(v, v);
+    if !norm2.is_finite() || norm2 <= 0.0 {
+        return None;
+    }
+    let inv = 1.0 / norm2.sqrt();
+    let out = scale(v, inv);
+    if finite3(out) {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+fn validate_orthonormal_axes(axes: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
+    let u = [
+        normalize_unit(axes[0])?,
+        normalize_unit(axes[1])?,
+        normalize_unit(axes[2])?,
+    ];
+    for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+        if dot(u[a], u[b]).abs() > 1e-6 {
+            return None;
+        }
+    }
+    Some(u)
+}
+
+fn validate_requested_shape(degrees: [usize; 3], counts: [usize; 3]) -> bool {
+    (0..3).all(|d| (2..=MAX_COUNT).contains(&counts[d]) && (1..MAX_COUNT).contains(&degrees[d]))
 }
 
 /// Full clamped uniform knot vector on [0, 1] for `n` control points of degree `p`.
@@ -227,6 +291,214 @@ impl Cage {
         }
         out
     }
+
+    /// OURS: Build a Line-controller cage spanning `start..end` along its X axis and
+    /// spanning `captive_points` along the two orthogonal directions derived from
+    /// `plane_normal` (falling back to a world axis when the line is parallel to
+    /// `plane_normal`). Any perpendicular direction with exact zero extent collapses
+    /// to flat (`count = 1, degree = 0`) so collinear and planar captives stay exact.
+    pub fn from_line(
+        start: [f64; 3],
+        end: [f64; 3],
+        plane_normal: [f64; 3],
+        captive_points: &[[f64; 3]],
+        degrees: [usize; 3],
+        counts: [usize; 3],
+    ) -> Option<Cage> {
+        if !finite3(start)
+            || !finite3(end)
+            || captive_points.is_empty()
+            || !validate_requested_shape(degrees, counts)
+        {
+            return None;
+        }
+        let axis0 = sub(end, start);
+        let e0 = normalize_unit(axis0)?;
+        let n_hint = normalize_unit(plane_normal)?;
+        let mut e1_raw = cross(n_hint, e0);
+        if dot(e1_raw, e1_raw) <= 1e-24 {
+            let fallback = if e0[0].abs() < 0.9 {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
+            e1_raw = cross(fallback, e0);
+        }
+        let e1 = normalize_unit(e1_raw)?;
+        let e2 = normalize_unit(cross(e0, e1))?;
+
+        let mut min1 = f64::INFINITY;
+        let mut max1 = f64::NEG_INFINITY;
+        let mut min2 = f64::INFINITY;
+        let mut max2 = f64::NEG_INFINITY;
+        for &p in captive_points {
+            if !finite3(p) {
+                return None;
+            }
+            let rel = sub(p, start);
+            let t1 = dot(rel, e1);
+            let t2 = dot(rel, e2);
+            if !t1.is_finite() || !t2.is_finite() {
+                return None;
+            }
+            min1 = min1.min(t1);
+            max1 = max1.max(t1);
+            min2 = min2.min(t2);
+            max2 = max2.max(t2);
+        }
+
+        let size1 = max1 - min1;
+        let size2 = max2 - min2;
+        if !size1.is_finite() || !size2.is_finite() {
+            return None;
+        }
+        let origin = add(add(start, scale(e1, min1)), scale(e2, min2));
+        let axis1 = if size1 == 0.0 {
+            [0.0; 3]
+        } else {
+            scale(e1, size1)
+        };
+        let axis2 = if size2 == 0.0 {
+            [0.0; 3]
+        } else {
+            scale(e2, size2)
+        };
+        let out_counts = [
+            counts[0],
+            if size1 == 0.0 { 1 } else { counts[1] },
+            if size2 == 0.0 { 1 } else { counts[2] },
+        ];
+        let out_degrees = [
+            degrees[0].min(counts[0] - 1),
+            if size1 == 0.0 {
+                0
+            } else {
+                degrees[1].min(counts[1] - 1)
+            },
+            if size2 == 0.0 {
+                0
+            } else {
+                degrees[2].min(counts[2] - 1)
+            },
+        ];
+        Cage::new(origin, [axis0, axis1, axis2], out_degrees, out_counts)
+    }
+
+    /// OURS: Build a Rectangle-controller cage from two opposite corners in the active
+    /// CPlane (`plane_axes = [x, y, z]`), with canonical non-negative X/Y extents and
+    /// Z spanning the captive control points' normal extent (collapsing to a planar
+    /// `nx x ny x 1` cage when all captive control points share one Z coordinate).
+    pub fn from_rectangle(
+        corner1: [f64; 3],
+        corner2: [f64; 3],
+        plane_axes: [[f64; 3]; 3],
+        captive_points: &[[f64; 3]],
+        degrees: [usize; 3],
+        counts: [usize; 3],
+    ) -> Option<Cage> {
+        if !finite3(corner1)
+            || !finite3(corner2)
+            || captive_points.is_empty()
+            || !validate_requested_shape(degrees, counts)
+        {
+            return None;
+        }
+        let [px, py, pz] = validate_orthonormal_axes(plane_axes)?;
+        let delta = sub(corner2, corner1);
+        let dx = dot(delta, px);
+        let dy = dot(delta, py);
+        if !dx.is_finite() || !dy.is_finite() || dx == 0.0 || dy == 0.0 {
+            return None;
+        }
+        let mut min_z = f64::INFINITY;
+        let mut max_z = f64::NEG_INFINITY;
+        for &p in captive_points {
+            if !finite3(p) {
+                return None;
+            }
+            let tz = dot(sub(p, corner1), pz);
+            if !tz.is_finite() {
+                return None;
+            }
+            min_z = min_z.min(tz);
+            max_z = max_z.max(tz);
+        }
+        let size_z = max_z - min_z;
+        if !size_z.is_finite() {
+            return None;
+        }
+        let ox = if dx < 0.0 { dx } else { 0.0 };
+        let oy = if dy < 0.0 { dy } else { 0.0 };
+        let origin = add(
+            add(add(corner1, scale(px, ox)), scale(py, oy)),
+            scale(pz, min_z),
+        );
+        let axis0 = scale(px, dx.abs());
+        let axis1 = scale(py, dy.abs());
+        let axis2 = if size_z == 0.0 {
+            [0.0; 3]
+        } else {
+            scale(pz, size_z)
+        };
+        let out_counts = [
+            counts[0],
+            counts[1],
+            if size_z == 0.0 { 1 } else { counts[2] },
+        ];
+        let out_degrees = [
+            degrees[0].min(counts[0] - 1),
+            degrees[1].min(counts[1] - 1),
+            if size_z == 0.0 {
+                0
+            } else {
+                degrees[2].min(counts[2] - 1)
+            },
+        ];
+        Cage::new(origin, [axis0, axis1, axis2], out_degrees, out_counts)
+    }
+
+    /// OURS: Build a Box-controller cage from two opposite base corners in the active
+    /// CPlane (`plane_axes = [x, y, z]`) extruded by signed `height` along the normal.
+    pub fn from_box(
+        corner1: [f64; 3],
+        corner2: [f64; 3],
+        height: f64,
+        plane_axes: [[f64; 3]; 3],
+        degrees: [usize; 3],
+        counts: [usize; 3],
+    ) -> Option<Cage> {
+        if !finite3(corner1)
+            || !finite3(corner2)
+            || !height.is_finite()
+            || height == 0.0
+            || !validate_requested_shape(degrees, counts)
+        {
+            return None;
+        }
+        let [px, py, pz] = validate_orthonormal_axes(plane_axes)?;
+        let delta = sub(corner2, corner1);
+        let dx = dot(delta, px);
+        let dy = dot(delta, py);
+        if !dx.is_finite() || !dy.is_finite() || dx == 0.0 || dy == 0.0 {
+            return None;
+        }
+        let ox = if dx < 0.0 { dx } else { 0.0 };
+        let oy = if dy < 0.0 { dy } else { 0.0 };
+        let oz = if height < 0.0 { height } else { 0.0 };
+        let origin = add(
+            add(add(corner1, scale(px, ox)), scale(py, oy)),
+            scale(pz, oz),
+        );
+        let axis0 = scale(px, dx.abs());
+        let axis1 = scale(py, dy.abs());
+        let axis2 = scale(pz, height.abs());
+        let out_degrees = [
+            degrees[0].min(counts[0] - 1),
+            degrees[1].min(counts[1] - 1),
+            degrees[2].min(counts[2] - 1),
+        ];
+        Cage::new(origin, [axis0, axis1, axis2], out_degrees, counts)
+    }
 }
 
 unsafe fn read_cage(frame: *const f64, shape: *const u64) -> Option<Cage> {
@@ -321,6 +593,176 @@ pub unsafe extern "C" fn narwhal_pure_core_cage_deform(
         chunk.copy_from_slice(&cage.deform(&lattice, *p));
     }
     inside
+}
+
+fn spans_overlap(a_ptr: usize, a_bytes: usize, b_ptr: usize, b_bytes: usize) -> bool {
+    if a_bytes == 0 || b_bytes == 0 {
+        return false;
+    }
+    let Some(a_end) = a_ptr.checked_add(a_bytes) else {
+        return true;
+    };
+    let Some(b_end) = b_ptr.checked_add(b_bytes) else {
+        return true;
+    };
+    a_ptr < b_end && b_ptr < a_end
+}
+
+/// Build a validated cage frame and shape for a Line (1), Rectangle (2), or Box (3)
+/// controller.
+///
+/// - `spec`: 7 doubles `[p0_x, p0_y, p0_z, p1_x, p1_y, p1_z, height]`.
+/// - `plane_axes`: 9 doubles `[xaxis(3), yaxis(3), zaxis(3)]`.
+/// - `captive_points`: `captive_count` xyz triples (required non-empty for Line and Rectangle).
+/// - `requested_shape`: 6 u64s `[deg_x, deg_y, deg_z, cnt_x, cnt_y, cnt_z]`.
+/// - `out_frame`: caller buffer of at least 12 `f64`s (`[origin, axis0, axis1, axis2]`).
+/// - `out_shape`: caller buffer of at least 6 `u64`s (`[deg0..2, cnt0..2]`).
+///
+/// Returns `0` on success, `ERR_NULL` (-1) for null/invalid/overlapping pointers,
+/// `ERR_INPUT` (-2) for invalid inputs or degenerate geometry, or `ERR_SHORT_BUFFER` (-3)
+/// when `out_frame_cap < 12` or `out_shape_cap < 6`.
+/// # Safety
+/// Buffers must be valid for their declared capacities and non-overlapping with outputs.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_pure_core_cage_controller_frame(
+    controller_kind: u32,
+    spec: *const f64,
+    plane_axes: *const f64,
+    captive_points: *const f64,
+    captive_count: usize,
+    requested_shape: *const u64,
+    out_frame: *mut f64,
+    out_frame_cap: usize,
+    out_shape: *mut u64,
+    out_shape_cap: usize,
+) -> i32 {
+    if spec.is_null()
+        || plane_axes.is_null()
+        || requested_shape.is_null()
+        || out_frame.is_null()
+        || out_shape.is_null()
+        || (captive_count > 0 && captive_points.is_null())
+    {
+        return ERR_NULL;
+    }
+    if out_frame_cap < 12 || out_shape_cap < 6 {
+        return ERR_SHORT_BUFFER;
+    }
+    if captive_count > MAX_POINTS {
+        return ERR_INPUT;
+    }
+    if !crate::raw_span_is_valid(out_frame.cast_const(), 12)
+        || !crate::raw_span_is_valid(out_shape.cast_const(), 6)
+    {
+        return ERR_NULL;
+    }
+    let Some(captive_doubles) = captive_count.checked_mul(3) else {
+        return ERR_INPUT;
+    };
+    let Some(captive_bytes) = captive_doubles.checked_mul(std::mem::size_of::<f64>()) else {
+        return ERR_INPUT;
+    };
+    let f64_size = std::mem::size_of::<f64>();
+    let u64_size = std::mem::size_of::<u64>();
+    let out_f_addr = out_frame as usize;
+    let out_f_bytes = 12 * f64_size;
+    let out_s_addr = out_shape as usize;
+    let out_s_bytes = 6 * u64_size;
+    let inputs = [
+        (spec as usize, 7 * f64_size),
+        (plane_axes as usize, 9 * f64_size),
+        (captive_points as usize, captive_bytes),
+        (requested_shape as usize, 6 * u64_size),
+    ];
+    if spans_overlap(out_f_addr, out_f_bytes, out_s_addr, out_s_bytes)
+        || inputs.iter().any(|&(ptr, bytes)| {
+            spans_overlap(out_f_addr, out_f_bytes, ptr, bytes)
+                || spans_overlap(out_s_addr, out_s_bytes, ptr, bytes)
+        })
+    {
+        return ERR_NULL;
+    }
+
+    let Some(spec_slice) = crate::checked_slice(spec, 7) else {
+        return ERR_NULL;
+    };
+    let Some(plane_slice) = crate::checked_slice(plane_axes, 9) else {
+        return ERR_NULL;
+    };
+    let Some(shape_slice) = crate::checked_slice(requested_shape, 6) else {
+        return ERR_NULL;
+    };
+    let mut sizes = [0usize; 6];
+    for (slot, value) in sizes.iter_mut().zip(shape_slice) {
+        let Ok(v) = usize::try_from(*value) else {
+            return ERR_INPUT;
+        };
+        *slot = v;
+    }
+    let degrees = [sizes[0], sizes[1], sizes[2]];
+    let counts = [sizes[3], sizes[4], sizes[5]];
+    let p0 = [spec_slice[0], spec_slice[1], spec_slice[2]];
+    let p1 = [spec_slice[3], spec_slice[4], spec_slice[5]];
+    let height = spec_slice[6];
+    let axes = [
+        [plane_slice[0], plane_slice[1], plane_slice[2]],
+        [plane_slice[3], plane_slice[4], plane_slice[5]],
+        [plane_slice[6], plane_slice[7], plane_slice[8]],
+    ];
+
+    let cage = match controller_kind {
+        CONTROLLER_LINE => {
+            let Some(pts) = read_points(captive_points, captive_count) else {
+                return ERR_INPUT;
+            };
+            Cage::from_line(p0, p1, axes[2], &pts, degrees, counts)
+        }
+        CONTROLLER_RECTANGLE => {
+            let Some(pts) = read_points(captive_points, captive_count) else {
+                return ERR_INPUT;
+            };
+            Cage::from_rectangle(p0, p1, axes, &pts, degrees, counts)
+        }
+        CONTROLLER_BOX => Cage::from_box(p0, p1, height, axes, degrees, counts),
+        _ => None,
+    };
+
+    let Some(cage) = cage else {
+        return ERR_INPUT;
+    };
+
+    let frame_vals = [
+        cage.origin[0],
+        cage.origin[1],
+        cage.origin[2],
+        cage.axes[0][0],
+        cage.axes[0][1],
+        cage.axes[0][2],
+        cage.axes[1][0],
+        cage.axes[1][1],
+        cage.axes[1][2],
+        cage.axes[2][0],
+        cage.axes[2][1],
+        cage.axes[2][2],
+    ];
+    let shape_vals = [
+        cage.degrees[0] as u64,
+        cage.degrees[1] as u64,
+        cage.degrees[2] as u64,
+        cage.counts[0] as u64,
+        cage.counts[1] as u64,
+        cage.counts[2] as u64,
+    ];
+    let out_f = std::slice::from_raw_parts_mut(out_frame.cast::<std::mem::MaybeUninit<f64>>(), 12);
+    for (dst, src) in out_f.iter_mut().zip(frame_vals) {
+        dst.write(src);
+    }
+    let out_s = std::slice::from_raw_parts_mut(out_shape.cast::<std::mem::MaybeUninit<u64>>(), 6);
+    for (dst, src) in out_s.iter_mut().zip(shape_vals) {
+        dst.write(src);
+    }
+    0
 }
 
 #[cfg(test)]
@@ -544,6 +986,367 @@ mod tests {
         }
         for c in 0..6 {
             assert!((out[c] - points[c]).abs() < 1e-12);
+        }
+    }
+
+    const WORLD_TOP: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+    #[test]
+    fn line_controller_builds_1d_planar_and_3d_frames_with_exact_identity() {
+        // 1D collinear captives collapse both perpendicular axes to count=1, degree=0.
+        let collinear = [[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [10.0, 0.0, 0.0]];
+        let line1d = Cage::from_line(
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            &collinear,
+            [3, 3, 3],
+            [4, 4, 4],
+        )
+        .unwrap();
+        assert_eq!(line1d.counts, [4, 1, 1]);
+        assert_eq!(line1d.degrees, [3, 0, 0]);
+        let rest1d = line1d.rest_points();
+        for p in collinear {
+            let q = line1d.deform(&rest1d, p);
+            for c in 0..3 {
+                assert!((p[c] - q[c]).abs() < 1e-12);
+            }
+        }
+        // Moving the last control point of a linear 1D cage lifts midpoint by half.
+        let linear1d = Cage::from_line(
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            &collinear,
+            [1, 1, 1],
+            [2, 2, 2],
+        )
+        .unwrap();
+        let mut moved1d = linear1d.rest_points();
+        moved1d[linear1d.index(1, 0, 0)][2] += 4.0;
+        let mid = linear1d.deform(&moved1d, [5.0, 0.0, 0.0]);
+        assert!((mid[2] - 2.0).abs() < 1e-12);
+
+        // Diagonal line in XY with planar captives collapses only Z.
+        let planar = [[0.0, 0.0, 0.0], [3.0, 4.0, 0.0], [1.0, 3.0, 0.0]];
+        let diag = Cage::from_line(
+            [0.0, 0.0, 0.0],
+            [3.0, 4.0, 0.0],
+            [0.0, 0.0, 1.0],
+            &planar,
+            [2, 2, 2],
+            [3, 3, 3],
+        )
+        .unwrap();
+        assert_eq!(diag.counts, [3, 3, 1]);
+        assert_eq!(diag.degrees, [2, 2, 0]);
+        let rest_diag = diag.rest_points();
+        for p in planar {
+            let q = diag.deform(&rest_diag, p);
+            for c in 0..3 {
+                assert!((p[c] - q[c]).abs() < 1e-12);
+            }
+        }
+
+        // Line parallel to plane_normal exercises the deterministic fallback basis.
+        let pts3d = [[1.0, 2.0, 0.0], [3.0, 5.0, 6.0], [2.0, 3.5, 3.0]];
+        let vertical = Cage::from_line(
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 6.0],
+            [0.0, 0.0, 1.0],
+            &pts3d,
+            [2, 2, 2],
+            [3, 3, 3],
+        )
+        .unwrap();
+        assert_eq!(vertical.counts, [3, 3, 3]);
+        let rest_v = vertical.rest_points();
+        let shifted_v: Vec<_> = rest_v
+            .iter()
+            .map(|p| [p[0] + 1.5, p[1] - 0.5, p[2] + 2.0])
+            .collect();
+        for p in pts3d {
+            let id = vertical.deform(&rest_v, p);
+            let mv = vertical.deform(&shifted_v, p);
+            for c in 0..3 {
+                assert!((id[c] - p[c]).abs() < 1e-12);
+                assert!((mv[c] - p[c] - [1.5, -0.5, 2.0][c]).abs() < 1e-12);
+            }
+        }
+
+        // Degenerate or empty inputs are refused.
+        assert!(Cage::from_line(
+            [1.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 0.0, 1.0],
+            &collinear,
+            [1, 1, 1],
+            [2, 2, 2]
+        )
+        .is_none());
+        assert!(Cage::from_line(
+            [0.0, 0.0, 0.0],
+            [5.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            &[],
+            [1, 1, 1],
+            [2, 2, 2]
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn rectangle_controller_handles_planar_3d_and_cplane_frames() {
+        // Reversed corners canonicalize to positive axes; planar captives get count_z = 1.
+        let planar = [[3.0, 4.0, 0.0], [9.0, 7.0, 0.0]];
+        let rect = Cage::from_rectangle(
+            [10.0, 8.0, 0.0],
+            [2.0, 2.0, 0.0],
+            WORLD_TOP,
+            &planar,
+            [1, 1, 1],
+            [2, 2, 2],
+        )
+        .unwrap();
+        assert_eq!(rect.origin, [2.0, 2.0, 0.0]);
+        assert_eq!(rect.axes, [[8.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0; 3]]);
+        assert_eq!(rect.counts, [2, 2, 1]);
+        assert_eq!(rect.degrees, [1, 1, 0]);
+        let mut moved = rect.rest_points();
+        moved[rect.index(1, 1, 0)][2] += 4.0;
+        // Centre (6, 5, 0) has u = 0.5, v = 0.5 -> rises by 4 * 0.25 = 1.0.
+        let c = rect.deform(&moved, [6.0, 5.0, 0.0]);
+        assert!((c[2] - 1.0).abs() < 1e-12);
+        // Outside rectangle stays untouched.
+        assert_eq!(rect.deform(&moved, [20.0, 5.0, 0.0]), [20.0, 5.0, 0.0]);
+
+        // 3D captives keep their full Z span so rest identity never flattens them.
+        let pts3d = [[3.0, 4.0, 1.0], [9.0, 7.0, 5.0]];
+        let rect3d = Cage::from_rectangle(
+            [2.0, 2.0, 0.0],
+            [10.0, 8.0, 0.0],
+            WORLD_TOP,
+            &pts3d,
+            [3, 3, 3],
+            [4, 4, 3],
+        )
+        .unwrap();
+        assert_eq!(rect3d.counts, [4, 4, 3]);
+        assert_eq!(rect3d.degrees, [3, 3, 2]);
+        let rest3d = rect3d.rest_points();
+        for p in pts3d {
+            let q = rect3d.deform(&rest3d, p);
+            for c in 0..3 {
+                assert!((q[c] - p[c]).abs() < 1e-12);
+            }
+        }
+
+        // Front CPlane: x = +X, y = +Z, z = -Y.
+        let front = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]];
+        let front_pts = [[2.0, 0.0, 2.0], [6.0, 0.0, 4.0]];
+        let rect_front = Cage::from_rectangle(
+            [0.0, 0.0, 0.0],
+            [8.0, 0.0, 6.0],
+            front,
+            &front_pts,
+            [1, 1, 1],
+            [2, 2, 2],
+        )
+        .unwrap();
+        assert_eq!(rect_front.counts, [2, 2, 1]);
+        let rest_f = rect_front.rest_points();
+        for p in front_pts {
+            let q = rect_front.deform(&rest_f, p);
+            for c in 0..3 {
+                assert!((q[c] - p[c]).abs() < 1e-12);
+            }
+        }
+
+        // Zero width or length refused.
+        assert!(Cage::from_rectangle(
+            [0.0, 0.0, 0.0],
+            [0.0, 5.0, 0.0],
+            WORLD_TOP,
+            &planar,
+            [1, 1, 1],
+            [2, 2, 2]
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn box_controller_handles_signed_height_and_cplanes() {
+        let bx = Cage::from_box(
+            [10.0, 6.0, 5.0],
+            [2.0, 2.0, 5.0],
+            -4.0,
+            WORLD_TOP,
+            [1, 1, 1],
+            [2, 2, 2],
+        )
+        .unwrap();
+        assert_eq!(bx.origin, [2.0, 2.0, 1.0]);
+        assert_eq!(bx.axes, [[8.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]);
+        let mut moved = bx.rest_points();
+        moved[bx.index(1, 1, 1)][2] += 8.0;
+        // Centre (6, 4, 3) has (u,v,w)=(0.5,0.5,0.5) -> rises by 8 * 1/8 = 1.0.
+        let mid = bx.deform(&moved, [6.0, 4.0, 3.0]);
+        assert!((mid[2] - 4.0).abs() < 1e-12);
+        // Outside box stays untouched.
+        assert_eq!(bx.deform(&moved, [6.0, 4.0, 20.0]), [6.0, 4.0, 20.0]);
+
+        // Right CPlane: x = +Y, y = +Z, z = +X.
+        let right = [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
+        let bx_r = Cage::from_box(
+            [1.0, 0.0, 0.0],
+            [1.0, 4.0, 6.0],
+            3.0,
+            right,
+            [3, 3, 3],
+            [4, 4, 4],
+        )
+        .unwrap();
+        assert_eq!(bx_r.origin, [1.0, 0.0, 0.0]);
+        assert_eq!(
+            bx_r.axes,
+            [[0.0, 4.0, 0.0], [0.0, 0.0, 6.0], [3.0, 0.0, 0.0]]
+        );
+        let rest_r = bx_r.rest_points();
+        let q = bx_r.deform(&rest_r, [2.5, 2.0, 3.0]);
+        for c in 0..3 {
+            assert!((q[c] - [2.5, 2.0, 3.0][c]).abs() < 1e-12);
+        }
+
+        // Zero height or zero base side refused.
+        assert!(Cage::from_box(
+            [0.0, 0.0, 0.0],
+            [4.0, 4.0, 0.0],
+            0.0,
+            WORLD_TOP,
+            [1, 1, 1],
+            [2, 2, 2]
+        )
+        .is_none());
+        assert!(Cage::from_box(
+            [0.0, 0.0, 0.0],
+            [4.0, 0.0, 0.0],
+            2.0,
+            WORLD_TOP,
+            [1, 1, 1],
+            [2, 2, 2]
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn controller_frame_abi_round_trips_and_enforces_soundness_guards() {
+        let plane = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        let req_shape = [3u64, 3, 3, 4, 4, 4];
+        let captives = [1.0, 2.0, 0.0, 5.0, 6.0, 0.0];
+        let mut out_frame = [99.0; 12];
+        let mut out_shape = [99u64; 6];
+
+        // Short buffer leaves outputs untouched.
+        let box_spec = [0.0, 0.0, 0.0, 8.0, 8.0, 0.0, 4.0];
+        unsafe {
+            assert_eq!(
+                narwhal_pure_core_cage_controller_frame(
+                    CONTROLLER_BOX,
+                    box_spec.as_ptr(),
+                    plane.as_ptr(),
+                    std::ptr::null(),
+                    0,
+                    req_shape.as_ptr(),
+                    out_frame.as_mut_ptr(),
+                    11,
+                    out_shape.as_mut_ptr(),
+                    6,
+                ),
+                ERR_SHORT_BUFFER
+            );
+            assert_eq!(out_frame, [99.0; 12]);
+            assert_eq!(out_shape, [99u64; 6]);
+
+            // Overlapping output/input rejected.
+            let mut aliased = [0.0; 12];
+            assert_eq!(
+                narwhal_pure_core_cage_controller_frame(
+                    CONTROLLER_BOX,
+                    aliased.as_ptr(),
+                    plane.as_ptr(),
+                    std::ptr::null(),
+                    0,
+                    req_shape.as_ptr(),
+                    aliased.as_mut_ptr(),
+                    12,
+                    out_shape.as_mut_ptr(),
+                    6,
+                ),
+                ERR_NULL
+            );
+
+            // Unknown controller kind rejected without writing outputs.
+            assert_eq!(
+                narwhal_pure_core_cage_controller_frame(
+                    99,
+                    box_spec.as_ptr(),
+                    plane.as_ptr(),
+                    captives.as_ptr(),
+                    2,
+                    req_shape.as_ptr(),
+                    out_frame.as_mut_ptr(),
+                    12,
+                    out_shape.as_mut_ptr(),
+                    6,
+                ),
+                ERR_INPUT
+            );
+            assert_eq!(out_frame, [99.0; 12]);
+
+            // Valid Line, Rectangle, and Box calls all succeed and produce valid rest lattices.
+            for (kind, spec, cap_ptr, cap_cnt) in [
+                (
+                    CONTROLLER_LINE,
+                    [0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0],
+                    captives.as_ptr(),
+                    2usize,
+                ),
+                (
+                    CONTROLLER_RECTANGLE,
+                    [0.0, 0.0, 0.0, 8.0, 8.0, 0.0, 0.0],
+                    captives.as_ptr(),
+                    2usize,
+                ),
+                (CONTROLLER_BOX, box_spec, std::ptr::null(), 0usize),
+            ] {
+                assert_eq!(
+                    narwhal_pure_core_cage_controller_frame(
+                        kind,
+                        spec.as_ptr(),
+                        plane.as_ptr(),
+                        cap_ptr,
+                        cap_cnt,
+                        req_shape.as_ptr(),
+                        out_frame.as_mut_ptr(),
+                        12,
+                        out_shape.as_mut_ptr(),
+                        6,
+                    ),
+                    0
+                );
+                let total = (out_shape[3] * out_shape[4] * out_shape[5]) as usize;
+                let mut rest = vec![0.0; total * 3];
+                assert_eq!(
+                    narwhal_pure_core_cage_rest_points(
+                        out_frame.as_ptr(),
+                        out_shape.as_ptr(),
+                        rest.as_mut_ptr(),
+                        rest.len(),
+                    ),
+                    total as i64
+                );
+            }
         }
     }
 }

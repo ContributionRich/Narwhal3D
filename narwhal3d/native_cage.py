@@ -120,3 +120,115 @@ def deform(origin, axes, degrees, counts, lattice, points):
     if inside < 0:
         return None
     return _triples(out)
+
+
+_CONTROLLER_LINE = 1
+_CONTROLLER_RECTANGLE = 2
+_CONTROLLER_BOX = 3
+
+
+def _bind_controller():
+    lib = native_surface._lib()
+    if lib is None:
+        return None
+    try:
+        fn = lib.narwhal_pure_core_cage_controller_frame
+    except AttributeError:
+        return None
+    d = ctypes.POINTER(ctypes.c_double)
+    u = ctypes.POINTER(ctypes.c_uint64)
+    fn.argtypes = [
+        ctypes.c_uint32,
+        d,
+        d,
+        d,
+        ctypes.c_size_t,
+        u,
+        d,
+        ctypes.c_size_t,
+        u,
+        ctypes.c_size_t,
+    ]
+    fn.restype = ctypes.c_int32
+    return fn
+
+
+def controller_available():
+    return _bind_controller() is not None
+
+
+def _controller_frame(kind, p0, p1, height, plane_axes, captive_points, degrees, counts):
+    """Build ``(origin, axes, degrees, counts)`` via Rust, or None if unavailable/invalid."""
+    fn = _bind_controller()
+    if fn is None:
+        return None
+    try:
+        if len(plane_axes) != 3 or len(degrees) != 3 or len(counts) != 3:
+            return None
+        deg = tuple(operator.index(degrees[i]) for i in range(3))
+        cnt = tuple(operator.index(counts[i]) for i in range(3))
+        if any(n < 2 or n > _MAX_COUNT or d < 1 or d >= _MAX_COUNT for d, n in zip(deg, cnt)):
+            return None
+        h = float(height)
+        if not math.isfinite(h):
+            return None
+        spec = array.array("d", [*_xyz(p0), *_xyz(p1), h])
+        plane = array.array("d", [*_xyz(plane_axes[0]), *_xyz(plane_axes[1]),
+                                  *_xyz(plane_axes[2])])
+        req_shape = array.array("Q", [*deg, *cnt])
+        if captive_points is None:
+            count = 0
+            pts = None
+        else:
+            count = len(captive_points)
+            if count > _MAX_POINTS:
+                return None
+            pts = array.array("d", (c for p in captive_points for c in _xyz(p)))
+            if len(pts) != 3 * count:
+                return None
+    except _INPUT_ERRORS:
+        return None
+    if count == 0:
+        pts_ptr = ctypes.POINTER(ctypes.c_double)()
+    else:
+        pts_ptr = (ctypes.c_double * len(pts)).from_buffer(pts)
+    out_f = array.array("d", [0.0]) * 12
+    out_s = array.array("Q", [0]) * 6
+    rc = fn(
+        kind,
+        (ctypes.c_double * 7).from_buffer(spec),
+        (ctypes.c_double * 9).from_buffer(plane),
+        pts_ptr,
+        count,
+        (ctypes.c_uint64 * 6).from_buffer(req_shape),
+        (ctypes.c_double * 12).from_buffer(out_f),
+        12,
+        (ctypes.c_uint64 * 6).from_buffer(out_s),
+        6,
+    )
+    if rc != 0:
+        return None
+    origin = (out_f[0], out_f[1], out_f[2])
+    axes = [
+        [out_f[3], out_f[4], out_f[5]],
+        [out_f[6], out_f[7], out_f[8]],
+        [out_f[9], out_f[10], out_f[11]],
+    ]
+    out_deg = [int(out_s[0]), int(out_s[1]), int(out_s[2])]
+    out_cnt = [int(out_s[3]), int(out_s[4]), int(out_s[5])]
+    return origin, axes, out_deg, out_cnt
+
+
+def line_frame(start, end, plane_axes, captive_points, degrees=(3, 3, 3), counts=(4, 4, 4)):
+    return _controller_frame(
+        _CONTROLLER_LINE, start, end, 0.0, plane_axes, captive_points, degrees, counts)
+
+
+def rectangle_frame(corner1, corner2, plane_axes, captive_points, degrees=(3, 3, 3), counts=(4, 4, 4)):
+    return _controller_frame(
+        _CONTROLLER_RECTANGLE, corner1, corner2, 0.0, plane_axes, captive_points, degrees, counts)
+
+
+def box_frame(corner1, corner2, height, plane_axes, degrees=(3, 3, 3), counts=(4, 4, 4)):
+    return _controller_frame(
+        _CONTROLLER_BOX, corner1, corner2, height, plane_axes, None, degrees, counts)

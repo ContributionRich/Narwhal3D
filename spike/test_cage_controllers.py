@@ -1,0 +1,732 @@
+"""CageEdit Line, Rectangle, and Box controller tests (Rust core + command wiring).
+
+Requires a real Rust pure core (set NARWHAL_PURE_CORE). Works identically with or
+without rhino3dm installed: native frame/deformation tests hit the real compiled Rust
+library directly, and isolated command-wiring tests stub only the host boundary while
+binding and restoring both sys.modules and narwhal3d package attributes cleanly.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import math
+import os
+from pathlib import Path
+import sys
+import types
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+try:
+    import rhino3dm as _real_r3  # noqa: F401
+    _HAVE_RHINO3DM = True
+except ImportError:
+    _HAVE_RHINO3DM = False
+
+
+def _load_file(module_name: str, rel_path: str):
+    spec = importlib.util.spec_from_file_location(module_name, str(ROOT / rel_path))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# ---------------------------------------------------------------------------
+# Lightweight host stubs for isolated command-wiring tests
+# ---------------------------------------------------------------------------
+
+class _FakePoint3d:
+    def __init__(self, x=0.0, y=0.0, z=0.0):
+        self.X, self.Y, self.Z = float(x), float(y), float(z)
+
+
+class _FakePoint4d:
+    def __init__(self, x=0.0, y=0.0, z=0.0, w=1.0):
+        self.X, self.Y, self.Z, self.W = float(x), float(y), float(z), float(w)
+
+
+class _FakeCommonObject:
+    def __init__(self):
+        self._user_strings = {}
+
+    def SetUserString(self, key, value):
+        self._user_strings[key] = value
+
+    def GetUserString(self, key):
+        return self._user_strings.get(key)
+
+    def Encode(self):
+        raise NotImplementedError
+
+    @classmethod
+    def Decode(cls, payload):
+        kind = payload["kind"]
+        if kind == "point":
+            return _FakePoint(_FakePoint3d(*payload["pt"]))
+        if kind == "nurbs_curve":
+            return _FakeNurbsCurve(
+                [tuple(p) for p in payload["pts"]],
+                degree=payload["degree"],
+                knots=list(payload["knots"]),
+            )
+        raise ValueError(f"unknown fake kind {kind!r}")
+
+
+class _FakePoint(_FakeCommonObject):
+    def __init__(self, location):
+        super().__init__()
+        self.Location = location
+
+    def Encode(self):
+        return {"kind": "point", "pt": [self.Location.X, self.Location.Y, self.Location.Z]}
+
+
+class _FakeCurve(_FakeCommonObject):
+    pass
+
+
+class _FakeNurbsCurve(_FakeCurve):
+    def __init__(self, points4d, degree=2, knots=None):
+        super().__init__()
+        self.Degree = int(degree)
+        self.Knots = list(knots) if knots is not None else [0.0, 0.0, 0.5, 1.0, 1.0]
+        self.Points = [_FakePoint4d(*p) for p in points4d]
+
+    def ToNurbsCurve(self):
+        return _FakeNurbsCurve(
+            [(p.X, p.Y, p.Z, p.W) for p in self.Points],
+            degree=self.Degree,
+            knots=list(self.Knots),
+        )
+
+    def Encode(self):
+        return {
+            "kind": "nurbs_curve",
+            "degree": self.Degree,
+            "knots": list(self.Knots),
+            "pts": [[p.X, p.Y, p.Z, p.W] for p in self.Points],
+        }
+
+
+class _FakePolylineCurve(_FakeCurve):
+    def __init__(self, pts):
+        super().__init__()
+        self._pts = [_FakePoint3d(p.X, p.Y, p.Z) for p in pts]
+
+
+class _FakeMesh(_FakeCommonObject):
+    pass
+
+
+class _FakeBrep(_FakeCommonObject):
+    def __init__(self, is_surface=False, face_count=1):
+        super().__init__()
+        self.IsSurface = is_surface
+        self.Faces = [object()] * face_count
+
+
+def _make_fake_r3():
+    mod = types.ModuleType("rhino3dm")
+    mod.Point3d = _FakePoint3d
+    mod.Point4d = _FakePoint4d
+    mod.CommonObject = _FakeCommonObject
+    mod.Point = _FakePoint
+    mod.Curve = _FakeCurve
+    mod.NurbsCurve = _FakeNurbsCurve
+    mod.PolylineCurve = _FakePolylineCurve
+    mod.Mesh = _FakeMesh
+    mod.Brep = _FakeBrep
+    return mod
+
+
+def _make_fake_bridge():
+    mod = types.ModuleType("narwhal3d.bridge")
+
+    def control_points(geom):
+        if isinstance(geom, _FakePolylineCurve):
+            return [(p.X, p.Y, p.Z) for p in geom._pts]
+        raise TypeError(f"unsupported fake geom {type(geom).__name__}")
+
+    def set_control_point(geom, index, xyz):
+        if isinstance(geom, _FakePolylineCurve) and 0 <= index < len(geom._pts):
+            geom._pts[index] = _FakePoint3d(*xyz)
+            return True
+        return False
+
+    def record_exact_recipe(brep):
+        return brep
+
+    mod.control_points = control_points
+    mod.set_control_point = set_control_point
+    mod.record_exact_recipe = record_exact_recipe
+    return mod
+
+
+def _make_fake_commands(cplane_mod, opts_mod):
+    """Minimal Command state machine matching narwhal3d.commands.Command's contract."""
+    mod = types.ModuleType("narwhal3d.commands")
+    mod.POINT = "point"
+    mod.DISTANCE = "distance"
+    mod.OBJECTS_MULTI = "objects_multi"
+    mod.COMMANDS = {}
+
+    def parse_number(text):
+        val = float(text)
+        if not math.isfinite(val):
+            raise ValueError("not finite")
+        return val
+
+    def parse_point(text, plane=None, last=None):
+        parts = [float(s.strip()) for s in text.split(",")]
+        if len(parts) == 2:
+            parts.append(0.0)
+        if len(parts) != 3 or not all(math.isfinite(c) for c in parts):
+            raise ValueError(f"invalid point {text!r}")
+        if plane is not None:
+            return plane.to_world(*parts)
+        return tuple(parts)
+
+    class Command:
+        name = ""
+        description = ""
+        steps = []
+        options = ()
+        preselect_names = 0
+        cancel_on_empty_set = False
+        records_undo = True
+
+        def __init__(self):
+            self.args = []
+            self.step_index = 0
+            self.steps = list(type(self).steps)
+            self.opt = opts_mod.defaults(self.options)
+            self.pending_option = None
+            self.mode = None
+
+        def _active_cplane(self, ctx):
+            getter = getattr(ctx, "active_cplane", None)
+            plane = getter() if callable(getter) else None
+            return plane if plane is not None else cplane_mod.WORLD_TOP
+
+        def _last_point(self):
+            for value in reversed(self.args):
+                if isinstance(value, tuple) and len(value) == 3:
+                    return value
+            return None
+
+        def _parse_distance(self, text, ctx):
+            stripped = (text or "").strip()
+            try:
+                return parse_number(stripped)
+            except ValueError:
+                pass
+            base = self._last_point()
+            pt = parse_point(stripped, self._active_cplane(ctx), base)
+            return math.dist(base, pt)
+
+        def on_mode(self, name, ctx):
+            return f"{self.name}: the {name} option is not implemented yet", False
+
+        def active_modes(self):
+            return set()
+
+        def _recorded(self, ctx, work):
+            ctx.begin_undo(self.name)
+            try:
+                result = work()
+            except Exception:
+                ctx.abandon_undo()
+                raise
+            ctx.end_undo()
+            return result
+
+        def begin(self, ctx):
+            if self.preselect_names and self.steps and self.steps[0][1] == mod.OBJECTS_MULTI:
+                selected = list(ctx.selected_objects())
+                if selected:
+                    self.args.append([o.name for o in selected])
+                    self.step_index += 1
+            if self.step_index >= len(self.steps):
+                return self._recorded(ctx, lambda: self.execute(ctx))
+            return None, False
+
+        def feed(self, text, ctx):
+            return self._recorded(ctx, lambda: self._feed(text, ctx))
+
+        def _feed(self, text, ctx):
+            text = (text or "").strip()
+            # Check MODE / VALUE options first when not a numeric answer to DISTANCE.
+            if self.options and text:
+                match = opts_mod.match(text, self.options, self.opt)
+                if match is not None and match.status == opts_mod.BRANCH:
+                    self.mode = match.option.name
+                    return self.on_mode(match.option.name, ctx)
+                if match is not None and match.status == opts_mod.SET:
+                    self.opt[match.option.name] = match.value
+                    return f"{match.option.name}={match.value}", False
+            kind = self.steps[self.step_index][1]
+            if kind == mod.OBJECTS_MULTI:
+                if not text:
+                    selected = [o.name for o in ctx.selected_objects()]
+                    if not selected:
+                        return "Cancelled", True
+                    self.args.append(selected)
+                else:
+                    self.args.append([text])
+            elif kind == mod.POINT:
+                self.args.append(parse_point(text, self._active_cplane(ctx), self._last_point()))
+            elif kind == mod.DISTANCE:
+                self.args.append(self._parse_distance(text, ctx))
+            self.step_index += 1
+            if self.step_index >= len(self.steps):
+                return self.execute(ctx)
+            return None, False
+
+    mod.parse_number = parse_number
+    mod.parse_point = parse_point
+    mod.Command = Command
+    return mod
+
+
+class _FakeModel:
+    def __init__(self, named=()):
+        self._objects = {}
+        self._ids = {}
+        self._next_id = 1
+        for name, geom in named:
+            self.add_object(geom, name)
+
+    def add_object(self, geom, name):
+        oid = f"id-{self._next_id}"
+        self._next_id += 1
+        self._objects[oid] = (name, geom)
+        self._ids[name] = oid
+        return oid, name
+
+    def object_id_by_name(self, name):
+        return self._ids.get(name)
+
+    def geom_by_name(self, name):
+        oid = self._ids.get(name)
+        return self._objects[oid][1] if oid is not None else None
+
+    def replace_geometry(self, oid, geom):
+        if oid not in self._objects:
+            return False
+        name, _ = self._objects[oid]
+        self._objects[oid] = (name, geom)
+        return True
+
+
+class _FakeCtx:
+    def __init__(self, named=(), selection=(), plane=None):
+        self.model = _FakeModel(named)
+        self.selection = list(selection)
+        self._plane = plane
+        self.added = []
+        self.undo_records = []
+        self._open_undo = None
+        self._dirty = False
+
+    def begin_undo(self, label):
+        self._open_undo = label
+        self._dirty = False
+
+    def abandon_undo(self):
+        self._open_undo = None
+        self._dirty = False
+
+    def end_undo(self):
+        if self._open_undo is not None and self._dirty:
+            self.undo_records.append(self._open_undo)
+        self._open_undo = None
+        self._dirty = False
+
+    def add_geometry(self, geom, base_name, layer_index=None):
+        self._dirty = True
+        nm = f"{base_name}_{len(self.added) + 1}"
+        oid, _ = self.model.add_object(geom, nm)
+        self.added.append(nm)
+        return oid, nm
+
+    def geom_by_name(self, name):
+        return self.model.geom_by_name(name)
+
+    def selected_objects(self):
+        return [types.SimpleNamespace(name=n) for n in self.selection]
+
+    def active_cplane(self):
+        return self._plane
+
+
+def _install_isolated_env(testcase: unittest.TestCase):
+    """Load real native_cage, cage, surface_commands with isolated host stubs.
+
+    Binds stubs onto BOTH sys.modules[...] and narwhal3d package attributes, and
+    restores both cleanly via testcase.addCleanup (safe whether rhino3dm is present
+    or absent).
+    """
+    managed_names = [
+        "rhino3dm",
+        "narwhal3d",
+        "narwhal3d.cplane",
+        "narwhal3d.options",
+        "narwhal3d.bridge",
+        "narwhal3d.commands",
+        "narwhal3d.native_surface",
+        "narwhal3d.native_cage",
+        "narwhal3d.cage",
+        "narwhal3d.surface_commands",
+    ]
+    saved_modules = {k: sys.modules.get(k) for k in managed_names}
+    old_pkg = sys.modules.get("narwhal3d")
+    saved_pkg_attrs = {}
+    if old_pkg is not None:
+        for attr in ("cplane", "options", "bridge", "commands", "native_surface",
+                     "native_cage", "cage", "surface_commands"):
+            if hasattr(old_pkg, attr):
+                saved_pkg_attrs[attr] = getattr(old_pkg, attr)
+
+    def _restore():
+        for k, v in saved_modules.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+        if old_pkg is not None:
+            for attr in ("cplane", "options", "bridge", "commands", "native_surface",
+                         "native_cage", "cage", "surface_commands"):
+                if attr in saved_pkg_attrs:
+                    setattr(old_pkg, attr, saved_pkg_attrs[attr])
+                elif hasattr(old_pkg, attr):
+                    delattr(old_pkg, attr)
+
+    testcase.addCleanup(_restore)
+
+    pkg = types.ModuleType("narwhal3d")
+    pkg.__path__ = [str(ROOT / "narwhal3d")]
+    sys.modules["narwhal3d"] = pkg
+
+    fake_r3 = _make_fake_r3()
+    sys.modules["rhino3dm"] = fake_r3
+
+    cplane_mod = _load_file("narwhal3d.cplane", "narwhal3d/cplane.py")
+    setattr(pkg, "cplane", cplane_mod)
+
+    opts_mod = _load_file("narwhal3d.options", "narwhal3d/options.py")
+    setattr(pkg, "options", opts_mod)
+
+    bridge_mod = _make_fake_bridge()
+    sys.modules["narwhal3d.bridge"] = bridge_mod
+    setattr(pkg, "bridge", bridge_mod)
+
+    commands_mod = _make_fake_commands(cplane_mod, opts_mod)
+    sys.modules["narwhal3d.commands"] = commands_mod
+    setattr(pkg, "commands", commands_mod)
+
+    native_surface_mod = _load_file("narwhal3d.native_surface", "narwhal3d/native_surface.py")
+    setattr(pkg, "native_surface", native_surface_mod)
+
+    native_cage_mod = _load_file("narwhal3d.native_cage", "narwhal3d/native_cage.py")
+    setattr(pkg, "native_cage", native_cage_mod)
+
+    cage_mod = _load_file("narwhal3d.cage", "narwhal3d/cage.py")
+    setattr(pkg, "cage", cage_mod)
+
+    surface_mod = _load_file("narwhal3d.surface_commands", "narwhal3d/surface_commands.py")
+    setattr(pkg, "surface_commands", surface_mod)
+
+    return types.SimpleNamespace(
+        r3=fake_r3,
+        cplane=cplane_mod,
+        options=opts_mod,
+        bridge=bridge_mod,
+        commands=commands_mod,
+        native_surface=native_surface_mod,
+        native_cage=native_cage_mod,
+        cage=cage_mod,
+        surface_commands=surface_mod,
+    )
+
+
+class NativeControllerFrameTests(unittest.TestCase):
+    """Direct tests of the compiled Rust controller-frame ABI via native_cage."""
+
+    def setUp(self):
+        self.env = _install_isolated_env(self)
+        self.native = self.env.native_cage
+        if not self.native.available() or not self.native.controller_available():
+            self.fail("real Rust pure core with controller ABI required; set NARWHAL_PURE_CORE")
+
+    def test_line_frame_1d_planar_and_3d_deform(self):
+        top = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+        # Collinear points -> 1D line lattice.
+        frame = self.native.line_frame(
+            (0, 0, 0), (10, 0, 0), top, [(0, 0, 0), (5, 0, 0), (10, 0, 0)],
+            degrees=(1, 1, 1), counts=(2, 2, 2),
+        )
+        self.assertIsNotNone(frame)
+        origin, axes, deg, cnt = frame
+        self.assertEqual(cnt, [2, 1, 1])
+        self.assertEqual(deg, [1, 0, 0])
+        rest = self.native.rest_points(origin, axes, deg, cnt)
+        self.assertEqual(len(rest), 2)
+        moved = [rest[0], (rest[1][0], rest[1][1], rest[1][2] + 4.0)]
+        deformed = self.native.deform(origin, axes, deg, cnt, moved, [(5.0, 0.0, 0.0)])
+        self.assertAlmostEqual(deformed[0][2], 2.0, places=12)
+
+        # Degenerate coincident line endpoints -> None.
+        self.assertIsNone(
+            self.native.line_frame((1, 2, 3), (1, 2, 3), top, [(1, 2, 3)], (1, 1, 1), (2, 2, 2))
+        )
+
+    def test_rectangle_frame_planar_and_3d(self):
+        top = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+        frame = self.native.rectangle_frame(
+            (10, 8, 0), (2, 2, 0), top, [(3, 4, 0), (9, 7, 0)],
+            degrees=(1, 1, 1), counts=(2, 2, 2),
+        )
+        self.assertIsNotNone(frame)
+        origin, axes, deg, cnt = frame
+        self.assertEqual(origin, (2.0, 2.0, 0.0))
+        self.assertEqual(cnt, [2, 2, 1])
+        self.assertEqual(deg, [1, 1, 0])
+        rest = self.native.rest_points(origin, axes, deg, cnt)
+        moved = list(rest)
+        moved[3] = (moved[3][0], moved[3][1], moved[3][2] + 4.0)
+        deformed = self.native.deform(origin, axes, deg, cnt, moved, [(6.0, 5.0, 0.0), (20.0, 5.0, 0.0)])
+        self.assertAlmostEqual(deformed[0][2], 1.0, places=12)
+        self.assertEqual(deformed[1], (20.0, 5.0, 0.0))
+
+        # Degenerate zero-width rectangle -> None.
+        self.assertIsNone(
+            self.native.rectangle_frame((2, 2, 0), (2, 8, 0), top, [(2, 4, 0)], (1, 1, 1), (2, 2, 2))
+        )
+
+    def test_box_frame_signed_height_and_cplane(self):
+        top = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+        frame = self.native.box_frame(
+            (10, 6, 5), (2, 2, 5), -4.0, top, degrees=(1, 1, 1), counts=(2, 2, 2)
+        )
+        self.assertIsNotNone(frame)
+        origin, axes, deg, cnt = frame
+        self.assertEqual(origin, (2.0, 2.0, 1.0))
+        self.assertEqual(axes, [[8.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]])
+        self.assertEqual(cnt, [2, 2, 2])
+        rest = self.native.rest_points(origin, axes, deg, cnt)
+        moved = list(rest)
+        moved[7] = (moved[7][0], moved[7][1], moved[7][2] + 8.0)
+        deformed = self.native.deform(origin, axes, deg, cnt, moved, [(6.0, 4.0, 3.0)])
+        self.assertAlmostEqual(deformed[0][2], 4.0, places=12)
+
+        # Zero height -> None.
+        self.assertIsNone(self.native.box_frame((0, 0, 0), (4, 4, 0), 0.0, top, (1, 1, 1), (2, 2, 2)))
+
+
+class CageEditControllerCommandTests(unittest.TestCase):
+    """Isolated command-wiring tests for Line, Rectangle, Box, and BoundingBox."""
+
+    def setUp(self):
+        self.env = _install_isolated_env(self)
+
+    def _rational_curve(self):
+        # Weighted degree-2 curve (non-unit weight 0.7071067811865476 on middle CV).
+        w = math.sqrt(0.5)
+        return self.env.r3.NurbsCurve(
+            [(2.0, 2.0, 0.0, 1.0), (6.0 * w, 5.0 * w, 0.0, w), (10.0, 8.0, 0.0, 1.0)],
+            degree=2,
+            knots=[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        )
+
+    def _move_cage_point(self, ctx, cage_name, lattice_index, delta):
+        geom = ctx.geom_by_name(cage_name)
+        binding = self.env.cage.binding_of(geom)
+        order = self.env.cage.serpentine(binding["counts"])
+        vertex = order.index(lattice_index)
+        pts = self.env.bridge.control_points(geom)
+        x, y, z = pts[vertex]
+        dx, dy, dz = delta
+        self.assertTrue(self.env.bridge.set_control_point(geom, vertex, (x + dx, y + dy, z + dz)))
+        return self.env.cage.refresh(ctx.model, geom)
+
+    def test_options_have_no_stale_not_implemented_refusals(self):
+        cmd = self.env.surface_commands.CageEditCmd()
+        by_name = {o.name: o for o in cmd.options}
+        for name in ("BoundingBox", "Line", "Rectangle", "Box"):
+            self.assertNotIn("not implemented", by_name[name].help.lower())
+        self.assertIn("Limited", cmd.description)
+
+    def test_line_controller_deforms_curve_preserving_degree_knots_weights_and_one_undo(self):
+        curve = self._rational_curve()
+        ctx = _FakeCtx([("crv", curve)], selection=[])
+        cmd = self.env.surface_commands.CageEditCmd()
+        for k, v in [("PointCountX", 2), ("PointCountY", 2), ("PointCountZ", 2),
+                     ("DegreeX", 1), ("DegreeY", 1), ("DegreeZ", 1)]:
+            cmd.opt[k] = v
+
+        msg, done = cmd.begin(ctx)
+        self.assertFalse(done)
+        msg, done = cmd.feed("Line", ctx)
+        self.assertFalse(done)
+        self.assertEqual(cmd.active_modes(), {"Line"})
+        self.assertIn("Line controller", msg)
+
+        msg, done = cmd.feed("crv", ctx)
+        self.assertFalse(done)
+        self.assertEqual(cmd.steps[cmd.step_index][0], "Start of line:")
+
+        msg, done = cmd.feed("2,2,0", ctx)
+        self.assertFalse(done)
+        self.assertEqual(cmd.steps[cmd.step_index][0], "End of line:")
+
+        msg, done = cmd.feed("10,8,0", ctx)
+        self.assertTrue(done)
+        self.assertEqual(ctx.added, ["Cage_1"])
+        self.assertEqual(ctx.undo_records, ["CageEdit"])
+
+        # Collinear CVs -> 2 x 1 x 1 line cage; lift end point by +4 in Z.
+        binding = self.env.cage.binding_of(ctx.geom_by_name("Cage_1"))
+        self.assertEqual(binding["counts"], [2, 1, 1])
+        self.assertEqual(self._move_cage_point(ctx, "Cage_1", 1, (0.0, 0.0, 4.0)), 1)
+
+        moved = ctx.geom_by_name("crv")
+        self.assertEqual(moved.Degree, curve.Degree)
+        self.assertEqual(moved.Knots, curve.Knots)
+        w = math.sqrt(0.5)
+        self.assertAlmostEqual(moved.Points[1].W, w, places=15)
+        self.assertAlmostEqual(moved.Points[1].Z / moved.Points[1].W, 2.0, places=12)
+        self.assertAlmostEqual(moved.Points[2].Z / moved.Points[2].W, 4.0, places=12)
+
+    def test_rectangle_controller_deforms_curve_and_preserves_structure(self):
+        curve = self._rational_curve()
+        ctx = _FakeCtx([("crv", curve)], selection=[])
+        cmd = self.env.surface_commands.CageEditCmd()
+        for k, v in [("PointCountX", 2), ("PointCountY", 2), ("PointCountZ", 2),
+                     ("DegreeX", 1), ("DegreeY", 1), ("DegreeZ", 1)]:
+            cmd.opt[k] = v
+
+        cmd.begin(ctx)
+        msg, done = cmd.feed("Rectangle", ctx)
+        self.assertFalse(done)
+        self.assertEqual(cmd.active_modes(), {"Rectangle"})
+        cmd.feed("crv", ctx)
+        cmd.feed("2,2,0", ctx)
+        msg, done = cmd.feed("10,8,0", ctx)
+        self.assertTrue(done)
+        self.assertEqual(ctx.added, ["Cage_1"])
+        self.assertEqual(ctx.undo_records, ["CageEdit"])
+
+        binding = self.env.cage.binding_of(ctx.geom_by_name("Cage_1"))
+        self.assertEqual(binding["counts"], [2, 2, 1])
+        # Corner (1,1,0) is lattice index 3 -> middle CV at (u=0.5, v=0.5) rises by 4 * 0.25 = 1.0.
+        self.assertEqual(self._move_cage_point(ctx, "Cage_1", 3, (0.0, 0.0, 4.0)), 1)
+        moved = ctx.geom_by_name("crv")
+        self.assertEqual(moved.Degree, curve.Degree)
+        self.assertEqual(moved.Knots, curve.Knots)
+        self.assertAlmostEqual(moved.Points[1].W, math.sqrt(0.5), places=15)
+        self.assertAlmostEqual(moved.Points[1].Z / moved.Points[1].W, 1.0, places=12)
+
+    def test_box_controller_height_typed_and_picked_point_and_axis_constraint(self):
+        pt = self.env.r3.Point(self.env.r3.Point3d(6.0, 5.0, 2.0))
+        ctx = _FakeCtx([("dot", pt)], selection=[])
+        cmd = self.env.surface_commands.CageEditCmd()
+        for k, v in [("PointCountX", 2), ("PointCountY", 2), ("PointCountZ", 2),
+                     ("DegreeX", 1), ("DegreeY", 1), ("DegreeZ", 1)]:
+            cmd.opt[k] = v
+
+        cmd.begin(ctx)
+        cmd.feed("Box", ctx)
+        self.assertEqual(cmd.active_modes(), {"Box"})
+        cmd.feed("dot", ctx)
+        cmd.feed("2,2,0", ctx)
+        cmd.feed("10,8,0", ctx)
+        # At height step, axis_constraint constrains to CPlane normal.
+        constraint = cmd.axis_constraint(self.env.cplane.WORLD_TOP)
+        self.assertIsNotNone(constraint)
+        self.assertEqual(constraint[1], (0.0, 0.0, 1.0))
+
+        # Pick a 3D point instead of typing a scalar height -> signed Z projection = 4.0.
+        msg, done = cmd.feed("2,2,4", ctx)
+        self.assertTrue(done)
+        self.assertEqual(ctx.added, ["Cage_1"])
+        self.assertEqual(ctx.undo_records, ["CageEdit"])
+
+        binding = self.env.cage.binding_of(ctx.geom_by_name("Cage_1"))
+        self.assertEqual(binding["counts"], [2, 2, 2])
+        # Corner (1,1,1) is lattice index 7; dot at (6,5,2) has (u,v,w)=(0.5,0.5,0.5).
+        self.assertEqual(self._move_cage_point(ctx, "Cage_1", 7, (0.0, 0.0, 8.0)), 1)
+        self.assertAlmostEqual(ctx.geom_by_name("dot").Location.Z, 3.0, places=12)
+
+    def test_degenerate_picks_and_trimmed_breps_refused_cleanly_without_undo(self):
+        trimmed = self.env.r3.Brep(is_surface=False, face_count=1)
+        solid = self.env.r3.Brep(is_surface=False, face_count=6)
+        pt = self.env.r3.Point(self.env.r3.Point3d(1.0, 1.0, 0.0))
+
+        # Trimmed & solid captives refused by name in Line, Rectangle, and Box.
+        for mode, picks in [
+            ("Line", ("0,0,0", "4,0,0")),
+            ("Rectangle", ("0,0,0", "4,4,0")),
+            ("Box", ("0,0,0", "4,4,0", "4")),
+        ]:
+            for name, geom in [("trimmed", trimmed), ("solid", solid)]:
+                with self.subTest(mode=mode, captive=name):
+                    ctx = _FakeCtx([(name, geom)], selection=[])
+                    cmd = self.env.surface_commands.CageEditCmd()
+                    cmd.begin(ctx)
+                    cmd.feed(mode, ctx)
+                    cmd.feed(name, ctx)
+                    for pick in picks:
+                        msg, done = cmd.feed(pick, ctx)
+                    self.assertTrue(done)
+                    self.assertIn("not implemented yet", msg)
+                    self.assertEqual(ctx.added, [])
+                    self.assertEqual(ctx.undo_records, [])
+
+        # Degenerate picks refused cleanly with no cage created and no undo record.
+        for mode, picks in [
+            ("Line", ("1,1,0", "1,1,0")),
+            ("Rectangle", ("0,0,0", "0,5,0")),
+            ("Box", ("0,0,0", "4,4,0", "0")),
+        ]:
+            with self.subTest(degenerate=mode):
+                ctx = _FakeCtx([("dot", pt)], selection=[])
+                cmd = self.env.surface_commands.CageEditCmd()
+                cmd.begin(ctx)
+                cmd.feed(mode, ctx)
+                cmd.feed("dot", ctx)
+                for pick in picks:
+                    msg, done = cmd.feed(pick, ctx)
+                self.assertTrue(done)
+                self.assertIn(f"{mode} controller", msg)
+                self.assertEqual(ctx.added, [])
+                self.assertEqual(ctx.undo_records, [])
+
+    def test_missing_rust_controller_abi_refuses_without_fallback(self):
+        pt = self.env.r3.Point(self.env.r3.Point3d(1.0, 1.0, 0.0))
+        ctx = _FakeCtx([("dot", pt)], selection=[])
+        cmd = self.env.surface_commands.CageEditCmd()
+        orig = self.env.native_cage._bind_controller
+        self.env.native_cage._bind_controller = lambda: None
+        try:
+            cmd.begin(ctx)
+            cmd.feed("Box", ctx)
+            cmd.feed("dot", ctx)
+            cmd.feed("0,0,0", ctx)
+            cmd.feed("4,4,0", ctx)
+            msg, done = cmd.feed("4", ctx)
+        finally:
+            self.env.native_cage._bind_controller = orig
+        self.assertTrue(done)
+        self.assertIn("Rust pure core", msg)
+        self.assertEqual(ctx.added, [])
+        self.assertEqual(ctx.undo_records, [])
+
+
+if __name__ == "__main__":
+    suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    if not result.wasSuccessful():
+        sys.exit(1)
+    print(f"CAGE CONTROLLERS PASSED (rhino3dm={'present' if _HAVE_RHINO3DM else 'absent'})")

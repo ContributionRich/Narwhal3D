@@ -208,6 +208,57 @@ check(not ctx.added and "not implemented yet" in (msg or ""), f"a solid is refus
 ctx, msg = run([("ring", circle)], ["ring"], [("PointCountX", 1)])
 check(not ctx.added and "at least 2" in (msg or ""), f"PointCount=1 is refused ({msg!r})")
 
+print("\n-- Line, Rectangle, and Box controllers deform exact NURBS captives --")
+def run_controller(named, select, mode, feeds, opts_=()):
+    ctx = Ctx(named)
+    ctx.selection = []
+    c = type(commands.COMMANDS["cageedit"])()
+    for k, v in opts_:
+        c.opt[k] = v
+    c.begin(ctx)
+    msg, done = c.feed(mode, ctx)
+    check(not done and c.active_modes() == {mode}, f"{mode} mode activates ({msg!r})")
+    ctx.selection = list(select)
+    c.feed("", ctx)
+    for token in feeds:
+        msg, done = c.feed(token, ctx)
+    check(done, f"{mode} controller completes ({msg!r})")
+    return ctx, msg
+
+lin_opts = [("PointCountX", 2), ("PointCountY", 2), ("PointCountZ", 2),
+            ("DegreeX", 1), ("DegreeY", 1), ("DegreeZ", 1)]
+# Line controller around planar circle: lifting end point lifts far side proportionally.
+ctx, msg = run_controller([("ring", circle)], ["ring"], "Line", ["1,3,2", "9,3,2"], lin_opts)
+check(ctx.added == ["Cage_1"], f"Line controller creates cage ({msg!r})")
+knots_before = [circle.Knots[i] for i in range(len(circle.Knots))]
+edit_cage(ctx, "Cage_1", {1: (0.0, 0.0, 2.0), 3: (0.0, 0.0, 2.0)})
+moved_line = ctx.geom_by_name("ring")
+check(isinstance(moved_line, r3.NurbsCurve) and moved_line.Degree == circle.Degree
+      and [moved_line.Knots[i] for i in range(len(moved_line.Knots))] == knots_before
+      and moved_line.IsRational and moved_line.IsClosed,
+      "Line controller preserves exact NURBS degree, knot vector, and rationality")
+
+# Rectangle controller around planar circle.
+ctx, msg = run_controller([("ring", circle)], ["ring"], "Rectangle", ["1,-1,2", "9,7,2"], lin_opts)
+check(ctx.added == ["Cage_1"] and "2 x 2 x 1" in (msg or ""),
+      f"Rectangle controller creates planar 2x2x1 cage ({msg!r})")
+edit_cage(ctx, "Cage_1", {3: (0.0, 0.0, 4.0)})
+moved_rect = ctx.geom_by_name("ring")
+check(isinstance(moved_rect, r3.NurbsCurve) and moved_rect.Degree == circle.Degree
+      and [moved_rect.Knots[i] for i in range(len(moved_rect.Knots))] == knots_before,
+      "Rectangle controller preserves exact NURBS degree and knot vector")
+
+# Box controller around 3D pair of rings.
+ctx, msg = run_controller([("ring", circle), ("top", lifted)], ["ring", "top"],
+                          "Box", ["1,-1,2", "9,7,2", "4"], lin_opts)
+check(ctx.added == ["Cage_1"] and "2 x 2 x 2" in (msg or ""),
+      f"Box controller creates 2x2x2 cage ({msg!r})")
+edit_cage(ctx, "Cage_1", {7: (0.0, 0.0, 3.0)})
+moved_box = ctx.geom_by_name("top")
+check(isinstance(moved_box, r3.NurbsCurve) and moved_box.Degree == lifted.Degree
+      and len(moved_box.Points) == 9 and moved_box.IsRational and moved_box.IsClosed,
+      "Box controller preserves exact NURBS structure")
+
 print("\n-- Rust only: no silent Python deformation --")
 saved = os.environ.get("NARWHAL_PURE_CORE")
 os.environ["NARWHAL_PURE_CORE"] = os.path.join(ROOT, "tmp", "no-such-pure-core.so")
