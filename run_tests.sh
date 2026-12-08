@@ -802,6 +802,7 @@ BLENDER_SUITES=(
     spike/test_document_correspondence.py
     spike/test_document_native_encoding_identity.py
     spike/test_document_save_repair.py
+    spike/test_native_master_store.py
     spike/test_document_save_never_blocked.py
     spike/test_save_queue.py
     spike/test_crash_recovery.py

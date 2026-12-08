@@ -4,6 +4,7 @@ pub use narwhal_command_core as command_core;
 mod group_restore;
 mod history;
 mod load_jobs;
+pub mod master_store;
 mod object_registry;
 pub mod observation;
 mod ordinal_map;

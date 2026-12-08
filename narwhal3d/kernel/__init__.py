@@ -316,12 +316,310 @@ RECIPE_KEY = "Narwhal3D:Recipe"
 #: reported ``{PLANE:7, CYLINDER:1}`` -- the union's faces -- and `describe()` called it
 #: healthy. STEP export would have shipped the wrong part. A stale key must be able to resolve
 #: to NOTHING, never to something else, and only a globally unique id guarantees that.
+#:
+#: AUTHORITY. ``_MASTERS`` is now only a decoded-shape CACHE. The exact master of every
+#: key is owned natively by application_core (``master_store.rs``): OCCT BinTools bytes,
+#: their SHA256, the shape's wrapper type and the recipe tree. A cached shape is used only
+#: while ``_MASTER_GEN[key]`` equals the native generation; a miss decodes the native
+#: bytes, and a key the store does not hold has NO master, whatever the cache says.
 _MASTERS = {}
+_MASTER_GEN = {}
 _MASTER_MANAGED = set()
 _MASTER_PINNED = set()
 _LIFETIME_UNSET = object()
 _MASTER_LIFETIME = _LIFETIME_UNSET
 _MASTER_LIFETIME_REASON = 'not queried'
+
+
+# ---------------------------------------------------------------- native master store
+#
+# Thin ctypes glue only. Rust owns the table, generations, hashes, copy-on-write Undo
+# snapshots and restore; Python cannot hand a CPython OCP shape to the native kernel
+# (the two link different OCCT copies), so exact BinTools bytes are the transport.
+
+class _NativeMasterStore:
+    """ctypes binding of application_core master store ABI1 (see the C header)."""
+
+    _STATUS = {1: 'absent', 2: 'generation mismatch', 3: 'invalid', 4: 'exists',
+               5: 'limit', 6: 'corrupt', 7: 'panic', 8: 'poisoned'}
+
+    def __init__(self, library):
+        import ctypes
+        c = ctypes
+        u8p, u64p = c.POINTER(c.c_ubyte), c.POINTER(c.c_uint64)
+        spec = {
+            'abi': ([], c.c_uint32),
+            'put_v1': ([c.c_char_p, c.c_size_t, c.c_char_p, c.c_size_t, c.c_char_p,
+                        c.c_size_t, u64p, u8p], c.c_int32),
+            'set_recipe_v1': ([c.c_char_p, c.c_size_t, c.c_uint64, c.c_char_p, c.c_size_t],
+                              c.c_int32),
+            'info_v1': ([c.c_char_p, c.c_size_t, u64p, u64p, u8p, u8p], c.c_int32),
+            'read_v1': ([c.c_char_p, c.c_size_t, c.c_uint32, c.c_uint64, c.c_void_p,
+                         c.c_size_t], c.c_int64),
+            'drop_v1': ([c.c_char_p, c.c_size_t, c.c_uint64], c.c_int32),
+            'clear_v1': ([], c.c_int32),
+            'snapshot_v1': ([u64p], c.c_int32),
+            'restore_v1': ([c.c_uint64, c.c_char_p, c.c_size_t, u64p], c.c_int32),
+            'release_v1': ([c.c_uint64], c.c_int32),
+            'stats_v1': ([u64p, u64p, u64p], c.c_int32),
+        }
+        self._c = c
+        try:
+            for name, (args, result) in spec.items():
+                function = getattr(library, 'narwhal_master_store_' + name)
+                function.argtypes, function.restype = args, result
+                setattr(self, '_' + name, function)
+        except AttributeError as exc:
+            raise KernelError('the application core has no exact master store; '
+                              'rebuild application-core') from exc
+        if self._abi() != 1:
+            raise KernelError('the application core master store ABI must be 1')
+
+    def _check(self, status, what):
+        if status != 0:
+            raise KernelError(f'native master store {what}: '
+                              f'{self._STATUS.get(status, status)}')
+
+    def put(self, key, data, wrapper):
+        c = self._c
+        generation, digest = c.c_uint64(), (c.c_ubyte * 32)()
+        k, w = key.encode('ascii'), wrapper.encode('ascii')
+        self._check(self._put_v1(k, len(k), data, len(data), w, len(w),
+                                 c.byref(generation), digest), 'refused a master')
+        return generation.value, bytes(digest)
+
+    def info(self, key):
+        """``(generation, byte length, sha256, has_recipe)``; generation 0 when absent."""
+        c = self._c
+        g, n, digest, has = c.c_uint64(), c.c_uint64(), (c.c_ubyte * 32)(), c.c_ubyte()
+        k = key.encode('ascii', 'replace')
+        status = self._info_v1(k, len(k), c.byref(g), c.byref(n), digest, c.byref(has))
+        if status in (1, 3):
+            return 0, 0, b'', False
+        self._check(status, 'info')
+        return g.value, n.value, bytes(digest), bool(has.value)
+
+    def read(self, key, part, generation):
+        k = key.encode('ascii')
+        need = self._read_v1(k, len(k), part, generation, None, 0)
+        if need < 0:
+            self._check(-need, 'read')
+        out = self._c.create_string_buffer(max(need, 1))
+        got = self._read_v1(k, len(k), part, generation, out, need)
+        if got != need:
+            raise KernelError('native master store changed during a read')
+        return out.raw[:need]
+
+    def set_recipe(self, key, generation, text):
+        k, r = key.encode('ascii'), text.encode('utf-8')
+        self._check(self._set_recipe_v1(k, len(k), generation, r, len(r)), 'recipe')
+
+    def drop(self, key, generation=0):
+        k = key.encode('ascii', 'replace')
+        return self._drop_v1(k, len(k), generation) == 0
+
+    def clear(self):
+        self._check(self._clear_v1(), 'clear')
+
+    def snapshot(self):
+        handle = self._c.c_uint64()
+        self._check(self._snapshot_v1(self._c.byref(handle)), 'snapshot')
+        return handle.value
+
+    def restore(self, handle, keys=None):
+        restored = self._c.c_uint64()
+        if keys is None:
+            status = self._restore_v1(handle, None, 0, self._c.byref(restored))
+        else:
+            data = '\n'.join(keys).encode('ascii')
+            if not data:
+                return 0
+            status = self._restore_v1(handle, data, len(data), self._c.byref(restored))
+        self._check(status, 'restore')
+        return restored.value
+
+    def release(self, handle):
+        return self._release_v1(handle) == 0
+
+    def stats(self):
+        c = self._c
+        e, n, b = c.c_uint64(), c.c_uint64(), c.c_uint64()
+        self._check(self._stats_v1(c.byref(e), c.byref(n), c.byref(b)), 'stats')
+        return {'entries': e.value, 'snapshots': n.value, 'bytes': b.value}
+
+
+_STORE = None
+
+
+def _load_application_core():
+    import os
+    explicit = os.environ.get('NARWHAL_APPLICATION_CORE')
+    if explicit:
+        import ctypes
+        return ctypes.CDLL(os.path.realpath(os.path.expanduser(explicit)))
+    try:
+        from .. import native_document_session as session
+    except ImportError:  # Kernel loaded by file path without its parent package.
+        import importlib.util
+        import pathlib
+        path = pathlib.Path(__file__).resolve().parents[1] / 'native_document_session.py'
+        spec = importlib.util.spec_from_file_location('_narwhal_master_store_session', path)
+        session = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(session)
+    return session.load_library()
+
+
+def master_store():
+    """The native master store (required; never replaced by a Python fallback)."""
+    global _STORE
+    if _STORE is None:
+        try:
+            library = _load_application_core()
+        except KernelError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise KernelError(f'the exact master store is unavailable: {exc}') from exc
+        if library is None:
+            raise KernelError('the exact master store is unavailable: no application core')
+        _STORE = _NativeMasterStore(library)
+    return _STORE
+
+
+def _occt():
+    try:
+        from . import occt_backend
+        return occt_backend
+    except ImportError:
+        import sys
+        for name, module in list(sys.modules.items()):
+            if name.endswith('occt_backend') and hasattr(module, 'shape_to_bytes'):
+                return module
+        raise
+
+
+def _is_occt_shape(value):
+    return any(cls.__module__.startswith('OCP.') and cls.__name__ == 'TopoDS_Shape'
+               for cls in type(value).__mro__)
+
+
+def _publish_master(key, shape):
+    """Store `shape`'s exact bytes natively and cache the live object for `key`."""
+    if not _is_occt_shape(shape):
+        # A non-OCCT value (a test sentinel) has no exact bytes: it never reaches the
+        # native store, so it can never be exported as a master either.
+        _MASTERS[key] = shape
+        return 0
+    data = bytes(_occt().shape_to_bytes(shape))
+    generation, _digest = master_store().put(key, data, type(shape).__name__)
+    _MASTERS[key] = shape
+    _MASTER_GEN[key] = generation
+    return generation
+
+
+def _evict(key):
+    """Forget `key` everywhere (collected / discarded): cache AND native entry."""
+    _MASTERS.pop(key, None)
+    _MASTER_GEN.pop(key, None)
+    if _STORE is not None:
+        _STORE.drop(key)
+
+
+def _resolve_master(key):
+    """The exact master for `key` per the NATIVE store, decoding on a cache miss."""
+    cached = _MASTERS.get(key)
+    if cached is not None and not _is_occt_shape(cached):
+        return cached  # a non-OCCT sentinel: see _publish_master
+    store = master_store()
+    generation = store.info(key)[0]
+    if not generation:
+        # The authority holds no master: a cached shape must not resurrect one.
+        _MASTERS.pop(key, None)
+        _MASTER_GEN.pop(key, None)
+        return None
+    if _MASTER_GEN.get(key) == generation and key in _MASTERS:
+        return _MASTERS[key]
+    data = store.read(key, 0, generation)
+    wrapper = store.read(key, 1, generation).decode('ascii')
+    shape = _occt().shape_from_bytes(data, as_type=wrapper)
+    _MASTERS[key] = shape
+    _MASTER_GEN[key] = generation
+    return shape
+
+
+def _mirror_recipe(key, geom):
+    """Bind `geom`'s recorded recipe JSON to the native entry of `key`, if any."""
+    if not key or (key in _MASTERS and not _is_occt_shape(_MASTERS[key])):
+        return
+    getter = getattr(geom, 'GetUserString', None)
+    raw = None
+    if callable(getter):
+        try:
+            raw = getter(RECIPE_KEY) or None
+        except Exception:  # noqa: BLE001
+            raw = None
+    store = master_store()
+    generation = store.info(key)[0]
+    if generation:
+        store.set_recipe(key, generation, raw or '')
+
+
+def master_store_entry(geom):
+    """Native evidence for `geom`'s master: key, generation, size, SHA256, recipe."""
+    key = master_key_of(geom)
+    if not key:
+        return None
+    store = master_store()
+    generation, size, digest, has_recipe = store.info(key)
+    if not generation:
+        return None
+    recipe = None
+    if has_recipe:
+        import json
+        recipe = json.loads(store.read(key, 2, generation))
+    return {'key': key, 'generation': generation, 'bytes': size,
+            'sha256': digest.hex(), 'recipe': recipe}
+
+
+class MasterStoreSnapshot:
+    """A native copy-on-write capture of every exact master, owned by one Undo record.
+
+    Released natively when the record (or rollback value) holding it is dropped.
+    """
+
+    __slots__ = ('handle', '_finalizer', '__weakref__')
+
+    def __init__(self):
+        import weakref
+        store = master_store()
+        self.handle = store.snapshot()
+        self._finalizer = weakref.finalize(self, store.release, self.handle)
+
+    def restore(self, keys=None):
+        """Reinstate the captured exact entries of `keys` (all when None)."""
+        # Entries come back with their original generations, so cached shapes for
+        # those keys stay valid and a cache miss decodes the exact bytes on demand.
+        return master_store().restore(self.handle, None if keys is None else list(keys))
+
+
+def master_store_snapshot():
+    """Capture the native master table for an Undo record (O(1), copy-on-write)."""
+    return MasterStoreSnapshot()
+
+
+def master_store_restore(snapshot, geometries):
+    """Before a document restore: reinstate the exact masters its proxies name.
+
+    `snapshot` is the record's :class:`MasterStoreSnapshot` (None for a record made
+    before the native store existed). Returns how many entries were reinstated.
+    """
+    if snapshot is None:
+        return 0
+    keys = []
+    for geom in geometries:
+        key = master_key_of(geom)
+        if key:
+            keys.append(key)
+    return snapshot.restore(keys)
 
 
 def master_lifetime():
@@ -351,7 +649,8 @@ def master_lifetime_status():
     return {'available': lifetime is not None, 'reason': _MASTER_LIFETIME_REASON,
             'masters': len(_MASTERS), 'managed': len(_MASTER_MANAGED),
             'conservative': len(_MASTER_PINNED),
-            'native': lifetime.stats() if lifetime is not None else None}
+            'native': lifetime.stats() if lifetime is not None else None,
+            'store': master_store().stats()}
 
 
 def collect_masters():
@@ -369,7 +668,8 @@ def collect_masters():
     removed = 0
     for key in lifetime.drain():
         if key in _MASTER_MANAGED and key not in _MASTER_PINNED:
-            removed += _MASTERS.pop(key, None) is not None
+            removed += _MASTERS.get(key) is not None
+            _evict(key)
         _MASTER_MANAGED.discard(key)
     _MASTER_PINNED.intersection_update(_MASTERS)
     return removed
@@ -396,6 +696,8 @@ class _MasterRegistrySnapshot(dict):
 
     def __init__(self):
         super().__init__(_MASTERS)
+        self._generations = dict(_MASTER_GEN)
+        self._native = master_store_snapshot()
         self._owners = []
         lifetime = master_lifetime()
         if lifetime is not None:
@@ -421,9 +723,12 @@ def record_recipe(geom, recipe):
     if not callable(setter):
         return False
     try:
-        return bool(setter(RECIPE_KEY, json.dumps(recipe, sort_keys=True)))
+        stored = bool(setter(RECIPE_KEY, json.dumps(recipe, sort_keys=True)))
     except Exception:  # noqa: BLE001
         return False
+    if stored:
+        _mirror_recipe(master_key_of(geom), geom)
+    return stored
 
 
 def recipe_of(geom):
@@ -456,7 +761,8 @@ def register_master(proxy, shape):
 
     collect_masters()
     key = f"m-{uuid.uuid4().hex}"
-    _MASTERS[key] = shape
+    _publish_master(key, shape)
+    _mirror_recipe(key, proxy)
     setter = getattr(proxy, "SetUserString", None)
     if callable(setter):
         try:
@@ -481,7 +787,7 @@ def discard_master_binding(key, shape):
     global snapshot or remove a replacement binding belonging to another owner.
     """
     if key and _MASTERS.get(key) is shape:
-        del _MASTERS[key]
+        _evict(key)
         _MASTER_MANAGED.discard(key)
         _MASTER_PINNED.discard(key)
         return True
@@ -491,7 +797,11 @@ def discard_master_binding(key, shape):
 def restore_master_registry(snapshot):
     """Restore a snapshot produced by :func:`master_registry_snapshot`."""
     # Rollback must not invalidate an independently retained model or copy.
+    native = getattr(snapshot, '_native', None)
+    if native is not None:
+        native.restore()  # every captured exact entry, all-or-nothing
     _MASTERS.update(dict(snapshot or {}))
+    _MASTER_GEN.update(getattr(snapshot, '_generations', {}))
     collect_masters()
 
 
@@ -521,11 +831,21 @@ def replace_document_masters(bindings):
             raise RuntimeError(f"could not prepare exact master binding: {exc}") from exc
         prepared.append((proxy, key))
         fresh[key] = shape
+    # Publish every exact entry natively first; a refusal rolls back all of them.
+    published = []
+    try:
+        for proxy, key in prepared:
+            _publish_master(key, fresh[key])
+            published.append(key)
+            _mirror_recipe(key, proxy)
+    except Exception:
+        for key in published:
+            _evict(key)
+        raise
     # Native geometry copies, other models, and Undo may still own prior keys.
     # Prepare all ownership before publication, retaining unknown hosts strongly.
     for proxy, key in prepared:
         _bind_master_owner(proxy, key)
-    _MASTERS.update(fresh)
     collect_masters()
     return len(prepared)
 
@@ -552,7 +872,7 @@ def master_of(geom):
         return None
     if not key:
         return None
-    shape = _MASTERS.get(key)
+    shape = _resolve_master(key)
     if shape is not None and key in _MASTER_MANAGED:
         import threading
         lifetime = master_lifetime()
@@ -595,8 +915,10 @@ def drop_master(geom):
 def forget_masters():
     """Explicit destructive process-reset for round-trip tests, NOT document-close GC."""
     _MASTERS.clear()
+    _MASTER_GEN.clear()
     _MASTER_MANAGED.clear()
     _MASTER_PINNED.clear()
+    master_store().clear()
 
 
 #: The user-string key on a master-backed document object saying which FORM the .3dm

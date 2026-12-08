@@ -72,6 +72,39 @@ ptrdiff_t narwhal_save_jobs_json(const uint8_t *input, size_t length,
 uint32_t narwhal_runtime_hash_abi(void);
 int32_t narwhal_runtime_hash_file_v1(uintptr_t descriptor, uint64_t expected_size,
                                     uint8_t *output, size_t capacity);
+/* Exact master/recipe store ABI1 (master_store.rs). Per master key: OCCT BinTools
+ * bytes (opaque here, SHA256-verified on read), wrapper type, recipe JSON object.
+ * Live keys are immutable (put on a live key -> 4); generations are unique, >0.
+ * Snapshots are O(1) copy-on-write captures for the single document Undo history;
+ * restore reinstates named keys ('\n'-separated; NULL/0 = all) all-or-nothing.
+ * Status: 0 ok, 1 absent, 2 generation mismatch, 3 invalid, 4 exists, 5 limit,
+ * 6 corrupt, 7 panic, 8 poisoned. read_v1 returns the required length (copies
+ * only when it fits) or a negated status. clear_v1 resets every live entry (a new
+ * process); snapshots stay valid until their holder releases them.
+ */
+uint32_t narwhal_master_store_abi(void);
+int32_t narwhal_master_store_put_v1(const uint8_t *key, size_t key_len,
+                                    const uint8_t *data, size_t data_len,
+                                    const uint8_t *wrapper, size_t wrapper_len,
+                                    uint64_t *generation, uint8_t *sha256);
+int32_t narwhal_master_store_set_recipe_v1(const uint8_t *key, size_t key_len,
+                                           uint64_t expected_generation,
+                                           const uint8_t *recipe, size_t recipe_len);
+int32_t narwhal_master_store_info_v1(const uint8_t *key, size_t key_len,
+                                     uint64_t *generation, uint64_t *data_len,
+                                     uint8_t *sha256, uint8_t *has_recipe);
+int64_t narwhal_master_store_read_v1(const uint8_t *key, size_t key_len, uint32_t part,
+                                     uint64_t expected_generation,
+                                     uint8_t *output, size_t capacity);
+int32_t narwhal_master_store_drop_v1(const uint8_t *key, size_t key_len,
+                                     uint64_t expected_generation);
+int32_t narwhal_master_store_clear_v1(void);
+int32_t narwhal_master_store_snapshot_v1(uint64_t *handle);
+int32_t narwhal_master_store_restore_v1(uint64_t handle, const uint8_t *keys,
+                                        size_t keys_len, uint64_t *restored);
+int32_t narwhal_master_store_release_v1(uint64_t handle);
+int32_t narwhal_master_store_stats_v1(uint64_t *entries, uint64_t *snapshots,
+                                      uint64_t *data_bytes);
 #ifdef __cplusplus
 }
 #endif
