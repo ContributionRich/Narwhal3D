@@ -331,6 +331,11 @@ RECIPE_KEY = "Narwhal3D:Recipe"
 _DECODED = {}
 _MASTER_MANAGED = set()
 _MASTER_PINNED = set()
+#: Keys whose last owner was released while a document object was still BOUND to them
+#: (a delete or in-place change not yet reconciled). The store refuses to drop a bound
+#: key; it is collected once nothing binds it. A released lease cannot be resurrected,
+#: so no proxy can come to name such a key again.
+_MASTER_DEFERRED = set()
 _LIFETIME_UNSET = object()
 _MASTER_LIFETIME = _LIFETIME_UNSET
 _MASTER_LIFETIME_REASON = 'not queried'
@@ -584,12 +589,15 @@ def _publish_master(key, shape):
 
 
 def _evict(key):
-    """Forget `key` everywhere (collected / discarded): native entry AND its decode."""
+    """Forget `key` everywhere (collected / discarded): native entry AND its decode.
+    False when the store kept it: a document object is still BOUND to it."""
     if _STORE is None:
-        return
+        return True
     generation = _STORE.info(key)[0]
     if _STORE.drop(key):
         _DECODED.pop((key, generation), None)
+        return True
+    return not generation
 
 
 def _resolve_handle(key, generation):
@@ -810,10 +818,18 @@ def collect_masters():
     if lifetime is None:
         return 0
     removed = 0
+    for key in tuple(_MASTER_DEFERRED):
+        held = master_held(key)
+        if _evict(key):
+            _MASTER_DEFERRED.discard(key)
+            removed += held
     for key in lifetime.drain():
         if key in _MASTER_MANAGED and key not in _MASTER_PINNED:
-            removed += master_held(key)
-            _evict(key)
+            held = master_held(key)
+            if _evict(key):
+                removed += held
+            else:
+                _MASTER_DEFERRED.add(key)   # still bound: collected once unbound
         _MASTER_MANAGED.discard(key)
     return removed
 
@@ -1080,6 +1096,7 @@ def forget_masters():
     _DECODED.clear()
     _MASTER_MANAGED.clear()
     _MASTER_PINNED.clear()
+    _MASTER_DEFERRED.clear()
     master_store().clear()
 
 

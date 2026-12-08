@@ -10,10 +10,17 @@ even after the decoded cache AND the live native entry are gone.
 Proven on a real producer -- box MINUS cylinder, 7 faces {PLANE:6, CYLINDER:1} -- through
 boolean -> Undo -> Redo -> Undo -> save -> reload -> STEP.
 
+Object bindings are populated by PRODUCTION paths only (`model.py` table hooks, snapshots,
+native-edit projection, Undo/Redo restore; `narwhal_document.commit_masters` on reload):
+`ProductionBindingTests` drives commands -- BooleanDifference, Rotate, Copy/Paste, Cut,
+Undo, Redo -- and save -> a NEW process -> reload, and never calls a bind function itself.
+
 Run: python3.13 <this> [--mutations]   (or under blender -b ... --python <this> -- --mutations)
 """
 from pathlib import Path
+import gc
 import hashlib
+import json
 import subprocess
 import uuid
 import sys
@@ -23,8 +30,18 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from narwhal3d import bridge, kernel, narwhal_document as doc  # noqa: E402
+from narwhal3d import commands, library_geometry, state  # noqa: E402
+from narwhal3d import model as model_module  # noqa: E402
 from narwhal3d.kernel import occt_backend as ob  # noqa: E402
 from narwhal3d.model import NarwhalModel  # noqa: E402
+
+
+def published(model=None):
+    """`model` as THE application document (`AppState.set_model`), the only model whose
+    objects own process-wide bindings."""
+    model = model or NarwhalModel()
+    state.app_state.set_model(model)
+    return model
 
 
 def summary(shape):
@@ -98,21 +115,19 @@ class NativeMasterStoreTests(unittest.TestCase):
         self.assertIsNone(kernel.master_of(proxy), 'an opaque value is never decoded')
 
     def test_object_identity_add_copy_delete_undo_redo(self):
-        model = NarwhalModel()
+        model = published()
         empty = model.snapshot()
-        oid, _ = model.add_object(self.geometry, 'Drilled', 0)
-        kernel.bind_object(oid, model.file.Objects.FindId(oid).Geometry)   # add hook
+        oid, _ = model.add_object(self.geometry, 'Drilled', 0)             # add hook
         self.assertEqual(kernel.object_master_handle(oid),
                          (self.key, kernel.master_store().info(self.key)[0]))
-        # Paste: the copy binds the same immutable handle ...
+        # A copy (Duplicate keeps the user strings) binds the same immutable handle ...
         copy_id, _ = model.add_object(self.geometry.Duplicate(), 'Copy', 0)
-        kernel.copy_object_master(oid, copy_id)
+        self.assertEqual(kernel.object_master_handle(copy_id)[0], self.key)
         added = model.snapshot()
         # ... and stays independent: moving the copy rebinds ONLY the copy.
         moved = bridge.transform_geometry(model.file.Objects.FindId(copy_id).Geometry,
                                           bridge.r3.Transform.Translation(50, 0, 0))
-        self.assertTrue(model.replace_geometry(copy_id, moved))
-        kernel.bind_object(copy_id, model.file.Objects.FindId(copy_id).Geometry)
+        self.assertTrue(model.replace_geometry(copy_id, moved))        # replace hook
         self.assertNotEqual(kernel.object_master_handle(copy_id)[0], self.key)
         original = kernel.object_master(oid)
         self.assertEqual(summary(original), self.expected)
@@ -121,33 +136,28 @@ class NativeMasterStoreTests(unittest.TestCase):
         # A key a live object is bound to is never collected from under it.
         self.assertFalse(kernel.master_store().drop(self.key))
         self.assertIs(kernel.object_master(oid), original)
-        # Delete both: unbound, and the original's master collected everywhere live.
+        # Delete both: unbound at once, and the original's master collected everywhere.
         for item in (oid, copy_id):
-            self.assertTrue(model.remove_object(item))
-            self.assertTrue(kernel.unbind_object(item))                       # delete hook
+            self.assertTrue(model.remove_object(item))                  # delete hook
+            self.assertIsNone(kernel.object_master_handle(item))
         deleted = model.snapshot()
         kernel._evict(self.key)
         self.assertEqual(kernel.master_store().info(self.key)[0], 0)
         self.assertIsNone(kernel.object_master(oid))
-        ids = (oid, copy_id)
 
-        def restore(snap):                    # model.restore + the bindings hook
-            model.restore(snap)
-            kernel.master_store_restore(snap.masters, (), objects=ids)
-
-        restore(added)                                                     # Undo
+        model.restore(added)                                               # Undo
         self.assertEqual(kernel.object_master_handle(oid)[0], self.key)
         self.assertEqual(kernel.object_master_handle(copy_id)[0], self.key)
         self.assertEqual(summary(kernel.object_master(copy_id)), self.expected)
-        restore(deleted)                                                   # Redo
+        model.restore(deleted)                                             # Redo
         self.assertIsNone(kernel.object_master_handle(oid))
-        restore(added)
-        restore(empty)                                                     # Undo past add
+        model.restore(added)
+        model.restore(empty)                                               # Undo past add
         self.assertIsNone(kernel.object_master_handle(oid))
         self.assertIsNone(kernel.object_master_handle(copy_id))
 
     def test_object_identity_survives_save_reload(self):
-        model = NarwhalModel()
+        model = published()
         oid, _ = model.add_object(self.geometry, 'Drilled', 0)
         with tempfile.TemporaryDirectory() as folder:
             target = Path(folder) / 'bound.narwhal'
@@ -155,13 +165,13 @@ class NativeMasterStoreTests(unittest.TestCase):
             kernel.forget_masters()                     # a new process: nothing survives
             self.assertEqual(kernel.master_store().stats()['objects'], 0)
             reopened = doc.load_model(target)
-            doc.commit_masters(reopened)
-            for item in reopened.file.Objects:          # reload hook: ids are stable
-                kernel.bind_object(item.Attributes.Id, item.Geometry)
+            doc.commit_model(state.app_state, reopened, str(target))   # reload hook
             self.assertEqual(summary(kernel.object_master(oid)), self.expected)
             self.assertIsNone(kernel.object_master(uuid.uuid4()))
 
     def test_undo_redo_save_reload_step_restores_from_native_records(self):
+        # NOT the published document: it owns no object bindings, so its Undo/Redo
+        # rests on the record's native entry capture alone.
         model = NarwhalModel()
         model.snapshot()
         oid, _ = model.add_object(self.geometry, 'Drilled', 0)
@@ -202,6 +212,256 @@ class NativeMasterStoreTests(unittest.TestCase):
             self.assertIn('CYLINDRICAL_SURFACE', step.read_text(errors='replace'))
 
 
+class _Shown:
+    def __init__(self, name):
+        self.name = name
+
+
+class HeadlessContext(commands.NarwhalContext):
+    """The production command context (its Undo/Redo, note_change and publication
+    paths) with only the Blender display and the clipboard replaced."""
+
+    def __init__(self, model):
+        super().__init__(model)
+        self.selection, self.clipboard, self.made = [], None, 0
+
+    def selected_objects(self):
+        return [_Shown(name) for name in self.selection]
+
+    def select_by_names(self, names, already_expanded=False):
+        self.selection = list(names)
+        return list(names)
+
+    def object_by_name(self, name):
+        return None
+
+    def rebuild_display(self):
+        return 0
+
+    def active_cplane(self):
+        return None
+
+    def add_geometry(self, geom, base_name, layer_index=None, *, publication_check=None,
+                     attributes=None):
+        self.made += 1
+        name = f'{base_name}_{self.made}'
+        oid, _ = self.model.add_object(geom, name, int(layer_index or 0),
+                                       attributes=attributes)
+        return oid, name
+
+    def set_clipboard_text(self, text):
+        self.clipboard = text
+
+    def get_clipboard_text(self):
+        return self.clipboard
+
+
+def run_command(ctx, key, lines=()):
+    command = type(commands.COMMANDS[key])()
+    reply = command.begin(ctx)
+    for line in lines:
+        reply = command.feed(line, ctx)
+    return reply
+
+
+class ProductionBindingTests(unittest.TestCase):
+    """Every binding comes from a production path; these tests only LOOK."""
+
+    def ids(self, model):
+        return {(o.Attributes.Name or ''): str(o.Attributes.Id) for o in model.file.Objects}
+
+    def assert_exact(self, model, seen, step):
+        """Each object is bound to exactly the live master its geometry names (or to
+        nothing when it names none); an id no longer in the document is unbound."""
+        store = kernel.master_store()
+        present = set()
+        for fobj in model.file.Objects:
+            oid, geom = str(fobj.Attributes.Id), fobj.Geometry
+            present.add(oid)
+            key = kernel.master_key_of(geom)
+            generation = store.info(key)[0] if key else 0
+            expected = (key, generation) if generation else None
+            self.assertEqual(kernel.object_master_handle(oid), expected,
+                             f'{step}: {fobj.Attributes.Name} bound to the wrong handle')
+            if expected is not None:
+                self.assertIs(kernel.object_master(oid), kernel.master_of(geom), step)
+        for oid in set(seen) - present:
+            self.assertIsNone(kernel.object_master_handle(oid), f'{step}: {oid} still bound')
+        seen.update(present)
+
+    def test_commands_undo_redo_bind_exactly(self):
+        model = published()
+        ctx = HeadlessContext(model)
+        seen = set()
+        model.add_object(bridge.make_box((0, 0, 0), (10, 10, 0), 10), 'target', 0)
+        model.add_object(bridge.make_cylinder((3, 5, -1), 1, 12), 'cutter', 0)
+        boolean = commands.BooleanDifferenceCmd()
+        boolean.args = [['target'], ['cutter']]
+        message, _ = boolean._recorded(ctx, lambda: boolean.execute(ctx))
+        self.assertIn('Created Boolean_', message)
+        names = self.ids(model)
+        result_name = next(n for n in names if n.startswith('Boolean_'))
+        result = names[result_name]
+        self.assertIsNotNone(kernel.object_master_handle(result), 'boolean add hook')
+        self.assertEqual(summary(kernel.object_master(result))[1],
+                         {'PLANE': 6, 'CYLINDER': 1})
+        self.assert_exact(model, seen, 'BooleanDifference')
+
+        # Rotate edits the document geometry IN PLACE (a fresh master key); the next
+        # record boundary -- Paste's snapshot -- rebinds it before capturing.
+        ctx.selection = [result_name]
+        before = kernel.object_master_handle(result)
+        run_command(ctx, 'rotate', ['0,0,0', '90'])
+        self.assertNotEqual(
+            kernel.master_key_of(model.file.Objects.FindId(result).Geometry), before[0])
+        commands.CopyToClipboardCmd().execute(ctx)
+        paste = commands.PasteCmd()
+        paste.execute(ctx)
+        pasted = self.ids(model)[paste.pasted_names[0]]
+        self.assertNotEqual(kernel.object_master_handle(pasted)[0],
+                            kernel.object_master_handle(result)[0],
+                            'a pasted solid owns its own rehydrated master')
+        self.assertEqual(summary(kernel.object_master(pasted)),
+                         summary(kernel.object_master(result)))
+        self.assert_exact(model, seen, 'Rotate + Paste')
+
+        # Cut removes the pasted copy at once (delete hook); the source keeps its master.
+        ctx.selection = list(paste.pasted_names)
+        commands.CutCmd().execute(ctx)
+        self.assertIsNone(kernel.object_master_handle(pasted), 'cut delete hook')
+        self.assert_exact(model, seen, 'Cut')
+
+        self.assertEqual(ctx.undo.undo_names()[:4],
+                         ['Cut', 'Paste', 'Rotate', 'BooleanDifference'])
+        for step in ('Cut', 'Paste', 'Rotate', 'BooleanDifference'):
+            self.assertEqual(ctx.undo_last(), step)
+            self.assert_exact(model, seen, f'Undo {step}')
+        self.assertIsNone(kernel.object_master_handle(result))
+        for step in ('BooleanDifference', 'Rotate', 'Paste', 'Cut'):
+            self.assertEqual(ctx.redo_last(), step)
+            self.assert_exact(model, seen, f'Redo {step}')
+        self.assertIsNotNone(kernel.object_master_handle(result))
+
+    def test_native_adapter_edits_release_bindings(self):
+        """The #234 adapter deletes through rhino3dm's ORIGINAL callables (no table hook),
+        marks the registry natively, then projects the ids (`note_native_edit`)."""
+        model = published()
+        first, _ = model.add_object(drilled_box(), 'first', 0)
+        second, _ = model.add_object(drilled_box(), 'second', 0)
+        model.snapshot()
+        delete = model_module.SDK_ORIGINALS['delete']
+        delete(model.file.Objects, first)
+        model._object_registry.mark([first], moved=True)
+        model_module.note_native_edit([first], moved=True)
+        self.assertIsNone(kernel.object_master_handle(first), 'native edit projection')
+        # Unknown extent: reconciled at the next snapshot, before it captures bindings.
+        delete(model.file.Objects, second)
+        model._object_registry.mark([second], moved=True)
+        model_module.note_native_edit(None, moved=True)
+        self.assertIsNotNone(kernel.object_master_handle(second))
+        model.snapshot()
+        self.assertIsNone(kernel.object_master_handle(second), 'snapshot reconciliation')
+
+    def test_candidate_models_never_rebind_the_document(self):
+        model = published()
+        oid, _ = model.add_object(drilled_box(), 'part', 0)
+        handle = kernel.object_master_handle(oid)
+        self.assertIsNotNone(handle)
+        # A library candidate is the document re-decoded: the SAME UUIDs with fresh
+        # masters, and rows it then deletes. None of it may touch the document's bindings.
+        candidate = library_geometry._clone_subset(model)
+        copied = candidate.file.Objects.FindId(oid)
+        self.assertIsNotNone(copied)
+        self.assertNotEqual(kernel.master_key_of(copied.Geometry), handle[0])
+        self.assertTrue(candidate.remove_object(oid))
+        candidate.snapshot()
+        self.assertEqual(kernel.object_master_handle(oid), handle)
+
+    def test_document_switch_releases_previous_bindings(self):
+        old = published()
+        oid, _ = old.add_object(drilled_box(), 'old', 0)
+        self.assertIsNotNone(kernel.object_master_handle(oid))
+        new = published()                                              # File > New
+        fresh, _ = new.add_object(drilled_box(), 'new', 0)
+        self.assertIsNotNone(kernel.object_master_handle(fresh))
+        self.assertIsNone(kernel.object_master_handle(oid), 'a closed document stays bound')
+
+    def test_closed_document_releases_its_bindings(self):
+        model = published()
+        oid, _ = model.add_object(drilled_box(), 'part', 0)
+        self.assertIsNotNone(kernel.object_master_handle(oid))
+        published()                          # File > New; nothing is edited afterwards
+        del model
+        gc.collect()
+        self.assertIsNone(kernel.object_master_handle(oid), 'a dead document pins masters')
+
+    def test_bound_master_is_collected_once_unbound(self):
+        if kernel.master_lifetime() is None:
+            self.skipTest('native master lifetime is not qualified on this host')
+        model = published()
+        geom = drilled_box()
+        key = kernel.master_key_of(geom)
+        oid, _ = model.add_object(geom, 'part', 0)
+        del geom
+        # An unreconciled delete: the store refuses to drop the still-bound key ...
+        model_module.SDK_ORIGINALS['delete'](model.file.Objects, oid)
+        model._object_registry.mark([oid], moved=True)
+        gc.collect()
+        kernel.collect_masters()
+        self.assertTrue(kernel.master_held(key), 'a bound master was dropped')
+        # ... and collects it once the next snapshot releases the binding.
+        model.snapshot()
+        gc.collect()
+        kernel.collect_masters()
+        self.assertFalse(kernel.master_held(key), 'an unbound released master leaked')
+
+    def test_save_new_process_reload_binds_every_object(self):
+        model = published()
+        oid, _ = model.add_object(drilled_box(), 'part', 0)
+        plain, _ = model.add_object(bridge.make_box((20, 0, 0), (1, 1, 0), 1), 'plain', 0)
+        expected = {oid: list(summary(kernel.object_master(oid))), plain: None}
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / 'bound.narwhal'
+            self.assertTrue(doc.save_model(model, target))
+            (Path(folder) / 'expected.json').write_text(json.dumps(expected))
+            result = subprocess.run(_rerun_command() + _child_args('--reload-child', folder),
+                                    capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr[-3000:])
+        self.assertIn('RELOAD-CHILD OK', result.stdout)
+
+
+def reload_child(folder):
+    """A NEW process: open the saved document through the production publication."""
+    folder = Path(folder)
+    source = folder / 'bound.narwhal'
+    expected = json.loads((folder / 'expected.json').read_text())
+    model = doc.load_model(source)
+    doc.commit_model(state.app_state, model, str(source))
+    failures = []
+    for oid, want in expected.items():
+        fobj = model.file.Objects.FindId(oid)
+        handle = kernel.object_master_handle(oid)
+        if want is None:
+            if handle is not None:
+                failures.append(f'{oid} names no master but is bound to {handle}')
+            continue
+        key = kernel.master_key_of(fobj.Geometry)
+        if handle is None or handle[0] != key:
+            failures.append(f'{oid} bound to {handle}; its geometry names {key}')
+            continue
+        got = list(summary(kernel.object_master(oid)))
+        if got != want:
+            failures.append(f'{oid} master {got} != saved {want}')
+    # A library candidate of the same file (same UUIDs) must not take the bindings.
+    handles = {oid: kernel.object_master_handle(oid) for oid in expected}
+    candidate = doc.load_model(source)
+    doc.commit_masters(candidate)
+    if {oid: kernel.object_master_handle(oid) for oid in expected} != handles:
+        failures.append('a candidate load rebound the document objects')
+    print('\n'.join(failures) or 'RELOAD-CHILD OK')
+    return 1 if failures else 0
+
+
 MUTANTS = [
     # Undo no longer restores the record's native capture.
     ('narwhal3d/model.py', 'kernel.master_store_restore(snap.masters,',
@@ -216,6 +476,38 @@ MUTANTS = [
     ('narwhal3d/kernel/__init__.py', '    key = f"m-{uuid.uuid4().hex}"\n    _publish_master(key, shape)',
      '    key = master_key_of(proxy) or f"m-{uuid.uuid4().hex}"\n    _evict(key)\n'
      '    _publish_master(key, shape)'),
+    # -- production object-binding hooks: each dropped in turn --
+    # Add / paste / replace no longer binds the new object.
+    ('narwhal3d/model.py', '                _bind_added(self, str(r), a, k)', '                pass'),
+    # Delete no longer releases the object's binding.
+    ('narwhal3d/model.py', '                _unbind_deleted(self, str(a[0] if a else k["id"]))',
+     '                pass'),
+    # A re-copied (in-place edited) object is not rebound at the record boundary.
+    ('narwhal3d/model.py', '        if kernel is not None:\n            _bind(kernel, oid, g)',
+     '        if False:\n            pass'),
+    # The snapshot keeps bindings of objects no longer in the document.
+    ('narwhal3d/model.py', '                _unbind(binding, oid)', '                pass'),
+    # Native adapter edits are not projected onto the bindings.
+    ('narwhal3d/model.py', '                _unbind(kernel, oid)\n            else:\n'
+     '                _bind(kernel, oid, fobj.Geometry)',
+     '                pass\n            else:\n                pass'),
+    # Undo/Redo does not return objects to the record's bindings.
+    ('narwhal3d/model.py', '            binding.master_store_restore(masters, (), objects=ever)',
+     '            pass'),
+    # A committed reload does not bind the reopened document.
+    ('narwhal3d/narwhal_document.py', '        model.rebind_object_masters()', '        pass'),
+    # Any model -- a library candidate too -- writes the document's bindings.
+    ('narwhal3d/model.py', '    if app is not None and getattr(app, "model", None) is not model:',
+     '    if False:'),
+    # A document switch does not release the closed document's bindings.
+    ('narwhal3d/model.py', '    for oid in tuple(live):\n        kernel.unbind_object(oid)',
+     '    for oid in ():\n        pass'),
+    # A garbage-collected owner leaves its objects bound (their masters pinned forever).
+    ('narwhal3d/model.py', '    if _BINDINGS["owner"] is not ref:\n        return',
+     '    if True:\n        return'),
+    # A released master still bound at collection time is forgotten, never collected.
+    ('narwhal3d/kernel/__init__.py', '                _MASTER_DEFERRED.add(key)',
+     '                pass'),
 ]
 
 
@@ -227,6 +519,14 @@ def _rerun_command():
         return [sys.executable, '-B', __file__]
     return [bpy.app.binary_path, '-b', '--factory-startup', '--python-exit-code', '1',
             '--python', __file__]
+
+
+def _child_args(*args):
+    try:
+        import bpy  # noqa: F401
+    except ImportError:
+        return list(args)
+    return ['--', *args]
 
 
 def run_mutations():
@@ -251,5 +551,7 @@ if __name__ == '__main__':
     argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else sys.argv[1:]
     if '--mutations' in argv:
         sys.exit(1 if run_mutations() else 0)
+    if '--reload-child' in argv:
+        sys.exit(reload_child(argv[argv.index('--reload-child') + 1]))
     outcome = unittest.main(argv=[sys.argv[0]], exit=False).result
     sys.exit(0 if outcome.wasSuccessful() else 1)
