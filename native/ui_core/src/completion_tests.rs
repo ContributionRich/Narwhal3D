@@ -596,6 +596,30 @@ fn invalid_arguments_and_overlapping_buffers_rejected_without_mutation() {
         1
     );
 
+    // Overlapping entries & output rejected before reading/writing
+    #[repr(C)]
+    union EntryAlias {
+        entries: [CompletionEntryInput; 1],
+        rep: CompletionReply,
+    }
+    let mut e_alias = EntryAlias {
+        entries: [entry(42.0, true)],
+    };
+    assert_eq!(
+        unsafe {
+            narwhal_ui_completion_apply(
+                r1.handle,
+                &good_req,
+                size_of::<CompletionRequest>(),
+                (&raw const e_alias.entries).cast(),
+                1,
+                &raw mut e_alias.rep,
+                size_of::<CompletionReply>(),
+            )
+        },
+        1
+    );
+
     // Overlapping total & output in read rejected
     #[repr(C)]
     union ReadAlias {
