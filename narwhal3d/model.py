@@ -38,6 +38,134 @@ def _loaded_kernel():
     return sys.modules.get("narwhal3d.kernel")
 
 
+# ------------------------------------------------- object -> exact master bindings
+#
+# application_core binds each document OBJECT (UUID) to the master handle its geometry
+# names (`kernel.bind_object`). That table is process-wide and keyed by UUID alone, so
+# exactly ONE model writes it: the published document (`state.app_state.model`). Other
+# models share UUIDs with it -- a library candidate is `File3dm.Decode(document.Encode())`
+# whose objects get fresh copies -- and binding from one would point the DOCUMENT's
+# objects at the candidate's masters, then unbind them when the candidate deletes rows.
+# Without an application state (headless tools and suites) the model most recently
+# edited owns the bindings; a change of owner releases the previous owner's.
+#
+# Hooks: table Add/Delete (immediate), each snapshot (objects re-copied because they
+# changed in place, and bound ids no longer present), native adapter edits, Undo/Redo
+# (`restore`: the record's native capture, exactly), and a whole-document rebind after
+# masters are installed wholesale (`rebind_object_masters`, reload).
+#
+# `live` holds every UUID that MAY be bound now (a superset, so a delete skips the native
+# call for objects that never had a master); `ever` every UUID bound in this process,
+# which is the set a restore returns to its recorded bindings.
+_BINDINGS = {"owner": None, "live": set(), "ever": set()}
+
+
+def _binding_kernel(model, claim=False):
+    """The kernel if `model` owns the object bindings (claiming them when it is the
+    document and the previous owner is another model), else None."""
+    kernel = _loaded_kernel()
+    if kernel is None or getattr(kernel, "_STORE", None) is None:
+        return None              # no exact master exists in this process: nothing to bind
+    state = sys.modules.get("narwhal3d.state")
+    app = getattr(state, "app_state", None)
+    if app is not None and getattr(app, "model", None) is not model:
+        return None              # a candidate / helper model never writes the bindings
+    owner = _BINDINGS["owner"]
+    if claim or owner is None or owner() is not model:
+        _claim_bindings(kernel, model)
+    return kernel
+
+
+def _binding_document():
+    """The model that owns (or is entitled to own) the bindings, or None."""
+    app = getattr(sys.modules.get("narwhal3d.state"), "app_state", None)
+    if app is not None:
+        return getattr(app, "model", None)
+    owner = _BINDINGS["owner"]
+    return owner() if owner is not None else None
+
+
+def _claim_bindings(kernel, model):
+    """`model` owns the bindings: release every UUID the previous owner may have bound,
+    then bind each of its objects to the master its geometry names."""
+    live = _BINDINGS["live"]
+    for oid in tuple(live):
+        kernel.unbind_object(oid)
+    live.clear()
+    _BINDINGS["owner"] = _weakref.ref(model, _owner_released)
+    for fobj in model.file.Objects:
+        _bind(kernel, str(fobj.Attributes.Id), fobj.Geometry)
+
+
+def _owner_released(ref):
+    """The owning model is gone (a closed document, a headless helper): its objects no
+    longer pin their masters, which the lifetime collector may then reclaim."""
+    if _BINDINGS["owner"] is not ref:
+        return
+    _BINDINGS["owner"] = None
+    kernel = _loaded_kernel()
+    store = getattr(kernel, "_STORE", None)
+    live = tuple(_BINDINGS["live"])
+    _BINDINGS["live"].clear()
+    if store is not None:
+        for oid in live:
+            try:
+                store.unbind_object(oid)
+            except Exception:  # noqa: BLE001 -- a GC callback must never raise
+                pass
+
+
+def _bind(kernel, oid, geom):
+    """Bind `oid` to the live master `geom` names (unbound when it names none)."""
+    live = _BINDINGS["live"]
+    if kernel.master_key_of(geom) is None and oid not in live:
+        return                   # never bound and has no master: nothing to change
+    if kernel.bind_object(oid, geom) is None:
+        live.discard(oid)
+    else:
+        live.add(oid)
+        _BINDINGS["ever"].add(oid)
+
+
+def _unbind(kernel, oid):
+    if oid in _BINDINGS["live"]:
+        _BINDINGS["live"].discard(oid)
+        kernel.unbind_object(oid)
+
+
+def _table_kernel(table):
+    """The kernel if this object table's File3dm belongs to the binding owner."""
+    file = _TABLE_FILES.get(table)
+    if file is None:
+        return None              # a scratch File3dm (export, attribute holder)
+    for m in _watching(file):
+        kernel = _binding_kernel(m)
+        if kernel is not None:
+            return kernel
+    return None
+
+
+def _bind_added(table, oid, args, kwargs):
+    kernel = _table_kernel(table)
+    if kernel is None:
+        return
+    geom = args[0] if args else kwargs.get("geometry")
+    if not callable(getattr(geom, "GetUserString", None)):
+        if oid not in _BINDINGS["live"]:
+            return               # AddPoint/AddLine/...: a fresh object without a master
+        fobj = table.FindId(oid)
+        geom = fobj.Geometry if fobj is not None else None
+    _bind(kernel, oid, geom)
+
+
+def _unbind_deleted(table, oid):
+    if oid not in _BINDINGS["live"]:
+        return
+    kernel = _table_kernel(table)
+    if kernel is not None and table.FindId(oid) is None:
+        _unbind(kernel, oid)
+
+
 class _Snapshot(list):
     """An undo snapshot: the object list (what `restore` always took) plus the document
     settings that a command may change, including unit system and tolerance. A list
@@ -231,6 +359,17 @@ def note_native_edit(ids, *, moved):
     else:
         for oid in ids:
             _journal(str(oid), moved)
+    # The adapter's rhino3dm originals bypass the table hooks. An unknown extent is
+    # reconciled at the next snapshot (`_snapshot_document`).
+    document = _binding_document()
+    kernel = _binding_kernel(document) if ids is not None and document is not None else None
+    if kernel is not None:
+        for oid in map(str, ids):
+            fobj = document.file.Objects.FindId(oid)
+            if fobj is None:
+                _unbind(kernel, oid)
+            else:
+                _bind(kernel, oid, fobj.Geometry)
     for m in list(_WATCHERS):
         m._mirror_event("native_edit")
 
@@ -510,7 +649,11 @@ def _wrap_table(func, name):
                         _mark(str(k["id"]), moved=True, file=_TABLE_FILES.get(self))
                 else:
                     _mark_all(_TABLE_FILES.get(self))
-            return func(self, *a, **k)
+            r = func(self, *a, **k)
+            if not _SUSPEND[0] and (a or "id" in k):
+                # restore/normalize_order suspend: they keep bindings exact themselves
+                _unbind_deleted(self, str(a[0] if a else k["id"]))
+            return r
     else:
         def w(self, *a, **k):
             try:
@@ -521,6 +664,7 @@ def _wrap_table(func, name):
                 raise
             if r is not None and str(r) != '00000000-0000-0000-0000-000000000000' and not _SUSPEND[0]:
                 _mark(str(r), moved=True, file=_TABLE_FILES.get(self))
+                _bind_added(self, str(r), a, k)
             return r
     w.__name__ = name
     w.__doc__ = getattr(func, "__doc__", None)
@@ -764,6 +908,16 @@ class NarwhalModel:
         if os.environ.get("NARWHAL_DOCUMENT_MIRROR") and hasattr(self, "_object_registry"):
             from . import native_document_mirror
             native_document_mirror.event(self, event)
+
+    def _mirror_shadow(self, path, version):
+        """Stage-2 save shadow (OFF unless NARWHAL_DOCUMENT_MIRROR is set): call right after a
+        successful rhino3dm Write, inside `file_names_written`, while the document is exactly
+        as written. The native writer's copy is compared off the main thread; the saved file
+        is never touched and a refusal never fails the save."""
+        import os
+        if os.environ.get("NARWHAL_DOCUMENT_MIRROR") and hasattr(self, "_object_registry"):
+            from . import native_document_mirror
+            native_document_mirror.shadow_save(self, path, version)
 
     def object_texture_path(self, fobj):
         """The image file of `fobj`'s render material's bitmap texture, found on THIS
@@ -1234,6 +1388,13 @@ class NarwhalModel:
             raise RuntimeError('geometry replacement changed the requested UUID')
         return True
 
+    def rebind_object_masters(self) -> bool:
+        """Bind every object to the master its geometry names, after masters were
+        installed wholesale (a committed reload). Object UUIDs are stable across a save,
+        so the reopened document binds the same identities. False (nothing done) when
+        this model does not own the bindings -- a library or import candidate."""
+        return _binding_kernel(self, claim=True) is not None
+
     def object_count(self) -> int:
         return self._object_registry.count()
 
@@ -1352,6 +1513,12 @@ class NarwhalModel:
         if geom is None:
             raise RuntimeError('exact snapshot geometry duplication failed')
         oid = str(a.Id)
+        # Re-copied because it changed: an in-place edit (`bridge.transform_geometry`
+        # re-registers the master under a fresh key) or a native adapter add rebinds here,
+        # before this record captures the bindings (`_snapshot_document`).
+        kernel = _binding_kernel(self)
+        if kernel is not None:
+            _bind(kernel, oid, g)
         holder = self._object_registry.attribute_holder
         _SUSPEND[0] += 1
         try:
@@ -1439,6 +1606,12 @@ class NarwhalModel:
         out.extend(by_id.values())
         out.by_id = by_id
         out.names = dict(names)
+        binding = _binding_kernel(self)
+        if binding is not None:
+            # A bound object no longer in the document (a native adapter delete, an
+            # unknown-extent edit) releases its master before this record is captured.
+            for oid in [oid for oid in _BINDINGS["live"] if oid not in by_id]:
+                _unbind(binding, oid)
         kernel = _loaded_kernel()
         if kernel is not None:   # no kernel loaded means no master can exist yet
             out.masters = kernel.master_store_snapshot()
@@ -1573,6 +1746,17 @@ class NarwhalModel:
                 _SUSPEND[0] -= 1
                 _mark_moved_batch(list(dict.fromkeys(list(removed) + added)), model=self)
             self.last_restore = {"removed": removed, "added": added}
+        masters = getattr(snap, "masters", None)
+        binding = _binding_kernel(self) if masters is not None else None
+        if binding is not None:
+            # Each object returns natively to the master handle it was bound to in the
+            # record, or unbound if it had none. `ever` names every UUID this process
+            # bound, so nothing the record or the replaced document bound is missed.
+            ever = _BINDINGS["ever"]
+            binding.master_store_restore(masters, (), objects=ever)
+            live = _BINDINGS["live"]
+            live.clear()
+            live.update(oid for oid in ever if oid in target)
         self._blender_names.clear()
         self._blender_names.update((str(k), v) for k, v in snap_names.items() if v)
         # the document IS `snap` now: the next snapshot shares every entry with it
@@ -1673,6 +1857,8 @@ class NarwhalModel:
         self.normalize_order()             # the FILE keeps the document's order
         with self.file_names_written():
             ok = bool(self.file.Write(path, version))
+            if ok:
+                self._mirror_shadow(path, version)   # S2 native shadow; reads, never writes `path`
         if ok:
             self._attach_preview(path)     # display-only; never fails the save
         self.last_save_warnings = self._faceted_warnings() if ok else []

@@ -96,12 +96,12 @@ fn restore_is_all_or_nothing_and_snapshots_are_copy_on_write() {
     store.put(b"m-b", b"b", b"T").unwrap();
     let handle = store.snapshot().unwrap();
     assert!(
-        Arc::ptr_eq(&store.table, &store.snapshots[&handle]),
+        Arc::ptr_eq(&store.table, &store.snapshots[&handle].table),
         "O(1) capture"
     );
     store.drop_key(b"m-a", 0).unwrap();
     assert_eq!(
-        store.snapshots[&handle].len(),
+        store.snapshots[&handle].table.len(),
         2,
         "live edits never reach a snapshot"
     );
@@ -127,4 +127,160 @@ fn clear_resets_live_entries_but_not_held_snapshots() {
     // A rollback value taken before the reset still reinstates its exact entries.
     assert_eq!(store.restore(handle, None).unwrap(), 1);
     assert_eq!(store.read(b"m-a", 0, generation).unwrap(), b"a");
+}
+
+const A: ObjectId = [0xA1; 16];
+const B: ObjectId = [0xB2; 16];
+
+#[test]
+fn objects_bind_to_live_exact_handles_only() {
+    let (mut store, generation) = store_with("m-a", b"exact");
+    assert_eq!(
+        store.bind_object(&A, b"m-a", generation + 1),
+        Err(GENERATION_MISMATCH)
+    );
+    assert_eq!(store.bind_object(&A, b"m-z", generation), Err(ABSENT));
+    assert_eq!(store.bind_object(&A, b"m-a", 0), Err(INVALID));
+    assert_eq!(
+        store.bind_object(&[0; 16], b"m-a", generation),
+        Err(INVALID)
+    );
+    assert_eq!(
+        store.bind_object(&A[..15], b"m-a", generation),
+        Err(INVALID)
+    );
+    store.bind_object(&A, b"m-a", generation).unwrap();
+    let (key, g) = store.object_master(&A).unwrap();
+    assert_eq!((&*key, g), ("m-a", generation));
+    assert_eq!(store.object_master(&B), Err(ABSENT));
+    // A bound key is never dropped from under its live object.
+    assert_eq!(store.drop_key(b"m-a", 0), Err(BOUND));
+    store.unbind_object(&A).unwrap();
+    assert_eq!(store.unbind_object(&A), Err(ABSENT));
+    store.drop_key(b"m-a", 0).unwrap();
+}
+
+#[test]
+fn a_binding_never_serves_a_missing_or_other_generation_entry() {
+    let (mut store, generation) = store_with("m-a", b"exact");
+    store.bind_object(&A, b"m-a", generation).unwrap();
+    // Forged drift: the entry vanishes behind the binding (a process reset of the
+    // table only), or comes back with another generation.
+    Arc::make_mut(&mut store.table).clear();
+    assert_eq!(store.object_master(&A), Err(ABSENT));
+    store.put(b"m-a", b"other", b"T").unwrap();
+    assert_eq!(store.object_master(&A), Err(GENERATION_MISMATCH));
+}
+
+#[test]
+fn a_copy_is_independent_of_its_source() {
+    let (mut store, generation) = store_with("m-a", b"original");
+    store.bind_object(&A, b"m-a", generation).unwrap();
+    store.copy_object(&A, &B).unwrap();
+    assert_eq!(store.object_master(&B).unwrap().1, generation);
+    // Moving the copy publishes a NEW key and rebinds only the copy.
+    let (moved, _) = store.put(b"m-b", b"moved", b"T").unwrap();
+    store.bind_object(&B, b"m-b", moved).unwrap();
+    let (key, g) = store.object_master(&A).unwrap();
+    assert_eq!(
+        (&*key, g),
+        ("m-a", generation),
+        "the source kept its master"
+    );
+    assert_eq!(store.read(key.as_bytes(), 0, g).unwrap(), b"original");
+    assert_eq!(store.read(b"m-b", 0, moved).unwrap(), b"moved");
+    // Deleting the source leaves the copy whole.
+    store.unbind_object(&A).unwrap();
+    store.drop_key(b"m-a", 0).unwrap();
+    assert_eq!(store.object_master(&B).unwrap().1, moved);
+    assert_eq!(store.copy_object(&A, &B), Err(ABSENT));
+}
+
+#[test]
+fn undo_redo_restore_object_bindings_with_their_exact_entries() {
+    let mut store = Store::default();
+    let before_add = store.snapshot().unwrap();
+    let (g, _) = store.put(b"m-a", b"boolean", b"T").unwrap();
+    store.bind_object(&A, b"m-a", g).unwrap();
+    let added = store.snapshot().unwrap();
+    // Delete: the object is unbound and its master collected everywhere live.
+    store.unbind_object(&A).unwrap();
+    store.drop_key(b"m-a", g).unwrap();
+    let deleted = store.snapshot().unwrap();
+    // Undo the delete: binding AND exact entry come back at the same generation.
+    assert_eq!(store.restore_objects(added, &A).unwrap(), 1);
+    assert_eq!(store.object_master(&A).unwrap().1, g);
+    assert_eq!(store.read(b"m-a", 0, g).unwrap(), b"boolean");
+    // Redo the delete, then Undo past the add: the object is unbound both times.
+    assert_eq!(store.restore_objects(deleted, &A).unwrap(), 1);
+    assert_eq!(store.object_master(&A), Err(ABSENT));
+    store.restore_objects(added, &A).unwrap();
+    assert_eq!(store.restore_objects(before_add, &A).unwrap(), 1);
+    assert_eq!(store.object_master(&A), Err(ABSENT));
+    // Identical state changes nothing; a malformed list changes nothing.
+    assert_eq!(store.restore_objects(before_add, &A).unwrap(), 0);
+    store.restore_objects(added, &A).unwrap();
+    let mut list = A.to_vec();
+    list.extend_from_slice(&[0; 16]);
+    assert_eq!(store.restore_objects(deleted, &list), Err(INVALID));
+    assert_eq!(store.restore_objects(deleted, &A[..8]), Err(INVALID));
+    assert_eq!(
+        store.object_master(&A).unwrap().1,
+        g,
+        "refused request changed nothing"
+    );
+    assert_eq!(store.restore_objects(deleted + 99, &A), Err(ABSENT));
+}
+
+#[test]
+fn whole_rollback_returns_bindings_and_clear_resets_them() {
+    let (mut store, g) = store_with("m-a", b"a");
+    store.bind_object(&A, b"m-a", g).unwrap();
+    let handle = store.snapshot().unwrap();
+    assert!(Arc::ptr_eq(
+        &store.objects,
+        &store.snapshots[&handle].objects
+    ));
+    let (g2, _) = store.put(b"m-b", b"b", b"T").unwrap();
+    store.bind_object(&B, b"m-b", g2).unwrap();
+    store.unbind_object(&A).unwrap();
+    store.restore(handle, None).unwrap();
+    assert_eq!(store.object_master(&A).unwrap().1, g);
+    assert_eq!(store.object_master(&B), Err(ABSENT));
+    // A key-list restore (proxy keys) never rewrites bindings.
+    store.unbind_object(&A).unwrap();
+    store.restore(handle, Some(b"m-a")).unwrap();
+    assert_eq!(store.object_master(&A), Err(ABSENT));
+    store.bind_object(&A, b"m-a", g).unwrap();
+    store.clear();
+    assert_eq!(store.bound_objects(), 0);
+    assert_eq!(store.object_master(&A), Err(ABSENT));
+    assert_eq!(store.restore_objects(handle, &A).unwrap(), 1);
+    assert_eq!(store.read(b"m-a", 0, g).unwrap(), b"a");
+}
+
+#[test]
+fn snapshot_equality_sees_entries_recipes_and_bindings() {
+    let (mut store, g) = store_with("m-a", b"a");
+    let first = store.snapshot().unwrap();
+    let same = store.snapshot().unwrap();
+    assert_eq!(store.snapshots_equal(first, same), Ok(true));
+    store.set_recipe(b"m-a", g, br#"{"kind":"box"}"#).unwrap();
+    let recipe = store.snapshot().unwrap();
+    assert_eq!(store.snapshots_equal(first, recipe), Ok(false));
+    store.set_recipe(b"m-a", g, b"").unwrap();
+    let cleared = store.snapshot().unwrap();
+    assert_eq!(
+        store.snapshots_equal(first, cleared),
+        Ok(true),
+        "content, not identity"
+    );
+    store.bind_object(&A, b"m-a", g).unwrap();
+    let bound = store.snapshot().unwrap();
+    assert_eq!(store.snapshots_equal(first, bound), Ok(false));
+    store.unbind_object(&A).unwrap();
+    store.put(b"m-b", b"b", b"T").unwrap();
+    let grown = store.snapshot().unwrap();
+    assert_eq!(store.snapshots_equal(first, grown), Ok(false));
+    assert_eq!(store.snapshots_equal(first, grown + 9), Err(ABSENT));
 }

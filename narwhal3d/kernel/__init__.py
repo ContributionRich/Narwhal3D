@@ -317,15 +317,25 @@ RECIPE_KEY = "Narwhal3D:Recipe"
 #: healthy. STEP export would have shipped the wrong part. A stale key must be able to resolve
 #: to NOTHING, never to something else, and only a globally unique id guarantees that.
 #:
-#: AUTHORITY. ``_MASTERS`` is now only a decoded-shape CACHE. The exact master of every
-#: key is owned natively by application_core (``master_store.rs``): OCCT BinTools bytes,
-#: their SHA256, the shape's wrapper type and the recipe tree. A cached shape is used only
-#: while ``_MASTER_GEN[key]`` equals the native generation; a miss decodes the native
-#: bytes, and a key the store does not hold has NO master, whatever the cache says.
-_MASTERS = {}
-_MASTER_GEN = {}
+#: AUTHORITY. There is no Python master registry. The exact master of every key is owned
+#: natively by application_core (``master_store.rs``): OCCT BinTools bytes, their SHA256,
+#: the shape's wrapper type, the recipe tree, and which document OBJECT is bound to which
+#: master handle ``(key, generation)``. Python holds only handles (the key on a proxy, the
+#: generation the store reports) plus ``_DECODED``: decoded shapes keyed by the exact
+#: handle ``(key, generation)``. It is read ONLY after the native store confirms that
+#: handle is live (`_resolve_master`), so it cannot answer for a key the store does not
+#: hold. MEASURED (drilled box / box+cylinder union): decoding costs 0.09-0.12 ms against
+#: 0.027 ms for a confirmed hit (3-5x per lookup, ~1 s per pass over 10,000 objects), and a
+#: decoded shape is a new object, which would defeat the compare-and-remove rollback of
+#: `discard_master_binding`.
+_DECODED = {}
 _MASTER_MANAGED = set()
 _MASTER_PINNED = set()
+#: Keys whose last owner was released while a document object was still BOUND to them
+#: (a delete or in-place change not yet reconciled). The store refuses to drop a bound
+#: key; it is collected once nothing binds it. A released lease cannot be resurrected,
+#: so no proxy can come to name such a key again.
+_MASTER_DEFERRED = set()
 _LIFETIME_UNSET = object()
 _MASTER_LIFETIME = _LIFETIME_UNSET
 _MASTER_LIFETIME_REASON = 'not queried'
@@ -338,10 +348,10 @@ _MASTER_LIFETIME_REASON = 'not queried'
 # (the two link different OCCT copies), so exact BinTools bytes are the transport.
 
 class _NativeMasterStore:
-    """ctypes binding of application_core master store ABI1 (see the C header)."""
+    """ctypes binding of application_core master store ABI2 (see the C header)."""
 
     _STATUS = {1: 'absent', 2: 'generation mismatch', 3: 'invalid', 4: 'exists',
-               5: 'limit', 6: 'corrupt', 7: 'panic', 8: 'poisoned'}
+               5: 'limit', 6: 'corrupt', 7: 'panic', 8: 'poisoned', 9: 'bound'}
 
     def __init__(self, library):
         import ctypes
@@ -362,6 +372,13 @@ class _NativeMasterStore:
             'restore_v1': ([c.c_uint64, c.c_char_p, c.c_size_t, u64p], c.c_int32),
             'release_v1': ([c.c_uint64], c.c_int32),
             'stats_v1': ([u64p, u64p, u64p], c.c_int32),
+            'bind_object_v1': ([c.c_char_p, c.c_char_p, c.c_size_t, c.c_uint64], c.c_int32),
+            'unbind_object_v1': ([c.c_char_p], c.c_int32),
+            'copy_object_v1': ([c.c_char_p, c.c_char_p], c.c_int32),
+            'object_v1': ([c.c_char_p, u64p, c.c_void_p, c.c_size_t], c.c_int64),
+            'restore_objects_v1': ([c.c_uint64, c.c_char_p, c.c_size_t, u64p], c.c_int32),
+            'object_stats_v1': ([u64p], c.c_int32),
+            'snapshot_equal_v1': ([c.c_uint64, c.c_uint64, u8p], c.c_int32),
         }
         self._c = c
         try:
@@ -372,8 +389,8 @@ class _NativeMasterStore:
         except AttributeError as exc:
             raise KernelError('the application core has no exact master store; '
                               'rebuild application-core') from exc
-        if self._abi() != 1:
-            raise KernelError('the application core master store ABI must be 1')
+        if self._abi() != 2:
+            raise KernelError('the application core master store ABI must be 2')
 
     def _check(self, status, what):
         if status != 0:
@@ -443,9 +460,61 @@ class _NativeMasterStore:
 
     def stats(self):
         c = self._c
-        e, n, b = c.c_uint64(), c.c_uint64(), c.c_uint64()
+        e, n, b, o = c.c_uint64(), c.c_uint64(), c.c_uint64(), c.c_uint64()
         self._check(self._stats_v1(c.byref(e), c.byref(n), c.byref(b)), 'stats')
-        return {'entries': e.value, 'snapshots': n.value, 'bytes': b.value}
+        self._check(self._object_stats_v1(c.byref(o)), 'object stats')
+        return {'entries': e.value, 'snapshots': n.value, 'bytes': b.value,
+                'objects': o.value}
+
+    def snapshots_equal(self, a, b):
+        equal = self._c.c_ubyte()
+        self._check(self._snapshot_equal_v1(a, b, self._c.byref(equal)), 'compare')
+        return bool(equal.value)
+
+    def bind_object(self, object_id, key, generation):
+        k = key.encode('ascii')
+        self._check(self._bind_object_v1(_object_bytes(object_id), k, len(k), generation),
+                    'bind object')
+
+    def unbind_object(self, object_id):
+        return self._unbind_object_v1(_object_bytes(object_id)) == 0
+
+    def copy_object(self, source_id, target_id):
+        self._check(self._copy_object_v1(_object_bytes(source_id), _object_bytes(target_id)),
+                    'copy object')
+
+    def object(self, object_id):
+        """The live handle ``(key, generation)`` bound to `object_id`, or None."""
+        c = self._c
+        generation, out = c.c_uint64(), c.create_string_buffer(MAX_HANDLE_KEY)
+        n = self._object_v1(_object_bytes(object_id), c.byref(generation), out, len(out))
+        if n < 0:
+            if -n in (1, 2):
+                return None
+            self._check(-n, 'object')
+        if n > len(out):
+            raise KernelError('native master store returned an oversized key')
+        return out.raw[:n].decode('ascii'), generation.value
+
+    def restore_objects(self, handle, object_ids):
+        data = b''.join(_object_bytes(o) for o in object_ids)
+        changed = self._c.c_uint64()
+        self._check(self._restore_objects_v1(handle, data, len(data) // 16,
+                                             self._c.byref(changed)), 'restore objects')
+        return changed.value
+
+
+#: Longest master key the native store admits (``MAX_KEY`` in master_store.rs).
+MAX_HANDLE_KEY = 256
+
+
+def _object_bytes(object_id):
+    """A document object's identity as the 16 bytes the native store keys on."""
+    import uuid
+    value = object_id if isinstance(object_id, uuid.UUID) else uuid.UUID(str(object_id))
+    if value.int == 0:
+        raise KernelError('the nil UUID is not a document object identity')
+    return value.bytes
 
 
 _STORE = None
@@ -502,53 +571,68 @@ def _is_occt_shape(value):
                for cls in type(value).__mro__)
 
 
+#: Wrapper type of a native entry holding a NON-EXACT opaque value (a test double such as
+#: ``object()``). Its bytes are a marker, never decoded and never exported: the value
+#: exists only in `_DECODED` under its handle, and only while the store holds that handle.
+OPAQUE_WRAPPER = 'Narwhal3D.Opaque'
+
+
 def _publish_master(key, shape):
-    """Store `shape`'s exact bytes natively and cache the live object for `key`."""
-    if not _is_occt_shape(shape):
-        # A non-OCCT value (a test sentinel) has no exact bytes: it never reaches the
-        # native store, so it can never be exported as a master either.
-        _MASTERS[key] = shape
-        return 0
-    data = bytes(_occt().shape_to_bytes(shape))
-    generation, _digest = master_store().put(key, data, type(shape).__name__)
-    _MASTERS[key] = shape
-    _MASTER_GEN[key] = generation
+    """Store `shape`'s exact bytes natively; cache the live object under its handle."""
+    if _is_occt_shape(shape):
+        data, wrapper = bytes(_occt().shape_to_bytes(shape)), type(shape).__name__
+    else:
+        data, wrapper = b'narwhal3d-opaque-non-exact-value', OPAQUE_WRAPPER
+    generation, _digest = master_store().put(key, data, wrapper)
+    _DECODED[(key, generation)] = shape
     return generation
 
 
 def _evict(key):
-    """Forget `key` everywhere (collected / discarded): cache AND native entry."""
-    _MASTERS.pop(key, None)
-    _MASTER_GEN.pop(key, None)
-    if _STORE is not None:
-        _STORE.drop(key)
+    """Forget `key` everywhere (collected / discarded): native entry AND its decode.
+    False when the store kept it: a document object is still BOUND to it."""
+    if _STORE is None:
+        return True
+    generation = _STORE.info(key)[0]
+    if _STORE.drop(key):
+        _DECODED.pop((key, generation), None)
+        return True
+    return not generation
+
+
+def _resolve_handle(key, generation):
+    """The shape of a handle the native store has JUST confirmed live."""
+    shape = _DECODED.get((key, generation))
+    if shape is not None:
+        return shape
+    store = master_store()
+    wrapper = store.read(key, 1, generation).decode('ascii')
+    if wrapper == OPAQUE_WRAPPER:
+        return None  # a non-exact value has no bytes to decode: it is not a master
+    shape = _occt().shape_from_bytes(store.read(key, 0, generation), as_type=wrapper)
+    _DECODED[(key, generation)] = shape
+    return shape
 
 
 def _resolve_master(key):
     """The exact master for `key` per the NATIVE store, decoding on a cache miss."""
-    cached = _MASTERS.get(key)
-    if cached is not None and not _is_occt_shape(cached):
-        return cached  # a non-OCCT sentinel: see _publish_master
-    store = master_store()
-    generation = store.info(key)[0]
+    generation = master_store().info(key)[0]
     if not generation:
-        # The authority holds no master: a cached shape must not resurrect one.
-        _MASTERS.pop(key, None)
-        _MASTER_GEN.pop(key, None)
+        return None  # the authority holds no master: nothing may resurrect one
+    return _resolve_handle(key, generation)
+
+
+def _live_decoded(key):
+    """The cached object registered under `key`'s LIVE handle, without decoding."""
+    if not key or _STORE is None:
         return None
-    if _MASTER_GEN.get(key) == generation and key in _MASTERS:
-        return _MASTERS[key]
-    data = store.read(key, 0, generation)
-    wrapper = store.read(key, 1, generation).decode('ascii')
-    shape = _occt().shape_from_bytes(data, as_type=wrapper)
-    _MASTERS[key] = shape
-    _MASTER_GEN[key] = generation
-    return shape
+    generation = _STORE.info(key)[0]
+    return _DECODED.get((key, generation)) if generation else None
 
 
 def _mirror_recipe(key, geom):
     """Bind `geom`'s recorded recipe JSON to the native entry of `key`, if any."""
-    if not key or (key in _MASTERS and not _is_occt_shape(_MASTERS[key])):
+    if not key:
         return
     getter = getattr(geom, 'GetUserString', None)
     raw = None
@@ -576,8 +660,9 @@ def master_store_entry(geom):
     if has_recipe:
         import json
         recipe = json.loads(store.read(key, 2, generation))
+    exact = store.read(key, 1, generation).decode('ascii') != OPAQUE_WRAPPER
     return {'key': key, 'generation': generation, 'bytes': size,
-            'sha256': digest.hex(), 'recipe': recipe}
+            'sha256': digest.hex(), 'recipe': recipe, 'exact': exact}
 
 
 class MasterStoreSnapshot:
@@ -595,22 +680,30 @@ class MasterStoreSnapshot:
         self._finalizer = weakref.finalize(self, store.release, self.handle)
 
     def restore(self, keys=None):
-        """Reinstate the captured exact entries of `keys` (all when None)."""
-        # Entries come back with their original generations, so cached shapes for
-        # those keys stay valid and a cache miss decodes the exact bytes on demand.
+        """Reinstate the captured exact entries of `keys` (all, plus every object
+        binding, when None)."""
+        # Entries come back with their original generations, so decoded shapes for
+        # those handles stay valid and a cache miss decodes the exact bytes on demand.
         return master_store().restore(self.handle, None if keys is None else list(keys))
+
+    def restore_objects(self, object_ids):
+        """Return each object to its captured binding (or unbound if it had none)."""
+        return master_store().restore_objects(self.handle, list(object_ids))
 
 
 def master_store_snapshot():
-    """Capture the native master table for an Undo record (O(1), copy-on-write)."""
+    """Capture the native masters and object bindings for an Undo record (O(1), COW)."""
     return MasterStoreSnapshot()
 
 
-def master_store_restore(snapshot, geometries):
+def master_store_restore(snapshot, geometries, objects=None):
     """Before a document restore: reinstate the exact masters its proxies name.
 
     `snapshot` is the record's :class:`MasterStoreSnapshot` (None for a record made
-    before the native store existed). Returns how many entries were reinstated.
+    before the native store existed). `objects`, when given, names every document object
+    the restore may touch (the record's and the live document's): each returns natively
+    to the master handle it was bound to in the record, or is unbound if it was absent.
+    Returns how many entries were reinstated.
     """
     if snapshot is None:
         return 0
@@ -619,7 +712,55 @@ def master_store_restore(snapshot, geometries):
         key = master_key_of(geom)
         if key:
             keys.append(key)
-    return snapshot.restore(keys)
+    restored = snapshot.restore(keys)
+    if objects is not None:
+        snapshot.restore_objects(objects)
+    return restored
+
+
+# ------------------------------------------------------------- object identity (ABI2)
+#
+# Handle-only glue: the document object -> master handle map lives in application_core.
+
+def bind_object(object_id, geom):
+    """Bind document object `object_id` to the live master handle `geom` names.
+
+    A geometry with no live master leaves the object UNBOUND. Returns the handle
+    ``(key, generation)`` or None. Call on add, replace and paste.
+    """
+    store = master_store()
+    key = master_key_of(geom)
+    generation = store.info(key)[0] if key else 0
+    if not generation:
+        store.unbind_object(object_id)
+        return None
+    store.bind_object(object_id, key, generation)
+    return key, generation
+
+
+def unbind_object(object_id):
+    """A deleted object no longer owns its master handle. True if it had one."""
+    return master_store().unbind_object(object_id)
+
+
+def copy_object_master(source_id, target_id):
+    """Bind a pasted/duplicated object to its source's exact handle.
+
+    Independence comes from immutability: changing either object rebinds only that
+    object to a NEW key (`register_master` never rewrites a live entry).
+    """
+    master_store().copy_object(source_id, target_id)
+
+
+def object_master_handle(object_id):
+    """The live ``(key, generation)`` bound to `object_id`, or None."""
+    return master_store().object(object_id)
+
+
+def object_master(object_id):
+    """The exact master bound to document object `object_id`, or None."""
+    handle = master_store().object(object_id)
+    return None if handle is None else _resolve_handle(*handle)
 
 
 def master_lifetime():
@@ -646,11 +787,22 @@ def master_lifetime():
 
 def master_lifetime_status():
     lifetime = master_lifetime()
+    store = master_store().stats()
     return {'available': lifetime is not None, 'reason': _MASTER_LIFETIME_REASON,
-            'masters': len(_MASTERS), 'managed': len(_MASTER_MANAGED),
+            'masters': store['entries'], 'managed': len(_MASTER_MANAGED),
             'conservative': len(_MASTER_PINNED),
             'native': lifetime.stats() if lifetime is not None else None,
-            'store': master_store().stats()}
+            'store': store}
+
+
+def master_held(key):
+    """True while the native store holds a live master for `key`."""
+    return bool(key) and master_store().info(key)[0] != 0
+
+
+def master_count():
+    """Live native master entries (the authority's count; there is no Python registry)."""
+    return master_store().stats()['entries']
 
 
 def collect_masters():
@@ -666,12 +818,19 @@ def collect_masters():
     if lifetime is None:
         return 0
     removed = 0
+    for key in tuple(_MASTER_DEFERRED):
+        held = master_held(key)
+        if _evict(key):
+            _MASTER_DEFERRED.discard(key)
+            removed += held
     for key in lifetime.drain():
         if key in _MASTER_MANAGED and key not in _MASTER_PINNED:
-            removed += _MASTERS.get(key) is not None
-            _evict(key)
+            held = master_held(key)
+            if _evict(key):
+                removed += held
+            else:
+                _MASTER_DEFERRED.add(key)   # still bound: collected once unbound
         _MASTER_MANAGED.discard(key)
-    _MASTER_PINNED.intersection_update(_MASTERS)
     return removed
 
 
@@ -691,23 +850,41 @@ def _bind_master_owner(proxy, key):
     _MASTER_MANAGED.add(key)
 
 
-class _MasterRegistrySnapshot(dict):
-    """Rollback values also explicitly own managed master leases, not just tags."""
+class _MasterRegistrySnapshot:
+    """A native capture of every master handle and object binding. Rollback values
+    also explicitly own managed master leases, not just tags."""
+
+    __slots__ = ('_native', '_owners', '_decoded', '_entries')
+    __hash__ = None
 
     def __init__(self):
-        super().__init__(_MASTERS)
-        self._generations = dict(_MASTER_GEN)
         self._native = master_store_snapshot()
+        self._entries = master_count()
+        # Decoded objects of the captured handles, so a rollback after a process-style
+        # reset hands back the SAME shapes. Re-admitted only for handles the native
+        # restore confirms live (`restore_master_registry`).
+        self._decoded = dict(_DECODED)
         self._owners = []
         lifetime = master_lifetime()
         if lifetime is not None:
-            for key in self:
-                if key in _MASTER_MANAGED:
+            for key in tuple(_MASTER_MANAGED):
+                if master_held(key):
                     owner = lifetime.hold_key(key)
                     if owner is None:
                         _MASTER_PINNED.add(key)
                     else:
                         self._owners.append(owner)
+
+
+    def __len__(self):
+        """How many exact masters the capture holds."""
+        return self._entries
+
+    def __eq__(self, other):
+        """Same native masters (key, generation, recipe) and object bindings."""
+        if not isinstance(other, _MasterRegistrySnapshot):
+            return NotImplemented
+        return master_store().snapshots_equal(self._native.handle, other._native.handle)
 
 
 def record_recipe(geom, recipe):
@@ -786,7 +963,7 @@ def discard_master_binding(key, shape):
     A document switch may have replaced the registry meanwhile; never restore a
     global snapshot or remove a replacement binding belonging to another owner.
     """
-    if key and _MASTERS.get(key) is shape:
+    if key and shape is not None and _live_decoded(key) is shape:
         _evict(key)
         _MASTER_MANAGED.discard(key)
         _MASTER_PINNED.discard(key)
@@ -799,9 +976,11 @@ def restore_master_registry(snapshot):
     # Rollback must not invalidate an independently retained model or copy.
     native = getattr(snapshot, '_native', None)
     if native is not None:
-        native.restore()  # every captured exact entry, all-or-nothing
-    _MASTERS.update(dict(snapshot or {}))
-    _MASTER_GEN.update(getattr(snapshot, '_generations', {}))
+        native.restore()  # every captured exact entry and binding, all-or-nothing
+        store = master_store()
+        for (key, generation), shape in snapshot._decoded.items():
+            if store.info(key)[0] == generation:
+                _DECODED.setdefault((key, generation), shape)
     collect_masters()
 
 
@@ -914,10 +1093,10 @@ def drop_master(geom):
 
 def forget_masters():
     """Explicit destructive process-reset for round-trip tests, NOT document-close GC."""
-    _MASTERS.clear()
-    _MASTER_GEN.clear()
+    _DECODED.clear()
     _MASTER_MANAGED.clear()
     _MASTER_PINNED.clear()
+    _MASTER_DEFERRED.clear()
     master_store().clear()
 
 

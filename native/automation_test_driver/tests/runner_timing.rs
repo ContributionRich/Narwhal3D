@@ -273,10 +273,15 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // PRs #272-#274 (Gumball Object frame, Picture AroundCurve, completion layout) and the
 // Gumball Align-to-Object production UI suite, reviewed PRs #276/#278/#279 (Revolve
 // options under Blender, Catenary modes, Ellipse AroundCurve), and the document-core
-// Rust suite (container plus .3dm/.narwhal file previews and the launcher thumbnailer).
+// Rust suite (container plus .3dm/.narwhal file previews and the launcher thumbnailer),
+// and the stage-S2 native save shadow suite under the snapshot SDK.
 const REVIEWED_DISPATCH_SHA: &str =
-    "52a75001d6a5344947e0606553fa49d511b373fbb2131df41b42d538c333c2f4";
-const REVIEWED_ADDITIONS: [&str; 25] = [
+    "40c2c17a198b8b98617c01000bc0bafba4bd85e2a1a68804a7e2c43d2440606d";
+const REVIEWED_ADDITIONS: [&str; 26] = [
+    r#"run "native document mirror save shadow (stage S2)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
+    NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" PYTHONNOUSERSITE=1 PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
+    "$PYTHON" -B spike/test_native_document_mirror_shadow.py
+"#,
     r#"run "native document core and file previews (Rust)" cargo +1.95.0 test --locked --offline \
     --manifest-path native/document_core/Cargo.toml
 "#,

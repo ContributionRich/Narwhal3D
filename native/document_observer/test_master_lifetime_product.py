@@ -89,22 +89,21 @@ try:
     other = model.NarwhalModel()
     other_id = other.file.Objects.AddBrep(detached, r3.ObjectAttributes())
     context = commands.NarwhalContext(document)
-    base = len(kernel._MASTERS)
+    base = kernel.master_count()
     if args.mutation == 'retain':
         kernel.collect_masters = lambda: 0
     elif args.mutation == 'rollback-owner':
-        kernel.master_registry_snapshot = lambda: dict(kernel._MASTERS)
+        kernel.master_registry_snapshot = lambda: {}
     elif args.mutation == 'publication-clear':
         publish = kernel.replace_document_masters
 
         def clearing_publish(bindings):
             count = publish(bindings)
             keep = {kernel.master_key_of(proxy) for proxy, _shape in bindings}
-            # The native store is the authority (A1 stage 1); _MASTERS only caches it.
-            for key in tuple(kernel._MASTERS):
+            # The native store is the authority (A1 S3: there is no Python registry).
+            for key in {key for key, _generation in tuple(kernel._DECODED)}:
                 if key not in keep:
-                    del kernel._MASTERS[key]
-                    kernel.master_store().drop(key)
+                    kernel._evict(key)
             return count
 
         kernel.replace_document_masters = clearing_publish
@@ -114,8 +113,7 @@ try:
         def dropping_shared(proxy):
             key = kernel.master_key_of(proxy)
             result = detach(proxy)
-            kernel._MASTERS.pop(key, None)
-            kernel.master_store().drop(key)
+            kernel._evict(key)
             return result
 
         kernel.drop_master = dropping_shared
@@ -136,7 +134,7 @@ try:
             check(context.undo.undo(document.snapshot(), restore=document.restore) is not None,
                   'same native Undo reverses Redo')
         collect()
-        rows.append({'cycle': index + 1, 'masters': len(kernel._MASTERS),
+        rows.append({'cycle': index + 1, 'masters': kernel.master_count(),
                      'lifetime': kernel.master_lifetime_status(),
                      'history': dict(context.undo._info()),
                      'seconds': time.perf_counter() - tick})
@@ -148,8 +146,7 @@ try:
     context.undo.clear()
     collect()
     if args.mutation == 'premature':
-        kernel._MASTERS.pop(kernel.master_key_of(detached), None)
-        kernel.master_store().drop(kernel.master_key_of(detached))
+        kernel._evict(kernel.master_key_of(detached))
     for proxy in (source, detached, geometry(other.file, other_id)):
         exact(proxy, faces, volume)
 
@@ -160,10 +157,10 @@ try:
     rollback = kernel.master_registry_snapshot()
     del temporary
     collect()
-    check(key in kernel._MASTERS, 'opaque rollback payload explicitly owns master')
+    check(kernel.master_held(key), 'opaque rollback payload explicitly owns master')
     del rollback
     collect()
-    check(key not in kernel._MASTERS, 'released rollback payload permits reclamation')
+    check(not kernel.master_held(key), 'released rollback payload permits reclamation')
 
     # Publishing/restoring another registry must not invalidate other models/copies.
     temporary = original_duplicate(source)

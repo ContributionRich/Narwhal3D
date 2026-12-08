@@ -173,7 +173,8 @@ class VerifyGeometryTests(unittest.TestCase):
     def test_verified_true_on_matching_exact_master_and_revision(self):
         master_shape = {"airtight": True, "solid_count": 1, "face_types": {"PLANE": 6}, "volume": 24.0, "bounds": ((0.0, 0.0, 0.0), (2.0, 3.0, 4.0))}
         proxy = FakeBrep(tags={self.kernel.REPRESENTATION_KEY: self.kernel.ANALYTIC_MASTER, self.kernel.MASTER_KEY: "m-box"}, is_solid=False)
-        self.kernel._MASTERS["m-box"] = master_shape
+        self.kernel._evict("m-box")
+        self.kernel._publish_master("m-box", master_shape)
         app = make_app({UUID_A: types.SimpleNamespace(Attributes=types.SimpleNamespace(Id=UUID_A), Geometry=proxy)})
         fake_r3 = types.SimpleNamespace(Mesh=FakeMesh, Brep=FakeBrep, Extrusion=FakeBrep, Curve=FakeCurve)
         fake_occt = FakeOcct()
@@ -203,7 +204,8 @@ class VerifyGeometryTests(unittest.TestCase):
     def test_change_breaking_claim_and_stale_revision_fail_closed(self):
         master_shape = {"airtight": True, "solid_count": 1, "face_types": {"PLANE": 6}, "volume": 24.0, "bounds": ((0.0, 0.0, 0.0), (2.0, 3.0, 4.0))}
         proxy = FakeBrep(tags={self.kernel.REPRESENTATION_KEY: self.kernel.ANALYTIC_MASTER, self.kernel.MASTER_KEY: "m-box"})
-        self.kernel._MASTERS["m-box"] = master_shape
+        self.kernel._evict("m-box")
+        self.kernel._publish_master("m-box", master_shape)
         app = make_app({UUID_A: types.SimpleNamespace(Attributes=types.SimpleNamespace(Id=UUID_A), Geometry=proxy)})
         fake_r3 = types.SimpleNamespace(Mesh=FakeMesh, Brep=FakeBrep, Extrusion=FakeBrep, Curve=FakeCurve)
         fake_occt = FakeOcct()

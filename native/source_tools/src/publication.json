@@ -632,6 +632,7 @@
       "spike/test_native_point_pilot.py",
       "spike/test_native_document_adapter_host.py",
       "spike/test_native_document_mirror_host.py",
+      "spike/test_native_document_mirror_shadow.py",
       "spike/test_surfacing_parallel.py",
       "spike/test_surfacing_probe.py",
       "spike/test_surfacing_integration.py",

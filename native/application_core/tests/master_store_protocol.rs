@@ -46,7 +46,7 @@ fn read(key: &str, part: u32, generation: u64) -> Result<Vec<u8>, i64> {
 
 #[test]
 fn abi_round_trip_snapshot_and_restore() {
-    assert_eq!(narwhal_master_store_abi(), 1);
+    assert_eq!(narwhal_master_store_abi(), 2);
     let (status, generation, sha) = put("m-protocol-1", b"\x00exact\xffbytes");
     assert_eq!(status, OK);
     assert_ne!(sha, [0; 32]);
@@ -128,6 +128,109 @@ fn abi_round_trip_snapshot_and_restore() {
         OK
     );
     assert!(e >= 1 && b >= 12);
+    object_identity_round_trip();
     assert_eq!(narwhal_master_store_clear_v1(), OK);
     assert_eq!(read("m-protocol-1", 0, 0), Err(-(ABSENT as i64)));
+    let mut bound = 9u64;
+    // SAFETY: live local.
+    assert_eq!(
+        unsafe { narwhal_master_store_object_stats_v1(&mut bound) },
+        OK
+    );
+    assert_eq!(bound, 0, "clear resets object bindings");
+}
+
+fn object_of(object: &[u8; 16]) -> (i64, u64, Vec<u8>) {
+    let (mut generation, mut key) = (7u64, vec![0u8; 64]);
+    // SAFETY: live locals of the stated sizes.
+    let n = unsafe {
+        narwhal_master_store_object_v1(object.as_ptr(), &mut generation, key.as_mut_ptr(), 64)
+    };
+    key.truncate(n.max(0) as usize);
+    (n, generation, key)
+}
+
+/// ABI2: document object identity -> exact master handle, under the same Undo capture.
+fn object_identity_round_trip() {
+    let (a, b) = ([0x5a; 16], [0x6b; 16]);
+    let (status, generation, _) = put("m-protocol-object", b"exact-object");
+    assert_eq!(status, OK);
+    let key = b"m-protocol-object";
+    // SAFETY: live locals; a null object pointer is refused.
+    unsafe {
+        assert_eq!(
+            narwhal_master_store_bind_object_v1(null(), key.as_ptr(), key.len(), generation),
+            INVALID
+        );
+        assert_eq!(
+            narwhal_master_store_bind_object_v1(
+                a.as_ptr(),
+                key.as_ptr(),
+                key.len(),
+                generation + 1
+            ),
+            GENERATION_MISMATCH
+        );
+        assert_eq!(
+            narwhal_master_store_bind_object_v1(a.as_ptr(), key.as_ptr(), key.len(), generation),
+            OK
+        );
+        assert_eq!(
+            narwhal_master_store_copy_object_v1(a.as_ptr(), b.as_ptr()),
+            OK
+        );
+        assert_eq!(
+            narwhal_master_store_drop_v1(key.as_ptr(), key.len(), 0),
+            BOUND
+        );
+    }
+    assert_eq!(object_of(&a), (key.len() as i64, generation, key.to_vec()));
+    assert_eq!(object_of(&b).1, generation);
+    let mut handle = 0u64;
+    // SAFETY: live locals.
+    assert_eq!(unsafe { narwhal_master_store_snapshot_v1(&mut handle) }, OK);
+    // SAFETY: live locals.
+    unsafe {
+        assert_eq!(narwhal_master_store_unbind_object_v1(a.as_ptr()), OK);
+        assert_eq!(narwhal_master_store_unbind_object_v1(b.as_ptr()), OK);
+        assert_eq!(narwhal_master_store_drop_v1(key.as_ptr(), key.len(), 0), OK);
+    }
+    assert_eq!(object_of(&a), (-(ABSENT as i64), 0, vec![]));
+    let mut both = a.to_vec();
+    both.extend_from_slice(&b);
+    let mut changed = 0u64;
+    // SAFETY: `both` holds two 16-byte ids; `changed` is a live local.
+    assert_eq!(
+        unsafe { narwhal_master_store_restore_objects_v1(handle, both.as_ptr(), 2, &mut changed) },
+        OK
+    );
+    assert_eq!(changed, 2);
+    assert_eq!(object_of(&b).1, generation);
+    assert_eq!(
+        read("m-protocol-object", 0, generation).unwrap(),
+        b"exact-object"
+    );
+    // SAFETY: a null list with a nonzero count is refused.
+    assert_eq!(
+        unsafe { narwhal_master_store_restore_objects_v1(handle, null(), 1, &mut changed) },
+        INVALID
+    );
+    let mut equal = 9u8;
+    // SAFETY: live local; a null output is refused.
+    unsafe {
+        assert_eq!(
+            narwhal_master_store_snapshot_equal_v1(handle, handle, &mut equal),
+            OK
+        );
+        assert_eq!(equal, 1);
+        assert_eq!(
+            narwhal_master_store_snapshot_equal_v1(handle, u64::MAX, &mut equal),
+            ABSENT
+        );
+        assert_eq!(
+            narwhal_master_store_snapshot_equal_v1(handle, handle, std::ptr::null_mut()),
+            INVALID
+        );
+    }
+    assert_eq!(narwhal_master_store_release_v1(handle), OK);
 }

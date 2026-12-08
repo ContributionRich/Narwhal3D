@@ -249,10 +249,10 @@ class Controls(unittest.TestCase):
             obj = row(tags={"Narwhal3D:Representation": declared, "Narwhal3D:KernelShape": "master"})
             app = fixture()
             app.model.file.Objects = IndexedTable([obj])
-            self.kernel._MASTERS.clear()
+            self.kernel.forget_masters()
             if present:
-                self.kernel._MASTERS["master"] = object()
-            before = (copy.deepcopy(vars(obj.Attributes)), dict(obj.Geometry.tags), dict(self.kernel._MASTERS))
+                self.kernel._publish_master("master", object())
+            before = (copy.deepcopy(vars(obj.Attributes)), dict(obj.Geometry.tags), self.kernel.master_store().stats())
             reader = self.reader(app)
             with patch.object(reader, "_object", wraps=reader._object) as describe:
                 result = reader.read("narwhal.objects", {"offset": 0, "limit": 32})["objects"][0]
@@ -262,7 +262,7 @@ class Controls(unittest.TestCase):
                              "occt_master" if present else "document_geometry")
             self.assertEqual(result["integrity"], "missing_master" if missing else "not_audited")
             self.assertEqual(result["representation_declared"], declared or "unknown")
-            self.assertEqual(before, (vars(obj.Attributes), obj.Geometry.tags, self.kernel._MASTERS))
+            self.assertEqual(before, (vars(obj.Attributes), obj.Geometry.tags, self.kernel.master_store().stats()))
 
     def test_local_layer_flags_not_inherited(self):
         parent, child = layer(), layer(1)
