@@ -21902,6 +21902,18 @@ def _shift_length_component_pick(area, space, region, rx, ry, shift=False, ctrl=
             and len(app_state.ctx.expand_group_names([hit[0]])) == 1)
 
 
+def _shift_adds_whole_group(name):
+    """True when a Shift-click on `name` should add its WHOLE group: it is grouped,
+    the selection is not empty, and no member of its group is selected yet. With an
+    empty selection, or a group already partly selected, Shift keeps picking single
+    members (the requested OURS behaviour)."""
+    members = app_state.ctx.expand_group_names([name])
+    if len(members) < 2:
+        return False
+    selected = {str(n).lower() for n in selection_names()}
+    return bool(selected) and not selected.intersection(str(n).lower() for n in members)
+
+
 def _select_object_hit(hit, shift=False, ctrl=False, area=None):
     global _last_click_hit
     if not (shift or ctrl):
@@ -21915,7 +21927,12 @@ def _select_object_hit(hit, shift=False, ctrl=False, area=None):
     # its still-selected partners.
     # OURS: Shift-click may select an individual grouped object, as requested;
     # ordinary clicks and Ctrl-removal still treat the whole group as one unit.
-    if hits and not shift:
+    # Shift-clicking a group NONE of whose members is selected, while something else
+    # is, ADDS that whole group (the reference behaviour for Shift). Reports #147/#148:
+    # click one group, Shift-click a second -> only one member of the second was
+    # added, so Rotate/Move tore that group apart ("desync") and it could not be
+    # snapped onto as a unit.
+    if hits and (not shift or _shift_adds_whole_group(hits[0])):
         hits = app_state.ctx.expand_group_names(hits)
     cmd = _sweep_selection_command()
     pick = None
