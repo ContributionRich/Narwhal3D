@@ -169,6 +169,15 @@ SELECTION_KINDS = (OBJECTS, OBJECTS_MULTI)
 #: modal and the commands cannot disagree about what is clickable.
 CLICKABLE_KINDS = (POINT, DISTANCE)
 
+#: Shared prompt bases for the three stages of the ``SubCrv`` input step.
+#: Shared by `Command.prompt` and `ui._prompt_segments_for` so command-line and
+#: command-bar rendering stay aligned.
+SUBCRV_STAGE_PROMPTS = {
+    "curve": "Select curve for SubCrv:",
+    "start": "First point on sub-curve:",
+    "end": "Second point on sub-curve:",
+}
+
 
 # ---------------------------------------------------------------------------
 # command base
@@ -267,11 +276,7 @@ class Command:
             return opts.value_prompt(self.pending_option)
         if getattr(self, "_subcrv_state", None) is not None:
             stage = self._subcrv_state["stage"]
-            base = {
-                "curve": "Select curve for SubCrv:",
-                "start": "First point on sub-curve:",
-                "end": "Second point on sub-curve:",
-            }[stage]
+            base = SUBCRV_STAGE_PROMPTS[stage]
             return opts.format_prompt(base, self.options, self.opt)
         if self.variable_points:
             base = self.variable_prompt(len(self.args) + 1)

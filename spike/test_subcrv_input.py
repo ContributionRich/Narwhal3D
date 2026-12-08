@@ -11,6 +11,7 @@ Runs in two modes automatically:
 """
 from __future__ import annotations
 
+import ast
 from contextlib import contextmanager
 import importlib
 import math
@@ -302,6 +303,48 @@ def _build_mock_r3():
     return r3
 
 
+def _load_ui_step_helpers(commands_mod, opts_mod, app_state):
+    """Compile the real modal step predicates from ``narwhal3d/ui.py`` without bpy."""
+    ui_path = ROOT / "narwhal3d" / "ui.py"
+    tree = ast.parse(ui_path.read_text(encoding="utf-8"), filename=str(ui_path))
+    wanted = {
+        "_subcrv_stage",
+        "_prompt_segments_for",
+        "_wants_point",
+        "typed_size_cursor",
+        "_hover_target",
+        "_answer_objects_step_with_click",
+        "_at_selection_step",
+    }
+    selected = [
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name in wanted
+    ]
+    missing = wanted - {node.name for node in selected}
+    if missing:
+        raise AssertionError(f"Missing expected UI helpers in narwhal3d/ui.py: {sorted(missing)}")
+    mod_ast = ast.Module(body=selected, type_ignores=[])
+    ast.fix_missing_locations(mod_ast)
+    ns = {
+        "commands": commands_mod,
+        "opts": opts_mod,
+        "app_state": app_state,
+        "subobject": types.SimpleNamespace(EDGE="Edge", FACE="Face"),
+        "_last_click_hit": None,
+        "_mock_hover_name": "L1",
+        "pick_brep_part": lambda *args, **kwargs: None,
+        "_sweep_selection_command": lambda: None,
+        "object_pick_location": lambda *args: None,
+        "_command_axis_constraint": lambda cmd, area: None,
+        "active_pane_area": lambda: None,
+        "get_cplane": lambda area: types.SimpleNamespace(zaxis=(0.0, 0.0, 1.0)),
+        "active_cplane": lambda: types.SimpleNamespace(zaxis=(0.0, 0.0, 1.0)),
+    }
+    ns["_hover_object"] = lambda area, space, region, rx, ry: ns.get("_mock_hover_name")
+    exec(compile(mod_ast, str(ui_path), "exec"), ns)  # noqa: S102
+    return ns
+
+
 class MockSubCrvCommandTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -437,10 +480,11 @@ class MockSubCrvCommandTests(unittest.TestCase):
         with _isolated_narwhal_modules(extra_modules=extras):
             ci = importlib.import_module("narwhal3d.curve_inputs")
             preview = importlib.import_module("narwhal3d.preview")
+            opts_mod = importlib.import_module("narwhal3d.options")
             commands = importlib.import_module("narwhal3d.commands")
             ns = importlib.import_module("narwhal3d.native_subcrv")
             ns._reset_for_tests()
-            return fn(r3, ci, preview, commands, ns)
+            return fn(r3, ci, preview, commands, ns, opts_mod)
 
     def _make_ctx(self, r3, geoms):
         added = []
@@ -495,7 +539,7 @@ class MockSubCrvCommandTests(unittest.TestCase):
         return Ctx(), state, added, undo_notes
 
     def test_divide_and_offset_subcrv_flow_preview_refusals_and_13_commands(self):
-        def body(r3, ci, preview, commands, ns):
+        def body(r3, ci, preview, commands, ns, _opts_mod):
             line = _MockCurve((0.0, 0.0, 0.0), (10.0, 0.0, 0.0), domain=(0.0, 10.0))
             circle = _MockCurve((1.0, 0.0, 0.0), (1.0, 0.0, 0.0), domain=(0.0, 8.0), closed=True)
             pt_obj = r3.Point(_MockPoint3d(1.0, 2.0, 0.0))
@@ -628,6 +672,114 @@ class MockSubCrvCommandTests(unittest.TestCase):
 
         self._run_with_isolated_mocks(body)
 
+    def test_ui_step_predicates_prompt_segments_and_hover_across_subcrv_stages(self):
+        def body(r3, ci, preview, commands, ns, opts_mod):
+            line = _MockCurve((0.0, 0.0, 0.0), (10.0, 0.0, 0.0), domain=(0.0, 10.0))
+            geoms = {"L1": line}
+            ctx, state, _added, _undo_notes = self._make_ctx(r3, geoms)
+
+            fed_lines = []
+            app_state = types.SimpleNamespace(
+                active_command=None,
+                input_buffer="5",
+                history=[],
+                feed_line=lambda txt: (
+                    fed_lines.append(txt),
+                    app_state.active_command.feed(txt, ctx),
+                ),
+            )
+            ui_ns = _load_ui_step_helpers(commands, opts_mod, app_state)
+
+            # 1. Un-preselected DivideCmd: curve -> start -> end -> NUMBER
+            dcmd = commands.DivideCmd()
+            dcmd.begin(ctx)
+            app_state.active_command = dcmd
+            dcmd.feed("SubCrv", ctx)
+            self.assertEqual(dcmd._subcrv_state["stage"], "curve")
+            self.assertFalse(ui_ns["_wants_point"](dcmd))
+            self.assertTrue(ui_ns["_at_selection_step"](dcmd))
+            self.assertEqual(ui_ns["_hover_target"](dcmd, None, None, None, 0, 0), ("object", "L1"))
+            self.assertTrue(
+                ui_ns["_prompt_segments_for"](dcmd)[0][0].startswith("Select curve for SubCrv")
+            )
+
+            # Even if step_index is past len(steps), 'curve' stage still selects/hovers objects.
+            saved_idx = dcmd.step_index
+            dcmd.step_index = len(dcmd.steps) + 1
+            self.assertTrue(ui_ns["_at_selection_step"](dcmd))
+            self.assertEqual(ui_ns["_hover_target"](dcmd, None, None, None, 0, 0), ("object", "L1"))
+            dcmd.step_index = saved_idx
+
+            # Viewport click during 'curve' stage feeds the curve name into SubCrv.
+            ui_ns["_last_click_hit"] = "L1"
+            ui_ns["_answer_objects_step_with_click"](None, None, None, 0, 0)
+            self.assertEqual(fed_lines, ["L1"])
+            self.assertEqual(dcmd._subcrv_state["stage"], "start")
+
+            # During 'start': wants point, NOT selection step, no object hover, no object click-feed.
+            self.assertTrue(ui_ns["_wants_point"](dcmd))
+            self.assertFalse(ui_ns["_at_selection_step"](dcmd))
+            self.assertIsNone(ui_ns["_hover_target"](dcmd, None, None, None, 0, 0))
+            self.assertTrue(
+                ui_ns["_prompt_segments_for"](dcmd)[0][0].startswith("First point on sub-curve")
+            )
+            ui_ns["_last_click_hit"] = "L1"
+            self.assertIsNone(ui_ns["_answer_objects_step_with_click"](None, None, None, 0, 0))
+            self.assertEqual(fed_lines, ["L1"])
+
+            dcmd.feed("2,0,0", ctx)
+            self.assertEqual(dcmd._subcrv_state["stage"], "end")
+            self.assertTrue(ui_ns["_wants_point"](dcmd))
+            self.assertFalse(ui_ns["_at_selection_step"](dcmd))
+            self.assertIsNone(ui_ns["_hover_target"](dcmd, None, None, None, 0, 0))
+            self.assertTrue(
+                ui_ns["_prompt_segments_for"](dcmd)[0][0].startswith("Second point on sub-curve")
+            )
+            ui_ns["_last_click_hit"] = "L1"
+            self.assertIsNone(ui_ns["_answer_objects_step_with_click"](None, None, None, 0, 0))
+            self.assertEqual(fed_lines, ["L1"])
+
+            # After second point, DivideCmd returns to NUMBER step.
+            dcmd.feed("6,0,0", ctx)
+            self.assertIsNone(dcmd._subcrv_state)
+            self.assertFalse(ui_ns["_wants_point"](dcmd))
+            self.assertFalse(ui_ns["_at_selection_step"](dcmd))
+            self.assertTrue(
+                ui_ns["_prompt_segments_for"](dcmd)[0][0].startswith("Number of segments")
+            )
+
+            # 2. Preselected OffsetCmd (at DISTANCE step 1): SubCrv suppresses typed_size_cursor,
+            #    pending_option takes precedence over _subcrv_state, and finishing restores DISTANCE.
+            state["selected"] = ["L1"]
+            ocmd = commands.OffsetCmd()
+            ocmd.begin(ctx)
+            app_state.active_command = ocmd
+            ocmd.feed("SubCrv", ctx)
+            self.assertEqual(ocmd._subcrv_state["stage"], "start")
+            self.assertTrue(ui_ns["_wants_point"](ocmd))
+            self.assertFalse(ui_ns["_at_selection_step"](ocmd))
+            self.assertIsNone(ui_ns["_hover_target"](ocmd, None, None, None, 0, 0))
+            self.assertIsNone(ui_ns["typed_size_cursor"](ocmd, (4.0, 1.0, 0.0)))
+
+            # Pending bare option while SubCrv is active overrides prompt/point/selection.
+            ocmd.pending_option = next(o for o in ocmd.options if o.name == "Distance")
+            self.assertFalse(ui_ns["_wants_point"](ocmd))
+            self.assertFalse(ui_ns["_at_selection_step"](ocmd))
+            self.assertIsNone(ui_ns["_hover_target"](ocmd, None, None, None, 0, 0))
+            self.assertEqual(
+                ui_ns["_prompt_segments_for"](ocmd),
+                opts_mod.value_prompt_segments(ocmd.pending_option),
+            )
+            ocmd.pending_option = None
+
+            ocmd.feed("2,0,0", ctx)
+            ocmd.feed("6,0,0", ctx)
+            self.assertIsNone(ocmd._subcrv_state)
+            self.assertTrue(ui_ns["_wants_point"](ocmd))
+            self.assertIn("Side to offset", ui_ns["_prompt_segments_for"](ocmd)[0][0])
+
+        self._run_with_isolated_mocks(body)
+
     def test_sys_modules_cleanly_restored_after_mock_isolation(self):
         before = set(sys.modules.keys())
         self._run_with_isolated_mocks(lambda *args: None)
@@ -639,20 +791,15 @@ if _real_r3 is not None:
         @classmethod
         def setUpClass(cls):
             _ensure_native_env()
-            cls.pkg = types.ModuleType("narwhal3d")
-            cls.pkg.__path__ = [str(ROOT / "narwhal3d")]
-            cls._saved_pkg = sys.modules.get("narwhal3d")
-            sys.modules["narwhal3d"] = cls.pkg
+            cls._iso_cm = _isolated_narwhal_modules()
+            cls.pkg = cls._iso_cm.__enter__()
             cls.ci = importlib.import_module("narwhal3d.curve_inputs")
             cls.commands = importlib.import_module("narwhal3d.commands")
             cls.preview = importlib.import_module("narwhal3d.preview")
 
         @classmethod
         def tearDownClass(cls):
-            if cls._saved_pkg is None:
-                sys.modules.pop("narwhal3d", None)
-            else:
-                sys.modules["narwhal3d"] = cls._saved_pkg
+            cls._iso_cm.__exit__(None, None, None)
 
         def test_exact_rational_nurbs_and_closed_circle_subcrv(self):
             arc = _real_r3.NurbsCurve.CreateFromArc(_real_r3.Arc(
