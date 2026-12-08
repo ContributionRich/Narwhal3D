@@ -100,7 +100,11 @@ try:
         def clearing_publish(bindings):
             count = publish(bindings)
             keep = {kernel.master_key_of(proxy) for proxy, _shape in bindings}
-            # The native store is the authority (A1 S3: there is no Python registry).
+            # The native store is the authority (A1 S3: there is no Python registry), and
+            # it refuses to drop a master a document object is BOUND to. The defect modelled
+            # here clears the other owners' bindings too, then every unpublished master.
+            for oid in tuple(model._BINDINGS["live"]):
+                kernel.unbind_object(oid)
             for key in {key for key, _generation in tuple(kernel._DECODED)}:
                 if key not in keep:
                     kernel._evict(key)
@@ -113,6 +117,12 @@ try:
         def dropping_shared(proxy):
             key = kernel.master_key_of(proxy)
             result = detach(proxy)
+            # The store refuses to drop a BOUND master; the defect drops the shared master
+            # out from under the objects still bound to it.
+            for oid in tuple(model._BINDINGS["live"]):
+                handle = kernel.object_master_handle(oid)
+                if handle is not None and handle[0] == key:
+                    kernel.unbind_object(oid)
             kernel._evict(key)
             return result
 
