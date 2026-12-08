@@ -176,6 +176,55 @@ check(g is not None and (kernel.recipe_of(g) or {}).get("kind") == "extrusion"
 g, m, msg, _ = run("extrudecrv", [("Prof", CIRC)], ["Prof", "Output=SubD"])
 check("not implemented" in (msg or ""), f"Output=SubD says so ({msg!r})")
 
+# SetBasePoint: distance measured from picked base point (0,0,2) to picked target (0,0,7) -> h=5
+g, m, msg, _ = run("extrudecrv", [("Prof", CIRC)],
+                   ["Prof", "SetBasePoint", "0,0,2", "0,0,7"])
+bb_bp = g.GetBoundingBox() if g is not None else None
+check(bb_bp is not None and abs(bb_bp.Min.Z) < 1e-9 and abs(bb_bp.Max.Z - 5.0) < 1e-9,
+      f"SetBasePoint (0,0,2) -> (0,0,7) extrudes h=5 ({bb_bp and (bb_bp.Min.Z, bb_bp.Max.Z)}; {msg!r})")
+
+# SplitAtTangents: two cubic NURBS spans meeting tangentially at u=0.5 (mult=2 == degree-1)
+tan_crv = r3.NurbsCurve(3, False, 4, 6)
+for idx, pt in enumerate([(0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0), (4, 1, 0), (5, 2, 0)]):
+    tan_crv.Points.SetPoint(idx, r3.Point3d(*pt))
+for idx, kv in enumerate([0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]):
+    tan_crv.Knots[idx] = kv
+_, m_no_split, _, _ = run("extrudecrv", [("Tan", tan_crv)], ["Tan", "2"])
+_, m_split, msg_split, _ = run("extrudecrv", [("Tan", tan_crv)],
+                               ["Tan", "SplitAtTangents=Yes", "2"])
+check(m_no_split is not None and m_split is not None
+      and len(ob.unique_faces(m_no_split)) == 1
+      and len(ob.unique_faces(m_split)) == 2,
+      f"SplitAtTangents=Yes splits tangent-joined NURBS spans into 2 lateral faces "
+      f"({m_no_split and len(ob.unique_faces(m_no_split))} -> "
+      f"{m_split and len(ob.unique_faces(m_split))}; {msg_split!r})")
+
+# ToBoundary: exact OCCT boolean split against a planar boundary at z=6, plus save/reload
+WALL_SQ = r3.PolylineCurve([r3.Point3d(*p) for p in
+                            [(-10, -10, 6), (10, -10, 6), (10, 10, 6), (-10, 10, 6), (-10, -10, 6)]])
+WALL_SRF = bridge.make_planar_srf([WALL_SQ])[0]
+g_tb, m_tb, msg_tb, _ = run("extrudecrv", [("Prof", CIRC), ("Wall", WALL_SRF)],
+                            ["Prof", "ToBoundary", "Wall"])
+tb_recipe = kernel.recipe_of(g_tb) or {} if g_tb is not None else {}
+check(m_tb is not None and ob.is_airtight(m_tb)
+      and ob.face_types(m_tb) == {"CYLINDER": 1, "PLANE": 2}
+      and rel(ob.volume(m_tb), math.pi * 9.0 * 6.0) < 1e-9
+      and tb_recipe.get("kind") == "extrude_to_boundary",
+      f"ToBoundary to z=6 plane: exact cylinder volume pi r^2 6, recipe extrude_to_boundary ({msg_tb!r})")
+if g_tb is not None:
+    tb_dir = tempfile.mkdtemp(prefix="issue51_tb_")
+    tb_path = os.path.join(tb_dir, "tb.3dm")
+    f_tb = r3.File3dm()
+    f_tb.Objects.Add(g_tb, None)
+    f_tb.Write(tb_path, 8)
+    kernel.forget_masters()
+    tb_back = r3.File3dm.Read(tb_path).Objects[0].Geometry
+    restored_tb, lost_tb = bridge.rehydrate_document([tb_back])
+    m_tb_back = kernel.master_of(tb_back)
+    check(restored_tb == 1 and lost_tb == 0 and m_tb_back is not None
+          and rel(ob.volume(m_tb_back), math.pi * 9.0 * 6.0) < 1e-9,
+          f"ToBoundary result rebuilds exactly after save/reload ({restored_tb}/{lost_tb})")
+
 print("\n-- selected closed coplanar profiles become exact regions --")
 OUTER = bridge.make_circle((0, 0, 0), 10.0)
 HOLE = bridge.make_circle((0, 0, 0), 4.0)

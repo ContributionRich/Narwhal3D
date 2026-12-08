@@ -40,6 +40,7 @@ pub mod dxf;
 pub mod dxf_approx;
 pub mod earclip;
 pub mod ellipse_around_curve;
+pub mod extrude_plan;
 pub mod fit;
 pub mod gridsnap;
 pub mod gumball_frame;

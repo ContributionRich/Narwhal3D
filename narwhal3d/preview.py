@@ -1075,12 +1075,13 @@ def preview_extrudecrv(args, cursor, plane, resolve, cmd=None):
 
     opt = getattr(cmd, "opt", None) or {}
     if getattr(cmd, "_dir_mode", False):
-        if len(args) < 3:
+        dir_idx = getattr(cmd, "_dir_arg_index", 1)
+        if len(args) < dir_idx + 2:
             # Still picking the direction: every profile, plus base -> cursor once the base
             # is in. Do not hide inner/disjoint loops while the option is being picked.
             out = [list(profile) for profile in profiles]
-            if len(args) == 2 and args[1] is not None:
-                out.append([tuple(args[1]), cursor])
+            if len(args) == dir_idx + 1 and args[dir_idx] is not None:
+                out.append([tuple(args[dir_idx]), cursor])
             return out
         direction = cmd._picked_direction()
         if direction is None:
@@ -1096,7 +1097,10 @@ def preview_extrudecrv(args, cursor, plane, resolve, cmd=None):
         # MEASURED fallback: "If the curve is not planar, the default extrusion direction is
         # the z direction of the active CPlane."
         direction = plane.zaxis
-    start = profiles[0][0]
+    origin_fn = getattr(cmd, "distance_origin", None)
+    start = origin_fn(geoms[0]) if callable(origin_fn) else None
+    if start is None:
+        start = profiles[0][0]
     height = dot(_sub(cursor, start), direction)
     if abs(height) < 1e-12:
         return [list(profile) for profile in profiles]
@@ -1147,10 +1151,25 @@ def preview_extrudesrf(args, cursor, plane, resolve, cmd=None):
         return []
     edges = [list(pl) for _i, pl in parts["edges"] if len(pl) >= 2]
     corners = [p for _i, p in parts.get("vertices", [])]
-    fn = getattr(cmd, "direction_for", None)
-    direction = fn(geom, plane) if callable(fn) else tuple(plane.zaxis)
-    v = geom.Vertices[0].Location
-    dist = dot(_sub(cursor, (v.X, v.Y, v.Z)), direction)
+    if getattr(cmd, "_dir_mode", False):
+        dir_idx = getattr(cmd, "_dir_arg_index", 1)
+        if len(args) < dir_idx + 2:
+            out = list(edges)
+            if len(args) == dir_idx + 1 and args[dir_idx] is not None:
+                out.append([tuple(args[dir_idx]), cursor])
+            return out
+        direction = cmd._picked_direction()
+        if direction is None:
+            return edges
+    else:
+        fn = getattr(cmd, "direction_for", None)
+        direction = fn(geom, plane) if callable(fn) else tuple(plane.zaxis)
+    origin_fn = getattr(cmd, "distance_origin", None)
+    origin = origin_fn(geom) if callable(origin_fn) else None
+    if origin is None:
+        v = geom.Vertices[0].Location
+        origin = (v.X, v.Y, v.Z)
+    dist = dot(_sub(cursor, origin), direction)
     if abs(dist) < 1e-12:
         return edges
     both = bool((getattr(cmd, "opt", None) or {}).get("BothSides"))

@@ -79,7 +79,7 @@ Remaining work includes:
 | Loft | Partial | Multiple sections in UI, closed lofts, seams, alignment, style controls, recipes |
 | Sweep | Partial | Multiple sections, closed sweeps, point sections, refit, maintain-height, miter controls |
 | Revolve | Partial | Complete angle/output/input options, rail revolve, durable exact recipe |
-| Extrusion | Partial | Remaining output, tangent, boundary, base-point, and solid options |
+| Extrusion | Partial | Remaining output (`Output=SubD`) and tapered smooth-corner (`Corners=Smooth`) options |
 | Surface offset | Partial | Polysurfaces, both sides, corners, through-point, loose mode, certified fitted deviation |
 | Surface intersection/trim | Partial | Kernel intersection curves, polysurface trims, periodic seams, tangency/overlap handling |
 | Blend/fillet/match/connect | Missing | Shared continuity solver with measured G0/G1/G2 behavior |

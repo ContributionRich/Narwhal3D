@@ -229,6 +229,8 @@ RECIPE_KINDS = {
     # A shape extruded straight (ExtrudeSrf): `a` is the operand's recipe, `dir` the
     # full extrusion vector; `both` = BothSides, `solid` = Solid (a face -> a closed solid).
     "prism": ("a", "dir"),
+    # ExtrudeCrv / ExtrudeSrf ToBoundary: exact OCCT boolean split against `boundary`.
+    "extrude_to_boundary": ("source", "boundary", "dir"),
     # EdgeSrf -- the Coons surface of 2, 3 or 4 boundary curves (in loop order).
     "edge_surface": ("curves",),
     # Revolve: `profile` (a serialized curve) about the axis through `origin` along
@@ -328,15 +330,17 @@ def _knot_arrays(flat):
     return ka, ma
 
 
-def extrusion_kink_parameters(curve, angle_radians=math.pi / 180.0):
-    """Exact interior G1 breaks, including stationary knot parametrizations.
+def extrusion_kink_parameters(curve, angle_radians=math.pi / 180.0,
+                              split_at_tangents=False):
+    """Exact interior G1 breaks (and optional tangent-continuous span joints).
 
     MEASURED reference API Curve.GetNextDiscontinuity: default G1 angle is one
     degree. OCCT evaluates each one-sided derivative at the knot itself. If D1
     vanishes, the first nonzero Dk defines the limiting tangent; on the LEFT its
-    sign is (-1) ** (k - 1). No nearby samples or angular tolerance changes.
+    sign is (-1) ** (k - 1). Split-knot selection runs in Rust (`native_extrude_plan`).
     """
     from OCP.Geom import Geom_BSplineCurve
+    from .. import native_extrude_plan
 
     if not isinstance(curve, Geom_BSplineCurve):
         return []
@@ -350,7 +354,7 @@ def extrusion_kink_parameters(curve, angle_radians=math.pi / 180.0):
                 return tangent
         raise KernelError(f"extrusion profile has an undefined tangent at {u:g}")
 
-    out = []
+    knots, mults, left_vecs, right_vecs = [], [], [], []
     for i in range(2, curve.NbKnots()):
         u = curve.Knot(i)
         # Wrapped/unclamped splines have support knots outside their active
@@ -361,9 +365,26 @@ def extrusion_kink_parameters(curve, angle_radians=math.pi / 180.0):
         # zero; multiplicity alone cannot establish G1 continuity there.
         left = one_sided_tangent(u, i - 1, i, True)
         right = one_sided_tangent(u, i, i + 1, False)
-        if left.Angle(right) >= angle_radians:
-            out.append(u)
-    return out
+        knots.append(float(u))
+        mults.append(int(curve.Multiplicity(i)))
+        left_vecs.append((left.X(), left.Y(), left.Z()))
+        right_vecs.append((right.X(), right.Y(), right.Z()))
+    if not knots:
+        return []
+    try:
+        return native_extrude_plan.select_tangent_split_knots(
+            curve.Degree(),
+            curve.FirstParameter(),
+            curve.LastParameter(),
+            knots,
+            mults,
+            left_vecs,
+            right_vecs,
+            angle_radians,
+            split_at_tangents=bool(split_at_tangents),
+        )
+    except ValueError as exc:
+        raise KernelError(str(exc)) from exc
 
 
 def extrusion_crease_curves(shape):
@@ -515,13 +536,17 @@ def wire_from_curve(profile):
         # mismatch", so the flag is not passed on.
         curve = Geom_BSplineCurve(pa, wa, ka, ma, int(profile["degree"]), False)
         # Versioned at the PROFILE, so nested planar-face/prism recipes replay
-        # identically. Missing/zero keeps the historical one-edge interpretation.
+        # identically. Missing/zero keeps the historical one-edge interpretation;
+        # 1 splits G1 kinks; 2 also splits tangent-continuous span joints (OURS).
         version = profile.get("extrusion_kinks", 0)
-        if type(version) is not int or version not in (0, 1):
+        if type(version) is not int or version not in (0, 1, 2):
             raise KernelError(f"unsupported extrusion kink recipe version {version!r}")
-        if version == 1:
-            parameters = [curve.FirstParameter(), *extrusion_kink_parameters(curve),
-                          curve.LastParameter()]
+        if version in (1, 2):
+            parameters = [
+                curve.FirstParameter(),
+                *extrusion_kink_parameters(curve, split_at_tangents=(version == 2)),
+                curve.LastParameter(),
+            ]
             if len(parameters) > 2:
                 maker = BRepBuilderAPI_MakeWire()
                 for first, last in zip(parameters, parameters[1:]):
@@ -683,7 +708,7 @@ def make_extrusion(profile, direction):
         raise KernelError(f"could not extrude the profile: {e}") from e
 
 
-def make_prism(shape, direction, both=False, solid=True):
+def make_prism(shape, direction, both=False, solid=True, split_at_tangents=False):
     """Extrude `shape` (a face or shell) straight along `direction` -- ExtrudeSrf.
 
     `BRepPrimAPI_MakePrism`: a FACE sweeps into a closed SOLID (its two copies are the
@@ -702,6 +727,17 @@ def make_prism(shape, direction, both=False, solid=True):
     if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) <= 0.0:
         raise KernelError("the extrusion distance is zero")
     base = shape
+    if split_at_tangents:
+        # OURS: split C1/G1 tangent joints on general OCCT surfaces/edges while
+        # preserving analytic and C2 smooth geometry exactly.
+        from OCP.GeomAbs import GeomAbs_C2
+        from OCP.ShapeUpgrade import ShapeUpgrade_ShapeDivideContinuity
+
+        divider = ShapeUpgrade_ShapeDivideContinuity(base)
+        divider.SetBoundaryCriterion(GeomAbs_C2)
+        divider.SetSurfaceCriterion(GeomAbs_C2)
+        divider.Perform()
+        base = divider.Result()
     if not solid:
         from OCP.BRep import BRep_Builder
         from OCP.TopoDS import TopoDS_Compound
@@ -747,6 +783,95 @@ def make_prism(shape, direction, both=False, solid=True):
         out = TopoDS.Solid(out.Reversed()) if out.ShapeType().name == "TopAbs_SOLID" \
             else out.Reversed()
     return out
+
+
+def make_extrude_to_boundary(source, boundary_shape, direction, *,
+                             source_kind="curve", both=False, solid=True,
+                             draft_deg=None, corners="Sharp", flip=False,
+                             split_at_tangents=False):
+    """Exact OCCT extrusion trimmed to `boundary_shape` via BRepAlgoAPI_Splitter.
+
+    OURS: Rust (`native_extrude_plan.boundary_over_extrude_span`) computes the
+    signed over-extrusion span; OCCT splits the exact prism by `boundary_shape`
+    and keeps the exact piece adjacent to the source profile/surface.
+    """
+    _need()
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Splitter
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Sewing
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.collections import List_TopoDS_Shape
+    from .. import native_extrude_plan
+
+    if source_kind == "curve":
+        anchor = wire_from_curve(source)
+    elif source_kind == "shape":
+        anchor = source
+    else:
+        raise KernelError(f"unsupported boundary extrusion source_kind {source_kind!r}")
+
+    src_bbox = tight_bbox(anchor)
+    bnd_bbox = tight_bbox(boundary_shape)
+    try:
+        _sign, signed_over, _lo, _hi = native_extrude_plan.boundary_over_extrude_span(
+            src_bbox, bnd_bbox, direction, both=bool(both))
+    except ValueError as exc:
+        raise KernelError(str(exc)) from exc
+
+    d_len = math.sqrt(sum(float(c) * float(c) for c in direction))
+    if d_len <= 1e-12:
+        raise KernelError("the extrusion direction is zero")
+    over_vec = [float(c) / d_len * signed_over for c in direction]
+
+    if source_kind == "curve":
+        raw = make_extrusion_ex(
+            source, over_vec, both=False, solid=solid, draft_deg=draft_deg,
+            corners=corners, flip=flip)
+    else:
+        raw = make_prism(
+            source, over_vec, both=False, solid=solid,
+            split_at_tangents=split_at_tangents)
+
+    args, tools = List_TopoDS_Shape(), List_TopoDS_Shape()
+    args.Append(raw)
+    tools.Append(boundary_shape)
+    splitter = BRepAlgoAPI_Splitter()
+    splitter.SetArguments(args)
+    splitter.SetTools(tools)
+    splitter.Build()
+    if not splitter.IsDone():
+        raise KernelError("the boundary split did not complete")
+    split_shape = splitter.Shape()
+
+    def _dist_to_anchor(piece):
+        ext = BRepExtrema_DistShapeShape(piece, anchor)
+        return float(ext.Value()) if ext.IsDone() and ext.NbSolution() > 0 else float("inf")
+
+    if solid and solid_count(raw) >= 1:
+        pieces = solid_components(split_shape)
+        if len(pieces) < 2:
+            raise KernelError("the boundary surface does not fully intersect the extrusion")
+        ranked = sorted(((_dist_to_anchor(p), p) for p in pieces), key=lambda item: item[0])
+        if ranked[0][0] > 1e-4:
+            raise KernelError("no trimmed solid remained attached to the source profile")
+        kept = ranked[0][1]
+        if not is_airtight(kept):
+            raise KernelError("the boundary-trimmed extrusion is not a closed solid")
+        return kept
+
+    faces = unique_faces(split_shape)
+    raw_faces = unique_faces(raw)
+    if len(faces) <= len(raw_faces):
+        raise KernelError("the boundary surface does not fully intersect the extrusion")
+    attached = [f for f in faces if _dist_to_anchor(f) <= 1e-4]
+    if not attached:
+        raise KernelError("no trimmed surface remained attached to the source")
+    if len(attached) == 1:
+        return attached[0]
+    sewing = BRepBuilderAPI_Sewing(1e-6)
+    for f in attached:
+        sewing.Add(f)
+    sewing.Perform()
+    return sewing.SewedShape()
 
 
 def _inner_wires(face):

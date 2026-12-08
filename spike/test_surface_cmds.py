@@ -200,8 +200,31 @@ tm = kernel.master_of(ctx.added[0]) if ctx.added else None
 check(tm is not None and ob.is_airtight(tm) and rel(ob.volume(tm), 2.0) < 1e-9,
       f"a NON-planar surface (z = xy) goes along the CPlane Z: volume = 1 x 1 x 2 "
       f"({tm is not None and ob.volume(tm)!r}; {msg!r})")
-ctx, msg = run("extrudesrf", [("holed_srf", holed)], ["holed_srf", "SplitAtTangents=Yes"])
-check("not implemented" in (msg or ""), f"SplitAtTangents says so ({msg!r})")
+ctx, msg = run("extrudesrf", [("holed_srf", holed)],
+               ["holed_srf", "Direction", "0,0,0", "1,0,1", "4"], opts_=[("Solid", True)])
+dm_dir = kernel.master_of(ctx.added[0]) if ctx.added else None
+want_oblique = (100 - 4 * math.pi) * 4 / math.sqrt(2)
+check(dm_dir is not None and ob.is_airtight(dm_dir)
+      and rel(ob.volume(dm_dir), want_oblique) < 1e-9,
+      f"Direction (0,0,0)->(1,0,1), d=4: oblique prism, volume exact ({dm_dir and ob.volume(dm_dir)!r}; {msg!r})")
+ctx, msg = run("extrudesrf", [("holed_srf", holed)],
+               ["holed_srf", "SetBasePoint", "0,0,2", "w0,0,7"], opts_=[("Solid", True)])
+dm_bp = kernel.master_of(ctx.added[0]) if ctx.added else None
+check(dm_bp is not None and rel(ob.volume(dm_bp), (100 - 4 * math.pi) * 5) < 1e-12,
+      f"SetBasePoint (0,0,2)->(0,0,7) extrudes d=5 ({msg!r})")
+ctx, msg = run("extrudesrf", [("holed_srf", holed)],
+               ["holed_srf", "SplitAtTangents=Yes", "3"], opts_=[("Solid", True)])
+dm_st = kernel.master_of(ctx.added[0]) if ctx.added else None
+check(dm_st is not None and ob.is_airtight(dm_st) and rel(ob.volume(dm_st), V) < 1e-12,
+      f"SplitAtTangents=Yes builds exact solid ({msg!r})")
+wall_sq = poly([(-5, -5, 6), (15, -5, 6), (15, 15, 6), (-5, 15, 6), (-5, -5, 6)])
+wall_srf = bridge.make_planar_srf([wall_sq])[0]
+ctx, msg = run("extrudesrf", [("holed_srf", holed), ("Wall", wall_srf)],
+               ["holed_srf", "_ToBoundary=_Yes", "Wall"], opts_=[("Solid", True)])
+dm_tb = kernel.master_of(ctx.added[0]) if ctx.added else None
+check(dm_tb is not None and ob.is_airtight(dm_tb)
+      and rel(ob.volume(dm_tb), (100 - 4 * math.pi) * 6) < 1e-9,
+      f"ToBoundary (_ToBoundary=_Yes macro) to z=6 plane: exact volume ({msg!r})")
 
 print("\n-- Loft --")
 # MEASURED before: the command lofted exactly two named curves with a ruled surface and
