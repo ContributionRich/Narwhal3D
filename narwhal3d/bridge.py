@@ -7413,6 +7413,36 @@ def shell_occt(geom, remove_points, thickness, remove_faces=()):
     return occt_backed(out, recipe)
 
 
+def edit_shell_thickness_occt(geom, thickness):
+    """Shell EditThickness -- rebuild a shelled solid from its durable ``shell``
+    recipe with a new wall `thickness`, preserving its base recipe, removed face
+    indices, and any post-shell transform (`xform`). Exact (OCCT MakeThickSolid),
+    recipe `shell`. Raises ValueError by name on non-shelled / recipe-less objects
+    or invalid thickness.
+
+    OURS: Replays the durable `"shell"` recipe stored on `geom` rather than
+    approximating or mutating viewport meshes, refusing non-shelled solids by name.
+    """
+    from . import native_offset_shell
+
+    occt = _occt()
+    if occt is None:
+        raise ValueError("Shell EditThickness needs the OCCT kernel, which is not installed")
+    k = _kernel()
+    recipe = k.recipe_of(geom)
+    remove, new_thickness = native_offset_shell.validate_shell_edit(recipe, thickness)
+    updated = dict(recipe)
+    updated["remove"] = list(remove)
+    updated["thickness"] = new_thickness
+    try:
+        out = occt.from_recipe(updated)
+    except Exception as e:  # noqa: BLE001
+        raise ValueError(str(e)) from e
+    if not occt.is_airtight(out):
+        raise ValueError("the shelled result is not a closed solid -- try a thinner wall")
+    return occt_backed(out, updated)
+
+
 def offset_surface_solid(geom, distance):
     """OffsetSrf Solid=Yes -- the closed solid between a single surface and its
     offset. Exact (OCCT MakeThickSolidBySimple), recipe `thick_surface`."""
