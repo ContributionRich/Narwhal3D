@@ -65,7 +65,6 @@ pub mod offset_shell;
 pub mod options_ffi;
 pub mod options_owned;
 pub mod options_prompt;
-pub mod output_layer;
 pub mod pickconstraint;
 pub mod picture_frame;
 pub mod picture_metadata;

@@ -12600,11 +12600,14 @@ class ProjectCmd(Command):
       * ``Direction``   -- ``CPlaneZ`` (construction plane z direction) or
                            ``View`` (active viewport camera direction; refuses
                            cleanly when no viewport camera is available).
-      * ``Loose``       -- when enabled, adds a ``Target surface:`` step and
-                           ray-projects control points (or single points) onto
-                           the exact NURBS target surface via Rust
-                           `native_project`, reporting the measured maximum
-                           Euclidean deviation and refusing triangulated proxies.
+      * ``Loose``       -- reference wording: "Projects edit points toward the
+                           specified direction onto the surface." OURS: adds a
+                           ``Target surface:`` step and ray-projects NURBS
+                           control points (or single points) onto the exact
+                           NURBS target surface via Rust `native_project`,
+                           honouring face trims and nearest-hit face selection,
+                           reporting the measured maximum Euclidean deviation,
+                           and refusing triangulated proxies.
       * ``DeleteInput`` -- controls whether the original geometry is deleted.
       * ``OutputLayer`` -- ``Current`` | ``Input`` | ``TargetObject`` (and
                            named layer routing via Rust `native_project`).
@@ -12625,9 +12628,10 @@ class ProjectCmd(Command):
                     help=("CPlaneZ projects in the construction plane z "
                           "direction; View projects in the view direction.")),
         opts.Option("Loose", opts.TOGGLE, default=False,
-                    help=("Projects control points toward the direction onto a "
-                          "selected exact target surface (approximate; reports "
-                          "deviation).")),
+                    help=("Projects edit points toward the specified direction "
+                          "onto the surface (OURS: projects NURBS control "
+                          "points onto the exact target surface; approximate, "
+                          "reports deviation).")),
         opts.Option("DeleteInput", opts.TOGGLE, default=False,
                     help="Controls whether the original geometry is deleted."),
         opts.Option("OutputLayer", opts.ENUM,
@@ -12765,6 +12769,8 @@ class ProjectCmd(Command):
                     )
                     result = bridge.make_point(pt)
             else:
+                # Plane projection (shared with CPlaneZ and Direction=View);
+                # migration of `project.project_curve` to Rust is tracked in #304.
                 proj_dir = direction if direction_mode == "View" else None
                 if is_curve:
                     result = project.project_curve(

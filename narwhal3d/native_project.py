@@ -32,6 +32,10 @@ _ERR_NO_VIEW_CAMERA = -2
 _ERR_PARALLEL_TO_PLANE = -3
 _ERR_MISS = -4
 
+TRIM_STATUS_MISS = 0
+TRIM_STATUS_HIT = 1
+TRIM_STATUS_OUTSIDE_TRIM = 2
+
 _MAX_LAYER_NAME_BYTES = 1024 * 1024
 
 _REQUIRED_MSG = (
@@ -39,6 +43,7 @@ _REQUIRED_MSG = (
     "(narwhal_pure_core_project_direction_v1 / "
     "narwhal_pure_core_project_output_layer_v2 / "
     "narwhal_pure_core_project_points_nurbs_surface_v1 / "
+    "narwhal_pure_core_project_points_trimmed_surface_v1 / "
     "narwhal_pure_core_project_loose_deviation_v1)"
 )
 
@@ -102,6 +107,35 @@ def _load(path: str):
         ]
         fn_srf.restype = ctypes.c_int32
 
+        fn_trimmed = lib.narwhal_pure_core_project_points_trimmed_surface_v1
+        fn_trimmed.argtypes = [
+            ctypes.c_size_t,
+            ctypes.c_size_t,
+            ctypes.c_size_t,
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_size_t),
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_double,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_size_t,
+        ]
+        fn_trimmed.restype = ctypes.c_int32
+
         fn_dev = lib.narwhal_pure_core_project_loose_deviation_v1
         fn_dev.argtypes = [
             ctypes.c_size_t,
@@ -125,7 +159,7 @@ def _load(path: str):
         ]
         fn_dev.restype = ctypes.c_int32
 
-        return lib, fn_dir, fn_layer, fn_srf, fn_dev
+        return lib, fn_dir, fn_layer, fn_srf, fn_trimmed, fn_dev
     except (OSError, ValueError, AttributeError):
         return None
 
@@ -179,7 +213,7 @@ def resolve_direction(mode, cplane_normal, view_direction=None, *, check_plane_a
         has_view = 1
         v_ptr = v_arr
 
-    _, fn_dir, _, _, _ = _bindings()
+    _, fn_dir, _, _, _, _ = _bindings()
     out = (ctypes.c_double * 3)()
     code = fn_dir(
         mode_code,
@@ -243,7 +277,7 @@ def resolve_output_layer(mode, input_layer=None, target_layer=None, layer_names=
     if len(names_bytes) > _MAX_LAYER_NAME_BYTES:
         raise ValueError("Project: layer table exceeds maximum size")
 
-    _, _, fn_layer, _, _ = _bindings()
+    _, _, fn_layer, _, _, _ = _bindings()
     out_layer = ctypes.c_int32(-999)
     code = fn_layer(
         mode_bytes,
@@ -315,7 +349,7 @@ def project_points_onto_nurbs_surface(
     out_arr = (ctypes.c_double * len(pts_flat))()
     miss_idx = ctypes.c_size_t(0)
 
-    _, _, _, fn_srf, _ = _bindings()
+    _, _, _, fn_srf, _, _ = _bindings()
     code = fn_srf(
         int(degree_u),
         int(degree_v),
@@ -351,6 +385,111 @@ def project_points_onto_nurbs_surface(
     raise RuntimeError(f"{_REQUIRED_MSG}: unexpected status {code}")
 
 
+def project_points_onto_trimmed_nurbs_surface(
+    degree_u,
+    degree_v,
+    cv_u,
+    cv_v,
+    knots_u,
+    knots_v,
+    srf_cvs,
+    trim_loops,
+    points,
+    direction,
+    tolerance,
+):
+    """Project 3D points along `direction` onto a (possibly trimmed) NURBS face.
+
+    `trim_loops` is an optional sequence of `(is_outer, pts_3d)` pairs where
+    `pts_3d` is a closed sequence of at least 3 `(x, y, z)` loop boundary
+    vertices. Pass `None` or `()` for an untrimmed face.
+
+    Returns a list of `(status, hit_xyz_or_None)` pairs, one per input point,
+    where `status` is `TRIM_STATUS_HIT`, `TRIM_STATUS_OUTSIDE_TRIM`, or
+    `TRIM_STATUS_MISS`. Never short-circuits so callers can choose the nearest
+    valid hit across all faces of a multi-face Brep.
+    """
+    global _native_calls
+    pts_list = list(points)
+    if not pts_list:
+        raise ValueError("Project: no points to project onto surface")
+    ku_arr = (ctypes.c_double * len(knots_u))(*[float(k) for k in knots_u])
+    kv_arr = (ctypes.c_double * len(knots_v))(*[float(k) for k in knots_v])
+    scvs_arr = (ctypes.c_double * len(srf_cvs))(*[float(c) for c in srf_cvs])
+
+    lp_flat = []
+    lp_counts = []
+    lp_outer = []
+    for is_outer, loop_pts in (trim_loops or ()):
+        pts_l = list(loop_pts)
+        if len(pts_l) < 3:
+            continue
+        lp_counts.append(len(pts_l))
+        lp_outer.append(1 if is_outer else 0)
+        for p in pts_l:
+            lp_flat.extend((float(p[0]), float(p[1]), float(p[2])))
+
+    if lp_counts:
+        lp_pts_arr = (ctypes.c_double * len(lp_flat))(*lp_flat)
+        lp_cnt_arr = (ctypes.c_size_t * len(lp_counts))(*lp_counts)
+        lp_out_arr = (ctypes.c_uint8 * len(lp_outer))(*lp_outer)
+    else:
+        lp_pts_arr = None
+        lp_cnt_arr = None
+        lp_out_arr = None
+
+    pts_flat = []
+    for p in pts_list:
+        pts_flat.extend((float(p[0]), float(p[1]), float(p[2])))
+    pts_arr = (ctypes.c_double * len(pts_flat))(*pts_flat)
+    dir_arr = (ctypes.c_double * 3)(float(direction[0]), float(direction[1]), float(direction[2]))
+    out_arr = (ctypes.c_double * len(pts_flat))()
+    status_arr = (ctypes.c_uint8 * len(pts_list))()
+
+    _, _, _, _, fn_trimmed, _ = _bindings()
+    code = fn_trimmed(
+        int(degree_u),
+        int(degree_v),
+        int(cv_u),
+        int(cv_v),
+        ku_arr,
+        len(ku_arr),
+        kv_arr,
+        len(kv_arr),
+        scvs_arr,
+        len(scvs_arr),
+        lp_pts_arr,
+        len(lp_flat),
+        lp_cnt_arr,
+        len(lp_counts),
+        lp_out_arr,
+        len(lp_outer),
+        pts_arr,
+        len(pts_list),
+        dir_arr,
+        float(tolerance),
+        out_arr,
+        len(out_arr),
+        status_arr,
+        len(status_arr),
+    )
+    _native_calls += 1
+    if code == _OK:
+        results = []
+        for i in range(len(pts_list)):
+            st = int(status_arr[i])
+            if st == TRIM_STATUS_HIT:
+                results.append(
+                    (st, (float(out_arr[3 * i]), float(out_arr[3 * i + 1]), float(out_arr[3 * i + 2])))
+                )
+            else:
+                results.append((st, None))
+        return results
+    if code == _ERR_INVALID:
+        raise ValueError("Project: invalid trimmed NURBS surface or projection inputs")
+    raise RuntimeError(f"{_REQUIRED_MSG}: unexpected status {code}")
+
+
 def measure_loose_deviation(
     curve_degree,
     curve_knots,
@@ -375,7 +514,7 @@ def measure_loose_deviation(
     dir_arr = (ctypes.c_double * 3)(float(direction[0]), float(direction[1]), float(direction[2]))
     out_dev = ctypes.c_double(0.0)
 
-    _, _, _, _, fn_dev = _bindings()
+    _, _, _, _, _, fn_dev = _bindings()
     code = fn_dev(
         int(curve_degree),
         ck_arr,

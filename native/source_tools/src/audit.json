@@ -403,7 +403,6 @@
       "native/pure_core/src/nurbs_record.rs",
       "native/pure_core/src/nurbs_trim.rs",
       "native/pure_core/src/obj.rs",
-      "native/pure_core/src/output_layer.rs",
       "native/pure_core/src/offset.rs",
       "native/pure_core/src/offset_boundary.rs",
       "native/pure_core/src/offset_shell.rs",

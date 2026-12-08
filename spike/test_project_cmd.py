@@ -182,7 +182,7 @@ class ProjectNativeCoreTests(unittest.TestCase):
             native_project._reset_for_tests()
 
     def test_raw_ffi_short_buffer_and_overlap_guards(self):
-        _, fn_dir, _, fn_srf, _ = native_project._bindings()
+        _, fn_dir, _, fn_srf, _, _ = native_project._bindings()
         buf = (ctypes.c_double * 3)(0.0, 0.0, 1.0)
         # Overlapping input and output must return ERR_INVALID (-1).
         self.assertEqual(fn_dir(0, buf, 0, None, 1, buf), -1)
@@ -321,13 +321,15 @@ def _install_isolated_stubs(test_case: unittest.TestCase):
             return self._grid[key]
 
     class _NurbsSurface(_Surface):
-        def __init__(self, du, dv, cu, cv, ku, kv, cvs_flat, user_strings=None):
+        def __init__(self, du, dv, cu, cv, ku, kv, cvs_flat, user_strings=None, loops=None):
             self.OrderU = du + 1
             self.OrderV = dv + 1
             self.KnotsU = list(ku)
             self.KnotsV = list(kv)
             self.Points = _SrfPoints(cu, cv, cvs_flat)
             self._us = dict(user_strings or {})
+            if loops is not None:
+                self.Loops = list(loops)
 
         def ToNurbsSurface(self):
             return self
@@ -335,9 +337,42 @@ def _install_isolated_stubs(test_case: unittest.TestCase):
         def GetUserString(self, key):
             return self._us.get(key, "")
 
+    class _BrepLoopType:
+        Outer = 1
+        Inner = 2
+
+    class _Domain:
+        def __init__(self, t0, t1):
+            self.T0 = float(t0)
+            self.T1 = float(t1)
+
+    class _Edge:
+        def __init__(self, eval_fn, t0=0.0, t1=1.0, linear=False):
+            self._eval = eval_fn
+            self.Domain = _Domain(t0, t1)
+            self._linear = linear
+
+        def IsLinear(self):
+            return self._linear
+
+        def PointAt(self, t):
+            x, y, z = self._eval(t)
+            return _Point3d(x, y, z)
+
+    class _Trim:
+        def __init__(self, edge_index, is_reversed=False):
+            self.EdgeIndex = edge_index
+            self.IsReversed = is_reversed
+
+    class _Loop:
+        def __init__(self, trims, loop_type=_BrepLoopType.Outer):
+            self.Trims = list(trims)
+            self.LoopType = loop_type
+
     class _Brep:
-        def __init__(self, faces, user_strings=None):
+        def __init__(self, faces, edges=None, user_strings=None):
             self.Faces = list(faces)
+            self.Edges = list(edges or ())
             self._us = dict(user_strings or {})
 
         def GetUserString(self, key):
@@ -356,7 +391,11 @@ def _install_isolated_stubs(test_case: unittest.TestCase):
     fake_r3.Surface = _Surface
     fake_r3.NurbsSurface = _NurbsSurface
     fake_r3.Brep = _Brep
+    fake_r3.BrepLoopType = _BrepLoopType
     fake_r3.Extrusion = _Extrusion
+    fake_r3._Edge = _Edge
+    fake_r3._Trim = _Trim
+    fake_r3._Loop = _Loop
 
     fake_kernel = types.ModuleType("narwhal3d.kernel")
     fake_kernel.DOCUMENT_FORM_KEY = "narwhal_document_form"
@@ -438,6 +477,123 @@ class ProjectLooseSdkBoundaryTests(unittest.TestCase):
             proj_mod.project_curve_loose(
                 line, tess_brep, (0.0, 0.0, -1.0), tolerance=0.01, target_name="TessBrep"
             )
+
+    def test_project_curve_loose_multiface_box_picks_nearest_face(self):
+        """Box (0,0,0)-(10,10,4) with bottom face listed first: circle at z=20
+        projected along -Z must land on the top face (z=4), NOT bottom (z=0)."""
+        fake_r3, proj_mod = _install_isolated_stubs(self)
+
+        def _rect_face(p00, p01, p10, p11):
+            cvs = [
+                *p00, 1.0, *p01, 1.0,
+                *p10, 1.0, *p11, 1.0,
+            ]
+            return fake_r3.NurbsSurface(1, 1, 2, 2, [0.0, 1.0], [0.0, 1.0], cvs)
+
+        # Put bottom face (z=0) BEFORE top face (z=4) to expose any first-face bug.
+        bottom = _rect_face((0, 0, 0), (0, 10, 0), (10, 0, 0), (10, 10, 0))
+        side_y0 = _rect_face((0, 0, 0), (0, 0, 4), (10, 0, 0), (10, 0, 4))
+        side_x10 = _rect_face((10, 0, 0), (10, 0, 4), (10, 10, 0), (10, 10, 4))
+        side_y10 = _rect_face((10, 10, 0), (10, 10, 4), (0, 10, 0), (0, 10, 4))
+        side_x0 = _rect_face((0, 10, 0), (0, 10, 4), (0, 0, 0), (0, 0, 4))
+        top = _rect_face((0, 0, 4), (0, 10, 4), (10, 0, 4), (10, 10, 4))
+        box = fake_r3.Brep([bottom, side_y0, side_x10, side_y10, side_x0, top])
+
+        # Rational NURBS circle of radius 2 centered at (5, 5, 20).
+        w = math.sqrt(0.5)
+        cx, cy, cz, r = 5.0, 5.0, 20.0, 2.0
+        raw_pts = [
+            (cx + r, cy, cz, 1.0),
+            (cx + r, cy + r, cz, w),
+            (cx, cy + r, cz, 1.0),
+            (cx - r, cy + r, cz, w),
+            (cx - r, cy, cz, 1.0),
+            (cx - r, cy - r, cz, w),
+            (cx, cy - r, cz, 1.0),
+            (cx + r, cy - r, cz, w),
+            (cx + r, cy, cz, 1.0),
+        ]
+        circle = fake_r3.NurbsCurve(
+            2,
+            [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0],
+            [fake_r3.Point4d(x * pw, y * pw, z * pw, pw) for x, y, z, pw in raw_pts],
+        )
+
+        res = proj_mod.project_curve_loose(
+            circle, box, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Box"
+        )
+        for i, p in enumerate(res.curve.Points):
+            z_val = p.Z / p.W
+            self.assertAlmostEqual(
+                z_val, 4.0, places=5,
+                msg=f"control point {i} landed on z={z_val} instead of top face z=4.0",
+            )
+        self.assertLessEqual(res.max_deviation, 1e-6)
+
+        pt = proj_mod.project_point_loose(
+            fake_r3.Point3d(5.0, 5.0, 20.0), box, (0.0, 0.0, -1.0),
+            tolerance=0.01, target_name="Box",
+        )
+        self.assertAlmostEqual(pt[2], 4.0, places=5)
+
+    def test_project_loose_honours_trimmed_disc_and_refuses_outside_trim(self):
+        """Trimmed disc of radius 3 on [-3,3]^2: circle near (2.7, 2.7) must
+        be refused rather than projected onto the untrimmed square at r~3.96."""
+        fake_r3, proj_mod = _install_isolated_stubs(self)
+
+        cvs = [
+            -3.0, -3.0, 0.0, 1.0, -3.0, 3.0, 0.0, 1.0,
+            3.0, -3.0, 0.0, 1.0, 3.0, 3.0, 0.0, 1.0,
+        ]
+        disc_edge = fake_r3._Edge(
+            lambda t: (3.0 * math.cos(t), 3.0 * math.sin(t), 0.0),
+            0.0, math.tau, linear=False,
+        )
+        outer_loop = fake_r3._Loop([fake_r3._Trim(0, False)], fake_r3.BrepLoopType.Outer)
+        disc_face = fake_r3.NurbsSurface(
+            1, 1, 2, 2, [0.0, 1.0], [0.0, 1.0], cvs, loops=[outer_loop]
+        )
+        disc = fake_r3.Brep([disc_face], edges=[disc_edge])
+
+        def _make_circle_curve(cx, cy, cz, r):
+            w = math.sqrt(0.5)
+            raw_pts = [
+                (cx + r, cy, cz, 1.0),
+                (cx + r, cy + r, cz, w),
+                (cx, cy + r, cz, 1.0),
+                (cx - r, cy + r, cz, w),
+                (cx - r, cy, cz, 1.0),
+                (cx - r, cy - r, cz, w),
+                (cx, cy - r, cz, 1.0),
+                (cx + r, cy - r, cz, w),
+                (cx + r, cy, cz, 1.0),
+            ]
+            return fake_r3.NurbsCurve(
+                2,
+                [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0],
+                [fake_r3.Point4d(x * pw, y * pw, z * pw, pw) for x, y, z, pw in raw_pts],
+            )
+
+        outside_circle = _make_circle_curve(2.7, 2.7, 10.0, 0.15)
+        with self.assertRaisesRegex(ValueError, "outside the trimmed target face"):
+            proj_mod.project_curve_loose(
+                outside_circle, disc, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Disc"
+            )
+
+        with self.assertRaisesRegex(ValueError, "outside the trimmed target face"):
+            proj_mod.project_point_loose(
+                fake_r3.Point3d(2.7, 2.7, 10.0), disc, (0.0, 0.0, -1.0),
+                tolerance=0.01, target_name="Disc",
+            )
+
+        inside_circle = _make_circle_curve(0.5, 0.5, 10.0, 0.5)
+        res = proj_mod.project_curve_loose(
+            inside_circle, disc, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Disc"
+        )
+        for p in res.curve.Points:
+            x, y, z = p.X / p.W, p.Y / p.W, p.Z / p.W
+            self.assertAlmostEqual(z, 0.0, places=5)
+            self.assertLess(math.hypot(x, y), 3.0)
 
     def test_project_cmd_layer_names_and_loose_off_at_step_one(self):
         """Regression tests for B1 (Loose=No at step 1) and B2 (_layer_names on dicts).
@@ -656,7 +812,7 @@ class ProjectCmdHostTests(unittest.TestCase):
         cmd.feed("OutputLayer=TargetObject", ctx)
         msg_1, done_1 = cmd.feed("LineA", ctx)
         self.assertFalse(done_1)
-        self.assertIn("Target surface:", cmd.prompt)
+        self.assertIn("Target surface", cmd.prompt)
         msg_2, done_2 = cmd.feed("DomeSrf", ctx)
         self.assertTrue(done_2)
         self.assertIn("approximate", msg_2)
@@ -698,6 +854,38 @@ class ProjectCmdHostTests(unittest.TestCase):
         self.assertTrue(done2)
         self.assertIn("Projected LineB", msg2)
         self.assertEqual(len(ctx.added), 1)
+
+    def test_loose_multiface_box_and_trimmed_disc_host(self):
+        ctx, bridge, commands = self._make_ctx()
+        from narwhal3d import project as proj_mod
+
+        # Multi-face box (0,0,0)-(10,10,4) + circle at z=20 along -Z -> z=4.
+        box = bridge.make_box((0.0, 0.0, 0.0), (10.0, 10.0, 4.0))
+        circle = bridge.make_circle((5.0, 5.0, 20.0), 2.0)
+        res = proj_mod.project_curve_loose(
+            circle, box, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Box"
+        )
+        for i in range(len(res.curve.Points)):
+            p = res.curve.Points[i]
+            self.assertAlmostEqual(p.Z / p.W, 4.0, places=5)
+
+        # Trimmed disc of radius 3: circle near (2.7, 2.7) must be refused.
+        disc = r3.Brep.CreateTrimmedPlane(
+            r3.Plane.WorldXY(), bridge.make_circle((0.0, 0.0, 0.0), 3.0)
+        )
+        outside = bridge.make_circle((2.7, 2.7, 10.0), 0.15)
+        with self.assertRaisesRegex(ValueError, "outside the trimmed target face"):
+            proj_mod.project_curve_loose(
+                outside, disc, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Disc"
+            )
+        inside = bridge.make_circle((0.5, 0.5, 10.0), 0.5)
+        res_in = proj_mod.project_curve_loose(
+            inside, disc, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Disc"
+        )
+        for i in range(len(res_in.curve.Points)):
+            p = res_in.curve.Points[i]
+            self.assertAlmostEqual(p.Z / p.W, 0.0, places=5)
+            self.assertLess(math.hypot(p.X / p.W, p.Y / p.W), 3.0)
 
 
 if __name__ == "__main__":
