@@ -243,6 +243,16 @@ ref_mutant content-record-omits-children parity:test_render_content_transfer \
     '    content_children(out, rc);' '    (void)0;'
 rust_mutant render-content-uncarried parity:test_render_content_is_carried_exactly \
     '    "RenderContent",' '' 'pub const CARRIED: [&str; 17] = [' 'pub const CARRIED: [&str; 16] = ['
+# Unknown plug-in userdata on a model component (block definition): our runtime's clone,
+# kept in the source's userdata order with its version provenance.
+ref_mutant component-goo-refused parity:test_idef_userdata_transfer \
+    '    return materialize<ON_ModelComponent>(live, nullptr, true);' '    return materialize<ON_ModelComponent>(live, nullptr, false);'
+ref_mutant component-goo-record-refused parity:test_idef_userdata_transfer \
+    'return serialize(component, true, nullptr, true);' 'return serialize(component, true, nullptr, false);'
+ref_mutant userdata-order-not-restored parity:test_idef_userdata_transfer \
+    '    restore_userdata_order(live, *owned);' '    (void)0;'
+ref_mutant component-goo-version-not-restored parity:test_idef_userdata_transfer \
+    'goo->m_3dm_version = original->m_3dm_version;' '(void)original;'
 cpp_mutant dimstyle-id-digested parity:test_public_historical_fixtures \
     'field(out, 10, serialize_without_id(*style));' 'field(out, 10, serialize(*style, true));'
 cpp_mutant rdk-data-digested parity:test_rdk_entry_is_derived_state \
@@ -303,7 +313,7 @@ TMPDIR=/var/tmp "$PY" -B "$HERE/test_parity.py" --library "$WORK/reference/_narw
 TMPDIR=/var/tmp "$PY" -B "$HERE/test_parity.py" --library "$WORK/reference/_narwhal_document_mirror.so" \
     --case test_embedded_file_transfer > "$WORK/reference-embedded.log" 2>&1 \
     || { echo "embedded file transfer fixture FAILED; see $WORK/reference-embedded.log" >&2; exit 1; }
-for case in test_render_content_transfer test_uncarried_write_refusal; do
+for case in test_render_content_transfer test_uncarried_write_refusal test_idef_userdata_transfer; do
     TMPDIR=/var/tmp "$PY" -B "$HERE/test_parity.py" --library "$WORK/reference/_narwhal_document_mirror.so" \
         --case "$case" > "$WORK/reference-$case.log" 2>&1 \
         || { echo "$case fixture FAILED; see $WORK/reference-$case.log" >&2; exit 1; }

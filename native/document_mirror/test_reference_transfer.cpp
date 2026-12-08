@@ -694,3 +694,125 @@ extern "C" __attribute__((visibility("default"))) int nwm_test_uncarried_write_r
     if (FILE* f = std::fopen(path, "rb")) { std::fclose(f); return __LINE__; }
     return 0;
 }
+
+// ------------------------------------------------- unknown plug-in userdata on a block definition
+// A version-70 file whose block definition "Public block" holds a user string and, after it,
+// plug-in userdata no runtime knows (probe_goo: version 70, 12-byte payload).
+extern "C" __attribute__((visibility("default"))) int nwm_test_idef_goo_write(const char* path) {
+    ON::Begin();
+    ONX_Model model;
+    auto idef = std::make_unique<ON_InstanceDefinition>();
+    idef->SetId(ON_UuidFromString("70000000-0000-0000-0000-000000000001"));
+    idef->SetName(L"Public block");
+    if (!idef->SetUserString(L"Public block key", L"kept in order")) return __LINE__;
+    if (!idef->AttachUserData(probe_goo())) return __LINE__;
+    if (model.AddManagedModelComponent(idef.get(), false).IsEmpty()) return __LINE__;
+    idef.release();
+    return model.Write(path, 70) ? 0 : __LINE__;
+}
+
+const unsigned char goo_payload[] = {'N','W','M','1',0,0,0,0,0,0,0x0a,0x40};
+
+// Exactly one goo item on `owner`, with probe_goo's identity and payload: its m_3dm_version.
+int goo_version(const ON_Object& owner) {
+    int version = -1, count = 0;
+    for (const auto* u = owner.FirstUserData(); u; u = u->Next()) {
+        const auto* goo = dynamic_cast<const ON_UnknownUserData*>(u);
+        if (!goo) continue;
+        ++count;
+        if (goo->m_unknownclass_uuid != ON_UuidFromString("40000000-0000-0000-0000-0000000000a0")
+            || goo->m_userdata_uuid != ON_UuidFromString("40000000-0000-0000-0000-0000000000a2")
+            || goo->m_application_uuid != ON_UuidFromString("40000000-0000-0000-0000-0000000000a1")
+            || goo->m_sizeof_buffer != static_cast<int>(sizeof goo_payload)
+            || std::memcmp(goo->m_buffer, goo_payload, sizeof goo_payload) != 0) return -100;
+        version = goo->m_3dm_version;
+    }
+    return count == 1 ? version : -count;
+}
+
+// Userdata order on an object: 'S' user strings, 'G' goo, '?' other.
+std::string userdata_order(const ON_Object& owner) {
+    std::string out;
+    for (const auto* u = owner.FirstUserData(); u; u = u->Next())
+        out += dynamic_cast<const ON_UnknownUserData*>(u) ? 'G' : dynamic_cast<const ON_UserStringList*>(u) ? 'S' : '?';
+    return out;
+}
+
+// The live document is a rhino3dm File3dm (the OTHER runtime) read from that file; the
+// mirror's native save goes to `native`.
+extern "C" __attribute__((visibility("default"))) int nwm_test_idef_goo_transfer(PyObject* file, const char* native) {
+    try {
+    const auto& live = live_model(file);
+    const auto& table = kComponentTables[5];
+    if (std::strcmp(table.name, "InstanceDefinition") != 0) return __LINE__;
+    const auto sources = components(live, ON_ModelComponent::Type::InstanceDefinition);
+    if (sources.size() != 1) return __LINE__;
+    const auto* source = dynamic_cast<const ON_InstanceDefinition*>(sources[0]);
+    // The fixture reaches the state under test: foreign goo recorded as version 70.
+    if (!source || goo_version(*source) != 70 || userdata_order(*source) != "SG") return __LINE__;
+    const auto before = component_archive(table, *source);
+    const auto doc = document_state(file);
+    const auto live_records = records(live, doc.get());
+    auto mirror = build_model(live, *doc);
+    if (!compare(live, *doc, *mirror).empty()) return __LINE__;
+    const auto targets = components(*mirror, ON_ModelComponent::Type::InstanceDefinition);
+    if (targets.size() != 1) return __LINE__;
+    const auto* target = ON_InstanceDefinition::Cast(targets[0]);   // our runtime's class
+    if (!target || target->Id() != ON_UuidFromString("70000000-0000-0000-0000-000000000001")) return __LINE__;
+    if (target->Index() != 0 || text_of(target->Name()) != "Public block") return __LINE__;
+    ON_wString kept;
+    if (!target->GetUserString(L"Public block key", kept) || text_of(kept) != "kept in order") return __LINE__;
+    if (goo_version(*target) != 70 || userdata_order(*target) != "SG") return __LINE__;
+    if (!ON_UnknownUserData::Cast(target->FirstUserData()->Next())) return __LINE__;   // our runtime's goo
+    if (component_archive(table, *target) != before) return __LINE__;
+    // the source is unchanged by the transfer
+    if (component_archive(table, *source) != before || goo_version(*source) != 70) return __LINE__;
+    if (records(live, doc.get()) != live_records) return __LINE__;
+    if (!uncarried_of(live).empty()) return __LINE__;
+    ON_wString log_text;
+    ON_TextLog log(log_text);
+    if (!mirror->Write(native, 8, &log)) return __LINE__;
+    return 0;
+    } catch (const std::exception& e) { std::fprintf(stderr, "idef goo transfer: %s\n", e.what()); return -1; }
+      catch (...) { return -2; }
+}
+
+// Our runtime reads the mirror's native save and rhino3dm's own save of the live document:
+// the same block definition, userdata order and goo provenance, record for record.
+extern "C" __attribute__((visibility("default"))) int nwm_test_idef_goo_files(const char* native, const char* encoded) {
+    try {
+    ONX_Model a, b;
+    if (!a.Read(native) || !b.Read(encoded)) return __LINE__;
+    for (const ONX_Model* model : {&a, &b}) {
+        const auto idefs = components(*model, ON_ModelComponent::Type::InstanceDefinition);
+        if (idefs.size() != 1) return __LINE__;
+        const auto* idef = ON_InstanceDefinition::Cast(idefs[0]);
+        // MEASURED: a read reverses the userdata order and stamps goo with the reading
+        // archive's version, identically for both saves.
+        if (!idef || goo_version(*idef) != 80 || userdata_order(*idef) != "GS") return __LINE__;
+    }
+    if (records(a) != records(b)) return __LINE__;
+    // Both version-80 saves keep the goo's provenance in its userdata header
+    // (WriteObjectUserData: class id, item id, copy count, xform, application id, goo flag,
+    // then file_format_ver): exactly one goo header in each file, recording version 70.
+    for (const char* path : {native, encoded}) {
+        Bytes bytes;
+        if (FILE* f = std::fopen(path, "rb")) {
+            unsigned char chunk[65536];
+            for (size_t n; (n = std::fread(chunk, 1, sizeof chunk, f)) > 0;) bytes.insert(bytes.end(), chunk, chunk + n);
+            std::fclose(f);
+        }
+        const ON_UUID cls = ON_UuidFromString("40000000-0000-0000-0000-0000000000a0");
+        std::vector<int> versions;
+        for (size_t at = 0; at + 16 + 185 <= bytes.size(); ++at) {
+            if (std::memcmp(bytes.data() + at, &cls, 16) != 0) continue;
+            int32_t version = 0;
+            std::memcpy(&version, bytes.data() + at + 16 + 16 + 4 + 128 + 16 + 1, 4);
+            versions.push_back(version);
+        }
+        if (versions != std::vector<int>{70}) return __LINE__;
+    }
+    return 0;
+    } catch (const std::exception& e) { std::fprintf(stderr, "idef goo files: %s\n", e.what()); return -1; }
+      catch (...) { return -2; }
+}

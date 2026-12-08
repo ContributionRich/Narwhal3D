@@ -138,12 +138,13 @@ the 16 MiB object limit refuses. `test_parity.py --case test_embedded_file_trans
 fixture, literal values) and `test_embedded_files_are_carried_exactly` hold this; `mutate.sh`
 drops the carry, the exact name, one archive family, the loaded length and the identity.
 
-MEASURED on the private corpus (21 documents, names withheld; before embedded files and
-render content were carried, not re-measured since): 15 build, converge and write natively record-for-record
-equal to rhino3dm's own version-8 save of the same document (was 14); 2 build and refuse only
-RenderContent/EmbeddedFile (both carried since); 4 still refuse at build (annotation
-style overrides; Brep archives that re-read differently; unknown plug-in user data on a block
-definition). A save upgrades an older material archive in both writers alike, so the reference
+MEASURED on the private corpus (21 documents, names withheld; before embedded files, render
+content and component goo were carried, not re-measured since): 15 build, converge and write
+natively record-for-record equal to rhino3dm's own version-8 save of the same document (was
+14); 2 build and refuse only RenderContent/EmbeddedFile (both carried since); 4 still refuse
+at build (annotation style overrides; Brep archives that re-read differently; unknown plug-in
+user data on a block definition, carried since -- synthetic proof only). A save upgrades an
+older material archive in both writers alike, so the reference
 is rhino3dm's save of the live document, not the original file bytes.
 
 Annotation style overrides (synthetic fixture only; the corpus counts above predate this and
@@ -170,6 +171,23 @@ archive comparison and refuses. MEASURED: `IsUnknownUserData()` is a class-id po
 false on the other runtime's goo, and our writer then skips top-level goo; top-level goo on a
 live object now refuses by name instead of transferring with its data missing.
 `mutate.sh --focused test_unknown_userdata_provenance_transfer` holds both with four mutants.
+
+Unknown plug-in userdata at the top level of a carried MODEL COMPONENT (the block definition
+case refused at build on the private corpus) is now carried: the comparison and transport
+archives hold our runtime's clone of each goo item (every field: class, item and application
+ids, copy count, xform, payload, `m_3dm_version`, openNURBS version), which our writer writes
+with its original class id, in the source's place in the userdata list; the copy's version
+is then restored as above. MEASURED: reading an object reverses its userdata list
+(`ReadObjectUserData` -> `AttachUserData` prepends) and every writer writes the list in
+order, so the copy's top-level items are put back in the source's order. A synthetic
+version-70 file (block definition holding a user string, then goo) read by rhino3dm proves
+it (`test_parity.py --case test_idef_userdata_transfer`): identity, name, user string, order
+and version 70 survive, the source is unchanged, and the mirror's native save and rhino3dm's
+own save read back record for record equal with exactly one goo header recording version 70
+in each file. Top-level goo on model GEOMETRY and attributes, on layers and dimension styles,
+and inside annotations still refuses by name (unchanged). `mutate.sh` holds this with four
+mutants (component goo refused in copy and in record, order not restored, version not
+restored).
 
 OURS digest rules, each MEASURED and each guarded by a compiled mutant: the path a file was
 read from is not document content; dimension styles are keyed by index (a default dimstyle's

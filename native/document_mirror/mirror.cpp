@@ -19,6 +19,7 @@
 #include "bindings.h"
 #include <pybind11/conduit/pybind11_conduit_v1.h>
 #include <dlfcn.h>
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -128,10 +129,11 @@ void canonicalize(Bytes& out, const std::vector<std::pair<size_t, size_t>>& book
 
 // canonical=true: comparison witness (never imported). canonical=false: a complete,
 // CRC-checked archive used ONLY to carry an object into our runtime.
-Bytes write_copy(const ON_Object& object, std::unique_ptr<ON_Object> copy, bool canonical);
+Bytes write_copy(const ON_Object& object, std::unique_ptr<ON_Object> copy, bool canonical, bool goo_carried = false);
 Bytes annotation_archive(const ON_Annotation&, const ONX_Model&, bool);
 std::unique_ptr<ON_Object> read_annotation(const ON_Annotation&, const ONX_Model&);
-Bytes serialize(const ON_Object& object, bool canonical, const ONX_Model* context = nullptr) {
+// goo_carried: top-level unknown plug-in userdata is carried (model components only).
+Bytes serialize(const ON_Object& object, bool canonical, const ONX_Model* context = nullptr, bool goo_carried = false) {
     if (const auto* annotation = dynamic_cast<const ON_Annotation*>(&object)) {
         if (annotation->HasDimensionStyleOverrides()) {
             if (!context) throw std::runtime_error("annotation overrides require a source model context");
@@ -140,7 +142,7 @@ Bytes serialize(const ON_Object& object, bool canonical, const ONX_Model* contex
     }
     // Userdata may DeleteAfterWrite: always write a private duplicate made by the
     // object's OWN runtime, never the document object itself.
-    return write_copy(object, std::unique_ptr<ON_Object>(object.Duplicate()), canonical);
+    return write_copy(object, std::unique_ptr<ON_Object>(object.Duplicate()), canonical, goo_carried);
 }
 
 // OURS: a dimension style is digested WITHOUT its id. MEASURED: a 3dm whose dimstyle
@@ -212,14 +214,83 @@ void restore_goo(const ON_Object& source, ON_Object& target) {
     }
 }
 
-Bytes write_copy(const ON_Object& object, std::unique_ptr<ON_Object> copy, bool canonical) {
+// OUR runtime's copy of unknown plug-in userdata from EITHER runtime, every field kept.
+// MEASURED (opennurbs_archive.cpp WriteObjectUserData): our writer skips the other
+// runtime's goo -- ON_UnknownUserData::Cast is a class-id pointer compare, so it is not
+// recognised as goo, and its class uuid is ON_UnknownUserData's, which is never written --
+// while our own goo is written with its original class id, application id, payload and the
+// m_3dm_version / openNURBS version it was first written with.
+std::unique_ptr<ON_UnknownUserData> clone_goo(const ON_UserData& item) {
+    const auto* from = dynamic_cast<const ON_UnknownUserData*>(&item);
+    if (!from) throw std::runtime_error("unknown native userdata has an unexpected class");
+    if (from->m_sizeof_buffer < 0 || (from->m_sizeof_buffer > 0 && !from->m_buffer)
+        || static_cast<size_t>(from->m_sizeof_buffer) > max_object)
+        throw std::runtime_error("unknown native userdata has an invalid payload");
+    auto goo = std::make_unique<ON_UnknownUserData>();
+    goo->m_userdata_uuid = from->m_userdata_uuid;
+    goo->m_application_uuid = from->m_application_uuid;
+    goo->m_userdata_copycount = from->m_userdata_copycount;
+    goo->m_userdata_xform = from->m_userdata_xform;
+    goo->m_unknownclass_uuid = from->m_unknownclass_uuid;
+    goo->m_3dm_version = from->m_3dm_version;
+    goo->m_3dm_opennurbs_version_number = from->m_3dm_opennurbs_version_number;
+    if (from->m_sizeof_buffer > 0) {
+        goo->m_buffer = onmalloc(static_cast<size_t>(from->m_sizeof_buffer));
+        if (!goo->m_buffer) throw std::bad_alloc();
+        std::memcpy(goo->m_buffer, from->m_buffer, static_cast<size_t>(from->m_sizeof_buffer));
+        goo->m_sizeof_buffer = from->m_sizeof_buffer;
+    }
+    return goo;
+}
+
+// MEASURED (opennurbs_archive.cpp ReadObjectUserData -> ON_Object::AttachUserData, which
+// PREPENDS): reading an object reverses the order of its userdata list, and every writer
+// writes the list in order. Put the copy's top-level items back in the source's order (by
+// userdata id). Anything unmatched is left as read; the exact comparison still refuses it.
+void restore_userdata_order(const ON_Object& source, ON_Object& target) {
+    std::vector<ON_UserData*> order;
+    for (const auto* item = source.FirstUserData(); item; item = item->Next()) {
+        auto* match = target.GetUserData(item->m_userdata_uuid);
+        if (!match) return;
+        order.push_back(match);
+    }
+    size_t count = 0;
+    for (const auto* u = target.FirstUserData(); u; u = u->Next()) ++count;
+    if (count != order.size() || count < 2) return;
+    for (auto* u : order) if (!target.DetachUserData(u)) throw std::runtime_error("mirror cannot order userdata");
+    for (auto it = order.rbegin(); it != order.rend(); ++it)
+        if (!target.AttachUserData(*it)) throw std::runtime_error("mirror cannot order userdata");
+}
+
+Bytes write_copy(const ON_Object& object, std::unique_ptr<ON_Object> copy, bool canonical, bool goo_carried) {
     if (!copy) throw std::runtime_error("mirror duplication failed");
     if (auto* brep = dynamic_cast<ON_Brep*>(copy.get())) { (void)brep->IsSolid(); (void)brep->BoundingBox(); }
+    // The copy's userdata in the SOURCE's order; goo replaced by our runtime's clone.
+    std::vector<ON_UserData*> order;
+    std::vector<std::unique_ptr<ON_UnknownUserData>> clones;
     for (const auto* item = object.FirstUserData(); item; item = item->Next()) {
-        if (is_goo(*item)) throw std::runtime_error("unknown native userdata is not mirrored yet");
+        if (is_goo(*item)) {
+            if (!goo_carried) throw std::runtime_error("unknown native userdata is not mirrored yet");
+            clones.push_back(clone_goo(*item));
+            order.push_back(clones.back().get());
+            continue;
+        }
         auto* copied = copy->GetUserData(item->m_userdata_uuid);
         if (!copied) throw std::runtime_error("native userdata cannot be copied for the mirror");
         copied->m_userdata_copycount = item->m_userdata_copycount;
+        order.push_back(copied);
+    }
+    if (!clones.empty()) {
+        std::vector<ON_UserData*> held;
+        for (auto* u = copy->FirstUserData(); u; u = u->Next()) held.push_back(u);
+        for (auto* u : held) {
+            if (!copy->DetachUserData(u)) throw std::runtime_error("mirror cannot replace unknown native userdata");
+            if (std::find(order.begin(), order.end(), u) == order.end()) delete u;   // the copy's own goo
+        }
+        for (auto it = order.rbegin(); it != order.rend(); ++it) {   // AttachUserData prepends
+            if (!copy->AttachUserData(*it)) throw std::runtime_error("mirror cannot attach unknown native userdata");
+            for (auto& clone : clones) if (clone.get() == *it) clone.release();
+        }
     }
     Archive archive(canonical);
     if (!archive.WriteObject(*copy)) throw std::runtime_error("mirror serialization failed or exceeded limit");
@@ -231,7 +302,8 @@ Bytes write_copy(const ON_Object& object, std::unique_ptr<ON_Object> copy, bool 
 
 // Re-create an object in OUR runtime. T::Cast uses our class registry, so success also
 // proves the object did not come from the other openNURBS copy.
-template <class T> std::unique_ptr<T> materialize(const ON_Object& live, const ONX_Model* context = nullptr) {
+template <class T> std::unique_ptr<T> materialize(const ON_Object& live, const ONX_Model* context = nullptr,
+                                                  bool goo_carried = false) {
     if (const auto* annotation = dynamic_cast<const ON_Annotation*>(&live)) {
         if (annotation->HasDimensionStyleOverrides()) {
             if (!context) throw std::runtime_error("annotation overrides require a source model context");
@@ -242,7 +314,7 @@ template <class T> std::unique_ptr<T> materialize(const ON_Object& live, const O
             return std::unique_ptr<T>(typed);
         }
     }
-    const Bytes bytes = serialize(live, false);
+    const Bytes bytes = serialize(live, false, nullptr, goo_carried);
     ON_Read3dmBufferArchive archive(bytes.size(), bytes.data(), false, archive_3dm_version, ON::Version());
     // MEASURED: opennurbs_model_component.cpp Read3dmReferencedComponentIndex
     // replaces a material reference with the default and drops group-array entries
@@ -265,6 +337,7 @@ template <class T> std::unique_ptr<T> materialize(const ON_Object& live, const O
         annotation->SetDimensionStyleIdForExperts(source->DimensionStyleId(), true);
     }
     restore_goo(live, *owned);
+    restore_userdata_order(live, *owned);
     owned.release();
     return std::unique_ptr<T>(typed);
 }
@@ -540,7 +613,7 @@ std::unique_ptr<ON_ModelComponent> copy_render_content(const ON_ModelComponent& 
 // The comparison archive of a carried component.
 Bytes component_archive(const ComponentTable& table, const ON_ModelComponent& component) {
     if (table.type == ON_ModelComponent::Type::RenderContent) return content_archive(render_content(component));
-    if (table.type != ON_ModelComponent::Type::EmbeddedFile) return serialize(component, true);
+    if (table.type != ON_ModelComponent::Type::EmbeddedFile) return serialize(component, true, nullptr, true);
     const auto& file = embedded_file(component);
     Bytes out = serialize(file, true);
     const uint64_t compressed = file.CompressedLength();
@@ -551,7 +624,7 @@ Bytes component_archive(const ComponentTable& table, const ON_ModelComponent& co
 std::unique_ptr<ON_ModelComponent> copy_component(const ComponentTable& table, const ON_ModelComponent& live) {
     if (table.type == ON_ModelComponent::Type::EmbeddedFile) return copy_embedded_file(live);
     if (table.type == ON_ModelComponent::Type::RenderContent) return copy_render_content(live);
-    return materialize<ON_ModelComponent>(live);
+    return materialize<ON_ModelComponent>(live, nullptr, true);
 }
 
 std::vector<const ON_DimStyle*> dimstyles(const ONX_Model& model) {

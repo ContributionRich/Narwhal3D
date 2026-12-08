@@ -248,6 +248,37 @@ class RenderContentTransfer(unittest.TestCase):
         self.assertFalse(target.exists())
 
 
+class InstanceDefinitionUserDataTransfer(unittest.TestCase):
+    # Minimal unavoidable CPython glue: the live document must be a rhino3dm File3dm read
+    # from a version-70 file our runtime writes (rhino3dm cannot create foreign plug-in
+    # userdata), and rhino3dm's own save is the reference. Assertions live in C++; run with
+    # test_reference_transfer.cpp as --library.
+    def test_idef_userdata_transfer(self):
+        import ctypes
+        library = ctypes.PyDLL(ARGS.library)
+        work = Path(tempfile.mkdtemp(dir=WORK))
+        source, native, encoded = work / "idef_goo_v7.3dm", work / "native.3dm", work / "encoded.3dm"
+        write = library.nwm_test_idef_goo_write
+        write.argtypes = [ctypes.c_char_p]
+        write.restype = ctypes.c_int
+        self.assertEqual(write(str(source).encode()), 0, "native fixture file was not written")
+        self.assertEqual(r3.File3dm.ReadArchiveVersion(str(source)), 70)
+        live = r3.File3dm.Read(str(source))
+        self.assertEqual([d.Name for d in live.InstanceDefinitions], ["Public block"])
+        check = library.nwm_test_idef_goo_transfer
+        check.argtypes = [ctypes.py_object, ctypes.c_char_p]
+        check.restype = ctypes.c_int
+        self.assertEqual(check(live, str(native).encode()), 0, "native idef userdata fixture failed; see source line")
+        encoded.write_bytes(base64.b64decode(live.Encode()))
+        files = library.nwm_test_idef_goo_files
+        files.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+        files.restype = ctypes.c_int
+        self.assertEqual(files(str(native).encode(), str(encoded).encode()), 0,
+                         "native save differs from rhino3dm's save; see source line")
+        for path in (native, encoded):
+            self.assertEqual([d.Name for d in r3.File3dm.Read(str(path)).InstanceDefinitions], ["Public block"])
+
+
 class Parity(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(dir=WORK))
@@ -731,7 +762,8 @@ def main():
                   "test_unknown_userdata_provenance_transfer": UnknownUserDataTransfer,
                   "test_embedded_file_transfer": EmbeddedFileTransfer,
                   "test_render_content_transfer": RenderContentTransfer,
-                  "test_uncarried_write_refusal": RenderContentTransfer}
+                  "test_uncarried_write_refusal": RenderContentTransfer,
+                  "test_idef_userdata_transfer": InstanceDefinitionUserDataTransfer}
     component_only = ARGS.case in components
     if not component_only:
         if not ARGS.document_core:
