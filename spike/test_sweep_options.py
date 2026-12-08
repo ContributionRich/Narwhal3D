@@ -237,12 +237,17 @@ class SweepOptionsNativeTests(unittest.TestCase):
 
 
 class SweepCommandOptionsTests(unittest.TestCase):
-    """Verify Sweep1Cmd and Sweep2Cmd option wiring with full sys.modules/pkg isolation."""
+    """Verify Sweep1Cmd and Sweep2Cmd option wiring with full sys.modules/pkg isolation.
+
+    Always runs against isolated stubs (independent of whether ``rhino3dm`` is
+    installed in the host interpreter) and restores BOTH ``sys.modules`` AND
+    ``narwhal3d`` package attributes on exit.
+    """
 
     def _load_solid_commands_isolated(self):
-        """Load narwhal3d.solid_commands with lightweight stubs when rhino3dm is absent,
-        returning (solid_commands, restore_fn) that cleanly restores BOTH sys.modules
-        AND narwhal3d package attributes."""
+        """Load ``narwhal3d.solid_commands`` against deterministic isolated stubs,
+        returning ``(solid_commands, restore_fn)`` that cleanly restores BOTH
+        ``sys.modules`` AND ``narwhal3d`` package attributes."""
         saved_modules = dict(sys.modules)
         pkg = sys.modules.get("narwhal3d")
         saved_pkg_attrs = dict(vars(pkg)) if pkg is not None else None
@@ -261,135 +266,141 @@ class SweepCommandOptionsTests(unittest.TestCase):
                     setattr(pkg, attr, val)
 
         try:
-            if not _HAVE_RHINO3DM:
-                # Minimal stub rhino3dm/bridge/commands so Sweep1Cmd/Sweep2Cmd can be
-                # instantiated and exercised without Blender/rhino3dm on Windows CI.
-                stub_r3 = types.ModuleType("rhino3dm")
-                stub_r3.Brep = type("Brep", (), {"Faces": [1]})
-                sys.modules["rhino3dm"] = stub_r3
+            # Unconditionally install isolated stubs so command-wiring tests behave
+            # identically on Windows (no rhino3dm) and Linux CI (rhino3dm present).
+            stub_r3 = types.ModuleType("rhino3dm")
+            stub_r3.Brep = type("Brep", (), {"Faces": [1]})
+            sys.modules["rhino3dm"] = stub_r3
 
-                def _load_real(subname, rel):
-                    full = f"narwhal3d.{subname}"
-                    spec = importlib.util.spec_from_file_location(full, ROOT / rel)
-                    mod = importlib.util.module_from_spec(spec)
-                    sys.modules[full] = mod
-                    setattr(pkg, subname, mod)
-                    spec.loader.exec_module(mod)
-                    return mod
+            def _load_real(subname, rel):
+                full = f"narwhal3d.{subname}"
+                spec = importlib.util.spec_from_file_location(full, ROOT / rel)
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules[full] = mod
+                setattr(pkg, subname, mod)
+                spec.loader.exec_module(mod)
+                return mod
 
-                opts_mod = _load_real("options", "narwhal3d/options.py")
+            opts_mod = _load_real("options", "narwhal3d/options.py")
 
-                # Minimal Command base matching narwhal3d.commands.Command's option/step flow.
-                stub_cmds = types.ModuleType("narwhal3d.commands")
-                stub_cmds.POINT = "point"
-                stub_cmds.OBJECTS = "objects"
-                stub_cmds.OBJECTS_MULTI = "objects_multi"
-                stub_cmds.NUMBER = "number"
-                stub_cmds.DISTANCE = "distance"
-                stub_cmds.COMMANDS = {}
-                stub_cmds._num = lambda v: f"{v:g}"
-                stub_cmds.HeightAxisMixin = type("HeightAxisMixin", (), {})
+            # Minimal Command base matching narwhal3d.commands.Command's option/step flow.
+            stub_cmds = types.ModuleType("narwhal3d.commands")
+            stub_cmds.POINT = "point"
+            stub_cmds.OBJECTS = "objects"
+            stub_cmds.OBJECTS_MULTI = "objects_multi"
+            stub_cmds.NUMBER = "number"
+            stub_cmds.DISTANCE = "distance"
+            stub_cmds.COMMANDS = {}
+            stub_cmds._num = lambda v: f"{v:g}"
+            stub_cmds.HeightAxisMixin = type("HeightAxisMixin", (), {})
 
-                def _parse_point(text, _cplane=None, last=None):
-                    rel = text.startswith(("r", "R", "@"))
-                    body = text[1:] if rel else text
-                    parts = [float(p.strip()) for p in body.split(",")]
-                    if len(parts) == 2:
-                        parts.append(0.0)
-                    if len(parts) != 3 or not all(math.isfinite(x) for x in parts):
-                        raise ValueError(f"bad point {text!r}")
-                    if rel:
-                        base = last or (0.0, 0.0, 0.0)
-                        return tuple(b + d for b, d in zip(base, parts))
-                    return tuple(parts)
+            def _parse_point(text, _cplane=None, last=None):
+                rel = text.startswith(("r", "R", "@"))
+                body = text[1:] if rel else text
+                parts = [float(p.strip()) for p in body.split(",")]
+                if len(parts) == 2:
+                    parts.append(0.0)
+                if len(parts) != 3 or not all(math.isfinite(x) for x in parts):
+                    raise ValueError(f"bad point {text!r}")
+                if rel:
+                    base = last or (0.0, 0.0, 0.0)
+                    return tuple(b + d for b, d in zip(base, parts))
+                return tuple(parts)
 
-                stub_cmds.parse_point = _parse_point
-                stub_cmds.parse_number = float
+            stub_cmds.parse_point = _parse_point
+            stub_cmds.parse_number = float
 
-                class _BaseCmd:
-                    name = ""
-                    steps = []
-                    options = ()
+            class _BaseCmd:
+                name = ""
+                steps = []
+                options = ()
 
-                    def __init__(self):
-                        self.args = []
-                        self.step_index = 0
-                        self._pending_multi = []
-                        self.pending_option = None
-                        self.opt = {o.name: o.default for o in self.options if o.kind != opts_mod.MODE}
+                def __init__(self):
+                    self.args = []
+                    self.step_index = 0
+                    self._pending_multi = []
+                    self.pending_option = None
+                    self.opt = {o.name: o.default for o in self.options if o.kind != opts_mod.MODE}
 
-                    def _active_cplane(self, _ctx):
-                        return None
+                def _active_cplane(self, _ctx):
+                    return None
 
-                    def _last_point(self):
-                        return None
+                def _last_point(self):
+                    return None
 
-                    def on_mode(self, name, _ctx):
-                        return f"{self.name}: the {name} option is not implemented yet", False
+                def on_mode(self, name, _ctx):
+                    return f"{self.name}: the {name} option is not implemented yet", False
 
-                    def on_option_set(self, _option, _value, _ctx):
-                        return None
+                def on_option_set(self, _option, _value, _ctx):
+                    return None
 
-                    def feed(self, text, ctx):
-                        return self._feed(text, ctx)
+                def feed(self, text, ctx):
+                    return self._feed(text, ctx)
 
-                    def _feed(self, text, ctx):
-                        text = (text or "").strip()
-                        if self.pending_option is not None:
-                            opt = self.pending_option
-                            if not text:
-                                self.pending_option = None
-                                return f"{opt.name} unchanged", False
-                            val, err = opts_mod.coerce(opt, text)
-                            if err:
-                                return err, False
-                            self.opt[opt.name] = val
+                def _feed(self, text, ctx):
+                    text = (text or "").strip()
+                    if self.pending_option is not None:
+                        opt = self.pending_option
+                        if not text:
                             self.pending_option = None
-                            hook = self.on_option_set(opt, val, ctx)
-                            return hook if hook is not None else (f"{opt.name}={val}", False)
-                        m = opts_mod.match(text, self.options, self.opt)
-                        if m.status == opts_mod.BRANCH:
-                            return self.on_mode(m.option.name, ctx)
-                        if m.status == opts_mod.SET:
-                            self.opt[m.option.name] = m.value
-                            hook = self.on_option_set(m.option, m.value, ctx)
-                            return hook if hook is not None else (f"{m.option.name}={m.value}", False)
-                        if m.status == opts_mod.NEEDS_VALUE:
-                            self.pending_option = m.option
-                            return f"{m.option.name}:", False
-                        if m.status in (opts_mod.INVALID, opts_mod.AMBIGUOUS):
-                            return m.message, False
-                        kind = self.steps[self.step_index][1]
-                        if kind == stub_cmds.OBJECTS:
-                            return self._feed_objects_step(text, ctx)
-                        if kind == stub_cmds.OBJECTS_MULTI:
-                            return self._feed_objects_multi_step(text, ctx)
-                        return None, False
+                            return f"{opt.name} unchanged", False
+                        val, err = opts_mod.coerce(opt, text)
+                        if err:
+                            return err, False
+                        self.opt[opt.name] = val
+                        self.pending_option = None
+                        hook = self.on_option_set(opt, val, ctx)
+                        return hook if hook is not None else (f"{opt.name}={val}", False)
+                    m = opts_mod.match(text, self.options, self.opt)
+                    if m.status == opts_mod.BRANCH:
+                        return self.on_mode(m.option.name, ctx)
+                    if m.status == opts_mod.SET:
+                        self.opt[m.option.name] = m.value
+                        hook = self.on_option_set(m.option, m.value, ctx)
+                        return hook if hook is not None else (f"{m.option.name}={m.value}", False)
+                    if m.status == opts_mod.NEEDS_VALUE:
+                        self.pending_option = m.option
+                        return f"{m.option.name}:", False
+                    if m.status in (opts_mod.INVALID, opts_mod.AMBIGUOUS):
+                        return m.message, False
+                    kind = self.steps[self.step_index][1]
+                    if kind == stub_cmds.OBJECTS:
+                        return self._feed_objects_step(text, ctx)
+                    if kind == stub_cmds.OBJECTS_MULTI:
+                        return self._feed_objects_multi_step(text, ctx)
+                    return None, False
 
-                stub_cmds.Command = _BaseCmd
-                sys.modules["narwhal3d.commands"] = stub_cmds
-                setattr(pkg, "commands", stub_cmds)
+            stub_cmds.Command = _BaseCmd
+            sys.modules["narwhal3d.commands"] = stub_cmds
+            setattr(pkg, "commands", stub_cmds)
 
-                for stub_name in ("bridge", "kernel", "curve_inputs", "cplane", "solid_previews", "state"):
-                    m = types.ModuleType(f"narwhal3d.{stub_name}")
-                    if stub_name == "curve_inputs":
-                        m.CurveInputError = type("CurveInputError", (Exception,), {})
-                        m.PickSequence = type("PickSequence", (), {"__init__": lambda self: setattr(self, "picks", []) or setattr(self, "error", None) or setattr(self, "stamp", None)})
-                        m.WholeCurvePick = type("WholeCurvePick", (), {})
-                        m.resolve = lambda ctx, ref: ctx.curves[ref]
-                    elif stub_name == "kernel":
-                        m.honesty_problem = lambda _out: None
-                        m.representation_of = lambda _out: "exact"
-                        m.MESH_DERIVED = "mesh"
-                    elif stub_name == "state":
-                        m.app_state = types.SimpleNamespace(doc_path=None, active_command=None)
-                    sys.modules[f"narwhal3d.{stub_name}"] = m
-                    setattr(pkg, stub_name, m)
+            for stub_name in ("bridge", "kernel", "curve_inputs", "cplane", "solid_previews", "state"):
+                m = types.ModuleType(f"narwhal3d.{stub_name}")
+                if stub_name == "curve_inputs":
+                    m.CurveInputError = type("CurveInputError", (Exception,), {})
+                    m.PickSequence = type(
+                        "PickSequence",
+                        (),
+                        {
+                            "__init__": lambda self: (
+                                setattr(self, "picks", [])
+                                or setattr(self, "error", None)
+                                or setattr(self, "stamp", None)
+                            )
+                        },
+                    )
+                    m.WholeCurvePick = type("WholeCurvePick", (), {})
+                    m.resolve = lambda ctx, ref: ctx.curves[ref]
+                elif stub_name == "kernel":
+                    m.honesty_problem = lambda _out: None
+                    m.representation_of = lambda _out: "exact"
+                    m.MESH_DERIVED = "mesh"
+                elif stub_name == "state":
+                    m.app_state = types.SimpleNamespace(doc_path=None, active_command=None)
+                sys.modules[f"narwhal3d.{stub_name}"] = m
+                setattr(pkg, stub_name, m)
 
-                sc = _load_real("solid_commands", "narwhal3d/solid_commands.py")
-                return sc, restore
-
-            from narwhal3d import solid_commands as sc
+            sc = _load_real("solid_commands", "narwhal3d/solid_commands.py")
             return sc, restore
         except Exception:
             restore()
@@ -454,10 +465,13 @@ class SweepCommandOptionsTests(unittest.TestCase):
             self.assertFalse(cmd1._awaiting_point)
 
             cmd1b = sc.Sweep1Cmd()
+            self.assertTrue(cmd1b.mouse_selection_active())
             msg, _ = cmd1b.feed("Point", ctx)
             self.assertIn("Pick sweep apex point", msg)
+            self.assertFalse(cmd1b.mouse_selection_active())
             msg, _ = cmd1b.feed("0,0,5", ctx)
             self.assertEqual(cmd1b._start_point, (0.0, 0.0, 5.0))
+            self.assertTrue(cmd1b.mouse_selection_active())
             msg, done = cmd1b.feed("ClosedSweep=Yes", ctx)
             self.assertFalse(done)
             self.assertIn("ClosedSweep", msg)
@@ -547,6 +561,55 @@ class SweepCommandOptionsTests(unittest.TestCase):
             )
         finally:
             restore()
+
+
+@unittest.skipUnless(_HAVE_RHINO3DM, "requires rhino3dm for live geometry checks")
+class SweepLiveGeometryTests(unittest.TestCase):
+    """Live rhino3dm geometry checks for Sweep1/Sweep2 options (runs on Linux CI)."""
+
+    def test_sweep1_closed_point_blending_and_refit_live(self):
+        from narwhal3d import bridge, sweep
+
+        rail_line = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(0, 0, 10)).ToNurbsCurve()
+        circ = r3.Circle(r3.Point3d(0, 0, 0), 2.0).ToNurbsCurve()
+
+        # ClosedSweep on open rail refused; on closed rail succeeds with zero seam gap.
+        with self.assertRaisesRegex(ValueError, "ClosedSweep"):
+            sweep.sweep1(rail_line, circ, closed=True)
+        rail_closed = r3.Circle(r3.Point3d(0, 0, 0), 6.0).ToNurbsCurve()
+        sec_closed = r3.Circle(r3.Point3d(6, 0, 0), 1.0).ToNurbsCurve()
+        csecs = sweep.sweep1_sections(rail_closed, sec_closed, style="Freeform", closed=True)
+        seam = math.dist(
+            (csecs[0].PointAtStart.X, csecs[0].PointAtStart.Y, csecs[0].PointAtStart.Z),
+            (csecs[-1].PointAtStart.X, csecs[-1].PointAtStart.Y, csecs[-1].PointAtStart.Z),
+        )
+        self.assertLess(seam, 1e-6)
+        cbrep = sweep.sweep1(rail_closed, sec_closed, style="Freeform", closed=True)
+        self.assertIsNotNone(cbrep)
+        self.assertTrue(cbrep.IsValid)
+
+        # Point taper with ShapeBlending=Local vs Global produces distinct interior radii.
+        secs_local = sweep.sweep1_sections(
+            rail_line, circ, stations=9, start_point=(0, 0, 0), shape_blending="Local"
+        )
+        secs_global = sweep.sweep1_sections(
+            rail_line, circ, stations=9, start_point=(0, 0, 0), shape_blending="Global"
+        )
+        bb_l = secs_local[2].GetBoundingBox()
+        bb_g = secs_global[2].GetBoundingBox()
+        self.assertNotAlmostEqual(bb_l.Max.X - bb_l.Min.X, bb_g.Max.X - bb_g.Min.X, places=2)
+
+        # RefitRail fits a curved rail within tolerance and produces a valid Brep.
+        curved = r3.NurbsCurve.CreateControlPointCurve(
+            [r3.Point3d(0, 0, 0), r3.Point3d(0, 0, 5), r3.Point3d(5, 0, 10), r3.Point3d(10, 0, 10)],
+            3,
+        )
+        fitted = bridge.refit_rail_curve(curved, 0.05)
+        self.assertIsNotNone(fitted)
+        self.assertTrue(fitted.IsValid)
+        s1_refit = sweep.sweep1(curved, circ, refit_tolerance=0.05)
+        self.assertIsNotNone(s1_refit)
+        self.assertTrue(s1_refit.IsValid)
 
 
 if __name__ == "__main__":

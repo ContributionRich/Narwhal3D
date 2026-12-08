@@ -1578,7 +1578,8 @@ class Sweep1Cmd(_SweepCmd):
         return True
 
     def mouse_selection_active(self):
-        return (not self._legacy_component_mode and self.step_index < 2
+        return (not self._legacy_component_mode and not self._awaiting_point
+                and self.step_index < 2
                 and getattr(self, 'pending_option', None) is None)
 
     def begin_mouse_pick(self, ctx, pick, context_probe):
