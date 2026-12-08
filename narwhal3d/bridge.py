@@ -3199,45 +3199,81 @@ _LOFT_SKIN_STYLES = {"normal": "Chord", "smooth": "Chord", "tight": "SqrtChrd",
 LOFT_STYLES = ("Normal", "Loose", "Tight", "Straight", "Uniform")
 
 
-def loft_brep(sections, style="Straight", closed=False, align=True):
-    """Loft a Brep through N section curves.
+def loft_brep(sections, style="Straight", closed=False, align=True, *,
+              start_point=None, end_point=None):
+    """Loft a Brep through N section curves, optionally closed or tapered to points.
 
     Styles (the command behavior and the reference API's `LoftType`):
     * **Straight** -- a ruled (piecewise-linear in V) surface through all sections.
-      Two sections use `CreateRuledSurface` (exact); N>2 build a degree-1-in-V net.
+      Two open curve sections use `CreateRuledSurface` (exact); N>2, closed, or
+      point-tapered lofts build a degree-1-in-V net.
     * **Loose** -- "the surface control points are created at the same locations as
       the control points of the original": the sections' control nets ARE the
-      surface's V control rows (degree min(k-1, 3) in V, uniform knots).
+      surface's V control rows (degree min(k-1, 3) in V, uniform knots, periodic
+      in V when `closed=True`).
     * **Normal / Tight / Uniform** -- a smooth degree-3 skin that passes through every
-      section, with chord-length, square-root-chord or uniform V parameters.
+      section, with chord-length, square-root-chord or uniform V parameters (and
+      periodic cubic V-skinning with seam at section 0 when `closed=True`).
     * **Developable** is obsolete in the reference API and is refused by name.
 
-    `align` reverses sections that run against their neighbour and, for closed
-    sections, also matches their winding and moves each seam to the point nearest the
-    previous seam (the reference "Automatic" alignment). MEASURED: without it one
-    reversed section folds the surface through itself, and the fold cannot be edited.
+    `closed=True` (`OURS:`) requires at least 3 section curves, closes back to the
+    first section (seam at section 0 with a smooth periodic C2 seam for
+    `Normal`/`Tight`/`Uniform`, a periodic C2 seam for `Loose`, and a C0 corner
+    back to section 0 for `Straight`), and cannot be combined with
+    `start_point`/`end_point`.
 
-    N sections of DIFFERENT degree/knots are first made compatible (reparametrize
-    to [0,1], degree-elevate to the max, merge knot vectors). The result is EXACT (no
-    sampling): a `Loose` loft of two identical circles reproduces their control points
-    bit-for-bit, and every other style passes through each section.
+    `start_point` / `end_point` (`OURS:`) collapse the start and/or end V row to
+    an exact apex pole (singular trim / degenerate edge in OCCT), requiring at
+    least 1 curve section (all-point lofts are refused).
 
-    Raises ValueError for <2 sections, a closed loft, or a non-buildable style.
+    Raises ValueError for invalid options, mixed open/closed curves, fewer than
+    2 sections for ordinary open lofts, fewer than 3 curve sections for
+    `closed=True`, fewer than 1 curve section for point-tapered lofts, or a
+    non-buildable style.
     """
-    st = style.lower()
+    st = (style or "").lower()
     if st not in ("straight", "loose") and st not in _LOFT_SKIN_STYLES:
         raise ValueError(
             f"loft style '{style}' not implemented; buildable styles are "
             f"{', '.join(LOFT_STYLES)} (Smooth is accepted as Normal)")
-    if closed:
-        raise ValueError("closed loft not implemented")
-    if len(sections) < 2:
-        raise ValueError(f"loft needs at least 2 sections (got {len(sections)})")
-    if align:
-        sections = align_loft_sections(sections)
 
-    if st == "straight" and len(sections) == 2:
-        rs = r3.NurbsSurface.CreateRuledSurface(sections[0], sections[1])
+    curves = list(sections)
+    for idx, c in enumerate(curves):
+        if c is None or not isinstance(c, r3.Curve) or not getattr(c, "IsValid", False):
+            raise ValueError(f"loft section {idx + 1} is not a valid curve")
+        dom = c.Domain
+        if not (math.isfinite(dom.T0) and math.isfinite(dom.T1) and dom.T1 > dom.T0):
+            raise ValueError(f"loft section {idx + 1} has an invalid domain")
+        nc = c.ToNurbsCurve() if hasattr(c, "ToNurbsCurve") else None
+        if nc is not None and getattr(nc, "Points", None) is not None and len(list(nc.Points)) >= 2:
+            cpts = []
+            for cp in nc.Points:
+                w = getattr(cp, "W", 1.0) or 1.0
+                cpts.append((cp.X / w, cp.Y / w, cp.Z / w))
+            collapsed = max(math.dist(cpts[0], p) for p in cpts[1:]) <= 1e-12
+        else:
+            pts = _samples(c, 17)
+            collapsed = max(math.dist(pts[0], p) for p in pts[1:]) <= 1e-12
+        if collapsed:
+            raise ValueError(f"loft section {idx + 1} is degenerate (zero length)")
+
+    native = _native_loft()
+    plan = native.plan_loft(
+        st,
+        bool(closed),
+        start_point,
+        end_point,
+        [bool(c.IsClosed) for c in curves],
+    )
+
+    if align and len(curves) > 1:
+        curves = align_loft_sections(curves)
+
+    sp = native._coerce_point(start_point, "start") if start_point is not None else None
+    ep = native._coerce_point(end_point, "end") if end_point is not None else None
+
+    if st == "straight" and not closed and sp is None and ep is None and len(curves) == 2:
+        rs = r3.NurbsSurface.CreateRuledSurface(curves[0], curves[1])
         if rs is None:
             raise ValueError("CreateRuledSurface failed for the given sections")
         brep = r3.Brep.CreateFromSurface(rs)
@@ -3246,22 +3282,43 @@ def loft_brep(sections, style="Straight", closed=False, align=True):
         record_exact_recipe(brep)
         return brep
 
-    nurbs = _loft_compatible_sections(sections)
+    nurbs = _loft_compatible_sections(curves)
     if st in _LOFT_SKIN_STYLES:
         # INTERPOLATE across the sections, so the surface passes through every one
         # AND is smooth (degree 3) in V; see `_skin_surface_from_sections`.
-        surf = _skin_surface_from_sections(nurbs, 3, _LOFT_SKIN_STYLES[st])
+        surf = _skin_surface_from_sections(
+            nurbs,
+            plan.degree_v,
+            _LOFT_SKIN_STYLES[st],
+            closed=bool(closed),
+            row_tags=plan.row_tags,
+            start_point=sp,
+            end_point=ep,
+        )
     else:
-        degree_v = 1 if st == "straight" else min(len(nurbs) - 1, 3)
-        surf = _loft_surface_from_net(nurbs, degree_v)
+        surf = _loft_surface_from_net(
+            nurbs,
+            plan.degree_v,
+            row_tags=plan.row_tags,
+            knots_v=plan.knots_v,
+            start_point=sp,
+            end_point=ep,
+        )
+    if not surf.IsValid:
+        raise ValueError("loft produced an invalid NURBS surface")
     brep = r3.Brep.CreateFromSurface(surf)
-    if brep is None:
+    if brep is None or not brep.IsValid:
         raise ValueError("Brep.CreateFromSurface failed on the lofted net")
     # every loft style is already an EXACT NURBS construction (ruled, control-point
     # net, interpolating skin), so its recipe is the RESULT's own faces -- an OCCT master
     # built from them bit-for-bit. OCCT's ThruSections approximates a skin, so
     # rebuilding through it would silently change the surface.
-    record_exact_recipe(brep)
+    ok = record_exact_recipe(brep)
+    occt = _occt()
+    if (closed or sp is not None or ep is not None) and occt is not None and occt.available():
+        master = _kernel().master_of(brep)
+        if not ok or master is None or not occt.is_valid(master):
+            raise ValueError(f"loft exact recipe failed: {last_occt_decline() or 'OCCT declined'}")
     return brep
 
 
@@ -3456,10 +3513,14 @@ def _clamped_uniform_knots(n, degree):
     return knots
 
 
-def _loft_surface_from_net(nurbs, degree_v):
-    """Build a NurbsSurface whose V control rows are the (compatible) sections."""
-    k = len(nurbs)
-    degree_v = max(1, min(degree_v, k - 1))
+def _loft_surface_from_net(nurbs, degree_v, *, row_tags=None, knots_v=None,
+                           start_point=None, end_point=None):
+    """Build a NurbsSurface whose V control rows follow `row_tags` (default 0..k-1)."""
+    tags = tuple(range(len(nurbs))) if row_tags is None else tuple(row_tags)
+    k = len(tags)
+    if knots_v is None:
+        degree_v = max(1, min(degree_v, k - 1))
+        knots_v = _clamped_uniform_knots(k, degree_v)
     cv_u = len(list(nurbs[0].Points))
     degree_u = nurbs[0].Degree
     rational = any(bool(nc.IsRational) for nc in nurbs)
@@ -3467,15 +3528,22 @@ def _loft_surface_from_net(nurbs, degree_v):
     u_knots = list(nurbs[0].Knots.ToList())
     for i, val in enumerate(u_knots):
         surf.KnotsU[i] = val
-    v_knots = _clamped_uniform_knots(k, degree_v)
-    for j, val in enumerate(v_knots):
-        surf.KnotsV[j] = val
-    for j, nc in enumerate(nurbs):
-        pts = list(nc.Points)
-        for i in range(cv_u):
-            cp = pts[i]                       # NurbsCurve Point4d: X/Y/Z already WEIGHTED
-            w = getattr(cp, "W", 1.0) or 1.0
-            surf.Points[i, j] = r3.Point4d(cp.X, cp.Y, cp.Z, w)
+    for j, val in enumerate(knots_v):
+        surf.KnotsV[j] = float(val)
+    curve_pts = [list(nc.Points) for nc in nurbs]
+    for j, tag in enumerate(tags):
+        if tag >= 0:
+            pts = curve_pts[tag]
+            for i in range(cv_u):
+                cp = pts[i]                       # NurbsCurve Point4d: X/Y/Z already WEIGHTED
+                w = getattr(cp, "W", 1.0) or 1.0
+                surf.Points[i, j] = r3.Point4d(cp.X, cp.Y, cp.Z, w)
+        else:
+            px, py, pz = start_point if tag == -1 else end_point
+            ref_pts = curve_pts[0] if tag == -1 else curve_pts[-1]
+            for i in range(cv_u):
+                w = getattr(ref_pts[i], "W", 1.0) or 1.0
+                surf.Points[i, j] = r3.Point4d(px * w, py * w, pz * w, w)
     return surf
 
 
@@ -3487,7 +3555,26 @@ def _interpolate():
     return interpolate
 
 
-def _skin_surface_from_sections(nurbs, degree_v=3, style=None):
+def _native_loft():
+    try:
+        from . import native_loft
+    except ImportError:  # support direct-file loading outside the package
+        import importlib.util
+        from pathlib import Path
+        import sys
+        _name = "narwhal3d.native_loft"
+        native_loft = sys.modules.get(_name)
+        if native_loft is None:
+            _spec = importlib.util.spec_from_file_location(
+                _name, Path(__file__).with_name("native_loft.py"))
+            native_loft = importlib.util.module_from_spec(_spec)
+            sys.modules[_name] = native_loft
+            _spec.loader.exec_module(native_loft)
+    return native_loft
+
+
+def _skin_surface_from_sections(nurbs, degree_v=3, style=None, *, closed=False,
+                                row_tags=None, start_point=None, end_point=None):
     """A SMOOTH surface that PASSES THROUGH every section.
 
     The difference from:func:`_loft_surface_from_net` is the whole point: that one puts
@@ -3511,14 +3598,13 @@ def _skin_surface_from_sections(nurbs, degree_v=3, style=None):
     name rather than averaged into a shape nobody asked for.
     """
     interp = _interpolate()
-    k = len(nurbs)
     cv_u = len(list(nurbs[0].Points))
     degree_u = nurbs[0].Degree
     rational = any(bool(nc.IsRational) for nc in nurbs)
 
-    rows = []          # rows[j][i] = euclidean control point i of section j
+    curve_rows = []          # curve_rows[j][i] = euclidean control point i of curve j
     weights = None
-    for j, nc in enumerate(nurbs):
+    for nc in nurbs:
         pts = list(nc.Points)
         euclid, ws = [], []
         for i in range(cv_u):
@@ -3533,25 +3619,40 @@ def _skin_surface_from_sections(nurbs, degree_v=3, style=None):
                 "skinned loft: the sections have different control-point WEIGHTS, so a "
                 "single rational surface cannot pass through all of them; this is not "
                 "implemented (a sweep's sections always share weights)")
-        rows.append(euclid)
+        curve_rows.append(euclid)
 
-    net, v_knots_full, degree_v = interp.skin_control_net(
-        rows, degree_v, style or interp.DEFAULT_KNOT_STYLE)
+    if closed:
+        net, v_knots_full, degree_v = _native_loft().closed_skin_control_net(
+            curve_rows, style or interp.DEFAULT_KNOT_STYLE)
+        cv_v = len(curve_rows) + 3
+    else:
+        tags = tuple(range(len(curve_rows))) if row_tags is None else tuple(row_tags)
+        rows = []
+        for tag in tags:
+            if tag >= 0:
+                rows.append(curve_rows[tag])
+            elif tag == -1:
+                rows.append([tuple(start_point)] * cv_u)
+            else:
+                rows.append([tuple(end_point)] * cv_u)
+        net, v_knots_full, degree_v = interp.skin_control_net(
+            rows, degree_v, style or interp.DEFAULT_KNOT_STYLE)
+        cv_v = len(rows)
 
-    surf = r3.NurbsSurface.Create(3, rational, degree_u + 1, degree_v + 1, cv_u, k)
+    surf = r3.NurbsSurface.Create(3, rational, degree_u + 1, degree_v + 1, cv_u, cv_v)
     for i, val in enumerate(list(nurbs[0].Knots.ToList())):
         surf.KnotsU[i] = val
-    # rhino3dm's knot array omits the first and last of the full clamped vector
+    # rhino3dm's knot array omits the first and last of the full vector
     interior = v_knots_full[1:-1]
     if len(interior) != len(surf.KnotsV):
         raise ValueError(
             f"skinned loft: built {len(interior)} V knots but rhino3dm wants "
-            f"{len(surf.KnotsV)} for {k} rows at degree {degree_v}")
+            f"{len(surf.KnotsV)} for {cv_v} rows at degree {degree_v}")
     for j, val in enumerate(interior):
         surf.KnotsV[j] = float(val)
     for i in range(cv_u):
         w = weights[i]
-        for j in range(k):
+        for j in range(cv_v):
             ex, ey, ez = net[i][j]
             surf.Points[i, j] = r3.Point4d(ex * w, ey * w, ez * w, w)
     return surf
@@ -6169,9 +6270,11 @@ def record_exact_recipe(geom, tolerance=1e-6):
     except Exception as e:  # noqa: BLE001
         _decline(f"{type(e).__name__}: {e}")
         return False
+    if not k.record_recipe(geom, {"kind": "brep_data", "data": data, "tolerance": tolerance}):
+        _decline("record_recipe refused")
+        return False
     _decline(None)
     k.register_master(geom, shape)
-    k.record_recipe(geom, {"kind": "brep_data", "data": data, "tolerance": tolerance})
     geom.SetUserString(k.DOCUMENT_FORM_KEY, "exact")
     return True
 
