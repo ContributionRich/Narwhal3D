@@ -345,28 +345,6 @@ def axis_edge_on(axis, view_dir, angle_deg=AXIS_HIDE_ANGLE_DEG):
     return abs(_dot(a, v)) <= math.sin(math.radians(float(angle_deg)))
 
 
-def bbox_center(plane, points):
-    """The **CPlane-oriented** bounding-box centre of `points` (world), in world.
-
-    This is `gumball.htm` to the letter: "The Gumball origin will be at the CPlane
-    oriented bounding box center of the object." Measuring the box in world axes
-    and then using its centre is a *different point* whenever the CPlane is not
-    world XY, which is exactly the Front/Right case the project keeps being bitten
-    by -- so the extents are taken in plane coordinates and the centre converted
-    back.
-
-    Returns None for an empty selection (there is no gumball to place).
-    """
-    pts = list(points or [])
-    if not pts:
-        return None
-    local = [plane.from_world(p) for p in pts]
-    lo = [min(c[i] for c in local) for i in range(3)]
-    hi = [max(c[i] for c in local) for i in range(3)]
-    mid = [(lo[i] + hi[i]) / 2.0 for i in range(3)]
-    return plane.to_world(mid[0], mid[1], mid[2])
-
-
 # ---------------------------------------------------------------------------
 # the widget's drawable geometry
 # ---------------------------------------------------------------------------
@@ -919,7 +897,7 @@ def numeric_not_available_message(mode):
 #       object types and multi-selection refuse explicitly with no silent fallback.
 #
 # Note the second sentence of CPlane and World: the alignment decides the frame
-# the BOUNDING BOX is measured in as well as the axis directions. `bbox_center`
+# the BOUNDING BOX is measured in as well as the axis directions. `ui._oriented_gumball_center`
 # already takes a frame, so returning the frame here is enough to get both.
 # ---------------------------------------------------------------------------
 
@@ -983,7 +961,7 @@ def build(origin, plane, size, view_dir=None, proportions=None,
           plane_angle_deg=PLANE_VISIBILITY_ANGLE_DEG, extrude=False):
     """Every handle of the widget, in world coordinates.
 
-    `origin` is the widget centre (see :func:`bbox_center`), `plane` the active
+    `origin` is the widget centre (see `ui._oriented_gumball_center`), `plane` the active
     CPlane, `size` the widget length in WORLD units (the caller converts
     :data:`DEFAULT_SIZE_PX` at the pane's zoom).
 

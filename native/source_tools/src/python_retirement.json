@@ -497,23 +497,49 @@
         "_segments_cross",
         "_bbox_overlap",
         "_seg_bbox",
-        "_near_on_screen",
         "segments_screen_distance"
       ],
-      "bytes": 10159,
+      "bytes": 9002,
       "native_adapter": "narwhal3d/native_selection.py",
-      "native_replacement": "native/selection_core/src/lib.rs",
-      "status": "twin",
-      "reachable": "libnarwhal_selection_core is optional (narwhal3d.sh exports it only when built); stale ABI, missing optional exports, malformed input or any exception run Python",
+      "native_replacement": "native/selection_core/src/lib.rs narwhal_dynamic_perp_tan_snaps_f64 and narwhal_intersection_snaps_f64",
+      "status": "retired",
+      "reachable": "none: libnarwhal_selection_core is required (launcher startup check runs real queries; every adapter query raises SelectionCoreUnavailable by name when the library is missing, foreign, wrong-ABI or lacks a required export); a declined native Int/Perp/Tan offers no such snap and a malformed row raises SelectionCoreFault",
       "evidence": {
         "tests": [
-          "spike/test_native_selection.py",
           "spike/test_osnap_native_parity.py",
+          "spike/test_native_selection.py",
+          "native/selection_core/tests/data/osnap_python_capture.json",
           "native/selection_core/tests/selection26_static.rs"
+        ],
+        "mutants": [
+          "native/selection_core/src/lib.rs Perp foot scaled by 1.000001: frozen Python-pipeline candidate check in spike/test_osnap_native_parity.py RED",
+          "narwhal3d/osnap.py best_on_screen refusal re-raise removed: missing-library fused-route refusal check RED",
+          "narwhal3d/native_selection.py narwhal_dynamic_perp_tan_snaps_f64 dropped from required exports: stale-library refusal check in spike/test_native_selection.py RED"
+        ]
+      },
+      "issue": 330,
+      "note": "Python Perp/Tan/Int candidates (3 fixture bases, Int-only and a 408-row scene) were frozen before deletion and equal the native rows bit-exactly. _near_on_screen stays as osnap-near-scalar."
+    },
+    {
+      "id": "osnap-near-scalar",
+      "python_file": "narwhal3d/osnap.py",
+      "symbols": [
+        "_near_on_screen"
+      ],
+      "bytes": 1157,
+      "native_adapter": "narwhal3d/native_selection.py",
+      "native_replacement": "native/selection_core/src/lib.rs narwhal_nearest_projected_polylines_f64",
+      "status": "twin",
+      "reachable": "not by library absence (that refuses by name); by API design when a caller passes no project_near_batch, and when the native Near batch returns malformed rows",
+      "evidence": {
+        "tests": [
+          "spike/test_osnap_native_parity.py",
+          "spike/test_native_selection.py"
         ],
         "mutants": []
       },
-      "issue": 330
+      "issue": 330,
+      "note": "Split from osnap-intersection-perp-tan on 2026-12-08 when the selection core became required."
     },
     {
       "id": "rect-selection-projection",
@@ -523,19 +549,24 @@
         "_indexed_selection_segment_numbers",
         "_screen_segment_crosses_rect",
         "_project_many_2d",
-        "_object_screen_bboxes"
+        "_object_screen_bboxes",
+        "_projected_selection_segments",
+        "_native_selection_screen_boxes"
       ],
-      "bytes": 6184,
+      "bytes": 9590,
       "native_adapter": "narwhal3d/native_selection.py",
-      "native_replacement": "native/selection_core/src/lib.rs",
-      "status": "twin",
-      "reachable": "optional selection library; older ABI-1 libraries lacking the rect-query exports decline by design",
+      "native_replacement": "native/selection_core/src/lib.rs narwhal_world_rect_hit_mask_f64 and narwhal_projected_segments_rect_query_f32",
+      "status": "retired",
+      "reachable": "none: libnarwhal_selection_core is required (launcher startup check runs real queries; every adapter query raises SelectionCoreUnavailable by name when the library is missing, foreign, wrong-ABI or lacks a required export); a declined rectangle query selects nothing and an invalid native index raises SelectionCoreFault",
       "evidence": {
         "tests": [
           "spike/test_native_selection.py",
           "native/selection_core/tests/selection26_static.rs"
         ],
-        "mutants": []
+        "mutants": [
+          "narwhal3d/ui.py _native_selection_rect_names invalid-index fault replaced by skipping: 'descending compact indices are a named native fault' RED",
+          "narwhal3d/ui.py _object_rectangle_hits declined mask treated as a hit: 'a declined compact mask selects nothing' RED"
+        ]
       },
       "issue": 384
     },
@@ -543,18 +574,22 @@
       "id": "rect-selection-in-rect",
       "python_file": "narwhal3d/select.py",
       "symbols": [
-        "in_rect"
+        "in_rect",
+        "rect_contains",
+        "rect_overlaps"
       ],
-      "bytes": 520,
+      "bytes": 1211,
       "native_adapter": "narwhal3d/native_selection.py",
       "native_replacement": "native/selection_core/src/lib.rs",
-      "status": "twin",
-      "reachable": "optional selection library (world_rect_hit_indices decline)",
+      "status": "retired",
+      "reachable": "none: libnarwhal_selection_core is required (launcher startup check runs real queries; every adapter query raises SelectionCoreUnavailable by name when the library is missing, foreign, wrong-ABI or lacks a required export) (rect_contains/rect_overlaps were only in_rect's helpers)",
       "evidence": {
         "tests": [
           "spike/test_native_selection.py"
         ],
-        "mutants": []
+        "mutants": [
+          "narwhal3d/ui.py _object_rectangle_hits declined mask treated as a hit: 'a declined compact mask selects nothing' RED"
+        ]
       },
       "issue": 384
     },
@@ -567,16 +602,16 @@
       "bytes": 1891,
       "native_adapter": "narwhal3d/native_selection.py",
       "native_replacement": "native/selection_core/src/lib.rs",
-      "status": "twin",
-      "reachable": "optional selection library (nearest_projected_polylines decline)",
+      "status": "retired",
+      "reachable": "none: libnarwhal_selection_core is required (launcher startup check runs real queries; every adapter query raises SelectionCoreUnavailable by name when the library is missing, foreign, wrong-ABI or lacks a required export); a declined nearest-polyline batch measures no candidates",
       "evidence": {
         "tests": [
           "spike/test_pick_candidates.py",
           "spike/test_pick_click_local.py"
         ],
         "mutants": [
-          "spike/test_pick_candidates.py --mutations",
-          "spike/test_pick_click_local.py --mutations"
+          "narwhal3d/pick_candidates.py declined batch measured as zero-distance hits: test_declined_or_missing_core_never_measures_curves_in_python RED (spike/test_pick_candidates.py --mutations)",
+          "narwhal3d/pick_candidates.py clipped=False: test_perspective_hit_has_correct_world_depth RED on the independent front-first depth order (spike/test_pick_click_local.py --mutations)"
         ]
       },
       "issue": 316
@@ -590,14 +625,16 @@
       "bytes": 936,
       "native_adapter": "narwhal3d/native_selection.py",
       "native_replacement": "native/selection_core/src/lib.rs",
-      "status": "twin",
-      "reachable": "optional selection library (oriented_bbox_center decline)",
+      "status": "retired",
+      "reachable": "none: libnarwhal_selection_core is required (launcher startup check runs real queries; every adapter query raises SelectionCoreUnavailable by name when the library is missing, foreign, wrong-ABI or lacks a required export); ui._oriented_gumball_center returns None (no oriented frame) when the query declines",
       "evidence": {
         "tests": [
           "spike/test_native_selection.py",
           "spike/test_gumball_align_object.py"
         ],
-        "mutants": []
+        "mutants": [
+          "narwhal3d/ui.py _oriented_gumball_center declined query returns a fabricated origin: 'a declined native Gumball centre places no Gumball' RED"
+        ]
       },
       "issue": 380
     },
@@ -615,17 +652,22 @@
       "bytes": 2900,
       "native_adapter": "narwhal3d/native_selection.py",
       "native_replacement": "native/selection_core/src/lib.rs",
-      "status": "twin",
-      "reachable": "optional selection library; each function keeps an inline scalar Python loop after a native decline",
+      "status": "retired",
+      "reachable": "none: libnarwhal_selection_core is required (launcher startup check runs real queries; every adapter query raises SelectionCoreUnavailable by name when the library is missing, foreign, wrong-ABI or lacks a required export); each host function treats a declined query as no hit and an invalid native row as SelectionCoreFault",
       "evidence": {
         "tests": [
           "spike/test_native_selection.py",
           "native/selection_core/tests/selection26_static.rs"
         ],
-        "mutants": []
+        "mutants": [
+          "narwhal3d/ui.py pick_point_object invalid index returns None instead of SelectionCoreFault: malformed point-object index checks RED",
+          "narwhal3d/ui.py _hover_curve_object malformed row returns None: 'a malformed screen-polyline result is a named fault' RED",
+          "narwhal3d/ui.py _control_points_in_rect invalid indices filtered: 'malformed native grip pick and rectangle indices are named faults' RED"
+        ]
       },
       "issue": 383,
-      "note": "Inline fallbacks (~2.9 KB in total) inside these functions; the functions themselves remain as host glue. Hover/curve/sample picks are tracked with #385."
+      "note": "Inline retirement: the scalar projection/distance loops inside these host functions were deleted (ui.py originals backed up locally); the functions remain as Blender host glue. Hover/curve/sample picks were tracked with #385.",
+      "inline": true
     }
   ]
 }

@@ -24,6 +24,7 @@ One entry per retirement slice:
 | `evidence.tests` | tests that prove parity; paths must exist (`path::case` is allowed) |
 | `evidence.mutants` | mutants that were observed RED against those tests |
 | `issue` | the tracking issue number |
+| `inline` | optional; `true` on a `retired` entry whose fallback was a body inside host functions that remain (the symbols must then still exist, and `note` names what was deleted) |
 
 ## Lifecycle
 

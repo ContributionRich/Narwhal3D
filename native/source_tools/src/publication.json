@@ -1389,6 +1389,8 @@
       "native/selection_core/tests/data/selection26_near250.bin",
       "native/selection_core/tests/data/selection26_point200.bin",
       "native/selection_core/tests/data/selection26_poly250.bin",
+      "native/selection_core/tests/data/osnap_python_capture.json",
+      "native/selection_core/tests/data/nearest_curve_numpy_capture.json",
       "native/selection_core/tests/data/selection26_screen500.bin",
       "native/selection_core/tests/data/selection26_snap200.bin",
       "native/selection_core/tests/data/selection26_world250.bin",

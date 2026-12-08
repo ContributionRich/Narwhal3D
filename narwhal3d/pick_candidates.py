@@ -255,48 +255,6 @@ def collect(ui, mode):
     return result
 
 
-def _fallback_hits(lines, matrix, width, height, cursor):
-    """Complete scalar compatibility path only when the existing Rust query is absent.
-
-    Clipping and projective interpolation mirror selection_core/snap_clip.rs;
-    production computation belongs to that already-qualified native query.
-    """
-    from math import hypot
-    from mathutils import Vector
-    for points in lines:
-        best = None
-        for a, b in zip(points, points[1:]):
-            ca = matrix @ Vector((*a, 1.0))
-            cb = matrix @ Vector((*b, 1.0))
-            start, end = 0.0, 1.0
-            for component in range(3):
-                for sign in (-1, 1):
-                    fa, fb = ca.w + sign * ca[component], cb.w + sign * cb[component]
-                    if fa < 0 and fb < 0:
-                        end = -1.0
-                    elif fa < 0:
-                        start = max(start, fa / (fa - fb))
-                    elif fb < 0:
-                        end = min(end, fa / (fa - fb))
-            if start > end:
-                continue
-            p, q = ca.lerp(cb, start), ca.lerp(cb, end)
-            if p.w <= 0 or q.w <= 0:
-                continue
-            px, py = (p.x / p.w + 1) * width / 2, (p.y / p.w + 1) * height / 2
-            qx, qy = (q.x / q.w + 1) * width / 2, (q.y / q.w + 1) * height / 2
-            dx, dy = qx - px, qy - py
-            length = dx * dx + dy * dy
-            t = (max(0.0, min(1.0, ((cursor[0] - px) * dx + (cursor[1] - py) * dy) / length))
-                 if length else 0.0)
-            distance = hypot(cursor[0] - px - t * dx, cursor[1] - py - t * dy)
-            if best is None or distance < best[1]:
-                local = t * p.w / ((1 - t) * q.w + t * p.w)
-                world_t = start + (end - start) * local
-                best = (tuple(av + (bv - av) * world_t for av, bv in zip(a, b)), distance)
-        yield best
-
-
 def _view_ray(inverse, region, xy):
     """``(origin, direction, length)`` of the view ray through region pixel ``xy``."""
     from mathutils import Vector
@@ -354,8 +312,8 @@ def at(ui, area, space, region, x, y, mode='object'):
     measured = native_selection.nearest_projected_polylines(
         lines, rv.perspective_matrix, region.width, region.height, (x, y),
         with_distances=True, clipped=True)
-    if measured is None:
-        measured = _fallback_hits(lines, rv.perspective_matrix, region.width, region.height, (x, y))
+    if measured is None:  # the required core declined this view's data: no edge hits
+        measured = (None,) * len(lines)
     depth_tree = _cache['depth_tree'] if space.shading.type != 'WIREFRAME' else None
     distances = {}
     inverse = rv.perspective_matrix.inverted()

@@ -158,6 +158,8 @@ class DesktopNativeStartup(unittest.TestCase):
             "libnarwhal_geometry_core.so": Path(os.environ.get("NARWHAL_GEOMETRY_CORE", ROOT / "native/geometry_core/target/release/libnarwhal_geometry_core.so")),
             'libnarwhal_application_core.so':Path(os.environ.get('NARWHAL_APPLICATION_CORE',ROOT/'artifacts/application-core/linux-x86_64/libnarwhal_application_core.so')),
             'libnarwhal_pure_core.so':Path(os.environ.get('NARWHAL_PURE_CORE',ROOT/'native/pure_core/target/x86_64-unknown-linux-gnu/release/libnarwhal_pure_core.so')),
+            'libnarwhal_selection_core.so':Path(os.environ.get('NARWHAL_SELECTION_CORE',ROOT/'artifacts/selection-core/linux-x86_64/libnarwhal_selection_core.so')),
+            'libnarwhal_cdr_core.so':Path(os.environ.get('NARWHAL_CDR_CORE',ROOT/'native/cdr_core/target/release/libnarwhal_cdr_core.so')),
         }
         for name,source in libraries.items():shutil.copy2(source,self.root/'narwhal3d/native'/name)
         shutil.copytree(ROOT/'artifacts/document-observer/linux-x86_64',
@@ -473,6 +475,30 @@ class DesktopNativeStartup(unittest.TestCase):
         self.assertEqual(result.returncode,2,result.stdout+result.stderr)
         self.assertIn('number parser unavailable',result.stderr)
         self.assertFalse(self.started.exists())
+
+    def test_missing_or_foreign_selection_and_cdr_cores_never_launch(self):
+        # Both cores are REQUIRED: no Python picking/snapping/CDR decoding exists.
+        for name, owner, marker in (
+                ('libnarwhal_selection_core.so', 'selection',
+                 'required native selection core libnarwhal_selection_core is unavailable'),
+                ('libnarwhal_cdr_core.so', 'CDR',
+                 'required native CDR core libnarwhal_cdr_core is unavailable')):
+            library = self.root/'narwhal3d/native'/name
+            original = library.read_bytes()
+            for damage in ('missing', 'foreign'):
+                with self.subTest(library=name, damage=damage):
+                    if damage == 'missing':
+                        library.unlink()
+                    else:
+                        # A real shared library without this core's ABI symbol.
+                        library.write_bytes(self.pure_library().read_bytes())
+                    result = self.run_launcher()
+                    self.assert_no_graphical_start(result)
+                    self.assertIn(f'required {owner} native startup support failed', result.stderr)
+                    self.assertIn(marker, result.stderr)
+                    library.write_bytes(original)
+        restored = self.run_launcher()
+        self.assertEqual(restored.returncode, 0, restored.stdout + restored.stderr)
 
     def test_missing_observer_never_launches_graphical_runtime(self):
         (self.root/'narwhal3d/native/document-observer/_narwhal_document_observer.so').unlink()

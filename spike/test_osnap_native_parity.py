@@ -1,25 +1,29 @@
-"""Object snaps through selection_core: the same snap as the Python pipeline, and faster.
+"""Object snaps through selection_core: the same snap as the scalar pipeline, and faster.
 
-Run under Blender (the no-library reference measures with Blender's own
+Run under Blender (the scalar reference projects with Blender's own
 `location_3d_to_region_2d`):
   NARWHAL_SELECTION_CORE=$PWD/native/selection_core/target/release/libnarwhal_selection_core.so \
       tools/blender-patched/blender -b --factory-startup --python-exit-code 1 \
       --python spike/test_osnap_native_parity.py
 
-Drives the real `osnap.best_on_screen` with the batch hooks `ui.snap_at` passes,
-once with the library loaded and once with it absent (the path names a missing
-file, so every native wrapper declines and the Python pipeline runs). For END,
-MID, CEN, QUAD, KNOT, POINT, INT, PERP and TAN, alone and together, in three
-views and at hundreds of cursor positions, the chosen (mode, point, target,
+The selection core is REQUIRED: Perp, Tan and Int have no Python implementation.
+Their candidates must equal the retired Python pipeline's, frozen before deletion
+(native/selection_core/tests/data/osnap_python_capture.json). Then the real
+`osnap.best_on_screen` runs with the batch hooks `ui.snap_at` passes (the fused
+route) and without them (scalar static candidates and Blender's own projection).
+For END, MID, CEN, QUAD, KNOT, POINT, INT, PERP and TAN, alone and together, in
+three views and at hundreds of cursor positions, the chosen (mode, point, target,
 distance) must be identical. The fixtures include exact ties within a mode (a
 shared end, coincident midpoints, Perp feet and intersections on overlapping
-curves), so the target order that breaks them is checked too. With the library
-loaded, `osnap.candidates` must not run. VERTEX is not implemented and Near is
+curves), so the target order that breaks them is checked too. On the fused
+route `osnap.candidates` must not run. VERTEX is not implemented and Near is
 the nearest-point search's (spike/test_native_nearest.py); Near as a fallback
 to END, INT and PERP is checked at the end of this file.
 """
+import json
 import math
 import os
+from pathlib import Path
 import random
 import sys
 import time
@@ -169,6 +173,10 @@ def use_library(on):
     os.environ["NARWHAL_SELECTION_CORE"] = LIBRARY if on else LIBRARY + ".absent"
 
 
+# The un-fused reference: scalar static candidates and per-point projection.
+SCALAR = {}
+
+
 S = osnap
 STATIC = (S.END, S.MID, S.CEN, S.QUAD, S.KNOT, S.POINT)
 MODE_SETS = ([(mode,) for mode in STATIC + (S.INT, S.PERP, S.TAN)]
@@ -184,6 +192,48 @@ bases = (None, (3.0, 5.0, 0.0), (6.0, -2.0, 0.0), (1.0, 1.0, 0.0))
 
 use_library(True)
 check(native_selection.available(), f"selection_core loads from {LIBRARY}")
+
+# Perp/Tan/Int candidates against the retired Python pipeline's frozen output.
+CAPTURE = json.loads((Path(ROOT) / "native/selection_core/tests/data/osnap_python_capture.json")
+                     .read_text())
+
+
+def dynamic_rows(scene, base):
+    return [[snap.mode, snap.target.name, [float(value) for value in snap.point]]
+            for snap in osnap.candidates(scene, (0.0, 0.0, 0.0), (S.PERP, S.TAN, S.INT),
+                                         None, base=base)]
+
+
+many_scene = []
+for k in range(400):
+    x, y = (k % 20) * 1.3, (k // 20) * 1.1
+    many_scene.append(line((x, y, 0.0), (x + 1.7, y + 0.9, 0.0), n=16, name=f"L{k}"))
+    if k % 4 == 0:
+        many_scene.append(circle((x + 0.5, y + 0.5), 0.4, n=48, name=f"C{k}"))
+golden_ok = (all(dynamic_rows(targets, eval(base)) == rows  # noqa: S307 -- repr of a tuple
+                 for base, rows in CAPTURE["fixtures"].items())
+             and dynamic_rows(targets, None) == CAPTURE["fixtures_int_only"]
+             and dynamic_rows(tuple(many_scene), (1.0, 1.0, 0.0)) == CAPTURE["many_scene"])
+check(golden_ok and len(CAPTURE["fixtures"]) == 3 and len(CAPTURE["many_scene"]) > 300,
+      "native Perp/Tan/Int candidates equal the retired Python pipeline's frozen rows "
+      "(points bit-exact, target order kept)")
+check(not any(hasattr(osnap, name) for name in (
+          "perpendicular_points", "tangent_points", "_segments_cross", "_bbox_overlap",
+          "_seg_bbox", "segments_screen_distance")),
+      "the retired Python Perp/Tan/Int and segment-distance code is absent")
+use_library(False)
+native_selection._reset_for_tests()
+try:
+    osnap.candidates(targets, (0.0, 0.0, 0.0), (S.PERP,), None, base=(3.0, 5.0, 0.0))
+except native_selection.SelectionCoreUnavailable as exc:
+    absent_refusal = str(exc)
+else:
+    absent_refusal = ""
+use_library(True)
+check(absent_refusal.startswith(
+          "required native selection core libnarwhal_selection_core is unavailable")
+      and LIBRARY + ".absent" in absent_refusal,
+      "without the selection core Perp refuses by name instead of running Python")
 
 real_candidates = osnap.candidates
 candidate_calls = [0]
@@ -248,12 +298,10 @@ for view_name, rv3d, region in views:
     for modes in MODE_SETS:
         for base in (bases if set(modes) & {S.PERP, S.TAN} else (None,)):
             for cursor in cursors:
-                use_library(False)
                 before = candidate_calls[0]
                 expected = osnap.best_on_screen(targets, cursor, modes, project, RADIUS,
-                                                plane, base=base, **batch)
+                                                plane, base=base, **SCALAR)
                 fallback_calls += candidate_calls[0] - before
-                use_library(True)
                 before = candidate_calls[0]
                 actual = osnap.best_on_screen(targets, cursor, modes, project, RADIUS,
                                               plane, base=base, **batch)
@@ -276,10 +324,10 @@ check(compared > 5000 and hits > compared // 5,
       "the matrix covers every mode and view with many hits")
 check(tie_hits > 100, "the fixtures produce exact ties between targets in one mode")
 check(equidistant > 50, "the exact view produces exact ties between points in one mode")
-check(mismatched == 0, "native and Python pipelines choose the identical snap"
+check(mismatched == 0, "fused native and scalar pipelines choose the identical snap"
       + ("" if first_mismatch is None else f": first mismatch {first_mismatch}"))
-check(native_calls == 0, "with the library loaded the Python candidate pipeline never runs")
-check(fallback_calls > 0, "with the library absent the Python candidate pipeline runs")
+check(native_calls == 0, "the fused route never runs the scalar candidate pipeline")
+check(fallback_calls > 0, "without batch hooks the scalar candidate pipeline runs")
 
 # Mid's points are `_target_mids`' (with `arc_length_midpoint`), bit for bit, on uneven
 # polylines (CPython's `math.dist` and compensated `sum`, not a naive norm/sum).
@@ -318,35 +366,56 @@ for view_name, rv3d, region in views:
             seen.add(got.mode)
 check(set(all_modes) <= seen, f"each mode is chosen through the native route ({sorted(seen)})")
 
-# A failed native part sends every mode back to the Python pipeline, unchanged.
+# A declined native Int offers no Int (there is no Python Int to fall back to), and a
+# malformed native Perp row is a named fault.
 project, batch = hooks(views[0][2], views[0][1])
 cursor = unproject(views[0][2], views[0][1], project((5.0, 0.0, 0.0)), (5.0, 0.0, 0.0))
 use_library(True)
 reference = osnap.best_on_screen(targets, cursor, all_modes, project, RADIUS, plane,
                                  base=(3.0, 5.0, 0.0), **batch)
 real_int = native_selection.intersection_points
+without_int = osnap.best_on_screen(targets, cursor, tuple(m for m in all_modes if m != S.INT),
+                                   project, RADIUS, plane, base=(3.0, 5.0, 0.0), **batch)
 native_selection.intersection_points = lambda *_a, **_k: None
 before = candidate_calls[0]
 declined = osnap.best_on_screen(targets, cursor, all_modes, project, RADIUS, plane,
                                 base=(3.0, 5.0, 0.0), **batch)
 native_selection.intersection_points = real_int
-check(candidate_calls[0] > before and key(declined) == key(reference),
-      "a declined native Int falls back to candidates with the same snap")
+check(candidate_calls[0] == before and key(declined) == key(without_int)
+      and key(reference) != key(without_int),
+      "a declined native Int offers no Int snap and runs no Python candidates")
+
+# Without the library the fused route refuses by name; it never reruns the scalar
+# candidates (End here has a scalar twin that must not be reached silently).
+use_library(False)
+before = candidate_calls[0]
+try:
+    osnap.best_on_screen(targets, cursor, (S.END,), project, RADIUS, plane, **batch)
+except native_selection.SelectionCoreUnavailable:
+    fused_refused = True
+else:
+    fused_refused = False
+use_library(True)
+check(fused_refused and candidate_calls[0] == before,
+      "without the selection core the fused snap route refuses by name, no scalar rerun")
 real_pt = native_selection.perpendicular_tangent_points
 native_selection.perpendicular_tangent_points = (
     lambda *_a, **_k: (((0.0, 0.0, 0.0), 99, "Perp"),))
-before = candidate_calls[0]
-malformed = osnap.best_on_screen(targets, cursor, all_modes, project, RADIUS, plane,
-                                 base=(3.0, 5.0, 0.0), **batch)
+try:
+    osnap.best_on_screen(targets, cursor, all_modes, project, RADIUS, plane,
+                         base=(3.0, 5.0, 0.0), **batch)
+except native_selection.SelectionCoreFault:
+    malformed_fault = True
+else:
+    malformed_fault = False
 native_selection.perpendicular_tangent_points = real_pt
-check(candidate_calls[0] > before and key(malformed) == key(reference),
-      "a malformed native Perp row falls back to candidates with the same snap")
+check(malformed_fault, "a malformed native Perp row is a named fault, not a Python rerun")
 no_distance = dict(batch, project_distance_batch=None)
 before = candidate_calls[0]
 unscored = osnap.best_on_screen(targets, cursor, (S.INT,), project, RADIUS, plane,
                                 **no_distance)
 check(candidate_calls[0] > before and unscored is not None and unscored.mode == S.INT,
-      "without the distance batch Int is scored by the Python pipeline")
+      "without the distance batch Int is scored by the scalar projection")
 osnap.candidates = real_candidates
 
 # Per move: the old route with Int/Perp/Tan on (Python candidates, native scoring)
@@ -432,8 +501,8 @@ def near_cursors(view_index, rv3d, region):
 
 
 def near_differential():
-    """Library-on `best_on_screen` against the library-off pipeline, for every
-    NEAR set. Returns the counts and the first mismatch."""
+    """Fused `best_on_screen` against the scalar pipeline, for every NEAR set.
+    Returns the counts and the first mismatch."""
     counts = {"cursors": 0, "discrete_in_reach": 0, "near_wins": 0, "mismatches": 0,
               "near_beats_discrete": 0, "non_near_without_discrete": 0}
     first = None
@@ -443,12 +512,10 @@ def near_differential():
             for modes in NEAR_SETS:
                 discrete_modes = tuple(m for m in modes if m != S.NEAR)
                 for base in (NEAR_BASES if S.PERP in modes else (None,)):
-                    use_library(False)
                     discrete = osnap.best_on_screen(targets, cursor, discrete_modes, project,
-                                                    RADIUS, plane, base=base, **batch)
+                                                    RADIUS, plane, base=base, **SCALAR)
                     expected = osnap.best_on_screen(targets, cursor, modes, project,
-                                                    RADIUS, plane, base=base, **batch)
-                    use_library(True)
+                                                    RADIUS, plane, base=base, **SCALAR)
                     actual = osnap.best_on_screen(targets, cursor, modes, project,
                                                   RADIUS, plane, base=base, **batch)
                     counts["cursors"] += 1
@@ -472,7 +539,7 @@ use_library(True)
 near_counts, near_first = near_differential()
 print(f"  Near with discrete: {near_counts}")
 check(near_counts["mismatches"] == 0,
-      "Near with a discrete mode: native and Python pipelines choose the identical snap"
+      "Near with a discrete mode: fused native and scalar pipelines choose the identical snap"
       + ("" if near_first is None else f": first mismatch {near_first}"))
 check(near_counts["near_beats_discrete"] == 0 and near_counts["non_near_without_discrete"] == 0,
       "Near is a fallback: a discrete snap in reach always wins, and Near answers only without one")
@@ -481,7 +548,7 @@ check(near_counts["discrete_in_reach"] > 500,
 check(near_counts["near_wins"] > 200,
       "the Near cases include many with no discrete snap in reach (Near answers)")
 
-# The differential must be able to see a Near-priority change. Flip the Python
+# The differential must be able to see a Near-priority change. Flip the scalar
 # pipeline's rule so Near competes with the discrete snaps, and require a difference.
 saved_rule = osnap.NEAR_IS_FALLBACK
 osnap.NEAR_IS_FALLBACK = False

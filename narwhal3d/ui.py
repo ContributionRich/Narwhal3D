@@ -5053,15 +5053,15 @@ def pick_curve_object(area, space, region, rx, ry, tolerance=CURVE_PICK_PX, excl
     native_pick = native_selection.nearest_projected_curve(
         [rec["lines"] for _name, rec in measurable],
         m, width, height, mouse, tolerance)
-    if native_pick is not None:
-        index, _distance = native_pick
-        return None if index == native_selection.PICK_NO_HIT else measurable[index][0]
-    best, best_d = None, float(tolerance)
-    for n, rec in measurable:
-        d = osnap.segments_screen_distance(rec["lines"], m, width, height, mouse)
-        if d <= best_d:
-            best, best_d = n, d
-    return best
+    # The required selection core is authoritative; a declined batch picks nothing.
+    if native_pick is None:
+        return None
+    index, _distance = native_pick
+    if index == native_selection.PICK_NO_HIT:
+        return None
+    if type(index) is not int or not 0 <= index < len(measurable):
+        raise native_selection.SelectionCoreFault("invalid native curve-pick index")
+    return measurable[index][0]
 
 
 _locked_cache = {"key": None, "names": frozenset()}
@@ -16563,6 +16563,8 @@ def snap_at(area, space, region, cursor_world, first_point=False, suspend=False,
             matrix = np.asarray(rv3d.perspective_matrix, dtype=np.float64)
             return native_selection.project_display_points(
                 points, matrix, region.width, region.height)
+        except native_selection.REFUSALS:
+            raise
         except Exception:  # noqa: BLE001 -- scalar projection remains authoritative
             return None
 
@@ -16573,6 +16575,8 @@ def snap_at(area, space, region, cursor_world, first_point=False, suspend=False,
             matrix = np.asarray(rv3d.perspective_matrix, dtype=np.float64)
             return native_selection.projected_snap_distances(
                 points, matrix, region.width, region.height, mouse, radius)
+        except native_selection.REFUSALS:
+            raise
         except Exception:  # noqa: BLE001 -- projected-pixel scoring remains authoritative
             return None
 
@@ -16583,6 +16587,8 @@ def snap_at(area, space, region, cursor_world, first_point=False, suspend=False,
             matrix = np.asarray(rv3d.perspective_matrix, dtype=np.float64)
             return native_selection.nearest_projected_polylines(
                 polylines, matrix, region.width, region.height, mouse, clipped=True)
+        except native_selection.REFUSALS:
+            raise
         except Exception:  # noqa: BLE001 -- scalar Near remains authoritative
             return None
 
@@ -16594,6 +16600,8 @@ def snap_at(area, space, region, cursor_world, first_point=False, suspend=False,
             return native_selection.discrete_snap_survivors(
                 targets, modes, active_plane, matrix,
                 region.width, region.height, mouse, radius)
+        except native_selection.REFUSALS:
+            raise
         except Exception:  # noqa: BLE001 -- complete static Osnap fallback
             return None
 
@@ -16927,35 +16935,22 @@ def pick_point_object(area, space, region, rx, ry,
     key = _doc_key()
     source = (_point_loc_cache["out"] if key is not None
               and _point_loc_cache["key"] == key else rows)
-    if source:
-        try:
-            if native_selection.available():
-                eligible, points = _packed_point_objects(source, locked)
-                if not eligible:
-                    return None
-                native = native_selection.nearest_projected_point(
-                    points, rv3d.perspective_matrix, region.width, region.height,
-                    (rx, ry), tolerance)
-                if native is not None:
-                    index, _distance = native
-                    if index == native_selection.PICK_NO_HIT:
-                        return None
-                    if type(index) is not int or not 0 <= index < len(eligible):
-                        raise ValueError("invalid native point-object index")
-                    return eligible[index][0]
-        except Exception:  # noqa: BLE001 -- any native/UI issue keeps scalar picking
-            pass
-    best, best_d = None, float(tolerance)
-    for name, world in rows:
-        if not name or name in locked:
-            continue
-        pos = _project_2d(region, rv3d, world)
-        if pos is None:
-            continue
-        d = ((pos[0] - rx) ** 2 + (pos[1] - ry) ** 2) ** 0.5
-        if d <= best_d:
-            best, best_d = name, d
-    return best
+    if not source:
+        return None
+    eligible, points = _packed_point_objects(source, locked)
+    if not eligible:
+        return None
+    # The required selection core is authoritative; a declined view/data picks nothing.
+    native = native_selection.nearest_projected_point(
+        points, rv3d.perspective_matrix, region.width, region.height, (rx, ry), tolerance)
+    if native is None:
+        return None
+    index, _distance = native
+    if index == native_selection.PICK_NO_HIT:
+        return None
+    if type(index) is not int or not 0 <= index < len(eligible):
+        raise native_selection.SelectionCoreFault("invalid native point-object index")
+    return eligible[index][0]
 
 
 #: The document object names `prune_point_state` last reconciled against. Kept so the
@@ -17361,27 +17356,20 @@ def pick_control_point(area, space, region, rx, ry,
     if rv3d is None or region is None:
         return None
     rows = _cp_rows()
-    if rows:
-        try:
-            native = None
-            if native_selection.available():
-                native = native_selection.nearest_projected_point(
-                    _packed_control_points(rows), rv3d.perspective_matrix,
-                    region.width, region.height, (rx, ry), tolerance)
-            if native is not None:
-                index, _distance = native
-                return None if index == native_selection.PICK_NO_HIT else rows[index]
-        except Exception:  # noqa: BLE001 -- any native/UI issue keeps scalar picking
-            pass
-    best, best_d = None, float(tolerance)
-    for name, index, world in _control_point_locations():
-        pos = _project_2d(region, rv3d, world)
-        if pos is None:
-            continue
-        d = ((pos[0] - rx) ** 2 + (pos[1] - ry) ** 2) ** 0.5
-        if d <= best_d:
-            best, best_d = (name, index, world), d
-    return best
+    if not rows:
+        return None
+    # The required selection core is authoritative; a declined view/data picks nothing.
+    native = native_selection.nearest_projected_point(
+        _packed_control_points(rows), rv3d.perspective_matrix,
+        region.width, region.height, (rx, ry), tolerance)
+    if native is None:
+        return None
+    index, _distance = native
+    if index == native_selection.PICK_NO_HIT:
+        return None
+    if type(index) is not int or not 0 <= index < len(rows):
+        raise native_selection.SelectionCoreFault("invalid native control-point index")
+    return rows[index]
 
 
 def select_control_point(hit, shift=False, ctrl=False):
@@ -18575,7 +18563,8 @@ def _hover_curve_world_data():
 
 
 def _hover_curve_native_data(region, rv3d):
-    """``(names, offsets, pixels, visibility)`` or ``None`` for scalar fallback."""
+    """``(names, offsets, pixels, visibility)``, or ``None`` when there is no document
+    or the selection core declined this view's data."""
     cache = _hover_curve_world_data()
     if cache is None:
         return None
@@ -18593,58 +18582,25 @@ def _hover_curve_native_data(region, rv3d):
 
 
 def _hover_curve_object(region, rv3d, rx, ry):
-    """Curve-only half of `_hover_object`, with an exact optional native projector."""
-    try:
-        if native_selection.available():
-            data = _hover_curve_native_data(region, rv3d)
-            if data is not None:
-                names, offsets, pixels, visible = data
-                native_pick = native_selection.nearest_screen_polyline(
-                    pixels, visible, offsets, (rx, ry), SUBOBJECT_PICK_PX)
-                if native_pick is not None:
-                    curve_index, distance = native_pick
-                    if (curve_index == native_selection.PICK_NO_HIT
-                            and distance == float("inf")):
-                        return None
-                    if (type(curve_index) is int and 0 <= curve_index < len(names)
-                            and type(distance) in (int, float)
-                            and 0.0 <= distance < SUBOBJECT_PICK_PX):
-                        return names[curve_index]
-                best, best_d = None, SUBOBJECT_PICK_PX
-                for curve_index, name in enumerate(names):
-                    start = int(offsets[curve_index])
-                    end = int(offsets[curve_index + 1])
-                    for index in range(start, end - 1):
-                        if not visible[index] or not visible[index + 1]:
-                            continue
-                        a = (float(pixels[index, 0]), float(pixels[index, 1]))
-                        b = (float(pixels[index + 1, 0]), float(pixels[index + 1, 1]))
-                        distance = gumball._point_segment_distance_2d((rx, ry), a, b)
-                        if distance < best_d:
-                            best, best_d = name, distance
-                return best
-    except Exception:  # noqa: BLE001 -- optional projection never breaks hover
-        pass
+    """Curve-only half of `_hover_object`, through the required selection core.
 
-    # The original scalar route remains the complete fallback.
-    import rhino3dm as r3
-    best, best_d = None, SUBOBJECT_PICK_PX
-    for fobj in app_state.model.file.Objects:
-        geom = fobj.Geometry
-        if not isinstance(geom, r3.Curve):
-            continue
-        name = fobj.Attributes.Name or ""
-        ob = bpy.data.objects.get(name)
-        if ob is None or not bridge.display_visible(ob):
-            continue
-        points = [_project_2d(region, rv3d, world) for world in _curve_points(geom)]
-        for a, b in zip(points, points[1:]):
-            if a is None or b is None:
-                continue
-            distance = gumball._point_segment_distance_2d((rx, ry), a, b)
-            if distance < best_d:
-                best, best_d = name, distance
-    return best
+    Curves are projected and measured in Rust; a declined view or data hovers nothing.
+    """
+    data = _hover_curve_native_data(region, rv3d)
+    if data is None:
+        return None
+    names, offsets, pixels, visible = data
+    native_pick = native_selection.nearest_screen_polyline(
+        pixels, visible, offsets, (rx, ry), SUBOBJECT_PICK_PX)
+    if native_pick is None:
+        return None
+    curve_index, distance = native_pick
+    if curve_index == native_selection.PICK_NO_HIT and distance == float("inf"):
+        return None
+    if (type(curve_index) is int and 0 <= curve_index < len(names)
+            and type(distance) in (int, float) and 0.0 <= distance < SUBOBJECT_PICK_PX):
+        return names[curve_index]
+    raise native_selection.SelectionCoreFault("invalid native hover-curve pick")
 
 
 def _hover_object(area, space, region, rx, ry):
@@ -20975,15 +20931,15 @@ _gumball_pts_cache = {
 
 
 def _oriented_gumball_center(plane, points):
-    """Native-first CPlane bounds with the pure Gumball implementation as oracle."""
-    try:
-        native = native_selection.oriented_bbox_center(points, plane)
-        if native is not None:
-            return None if native == () else native
-    except Exception:  # noqa: BLE001 -- widget placement keeps its pure fallback
-        pass
-    fallback_points = points.tolist() if hasattr(points, "tolist") else points
-    return gumball.bbox_center(plane, fallback_points)
+    """The CPlane-oriented bounding-box centre of `points` (world), or None.
+
+    `gumball.htm`: "The Gumball origin will be at the CPlane oriented bounding box
+    center of the object." Extents are taken in plane coordinates by the required
+    selection core and the centre converted back. An empty selection, or points the
+    core declines (non-finite), place no Gumball.
+    """
+    native = native_selection.oriented_bbox_center(points, plane)
+    return None if native is None or native == () else native
 
 
 def _gumball_cached_selection(skey):
@@ -21019,7 +20975,7 @@ def gumball_frame():
     alignment also decides the frame the BOUNDING BOX is measured in -- "The
     Gumball origin will be at the CPlane oriented bounding box center" versus "at
     the World oriented bounding box center" -- which comes out right for free,
-    because `bbox_center` takes the same frame.
+    because `_oriented_gumball_center` takes the same frame.
 
     While a drag is running the frame is **frozen** to what the drag started with.
     Recomputing it mid-drag would feed the object's own motion back into the
@@ -21687,6 +21643,8 @@ def _pick_could_hit(region, rv3d, rx, ry):
                 mouse, PICK_OBJECT_CULL_PX)
         else:
             keep = osnap.rects_reach(rects, mouse, PICK_OBJECT_CULL_PX)
+    except native_selection.REFUSALS:
+        raise
     except Exception:  # noqa: BLE001
         return True
     return bool(keep.any())
@@ -21962,6 +21920,8 @@ def _ordered_selection_apply(current, hits, action):
             native = native_selection.ordered_selection_apply(current, hits, action)
             if native is not None:
                 return list(native)
+        except native_selection.REFUSALS:
+            raise
         except Exception:  # noqa: BLE001 -- selection must retain its pure path
             pass
     return select.apply(current, hits, action)
@@ -22019,6 +21979,8 @@ def _ctrl_shift_group_member_click(area, space, region, rx, ry):
     try:
         candidates = pick_candidates.at(sys.modules[__name__], area, space, region,
                                         rx, ry, "object")
+    except native_selection.REFUSALS:
+        raise
     except Exception:  # noqa: BLE001 -- no object pick: the part route decides
         return False
     names = {c.key[0] for c in candidates or ()}
@@ -22129,17 +22091,15 @@ def object_pick_location(area, space, region, rx, ry, name):
         for parameter in ts:
             point = geom.PointAt(parameter)
             samples.append((point.X, point.Y, point.Z))
-        best = None
-        try:
-            native = native_selection.nearest_projected_sample(
-                samples, rv3d.perspective_matrix,
-                region.width, region.height, (rx, ry))
-            if native is not None and native[0] != native_selection.PICK_NO_HIT:
-                best = native[0]
-        except Exception:  # noqa: BLE001 -- exact scalar search remains complete
-            best = None
-        if best is None:
-            best = min(range(len(ts)), key=lambda i: screen_d2(ts[i]))
+        # The required selection core finds the nearest visible sample; no visible
+        # sample (or a declined view) gives no pick location.
+        native = native_selection.nearest_projected_sample(
+            samples, rv3d.perspective_matrix, region.width, region.height, (rx, ry))
+        if native is None or native[0] == native_selection.PICK_NO_HIT:
+            return None
+        best = native[0]
+        if type(best) is not int or not 0 <= best < len(ts):
+            raise native_selection.SelectionCoreFault("invalid native pick-sample index")
         lo, hi = ts[max(0, best - 1)], ts[min(n, best + 1)]
         for _ in range(40):              # golden-section on the exact curve
             m1 = hi - (hi - lo) * 0.618
@@ -22271,31 +22231,6 @@ def _at_selection_step(cmd):
             and getattr(cmd, "pending_option", None) is None)
 
 
-def _screen_segment_crosses_rect(a, b, rect):
-    """Whether 2-D segment ``a``-``b`` touches or enters ``rect`` (inclusive)."""
-    x0, y0, x1, y1 = rect
-    ax, ay = a
-    bx, by = b
-    dx, dy = bx - ax, by - ay
-    lo, hi = 0.0, 1.0
-    # Liang-Barsky clipping against left/right/bottom/top. It covers the important
-    # #73 case a bbox cannot: a rectangle inside a closed curve's EMPTY interior.
-    for p, q in ((-dx, ax - x0), (dx, x1 - ax),
-                 (-dy, ay - y0), (dy, y1 - ay)):
-        if p == 0:
-            if q < 0:
-                return False
-            continue
-        t = q / p
-        if p < 0:
-            lo = max(lo, t)
-        else:
-            hi = min(hi, t)
-        if lo > hi:
-            return False
-    return True
-
-
 # Selection-release projection cache. The release path is deliberately separate from
 # the curve draw cache: it stores screen-space data for one complete view/document state,
 # while the draw cache stores world-space line records. Keeping the key explicit matters:
@@ -22344,150 +22279,41 @@ def _selection_projection_entry(region, rv3d):
     if entry is None:
         if len(entries) >= _SELECTION_PROJECTION_MAX:
             entries.pop(next(iter(entries)))
-        entry = {"boxes": None, "box_inputs": None,
-                 "segments": {}, "segment_indexes": {}}
+        entry = {"box_inputs": None}
         entries[key] = entry
     return key, entry
-
-
-def _projected_selection_segments(name, region, rv3d, entry):
-    """Get one curve's projected segments, computing each endpoint at most once per view."""
-    cached = entry["segments"].get(name)
-    if cached is not None:
-        return cached
-    ob = bpy.data.objects.get(name)
-    if ob is None or not bridge.is_app_drawn(ob):
-        entry["segments"][name] = ()
-        return ()
-    rec = _curve_record(ob)
-    if rec is None or not rec.get("n"):
-        entry["segments"][name] = ()
-        return ()
-    result = native_selection.project_segments(
-        rec["lines"], rv3d.perspective_matrix, region.width, region.height)
-    if result is None:
-        projected = []
-        lines = rec["lines"]
-        segments = (lines.reshape(-1, 2, 3)
-                    if getattr(lines, "ndim", 0) == 2 else lines)
-        for segment in segments:
-            a = _project_2d(region, rv3d, segment[0])
-            b = _project_2d(region, rv3d, segment[1])
-            if a is not None and b is not None:
-                projected.append((a, b))
-        result = tuple(projected)
-    entry["segments"][name] = result
-    entry["segment_indexes"][name] = _build_selection_segment_index(
-        result, region.width, region.height)
-    return result
-
-
-def _build_selection_segment_index(segments, width, height):
-    """Build a conservative screen-space index for one curve's projected segments.
-
-    The index is only a candidate filter: callers still run the exact inclusive
-    Liang--Barsky predicate on every returned segment.  The overflow bucket keeps
-    long spans bounded in memory and makes the index conservative for segments
-    covering much of the viewport.  Coordinates are not clipped, so offscreen
-    endpoints remain queryable.
-    """
-    import math
-
-    # A stable pixel-sized grid avoids making the number of bins depend on curve
-    # count. At most 16 x 16 ordinary cells cover a viewport-sized rectangle;
-    # larger rectangles naturally visit more cells and remain exact.
-    span = max(float(width), float(height), 1.0)
-    cell = max(32.0, min(128.0, span / 16.0))
-    bins = {}
-    overflow = []
-    max_cells = 256
-    for index, (a, b) in enumerate(segments):
-        lo_x, hi_x = min(a[0], b[0]), max(a[0], b[0])
-        lo_y, hi_y = min(a[1], b[1]), max(a[1], b[1])
-        bx0, bx1 = math.floor(lo_x / cell), math.floor(hi_x / cell)
-        by0, by1 = math.floor(lo_y / cell), math.floor(hi_y / cell)
-        count = (bx1 - bx0 + 1) * (by1 - by0 + 1)
-        if count > max_cells:
-            overflow.append(index)
-            continue
-        for bx in range(bx0, bx1 + 1):
-            for by in range(by0, by1 + 1):
-                bins.setdefault((bx, by), []).append(index)
-    return {"cell": cell, "bins": bins, "overflow": tuple(overflow),
-            "count": len(segments)}
-
-
-def _indexed_selection_segment_numbers(index, rect):
-    """Return conservative segment numbers whose screen boxes meet ``rect``."""
-    import math
-
-    if index is None:
-        return ()
-    x0, y0, x1, y1 = rect
-    cell = index["cell"]
-    bx0, bx1 = math.floor(x0 / cell), math.floor(x1 / cell)
-    by0, by1 = math.floor(y0 / cell), math.floor(y1 / cell)
-    found = set(index["overflow"])
-    for bx in range(bx0, bx1 + 1):
-        for by in range(by0, by1 + 1):
-            found.update(index["bins"].get((bx, by), ()))
-    return tuple(sorted(found))
 
 
 def _curve_crosses_selection_rect(name, region, rv3d, rect, projection=None):
     """True unless ``name`` is a known curve whose drawn stroke misses ``rect``.
 
-    ``projection`` is acquired once by the drag-release path and shared with every
-    candidate. Rebuilding its key here per hit scans all objects and turns crossing
-    selection quadratic on large drawings.
+    The required selection core clips every drawn segment against ``rect``
+    (inclusive Liang--Barsky), which covers the #73 case a bbox cannot: a rectangle
+    inside a closed curve's EMPTY interior. Non-curves, curves with no projectable
+    segment and a declined input keep their bbox result: unavailable evidence must
+    not hide an object. ``projection`` is accepted for the batch caller's signature.
     """
     ob = bpy.data.objects.get(name)
     if ob is None or not bridge.is_app_drawn(ob):
         return True                         # points/surfaces keep their bbox behavior
-    entry = projection
-    if entry is None:
-        _key, entry = _selection_projection_entry(region, rv3d)
-    if entry is None:
-        return True                         # unavailable evidence must not hide an object
-    if name not in entry["segments"]:
-        rec = _curve_record(ob)
-        if rec is None or not rec.get("n"):
-            return True
-        native_result = native_selection.projected_segments_rect_query(
-            rec["lines"], rv3d.perspective_matrix,
-            region.width, region.height, rect)
-        if native_result == native_selection.RECT_HIT:
-            return True
-        if native_result == native_selection.RECT_MISS:
-            return False
-        if native_result == native_selection.RECT_NO_EVIDENCE:
-            return True
-    segments = _projected_selection_segments(name, region, rv3d, entry)
-    if not segments:
+    rec = _curve_record(ob)
+    if rec is None or not rec.get("n"):
         return True
-    index = entry.get("segment_indexes", {}).get(name)
-    numbers = (range(len(segments)) if index is None
-               else _indexed_selection_segment_numbers(index, rect))
-    return any(_screen_segment_crosses_rect(segments[i][0], segments[i][1], rect)
-               for i in numbers)
+    return native_selection.projected_segments_rect_query(
+        rec["lines"], rv3d.perspective_matrix,
+        region.width, region.height, rect) != native_selection.RECT_MISS
 
 
 def _curves_cross_selection_rect(names, region, rv3d, rect, projection=None):
-    """Filter broad-phase ``names`` with one native query when possible.
+    """Filter broad-phase ``names`` with one native query.
 
     Result order is unchanged. Non-curves and unavailable evidence remain
-    conservative, existing Python screen caches stay authoritative, and any batch
-    failure reruns the established per-curve path for the complete input.
+    conservative; a batch the core declines is re-asked one curve at a time, still
+    natively, so one malformed curve cannot hide the others.
     """
     names = list(names)
     if not names:
         return []
-    entry = projection
-    if entry is None:
-        _key, entry = _selection_projection_entry(region, rv3d)
-    if entry is None:
-        return [name for name in names
-                if _curve_crosses_selection_rect(name, region, rv3d, rect, entry)]
     decisions = {}
     batch_names = []
     batch_lines = []
@@ -22495,10 +22321,6 @@ def _curves_cross_selection_rect(names, region, rv3d, rect, projection=None):
         ob = bpy.data.objects.get(name)
         if ob is None or not bridge.is_app_drawn(ob):
             decisions[name] = True
-            continue
-        if name in entry["segments"]:
-            decisions[name] = _curve_crosses_selection_rect(
-                name, region, rv3d, rect, entry)
             continue
         rec = _curve_record(ob)
         if rec is None or not rec.get("n"):
@@ -22512,19 +22334,16 @@ def _curves_cross_selection_rect(names, region, rv3d, rect, projection=None):
             region.width, region.height, rect)
         if statuses is None or len(statuses) != len(batch_names):
             return [name for name in names
-                    if _curve_crosses_selection_rect(
-                        name, region, rv3d, rect, entry)]
+                    if _curve_crosses_selection_rect(name, region, rv3d, rect, projection)]
         for name, status in zip(batch_names, statuses):
             decisions[name] = status != native_selection.RECT_MISS
     return [name for name in names if decisions.get(name, True)]
 
 
-def _rectangle_selection_hits(candidates, rect, mode, curve_crosses=None,
-                              curve_crosses_many=None, expand_groups=None,
-                              preclassified=None):
-    """Rectangle hits refined by actual curve strokes and document groups."""
-    hits = (select.in_rect(candidates, rect, mode) if preclassified is None
-            else list(preclassified))
+def _rectangle_selection_hits(preclassified, rect, mode, curve_crosses=None,
+                              curve_crosses_many=None, expand_groups=None):
+    """Broad-phase ``preclassified`` names refined by curve strokes and document groups."""
+    hits = list(preclassified)
     if mode == select.CROSSING and curve_crosses_many is not None:
         hits = list(curve_crosses_many(hits))
     elif mode == select.CROSSING and curve_crosses is not None:
@@ -22552,6 +22371,8 @@ def _displays_cross_selection_rect(names, region, rv3d, rect):
     try:
         kept = set(pick_candidates.rect_crossings(
             sys.modules[__name__], region, rv3d, display, rect))
+    except native_selection.REFUSALS:
+        raise
     except Exception as exc:  # noqa: BLE001 -- missing evidence keeps the bbox result
         print(f"[narwhal3d] crossing display refinement failed: {exc!r}")
         return names
@@ -22559,62 +22380,21 @@ def _displays_cross_selection_rect(names, region, rv3d, rect):
 
 
 def _object_rectangle_hits(area, space, region, rv3d, projection, rect, mode):
-    """Broad native hit mask followed by curve/display/group refinement."""
-    preclassified = None
-    if projection is None or projection.get("boxes") is None:
-        points, slices = _selection_world_box_inputs(projection)
-        preclassified = _native_selection_rect_names(
-            region, rv3d, points, slices, rect, mode)
-    candidates = (() if preclassified is not None
-                  else _object_screen_bboxes(area, space, region, projection))
+    """Broad native hit mask followed by curve/display/group refinement.
+
+    The required selection core classifies every object's projected box (window:
+    contained; crossing: overlapping). A declined view or box set selects nothing.
+    """
+    points, slices = _selection_world_box_inputs(projection)
+    preclassified = _native_selection_rect_names(region, rv3d, points, slices, rect, mode)
     return _rectangle_selection_hits(
-        candidates, rect, mode,
+        () if preclassified is None else preclassified, rect, mode,
         curve_crosses=lambda name: _curve_crosses_selection_rect(
             name, region, rv3d, rect, projection),
         curve_crosses_many=lambda names: _displays_cross_selection_rect(
             _curves_cross_selection_rect(names, region, rv3d, rect, projection),
             region, rv3d, rect),
-        expand_groups=app_state.ctx.expand_group_names,
-        preclassified=preclassified)
-
-
-def _project_many_2d(region, rv3d, points):
-    """Project world ``points`` in one batch, returning ``None`` for hidden points.
-
-    This is the NumPy equivalent of Blender's ``location_3d_to_region_2d`` for the
-    projection used by selection: homogeneous matrix multiplication, reject points
-    with non-positive ``w``, then map normalized device coordinates to region pixels.
-    The scalar path is intentionally retained for environments without NumPy or a
-    usable 4x4 matrix.
-    """
-    points = list(points)
-    if not points:
-        return []
-    try:
-        import numpy as np
-        matrix = np.asarray(rv3d.perspective_matrix, dtype=float)
-        coords = np.asarray(points, dtype=float)
-        if matrix.shape != (4, 4) or coords.ndim != 2 or coords.shape[1] != 3:
-            raise ValueError("invalid projection inputs")
-        if not np.isfinite(matrix).all() or not np.isfinite(coords).all():
-            raise ValueError("non-finite projection inputs")
-        homogeneous = np.concatenate(
-            (coords, np.ones((coords.shape[0], 1), dtype=float)), axis=1)
-        clip = homogeneous @ matrix.T
-        w = clip[:, 3]
-        good = np.isfinite(clip).all(axis=1) & (w > 0.0)
-        out = [None] * len(points)
-        if np.any(good):
-            ndc = clip[good, :2] / w[good, None]
-            width, height = float(region.width), float(region.height)
-            pixels = np.column_stack(((ndc[:, 0] + 1.0) * width * 0.5,
-                                      (ndc[:, 1] + 1.0) * height * 0.5))
-            for index, pixel in zip(np.flatnonzero(good), pixels):
-                if np.isfinite(pixel).all():
-                    out[int(index)] = (float(pixel[0]), float(pixel[1]))
-        return out
-    except Exception:  # noqa: BLE001
-        return [_project_2d(region, rv3d, point) for point in points]
+        expand_groups=app_state.ctx.expand_group_names)
 
 
 def _selection_world_corners(ob, rec=None):
@@ -22759,134 +22539,47 @@ def _selection_world_box_inputs(projection=None):
 
 
 def _native_selection_rect_names(region, rv3d, points, slices, rect, mode):
-    """Ordered broad-phase names from the compact Rust hit mask, or ``None``."""
-    try:
-        if not native_selection.available():
-            return None
-        import numpy as np
+    """Ordered broad-phase names from the required Rust hit mask.
 
-        matrix = np.asarray(rv3d.perspective_matrix, dtype=np.float64)
-        coordinates = np.asarray(points, dtype=np.float64)
-        if (matrix.shape != (4, 4) or coordinates.ndim != 2
-                or coordinates.shape[1:] != (3,)
-                or not np.isfinite(matrix).all()
-                or not np.isfinite(coordinates).all()):
-            return None
-        offsets = [0]
-        flags = []
-        expected_start = 0
-        for _name, start, end, is_point in slices:
-            if start != expected_start or end < start or end > len(coordinates):
-                return None
-            offsets.append(end)
-            flags.append(int(bool(is_point)))
-            expected_start = end
-        if expected_start != len(coordinates):
-            return None
-        indices = native_selection.world_rect_hit_indices(
-            coordinates, matrix, np.ascontiguousarray(offsets, dtype=np.uint64),
-            np.ascontiguousarray(flags, dtype=np.uint8), region.width, region.height,
-            rect, crossing=mode == select.CROSSING)
-        if indices is None:
-            return None
-        previous = -1
-        names = []
-        for index in indices:
-            if not isinstance(index, int) or not previous < index < len(slices):
-                return None
-            previous = index
-            names.append(slices[previous][0])
-        return names
-    except Exception:  # noqa: BLE001 -- optional mask never breaks selection
-        return None
-
-
-def _native_selection_screen_boxes(region, rv3d, points, slices):
-    """Ordered ``(name, box)`` rows, or ``None`` for the established NumPy fallback."""
-    try:
-        if not native_selection.available():
-            return None
-        import numpy as np
-
-        matrix = np.asarray(rv3d.perspective_matrix, dtype=np.float64)
-        coordinates = np.asarray(points, dtype=np.float64)
-        if (matrix.shape != (4, 4) or coordinates.ndim != 2
-                or coordinates.shape[1:] != (3,)
-                or not np.isfinite(matrix).all()
-                or not np.isfinite(coordinates).all()):
-            return None
-        offsets = [0]
-        flags = []
-        expected_start = 0
-        for _name, start, end, is_point in slices:
-            if start != expected_start or end < start or end > len(coordinates):
-                return None
-            offsets.append(end)
-            flags.append(int(bool(is_point)))
-            expected_start = end
-        if expected_start != len(coordinates):
-            return None
-        packed_offsets = np.ascontiguousarray(offsets, dtype=np.uint64)
-        packed_flags = np.ascontiguousarray(flags, dtype=np.uint8)
-        reduced = native_selection.screen_boxes_from_world(
-            coordinates,
-            matrix,
-            packed_offsets,
-            packed_flags,
-            region.width,
-            region.height,
-        )
-        if reduced is None:
-            homogeneous = np.concatenate(
-                (coordinates, np.ones((len(coordinates), 1), dtype=np.float64)), axis=1)
-            clip = homogeneous @ matrix.T
-            reduced = native_selection.screen_boxes_from_clip(
-                clip,
-                packed_offsets,
-                packed_flags,
-                region.width,
-                region.height,
-            )
-        if reduced is None:
-            return None
-        boxes, valid = reduced
-        return [(slices[index][0], tuple(float(value) for value in boxes[index]))
-                for index in range(len(slices)) if valid[index]]
-    except Exception:  # noqa: BLE001 -- optional reduction never breaks selection
-        return None
-
-
-def _object_screen_bboxes(area, space, region, projection=None):
-    """``(name, (x0, y0, x1, y1))`` in region pixels, for every visible object.
-
-    Curve-pass arrays provide the fast candidate path.  If they are absent or fail
-    consistency checks, the conservative object walk below remains authoritative.
+    ``None`` when the core declines the view or box data (non-finite or malformed);
+    the caller then selects nothing.
     """
-    rv3d = getattr(space, "region_3d", None) if space is not None else None
-    if rv3d is None or region is None:
+    import numpy as np
+
+    if not slices:
         return []
-    if projection is None:
-        _key, projection = _selection_projection_entry(region, rv3d)
-    if projection is not None and projection["boxes"] is not None:
-        return list(projection["boxes"])
-    out = []
-    pending, slices = _selection_world_box_inputs(projection)
-    native_boxes = _native_selection_screen_boxes(region, rv3d, pending, slices)
-    if native_boxes is not None:
-        out.extend(native_boxes)
-    else:
-        projected = _project_many_2d(region, rv3d, pending)
-        for name, start, end, is_point in slices:
-            visible = [pos for pos in projected[start:end] if pos is not None]
-            if not visible:
-                continue
-            xs, ys = [pos[0] for pos in visible], [pos[1] for pos in visible]
-            box = ((xs[0], ys[0], xs[0], ys[0]) if is_point
-                   else (min(xs), min(ys), max(xs), max(ys)))
-            out.append((name, box))
-    if projection is not None:
-        projection["boxes"] = tuple(out)
-    return out
+    matrix = np.asarray(rv3d.perspective_matrix, dtype=np.float64)
+    coordinates = np.asarray(points, dtype=np.float64)
+    if (matrix.shape != (4, 4) or coordinates.ndim != 2
+            or coordinates.shape[1:] != (3,)
+            or not np.isfinite(matrix).all()
+            or not np.isfinite(coordinates).all()):
+        return None
+    offsets = [0]
+    flags = []
+    expected_start = 0
+    for _name, start, end, is_point in slices:
+        if start != expected_start or end < start or end > len(coordinates):
+            return None
+        offsets.append(end)
+        flags.append(int(bool(is_point)))
+        expected_start = end
+    if expected_start != len(coordinates):
+        return None
+    indices = native_selection.world_rect_hit_indices(
+        coordinates, matrix, np.ascontiguousarray(offsets, dtype=np.uint64),
+        np.ascontiguousarray(flags, dtype=np.uint8), region.width, region.height,
+        rect, crossing=mode == select.CROSSING)
+    if indices is None:
+        return None
+    previous = -1
+    names = []
+    for index in indices:
+        if not isinstance(index, int) or not previous < index < len(slices):
+            raise native_selection.SelectionCoreFault("invalid native rectangle hit index")
+        previous = index
+        names.append(slices[previous][0])
+    return names
 
 
 #: A held Trim click. The initial press still takes the normal point-pick route;
@@ -23071,24 +22764,17 @@ def _control_points_in_rect(region, rv3d, rect):
     crossing therefore agree on whether its centre is inside the rectangle.
     """
     rows = _cp_rows()
-    if rows:
-        try:
-            indices = None
-            if native_selection.available():
-                indices = native_selection.projected_points_in_rect(
-                    _packed_control_points(rows), rv3d.perspective_matrix,
-                    region.width, region.height, rect)
-            if indices is not None:
-                return [(rows[index][0], rows[index][1]) for index in indices]
-        except Exception:  # noqa: BLE001 -- any native/UI issue keeps scalar selection
-            pass
-    x0, y0, x1, y1 = rect
-    hits = []
-    for name, index, world in _control_point_locations():
-        pos = _project_2d(region, rv3d, world)
-        if pos is not None and x0 <= pos[0] <= x1 and y0 <= pos[1] <= y1:
-            hits.append((name, index))
-    return hits
+    if not rows:
+        return []
+    # The required selection core is authoritative; a declined view/data selects none.
+    indices = native_selection.projected_points_in_rect(
+        _packed_control_points(rows), rv3d.perspective_matrix,
+        region.width, region.height, rect)
+    if indices is None:
+        return []
+    if any(type(index) is not int or not 0 <= index < len(rows) for index in indices):
+        raise native_selection.SelectionCoreFault("invalid native control-point rectangle index")
+    return [(rows[index][0], rows[index][1]) for index in indices]
 
 
 def _select_control_points_in_rect(region, rv3d, rect, shift=False, ctrl=False):
@@ -23378,6 +23064,8 @@ def _gumball_native_scored(handles, region, rv3d, mouse):
             if distance < best[owner]:
                 best[owner] = distance
         return list(zip(handles, best))
+    except native_selection.REFUSALS:
+        raise
     except Exception:  # noqa: BLE001 -- the Python projection and pick remain the fallback
         return None
 

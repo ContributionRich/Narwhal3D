@@ -5,7 +5,9 @@
 //! expected values; then it is deleted and its ledger entry becomes `retired`. This check
 //! keeps the declarative ledger (`python_retirement.json`) honest:
 //!
-//! * a `retired` symbol must no longer be defined in its Python file;
+//! * a `retired` symbol must no longer be defined in its Python file, except an
+//!   `"inline": true` retirement, whose host functions remain (only a fallback body
+//!   inside them was deleted) and must still be defined, with a `note` naming the body;
 //! * a `twin` / `retire-ready` symbol must still exist (otherwise the entry is stale);
 //! * every entry names a native replacement that exists and has test evidence on disk;
 //!   `twin`/`retire-ready` entries name a tracking issue; `retire-ready`/`retired` entries
@@ -153,6 +155,29 @@ pub fn evaluate(
             out.push(format!("{tag}: `{status}` entry has no tracking issue"));
         }
         let source = read(file);
+        let inline = entry["inline"] == json!(true);
+        if status == "retired" && inline {
+            // An inline retirement deleted a fallback BODY inside host functions that
+            // remain; the functions must still exist or the entry is stale.
+            match &source {
+                None => out.push(format!("{tag}: python_file {file} does not exist")),
+                Some(text) => {
+                    for symbol in &symbols {
+                        if !defines(text, symbol) {
+                            out.push(format!(
+                                "{tag}: inline-retired host `{symbol}` is not defined in {file}"
+                            ));
+                        }
+                    }
+                }
+            }
+            if entry["note"].as_str().unwrap_or("").is_empty() {
+                out.push(format!(
+                    "{tag}: inline retirement needs a `note` naming what was deleted"
+                ));
+            }
+            continue;
+        }
         if status == "retired" {
             if let Some(text) = &source {
                 for symbol in &symbols {
