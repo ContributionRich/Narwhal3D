@@ -277,157 +277,8 @@ class SolidCommandFlowTests(unittest.TestCase):
             "rhino3dm", *(f"narwhal3d.{a}" for a in pkg_attrs)
         )}
         _sentinel = object()
-        saved_pkg_attrs = {a: getattr(pkg, a, _sentinel) for a in pkg_attrs}
-        sys.modules.pop("narwhal3d.solid_commands", None)
-
-        class _MockBrep:
-            pass
-
-        class _MockExtrusion:
-            pass
-
-        r3_stub = types.ModuleType("rhino3dm")
-        r3_stub.Brep = _MockBrep
-        r3_stub.Extrusion = _MockExtrusion
-        sys.modules["rhino3dm"] = r3_stub
-
-        _load_pkg_module("cplane", "narwhal3d/cplane.py")
-        options = _load_pkg_module("options", "narwhal3d/options.py")
-
-        class _StubCommand:
-            name = ""
-            description = ""
-            steps = []
-            variable_points = False
-            options = ()
-            preselect_names = 0
-            accepts_subobjects = False
-            records_undo = True
-
-            def __init__(self):
-                self.args = []
-                self.step_index = 0
-                self.steps = list(type(self).steps)
-                self.opt = options.defaults(self.options)
-                self.pending_option = None
-                self.mode = None
-
-            @property
-            def prompt(self):
-                if self.pending_option is not None:
-                    return options.value_prompt(self.pending_option)
-                base = self.steps[self.step_index][0] if self.step_index < len(self.steps) else ""
-                return options.format_prompt(base, self.options, self.opt)
-
-            def _active_cplane(self, ctx):
-                return sys.modules["narwhal3d.cplane"].WORLD_TOP
-
-            def _last_point(self):
-                for v in reversed(self.args):
-                    if isinstance(v, tuple) and len(v) == 3:
-                        return v
-                return None
-
-            def _parse(self, kind, text, ctx=None):
-                if kind == "point":
-                    parts = [float(p.strip()) for p in text.split(",")]
-                    if len(parts) != 3:
-                        raise ValueError(f"bad point {text!r}")
-                    return tuple(parts)
-                return text.strip()
-
-            def on_mode(self, name, ctx):
-                return f"{self.name}: the {name} option is not implemented yet", False
-
-            def on_option_set(self, option, value, ctx):
-                return None
-
-            def _recorded(self, ctx, work):
-                begin = getattr(ctx, "begin_undo", None)
-                if callable(begin):
-                    begin(self.name)
-                try:
-                    return work()
-                finally:
-                    end = getattr(ctx, "end_undo", None)
-                    if callable(end):
-                        end()
-
-            def begin(self, ctx):
-                sel = list(ctx.selected_objects()) if hasattr(ctx, "selected_objects") else []
-                if self.preselect_names and sel and self.steps and self.steps[0][1] == "objects":
-                    self.args.append(sel[0].name)
-                    self.step_index += 1
-                return None, False
-
-            def feed(self, text, ctx):
-                return self._recorded(ctx, lambda: self._feed(text, ctx))
-
-            def _feed(self, text, ctx):
-                text = (text or "").strip()
-                if self.pending_option is not None:
-                    opt = self.pending_option
-                    if not text:
-                        self.pending_option = None
-                        return f"{opt.name} unchanged", False
-                    val, err = options.coerce(opt, text)
-                    if err:
-                        return err, False
-                    self.opt[opt.name] = val
-                    self.pending_option = None
-                    hook = self.on_option_set(opt, val, ctx)
-                    return hook if hook is not None else (options.format_option(opt, self.opt), False)
-                if self.options and text:
-                    m = options.match(text, self.options, self.opt)
-                    if m.status == options.SET:
-                        self.opt[m.option.name] = m.value
-                        hook = self.on_option_set(m.option, m.value, ctx)
-                        return hook if hook is not None else (options.format_option(m.option, self.opt), False)
-                    if m.status == options.NEEDS_VALUE:
-                        self.pending_option = m.option
-                        return None, False
-                    if m.status == options.BRANCH:
-                        self.mode = m.option.name
-                        return self.on_mode(m.option.name, ctx)
-                    if m.status != options.NONE:
-                        return m.message, False
-                if self.step_index < len(self.steps) and self.steps[self.step_index][1] == "objects":
-                    if not text:
-                        sel = list(ctx.selected_objects())
-                        if not sel:
-                            return "Nothing selected", False
-                        text = sel[0].name
-                    self.args.append(text)
-                    self.step_index += 1
-                    return (self.execute(ctx) if self.step_index >= len(self.steps) else (None, False))
-                if not text:
-                    return f"{self.name} cancelled", True
-                val = self._parse(self.steps[self.step_index][1], text, ctx)
-                self.args.append(val)
-                self.step_index += 1
-                return (self.execute(ctx) if self.step_index >= len(self.steps) else (None, False))
-
-        class _HeightMixin:
-            pass
-
-        commands_stub = types.ModuleType("narwhal3d.commands")
-        commands_stub.OBJECTS = "objects"
-        commands_stub.OBJECTS_MULTI = "objects_multi"
-        commands_stub.POINT = "point"
-        commands_stub.DISTANCE = "distance"
-        commands_stub.Command = _StubCommand
-        commands_stub.HeightAxisMixin = _HeightMixin
-        commands_stub.COMMANDS = {}
-        commands_stub._num = lambda v: f"{float(v):g}"
-        commands_stub._document_tolerance = lambda ctx: 0.01
-        sys.modules["narwhal3d.commands"] = commands_stub
-
-        bridge_stub = types.ModuleType("narwhal3d.bridge")
-        sys.modules["narwhal3d.bridge"] = bridge_stub
-        ci_stub = types.ModuleType("narwhal3d.curve_inputs")
-        ci_stub.PickSequence = lambda: None
-        sys.modules["narwhal3d.curve_inputs"] = ci_stub
-        sys.modules["narwhal3d.kernel"] = types.ModuleType("narwhal3d.kernel")
+        pkg_obj = sys.modules["narwhal3d"]
+        saved_pkg_attrs = {a: getattr(pkg_obj, a, _sentinel) for a in pkg_attrs}
 
         def _cleanup():
             for k, v in saved_modules.items():
@@ -437,17 +288,185 @@ class SolidCommandFlowTests(unittest.TestCase):
                     sys.modules[k] = v
             for a, v in saved_pkg_attrs.items():
                 if v is _sentinel:
-                    if hasattr(pkg, a):
-                        delattr(pkg, a)
+                    if hasattr(pkg_obj, a):
+                        delattr(pkg_obj, a)
                 else:
-                    setattr(pkg, a, v)
+                    setattr(pkg_obj, a, v)
 
-        sc = _load_pkg_module("solid_commands", "narwhal3d/solid_commands.py")
-        sc._test_cleanup = _cleanup
-        return sc
+        try:
+            sys.modules.pop("narwhal3d.solid_commands", None)
+            if hasattr(pkg_obj, "solid_commands"):
+                delattr(pkg_obj, "solid_commands")
+
+            class _MockBrep:
+                pass
+
+            class _MockExtrusion:
+                pass
+
+            r3_stub = types.ModuleType("rhino3dm")
+            r3_stub.Brep = _MockBrep
+            r3_stub.Extrusion = _MockExtrusion
+            sys.modules["rhino3dm"] = r3_stub
+
+            cplane_mod = _load_pkg_module("cplane", "narwhal3d/cplane.py")
+            options = _load_pkg_module("options", "narwhal3d/options.py")
+            pkg_obj.cplane = cplane_mod
+            pkg_obj.options = options
+
+            class _StubCommand:
+                name = ""
+                description = ""
+                steps = []
+                variable_points = False
+                options = ()
+                preselect_names = 0
+                accepts_subobjects = False
+                records_undo = True
+
+                def __init__(self):
+                    self.args = []
+                    self.step_index = 0
+                    self.steps = list(type(self).steps)
+                    self.opt = options.defaults(self.options)
+                    self.pending_option = None
+                    self.mode = None
+
+                @property
+                def prompt(self):
+                    if self.pending_option is not None:
+                        return options.value_prompt(self.pending_option)
+                    base = self.steps[self.step_index][0] if self.step_index < len(self.steps) else ""
+                    return options.format_prompt(base, self.options, self.opt)
+
+                def _active_cplane(self, ctx):
+                    return sys.modules["narwhal3d.cplane"].WORLD_TOP
+
+                def _last_point(self):
+                    for v in reversed(self.args):
+                        if isinstance(v, tuple) and len(v) == 3:
+                            return v
+                    return None
+
+                def _parse(self, kind, text, ctx=None):
+                    if kind == "point":
+                        parts = [float(p.strip()) for p in text.split(",")]
+                        if len(parts) != 3:
+                            raise ValueError(f"bad point {text!r}")
+                        return tuple(parts)
+                    return text.strip()
+
+                def on_mode(self, name, ctx):
+                    return f"{self.name}: the {name} option is not implemented yet", False
+
+                def on_option_set(self, option, value, ctx):
+                    return None
+
+                def _recorded(self, ctx, work):
+                    begin = getattr(ctx, "begin_undo", None)
+                    if callable(begin):
+                        begin(self.name)
+                    try:
+                        return work()
+                    finally:
+                        end = getattr(ctx, "end_undo", None)
+                        if callable(end):
+                            end()
+
+                def begin(self, ctx):
+                    sel = list(ctx.selected_objects()) if hasattr(ctx, "selected_objects") else []
+                    if self.preselect_names and sel and self.steps and self.steps[0][1] == "objects":
+                        self.args.append(sel[0].name)
+                        self.step_index += 1
+                    return None, False
+
+                def feed(self, text, ctx):
+                    return self._recorded(ctx, lambda: self._feed(text, ctx))
+
+                def _feed(self, text, ctx):
+                    text = (text or "").strip()
+                    if self.pending_option is not None:
+                        opt = self.pending_option
+                        if not text:
+                            self.pending_option = None
+                            return f"{opt.name} unchanged", False
+                        val, err = options.coerce(opt, text)
+                        if err:
+                            return err, False
+                        self.opt[opt.name] = val
+                        self.pending_option = None
+                        hook = self.on_option_set(opt, val, ctx)
+                        return hook if hook is not None else (options.format_option(opt, self.opt), False)
+                    if self.options and text:
+                        m = options.match(text, self.options, self.opt)
+                        if m.status == options.SET:
+                            self.opt[m.option.name] = m.value
+                            hook = self.on_option_set(m.option, m.value, ctx)
+                            return hook if hook is not None else (options.format_option(m.option, self.opt), False)
+                        if m.status == options.NEEDS_VALUE:
+                            self.pending_option = m.option
+                            return None, False
+                        if m.status == options.BRANCH:
+                            self.mode = m.option.name
+                            return self.on_mode(m.option.name, ctx)
+                        if m.status != options.NONE:
+                            return m.message, False
+                    if self.step_index < len(self.steps) and self.steps[self.step_index][1] == "objects":
+                        if not text:
+                            sel = list(ctx.selected_objects())
+                            if not sel:
+                                return "Nothing selected", False
+                            text = sel[0].name
+                        self.args.append(text)
+                        self.step_index += 1
+                        return (self.execute(ctx) if self.step_index >= len(self.steps) else (None, False))
+                    if not text:
+                        return f"{self.name} cancelled", True
+                    val = self._parse(self.steps[self.step_index][1], text, ctx)
+                    self.args.append(val)
+                    self.step_index += 1
+                    return (self.execute(ctx) if self.step_index >= len(self.steps) else (None, False))
+
+            class _HeightMixin:
+                pass
+
+            commands_stub = types.ModuleType("narwhal3d.commands")
+            commands_stub.OBJECTS = "objects"
+            commands_stub.OBJECTS_MULTI = "objects_multi"
+            commands_stub.POINT = "point"
+            commands_stub.DISTANCE = "distance"
+            commands_stub.Command = _StubCommand
+            commands_stub.HeightAxisMixin = _HeightMixin
+            commands_stub.COMMANDS = {}
+            commands_stub._num = lambda v: f"{float(v):g}"
+            commands_stub._document_tolerance = lambda ctx: 0.01
+            sys.modules["narwhal3d.commands"] = commands_stub
+            pkg_obj.commands = commands_stub
+
+            bridge_stub = types.ModuleType("narwhal3d.bridge")
+            sys.modules["narwhal3d.bridge"] = bridge_stub
+            pkg_obj.bridge = bridge_stub
+
+            ci_stub = types.ModuleType("narwhal3d.curve_inputs")
+            ci_stub.PickSequence = lambda: None
+            sys.modules["narwhal3d.curve_inputs"] = ci_stub
+            pkg_obj.curve_inputs = ci_stub
+
+            kernel_stub = types.ModuleType("narwhal3d.kernel")
+            sys.modules["narwhal3d.kernel"] = kernel_stub
+            pkg_obj.kernel = kernel_stub
+
+            sc = _load_pkg_module("solid_commands", "narwhal3d/solid_commands.py")
+            pkg_obj.solid_commands = sc
+            sc._test_cleanup = _cleanup
+            return sc
+        except Exception:
+            _cleanup()
+            raise
 
     def test_mock_command_flow_and_refusals(self):
         sc = self._load_mock_solid_commands()
+        self.addCleanup(sc._test_cleanup)
         try:
             r3_mod = sys.modules["rhino3dm"]
             bridge_mod = sc.bridge
