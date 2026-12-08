@@ -11,7 +11,7 @@ Covers:
    for Move-2D plane Ctrl-drag, Scale Ctrl-drag, open whole-polysurface extrusion,
    closed-solid refusal, and bare triangulated display-proxy refusal.
 4. `narwhal3d.extrude_preview.prepare` open-polysurface support vs closed-solid
-   refusal, plus single-Undo UI commit semantics.
+   refusal, plus tooltip accuracy for implemented vs unimplemented Ctrl modes.
 
 Runs identically on Windows (without `rhino3dm`/`OCP`/`bpy`) and Linux CI
 (`PURE_SUITES`, with `rhino3dm` installed).
@@ -215,6 +215,23 @@ class GumballExtrudeNativeTests(unittest.TestCase):
         self.assertEqual(gumball.drag_mode(gumball.MENU), gumball.MENU)
 
         self.assertGreaterEqual(native_gumball_extrude.native_call_count() - before, 15)
+
+        # Tooltips must not report implemented Ctrl extrude modes as "not implemented"
+        for implemented_kind in (gumball.MOVE, gumball.PLANE, gumball.SCALE):
+            lines = gumball.tooltip(implemented_kind)
+            self.assertTrue(
+                any("Ctrl" in line and "extrude" in line.lower() for line in lines),
+                f"expected Ctrl extrude tooltip for {implemented_kind}: {lines}",
+            )
+            self.assertFalse(
+                any("not implemented" in line.lower() for line in lines),
+                f"stale refusal text in tooltip for {implemented_kind}: {lines}",
+            )
+        rotate_lines = gumball.tooltip(gumball.ROTATE)
+        self.assertTrue(
+            any("not implemented" in line.lower() for line in rotate_lines),
+            f"expected unimplemented tooltip for ROTATE: {rotate_lines}",
+        )
 
     def test_no_python_fallback_when_native_library_missing_or_empty(self):
         with patch.dict(os.environ, {"NARWHAL_PURE_CORE": ""}):
@@ -486,6 +503,27 @@ class GumballExtrudeBridgeAndPreviewTests(unittest.TestCase):
                 mode=gumball.EXTRUDE_AXIS, occt_stub=bad_occt,
                 source=("master", open_shape), base_recipe=base
             )
+
+        # Balanced pairwise UNION tree stays well under MAX_RECIPE_DEPTH (64) for >=64 faces
+        def _recipe_depth(node):
+            if not isinstance(node, dict):
+                return 0
+            child_depths = [
+                _recipe_depth(node[k]) for k in ("a", "b") if k in node
+            ]
+            return 1 + (max(child_depths) if child_depths else 0)
+
+        many_poly = _FakeBrep(face_count=70, is_solid=False)
+        many_shape = _FakeOcctShape(
+            faces=[{"normal": (0.0, 0.0, 1.0)} for _ in range(70)],
+            airtight=False,
+            solid_count=0,
+        )
+        res_many, _, _ = self._run_bridge_extrude(
+            many_poly, (0.0, 0.0, 1.0), 2.0, part=None, solid=True,
+            mode=gumball.EXTRUDE_AXIS, source=("master", many_shape), base_recipe=base
+        )
+        self.assertLessEqual(_recipe_depth(res_many["recipe"]), 12)
 
     def test_extrude_preview_allows_open_polysurface_and_refuses_closed_solid(self):
         fake_r3 = _make_fake_r3()

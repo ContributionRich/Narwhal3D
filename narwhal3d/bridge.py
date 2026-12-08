@@ -7484,23 +7484,29 @@ def gumball_extrude(geom, axis_dir, distance, part=None, both=False, solid=True,
                 return occt_backed(out, recipe)
             # OURS: Whole-polysurface solid extrusion sweeps each face of the open
             # polysurface along the drag vector and unions them into ONE airtight solid
-            # using durable nested face/prism/boolean recipes.
-            recipe = {
-                "kind": "prism",
-                "a": {"kind": "face", "a": base, "index": 1},
-                "dir": list(vec),
-                "both": bool(both),
-                "solid": True,
-            }
-            for face_idx in range(2, len(faces) + 1):
-                prism_i = {
+            # using a balanced pairwise UNION tree (O(log N) depth, staying well under
+            # MAX_RECIPE_DEPTH) of durable face/prism/boolean recipes.
+            layer = [
+                {
                     "kind": "prism",
                     "a": {"kind": "face", "a": base, "index": face_idx},
                     "dir": list(vec),
                     "both": bool(both),
                     "solid": True,
                 }
-                recipe = {"kind": "boolean", "op": "UNION", "a": recipe, "b": prism_i}
+                for face_idx in range(1, len(faces) + 1)
+            ]
+            while len(layer) > 1:
+                next_layer = []
+                for idx in range(0, len(layer), 2):
+                    if idx + 1 < len(layer):
+                        next_layer.append(
+                            {"kind": "boolean", "op": "UNION", "a": layer[idx], "b": layer[idx + 1]}
+                        )
+                    else:
+                        next_layer.append(layer[idx])
+                layer = next_layer
+            recipe = layer[0]
             try:
                 out = occt.from_recipe(recipe)
             except Exception as e:  # noqa: BLE001

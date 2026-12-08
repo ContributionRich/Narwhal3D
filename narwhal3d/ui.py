@@ -24428,16 +24428,28 @@ def _prepare_extrude_preview(st):
     if not guide:
         raise ValueError("selected inputs have no drawable extrusion boundary")
     preview_dir = st["axis_dir"]
-    if st.get("mode") == gumball.EXTRUDE_SCALE and kind == "part" and sources:
+    if st.get("mode") == gumball.EXTRUDE_SCALE and sources:
         occt = bridge._occt()
-        shape = bridge._occt_operand(sources[0][0]) if occt is not None else None
-        if shape is not None:
-            faces = occt.unique_faces(shape)
-            face_idx = int(what[1])
-            if 1 <= face_idx <= len(faces):
-                pl = occt.face_plane(faces[face_idx - 1])
-                if pl is not None:
-                    preview_dir = tuple(pl[3])
+        if occt is not None:
+            if kind == "part":
+                shape = bridge._occt_operand(sources[0][0])
+                if shape is not None:
+                    faces = occt.unique_faces(shape)
+                    face_idx = int(what[1])
+                    if 1 <= face_idx <= len(faces):
+                        pl = occt.face_plane(faces[face_idx - 1])
+                        if pl is not None:
+                            preview_dir = tuple(pl[3])
+            elif kind == "objects" and len(sources) == 1:
+                # OURS: match bridge.gumball_extrude(EXTRUDE_SCALE) on a single planar
+                # surface by previewing along the surface's own planar normal.
+                shape = bridge.planar_face_shape(sources[0][0]) or bridge._occt_operand(sources[0][0])
+                if shape is not None:
+                    faces = occt.unique_faces(shape)
+                    if len(faces) == 1:
+                        pl = occt.face_plane(faces[0])
+                        if pl is not None:
+                            preview_dir = tuple(pl[3])
     st["extrude_dir"] = preview_dir
     guide.update(preview_dir, float(st.get("total") or 0.0))
     st.update(ext_preview=guide, ext_source_key=_doc_key(), ext_cands=[],
