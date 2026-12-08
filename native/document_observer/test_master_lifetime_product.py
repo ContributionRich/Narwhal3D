@@ -100,9 +100,11 @@ try:
         def clearing_publish(bindings):
             count = publish(bindings)
             keep = {kernel.master_key_of(proxy) for proxy, _shape in bindings}
+            # The native store is the authority (A1 stage 1); _MASTERS only caches it.
             for key in tuple(kernel._MASTERS):
                 if key not in keep:
                     del kernel._MASTERS[key]
+                    kernel.master_store().drop(key)
             return count
 
         kernel.replace_document_masters = clearing_publish
@@ -113,6 +115,7 @@ try:
             key = kernel.master_key_of(proxy)
             result = detach(proxy)
             kernel._MASTERS.pop(key, None)
+            kernel.master_store().drop(key)
             return result
 
         kernel.drop_master = dropping_shared
@@ -146,6 +149,7 @@ try:
     collect()
     if args.mutation == 'premature':
         kernel._MASTERS.pop(kernel.master_key_of(detached), None)
+        kernel.master_store().drop(kernel.master_key_of(detached))
     for proxy in (source, detached, geometry(other.file, other_id)):
         exact(proxy, faces, volume)
 

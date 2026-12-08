@@ -128,7 +128,9 @@ try:
     held=n.lease_hold(g);payload=g.Encode();fw=weakref.ref(f);gw=weakref.ref(g);del g,f;collect()
     check(fw() is None and gw() is None,'source file and temporary geometry wrappers collected')
     live=geometry(h,oid)
-    if a.mutation=='premature-eviction':kernel._MASTERS.pop(key,None)
+    # The native store is the authority (A1 stage 1); _MASTERS is only its decode cache,
+    # so a premature eviction must remove the authoritative entry to be a real defect.
+    if a.mutation=='premature-eviction':kernel._MASTERS.pop(key,None);kernel.master_store().drop(key)
     exact(live,expected)
     check(n.lease_count(live)==2,'explicit serialized owner and other file retain exactly two leases')
     del live,h;collect()
