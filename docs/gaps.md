@@ -143,7 +143,7 @@ Status: **Mostly missing**.
 | Capability | Status | Remaining work |
 |---|---|---|
 | Wireframe/Shaded/Rendered viewport modes | Partial | Additional settings, saved presets, consistent reset behavior |
-| Ghosted/X-Ray | Missing | Rendering model, selection/picking behavior, tests |
+| Ghosted/X-Ray | Partial | Rust shading policy and viewport wiring implemented (`OURS:` alpha/overlay values); live GUI visual sign-off and custom display-mode presets remain |
 | Materials/textures/lights/environments | Missing | Document types, editors, persistence, import/export |
 | Render output | Missing | Settings, camera/output workflow, color management and file output |
 | View capture | Missing | Clipboard/file actions and predictable resolution/framing |

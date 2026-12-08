@@ -45,15 +45,17 @@ The following modes are implemented:
 - **Wireframe**
 - **Shaded**
 - **Rendered**
+- **Ghosted**
+- **X-Ray**
 
 They can be selected from:
 
 - the **Display** tab in the right dock;
 - the viewport-title menu opened from a viewport title;
 - the `SetDisplayMode` command, with Active or All viewport scope;
-- `Ctrl+Alt+W`, `Ctrl+Alt+S`, and `Ctrl+Alt+R`.
+- `Ctrl+Alt+W`, `Ctrl+Alt+S`, `Ctrl+Alt+R`, `Ctrl+Alt+G`, and `Ctrl+Alt+X`.
 
-`Ghosted` and `X-Ray` are recognized but not implemented yet. Rendered mode currently uses the bundled viewport renderer and Narwhal's soft ground-shadow pass; it is not a complete photorealistic rendering pipeline.
+Other unbuilt display modes (such as `Monochrome`) are refused by name. Rendered mode currently uses the bundled viewport renderer and Narwhal's soft ground-shadow pass; it is not a complete photorealistic rendering pipeline.
 
 ## Icons and visual design
 

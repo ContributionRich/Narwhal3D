@@ -4,17 +4,31 @@ MEASURED (options/view_displaymode_options.htm, SetDisplayMode):
   "Command-line options: Viewport Active / All, Mode (a display mode name)."
   "Shortcuts: Ctrl (CMD) + Alt + G Ghosted, R Rendered, S Shaded, W Wireframe, X XRay."
 
-**Wireframe, Shaded, and Rendered** are implemented; Ghosted and XRay are listed
-but not built (``implemented=False``).  Raytraced, Technical, Artistic, Pen,
-Monochrome and Arctic have no shortcut in the measured list and are out of
-scope for this model.
+**Wireframe, Shaded, Rendered, Ghosted, and X-Ray** are implemented via the
+Rust policy in ``native/pure_core/src/display_modes.rs``. Raytraced, Technical,
+Artistic, Pen, Monochrome, and Arctic have no shortcut in the measured list and
+are out of scope for this model.
 
-``blender_shading`` maps to the Blender viewport shading type
-(WIREFRAME / SOLID / MATERIAL).
+``blender_shading`` maps to the host viewport shading tag
+(WIREFRAME / SOLID / SOLID_LIT / SOLID_GHOSTED / SOLID_XRAY).
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+
+try:
+    from . import native_display_modes
+except ImportError:  # loaded by file path (pure tests): sibling module
+    import importlib.util as _ilu
+    import os as _os
+    import sys as _sys
+    _spec = _ilu.spec_from_file_location(
+        "narwhal_native_display_modes",
+        _os.path.join(_os.path.dirname(_os.path.abspath(__file__)),
+                     "native_display_modes.py"))
+    native_display_modes = _ilu.module_from_spec(_spec)
+    _sys.modules.setdefault("narwhal_native_display_modes", native_display_modes)
+    _spec.loader.exec_module(native_display_modes)
 
 
 @dataclass(frozen=True)
@@ -25,53 +39,47 @@ class Mode:
     blender_shading: str | None
 
 
+def _to_mode(policy: native_display_modes.DisplayModePolicy) -> Mode:
+    return Mode(
+        policy.name,
+        policy.shortcut,
+        policy.implemented,
+        policy.shading,
+    )
+
+
 MODES: tuple[Mode, ...] = (
     Mode("Wireframe", "W", True, "WIREFRAME"),
     Mode("Shaded", "S", True, "SOLID"),
-    Mode("Rendered", "R", True, "MATERIAL"),
-    Mode("Ghosted", "G", False, None),
-    Mode("XRay", "X", False, None),
+    Mode("Rendered", "R", True, "SOLID_LIT"),
+    Mode("Ghosted", "G", True, "SOLID_GHOSTED"),
+    Mode("X-Ray", "X", True, "SOLID_XRAY"),
 )
 
 
 def mode_by_name(text):
-    """Find a mode by name.
+    """Find a mode by name via Rust pure_core.
 
-    Case-insensitive, unique-prefix match.  Leading ``_`` / ``-`` characters
-    are stripped (the reference CAD application macro syntax: ``-_SetDisplayMode Mode=_Shaded``).
+    Case-insensitive, unique-prefix match. Leading ``_`` / ``-`` characters
+    and hyphens are stripped (macro syntax: ``-_SetDisplayMode Mode=_Shaded``).
 
     Returns ``(Mode, None)`` on success, ``(None, error_message)`` on failure.
     """
     if not isinstance(text, str):
         return None, f"mode name must be a string, got {type(text).__name__}"
-    cleaned = text.strip().lstrip("_-")
-    if not cleaned:
-        return None, "empty mode name"
-    key = cleaned.lower()
-    for m in MODES:
-        if m.name.lower() == key:
-            return m, None
-    matches = [m for m in MODES if m.name.lower().startswith(key)]
-    if len(matches) == 1:
-        return matches[0], None
-    if len(matches) > 1:
-        names = ", ".join(m.name for m in matches)
-        return None, f"ambiguous prefix {key!r} matches {names}"
-    return None, f"unknown display mode {cleaned!r}"
+    policy, err = native_display_modes.lookup(text)
+    if policy is None:
+        return None, err
+    return _to_mode(policy), None
 
 
 def mode_by_shortcut(letter):
-    """Find a mode by its shortcut letter (case-insensitive).
+    """Find a mode by its shortcut letter (case-insensitive) via Rust pure_core.
 
     Returns the ``Mode`` or ``None`` if the letter is not in the measured list.
     """
-    if not isinstance(letter, str) or len(letter) != 1:
-        return None
-    key = letter.lower()
-    for m in MODES:
-        if m.shortcut_letter.lower() == key:
-            return m
-    return None
+    policy = native_display_modes.by_shortcut(letter)
+    return None if policy is None else _to_mode(policy)
 
 
 def apply(current, pane_key, mode_name, scope="Active"):
@@ -79,8 +87,8 @@ def apply(current, pane_key, mode_name, scope="Active"):
     every pane in ``current`` (``scope="All"``).
 
     ``current`` is a dict ``{pane_key: mode_name_string}`` and is never
-    mutated.  Returns ``(new_dict, None)`` on success, ``(current, error)``
-    on failure.  An unbuilt mode is FOUND but refused by name ("not
+    mutated. Returns ``(new_dict, None)`` on success, ``(current, error)``
+    on failure. An unbuilt mode is FOUND but refused by name ("not
     implemented yet"), and an unknown scope is refused rather than guessed.
     """
     if not isinstance(current, dict):

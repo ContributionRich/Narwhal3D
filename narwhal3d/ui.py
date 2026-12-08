@@ -12996,28 +12996,34 @@ def set_display_mode(area, name):
     * Rendered -> SOLID with studio light and our custom soft ground shadow (application-defined; see
       views.DISPLAY_MODES -- MATERIAL preview darkened the whole viewport). Blender's own
       duplicate shadow pass is deliberately off:  measured 232 ms/frame on 0070.3dm.
+    * Ghosted -> SOLID with `show_xray=True`, `xray_alpha=0.5`, and boundary/crease edges
+      visible (`OURS (#65)`). Picking and selection remain on the real document geometry.
+    * X-Ray -> SOLID with `show_xray=True`, `xray_alpha=0.35`, and boundary/crease edges
+      visible through shaded surfaces (`OURS (#65)`).
     """
-    mode, err = views.display_mode(name)
-    if mode is None:
+    policy, err = views.display_mode_policy(name)
+    if policy is None:
         return False, err
-    label, implemented, shading = mode
-    if not implemented:
+    label = policy.name
+    shading = policy.shading
+    if not policy.implemented:
         return False, f"the {label} display mode is not implemented yet"
     space = next((s_ for s_ in area.spaces if s_.type == "VIEW_3D"), None)
     if space is None:
         return False, "that is not a viewport"
     sh = space.shading
     ov = space.overlay
-    lit = shading == "SOLID_LIT"
+    lit = policy.lit
     # Compatibility display rules:
     # * Shaded: a light-grey object with BLACK EDGES over the normal grid -- the edges
     #  matter: sub-object picking (Ctrl+Shift) needs them visible.
     # * Rendered: WHITE background, NO grid or axes, a white object, no edges, soft
     #  shading (faces 226/200/253 grey).
+    # * Ghosted / X-Ray: semi-transparent SOLID shading with boundary/crease edges visible.
     # Patched Blender's CAD mesh flag reserves factor 1 to hide manifold display tessellation.
-    # Shaded uses threshold 0 for useful boundaries/creases only; Wireframe uses 1 so actual
-    # mesh objects retain all polygon topology. `the rendered boundary-wire checks` gates both.
-    ov.wireframe_threshold = 1.0 if shading == "WIREFRAME" else 0.0
+    # Shaded/Ghosted/X-Ray use threshold 0 for useful boundaries/creases only; Wireframe uses 1
+    # so actual mesh objects retain all polygon topology. `the rendered boundary-wire checks` gates both.
+    ov.wireframe_threshold = policy.wireframe_threshold
     # Blender's own (infinite) grid stays off in every mode: ours draws instead, and
     # `grid_shown_in` leaves it out of Rendered.
     ov.show_floor = False
@@ -13026,7 +13032,8 @@ def set_display_mode(area, name):
     ov.show_axis_y = False
     if shading == "WIREFRAME":
         sh.type = "WIREFRAME"
-        ov.show_wireframes = False
+        sh.show_xray = policy.show_xray
+        ov.show_wireframes = policy.show_wireframes
         sh.background_type = "VIEWPORT"
         sh.background_color = VIEWPORT_BG[:3]
     else:
@@ -13044,8 +13051,10 @@ def set_display_mode(area, name):
         # shadow. Keep Blender's duplicate pass off; the old combined path was 232 ms/frame
         # on the attached 241-object file and provided no second useful visual effect.
         sh.show_shadows = False
-        ov.show_wireframes = not lit
-        ov.wireframe_opacity = 1.0
+        sh.show_xray = policy.show_xray
+        sh.xray_alpha = policy.xray_alpha
+        ov.show_wireframes = policy.show_wireframes
+        ov.wireframe_opacity = policy.wireframe_opacity
         sh.show_cavity = False
         sh.background_type = "VIEWPORT"
         if lit:
@@ -13067,7 +13076,10 @@ def display_mode_of(area):
         return None
     return views.display_mode_for_shading(
         space.shading.type,
-        lit=(space.shading.type == "SOLID" and space.shading.color_type == "SINGLE"))
+        lit=(space.shading.type == "SOLID" and space.shading.color_type == "SINGLE"),
+        show_xray=bool(getattr(space.shading, "show_xray", False)),
+        xray_alpha=float(getattr(space.shading, "xray_alpha", 1.0)),
+    )
 
 
 def set_display_mode_scope(name, scope="Active"):
@@ -13104,7 +13116,7 @@ class NARWHAL_MT_recent_files(bpy.types.Menu):
 
 
 class NARWHAL_OT_set_display_mode(Operator):
-    """A display-mode row of the viewport title menu, or Ctrl+Alt+W/S/R."""
+    """A display-mode row of the viewport title menu, or Ctrl+Alt+W/S/R/G/X."""
     bl_idname = "narwhal.set_display_mode"
     bl_label = "Set Display Mode"
     mode: StringProperty(default="")
@@ -19401,7 +19413,10 @@ def display_mode_of_space(space):
     try:
         return views.display_mode_for_shading(
             space.shading.type,
-            lit=(space.shading.type == "SOLID" and space.shading.color_type == "SINGLE"))
+            lit=(space.shading.type == "SOLID" and space.shading.color_type == "SINGLE"),
+            show_xray=bool(getattr(space.shading, "show_xray", False)),
+            xray_alpha=float(getattr(space.shading, "xray_alpha", 1.0)),
+        )
     except Exception:  # noqa: BLE001
         return None
 
