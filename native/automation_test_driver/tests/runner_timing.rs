@@ -267,9 +267,11 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // admits): its install, the disposable app copy with its SDK-qualified observer, the adapter
 // qualification under that SDK and the hook-mutation SDK options are additions; the four
 // host-mode commands are one reviewed replacement whose base text is HEAD9853d5b1's.
+// #234 blockers: the native recipe replay parity suite and the snapshot-SDK observer
+// lifetime qualification plus its two lifetime suites are additions.
 const REVIEWED_DISPATCH_SHA: &str =
-    "9598fc8e233127bb0ff750a36687d50c6b8295825988f6e7cd0b65758ddb625e";
-const REVIEWED_ADDITIONS: [&str; 13] = [
+    "ee9db768340d4196ea1fdf7fdf891e2ed23588db79f07774cf5bf21d336828b2";
+const REVIEWED_ADDITIONS: [&str; 15] = [
     r#"run "AI current geometry verification" "$PYTHON" spike/test_ai_verify_geometry.py --library "$AUTOMATION_LIBRARY" \
         --observer-library "$OBSERVER_DIR/_narwhal_document_observer.so" --observer-receipt "$OBSERVER_DIR/build.json" --mutations
 "#,
@@ -319,6 +321,22 @@ const REVIEWED_ADDITIONS: [&str; 13] = [
     --work "$ADAPTER_BUILD/mutants-snapshot"
 "#,
     r#"    --rhino3dm "$SNAPSHOT_SDK" --observer-dir "$SNAPSHOT_OBSERVER" \
+"#,
+    r#"run "Rust geometry-core native recipe replay parity" env \
+            NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
+            LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_native_recipe_replay.py
+"#,
+    r#"run "document observer lifetime qualification against the snapshot SDK (disposable copy)" \
+    env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$PYTHON" -B "$MIRROR_APP/native/document_observer/qualify_lifetime.py" \
+    --sdk-source snapshot --receipt "$SNAPSHOT_OBSERVER/build.json" \
+    --library "$SNAPSHOT_OBSERVER/_narwhal_document_observer.so" --python "$PYTHON" \
+    --python-include "$OBSERVER_INCLUDE" --core "$NARWHAL_APPLICATION_CORE" \
+    --rust-check "$OBSERVER_TARGET/debug/examples/observation_check" \
+    --output "$MIRROR_WORK/lifetime-qualification" --stage-dev
+run "document observer native master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
+    "$PYTHON" "$MIRROR_APP/native/document_observer/test_master_lifetime.py"
+run "document observer product master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
+    "$PYTHON" "$MIRROR_APP/native/document_observer/test_master_lifetime_product.py"
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
@@ -426,7 +444,11 @@ fn preflight_contract(source: &str) -> Result<(), String> {
         != REVIEWED_BASE_DISPATCH_SHA
         || automation_test_driver::hash(actual_dispatch(source).as_bytes()) != REVIEWED_DISPATCH_SHA
     {
-        return Err("actual dispatch/suite omission or unreviewed change".into());
+        return Err(format!(
+            "actual dispatch/suite omission or unreviewed change (base {}, current {})",
+            automation_test_driver::hash(actual_dispatch(&baseline).as_bytes()),
+            automation_test_driver::hash(actual_dispatch(source).as_bytes())
+        ));
     }
     Ok(())
 }
