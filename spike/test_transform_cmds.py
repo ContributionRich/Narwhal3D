@@ -586,8 +586,57 @@ else:
     print("  skip  Mirror Object (no OCCT)")
 
 # ===========================================================================
+print("\n-- Rotate3D SurfaceNormal & Move Normal (#61) --")
+if ob.available():
+    def normal_ctx():
+        ctx = line_ctx((1, 0, 0), (2, 0, 0))
+        wall = bridge.make_planar_srf([bridge.make_rectangle((0, 0, 0), (4, 0, 4),
+                                                             plane=cplane.WORLD_FRONT)])
+        ctx.model.add_object(wall[0] if isinstance(wall, (list, tuple)) else wall, "Wall", 0)
+        return ctx
+
+    # Rotate3D SurfaceNormal on a planar surface (y=0, normal +/-Y) at (0,0,0) by 90 deg:
+    # (1,0,0)-(2,0,0) rotates to (0,0,-1)-(0,0,-2) or (0,0,1)-(0,0,2) depending on face sign.
+    ctx = normal_ctx()
+    c, msg, done = run(ctx, "rotate3d", ["SurfaceNormal", "Wall", "0,0,0", "90"])
+    got = ends(ctx.geom_by_name("L"))
+    check(done and got in ([(0, 0, 1), (0, 0, 2)], [(0, 0, -1), (0, 0, -2)]),
+          f"Rotate3D SurfaceNormal: 90 about Wall's normal at origin ({got}, {msg!r})")
+
+    # Rotate3D SurfaceNormal refuses a non-surface by name without moving anything.
+    ctx = normal_ctx()
+    c, msg, done = run(ctx, "rotate3d", ["SurfaceNormal", "L"])
+    check(done and "L is not a surface" in (msg or "")
+          and ends(ctx.geom_by_name("L")) == [(1, 0, 0), (2, 0, 0)],
+          f"Rotate3D SurfaceNormal with a curve is refused by name ({msg!r})")
+
+    # Move Normal with typed distance 3 along Wall's normal (parallel to +/-Y).
+    ctx = normal_ctx()
+    c, msg, done = run(ctx, "move", ["Normal", "Wall", "2,0,2", "3"])
+    got_move = ends(ctx.geom_by_name("L"))
+    check(done and got_move in ([(1, 3, 0), (2, 3, 0)], [(1, -3, 0), (2, -3, 0)]),
+          f"Move Normal: typed distance 3 moves along Wall's normal ({got_move}, {msg!r})")
+
+    # Move Normal with picked point projects onto Wall's normal (only Y changes).
+    ctx = normal_ctx()
+    c, msg, done = run(ctx, "move", ["Normal", "Wall", "2,0,2", "9,4,7"])
+    got_proj = ends(ctx.geom_by_name("L"))
+    check(done and got_proj == [(1, 4, 0), (2, 4, 0)],
+          f"Move Normal: picked point (9,4,7) projects onto Wall's normal ({got_proj}, {msg!r})")
+
+    # Move Normal refuses a non-surface by name without moving anything.
+    ctx = normal_ctx()
+    c, msg, done = run(ctx, "move", ["Normal", "L"])
+    check(done and "L is not a surface" in (msg or "")
+          and ends(ctx.geom_by_name("L")) == [(1, 0, 0), (2, 0, 0)],
+          f"Move Normal with a curve is refused by name ({msg!r})")
+else:
+    print("  skip  Rotate3D SurfaceNormal & Move Normal (no OCCT)")
+
+# ===========================================================================
 print("\n-- options the help lists and we do not build still say so --")
-for key, opt in (("rotate3d", "SurfaceNormal"), ("move", "Normal")):
+for key, opt in (("move", "SubCrv"), ("rotate3d", "SubCrv"),
+                 ("scale", "SubCrv"), ("scale2d", "SubCrv"), ("mirror", "SubCrv")):
     ctx = line_ctx((0, 0, 0), (1, 0, 0))
     c = start(ctx, key)
     m, _d = c.feed(opt, ctx) if c else ("(no command)", True)

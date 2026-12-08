@@ -74,6 +74,7 @@ pub mod surface;
 pub mod surface_display;
 pub mod surface_offset;
 pub mod svgpath;
+pub mod transform_normal;
 pub mod tween;
 pub mod unit_ops;
 pub mod unitformat;

@@ -1122,17 +1122,20 @@ fn move_vertical_uses_the_cplane_normal_and_other_modes_refuse() {
     let e = feed(s, &to).unwrap();
     assert_eq!((e.transition, e.point), (2, [0.0, -4.0, 0.0]));
     nc_session_destroy(s);
-    // Declared-only modes never look implemented and change nothing.
+    // Normal is performed by the host (returns Unsupported without changing session state);
+    // declared-only SubCrv keeps refusing by name and changes nothing.
     let (s, _) = create_command(7, 0, &ctx);
-    for (request, name) in [(1, "Normal"), (2, "SubCrv")] {
-        let refused = feed(s, &with_context(text(request, 0, name), &ctx)).unwrap();
-        assert_eq!(
-            refused.message,
-            format!("Move: the {name} option is not implemented yet")
-        );
-    }
-    feed(s, &with_context(text(3, 0, "0,0,0"), &ctx)).unwrap();
-    let e = feed(s, &with_context(text(4, 0, "-2.5"), &ctx)).unwrap();
+    assert_eq!(
+        feed(s, &with_context(text(1, 0, "Normal"), &ctx)).unwrap_err(),
+        UNSUPPORTED
+    );
+    let refused = feed(s, &with_context(text(1, 0, "SubCrv"), &ctx)).unwrap();
+    assert_eq!(
+        refused.message,
+        "Move: the SubCrv option is not implemented yet"
+    );
+    feed(s, &with_context(text(2, 0, "0,0,0"), &ctx)).unwrap();
+    let e = feed(s, &with_context(text(3, 0, "-2.5"), &ctx)).unwrap();
     assert_eq!(
         e.transition, 1,
         "without Vertical a bare number is not a point"
