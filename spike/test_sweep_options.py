@@ -330,6 +330,20 @@ class SweepCommandOptionsTests(unittest.TestCase):
         finally:
             restore()
 
+    def test_empty_section_names_refuses_cleanly_without_attribute_error(self):
+        sc, restore = self._load_solid_commands_isolated()
+        try:
+            ctx = types.SimpleNamespace(curves={"Rail": object(), "RailB": object()})
+            cmd1 = sc.Sweep1Cmd()
+            cmd1.args = ["Rail", ["Rail"]]  # rail selected again -> filtered out
+            self.assertEqual(cmd1._curves(ctx), "no cross-section curve was selected")
+
+            cmd2 = sc.Sweep2Cmd()
+            cmd2.args = ["Rail", "RailB", []]
+            self.assertEqual(cmd2._curves(ctx), "no cross-section curve was selected")
+        finally:
+            restore()
+
 
 @unittest.skipUnless(_HAVE_RHINO3DM, "rhino3dm not installed")
 class SweepGeometryOptionsTests(unittest.TestCase):

@@ -1342,11 +1342,6 @@ class _SweepCmd(Command):
                          ("First", "Second")[i] + " rail curve is not valid")
                 return f"{which} ({exc})"
         if not section_names:
-            if self._start_point is not None or self._end_point is not None:
-                try:
-                    self._validate_current_options(section_count=0)
-                except ValueError as exc:
-                    return str(exc)
             return "no cross-section curve was selected"
         if len(section_names) > 1:
             return (f"sweeping through {len(section_names)} cross-sections is not "
