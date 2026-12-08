@@ -860,7 +860,7 @@ class ProjectCmdHostTests(unittest.TestCase):
         from narwhal3d import project as proj_mod
 
         # Multi-face box (0,0,0)-(10,10,4) + circle at z=20 along -Z -> z=4.
-        box = bridge.make_box((0.0, 0.0, 0.0), (10.0, 10.0, 4.0))
+        box = bridge.make_box((0.0, 0.0, 0.0), (10.0, 10.0, 0.0), 4.0)
         circle = bridge.make_circle((5.0, 5.0, 20.0), 2.0)
         res = proj_mod.project_curve_loose(
             circle, box, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Box"
