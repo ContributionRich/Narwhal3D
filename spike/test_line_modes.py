@@ -57,10 +57,15 @@ class Ctx:
         self.model = model.NarwhalModel()
         self.added = []
         self.plane = plane
+        self.undo_begins = 0
+        self.undo_ends = 0
+        self._undo_depth = 0
+        self.undo = types.SimpleNamespace(abandon=lambda: None)
 
     def add_geometry(self, geom, base_name, layer_index=None):
         self.added.append(geom)
         name = f"{base_name}{len(self.added)}"
+        self.model.add_object(geom, name, 0)
         return name, name
 
     def active_cplane(self):
@@ -72,9 +77,21 @@ class Ctx:
     def note_change(self, label=None):
         pass
 
+    def begin_undo(self, label=None):
+        if self._undo_depth == 0:
+            self.undo_begins += 1
+        self._undo_depth += 1
 
-def run(lines, plane=None):
+    def end_undo(self):
+        self._undo_depth = max(0, self._undo_depth - 1)
+        if self._undo_depth == 0:
+            self.undo_ends += 1
+
+
+def run(lines, plane=None, seed_geoms=()):
     ctx = Ctx(plane)
+    for idx, g in enumerate(seed_geoms, 1):
+        ctx.model.add_object(g, f"Seed{idx}", 0)
     cmd = commands.LineCmd()
     msg, done = cmd.begin(ctx)
     msgs = [msg]
@@ -142,6 +159,64 @@ check(not done and msgs[-1] is None and not ctx.added and base(cmd.prompt) == "E
       f"zero length re-prompts End of line silently ({msgs[-1]!r}, {cmd.prompt!r})")
 msg, done = cmd.feed("6,5,0", ctx)
 check(done and ends(ctx.added[0]) == [(5, 5, 0), (6, 5, 0)], "...and the next end builds")
+
+# --- Issue #34: Normal, Extension, PointOnCurve, 2Curves ---
+# Normal on a planar surface (XY plane at z=0 -> normal +Z)
+plane_srf = r3.PlaneSurface(r3.Plane.WorldXY(), r3.Interval(0, 10), r3.Interval(0, 10))
+ctx, cmd, msgs, prompts, done = run(["Normal", "3,4,0.2", "5"],
+                                    plane=cplane.WORLD_TOP, seed_geoms=[plane_srf])
+check(done and len(ctx.added) == 1 and ends(ctx.added[0]) == [(3, 4, 0), (3, 4, 5)]
+      and ctx.undo_begins == ctx.undo_ends,
+      f"Normal on XY surface: (3,4,0)-(3,4,5) ({msgs[-1]!r})")
+
+# Normal on a curve (X-axis line -> in-CPlane normal +Y) with BothSides
+base_line = bridge.make_line((0, 0, 0), (10, 0, 0))
+ctx, cmd, msgs, prompts, done = run(["BothSides=Yes", "Normal", "2,0.1,0", "3"],
+                                    plane=cplane.WORLD_TOP, seed_geoms=[base_line])
+check(done and len(ctx.added) == 1 and ends(ctx.added[0]) == [(2, -3, 0), (2, 3, 0)],
+      f"Normal on curve with BothSides: (2,-3,0)-(2,3,0) ({msgs[-1]!r})")
+
+# Extension near end and near start, plus closed curve refusal
+ctx, cmd, msgs, prompts, done = run(["Extension", "9.5,0.1,0", "4"],
+                                    plane=cplane.WORLD_TOP, seed_geoms=[base_line])
+check(done and len(ctx.added) == 1 and ends(ctx.added[0]) == [(10, 0, 0), (14, 0, 0)],
+      f"Extension near end: (10,0,0)-(14,0,0) ({msgs[-1]!r})")
+ctx, cmd, msgs, prompts, done = run(["Extension", "0.5,0,0", "3"],
+                                    plane=cplane.WORLD_TOP, seed_geoms=[base_line])
+check(done and len(ctx.added) == 1 and ends(ctx.added[0]) == [(0, 0, 0), (-3, 0, 0)],
+      f"Extension near start: (0,0,0)-(-3,0,0) ({msgs[-1]!r})")
+c_closed = bridge.make_circle((0, 0, 0), 2.0, cplane.WORLD_TOP)
+ctx, cmd, msgs, prompts, done = run(["Extension", "2,0,0", "3"],
+                                    plane=cplane.WORLD_TOP, seed_geoms=[c_closed])
+check(done and not ctx.added and "closed" in (msgs[-1] or ""),
+      f"Extension refuses closed curve explicitly ({msgs[-1]!r})")
+
+# Perpendicular / Tangent -> PointOnCurve
+ctx, cmd, msgs, prompts, done = run(["Perpendicular", "PointOnCurve", "4,0.2,0", "6,3,0"],
+                                    plane=cplane.WORLD_TOP, seed_geoms=[base_line])
+check(done and len(ctx.added) == 1 and ends(ctx.added[0]) == [(4, 0, 0), (4, 3, 0)],
+      f"Perpendicular PointOnCurve: (4,0,0)-(4,3,0) ({msgs[-1]!r})")
+ctx, cmd, msgs, prompts, done = run(["Tangent", "PointOnCurve", "4,0.2,0", "5"],
+                                    plane=cplane.WORLD_TOP, seed_geoms=[base_line])
+check(done and len(ctx.added) == 1 and ends(ctx.added[0]) == [(4, 0, 0), (9, 0, 0)],
+      f"Tangent PointOnCurve typed length: (4,0,0)-(9,0,0) ({msgs[-1]!r})")
+
+# Perpendicular / Tangent -> 2Curves
+c1 = bridge.make_circle((0, 0, 0), 2.0, cplane.WORLD_TOP)
+c2 = bridge.make_circle((10, 0, 0), 2.0, cplane.WORLD_TOP)
+ctx, cmd, msgs, prompts, done = run(["Tangent", "2Curves", "0.2,2,0", "9.8,2,0"],
+                                    plane=cplane.WORLD_TOP, seed_geoms=[c1, c2])
+check(done and len(ctx.added) == 1 and ends(ctx.added[0]) == [(0, 2, 0), (10, 2, 0)],
+      f"Tangent 2Curves equal circles: (0,2,0)-(10,2,0) ({msgs[-1]!r})")
+ctx, cmd, msgs, prompts, done = run(["Perpendicular", "2Curves", "2,0.2,0", "8,0.2,0"],
+                                    plane=cplane.WORLD_TOP, seed_geoms=[c1, c2])
+check(done and len(ctx.added) == 1 and ends(ctx.added[0]) == [(2, 0, 0), (8, 0, 0)],
+      f"Perpendicular 2Curves circles: (2,0,0)-(8,0,0) ({msgs[-1]!r})")
+c_outer = bridge.make_circle((0, 0, 0), 5.0, cplane.WORLD_TOP)
+ctx, cmd, msgs, prompts, done = run(["Tangent", "2Curves", "0,2,0", "0,5,0"],
+                                    plane=cplane.WORLD_TOP, seed_geoms=[c1, c_outer])
+check(done and not ctx.added and "no tangent line" in (msgs[-1] or ""),
+      f"Tangent 2Curves concentric circles refused ({msgs[-1]!r})")
 
 failed = [label for ok, label in checks if not ok]
 print(f"\n{len(checks) - len(failed)}/{len(checks)} passed")

@@ -2170,9 +2170,9 @@ def _solve_on_curve(curve, start_point, pick, condition):
 class LineCmd(Command):
     """`Line` -- the command behavior.
 
-    Built: `BothSides` ("Draws the object on both sides of the start point"), `Vertical`,
-    `Angled`, `FourPoint` and `Bisector`. `Normal`, `Perpendicular`, `Tangent`,
-    `Extension` are declared and say "not implemented yet".
+    Built: `BothSides` ("Draws the object on both sides of the start point"), `Normal`,
+    `Vertical`, `Angled`, `FourPoint`, `Bisector`, `Perpendicular` (Point, PointOnCurve,
+    2Curves), `Tangent` (Point, PointOnCurve, 2Curves), and `Extension`.
 
     MEASURED (research_all_13 note 082), all with typed points:
 
@@ -2188,13 +2188,17 @@ class LineCmd(Command):
     * a zero-length line re-prompts `End of line` with NO message.
 
     The help adds "Pick the end of the line or type a length" for Bisector and Vertical,
-    so a typed number at these end prompts is a length (OURS for Angled / FourPoint).
+    so a typed number at these end prompts is a length (OURS for Angled / FourPoint /
+    Normal / Extension / PointOnCurve).
     """
 
     name = "Line"
     description = "Draw a line segment. Enter two points."
     steps = [("Start of line:", POINT), ("End of line:", POINT)]
     _MODE_STEPS = {
+        # OURS: Normal resolves the start pick to the closest point on a surface or curve,
+        # then accepts a typed length or picked end projected onto the exact normal.
+        "Normal": [("Start of line:", POINT), ("End of line:", DISTANCE)],
         "Vertical": [("Start of line:", POINT), ("End of line:", DISTANCE)],
         "Angled": [("Start of base line:", POINT), ("End of base line:", POINT),
                    ("Pivot angle:", NUMBER), ("End of line:", DISTANCE)],
@@ -2202,6 +2206,9 @@ class LineCmd(Command):
                       ("Start of line:", POINT), ("End of line:", DISTANCE)],
         "Bisector": [("Start of bisector line:", POINT), ("Start of angle to bisect:", POINT),
                      ("End of angle to bisect:", POINT), ("End of line:", DISTANCE)],
+        # OURS: Extension picks the curve end closer to the pick and extends along its
+        # outward unit tangent by a typed length or projected end pick.
+        "Extension": [("Select curve to extend:", POINT), ("End of line:", DISTANCE)],
     }
     options = (
         opts.Option("BothSides", opts.TOGGLE, default=False,
@@ -2228,20 +2235,31 @@ class LineCmd(Command):
             # MEASURED (research_preview_14 R10 Line Perpendicular / Tangent): "Start of line
             # ( BothSides  Point  PointOnCurve  2Curves )", then "End of line" -- a pick on a
             # curve ends the line at the foot of the perpendicular / the tangent point.
-            # OURS: the PointOnCurve and 2Curves routes are not built.
             if self.args:
                 return f"Line: {name} is chosen before the start point", False
             self._to_curve = name
+            self._curve_submode = None
             self.steps = [("Start of line:", POINT), ("End of line:", POINT)]
             keep = tuple(o for o in self.options if o.name == "BothSides")
             self.options = keep + (
                 opts.Option("Point", opts.MODE, help="Start from a picked point (the default)."),
-                opts.Option("PointOnCurve", opts.MODE,
-                            help="Start on a curve (not implemented yet)."),
-                opts.Option("2Curves", opts.MODE,
-                            help="Between two curves (not implemented yet)."))
+                opts.Option("PointOnCurve", opts.MODE, help="Start on a curve."),
+                opts.Option("2Curves", opts.MODE, help="Between two curves."))
             return None, False
-        if getattr(self, "_to_curve", None) is not None and name == "Point":
+        if getattr(self, "_to_curve", None) is not None and name in ("Point", "PointOnCurve", "2Curves"):
+            if self.args:
+                return f"Line: {name} is chosen before the start point", False
+            if name == "Point":
+                self._curve_submode = None
+                self.steps = [("Start of line:", POINT), ("End of line:", POINT)]
+            elif name == "PointOnCurve":
+                # OURS: pick start point on a curve, then end point or signed length.
+                self._curve_submode = "PointOnCurve"
+                self.steps = [("Start of line:", POINT), ("End of line:", DISTANCE)]
+            else:
+                # OURS: pick first curve near solution, then second curve near solution.
+                self._curve_submode = "2Curves"
+                self.steps = [("Select first curve:", POINT), ("Select second curve:", POINT)]
             return None, False
         if name in self._MODE_STEPS:
             if self.args:
@@ -2306,7 +2324,121 @@ class LineCmd(Command):
             if d is None:
                 return "a straight (180 degree) angle has no single bisector"  # OURS
             return a[0], d
+        if mode == "Normal":
+            return self._resolve_normal(ctx, a[0])
+        if mode == "Extension":
+            return self._resolve_extension(ctx, a[0])
         return None
+
+    def _resolve_normal(self, ctx, pick):
+        """Resolve the nearest exact surface or curve to `pick` and compute its unit normal
+        through `native_line_modes.solve_normal` (never from tessellated display proxies)."""
+        from . import native_line_modes, nearest
+
+        plane = self._active_cplane(ctx)
+        best = None  # (dist, is_surface, foot, primary_vec, curvature_vec)
+        kernel_mod = None
+        occt_mod = None
+        try:
+            kernel_mod = bridge._kernel()
+            occt_mod = bridge._occt()
+        except Exception:  # noqa: BLE001
+            kernel_mod = None
+            occt_mod = None
+
+        trimmed_skipped = False
+        for fobj in ctx.model.file.Objects:
+            attrs = getattr(fobj, "Attributes", None)
+            if attrs is not None and not getattr(attrs, "Visible", True):
+                continue
+            g = fobj.Geometry
+            if isinstance(g, (r3.Brep, r3.Surface)):
+                master = kernel_mod.master_of(g) if kernel_mod is not None else None
+                if master is None and kernel_mod is not None and occt_mod is not None:
+                    recipe = kernel_mod.recipe_of(g)
+                    if recipe is not None:
+                        try:
+                            master = occt_mod.from_recipe(recipe)
+                        except Exception:  # noqa: BLE001
+                            master = None
+                if master is not None and occt_mod is not None:
+                    hit = occt_mod.closest_point_and_normal_on_shape(master, pick)
+                    if hit is not None:
+                        d_s, foot, nrm = hit
+                        if best is None or d_s < best[0] - 1e-9 or (
+                                abs(d_s - best[0]) <= 1e-9 and not best[1]):
+                            best = (d_s, True, foot, nrm, (0.0, 0.0, 0.0))
+                        continue
+                faces = list(g.Faces) if isinstance(g, r3.Brep) else [g]
+                for face in faces:
+                    if isinstance(g, r3.Brep) and not getattr(face, "IsSurface", True):
+                        trimmed_skipped = True
+                        continue
+                    try:
+                        cp = nearest.closest_point_on_surface(face, tuple(pick))
+                        n_vec = face.NormalAt(cp.u, cp.v)
+                    except Exception:  # noqa: BLE001
+                        continue
+                    nrm = (float(n_vec.X), float(n_vec.Y), float(n_vec.Z))
+                    if getattr(face, "OrientationIsReversed", False):
+                        nrm = (-nrm[0], -nrm[1], -nrm[2])
+                    if best is None or cp.distance < best[0] - 1e-9 or (
+                            abs(cp.distance - best[0]) <= 1e-9 and not best[1]):
+                        best = (cp.distance, True, cp.point, nrm, (0.0, 0.0, 0.0))
+            elif isinstance(g, r3.Curve):
+                try:
+                    cp = nearest.closest_point_on_curve(g, tuple(pick))
+                    t_vec = g.TangentAt(cp.t)
+                except Exception:  # noqa: BLE001
+                    continue
+                tan = (float(t_vec.X), float(t_vec.Y), float(t_vec.Z))
+                curv = (0.0, 0.0, 0.0)
+                try:
+                    k_vec = g.CurvatureAt(cp.t)
+                    curv = (float(k_vec.X), float(k_vec.Y), float(k_vec.Z))
+                except Exception:  # noqa: BLE001
+                    pass
+                if best is None or cp.distance < best[0] - 1e-9:
+                    best = (cp.distance, False, cp.point, tan, curv)
+
+        if best is None:
+            if trimmed_skipped:
+                return "cannot evaluate normal on a trimmed Brep face without exact OCCT master"
+            return "pick a surface or curve for the normal"
+        _, is_surface, foot, primary_vec, curvature_vec = best
+        direction = native_line_modes.solve_normal(
+            is_surface,
+            primary_vec,
+            tuple(float(c) for c in plane.zaxis),
+            tuple(float(c) for c in plane.xaxis),
+            curvature_vec,
+        )
+        if direction is None:
+            return "the normal at that location is degenerate"
+        return foot, direction
+
+    def _resolve_extension(self, ctx, pick):
+        """Resolve the nearest open curve to `pick` and compute `(end_pt, outward_tangent)`
+        through `native_line_modes.solve_extension`."""
+        from . import native_line_modes
+
+        curve = _curve_near(ctx, pick)
+        if curve is None:
+            return "pick a curve to extend"
+        if getattr(curve, "IsClosed", False):
+            return "cannot extend a closed curve"  # OURS
+        sp, ep = curve.PointAtStart, curve.PointAtEnd
+        st, et = curve.TangentAtStart, curve.TangentAtEnd
+        res = native_line_modes.solve_extension(
+            pick,
+            (sp.X, sp.Y, sp.Z),
+            (st.X, st.Y, st.Z),
+            (ep.X, ep.Y, ep.Z),
+            (et.X, et.Y, et.Z),
+        )
+        if res is None:
+            return "the curve tangent at the chosen end is degenerate"
+        return res
 
     def _parse_distance(self, text, ctx):
         """The mode's end: a typed length, or the SIGNED projection of a picked point on the
@@ -2317,6 +2449,10 @@ class LineCmd(Command):
             return parse_number(stripped)
         except ValueError:
             pass
+        mode = getattr(self, "_line_mode", None)
+        submode = getattr(self, "_curve_submode", None)
+        if mode in ("Normal", "Extension") or submode == "PointOnCurve":
+            return parse_point(stripped, self._active_cplane(ctx), self._last_point())
         found = self._direction(ctx)
         if isinstance(found, str):
             raise ValueError(f"Line: {found}")
@@ -2333,7 +2469,80 @@ class LineCmd(Command):
     def execute(self, ctx: NarwhalContext):
         mode = getattr(self, "_line_mode", None)
         to_curve = getattr(self, "_to_curve", None)
+        submode = getattr(self, "_curve_submode", None)
+        both_sides = bool(self.opt.get("BothSides"))
         if to_curve is not None:
+            if submode == "PointOnCurve":
+                from . import native_line_modes, nearest
+
+                pick, end_val = self.args
+                curve = _curve_near(ctx, pick)
+                if curve is None:
+                    return "Line: pick a curve for the start of the line", True
+                cp = nearest.closest_point_on_curve(curve, tuple(pick))
+                t_vec = curve.TangentAt(cp.t)
+                curv = (0.0, 0.0, 0.0)
+                try:
+                    k_vec = curve.CurvatureAt(cp.t)
+                    curv = (float(k_vec.X), float(k_vec.Y), float(k_vec.Z))
+                except Exception:  # noqa: BLE001
+                    pass
+                plane = self._active_cplane(ctx)
+                kind = (native_line_modes.KIND_PERPENDICULAR
+                        if to_curve == "Perpendicular"
+                        else native_line_modes.KIND_TANGENT)
+                solved = native_line_modes.solve_point_on_curve(
+                    kind,
+                    cp.point,
+                    (float(t_vec.X), float(t_vec.Y), float(t_vec.Z)),
+                    tuple(float(c) for c in plane.zaxis),
+                    tuple(float(c) for c in plane.xaxis),
+                    curv,
+                    end_val,
+                    is_point=isinstance(end_val, tuple),
+                    both_sides=both_sides,
+                )
+                if solved == "zero":
+                    return self._reprompt_end()
+                if solved == "degenerate":
+                    return "Line: the curve tangent at that point is degenerate", True
+                p1, p2 = solved
+                geom = bridge.make_line(p1, p2)
+                _, display_name = ctx.add_geometry(geom, "Line")
+                return f"Created {display_name}", True
+            if submode == "2Curves":
+                from . import native_line_modes
+
+                pick1, pick2 = self.args
+                c1 = _curve_near(ctx, pick1)
+                c2 = _curve_near(ctx, pick2)
+                if c1 is None or c2 is None:
+                    return "Line: pick two curves", True
+                plane = self._active_cplane(ctx)
+                kind = (native_line_modes.KIND_PERPENDICULAR
+                        if to_curve == "Perpendicular"
+                        else native_line_modes.KIND_TANGENT)
+                try:
+                    c1_desc = native_line_modes.pack_curve(c1)
+                    c2_desc = native_line_modes.pack_curve(c2)
+                except Exception:  # noqa: BLE001
+                    return "Line: unable to evaluate selected curves for 2Curves", True
+                solved = native_line_modes.solve_2curves(
+                    kind,
+                    c1_desc,
+                    c2_desc,
+                    pick1,
+                    pick2,
+                    tuple(float(c) for c in plane.zaxis),
+                    both_sides=both_sides,
+                )
+                if solved is None:
+                    return (f"Line: no {to_curve.lower()} line between those two curves "
+                            f"near the picks"), True
+                p1, p2 = solved
+                geom = bridge.make_line(p1, p2)
+                _, display_name = ctx.add_geometry(geom, "Line")
+                return f"Created {display_name}", True
             p1, pick = self.args
             curve = _curve_near(ctx, pick)
             if curve is None:
@@ -2346,6 +2555,29 @@ class LineCmd(Command):
             p2 = _solve_on_curve(curve, p1, pick, cond)
             if p2 is None:
                 return f"Line: no {to_curve.lower()} point on that curve near the pick", True
+        elif mode in ("Normal", "Extension"):
+            from . import native_line_modes
+
+            found = self._direction(ctx)
+            if isinstance(found, str):
+                return f"Line: {found}", True
+            origin, d = found
+            end_val = self.args[-1]
+            solved = native_line_modes.project_end(
+                origin,
+                d,
+                end_val,
+                is_point=isinstance(end_val, tuple),
+                both_sides=both_sides,
+            )
+            if solved == "zero":
+                return self._reprompt_end()
+            if solved == "degenerate":
+                return f"Line: degenerate direction for {mode}", True
+            p1, p2 = solved
+            geom = bridge.make_line(p1, p2)
+            _, display_name = ctx.add_geometry(geom, "Line")
+            return f"Created {display_name}", True
         elif mode is None:
             p1, p2 = self.args
         else:
@@ -2357,7 +2589,7 @@ class LineCmd(Command):
             p2 = tuple(p1[i] + d[i] * length for i in range(3))
         if math.dist(p1, p2) <= 0.0:
             return self._reprompt_end()
-        if self.opt.get("BothSides"):
+        if both_sides:
             p1 = tuple(2 * p1[i] - p2[i] for i in range(3))
         geom = bridge.make_line(p1, p2)
         _, display_name = ctx.add_geometry(geom, "Line")
@@ -7821,9 +8053,10 @@ def _show_native_creations(ctx, made, layer):
 class _NativeLineCmd(_NativeEffectCommand, LineCmd):
     """#219 (opt-in, NARWHAL_DOCUMENT_ADAPTER): `Line`'s two-point line and BothSides run in
     native/command_core and its CREATE_LINE effect in native/document_adapter (rhino3dm's
-    AddLine: an exact line curve). Vertical, Angled, FourPoint, Bisector, Perpendicular and
-    Tangent are refused natively before the start point; the line is then handed to the
-    Python `LineCmd` below (replaying the option lines typed so far), never approximated.
+    AddLine: an exact line curve). Normal, Vertical, Angled, FourPoint, Bisector,
+    Perpendicular, Tangent, and Extension are refused natively before the start point; the
+    line is then handed to the Python `LineCmd` below (replaying the option lines typed so
+    far), never approximated.
     Not projected in the native mode yet: the rubber-band preview, which reads Python step
     state -- no preview shows, never a wrong one.
     """

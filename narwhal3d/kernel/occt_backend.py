@@ -4135,6 +4135,51 @@ def distance_to_shape(shape, point):
     return ext.Value() if ext.IsDone() else float("inf")
 
 
+def closest_point_and_normal_on_shape(shape, point):
+    """Exact closest point and outward unit normal on the nearest face of `shape`.
+
+    Uses OCCT's exact ``BRepExtrema_DistShapeShape`` and ``BRepAdaptor_Surface``
+    derivatives (never tessellated display triangles). Returns
+    ``(distance, foot_xyz, normal_xyz)`` or ``None`` if `shape` has no faces.
+    """
+    _need()
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
+    from OCP.TopAbs import TopAbs_REVERSED
+    from OCP.gp import gp_Pnt, gp_Vec
+
+    vertex = BRepBuilderAPI_MakeVertex(gp_Pnt(*[float(c) for c in point])).Vertex()
+    best = None
+    for face in unique_faces(shape):
+        ext = BRepExtrema_DistShapeShape(vertex, face)
+        if not ext.IsDone() or ext.NbSolution() < 1:
+            continue
+        dist = float(ext.Value())
+        if best is not None and dist >= best[0]:
+            continue
+        q = ext.PointOnShape2(1)
+        foot = (q.X(), q.Y(), q.Z())
+        surf = BRepAdaptor_Surface(face)
+        loc = face.Location()
+        q_local = q.Transformed(loc.Transformation().Inverted()) if not loc.IsIdentity() else q
+        proj = GeomAPI_ProjectPointOnSurf(q_local, surf.Surface().Surface())
+        if proj.NbPoints() < 1:
+            continue
+        u, v = proj.LowerDistanceParameters()
+        p_eval, du, dv = gp_Pnt(), gp_Vec(), gp_Vec()
+        surf.D1(u, v, p_eval, du, dv)
+        n = du.Crossed(dv)
+        if n.Magnitude() <= 1e-12:
+            continue
+        n.Normalize()
+        if face.Orientation() == TopAbs_REVERSED:
+            n.Reverse()
+        best = (dist, foot, (n.X(), n.Y(), n.Z()))
+    return best
+
+
 # --------------------------------------------------------------------------
 # Describe the analytic master as an exact .3dm B-Rep for openNURBS
 # --------------------------------------------------------------------------

@@ -1388,9 +1388,11 @@ fn line_enter_and_escape_cancel_and_typos_re_prompt() {
 
 #[test]
 fn line_modes_the_host_performs_are_unsupported_before_the_start() {
-    // Vertical, Angled, FourPoint, Bisector, Perpendicular and Tangent are the host's
-    // compatibility path: refused unchanged, so the host can hand the line over.
+    // Normal, Vertical, Angled, FourPoint, Bisector, Perpendicular, Tangent and Extension
+    // are the host's compatibility path: refused unchanged, so the host can hand the line over.
     for typed in [
+        "Normal",
+        "n",
         "Vertical",
         "v",
         "Angled",
@@ -1401,6 +1403,8 @@ fn line_modes_the_host_performs_are_unsupported_before_the_start() {
         "p",
         "Tangent",
         "t",
+        "Extension",
+        "e",
     ] {
         let s = line(0);
         assert_eq!(
@@ -1417,12 +1421,14 @@ fn line_modes_the_host_performs_are_unsupported_before_the_start() {
     let s = line(0);
     feed(s, &text(1, 0, "0,0,0")).unwrap();
     for (request, mode) in (2..).zip([
+        "Normal",
         "Vertical",
         "Angled",
         "Tangent",
         "Perpendicular",
         "FourPoint",
         "Bisector",
+        "Extension",
     ]) {
         let r = feed(s, &text(request, 0, mode)).unwrap();
         assert_eq!(
@@ -1431,24 +1437,6 @@ fn line_modes_the_host_performs_are_unsupported_before_the_start() {
                 1,
                 format!("Line: {mode} is chosen before the start point"),
                 LINE_END
-            )
-        );
-    }
-    nc_session_destroy(s);
-    // Normal and Extension are declared only, in Python too: the base refusal.
-    let s = line(0);
-    for (request, (typed, mode)) in (1..).zip([
-        ("n", "Normal"),
-        ("Extension", "Extension"),
-        ("e", "Extension"),
-    ]) {
-        let r = feed(s, &text(request, 0, typed)).unwrap();
-        assert_eq!(
-            (r.transition, r.message, r.prompt.as_str()),
-            (
-                1,
-                format!("Line: the {mode} option is not implemented yet"),
-                LINE_START
             )
         );
     }
