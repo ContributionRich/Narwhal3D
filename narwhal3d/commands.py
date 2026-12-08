@@ -299,7 +299,7 @@ class Command:
     def permits_ortho(self):
         """False when Ortho must not restrict the CURRENT pick (`ui.apply_ortho`).
 
-        RhinoCommon's `GetPoint.PermitOrthoSnap`: "Controls availability of ortho snap.
+        the reference SDK's `GetPoint.PermitOrthoSnap`: "Controls availability of ortho snap.
         Default is true." A command whose pick is meaningless on an ortho line says so."""
         return True
 
@@ -8622,7 +8622,7 @@ def _duplicate_with_transform(ctx: NarwhalContext, name: str, xform: r3.Transfor
         app_state.log(f"{name}: {e}")
         return None
     # #149/#154: a copy carries its ORIGINAL's attributes wholesale -- layer, colour,
-    # linetype, print colour/width, material, display mode, user text (Rhino duplicates
+    # linetype, print colour/width, material, display mode, user text (the reference CAD application duplicates
     # the object). A fresh object would land on the current layer with defaults. Only the
     # Id, the name (OURS: a unique display name, which this app keys objects on) and the
     # groups (`_group_copies` maps them to NEW groups) are not copied.

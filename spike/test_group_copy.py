@@ -13,12 +13,12 @@ The fixture holds the inputs that can fail: a 2-member group, a SECOND group (so
 new group for everything" fails), and an ungrouped object (so "group every copy" fails).
 The suite then re-runs itself with `_group_copies` disabled and requires RED.
 
-Layers (#149 Mirror, #154 gumball Alt-copy): Rhino copies stay on their original's layer;
+Layers (#149 Mirror, #154 gumball Alt-copy): the reference CAD application copies stay on their original's layer;
 `_duplicate_with_transform` used to add every copy to the CURRENT layer. The fixture puts
 the a-group on layer "LA" and the loose line on "LL" while "Default" stays current, so a
 copy on the current layer fails. Re-run with `_source_layer_index` disabled: RED.
 
-All attributes: Rhino duplicates an object's attributes wholesale. a1 and the loose line
+All attributes: the reference CAD application duplicates an object's attributes wholesale. a1 and the loose line
 carry a colour, linetype, print colour/width, material and user text; every copy must
 match its original's COMPLETE attributes (compared by Encode, Id/name/groups aside).
 Array and ArrayPolar: one NEW group per array element.
