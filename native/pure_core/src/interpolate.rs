@@ -78,7 +78,7 @@ fn span(ncv: usize, p: usize, u: f64, k: &[f64]) -> usize {
     }
     m
 }
-fn basis(s: usize, u: f64, p: usize, k: &[f64]) -> Vec<f64> {
+pub(crate) fn basis(s: usize, u: f64, p: usize, k: &[f64]) -> Vec<f64> {
     let mut n = vec![0.0; p + 1];
     let mut l = vec![0.0; p + 1];
     let mut r = vec![0.0; p + 1];
@@ -173,7 +173,7 @@ pub(crate) fn solve(points: &[[f64; 3]], degree: usize, style: u8) -> Result<Int
 }
 
 /// Closed-polygon parameters: `n + 1` values on [0, 1], the closing segment included.
-fn closed_parameters(points: &[[f64; 3]], style: u8) -> Result<Vec<f64>, i32> {
+pub(crate) fn closed_parameters(points: &[[f64; 3]], style: u8) -> Result<Vec<f64>, i32> {
     let n = points.len();
     if n < 3 || style > 2 {
         return Err(ERR_INPUT);
