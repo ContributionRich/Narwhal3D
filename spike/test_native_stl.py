@@ -1,16 +1,15 @@
-"""Required-native STL ABI, file integration, refusal and mesh safety tests.
+"""Required-native STL host-adapter ABI, file integration, and refusal smoke.
 
 Run with NARWHAL_PURE_CORE pointing to the current build. No auto-build,
 Python codec oracle, missing-library skip, or fallback is permitted.
-Independent file-format assertions remain in test_stl_writer.py; detailed
-numeric/grammar golden cases live in Rust's stl_owned integration suite.
+File-format, outward-normal, degeneracy, and grammar cases live in Rust's
+stl_owned, stl_host_cases, stl_name_prefix, and stl_legacy_abi suites.
 """
 import ast
 import ctypes
 import types
 import errno
 import importlib.util
-import math
 import os
 from pathlib import Path
 import struct
@@ -39,14 +38,6 @@ ASCII = (b"solid Narwhal 3D\n  facet normal 0 0 1\n  outer loop\n"
          b"  endloop\n  endfacet\nendsolid Narwhal 3D\n")
 BINARY = b"Narwhal 3D".ljust(80, b" ") + struct.pack(
     "<I12fH", 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0)
-CUBE = [
-    ((0, 0, 1), (1, 0, 1), (1, 1, 1)), ((0, 0, 1), (1, 1, 1), (0, 1, 1)),
-    ((1, 0, 0), (0, 0, 0), (0, 1, 0)), ((1, 1, 0), (1, 0, 0), (0, 1, 0)),
-    ((1, 0, 0), (1, 1, 0), (1, 1, 1)), ((1, 1, 1), (1, 0, 1), (1, 0, 0)),
-    ((0, 1, 0), (0, 0, 0), (0, 0, 1)), ((0, 1, 1), (0, 1, 0), (0, 0, 1)),
-    ((1, 1, 0), (0, 1, 0), (0, 1, 1)), ((0, 1, 1), (1, 1, 1), (1, 1, 0)),
-    ((0, 0, 0), (1, 0, 0), (1, 0, 1)), ((1, 0, 1), (0, 0, 1), (0, 0, 0)),
-]
 
 
 class NativeSTLTests(unittest.TestCase):
@@ -55,6 +46,8 @@ class NativeSTLTests(unittest.TestCase):
         cls.binding = native._binding()  # Missing/stale is a test FAILURE.
 
     def test_real_abi_and_independent_files(self):
+        self.assertNotIn("bpy", sys.modules)
+        self.assertTrue(callable(stl.write_stl) and callable(stl.read_stl))
         self.assertIsInstance(self.binding["stl_file_decode"], ctypes._CFuncPtr)
         for binary, expected in [(True, BINARY), (False, ASCII)]:
             with self.subTest(binary=binary):
@@ -76,13 +69,6 @@ class NativeSTLTests(unittest.TestCase):
                 self.assertEqual(native._native_calls, enc + 1)
                 self.assertEqual(native._native_decode_calls, dec + 1)
 
-    def test_outward_cube_normals(self):
-        data = native.encode_stl(CUBE)
-        for offset in range(84, len(data), 50):
-            n = struct.unpack_from("<3f", data, offset)
-            v = struct.unpack_from("<9f", data, offset + 12)
-            self.assertGreater(sum((sum(v[j::3]) / 3 - .5) * n[j] for j in range(3)), 0)
-
     def test_legacy_name_rules(self):
         for name, expected in [(None, "None"), (0, "0"), ("", ""),
                                ("\tSoLiD unsafe", "Narwhal 3D"),
@@ -95,20 +81,13 @@ class NativeSTLTests(unittest.TestCase):
         with self.assertRaises(UnicodeEncodeError):
             native.encode_stl([], "\u2603", False)
 
-    def test_nonfinite_file_data_is_not_safe_mesh(self):
-        for value in (float("inf"), -float("inf"), float("nan")):
-            tri = ((value, 0., 0.), (1., 0., 0.), (0., 1., 0.))
-            for binary in (True, False):
-                with self.subTest(value=value, binary=binary):
-                    data = native.encode_stl([tri], binary=binary)
-                    got = native.decode_stl(data)[0][0][0]
-                    self.assertTrue(math.isnan(got) if math.isnan(value) else got == value)
-                    with self.assertRaisesRegex(ValueError, "nonfinite"):
-                        native.decode_stl_mesh(data)
+    def test_binary_f32_overflow_and_nonfinite_mesh_error_mapping(self):
         large = ((1e100, 0., 0.), (0., 1., 0.), (0., 0., 0.))
-        self.assertEqual(native.decode_stl(native.encode_stl([large], binary=False)), [large])
         with self.assertRaisesRegex(OverflowError, "float too large to pack with f format"):
             native.encode_stl([large], binary=True)
+        bad_mesh = native.encode_stl([((float("nan"), 0., 0.), (1., 0., 0.), (0., 1., 0.))], binary=True)
+        with self.assertRaisesRegex(ValueError, "nonfinite"):
+            native.decode_stl_mesh(bad_mesh)
 
     def test_missing_invalid_and_stale_refuse_without_touching_destination(self):
         with tempfile.TemporaryDirectory() as d:
@@ -221,37 +200,12 @@ class NativeSTLTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "name limit"):
                     native.encode_stl([], "too long", False)
 
-    def test_existing_fused_welding_invariants(self):
-        packed = native.decode_stl_mesh(native.encode_stl(CUBE))
-        self.assertIsNotNone(packed)
-        vertices, indices, nv, nf = packed
-        self.assertEqual((nv, nf), (8, 12))
-        self.assertEqual(tuple(vertices[:3]), CUBE[0][0])
-        self.assertEqual(tuple(indices[:3]), (0, 1, 2))
-        tri = ((-0., 0., 0.), (0., 0., 0.), (1., 0., 0.))
-        _, _, nv, nf = native.decode_stl_mesh(native.encode_stl([tri]))
-        self.assertEqual((nv, nf), (2, 0))
-
-    def test_file_detector_and_explicit_binary_mode_remain_distinct(self):
+    def test_file_detector_and_unicode_host_guard(self):
         data = b"solid".ljust(80, b" ") + BINARY[80:]
-        # Stable binary-first raw ABI coverage lives in stl_legacy_abi.rs.
-        # Legacy file API deliberately classifies this as ASCII, as before.
         self.assertEqual(native.decode_stl(data), [])
         self.assertEqual(stl._read_binary(data), [TRIANGLE])
-
-    def test_raw_solid_prefix_and_unicode_host_guard_round_trip_files(self):
-        coords = (ctypes.c_double * 9)(0, 0, 0, 1, 0, 0, 0, 1, 0)
-        library = self.binding["library"]
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "raw.stl"
-            for symbol in ("narwhal_pure_core_stl_encode", "narwhal_pure_core_stl_encode_owned"):
-                encode = getattr(library, symbol)
-                encode.argtypes = self.binding["stl_encode_owned"].argtypes
-                encode.restype = ctypes.c_int32
-                output = (ctypes.c_ubyte * 134)()
-                self.assertEqual(encode(coords, 1, b"\tsolid triangle", 15, 1, output, 134), 0)
-                path.write_bytes(bytes(output))
-                self.assertEqual(stl.read_stl(path), [TRIANGLE])
+            path = Path(directory) / "unicode.stl"
             for prefix in ("\u2003", "\u2028", "\u3000"):
                 stl.write_stl(path, [TRIANGLE], name=prefix + "SoLiD triangle")
                 self.assertEqual(path.read_bytes()[:80], b"Narwhal 3D".ljust(80, b" "))
