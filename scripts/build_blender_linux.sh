@@ -52,6 +52,7 @@ INSTALL_DIR=""
 EXPECTED_COMMIT="$REQUIRED_COMMIT"
 SOURCE_DATE_EPOCH=""
 JOBS=""
+LIB_DIR=""
 SELF_CHECK=0
 RECORD_INSTALLED=0
 
@@ -72,6 +73,9 @@ Optional:
   --expected-commit SHA     Must equal the fixed required commit when supplied
   --source-date-epoch N     Optional native-build epoch recorded as build_source_date_epoch
   --jobs N                  Parallel build jobs
+  --lib-dir PATH            Pinned precompiled library tree (default SOURCE/lib/linux_x64);
+                            passed to CMake as LIBDIR so the audio pins and every other
+                            Blender library come from the same tree
   --self-check              Validate patch inputs and local script logic only
   --record-installed-provenance
                             Attest an already patched, built and installed runtime;
@@ -85,7 +89,7 @@ EOF
 
 while (($#)); do
   case "$1" in
-    --source-dir|--build-dir|--install-dir|--expected-commit|--source-date-epoch|--jobs)
+    --source-dir|--build-dir|--install-dir|--expected-commit|--source-date-epoch|--jobs|--lib-dir)
       [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }
       case "$1" in
         --source-dir) SOURCE_DIR="$2" ;;
@@ -94,6 +98,7 @@ while (($#)); do
         --expected-commit) EXPECTED_COMMIT="$2" ;;
         --source-date-epoch) SOURCE_DATE_EPOCH="$2" ;;
         --jobs) JOBS="$2" ;;
+        --lib-dir) LIB_DIR="$2" ;;
       esac
       shift 2
       ;;
@@ -259,7 +264,9 @@ HOST_CORE_ARCHIVE="$HOST_CORE_TARGET/x86_64-unknown-linux-gnu/release/libnarwhal
 # library (or a stray system libsndfile/libFLAC) when a pinned archive is absent. Keep
 # both audio codecs on and pin every archive to the pinned library tree, so the
 # release links exactly the pinned audio stack or refuses before configuring.
-LIBDIR="$SOURCE_DIR/lib/linux_x64"
+LIBDIR="${LIB_DIR:-$SOURCE_DIR/lib/linux_x64}"
+[[ -d "$LIBDIR" ]] || { echo "pinned library tree is missing: $LIBDIR" >&2; exit 2; }
+LIBDIR="$(realpath "$LIBDIR")"
 CODEC_ARCHIVES=(
   "SNDFILE=$LIBDIR/sndfile/lib/libsndfile.a"
   "FLAC=$LIBDIR/sndfile/lib/libFLAC.a"
@@ -269,7 +276,7 @@ CODEC_ARCHIVES=(
   "VORBISFILE=$LIBDIR/ffmpeg/lib/libvorbisfile.a"
   "OGG=$LIBDIR/ffmpeg/lib/libogg.a"
 )
-CODEC_ARGS=(-DWITH_CODEC_FFMPEG=ON -DWITH_CODEC_SNDFILE=ON
+CODEC_ARGS=("-DLIBDIR=$LIBDIR" -DWITH_CODEC_FFMPEG=ON -DWITH_CODEC_SNDFILE=ON
             "-DLIBSNDFILE_LIBRARY=$LIBDIR/sndfile/lib/libsndfile.a")
 for codec in "${CODEC_ARCHIVES[@]}"; do
   [[ -f "${codec#*=}" && ! -L "${codec#*=}" ]] || {

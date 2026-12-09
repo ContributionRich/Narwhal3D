@@ -325,7 +325,7 @@ printf ' 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]\\n'
         archive = self.root / 'build/narwhal-host-core/x86_64-unknown-linux-gnu/release/libnarwhal_host_core.a'
         self.assertIn(f'-DNARWHAL_HOST_CORE_ARCHIVE={archive}', commands[0])
         # Both audio codecs stay on, and every static audio dependency is the pinned archive.
-        self.assertIn('-DWITH_CODEC_FFMPEG=ON -DWITH_CODEC_SNDFILE=ON', commands[0])
+        self.assertIn(f'-DLIBDIR={self.source / "lib/linux_x64"} -DWITH_CODEC_FFMPEG=ON -DWITH_CODEC_SNDFILE=ON', commands[0])
         self.assertIn(f'-DLIBSNDFILE_LIBRARY={self.codecs["SNDFILE"]}', commands[0])
         for name, path in self.codecs.items():
             self.assertIn(f'-DFFMPEG_{name}_LIBRARY={path}', commands[0])
@@ -350,6 +350,32 @@ printf ' 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]\\n'
                 self.assertFalse(self.log.exists())
                 self.assertFalse(self.marker.exists())
                 path.write_bytes(data)
+
+    def test_lib_dir_pins_blender_libraries_and_audio_to_one_tree(self):
+        # A builder whose cache was configured with an external LIBDIR (the portable
+        # container mounts the pinned libraries outside the checkout) must keep that
+        # tree for every library, not mix it with SOURCE/lib/linux_x64.
+        libs = self.root / "blender-libs"
+        for name, path in self.codecs.items():
+            target = libs / CODECS[name]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            path.rename(target)
+        self.assertIn("pinned audio archive missing or symlinked", self.build(ok=False))
+        self.assertIn(f"pinned library tree is missing: {self.root / 'absent'}",
+                      self.run_builder("--source-dir", self.source, "--build-dir", self.root / "build",
+                                       "--install-dir", self.install, "--lib-dir", self.root / "absent",
+                                       ok=False))
+        self.assertFalse(self.log.exists())
+        self.run_builder("--source-dir", self.source, "--build-dir", self.root / "build",
+                         "--install-dir", self.install, "--jobs", "1", "--lib-dir", libs,
+                         "--source-date-epoch", "1700000000")
+        configure = self.log.read_text().splitlines()[0]
+        self.assertIn(f"-DLIBDIR={libs} ", configure)
+        self.assertIn(f"-DLIBSNDFILE_LIBRARY={libs / CODECS['SNDFILE']}", configure)
+        for name in CODECS:
+            self.assertIn(f"-DFFMPEG_{name}_LIBRARY={libs / CODECS[name]}", configure)
+        self.assertNotIn("lib/linux_x64", configure)
+        self.assert_marker()
 
     def test_system_codec_dependency_is_refused_after_link(self):
         for library in ("libFLAC.so.14", "libsndfile.so.1", "libogg.so.0", "libvorbisenc.so.2",
