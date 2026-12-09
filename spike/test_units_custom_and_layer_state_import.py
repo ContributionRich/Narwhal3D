@@ -194,7 +194,9 @@ class CustomUnitsAndLayerStateNativeTests(unittest.TestCase):
         inc.save("Print", _sample_records("3", visible=True, locked=True))
 
         report = mgr.merge_from(inc)
-        self.assertEqual(report, {"added": ("Draft", "Print"), "skipped": (" base ",)})
+        self.assertEqual(
+            report, {"added": ("Draft", "Print"), "skipped": (" base ",), "unmatched": ()}
+        )
         self.assertEqual(mgr.list(), ["Base", "Draft", "Print"])
         # Existing "Base" was NOT overwritten
         self.assertEqual(mgr.restore("Base"), base_rec)
@@ -279,7 +281,7 @@ class CustomUnitsAndLayerStateNativeTests(unittest.TestCase):
 
         mgr = layer_states.LayerStateManager()
         report = mgr.merge_from(inc, target_layers=target_layers, source_layers=source_layers)
-        self.assertEqual(report, {"added": ("Imported",), "skipped": ()})
+        self.assertEqual(report, {"added": ("Imported",), "skipped": (), "unmatched": ()})
 
         live_records = [
             {k: rec[k] for k in layer_states.LAYER_FIELDS} for rec in target_layers
@@ -293,6 +295,46 @@ class CustomUnitsAndLayerStateNativeTests(unittest.TestCase):
         self.assertFalse(by_id["dst-struct-walls"]["Locked"])
         # Unique leaf-name fallback changed Doors
         self.assertFalse(by_id["dst-doors"]["Visible"])
+
+        # Unmatched source layers are reported explicitly in merge_from's result
+        inc_extra = layer_states.LayerStateManager()
+        inc_extra.save("WithExtra", [
+            {"Id": "src-arch-walls", "Name": "Walls", "Color": (255, 0, 0, 255),
+             "Visible": True, "Locked": False, "PlotColor": (0, 0, 0, 255), "PlotWeight": 0.0},
+            {"Id": "src-windows", "Name": "Windows", "Color": (0, 0, 255, 255),
+             "Visible": False, "Locked": False, "PlotColor": (0, 0, 0, 255), "PlotWeight": 0.0},
+        ])
+        report_extra = mgr.merge_from(
+            inc_extra, target_layers=target_layers, source_layers=source_layers
+        )
+        self.assertEqual(
+            report_extra,
+            {"added": ("WithExtra",), "skipped": (), "unmatched": ("Windows",)},
+        )
+
+        # Direct Rust hierarchy remap adapter check
+        tl = [
+            ("dst-0", zero, "Default"),
+            ("dst-a", zero, "Arch"),
+            ("dst-s", zero, "Struct"),
+            ("dst-aw", "dst-a", "Walls"),
+            ("dst-sw", "dst-s", "Walls"),
+        ]
+        sl = [
+            ("src-a", zero, "Arch"),
+            ("src-aw", "src-a", "Walls"),
+            ("src-u", zero, "Unmatched"),
+        ]
+        self.assertEqual(
+            native_uls.remap_layer_state_hierarchy(
+                tl, sl, ["src-aw", "src-u"], ["Walls", "Unmatched"]
+            ),
+            (3, None),
+        )
+        with self.assertRaisesRegex(ValueError, "ambiguous layer match.*Walls"):
+            native_uls.remap_layer_state_hierarchy(
+                tl, [("src-top", zero, "Walls")], ["src-top"], ["Walls"], state_name="Amb"
+            )
 
     def test_layer_state_import_refuses_empty_blank_and_duplicate_inputs(self):
         with self.assertRaisesRegex(ValueError, "no saved layer states"):
@@ -542,12 +584,25 @@ class CustomUnitsAndLayerStateHostTests(unittest.TestCase):
         msg, done = cmd.feed("Yes", ctx)
         self.assertTrue(done)
         self.assertIn("CustomUnits", msg)
+        self.assertIn("Narwhal3D:CustomUnitScale", msg)
+        self.assertIn("#68", msg)
         self.assertEqual(ctx.model.unit_system(), "CustomUnits")
         self.assertAlmostEqual(ctx.model.custom_unit_scale(), 0.5, places=12)
         self.assertAlmostEqual(ctx.model.absolute_tolerance(), 0.01 * (1.0 / 500.0), places=12)
         line = list(ctx.model.file.Objects)[0].Geometry
         self.assertAlmostEqual(line.PointAtEnd.X, 0.02, places=9)
         self.assertEqual(ctx.undo.undo_names(), ["Units"])
+
+        # Custom unit Name option is refused cleanly by name with zero document change or undo step
+        cmd_name = type(self.commands.COMMANDS["units"])()
+        cmd_name.begin(ctx)
+        msg_name, done_name = cmd_name.feed("Name=Furlong", ctx)
+        self.assertFalse(done_name)
+        self.assertIn("Name", msg_name)
+        self.assertIn("not implemented yet", msg_name)
+        self.assertEqual(ctx.undo.undo_names(), ["Units"])
+        self.assertEqual(ctx.model.unit_system(), "CustomUnits")
+        self.assertAlmostEqual(ctx.model.custom_unit_scale(), 0.5, places=12)
 
         # Length conversion helper on CustomUnits model
         factor, unit_label = self.commands._report_unit(ctx, "Millimeter")
@@ -576,10 +631,26 @@ class CustomUnitsAndLayerStateHostTests(unittest.TestCase):
         self.assertAlmostEqual(ctx.model.custom_unit_scale(), 0.5, places=12)
         self.assertAlmostEqual(list(ctx.model.file.Objects)[0].Geometry.PointAtEnd.X, 0.02, places=9)
 
+        # Corrupt Narwhal3D:CustomUnitScale metadata surfaces a named corrupt-metadata error
+        # instead of "no fixed size", while scale=False still allows recovery.
+        ctx.model.set_document_user_text(self.model.CUSTOM_UNIT_SCALE_KEY, "corrupt-value")
+        with self.assertRaisesRegex(ValueError, "corrupt custom unit scale metadata"):
+            ctx.model.custom_unit_scale()
+        with self.assertRaisesRegex(ValueError, "corrupt custom unit scale metadata"):
+            ctx.model.set_unit_system("Millimeters", scale=True)
+        # UnitsCmd surfaces the corrupt-metadata warning and repairs without scaling
+        _c_fix, msg_fix, done_fix = self._drive(ctx, "units", ["mm"])
+        self.assertTrue(done_fix)
+        self.assertIn("corrupt custom unit scale metadata", msg_fix)
+        self.assertEqual(ctx.model.unit_system(), "Millimeters")
+        self.assertIsNone(ctx.model.custom_unit_scale())
+
     def test_layer_state_import_merge_collision_refusal_undo_redo_and_save_reload(self):
         # Build source .3dm containing two saved layer states ("Base", "Draft")
+        # plus an extra "Doors" layer that does not exist in the target document.
         src_ctx = self._make_ctx()
         src_ctx.model.add_layer("Walls", (255, 0, 0))
+        src_ctx.model.add_layer("Doors", (0, 0, 255))
         self._drive(src_ctx, "layerstatemanager", ["Save", "Base"])
         src_ctx.model.set_layer_visible(1, False)
         src_ctx.model.set_layer_locked(1, True)
@@ -621,10 +692,12 @@ class CustomUnitsAndLayerStateHostTests(unittest.TestCase):
                 dest_ctx, "layerstatemanager", ["Import", empty_path]
             )
             self.assertTrue(done_empty)
-            self.assertIn("no saved layer states", msg_empty)
+            self.assertIn("other applications cannot be read yet", msg_empty)
+            self.assertIn("#68", msg_empty)
             self.assertEqual(dest_ctx.undo.undo_names(), [])
 
-            # Import from source .3dm: "Base" collides (kept), "Draft" merges cleanly
+            # Import from source .3dm: "Base" collides (kept), "Draft" merges cleanly,
+            # and unmatched layer "Doors" is listed explicitly in the Import result message.
             _c, msg_imp, done_imp = self._drive(
                 dest_ctx, "layerstatemanager", ["Import", src_path]
             )
@@ -632,6 +705,8 @@ class CustomUnitsAndLayerStateHostTests(unittest.TestCase):
             self.assertIn("Imported 1 layer state(s)", msg_imp)
             self.assertIn("Draft", msg_imp)
             self.assertIn("Base", msg_imp)
+            self.assertIn("unmatched layer", msg_imp.lower())
+            self.assertIn("Doors", msg_imp)
             self.assertEqual(dest_ctx.model.layer_state_manager.list(), ["Base", "Draft"])
             self.assertEqual(dest_ctx.model.layer_state_manager.restore("Base"), dest_base_before)
             # Current live layers were NOT altered by Import
@@ -678,14 +753,25 @@ class CustomUnitsAndLayerStateHostTests(unittest.TestCase):
 
     def test_layer_state_import_atomic_ambiguity_refusal_and_full_path_host(self):
         # Target document has two child layers sharing the leaf name "Walls":
-        # Arch::Walls and Struct::Walls.
+        # Arch::Walls and Struct::Walls. Set ParentLayerId BEFORE Layers.Add so
+        # rhino3dm does not rename the second root-level "Walls" to "Walls 02".
+        def _add_child_layer(model, name, parent_id):
+            layer = r3.Layer()
+            layer.Name = name
+            layer.ParentLayerId = parent_id
+            return model.file.Layers.Add(layer)
+
         dest_ctx = self._make_ctx()
         arch_idx = dest_ctx.model.add_layer("Arch")
         struct_idx = dest_ctx.model.add_layer("Struct")
-        arch_walls_idx = dest_ctx.model.add_layer("Walls")
-        struct_walls_idx = dest_ctx.model.add_layer("Walls")
-        dest_ctx.model.file.Layers[arch_walls_idx].ParentLayerId = dest_ctx.model.file.Layers[arch_idx].Id
-        dest_ctx.model.file.Layers[struct_walls_idx].ParentLayerId = dest_ctx.model.file.Layers[struct_idx].Id
+        arch_walls_idx = _add_child_layer(
+            dest_ctx.model, "Walls", dest_ctx.model.file.Layers[arch_idx].Id
+        )
+        struct_walls_idx = _add_child_layer(
+            dest_ctx.model, "Walls", dest_ctx.model.file.Layers[struct_idx].Id
+        )
+        self.assertEqual(dest_ctx.model.file.Layers[arch_walls_idx].Name, "Walls")
+        self.assertEqual(dest_ctx.model.file.Layers[struct_walls_idx].Name, "Walls")
         dest_ctx.undo.clear()
 
         # Source .3dm has 2 states: 1st ("OnlyDefault") is clean, 2nd ("AmbWalls") has top-level "Walls"
@@ -698,24 +784,28 @@ class CustomUnitsAndLayerStateHostTests(unittest.TestCase):
         # Source .3dm with matching hierarchy Arch::Walls disambiguates cleanly by full path
         src_hier = self._make_ctx()
         s_arch = src_hier.model.add_layer("Arch")
-        s_walls = src_hier.model.add_layer("Walls")
-        src_hier.model.file.Layers[s_walls].ParentLayerId = src_hier.model.file.Layers[s_arch].Id
+        s_walls = _add_child_layer(
+            src_hier.model, "Walls", src_hier.model.file.Layers[s_arch].Id
+        )
+        self.assertEqual(src_hier.model.file.Layers[s_walls].Name, "Walls")
         src_hier.model.set_layer_visible(s_walls, False)
         src_hier.model.set_layer_locked(s_walls, True)
         self._drive(src_hier, "layerstatemanager", ["Save", "ArchHidden"])
 
         with tempfile.TemporaryDirectory() as tmp:
-            amb_path = str(Path(tmp) / "ambiguous.3dm")
+            # Filename deliberately does NOT contain the word "ambiguous".
+            amb_path = str(Path(tmp) / "leaf_walls_state.3dm")
             hier_path = str(Path(tmp) / "hierarchical.3dm")
             self.assertTrue(src_amb.model.save(amb_path))
             self.assertTrue(src_hier.model.save(hier_path))
 
-            # Importing ambiguous.3dm refuses 2nd state and adds ZERO states (not even OnlyDefault)
+            # Importing leaf_walls_state.3dm refuses 2nd state and adds ZERO states (not even OnlyDefault)
             _c, msg_amb, done_amb = self._drive(
                 dest_ctx, "layerstatemanager", ["Import", amb_path]
             )
             self.assertTrue(done_amb)
-            self.assertIn("ambiguous", msg_amb.lower())
+            self.assertIn("ambiguous layer match", msg_amb.lower())
+            self.assertIn("Walls", msg_amb)
             self.assertEqual(dest_ctx.model.layer_state_manager.list(), [])
             self.assertEqual(dest_ctx.undo.undo_names(), [])
 

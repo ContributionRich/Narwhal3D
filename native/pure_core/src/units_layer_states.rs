@@ -38,6 +38,7 @@ pub const ERR_INVALID: i32 = -1;
 pub const DECISION_ADD: u8 = 0;
 pub const DECISION_SKIP_COLLISION: u8 = 1;
 pub const LAYER_UNMAPPED: u32 = u32::MAX;
+const ZERO_UUID: &str = "00000000-0000-0000-0000-000000000000";
 
 /// OURS: Explicit finite physical scale bounds for custom units (metres per custom unit).
 /// Covers nanometre (`1e-9` m) through gigametre (`1e9` m) scale so neither millimetre
@@ -262,6 +263,91 @@ pub fn remap_layer_state_targets(
     Ok(mapped)
 }
 
+/// Derive hierarchical `Parent::Child` full paths for `(id, parent_id, name)` entries.
+///
+/// Cycle-safe: stops walking if a cycle is encountered or a parent ID is empty,
+/// the zero UUID, or absent from the table.
+pub fn derive_layer_full_paths(
+    entries: &[(&str, &str, &str)],
+) -> Result<Vec<String>, LayerRemapError> {
+    if entries.len() > MAX_LAYER_STATES {
+        return Err(LayerRemapError::Malformed);
+    }
+    let mut by_id: HashMap<&str, usize> = HashMap::with_capacity(entries.len());
+    for (idx, &(id, _, _)) in entries.iter().enumerate() {
+        if !id.is_empty() {
+            by_id.entry(id).or_insert(idx);
+        }
+    }
+    let mut paths = Vec::with_capacity(entries.len());
+    let mut seen = HashSet::new();
+    let mut segments = Vec::new();
+    for start_idx in 0..entries.len() {
+        seen.clear();
+        segments.clear();
+        let mut cur = start_idx;
+        loop {
+            if !seen.insert(cur) {
+                break;
+            }
+            let (_, parent_id, name) = entries[cur];
+            segments.push(name);
+            if parent_id.is_empty() || parent_id == ZERO_UUID {
+                break;
+            }
+            let Some(&parent_idx) = by_id.get(parent_id) else {
+                break;
+            };
+            cur = parent_idx;
+        }
+        segments.reverse();
+        paths.push(segments.join("::"));
+    }
+    Ok(paths)
+}
+
+/// Derive full paths for target and source `(id, parent_id, name)` layer tables and
+/// remap saved layer-state records `(record_ids[i], record_names[i])` to target
+/// document layer indices.
+pub fn remap_layer_state_hierarchy(
+    target_layers: &[(&str, &str, &str)],
+    source_layers: &[(&str, &str, &str)],
+    record_ids: &[&str],
+    record_names: &[&str],
+) -> Result<Vec<u32>, LayerRemapError> {
+    if record_ids.len() != record_names.len()
+        || target_layers.len() > MAX_LAYER_STATES
+        || source_layers.len() > MAX_LAYER_STATES
+        || record_ids.len() > MAX_LAYER_STATES
+    {
+        return Err(LayerRemapError::Malformed);
+    }
+    let target_paths = derive_layer_full_paths(target_layers)?;
+    let target_path_refs: Vec<&str> = target_paths.iter().map(String::as_str).collect();
+    let target_names: Vec<&str> = target_layers.iter().map(|&(_, _, name)| name).collect();
+
+    let source_paths = derive_layer_full_paths(source_layers)?;
+    let mut source_path_by_id: HashMap<&str, &str> = HashMap::with_capacity(source_layers.len());
+    for (&(id, _, _), path) in source_layers.iter().zip(source_paths.iter()) {
+        if !id.is_empty() {
+            source_path_by_id.entry(id).or_insert(path.as_str());
+        }
+    }
+
+    let record_paths: Vec<&str> = record_ids
+        .iter()
+        .zip(record_names.iter())
+        .map(|(&rec_id, &rec_name)| source_path_by_id.get(rec_id).copied().unwrap_or(rec_name))
+        .collect();
+
+    remap_layer_state_targets(
+        &target_path_refs,
+        &target_names,
+        &record_paths,
+        record_names,
+    )
+}
+
 /// Plan a `LayerStateManager` `.3dm` import under the `OURS:` non-overwriting
 /// collision policy.
 ///
@@ -333,6 +419,46 @@ fn decode_name_blob(bytes: &[u8]) -> Option<Vec<&str>> {
         return None;
     }
     Some(names)
+}
+
+fn read_str_field<'a>(bytes: &'a [u8], offset: &mut usize) -> Option<&'a str> {
+    let header_end = offset.checked_add(4)?;
+    if header_end > bytes.len() {
+        return None;
+    }
+    let len = u32::from_le_bytes(bytes[*offset..header_end].try_into().ok()?) as usize;
+    if len > MAX_STATE_NAME_BYTES {
+        return None;
+    }
+    let payload_end = header_end.checked_add(len)?;
+    if payload_end > bytes.len() {
+        return None;
+    }
+    let text = std::str::from_utf8(&bytes[header_end..payload_end]).ok()?;
+    *offset = payload_end;
+    Some(text)
+}
+
+fn decode_layer_hierarchy_blob(bytes: &[u8]) -> Option<Vec<(&str, &str, &str)>> {
+    if bytes.len() < 4 {
+        return None;
+    }
+    let count = u32::from_le_bytes(bytes[..4].try_into().ok()?) as usize;
+    if count > MAX_LAYER_STATES {
+        return None;
+    }
+    let mut offset = 4usize;
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        let id = read_str_field(bytes, &mut offset)?;
+        let parent_id = read_str_field(bytes, &mut offset)?;
+        let name = read_str_field(bytes, &mut offset)?;
+        entries.push((id, parent_id, name));
+    }
+    if offset != bytes.len() {
+        return None;
+    }
+    Some(entries)
 }
 
 /// Validate a custom unit scale (metres per custom unit) and write its
@@ -602,6 +728,128 @@ pub unsafe extern "C" fn narwhal_pure_core_remap_layer_state_targets_v1(
             }
             Err(LayerRemapError::Malformed) => return ERR_INVALID,
         };
+
+    let needed = mapped.len();
+    unsafe {
+        ptr::write(out_len, needed);
+    }
+    if out_cap < needed {
+        return ERR_SHORT;
+    }
+    if needed > 0 {
+        unsafe {
+            ptr::copy_nonoverlapping(mapped.as_ptr(), out_indices, needed);
+        }
+    }
+    OK
+}
+
+/// Derive full layer paths in Rust from `(id, parent_id, name)` hierarchy blobs and
+/// remap saved layer-state records to target document layer indices across a C ABI
+/// boundary into caller-owned buffers.
+///
+/// Hierarchy blob format: little-endian `u32 count`, followed by `count` triples of
+/// `(u32 id_len, UTF-8 id, u32 parent_id_len, UTF-8 parent_id, u32 name_len, UTF-8 name)`.
+/// Record ID/name blob format: `u32 count`, followed by `count` `(u32 byte_len, UTF-8 bytes)`.
+///
+/// Return codes match [`narwhal_pure_core_remap_layer_state_targets_v1`].
+///
+/// # Safety
+/// Input spans must reference readable bytes; `out_indices` must reference `out_cap`
+/// writable, properly aligned `u32` slots (may be uninitialized); `out_len` must
+/// reference one writable, properly aligned `usize` slot (may be uninitialized).
+/// All spans must be disjoint.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_pure_core_remap_layer_state_hierarchy_v1(
+    target_layers_blob: *const u8,
+    target_layers_len: usize,
+    source_layers_blob: *const u8,
+    source_layers_len: usize,
+    record_ids_blob: *const u8,
+    record_ids_len: usize,
+    record_names_blob: *const u8,
+    record_names_len: usize,
+    out_indices: *mut u32,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if target_layers_len > MAX_STATE_BLOB_BYTES
+        || source_layers_len > MAX_STATE_BLOB_BYTES
+        || record_ids_len > MAX_STATE_BLOB_BYTES
+        || record_names_len > MAX_STATE_BLOB_BYTES
+        || out_cap > MAX_LAYER_STATES
+    {
+        return ERR_INVALID;
+    }
+    if out_len.is_null() || !raw_span_is_valid(out_len.cast_const(), 1) {
+        return ERR_INVALID;
+    }
+    if !raw_span_is_valid(out_indices.cast_const(), out_cap) {
+        return ERR_INVALID;
+    }
+    let inputs = [
+        (target_layers_blob, target_layers_len),
+        (source_layers_blob, source_layers_len),
+        (record_ids_blob, record_ids_len),
+        (record_names_blob, record_names_len),
+    ];
+    for (in_ptr, in_len) in inputs {
+        if ranges_overlap(in_ptr, in_len, out_indices.cast_const(), out_cap)
+            || ranges_overlap(in_ptr, in_len, out_len.cast_const(), 1)
+        {
+            return ERR_INVALID;
+        }
+    }
+    if ranges_overlap(out_indices.cast_const(), out_cap, out_len.cast_const(), 1) {
+        return ERR_INVALID;
+    }
+    let Some(tl_bytes) = (unsafe { checked_slice(target_layers_blob, target_layers_len) }) else {
+        return ERR_INVALID;
+    };
+    let Some(sl_bytes) = (unsafe { checked_slice(source_layers_blob, source_layers_len) }) else {
+        return ERR_INVALID;
+    };
+    let Some(ri_bytes) = (unsafe { checked_slice(record_ids_blob, record_ids_len) }) else {
+        return ERR_INVALID;
+    };
+    let Some(rn_bytes) = (unsafe { checked_slice(record_names_blob, record_names_len) }) else {
+        return ERR_INVALID;
+    };
+    let Some(target_layers) = decode_layer_hierarchy_blob(tl_bytes) else {
+        return ERR_INVALID;
+    };
+    let Some(source_layers) = decode_layer_hierarchy_blob(sl_bytes) else {
+        return ERR_INVALID;
+    };
+    let Some(record_ids) = decode_name_blob(ri_bytes) else {
+        return ERR_INVALID;
+    };
+    let Some(record_names) = decode_name_blob(rn_bytes) else {
+        return ERR_INVALID;
+    };
+
+    let mapped = match remap_layer_state_hierarchy(
+        &target_layers,
+        &source_layers,
+        &record_ids,
+        &record_names,
+    ) {
+        Ok(m) => m,
+        Err(LayerRemapError::AmbiguousTarget(src_idx)) => {
+            unsafe {
+                ptr::write(out_len, src_idx);
+            }
+            return ERR_AMBIGUOUS_TARGET;
+        }
+        Err(LayerRemapError::AmbiguousSource(src_idx)) => {
+            unsafe {
+                ptr::write(out_len, src_idx);
+            }
+            return ERR_AMBIGUOUS_SOURCE;
+        }
+        Err(LayerRemapError::Malformed) => return ERR_INVALID,
+    };
 
     let needed = mapped.len();
     unsafe {
@@ -1009,5 +1257,102 @@ mod tests {
         assert_eq!(rc_amb, ERR_AMBIGUOUS_TARGET);
         assert_eq!(err_idx, 1);
         assert_eq!(sentinel_buf, [0xCAFE_BABEu32; 2]);
+    }
+
+    fn pack_hierarchy(entries: &[(&str, &str, &str)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        for &(id, parent_id, name) in entries {
+            for field in [id, parent_id, name] {
+                out.extend_from_slice(&(field.len() as u32).to_le_bytes());
+                out.extend_from_slice(field.as_bytes());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn derive_full_paths_and_remap_hierarchy_ffi() {
+        let target = [
+            ("t0", ZERO_UUID, "Default"),
+            ("t1", ZERO_UUID, "Arch"),
+            ("t2", ZERO_UUID, "Struct"),
+            ("t3", "t1", "Walls"),
+            ("t4", "t2", "Walls"),
+        ];
+        assert_eq!(
+            derive_layer_full_paths(&target),
+            Ok(vec![
+                "Default".to_string(),
+                "Arch".to_string(),
+                "Struct".to_string(),
+                "Arch::Walls".to_string(),
+                "Struct::Walls".to_string(),
+            ])
+        );
+        // Cycle guard does not infinite-loop.
+        let cyclic = [("a", "b", "A"), ("b", "a", "B")];
+        assert_eq!(
+            derive_layer_full_paths(&cyclic),
+            Ok(vec!["B::A".to_string(), "A::B".to_string()])
+        );
+
+        let source = [
+            ("s0", ZERO_UUID, "Default"),
+            ("s1", ZERO_UUID, "Arch"),
+            ("s2", "s1", "Walls"),
+            ("s3", ZERO_UUID, "Doors"),
+        ];
+        let tl = pack_hierarchy(&target);
+        let sl = pack_hierarchy(&source);
+        let ri = pack_names(&["s0", "s2", "s3"]);
+        let rn = pack_names(&["Default", "Walls", "Doors"]);
+        let mut out = [MaybeUninit::<u32>::uninit(); 3];
+        let mut out_len = MaybeUninit::<usize>::uninit();
+        let rc = unsafe {
+            narwhal_pure_core_remap_layer_state_hierarchy_v1(
+                tl.as_ptr(),
+                tl.len(),
+                sl.as_ptr(),
+                sl.len(),
+                ri.as_ptr(),
+                ri.len(),
+                rn.as_ptr(),
+                rn.len(),
+                out.as_mut_ptr().cast::<u32>(),
+                out.len(),
+                out_len.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc, OK);
+        assert_eq!(unsafe { out_len.assume_init() }, 3);
+        assert_eq!(unsafe { out[0].assume_init() }, 0);
+        assert_eq!(unsafe { out[1].assume_init() }, 3);
+        assert_eq!(unsafe { out[2].assume_init() }, LAYER_UNMAPPED);
+
+        // Top-level "Walls" without parent is ambiguous against Arch::Walls and Struct::Walls.
+        let amb_sl = pack_hierarchy(&[("s0", ZERO_UUID, "Walls")]);
+        let amb_ri = pack_names(&["s0"]);
+        let amb_rn = pack_names(&["Walls"]);
+        let mut sentinel = [0xCAFE_BABEu32; 1];
+        let mut err_idx = 77usize;
+        let rc_amb = unsafe {
+            narwhal_pure_core_remap_layer_state_hierarchy_v1(
+                tl.as_ptr(),
+                tl.len(),
+                amb_sl.as_ptr(),
+                amb_sl.len(),
+                amb_ri.as_ptr(),
+                amb_ri.len(),
+                amb_rn.as_ptr(),
+                amb_rn.len(),
+                sentinel.as_mut_ptr(),
+                sentinel.len(),
+                &mut err_idx,
+            )
+        };
+        assert_eq!(rc_amb, ERR_AMBIGUOUS_TARGET);
+        assert_eq!(err_idx, 0);
+        assert_eq!(sentinel, [0xCAFE_BABEu32; 1]);
     }
 }

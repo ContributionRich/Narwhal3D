@@ -19276,6 +19276,12 @@ class UnitsCmd(Command):
     Enter at the unit prompt keeps the current unit, allowing an
     ``AbsoluteTolerance``-only change. Enter at the scaling question accepts scaling.
     Both settings are stored in the .3dm document and undo as one operation.
+
+    Note (#68): ``rhino3dm`` cannot write a custom unit's meters-per-unit directly
+    into the `.3dm` unit system header, so Narwhal 3D persists the scale in
+    ``Narwhal3D:CustomUnitScale`` document metadata; other applications reopening the
+    file will see ``CustomUnits`` with their own default scale. The custom unit
+    ``Name`` option is refused explicitly as not implemented yet.
     """
 
     name = "Units"
@@ -19285,12 +19291,15 @@ class UnitsCmd(Command):
         opts.Option("AbsoluteTolerance", opts.VALUE, value_kind="number",
                     help="Tolerance in model units used when creating new geometry "
                          "that cannot be absolutely accurate."),
+        opts.Option("Name", opts.VALUE, value_kind="text",
+                    help="Custom unit display name (not implemented yet; tracked in #68)."),
     )
 
     def __init__(self):
         super().__init__()
         self._current = None
         self._current_custom = None
+        self._corrupt_custom_error = None
         self._new = None
         self._custom_scale = None
         self._tolerance = None
@@ -19300,7 +19309,12 @@ class UnitsCmd(Command):
         if model is not None and hasattr(model, "unit_system"):
             self._current = model.unit_system()
             custom_getter = getattr(model, "custom_unit_scale", None)
-            self._current_custom = custom_getter() if callable(custom_getter) else None
+            if callable(custom_getter):
+                try:
+                    self._current_custom = custom_getter()
+                except ValueError as exc:
+                    self._current_custom = None
+                    self._corrupt_custom_error = str(exc)
             self.steps[0] = (f"Model units <{self._current}>:", TEXT)
             self.opt["AbsoluteTolerance"] = model.absolute_tolerance()
         return super().begin(ctx)
@@ -19311,6 +19325,9 @@ class UnitsCmd(Command):
                 self.opt["AbsoluteTolerance"] = ctx.model.absolute_tolerance()
                 return "Units: the absolute tolerance must be greater than zero", False
             self._tolerance = float(value)
+        elif option.name == "Name":
+            self.opt["Name"] = ""
+            return "Units: custom unit Name is not implemented yet (tracked in #68)", False
         return None
 
     def _enter_default(self, ctx):
@@ -19366,9 +19383,16 @@ class UnitsCmd(Command):
         if len(self.steps) == scale_step_index:
             old = model.unit_system()
             custom_getter = getattr(model, "custom_unit_scale", None)
-            old_custom = custom_getter() if callable(custom_getter) else None
+            old_custom = None
+            corrupt_err = None
+            if callable(custom_getter):
+                try:
+                    old_custom = custom_getter()
+                except ValueError as exc:
+                    corrupt_err = str(exc)
             unit_changed = (self._new != old) or (
-                self._new == "CustomUnits" and self._custom_scale != old_custom
+                self._new == "CustomUnits"
+                and (corrupt_err is not None or self._custom_scale != old_custom)
             )
             old_has_scale = (old in units.UNIT_SCALE_MM) or (
                 old == "CustomUnits" and old_custom is not None
@@ -19399,9 +19423,16 @@ class UnitsCmd(Command):
         model = ctx.model
         old = model.unit_system()
         custom_getter = getattr(model, "custom_unit_scale", None)
-        old_custom = custom_getter() if callable(custom_getter) else None
+        old_custom = None
+        corrupt_err = None
+        if callable(custom_getter):
+            try:
+                old_custom = custom_getter()
+            except ValueError as exc:
+                corrupt_err = str(exc)
         unit_changed = (self._new != old) or (
-            self._new == "CustomUnits" and self._custom_scale != old_custom
+            self._new == "CustomUnits"
+            and (corrupt_err is not None or self._custom_scale != old_custom)
         )
         if not unit_changed and self._tolerance is None:
             if self._new == "CustomUnits":
@@ -19437,7 +19468,17 @@ class UnitsCmd(Command):
         if factor != 1.0:
             msg += f" (model scaled by {_num(factor)})"
         elif unit_changed and model.object_count() > 0:
-            msg += " (model NOT scaled -- the numbers are unchanged)"
+            if corrupt_err is not None:
+                msg += f" (model NOT scaled -- {corrupt_err})"
+            else:
+                msg += " (model NOT scaled -- the numbers are unchanged)"
+        if self._new == "CustomUnits":
+            msg += (
+                " [custom scale stored in Narwhal3D:CustomUnitScale metadata; "
+                "rhino3dm cannot write custom meters-per-unit to the .3dm unit "
+                "header, so other applications will see CustomUnits with their "
+                "own default scale; tracked in #68]"
+            )
         return msg, True
 
 
@@ -21257,14 +21298,18 @@ def _read_3dm_layer_states_and_layers(path):
         None,
     )
     if payload is None or not str(payload).strip():
-        raise ValueError(f"{path!r} contains no saved layer states")
+        raise ValueError(
+            f"{path!r} contains no Narwhal 3D-saved layer states "
+            "(layer states saved by other applications cannot be read yet; "
+            "only Narwhal 3D-saved layer states can be imported; tracked in #68)"
+        )
     try:
         data = json.loads(payload)
     except json.JSONDecodeError as exc:
         raise ValueError(f"invalid layer state data in {path!r}: {exc}") from exc
     incoming = layer_states.LayerStateManager.from_dict(data)
     if len(incoming) == 0:
-        raise ValueError(f"{path!r} contains no saved layer states")
+        raise ValueError(f"{path!r} contains no Narwhal 3D-saved layer states")
     source_layers = []
     for i in range(len(source_file.Layers)):
         layer = source_file.Layers[i]
@@ -21459,6 +21504,11 @@ class LayerStateManagerCmd(Command):
                     msg += (
                         "; skipped colliding state(s) without overwriting: "
                         f"{', '.join(result['skipped'])}"
+                    )
+                if result.get("unmatched"):
+                    msg += (
+                        "; unmatched layer(s) not in current document: "
+                        f"{', '.join(result['unmatched'])}"
                     )
                 return msg, True
             return f"LayerStateManager: the {action} option is not implemented yet", True

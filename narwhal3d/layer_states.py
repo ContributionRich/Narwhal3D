@@ -200,36 +200,38 @@ class LayerStateManager:
         # state leaves `self` completely untouched.
         staged = LayerStateManager.from_dict(self.to_dict())
         target_list = list(target_layers) if target_layers is not None else None
-        if target_list is not None:
-            target_paths = _layer_full_paths(target_list)
-            target_names = [str(layer.get("Name", "")) for layer in target_list]
-        else:
-            target_paths = None
-            target_names = None
-        source_path_by_id = (
-            _layer_full_path_map(source_layers) if source_layers is not None else {}
+        target_triples = (
+            _layer_hierarchy_triples(target_list) if target_list is not None else None
         )
+        source_triples = (
+            _layer_hierarchy_triples(source_layers) if source_layers is not None else []
+        )
+        unmatched = []
+        unmatched_seen = set()
 
         for name, decision in zip(incoming_names, decisions):
             if decision != native.DECISION_ADD:
                 continue
             records = incoming.restore(name)
             if target_list is not None:
-                records = _remap_state_records(
+                records, state_unmatched = _remap_state_records(
                     records,
                     target_list,
-                    target_paths,
-                    target_names,
-                    source_path_by_id,
+                    target_triples,
+                    source_triples,
                     native,
                     state_name=name,
                 )
+                for layer_name in state_unmatched:
+                    if layer_name not in unmatched_seen:
+                        unmatched_seen.add(layer_name)
+                        unmatched.append(layer_name)
             staged.save(name, records)
 
         # Commit atomically only after every incoming state validated cleanly.
         self._order = staged._order
         self._states = staged._states
-        return {"added": added, "skipped": skipped}
+        return {"added": added, "skipped": skipped, "unmatched": tuple(unmatched)}
 
     @staticmethod
     def _key(name):
@@ -256,79 +258,50 @@ def _copy_records(records):
     return copied
 
 
-_ZERO_UUID = "00000000-0000-0000-0000-000000000000"
-
-
-def _layer_full_paths(layer_records):
-    """Derive hierarchical ``Parent::Child`` full paths for each layer record."""
-    records = list(layer_records)
-    by_id = {str(rec["Id"]): rec for rec in records if isinstance(rec, dict) and "Id" in rec}
-    paths = []
-    for rec in records:
-        explicit = rec.get("FullPath") if isinstance(rec, dict) else None
-        if explicit:
-            paths.append(str(explicit))
-            continue
-        segments = []
-        seen = set()
-        cur = rec
-        while isinstance(cur, dict):
-            cur_id = str(cur.get("Id", ""))
-            if cur_id and cur_id in seen:
-                break
-            if cur_id:
-                seen.add(cur_id)
-            segments.append(str(cur.get("Name", "")))
-            parent_id = str(cur.get("ParentLayerId", "") or "")
-            if not parent_id or parent_id == _ZERO_UUID or parent_id not in by_id:
-                break
-            cur = by_id[parent_id]
-        segments.reverse()
-        paths.append("::".join(segments))
-    return paths
-
-
-def _layer_full_path_map(layer_records):
-    records = list(layer_records)
-    paths = _layer_full_paths(records)
-    return {
-        str(rec["Id"]): path
-        for rec, path in zip(records, paths)
-        if isinstance(rec, dict) and "Id" in rec
-    }
+def _layer_hierarchy_triples(layer_records):
+    """Extract ``(Id, ParentLayerId, Name)`` string triples for Rust path derivation."""
+    return [
+        (
+            str(rec.get("Id", "")),
+            str(rec.get("ParentLayerId", "") or ""),
+            str(rec.get("Name", "")),
+        )
+        for rec in layer_records
+        if isinstance(rec, dict)
+    ]
 
 
 def _remap_state_records(
     records,
     target_list,
-    target_paths,
-    target_names,
-    source_path_by_id,
+    target_triples,
+    source_triples,
     native,
     *,
     state_name,
 ):
     """Remap saved layer records' Id values onto matching target document layers."""
-    source_paths = [
-        source_path_by_id.get(str(rec["Id"]), str(rec["Name"])) for rec in records
-    ]
-    source_names = [str(rec["Name"]) for rec in records]
-    mapped_indices = native.remap_layer_state_targets(
-        target_paths,
-        target_names,
-        source_paths,
-        source_names,
+    record_ids = [str(rec["Id"]) for rec in records]
+    record_names = [str(rec["Name"]) for rec in records]
+    mapped_indices = native.remap_layer_state_hierarchy(
+        target_triples,
+        source_triples,
+        record_ids,
+        record_names,
         state_name=state_name,
     )
     remapped = []
+    unmatched = []
     for rec, target_idx in zip(records, mapped_indices):
         updated = copy.deepcopy(rec)
         if target_idx is not None:
             target = target_list[target_idx]
             updated["Id"] = str(target["Id"])
             updated["Name"] = str(target["Name"])
+        else:
+            unmatched.append(str(rec["Name"]))
         remapped.append(updated)
-    return remapped
+    return remapped, unmatched
 
 
 def _merged_record(live, saved):

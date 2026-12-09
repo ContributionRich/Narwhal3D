@@ -1125,7 +1125,12 @@ class NarwhalModel:
         return v
 
     def custom_unit_scale(self) -> float | None:
-        """Validated metres-per-custom-unit scale when ``unit_system() == 'CustomUnits'``."""
+        """Validated metres-per-custom-unit scale when ``unit_system() == 'CustomUnits'``.
+
+        Raises ``ValueError`` with a named corrupt-metadata message when
+        ``Narwhal3D:CustomUnitScale`` is present on a ``CustomUnits`` document
+        but fails validation.
+        """
         if self.unit_system() != "CustomUnits":
             return None
         raw = self.document_user_text(CUSTOM_UNIT_SCALE_KEY)
@@ -1134,8 +1139,10 @@ class NarwhalModel:
         try:
             validated, _scale_mm = _units_layer_states_api().validate_custom_unit_scale(raw)
             return validated
-        except (ValueError, TypeError):
-            return None
+        except (ValueError, TypeError) as exc:
+            raise ValueError(
+                f"corrupt custom unit scale metadata in {CUSTOM_UNIT_SCALE_KEY} ({raw!r}): {exc}"
+            ) from exc
 
     def set_unit_system(self, name, scale=False, meters_per_custom=None) -> float:
         """Change the model unit system. Returns the factor the geometry was scaled by
@@ -1153,6 +1160,11 @@ class NarwhalModel:
         size; with `scale=False` every number -- geometry and tolerance -- stays as it
         was and only its unit changes. Raises ValueError for a name that is not a unit
         or when CustomUnits lacks a positive finite `meters_per_custom`.
+
+        Note (#68): ``rhino3dm`` cannot write a custom unit's meters-per-unit directly
+        into the `.3dm` unit system header, so Narwhal 3D stores `meters_per_custom` in
+        the ``Narwhal3D:CustomUnitScale`` document metadata string; other applications
+        reopening the file will see ``CustomUnits`` with their own default scale.
         """
         u = _units()
         new = u.parse_unit(name)
@@ -1172,14 +1184,24 @@ class NarwhalModel:
         else:
             raise ValueError(f"{new} is not a supported unit system")
         old = self.unit_system()
-        old_custom = self.custom_unit_scale()
+        corrupt_custom_err = None
+        try:
+            old_custom = self.custom_unit_scale()
+        except ValueError as exc:
+            old_custom = None
+            corrupt_custom_err = exc
         changed = (new != old) or (
-            new == "CustomUnits" and validated_custom != old_custom
+            new == "CustomUnits"
+            and (corrupt_custom_err is not None or validated_custom != old_custom)
         )
         factor = 1.0
         if scale and changed:
             if old in u.UNIT_SCALE_MM:
                 old_mm = u.UNIT_SCALE_MM[old]
+            elif old == "CustomUnits" and corrupt_custom_err is not None:
+                raise ValueError(
+                    f"{corrupt_custom_err} -- change units without scaling to overwrite it"
+                ) from corrupt_custom_err
             elif old == "CustomUnits" and old_custom is not None:
                 _, old_mm = native.validate_custom_unit_scale(old_custom)
             else:

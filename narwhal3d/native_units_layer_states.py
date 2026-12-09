@@ -129,11 +129,27 @@ def _binding():
                 _SIZEP,
             ]
             remap_targets.restype = ctypes.c_int32
+
+            remap_hierarchy = lib.narwhal_pure_core_remap_layer_state_hierarchy_v1
+            remap_hierarchy.argtypes = [
+                _U8P,
+                ctypes.c_size_t,
+                _U8P,
+                ctypes.c_size_t,
+                _U8P,
+                ctypes.c_size_t,
+                _U8P,
+                ctypes.c_size_t,
+                _U32P,
+                ctypes.c_size_t,
+                _SIZEP,
+            ]
+            remap_hierarchy.restype = ctypes.c_int32
         except (AttributeError, OSError) as exc:
             raise NativeUnitsLayerStatesError(
                 f"required pure_core units/layer-states native library missing or stale: {path}: {exc}"
             ) from exc
-        exports = (validate_scale, conversion_factor, plan_import, remap_targets)
+        exports = (validate_scale, conversion_factor, plan_import, remap_targets, remap_hierarchy)
         _cache = (signature, exports, lib)
         return exports
 
@@ -162,7 +178,7 @@ def custom_unit_scale_mm(meters_per_custom):
     """Validate `meters_per_custom` in Rust and return its millimetre scale."""
     global _native_calls
     value = _coerce_float(meters_per_custom, "custom unit scale")
-    validate_scale, _, _, _ = _binding()
+    validate_scale = _binding()[0]
     out_mm = _sentinel_f64()
     _native_calls += 1
     try:
@@ -203,7 +219,7 @@ def custom_unit_conversion_factor(from_mm, to_mm):
     global _native_calls
     sf = _coerce_float(from_mm, "source unit scale")
     st = _coerce_float(to_mm, "target unit scale")
-    _, conversion_factor, _, _ = _binding()
+    conversion_factor = _binding()[1]
     out_factor = _sentinel_f64()
     _native_calls += 1
     try:
@@ -263,7 +279,7 @@ def plan_layer_state_import(existing_names, incoming_names):
     existing_buf, existing_len = _pack_names(existing_list, "existing")
     incoming_buf, incoming_len = _pack_names(incoming_list, "incoming")
 
-    _, _, plan_import, _ = _binding()
+    plan_import = _binding()[2]
     cap = len(incoming_list)
     out_buf = (ctypes.c_uint8 * cap)(*([_SENTINEL_U8] * cap)) if cap > 0 else None
     out_len = ctypes.c_size_t(_SENTINEL_LEN)
@@ -345,7 +361,7 @@ def remap_layer_state_targets(
     sp_buf, sp_len = _pack_names(sp_list, "source_paths")
     sn_buf, sn_len = _pack_names(sn_list, "source_names")
 
-    _, _, _, remap_targets = _binding()
+    remap_targets = _binding()[3]
     cap = len(sp_list)
     out_buf = (ctypes.c_uint32 * cap)(*([_SENTINEL_U32] * cap)) if cap > 0 else None
     out_len = ctypes.c_size_t(_SENTINEL_LEN)
@@ -410,6 +426,135 @@ def remap_layer_state_targets(
         if val == LAYER_UNMAPPED:
             out.append(None)
         elif val < len(tp_list):
+            out.append(val)
+        else:
+            raise NativeUnitsLayerStatesError(
+                f"native layer remap returned out-of-range target index {val}"
+            )
+    return tuple(out)
+
+
+def _pack_hierarchy(entries, label):
+    if not isinstance(entries, (list, tuple)):
+        entries = list(entries)
+    if len(entries) > _MAX_LAYER_STATES:
+        raise ValueError(f"{label} layer count exceeds {_MAX_LAYER_STATES}")
+    parts = [struct.pack("<I", len(entries))]
+    total = 4
+    for entry in entries:
+        if len(entry) != 3:
+            raise ValueError(f"{label} layer entry must be (id, parent_id, name)")
+        for field in entry:
+            if not isinstance(field, str):
+                raise ValueError(f"{label} layer field must be a string (got {field!r})")
+            try:
+                encoded = field.encode("utf-8")
+            except UnicodeEncodeError as exc:
+                raise ValueError(f"{label} layer field is not valid UTF-8: {field!r}") from exc
+            if len(encoded) > _MAX_STATE_NAME_BYTES:
+                raise ValueError(f"{label} layer field exceeds {_MAX_STATE_NAME_BYTES} bytes")
+            total += 4 + len(encoded)
+            if total > _MAX_STATE_BLOB_BYTES:
+                raise ValueError(f"{label} layer payload exceeds {_MAX_STATE_BLOB_BYTES} bytes")
+            parts.append(struct.pack("<I", len(encoded)))
+            parts.append(encoded)
+    blob = b"".join(parts)
+    buf = (ctypes.c_uint8 * len(blob)).from_buffer_copy(blob)
+    return buf, len(blob)
+
+
+def remap_layer_state_hierarchy(
+    target_layers,
+    source_layers,
+    record_ids,
+    record_names,
+    *,
+    state_name=None,
+):
+    """Derive full layer paths and remap saved layer-state records in Rust.
+
+    ``target_layers`` and ``source_layers`` are sequences of
+    ``(id, parent_id, name)`` string triples. Returns a tuple of ``int | None``
+    matching ``record_ids`` order, refusing ambiguous matches by name.
+    """
+    global _native_calls
+    tl_list = list(target_layers)
+    sl_list = list(source_layers) if source_layers is not None else []
+    ri_list = list(record_ids)
+    rn_list = list(record_names)
+    if len(ri_list) != len(rn_list):
+        raise ValueError("record ids and names must have the same length")
+
+    tl_buf, tl_len = _pack_hierarchy(tl_list, "target_layers")
+    sl_buf, sl_len = _pack_hierarchy(sl_list, "source_layers")
+    ri_buf, ri_len = _pack_names(ri_list, "record_ids")
+    rn_buf, rn_len = _pack_names(rn_list, "record_names")
+
+    remap_hierarchy = _binding()[4]
+    cap = len(ri_list)
+    out_buf = (ctypes.c_uint32 * cap)(*([_SENTINEL_U32] * cap)) if cap > 0 else None
+    out_len = ctypes.c_size_t(_SENTINEL_LEN)
+
+    _native_calls += 1
+    try:
+        rc = remap_hierarchy(
+            tl_buf,
+            tl_len,
+            sl_buf,
+            sl_len,
+            ri_buf,
+            ri_len,
+            rn_buf,
+            rn_len,
+            out_buf,
+            cap,
+            ctypes.byref(out_len),
+        )
+    except (OSError, ctypes.ArgumentError) as exc:
+        raise NativeUnitsLayerStatesError(f"native layer-state hierarchy remap call failed: {exc}") from exc
+
+    prefix = f"layer state {state_name!r}: " if state_name is not None else ""
+    if rc == _RC_AMBIGUOUS_TARGET:
+        if out_buf is not None and any(v != _SENTINEL_U32 for v in out_buf):
+            raise NativeUnitsLayerStatesError("native layer remap wrote output on ambiguity refusal")
+        idx = out_len.value
+        if idx >= cap:
+            raise NativeUnitsLayerStatesError(
+                f"native layer remap returned out-of-range ambiguity index {idx}"
+            )
+        label = rn_list[idx] or ri_list[idx]
+        raise ValueError(
+            f"{prefix}ambiguous layer match for {label!r}: multiple target layers match "
+            f"without a unique full path"
+        )
+    if rc == _RC_AMBIGUOUS_SOURCE:
+        if out_buf is not None and any(v != _SENTINEL_U32 for v in out_buf):
+            raise NativeUnitsLayerStatesError("native layer remap wrote output on source-collision refusal")
+        idx = out_len.value
+        if idx >= cap:
+            raise NativeUnitsLayerStatesError(
+                f"native layer remap returned out-of-range collision index {idx}"
+            )
+        label = rn_list[idx] or ri_list[idx]
+        raise ValueError(
+            f"{prefix}ambiguous layer mapping: multiple source layers (including {label!r}) "
+            f"map to the same target layer"
+        )
+    if rc != _RC_OK:
+        if out_len.value != _SENTINEL_LEN or (out_buf is not None and any(v != _SENTINEL_U32 for v in out_buf)):
+            raise NativeUnitsLayerStatesError("native layer remap wrote output on ABI error")
+        raise NativeUnitsLayerStatesError(f"native layer-state hierarchy remap error status {rc}")
+
+    if out_len.value != cap:
+        raise NativeUnitsLayerStatesError(
+            f"native layer remap returned out-of-range length {out_len.value} (expected {cap})"
+        )
+    out = []
+    for i in range(cap):
+        val = int(out_buf[i])
+        if val == LAYER_UNMAPPED:
+            out.append(None)
+        elif val < len(tl_list):
             out.append(val)
         else:
             raise NativeUnitsLayerStatesError(
