@@ -97,6 +97,7 @@
       "blender_patches/apply_preclose.rs",
       "docs/UI_DESIGNER_BUNDLE.md",
       "docs/HANDLECURVE_PERSISTENTCLOSE_SHARP_SPEC.md",
+      "docs/NATIVE_INPUT_EVENTS.md",
       "docs/contributing-with-ai.md",
       "docs/gaps.md",
       "docs/github-project.md",
