@@ -502,20 +502,59 @@ fn writer_to_reader_round_trip_all_four_types_and_open_closed_polylines() {
 
     let ents = got.get("entities").as_list();
     assert_eq!(ents.len(), 5);
+
     assert_eq!(ents[0].get("type").as_str(), "LINE");
+    assert_eq!(ents[0].get("layer").as_str(), "cut");
+    assert_eq!(ents[0].get("color").as_int(), 1);
     assert_eq!(ents[0].get("p0").as_tuple3(), [0.0, 0.0, 0.0]);
     assert_eq!(ents[0].get("p1").as_tuple3(), [10.0, 0.0, 0.0]);
+
     assert_eq!(ents[1].get("type").as_str(), "CIRCLE");
+    assert_eq!(ents[1].get("layer").as_str(), "drill");
+    assert_eq!(ents[1].get("color").as_int(), 5);
+    assert_eq!(ents[1].get("center").as_tuple3(), [5.0, 5.0, 0.0]);
     assert_eq!(ents[1].get("radius").as_f64(), 3.5);
+
     assert_eq!(ents[2].get("type").as_str(), "ARC");
+    assert_eq!(ents[2].get("layer").as_str(), "arc");
+    assert_eq!(ents[2].get("color").as_int(), 3);
+    assert_eq!(ents[2].get("center").as_tuple3(), [0.0, 0.0, 0.0]);
+    assert_eq!(ents[2].get("radius").as_f64(), 2.0);
     assert_eq!(ents[2].get("start_deg").as_f64(), 30.0);
     assert_eq!(ents[2].get("end_deg").as_f64(), 120.0);
+
     assert_eq!(ents[3].get("type").as_str(), "POLYLINE");
+    assert_eq!(ents[3].get("layer").as_str(), "poly");
+    assert_eq!(ents[3].get("color").as_int(), 7);
     assert!(!ents[3].get("closed").as_bool());
-    assert_eq!(ents[3].get("points").as_list().len(), 3);
+    assert_eq!(
+        ents[3]
+            .get("points")
+            .as_list()
+            .iter()
+            .map(Val::as_tuple3)
+            .collect::<Vec<_>>(),
+        vec![[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 4.0, 0.0]]
+    );
+
     assert_eq!(ents[4].get("type").as_str(), "POLYLINE");
+    assert_eq!(ents[4].get("layer").as_str(), "box");
+    assert_eq!(ents[4].get("color").as_int(), 2);
     assert!(ents[4].get("closed").as_bool());
-    assert_eq!(ents[4].get("points").as_list().len(), 4);
+    assert_eq!(
+        ents[4]
+            .get("points")
+            .as_list()
+            .iter()
+            .map(Val::as_tuple3)
+            .collect::<Vec<_>>(),
+        vec![
+            [1.0, 1.0, 0.0],
+            [3.0, 1.0, 0.0],
+            [3.0, 3.0, 0.0],
+            [1.0, 3.0, 0.0],
+        ]
+    );
 }
 
 #[test]
@@ -572,7 +611,7 @@ fn reader_lwpolyline_closed_open_bulge_and_skipped_entities() {
         vec![[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [5.0, 3.0, 2.5]]
     );
 
-    // Bulge dropped and counted in skipped["bulge"] = 2
+    // Bulge dropped and counted in skipped["bulge"] = 2; vertices survive.
     let bulge = decode_reader24(
         b"0\nSECTION\n2\nENTITIES\n\
           0\nLWPOLYLINE\n8\nlayer1\n70\n1\n\
@@ -583,6 +622,15 @@ fn reader_lwpolyline_closed_open_bulge_and_skipped_entities() {
     )
     .unwrap();
     assert_eq!(bulge.get("skipped").get("bulge").as_int(), 2);
+    assert_eq!(
+        bulge.get("entities").as_list()[0]
+            .get("points")
+            .as_list()
+            .iter()
+            .map(Val::as_tuple3)
+            .collect::<Vec<_>>(),
+        vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 10.0, 0.0]]
+    );
 
     // INSERT / TEXT / POINT counted in skipped
     let skip = decode_reader24(
@@ -647,11 +695,33 @@ fn reader_no_insunits_modern_spline_layer_code0_true_color_and_refusals() {
     .unwrap();
     let sp = &spline_doc.get("entities").as_list()[0];
     assert_eq!(sp.get("type").as_str(), "SPLINE");
+    assert_eq!(sp.get("layer").as_str(), "cut");
     assert_eq!(sp.get("degree").as_int(), 3);
     assert!(sp.get("closed").as_bool());
     assert_eq!(sp.get("color").as_int(), 7);
     assert_eq!(sp.get("true_color").as_int(), 0xFF_0000);
-    assert_eq!(sp.get("knots").as_list().len(), 8);
+    assert_eq!(
+        sp.get("knots")
+            .as_list()
+            .iter()
+            .map(Val::as_f64)
+            .collect::<Vec<_>>(),
+        vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]
+    );
+    assert_eq!(
+        sp.get("points")
+            .as_list()
+            .iter()
+            .map(Val::as_tuple3)
+            .collect::<Vec<_>>(),
+        vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ]
+    );
+    assert!(sp.get("weights").as_list().is_empty());
     assert_eq!(spline_doc.get("skipped").get("HATCH").as_int(), 1);
 
     // LAYER records stop at code 0 and entity true colors (including 0) survive
@@ -671,20 +741,185 @@ fn reader_no_insunits_modern_spline_layer_code0_true_color_and_refusals() {
     assert_eq!(tc.get("layers").get("Cut").as_int(), 91);
     assert!(tc.get("layer_true_colors").as_dict().is_empty());
     let ents = tc.get("entities").as_list();
+    assert_eq!(ents[0].get("layer").as_str(), "Cut");
+    assert_eq!(ents[0].get("color").as_int(), 7);
     assert_eq!(ents[0].get("true_color").as_int(), 0xFF_0000);
+    assert_eq!(ents[1].get("layer").as_str(), "Register");
+    assert_eq!(ents[1].get("color").as_int(), 7);
     assert_eq!(ents[1].get("true_color").as_int(), 0x00_0000);
 }
 
+fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let mut msg = data.to_vec();
+    let bit_len = (data.len() as u64) * 8;
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes(chunk[4 * i..4 * i + 4].try_into().unwrap());
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (slot, delta) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *slot = slot.wrapping_add(delta);
+        }
+    }
+    h.iter().map(|w| format!("{w:08x}")).collect()
+}
+
+fn golden_lf(raw: &[u8]) -> Vec<u8> {
+    if cfg!(windows) {
+        let mut out = Vec::with_capacity(raw.len());
+        let mut i = 0;
+        while i < raw.len() {
+            if raw[i] == b'\r' && raw.get(i + 1) == Some(&b'\n') {
+                i += 1;
+                continue;
+            }
+            out.push(raw[i]);
+            i += 1;
+        }
+        out
+    } else {
+        raw.to_vec()
+    }
+}
+
 #[test]
-fn dxf_approx_malformed_abi_calls_write_nothing_and_short_buffer_reports_count() {
-    // Build a valid clamped cubic openNURBS record (matching the format read by `nurbs_record`).
-    let mut rec = Vec::new();
-    // Minimal valid record: use `narwhal_pure_core_dxf_approx_points` on a malformed
-    // buffer first for the 13 error codes, and verify short-buffer / good call on a
-    // real record from `nurbs_golden` fixture or synthetic record.
-    // Rather than duplicating the openNURBS binary encoder, load one valid curve record
-    // directly from the existing `nurbs_curves.txt` fixture (field 1 is base64/hex? No,
-    // let's check; we can also test all 13 malformed statuses directly here).
+fn writer_long_repeated_layer_name_capacity_and_sha256() {
+    let mut s = WriterSpec::new();
+    let long_name = vec![b'L'; 4096];
+    let layer_id = s.add_layer(&long_name, 7);
+    for _ in 0..8 {
+        s.entities.push(entity(3, layer_id, 7, 200, 1, 0));
+        for i in 0..200 {
+            s.nums.extend_from_slice(&[i as f64, 0.0, 0.0]);
+        }
+    }
+    let data = s.encode().expect("long_names encode");
+    assert_eq!(data.len(), 6_636_481);
+    assert_eq!(
+        sha256_hex(&data),
+        "549632240c397c6e36589321a4ad34575e7387e39bd08c5294d83d115d301519"
+    );
+}
+
+#[test]
+fn writer_remaining_dxf_writer23_golden_captures() {
+    // 1. all-aci.dxf
+    let mut s = WriterSpec::new();
+    let cut = s.intern(b"Cut");
+    for color in [0, 1, 7, 255] {
+        s.entities.push(entity(0, cut, color, 0, 0, 0));
+        s.nums.extend_from_slice(&[0.0, 0.0, 0.0, 1.0, 2.0, 3.0]);
+    }
+    assert_eq!(
+        s.encode().unwrap(),
+        golden_lf(include_bytes!("fixtures/dxf_writer23/all-aci.dxf"))
+    );
+
+    // 2. signed-exponents.dxf
+    let mut s = WriterSpec::new();
+    let cut = s.intern(b"Cut");
+    s.entities.push(entity(0, cut, 7, 0, 0, 0));
+    s.nums
+        .extend_from_slice(&[-0.0, 1e-5, 1e100, 5e-324, 100_000_000.0, 1.234_567_895]);
+    assert_eq!(
+        s.encode().unwrap(),
+        golden_lf(include_bytes!("fixtures/dxf_writer23/signed-exponents.dxf"))
+    );
+
+    // 3. latin1.dxf (all Latin-1 bytes 1..=255 except \n and \r)
+    let mut s = WriterSpec::new();
+    for b in 1u8..=255 {
+        if b == b'\n' || b == b'\r' {
+            continue;
+        }
+        let mut name = String::from("L");
+        name.push(char::from(b));
+        let id = s.intern(name.as_bytes());
+        s.entities.push(entity(0, id, 7, 0, 0, 0));
+        s.nums.extend_from_slice(&[0.0, 0.0, 0.0, 1.0, 2.0, 3.0]);
+    }
+    assert_eq!(
+        s.encode().unwrap(),
+        golden_lf(include_bytes!("fixtures/dxf_writer23/latin1.dxf"))
+    );
+
+    // 4. poly-open.dxf
+    let mut s = WriterSpec::new();
+    let cut = s.intern(b"Cut");
+    s.entities.push(entity(3, cut, 7, 3, 0, 0));
+    s.nums
+        .extend_from_slice(&[0.0, 0.0, 0.0, 1.0, 2.0, 0.0, 2.0, 2.0, 0.0]);
+    assert_eq!(
+        s.encode().unwrap(),
+        golden_lf(include_bytes!("fixtures/dxf_writer23/poly-open.dxf"))
+    );
+
+    // 5. spline-closed.dxf
+    let mut s = WriterSpec::new();
+    let cafe = s.intern("Café".as_bytes());
+    s.entities.push(entity(4, cafe, 0x12_3456, 7, 1, 1));
+    s.nums.extend_from_slice(&[
+        0.0, 0.0, 0.0, 1.0, 2.0, 0.0, 2.0, 2.0, 0.0, 3.0, 0.0, 0.0, 4.0, -2.0, 0.0, 5.0, -2.0, 0.0,
+        6.0, 0.0, 0.0,
+    ]);
+    assert_eq!(
+        s.encode().unwrap(),
+        golden_lf(include_bytes!("fixtures/dxf_writer23/spline-closed.dxf"))
+    );
+}
+
+#[test]
+fn dxf_approx_malformed_abi_calls_write_nothing() {
     let fake = b"not a record";
     let mut out = [-9.0f64; 3000];
     let mut count = [7usize; 2];
@@ -842,7 +1077,6 @@ fn dxf_approx_malformed_abi_calls_write_nothing_and_short_buffer_reports_count()
             -1
         );
         // Overlapping points over record -> -1
-        rec.resize(64, 0u8);
         let aligned_rec = out.as_mut_ptr() as *const u8;
         assert_eq!(
             narwhal_pure_core_dxf_approx_points(
