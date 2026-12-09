@@ -226,6 +226,9 @@ cpp_mutant index-gap-placeholder-kept parity:test_index_gaps_are_carried_exactly
     'if (mirror.ComponentIndexLimit(type) != before + 1)'
 cpp_mutant table-gaps-not-reserved parity:test_index_gaps_are_carried_exactly \
     '            reserve_index_gaps(*mirror, table.type, static_cast<unsigned>(live_component->Index()), table.name);' ''
+cpp_mutant line-pattern-gaps-not-reserved parity:test_index_gaps_are_carried_exactly \
+    '            reserve_index_gaps(*mirror, table.type, static_cast<unsigned>(live_component->Index()), table.name);' \
+    '            if (table.type != ON_ModelComponent::Type::LinePattern) reserve_index_gaps(*mirror, table.type, static_cast<unsigned>(live_component->Index()), table.name);'
 cpp_mutant dimstyle-gaps-not-reserved parity:test_index_gaps_are_carried_exactly \
     '        reserve_index_gaps(*mirror, ON_ModelComponent::Type::DimStyle, static_cast<unsigned>(live_style->Index()), "dimension style");' ''
 cpp_mutant layer-gaps-not-reserved test_layer_deletion_rebuilds_with_the_gap \
