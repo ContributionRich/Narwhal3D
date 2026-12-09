@@ -449,12 +449,15 @@ class DesktopNativeStartup(unittest.TestCase):
         self.assert_no_graphical_start(result)
         self.assertIn("cap_supervisor_unavailable", result.stderr)
 
-    def test_matching_native_components_launch_direct_runtime(self):
+    def test_matching_components_without_native_entry_never_start_the_runtime_directly(self):
+        # The welcome is the native startup entry (docs/NATIVE_STARTUP.md). Without it the
+        # launcher refuses instead of starting the runtime around native admission.
         (self.root/'artifacts/welcome/linux-x86_64/narwhal-welcome').unlink()
         result = self.run_launcher()
-        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertEqual(result.returncode,2,result.stdout+result.stderr)
         self.assertIn('required native startup checks passed',result.stdout)
-        self.assertTrue(self.started.exists())
+        self.assertIn('native startup entry not found',result.stderr)
+        self.assertFalse(self.started.exists())
 
     def test_matching_native_components_launch_welcome(self):
         result=self.run_launcher()

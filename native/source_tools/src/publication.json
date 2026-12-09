@@ -71,7 +71,6 @@
       "launch/bootstrap.py",
       "launch/check_native.py",
       "launch/make_icon.py",
-      "launch/open_arg.py",
       "launch/narwhal3d.desktop.in",
       "launch/narwhal3d-3dm.xml",
       "launch/narwhal3d-project.xml",
@@ -89,7 +88,13 @@
       "native/welcome/src/linux_recovery.rs",
       "native/welcome/src/native_stacking.rs",
       "native/welcome/src/theme.rs",
-      "native/welcome/src/recent_previews.rs"
+      "native/welcome/src/recent_previews.rs",
+      "native/startup/.gitignore",
+      "native/startup/Cargo.lock",
+      "native/startup/Cargo.toml",
+      "native/startup/src/lib.rs",
+      "native/startup/src/admission.rs",
+      "native/startup/src/fixtures.rs"
     ]
   },
   "PATCH_FILES": {
@@ -559,7 +564,6 @@
       "spike/test_converter_supervisor.py",
       "spike/test_runtime_tools.py",
       "spike/test_onbrep_public.py",
-      "spike/test_open_arg.py",
       "spike/test_windows_collector.py",
       "spike/test_windows_release.py",
       "spike/test_windows_build.py",

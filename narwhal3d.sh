@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Primary launcher for Narwhal 3D.
 #
-# Starts the bundled application runtime with our bootstrap. Any arguments are
-# forwarded after `--`; `./narwhal3d.sh model.3dm` and the desktop entry's `%f`
-# both reach launch/open_arg.py.
+# Starts the native welcome supervisor, which is the startup entry: it admits the
+# required native cores, resolves a document argument (`./narwhal3d.sh model.3dm`, the
+# desktop entry's `%f`) and starts the bundled runtime with our bootstrap.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -298,17 +298,12 @@ export NARWHAL3D_STATUSBAR_HEIGHT=37
 unset NARWHAL3D_UI_READY || true
 unset NARWHAL3D_PRESENT_WATCHDOG || true
 
-# The native welcome window starts the runtime behind itself, forwards model arguments,
-# and remains as the supervising process after its visible surface fades. Source checkouts
-# without a built welcome binary retain the direct-launch compatibility path.
+# The native welcome window is the startup entry. It starts the runtime behind itself,
+# hands over the resolved document and remains as the supervising process after its
+# visible surface fades. There is no direct runtime start: it would skip native admission
+# and launch-file resolution (docs/NATIVE_STARTUP.md).
 if [[ -x "$WELCOME" ]]; then
   exec "$WELCOME" --runtime "$BLENDER" --bootstrap "$BOOTSTRAP" -- "$@"
 fi
-
-# --factory-startup gives a predictable layout every launch; the bootstrap
-# applies Narwhal 3D's own interface and theme.
-exec "$BLENDER" \
-  --factory-startup \
-  --python-exit-code 1 \
-  --python "$BOOTSTRAP" \
-  -- "$@"
+echo "[narwhal3d] native startup entry not found at $WELCOME; build it with scripts/setup_dev_native.sh. No modeling window was opened." >&2
+exit 2

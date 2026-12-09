@@ -288,10 +288,14 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and reviewed PR #288 (Conic Tangent/Perpendicular),
 // and reviewed PR #290 (Pipe Diameter/Radius, Cap=Round, Thick, Multiple),
 // and reviewed PR #282 (Loft Closed, Point),
-// and reviewed PR #280 (Split Isocurve and Shrink).
+// and reviewed PR #280 (Split Isocurve and Shrink),
+// and the native startup entry (#218: native/startup replaces spike/test_open_arg.py).
 const REVIEWED_DISPATCH_SHA: &str =
-    "7bfd24464cc5d895d972c6b5adc0171160aff1c46d5f7fd32d9c6fcc67c5490b";
-const REVIEWED_ADDITIONS: [&str; 41] = [
+    "31004a5aa494e199b9c71864180dd3d1c21a37f7719894a4cc25787ce4e6dba4";
+const REVIEWED_ADDITIONS: [&str; 42] = [
+    r#"    run "Rust native startup entry" cargo +1.95.0 test \
+        --manifest-path native/startup/Cargo.toml --locked --offline
+"#,
     r#"run "native document mirror save shadow (stage S2)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" PYTHONNOUSERSITE=1 PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
     "$PYTHON" -B spike/test_native_document_mirror_shadow.py
@@ -423,7 +427,12 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 6] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 7] = [
+    // Launch-file resolution moved to native/startup; its Rust tests replace this suite.
+    (
+        "    spike/test_automation_windows_transport.py\n    spike/test_printdialog.py\n",
+        "    spike/test_automation_windows_transport.py\n    spike/test_open_arg.py\n    spike/test_printdialog.py\n",
+    ),
     (
         r#"run "native document mirror host exit test (Python edits)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" NARWHAL_MIRROR_TEST_SDK="$SNAPSHOT_SDK" PYTHONNOUSERSITE=1 \

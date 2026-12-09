@@ -1577,12 +1577,17 @@ name = "narwhal-document-core"
 version = "1.0.0"
 
 [[package]]
+name = "narwhal-startup"
+version = "0.1.0"
+
+[[package]]
 name = "narwhal-welcome"
 version = "0.4.15"
 dependencies = [
  "eframe",
  "image",
  "narwhal-document-core",
+ "narwhal-startup",
  "raw-window-handle",
  "reqwest",
  "serde",

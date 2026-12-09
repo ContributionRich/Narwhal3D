@@ -170,11 +170,48 @@ with tempfile.TemporaryDirectory(prefix="narwhal-welcome-test-") as temporary:
 os.environ.pop("NARWHAL3D_WELCOME_REQUEST", None)
 os.environ.pop("NARWHAL3D_UI_READY", None)
 
+# The bootstrap opens only the native entry's hand-over and never re-parses argv.
+import io
+launch_function = next(node for node in tree.body
+                       if isinstance(node, ast.FunctionDef) and node.name == "_launch_file")
+fake_sys = types.SimpleNamespace(argv=[], stderr=None)
+launch_namespace = {"os": os, "sys": fake_sys}
+exec(compile(ast.Module(body=[launch_function], type_ignores=[]), "launch/bootstrap.py", "exec"),
+     launch_namespace)
+
+
+def launch_case(protocol=None, document=None, argv=("runtime", "--", __file__)):
+    for name, value in (("NARWHAL3D_STARTUP_PROTOCOL", protocol), ("NARWHAL3D_STARTUP_OPEN", document)):
+        os.environ.pop(name, None)
+        if value is not None:
+            os.environ[name] = value
+    fake_sys.argv, fake_sys.stderr = list(argv), io.StringIO()
+    result = launch_namespace["_launch_file"](), fake_sys.stderr.getvalue()
+    os.environ.pop("NARWHAL3D_STARTUP_PROTOCOL", None)
+    os.environ.pop("NARWHAL3D_STARTUP_OPEN", None)
+    return result
+
+
+refused = "launch file not opened: no native startup hand-over"
+check(launch_case("1", "/m/a b.3dm") == ("/m/a b.3dm", ""),
+      "bootstrap opens exactly the document handed over by the native entry")
+check(launch_case("1") == (None, ""), "a native start without a document opens nothing")
+check(launch_case()[0] is None and refused + " (protocol None)" in launch_case()[1],
+      "a start that bypassed the native entry ignores argv and says so")
+check(launch_case(argv=("runtime", "--")) == (None, ""), "a harness start without arguments is silent")
+check(launch_case("2", "/m/x.3dm")[0] is None and "(protocol '2')" in launch_case("2")[1],
+      "an unknown hand-over protocol is refused by name")
+check("open_arg" not in source and "path = _launch_file()" in source,
+      "main() takes the launch document only from the native hand-over")
+
 launcher = (ROOT / "narwhal3d.sh").read_text(encoding="utf-8")
 check('exec "$WELCOME" --runtime "$BLENDER" --bootstrap "$BOOTSTRAP" -- "$@"' in launcher,
       "launcher delegates child supervision and argument forwarding to the native welcome")
 check('runtime/${runtime_platform}-${runtime_arch}/bin/narwhal-welcome' in launcher,
       "launcher supports a packaged platform-specific welcome binary")
+check('--python "$BOOTSTRAP"' not in launcher
+      and launcher.rstrip().endswith("No modeling window was opened.\" >&2\nexit 2"),
+      "launcher never starts the runtime around the native startup entry")
 
 rust = (ROOT / "native" / "welcome" / "src" / "main.rs").read_text(encoding="utf-8")
 production_rust = rust[:rust.index("#[cfg(test)]")]

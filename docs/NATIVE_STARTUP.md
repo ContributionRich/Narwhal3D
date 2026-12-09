@@ -1,7 +1,7 @@
 # Native startup entry (blocker A6, issue #218)
 
-Status: design note. The slice in section 3 is planned, not implemented yet. Measured on
-public main `35e59132`.
+Status: design note plus the first implemented slice (section 3). Measured on public
+main `35e59132`.
 
 The goal of #218 is a startup path with no Python. That is not reachable yet: the
 application add-on is Python and is registered by Python. This note lists every step the
@@ -46,7 +46,7 @@ Crash recovery: the only startup-time recovery is the welcome's update recovery
 (`linux_recovery.rs`), which is already native. Document autosave recovery runs inside the
 add-on after `register()`.
 
-## 3. Planned first slice
+## 3. First slice: what moved
 
 A new std-only Rust crate, `native/startup` (`narwhal-startup`), is linked into the welcome
 supervisor. The welcome is the production entry for every package, so the slice reaches
@@ -111,4 +111,14 @@ is a separate, owner-scheduled step.
 * `native/welcome` tests: native admission runs before the Python preflight, and a
   failing admission never runs it. The runtime command carries the native environment.
 * `spike/test_welcome.py`: the bootstrap opens only a file handed over by the native
-  entry, and ignores direct-launch arguments.
+  entry, ignores direct-launch arguments, refuses an unknown protocol by name, and the
+  launcher has no direct runtime start.
+* `spike/test_desktop_native_startup.py`: with every component healthy but no welcome
+  binary, the launcher exits 2 after the preflight and starts nothing. This replaces
+  the old direct-runtime start case.
+
+Measured end to end on Linux with the real welcome and the patched runtime: a relative
+argument `"startup sample.3dm"` started from its directory reached the runtime as
+`NARWHAL3D_STARTUP_OPEN=<absolute path>`, `NARWHAL3D_STARTUP_PROTOCOL=1`, and the
+bootstrap opened it after layout. Windows and macOS were not run. Admission there uses
+`LoadLibraryExW` and `dlopen` with the loaders' own lookup slots.

@@ -1,0 +1,14 @@
+[package]
+name = "narwhal-startup"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Native startup entry policy for Narwhal 3D: launch arguments, runtime environment and required-core admission"
+
+[lib]
+name = "narwhal_startup"
+
+[features]
+# Builds tiny ABI-only stub libraries with rustc for admission tests in dependent crates.
+test-fixtures = []
