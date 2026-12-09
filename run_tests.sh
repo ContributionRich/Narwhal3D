@@ -63,9 +63,12 @@ printf 'suite\tstatus\telapsed_seconds\n' > "$TEST_TIMINGS_FILE"
 [[ -n "${GATE_MODE:-}" ]] || printf 'Suite timings: %s\n' "$TEST_TIMINGS_FILE"
 # Parallel groups are contiguous slices of this file, in order. --after names groups
 # whose products or effects this group consumes; --uses names exclusive resources
-# (heavy: the shared heavy-build/GUI-lock holders; gui: the display; repo-tmp: writers
-# of the repository tmp/ versus whole-checkout copies; solo: suites with wall-clock
-# budgets, run with no other group alongside). Serial runs ignore both.
+# (heavy: holders of the host heavy-build lock in exclusive mode, which includes every
+# GUI driver that takes it; heavy:shared: bounded single-job builders that take that
+# lock in shared mode and may overlap one another, never an exclusive holder; gui: the
+# display and GUI-lock holders; repo-tmp: writers of the repository tmp/ versus
+# whole-checkout copies; solo: suites with wall-clock budgets, run with no other group
+# alongside). Serial runs ignore both.
 gate_group() {
     local name=$1
     shift
@@ -293,9 +296,12 @@ PURE_CORE="$ROOT/native/pure_core/target/x86_64-unknown-linux-gnu/release/libnar
 export NARWHAL_PURE_CORE="$PURE_CORE"
 gate_group app-core --after packaging --uses heavy
 run "Rust application-core source gate" "$PYTHON" scripts/check_application_core.py --stage-dev
-gate_group registry-mutations --after app-core,observer,ui-core --uses heavy
+# Also after automation-driver-build, which needs the heavy lock idle: a long shared hold
+# must not delay it. Each mutation mode builds in its own target, so the slices overlap.
+gate_group registry-mutations --after app-core,observer,ui-core,automation-driver-build --uses heavy:shared
 run "Rust object-registry compiled mutations" "$PYTHON" -B spike/test_document_registry_mutations.py
 run "Rust observation decoder mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --observation
+gate_group registry-mutations-2 --after app-core,observer,ui-core,automation-driver-build --uses heavy:shared
 run "Rust witnessed-registry mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --witness
 run "Rust live-registry mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --live
 run "Rust shared-witness mutations" "$PYTHON" -B spike/test_document_registry_mutations.py --sharing
@@ -391,7 +397,7 @@ gate_group desktop-startup --after ui-core,observer
 run "desktop native startup/preflight" "$PYTHON" -B spike/test_desktop_native_startup.py
 run "native admission and cache ownership" "$PYTHON" -B spike/test_native_admission_owned.py
 run "AI generic exit cleanup" "$PYTHON" -B spike/test_ai_v8_exit.py
-gate_group desktop --after ui-core,observer,adapter-build --uses heavy,gui
+gate_group desktop --after ui-core,observer,adapter-build --uses gui
 run "Rust document-session integration" "$PYTHON" spike/test_document_session_integration.py --launch
 run "native Point command pilot (Blender host, one Undo record)" \
     "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_point_pilot.py
@@ -467,7 +473,7 @@ if command -v cargo >/dev/null 2>&1; then
     # The driver owns the shared heavy lock; never wrap these calls in another flock.
     AUTOMATION_DRIVER_TARGET="$RUN_SCRATCH/automation-driver"
     mkdir -p "$AUTOMATION_DRIVER_TARGET"
-    gate_group automation-drivers --after automation-core --uses heavy
+    gate_group automation-driver-build --after automation-core --uses heavy
     run "Rust automation test-driver format" cargo +1.95.0 fmt \
         --manifest-path native/automation_test_driver/Cargo.toml --check
     run "Rust automation test-driver Clippy" cargo +1.95.0 clippy \
@@ -479,12 +485,21 @@ if command -v cargo >/dev/null 2>&1; then
     run "Rust automation test-driver build" cargo +1.95.0 build \
         --manifest-path native/automation_test_driver/Cargo.toml --target-dir "$AUTOMATION_DRIVER_TARGET" \
         --locked --offline -j 1
+    # Each driver run builds and mutates in its own run directory; only v6-v8 share the
+    # fixture target, in that order.
     for suite in box plan v4 v6 v7 v8; do
+        if [[ "$suite" == box ]]; then
+            gate_group automation-drivers --after automation-driver-build --uses heavy:shared
+        elif [[ "$suite" == v4 ]]; then
+            gate_group automation-driver-v4 --after automation-driver-build --uses heavy:shared
+        elif [[ "$suite" == v6 ]]; then
+            gate_group automation-driver-fixture --after automation-driver-build --uses heavy:shared
+        fi
         run "Rust automation mutation driver: $suite" \
             "$AUTOMATION_DRIVER_TARGET/debug/automation-test-driver" --suite "$suite" --mutations \
             --target-dir "$AUTOMATION_DRIVER_TARGET/runs" --python "$PYTHON"
     done
-    gate_group ai --after automation-core --uses heavy
+    gate_group ai --after automation-core,automation-driver-build --uses heavy:shared,gui
     run "AI approved additive box policy" "$PYTHON" spike/test_ai_box.py --library "$AUTOMATION_LIBRARY"
     run "AI plans and truthful verification" "$PYTHON" spike/test_ai_plan.py --library "$AUTOMATION_LIBRARY"
     run "AI current geometry verification" "$PYTHON" spike/test_ai_verify_geometry.py --library "$AUTOMATION_LIBRARY" \
@@ -816,7 +831,7 @@ PURE_SUITES=(
     spike/test_svgpath.py
     spike/test_native_svgpath.py
     spike/test_native_joinchain.py
-    spike/test_pure_core_gate.py
+    spike/test_interpolate.py
     spike/test_vector_export.py
     spike/test_native_vector_export.py
     spike/test_print_export_units.py
@@ -1012,7 +1027,7 @@ run "rhino3dm snapshot patch compiled mutations" rhino3dm_patches/mutate.sh --tr
 # rule plus the staged automation product the app's group records need). Its observer pair is qualified against the SDK by the real qualifier
 # and staged into the copy only; the checkout's stock-qualified pair stays for later suites.
 MIRROR_APP="$RUN_SCRATCH/mirror-app"
-gate_group mirror-app --after mirror-build,adapter-build --uses heavy,repo-tmp
+gate_group mirror-app --after mirror-build,adapter-build --uses heavy:shared,repo-tmp
 run "document mirror disposable application copy" rsync -a --exclude .git --exclude 'target/' --exclude /tools \
     --exclude /vendor --exclude /More_Data --include /artifacts/ --include '/artifacts/automation/***' \
     --exclude '/artifacts/*' --exclude __pycache__ "$ROOT/" "$MIRROR_APP/"
@@ -1051,10 +1066,12 @@ run "document adapter contracts and SDK selection against the snapshot SDK" env 
     --fault-library "$ADAPTER_BUILD/build-after_insert/_narwhal_document_adapter.so" \
     --fault-library "$ADAPTER_BUILD/build-at_publish/_narwhal_document_adapter.so" \
     --fault-library "$ADAPTER_BUILD/build-compensation/_narwhal_document_adapter.so"
-gate_group adapter-snapshot --after mirror-build
+# The same compiled mutants as the stock-SDK campaign (byte-identical sources and build
+# inputs, verified), with every assertion re-run under the snapshot SDK.
+gate_group adapter-snapshot --after mirror-build,adapter-tests
 run "document adapter compiled mutations against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
     native/document_adapter/mutate.sh --core "$NARWHAL_APPLICATION_CORE" --python "$PYTHON" \
-    --work "$ADAPTER_BUILD/mutants-snapshot"
+    --work "$ADAPTER_BUILD/mutants-snapshot" --reuse-builds "$ADAPTER_BUILD/mutants"
 gate_group mirror-hosts --after mirror-mutations,mirror-app,adapter-build --uses repo-tmp
 run "native document mirror host exit test (Python edits)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" NARWHAL_MIRROR_TEST_SDK="$SNAPSHOT_SDK" PYTHONNOUSERSITE=1 \
@@ -1081,7 +1098,7 @@ run "native document mirror hook mutations" env NARWHAL_DOCUMENT_MIRROR="$MIRROR
     --rhino3dm "$SNAPSHOT_SDK" --observer-dir "$SNAPSHOT_OBSERVER" \
     --adapter "$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
     --fault-adapter "$ADAPTER_BUILD/build-compensation/_narwhal_document_adapter.so"
-gate_group history --after native-products,ui-core,observer --uses heavy,gui
+gate_group history --after native-products,ui-core,observer --uses gui
 run "Rust unified history integration" "$PYTHON" spike/test_rust_history_integration.py --launch
 run "Exact polygon component movement" "$BLENDER" -b -t 1 --factory-startup \
     --python-exit-code 1 --python spike/test_move_regression_07.py
@@ -1098,7 +1115,9 @@ for suite in "${BLENDER_SUITES[@]}"; do
 done
 
 if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
-    gate_group gui --after ai,native-products,ui-core,observer --uses heavy,gui
+    # GUI slices run in file order; only the slices whose drivers take the heavy-build
+    # lock exclusively hold heavy.
+    gate_group gui --after ai,native-products,ui-core,observer --uses gui
     run "UI screenshot suite" host_tmpdir ./uishot.sh
     if [[ -n "${NARWHAL_GUI_CANDIDATE:-}" ]]; then
         run "Rust isolated native-close GUI qualifier build" cargo +1.95.0 build \
@@ -1111,6 +1130,7 @@ if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
     fi
     run "exact Join command publication mutations" "$PYTHON" -B spike/test_join_surface_command_mutation.py --blender "$BLENDER"
     run "v4 real UI interactions" host_tmpdir bash spike/v4_live_gui.sh
+    gate_group gui-heavy --after gui --uses heavy,gui
     # These drivers acquire their own GUI (and sometimes heavy-build) locks.
     # Never invoke them inside v4's lock or as Blender --python payloads.
     # UI core drivers own both locks; no outer flock.
@@ -1144,6 +1164,7 @@ if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
     run "Zoom reference-scale actual projection live" "$PYTHON" spike/test_zoom_projection_gui.py --launch
     run "Curve degree and AI evidence live" "$PYTHON" spike/review_v4/test_curve_degree_gui.py --launch
     run "Polygon direction and constraints live" "$PYTHON" spike/test_polygon_behavior_gui.py --launch
+    gate_group gui-display --after gui-heavy --uses gui
     run "Trim box live" "$PYTHON" spike/test_trim_box_gui.py --launch --baseline
     run "overlap selection menu live" "$PYTHON" spike/test_selection_menu_gui.py --launch
     run "click-local selection menu live" "$PYTHON" spike/test_selection_menu_gui.py --launch --scenario click-local
@@ -1165,6 +1186,7 @@ if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
                 --case "$ai_case" --ui-library "$UI_CORE_LIBRARY" --ui-sha256 "$UI_CORE_SHA256"
         done
     fi
+    gate_group gui-sweep --after gui-display --uses heavy,gui
     run "typed multi-section Sweep1 live" "$PYTHON" spike/test_sweep1_command_gui.py --launch
     run "ordered mouse Sweep1 live" "$PYTHON" spike/test_sweep1_interaction_gui.py --launch
     # The actual CLI resolves staged artifacts, not AUTOMATION_SERVER. Do not overwrite them.

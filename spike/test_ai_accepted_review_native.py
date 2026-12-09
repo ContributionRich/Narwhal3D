@@ -73,7 +73,8 @@ def build_bridge(target=TARGET):
         deadline = time.monotonic() + 60
         while True:
             try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                # Shared: this bounded one-job build may overlap other shared builders.
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:

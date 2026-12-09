@@ -114,11 +114,17 @@ def run(observation=False, witness=False, live=False, sharing=False):
         full = [m for m in mutations if m[0] != 'observation-field-limit']
         mutations = (scoped(full, 'fn decode_kind(', '/// Scheme 1') + shared
                      + scoped(compact_mutations, 'fn decode_compact(', '#[cfg(test)]'))
-    env=dict(os.environ,CARGO_TARGET_DIR=str(SCRATCH/'mutation-build'),CARGO_BUILD_JOBS='1')
+    # One target per mode: the gate runs modes concurrently, and one Cargo target would
+    # serialize their builds inside each mutant's timeout.
+    mode=('observation' if observation else 'witness' if witness else 'live' if live
+          else 'sharing' if sharing else 'registry')
+    env=dict(os.environ,CARGO_TARGET_DIR=str(SCRATCH/f'mutation-build-{mode}'),CARGO_BUILD_JOBS='1')
     available=int(next(line.split()[1] for line in Path('/proc/meminfo').read_text().splitlines()
                        if line.startswith('MemAvailable:')))
     if available < 5*1024**2:raise RuntimeError('need 4 GiB desktop reserve plus compiler allowance')
-    command=['flock','-w','120','/tmp/narwhal3d-heavy-build.lock',
+    # Shared mode: a bounded one-job build may overlap other shared builders, never an
+    # exclusive holder (GUI drivers, unbounded builds).
+    command=['flock','-s','-w','120','/tmp/narwhal3d-heavy-build.lock',
              *memory_bound.prefix('1024M'),
              'timeout','--kill-after=5s','120s',
              'cargo','test','--offline','--lib',

@@ -7,8 +7,45 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::Instant,
+    time::{Duration, Instant},
 };
+/// Default and ceiling for waiting on an exclusive holder of the host heavy-build lock.
+const HEAVY_LOCK_WAIT_SECONDS: u64 = 1800;
+/// Take the host heavy-build lock in shared mode: this driver's builds are bounded
+/// one-job, memory-capped compiles, so they may overlap other shared builders but never
+/// an exclusive holder (a GUI driver or an unbounded build). Wait for an exclusive holder
+/// up to NARWHAL_HEAVY_LOCK_WAIT_SECONDS (default and maximum 1800); then refuse,
+/// before anything is built. Never skips work.
+fn heavy_lock_shared(lock: &fs::File) -> Result<(), String> {
+    let seconds = match std::env::var("NARWHAL_HEAVY_LOCK_WAIT_SECONDS") {
+        Ok(value) => value
+            .parse::<u64>()
+            .ok()
+            .filter(|s| *s <= HEAVY_LOCK_WAIT_SECONDS)
+            .ok_or("NARWHAL_HEAVY_LOCK_WAIT_SECONDS must be 0..=1800")?,
+        Err(_) => HEAVY_LOCK_WAIT_SECONDS,
+    };
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let mut announced = false;
+    loop {
+        match lock.try_lock_shared() {
+            Ok(()) => return Ok(()),
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                if !announced {
+                    eprintln!("waiting up to {seconds}s for an exclusive heavy-build lock holder");
+                    announced = true;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(format!(
+                    "heavy-build lock held exclusively for {seconds}s; nothing built"
+                ));
+            }
+            Err(fs::TryLockError::Error(e)) => return Err(err(e)),
+        }
+    }
+}
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -338,7 +375,7 @@ fn go() -> Result<(), String> {
         .append(true)
         .open("/tmp/narwhal3d-heavy-build.lock")
         .map_err(err)?;
-    lock.try_lock().map_err(err)?;
+    heavy_lock_shared(&lock)?;
     // Fail closed: a real scope must start successfully before any build.
     if !Command::new("timeout")
         .args(["--kill-after=2s", "10s", "systemd-run"])

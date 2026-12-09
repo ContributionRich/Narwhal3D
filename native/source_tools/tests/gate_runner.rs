@@ -175,6 +175,23 @@ run "two" bash -c 'echo start >> "$E"; sleep 1; echo end >> "$E"'
 }
 
 #[test]
+fn shared_holders_overlap_and_exclude_exclusive_ones() {
+    let (out, _, effects, _s) = gate(
+        r#"
+gate_group s1 --uses heavy:shared
+run "s1" bash -c 'echo s1 >> "$E"; sleep 2; echo s1-end >> "$E"'
+gate_group s2 --uses heavy:shared
+run "s2" bash -c 'sleep 0.5; echo s2 >> "$E"; echo s2-end >> "$E"'
+gate_group x --uses heavy
+run "x" bash -c 'echo x >> "$E"'
+"#,
+        4,
+    );
+    assert!(out.status.success());
+    assert_eq!(read(&effects), "s1\ns2\ns2-end\ns1-end\nx\n");
+}
+
+#[test]
 fn first_failure_starts_nothing_new_and_reports_running_groups() {
     let (out, ledger, effects, _s) = gate(
         r#"
@@ -331,59 +348,144 @@ fn group_contract(source: &str) -> Result<(), String> {
     if suites.iter().any(|(g, _)| g.is_none()) {
         return Err("a suite precedes the first gate group".into());
     }
-    // Holders of the shared heavy-build lock (several try it without waiting) and GUI
-    // drivers must never overlap one another: their groups share `heavy`. Suites with
+    // Every group's resources, by the label prefix of a suite it governs.
+    let uses_of = |label: &str| -> Result<Vec<String>, String> {
+        let (group, _) = suites
+            .iter()
+            .find(|(_, s)| s.starts_with(label))
+            .ok_or(format!("missing suite {label}"))?;
+        Ok(group
+            .as_deref()
+            .unwrap()
+            .split_whitespace()
+            .skip_while(|w| *w != "--uses")
+            .nth(1)
+            .unwrap_or("")
+            .split(',')
+            .map(str::to_owned)
+            .collect())
+    };
+    // Exclusive holders of the host heavy-build lock (several try it without waiting,
+    // GUI drivers take it with the display lock) need `heavy`. Bounded one-job builders
+    // that take it in shared mode need `heavy` or `heavy:shared`, never alongside an
+    // exclusive holder. Every display/GUI-lock holder needs `gui`. Suites with
     // per-operation wall-clock budgets run alone: their groups use `solo`.
+    let exclusive = [
+        "run \"Rust application-core source gate\"",
+        "run \"document observer source gate\"",
+        "run \"compact observer actual-host",
+        "run \"Rust UI-core source gate\"",
+        "run \"Rust automation test-driver tests and source registration\"",
+    ];
+    let shared = [
+        "run \"Rust object-registry compiled mutations\"",
+        "run \"Rust observation decoder mutations\"",
+        "run \"Rust witnessed-registry mutations\"",
+        "run \"Rust live-registry mutations\"",
+        "run \"Rust shared-witness mutations\"",
+        "run \"Rust automation mutation driver: $suite\"",
+        "run \"AI accepted-review native fixture\"",
+        "run \"document observer qualification against the snapshot SDK",
+    ];
+    let exclusive_gui = [
+        "run \"ordered mouse and typed Sweep1 command\"",
+        "run \"Rust UI-core editor live\"",
+        "run \"Rust UI-core popup live\"",
+        "run \"Rust UI-core popup failure recovery live\"",
+        "run \"Custom shell empty-space right-click routing live\"",
+        "run \"Rust transcript actual startup/recall live\"",
+        "run \"installed AI workflow live\"",
+        "run \"drawing constraints live\"",
+        "run \"Curve degree and AI evidence live\"",
+        "run \"Polygon direction and constraints live\"",
+        "run \"typed multi-section Sweep1 live\"",
+        "run \"ordered mouse Sweep1 live\"",
+    ];
+    let gui = [
+        "run \"Rust document-session integration\"",
+        "run \"Rust unified history integration\"",
+        "run \"UI screenshot suite\"",
+        "run \"v4 real UI interactions\"",
+        "run \"AI accepted-review actual publisher\"",
+        "run \"AI settings popup live\"",
+        "run \"preview responsiveness live\"",
+        "run \"Library actual capture",
+        "run \"Zoom reference-scale actual projection live\"",
+        "run \"Trim box live\"",
+        "run \"overlap selection menu live\"",
+        "run \"click-local selection menu live\"",
+        "run \"first overlap chooser visible: $first\"",
+        "run \"gumball release latency and exact geometry\"",
+        "run \"AI visible approval and fresh geometry round-trip\"",
+        "run \"AI actual window close: $close_case\"",
+        "run \"AI integrated lifecycle: $ai_case\"",
+        "run \"startup layout via the welcome's X11 route\"",
+    ];
     let solo = [
         "run \"Rust geometry-core multi-arc extrusion movability matrix\"",
         "run \"Rust geometry-core movability catalog",
         "run \"Rust geometry-core surface movability",
     ];
-    let heavy = [
-        "run \"Rust application-core source gate\"",
-        "run \"Rust object-registry compiled mutations\"",
-        "run \"document observer source gate\"",
-        "run \"compact observer actual-host",
-        "run \"Rust UI-core source gate\"",
-        "run \"Rust document-session integration\"",
-        "run \"Rust automation mutation driver: $suite\"",
-        "run \"AI accepted-review native fixture\"",
-        "run \"ordered mouse and typed Sweep1 command\"",
-        "run \"document observer qualification against the snapshot SDK",
-        "run \"Rust unified history integration\"",
-        "run \"UI screenshot suite\"",
-        "run \"AI integrated lifecycle: $ai_case\"",
-    ];
-    let required = solo.iter().map(|l| (*l, "solo"));
-    for (label, resource) in heavy.iter().map(|l| (*l, "heavy")).chain(required) {
-        let (group, _) = suites
-            .iter()
-            .find(|(_, s)| s.starts_with(label))
-            .ok_or(format!("missing suite {label}"))?;
-        let group = group.as_deref().unwrap();
-        let uses = group
-            .split_whitespace()
-            .skip_while(|w| *w != "--uses")
-            .nth(1)
-            .unwrap_or("");
-        if !uses.split(',').any(|u| u == resource) {
+    let has = |uses: &[String], want: &str| uses.iter().any(|u| u == want);
+    for label in exclusive.iter().chain(&exclusive_gui) {
+        if !has(&uses_of(label)?, "heavy") {
+            return Err(format!("{label} runs in a group without exclusive heavy"));
+        }
+    }
+    for label in shared {
+        let uses = uses_of(label)?;
+        if !has(&uses, "heavy") && !has(&uses, "heavy:shared") {
             return Err(format!(
-                "{label} runs in a group without the {resource} resource: {group}"
+                "{label} runs in a group without heavy or heavy:shared"
             ));
+        }
+    }
+    for label in exclusive_gui.iter().chain(&gui) {
+        if !has(&uses_of(label)?, "gui") {
+            return Err(format!("{label} runs in a group without gui"));
+        }
+    }
+    for label in solo {
+        if !has(&uses_of(label)?, "solo") {
+            return Err(format!("{label} runs in a group without solo"));
         }
     }
     Ok(())
 }
 
 #[test]
-fn the_real_file_declares_a_closed_group_graph_and_serializes_lock_holders() {
+fn the_real_file_declares_a_closed_group_graph_and_separates_lock_holders() {
     let source = fs::read_to_string(root().join("run_tests.sh")).unwrap();
     group_contract(&source).unwrap();
     for (old, new) in [
         ("gate_group gui --after ai,", "gate_group gui --after aj,"),
         (
-            "gate_group ai --after automation-core --uses heavy",
-            "gate_group ai --after automation-core",
+            "gate_group ai --after automation-core,automation-driver-build --uses heavy:shared,gui",
+            "gate_group ai --after automation-core,automation-driver-build --uses heavy:shared",
+        ),
+        (
+            "gate_group ai --after automation-core,automation-driver-build --uses heavy:shared,gui",
+            "gate_group ai --after automation-core,automation-driver-build --uses gui",
+        ),
+        (
+            "gate_group gui-heavy --after gui --uses heavy,gui",
+            "gate_group gui-heavy --after gui --uses heavy:shared,gui",
+        ),
+        (
+            "gate_group gui-sweep --after gui-display --uses heavy,gui",
+            "gate_group gui-sweep --after gui-display --uses gui",
+        ),
+        (
+            "gate_group automation-driver-build --after automation-core --uses heavy",
+            "gate_group automation-driver-build --after automation-core --uses heavy:shared",
+        ),
+        (
+            "gate_group registry-mutations-2 --after app-core,observer,ui-core,automation-driver-build --uses heavy:shared",
+            "gate_group registry-mutations-2 --after app-core,observer,ui-core,automation-driver-build",
+        ),
+        (
+            "gate_group history --after native-products,ui-core,observer --uses gui",
+            "gate_group history --after native-products,ui-core,observer",
         ),
         ("gate_group packaging --uses heavy\n", ""),
         (

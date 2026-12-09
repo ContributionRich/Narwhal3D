@@ -89,7 +89,8 @@ def bounded(seconds, command):
 
 def linux_compile_command(candidate_source, library, *, python_include, source_tree, archives):
     return [
-        'flock', '-w', '120', '/tmp/narwhal3d-heavy-build.lock', *_memory_prefix('1024M'), 'timeout', '--kill-after=5s', '120s',
+        # Shared heavy-build lock: one bounded compiler may overlap other shared builders.
+        'flock', '-s', '-w', '120', '/tmp/narwhal3d-heavy-build.lock', *_memory_prefix('1024M'), 'timeout', '--kill-after=5s', '120s',
         'g++', '-std=c++17', '-O2', '-fPIC', '-shared', '-fvisibility=hidden',
         '-Wl,--exclude-libs,ALL', '-I' + str(python_include.resolve()),
         '-I' + str((source_tree / 'src/bindings').resolve()),
