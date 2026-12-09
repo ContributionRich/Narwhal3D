@@ -682,6 +682,7 @@ PURE_SUITES=(
     spike/test_what.py
     spike/test_curve_tools.py
     spike/test_split_isocurve_shrink.py
+    spike/test_cut_policy.py
     spike/test_insertknot.py
     spike/test_join.py
     spike/test_explode.py

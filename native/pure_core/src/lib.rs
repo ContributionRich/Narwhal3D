@@ -34,6 +34,7 @@ pub mod conic_modes;
 pub mod coords_message;
 pub mod coords_owned;
 pub mod curvex;
+pub mod curvex_cut_policy;
 pub mod display;
 pub mod display_modes;
 pub mod dxf;
