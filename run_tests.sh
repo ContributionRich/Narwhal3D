@@ -830,6 +830,7 @@ PURE_SUITES=(
     spike/test_pure_core_polyline_nearest_gate.py
     spike/test_polyline_nearest.py
     spike/test_pure_core_nurbs_record_gate.py
+    spike/test_pure_core_line_modes.py
     spike/test_pure_core_line_samples_gate.py
     spike/test_pure_core_polyline_samples_gate.py
     spike/test_pure_core_polycurve_samples_gate.py

@@ -396,14 +396,32 @@ g, msg, c = draw("ellipse", ["0,0,0", "Vertical"])
 check("before the first point" in (msg or ""),
       f"Vertical after the centre is refused by name ({msg!r})")
 
+# ---------------------------------------------------------------- 11. Line Normal (#34)
+print("\n-- 11. Line Normal --")
+ctx_n = FakeCtx(cplane.WORLD_TOP)
+ctx_n.add_geometry(bridge.make_line((0, 0, 0), (10, 0, 0)), "Line")
+cmd_n = type(commands.COMMANDS["line"])()
+cmd_n.begin(ctx_n)
+msg_n, done_n = cmd_n.feed("Normal", ctx_n)
+check("not implemented yet" not in (msg_n or "") and not done_n,
+      f"Line Normal is accepted ({msg_n!r})")
+for step_text in ("3,0.1,0", "4"):
+    if not done_n:
+        msg_n, done_n = cmd_n.feed(step_text, ctx_n)
+g_n = ctx_n.geoms()[-1] if len(ctx_n.geoms()) == 2 else None
+check(done_n and g_n is not None
+      and near(xyz(g_n.PointAtStart), (3, 0, 0))
+      and near(xyz(g_n.PointAtEnd), (3, 4, 0)),
+      f"Line Normal on X-axis curve at x=3, length 4 -> (3,0,0)-(3,4,0) ({msg_n!r})")
+
 # ---------------------------------------------------------------- the rest stay honest
 print("\n-- unbuilt options still say so --")
 # Circle/Arc Tangent are covered in spike/test_tangent_circle.py; AroundCurve
-# remains an explicit unbuilt pin here (Arc Midpoint is built and checked above).
+# remains an explicit unbuilt pin here (Arc Midpoint and Line Normal are built
+# and checked above).
 # Line Tangent and Polygon Star are now built from their measured flows
 # (research_preview_14 R10; covered in spike/test_research13_commands.py).
-for key, opt in (("line", "Normal"), ("circle", "AroundCurve"),
-                 ("rectangle", "EdgeMidpoint")):
+for key, opt in (("circle", "AroundCurve"), ("rectangle", "EdgeMidpoint")):
     cmd = type(commands.COMMANDS[key])()
     m, _d = cmd.feed(opt, None)
     check("not implemented yet" in (m or ""), f"{key} {opt}: {m!r}")

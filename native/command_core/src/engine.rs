@@ -206,8 +206,7 @@ impl CommandId {
                 .clone(),
             // MEASURED: commands.py LineCmd (steps, options and their order). Only the
             // two-point line and BothSides run natively; the host performs the modes in
-            // LINE_HOST_MODES (`Unsupported` before the start point). Normal/Extension
-            // are declared only, so the base refusal answers them as in Python.
+            // LINE_HOST_MODES (`Unsupported` before the start point).
             Self::Line => LINE
                 .get_or_init(|| {
                     let mode = |name: &str| OptionSpec {
@@ -1558,13 +1557,15 @@ fn scaling(p: [f64; 3], f: f64) -> [[f64; 3]; 4] {
 
 /// MEASURED `LineCmd.on_mode`: the Line modes the host performs (its compatibility
 /// path) when chosen before the start point.
-pub const LINE_HOST_MODES: [&str; 6] = [
+pub const LINE_HOST_MODES: [&str; 8] = [
+    "Normal",
     "Vertical",
     "Angled",
     "FourPoint",
     "Bisector",
     "Perpendicular",
     "Tangent",
+    "Extension",
 ];
 
 /// MEASURED `CircleCmd`: the options the host performs (its compatibility path) at any
