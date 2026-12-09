@@ -13,9 +13,11 @@
 //!
 //! `OURS:` self-selected defaults and semantics where the upstream specification is
 //! marked `status: needs-info`:
-//!   * `RefitRail` / `RefitRails` uses `0.0` to mean disabled and any finite value in
-//!     `(0.0, 1e6]` as the target refit deviation tolerance, searching cubic NURBS
-//!     control-point budgets from `[8, 128]` via doubling until deviation `<= tolerance`.
+//!   * At the command layer, `RefitRail` / `RefitRails` is an on/off toggle (`Yes`/`No`)
+//!     that reads the document's absolute tolerance (`model.absolute_tolerance()`).
+//!   * At this Rust planner ABI, `0.0` means disabled and any finite value in `(0.0, 1e6]`
+//!     is the target refit deviation tolerance, searching cubic NURBS control-point budgets
+//!     from `[8, 128]` via doubling until deviation `<= tolerance`.
 
 use std::mem::size_of;
 use std::ptr;

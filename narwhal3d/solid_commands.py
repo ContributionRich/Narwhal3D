@@ -1229,21 +1229,25 @@ class _SweepCmd(Command):
     accepts_subobjects = True
     _refit_option_name = "RefitRail"
 
-    def on_option_set(self, option, value, ctx):
-        if option.name == self._refit_option_name:
-            from . import native_sweep_options
-
-            try:
-                native_sweep_options.validate_sweep_options(
-                    rail_count=self.rails,
-                    section_count=1,
-                    refit_tolerance=value,
-                )
-            except ValueError as exc:
-                self.opt[self._refit_option_name] = 0.0
-                return f"{self.name}: {exc}", False
-            return None
-        return super().on_option_set(option, value, ctx)
+    def _refit_tolerance(self, ctx):
+        if not bool(self.opt.get(self._refit_option_name, False)):
+            return 0.0
+        model = getattr(ctx, "model", None)
+        tol = None
+        if model is not None:
+            attr = getattr(model, "absolute_tolerance", None)
+            if callable(attr):
+                tol = attr()
+            elif attr is not None:
+                tol = attr
+            else:
+                settings = getattr(getattr(model, "file", None), "Settings", None)
+                tol = getattr(settings, "ModelAbsoluteTolerance", None)
+        if tol is None:
+            raise ValueError(
+                f"{self._refit_option_name} requires the document's absolute tolerance"
+            )
+        return float(tol)
 
     @staticmethod
     def _selected_subobjects(ctx):
@@ -1352,7 +1356,7 @@ class _SweepCmd(Command):
             return f"Shape curve 1 is invalid ({exc})"
         return rails, sec
 
-    def _build(self, rails, section):
+    def _build(self, rails, section, ctx=None):
         raise NotImplementedError
 
     def execute(self, ctx, *, resolved=None):
@@ -1361,7 +1365,7 @@ class _SweepCmd(Command):
             return f"{self.name}: {got}. Nothing was created.", True
         rails, section = got
         try:
-            out = self._build(rails, section)
+            out = self._build(rails, section, ctx)
         except (ValueError, RuntimeError) as e:
             return f"{self.name} failed: {e}", True
         if not isinstance(out, r3.Brep) or len(out.Faces) == 0:
@@ -1391,8 +1395,8 @@ class Sweep1Cmd(_SweepCmd):
                     help="The cross-section keeps its angle to the rail (the default)."),
         opts.Option("Roadlike", opts.MODE,
                     help="The cross-section rotates about a fixed axis."),
-        opts.Option("RefitRail", opts.VALUE, default=0.0, value_kind="number",
-                    help="Refit the rail curve within this positive tolerance (0 disables refit)."),
+        opts.Option("RefitRail", opts.TOGGLE, default=False,
+                    help="Refit the rail curve within the document's absolute tolerance."),
     ) + _not_built(("ChainEdges", "Point", "ClosedSweep", "ShapeBlending",
                     "UntrimmedMiters"))
 
@@ -1661,7 +1665,7 @@ class Sweep1Cmd(_SweepCmd):
         if self.style != "Freeform" or not 2 <= len(sections) <= 4:
             return (f"Sweep1: {self.style} with {len(sections)} cross-sections is not implemented yet; "
                     "bounded Freeform supports two to four. Nothing was created."), True
-        if float(self.opt.get("RefitRail", 0.0)) > 0.0:
+        if bool(self.opt.get("RefitRail", False)):
             return ("Sweep1: RefitRail is not implemented yet "
                     "for multi-section Freeform sweeps. Nothing was created."), True
         refs = (self.args[0], *sections)
@@ -1714,14 +1718,14 @@ class Sweep1Cmd(_SweepCmd):
     def active_modes(self):
         return {self.style}
 
-    def _build(self, rails, section):
+    def _build(self, rails, section, ctx=None):
         from . import sweep
 
         return sweep.sweep1(
             rails[0],
             section,
             style=self.style,
-            refit_tolerance=float(self.opt.get("RefitRail", 0.0)),
+            refit_tolerance=self._refit_tolerance(ctx),
         )
 
 
@@ -1741,11 +1745,11 @@ class Sweep2Cmd(_SweepCmd):
     options = (
         opts.Option("MaintainHeight", opts.TOGGLE, default=False,
                     help="Scale the cross-section in width only, maintaining its height."),
-        opts.Option("RefitRails", opts.VALUE, default=0.0, value_kind="number",
-                    help="Refit both rail curves within this positive tolerance (0 disables refit)."),
+        opts.Option("RefitRails", opts.TOGGLE, default=False,
+                    help="Refit both rail curves within the document's absolute tolerance."),
     ) + _not_built(("ChainEdges", "Point", "ClosedSweep"))
 
-    def _build(self, rails, section):
+    def _build(self, rails, section, ctx=None):
         from . import sweep
 
         return sweep.sweep2(
@@ -1753,7 +1757,7 @@ class Sweep2Cmd(_SweepCmd):
             rails[1],
             section,
             maintain_height=bool(self.opt.get("MaintainHeight", False)),
-            refit_tolerance=float(self.opt.get("RefitRails", 0.0)),
+            refit_tolerance=self._refit_tolerance(ctx),
         )
 
 

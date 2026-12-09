@@ -335,16 +335,21 @@ def sweep1(rail, section, style="Freeform", up=None, stations=None, *,
     # `sweep1` recipe, so it booleans and survives save/reload. An explicit `stations` asks
     # for the sampled construction, which is kept for that.
     #
+    # When `RefitRail` is enabled (`plan.refit_enabled`), refit the rail first and still
+    # run the exact `_sweep1_occt` route along the refit rail wherever the exact route
+    # applies -- never downgrade an exact sweep to a sampled skin.
+    #
     # When that exact route APPLIES but cannot run (no kernel, an unserializable curve, a
     # replay failure such as the supervised worker not starting), the sweep is REFUSED by
     # name (`ExactSweepRefused`). It never falls through to the sampled skin below.
-    if stations is None and not plan.refit_enabled:
-        exact = _sweep1_occt(rail, section, st, up)
+    active_rail = (_bridge().refit_rail_curve(rail, plan.refit_tolerance)
+                   if plan.refit_enabled else rail)
+    if stations is None:
+        exact = _sweep1_occt(active_rail, section, st, up)
         if exact is not None:
             return exact
     sections = sweep1_sections(
-        rail, section, style=style, up=up, stations=stations,
-        refit_tolerance=plan.refit_tolerance,
+        active_rail, section, style=style, up=up, stations=stations,
     )
     return _bridge().loft_brep(sections, style="Smooth", align=False)
 

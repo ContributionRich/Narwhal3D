@@ -267,10 +267,11 @@ class SweepCommandOptionsTests(unittest.TestCase):
             restore()
             raise
 
-    def _make_stub_ctx(self):
+    def _make_stub_ctx(self, abs_tol=0.0025):
         return types.SimpleNamespace(
             added=[],
             cplane=None,
+            model=types.SimpleNamespace(absolute_tolerance=lambda: abs_tol),
             selected_objects=lambda: [],
             select_by_names=lambda _names: None,
             selected_subobjects=lambda: [],
@@ -280,18 +281,40 @@ class SweepCommandOptionsTests(unittest.TestCase):
     def test_sweep1_command_options_and_refusals(self):
         sc, restore = self._load_solid_commands_isolated()
         try:
-            ctx = self._make_stub_ctx()
+            ctx = self._make_stub_ctx(abs_tol=0.0025)
             cmd = sc.Sweep1Cmd()
             cmd.begin(ctx)
 
-            msg, done = cmd.feed("RefitRail=0.05", ctx)
-            self.assertFalse(done)
-            self.assertAlmostEqual(cmd.opt["RefitRail"], 0.05, places=12)
+            refit_opt = next(o for o in cmd.options if o.name == "RefitRail")
+            self.assertEqual(refit_opt.kind, sys.modules["narwhal3d.options"].TOGGLE)
+            self.assertIs(refit_opt.default, False)
+            self.assertIs(cmd.opt["RefitRail"], False)
+            self.assertEqual(cmd._refit_tolerance(ctx), 0.0)
 
-            msg, done = cmd.feed("RefitRail=-0.2", ctx)
+            msg, done = cmd.feed("RefitRail=Yes", ctx)
             self.assertFalse(done)
-            self.assertIn("RefitRail", msg)
-            self.assertEqual(cmd.opt["RefitRail"], 0.0)
+            self.assertIs(cmd.opt["RefitRail"], True)
+            self.assertAlmostEqual(cmd._refit_tolerance(ctx), 0.0025, places=12)
+
+            recorded = []
+            stub_sweep = types.ModuleType("narwhal3d.sweep")
+            stub_sweep.sweep1 = lambda rail, sec, **kw: recorded.append((rail, sec, kw)) or "brep"
+            sys.modules["narwhal3d.sweep"] = stub_sweep
+            setattr(sys.modules["narwhal3d"], "sweep", stub_sweep)
+
+            cmd._build(["rail_obj"], "sec_obj", ctx)
+            self.assertEqual(len(recorded), 1)
+            self.assertAlmostEqual(recorded[0][2]["refit_tolerance"], 0.0025, places=12)
+
+            msg, done = cmd.feed("RefitRail=No", ctx)
+            self.assertFalse(done)
+            self.assertIs(cmd.opt["RefitRail"], False)
+            cmd._build(["rail_obj"], "sec_obj", ctx)
+            self.assertEqual(recorded[1][2]["refit_tolerance"], 0.0)
+
+            cmd.feed("RefitRail=Yes", ctx)
+            with self.assertRaisesRegex(ValueError, "RefitRail.*absolute tolerance"):
+                cmd._refit_tolerance(types.SimpleNamespace(model=None))
 
             for opt_name in ("ClosedSweep", "Point", "ShapeBlending", "ChainEdges", "UntrimmedMiters"):
                 msg, done = cmd.feed(opt_name, ctx)
@@ -304,7 +327,7 @@ class SweepCommandOptionsTests(unittest.TestCase):
     def test_sweep2_command_options_and_refusals(self):
         sc, restore = self._load_solid_commands_isolated()
         try:
-            ctx = self._make_stub_ctx()
+            ctx = self._make_stub_ctx(abs_tol=0.005)
             cmd = sc.Sweep2Cmd()
             cmd.begin(ctx)
 
@@ -313,14 +336,35 @@ class SweepCommandOptionsTests(unittest.TestCase):
             self.assertFalse(done)
             self.assertTrue(cmd.opt["MaintainHeight"])
 
-            msg, done = cmd.feed("RefitRails=0.02", ctx)
-            self.assertFalse(done)
-            self.assertAlmostEqual(cmd.opt["RefitRails"], 0.02, places=12)
+            refit_opt = next(o for o in cmd.options if o.name == "RefitRails")
+            self.assertEqual(refit_opt.kind, sys.modules["narwhal3d.options"].TOGGLE)
+            self.assertIs(refit_opt.default, False)
+            self.assertIs(cmd.opt["RefitRails"], False)
+            self.assertEqual(cmd._refit_tolerance(ctx), 0.0)
 
-            msg, done = cmd.feed("RefitRails=-1", ctx)
+            msg, done = cmd.feed("RefitRails=Yes", ctx)
             self.assertFalse(done)
-            self.assertIn("RefitRail", msg)
-            self.assertEqual(cmd.opt["RefitRails"], 0.0)
+            self.assertIs(cmd.opt["RefitRails"], True)
+            self.assertAlmostEqual(cmd._refit_tolerance(ctx), 0.005, places=12)
+
+            recorded = []
+            stub_sweep = types.ModuleType("narwhal3d.sweep")
+            stub_sweep.sweep2 = (
+                lambda ra, rb, sec, **kw: recorded.append((ra, rb, sec, kw)) or "brep"
+            )
+            sys.modules["narwhal3d.sweep"] = stub_sweep
+            setattr(sys.modules["narwhal3d"], "sweep", stub_sweep)
+
+            cmd._build(["ra", "rb"], "sec", ctx)
+            self.assertEqual(len(recorded), 1)
+            self.assertTrue(recorded[0][3]["maintain_height"])
+            self.assertAlmostEqual(recorded[0][3]["refit_tolerance"], 0.005, places=12)
+
+            msg, done = cmd.feed("RefitRails=No", ctx)
+            self.assertFalse(done)
+            self.assertIs(cmd.opt["RefitRails"], False)
+            cmd._build(["ra", "rb"], "sec", ctx)
+            self.assertEqual(recorded[1][3]["refit_tolerance"], 0.0)
 
             for opt_name in ("ClosedSweep", "Point", "ChainEdges"):
                 msg, done = cmd.feed(opt_name, ctx)
@@ -329,6 +373,70 @@ class SweepCommandOptionsTests(unittest.TestCase):
                 self.assertEqual(ctx.added, [])
         finally:
             restore()
+
+    def test_sweep1_refit_rail_keeps_exact_occt_route(self):
+        from narwhal3d import sweep
+
+        orig_rail = object()
+        refit_rail = object()
+        sec = object()
+        exact_brep = object()
+        loft_brep = object()
+
+        refit_calls = []
+        occt_calls = []
+        section_calls = []
+        loft_calls = []
+
+        stub_bridge = types.SimpleNamespace(
+            refit_rail_curve=lambda r, tol: (refit_calls.append((r, tol)), refit_rail)[1],
+            loft_brep=lambda secs, **kw: (loft_calls.append((secs, kw)), loft_brep)[1],
+        )
+
+        orig_bridge = sweep._bridge
+        orig_occt = sweep._sweep1_occt
+        orig_sections = sweep.sweep1_sections
+        try:
+            sweep._bridge = lambda: stub_bridge
+            sweep._sweep1_occt = lambda r, s, st, up: (
+                occt_calls.append((r, s, st, up)),
+                exact_brep,
+            )[1]
+            sweep.sweep1_sections = lambda *a, **kw: (
+                section_calls.append((a, kw)),
+                ["sec0", "sec1"],
+            )[1]
+
+            out = sweep.sweep1(orig_rail, sec, refit_tolerance=0.01)
+            self.assertIs(out, exact_brep)
+            self.assertEqual(refit_calls, [(orig_rail, 0.01)])
+            self.assertEqual(occt_calls, [(refit_rail, sec, "freeform", None)])
+            self.assertEqual(section_calls, [])
+            self.assertEqual(loft_calls, [])
+
+            # When the exact route refuses (e.g., OCCT unavailable), never fall back to loft.
+            def _refuse(*_a, **_kw):
+                raise sweep.ExactSweepRefused("sweep1", "kernel unavailable")
+
+            sweep._sweep1_occt = _refuse
+            with self.assertRaises(sweep.ExactSweepRefused):
+                sweep.sweep1(orig_rail, sec, refit_tolerance=0.01)
+            self.assertEqual(loft_calls, [])
+
+            # When the exact route does not apply (returns None, e.g. non-planar rail),
+            # pass the already-refit rail to sweep1_sections without refitting a second time.
+            refit_calls.clear()
+            sweep._sweep1_occt = lambda *_a, **_kw: None
+            out2 = sweep.sweep1(orig_rail, sec, refit_tolerance=0.01)
+            self.assertIs(out2, loft_brep)
+            self.assertEqual(refit_calls, [(orig_rail, 0.01)])
+            self.assertEqual(len(section_calls), 1)
+            self.assertIs(section_calls[0][0][0], refit_rail)
+            self.assertNotIn("refit_tolerance", section_calls[0][1])
+        finally:
+            sweep._bridge = orig_bridge
+            sweep._sweep1_occt = orig_occt
+            sweep.sweep1_sections = orig_sections
 
     def test_empty_section_names_refuses_cleanly_without_attribute_error(self):
         sc, restore = self._load_solid_commands_isolated()
@@ -375,31 +483,92 @@ class SweepGeometryOptionsTests(unittest.TestCase):
         self.assertEqual(len(brep.Faces), 1)
 
     def test_sweep1_and_sweep2_refit_rail(self):
-        from narwhal3d import bridge, sweep
+        from narwhal3d import bridge, kernel, rebuild, sweep
 
+        tol = 0.01  # model absolute tolerance
+        # Degree-2 parabolic NURBS rail (planar, non-cubic): returning it unchanged fails
+        # both the degree-3 check and the control-point count check.
         pts = [
             r3.Point3d(0, 0, 0),
-            r3.Point3d(3, 1.5, 0),
-            r3.Point3d(6, -1.0, 0),
-            r3.Point3d(10, 0.5, 0),
+            r3.Point3d(5, 4, 0),
+            r3.Point3d(10, 0, 0),
         ]
-        rail = r3.NurbsCurve.CreateControlPointCurve(pts, 3)
-        fitted = bridge.refit_rail_curve(rail, 0.05)
+        rail = r3.NurbsCurve.CreateControlPointCurve(pts, 2)
+        self.assertEqual(rail.Degree, 2)
+
+        fitted = bridge.refit_rail_curve(rail, tol)
         self.assertIsNotNone(fitted)
         self.assertTrue(fitted.IsValid)
+        self.assertIsNot(fitted, rail)
+        self.assertIsInstance(fitted, r3.NurbsCurve)
+        self.assertEqual(fitted.Degree, 3)
+        self.assertGreaterEqual(len(fitted.Points), 8)
+        dev = rebuild.max_deviation(rail, fitted)
+        self.assertLessEqual(dev, tol)
 
+        # Sweep1 with RefitRail enabled must sweep EXACTLY along the refit cubic NURBS rail
+        # via _sweep1_occt (never downgrading to a sampled loft).
         sec = _line((0, -0.5, 0), (0, 0.5, 0))
-        s1 = sweep.sweep1(rail, sec, refit_tolerance=0.05)
-        self.assertIsNotNone(s1)
-        self.assertTrue(s1.IsValid)
+        if bridge._occt() is not None:
+            s1 = sweep.sweep1(rail, sec, refit_tolerance=tol)
+            self.assertIsNotNone(s1)
+            self.assertTrue(s1.IsValid)
+            recipe = kernel.recipe_of(s1)
+            self.assertIsNotNone(recipe)
+            self.assertEqual(recipe.get("kind"), "sweep1")
+            self.assertEqual(recipe["rail"]["ctype"], "nurbs")
+            self.assertEqual(recipe["rail"]["degree"], 3)
+            self.assertEqual(len(recipe["rail"]["poles"]), len(fitted.Points))
 
+            # Circle along a quarter-circle arc with RefitRail enabled also stays on the
+            # exact OCCT sweep1 route (never replaced by a sampled brep_data loft).
+            arc = r3.NurbsCurve.CreateFromArc(
+                r3.Arc(r3.Point3d(10, 0, 0), r3.Vector3d(0, 1, 0), r3.Point3d(0, 10, 0))
+            )
+            circ = r3.Circle(
+                r3.Plane(r3.Point3d(10, 0, 0), r3.Vector3d(1, 0, 0), r3.Vector3d(0, 0, 1)),
+                1.0,
+            ).ToNurbsCurve()
+            s1_arc = sweep.sweep1(arc, circ, refit_tolerance=tol)
+            self.assertIsNotNone(s1_arc)
+            self.assertTrue(s1_arc.IsValid)
+            arc_recipe = kernel.recipe_of(s1_arc)
+            self.assertIsNotNone(arc_recipe)
+            self.assertEqual(arc_recipe.get("kind"), "sweep1")
+            self.assertEqual(arc_recipe["rail"]["ctype"], "nurbs")
+            self.assertEqual(arc_recipe["rail"]["degree"], 3)
+        else:
+            with self.assertRaises(sweep.ExactSweepRefused):
+                sweep.sweep1(rail, sec, refit_tolerance=tol)
+
+        # Sweep2 with RefitRails enabled refits both rails to degree-3 NURBS within tolerance
+        # and builds the sweep on the refit rails.
         rail_b = r3.NurbsCurve.CreateControlPointCurve(
-            [r3.Point3d(p.X, p.Y + 4.0, p.Z) for p in pts], 3
+            [r3.Point3d(p.X, p.Y + 4.0, p.Z) for p in pts], 2
         )
         sec2 = _line((0, 0, 0), (0, 4, 0))
-        s2 = sweep.sweep2(rail, rail_b, sec2, refit_tolerance=0.05)
+        refit_log = []
+        real_refit = bridge.refit_rail_curve
+
+        def _spy_refit(r, t):
+            out = real_refit(r, t)
+            refit_log.append((r, t, out))
+            return out
+
+        bridge.refit_rail_curve = _spy_refit
+        try:
+            s2 = sweep.sweep2(rail, rail_b, sec2, refit_tolerance=tol)
+        finally:
+            bridge.refit_rail_curve = real_refit
         self.assertIsNotNone(s2)
         self.assertTrue(s2.IsValid)
+        self.assertEqual(len(s2.Faces), 1)
+        self.assertEqual(len(refit_log), 2)
+        for r_in, t_in, r_out in refit_log:
+            self.assertAlmostEqual(t_in, tol, places=12)
+            self.assertIsNot(r_out, r_in)
+            self.assertEqual(r_out.Degree, 3)
+            self.assertLessEqual(rebuild.max_deviation(r_in, r_out), tol)
 
     def test_sweep1_and_sweep2_refuse_closed_and_point_by_name(self):
         from narwhal3d import sweep
