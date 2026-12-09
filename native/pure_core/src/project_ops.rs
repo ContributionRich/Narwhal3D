@@ -12,7 +12,7 @@
 //! All FFI entry points validate pointer alignment, span bounds, finiteness,
 //! and buffer disjointness before touching caller-owned output buffers.
 
-use crate::{checked_slice, checked_slice_mut, raw_span_is_valid};
+use crate::{checked_slice, raw_span_is_valid};
 use std::mem::size_of;
 
 /// Minimum `|d · n|` for unit direction `d` and unit plane normal `n`.
@@ -1379,19 +1379,19 @@ pub unsafe extern "C" fn narwhal_pure_core_project_direction_v1(
         DIR_MODE_VIEW => DirectionMode::View,
         _ => return ERR_INVALID,
     };
-    let Some(normal_slice) = (unsafe { checked_slice(cplane_normal, 3) }) else {
-        return ERR_INVALID;
-    };
     if out_dir.is_null()
         || !raw_span_is_valid(out_dir.cast_const(), 3)
         || ranges_overlap(cplane_normal, 3, out_dir.cast_const(), 3)
     {
         return ERR_INVALID;
     }
+    if has_view_dir == 1 && ranges_overlap(view_dir, 3, out_dir.cast_const(), 3) {
+        return ERR_INVALID;
+    }
+    let Some(normal_slice) = (unsafe { checked_slice(cplane_normal, 3) }) else {
+        return ERR_INVALID;
+    };
     let view_opt = if has_view_dir == 1 {
-        if ranges_overlap(view_dir, 3, out_dir.cast_const(), 3) {
-            return ERR_INVALID;
-        }
         let Some(vs) = (unsafe { checked_slice(view_dir, 3) }) else {
             return ERR_INVALID;
         };
@@ -1403,12 +1403,10 @@ pub unsafe extern "C" fn narwhal_pure_core_project_direction_v1(
     let n = [normal_slice[0], normal_slice[1], normal_slice[2]];
     match resolve_project_direction(dir_mode, n, view_opt, check_plane_angle == 1) {
         Ok(d) => {
-            if let Some(out) = unsafe { checked_slice_mut(out_dir, 3) } {
-                out.copy_from_slice(&d);
-                OK
-            } else {
-                ERR_INVALID
+            unsafe {
+                std::ptr::copy_nonoverlapping(d.as_ptr(), out_dir, 3);
             }
+            OK
         }
         Err(DirectionError::InvalidInput) => ERR_INVALID,
         Err(DirectionError::NoViewCamera) => ERR_NO_VIEW_CAMERA,
@@ -1485,12 +1483,10 @@ pub unsafe extern "C" fn narwhal_pure_core_project_output_layer_v2(
 
     match resolve_project_output_layer_v2(mode_str, inp, tgt, &names) {
         Ok(resolved) => {
-            if let Some(out) = unsafe { checked_slice_mut(out_layer, 1) } {
-                out[0] = resolved.unwrap_or(-1);
-                OK
-            } else {
-                ERR_INVALID
+            unsafe {
+                out_layer.write(resolved.unwrap_or(-1));
             }
+            OK
         }
         Err(OutputLayerError::NeedsTargetObject) => ERR_NEEDS_TARGET,
         Err(OutputLayerError::UnknownLayer) => ERR_UNKNOWN_LAYER,
@@ -1539,9 +1535,30 @@ pub unsafe extern "C" fn narwhal_pure_core_project_points_nurbs_surface_v1(
     if out_miss_index.is_null() || !raw_span_is_valid(out_miss_index.cast_const(), 1) {
         return ERR_INVALID;
     }
+    if !raw_span_is_valid(out_points.cast_const(), out_capacity) {
+        return ERR_INVALID;
+    }
     let Some(points_len) = point_count.checked_mul(3) else {
         return ERR_INVALID;
     };
+    if ranges_overlap(
+        out_points.cast_const(),
+        out_capacity,
+        out_miss_index.cast_const(),
+        1,
+    ) || ranges_overlap(out_points.cast_const(), out_capacity, knots_u, knots_u_len)
+        || ranges_overlap(out_points.cast_const(), out_capacity, knots_v, knots_v_len)
+        || ranges_overlap(out_points.cast_const(), out_capacity, srf_cvs, srf_cvs_len)
+        || ranges_overlap(out_points.cast_const(), out_capacity, points, points_len)
+        || ranges_overlap(out_points.cast_const(), out_capacity, direction, 3)
+        || ranges_overlap(out_miss_index.cast_const(), 1, knots_u, knots_u_len)
+        || ranges_overlap(out_miss_index.cast_const(), 1, knots_v, knots_v_len)
+        || ranges_overlap(out_miss_index.cast_const(), 1, srf_cvs, srf_cvs_len)
+        || ranges_overlap(out_miss_index.cast_const(), 1, points, points_len)
+        || ranges_overlap(out_miss_index.cast_const(), 1, direction, 3)
+    {
+        return ERR_INVALID;
+    }
     let Some(ku) = (unsafe { checked_slice(knots_u, knots_u_len) }) else {
         return ERR_INVALID;
     };
@@ -1557,24 +1574,6 @@ pub unsafe extern "C" fn narwhal_pure_core_project_points_nurbs_surface_v1(
     let Some(dir_slice) = (unsafe { checked_slice(direction, 3) }) else {
         return ERR_INVALID;
     };
-    if !raw_span_is_valid(out_points.cast_const(), out_capacity) {
-        return ERR_INVALID;
-    }
-    if ranges_overlap(
-        out_points.cast_const(),
-        out_capacity,
-        out_miss_index.cast_const(),
-        1,
-    ) || ranges_overlap(out_points.cast_const(), out_capacity, knots_u, knots_u_len)
-        || ranges_overlap(out_points.cast_const(), out_capacity, knots_v, knots_v_len)
-        || ranges_overlap(out_points.cast_const(), out_capacity, srf_cvs, srf_cvs_len)
-        || ranges_overlap(out_points.cast_const(), out_capacity, points, points_len)
-        || ranges_overlap(out_points.cast_const(), out_capacity, direction, 3)
-        || ranges_overlap(out_miss_index.cast_const(), 1, points, points_len)
-        || ranges_overlap(out_miss_index.cast_const(), 1, direction, 3)
-    {
-        return ERR_INVALID;
-    }
 
     let Some(surface) = NurbsSurfaceData::new(degree_u, degree_v, cv_u, cv_v, ku, kv, scvs) else {
         return ERR_INVALID;
@@ -1591,19 +1590,18 @@ pub unsafe extern "C" fn narwhal_pure_core_project_points_nurbs_surface_v1(
 
     match project_points_onto_nurbs_surface(&surface, &pts, dir, tolerance) {
         Ok(projected) => {
-            let Some(out) = (unsafe { checked_slice_mut(out_points, points_len) }) else {
-                return ERR_INVALID;
-            };
             for (i, p) in projected.iter().enumerate() {
-                out[3 * i] = p[0];
-                out[3 * i + 1] = p[1];
-                out[3 * i + 2] = p[2];
+                unsafe {
+                    out_points.add(3 * i).write(p[0]);
+                    out_points.add(3 * i + 1).write(p[1]);
+                    out_points.add(3 * i + 2).write(p[2]);
+                }
             }
             OK
         }
         Err(SurfaceProjectError::Miss { point_index }) => {
-            if let Some(miss_slot) = unsafe { checked_slice_mut(out_miss_index, 1) } {
-                miss_slot[0] = point_index;
+            unsafe {
+                out_miss_index.write(point_index);
             }
             ERR_MISS
         }
@@ -1611,9 +1609,6 @@ pub unsafe extern "C" fn narwhal_pure_core_project_points_nurbs_surface_v1(
     }
 }
 
-/// Project 3D points along `direction` onto a (possibly trimmed) NURBS face.
-///
-/// Unlike `narwhal_pure_core_project_points_nurbs_surface_v1`, this entry point
 /// Project a batch of 3D points along `direction` across all faces of a Brep
 /// in a single native call, honouring exact NURBS face trims (with adaptive
 /// local subdivision well below tolerance) and selecting the nearest valid hit
@@ -1688,6 +1683,67 @@ pub unsafe extern "C" fn narwhal_pure_core_project_points_brep_faces_v1(
         return ERR_INVALID;
     };
 
+    if !raw_span_is_valid(out_points.cast_const(), out_points_capacity)
+        || !raw_span_is_valid(out_status.cast_const(), out_status_capacity)
+        || !raw_span_is_valid(out_face_indices.cast_const(), out_face_indices_capacity)
+    {
+        return ERR_INVALID;
+    }
+
+    // Disjointness between outputs and between every output and every input
+    // before forming any input slices or writing any output slots.
+    let out_p_raw = out_points.cast_const();
+    let out_s_raw = out_status.cast_const();
+    let out_f_raw = out_face_indices.cast_const();
+    if ranges_overlap(
+        out_p_raw,
+        out_points_capacity,
+        out_s_raw,
+        out_status_capacity,
+    ) || ranges_overlap(
+        out_p_raw,
+        out_points_capacity,
+        out_f_raw,
+        out_face_indices_capacity,
+    ) || ranges_overlap(
+        out_s_raw,
+        out_status_capacity,
+        out_f_raw,
+        out_face_indices_capacity,
+    ) {
+        return ERR_INVALID;
+    }
+    macro_rules! check_no_overlap_in {
+        ($in_ptr:expr, $in_len:expr) => {
+            if ranges_overlap(out_p_raw, out_points_capacity, $in_ptr, $in_len)
+                || ranges_overlap(out_s_raw, out_status_capacity, $in_ptr, $in_len)
+                || ranges_overlap(out_f_raw, out_face_indices_capacity, $in_ptr, $in_len)
+            {
+                return ERR_INVALID;
+            }
+        };
+    }
+    check_no_overlap_in!(face_deg_u, face_count);
+    check_no_overlap_in!(face_deg_v, face_count);
+    check_no_overlap_in!(face_cv_u, face_count);
+    check_no_overlap_in!(face_cv_v, face_count);
+    check_no_overlap_in!(face_knots_u_counts, face_count);
+    check_no_overlap_in!(face_knots_v_counts, face_count);
+    check_no_overlap_in!(face_loop_counts, face_count);
+    check_no_overlap_in!(all_knots_u, all_knots_u_len);
+    check_no_overlap_in!(all_knots_v, all_knots_v_len);
+    check_no_overlap_in!(all_srf_cvs, all_srf_cvs_len);
+    check_no_overlap_in!(loop_is_outer, loop_count);
+    check_no_overlap_in!(loop_edge_counts, loop_count);
+    check_no_overlap_in!(edge_degrees, edge_count);
+    check_no_overlap_in!(edge_cv_counts, edge_count);
+    check_no_overlap_in!(edge_knot_counts, edge_count);
+    check_no_overlap_in!(edge_reversed, edge_count);
+    check_no_overlap_in!(all_edge_knots, all_edge_knots_len);
+    check_no_overlap_in!(all_edge_cvs, all_edge_cvs_len);
+    check_no_overlap_in!(points, points_len);
+    check_no_overlap_in!(direction, 3);
+
     let Some(f_deg_u) = (unsafe { checked_slice(face_deg_u, face_count) }) else {
         return ERR_INVALID;
     };
@@ -1748,66 +1804,6 @@ pub unsafe extern "C" fn narwhal_pure_core_project_points_brep_faces_v1(
     let Some(dir_slice) = (unsafe { checked_slice(direction, 3) }) else {
         return ERR_INVALID;
     };
-
-    if !raw_span_is_valid(out_points.cast_const(), out_points_capacity)
-        || !raw_span_is_valid(out_status.cast_const(), out_status_capacity)
-        || !raw_span_is_valid(out_face_indices.cast_const(), out_face_indices_capacity)
-    {
-        return ERR_INVALID;
-    }
-
-    // Disjointness between outputs and between every output and every input.
-    let out_p_raw = out_points.cast_const();
-    let out_s_raw = out_status.cast_const();
-    let out_f_raw = out_face_indices.cast_const();
-    if ranges_overlap(
-        out_p_raw,
-        out_points_capacity,
-        out_s_raw,
-        out_status_capacity,
-    ) || ranges_overlap(
-        out_p_raw,
-        out_points_capacity,
-        out_f_raw,
-        out_face_indices_capacity,
-    ) || ranges_overlap(
-        out_s_raw,
-        out_status_capacity,
-        out_f_raw,
-        out_face_indices_capacity,
-    ) {
-        return ERR_INVALID;
-    }
-    macro_rules! check_no_overlap_in {
-        ($in_ptr:expr, $in_len:expr) => {
-            if ranges_overlap(out_p_raw, out_points_capacity, $in_ptr, $in_len)
-                || ranges_overlap(out_s_raw, out_status_capacity, $in_ptr, $in_len)
-                || ranges_overlap(out_f_raw, out_face_indices_capacity, $in_ptr, $in_len)
-            {
-                return ERR_INVALID;
-            }
-        };
-    }
-    check_no_overlap_in!(face_deg_u, face_count);
-    check_no_overlap_in!(face_deg_v, face_count);
-    check_no_overlap_in!(face_cv_u, face_count);
-    check_no_overlap_in!(face_cv_v, face_count);
-    check_no_overlap_in!(face_knots_u_counts, face_count);
-    check_no_overlap_in!(face_knots_v_counts, face_count);
-    check_no_overlap_in!(face_loop_counts, face_count);
-    check_no_overlap_in!(all_knots_u, all_knots_u_len);
-    check_no_overlap_in!(all_knots_v, all_knots_v_len);
-    check_no_overlap_in!(all_srf_cvs, all_srf_cvs_len);
-    check_no_overlap_in!(loop_is_outer, loop_count);
-    check_no_overlap_in!(loop_edge_counts, loop_count);
-    check_no_overlap_in!(edge_degrees, edge_count);
-    check_no_overlap_in!(edge_cv_counts, edge_count);
-    check_no_overlap_in!(edge_knot_counts, edge_count);
-    check_no_overlap_in!(edge_reversed, edge_count);
-    check_no_overlap_in!(all_edge_knots, all_edge_knots_len);
-    check_no_overlap_in!(all_edge_cvs, all_edge_cvs_len);
-    check_no_overlap_in!(points, points_len);
-    check_no_overlap_in!(direction, 3);
 
     if out_points_capacity < points_len
         || out_status_capacity < point_count
@@ -1941,38 +1937,31 @@ pub unsafe extern "C" fn narwhal_pure_core_project_points_brep_faces_v1(
 
     match project_points_onto_brep_faces(faces, &pts, dir, tolerance) {
         Ok(hits) => {
-            let Some(out_p) = (unsafe { checked_slice_mut(out_points, points_len) }) else {
-                return ERR_INVALID;
-            };
-            let Some(out_s) = (unsafe { checked_slice_mut(out_status, point_count) }) else {
-                return ERR_INVALID;
-            };
-            let Some(out_f) = (unsafe { checked_slice_mut(out_face_indices, point_count) }) else {
-                return ERR_INVALID;
-            };
             for (i, h) in hits.iter().enumerate() {
                 match *h {
-                    BrepFaceHit::Hit { point, face_index } => {
-                        out_p[3 * i] = point[0];
-                        out_p[3 * i + 1] = point[1];
-                        out_p[3 * i + 2] = point[2];
-                        out_s[i] = TRIM_STATUS_HIT;
-                        out_f[i] = i32::try_from(face_index).unwrap_or(-1);
-                    }
-                    BrepFaceHit::OutsideTrim => {
-                        out_p[3 * i] = 0.0;
-                        out_p[3 * i + 1] = 0.0;
-                        out_p[3 * i + 2] = 0.0;
-                        out_s[i] = TRIM_STATUS_OUTSIDE_TRIM;
-                        out_f[i] = -1;
-                    }
-                    BrepFaceHit::Miss => {
-                        out_p[3 * i] = 0.0;
-                        out_p[3 * i + 1] = 0.0;
-                        out_p[3 * i + 2] = 0.0;
-                        out_s[i] = TRIM_STATUS_MISS;
-                        out_f[i] = -1;
-                    }
+                    BrepFaceHit::Hit { point, face_index } => unsafe {
+                        out_points.add(3 * i).write(point[0]);
+                        out_points.add(3 * i + 1).write(point[1]);
+                        out_points.add(3 * i + 2).write(point[2]);
+                        out_status.add(i).write(TRIM_STATUS_HIT);
+                        out_face_indices
+                            .add(i)
+                            .write(i32::try_from(face_index).unwrap_or(-1));
+                    },
+                    BrepFaceHit::OutsideTrim => unsafe {
+                        out_points.add(3 * i).write(0.0);
+                        out_points.add(3 * i + 1).write(0.0);
+                        out_points.add(3 * i + 2).write(0.0);
+                        out_status.add(i).write(TRIM_STATUS_OUTSIDE_TRIM);
+                        out_face_indices.add(i).write(-1);
+                    },
+                    BrepFaceHit::Miss => unsafe {
+                        out_points.add(3 * i).write(0.0);
+                        out_points.add(3 * i + 1).write(0.0);
+                        out_points.add(3 * i + 2).write(0.0);
+                        out_status.add(i).write(TRIM_STATUS_MISS);
+                        out_face_indices.add(i).write(-1);
+                    },
                 }
             }
             OK
@@ -2050,12 +2039,10 @@ pub unsafe extern "C" fn narwhal_pure_core_project_loose_deviation_v1(
     else {
         return ERR_INVALID;
     };
-    if let Some(out) = unsafe { checked_slice_mut(out_max_dev, 1) } {
-        out[0] = dev;
-        OK
-    } else {
-        ERR_INVALID
+    unsafe {
+        out_max_dev.write(dev);
     }
+    OK
 }
 
 #[cfg(test)]
@@ -2592,6 +2579,301 @@ mod tests {
                     1,
                 ),
                 ERR_SHORT_BUFFER
+            );
+        }
+    }
+
+    #[test]
+    fn ffi_maybe_uninit_outputs_ok_and_error_paths() {
+        use std::mem::MaybeUninit;
+
+        // 1. narwhal_pure_core_project_direction_v1: OK and error paths with uninit output.
+        let normal = [0.0, 0.0, 2.0];
+        let mut out_dir = MaybeUninit::<[f64; 3]>::uninit();
+        unsafe {
+            assert_eq!(
+                narwhal_pure_core_project_direction_v1(
+                    DIR_MODE_CPLANE_Z,
+                    normal.as_ptr(),
+                    0,
+                    std::ptr::null(),
+                    1,
+                    out_dir.as_mut_ptr().cast::<f64>(),
+                ),
+                OK
+            );
+            assert_eq!(out_dir.assume_init(), [0.0, 0.0, 1.0]);
+
+            let mut err_dir = MaybeUninit::<[f64; 3]>::uninit();
+            assert_eq!(
+                narwhal_pure_core_project_direction_v1(
+                    DIR_MODE_VIEW,
+                    normal.as_ptr(),
+                    0,
+                    std::ptr::null(),
+                    1,
+                    err_dir.as_mut_ptr().cast::<f64>(),
+                ),
+                ERR_NO_VIEW_CAMERA
+            );
+        }
+
+        // 2. narwhal_pure_core_project_output_layer_v2: OK and error paths with uninit output.
+        let mode_ok = b"TargetObject";
+        let mode_bad = b"NoSuchLayer";
+        let names = b"Default\0Surfaces";
+        let mut out_layer = MaybeUninit::<i32>::uninit();
+        unsafe {
+            assert_eq!(
+                narwhal_pure_core_project_output_layer_v2(
+                    mode_ok.as_ptr(),
+                    mode_ok.len(),
+                    1,
+                    0,
+                    1,
+                    3,
+                    names.as_ptr(),
+                    names.len(),
+                    out_layer.as_mut_ptr(),
+                ),
+                OK
+            );
+            assert_eq!(out_layer.assume_init(), 3);
+
+            let mut err_layer = MaybeUninit::<i32>::uninit();
+            assert_eq!(
+                narwhal_pure_core_project_output_layer_v2(
+                    mode_bad.as_ptr(),
+                    mode_bad.len(),
+                    1,
+                    0,
+                    0,
+                    0,
+                    names.as_ptr(),
+                    names.len(),
+                    err_layer.as_mut_ptr(),
+                ),
+                ERR_UNKNOWN_LAYER
+            );
+        }
+
+        // 3. narwhal_pure_core_project_points_nurbs_surface_v1: OK and ERR_MISS with uninit outputs.
+        let (ku, kv, cvs) = planar_patch_z(0.0);
+        let dir = [0.0, 0.0, -1.0];
+        let pt_hit = [1.0, 2.0, 5.0];
+        let pt_miss = [100.0, 2.0, 5.0];
+        let mut out_pt = MaybeUninit::<[f64; 3]>::uninit();
+        let mut out_miss = MaybeUninit::<usize>::uninit();
+        unsafe {
+            assert_eq!(
+                narwhal_pure_core_project_points_nurbs_surface_v1(
+                    1,
+                    1,
+                    2,
+                    2,
+                    ku.as_ptr(),
+                    ku.len(),
+                    kv.as_ptr(),
+                    kv.len(),
+                    cvs.as_ptr(),
+                    cvs.len(),
+                    pt_hit.as_ptr(),
+                    1,
+                    dir.as_ptr(),
+                    1e-2,
+                    out_pt.as_mut_ptr().cast::<f64>(),
+                    3,
+                    out_miss.as_mut_ptr(),
+                ),
+                OK
+            );
+            let p = out_pt.assume_init();
+            assert!((p[0] - 1.0).abs() < 1e-6 && (p[1] - 2.0).abs() < 1e-6 && p[2].abs() < 1e-6);
+
+            let mut out_pt_err = MaybeUninit::<[f64; 3]>::uninit();
+            let mut out_miss_err = MaybeUninit::<usize>::uninit();
+            assert_eq!(
+                narwhal_pure_core_project_points_nurbs_surface_v1(
+                    1,
+                    1,
+                    2,
+                    2,
+                    ku.as_ptr(),
+                    ku.len(),
+                    kv.as_ptr(),
+                    kv.len(),
+                    cvs.as_ptr(),
+                    cvs.len(),
+                    pt_miss.as_ptr(),
+                    1,
+                    dir.as_ptr(),
+                    1e-2,
+                    out_pt_err.as_mut_ptr().cast::<f64>(),
+                    3,
+                    out_miss_err.as_mut_ptr(),
+                ),
+                ERR_MISS
+            );
+            assert_eq!(out_miss_err.assume_init(), 0);
+        }
+
+        // 4. narwhal_pure_core_project_points_brep_faces_v1: OK and error paths with uninit outputs.
+        let f_deg_u = [1usize];
+        let f_deg_v = [1usize];
+        let f_cv_u = [2usize];
+        let f_cv_v = [2usize];
+        let f_ku_cnt = [ku.len()];
+        let f_kv_cnt = [kv.len()];
+        let f_lp_cnt = [0usize];
+        let mut out_brep_pts = MaybeUninit::<[f64; 3]>::uninit();
+        let mut out_brep_status = MaybeUninit::<[u8; 1]>::uninit();
+        let mut out_brep_faces = MaybeUninit::<[i32; 1]>::uninit();
+        unsafe {
+            assert_eq!(
+                narwhal_pure_core_project_points_brep_faces_v1(
+                    1,
+                    f_deg_u.as_ptr(),
+                    f_deg_v.as_ptr(),
+                    f_cv_u.as_ptr(),
+                    f_cv_v.as_ptr(),
+                    f_ku_cnt.as_ptr(),
+                    f_kv_cnt.as_ptr(),
+                    f_lp_cnt.as_ptr(),
+                    ku.as_ptr(),
+                    ku.len(),
+                    kv.as_ptr(),
+                    kv.len(),
+                    cvs.as_ptr(),
+                    cvs.len(),
+                    0,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    0,
+                    pt_hit.as_ptr(),
+                    1,
+                    dir.as_ptr(),
+                    1e-2,
+                    out_brep_pts.as_mut_ptr().cast::<f64>(),
+                    3,
+                    out_brep_status.as_mut_ptr().cast::<u8>(),
+                    1,
+                    out_brep_faces.as_mut_ptr().cast::<i32>(),
+                    1,
+                ),
+                OK
+            );
+            assert_eq!(out_brep_status.assume_init(), [TRIM_STATUS_HIT]);
+            assert_eq!(out_brep_faces.assume_init(), [0]);
+            let bp = out_brep_pts.assume_init();
+            assert!((bp[0] - 1.0).abs() < 1e-6 && bp[2].abs() < 1e-6);
+
+            let mut err_pts = MaybeUninit::<[f64; 3]>::uninit();
+            let mut err_st = MaybeUninit::<[u8; 1]>::uninit();
+            let mut err_fi = MaybeUninit::<[i32; 1]>::uninit();
+            assert_eq!(
+                narwhal_pure_core_project_points_brep_faces_v1(
+                    0,
+                    f_deg_u.as_ptr(),
+                    f_deg_v.as_ptr(),
+                    f_cv_u.as_ptr(),
+                    f_cv_v.as_ptr(),
+                    f_ku_cnt.as_ptr(),
+                    f_kv_cnt.as_ptr(),
+                    f_lp_cnt.as_ptr(),
+                    ku.as_ptr(),
+                    ku.len(),
+                    kv.as_ptr(),
+                    kv.len(),
+                    cvs.as_ptr(),
+                    cvs.len(),
+                    0,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    0,
+                    pt_hit.as_ptr(),
+                    1,
+                    dir.as_ptr(),
+                    1e-2,
+                    err_pts.as_mut_ptr().cast::<f64>(),
+                    3,
+                    err_st.as_mut_ptr().cast::<u8>(),
+                    1,
+                    err_fi.as_mut_ptr().cast::<i32>(),
+                    1,
+                ),
+                ERR_INVALID
+            );
+        }
+
+        // 5. narwhal_pure_core_project_loose_deviation_v1: OK and error paths with uninit output.
+        let ck = [0.0, 1.0];
+        let ccvs = [-2.0, 0.0, 0.0, 1.0, 2.0, 0.0, 0.0, 1.0];
+        let mut out_dev = MaybeUninit::<f64>::uninit();
+        unsafe {
+            assert_eq!(
+                narwhal_pure_core_project_loose_deviation_v1(
+                    1,
+                    ck.as_ptr(),
+                    ck.len(),
+                    ccvs.as_ptr(),
+                    ccvs.len(),
+                    1,
+                    1,
+                    2,
+                    2,
+                    ku.as_ptr(),
+                    ku.len(),
+                    kv.as_ptr(),
+                    kv.len(),
+                    cvs.as_ptr(),
+                    cvs.len(),
+                    dir.as_ptr(),
+                    17,
+                    out_dev.as_mut_ptr(),
+                ),
+                OK
+            );
+            assert!(out_dev.assume_init() <= 1e-9);
+
+            let mut err_dev = MaybeUninit::<f64>::uninit();
+            assert_eq!(
+                narwhal_pure_core_project_loose_deviation_v1(
+                    1,
+                    ck.as_ptr(),
+                    ck.len(),
+                    ccvs.as_ptr(),
+                    ccvs.len(),
+                    1,
+                    1,
+                    2,
+                    2,
+                    ku.as_ptr(),
+                    ku.len(),
+                    kv.as_ptr(),
+                    kv.len(),
+                    cvs.as_ptr(),
+                    cvs.len(),
+                    dir.as_ptr(),
+                    1, // invalid sample_count < 2
+                    err_dev.as_mut_ptr(),
+                ),
+                ERR_INVALID
             );
         }
     }
