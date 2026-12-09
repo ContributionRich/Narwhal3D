@@ -3,7 +3,6 @@
 Rust (`native/pure_core/src/extrude_plan.rs`) owns:
 - two-point Direction normalization;
 - SetBasePoint signed projection distance;
-- ToBoundary over-extrusion span planning;
 - SplitAtTangents NURBS knot-split selection.
 
 Python here is strictly ctypes FFI marshalling; there is no Python fallback.
@@ -19,7 +18,6 @@ import sys
 ERR_OK = 0
 ERR_INVALID = -1
 ERR_SHORT_BUFFER = -2
-ERR_BOTH_SIDES = -3
 ERR_DEGENERATE = -4
 
 
@@ -54,10 +52,6 @@ def _binding(path):
         fn_dist.argtypes = [f64_p, f64_p, f64_p, f64_p]
         fn_dist.restype = ctypes.c_int32
 
-        fn_span = lib.narwhal_pure_core_extrude_boundary_span_v1
-        fn_span.argtypes = [f64_p, f64_p, f64_p, ctypes.c_uint32, f64_p]
-        fn_span.restype = ctypes.c_int32
-
         fn_knots = lib.narwhal_pure_core_extrude_split_knots_v1
         fn_knots.argtypes = [
             ctypes.c_size_t,
@@ -76,7 +70,7 @@ def _binding(path):
         ]
         fn_knots.restype = ctypes.c_int32
 
-        return fn_dir, fn_dist, fn_span, fn_knots
+        return fn_dir, fn_dist, fn_knots
     except (OSError, AttributeError) as error:
         raise RuntimeError(
             "Required Rust extrude planner unavailable; not replayed"
@@ -89,14 +83,6 @@ def _fns():
 
 def _vec3(values):
     return (ctypes.c_double * 3)(float(values[0]), float(values[1]), float(values[2]))
-
-
-def _bounds6(bbox):
-    lo, hi = bbox
-    return (ctypes.c_double * 6)(
-        float(lo[0]), float(lo[1]), float(lo[2]),
-        float(hi[0]), float(hi[1]), float(hi[2]),
-    )
 
 
 def direction_from_points(base, second):
@@ -126,22 +112,6 @@ def signed_distance_from_base(base, point, direction):
     return float(out.value)
 
 
-def boundary_over_extrude_span(source_bbox, boundary_bbox, direction, both=False):
-    """Plan over-extrusion span `(sign, signed_over_distance, bnd_min_t, bnd_max_t)`."""
-    src = _bounds6(source_bbox)
-    bnd = _bounds6(boundary_bbox)
-    d = _vec3(direction)
-    out = (ctypes.c_double * 4)()
-    rc = _fns()[2](src, bnd, d, 1 if both else 0, out)
-    if rc == ERR_BOTH_SIDES:
-        raise ValueError("ToBoundary cannot be combined with BothSides")
-    if rc == ERR_DEGENERATE:
-        raise ValueError("the boundary lies in the source plane or has zero span")
-    if rc != ERR_OK:
-        raise ValueError(f"invalid boundary extrusion span input ({rc})")
-    return (float(out[0]), float(out[1]), float(out[2]), float(out[3]))
-
-
 def select_tangent_split_knots(
     degree,
     t0,
@@ -167,7 +137,7 @@ def select_tangent_split_knots(
     out_len = ctypes.c_size_t(0)
     cap = n
     out_arr = (ctypes.c_double * cap)()
-    fn = _fns()[3]
+    fn = _fns()[2]
     rc = fn(
         int(degree),
         float(t0),

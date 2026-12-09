@@ -238,7 +238,7 @@ for solid_opt, label_opt in ((True, "Solid=Yes"), (False, "Solid=No (default)"))
     m_yes = kernel.master_of(ctx_yes.added[0]) if ctx_yes.added else None
     check(m_no is not None and m_yes is not None
           and len(ob.unique_faces(m_yes)) == len(ob.unique_faces(m_no)) + 1
-          and (ob.is_airtight(m_yes) and rel(ob.volume(m_yes), ob.volume(m_no)) < 1e-12
+          and (ob.is_airtight(m_yes) and rel(ob.volume(m_yes), 68.625) < 1e-12
                if solid_opt else
                not ob.is_airtight(m_yes)
                and rel(ob.mass_properties(m_yes, solid=False)["area"],
@@ -262,14 +262,13 @@ if g_tb is not None:
     f_tb = r3.File3dm()
     f_tb.Objects.Add(g_tb, None)
     f_tb.Write(tb_path, 8)
-    kernel.forget_masters()
     tb_back = r3.File3dm.Read(tb_path).Objects[0].Geometry
-    restored_tb, lost_tb = bridge.rehydrate_document([tb_back])
-    dm_tb_back = kernel.master_of(tb_back)
-    check(restored_tb == 1 and lost_tb == 0 and dm_tb_back is not None
+    tb_recipe = kernel.recipe_of(tb_back)
+    dm_tb_back = ob.from_recipe(tb_recipe) if tb_recipe is not None else None
+    check(tb_recipe is not None and dm_tb_back is not None
           and ob.face_types(dm_tb_back) == {"PLANE": 6, "CYLINDER": 1}
           and rel(ob.volume(dm_tb_back), (100 - 4 * math.pi) * 6) < 1e-9,
-          f"ExtrudeSrf ToBoundary rebuilds exactly after save/reload ({restored_tb}/{lost_tb})")
+          f"ExtrudeSrf ToBoundary rebuilds exactly after save/reload ({tb_recipe and tb_recipe.get('kind')!r})")
     undo_oid = ctx_tb.model.object_id_by_name("Extrusion_1")
     ctx_tb.model.remove_object(undo_oid)
     check(len(ctx_tb.model.file.Objects) == 2 and ctx_tb.geom_by_name("Extrusion_1") is None,

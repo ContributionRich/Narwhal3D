@@ -269,7 +269,7 @@ fn push_nurbs(replay: &Replay, profile: &Map<String, Value>) -> Result<(), Refus
     // 1 splits G1 kinks; 2 also splits tangent-continuous interior span joints (OURS).
     let kinks = match profile.get("extrusion_kinks") {
         None => 0,
-        Some(v) if v.is_i64() && matches!(v.as_i64(), Some(0 | 1 | 2)) => {
+        Some(v) if v.is_i64() && matches!(v.as_i64(), Some(0..=2)) => {
             v.as_i64().unwrap_or(0) as u32
         }
         Some(other) => {

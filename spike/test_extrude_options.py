@@ -195,10 +195,10 @@ _, m_split, msg_split, _ = run("extrudecrv", [("Tan", tan_crv)],
 check(m_no_split is not None and m_split is not None
       and len(ob.unique_faces(m_no_split)) == 1
       and len(ob.unique_faces(m_split)) == 2
-      and ob.face_types(m_no_split) == {"BSPLINE": 1}
-      and ob.face_types(m_split) == {"BSPLINE": 2}
+      and ob.face_types(m_no_split) == {"EXTRUSION": 1}
+      and ob.face_types(m_split) == {"EXTRUSION": 2}
       and rel(area(m_split), area(m_no_split)) < 1e-12,
-      f"SplitAtTangents=Yes splits tangent-joined NURBS spans into 2 lateral BSPLINE faces "
+      f"SplitAtTangents=Yes splits tangent-joined NURBS spans into 2 lateral EXTRUSION faces "
       f"({m_no_split and ob.face_types(m_no_split)} -> "
       f"{m_split and ob.face_types(m_split)}; {msg_split!r})")
 

@@ -3,7 +3,6 @@
 //! Pure deterministic planning for ExtrudeCrv and ExtrudeSrf options:
 //! - two-point Direction normalization;
 //! - SetBasePoint signed projection distance;
-//! - ToBoundary over-extrusion span calculation;
 //! - SplitAtTangents NURBS knot-split selection.
 //!
 //! No document geometry is owned here; all FFI slices are validated before
@@ -15,21 +14,11 @@ use std::mem::MaybeUninit;
 const EXTRUDE_PLAN_ABI_VERSION: u32 = 1;
 const MAX_KNOTS: usize = 65_536;
 const DIR_EPS: f64 = 1e-12;
-const BOUNDARY_EPS: f64 = 1e-9;
 
 pub const ERR_OK: i32 = 0;
 pub const ERR_INVALID: i32 = -1;
 pub const ERR_SHORT_BUFFER: i32 = -2;
-pub const ERR_BOTH_SIDES: i32 = -3;
 pub const ERR_DEGENERATE: i32 = -4;
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct BoundarySpan {
-    pub sign: f64,
-    pub signed_over_distance: f64,
-    pub boundary_min_t: f64,
-    pub boundary_max_t: f64,
-}
 
 fn vec3_finite(v: [f64; 3]) -> bool {
     v[0].is_finite() && v[1].is_finite() && v[2].is_finite()
@@ -78,96 +67,6 @@ pub fn signed_distance_from_base(
         return Err(ERR_INVALID);
     }
     Ok(dist)
-}
-
-fn valid_bounds(min: [f64; 3], max: [f64; 3]) -> bool {
-    vec3_finite(min) && vec3_finite(max) && min[0] <= max[0] && min[1] <= max[1] && min[2] <= max[2]
-}
-
-fn project_box_interval(min: [f64; 3], max: [f64; 3], unit_dir: [f64; 3]) -> (f64, f64) {
-    let mut lo = f64::INFINITY;
-    let mut hi = f64::NEG_INFINITY;
-    for &x in &[min[0], max[0]] {
-        for &y in &[min[1], max[1]] {
-            for &z in &[min[2], max[2]] {
-                let t = x * unit_dir[0] + y * unit_dir[1] + z * unit_dir[2];
-                if t < lo {
-                    lo = t;
-                }
-                if t > hi {
-                    hi = t;
-                }
-            }
-        }
-    }
-    (lo, hi)
-}
-
-fn box_diag(min: [f64; 3], max: [f64; 3]) -> f64 {
-    let dx = max[0] - min[0];
-    let dy = max[1] - min[1];
-    let dz = max[2] - min[2];
-    (dx * dx + dy * dy + dz * dz).sqrt()
-}
-
-/// Plan the signed over-extrusion distance needed to strictly cross `boundary`
-/// from `source` along `direction` so exact OCCT boolean splitting trims to the
-/// boundary cleanly.
-///
-/// OURS: `ToBoundary` refuses `BothSides=Yes` explicitly (`ERR_BOTH_SIDES`)
-/// because a single boundary limits only one side of the extrusion.
-pub fn boundary_over_extrude_span(
-    source_min: [f64; 3],
-    source_max: [f64; 3],
-    boundary_min: [f64; 3],
-    boundary_max: [f64; 3],
-    direction: [f64; 3],
-    both: bool,
-) -> Result<BoundarySpan, i32> {
-    if both {
-        return Err(ERR_BOTH_SIDES);
-    }
-    if !valid_bounds(source_min, source_max) || !valid_bounds(boundary_min, boundary_max) {
-        return Err(ERR_INVALID);
-    }
-    let unit = normalize3(direction)?;
-    let (src_lo, src_hi) = project_box_interval(source_min, source_max, unit);
-    let (bnd_lo, bnd_hi) = project_box_interval(boundary_min, boundary_max, unit);
-
-    let pos_reach = bnd_hi - src_lo;
-    let neg_reach = src_hi - bnd_lo;
-
-    let (sign, reach) = if bnd_hi > src_lo + BOUNDARY_EPS && bnd_lo >= src_lo - BOUNDARY_EPS {
-        (1.0, pos_reach)
-    } else if bnd_lo < src_hi - BOUNDARY_EPS && bnd_hi <= src_hi + BOUNDARY_EPS {
-        (-1.0, neg_reach)
-    } else {
-        let src_mid = 0.5 * (src_lo + src_hi);
-        let bnd_mid = 0.5 * (bnd_lo + bnd_hi);
-        if bnd_mid >= src_mid {
-            (1.0, pos_reach)
-        } else {
-            (-1.0, neg_reach)
-        }
-    };
-
-    if !reach.is_finite() || reach <= BOUNDARY_EPS {
-        return Err(ERR_DEGENERATE);
-    }
-
-    let diag = box_diag(source_min, source_max).max(box_diag(boundary_min, boundary_max));
-    let margin = 1.0_f64.max(0.25 * reach.max(diag));
-    let signed_over_distance = sign * (reach + margin);
-    if !signed_over_distance.is_finite() {
-        return Err(ERR_INVALID);
-    }
-
-    Ok(BoundarySpan {
-        sign,
-        signed_over_distance,
-        boundary_min_t: bnd_lo,
-        boundary_max_t: bnd_hi,
-    })
 }
 
 /// Select interior knot parameters at which to split a NURBS profile curve.
@@ -341,58 +240,6 @@ pub unsafe extern "C" fn narwhal_pure_core_extrude_signed_distance_v1(
     }
 }
 
-/// Compute over-extrusion span from `src_bounds` (6 f64: min xyz, max xyz) to
-/// `bnd_bounds` (6 f64) along `direction` (3 f64). Writes 4 f64 values into
-/// `out_span`: `[sign, signed_over_distance, bnd_min_t, bnd_max_t]`.
-///
-/// # Safety
-/// Input spans must be initialized; `out_span` must point to 4 writable `f64`
-/// values not overlapping inputs.
-#[cfg_attr(feature = "c-abi", no_mangle)]
-pub unsafe extern "C" fn narwhal_pure_core_extrude_boundary_span_v1(
-    src_bounds: *const f64,
-    bnd_bounds: *const f64,
-    direction: *const f64,
-    both: u32,
-    out_span: *mut f64,
-) -> i32 {
-    if spans_overlap(src_bounds, 6, out_span, 4)
-        || spans_overlap(bnd_bounds, 6, out_span, 4)
-        || spans_overlap(direction, 3, out_span, 4)
-    {
-        return ERR_INVALID;
-    }
-    let Some(src) = (unsafe { crate::checked_slice(src_bounds, 6) }) else {
-        return ERR_INVALID;
-    };
-    let Some(bnd) = (unsafe { crate::checked_slice(bnd_bounds, 6) }) else {
-        return ERR_INVALID;
-    };
-    let Some(dir) = (unsafe { crate::checked_slice(direction, 3) }) else {
-        return ERR_INVALID;
-    };
-    let Some(out) = (unsafe { checked_uninit_slice_mut(out_span, 4) }) else {
-        return ERR_INVALID;
-    };
-    match boundary_over_extrude_span(
-        [src[0], src[1], src[2]],
-        [src[3], src[4], src[5]],
-        [bnd[0], bnd[1], bnd[2]],
-        [bnd[3], bnd[4], bnd[5]],
-        [dir[0], dir[1], dir[2]],
-        both != 0,
-    ) {
-        Ok(span) => {
-            out[0].write(span.sign);
-            out[1].write(span.signed_over_distance);
-            out[2].write(span.boundary_min_t);
-            out[3].write(span.boundary_max_t);
-            ERR_OK
-        }
-        Err(code) => code,
-    }
-}
-
 /// Select interior knot split parameters for NURBS extrusion profiles.
 ///
 /// Supports two-pass sizing: if `out_cap < required`, writes `required` to
@@ -523,47 +370,6 @@ mod tests {
         assert_eq!(
             signed_distance_from_base([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]),
             Err(ERR_DEGENERATE)
-        );
-    }
-
-    #[test]
-    fn boundary_span_plans_positive_negative_and_refuses_both_sides() {
-        let pos = boundary_over_extrude_span(
-            [-3.0, -3.0, 0.0],
-            [3.0, 3.0, 0.0],
-            [-10.0, -10.0, 5.0],
-            [10.0, 10.0, 7.0],
-            [0.0, 0.0, 1.0],
-            false,
-        )
-        .unwrap();
-        assert_eq!(pos.sign, 1.0);
-        assert!(pos.signed_over_distance > 7.0);
-        assert!((pos.boundary_min_t - 5.0).abs() < 1e-12);
-        assert!((pos.boundary_max_t - 7.0).abs() < 1e-12);
-
-        let neg = boundary_over_extrude_span(
-            [-3.0, -3.0, 0.0],
-            [3.0, 3.0, 0.0],
-            [-10.0, -10.0, -6.0],
-            [10.0, 10.0, -4.0],
-            [0.0, 0.0, 1.0],
-            false,
-        )
-        .unwrap();
-        assert_eq!(neg.sign, -1.0);
-        assert!(neg.signed_over_distance < -6.0);
-
-        assert_eq!(
-            boundary_over_extrude_span(
-                [0.0, 0.0, 0.0],
-                [1.0, 1.0, 0.0],
-                [0.0, 0.0, 5.0],
-                [1.0, 1.0, 5.0],
-                [0.0, 0.0, 1.0],
-                true,
-            ),
-            Err(ERR_BOTH_SIDES)
         );
     }
 

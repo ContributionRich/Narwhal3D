@@ -76,26 +76,6 @@ check(abs(dist_bp - 5.0) < 1e-12, f"signed_distance_from_base measures +5 from z
 dist_neg = native_extrude_plan.signed_distance_from_base((0, 0, 2), (0, 0, -1), (0, 0, 1))
 check(abs(dist_neg + 3.0) < 1e-12, f"signed_distance_from_base preserves negative sign ({dist_neg})")
 
-sign_p, over_p, b_lo, b_hi = native_extrude_plan.boundary_over_extrude_span(
-    ((-3, -3, 0), (3, 3, 0)), ((-10, -10, 5), (10, 10, 7)), (0, 0, 1), both=False
-)
-check(
-    sign_p == 1.0 and over_p > 7.0 and abs(b_lo - 5.0) < 1e-12 and abs(b_hi - 7.0) < 1e-12,
-    f"boundary_over_extrude_span plans positive overshoot ({sign_p}, {over_p})",
-)
-sign_n, over_n, _, _ = native_extrude_plan.boundary_over_extrude_span(
-    ((-3, -3, 0), (3, 3, 0)), ((-10, -10, -6), (10, 10, -4)), (0, 0, 1), both=False
-)
-check(sign_n == -1.0 and over_n < -6.0, f"boundary_over_extrude_span plans negative overshoot ({over_n})")
-try:
-    native_extrude_plan.boundary_over_extrude_span(
-        ((0, 0, 0), (1, 1, 0)), ((0, 0, 5), (1, 1, 5)), (0, 0, 1), both=True
-    )
-    both_refused = False
-except ValueError as exc:
-    both_refused = "BothSides" in str(exc)
-check(both_refused, "boundary_over_extrude_span refuses BothSides=True")
-
 knots = [0.25, 0.5, 0.75]
 mults = [1, 2, 3]
 left_t = [(1, 0, 0), (1, 0, 0), (1, 0, 0)]

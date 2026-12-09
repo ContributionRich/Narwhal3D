@@ -3122,8 +3122,6 @@ def extrude_curve(curve, distance, direction=None, both=False, solid=True, draft
     recipe = {"kind": "extrusion",
               "profile": _version_extrusion_profiles(profile, version=kink_ver),
               "dir": vec, "both": bool(both), "solid": bool(solid)}
-    if split_at_tangents:
-        recipe["split_at_tangents"] = True
     if draft_deg not in (None, 0, 0.0):
         recipe.update(draft=float(draft_deg), corners=str(corners), flip=bool(flip))
     try:
