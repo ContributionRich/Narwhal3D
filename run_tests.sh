@@ -678,6 +678,7 @@ PURE_SUITES=(
     spike/test_gumball_align_object.py
     spike/test_loft_closed_point.py
     spike/test_units_custom_and_layer_state_import.py
+    spike/test_sweep_options.py
     spike/test_measure.py
     spike/test_bounding_box_command.py
     spike/test_edge_length.py

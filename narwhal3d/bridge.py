@@ -6881,6 +6881,27 @@ def sweep1_freeform_from_sources(rail, sections, *, source_ids, resolve_sources,
         raise
 
 
+def refit_rail_curve(rail, tolerance):
+    """Refit a sweep rail curve to a cubic NURBS curve within ``tolerance``.
+
+    Python owns only host rhino3dm glue (measuring arc length and invoking
+    ``rebuild.rebuild_curve``). Initial point budget, convergence checks,
+    doubling progression, and cap refusal live in Rust (``native_sweep_options``).
+    """
+    from . import arclength, native_sweep_options, rebuild
+
+    tol = float(tolerance)
+    rail_len = float(arclength.length_of(rail))
+    pts = native_sweep_options.refit_initial_point_count(rail_len, tol)
+    while True:
+        fitted, report = rebuild.rebuild_curve(rail, pts, degree=3)
+        dev = float(report.get("deviation", math.inf))
+        next_pts = native_sweep_options.refit_step(pts, dev, tol)
+        if next_pts == 0:
+            return fitted
+        pts = next_pts
+
+
 def record_exact_recipe(geom, tolerance=1e-6):
     """give an EXACT rhino3dm surface/polysurface (a Loose or Smooth loft, a Sweep2) a
     recipe that rebuilds it BIT-FOR-BIT -- its own faces (`brep_data`, kind ``brep_data``)
