@@ -2590,7 +2590,7 @@
    }
   },
   {
-   "name": "planar_face_unknown_shrink",
+   "name": "planar_face_unknown_trim",
    "kind": "planar_face",
    "recipe": {
     "kind": "planar_face",
@@ -2628,7 +2628,8 @@
       }
      ]
     ],
-    "shrink": true
+    "shrink": true,
+    "trim": true
    }
   },
   {
