@@ -161,6 +161,26 @@ class Base(unittest.TestCase):
 
 
 class Shadow(Base):
+    def test_textured_material_save_is_compared_for_its_own_path(self):
+        """A material texture is archived with a path relative to the saved file's folder.
+        The job writes its native copy in a scratch folder, so it must write it FOR the
+        save's path, or the compare reports every textured material (MEASURED on a real
+        save: 538 RenderMaterial archives)."""
+        model = self.model(exact=False)
+        os.makedirs(self.path("textures"))
+        with open(self.path("textures/tex.png"), "wb") as stream:
+            stream.write(b"\x89PNG fixture")
+        material = r3.Material()
+        material.Name = "Textured"
+        texture = r3.Texture()
+        texture.FileName = self.path("textures/tex.png")
+        material.SetBitmapTexture(texture)
+        model.file.Materials.Add(material)
+        os.makedirs(self.path("a/b"))
+        self.assertTrue(model.save(self.path("a/b/textured.3dm")))
+        self.assertTrue(ndm.shadow_wait(120))
+        self.assertEqual(self.outcomes(), [("shadow", "matched")])
+
     def test_matching_saves_are_compared_out_of_process(self):
         model = self.model()
         self.assertTrue(model.save(self.path("first.3dm")))         # never-saved: stamps revision

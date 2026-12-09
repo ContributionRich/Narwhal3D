@@ -855,6 +855,36 @@ class Parity(unittest.TestCase):
         self.assertIn(str(light_id).encode(), records)
         self.assertIn("LightNote".encode(), records)
 
+    def test_file_references_are_written_for_the_save_path(self):
+        """A material texture is a file reference, archived with a path relative to the
+        archive's own folder (ON_FileReference::Write). A save copied to a scratch folder and
+        written natively there must be written FOR the save's path, or every textured
+        material differs from the save (MEASURED on a real document: 538 RenderMaterial
+        archives). Synthetic: a texture two folders above the save."""
+        root = Path(self.path("refs"))
+        (root / "a" / "b").mkdir(parents=True)
+        (root / "scratch").mkdir()
+        (root / "tex.png").write_bytes(b"\x89PNG fixture")
+        live = r3.File3dm()
+        material = r3.Material()
+        material.Name = "Textured"
+        texture = r3.Texture()
+        texture.FileName = str(root / "tex.png")
+        material.SetBitmapTexture(texture)
+        live.Materials.Add(material)
+        live.Objects.AddPoint(r3.Point3d(0, 0, 0))
+        saved = root / "a" / "b" / "doc.3dm"
+        self.assertTrue(live.Write(str(saved), 8))
+        copy = root / "scratch" / "rhino3dm.3dm"
+        copy.write_bytes(saved.read_bytes())
+        mirror = self.built(r3.File3dm.Read(str(copy)))
+        native = root / "scratch" / "native.3dm"
+        M.write(mirror, str(native), str(saved))
+        self.assertEqual(M.records(M.read(str(native))), M.records(M.read(str(copy))))
+        M.write(mirror, str(native))                  # written for the scratch folder
+        self.assertNotEqual(M.records(M.read(str(native))), M.records(M.read(str(copy))),
+                            "the fixture no longer exposes archive-relative file references")
+
     def test_index_gaps_are_carried_exactly(self):
         """Deleting a table entry leaves an index gap (the manifest slot stays, MEASURED in
         ON_ComponentManifestTableIndex::RemoveItem). The mirror reproduces each gap, so every
