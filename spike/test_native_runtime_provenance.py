@@ -168,6 +168,13 @@ def main():
             "  wm_draw_callbacks(win);\n  wmWindowViewport(win);\n",
             "  wmWindowViewport_ex(win, 0.0f);\n\n  wm_draw_callbacks(win);\n  wmWindowViewport(win);\n"
             "\n  /* Blend in floating regions (menus). */\n")
+        # ...and on the composition's region blit, for region draw lists.
+        self.overlay_originals[draw] += (
+            "  /* Blit non-overlapping area regions. */\n  ED_screen_areas_iter (win, screen, area) {\n"
+            "    for (ARegion &region : area->regionbase) {\n      if (!region.runtime->visible) {\n"
+            "        continue;\n      }\n\n      if (region.overlap == false) {\n"
+            "        /* Blit from off-screen buffer. */\n        wm_draw_region_blit(&region, view);\n"
+            "      }\n    }\n  }\n")
         for relative, text in self.overlay_originals.items():
             write(self.native_source / relative, text)
         # Existing shell/packaging fixtures exercise the real Rust patch tool.

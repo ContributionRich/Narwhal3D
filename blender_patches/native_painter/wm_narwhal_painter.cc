@@ -13,25 +13,33 @@
 #include <vector>
 
 #include "BKE_global.hh"
+#include "BKE_image.hh"
+#include "BKE_lib_id.hh"
 #include "BKE_main.hh"
+#include "BKE_screen.hh"
 #include "BLF_api.hh"
 #include "BLI_string_utf8.h"
 #include "BLI_threads.h"
+#include "DNA_ID_enums.h"
+#include "DNA_image_types.h"
+#include "DNA_screen_types.h"
 #include "DNA_windowmanager_types.h"
 #include "GPU_batch.hh"
 #include "GPU_matrix.hh"
 #include "GPU_shader.hh"
 #include "GPU_shader_builtin.hh"
 #include "GPU_state.hh"
+#include "GPU_texture.hh"
 #include "GPU_vertex_buffer.hh"
 #include "GPU_vertex_format.hh"
 #include "WM_api.hh"
 #include "WM_narwhal_painter.hh"
+#include "intern/gpu_shader_create_info.hh"
 
 namespace blender {
 namespace {
 
-constexpr uint32_t VERSION = 1;
+constexpr uint32_t VERSION = 2;
 constexpr size_t HEADER_BYTES = 32;
 constexpr size_t RECORD_BYTES = 48;
 constexpr size_t MAX_RECORDS = 65536;
@@ -39,7 +47,19 @@ constexpr size_t MAX_ARENA_BYTES = 8 * 1024 * 1024;
 constexpr size_t MAX_TEXT_BYTES = 4096;
 constexpr int MAX_CLIP_DEPTH = 16;
 constexpr uint32_t MAX_FONT_ID = 63;
-enum : uint32_t { OP_CLIP_PUSH = 1, OP_CLIP_POP, OP_RECT, OP_TRIS, OP_LINES, OP_TEXT };
+constexpr uint32_t MAX_IMAGE_ID = 65535;
+constexpr size_t MAX_REGION_LAYERS = 64;
+enum : uint32_t {
+  OP_CLIP_PUSH = 1,
+  OP_CLIP_POP,
+  OP_RECT,
+  OP_TRIS,
+  OP_LINES,
+  OP_TEXT,
+  OP_IMAGE,
+  OP_BLEND
+};
+enum : uint32_t { IMAGE_TONE = 1, IMAGE_DARK = 2, IMAGE_UNAVAILABLE = 4 };
 
 struct Record {
   uint32_t op, font, offset, count;
@@ -53,7 +73,25 @@ struct Layer {
   std::vector<uint8_t> bytes;
 };
 
+/* A list authored in one region's local pixel space (ABI 2). Painted with that region's
+ * own viewport and projection, clipped to it, from the window composition's blit of that
+ * very region (so only while it is part of the screen and visible), at the authored size. */
+struct RegionLayer : Layer {
+  uintptr_t region_key = 0;
+  uint32_t slot = 0;
+  int regiontype = -1; /* A reused address of another kind of region never matches. */
+};
+
+/* Images are registered by datablock address and session uid; a quad whose image is no
+ * longer the same live datablock is skipped, never drawn from a dangling pointer. */
+struct ImageEntry {
+  uintptr_t key = 0;
+  uint32_t session_uid = 0;
+};
+
 std::array<Layer, WM_NARWHAL_PAINTER_LAYERS> layers;
+std::vector<RegionLayer> region_layers;
+std::vector<ImageEntry> images; /* Index + 1 is the image id. */
 WMNarwhalPainterStats stats = {};
 bool painting = false;
 
@@ -101,6 +139,19 @@ int check_list(const uint8_t *bytes, size_t len)
         break;
       case OP_RECT:
         break;
+      case OP_IMAGE:
+        if (r.count == 0 || r.count > MAX_IMAGE_ID ||
+            (r.font & ~uint32_t(IMAGE_TONE | IMAGE_DARK | IMAGE_UNAVAILABLE)) != 0 ||
+            (r.font != 0 && (r.font & IMAGE_TONE) == 0))
+        {
+          return WM_NARWHAL_PAINTER_MALFORMED;
+        }
+        break;
+      case OP_BLEND:
+        if (r.font > 1) {
+          return WM_NARWHAL_PAINTER_MALFORMED;
+        }
+        break;
       case OP_TRIS:
       case OP_LINES:
         if (r.count == 0 || r.count % (r.op == OP_TRIS ? 3 : 2) != 0 || r.count > arena / 8) {
@@ -138,8 +189,17 @@ wmWindow *live_window(uintptr_t key)
   return nullptr;
 }
 
+/* Where a list paints: the whole window, or one region's rectangle in window pixels. */
+struct Target {
+  int x = 0, y = 0, w = 0, h = 0;
+  const ARegion *region = nullptr;
+};
+
 /* Same state contract as the window overlay pass: pixel-space ortho, no scissor,
- * alpha blending; everything is restored on exit, the framebuffer is never rebound. */
+ * alpha blending; everything is restored on exit, the framebuffer is never rebound.
+ * A region target gets exactly the viewport and projection its own draw pass uses
+ * (`wmOrtho2_region_pixelspace`), offset to the region's place in the window, plus a
+ * scissor to its rectangle: what the region's offscreen buffer bounded before. */
 class PainterGPUState {
   GPUBlend blend_ = GPU_blend_get();
   GPUDepthTest depth_ = GPU_depth_test_get();
@@ -150,7 +210,7 @@ class PainterGPUState {
   int viewport_[4], scissor_[4];
 
  public:
-  explicit PainterGPUState(wmWindow *win)
+  PainterGPUState(wmWindow *win, const Target &target)
   {
     GPU_viewport_size_get_i(viewport_);
     GPU_scissor_get(scissor_);
@@ -158,6 +218,13 @@ class PainterGPUState {
     GPU_matrix_push_projection();
     wmWindowViewport_ex(win, 0.0f);
     GPU_scissor_test(false);
+    if (target.region != nullptr) {
+      GPU_viewport(target.x, target.y, target.w, target.h);
+      wmOrtho2_region_pixelspace(target.region);
+      GPU_matrix_identity_set();
+      GPU_scissor_test(true);
+      GPU_scissor(target.x, target.y, target.w, target.h);
+    }
     GPU_shader_unbind();
     GPU_blend(GPU_BLEND_ALPHA);
     GPU_depth_test(GPU_DEPTH_NONE);
@@ -203,41 +270,154 @@ void draw_flat(gpu::Shader *shader, GPUPrimType prim, const float *xy, uint coun
   GPU_batch_discard(batch);
 }
 
-void paint(wmWindow *win, const std::vector<uint8_t> &list)
+/* The application's icon tone shader, built from exactly the create-info the host
+ * language declares (same names, slots, types and GLSL) and compiled through the same
+ * entry point, so it is the same program. */
+const char *const TONE_VERTEX =
+    "void main(){uv=texCoord;gl_Position=ModelViewProjectionMatrix*vec4(pos,0.0,1.0);}";
+const char *const TONE_FRAGMENT = R"GLSL(void main(){
+          vec4 c=texture(image,uv);
+          if(darkTheme) c.rgb=clamp((c.rgb*1.08-0.5)*1.08+0.5,0.0,1.0);
+          else if(unavailable) c.rgb=vec3(dot(c.rgb,vec3(0.2126,0.7152,0.0722)));
+          if(srgbTarget){
+            vec3 rgb=max(c.rgb,vec3(0));
+            c.rgb=mix(rgb/12.92,pow((rgb+0.055)/1.055,vec3(2.4)),step(vec3(0.04045),rgb));
+          }
+          color=vec4(c.rgb,c.a*(unavailable?0.35:1.0));
+        })GLSL";
+
+gpu::Shader *tone_shader()
+{
+  using namespace gpu::shader;
+  static gpu::Shader *shader = nullptr;
+  if (shader == nullptr) {
+    static StageInterfaceInfo iface("narwhal_disabled_icon", "");
+    iface.smooth(Type::float2_t, "uv");
+    static ShaderCreateInfo info("pyGPU_Shader");
+    info.push_constant(Type::float4x4_t, "ModelViewProjectionMatrix");
+    info.sampler(0, ImageType::Float2D, "image");
+    info.push_constant(Type::bool_t, "darkTheme");
+    info.push_constant(Type::bool_t, "unavailable");
+    info.push_constant(Type::bool_t, "srgbTarget");
+    info.vertex_in(0, Type::float2_t, "pos");
+    info.vertex_in(1, Type::float2_t, "texCoord");
+    info.vertex_out(iface);
+    info.fragment_out(0, Type::float4_t, "color");
+    info.vertex_source("draw_colormanagement_lib.glsl");
+    info.vertex_source_generated = TONE_VERTEX;
+    info.fragment_source("draw_colormanagement_lib.glsl");
+    info.fragment_source_generated = TONE_FRAGMENT;
+    shader = GPU_shader_create_from_info_python(reinterpret_cast<const GPUShaderCreateInfo *>(&info));
+  }
+  return shader;
+}
+
+void uniform_bool(gpu::Shader *shader, const char *name, bool value)
+{
+  const int location = GPU_shader_get_uniform(shader, name);
+  const int v = value ? 1 : 0;
+  GPU_shader_uniform_int_ex(shader, location, 1, 1, &v);
+}
+
+Image *live_image(uint32_t id)
+{
+  if (id == 0 || id > images.size() || G_MAIN == nullptr) {
+    return nullptr;
+  }
+  const ImageEntry &entry = images[id - 1];
+  ID *found = BKE_libblock_find_session_uid(G_MAIN, ID_IM, entry.session_uid);
+  return reinterpret_cast<uintptr_t>(found) == entry.key ? reinterpret_cast<Image *>(found) : nullptr;
+}
+
+/* Mirrors: shader.bind(); shader.uniform_sampler("image", gpu.texture.from_image(img));
+ * batch_for_shader(shader, "TRI_FAN", {"pos": quad, "texCoord": uv}).draw(shader). */
+void draw_image(const Record &r)
+{
+  Image *image = live_image(r.count);
+  gpu::Shader *shader = (r.font & IMAGE_TONE) ? tone_shader() :
+                                                GPU_shader_get_builtin_shader(GPU_SHADER_3D_IMAGE);
+  if (image == nullptr || shader == nullptr) {
+    stats.missing_images++;
+    return;
+  }
+  ImageUser iuser;
+  BKE_imageuser_default(&iuser);
+  gpu::Texture *texture = BKE_image_get_gpu_texture(image, &iuser);
+  if (texture == nullptr) {
+    stats.missing_images++;
+    return;
+  }
+  static GPUVertFormat format = {0};
+  static uint pos = 0, uv = 0;
+  if (format.attr_len == 0) {
+    pos = GPU_vertformat_attr_add_legacy(&format, "pos", GPU_COMP_F32, 2, GPU_FETCH_FLOAT);
+    uv = GPU_vertformat_attr_add_legacy(&format, "texCoord", GPU_COMP_F32, 2, GPU_FETCH_FLOAT);
+  }
+  const float x0 = r.f[0], y0 = r.f[1], x1 = r.f[2], y1 = r.f[3];
+  const float u0 = r.f[4], v0 = r.f[5], u1 = r.f[6], v1 = r.f[7];
+  const float quad[8] = {x0, y0, x1, y0, x1, y1, x0, y1};
+  const float coords[8] = {u0, v0, u1, v0, u1, v1, u0, v1};
+  gpu::VertBuf *vbo = GPU_vertbuf_create_with_format(format);
+  GPU_vertbuf_data_alloc(*vbo, 4);
+  GPU_vertbuf_attr_fill(vbo, pos, quad);
+  GPU_vertbuf_attr_fill(vbo, uv, coords);
+  gpu::Batch *batch = GPU_batch_create_ex(GPU_PRIM_TRI_FAN, vbo, nullptr, GPU_BATCH_OWNS_VBO);
+  GPU_shader_bind(shader);
+  if (r.font & IMAGE_TONE) {
+    uniform_bool(shader, "darkTheme", (r.font & IMAGE_DARK) != 0);
+    uniform_bool(shader, "unavailable", (r.font & IMAGE_UNAVAILABLE) != 0);
+  }
+  const int slot = GPU_shader_get_sampler_binding(shader, "image");
+  GPU_texture_bind(texture, slot);
+  GPU_shader_uniform_1i(shader, "image", slot);
+  GPU_batch_set_shader(batch, shader);
+  GPU_batch_draw(batch);
+  GPU_batch_discard(batch);
+}
+
+void paint(wmWindow *win, const std::vector<uint8_t> &list, const Target &target)
 {
   const uint8_t *bytes = list.data();
   const size_t count = word(bytes, 8);
   const uint8_t *arena = bytes + HEADER_BYTES + count * RECORD_BYTES;
-  PainterGPUState state(win);
+  PainterGPUState state(win, target);
   gpu::Shader *shader = GPU_shader_get_builtin_shader(GPU_SHADER_3D_UNIFORM_COLOR);
-  int clips[MAX_CLIP_DEPTH][4];
-  int depth = 0;
+  /* Clip rectangles in window pixels; a region target's own rectangle is the root. */
+  int clips[MAX_CLIP_DEPTH + 1][4];
+  int top = 0;
+  if (target.region != nullptr) {
+    clips[top][0] = target.x, clips[top][1] = target.y;
+    clips[top][2] = target.w, clips[top][3] = target.h;
+    top++;
+  }
+  const int root = top;
   std::vector<float> xy;
   for (size_t i = 0; i < count; i++) {
     const Record r = record(bytes, i);
     const float *color = r.f + 4;
     switch (r.op) {
       case OP_CLIP_PUSH: {
-        int x0 = int(r.f[0]), y0 = int(r.f[1]), x1 = x0 + int(r.f[2]), y1 = y0 + int(r.f[3]);
-        if (depth > 0) {
-          const int *p = clips[depth - 1];
+        int x0 = int(r.f[0]) + target.x, y0 = int(r.f[1]) + target.y;
+        int x1 = x0 + int(r.f[2]), y1 = y0 + int(r.f[3]);
+        if (top > 0) {
+          const int *p = clips[top - 1];
           x0 = std::max(x0, p[0]);
           y0 = std::max(y0, p[1]);
           x1 = std::min(x1, p[0] + p[2]);
           y1 = std::min(y1, p[1] + p[3]);
         }
-        int *c = clips[depth++];
+        int *c = clips[top++];
         c[0] = x0, c[1] = y0, c[2] = std::max(0, x1 - x0), c[3] = std::max(0, y1 - y0);
         GPU_scissor_test(true);
         GPU_scissor(c[0], c[1], c[2], c[3]);
         break;
       }
       case OP_CLIP_POP:
-        if (--depth == 0) {
+        if (--top == 0) {
           GPU_scissor_test(false);
         }
         else {
-          const int *c = clips[depth - 1];
+          const int *c = clips[top - 1];
           GPU_scissor(c[0], c[1], c[2], c[3]);
         }
         break;
@@ -261,12 +441,39 @@ void paint(wmWindow *win, const std::vector<uint8_t> &list)
         BLF_draw(font, reinterpret_cast<const char *>(arena + r.offset), r.count);
         break;
       }
+      case OP_IMAGE:
+        draw_image(r);
+        break;
+      case OP_BLEND:
+        GPU_blend(r.font ? GPU_BLEND_ALPHA : GPU_BLEND_NONE);
+        break;
     }
   }
-  if (depth != 0) {
+  if (top != root) {
     GPU_scissor_test(false); /* Unreachable for checked lists; never leak a scissor. */
   }
   stats.records += count;
+}
+
+/* The region `key` if it is still part of `win`'s screen (or its global areas). */
+ARegion *live_region(wmWindow *win, uintptr_t key)
+{
+  if (key == 0) {
+    return nullptr;
+  }
+  auto search = [key](ListBaseT<ScrArea> &areas) -> ARegion * {
+    for (ScrArea &area : areas) {
+      for (ARegion &region : area.regionbase) {
+        if (reinterpret_cast<uintptr_t>(&region) == key) {
+          return &region;
+        }
+      }
+    }
+    return nullptr;
+  };
+  bScreen *screen = WM_window_get_active_screen(win);
+  ARegion *region = screen ? search(screen->areabase) : nullptr;
+  return region ? region : search(win->global_areas.areabase);
 }
 
 }  // namespace
@@ -300,6 +507,85 @@ int WM_narwhal_painter_publish(uintptr_t window_key, uint32_t layer, const uint8
   return WM_NARWHAL_PAINTER_OK;
 }
 
+int WM_narwhal_painter_publish_region(
+    uintptr_t window_key, uintptr_t region_key, uint32_t slot, const uint8_t *bytes, size_t len)
+{
+  if (!BLI_thread_is_main() || painting) {
+    return WM_NARWHAL_PAINTER_THREAD;
+  }
+  if (slot >= WM_NARWHAL_PAINTER_REGION_SLOTS || region_key == 0) {
+    return WM_NARWHAL_PAINTER_BAD_ARG;
+  }
+  auto found = std::find_if(region_layers.begin(), region_layers.end(), [&](const RegionLayer &l) {
+    return l.window_key == window_key && l.region_key == region_key && l.slot == slot;
+  });
+  if (bytes == nullptr) {
+    if (found != region_layers.end()) {
+      region_layers.erase(found);
+    }
+    stats.cleared++;
+    return WM_NARWHAL_PAINTER_OK;
+  }
+  wmWindow *win = live_window(window_key);
+  ARegion *region = win ? live_region(win, region_key) : nullptr;
+  int status = win == nullptr ? WM_NARWHAL_PAINTER_NO_WINDOW :
+               region == nullptr ? WM_NARWHAL_PAINTER_BAD_ARG :
+                                   check_list(bytes, len);
+  if (status == WM_NARWHAL_PAINTER_OK &&
+      (int(word(bytes, 16)) != region->winx || int(word(bytes, 20)) != region->winy))
+  {
+    status = WM_NARWHAL_PAINTER_BAD_ARG; /* Authored for another region size. */
+  }
+  if (status == WM_NARWHAL_PAINTER_OK && found == region_layers.end() &&
+      region_layers.size() >= MAX_REGION_LAYERS)
+  {
+    status = WM_NARWHAL_PAINTER_BOUND;
+  }
+  stats.last_status = uint32_t(status);
+  if (status != WM_NARWHAL_PAINTER_OK) {
+    if (found != region_layers.end()) {
+      region_layers.erase(found);
+    }
+    stats.rejected++;
+    return status;
+  }
+  if (found == region_layers.end()) {
+    found = region_layers.insert(region_layers.end(), RegionLayer());
+  }
+  found->window_key = window_key;
+  found->winid = win->winid;
+  found->region_key = region_key;
+  found->slot = slot;
+  found->regiontype = int(region->regiontype);
+  found->bytes.assign(bytes, bytes + len);
+  stats.published++;
+  return WM_NARWHAL_PAINTER_OK;
+}
+
+uint32_t WM_narwhal_painter_image(uintptr_t image_key)
+{
+  if (!BLI_thread_is_main() || painting || image_key == 0 || G_MAIN == nullptr) {
+    return 0;
+  }
+  for (Image &image : G_MAIN->images) {
+    if (reinterpret_cast<uintptr_t>(&image) != image_key) {
+      continue;
+    }
+    const uint32_t uid = image.id.session_uid;
+    for (size_t i = 0; i < images.size(); i++) {
+      if (images[i].key == image_key && images[i].session_uid == uid) {
+        return uint32_t(i + 1);
+      }
+    }
+    if (images.size() >= MAX_IMAGE_ID) {
+      return 0;
+    }
+    images.push_back({image_key, uid});
+    return uint32_t(images.size());
+  }
+  return 0;
+}
+
 void WM_narwhal_painter_forget_window(const wmWindow *win)
 {
   for (Layer &slot : layers) {
@@ -307,6 +593,9 @@ void WM_narwhal_painter_forget_window(const wmWindow *win)
       slot = Layer();
     }
   }
+  std::erase_if(region_layers, [win](const RegionLayer &l) {
+    return l.window_key == reinterpret_cast<uintptr_t>(win);
+  });
 }
 
 void WM_narwhal_painter_draw(wmWindow *win, uint32_t stage)
@@ -315,10 +604,11 @@ void WM_narwhal_painter_draw(wmWindow *win, uint32_t stage)
     return;
   }
   painting = true;
+  const uintptr_t key = reinterpret_cast<uintptr_t>(win);
   const int2 size = WM_window_native_pixel_size(win);
   for (const Layer &slot : layers) {
-    if (slot.bytes.empty() || slot.window_key != reinterpret_cast<uintptr_t>(win) ||
-        slot.winid != win->winid || word(slot.bytes.data(), 24) != stage)
+    if (slot.bytes.empty() || slot.window_key != key || slot.winid != win->winid ||
+        word(slot.bytes.data(), 24) != stage)
     {
       continue;
     }
@@ -326,8 +616,42 @@ void WM_narwhal_painter_draw(wmWindow *win, uint32_t stage)
       stats.stale++; /* Authored for another window size: paint nothing, never stretch. */
       continue;
     }
-    paint(win, slot.bytes);
+    paint(win, slot.bytes, Target());
     stats.painted++;
+  }
+  painting = false;
+}
+
+void WM_narwhal_painter_draw_region(wmWindow *win, const ARegion *region)
+{
+  if (!BLI_thread_is_main() || painting || win == nullptr || region == nullptr ||
+      region_layers.empty())
+  {
+    return;
+  }
+  painting = true;
+  const uintptr_t key = reinterpret_cast<uintptr_t>(win);
+  for (const RegionLayer &slot : region_layers) {
+    if (slot.window_key != key || slot.winid != win->winid ||
+        slot.region_key != reinterpret_cast<uintptr_t>(region) ||
+        slot.regiontype != int(region->regiontype))
+    {
+      continue;
+    }
+    if (int(word(slot.bytes.data(), 16)) != region->winx ||
+        int(word(slot.bytes.data(), 20)) != region->winy)
+    {
+      stats.stale++; /* Resized since it was recorded: paint nothing until republished. */
+      continue;
+    }
+    Target target;
+    target.x = region->winrct.xmin;
+    target.y = region->winrct.ymin;
+    target.w = region->winx;
+    target.h = region->winy;
+    target.region = region;
+    paint(win, slot.bytes, target);
+    stats.region_painted++;
   }
   painting = false;
 }
