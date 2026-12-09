@@ -233,7 +233,8 @@ bool bevel_face_has_edge(const TopoDS_Shape& face, const std::vector<TopoDS_Shap
   return false;
 }
 
-// One line per part: type \t measure \t centroid(3) \t bounds(6) \t adjacency fields.
+// One line per part: type \t measure \t centroid(3) \t bounds(6) [legacy measure, centroid(3)]
+// \t adjacency fields; the legacy four only on a face that measured differently before #404.
 // occt_backend.local_subobject_signature without the Rust-side sorting and matching.
 std::string bevel_signatures(const TopoDS_Shape& shape, const std::uint32_t kind) {
   BevelMap faces, edges, vertices;
@@ -258,6 +259,8 @@ std::string bevel_signatures(const TopoDS_Shape& shape, const std::uint32_t kind
     double measure = 0.0;
     double centroid[3];
     double lo[3], hi[3];
+    GProp_GProps legacy;
+    bool has_legacy = false;
     if (kind == 3) {
       const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(part));
       centroid[0] = p.X(); centroid[1] = p.Y(); centroid[2] = p.Z();
@@ -268,7 +271,8 @@ std::string bevel_signatures(const TopoDS_Shape& shape, const std::uint32_t kind
       if (kind == 2) {
         BRepGProp::LinearProperties(part, props);
       } else {
-        BRepGProp::SurfaceProperties(part, props, 1e-10);
+        span_safe_surface(part, props, 1e-10);
+        has_legacy = legacy_surface_fingerprint(part, legacy, 1e-10);
       }
       const gp_Pnt center = props.CentreOfMass();
       measure = props.Mass();
@@ -281,6 +285,11 @@ std::string bevel_signatures(const TopoDS_Shape& shape, const std::uint32_t kind
     for (const double v : centroid) { out += ' '; bevel_hex(out, v); }
     for (const double v : lo) { out += ' '; bevel_hex(out, v); }
     for (const double v : hi) { out += ' '; bevel_hex(out, v); }
+    if (has_legacy) {
+      // Four more numbers: the pre-#404 measure and centroid a persisted target may hold.
+      const gp_Pnt c = legacy.CentreOfMass();
+      for (const double v : {legacy.Mass(), c.X(), c.Y(), c.Z()}) { out += ' '; bevel_hex(out, v); }
+    }
     out += '\t';
     if (kind == 1) {
       std::vector<TopoDS_Shape> seen;

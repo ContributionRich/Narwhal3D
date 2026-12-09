@@ -43,7 +43,7 @@ class AutomationPackaging(unittest.TestCase):
                          "narwhal_geometry_core_sweep1_freeform_approx_v1",
                          "narwhal_geometry_core_sweep1_parallel_v1"}
                         <= set(windows.GEOMETRY_CORE_EXPORTS))
-        self.assertEqual(len(windows.GEOMETRY_CORE_EXPORTS), 21)
+        self.assertEqual(len(windows.GEOMETRY_CORE_EXPORTS), 22)
         self.assertEqual(tuple(windows.GEOMETRY_CORE_EXPORTS), builder.GEOMETRY_CORE_EXPORTS)
         self.assertTrue({"narwhal_geometry_core_cap_exact_v1", "narwhal_geometry_core_verify_cap_v1"}
                         <= set(windows.GEOMETRY_CORE_EXPORTS))

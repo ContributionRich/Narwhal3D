@@ -111,6 +111,11 @@ int64_t narwhal_geometry_core_nurbs_convert_seam_safe_v1(const uint8_t*, size_t,
  * Faces on a linear extrusion of a knotted B-spline are integrated span by span. */
 int32_t narwhal_geometry_core_volume_properties_v1(const uint8_t*, size_t, double, uint32_t, double*);
 
+/* Exact area: output[5] = {area, cx, cy, cz, error}.
+ * eps in (0, 1) is the integration epsilon. Faces on a linear extrusion of a knotted
+ * B-spline are measured on their exact NURBS conversion, split at its knots. */
+int32_t narwhal_geometry_core_surface_properties_v1(const uint8_t*, size_t, double, double*);
+
 /* Exact planar closure: explicit document tolerance, one airtight solid or refusal.
  * No partial result. Query with NULL output/capacity 0, then fill caller storage.
  * IMPORTANT: post-decode budgets do not bound BinTools::Read allocations. All

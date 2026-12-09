@@ -15,6 +15,7 @@
 #include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepBuilderAPI_NurbsConvert.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
@@ -36,6 +37,7 @@
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRepPrimAPI_MakeTorus.hxx>
 #include <BRepTools.hxx>
+#include <BRepTools_ReShape.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
@@ -459,6 +461,60 @@ double span_safe_volume(const TopoDS_Shape& shape, GProp_GProps& properties, con
     }
   }
   return error;
+}
+
+// Area integration that never straddles a knot of an extrusion's basis curve.
+//
+// MEASURED (OCCT 8.0.1): BRepGProp::SurfaceProperties integrates a SurfaceOfExtrusion face as
+// ONE span along its basis curve too (the same BRepGProp_Face default case), so a prism over a
+// Pythagorean-hodograph cubic with a C1 knot measured a lateral area of 69.795 (eps 1e-10) for
+// the closed form 69, and a quintic with a C2 knot 446.900 for 447. There is no span-splitting
+// surface integrator, so such a face is measured on its exact NURBS conversion -- the same
+// surface, a B-spline whose U knots ARE the basis knots, which the Gauss rule does split at.
+// Every other face is untouched, and a shape without such a face goes to OCCT's own call as it
+// is, so every other result stays bit-identical. Never a mesh.
+TopoDS_Shape span_safe_measured_shape(const TopoDS_Shape& shape) {
+  BRepTools_ReShape reshape;
+  bool replaced = false;
+  for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next()) {
+    const TopoDS_Face& face = TopoDS::Face(ex.Current());
+    if (!knotted_extrusion(face) || reshape.IsRecorded(face)) {
+      continue;
+    }
+    // A private copy without its render mesh: the conversion never touches the live face.
+    const TopoDS_Shape copy = BRepBuilderAPI_Copy(face, true, false).Shape();
+    BRepBuilderAPI_NurbsConvert convert(copy, true);
+    if (!convert.IsDone() || convert.Shape().ShapeType() != TopAbs_FACE) {
+      throw std::runtime_error("exact NURBS conversion of an extrusion face failed");
+    }
+    reshape.Replace(face, convert.Shape());
+    replaced = true;
+  }
+  return replaced ? reshape.Apply(shape) : shape;
+}
+
+// The adaptive SurfaceProperties(shape, properties, eps), span-safe as above.
+double span_safe_surface(const TopoDS_Shape& shape, GProp_GProps& properties, const double eps) {
+  return BRepGProp::SurfaceProperties(span_safe_measured_shape(shape), properties, eps);
+}
+
+// The fixed-order SurfaceProperties(shape, properties), span-safe as above.
+void span_safe_surface(const TopoDS_Shape& shape, GProp_GProps& properties) {
+  BRepGProp::SurfaceProperties(span_safe_measured_shape(shape), properties);
+}
+
+// The pre-#404 integration of `part`, or false when it has no knotted extrusion face and so
+// never measured differently. Kept ONLY so fingerprints persisted by earlier builds (local-move
+// targets, split-piece signatures) still recognise their part on replay. Never a measurement.
+bool legacy_surface_fingerprint(const TopoDS_Shape& part, GProp_GProps& properties,
+                                const double eps) {
+  for (TopExp_Explorer ex(part, TopAbs_FACE); ex.More(); ex.Next()) {
+    if (knotted_extrusion(TopoDS::Face(ex.Current()))) {
+      BRepGProp::SurfaceProperties(part, properties, eps);
+      return true;
+    }
+  }
+  return false;
 }
 
 double shape_volume(const TopoDS_Shape& shape) {
@@ -2077,8 +2133,8 @@ std::optional<TopoDS_Face> planar_face_with_holes(
           // A hole wound the wrong way grows the face instead of cutting it.
           GProp_GProps before;
           GProp_GProps after;
-          BRepGProp::SurfaceProperties(*face, before);
-          BRepGProp::SurfaceProperties(maker.Face(), after);
+          span_safe_surface(*face, before);
+          span_safe_surface(maker.Face(), after);
           if (after.Mass() < before.Mass()) {
             face = maker.Face();
             added = true;
@@ -2492,7 +2548,7 @@ double part_measure(const TopoDS_Shape& part, const std::uint32_t kind) {
     const BRepAdaptor_Curve adaptor(TopoDS::Edge(part));
     return GCPnts_AbscissaPoint::Length(adaptor, 1.0e-12);
   } else {
-    BRepGProp::SurfaceProperties(part, properties, 1.0e-10);
+    span_safe_surface(part, properties, 1.0e-10);
   }
   return properties.Mass();
 }
@@ -2649,7 +2705,7 @@ ComponentSignature component_signature(const TopoDS_Shape& part,
                                        const std::uint32_t kind) {
   GProp_GProps properties;
   if (kind == 1) {
-    BRepGProp::SurfaceProperties(part, properties, 1.0e-10);
+    span_safe_surface(part, properties, 1.0e-10);
   } else {
     BRepGProp::LinearProperties(part, properties);
   }
@@ -3762,7 +3818,7 @@ std::tuple<TopoDS_Shape, std::uint64_t, std::uint64_t,
       continue;
     }
     GProp_GProps properties;
-    BRepGProp::SurfaceProperties(face, properties, 1.0e-10);
+    span_safe_surface(face, properties, 1.0e-10);
     const double along = gp_Vec(origin, properties.CentreOfMass()).Dot(gp_Vec(direction));
     if (along < minimum) {
       minimum = along;
@@ -3853,7 +3909,7 @@ std::pair<TopoDS_Shape, std::uint64_t> make_surface_family_fixture(
       continue;
     }
     GProp_GProps properties;
-    BRepGProp::SurfaceProperties(face, properties, 1.0e-10);
+    span_safe_surface(face, properties, 1.0e-10);
     if (properties.CentreOfMass().Z() < lowest_z) {
       lowest_z = properties.CentreOfMass().Z();
       selected = static_cast<std::uint64_t>(index);
@@ -4015,6 +4071,45 @@ extern "C" std::int32_t narwhal_occt_adapter_volume_properties(
   }
 }
 
+// Area and centre of area of caller-owned BinTools bytes, span-safe (span_safe_surface):
+// output = {area, cx, cy, cz, error}.
+extern "C" std::int32_t narwhal_occt_adapter_surface_properties(
+    const std::uint8_t* const input, const std::size_t input_length, const double eps,
+    const std::uint64_t max_faces, const std::uint64_t max_edges,
+    const std::uint64_t max_vertices, double* const output) noexcept {
+  if (input == nullptr || input_length == 0 || output == nullptr || !(eps > 0.0 && eps < 1.0)) {
+    return kInvalidArgument;
+  }
+  try {
+    const TopoDS_Shape shape = deserialize_shape(input, input_length);
+    if (!within_resource_caps(shape, max_faces, max_edges, max_vertices)) {
+      return kLimitExceeded;
+    }
+    GProp_GProps properties;
+    const double error = span_safe_surface(shape, properties, eps);
+    const double mass = properties.Mass();
+    if (!std::isfinite(mass) || !std::isfinite(error)) {
+      return kKernelFailure;
+    }
+    // OCCT's own centre, whatever it is for a zero area, so results stay bit-identical.
+    const gp_Pnt centre = properties.CentreOfMass();
+    output[0] = mass;
+    output[1] = centre.X();
+    output[2] = centre.Y();
+    output[3] = centre.Z();
+    output[4] = error;
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kMalformedBrep;
+  } catch (const std::invalid_argument&) {
+    return kMalformedBrep;
+  } catch (const std::exception&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
 // Test fixtures with closed-form volumes: a planar region bounded by a cubic B-spline
 // (0,0)->(5,2) with ONE interior knot, then straight edges through (5,5) and (0,5).
 // kind 0: C1 double knot at 0.5, prism (0,0,3); 1: C1 double knot at 0.2, oblique prism
@@ -4068,6 +4163,59 @@ extern "C" std::int32_t narwhal_occt_adapter_volume_fixture(
               .Shape();
       shape = BRepAlgoAPI_Cut(shape, bore).Shape();
     }
+    if (!is_airtight(shape)) {
+      return kKernelFailure;
+    }
+    return copy_serialized(serialize_shape(shape), output, capacity, required);
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// Test fixtures with closed-form AREAS: a prism (0,0,3) over a planar region bounded by a
+// Pythagorean-hodograph B-spline from (0,0) -- its speed is a polynomial, so its length and
+// moments are exact rationals -- then straight edges to (0, end y) and back to (0,0).
+// kind 0: cubic with a C1 double knot at 0.5 (hodograph w^2, w = 2 | 2+i | 1+i piecewise
+// linear); 1: kind 0 with the region in the plane z = x/4 + y/2, an oblique prism; 2: quintic
+// with a C2 triple knot at 0.5 (w a C1 quadratic spline), scaled by 3.
+extern "C" std::int32_t narwhal_occt_adapter_area_fixture(
+    const std::uint32_t kind, std::uint8_t* const output, const std::size_t capacity,
+    std::size_t* const required) noexcept {
+  if (required == nullptr || kind > 2U) {
+    return kInvalidArgument;
+  }
+  try {
+    const bool quintic = kind == 2U;
+    const std::vector<std::array<double, 2>> poles =
+        quintic ? std::vector<std::array<double, 2>>{{0, 0}, {12, 0}, {24, 0}, {36, 2}, {60, 14},
+                                                     {72, 50}, {72, 71}, {66, 89}, {57, 101}}
+                : std::vector<std::array<double, 2>>{{0, 0}, {4, 0}, {8, 2}, {14, 10}, {15, 13},
+                                                     {15, 15}};
+    const double tilt[2] = {kind == 1U ? 0.25 : 0.0, kind == 1U ? 0.5 : 0.0};
+    const auto lift = [&](const double x, const double y) {
+      return gp_Pnt(x, y, tilt[0] * x + tilt[1] * y);
+    };
+    TColgp_Array1OfPnt points(1, static_cast<int>(poles.size()));
+    for (std::size_t i = 0; i < poles.size(); ++i) {
+      points.SetValue(static_cast<int>(i) + 1, lift(poles[i][0], poles[i][1]));
+    }
+    TColStd_Array1OfReal knots(1, 3);
+    TColStd_Array1OfInteger multiplicities(1, 3);
+    const int degree = quintic ? 5 : 3;
+    knots.SetValue(1, 0.0);
+    knots.SetValue(2, 0.5);
+    knots.SetValue(3, 1.0);
+    multiplicities.SetValue(1, degree + 1);
+    multiplicities.SetValue(2, quintic ? 3 : 2);
+    multiplicities.SetValue(3, degree + 1);
+    const occ::handle<Geom_BSplineCurve> curve =
+        new Geom_BSplineCurve(points, knots, multiplicities, degree);
+    BRepBuilderAPI_MakeWire wire(BRepBuilderAPI_MakeEdge(curve).Edge());
+    const std::array<double, 2> end = poles.back();
+    wire.Add(BRepBuilderAPI_MakeEdge(lift(end[0], end[1]), lift(0, end[1])).Edge());
+    wire.Add(BRepBuilderAPI_MakeEdge(lift(0, end[1]), lift(0, 0)).Edge());
+    const TopoDS_Face face = BRepBuilderAPI_MakeFace(wire.Wire(), true).Face();
+    const TopoDS_Shape shape = BRepPrimAPI_MakePrism(face, gp_Vec(0, 0, 3)).Shape();
     if (!is_airtight(shape)) {
       return kKernelFailure;
     }

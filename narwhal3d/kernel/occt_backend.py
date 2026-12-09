@@ -1080,12 +1080,11 @@ def face_summary_list(shape):
 
     Areas use an explicit tolerance: `BRepGProp` at its DEFAULT tolerance is ~0.2 % wrong on
     a B-spline face, and a tool for verifying geometry must
-    not quote a number that is quietly wrong.
+    not quote a number that is quietly wrong. They are integrated natively, exact across the
+    knots of an extrusion's basis curve (#404).
     """
     _need()
     from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.BRepGProp import BRepGProp
-    from OCP.GProp import GProp_GProps
     from OCP.TopAbs import TopAbs_ShapeEnum
     from OCP.TopExp import TopExp_Explorer
     from OCP.TopoDS import TopoDS
@@ -1096,10 +1095,8 @@ def face_summary_list(shape):
         face = TopoDS.Face(exp.Current())
         exp.Next()
         name = str(BRepAdaptor_Surface(face).GetType()).split("_")[-1].upper()
-        props = GProp_GProps()
         try:
-            BRepGProp.SurfaceProperties_s(face, props, 1e-9)
-            out.append((name, props.Mass()))
+            out.append((name, _surface_properties(face, 1e-9)[0]))
         except Exception:  # noqa: BLE001
             out.append((name, 0.0))
     return out
@@ -2076,25 +2073,38 @@ def volume(shape):
     R5 r3 h6 measured 307.9493 against the closed form 307.8761), and span by span on an
     extrusion over a knotted B-spline, where OCCT's own call measured 68.729 for 68.625.
     """
+    return _native_properties("volume", shape, 1e-13, 0)[0]
+
+
+def _surface_properties(shape, eps):
+    """``(area, (cx, cy, cz))`` integrated natively at `eps`, exact across the knots of an
+    extrusion's B-spline basis, where OCCT's own call measured 69.795 for 69 (#404)."""
+    out = _native_properties("surface", shape, eps)
+    return out[0], (out[1], out[2], out[3])
+
+
+def _native_properties(kind, shape, eps, *flags):
+    """Host glue only: ctypes cannot be avoided while callers hold OCP shapes."""
     import ctypes
 
     native = _sibling("native_geometry")
     if native is None:
-        raise KernelError("native exact volume unavailable")
+        raise KernelError(f"native exact {kind} unavailable")
     data = shape_to_bytes(shape, triangles=False)
     out = (ctypes.c_double * 5)()
     with native._lock:
         binding = native._load_locked()
-        fn = getattr(binding and binding.library, "narwhal_geometry_core_volume_properties_v1", None)
+        fn = getattr(binding and binding.library, f"narwhal_geometry_core_{kind}_properties_v1",
+                     None)
         if fn is None:
-            raise KernelError("native exact volume unavailable")
-        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_double, ctypes.c_uint32,
-                       ctypes.POINTER(ctypes.c_double)]
+            raise KernelError(f"native exact {kind} unavailable")
+        fn.argtypes = ([ctypes.c_char_p, ctypes.c_size_t, ctypes.c_double]
+                       + [ctypes.c_uint32] * len(flags) + [ctypes.POINTER(ctypes.c_double)])
         fn.restype = ctypes.c_int32
-        status = int(fn(data, len(data), 1e-13, 0, out))
+        status = int(fn(data, len(data), eps, *flags, out))
     if status:
-        raise KernelError(f"native exact volume refused ({status})")
-    return out[0]
+        raise KernelError(f"native exact {kind} refused ({status})")
+    return tuple(out)
 
 
 def document_kernel_binding():
@@ -3401,14 +3411,14 @@ def local_subobject_signature(shape, kind, index):
 
 
 def _local_part_measure(part, kind):
+    # Native twin: recipe_bevels.inc bevel_signatures (span_safe_surface at the same eps).
+    if kind != "edge":
+        return _surface_properties(part, 1e-10)
     from OCP.BRepGProp import BRepGProp
     from OCP.GProp import GProp_GProps
 
     props = GProp_GProps()
-    if kind == "edge":
-        BRepGProp.LinearProperties_s(part, props)
-    else:
-        BRepGProp.SurfaceProperties_s(part, props, 1e-10)
+    BRepGProp.LinearProperties_s(part, props)
     center = props.CentreOfMass()
     return props.Mass(), (center.X(), center.Y(), center.Z())
 
@@ -3451,16 +3461,10 @@ def surface_centroid(shape):
     Exists so a test can tell two faces of the same type and area apart -- twelve fillet
     cylinders are identical in both, so only WHERE a face is distinguishes it. The tolerance is
     explicit because `BRepGProp` at its default is approximately 0.2% wrong on a B-spline
-    face.
+    face. Integrated natively, exact across an extrusion's basis knots (#404).
     """
     _need()
-    from OCP.BRepGProp import BRepGProp
-    from OCP.GProp import GProp_GProps
-
-    props = GProp_GProps()
-    BRepGProp.SurfaceProperties_s(shape, props, 1e-9)
-    c = props.CentreOfMass()
-    return (c.X(), c.Y(), c.Z())
+    return _surface_properties(shape, 1e-9)[1]
 
 
 # --------------------------------------------------------------------------

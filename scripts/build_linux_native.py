@@ -56,6 +56,7 @@ GEOMETRY_CORE_EXPORTS = (
     "narwhal_geometry_core_step_export_v1",
     "narwhal_geometry_core_sweep1_freeform_approx_v1",
     "narwhal_geometry_core_sweep1_parallel_v1",
+    "narwhal_geometry_core_surface_properties_v1",
     "narwhal_geometry_core_verify_join_v1",
     "narwhal_geometry_core_volume_properties_v1",
 )

@@ -333,14 +333,14 @@ double surface_signature_area(const TopoDS_Face& face) {
     s = reshape.Apply(face);
   }
   GProp_GProps props;
-  BRepGProp::SurfaceProperties(s, props, 1e-11);
+  span_safe_surface(s, props, 1e-11);
   return props.Mass();
 }
 
 // occt_backend.surface_centroid: raw face, eps 1e-9.
 gp_Pnt surface_signature_centroid(const TopoDS_Face& face) {
   GProp_GProps props;
-  BRepGProp::SurfaceProperties(face, props, 1e-9);
+  span_safe_surface(face, props, 1e-9);
   return props.CentreOfMass();
 }
 
@@ -701,10 +701,18 @@ std::optional<TopoDS_Face> surface_match_piece(const std::vector<TopoDS_Face>& p
   double err = 0.0;
   for (const TopoDS_Face& p : pieces) {
     const double a = surface_signature_area(p);
-    const gp_Pnt c = surface_signature_centroid(p);
-    const double xyz[3] = {c.X(), c.Y(), c.Z()};
-    double sum = 0.0;
-    for (std::size_t i = 0; i < centroid_count; ++i) sum += std::abs(xyz[i] - centroid[i]);
+    const auto centroid_error = [&](const gp_Pnt& c) {
+      const double xyz[3] = {c.X(), c.Y(), c.Z()};
+      double sum = 0.0;
+      for (std::size_t i = 0; i < centroid_count; ++i) sum += std::abs(xyz[i] - centroid[i]);
+      return sum;
+    };
+    double sum = centroid_error(surface_signature_centroid(p));
+    // A signature persisted before #404 holds the old centroid of a knotted extrusion face.
+    GProp_GProps legacy;
+    if (legacy_surface_fingerprint(p, legacy, 1e-9)) {
+      sum = std::min(sum, centroid_error(legacy.CentreOfMass()));
+    }
     const double e = std::abs(a - area) + sum;
     if (!best || e < err) {
       best = p;
