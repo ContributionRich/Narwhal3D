@@ -48,6 +48,9 @@ export NARWHAL_RUNTIME_ROOT="$RUNTIME_ROOT"
 
 cd "$ROOT"
 export PYTHONDONTWRITEBYTECODE=1
+# The native save shadow (on by default for the owner) writes a local evidence ledger; test
+# saves are not evidence, so it is off here except in the suites that test it.
+export NARWHAL_DOCUMENT_SHADOW=0
 # Backend suites and their child processes need the same exact-geometry runtime as GUI tests.
 export PYTHONPATH="$ROOT/vendor/occt${PYTHONPATH:+:$PYTHONPATH}"
 export LD_LIBRARY_PATH="$RUNTIME_ROOT/5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -1101,9 +1104,14 @@ for fault in after_insert compensation; do
         PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$BLENDER" -b --factory-startup --python-use-system-env \
         --python-exit-code 1 --python spike/test_native_document_mirror_host.py
 done
-run "native document mirror save shadow (stage S2)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
-    NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" PYTHONNOUSERSITE=1 PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
-    "$PYTHON" -B spike/test_native_document_mirror_shadow.py
+# The app side runs on the stock rhino3dm like the owner's app; only the out-of-process
+# shadow/native-writer job gets the snapshot SDK.
+run "native document save shadow and native writer (stages S2/S4, out of process)" env \
+    NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" NARWHAL_DOCUMENT_MIRROR_SDK="$SNAPSHOT_SDK" \
+    NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$PYTHON" -B spike/test_native_document_mirror_shadow.py
+run "native document save shadow and native writer mutations" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
+    NARWHAL_DOCUMENT_MIRROR_SDK="$SNAPSHOT_SDK" NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" \
+    NARWHAL_MIRROR_WORK="$MIRROR_WORK" native/document_mirror/mutate_shadow.sh --python "$PYTHON"
 run "native document mirror hook mutations" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_MIRROR_WORK="$MIRROR_WORK" native/document_mirror/mutate_hooks.sh --blender "$BLENDER" \
     --rhino3dm "$SNAPSHOT_SDK" --observer-dir "$SNAPSHOT_OBSERVER" \

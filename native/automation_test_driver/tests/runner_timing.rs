@@ -274,7 +274,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // Gumball Align-to-Object production UI suite, reviewed PRs #276/#278/#279 (Revolve
 // options under Blender, Catenary modes, Ellipse AroundCurve), and the document-core
 // Rust suite (container plus .3dm/.narwhal file previews and the launcher thumbnailer),
-// and the stage-S2 native save shadow suite under the snapshot SDK,
+// and the stage-S2/S4 out-of-process native save shadow and native writer suite (the app
+// on the stock SDK, the job under the snapshot SDK) and its mutation qualification,
 // and the source-tools Python retirement ledger check,
 // and reviewed PR #294 (Cylinder/Cone/Sphere construction modes),
 // and reviewed PR #295 (Shell EditThickness, OffsetSrf ThroughPoint),
@@ -290,11 +291,15 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and reviewed PR #282 (Loft Closed, Point),
 // and reviewed PR #280 (Split Isocurve and Shrink).
 const REVIEWED_DISPATCH_SHA: &str =
-    "7bfd24464cc5d895d972c6b5adc0171160aff1c46d5f7fd32d9c6fcc67c5490b";
-const REVIEWED_ADDITIONS: [&str; 41] = [
-    r#"run "native document mirror save shadow (stage S2)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
-    NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" PYTHONNOUSERSITE=1 PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
-    "$PYTHON" -B spike/test_native_document_mirror_shadow.py
+    "99f1c4d03a71ea6252a41eed35633a1fa2e186f43ea454eede5ef964147e14d0";
+const REVIEWED_ADDITIONS: [&str; 42] = [
+    r#"run "native document save shadow and native writer (stages S2/S4, out of process)" env \
+    NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" NARWHAL_DOCUMENT_MIRROR_SDK="$SNAPSHOT_SDK" \
+    NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$PYTHON" -B spike/test_native_document_mirror_shadow.py
+"#,
+    r#"run "native document save shadow and native writer mutations" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
+    NARWHAL_DOCUMENT_MIRROR_SDK="$SNAPSHOT_SDK" NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" \
+    NARWHAL_MIRROR_WORK="$MIRROR_WORK" native/document_mirror/mutate_shadow.sh --python "$PYTHON"
 "#,
     r#"run "Python retirement ledger" scripts/source_tools.sh python-retirement
 "#,

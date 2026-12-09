@@ -1,66 +1,98 @@
-"""Stage-2 native save shadow: every rhino3dm save of a mirrored document is also written by
-the native writer and compared record for record (the mirror's own `records` compare);
-a mismatch or refusal is logged and recorded as one diagnostic, and the real save is
-byte-identical to a save without the shadow.
+"""Stage-2 native save shadow and stage-4 native writer (docs/NATIVE_DOCUMENT_RUNTIME_PLAN.md).
 
-Python justification: the shadow hooks the Python-owned save paths (model.save and the
-`.narwhal` staging) of a live rhino3dm document; the build, write, read and record compare
-it drives are native (native/document_mirror) and tested there.
+S2: every save is also written by the native writer IN A SEPARATE PROCESS and compared
+record for record; the result is one local ledger line (plus a diagnostic naming table,
+record and field for a mismatch). The app only copies the saved file: a crash, hang or
+refusal of the native writer never reaches the app process or the user's file.
+S4 (`document_writer = native`): the verified native file becomes the saved document;
+anything else is a named, visible refusal and that save keeps rhino3dm's file.
 
-Run under the snapshot SDK the mirror admits, with an app root whose observer pair is
-qualified against it (as run_tests.sh does for the mirror host suites):
-  NARWHAL_DOCUMENT_MIRROR=<qualified _narwhal_document_mirror.so with build.json> \
-  NARWHAL_MIRROR_TEST_ROOT=<app copy> PYTHONPATH=<snapshot SDK prefix>:vendor/occt \
-    <python3.13> -B spike/test_native_document_mirror_shadow.py
+Python justification: this drives the Python-owned save paths (model.save, the `.narwhal`
+staging and its background half) of a live rhino3dm document; the native writer, reader,
+record extraction (C++) and record diff/ledger tools (Rust) are tested in their crates.
+
+The APP side runs with the runtime's stock rhino3dm, as the owner's app does; only the job
+process gets the snapshot SDK the mirror is qualified against:
+  NARWHAL_DOCUMENT_MIRROR=<qualified _narwhal_document_mirror.so with build.json> \\
+  NARWHAL_DOCUMENT_MIRROR_SDK=<snapshot SDK prefix> NARWHAL_DOCUMENT_CORE=<narwhal-document-core> \\
+  PYTHONPATH=vendor/occt <python3.13> -B spike/test_native_document_mirror_shadow.py
 """
 import glob
+import hashlib
 import json
 import os
+from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
+from unittest import mock
 
 ROOT = os.environ.get("NARWHAL_MIRROR_TEST_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import rhino3dm as r3  # noqa: E402
 
-from narwhal3d import bridge, kernel, narwhal_document  # noqa: E402
+from narwhal3d import bridge, kernel, narwhal_document, native_document  # noqa: E402
 from narwhal3d.kernel import occt_backend  # noqa: E402
 from narwhal3d import native_document_mirror as ndm  # noqa: E402
 from narwhal3d.model import NarwhalModel  # noqa: E402
 
 LIBRARY = os.environ.get(ndm.ENV)
+SDK = os.environ.get(ndm.SDK_ENV)
 SECRET = ("Secret layer name", "Secret object name", "secret user value")
-INJECTED = "5a5a5a5a-0000-4000-8000-000000000001"
+FAULT = "NARWHAL_MIRROR_JOB_FAULT"
+
+
+def sha(path):
+    with open(path, "rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def scratch_left():
     return glob.glob(os.path.join(tempfile.gettempdir(), f"{ndm._SHADOW_PREFIX}{os.getpid()}-*"))
 
 
-class Shadow(unittest.TestCase):
+def png(path, width=48, height=32):
+    import struct
+    import zlib
+    rows = b"".join(b"\0" + b"".join(bytes(((x * 9) % 256, (y * 7) % 256, 90)) for x in range(width))
+                    for y in range(height))
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    with open(path, "wb") as stream:
+        stream.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+class Base(unittest.TestCase):
     def setUp(self):
-        self.assertTrue(LIBRARY, "set NARWHAL_DOCUMENT_MIRROR to a qualified mirror library")
-        os.environ[ndm.ENV] = LIBRARY
+        self.assertTrue(LIBRARY and SDK, "set NARWHAL_DOCUMENT_MIRROR and NARWHAL_DOCUMENT_MIRROR_SDK")
         self.dir = tempfile.mkdtemp(prefix="narwhal-shadow-test-")
         self.data = os.path.join(self.dir, "data")
-        os.environ["NARWHAL3D_DATA_DIR"] = self.data
-        ndm._shadow_fault = None
-
-    def tearDown(self):
-        ndm._shadow_fault = None
-        os.environ[ndm.ENV] = LIBRARY
-        self.assertTrue(ndm.shadow_wait(60))
-        shutil.rmtree(self.dir, ignore_errors=True)
+        env = {"NARWHAL3D_DATA_DIR": self.data, "NARWHAL3D_SETTINGS_FILE": os.path.join(self.dir, "prefs.json"),
+               ndm.TIMEOUT_ENV: "30", ndm.ENV: LIBRARY, ndm.SDK_ENV: SDK}
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        for name in (ndm.SHADOW_ENV, ndm.WRITER_ENV, FAULT):
+            os.environ.pop(name, None)
+        self.addCleanup(patcher.stop)
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.addCleanup(lambda: self.assertTrue(ndm.shadow_wait(120)))
+        ndm._said.clear()
+        ndm.take_notices()
+        with ndm._SHADOW_LOCK:
+            ndm._shadow_counts.clear()
+        from narwhal3d import preferences
+        preferences.reset_cache()
 
     def path(self, name):
         return os.path.join(self.dir, name)
 
-    def model(self):
+    def model(self, exact=True):
         model = NarwhalModel()
         layer = r3.Layer()
         layer.Name = SECRET[0]
@@ -70,48 +102,65 @@ class Shadow(unittest.TestCase):
         attributes.SetUserString("Note", SECRET[2])
         model.file.Objects.AddCurve(r3.Circle(r3.Point3d(0, 0, 0), 2).ToNurbsCurve(), attributes)
         model.file.Objects.AddBrep(bridge.make_cylinder((5, 0, 0), 1, 3))   # analytic, 3 faces
-        exact = bridge.make_box((0, 0, 0), (4, 4, 0), 4)                    # exact OCCT master:
-        kernel.register_master(exact, occt_backend.make_box(4, 4, 4))       # .narwhal staging writes
-        exact.SetUserString(kernel.DOCUMENT_FORM_KEY, "exact")              # its digest binding
-        model.file.Objects.AddBrep(exact)
+        if exact:
+            box = bridge.make_box((0, 0, 0), (4, 4, 0), 4)                  # exact OCCT master:
+            kernel.register_master(box, occt_backend.make_box(4, 4, 4))     # .narwhal staging writes
+            box.SetUserString(kernel.DOCUMENT_FORM_KEY, "exact")            # its digest binding
+            model.file.Objects.AddBrep(box)
         return model
 
-    def shadow(self, model):
-        self.assertTrue(ndm.shadow_wait(60), "shadow compare did not finish")
-        return ndm.status(model)["shadow"]
+    def ledger(self):
+        self.assertTrue(ndm.shadow_wait(120), "native job did not finish")
+        try:
+            with open(os.path.join(self.data, "mirror-shadow", "ledger.tsv"), encoding="utf-8") as stream:
+                return [line.rstrip("\n").split("\t") for line in stream]
+        except FileNotFoundError:
+            return []
 
-    def records(self):
+    def outcomes(self):
+        return [(row[2], row[3]) for row in self.ledger()]
+
+    def diagnostics(self):
         return sorted(glob.glob(os.path.join(self.data, "mirror-shadow", "*.json")))
 
+    def assert_private(self):
+        folder = os.path.join(self.data, "mirror-shadow")
+        for name in os.listdir(folder):
+            with open(os.path.join(folder, name), encoding="utf-8") as stream:
+                text = stream.read()
+            for private in SECRET + (self.dir, "doc.3dm", "project.narwhal"):
+                self.assertNotIn(private, text, f"{name} holds kinds, tables, ids, fields and digests only")
+
     def saved_without_shadow(self, model, path):
-        """The same save with the mirror off, to the same path (the file name is written)."""
-        os.environ.pop(ndm.ENV)
-        try:
+        with mock.patch.dict(os.environ, {ndm.SHADOW_ENV: "0"}):
             self.assertTrue(model.save(path))
-        finally:
-            os.environ[ndm.ENV] = LIBRARY
         with open(path, "rb") as stream:
             return stream.read()
 
-    # ------------------------------------------------------------------ matching saves
-    def test_matching_saves_record_nothing(self):
+    def core(self, *args):
+        return subprocess.run([os.environ["NARWHAL_DOCUMENT_CORE"], *args], capture_output=True, text=True,
+                              timeout=60)
+
+
+class Shadow(Base):
+    def test_matching_saves_are_compared_out_of_process(self):
         model = self.model()
         self.assertTrue(model.save(self.path("first.3dm")))         # never-saved: stamps revision
+        self.assertTrue(ndm.shadow_wait(120))                         # else a newer save supersedes
         self.assertTrue(model.save(self.path("second.3dm")))
-        staged = narwhal_document._stage(model, self.path("project.narwhal"))
-        staged.cleanup()
-        shadow = self.shadow(model)
-        self.assertEqual((shadow.get("captured"), shadow.get("matched")), (3, 3), shadow)
-        for outcome in ("mismatch", "refused", "failed", "superseded"):
-            self.assertNotIn(outcome, shadow)
-        self.assertEqual(self.records(), [])
-        self.assertEqual(scratch_left(), [], "shadow scratch removed after each compare")
-        print(f"capture on the main thread: {shadow['capture_seconds'] * 1e3:.1f} ms (last save)")
+        self.assertTrue(ndm.shadow_wait(120))
+        self.assertTrue(narwhal_document.save_model(model, self.path("project.narwhal")))
+        self.assertEqual(self.outcomes(), [("shadow", "matched")] * 3)
+        rows = self.ledger()
+        self.assertTrue(all(len(row) == 14 and row[0] == "NWSH1" for row in rows), rows)
+        self.assertEqual({row[6] for row in rows}, {ndm._sha(LIBRARY)}, "the qualified library compared them")
+        self.assertEqual(self.diagnostics(), [])
+        self.assertEqual(scratch_left(), [], "job scratch removed after each compare")
+        self.assertNotIn(ndm._MODULE, sys.modules, "the native writer never loads in the app process")
+        self.assertEqual(model.last_save_warnings, [], "no notice from a headless save")
+        print(f"app-side capture: {ndm.shadow_status()['capture_seconds'] * 1e3:.2f} ms (last save)")
 
     def test_imported_names_are_compared_as_written(self):
-        """An imported file's unnamed objects get app names; the file keeps its own (blank)
-        names. The native copy must be of the document AS WRITTEN, or every renamed object
-        would be a false mismatch."""
         source = r3.File3dm()
         for x in (0, 3):
             source.Objects.AddCurve(r3.Circle(r3.Point3d(x, 0, 0), 1).ToNurbsCurve())
@@ -121,118 +170,259 @@ class Shadow(unittest.TestCase):
         self.assertTrue(model.save(self.path("resaved.3dm")))
         self.assertEqual([obj.Attributes.Name for obj in r3.File3dm.Read(self.path("resaved.3dm")).Objects],
                          ["", ""], "the file keeps its own names")
-        shadow = self.shadow(model)
-        self.assertEqual(shadow.get("matched"), 1, shadow)
-        self.assertEqual(self.records(), [])
+        self.assertEqual(self.outcomes(), [("shadow", "matched")])
 
-    # ------------------------------------------------------------ mismatch and refusal
-    def test_forced_mismatch_is_recorded_and_save_unchanged(self):
+    def test_a_preview_is_part_of_the_compared_file(self):
+        model = self.model(exact=False)
+        png(self.path("capture.png"))
+        with mock.patch("narwhal3d.file_preview.attach",
+                        lambda doc, _m: native_document.embed_preview(doc, self.path("capture.png"))):
+            self.assertTrue(model.save(self.path("doc.3dm")))
+        self.assertEqual(self.core("thumbnail", self.path("doc.3dm"), self.path("t.png"), "32").returncode, 0)
+        self.assertEqual(self.outcomes(), [("shadow", "matched")])
+
+    # ------------------------------------------------------------ mismatch, crash, hang
+    def test_mismatch_names_table_record_and_field_and_save_is_unchanged(self):
         model = self.model()
-        self.assertTrue(model.save(self.path("doc.3dm")))
-        self.assertEqual(self.shadow(model).get("matched"), 1)
-
-        def tamper(native_path):          # the native side gains one object
-            doc = r3.File3dm.Read(native_path)
-            attributes = r3.ObjectAttributes()
-            attributes.Id = INJECTED
-            doc.Objects.AddCurve(r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(1, 1, 1)), attributes)
-            assert doc.Write(native_path, 8)
-        ndm._shadow_fault = tamper
-        self.assertTrue(model.save(self.path("doc.3dm")))
-        with open(self.path("doc.3dm"), "rb") as stream:
-            shadowed = stream.read()
-        shadow = self.shadow(model)
-        ndm._shadow_fault = None
-        self.assertEqual((shadow.get("captured"), shadow.get("matched"), shadow.get("mismatch")), (2, 1, 1), shadow)
+        with mock.patch.dict(os.environ, {FAULT: "corrupt:compare"}):
+            self.assertTrue(model.save(self.path("doc.3dm")))
+            with open(self.path("doc.3dm"), "rb") as stream:
+                shadowed = stream.read()
+            self.assertEqual(self.outcomes(), [("shadow", "mismatch")])
         self.assertEqual(shadowed, self.saved_without_shadow(model, self.path("doc.3dm")),
                          "the real save is byte-identical to a save without the shadow")
-        records = self.records()
-        self.assertEqual(len(records), 1)
-        self.assertEqual(shadow.get("last_record"), records[0])
-        with open(records[0]) as stream:
-            text = stream.read()
-        record = json.loads(text)
-        self.assertEqual((record["format"], record["outcome"], record["stage"]),
-                         (ndm.SHADOW_RECORD_FORMAT, "mismatch", "compare"))
-        injected = [row for row in record["differences"] if row["id"] == INJECTED]
-        self.assertEqual(len(injected), 1, record["differences"])
-        self.assertEqual((injected[0]["kind"], injected[0]["rhino3dm"]), ("object", None))
-        self.assertEqual(len(injected[0]["native"]), 64)
-        self.assertEqual(record["records"]["native"], record["records"]["rhino3dm"] + 1)
-        for private in SECRET + (self.dir, "doc.3dm"):
-            self.assertNotIn(private, text, "a diagnostic holds record kinds, ids and digests only")
+        first = str(next(iter(model.file.Objects)).Attributes.Id)
+        row = self.ledger()[0]
+        self.assertEqual((row[4], row[9], row[13]), ("compare", "1", f"object {first} name,attributes"))
+        [record] = self.diagnostics()
+        self.assertEqual(row[11], os.path.basename(record))
+        with open(record) as stream:
+            body = json.load(stream)
+        self.assertEqual((body["format"], body["outcome"], body["differences_total"]),
+                         ("narwhal-mirror-save-shadow-2", "mismatch", 1))
+        [difference] = body["differences"]
+        self.assertEqual((difference["table"], difference["id"], difference["fields"]), ("object", first, ["name", "attributes"]))
+        self.assertEqual((len(difference["native"]), len(difference["rhino3dm"])), (64, 64))
+        self.assert_private()
         self.assertEqual(scratch_left(), [])
 
-    def test_native_refusal_is_recorded_and_save_unchanged(self):
+    def test_native_crash_never_reaches_the_app_or_the_save(self):
         model = self.model()
-        self.assertTrue(model.save(self.path("doc.3dm")))
-
-        def truncate(native_path):        # the native file no longer reads
-            with open(native_path, "r+b") as stream:
-                stream.truncate(64)
-        ndm._shadow_fault = truncate
-        self.assertTrue(model.save(self.path("doc.3dm")))
-        with open(self.path("doc.3dm"), "rb") as stream:
-            shadowed = stream.read()
-        shadow = self.shadow(model)
-        ndm._shadow_fault = None
-        self.assertEqual((shadow.get("matched"), shadow.get("refused")), (1, 1), shadow)
+        with mock.patch.dict(os.environ, {FAULT: "crash:write"}):
+            self.assertTrue(model.save(self.path("doc.3dm")))
+            with open(self.path("doc.3dm"), "rb") as stream:
+                shadowed = stream.read()
+            [row] = self.ledger()
+        self.assertEqual((row[3], row[4]), ("failed", "write"), row)
+        self.assertIn("SIGSEGV", row[12])
         self.assertEqual(shadowed, self.saved_without_shadow(model, self.path("doc.3dm")))
-        records = self.records()
-        self.assertEqual(len(records), 1)
-        with open(records[0]) as stream:
-            record = json.load(stream)
-        self.assertEqual((record["outcome"], record["stage"]), ("refused", "read"))
-        self.assertIn("native read failed", record["reason"])
+        self.assertTrue(model.save(self.path("doc.3dm")), "the app process carries on")
+        self.assertEqual(self.outcomes()[-1], ("shadow", "matched"))
         self.assertEqual(scratch_left(), [])
 
-    def test_document_the_mirror_refuses_never_fails_the_save(self):
-        """A build-time refusal (the mirror's own message for a document it does not carry)
-        never fails the real save and is recorded. Simulated at the build call: MEASURED, the
-        real refusing document (a render light) is already refused by the document observer's
-        snapshot before any save reaches the writer."""
+    def test_native_hang_is_bounded_and_never_delays_the_save(self):
         model = self.model()
-        real = ndm.load
+        with mock.patch.dict(os.environ, {FAULT: "hang:build", ndm.TIMEOUT_ENV: "4"}):
+            began = time.monotonic()
+            self.assertTrue(model.save(self.path("doc.3dm")))
+            saved = time.monotonic() - began
+            self.assertLess(saved, 2.0, "the save never waits for the job")
+            self.assertTrue(ndm.shadow_wait(60), "the hung job is stopped")
+            waited = time.monotonic() - began
+        [row] = self.ledger()
+        self.assertEqual((row[3], row[4]), ("timed_out", "build"), row)
+        self.assertLess(waited, 30, "stopped near its time limit")
+        self.assertGreaterEqual(float(row[10]), 4.0)
+        print(f"hung job: save returned in {saved:.2f} s; job stopped after {float(row[10]):.1f} s")
 
-        class Refusing:
-            def __getattr__(self, name):
-                return getattr(real(), name)
+    def test_a_newer_save_supersedes_one_not_yet_compared(self):
+        model = self.model(exact=False)
+        with mock.patch.dict(os.environ, {FAULT: "hang:build", ndm.TIMEOUT_ENV: "3"}):
+            for name in ("a.3dm", "b.3dm", "c.3dm"):
+                self.assertTrue(model.save(self.path(name)))
+            outcomes = sorted(row[3] for row in self.ledger())
+        self.assertEqual(outcomes, ["superseded", "timed_out", "timed_out"])
 
-            @staticmethod
-            def build(_file):
-                raise RuntimeError("render lights are not mirrored yet")
-        ndm.load = Refusing
-        try:
-            self.assertTrue(model.save(self.path("refused.3dm")))
-        finally:
-            ndm.load = real
-        shadow = self.shadow(model)
-        self.assertEqual((shadow.get("captured"), shadow.get("refused")), (None, 1), shadow)
-        self.assertEqual(len(r3.File3dm.Read(self.path("refused.3dm")).Objects), 3)
-        with open(self.records()[0]) as stream:
-            record = json.load(stream)
-        self.assertEqual((record["outcome"], record["stage"]), ("refused", "build"))
+    def test_refusal_and_missing_library_are_recorded_not_raised(self):
+        f = r3.File3dm()
+        f.Objects.Add(r3.Light(), None)              # a render light: not carried
+        self.assertTrue(f.Write(self.path("light.3dm"), 8))
+        ndm.shadow_capture(self.path("light.3dm"), 8)
+        self.assertEqual([(r[3], r[4], r[12]) for r in self.ledger()],
+                         [("refused", "build", "RuntimeError: render lights are not mirrored yet")])
+        model = self.model(exact=False)
+        with mock.patch.dict(os.environ, {ndm.ENV: self.path("missing.so")}):
+            self.assertTrue(model.save(self.path("doc.3dm")))
+            self.assertTrue(model.save(self.path("doc.3dm")))
+        rows = self.ledger()
+        self.assertEqual([(r[3], r[4]) for r in rows[1:]], [("unavailable", "setup")], "once per process")
+        self.assertEqual(ndm.shadow_status()["unavailable_saves"], 2)
+
+    def test_an_unqualified_library_is_refused_in_the_job(self):
+        lib = self.path("lib")
+        os.mkdir(lib)
+        shutil.copy(LIBRARY, lib)
+        with open(os.path.join(os.path.dirname(LIBRARY), "build.json")) as stream:
+            receipt = json.load(stream)
+        receipt["checks"]["mutants"] = {}
+        with open(os.path.join(lib, "build.json"), "w") as stream:
+            json.dump(receipt, stream)
+        with mock.patch.dict(os.environ, {ndm.ENV: os.path.join(lib, os.path.basename(LIBRARY))}):
+            self.assertTrue(self.model(exact=False).save(self.path("doc.3dm")))
+            [row] = self.ledger()
+        self.assertEqual((row[3], row[4]), ("unavailable", "load"))
+        self.assertIn("lacks GREEN controls and RED mutants", row[12])
+
+    def test_on_by_default_preference_off_and_environment_override(self):
+        model = self.model(exact=False)
+        self.assertTrue(ndm.shadow_enabled(), "on by default")
+        from narwhal3d import preferences
+        preferences.update({"document_save_shadow": False})
+        self.assertTrue(model.save(self.path("off.3dm")))
+        self.assertEqual(self.ledger(), [], "the preference turns it off")
+        with mock.patch.dict(os.environ, {ndm.SHADOW_ENV: "1"}):
+            self.assertTrue(model.save(self.path("forced.3dm")))
+        self.assertEqual(self.outcomes(), [("shadow", "matched")], "the environment overrides it")
+        preferences.update({"document_save_shadow": True})
+        with mock.patch.dict(os.environ, {ndm.SHADOW_ENV: "0"}):
+            self.assertTrue(model.save(self.path("env-off.3dm")))
+        self.assertEqual(len(self.ledger()), 1)
+
+    def test_interactive_session_gets_one_visible_notice(self):
+        model = self.model()
+        with mock.patch.object(ndm, "_interactive", return_value=True):
+            for attempt in range(2):
+                self.assertTrue(narwhal_document.save_model(model, self.path("project.narwhal")))
+                notes = list(model.last_save_warnings)
+                self.assertTrue(ndm.shadow_wait(120))
+                if attempt == 0:
+                    self.assertEqual(len(notes), 1, notes)
+                    self.assertIn("native save check on", notes[0])
+                    self.assertIn("document_save_shadow = false", notes[0])
+                else:
+                    self.assertEqual(notes, [], "once per session")
+            self.assertEqual(self.ledger()[0][5], "1", "an application-window save is marked as evidence")
+
+    def test_summary_and_evaluation_commands_read_the_ledger(self):
+        model = self.model(exact=False)
+        self.assertTrue(model.save(self.path("doc.3dm")))
+        with mock.patch.dict(os.environ, {FAULT: "corrupt:compare"}):
+            self.assertTrue(model.save(self.path("doc.3dm")))
+            self.ledger()
+        folder = os.path.join(self.data, "mirror-shadow")
+        summary = self.core("shadow-summary", folder)
+        self.assertEqual(summary.returncode, 0, summary.stderr)
+        self.assertIn("saves compared: 2 (0 from the application window); equal: 1; mismatched: 1", summary.stdout)
+        self.assertIn(" name,attributes", summary.stdout)
+        evaluation = self.core("shadow-evaluate", folder)
+        self.assertEqual(evaluation.returncode, 3, evaluation.stdout)
+        self.assertIn("S4 ledger criteria: NOT MET", evaluation.stdout)
+
+
+class NativeWriter(Base):
+    def setUp(self):
+        super().setUp()
+        from narwhal3d import preferences
+        preferences.update({"document_writer": "native"})
+        self.inputs, self.reports = [], []
+        real_scratch, real_job = ndm._scratch, ndm._run_job
+
+        def scratch(path):
+            folder = real_scratch(path)
+            self.inputs.append(sha(folder / "rhino3dm.3dm"))
+            return folder
+
+        def job(*args):
+            result = real_job(*args)
+            self.reports.append(result[3])
+            return result
+        for name, value in (("_scratch", scratch), ("_run_job", job)):
+            patcher = mock.patch.object(ndm, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def saved(self, model, fault=None):
+        target = self.path("project.narwhal")
+        with mock.patch.dict(os.environ, {FAULT: fault} if fault else {}):
+            self.assertTrue(narwhal_document.save_model(model, target))
+        members = {member: digest for digest, _size, member in native_document.inspect(target)}
+        return members["document.3dm"], list(model.last_save_warnings)
+
+    def test_native_writer_writes_the_saved_document(self):
+        model = self.model()
+        png(self.path("capture.png"))
+        with mock.patch("narwhal3d.file_preview.attach",
+                        lambda doc, _m: native_document.embed_preview(doc, self.path("capture.png"))):
+            member, notes = self.saved(model)
+        self.assertEqual(notes, [])
+        self.assertEqual(self.outcomes(), [("write", "written")], "no separate shadow in native mode")
+        self.assertEqual(member, self.reports[0]["sha256"], "the saved document IS the verified native file")
+        loaded = narwhal_document.load_model(self.path("project.narwhal"))
+        self.assertEqual(sorted(str(o.Attributes.Id) for o in loaded.file.Objects),
+                         sorted(str(o.Attributes.Id) for o in model.file.Objects))
+        unpacked = self.path("unpacked")
+        native_document.unpack(self.path("project.narwhal"), unpacked)
+        self.assertEqual(self.core("thumbnail", os.path.join(unpacked, "document.3dm"),
+                                   self.path("t.png"), "32").returncode, 0, "the preview survives")
         self.assertEqual(scratch_left(), [])
+        self.assertNotIn(ndm._MODULE, sys.modules)
 
-    # ------------------------------------------------------------------- mirror off
-    def test_mirror_off_never_runs_the_shadow(self):
+    def assert_refused(self, fault, stage, words):
         model = self.model()
-        os.environ.pop(ndm.ENV)
-        calls = []
-        real = ndm.shadow_save
-        ndm.shadow_save = lambda *args: calls.append(args)
-        threads = {thread.name for thread in threading.enumerate()}
-        try:
-            self.assertTrue(model.save(self.path("off.3dm")))
-            narwhal_document._stage(model, self.path("off.narwhal")).cleanup()
-        finally:
-            ndm.shadow_save = real
-            os.environ[ndm.ENV] = LIBRARY
-        self.assertEqual(calls, [])
-        self.assertEqual(ndm.status(model)["shadow"], {})
-        self.assertEqual(self.records(), [])
-        if "narwhal-mirror-shadow" not in threads:
-            self.assertNotIn("narwhal-mirror-shadow", {thread.name for thread in threading.enumerate()})
+        member, notes = self.saved(model, fault)
+        self.assertEqual(len(notes), 1, f"one visible refusal note: {notes}")
+        self.assertEqual(member, self.inputs[-1], "the save keeps rhino3dm's own file")
+        [note] = notes
+        self.assertIn("the native document writer refused this save", note)
+        self.assertIn(f"at {stage}: ", note)
+        self.assertIn(words, note)
+        self.assertIn("it was written by rhino3dm", note)
+        row = self.ledger()[-1]
+        self.assertEqual((row[2], row[4]), ("write", stage), row)
+        self.assertEqual(len(narwhal_document.load_model(self.path("project.narwhal")).file.Objects), 3)
+        self.assert_private()
+        return row
+
+    def test_a_corrupted_record_is_refused_at_the_compare(self):
+        row = self.assert_refused("corrupt:compare", "compare", "record streams differ")
+        self.assertEqual(row[3], "mismatch")
+        self.assertTrue(row[13].endswith(" name,attributes"), row)
+
+    def test_the_rhino3dm_read_back_refuses_what_it_reads_differently(self):
+        self.assertEqual(self.assert_refused("corrupt:verify", "verify", "reads the native file differently")[3],
+                         "refused")
+
+    def test_a_file_changed_after_verification_is_refused(self):
+        self.assert_refused("corrupt:report", "handover", "changed after it was verified")
+
+    def test_a_native_crash_falls_back_visibly(self):
+        self.assertEqual(self.assert_refused("crash:build", "build", "SIGSEGV")[3], "failed")
+
+    def test_an_uncarried_record_type_is_refused_by_name(self):
+        folder = self.path("staged")
+        os.mkdir(folder)
+        f = r3.File3dm()
+        f.Objects.Add(r3.Light(), None)
+        self.assertTrue(f.Write(os.path.join(folder, "document.3dm"), 8))
+        before = sha(os.path.join(folder, "document.3dm"))
+        staged = mock.Mock(root=Path(folder), notes=[])
+        narwhal_document._native_document_writer(staged)
+        self.assertEqual(sha(os.path.join(folder, "document.3dm")), before, "rhino3dm's file is kept")
+        self.assertEqual(len(staged.notes), 1, staged.notes)
+        [note] = staged.notes
+        self.assertIn("refused at build: RuntimeError: render lights are not mirrored yet", note)
+        self.assertEqual(os.listdir(folder), ["document.3dm"], "no native file left in the save")
+
+    def test_writer_setting_reverts_with_one_preference(self):
+        from narwhal3d import preferences
+        preferences.update({"document_writer": "rhino3dm"})
+        model = self.model()
+        member, _notes = self.saved(model)
+        self.assertEqual(self.outcomes(), [("shadow", "matched")], "rhino3dm writes; the shadow compares")
+        self.assertEqual(member, self.inputs[0])
+        with mock.patch.dict(os.environ, {ndm.WRITER_ENV: "native"}):
+            self.saved(model)
+        self.assertEqual(self.outcomes()[-1], ("write", "written"), "the environment overrides it")
 
 
 if __name__ == "__main__":

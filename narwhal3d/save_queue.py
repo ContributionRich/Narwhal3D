@@ -293,6 +293,8 @@ def _complete(job):
 
     job.thread = None
     if job.staged is not None:
+        job.native_notes = list(job.staged.notes)   # native writer refusals, notices (S2/S4)
+        job.notes.extend(job.native_notes)
         job.staged.cleanup()
         job.staged = None
     exc = job.error
@@ -354,6 +356,8 @@ def _succeed(job):
             file_commands._prune_native_recovery(folder, 10)
         except Exception:  # noqa: BLE001
             pass
+        for note in getattr(job, "native_notes", ()):
+            _log(job, f"Autosave note: {note}")
         _log(job, f"Autosaved to {job.target}")
     _end(job)
 
