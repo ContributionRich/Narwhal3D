@@ -9,6 +9,8 @@ const HOST_CORE_SOURCES: &[&str] = &[
     "native/host_core/tests/scheduler.rs",
     "native/host_core/src/services.rs",
     "native/host_core/tests/services.rs",
+    "native/host_core/src/input.rs",
+    "native/host_core/tests/input.rs",
     "native/host_core/host/test_support/WM_api.hh",
     "native/host_core/include/host_core.h",
     "native/host_core/tests/abi.c",
@@ -18,6 +20,7 @@ const HOST_CORE_SOURCES: &[&str] = &[
     "native/host_core/host/tests.rs",
     "native/host_core/host/test_support/BKE_context.hh",
     "native/host_core/host/test_support/BLI_threads.h",
+    "native/host_core/host/test_support/WM_types.hh",
     "native/host_core/host/test_support/DNA_windowmanager_types.h",
     "native/host_core/host/test_support/witness.cc",
 ];

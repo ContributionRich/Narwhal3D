@@ -21,6 +21,8 @@ HOST_CORE_INPUTS=(
   "$ROOT_DIR/native/host_core/tests/scheduler.rs"
   "$ROOT_DIR/native/host_core/src/services.rs"
   "$ROOT_DIR/native/host_core/tests/services.rs"
+  "$ROOT_DIR/native/host_core/src/input.rs"
+  "$ROOT_DIR/native/host_core/tests/input.rs"
   "$ROOT_DIR/native/host_core/host/test_support/WM_api.hh"
   "$ROOT_DIR/native/host_core/include/host_core.h"
   "$ROOT_DIR/native/host_core/tests/abi.c"
@@ -30,6 +32,7 @@ HOST_CORE_INPUTS=(
   "$ROOT_DIR/native/host_core/host/tests.rs"
   "$ROOT_DIR/native/host_core/host/test_support/BKE_context.hh"
   "$ROOT_DIR/native/host_core/host/test_support/BLI_threads.h"
+  "$ROOT_DIR/native/host_core/host/test_support/WM_types.hh"
   "$ROOT_DIR/native/host_core/host/test_support/DNA_windowmanager_types.h"
   "$ROOT_DIR/native/host_core/host/test_support/witness.cc"
 )

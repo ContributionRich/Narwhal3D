@@ -92,6 +92,10 @@ fn cpp_shim_real_rust_abi() {
             String::from_utf8_lossy(&retry.stderr)
         );
     }
+    let input = Command::new(&executable).arg("input").output().unwrap();
+    let input_log = String::from_utf8(input.stderr).unwrap();
+    assert!(input.status.success(), "{input_log}");
+    input_contract(&input_log);
     let redraw = Command::new(&executable).arg("redraw").output().unwrap();
     assert!(
         redraw.status.success(),
@@ -148,4 +152,69 @@ fn cpp_shim_real_rust_abi() {
         !stderr.contains("\"status\":1") && !stderr.contains("error"),
         "{stderr}"
     );
+}
+
+/// Exact native marker sequence for the witness input case (see witness.cc input_case).
+fn input_contract(log: &str) {
+    let (disabled, enabled) = log.split_once("WITNESS input-disabled-end\n").expect(log);
+    assert!(!disabled.contains("NARWHAL_HOST_CORE_INPUT"), "{log}");
+    let lines: Vec<&str> = enabled
+        .lines()
+        .filter(|l| l.starts_with("NARWHAL_HOST_CORE_INPUT "))
+        .collect();
+    let field = |line: &str, name: &str| -> String {
+        let key = format!("\"{name}\":");
+        let rest = &line[line.find(&key).unwrap_or_else(|| panic!("{name}: {line}")) + key.len()..];
+        rest.split([',', '}'])
+            .next()
+            .unwrap()
+            .trim_matches('"')
+            .to_string()
+    };
+    let summary: Vec<String> = lines
+        .iter()
+        .map(|l| {
+            format!(
+                "{} s{} k{} v{} c{} h{} m{} f{} t{} x{} y{}",
+                field(l, "phase"),
+                field(l, "status"),
+                field(l, "kind"),
+                field(l, "value"),
+                field(l, "code"),
+                field(l, "host_code"),
+                field(l, "modifiers"),
+                field(l, "flags"),
+                field(l, "text"),
+                field(l, "x"),
+                field(l, "y"),
+            )
+        })
+        .collect();
+    let expected = [
+        "input s0 k5 v1 c0 h0 m0 f1 t x40 y50",
+        "input s0 k3 v0 c0 h4 m0 f1 t x40 y50",
+        "input s0 k1 v1 c65 h97 m3 f1 tc3a9 x40 y50",
+        "input s0 k1 v1 c295 h323 m0 f1 t x40 y50",
+        "input s0 k1 v1 c294 h322 m0 f1 t x40 y50",
+        "input_capture s0 k1 v1 c294 h322 m0 f0 t x40 y50",
+        "input_consumed s0 k1 v1 c295 h323 m0 f3 t x40 y50",
+        "input s0 k1 v1 c294 h322 m0 f1 t x40 y50",
+        "input_release s0 k1 v1 c294 h322 m0 f0 t x40 y50",
+        "input s0 k1 v1 c295 h323 m0 f1 t x40 y50",
+        "input s0 k1 v1 c257 h220 m0 f1 t x40 y50",
+        "input s0 k1 v3 c66 h98 m0 f1 t62 x40 y50",
+        "input s0 k1 v1 c0 h222 m0 f1 t x40 y50",
+        "input s0 k2 v4 c3 h3 m28 f1 t x40 y50",
+        "input s0 k4 v1 c2 h11 m0 f1 t x40 y50",
+        "input_error s1 k1 v1 c65 h97 m0 f0 tc328 x40 y50",
+        "input_unscoped s4 k0 v0 c0 h0 m0 f0 t x0 y0",
+        "input s0 k1 v1 c294 h322 m0 f1 t x40 y50",
+        "input_capture s0 k1 v1 c294 h322 m0 f0 t x40 y50",
+        "input_consumed s0 k1 v1 c295 h323 m0 f3 t x40 y50",
+        "input s0 k5 v1 c0 h0 m0 f1 t x40 y50",
+        "input s0 k1 v1 c295 h323 m0 f1 t x40 y50",
+        "input s0 k5 v2 c0 h0 m0 f0 t x40 y50",
+        "input s0 k3 v0 c0 h4 m0 f0 t x40 y50",
+    ];
+    assert_eq!(summary, expected, "{log}");
 }

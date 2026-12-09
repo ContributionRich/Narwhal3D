@@ -2,9 +2,11 @@
 #include "BKE_context.hh"
 #include "DNA_windowmanager_types.h"
 #include "WM_api.hh"
+#include "WM_types.hh"
 #include <cstdlib>
 #include <cstring>
 #include <cassert>
+#include <cstdio>
 using namespace blender;
 bool test_main_thread = true;
 static unsigned fake_frees = 0;
@@ -201,11 +203,74 @@ static void lifetime_case(bContext &c, wmWindowManager &wm)
   assert(nh_task_poll(session, abandoned.handle).status == NH_STALE);
   assert(nh_tasks_pump(session, 1).status == NH_STALE);
 }
+static wmEvent make_event(wmEventType type, short val, const char *text = "",
+                          unsigned modifiers = 0, unsigned flag = 0)
+{
+  wmEvent e{};
+  e.type = type;
+  e.val = val;
+  e.xy[0] = 40;
+  e.xy[1] = 50;
+  std::strncpy(e.utf8_buf, text, sizeof(e.utf8_buf));
+  e.modifier = wmEventModifierFlag(modifiers);
+  e.flag = eWM_EventFlag(flag);
+  return e;
+}
+static void input_case(bContext &c)
+{
+  const wmEvent f23 = make_event(EVT_F23KEY, KM_PRESS);
+  const wmEvent f24 = make_event(EVT_F24KEY, KM_PRESS);
+  // Pilot on, input flag off: the hook returns before touching any state.
+  unsetenv("NARWHAL_HOST_CORE_INPUT_PILOT");
+  WM_narwhal_host_core_tick(&c);
+  assert(!WM_narwhal_host_core_input(&c, c.win, &f24));
+  std::fprintf(stderr, "WITNESS input-disabled-end\n");
+  setenv("NARWHAL_HOST_CORE_INPUT_PILOT", "1", 1);
+  c.win->active = 1;
+  const wmEvent motion = make_event(MOUSEMOVE, KM_NOTHING);
+  assert(!WM_narwhal_host_core_input(&c, c.win, &motion));  // focus gain + motion
+  const wmEvent typed = make_event(EVT_AKEY, KM_PRESS, "\xc3\xa9", KM_SHIFT | KM_CTRL);
+  assert(!WM_narwhal_host_core_input(&c, c.win, &typed));
+  assert(!WM_narwhal_host_core_input(&c, c.win, &f24));  // not captured: passes through
+  assert(!WM_narwhal_host_core_input(&c, c.win, &f23));  // requests capture
+  assert(WM_narwhal_host_core_input(&c, c.win, &f24));   // captured receiver consumes
+  assert(!WM_narwhal_host_core_input(&c, c.win, &f23));  // releases
+  assert(!WM_narwhal_host_core_input(&c, c.win, &f24));
+  const wmEvent enter = make_event(EVT_RETKEY, KM_PRESS, "\r");
+  assert(!WM_narwhal_host_core_input(&c, c.win, &enter));  // control text not published
+  const wmEvent repeat = make_event(wmEventType(EVT_AKEY + 1), KM_PRESS, "b", 0, WM_EVENT_IS_REPEAT);
+  assert(!WM_narwhal_host_core_input(&c, c.win, &repeat));
+  const wmEvent unmapped = make_event(EVT_LINEFEEDKEY, KM_PRESS);
+  assert(!WM_narwhal_host_core_input(&c, c.win, &unmapped));
+  const wmEvent dbl = make_event(RIGHTMOUSE, KM_DBL_CLICK, "", KM_ALT | KM_OSKEY | KM_HYPER);
+  assert(!WM_narwhal_host_core_input(&c, c.win, &dbl));
+  const wmEvent wheel = make_event(WHEELDOWNMOUSE, KM_PRESS);
+  assert(!WM_narwhal_host_core_input(&c, c.win, &wheel));
+  const wmEvent invalid = make_event(EVT_AKEY, KM_PRESS, "\xc3\x28");
+  assert(!WM_narwhal_host_core_input(&c, c.win, &invalid));  // core refuses, host keeps it
+  test_main_thread = false;
+  assert(!WM_narwhal_host_core_input(&c, c.win, &f23));
+  test_main_thread = true;
+  wmWindow other{};
+  assert(!WM_narwhal_host_core_input(&c, &other, &f24));
+  assert(!WM_narwhal_host_core_input(&c, &other, &f24));  // reported once
+  // Capture ends with the window scope: replacement, then the old capture is gone.
+  assert(!WM_narwhal_host_core_input(&c, c.win, &f23));
+  assert(WM_narwhal_host_core_input(&c, c.win, &f24));
+  fake_destructive_boundary();
+  assert(!WM_narwhal_host_core_input(&c, c.win, &f24));  // no scope during the gap
+  WM_narwhal_host_core_tick(&c);
+  assert(!WM_narwhal_host_core_input(&c, c.win, &f24));  // fresh window: not captured
+  c.win->active = 0;
+  assert(!WM_narwhal_host_core_input(&c, c.win, &motion));  // focus loss + motion
+  WM_narwhal_host_core_exit();
+  assert(!WM_narwhal_host_core_input(&c, c.win, &f24));
+}
 int main(int argc, char **argv) {
   wmWindowManager wm{};
   wmWindow win{};
   bContext c{nullptr, &wm, &win, nullptr};
-  if (argc == 2 && (std::strcmp(argv[1], "enabled") == 0 || std::strcmp(argv[1], "stress") == 0 || std::strcmp(argv[1], "lifetime") == 0 || std::strcmp(argv[1], "contention") == 0 || std::strcmp(argv[1], "redraw") == 0 || std::strcmp(argv[1], "close_retry") == 0 || std::strcmp(argv[1], "destroy_retry") == 0)) {
+  if (argc == 2 && (std::strcmp(argv[1], "enabled") == 0 || std::strcmp(argv[1], "stress") == 0 || std::strcmp(argv[1], "lifetime") == 0 || std::strcmp(argv[1], "contention") == 0 || std::strcmp(argv[1], "redraw") == 0 || std::strcmp(argv[1], "close_retry") == 0 || std::strcmp(argv[1], "destroy_retry") == 0 || std::strcmp(argv[1], "input") == 0)) {
     setenv("NARWHAL_HOST_CORE_PILOT", "1", 1);
   } else {
     unsetenv("NARWHAL_HOST_CORE_PILOT");
@@ -216,6 +281,10 @@ int main(int argc, char **argv) {
   test_main_thread = true;
   if (argc == 2 && (std::strcmp(argv[1], "close_retry") == 0 || std::strcmp(argv[1], "destroy_retry") == 0)) {
     lifecycle_retry_case(c, std::strcmp(argv[1], "destroy_retry") == 0);
+    return 0;
+  }
+  if (argc == 2 && std::strcmp(argv[1], "input") == 0) {
+    input_case(c);
     return 0;
   }
   if (argc == 2 && std::strcmp(argv[1], "redraw") == 0) {
