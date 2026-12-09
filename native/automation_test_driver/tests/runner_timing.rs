@@ -278,9 +278,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the source-tools Python retirement ledger check,
 // and reviewed PR #294 (Cylinder/Cone/Sphere construction modes),
 // and reviewed PR #295 (Shell EditThickness, OffsetSrf ThroughPoint),
-// and reviewed PR #296 (Move Normal and Rotate3D SurfaceNormal).
+// and reviewed PR #296 (Move Normal and Rotate3D SurfaceNormal),
+// and reviewed PR #280 (Split Isocurve and Shrink).
 const REVIEWED_DISPATCH_SHA: &str =
-    "b7164c37fa66e4e11d52a396d35a6ab83f7bc12a6887759f6cfc13c1f0e8d257";
+    "577e8219c339d068143d7641293091bc88a927bbea138135fd9e8b0260ae4d41";
 const REVIEWED_ADDITIONS: [&str; 31] = [
     r#"run "native document mirror save shadow (stage S2)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" PYTHONNOUSERSITE=1 PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
