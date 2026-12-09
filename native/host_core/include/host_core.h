@@ -158,6 +158,30 @@ int32_t nh_input_capture(NhSessionHandle session, NhWindowHandle window,
 int32_t nh_input_release(NhSessionHandle session, NhWindowHandle window,
                          NhCallbackHandle callback);
 NhInputResult nh_input_dispatch(NhSessionHandle session, NhInputEvent event);
+/* Native startup profile (#218 A6): applied by the runtime before any Python runs. */
+#define NH_STARTUP_SESSION_ONLY_PREFERENCES 1u
+#define NH_STARTUP_NO_SPLASH 2u
+#define NH_STARTUP_EMPTY_SCENE 4u
+#define NH_STARTUP_SCENE_UNITS 8u
+#define NH_STARTUP_STEPS_ALL 15u
+#define NH_STARTUP_UNIT_SYSTEM_METRIC 1u
+#define NH_STARTUP_INCOMPLETE 8
+#define NH_STARTUP_MARKER_CAPACITY 32u
+typedef struct {
+    uint32_t version, size;
+    uint32_t steps, unit_system;
+    const char *length_unit;
+    const char *marker_name;
+} NhStartupProfile;
+typedef struct {
+    uint32_t version, size;
+    uint32_t applied, objects_remaining;
+    uint32_t scenes, scenes_in_profile_units;
+    uint64_t reserved;
+} NhStartupReport;
+int32_t nh_startup_profile(NhStartupProfile *profile);
+int32_t nh_startup_commit(const NhStartupReport *report, uint64_t pid, char *marker,
+                          size_t capacity);
 #ifdef __cplusplus
 }
 #endif

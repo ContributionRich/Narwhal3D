@@ -447,6 +447,7 @@ def verify_lock_and_markers(appdir: Path, identity: JsonObject) -> None:
         "blender_patches/narwhal3d_app_icon.svg",
         "blender_patches/narwhal3d_window_icons.json",
         "blender_patches/apply_host_core.rs",
+        "blender_patches/apply_native_startup.rs",
         "native/host_core/.gitignore",
         "native/host_core/Cargo.toml",
         "native/host_core/Cargo.lock",
@@ -458,11 +459,15 @@ def verify_lock_and_markers(appdir: Path, identity: JsonObject) -> None:
         "native/host_core/tests/services.rs",
         "native/host_core/src/input.rs",
         "native/host_core/tests/input.rs",
+        "native/host_core/src/startup.rs",
+        "native/host_core/tests/startup.rs",
         "native/host_core/host/test_support/WM_api.hh",
         "native/host_core/include/host_core.h",
         "native/host_core/tests/abi.c",
         "native/host_core/host/WM_narwhal_host_core.hh",
         "native/host_core/host/wm_narwhal_host_core.cc",
+        "native/host_core/host/WM_narwhal_startup.hh",
+        "native/host_core/host/wm_narwhal_startup.cc",
         "native/host_core/host/README.md",
         "native/host_core/host/tests.rs",
         "native/host_core/host/test_support/BKE_context.hh",
@@ -492,6 +497,8 @@ def verify_lock_and_markers(appdir: Path, identity: JsonObject) -> None:
         raise VerificationError("native runtime marker has the wrong version banner")
     if not binary_contains(binary, b"NARWHAL_HOST_CORE_PILOT_V1"):
         raise VerificationError("native runtime binary lacks the host-core pilot marker")
+    if not binary_contains(binary, b"NARWHAL_NATIVE_STARTUP_V1"):
+        raise VerificationError("native runtime binary lacks the native startup hook marker")
     if not binary_contains(binary, b" - Narwhal 3D") or not binary_contains(binary, b"Narwhal 3D quit"):
         raise VerificationError("native runtime binary lacks required Narwhal title/quit markers")
 

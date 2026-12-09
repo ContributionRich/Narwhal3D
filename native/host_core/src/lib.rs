@@ -141,6 +141,7 @@ result!(CallbackResult, CallbackHandle);
 pub mod input;
 pub mod scheduler;
 pub mod services;
+pub mod startup;
 #[no_mangle]
 pub extern "C" fn nh_session_create(c: Config) -> SessionResult {
     let mut handle = SessionHandle::default();

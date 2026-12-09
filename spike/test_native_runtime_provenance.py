@@ -35,6 +35,7 @@ INPUTS = (
 )
 HOST_INPUTS = (
     "blender_patches/apply_host_core.rs",
+    "blender_patches/apply_native_startup.rs",
     "native/host_core/.gitignore",
     "native/host_core/Cargo.toml",
     "native/host_core/Cargo.lock",
@@ -46,11 +47,15 @@ HOST_INPUTS = (
     "native/host_core/tests/services.rs",
     "native/host_core/src/input.rs",
     "native/host_core/tests/input.rs",
+    "native/host_core/src/startup.rs",
+    "native/host_core/tests/startup.rs",
     "native/host_core/host/test_support/WM_api.hh",
     "native/host_core/include/host_core.h",
     "native/host_core/tests/abi.c",
     "native/host_core/host/WM_narwhal_host_core.hh",
     "native/host_core/host/wm_narwhal_host_core.cc",
+    "native/host_core/host/WM_narwhal_startup.hh",
+    "native/host_core/host/wm_narwhal_startup.cc",
     "native/host_core/host/README.md",
     "native/host_core/host/tests.rs",
     "native/host_core/host/test_support/BKE_context.hh",
@@ -77,6 +82,7 @@ BINARY = """#!/bin/sh
 # RNA_WINDOW_DRAW_HANDLE
 # narwhal_defer_close
 # NARWHAL_HOST_CORE_PILOT_V1
+# NARWHAL_NATIVE_STARTUP_V1
 printf 'Narwhal 3D 5.2.2 fixture\\n'
 """
 
@@ -165,11 +171,13 @@ def main():
             "windowmanager/intern/wm_event_system.cc": '#include "WM_api.hh"\nvoid wm_event_do_handlers(bContext *C)\n{\n'
                 "      CTX_wm_window_set(C, &win);\n\n#ifdef WITH_XR_OPENXR\n"
                 "      if (event->type == EVT_XR_ACTION) {\n}\n",
-            "windowmanager/intern/wm_init_exit.cc": '#include "WM_api.hh"\nvoid WM_exit_ex(bContext *C, const bool do_python_exit, const bool do_user_exit_actions)\n{\n}\nvoid WM_exit(bContext *C, const int exit_code)\n{\n}\n',
+            "windowmanager/intern/wm_init_exit.cc": '#include "WM_api.hh"\nvoid WM_exit_ex(bContext *C, const bool do_python_exit, const bool do_user_exit_actions)\n{\n}\nvoid WM_exit(bContext *C, const int exit_code)\n{\n}\n'
+                "void WM_init(bContext *C, int argc, const char **argv)\n{\n"
+                "  wm_homefile_read_ex(C, &read_homefile_params, nullptr, &params_file_read_post);\n}\n",
             "windowmanager/intern/wm_window.cc": 'void wm_window_free(bContext *C, wmWindowManager *wm, wmWindow *win)\n{\n}\nvoid wm_window_close(bContext *C, wmWindowManager *wm, wmWindow *win)\n{\n}\n',
             "windowmanager/intern/wm.cc": '#include "WM_api.hh"\nvoid wm_close_and_free(bContext *C, wmWindowManager *wm)\n{\n}\n',
             "windowmanager/intern/wm_files.cc": '#include "WM_api.hh"\nbool WM_file_read(bContext *C,\n                  const char *filepath,\n                  const bool use_scripts_autoexec_check,\n                  ReportList *reports)\n{\n}\nvoid wm_homefile_read_ex(bContext *C,\n                         const wmHomeFileRead_Params *params_homefile,\n                         ReportList *reports,\n                         wmFileReadPost_Params **r_params_file_read_post)\n{\n}\n',
-            "windowmanager/CMakeLists.txt": '  intern/wm_event_system.cc\nblender_add_lib_nolist(bf_windowmanager "${SRC}" "${INC}" "${INC_SYS}" "${LIB}")\n',
+            "windowmanager/CMakeLists.txt": '  intern/wm_event_system.cc\n  intern/wm_init_exit.cc\nblender_add_lib_nolist(bf_windowmanager "${SRC}" "${INC}" "${INC_SYS}" "${LIB}")\n',
         }
         for name, anchors in host_fixtures.items():
             path = self.native_source / name
@@ -181,6 +189,12 @@ def main():
                         str(ROOT / 'blender_patches/apply_host_core.rs'), '-o', str(self.host_tool)],
                        check=True, capture_output=True, timeout=15)
         subprocess.run([str(self.host_tool), str(self.native_source)],
+                       check=True, capture_output=True, timeout=5)
+        self.startup_tool = self.root / 'apply_native_startup'
+        subprocess.run(['rustc', '+1.95.0', '--edition', '2024',
+                        str(ROOT / 'blender_patches/apply_native_startup.rs'), '-o', str(self.startup_tool)],
+                       check=True, capture_output=True, timeout=15)
+        subprocess.run([str(self.startup_tool), str(self.native_source)],
                        check=True, capture_output=True, timeout=5)
         self.preclose_tool = self.root / 'apply_preclose'
         subprocess.run(['rustc', '--edition', '2024', str(ROOT / 'blender_patches/apply_preclose.rs'),
@@ -320,6 +334,11 @@ printf ' 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]\\n'
                       (self.root / 'cargo.log').read_text())
         self.assertIn('NarwhalHostCoreLifetimeGuard',
                       (self.native_source / 'windowmanager/intern/wm_files.cc').read_text())
+        # The native startup hook is installed after host_core, in the same build.
+        self.assertIn('WM_narwhal_native_startup(CTX_data_main(C));',
+                      (self.native_source / 'windowmanager/intern/wm_init_exit.cc').read_text())
+        self.assertEqual((self.native_source / 'windowmanager/intern/wm_narwhal_startup.cc').read_text(),
+                         (ROOT / 'native/host_core/host/wm_narwhal_startup.cc').read_text())
         self.assertTrue(commands[2].startswith("--install "))
 
     def test_missing_pinned_audio_archive_refuses_before_configure(self):
@@ -364,6 +383,18 @@ printf ' 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]\\n'
         write(header, original + '// changed\n')
         self.assertIn('host_core patch missing or changed', self.record(ok=False))
         self.assertEqual(header.read_text(), original + '// changed\n')
+        self.assertEqual(self.marker.read_bytes(), before)
+
+    def test_record_refuses_missing_native_startup_hook_without_repair(self):
+        self.build()
+        before = self.marker.read_bytes()
+        init = self.native_source / 'windowmanager/intern/wm_init_exit.cc'
+        installed = init.read_text()
+        unhooked = installed.replace('  WM_narwhal_native_startup(CTX_data_main(C));\n', '', 1)
+        self.assertNotEqual(unhooked, installed)
+        write(init, unhooked)
+        self.assertIn('native startup', self.record(ok=False))
+        self.assertEqual(init.read_text(), unhooked)
         self.assertEqual(self.marker.read_bytes(), before)
 
     def test_preclose_source_is_required_before_build_admission(self):
@@ -446,7 +477,8 @@ printf ' 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]\\n'
         overlay.apply(self.native_source)
         write(self.marker, "old marker\n")
         for token in ("NARWHAL3D_STATUSBAR_HEIGHT", "NARWHAL3D_DEFER_FIRST_PRESENT",
-                      "RNA_WINDOW_DRAW_HANDLE", "NARWHAL_HOST_CORE_PILOT_V1"):
+                      "RNA_WINDOW_DRAW_HANDLE", "NARWHAL_HOST_CORE_PILOT_V1",
+                      "NARWHAL_NATIVE_STARTUP_V1"):
             write(self.binary, BINARY.replace(token, "old-runtime"), executable=True)
             self.assertIn("lacks the native patch marker", self.record(ok=False))
             self.assertEqual(self.marker.read_text(), "old marker\n")
@@ -484,6 +516,12 @@ printf ' 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]\\n'
             identity['runtime_binary_sha256'] = marker['binary_sha256']
             write(runtime / self.marker.name, json.dumps(marker))
             with self.assertRaisesRegex(verify.VerificationError, 'host-core pilot marker'):
+                verify.verify_lock_and_markers(appdir, identity)
+            binary.write_bytes(original_binary.replace(b'NARWHAL_NATIVE_STARTUP_V1', b'missing-startup-hook-marker'))
+            marker['binary_sha256'] = hashlib.sha256(binary.read_bytes()).hexdigest()
+            identity['runtime_binary_sha256'] = marker['binary_sha256']
+            write(runtime / self.marker.name, json.dumps(marker))
+            with self.assertRaisesRegex(verify.VerificationError, 'native startup hook marker'):
                 verify.verify_lock_and_markers(appdir, identity)
             binary.write_bytes(original_binary)
             marker['binary_sha256'] = hashlib.sha256(original_binary).hexdigest()

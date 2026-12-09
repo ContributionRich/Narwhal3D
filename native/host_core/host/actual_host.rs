@@ -980,3 +980,195 @@ fn supervisor_deadline_and_output_bound() {
     assert!(child.0.try_wait().unwrap().is_some());
     fs::remove_file(log).unwrap();
 }
+
+// Native startup qualification glue (#218 A6): report the state the runtime's native
+// startup hook left before any application code runs. Nothing is changed from Python.
+const STARTUP_DRIVER: &str = r#"import bpy, os
+p = bpy.context.preferences
+u = bpy.context.scene.unit_settings
+print('NARWHAL_STARTUP_STATE', os.getpid(), os.environ.get('NARWHAL3D_NATIVE_STARTUP') or '-',
+      len(bpy.data.objects), len(bpy.data.scenes), u.system, u.length_unit, u.mass_unit,
+      int(p.use_preferences_save), int(p.view.show_splash), flush=True)
+if not bpy.app.background:
+    bpy.app.timers.register(lambda: bpy.ops.wm.quit_blender(), first_interval=1.0)
+"#;
+const STARTUP_APPLIED: &str =
+    "[narwhal3d] NARWHAL_NATIVE_STARTUP_V1 applied: NARWHAL3D_NATIVE_STARTUP=";
+
+/// The hook replaced an inherited marker with this process's own, and the startup data is
+/// session-only, splash-free, empty and in millimetres before Python ran.
+fn validate_startup(log: &str) -> Result<(), String> {
+    let applied: Vec<&str> = log
+        .lines()
+        .filter_map(|line| line.strip_prefix(STARTUP_APPLIED))
+        .collect();
+    let states: Vec<Vec<&str>> = log
+        .lines()
+        .filter_map(|line| line.strip_prefix("NARWHAL_STARTUP_STATE "))
+        .map(|rest| rest.split(' ').collect())
+        .collect();
+    let ([marker], [state]) = (applied.as_slice(), states.as_slice()) else {
+        return Err(format!(
+            "expected one native startup line and one state line, got {} and {}",
+            applied.len(),
+            states.len()
+        ));
+    };
+    let [
+        pid,
+        seen,
+        objects,
+        scenes,
+        system,
+        length,
+        mass,
+        save,
+        splash,
+    ] = state.as_slice()
+    else {
+        return Err(format!("malformed startup state: {state:?}"));
+    };
+    let own = format!("1:{pid}");
+    for (label, actual, expected) in [
+        ("hook marker", *marker, own.as_str()),
+        ("Python-visible marker", *seen, own.as_str()),
+        ("objects", *objects, "0"),
+        ("unit system", *system, "METRIC"),
+        ("length unit", *length, "MILLIMETERS"),
+        ("mass unit", *mass, "KILOGRAMS"),
+        ("preferences saved on exit", *save, "0"),
+        ("splash", *splash, "0"),
+    ] {
+        if actual != expected {
+            return Err(format!("{label}: expected {expected}, got {actual}"));
+        }
+    }
+    if scenes.parse::<u32>().map_err(|e| e.to_string())? == 0 {
+        return Err("startup data has no scene".into());
+    }
+    Ok(())
+}
+
+fn run_startup(
+    binary: &Path,
+    resources: &Path,
+    scripts: &Path,
+    work: &Path,
+    background: bool,
+) -> Result<String, String> {
+    fs::create_dir(work).map_err(|e| e.to_string())?;
+    for name in ["config", "scripts", "datafiles"] {
+        fs::create_dir(work.join(name)).map_err(|e| e.to_string())?;
+    }
+    let log_path = work.join("startup.log");
+    let output = fs::File::create(&log_path).map_err(|e| e.to_string())?;
+    let mut command = Command::new(binary);
+    if background {
+        command.arg("-b");
+    }
+    command
+        .args([
+            "--factory-startup",
+            "--noaudio",
+            "--python-exit-code",
+            "1",
+            "--python-expr",
+            STARTUP_DRIVER,
+        ])
+        .env("BLENDER_SYSTEM_RESOURCES", resources)
+        .env("BLENDER_SYSTEM_SCRIPTS", scripts)
+        .env("BLENDER_USER_CONFIG", work.join("config"))
+        .env("BLENDER_USER_SCRIPTS", work.join("scripts"))
+        .env("BLENDER_USER_DATAFILES", work.join("datafiles"))
+        // A marker inherited from a parent must never stand for this process.
+        .env("NARWHAL3D_NATIVE_STARTUP", "1:1")
+        .current_dir(work)
+        .stdin(Stdio::null())
+        .stdout(output.try_clone().map_err(|e| e.to_string())?)
+        .stderr(output);
+    let mut child = OwnedChild(
+        command
+            .spawn()
+            .map_err(|e| format!("cannot launch owned runtime: {e}"))?,
+    );
+    let status = wait(&mut child, &log_path, DEADLINE)
+        .map_err(|e| format!("{e}; log={}", log_path.display()))?;
+    if !status.success() {
+        return Err(format!(
+            "owned runtime exited {status}; log={}",
+            log_path.display()
+        ));
+    }
+    fs::read_to_string(&log_path).map_err(|e| e.to_string())
+}
+
+#[test]
+fn actual_gui_startup() -> Result<(), String> {
+    let binary = env::var_os("NARWHAL_HOST_CORE_BLENDER")
+        .map(PathBuf::from)
+        .ok_or(
+            "NARWHAL_HOST_CORE_BLENDER must specify the actual built GUI executable (not a skip)",
+        )?
+        .canonicalize()
+        .map_err(|e| format!("actual Blender runtime unavailable: {e}"))?;
+    let resources = env::var_os("NARWHAL_HOST_CORE_RESOURCES")
+        .map(PathBuf::from)
+        .ok_or("NARWHAL_HOST_CORE_RESOURCES must specify the candidate's compatible resource root")?
+        .canonicalize()
+        .map_err(|e| format!("candidate Blender resources unavailable: {e}"))?;
+    let scripts = env::var_os("NARWHAL_HOST_CORE_SCRIPTS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| resources.join("scripts"))
+        .canonicalize()
+        .map_err(|e| format!("candidate Blender scripts unavailable: {e}"))?;
+    let _gui_lock = gui_lock()?;
+    let base = env::var_os("NARWHAL_HOST_CORE_ARTIFACTS")
+        .map(PathBuf::from)
+        .unwrap_or_else(env::temp_dir);
+    fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+    let root = base.join(format!(
+        "host-core-startup-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos()
+    ));
+    fs::create_dir(&root).map_err(|e| e.to_string())?;
+    for (name, background) in [("background", true), ("window", false)] {
+        let log = run_startup(&binary, &resources, &scripts, &root.join(name), background)?;
+        validate_startup(&log).map_err(|e| format!("{name}: {e}; logs={}", root.display()))?;
+    }
+    eprintln!(
+        "native startup actual PASS: background and windowed starts were session-only, splash-free, empty and millimetre before Python, with this process's own marker; logs={}; Windows/macOS NOT QUALIFIED",
+        root.display()
+    );
+    Ok(())
+}
+
+#[test]
+fn startup_trace_admission_rejects_faults() {
+    let good = format!(
+        "{STARTUP_APPLIED}1:77\nNARWHAL_STARTUP_STATE 77 1:77 0 1 METRIC MILLIMETERS KILOGRAMS 0 0\n"
+    );
+    validate_startup(&good).unwrap();
+    for (from, to) in [
+        ("V1 applied: ", "V1 skipped: "),
+        ("=1:77\n", "=1:78\n"),
+        (" 77 1:77 ", " 77 1:1 "),
+        (" 77 1:77 ", " 77 - "),
+        (" 1:77 0 1 ", " 1:77 3 1 "),
+        (" 0 1 METRIC", " 0 0 METRIC"),
+        ("METRIC MILLI", "IMPERIAL MILLI"),
+        ("MILLIMETERS", "METERS"),
+        ("KILOGRAMS", "GRAMS"),
+        ("KILOGRAMS 0 0", "KILOGRAMS 1 0"),
+        ("KILOGRAMS 0 0", "KILOGRAMS 0 1"),
+        ("KILOGRAMS 0 0\n", "KILOGRAMS 0\n"),
+    ] {
+        let bad = good.replacen(from, to, 1);
+        assert_ne!(bad, good, "{from}");
+        assert!(validate_startup(&bad).is_err(), "admitted: {from} -> {to}");
+    }
+    assert!(validate_startup(&format!("{good}{good}")).is_err());
+}

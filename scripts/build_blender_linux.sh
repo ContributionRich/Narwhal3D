@@ -11,6 +11,7 @@ DEFERRED_PRESENT_PATCH="$PATCH_DIR/apply_deferred_first_present.py"
 STATUSBAR_HEIGHT_PATCH="$PATCH_DIR/apply_statusbar_height.py"
 PRECLOSE_PATCH="$PATCH_DIR/apply_preclose.rs"
 HOST_CORE_PATCH="$PATCH_DIR/apply_host_core.rs"
+NATIVE_STARTUP_PATCH="$PATCH_DIR/apply_native_startup.rs"
 HOST_CORE_INPUTS=(
   "$ROOT_DIR/native/host_core/.gitignore"
   "$ROOT_DIR/native/host_core/Cargo.toml"
@@ -23,11 +24,15 @@ HOST_CORE_INPUTS=(
   "$ROOT_DIR/native/host_core/tests/services.rs"
   "$ROOT_DIR/native/host_core/src/input.rs"
   "$ROOT_DIR/native/host_core/tests/input.rs"
+  "$ROOT_DIR/native/host_core/src/startup.rs"
+  "$ROOT_DIR/native/host_core/tests/startup.rs"
   "$ROOT_DIR/native/host_core/host/test_support/WM_api.hh"
   "$ROOT_DIR/native/host_core/include/host_core.h"
   "$ROOT_DIR/native/host_core/tests/abi.c"
   "$ROOT_DIR/native/host_core/host/WM_narwhal_host_core.hh"
   "$ROOT_DIR/native/host_core/host/wm_narwhal_host_core.cc"
+  "$ROOT_DIR/native/host_core/host/WM_narwhal_startup.hh"
+  "$ROOT_DIR/native/host_core/host/wm_narwhal_startup.cc"
   "$ROOT_DIR/native/host_core/host/README.md"
   "$ROOT_DIR/native/host_core/host/tests.rs"
   "$ROOT_DIR/native/host_core/host/test_support/BKE_context.hh"
@@ -114,12 +119,12 @@ done
 
 [[ "$(uname -s)" == "Linux" ]] || { echo "native build requires Linux" >&2; exit 2; }
 [[ "$(uname -m)" == "x86_64" ]] || { echo "native build requires x86_64" >&2; exit 2; }
-for patch_input in "$BRANDING_PATCH" "$APP_DRAWN_PATCH" "$BOUNDARY_PATCH" "$DEFERRED_PRESENT_PATCH" "$STATUSBAR_HEIGHT_PATCH" "$ICON_SOURCE" "$WINDOW_OVERLAY_PATCH" "$WINDOW_ICON_BUNDLE" "$PRECLOSE_PATCH" "$HOST_CORE_PATCH" "${HOST_CORE_INPUTS[@]}"; do
+for patch_input in "$BRANDING_PATCH" "$APP_DRAWN_PATCH" "$BOUNDARY_PATCH" "$DEFERRED_PRESENT_PATCH" "$STATUSBAR_HEIGHT_PATCH" "$ICON_SOURCE" "$WINDOW_OVERLAY_PATCH" "$WINDOW_ICON_BUNDLE" "$PRECLOSE_PATCH" "$HOST_CORE_PATCH" "$NATIVE_STARTUP_PATCH" "${HOST_CORE_INPUTS[@]}"; do
   [[ -f "$patch_input" && ! -L "$patch_input" ]] || { echo "required native patch input is missing or symlinked: $patch_input" >&2; exit 2; }
 done
 
 if ((SELF_CHECK)); then
-  python3 - "$REQUIRED_COMMIT" "$BRANDING_PATCH" "$APP_DRAWN_PATCH" "$BOUNDARY_PATCH" "$DEFERRED_PRESENT_PATCH" "$STATUSBAR_HEIGHT_PATCH" "$ICON_SOURCE" "$WINDOW_OVERLAY_PATCH" "$WINDOW_ICON_BUNDLE" "$PRECLOSE_PATCH" "$HOST_CORE_PATCH" "${HOST_CORE_INPUTS[@]}" <<'PY'
+  python3 - "$REQUIRED_COMMIT" "$BRANDING_PATCH" "$APP_DRAWN_PATCH" "$BOUNDARY_PATCH" "$DEFERRED_PRESENT_PATCH" "$STATUSBAR_HEIGHT_PATCH" "$ICON_SOURCE" "$WINDOW_OVERLAY_PATCH" "$WINDOW_ICON_BUNDLE" "$PRECLOSE_PATCH" "$HOST_CORE_PATCH" "$NATIVE_STARTUP_PATCH" "${HOST_CORE_INPUTS[@]}" <<'PY'
 import ast
 import hashlib
 from pathlib import Path
@@ -186,6 +191,7 @@ PRECLOSE_TOOL_DIR="$(mktemp -d)"
 trap 'rm -rf -- "$PRECLOSE_TOOL_DIR"' EXIT
 rustc --edition 2024 "$PRECLOSE_PATCH" -o "$PRECLOSE_TOOL_DIR/apply_preclose"
 rustc +1.95.0 --edition 2024 "$HOST_CORE_PATCH" -o "$PRECLOSE_TOOL_DIR/apply_host_core"
+rustc +1.95.0 --edition 2024 "$NATIVE_STARTUP_PATCH" -o "$PRECLOSE_TOOL_DIR/apply_native_startup"
 
 build_native() {
 [[ -z "$(git --no-pager --no-optional-locks -C "$SOURCE_DIR" status --porcelain --untracked-files=no)" ]] || {
@@ -236,6 +242,8 @@ PY
 
 "$PRECLOSE_TOOL_DIR/apply_preclose" "$SOURCE_DIR/source/blender"
 "$PRECLOSE_TOOL_DIR/apply_host_core" "$SOURCE_DIR/source/blender"
+# Requires the host_core ABI header installed just above.
+"$PRECLOSE_TOOL_DIR/apply_native_startup" "$SOURCE_DIR/source/blender"
 # Isolate the archive from ambient Cargo target/target-dir configuration.
 HOST_CORE_TARGET="$BUILD_DIR/narwhal-host-core"
 cargo +1.95.0 build --manifest-path "$ROOT_DIR/native/host_core/Cargo.toml" \
@@ -311,6 +319,7 @@ for name, patch_path in (("statusbar", sys.argv[2]), ("window-overlay", sys.argv
 PY
   "$PRECLOSE_TOOL_DIR/apply_preclose" "$SOURCE_DIR/source/blender" --check
   "$PRECLOSE_TOOL_DIR/apply_host_core" "$SOURCE_DIR/source/blender" --check
+"$PRECLOSE_TOOL_DIR/apply_native_startup" "$SOURCE_DIR/source/blender" --check
 else
   build_native
 fi
@@ -344,7 +353,7 @@ if grep -Eo 'Shared library: \[(libsndfile|libFLAC|libogg|libvorbis[a-z]*|libopu
   exit 2
 fi
 
-for native_marker in NARWHAL3D_DEFER_FIRST_PRESENT NARWHAL3D_STATUSBAR_HEIGHT RNA_WINDOW_DRAW_HANDLE narwhal_defer_close NARWHAL_HOST_CORE_PILOT_V1; do
+for native_marker in NARWHAL3D_DEFER_FIRST_PRESENT NARWHAL3D_STATUSBAR_HEIGHT RNA_WINDOW_DRAW_HANDLE narwhal_defer_close NARWHAL_HOST_CORE_PILOT_V1 NARWHAL_NATIVE_STARTUP_V1; do
   LC_ALL=C grep -aFq "$native_marker" "$BRANDED_BINARY" || {
     echo "installed executable lacks the native patch marker: $native_marker" >&2
     exit 2
@@ -364,7 +373,7 @@ python3 - \
   "$STATUSBAR_HEIGHT_PATCH" \
   "$ICON_SOURCE" \
   "$WINDOW_OVERLAY_PATCH" "$PRECLOSE_PATCH" \
-  "$ROOT_DIR" "$WINDOW_ICON_BUNDLE" "$HOST_CORE_PATCH" "${HOST_CORE_INPUTS[@]}" <<'PY'
+  "$ROOT_DIR" "$WINDOW_ICON_BUNDLE" "$HOST_CORE_PATCH" "$NATIVE_STARTUP_PATCH" "${HOST_CORE_INPUTS[@]}" <<'PY'
 from datetime import datetime, timezone
 import hashlib
 import json

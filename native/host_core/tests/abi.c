@@ -1,5 +1,6 @@
 #include "host_core.h"
 #include <assert.h>
+#include <string.h>
 _Static_assert(sizeof(NhConfig) == 16, "config ABI");
 _Static_assert(sizeof(NhEvent) == 32, "event ABI");
 _Static_assert(sizeof(NhSessionHandle) == 8, "handle ABI");
@@ -14,6 +15,10 @@ _Static_assert(sizeof(NhInputEvent) == 64 && offsetof(NhInputEvent, window) == 8
                offsetof(NhInputEvent, text) == 52 && offsetof(NhInputEvent, reserved) == 60,
                "input event ABI");
 _Static_assert(sizeof(NhInputResult) == 12, "input result ABI");
+_Static_assert(sizeof(NhStartupProfile) == 32 && offsetof(NhStartupProfile, length_unit) == 16 &&
+               offsetof(NhStartupProfile, marker_name) == 24, "startup profile ABI");
+_Static_assert(sizeof(NhStartupReport) == 32 && offsetof(NhStartupReport, reserved) == 24,
+               "startup report ABI");
 static unsigned inputs;
 static uint32_t input(uintptr_t data, NhInputEvent event) {
     assert(data == 23 && event.kind == NH_INPUT_KEY && event.text_len == 3);
@@ -114,4 +119,16 @@ int main(void) {
     assert(nh_dispatch(s.handle, event) == NH_STALE);
     assert(nh_session_destroy(s.handle) == NH_OK);
     assert(nh_session_destroy(other_session) == NH_OK);
+    NhStartupProfile profile = {NH_ABI_VERSION, sizeof(NhStartupProfile), 0, 0, 0, 0};
+    assert(nh_startup_profile(&profile) == NH_OK && profile.steps == NH_STARTUP_STEPS_ALL);
+    assert(profile.unit_system == NH_STARTUP_UNIT_SYSTEM_METRIC);
+    assert(strcmp(profile.length_unit, "MILLIMETERS") == 0);
+    assert(strcmp(profile.marker_name, "NARWHAL3D_NATIVE_STARTUP") == 0);
+    NhStartupReport report = {NH_ABI_VERSION, sizeof(NhStartupReport), NH_STARTUP_STEPS_ALL, 0, 1, 1, 0};
+    char marker[NH_STARTUP_MARKER_CAPACITY];
+    assert(nh_startup_commit(&report, 4242, marker, sizeof marker) == NH_OK);
+    assert(strcmp(marker, "1:4242") == 0);
+    report.applied = NH_STARTUP_STEPS_ALL & ~NH_STARTUP_NO_SPLASH;
+    assert(nh_startup_commit(&report, 4242, marker, sizeof marker) == NH_STARTUP_INCOMPLETE);
+    assert(marker[0] == 0);
 }
