@@ -13,7 +13,9 @@ that as "no result", never as a cue to run Python.
 """
 from __future__ import annotations
 
+import array
 import ctypes
+import math
 import os
 import sys
 import threading
@@ -64,6 +66,9 @@ _REQUIRED_EXPORTS = (
     "narwhal_projected_points_rect_query_f64",
     "narwhal_intersection_snaps_f64",
     "narwhal_dynamic_perp_tan_snaps_f64",
+    "narwhal_subobject_pick_part_v1",
+    "narwhal_subobject_nearest_polyline_v1",
+    "narwhal_subobject_toggle_v1",
 )
 
 
@@ -350,6 +355,18 @@ def _binding():
                     dynamic_snaps.restype = ctypes.c_int
                 except AttributeError:
                     pass
+                _sz, _db, _ub, _u32 = ctypes.c_size_t, ctypes.c_double, ctypes.c_ubyte, ctypes.c_uint32
+                for sym, args in (
+                    ("narwhal_subobject_pick_part_v1", [
+                        _DoubleP, _sz, _UInt64P, _sz, _DoubleP, _sz, _UInt64P, _sz,
+                        _DoubleP, _ByteP, _sz, _DoubleP, _db, _ub, _db, _ByteP, _UInt64P]),
+                    ("narwhal_subobject_nearest_polyline_v1", [
+                        _DoubleP, _sz, _UInt64P, _sz, _DoubleP, _ub, _db, _ByteP, _UInt64P, _DoubleP]),
+                    ("narwhal_subobject_toggle_v1", [
+                        _UInt32P, _sz, _ub, _u32, _UInt32P, _sz, _UInt64P]),
+                ):
+                    fn = getattr(library, sym)
+                    fn.argtypes, fn.restype = args, ctypes.c_int
             except (AttributeError, OSError) as exc:
                 _status = f"native selection load failed: {exc}"
                 continue
@@ -2164,6 +2181,123 @@ def projected_points_in_rect(points, matrix, width, height, rect):
     except Exception as exc:  # noqa: BLE001 -- optimization failure must preserve selection
         _status = f"native selection point-rectangle query raised: {exc}"
         return None
+
+
+def _c_buf(seq, ctype):
+    return (ctype * len(seq)).from_buffer(seq) if seq else None
+
+
+def subobject_pick_part(faces, edges, vertices, cursor, tolerance, occlude=True, depth_slack=1e-3):
+    """Pick highest-priority sub-object (Vertex > Edge > Face) in Rust; no Python fallback."""
+    lib = _require()[0]
+    f_ids, tri_v, f_off = [], array.array("d"), array.array("Q", [0])
+    for fid, tris in faces or ():
+        f_ids.append(fid)
+        for tri in tris:
+            if tri is not None and len(tri) == 3 and None not in tri:
+                (x1, y1, d1), (x2, y2, d2), (x3, y3, d3) = tri
+                tri_v.extend((x1, y1, d1, x2, y2, d2, x3, y3, d3))
+        f_off.append(len(tri_v) // 9)
+    e_ids, e_v, e_off = [], array.array("d"), array.array("Q", [0])
+    for eid, pts in edges or ():
+        e_ids.append(eid)
+        for p in pts:
+            if p is not None:
+                e_v.extend((p[0], p[1], p[2]))
+        e_off.append(len(e_v) // 3)
+    v_ids, v_v, v_ok = [], array.array("d"), bytearray()
+    for vid, v in vertices or ():
+        v_ids.append(vid)
+        v_v.extend((0.0, 0.0, 0.0) if v is None else (v[0], v[1], v[2]))
+        v_ok.append(0 if v is None else 1)
+    kind, idx = ctypes.c_ubyte(0), ctypes.c_uint64((1 << 64) - 1)
+    code = lib.narwhal_subobject_pick_part_v1(
+        _c_buf(tri_v, ctypes.c_double), len(tri_v) // 9,
+        _c_buf(f_off, ctypes.c_uint64) if f_ids else None, len(f_ids),
+        _c_buf(e_v, ctypes.c_double), len(e_v) // 3,
+        _c_buf(e_off, ctypes.c_uint64) if e_ids else None, len(e_ids),
+        _c_buf(v_v, ctypes.c_double), _c_buf(v_ok, ctypes.c_ubyte), len(v_ids),
+        (ctypes.c_double * 2)(float(cursor[0]), float(cursor[1])),
+        float(tolerance), int(bool(occlude)), float(depth_slack),
+        ctypes.byref(kind), ctypes.byref(idx),
+    )
+    if code == -2:
+        return None
+    if code != 0:
+        raise SelectionCoreFault(f"native subobject pick failed with code {code}")
+    k, i = int(kind.value), int(idx.value)
+    if k == 0:
+        if i != (1 << 64) - 1:
+            raise SelectionCoreFault("invalid native subobject miss index")
+        return None
+    kinds = {1: ("Face", f_ids), 2: ("Edge", e_ids), 3: ("Vertex", v_ids)}
+    if k not in kinds or i >= len(kinds[k][1]):
+        raise SelectionCoreFault("invalid native subobject pick result")
+    return (kinds[k][0], kinds[k][1][i])
+
+
+def _subobject_polyline_query(polylines, cursor, has_tol, tol):
+    lib = _require()[0]
+    pts, off, count = array.array("d"), array.array("Q", [0]), 0
+    for poly in polylines:
+        count += 1
+        for p in poly:
+            if p is not None:
+                pts.extend((p[0], p[1]))
+        off.append(len(pts) // 2)
+    hit, idx, dist = ctypes.c_ubyte(0), ctypes.c_uint64((1 << 64) - 1), ctypes.c_double(math.inf)
+    code = lib.narwhal_subobject_nearest_polyline_v1(
+        _c_buf(pts, ctypes.c_double), len(pts) // 2,
+        _c_buf(off, ctypes.c_uint64) if count else None, count,
+        (ctypes.c_double * 2)(float(cursor[0]), float(cursor[1])),
+        has_tol, float(tol), ctypes.byref(hit), ctypes.byref(idx), ctypes.byref(dist),
+    )
+    if code == -2:
+        return None
+    if code != 0 or hit.value not in (0, 1):
+        raise SelectionCoreFault(f"native subobject polyline query failed with code {code}")
+    if hit.value == 0:
+        return None
+    if idx.value >= count or dist.value < 0.0:
+        raise SelectionCoreFault("invalid native subobject polyline hit")
+    return int(idx.value), float(dist.value)
+
+
+def subobject_distance_to_polyline(cursor, points):
+    """Shortest distance from `cursor` to 2-D polyline `points` via Rust; no Python fallback."""
+    got = _subobject_polyline_query((points,), cursor, 0, 0.0)
+    return None if got is None else got[1]
+
+
+def subobject_nearest(candidates, cursor, tolerance):
+    """Nearest sub-object candidate within `tolerance` via Rust; no Python fallback."""
+    items = list(candidates)
+    got = _subobject_polyline_query((pts for _key, pts in items), cursor, 1, tolerance)
+    return None if got is None else items[got[0]][0]
+
+
+def subobject_toggle(current, hit):
+    """Toggle `hit` in `current` via Rust and return sorted selection; no Python fallback."""
+    library = _require()[0]
+    items = list(current)
+    universe = sorted(set(items) if hit is None else (set(items) | {hit}))
+    ranks = {item: idx for idx, item in enumerate(universe)}
+    packed = array.array("I", (ranks[item] for item in items))
+    cap = len(universe)
+    out = array.array("I", bytes(4 * cap))
+    written = ctypes.c_uint64(0)
+    code = library.narwhal_subobject_toggle_v1(
+        _c_buf(packed, ctypes.c_uint32), len(packed),
+        0 if hit is None else 1, 0 if hit is None else ranks[hit],
+        _c_buf(out, ctypes.c_uint32), cap, ctypes.byref(written),
+    )
+    count = int(written.value)
+    if code != 0 or count > cap:
+        raise SelectionCoreFault(f"native subobject toggle failed with code {code}")
+    result = out[:count]
+    if any(a >= cap for a in result) or any(result[i] >= result[i + 1] for i in range(count - 1)):
+        raise SelectionCoreFault("invalid native subobject toggle output")
+    return [universe[idx] for idx in result]
 
 
 def _reset_for_tests() -> None:
