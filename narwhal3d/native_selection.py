@@ -53,6 +53,8 @@ _REQUIRED_EXPORTS = (
     "narwhal_gumball_polyline_distances_f64",
     "narwhal_screen_rects_from_aabbs_f64",
     "narwhal_reached_screen_rect_indices_f64",
+    "narwhal_reached_aabb_indices_f64",
+    "narwhal_min_screen_rect_distances2_f64",
     "narwhal_screen_boxes_from_world_f64",
     "narwhal_discrete_snap_survivors_f64",
     "narwhal_oriented_bbox_center_f64",
@@ -237,6 +239,27 @@ def _binding():
                         _UInt64P, ctypes.c_size_t, _UInt64P,
                     ]
                     reached_rects.restype = ctypes.c_int
+                except AttributeError:
+                    pass
+                try:
+                    reached_aabbs = library.narwhal_reached_aabb_indices_f64
+                    reached_aabbs.argtypes = [
+                        _DoubleP, _DoubleP, _DoubleP, ctypes.c_size_t,
+                        ctypes.c_double, ctypes.c_double, _DoubleP,
+                        ctypes.c_double, ctypes.c_double,
+                        _UInt64P, ctypes.c_size_t, _UInt64P,
+                    ]
+                    reached_aabbs.restype = ctypes.c_int
+                except AttributeError:
+                    pass
+                try:
+                    min_rect_d2 = library.narwhal_min_screen_rect_distances2_f64
+                    min_rect_d2.argtypes = [
+                        _DoubleP, _DoubleP, _DoubleP, _DoubleP, ctypes.c_size_t,
+                        _UInt64P, ctypes.c_size_t, _DoubleP, ctypes.c_size_t,
+                        _DoubleP,
+                    ]
+                    min_rect_d2.restype = ctypes.c_int
                 except AttributeError:
                     pass
                 try:
@@ -1877,14 +1900,14 @@ def world_rect_hit_indices(points, matrix, offsets, point_flags, width, height,
 
 
 def screen_rects_from_aabbs(lower, upper, matrix, width, height):
-    """Project f64 world AABBs to cached screen rectangles, or request NumPy fallback."""
+    """Project f64 world AABBs to cached screen rectangles."""
     global _status
     binding = _require()
     library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
     aabb_rects = getattr(library, "narwhal_screen_rects_from_aabbs_f64", None)
     if aabb_rects is None:
-        _status = f"native selection AABB rectangle projection unavailable: {path}"
-        return None
+        raise SelectionCoreUnavailable(
+            f"{path} lacks required export narwhal_screen_rects_from_aabbs_f64")
     try:
         import numpy as np
 
@@ -1924,26 +1947,30 @@ def screen_rects_from_aabbs(lower, upper, matrix, width, height):
             unbounded.ctypes.data_as(_ByteP),
             all_behind.ctypes.data_as(_ByteP),
         )
-        if (code != 0 or not bool((unbounded <= 1).all())
-                or not bool((all_behind <= 1).all())):
+        if code != 0:
             _status = f"native selection AABB projection failed with code {code}: {path}"
             return None
+        if not bool((unbounded <= 1).all()) or not bool((all_behind <= 1).all()):
+            raise SelectionCoreFault(
+                f"narwhal_screen_rects_from_aabbs_f64 returned non-boolean mask: {path}")
         if bool(np.isnan(rects).any()):
-            _status = f"native selection AABB rectangle output contains NaN: {path}"
-            return None
+            raise SelectionCoreFault(
+                f"narwhal_screen_rects_from_aabbs_f64 output contains NaN: {path}")
         bounded = unbounded == 0
         if (bounded.any()
                 and (not bool(np.isfinite(rects[bounded]).all())
                      or bool((rects[bounded, 0] > rects[bounded, 2]).any())
                      or bool((rects[bounded, 1] > rects[bounded, 3]).any()))):
-            _status = f"native selection AABB bounded rectangle invalid: {path}"
-            return None
+            raise SelectionCoreFault(
+                f"narwhal_screen_rects_from_aabbs_f64 returned invalid bounded rectangle: {path}")
         if bool(((all_behind == 1) & (unbounded == 0)).any()):
-            _status = f"native selection AABB behind mask is inconsistent: {path}"
-            return None
+            raise SelectionCoreFault(
+                f"narwhal_screen_rects_from_aabbs_f64 returned inconsistent behind mask: {path}")
         _status = f"ready: {path}"
         return (rects[:, 0], rects[:, 1], rects[:, 2], rects[:, 3],
                 unbounded.astype(bool), all_behind.astype(bool))
+    except REFUSALS:
+        raise
     except Exception as exc:  # noqa: BLE001 -- optimization failure preserves culling
         _status = f"native selection AABB rectangle projection raised: {exc}"
         return None
@@ -1956,7 +1983,8 @@ def reached_screen_rect_indices(rects, has_extent, mouse, radius, margin=4.0):
     library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
     query = getattr(library, "narwhal_reached_screen_rect_indices_f64", None)
     if query is None:
-        return None
+        raise SelectionCoreUnavailable(
+            f"{path} lacks required export narwhal_reached_screen_rect_indices_f64")
     try:
         import numpy as np
         if not isinstance(rects, (tuple, list)) or len(rects) != 6:
@@ -1988,17 +2016,156 @@ def reached_screen_rect_indices(rects, has_extent, mouse, radius, margin=4.0):
             has.ctypes.data_as(_ByteP), count, cursor.ctypes.data_as(_DoubleP),
             radius, margin, out.ctypes.data_as(_UInt64P), count,
             ctypes.byref(written))
-        used = int(written.value)
-        if code != 0 or used > count:
+        if code != 0:
+            _status = f"native selection reached-rectangle query failed with code {code}: {path}"
             return None
+        used = int(written.value)
+        if used > count:
+            raise SelectionCoreFault(
+                f"narwhal_reached_screen_rect_indices_f64 wrote {used} indices for {count} rects")
         result = out[:used]
         if (used and (int(result[-1]) >= count
                       or bool((result[1:] <= result[:-1]).any()))):
-            return None
+            raise SelectionCoreFault(
+                "narwhal_reached_screen_rect_indices_f64 returned out-of-order or out-of-range indices")
         _status = f"ready: {path}"
         return tuple(int(value) for value in result)
+    except REFUSALS:
+        raise
     except Exception as exc:  # noqa: BLE001
         _status = f"native selection reached-rectangle query raised: {exc}"
+        return None
+
+
+def reached_aabb_indices(lower, upper, matrix, width, height, mouse, radius, margin=4.0):
+    """Return source-ordered indices of world AABBs reaching ``mouse``."""
+    global _status
+    binding = _require()
+    library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
+    query = getattr(library, "narwhal_reached_aabb_indices_f64", None)
+    if query is None:
+        raise SelectionCoreUnavailable(
+            f"{path} lacks required export narwhal_reached_aabb_indices_f64")
+    try:
+        import numpy as np
+
+        low = _point_array(np, lower)
+        high = _point_array(np, upper)
+        view = np.ascontiguousarray(matrix, dtype=np.float64)
+        cursor = np.ascontiguousarray(mouse, dtype=np.float64)
+        width, height = float(width), float(height)
+        radius, margin = float(radius), float(margin)
+        if (low is None or high is None or low.shape != high.shape
+                or bool((low > high).any())
+                or view.shape != (4, 4) or not np.isfinite(view).all()
+                or cursor.shape != (2,) or not np.isfinite(cursor).all()
+                or not np.isfinite((width, height, radius, margin)).all()
+                or width < 0.0 or height < 0.0 or radius < 0.0 or margin < 0.0):
+            _status = "native selection input rejected: invalid AABB reach query"
+            return None
+        count = len(low)
+        if count == 0:
+            _status = f"ready: {path}"
+            return ()
+        out = np.empty(count, dtype=np.uint64)
+        written = ctypes.c_uint64(0)
+        code = query(
+            view.ctypes.data_as(_DoubleP),
+            low.ctypes.data_as(_DoubleP),
+            high.ctypes.data_as(_DoubleP),
+            count, width, height,
+            cursor.ctypes.data_as(_DoubleP),
+            radius, margin,
+            out.ctypes.data_as(_UInt64P), count, ctypes.byref(written),
+        )
+        if code != 0:
+            _status = f"native selection reached-AABB query failed with code {code}: {path}"
+            return None
+        used = int(written.value)
+        if used > count:
+            raise SelectionCoreFault(
+                f"narwhal_reached_aabb_indices_f64 wrote {used} indices for {count} boxes")
+        result = out[:used]
+        if (used and (int(result[-1]) >= count
+                      or bool((result[1:] <= result[:-1]).any()))):
+            raise SelectionCoreFault(
+                "narwhal_reached_aabb_indices_f64 returned out-of-order or out-of-range indices")
+        _status = f"ready: {path}"
+        return tuple(int(value) for value in result)
+    except REFUSALS:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        _status = f"native selection reached-AABB query raised: {exc}"
+        return None
+
+
+def min_screen_rect_distances2(rects, points, indices=None):
+    """Return min squared pixel distance from ``points`` to indexed screen rectangles."""
+    global _status
+    binding = _require()
+    library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
+    query = getattr(library, "narwhal_min_screen_rect_distances2_f64", None)
+    if query is None:
+        raise SelectionCoreUnavailable(
+            f"{path} lacks required export narwhal_min_screen_rect_distances2_f64")
+    try:
+        import numpy as np
+
+        if not isinstance(rects, (tuple, list)) or len(rects) < 4:
+            _status = "native selection input rejected: rects must provide x0, y0, x1, y1"
+            return None
+        x0, y0, x1, y1 = [np.ascontiguousarray(value, dtype=np.float64)
+                          for value in rects[:4]]
+        rect_count = len(x0)
+        if any(value.ndim != 1 or len(value) != rect_count for value in (x0, y0, x1, y1)):
+            _status = "native selection input rejected: rect arrays must share 1-D length"
+            return None
+        pts = np.ascontiguousarray(points, dtype=np.float64)
+        if pts.ndim == 1 and pts.shape == (2,):
+            pts = pts.reshape(1, 2)
+        if pts.ndim != 2 or pts.shape[1] != 2 or len(pts) == 0 or not np.isfinite(pts).all():
+            _status = "native selection input rejected: points must be non-empty finite Mx2"
+            return None
+        if indices is None:
+            idx = np.arange(rect_count, dtype=np.uint64)
+        else:
+            raw_idx = np.asarray(indices)
+            if raw_idx.ndim != 1 or (len(raw_idx) and bool((raw_idx < 0).any())):
+                _status = "native selection input rejected: indices must be non-negative 1-D"
+                return None
+            idx = np.ascontiguousarray(raw_idx, dtype=np.uint64)
+        index_count = len(idx)
+        if index_count == 0:
+            _status = f"ready: {path}"
+            return np.zeros(0, dtype=np.float64)
+        if bool((idx >= rect_count).any()):
+            _status = "native selection input rejected: rectangle index out of range"
+            return None
+        out = np.empty(index_count, dtype=np.float64)
+        code = query(
+            x0.ctypes.data_as(_DoubleP),
+            y0.ctypes.data_as(_DoubleP),
+            x1.ctypes.data_as(_DoubleP),
+            y1.ctypes.data_as(_DoubleP),
+            rect_count,
+            idx.ctypes.data_as(_UInt64P),
+            index_count,
+            pts.ctypes.data_as(_DoubleP),
+            len(pts),
+            out.ctypes.data_as(_DoubleP),
+        )
+        if code != 0:
+            _status = f"native selection rect-distance2 query failed with code {code}: {path}"
+            return None
+        if bool((out < 0.0).any()) or bool(np.isnan(out).any()):
+            raise SelectionCoreFault(
+                "narwhal_min_screen_rect_distances2_f64 returned negative or NaN distance2")
+        _status = f"ready: {path}"
+        return out
+    except REFUSALS:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        _status = f"native selection rect-distance2 query raised: {exc}"
         return None
 
 
@@ -2078,7 +2245,8 @@ def nearest_projected_sample(points, matrix, width, height, mouse):
     library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
     query = getattr(library, "narwhal_nearest_projected_sample_f64", None)
     if query is None:
-        return None
+        raise SelectionCoreUnavailable(
+            f"{path} lacks required export narwhal_reached_screen_rect_indices_f64")
     try:
         import numpy as np
         values = _point_array(np, points)

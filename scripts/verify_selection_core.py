@@ -29,6 +29,7 @@ EXPECTED_EXPORTS = (
     "narwhal_dynamic_perp_tan_snaps_f64",
     "narwhal_gumball_polyline_distances_f64",
     "narwhal_intersection_snaps_f64",
+    "narwhal_min_screen_rect_distances2_f64",
     "narwhal_nearest_projected_curve_f32",
     "narwhal_nearest_projected_point_f64",
     "narwhal_nearest_projected_polylines_clipped_f64",
@@ -43,6 +44,7 @@ EXPECTED_EXPORTS = (
     "narwhal_projected_points_rect_query_f64",
     "narwhal_projected_segments_rect_query_f32",
     "narwhal_projected_snap_distances_f64",
+    "narwhal_reached_aabb_indices_f64",
     "narwhal_reached_screen_rect_indices_f64",
     "narwhal_screen_boxes_from_clip_f64",
     "narwhal_screen_boxes_from_world_f64",
@@ -338,7 +340,7 @@ def verify_directory(root: Path) -> dict[str, object]:
 def self_check() -> None:
     sources = source_inventory()
     aggregate = source_aggregate(sources)
-    if not SHA_RE.fullmatch(aggregate) or len(EXPECTED_EXPORTS) != 25:
+    if not SHA_RE.fullmatch(aggregate) or len(EXPECTED_EXPORTS) != 28:
         raise VerificationError("selection-core verifier constants are invalid")
     toolchain = (CRATE / "rust-toolchain.toml").read_text(encoding="utf-8")
     config = (CRATE / ".cargo/config.toml").read_text(encoding="utf-8")

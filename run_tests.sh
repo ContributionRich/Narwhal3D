@@ -417,6 +417,9 @@ gate_group selection --after ui-core,observer
 run "Rust selection-core tests (static, random, registration)" cargo +1.95.0 test \
     --manifest-path native/selection_core/Cargo.toml --locked --offline --jobs 2 \
     --test selection26_static --test selection26_random --test selection26_registration
+run "Rust selection-core unit and osnap retirement tests" cargo +1.95.0 test \
+    --manifest-path native/selection_core/Cargo.toml --locked --offline --jobs 2 \
+    --lib --test osnap_retirement
 
 # These Blender callers can construct editors and document history during import.
 SELECTION_CORE="$ROOT/artifacts/selection-core/linux-x86_64/libnarwhal_selection_core.so"
@@ -425,6 +428,8 @@ if [[ -f "$SELECTION_CORE" ]]; then
         scripts/verify_selection_core.py artifacts/selection-core
     run "Rust selection-core ABI" env NARWHAL_SELECTION_CORE="$SELECTION_CORE" \
         "$PYTHON" spike/test_rust_selection_core.py
+    run "Rust selection-core retirement and refusal" env NARWHAL_SELECTION_CORE="$SELECTION_CORE" \
+        "$PYTHON" spike/test_selection_core_retirement.py
     run "Rust selection adapter/UI" env NARWHAL_SELECTION_CORE="$SELECTION_CORE" \
         "$BLENDER" -b --factory-startup --python-exit-code 1 \
         --python spike/test_native_selection.py

@@ -293,10 +293,18 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native input-event actual-host suite (#216),
 // and the native startup entry (#218: native/startup replaces spike/test_open_arg.py),
 // and the out-of-process save shadow and S4 native writer suites,
-// and the native startup runtime hook (#218: patcher tests and the owned-runtime check).
+// and the native startup runtime hook (#218: patcher tests and the owned-runtime check),
+// and the selection-core osnap AABB/rect retirement Rust + Python suites (#75).
 const REVIEWED_DISPATCH_SHA: &str =
-    "dd7587d8d5d1423c604e0b1fa3fe474d92a7facc65ac113f291fa115626f5778";
-const REVIEWED_ADDITIONS: [&str; 47] = [
+    "9f1c3a62bc832199fff363703070fa338fa465a82051178ade1916ac04a4019c";
+const REVIEWED_ADDITIONS: [&str; 49] = [
+    r#"run "Rust selection-core unit and osnap retirement tests" cargo +1.95.0 test \
+    --manifest-path native/selection_core/Cargo.toml --locked --offline --jobs 2 \
+    --lib --test osnap_retirement
+"#,
+    r#"    run "Rust selection-core retirement and refusal" env NARWHAL_SELECTION_CORE="$SELECTION_CORE" \
+        "$PYTHON" spike/test_selection_core_retirement.py
+"#,
     r#"run "Rust native-startup patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/apply_native_startup.rs -o "$HOST_CORE_TEST_DIR/startup-patcher"
 "#,

@@ -547,6 +547,34 @@
       "note": "Split from osnap-intersection-perp-tan on 2026-12-08 when the selection core became required."
     },
     {
+      "id": "osnap-aabb-screen-rects",
+      "python_file": "narwhal3d/osnap.py",
+      "symbols": [
+        "boxes_reach",
+        "boxes_screen_rects",
+        "rects_reach",
+        "rects_distance2"
+      ],
+      "bytes": 4004,
+      "native_adapter": "narwhal3d/native_selection.py",
+      "native_replacement": "native/selection_core/src/lib.rs narwhal_screen_rects_from_aabbs_f64, narwhal_reached_screen_rect_indices_f64, narwhal_reached_aabb_indices_f64 and narwhal_min_screen_rect_distances2_f64",
+      "status": "retired",
+      "reachable": "none: libnarwhal_selection_core is required (every adapter query raises SelectionCoreUnavailable when the library is missing, foreign, wrong-ABI or lacks a required export; malformed native output raises SelectionCoreFault); all six narwhal3d/ui.py call sites route directly to native_selection",
+      "evidence": {
+        "tests": [
+          "native/selection_core/tests/osnap_retirement.rs",
+          "native/selection_core/tests/data/osnap_aabb_numpy_capture.json",
+          "spike/test_selection_core_retirement.py",
+          "spike/test_native_selection.py"
+        ],
+        "mutants": [
+          "native/selection_core/src/lib.rs narwhal_min_screen_rect_distances2_f64 ignoring points beyond points[0]: min_screen_rect_distances2_maybe_uninit_multi_point_and_errors and spike/test_selection_core_retirement.py frozen capture RED"
+        ]
+      },
+      "issue": 75,
+      "note": "Pre-deletion outputs of all four NumPy AABB/screen-rect helpers (canonical 3-box case, exact squared-distance boundary cases including dx=2,dy=3,r=sqrt(13), and 12 seeded perspective/ortho batches) were frozen in native/selection_core/tests/data/osnap_aabb_numpy_capture.json before deletion."
+    },
+    {
       "id": "rect-selection-projection",
       "python_file": "narwhal3d/ui.py",
       "symbols": [

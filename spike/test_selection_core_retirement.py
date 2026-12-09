@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Adapter-contract and frozen-capture checks for retiring the 4 AABB/rect osnap helpers."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import sys
+import types
+import unittest
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from narwhal3d import native_selection, osnap  # noqa: E402
+
+CAPTURE_PATH = ROOT / "native/selection_core/tests/data/osnap_aabb_numpy_capture.json"
+
+
+def _library_path() -> Path:
+    if sys.platform == "win32":
+        platform_name, target_name, library_name = (
+            "windows-x86_64", "x86_64-pc-windows-gnu", "narwhal_selection_core.dll")
+    elif sys.platform == "darwin":
+        platform_name, target_name, library_name = (
+            "darwin-arm64", "aarch64-apple-darwin", "libnarwhal_selection_core.dylib")
+    else:
+        platform_name, target_name, library_name = (
+            "linux-x86_64", "x86_64-unknown-linux-gnu", "libnarwhal_selection_core.so")
+    explicit = os.environ.get("NARWHAL_SELECTION_CORE")
+    candidates = [
+        Path(explicit) if explicit else None,
+        ROOT / "artifacts/selection-core" / platform_name / library_name,
+        ROOT / "native/selection_core/target" / target_name / "release" / library_name,
+        ROOT / "native/selection_core/target/release" / library_name,
+    ]
+    found = next((p for p in candidates if p is not None and p.is_file()), None)
+    if found is None:
+        raise RuntimeError("narwhal_selection_core library not found; build it first")
+    return found
+
+
+def _decode_f64(values):
+    return np.array([float(v) for v in values], dtype=np.float64)
+
+
+def _decode_rects(raw):
+    return (
+        _decode_f64(raw["x0"]),
+        _decode_f64(raw["y0"]),
+        _decode_f64(raw["x1"]),
+        _decode_f64(raw["y1"]),
+        np.array(raw["unbounded"], dtype=bool),
+        np.array(raw["all_behind"], dtype=bool),
+    )
+
+
+class SelectionCoreRetirementTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.capture = json.loads(CAPTURE_PATH.read_text(encoding="utf-8"))
+        cls.lib_path = _library_path()
+        os.environ["NARWHAL_SELECTION_CORE"] = str(cls.lib_path)
+        native_selection._signature = None
+        native_selection._native_binding = None
+        native_selection.require()
+
+    def tearDown(self):
+        os.environ["NARWHAL_SELECTION_CORE"] = str(self.lib_path)
+        native_selection._signature = None
+        native_selection._native_binding = None
+
+    def test_retired_helpers_absent_from_osnap_and_ui(self):
+        for name in ("boxes_reach", "boxes_screen_rects", "rects_reach", "rects_distance2"):
+            self.assertFalse(hasattr(osnap, name), f"osnap.{name} must be retired")
+        ui_text = (ROOT / "narwhal3d/ui.py").read_text(encoding="utf-8")
+        for needle in (
+            "osnap.boxes_reach",
+            "osnap.boxes_screen_rects",
+            "osnap.rects_reach",
+            "osnap.rects_distance2",
+            "def _snap_reach_mask",
+        ):
+            self.assertNotIn(needle, ui_text)
+
+    def test_frozen_numpy_capture_parity(self):
+        canon = self.capture["canonical_three"]
+        lo = np.array(canon["lower"], dtype=np.float64)
+        hi = np.array(canon["upper"], dtype=np.float64)
+        m = np.array(canon["matrix"], dtype=np.float64)
+        expected_rects = _decode_rects(canon["rects"])
+        actual_rects = native_selection.screen_rects_from_aabbs(
+            lo, hi, m, canon["width"], canon["height"])
+        self.assertIsNotNone(actual_rects)
+        for act, exp in zip(actual_rects, expected_rects):
+            self.assertTrue(np.array_equal(act, exp))
+        self.assertEqual(
+            native_selection.reached_aabb_indices(
+                lo, hi, m, canon["width"], canon["height"],
+                canon["mouse"], canon["radius"], canon["margin"]),
+            tuple(canon["reached_indices"]),
+        )
+        d2 = native_selection.min_screen_rect_distances2(actual_rects, canon["d2_probe_mouse"])
+        np.testing.assert_allclose(d2, _decode_f64(canon["d2_probe"]), rtol=0.0, atol=1e-12)
+
+        bnd_rects = _decode_rects(self.capture["boundary_rects"])
+        has_extent = np.ones(len(bnd_rects[0]), dtype=bool)
+        for case in self.capture["boundary_cases"]:
+            actual = native_selection.reached_screen_rect_indices(
+                bnd_rects, has_extent, case["mouse"], case["radius"], case["margin"])
+            self.assertEqual(actual, tuple(case["reached_indices"]), case["name"])
+
+        for batch_idx, batch in enumerate(self.capture["seeded_batches"]):
+            lo = np.array(batch["lower"], dtype=np.float64)
+            hi = np.array(batch["upper"], dtype=np.float64)
+            m = np.array(batch["matrix"], dtype=np.float64)
+            exp_rects = _decode_rects(batch["rects"])
+            act_rects = native_selection.screen_rects_from_aabbs(
+                lo, hi, m, batch["width"], batch["height"])
+            self.assertIsNotNone(act_rects, f"batch {batch_idx}")
+            for act, exp in zip(act_rects[:4], exp_rects[:4]):
+                np.testing.assert_allclose(act, exp, rtol=1e-12, atol=1e-12, equal_nan=True)
+            self.assertTrue(np.array_equal(act_rects[4], exp_rects[4]))
+            self.assertTrue(np.array_equal(act_rects[5], exp_rects[5]))
+            self.assertEqual(
+                native_selection.reached_aabb_indices(
+                    lo, hi, m, batch["width"], batch["height"],
+                    batch["mouse"], batch["radius"], batch["margin"]),
+                tuple(batch["reached_indices"]),
+                f"batch {batch_idx}",
+            )
+            pts = [batch["mouse"], *batch["tips"]]
+            act_d2 = native_selection.min_screen_rect_distances2(act_rects, pts)
+            exp_d2 = _decode_f64(batch["min_d2"])
+            np.testing.assert_allclose(act_d2, exp_d2, rtol=1e-12, atol=1e-12)
+
+    def test_refuses_missing_library_and_stale_exports(self):
+        os.environ["NARWHAL_SELECTION_CORE"] = str(ROOT / "does-not-exist-selection-core.bin")
+        native_selection._signature = None
+        native_selection._native_binding = None
+        lo = np.zeros((1, 3), dtype=np.float64)
+        m = np.eye(4, dtype=np.float64)
+        with self.assertRaises(native_selection.SelectionCoreUnavailable):
+            native_selection.reached_aabb_indices(lo, lo, m, 800.0, 600.0, (400.0, 300.0), 10.0)
+        rects = (np.zeros(1), np.zeros(1), np.ones(1), np.ones(1),
+                 np.zeros(1, dtype=bool), np.zeros(1, dtype=bool))
+        with self.assertRaises(native_selection.SelectionCoreUnavailable):
+            native_selection.min_screen_rect_distances2(rects, (0.0, 0.0))
+
+        self.assertIn("narwhal_reached_aabb_indices_f64", native_selection._REQUIRED_EXPORTS)
+        self.assertIn("narwhal_min_screen_rect_distances2_f64", native_selection._REQUIRED_EXPORTS)
+
+        # Simulated stale binding missing each export must raise SelectionCoreUnavailable.
+        stale = (types.SimpleNamespace(), None, None, None, None, Path("stale.so"))
+        native_selection._signature = os.environ["NARWHAL_SELECTION_CORE"]
+        native_selection._native_binding = stale
+        has_extent = np.ones(1, dtype=bool)
+        with self.assertRaises(native_selection.SelectionCoreUnavailable):
+            native_selection.screen_rects_from_aabbs(lo, lo, m, 800.0, 600.0)
+        with self.assertRaises(native_selection.SelectionCoreUnavailable):
+            native_selection.reached_screen_rect_indices(rects, has_extent, (0.0, 0.0), 10.0)
+        with self.assertRaises(native_selection.SelectionCoreUnavailable):
+            native_selection.reached_aabb_indices(lo, lo, m, 800.0, 600.0, (400.0, 300.0), 10.0)
+        with self.assertRaises(native_selection.SelectionCoreUnavailable):
+            native_selection.min_screen_rect_distances2(rects, (0.0, 0.0))
+
+    def test_fault_on_malformed_native_output(self):
+        def bad_aabbs(*args):
+            args[-2][0] = 2  # non-boolean unbounded mask
+            args[-1][0] = 0
+            return 0
+
+        def bad_reached(*args):
+            args[-1]._obj.value = 99
+            return 0
+
+        def bad_d2(*args):
+            args[-1][0] = -1.0
+            return 0
+
+        fake_lib = types.SimpleNamespace(
+            narwhal_screen_rects_from_aabbs_f64=bad_aabbs,
+            narwhal_reached_screen_rect_indices_f64=bad_reached,
+            narwhal_reached_aabb_indices_f64=bad_reached,
+            narwhal_min_screen_rect_distances2_f64=bad_d2,
+        )
+        native_selection._signature = os.environ["NARWHAL_SELECTION_CORE"]
+        native_selection._native_binding = (fake_lib, None, None, None, None, Path("fake.so"))
+        lo = np.zeros((1, 3), dtype=np.float64)
+        m = np.eye(4, dtype=np.float64)
+        rects = (np.zeros(1), np.zeros(1), np.ones(1), np.ones(1),
+                 np.zeros(1, dtype=bool), np.zeros(1, dtype=bool))
+        has_extent = np.ones(1, dtype=bool)
+        with self.assertRaises(native_selection.SelectionCoreFault):
+            native_selection.screen_rects_from_aabbs(lo, lo, m, 800.0, 600.0)
+        with self.assertRaises(native_selection.SelectionCoreFault):
+            native_selection.reached_screen_rect_indices(rects, has_extent, (0.0, 0.0), 10.0)
+        with self.assertRaises(native_selection.SelectionCoreFault):
+            native_selection.reached_aabb_indices(lo, lo, m, 800.0, 600.0, (400.0, 300.0), 10.0)
+        with self.assertRaises(native_selection.SelectionCoreFault):
+            native_selection.min_screen_rect_distances2(rects, (0.0, 0.0))
+
+
+if __name__ == "__main__":
+    unittest.main()
