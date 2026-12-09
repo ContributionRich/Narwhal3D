@@ -31,6 +31,7 @@ pub const ERR_UNSUPPORTED: i32 = -2;
 pub const MAX_EDGES: usize = 1_048_576;
 
 pub const EDGE_FLAG_SEAM_OR_DEGENERATE: u32 = 1 << 0;
+pub const EDGE_FLAG_TANGENT: u32 = 1 << 1;
 
 pub const CONTINUITY_POSITION: u32 = 0;
 pub const CONTINUITY_TANGENCY: u32 = 1;
@@ -366,7 +367,7 @@ pub fn plan_face_edges(
         if !seen_face_raw.insert(id) {
             continue;
         }
-        if (flags & EDGE_FLAG_SEAM_OR_DEGENERATE) != 0 {
+        if (flags & (EDGE_FLAG_SEAM_OR_DEGENERATE | EDGE_FLAG_TANGENT)) != 0 {
             skipped_seam_count += 1;
             continue;
         }
@@ -1612,5 +1613,36 @@ mod tests {
                 .edges,
             vec![1, 2]
         );
+    }
+
+    #[test]
+    fn face_edges_skips_tangent_and_seam_edges() {
+        // Face has 4 boundary edges: 2 sharp creases (10, 12), 1 G1 tangent edge (11),
+        // and 1 seam/degenerate edge (13). Only the 2 crease edges should be added.
+        let plan = plan_face_edges(
+            &[10, 11, 12, 13],
+            &[0, EDGE_FLAG_TANGENT, 0, EDGE_FLAG_SEAM_OR_DEGENERATE],
+            &[10, 11, 12, 13, 14],
+            &[14],
+        )
+        .unwrap();
+        assert_eq!(plan.merged, vec![14, 10, 12]);
+        assert_eq!(plan.added_count, 2);
+        assert_eq!(plan.skipped_seam_count, 2);
+    }
+
+    #[test]
+    fn face_edges_skips_tangent_only_edge() {
+        // Simulates a side face adjacent to a filleted edge: 3 crease edges + 1 G1 tangent edge.
+        let plan = plan_face_edges(
+            &[1, 2, 3, 4],
+            &[0, EDGE_FLAG_TANGENT, 0, 0],
+            &[1, 2, 3, 4, 5],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(plan.merged, vec![1, 3, 4]);
+        assert_eq!(plan.added_count, 3);
+        assert_eq!(plan.skipped_seam_count, 1);
     }
 }

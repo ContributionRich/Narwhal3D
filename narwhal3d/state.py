@@ -216,6 +216,8 @@ class AppState:
                 elif act.kind == nc.REPEAT:
                     self.last_command = act.text
                 elif act.kind == nc.CLEAR:
+                    if kind == nc.STOP and hasattr(self.active_command, "on_cancel"):
+                        self.active_command.on_cancel()
                     self.active_command, self.input_buffer = None, ""
                 elif act.kind == nc.RESTORE:
                     self.active_command = outer

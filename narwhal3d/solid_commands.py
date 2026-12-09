@@ -124,8 +124,9 @@ class _EdgeBevelCmd(Command):
     # consumed: this command begins with an edge-only viewport prompt.
     steps = [("Select edges:", POINT)]
     preselect_names = 0
-    # OURS: shared last committed edge selection across FilletEdge/ChamferEdge so
-    # PreviousEdgeSelection can recall it on the same solid after Undo or TrimAndJoin=No.
+    # OURS: single-set last edge selection shared across FilletEdge/ChamferEdge
+    # (recorded on commit and on cancel) so PreviousEdgeSelection can recall it
+    # on the same solid after Undo, TrimAndJoin=No, or cancel.
     _previous_selection = None
 
     def __init__(self):
@@ -541,7 +542,7 @@ class _EdgeBevelCmd(Command):
         if self.opt["Preview"] and self._edge_points:
             self._refresh_candidate(ctx)
         selected = len(self._edge_points)
-        note = (f" (skipped {plan['skipped_seam']} seam/degenerate)"
+        note = (f" (skipped {plan['skipped_seam']} seam/degenerate/tangent)"
                 if plan["skipped_seam"] else "")
         warning = f"; {self._candidate_error}" if self._candidate_error else ""
         return (f"{selected} edge(s) selected from face {face_id} "
@@ -622,14 +623,11 @@ class _EdgeBevelCmd(Command):
                 resolved_ids = all_ids
             else:
                 targets = recipe.get("edge_targets")
-                if targets is not None and hasattr(occt, "_local_tolerances"):
-                    tolerances = occt._local_tolerances(base_operand)
-                    resolved_ids = [
-                        occt._local_resolve_target(base_operand, "edge", hint, target, tolerances) + 1
-                        for hint, target in zip(raw_edges, targets)
-                    ]
-                else:
-                    resolved_ids = [int(eid) for eid in raw_edges]
+                if not isinstance(targets, (list, tuple)) or len(targets) != len(raw_edges):
+                    raise ValueError(
+                        "recipe has no persisted edge_targets signatures to resolve safely"
+                    )
+                resolved_ids = occt.resolve_edge_targets(base_operand, raw_edges, targets)
             anchors = bridge.bevel_edge_endpoints_occt(base_operand_geom := base_geom, resolved_ids)
             base_size = float(recipe["size"])
             raw_radii = recipe.get("edge_radii")
@@ -647,7 +645,7 @@ class _EdgeBevelCmd(Command):
                     edge_radii[eid] = (float(raw_radii[idx_pos][0]), float(raw_radii[idx_pos][1]))
                 else:
                     edge_radii[eid] = (base_size, base_size)
-        except (LookupError, ValueError, RuntimeError) as e:
+        except (LookupError, ValueError, RuntimeError, kernel.KernelError) as e:
             return f"{self.name}: cannot edit {target_name}: {e}", False
 
         self._owner_name = target_name
@@ -928,6 +926,20 @@ class _EdgeBevelCmd(Command):
             return f"Edit {self.size_word} handles, then press Enter to accept", False
         return self.execute(ctx)
 
+    def _record_previous_selection(self):
+        """OURS: Record the single most recent non-empty edge selection (commit or cancel)."""
+        if self._edge_points and self._owner_name is not None:
+            _EdgeBevelCmd._previous_selection = {
+                "document": self._owner_document,
+                "owner_id": self._owner_id,
+                "owner_name": self._owner_name,
+                "edges": tuple(self._edge_points),
+            }
+
+    def on_cancel(self):
+        """OURS: Preserve the selected edge set for PreviousEdgeSelection on cancel."""
+        self._record_previous_selection()
+
     def execute(self, ctx):
         if self.handle_input_active():
             return f"{self.name}: finish the active handle input first", False
@@ -960,12 +972,7 @@ class _EdgeBevelCmd(Command):
         except ValueError as exc:
             return f"{self.name}: {exc}. Nothing was changed.", True
         if plan["keep_previous_selection"]:
-            _EdgeBevelCmd._previous_selection = {
-                "document": self._owner_document,
-                "owner_id": self._owner_id,
-                "owner_name": self._owner_name,
-                "edges": tuple(self._edge_points),
-            }
+            self._record_previous_selection()
         if plan["replace_input"]:
             display = _replace(ctx, name, out, self.past)
         else:

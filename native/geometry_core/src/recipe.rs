@@ -404,6 +404,7 @@ const BEVEL_KEYS: &[KeySpec] = &[
     opt("edge_targets", ListOrNull),
     opt("edge_radii", ListOrNull),
     opt("edge_endpoints", ListOrNull),
+    opt("trim_and_join", Flag),
 ];
 
 pub(crate) fn schema(kind: &str) -> Option<&'static [KeySpec]> {
@@ -1311,5 +1312,36 @@ mod tests {
             1., 0.5, 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
         ];
         assert!(!is_similarity(&shear, 1e-12));
+    }
+
+    #[test]
+    fn bevel_schema_accepts_trim_and_join_flag() {
+        for kind in ["fillet", "chamfer"] {
+            let ok_false: Value = serde_json::from_str(&format!(
+                r#"{{"kind":"{kind}","a":{BOX},"size":1.0,"trim_and_join":false}}"#
+            ))
+            .unwrap();
+            check_recipe_keys(kind, ok_false.as_object().unwrap())
+                .expect("boolean trim_and_join=false must be accepted");
+
+            let ok_true: Value = serde_json::from_str(&format!(
+                r#"{{"kind":"{kind}","a":{BOX},"size":1.0,"trim_and_join":true}}"#
+            ))
+            .unwrap();
+            check_recipe_keys(kind, ok_true.as_object().unwrap())
+                .expect("boolean trim_and_join=true must be accepted");
+
+            let bad: Value = serde_json::from_str(&format!(
+                r#"{{"kind":"{kind}","a":{BOX},"size":1.0,"trim_and_join":"no"}}"#
+            ))
+            .unwrap();
+            let err = check_recipe_keys(kind, bad.as_object().unwrap())
+                .expect_err("non-boolean trim_and_join must be refused");
+            assert!(
+                err.detail.contains("trim_and_join"),
+                "refusal should name trim_and_join: {}",
+                err.detail
+            );
+        }
     }
 }

@@ -3145,6 +3145,9 @@ def face_edge_descriptors(shape, face_index):
     """
     _need()
     from OCP.BRep import BRep_Tool
+    from OCP.BRepLib import BRepLib
+    from OCP.GeomAbs import (GeomAbs_C1, GeomAbs_C2, GeomAbs_C3, GeomAbs_CN,
+                             GeomAbs_G1, GeomAbs_G2)
     from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
     from OCP.TopExp import TopExp, TopExp_Explorer
     from OCP.TopoDS import TopoDS
@@ -3153,6 +3156,11 @@ def face_edge_descriptors(shape, face_index):
         IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as _Map)
 
     from .. import native_bevel_options
+
+    try:
+        BRepLib.EncodeRegularity_s(shape)
+    except Exception:  # noqa: BLE001
+        pass
 
     fmap = _Map()
     TopExp.MapShapes_s(shape, TopAbs_FACE, fmap)
@@ -3166,6 +3174,9 @@ def face_edge_descriptors(shape, face_index):
     ecount = emap.Extent()
     ef_ancestors = _Ancestors()
     TopExp.MapShapesAndAncestors_s(shape, TopAbs_EDGE, TopAbs_FACE, ef_ancestors)
+    tangent_continuities = (
+        GeomAbs_G1, GeomAbs_G2, GeomAbs_C1, GeomAbs_C2, GeomAbs_C3, GeomAbs_CN
+    )
 
     face = TopoDS.Face(fmap.FindKey(idx))
     face_edges = []
@@ -3179,10 +3190,25 @@ def face_edge_descriptors(shape, face_index):
                      if ef_ancestors.Contains(edge) else [])
             is_seam = bool(BRep_Tool.Degenerated_s(edge) or any(
                 BRep_Tool.IsClosed_s(edge, f) for f in faces))
+            distinct_faces = []
+            for f in faces:
+                if not any(f.IsSame(prev) for prev in distinct_faces):
+                    distinct_faces.append(f)
+            is_tangent = False
+            if len(distinct_faces) == 2:
+                try:
+                    continuity = BRep_Tool.Continuity_s(
+                        edge, distinct_faces[0], distinct_faces[1])
+                except Exception:  # noqa: BLE001
+                    continuity = None
+                is_tangent = continuity in tangent_continuities
+            flags = 0
+            if is_seam:
+                flags |= native_bevel_options.EDGE_FLAG_SEAM_OR_DEGENERATE
+            if is_tangent:
+                flags |= native_bevel_options.EDGE_FLAG_TANGENT
             face_edges.append(eid)
-            face_edge_flags.append(
-                native_bevel_options.EDGE_FLAG_SEAM_OR_DEGENERATE if is_seam else 0
-            )
+            face_edge_flags.append(flags)
         exp.Next()
     return {
         "face_edges": face_edges,
@@ -3419,6 +3445,67 @@ def local_subobject_signature(shape, kind, index):
         "bounds": [[float(value) for value in corner] for corner in bounds],
         "adjacency": _local_signature_adjacency(shape, kind, part),
     }
+
+
+def _local_signature_matches(candidate, target, compare):
+    """Match a persisted target signature with the exact tolerances of recipe_bevels.rs."""
+    if not isinstance(target, dict) or target.get("version") != 1:
+        return False
+    required = ("component", "type", "measure", "centroid", "bounds", "adjacency")
+    if any(k not in target for k in required):
+        return False
+    if (candidate["component"] != target["component"]
+            or candidate["type"] != target["type"]
+            or candidate["adjacency"] != target["adjacency"]):
+        return False
+    try:
+        measure = float(target["measure"])
+        centroid = [float(v) for v in target["centroid"]]
+        bounds = [[float(v) for v in corner] for corner in target["bounds"]]
+    except (TypeError, ValueError):
+        return False
+    if len(centroid) != 3 or len(bounds) != 2 or any(len(c) != 3 for c in bounds):
+        return False
+    if not all(math.isfinite(v) for v in (measure, *centroid, *bounds[0], *bounds[1])):
+        return False
+    mass_tol = 2.5e-7 * max(compare, abs(measure))
+    if abs(candidate["measure"] - measure) > mass_tol:
+        return False
+    if any(abs(candidate["centroid"][i] - centroid[i]) > compare for i in range(3)):
+        return False
+    return all(
+        abs(candidate["bounds"][s][a] - bounds[s][a]) <= compare
+        for s in range(2) for a in range(3)
+    )
+
+
+def resolve_edge_targets(shape, hints, targets):
+    """Resolve persisted edge_targets signatures to unique 1-based edge indices.
+
+    Mirrors native/geometry_core/src/recipe_bevels.rs::resolve_in. Never falls
+    back to raw hint IDs, which reorder across topology rebuilds.
+    """
+    _need()
+    if not isinstance(targets, (list, tuple)) or len(targets) != len(hints):
+        raise KernelError("persisted edge_targets signatures are missing or mismatched")
+    compare = _local_tolerances(shape)["compare"]
+    edges = _unique_edges(shape)
+    candidates = [local_subobject_signature(shape, "edge", i + 1) for i in range(len(edges))]
+    resolved = []
+    for hint, target in zip(hints, targets):
+        if not isinstance(target, dict) or target.get("component") != "edge":
+            raise KernelError("persisted edge target signature is missing or malformed")
+        matches = [
+            idx + 1 for idx, cand in enumerate(candidates)
+            if _local_signature_matches(cand, target, compare)
+        ]
+        if len(matches) != 1:
+            raise KernelError(
+                f"persisted edge target signature resolved to {len(matches)} edges "
+                f"instead of one (stored index hint {hint})"
+            )
+        resolved.append(matches[0])
+    return resolved
 
 
 def _local_part_measure(part, kind):
@@ -4994,7 +5081,7 @@ def bevel_edge_sections(shape, size, indices, edge_radii=None, edge_endpoints=No
 
 
 def bevel_edges(shape, size, indices=None, chamfer=False, edge_radii=None,
-                edge_endpoints=None, trim_and_join=True):
+                edge_endpoints=None):
     """Fillet or chamfer the edges named by `indices` (1-based, from `edge_curves`).
 
     `indices=None` means EVERY edge, which is what `fillet_all_edges`/`chamfer_all_edges`
@@ -5054,49 +5141,6 @@ def bevel_edges(shape, size, indices=None, chamfer=False, edge_radii=None,
                 f"could not bevel at size {size} -- it may exceed the size of an "
                 f"adjacent face")
         result = mk.Shape()
-        if not trim_and_join:
-            # OURS: TrimAndJoin=No extracts only the exact newly generated bevel/corner
-            # analytic faces into a compound without replacing the input solid.
-            from OCP.BRep import BRep_Builder
-            from OCP.TopAbs import TopAbs_FACE
-            from OCP.TopExp import TopExp, TopExp_Explorer
-            from OCP.TopoDS import TopoDS, TopoDS_Compound
-            from OCP.collections import IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as _Map
-
-            kept_or_mod = _Map()
-            orig_faces = _Map()
-            TopExp.MapShapes_s(shape, TopAbs_FACE, orig_faces)
-            for idx_f in range(1, orig_faces.Extent() + 1):
-                f = TopoDS.Face(orig_faces.FindKey(idx_f))
-                kept_or_mod.Add(f)
-                for mf in mk.Modified(f):
-                    mexp = TopExp_Explorer(mf, TopAbs_FACE)
-                    while mexp.More():
-                        kept_or_mod.Add(TopoDS.Face(mexp.Current()))
-                        mexp.Next()
-            new_faces = _Map()
-            for i in chosen:
-                for gf in mk.Generated(edges[i - 1]):
-                    gexp = TopExp_Explorer(gf, TopAbs_FACE)
-                    while gexp.More():
-                        new_faces.Add(TopoDS.Face(gexp.Current()))
-                        gexp.Next()
-            rexp = TopExp_Explorer(result, TopAbs_FACE)
-            while rexp.More():
-                rf = TopoDS.Face(rexp.Current())
-                if not kept_or_mod.Contains(rf):
-                    new_faces.Add(rf)
-                rexp.Next()
-            if new_faces.Extent() == 0:
-                raise KernelError("no bevel surfaces were generated")
-            comp = TopoDS_Compound()
-            builder = BRep_Builder()
-            builder.MakeCompound(comp)
-            for idx_nf in range(1, new_faces.Extent() + 1):
-                builder.Add(comp, TopoDS.Face(new_faces.FindKey(idx_nf)))
-            if not is_valid(comp):
-                raise KernelError("the untrimmed bevel surfaces are invalid")
-            return comp
         if not is_valid(result) or not is_airtight(result):
             raise KernelError("the beveled result is invalid or not airtight")
         return result

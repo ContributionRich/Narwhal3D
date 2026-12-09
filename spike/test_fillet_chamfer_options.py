@@ -310,6 +310,7 @@ def _load_isolated_solid_commands():
     face_map = {
         1: {"face_edges": [1, 2, 3, 4], "face_edge_flags": [0, 0, 0, 0], "valid_edges": list(range(1, 13))},
         2: {"face_edges": [5, 6, 7], "face_edge_flags": [0, native_bevel_options.EDGE_FLAG_SEAM_OR_DEGENERATE, 0], "valid_edges": list(range(1, 13))},
+        3: {"face_edges": [8, 9, 10, 11], "face_edge_flags": [0, native_bevel_options.EDGE_FLAG_TANGENT, 0, 0], "valid_edges": list(range(1, 13))},
     }
 
     class FakeOcct:
@@ -319,6 +320,16 @@ def _load_isolated_solid_commands():
         def edge_midpoint(self, operand, eid):
             p0, p1 = edge_ends[eid]
             return ((p0[0] + p1[0]) / 2.0, (p0[1] + p1[1]) / 2.0, (p0[2] + p1[2]) / 2.0)
+
+        def resolve_edge_targets(self, operand, hints, targets):
+            if not isinstance(targets, (list, tuple)) or len(targets) != len(hints):
+                raise ValueError("persisted edge_targets signatures are missing or mismatched")
+            resolved = []
+            for target in targets:
+                if not isinstance(target, dict) or "id" not in target:
+                    raise ValueError("persisted edge target signature is missing or malformed")
+                resolved.append(int(target["id"]))
+            return resolved
 
         def is_airtight(self, master):
             return bool(master.get("airtight", True))
@@ -500,7 +511,7 @@ class BevelOptionsCommandWiringTests(unittest.TestCase):
         self.assertFalse(done)
         self.assertFalse(cmd._face_edges_mode)
         self.assertEqual(list(cmd._edge_points), [5, 7])
-        self.assertIn("skipped 1 seam/degenerate", msg)
+        self.assertIn("skipped 1 seam/degenerate/tangent", msg)
 
         # Commit produces exact solid in one Undo boundary
         cmd.feed("", ctx)
@@ -616,6 +627,49 @@ class BevelOptionsCommandWiringTests(unittest.TestCase):
         self.assertIs(ctx.geom_by_name("Filleted_1"), ctx.added[0][1])
         self.assertEqual(ctx.added[0][1].recipe["a"], base_recipe)
         self.assertEqual(ctx.added[0][1].recipe["edge_radii"], [[0.75, 0.5], [0.5, 0.5]])
+
+    def test_face_edges_skips_g1_tangent_edges(self):
+        ctx = _FakeCtx([("Box", self._box())])
+        cmd = self.solid.FilletEdgeCmd()
+        cmd.begin(ctx)
+        cmd.feed("FaceEdges", ctx)
+        msg, done = cmd.pick_face("Box", 3, None, ctx)
+        self.assertFalse(done)
+        self.assertEqual(list(cmd._edge_points), [8, 10, 11])
+        self.assertNotIn(9, cmd._edge_points)
+        self.assertIn("skipped 1 seam/degenerate/tangent", msg)
+
+    def test_previous_edge_selection_recalls_cancelled_edges(self):
+        ctx = _FakeCtx([("Box", self._box())])
+        cmd0 = self.solid.FilletEdgeCmd()
+        cmd0.begin(ctx)
+        cmd0.pick_edge("Box", 2, (2, 5, 0), "plain", ctx)
+        cmd0.pick_edge("Box", 4, (4, 5, 0), "plain", ctx)
+        cmd0.on_cancel()
+
+        cmd1 = self.solid.ChamferEdgeCmd()
+        cmd1.begin(ctx)
+        msg, done = cmd1.feed("PreviousEdgeSelection", ctx)
+        self.assertFalse(done)
+        self.assertEqual(list(cmd1._edge_points), [2, 4])
+        self.assertIn("added 2", msg)
+
+    def test_edit_refuses_missing_edge_targets_without_falling_back_to_raw_edges(self):
+        base_recipe = {"kind": "box", "dx": 10.0, "dy": 10.0, "dz": 10.0}
+        legacy_recipe = {
+            "kind": "fillet",
+            "size": 0.5,
+            "a": base_recipe,
+            "edges": [1, 2],
+        }
+        ctx = _FakeCtx([("Legacy", self.FakeBrep("Legacy", recipe=legacy_recipe))])
+        cmd = self.solid.FilletEdgeCmd()
+        cmd.begin(ctx)
+        cmd.feed("Edit", ctx)
+        msg, done = cmd.feed("Legacy", ctx)
+        self.assertFalse(done)
+        self.assertIn("cannot edit Legacy", msg)
+        self.assertEqual(cmd.phase, cmd.SELECT_EDGES)
 
     def test_history_option_remains_explicitly_refused(self):
         ctx = _FakeCtx([("Box", self._box())])

@@ -7841,26 +7841,18 @@ def bevel_edges_occt(geom, size, chamfer=False, edge_points=None, edge_indices=N
                 raise ValueError("variable fillet requires a rebuildable operand recipe")
             if indices is None:
                 indices = list(radii)
-        result = occt.bevel_edges(operand, size, indices, chamfer=chamfer,
-                                 edge_radii=radii, edge_endpoints=edge_endpoints,
-                                 trim_and_join=trim_and_join)
-        if trim_and_join and not occt.is_airtight(result):
-            _decline("the beveled result was not airtight")
-            return None
-        if not trim_and_join and (not occt.is_valid(result) or occt.face_count(result) < 1):
-            _decline("the untrimmed bevel surfaces were invalid")
-            return None
-        recipe = None
-        if base:
-            recipe = {"kind": "chamfer" if chamfer else "fillet",
-                      "size": float(size), "a": base}
+        if indices is not None:
+            indices = list(dict.fromkeys(indices))
+
+        def _build_bevel_recipe(base_recipe):
+            rec = {"kind": "chamfer" if chamfer else "fillet",
+                   "size": float(size), "a": base_recipe}
             if not trim_and_join:
-                recipe["trim_and_join"] = False
+                rec["trim_and_join"] = False
             if indices is not None:
                 # IDs are hints; exact signatures survive topology reorder on replay.
-                indices = list(dict.fromkeys(indices))
-                recipe["edges"] = indices
-                recipe["edge_targets"] = [
+                rec["edges"] = indices
+                rec["edge_targets"] = [
                     occt.local_subobject_signature(operand, "edge", index)
                     for index in indices]
                 if radii is not None:
@@ -7869,8 +7861,25 @@ def bevel_edges_occt(geom, size, chamfer=False, edge_points=None, edge_indices=N
                         anchors.update(dict(edge_endpoints))
                     # Aligned with edge_targets, in the OPERAND's world frame. The existing
                     # outer xform moves the finished fillet, not these construction anchors.
-                    recipe["edge_radii"] = [list(radii.get(i, (size, size))) for i in indices]
-                    recipe["edge_endpoints"] = [anchors[i] for i in indices]
+                    rec["edge_radii"] = [list(radii.get(i, (size, size))) for i in indices]
+                    rec["edge_endpoints"] = [anchors[i] for i in indices]
+            return rec
+
+        recipe = _build_bevel_recipe(base) if base else None
+        if not trim_and_join:
+            # Single native implementation (recipe_bevels.inc::extract_untrimmed_bevel_faces).
+            replay_recipe = (recipe if recipe is not None
+                             else _build_bevel_recipe(occt.native_master_recipe(operand)))
+            result = occt.from_recipe(replay_recipe)
+            if not occt.is_valid(result) or occt.face_count(result) < 1:
+                _decline("the untrimmed bevel surfaces were invalid")
+                return None
+        else:
+            result = occt.bevel_edges(operand, size, indices, chamfer=chamfer,
+                                      edge_radii=radii, edge_endpoints=edge_endpoints)
+            if not occt.is_airtight(result):
+                _decline("the beveled result was not airtight")
+                return None
         proxy = _proxy_from_occt(result)
         if recipe is not None and not k.record_recipe(proxy, recipe):
             raise ValueError("could not persist the bevel recipe")
