@@ -553,5 +553,27 @@ class GumballRhino3dmCommandAndTransformTests(unittest.TestCase):
             self.assertEqual(fake_ui.cur, "CPlane")
 
 
+class GumballRotateShiftAndSnapTests(unittest.TestCase):
+    """Owner report #157: Shift-rotate steps 45 degrees; rotation never object-snaps."""
+
+    def test_shift_steps_are_45_degrees(self):
+        for raw, want in ((50.0, 45.0), (22.0, 0.0), (23.0, 45.0), (-70.0, -90.0),
+                          (100.0, 90.0), (120.0, 135.0)):
+            got = math.degrees(gumball.shift_rotate_angle(math.radians(raw)))
+            self.assertAlmostEqual(got, want, places=9, msg=f"raw {raw}")
+
+    def test_rotate_drag_ignores_object_snaps(self):
+        self.assertFalse(gumball.snappy_applies(gumball.ROTATE))
+        self.assertTrue(gumball.snappy_applies(gumball.ORIGIN))
+
+    def test_ui_rotate_branch_uses_the_policy(self):
+        src = (ROOT / "narwhal3d" / "ui.py").read_text(encoding="utf-8")
+        start = src.index("    elif kind == gumball.ROTATE:")
+        block = src[start:src.index("    elif kind ==", start + 10)]
+        self.assertIn("gumball.shift_rotate_angle(", block)
+        self.assertNotIn("_gumball_snap_point(", block)
+        self.assertNotIn("snap_at(", block)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

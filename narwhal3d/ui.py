@@ -24774,10 +24774,6 @@ def _gumball_snap_point(st, area, space, region, mouse_x, mouse_y,
     return snap
 
 
-#: Shift is read on every update rather than only at mouse-down. Rotate:
-#: Shift is Ortho, so the angle snaps to multiples of the ortho angle. Inferred: "The
-#: default angle is 90 degrees" (the reference CAD application documentation).
-GUMBALL_SHIFT_ROTATE_DEG = 90.0
 
 
 def _gumball_update(mouse_x, mouse_y, shift_held=None):
@@ -24907,21 +24903,14 @@ def _gumball_update(mouse_x, mouse_y, shift_held=None):
                               mouse_y - region.y, st["origin"], st["axis_dir"])
         if pt is None:
             return False
-        snap = _gumball_snap_point(st, _area, space, region, mouse_x, mouse_y)
-        if snap is not None:
-            # `rotate_angle` takes only the components in the rotation plane, so a
-            # snap off that plane still yields the angle THROUGH the snap.
-            pt = snap.point
+        # No object snaps while rotating (#157); Shift gives angle steps instead.
         raw = gumball.rotate_angle(st["origin"], st["axis_dir"],
                                    st["last_world"], pt)
         st["last_world"] = pt
         st["raw_total"] = st.get("raw_total", st["total"]) + raw
         target = st["raw_total"]
         if st.get("shift_now"):
-            # Shift snaps the angle to whole ortho steps
-            import math as _m
-            inc = _m.radians(GUMBALL_SHIFT_ROTATE_DEG)
-            target = round(target / inc) * inc
+            target = gumball.shift_rotate_angle(target)
         ang = target - st["total"]
         st["total"] = target
         if abs(ang) > 1e-15:
