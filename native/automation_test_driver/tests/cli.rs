@@ -1,7 +1,7 @@
 use std::{
     fs::{self, OpenOptions},
     path::Path,
-    process::Command,
+    process::{Command, Stdio},
 };
 fn cli(args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_automation-test-driver"))
@@ -37,6 +37,16 @@ fn invalid_cli_and_inside_targets() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("outside repository"));
     assert!(!target.exists());
 }
+fn driver(args: &[&str], wait: &str) -> std::process::Child {
+    Command::new(env!("CARGO_BIN_EXE_automation-test-driver"))
+        .args(args)
+        .env("NARWHAL_HEAVY_LOCK_WAIT_SECONDS", wait)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+// One test owns every use of the host lock: parallel test threads must not race on it.
 #[test]
 fn shared_flock_compatibility() {
     let lock = OpenOptions::new()
@@ -51,23 +61,66 @@ fn shared_flock_compatibility() {
         .canonicalize()
         .unwrap();
     let python = root.join("tools/blender-5.2.2-linux-x64/5.2/python/bin/python3.13");
-    // Actual fcntl.flock, not a second Rust lock implementation.
-    let output=Command::new(&python).args(["-B","-c","import fcntl; f=open('/tmp/narwhal3d-heavy-build.lock','a'); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)"]).output().unwrap();
+    let flock = |mode: &str| {
+        // Actual fcntl.flock, not a second Rust lock implementation.
+        Command::new(&python)
+            .args(["-B", "-c", &format!("import fcntl; f=open('/tmp/narwhal3d-heavy-build.lock','a'); fcntl.flock(f,fcntl.{mode}|fcntl.LOCK_NB)")])
+            .output()
+            .unwrap()
+    };
+    let output = flock("LOCK_EX");
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("BlockingIOError"));
+    let output = flock("LOCK_SH");
+    assert!(!output.status.success(), "shared admitted beside exclusive");
     let target = std::env::temp_dir().join(format!("ai-driver-lock-{}", std::process::id()));
-    let o = cli(&[
+    let args = [
         "--suite",
         "box",
         "--target-dir",
         target.to_str().unwrap(),
         "--python",
         python.to_str().unwrap(),
-    ]);
+        "--mutation-filter",
+        "no-such-mutation",
+    ];
+    // Busy past its bound: refuses before creating anything.
+    let o = driver(&args, "0").wait_with_output().unwrap();
     assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("held exclusively"));
     assert!(!target.exists());
+    for bad in ["1801", "-1", "x"] {
+        let o = driver(&args, bad).wait_with_output().unwrap();
+        assert!(String::from_utf8_lossy(&o.stderr).contains("must be 0..=1800"));
+        assert!(!target.exists());
+    }
+    // Within its bound: waits for the exclusive holder, then proceeds (the empty filter
+    // stops it after admission and before any build).
+    let started = std::time::Instant::now();
+    let child = driver(&args, "120");
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert!(!target.exists(), "driver ran beside an exclusive holder");
     drop(lock);
-    let output=Command::new(python).args(["-B","-c","import fcntl; f=open('/tmp/narwhal3d-heavy-build.lock','a'); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)"]).output().unwrap();
+    let o = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stderr.contains("waiting up to 120s"), "{stderr}");
+    assert!(stderr.contains("no matching mutations"), "{stderr}");
+    assert!(started.elapsed().as_millis() >= 1500);
+    assert!(target.exists());
+    fs::remove_dir_all(&target).unwrap();
+    // Shared holders admit it at once, and it never takes the lock exclusively.
+    let shared = OpenOptions::new()
+        .append(true)
+        .open("/tmp/narwhal3d-heavy-build.lock")
+        .unwrap();
+    shared.try_lock_shared().unwrap();
+    let o = driver(&args, "0").wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stderr.contains("no matching mutations"), "{stderr}");
+    assert!(!stderr.contains("waiting"), "{stderr}");
+    fs::remove_dir_all(&target).unwrap();
+    drop(shared);
+    let output = flock("LOCK_EX");
     assert!(output.status.success());
 }
 #[test]

@@ -7,7 +7,9 @@
 //! only schedules and reports:
 //!
 //! * a group starts when every group it names in `--after` has passed, no running group
-//!   holds one of its `--uses` resources, and a lane is free; the most critical ready
+//!   holds one of its `--uses` resources in a conflicting mode (`NAME` is exclusive;
+//!   `NAME:shared` admits other shared holders of NAME only, as flock's LOCK_SH does
+//!   against LOCK_EX), and a lane is free; the most critical ready
 //!   group (longest remaining dependency chain, weighted by the previous run's suite
 //!   seconds when known) starts first, file order breaking ties;
 //! * a group that uses `solo` (suites with wall-clock budgets) runs only when no other
@@ -19,7 +21,7 @@
 //!
 //! Scheduling history is a hint for ordering only; it never decides an outcome.
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -78,6 +80,23 @@ pub fn parse_plan(text: &str) -> Result<Vec<Group>, String> {
     }
     if groups.is_empty() {
         return Err("plan: no groups".into());
+    }
+    for group in &groups {
+        for (i, resource) in group.uses.iter().enumerate() {
+            let (name, shared) = claim(resource);
+            if name.is_empty() || (shared && name == SOLO) {
+                return Err(format!(
+                    "plan: group {} has bad resource {resource:?}",
+                    group.name
+                ));
+            }
+            if group.uses[..i].iter().any(|u| claim(u).0 == name) {
+                return Err(format!(
+                    "plan: group {} names resource {name} twice",
+                    group.name
+                ));
+            }
+        }
     }
     for group in &groups {
         if group.labels.is_empty() {
@@ -272,6 +291,23 @@ fn blocked(deps: &[Vec<usize>], states: &[State], i: usize) -> bool {
 /// `--uses solo`: the group's suites hold wall-clock budgets, so it runs with no other
 /// group alongside it. It never drains running lanes; it starts when they are empty.
 pub const SOLO: &str = "solo";
+/// `--uses NAME:shared`: held alongside other shared holders of NAME, never alongside
+/// an exclusive holder.
+pub const SHARED: &str = ":shared";
+
+/// (resource name, shared?) of one `--uses` entry.
+fn claim(resource: &str) -> (&str, bool) {
+    match resource.strip_suffix(SHARED) {
+        Some(name) => (name, true),
+        None => (resource, false),
+    }
+}
+
+/// True when two `--uses` entries cannot be held at once.
+pub fn conflicts(a: &str, b: &str) -> bool {
+    let ((x, x_shared), (y, y_shared)) = (claim(a), claim(b));
+    x == y && !(x_shared && y_shared)
+}
 
 fn pick(
     groups: &[Group],
@@ -290,7 +326,7 @@ fn pick(
     if running.iter().any(|&i| solo(i)) {
         return None;
     }
-    let held: BTreeSet<&str> = running
+    let held: Vec<&str> = running
         .iter()
         .flat_map(|&i| groups[i].uses.iter().map(String::as_str))
         .collect();
@@ -298,7 +334,12 @@ fn pick(
         (0..groups.len())
             .filter(|&i| states[i] == State::Pending)
             .filter(|&i| deps[i].iter().all(|&d| states[d] == State::Done(0)))
-            .filter(|&i| groups[i].uses.iter().all(|u| !held.contains(u.as_str())))
+            .filter(|&i| {
+                groups[i]
+                    .uses
+                    .iter()
+                    .all(|u| held.iter().all(|h| !conflicts(u, h)))
+            })
     };
     let best = |i: &usize| (std::cmp::Reverse(prio[*i]), *i);
     // A solo group runs only on an idle machine, and takes it as soon as it is idle.
@@ -694,6 +735,53 @@ mod tests {
         assert_eq!(pick(&groups, &deps, &prio, &s, 4), Some(0));
         s[0] = State::Running;
         assert_eq!(pick(&groups, &deps, &prio, &s, 4), None);
+    }
+
+    #[test]
+    fn shared_holders_overlap_one_another_but_never_an_exclusive_holder() {
+        assert!(conflicts("heavy", "heavy"));
+        assert!(conflicts("heavy", "heavy:shared"));
+        assert!(conflicts("heavy:shared", "heavy"));
+        assert!(!conflicts("heavy:shared", "heavy:shared"));
+        assert!(!conflicts("heavy:shared", "gui"));
+        assert!(!conflicts("heavy", "heavy-shared"));
+        let groups = [
+            g("s1", &[], &["heavy:shared"], 1),
+            g("s2", &[], &["heavy:shared", "gui"], 1),
+            g("x", &[], &["heavy"], 1),
+            g("d", &[], &["gui"], 1),
+        ];
+        let deps = dependencies(&groups).unwrap();
+        let prio = priorities(&[1, 1, 100, 1], &deps);
+        let mut s = vec![State::Pending; 4];
+        // Idle: the most critical exclusive holder goes first and excludes both shared.
+        assert_eq!(pick(&groups, &deps, &prio, &s, 4), Some(2));
+        s[2] = State::Running;
+        assert_eq!(pick(&groups, &deps, &prio, &s, 4), Some(3));
+        s[3] = State::Running;
+        assert_eq!(pick(&groups, &deps, &prio, &s, 4), None);
+        s[2] = State::Done(0);
+        // Shared holders join each other; s2 also needs gui, held by d.
+        assert_eq!(pick(&groups, &deps, &prio, &s, 4), Some(0));
+        s[0] = State::Running;
+        assert_eq!(pick(&groups, &deps, &prio, &s, 4), None);
+        s[3] = State::Done(0);
+        assert_eq!(pick(&groups, &deps, &prio, &s, 4), Some(1));
+        // A running shared holder keeps a pending exclusive holder out.
+        let mut s = vec![State::Pending; 4];
+        s[0] = State::Running;
+        s[3] = State::Done(0);
+        assert_eq!(pick(&groups, &deps, &prio, &s, 4), Some(1));
+        s[1] = State::Running;
+        assert_eq!(pick(&groups, &deps, &prio, &s, 4), None);
+        for bad in [
+            "G\ta\t\theavy,heavy:shared\nS\tx\n",
+            "G\ta\t\tsolo:shared\nS\tx\n",
+            "G\ta\t\t:shared\nS\tx\n",
+        ] {
+            assert!(parse_plan(bad).is_err(), "accepted {bad:?}");
+        }
+        assert!(parse_plan("G\ta\t\theavy:shared,gui\nS\tx\n").is_ok());
     }
 
     #[test]
