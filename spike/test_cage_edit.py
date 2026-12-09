@@ -297,7 +297,7 @@ check(line3d_binding is not None and line3d_binding["counts"] == [2, 1, 1]
       and line3d_binding["degrees"] == [1, 0, 0]
       and len(bridge.control_points(ctx.geom_by_name("Cage_1"))) == 2,
       "Line controller around 3D curve builds a true 1D 2-point cage")
-check(ctx.undo.undo_count == 1 and ctx.undo_last() is not None
+check(len(ctx.undo.undo_names()) == 1 and ctx.undo_last() is not None
       and ctx.geom_by_name("Cage_1") is None
       and ctx.redo_last() is not None and ctx.geom_by_name("Cage_1") is not None,
       "Line cage creation is one Undo step and Redo restores it")
@@ -325,7 +325,7 @@ check(rect3d_binding is not None and rect3d_binding["counts"] == [2, 2, 1]
       and rect3d_binding["degrees"] == [1, 1, 0]
       and len(bridge.control_points(ctx.geom_by_name("Cage_1"))) == 4,
       f"Rectangle controller around 3D curve builds a true 2D 2x2x1 cage ({msg!r})")
-check(ctx.undo.undo_count == 1 and ctx.undo_last() is not None
+check(len(ctx.undo.undo_names()) == 1 and ctx.undo_last() is not None
       and ctx.geom_by_name("Cage_1") is None
       and ctx.redo_last() is not None and ctx.geom_by_name("Cage_1") is not None,
       "Rectangle cage creation is one Undo step and Redo restores it")
@@ -350,7 +350,7 @@ ctx, msg = run_controller([("ring", circle), ("top", lifted)], ["ring", "top"],
 check(ctx.added == ["Cage_1"] and "2 x 2 x 2" in (msg or "")
       and "outside the box" in (msg or "").lower(),
       f"Box controller creates 2x2x2 cage and notes inside-only rule ({msg!r})")
-check(ctx.undo.undo_count == 1 and ctx.undo_last() is not None
+check(len(ctx.undo.undo_names()) == 1 and ctx.undo_last() is not None
       and ctx.geom_by_name("Cage_1") is None
       and ctx.redo_last() is not None and ctx.geom_by_name("Cage_1") is not None,
       "Box cage creation is one Undo step and Redo restores it")
