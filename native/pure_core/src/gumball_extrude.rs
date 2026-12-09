@@ -584,6 +584,13 @@ mod tests {
             plan_face_extrude(MODE_EXTRUDE_SCALE, [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], -2.5).unwrap();
         assert!(approx3(v, [0.0, 0.0, -2.5], 1e-12));
         assert_eq!(op, OP_DIFFERENCE);
+
+        // Asymmetric tilted face normal (3, 4, 12) (norm 13) with perpendicular handle (4, -3, 0):
+        // hand-derived exact sweep for d = 6.5 is (6.5 / 13) * (3, 4, 12) = (1.5, 2.0, 6.0).
+        let (v, op) =
+            plan_face_extrude(MODE_EXTRUDE_SCALE, [4.0, -3.0, 0.0], [3.0, 4.0, 12.0], 6.5).unwrap();
+        assert!(approx3(v, [1.5, 2.0, 6.0], 1e-12));
+        assert_eq!(op, OP_UNION);
     }
 
     #[test]
@@ -782,6 +789,73 @@ mod tests {
             );
             assert!(approx3(pvec, [0.0, 0.0, 3.0], 1e-12));
             assert_eq!(strat, STRATEGY_OPEN_POLYSURFACE_SOLID);
+        }
+    }
+
+    #[test]
+    fn c_abi_writes_uninitialized_maybe_uninit_outputs() {
+        use std::mem::MaybeUninit;
+
+        // 1. narwhal_pure_core_gumball_drag_mode_v1 with MaybeUninit outputs
+        let mut mode = MaybeUninit::<u32>::uninit();
+        let mut impl_flag = MaybeUninit::<u32>::uninit();
+        unsafe {
+            assert_eq!(
+                narwhal_pure_core_gumball_drag_mode_v1(
+                    HANDLE_SCALE,
+                    0,
+                    1,
+                    mode.as_mut_ptr(),
+                    impl_flag.as_mut_ptr(),
+                ),
+                OK
+            );
+            assert_eq!(mode.assume_init(), MODE_EXTRUDE_SCALE);
+            assert_eq!(impl_flag.assume_init(), 1);
+        }
+
+        // 2. narwhal_pure_core_plan_face_extrude_v1 with MaybeUninit outputs and oblique normal
+        // Normal (3, -4, 12) has norm 13; d = -6.5 -> (-1.5, 2.0, -6.0), OP_DIFFERENCE.
+        let handle = [4.0_f64, 3.0, 0.0];
+        let normal = [3.0_f64, -4.0, 12.0];
+        let mut out_vec = MaybeUninit::<[f64; 3]>::uninit();
+        let mut out_op = MaybeUninit::<u32>::uninit();
+        unsafe {
+            assert_eq!(
+                narwhal_pure_core_plan_face_extrude_v1(
+                    MODE_EXTRUDE_SCALE,
+                    handle.as_ptr(),
+                    normal.as_ptr(),
+                    -6.5,
+                    out_vec.as_mut_ptr().cast::<f64>(),
+                    out_op.as_mut_ptr(),
+                ),
+                OK
+            );
+            assert!(approx3(out_vec.assume_init(), [-1.5, 2.0, -6.0], 1e-12));
+            assert_eq!(out_op.assume_init(), OP_DIFFERENCE);
+        }
+
+        // 3. narwhal_pure_core_plan_polysurface_extrude_v1 with MaybeUninit outputs
+        // Axis (3, -4, 12) has norm 13; d = 6.5 -> (1.5, -2.0, 6.0), STRATEGY_OPEN_POLYSURFACE_SOLID.
+        let axis = [3.0_f64, -4.0, 12.0];
+        let mut pvec = MaybeUninit::<[f64; 3]>::uninit();
+        let mut pstrat = MaybeUninit::<u32>::uninit();
+        unsafe {
+            assert_eq!(
+                narwhal_pure_core_plan_polysurface_extrude_v1(
+                    5,
+                    0,
+                    1,
+                    axis.as_ptr(),
+                    6.5,
+                    pvec.as_mut_ptr().cast::<f64>(),
+                    pstrat.as_mut_ptr(),
+                ),
+                OK
+            );
+            assert!(approx3(pvec.assume_init(), [1.5, -2.0, 6.0], 1e-12));
+            assert_eq!(pstrat.assume_init(), STRATEGY_OPEN_POLYSURFACE_SOLID);
         }
     }
 }

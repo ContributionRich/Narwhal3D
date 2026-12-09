@@ -282,6 +282,24 @@ class GumballExtrudeNativeTests(unittest.TestCase):
         self.assertEqual(vec, (0.0, 0.0, -1.5))
         self.assertEqual(op, "DIFFERENCE")
 
+        # Asymmetric tilted face normal (3, 4, 12) (norm 13) with perpendicular handle (4, -3, 0):
+        # independent closed-form sweep for d = 6.5 is (6.5 / 13) * (3, 4, 12) = (1.5, 2.0, 6.0).
+        vec, op = native_gumball_extrude.plan_face_extrude(
+            gumball.EXTRUDE_SCALE, (4.0, -3.0, 0.0), (3.0, 4.0, 12.0), 6.5
+        )
+        for got, exp in zip(vec, (1.5, 2.0, 6.0)):
+            self.assertAlmostEqual(got, exp, places=12)
+        self.assertEqual(op, "UNION")
+
+        # Oblique EXTRUDE_PLANE axis (3, -4, 12) against tilted normal (0, -1, 1):
+        # dot((3/13, -4/13, 12/13), (0, -1/sqrt(2), 1/sqrt(2))) = 16 / (13*sqrt(2)) > 0 -> UNION.
+        vec, op = native_gumball_extrude.plan_face_extrude(
+            gumball.EXTRUDE_PLANE, (3.0, -4.0, 12.0), (0.0, -1.0, 1.0), 6.5
+        )
+        for got, exp in zip(vec, (1.5, -2.0, 6.0)):
+            self.assertAlmostEqual(got, exp, places=12)
+        self.assertEqual(op, "UNION")
+
         # Zero / NaN distance rejected
         for bad_d in (0.0, math.nan, math.inf):
             with self.assertRaises(ValueError):
@@ -304,6 +322,14 @@ class GumballExtrudeNativeTests(unittest.TestCase):
             3, False, False, (1.0, 0.0, 0.0), 2.5
         )
         self.assertEqual((vec, strat), ((2.5, 0.0, 0.0), "open_polysurface_open"))
+
+        # Asymmetric oblique axis (3, -4, 12) (norm 13) with d = 6.5 -> exact (1.5, -2.0, 6.0)
+        vec, strat = native_gumball_extrude.plan_polysurface_extrude(
+            5, False, True, (3.0, -4.0, 12.0), 6.5
+        )
+        for got, exp in zip(vec, (1.5, -2.0, 6.0)):
+            self.assertAlmostEqual(got, exp, places=12)
+        self.assertEqual(strat, "open_polysurface_solid")
 
         with self.assertRaises(native_gumball_extrude.ClosedSolidPolysurfaceError):
             native_gumball_extrude.plan_polysurface_extrude(
