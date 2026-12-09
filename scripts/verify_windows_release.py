@@ -102,6 +102,7 @@ GEOMETRY_CORE_EXPORTS = (
     "narwhal_geometry_core_sweep1_freeform_approx_v1",
     "narwhal_geometry_core_sweep1_parallel_v1",
     "narwhal_geometry_core_verify_join_v1",
+    "narwhal_geometry_core_volume_properties_v1",
 )
 GEOMETRY_REQUIRED_OCCT_IMPORT_PREFIXES = (
     "tkbo-", "tkbrep-", "tkernel-", "tkg3d-", "tkgeomalgo-", "tkgeombase-",

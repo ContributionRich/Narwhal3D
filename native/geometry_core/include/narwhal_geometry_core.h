@@ -106,6 +106,11 @@ enum NarwhalGeometryQualityScope {
  * Raw untrusted BinTools decoding requires the same supervised boundary. */
 int64_t narwhal_geometry_core_nurbs_convert_seam_safe_v1(const uint8_t*, size_t, uint8_t*, size_t);
 
+/* Exact volume: output[5] = {volume, cx, cy, cz, error}; centre NaN for zero volume.
+ * eps in (0, 1) is the integration epsilon; only_closed (0/1) counts only closed shells.
+ * Faces on a linear extrusion of a knotted B-spline are integrated span by span. */
+int32_t narwhal_geometry_core_volume_properties_v1(const uint8_t*, size_t, double, uint32_t, double*);
+
 /* Exact planar closure: explicit document tolerance, one airtight solid or refusal.
  * No partial result. Query with NULL output/capacity 0, then fill caller storage.
  * IMPORTANT: post-decode budgets do not bound BinTools::Read allocations. All

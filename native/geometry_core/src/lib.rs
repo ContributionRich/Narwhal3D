@@ -190,6 +190,16 @@ extern "C" {
         max_vertices: u64,
         output: *mut NarwhalBrepInspectionV1,
     ) -> i32;
+    fn narwhal_occt_adapter_volume_properties(
+        input: *const u8,
+        input_length: usize,
+        eps: f64,
+        only_closed: u32,
+        max_faces: u64,
+        max_edges: u64,
+        max_vertices: u64,
+        output: *mut f64,
+    ) -> i32;
     fn narwhal_occt_adapter_session_import(
         input: *const u8,
         input_length: usize,
@@ -244,6 +254,13 @@ extern "C" {
         capacity: usize,
         required: *mut usize,
         selected_face: *mut u64,
+    ) -> i32;
+    #[cfg(test)]
+    fn narwhal_occt_adapter_volume_fixture(
+        kind: u32,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
     ) -> i32;
     #[cfg(test)]
     fn narwhal_occt_adapter_make_open_face_fixture(
@@ -676,6 +693,67 @@ pub unsafe extern "C" fn narwhal_geometry_core_inspect_brep(
     }
 }
 
+/// Exact volume of caller-owned OCCT BinTools bytes: `output` = `[volume, cx, cy, cz,
+/// error]`, the centre NaN for a zero volume. `eps` is the integration epsilon, and
+/// `only_closed` (0/1) counts only closed shells as `BRepGProp::VolumeProperties` does.
+///
+/// Unlike that call, a face on a surface of linear extrusion over a B-spline with interior
+/// knots is integrated span by span: OCCT's Gauss rule treats it as ONE span and measured a
+/// prism over a C1 cubic at 68.729 for the closed form 68.625, reporting an error near 1e-16.
+///
+/// # Safety
+///
+/// `input` must be readable for `input_length` bytes and `output` writable for five values.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_volume_properties_v1(
+    input: *const u8,
+    input_length: usize,
+    eps: f64,
+    only_closed: u32,
+    output: *mut f64,
+) -> i32 {
+    if !span_metadata_is_valid(output.cast_const(), 5)
+        || !span_metadata_is_valid(input, input_length)
+        || spans_overlap(
+            input,
+            input_length,
+            output.cast::<u8>(),
+            5 * size_of::<f64>(),
+        )
+    {
+        return ERROR_INVALID_ARGUMENT as i32;
+    }
+    if input_length == 0 || input_length > MAX_BUFFER_BYTES {
+        return if input_length == 0 {
+            ERROR_INVALID_ARGUMENT as i32
+        } else {
+            ERROR_LIMIT_EXCEEDED as i32
+        };
+    }
+    if !(eps > 0.0 && eps < 1.0) || only_closed > 1 {
+        return ERROR_INVALID_ARGUMENT as i32;
+    }
+    let mut values = [f64::NAN; 5];
+    let status = catch_unwind(AssertUnwindSafe(|| unsafe {
+        narwhal_occt_adapter_volume_properties(
+            input,
+            input_length,
+            eps,
+            only_closed,
+            MAX_DECODED_FACES,
+            MAX_DECODED_EDGES,
+            MAX_DECODED_VERTICES,
+            values.as_mut_ptr(),
+        )
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE as i32);
+    if status != ADAPTER_OK {
+        return adapter_error(status) as i32;
+    }
+    unsafe { ptr::copy_nonoverlapping(values.as_ptr(), output, 5) };
+    0
+}
+
 /// Translate one face, edge, or vertex by exact topology-local BRep reconstruction.
 ///
 /// This is a caller-owned two-pass API. A size query uses null `output` and zero
@@ -960,6 +1038,147 @@ mod tests {
                 narwhal_geometry_core_make_box_brep(dx, dy, dz, output, capacity)
             })
         }
+    }
+
+    unsafe fn make_volume_fixture(kind: u32) -> Vec<u8> {
+        unsafe {
+            exact_bytes_from_two_pass(|output, capacity| {
+                let mut required = 0usize;
+                let status =
+                    narwhal_occt_adapter_volume_fixture(kind, output, capacity, &mut required);
+                match status {
+                    ADAPTER_OK | ADAPTER_BUFFER_TOO_SMALL => required as i64,
+                    _ => adapter_error(status),
+                }
+            })
+        }
+    }
+
+    #[test]
+    fn volume_is_exact_across_interior_knots_of_an_extrusion_basis() {
+        // Closed forms, independent of OCCT: the region's area is Green's integral of x dy
+        // over the cubic's bezier pieces (exact rational arithmetic) plus the straight edges.
+        // Region with a C1 knot at 0.5: 183/8; C1 at 0.2: 114/5; C2 at 0.5: 1713/80. Its
+        // first moment about the Y axis (integral of x dA) with the C1 knot at 0.5: 44881/840.
+        let pi = std::f64::consts::PI;
+        let (area, moment) = (183.0 / 8.0, 44881.0 / 840.0);
+        let cases: [(u32, f64, Option<[f64; 3]>); 5] = [
+            (0, 3.0 * area, Some([moment / area, f64::NAN, 1.5])),
+            (1, 3.0 * 114.0 / 5.0, Some([f64::NAN, f64::NAN, 1.5])),
+            (2, 3.0 * area - 3.0 * pi, Some([f64::NAN, f64::NAN, 1.5])),
+            (3, 3.0 * 1713.0 / 80.0, Some([f64::NAN, f64::NAN, 1.5])),
+            (4, pi / 2.0 * (moment + area), None),
+        ];
+        for (kind, exact, centre) in cases {
+            let brep = unsafe { make_volume_fixture(kind) };
+            for (eps, only_closed) in [(1.0e-13, 0), (1.0e-9, 1)] {
+                let mut out = [0.0; 5];
+                let status = unsafe {
+                    narwhal_geometry_core_volume_properties_v1(
+                        brep.as_ptr(),
+                        brep.len(),
+                        eps,
+                        only_closed,
+                        out.as_mut_ptr(),
+                    )
+                };
+                assert_eq!(status, 0, "fixture {kind}");
+                assert!(
+                    (out[0] - exact).abs() <= 1.0e-10 * exact,
+                    "fixture {kind} eps {eps}: volume {} != closed form {exact}",
+                    out[0]
+                );
+                for (axis, want) in centre.unwrap_or([f64::NAN; 3]).into_iter().enumerate() {
+                    assert!(
+                        want.is_nan() || (out[1 + axis] - want).abs() <= 1.0e-10,
+                        "fixture {kind}: centre[{axis}] {} != {want}",
+                        out[1 + axis]
+                    );
+                }
+                assert!(out[4].is_finite() && out[4] >= 0.0);
+            }
+            // The inspection certificate's volume is the same integration.
+            let mut report = NarwhalBrepInspectionV1::default();
+            assert_eq!(
+                unsafe {
+                    narwhal_geometry_core_inspect_brep(brep.as_ptr(), brep.len(), &mut report)
+                },
+                0
+            );
+            assert_eq!(report.airtight, 1, "fixture {kind}");
+            assert!(
+                (report.volume - exact).abs() <= 1.0e-10 * exact,
+                "fixture {kind}: inspected volume {} != {exact}",
+                report.volume
+            );
+        }
+    }
+
+    #[test]
+    fn volume_properties_rejects_bad_spans_and_parameters() {
+        let brep = unsafe { make_box(1.0, 2.0, 3.0) };
+        let mut out = [7.0; 5];
+        unsafe {
+            for (eps, closed) in [(0.0, 0), (1.0, 0), (f64::NAN, 0), (1e-9, 2)] {
+                assert_eq!(
+                    narwhal_geometry_core_volume_properties_v1(
+                        brep.as_ptr(),
+                        brep.len(),
+                        eps,
+                        closed,
+                        out.as_mut_ptr()
+                    ),
+                    ERROR_INVALID_ARGUMENT as i32
+                );
+            }
+            assert_eq!(
+                narwhal_geometry_core_volume_properties_v1(
+                    brep.as_ptr(),
+                    brep.len(),
+                    1e-9,
+                    0,
+                    ptr::null_mut()
+                ),
+                ERROR_INVALID_ARGUMENT as i32
+            );
+            assert_eq!(
+                narwhal_geometry_core_volume_properties_v1(
+                    ptr::null(),
+                    0,
+                    1e-9,
+                    0,
+                    out.as_mut_ptr()
+                ),
+                ERROR_INVALID_ARGUMENT as i32
+            );
+            assert_eq!(out, [7.0; 5]);
+            let garbage = [0x5a_u8; 64];
+            assert_eq!(
+                narwhal_geometry_core_volume_properties_v1(
+                    garbage.as_ptr(),
+                    garbage.len(),
+                    1e-9,
+                    0,
+                    out.as_mut_ptr()
+                ),
+                ERROR_MALFORMED_BREP as i32
+            );
+            assert_eq!(out, [7.0; 5]);
+            assert_eq!(
+                narwhal_geometry_core_volume_properties_v1(
+                    brep.as_ptr(),
+                    brep.len(),
+                    1e-13,
+                    1,
+                    out.as_mut_ptr()
+                ),
+                0
+            );
+        }
+        assert!(
+            (out[0] - 6.0).abs() <= 1e-12 && (out[3] - 1.5).abs() <= 1e-12,
+            "{out:?}"
+        );
     }
 
     unsafe fn make_open_face_fixture() -> Vec<u8> {

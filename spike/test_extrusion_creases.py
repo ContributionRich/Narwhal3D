@@ -353,4 +353,26 @@ for shift in (0, -20, 20):
     assert digest(solid) == digest(previous), 'smooth wrapped profile retains exact legacy topology'
 print('WRAPPED_LIFETIME_PROFILE positive/negative domains; support knots excluded PASS')
 
+# Volume across an interior knot of an extruded B-spline edge. OCCT's own Gauss rule gave the
+# extrusion face ONE span along that edge: ExtrudeSrf of this region measured 68.729 (knot
+# 0.5) for the closed form 3 * 183/8 = 68.625, with a self-reported error near 1e-16. Closed
+# forms: Green's integral of x dy over the cubic's exact bezier pieces plus straight edges.
+for knot, area in ((0.5, 183 / 8), (0.2, 114 / 5)):
+    edge = r.NurbsCurve(3, False, 4, 6)
+    for i, xy in enumerate([(0, 0), (1, 0), (2, 0), (3, 0), (4, 1), (5, 2)]):
+        edge.Points[i] = r.Point4d(xy[0], xy[1], 0.0, 1.0)
+    for i, u in enumerate([0, 0, 0, knot, knot, 1, 1, 1]):
+        edge.Knots[i] = u
+    loop = r.PolyCurve()
+    for seg in (edge, r.LineCurve(r.Point3d(5, 2, 0), r.Point3d(5, 5, 0)),
+                r.LineCurve(r.Point3d(5, 5, 0), r.Point3d(0, 5, 0)),
+                r.LineCurve(r.Point3d(0, 5, 0), r.Point3d(0, 0, 0))):
+        loop.Append(seg)
+    solid = b._occt_operand(b.make_extrude_srf(b.make_planar_srf([loop])[0], 3.0, solid=True))
+    assert oc.face_types(solid) == {'EXTRUSION': 1, 'PLANE': 5} and oc.is_airtight(solid)
+    for name, got in (('volume', oc.volume(solid)),
+                      ('mass_properties', oc.mass_properties(solid)['volume'])):
+        assert abs(got - 3 * area) <= 1e-10 * 3 * area, (knot, name, got, 3 * area)
+print('KNOTTED_EXTRUSION_VOLUME C1 knots at 0.5 and 0.2 match closed forms PASS')
+
 print('EXTRUSION_CREASES PASS')

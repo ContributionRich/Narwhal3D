@@ -2072,18 +2072,29 @@ def is_airtight(shape):
 def volume(shape):
     """Exact volume by integration -- not the sampled estimate `analysis.py` uses.
 
-    Uses an explicit integration epsilon. Without one, a capped cone frustum (R5, r3, h6)
-    measured
-    307.9493 against the closed form 307.8761 -- 2.4e-4 off; at eps 1e-13 it is exact to
-    the last digit (1e-9 leaves 4e-14).
+    Integrated natively at an explicit epsilon of 1e-13 (without one, a capped cone frustum
+    R5 r3 h6 measured 307.9493 against the closed form 307.8761), and span by span on an
+    extrusion over a knotted B-spline, where OCCT's own call measured 68.729 for 68.625.
     """
-    _need()
-    from OCP.BRepGProp import BRepGProp
-    from OCP.GProp import GProp_GProps
+    import ctypes
 
-    props = GProp_GProps()
-    BRepGProp.VolumeProperties_s(shape, props, 1e-13)
-    return props.Mass()
+    native = _sibling("native_geometry")
+    if native is None:
+        raise KernelError("native exact volume unavailable")
+    data = shape_to_bytes(shape, triangles=False)
+    out = (ctypes.c_double * 5)()
+    with native._lock:
+        binding = native._load_locked()
+        fn = getattr(binding and binding.library, "narwhal_geometry_core_volume_properties_v1", None)
+        if fn is None:
+            raise KernelError("native exact volume unavailable")
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_double, ctypes.c_uint32,
+                       ctypes.POINTER(ctypes.c_double)]
+        fn.restype = ctypes.c_int32
+        status = int(fn(data, len(data), 1e-13, 0, out))
+    if status:
+        raise KernelError(f"native exact volume refused ({status})")
+    return out[0]
 
 
 def document_kernel_binding():
