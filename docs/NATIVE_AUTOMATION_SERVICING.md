@@ -1,6 +1,6 @@
 # Native automation servicing (blocker A7)
 
-Status: design note. Section 4 is the planned opt-in slice; it is not implemented yet.
+Status: design note plus the implemented opt-in slice (section 4).
 Measured at public commit `ae1327c4`. Tags: **MEASURED** (counted in source or run),
 **DERIVED** (follows from measured facts), **OURS** (a decision made here).
 
@@ -81,7 +81,7 @@ callback on that session:
   core answers `NH_BUSY` the state is kept (never freed under a running callback).
   After host shutdown the session no longer exists and the state is freed.
 
-## 4. Planned slice (opt-in, not implemented yet)
+## 4. Implemented slice (opt-in)
 
 `NARWHAL_AUTOMATION_NATIVE_PUMP=1` selects the native path in
 `automation_host.attach_inherited` (Unix only). Without it the timer path is
@@ -95,7 +95,38 @@ unchanged.
 * Python keeps `attach_inherited`'s environment checks and one execution callback
   (`automation_host._NativeHost._execute`): identity check, `validate`/
   `validate_arguments`, `reader.read`, JSON encoding of the result object. Reason:
-  the readers walk the Python document model (A1/A2).
+  the readers walk the Python document model (A1/A2). Python hands Rust duplicated
+  descriptors and closes its own sockets.
+* Revocation: the timer path re-checked the application/document identity on every
+  20 ms tick; the native path checks it before every read (status 2 revokes) and
+  relies on the existing `state.py` close on document replacement in between.
+* Shim/patcher: `wm_narwhal_host_core.cc` exports the two functions;
+  `blender_patches/apply_host_core.rs` adds their exact names (never a wildcard) to
+  `source/creator/symbols_unix.map`.
+
+### Evidence (MEASURED, Linux)
+
+* Rust: `host_service` unit tests (readiness gate and deadline, exact reply bytes,
+  static error codes, every invalid envelope closes without executing, replay,
+  one request in flight, pending expiry, frame bound, EOF, descriptor ownership and
+  named refusals, a socketpair driven through the registered callback).
+* C++ witness (`host/tests.rs`, `service` mode): export refuses without the pilot
+  flag, off the main thread, with null arguments and during guarded replacement;
+  registers lazily before the first tick; receives exactly one kind-1 event per
+  tick; unregister stops delivery; after shutdown it answers `NH_CLOSED`.
+* Real runtime (`native/automation_core/tests/native_pump_actual.rs`): a portable
+  candidate rebuilt from the release runtime's build tree with this patch. The
+  normal application is launched as the launcher launches it, with a probe that
+  refuses every automation `bpy.app.timers.register`. It announces readiness,
+  serves three reads and a static error, closes on a replayed sequence number,
+  and the lifetime socket observes EOF while the application keeps running. A
+  control run on the timer path is refused by the same probe. The existing
+  host-core owned-GUI suites (`actual_gui`, `actual_gui_input`,
+  `actual_gui_startup`) pass on the same candidate.
+* Mutations, each RED then restored GREEN: replay check, one-in-flight check, tick
+  kind filter, UI-ready gate, lifetime close (unit); export without the pilot
+  opt-in (C++ witness); an inert native callback, an execution callback that
+  always fails, and an export that never registers (real runtime).
 
 ## 5. Not done / still blocked
 

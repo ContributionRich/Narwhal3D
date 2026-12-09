@@ -149,6 +149,25 @@ bool release_terminal() noexcept
   }
   return true;
 }
+bool pilot_enabled() noexcept
+{
+  const char *enabled = std::getenv("NARWHAL_HOST_CORE_PILOT");
+  return enabled && std::strcmp(enabled, "1") == 0;
+}
+int ensure_session() noexcept
+{
+  if (pilot.active) {
+    return NH_OK;
+  }
+  const NhSessionResult s = nh_session_create({NH_ABI_VERSION, sizeof(NhConfig), 0});
+  if (s.status != NH_OK) {
+    marker("init", s.status, 0);
+    return s.status;
+  }
+  pilot.session = s.handle;
+  pilot.active = true;
+  return NH_OK;
+}
 bool teardown() noexcept
 {
   if (!pilot.active) {
@@ -473,18 +492,11 @@ void WM_narwhal_host_core_tick(bContext *C) noexcept
     if (pilot.invalidation_depth != 0 || !C) {
       return;
     }
-    const char *enabled = std::getenv("NARWHAL_HOST_CORE_PILOT");
-    if (!enabled || std::strcmp(enabled, "1") != 0) {
+    if (!pilot_enabled()) {
       return;
     }
-    if (!pilot.active) {
-      const NhSessionResult s = nh_session_create({NH_ABI_VERSION, sizeof(NhConfig), 0});
-      if (s.status != NH_OK) {
-        marker("init", s.status, 0);
-        return;
-      }
-      pilot.session = s.handle;
-      pilot.active = true;
+    if (ensure_session() != NH_OK) {
+      return;
     }
     if (pilot.callback.slot == 0) {
       const NhCallbackResult cb = nh_callback_register(pilot.session, receive, 0);
@@ -680,4 +692,75 @@ bool WM_narwhal_host_core_exit() noexcept
     return false;
   }
 }
+}
+
+// A7 native servicing export (OURS). Registers one native callback on the pilot
+// session; it then receives the scalar tick (kind 1) dispatched every
+// wm_event_do_handlers iteration, under the session's in-flight fence. Main thread
+// only, pilot opt-in only, refused during shutdown and guarded replacement. No
+// Python object or Blender pointer crosses this boundary. Exported through the
+// Unix version script; not qualified on Windows/macOS.
+#if defined(__GNUC__)
+#  define NARWHAL_HOST_CORE_EXPORT __attribute__((visibility("default")))
+#else
+#  define NARWHAL_HOST_CORE_EXPORT
+#endif
+extern "C" {
+NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_service_register(NhCallback, uintptr_t,
+                                                                    NhCallbackHandle *) noexcept;
+NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_service_unregister(NhCallbackHandle) noexcept;
+}
+extern "C" NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_service_register(
+    NhCallback callback, uintptr_t userdata, NhCallbackHandle *out) noexcept
+{
+  using namespace blender;
+  try {
+    if (!out) {
+      return NH_MALFORMED;
+    }
+    *out = {};
+    if (!BLI_thread_is_main()) {
+      return NH_FAILED;
+    }
+    if (!callback) {
+      return NH_MALFORMED;
+    }
+    if (pilot.stopped || !pilot_enabled()) {
+      return NH_CLOSED;
+    }
+    if (pilot.invalidation_depth != 0) {
+      return NH_BUSY;
+    }
+    const int status = ensure_session();
+    if (status != NH_OK) {
+      return status;
+    }
+    const NhCallbackResult r = nh_callback_register(pilot.session, callback, userdata);
+    if (r.status == NH_OK) {
+      *out = r.handle;
+      marker("service_register", NH_OK, r.handle.slot);
+    }
+    return r.status;
+  }
+  catch (...) {
+    return NH_FAILED;
+  }
+}
+extern "C" NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_service_unregister(
+    NhCallbackHandle handle) noexcept
+{
+  using namespace blender;
+  try {
+    if (!BLI_thread_is_main()) {
+      return NH_FAILED;
+    }
+    // After teardown the session (and every registration) no longer exists.
+    if (!pilot.active) {
+      return NH_CLOSED;
+    }
+    return nh_callback_unregister(pilot.session, handle);
+  }
+  catch (...) {
+    return NH_FAILED;
+  }
 }

@@ -465,6 +465,13 @@ if command -v cargo >/dev/null 2>&1; then
     run "Rust automation-core build" timeout --kill-after=5s 180s cargo +1.95.0 build \
         --manifest-path native/automation_core/Cargo.toml --target-dir "$AUTOMATION_TARGET" \
         --locked --offline --jobs "${CARGO_BUILD_JOBS:-2}"
+    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
+        # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
+        # service export and the automation library from this source staged where the app loads it.
+        run "Native automation servicing on the host-core pump (owned GUI)" cargo +1.95.0 test \
+            --manifest-path native/automation_core/Cargo.toml --target-dir "$AUTOMATION_TARGET" \
+            --locked --offline --test native_pump_actual -- --ignored --nocapture
+    fi
     run "automation source protocol" timeout --kill-after=5s 60s "$PYTHON" \
         spike/test_automation_mcp.py --server "$AUTOMATION_SERVER"
     run "automation modern source protocol" timeout --kill-after=5s 90s "$PYTHON" \

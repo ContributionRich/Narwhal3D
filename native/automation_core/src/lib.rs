@@ -11,6 +11,7 @@ pub mod export_action;
 mod group_casefold;
 pub mod group_state;
 pub mod groups;
+pub mod host_service;
 pub mod http_transport;
 pub mod json;
 pub mod modeling;
