@@ -9,7 +9,11 @@ with stable indices, or classify curve crossings without materializing tuples.
 wrong-ABI or incomplete library raises :class:`SelectionCoreUnavailable` by name from
 every query. A query still returns ``None`` when it declines one input (non-finite
 display data, a malformed batch); callers that have retired their Python twins treat
-that as "no result", never as a cue to run Python.
+that as "no result", never as a cue to run Python. AABB/screen-rectangle queries
+(``screen_rects_from_aabbs``, ``reached_screen_rect_indices``,
+``reached_aabb_indices``, ``min_screen_rect_distances2``) raise
+:class:`SelectionCoreFault` on malformed native output, whereas legacy queries
+(``screen_boxes_from_world``, ``nearest_projected_polylines``) still return ``None``.
 """
 from __future__ import annotations
 
@@ -2246,7 +2250,7 @@ def nearest_projected_sample(points, matrix, width, height, mouse):
     query = getattr(library, "narwhal_nearest_projected_sample_f64", None)
     if query is None:
         raise SelectionCoreUnavailable(
-            f"{path} lacks required export narwhal_reached_screen_rect_indices_f64")
+            f"{path} lacks required export narwhal_nearest_projected_sample_f64")
     try:
         import numpy as np
         values = _point_array(np, points)

@@ -5055,12 +5055,27 @@ def pick_curve_object(area, space, region, rx, ry, tolerance=CURVE_PICK_PX, excl
     cands = []
     names = st["pick_names"]
     if names:
-        reached = native_selection.reached_aabb_indices(
-            st["pick_lo"], st["pick_hi"], m, width, height,
-            mouse, tolerance, osnap.RECT_MARGIN_PX)
-        if reached is None:
-            return None
-        for i in reached:
+        lo = np.asarray(st["pick_lo"], dtype=np.float64)
+        hi = np.asarray(st["pick_hi"], dtype=np.float64)
+        finite = np.isfinite(lo).all(axis=1) & np.isfinite(hi).all(axis=1)
+        if bool(finite.all()):
+            reached = native_selection.reached_aabb_indices(
+                lo, hi, m, width, height,
+                mouse, tolerance, osnap.RECT_MARGIN_PX)
+            if reached is None:
+                return None
+            hit_indices = reached
+        elif bool(finite.any()):
+            valid_rows = np.flatnonzero(finite)
+            reached = native_selection.reached_aabb_indices(
+                lo[valid_rows], hi[valid_rows], m, width, height,
+                mouse, tolerance, osnap.RECT_MARGIN_PX)
+            if reached is None:
+                return None
+            hit_indices = [int(valid_rows[i]) for i in reached]
+        else:
+            hit_indices = ()
+        for i in hit_indices:
             n = names[i]
             if n not in dirty and n not in locked and n not in exclude:
                 cands.append((n, st["recs"].get(n)))

@@ -779,16 +779,21 @@ try:
         malformed_aabb_rects(0, 0, (2.0, 0.0, 1.0, 1.0)),
         malformed_aabb_rects(0, 1, (0.0, 0.0, 1.0, 1.0)),
     )
-    malformed_aabb_fallback = True
+    malformed_aabb_faulted = True
     for aabb_call in malformed_aabb_cases:
         fake_aabb_library = types.SimpleNamespace(
             narwhal_screen_rects_from_aabbs_f64=aabb_call)
         native_selection._native_binding = (
             fake_aabb_library, None, None, None, None, Path("bad-aabb-native"))
-        malformed_aabb_fallback &= native_selection.screen_rects_from_aabbs(
-            aabb_lower[:1], aabb_upper[:1], identity, 800, 600) is None
-    check(malformed_aabb_fallback,
-          "malformed native AABB masks and rectangles are declined (None)")
+        try:
+            native_selection.screen_rects_from_aabbs(
+                aabb_lower[:1], aabb_upper[:1], identity, 800, 600)
+        except native_selection.SelectionCoreFault:
+            pass
+        else:
+            malformed_aabb_faulted = False
+    check(malformed_aabb_faulted,
+          "malformed native AABB masks and rectangles raise SelectionCoreFault")
 
     def malformed_projected_near(validity, segment, parameter, distance):
         def call(*args):
@@ -932,13 +937,20 @@ try:
               clip_values, clip_offsets, clip_flags, 800, 600) is None
           and native_selection.screen_boxes_from_world(
               world_values, identity, clip_offsets, clip_flags, 800, 600) is None
-          and native_selection.screen_rects_from_aabbs(
-              aabb_lower, aabb_upper, identity, 800, 600) is None
           and native_selection.nearest_projected_polylines(
               near_polylines, identity, 800, 600, (400.0, 300.0)) is None
           and native_selection.projected_snap_distances(
               point_values, identity, 800, 600, (400.0, 300.0), 10.0) is None,
           "older ABI-1 library without later point, polyline, or box symbols declines (None)")
+    try:
+        native_selection.screen_rects_from_aabbs(
+            aabb_lower, aabb_upper, identity, 800, 600)
+    except native_selection.SelectionCoreUnavailable as exc:
+        aabb_missing_refused = "narwhal_screen_rects_from_aabbs_f64" in str(exc)
+    else:
+        aabb_missing_refused = False
+    check(aabb_missing_refused,
+          "older ABI-1 library without narwhal_screen_rects_from_aabbs_f64 raises SelectionCoreUnavailable")
 
     # The selection core is REQUIRED: absence or staleness refuses by name.
     missing_library = ROOT / "missing-selection-core.so"

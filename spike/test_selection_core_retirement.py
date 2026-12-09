@@ -2,6 +2,7 @@
 """Adapter-contract and frozen-capture checks for retiring the 4 AABB/rect osnap helpers."""
 from __future__ import annotations
 
+import ast
 import json
 import os
 from pathlib import Path
@@ -165,6 +166,11 @@ class SelectionCoreRetirementTests(unittest.TestCase):
             native_selection.reached_aabb_indices(lo, lo, m, 800.0, 600.0, (400.0, 300.0), 10.0)
         with self.assertRaises(native_selection.SelectionCoreUnavailable):
             native_selection.min_screen_rect_distances2(rects, (0.0, 0.0))
+        with self.assertRaisesRegex(
+            native_selection.SelectionCoreUnavailable,
+            "narwhal_nearest_projected_sample_f64",
+        ):
+            native_selection.nearest_projected_sample(lo, m, 800.0, 600.0, (400.0, 300.0))
 
     def test_fault_on_malformed_native_output(self):
         def bad_aabbs(*args):
@@ -201,6 +207,70 @@ class SelectionCoreRetirementTests(unittest.TestCase):
             native_selection.reached_aabb_indices(lo, lo, m, 800.0, 600.0, (400.0, 300.0), 10.0)
         with self.assertRaises(native_selection.SelectionCoreFault):
             native_selection.min_screen_rect_distances2(rects, (0.0, 0.0))
+
+    def test_pick_curve_object_prefilters_non_finite_aabbs(self):
+        ui_path = ROOT / "narwhal3d/ui.py"
+        tree = ast.parse(ui_path.read_text(encoding="utf-8"), filename=str(ui_path))
+        fn_node = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "pick_curve_object"
+        )
+        identity = np.eye(4, dtype=np.float64)
+        pick_lo = np.array([
+            [np.nan, 0.0, 0.0],
+            [0.8, 0.8, 0.0],
+            [-0.2, -0.2, 0.0],
+            [0.0, 0.0, 0.0],
+        ], dtype=np.float64)
+        pick_hi = np.array([
+            [0.1, 0.1, 0.0],
+            [0.9, 0.9, 0.0],
+            [0.2, 0.2, 0.0],
+            [0.1, np.inf, 0.0],
+        ], dtype=np.float64)
+        # Without pre-filtering, a single non-finite box causes the native batch to decline.
+        self.assertIsNone(native_selection.reached_aabb_indices(
+            pick_lo, pick_hi, identity, 800.0, 600.0,
+            (400.0, 300.0), 12.0, osnap.RECT_MARGIN_PX))
+
+        hit_lines = np.array([[[-0.2, 0.0, 0.0], [0.2, 0.0, 0.0]]], dtype=np.float32)
+        far_lines = np.array([[[0.8, 0.8, 0.0], [0.9, 0.9, 0.0]]], dtype=np.float32)
+        state = {
+            "hidden": frozenset(),
+            "dirty": frozenset(),
+            "pick_names": ["NanBoxCurve", "FarCurve", "ValidHitCurve", "InfBoxCurve"],
+            "pick_lo": pick_lo,
+            "pick_hi": pick_hi,
+            "recs": {
+                "NanBoxCurve": {"n": 1, "lines": hit_lines},
+                "FarCurve": {"n": 1, "lines": far_lines},
+                "ValidHitCurve": {"n": 1, "lines": hit_lines},
+                "InfBoxCurve": {"n": 1, "lines": hit_lines},
+            },
+        }
+        ns = {
+            "CURVE_PICK_PX": 12.0,
+            "_curve_sync": lambda: state,
+            "_unpickable_names_cached": lambda: frozenset(),
+            "native_selection": native_selection,
+            "osnap": osnap,
+        }
+        exec(compile(ast.Module(body=[fn_node], type_ignores=[]), str(ui_path), "exec"), ns)
+        pick_curve_object = ns["pick_curve_object"]
+        space = types.SimpleNamespace(
+            region_3d=types.SimpleNamespace(perspective_matrix=identity))
+        region = types.SimpleNamespace(width=800, height=600)
+
+        self.assertEqual(
+            pick_curve_object(None, space, region, 400.0, 300.0),
+            "ValidHitCurve",
+        )
+
+        # When every box is non-finite, the picker cleanly returns None.
+        state["pick_names"] = ["NanBoxCurve", "InfBoxCurve"]
+        state["pick_lo"] = pick_lo[[0, 3]]
+        state["pick_hi"] = pick_hi[[0, 3]]
+        self.assertIsNone(pick_curve_object(None, space, region, 400.0, 300.0))
 
 
 if __name__ == "__main__":
