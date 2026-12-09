@@ -383,7 +383,7 @@ fn py_floats(v: &Value) -> Result<Option<Vec<f64>>, Refusal> {
     }
 }
 
-/// `occt_backend._local_signature_matches`.
+/// Match a persisted local-move/bevel target signature against a candidate part signature.
 pub fn signature_matches(
     candidate: &Signature,
     target: &Value,
