@@ -318,6 +318,71 @@ def ray_axis_point(origin, direction, axis_origin, axis_direction):
     return (ox + ax * t, oy + ay * t, oz + az * t)
 
 
+#: OURS: bounded per-viewport history depth for `CPlane Undo` / `CPlane Redo`.
+DEFAULT_CPLANE_HISTORY_LIMIT = 100
+
+
+def _native_cplane_ops():
+    """Load the required Rust `native_cplane_ops` adapter without relative imports."""
+    try:
+        from narwhal3d import native_cplane_ops
+        return native_cplane_ops
+    except ImportError:
+        import native_cplane_ops
+        return native_cplane_ops
+
+
+class CPlaneHistory:
+    """Thin wrapper around the Rust-owned bounded per-viewport CPlane undo/redo stack.
+
+    All undo/redo stack storage, eviction, and frame equality checks live in
+    ``native/pure_core/src/cplane_ops.rs`` via ``native_cplane_ops.NativeCPlaneHistory``.
+    No Python stack fallback exists.
+    """
+
+    __slots__ = ("max_entries", "_native")
+
+    def __init__(self, max_entries: int = DEFAULT_CPLANE_HISTORY_LIMIT):
+        self._native = _native_cplane_ops().NativeCPlaneHistory(max_entries)
+        self.max_entries = self._native.max_entries
+
+    def close(self):
+        self._native.close()
+
+    def record(self, viewport_key, previous_plane, new_plane) -> bool:
+        """Record a transition from `previous_plane` to `new_plane` for `viewport_key`."""
+        return self._native.record(viewport_key, previous_plane, new_plane)
+
+    def can_undo(self, viewport_key) -> bool:
+        return self._native.can_undo(viewport_key)
+
+    def can_redo(self, viewport_key) -> bool:
+        return self._native.can_redo(viewport_key)
+
+    def peek_undo(self, viewport_key):
+        return self._native.peek_undo(viewport_key, plane_cls=CPlane)
+
+    def commit_undo(self, viewport_key, current_plane):
+        """Pop the top undo entry and push `current_plane` to redo."""
+        return self._native.commit_undo(viewport_key, current_plane, plane_cls=CPlane)
+
+    def peek_redo(self, viewport_key):
+        return self._native.peek_redo(viewport_key, plane_cls=CPlane)
+
+    def commit_redo(self, viewport_key, current_plane):
+        """Pop the top redo entry and push `current_plane` to undo."""
+        return self._native.commit_redo(viewport_key, current_plane, plane_cls=CPlane)
+
+    def undo(self, viewport_key, current_plane):
+        return self.commit_undo(viewport_key, current_plane)
+
+    def redo(self, viewport_key, current_plane):
+        return self.commit_redo(viewport_key, current_plane)
+
+    def clear(self, viewport_key=None):
+        self._native.clear(viewport_key)
+
+
 def ray_plane_intersect(origin, direction, plane_origin, plane_normal):
     """Intersect a ray with a plane. Returns an (x, y, z) tuple, or None.
 

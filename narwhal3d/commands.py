@@ -1543,6 +1543,40 @@ class NarwhalContext:
         except Exception:  # noqa: BLE001
             return False
 
+    def active_view_frame(self):
+        """The ACTIVE viewport's camera view plane as a `cplane.CPlane`, or None."""
+        try:
+            from . import ui
+        except Exception:  # noqa: BLE001
+            return None
+        try:
+            area = ui.active_pane_area()
+            return ui._view_frame(area) if area is not None else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def gumball_frame(self):
+        """The active Gumball's ``(origin, plane)`` frame, or None if unavailable."""
+        try:
+            from . import ui
+        except Exception:  # noqa: BLE001
+            return None
+        try:
+            return ui.gumball_frame()
+        except Exception:  # noqa: BLE001
+            return None
+
+    def active_viewport_id(self):
+        """Stable key for the active viewport, or None in headless contexts."""
+        try:
+            from . import ui
+        except Exception:  # noqa: BLE001
+            return None
+        try:
+            return ui.active_pane_key()
+        except Exception:  # noqa: BLE001
+            return None
+
     # -- selection (Blender objects)
     def selected_objects(self):
         # not `bpy.context.selected_objects`: it omits every curve, because Blender no
@@ -20744,14 +20778,13 @@ class CPlaneCmd(Command):
     # viewport's construction plane (the command behavior). the reference CAD application's own words:
     # "Pick a new origin point or choose an option." So the DEFAULT action is a
     # point (the variable-point path), and the documented options are what is in
-    # `options`. We implement the parts that reduce to an already-tested
-    # transformation in `cplane.py` (World / Elevation / pick-origin); the rest
-    # are declared for a faithful prompt and reported as not implemented (rule
-    # 4) -- an unimplemented option must never look implemented.
+    # `options`. `All=Yes` remains explicitly refused until multi-viewport CPlane
+    # synchronization is designed; all other declared options compute frames via
+    # Rust (`native_cplane_ops`) or query host viewport/gumball/history state.
     name = "CPlane"
     description = ("Set the origin and orientation of the active viewport's "
                    "construction plane. Pick a new origin point or choose an "
-                   "option. (World / Elevation implemented.)")
+                   "option.")
     steps = []
     variable_points = True
     # MEASURED (research_preview_14 R7 CPlane): "CPlane origin <0.000,0.000,0.000> ( All=No
@@ -20779,6 +20812,39 @@ class CPlaneCmd(Command):
         opts.Option("Redo", opts.MODE, help="Re-apply the CPlane that was undone."),
     )
 
+    @staticmethod
+    def _native_cplane_ops():
+        from . import native_cplane_ops
+        return native_cplane_ops
+
+    @staticmethod
+    def _xyz3(obj):
+        if isinstance(obj, (tuple, list)):
+            return (float(obj[0]), float(obj[1]), float(obj[2]))
+        return (float(obj.X), float(obj.Y), float(obj.Z))
+
+    @staticmethod
+    def _viewport_key(ctx):
+        vp = getattr(ctx, "active_viewport_id", None)
+        if callable(vp):
+            try:
+                key = vp()
+                if key is not None:
+                    return key
+            except Exception:  # noqa: BLE001
+                pass
+        elif vp is not None:
+            return vp
+        return "default"
+
+    @staticmethod
+    def _history(ctx):
+        hist = getattr(ctx, "cplane_history", None)
+        if hist is None:
+            hist = cplane.CPlaneHistory()
+            ctx.cplane_history = hist
+        return hist
+
     def begin(self, ctx):
         o = tuple(self._active_cplane(ctx).origin)
         self._origin_text = ",".join(f"{float(v):.3f}" for v in o)
@@ -20794,6 +20860,16 @@ class CPlaneCmd(Command):
             return "Choose world CPlane ( " + "  ".join(self.WORLD_CHOICES) + " ):"
         return super().prompt
 
+    def _parse_distance(self, text, ctx):
+        if self.mode == "Rotate":
+            stripped = (text or "").strip()
+            try:
+                return parse_number(stripped)
+            except ValueError:
+                pass
+            return parse_point(stripped, self._active_cplane(ctx), self._last_point())
+        return super()._parse_distance(text, ctx)
+
     def _feed(self, text, ctx):
         if getattr(self, "_choosing_world", False) and self.pending_option is None:
             raw = (text or "").strip().lower()
@@ -20803,12 +20879,39 @@ class CPlaneCmd(Command):
             self._choosing_world = False
             msg, _done = self._apply(cplane.WORLD_CPLANES[hits[0]], ctx)
             return msg, True
+        if (self.mode in ("Curve", "Surface", "Object")
+                and self.step_index == 0
+                and self.pending_option is None):
+            stripped = (text or "").strip()
+            exact_opts = {o.name.lower() for o in self.options}
+            head = stripped.split("=", 1)[0].strip().lower()
+            if stripped and head not in exact_opts and ctx.geom_by_name(stripped) is not None:
+                return self._feed_objects_step(stripped, ctx)
         return super()._feed(text, ctx)
 
-    def _apply(self, plane, ctx):
+    @staticmethod
+    def _apply_cplane_with_history(ctx, plane, *, record_history=True):
+        """Apply `plane` to the active viewport and record the transition in
+        per-viewport CPlane history (excluding Undo/Redo navigation)."""
+        getter = getattr(ctx, "active_cplane", None)
+        before = None
+        if record_history and callable(getter):
+            try:
+                before = getter()
+            except Exception:  # noqa: BLE001
+                before = None
+        if record_history and before is None:
+            before = cplane.WORLD_TOP
+        if not ctx.set_active_cplane(plane):
+            return False
+        if record_history:
+            CPlaneCmd._history(ctx).record(CPlaneCmd._viewport_key(ctx), before, plane)
+        return True
+
+    def _apply(self, plane, ctx, *, record_history=True):
         """Make `plane` the active viewport's CPlane, or report that there was no
         viewport to apply it to (headless) -- never claim success on failure."""
-        if not ctx.set_active_cplane(plane):
+        if not self._apply_cplane_with_history(ctx, plane, record_history=record_history):
             return ("CPlane: no active viewport to set the construction plane "
                     "in", True)
         return None, False
@@ -20820,24 +20923,392 @@ class CPlaneCmd(Command):
         if option.name == "Elevation":
             plane = self._active_cplane(ctx).elevated(value)
             return self._apply(plane, ctx)
-        return None          # unimplemented options never reach here
+        return None          # mode options never reach here
 
     def on_point(self, point, ctx):
         # the reference CAD application's default action: "Pick a new origin point" -- move the origin
-        # there, keeping orientation, and keep the command running so you can
-        # pick again or choose an option.
+        # there, keeping orientation, and apply it.
         plane = self._active_cplane(ctx).moved_to(point)
         msg, _done = self._apply(plane, ctx)
         return msg, True                 # MEASURED (R7): the origin click ends CPlane
+
+    def _undo_cplane(self, ctx):
+        hist = self._history(ctx)
+        vp = self._viewport_key(ctx)
+        prev = hist.peek_undo(vp)
+        if prev is None:
+            return "CPlane: nothing to Undo for this viewport", True
+        current = self._active_cplane(ctx)
+        if not ctx.set_active_cplane(prev):
+            return ("CPlane: no active viewport to set the construction plane "
+                    "in", True)
+        hist.commit_undo(vp, current)
+        return "CPlane: restored previous construction plane", True
+
+    def _redo_cplane(self, ctx):
+        hist = self._history(ctx)
+        vp = self._viewport_key(ctx)
+        nxt = hist.peek_redo(vp)
+        if nxt is None:
+            return "CPlane: nothing to Redo for this viewport", True
+        current = self._active_cplane(ctx)
+        if not ctx.set_active_cplane(nxt):
+            return ("CPlane: no active viewport to set the construction plane "
+                    "in", True)
+        hist.commit_redo(vp, current)
+        return "CPlane: re-applied construction plane", True
+
+    def _apply_view(self, ctx):
+        getter = getattr(ctx, "active_view_frame", None)
+        vf = getter() if callable(getter) else None
+        if vf is None or not hasattr(vf, "xaxis") or not hasattr(vf, "yaxis"):
+            return ("CPlane: View option requires an active viewport camera "
+                    "frame (unavailable)", True)
+        origin = self._active_cplane(ctx).origin
+        plane = cplane.CPlane(origin, vf.xaxis, vf.yaxis)
+        msg, _done = self._apply(plane, ctx)
+        return msg, True
+
+    def _apply_gumball(self, ctx):
+        getter = getattr(ctx, "gumball_frame", None)
+        gf = getter() if callable(getter) else None
+        if gf is None:
+            return ("CPlane: Gumball option requires an active gumball frame "
+                    "(unavailable)", True)
+        if isinstance(gf, tuple) and len(gf) == 2:
+            origin, gp = gf
+        else:
+            origin, gp = getattr(gf, "origin", None), gf
+        if origin is None or gp is None or not hasattr(gp, "xaxis") or not hasattr(gp, "yaxis"):
+            return ("CPlane: Gumball option requires an active gumball frame "
+                    "(unavailable)", True)
+        plane = cplane.CPlane(origin, gp.xaxis, gp.yaxis)
+        msg, _done = self._apply(plane, ctx)
+        return msg, True
+
+    def _curve_point_and_tangent(self, geom, pick, tol):
+        from . import nearest
+
+        t = None
+        if hasattr(r3, "Curve") and isinstance(r3.Curve, type) and isinstance(geom, r3.Curve):
+            cp = nearest.closest_point_on_curve(geom, pick, tolerance=tol)
+            t = cp.t
+        elif callable(getattr(geom, "ClosestPoint", None)):
+            res = geom.ClosestPoint(pick)
+            t = res[1] if isinstance(res, tuple) else res
+        if t is None:
+            cp = nearest.closest_point_on_curve(geom, pick, tolerance=tol)
+            t = cp.t
+        return self._xyz3(geom.PointAt(t)), self._xyz3(geom.TangentAt(t))
+
+    @staticmethod
+    def _reject_triangulated_proxy(geom):
+        from . import kernel
+
+        doc_form = (
+            geom.GetUserString(kernel.DOCUMENT_FORM_KEY)
+            if callable(getattr(geom, "GetUserString", None))
+            else None
+        )
+        if (
+            doc_form == "triangulated"
+            or kernel.representation_of(geom) == kernel.MESH_DERIVED
+            or (hasattr(geom, "Faces") and kernel.looks_tessellated(geom))
+        ):
+            raise ValueError("surface is a triangulated proxy without an exact master")
+
+    @staticmethod
+    def _is_trimmed_brep(geom):
+        if getattr(geom, "IsSurface", None) is False:
+            return True
+        for face in getattr(geom, "Faces", ()):
+            loops = getattr(face, "Loops", None)
+            if loops is not None and len(loops) > 1:
+                return True
+        return False
+
+    def _surface_point_derivs_normal(self, geom, pick, tol):
+        """Host glue querying OCCT or rhino3dm surface evaluators for `(pt, du, dv, normal)`.
+
+        Stays in Python only because `OCP` (OCCT) and `rhino3dm.Surface` are C++ SDK
+        objects bound to Python with no Rust FFI; orthonormal tangent-frame construction
+        runs in Rust (`native_cplane_ops.cplane_surface_tangent`).
+        """
+        from . import kernel, nearest
+
+        master = kernel.master_of(geom)
+        if master is not None:
+            occt = bridge._occt()
+            if occt is None:
+                raise ValueError("exact master surface evaluation requires the OCCT kernel")
+            return occt.nearest_face_frame(master, pick)
+
+        self._reject_triangulated_proxy(geom)
+
+        candidates = []
+        if hasattr(geom, "Faces"):
+            faces = list(geom.Faces)
+            if not faces:
+                return None
+            if self._is_trimmed_brep(geom):
+                occt = bridge._occt()
+                if (
+                    occt is not None
+                    and callable(getattr(bridge, "brep_data", None))
+                    and callable(getattr(occt, "shape_from_brep_data", None))
+                ):
+                    shape = occt.shape_from_brep_data(bridge.brep_data(geom))
+                    return occt.nearest_face_frame(shape, pick)
+                raise ValueError("trimmed Brep face evaluation requires the OCCT kernel")
+            for face in faces:
+                srf = face.ToNurbsSurface() if callable(getattr(face, "ToNurbsSurface", None)) else face
+                candidates.append((srf, bool(getattr(face, "OrientationIsReversed", False))))
+        elif hasattr(geom, "PointAt") and hasattr(geom, "NormalAt") and hasattr(geom, "Domain"):
+            candidates.append((geom, False))
+        else:
+            return None
+
+        best = None
+        for srf, rev in candidates:
+            if callable(getattr(srf, "ClosestPoint", None)):
+                res = srf.ClosestPoint(pick)
+                if isinstance(res, tuple) and len(res) == 3 and res[0]:
+                    u, v = float(res[1]), float(res[2])
+                    pt = self._xyz3(srf.PointAt(u, v))
+                    dist = math.dist(pt, pick)
+                else:
+                    continue
+            else:
+                foot = nearest.closest_point_on_surface(srf, pick, tolerance=tol)
+                u, v, dist = foot.u, foot.v, foot.distance
+                pt = self._xyz3(srf.PointAt(u, v))
+            if best is None or dist < best[0]:
+                best = (dist, srf, rev, u, v, pt)
+        if best is None:
+            return None
+        _dist, srf, rev, u, v, pt = best
+        du = nearest._srf_deriv(srf, u, v, srf.Domain(0), 0)
+        dv = nearest._srf_deriv(srf, u, v, srf.Domain(1), 1)
+        n = self._xyz3(srf.NormalAt(u, v))
+        if rev:
+            n = (-n[0], -n[1], -n[2])
+        return pt, du, dv, n
+
+    def _frame_from_object(self, geom, ctx):
+        """Host glue extracting plane/surface/curve/point queries from OCCT and rhino3dm.
+
+        Stays in Python only because `OCP` and `rhino3dm` geometry objects are bound to
+        Python; right-handed orthonormal frame construction runs in Rust
+        (`native_cplane_ops.cplane_from_xz`).
+        """
+        # Point object: keep orientation, move origin to point.
+        if hasattr(geom, "Location") and not hasattr(geom, "Domain"):
+            return self._active_cplane(ctx).moved_to(self._xyz3(geom.Location))
+
+        ops = self._native_cplane_ops()
+
+        # Planar Brep face / planar Surface.
+        if hasattr(geom, "Faces") or (
+            hasattr(geom, "PointAt") and hasattr(geom, "NormalAt") and hasattr(geom, "Domain")
+        ):
+            from . import kernel
+
+            master = kernel.master_of(geom)
+            if master is None:
+                self._reject_triangulated_proxy(geom)
+            try:
+                occt = bridge._occt()
+                face = bridge.planar_face_shape(geom) if occt is not None else None
+                if face is not None:
+                    fp = occt.face_plane(face)
+                    if fp is not None:
+                        origin, xdir, _ydir, normal = fp
+                        return ops.cplane_from_xz(origin, xdir, normal)
+            except Exception:  # noqa: BLE001
+                pass
+            if master is not None:
+                raise ValueError("non-planar surface/polysurface is not implemented yet")
+            target = geom.Faces[0] if (hasattr(geom, "Faces") and len(geom.Faces) == 1) else geom
+            is_planar_fn = getattr(target, "IsPlanar", None)
+            if callable(is_planar_fn):
+                try:
+                    planar = bool(is_planar_fn())
+                except Exception:  # noqa: BLE001
+                    planar = False
+                if not planar:
+                    raise ValueError("non-planar surface is not implemented yet")
+                du_dom, dv_dom = target.Domain(0), target.Domain(1)
+                um = 0.5 * (float(du_dom.T0) + float(du_dom.T1))
+                vm = 0.5 * (float(dv_dom.T0) + float(dv_dom.T1))
+                rev = bool(getattr(target, "OrientationIsReversed", False))
+                frame_at = getattr(target, "FrameAt", None)
+                if callable(frame_at):
+                    res = frame_at(um, vm)
+                    pl = res[1] if (isinstance(res, tuple) and len(res) == 2 and res[0]) else (
+                        None if isinstance(res, tuple) else res
+                    )
+                    if pl is not None and hasattr(pl, "Origin"):
+                        z = self._xyz3(pl.ZAxis)
+                        if rev:
+                            z = (-z[0], -z[1], -z[2])
+                        return ops.cplane_from_xz(
+                            self._xyz3(pl.Origin), self._xyz3(pl.XAxis), z
+                        )
+                from . import nearest
+
+                origin = self._xyz3(target.PointAt(um, vm))
+                du = nearest._srf_deriv(target, um, vm, du_dom, 0)
+                z = self._xyz3(target.NormalAt(um, vm))
+                if rev:
+                    z = (-z[0], -z[1], -z[2])
+                return ops.cplane_from_xz(origin, du, z)
+            raise ValueError("non-planar surface/polysurface is not implemented yet")
+
+        # Planar Curve (Circle, Arc, planar Nurbs/Polyline/PolyCurve).
+        if hasattr(geom, "PointAt") and hasattr(geom, "TangentAt") and hasattr(geom, "Domain"):
+            for method_name in ("TryGetCircle", "TryGetArc"):
+                fn = getattr(geom, method_name, None)
+                if callable(fn):
+                    res = fn()
+                    if isinstance(res, tuple) and len(res) == 2:
+                        res = res[1] if res[0] else None
+                    if res is not None and hasattr(res, "Plane"):
+                        pl = res.Plane
+                        return ops.cplane_from_xz(
+                            self._xyz3(pl.Origin), self._xyz3(pl.XAxis), self._xyz3(pl.ZAxis)
+                        )
+            normal = bridge._true_plane_normal(geom)
+            if normal is not None:
+                dom = geom.Domain
+                origin = self._xyz3(geom.PointAt(dom.T0))
+                tan = self._xyz3(geom.TangentAt(dom.T0))
+                return ops.cplane_from_xz(origin, tan, normal)
+            raise ValueError("curve is not planar or has no unique plane")
+
+        raise ValueError("requires a planar face, planar curve, or point")
 
     def on_mode(self, name, ctx):
         if name == "World":
             self._choosing_world = True
             return None, False
-        # Every MODE option we did not implement: say so, change nothing.
+        if name == "Undo":
+            return self._undo_cplane(ctx)
+        if name == "Redo":
+            return self._redo_cplane(ctx)
+        if name == "View":
+            return self._apply_view(ctx)
+        if name == "Gumball":
+            return self._apply_gumball(ctx)
+        branch_steps = {
+            "3Point": [("CPlane origin:", POINT),
+                       ("CPlane X axis direction:", POINT),
+                       ("CPlane orientation:", POINT)],
+            "Rotate": [("Start of rotation axis:", POINT),
+                       ("End of rotation axis:", POINT),
+                       ("Angle or first reference point:", DISTANCE)],
+            "Through": [("Point for CPlane to pass through:", POINT)],
+            "Curve": [("Select curve:", OBJECTS),
+                      ("Point on curve for CPlane:", POINT)],
+            "Surface": [("Select surface:", OBJECTS),
+                        ("Point on surface for CPlane:", POINT)],
+            "Object": [("Select object:", OBJECTS)],
+        }
+        if name in branch_steps:
+            self.variable_points = False
+            self.steps = list(branch_steps[name])
+            self.args = []
+            self.step_index = 0
+            return None, False
+        # Every unimplemented MODE option: say so, change nothing.
         return f"{self.name}: the {name} option is not implemented yet", True
 
     def execute(self, ctx: NarwhalContext):
+        if self.mode == "3Point":
+            try:
+                plane = self._native_cplane_ops().cplane_from_3point(
+                    self.args[0], self.args[1], self.args[2]
+                )
+            except (ValueError, RuntimeError) as exc:
+                return f"CPlane: 3Point failed ({exc})", True
+            msg, _done = self._apply(plane, ctx)
+            return msg, True
+
+        if self.mode == "Rotate":
+            axis_start, axis_end, third = self.args[0], self.args[1], self.args[2]
+            if isinstance(third, tuple) and len(self.args) == 3:
+                self.steps.append(("Second reference point:", POINT))
+                return None, False
+            try:
+                if isinstance(third, tuple):
+                    plane = self._native_cplane_ops().cplane_rotate_axis_ref(
+                        self._active_cplane(ctx), axis_start, axis_end, third, self.args[3]
+                    )
+                else:
+                    plane = self._native_cplane_ops().cplane_rotate_axis(
+                        self._active_cplane(ctx), axis_start, axis_end, third
+                    )
+            except (ValueError, RuntimeError) as exc:
+                return f"CPlane: Rotate failed ({exc})", True
+            msg, _done = self._apply(plane, ctx)
+            return msg, True
+
+        if self.mode == "Through":
+            try:
+                plane = self._native_cplane_ops().cplane_through(
+                    self._active_cplane(ctx), self.args[0]
+                )
+            except (ValueError, RuntimeError) as exc:
+                return f"CPlane: Through failed ({exc})", True
+            msg, _done = self._apply(plane, ctx)
+            return msg, True
+
+        if self.mode == "Curve":
+            obj_name, pick = self.args[0], self.args[1]
+            geom = ctx.geom_by_name(obj_name)
+            if geom is None or not (
+                hasattr(geom, "PointAt") and hasattr(geom, "TangentAt") and hasattr(geom, "Domain")
+            ):
+                return f"CPlane: Curve option requires a curve ({obj_name!r} is not one)", True
+            try:
+                pt, tan = self._curve_point_and_tangent(geom, pick, _document_tolerance(ctx))
+                hint_x = self._active_cplane(ctx).xaxis
+                plane = self._native_cplane_ops().cplane_curve_perp(pt, tan, hint_x)
+            except (ValueError, RuntimeError) as exc:
+                return f"CPlane: Curve failed ({exc})", True
+            msg, _done = self._apply(plane, ctx)
+            return msg, True
+
+        if self.mode == "Surface":
+            obj_name, pick = self.args[0], self.args[1]
+            geom = ctx.geom_by_name(obj_name)
+            if geom is None:
+                return f"CPlane: Surface option requires a surface ({obj_name!r} not found)", True
+            try:
+                info = self._surface_point_derivs_normal(geom, pick, _document_tolerance(ctx))
+                if info is None:
+                    return (
+                        f"CPlane: Surface option requires a surface ({obj_name!r} is not one)",
+                        True,
+                    )
+                pt, du, dv, normal = info
+                plane = self._native_cplane_ops().cplane_surface_tangent(pt, du, dv, normal)
+            except (ValueError, RuntimeError) as exc:
+                return f"CPlane: Surface failed ({exc})", True
+            msg, _done = self._apply(plane, ctx)
+            return msg, True
+
+        if self.mode == "Object":
+            obj_name = self.args[0]
+            geom = ctx.geom_by_name(obj_name)
+            if geom is None:
+                return f"CPlane: Object {obj_name!r} not found", True
+            try:
+                plane = self._frame_from_object(geom, ctx)
+            except (ValueError, RuntimeError) as exc:
+                return f"CPlane: Object option failed for {obj_name!r} ({exc})", True
+            msg, _done = self._apply(plane, ctx)
+            return msg, True
+
         # Enter accepts the shown origin: nothing changes.
         return None, True
 
@@ -20934,7 +21405,7 @@ class NamedCPlaneCmd(Command):
             # a gone name is reported, not silent (- the help is silent)
             return (f"NamedCPlane: no named CPlane called {name!r} to restore "
                     f"(known: {', '.join(lst.names()) or 'none'})", True)
-        if not ctx.set_active_cplane(plane):
+        if not CPlaneCmd._apply_cplane_with_history(ctx, plane, record_history=True):
             return ("NamedCPlane: no active viewport to restore the CPlane "
                     "into", True)
         return f"Restored {name!r} to the active viewport", True
