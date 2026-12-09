@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
 # Compiled mutation qualification for _narwhal_document_adapter.
 #
-#   native/document_adapter/mutate.sh --core LIB [--python PY]
+#   native/document_adapter/mutate.sh --core LIB [--python PY] [--work DIR] [--reuse-builds DIR]
 #
 # Each mutant is a copy of adapter.cpp with exact, unique anchors replaced (the
 # production file is never edited), built under /var/tmp/nw-document-adapter/mutants/,
 # and run against ONE named test that must go assertion-RED (exit 1, "FAIL:",
 # AssertionError, no "ERROR:"). A build failure is NOT a kill. The unmodified source
 # is then rebuilt and the whole suite must be GREEN.
+#
+# --reuse-builds DIR (Linux): a second campaign over the same compiled mutants, e.g. the
+# same assertions under another rhino3dm SDK. Each mutant's library is taken from DIR, a
+# completed campaign's --work, only when its mutated adapter.cpp is byte-identical to the
+# one generated here and every build input (build.sh, its pinned headers, PIC archives,
+# CPython headers, compiler) hashes the same; any difference refuses the whole run. Builds
+# are SDK-independent: build.sh never reads PYTHONPATH or the installed rhino3dm.
 #
 # Windows: run from Git Bash with --python <runtime python.exe> --work <dir>; builds go
 # through build.ps1, whose inputs come from its NARWHAL_* environment variables.
@@ -17,11 +24,13 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 PY="$ROOT/tools/blender-patched/5.2/python/bin/python3.13"
 CORE=""
 WORK=/var/tmp/nw-document-adapter/mutants
+REUSE=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --core) CORE="$2"; shift 2 ;;
         --python) PY="$2"; shift 2 ;;
         --work) WORK="$2"; shift 2 ;;
+        --reuse-builds) REUSE="$2"; shift 2 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
 done
@@ -39,6 +48,42 @@ build() {   # build SOURCE OUT
     fi
 }
 SOURCE_HASH="$(sha256sum "$HERE/adapter.cpp" | cut -d' ' -f1)"
+# Everything build.sh compiles against, except the adapter source itself.
+build_inputs() {
+    local work="${NARWHAL_OBSERVER_WORK:-/var/tmp/nw-document-observer}"
+    local pyinc="${NARWHAL_PYTHON_INCLUDE:-$ROOT/tools/cpython-3.13-include/python3.13}"
+    [[ -f "$pyinc/Python.h" ]] || pyinc="$ROOT/tools/blender-src/lib/linux_x64/python/include/python3.13"
+    {
+        sha256sum "$HERE/build.sh" "$work/rhino3dm-8.35.0.tar.gz" \
+            "$work/on-observe-pic/libopennurbsStatic.a" "$work/on-observe-pic/android_uuid/libandroid_uuid.a" \
+            "$work/on-observe-pic/freetype263/libopennurbs_public_freetype.a" "$work/on-observe-pic/zlib/libzlib.a"
+        find "$pyinc" "$ROOT/native/command_core/include" "$work/rhino3dm-8.35.0/src/bindings" \
+            "$work/rhino3dm-8.35.0/src/lib/pybind11/include" -type f -print0 | sort -z | xargs -0 sha256sum
+        g++ --version
+    } | sha256sum | cut -d' ' -f1
+}
+INPUTS=""
+[[ -n "$WINDOWS" ]] || INPUTS="$(build_inputs)"
+if [[ -n "$REUSE" ]]; then
+    [[ -z "$WINDOWS" ]] || { echo "--reuse-builds is Linux-only" >&2; exit 2; }
+    [[ "$(realpath -m "$REUSE")" != "$(realpath -m "$WORK")" ]] || { echo "--reuse-builds must differ from --work" >&2; exit 2; }
+    [[ -f "$REUSE/inputs.sha256" && -f "$REUSE/restored/adapter.cpp" ]] \
+        || { echo "--reuse-builds $REUSE is not a completed campaign" >&2; exit 1; }
+    [[ "$(cat "$REUSE/inputs.sha256")" == "$INPUTS" ]] \
+        || { echo "build inputs changed since $REUSE; refusing to reuse its builds" >&2; exit 1; }
+fi
+# build or reuse: build_or_reuse NAME SOURCE OUT
+build_or_reuse() {
+    local name="$1" source="$2" out="$3"
+    if [[ -z "$REUSE" ]]; then
+        build "$source" "$out"
+    elif cmp -s "$REUSE/$name/adapter.cpp" "$source" && [[ -f "$REUSE/$name/$LIBRARY" ]]; then
+        cp "$REUSE/$name/$LIBRARY" "$out/$LIBRARY"
+        echo "REUSED $REUSE/$name/$LIBRARY $(sha256sum "$out/$LIBRARY" | cut -d' ' -f1)"
+    else
+        echo "no identical compiled mutant $name in $REUSE" >&2; return 1
+    fi
+}
 
 mutant() {   # mutant NAME TEST OLD NEW [OLD NEW]...
     local name="$1" case="$2"; shift 2
@@ -49,7 +94,7 @@ mutant() {   # mutant NAME TEST OLD NEW [OLD NEW]...
         [[ "$(grep -cF -- "$old" "$dir/adapter.cpp")" == 1 ]] || { echo "nonunique anchor in $name: $old" >&2; exit 1; }
         OLD="$old" NEW="$new" perl -0pi -e 's/\Q$ENV{OLD}\E/$ENV{NEW}/' "$dir/adapter.cpp"
     done
-    build "$dir/adapter.cpp" "$dir" > "$dir/build.out" 2>&1 \
+    build_or_reuse "$name" "$dir/adapter.cpp" "$dir" > "$dir/build.out" 2>&1 \
         || { echo "build failed, not a kill: $name" >&2; cat "$dir/build.out" >&2; exit 1; }
     set +e
     timeout 120 "$PY" -B "$(native "$HERE/test_adapter.py")" --library "$(native "$dir/$LIBRARY")" \
@@ -185,9 +230,15 @@ mutant circle-admit-foreign-type test_python_function_originals_refused \
     'if (std::strcmp(reinterpret_cast<PyTypeObject*>(type)->tp_name, tp_name) != 0) {' 'if (false) {'
 
 restored="$WORK/restored"; mkdir -p "$restored"
-build "$HERE/adapter.cpp" "$restored" > "$restored/build.out" 2>&1
+cp "$HERE/adapter.cpp" "$restored/adapter.cpp"  # the record a reusing campaign compares
+build_or_reuse restored "$HERE/adapter.cpp" "$restored" > "$restored/build.out" 2>&1 \
+    || { echo "restored build failed" >&2; cat "$restored/build.out" >&2; exit 1; }
 timeout 300 "$PY" -B "$(native "$HERE/test_adapter.py")" --library "$(native "$restored/$LIBRARY")" \
     --core "$CORE" > "$restored/test.log" 2>&1 || { echo "restored build is not GREEN" >&2; cat "$restored/test.log" >&2; exit 1; }
 grep -qE "^OK( \(skipped=[0-9]+\))?$" "$restored/test.log" || { echo "restored suite did not report OK" >&2; exit 1; }
 [[ "$(sha256sum "$HERE/adapter.cpp" | cut -d' ' -f1)" == "$SOURCE_HASH" ]] || { echo "production source changed during mutation" >&2; exit 1; }
+if [[ -z "$WINDOWS" ]]; then
+    [[ "$(build_inputs)" == "$INPUTS" ]] || { echo "build inputs changed during the campaign" >&2; exit 1; }
+    printf '%s\n' "$INPUTS" > "$WORK/inputs.sha256"
+fi
 echo "RESTORED GREEN $(grep -E '^Ran ' "$restored/test.log")"

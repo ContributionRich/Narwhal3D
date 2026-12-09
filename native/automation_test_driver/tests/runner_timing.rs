@@ -280,7 +280,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and reviewed PR #295 (Shell EditThickness, OffsetSrf ThroughPoint),
 // and reviewed PR #296 (Move Normal and Rotate3D SurfaceNormal).
 const REVIEWED_DISPATCH_SHA: &str =
-    "e5bdad0fda24cc62e5dd4d86e7662cf1c0b9d61af595af70b51113c8263bced2";
+    "65e2bdd35fed1e8b0add05f7147b240e1aebe48c9e620eaf06f4434bc3128acc";
 const REVIEWED_ADDITIONS: [&str; 30] = [
     r#"run "native document mirror save shadow (stage S2)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" PYTHONNOUSERSITE=1 PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
@@ -337,7 +337,7 @@ const REVIEWED_ADDITIONS: [&str; 30] = [
 "#,
     r#"run "document adapter compiled mutations against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
     native/document_adapter/mutate.sh --core "$NARWHAL_APPLICATION_CORE" --python "$PYTHON" \
-    --work "$ADAPTER_BUILD/mutants-snapshot"
+    --work "$ADAPTER_BUILD/mutants-snapshot" --reuse-builds "$ADAPTER_BUILD/mutants"
 "#,
     r#"    --rhino3dm "$SNAPSHOT_SDK" --observer-dir "$SNAPSHOT_OBSERVER" \
 "#,

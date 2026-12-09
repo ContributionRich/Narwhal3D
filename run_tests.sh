@@ -1066,10 +1066,12 @@ run "document adapter contracts and SDK selection against the snapshot SDK" env 
     --fault-library "$ADAPTER_BUILD/build-after_insert/_narwhal_document_adapter.so" \
     --fault-library "$ADAPTER_BUILD/build-at_publish/_narwhal_document_adapter.so" \
     --fault-library "$ADAPTER_BUILD/build-compensation/_narwhal_document_adapter.so"
-gate_group adapter-snapshot --after mirror-build
+# The same compiled mutants as the stock-SDK campaign (byte-identical sources and build
+# inputs, verified), with every assertion re-run under the snapshot SDK.
+gate_group adapter-snapshot --after mirror-build,adapter-tests
 run "document adapter compiled mutations against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
     native/document_adapter/mutate.sh --core "$NARWHAL_APPLICATION_CORE" --python "$PYTHON" \
-    --work "$ADAPTER_BUILD/mutants-snapshot"
+    --work "$ADAPTER_BUILD/mutants-snapshot" --reuse-builds "$ADAPTER_BUILD/mutants"
 gate_group mirror-hosts --after mirror-mutations,mirror-app,adapter-build --uses repo-tmp
 run "native document mirror host exit test (Python edits)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" NARWHAL_MIRROR_TEST_SDK="$SNAPSHOT_SDK" PYTHONNOUSERSITE=1 \
