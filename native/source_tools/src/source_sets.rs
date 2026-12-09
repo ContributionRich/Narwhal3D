@@ -93,6 +93,7 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "native/ui_core/src/completion_tests.rs",
     "spike/test_ui_completion_layout.py",
     "narwhal3d/native_text_layout.py",
+    "narwhal3d/native_painter.py",
     "native/ui_core/src/text_metrics.rs",
     "native/ui_core/src/text_metrics_ffi.rs",
     "spike/test_ui_core_text_metrics.py",

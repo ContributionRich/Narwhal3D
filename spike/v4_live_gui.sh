@@ -73,6 +73,8 @@ unset NARWHAL_PREF_TEST_PHASE
 rm -f "$NARWHAL3D_SETTINGS_FILE"
 run_gui spike/test_window_overlay_gui.py WINDOW_OVERLAY_RESULT before-bootstrap
 rm -f "$NARWHAL3D_SETTINGS_FILE"
+run_gui spike/test_native_painter_gui.py NATIVE_PAINTER_RESULT before-bootstrap 250
+rm -f "$NARWHAL3D_SETTINGS_FILE"
 run_gui spike/test_gumball_extrude_scale_gui.py GUMBALL_GUI_RESULT before-bootstrap
 rm -f "$NARWHAL3D_SETTINGS_FILE"
 run_gui spike/test_face_pick_gui.py FACE_PICK_RESULT before-bootstrap

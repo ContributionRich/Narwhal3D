@@ -258,6 +258,9 @@ def _draw_rect(shader, x0, y0, x1, y1, color):
      so there is one definition of "fill a rect" rather than a copy per
     draw handler.
     """
+    if _RECORDER is not None:
+        _RECORDER.rect(x0, y0, x1, y1, color)
+        return
     try:
         from gpu_extras.batch import batch_for_shader
     except Exception:  # noqa: BLE001
@@ -337,6 +340,9 @@ def _draw_rects(shader, rects, color):
 
 def _draw_text(x, y, text, size=13.0, color=(0, 0, 0, 1), font_id=_DEFAULT_FONT_ID):
     """Draw a single line of text at pixel (x, y) in the current region."""
+    if _RECORDER is not None:
+        _RECORDER.text(x, y, text, size, color, font_id)
+        return
     import blf
 
     blf.size(font_id, size)
@@ -1397,6 +1403,7 @@ def _tag_redraw_viewports():
     """
     import bpy
 
+    _publish_window_chrome()
     screen = getattr(bpy.context, "screen", None)
     if screen is None:
         return
@@ -7571,6 +7578,7 @@ def bug_panel_key(kind, char="", shift=False):
 
 
 def _tag_redraw_bands():
+    _publish_window_chrome()
     try:
         for a in bpy.context.screen.areas:
             if a.type == "INFO":
@@ -8322,21 +8330,85 @@ def sidebar_tooltip_layout():
 
 
 _window_chrome_handle = None
+# Set only while _publish_window_chrome records: the chrome's paint calls then go into a
+# Rust draw list for the native painter instead of to the GPU (A4, opt-in).
+_RECORDER = None
+_chrome_publishing = False
+
+
+def _paint_gpu():
+    if _RECORDER is not None:
+        return _RECORDER.gpu
+    import gpu
+    return gpu
+
+
+def _paint_shader():
+    return _RECORDER.shader if _RECORDER is not None else _uniform_color_shader()
 
 
 def _overlay_paint_region(window_level):
     if not window_level:
         return getattr(bpy.context, 'region', None)
-    import gpu
     from types import SimpleNamespace
-    _, _, width, height = gpu.state.viewport_get()
+    _, _, width, height = _paint_gpu().state.viewport_get()
     return SimpleNamespace(x=0, y=0, width=width, height=height, type='WINDOW')
 
 
+def _native_chrome():
+    from . import native_painter
+    return native_painter.enabled()
+
+
 def _draw_window_chrome():
-    draw_sidebar_tooltip_overlay(window_level=True)
+    native = _native_chrome()
+    if not native:
+        draw_sidebar_tooltip_overlay(window_level=True)
     draw_sidebar_flyout_overlay(window_level=True)
-    draw_print_dialog()
+    if not native:
+        draw_print_dialog()
+
+
+# (layer, stage, painter): stage 0 paints before the host overlay callbacks and stage 1
+# after them, which keeps the tooltip / flyout / print-dialog stacking order unchanged.
+_NATIVE_CHROME = ((0, 0, lambda: draw_sidebar_tooltip_overlay(window_level=True)),
+                  (1, 1, lambda: draw_print_dialog()))
+
+
+def _publish_window_chrome(window=None):
+    """Record the sidebar tooltip and the print dialog as Rust draw lists and publish
+    them to the native painter, outside the draw pass. Called wherever the chrome asks
+    for a repaint; the painter itself never calls back into Python. The flyout still
+    paints through the host overlay: it needs icon textures (not in Draw-list ABI 1)."""
+    global _RECORDER, _chrome_publishing
+    if _chrome_publishing or not _native_chrome():
+        return
+    from . import native_painter
+    window = window or getattr(bpy.context, 'window', None)
+    if window is None:
+        windows = list(getattr(bpy.context.window_manager, 'windows', ()))
+        window = windows[0] if windows else None
+    size = native_painter.window_size(window) if window is not None else None
+    if size is None:
+        return
+    _chrome_publishing = True
+    try:
+        for layer, stage, paint in _NATIVE_CHROME:
+            recorder = native_painter.Recorder(size, stage)
+            _RECORDER = recorder
+            try:
+                with bpy.context.temp_override(window=window, screen=window.screen):
+                    paint()
+                data = recorder.finish()
+            except Exception as error:  # noqa: BLE001
+                recorder.discard()
+                data = None
+                print(f"[narwhal3d] native chrome layer {layer} not published: {error!r}")
+            finally:
+                _RECORDER = None
+            native_painter.publish(window, layer, data)
+    finally:
+        _chrome_publishing = False
 
 
 def draw_sidebar_tooltip_overlay(window_level=False):
@@ -8354,10 +8426,10 @@ def draw_sidebar_tooltip_overlay(window_level=False):
             or box[3] <= region_box[1] or box[1] >= region_box[3]):
         return
     try:
-        import gpu
+        gpu = _paint_gpu()
     except Exception:  # noqa: BLE001
         return
-    shader = _uniform_color_shader()
+    shader = _paint_shader()
     if shader is None:
         return
     x0, y0, x1, y1 = (box[0] - region.x, box[1] - region.y,
@@ -20202,17 +20274,39 @@ def start_window_scale_watch():
     return _resize_watch["running"]
 
 
+class _PreviewRecorded(Exception):
+    """Internal: the preview went into the native draw list instead of GPU batches."""
+
+
+def _print_preview_arrays(key, page, sheet, region):
+    """The preview's line segments per colour as float32 arrays, rebuilt only when the
+    page or where it is drawn changes -- the recorded twin of `preview_batches`."""
+    from array import array
+    cached = _print_dialog.get("preview_arrays")
+    if cached is None or cached[0] != key:
+        by_color = {}
+        for pts, rgb, _wpx in printdialog.preview_lines(page, sheet):
+            flat = by_color.setdefault(tuple(rgb[:3]), array('f'))
+            for a_, b_ in zip(pts, pts[1:]):
+                flat.extend((a_[0] + region.x, a_[1] + region.y,
+                             b_[0] + region.x, b_[1] + region.y))
+        cached = (key, [(rgb, flat) for rgb, flat in by_color.items() if flat])
+        _print_dialog["preview_arrays"] = cached
+    return cached[1]
+
+
 def draw_print_dialog():
     """Native window POST_PIXEL: one dialog centered above all modeling panes."""
     region = _print_dialog_region()
     if region is None:
         return
     try:
-        import gpu
-        from gpu_extras.batch import batch_for_shader
+        gpu = _paint_gpu()
+        if _RECORDER is None:
+            from gpu_extras.batch import batch_for_shader
     except Exception:  # noqa: BLE001
         return
-    shader = _uniform_color_shader()
+    shader = _paint_shader()
     if shader is None:
         return
     sc = _ui_scale()
@@ -20298,6 +20392,10 @@ def draw_print_dialog():
                 # rebuilt only when the page or where it is drawn changes.
                 key = (id(page), round(sheet.x, 2), round(sheet.y, 2), round(sheet.w, 2),
                        round(sheet.h, 2), region.x, region.y)
+                if _RECORDER is not None:
+                    for rgb, flat in _print_preview_arrays(key, page, sheet, region):
+                        _RECORDER.lines(flat, (rgb[0], rgb[1], rgb[2], 1.0))
+                    raise _PreviewRecorded
                 cached = _print_dialog.get("preview_batches")
                 if cached is None or cached[0] != key:
                     by_color = {}
@@ -20312,6 +20410,8 @@ def draw_print_dialog():
                 for batch, rgb in cached[1]:
                     shader.uniform_float("color", (rgb[0], rgb[1], rgb[2], 1.0))
                     batch.draw(shader)
+            except _PreviewRecorded:
+                pass
             finally:
                 gpu.state.scissor_test_set(False)
         if st.message:
