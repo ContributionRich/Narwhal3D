@@ -148,6 +148,17 @@ int64_t narwhal_geometry_core_recipe_replay_v1(const uint8_t *recipe_json, size_
                                                uint32_t flags, uint8_t *output, size_t capacity,
                                                uint8_t *detail, size_t detail_capacity);
 
+/* Resolve persisted `edge_targets` signatures on exact BinTools BRep bytes into unique
+ * 1-based edge indices via `recipe_bevels::resolve_in`. `targets_json` is UTF-8 JSON
+ * `{"hints": [...], "targets": [...]}`. Writes 1-based edge indices into `output`
+ * (`capacity` = u64 element count); returns count on success/query, or negative status
+ * (-10 for malformed/unresolvable target) with NUL-terminated message in `detail`. */
+int64_t narwhal_geometry_core_resolve_edge_targets_v1(
+    const uint8_t *brep, size_t brep_length,
+    const uint8_t *targets_json, size_t targets_length,
+    uint64_t *output, size_t capacity,
+    uint8_t *detail, size_t detail_capacity);
+
 int64_t narwhal_geometry_core_join_exact_v1(
     const uint8_t *input, size_t length, double tolerance,
     uint8_t *output, size_t capacity);

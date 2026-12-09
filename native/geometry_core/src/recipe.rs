@@ -481,7 +481,7 @@ impl Drop for Replay {
 }
 
 impl Replay {
-    fn new(supervised: bool) -> Result<Self, Refusal> {
+    pub(crate) fn new(supervised: bool) -> Result<Self, Refusal> {
         let pointer = unsafe { narwhal_occt_adapter_replay_new() };
         if pointer.is_null() {
             return Err(Refusal {
@@ -889,7 +889,7 @@ pub const REPLAY_FLAG_SUPERVISED: u32 = 1;
 /// The caller IS the supervised Cap worker (no worker transport to reproduce).
 pub const REPLAY_FLAG_IN_WORKER: u32 = 2;
 
-fn write_detail(detail: *mut u8, capacity: usize, text: &str) {
+pub(crate) fn write_detail(detail: *mut u8, capacity: usize, text: &str) {
     if capacity == 0 || !output_metadata_is_valid(detail, capacity) {
         return;
     }

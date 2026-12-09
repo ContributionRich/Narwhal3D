@@ -7865,9 +7865,9 @@ def bevel_edges_occt(geom, size, chamfer=False, edge_points=None, edge_indices=N
                     rec["edge_endpoints"] = [anchors[i] for i in indices]
             return rec
 
-        recipe = _build_bevel_recipe(base) if base else None
         if not trim_and_join:
             # Single native implementation (recipe_bevels.inc::extract_untrimmed_bevel_faces).
+            recipe = _build_bevel_recipe(base) if base else None
             replay_recipe = (recipe if recipe is not None
                              else _build_bevel_recipe(occt.native_master_recipe(operand)))
             result = occt.from_recipe(replay_recipe)
@@ -7880,6 +7880,7 @@ def bevel_edges_occt(geom, size, chamfer=False, edge_points=None, edge_indices=N
             if not occt.is_airtight(result):
                 _decline("the beveled result was not airtight")
                 return None
+            recipe = _build_bevel_recipe(base) if base else None
         proxy = _proxy_from_occt(result)
         if recipe is not None and not k.record_recipe(proxy, recipe):
             raise ValueError("could not persist the bevel recipe")

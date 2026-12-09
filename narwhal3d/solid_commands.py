@@ -526,7 +526,7 @@ class _EdgeBevelCmd(Command):
                     self._edge_endpoints.setdefault(
                         eid, tuple(tuple(p) for p in anchors[eid]))
                     self._edge_radii.setdefault(eid, (size, size))
-        except (LookupError, ValueError, RuntimeError) as e:
+        except (LookupError, ValueError, RuntimeError, kernel.KernelError) as e:
             return f"{self.name}: {e}. Nothing was changed.", isinstance(e, LookupError)
         # OURS: exit FaceEdges sub-prompt after one face pick so the user can add
         # individual edges or press Enter to proceed to EDIT_HANDLES.
@@ -581,7 +581,7 @@ class _EdgeBevelCmd(Command):
                     self._edge_endpoints.setdefault(
                         eid, tuple(tuple(p) for p in anchors[eid]))
                     self._edge_radii.setdefault(eid, (size, size))
-        except (LookupError, ValueError, RuntimeError) as e:
+        except (LookupError, ValueError, RuntimeError, kernel.KernelError) as e:
             return f"{self.name}: {e}. Nothing was changed.", isinstance(e, LookupError)
         self._last_chain = None
         self._sync_pick_mirrors()

@@ -1058,7 +1058,8 @@ expected_area = (math.pi / 2.0) * 10.0
 live_area = (sum(ob.mass_properties(f, solid=False)["area"] for f in ob.unique_faces(untrimmed_m))
              if untrimmed_m is not None else 0.0)
 box_after = cx.geom_by_name("Box10")
-box_after_m = kernel.master_of(box_after) if box_after is not None else None
+box_after_r = kernel.recipe_of(box_after) if box_after is not None else None
+box_after_m = ob.from_recipe(box_after_r) if box_after_r is not None else None
 check(done and "Box10" in cx.names() and box_after_m is not None
       and ob.face_types(box_after_m) == {"PLANE": 6}
       and rel(ob.volume(box_after_m), 1000.0) < 1e-9,

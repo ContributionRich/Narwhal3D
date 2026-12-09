@@ -3145,6 +3145,7 @@ def face_edge_descriptors(shape, face_index):
     """
     _need()
     from OCP.BRep import BRep_Tool
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
     from OCP.BRepLib import BRepLib
     from OCP.GeomAbs import (GeomAbs_C1, GeomAbs_C2, GeomAbs_C3, GeomAbs_CN,
                              GeomAbs_G1, GeomAbs_G2)
@@ -3158,22 +3159,23 @@ def face_edge_descriptors(shape, face_index):
     from .. import native_bevel_options
 
     try:
-        BRepLib.EncodeRegularity_s(shape)
-    except Exception:  # noqa: BLE001
-        pass
+        copied = BRepBuilderAPI_Copy(shape, True).Shape()
+        BRepLib.EncodeRegularity_s(copied)
+    except Exception as exc:  # noqa: BLE001
+        raise KernelError(f"FaceEdges: failed to classify edge continuity: {exc}") from exc
 
     fmap = _Map()
-    TopExp.MapShapes_s(shape, TopAbs_FACE, fmap)
+    TopExp.MapShapes_s(copied, TopAbs_FACE, fmap)
     fcount = fmap.Extent()
     idx = int(face_index)
     if idx != face_index or not 1 <= idx <= fcount:
         raise KernelError(f"face index {face_index} out of range; this shape has {fcount} "
                           f"faces numbered 1..{fcount}")
     emap = _Map()
-    TopExp.MapShapes_s(shape, TopAbs_EDGE, emap)
+    TopExp.MapShapes_s(copied, TopAbs_EDGE, emap)
     ecount = emap.Extent()
     ef_ancestors = _Ancestors()
-    TopExp.MapShapesAndAncestors_s(shape, TopAbs_EDGE, TopAbs_FACE, ef_ancestors)
+    TopExp.MapShapesAndAncestors_s(copied, TopAbs_EDGE, TopAbs_FACE, ef_ancestors)
     tangent_continuities = (
         GeomAbs_G1, GeomAbs_G2, GeomAbs_C1, GeomAbs_C2, GeomAbs_C3, GeomAbs_CN
     )
@@ -3199,8 +3201,10 @@ def face_edge_descriptors(shape, face_index):
                 try:
                     continuity = BRep_Tool.Continuity_s(
                         edge, distinct_faces[0], distinct_faces[1])
-                except Exception:  # noqa: BLE001
-                    continuity = None
+                except Exception as exc:  # noqa: BLE001
+                    raise KernelError(
+                        f"FaceEdges: failed to read edge continuity on edge {eid}: {exc}"
+                    ) from exc
                 is_tangent = continuity in tangent_continuities
             flags = 0
             if is_seam:
@@ -3447,65 +3451,22 @@ def local_subobject_signature(shape, kind, index):
     }
 
 
-def _local_signature_matches(candidate, target, compare):
-    """Match a persisted target signature with the exact tolerances of recipe_bevels.rs."""
-    if not isinstance(target, dict) or target.get("version") != 1:
-        return False
-    required = ("component", "type", "measure", "centroid", "bounds", "adjacency")
-    if any(k not in target for k in required):
-        return False
-    if (candidate["component"] != target["component"]
-            or candidate["type"] != target["type"]
-            or candidate["adjacency"] != target["adjacency"]):
-        return False
-    try:
-        measure = float(target["measure"])
-        centroid = [float(v) for v in target["centroid"]]
-        bounds = [[float(v) for v in corner] for corner in target["bounds"]]
-    except (TypeError, ValueError):
-        return False
-    if len(centroid) != 3 or len(bounds) != 2 or any(len(c) != 3 for c in bounds):
-        return False
-    if not all(math.isfinite(v) for v in (measure, *centroid, *bounds[0], *bounds[1])):
-        return False
-    mass_tol = 2.5e-7 * max(compare, abs(measure))
-    if abs(candidate["measure"] - measure) > mass_tol:
-        return False
-    if any(abs(candidate["centroid"][i] - centroid[i]) > compare for i in range(3)):
-        return False
-    return all(
-        abs(candidate["bounds"][s][a] - bounds[s][a]) <= compare
-        for s in range(2) for a in range(3)
-    )
-
-
 def resolve_edge_targets(shape, hints, targets):
-    """Resolve persisted edge_targets signatures to unique 1-based edge indices.
-
-    Mirrors native/geometry_core/src/recipe_bevels.rs::resolve_in. Never falls
-    back to raw hint IDs, which reorder across topology rebuilds.
-    """
+    """Resolve persisted edge_targets signatures via native/geometry_core::recipe_bevels::resolve_in."""
     _need()
+    import json
+
     if not isinstance(targets, (list, tuple)) or len(targets) != len(hints):
         raise KernelError("persisted edge_targets signatures are missing or mismatched")
-    compare = _local_tolerances(shape)["compare"]
-    edges = _unique_edges(shape)
-    candidates = [local_subobject_signature(shape, "edge", i + 1) for i in range(len(edges))]
-    resolved = []
-    for hint, target in zip(hints, targets):
-        if not isinstance(target, dict) or target.get("component") != "edge":
-            raise KernelError("persisted edge target signature is missing or malformed")
-        matches = [
-            idx + 1 for idx, cand in enumerate(candidates)
-            if _local_signature_matches(cand, target, compare)
-        ]
-        if len(matches) != 1:
-            raise KernelError(
-                f"persisted edge target signature resolved to {len(matches)} edges "
-                f"instead of one (stored index hint {hint})"
-            )
-        resolved.append(matches[0])
-    return resolved
+    native_geometry = _sibling("native_geometry")
+    if native_geometry is None:
+        raise KernelError("native edge target resolution is unavailable: geometry-core loader missing")
+    brep = shape_to_bytes(shape, triangles=False)
+    payload = json.dumps({"hints": list(hints), "targets": list(targets)}, allow_nan=False)
+    outcome = native_geometry.resolve_edge_targets(brep, payload, len(hints))
+    if not outcome.ok:
+        raise KernelError(outcome.detail or "native edge target resolution failed")
+    return list(outcome.data)
 
 
 def _local_part_measure(part, kind):
