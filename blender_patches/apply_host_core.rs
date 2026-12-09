@@ -42,7 +42,13 @@ if(UNIX AND NOT APPLE)
     "LINKER:--export-dynamic-symbol=nh_scene_object_new"
     "LINKER:--export-dynamic-symbol=nh_scene_remove"
     "LINKER:--export-dynamic-symbol=nh_scene_app_collection"
-    "LINKER:--export-dynamic-symbol=nh_scene_append_material")
+    "LINKER:--export-dynamic-symbol=nh_scene_append_material"
+    "LINKER:--export-dynamic-symbol=nh_scene_select"
+    "LINKER:--export-dynamic-symbol=nh_scene_rna_set"
+    "LINKER:--export-dynamic-symbol=nh_scene_data_new"
+    "LINKER:--export-dynamic-symbol=nh_scene_data_remove"
+    "LINKER:--export-dynamic-symbol=nh_scene_polylines"
+    "LINKER:--export-dynamic-symbol=nh_scene_render")
 endif()
 "#;
 // Native input service: consumed events leave through the existing pie-filter
@@ -700,6 +706,12 @@ mod tests {
             "\"LINKER:--export-dynamic-symbol=nh_scene_remove\"",
             "\"LINKER:--export-dynamic-symbol=nh_scene_app_collection\"",
             "\"LINKER:--export-dynamic-symbol=nh_scene_append_material\"",
+            "\"LINKER:--export-dynamic-symbol=nh_scene_select\"",
+            "\"LINKER:--export-dynamic-symbol=nh_scene_rna_set\"",
+            "\"LINKER:--export-dynamic-symbol=nh_scene_data_new\"",
+            "\"LINKER:--export-dynamic-symbol=nh_scene_data_remove\"",
+            "\"LINKER:--export-dynamic-symbol=nh_scene_polylines\"",
+            "\"LINKER:--export-dynamic-symbol=nh_scene_render\"",
         ] {
             assert_eq!(cmake.matches(option).count(), 1, "{option}");
         }

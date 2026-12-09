@@ -283,8 +283,8 @@ typedef struct {
     uint32_t version, size;
     const char *scene;               /* the scene whose collection gets the object */
     const char *name;                /* the new object's name */
-    const char *mesh;                /* the existing mesh it shares */
-    uint64_t reserved;
+    const char *mesh;                /* the existing data it uses (a mesh unless data_code) */
+    uint64_t data_code;              /* 0: mesh; NH_SCENE_ID_CU / NH_SCENE_ID_CA */
 } NhSceneObjectNew;
 typedef struct {
     uint32_t version, size;
@@ -319,6 +319,8 @@ int32_t nh_scene_app_collection(const NhSceneCollection *request);
  * the material untextured and sets NH_SCENE_MATERIAL_IMAGE_UNREADABLE in *flags. */
 #define NH_SCENE_MATERIAL_LAYER 1u
 #define NH_SCENE_MATERIAL_PICTURE 2u
+#define NH_SCENE_MATERIAL_APPEND_TO_MESH 3u  /* an existing material, appended to a mesh */
+#define NH_SCENE_MATERIAL_APPEND_TO_CURVE 4u /* ... to a legacy curve */
 #define NH_SCENE_MATERIAL_IMAGE_UNREADABLE 1u
 #define NH_SCENE_PATH_MAX 4095u
 typedef struct {
@@ -331,6 +333,85 @@ typedef struct {
 } NhSceneMaterial;
 int32_t nh_scene_material_check(const NhSceneMaterial *request);
 int32_t nh_scene_append_material(const NhSceneMaterial *request, uint32_t *flags);
+
+/* S4: selection. `nh_scene_select` makes the selection writes the display code made:
+ * `ob.select_set(False)` for each `deselect` name, `ob.select_set(True)` for each `select`
+ * name (through the runtime's RNA function, so a refused one is skipped as the Python
+ * `try/except` skipped it, and a name with no object is skipped), then -- with
+ * NH_SCENE_SELECT_SET_ACTIVE -- `view_layer.objects.active = <active or None>`. *applied
+ * receives how many select_set calls succeeded. */
+#define NH_SCENE_SELECT_SET_ACTIVE 1u
+typedef struct {
+    uint32_t version, size;
+    const char *const *deselect;
+    uint64_t deselect_count;
+    const char *const *select;
+    uint64_t select_count;
+    const char *active;   /* NULL with SET_ACTIVE clears the active object */
+    uint32_t flags, reserved;
+} NhSceneSelect;
+int32_t nh_scene_select_check(const NhSceneSelect *request);
+int32_t nh_scene_select(const NhSceneSelect *request, uint64_t *applied);
+
+/* S6: the library thumbnail scene. Datablocks through `bpy.data.<collection>.new/remove`,
+ * allowlisted property paths through the RNA path layer (set + update, enums by
+ * identifier, ID pointers by name), POLY splines through `splines.new` / `points.add`,
+ * and the still render through the render operator exactly as `bpy.ops` calls it. */
+#define NH_SCENE_ID(a, b) ((uint32_t)(a) | ((uint32_t)(b) << 8))
+#define NH_SCENE_ID_OB NH_SCENE_ID('O', 'B')
+#define NH_SCENE_ID_ME NH_SCENE_ID('M', 'E')
+#define NH_SCENE_ID_CU NH_SCENE_ID('C', 'U')
+#define NH_SCENE_ID_CA NH_SCENE_ID('C', 'A')
+#define NH_SCENE_ID_MA NH_SCENE_ID('M', 'A')
+#define NH_SCENE_ID_WO NH_SCENE_ID('W', 'O')
+#define NH_SCENE_ID_SCE NH_SCENE_ID('S', 'C')
+#define NH_SCENE_RNA_BOOL 1u
+#define NH_SCENE_RNA_INT 2u
+#define NH_SCENE_RNA_FLOAT 3u
+#define NH_SCENE_RNA_TEXT 4u /* an enum identifier or a string */
+#define NH_SCENE_RNA_ID 5u   /* an ID pointer by name; NULL text assigns None */
+typedef struct {
+    uint32_t version, size;
+    const char *owner;   /* the owning ID's name */
+    const char *path;    /* an allowlisted RNA path from that ID */
+    const char *text;
+    const double *values;
+    uint32_t owner_code, kind, value_count, reserved;
+} NhSceneRna;
+typedef struct {
+    uint32_t version, size;
+    const char *name;
+    const char *kind;    /* curves.new type ("CURVE"); NULL otherwise */
+    uint32_t code, reserved;
+} NhSceneDataNew;
+typedef struct {
+    uint32_t version, size;
+    const char *const *names;
+    const uint32_t *codes;
+    uint64_t count, reserved;
+} NhSceneDataRemove;
+typedef struct {
+    uint32_t version, size;
+    const char *curve;
+    const double *points; /* 6 per segment: one 2-point POLY spline each */
+    uint64_t segments, reserved;
+} NhScenePolylines;
+#define NH_SCENE_RENDER_WRITE_STILL 1u
+typedef struct {
+    uint32_t version, size;
+    const char *scene;
+    uint32_t flags, reserved;
+} NhSceneRender;
+int32_t nh_scene_rna_check(const NhSceneRna *entries, uint64_t count);
+int32_t nh_scene_rna_set(const NhSceneRna *entries, uint64_t count);
+int32_t nh_scene_data_new_check(const NhSceneDataNew *request);
+int32_t nh_scene_data_new(const NhSceneDataNew *request, NhScenePublishResult *result);
+int32_t nh_scene_data_remove_check(const NhSceneDataRemove *request);
+int32_t nh_scene_data_remove(const NhSceneDataRemove *request);
+int32_t nh_scene_polylines_check(const NhScenePolylines *request);
+int32_t nh_scene_polylines(const NhScenePolylines *request);
+int32_t nh_scene_render_check(const NhSceneRender *request);
+int32_t nh_scene_render(const NhSceneRender *request);
 #ifdef __cplusplus
 }
 #endif

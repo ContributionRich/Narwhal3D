@@ -1487,14 +1487,20 @@ class NarwhalContext:
         plan = selection_plan(records, names)
         by_name = {ob.name.lower(): ob for ob in objects}
         found = []
-        for name in plan["deselect"]:
+        native = bridge.native_scene_publish_enabled()
+        if native:
+            # the plan's writes in one runtime call (S4); reads stay here
+            bridge.apply_selection(
+                [by_name[n.lower()] for n in plan["deselect"] if n.lower() in by_name],
+                [by_name[n.lower()] for n in plan["select"] if n.lower() in by_name])
+        for name in plan["deselect"] if not native else ():
             ob = by_name.get(name.lower())
             if ob is not None:
                 try:
                     ob.select_set(False)
                 except Exception:  # noqa: BLE001
                     pass
-        for name in plan["select"]:
+        for name in plan["select"] if not native else ():
             ob = by_name.get(name.lower())
             if ob is None:
                 continue
@@ -1512,8 +1518,10 @@ class NarwhalContext:
             except Exception:  # noqa: BLE001
                 continue
         active = by_name.get(plan["active"].lower()) if plan["active"] else None
+        if active is not None and native:
+            bridge.apply_selection(active=active)
         try:
-            if active is not None:
+            if active is not None and not native:
                 bpy.context.view_layer.objects.active = active
         except Exception:  # noqa: BLE001
             pass
@@ -17312,13 +17320,8 @@ def _replace_curve(ctx, name, new_curves, base="Curve", keep_selection=False):
         _remove_object_from_scene(ob)
     out = [display for _oid, display in added]
     if keep_selection and was_selected:
-        for display in out:
-            nob = ctx.object_by_name(display)
-            if nob is not None:
-                try:
-                    nob.select_set(True)
-                except Exception:  # noqa: BLE001
-                    pass
+        bridge.apply_selection(select=[nob for nob in map(ctx.object_by_name, out)
+                                       if nob is not None])
     return out
 
 

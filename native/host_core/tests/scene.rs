@@ -708,9 +708,15 @@ fn object_removal_and_collection_requests_are_checked() {
         scene: scene.as_ptr(),
         name: name.as_ptr(),
         mesh: mesh.as_ptr(),
-        reserved: 0,
+        data_code: 0,
     };
     assert_eq!(unsafe { nh_scene_object_new_check(&new) }, OK);
+    // Curve and camera data may be shared too; nothing else.
+    for (code, status) in [(ID_CU, OK), (ID_CA, OK), (ID_MA, MALFORMED), (1, MALFORMED)] {
+        new.data_code = u64::from(code);
+        assert_eq!(unsafe { nh_scene_object_new_check(&new) }, status, "{code}");
+    }
+    new.data_code = 0;
     new.mesh = std::ptr::null();
     assert_eq!(unsafe { nh_scene_object_new_check(&new) }, MALFORMED);
 
@@ -829,7 +835,11 @@ fn display_materials_are_a_layer_colour_or_a_picture_image() {
             mesh: std::ptr::null(),
             ..base
         },
-        Material { kind: 3, ..base },
+        Material { kind: 5, ..base },
+        Material {
+            kind: MATERIAL_APPEND_TO_MESH,
+            ..base
+        }, // appending carries no colour
         Material {
             reserved: 1,
             ..base
@@ -841,6 +851,334 @@ fn display_materials_are_a_layer_colour_or_a_picture_image() {
     assert_eq!(check(Material { version: 9, ..base }), VERSION_MISMATCH);
     assert_eq!(
         unsafe { nh_scene_material_check(std::ptr::null()) },
+        MALFORMED
+    );
+}
+
+#[test]
+fn selection_writes_name_objects_and_an_optional_active() {
+    let a = CString::new("Box").unwrap();
+    let b = CString::new("Line 1").unwrap();
+    let names = [a.as_ptr(), b.as_ptr()];
+    let holes = [a.as_ptr(), std::ptr::null()];
+    let base = Select {
+        version: VERSION,
+        size: std::mem::size_of::<Select>() as u32,
+        deselect: names.as_ptr(),
+        deselect_count: 2,
+        select: names.as_ptr(),
+        select_count: 1,
+        active: a.as_ptr(),
+        flags: SELECT_SET_ACTIVE,
+        reserved: 0,
+    };
+    let check = |s: Select| unsafe { nh_scene_select_check(&s) };
+    assert_eq!(check(base), OK);
+    // Clearing the active object is explicit; an active name needs the flag.
+    assert_eq!(
+        check(Select {
+            active: std::ptr::null(),
+            ..base
+        }),
+        OK
+    );
+    assert_eq!(check(Select { flags: 0, ..base }), MALFORMED);
+    assert_eq!(
+        check(Select {
+            flags: 0,
+            active: std::ptr::null(),
+            ..base
+        }),
+        OK
+    );
+    // Empty lists need no array; non-empty lists need every name.
+    let empty = Select {
+        deselect: std::ptr::null(),
+        deselect_count: 0,
+        select: std::ptr::null(),
+        select_count: 0,
+        ..base
+    };
+    assert_eq!(check(empty), OK);
+    assert_eq!(
+        check(Select {
+            deselect: std::ptr::null(),
+            ..base
+        }),
+        MALFORMED
+    );
+    assert_eq!(
+        check(Select {
+            select: holes.as_ptr(),
+            select_count: 2,
+            ..base
+        }),
+        MALFORMED
+    );
+    assert_eq!(
+        check(Select {
+            deselect_count: BATCH_MAX + 1,
+            ..base
+        }),
+        CAPACITY
+    );
+    assert_eq!(check(Select { flags: 2, ..base }), MALFORMED);
+    assert_eq!(
+        check(Select {
+            reserved: 1,
+            ..base
+        }),
+        MALFORMED
+    );
+    assert_eq!(check(Select { version: 2, ..base }), VERSION_MISMATCH);
+    assert_eq!(
+        unsafe { nh_scene_select_check(std::ptr::null()) },
+        MALFORMED
+    );
+}
+
+#[test]
+fn thumbnail_scene_requests_are_allowlisted_and_typed() {
+    let scene = CString::new("Library thumbnail").unwrap();
+    let ob = CString::new("Library thumbnail camera").unwrap();
+    let path = |p: &str| CString::new(p).unwrap();
+    let (engine, location, res, camera, cavity, filepath, select) = (
+        path("render.engine"),
+        path("location"),
+        path("render.resolution_x"),
+        path("camera"),
+        path("display.shading.show_cavity"),
+        path("render.filepath"),
+        path("select"),
+    );
+    let text = CString::new("BLENDER_WORKBENCH").unwrap();
+    let three = [1.0, 2.5, -3.0];
+    let whole = [256.0];
+    let flag = [1.0];
+    let base = Rna {
+        version: VERSION,
+        size: std::mem::size_of::<Rna>() as u32,
+        owner: scene.as_ptr(),
+        path: engine.as_ptr(),
+        text: text.as_ptr(),
+        values: std::ptr::null(),
+        owner_code: ID_SCE,
+        kind: RNA_TEXT,
+        value_count: 0,
+        reserved: 0,
+    };
+    let floats = Rna {
+        owner: ob.as_ptr(),
+        path: location.as_ptr(),
+        text: std::ptr::null(),
+        values: three.as_ptr(),
+        owner_code: ID_OB,
+        kind: RNA_FLOAT,
+        value_count: 3,
+        ..base
+    };
+    let ints = Rna {
+        path: res.as_ptr(),
+        values: whole.as_ptr(),
+        value_count: 1,
+        owner: scene.as_ptr(),
+        owner_code: ID_SCE,
+        kind: RNA_INT,
+        ..floats
+    };
+    let id = Rna {
+        path: camera.as_ptr(),
+        text: ob.as_ptr(),
+        values: std::ptr::null(),
+        value_count: 0,
+        kind: RNA_ID,
+        ..ints
+    };
+    let boolean = Rna {
+        path: cavity.as_ptr(),
+        values: flag.as_ptr(),
+        value_count: 1,
+        kind: RNA_BOOL,
+        text: std::ptr::null(),
+        ..ints
+    };
+    let check = |e: &[Rna]| unsafe { nh_scene_rna_check(e.as_ptr(), e.len() as u64) };
+    assert_eq!(check(&[base, floats, ints, id, boolean]), OK);
+    assert_eq!(
+        check(&[Rna {
+            text: std::ptr::null(),
+            ..id
+        }]),
+        OK
+    ); // `scene.camera = None`
+    let half = [0.5];
+    let nan = [f64::NAN, 0.0, 0.0];
+    for bad in [
+        Rna {
+            path: select.as_ptr(),
+            ..boolean
+        }, // not a thumbnail path
+        Rna {
+            owner_code: ID_OB,
+            ..base
+        }, // right path, wrong owner
+        Rna {
+            values: half.as_ptr(),
+            ..boolean
+        }, // a bool is 0 or 1
+        Rna {
+            values: half.as_ptr(),
+            ..ints
+        }, // an int is whole
+        Rna {
+            values: nan.as_ptr(),
+            ..floats
+        }, // floats are storable
+        Rna {
+            value_count: 17,
+            ..floats
+        },
+        Rna {
+            values: three.as_ptr(),
+            value_count: 3,
+            ..base
+        }, // text carries no numbers
+        Rna { kind: 9, ..base },
+        Rna {
+            reserved: 1,
+            ..base
+        },
+    ] {
+        assert_eq!(check(&[base, bad]), MALFORMED);
+    }
+    assert_eq!(check(&[]), MALFORMED);
+    let file = CString::new("/tmp/thumb.png").unwrap();
+    assert_eq!(
+        check(&[Rna {
+            path: filepath.as_ptr(),
+            text: file.as_ptr(),
+            ..base
+        }]),
+        OK
+    );
+
+    let kind = CString::new("CURVE").unwrap();
+    let new = DataNew {
+        version: VERSION,
+        size: std::mem::size_of::<DataNew>() as u32,
+        name: ob.as_ptr(),
+        kind: std::ptr::null(),
+        code: ID_CA,
+        reserved: 0,
+    };
+    let check_new = |d: DataNew| unsafe { nh_scene_data_new_check(&d) };
+    assert_eq!(check_new(new), OK);
+    assert_eq!(
+        check_new(DataNew {
+            code: ID_CU,
+            kind: kind.as_ptr(),
+            ..new
+        }),
+        OK
+    );
+    assert_eq!(check_new(DataNew { code: ID_CU, ..new }), MALFORMED);
+    assert_eq!(
+        check_new(DataNew {
+            kind: kind.as_ptr(),
+            ..new
+        }),
+        MALFORMED
+    );
+    assert_eq!(check_new(DataNew { code: ID_OB, ..new }), MALFORMED);
+
+    let names = [ob.as_ptr(), scene.as_ptr()];
+    let codes = [ID_OB, ID_SCE];
+    let bad_codes = [ID_OB, 7];
+    let remove = DataRemove {
+        version: VERSION,
+        size: std::mem::size_of::<DataRemove>() as u32,
+        names: names.as_ptr(),
+        codes: codes.as_ptr(),
+        count: 2,
+        reserved: 0,
+    };
+    let check_remove = |d: DataRemove| unsafe { nh_scene_data_remove_check(&d) };
+    assert_eq!(check_remove(remove), OK);
+    assert_eq!(
+        check_remove(DataRemove {
+            codes: bad_codes.as_ptr(),
+            ..remove
+        }),
+        MALFORMED
+    );
+    assert_eq!(
+        check_remove(DataRemove {
+            codes: std::ptr::null(),
+            ..remove
+        }),
+        MALFORMED
+    );
+    assert_eq!(
+        check_remove(DataRemove {
+            count: BATCH_MAX + 1,
+            ..remove
+        }),
+        CAPACITY
+    );
+
+    let points = [0.0, 0.0, 0.0, 1.0, 2.0, 3.0];
+    let wild = [0.0, 0.0, 0.0, 1e300, 0.0, 0.0];
+    let lines = Polylines {
+        version: VERSION,
+        size: std::mem::size_of::<Polylines>() as u32,
+        curve: ob.as_ptr(),
+        points: points.as_ptr(),
+        segments: 1,
+        reserved: 0,
+    };
+    let check_lines = |p: Polylines| unsafe { nh_scene_polylines_check(&p) };
+    assert_eq!(check_lines(lines), OK);
+    assert_eq!(
+        check_lines(Polylines {
+            points: wild.as_ptr(),
+            ..lines
+        }),
+        MALFORMED
+    );
+    assert_eq!(
+        check_lines(Polylines {
+            points: std::ptr::null(),
+            ..lines
+        }),
+        MALFORMED
+    );
+    assert_eq!(
+        check_lines(Polylines {
+            segments: MAX_PARTS + 1,
+            ..lines
+        }),
+        CAPACITY
+    );
+
+    let render = Render {
+        version: VERSION,
+        size: std::mem::size_of::<Render>() as u32,
+        scene: scene.as_ptr(),
+        flags: RENDER_WRITE_STILL,
+        reserved: 0,
+    };
+    assert_eq!(unsafe { nh_scene_render_check(&render) }, OK);
+    assert_eq!(
+        unsafe { nh_scene_render_check(&Render { flags: 2, ..render }) },
+        MALFORMED
+    );
+    assert_eq!(
+        unsafe {
+            nh_scene_render_check(&Render {
+                scene: std::ptr::null(),
+                ..render
+            })
+        },
         MALFORMED
     );
 }

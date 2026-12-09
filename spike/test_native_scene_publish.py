@@ -920,4 +920,201 @@ finally:
 check(len(bpy.data.objects) == 0 and (len(bpy.data.cameras), len(bpy.data.lights)) == datas
       and not [m for m in bpy.data.meshes if m.users == 0 and m.name.startswith("s2")],
       f"S3 rebuild: no object left, other data kept ({datas})")
+
+# --- 10. S4 selection, the thumbnail scene, the startup check. ----------------------
+
+
+def selection_state(prefix):
+    view_layer = bpy.context.view_layer
+    obs = sorted((o for o in bpy.data.objects if o.name.startswith(prefix)),
+                 key=lambda o: o.name)
+    active = view_layer.objects.active
+    return ([(o.name[len(prefix):], o.select_get()) for o in obs],
+            active.name[len(prefix):] if active is not None else None)
+
+
+picks = {}
+for flag in ("", "1"):
+    os.environ[bridge.NATIVE_SCENE_PUBLISH_ENV] = flag
+    p = f"sel{flag}_"
+    obs = [twin(f"{p}{k}") for k in ("a", "b", "c", "d")]
+    hidden = obs[3]
+    bpy.context.view_layer.objects.active = None
+    bpy.context.view_layer.update()
+    steps = []
+    # select_by_names: the plan's writes and the active object
+    found = ctx.select_by_names([f"{p}B", f"{p}c"], already_expanded=True)
+    steps.append((sorted(n[len(p):] for n in found), selection_state(p)))
+    found = ctx.select_by_names([f"{p}a"], already_expanded=True)
+    steps.append((sorted(n[len(p):] for n in found), selection_state(p)))
+    # an object outside the view layer: select_set refuses, skipped, not raised
+    bpy.context.scene.collection.objects.unlink(hidden)
+    applied = bridge.apply_selection(select=[hidden, obs[1]], deselect=[obs[0]])
+    steps.append((applied, selection_state(p)))
+    # active cleared, then set by name; a missing name leaves it alone
+    bridge.apply_selection(active=None)
+    steps.append(selection_state(p))
+    bridge.apply_selection(active=f"{p}c")
+    bridge.apply_selection(active=f"{p}no such object")
+    steps.append(selection_state(p))
+    picks[flag] = steps
+os.environ.pop(bridge.NATIVE_SCENE_PUBLISH_ENV, None)
+check(picks[""] == picks["1"], f"S4 selection: identical\n{picks['']}\n{picks['1']}")
+check(picks["1"][2][0] == 2 and picks["1"][0][1][1] == "b",
+      f"S4 selection: a refused select_set is skipped; active follows the plan {picks['1']}")
+os.environ[bridge.NATIVE_SCENE_PUBLISH_ENV] = "1"
+try:
+    functions = bridge._native_lifecycle()[0]
+    import ctypes  # noqa: E402,F811
+
+    bad = functions["Select"](1, 8, None, 0, None, 0, None, 0, 0)
+    applied = ctypes.c_uint64(0)
+    status = functions["select"](ctypes.byref(bad), ctypes.byref(applied))
+finally:
+    os.environ.pop(bridge.NATIVE_SCENE_PUBLISH_ENV, None)
+check(status == 1, f"S4: a short selection request is refused ({status})")
+
+# the thumbnail scene: the same image and no datablock left behind
+from narwhal3d import library_geometry  # noqa: E402
+
+thumb_model = model.NarwhalModel()
+thumb_model.add_object(bridge.make_box((0, 0, 0), (4, 4, 0), 3.0), "Box")
+thumb_model.add_object(bridge.make_cylinder((6, 2, 0), 1.0, 3.0), "Cylinder")
+wire_model = model.NarwhalModel()
+wire_model.add_object(bridge.make_circle((0, 0, 0), 5.0), "Circle")
+wire_model.add_object(bridge.make_line((0, 0, 0), (3, 4, 0)), "Line")
+pic_model = model.NarwhalModel()
+pic_model.add_object(bridge.make_picture({"origin": [0, 0, 0], "u": [4, 0, 0],
+                                          "v": [0, 3, 0], "image": image_path}), "Picture")
+
+
+def datablocks():
+    return {k: sorted(x.name for x in getattr(bpy.data, k)) for k in (
+        "objects", "meshes", "curves", "cameras", "materials", "worlds", "scenes", "images")}
+
+
+thumbs = {}
+for flag in ("", "1"):
+    os.environ[bridge.NATIVE_SCENE_PUBLISH_ENV] = flag
+    try:
+        for label, m in (("solids", thumb_model), ("wires", wire_model), ("picture", pic_model)):
+            before = datablocks()
+            out = Path(tempfile.mkdtemp(prefix="nsp-thumb-")) / f"{label}.png"
+            library_geometry._thumbnail(m, out)
+            image = bpy.data.images.load(str(out))
+            pixels = np.empty(len(image.pixels), dtype=np.float32)
+            image.pixels.foreach_get(pixels)
+            size = tuple(image.size)
+            bpy.data.images.remove(image)
+            after = datablocks()
+            thumbs[(flag, label)] = (size, pixels, before == after or {
+                k: sorted(set(after[k]) ^ set(before[k])) for k in after
+                if after[k] != before[k]})
+    finally:
+        os.environ.pop(bridge.NATIVE_SCENE_PUBLISH_ENV, None)
+for label in ("solids", "wires", "picture"):
+    (s0, p0, c0), (s1, p1, c1) = thumbs[("", label)], thumbs[("1", label)]
+    check(s0 == s1 == (256, 256) and np.array_equal(p0, p1) and p0.max() > 0,
+          f"S6 thumbnail {label}: identical image ({s0}/{s1}, "
+          f"max diff {float(np.abs(p0 - p1).max()) if p0.shape == p1.shape else 'shape'})")
+    check(c1 is True or c1 == c0,
+          f"S6 thumbnail {label}: the scene leaves what Python left ({c0} / {c1})")
+before = datablocks()
+message = None
+os.environ[bridge.NATIVE_SCENE_PUBLISH_ENV] = "1"
+try:
+    bridge.set_rna(bpy.context.scene, [("render.resolution_x", 300),
+                                       ("render.no_such_setting", 1)])
+except bridge.NativeScenePublishRefused as exc:
+    message = str(exc)
+finally:
+    os.environ.pop(bridge.NATIVE_SCENE_PUBLISH_ENV, None)
+check(message is not None and "malformed" in message
+      and bpy.context.scene.render.resolution_x != 300,
+      f"S6: a path outside the thumbnail allowlist refuses the whole batch ({message!r})")
+
+os.environ[bridge.NATIVE_SCENE_PUBLISH_ENV] = "1"
+try:
+    bridge.set_rna(bpy.context.scene, [("render.resolution_x", 300),
+                                       ("render.engine", "NO_SUCH_ENGINE")])
+    message = None
+except bridge.NativeScenePublishRefused as exc:
+    message = str(exc)
+finally:
+    os.environ.pop(bridge.NATIVE_SCENE_PUBLISH_ENV, None)
+check(message is not None and "failed" in message
+      and bpy.context.scene.render.resolution_x != 300,
+      f"S6: an unknown enum late in the batch refuses all of it ({message!r})")
+
+# wires as POLY splines, point by point (weights included), and their curve settings
+splined = {}
+for flag in ("", "1"):
+    os.environ[bridge.NATIVE_SCENE_PUBLISH_ENV] = flag
+    try:
+        curve = bridge.new_data("curves", f"wires{flag}", "CURVE")
+        bridge.set_rna(curve, [("dimensions", "3D"), ("bevel_depth", 0.25),
+                               ("bevel_resolution", 0)])
+        bridge.curve_polylines(curve, [((0, 0, 0), (1.5, 2.25, -3)), ((1, 1, 1), (2, 0, 0.125))])
+        splined[flag] = (curve.dimensions, curve.bevel_depth, curve.bevel_resolution,
+                         [(s.type, [tuple(p.co) for p in s.points]) for s in curve.splines])
+        bridge.remove_data([curve])
+        splined[flag] += (f"wires{flag}" in bpy.data.curves,)
+    finally:
+        os.environ.pop(bridge.NATIVE_SCENE_PUBLISH_ENV, None)
+check(splined[""] == splined["1"], f"S6 wires: identical splines {splined}")
+
+# startup: an absent service is refused once, by name, before the UI registers
+check(bridge.require_native_scene_service() is False, "startup: without the flag, no check")
+os.environ[bridge.NATIVE_SCENE_PUBLISH_ENV] = "1"
+try:
+    check(bridge.require_native_scene_service() is True, "startup: a full runtime passes")
+    import ctypes  # noqa: E402,F811
+
+    real_cdll, saved = ctypes.CDLL, bridge._NATIVE_LIFECYCLE
+
+    class Stale:
+        def __init__(self, *_a, **_k):
+            self._real = real_cdll(None)
+
+        def __getattr__(self, name):
+            if name == "nh_scene_select":
+                raise AttributeError("undefined symbol: nh_scene_select")
+            return getattr(self._real, name)
+
+    ctypes.CDLL, bridge._NATIVE_LIFECYCLE = Stale, None
+    try:
+        bridge.require_native_scene_service()
+        named = None
+    except bridge.NativeScenePublishUnavailable as exc:
+        named = str(exc)
+    finally:
+        ctypes.CDLL, bridge._NATIVE_LIFECYCLE = real_cdll, saved
+    check(named is not None and "nh_scene_select" in named,
+          f"startup: a stale runtime is refused by name ({named!r})")
+    import importlib.util  # noqa: E402
+
+    spec = importlib.util.spec_from_file_location(
+        "narwhal3d_init_probe", ROOT / "narwhal3d" / "__init__.py",
+        submodule_search_locations=[str(ROOT / "narwhal3d")])
+    init = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(init)
+    order = []
+    real_require = bridge.require_native_scene_service
+    bridge.require_native_scene_service = lambda: order.append("check") or (
+        _ for _ in ()).throw(bridge.NativeScenePublishUnavailable("stale"))
+    sys.modules["narwhal3d_init_probe"] = init
+    sys.modules["narwhal3d_init_probe.bridge"] = bridge
+    sys.modules["narwhal3d_init_probe.ui"] = types.SimpleNamespace(
+        register=lambda: order.append("ui"))
+    try:
+        init.register()
+        raised = False
+    except bridge.NativeScenePublishUnavailable:
+        raised = True
+    finally:
+        bridge.require_native_scene_service = real_require
+    check(raised and order == ["check"],
+          f"startup: register() refuses before the UI registers ({order})")
+finally:
+    os.environ.pop(bridge.NATIVE_SCENE_PUBLISH_ENV, None)
 finish()
