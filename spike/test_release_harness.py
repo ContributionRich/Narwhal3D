@@ -207,6 +207,7 @@ class HarnessTests(unittest.TestCase):
                     'scripts/build_blender_linux.sh', 'scripts/source_tools.sh', 'uishot.sh', 'spike/startup_layout_gui.sh',
                     'native/document_adapter/build.sh', 'native/document_adapter/mutate.sh',
                     'native/document_mirror/mutate.sh', 'native/document_mirror/mutate_hooks.sh',
+                    'native/document_mirror/mutate_shadow.sh',
                     'rhino3dm_patches/build_rhino3dm.sh', 'rhino3dm_patches/mutate.sh'):
             path = self.root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
