@@ -101,6 +101,11 @@ def curve_offset(curve, distance, normal=(0.0, 0.0, 1.0), corner="Sharp",
                         None, False, 0.0,
                         f"Offset: Corner={corner} on non-polyline curves is not implemented yet",
                     )
+                elif not trim:
+                    return OffsetResult(
+                        None, False, 0.0,
+                        "Offset: Trim=No on non-polyline curves is not implemented yet",
+                    )
                 else:
                     res = _offset_free_form_approx(curve, distance, n, tolerance)
 

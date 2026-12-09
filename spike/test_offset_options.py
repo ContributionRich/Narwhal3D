@@ -6,9 +6,9 @@ Covers:
    `narwhal3d.native_offset_corners` (runs on all platforms with a built
    pure-core library, including Windows hosts without `rhino3dm`).
 2. Full `offset.curve_offset`, `bridge.offset_curve`, and `OffsetCmd` tests
-   (including `OutputLayer=Input`, `Cap=Flat|Round` closed-curve refusal,
-   `SubCrv` refusal, and exact `rhino3dm` curve verification) whenever
-   `rhino3dm` is available.
+   (including `Trim=Yes` default, `Trim=No` non-polyline refusal,
+   `OutputLayer=Input`, `Cap=Flat|Round` closed-curve refusal, and exact
+   `rhino3dm` curve verification) whenever `rhino3dm` is available.
 """
 from __future__ import annotations
 
@@ -352,6 +352,21 @@ class TestOffsetOptionsRhino3dm(unittest.TestCase):
                 self.assertIn(style, res.warning)
                 self.assertIn("not implemented yet", res.warning)
 
+    def test_trim_no_refused_by_name_on_line_arc_polycurve(self):
+        pc = r3.PolyCurve()
+        pc.Append(r3.LineCurve(r3.Point3d(0.0, 0.0, 0.0), r3.Point3d(4.0, 0.0, 0.0)))
+        arc = r3.Arc(
+            r3.Point3d(4.0, 0.0, 0.0),
+            r3.Point3d(4.6, 2.0, 0.0),
+            r3.Point3d(4.0, 4.0, 0.0),
+        )
+        pc.Append(r3.NurbsCurve.CreateFromArc(arc))
+        for dist in (1.0, -1.0):
+            res = self.offset.curve_offset(pc, dist, corner="Sharp", trim=False)
+            self.assertIsNone(res.curve)
+            self.assertIn("Trim=No", res.warning)
+            self.assertIn("not implemented yet", res.warning)
+
     def test_loose_polyline_breaks_at_corner_with_parallel_segments(self):
         pl = r3.PolylineCurve([
             r3.Point3d(0.0, 0.0, 0.0),
@@ -418,7 +433,7 @@ class TestOffsetOptionsRhino3dm(unittest.TestCase):
         self.assertTrue(pres.curve.IsClosed)
         self.assertEqual(len(pres.curve.Points), len(periodic.Points))
 
-    def test_offset_cmd_output_layer_input_and_subcrv_refusal(self):
+    def test_offset_cmd_trim_default_output_layer_and_trim_no_refusal(self):
         class _Ctx:
             def __init__(self, mdl):
                 self.model = mdl
@@ -459,15 +474,12 @@ class TestOffsetOptionsRhino3dm(unittest.TestCase):
         ctx.add(r3.LineCurve(r3.Point3d(0.0, 0.0, 0.0), r3.Point3d(4.0, 0.0, 0.0)), "Crv1", idx2)
 
         # 1. Cap=Flat without explicit OutputLayer goes on input object's layer;
-        #    Trim defaults to False (No); "Crv1" selects the curve without toggling Loose.
+        #    Trim defaults to True (Yes); "Crv1" selects the curve without toggling Loose.
         cmd = self.commands.OffsetCmd()
-        self.assertFalse(cmd.opt.get("Trim"))
+        self.assertTrue(cmd.opt.get("Trim"))
         msg, done = cmd.feed("Crv1", ctx)
         self.assertFalse(done)
         self.assertFalse(cmd.opt.get("Loose"))
-        msg, done = cmd.feed("SubCrv", ctx)
-        self.assertFalse(done)
-        self.assertIn("not implemented yet", msg)
         msg, done = cmd.feed("Cap=Flat", ctx)
         self.assertFalse(done)
         msg, done = cmd.feed("2,1,0", ctx)
@@ -475,7 +487,26 @@ class TestOffsetOptionsRhino3dm(unittest.TestCase):
         self.assertEqual(ctx.added_layers, [idx2])
         self.assertTrue(ctx.added[0].IsClosed)
 
-        # 2. Explicit OutputLayer=Current overrides Cap's default input-layer placement.
+        # 2. Default Trim=Yes trims the concave corner of (0,0)-(4,0)-(4,4) +1 to (0,1),(3,1),(3,4).
+        l_poly = r3.PolylineCurve([
+            r3.Point3d(0.0, 0.0, 0.0),
+            r3.Point3d(4.0, 0.0, 0.0),
+            r3.Point3d(4.0, 4.0, 0.0),
+        ])
+        ctx.add(l_poly, "LPoly", 0)
+        cmd_trim = self.commands.OffsetCmd()
+        self.assertTrue(cmd_trim.opt.get("Trim"))
+        cmd_trim.feed("LPoly", ctx)
+        _, done_trim = cmd_trim.feed("2,2,0", ctx)
+        self.assertTrue(done_trim)
+        trimmed = ctx.added[-1]
+        self.assertIsInstance(trimmed, r3.PolylineCurve)
+        self.assertEqual(trimmed.PointCount, 3)
+        for i, exp in enumerate([(0.0, 1.0, 0.0), (3.0, 1.0, 0.0), (3.0, 4.0, 0.0)]):
+            p = trimmed.Point(i)
+            self.assertLess(_dist((p.X, p.Y, p.Z), exp), 1e-12)
+
+        # 3. Explicit OutputLayer=Current overrides Cap's default input-layer placement.
         cmd2 = self.commands.OffsetCmd()
         cmd2.feed("Crv1", ctx)
         cmd2.feed("OutputLayer=Current", ctx)
@@ -485,13 +516,35 @@ class TestOffsetOptionsRhino3dm(unittest.TestCase):
         self.assertEqual(ctx.added_layers[-1], None)
         self.assertTrue(ctx.added[-1].IsClosed)
 
-        # 3. OutputLayer=Input without Cap places result on input object's layer.
+        # 4. OutputLayer=Input without Cap places result on input object's layer.
         cmd3 = self.commands.OffsetCmd()
         cmd3.feed("Crv1", ctx)
         cmd3.feed("OutputLayer=Input", ctx)
         _, done3 = cmd3.feed("2,1,0", ctx)
         self.assertTrue(done3)
         self.assertEqual(ctx.added_layers[-1], idx2)
+
+        # 5. Trim=No on a non-polyline PolyCurve is refused by name with zero document change.
+        pc = r3.PolyCurve()
+        pc.Append(r3.LineCurve(r3.Point3d(0.0, 0.0, 0.0), r3.Point3d(4.0, 0.0, 0.0)))
+        pc.Append(r3.NurbsCurve.CreateFromArc(r3.Arc(
+            r3.Point3d(4.0, 0.0, 0.0),
+            r3.Point3d(4.6, 2.0, 0.0),
+            r3.Point3d(4.0, 4.0, 0.0),
+        )))
+        ctx.add(pc, "LineArc", 0)
+        added_before = len(ctx.added)
+        objects_before = len(mdl.file.Objects)
+        cmd_refuse = self.commands.OffsetCmd()
+        cmd_refuse.feed("LineArc", ctx)
+        cmd_refuse.feed("Trim=No", ctx)
+        self.assertFalse(cmd_refuse.opt.get("Trim"))
+        msg_refuse, done_refuse = cmd_refuse.feed("2,2,0", ctx)
+        self.assertTrue(done_refuse)
+        self.assertIn("Trim=No", msg_refuse)
+        self.assertIn("not implemented yet", msg_refuse)
+        self.assertEqual(len(ctx.added), added_before)
+        self.assertEqual(len(mdl.file.Objects), objects_before)
 
 
 if __name__ == "__main__":

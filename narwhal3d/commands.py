@@ -8872,7 +8872,7 @@ class OffsetCmd(Command):
                          "convex.  Sharp: extend adjacent segments.  Chamfer: "
                          "straight segment.  Round: exact circular arc.  "
                          "Smooth: degree-3 tangent segment."),
-        opts.Option("Trim", opts.TOGGLE, default=False,
+        opts.Option("Trim", opts.TOGGLE, default=True,
                     help="Trim the offset segments at concave corners."),
         opts.Option("Tolerance", opts.VALUE, value_kind="number", default=1e-3,
                     help="Tolerance for the offset curve.  0 uses the system "
@@ -8947,7 +8947,7 @@ class OffsetCmd(Command):
         corner = self.opt.get("Corner", "Sharp")
         tol = self.opt.get("Tolerance", 1e-3) or 1e-3
         loose = bool(self.opt.get("Loose", False))
-        trim = bool(self.opt.get("Trim", False))
+        trim = bool(self.opt.get("Trim", True))
         cap = self.opt.get("Cap", "None")
         source = _offset_input_key(geom)
         key = (None if source is None
@@ -9036,7 +9036,7 @@ class OffsetCmd(Command):
         corner = self.opt.get("Corner", "Sharp")
         tol = self.opt.get("Tolerance", 1e-3) or self._document_tolerance(ctx)
         loose = bool(self.opt.get("Loose", False))
-        trim = bool(self.opt.get("Trim", False))
+        trim = bool(self.opt.get("Trim", True))
         cap = self.opt.get("Cap", "None")
         both_sides = bool(self.opt.get("BothSides", False))
         output_layer = self.opt.get("OutputLayer", "Current")
