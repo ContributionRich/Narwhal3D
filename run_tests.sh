@@ -641,7 +641,6 @@ PURE_SUITES=(
     spike/test_primitive_modes.py
     spike/test_purge_groups.py
     spike/test_gumball_align_object.py
-    spike/test_offset_shell.py
     spike/test_measure.py
     spike/test_bounding_box_command.py
     spike/test_edge_length.py
@@ -669,6 +668,7 @@ PURE_SUITES=(
     spike/test_curve_inputs.py
     spike/test_project_to_cplane_delete.py
     spike/test_offset_fit_native.py
+    spike/test_offset_shell.py
     spike/test_line_samples.py
     spike/test_polyline_samples.py
     spike/test_polycurve_samples.py

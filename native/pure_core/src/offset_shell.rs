@@ -593,4 +593,67 @@ mod tests {
         assert_eq!(buf2, [0xA5A5_5A5A; 2]);
         assert_eq!(t2, -123.0);
     }
+
+    #[test]
+    fn abi_exports_work_with_maybe_uninit_outputs() {
+        use std::mem::MaybeUninit;
+
+        // Asymmetric tilted normal (2, -3, 6) has exact norm 7; tang = (3, 2, 0) is orthogonal
+        // to normal (2*3 + (-3)*2 + 6*0 = 0), so foot + 3.5*unit_n + 4.0*tang projects to +3.5.
+        let ft = [1.5_f64, -2.0, 0.75];
+        let nm = [2.0_f64, -3.0, 6.0];
+        let pt = [
+            ft[0] + 3.5 * (2.0 / 7.0) + 4.0 * 3.0,
+            ft[1] + 3.5 * (-3.0 / 7.0) + 4.0 * 2.0,
+            ft[2] + 3.5 * (6.0 / 7.0),
+        ];
+        let mut out_d = MaybeUninit::<f64>::uninit();
+        let rc_tp = unsafe {
+            narwhal_pure_core_through_point_distance_v1(
+                pt.as_ptr(),
+                ft.as_ptr(),
+                nm.as_ptr(),
+                1e-6,
+                out_d.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_tp, OK);
+        let d = unsafe { out_d.assume_init() };
+        assert!((d - 3.5).abs() < 1e-12);
+
+        let mut out_th = MaybeUninit::<f64>::uninit();
+        let rc_th = unsafe {
+            narwhal_pure_core_validate_shell_thickness_v1(1.375, 1e-6, out_th.as_mut_ptr())
+        };
+        assert_eq!(rc_th, OK);
+        assert_eq!(unsafe { out_th.assume_init() }, 1.375);
+
+        let remove = [6_i64, 1, 6, 3];
+        let mut out_buf = [MaybeUninit::<u32>::uninit(); 4];
+        let mut out_len = MaybeUninit::<usize>::uninit();
+        let mut out_t = MaybeUninit::<f64>::uninit();
+        let rc_se = unsafe {
+            narwhal_pure_core_validate_shell_edit_v1(
+                1,
+                1,
+                remove.as_ptr(),
+                remove.len(),
+                1.0,
+                0.625,
+                out_buf.as_mut_ptr().cast::<u32>(),
+                out_buf.len(),
+                out_len.as_mut_ptr(),
+                out_t.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_se, OK);
+        let count = unsafe { out_len.assume_init() };
+        assert_eq!(count, 3);
+        let faces: Vec<u32> = out_buf[..count]
+            .iter()
+            .map(|slot| unsafe { slot.assume_init() })
+            .collect();
+        assert_eq!(faces, vec![1, 3, 6]);
+        assert_eq!(unsafe { out_t.assume_init() }, 0.625);
+    }
 }
