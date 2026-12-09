@@ -103,7 +103,7 @@ class LegacyRouteTests(unittest.TestCase):
                 ci.capture_display_pick(model, names[1]) if typed_rail else names[1]]
         expected = [bridge._freeform_source_hash(g) for g in geometries]
         seen = []
-        def build(rails, section):
+        def build(rails, section, ctx=None):
             seen.append([bridge._freeform_source_hash(rails[0]), bridge._freeform_source_hash(section)])
             self.assertEqual(seen[-1], expected)
             rails[0].Reverse(); section.Reverse()
