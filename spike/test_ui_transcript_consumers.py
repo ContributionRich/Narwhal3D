@@ -56,7 +56,10 @@ class ConsumerTests(unittest.TestCase):
         # repeat target) was added to state.py at the user's request. Re-pinned again
         # for #204/#206: name resolution and the command-line policy (start_command,
         # feed_line, nesting, cancel) moved to native/command_core and state.py now only
-        # performs the native controller's actions. Any OTHER change still fails here.
+        # performs the native controller's actions. Re-pinned for A1 native object
+        # bindings: set_model now has the published document claim its exact-master
+        # bindings (and returns them to the restored document on rollback). Any OTHER
+        # change still fails here.
         tree = ast.parse((ROOT / 'narwhal3d/state.py').read_text())
         def normalized(tree):
             tree.body = [n for n in tree.body if not (isinstance(n, ast.ImportFrom) and n.module == 'command_transcript')]
@@ -68,7 +71,7 @@ class ConsumerTests(unittest.TestCase):
             init.body = [n for n in init.body if not history_assignment(n)]
             return ast.dump(tree, include_attributes=False)
         self.assertEqual(hashlib.sha256(normalized(tree).encode()).hexdigest(),
-                         '00fdd92d93f528194e46285d4db15a88469c6457078ac0f7d147fdd3ebfbf3ec')
+                         '2d95fc64d925878190216215fdd260dd6dcc2d0e41ff7785ccf8e9ce5d0717d2')
 
     def test_visible_completion_and_recent_bug_context(self):
         st = self.st
