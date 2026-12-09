@@ -36,6 +36,11 @@ INPUTS = (
 HOST_INPUTS = (
     "blender_patches/apply_host_core.rs",
     "blender_patches/apply_native_startup.rs",
+    "blender_patches/apply_native_painter.rs",
+    "blender_patches/native_painter/WM_narwhal_painter.hh",
+    "blender_patches/native_painter/wm_narwhal_painter.cc",
+    "blender_patches/native_painter/bpy_narwhal_painter.hh",
+    "blender_patches/native_painter/bpy_narwhal_painter.cc",
     "native/host_core/.gitignore",
     "native/host_core/Cargo.toml",
     "native/host_core/Cargo.lock",
@@ -83,6 +88,7 @@ BINARY = """#!/bin/sh
 # narwhal_defer_close
 # NARWHAL_HOST_CORE_PILOT_V1
 # NARWHAL_NATIVE_STARTUP_V1
+# NARWHAL_NATIVE_PAINTER_V1
 printf 'Narwhal 3D 5.2.2 fixture\\n'
 """
 
@@ -153,6 +159,12 @@ def main():
         self.overlay_originals = {}
         for relative, old, _ in overlay.EDITS:
             self.overlay_originals[relative] = self.overlay_originals.get(relative, "") + old + "\n"
+        # The painter patch anchors on stock text around the overlay's draw anchor.
+        draw = "windowmanager/intern/wm_draw.cc"
+        self.overlay_originals[draw] = self.overlay_originals[draw].replace(
+            "  wm_draw_callbacks(win);\n  wmWindowViewport(win);\n",
+            "  wmWindowViewport_ex(win, 0.0f);\n\n  wm_draw_callbacks(win);\n  wmWindowViewport(win);\n"
+            "\n  /* Blend in floating regions (menus). */\n")
         for relative, text in self.overlay_originals.items():
             write(self.native_source / relative, text)
         # Existing shell/packaging fixtures exercise the real Rust patch tool.
@@ -174,11 +186,15 @@ def main():
             "windowmanager/intern/wm_init_exit.cc": '#include "WM_api.hh"\nvoid WM_exit_ex(bContext *C, const bool do_python_exit, const bool do_user_exit_actions)\n{\n}\nvoid WM_exit(bContext *C, const int exit_code)\n{\n}\n'
                 "void WM_init(bContext *C, int argc, const char **argv)\n{\n"
                 "  wm_homefile_read_ex(C, &read_homefile_params, nullptr, &params_file_read_post);\n}\n",
-            "windowmanager/intern/wm_window.cc": 'void wm_window_free(bContext *C, wmWindowManager *wm, wmWindow *win)\n{\n}\nvoid wm_window_close(bContext *C, wmWindowManager *wm, wmWindow *win)\n{\n}\n',
+            "windowmanager/intern/wm_window.cc": 'void wm_window_free(bContext *C, wmWindowManager *wm, wmWindow *win)\n{\n  BKE_screen_area_map_free(&win->global_areas);\n}\nvoid wm_window_close(bContext *C, wmWindowManager *wm, wmWindow *win)\n{\n}\n',
             "windowmanager/intern/wm.cc": '#include "WM_api.hh"\nvoid wm_close_and_free(bContext *C, wmWindowManager *wm)\n{\n}\n',
             "windowmanager/intern/wm_files.cc": '#include "WM_api.hh"\nbool WM_file_read(bContext *C,\n                  const char *filepath,\n                  const bool use_scripts_autoexec_check,\n                  ReportList *reports)\n{\n}\nvoid wm_homefile_read_ex(bContext *C,\n                         const wmHomeFileRead_Params *params_homefile,\n                         ReportList *reports,\n                         wmFileReadPost_Params **r_params_file_read_post)\n{\n}\n',
-            "windowmanager/CMakeLists.txt": '  intern/wm_event_system.cc\n  intern/wm_init_exit.cc\nblender_add_lib_nolist(bf_windowmanager "${SRC}" "${INC}" "${INC_SYS}" "${LIB}")\n',
+            "windowmanager/CMakeLists.txt": '  intern/wm_draw.cc\n  intern/wm_event_system.cc\n  intern/wm_init_exit.cc\nblender_add_lib_nolist(bf_windowmanager "${SRC}" "${INC}" "${INC_SYS}" "${LIB}")\n',
         }
+        host_fixtures.update({
+            "python/intern/CMakeLists.txt": '  bpy_interface.cc\n',
+            "python/intern/bpy_interface.cc": '#include "../generic/bl_math_py_api.hh"\n    {"bl_math", BPyInit_bl_math},\n',
+        })
         for name, anchors in host_fixtures.items():
             path = self.native_source / name
             text = (path.read_text() if path.exists() else '') + anchors
@@ -195,6 +211,12 @@ def main():
                         str(ROOT / 'blender_patches/apply_native_startup.rs'), '-o', str(self.startup_tool)],
                        check=True, capture_output=True, timeout=15)
         subprocess.run([str(self.startup_tool), str(self.native_source)],
+                       check=True, capture_output=True, timeout=5)
+        self.painter_tool = self.root / 'apply_native_painter'
+        subprocess.run(['rustc', '+1.95.0', '--edition', '2024',
+                        str(ROOT / 'blender_patches/apply_native_painter.rs'), '-o', str(self.painter_tool)],
+                       check=True, capture_output=True, timeout=15)
+        subprocess.run([str(self.painter_tool), str(self.native_source)],
                        check=True, capture_output=True, timeout=5)
         self.preclose_tool = self.root / 'apply_preclose'
         subprocess.run(['rustc', '--edition', '2024', str(ROOT / 'blender_patches/apply_preclose.rs'),
@@ -504,7 +526,7 @@ printf ' 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]\\n'
         write(self.marker, "old marker\n")
         for token in ("NARWHAL3D_STATUSBAR_HEIGHT", "NARWHAL3D_DEFER_FIRST_PRESENT",
                       "RNA_WINDOW_DRAW_HANDLE", "NARWHAL_HOST_CORE_PILOT_V1",
-                      "NARWHAL_NATIVE_STARTUP_V1"):
+                      "NARWHAL_NATIVE_STARTUP_V1", "NARWHAL_NATIVE_PAINTER_V1"):
             write(self.binary, BINARY.replace(token, "old-runtime"), executable=True)
             self.assertIn("lacks the native patch marker", self.record(ok=False))
             self.assertEqual(self.marker.read_text(), "old marker\n")
@@ -548,6 +570,12 @@ printf ' 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]\\n'
             identity['runtime_binary_sha256'] = marker['binary_sha256']
             write(runtime / self.marker.name, json.dumps(marker))
             with self.assertRaisesRegex(verify.VerificationError, 'native startup hook marker'):
+                verify.verify_lock_and_markers(appdir, identity)
+            binary.write_bytes(original_binary.replace(b'NARWHAL_NATIVE_PAINTER_V1', b'missing-native-painter-mark'))
+            marker['binary_sha256'] = hashlib.sha256(binary.read_bytes()).hexdigest()
+            identity['runtime_binary_sha256'] = marker['binary_sha256']
+            write(runtime / self.marker.name, json.dumps(marker))
+            with self.assertRaisesRegex(verify.VerificationError, 'native painter marker'):
                 verify.verify_lock_and_markers(appdir, identity)
             binary.write_bytes(original_binary)
             marker['binary_sha256'] = hashlib.sha256(original_binary).hexdigest()

@@ -251,6 +251,9 @@ run "Rust host-core patcher tests" "$HOST_CORE_TEST_DIR/patcher"
 run "Rust native-startup patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/apply_native_startup.rs -o "$HOST_CORE_TEST_DIR/startup-patcher"
 run "Rust native-startup patcher tests" "$HOST_CORE_TEST_DIR/startup-patcher"
+run "Rust native-painter patcher compilation" rustc +1.95.0 --edition=2024 --test \
+    blender_patches/apply_native_painter.rs -o "$HOST_CORE_TEST_DIR/painter-patcher"
+run "Rust native-painter patcher tests" "$HOST_CORE_TEST_DIR/painter-patcher"
 run "Rust host-core C++ witness compilation" rustc +1.95.0 --edition=2024 --test \
     native/host_core/host/tests.rs -o "$HOST_CORE_TEST_DIR/cpp-abi"
 run "C++ host-core shim and real Rust ABI witness" "$HOST_CORE_TEST_DIR/cpp-abi"

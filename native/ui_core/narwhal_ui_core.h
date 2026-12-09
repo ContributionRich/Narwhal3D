@@ -280,6 +280,31 @@ uint32_t narwhal_ui_text_selection_rects(uint64_t handle,
     NarwhalTextSelectionRect *out_rects, size_t rect_capacity,
     size_t *out_count);
 
+/* Draw-list ABI 1 (#214): versioned native draw lists painted by the runtime's
+ * thin native painter without calling Python (docs/NATIVE_PAINTER.md). Rust encodes
+ * and fully validates; any invalid call latches and finish then fails. finish with a
+ * too-small or NULL buffer returns 5 with the needed length and keeps the builder.
+ * Status: 0 OK, 1 bad argument, 2 unknown handle, 3 bound, 4 poisoned registry,
+ * 5 buffer too small, 6 unbalanced clip, 7 malformed buffer. */
+uint32_t narwhal_ui_draw_list_abi(void);
+uint32_t narwhal_ui_draw_list_begin(uint32_t width, uint32_t height, uint32_t stage,
+    uint64_t *out_handle);
+uint32_t narwhal_ui_draw_list_clip_push(uint64_t handle, int32_t x, int32_t y,
+    int32_t w, int32_t h);
+uint32_t narwhal_ui_draw_list_clip_pop(uint64_t handle);
+uint32_t narwhal_ui_draw_list_rect(uint64_t handle, double x0, double y0, double x1,
+    double y1, double r, double g, double b, double a);
+uint32_t narwhal_ui_draw_list_tris(uint64_t handle, const float *xy, size_t vertex_count,
+    double r, double g, double b, double a);
+uint32_t narwhal_ui_draw_list_lines(uint64_t handle, const float *xy, size_t vertex_count,
+    double r, double g, double b, double a);
+uint32_t narwhal_ui_draw_list_text(uint64_t handle, double x, double y, double size,
+    uint32_t font, double r, double g, double b, double a, const uint8_t *utf8, size_t len);
+uint32_t narwhal_ui_draw_list_finish(uint64_t handle, uint8_t *out, size_t capacity,
+    size_t *out_len);
+uint32_t narwhal_ui_draw_list_discard(uint64_t handle);
+uint32_t narwhal_ui_draw_list_validate(const uint8_t *bytes, size_t len);
+
 /* Completion popup layout ABI 1 (#212): bounded completion popup layout and
  * immutable revisioned draw/hit-test snapshots. Host text measurements remain
  * explicit caller-supplied label widths until font-metric qualification (#213 / S11).
