@@ -41,8 +41,8 @@ from . import coords
 from . import native_command
 from . import native_document_adapter
 from . import native_metadata
-from . import native_revolve
 from . import native_primitive_modes
+from . import native_revolve
 from . import native_transform_normal
 from . import model as _native_model
 from . import options as opts
