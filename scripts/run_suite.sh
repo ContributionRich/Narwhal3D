@@ -39,6 +39,8 @@ if [[ -z "${NARWHAL3D_TEST_PYTHON:-}" && -x "$ICON_TEST_PYTHON" ]]; then
 fi
 export NARWHAL_RUNTIME_ROOT="$RUNTIME_ROOT"
 export PYTHONDONTWRITEBYTECODE=1
+# As in run_tests.sh: test saves are not native-save shadow evidence.
+export NARWHAL_DOCUMENT_SHADOW=0
 export PYTHONPATH="$ROOT/vendor/occt${PYTHONPATH:+:$PYTHONPATH}"
 export LD_LIBRARY_PATH="$RUNTIME_ROOT/5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export NARWHAL_PURE_CORE="${NARWHAL_PURE_CORE:-$ROOT/native/pure_core/target/x86_64-unknown-linux-gnu/release/libnarwhal_pure_core.so}"

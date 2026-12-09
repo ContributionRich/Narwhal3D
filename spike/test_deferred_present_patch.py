@@ -107,11 +107,12 @@ host_input_body = builder.split("HOST_CORE_INPUTS=(\n", 1)[1].split("\n)", 1)[0]
 expected_host_inputs = ["$ROOT_DIR/native/host_core/" + name for name in (
     ".gitignore", "Cargo.toml", "Cargo.lock", "README.md", "src/lib.rs",
     "src/scheduler.rs", "tests/scheduler.rs",
-    "src/services.rs", "tests/services.rs", "host/test_support/WM_api.hh",
+    "src/services.rs", "tests/services.rs", "src/input.rs", "tests/input.rs",
+    "host/test_support/WM_api.hh",
     "include/host_core.h", "tests/abi.c", "host/WM_narwhal_host_core.hh",
     "host/wm_narwhal_host_core.cc", "host/README.md", "host/tests.rs",
     "host/test_support/BKE_context.hh", "host/test_support/BLI_threads.h",
-    "host/test_support/DNA_windowmanager_types.h", "host/test_support/witness.cc",
+    "host/test_support/WM_types.hh", "host/test_support/DNA_windowmanager_types.h", "host/test_support/witness.cc",
 )]
 # The shared nine inputs remain explicitly mapped; root argv[14] is not hashed.
 # Icon bundle is argv[15]; Linux-only host patcher and its source inputs start at 16.
