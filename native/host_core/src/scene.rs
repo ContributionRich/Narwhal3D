@@ -1,0 +1,662 @@
+//! Scene publication (blocker A5): the contract for publishing DISPLAY data into the
+//! runtime's scene. C++ (`host/wm_narwhal_scene.cc`) owns every Blender pointer and builds
+//! the datablocks; this module owns the request layout and refuses a malformed request
+//! before the host touches any Blender data.
+//!
+//! A display mesh is never document geometry. The exact geometry is the analytic master
+//! and its recipe; these buffers are its viewport render mesh, rebuilt freely and never
+//! read back, measured, saved or booleaned.
+//!
+//! A request is a tree of parts in preorder. A mesh part is positions, polygons, loose
+//! edges and a short program of mesh operations -- the steps the Python display producers
+//! used to run through `bmesh.ops`. A group part (a block definition) has no mesh data of
+//! its own: its `descendants` parts follow it, and each child is appended into it,
+//! optionally through the child's matrix, exactly as a block reference composes its
+//! definition.
+use super::*;
+use std::ffi::{c_char, CStr};
+
+/// Longest name in bytes, terminator excluded. MEASURED: Blender 5.2.2 `MAX_ID_NAME` is
+/// 258 and the name field holds `MAX_ID_NAME - 2` bytes including the terminator, so a
+/// longer request would be truncated by the runtime rather than published as asked.
+pub const NAME_MAX: usize = 255;
+/// Bounds that keep every derived count inside the runtime's 32-bit signed mesh indices:
+/// splitting edges can at most give each face corner its own vertex.
+pub const MAX_VERTICES: u64 = 0x1000_0000;
+pub const MAX_CORNERS: u64 = 0x2000_0000;
+pub const MAX_PARTS: u64 = 0x10_0000;
+pub const PROGRAM_MAX: u32 = 16;
+/// A composition requested REQUIRE_VERTICES built a group with no vertices.
+pub const EMPTY: i32 = 9;
+/// The mesh came out face-less and its face-less collection does not exist yet.
+pub const NEEDS_COLLECTION: i32 = 10;
+
+/// Program operations, in the order a part lists them. Each is one Python display step.
+pub const OP_RECALC_NORMALS: u8 = 1; // bmesh.ops.recalc_face_normals(faces=all)
+pub const OP_SHADE_SMOOTH: u8 = 2; // face.smooth = True for every face
+pub const OP_WELD: u8 = 3; // bmesh.ops.remove_doubles(verts=all, dist=weld_distance)
+pub const OP_SPLIT_SHARP: u8 = 4; // split two-face edges whose angle > sharp_angle
+pub const OP_SPLIT_LISTED: u8 = 5; // split the existing edges among split_edges
+pub const OP_DISSOLVE_FLAT: u8 = 6; // bmesh.ops.dissolve_limit(angle_limit=dissolve_angle)
+pub const OP_FRAME_UV: u8 = 7; // loop UVs solved against uv_frame (a picture)
+
+pub const MODE_CREATE: u32 = 0;
+pub const MODE_REPLACE: u32 = 1;
+pub const PART_GROUP: u32 = 1;
+pub const REQUEST_REQUIRE_VERTICES: u32 = 1;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MeshPart {
+    pub version: u32,
+    pub size: u32,
+    pub positions: *const f64,
+    pub face_offsets: *const u32,
+    pub face_indices: *const u32,
+    pub loose_edges: *const u32,
+    pub split_edges: *const u32,
+    pub uv_frame: *const f64,
+    pub matrix: *const f32,
+    pub program: *const u8,
+    pub vertex_count: u64,
+    pub face_count: u64,
+    pub loose_edge_count: u64,
+    pub split_edge_count: u64,
+    pub program_length: u32,
+    pub flags: u32,
+    pub descendants: u32,
+    pub reserved: u32,
+    pub weld_distance: f64,
+    pub sharp_angle: f64,
+    pub dissolve_angle: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MeshRequest {
+    pub version: u32,
+    pub size: u32,
+    pub scene: *const c_char,
+    pub name: *const c_char,
+    pub faceless_collection: *const c_char,
+    pub parts: *const MeshPart,
+    pub transform: *const f32,
+    pub part_count: u64,
+    pub mode: u32,
+    pub flags: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PublishResult {
+    pub version: u32,
+    pub size: u32,
+    pub vertices: u32,
+    pub edges: u32,
+    pub faces: u32,
+    pub session_uid: u32,
+    pub object_name: [c_char; NAME_MAX + 1],
+    pub mesh_name: [c_char; NAME_MAX + 1],
+}
+
+/// A name is 1..=NAME_MAX bytes of UTF-8 followed by a terminator within that bound.
+pub(crate) unsafe fn name_ok(name: *const c_char) -> bool {
+    if name.is_null() {
+        return false;
+    }
+    let mut length = 0usize;
+    // Bounded scan: never read past NAME_MAX + 1 bytes of caller memory.
+    while length <= NAME_MAX {
+        if unsafe { *name.add(length) } == 0 {
+            break;
+        }
+        length += 1;
+    }
+    if length == 0 || length > NAME_MAX {
+        return false;
+    }
+    let text = unsafe { CStr::from_ptr(name) };
+    text.to_str().is_ok()
+}
+
+/// `slice::from_raw_parts` for a count that is zero or backed by a non-null pointer.
+unsafe fn view<'a, T>(data: *const T, count: u64) -> Option<&'a [T]> {
+    if count == 0 {
+        return Some(&[]);
+    }
+    if data.is_null() {
+        return None;
+    }
+    Some(unsafe { std::slice::from_raw_parts(data, count as usize) })
+}
+
+/// The runtime stores single-precision positions; a value that does not survive that
+/// conversion as a finite number cannot be drawn where the document says it is.
+fn storable(values: &[f64]) -> bool {
+    values
+        .iter()
+        .all(|&v| v.is_finite() && v.abs() <= f32::MAX as f64)
+}
+
+fn pairs_ok(pairs: &[u32], vertices: u64) -> bool {
+    pairs
+        .chunks_exact(2)
+        .all(|p| u64::from(p[0]) < vertices && u64::from(p[1]) < vertices && p[0] != p[1])
+}
+
+fn matrix_ok(matrix: *const f32) -> bool {
+    match unsafe { view(matrix, 16) } {
+        Some(m) => m.iter().all(|v| v.is_finite()),
+        None => false,
+    }
+}
+
+fn program_ok(part: &MeshPart, program: &[u8]) -> bool {
+    let mut removed = false;
+    let mut framed = false;
+    for &op in program {
+        match op {
+            OP_RECALC_NORMALS | OP_SHADE_SMOOTH => {}
+            OP_WELD => {
+                if !(part.weld_distance.is_finite() && part.weld_distance >= 0.0) {
+                    return false;
+                }
+                removed = true;
+            }
+            OP_SPLIT_SHARP => {
+                if !part.sharp_angle.is_finite() {
+                    return false;
+                }
+            }
+            // Listed edges name construction-time vertices: none may have been merged away.
+            OP_SPLIT_LISTED => {
+                if removed {
+                    return false;
+                }
+            }
+            OP_DISSOLVE_FLAT => {
+                if !(part.dissolve_angle.is_finite() && part.dissolve_angle >= 0.0) {
+                    return false;
+                }
+                removed = true;
+            }
+            OP_FRAME_UV => framed = true,
+            _ => return false,
+        }
+    }
+    // A frame without a FRAME_UV step (or the reverse) is a caller bug, not a no-op.
+    framed != part.uv_frame.is_null()
+}
+
+/// Check one mesh or group part; on success add its vertex and corner counts.
+fn check_part(part: &MeshPart, totals: &mut (u64, u64)) -> i32 {
+    if part.version != VERSION {
+        return VERSION_MISMATCH;
+    }
+    if part.size != std::mem::size_of::<MeshPart>() as u32
+        || part.flags & !PART_GROUP != 0
+        || part.reserved != 0
+    {
+        return MALFORMED;
+    }
+    if part.flags & PART_GROUP != 0 {
+        let empty = part.vertex_count == 0
+            && part.face_count == 0
+            && part.loose_edge_count == 0
+            && part.split_edge_count == 0
+            && part.program_length == 0
+            && part.uv_frame.is_null();
+        return if empty { OK } else { MALFORMED };
+    }
+    let vertices = part.vertex_count;
+    if vertices > MAX_VERTICES
+        || part.face_count > MAX_CORNERS
+        || part.loose_edge_count > MAX_CORNERS
+        || part.split_edge_count > MAX_CORNERS
+    {
+        return CAPACITY;
+    }
+    if part.program_length > PROGRAM_MAX {
+        return MALFORMED;
+    }
+    let Some(positions) = (unsafe { view(part.positions, vertices * 3) }) else {
+        return MALFORMED;
+    };
+    if !storable(positions) {
+        return MALFORMED;
+    }
+    let corners = if part.face_count == 0 {
+        0
+    } else {
+        let Some(offsets) = (unsafe { view(part.face_offsets, part.face_count + 1) }) else {
+            return MALFORMED;
+        };
+        if offsets[0] != 0 || offsets.windows(2).any(|w| w[1] < w[0]) {
+            return MALFORMED;
+        }
+        u64::from(offsets[offsets.len() - 1])
+    };
+    if corners > MAX_CORNERS {
+        return CAPACITY;
+    }
+    let Some(indices) = (unsafe { view(part.face_indices, corners) }) else {
+        return MALFORMED;
+    };
+    if indices.iter().any(|&i| u64::from(i) >= vertices) {
+        return MALFORMED;
+    }
+    for (data, count) in [
+        (part.loose_edges, part.loose_edge_count),
+        (part.split_edges, part.split_edge_count),
+    ] {
+        match unsafe { view(data, count * 2) } {
+            Some(pairs) if pairs_ok(pairs, vertices) => {}
+            _ => return MALFORMED,
+        }
+    }
+    let Some(program) = (unsafe { view(part.program, u64::from(part.program_length)) }) else {
+        return MALFORMED;
+    };
+    if !program_ok(part, program) {
+        return MALFORMED;
+    }
+    if !part.uv_frame.is_null()
+        && !unsafe { view(part.uv_frame, 9) }.is_some_and(|f| f.iter().all(|v| v.is_finite()))
+    {
+        return MALFORMED;
+    }
+    totals.0 += vertices;
+    totals.1 += corners;
+    if totals.0 > MAX_VERTICES || totals.1 > MAX_CORNERS {
+        return CAPACITY;
+    }
+    OK
+}
+
+fn check(request: &MeshRequest) -> i32 {
+    if request.version != VERSION {
+        return VERSION_MISMATCH;
+    }
+    if request.size != std::mem::size_of::<MeshRequest>() as u32
+        || request.flags & !REQUEST_REQUIRE_VERTICES != 0
+    {
+        return MALFORMED;
+    }
+    if !unsafe { name_ok(request.name) } {
+        return MALFORMED;
+    }
+    let names_ok = match request.mode {
+        // A new object goes into a scene, and optionally a face-less one elsewhere.
+        MODE_CREATE => {
+            let scene_ok = unsafe { name_ok(request.scene) };
+            let collection_ok = request.faceless_collection.is_null()
+                || unsafe { name_ok(request.faceless_collection) };
+            scene_ok && collection_ok
+        }
+        MODE_REPLACE => request.scene.is_null() && request.faceless_collection.is_null(),
+        _ => false,
+    };
+    if !names_ok {
+        return MALFORMED;
+    }
+    if request.part_count == 0 {
+        return MALFORMED;
+    }
+    if request.part_count > MAX_PARTS {
+        return CAPACITY;
+    }
+    if !request.transform.is_null() && !matrix_ok(request.transform) {
+        return MALFORMED;
+    }
+    let Some(parts) = (unsafe { view(request.parts, request.part_count) }) else {
+        return MALFORMED;
+    };
+    let mut totals = (0u64, 0u64);
+    for part in parts {
+        let status = check_part(part, &mut totals);
+        if status != OK {
+            return status;
+        }
+    }
+    // Preorder tree: the root spans everything; a mesh part has no descendants; every
+    // subtree ends inside its parent's; only a non-root part may carry a matrix.
+    if u64::from(parts[0].descendants) + 1 != request.part_count || !parts[0].matrix.is_null() {
+        return MALFORMED;
+    }
+    let mut open: Vec<usize> = Vec::new(); // end (exclusive) of each enclosing group
+    for (i, part) in parts.iter().enumerate() {
+        while open.last().is_some_and(|&end| i >= end) {
+            open.pop();
+        }
+        let end = i + 1 + part.descendants as usize;
+        if open.last().is_some_and(|&outer| end > outer) || end > parts.len() {
+            return MALFORMED;
+        }
+        if part.flags & PART_GROUP == 0 && part.descendants != 0 {
+            return MALFORMED;
+        }
+        if !part.matrix.is_null() && !matrix_ok(part.matrix) {
+            return MALFORMED;
+        }
+        if part.flags & PART_GROUP != 0 {
+            open.push(end);
+        }
+    }
+    OK
+}
+
+/// Check a mesh publication request. `OK` means the host may build it.
+///
+/// # Safety
+/// `request` is null or readable; its non-null buffers are readable for their counts and
+/// its names are readable up to their terminator or `NAME_MAX + 1` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn nh_scene_mesh_check(request: *const MeshRequest) -> i32 {
+    match unsafe { request.as_ref() } {
+        Some(request) => check(request),
+        None => MALFORMED,
+    }
+}
+
+/// A picture's texture coordinate of `p`, solved against its frame (origin, u, v): the
+/// same arithmetic as `pure_core::picture_frame::uv_of`, which the Python display path
+/// called for every loop. None where that returns None (a non-finite input or result).
+pub fn frame_uv(frame: &[f64; 9], p: [f64; 3]) -> Option<[f64; 2]> {
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let origin = [frame[0], frame[1], frame[2]];
+    let u = [frame[3], frame[4], frame[5]];
+    let v = [frame[6], frame[7], frame[8]];
+    if !frame.iter().chain(p.iter()).all(|x| x.is_finite()) {
+        return None;
+    }
+    let d = [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
+    let (uu, vv, uv) = (dot(u, u), dot(v, v), dot(u, v));
+    let det = uu * vv - uv * uv;
+    if !det.is_finite() {
+        return None;
+    }
+    if det.abs() <= 1e-300 {
+        return Some([0.0, 0.0]);
+    }
+    let (du, dv) = (dot(d, u), dot(d, v));
+    let su = (du * vv - dv * uv) / det;
+    let sv = (dv * uu - du * uv) / det;
+    (su.is_finite() && sv.is_finite()).then_some([su, sv])
+}
+
+/// `frame_uv` for the host: `frame` is 9 doubles, `point` 3, `out` receives 2.
+///
+/// # Safety
+/// Each pointer is null or readable (writable for `out`) for its stated count.
+#[no_mangle]
+pub unsafe extern "C" fn nh_scene_frame_uv(
+    frame: *const f64,
+    point: *const f64,
+    out: *mut f64,
+) -> i32 {
+    if frame.is_null() || point.is_null() || out.is_null() {
+        return MALFORMED;
+    }
+    let frame = unsafe { &*(frame as *const [f64; 9]) };
+    let point = unsafe { *(point as *const [f64; 3]) };
+    match frame_uv(frame, point) {
+        Some(uv) => {
+            unsafe { std::ptr::copy_nonoverlapping(uv.as_ptr(), out, 2) };
+            OK
+        }
+        None => FAILED,
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// S2: object lifecycle, placement and display state.
+// ---------------------------------------------------------------------------------------
+
+pub const OWNER_OBJECT: u32 = 1;
+pub const OWNER_MESH: u32 = 2;
+pub const OWNER_COLLECTION: u32 = 3;
+pub const VALUE_BOOL: u32 = 1;
+pub const VALUE_MATRIX: u32 = 2;
+pub const VALUE_IDP_BOOL: u32 = 3;
+pub const VALUE_IDP_INT: u32 = 4;
+pub const VALUE_IDP_DOUBLE: u32 = 5;
+pub const VALUE_IDP_STRING: u32 = 6;
+/// MEASURED: Blender 5.2.2 `MAX_IDPROP_NAME` is 64 bytes including the terminator.
+pub const IDP_NAME_MAX: usize = 63;
+/// A string ID property longer than this is not display state; refuse it.
+pub const IDP_STRING_MAX: usize = 4096;
+pub const BATCH_MAX: u64 = 0x10_0000;
+pub const REMOVE_ORPHAN_MESHES: u32 = 1;
+pub const COLLECTION_APP_DRAWN: u32 = 1;
+
+/// The RNA booleans the display sets, by owner. Anything else is not this service's.
+pub const ALLOWED_BOOLEANS: &[(u32, &str)] = &[
+    (OWNER_OBJECT, "hide_viewport"),
+    (OWNER_OBJECT, "hide_render"),
+    (OWNER_OBJECT, "show_wire"),
+    (OWNER_OBJECT, "show_all_edges"),
+    (OWNER_MESH, "narwhal_boundary_wires"),
+    (OWNER_COLLECTION, "narwhal_app_drawn"),
+];
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Property {
+    pub version: u32,
+    pub size: u32,
+    pub owner: *const c_char,
+    pub property: *const c_char,
+    pub text: *const c_char,
+    pub matrix: *const f32,
+    pub number: f64,
+    pub owner_type: u32,
+    pub kind: u32,
+    pub flag: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ObjectNew {
+    pub version: u32,
+    pub size: u32,
+    pub scene: *const c_char,
+    pub name: *const c_char,
+    pub mesh: *const c_char,
+    pub reserved: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Remove {
+    pub version: u32,
+    pub size: u32,
+    pub objects: *const *const c_char,
+    pub count: u64,
+    pub flags: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Collection {
+    pub version: u32,
+    pub size: u32,
+    pub scene: *const c_char,
+    pub name: *const c_char,
+    pub flags: u32,
+    pub reserved: u32,
+}
+
+/// The UTF-8 text of a terminated string of 1..=max bytes, never read past max + 1.
+unsafe fn bounded_text<'a>(text: *const c_char, max: usize, allow_empty: bool) -> Option<&'a str> {
+    if text.is_null() {
+        return None;
+    }
+    let mut length = 0usize;
+    while length <= max {
+        if unsafe { *text.add(length) } == 0 {
+            break;
+        }
+        length += 1;
+    }
+    if length > max || (length == 0 && !allow_empty) {
+        return None;
+    }
+    unsafe { CStr::from_ptr(text) }.to_str().ok()
+}
+
+fn check_property(p: &Property) -> i32 {
+    if p.version != VERSION {
+        return VERSION_MISMATCH;
+    }
+    if p.size != std::mem::size_of::<Property>() as u32 || p.reserved != 0 {
+        return MALFORMED;
+    }
+    if !unsafe { name_ok(p.owner) } {
+        return MALFORMED;
+    }
+    let boolean = p.flag <= 1;
+    let ok = match p.kind {
+        VALUE_BOOL => {
+            let name = unsafe { bounded_text(p.property, NAME_MAX, false) };
+            boolean
+                && p.text.is_null()
+                && p.matrix.is_null()
+                && p.number == 0.0
+                && name.is_some_and(|n| ALLOWED_BOOLEANS.contains(&(p.owner_type, n)))
+        }
+        VALUE_MATRIX => {
+            let name = unsafe { bounded_text(p.property, NAME_MAX, false) };
+            p.owner_type == OWNER_OBJECT
+                && name == Some("matrix_world")
+                && p.flag == 0
+                && p.text.is_null()
+                && p.number == 0.0
+                && matrix_ok(p.matrix)
+        }
+        VALUE_IDP_BOOL | VALUE_IDP_INT | VALUE_IDP_DOUBLE | VALUE_IDP_STRING => {
+            let key = unsafe { bounded_text(p.property, IDP_NAME_MAX, false) };
+            let owner = p.owner_type == OWNER_OBJECT || p.owner_type == OWNER_MESH;
+            let value = match p.kind {
+                VALUE_IDP_BOOL => boolean && p.number == 0.0 && p.text.is_null(),
+                VALUE_IDP_INT => {
+                    p.flag == 0
+                        && p.text.is_null()
+                        && p.number.fract() == 0.0
+                        && p.number >= f64::from(i32::MIN)
+                        && p.number <= f64::from(i32::MAX)
+                }
+                VALUE_IDP_DOUBLE => p.flag == 0 && p.text.is_null() && p.number.is_finite(),
+                _ => {
+                    p.flag == 0
+                        && p.number == 0.0
+                        && unsafe { bounded_text(p.text, IDP_STRING_MAX, true) }.is_some()
+                }
+            };
+            owner && key.is_some() && p.matrix.is_null() && value
+        }
+        _ => false,
+    };
+    if ok {
+        OK
+    } else {
+        MALFORMED
+    }
+}
+
+/// Check a property batch. `OK` means the host may write every entry, in order.
+///
+/// # Safety
+/// `properties` is null or readable for `count` entries whose strings are terminated (or
+/// readable to their bound) and whose matrices hold 16 floats.
+#[no_mangle]
+pub unsafe extern "C" fn nh_scene_property_check(properties: *const Property, count: u64) -> i32 {
+    if count == 0 || properties.is_null() {
+        return MALFORMED;
+    }
+    if count > BATCH_MAX {
+        return CAPACITY;
+    }
+    let batch = unsafe { std::slice::from_raw_parts(properties, count as usize) };
+    for p in batch {
+        let status = check_property(p);
+        if status != OK {
+            return status;
+        }
+    }
+    OK
+}
+
+/// Check a request for a new object sharing an existing mesh.
+///
+/// # Safety
+/// `request` is null or readable, its names terminated or readable to their bound.
+#[no_mangle]
+pub unsafe extern "C" fn nh_scene_object_new_check(request: *const ObjectNew) -> i32 {
+    let Some(r) = (unsafe { request.as_ref() }) else {
+        return MALFORMED;
+    };
+    if r.version != VERSION {
+        return VERSION_MISMATCH;
+    }
+    let names = unsafe { name_ok(r.scene) && name_ok(r.name) && name_ok(r.mesh) };
+    if r.size != std::mem::size_of::<ObjectNew>() as u32 || r.reserved != 0 || !names {
+        return MALFORMED;
+    }
+    OK
+}
+
+/// Check a batch removal of display objects.
+///
+/// # Safety
+/// `request` is null or readable; `objects` is readable for `count` names.
+#[no_mangle]
+pub unsafe extern "C" fn nh_scene_remove_check(request: *const Remove) -> i32 {
+    let Some(r) = (unsafe { request.as_ref() }) else {
+        return MALFORMED;
+    };
+    if r.version != VERSION {
+        return VERSION_MISMATCH;
+    }
+    if r.size != std::mem::size_of::<Remove>() as u32
+        || r.reserved != 0
+        || r.flags & !REMOVE_ORPHAN_MESHES != 0
+    {
+        return MALFORMED;
+    }
+    if r.count > BATCH_MAX {
+        return CAPACITY;
+    }
+    let Some(names) = (unsafe { view(r.objects, r.count) }) else {
+        return MALFORMED;
+    };
+    if names.iter().all(|&n| unsafe { name_ok(n) }) {
+        OK
+    } else {
+        MALFORMED
+    }
+}
+
+/// Check a request for the app-drawn collection.
+///
+/// # Safety
+/// `request` is null or readable, its names terminated or readable to their bound.
+#[no_mangle]
+pub unsafe extern "C" fn nh_scene_collection_check(request: *const Collection) -> i32 {
+    let Some(r) = (unsafe { request.as_ref() }) else {
+        return MALFORMED;
+    };
+    if r.version != VERSION {
+        return VERSION_MISMATCH;
+    }
+    let names = unsafe { name_ok(r.scene) && name_ok(r.name) };
+    if r.size != std::mem::size_of::<Collection>() as u32
+        || r.reserved != 0
+        || r.flags & !COLLECTION_APP_DRAWN != 0
+        || !names
+    {
+        return MALFORMED;
+    }
+    OK
+}

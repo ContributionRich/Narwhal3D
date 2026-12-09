@@ -65,6 +65,7 @@
       "docs/RUST_TEST_RETIREMENT_18.md",
       "docs/HANDLECURVE_PERSISTENTCLOSE_SHARP_SPEC.md",
       "docs/NATIVE_INPUT_EVENTS.md",
+      "docs/NATIVE_SCENE_PUBLICATION.md",
       "docs/reviews/2026-10-30-agent-v3-integration.md"
     ]
   },
@@ -738,6 +739,8 @@
       "native/host_core/tests/input.rs",
       "native/host_core/src/startup.rs",
       "native/host_core/tests/startup.rs",
+      "native/host_core/src/scene.rs",
+      "native/host_core/tests/scene.rs",
       "native/host_core/host/test_support/WM_api.hh",
       "native/host_core/include/host_core.h",
       "native/host_core/tests/abi.c",
@@ -745,6 +748,7 @@
       "native/host_core/host/wm_narwhal_host_core.cc",
       "native/host_core/host/WM_narwhal_startup.hh",
       "native/host_core/host/wm_narwhal_startup.cc",
+      "native/host_core/host/wm_narwhal_scene.cc",
       "native/host_core/host/README.md",
       "native/host_core/host/tests.rs",
       "native/host_core/host/actual_host.rs",
@@ -1217,6 +1221,7 @@
       "spike/test_ai_nurbs_surface_host.py",
       "native/automation_core/tests/tool_budget.rs",
       "spike/test_async_display_host.py",
+      "spike/test_native_scene_publish.py",
       "native/automation_core/src/main.rs",
       "native/automation_core/src/protocol.rs",
       "native/automation_core/src/transport.rs",

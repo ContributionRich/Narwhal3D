@@ -1780,6 +1780,9 @@ class NarwhalContext:
     @staticmethod
     def _append_bmesh(target, source, matrix=None):
         """Append ``source`` to ``target``, optionally transformed; consume ``source``."""
+        if isinstance(target, bridge.DisplayMeshGroup):
+            target.add(source, matrix)     # the runtime appends it (blocker A5)
+            return
         vertices = {}
         try:
             for vertex in source.verts:
@@ -1812,7 +1815,9 @@ class NarwhalContext:
         definition = definitions.get(key)
         if definition is None:
             raise ValueError(f"missing block definition {key}")
-        result = bmesh.new()
+        native = bridge.native_scene_publish_enabled()
+        result = bridge.DisplayMeshGroup() if native else bmesh.new()
+        produce = bridge.geometry_display_spec if native else bridge.geometry_to_bmesh
         try:
             for object_id in definition.GetObjectIds():
                 fobj = objects.get(str(object_id))
@@ -1824,8 +1829,8 @@ class NarwhalContext:
                         geom.ParentIdefId, definitions, objects, stack + (key,))
                     self._append_bmesh(result, part, self._matrix_from_xform(geom.Xform))
                 else:
-                    self._append_bmesh(result, bridge.geometry_to_bmesh(geom))
-            if not result.verts:
+                    self._append_bmesh(result, produce(geom))
+            if not (result.vertex_count() if native else result.verts):
                 raise ValueError(f"block definition {definition.Name!r} has no drawable geometry")
             return result
         except Exception:
@@ -1857,12 +1862,25 @@ class NarwhalContext:
         mesh = mesh_cache.get(cache_key)
         if mesh is None:
             bm = self._definition_bmesh(definition_key, definitions, definition_objects)
-            ob = bridge.bmesh_to_object(display_name, bm)
+            ob = (bridge.publish_display_spec(display_name, bm, require_vertices=True)
+                  if isinstance(bm, bridge.DisplayMeshGroup) else
+                  bridge.bmesh_to_object(display_name, bm))
             self._apply_layer_material(ob, layer_index, layers)
             mesh_cache[cache_key] = ob.data
+        elif bridge.native_scene_publish_enabled():
+            ob = bridge.new_shared_object(display_name, mesh)
         else:
             ob = bpy.data.objects.new(display_name, mesh)
             bpy.context.scene.collection.objects.link(ob)
+        if bridge.native_scene_publish_enabled():
+            bridge.set_display_properties([
+                (bridge.OWNER_OBJECT, ob.name, "matrix", "matrix_world",
+                 self._matrix_from_xform(ref.Xform)),
+                (bridge.OWNER_OBJECT, ob.name, "idp_string", "narwhal_instance_definition",
+                 definition_key),
+                (bridge.OWNER_OBJECT, ob.name, "idp_int", "narwhal_instance_layer",
+                 int(layer_index))])
+            return ob
         ob.matrix_world = self._matrix_from_xform(ref.Xform)
         ob["narwhal_instance_definition"] = definition_key
         ob["narwhal_instance_layer"] = int(layer_index)
@@ -1905,10 +1923,12 @@ class NarwhalContext:
         loop (rebuild_display reads it ONCE, then passes it in). When None (add_geometry, or
         a direct call), it is read here as before -- other callers are unchanged.
         """
-        import bpy
-
-        bm = (bridge.geometry_to_bmesh(geom) if prepared_display is None else
-              bridge.geometry_to_bmesh(geom, prepared_display=prepared_display))
+        # Opt-in native publication (blocker A5): the same producers RECORD the mesh and
+        # the runtime builds it; `bmesh_to_object` hands a recorded mesh to the runtime.
+        native = bridge.native_scene_publish_enabled()
+        produce = bridge.geometry_display_spec if native else bridge.geometry_to_bmesh
+        bm = (produce(geom) if prepared_display is None else
+              produce(geom, prepared_display=prepared_display))
         frame = bridge.picture_frame(geom)
         if frame is None and fobj is not None:
             frame = self._texture_frame(geom, fobj)
@@ -1920,16 +1940,29 @@ class NarwhalContext:
                 and hasattr(ob.data, "narwhal_boundary_wires")):
             # Patched Blender: this mesh is only the shaded proxy of analytic CAD geometry.
             # Draw split Brep boundaries, never manifold triangulation edges.
-            ob.data.narwhal_boundary_wires = True
+            if native:
+                bridge.set_display_properties([(bridge.OWNER_MESH, ob.data.name, "bool",
+                                                "narwhal_boundary_wires", True)])
+            else:
+                ob.data.narwhal_boundary_wires = True
         elif isinstance(geom, r3.Mesh):
             # A mesh command's edges ARE its geometry; unlike a CAD solid, show all of them.
-            ob.show_all_edges = True
+            if native:
+                bridge.set_display_properties([(bridge.OWNER_OBJECT, ob.name, "bool",
+                                                "show_all_edges", True)])
+            else:
+                ob.show_all_edges = True
         if frame is not None:
             # a Picture shows its IMAGE (UVs come from the frame, see
             # bridge.geometry_to_bmesh), and "Isocurves and edges are turned off on picture
             # objects in all display modes"  -- the object is flagged so the
             # viewport layer can skip its edges, and Blender's own wire is off.
             ob.data.materials.append(_picture_display_material(frame["image"]))
+            if native:
+                bridge.set_display_properties([
+                    (bridge.OWNER_OBJECT, ob.name, "bool", "show_wire", False),
+                    (bridge.OWNER_OBJECT, ob.name, "idp_bool", "narwhal_picture", True)])
+                return ob
             ob.show_wire = False
             ob["narwhal_picture"] = True
             return ob

@@ -907,6 +907,7 @@ BLENDER_SUITES=(
     spike/test_ai_modeling_host.py
     spike/test_ai_nurbs_surface_host.py
     spike/test_async_display_host.py
+    spike/test_native_scene_publish.py
     spike/test_library_geometry.py
     spike/audit_representation.py
     spike/test_boolean.py

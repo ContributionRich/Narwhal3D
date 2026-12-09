@@ -19,6 +19,18 @@ _Static_assert(sizeof(NhStartupProfile) == 32 && offsetof(NhStartupProfile, leng
                offsetof(NhStartupProfile, marker_name) == 24, "startup profile ABI");
 _Static_assert(sizeof(NhStartupReport) == 32 && offsetof(NhStartupReport, reserved) == 24,
                "startup report ABI");
+_Static_assert(sizeof(NhSceneMeshPart) == 144 && offsetof(NhSceneMeshPart, vertex_count) == 72 &&
+               offsetof(NhSceneMeshPart, program_length) == 104 &&
+               offsetof(NhSceneMeshPart, weld_distance) == 120, "scene mesh part ABI");
+_Static_assert(sizeof(NhSceneMeshRequest) == 64 && offsetof(NhSceneMeshRequest, part_count) == 48 &&
+               offsetof(NhSceneMeshRequest, mode) == 56, "scene mesh request ABI");
+_Static_assert(sizeof(NhScenePublishResult) == 24 + 2 * (NH_SCENE_NAME_MAX + 1) &&
+               offsetof(NhScenePublishResult, object_name) == 24, "scene publish result ABI");
+_Static_assert(sizeof(NhSceneProperty) == 64 && offsetof(NhSceneProperty, number) == 40 &&
+               offsetof(NhSceneProperty, owner_type) == 48, "scene property ABI");
+_Static_assert(sizeof(NhSceneObjectNew) == 40 && sizeof(NhSceneRemove) == 32 &&
+               offsetof(NhSceneRemove, count) == 16 && sizeof(NhSceneCollection) == 32,
+               "scene lifecycle ABI");
 static unsigned inputs;
 static uint32_t input(uintptr_t data, NhInputEvent event) {
     assert(data == 23 && event.kind == NH_INPUT_KEY && event.text_len == 3);
@@ -131,4 +143,37 @@ int main(void) {
     report.applied = NH_STARTUP_STEPS_ALL & ~NH_STARTUP_NO_SPLASH;
     assert(nh_startup_commit(&report, 4242, marker, sizeof marker) == NH_STARTUP_INCOMPLETE);
     assert(marker[0] == 0);
+    const double positions[] = {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1};
+    const uint32_t offsets[] = {0, 3, 6, 9, 12};
+    const uint32_t indices[] = {0, 2, 1, 0, 1, 3, 1, 2, 3, 0, 3, 2};
+    uint32_t edges[] = {0, 1, 0, 2, 0, 3, 1, 2, 1, 3, 2, 3};
+    const uint8_t program[] = {NH_SCENE_OP_RECALC_NORMALS, NH_SCENE_OP_SPLIT_LISTED,
+                               NH_SCENE_OP_RECALC_NORMALS, NH_SCENE_OP_SHADE_SMOOTH};
+    NhSceneMeshPart part = {NH_ABI_VERSION, sizeof(NhSceneMeshPart), positions, offsets, indices,
+                            NULL, edges, NULL, NULL, program, 4, 4, 0, 6, 4, 0, 0, 0,
+                            0.0, 0.0, 0.0};
+    NhSceneMeshRequest mesh = {NH_ABI_VERSION, sizeof(NhSceneMeshRequest), "Scene", "Box1", NULL,
+                               &part, NULL, 1, NH_SCENE_MODE_CREATE, 0};
+    assert(nh_scene_mesh_check(&mesh) == NH_OK);
+    edges[1] = 0;
+    assert(nh_scene_mesh_check(&mesh) == NH_MALFORMED);
+    const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    NhSceneProperty props[2] = {
+        {NH_ABI_VERSION, sizeof(NhSceneProperty), "Box1", "show_wire", NULL, NULL, 0.0,
+         NH_SCENE_OWNER_OBJECT, NH_SCENE_VALUE_BOOL, 1, 0},
+        {NH_ABI_VERSION, sizeof(NhSceneProperty), "Box1", "matrix_world", NULL, identity, 0.0,
+         NH_SCENE_OWNER_OBJECT, NH_SCENE_VALUE_MATRIX, 0, 0}};
+    assert(nh_scene_property_check(props, 2) == NH_OK);
+    props[0].property = "location";
+    assert(nh_scene_property_check(props, 2) == NH_MALFORMED);
+    const char *names[] = {"Box1", "Box2"};
+    NhSceneRemove removal = {NH_ABI_VERSION, sizeof(NhSceneRemove), names, 2,
+                             NH_SCENE_REMOVE_ORPHAN_MESHES, 0};
+    assert(nh_scene_remove_check(&removal) == NH_OK);
+    NhSceneCollection collection = {NH_ABI_VERSION, sizeof(NhSceneCollection), "Scene",
+                                    "narwhal_curves", NH_SCENE_COLLECTION_APP_DRAWN, 0};
+    assert(nh_scene_collection_check(&collection) == NH_OK);
+    NhSceneObjectNew shared = {NH_ABI_VERSION, sizeof(NhSceneObjectNew), "Scene", "Box1.001",
+                               "Box1", 0};
+    assert(nh_scene_object_new_check(&shared) == NH_OK);
 }

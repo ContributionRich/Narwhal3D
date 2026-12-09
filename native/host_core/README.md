@@ -262,3 +262,22 @@ units, and then writes the process marker `1:<pid>`. The C++ hook
 (`host/wm_narwhal_startup.cc`, installed by `blender_patches/apply_native_startup.rs`)
 runs once in `WM_init` after the startup file is read and before Python starts. It is
 not opt-in: it is the application's startup state. See `docs/NATIVE_STARTUP.md`.
+
+## Native scene publication (blocker A5, first service)
+
+`nh_scene_mesh_check` (Rust) refuses a malformed mesh request — names for the mode,
+versions, buffers, finite single-precision positions, polygon offsets, index ranges, the
+program of mesh steps, the block-definition part tree, 32-bit mesh limits — before the
+host touches Blender data. `nh_scene_publish_mesh` (C++, `host/wm_narwhal_scene.cc`,
+installed by `blender_patches/apply_host_core.rs` and exported from the executable by
+name) builds the display mesh with the runtime's own BMesh operators, exactly as the
+Python display producers did, and either publishes a new mesh and object (into the scene
+collection, or a face-less one into the app-drawn collection) or rewrites an existing
+object's mesh in place, all or nothing. `nh_scene_frame_uv` is the picture UV solve.
+Behind the same flag, `nh_scene_set_properties`, `nh_scene_object_new`, `nh_scene_remove`
+and `nh_scene_app_collection` (checked by `nh_scene_property_check`,
+`nh_scene_object_new_check`, `nh_scene_remove_check`, `nh_scene_collection_check`) make
+the display's object lifecycle, placement and display-state writes through the runtime's
+property and ID-property layers; a property batch is checked whole before its first write.
+Display data only: never document geometry. Opt-in through
+`NARWHAL3D_NATIVE_SCENE_PUBLISH=1`. See `docs/NATIVE_SCENE_PUBLICATION.md`.

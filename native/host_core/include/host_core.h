@@ -182,6 +182,131 @@ typedef struct {
 int32_t nh_startup_profile(NhStartupProfile *profile);
 int32_t nh_startup_commit(const NhStartupReport *report, uint64_t pid, char *marker,
                           size_t capacity);
+/* Scene publication (blocker A5): DISPLAY data only, never document geometry.
+ * A request is a preorder tree of parts. A mesh part is positions, polygons (face_offsets
+ * of face_count + 1 entries into face_indices), loose edges, the vertex pairs to split at
+ * (split_edges) and a program of NH_SCENE_OP_* steps -- the display producers' mesh
+ * operations, run by the runtime in order. A group part (NH_SCENE_PART_GROUP) has no mesh
+ * data; its `descendants` parts follow it and each child is appended into it through the
+ * child's optional matrix (16 floats, column-major), as a block reference composes its
+ * definition. Names are NUL-terminated UTF-8 of 1..NH_SCENE_NAME_MAX bytes; reserved
+ * fields are zero. The core checks a request (nh_scene_mesh_check) before the host
+ * touches any Blender data. nh_scene_publish_mesh builds the mesh with the runtime's own
+ * mesh operators and either creates a mesh and an object linked to the named scene's
+ * collection -- or, face-less, to `faceless_collection` when given (NH_SCENE_NEEDS_COLLECTION
+ * if it does not exist yet) -- or (NH_SCENE_MODE_REPLACE) writes it into the existing
+ * object `name`'s mesh. `transform` (optional, 16 floats) is applied to the finished mesh.
+ * All or nothing; main thread only (otherwise NH_BUSY); an unknown scene or object is
+ * NH_STALE; with NH_SCENE_REQUEST_REQUIRE_VERTICES an empty group is NH_SCENE_EMPTY.
+ * Nothing is retained. */
+#define NH_SCENE_NAME_MAX 255u
+#define NH_SCENE_MAX_VERTICES 0x10000000u
+#define NH_SCENE_MAX_CORNERS 0x20000000u
+#define NH_SCENE_MAX_PARTS 0x100000u
+#define NH_SCENE_PROGRAM_MAX 16u
+#define NH_SCENE_EMPTY 9
+#define NH_SCENE_NEEDS_COLLECTION 10
+#define NH_SCENE_OP_RECALC_NORMALS 1u
+#define NH_SCENE_OP_SHADE_SMOOTH 2u
+#define NH_SCENE_OP_WELD 3u
+#define NH_SCENE_OP_SPLIT_SHARP 4u
+#define NH_SCENE_OP_SPLIT_LISTED 5u
+#define NH_SCENE_OP_DISSOLVE_FLAT 6u
+#define NH_SCENE_OP_FRAME_UV 7u
+#define NH_SCENE_MODE_CREATE 0u
+#define NH_SCENE_MODE_REPLACE 1u
+#define NH_SCENE_PART_GROUP 1u
+#define NH_SCENE_REQUEST_REQUIRE_VERTICES 1u
+typedef struct {
+    uint32_t version, size;
+    const double *positions;       /* vertex_count x,y,z */
+    const uint32_t *face_offsets;  /* face_count + 1, from 0, non-decreasing */
+    const uint32_t *face_indices;  /* face_offsets[face_count] vertex indices */
+    const uint32_t *loose_edges;   /* loose_edge_count vertex pairs */
+    const uint32_t *split_edges;   /* split_edge_count vertex pairs */
+    const double *uv_frame;        /* origin, u, v: present iff the program has FRAME_UV */
+    const float *matrix;           /* applied when appended to the parent group */
+    const uint8_t *program;        /* program_length NH_SCENE_OP_* steps */
+    uint64_t vertex_count, face_count, loose_edge_count, split_edge_count;
+    uint32_t program_length, flags;
+    uint32_t descendants, reserved;
+    double weld_distance, sharp_angle, dissolve_angle;
+} NhSceneMeshPart;
+typedef struct {
+    uint32_t version, size;
+    const char *scene;               /* CREATE only */
+    const char *name;                /* the new object's name, or the object to replace */
+    const char *faceless_collection; /* CREATE only, optional */
+    const NhSceneMeshPart *parts;
+    const float *transform;          /* optional, column-major */
+    uint64_t part_count;
+    uint32_t mode, flags;
+} NhSceneMeshRequest;
+typedef struct {
+    uint32_t version, size;
+    uint32_t vertices, edges, faces, session_uid;
+    char object_name[NH_SCENE_NAME_MAX + 1];
+    char mesh_name[NH_SCENE_NAME_MAX + 1];
+} NhScenePublishResult;
+int32_t nh_scene_mesh_check(const NhSceneMeshRequest *request);
+int32_t nh_scene_frame_uv(const double *frame, const double *point, double *out);
+int32_t nh_scene_publish_mesh(const NhSceneMeshRequest *request, NhScenePublishResult *result);
+/* S2 object lifecycle, placement and display state, behind the same opt-in. Every write
+ * goes through the runtime's own property layer (RNA set + update, with the running
+ * context) or its ID-property API, exactly as the Python attribute and item assignments
+ * did. A property batch is checked whole -- the request here, every owner and property in
+ * the runtime -- before any write, so a refused batch (NH_STALE for a missing owner,
+ * NH_FAILED for a property the runtime refuses) changes nothing; writes apply in order. */
+#define NH_SCENE_OWNER_OBJECT 1u
+#define NH_SCENE_OWNER_MESH 2u
+#define NH_SCENE_OWNER_COLLECTION 3u
+#define NH_SCENE_VALUE_BOOL 1u        /* an allowed RNA boolean (see scene.rs) */
+#define NH_SCENE_VALUE_MATRIX 2u      /* Object.matrix_world, 16 floats column-major */
+#define NH_SCENE_VALUE_IDP_BOOL 3u    /* id[key] = bool */
+#define NH_SCENE_VALUE_IDP_INT 4u     /* id[key] = int (32-bit) */
+#define NH_SCENE_VALUE_IDP_DOUBLE 5u  /* id[key] = float */
+#define NH_SCENE_VALUE_IDP_STRING 6u  /* id[key] = str */
+#define NH_SCENE_IDP_NAME_MAX 63u
+#define NH_SCENE_BATCH_MAX 0x100000u
+typedef struct {
+    uint32_t version, size;
+    const char *owner;     /* the ID's name */
+    const char *property;  /* RNA identifier, or the ID-property key */
+    const char *text;      /* IDP_STRING value */
+    const float *matrix;   /* VALUE_MATRIX */
+    double number;         /* IDP_INT / IDP_DOUBLE value */
+    uint32_t owner_type, kind;
+    uint32_t flag, reserved; /* flag: the boolean value (0 or 1) */
+} NhSceneProperty;
+typedef struct {
+    uint32_t version, size;
+    const char *scene;               /* the scene whose collection gets the object */
+    const char *name;                /* the new object's name */
+    const char *mesh;                /* the existing mesh it shares */
+    uint64_t reserved;
+} NhSceneObjectNew;
+typedef struct {
+    uint32_t version, size;
+    const char *const *objects;      /* object names */
+    uint64_t count;
+    uint32_t flags, reserved;        /* NH_SCENE_REMOVE_ORPHAN_MESHES */
+} NhSceneRemove;
+#define NH_SCENE_REMOVE_ORPHAN_MESHES 1u
+typedef struct {
+    uint32_t version, size;
+    const char *scene;
+    const char *name;                /* the app-drawn collection */
+    uint32_t flags, reserved;        /* NH_SCENE_COLLECTION_APP_DRAWN */
+} NhSceneCollection;
+#define NH_SCENE_COLLECTION_APP_DRAWN 1u
+int32_t nh_scene_property_check(const NhSceneProperty *properties, uint64_t count);
+int32_t nh_scene_set_properties(const NhSceneProperty *properties, uint64_t count);
+int32_t nh_scene_object_new_check(const NhSceneObjectNew *request);
+int32_t nh_scene_object_new(const NhSceneObjectNew *request, NhScenePublishResult *result);
+int32_t nh_scene_remove_check(const NhSceneRemove *request);
+int32_t nh_scene_remove(const NhSceneRemove *request, uint64_t *removed);
+int32_t nh_scene_collection_check(const NhSceneCollection *request);
+int32_t nh_scene_app_collection(const NhSceneCollection *request);
 #ifdef __cplusplus
 }
 #endif

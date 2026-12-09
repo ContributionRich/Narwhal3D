@@ -49,6 +49,8 @@ HOST_INPUTS = (
     "native/host_core/tests/input.rs",
     "native/host_core/src/startup.rs",
     "native/host_core/tests/startup.rs",
+    "native/host_core/src/scene.rs",
+    "native/host_core/tests/scene.rs",
     "native/host_core/host/test_support/WM_api.hh",
     "native/host_core/include/host_core.h",
     "native/host_core/tests/abi.c",
@@ -56,6 +58,7 @@ HOST_INPUTS = (
     "native/host_core/host/wm_narwhal_host_core.cc",
     "native/host_core/host/WM_narwhal_startup.hh",
     "native/host_core/host/wm_narwhal_startup.cc",
+    "native/host_core/host/wm_narwhal_scene.cc",
     "native/host_core/host/README.md",
     "native/host_core/host/tests.rs",
     "native/host_core/host/test_support/BKE_context.hh",
@@ -177,7 +180,9 @@ def main():
             "windowmanager/intern/wm_window.cc": 'void wm_window_free(bContext *C, wmWindowManager *wm, wmWindow *win)\n{\n}\nvoid wm_window_close(bContext *C, wmWindowManager *wm, wmWindow *win)\n{\n}\n',
             "windowmanager/intern/wm.cc": '#include "WM_api.hh"\nvoid wm_close_and_free(bContext *C, wmWindowManager *wm)\n{\n}\n',
             "windowmanager/intern/wm_files.cc": '#include "WM_api.hh"\nbool WM_file_read(bContext *C,\n                  const char *filepath,\n                  const bool use_scripts_autoexec_check,\n                  ReportList *reports)\n{\n}\nvoid wm_homefile_read_ex(bContext *C,\n                         const wmHomeFileRead_Params *params_homefile,\n                         ReportList *reports,\n                         wmFileReadPost_Params **r_params_file_read_post)\n{\n}\n',
-            "windowmanager/CMakeLists.txt": '  intern/wm_event_system.cc\n  intern/wm_init_exit.cc\nblender_add_lib_nolist(bf_windowmanager "${SRC}" "${INC}" "${INC_SYS}" "${LIB}")\n',
+            "windowmanager/CMakeLists.txt": '  intern/wm_event_system.cc\n  intern/wm_files.cc\n  intern/wm_init_exit.cc\nblender_add_lib_nolist(bf_windowmanager "${SRC}" "${INC}" "${INC_SYS}" "${LIB}")\n',
+            # The scene-publication export (blocker A5) lives beside source/blender.
+            "../creator/symbols_unix.map": '{\nglobal:\n  Py*;\nlocal:\n  *;\n};\n',
         }
         for name, anchors in host_fixtures.items():
             path = self.native_source / name
