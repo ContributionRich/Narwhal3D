@@ -360,7 +360,6 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "spike/test_preview_curve_native.py",
             "spike/test_pure_core_curve_hits_gate.py",
             "spike/test_pure_core_curve_record_hits_gate.py",
-            "spike/test_pure_core_gate.py",
             "spike/test_pure_core_line_samples_gate.py",
             "spike/test_pure_core_nurbs_record_gate.py",
             "spike/test_pure_core_offset_fit_gate.py",

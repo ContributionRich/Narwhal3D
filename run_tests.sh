@@ -831,7 +831,7 @@ PURE_SUITES=(
     spike/test_svgpath.py
     spike/test_native_svgpath.py
     spike/test_native_joinchain.py
-    spike/test_pure_core_gate.py
+    spike/test_interpolate.py
     spike/test_vector_export.py
     spike/test_native_vector_export.py
     spike/test_print_export_units.py

@@ -98,7 +98,8 @@ build, not a committed artifact); Rust-supervised typed C-ABI probes;
 the dedicated pure-core Python suites (an explicit manifest, not a
 ``test_native_*.py`` glob); and a Windows GNU ``cargo check`` when the pinned
 target is installed. A skipped clippy step is a hard gate failure. The gate's
-load-bearing self-test is ``spike/test_pure_core_gate.py``, which proves on a
+load-bearing self-test is ``native/source_tools/tests/pure_gate.rs``
+(``actual_gate_refuses_a_clippy_mutation_on_a_copied_crate``), which proves on a
 temporary copied crate that a clippy ``-D warnings`` mutation fails the gate and
 that a skipped clippy step fails it -- the live tree is never mutated.
 

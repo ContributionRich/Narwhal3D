@@ -280,7 +280,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and reviewed PR #295 (Shell EditThickness, OffsetSrf ThroughPoint),
 // and reviewed PR #296 (Move Normal and Rotate3D SurfaceNormal).
 const REVIEWED_DISPATCH_SHA: &str =
-    "b7164c37fa66e4e11d52a396d35a6ab83f7bc12a6887759f6cfc13c1f0e8d257";
+    "e5bdad0fda24cc62e5dd4d86e7662cf1c0b9d61af595af70b51113c8263bced2";
 const REVIEWED_ADDITIONS: [&str; 30] = [
     r#"run "native document mirror save shadow (stage S2)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" PYTHONNOUSERSITE=1 PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
@@ -391,7 +391,7 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 5] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 6] = [
     (
         r#"run "native document mirror host exit test (Python edits)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" NARWHAL_MIRROR_TEST_SDK="$SNAPSHOT_SDK" PYTHONNOUSERSITE=1 \
@@ -422,6 +422,20 @@ for fault in after_insert compensation; do
         NARWHAL_MIRROR_HOST_FAULT="$fault" \
         "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_document_mirror_host.py
 done
+"#,
+    ),
+    // The retired pure-core gate suite re-ran the "Rust pure-core source gate" (Rust tests in
+    // native/source_tools/tests/pure_gate.rs keep its manifest and clippy-mutation checks);
+    // of the suites it re-ran in this later environment, only test_interpolate.py (measured
+    // sensitive to the run's native products) lacked a later-environment run.
+    (
+        r#"    spike/test_native_joinchain.py
+    spike/test_interpolate.py
+    spike/test_vector_export.py
+"#,
+        r#"    spike/test_native_joinchain.py
+    spike/test_pure_core_gate.py
+    spike/test_vector_export.py
 "#,
     ),
     // The Python local-move suite retired with its fallback; the native-only oracle

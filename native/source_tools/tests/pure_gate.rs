@@ -983,3 +983,196 @@ fn main() {
         .contains("duplicate suite"));
     assert!(events().is_empty());
 }
+
+// Retired spike/test_pure_core_gate.py: its checks, unchanged in substance.
+#[test]
+fn pure_core_manifest_is_exactly_the_reviewed_suite_set() {
+    let expected: std::collections::BTreeSet<&str> = [
+        "spike/portfolio_review/test_metadata.py",
+        "spike/test_aci_colors.py",
+        "spike/test_alias_owned.py",
+        "spike/test_bearing.py",
+        "spike/test_bearing_owned.py",
+        "spike/test_calc.py",
+        "spike/test_calc_owned.py",
+        "spike/test_catenary.py",
+        "spike/test_catenary_owned.py",
+        "spike/test_cmdbar_hits.py",
+        "spike/test_coil_owned.py",
+        "spike/test_coords.py",
+        "spike/test_coords_owned.py",
+        "spike/test_dxf_approx.py",
+        "spike/test_dxf_reader.py",
+        "spike/test_dxf_reader24_boundaries.py",
+        "spike/test_dxf_writer.py",
+        "spike/test_dxf_writer_owned.py",
+        "spike/test_interpolate.py",
+        "spike/test_interpolate_owned_boundary.py",
+        "spike/test_joinchain_owned.py",
+        "spike/test_line_samples.py",
+        "spike/test_macro.py",
+        "spike/test_macro_owned.py",
+        "spike/test_macro_plan.py",
+        "spike/test_macro_plan_owned.py",
+        "spike/test_native_admission_owned.py",
+        "spike/test_native_arclength.py",
+        "spike/test_native_bearing.py",
+        "spike/test_native_blend.py",
+        "spike/test_native_calc.py",
+        "spike/test_native_coil.py",
+        "spike/test_native_coil_preview.py",
+        "spike/test_native_command_search.py",
+        "spike/test_native_coords.py",
+        "spike/test_native_curve_samples.py",
+        "spike/test_native_display_samples.py",
+        "spike/test_native_dxf.py",
+        "spike/test_native_interpolate.py",
+        "spike/test_native_intersect.py",
+        "spike/test_native_joinchain.py",
+        "spike/test_native_macro.py",
+        "spike/test_native_macro_plan.py",
+        "spike/test_native_math_error_format.py",
+        "spike/test_native_nearest.py",
+        "spike/test_native_numparse.py",
+        "spike/test_native_obj.py",
+        "spike/test_native_parser_cache.py",
+        "spike/test_native_pickconstraint.py",
+        "spike/test_native_rebuild_fit.py",
+        "spike/test_native_search02_adapter.py",
+        "spike/test_native_search02_consumers.py",
+        "spike/test_native_search02_contract.py",
+        "spike/test_native_search02_ffi.py",
+        "spike/test_native_stl.py",
+        "spike/test_native_svgpath.py",
+        "spike/test_native_tessellate.py",
+        "spike/test_native_tween.py",
+        "spike/test_native_unit_table.py",
+        "spike/test_native_vector_export.py",
+        "spike/test_nearest25_owned.py",
+        "spike/test_numparse.py",
+        "spike/test_numparse_owned.py",
+        "spike/test_nurbs_data.py",
+        "spike/test_obj_reader.py",
+        "spike/test_obj_writer.py",
+        "spike/test_offset_fit.py",
+        "spike/test_planar_area.py",
+        "spike/test_polycurve_samples.py",
+        "spike/test_polyline_curve_hits.py",
+        "spike/test_polyline_nearest.py",
+        "spike/test_polyline_samples.py",
+        "spike/test_preview24_boundaries.py",
+        "spike/test_preview_curve_native.py",
+        "spike/test_printwidths_contract.py",
+        "spike/test_printwidths_owned.py",
+        "spike/test_pure_core_curve_hits_gate.py",
+        "spike/test_pure_core_curve_record_hits_gate.py",
+        "spike/test_pure_core_line_samples_gate.py",
+        "spike/test_pure_core_nearest_batch_gate.py",
+        "spike/test_pure_core_nurbs_record_gate.py",
+        "spike/test_pure_core_offset_fit_gate.py",
+        "spike/test_pure_core_packaging.py",
+        "spike/test_pure_core_polycurve_samples_gate.py",
+        "spike/test_pure_core_polyline_nearest_gate.py",
+        "spike/test_pure_core_polyline_samples_gate.py",
+        "spike/test_pure_core_surface_offset_gate.py",
+        "spike/test_rebuild_owned.py",
+        "spike/test_rebuild_performance.py",
+        "spike/test_stl_import_boundary.py",
+        "spike/test_stl_writer.py",
+        "spike/test_surface_display_params.py",
+        "spike/test_surface_grid.py",
+        "spike/test_surface_offset.py",
+        "spike/test_svgpath.py",
+        "spike/test_svgpath_owned.py",
+        "spike/test_unit_ops_owned.py",
+        "spike/test_unit_table_owned.py",
+        "spike/test_unitformat_contract.py",
+        "spike/test_unitformat_owned.py",
+        "spike/test_vector_export.py",
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(expected.len(), 101);
+    let metadata = rpc(json!({"op":"pure_gate_metadata"})).unwrap();
+    // The wire form the Python callers decode: a tuple of suite paths.
+    let actual: std::collections::BTreeSet<&str> = metadata["PURE_CORE_PYTESTS"]["$tuple"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().unwrap())
+        .collect();
+    let missing: Vec<_> = expected.difference(&actual).collect();
+    let unexpected: Vec<_> = actual.difference(&expected).collect();
+    assert!(
+        missing.is_empty() && unexpected.is_empty(),
+        "missing suites: {missing:?}; unexpected suites: {unexpected:?}"
+    );
+}
+
+fn copy_without_targets(from: &std::path::Path, to: &std::path::Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name() == "target" {
+            continue;
+        }
+        let (source, dest) = (entry.path(), to.join(entry.file_name()));
+        if source.is_dir() {
+            copy_without_targets(&source, &dest);
+        } else {
+            fs::copy(&source, &dest).unwrap();
+        }
+    }
+}
+
+/// The actual driver, through the compatibility CLI its Python callers use, fails a
+/// copied crate whose one change is clippy::manual_range_contains (a correctness lint,
+/// an error under -D warnings; it compiles, so only the lint step can catch it), names
+/// the failing step, and never touches the live source.
+#[test]
+fn actual_gate_refuses_a_clippy_mutation_on_a_copied_crate() {
+    let root = root();
+    let live = root.join("native/pure_core/src/stl.rs");
+    let before = fs::read(&live).unwrap();
+    let scratch = Scratch::new();
+    let copy = scratch.0.join("native/pure_core");
+    copy_without_targets(&root.join("native/pure_core"), &copy);
+    let stl = copy.join("src/stl.rs");
+    let text = fs::read_to_string(&stl).unwrap();
+    let (original, mutated) = ("if !(-4..9).contains(&e) {", "if e < -4 || e >= 9 {");
+    assert!(
+        text.contains(original),
+        "anchor for the mutation not found in stl.rs"
+    );
+    fs::write(&stl, text.replacen(original, mutated, 1)).unwrap();
+    let python = gate::python(&root, "python3");
+    let output = std::process::Command::new(&python)
+        .arg(root.join("scripts/check_pure_core.py"))
+        .arg("--crate")
+        .arg(&copy)
+        // The copy must build in its own target, as the gate builds the live crate.
+        .env_remove("CARGO_TARGET_DIR")
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !output.status.success(),
+        "gate did NOT fail on the mutated crate:\n{combined}"
+    );
+    // Stricter than the retired suite (which also accepted any "failed"): a crate that
+    // compiles can only be refused at the lint step.
+    assert!(
+        combined.to_lowercase().contains("clippy"),
+        "gate failure does not name the clippy step:\n{combined}"
+    );
+    assert_eq!(
+        fs::read(&live).unwrap(),
+        before,
+        "the live pure_core source was modified by the mutation test"
+    );
+}
