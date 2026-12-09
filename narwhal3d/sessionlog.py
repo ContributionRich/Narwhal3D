@@ -20,10 +20,15 @@ TAIL_LINES = 80
 
 
 def log_dir():
-    """$NARWHAL3D_LOG_DIR, a per-run temp folder under a no-dialog test harness,
-    or ~/.local/share/narwhal3d/logs."""
+    """$NARWHAL3D_LOG_DIR, else $NARWHAL3D_DATA_DIR/logs, else a per-run temp folder under a
+    no-dialog test harness, else ~/.local/share/narwhal3d/logs.
+
+    A process given a private data directory must never rotate the owner's real session log:
+    a test app that did so replaced the log of the owner's running session (report #158)."""
     if os.environ.get("NARWHAL3D_LOG_DIR"):
         return os.environ["NARWHAL3D_LOG_DIR"]
+    if os.environ.get("NARWHAL3D_DATA_DIR"):
+        return os.path.join(os.environ["NARWHAL3D_DATA_DIR"], "logs")
     if os.environ.get("NARWHAL3D_NO_DIALOGS"):
         import tempfile
         return os.path.join(tempfile.gettempdir(), f"narwhal3d_test_logs_{os.getpid()}")

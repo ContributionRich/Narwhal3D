@@ -938,3 +938,34 @@ fn run_scratch_root_owns_and_removes_every_per_run_target() {
     scratch_contract(&source).unwrap();
     assert_eq!(runner(), source, "shared runner bytes changed");
 }
+
+#[test]
+fn every_suite_runs_isolated_from_the_owners_data_and_session_log() {
+    // Report #158: a launched test app rotated the owner's real session log. Every suite must
+    // see a private data directory, session-log directory and disabled save shadow, set before
+    // the first suite runs.
+    let source = runner();
+    let first_run = source.find("\nrun \"").expect("run_tests.sh runs suites");
+    for export in [
+        "export NARWHAL_DOCUMENT_SHADOW=0\n",
+        "export NARWHAL3D_DATA_DIR=\"$RUN_SCRATCH/owner-isolation/data\"\n",
+        "export NARWHAL3D_LOG_DIR=\"$RUN_SCRATCH/owner-isolation/logs\"\n",
+        "export NARWHAL_RUN_TESTS_ISOLATED=1\n",
+    ] {
+        let at = source
+            .find(export)
+            .unwrap_or_else(|| panic!("run_tests.sh lacks {export:?}"));
+        assert!(at < first_run, "{export:?} must precede the first suite");
+    }
+    for unset in [
+        "unset NARWHAL3D_DATA_DIR",
+        "unset NARWHAL3D_LOG_DIR",
+        "-u NARWHAL3D_DATA_DIR",
+        "-u NARWHAL3D_LOG_DIR",
+    ] {
+        assert!(
+            !source.contains(unset),
+            "run_tests.sh must not drop the isolation ({unset})"
+        );
+    }
+}
