@@ -59,6 +59,7 @@
       "docs/RUST_REBUILD_BLEND_OWNERSHIP.md",
       "docs/RUST_UNIT_OWNERSHIP.md",
       "docs/PYTHON_RETIREMENT.md",
+      "docs/NATIVE_STARTUP.md",
       "docs/RUST_TEST_RETIREMENT_17.md",
       "docs/RUST_TEST_RETIREMENT_18.md",
       "docs/HANDLECURVE_PERSISTENTCLOSE_SHARP_SPEC.md",
