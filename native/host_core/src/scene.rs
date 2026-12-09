@@ -42,6 +42,8 @@ pub const OP_FRAME_UV: u8 = 7; // loop UVs solved against uv_frame (a picture)
 
 pub const MODE_CREATE: u32 = 0;
 pub const MODE_REPLACE: u32 = 1;
+/// A mesh datablock only (`bpy.data.meshes.new(name)` + `bm.to_mesh`), no object.
+pub const MODE_MESH: u32 = 2;
 pub const PART_GROUP: u32 = 1;
 pub const REQUEST_REQUIRE_VERTICES: u32 = 1;
 
@@ -293,7 +295,9 @@ fn check(request: &MeshRequest) -> i32 {
                 || unsafe { name_ok(request.faceless_collection) };
             scene_ok && collection_ok
         }
-        MODE_REPLACE => request.scene.is_null() && request.faceless_collection.is_null(),
+        MODE_REPLACE | MODE_MESH => {
+            request.scene.is_null() && request.faceless_collection.is_null()
+        }
         _ => false,
     };
     if !names_ok {
@@ -427,6 +431,12 @@ pub const IDP_NAME_MAX: usize = 63;
 pub const IDP_STRING_MAX: usize = 4096;
 pub const BATCH_MAX: u64 = 0x10_0000;
 pub const REMOVE_ORPHAN_MESHES: u32 = 1;
+/// With `REMOVE_ORPHAN_MESHES`: only mesh data left without users is deleted
+/// (`bpy.data.meshes.remove`), other data kinds stay.
+pub const REMOVE_ORPHANS_MESH_ONLY: u32 = 2;
+/// The names are MESHES, each deleted only while it has no users (rollback of a
+/// publication's own allocations); exclusive with the other flags.
+pub const REMOVE_UNUSED_MESHES: u32 = 4;
 pub const COLLECTION_APP_DRAWN: u32 = 1;
 
 /// The RNA booleans the display sets, by owner. Anything else is not this service's.
@@ -621,7 +631,9 @@ pub unsafe extern "C" fn nh_scene_remove_check(request: *const Remove) -> i32 {
     }
     if r.size != std::mem::size_of::<Remove>() as u32
         || r.reserved != 0
-        || r.flags & !REMOVE_ORPHAN_MESHES != 0
+        || r.flags & !(REMOVE_ORPHAN_MESHES | REMOVE_ORPHANS_MESH_ONLY | REMOVE_UNUSED_MESHES) != 0
+        || (r.flags & REMOVE_ORPHANS_MESH_ONLY != 0 && r.flags & REMOVE_ORPHAN_MESHES == 0)
+        || (r.flags & REMOVE_UNUSED_MESHES != 0 && r.flags != REMOVE_UNUSED_MESHES)
     {
         return MALFORMED;
     }
@@ -659,4 +671,69 @@ pub unsafe extern "C" fn nh_scene_collection_check(request: *const Collection) -
         return MALFORMED;
     }
     OK
+}
+
+// ---------------------------------------------------------------------------------------
+// S3: display materials.
+// ---------------------------------------------------------------------------------------
+
+pub const MATERIAL_LAYER: u32 = 1;
+pub const MATERIAL_PICTURE: u32 = 2;
+/// Output flag: the Picture's image could not be read (the material is untextured).
+pub const MATERIAL_IMAGE_UNREADABLE: u32 = 1;
+/// A material name or image path longer than this is refused. Picture material names
+/// embed the absolute image path, so they are bounded like a path, not an ID name; the
+/// runtime truncates the stored name exactly as `bpy.data.materials.new` does.
+pub const PATH_MAX: usize = 4095;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Material {
+    pub version: u32,
+    pub size: u32,
+    pub mesh: *const c_char,
+    pub material: *const c_char,
+    pub image: *const c_char,
+    pub color: [f64; 4],
+    pub kind: u32,
+    pub reserved: u32,
+}
+
+/// Check a display-material request: a layer colour (finite, 0..=1, no image) or a
+/// Picture image (an absolute path, no colour), appended to a named mesh.
+///
+/// # Safety
+/// `request` is null or readable, its strings terminated or readable to their bound.
+#[no_mangle]
+pub unsafe extern "C" fn nh_scene_material_check(request: *const Material) -> i32 {
+    let Some(r) = (unsafe { request.as_ref() }) else {
+        return MALFORMED;
+    };
+    if r.version != VERSION {
+        return VERSION_MISMATCH;
+    }
+    if r.size != std::mem::size_of::<Material>() as u32 || r.reserved != 0 {
+        return MALFORMED;
+    }
+    let mesh = unsafe { name_ok(r.mesh) };
+    let material = unsafe { bounded_text(r.material, PATH_MAX, false) }.is_some();
+    let value = match r.kind {
+        MATERIAL_LAYER => {
+            r.image.is_null()
+                && r.color
+                    .iter()
+                    .all(|c| c.is_finite() && (0.0..=1.0).contains(c))
+        }
+        MATERIAL_PICTURE => {
+            r.color == [0.0; 4]
+                && unsafe { bounded_text(r.image, PATH_MAX, false) }
+                    .is_some_and(|p| p.starts_with('/') || p.get(1..3) == Some(":\\"))
+        }
+        _ => false,
+    };
+    if mesh && material && value {
+        OK
+    } else {
+        MALFORMED
+    }
 }

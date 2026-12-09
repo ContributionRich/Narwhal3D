@@ -2393,7 +2393,7 @@ def _spec_parts(spec, Part):
 
 
 def _publish(spec, *, name, scene=None, faceless=None, replace=False, transform=None,
-             require_vertices=False):
+             require_vertices=False, mesh_only=False):
     """One `nh_scene_publish_mesh` call: ``(status, result)``."""
     import ctypes as c
 
@@ -2411,7 +2411,7 @@ def _publish(spec, *, name, scene=None, faceless=None, replace=False, transform=
         matrix = np.ascontiguousarray(transform, dtype=np.float32)
         keep.append(matrix)
         request.transform = matrix.ctypes.data
-    request.mode = 1 if replace else 0
+    request.mode = 2 if mesh_only else 1 if replace else 0
     request.flags = 1 if require_vertices else 0
     result = Result()
     result.version, result.size = 1, c.sizeof(Result)
@@ -2424,6 +2424,23 @@ def _refused(name, status):
     return NativeScenePublishRefused(
         f"native display publication of {name!r} refused: "
         f"{_NATIVE_SCENE_STATUS.get(status, f'status {status}')}; nothing was changed")
+
+
+def publish_display_mesh(name: str, spec):
+    """``mesh = bpy.data.meshes.new(name); bm.to_mesh(mesh)`` for a recorded display mesh:
+    the mesh datablock alone, for a caller that builds its own objects (the library
+    thumbnail scene). Raises `NativeScenePublishRefused` naming the status."""
+    import bpy
+
+    status, result = _publish(spec, name=name, mesh_only=True)
+    if status != 0:
+        raise _refused(name, status)
+    mesh = bpy.data.meshes.get(result.mesh_name.decode())
+    if mesh is None or mesh.session_uid != result.session_uid:
+        raise NativeScenePublishRefused(
+            f"native display publication of {name!r}: the runtime reported a mesh "
+            "that is not in the scene")
+    return mesh
 
 
 def publish_display_spec(name: str, spec, *, allocations=None, require_vertices=False):
@@ -2515,7 +2532,8 @@ def _native_lifecycle():
         exe = c.CDLL(None)
         try:
             functions = {name: getattr(exe, f"nh_scene_{name}") for name in
-                         ("set_properties", "object_new", "remove", "app_collection")}
+                         ("set_properties", "object_new", "remove", "app_collection",
+                          "append_material")}
         except AttributeError as exc:
             raise NativeScenePublishUnavailable(
                 f"native scene lifecycle is not in this runtime: {exc}") from None
@@ -2523,8 +2541,18 @@ def _native_lifecycle():
         functions["object_new"].argtypes = [c.POINTER(ObjectNew), c.POINTER(Result)]
         functions["remove"].argtypes = [c.POINTER(Remove), c.POINTER(c.c_uint64)]
         functions["app_collection"].argtypes = [c.POINTER(Collection)]
-        for function in functions.values():
-            function.restype = c.c_int32
+
+        class Material(c.Structure):
+            _fields_ = [("version", c.c_uint32), ("size", c.c_uint32),
+                        ("mesh", c.c_char_p), ("material", c.c_char_p), ("image", c.c_char_p),
+                        ("color", c.c_double * 4), ("kind", c.c_uint32),
+                        ("reserved", c.c_uint32)]
+
+        functions["append_material"].argtypes = [c.POINTER(Material), c.POINTER(c.c_uint32)]
+        functions["Material"] = Material
+        for key, function in functions.items():
+            if key != "Material":
+                function.restype = c.c_int32
         _NATIVE_LIFECYCLE = (functions, Property, ObjectNew, Remove, Collection, Result)
     return _NATIVE_LIFECYCLE
 
@@ -2577,18 +2605,73 @@ def new_shared_object(name, mesh):
     return bpy.data.objects[result.object_name.decode()]
 
 
-def _remove_native(names):
+REMOVE_ORPHANS, REMOVE_ORPHANS_MESH_ONLY, REMOVE_UNUSED_MESHES = 1, 3, 4
+
+
+def _remove_native(names, flags=REMOVE_ORPHANS):
+    """Delete objects by name (``flags``: their orphaned data, or only orphaned meshes),
+    or -- ``REMOVE_UNUSED_MESHES`` -- the named meshes that have no users. Returns the
+    number deleted; a stale name refuses the whole batch before anything is deleted."""
     import ctypes as c
 
     functions, _P, _O, Remove, _C, _R = _native_lifecycle()
     encoded = [n.encode() for n in names]
     array = (c.c_char_p * len(encoded))(*encoded)
-    request = Remove(1, c.sizeof(Remove), c.cast(array, c.c_void_p), len(encoded), 1, 0)
+    request = Remove(1, c.sizeof(Remove), c.cast(array, c.c_void_p), len(encoded), flags, 0)
     removed = c.c_uint64(0)
     status = functions["remove"](c.byref(request), c.byref(removed))
     if status != 0:
         raise _refused(names[0], status)
     return removed.value
+
+
+def set_matrix_world(ob, matrix):
+    """``ob.matrix_world = matrix`` -- natively behind the publication flag."""
+    if native_scene_publish_enabled():
+        set_display_properties([(OWNER_OBJECT, ob.name, "matrix", "matrix_world", matrix)])
+    else:
+        ob.matrix_world = matrix
+
+
+def remove_objects_from_scene(objects):
+    """``objects.remove(ob, do_unlink=True)`` then ``meshes.remove`` of each mesh left
+    without users, one batch natively behind the flag (other data kinds stay)."""
+    import bpy
+
+    obs = [ob for ob in objects if ob is not None]
+    for ob in obs:
+        note_display_changed([ob.name], removed=is_app_drawn(ob))
+    if native_scene_publish_enabled():
+        if obs:
+            _remove_native([ob.name for ob in obs], REMOVE_ORPHANS_MESH_ONLY)
+        return
+    for ob in obs:
+        data = ob.data
+        bpy.data.objects.remove(ob, do_unlink=True)
+        if data is not None and getattr(data, "users", 1) == 0:
+            try:
+                bpy.data.meshes.remove(data)
+            except (ReferenceError, TypeError):
+                pass
+
+
+def append_display_material(mesh, kind, material, *, color=None, image=None):
+    """Append the layer (``kind`` 1, ``color`` rgba) or Picture (2, absolute ``image``)
+    display material named ``material`` to ``mesh``, creating it as the Python display
+    code does when no material has that name. Returns False when the Picture's image
+    could not be read (the material is untextured)."""
+    import ctypes as c
+
+    functions = _native_lifecycle()[0]
+    Material = functions["Material"]
+    request = Material(1, c.sizeof(Material), mesh.name.encode(), material.encode(),
+                       image.encode() if image is not None else None,
+                       (c.c_double * 4)(*(color or (0.0, 0.0, 0.0, 0.0))), kind, 0)
+    flags = c.c_uint32(0)
+    status = functions["append_material"](c.byref(request), c.byref(flags))
+    if status != 0:
+        raise _refused(mesh.name, status)
+    return not flags.value & 1
 
 
 def _app_collection_native(name, app_drawn):

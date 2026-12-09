@@ -313,6 +313,14 @@ fn names_follow_the_mode() {
     assert_eq!(check(&m), MALFORMED);
     m.scene = std::ptr::null();
     assert_eq!(check(&m), OK);
+    // A mesh-only publication names only the mesh, like a replacement.
+    m.mode = MODE_MESH;
+    assert_eq!(check(&m), OK);
+    m.faceless_collection = curves.as_ptr();
+    assert_eq!(check(&m), MALFORMED);
+    m.mode = 3;
+    m.faceless_collection = std::ptr::null();
+    assert_eq!(check(&m), MALFORMED);
     r.name = CString::new("").unwrap();
     assert_eq!(check(&r.raw()), MALFORMED);
     r.name = CString::new(vec![b'a'; NAME_MAX]).unwrap();
@@ -716,8 +724,17 @@ fn object_removal_and_collection_requests_are_checked() {
         reserved: 0,
     };
     assert_eq!(unsafe { nh_scene_remove_check(&remove) }, OK);
-    remove.flags = 2;
-    assert_eq!(unsafe { nh_scene_remove_check(&remove) }, MALFORMED);
+    // Mesh-only orphans qualify ORPHAN_MESHES; unused-mesh rollback stands alone.
+    for (flags, status) in [
+        (REMOVE_ORPHAN_MESHES | REMOVE_ORPHANS_MESH_ONLY, OK),
+        (REMOVE_UNUSED_MESHES, OK),
+        (REMOVE_ORPHANS_MESH_ONLY, MALFORMED),
+        (REMOVE_UNUSED_MESHES | REMOVE_ORPHAN_MESHES, MALFORMED),
+        (8, MALFORMED),
+    ] {
+        remove.flags = flags;
+        assert_eq!(unsafe { nh_scene_remove_check(&remove) }, status, "{flags}");
+    }
     remove.flags = 0;
     let holes = [name.as_ptr(), std::ptr::null()];
     remove.objects = holes.as_ptr();
@@ -737,4 +754,93 @@ fn object_removal_and_collection_requests_are_checked() {
     assert_eq!(unsafe { nh_scene_collection_check(&collection) }, OK);
     collection.flags = 4;
     assert_eq!(unsafe { nh_scene_collection_check(&collection) }, MALFORMED);
+}
+
+#[test]
+fn display_materials_are_a_layer_colour_or_a_picture_image() {
+    let mesh = CString::new("Box").unwrap();
+    let layer = CString::new("narwhal_layer_2").unwrap();
+    let picture = CString::new("narwhal_picture:/tmp/a b.png").unwrap();
+    let path = CString::new("/tmp/a b.png").unwrap();
+    let windows = CString::new("C:\\pictures\\a.png").unwrap();
+    let relative = CString::new("pictures/a.png").unwrap();
+    let long = CString::new("x".repeat(PATH_MAX + 1)).unwrap();
+    let base = Material {
+        version: VERSION,
+        size: std::mem::size_of::<Material>() as u32,
+        mesh: mesh.as_ptr(),
+        material: layer.as_ptr(),
+        image: std::ptr::null(),
+        color: [0.2, 0.4, 1.0, 1.0],
+        kind: MATERIAL_LAYER,
+        reserved: 0,
+    };
+    let check = |m: Material| unsafe { nh_scene_material_check(&m) };
+    assert_eq!(check(base), OK);
+    let pic = Material {
+        material: picture.as_ptr(),
+        image: path.as_ptr(),
+        color: [0.0; 4],
+        kind: MATERIAL_PICTURE,
+        ..base
+    };
+    assert_eq!(check(pic), OK);
+    assert_eq!(
+        check(Material {
+            image: windows.as_ptr(),
+            ..pic
+        }),
+        OK
+    );
+    for bad in [
+        Material {
+            color: [f64::NAN, 0.0, 0.0, 1.0],
+            ..base
+        },
+        Material {
+            color: [1.5, 0.0, 0.0, 1.0],
+            ..base
+        },
+        Material {
+            image: path.as_ptr(),
+            ..base
+        },
+        Material {
+            color: [0.5, 0.0, 0.0, 0.0],
+            ..pic
+        },
+        Material {
+            image: std::ptr::null(),
+            ..pic
+        },
+        Material {
+            image: relative.as_ptr(),
+            ..pic
+        },
+        Material {
+            image: long.as_ptr(),
+            ..pic
+        },
+        Material {
+            material: long.as_ptr(),
+            ..base
+        },
+        Material {
+            mesh: std::ptr::null(),
+            ..base
+        },
+        Material { kind: 3, ..base },
+        Material {
+            reserved: 1,
+            ..base
+        },
+        Material { size: 8, ..base },
+    ] {
+        assert_eq!(check(bad), MALFORMED);
+    }
+    assert_eq!(check(Material { version: 9, ..base }), VERSION_MISMATCH);
+    assert_eq!(
+        unsafe { nh_scene_material_check(std::ptr::null()) },
+        MALFORMED
+    );
 }

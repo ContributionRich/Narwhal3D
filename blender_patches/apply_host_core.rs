@@ -41,7 +41,8 @@ if(UNIX AND NOT APPLE)
     "LINKER:--export-dynamic-symbol=nh_scene_set_properties"
     "LINKER:--export-dynamic-symbol=nh_scene_object_new"
     "LINKER:--export-dynamic-symbol=nh_scene_remove"
-    "LINKER:--export-dynamic-symbol=nh_scene_app_collection")
+    "LINKER:--export-dynamic-symbol=nh_scene_app_collection"
+    "LINKER:--export-dynamic-symbol=nh_scene_append_material")
 endif()
 "#;
 // Native input service: consumed events leave through the existing pie-filter
@@ -698,6 +699,7 @@ mod tests {
             "\"LINKER:--export-dynamic-symbol=nh_scene_object_new\"",
             "\"LINKER:--export-dynamic-symbol=nh_scene_remove\"",
             "\"LINKER:--export-dynamic-symbol=nh_scene_app_collection\"",
+            "\"LINKER:--export-dynamic-symbol=nh_scene_append_material\"",
         ] {
             assert_eq!(cmake.matches(option).count(), 1, "{option}");
         }

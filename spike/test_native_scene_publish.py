@@ -762,4 +762,162 @@ for flag in ("", "1"):
 os.environ.pop(bridge.NATIVE_SCENE_PUBLISH_ENV, None)
 check(states[""] == states["1"] and states["1"][2][2] == [True, True],
       f"S2 app collection: identical {states}")
+
+# --- 9. S3 materials, mesh-only publication, scene removal, interaction matrices. ----
+from narwhal3d.state import app_state  # noqa: E402
+
+
+def material_state(mat):
+    """A display material as the viewport and render see it: nodes, links, values."""
+    if mat is None:
+        return None
+    tree = mat.node_tree
+    nodes = sorted((n.name, n.bl_idname, tuple(n.location),
+                    getattr(getattr(n, "image", None), "name", None)) for n in tree.nodes)
+    links = sorted((k.from_node.name, k.from_socket.identifier, k.to_node.name,
+                    k.to_socket.identifier) for k in tree.links)
+    bsdf = tree.nodes.get("Principled BSDF")
+    values = (tuple(bsdf.inputs["Base Color"].default_value),
+              bsdf.inputs["Alpha"].default_value) if bsdf else None
+    return (mat.name, mat.users, nodes, links, values, tuple(mat.diffuse_color))
+
+
+def slots(mesh):
+    return [m.name if m else None for m in mesh.materials]
+
+
+def both_materials(label, apply, names):
+    """`apply(mesh)` on a fresh twin with the flag off, then (materials of ``names``
+    removed) on another with it on: identical materials, slots and log lines."""
+    seen = {}
+    for flag in ("", "1"):
+        for old in [m for m in bpy.data.materials if any(m.name.startswith(n) for n in names)]:
+            bpy.data.materials.remove(old)
+        os.environ[bridge.NATIVE_SCENE_PUBLISH_ENV] = flag
+        ob = twin(f"s3{flag}_{label}")
+        app_state.history.clear()
+        try:
+            apply(ob)
+            apply(ob)                      # a second time: found by name, appended again
+        finally:
+            os.environ.pop(bridge.NATIVE_SCENE_PUBLISH_ENV, None)
+        seen[flag] = ([material_state(bpy.data.materials.get(n)) for n in names],
+                      slots(ob.data), list(app_state.history),
+                      sorted(m.name for m in bpy.data.materials), len(bpy.data.images))
+    check(seen[""] == seen["1"], f"S3 {label}: identical\n{seen['']}\n{seen['1']}")
+    return seen["1"]
+
+
+layers3 = [{"color": (12, 200, 77)}, {"color": (255, 0, 128)}]
+got = both_materials("layer", lambda ob: ctx._apply_layer_material(ob, 1, layers3),
+                     ["narwhal_layer_1"])
+check(got[0][0] is not None and got[1] == ["narwhal_layer_1"] * 2,
+      f"S3 layer: one material, two slots ({got[1]})")
+got = both_materials("picture", lambda ob: (
+    commands._picture_display_material(image_path, ob.data)
+    if os.environ.get(bridge.NATIVE_SCENE_PUBLISH_ENV) else
+    ob.data.materials.append(commands._picture_display_material(image_path))),
+    [f"narwhal_picture:{os.path.abspath(image_path)}"])
+check(got[0][0] is not None and len(got[0][0][3]) >= 2
+      and any(node[3] for node in got[0][0][2]), f"S3 picture: textured and linked {got[0]}")
+missing = str(Path(image_path).with_name("missing.png"))
+got = both_materials("unreadable", lambda ob: (
+    commands._picture_display_material(missing, ob.data)
+    if os.environ.get(bridge.NATIVE_SCENE_PUBLISH_ENV) else
+    ob.data.materials.append(commands._picture_display_material(missing))),
+    [f"narwhal_picture:{missing}"])
+check(any("cannot be read" in line for line in got[2]), f"S3 unreadable: logged ({got[2]})")
+deep = "/" + "/".join(["d" * 60] * 6) + "/picture.png"     # a name the runtime truncates
+got = both_materials("long_name", lambda ob: (
+    commands._picture_display_material(deep, ob.data)
+    if os.environ.get(bridge.NATIVE_SCENE_PUBLISH_ENV) else
+    ob.data.materials.append(commands._picture_display_material(deep))), ["narwhal_picture:/ddd"])
+check(len(set(got[1])) == 2, f"S3 long name: never found again, two materials ({got[1]})")
+before = (len(bpy.data.materials), counts())
+message = refused(lambda: bridge.append_display_material(
+    SimpleNamespace(name="No such mesh"), 1, "narwhal_layer_9", color=(0, 0, 0, 1)))
+check(message is not None and "unknown" in message
+      and (len(bpy.data.materials), counts()) == before,
+      f"S3: an unknown mesh is refused before a material is made ({message!r})")
+
+# mesh-only publication (the library thumbnail scene)
+before = counts()
+legacy_bm = bridge.geometry_to_bmesh(solids["drilled_box"])
+legacy = bpy.data.meshes.new("Library thumbnail display")
+legacy_bm.to_mesh(legacy)
+legacy_bm.free()
+with bridge.recording_display():
+    spec = bridge.geometry_to_bmesh(solids["drilled_box"])
+native = bridge.publish_display_mesh("Library thumbnail display", spec)
+check(counts() == (before[0], before[1] + 2) and native.name == "Library thumbnail display.001"
+      and native.users == legacy.users == 0, "S3 mesh-only: a mesh and no object")
+a, b = arrays(legacy), arrays(native)
+check(sorted(a) == sorted(b) and all(np.array_equal(a[k], b[k]) for k in a),
+      "S3 mesh-only: identical mesh data")
+
+# scene removal: objects, their unused meshes, and other data kinds left alone
+removal = {}
+for flag in ("", "1"):
+    os.environ[bridge.NATIVE_SCENE_PUBLISH_ENV] = flag
+    keep = twin(f"del{flag}_keep")
+    sharer = bpy.data.objects.new(f"del{flag}_sharer", keep.data)
+    bpy.context.scene.collection.objects.link(sharer)
+    alone = twin(f"del{flag}_alone")
+    lens = bpy.data.cameras.new(f"del{flag}_lens")
+    camera = bpy.data.objects.new(f"del{flag}_camera", lens)
+    bpy.context.scene.collection.objects.link(camera)
+    data = (keep.data.name, alone.data.name, lens.name)
+    commands._remove_display_objects([sharer, alone, camera])
+    removal[flag] = (sharer.name if False else None, f"del{flag}_sharer" in bpy.data.objects,
+                     f"del{flag}_camera" in bpy.data.objects, data[0] in bpy.data.meshes,
+                     data[1] in bpy.data.meshes, data[2] in bpy.data.cameras,
+                     keep.data.users)
+    commands._remove_object_from_scene(keep)
+    removal[flag] += (f"del{flag}_keep" in bpy.data.objects, data[0] in bpy.data.meshes)
+os.environ.pop(bridge.NATIVE_SCENE_PUBLISH_ENV, None)
+check(removal[""] == removal["1"] == (None, False, False, True, False, True, 1, False, False),
+      f"S3 scene removal: identical {removal}")
+
+# rollback of a publication's own allocations: objects only, then OUR unused meshes
+rolled = {}
+for flag in ("", "1"):
+    os.environ[bridge.NATIVE_SCENE_PUBLISH_ENV] = flag
+    ours = twin(f"rb{flag}_ours")
+    foreign = twin(f"rb{flag}_foreign")
+    allocated, reassigned = ours.data, foreign.data
+    ours.data = reassigned                 # a callback swapped in an unrelated mesh
+    spare = bpy.data.meshes.new(f"rb{flag}_spare")
+    used = twin(f"rb{flag}_used").data
+    gone = bpy.data.meshes.new(f"rb{flag}_gone")
+    bpy.data.meshes.remove(gone)           # deleted by someone else: skipped
+    names = (allocated.name, reassigned.name, spare.name, used.name)
+    ctx._remove_publication_allocations(
+        {"objects": [ours, foreign], "meshes": [allocated, spare, used, gone]})
+    rolled[flag] = tuple(n in bpy.data.meshes for n in names) + (
+        f"rb{flag}_ours" in bpy.data.objects, f"rb{flag}_foreign" in bpy.data.objects)
+os.environ.pop(bridge.NATIVE_SCENE_PUBLISH_ENV, None)
+check(rolled[""] == rolled["1"] == (False, True, False, True, False, False),
+      f"S3 rollback: identical {rolled}")
+
+# interaction matrices
+moved = {}
+for flag in ("", "1"):
+    os.environ[bridge.NATIVE_SCENE_PUBLISH_ENV] = flag
+    ob = twin(f"mx{flag}")
+    bridge.set_matrix_world(ob, matrix @ ob.matrix_world)
+    bridge.set_matrix_world(ob, Matrix.Translation((0.1, 0.2, 0.3)) @ ob.matrix_world)
+    moved[flag] = [tuple(r) for r in ob.matrix_world]
+os.environ.pop(bridge.NATIVE_SCENE_PUBLISH_ENV, None)
+check(moved[""] == moved["1"], f"S3 interaction matrices: identical {moved}")
+
+# a whole rebuild: every object removed, cameras and lights keep their data
+os.environ[bridge.NATIVE_SCENE_PUBLISH_ENV] = "1"
+try:
+    datas = (len(bpy.data.cameras), len(bpy.data.lights))
+    ctx.rebuild_display()
+finally:
+    os.environ.pop(bridge.NATIVE_SCENE_PUBLISH_ENV, None)
+check(len(bpy.data.objects) == 0 and (len(bpy.data.cameras), len(bpy.data.lights)) == datas
+      and not [m for m in bpy.data.meshes if m.users == 0 and m.name.startswith("s2")],
+      f"S3 rebuild: no object left, other data kept ({datas})")
 finish()

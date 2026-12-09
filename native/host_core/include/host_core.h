@@ -215,6 +215,7 @@ int32_t nh_startup_commit(const NhStartupReport *report, uint64_t pid, char *mar
 #define NH_SCENE_OP_FRAME_UV 7u
 #define NH_SCENE_MODE_CREATE 0u
 #define NH_SCENE_MODE_REPLACE 1u
+#define NH_SCENE_MODE_MESH 2u /* a mesh datablock only (meshes.new + to_mesh), no object */
 #define NH_SCENE_PART_GROUP 1u
 #define NH_SCENE_REQUEST_REQUIRE_VERTICES 1u
 typedef struct {
@@ -292,6 +293,8 @@ typedef struct {
     uint32_t flags, reserved;        /* NH_SCENE_REMOVE_ORPHAN_MESHES */
 } NhSceneRemove;
 #define NH_SCENE_REMOVE_ORPHAN_MESHES 1u
+#define NH_SCENE_REMOVE_ORPHANS_MESH_ONLY 2u /* with ORPHAN_MESHES: other data kinds stay */
+#define NH_SCENE_REMOVE_UNUSED_MESHES 4u    /* alone: the names are meshes, deleted if unused */
 typedef struct {
     uint32_t version, size;
     const char *scene;
@@ -307,6 +310,27 @@ int32_t nh_scene_remove_check(const NhSceneRemove *request);
 int32_t nh_scene_remove(const NhSceneRemove *request, uint64_t *removed);
 int32_t nh_scene_collection_check(const NhSceneCollection *request);
 int32_t nh_scene_app_collection(const NhSceneCollection *request);
+
+/* S3: display materials. `nh_scene_append_material` makes the material the display code
+ * made through the runtime's own RNA functions (`bpy.data.materials.get/new`, node
+ * lookups, `nodes.new`, `images.load`, `links.new`, socket values) and appends it to the
+ * mesh (`mesh.materials.append`). LAYER: `narwhal_layer_<i>` with its Base Color set on
+ * creation. PICTURE: an Image Texture on Base Color and Alpha; an unreadable image leaves
+ * the material untextured and sets NH_SCENE_MATERIAL_IMAGE_UNREADABLE in *flags. */
+#define NH_SCENE_MATERIAL_LAYER 1u
+#define NH_SCENE_MATERIAL_PICTURE 2u
+#define NH_SCENE_MATERIAL_IMAGE_UNREADABLE 1u
+#define NH_SCENE_PATH_MAX 4095u
+typedef struct {
+    uint32_t version, size;
+    const char *mesh;     /* the mesh whose material slots grow */
+    const char *material; /* looked up by this full name first */
+    const char *image;    /* PICTURE: absolute image path; LAYER: NULL */
+    double color[4];      /* LAYER: Base Color (0..1) on creation; PICTURE: zero */
+    uint32_t kind, reserved;
+} NhSceneMaterial;
+int32_t nh_scene_material_check(const NhSceneMaterial *request);
+int32_t nh_scene_append_material(const NhSceneMaterial *request, uint32_t *flags);
 #ifdef __cplusplus
 }
 #endif

@@ -1289,16 +1289,23 @@ def _assign_picture_material(model, obj_id, geom):
         return None
 
 
-def _picture_display_material(image_path):
+def _picture_display_material(image_path, mesh=None):
     """The Blender material that SHOWS a picture: an Image Texture node on the base colour,
     read through the mesh's UV map. One per image file. A missing file still gets a
-    material (untextured) rather than failing the object."""
+    material (untextured) rather than failing the object. Given ``mesh`` behind the native
+    publication flag, the runtime makes it and appends it to ``mesh`` (returns None)."""
     import os
 
     import bpy
 
+    from .state import app_state  # MEASURED: was unbound, so an unreadable image crashed
+
     path = os.path.abspath(image_path)
     name = f"narwhal_picture:{path}"
+    if mesh is not None and bridge.native_scene_publish_enabled():
+        if not bridge.append_display_material(mesh, 2, name, image=path):
+            app_state.log(f"Picture: the image file {path} cannot be read; shown untextured")
+        return None
     mat = bpy.data.materials.get(name)
     if mat is not None:
         return mat
@@ -1700,6 +1707,20 @@ class NarwhalContext:
             except ReferenceError:
                 pass  # An external document replacement already deleted it.
         bridge.note_display_changed([o.name for o in objects if bridge.is_app_drawn(o)], removed=True)
+        if bridge.native_scene_publish_enabled():
+            # objects alone (never their data, see below), then our own unused meshes
+            if objects:
+                bridge._remove_native([o.name for o in objects], 0)
+            meshes = []
+            for mesh in allocations["meshes"]:
+                try:
+                    if mesh.as_pointer():
+                        meshes.append(mesh.name)
+                except ReferenceError:
+                    pass
+            if meshes:
+                bridge._remove_native(meshes, bridge.REMOVE_UNUSED_MESHES)
+            return
         if objects:
             # Do not use remove_display_objects: a callback may have assigned an
             # unrelated mesh to our object, and that helper also deletes its data.
@@ -1902,6 +1923,10 @@ class NarwhalContext:
 
         if 0 <= layer_index < len(layers):
             r, g, b = (c / 255.0 for c in layers[layer_index]["color"][:3])
+            if bridge.native_scene_publish_enabled():
+                bridge.append_display_material(ob.data, 1, f"narwhal_layer_{layer_index}",
+                                               color=(r, g, b, 1.0))
+                return
             mat = bpy.data.materials.get(f"narwhal_layer_{layer_index}")
             if mat is None:
                 mat = bpy.data.materials.new(f"narwhal_layer_{layer_index}")
@@ -2017,7 +2042,10 @@ class NarwhalContext:
             # bridge.geometry_to_bmesh), and "Isocurves and edges are turned off on picture
             # objects in all display modes"  -- the object is flagged so the
             # viewport layer can skip its edges, and Blender's own wire is off.
-            ob.data.materials.append(_picture_display_material(frame["image"]))
+            if native:
+                _picture_display_material(frame["image"], ob.data)
+            else:
+                ob.data.materials.append(_picture_display_material(frame["image"]))
             if native:
                 bridge.set_display_properties([
                     (bridge.OWNER_OBJECT, ob.name, "bool", "show_wire", False),
@@ -2092,15 +2120,7 @@ class NarwhalContext:
         import bpy
         import re
 
-        for ob in list(bpy.data.objects):
-            data = ob.data
-            bridge.note_display_changed([ob.name], removed=bridge.is_app_drawn(ob))
-            bpy.data.objects.remove(ob, do_unlink=True)
-            if data is not None and getattr(data, "users", 1) == 0:
-                try:
-                    bpy.data.meshes.remove(data)
-                except (ReferenceError, TypeError):
-                    pass
+        bridge.remove_objects_from_scene(list(bpy.data.objects))
 
         self.counters = {}
         # read the layer table ONCE for the whole file, not once per object.
@@ -9316,7 +9336,7 @@ def _apply_transform_to_selection(ctx: NarwhalContext, xform: r3.Transform,
         if refused:
             continue
         if obj_mm is not None and hasattr(ob, "matrix_world"):
-            ob.matrix_world = obj_mm @ ob.matrix_world
+            bridge.set_matrix_world(ob, obj_mm @ ob.matrix_world)
             bridge.note_display_changed(ob.name)
         moved.append(ob.name)
     return moved
@@ -9838,7 +9858,7 @@ class _NativeTransformCmd(_NativeEffectCommand):
         for name in names:
             ob = ctx.object_by_name(name)
             if ob is not None and ctx.model.object_id_by_name(name) in moved:
-                ob.matrix_world = mm @ ob.matrix_world
+                bridge.set_matrix_world(ob, mm @ ob.matrix_world)
                 bridge.note_display_changed(ob.name)
 
     def _native_committed(self):
@@ -10280,7 +10300,7 @@ class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
         for name in names:
             ob = ctx.object_by_name(name)
             if ob is not None and ctx.model.object_id_by_name(name) in moved:
-                ob.matrix_world = mm @ ob.matrix_world
+                bridge.set_matrix_world(ob, mm @ ob.matrix_world)
                 bridge.note_display_changed(ob.name)
 
     def _native_step(self, ctx, reply):
@@ -11571,13 +11591,7 @@ class ArrayPolarCmd(Command):
 
 def _remove_object_from_scene(ob):
     """Remove a Blender object and its mesh data (if now unused)."""
-    import bpy
-
-    me = ob.data
-    bridge.note_display_changed([ob.name], removed=bridge.is_app_drawn(ob))
-    bpy.data.objects.remove(ob, do_unlink=True)   # unlinks from every collection
-    if me is not None and me.users == 0:
-        bpy.data.meshes.remove(me)
+    bridge.remove_objects_from_scene([ob])  # from every collection, then an unused mesh
 
 
 def _world_geom(ctx: NarwhalContext, name: str):
@@ -19958,14 +19972,7 @@ class PasteCmd(Command):
 
 def _remove_display_objects(objects):
     """Remove Delete's display objects (and meshes no longer used) from every collection."""
-    import bpy
-
-    for ob in objects:
-        data = ob.data
-        bridge.note_display_changed([ob.name], removed=bridge.is_app_drawn(ob))
-        bpy.data.objects.remove(ob, do_unlink=True)   # from every collection
-        if data and data.users == 0:
-            bpy.data.meshes.remove(data)
+    bridge.remove_objects_from_scene(objects)  # from every collection, then unused meshes
 
 
 class DeleteCmd(_NativeEffectCommand, Command):
