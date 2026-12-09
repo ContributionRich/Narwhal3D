@@ -57,6 +57,12 @@ class Ctx:
     def selected_objects(self):
         return []
 
+    def geom_by_name(self, name):
+        for obj in self.model.file.Objects:
+            if (obj.Attributes.Name or "").lower() == (name or "").lower():
+                return obj.Geometry
+        return None
+
 
 def run(lines, plane=cplane.WORLD_TOP):
     ctx = Ctx(plane)
@@ -108,9 +114,58 @@ check(done and vertical is not None
       and vertical.PointAtEnd.DistanceTo(commands.r3.Point3d(2, -10, 0)) < 1e-8,
       "Vertical follows the active Front CPlane normal")
 
-ctx, command, message, done = run(["AroundCurve"])
-check(not done and not ctx.made and "not implemented yet" in message,
-      "AroundCurve refuses explicitly instead of drawing the wrong geometry")
+# OURS (#41): Helix AroundCurve winds a rotation-minimizing cubic NURBS coil
+# around a selected spine curve, honoring Turns, Pitch, Diameter/Radius, and ReverseTwist.
+ctx = Ctx(cplane.WORLD_TOP)
+spine_arc = commands.r3.Arc(
+    commands.r3.Circle(commands.r3.Point3d(0, 0, 0), 10.0), math.pi
+).ToNurbsCurve()
+ctx.model.add_object(spine_arc, "SpineArc", 0)
+command = commands.HelixCmd()
+command.begin(ctx)
+message, done = command.feed("AroundCurve", ctx)
+check(not done and "select a spine curve" in (message or "")
+      and command.prompt.startswith("Select curve"),
+      "Helix AroundCurve switches to Select curve prompt")
+message, done = command.feed("MissingCurve", ctx)
+check(not done and "no curve named" in (message or ""),
+      "Helix AroundCurve refuses missing curve name explicitly")
+for line in ("Turns=4", "SpineArc", "1.5", ""):
+    message, done = command.feed(line, ctx)
+around_curve = ctx.made[0][1] if ctx.made else None
+check(done and around_curve is not None
+      and around_curve.Degree == 3 and not around_curve.IsPolyline()
+      and "4 turns" in (message or "") and "NURBS deviation" in (message or ""),
+      "Helix AroundCurve builds a smooth cubic NURBS around a curved spine")
+if around_curve is not None:
+    dom = around_curve.Domain
+    max_rad_err = 0.0
+    for i in range(65):
+        pt = around_curve.PointAt(dom.T0 + (dom.T1 - dom.T0) * i / 64.0)
+        rho = math.hypot(pt.X, pt.Y)
+        max_rad_err = max(max_rad_err, abs(math.hypot(rho - 10.0, pt.Z) - 1.5))
+    check(max_rad_err < 0.02,
+          f"Helix AroundCurve maintains constant radius 1.5 around circular spine (err={max_rad_err:.4g})")
+
+# Pitch precedence & ReverseTwist on AroundCurve
+ctx_p = Ctx(cplane.WORLD_TOP)
+line_spine = commands.r3.LineCurve(
+    commands.r3.Point3d(0, 0, 0), commands.r3.Point3d(0, 0, 10)
+)
+ctx_p.model.add_object(line_spine, "SpineLine", 0)
+cmd_p = commands.HelixCmd()
+cmd_p.begin(ctx_p)
+for line in ("AroundCurve", "Pitch=2", "ReverseTwist", "SpineLine", "2"):
+    msg_p, done_p = cmd_p.feed(line, ctx_p)
+# Malformed radial pick after locking a radius must refuse explicitly, not silently swallow.
+bad_msg, bad_done = cmd_p.feed("1,notanumber", ctx_p)
+check(not bad_done and bad_msg and bad_msg.startswith("Helix:"),
+      f"Helix AroundCurve refuses malformed radial pick after locked radius ({bad_msg!r})")
+msg_p, done_p = cmd_p.feed("", ctx_p)
+rev_around = ctx_p.made[0][1] if ctx_p.made else None
+check(done_p and rev_around is not None and "5 turns" in (msg_p or "")
+      and rev_around.Points[1].Y < 0.0,
+      "Helix AroundCurve honors Pitch precedence and ReverseTwist")
 check("helix" in commands.COMMANDS and isinstance(commands.COMMANDS["helix"], commands.HelixCmd),
       "Helix is registered as a runnable command")
 
@@ -172,6 +227,12 @@ class UndoCtx(commands.NarwhalContext):
 
     def selected_objects(self):
         return []
+
+    def geom_by_name(self, name):
+        for obj in self.model.file.Objects:
+            if (obj.Attributes.Name or "").lower() == (name or "").lower():
+                return obj.Geometry
+        return None
 
 
 undo_ctx = UndoCtx()

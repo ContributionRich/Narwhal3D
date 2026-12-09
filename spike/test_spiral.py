@@ -56,6 +56,12 @@ class Ctx:
     def selected_objects(self):
         return []
 
+    def geom_by_name(self, name):
+        for obj in self.model.file.Objects:
+            if (obj.Attributes.Name or "").lower() == (name or "").lower():
+                return obj.Geometry
+        return None
+
 
 # MEASURED (research_preview_14 P55): a typed FIRST radius stays locked until Enter (or a
 # pick), so each typed first radius below is followed by "".
@@ -118,9 +124,58 @@ check(done and vertical is not None
       and vertical.PointAtEnd.DistanceTo(commands.r3.Point3d(4, 3, 0)) < 1e-8,
       "Vertical follows the active Right CPlane normal")
 
-ctx, command, message, done = run(["AroundCurve"])
-check(not done and not ctx.made and "not implemented yet" in message,
-      "AroundCurve refuses explicitly")
+# OURS (#41): Spiral AroundCurve winds a variable-radius rotation-minimizing
+# cubic NURBS coil around a selected spine curve, honoring Turns, Pitch, and ReverseTwist.
+import math
+ctx = Ctx(cplane.WORLD_TOP)
+spine_arc = commands.r3.Arc(
+    commands.r3.Circle(commands.r3.Point3d(0, 0, 0), 10.0), math.pi
+).ToNurbsCurve()
+ctx.model.add_object(spine_arc, "SpineArc", 0)
+command = commands.SpiralCmd()
+command.begin(ctx)
+message, done = command.feed("AroundCurve", ctx)
+check(not done and "select a spine curve" in (message or "")
+      and command.prompt.startswith("Select curve"),
+      "Spiral AroundCurve switches to Select curve prompt")
+msg_flat, done_flat = command.feed("Flat", ctx)
+check(not done_flat and "cannot be combined with AroundCurve" in (msg_flat or ""),
+      "Spiral refuses Flat combined with AroundCurve")
+for line in ("Turns=4", "SpineArc", "1", "", "3"):
+    message, done = command.feed(line, ctx)
+around_spiral = ctx.made[0][1] if ctx.made else None
+check(done and around_spiral is not None
+      and around_spiral.Degree == 3 and not around_spiral.IsPolyline()
+      and "4 turns" in (message or "") and "radii 1->3" in (message or ""),
+      "Spiral AroundCurve builds a smooth variable-radius cubic NURBS around a curve")
+if around_spiral is not None:
+    p_start = around_spiral.PointAtStart
+    p_end = around_spiral.PointAtEnd
+    r_start = math.hypot(math.hypot(p_start.X, p_start.Y) - 10.0, p_start.Z)
+    r_end = math.hypot(math.hypot(p_end.X, p_end.Y) - 10.0, p_end.Z)
+    check(abs(r_start - 1.0) < 1e-4 and abs(r_end - 3.0) < 1e-4,
+          f"Spiral AroundCurve interpolates radius 1->3 along spine ({r_start:.4f}->{r_end:.4f})")
+
+# Pitch precedence & ReverseTwist on Spiral AroundCurve
+ctx_p = Ctx(cplane.WORLD_TOP)
+line_spine = commands.r3.LineCurve(
+    commands.r3.Point3d(0, 0, 0), commands.r3.Point3d(0, 0, 10)
+)
+ctx_p.model.add_object(line_spine, "SpineLine", 0)
+cmd_p = commands.SpiralCmd()
+cmd_p.begin(ctx_p)
+for line in ("AroundCurve", "Pitch=2", "ReverseTwist", "SpineLine", "1"):
+    msg_p, done_p = cmd_p.feed(line, ctx_p)
+# Malformed radial pick after locking a radius must refuse explicitly, not silently swallow.
+bad_msg, bad_done = cmd_p.feed("1,notanumber", ctx_p)
+check(not bad_done and bad_msg and bad_msg.startswith("Spiral:"),
+      f"Spiral AroundCurve refuses malformed radial pick after locked radius ({bad_msg!r})")
+for line in ("", "2"):
+    msg_p, done_p = cmd_p.feed(line, ctx_p)
+rev_spiral = ctx_p.made[0][1] if ctx_p.made else None
+check(done_p and rev_spiral is not None and "5 turns" in (msg_p or "")
+      and rev_spiral.Points[1].Y < 0.0,
+      "Spiral AroundCurve honors Pitch precedence and ReverseTwist")
 check("spiral" in commands.COMMANDS
       and isinstance(commands.COMMANDS["spiral"], commands.SpiralCmd),
       "Spiral is registered as a runnable command")

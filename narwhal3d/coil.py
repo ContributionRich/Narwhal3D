@@ -55,3 +55,22 @@ def make_curve(start, end, radial, radius0, radius1, turns,
     planned = plan(start, end, radial, radius0, radius1, turns,
                    reverse, tolerance, flat, force_native=force_native)
     return curve_from_plan(planned), planned[3]
+
+
+def plan_around_curve(spine_order, spine_knots, spine_cvs, spine_rational, radial,
+                      radius0, radius1, turns_or_pitch, use_pitch=False,
+                      reverse=False, tolerance=0.01):
+    """Return (poles, knots, spans, deviation, spine_length, turns) from Rust."""
+    from . import native_coil
+    return native_coil.plan_around_curve(
+        spine_order, spine_knots, spine_cvs, spine_rational, radial,
+        radius0, radius1, turns_or_pitch, use_pitch, reverse, tolerance)
+
+
+def make_curve_around_curve(spine_order, spine_knots, spine_cvs, spine_rational, radial,
+                            radius0, radius1, turns_or_pitch, use_pitch=False,
+                            reverse=False, tolerance=0.01):
+    planned = plan_around_curve(
+        spine_order, spine_knots, spine_cvs, spine_rational, radial,
+        radius0, radius1, turns_or_pitch, use_pitch, reverse, tolerance)
+    return curve_from_plan(planned[:4]), planned[3], planned[4], planned[5]

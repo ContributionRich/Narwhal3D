@@ -595,6 +595,7 @@
       "spike/test_catenary.py",
       "spike/test_catenary_modes.py",
       "spike/test_clear_undo.py",
+      "spike/test_coil_around_curve.py",
       "spike/test_coil_preview.py",
       "spike/test_command_history.py",
       "spike/test_conic.py",

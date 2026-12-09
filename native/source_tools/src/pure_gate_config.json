@@ -62,6 +62,7 @@
       "spike/test_native_search02_ffi.py",
       "spike/test_native_search02_consumers.py",
       "spike/test_native_coil.py",
+      "spike/test_coil_around_curve.py",
       "spike/test_coil_owned.py",
       "spike/test_catenary.py",
       "spike/test_catenary_owned.py",
