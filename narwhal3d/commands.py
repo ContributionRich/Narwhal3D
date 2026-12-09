@@ -4447,12 +4447,6 @@ def _resolve_curve_point_and_tangent(curve_name, pick, ctx):
         cp = nearest.closest_point_on_curve(geom, tuple(pick))
         tan = geom.TangentAt(cp.t)
         return cp.point, (float(tan.X), float(tan.Y), float(tan.Z))
-    if hasattr(geom, "closest_point_and_tangent"):
-        pt, tan = geom.closest_point_and_tangent(tuple(pick))
-        return (
-            (float(pt[0]), float(pt[1]), float(pt[2])),
-            (float(tan[0]), float(tan[1]), float(tan[2])),
-        )
     raise ValueError(f"{curve_name!r} is not a curve")
 
 
