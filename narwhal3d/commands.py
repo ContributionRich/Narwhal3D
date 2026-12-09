@@ -16762,15 +16762,18 @@ class BlendCrvCmd(Command):
 
     Options built: `Continuity1` / `Continuity2` (Position, Tangency, Curvature, G3, G4 --
     the command UI's names for the per-end setting), `Flip1` / `Flip2`, `Trim`, `Join`,
-    `BlendStart=CurveEnd`. Declared, not implemented: `BlendStart=PickPoint`, `Edges`,
-    `Point`, `SubCrv`, `ShowCurvature`. The INTERACTIVE handle adjustment the reference CAD application offers in
-    its preview is not implemented; `blend.py` documents the
-    handle length it uses.
+    `BlendStart` (`CurveEnd` or `PickPoint`), `Point` (blend a curve to a picked 3D point).
+    Declared, not implemented: `Edges`, `SubCrv`, `ShowCurvature`. The INTERACTIVE handle
+    adjustment the reference CAD application offers in its preview is not implemented;
+    `blend.py` documents the handle length it uses.
 
     The result is ONE NURBS curve of the lowest degree carrying the continuity
-    (`blend.blend_curves`): Position 1, Tangency 3, Curvature 5, G3 7, G4 9 (mixed ends add).
-    With `BlendStart=CurveEnd` the blend starts exactly at the picked ends, so `Trim` has
-    nothing to remove (it matters for PickPoint, not built); `Join` makes one curve.
+    (`blend.blend_curves` / `blend.blend_curves_at` / `blend.blend_curve_to_point`):
+    Position 1, Tangency 3, Curvature 5, G3 7, G4 9 (mixed ends add; `Point` mode uses
+    k1 = 0, so degree is k0 + 1). With `BlendStart=PickPoint` and `Trim=Yes`, the input
+    curves are trimmed to their kept portions inside the same single Undo transaction.
+    With `BlendStart=CurveEnd`, `Trim=Yes` has nothing to remove at the curve ends and
+    still builds the blend.
     """
 
     name = "BlendCrv"
@@ -16804,14 +16807,223 @@ class BlendCrvCmd(Command):
         opts.Option("ShowCurvature", opts.MODE, help="Displays the curvature graph."),
     )
 
+    def __init__(self):
+        super().__init__()
+        self._point_mode = False
+
+    @property
+    def prompt(self) -> str:
+        if (self.pending_option is None and self._point_mode
+                and self.step_index == 1):
+            return opts.format_prompt("Point to blend to:", self.options, self.opt)
+        return super().prompt
+
+    def on_mode(self, name: str, ctx):
+        if name == "Point":
+            # OURS: Point mode keeps step 0 as curve pick and treats step 1 as a 3D target point.
+            self._point_mode = True
+            return "BlendCrv: Point mode -- pick a point to blend to", False
+        return super().on_mode(name, ctx)
+
     def on_option_set(self, option, value, ctx):
-        if option.name == "BlendStart" and value == "PickPoint":
-            self.opt["BlendStart"] = "CurveEnd"
-            return "BlendCrv: BlendStart=PickPoint is not implemented yet", False
+        if option.name == "Trim" and value and self.opt.get("BlendStart", "CurveEnd") != "PickPoint":
+            return "Trim=Yes (takes effect with BlendStart=PickPoint)", False
         return None
 
+    @staticmethod
+    def _is_locked(ctx, name: str) -> bool:
+        locked = getattr(getattr(r3, "ObjectMode", None), "Locked", None)
+        if locked is None:
+            return False
+        low = (name or "").lower()
+        for fobj in ctx.model.file.Objects:
+            if (fobj.Attributes.Name or "").lower() == low:
+                return fobj.Attributes.Mode == locked
+        return False
+
+    @staticmethod
+    def _publish_outputs(ctx, outputs, remove_names):
+        """Stage all new outputs before deleting source curves; roll back staged
+        allocations if any publication step raises."""
+        ctx.note_change("BlendCrv")
+        staged = []
+        try:
+            for geom, base, layer in outputs:
+                oid, display = ctx.add_geometry(geom, base, layer)
+                staged.append((oid, display))
+        except Exception:
+            for oid, display in reversed(staged):
+                if oid is not None:
+                    try:
+                        ctx.model.remove_object(oid)
+                    except Exception:  # noqa: BLE001
+                        pass
+                ob = ctx.object_by_name(display)
+                if ob is not None:
+                    try:
+                        _remove_object_from_scene(ob)
+                    except Exception:  # noqa: BLE001
+                        pass
+            raise
+        for nm in remove_names:
+            oid = ctx.model.object_id_by_name(nm)
+            if oid is not None:
+                ctx.model.remove_object(oid)
+            ob = ctx.object_by_name(nm)
+            if ob is not None:
+                _remove_object_from_scene(ob)
+        return [display for _, display in staged]
+
     def execute(self, ctx: NarwhalContext):
-        from . import blend
+        from . import blend, native_blend_crv, nearest
+
+        blend_start = self.opt.get("BlendStart", "CurveEnd")
+        trim = bool(self.opt.get("Trim", False))
+        join = bool(self.opt.get("Join", False))
+        cont1 = self.opt.get("Continuity1", "Curvature")
+        cont2 = self.opt.get("Continuity2", "Curvature")
+        flip1 = bool(self.opt.get("Flip1"))
+        flip2 = bool(self.opt.get("Flip2"))
+        tol = _document_tolerance(ctx)
+
+        if self._point_mode:
+            n1, c1 = _curve_under_pick(ctx, self.args[0])
+            if n1 is None:
+                return f"BlendCrv: {c1}", True
+            target = self.args[1]
+            dom1 = c1.Domain
+            needs_trim1 = False
+            trim_t0, trim_t1 = dom1.T0, dom1.T1
+            try:
+                if blend_start == "PickPoint":
+                    cp1 = nearest.closest_point_on_curve(c1, self.args[0], tolerance=tol)
+                    d1_raw = c1.DerivativeAt(cp1.t, 1)
+                    p1_xyz = (d1_raw[0].X, d1_raw[0].Y, d1_raw[0].Z)
+                    tan1 = (d1_raw[1].X, d1_raw[1].Y, d1_raw[1].Z)
+                    trim_t0, trim_t1, sign1, needs_trim1 = native_blend_crv.plan_pick(
+                        dom1.T0, dom1.T1, cp1.t, p1_xyz, tan1, target)
+                    t1 = cp1.t
+                else:
+                    e1 = blend.nearer_end(c1, self.args[0])
+                    t1 = dom1.T1 if e1 == "end" else dom1.T0
+                    sign1 = 1.0 if e1 == "end" else -1.0
+                crv, info = blend.blend_curve_to_point(c1, t1, sign1, target, cont1, flip1)
+            except (ValueError, native_blend_crv.NativeBlendCrvError) as e:
+                return f"BlendCrv: {e}", True
+            if (join or (trim and needs_trim1)) and self._is_locked(ctx, n1):
+                return f"BlendCrv: {n1} is locked and cannot be trimmed or joined (nothing changed)", True
+            trimmed_c1 = c1
+            if trim and needs_trim1:
+                trimmed_c1 = c1.Trim(trim_t0, trim_t1)
+                if trimmed_c1 is None:
+                    return "BlendCrv: could not trim the input curve (nothing changed)", True
+            layer = _layer_index_of(ctx, n1)
+            if join:
+                items = [(0, trimmed_c1), (1, crv)]
+                joined = bridge.join_curves(items, self._autoclose_tolerance(ctx))
+                if len(joined) == 1 and len(joined[0][0]) == 2:
+                    (new,) = self._publish_outputs(ctx, [(joined[0][1], "Curve", layer)], [n1])
+                    return f"BlendCrv: degree-{info['degree']} point blend, joined -> {new}", True
+                return "BlendCrv: the blend did not join to the curve (nothing changed)", True
+            outputs = []
+            removes = []
+            if trim and needs_trim1:
+                outputs.append((trimmed_c1, "Curve", layer))
+                removes.append(n1)
+            outputs.append((crv, "Blend", layer))
+            displays = self._publish_outputs(ctx, outputs, removes)
+            suffix = " (input trimmed)" if removes else ""
+            return f"BlendCrv: degree-{info['degree']} point blend -> {displays[-1]}{suffix}", True
+
+        if blend_start == "PickPoint":
+            n1, c1 = _curve_under_pick(ctx, self.args[0])
+            if n1 is None:
+                return f"BlendCrv: {c1}", True
+            n2, c2 = _curve_under_pick(ctx, self.args[1])
+            if n2 is None:
+                return f"BlendCrv: {c2}", True
+            cp1 = nearest.closest_point_on_curve(c1, self.args[0], tolerance=tol)
+            cp2 = nearest.closest_point_on_curve(c2, self.args[1], tolerance=tol)
+            same_curve = n1.lower() == n2.lower()
+            try:
+                if same_curve:
+                    dom1 = c1.Domain
+                    t_lo, t_hi, sign1, sign2, needs_trim = native_blend_crv.plan_same_curve_pick(
+                        dom1.T0, dom1.T1, cp1.t, cp2.t)
+                    crv, info = blend.blend_curves_at(
+                        c1, cp1.t, sign1, c1, cp2.t, sign2, cont1, cont2, flip1, flip2)
+                else:
+                    dom1, dom2 = c1.Domain, c2.Domain
+                    d1_raw = c1.DerivativeAt(cp1.t, 1)
+                    d2_raw = c2.DerivativeAt(cp2.t, 1)
+                    p1_xyz = (d1_raw[0].X, d1_raw[0].Y, d1_raw[0].Z)
+                    tan1 = (d1_raw[1].X, d1_raw[1].Y, d1_raw[1].Z)
+                    p2_xyz = (d2_raw[0].X, d2_raw[0].Y, d2_raw[0].Z)
+                    tan2 = (d2_raw[1].X, d2_raw[1].Y, d2_raw[1].Z)
+                    t1_lo, t1_hi, sign1, needs_trim1 = native_blend_crv.plan_pick(
+                        dom1.T0, dom1.T1, cp1.t, p1_xyz, tan1, p2_xyz)
+                    t2_lo, t2_hi, out_sign2, needs_trim2 = native_blend_crv.plan_pick(
+                        dom2.T0, dom2.T1, cp2.t, p2_xyz, tan2, p1_xyz)
+                    sign2 = -out_sign2
+                    crv, info = blend.blend_curves_at(
+                        c1, cp1.t, sign1, c2, cp2.t, sign2, cont1, cont2, flip1, flip2)
+            except (ValueError, native_blend_crv.NativeBlendCrvError) as e:
+                return f"BlendCrv: {e}", True
+
+            if same_curve:
+                if (join or (trim and needs_trim)) and self._is_locked(ctx, n1):
+                    return f"BlendCrv: {n1} is locked and cannot be trimmed or joined (nothing changed)", True
+                trimmed_c1 = c1.Trim(t_lo, t_hi) if (trim and needs_trim) else c1
+                if trimmed_c1 is None:
+                    return "BlendCrv: could not trim the input curve (nothing changed)", True
+                layer = _layer_index_of(ctx, n1)
+                if join:
+                    items = [(0, trimmed_c1), (1, crv)]
+                    joined = bridge.join_curves(items, self._autoclose_tolerance(ctx))
+                    if len(joined) == 1 and len(joined[0][0]) == 2:
+                        (new,) = self._publish_outputs(ctx, [(joined[0][1], "Curve", layer)], [n1])
+                        return f"BlendCrv: degree-{info['degree']} blend, joined -> {new}", True
+                    return "BlendCrv: the blend did not join to the curve (nothing changed)", True
+                outputs = []
+                removes = []
+                if trim and needs_trim:
+                    outputs.append((trimmed_c1, "Curve", layer))
+                    removes.append(n1)
+                outputs.append((crv, "Blend", layer))
+                displays = self._publish_outputs(ctx, outputs, removes)
+                suffix = " (input trimmed)" if removes else ""
+                return f"BlendCrv: degree-{info['degree']} blend -> {displays[-1]}{suffix}", True
+
+            if (join or (trim and needs_trim1)) and self._is_locked(ctx, n1):
+                return f"BlendCrv: {n1} is locked and cannot be trimmed or joined (nothing changed)", True
+            if (join or (trim and needs_trim2)) and self._is_locked(ctx, n2):
+                return f"BlendCrv: {n2} is locked and cannot be trimmed or joined (nothing changed)", True
+            trimmed_c1 = c1.Trim(t1_lo, t1_hi) if (trim and needs_trim1) else c1
+            trimmed_c2 = c2.Trim(t2_lo, t2_hi) if (trim and needs_trim2) else c2
+            if trimmed_c1 is None or trimmed_c2 is None:
+                return "BlendCrv: could not trim the input curves (nothing changed)", True
+            layer1 = _layer_index_of(ctx, n1)
+            layer2 = _layer_index_of(ctx, n2)
+            if join:
+                items = [(0, trimmed_c1), (1, crv), (2, trimmed_c2)]
+                joined = bridge.join_curves(items, self._autoclose_tolerance(ctx))
+                if len(joined) == 1 and len(joined[0][0]) == 3:
+                    (new,) = self._publish_outputs(
+                        ctx, [(joined[0][1], "Curve", layer1)], [n1, n2])
+                    return f"BlendCrv: degree-{info['degree']} blend, joined -> {new}", True
+                return "BlendCrv: the blend did not join to the curves (nothing changed)", True
+            outputs = []
+            removes = []
+            if trim and needs_trim1:
+                outputs.append((trimmed_c1, "Curve", layer1))
+                removes.append(n1)
+            if trim and needs_trim2:
+                outputs.append((trimmed_c2, "Curve", layer2))
+                removes.append(n2)
+            outputs.append((crv, "Blend", layer1))
+            displays = self._publish_outputs(ctx, outputs, removes)
+            suffix = " (inputs trimmed)" if removes else ""
+            return f"BlendCrv: degree-{info['degree']} blend -> {displays[-1]}{suffix}", True
 
         picks = []
         for p in self.args[:2]:
@@ -16824,12 +17036,10 @@ class BlendCrvCmd(Command):
             return "BlendCrv: pick the two curves (or two different ends)", True
         try:
             crv, info = blend.blend_curves(
-                c1, e1, c2, e2, self.opt.get("Continuity1", "Curvature"),
-                self.opt.get("Continuity2", "Curvature"),
-                bool(self.opt.get("Flip1")), bool(self.opt.get("Flip2")))
-        except ValueError as e:
+                c1, e1, c2, e2, cont1, cont2, flip1, flip2)
+        except (ValueError, native_blend_crv.NativeBlendCrvError) as e:
             return f"BlendCrv: {e}", True
-        if self.opt.get("Join"):
+        if join:
             items = [(0, c1), (1, crv)] + ([(2, c2)] if n2.lower() != n1.lower() else [])
             joined = bridge.join_curves(items, self._autoclose_tolerance(ctx))
             if len(joined) == 1 and len(joined[0][0]) == len(items):
