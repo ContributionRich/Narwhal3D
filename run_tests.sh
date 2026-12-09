@@ -736,6 +736,7 @@ PURE_SUITES=(
     spike/test_trace_picture.py
     spike/test_curve_through_srf_control_pt.py
     spike/test_conic.py
+    spike/test_conic_modes.py
     spike/test_parabola.py
     spike/test_parabola3pt.py
     spike/test_hyperbola.py
