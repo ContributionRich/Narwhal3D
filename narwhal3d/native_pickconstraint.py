@@ -1,21 +1,33 @@
-"""Optional bounded Rust pick solver; Python owns prompts and CPlane integration.
+"""Required Rust pick-constraint, Ortho, and typed-size-cursor adapter.
 
 Library selection is process-cached: set NARWHAL_PURE_CORE before first use, or
-call reload_binding() explicitly at an idle qualification boundary. Mouse events
-never inspect the environment or construct ctypes arguments. Missing support
-selects compatibility before execution; native failures are never replayed.
+call reload_binding() explicitly at an idle qualification boundary. Missing,
+wrong-ABI, or incomplete libraries fail closed with PickConstraintCoreUnavailable;
+no Python fallback engine is ever invoked.
 """
 from __future__ import annotations
 
 import ctypes
-from functools import partial
+from functools import lru_cache, partial
 import math
 import os
 from pathlib import Path
 import sys
 import threading
 
+from .native_coords import CoordsReply
+
 _D = ctypes.POINTER(ctypes.c_double)
+_U32P = ctypes.POINTER(ctypes.c_uint32)
+_U8P = ctypes.POINTER(ctypes.c_uint8)
+_SZP = ctypes.POINTER(ctypes.c_size_t)
+_UTF32 = "utf-32-le" if sys.byteorder == "little" else "utf-32-be"
+
+ERR_SHORT = -4
+
+
+class PickConstraintCoreUnavailable(RuntimeError):
+    """Raised when the required native pure_core pickconstraint ABI is unavailable."""
 
 
 class Event(ctypes.Structure):
@@ -23,64 +35,158 @@ class Event(ctypes.Structure):
                 ("input", ctypes.c_double * 32), ("output", ctypes.c_double * 4)]
 
 
+class PickParseReplyV1(ctypes.Structure):
+    _fields_ = [("kind", ctypes.c_uint32), ("slice_start", ctypes.c_uint32),
+                ("slice_end", ctypes.c_uint32), ("reserved", ctypes.c_uint32),
+                ("value", ctypes.c_double), ("coords_reply", CoordsReply)]
+
+
 _binding = None
+_load_error = None
 _loaded = False
 _lock = threading.Lock()
 _local = threading.local()
-UNAVAILABLE = object()
 _UNSET = object()
 
 
+@lru_cache(maxsize=128)
+def _u32_array(length):
+    return ctypes.c_uint32 * length
+
+
+def _encode_u32(text):
+    if not text:
+        return None, 0
+    arr = _u32_array(len(text)).from_buffer_copy(text.encode(_UTF32, "surrogatepass"))
+    return arr, len(text)
+
+
+def _load_binding():
+    explicit = os.environ.get("NARWHAL_PURE_CORE")
+    name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+    path = (Path(explicit).expanduser() if explicit else
+            Path(__file__).resolve().parent / "native" / name)
+    try:
+        lib = ctypes.CDLL(str(path))
+        abi = lib.narwhal_pure_core_abi_version
+        abi.argtypes, abi.restype = [], ctypes.c_uint32
+        if abi() != 1:
+            raise PickConstraintCoreUnavailable(f"unsupported pure_core ABI version at {path}")
+
+        cap = lib.narwhal_pure_core_pickconstraint_v1_capability
+        cap.argtypes, cap.restype = [], ctypes.c_uint32
+        if cap() != 1:
+            raise PickConstraintCoreUnavailable(f"unsupported pickconstraint v1 capability at {path}")
+
+        fn = lib.narwhal_pure_core_pickconstraint_v1
+        fn.argtypes = [ctypes.c_uint32, _D, ctypes.c_size_t, _D, ctypes.c_size_t]
+        fn.restype = ctypes.c_int32
+
+        event_cap = lib.narwhal_pure_core_pickconstraint_event_v1_capability
+        event_cap.argtypes, event_cap.restype = [], ctypes.c_uint32
+        if event_cap() != ctypes.sizeof(Event):
+            raise PickConstraintCoreUnavailable(f"pickconstraint event v1 size mismatch at {path}")
+        event = lib.narwhal_pure_core_pickconstraint_event_v1
+        event.argtypes, event.restype = [ctypes.POINTER(Event)], ctypes.c_int32
+
+        parse_cap = lib.narwhal_pure_core_pickconstraint_parse_v1_capability
+        parse_cap.argtypes, parse_cap.restype = [], ctypes.c_uint32
+        if parse_cap() != ctypes.sizeof(PickParseReplyV1):
+            raise PickConstraintCoreUnavailable(f"pickconstraint parse v1 size mismatch at {path}")
+        parse_fn = lib.narwhal_pure_core_pickconstraint_parse_v1
+        parse_fn.argtypes = [
+            _U32P, ctypes.c_size_t, _U32P, ctypes.c_size_t,
+            ctypes.c_uint32, ctypes.c_uint32,
+            ctypes.POINTER(PickParseReplyV1), ctypes.c_size_t,
+            _U32P, ctypes.c_size_t, _SZP,
+        ]
+        parse_fn.restype = ctypes.c_int32
+
+        desc_cap = lib.narwhal_pure_core_pickconstraint_describe_v1_capability
+        desc_cap.argtypes, desc_cap.restype = [], ctypes.c_uint32
+        if desc_cap() != 1:
+            raise PickConstraintCoreUnavailable(f"pickconstraint describe v1 capability mismatch at {path}")
+        desc_fn = lib.narwhal_pure_core_pickconstraint_describe_v1
+        desc_fn.argtypes = [
+            ctypes.c_uint32, ctypes.c_double,
+            ctypes.c_uint32, ctypes.c_double,
+            ctypes.c_uint32, ctypes.c_uint32, ctypes.c_double,
+            _U8P, ctypes.c_size_t, _SZP,
+        ]
+        desc_fn.restype = ctypes.c_int32
+
+        size_cap = lib.narwhal_pure_core_pickconstraint_size_cursor_v1_capability
+        size_cap.argtypes, size_cap.restype = [], ctypes.c_uint32
+        if size_cap() != 1:
+            raise PickConstraintCoreUnavailable(f"pickconstraint size_cursor v1 capability mismatch at {path}")
+        size_fn = lib.narwhal_pure_core_pickconstraint_size_cursor_v1
+        size_fn.argtypes = [ctypes.c_uint32, _D, ctypes.c_size_t, _D, ctypes.c_size_t]
+        size_fn.restype = ctypes.c_int32
+
+        ortho_eff = lib.narwhal_pure_core_pickconstraint_ortho_effective_v1
+        ortho_eff.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+        ortho_eff.restype = ctypes.c_uint32
+
+        policy_fn = lib.narwhal_pure_core_pickconstraint_prompt_policy_v1
+        policy_fn.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_size_t, ctypes.c_size_t]
+        policy_fn.restype = ctypes.c_uint32
+
+        fn._lib = lib
+        fn.event = event
+        fn.parse_fn = parse_fn
+        fn.describe_fn = desc_fn
+        fn.size_cursor_fn = size_fn
+        fn.ortho_effective_fn = ortho_eff
+        fn.prompt_policy_fn = policy_fn
+        return fn
+    except PickConstraintCoreUnavailable:
+        raise
+    except (OSError, AttributeError) as exc:
+        raise PickConstraintCoreUnavailable(
+            f"Required native pure_core pickconstraint ABI unavailable at {path}: {exc}"
+        ) from exc
+
+
 def binding():
-    global _loaded, _binding
+    global _loaded, _binding, _load_error
     if _loaded:
+        if _load_error is not None:
+            raise _load_error
         return _binding
     with _lock:
         if _loaded:
+            if _load_error is not None:
+                raise _load_error
             return _binding
-        explicit = os.environ.get("NARWHAL_PURE_CORE")
-        name = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-                "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
-                "libnarwhal_pure_core.so")
-        path = (Path(explicit).expanduser() if explicit else
-                Path(__file__).resolve().parent / "native" / name)
-        fn = None
         try:
-            lib = ctypes.CDLL(str(path))
-            abi = lib.narwhal_pure_core_abi_version
-            abi.argtypes, abi.restype = [], ctypes.c_uint32
-            capability = lib.narwhal_pure_core_pickconstraint_v1_capability
-            capability.argtypes, capability.restype = [], ctypes.c_uint32
-            if abi() == 1 and capability() == 1:
-                fn = lib.narwhal_pure_core_pickconstraint_v1
-                fn.argtypes = [ctypes.c_uint32, _D, ctypes.c_size_t, _D, ctypes.c_size_t]
-                fn.restype = ctypes.c_int32
-                event = lib.narwhal_pure_core_pickconstraint_event_v1
-                event.argtypes, event.restype = [ctypes.POINTER(Event)], ctypes.c_int32
-                event_cap = lib.narwhal_pure_core_pickconstraint_event_v1_capability
-                event_cap.argtypes, event_cap.restype = [], ctypes.c_uint32
-                if event_cap() != ctypes.sizeof(Event):
-                    fn = None
-                else:
-                    fn.event = event
-        except (OSError, AttributeError):
-            fn = None
-        _binding, _loaded = fn, True
+            fn = _load_binding()
+        except PickConstraintCoreUnavailable as exc:
+            _binding, _load_error, _loaded = None, exc, True
+            raise
+        _binding, _load_error, _loaded = fn, None, True
         return fn
 
 
 def reload_binding():
     """Requalify after explicitly changing library selection; not an event hook."""
-    global _loaded
+    global _loaded, _binding, _load_error
     with _lock:
         _loaded = False
+        _binding = None
+        _load_error = None
     return binding()
 
 
 def _frame(plane):
-    # Snapshot mutable host frame vectors too; retaining a list in a signature
-    # would compare that list with itself after an in-place change.
-    return (tuple(plane.origin), tuple(plane.xaxis), tuple(plane.yaxis), tuple(plane.zaxis))
+    try:
+        return (tuple(plane.origin), tuple(plane.xaxis), tuple(plane.yaxis), tuple(plane.zaxis))
+    except AttributeError:
+        return (tuple(plane.to_world(0.0, 0.0, 0.0)),
+                tuple(plane.vector_to_world(1.0, 0.0, 0.0)),
+                tuple(plane.vector_to_world(0.0, 1.0, 0.0)),
+                tuple(plane.vector_to_world(0.0, 0.0, 1.0)))
 
 
 def _failure(op, detail):
@@ -95,7 +201,6 @@ class Solver:
         self.inputs, self.output = self.packet.input, self.packet.output
         event = getattr(fn, "event", None)
         self.call = partial(event, ctypes.pointer(self.packet)) if event is not None else None
-        # The checked legacy entry remains useful for injected error witnesses.
         if self.call is None:
             inp, out = ctypes.cast(self.inputs, _D), ctypes.cast(self.output, _D)
             self.calls = tuple(partial(fn, ctypes.c_uint32(op), inp, ctypes.c_size_t(32),
@@ -106,7 +211,7 @@ class Solver:
     def plane(self, frame):
         a = self.inputs
         for offset, values in zip((6, 9, 12, 15), frame):
-            a[offset], a[offset+1], a[offset+2] = values
+            a[offset], a[offset + 1], a[offset + 2] = values
 
     def run(self, op, cursor=None):
         a = self.inputs
@@ -134,14 +239,7 @@ class Solver:
 
 def constraint(owner, op, cursor=None):
     fn = binding()
-    if fn is None:
-        return UNAVAILABLE
-    # Direction/distance-only operations do not use a CPlane. In particular,
-    # do not derive its normal on every distance-only mouse move.
-    try:
-        frame = _frame(owner.plane) if owner.angle is not None or owner.lock == "circle" else None
-    except AttributeError:
-        return UNAVAILABLE
+    frame = _frame(owner.plane) if owner.angle is not None or owner.lock == "circle" else None
     solver = owner._native_solver
     if solver is None or solver.fn is not fn:
         solver = owner._native_solver = Solver(fn)
@@ -152,8 +250,6 @@ def constraint(owner, op, cursor=None):
         solver.fixed = _UNSET
         a = solver.inputs
         a[0], a[1], a[2] = owner.base
-        # Clear the previous event before FIXED validation (a prior failed
-        # non-finite cursor must not poison a subsequently changed prompt).
         a[3], a[4], a[5] = 0.0, 0.0, 0.0
         solver.plane(frame if frame is not None else ((0.0, 0.0, 0.0),) * 4)
         a[18], a[19], a[20] = owner.lock_dir or (0.0, 0.0, 0.0)
@@ -169,8 +265,6 @@ def constraint(owner, op, cursor=None):
                 _failure(1, "status 1: missing fixed result")
         solver.signature = signature
     if op in (0, 1) and solver.fixed is not _UNSET:
-        # Match the native finite-input contract even when the numerical
-        # result is already determined and no FFI crossing is necessary.
         if cursor is not None and not (math.isfinite(cursor[0]) and math.isfinite(cursor[1]) and math.isfinite(cursor[2])):
             _failure(op, "status -2")
         return solver.fixed
@@ -179,12 +273,7 @@ def constraint(owner, op, cursor=None):
 
 def ortho(base, point, plane, angle):
     fn = binding()
-    if fn is None:
-        return UNAVAILABLE
-    try:
-        frame = _frame(plane)
-    except AttributeError:
-        return UNAVAILABLE
+    frame = _frame(plane)
     solver = getattr(_local, "ortho", None)
     if solver is None or solver.fn is not fn:
         solver = _local.ortho = Solver(fn)
@@ -196,3 +285,113 @@ def ortho(base, point, plane, angle):
         solver.inputs[30] = angle
         solver.signature = signature
     return solver.run(4, point)
+
+
+def ortho_effective(ortho_on, shift_held):
+    fn = binding()
+    return bool(fn.ortho_effective_fn(int(bool(ortho_on)), int(bool(shift_held))))
+
+
+def parse(text, model_unit="Millimeters"):
+    fn = binding()
+    s = "" if text is None else str(text)
+    in_buf, in_len = _encode_u32(s)
+    ms = isinstance(model_unit, str)
+    mod_buf, mod_len = _encode_u32(model_unit if ms else "")
+    reply = PickParseReplyV1()
+    err_cap = 256
+    err_buf = _u32_array(err_cap)()
+    err_len = ctypes.c_size_t(0)
+    rc = fn.parse_fn(
+        in_buf, in_len, mod_buf, mod_len, int(ms), 151,
+        ctypes.byref(reply), ctypes.sizeof(PickParseReplyV1),
+        err_buf, err_cap, ctypes.byref(err_len),
+    )
+    if rc == ERR_SHORT:
+        err_cap = err_len.value
+        err_buf = _u32_array(err_cap)()
+        rc = fn.parse_fn(
+            in_buf, in_len, mod_buf, mod_len, int(ms), 151,
+            ctypes.byref(reply), ctypes.sizeof(PickParseReplyV1),
+            err_buf, err_cap, ctypes.byref(err_len),
+        )
+    if rc != 0:
+        _failure("parse", f"status {rc}")
+    if reply.kind == 0:
+        return None
+    if reply.kind == 1:
+        return ("distance", reply.value)
+    if reply.kind == 2:
+        return ("angle", reply.value)
+    if reply.kind == 3:
+        msg = ctypes.string_at(err_buf, err_len.value * 4).decode(_UTF32, "surrogatepass")
+        return ("error", msg)
+    _failure("parse", f"unexpected kind {reply.kind}")
+
+
+def describe(has_angle, angle, has_distance, distance, incremental, lock_mode, lock_radius):
+    fn = binding()
+    cap = 128
+    buf = (ctypes.c_uint8 * cap)()
+    out_len = ctypes.c_size_t(0)
+    a_val = 0.0 if angle is None else float(angle)
+    d_val = 0.0 if distance is None else float(distance)
+    r_val = 0.0 if lock_radius is None else float(lock_radius)
+    rc = fn.describe_fn(
+        int(bool(has_angle)), a_val,
+        int(bool(has_distance)), d_val,
+        int(bool(incremental)), int(lock_mode), r_val,
+        buf, cap, ctypes.byref(out_len),
+    )
+    if rc == ERR_SHORT:
+        cap = out_len.value
+        buf = (ctypes.c_uint8 * cap)()
+        rc = fn.describe_fn(
+            int(bool(has_angle)), a_val,
+            int(bool(has_distance)), d_val,
+            int(bool(incremental)), int(lock_mode), r_val,
+            buf, cap, ctypes.byref(out_len),
+        )
+    if rc != 0:
+        _failure("describe", f"status {rc}")
+    return bytes(buf[:out_len.value]).decode("utf-8")
+
+
+def size_cursor_axis(origin, axis, value):
+    fn = binding()
+    inp = (ctypes.c_double * 13)(
+        origin[0], origin[1], origin[2],
+        axis[0], axis[1], axis[2],
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        float(value),
+    )
+    out = (ctypes.c_double * 3)()
+    rc = fn.size_cursor_fn(0, inp, 13, out, 3)
+    if rc != 0:
+        _failure("size_cursor_axis", f"status {rc}")
+    return (out[0], out[1], out[2])
+
+
+def size_cursor_radial(base, cursor, plane, value):
+    fn = binding()
+    try:
+        xaxis, zaxis = tuple(plane.xaxis), tuple(plane.zaxis)
+    except AttributeError:
+        _origin, xaxis, _yaxis, zaxis = _frame(plane)
+    inp = (ctypes.c_double * 13)(
+        base[0], base[1], base[2],
+        cursor[0], cursor[1], cursor[2],
+        xaxis[0], xaxis[1], xaxis[2],
+        zaxis[0], zaxis[1], zaxis[2],
+        float(value),
+    )
+    out = (ctypes.c_double * 3)()
+    rc = fn.size_cursor_fn(1, inp, 13, out, 3)
+    if rc != 0:
+        _failure("size_cursor_radial", f"status {rc}")
+    return (out[0], out[1], out[2])
+
+
+def prompt_policy(kind, flags, step_index=0, step_count=0):
+    fn = binding()
+    return bool(fn.prompt_policy_fn(int(kind), int(flags), int(step_index), int(step_count)))
