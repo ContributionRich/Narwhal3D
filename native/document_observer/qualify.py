@@ -52,6 +52,12 @@ MUTATIONS = (
      ' throw std::runtime_error("render-light observation not implemented yet");'
      '\n        const unsigned count = model->ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry);',
      'test_render_light_is_not_an_object_row'),
+    ('compact-light-refused',
+     '\n    const unsigned count = model.ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry);',
+     '\n    if (model.ActiveComponentCount(ON_ModelComponent::Type::RenderLight) != 0)'
+     ' throw std::runtime_error("render-light observation not implemented yet");'
+     '\n    const unsigned count = model.ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry);',
+     'test_compact_route_observes_a_render_light_document'),
     ('object-count-lights',
      'return PyLong_FromUnsignedLong(bound->m_model->ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry));',
      'return PyLong_FromUnsignedLong(bound->m_model->ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry)'
@@ -268,7 +274,8 @@ def main():
         if execute(compile_command, timeout=260, log=directory / 'build.log'):
             raise RuntimeError(f'build failed, not a mutation kill: {directory}')
         test_command = bounded(30, [str(args.python.resolve()), '-B', str(TEST), '--library', str(library.resolve()),
-                                    '--rust-check', str(args.rust_check.resolve())])
+                                    '--rust-check', str(args.rust_check.resolve()),
+                                    '--core', str(args.core.resolve())])
         if case:
             test_command += ['--case', case]
         code = execute(test_command, timeout=40, log=directory / 'test.log')

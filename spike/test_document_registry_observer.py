@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import ctypes
 import importlib.util
 import json
 import subprocess
@@ -22,6 +23,7 @@ import rhino3dm as r3
 
 observer = None
 rust_check = None
+core = None
 
 
 def decode(data):
@@ -307,6 +309,28 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(observer.object_count(self.file), 1)
         self.assertEqual(observer.object_count(r3.File3dm()), 0)
 
+    def test_compact_route_observes_a_render_light_document(self):
+        """The compact NWWIT01 producer (observe_compact) shares the object-row rule: a
+        document holding a render light is observed, with its geometry rows only."""
+        if core is None:
+            self.skipTest('explicit application core (--core) required for the compact route')
+        oid = self.add()
+        light = r3.Light()
+        light.Location = r3.Point3d(0, 0, 9)
+        self.file.Objects.Add(light, None)
+        loader_path = Path(__file__).resolve().parents[1] / 'narwhal3d/native_document_observer.py'
+        spec = importlib.util.spec_from_file_location('nw_observer_compact_loader', loader_path)
+        loader = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loader)
+        provider = loader._CompactProvider(ctypes.CDLL(str(core)))
+        try:
+            data = observer.observe_compact(self.file, provider.capsule)
+        except RuntimeError as error:
+            self.fail(f'the compact route refused a render-light document: {error}')
+        self.assertEqual(data[:8], b'NWWIT01\0')
+        self.assertEqual(struct.unpack_from('<I', data, 16)[0], 1)
+        self.assertEqual(data[20:56].decode('ascii'), oid)
+
     def test_wrong_type_refuses(self):
         for obj in (None, 7, r3.Point(r3.Point3d(0, 0, 0)), self.file.Objects):
             with self.assertRaises((TypeError, AttributeError, ValueError)):
@@ -325,8 +349,10 @@ if __name__ == '__main__':
     parser.add_argument('--library', required=True, type=Path)
     parser.add_argument('--case', choices=unittest.defaultTestLoader.getTestCaseNames(ObserverTests))
     parser.add_argument('--rust-check', type=Path)
+    parser.add_argument('--core', type=Path)
     args = parser.parse_args()
     rust_check = args.rust_check.resolve() if args.rust_check else None
+    core = args.core.resolve() if args.core else None
     spec = importlib.util.spec_from_file_location('_narwhal_document_observer', args.library.resolve())
     observer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(observer)
