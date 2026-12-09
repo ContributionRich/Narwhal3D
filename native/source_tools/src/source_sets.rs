@@ -322,6 +322,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "scripts/check_pure_core.py",
             "spike/test_catenary.py",
             "spike/test_catenary_modes.py",
+            "spike/test_coil_around_curve.py",
             "spike/test_coil_preview.py",
             "spike/test_conic.py",
             "spike/test_curve_options.py",
