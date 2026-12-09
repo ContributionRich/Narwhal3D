@@ -910,8 +910,9 @@ class NarwhalModel:
             native_document_mirror.event(self, event)
 
     def _mirror_shadow(self, path, version):
-        """Stage-2 save shadow (preference `document_save_shadow`, on by default): queue a copy
-        of the finished file `path` for the native writer's compare IN ANOTHER PROCESS. Only
+        """Stage-2 save shadow (preference `document_save_shadow`, on by default in the app
+        process only): queue a copy of the finished file `path` for the native writer's
+        compare IN ANOTHER PROCESS. Only
         copies the file; the saved file is never touched and nothing can fail the save."""
         try:
             from . import native_document_mirror

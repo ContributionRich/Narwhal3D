@@ -26,6 +26,12 @@ that leaves rhino3dm writing the file with no data loss.
 
 ## S2: the save shadow (on by default)
 
+"On by default" means in the interactive application only: the GUI runtime process that the
+native startup entry launched and whose startup hook marked it (`NARWHAL3D_NATIVE_STARTUP`
+equal to `1:<its own pid>`, plus `NARWHAL3D_STARTUP_PROTOCOL=1`). Tests, probes, headless
+runs and subprocesses default it off so their saves never reach the ledger;
+`NARWHAL_DOCUMENT_SHADOW=1` or `=0` still overrides either default.
+
 After every save the app copies the file it just wrote and queues it; nothing else happens
 in the app process. A separate process (`narwhal3d/mirror_job.py`, run through the bounded
 converter supervisor: 120 s, 4 GiB, its own process group, lowered priority) reads the copy,

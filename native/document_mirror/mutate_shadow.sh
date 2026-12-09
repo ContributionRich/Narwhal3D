@@ -82,6 +82,10 @@ mutant model-hook-dropped narwhal3d/model.py test_imported_names \
     '            self._mirror_shadow(path, version)' '            pass'
 mutant default-off narwhal3d/preferences.py test_on_by_default \
     '    "document_save_shadow": True,' '    "document_save_shadow": False,'
+mutant shadow-on-in-every-process $M test_default_off_outside \
+    '    if not _application_process():' '    if False:'
+mutant inherited-startup-marker $M test_default_off_outside \
+    '            and os.environ.get(STARTUP_MARKER_ENV) == f"1:{os.getpid()}"' '            and os.environ.get(STARTUP_MARKER_ENV)'
 mutant notice-dropped $D test_interactive_session \
     '    staged.notes.extend(mirror.take_notices())' '    pass'
 mutant streams-not-recorded $M test_mismatch_names \

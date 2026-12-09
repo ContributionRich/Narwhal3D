@@ -44,6 +44,7 @@ LIBRARY = os.environ.get(ndm.ENV)
 SDK = os.environ.get(ndm.SDK_ENV)
 SECRET = ("Secret layer name", "Secret object name", "secret user value")
 FAULT = "NARWHAL_MIRROR_JOB_FAULT"
+APPLICATION_PROCESS = ndm._application_process
 
 
 def sha(path):
@@ -80,6 +81,11 @@ class Base(unittest.TestCase):
         for name in (ndm.SHADOW_ENV, ndm.WRITER_ENV, FAULT):
             os.environ.pop(name, None)
         self.addCleanup(patcher.stop)
+        # These cases model saves in the interactive application process, where the shadow
+        # defaults on; test_default_off_outside_the_application uses the real check.
+        application = mock.patch.object(ndm, "_application_process", return_value=True)
+        application.start()
+        self.addCleanup(application.stop)
         self.addCleanup(shutil.rmtree, self.dir, True)
         self.addCleanup(lambda: self.assertTrue(ndm.shadow_wait(120)))
         ndm._said.clear()
@@ -287,6 +293,39 @@ class Shadow(Base):
         with mock.patch.dict(os.environ, {ndm.SHADOW_ENV: "0"}):
             self.assertTrue(model.save(self.path("env-off.3dm")))
         self.assertEqual(len(self.ledger()), 1)
+
+    def test_default_off_outside_the_application(self):
+        """Test, probe and subprocess saves stay out of the ledger unless NARWHAL_DOCUMENT_SHADOW=1."""
+        import types
+        markers = (ndm.STARTUP_MARKER_ENV, ndm.STARTUP_PROTOCOL_ENV)
+        model = self.model(exact=False)
+        with mock.patch.object(ndm, "_application_process", APPLICATION_PROCESS):
+            self.assertFalse(ndm._application_process(), "a plain Python test process is not the app")
+            self.assertFalse(ndm.shadow_enabled(), "off by default outside the app")
+            self.assertTrue(model.save(self.path("test.3dm")))
+            self.assertEqual(self.ledger(), [], "a test save is not evidence")
+            self.assertFalse(os.path.exists(os.path.join(self.data, "mirror-shadow")))
+            with mock.patch.dict(os.environ, {ndm.SHADOW_ENV: "1"}):
+                self.assertTrue(model.save(self.path("forced.3dm")))
+            self.assertEqual(self.outcomes(), [("shadow", "matched")], "an explicit =1 still turns it on")
+            app = types.SimpleNamespace(app=types.SimpleNamespace(background=False))
+            gui = {ndm.STARTUP_MARKER_ENV: f"1:{os.getpid()}", ndm.STARTUP_PROTOCOL_ENV: "1"}
+            with mock.patch.dict(sys.modules, {"bpy": app}), mock.patch.dict(os.environ, gui):
+                self.assertTrue(ndm._application_process(), "launcher-started GUI runtime process")
+                self.assertTrue(ndm.shadow_enabled(), "on by default in the app")
+                with mock.patch.dict(os.environ, {ndm.SHADOW_ENV: "0"}):
+                    self.assertFalse(ndm.shadow_enabled(), "an explicit =0 still turns it off")
+                with mock.patch.dict(os.environ, {ndm.STARTUP_MARKER_ENV: f"1:{os.getpid() + 1}"}):
+                    self.assertFalse(ndm._application_process(), "a marker inherited from another process")
+                for name in markers:
+                    with mock.patch.dict(os.environ):
+                        os.environ.pop(name)
+                        self.assertFalse(ndm._application_process(), f"no {name}")
+                app.app.background = True
+                self.assertFalse(ndm._application_process(), "a background (-b) runtime")
+                self.assertFalse(ndm.shadow_enabled())
+            with mock.patch.dict(os.environ, gui):
+                self.assertFalse(ndm._application_process(), "markers without a runtime (subprocess)")
 
     def test_interactive_session_gets_one_visible_notice(self):
         model = self.model()

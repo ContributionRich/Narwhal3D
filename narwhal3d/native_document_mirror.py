@@ -215,8 +215,9 @@ def status(model) -> dict:
 # native file replace the staged one, before validation and the atomic pack. Anything
 # else is a NAMED refusal, logged and shown as a save note, and that save is rhino3dm's.
 #
-# Settings: preferences `document_save_shadow` (default on) and `document_writer`; the
-# environment overrides both (NARWHAL_DOCUMENT_SHADOW=0/1, NARWHAL_DOCUMENT_WRITER). The
+# Settings: preferences `document_save_shadow` (default on, but only in the interactive
+# application process; see _application_process) and `document_writer`; the environment
+# overrides both (NARWHAL_DOCUMENT_SHADOW=0/1, NARWHAL_DOCUMENT_WRITER). The
 # job needs a qualified mirror library ($NARWHAL_DOCUMENT_MIRROR, else the staged
 # artifacts/document-mirror/<platform>/) and the snapshot rhino3dm it was qualified
 # against ($NARWHAL_DOCUMENT_MIRROR_SDK, else that folder's sdk/, else this process's).
@@ -227,6 +228,8 @@ SHADOW_ENV = "NARWHAL_DOCUMENT_SHADOW"
 WRITER_ENV = "NARWHAL_DOCUMENT_WRITER"
 SDK_ENV = "NARWHAL_DOCUMENT_MIRROR_SDK"
 TIMEOUT_ENV = "NARWHAL_DOCUMENT_SHADOW_TIMEOUT"
+STARTUP_MARKER_ENV = "NARWHAL3D_NATIVE_STARTUP"
+STARTUP_PROTOCOL_ENV = "NARWHAL3D_STARTUP_PROTOCOL"
 WRITERS = ("rhino3dm", "native")
 _SHADOW_PREFIX = "narwhal-mirror-shadow-"
 _JOB_TIMEOUT = 120.0              # OURS: seconds before a job is killed and counted timed_out
@@ -250,10 +253,29 @@ def _preference(key, default):
         return default
 
 
+def _application_process() -> bool:
+    """True only in the owner's interactive application process.
+
+    Tests, probes, headless runs and every subprocess default the shadow OFF, so their
+    saves never reach the local evidence ledger. All three must hold:
+    * a GUI (not ``-b``) runtime process: excludes plain Python and background runs;
+    * NARWHAL3D_NATIVE_STARTUP == "1:<this pid>": written natively by the runtime's own
+      startup hook in this process before Python starts (docs/NATIVE_STARTUP.md); the pid
+      makes it impossible to inherit;
+    * NARWHAL3D_STARTUP_PROTOCOL == "1": set only by the native startup entry (the
+      launcher and desktop entry), not by suites that start the runtime directly.
+    """
+    return (_interactive()
+            and os.environ.get(STARTUP_MARKER_ENV) == f"1:{os.getpid()}"
+            and os.environ.get(STARTUP_PROTOCOL_ENV) == "1")
+
+
 def shadow_enabled() -> bool:
     value = os.environ.get(SHADOW_ENV)
     if value in ("0", "1"):
         return value == "1"
+    if not _application_process():
+        return False
     return _preference("document_save_shadow", True) is True
 
 
