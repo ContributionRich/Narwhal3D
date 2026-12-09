@@ -88,6 +88,33 @@ class OffsetShellNativeTests(unittest.TestCase):
         native_offset_shell._reset_for_tests()
 
     def test_through_point_distance_parity_with_oracle(self):
+        # Independent closed-form hand-derived asymmetric/tilted/off-edge cases:
+        # Normal (2, -3, 6) has exact norm sqrt(4+9+36) = 7; tangent (3, 2, 0) is
+        # strictly orthogonal (2*3 - 3*2 + 6*0 = 0), so adding any multiple of
+        # tangent moves the point off-edge while preserving exact signed projection.
+        closed_form_cases = [
+            (
+                (1.5 + 3.5 * (2.0 / 7.0) + 12.0, -2.0 + 3.5 * (-3.0 / 7.0) + 8.0, 0.75 + 3.5 * (6.0 / 7.0)),
+                (1.5, -2.0, 0.75),
+                (2.0, -3.0, 6.0),
+                1e-6,
+                3.5,
+            ),
+            (
+                (1.5 - 2.25 * (2.0 / 7.0) - 9.0, -2.0 - 2.25 * (-3.0 / 7.0) - 6.0, 0.75 - 2.25 * (6.0 / 7.0)),
+                (1.5, -2.0, 0.75),
+                (14.0, -21.0, 42.0),  # 7x scaled unnormalized normal
+                1e-6,
+                -2.25,
+            ),
+        ]
+        for pt, ft, nm, tol, exact in closed_form_cases:
+            with self.subTest(closed_form=exact):
+                before = native_offset_shell._native_calls
+                got = native_offset_shell.through_point_distance(pt, ft, nm, tol)
+                self.assertEqual(native_offset_shell._native_calls, before + 1)
+                self.assertAlmostEqual(got, exact, places=12)
+
         cases = [
             ((1.0, 1.0, 3.0), (1.0, 1.0, 0.0), (0.0, 0.0, 1.0), 1e-6),
             ((9.0, 9.0, -1.5), (4.0, 4.0, 0.0), (0.0, 0.0, 1.0), 1e-6),
@@ -511,9 +538,13 @@ class _IsolatedCommandsTestBase(unittest.TestCase):
         )
         self._install_stub("bpy", fake_bpy)
 
-        # Fake OCCT kernel + bridge that exercises real native_offset_shell validation.
+        # Execute the REAL production `edit_shell_thickness_occt` function from
+        # `narwhal3d/bridge.py` (never a copy of its logic), injecting only host
+        # kernel/OCCT handles so any bug in `bridge.edit_shell_thickness_occt` fails.
+        import ast
+
         replayed_recipes = []
-        occt_fail = {"msg": None, "airtight": True}
+        occt_fail = {"msg": None, "airtight": True, "missing": False}
 
         fake_occt = types.SimpleNamespace(
             from_recipe=lambda rec: (
@@ -537,19 +568,24 @@ class _IsolatedCommandsTestBase(unittest.TestCase):
         offset_calls = []
         shell_calls = []
 
-        def _edit_shell_thickness_occt(geom, thickness):
-            recipe = fake_kernel.recipe_of(geom)
-            remove, new_t = native_offset_shell.validate_shell_edit(recipe, thickness)
-            updated = dict(recipe)
-            updated["remove"] = list(remove)
-            updated["thickness"] = new_t
-            try:
-                out_shape = fake_occt.from_recipe(updated)
-            except Exception as e:  # noqa: BLE001
-                raise ValueError(str(e)) from e
-            if not fake_occt.is_airtight(out_shape):
-                raise ValueError("the shelled result is not a closed solid -- try a thinner wall")
-            return _FakeBrep(recipe=updated)
+        bridge_src = (ROOT / "narwhal3d" / "bridge.py").read_text(encoding="utf-8")
+        bridge_tree = ast.parse(bridge_src, filename=str(ROOT / "narwhal3d" / "bridge.py"))
+        edit_nodes = [
+            node for node in bridge_tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "edit_shell_thickness_occt"
+        ]
+        self.assertEqual(len(edit_nodes), 1)
+        bridge_ns = {
+            "__name__": "narwhal3d.bridge",
+            "__package__": "narwhal3d",
+            "_occt": lambda: None if occt_fail["missing"] else fake_occt,
+            "_kernel": lambda: fake_kernel,
+            "occt_backed": lambda out_shape, rec: _FakeBrep(recipe=rec),
+        }
+        bridge_ast = ast.Module(body=edit_nodes, type_ignores=[])
+        ast.fix_missing_locations(bridge_ast)
+        exec(compile(bridge_ast, str(ROOT / "narwhal3d" / "bridge.py"), "exec"), bridge_ns)
+        _edit_shell_thickness_occt = bridge_ns["edit_shell_thickness_occt"]
 
         def _shell_occt(geom, remove_points, thickness, remove_faces=()):
             shell_calls.append((geom, list(remove_points), float(thickness), list(remove_faces)))
@@ -819,6 +855,25 @@ class CommandWiringTests(_IsolatedCommandsTestBase):
         self.assertIn("too thick", msg)
         self.assertIsNotNone(ctx.geom_by_name("Shell"))
         self.assertEqual(ctx.added, [])
+        self.env.occt_fail["msg"] = None
+
+        # Non-airtight replay result refused by name without document mutation
+        self.env.occt_fail["airtight"] = False
+        _, msg, done = self._drive(self.env.ShellCmd, ["EditThickness", "0.5"], ctx, select=["Shell"])
+        self.assertTrue(done)
+        self.assertIn("not a closed solid", msg)
+        self.assertIsNotNone(ctx.geom_by_name("Shell"))
+        self.assertEqual(ctx.added, [])
+        self.env.occt_fail["airtight"] = True
+
+        # Missing OCCT kernel refused by name without document mutation
+        self.env.occt_fail["missing"] = True
+        _, msg, done = self._drive(self.env.ShellCmd, ["EditThickness", "0.5"], ctx, select=["Shell"])
+        self.assertTrue(done)
+        self.assertIn("OCCT kernel", msg)
+        self.assertIsNotNone(ctx.geom_by_name("Shell"))
+        self.assertEqual(ctx.added, [])
+        self.env.occt_fail["missing"] = False
 
     def test_normal_shell_flow_preserved(self):
         ctx = _FakeCtx(self.env.fake_bpy_objects)
