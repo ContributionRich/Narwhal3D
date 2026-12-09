@@ -286,8 +286,8 @@ datablock would only add a round trip; its destination is the Rust geometry core
 the mesh commands. It keeps `_new_bmesh`, `_weld`, `_recalc_normals` and
 `brep_to_bmesh`'s BMesh branch alive after the flip.
 
-Selection state (S4) does not belong to the publication path -- display publication
-never selects -- and stays with the selection core and `ui.py`.
+Selection state (S4) does not belong to the display publication path -- publication
+never selects -- and is routed separately (section 5c).
 
 Proof (`spike/test_native_scene_publish.py` section 9, 1347 checks): identical materials
 (nodes, locations, images, links, socket values, users), slots and log lines, first and
@@ -295,6 +295,49 @@ second application, readable/unreadable/over-long image paths; refused before an
 material for an unknown mesh; mesh-only publication identical to `meshes.new` +
 `to_mesh`; removal with shared meshes and camera data; rollback with a reassigned
 mesh; interaction matrices; a whole rebuild. Mutants RED: 8 Python, 9 C++, 6 Rust.
+
+## 5c. Implemented: S4 selection writes, the thumbnail scene, the startup check (opt-in)
+
+**Selection writes.** `nh_scene_select` (checked by `nh_scene_select_check`) deselects
+then selects objects by name through the same RNA `select_set` call Python makes (a
+missing or refused object is skipped, as Python's `try` skipped it), then optionally
+sets or clears the view layer's active object. `bridge.apply_selection` is the one
+Python entry; `commands.select_by_names`, the keep-selection path of the display
+replacement, and four one-line sites in `ui.py` (hide deselect, layer select, the
+keep-selection active object, the pick restore) call it. The selection core still only
+*picks*; it never writes scene state, so the plan it returns is applied here. Selection
+*reads* (`select_get`, `view_layer.objects.active`) stay Python: they publish nothing.
+
+**Thumbnail scene.** `library_geometry._thumbnail` now builds its whole scene through
+the bridge: `nh_scene_data_new` (curves, cameras, materials, worlds, scenes;
+allowlisted collections), `nh_scene_rna_set` (an allowlisted set of RNA paths, enum by
+identifier, ID pointers by name; checked in full before any write), `nh_scene_polylines`
+(wire thumbnails as POLY splines), `nh_scene_object_new` with a curve or camera datablock
+(`data_code`), material append to a mesh or curve, `nh_scene_render` (`render.render`
+with `write_still`, no Undo push) and `nh_scene_data_remove`. The legacy
+`meshes.new` + BMesh branch runs only with the flag off.
+
+**Startup check.** `register()` calls `bridge.require_native_scene_service()` before the
+UI registers. With the flag set it binds every entry point once and raises
+`NativeScenePublishUnavailable` naming the first missing symbol, so a stale runtime is
+refused at startup, not object by object. Without the flag it does nothing.
+
+**Open time** (MEASURED, a 5,702-object, 1.19M-vertex private corpus document opened
+read-only from a hashed copy, `-b`, four runs per flag): load 15.2-15.3 s off vs
+13.6-14.7 s on; display rebuild 19.7-21.6 s off vs 21.8-22.2 s on; visibility pass
+3.05-3.10 s off vs 2.78-2.82 s on. Before an owner-name index was added to
+`nh_scene_set_properties` the native visibility pass was ~27% *slower* (a linear
+`BKE_libblock_find_name` per entry); the index builds one map per ID type per batch.
+The display rebuild remains ~5% slower natively and is within run-to-run noise of
+the flag-off spread; a 41-object document is at parity.
+
+Proof (`spike/test_native_scene_publish.py` section 10, suite now 1363 checks): flag
+off vs on, selection by names with a refused `select_set`, a missing name, active
+set/cleared, a short request refused; solid, wire and picture thumbnails
+pixel-identical with no datablock left behind; an unknown RNA path and an unknown enum
+late in a batch refuse the whole batch; splines compared point by point; the startup
+check with no flag, a full runtime, a stale runtime and `register()` refusing before
+the UI. Mutants RED: 8 Python, 9 C++ (including the owner index), 7 Rust.
 
 ## 6. Making native publication the default (prepared, NOT flipped)
 
@@ -307,16 +350,16 @@ What has to be true first:
    qualified release must be rebuilt with this patch and pass `verify_linux_release.py`.
 2. **The full gate is green with the flag on** (`./run_tests.sh`, `./uishot.sh` and the
    owned-GUI host suites), not only the suites listed in the receipt.
-3. **An absent service is refused once, at startup, by name** -- not per object -- so a
-   stale runtime cannot open a document that then fails object by object.
+3. **Done** (section 5c): an absent service is refused once, at startup, by name.
 4. **Decided** (section 5b): library thumbnails are routed; `_welded_brep_mesh` (Cap,
    edgefillet) is kept deliberately, so `_new_bmesh`, `_recalc_normals`,
    `_shade_smooth` and `_weld` keep their BMesh branches (375 bytes) after the flip.
 5. **S2 and S3 are done for the display paths** (sections 5a, 5b), including the
-   interaction matrices in commands and `ui.py`. Remaining direct `bpy.data` writes
-   outside the flag: selection (S4) and the thumbnail scene's camera/curves/render.
-6. **Open time is measured on a large document both ways** (the receipt has
-   per-object timings only).
+   interaction matrices in commands and `ui.py`. S4 selection writes and the whole
+   thumbnail scene are routed too (section 5c); no direct `bpy.data` write remains
+   outside the flag except `_welded_brep_mesh`.
+6. **Done** (section 5c): open time measured on a large document both ways; load and
+   visibility are faster natively, display rebuild ~5% slower (within noise).
 
 What is then deleted (bytes of the current tree, the BMesh-only branches; MEASURED with
 the receipt's script):
@@ -348,7 +391,11 @@ the receipt's script):
 | `bridge.set_matrix_world` attribute branch | 43 |
 | `library_geometry._thumbnail` BMesh + material branch | 415 |
 | **S3 total** | **2,515** |
-| **all three** | **7,439** |
+| `bridge.apply_selection` Python branch | 814 |
+| `library_geometry._thumbnail` BMesh display branch | 250 |
+| thumbnail helper Python branches (`new_data`, `new_object`, `set_rna`, `append_material`, `curve_polylines`, `render_still`, `remove_data`) | 1,144 |
+| **S4 + thumbnail scene total** | **2,208** |
+| **all four** | **9,647** |
 
 The producers themselves (grids, trimmed planar faces, curve points) stay Python until
 they move to Rust; they no longer touch BMesh, so that move needs no runtime change.

@@ -248,7 +248,9 @@ def _thumbnail(model, path):
     from mathutils import Vector
     from .commands import _picture_display_material
     objects, meshes, curves, cameras, materials = [], [], [], [], []
-    scene = bpy.data.scenes.new('Library thumbnail')
+    # every write below goes through a bridge helper: Python, or behind the native
+    # publication flag the runtime's own data, property, spline and render layers
+    scene = bridge.new_data('scenes', 'Library thumbnail')
     has_pictures = False
     wires_only = all(isinstance(item.Geometry, r3.Curve) for item in model.file.Objects)
     display_points = []
@@ -277,23 +279,20 @@ def _thumbnail(model, path):
                 raise LibraryGeometryError(
                     f'{item.Attributes.Name}: isolated point display thumbnails are not supported yet')
             if not len(mesh.polygons):
-                curve = bpy.data.curves.new('Library thumbnail wires', 'CURVE')
+                curve = bridge.new_data('curves', 'Library thumbnail wires', 'CURVE')
                 curves.append(curve)
-                curve.dimensions = '3D'
-                curve.bevel_depth = extent / 180
-                curve.bevel_resolution = 0
-                for edge in mesh.edges:
-                    spline = curve.splines.new('POLY')
-                    spline.points.add(1)
-                    for point, index in zip(spline.points, edge.vertices):
-                        point.co = (*mesh.vertices[index].co, 1)
+                bridge.set_rna(curve, [('dimensions', '3D'), ('bevel_depth', extent / 180),
+                                       ('bevel_resolution', 0)])
+                bridge.curve_polylines(curve, [
+                    tuple(tuple(mesh.vertices[index].co) for index in edge.vertices)
+                    for edge in mesh.edges])
                 data = curve
             else:
                 data = mesh
-            ob = bpy.data.objects.new('Library thumbnail object', data)
+            ob = bridge.new_object(scene, 'Library thumbnail object', data)
             objects.append(ob)
-            scene.collection.objects.link(ob)
-            ob.color = (0.035, 0.16, 0.38, 1) if not mesh.polygons else (0.65, 0.65, 0.65, 1)
+            bridge.set_rna(ob, [('color', (0.035, 0.16, 0.38, 1) if not mesh.polygons
+                                 else (0.65, 0.65, 0.65, 1))])
             frame = bridge.picture_frame(item.Geometry)
             if frame:
                 has_pictures = True
@@ -302,15 +301,14 @@ def _thumbnail(model, path):
                 else:
                     data.materials.append(_picture_display_material(frame['image']))
             else:
-                material = bpy.data.materials.new('Library thumbnail surface')
-                material.diffuse_color = ob.color
+                material = bridge.new_data('materials', 'Library thumbnail surface')
+                bridge.set_rna(material, [('diffuse_color', tuple(ob.color))])
                 materials.append(material)
-                data.materials.append(material)
-        camera = bpy.data.cameras.new('Library thumbnail camera')
+                bridge.append_material(data, material)
+        camera = bridge.new_data('cameras', 'Library thumbnail camera')
         cameras.append(camera)
-        ob = bpy.data.objects.new('Library thumbnail camera', camera)
+        ob = bridge.new_object(scene, 'Library thumbnail camera', camera)
         objects.append(ob)
-        scene.collection.objects.link(ob)
         direction = Vector((1.3, -1.7, 1.2)).normalized()
         # Flat drawings should read as drawings, not foreshortened 3D objects.
         # This controls only the isolated Blender camera, never CAD geometry.
@@ -322,51 +320,38 @@ def _thumbnail(model, path):
                 direction = Vector((0, -1, 0))
             elif dimensions.x <= extent*1e-6:
                 direction = Vector((1, 0, 0))
-        ob.location = centre + direction * extent * 2
+        bridge.set_rna(ob, [('location', tuple(centre + direction * extent * 2))])
         orientation = (centre - ob.location).to_track_quat('-Z', 'Y')
-        ob.rotation_euler = orientation.to_euler()
-        camera.type = 'ORTHO'
+        bridge.set_rna(ob, [('rotation_euler', tuple(orientation.to_euler()))])
         # Fit camera-space display bounds, not the world bounding-box diagonal.
         projected = [orientation.inverted() @ (point-centre) for point in display_points]
-        camera.ortho_scale = max(max(abs(point.x), abs(point.y)) for point in projected)*2.35
-        camera.clip_start = extent / 1000
-        camera.clip_end = extent * 10
-        scene.camera = ob
-        scene.render.engine = 'BLENDER_WORKBENCH'
-        scene.display.shading.light = 'FLAT' if wires_only else 'STUDIO'
-        scene.display.shading.color_type = 'TEXTURE' if has_pictures else 'OBJECT'
-        scene.display.shading.studio_light = 'studio.sl'
-        scene.display.shading.show_shadows = False
-        scene.display.shading.show_cavity = False
-        scene.display.shading.background_type = 'VIEWPORT'
-        scene.display.shading.background_color = (0.72, 0.79, 0.88)
-        scene.world = bpy.data.worlds.new('Library thumbnail world')
-        scene.world.color = (0.055, 0.055, 0.055)
-        scene.render.resolution_x = scene.render.resolution_y = 256
-        scene.render.resolution_percentage = 100
-        scene.view_settings.view_transform = 'Standard'
-        scene.render.film_transparent = True
-        scene.render.image_settings.color_mode = 'RGBA'
-        scene.render.image_settings.file_format = 'PNG'
-        scene.render.filepath = str(path)
-        bpy.ops.render.render(write_still=True, scene=scene.name)
+        bridge.set_rna(camera, [
+            ('type', 'ORTHO'),
+            ('ortho_scale', max(max(abs(point.x), abs(point.y)) for point in projected)*2.35),
+            ('clip_start', extent / 1000), ('clip_end', extent * 10)])
+        bridge.set_rna(scene, [
+            ('camera', ob), ('render.engine', 'BLENDER_WORKBENCH'),
+            ('display.shading.light', 'FLAT' if wires_only else 'STUDIO'),
+            ('display.shading.color_type', 'TEXTURE' if has_pictures else 'OBJECT'),
+            ('display.shading.studio_light', 'studio.sl'),
+            ('display.shading.show_shadows', False), ('display.shading.show_cavity', False),
+            ('display.shading.background_type', 'VIEWPORT'),
+            ('display.shading.background_color', (0.72, 0.79, 0.88))])
+        world = bridge.new_data('worlds', 'Library thumbnail world')
+        bridge.set_rna(scene, [('world', world)])
+        bridge.set_rna(world, [('color', (0.055, 0.055, 0.055))])
+        bridge.set_rna(scene, [
+            ('render.resolution_x', 256), ('render.resolution_y', 256),
+            ('render.resolution_percentage', 100),
+            ('view_settings.view_transform', 'Standard'), ('render.film_transparent', True),
+            ('render.image_settings.color_mode', 'RGBA'),
+            ('render.image_settings.file_format', 'PNG'), ('render.filepath', str(path))])
+        bridge.render_still(scene)
         if not Path(path).is_file():
             raise LibraryGeometryError('Blender did not write the asset thumbnail')
     finally:
-        world = scene.world
-        for ob in objects:
-            bpy.data.objects.remove(ob, do_unlink=True)
-        bpy.data.scenes.remove(scene)
-        for data in meshes:
-            bpy.data.meshes.remove(data)
-        for data in curves:
-            bpy.data.curves.remove(data)
-        for data in cameras:
-            bpy.data.cameras.remove(data)
-        for data in materials:
-            bpy.data.materials.remove(data)
-        if world is not None:
-            bpy.data.worlds.remove(world)
+        bridge.remove_data([*objects, scene, *meshes, *curves, *cameras, *materials,
+                            scene.world])
 
 
 def _store(candidate, store, name, category_id):

@@ -283,5 +283,10 @@ property and ID-property layers; a property batch is checked whole before its fi
 Picture display materials through the runtime's own RNA functions and appends them;
 `NH_SCENE_MODE_MESH` publishes a display mesh without an object, and `nh_scene_remove`
 can restrict orphan deletion to meshes or roll back a publication's unused meshes.
+`nh_scene_select` (checked by `nh_scene_select_check`) writes selection and the active
+object by name. The library thumbnail scene uses `nh_scene_data_new`, `nh_scene_rna_set`,
+`nh_scene_polylines`, `nh_scene_render` and `nh_scene_data_remove` (each with a Rust
+`*_check`; RNA paths and data collections are allowlisted). `register()` refuses a
+runtime missing any of them once, at startup, when the flag is set.
 Display data only: never document geometry. Opt-in through
 `NARWHAL3D_NATIVE_SCENE_PUBLISH=1`. See `docs/NATIVE_SCENE_PUBLICATION.md`.

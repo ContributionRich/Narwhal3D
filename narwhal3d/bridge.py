@@ -2296,6 +2296,17 @@ def native_scene_publish_enabled() -> bool:
     return os.environ.get(NATIVE_SCENE_PUBLISH_ENV) == "1"
 
 
+def require_native_scene_service():
+    """At startup: with the publication flag set, bind EVERY native scene entry point
+    now. Raises `NativeScenePublishUnavailable` naming what is missing; without the flag
+    nothing is bound and nothing is checked."""
+    if not native_scene_publish_enabled():
+        return False
+    _native_scene()
+    _native_lifecycle()
+    return True
+
+
 def _native_scene():
     """``(function, part type, request type, result type)`` bound to the executable."""
     global _NATIVE_SCENE
@@ -2549,7 +2560,8 @@ def _native_lifecycle():
         try:
             functions = {name: getattr(exe, f"nh_scene_{name}") for name in
                          ("set_properties", "object_new", "remove", "app_collection",
-                          "append_material")}
+                          "append_material", "select", "rna_set", "data_new",
+                          "data_remove", "polylines", "render")}
         except AttributeError as exc:
             raise NativeScenePublishUnavailable(
                 f"native scene lifecycle is not in this runtime: {exc}") from None
@@ -2566,8 +2578,53 @@ def _native_lifecycle():
 
         functions["append_material"].argtypes = [c.POINTER(Material), c.POINTER(c.c_uint32)]
         functions["Material"] = Material
+
+        class Select(c.Structure):
+            _fields_ = [("version", c.c_uint32), ("size", c.c_uint32),
+                        ("deselect", c.c_void_p), ("deselect_count", c.c_uint64),
+                        ("select", c.c_void_p), ("select_count", c.c_uint64),
+                        ("active", c.c_char_p), ("flags", c.c_uint32),
+                        ("reserved", c.c_uint32)]
+
+        functions["select"].argtypes = [c.POINTER(Select), c.POINTER(c.c_uint64)]
+        functions["Select"] = Select
+
+        class Rna(c.Structure):
+            _fields_ = [("version", c.c_uint32), ("size", c.c_uint32),
+                        ("owner", c.c_char_p), ("path", c.c_char_p), ("text", c.c_char_p),
+                        ("values", c.c_void_p), ("owner_code", c.c_uint32),
+                        ("kind", c.c_uint32), ("value_count", c.c_uint32),
+                        ("reserved", c.c_uint32)]
+
+        class DataNew(c.Structure):
+            _fields_ = [("version", c.c_uint32), ("size", c.c_uint32),
+                        ("name", c.c_char_p), ("kind", c.c_char_p),
+                        ("code", c.c_uint32), ("reserved", c.c_uint32)]
+
+        class DataRemove(c.Structure):
+            _fields_ = [("version", c.c_uint32), ("size", c.c_uint32),
+                        ("names", c.c_void_p), ("codes", c.c_void_p),
+                        ("count", c.c_uint64), ("reserved", c.c_uint64)]
+
+        class Polylines(c.Structure):
+            _fields_ = [("version", c.c_uint32), ("size", c.c_uint32),
+                        ("curve", c.c_char_p), ("points", c.c_void_p),
+                        ("segments", c.c_uint64), ("reserved", c.c_uint64)]
+
+        class Render(c.Structure):
+            _fields_ = [("version", c.c_uint32), ("size", c.c_uint32),
+                        ("scene", c.c_char_p), ("flags", c.c_uint32),
+                        ("reserved", c.c_uint32)]
+
+        functions["rna_set"].argtypes = [c.POINTER(Rna), c.c_uint64]
+        functions["data_new"].argtypes = [c.POINTER(DataNew), c.POINTER(Result)]
+        functions["data_remove"].argtypes = [c.POINTER(DataRemove)]
+        functions["polylines"].argtypes = [c.POINTER(Polylines)]
+        functions["render"].argtypes = [c.POINTER(Render)]
+        functions.update(Rna=Rna, DataNew=DataNew, DataRemove=DataRemove,
+                         Polylines=Polylines, Render=Render)
         for key, function in functions.items():
-            if key != "Material":
+            if not isinstance(function, type):
                 function.restype = c.c_int32
         _NATIVE_LIFECYCLE = (functions, Property, ObjectNew, Remove, Collection, Result)
     return _NATIVE_LIFECYCLE
@@ -2669,6 +2726,244 @@ def remove_objects_from_scene(objects):
                 bpy.data.meshes.remove(data)
             except (ReferenceError, TypeError):
                 pass
+
+
+# --- S6: the library thumbnail scene (same opt-in) -------------------------------------
+
+def _id_code(a, b):
+    return ord(a) | ord(b) << 8
+
+
+_DATA = {"objects": _id_code("O", "B"), "meshes": _id_code("M", "E"),
+         "curves": _id_code("C", "U"), "cameras": _id_code("C", "A"),
+         "materials": _id_code("M", "A"), "worlds": _id_code("W", "O"),
+         "scenes": _id_code("S", "C")}
+
+
+_COLLECTION_OF = {"Object": "objects", "Mesh": "meshes", "Curve": "curves",
+                  "Camera": "cameras", "Material": "materials", "World": "worlds",
+                  "Scene": "scenes"}
+
+
+def _code_of(datablock):
+    """``(bpy.data collection, runtime ID code)`` of a thumbnail-scene datablock."""
+    collection = _COLLECTION_OF.get(type(datablock).__name__)
+    if collection is None:
+        raise TypeError(f"not a thumbnail-scene datablock: {datablock!r}")
+    return collection, _DATA[collection]
+
+
+def new_data(collection, name, kind=None):
+    """``bpy.data.<collection>.new(name[, kind])`` -- natively behind the flag."""
+    import bpy
+
+    if not native_scene_publish_enabled():
+        coll = getattr(bpy.data, collection)
+        return coll.new(name, kind) if kind is not None else coll.new(name)
+    import ctypes as c
+
+    functions = _native_lifecycle()[0]
+    DataNew, Result = functions["DataNew"], _native_lifecycle()[5]
+    request = DataNew(1, c.sizeof(DataNew), name.encode(),
+                      kind.encode() if kind is not None else None, _DATA[collection], 0)
+    result = Result()
+    result.version, result.size = 1, c.sizeof(Result)
+    status = functions["data_new"](c.byref(request), c.byref(result))
+    if status != 0:
+        raise _refused(name, status)
+    made = getattr(bpy.data, collection).get(result.mesh_name.decode())
+    if made is None or made.session_uid != result.session_uid:
+        raise NativeScenePublishRefused(f"native {collection}.new({name!r}) lost its result")
+    return made
+
+
+def new_object(scene, name, data):
+    """``ob = bpy.data.objects.new(name, data); scene.collection.objects.link(ob)``."""
+    import bpy
+
+    if not native_scene_publish_enabled():
+        ob = bpy.data.objects.new(name, data)
+        scene.collection.objects.link(ob)
+        return ob
+    import ctypes as c
+
+    functions, _P, ObjectNew, _R, _C, Result = _native_lifecycle()
+    collection, code = _code_of(data)
+    request = ObjectNew(1, c.sizeof(ObjectNew), scene.name.encode(), name.encode(),
+                        data.name.encode(), 0 if collection == "meshes" else code)
+    result = Result()
+    result.version, result.size = 1, c.sizeof(Result)
+    status = functions["object_new"](c.byref(request), c.byref(result))
+    if status != 0:
+        raise _refused(name, status)
+    return bpy.data.objects[result.object_name.decode()]
+
+
+def set_rna(datablock, writes):
+    """``datablock.<path> = value`` for each ``(path, value)``, in order; natively one
+    checked-whole batch. Values: bool, int, float, a float sequence, a str (enum
+    identifier or string), or a datablock / None for an ID pointer."""
+    from functools import reduce
+
+    if not native_scene_publish_enabled():
+        for path, value in writes:
+            *parents, last = path.split(".")
+            setattr(reduce(getattr, parents, datablock), last, value)
+        return
+    import ctypes as c
+
+    import numpy as np
+
+    functions = _native_lifecycle()[0]
+    Rna = functions["Rna"]
+    owner_code = _code_of(datablock)[1]
+    batch, keep = (Rna * len(writes))(), []
+    for slot, (path, value) in zip(batch, writes):
+        slot.version, slot.size = 1, c.sizeof(Rna)
+        slot.owner, slot.path, slot.owner_code = datablock.name.encode(), path.encode(), owner_code
+        if value is None or hasattr(value, "session_uid"):
+            slot.kind = 5
+            slot.text = value.name.encode() if value is not None else None
+            continue
+        if isinstance(value, str):
+            slot.kind, slot.text = 4, value.encode()
+            continue
+        kind = 1 if isinstance(value, bool) else 2 if isinstance(value, int) else 3
+        numbers = np.array([float(v) for v in value] if kind == 3 and not isinstance(
+            value, float) else [float(value)], dtype=np.float64)
+        keep.append(numbers)
+        slot.kind, slot.values, slot.value_count = kind, numbers.ctypes.data, len(numbers)
+    status = functions["rna_set"](batch, len(writes))
+    if status != 0:
+        raise _refused(datablock.name, status)
+
+
+def append_material(data, material):
+    """``data.materials.append(material)`` (a mesh or curve) -- natively behind the flag."""
+    if not native_scene_publish_enabled():
+        data.materials.append(material)
+        return
+    kind = 4 if _code_of(data)[0] == "curves" else 3
+    append_display_material(data, kind, material.name)
+
+
+def curve_polylines(curve, segments):
+    """One POLY spline per ``((x, y, z), (x, y, z))`` segment, as
+    ``splines.new('POLY'); points.add(1); point.co = (*co, 1)``."""
+    segments = list(segments)
+    if not native_scene_publish_enabled():
+        for segment in segments:
+            spline = curve.splines.new('POLY')
+            spline.points.add(1)
+            for point, co in zip(spline.points, segment):
+                point.co = (*co, 1)
+        return
+    import ctypes as c
+
+    import numpy as np
+
+    functions = _native_lifecycle()[0]
+    Polylines = functions["Polylines"]
+    points = np.array([v for seg in segments for co in seg for v in co], dtype=np.float64)
+    request = Polylines(1, c.sizeof(Polylines), curve.name.encode(),
+                        points.ctypes.data if len(points) else None, len(segments), 0)
+    status = functions["polylines"](c.byref(request))
+    if status != 0:
+        raise _refused(curve.name, status)
+
+
+def render_still(scene):
+    """``bpy.ops.render.render(write_still=True, scene=scene.name)``."""
+    import bpy
+
+    if not native_scene_publish_enabled():
+        bpy.ops.render.render(write_still=True, scene=scene.name)
+        return
+    import ctypes as c
+
+    functions = _native_lifecycle()[0]
+    Render = functions["Render"]
+    status = functions["render"](c.byref(Render(1, c.sizeof(Render), scene.name.encode(), 1, 0)))
+    if status != 0:
+        raise RuntimeError(f"the thumbnail render of {scene.name!r} failed (status {status})")
+
+
+def remove_data(datablocks):
+    """``bpy.data.<collection>.remove(datablock)`` for each, in order."""
+    import bpy
+
+    datablocks = [d for d in datablocks if d is not None]
+    if not native_scene_publish_enabled():
+        for d in datablocks:
+            getattr(bpy.data, _code_of(d)[0]).remove(d)
+        return
+    import ctypes as c
+
+    functions = _native_lifecycle()[0]
+    DataRemove = functions["DataRemove"]
+    names = [d.name.encode() for d in datablocks]
+    codes = (c.c_uint32 * max(len(names), 1))(*[_code_of(d)[1] for d in datablocks])
+    array = (c.c_char_p * max(len(names), 1))(*names)
+    request = DataRemove(1, c.sizeof(DataRemove), c.cast(array, c.c_void_p),
+                         c.cast(codes, c.c_void_p), len(names), 0)
+    status = functions["data_remove"](c.byref(request))
+    if status != 0:
+        raise _refused((names or [b"data"])[0].decode(), status)
+
+
+_KEEP_ACTIVE = object()
+
+
+def apply_selection(deselect=(), select=(), active=_KEEP_ACTIVE):
+    """``ob.select_set(False)`` for each of ``deselect``, ``ob.select_set(True)`` for each
+    of ``select`` (a refused one skipped), then -- when given -- ``view_layer.objects
+    .active = active`` (None clears it; a refusal ignored). Objects or names. Natively
+    behind the publication flag. Returns how many select_set calls took effect."""
+    import bpy
+
+    if not native_scene_publish_enabled():
+        applied = 0
+        for obs, state in ((deselect, False), (select, True)):
+            for ob in obs:
+                ob = bpy.data.objects.get(ob) if isinstance(ob, str) else ob
+                if ob is None:
+                    continue
+                try:
+                    ob.select_set(state)
+                    applied += 1
+                except Exception:  # noqa: BLE001
+                    pass
+        if active is not _KEEP_ACTIVE:
+            ob = bpy.data.objects.get(active) if isinstance(active, str) else active
+            if ob is not None or active is None:
+                try:
+                    bpy.context.view_layer.objects.active = ob
+                except Exception:  # noqa: BLE001
+                    pass
+        return applied
+    import ctypes as c
+
+    functions = _native_lifecycle()[0]
+    Select = functions["Select"]
+
+    def names(obs):
+        encoded = [(o if isinstance(o, str) else o.name).encode() for o in obs]
+        return encoded, (c.c_char_p * max(len(encoded), 1))(*encoded)
+
+    off, off_array = names(deselect)
+    on, on_array = names(select)
+    set_active = active is not _KEEP_ACTIVE
+    target = None
+    if set_active and active is not None:
+        target = (active if isinstance(active, str) else active.name).encode()
+    request = Select(1, c.sizeof(Select), c.cast(off_array, c.c_void_p), len(off),
+                     c.cast(on_array, c.c_void_p), len(on), target,
+                     1 if set_active else 0, 0)
+    applied = c.c_uint64(0)
+    status = functions["select"](c.byref(request), c.byref(applied))
+    if status != 0:
+        raise _refused((on or off or [b"selection"])[0].decode(), status)
+    return applied.value
 
 
 def append_display_material(mesh, kind, material, *, color=None, image=None):
