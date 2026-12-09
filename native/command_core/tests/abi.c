@@ -282,6 +282,43 @@ int main(void) {
     CHECK(nc_session_destroy(created.session) == NC_OK);
     CHECK(nc_session_count() == 0);
 
+    /* Rectangle (#320): two opposite corners become one CREATE_RECTANGLE effect whose
+     * points are the four ordered world corners; the claim's point is c0. */
+    NcSessionConfig recting = {NC_ABI_VERSION, sizeof recting, NC_COMMAND_RECTANGLE, 0, 6, NULL};
+    r = reply();
+    created = nc_session_create(&recting, &r);
+    CHECK(created.status == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    const char *rect_answers[2] = {"0,0,0", "10,6,0"};
+    for (int i = 0; i < 2; ++i) {
+        memset(&input, 0, sizeof input);
+        input.version = NC_ABI_VERSION;
+        input.size = sizeof input;
+        input.request = (uint64_t)i + 1;
+        input.document_revision = 6;
+        input.kind = NC_INPUT_TEXT;
+        input.text = (const uint8_t *)rect_answers[i];
+        input.text_len = strlen(rect_answers[i]);
+        r = reply();
+        CHECK(nc_session_feed(created.session, &input, &r) == NC_OK);
+    }
+    CHECK(r.transition == NC_TRANSITION_EFFECT && r.effect_kind == NC_EFFECT_CREATE_RECTANGLE);
+    CHECK(r.point[0] == 0.0 && r.point[1] == 0.0 && r.point[2] == 0.0);
+    double rect_out[4][3];
+    memset(&points, 0, sizeof points);
+    points.version = NC_ABI_VERSION;
+    points.size = sizeof points;
+    points.request = 2;
+    points.effect = r.effect;
+    points.points = rect_out;
+    points.points_capacity = 4;
+    CHECK(nc_session_effect_points(created.session, &points) == NC_OK && points.count == 4);
+    CHECK(rect_out[0][0] == 0.0 && rect_out[0][1] == 0.0 && rect_out[0][2] == 0.0);
+    CHECK(rect_out[1][0] == 10.0 && rect_out[1][1] == 0.0 && rect_out[1][2] == 0.0);
+    CHECK(rect_out[2][0] == 10.0 && rect_out[2][1] == 6.0 && rect_out[2][2] == 0.0);
+    CHECK(rect_out[3][0] == 0.0 && rect_out[3][1] == 6.0 && rect_out[3][2] == 0.0);
+    CHECK(nc_session_destroy(created.session) == NC_OK);
+    CHECK(nc_session_count() == 0);
+
     /* Selection (#223): SelAll takes the visible line, never the hidden one. */
     NcSelectionObject objs[2] = {{(const uint8_t *)"L1", 2, NC_OBJECT_CURVE, 0, 0, 0, NULL, 0, NULL, 0, NULL, 0},
                                  {(const uint8_t *)"H", 1, NC_OBJECT_CURVE, NC_OBJECT_HIDDEN, 0, 0, NULL, 0, NULL, 0, NULL, 0}};

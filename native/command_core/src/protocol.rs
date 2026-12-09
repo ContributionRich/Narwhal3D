@@ -177,6 +177,17 @@ impl CPlane {
         ]
     }
 
+    /// `cplane.CPlane.from_world`, with Python's exact evaluation order.
+    pub fn from_world(&self, point: [f64; 3]) -> [f64; 3] {
+        let d = [
+            point[0] - self.origin[0],
+            point[1] - self.origin[1],
+            point[2] - self.origin[2],
+        ];
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        [dot(d, self.x), dot(d, self.y), dot(d, self.z)]
+    }
+
     /// `cplane.CPlane.vector_to_world`.
     pub fn vector_to_world(&self, u: f64, v: f64, w: f64) -> [f64; 3] {
         let (x, y, z) = (self.x, self.y, self.z);
@@ -626,6 +637,17 @@ impl Protocol {
     pub fn retract(&mut self) {
         self.args.pop();
         self.step_index = self.args.len();
+    }
+
+    /// Match a MODE option (or return an ambiguity/value error message) without
+    /// mutating protocol state, for command families with dynamic step lists.
+    pub fn match_mode_option(&self, line: &str) -> Option<Result<&str, String>> {
+        match self.match_option(line) {
+            Match::None => None,
+            Match::Branch(i) => Some(Ok(self.desc.options[i].name.as_str())),
+            Match::Message(msg) => Some(Err(msg)),
+            Match::Set(i, _) | Match::NeedsValue(i) => Some(Ok(self.desc.options[i].name.as_str())),
+        }
     }
 
     /// The option `line` would select in `feed_text` (a mode branch, a value set, or a

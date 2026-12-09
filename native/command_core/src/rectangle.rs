@@ -1,0 +1,644 @@
+//! Native `Rectangle` command family (#320): step/option policy, transitions,
+//! validation and exact corner/radius planning in the active CPlane.
+//!
+//! MEASURED from `narwhal3d/commands.py` (`RectangleCmd`, `_VerticalRectMixin`) and
+//! `narwhal3d/bridge.py` (`make_rectangle`, `make_rectangle_3point`,
+//! `make_rounded_rectangle`).
+//!
+//! Supported native variants:
+//! - Default (two opposite corners, or corner + typed length + width / Enter for square)
+//! - `Center` (centre + corner, axis-aligned in active CPlane at centre's elevation)
+//! - `3Point` (two adjacent corners + point on opposite side, arbitrary orientation)
+//! - `Vertical` (edge start, edge end, height / Enter for width, side pick along CPlane normal)
+//! - `Rounded` (corner arc radius or pass-through point; combines with Default/Center/3Point/Vertical)
+//!
+//! Explicitly refused by name (no document change):
+//! - `EdgeMidpoint`, `AroundCurve` ("Rectangle: the <name> option is not implemented yet").
+use crate::engine::{Input, Payload};
+use crate::protocol::{strip, Arg, CPlane, Context, Next, Protocol, Step, StepKind};
+use crate::text;
+
+pub const FIRST_PROMPT: &str = "First corner of rectangle:";
+pub const OTHER_PROMPT: &str = "Other corner or length:";
+pub const WIDTH_PROMPT: &str = "Width. Press Enter to use length:";
+pub const ROUNDED_PROMPT: &str = "Radius or point for rounded corner to pass through:";
+
+const ZERO_TOL: f64 = 1e-12;
+const AREA_TOL: f64 = 1e-9;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RectMode {
+    Default,
+    Center,
+    ThreePoint,
+    Vertical,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RectStep {
+    FirstCorner,
+    OtherOrLength,
+    Width,
+    Center,
+    CenterCorner,
+    ThreeCorner1,
+    ThreeCorner2,
+    ThreeOpposite,
+    VertStart,
+    VertEnd,
+    VertHeight,
+    VertSide,
+    RoundedRadius,
+}
+
+impl RectStep {
+    fn prompt(self) -> &'static str {
+        match self {
+            Self::FirstCorner => FIRST_PROMPT,
+            Self::OtherOrLength => OTHER_PROMPT,
+            Self::Width => WIDTH_PROMPT,
+            Self::Center => "Center:",
+            Self::CenterCorner => "Corner:",
+            Self::ThreeCorner1 => "Corner 1:",
+            Self::ThreeCorner2 => "Corner 2:",
+            Self::ThreeOpposite => "Opposite side:",
+            Self::VertStart => "Start of edge:",
+            Self::VertEnd => "End of edge:",
+            Self::VertHeight => "Height. Press Enter to use width:",
+            Self::VertSide => "Choose rectangle:",
+            Self::RoundedRadius => ROUNDED_PROMPT,
+        }
+    }
+
+    fn kind(self) -> StepKind {
+        match self {
+            Self::OtherOrLength | Self::Width | Self::VertHeight | Self::RoundedRadius => {
+                StepKind::Distance
+            }
+            Self::FirstCorner
+            | Self::Center
+            | Self::CenterCorner
+            | Self::ThreeCorner1
+            | Self::ThreeCorner2
+            | Self::ThreeOpposite
+            | Self::VertStart
+            | Self::VertEnd
+            | Self::VertSide => StepKind::Point,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RectangleState {
+    mode: RectMode,
+    rounded: bool,
+    steps: Vec<RectStep>,
+    step_index: usize,
+    args: Vec<Arg>,
+}
+
+impl Default for RectangleState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RectangleState {
+    pub fn new() -> Self {
+        Self {
+            mode: RectMode::Default,
+            rounded: false,
+            steps: vec![RectStep::FirstCorner, RectStep::OtherOrLength],
+            step_index: 0,
+            args: Vec::new(),
+        }
+    }
+
+    pub fn current_prompt(&self) -> Option<&'static str> {
+        self.steps.get(self.step_index).map(|s| s.prompt())
+    }
+
+    fn current_step(&self) -> Option<RectStep> {
+        self.steps.get(self.step_index).copied()
+    }
+
+    fn last_point(&self) -> Option<[f64; 3]> {
+        self.args.iter().rev().find_map(|a| match a {
+            Arg::Point(p) => Some(*p),
+            _ => None,
+        })
+    }
+
+    fn typed_length(&self) -> Option<f64> {
+        if self.mode != RectMode::Default {
+            return None;
+        }
+        match self.args.get(1) {
+            Some(Arg::Number(v)) => Some(*v),
+            _ => None,
+        }
+    }
+
+    fn advance(&mut self, value: Arg) -> Step {
+        self.args.push(value);
+        self.step_index += 1;
+        if self.step_index >= self.steps.len() {
+            Step {
+                message: None,
+                next: Next::Execute,
+                clear_selection: false,
+            }
+        } else {
+            stay(None)
+        }
+    }
+
+    fn apply_mode(&mut self, name: &str) -> Step {
+        match name {
+            "Vertical" => {
+                if !self.args.is_empty() {
+                    return stay(Some(
+                        "Rectangle: Vertical is chosen before the first point".into(),
+                    ));
+                }
+                self.mode = RectMode::Vertical;
+                self.steps = vec![
+                    RectStep::VertStart,
+                    RectStep::VertEnd,
+                    RectStep::VertHeight,
+                    RectStep::VertSide,
+                ];
+                if self.rounded {
+                    self.steps.push(RectStep::RoundedRadius);
+                }
+                stay(None)
+            }
+            "Center" => {
+                self.mode = RectMode::Center;
+                self.steps = vec![RectStep::Center, RectStep::CenterCorner];
+                if self.rounded {
+                    self.steps.push(RectStep::RoundedRadius);
+                }
+                stay(Some(
+                    "Rectangle: Center mode -- pick the centre, then a corner.".into(),
+                ))
+            }
+            "3Point" => {
+                self.mode = RectMode::ThreePoint;
+                self.steps = vec![
+                    RectStep::ThreeCorner1,
+                    RectStep::ThreeCorner2,
+                    RectStep::ThreeOpposite,
+                ];
+                if self.rounded {
+                    self.steps.push(RectStep::RoundedRadius);
+                }
+                stay(Some(
+                    "Rectangle: 3Point mode -- pick two adjacent corners, then a point on the opposite side."
+                        .into(),
+                ))
+            }
+            "Rounded" => {
+                if !self.rounded {
+                    self.rounded = true;
+                    if self.steps.last() != Some(&RectStep::RoundedRadius) {
+                        self.steps.push(RectStep::RoundedRadius);
+                    }
+                }
+                stay(Some(
+                    "Rectangle: Rounded -- after the corners, type the corner radius or pick a point the corner passes through."
+                        .into(),
+                ))
+            }
+            other => stay(Some(format!(
+                "Rectangle: the {other} option is not implemented yet"
+            ))),
+        }
+    }
+
+    pub fn feed(&mut self, protocol: &Protocol, input: Input<'_>, ctx: &Context<'_>) -> Step {
+        match input {
+            Input::Cancel => finish(Some("Rectangle cancelled".into())),
+            Input::Enter => self.handle_enter(),
+            Input::Point(p) => self.handle_point(p, ctx),
+            Input::Text(raw) => self.handle_text(protocol, raw, ctx),
+        }
+    }
+
+    fn handle_enter(&mut self) -> Step {
+        match self.current_step() {
+            Some(RectStep::Width) => {
+                if let Some(len) = self.typed_length() {
+                    return self.advance(Arg::Number(len.abs()));
+                }
+                finish(Some("Rectangle cancelled".into()))
+            }
+            Some(RectStep::VertHeight) => {
+                if let (Some(Arg::Point(a)), Some(Arg::Point(b))) =
+                    (self.args.first(), self.args.get(1))
+                {
+                    return self.advance(Arg::Number(text::dist(*a, *b)));
+                }
+                finish(Some("Rectangle cancelled".into()))
+            }
+            _ => finish(Some("Rectangle cancelled".into())),
+        }
+    }
+
+    fn handle_point(&mut self, point: [f64; 3], ctx: &Context<'_>) -> Step {
+        let Some(step) = self.current_step() else {
+            return finish(Some("Rectangle cancelled".into()));
+        };
+        match step {
+            RectStep::Width => {
+                let Some(Arg::Point(c1)) = self.args.first() else {
+                    return stay(Some("Rectangle: the width must not be zero".into()));
+                };
+                let value = dot(sub(point, *c1), ctx.cplane.y);
+                if value.abs() < ZERO_TOL {
+                    return stay(Some("Rectangle: the width must not be zero".into()));
+                }
+                self.advance(Arg::Number(value))
+            }
+            RectStep::VertHeight => {
+                let Some(base) = self.last_point() else {
+                    return stay(Some(
+                        "there is no reference point to measure that distance from".into(),
+                    ));
+                };
+                self.advance(Arg::Number(text::dist(base, point)))
+            }
+            RectStep::RoundedRadius => match self.radius_from_point(point, &ctx.cplane) {
+                Ok(r) => self.advance(Arg::Number(r)),
+                Err(msg) => stay(Some(msg)),
+            },
+            _ => self.advance(Arg::Point(point)),
+        }
+    }
+
+    fn handle_text(&mut self, protocol: &Protocol, raw: &str, ctx: &Context<'_>) -> Step {
+        let stripped = strip(raw);
+        if stripped.is_empty() {
+            return self.handle_enter();
+        }
+        let Some(step) = self.current_step() else {
+            return finish(Some("Rectangle cancelled".into()));
+        };
+        let numeric_wins = step.kind() == StepKind::Distance
+            && text::parse_number(stripped, ctx.model_unit).is_ok();
+        if !numeric_wins {
+            if let Some(matched) = protocol.match_mode_option(stripped) {
+                return match matched {
+                    Ok(name) => self.apply_mode(name),
+                    Err(msg) => stay(Some(msg)),
+                };
+            }
+        }
+        match step {
+            RectStep::OtherOrLength => {
+                if let Ok(value) = text::parse_number(stripped, ctx.model_unit) {
+                    if value.abs() < ZERO_TOL {
+                        return stay(Some("Rectangle: the length must not be zero".into()));
+                    }
+                    self.steps.insert(self.step_index + 1, RectStep::Width);
+                    return self.advance(Arg::Number(value));
+                }
+                match text::parse_point(stripped, &ctx.cplane, self.last_point(), ctx.model_unit) {
+                    Ok(p) => self.advance(Arg::Point(p)),
+                    Err(e) => stay(Some(e)),
+                }
+            }
+            RectStep::Width => {
+                if let Ok(value) = text::parse_number(stripped, ctx.model_unit) {
+                    if value.abs() < ZERO_TOL {
+                        return stay(Some("Rectangle: the width must not be zero".into()));
+                    }
+                    return self.advance(Arg::Number(value));
+                }
+                match text::parse_point(stripped, &ctx.cplane, self.last_point(), ctx.model_unit) {
+                    Ok(p) => self.handle_point(p, ctx),
+                    Err(e) => stay(Some(e)),
+                }
+            }
+            RectStep::VertHeight => {
+                if let Ok(value) = text::parse_number(stripped, ctx.model_unit) {
+                    return self.advance(Arg::Number(value));
+                }
+                match text::parse_point(stripped, &ctx.cplane, self.last_point(), ctx.model_unit) {
+                    Ok(p) => self.handle_point(p, ctx),
+                    Err(e) => stay(Some(e)),
+                }
+            }
+            RectStep::RoundedRadius => {
+                if let Ok(value) = text::parse_number(stripped, ctx.model_unit) {
+                    return self.advance(Arg::Number(value));
+                }
+                match text::parse_point(stripped, &ctx.cplane, self.last_point(), ctx.model_unit) {
+                    Ok(p) => self.handle_point(p, ctx),
+                    Err(e) => stay(Some(e)),
+                }
+            }
+            _ => {
+                match text::parse_point(stripped, &ctx.cplane, self.last_point(), ctx.model_unit) {
+                    Ok(p) => self.advance(Arg::Point(p)),
+                    Err(e) => stay(Some(e)),
+                }
+            }
+        }
+    }
+
+    fn radius_from_point(&self, point: [f64; 3], cplane: &CPlane) -> Result<f64, String> {
+        let corners = self.plain_corners(cplane)?;
+        let mut best_i = 0usize;
+        let mut best_d = f64::INFINITY;
+        for (i, c) in corners.iter().enumerate() {
+            let d = text::dist(point, *c);
+            if d < best_d {
+                best_d = d;
+                best_i = i;
+            }
+        }
+        let c = corners[best_i];
+        let prev = corners[(best_i + 3) % 4];
+        let nxt = corners[(best_i + 1) % 4];
+        let a = normalize(sub(prev, c))
+            .ok_or_else(|| "that point is outside the rectangle's corner".to_owned())?;
+        let b = normalize(sub(nxt, c))
+            .ok_or_else(|| "that point is outside the rectangle's corner".to_owned())?;
+        let d = sub(point, c);
+        let u = dot(d, a);
+        let v = dot(d, b);
+        if u <= 0.0 || v <= 0.0 {
+            return Err("that point is outside the rectangle's corner".into());
+        }
+        Ok(u + v + (2.0 * u * v).sqrt())
+    }
+
+    fn plain_corners(&self, cplane: &CPlane) -> Result<[[f64; 3]; 4], String> {
+        match self.mode {
+            RectMode::Default => {
+                let Some(Arg::Point(c1)) = self.args.first() else {
+                    return Err("Rectangle: missing first corner".into());
+                };
+                let c1 = *c1;
+                let c2 = if let Some(len) = self.typed_length() {
+                    let Some(Arg::Number(width)) = self.args.get(2) else {
+                        return Err("Rectangle: missing width".into());
+                    };
+                    let width = *width;
+                    [
+                        c1[0] + len * cplane.x[0] + width * cplane.y[0],
+                        c1[1] + len * cplane.x[1] + width * cplane.y[1],
+                        c1[2] + len * cplane.x[2] + width * cplane.y[2],
+                    ]
+                } else {
+                    let Some(Arg::Point(c2)) = self.args.get(1) else {
+                        return Err("Rectangle: missing opposite corner".into());
+                    };
+                    *c2
+                };
+                axis_aligned_corners(c1, c2, cplane, "the two corners")
+            }
+            RectMode::Center => {
+                let (Some(Arg::Point(centre)), Some(Arg::Point(corner))) =
+                    (self.args.first(), self.args.get(1))
+                else {
+                    return Err("Rectangle: missing centre or corner".into());
+                };
+                let (centre, corner) = (*centre, *corner);
+                let [cu, cv, wc] = cplane.from_world(centre);
+                let [ku, kv, _] = cplane.from_world(corner);
+                if (ku - cu).abs() < AREA_TOL || (kv - cv).abs() < AREA_TOL {
+                    return Err(zero_area("the centre and the corner"));
+                }
+                let corner_at_wc = cplane.to_world(ku, kv, wc);
+                let opposite = [
+                    2.0 * centre[0] - corner_at_wc[0],
+                    2.0 * centre[1] - corner_at_wc[1],
+                    2.0 * centre[2] - corner_at_wc[2],
+                ];
+                axis_aligned_corners(corner_at_wc, opposite, cplane, "the centre and the corner")
+            }
+            RectMode::ThreePoint => {
+                let (Some(Arg::Point(a)), Some(Arg::Point(b)), Some(Arg::Point(side))) =
+                    (self.args.first(), self.args.get(1), self.args.get(2))
+                else {
+                    return Err("3Point rectangle: missing corner points".into());
+                };
+                three_point_corners(*a, *b, *side, cplane)
+            }
+            RectMode::Vertical => {
+                let (
+                    Some(Arg::Point(a)),
+                    Some(Arg::Point(b)),
+                    Some(Arg::Number(h_raw)),
+                    Some(Arg::Point(pick)),
+                ) = (
+                    self.args.first(),
+                    self.args.get(1),
+                    self.args.get(2),
+                    self.args.get(3),
+                )
+                else {
+                    return Err("Rectangle: missing vertical rectangle inputs".into());
+                };
+                let (a, b, h_raw, pick) = (*a, *b, *h_raw, *pick);
+                let n = cplane.z;
+                let sign = if dot(sub(pick, a), n) < 0.0 {
+                    -1.0
+                } else {
+                    1.0
+                };
+                let h = h_raw.abs();
+                if text::dist(a, b) <= ZERO_TOL || h <= ZERO_TOL {
+                    return Err("Rectangle: the edge and the height must not be zero".into());
+                }
+                let e_raw = sub(b, a);
+                let e_proj = sub(e_raw, scale(n, dot(e_raw, n)));
+                let e = normalize(e_proj).ok_or_else(|| {
+                    "Rectangle: the edge must not run along the construction plane normal"
+                        .to_owned()
+                })?;
+                let side = add(a, scale(n, sign * h));
+                let vplane = CPlane {
+                    origin: a,
+                    x: e,
+                    y: n,
+                    z: cross(e, n),
+                };
+                three_point_corners(a, b, side, &vplane)
+            }
+        }
+    }
+
+    pub fn build_payload(&self, cplane: &CPlane) -> Result<Payload, String> {
+        let corners = self.plain_corners(cplane)?;
+        if !corners.iter().flatten().all(|v| v.is_finite()) {
+            return Err("Rectangle: the rectangle is not finite".into());
+        }
+        if !self.rounded {
+            return Ok(Payload::CreateRectangle(corners, None));
+        }
+        let Some(Arg::Number(radius)) = self.args.last() else {
+            return Err("Rectangle: missing corner radius".into());
+        };
+        let radius = *radius;
+        if !radius.is_finite() {
+            return Err("Rectangle: the rectangle is not finite".into());
+        }
+        if radius < 0.0 {
+            return Err("Rounded rectangle: the corner radius cannot be negative".into());
+        }
+        let mut min_side = f64::INFINITY;
+        for i in 0..4 {
+            let s = text::dist(corners[i], corners[(i + 1) % 4]);
+            if s < min_side {
+                min_side = s;
+            }
+        }
+        let half = min_side / 2.0;
+        if radius > half + ZERO_TOL {
+            return Err(format!(
+                "Rounded rectangle: radius {} is larger than half the shorter side ({})",
+                text::format_g(radius),
+                text::format_g(half)
+            ));
+        }
+        Ok(Payload::CreateRectangle(corners, Some(radius)))
+    }
+}
+
+fn stay(message: Option<String>) -> Step {
+    Step {
+        message,
+        next: Next::Continue,
+        clear_selection: false,
+    }
+}
+
+fn finish(message: Option<String>) -> Step {
+    Step {
+        message,
+        next: Next::Finish,
+        clear_selection: false,
+    }
+}
+
+fn zero_area(what: &str) -> String {
+    format!("Rectangle: {what} must differ in both directions -- that rectangle would have no area")
+}
+
+fn axis_aligned_corners(
+    c1: [f64; 3],
+    c2: [f64; 3],
+    cplane: &CPlane,
+    what: &str,
+) -> Result<[[f64; 3]; 4], String> {
+    let [u1, v1, w1] = cplane.from_world(c1);
+    let [u2, v2, _] = cplane.from_world(c2);
+    if (u1 - u2).abs() < AREA_TOL || (v1 - v2).abs() < AREA_TOL {
+        return Err(zero_area(what));
+    }
+    let (u0, u1_) = (u1.min(u2), u1.max(u2));
+    let (v0, v1_) = (v1.min(v2), v1.max(v2));
+    Ok([
+        cplane.to_world(u0, v0, w1),
+        cplane.to_world(u1_, v0, w1),
+        cplane.to_world(u1_, v1_, w1),
+        cplane.to_world(u0, v1_, w1),
+    ])
+}
+
+fn three_point_corners(
+    a: [f64; 3],
+    b: [f64; 3],
+    side: [f64; 3],
+    cplane: &CPlane,
+) -> Result<[[f64; 3]; 4], String> {
+    let [ax, ay, _] = cplane.from_world(a);
+    let [bx, by, _] = cplane.from_world(b);
+    let [cx, cy, _] = cplane.from_world(side);
+    let (ex, ey) = (bx - ax, by - ay);
+    let edge = ex.hypot(ey);
+    if edge < AREA_TOL {
+        return Err(format!(
+            "3Point rectangle: the two adjacent corners must differ (they are {} apart)",
+            format_3g(edge)
+        ));
+    }
+    let (px, py) = (-ey / edge, ex / edge);
+    let width = (cx - ax) * px + (cy - ay) * py;
+    if width.abs() < AREA_TOL {
+        return Err(format!(
+            "3Point rectangle: the third point lies on the line through the two corners (width {}), so there is no rectangle to build",
+            format_3g(width)
+        ));
+    }
+    let (dx, dy) = (px * width, py * width);
+    Ok([
+        cplane.to_world(ax, ay, 0.0),
+        cplane.to_world(bx, by, 0.0),
+        cplane.to_world(bx + dx, by + dy, 0.0),
+        cplane.to_world(ax + dx, ay + dy, 0.0),
+    ])
+}
+
+fn format_3g(v: f64) -> String {
+    if v == 0.0 {
+        return "0".into();
+    }
+    let abs = v.abs();
+    if !(1e-4..1e3).contains(&abs) {
+        let s = format!("{v:.2e}");
+        if let Some((m, e)) = s.split_once('e') {
+            let m = m.trim_end_matches('0').trim_end_matches('.');
+            let (sign, digits) = match e.strip_prefix('-') {
+                Some(rest) => ("-", rest),
+                None => ("+", e.strip_prefix('+').unwrap_or(e)),
+            };
+            let exp: i32 = digits.parse().unwrap_or(0);
+            return format!("{m}e{sign}{exp:02}");
+        }
+        return s;
+    }
+    let digits = (abs.log10().floor() as i32) + 1;
+    let frac = (3 - digits).max(0) as usize;
+    let s = format!("{v:.frac$}");
+    if s.contains('.') {
+        s.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        s
+    }
+}
+
+fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn scale(a: [f64; 3], s: f64) -> [f64; 3] {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn normalize(v: [f64; 3]) -> Option<[f64; 3]> {
+    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if !n.is_finite() || n <= ZERO_TOL {
+        return None;
+    }
+    Some([v[0] / n, v[1] / n, v[2] / n])
+}

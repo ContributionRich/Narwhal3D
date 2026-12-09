@@ -47,6 +47,7 @@ extern "C" {
 #define NC_COMMAND_SCALE 11u  /* #226: set, base, factor or two reference points; Copy/Rigid/Enter factor: host */
 #define NC_COMMAND_MIRROR 12u /* #227: set, plane start/end (copies); 3Point/Copy/axes/Object: host */
 #define NC_COMMAND_CIRCLE 13u /* #220: centre, radius in the active CPlane; Deformable/2Point/3Point/Tangent/Vertical/size options: host */
+#define NC_COMMAND_RECTANGLE 14u /* #320: corners, length/width, Center, 3Point, Vertical, Rounded in active CPlane; EdgeMidpoint/AroundCurve refused by name */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -76,6 +77,10 @@ extern "C" {
 /* One exact rational circle: nc_session_effect_points gives {centre, frame x axis, frame y axis,
  * {radius, 0, 0}}; point[] = centre. APPLIED as CREATE_POINT; the message adds " (r=<%g>)". */
 #define NC_EFFECT_CREATE_CIRCLE 12u
+/* One exact rectangle (#320): nc_session_effect_points gives the four ordered world corners
+ * {c0, c1, c2, c3} and, when Rounded is active, a fifth entry {radius, 0, 0}; point[] = c0.
+ * APPLIED as CREATE_POINT; when Rounded is active the message adds " (corners R<%g>)". */
+#define NC_EFFECT_CREATE_RECTANGLE 13u
 
 #define NC_REPLY_CLEAR_SELECTION 1u /* host must clear the viewport selection */
 

@@ -2952,6 +2952,35 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "rectangle-cmd-python-policy",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "_corner_count",
+        "_parse_other_corner",
+        "_parse_width",
+        "_opposite_corner",
+        "_plain_rectangle",
+        "ZERO_AREA"
+      ],
+      "bytes": 11520,
+      "native_adapter": "narwhal3d/native_command.py COMMAND_RECTANGLE / EFFECT_CREATE_RECTANGLE",
+      "native_replacement": "native/command_core/src/rectangle.rs CommandId::Rectangle (registered in catalog.rs NATIVE)",
+      "status": "retired",
+      "reachable": "none: RectangleCmd always runs through native_command.Session(COMMAND_RECTANGLE) with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs",
+          "spike/test_rectangle_command_core.py",
+          "spike/test_curve_options.py"
+        ],
+        "mutants": [
+          "native/command_core/src/rectangle.rs axis_aligned_corners drops CPlane transform: Rust sessions.rs and Python test_rectangle_command_core.py RED"
+        ]
+      },
+      "issue": 320,
+      "note": "Superseded RectangleCmd step/option policy, length/width/rounded-corner parsing, and plain rectangle geometry planning moved to native/command_core/src/rectangle.rs. _VerticalRectMixin stays for PlaneCmd (out of scope)."
     }
   ]
 }

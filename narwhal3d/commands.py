@@ -4993,32 +4993,20 @@ class _VerticalRectMixin:
         return bridge.make_rectangle_3point(a, b, side, cplane.CPlane(a, e, n))
 
 
-class RectangleCmd(_VerticalRectMixin, Command):
-    # `Rectangle` -- two OPPOSITE corners (the command behavior,
-    # "(Default) Draws the rectangle using two opposite corners."). Built in the
-    # active CPlane as a closed polyline, so a rectangle drawn on Front stands up
-    # in the Front plane instead of lying flat (the same class of bug as the
-    # circle, ).
+class RectangleCmd(Command):
+    # `Rectangle` (#320): step/option policy, transitions, validation and exact
+    # corner/radius planning run in `native/command_core` (`CommandId::Rectangle`).
+    # Python performs only the acknowledged `EFFECT_CREATE_RECTANGLE` host boundary
+    # (exact curve creation via `bridge`, Undo boundary, and viewport preview/ortho
+    # glue). No Python fallback exists when the native library is unavailable.
     name = "Rectangle"
     description = ("Draw a rectangle. Pick two opposite corners in the "
                    "construction plane, or a corner, a length and a width.")
-    # The second step accepts either the opposite corner or a typed length. It is a
-    # DISTANCE step so typed numbers become side lengths rather than point constraints;
-    # a typed length inserts the Width step (see ``_parse_other_corner``).
     FIRST_PROMPT = "First corner of rectangle:"
     OTHER_PROMPT = "Other corner or length:"
     WIDTH_PROMPT = "Width. Press Enter to use length:"
+    ROUNDED_PROMPT = "Radius or point for rounded corner to pass through:"
     steps = [(FIRST_PROMPT, POINT), (OTHER_PROMPT, DISTANCE)]
-    # the top-level options the the reference CAD application 8 help documents for Rectangle
-    # (the command behavior). They are MODE options -- each branches the
-    # command into a different drawing mode. Only the default (two opposite
-    # corners) is implemented; the rest report "not implemented yet" through the
-    # framework's default on_mode rather than silently doing the default.
-    #
-    # NOTE: these six options are NOT in the command-coverage COMMANDS table --
-    # Rectangle's help page lists them under an <Options> tag, not "command-line
-    # options", so the general command-option inventory does not include them.
-    # Rectangle's options are therefore checked directly.
     options = (
         opts.Option("3Point", opts.MODE,
                     help=("Draws the rectangle using two adjacent corner "
@@ -5037,116 +5025,63 @@ class RectangleCmd(_VerticalRectMixin, Command):
                     help=("Rounds the corners of the rectangle with arcs or "
                           "conic sections.")),
     )
-
-    def on_mode(self, name, ctx):
-        if name == "Vertical":
-            return self._start_vertical()
-        if name == "Center":
-            # (the command behavior): "Center -- Draws the
-            # rectangle from the center point and a corner." The result is an
-            # AXIS-ALIGNED rectangle (sides along the CPlane axes) centred on the
-            # picked centre: the opposite corner is the picked corner mirrored
-            # through the centre, so bridge.make_rectangle(corner, opposite,
-            # plane) expresses it exactly -- no new geometry needed.
-            # Update the step labels so the prompts say "Center:"/"Corner:"
-            # (the explicit-refusal policy: a prompt still reading "Corner 1:" is a quiet lie).
-            self.steps = [("Center:", POINT), ("Corner:", POINT)]
-            return ("Rectangle: Center mode -- pick the centre, then a corner.",
-                    False)
-        if name == "3Point":
-            # (the command behavior): "3Point -- Draws the
-            # rectangle using two adjacent corner locations and a location on the
-            # opposite side." Two ADJACENT corners define one whole EDGE at any
-            # angle to the CPlane axes, so the result is generally NOT
-            # axis-aligned -- exactly what the refusal said
-            # bridge.make_rectangle could not express. That builder now exists
-            # (bridge.make_rectangle_3point), which takes the three points
-            # in exactly this order, so 3Point is now a real mode, not a refusal
-            # (the stale refusal is gone).
-            # Update the step labels so the prompts say "Corner 1:"/"Corner 2:"/
-            # "Opposite side:" (the explicit-refusal policy: a prompt that mislabels its step is a
-            # quiet lie).
-            self.steps = [("Corner 1:", POINT), ("Corner 2:", POINT),
-                          ("Opposite side:", POINT)]
-            return ("Rectangle: 3Point mode -- pick two adjacent corners, then "
-                    "a point on the opposite side.", False)
-        if name == "Rounded":
-            # (the command behavior): "Rounded -- Rounds the corners of
-            # the rectangle with arcs... Pick the radius of the rounded corner." A
-            # radius step follows the corners; the reference CAD application's prompt in the command UI is "Radius
-            # or point for rounded corner to pass through". Combines with Center/3Point.
-            if not self._rounded:
-                self._rounded = True
-                self.steps.append((self.ROUNDED_PROMPT, DISTANCE))
-            return ("Rectangle: Rounded -- after the corners, type the corner radius or "
-                    "pick a point the corner passes through.", False)
-        # EdgeMidpoint / Vertical / AroundCurve: keep reporting as they did before
-        # (the explicit-refusal policy -- an unimplemented option must never look implemented).
-        return f"Rectangle: the {name} option is not implemented yet", False
-
-    ROUNDED_PROMPT = "Radius or point for rounded corner to pass through:"
-    ZERO_AREA = ("Rectangle: {what} must differ in both directions -- "
-                 "that rectangle would have no area")
+    _native = None
+    _publication = None
 
     def __init__(self):
         super().__init__()
+        self._native = None
+        self._native_prompt = self.FIRST_PROMPT
+        self._publication = None
+        self._mode_name = None
         self._rounded = False
+        self._vertical_rect = False
+        self._typed_len = None
 
+    def _session(self, ctx):
+        if self._native is None:
+            self._native = native_command.Session(
+                native_command.COMMAND_RECTANGLE, _registry_revision(ctx),
+                self._active_cplane(ctx), coords.MODEL_UNIT)
+            self._native_prompt = self._native.first.prompt
+        return self._native
 
-    def _apply_option(self, m, ctx):
-        # a later mode (Center / 3Point) REPLACES the steps; keep the radius step last.
-        # Only Center / 3Point choose the SHAPE: `Rounded` (or a refused option) must not
-        # overwrite `self.mode`, which the base sets for every MODE option.
-        prev = self.mode
-        out = super()._apply_option(m, ctx)
-        if m.status == opts.BRANCH and m.option.name not in ("Center", "3Point"):
-            self.mode = prev
-        if self._rounded and (not self.steps or self.steps[-1][0] != self.ROUNDED_PROMPT):
-            self.steps.append((self.ROUNDED_PROMPT, DISTANCE))
-        return out
+    def begin(self, ctx):
+        model = getattr(ctx, "model", None)
+        if model is not None:
+            selection_state.begin_command(model)
+        self.args = []
+        self.step_index = 0
+        self.steps = [(self.FIRST_PROMPT, POINT)]
+        self._mode_name = None
+        self._rounded = False
+        self._vertical_rect = False
+        self._typed_len = None
+        self._session(ctx)
+        return None, False
+
+    @property
+    def prompt(self) -> str:
+        return self._native_prompt if self._native is not None else self.steps[0][0]
 
     def active_modes(self):
-        """The shape (Center / 3Point -- `self.mode`, which `_apply_option` keeps for
-        those two only) and, independently, Rounded."""
-        out = {self.mode} if self.mode in ("Center", "3Point") else set()
+        out = {self._mode_name} if self._mode_name in ("Center", "3Point") else set()
         if self._rounded:
             out.add("Rounded")
         return out
 
-    def _corner_count(self):
-        """How many args the shape takes before the Rounded radius."""
-        if self.mode == "3Point" or self._typed_length() is not None:
-            return 3                    # 3Point's points, or corner + length + width
-        return 2
-
-    def _current_label(self):
-        if self.step_index < len(self.steps):
-            return self.steps[self.step_index][0]
-        return None
-
     def permits_ortho(self):
-        """No Ortho for the OPPOSITE corner (default and Center modes). OURS (report #152):
-        Ortho holds a pick to "multiples of a specified angle from the last point created"
-        (commands/ortho.htm), and Shift toggles it; the opposite corner at 0 or 90 degrees
-        from the first corner is a zero-area rectangle, so Shift turned it into a line.
-        3Point's second corner is an EDGE direction, and keeps Ortho."""
-        if self.mode == "3Point" or getattr(self, "_vertical_rect", False):
+        """No Ortho for the OPPOSITE corner (default and Center modes). OURS (report #152)."""
+        if self._mode_name == "3Point" or self._vertical_rect:
             return True
-        return self._current_label() not in (self.OTHER_PROMPT, "Corner:")
-
-    def _typed_length(self):
-        """The SIGNED length typed at "Other corner or length", or None (a click)."""
-        if self.mode in ("Center", "3Point") or len(self.args) < 2:
-            return None
-        other = self.args[1]
-        return None if isinstance(other, tuple) else float(other)
+        p = self.prompt
+        return not (p.startswith(self.OTHER_PROMPT.rstrip(":"))
+                    or p.startswith(("Corner:", "Corner (")))
 
     def _cursor_sign(self, ctx, axis):
         """+1 / -1: which side of corner 1 the live cursor is on along `axis`.
 
-        (the help gives no rule): a typed length or width grows toward the
-        cursor, else +x / +y. The cursor is the viewport preview's (`ui`); headless
-        there is none, so the sign is +1.
+        Shared with `_LengthWidthMixin` (`BoxCmd`/`PlaneCmd`).
         """
         cursor = None
         getter = getattr(ctx, "cursor_point", None)
@@ -5164,192 +5099,172 @@ class RectangleCmd(_VerticalRectMixin, Command):
         along = sum((float(cursor[k]) - c1[k]) * float(axis[k]) for k in range(3))
         return -1.0 if along < -1e-9 else 1.0
 
-    def _parse_other_corner(self, text, ctx):
-        """"Other corner or length": a point is the opposite corner (unchanged); a
-        number is the LENGTH along the CPlane x axis, and the Width step follows."""
-        stripped = (text or "").strip()
-        try:
-            value = parse_number(stripped)
-        except ValueError:
-            return parse_point(stripped, self._active_cplane(ctx), self._last_point())
-        if abs(value) < 1e-12:
-            raise ValueError("Rectangle: the length must not be zero")
-        length = value * self._cursor_sign(ctx, self._active_cplane(ctx).xaxis)
-        # Inserted here, not after the feed: the base `_feed` runs `execute` the moment
-        # the last step is answered, so the Width step must exist before it advances.
-        # Nothing can fail between this parse and that advance.
-        self.steps.insert(self.step_index + 1, (self.WIDTH_PROMPT, DISTANCE))
-        return float(length)
-
-    def _parse_width(self, text, ctx):
-        """"Width": a typed number (toward the cursor's side), or a picked point --
-        its signed offset from corner 1 along the CPlane y axis."""
-        p = self._active_cplane(ctx)
-        stripped = (text or "").strip()
-        try:
-            value = parse_number(stripped)
-        except ValueError:
-            P = parse_point(stripped, p, self._last_point())
-            c1 = self.args[0]
-            value = sum((P[k] - c1[k]) * float(p.yaxis[k]) for k in range(3))
-            if abs(value) < 1e-12:
-                raise ValueError("Rectangle: the width must not be zero")
-            return value
-        if abs(value) < 1e-12:
-            raise ValueError("Rectangle: the width must not be zero")
-        return value * self._cursor_sign(ctx, p.yaxis)
-
-    def _enter_default(self, ctx):
-        """"Width. Press Enter to use length" -- Enter makes a square."""
-        vertical = self._vertical_enter(ctx)
-        if vertical is not None:
-            return vertical
-        length = self._typed_length()
-        if self._current_label() == self.WIDTH_PROMPT and length is not None:
-            return abs(length) * self._cursor_sign(ctx, self._active_cplane(ctx).yaxis)
-        return None
-
     def axis_constraint(self, plane, resolve=None):
-        """At the Width step the cursor rides the far side of the typed length (along
-        the CPlane y axis), so the rubber band IS length x width while you choose."""
-        length = self._typed_length()
-        if self._current_label() != self.WIDTH_PROMPT or length is None:
+        """At the Width step the cursor rides the far side of the typed length."""
+        if (not self.prompt.startswith(self.WIDTH_PROMPT.rstrip(":"))
+                or self._typed_len is None or not self.args):
             return None
         c1 = self.args[0]
-        origin = tuple(c1[k] + length * float(plane.xaxis[k]) for k in range(3))
+        origin = tuple(c1[k] + self._typed_len * float(plane.xaxis[k]) for k in range(3))
         return origin, tuple(float(c) for c in plane.yaxis)
 
-    def _opposite_corner(self, p):
-        """Corner 2: the clicked one, or corner 1 + length * x + width * y."""
-        length = self._typed_length()
-        if length is None:
-            return self.args[1]
-        c1, width = self.args[0], float(self.args[2])
-        return tuple(c1[k] + length * float(p.xaxis[k]) + width * float(p.yaxis[k])
-                     for k in range(3))
-
-    def _parse_distance(self, text, ctx):
-        """The rounded-corner step: a typed radius, or a point the corner arc passes
-        through. For a corner C with unit edges a, b and the point at inward offsets
-        u = (P-C).a, v = (P-C).b, the arc centred C + r(a+b) passes through P when
-        r^2 - 2(u+v) r + (u^2+v^2) = 0, i.e. r = u + v +- sqrt(2uv). The corner arc spans
-        only the quadrant facing C, where u, v <= r -- the SMALLER root has r < max(u, v)
-        (P on the far side of a small circle), so the LARGER root is the one. The corner
-        nearest P is used. (The other two DISTANCE steps -- "Other corner or length"
-        and "Width" -- are dispatched first.)"""
-        label = self._current_label()
-        if label == self.OTHER_PROMPT:
-            return self._parse_other_corner(text, ctx)
-        if label == self.WIDTH_PROMPT:
-            return self._parse_width(text, ctx)
-        stripped = (text or "").strip()
-        try:
-            return parse_number(stripped)
-        except ValueError:
-            pass
-        geom = self._plain_rectangle(ctx)
-        if isinstance(geom, str):
-            raise ValueError(geom)
-        corners = bridge._polyline_vertices(geom)[:4]
-        P = parse_point(stripped, self._active_cplane(ctx), self._last_point())
-        i = min(range(4), key=lambda k: math.dist(P, corners[k]))
-        C, prev, nxt = corners[i], corners[i - 1], corners[(i + 1) % 4]
-        a = cplane.normalize(tuple(prev[k] - C[k] for k in range(3)))
-        b = cplane.normalize(tuple(nxt[k] - C[k] for k in range(3)))
-        d = tuple(P[k] - C[k] for k in range(3))
-        u, v = cplane.dot(d, a), cplane.dot(d, b)
-        if u <= 0 or v <= 0:
-            raise ValueError("that point is outside the rectangle's corner")
-        return u + v + math.sqrt(2 * u * v)
-
-    def _plain_rectangle(self, ctx):
-        """The sharp-cornered rectangle the corner steps define (geometry or refusal)."""
-        p = self._active_cplane(ctx)
-        if self.mode == "Center":
-            centre, corner = self.args[:2]
-            cu, cv, _wc = p.from_world(centre)
-            ku, kv, _wk = p.from_world(corner)
-            if abs(ku - cu) < 1e-9 or abs(kv - cv) < 1e-9:
-                return self.ZERO_AREA.format(what="the centre and the corner")
-            # at the CENTRE's elevation (#151): the corner is laid into that plane
-            corner = p.to_world(ku, kv, _wc)
-            opposite = tuple(2 * centre[i] - corner[i] for i in range(3))
-            return bridge.make_rectangle(corner, opposite, p)
-        if self.mode == "3Point":
+    def feed(self, text: str, ctx):
+        if getattr(ctx, "begin_undo", None) is None or not self.records_undo:
             try:
-                return bridge.make_rectangle_3point(*self.args[:3], p)
-            except ValueError as e:
-                return str(e)
-        c1, c2 = self.args[0], self._opposite_corner(p)
-        u1, v1, _w1 = p.from_world(c1)
-        u2, v2, _w2 = p.from_world(c2)
-        if abs(u1 - u2) < 1e-9 or abs(v1 - v2) < 1e-9:
-            return self.ZERO_AREA.format(what="the two corners")
-        return bridge.make_rectangle(c1, c2, p)
+                return self._feed(text, ctx)
+            except BaseException:
+                if self._native is not None:
+                    self._native.close()
+                raise
+        owns = not ctx.undo.recording
+        ctx.begin_undo(self.name)
+        self._publication = None
+        try:
+            result = self._feed(text, ctx)
+            ctx.end_undo()
+        except BaseException:
+            self._unwind(ctx, owns)
+            raise
+        self._publication = None
+        return result
+
+    def _apply_cursor_sign(self, text, prev_prompt, plane, ctx):
+        stripped = (text or "").strip()
+        if prev_prompt.startswith(self.OTHER_PROMPT.rstrip(":")) and stripped:
+            try:
+                val = parse_number(stripped)
+            except ValueError:
+                return text
+            if self._cursor_sign(ctx, plane.xaxis) < 0.0:
+                return repr(-val)
+        elif prev_prompt.startswith(self.WIDTH_PROMPT.rstrip(":")):
+            if not stripped and self._typed_len is not None:
+                if self._cursor_sign(ctx, plane.yaxis) < 0.0:
+                    return repr(-abs(self._typed_len))
+            elif stripped:
+                try:
+                    val = parse_number(stripped)
+                except ValueError:
+                    return text
+                if self._cursor_sign(ctx, plane.yaxis) < 0.0:
+                    return repr(-val)
+        return text
+
+    def _sync_preview(self, prev_prompt, fed_text, reply, plane):
+        new_prompt = reply.prompt
+        base = new_prompt.split(" (", 1)[0].rstrip(":") + ":" if new_prompt else self.FIRST_PROMPT
+        kind = (DISTANCE if base.startswith((
+            self.OTHER_PROMPT.rstrip(":"),
+            self.WIDTH_PROMPT.rstrip(":"),
+            "Height.",
+            self.ROUNDED_PROMPT.rstrip(":"),
+        )) else POINT)
+        self.steps = [(base, kind)]
+        self.step_index = 0
+        if new_prompt.startswith(("Center:", "Center (")):
+            self._mode_name, self._vertical_rect = "Center", False
+        elif new_prompt.startswith("Corner 1"):
+            self._mode_name, self._vertical_rect = "3Point", False
+        elif new_prompt.startswith("Start of edge"):
+            self._mode_name, self._vertical_rect = None, True
+        if (reply.message or "").startswith("Rectangle: Rounded --"):
+            self._rounded = True
+        if new_prompt == prev_prompt:
+            return
+        if prev_prompt.startswith((self.FIRST_PROMPT.rstrip(":"), "Center:", "Center (",
+                                   "Corner 1", "Corner 2", "Start of edge", "End of edge")):
+            try:
+                self.args.append(parse_point((fed_text or "").strip(), plane, self._last_point()))
+            except ValueError:
+                pass
+        elif (prev_prompt.startswith(self.OTHER_PROMPT.rstrip(":"))
+              and new_prompt.startswith(self.WIDTH_PROMPT.rstrip(":"))):
+            try:
+                val = float(parse_number((fed_text or "").strip()))
+                self._typed_len = val
+                self.args.append(val)
+            except ValueError:
+                pass
+        elif prev_prompt.startswith("Height.") and new_prompt.startswith("Choose rectangle"):
+            stripped = (fed_text or "").strip()
+            if not stripped and len(self.args) >= 2:
+                self.args.append(math.dist(self.args[0], self.args[1]))
+            else:
+                try:
+                    self.args.append(float(parse_number(stripped)))
+                except ValueError:
+                    pass
+
+    def _feed(self, text: str, ctx):
+        session = self._session(ctx)
+        plane = self._active_cplane(ctx)
+        prev_prompt = self._native_prompt
+        fed = self._apply_cursor_sign(text, prev_prompt, plane, ctx)
+        reply = session.feed(native_command.INPUT_TEXT, fed, _registry_revision(ctx),
+                             plane, coords.MODEL_UNIT)
+        self._native_prompt = reply.prompt
+        if reply.transition == native_command.PROMPT:
+            self._sync_preview(prev_prompt, fed, reply, plane)
+            return reply.message, False
+        if reply.transition != native_command.EFFECT:
+            session.close()
+            return reply.message, True
+        if reply.effect_kind != native_command.EFFECT_CREATE_RECTANGLE:
+            session.close()
+            raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        pts = session.effect_points(reply)
+        corners = pts[:4]
+        geom = (bridge.make_rounded_rectangle(corners, pts[4][0])
+                if len(pts) == 5 else bridge.make_polyline([*corners, corners[0]], degree=1))
+        if getattr(ctx, "undo", None) is not None:
+            entry = selection_state._state.get(ctx.model)
+            self._publication = {
+                "baseline": ctx.model.snapshot(),
+                "record": ctx.undo._open,
+                "captured": ctx.undo.captured,
+                "counter": ctx.counters.get("Rectangle"),
+                "created": None if entry is None else (
+                    list(entry["created"]), list(entry["batch"]) if "batch" in entry else None),
+            }
+        _, display_name = ctx.add_geometry(geom, "Rectangle")
+        done = session.resolve(reply, native_command.APPLIED, _registry_revision(ctx),
+                               display_name)
+        session.close()
+        return done.message, True
+
+    def _unwind(self, ctx, owns):
+        publication, self._publication = self._publication, None
+        stack = ctx.undo
+        try:
+            if publication is not None and stack._open is publication["record"]:
+                baseline = publication["baseline"]
+                if not NarwhalContext._same_publication_document(baseline, ctx.model.snapshot()):
+                    ctx.model.validate_restore(baseline)
+                    ctx._restore_document(baseline)
+                if not publication["captured"]:
+                    publication["record"].before = None
+                if publication["counter"] is None:
+                    ctx.counters.pop("Rectangle", None)
+                else:
+                    ctx.counters["Rectangle"] = publication["counter"]
+                entry = selection_state._state.get(ctx.model)
+                if entry is not None and publication["created"] is not None:
+                    created, batch = publication["created"]
+                    entry["created"][:] = created
+                    if batch is None:
+                        entry.pop("batch", None)
+                    else:
+                        entry["batch"] = batch
+        finally:
+            try:
+                if stack.recording:
+                    stack.abandon() if owns else ctx.end_undo()
+            finally:
+                if self._native is not None:
+                    self._native.close()
 
     def execute(self, ctx: NarwhalContext):
-        if getattr(self, "_vertical_rect", False):
-            geom = self._vertical_boundary(ctx)
-            if isinstance(geom, str):
-                return geom, True
-            _, display_name = ctx.add_geometry(geom, "Rectangle")
-            return f"Created {display_name}", True
-        if self._rounded:
-            geom = self._plain_rectangle(ctx)
-            if isinstance(geom, str):
-                return geom, True
-            radius = float(self.args[self._corner_count()])
-            try:
-                geom = bridge.make_rounded_rectangle(
-                    bridge._polyline_vertices(geom)[:4], radius)
-            except ValueError as e:
-                return str(e), True
-            _, display_name = ctx.add_geometry(geom, "Rectangle")
-            return f"Created {display_name} (corners R{radius:g})", True
-        p = self._active_cplane(ctx)
-        if self.mode == "Center":
-            # args = [centre, corner]. The rectangle is axis-aligned in the
-            # CPlane and centred on the centre, so the opposite corner is the
-            # corner mirrored through the centre (a pure world-space reflection --
-            # no CPlane round-trip needed). make_rectangle(corner, opposite, p)
-            # then builds the exact axis-aligned rectangle.
-            centre, corner = self.args
-            cu, cv, _wc = p.from_world(centre)
-            ku, kv, _wk = p.from_world(corner)
-            if abs(ku - cu) < 1e-9 or abs(kv - cv) < 1e-9:
-                return self.ZERO_AREA.format(what="the centre and the corner"), True
-            # at the CENTRE's elevation (#151): the corner is laid into that plane
-            corner = p.to_world(ku, kv, _wc)
-            opposite = (2 * centre[0] - corner[0],
-                        2 * centre[1] - corner[1],
-                        2 * centre[2] - corner[2])
-            geom = bridge.make_rectangle(corner, opposite, p)
-        elif self.mode == "3Point":
-            # args = [corner_a, corner_b, side_point] -- two ADJACENT
-            # corners then a point on the opposite side, in exactly that order
-            # (the builder's signature, ). The builder raises ValueError for
-            # the two degenerate cases (a == b; side_point on the line through
-            # a,b) with a message written to be surfaced verbatim, so a refusal
-            # is `return str(e)` rather than a crash (the explicit-refusal policy).
-            corner_a, corner_b, side_point = self.args
-            try:
-                geom = bridge.make_rectangle_3point(
-                    corner_a, corner_b, side_point, p)
-            except ValueError as e:
-                return str(e), True
-        else:
-            # Default: two OPPOSITE corners (the behaviour), or corner 1 +
-            # a typed length and width.
-            c1, c2 = self.args[0], self._opposite_corner(p)
-            # The two corners must differ along BOTH CPlane axes, otherwise the
-            # rectangle has zero area: a line, never built silently (report #152).
-            u1, v1, _w1 = p.from_world(c1)
-            u2, v2, _w2 = p.from_world(c2)
-            if abs(u1 - u2) < 1e-9 or abs(v1 - v2) < 1e-9:
-                return self.ZERO_AREA.format(what="the two corners"), True
-            geom = bridge.make_rectangle(c1, c2, p)
-        _, display_name = ctx.add_geometry(geom, "Rectangle")
-        return f"Created {display_name}", True
+        raise native_command.CommandError("Rectangle executes through its native session")
 
 
 class PlaneCmd(_VerticalRectMixin, _LengthWidthMixin, Command):
