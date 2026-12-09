@@ -1,8 +1,8 @@
-"""Bootstrap the bundled runtime into the standalone Narwhal 3D application.
+"""Register the Narwhal 3D add-on inside the embedded runtime.
 
-Run by ``narwhal3d.sh`` via the bundled runtime's Python-script option. Registers
-the add-on straight from the source tree, removes host-specific UI chrome, and
-leaves the user in the Narwhal 3D modeling session.
+The native startup entry (``native/startup`` in the welcome) has already admitted the
+native cores, resolved the launch document and set the environment. What remains needs
+the embedded interpreter; see ``docs/NATIVE_STARTUP.md``.
 """
 import os
 import sys
@@ -204,15 +204,24 @@ def _open_launch_file(path, tries=[0]):
         screen = None
     if not ready and screen is not None and tries[0] < 120:
         return 0.25
-    from open_arg import open_line
-
     from narwhal3d.state import app_state
 
     print(f"[narwhal3d] opening {path}")
     try:
-        app_state.feed_line(open_line(path))
+        app_state.feed_line(f'Open "{path}"')
     except Exception as exc:  # noqa: BLE001
         print(f"[narwhal3d] could not open {path}: {exc!r}")
+    return None
+
+
+def _launch_file():
+    """The document resolved by the native startup entry (docs/NATIVE_STARTUP.md), or None."""
+    protocol = os.environ.get("NARWHAL3D_STARTUP_PROTOCOL")
+    if protocol == "1":
+        return os.environ.get("NARWHAL3D_STARTUP_OPEN") or None
+    if protocol is not None or "--" in sys.argv[:-1]:
+        print(f"[narwhal3d] launch file not opened: no native startup hand-over "
+              f"(protocol {protocol!r})", file=sys.stderr, flush=True)
     return None
 
 
@@ -293,11 +302,8 @@ def main():
 
     bpy.app.timers.register(_late, first_interval=0.3)
 
-    # Handle a file passed by the desktop (`narwhal3d.sh %f`) or command line.
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from open_arg import file_to_open
-
-    path = file_to_open(sys.argv)
+    # A file passed by the desktop (`narwhal3d.sh %f`) or command line, resolved natively.
+    path = _launch_file()
     if path:
         bpy.app.timers.register(lambda: _open_launch_file(path), first_interval=0.5)
     print("[narwhal3d] Narwhal 3D session ready")

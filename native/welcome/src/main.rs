@@ -168,7 +168,7 @@ enum UpdateEvent {
 struct LaunchConfig {
     runtime: PathBuf,
     bootstrap: PathBuf,
-    forwarded: Vec<String>,
+    forwarded: Vec<std::ffi::OsString>,
     request: PathBuf,
 }
 
@@ -265,20 +265,28 @@ fn request_path() -> PathBuf {
     ))
 }
 
-fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<LaunchConfig, String> {
+fn parse_args_from(
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+) -> Result<LaunchConfig, String> {
     let mut args = args.into_iter();
     let mut runtime = None;
     let mut bootstrap = None;
     let mut forwarded = Vec::new();
     while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--runtime" => runtime = args.next().map(PathBuf::from),
-            "--bootstrap" => bootstrap = args.next().map(PathBuf::from),
-            "--" => {
+        // Document arguments keep their exact OS bytes; only our own flags must be text.
+        match arg.to_str() {
+            Some("--runtime") => runtime = args.next().map(PathBuf::from),
+            Some("--bootstrap") => bootstrap = args.next().map(PathBuf::from),
+            Some("--") => {
                 forwarded.extend(args);
                 break;
             }
-            _ => return Err(format!("unknown welcome argument: {arg}")),
+            _ => {
+                return Err(format!(
+                    "unknown welcome argument: {}",
+                    arg.to_string_lossy()
+                ))
+            }
         }
     }
     Ok(LaunchConfig {
@@ -290,7 +298,7 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<LaunchConfi
 }
 
 fn parse_args() -> Result<LaunchConfig, String> {
-    parse_args_from(std::env::args().skip(1))
+    parse_args_from(std::env::args_os().skip(1))
 }
 
 fn recent_files_from(path: &Path) -> Vec<PathBuf> {
@@ -1264,7 +1272,19 @@ fn supervise_child(
     }
 }
 
+/// Required-component checks, in order, before the runtime starts.
+///
+/// Native admission of the required cores always runs first. The Python semantic
+/// preflight runs only when the launcher names its interpreter, and only after native
+/// admission passed, so a missing or stale core never reaches a Python process.
 fn preflight(config: &LaunchConfig) -> Result<(), String> {
+    let root = narwhal_startup::application_root(&config.bootstrap)
+        .ok_or("the bootstrap path has no application root")?;
+    narwhal_startup::admission::admit_required(root).map_err(|error| {
+        eprintln!("[narwhal3d] Cannot start: {error}");
+        "Required application components did not pass verification. Reinstall Narwhal 3D."
+            .to_owned()
+    })?;
     let Some(python) = std::env::var_os("NARWHAL3D_WELCOME_PREFLIGHT") else {
         return Ok(());
     };
@@ -1302,6 +1322,27 @@ fn preflight(config: &LaunchConfig) -> Result<(), String> {
     Ok(())
 }
 
+/// The runtime command: the native startup hand-over plus the welcome request channel.
+/// The launch document is resolved here, natively, against the launch directory.
+fn runtime_command(config: &LaunchConfig) -> Command {
+    let open = std::env::current_dir().ok().and_then(|cwd| {
+        narwhal_startup::launch_file(
+            &config.forwarded,
+            &cwd,
+            narwhal_startup::home_dir().as_deref(),
+        )
+    });
+    let mut command = Command::new(&config.runtime);
+    narwhal_startup::configure_runtime(
+        &mut command,
+        &config.bootstrap,
+        &config.forwarded,
+        open.as_deref(),
+    );
+    command.env("NARWHAL3D_WELCOME_REQUEST", &config.request);
+    command
+}
+
 fn spawn_runtime(
     config: &LaunchConfig,
     sender: Sender<RuntimeEvent>,
@@ -1309,19 +1350,8 @@ fn spawn_runtime(
     cancel_child: Arc<AtomicBool>,
     exit_code: Arc<AtomicI32>,
 ) -> Result<(), String> {
-    let mut command = Command::new(&config.runtime);
-    command
-        .arg("--factory-startup")
-        .arg("--python")
-        .arg(&config.bootstrap)
-        .arg("--")
-        .args(&config.forwarded)
-        .env("NARWHAL3D_DEFER_FIRST_PRESENT", "1")
-        .env_remove("NARWHAL3D_UI_READY")
-        .env_remove("NARWHAL3D_PRESENT_WATCHDOG")
-        .env("NARWHAL3D_WELCOME_REQUEST", &config.request)
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::piped());
+    let mut command = runtime_command(config);
+    command.stdout(Stdio::inherit()).stderr(Stdio::piped());
     child_process::configure(&mut command);
     #[cfg(windows)]
     let mut diagnostics = {
@@ -2404,7 +2434,7 @@ mod tests {
         let root = std::path::PathBuf::from(root);
         let config = super::LaunchConfig {
             runtime: root.join("runtime"),
-            bootstrap: root.join("bootstrap.py"),
+            bootstrap: root.join("launch/bootstrap.py"),
             forwarded: vec![],
             request: root.join("request"),
         };
@@ -2412,29 +2442,95 @@ mod tests {
         assert_eq!(super::preflight(&config).is_ok(), expected);
     }
 
+    /// Native admission runs first and gates the Python preflight; the Python preflight
+    /// still gates the runtime and must name the exact script.
     #[cfg(unix)]
     #[test]
-    fn welcome_preflight_requires_success_and_the_exact_script() {
+    fn welcome_preflight_admits_natively_before_the_exact_python_script() {
+        use narwhal_startup::admission::{library_file, REQUIRED};
+        use narwhal_startup::fixtures::{build_stub, Stub};
         use std::os::unix::fs::PermissionsExt;
         let root = temporary_dir("preflight");
+        fs::create_dir_all(root.join("launch")).unwrap();
         let python = root.join("python");
-        for success in [false, true] {
+        let marker = root.join("python-ran");
+        let run = |python_ok: bool, expected: bool| {
             let script = format!(
-                "#!/bin/sh\n[ \"{}1\" = -I ] && [ \"{}2\" = -B ] && [ \"{}3\" = \"{}/check_native.py\" ] || exit 99\nexit {}\n",
-                char::from(36), char::from(36), char::from(36), root.display(),
-                if success { 0 } else { 2 }
+                "#!/bin/sh\n: > \"{}\"\n[ \"{}1\" = -I ] && [ \"{}2\" = -B ] && [ \"{}3\" = \"{}/launch/check_native.py\" ] || exit 99\nexit {}\n",
+                marker.display(), char::from(36), char::from(36), char::from(36), root.display(),
+                if python_ok { 0 } else { 2 }
             );
             fs::write(&python, script).unwrap();
             fs::set_permissions(&python, fs::Permissions::from_mode(0o700)).unwrap();
-            let result = std::process::Command::new(std::env::current_exe().unwrap())
+            let _ = fs::remove_file(&marker);
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
                 .args(["--exact", "tests::preflight_child_contract"])
                 .env("NARWHAL_TEST_PREFLIGHT_ROOT", &root)
-                .env("NARWHAL_TEST_PREFLIGHT_OK", if success { "1" } else { "0" })
-                .env("NARWHAL3D_WELCOME_PREFLIGHT", &python)
-                .status()
-                .unwrap();
-            assert!(result.success());
+                .env(
+                    "NARWHAL_TEST_PREFLIGHT_OK",
+                    if expected { "1" } else { "0" },
+                )
+                .env("NARWHAL3D_WELCOME_PREFLIGHT", &python);
+            for core in REQUIRED {
+                // Only the fixture's packaged slot may be admitted.
+                command.env_remove(core.env);
+            }
+            assert!(command.status().unwrap().success());
+            marker.exists()
+        };
+        // No native cores: refused before any Python process starts.
+        assert!(
+            !run(true, false),
+            "Python preflight ran before native admission"
+        );
+        for core in REQUIRED {
+            let path = root.join("narwhal3d/native").join(library_file(core.stem));
+            build_stub(&path, &Stub::complete(&core));
         }
+        // Admitted cores: the Python preflight runs and its verdict decides.
+        assert!(run(false, false));
+        assert!(run(true, true));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn runtime_command_hands_the_native_launch_file_to_the_bootstrap() {
+        let root = temporary_dir("runtime-command");
+        let document = root.join("sample model.3dm");
+        fs::write(&document, b"x").unwrap();
+        let config = super::LaunchConfig {
+            runtime: root.join("runtime"),
+            bootstrap: root.join("launch/bootstrap.py"),
+            forwarded: vec!["--flag".into(), document.clone().into_os_string()],
+            request: root.join("welcome.request"),
+        };
+        let command = super::runtime_command(&config);
+        let value = |name: &str| {
+            command
+                .get_envs()
+                .find(|(key, _)| *key == name)
+                .and_then(|(_, value)| value.map(|value| value.to_owned()))
+        };
+        assert_eq!(value("NARWHAL3D_STARTUP_PROTOCOL"), Some("1".into()));
+        assert_eq!(
+            value("NARWHAL3D_STARTUP_OPEN"),
+            Some(document.into_os_string())
+        );
+        assert_eq!(
+            value("NARWHAL3D_WELCOME_REQUEST"),
+            Some(root.join("welcome.request").into_os_string())
+        );
+        assert_eq!(value("NARWHAL3D_DEFER_FIRST_PRESENT"), Some("1".into()));
+        let arguments: Vec<_> = command.get_args().collect();
+        assert_eq!(
+            arguments[..3],
+            [
+                "--factory-startup".as_ref(),
+                "--python".as_ref(),
+                config.bootstrap.as_os_str()
+            ]
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -2690,13 +2786,13 @@ mod tests {
                 "--flag",
             ]
             .into_iter()
-            .map(str::to_owned),
+            .map(std::ffi::OsString::from),
         )
         .unwrap();
         assert_eq!(config.runtime, Path::new("/runtime"));
         assert_eq!(config.bootstrap, Path::new("/bootstrap.py"));
         assert_eq!(config.forwarded, ["a.3dm", "--flag"]);
-        assert!(parse_args_from(["unexpected".to_owned()]).is_err());
+        assert!(parse_args_from(["unexpected".into()]).is_err());
     }
 
     #[test]
