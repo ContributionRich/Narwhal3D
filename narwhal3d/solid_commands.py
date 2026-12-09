@@ -905,7 +905,8 @@ class _EdgeBevelCmd(Command):
                 return self._begin_edit_target(raw, ctx)
             selected = list(ctx.selected_objects()) if hasattr(ctx, "selected_objects") else []
             if len(selected) == 1:
-                return self._begin_edit_target(selected[0], ctx)
+                target_name = getattr(selected[0], "name", selected[0])
+                return self._begin_edit_target(target_name, ctx)
             self._edit_mode = False
             return f"{self.name}: edit cancelled; select edges to {self.verb}", False
         if raw:
@@ -938,7 +939,8 @@ class _EdgeBevelCmd(Command):
 
     def on_cancel(self):
         """OURS: Preserve the selected edge set for PreviousEdgeSelection on cancel."""
-        self._record_previous_selection()
+        if self._edit_target_name is None:
+            self._record_previous_selection()
 
     def execute(self, ctx):
         if self.handle_input_active():

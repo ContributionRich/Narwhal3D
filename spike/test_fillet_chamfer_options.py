@@ -671,6 +671,42 @@ class BevelOptionsCommandWiringTests(unittest.TestCase):
         self.assertIn("cannot edit Legacy", msg)
         self.assertEqual(cmd.phase, cmd.SELECT_EDGES)
 
+    def test_edit_enter_uses_selected_object_name_and_cancel_preserves_previous_selection(self):
+        base_recipe = {"kind": "box", "dx": 10.0, "dy": 10.0, "dz": 10.0}
+        fillet_recipe = {
+            "kind": "fillet",
+            "size": 0.5,
+            "a": base_recipe,
+            "edges": [1, 2],
+            "edge_targets": [{"id": 1}, {"id": 2}],
+        }
+        ctx = _FakeCtx([
+            ("Box", self._box()),
+            ("Filleted_1", self.FakeBrep("Filleted_1", recipe=fillet_recipe)),
+        ])
+        prior = {
+            "document": ctx.model.file,
+            "owner_id": ctx.model.object_id_by_name("Box"),
+            "owner_name": "Box",
+            "edges": (3, 4),
+        }
+        self.solid._EdgeBevelCmd._previous_selection = prior
+        ctx._selected = [types.SimpleNamespace(name="Filleted_1")]
+
+        cmd = self.solid.FilletEdgeCmd()
+        cmd.begin(ctx)
+        cmd.feed("Edit", ctx)
+        msg, done = cmd.feed("", ctx)
+        self.assertFalse(done)
+        self.assertEqual(cmd.phase, cmd.EDIT_HANDLES)
+        self.assertEqual(cmd._owner_name, "Filleted_1")
+        self.assertEqual(list(cmd._edge_points), [1, 2])
+        self.assertIn("Editing Filleted_1", msg)
+
+        # Cancelling Edit must not record base-solid edge IDs under Filleted_1's owner_id.
+        cmd.on_cancel()
+        self.assertEqual(self.solid._EdgeBevelCmd._previous_selection, prior)
+
     def test_history_option_remains_explicitly_refused(self):
         ctx = _FakeCtx([("Box", self._box())])
         for cls in (self.solid.FilletEdgeCmd, self.solid.ChamferEdgeCmd):
