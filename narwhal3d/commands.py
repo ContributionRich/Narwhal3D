@@ -2635,8 +2635,10 @@ class CircleCmd(_StickySizeMixin, SizeStepMixin, Command):
         opts.Option("AroundCurve", opts.MODE,
                     help="Draw a circle perpendicular to a curve."),
         opts.Option("FitPoints", opts.MODE,
-                    help="Draw a circle by fitting to selected point objects, "
-                         "curve/surface control points, and mesh vertices."),
+                    help="Draw a circle by fitting to selected point objects or "
+                         "curve/surface control points (OURS: selecting a whole curve "
+                         "or surface uses all of its control points; mesh vertices are "
+                         "not supported yet)."),
         opts.Option("Tangent", opts.MODE,
                     help="Draw a circle tangent to curves."),
         opts.Option("Vertical", opts.MODE,
@@ -2645,12 +2647,27 @@ class CircleCmd(_StickySizeMixin, SizeStepMixin, Command):
                     choices=("Radius", "Diameter"), default="Radius",
                     help="Toggle between accepting a radius value and a diameter value."),
         opts.Option("Orientation", opts.MODE,
-                    help="Specify an orientation not on the construction plane."),
+                    help="Specify an orientation not on the construction plane "
+                         "(available at the Radius prompt after picking the center)."),
         opts.Option("Circumference", opts.VALUE, value_kind="number",
                     help="Specify the circle's circumference."),
         opts.Option("Area", opts.VALUE, value_kind="number",
                     help="Specify the circle's area."),
     )
+
+    def _reset_circle_modes(self):
+        """Clear mutually exclusive Circle mode flags before entering another mode."""
+        self._points_mode = None
+        self._vertical_circle = False
+        self._locked_radius = None
+        self._tangent = False
+        self._tan_radius = None
+        self._around_curve = False
+        self._around_curve_frame = None
+        self._fit_points = False
+        self._orientation_circle = False
+        self._size_step_index = 1
+        self._mode_pending_size_value = None
 
     def on_mode(self, name, ctx):
         """`2Point` ("Draws the circle from the two ends of its diameter") and
@@ -2660,6 +2677,8 @@ class CircleCmd(_StickySizeMixin, SizeStepMixin, Command):
         if name in ("2Point", "3Point"):
             if self.args:
                 return f"Circle: {name} is chosen before the first point", False
+            self._reset_circle_modes()
+            self._pending_size_value = None
             if name == "2Point":
                 self.steps = [("Start of diameter:", POINT), ("End of diameter:", POINT)]
             else:
@@ -2674,17 +2693,104 @@ class CircleCmd(_StickySizeMixin, SizeStepMixin, Command):
             # sets that direction; Enter keeps the prompt.
             if self.args:
                 return "Circle: Vertical is chosen before the first point", False
+            self._reset_circle_modes()
+            self.steps = list(type(self).steps)
+            self._apply_size_mode()
             self._vertical_circle = True
             self._locked_radius = None
             return None, False
         if name == "Tangent":
             if self.args:
                 return "Circle: Tangent is chosen before the first point", False
+            self._reset_circle_modes()
+            self._pending_size_value = None
             self.steps = list(_TANGENT_STEPS["Circle"])
             self._tangent = True
             self._tan_radius = None
             return "Circle: Tangent mode", False
+        if name == "AroundCurve":
+            # OURS: prompt sequence Select curve -> Center of circle on curve -> Radius,
+            # using closest point + curve tangent and Rust orthonormal frame stabilization.
+            if self.args:
+                return "Circle: AroundCurve is chosen before the first point", False
+            parked = getattr(self, "_pending_size_value", None)
+            if parked is None:
+                parked = getattr(self, "_mode_pending_size_value", None)
+            self._reset_circle_modes()
+            self._pending_size_value = None
+            self._mode_pending_size_value = parked
+            self.steps = [
+                ("Select curve:", OBJECTS),
+                ("Center of circle on curve:", POINT),
+                ("Radius:", DISTANCE),
+            ]
+            self._around_curve = True
+            self._around_curve_frame = None
+            self._size_step_index = 2
+            self._apply_size_mode()
+            return "Circle: AroundCurve mode", False
+        if name == "FitPoints":
+            # MEASURED (research_all_13 #021): prompt is "Select points to build a circle from:".
+            # OURS: selecting a whole curve or single-face surface uses all of its control
+            # points (in addition to point objects, point clouds, and typed coordinates);
+            # mesh vertices are refused by name.
+            if self.args:
+                return "Circle: FitPoints is chosen before the first point", False
+            self._reset_circle_modes()
+            self._pending_size_value = None
+            self.steps = [("Select points to build a circle from:", OBJECTS_MULTI)]
+            self._fit_points = True
+            return ("Circle: FitPoints mode "
+                    "(selecting a whole curve or surface uses all its control points)"), False
+        if name == "Orientation":
+            # MEASURED (research_all_13 #021): Orientation belongs at the Radius prompt
+            # (after the center is picked), not before the center.
+            # OURS: center already picked -> Orientation -> Perpendicular direction -> Radius,
+            # building a right-handed circle plane whose normal is direction_point - center.
+            if not self.args:
+                return "Circle: Orientation is chosen at the Radius prompt (pick the center first)", False
+            if (getattr(self, "_points_mode", None)
+                    or getattr(self, "_tangent", False)
+                    or getattr(self, "_around_curve", False)
+                    or getattr(self, "_fit_points", False)
+                    or getattr(self, "_vertical_circle", False)
+                    or len(self.args) != 1):
+                return ("Circle: Orientation is only available at the Radius prompt "
+                        "after picking the center"), False
+            self.steps = [
+                ("Center of circle:", POINT),
+                ("Perpendicular direction:", POINT),
+                ("Radius:", DISTANCE),
+            ]
+            self.step_index = 1
+            self._orientation_circle = True
+            self._size_step_index = 2
+            self._apply_size_mode()
+            return "Circle: Orientation mode", False
         return super().on_mode(name, ctx)
+
+    def size_step_done(self):
+        return len(self.args) >= self._size_step_index
+
+    def _apply_size_mode(self):
+        idx = self._size_step_index
+        if idx >= len(self.steps):
+            return
+        kind = self.steps[idx][1]
+        if self.size_mode in ("diameter", "circumference", "area"):
+            label = self.size_mode.capitalize() + ":"
+        else:
+            label = "Radius:"
+        self.steps[idx] = (label, kind)
+
+    def _distance_base(self):
+        if getattr(self, "_orientation_circle", False) and self.args:
+            return self.args[0]
+        if getattr(self, "_around_curve", False):
+            frame = getattr(self, "_around_curve_frame", None)
+            if frame is not None:
+                return frame.center
+        return super()._distance_base()
 
     def _feed(self, text, ctx):
         """"Second tangent curve or radius" takes a typed RADIUS as well as a pick
@@ -2715,7 +2821,19 @@ class CircleCmd(_StickySizeMixin, SizeStepMixin, Command):
             except ValueError as e:
                 return str(e), False
             return self._vertical_circle_at(pick, ctx)
-        return super()._feed(text, ctx)
+        msg, done = super()._feed(text, ctx)
+        if not done and getattr(self, "_around_curve", False) and len(self.args) == 2:
+            resolved = self._resolve_around_curve(self.args[0], self.args[1], ctx)
+            if isinstance(resolved, str):
+                return resolved, True
+            self._around_curve_frame = resolved
+        if (not done
+                and getattr(self, "_mode_pending_size_value", None) is not None
+                and self.size_step_done()):
+            self.args.append(self._mode_pending_size_value)
+            self._mode_pending_size_value = None
+            return self.execute(ctx)
+        return msg, done
 
     def _vertical_circle_at(self, pick, ctx):
         center = self.args[0]
@@ -2747,7 +2865,88 @@ class CircleCmd(_StickySizeMixin, SizeStepMixin, Command):
         if pm and option.kind == opts.VALUE:
             return (f"Circle: {option.name} sets the size of a centre-and-radius circle; "
                     f"in {pm} mode the points fix the size"), False
+        if getattr(self, "_fit_points", False) and option.kind == opts.VALUE:
+            return (f"Circle: {option.name} sets the size of a centre-and-radius circle; "
+                    f"in FitPoints mode the fitted points fix the size"), False
+        if ((getattr(self, "_around_curve", False) or getattr(self, "_orientation_circle", False))
+                and option.kind == opts.VALUE):
+            m = self._size_mode_for(option.name)
+            if m is not None:
+                self.size_mode = m
+                if self.size_step_done():
+                    self.args.append(value)
+                    return self.execute(ctx)
+                self._mode_pending_size_value = value
+                return (f"Circle: {option.name}={value:g} noted -- finish picking the "
+                        f"circle placement."), False
         return super().on_option_set(option, value, ctx)
+
+    def _resolve_around_curve(self, curve_name, pick, ctx):
+        """Return a Rust ``CircleFrame`` perpendicular to `curve_name` at the closest
+        point to `pick`, or an explicit refusal string."""
+        from . import native_circle_modes, nearest
+
+        geom = ctx.geom_by_name(curve_name) if hasattr(ctx, "geom_by_name") else None
+        if geom is None:
+            return f"Circle: curve {curve_name!r} not found"
+        if not isinstance(geom, r3.Curve):
+            return f"Circle: {curve_name!r} is not a curve"
+        try:
+            cp = nearest.closest_point_on_curve(geom, pick, tolerance=_document_tolerance(ctx))
+            tan = geom.TangentAt(cp.t)
+            return native_circle_modes.around_curve_frame(
+                cp.point, (float(tan.X), float(tan.Y), float(tan.Z))
+            )
+        except (native_circle_modes.CircleModesInputError,
+                native_circle_modes.NativeCircleModesError, ValueError) as exc:
+            return f"Circle: AroundCurve: {exc}"
+
+    def _extract_fit_points(self, items, ctx):
+        """Resolve FitPoints items (object names or typed coordinates) into 3D points.
+
+        OURS: selecting a whole curve or single-face surface uses all of its control points.
+        Returns a list of ``(x, y, z)`` tuples, or an explicit refusal string.
+        Mesh vertices are explicitly refused by name.
+        """
+        pts = []
+        plane = self._active_cplane(ctx)
+        for item in items:
+            geom = ctx.geom_by_name(item) if hasattr(ctx, "geom_by_name") else None
+            if geom is not None:
+                if isinstance(geom, r3.Point):
+                    loc = geom.Location
+                    pts.append((float(loc.X), float(loc.Y), float(loc.Z)))
+                elif isinstance(geom, r3.PointCloud):
+                    for idx in range(len(geom)):
+                        p = geom[idx].Location
+                        pts.append((float(p.X), float(p.Y), float(p.Z)))
+                elif isinstance(geom, r3.Mesh):
+                    return f"Circle: FitPoints does not support mesh vertices yet ({item!r})"
+                elif isinstance(geom, r3.Curve):
+                    cpts = bridge.control_points(geom)
+                    if not cpts:
+                        return f"Circle: FitPoints could not read control points from {item!r}"
+                    pts.extend((float(p[0]), float(p[1]), float(p[2])) for p in cpts)
+                elif isinstance(geom, r3.Surface) or (
+                        isinstance(geom, r3.Brep) and len(geom.Faces) == 1):
+                    surf = geom if isinstance(geom, r3.Surface) else geom.Faces[0].UnderlyingSurface()
+                    ns = surf.ToNurbsSurface() if surf is not None else None
+                    if ns is None:
+                        return f"Circle: FitPoints could not read surface control points from {item!r}"
+                    grid = ns.Points
+                    for u_idx in range(grid.CountU):
+                        for v_idx in range(grid.CountV):
+                            p4 = grid[u_idx, v_idx]
+                            w = float(p4.W) if getattr(p4, "W", 1.0) else 1.0
+                            pts.append((float(p4.X) / w, float(p4.Y) / w, float(p4.Z) / w))
+                else:
+                    return f"Circle: FitPoints cannot extract points from {item!r}"
+            else:
+                try:
+                    pts.append(parse_point(item, plane, pts[-1] if pts else None))
+                except ValueError:
+                    return f"Circle: FitPoints: object {item!r} not found"
+        return pts
 
     def _two_or_three_point(self, ctx):
         """``(center, radius, frame)`` for 2Point / 3Point, or a refusal string."""
@@ -2779,6 +2978,57 @@ class CircleCmd(_StickySizeMixin, SizeStepMixin, Command):
         return center, radius, _t.SimpleNamespace(xaxis=x, yaxis=y)
 
     def execute(self, ctx: NarwhalContext):
+        if getattr(self, "_around_curve", False):
+            curve_name, pick, typed = self.args
+            if typed <= 0:
+                return "Radius must be positive", True
+            radius = self.radius_from(typed, self.size_mode)
+            if not radius > 0:
+                return "Radius must be positive", True
+            frame = getattr(self, "_around_curve_frame", None)
+            if frame is None:
+                frame = self._resolve_around_curve(curve_name, pick, ctx)
+                if isinstance(frame, str):
+                    return frame, True
+            plane = cplane.CPlane(frame.center, frame.xaxis, frame.yaxis)
+            geom = bridge.make_circle(frame.center, radius, plane)
+            _, display_name = ctx.add_geometry(geom, "Circle")
+            return f"Created {display_name} (around curve, r={radius:g})", True
+        if getattr(self, "_fit_points", False):
+            from . import native_circle_modes
+
+            items = list(self.args[0]) if self.args else []
+            pts = self._extract_fit_points(items, ctx)
+            if isinstance(pts, str):
+                return pts, True
+            try:
+                fit = native_circle_modes.fit_points(pts)
+            except (native_circle_modes.CircleModesInputError,
+                    native_circle_modes.NativeCircleModesError) as exc:
+                return f"Circle: FitPoints: {exc}", True
+            plane = cplane.CPlane(fit.center, fit.xaxis, fit.yaxis)
+            geom = bridge.make_circle(fit.center, fit.radius, plane)
+            _, display_name = ctx.add_geometry(geom, "Circle")
+            return (f"Created {display_name} (fit {len(pts)} points, "
+                    f"r={fit.radius:g}, max deviation={fit.max_deviation:g})"), True
+        if getattr(self, "_orientation_circle", False):
+            from . import native_circle_modes
+
+            center, normal_point, typed = self.args
+            if typed <= 0:
+                return "Radius must be positive", True
+            radius = self.radius_from(typed, self.size_mode)
+            if not radius > 0:
+                return "Radius must be positive", True
+            try:
+                frame = native_circle_modes.orientation_frame(center, normal_point)
+            except (native_circle_modes.CircleModesInputError,
+                    native_circle_modes.NativeCircleModesError) as exc:
+                return f"Circle: Orientation: {exc}", True
+            plane = cplane.CPlane(frame.center, frame.xaxis, frame.yaxis)
+            geom = bridge.make_circle(frame.center, radius, plane)
+            _, display_name = ctx.add_geometry(geom, "Circle")
+            return f"Created {display_name} (oriented, r={radius:g})", True
         if getattr(self, "_tangent", False):
             res = _tangent_solution(self, ctx, "Circle")
             if isinstance(res, str):
@@ -8431,9 +8681,10 @@ class _NativeCircleCmd(_NativeEffectCommand, CircleCmd):
     """#220 (opt-in, NARWHAL_DOCUMENT_ADAPTER): `Circle`'s centre-and-radius circle in the active
     CPlane runs in native/command_core and its CREATE_CIRCLE effect in native/document_adapter
     (rhino3dm's own Circle/ToNurbsCurve/PlaneToPlane/Transform/Add: the exact rational circle
-    `bridge.make_circle` stores, byte for byte). Deformable, 2Point, 3Point, Tangent, Vertical and
-    the radius-equivalent size options are refused natively; the circle is then handed to the
-    Python `CircleCmd` below (replaying the lines typed so far), never approximated.
+    `bridge.make_circle` stores, byte for byte). Deformable, 2Point, 3Point, AroundCurve,
+    FitPoints, Tangent, Vertical, Orientation (at the Radius prompt) and the radius-equivalent
+    size options are refused natively; the circle is then handed to the Python `CircleCmd` below
+    (replaying the lines typed so far), never approximated.
     Host glue: the sticky `Radius <r>` default is `_StickySizeMixin` state Python shares with
     Sphere/Cylinder/Cone, so the host shows it and feeds it as typed text on Enter (as Scale's
     factor). Not projected in the native mode yet: the rubber-band preview -- none shows.
