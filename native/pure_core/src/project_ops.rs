@@ -44,8 +44,11 @@ pub const MAX_DEGREE: usize = 16;
 pub const MAX_SAMPLES: usize = 4_096;
 pub const MAX_TRIM_LOOPS: usize = 256;
 pub const MAX_TRIM_LOOP_PTS: usize = 65_536;
+pub const MAX_BREP_FACES: usize = 4_096;
+pub const MAX_TRIM_EDGES: usize = 65_536;
+const MAX_TRIM_SUBDIV_DEPTH: u32 = 18;
 
-/// Per-point status codes returned by `narwhal_pure_core_project_points_trimmed_surface_v1`.
+/// Per-point status codes returned by `narwhal_pure_core_project_points_brep_faces_v1`.
 pub const TRIM_STATUS_MISS: u8 = 0;
 pub const TRIM_STATUS_HIT: u8 = 1;
 pub const TRIM_STATUS_OUTSIDE_TRIM: u8 = 2;
@@ -601,10 +604,94 @@ pub enum TrimmedHit {
     Miss,
 }
 
-struct TrimLoopUv {
+/// Outcome of projecting one point along a ray across all faces of a Brep.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BrepFaceHit {
+    /// Nearest valid hit inside a face's trim boundary.
+    Hit { point: [f64; 3], face_index: usize },
+    /// The ray intersected one or more underlying faces, but every hit lay
+    /// outside their trim boundaries.
+    OutsideTrim,
+    /// The ray missed every face's underlying surface.
+    Miss,
+}
+
+/// Validated exact rational NURBS 3D trim edge curve (openNURBS knots,
+/// unweighted `[x, y, z, w]` control points).
+pub struct TrimEdgeCurveData<'a> {
+    pub degree: usize,
+    pub full_knots: Vec<f64>,
+    pub cvs: &'a [f64],
+    pub reversed: bool,
+}
+
+impl<'a> TrimEdgeCurveData<'a> {
+    pub fn new(degree: usize, knots: &[f64], cvs: &'a [f64], reversed: bool) -> Option<Self> {
+        if !cvs.len().is_multiple_of(4) || cvs.is_empty() {
+            return None;
+        }
+        let cv_count = cvs.len() / 4;
+        if !cvs.iter().all(|v| v.is_finite()) || !cvs.chunks_exact(4).all(|p| p[3] > 0.0) {
+            return None;
+        }
+        let full_knots = expand_opennurbs_knots(knots, cv_count, degree)?;
+        Some(Self {
+            degree,
+            full_knots,
+            cvs,
+            reversed,
+        })
+    }
+
+    #[inline]
+    pub fn domain(&self) -> (f64, f64) {
+        let n = self.cvs.len() / 4;
+        (self.full_knots[self.degree], self.full_knots[n])
+    }
+
+    #[inline]
+    pub fn is_linear(&self) -> bool {
+        self.degree == 1 && self.cvs.len() == 8
+    }
+
+    /// Evaluate the edge at normalized parameter `s in [0.0, 1.0]`, honouring
+    /// trim reversal.
+    #[inline]
+    pub fn eval(&self, s: f64) -> [f64; 3] {
+        let (t0, t1) = self.domain();
+        let sc = s.clamp(0.0, 1.0);
+        let u = if self.reversed {
+            t0 + (t1 - t0) * (1.0 - sc)
+        } else {
+            t0 + (t1 - t0) * sc
+        };
+        eval_nurbs_curve(self.degree, &self.full_knots, self.cvs, u)
+    }
+}
+
+/// One face of a Brep target with its exact NURBS surface and optional exact
+/// NURBS trim loops `(is_outer, edges)`.
+pub struct BrepFaceSpec<'a> {
+    pub surface: NurbsSurfaceData<'a>,
+    pub trim_loops: Vec<(bool, Vec<TrimEdgeCurveData<'a>>)>,
+}
+
+#[derive(Clone, Copy)]
+struct TrimSeg {
+    edge_idx: usize,
+    s_a: f64,
+    s_b: f64,
+    p_a: [f64; 3],
+    p_b: [f64; 3],
+    uv_a: [f64; 2],
+    uv_b: [f64; 2],
+    sag: f64,
+}
+
+struct TrimLoopPrepared<'a> {
     is_outer: bool,
-    pts_3d: Vec<[f64; 3]>,
-    pts_uv: Vec<[f64; 2]>,
+    edges: Vec<TrimEdgeCurveData<'a>>,
+    segs: Vec<TrimSeg>,
 }
 
 fn refine_closest_point_uv(
@@ -693,94 +780,272 @@ fn dist_point_to_segment_3d(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
     norm3(sub3(p, q))
 }
 
-fn point_in_uv_polygon(u: f64, v: f64, poly: &[[f64; 2]]) -> bool {
-    let n = poly.len();
-    if n < 3 {
-        return false;
+fn chord_sagitta(
+    edge: &TrimEdgeCurveData<'_>,
+    s_a: f64,
+    s_b: f64,
+    p_a: [f64; 3],
+    p_b: [f64; 3],
+) -> f64 {
+    if edge.is_linear() {
+        return 0.0;
     }
-    let mut inside = false;
-    let mut j = n - 1;
-    for i in 0..n {
-        let (ui, vi) = (poly[i][0], poly[i][1]);
-        let (uj, vj) = (poly[j][0], poly[j][1]);
-        if ((vi > v) != (vj > v)) && (u < (uj - ui) * (v - vi) / (vj - vi) + ui) {
-            inside = !inside;
+    let p25 = edge.eval(0.75 * s_a + 0.25 * s_b);
+    let p50 = edge.eval(0.5 * (s_a + s_b));
+    let p75 = edge.eval(0.25 * s_a + 0.75 * s_b);
+    dist_point_to_segment_3d(p25, p_a, p_b)
+        .max(dist_point_to_segment_3d(p50, p_a, p_b))
+        .max(dist_point_to_segment_3d(p75, p_a, p_b))
+}
+
+fn initial_edge_breaks(edge: &TrimEdgeCurveData<'_>) -> Vec<f64> {
+    if edge.is_linear() {
+        return vec![0.0, 1.0];
+    }
+    let (t0, t1) = edge.domain();
+    let span = t1 - t0;
+    let mut breaks = Vec::with_capacity(16);
+    for k in 0..=8 {
+        breaks.push((k as f64) / 8.0);
+    }
+    if span > 1e-15 {
+        for &kt in &edge.full_knots {
+            if kt > t0 && kt < t1 {
+                let raw = (kt - t0) / span;
+                let s = if edge.reversed { 1.0 - raw } else { raw };
+                if s > 1e-9 && s < 1.0 - 1e-9 {
+                    breaks.push(s);
+                }
+            }
         }
-        j = i;
     }
-    inside
+    breaks.sort_by(f64::total_cmp);
+    let mut dedup = Vec::with_capacity(breaks.len());
+    for s in breaks {
+        if dedup
+            .last()
+            .is_none_or(|&prev: &f64| (s - prev).abs() > 1e-9)
+        {
+            dedup.push(s);
+        }
+    }
+    if dedup.last().copied().unwrap_or(0.0) < 1.0 {
+        dedup.push(1.0);
+    }
+    dedup
+}
+
+fn prepare_trim_loops<'a>(
+    surface: &NurbsSurfaceData<'_>,
+    trim_loops: Vec<(bool, Vec<TrimEdgeCurveData<'a>>)>,
+    uv_tol: f64,
+) -> Vec<TrimLoopPrepared<'a>> {
+    let mut prepared = Vec::with_capacity(trim_loops.len());
+    for (is_outer, edges) in trim_loops {
+        if edges.is_empty() {
+            continue;
+        }
+        let mut segs = Vec::new();
+        let mut hint: Option<(f64, f64)> = None;
+        for (edge_idx, edge) in edges.iter().enumerate() {
+            let breaks = initial_edge_breaks(edge);
+            let mut s_prev = breaks[0];
+            let mut p_prev = edge.eval(s_prev);
+            let (u0, v0, _) = closest_point_uv(surface, p_prev, hint, uv_tol);
+            let mut uv_prev = [u0, v0];
+            hint = Some((u0, v0));
+            for &s_next in &breaks[1..] {
+                let p_next = edge.eval(s_next);
+                let (u1, v1, _) = closest_point_uv(surface, p_next, hint, uv_tol);
+                let uv_next = [u1, v1];
+                hint = Some((u1, v1));
+                let sag = chord_sagitta(edge, s_prev, s_next, p_prev, p_next);
+                segs.push(TrimSeg {
+                    edge_idx,
+                    s_a: s_prev,
+                    s_b: s_next,
+                    p_a: p_prev,
+                    p_b: p_next,
+                    uv_a: uv_prev,
+                    uv_b: uv_next,
+                    sag,
+                });
+                s_prev = s_next;
+                p_prev = p_next;
+                uv_prev = uv_next;
+            }
+        }
+        // Keep the UV chain watertight across adjacent edges.
+        let n_segs = segs.len();
+        if n_segs >= 2 {
+            for i in 0..n_segs {
+                let next = (i + 1) % n_segs;
+                if norm3(sub3(segs[i].p_b, segs[next].p_a)) <= 1e-4 {
+                    segs[next].uv_a = segs[i].uv_b;
+                }
+            }
+        }
+        if !segs.is_empty() {
+            prepared.push(TrimLoopPrepared {
+                is_outer,
+                edges,
+                segs,
+            });
+        }
+    }
+    prepared
+}
+
+/// Classify a single trim segment against `(hit_3d, u, v)`, locally subdividing
+/// the exact NURBS trim edge whenever `hit_3d` falls within the chord's lune
+/// (`d_chord <= 4 * sag + boundary_tol`).
+///
+/// Returns `true` if `hit_3d` lies on the exact trim curve within `boundary_tol`;
+/// otherwise updates the UV ray-casting parity `inside` and returns `false`.
+#[allow(clippy::too_many_arguments)]
+fn classify_trim_segment(
+    hit_3d: [f64; 3],
+    u: f64,
+    v: f64,
+    surface: &NurbsSurfaceData<'_>,
+    edge: &TrimEdgeCurveData<'_>,
+    seg: TrimSeg,
+    boundary_tol: f64,
+    depth: u32,
+    inside: &mut bool,
+) -> bool {
+    let d_chord = dist_point_to_segment_3d(hit_3d, seg.p_a, seg.p_b);
+    if d_chord <= boundary_tol && seg.sag <= boundary_tol * 0.1 {
+        return true;
+    }
+    if seg.sag > 1e-12 && depth < MAX_TRIM_SUBDIV_DEPTH && d_chord <= seg.sag * 4.0 + boundary_tol {
+        let s_m = 0.5 * (seg.s_a + seg.s_b);
+        let p_m = edge.eval(s_m);
+        let hint = Some((
+            0.5 * (seg.uv_a[0] + seg.uv_b[0]),
+            0.5 * (seg.uv_a[1] + seg.uv_b[1]),
+        ));
+        let (um, vm, _) = closest_point_uv(surface, p_m, hint, boundary_tol.max(1e-6));
+        let uv_m = [um, vm];
+        let left = TrimSeg {
+            edge_idx: seg.edge_idx,
+            s_a: seg.s_a,
+            s_b: s_m,
+            p_a: seg.p_a,
+            p_b: p_m,
+            uv_a: seg.uv_a,
+            uv_b: uv_m,
+            sag: chord_sagitta(edge, seg.s_a, s_m, seg.p_a, p_m),
+        };
+        if classify_trim_segment(
+            hit_3d,
+            u,
+            v,
+            surface,
+            edge,
+            left,
+            boundary_tol,
+            depth + 1,
+            inside,
+        ) {
+            return true;
+        }
+        let right = TrimSeg {
+            edge_idx: seg.edge_idx,
+            s_a: s_m,
+            s_b: seg.s_b,
+            p_a: p_m,
+            p_b: seg.p_b,
+            uv_a: uv_m,
+            uv_b: seg.uv_b,
+            sag: chord_sagitta(edge, s_m, seg.s_b, p_m, seg.p_b),
+        };
+        return classify_trim_segment(
+            hit_3d,
+            u,
+            v,
+            surface,
+            edge,
+            right,
+            boundary_tol,
+            depth + 1,
+            inside,
+        );
+    }
+    if d_chord <= boundary_tol {
+        return true;
+    }
+    let (ui, vi) = (seg.uv_a[0], seg.uv_a[1]);
+    let (uj, vj) = (seg.uv_b[0], seg.uv_b[1]);
+    if ((vi > v) != (vj > v)) && (u < (uj - ui) * (v - vi) / (vj - vi) + ui) {
+        *inside = !*inside;
+    }
+    false
 }
 
 fn point_inside_trim_loops(
     hit_3d: [f64; 3],
     u: f64,
     v: f64,
-    loops: &[TrimLoopUv],
-    tol: f64,
+    surface: &NurbsSurfaceData<'_>,
+    loops: &[TrimLoopPrepared<'_>],
+    boundary_tol: f64,
 ) -> bool {
     if loops.is_empty() {
         return true;
     }
-    // Boundary tolerance: a hit lying on any trim edge within `tol` is accepted.
+    let mut has_outer = false;
+    let mut in_any_outer = false;
+    let mut in_any_inner = false;
     for lp in loops {
-        let n = lp.pts_3d.len();
-        for i in 0..n {
-            let a = lp.pts_3d[i];
-            let b = lp.pts_3d[(i + 1) % n];
-            if dist_point_to_segment_3d(hit_3d, a, b) <= tol {
+        let mut inside = false;
+        for &seg in &lp.segs {
+            let edge = &lp.edges[seg.edge_idx];
+            if classify_trim_segment(
+                hit_3d,
+                u,
+                v,
+                surface,
+                edge,
+                seg,
+                boundary_tol,
+                0,
+                &mut inside,
+            ) {
                 return true;
             }
         }
+        if lp.is_outer {
+            has_outer = true;
+            if inside {
+                in_any_outer = true;
+            }
+        } else if inside {
+            in_any_inner = true;
+        }
     }
-    let has_outer = loops.iter().any(|l| l.is_outer);
-    if has_outer
-        && !loops
-            .iter()
-            .filter(|l| l.is_outer)
-            .any(|l| point_in_uv_polygon(u, v, &l.pts_uv))
-    {
+    if has_outer && !in_any_outer {
         return false;
     }
-    for lp in loops.iter().filter(|l| !l.is_outer) {
-        if point_in_uv_polygon(u, v, &lp.pts_uv) {
-            return false;
-        }
-    }
-    true
+    !in_any_inner
 }
 
-fn build_trim_loops_uv(
-    surface: &NurbsSurfaceData<'_>,
-    trim_loops_3d: &[(bool, &[[f64; 3]])],
-    tol: f64,
-) -> Vec<TrimLoopUv> {
-    let mut out = Vec::with_capacity(trim_loops_3d.len());
-    for &(is_outer, pts) in trim_loops_3d {
-        let mut pts_uv = Vec::with_capacity(pts.len());
-        let mut hint: Option<(f64, f64)> = None;
-        for &p in pts {
-            let (u, v, _d) = closest_point_uv(surface, p, hint, tol);
-            pts_uv.push([u, v]);
-            hint = Some((u, v));
-        }
-        out.push(TrimLoopUv {
-            is_outer,
-            pts_3d: pts.to_vec(),
-            pts_uv,
-        });
-    }
-    out
+#[inline]
+fn prefer_signed_hit(cand_signed: f64, best_signed: f64) -> bool {
+    let da = cand_signed.abs();
+    let ba = best_signed.abs();
+    da < ba - 1e-9 || ((da - ba).abs() <= 1e-9 && cand_signed >= 0.0 && best_signed < 0.0)
 }
 
 /// Intersect the line `L(s) = origin + s * unit_dir` with `surface`, accepting
 /// only hits that lie inside `loops` (if non-empty).
 fn ray_project_point_onto_trimmed_surface(
     surface: &NurbsSurfaceData<'_>,
-    loops: &[TrimLoopUv],
+    loops: &[TrimLoopPrepared<'_>],
     origin: [f64; 3],
     unit_dir: [f64; 3],
     hit_tol: f64,
-    trim_tol: f64,
+    boundary_tol: f64,
 ) -> TrimmedHit {
     let (e1, e2) = ortho_basis(unit_dir);
     let (u0, u1) = surface.domain_u();
@@ -858,18 +1123,14 @@ fn ray_project_point_onto_trimmed_surface(
         let rel = sub3(s, origin);
         let perp = dot3(rel, e1).hypot(dot3(rel, e2));
         if perp <= hit_tol {
-            if !point_inside_trim_loops(s, u, v, loops, trim_tol) {
+            if !point_inside_trim_loops(s, u, v, surface, loops, boundary_tol) {
                 saw_outside_trim = true;
                 continue;
             }
             let dist_along = dot3(rel, unit_dir);
             let replace = match best {
                 None => true,
-                Some((_, _, _, best_s)) => {
-                    let da = dist_along.abs();
-                    let ba = best_s.abs();
-                    da < ba - 1e-9 || ((da - ba).abs() <= 1e-9 && dist_along >= 0.0 && best_s < 0.0)
-                }
+                Some((_, _, _, best_s)) => prefer_signed_hit(dist_along, best_s),
             };
             if replace {
                 best = Some((s, u, v, dist_along));
@@ -883,32 +1144,68 @@ fn ray_project_point_onto_trimmed_surface(
     }
 }
 
-/// Project a batch of 3D points along `direction` onto a (possibly trimmed) NURBS face.
-///
-/// Returns one `TrimmedHit` per input point without short-circuiting so callers
-/// can combine nearest hits across all faces of a multi-face Brep.
-pub fn project_points_onto_trimmed_nurbs_surface(
-    surface: &NurbsSurfaceData<'_>,
-    trim_loops_3d: &[(bool, &[[f64; 3]])],
+/// Project a batch of 3D points along `direction` across all faces of a Brep,
+/// honouring exact NURBS face trims and selecting the nearest valid hit along
+/// `direction` per point (ties prefer forward along `direction`).
+pub fn project_points_onto_brep_faces(
+    faces: Vec<BrepFaceSpec<'_>>,
     points: &[[f64; 3]],
     direction: [f64; 3],
     tolerance: f64,
-) -> Result<Vec<TrimmedHit>, SurfaceProjectError> {
-    if !tolerance.is_finite() || tolerance <= 0.0 {
+) -> Result<Vec<BrepFaceHit>, SurfaceProjectError> {
+    if faces.is_empty() || !tolerance.is_finite() || tolerance <= 0.0 {
         return Err(SurfaceProjectError::InvalidInput);
     }
     let unit_dir = unit3(direction).ok_or(SurfaceProjectError::InvalidInput)?;
-    let hit_tol = (tolerance * 1e-2).clamp(1e-9, 1e-3);
-    let trim_tol = tolerance.max(hit_tol);
-    let uv_loops = build_trim_loops_uv(surface, trim_loops_3d, trim_tol);
-    let mut out = Vec::with_capacity(points.len());
     for &p in points {
         if !p.iter().all(|c| c.is_finite()) {
             return Err(SurfaceProjectError::InvalidInput);
         }
-        out.push(ray_project_point_onto_trimmed_surface(
-            surface, &uv_loops, p, unit_dir, hit_tol, trim_tol,
-        ));
+    }
+    let hit_tol = (tolerance * 1e-2).clamp(1e-9, 1e-3);
+    let boundary_tol = (tolerance * 1e-3).clamp(1e-9, 1e-5);
+    let uv_tol = tolerance.max(hit_tol);
+
+    let mut best_hits: Vec<Option<([f64; 3], f64, usize)>> = vec![None; points.len()];
+    let mut saw_outside = vec![false; points.len()];
+
+    for (face_idx, face) in faces.into_iter().enumerate() {
+        let loops = prepare_trim_loops(&face.surface, face.trim_loops, uv_tol);
+        for (pt_idx, &p) in points.iter().enumerate() {
+            match ray_project_point_onto_trimmed_surface(
+                &face.surface,
+                &loops,
+                p,
+                unit_dir,
+                hit_tol,
+                boundary_tol,
+            ) {
+                TrimmedHit::Hit(hit_pt, _, _, signed) => {
+                    let replace = match best_hits[pt_idx] {
+                        None => true,
+                        Some((_, best_signed, _)) => prefer_signed_hit(signed, best_signed),
+                    };
+                    if replace {
+                        best_hits[pt_idx] = Some((hit_pt, signed, face_idx));
+                    }
+                }
+                TrimmedHit::OutsideTrim => {
+                    saw_outside[pt_idx] = true;
+                }
+                TrimmedHit::Miss => {}
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(points.len());
+    for i in 0..points.len() {
+        if let Some((point, _, face_index)) = best_hits[i] {
+            out.push(BrepFaceHit::Hit { point, face_index });
+        } else if saw_outside[i] {
+            out.push(BrepFaceHit::OutsideTrim);
+        } else {
+            out.push(BrepFaceHit::Miss);
+        }
     }
     Ok(out)
 }
@@ -1317,76 +1614,132 @@ pub unsafe extern "C" fn narwhal_pure_core_project_points_nurbs_surface_v1(
 /// Project 3D points along `direction` onto a (possibly trimmed) NURBS face.
 ///
 /// Unlike `narwhal_pure_core_project_points_nurbs_surface_v1`, this entry point
-/// honours 3D face trim loops (outer + inner holes) and returns a per-point
-/// status array so callers can select the nearest valid hit across all faces
-/// of a multi-face Brep.
+/// Project a batch of 3D points along `direction` across all faces of a Brep
+/// in a single native call, honouring exact NURBS face trims (with adaptive
+/// local subdivision well below tolerance) and selecting the nearest valid hit
+/// along `direction` per point across all faces.
 ///
 /// `out_status[i]` receives:
-/// - `TRIM_STATUS_MISS` (`0`): ray missed the underlying surface.
-/// - `TRIM_STATUS_HIT` (`1`): hit inside trim; `out_points[3*i..3*i+3]` holds `[x, y, z]`.
-/// - `TRIM_STATUS_OUTSIDE_TRIM` (`2`): ray hit the untrimmed surface outside the face trim.
+/// - `TRIM_STATUS_MISS` (`0`): ray missed every face's underlying surface.
+/// - `TRIM_STATUS_HIT` (`1`): hit inside trim; `out_points[3*i..3*i+3]` holds `[x, y, z]`
+///   and `out_face_indices[i]` holds the winning face index (`>= 0`).
+/// - `TRIM_STATUS_OUTSIDE_TRIM` (`2`): ray hit one or more underlying surfaces,
+///   all outside their face trims (`out_face_indices[i] = -1`).
 ///
 /// # Safety
 /// All input slices must be valid and readable for their stated lengths;
-/// `out_points` and `out_status` must be writable and disjoint from all inputs
-/// and each other.
+/// `out_points`, `out_status`, and `out_face_indices` must be writable and
+/// disjoint from all inputs and each other.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn narwhal_pure_core_project_points_trimmed_surface_v1(
-    degree_u: usize,
-    degree_v: usize,
-    cv_u: usize,
-    cv_v: usize,
-    knots_u: *const f64,
-    knots_u_len: usize,
-    knots_v: *const f64,
-    knots_v_len: usize,
-    srf_cvs: *const f64,
-    srf_cvs_len: usize,
-    loop_pts: *const f64,
-    loop_pts_len: usize,
-    loop_counts: *const usize,
-    loop_count_len: usize,
+pub unsafe extern "C" fn narwhal_pure_core_project_points_brep_faces_v1(
+    face_count: usize,
+    face_deg_u: *const usize,
+    face_deg_v: *const usize,
+    face_cv_u: *const usize,
+    face_cv_v: *const usize,
+    face_knots_u_counts: *const usize,
+    face_knots_v_counts: *const usize,
+    face_loop_counts: *const usize,
+    all_knots_u: *const f64,
+    all_knots_u_len: usize,
+    all_knots_v: *const f64,
+    all_knots_v_len: usize,
+    all_srf_cvs: *const f64,
+    all_srf_cvs_len: usize,
+    loop_count: usize,
     loop_is_outer: *const u8,
-    loop_is_outer_len: usize,
+    loop_edge_counts: *const usize,
+    edge_count: usize,
+    edge_degrees: *const usize,
+    edge_cv_counts: *const usize,
+    edge_knot_counts: *const usize,
+    edge_reversed: *const u8,
+    all_edge_knots: *const f64,
+    all_edge_knots_len: usize,
+    all_edge_cvs: *const f64,
+    all_edge_cvs_len: usize,
     points: *const f64,
     point_count: usize,
     direction: *const f64,
     tolerance: f64,
     out_points: *mut f64,
-    out_capacity: usize,
+    out_points_capacity: usize,
     out_status: *mut u8,
     out_status_capacity: usize,
+    out_face_indices: *mut i32,
+    out_face_indices_capacity: usize,
 ) -> i32 {
-    if point_count == 0
+    if face_count == 0
+        || face_count > MAX_BREP_FACES
+        || point_count == 0
         || point_count > MAX_POINTS
-        || out_capacity > MAX_POINTS * 3
+        || out_points_capacity > MAX_POINTS * 3
         || out_status_capacity > MAX_POINTS
-        || loop_count_len != loop_is_outer_len
-        || loop_count_len > MAX_TRIM_LOOPS
-        || loop_pts_len > MAX_TRIM_LOOP_PTS * 3
+        || out_face_indices_capacity > MAX_POINTS
+        || loop_count > MAX_TRIM_LOOPS.saturating_mul(MAX_BREP_FACES)
+        || edge_count > MAX_TRIM_EDGES
+        || all_srf_cvs_len > MAX_TOTAL_SURFACE_CVS * 4
+        || all_edge_cvs_len > MAX_TRIM_LOOP_PTS * 4
     {
         return ERR_INVALID;
     }
     let Some(points_len) = point_count.checked_mul(3) else {
         return ERR_INVALID;
     };
-    let Some(ku) = (unsafe { checked_slice(knots_u, knots_u_len) }) else {
+
+    let Some(f_deg_u) = (unsafe { checked_slice(face_deg_u, face_count) }) else {
         return ERR_INVALID;
     };
-    let Some(kv) = (unsafe { checked_slice(knots_v, knots_v_len) }) else {
+    let Some(f_deg_v) = (unsafe { checked_slice(face_deg_v, face_count) }) else {
         return ERR_INVALID;
     };
-    let Some(scvs) = (unsafe { checked_slice(srf_cvs, srf_cvs_len) }) else {
+    let Some(f_cv_u) = (unsafe { checked_slice(face_cv_u, face_count) }) else {
         return ERR_INVALID;
     };
-    let Some(lp_flat) = (unsafe { checked_slice(loop_pts, loop_pts_len) }) else {
+    let Some(f_cv_v) = (unsafe { checked_slice(face_cv_v, face_count) }) else {
         return ERR_INVALID;
     };
-    let Some(lp_counts) = (unsafe { checked_slice(loop_counts, loop_count_len) }) else {
+    let Some(f_ku_cnt) = (unsafe { checked_slice(face_knots_u_counts, face_count) }) else {
         return ERR_INVALID;
     };
-    let Some(lp_outer) = (unsafe { checked_slice(loop_is_outer, loop_is_outer_len) }) else {
+    let Some(f_kv_cnt) = (unsafe { checked_slice(face_knots_v_counts, face_count) }) else {
+        return ERR_INVALID;
+    };
+    let Some(f_lp_cnt) = (unsafe { checked_slice(face_loop_counts, face_count) }) else {
+        return ERR_INVALID;
+    };
+    let Some(ku_all) = (unsafe { checked_slice(all_knots_u, all_knots_u_len) }) else {
+        return ERR_INVALID;
+    };
+    let Some(kv_all) = (unsafe { checked_slice(all_knots_v, all_knots_v_len) }) else {
+        return ERR_INVALID;
+    };
+    let Some(scvs_all) = (unsafe { checked_slice(all_srf_cvs, all_srf_cvs_len) }) else {
+        return ERR_INVALID;
+    };
+    let Some(lp_outer) = (unsafe { checked_slice(loop_is_outer, loop_count) }) else {
+        return ERR_INVALID;
+    };
+    let Some(lp_ecnt) = (unsafe { checked_slice(loop_edge_counts, loop_count) }) else {
+        return ERR_INVALID;
+    };
+    let Some(e_deg) = (unsafe { checked_slice(edge_degrees, edge_count) }) else {
+        return ERR_INVALID;
+    };
+    let Some(e_cv_cnt) = (unsafe { checked_slice(edge_cv_counts, edge_count) }) else {
+        return ERR_INVALID;
+    };
+    let Some(e_k_cnt) = (unsafe { checked_slice(edge_knot_counts, edge_count) }) else {
+        return ERR_INVALID;
+    };
+    let Some(e_rev) = (unsafe { checked_slice(edge_reversed, edge_count) }) else {
+        return ERR_INVALID;
+    };
+    let Some(ek_all) = (unsafe { checked_slice(all_edge_knots, all_edge_knots_len) }) else {
+        return ERR_INVALID;
+    };
+    let Some(ecvs_all) = (unsafe { checked_slice(all_edge_cvs, all_edge_cvs_len) }) else {
         return ERR_INVALID;
     };
     let Some(pts_flat) = (unsafe { checked_slice(points, points_len) }) else {
@@ -1395,119 +1748,189 @@ pub unsafe extern "C" fn narwhal_pure_core_project_points_trimmed_surface_v1(
     let Some(dir_slice) = (unsafe { checked_slice(direction, 3) }) else {
         return ERR_INVALID;
     };
-    if !raw_span_is_valid(out_points.cast_const(), out_capacity)
+
+    if !raw_span_is_valid(out_points.cast_const(), out_points_capacity)
         || !raw_span_is_valid(out_status.cast_const(), out_status_capacity)
-    {
-        return ERR_INVALID;
-    }
-    if ranges_overlap(
-        out_points.cast_const(),
-        out_capacity,
-        out_status.cast_const(),
-        out_status_capacity,
-    ) || ranges_overlap(out_points.cast_const(), out_capacity, knots_u, knots_u_len)
-        || ranges_overlap(out_points.cast_const(), out_capacity, knots_v, knots_v_len)
-        || ranges_overlap(out_points.cast_const(), out_capacity, srf_cvs, srf_cvs_len)
-        || ranges_overlap(
-            out_points.cast_const(),
-            out_capacity,
-            loop_pts,
-            loop_pts_len,
-        )
-        || ranges_overlap(
-            out_points.cast_const(),
-            out_capacity,
-            loop_counts,
-            loop_count_len,
-        )
-        || ranges_overlap(
-            out_points.cast_const(),
-            out_capacity,
-            loop_is_outer,
-            loop_is_outer_len,
-        )
-        || ranges_overlap(out_points.cast_const(), out_capacity, points, points_len)
-        || ranges_overlap(out_points.cast_const(), out_capacity, direction, 3)
-        || ranges_overlap(
-            out_status.cast_const(),
-            out_status_capacity,
-            knots_u,
-            knots_u_len,
-        )
-        || ranges_overlap(
-            out_status.cast_const(),
-            out_status_capacity,
-            knots_v,
-            knots_v_len,
-        )
-        || ranges_overlap(
-            out_status.cast_const(),
-            out_status_capacity,
-            srf_cvs,
-            srf_cvs_len,
-        )
-        || ranges_overlap(
-            out_status.cast_const(),
-            out_status_capacity,
-            loop_pts,
-            loop_pts_len,
-        )
-        || ranges_overlap(
-            out_status.cast_const(),
-            out_status_capacity,
-            loop_counts,
-            loop_count_len,
-        )
-        || ranges_overlap(
-            out_status.cast_const(),
-            out_status_capacity,
-            loop_is_outer,
-            loop_is_outer_len,
-        )
-        || ranges_overlap(
-            out_status.cast_const(),
-            out_status_capacity,
-            points,
-            points_len,
-        )
-        || ranges_overlap(out_status.cast_const(), out_status_capacity, direction, 3)
+        || !raw_span_is_valid(out_face_indices.cast_const(), out_face_indices_capacity)
     {
         return ERR_INVALID;
     }
 
-    let Some(surface) = NurbsSurfaceData::new(degree_u, degree_v, cv_u, cv_v, ku, kv, scvs) else {
+    // Disjointness between outputs and between every output and every input.
+    let out_p_raw = out_points.cast_const();
+    let out_s_raw = out_status.cast_const();
+    let out_f_raw = out_face_indices.cast_const();
+    if ranges_overlap(
+        out_p_raw,
+        out_points_capacity,
+        out_s_raw,
+        out_status_capacity,
+    ) || ranges_overlap(
+        out_p_raw,
+        out_points_capacity,
+        out_f_raw,
+        out_face_indices_capacity,
+    ) || ranges_overlap(
+        out_s_raw,
+        out_status_capacity,
+        out_f_raw,
+        out_face_indices_capacity,
+    ) {
         return ERR_INVALID;
-    };
-    if out_capacity < points_len || out_status_capacity < point_count {
+    }
+    macro_rules! check_no_overlap_in {
+        ($in_ptr:expr, $in_len:expr) => {
+            if ranges_overlap(out_p_raw, out_points_capacity, $in_ptr, $in_len)
+                || ranges_overlap(out_s_raw, out_status_capacity, $in_ptr, $in_len)
+                || ranges_overlap(out_f_raw, out_face_indices_capacity, $in_ptr, $in_len)
+            {
+                return ERR_INVALID;
+            }
+        };
+    }
+    check_no_overlap_in!(face_deg_u, face_count);
+    check_no_overlap_in!(face_deg_v, face_count);
+    check_no_overlap_in!(face_cv_u, face_count);
+    check_no_overlap_in!(face_cv_v, face_count);
+    check_no_overlap_in!(face_knots_u_counts, face_count);
+    check_no_overlap_in!(face_knots_v_counts, face_count);
+    check_no_overlap_in!(face_loop_counts, face_count);
+    check_no_overlap_in!(all_knots_u, all_knots_u_len);
+    check_no_overlap_in!(all_knots_v, all_knots_v_len);
+    check_no_overlap_in!(all_srf_cvs, all_srf_cvs_len);
+    check_no_overlap_in!(loop_is_outer, loop_count);
+    check_no_overlap_in!(loop_edge_counts, loop_count);
+    check_no_overlap_in!(edge_degrees, edge_count);
+    check_no_overlap_in!(edge_cv_counts, edge_count);
+    check_no_overlap_in!(edge_knot_counts, edge_count);
+    check_no_overlap_in!(edge_reversed, edge_count);
+    check_no_overlap_in!(all_edge_knots, all_edge_knots_len);
+    check_no_overlap_in!(all_edge_cvs, all_edge_cvs_len);
+    check_no_overlap_in!(points, points_len);
+    check_no_overlap_in!(direction, 3);
+
+    if out_points_capacity < points_len
+        || out_status_capacity < point_count
+        || out_face_indices_capacity < point_count
+    {
         return ERR_SHORT_BUFFER;
     }
-    if !lp_flat.iter().all(|v| v.is_finite()) {
-        return ERR_INVALID;
-    }
 
-    let mut total_loop_pts: usize = 0;
-    for (&cnt, &outer_flag) in lp_counts.iter().zip(lp_outer.iter()) {
-        if cnt < 3 || outer_flag > 1 {
-            return ERR_INVALID;
-        }
-        let Some(next) = total_loop_pts.checked_add(cnt) else {
+    let mut ku_cur = 0usize;
+    let mut kv_cur = 0usize;
+    let mut scv_cur = 0usize;
+    let mut lp_cur = 0usize;
+    let mut e_cur = 0usize;
+    let mut ek_cur = 0usize;
+    let mut ecv_cur = 0usize;
+
+    let mut faces = Vec::with_capacity(face_count);
+    for fi in 0..face_count {
+        let ku_len = f_ku_cnt[fi];
+        let kv_len = f_kv_cnt[fi];
+        let Some(scv_len) = f_cv_u[fi]
+            .checked_mul(f_cv_v[fi])
+            .and_then(|n| n.checked_mul(4))
+        else {
             return ERR_INVALID;
         };
-        total_loop_pts = next;
-    }
-    if total_loop_pts.checked_mul(3) != Some(loop_pts_len) {
-        return ERR_INVALID;
+        let Some(ku_end) = ku_cur.checked_add(ku_len) else {
+            return ERR_INVALID;
+        };
+        let Some(kv_end) = kv_cur.checked_add(kv_len) else {
+            return ERR_INVALID;
+        };
+        let Some(scv_end) = scv_cur.checked_add(scv_len) else {
+            return ERR_INVALID;
+        };
+        if ku_end > all_knots_u_len || kv_end > all_knots_v_len || scv_end > all_srf_cvs_len {
+            return ERR_INVALID;
+        }
+        let Some(surface) = NurbsSurfaceData::new(
+            f_deg_u[fi],
+            f_deg_v[fi],
+            f_cv_u[fi],
+            f_cv_v[fi],
+            &ku_all[ku_cur..ku_end],
+            &kv_all[kv_cur..kv_end],
+            &scvs_all[scv_cur..scv_end],
+        ) else {
+            return ERR_INVALID;
+        };
+        ku_cur = ku_end;
+        kv_cur = kv_end;
+        scv_cur = scv_end;
+
+        let n_loops = f_lp_cnt[fi];
+        let Some(lp_end) = lp_cur.checked_add(n_loops) else {
+            return ERR_INVALID;
+        };
+        if lp_end > loop_count {
+            return ERR_INVALID;
+        }
+        let mut trim_loops = Vec::with_capacity(n_loops);
+        for li in lp_cur..lp_end {
+            let outer_flag = lp_outer[li];
+            if outer_flag > 1 {
+                return ERR_INVALID;
+            }
+            let n_edges = lp_ecnt[li];
+            let Some(e_end) = e_cur.checked_add(n_edges) else {
+                return ERR_INVALID;
+            };
+            if e_end > edge_count {
+                return ERR_INVALID;
+            }
+            let mut edges = Vec::with_capacity(n_edges);
+            for ei in e_cur..e_end {
+                let rev_flag = e_rev[ei];
+                if rev_flag > 1 {
+                    return ERR_INVALID;
+                }
+                let ek_len = e_k_cnt[ei];
+                let Some(ecv_len) = e_cv_cnt[ei].checked_mul(4) else {
+                    return ERR_INVALID;
+                };
+                let Some(ek_end) = ek_cur.checked_add(ek_len) else {
+                    return ERR_INVALID;
+                };
+                let Some(ecv_end) = ecv_cur.checked_add(ecv_len) else {
+                    return ERR_INVALID;
+                };
+                if ek_end > all_edge_knots_len || ecv_end > all_edge_cvs_len {
+                    return ERR_INVALID;
+                }
+                let Some(edge) = TrimEdgeCurveData::new(
+                    e_deg[ei],
+                    &ek_all[ek_cur..ek_end],
+                    &ecvs_all[ecv_cur..ecv_end],
+                    rev_flag != 0,
+                ) else {
+                    return ERR_INVALID;
+                };
+                ek_cur = ek_end;
+                ecv_cur = ecv_end;
+                edges.push(edge);
+            }
+            e_cur = e_end;
+            trim_loops.push((outer_flag != 0, edges));
+        }
+        lp_cur = lp_end;
+        faces.push(BrepFaceSpec {
+            surface,
+            trim_loops,
+        });
     }
 
-    let lp_points: Vec<[f64; 3]> = lp_flat
-        .chunks_exact(3)
-        .map(|c| [c[0], c[1], c[2]])
-        .collect();
-    let mut trim_loops: Vec<(bool, &[[f64; 3]])> = Vec::with_capacity(loop_count_len);
-    let mut cursor = 0usize;
-    for (&cnt, &outer_flag) in lp_counts.iter().zip(lp_outer.iter()) {
-        trim_loops.push((outer_flag != 0, &lp_points[cursor..cursor + cnt]));
-        cursor += cnt;
+    if ku_cur != all_knots_u_len
+        || kv_cur != all_knots_v_len
+        || scv_cur != all_srf_cvs_len
+        || lp_cur != loop_count
+        || e_cur != edge_count
+        || ek_cur != all_edge_knots_len
+        || ecv_cur != all_edge_cvs_len
+    {
+        return ERR_INVALID;
     }
 
     let pts: Vec<[f64; 3]> = pts_flat
@@ -1516,7 +1939,7 @@ pub unsafe extern "C" fn narwhal_pure_core_project_points_trimmed_surface_v1(
         .collect();
     let dir = [dir_slice[0], dir_slice[1], dir_slice[2]];
 
-    match project_points_onto_trimmed_nurbs_surface(&surface, &trim_loops, &pts, dir, tolerance) {
+    match project_points_onto_brep_faces(faces, &pts, dir, tolerance) {
         Ok(hits) => {
             let Some(out_p) = (unsafe { checked_slice_mut(out_points, points_len) }) else {
                 return ERR_INVALID;
@@ -1524,25 +1947,31 @@ pub unsafe extern "C" fn narwhal_pure_core_project_points_trimmed_surface_v1(
             let Some(out_s) = (unsafe { checked_slice_mut(out_status, point_count) }) else {
                 return ERR_INVALID;
             };
+            let Some(out_f) = (unsafe { checked_slice_mut(out_face_indices, point_count) }) else {
+                return ERR_INVALID;
+            };
             for (i, h) in hits.iter().enumerate() {
                 match *h {
-                    TrimmedHit::Hit(p, _, _, _) => {
-                        out_p[3 * i] = p[0];
-                        out_p[3 * i + 1] = p[1];
-                        out_p[3 * i + 2] = p[2];
+                    BrepFaceHit::Hit { point, face_index } => {
+                        out_p[3 * i] = point[0];
+                        out_p[3 * i + 1] = point[1];
+                        out_p[3 * i + 2] = point[2];
                         out_s[i] = TRIM_STATUS_HIT;
+                        out_f[i] = i32::try_from(face_index).unwrap_or(-1);
                     }
-                    TrimmedHit::OutsideTrim => {
+                    BrepFaceHit::OutsideTrim => {
                         out_p[3 * i] = 0.0;
                         out_p[3 * i + 1] = 0.0;
                         out_p[3 * i + 2] = 0.0;
                         out_s[i] = TRIM_STATUS_OUTSIDE_TRIM;
+                        out_f[i] = -1;
                     }
-                    TrimmedHit::Miss => {
+                    BrepFaceHit::Miss => {
                         out_p[3 * i] = 0.0;
                         out_p[3 * i + 1] = 0.0;
                         out_p[3 * i + 2] = 0.0;
                         out_s[i] = TRIM_STATUS_MISS;
+                        out_f[i] = -1;
                     }
                 }
             }
@@ -1859,114 +2288,205 @@ mod tests {
         }
     }
 
+    /// Build an exact 9-CV degree-2 rational NURBS circle in the XY plane at `z`.
+    fn nurbs_circle_xy(radius: f64, z: f64) -> (Vec<f64>, Vec<f64>) {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let r = radius;
+        // Standard 4-arc openNURBS circle: 9 CVs, degree 2, 10 openNURBS knots.
+        let knots = vec![0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0];
+        let cvs = vec![
+            r, 0.0, z, 1.0, // 0
+            r, r, z, w, // 1
+            0.0, r, z, 1.0, // 2
+            -r, r, z, w, // 3
+            -r, 0.0, z, 1.0, // 4
+            -r, -r, z, w, // 5
+            0.0, -r, z, 1.0, // 6
+            r, -r, z, w, // 7
+            r, 0.0, z, 1.0, // 8
+        ];
+        (knots, cvs)
+    }
+
+    fn line_edge_xy(a: [f64; 3], b: [f64; 3]) -> (Vec<f64>, Vec<f64>) {
+        (
+            vec![0.0, 1.0],
+            vec![a[0], a[1], a[2], 1.0, b[0], b[1], b[2], 1.0],
+        )
+    }
+
     #[test]
-    fn trimmed_disc_refuses_outside_trim_and_accepts_inside_and_boundary() {
-        // Underlying planar surface [-3, 3] x [-3, 3] at z = 0, trimmed to a
-        // circular disc of radius 3.
+    fn exact_nurbs_disc_accepts_sub_chord_interior_at_r3_and_r100() {
+        // Disc r=3 on [-3, 3]^2: mid-chord angle pi/64, 1e-3 inside (r=2.999)
+        // would be wrongly refused by a fixed 64-gon (chord sagitta 3.6e-3).
         let ku = vec![0.0, 1.0];
         let kv = vec![0.0, 1.0];
-        let cvs = vec![
+        let cvs3 = vec![
             -3.0, -3.0, 0.0, 1.0, -3.0, 3.0, 0.0, 1.0, 3.0, -3.0, 0.0, 1.0, 3.0, 3.0, 0.0, 1.0,
         ];
-        let srf = NurbsSurfaceData::new(1, 1, 2, 2, &ku, &kv, &cvs).unwrap();
+        let (ck3, ccvs3) = nurbs_circle_xy(3.0, 0.0);
+        let srf3 = NurbsSurfaceData::new(1, 1, 2, 2, &ku, &kv, &cvs3).unwrap();
+        let edge3 = TrimEdgeCurveData::new(2, &ck3, &ccvs3, false).unwrap();
+        let face3 = BrepFaceSpec {
+            surface: srf3,
+            trim_loops: vec![(true, vec![edge3])],
+        };
 
-        let n_seg = 64usize;
-        let disc_loop: Vec<[f64; 3]> = (0..n_seg)
-            .map(|k| {
-                let a = std::f64::consts::TAU * (k as f64) / (n_seg as f64);
-                [3.0 * a.cos(), 3.0 * a.sin(), 0.0]
-            })
-            .collect();
-        let loops: Vec<(bool, &[[f64; 3]])> = vec![(true, &disc_loop)];
-
-        // (1.0, 1.0) is inside (r=1.414 < 3); (2.7, 2.7) is outside (r=3.818 > 3)
-        // even though it lies inside the untrimmed [-3, 3]^2 square; (3.0, 0.0)
-        // lies on the trim boundary; (10.0, 0.0) misses the underlying surface.
-        let pts = [
+        let theta = std::f64::consts::PI / 64.0;
+        let pts3 = [
             [1.0, 1.0, 10.0],
-            [2.7, 2.7, 10.0],
-            [3.0, 0.0, 10.0],
-            [10.0, 0.0, 10.0],
+            [2.999 * theta.cos(), 2.999 * theta.sin(), 10.0], // 1e-3 inside at mid-chord
+            [3.001 * theta.cos(), 3.001 * theta.sin(), 10.0], // 1e-3 outside at mid-chord
+            [3.0, 0.0, 10.0],                                 // on exact boundary
+            [2.7, 2.7, 10.0],                                 // outside disc, inside [-3,3]^2
+            [10.0, 0.0, 10.0],                                // misses underlying surface
         ];
-        let hits =
-            project_points_onto_trimmed_nurbs_surface(&srf, &loops, &pts, [0.0, 0.0, -1.0], 1e-2)
-                .unwrap();
-        match hits[0] {
-            TrimmedHit::Hit(p, _, _, _) => {
-                assert!((p[0] - 1.0).abs() < 1e-6);
-                assert!((p[1] - 1.0).abs() < 1e-6);
-                assert!(p[2].abs() < 1e-6);
-            }
-            other => panic!("expected Hit for (1,1), got {other:?}"),
-        }
-        assert_eq!(hits[1], TrimmedHit::OutsideTrim);
-        assert!(matches!(hits[2], TrimmedHit::Hit(_, _, _, _)));
-        assert_eq!(hits[3], TrimmedHit::Miss);
+        let hits3 =
+            project_points_onto_brep_faces(vec![face3], &pts3, [0.0, 0.0, -1.0], 1e-2).unwrap();
+        assert!(matches!(hits3[0], BrepFaceHit::Hit { face_index: 0, .. }));
+        assert!(
+            matches!(hits3[1], BrepFaceHit::Hit { face_index: 0, .. }),
+            "r=2.999 at mid-chord angle must be accepted on r=3 disc, got {:?}",
+            hits3[1]
+        );
+        assert_eq!(hits3[2], BrepFaceHit::OutsideTrim);
+        assert!(matches!(hits3[3], BrepFaceHit::Hit { face_index: 0, .. }));
+        assert_eq!(hits3[4], BrepFaceHit::OutsideTrim);
+        assert_eq!(hits3[5], BrepFaceHit::Miss);
+
+        // Disc r=100 on [-100, 100]^2: 0.05 inside at mid-chord angle (r=99.95)
+        // would be wrongly refused by a fixed 64-gon (chord sagitta 0.12).
+        let cvs100 = vec![
+            -100.0, -100.0, 0.0, 1.0, -100.0, 100.0, 0.0, 1.0, 100.0, -100.0, 0.0, 1.0, 100.0,
+            100.0, 0.0, 1.0,
+        ];
+        let (ck100, ccvs100) = nurbs_circle_xy(100.0, 0.0);
+        let srf100 = NurbsSurfaceData::new(1, 1, 2, 2, &ku, &kv, &cvs100).unwrap();
+        let edge100 = TrimEdgeCurveData::new(2, &ck100, &ccvs100, false).unwrap();
+        let face100 = BrepFaceSpec {
+            surface: srf100,
+            trim_loops: vec![(true, vec![edge100])],
+        };
+        let pts100 = [
+            [99.95 * theta.cos(), 99.95 * theta.sin(), 10.0], // 0.05 inside at mid-chord
+            [100.05 * theta.cos(), 100.05 * theta.sin(), 10.0], // 0.05 outside at mid-chord
+        ];
+        let hits100 =
+            project_points_onto_brep_faces(vec![face100], &pts100, [0.0, 0.0, -1.0], 1e-2).unwrap();
+        assert!(
+            matches!(hits100[0], BrepFaceHit::Hit { face_index: 0, .. }),
+            "r=99.95 at mid-chord angle must be accepted on r=100 disc, got {:?}",
+            hits100[0]
+        );
+        assert_eq!(hits100[1], BrepFaceHit::OutsideTrim);
     }
 
     #[test]
-    fn trimmed_face_with_inner_hole_refuses_hole_interior() {
-        let (ku, kv, cvs) = planar_patch_z(0.0); // [-10, 10]^2
+    fn exact_nurbs_circular_hole_refuses_r2997_and_r2999() {
+        // Planar face [-10, 10]^2 with outer square [-5, 5]^2 and circular hole r=3.
+        let (ku, kv, cvs) = planar_patch_z(0.0);
         let srf = NurbsSurfaceData::new(1, 1, 2, 2, &ku, &kv, &cvs).unwrap();
-        let outer = [
-            [-5.0, -5.0, 0.0],
-            [5.0, -5.0, 0.0],
-            [5.0, 5.0, 0.0],
-            [-5.0, 5.0, 0.0],
+        let (k0, c0) = line_edge_xy([-5.0, -5.0, 0.0], [5.0, -5.0, 0.0]);
+        let (k1, c1) = line_edge_xy([5.0, -5.0, 0.0], [5.0, 5.0, 0.0]);
+        let (k2, c2) = line_edge_xy([5.0, 5.0, 0.0], [-5.0, 5.0, 0.0]);
+        let (k3, c3) = line_edge_xy([-5.0, 5.0, 0.0], [-5.0, -5.0, 0.0]);
+        let (hk, hcvs) = nurbs_circle_xy(3.0, 0.0);
+
+        let outer = vec![
+            TrimEdgeCurveData::new(1, &k0, &c0, false).unwrap(),
+            TrimEdgeCurveData::new(1, &k1, &c1, false).unwrap(),
+            TrimEdgeCurveData::new(1, &k2, &c2, false).unwrap(),
+            TrimEdgeCurveData::new(1, &k3, &c3, false).unwrap(),
         ];
-        let hole: Vec<[f64; 3]> = (0..32)
-            .map(|k| {
-                let a = std::f64::consts::TAU * (k as f64) / 32.0;
-                [1.5 * a.cos(), 1.5 * a.sin(), 0.0]
-            })
-            .collect();
-        let loops: Vec<(bool, &[[f64; 3]])> = vec![(true, &outer), (false, &hole)];
-        let pts = [[0.2, 0.3, 10.0], [3.0, 0.0, 10.0]];
+        let hole = vec![TrimEdgeCurveData::new(2, &hk, &hcvs, true).unwrap()];
+        let face = BrepFaceSpec {
+            surface: srf,
+            trim_loops: vec![(true, outer), (false, hole)],
+        };
+
+        let theta = std::f64::consts::PI / 64.0;
+        let pts = [
+            [0.2, 0.3, 10.0],                                 // deep inside hole -> OutsideTrim
+            [2.997 * theta.cos(), 2.997 * theta.sin(), 10.0], // inside r=3 hole at mid-chord
+            [2.999 * theta.cos(), 2.999 * theta.sin(), 10.0], // 1e-3 inside r=3 hole at mid-chord
+            [2.999, 0.0, 10.0],                               // 1e-3 inside r=3 hole at angle 0
+            [3.01 * theta.cos(), 3.01 * theta.sin(), 10.0],   // outside hole, inside outer square
+        ];
         let hits =
-            project_points_onto_trimmed_nurbs_surface(&srf, &loops, &pts, [0.0, 0.0, -1.0], 1e-2)
-                .unwrap();
-        assert_eq!(hits[0], TrimmedHit::OutsideTrim);
-        assert!(matches!(hits[1], TrimmedHit::Hit(_, _, _, _)));
+            project_points_onto_brep_faces(vec![face], &pts, [0.0, 0.0, -1.0], 1e-2).unwrap();
+        assert_eq!(hits[0], BrepFaceHit::OutsideTrim);
+        assert_eq!(
+            hits[1],
+            BrepFaceHit::OutsideTrim,
+            "r=2.997 inside r=3 hole must be refused"
+        );
+        assert_eq!(
+            hits[2],
+            BrepFaceHit::OutsideTrim,
+            "r=2.999 inside r=3 hole must be refused"
+        );
+        assert_eq!(
+            hits[3],
+            BrepFaceHit::OutsideTrim,
+            "r=2.999 at angle 0 inside r=3 hole must be refused"
+        );
+        assert!(matches!(hits[4], BrepFaceHit::Hit { face_index: 0, .. }));
     }
 
     #[test]
-    fn trimmed_surface_ffi_reports_statuses_and_rejects_overlap() {
-        let ku = [0.0, 1.0];
-        let kv = [0.0, 1.0];
-        let cvs = [
-            -3.0, -3.0, 0.0, 1.0, -3.0, 3.0, 0.0, 1.0, 3.0, -3.0, 0.0, 1.0, 3.0, 3.0, 0.0, 1.0,
-        ];
-        let mut loop_pts = Vec::new();
-        for k in 0..32 {
-            let a = std::f64::consts::TAU * (k as f64) / 32.0;
-            loop_pts.extend_from_slice(&[3.0 * a.cos(), 3.0 * a.sin(), 0.0]);
-        }
-        let loop_counts = [32usize];
-        let loop_is_outer = [1u8];
-        let pts = [1.0, 1.0, 10.0, 2.7, 2.7, 10.0];
+    fn brep_faces_ffi_nearest_hit_and_overlap_guards() {
+        // Two parallel faces: face 0 at z=0 (farther), face 1 at z=4 (nearer to z=20).
+        let (ku0, kv0, cvs0) = planar_patch_z(0.0);
+        let (ku1, kv1, cvs1) = planar_patch_z(4.0);
+        let f_deg_u = [1usize, 1];
+        let f_deg_v = [1usize, 1];
+        let f_cv_u = [2usize, 2];
+        let f_cv_v = [2usize, 2];
+        let f_ku_cnt = [ku0.len(), ku1.len()];
+        let f_kv_cnt = [kv0.len(), kv1.len()];
+        let f_lp_cnt = [0usize, 0];
+        let mut all_ku = ku0;
+        all_ku.extend_from_slice(&ku1);
+        let mut all_kv = kv0;
+        all_kv.extend_from_slice(&kv1);
+        let mut all_scvs = cvs0;
+        all_scvs.extend_from_slice(&cvs1);
+
+        let pts = [1.0, 2.0, 20.0, 1.0, 2.0, 2.0];
         let dir = [0.0, 0.0, -1.0];
         let mut out_pts = [0.0_f64; 6];
         let mut out_status = [99u8; 2];
+        let mut out_faces = [-9i32; 2];
 
         unsafe {
             assert_eq!(
-                narwhal_pure_core_project_points_trimmed_surface_v1(
-                    1,
-                    1,
+                narwhal_pure_core_project_points_brep_faces_v1(
                     2,
-                    2,
-                    ku.as_ptr(),
-                    ku.len(),
-                    kv.as_ptr(),
-                    kv.len(),
-                    cvs.as_ptr(),
-                    cvs.len(),
-                    loop_pts.as_ptr(),
-                    loop_pts.len(),
-                    loop_counts.as_ptr(),
-                    loop_counts.len(),
-                    loop_is_outer.as_ptr(),
-                    loop_is_outer.len(),
+                    f_deg_u.as_ptr(),
+                    f_deg_v.as_ptr(),
+                    f_cv_u.as_ptr(),
+                    f_cv_v.as_ptr(),
+                    f_ku_cnt.as_ptr(),
+                    f_kv_cnt.as_ptr(),
+                    f_lp_cnt.as_ptr(),
+                    all_ku.as_ptr(),
+                    all_ku.len(),
+                    all_kv.as_ptr(),
+                    all_kv.len(),
+                    all_scvs.as_ptr(),
+                    all_scvs.len(),
+                    0,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    0,
                     pts.as_ptr(),
                     2,
                     dir.as_ptr(),
@@ -1975,33 +2495,48 @@ mod tests {
                     out_pts.len(),
                     out_status.as_mut_ptr(),
                     out_status.len(),
+                    out_faces.as_mut_ptr(),
+                    out_faces.len(),
                 ),
                 OK
             );
-            assert_eq!(out_status, [TRIM_STATUS_HIT, TRIM_STATUS_OUTSIDE_TRIM]);
-            assert!((out_pts[0] - 1.0).abs() < 1e-6);
-            assert!((out_pts[1] - 1.0).abs() < 1e-6);
-            assert!(out_pts[2].abs() < 1e-6);
+            // Point 0 at z=20 hits nearer face 1 (z=4).
+            // Point 1 at z=2 is equidistant from z=0 (forward along -Z) and z=4 (backward),
+            // so tie-breaker picks forward face 0 (z=0).
+            assert_eq!(out_status, [TRIM_STATUS_HIT, TRIM_STATUS_HIT]);
+            assert_eq!(out_faces, [1, 0]);
+            assert!((out_pts[2] - 4.0).abs() < 1e-6);
+            assert!(out_pts[5].abs() < 1e-6);
 
             // Reject overlapping out_points and points.
             assert_eq!(
-                narwhal_pure_core_project_points_trimmed_surface_v1(
-                    1,
-                    1,
+                narwhal_pure_core_project_points_brep_faces_v1(
                     2,
-                    2,
-                    ku.as_ptr(),
-                    ku.len(),
-                    kv.as_ptr(),
-                    kv.len(),
-                    cvs.as_ptr(),
-                    cvs.len(),
-                    loop_pts.as_ptr(),
-                    loop_pts.len(),
-                    loop_counts.as_ptr(),
-                    loop_counts.len(),
-                    loop_is_outer.as_ptr(),
-                    loop_is_outer.len(),
+                    f_deg_u.as_ptr(),
+                    f_deg_v.as_ptr(),
+                    f_cv_u.as_ptr(),
+                    f_cv_v.as_ptr(),
+                    f_ku_cnt.as_ptr(),
+                    f_kv_cnt.as_ptr(),
+                    f_lp_cnt.as_ptr(),
+                    all_ku.as_ptr(),
+                    all_ku.len(),
+                    all_kv.as_ptr(),
+                    all_kv.len(),
+                    all_scvs.as_ptr(),
+                    all_scvs.len(),
+                    0,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    0,
                     out_pts.as_ptr(),
                     2,
                     dir.as_ptr(),
@@ -2010,8 +2545,53 @@ mod tests {
                     out_pts.len(),
                     out_status.as_mut_ptr(),
                     out_status.len(),
+                    out_faces.as_mut_ptr(),
+                    out_faces.len(),
                 ),
                 ERR_INVALID
+            );
+
+            // Reject short out_face_indices buffer.
+            assert_eq!(
+                narwhal_pure_core_project_points_brep_faces_v1(
+                    2,
+                    f_deg_u.as_ptr(),
+                    f_deg_v.as_ptr(),
+                    f_cv_u.as_ptr(),
+                    f_cv_v.as_ptr(),
+                    f_ku_cnt.as_ptr(),
+                    f_kv_cnt.as_ptr(),
+                    f_lp_cnt.as_ptr(),
+                    all_ku.as_ptr(),
+                    all_ku.len(),
+                    all_kv.as_ptr(),
+                    all_kv.len(),
+                    all_scvs.as_ptr(),
+                    all_scvs.len(),
+                    0,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    0,
+                    pts.as_ptr(),
+                    2,
+                    dir.as_ptr(),
+                    1e-2,
+                    out_pts.as_mut_ptr(),
+                    out_pts.len(),
+                    out_status.as_mut_ptr(),
+                    out_status.len(),
+                    out_faces.as_mut_ptr(),
+                    1,
+                ),
+                ERR_SHORT_BUFFER
             );
         }
     }

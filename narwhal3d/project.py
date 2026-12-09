@@ -488,12 +488,28 @@ def _native_project():
     return native_project
 
 
-def _extract_face_trim_loops(brep, face):
-    """Extract 3D trim loop polylines `[(is_outer, pts_3d), ...]` for a BrepFace.
+def _nurbs_curve_arrays(nc):
+    """Extract `(degree, knots, cvs_xyzw)` from an `r3.NurbsCurve`."""
+    deg = int(nc.Degree)
+    knots = [float(nc.Knots[k]) for k in range(len(nc.Knots))]
+    cvs = []
+    for k in range(len(nc.Points)):
+        p = nc.Points[k]
+        w = float(p.W)
+        if w <= 0.0:
+            raise ValueError("Project: trim edge curve has non-positive weight")
+        cvs.extend((float(p.X) / w, float(p.Y) / w, float(p.Z) / w, w))
+    return deg, knots, cvs
 
-    Returns ``None`` when the face has no `Loops` attribute or is an untrimmed
-    single-loop periodic surface (detected by duplicate seam `EdgeIndex` within
-    the lone loop).
+
+def _extract_face_trim_loops(brep, face):
+    """Extract exact NURBS 3D trim loops `[(is_outer, edges), ...]` for a BrepFace.
+
+    Each edge is `(degree, knots, cvs_xyzw, is_reversed)`, passed verbatim to
+    Rust `project_ops` for exact adaptive trim classification. Returns ``None``
+    when the face has no `Loops` attribute or is an untrimmed single-loop
+    periodic surface (detected by duplicate seam `EdgeIndex` within the lone
+    loop).
     """
     floops = getattr(face, "Loops", None)
     if floops is None or len(floops) == 0:
@@ -516,39 +532,24 @@ def _extract_face_trim_loops(brep, face):
         # Single loop with a repeated seam EdgeIndex is an untrimmed periodic face.
         if len(floops) == 1 and len(edge_indices) != len(set(edge_indices)):
             return None
-        pts = []
+        loop_edges = []
         for ti in range(len(trims)):
             tr = trims[ti]
             ei = getattr(tr, "EdgeIndex", -1)
             if ei < 0:
                 continue
-            edge = edges[ei]
-            try:
-                linear = bool(edge.IsLinear())
-            except Exception:  # noqa: BLE001
-                linear = False
-            steps = 1 if linear else 64
-            dom = edge.Domain
-            samples = [
-                edge.PointAt(dom.T0 + (dom.T1 - dom.T0) * k / steps)
-                for k in range(steps + 1)
-            ]
-            if getattr(tr, "IsReversed", False):
-                samples.reverse()
-            for p in samples:
-                xyz = (float(p.X), float(p.Y), float(p.Z))
-                if pts and math.dist(pts[-1], xyz) < 1e-9:
-                    continue
-                pts.append(xyz)
-        while len(pts) > 1 and math.dist(pts[0], pts[-1]) < 1e-9:
-            pts.pop()
-        if len(pts) < 3:
+            nc = edges[ei].ToNurbsCurve()
+            if nc is None:
+                continue
+            deg, knots, cvs = _nurbs_curve_arrays(nc)
+            loop_edges.append((deg, knots, cvs, bool(getattr(tr, "IsReversed", False))))
+        if not loop_edges:
             continue
         if outer_enum is not None and hasattr(lp, "LoopType"):
             is_outer = lp.LoopType == outer_enum
         else:
             is_outer = bool(getattr(lp, "IsOuter", li == 0))
-        loops.append((is_outer, pts))
+        loops.append((is_outer, loop_edges))
     return loops or None
 
 
@@ -647,57 +648,29 @@ def _nurbs_surface_arrays(srf):
     return degree_u, degree_v, cv_u, cv_v, knots_u, knots_v, cvs
 
 
-def _prefer_hit(orig_pt, unit_dir, cand_hit, best_dist, best_signed):
-    """True when `cand_hit` is nearer along the projection line (ties prefer forward)."""
-    rel = _sub(cand_hit, orig_pt)
-    signed = _dot(rel, unit_dir)
-    dist = abs(signed)
-    if dist < best_dist - 1e-9:
-        return True, dist, signed
-    if abs(dist - best_dist) <= 1e-9 and signed >= 0.0 and best_signed < 0.0:
-        return True, dist, signed
-    return False, best_dist, best_signed
-
-
 def project_point_loose(point, target, direction, tolerance=None, target_name="target"):
     """Project a single 3D point onto an exact target surface along `direction` via Rust.
 
-    Honours face trims and selects the nearest valid hit across all faces of a
-    multi-face Brep.
+    Honours exact NURBS face trims and selects the nearest valid hit across all
+    faces of a multi-face Brep in a single Rust batch call.
     """
     tol = default_tolerance() if tolerance is None else float(tolerance)
     faces = _extract_exact_target_faces(target, target_name=target_name)
     p = _pt(point)
     d = _pt(direction)
-    unit_d = _unit(d)
-    if unit_d is None:
+    if _unit(d) is None:
         raise ValueError("Project: projection direction is zero-length")
     np_mod = _native_project()
-    best = None
-    best_dist = float("inf")
-    best_signed = float("-inf")
-    saw_outside_trim = False
-    for srf, trim_loops in faces:
-        args = _nurbs_surface_arrays(srf)
-        st, hit = np_mod.project_points_onto_trimmed_nurbs_surface(
-            *args, trim_loops, [p], d, tol
-        )[0]
-        if st == np_mod.TRIM_STATUS_HIT and hit is not None:
-            better, ndist, nsigned = _prefer_hit(p, unit_d, hit, best_dist, best_signed)
-            if better:
-                best = hit
-                best_dist = ndist
-                best_signed = nsigned
-        elif st == np_mod.TRIM_STATUS_OUTSIDE_TRIM:
-            saw_outside_trim = True
-    if best is not None:
-        return best
-    if saw_outside_trim:
+    faces_data = [(*_nurbs_surface_arrays(srf), trim_loops) for srf, trim_loops in faces]
+    st, hit, _fidx = np_mod.project_points_onto_brep_faces(faces_data, [p], d, tol)[0]
+    if st == np_mod.TRIM_STATUS_HIT and hit is not None:
+        return hit
+    if st == np_mod.TRIM_STATUS_OUTSIDE_TRIM:
         raise ValueError(
-            f"Project: Loose projection fell outside the trimmed target face of {target_name!r}"
+            f"Project Loose: point fell outside target face trim of {target_name!r}"
         )
     raise ValueError(
-        f"Project: Loose projection missed target surface {target_name!r}"
+        f"Project Loose: point missed target surface {target_name!r}"
     )
 
 
@@ -705,10 +678,10 @@ def project_curve_loose(curve, target, direction, tolerance=None, target_name="t
     """Project `curve` onto an exact target surface along `direction` (Loose mode).
 
     Reference wording: "Projects edit points toward the specified direction
-    onto the surface." OURS: projects NURBS control points via Rust
-    `native_project` across all faces of `target`, honouring face trims and
-    selecting the nearest valid hit along `direction` per control point
-    (consistent with `project_point_loose`), then measures the true Euclidean
+    onto the surface." OURS: projects NURBS control points via a single Rust
+    `native_project.project_points_onto_brep_faces` call across all faces of
+    `target`, honouring exact NURBS face trims and selecting the nearest valid
+    hit along `direction` per control point, then measures the true Euclidean
     `max_deviation` of the resulting curve. Refuses meshes, triangulated
     proxies, missed rays, out-of-trim hits, and collapsed curves without
     fallback.
@@ -732,45 +705,32 @@ def project_curve_loose(curve, target, direction, tolerance=None, target_name="t
         weights.append(w)
 
     d = _pt(direction)
-    unit_d = _unit(d)
-    if unit_d is None:
+    if _unit(d) is None:
         raise ValueError("Project: projection direction is zero-length")
     np_mod = _native_project()
 
     face_srf_args = [_nurbs_surface_arrays(srf) for srf, _loops in faces]
-    best_hits = [None] * n_pts
-    best_dists = [float("inf")] * n_pts
-    best_signed = [float("-inf")] * n_pts
-    best_face_idx = [-1] * n_pts
-    saw_outside_trim = [False] * n_pts
+    faces_data = [
+        (*srf_args, trim_loops)
+        for (_srf, trim_loops), srf_args in zip(faces, face_srf_args)
+    ]
+    results = np_mod.project_points_onto_brep_faces(faces_data, orig_pts, d, tol)
 
-    for f_idx, ((_srf, trim_loops), srf_args) in enumerate(zip(faces, face_srf_args)):
-        results = np_mod.project_points_onto_trimmed_nurbs_surface(
-            *srf_args, trim_loops, orig_pts, d, tol
-        )
-        for i, (st, hit) in enumerate(results):
-            if st == np_mod.TRIM_STATUS_HIT and hit is not None:
-                better, ndist, nsigned = _prefer_hit(
-                    orig_pts[i], unit_d, hit, best_dists[i], best_signed[i]
-                )
-                if better:
-                    best_hits[i] = hit
-                    best_dists[i] = ndist
-                    best_signed[i] = nsigned
-                    best_face_idx[i] = f_idx
-            elif st == np_mod.TRIM_STATUS_OUTSIDE_TRIM:
-                saw_outside_trim[i] = True
-
-    for i in range(n_pts):
-        if best_hits[i] is None:
-            if saw_outside_trim[i]:
-                raise ValueError(
-                    f"Project: Loose projection fell outside the trimmed target face "
-                    f"of {target_name!r} at control point {i}"
-                )
+    best_hits = []
+    best_face_idx = []
+    for i, (st, hit, f_idx) in enumerate(results):
+        if st == np_mod.TRIM_STATUS_HIT and hit is not None:
+            best_hits.append(hit)
+            best_face_idx.append(f_idx)
+        elif st == np_mod.TRIM_STATUS_OUTSIDE_TRIM:
             raise ValueError(
-                f"Project: Loose projection missed target surface {target_name!r} "
-                f"at control point {i} along the projection direction"
+                f"Project Loose: control point {i} fell outside target face trim "
+                f"of {target_name!r} (Loose projects NURBS control points)"
+            )
+        else:
+            raise ValueError(
+                f"Project Loose: control point {i} missed target surface {target_name!r} "
+                "along the projection direction (Loose projects NURBS control points)"
             )
 
     curve_cvs_unweighted = []

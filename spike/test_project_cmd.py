@@ -347,17 +347,11 @@ def _install_isolated_stubs(test_case: unittest.TestCase):
             self.T1 = float(t1)
 
     class _Edge:
-        def __init__(self, eval_fn, t0=0.0, t1=1.0, linear=False):
-            self._eval = eval_fn
-            self.Domain = _Domain(t0, t1)
-            self._linear = linear
+        def __init__(self, nurbs_curve):
+            self._nc = nurbs_curve
 
-        def IsLinear(self):
-            return self._linear
-
-        def PointAt(self, t):
-            x, y, z = self._eval(t)
-            return _Point3d(x, y, z)
+        def ToNurbsCurve(self):
+            return self._nc
 
     class _Trim:
         def __init__(self, edge_index, is_reversed=False):
@@ -537,23 +531,10 @@ class ProjectLooseSdkBoundaryTests(unittest.TestCase):
         self.assertAlmostEqual(pt[2], 4.0, places=5)
 
     def test_project_loose_honours_trimmed_disc_and_refuses_outside_trim(self):
-        """Trimmed disc of radius 3 on [-3,3]^2: circle near (2.7, 2.7) must
-        be refused rather than projected onto the untrimmed square at r~3.96."""
+        """Exact NURBS trim classification on r=3 and r=100 discs, r=3 circular
+        hole (r=2.997 and r=2.999 refused), and clear control-point refusal for
+        a circle r=0.39 at (2.6, 0) whose curve is inside r=3 but CV is at ~3.015."""
         fake_r3, proj_mod = _install_isolated_stubs(self)
-
-        cvs = [
-            -3.0, -3.0, 0.0, 1.0, -3.0, 3.0, 0.0, 1.0,
-            3.0, -3.0, 0.0, 1.0, 3.0, 3.0, 0.0, 1.0,
-        ]
-        disc_edge = fake_r3._Edge(
-            lambda t: (3.0 * math.cos(t), 3.0 * math.sin(t), 0.0),
-            0.0, math.tau, linear=False,
-        )
-        outer_loop = fake_r3._Loop([fake_r3._Trim(0, False)], fake_r3.BrepLoopType.Outer)
-        disc_face = fake_r3.NurbsSurface(
-            1, 1, 2, 2, [0.0, 1.0], [0.0, 1.0], cvs, loops=[outer_loop]
-        )
-        disc = fake_r3.Brep([disc_face], edges=[disc_edge])
 
         def _make_circle_curve(cx, cy, cz, r):
             w = math.sqrt(0.5)
@@ -574,13 +555,65 @@ class ProjectLooseSdkBoundaryTests(unittest.TestCase):
                 [fake_r3.Point4d(x * pw, y * pw, z * pw, pw) for x, y, z, pw in raw_pts],
             )
 
+        def _make_line_curve(p0, p1):
+            return fake_r3.NurbsCurve(
+                1,
+                [0.0, 1.0],
+                [fake_r3.Point4d(*p0, 1.0), fake_r3.Point4d(*p1, 1.0)],
+            )
+
+        def _make_disc_brep(radius):
+            r = float(radius)
+            cvs = [
+                -r, -r, 0.0, 1.0, -r, r, 0.0, 1.0,
+                r, -r, 0.0, 1.0, r, r, 0.0, 1.0,
+            ]
+            disc_edge = fake_r3._Edge(_make_circle_curve(0.0, 0.0, 0.0, r))
+            outer_loop = fake_r3._Loop([fake_r3._Trim(0, False)], fake_r3.BrepLoopType.Outer)
+            face = fake_r3.NurbsSurface(
+                1, 1, 2, 2, [0.0, 1.0], [0.0, 1.0], cvs, loops=[outer_loop]
+            )
+            return fake_r3.Brep([face], edges=[disc_edge])
+
+        disc = _make_disc_brep(3.0)
+        theta = math.pi / 64.0
+
+        # Point 1e-3 inside r=3 disc at mid-chord angle (r=2.999) MUST be accepted.
+        hit_r3 = proj_mod.project_point_loose(
+            fake_r3.Point3d(2.999 * math.cos(theta), 2.999 * math.sin(theta), 10.0),
+            disc, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Disc",
+        )
+        self.assertAlmostEqual(hit_r3[2], 0.0, places=5)
+        self.assertAlmostEqual(math.hypot(hit_r3[0], hit_r3[1]), 2.999, places=5)
+
+        # Point 0.05 inside r=100 disc at mid-chord angle (r=99.95) MUST be accepted.
+        disc100 = _make_disc_brep(100.0)
+        hit_r100 = proj_mod.project_point_loose(
+            fake_r3.Point3d(99.95 * math.cos(theta), 99.95 * math.sin(theta), 10.0),
+            disc100, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Disc100",
+        )
+        self.assertAlmostEqual(hit_r100[2], 0.0, places=5)
+        self.assertAlmostEqual(math.hypot(hit_r100[0], hit_r100[1]), 99.95, places=5)
+
+        # Circle r=0.39 at (2.6, 0): curve reaches r=2.99 (inside), but corner CV
+        # sits at (2.99, 0.39) -> r~3.015 (outside). Message must clearly explain
+        # that a control point fell outside target face trim.
+        cv_outside_circle = _make_circle_curve(2.6, 0.0, 10.0, 0.39)
+        with self.assertRaisesRegex(
+            ValueError,
+            r"control point \d+ fell outside target face trim.*Loose projects NURBS control points",
+        ):
+            proj_mod.project_curve_loose(
+                cv_outside_circle, disc, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Disc"
+            )
+
         outside_circle = _make_circle_curve(2.7, 2.7, 10.0, 0.15)
-        with self.assertRaisesRegex(ValueError, "outside the trimmed target face"):
+        with self.assertRaisesRegex(ValueError, "fell outside target face trim"):
             proj_mod.project_curve_loose(
                 outside_circle, disc, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Disc"
             )
 
-        with self.assertRaisesRegex(ValueError, "outside the trimmed target face"):
+        with self.assertRaisesRegex(ValueError, "fell outside target face trim"):
             proj_mod.project_point_loose(
                 fake_r3.Point3d(2.7, 2.7, 10.0), disc, (0.0, 0.0, -1.0),
                 tolerance=0.01, target_name="Disc",
@@ -594,6 +627,40 @@ class ProjectLooseSdkBoundaryTests(unittest.TestCase):
             x, y, z = p.X / p.W, p.Y / p.W, p.Z / p.W
             self.assertAlmostEqual(z, 0.0, places=5)
             self.assertLess(math.hypot(x, y), 3.0)
+
+        # Face with outer square [-5, 5]^2 and circular hole r=3:
+        # points at r=2.997 and r=2.999 inside the hole MUST be refused!
+        sq_cvs = [
+            -5.0, -5.0, 0.0, 1.0, -5.0, 5.0, 0.0, 1.0,
+            5.0, -5.0, 0.0, 1.0, 5.0, 5.0, 0.0, 1.0,
+        ]
+        hole_edges = [
+            fake_r3._Edge(_make_line_curve((-5.0, -5.0, 0.0), (5.0, -5.0, 0.0))),
+            fake_r3._Edge(_make_line_curve((5.0, -5.0, 0.0), (5.0, 5.0, 0.0))),
+            fake_r3._Edge(_make_line_curve((5.0, 5.0, 0.0), (-5.0, 5.0, 0.0))),
+            fake_r3._Edge(_make_line_curve((-5.0, 5.0, 0.0), (-5.0, -5.0, 0.0))),
+            fake_r3._Edge(_make_circle_curve(0.0, 0.0, 0.0, 3.0)),
+        ]
+        outer_sq = fake_r3._Loop(
+            [fake_r3._Trim(i, False) for i in range(4)], fake_r3.BrepLoopType.Outer
+        )
+        inner_hole = fake_r3._Loop([fake_r3._Trim(4, True)], fake_r3.BrepLoopType.Inner)
+        holed_face = fake_r3.NurbsSurface(
+            1, 1, 2, 2, [0.0, 1.0], [0.0, 1.0], sq_cvs, loops=[outer_sq, inner_hole]
+        )
+        holed_brep = fake_r3.Brep([holed_face], edges=hole_edges)
+
+        for r_hole in (2.997, 2.999):
+            with self.assertRaisesRegex(ValueError, "fell outside target face trim"):
+                proj_mod.project_point_loose(
+                    fake_r3.Point3d(r_hole * math.cos(theta), r_hole * math.sin(theta), 10.0),
+                    holed_brep, (0.0, 0.0, -1.0), tolerance=0.01, target_name="HoledFace",
+                )
+        hit_outside_hole = proj_mod.project_point_loose(
+            fake_r3.Point3d(3.01 * math.cos(theta), 3.01 * math.sin(theta), 10.0),
+            holed_brep, (0.0, 0.0, -1.0), tolerance=0.01, target_name="HoledFace",
+        )
+        self.assertAlmostEqual(hit_outside_hole[2], 0.0, places=5)
 
     def test_project_cmd_layer_names_and_loose_off_at_step_one(self):
         """Regression tests for B1 (Loose=No at step 1) and B2 (_layer_names on dicts).
@@ -869,12 +936,43 @@ class ProjectCmdHostTests(unittest.TestCase):
             p = res.curve.Points[i]
             self.assertAlmostEqual(p.Z / p.W, 4.0, places=5)
 
-        # Trimmed disc of radius 3: circle near (2.7, 2.7) must be refused.
+        # Trimmed disc of radius 3: circle near (2.7, 2.7) must be refused,
+        # while a point 1e-3 inside at mid-chord angle pi/64 (r=2.999) MUST succeed.
         disc = r3.Brep.CreateTrimmedPlane(
             r3.Plane.WorldXY(), bridge.make_circle((0.0, 0.0, 0.0), 3.0)
         )
+        theta = math.pi / 64.0
+        hit_r3 = proj_mod.project_point_loose(
+            r3.Point3d(2.999 * math.cos(theta), 2.999 * math.sin(theta), 10.0),
+            disc, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Disc",
+        )
+        self.assertAlmostEqual(hit_r3[2], 0.0, places=5)
+        self.assertAlmostEqual(math.hypot(hit_r3[0], hit_r3[1]), 2.999, places=5)
+
+        # Large disc r=100: point 0.05 inside at mid-chord angle pi/64 (r=99.95) MUST succeed.
+        disc100 = r3.Brep.CreateTrimmedPlane(
+            r3.Plane.WorldXY(), bridge.make_circle((0.0, 0.0, 0.0), 100.0)
+        )
+        hit_r100 = proj_mod.project_point_loose(
+            r3.Point3d(99.95 * math.cos(theta), 99.95 * math.sin(theta), 10.0),
+            disc100, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Disc100",
+        )
+        self.assertAlmostEqual(hit_r100[2], 0.0, places=5)
+        self.assertAlmostEqual(math.hypot(hit_r100[0], hit_r100[1]), 99.95, places=5)
+
+        # Circle r=0.39 at (2.6, 0) on r=3 disc: curve stays inside r=2.99,
+        # but corner NURBS control point lies at ~3.015 -> clear control-point refusal.
+        cv_outside = bridge.make_circle((2.6, 0.0, 10.0), 0.39)
+        with self.assertRaisesRegex(
+            ValueError,
+            r"control point \d+ fell outside target face trim.*Loose projects NURBS control points",
+        ):
+            proj_mod.project_curve_loose(
+                cv_outside, disc, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Disc"
+            )
+
         outside = bridge.make_circle((2.7, 2.7, 10.0), 0.15)
-        with self.assertRaisesRegex(ValueError, "outside the trimmed target face"):
+        with self.assertRaisesRegex(ValueError, "fell outside target face trim"):
             proj_mod.project_curve_loose(
                 outside, disc, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Disc"
             )
@@ -886,6 +984,35 @@ class ProjectCmdHostTests(unittest.TestCase):
             p = res_in.curve.Points[i]
             self.assertAlmostEqual(p.Z / p.W, 0.0, places=5)
             self.assertLess(math.hypot(p.X / p.W, p.Y / p.W), 3.0)
+
+        # Real rhino3dm NurbsSurface + real rhino3dm NURBS curves for outer [-5,5]^2
+        # and inner circular hole r=3: points at r=2.997 and r=2.999 MUST be refused.
+        outer_poly = r3.PolylineCurve([
+            r3.Point3d(-5.0, -5.0, 0.0),
+            r3.Point3d(5.0, -5.0, 0.0),
+            r3.Point3d(5.0, 5.0, 0.0),
+            r3.Point3d(-5.0, 5.0, 0.0),
+            r3.Point3d(-5.0, -5.0, 0.0),
+        ])
+        sq_brep = r3.Brep.CreateTrimmedPlane(r3.Plane.WorldXY(), outer_poly)
+        srf_args = proj_mod._nurbs_surface_arrays(sq_brep.Faces[0].ToNurbsSurface())
+        outer_loops = proj_mod._extract_face_trim_loops(sq_brep, sq_brep.Faces[0])
+        hole_nc = bridge.make_circle((0.0, 0.0, 0.0), 3.0).ToNurbsCurve()
+        hole_edge = (*proj_mod._nurbs_curve_arrays(hole_nc), True)
+        holed_loops = list(outer_loops) + [(False, [hole_edge])]
+        hole_results = native_project.project_points_onto_brep_faces(
+            [(*srf_args, holed_loops)],
+            [
+                (2.997 * math.cos(theta), 2.997 * math.sin(theta), 10.0),
+                (2.999 * math.cos(theta), 2.999 * math.sin(theta), 10.0),
+                (3.01 * math.cos(theta), 3.01 * math.sin(theta), 10.0),
+            ],
+            (0.0, 0.0, -1.0),
+            0.01,
+        )
+        self.assertEqual(hole_results[0][0], native_project.TRIM_STATUS_OUTSIDE_TRIM)
+        self.assertEqual(hole_results[1][0], native_project.TRIM_STATUS_OUTSIDE_TRIM)
+        self.assertEqual(hole_results[2][0], native_project.TRIM_STATUS_HIT)
 
 
 if __name__ == "__main__":

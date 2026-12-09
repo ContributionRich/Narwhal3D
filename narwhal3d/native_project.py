@@ -43,7 +43,7 @@ _REQUIRED_MSG = (
     "(narwhal_pure_core_project_direction_v1 / "
     "narwhal_pure_core_project_output_layer_v2 / "
     "narwhal_pure_core_project_points_nurbs_surface_v1 / "
-    "narwhal_pure_core_project_points_trimmed_surface_v1 / "
+    "narwhal_pure_core_project_points_brep_faces_v1 / "
     "narwhal_pure_core_project_loose_deviation_v1)"
 )
 
@@ -107,23 +107,33 @@ def _load(path: str):
         ]
         fn_srf.restype = ctypes.c_int32
 
-        fn_trimmed = lib.narwhal_pure_core_project_points_trimmed_surface_v1
-        fn_trimmed.argtypes = [
-            ctypes.c_size_t,
-            ctypes.c_size_t,
-            ctypes.c_size_t,
-            ctypes.c_size_t,
-            ctypes.POINTER(ctypes.c_double),
-            ctypes.c_size_t,
-            ctypes.POINTER(ctypes.c_double),
-            ctypes.c_size_t,
-            ctypes.POINTER(ctypes.c_double),
-            ctypes.c_size_t,
-            ctypes.POINTER(ctypes.c_double),
+        fn_brep = lib.narwhal_pure_core_project_points_brep_faces_v1
+        fn_brep.argtypes = [
             ctypes.c_size_t,
             ctypes.POINTER(ctypes.c_size_t),
+            ctypes.POINTER(ctypes.c_size_t),
+            ctypes.POINTER(ctypes.c_size_t),
+            ctypes.POINTER(ctypes.c_size_t),
+            ctypes.POINTER(ctypes.c_size_t),
+            ctypes.POINTER(ctypes.c_size_t),
+            ctypes.POINTER(ctypes.c_size_t),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_size_t,
             ctypes.c_size_t,
             ctypes.POINTER(ctypes.c_uint8),
+            ctypes.POINTER(ctypes.c_size_t),
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_size_t),
+            ctypes.POINTER(ctypes.c_size_t),
+            ctypes.POINTER(ctypes.c_size_t),
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_double),
             ctypes.c_size_t,
             ctypes.POINTER(ctypes.c_double),
             ctypes.c_size_t,
@@ -133,8 +143,10 @@ def _load(path: str):
             ctypes.c_size_t,
             ctypes.POINTER(ctypes.c_uint8),
             ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.c_size_t,
         ]
-        fn_trimmed.restype = ctypes.c_int32
+        fn_brep.restype = ctypes.c_int32
 
         fn_dev = lib.narwhal_pure_core_project_loose_deviation_v1
         fn_dev.argtypes = [
@@ -159,7 +171,7 @@ def _load(path: str):
         ]
         fn_dev.restype = ctypes.c_int32
 
-        return lib, fn_dir, fn_layer, fn_srf, fn_trimmed, fn_dev
+        return lib, fn_dir, fn_layer, fn_srf, fn_brep, fn_dev
     except (OSError, ValueError, AttributeError):
         return None
 
@@ -385,58 +397,65 @@ def project_points_onto_nurbs_surface(
     raise RuntimeError(f"{_REQUIRED_MSG}: unexpected status {code}")
 
 
-def project_points_onto_trimmed_nurbs_surface(
-    degree_u,
-    degree_v,
-    cv_u,
-    cv_v,
-    knots_u,
-    knots_v,
-    srf_cvs,
-    trim_loops,
-    points,
-    direction,
-    tolerance,
-):
-    """Project 3D points along `direction` onto a (possibly trimmed) NURBS face.
+def project_points_onto_brep_faces(faces, points, direction, tolerance):
+    """Project 3D points along `direction` across all faces of a Brep in one native call.
 
-    `trim_loops` is an optional sequence of `(is_outer, pts_3d)` pairs where
-    `pts_3d` is a closed sequence of at least 3 `(x, y, z)` loop boundary
-    vertices. Pass `None` or `()` for an untrimmed face.
+    Each element of `faces` is
+    `(degree_u, degree_v, cv_u, cv_v, knots_u, knots_v, srf_cvs, trim_loops)`
+    where `trim_loops` is `None` or a sequence of `(is_outer, edges)` pairs and
+    each edge is `(degree, knots, cvs_xyzw, reversed)`.
 
-    Returns a list of `(status, hit_xyz_or_None)` pairs, one per input point,
-    where `status` is `TRIM_STATUS_HIT`, `TRIM_STATUS_OUTSIDE_TRIM`, or
-    `TRIM_STATUS_MISS`. Never short-circuits so callers can choose the nearest
-    valid hit across all faces of a multi-face Brep.
+    Returns a list of `(status, hit_xyz_or_None, face_index)` triples, one per
+    input point, with nearest-hit selection across all faces performed in Rust.
     """
     global _native_calls
+    faces_list = list(faces)
     pts_list = list(points)
-    if not pts_list:
-        raise ValueError("Project: no points to project onto surface")
-    ku_arr = (ctypes.c_double * len(knots_u))(*[float(k) for k in knots_u])
-    kv_arr = (ctypes.c_double * len(knots_v))(*[float(k) for k in knots_v])
-    scvs_arr = (ctypes.c_double * len(srf_cvs))(*[float(c) for c in srf_cvs])
+    if not faces_list or not pts_list:
+        raise ValueError("Project: no faces or points to project")
 
-    lp_flat = []
-    lp_counts = []
-    lp_outer = []
-    for is_outer, loop_pts in (trim_loops or ()):
-        pts_l = list(loop_pts)
-        if len(pts_l) < 3:
-            continue
-        lp_counts.append(len(pts_l))
-        lp_outer.append(1 if is_outer else 0)
-        for p in pts_l:
-            lp_flat.extend((float(p[0]), float(p[1]), float(p[2])))
+    f_deg_u, f_deg_v, f_cv_u, f_cv_v = [], [], [], []
+    f_ku_cnt, f_kv_cnt, f_lp_cnt = [], [], []
+    all_ku, all_kv, all_scvs = [], [], []
+    lp_outer, lp_ecnt = [], []
+    e_deg, e_cv_cnt, e_k_cnt, e_rev = [], [], [], []
+    all_ek, all_ecvs = [], []
 
-    if lp_counts:
-        lp_pts_arr = (ctypes.c_double * len(lp_flat))(*lp_flat)
-        lp_cnt_arr = (ctypes.c_size_t * len(lp_counts))(*lp_counts)
-        lp_out_arr = (ctypes.c_uint8 * len(lp_outer))(*lp_outer)
-    else:
-        lp_pts_arr = None
-        lp_cnt_arr = None
-        lp_out_arr = None
+    for deg_u, deg_v, cv_u, cv_v, ku, kv, scvs, trim_loops in faces_list:
+        ku_f = [float(k) for k in ku]
+        kv_f = [float(k) for k in kv]
+        scvs_f = [float(c) for c in scvs]
+        f_deg_u.append(int(deg_u))
+        f_deg_v.append(int(deg_v))
+        f_cv_u.append(int(cv_u))
+        f_cv_v.append(int(cv_v))
+        f_ku_cnt.append(len(ku_f))
+        f_kv_cnt.append(len(kv_f))
+        all_ku.extend(ku_f)
+        all_kv.extend(kv_f)
+        all_scvs.extend(scvs_f)
+
+        valid_loops = 0
+        for is_outer, edges in (trim_loops or ()):
+            edges_l = list(edges)
+            if not edges_l:
+                continue
+            valid_loops += 1
+            lp_outer.append(1 if is_outer else 0)
+            lp_ecnt.append(len(edges_l))
+            for edeg, eknots, ecvs, erev in edges_l:
+                ek_f = [float(k) for k in eknots]
+                ecvs_f = [float(c) for c in ecvs]
+                e_deg.append(int(edeg))
+                e_cv_cnt.append(len(ecvs_f) // 4)
+                e_k_cnt.append(len(ek_f))
+                e_rev.append(1 if erev else 0)
+                all_ek.extend(ek_f)
+                all_ecvs.extend(ecvs_f)
+        f_lp_cnt.append(valid_loops)
+
+    def _arr(ctype, seq):
+        return (ctype * len(seq))(*seq) if seq else None
 
     pts_flat = []
     for p in pts_list:
@@ -445,25 +464,36 @@ def project_points_onto_trimmed_nurbs_surface(
     dir_arr = (ctypes.c_double * 3)(float(direction[0]), float(direction[1]), float(direction[2]))
     out_arr = (ctypes.c_double * len(pts_flat))()
     status_arr = (ctypes.c_uint8 * len(pts_list))()
+    face_arr = (ctypes.c_int32 * len(pts_list))()
 
-    _, _, _, _, fn_trimmed, _ = _bindings()
-    code = fn_trimmed(
-        int(degree_u),
-        int(degree_v),
-        int(cv_u),
-        int(cv_v),
-        ku_arr,
-        len(ku_arr),
-        kv_arr,
-        len(kv_arr),
-        scvs_arr,
-        len(scvs_arr),
-        lp_pts_arr,
-        len(lp_flat),
-        lp_cnt_arr,
-        len(lp_counts),
-        lp_out_arr,
+    _, _, _, _, fn_brep, _ = _bindings()
+    code = fn_brep(
+        len(faces_list),
+        _arr(ctypes.c_size_t, f_deg_u),
+        _arr(ctypes.c_size_t, f_deg_v),
+        _arr(ctypes.c_size_t, f_cv_u),
+        _arr(ctypes.c_size_t, f_cv_v),
+        _arr(ctypes.c_size_t, f_ku_cnt),
+        _arr(ctypes.c_size_t, f_kv_cnt),
+        _arr(ctypes.c_size_t, f_lp_cnt),
+        _arr(ctypes.c_double, all_ku),
+        len(all_ku),
+        _arr(ctypes.c_double, all_kv),
+        len(all_kv),
+        _arr(ctypes.c_double, all_scvs),
+        len(all_scvs),
         len(lp_outer),
+        _arr(ctypes.c_uint8, lp_outer),
+        _arr(ctypes.c_size_t, lp_ecnt),
+        len(e_deg),
+        _arr(ctypes.c_size_t, e_deg),
+        _arr(ctypes.c_size_t, e_cv_cnt),
+        _arr(ctypes.c_size_t, e_k_cnt),
+        _arr(ctypes.c_uint8, e_rev),
+        _arr(ctypes.c_double, all_ek),
+        len(all_ek),
+        _arr(ctypes.c_double, all_ecvs),
+        len(all_ecvs),
         pts_arr,
         len(pts_list),
         dir_arr,
@@ -472,6 +502,8 @@ def project_points_onto_trimmed_nurbs_surface(
         len(out_arr),
         status_arr,
         len(status_arr),
+        face_arr,
+        len(face_arr),
     )
     _native_calls += 1
     if code == _OK:
@@ -480,10 +512,14 @@ def project_points_onto_trimmed_nurbs_surface(
             st = int(status_arr[i])
             if st == TRIM_STATUS_HIT:
                 results.append(
-                    (st, (float(out_arr[3 * i]), float(out_arr[3 * i + 1]), float(out_arr[3 * i + 2])))
+                    (
+                        st,
+                        (float(out_arr[3 * i]), float(out_arr[3 * i + 1]), float(out_arr[3 * i + 2])),
+                        int(face_arr[i]),
+                    )
                 )
             else:
-                results.append((st, None))
+                results.append((st, None, -1))
         return results
     if code == _ERR_INVALID:
         raise ValueError("Project: invalid trimmed NURBS surface or projection inputs")
