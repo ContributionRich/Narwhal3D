@@ -1867,9 +1867,20 @@ class NarwhalContext:
                   bridge.bmesh_to_object(display_name, bm))
             self._apply_layer_material(ob, layer_index, layers)
             mesh_cache[cache_key] = ob.data
+        elif bridge.native_scene_publish_enabled():
+            ob = bridge.new_shared_object(display_name, mesh)
         else:
             ob = bpy.data.objects.new(display_name, mesh)
             bpy.context.scene.collection.objects.link(ob)
+        if bridge.native_scene_publish_enabled():
+            bridge.set_display_properties([
+                (bridge.OWNER_OBJECT, ob.name, "matrix", "matrix_world",
+                 self._matrix_from_xform(ref.Xform)),
+                (bridge.OWNER_OBJECT, ob.name, "idp_string", "narwhal_instance_definition",
+                 definition_key),
+                (bridge.OWNER_OBJECT, ob.name, "idp_int", "narwhal_instance_layer",
+                 int(layer_index))])
+            return ob
         ob.matrix_world = self._matrix_from_xform(ref.Xform)
         ob["narwhal_instance_definition"] = definition_key
         ob["narwhal_instance_layer"] = int(layer_index)
@@ -1929,16 +1940,29 @@ class NarwhalContext:
                 and hasattr(ob.data, "narwhal_boundary_wires")):
             # Patched Blender: this mesh is only the shaded proxy of analytic CAD geometry.
             # Draw split Brep boundaries, never manifold triangulation edges.
-            ob.data.narwhal_boundary_wires = True
+            if native:
+                bridge.set_display_properties([(bridge.OWNER_MESH, ob.data.name, "bool",
+                                                "narwhal_boundary_wires", True)])
+            else:
+                ob.data.narwhal_boundary_wires = True
         elif isinstance(geom, r3.Mesh):
             # A mesh command's edges ARE its geometry; unlike a CAD solid, show all of them.
-            ob.show_all_edges = True
+            if native:
+                bridge.set_display_properties([(bridge.OWNER_OBJECT, ob.name, "bool",
+                                                "show_all_edges", True)])
+            else:
+                ob.show_all_edges = True
         if frame is not None:
             # a Picture shows its IMAGE (UVs come from the frame, see
             # bridge.geometry_to_bmesh), and "Isocurves and edges are turned off on picture
             # objects in all display modes"  -- the object is flagged so the
             # viewport layer can skip its edges, and Blender's own wire is off.
             ob.data.materials.append(_picture_display_material(frame["image"]))
+            if native:
+                bridge.set_display_properties([
+                    (bridge.OWNER_OBJECT, ob.name, "bool", "show_wire", False),
+                    (bridge.OWNER_OBJECT, ob.name, "idp_bool", "narwhal_picture", True)])
+                return ob
             ob.show_wire = False
             ob["narwhal_picture"] = True
             return ob

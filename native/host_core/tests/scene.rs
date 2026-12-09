@@ -508,3 +508,233 @@ fn the_scene_statuses_are_distinct_from_every_other_status() {
     }
     assert_ne!(EMPTY, NEEDS_COLLECTION);
 }
+
+// ---- S2: properties, shared-mesh objects, removal, the app-drawn collection ----
+
+struct Prop {
+    owner: CString,
+    property: CString,
+    text: Option<CString>,
+    matrix: Option<[f32; 16]>,
+    number: f64,
+    owner_type: u32,
+    kind: u32,
+    flag: u32,
+}
+
+impl Prop {
+    fn new(owner_type: u32, property: &str, kind: u32) -> Self {
+        Self {
+            owner: CString::new("Box1").unwrap(),
+            property: CString::new(property).unwrap(),
+            text: None,
+            matrix: None,
+            number: 0.0,
+            owner_type,
+            kind,
+            flag: 0,
+        }
+    }
+    fn raw(&self) -> Property {
+        Property {
+            version: VERSION,
+            size: std::mem::size_of::<Property>() as u32,
+            owner: self.owner.as_ptr(),
+            property: self.property.as_ptr(),
+            text: self.text.as_ref().map_or(std::ptr::null(), |t| t.as_ptr()),
+            matrix: self
+                .matrix
+                .as_ref()
+                .map_or(std::ptr::null(), |m| m.as_ptr()),
+            number: self.number,
+            owner_type: self.owner_type,
+            kind: self.kind,
+            flag: self.flag,
+            reserved: 0,
+        }
+    }
+}
+
+fn check_props(props: &[Prop]) -> i32 {
+    let raw: Vec<Property> = props.iter().map(Prop::raw).collect();
+    unsafe { nh_scene_property_check(raw.as_ptr(), raw.len() as u64) }
+}
+
+fn identity() -> [f32; 16] {
+    let mut m = [0f32; 16];
+    for i in 0..4 {
+        m[i * 5] = 1.0;
+    }
+    m
+}
+
+#[test]
+fn s2_layouts_match_the_c_header() {
+    assert_eq!(std::mem::size_of::<Property>(), 64);
+    assert_eq!(std::mem::offset_of!(Property, number), 40);
+    assert_eq!(std::mem::offset_of!(Property, owner_type), 48);
+    assert_eq!(std::mem::size_of::<ObjectNew>(), 40);
+    assert_eq!(std::mem::size_of::<Remove>(), 32);
+    assert_eq!(std::mem::size_of::<Collection>(), 32);
+}
+
+#[test]
+fn the_display_properties_are_admitted() {
+    let mut batch = vec![];
+    for &(owner, name) in ALLOWED_BOOLEANS {
+        let mut p = Prop::new(owner, name, VALUE_BOOL);
+        p.flag = 1;
+        batch.push(p);
+    }
+    let mut m = Prop::new(OWNER_OBJECT, "matrix_world", VALUE_MATRIX);
+    m.matrix = Some(identity());
+    batch.push(m);
+    let mut b = Prop::new(OWNER_OBJECT, "narwhal_picture", VALUE_IDP_BOOL);
+    b.flag = 1;
+    batch.push(b);
+    let mut i = Prop::new(OWNER_OBJECT, "narwhal_instance_layer", VALUE_IDP_INT);
+    i.number = -3.0;
+    batch.push(i);
+    let mut d = Prop::new(
+        OWNER_MESH,
+        "narwhal_curve_display_tolerance",
+        VALUE_IDP_DOUBLE,
+    );
+    d.number = 0.0125;
+    batch.push(d);
+    let mut s = Prop::new(
+        OWNER_OBJECT,
+        "narwhal_instance_definition",
+        VALUE_IDP_STRING,
+    );
+    s.text = Some(CString::new("11111111-1111-1111-1111-111111111111").unwrap());
+    batch.push(s);
+    assert_eq!(check_props(&batch), OK);
+}
+
+#[test]
+fn other_properties_and_ill_formed_values_are_refused() {
+    let refused = |p: Prop| assert_eq!(check_props(&[p]), MALFORMED);
+    // Not on the allowlist, or on the wrong owner.
+    refused(Prop::new(OWNER_OBJECT, "hide_select", VALUE_BOOL));
+    refused(Prop::new(OWNER_MESH, "hide_viewport", VALUE_BOOL));
+    refused(Prop::new(OWNER_MESH, "matrix_world", VALUE_MATRIX));
+    refused(Prop::new(OWNER_COLLECTION, "k", VALUE_IDP_INT));
+    // The only matrix the display writes is the object's world matrix.
+    let mut p = Prop::new(OWNER_OBJECT, "matrix_basis", VALUE_MATRIX);
+    p.matrix = Some(identity());
+    refused(p);
+    // A boolean is 0 or 1; a matrix is present and finite.
+    let mut p = Prop::new(OWNER_OBJECT, "show_wire", VALUE_BOOL);
+    p.flag = 2;
+    refused(p);
+    let mut p = Prop::new(OWNER_OBJECT, "show_wire", VALUE_BOOL);
+    p.matrix = Some(identity()); // a value of another kind riding along
+    refused(p);
+    refused(Prop::new(OWNER_OBJECT, "matrix_world", VALUE_MATRIX));
+    let mut p = Prop::new(OWNER_OBJECT, "matrix_world", VALUE_MATRIX);
+    let mut m = identity();
+    m[13] = f32::NAN;
+    p.matrix = Some(m);
+    refused(p);
+    // Integers are whole 32-bit values; doubles finite; strings present and bounded.
+    for bad in [0.5, 2147483648.0, f64::NAN] {
+        let mut p = Prop::new(OWNER_OBJECT, "k", VALUE_IDP_INT);
+        p.number = bad;
+        refused(p);
+    }
+    let mut p = Prop::new(OWNER_MESH, "k", VALUE_IDP_DOUBLE);
+    p.number = f64::INFINITY;
+    refused(p);
+    refused(Prop::new(OWNER_OBJECT, "k", VALUE_IDP_STRING));
+    let mut p = Prop::new(OWNER_OBJECT, "k", VALUE_IDP_STRING);
+    p.text = Some(CString::new(vec![b'x'; IDP_STRING_MAX + 1]).unwrap());
+    refused(p);
+    let mut p = Prop::new(OWNER_OBJECT, "k", VALUE_IDP_STRING);
+    p.text = Some(CString::new("").unwrap());
+    assert_eq!(check_props(&[p]), OK);
+    // Keys fit the runtime's ID-property name; values do not leak into other kinds.
+    refused(Prop::new(
+        OWNER_OBJECT,
+        &"k".repeat(IDP_NAME_MAX + 1),
+        VALUE_IDP_BOOL,
+    ));
+    assert_eq!(
+        check_props(&[Prop::new(
+            OWNER_OBJECT,
+            &"k".repeat(IDP_NAME_MAX),
+            VALUE_IDP_BOOL
+        )]),
+        OK
+    );
+    let mut p = Prop::new(OWNER_OBJECT, "hide_render", VALUE_BOOL);
+    p.number = 1.0;
+    refused(p);
+    refused(Prop::new(OWNER_OBJECT, "k", 99));
+    // One bad entry refuses the whole batch; an empty batch is malformed.
+    let good = Prop::new(OWNER_OBJECT, "hide_render", VALUE_BOOL);
+    assert_eq!(
+        check_props(&[good, Prop::new(OWNER_OBJECT, "hide_select", VALUE_BOOL)]),
+        MALFORMED
+    );
+    assert_eq!(
+        unsafe { nh_scene_property_check(std::ptr::null(), 0) },
+        MALFORMED
+    );
+    let mut raw = Prop::new(OWNER_OBJECT, "hide_render", VALUE_BOOL).raw();
+    raw.version = 2;
+    assert_eq!(
+        unsafe { nh_scene_property_check(&raw, 1) },
+        VERSION_MISMATCH
+    );
+}
+
+#[test]
+fn object_removal_and_collection_requests_are_checked() {
+    let scene = CString::new("Scene").unwrap();
+    let name = CString::new("Bolt.001").unwrap();
+    let mesh = CString::new("Bolt").unwrap();
+    let mut new = ObjectNew {
+        version: VERSION,
+        size: std::mem::size_of::<ObjectNew>() as u32,
+        scene: scene.as_ptr(),
+        name: name.as_ptr(),
+        mesh: mesh.as_ptr(),
+        reserved: 0,
+    };
+    assert_eq!(unsafe { nh_scene_object_new_check(&new) }, OK);
+    new.mesh = std::ptr::null();
+    assert_eq!(unsafe { nh_scene_object_new_check(&new) }, MALFORMED);
+
+    let names = [name.as_ptr(), mesh.as_ptr()];
+    let mut remove = Remove {
+        version: VERSION,
+        size: std::mem::size_of::<Remove>() as u32,
+        objects: names.as_ptr(),
+        count: 2,
+        flags: REMOVE_ORPHAN_MESHES,
+        reserved: 0,
+    };
+    assert_eq!(unsafe { nh_scene_remove_check(&remove) }, OK);
+    remove.flags = 2;
+    assert_eq!(unsafe { nh_scene_remove_check(&remove) }, MALFORMED);
+    remove.flags = 0;
+    let holes = [name.as_ptr(), std::ptr::null()];
+    remove.objects = holes.as_ptr();
+    assert_eq!(unsafe { nh_scene_remove_check(&remove) }, MALFORMED);
+    remove.count = BATCH_MAX + 1;
+    assert_eq!(unsafe { nh_scene_remove_check(&remove) }, CAPACITY);
+
+    let curves = CString::new("narwhal_curves").unwrap();
+    let mut collection = Collection {
+        version: VERSION,
+        size: std::mem::size_of::<Collection>() as u32,
+        scene: scene.as_ptr(),
+        name: curves.as_ptr(),
+        flags: COLLECTION_APP_DRAWN,
+        reserved: 0,
+    };
+    assert_eq!(unsafe { nh_scene_collection_check(&collection) }, OK);
+    collection.flags = 4;
+    assert_eq!(unsafe { nh_scene_collection_check(&collection) }, MALFORMED);
+}

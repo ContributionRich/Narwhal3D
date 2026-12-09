@@ -539,8 +539,15 @@ try:
                                      allocations=allocations if label == "torus" else None)
         reference_object = SimpleNamespace(Geometry=r3.InstanceReference(
             __import__("uuid").UUID(outer_id), xform))
+        shared = {}
         ctx._make_instance_display(reference_object, f"{prefix}_instance", 0, layers,
-                                   definitions, def_objects, {})
+                                   definitions, def_objects, shared)
+        # a second reference to the same definition shares its mesh (S2 object_new)
+        second = SimpleNamespace(Geometry=r3.InstanceReference(
+            __import__("uuid").UUID(outer_id),
+            r3.Transform.Translation(r3.Vector3d(5.5, -1.25, 0.75))))
+        ctx._make_instance_display(second, f"{prefix}_instance2", 0, layers,
+                                   definitions, def_objects, shared)
         bridge.rebuild_object_mesh(f"{prefix}_box", solids["drilled_box"])
         bridge.retessellate_curve_for_view(f"{prefix}_line", GEOMETRY["line"], 25.0)
         if flag:
@@ -553,7 +560,7 @@ try:
 finally:
     bmesh.new = _bmesh_new
     os.environ.pop(bridge.NATIVE_SCENE_PUBLISH_ENV, None)
-for label in list(GEOMETRY) + ["instance"]:
+for label in list(GEOMETRY) + ["instance", "instance2"]:
     off, on = bpy.data.objects[f"Off_{label}"], bpy.data.objects[f"On_{label}"]
     same_publication(f"flag {label}", off, on)
     check([m.name for m in off.data.materials] == [m.name for m in on.data.materials],
@@ -564,4 +571,195 @@ for label in list(GEOMETRY) + ["instance"]:
     check((off.show_all_edges, off.show_wire, dict(off.items()))
           == (on.show_all_edges, on.show_wire, dict(on.items())),
           f"flag {label}: object display flags and properties")
+check(bpy.data.objects["On_instance2"].data == bpy.data.objects["On_instance"].data
+      and bpy.data.objects["On_instance2"].data.users == 2,
+      "flag instance2: shares the first reference's mesh")
+
+# --- 8. S2: object lifecycle, placement and display state, write by write. ---------
+from mathutils import Matrix  # noqa: E402,F811
+
+OB, ME = bridge.OWNER_OBJECT, bridge.OWNER_MESH
+TOL = bridge.CURVE_DISPLAY_TOL_KEY
+boundary = hasattr(bpy.types.Mesh, "narwhal_boundary_wires")
+
+
+def twin(name):
+    return bridge.bmesh_to_object(name, bridge.geometry_to_bmesh(box))
+
+
+def typed(items):
+    return {k: (type(v).__name__, v) for k, v in items}
+
+
+def state(ob):
+    """Everything the S2 writes can touch, typed (an int is not a float is not a bool)."""
+    return (ob.hide_viewport, ob.hide_render, ob.show_wire, ob.show_all_edges,
+            ob.visible_get(), [tuple(r) for r in ob.matrix_world], typed(ob.items()),
+            getattr(ob.data, "narwhal_boundary_wires", None), typed(ob.data.items()))
+
+
+def refused(call):
+    try:
+        call()
+    except bridge.NativeScenePublishRefused as exc:
+        return str(exc)
+    return None
+
+
+matrix = (Matrix.Translation((1.25, -3.5, 2.0)) @ Matrix.Rotation(0.3, 4, "X")
+          @ Matrix.Scale(2.0, 4, (1.0, 0.5, 3.0)))
+py, nat = twin("s2_py"), twin("s2_nat")
+for ob in (py, nat):
+    ob["narwhal_instance_layer"] = "was a string"  # replaced by an int: a new property
+    ob.data[TOL] = 0.5                               # assigned in place
+bpy.context.view_layer.update()
+nat.visible_get()  # synced: only the writes below may mark the view layer for a resync
+batch = [(OB, nat.name, "bool", name, True)
+         for name in ("hide_viewport", "hide_render", "show_wire", "show_all_edges")]
+batch += [(OB, nat.name, "matrix", "matrix_world", matrix),
+          (OB, nat.name, "idp_string", "narwhal_instance_definition", "définition-7"),
+          (OB, nat.name, "idp_int", "narwhal_instance_layer", 7),
+          (OB, nat.name, "idp_bool", "narwhal_picture", True),
+          (ME, nat.data.name, "idp_double", TOL, 0.1)]
+if boundary:
+    batch.append((ME, nat.data.name, "bool", "narwhal_boundary_wires", True))
+bridge.set_display_properties(batch)
+# read BEFORE the Python writes below, which would resync the whole view layer anyway
+natural = state(nat)
+check(not natural[4], "S2: a hidden object is hidden in the view layer (update ran)")
+py.hide_viewport = py.hide_render = py.show_wire = py.show_all_edges = True
+py.matrix_world = matrix
+py["narwhal_instance_definition"] = "définition-7"
+py["narwhal_instance_layer"] = 7
+py["narwhal_picture"] = True
+py.data[TOL] = 0.1
+if boundary:
+    py.data.narwhal_boundary_wires = True
+check(state(py) == natural, f"S2 property batch: identical state\n{state(py)}\n{natural}")
+# in place: same types assigned again, flags cleared
+bridge.set_display_properties([
+    (OB, nat.name, "bool", "hide_viewport", False), (OB, nat.name, "bool", "hide_render", False),
+    (OB, nat.name, "idp_string", "narwhal_instance_definition", "a longer definition key"),
+    (OB, nat.name, "idp_int", "narwhal_instance_layer", -2),
+    (OB, nat.name, "idp_bool", "narwhal_picture", False)])
+natural = state(nat)
+check(natural[4], "S2: shown again in the view layer")
+py.hide_viewport = py.hide_render = False
+py["narwhal_instance_definition"] = "a longer definition key"
+py["narwhal_instance_layer"] = -2
+py["narwhal_picture"] = False
+check(state(py) == natural, "S2 in-place re-assignment: identical state")
+# refusals: named, and nothing of the batch applied
+before = state(nat)
+for label, entries, reason in (
+        ("a stale owner late in the batch",
+         [(OB, nat.name, "bool", "show_wire", False), (OB, "No such object", "bool",
+                                                      "show_wire", False)],
+         "unknown scene or object"),
+        ("a property the display never writes",
+         [(OB, nat.name, "bool", "show_wire", False), (OB, nat.name, "bool", "select", True)],
+         "malformed request"),
+        ("a matrix on a mesh",
+         [(OB, nat.name, "bool", "show_wire", False), (ME, nat.data.name, "matrix",
+                                                       "matrix_world", matrix)],
+         "malformed request"),
+        ("a non-finite tolerance",
+         [(OB, nat.name, "bool", "show_wire", False), (ME, nat.data.name, "idp_double", TOL,
+                                                       float("nan"))],
+         "malformed request")):
+    message = refused(lambda: bridge.set_display_properties(entries))
+    check(message is not None and reason in message, f"S2 {label}: refused ({message!r})")
+    check(state(nat) == before, f"S2 {label}: nothing of the batch applied")
+
+# object_new: a block instance sharing an existing mesh
+counts_before = counts()
+users = py.data.users
+legacy = bpy.data.objects.new("s2_shared", py.data)
+bpy.context.scene.collection.objects.link(legacy)
+native = bridge.new_shared_object("s2_shared", py.data)
+check(counts() == (counts_before[0] + 2, counts_before[1]), "S2 object_new: no new mesh")
+check((legacy.name, native.name) == ("s2_shared", "s2_shared.001"),
+      f"S2 object_new: Blender's unique naming ({legacy.name}, {native.name})")
+check(native.data == py.data and py.data.users == users + 2
+      and (legacy.users, legacy.type, [c.name for c in legacy.users_collection],
+           list(legacy.matrix_world))
+      == (native.users, native.type, [c.name for c in native.users_collection],
+          list(native.matrix_world)), "S2 object_new: the same object as objects.new + link")
+message = refused(lambda: bridge.new_shared_object("s2_stale", SimpleNamespace(name="Nope")))
+check(message is not None and "unknown" in message and counts()[0] == counts_before[0] + 2,
+      f"S2 object_new: an unknown mesh is refused ({message!r})")
+
+# remove: objects, then only the meshes they left without users
+removed = {}
+for flag in ("", "1"):
+    os.environ[bridge.NATIVE_SCENE_PUBLISH_ENV] = flag
+    keep = twin(f"rm{flag}_keep")
+    sharer = bpy.data.objects.new(f"rm{flag}_sharer", keep.data)
+    bpy.context.scene.collection.objects.link(sharer)
+    alone = twin(f"rm{flag}_alone")
+    mesh_names = (keep.data.name, alone.data.name)
+    n = bridge.remove_display_objects([sharer, alone, None])
+    removed[flag] = (n, keep.name in bpy.data.objects, mesh_names[0] in bpy.data.meshes,
+                     mesh_names[1] in bpy.data.meshes, keep.data.users)
+os.environ.pop(bridge.NATIVE_SCENE_PUBLISH_ENV, None)
+check(removed[""] == removed["1"] == (2, True, True, False, 1),
+      f"S2 remove: same objects and orphan meshes removed {removed}")
+before = counts()
+message = refused(lambda: bridge._remove_native(["rm_keep", "No such object"]))
+check(message is not None and "unknown" in message and counts() == before,
+      f"S2 remove: a stale name refuses the whole batch ({message!r})")
+
+# visibility from the document's object modes
+modes = SimpleNamespace(file=SimpleNamespace(Objects=[
+    SimpleNamespace(Attributes=SimpleNamespace(Name=n, Mode=m))
+    for n, m in (("vis_a", r3.ObjectMode.Hidden), ("vis_b", r3.ObjectMode.Normal),
+                 ("vis_c", r3.ObjectMode.Locked), ("vis_missing", r3.ObjectMode.Hidden))]))
+seen = {}
+for flag in ("", "1"):
+    os.environ[bridge.NATIVE_SCENE_PUBLISH_ENV] = flag
+    for n in ("vis_a", "vis_b", "vis_c"):
+        if n not in bpy.data.objects:
+            twin(n)
+        ob = bpy.data.objects[n]
+        ob.hide_viewport, ob.hide_render = n == "vis_b", n == "vis_b"
+    hidden = bridge.apply_document_visibility(modes)
+    seen[flag] = (hidden, [(bpy.data.objects[n].hide_viewport, bpy.data.objects[n].hide_render,
+                            bpy.data.objects[n].visible_get()) for n in ("vis_a", "vis_b",
+                                                                         "vis_c")])
+os.environ.pop(bridge.NATIVE_SCENE_PUBLISH_ENV, None)
+check(seen[""] == seen["1"] and seen[""][0] == 1, f"S2 visibility: identical {seen}")
+
+# the app-drawn collection: created, linked, hidden in every view layer, flagged
+second_layer = bpy.context.scene.view_layers.new("S2 second layer")
+
+
+def collection_state():
+    coll = bpy.data.collections.get(bridge.CURVE_COLLECTION)
+    if coll is None:
+        return None
+    return (coll.users, bpy.context.scene.collection.children.get(coll.name) is not None,
+            [lc.hide_viewport for vl in bpy.context.scene.view_layers
+             for lc in vl.layer_collection.children if lc.collection == coll],
+            getattr(coll, "narwhal_app_drawn", None), len(coll.objects))
+
+
+states = {}
+for flag in ("", "1"):
+    os.environ[bridge.NATIVE_SCENE_PUBLISH_ENV] = flag
+    old = bpy.data.collections.get(bridge.CURVE_COLLECTION)
+    if old is not None:
+        bpy.data.collections.remove(old)
+    absent = bridge.curve_collection(create=False)
+    made_ = bridge.curve_collection()
+    fresh = collection_state()
+    # unlinked from the scene and shown again: a second call restores all of it
+    bpy.context.scene.collection.children.unlink(made_)
+    if hasattr(made_, "narwhal_app_drawn"):
+        made_.narwhal_app_drawn = False
+    again = bridge.curve_collection(create=False)
+    states[flag] = (absent, made_ is not None and made_.name, fresh, again is not None,
+                    collection_state())
+os.environ.pop(bridge.NATIVE_SCENE_PUBLISH_ENV, None)
+check(states[""] == states["1"] and states["1"][2][2] == [True, True],
+      f"S2 app collection: identical {states}")
 finish()

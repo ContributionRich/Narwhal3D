@@ -203,6 +203,50 @@ the BMesh as before.
   so no angle is under the limit. The native step reproduces that; the step itself is
   proven on a flat fan whose normals are computed first.
 
+## 5a. Implemented: S2 lifecycle, placement and display state (opt-in)
+
+Same flag, same boundary: Rust (`native/host_core/src/scene.rs`) checks every request --
+names, versions, sizes, reserved fields, an allowlist of the RNA booleans the display
+writes (`Object.hide_viewport/hide_render/show_wire/show_all_edges`,
+`Mesh.narwhal_boundary_wires`, `Collection.narwhal_app_drawn`), `matrix_world` only on an
+object and only finite, ID-property keys within the runtime's 63 bytes, 32-bit whole
+integers, finite doubles, bounded UTF-8 strings -- and C++ (`host/wm_narwhal_scene.cc`)
+makes the write Python made:
+
+| Entry point | Replaces | How (MEASURED against the runtime's Python layer) |
+|---|---|---|
+| `nh_scene_set_properties` | `ob.<bool> = v`, `ob.matrix_world = M`, `id[key] = v` | RNA set + `RNA_property_update` with the running context (`pyrna_py_to_prop`); ID properties as `BPy_IDProperty_Map_ValidateAndCreate` (in place for the same type, replaced otherwise, a statically typed clash refused). The whole batch is resolved and checked before the first write. |
+| `nh_scene_object_new` | `objects.new(name, mesh)` + `scene.collection.objects.link` | a block instance sharing its definition's mesh |
+| `nh_scene_remove` | `batch_remove(objects)` then `batch_remove(<their meshes left without users>)` | `BKE_id_multi_delete` + the `NC_WINDOW` notifier, twice; a stale name refuses before anything is deleted |
+| `nh_scene_app_collection` | `bridge.curve_collection` | `collections.new` + `children.link` when missing, each view layer resynced (`vl.layer_collection.children` does) and its layer collection hidden, the app-drawn flag |
+
+Wired sites: `remove_display_objects`, `apply_document_visibility`, `curve_collection`,
+the curve tolerance property in `rebuild_object_mesh` / `retessellate_curve_for_view`,
+`_make_instance_display` (every reference after the first, plus matrix and properties for
+all), and `_make_display_object`'s post-publication flags (boundary wires, all edges,
+the Picture's wire flag and marker).
+
+Proof (`spike/test_native_scene_publish.py` sections 7-8, real runtime): Python and native
+writes on twin objects give identical typed state, including view-layer visibility read
+before any Python write could resync the layer; in-place re-assignment; refused batches
+(stale owner late in the batch, a property the display never writes, a matrix on a mesh, a
+non-finite tolerance) change nothing; shared-mesh objects, removal with shared and orphan
+meshes, document visibility and the app-drawn collection (fresh, two view layers, and
+re-linked) match. Mutants: 12 Python, 8 C++ (missing update, one-pass batch, no orphan
+removal, no view-layer resync, int stored as double, no app-drawn flag, no matrix write,
+truncated in-place string) and 5 Rust check mutants, all RED.
+
+Not wired, deliberately:
+
+* **Layer and Picture materials** (`_apply_layer_material`, `_picture_display_material`):
+  S3, materials and colours.
+* **`matrix_world` writes in commands (`:9226`, `:9748`, `:10190`) and `ui.py`**
+  (Gumball, `_rebuild_one`, `apply_layer_state`): interaction paths in the shell's files;
+  the same `set_display_properties` call serves them when they move.
+* **`rebuild_display`, `_remove_object_from_scene`, `_remove_publication_allocations`**
+  still remove through `bpy.data` directly; `remove_display_objects` is the shared path
+  they should call.
+
 ## 6. Making native publication the default (prepared, NOT flipped)
 
 What has to be true first:
@@ -221,9 +265,8 @@ What has to be true first:
    `brep_to_bmesh`) and the library thumbnail scene (`library_geometry.py`, which writes
    a display BMesh into a temporary scene's mesh). Until then `_new_bmesh`,
    `_recalc_normals`, `_shade_smooth` and `_weld` keep their BMesh branches (375 bytes).
-5. **Block instances after the first** (`objects.new` with the shared mesh, matrix and
-   properties) and the post-publication flags go native (S2); layer and picture materials
-   are S3.
+5. **S2 is done for the display paths** (section 5a); layer and picture materials are
+   S3, and the interaction-side `matrix_world` writes are not routed.
 6. **Open time is measured on a large document both ways** (the receipt has
    per-object timings only).
 
@@ -241,7 +284,14 @@ the receipt's script):
 | `bridge.rebuild_object_mesh` `to_mesh` branch | 56 |
 | `bridge.retessellate_curve_for_view` `to_mesh` branch | 122 |
 | `commands._append_bmesh` BMesh append | 866 |
-| **total** | **3,294** |
+| **S1 total** | **3,294** |
+| `bridge.remove_display_objects` `batch_remove` | 231 |
+| `bridge.apply_document_visibility` attribute writes | 94 |
+| `bridge.curve_collection` Python body | 603 |
+| curve tolerance item writes (rebuild + retessellate) | 151 |
+| `commands._make_instance_display` `objects.new` + writes | 324 |
+| `commands._make_display_object` flag writes | 227 |
+| **S2 total** | **1,630** |
 
 The producers themselves (grids, trimmed planar faces, curve points) stay Python until
 they move to Rust; they no longer touch BMesh, so that move needs no runtime change.

@@ -2068,6 +2068,9 @@ def curve_collection(create=True):
 
     scene = bpy.context.scene
     coll = bpy.data.collections.get(CURVE_COLLECTION)
+    if native_scene_publish_enabled() and (coll is not None or create):
+        _app_collection_native(CURVE_COLLECTION, app_drawn_ok())
+        return bpy.data.collections.get(CURVE_COLLECTION)
     if coll is None:
         if not create:
             return None
@@ -2472,6 +2475,135 @@ def replace_display_spec(ob, spec, transform=None):
             f"native display replacement of {ob.name!r} wrote another object")
 
 
+# --- S2: object lifecycle, placement and display state (same opt-in) ---------------------
+
+OWNER_OBJECT, OWNER_MESH, OWNER_COLLECTION = 1, 2, 3
+_VALUE_KINDS = {"bool": 1, "matrix": 2, "idp_bool": 3, "idp_int": 4, "idp_double": 5,
+                "idp_string": 6}
+_NATIVE_LIFECYCLE = None
+
+
+def _native_lifecycle():
+    """The runtime's S2 entry points and their request types."""
+    global _NATIVE_LIFECYCLE
+    if _NATIVE_LIFECYCLE is None:
+        import ctypes as c
+
+        class Property(c.Structure):
+            _fields_ = [("version", c.c_uint32), ("size", c.c_uint32),
+                        ("owner", c.c_char_p), ("property", c.c_char_p),
+                        ("text", c.c_char_p), ("matrix", c.c_void_p),
+                        ("number", c.c_double), ("owner_type", c.c_uint32),
+                        ("kind", c.c_uint32), ("flag", c.c_uint32), ("reserved", c.c_uint32)]
+
+        class ObjectNew(c.Structure):
+            _fields_ = [("version", c.c_uint32), ("size", c.c_uint32),
+                        ("scene", c.c_char_p), ("name", c.c_char_p), ("mesh", c.c_char_p),
+                        ("reserved", c.c_uint64)]
+
+        class Remove(c.Structure):
+            _fields_ = [("version", c.c_uint32), ("size", c.c_uint32),
+                        ("objects", c.c_void_p), ("count", c.c_uint64),
+                        ("flags", c.c_uint32), ("reserved", c.c_uint32)]
+
+        class Collection(c.Structure):
+            _fields_ = [("version", c.c_uint32), ("size", c.c_uint32),
+                        ("scene", c.c_char_p), ("name", c.c_char_p),
+                        ("flags", c.c_uint32), ("reserved", c.c_uint32)]
+
+        _function, _Part, _Request, Result = _native_scene()
+        exe = c.CDLL(None)
+        try:
+            functions = {name: getattr(exe, f"nh_scene_{name}") for name in
+                         ("set_properties", "object_new", "remove", "app_collection")}
+        except AttributeError as exc:
+            raise NativeScenePublishUnavailable(
+                f"native scene lifecycle is not in this runtime: {exc}") from None
+        functions["set_properties"].argtypes = [c.POINTER(Property), c.c_uint64]
+        functions["object_new"].argtypes = [c.POINTER(ObjectNew), c.POINTER(Result)]
+        functions["remove"].argtypes = [c.POINTER(Remove), c.POINTER(c.c_uint64)]
+        functions["app_collection"].argtypes = [c.POINTER(Collection)]
+        for function in functions.values():
+            function.restype = c.c_int32
+        _NATIVE_LIFECYCLE = (functions, Property, ObjectNew, Remove, Collection, Result)
+    return _NATIVE_LIFECYCLE
+
+
+def set_display_properties(entries):
+    """Write ``(owner_type, owner_name, kind, property, value)`` entries natively, in order
+    -- the attribute (``ob.show_wire = v``) and item (``ob[key] = v``) assignments the
+    Python display code made. ``kind`` is a `_VALUE_KINDS` key; a matrix value is a 4x4
+    `mathutils.Matrix`. Raises `NativeScenePublishRefused` naming the status."""
+    import ctypes as c
+
+    functions, Property, *_rest = _native_lifecycle()
+    entries = list(entries)
+    if not entries:
+        return
+    keep, batch = [], (Property * len(entries))()
+    for slot, (owner_type, owner, kind, prop, value) in zip(batch, entries):
+        slot.version, slot.size = 1, c.sizeof(Property)
+        slot.owner, slot.property = owner.encode(), prop.encode()
+        slot.owner_type, slot.kind = owner_type, _VALUE_KINDS[kind]
+        if kind in ("bool", "idp_bool"):
+            slot.flag = 1 if value else 0
+        elif kind == "matrix":
+            matrix = _matrix16(value)
+            keep.append(matrix)
+            slot.matrix = matrix.ctypes.data
+        elif kind == "idp_string":
+            slot.text = str(value).encode()
+        else:
+            slot.number = float(value)
+    status = functions["set_properties"](batch, len(entries))
+    if status != 0:
+        raise _refused(entries[0][1], status)
+
+
+def new_shared_object(name, mesh):
+    """``bpy.data.objects.new(name, mesh)`` linked to the scene collection, natively."""
+    import ctypes as c
+
+    import bpy
+
+    functions, _P, ObjectNew, _R, _C, Result = _native_lifecycle()
+    request = ObjectNew(1, c.sizeof(ObjectNew), bpy.context.scene.name.encode(),
+                        name.encode(), mesh.name.encode(), 0)
+    result = Result()
+    result.version, result.size = 1, c.sizeof(Result)
+    status = functions["object_new"](c.byref(request), c.byref(result))
+    if status != 0:
+        raise _refused(name, status)
+    return bpy.data.objects[result.object_name.decode()]
+
+
+def _remove_native(names):
+    import ctypes as c
+
+    functions, _P, _O, Remove, _C, _R = _native_lifecycle()
+    encoded = [n.encode() for n in names]
+    array = (c.c_char_p * len(encoded))(*encoded)
+    request = Remove(1, c.sizeof(Remove), c.cast(array, c.c_void_p), len(encoded), 1, 0)
+    removed = c.c_uint64(0)
+    status = functions["remove"](c.byref(request), c.byref(removed))
+    if status != 0:
+        raise _refused(names[0], status)
+    return removed.value
+
+
+def _app_collection_native(name, app_drawn):
+    import ctypes as c
+
+    import bpy
+
+    functions, _P, _O, _R, Collection, _Res = _native_lifecycle()
+    request = Collection(1, c.sizeof(Collection), bpy.context.scene.name.encode(),
+                         name.encode(), 1 if app_drawn else 0, 0)
+    status = functions["app_collection"](c.byref(request))
+    if status != 0:
+        raise _refused(name, status)
+
+
 def rebuild_object_mesh(obj_name: str, geom) -> bool:
     """Re-tessellate one existing display object *in place*, from `geom`.
 
@@ -2515,7 +2647,11 @@ def rebuild_object_mesh(obj_name: str, geom) -> bool:
         bm.to_mesh(ob.data)
         bm.free()
     if isinstance(geom, r3.Curve):
-        ob.data[CURVE_DISPLAY_TOL_KEY] = display_tolerance(geom)
+        if native:
+            set_display_properties([(OWNER_MESH, ob.data.name, "idp_double",
+                                     CURVE_DISPLAY_TOL_KEY, display_tolerance(geom))])
+        else:
+            ob.data[CURVE_DISPLAY_TOL_KEY] = display_tolerance(geom)
     ob.data.update()
     note_display_changed(ob.name)
     return True
@@ -2532,6 +2668,9 @@ def remove_display_objects(objects):
     if not obs:
         return 0
     note_display_changed([ob.name for ob in obs if is_app_drawn(ob)], removed=True)
+    if native_scene_publish_enabled():
+        _remove_native([ob.name for ob in obs])
+        return len(obs)
     meshes = {ob.data for ob in obs if ob.data is not None}
     bpy.data.batch_remove(obs)
     orphans = [m for m in meshes if getattr(m, "users", 1) == 0]
@@ -2654,7 +2793,11 @@ def retessellate_curve_for_view(obj_name, curve, pixels_per_unit,
             bm.transform(inverse)
         bm.to_mesh(ob.data)
         bm.free()
-    ob.data[CURVE_DISPLAY_TOL_KEY] = float(world_tol)
+    if native:
+        set_display_properties([(OWNER_MESH, ob.data.name, "idp_double",
+                                 CURVE_DISPLAY_TOL_KEY, float(world_tol))])
+    else:
+        ob.data[CURVE_DISPLAY_TOL_KEY] = float(world_tol)
     note_display_changed(ob.name)
     return True
 
@@ -2686,6 +2829,7 @@ def apply_document_visibility(model):
         return 0
     hidden_value = int(r3.ObjectMode.Hidden)
     hidden = 0
+    native = [] if native_scene_publish_enabled() else None
     for fobj in file3dm.Objects:
         name = fobj.Attributes.Name or ""
         if not name:
@@ -2694,10 +2838,16 @@ def apply_document_visibility(model):
         if ob is None:
             continue
         is_hidden = int(fobj.Attributes.Mode) == hidden_value
-        ob.hide_viewport = is_hidden
-        ob.hide_render = is_hidden
+        if native is not None:
+            native += [(OWNER_OBJECT, ob.name, "bool", "hide_viewport", is_hidden),
+                       (OWNER_OBJECT, ob.name, "bool", "hide_render", is_hidden)]
+        else:
+            ob.hide_viewport = is_hidden
+            ob.hide_render = is_hidden
         if is_hidden:
             hidden += 1
+    if native:
+        set_display_properties(native)
     return hidden
 
 

@@ -251,6 +251,62 @@ typedef struct {
 int32_t nh_scene_mesh_check(const NhSceneMeshRequest *request);
 int32_t nh_scene_frame_uv(const double *frame, const double *point, double *out);
 int32_t nh_scene_publish_mesh(const NhSceneMeshRequest *request, NhScenePublishResult *result);
+/* S2 object lifecycle, placement and display state, behind the same opt-in. Every write
+ * goes through the runtime's own property layer (RNA set + update, with the running
+ * context) or its ID-property API, exactly as the Python attribute and item assignments
+ * did. A property batch is checked whole -- the request here, every owner and property in
+ * the runtime -- before any write, so a refused batch (NH_STALE for a missing owner,
+ * NH_FAILED for a property the runtime refuses) changes nothing; writes apply in order. */
+#define NH_SCENE_OWNER_OBJECT 1u
+#define NH_SCENE_OWNER_MESH 2u
+#define NH_SCENE_OWNER_COLLECTION 3u
+#define NH_SCENE_VALUE_BOOL 1u        /* an allowed RNA boolean (see scene.rs) */
+#define NH_SCENE_VALUE_MATRIX 2u      /* Object.matrix_world, 16 floats column-major */
+#define NH_SCENE_VALUE_IDP_BOOL 3u    /* id[key] = bool */
+#define NH_SCENE_VALUE_IDP_INT 4u     /* id[key] = int (32-bit) */
+#define NH_SCENE_VALUE_IDP_DOUBLE 5u  /* id[key] = float */
+#define NH_SCENE_VALUE_IDP_STRING 6u  /* id[key] = str */
+#define NH_SCENE_IDP_NAME_MAX 63u
+#define NH_SCENE_BATCH_MAX 0x100000u
+typedef struct {
+    uint32_t version, size;
+    const char *owner;     /* the ID's name */
+    const char *property;  /* RNA identifier, or the ID-property key */
+    const char *text;      /* IDP_STRING value */
+    const float *matrix;   /* VALUE_MATRIX */
+    double number;         /* IDP_INT / IDP_DOUBLE value */
+    uint32_t owner_type, kind;
+    uint32_t flag, reserved; /* flag: the boolean value (0 or 1) */
+} NhSceneProperty;
+typedef struct {
+    uint32_t version, size;
+    const char *scene;               /* the scene whose collection gets the object */
+    const char *name;                /* the new object's name */
+    const char *mesh;                /* the existing mesh it shares */
+    uint64_t reserved;
+} NhSceneObjectNew;
+typedef struct {
+    uint32_t version, size;
+    const char *const *objects;      /* object names */
+    uint64_t count;
+    uint32_t flags, reserved;        /* NH_SCENE_REMOVE_ORPHAN_MESHES */
+} NhSceneRemove;
+#define NH_SCENE_REMOVE_ORPHAN_MESHES 1u
+typedef struct {
+    uint32_t version, size;
+    const char *scene;
+    const char *name;                /* the app-drawn collection */
+    uint32_t flags, reserved;        /* NH_SCENE_COLLECTION_APP_DRAWN */
+} NhSceneCollection;
+#define NH_SCENE_COLLECTION_APP_DRAWN 1u
+int32_t nh_scene_property_check(const NhSceneProperty *properties, uint64_t count);
+int32_t nh_scene_set_properties(const NhSceneProperty *properties, uint64_t count);
+int32_t nh_scene_object_new_check(const NhSceneObjectNew *request);
+int32_t nh_scene_object_new(const NhSceneObjectNew *request, NhScenePublishResult *result);
+int32_t nh_scene_remove_check(const NhSceneRemove *request);
+int32_t nh_scene_remove(const NhSceneRemove *request, uint64_t *removed);
+int32_t nh_scene_collection_check(const NhSceneCollection *request);
+int32_t nh_scene_app_collection(const NhSceneCollection *request);
 #ifdef __cplusplus
 }
 #endif

@@ -41,6 +41,8 @@
 #include "BKE_collection.hh"
 #include "BKE_customdata.hh"
 #include "BKE_global.hh"
+#include "BKE_idprop.hh"
+#include "BKE_layer.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_main.hh"
 #include "BKE_material.hh"
@@ -52,10 +54,21 @@
 #include "DEG_depsgraph_build.hh"
 #include "DEG_depsgraph_query.hh"
 
+#include "RNA_access.hh"
+#include "RNA_prototypes.hh"
+
 #include "WM_api.hh"
 #include "WM_types.hh"
 
 #include "bmesh.hh"
+
+#ifdef WITH_PYTHON
+namespace blender {
+/* python/intern/bpy_capi_utils.hh: the context `bpy.context` -- and so every Python
+ * property assignment -- uses. Declared here: that header is internal to bf_python. */
+bContext *BPY_context_get();
+}  // namespace blender
+#endif
 
 namespace blender {
 
@@ -384,6 +397,26 @@ int32_t replace(Main *bmain, const NhSceneMeshRequest &request, NhScenePublishRe
   return NH_OK;
 }
 
+/* bpy.data.objects.new(name, mesh); <collection>.objects.link(object). nullptr (and no
+ * object left behind) if the link fails. */
+Object *new_linked_object(Main *bmain, Collection *collection, const char *name, Mesh *mesh)
+{
+  id_us_plus(&mesh->id);
+  Object *object = BKE_object_add_only_object(bmain, OB_MESH, name);
+  object->data = &mesh->id;
+  BKE_object_materials_sync_length(bmain, object, &mesh->id);
+  WM_main_add_notifier(NC_ID | NA_ADDED, nullptr);
+
+  if (!BKE_collection_object_add(bmain, collection, object)) {
+    BKE_id_delete(bmain, object);
+    return nullptr;
+  }
+  DEG_id_tag_update(&collection->id, ID_RECALC_SYNC_TO_EVAL);
+  DEG_relations_tag_update(bmain);
+  WM_main_add_notifier(NC_OBJECT | ND_DRAW, &object->id);
+  return object;
+}
+
 Collection *editable_collection(Collection *collection)
 {
   if (collection == nullptr || !DEG_is_original(collection) ||
@@ -437,22 +470,11 @@ int32_t create(Main *bmain, const NhSceneMeshRequest &request, NhScenePublishRes
   write_mesh(bmain, bm, mesh);
   BM_mesh_free(bm);
 
-  /* bpy.data.objects.new(name, mesh) */
-  id_us_plus(&mesh->id);
-  Object *object = BKE_object_add_only_object(bmain, OB_MESH, name);
-  object->data = &mesh->id;
-  BKE_object_materials_sync_length(bmain, object, &mesh->id);
-  WM_main_add_notifier(NC_ID | NA_ADDED, nullptr);
-
-  /* <collection>.objects.link(object) */
-  if (!BKE_collection_object_add(bmain, collection, object)) {
-    BKE_id_delete(bmain, object);
+  Object *object = new_linked_object(bmain, collection, name, mesh);
+  if (object == nullptr) {
     BKE_id_delete(bmain, mesh);
     return NH_FAILED;
   }
-  DEG_id_tag_update(&collection->id, ID_RECALC_SYNC_TO_EVAL);
-  DEG_relations_tag_update(bmain);
-  WM_main_add_notifier(NC_OBJECT | ND_DRAW, &object->id);
   report(result, *object, *mesh);
   return NH_OK;
 }
@@ -493,4 +515,390 @@ extern "C" int32_t nh_scene_publish_mesh(const NhSceneMeshRequest *request,
     /* An allocation failure while building, before any datablock exists. */
     return NH_FAILED;
   }
+}
+
+/* ---------------------------------------------------------------------------------------
+ * S2: object lifecycle, placement and display state. Each write is the one the Python
+ * display code made:
+ *
+ *   property batch  ob.<bool> / mesh.<bool> / collection.<bool> = v and ob.matrix_world =
+ *                   M through the property layer (set, then update with the running
+ *                   context when the property has one); id[key] = bool/int/float/str
+ *                   through the ID-property API, as `BPy_IDProperty_Map_ValidateAndCreate`
+ *   object_new      bpy.data.objects.new(name, <existing mesh>); scene.collection.objects
+ *                   .link(object) -- a block instance sharing its definition's mesh
+ *   remove          bpy.data.batch_remove(objects), then batch_remove(<their meshes left
+ *                   without users>)
+ *   app_collection  bridge.curve_collection(): collections.new + children.link when
+ *                   missing, layer collections hidden in every view layer, the app-drawn
+ *                   flag
+ * ------------------------------------------------------------------------------------- */
+
+namespace blender {
+
+static_assert(sizeof(NhSceneProperty) == 64, "scene property ABI");
+static_assert(sizeof(NhSceneObjectNew) == 40, "scene object ABI");
+static_assert(sizeof(NhSceneRemove) == 32, "scene removal ABI");
+static_assert(sizeof(NhSceneCollection) == 32, "scene collection ABI");
+static_assert(NH_SCENE_IDP_NAME_MAX + 1 == MAX_IDPROP_NAME, "runtime ID-property name length");
+
+namespace {
+
+/* The context Python's attribute assignment updates with (`BPY_context_get`). */
+bContext *running_context()
+{
+#ifdef WITH_PYTHON
+  return BPY_context_get();
+#else
+  return nullptr;
+#endif
+}
+
+/* `pyrna_py_to_prop`'s tail: update only a property that has an update. */
+void update(bContext *C, PointerRNA &ptr, PropertyRNA *prop)
+{
+  if (RNA_property_update_check(prop)) {
+    RNA_property_update(C, &ptr, prop);
+  }
+}
+
+/* Each setter refuses before it writes; `write` false only checks, so a batch can be
+ * refused whole before any of it is applied. */
+int32_t set_boolean(
+    bContext *C, PointerRNA ptr, const char *name, const bool value, const bool write = true)
+{
+  PropertyRNA *prop = RNA_struct_find_property(&ptr, name);
+  if (prop == nullptr || RNA_property_type(prop) != PROP_BOOLEAN ||
+      RNA_property_array_check(prop) || !RNA_property_editable(&ptr, prop))
+  {
+    return NH_FAILED;
+  }
+  if (!write) {
+    return NH_OK;
+  }
+  RNA_property_boolean_set(&ptr, prop, value);
+  update(C, ptr, prop);
+  return NH_OK;
+}
+
+int32_t set_matrix(
+    bContext *C, PointerRNA ptr, const char *name, const float *values, const bool write)
+{
+  PropertyRNA *prop = RNA_struct_find_property(&ptr, name);
+  if (prop == nullptr || RNA_property_type(prop) != PROP_FLOAT ||
+      RNA_property_array_length(&ptr, prop) != 16 || !RNA_property_editable(&ptr, prop))
+  {
+    return NH_FAILED;
+  }
+  if (!write) {
+    return NH_OK;
+  }
+  RNA_property_float_set_array(&ptr, prop, values);
+  update(C, ptr, prop);
+  return NH_OK;
+}
+
+/* `BPy_IDProperty_Map_ValidateAndCreate` for one value: assign in place when the existing
+ * property has exactly this type, otherwise replace it (keeping its UI data and override
+ * flag). A statically typed property of another type is refused, as Python raises. */
+int32_t set_id_property(ID *id, const NhSceneProperty &p, const bool write)
+{
+  PointerRNA ptr = RNA_id_pointer_create(id);
+  IDProperty *group = RNA_struct_idprops(&ptr, write);
+  if (!write) {
+    /* a missing group is created on write; only a statically typed clash refuses */
+    IDProperty *exist = group ? IDP_GetPropertyFromGroup(group, p.property) : nullptr;
+    const char type = p.kind == NH_SCENE_VALUE_IDP_BOOL   ? IDP_BOOLEAN :
+                      p.kind == NH_SCENE_VALUE_IDP_INT    ? IDP_INT :
+                      p.kind == NH_SCENE_VALUE_IDP_DOUBLE ? IDP_DOUBLE :
+                                                            IDP_STRING;
+    const bool same = exist != nullptr && exist->type == type &&
+                      (type != IDP_STRING || exist->subtype == IDP_STRING_SUB_UTF8);
+    return (exist != nullptr && !same && (exist->flag & IDP_FLAG_STATIC_TYPE) != 0) ?
+               NH_FAILED :
+               NH_OK;
+  }
+  if (group == nullptr) {
+    return NH_FAILED;
+  }
+  const char *key = p.property;
+  IDProperty *exist = IDP_GetPropertyFromGroup(group, key);
+  const char type = p.kind == NH_SCENE_VALUE_IDP_BOOL   ? IDP_BOOLEAN :
+                    p.kind == NH_SCENE_VALUE_IDP_INT    ? IDP_INT :
+                    p.kind == NH_SCENE_VALUE_IDP_DOUBLE ? IDP_DOUBLE :
+                                                          IDP_STRING;
+  if (exist != nullptr && exist->type == type &&
+      (type != IDP_STRING || exist->subtype == IDP_STRING_SUB_UTF8))
+  {
+    switch (type) {
+      case IDP_BOOLEAN:
+        IDP_bool_set(exist, p.flag != 0);
+        break;
+      case IDP_INT:
+        IDP_int_set(exist, int(p.number));
+        break;
+      case IDP_DOUBLE:
+        IDP_double_set(exist, p.number);
+        break;
+      default:
+        IDP_AssignStringMaxSize(exist, p.text, int(strlen(p.text)) + 1);
+        break;
+    }
+    return NH_OK;
+  }
+  if (exist != nullptr && (exist->flag & IDP_FLAG_STATIC_TYPE) != 0) {
+    return NH_FAILED;
+  }
+  IDProperty *made = nullptr;
+  switch (type) {
+    case IDP_BOOLEAN:
+      made = bke::idprop::create_bool(key, p.flag != 0).release();
+      break;
+    case IDP_INT:
+      made = bke::idprop::create(key, int(p.number)).release();
+      break;
+    case IDP_DOUBLE:
+      made = bke::idprop::create(key, p.number).release();
+      break;
+    default: {
+      IDPropertyTemplate val = {0};
+      val.string.str = p.text;
+      val.string.len = int(strlen(p.text)) + 1;
+      val.string.subtype = IDP_STRING_SUB_UTF8;
+      made = IDP_New(IDP_STRING, &val, key);
+      break;
+    }
+  }
+  if (exist != nullptr) {
+    if (exist->ui_data) {
+      const eIDPropertyUIDataType src_type = IDP_ui_data_type(exist);
+      IDPropertyUIData *ui_data = exist->ui_data;
+      exist->ui_data = nullptr;
+      made->ui_data = IDP_TryConvertUIData(ui_data, src_type, IDP_ui_data_type(made));
+    }
+    made->flag |= (exist->flag & IDP_FLAG_OVERRIDABLE_LIBRARY);
+  }
+  IDP_ReplaceInGroup_ex(group, made, exist, 0);
+  return NH_OK;
+}
+
+ID *find_owner(Main *bmain, const NhSceneProperty &p)
+{
+  const short code = p.owner_type == NH_SCENE_OWNER_OBJECT ? ID_OB :
+                     p.owner_type == NH_SCENE_OWNER_MESH   ? ID_ME :
+                                                             ID_GR;
+  return BKE_libblock_find_name(bmain, code, p.owner);
+}
+
+}  // namespace
+}  // namespace blender
+
+extern "C" int32_t nh_scene_set_properties(const NhSceneProperty *properties,
+                                           const uint64_t count)
+{
+  using namespace blender;
+  if (!BLI_thread_is_main()) {
+    return NH_BUSY;
+  }
+  const int32_t checked = nh_scene_property_check(properties, count);
+  if (checked != NH_OK) {
+    return checked;
+  }
+  Main *bmain = G_MAIN;
+  bContext *C = running_context();
+  if (bmain == nullptr || C == nullptr) {
+    return NH_FAILED;
+  }
+  /* Pass 0 resolves and checks every entry, pass 1 writes: a stale owner or a refused
+   * property anywhere in the batch leaves the scene untouched. */
+  for (const bool write : {false, true}) {
+    for (uint64_t i = 0; i < count; i++) {
+      const NhSceneProperty &p = properties[i];
+      ID *id = find_owner(bmain, p);
+      if (id == nullptr) {
+        return NH_STALE;
+      }
+      int32_t status = NH_OK;
+      switch (p.kind) {
+        case NH_SCENE_VALUE_BOOL:
+          status = set_boolean(C, RNA_id_pointer_create(id), p.property, p.flag != 0, write);
+          break;
+        case NH_SCENE_VALUE_MATRIX:
+          status = set_matrix(C, RNA_id_pointer_create(id), p.property, p.matrix, write);
+          break;
+        default:
+          status = set_id_property(id, p, write);
+          break;
+      }
+      if (status != NH_OK) {
+        return status;
+      }
+    }
+  }
+  return NH_OK;
+}
+
+extern "C" int32_t nh_scene_object_new(const NhSceneObjectNew *request,
+                                       NhScenePublishResult *result)
+{
+  using namespace blender;
+  if (result == nullptr || result->size != sizeof(NhScenePublishResult)) {
+    return NH_MALFORMED;
+  }
+  if (result->version != NH_ABI_VERSION) {
+    return NH_VERSION_MISMATCH;
+  }
+  std::memset(reinterpret_cast<char *>(result) + 8, 0, sizeof(NhScenePublishResult) - 8);
+  if (!BLI_thread_is_main()) {
+    return NH_BUSY;
+  }
+  const int32_t checked = nh_scene_object_new_check(request);
+  if (checked != NH_OK) {
+    return checked;
+  }
+  Main *bmain = G_MAIN;
+  if (bmain == nullptr) {
+    return NH_FAILED;
+  }
+  Scene *scene = reinterpret_cast<Scene *>(BKE_libblock_find_name(bmain, ID_SCE, request->scene));
+  Mesh *mesh = reinterpret_cast<Mesh *>(BKE_libblock_find_name(bmain, ID_ME, request->mesh));
+  if (scene == nullptr || scene->master_collection == nullptr || mesh == nullptr) {
+    return NH_STALE;
+  }
+  Collection *collection = editable_collection(scene->master_collection);
+  if (collection == nullptr) {
+    return NH_FAILED;
+  }
+  char name[MAX_ID_NAME - 2];
+  validated_name(request->name, name);
+  Object *object = new_linked_object(bmain, collection, name, mesh);
+  if (object == nullptr) {
+    return NH_FAILED;
+  }
+  report(result, *object, *mesh);
+  return NH_OK;
+}
+
+extern "C" int32_t nh_scene_remove(const NhSceneRemove *request, uint64_t *removed)
+{
+  using namespace blender;
+  if (removed == nullptr) {
+    return NH_MALFORMED;
+  }
+  *removed = 0;
+  if (!BLI_thread_is_main()) {
+    return NH_BUSY;
+  }
+  const int32_t checked = nh_scene_remove_check(request);
+  if (checked != NH_OK) {
+    return checked;
+  }
+  Main *bmain = G_MAIN;
+  if (bmain == nullptr) {
+    return NH_FAILED;
+  }
+  Set<ID *> objects;
+  Vector<ID *> data;
+  for (uint64_t i = 0; i < request->count; i++) {
+    ID *id = BKE_libblock_find_name(bmain, ID_OB, request->objects[i]);
+    if (id == nullptr) {
+      return NH_STALE; /* nothing deleted yet */
+    }
+    objects.add(id);
+    Object *object = reinterpret_cast<Object *>(id);
+    if (object->data != nullptr) {
+      data.append_non_duplicates(static_cast<ID *>(object->data));
+    }
+  }
+  if (objects.is_empty()) {
+    return NH_OK;
+  }
+  /* bpy.data.batch_remove(objects) */
+  BKE_id_multi_delete(bmain, objects);
+  WM_main_add_notifier(NC_WINDOW, nullptr);
+  *removed = uint64_t(objects.size());
+  if ((request->flags & NH_SCENE_REMOVE_ORPHAN_MESHES) != 0) {
+    Set<ID *> orphans;
+    for (ID *id : data) {
+      if (id->us == 0) {
+        orphans.add(id);
+      }
+    }
+    if (!orphans.is_empty()) {
+      BKE_id_multi_delete(bmain, orphans);
+      WM_main_add_notifier(NC_WINDOW, nullptr);
+    }
+  }
+  return NH_OK;
+}
+
+extern "C" int32_t nh_scene_app_collection(const NhSceneCollection *request)
+{
+  using namespace blender;
+  if (!BLI_thread_is_main()) {
+    return NH_BUSY;
+  }
+  const int32_t checked = nh_scene_collection_check(request);
+  if (checked != NH_OK) {
+    return checked;
+  }
+  Main *bmain = G_MAIN;
+  bContext *C = running_context();
+  if (bmain == nullptr || C == nullptr) {
+    return NH_FAILED;
+  }
+  Scene *scene = reinterpret_cast<Scene *>(BKE_libblock_find_name(bmain, ID_SCE, request->scene));
+  if (scene == nullptr || scene->master_collection == nullptr) {
+    return NH_STALE;
+  }
+  Collection *collection = reinterpret_cast<Collection *>(
+      BKE_libblock_find_name(bmain, ID_GR, request->name));
+  if (collection == nullptr) {
+    /* bpy.data.collections.new(name) */
+    char name[MAX_ID_NAME - 2];
+    validated_name(request->name, name);
+    collection = BKE_collection_add(bmain, nullptr, name);
+    WM_main_add_notifier(NC_ID | NA_ADDED, nullptr);
+  }
+  Collection *master = scene->master_collection;
+  if (BKE_collection_child_find(master, collection) == nullptr) {
+    /* scene.collection.children.link(collection) */
+    if (!DEG_is_original(master) || !DEG_is_original(collection) ||
+        !BKE_collection_is_content_editable(master, nullptr) ||
+        !BKE_collection_child_add(bmain, master, collection))
+    {
+      return NH_FAILED;
+    }
+    DEG_id_tag_update(&master->id, ID_RECALC_SYNC_TO_EVAL);
+    DEG_relations_tag_update(bmain);
+    WM_main_add_notifier(NC_OBJECT | ND_DRAW, &collection->id);
+  }
+  for (ViewLayer &view_layer : scene->view_layers) {
+    /* `vl.layer_collection.children` resyncs a view layer tagged by the link above */
+    BKE_view_layer_synced_ensure(*bmain, scene, &view_layer);
+    LayerCollection *top = static_cast<LayerCollection *>(view_layer.layer_collections.first);
+    if (top == nullptr) {
+      continue;
+    }
+    for (LayerCollection &layer : top->layer_collections) {
+      if (layer.collection == collection && (layer.flag & LAYER_COLLECTION_HIDE) == 0) {
+        /* lc.hide_viewport = True */
+        PointerRNA ptr = RNA_pointer_create_discrete(&scene->id, RNA_LayerCollection, &layer);
+        if (set_boolean(C, ptr, "hide_viewport", true) != NH_OK) {
+          return NH_FAILED;
+        }
+      }
+    }
+  }
+  if ((request->flags & NH_SCENE_COLLECTION_APP_DRAWN) != 0 &&
+      (collection->flag & COLLECTION_APP_DRAWN) == 0)
+  {
+    /* coll.narwhal_app_drawn = True */
+    if (set_boolean(C, RNA_id_pointer_create(&collection->id), "narwhal_app_drawn", true) !=
+        NH_OK)
+    {
+      return NH_FAILED;
+    }
+  }
+  return NH_OK;
 }

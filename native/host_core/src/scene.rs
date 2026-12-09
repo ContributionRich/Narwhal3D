@@ -407,3 +407,256 @@ pub unsafe extern "C" fn nh_scene_frame_uv(
         None => FAILED,
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// S2: object lifecycle, placement and display state.
+// ---------------------------------------------------------------------------------------
+
+pub const OWNER_OBJECT: u32 = 1;
+pub const OWNER_MESH: u32 = 2;
+pub const OWNER_COLLECTION: u32 = 3;
+pub const VALUE_BOOL: u32 = 1;
+pub const VALUE_MATRIX: u32 = 2;
+pub const VALUE_IDP_BOOL: u32 = 3;
+pub const VALUE_IDP_INT: u32 = 4;
+pub const VALUE_IDP_DOUBLE: u32 = 5;
+pub const VALUE_IDP_STRING: u32 = 6;
+/// MEASURED: Blender 5.2.2 `MAX_IDPROP_NAME` is 64 bytes including the terminator.
+pub const IDP_NAME_MAX: usize = 63;
+/// A string ID property longer than this is not display state; refuse it.
+pub const IDP_STRING_MAX: usize = 4096;
+pub const BATCH_MAX: u64 = 0x10_0000;
+pub const REMOVE_ORPHAN_MESHES: u32 = 1;
+pub const COLLECTION_APP_DRAWN: u32 = 1;
+
+/// The RNA booleans the display sets, by owner. Anything else is not this service's.
+pub const ALLOWED_BOOLEANS: &[(u32, &str)] = &[
+    (OWNER_OBJECT, "hide_viewport"),
+    (OWNER_OBJECT, "hide_render"),
+    (OWNER_OBJECT, "show_wire"),
+    (OWNER_OBJECT, "show_all_edges"),
+    (OWNER_MESH, "narwhal_boundary_wires"),
+    (OWNER_COLLECTION, "narwhal_app_drawn"),
+];
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Property {
+    pub version: u32,
+    pub size: u32,
+    pub owner: *const c_char,
+    pub property: *const c_char,
+    pub text: *const c_char,
+    pub matrix: *const f32,
+    pub number: f64,
+    pub owner_type: u32,
+    pub kind: u32,
+    pub flag: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ObjectNew {
+    pub version: u32,
+    pub size: u32,
+    pub scene: *const c_char,
+    pub name: *const c_char,
+    pub mesh: *const c_char,
+    pub reserved: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Remove {
+    pub version: u32,
+    pub size: u32,
+    pub objects: *const *const c_char,
+    pub count: u64,
+    pub flags: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Collection {
+    pub version: u32,
+    pub size: u32,
+    pub scene: *const c_char,
+    pub name: *const c_char,
+    pub flags: u32,
+    pub reserved: u32,
+}
+
+/// The UTF-8 text of a terminated string of 1..=max bytes, never read past max + 1.
+unsafe fn bounded_text<'a>(text: *const c_char, max: usize, allow_empty: bool) -> Option<&'a str> {
+    if text.is_null() {
+        return None;
+    }
+    let mut length = 0usize;
+    while length <= max {
+        if unsafe { *text.add(length) } == 0 {
+            break;
+        }
+        length += 1;
+    }
+    if length > max || (length == 0 && !allow_empty) {
+        return None;
+    }
+    unsafe { CStr::from_ptr(text) }.to_str().ok()
+}
+
+fn check_property(p: &Property) -> i32 {
+    if p.version != VERSION {
+        return VERSION_MISMATCH;
+    }
+    if p.size != std::mem::size_of::<Property>() as u32 || p.reserved != 0 {
+        return MALFORMED;
+    }
+    if !unsafe { name_ok(p.owner) } {
+        return MALFORMED;
+    }
+    let boolean = p.flag <= 1;
+    let ok = match p.kind {
+        VALUE_BOOL => {
+            let name = unsafe { bounded_text(p.property, NAME_MAX, false) };
+            boolean
+                && p.text.is_null()
+                && p.matrix.is_null()
+                && p.number == 0.0
+                && name.is_some_and(|n| ALLOWED_BOOLEANS.contains(&(p.owner_type, n)))
+        }
+        VALUE_MATRIX => {
+            let name = unsafe { bounded_text(p.property, NAME_MAX, false) };
+            p.owner_type == OWNER_OBJECT
+                && name == Some("matrix_world")
+                && p.flag == 0
+                && p.text.is_null()
+                && p.number == 0.0
+                && matrix_ok(p.matrix)
+        }
+        VALUE_IDP_BOOL | VALUE_IDP_INT | VALUE_IDP_DOUBLE | VALUE_IDP_STRING => {
+            let key = unsafe { bounded_text(p.property, IDP_NAME_MAX, false) };
+            let owner = p.owner_type == OWNER_OBJECT || p.owner_type == OWNER_MESH;
+            let value = match p.kind {
+                VALUE_IDP_BOOL => boolean && p.number == 0.0 && p.text.is_null(),
+                VALUE_IDP_INT => {
+                    p.flag == 0
+                        && p.text.is_null()
+                        && p.number.fract() == 0.0
+                        && p.number >= f64::from(i32::MIN)
+                        && p.number <= f64::from(i32::MAX)
+                }
+                VALUE_IDP_DOUBLE => p.flag == 0 && p.text.is_null() && p.number.is_finite(),
+                _ => {
+                    p.flag == 0
+                        && p.number == 0.0
+                        && unsafe { bounded_text(p.text, IDP_STRING_MAX, true) }.is_some()
+                }
+            };
+            owner && key.is_some() && p.matrix.is_null() && value
+        }
+        _ => false,
+    };
+    if ok {
+        OK
+    } else {
+        MALFORMED
+    }
+}
+
+/// Check a property batch. `OK` means the host may write every entry, in order.
+///
+/// # Safety
+/// `properties` is null or readable for `count` entries whose strings are terminated (or
+/// readable to their bound) and whose matrices hold 16 floats.
+#[no_mangle]
+pub unsafe extern "C" fn nh_scene_property_check(properties: *const Property, count: u64) -> i32 {
+    if count == 0 || properties.is_null() {
+        return MALFORMED;
+    }
+    if count > BATCH_MAX {
+        return CAPACITY;
+    }
+    let batch = unsafe { std::slice::from_raw_parts(properties, count as usize) };
+    for p in batch {
+        let status = check_property(p);
+        if status != OK {
+            return status;
+        }
+    }
+    OK
+}
+
+/// Check a request for a new object sharing an existing mesh.
+///
+/// # Safety
+/// `request` is null or readable, its names terminated or readable to their bound.
+#[no_mangle]
+pub unsafe extern "C" fn nh_scene_object_new_check(request: *const ObjectNew) -> i32 {
+    let Some(r) = (unsafe { request.as_ref() }) else {
+        return MALFORMED;
+    };
+    if r.version != VERSION {
+        return VERSION_MISMATCH;
+    }
+    let names = unsafe { name_ok(r.scene) && name_ok(r.name) && name_ok(r.mesh) };
+    if r.size != std::mem::size_of::<ObjectNew>() as u32 || r.reserved != 0 || !names {
+        return MALFORMED;
+    }
+    OK
+}
+
+/// Check a batch removal of display objects.
+///
+/// # Safety
+/// `request` is null or readable; `objects` is readable for `count` names.
+#[no_mangle]
+pub unsafe extern "C" fn nh_scene_remove_check(request: *const Remove) -> i32 {
+    let Some(r) = (unsafe { request.as_ref() }) else {
+        return MALFORMED;
+    };
+    if r.version != VERSION {
+        return VERSION_MISMATCH;
+    }
+    if r.size != std::mem::size_of::<Remove>() as u32
+        || r.reserved != 0
+        || r.flags & !REMOVE_ORPHAN_MESHES != 0
+    {
+        return MALFORMED;
+    }
+    if r.count > BATCH_MAX {
+        return CAPACITY;
+    }
+    let Some(names) = (unsafe { view(r.objects, r.count) }) else {
+        return MALFORMED;
+    };
+    if names.iter().all(|&n| unsafe { name_ok(n) }) {
+        OK
+    } else {
+        MALFORMED
+    }
+}
+
+/// Check a request for the app-drawn collection.
+///
+/// # Safety
+/// `request` is null or readable, its names terminated or readable to their bound.
+#[no_mangle]
+pub unsafe extern "C" fn nh_scene_collection_check(request: *const Collection) -> i32 {
+    let Some(r) = (unsafe { request.as_ref() }) else {
+        return MALFORMED;
+    };
+    if r.version != VERSION {
+        return VERSION_MISMATCH;
+    }
+    let names = unsafe { name_ok(r.scene) && name_ok(r.name) };
+    if r.size != std::mem::size_of::<Collection>() as u32
+        || r.reserved != 0
+        || r.flags & !COLLECTION_APP_DRAWN != 0
+        || !names
+    {
+        return MALFORMED;
+    }
+    OK
+}

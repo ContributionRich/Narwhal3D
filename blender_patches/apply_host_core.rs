@@ -31,13 +31,17 @@ elseif(MSVC)
 else()
   message(FATAL_ERROR "host_core pilot exception boundary requires a qualified compiler")
 endif()
-# NARWHAL_SCENE_PUBLICATION_V1: the executable links (nothing in it calls the entry point)
-# and exports the scene-publication entry point by name, also listed in
-# creator/symbols_unix.map, so in-process callers can reach it.
+# NARWHAL_SCENE_PUBLICATION_V1: the executable links (nothing in it calls the entry points)
+# and exports the scene-publication entry points by name, also listed in
+# creator/symbols_unix.map, so in-process callers can reach them.
 if(UNIX AND NOT APPLE)
   target_link_options(bf_windowmanager INTERFACE
     "LINKER:--undefined=nh_scene_publish_mesh"
-    "LINKER:--export-dynamic-symbol=nh_scene_publish_mesh")
+    "LINKER:--export-dynamic-symbol=nh_scene_publish_mesh"
+    "LINKER:--export-dynamic-symbol=nh_scene_set_properties"
+    "LINKER:--export-dynamic-symbol=nh_scene_object_new"
+    "LINKER:--export-dynamic-symbol=nh_scene_remove"
+    "LINKER:--export-dynamic-symbol=nh_scene_app_collection")
 endif()
 "#;
 // Native input service: consumed events leave through the existing pie-filter
@@ -648,6 +652,10 @@ mod tests {
         for option in [
             "\"LINKER:--undefined=nh_scene_publish_mesh\"",
             "\"LINKER:--export-dynamic-symbol=nh_scene_publish_mesh\"",
+            "\"LINKER:--export-dynamic-symbol=nh_scene_set_properties\"",
+            "\"LINKER:--export-dynamic-symbol=nh_scene_object_new\"",
+            "\"LINKER:--export-dynamic-symbol=nh_scene_remove\"",
+            "\"LINKER:--export-dynamic-symbol=nh_scene_app_collection\"",
         ] {
             assert_eq!(cmake.matches(option).count(), 1, "{option}");
         }
