@@ -20,6 +20,7 @@ import textwrap
 import threading
 import time
 import unittest
+import uuid
 import zlib
 from pathlib import Path
 
@@ -858,7 +859,8 @@ class Parity(unittest.TestCase):
         """Deleting a table entry leaves an index gap (the manifest slot stays, MEASURED in
         ON_ComponentManifestTableIndex::RemoveItem). The mirror reproduces each gap, so every
         carried entry and reference keeps its live index, and the native write equals
-        rhino3dm's own record for record. Gaps in groups, layers, materials and dimension styles."""
+        rhino3dm's own record for record. Gaps in groups, layers, materials, line patterns and
+        dimension styles."""
         live, _ids = rich_document()
         for name in "abc":
             group = r3.Group()
@@ -879,13 +881,24 @@ class Parity(unittest.TestCase):
         self.assertTrue(live.Layers.Delete(str(live.Layers[0].Id)))
         self.assertTrue(live.Materials.Delete(str(live.Materials[0].Id)))
         # MEASURED (rhino3dm 8.35): releasing a File3dm.Linetypes entry wrapper segfaults, so
-        # no line pattern is deleted here; every indexed table shares reserve_index_gaps.
+        # each line pattern gets a known id before Add and is deleted by that id; no table
+        # entry wrapper is ever created.
+        line_ids = []
+        for name in ("D0", "D1"):
+            dashed = r3.Linetype.Dashed
+            dashed.Name, dashed.Id = name, uuid.uuid4()
+            line_ids.append(str(dashed.Id))
+            live.Linetypes.Add(dashed)
+        live.Linetypes.Delete(line_ids[0])
         self.assertTrue(live.DimStyles.Delete(str(live.DimStyles[0].Id)))
         back = self.carried(live)
         self.assertEqual([g.Name for g in back.Groups], ["c"])
         self.assertIn([0], [list(o.Attributes.GetGroupList() or []) for o in back.Objects])
         self.assertEqual([m.Name for m in back.Materials], ["M1"])
         self.assertEqual([d.Name for d in back.DimStyles], ["Kept"])
+        native_records = M.records(M.read(self.path("carried.3dm")))
+        self.assertIn(b"D1", native_records)
+        self.assertNotIn(b"D0", native_records)
         self.assertEqual(len(back.Layers), len(live.Layers))
 
     def test_stock_host_is_refused_by_name(self):

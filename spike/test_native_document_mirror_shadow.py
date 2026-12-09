@@ -69,6 +69,18 @@ def png(path, width=48, height=32):
                      + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
+def oversized_embedded_file(folder):
+    """A document the mirror refuses by name at build: render lights are carried now,
+    but an embedded file past the 16 MiB object limit is not."""
+    payload = os.path.join(folder, "large.bin")
+    with open(payload, "wb") as stream:
+        stream.write(os.urandom(17 << 20))
+    f = r3.File3dm()
+    f.EmbeddedFiles.Add(r3.EmbeddedFile.Read(payload))
+    os.unlink(payload)
+    return f
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.assertTrue(LIBRARY and SDK, "set NARWHAL_DOCUMENT_MIRROR and NARWHAL_DOCUMENT_MIRROR_SDK")
@@ -250,12 +262,11 @@ class Shadow(Base):
         self.assertEqual(outcomes, ["superseded", "timed_out", "timed_out"])
 
     def test_refusal_and_missing_library_are_recorded_not_raised(self):
-        f = r3.File3dm()
-        f.Objects.Add(r3.Light(), None)              # a render light: not carried
-        self.assertTrue(f.Write(self.path("light.3dm"), 8))
-        ndm.shadow_capture(self.path("light.3dm"), 8)
+        f = oversized_embedded_file(self.dir)       # past the mirror's 16 MiB object limit
+        self.assertTrue(f.Write(self.path("large.3dm"), 8))
+        ndm.shadow_capture(self.path("large.3dm"), 8)
         self.assertEqual([(r[3], r[4], r[12]) for r in self.ledger()],
-                         [("refused", "build", "RuntimeError: render lights are not mirrored yet")])
+                         [("refused", "build", "RuntimeError: mirror cannot serialize an embedded file")])
         model = self.model(exact=False)
         with mock.patch.dict(os.environ, {ndm.ENV: self.path("missing.so")}):
             self.assertTrue(model.save(self.path("doc.3dm")))
@@ -440,8 +451,7 @@ class NativeWriter(Base):
     def test_an_uncarried_record_type_is_refused_by_name(self):
         folder = self.path("staged")
         os.mkdir(folder)
-        f = r3.File3dm()
-        f.Objects.Add(r3.Light(), None)
+        f = oversized_embedded_file(folder)
         self.assertTrue(f.Write(os.path.join(folder, "document.3dm"), 8))
         before = sha(os.path.join(folder, "document.3dm"))
         staged = mock.Mock(root=Path(folder), notes=[])
@@ -449,7 +459,7 @@ class NativeWriter(Base):
         self.assertEqual(sha(os.path.join(folder, "document.3dm")), before, "rhino3dm's file is kept")
         self.assertEqual(len(staged.notes), 1, staged.notes)
         [note] = staged.notes
-        self.assertIn("refused at build: RuntimeError: render lights are not mirrored yet", note)
+        self.assertIn("refused at build: RuntimeError: mirror cannot serialize an embedded file", note)
         self.assertEqual(os.listdir(folder), ["document.3dm"], "no native file left in the save")
 
     def test_writer_setting_reverts_with_one_preference(self):

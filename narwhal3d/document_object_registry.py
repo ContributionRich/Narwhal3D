@@ -173,7 +173,7 @@ class Binding:
         return row
 
     def count(self):
-        host_count = len(self.file.Objects)
+        host_count = self.observer.object_count(self.file)   # lights are not rows
         if self.suspended:
             return host_count
         info = self.native.info()
