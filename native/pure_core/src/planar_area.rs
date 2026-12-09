@@ -14,11 +14,11 @@
 //! nodes and weights are `arclength._gauss_legendre`'s Newton iteration from libm `cos`
 //! starting points, as CPython's `math.cos` calls it. The rest is `analysis.py`'s arithmetic in
 //! its order; `max` keeps the first argument on a tie and a knot `set` keeps the first of
-//! equal values. Rust never fuses a multiply and an add, so the results are bit-identical to
-//! the Python route's wherever rhino3dm does not fuse them either. The adapter
-//! (`native_nearest.planar_area_centroid`) checks `IsClosed` and `IsPlanar` with rhino3dm and
-//! admits only a qualified platform whose loaded rhino3dm reproduces the Python route on its
-//! witness curves. Anything else is NOT_RECOGNISED and Python runs its own route.
+//! equal values. Rust never fuses a multiply and an add, so the results match the retired
+//! Python quadrature bit for bit. This module is the required native implementation on all
+//! platforms (no Python fallback): `native_nearest` checks `IsClosed` and `IsPlanar` with
+//! rhino3dm and delegates planar area/centroid, Newell plane fit, shoelace fallback, centroid
+//! combination, and angle calculation directly to these exports.
 
 use crate::curvex::{polyline_from_record, Polyline};
 use crate::line_samples::{polycurve_from_record, PolyEval};
@@ -46,7 +46,7 @@ pub const RESULT_LEN: usize = 8;
 
 type P3 = [f64; 3];
 
-/// A refusal that sends the whole call to Python.
+/// An internal refusal mapped to `NOT_RECOGNISED` at the C ABI boundary.
 #[derive(Debug, PartialEq)]
 struct Declined;
 
@@ -427,10 +427,10 @@ fn decide(shape_record: &[u8], record: &[u8]) -> Result<Option<[f64; RESULT_LEN]
 /// sampled.
 ///
 /// Returns 0 with `area, area_err, cx, cy, cz, cx_err, cy_err, cz_err` in `out`; NO_REGION (3)
-/// where Python returns None (no plane, or no area); NOT_RECOGNISED (1) when the record is not
-/// a valid 3-D `ON_NurbsCurve`, `shape` is not a polycurve or polyline this crate evaluates,
-/// there are more than 2^16 knots, or a value is not finite, so Python runs; ERR_NULL (-1) for a null, misaligned or overlapping pointer. `out` is written only on
-/// 0.
+/// when there is no plane, the curve is non-planar, or the area is zero; NOT_RECOGNISED (1)
+/// when the record is not a valid 3-D `ON_NurbsCurve`, `shape` is not a polycurve or polyline
+/// this crate evaluates, there are more than 2^16 knots, or a value is not finite; ERR_NULL
+/// (-1) for a null, misaligned or overlapping pointer. `out` is written only on 0.
 ///
 /// # Safety
 /// `shape` is readable for `shape_len` bytes, `record` for `record_len` bytes and `out`
