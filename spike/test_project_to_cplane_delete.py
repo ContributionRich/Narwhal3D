@@ -50,7 +50,7 @@ bridge = _load("narwhal3d.bridge", "narwhal3d/bridge.py")
 project = _load("narwhal3d.project", "narwhal3d/project.py")
 model = _load("narwhal3d.model", "narwhal3d/model.py")
 picture = _load("narwhal3d.picture", "narwhal3d/picture.py")
-native_metadata = _load("narwhal3d.native_metadata", "narwhal3d/native_metadata.py")
+_load("narwhal3d.native_metadata", "narwhal3d/native_metadata.py")
 _load("narwhal3d.options", "narwhal3d/options.py")
 commands = _load("narwhal3d.commands", "narwhal3d/commands.py")
 
@@ -402,25 +402,36 @@ for mode, want_layer_fn in (
           and doc_layer == want,
           f"Point with OutputLayer={mode} lands on layer {want} at (3,-4,0)")
 
-print("Project OutputLayer: TargetObject, View, Loose and vertical failures refuse cleanly")
+print("Project OutputLayer: TargetObject without Loose, View without camera, and Loose step handling")
 for opt_line, needle in (
     ("OutputLayer=TargetObject", "TargetObject"),
-    ("Direction=View", "Direction=View"),
-    ("Loose=Yes", "Loose"),
+    ("Direction=View", "viewport camera"),
 ):
     ctx, _cur, layer_input = make_two_layer_ctx()
     ctx._selected = []
     p = type(commands.COMMANDS["project"])()
     p.begin(ctx)
     msg_opt, done_opt = p.feed(opt_line, ctx)
-    check(done_opt is False and "not implemented yet" in (msg_opt or "")
-          and needle in (msg_opt or ""),
-          f"{opt_line} is refused at on_option_set ({msg_opt!r})")
+    check(done_opt is False and "not implemented yet" not in (msg_opt or ""),
+          f"{opt_line} is accepted at on_option_set ({msg_opt!r})")
     msg_run, done_run = p.feed("CurveA", ctx)
-    check(done_run is True and "not implemented yet" in (msg_run or "")
+    check(done_run is True and needle in (msg_run or "")
           and ctx.added == [] and layer_index_by_name(ctx, "CurveA") == layer_input
           and ctx.kept == [],
-          f"{opt_line} projects nothing, keeps input, and keeps no undo ({msg_run!r})")
+          f"{opt_line} refuses cleanly without target/camera, keeps input, and keeps no undo ({msg_run!r})")
+
+ctx, _cur, layer_input = make_two_layer_ctx()
+ctx._selected = []
+p = type(commands.COMMANDS["project"])()
+p.begin(ctx)
+msg_loose, done_loose = p.feed("Loose=Yes", ctx)
+check(done_loose is False and "not implemented yet" not in (msg_loose or "")
+      and len(p.steps) == 2,
+      f"Loose=Yes is accepted and adds target surface step ({msg_loose!r})")
+msg_step1, done_step1 = p.feed("CurveA", ctx)
+check(done_step1 is False and "Target surface" in p.prompt
+      and ctx.added == [] and ctx.kept == [],
+      f"Loose=Yes prompts for Target surface after CurveA ({p.prompt!r})")
 
 ctx, _cur, layer_input = make_two_layer_ctx(
     bridge.make_line((1, 2, 0), (1, 2, 5)), name="VerticalLine")
@@ -432,37 +443,6 @@ check(done is True and "perpendicular" in msg
       and ctx.added == [] and layer_index_by_name(ctx, "VerticalLine") == layer_input
       and ctx.kept == [],
       f"perpendicular refusal preserves input and records no undo ({msg!r})")
-
-print("native_metadata.resolve_project_output_layer: direct Rust contract")
-check(native_metadata.resolve_project_output_layer("Current", 2) is None,
-      "native resolve_project_output_layer('Current', 2) -> None")
-check(native_metadata.resolve_project_output_layer("Input", 2) == 2,
-      "native resolve_project_output_layer('Input', 2) -> 2")
-try:
-    native_metadata.resolve_project_output_layer("TargetObject", 2)
-except ValueError as exc:
-    check("TargetObject" in str(exc) and "not implemented yet" in str(exc),
-          f"native refuses TargetObject explicitly ({exc})")
-else:
-    check(False, "native TargetObject unexpectedly succeeded")
-
-saved_core = os.environ.get("NARWHAL_PURE_CORE")
-try:
-    os.environ["NARWHAL_PURE_CORE"] = "/nonexistent/missing_narwhal_pure_core.so"
-    native_metadata._load_project_output_layer.cache_clear()
-    try:
-        native_metadata.resolve_project_output_layer("Current", 2)
-    except RuntimeError as exc:
-        check("narwhal_pure_core_project_output_layer" in str(exc),
-              f"missing native library raises RuntimeError without fallback ({exc})")
-    else:
-        check(False, "missing native library unexpectedly succeeded")
-finally:
-    if saved_core is None:
-        os.environ.pop("NARWHAL_PURE_CORE", None)
-    else:
-        os.environ["NARWHAL_PURE_CORE"] = saved_core
-    native_metadata._load_project_output_layer.cache_clear()
 
 # Host glue is exercised against real SDK geometry and the Rust-owned Undo timeline.
 class TransactionCtx(FakeCtx):

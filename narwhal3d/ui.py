@@ -2522,6 +2522,23 @@ def active_cplane():
     return get_cplane(area)
 
 
+def active_view_direction():
+    """World-space look direction of the ACTIVE 3D viewport camera, or None.
+
+    OURS: Returns the unit vector along the active viewport's camera axis via
+    `_view_direction(rv3d)`, or `None` when no active 3D viewport exists (such
+    as headless execution). Callers such as `Project Direction=View` must
+    refuse cleanly when this returns `None` rather than substituting CPlaneZ.
+    """
+    area = active_pane_area()
+    if area is None or area.type != "VIEW_3D":
+        return None
+    space = next((s for s in area.spaces if s.type == "VIEW_3D"), None)
+    if space is None or getattr(space, "region_3d", None) is None:
+        return None
+    return _view_direction(space.region_3d)
+
+
 def draw_viewport_label(context=None):
     """Draw handler for a VIEW_3D pane: the pane's name in its top-left corner.
 

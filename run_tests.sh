@@ -706,6 +706,7 @@ PURE_SUITES=(
     spike/test_document_runtime_identity.py
     spike/test_curve_inputs.py
     spike/test_subcrv_input.py
+    spike/test_project_cmd.py
     spike/test_project_to_cplane_delete.py
     spike/test_cplane_options.py
     spike/test_offset_fit_native.py

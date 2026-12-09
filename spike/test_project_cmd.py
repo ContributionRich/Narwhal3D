@@ -1,0 +1,1019 @@
+"""Rust pure-core and command-wiring tests for `Project` options (Issue #48).
+
+Covers:
+- `Direction=View` (oblique projection using active viewport camera direction,
+  explicit refusal when viewport camera is unavailable or parallel to CPlane).
+- `OutputLayer` (`Current`, `Input`, `TargetObject`, and named layer routing,
+  including explicit refusal of `TargetObject` without a target surface).
+- `Loose=Yes` (dynamic `Target surface:` step, exact NURBS ray projection of
+  control points and single points via Rust `native_project`, approximate label
+  and measured `max deviation`, explicit refusal of triangulated proxies/meshes
+  and missed rays).
+- Single Undo step and rollback invariants.
+
+Runs both standalone (Windows / no `rhino3dm`) and in Linux CI `PURE_SUITES`
+(with real `rhino3dm`).
+"""
+from __future__ import annotations
+
+import ast
+import ctypes
+import importlib.util
+import math
+import os
+from pathlib import Path
+import sys
+import types
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+if "narwhal3d" not in sys.modules:
+    _pkg = types.ModuleType("narwhal3d")
+    _pkg.__path__ = [str(ROOT / "narwhal3d")]
+    _pkg.__package__ = "narwhal3d"
+    sys.modules["narwhal3d"] = _pkg
+
+from narwhal3d import native_project  # noqa: E402
+
+try:
+    import rhino3dm as r3
+    _HAVE_RHINO3DM = True
+except ImportError:
+    r3 = None
+    _HAVE_RHINO3DM = False
+
+
+def _planar_patch_z(z: float):
+    ku = [0.0, 1.0]
+    kv = [0.0, 1.0]
+    cvs = [
+        -10.0, -10.0, z, 1.0,
+        -10.0, 10.0, z, 1.0,
+        10.0, -10.0, z, 1.0,
+        10.0, 10.0, z, 1.0,
+    ]
+    return (1, 1, 2, 2, ku, kv, cvs)
+
+
+def _parabolic_dome():
+    """Exact degree 2x2 NURBS dome: z(x, y) = 4 - (x^2 + y^2) / 25 on [-5, 5]^2."""
+    ku = [0.0, 0.0, 1.0, 1.0]
+    kv = [0.0, 0.0, 1.0, 1.0]
+    xs = [-5.0, 0.0, 5.0]
+    ys = [-5.0, 0.0, 5.0]
+    bx = [0.0, 2.0, 0.0]
+    by = [0.0, 2.0, 0.0]
+    cvs = []
+    for i, x in enumerate(xs):
+        for j, y in enumerate(ys):
+            cvs.extend((x, y, 2.0 + bx[i] + by[j], 1.0))
+    return (2, 2, 3, 3, ku, kv, cvs)
+
+
+class ProjectNativeCoreTests(unittest.TestCase):
+    def setUp(self):
+        native_project._reset_for_tests()
+
+    def test_direction_cplane_z_and_view_contract(self):
+        before = native_project._native_calls
+        d = native_project.resolve_direction("CPlaneZ", (0.0, 0.0, 3.0))
+        self.assertEqual(native_project._native_calls, before + 1)
+        self.assertAlmostEqual(d[0], 0.0, places=12)
+        self.assertAlmostEqual(d[1], 0.0, places=12)
+        self.assertAlmostEqual(d[2], 1.0, places=12)
+
+        # Oblique View direction normalizes cleanly.
+        v = native_project.resolve_direction(
+            "View", (0.0, 0.0, 1.0), (1.0, 0.0, -1.0), check_plane_angle=True
+        )
+        inv_s2 = 1.0 / math.sqrt(2.0)
+        self.assertAlmostEqual(v[0], inv_s2, places=12)
+        self.assertAlmostEqual(v[1], 0.0, places=12)
+        self.assertAlmostEqual(v[2], -inv_s2, places=12)
+
+        # View without camera refuses cleanly.
+        with self.assertRaisesRegex(ValueError, "viewport camera"):
+            native_project.resolve_direction("View", (0.0, 0.0, 1.0), None)
+
+        # View parallel to CPlane refuses when check_plane_angle=True.
+        with self.assertRaisesRegex(ValueError, "construction plane"):
+            native_project.resolve_direction(
+                "View", (0.0, 0.0, 1.0), (1.0, 2.0, 0.0), check_plane_angle=True
+            )
+
+        # Horizontal View is permitted for surface projection (check_plane_angle=False).
+        vh = native_project.resolve_direction(
+            "View", (0.0, 0.0, 1.0), (3.0, 4.0, 0.0), check_plane_angle=False
+        )
+        self.assertAlmostEqual(vh[0], 0.6, places=12)
+        self.assertAlmostEqual(vh[1], 0.8, places=12)
+        self.assertAlmostEqual(vh[2], 0.0, places=12)
+
+    def test_output_layer_current_input_target_and_named(self):
+        layers = ("Default", "Curves", "TargetSrf")
+        self.assertIsNone(
+            native_project.resolve_output_layer("Current", 1, 2, layers)
+        )
+        self.assertEqual(
+            native_project.resolve_output_layer("Input", 1, 2, layers), 1
+        )
+        self.assertEqual(
+            native_project.resolve_output_layer("TargetObject", 1, 2, layers), 2
+        )
+        with self.assertRaisesRegex(ValueError, "TargetObject"):
+            native_project.resolve_output_layer("TargetObject", 1, None, layers)
+        # Named layer routing (case-insensitive).
+        self.assertEqual(
+            native_project.resolve_output_layer("targetsrf", 1, None, layers), 2
+        )
+        with self.assertRaisesRegex(ValueError, "OutputLayer"):
+            native_project.resolve_output_layer("MissingLayer", 1, 2, layers)
+
+    def test_loose_nurbs_ray_projection_and_deviation(self):
+        # Planar patch oblique hit: (0, 2, 8) along (1, 0, -1) -> (5, 2, 3).
+        plane_args = _planar_patch_z(3.0)
+        hits = native_project.project_points_onto_nurbs_surface(
+            *plane_args, [(0.0, 2.0, 8.0), (-2.0, 1.0, 6.0)], (1.0, 0.0, -1.0), 1e-2
+        )
+        self.assertAlmostEqual(hits[0][0], 5.0, places=9)
+        self.assertAlmostEqual(hits[0][1], 2.0, places=9)
+        self.assertAlmostEqual(hits[0][2], 3.0, places=9)
+        self.assertAlmostEqual(hits[1][0], 1.0, places=9)
+        self.assertAlmostEqual(hits[1][1], 1.0, places=9)
+        self.assertAlmostEqual(hits[1][2], 3.0, places=9)
+
+        # Ray miss refuses explicitly without closest-point fallback.
+        with self.assertRaisesRegex(ValueError, "missed the target surface"):
+            native_project.project_points_onto_nurbs_surface(
+                *plane_args, [(50.0, 0.0, 10.0)], (0.0, 0.0, -1.0), 1e-2
+            )
+
+        # Curved parabolic dome: chord between (-4, 0, 3.36) and (4, 0, 3.36)
+        # deviates from dome apex (0, 0, 4.0) by ~0.64.
+        dome_args = _parabolic_dome()
+        dome_hits = native_project.project_points_onto_nurbs_surface(
+            *dome_args, [(-4.0, 0.0, 10.0), (4.0, 0.0, 10.0)], (0.0, 0.0, -1.0), 1e-2
+        )
+        self.assertAlmostEqual(dome_hits[0][2], 3.36, places=6)
+        self.assertAlmostEqual(dome_hits[1][2], 3.36, places=6)
+
+        curve_cvs = [
+            dome_hits[0][0], dome_hits[0][1], dome_hits[0][2], 1.0,
+            dome_hits[1][0], dome_hits[1][1], dome_hits[1][2], 1.0,
+        ]
+        dev = native_project.measure_loose_deviation(
+            1, [0.0, 1.0], curve_cvs, *dome_args, (0.0, 0.0, -1.0), 65
+        )
+        self.assertGreater(dev, 0.5)
+        self.assertLessEqual(dev, 0.641)
+
+    def test_missing_native_library_raises_without_fallback(self):
+        saved = os.environ.get("NARWHAL_PURE_CORE")
+        try:
+            os.environ["NARWHAL_PURE_CORE"] = "/nonexistent/missing_narwhal_pure_core.so"
+            native_project._reset_for_tests()
+            with self.assertRaisesRegex(RuntimeError, "narwhal_pure_core_project_direction_v1"):
+                native_project.resolve_direction("CPlaneZ", (0.0, 0.0, 1.0))
+        finally:
+            if saved is None:
+                os.environ.pop("NARWHAL_PURE_CORE", None)
+            else:
+                os.environ["NARWHAL_PURE_CORE"] = saved
+            native_project._reset_for_tests()
+
+    def test_raw_ffi_short_buffer_and_overlap_guards(self):
+        _, fn_dir, _, fn_srf, _, _ = native_project._bindings()
+        buf = (ctypes.c_double * 3)(0.0, 0.0, 1.0)
+        # Overlapping input and output must return ERR_INVALID (-1).
+        self.assertEqual(fn_dir(0, buf, 0, None, 1, buf), -1)
+
+        du, dv, cu, cv, ku, kv, scvs = _planar_patch_z(0.0)
+        ku_a = (ctypes.c_double * len(ku))(*ku)
+        kv_a = (ctypes.c_double * len(kv))(*kv)
+        scvs_a = (ctypes.c_double * len(scvs))(*scvs)
+        pts_a = (ctypes.c_double * 3)(1.0, 2.0, 5.0)
+        dir_a = (ctypes.c_double * 3)(0.0, 0.0, -1.0)
+        short_out = (ctypes.c_double * 2)()
+        miss = ctypes.c_size_t(0)
+        self.assertEqual(
+            fn_srf(
+                du, dv, cu, cv, ku_a, len(ku_a), kv_a, len(kv_a),
+                scvs_a, len(scvs_a), pts_a, 1, dir_a, 1e-2,
+                short_out, 2, ctypes.byref(miss),
+            ),
+            1,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Isolated ProjectCmd wiring tests (works identically with or without rhino3dm)
+# ---------------------------------------------------------------------------
+
+def _install_isolated_stubs(test_case: unittest.TestCase):
+    """Install lightweight rhino3dm + host module stubs for isolated ProjectCmd testing.
+
+    Binds stubs onto BOTH `sys.modules[...]` AND `narwhal3d` package attributes,
+    and restores every modified entry in `addCleanup` so Linux CI `PURE_SUITES`
+    (where real `rhino3dm` is installed) and Windows (where it is absent) behave
+    identically with zero cross-test pollution.
+    """
+    pkg = sys.modules["narwhal3d"]
+    saved_modules = {}
+    saved_pkg_attrs = {}
+
+    def _set_mod(full_name: str, mod):
+        if full_name not in saved_modules:
+            saved_modules[full_name] = sys.modules.get(full_name)
+        sys.modules[full_name] = mod
+        if full_name.startswith("narwhal3d."):
+            attr = full_name.split(".", 1)[1]
+            if attr not in saved_pkg_attrs:
+                saved_pkg_attrs[attr] = getattr(pkg, attr, _MISSING)
+            setattr(pkg, attr, mod)
+
+    _MISSING = object()
+
+    def _cleanup():
+        for full_name, old in saved_modules.items():
+            if old is None:
+                sys.modules.pop(full_name, None)
+            else:
+                sys.modules[full_name] = old
+        for attr, old in saved_pkg_attrs.items():
+            if old is _MISSING:
+                if hasattr(pkg, attr):
+                    delattr(pkg, attr)
+            else:
+                setattr(pkg, attr, old)
+
+    test_case.addCleanup(_cleanup)
+
+    # Minimal geometric stub classes for isolated command-wiring tests.
+    class _Point3d:
+        def __init__(self, x, y, z):
+            self.X = float(x)
+            self.Y = float(y)
+            self.Z = float(z)
+
+    class _Point4d:
+        def __init__(self, x, y, z, w=1.0):
+            self.X = float(x)
+            self.Y = float(y)
+            self.Z = float(z)
+            self.W = float(w)
+
+    class _BBox:
+        def __init__(self, mn, mx):
+            self.Min = mn
+            self.Max = mx
+
+    class _Curve:
+        pass
+
+    class _NurbsCurve(_Curve):
+        def __init__(self, degree, knots, points):
+            self.Degree = int(degree)
+            self.Knots = list(knots)
+            self.Points = list(points)
+
+        def Duplicate(self):
+            return _NurbsCurve(
+                self.Degree,
+                list(self.Knots),
+                [_Point4d(p.X, p.Y, p.Z, p.W) for p in self.Points],
+            )
+
+        def ToNurbsCurve(self):
+            return self.Duplicate()
+
+        def GetBoundingBox(self):
+            xs = [p.X / p.W for p in self.Points]
+            ys = [p.Y / p.W for p in self.Points]
+            zs = [p.Z / p.W for p in self.Points]
+            return _BBox(
+                _Point3d(min(xs), min(ys), min(zs)),
+                _Point3d(max(xs), max(ys), max(zs)),
+            )
+
+    class _Point:
+        def __init__(self, loc):
+            self.Location = loc
+
+    class _Mesh:
+        pass
+
+    class _Surface:
+        pass
+
+    class _SrfPoints:
+        def __init__(self, cu, cv, cvs_flat):
+            self.CountU = cu
+            self.CountV = cv
+            self._grid = {}
+            idx = 0
+            for i in range(cu):
+                for j in range(cv):
+                    x, y, z, w = cvs_flat[idx:idx + 4]
+                    self._grid[(i, j)] = _Point4d(x * w, y * w, z * w, w)
+                    idx += 4
+
+        def __getitem__(self, key):
+            return self._grid[key]
+
+    class _NurbsSurface(_Surface):
+        def __init__(self, du, dv, cu, cv, ku, kv, cvs_flat, user_strings=None, loops=None):
+            self.OrderU = du + 1
+            self.OrderV = dv + 1
+            self.KnotsU = list(ku)
+            self.KnotsV = list(kv)
+            self.Points = _SrfPoints(cu, cv, cvs_flat)
+            self._us = dict(user_strings or {})
+            if loops is not None:
+                self.Loops = list(loops)
+
+        def ToNurbsSurface(self):
+            return self
+
+        def GetUserString(self, key):
+            return self._us.get(key, "")
+
+    class _BrepLoopType:
+        Outer = 1
+        Inner = 2
+
+    class _Domain:
+        def __init__(self, t0, t1):
+            self.T0 = float(t0)
+            self.T1 = float(t1)
+
+    class _Edge:
+        def __init__(self, nurbs_curve):
+            self._nc = nurbs_curve
+
+        def ToNurbsCurve(self):
+            return self._nc
+
+    class _Trim:
+        def __init__(self, edge_index, is_reversed=False):
+            self.EdgeIndex = edge_index
+            self.IsReversed = is_reversed
+
+    class _Loop:
+        def __init__(self, trims, loop_type=_BrepLoopType.Outer):
+            self.Trims = list(trims)
+            self.LoopType = loop_type
+
+    class _Brep:
+        def __init__(self, faces, edges=None, user_strings=None):
+            self.Faces = list(faces)
+            self.Edges = list(edges or ())
+            self._us = dict(user_strings or {})
+
+        def GetUserString(self, key):
+            return self._us.get(key, "")
+
+    class _Extrusion:
+        pass
+
+    fake_r3 = types.ModuleType("rhino3dm")
+    fake_r3.Point3d = _Point3d
+    fake_r3.Point4d = _Point4d
+    fake_r3.Curve = _Curve
+    fake_r3.NurbsCurve = _NurbsCurve
+    fake_r3.Point = _Point
+    fake_r3.Mesh = _Mesh
+    fake_r3.Surface = _Surface
+    fake_r3.NurbsSurface = _NurbsSurface
+    fake_r3.Brep = _Brep
+    fake_r3.BrepLoopType = _BrepLoopType
+    fake_r3.Extrusion = _Extrusion
+    fake_r3._Edge = _Edge
+    fake_r3._Trim = _Trim
+    fake_r3._Loop = _Loop
+
+    fake_kernel = types.ModuleType("narwhal3d.kernel")
+    fake_kernel.DOCUMENT_FORM_KEY = "narwhal_document_form"
+    fake_kernel.MESH_DERIVED = "mesh_derived"
+    fake_kernel.representation_of = lambda g: getattr(g, "_repr_tag", "exact")
+    fake_kernel.looks_tessellated = lambda b: bool(getattr(b, "_tessellated", False))
+
+    fake_units = types.ModuleType("narwhal3d.units")
+    fake_units.document_tolerance = lambda: 0.01
+
+    fake_nearest = types.ModuleType("narwhal3d.nearest")
+
+    _set_mod("rhino3dm", fake_r3)
+    _set_mod("narwhal3d.kernel", fake_kernel)
+    _set_mod("narwhal3d.units", fake_units)
+    _set_mod("narwhal3d.nearest", fake_nearest)
+
+    # Load real `narwhal3d/project.py` against our stubs.
+    spec = importlib.util.spec_from_file_location(
+        "narwhal3d.project", ROOT / "narwhal3d" / "project.py"
+    )
+    proj_mod = importlib.util.module_from_spec(spec)
+    _set_mod("narwhal3d.project", proj_mod)
+    spec.loader.exec_module(proj_mod)
+
+    return fake_r3, proj_mod
+
+
+class ProjectLooseSdkBoundaryTests(unittest.TestCase):
+    def setUp(self):
+        native_project._reset_for_tests()
+
+    def test_project_curve_loose_exact_dome_and_proxy_refusals(self):
+        fake_r3, proj_mod = _install_isolated_stubs(self)
+        dome = fake_r3.NurbsSurface(*_parabolic_dome())
+        line = fake_r3.NurbsCurve(
+            1, [0.0, 1.0],
+            [fake_r3.Point4d(-4.0, 0.0, 10.0, 1.0), fake_r3.Point4d(4.0, 0.0, 10.0, 1.0)],
+        )
+
+        res = proj_mod.project_curve_loose(
+            line, dome, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Dome"
+        )
+        self.assertFalse(res.exact)
+        self.assertIn("approximate", res.warning)
+        self.assertGreater(res.max_deviation, 0.5)
+        self.assertLessEqual(res.max_deviation, 0.641)
+        self.assertAlmostEqual(res.curve.Points[0].Z, 3.36, places=6)
+        self.assertAlmostEqual(res.curve.Points[1].Z, 3.36, places=6)
+
+        # Single point Loose projection.
+        pt = proj_mod.project_point_loose(
+            fake_r3.Point3d(0.0, 0.0, 10.0), dome, (0.0, 0.0, -1.0),
+            tolerance=0.01, target_name="Dome",
+        )
+        self.assertAlmostEqual(pt[0], 0.0, places=6)
+        self.assertAlmostEqual(pt[1], 0.0, places=6)
+        self.assertAlmostEqual(pt[2], 4.0, places=6)
+
+        # Mesh target is refused cleanly.
+        with self.assertRaisesRegex(ValueError, "mesh"):
+            proj_mod.project_curve_loose(
+                line, fake_r3.Mesh(), (0.0, 0.0, -1.0), tolerance=0.01, target_name="MeshTarget"
+            )
+
+        # Triangulated proxy target is refused cleanly.
+        proxy = fake_r3.NurbsSurface(
+            *_planar_patch_z(0.0), user_strings={"narwhal_document_form": "triangulated"}
+        )
+        with self.assertRaisesRegex(ValueError, "triangulated proxy"):
+            proj_mod.project_curve_loose(
+                line, proxy, (0.0, 0.0, -1.0), tolerance=0.01, target_name="ProxyTarget"
+            )
+
+        # Tessellated Brep proxy is refused cleanly.
+        tess_brep = fake_r3.Brep([dome])
+        tess_brep._tessellated = True
+        with self.assertRaisesRegex(ValueError, "triangulated"):
+            proj_mod.project_curve_loose(
+                line, tess_brep, (0.0, 0.0, -1.0), tolerance=0.01, target_name="TessBrep"
+            )
+
+    def test_project_curve_loose_multiface_box_picks_nearest_face(self):
+        """Box (0,0,0)-(10,10,4) with bottom face listed first: circle at z=20
+        projected along -Z must land on the top face (z=4), NOT bottom (z=0)."""
+        fake_r3, proj_mod = _install_isolated_stubs(self)
+
+        def _rect_face(p00, p01, p10, p11):
+            cvs = [
+                *p00, 1.0, *p01, 1.0,
+                *p10, 1.0, *p11, 1.0,
+            ]
+            return fake_r3.NurbsSurface(1, 1, 2, 2, [0.0, 1.0], [0.0, 1.0], cvs)
+
+        # Put bottom face (z=0) BEFORE top face (z=4) to expose any first-face bug.
+        bottom = _rect_face((0, 0, 0), (0, 10, 0), (10, 0, 0), (10, 10, 0))
+        side_y0 = _rect_face((0, 0, 0), (0, 0, 4), (10, 0, 0), (10, 0, 4))
+        side_x10 = _rect_face((10, 0, 0), (10, 0, 4), (10, 10, 0), (10, 10, 4))
+        side_y10 = _rect_face((10, 10, 0), (10, 10, 4), (0, 10, 0), (0, 10, 4))
+        side_x0 = _rect_face((0, 10, 0), (0, 10, 4), (0, 0, 0), (0, 0, 4))
+        top = _rect_face((0, 0, 4), (0, 10, 4), (10, 0, 4), (10, 10, 4))
+        box = fake_r3.Brep([bottom, side_y0, side_x10, side_y10, side_x0, top])
+
+        # Rational NURBS circle of radius 2 centered at (5, 5, 20).
+        w = math.sqrt(0.5)
+        cx, cy, cz, r = 5.0, 5.0, 20.0, 2.0
+        raw_pts = [
+            (cx + r, cy, cz, 1.0),
+            (cx + r, cy + r, cz, w),
+            (cx, cy + r, cz, 1.0),
+            (cx - r, cy + r, cz, w),
+            (cx - r, cy, cz, 1.0),
+            (cx - r, cy - r, cz, w),
+            (cx, cy - r, cz, 1.0),
+            (cx + r, cy - r, cz, w),
+            (cx + r, cy, cz, 1.0),
+        ]
+        circle = fake_r3.NurbsCurve(
+            2,
+            [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0],
+            [fake_r3.Point4d(x * pw, y * pw, z * pw, pw) for x, y, z, pw in raw_pts],
+        )
+
+        res = proj_mod.project_curve_loose(
+            circle, box, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Box"
+        )
+        for i, p in enumerate(res.curve.Points):
+            z_val = p.Z / p.W
+            self.assertAlmostEqual(
+                z_val, 4.0, places=5,
+                msg=f"control point {i} landed on z={z_val} instead of top face z=4.0",
+            )
+        self.assertLessEqual(res.max_deviation, 1e-6)
+
+        pt = proj_mod.project_point_loose(
+            fake_r3.Point3d(5.0, 5.0, 20.0), box, (0.0, 0.0, -1.0),
+            tolerance=0.01, target_name="Box",
+        )
+        self.assertAlmostEqual(pt[2], 4.0, places=5)
+
+    def test_project_loose_honours_trimmed_disc_and_refuses_outside_trim(self):
+        """Exact NURBS trim classification on r=3 and r=100 discs, r=3 circular
+        hole (r=2.997 and r=2.999 refused), and clear control-point refusal for
+        a circle r=0.39 at (2.6, 0) whose curve is inside r=3 but CV is at ~3.015."""
+        fake_r3, proj_mod = _install_isolated_stubs(self)
+
+        def _make_circle_curve(cx, cy, cz, r):
+            w = math.sqrt(0.5)
+            raw_pts = [
+                (cx + r, cy, cz, 1.0),
+                (cx + r, cy + r, cz, w),
+                (cx, cy + r, cz, 1.0),
+                (cx - r, cy + r, cz, w),
+                (cx - r, cy, cz, 1.0),
+                (cx - r, cy - r, cz, w),
+                (cx, cy - r, cz, 1.0),
+                (cx + r, cy - r, cz, w),
+                (cx + r, cy, cz, 1.0),
+            ]
+            return fake_r3.NurbsCurve(
+                2,
+                [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0],
+                [fake_r3.Point4d(x * pw, y * pw, z * pw, pw) for x, y, z, pw in raw_pts],
+            )
+
+        def _make_line_curve(p0, p1):
+            return fake_r3.NurbsCurve(
+                1,
+                [0.0, 1.0],
+                [fake_r3.Point4d(*p0, 1.0), fake_r3.Point4d(*p1, 1.0)],
+            )
+
+        def _make_disc_brep(radius):
+            r = float(radius)
+            cvs = [
+                -r, -r, 0.0, 1.0, -r, r, 0.0, 1.0,
+                r, -r, 0.0, 1.0, r, r, 0.0, 1.0,
+            ]
+            disc_edge = fake_r3._Edge(_make_circle_curve(0.0, 0.0, 0.0, r))
+            outer_loop = fake_r3._Loop([fake_r3._Trim(0, False)], fake_r3.BrepLoopType.Outer)
+            face = fake_r3.NurbsSurface(
+                1, 1, 2, 2, [0.0, 1.0], [0.0, 1.0], cvs, loops=[outer_loop]
+            )
+            return fake_r3.Brep([face], edges=[disc_edge])
+
+        disc = _make_disc_brep(3.0)
+        theta = math.pi / 64.0
+
+        # Point 1e-3 inside r=3 disc at mid-chord angle (r=2.999) MUST be accepted.
+        hit_r3 = proj_mod.project_point_loose(
+            fake_r3.Point3d(2.999 * math.cos(theta), 2.999 * math.sin(theta), 10.0),
+            disc, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Disc",
+        )
+        self.assertAlmostEqual(hit_r3[2], 0.0, places=5)
+        self.assertAlmostEqual(math.hypot(hit_r3[0], hit_r3[1]), 2.999, places=5)
+
+        # Point 0.05 inside r=100 disc at mid-chord angle (r=99.95) MUST be accepted.
+        disc100 = _make_disc_brep(100.0)
+        hit_r100 = proj_mod.project_point_loose(
+            fake_r3.Point3d(99.95 * math.cos(theta), 99.95 * math.sin(theta), 10.0),
+            disc100, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Disc100",
+        )
+        self.assertAlmostEqual(hit_r100[2], 0.0, places=5)
+        self.assertAlmostEqual(math.hypot(hit_r100[0], hit_r100[1]), 99.95, places=5)
+
+        # Circle r=0.39 at (2.6, 0): curve reaches r=2.99 (inside), but corner CV
+        # sits at (2.99, 0.39) -> r~3.015 (outside). Message must clearly explain
+        # that a control point fell outside target face trim.
+        cv_outside_circle = _make_circle_curve(2.6, 0.0, 10.0, 0.39)
+        with self.assertRaisesRegex(
+            ValueError,
+            r"control point \d+ fell outside target face trim.*Loose projects NURBS control points",
+        ):
+            proj_mod.project_curve_loose(
+                cv_outside_circle, disc, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Disc"
+            )
+
+        outside_circle = _make_circle_curve(2.7, 2.7, 10.0, 0.15)
+        with self.assertRaisesRegex(ValueError, "fell outside target face trim"):
+            proj_mod.project_curve_loose(
+                outside_circle, disc, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Disc"
+            )
+
+        with self.assertRaisesRegex(ValueError, "fell outside target face trim"):
+            proj_mod.project_point_loose(
+                fake_r3.Point3d(2.7, 2.7, 10.0), disc, (0.0, 0.0, -1.0),
+                tolerance=0.01, target_name="Disc",
+            )
+
+        inside_circle = _make_circle_curve(0.5, 0.5, 10.0, 0.5)
+        res = proj_mod.project_curve_loose(
+            inside_circle, disc, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Disc"
+        )
+        for p in res.curve.Points:
+            x, y, z = p.X / p.W, p.Y / p.W, p.Z / p.W
+            self.assertAlmostEqual(z, 0.0, places=5)
+            self.assertLess(math.hypot(x, y), 3.0)
+
+        # Face with outer square [-5, 5]^2 and circular hole r=3:
+        # points at r=2.997 and r=2.999 inside the hole MUST be refused!
+        sq_cvs = [
+            -5.0, -5.0, 0.0, 1.0, -5.0, 5.0, 0.0, 1.0,
+            5.0, -5.0, 0.0, 1.0, 5.0, 5.0, 0.0, 1.0,
+        ]
+        hole_edges = [
+            fake_r3._Edge(_make_line_curve((-5.0, -5.0, 0.0), (5.0, -5.0, 0.0))),
+            fake_r3._Edge(_make_line_curve((5.0, -5.0, 0.0), (5.0, 5.0, 0.0))),
+            fake_r3._Edge(_make_line_curve((5.0, 5.0, 0.0), (-5.0, 5.0, 0.0))),
+            fake_r3._Edge(_make_line_curve((-5.0, 5.0, 0.0), (-5.0, -5.0, 0.0))),
+            fake_r3._Edge(_make_circle_curve(0.0, 0.0, 0.0, 3.0)),
+        ]
+        outer_sq = fake_r3._Loop(
+            [fake_r3._Trim(i, False) for i in range(4)], fake_r3.BrepLoopType.Outer
+        )
+        inner_hole = fake_r3._Loop([fake_r3._Trim(4, True)], fake_r3.BrepLoopType.Inner)
+        holed_face = fake_r3.NurbsSurface(
+            1, 1, 2, 2, [0.0, 1.0], [0.0, 1.0], sq_cvs, loops=[outer_sq, inner_hole]
+        )
+        holed_brep = fake_r3.Brep([holed_face], edges=hole_edges)
+
+        for r_hole in (2.997, 2.999):
+            with self.assertRaisesRegex(ValueError, "fell outside target face trim"):
+                proj_mod.project_point_loose(
+                    fake_r3.Point3d(r_hole * math.cos(theta), r_hole * math.sin(theta), 10.0),
+                    holed_brep, (0.0, 0.0, -1.0), tolerance=0.01, target_name="HoledFace",
+                )
+        hit_outside_hole = proj_mod.project_point_loose(
+            fake_r3.Point3d(3.01 * math.cos(theta), 3.01 * math.sin(theta), 10.0),
+            holed_brep, (0.0, 0.0, -1.0), tolerance=0.01, target_name="HoledFace",
+        )
+        self.assertAlmostEqual(hit_outside_hole[2], 0.0, places=5)
+
+    def test_project_cmd_layer_names_and_loose_off_at_step_one(self):
+        """Regression tests for B1 (Loose=No at step 1) and B2 (_layer_names on dicts).
+
+        Compiles the real `ProjectCmd` class AST from `narwhal3d/commands.py` so
+        the exact production methods run on both Windows (no rhino3dm) and Linux CI.
+        """
+        src = (ROOT / "narwhal3d" / "commands.py").read_text(encoding="utf-8")
+        tree = ast.parse(src, filename=str(ROOT / "narwhal3d" / "commands.py"))
+        cls_node = next(
+            node for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "ProjectCmd"
+        )
+        mod_ast = ast.Module(body=[cls_node], type_ignores=[])
+        ast.fix_missing_locations(mod_ast)
+
+        executed = []
+
+        class _BaseCommand:
+            def __init__(self):
+                self.steps = list(type(self).steps)
+                self.step_index = 0
+                self.args = []
+                self.opt = {"Direction": "CPlaneZ", "Loose": False, "DeleteInput": False, "OutputLayer": "Current"}
+
+            def begin(self, ctx):
+                return (None, False)
+
+        fake_opts = types.SimpleNamespace(
+            ENUM="enum",
+            TOGGLE="toggle",
+            Option=lambda *a, **kw: types.SimpleNamespace(name=a[0]),
+        )
+        ns = {
+            "Command": _BaseCommand,
+            "OBJECTS": "objects",
+            "opts": fake_opts,
+            "NarwhalContext": object,
+            "native_project": native_project,
+        }
+        exec(compile(mod_ast, str(ROOT / "narwhal3d" / "commands.py"), "exec"), ns)
+        ProjectCmd = ns["ProjectCmd"]
+
+        # B2: NarwhalModel.layers() returns dicts ({'index': i, 'name': ...}), not Layer objects.
+        dict_ctx = types.SimpleNamespace(
+            model=types.SimpleNamespace(
+                layers=lambda: [
+                    {"index": 0, "name": "Default", "visible": True},
+                    {"index": 1, "name": "Curves", "visible": True},
+                    {"index": 2, "name": "Surfaces", "visible": True},
+                ]
+            )
+        )
+        names = ProjectCmd._layer_names(dict_ctx)
+        self.assertEqual(names, ("Default", "Curves", "Surfaces"))
+        self.assertEqual(
+            native_project.resolve_output_layer("surfaces", layer_names=names), 2
+        )
+
+        # B1: Loose=Yes -> pick Object (step_index=1) -> Loose=No must NOT leave
+        # step_index >= len(steps) or raise IndexError; it executes immediately.
+        cmd = ProjectCmd()
+        cmd.execute = lambda ctx: (executed.append(list(cmd.args)) or "Projected CurveA", True)
+        loose_opt = types.SimpleNamespace(name="Loose")
+
+        cmd.opt["Loose"] = True
+        self.assertIsNone(cmd.on_option_set(loose_opt, True, dict_ctx))
+        self.assertEqual(len(cmd.steps), 2)
+
+        # Simulate step 0 answered ("CurveA") -> step_index advances to 1.
+        cmd.args.append("CurveA")
+        cmd.step_index = 1
+
+        # Now toggle Loose=No at step 1: steps shrinks to 1, and execute runs cleanly.
+        cmd.opt["Loose"] = False
+        res = cmd.on_option_set(loose_opt, False, dict_ctx)
+        self.assertEqual(len(cmd.steps), 1)
+        self.assertEqual(res, ("Projected CurveA", True))
+        self.assertEqual(executed, [["CurveA"]])
+
+        # Defensive case: step_index >= len(steps) with empty args clamps step_index.
+        cmd2 = ProjectCmd()
+        cmd2.opt["Loose"] = True
+        cmd2.on_option_set(loose_opt, True, dict_ctx)
+        cmd2.step_index = 1
+        cmd2.opt["Loose"] = False
+        res2 = cmd2.on_option_set(loose_opt, False, dict_ctx)
+        self.assertIsNone(res2)
+        self.assertEqual(cmd2.step_index, 0)
+        self.assertLess(cmd2.step_index, len(cmd2.steps))
+
+
+@unittest.skipUnless(_HAVE_RHINO3DM, "requires rhino3dm host environment")
+class ProjectCmdHostTests(unittest.TestCase):
+    """End-to-end `ProjectCmd` tests exercising real `rhino3dm` + `NarwhalModel`."""
+
+    def _make_ctx(self, view_dir=None):
+        from narwhal3d import bridge, commands, cplane, model
+
+        class _Ctx:
+            def __init__(self):
+                self.model = model.NarwhalModel()
+                self.cplane = cplane.WORLD_TOP
+                self.view_dir = view_dir
+                self._selected = []
+                self.added = []
+                self.undo = commands.undo.UndoStack()
+                self.counters = {}
+                self.last_created = None
+
+            def active_cplane(self):
+                return self.cplane
+
+            def active_view_direction(self):
+                return self.view_dir
+
+            def selected_objects(self):
+                return list(self._selected)
+
+            def geom_by_name(self, name):
+                for obj in self.model.file.Objects:
+                    if (obj.Attributes.Name or "").lower() == (name or "").lower():
+                        return obj.Geometry
+                return None
+
+            def object_by_name(self, name):
+                return types.SimpleNamespace(name=name) if self.geom_by_name(name) is not None else None
+
+            def add_input(self, geom, name, layer_index=0):
+                oid = self.model.add_object(geom, name=name, layer_index=layer_index)
+                self._selected = [types.SimpleNamespace(name=name)]
+                return oid
+
+            def add_geometry(self, geom, base_name, layer_index=None):
+                n = self.counters.get(base_name, 0) + 1
+                self.counters[base_name] = n
+                display = f"{base_name}{n}"
+                oid = self.model.add_object(geom, name=display, layer_index=layer_index)
+                self.added.append((geom, base_name, layer_index, display))
+                self.last_created = display
+                return oid, display
+
+            def begin_undo(self, name):
+                return self.undo.begin(name)
+
+            def end_undo(self):
+                return self.undo.end()
+
+            def note_change(self, name=None):
+                return self.undo.capture(self.model.snapshot())
+
+        return _Ctx(), bridge, commands
+
+    def test_direction_view_oblique_and_missing_camera_refusal(self):
+        # 1. With an oblique viewport camera (1, 0, -1), (0, 2, 5) projects to (5, 2, 0).
+        ctx, bridge, commands = self._make_ctx(view_dir=(1.0, 0.0, -1.0))
+        ctx.add_input(bridge.make_point((0.0, 2.0, 5.0)), "PtView")
+        ctx._selected = []
+        cmd = commands.ProjectCmd()
+        cmd.begin(ctx)
+        msg_opt, done_opt = cmd.feed("Direction=View", ctx)
+        self.assertFalse(done_opt)
+        self.assertEqual(msg_opt, "Direction=View")
+        msg, done = cmd.feed("PtView", ctx)
+        self.assertTrue(done)
+        self.assertEqual(len(ctx.added), 1)
+        pt = ctx.added[0][0]
+        self.assertAlmostEqual(pt.Location.X, 5.0, places=6)
+        self.assertAlmostEqual(pt.Location.Y, 2.0, places=6)
+        self.assertAlmostEqual(pt.Location.Z, 0.0, places=6)
+        self.assertTrue(ctx.undo.can_undo)
+
+        # 2. Without a viewport camera, Direction=View refuses cleanly with no undo.
+        ctx_no_cam, bridge, commands = self._make_ctx(view_dir=None)
+        ctx_no_cam.add_input(bridge.make_point((0.0, 2.0, 5.0)), "PtView")
+        ctx_no_cam._selected = []
+        cmd2 = commands.ProjectCmd()
+        cmd2.begin(ctx_no_cam)
+        cmd2.feed("Direction=View", ctx_no_cam)
+        msg2, done2 = cmd2.feed("PtView", ctx_no_cam)
+        self.assertTrue(done2)
+        self.assertIn("viewport camera", msg2)
+        self.assertEqual(ctx_no_cam.added, [])
+        self.assertFalse(ctx_no_cam.undo.can_undo)
+
+    def test_loose_surface_projection_target_layer_and_single_undo(self):
+        ctx, bridge, commands = self._make_ctx()
+        layer_cur = ctx.model.add_layer("CurrentLayer")
+        layer_inp = ctx.model.add_layer("InputLayer")
+        layer_tgt = ctx.model.add_layer("TargetLayer")
+        ctx.model.set_current_layer(layer_cur)
+
+        # Build exact parabolic dome NurbsSurface in rhino3dm.
+        du, dv, cu, cv, ku, kv, cvs = _parabolic_dome()
+        dome = r3.NurbsSurface.Create(3, False, du + 1, dv + 1, cu, cv)
+        for i, k in enumerate(ku):
+            dome.KnotsU[i] = k
+        for j, k in enumerate(kv):
+            dome.KnotsV[j] = k
+        idx = 0
+        for i in range(cu):
+            for j in range(cv):
+                x, y, z, w = cvs[idx:idx + 4]
+                dome.Points[i, j] = r3.Point4d(x * w, y * w, z * w, w)
+                idx += 4
+
+        ctx.add_input(bridge.make_line((-4.0, 0.0, 10.0), (4.0, 0.0, 10.0)), "LineA", layer_index=layer_inp)
+        ctx.add_input(dome, "DomeSrf", layer_index=layer_tgt)
+        ctx._selected = []
+
+        cmd = commands.ProjectCmd()
+        cmd.begin(ctx)
+        msg_l, done_l = cmd.feed("Loose=Yes", ctx)
+        self.assertFalse(done_l)
+        self.assertEqual(len(cmd.steps), 2)
+        cmd.feed("OutputLayer=TargetObject", ctx)
+        msg_1, done_1 = cmd.feed("LineA", ctx)
+        self.assertFalse(done_1)
+        self.assertIn("Target surface", cmd.prompt)
+        msg_2, done_2 = cmd.feed("DomeSrf", ctx)
+        self.assertTrue(done_2)
+        self.assertIn("approximate", msg_2)
+        self.assertIn("max deviation", msg_2)
+        self.assertEqual(len(ctx.added), 1)
+        out_geom, _base, out_layer, _disp = ctx.added[0]
+        self.assertEqual(out_layer, layer_tgt)
+        self.assertIsInstance(out_geom, r3.NurbsCurve)
+        self.assertAlmostEqual(out_geom.Points[0].Z, 3.36, places=5)
+        self.assertAlmostEqual(out_geom.Points[1].Z, 3.36, places=5)
+        rec = ctx.undo.undo(ctx.model.snapshot())
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec.name, "Project")
+        self.assertFalse(ctx.undo.can_undo)
+
+    def test_loose_toggle_off_at_step_one_and_named_layer_host(self):
+        ctx, bridge, commands = self._make_ctx()
+        layer_named = ctx.model.add_layer("CustomOut")
+        ctx.add_input(bridge.make_line((0.0, 0.0, 5.0), (4.0, 0.0, 5.0)), "LineB")
+        ctx._selected = []
+
+        # Verify _layer_names reads real NarwhalModel.layers() dicts.
+        self.assertIn("CustomOut", commands.ProjectCmd._layer_names(ctx))
+        self.assertEqual(
+            native_project.resolve_output_layer(
+                "customout", layer_names=commands.ProjectCmd._layer_names(ctx)
+            ),
+            layer_named,
+        )
+
+        # Verify Loose=Yes -> pick Object (step 1) -> Loose=No executes cleanly.
+        cmd = commands.ProjectCmd()
+        cmd.begin(ctx)
+        cmd.feed("Loose=Yes", ctx)
+        msg1, done1 = cmd.feed("LineB", ctx)
+        self.assertFalse(done1)
+        self.assertEqual(cmd.step_index, 1)
+        msg2, done2 = cmd.feed("Loose=No", ctx)
+        self.assertTrue(done2)
+        self.assertIn("Projected LineB", msg2)
+        self.assertEqual(len(ctx.added), 1)
+
+    def test_loose_multiface_box_and_trimmed_disc_host(self):
+        ctx, bridge, commands = self._make_ctx()
+        from narwhal3d import project as proj_mod
+
+        # Multi-face box (0,0,0)-(10,10,4) + circle at z=20 along -Z -> z=4.
+        box = bridge.make_box((0.0, 0.0, 0.0), (10.0, 10.0, 0.0), 4.0)
+        circle = bridge.make_circle((5.0, 5.0, 20.0), 2.0)
+        res = proj_mod.project_curve_loose(
+            circle, box, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Box"
+        )
+        for i in range(len(res.curve.Points)):
+            p = res.curve.Points[i]
+            self.assertAlmostEqual(p.Z / p.W, 4.0, places=5)
+
+        # Trimmed disc of radius 3: circle near (2.7, 2.7) must be refused,
+        # while a point 1e-3 inside at mid-chord angle pi/64 (r=2.999) MUST succeed.
+        disc = r3.Brep.CreateTrimmedPlane(
+            r3.Plane.WorldXY(), bridge.make_circle((0.0, 0.0, 0.0), 3.0)
+        )
+        theta = math.pi / 64.0
+        hit_r3 = proj_mod.project_point_loose(
+            r3.Point3d(2.999 * math.cos(theta), 2.999 * math.sin(theta), 10.0),
+            disc, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Disc",
+        )
+        self.assertAlmostEqual(hit_r3[2], 0.0, places=5)
+        self.assertAlmostEqual(math.hypot(hit_r3[0], hit_r3[1]), 2.999, places=5)
+
+        # Large disc r=100: point 0.05 inside at mid-chord angle pi/64 (r=99.95) MUST succeed.
+        disc100 = r3.Brep.CreateTrimmedPlane(
+            r3.Plane.WorldXY(), bridge.make_circle((0.0, 0.0, 0.0), 100.0)
+        )
+        hit_r100 = proj_mod.project_point_loose(
+            r3.Point3d(99.95 * math.cos(theta), 99.95 * math.sin(theta), 10.0),
+            disc100, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Disc100",
+        )
+        self.assertAlmostEqual(hit_r100[2], 0.0, places=5)
+        self.assertAlmostEqual(math.hypot(hit_r100[0], hit_r100[1]), 99.95, places=5)
+
+        # Circle r=0.39 at (2.6, 0) on r=3 disc: curve stays inside r=2.99,
+        # but corner NURBS control point lies at ~3.015 -> clear control-point refusal.
+        cv_outside = bridge.make_circle((2.6, 0.0, 10.0), 0.39)
+        with self.assertRaisesRegex(
+            ValueError,
+            r"control point \d+ fell outside target face trim.*Loose projects NURBS control points",
+        ):
+            proj_mod.project_curve_loose(
+                cv_outside, disc, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Disc"
+            )
+
+        outside = bridge.make_circle((2.7, 2.7, 10.0), 0.15)
+        with self.assertRaisesRegex(ValueError, "fell outside target face trim"):
+            proj_mod.project_curve_loose(
+                outside, disc, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Disc"
+            )
+        inside = bridge.make_circle((0.5, 0.5, 10.0), 0.5)
+        res_in = proj_mod.project_curve_loose(
+            inside, disc, (0.0, 0.0, -1.0), tolerance=0.01, target_name="Disc"
+        )
+        for i in range(len(res_in.curve.Points)):
+            p = res_in.curve.Points[i]
+            self.assertAlmostEqual(p.Z / p.W, 0.0, places=5)
+            self.assertLess(math.hypot(p.X / p.W, p.Y / p.W), 3.0)
+
+        # Real rhino3dm NurbsSurface + real rhino3dm NURBS curves for outer [-5,5]^2
+        # and inner circular hole r=3: points at r=2.997 and r=2.999 MUST be refused.
+        outer_poly = r3.PolylineCurve([
+            r3.Point3d(-5.0, -5.0, 0.0),
+            r3.Point3d(5.0, -5.0, 0.0),
+            r3.Point3d(5.0, 5.0, 0.0),
+            r3.Point3d(-5.0, 5.0, 0.0),
+            r3.Point3d(-5.0, -5.0, 0.0),
+        ])
+        sq_brep = r3.Brep.CreateTrimmedPlane(r3.Plane.WorldXY(), outer_poly)
+        srf_args = proj_mod._nurbs_surface_arrays(sq_brep.Faces[0].ToNurbsSurface())
+        outer_loops = proj_mod._extract_face_trim_loops(sq_brep, sq_brep.Faces[0])
+        hole_nc = bridge.make_circle((0.0, 0.0, 0.0), 3.0).ToNurbsCurve()
+        hole_edge = (*proj_mod._nurbs_curve_arrays(hole_nc), True)
+        holed_loops = list(outer_loops) + [(False, [hole_edge])]
+        hole_results = native_project.project_points_onto_brep_faces(
+            [(*srf_args, holed_loops)],
+            [
+                (2.997 * math.cos(theta), 2.997 * math.sin(theta), 10.0),
+                (2.999 * math.cos(theta), 2.999 * math.sin(theta), 10.0),
+                (3.01 * math.cos(theta), 3.01 * math.sin(theta), 10.0),
+            ],
+            (0.0, 0.0, -1.0),
+            0.01,
+        )
+        self.assertEqual(hole_results[0][0], native_project.TRIM_STATUS_OUTSIDE_TRIM)
+        self.assertEqual(hole_results[1][0], native_project.TRIM_STATUS_OUTSIDE_TRIM)
+        self.assertEqual(hole_results[2][0], native_project.TRIM_STATUS_HIT)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
