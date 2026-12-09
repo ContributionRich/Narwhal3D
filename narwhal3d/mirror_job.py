@@ -1,0 +1,126 @@
+"""One native save-shadow (plan stage S2) or native-writer (stage S4) job, in its own process.
+
+Why Python: the native writer is the document mirror CPython extension
+(native/document_mirror) and its source document is a rhino3dm (CPython) read; this script
+only sequences them. Build, write, read and the record extraction are native C++/openNURBS;
+the record diff and the ledger are Rust (`narwhal-document-core shadow-record`).
+
+`native_document_mirror` runs this in a separate, time- and memory-bounded process
+(converter_process), so a crash or hang of the native writer can never reach the
+application or the user's save. Input: `<scratch>/rhino3dm.3dm`, a copy of the file the
+save wrote. Output: `<scratch>/native.3dm` and ONE report line on stdout. The stage in
+progress is kept in `<scratch>/stage` so a process that dies still names where.
+
+  shadow  write natively, read both files natively, compare record for record
+  write   the same, then rhino3dm reads the native file back and must see what it saw in
+          its own save; the report carries the SHA-256 of the verified native file
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+MARKER = "NARWHAL-MIRROR-JOB "
+MODE_ENV = "NARWHAL_MIRROR_JOB_MODE"
+#: TEST ONLY: "<action>:<stage>" injects a fault (crash, hang, corrupt) at that stage.
+FAULT_ENV = "NARWHAL_MIRROR_JOB_FAULT"
+
+
+def _clean(text, scratch):
+    """A reason without paths: the scratch folder and any other absolute path are removed."""
+    text = str(text).replace(str(scratch), "<scratch>")
+    text = re.sub(r"(?:[A-Za-z]:)?[/\\][^\s'\"]*[/\\][^\s'\"]*", "<path>", text)
+    return " ".join(text.split())[:300]
+
+
+def _fault(stage, native):
+    """TEST ONLY, at the start of `stage`: the faults the parent must survive and refuse."""
+    action, _, at = (os.environ.get(FAULT_ENV) or "").partition(":")
+    if at != stage:
+        return
+    if action == "crash":                 # a native fault: SIGSEGV in this process
+        import ctypes
+        ctypes.string_at(0)
+    elif action == "hang":
+        time.sleep(3600)
+    elif action == "corrupt":             # one record of the native file changes
+        import rhino3dm as r3
+        doc = r3.File3dm.Read(str(native))
+        first = next(iter(doc.Objects))
+        first.Attributes.Name = (first.Attributes.Name or "") + " (corrupted)"
+        if not doc.Write(str(native), 8):
+            raise RuntimeError("fault injection could not rewrite the native file")
+
+
+def run(scratch: Path, mode: str) -> dict:
+    report = {"mode": mode, "outcome": None, "stage": "load"}
+
+    written, native = scratch / "rhino3dm.3dm", scratch / "native.3dm"
+
+    def stage(name):
+        report["stage"] = name
+        (scratch / "stage").write_text(name)
+        _fault(name, native)
+
+    try:
+        stage("load")
+        if mode not in ("shadow", "write"):
+            raise ValueError(f"unknown job mode {mode!r}")
+        if mode == "shadow" and hasattr(os, "nice"):
+            os.nice(10)                   # a diagnostic: never compete with the user
+        from narwhal3d import native_document_mirror as ndm
+        module = ndm.load()               # admission: only a library qualified for this host
+        report["library"] = ndm._loaded["digest"]
+        import rhino3dm as r3
+        stage("read")
+        source = r3.File3dm.Read(str(written))
+        if source is None:
+            raise RuntimeError("rhino3dm could not read the saved file")
+        stage("build")
+        mirror = module.build(source)
+        stage("write")
+        module.write(mirror, str(native))
+        stage("compare")
+        native_records = module.records(module.read(str(native)))
+        saved_records = module.records(module.read(str(written)))
+        (scratch / "native.nwmrc").write_bytes(native_records)     # the app's Rust ledger
+        (scratch / "rhino3dm.nwmrc").write_bytes(saved_records)    # names what differs
+        if native_records != saved_records:
+            report.update(outcome="mismatch", reason="native and rhino3dm record streams differ")
+            return report
+        if mode == "shadow":
+            report["outcome"] = "matched"
+            return report
+        stage("verify")
+        back = r3.File3dm.Read(str(native))
+        if back is None:
+            raise RuntimeError("rhino3dm could not read the native file")
+        if module.digests(back) != module.digests(source):
+            report.update(outcome="refused",
+                          reason="rhino3dm reads the native file differently from its own save")
+            return report
+        with open(native, "rb") as stream:
+            report["sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
+        report["outcome"] = "written"
+        stage("report")
+    except Exception as exc:  # noqa: BLE001 -- every refusal is reported, by stage
+        report.update(outcome="unavailable" if report["stage"] == "load" else "refused",
+                      reason=_clean(f"{type(exc).__name__}: {exc}", scratch))
+    return report
+
+
+def main():
+    scratch = Path(sys.argv[sys.argv.index("--") + 1])
+    report = run(scratch, os.environ.get(MODE_ENV, ""))
+    print(MARKER + json.dumps(report, sort_keys=True), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

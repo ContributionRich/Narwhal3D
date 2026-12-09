@@ -54,12 +54,17 @@ DEFAULTS = {
     "print_settings": {},
     # OURS: opt-in local diagnostics from the Bug Report panel; never uploaded.
     "usage_monitor": False,
+    # OURS (native document plan S2/S4): a native copy of each save is compared locally
+    # (never uploaded); the file itself is written by `document_writer`.
+    "document_save_shadow": True,
+    "document_writer": "rhino3dm",
 }
 _ENUMS = {
     "theme": ("light", "dark"),
     "toolbar": tuple(tab["name"] for tab in toolbar_data.TABS),
     "inspector": ("Layers", "Properties", "Display", "Bug Report", "Library", "AI Assistant"),
     "gumball_alignment": ("CPlane", "Object", "World", "View"),
+    "document_writer": ("rhino3dm", "native"),
 }
 _OSNAP_MODES = ("Cen", "End", "Int", "Knot", "Mid", "Near", "Perp", "Point", "Quad", "Tan", "Vertex")
 _AI_FIELDS = {

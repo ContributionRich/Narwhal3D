@@ -193,56 +193,109 @@ def status(model) -> dict:
     state = _state(model)
     out = {"available": state.mirror is not None, "dropped": state.dropped,
            "events": dict(state.events), "rebuilds": list(state.rebuilds), "checks": dict(state.checks)}
-    with _SHADOW_LOCK:
-        out["shadow"] = dict(state.__dict__.get("shadow") or {})
+    out["shadow"] = shadow_status()
     if state.mirror is not None:
         out["native"] = load().stats(state.mirror)
     return out
 
 
-# ------------------------------------------------------------------ stage S2: save shadow
-# Every rhino3dm save of a mirrored document is also written by the native writer, and the
-# two files are compared with the mirror's own record compare: the canonical NWMRC01
-# `records` stream of a native read of each, exactly as native/document_mirror/
-# test_parity.py compares them. rhino3dm's file stays the one saved; the shadow reads only
-# a copy of it taken before anything rewrites it (the preview), and a refusal or failure
-# only produces a diagnostic.
+# --------------------------------------------- stage S2 save shadow, stage S4 native writer
+# Every save is also written by the native writer IN A SEPARATE PROCESS (mirror_job.py, run
+# by converter_process: bounded time and memory, its own process group), from a copy of
+# the file the save wrote, and the two files are compared record for record. MEASURED
+# before 2026-12-08: the shadow built the mirror on the app's main thread and wrote, read
+# and compared on an app thread, so a native fault would have taken the app down with it.
+# Now the app only copies the saved file and waits for a report: a crash, hang or garbage
+# from the native writer is an outcome in the local ledger, never an app failure, and the
+# shadow never touches or delays the user's file (the job runs after the save's own write;
+# the .narwhal save hands it over from its background half).
 #
-# Main thread, inside model.file_names_written right after rhino3dm's Write: a private
-# mirror is BUILT from the live document exactly as written -- file names in place and the
-# revision history already stamped by that Write, so the native Write does not stamp it
-# again (MEASURED: ONX_Model::Write stamps only a never-saved history) -- and the written
-# bytes are copied. The native write, both native reads, the compare and the diagnostic
-# run on one worker thread. MEASURED limit: every mirror call holds the GIL, so that work
-# still takes interpreter time from the main thread (about one more write plus two reads)
-# until the extension releases the GIL around its capsule-only calls. OURS: one job runs and at most one
-# waits (a newer save replaces a waiting one: counted and logged); each job owns one
-# scratch directory, removed when it ends and at exit; directories of dead processes are
-# removed at the next capture.
-SHADOW_RECORD_FORMAT = "narwhal-mirror-save-shadow-1"
+# S4 (`document_writer = native`, default rhino3dm): the same job, then rhino3dm reads the
+# native file back and must see exactly what it saw in its own save; only then does the
+# native file replace the staged one, before validation and the atomic pack. Anything
+# else is a NAMED refusal, logged and shown as a save note, and that save is rhino3dm's.
+#
+# Settings: preferences `document_save_shadow` (default on) and `document_writer`; the
+# environment overrides both (NARWHAL_DOCUMENT_SHADOW=0/1, NARWHAL_DOCUMENT_WRITER). The
+# job needs a qualified mirror library ($NARWHAL_DOCUMENT_MIRROR, else the staged
+# artifacts/document-mirror/<platform>/) and the snapshot rhino3dm it was qualified
+# against ($NARWHAL_DOCUMENT_MIRROR_SDK, else that folder's sdk/, else this process's).
+# Results stay local: <data dir>/mirror-shadow/ledger.tsv plus one diagnostic per
+# mismatch (record kinds, tables, ids, field names, digests; never names or geometry).
+# `narwhal-document-core shadow-summary|shadow-evaluate <that folder>` reads them.
+SHADOW_ENV = "NARWHAL_DOCUMENT_SHADOW"
+WRITER_ENV = "NARWHAL_DOCUMENT_WRITER"
+SDK_ENV = "NARWHAL_DOCUMENT_MIRROR_SDK"
+TIMEOUT_ENV = "NARWHAL_DOCUMENT_SHADOW_TIMEOUT"
+WRITERS = ("rhino3dm", "native")
 _SHADOW_PREFIX = "narwhal-mirror-shadow-"
-_SHADOW_MAX_RECORDS = 1000        # OURS: diagnostics kept; beyond, outcomes are only counted
-_SHADOW_MAX_DIFFERENCES = 200     # OURS: differing records listed in one diagnostic
+_JOB_TIMEOUT = 120.0              # OURS: seconds before a job is killed and counted timed_out
+_JOB_MEMORY_MIB = 4096            # OURS: the job's address-space ceiling
 _SHADOW_LOCK = threading.Lock()
 _shadow_wake = threading.Condition(_SHADOW_LOCK)
-_shadow_queue: list = []          # the waiting job, if any
-_shadow_running = [None]          # the job the worker holds
+_shadow_queue: list = []          # the waiting job, if any (a newer save replaces it)
+_shadow_running = [None]
 _shadow_thread = [None]
 _shadow_pruned = [False]
-_shadow_fault = None              # TEST ONLY: callable(native_path) run before the compare
+_shadow_counts: dict = {}
+_notices: list = []               # for the next save's notes (the app logs them)
+_said = set()                     # once-per-process notices already given
+
+
+def _preference(key, default):
+    try:
+        from . import preferences
+        return preferences.get(key)
+    except Exception:  # noqa: BLE001 -- no preferences (headless): the safe default
+        return default
+
+
+def shadow_enabled() -> bool:
+    value = os.environ.get(SHADOW_ENV)
+    if value in ("0", "1"):
+        return value == "1"
+    return _preference("document_save_shadow", True) is True
+
+
+def writer() -> str:
+    value = os.environ.get(WRITER_ENV) or _preference("document_writer", "rhino3dm")
+    return value if value in WRITERS else "rhino3dm"
 
 
 def shadow_dir() -> Path:
-    """Save-shadow diagnostics: <data dir>/mirror-shadow, the data dir being
-    $NARWHAL3D_DATA_DIR or ~/.local/share/narwhal3d (as file_commands; a UI module)."""
+    """<data dir>/mirror-shadow, the data dir being $NARWHAL3D_DATA_DIR or
+    ~/.local/share/narwhal3d (as file_commands; a UI module)."""
     base = os.environ.get("NARWHAL3D_DATA_DIR") or os.path.join(os.path.expanduser("~"), ".local", "share", "narwhal3d")
     return Path(base) / "mirror-shadow"
 
 
-def _shadow_count(state, key, value=None):
+def staged_dir() -> Path:
+    return Path(__file__).resolve().parents[1] / "artifacts" / "document-mirror" / _platform_tag()
+
+
+def job_setup():
+    """(library, sdk or None) for a job process; MirrorUnavailable names what is missing."""
+    explicit = os.environ.get(ENV)
+    library = Path(explicit) if explicit else staged_dir() / f"{_MODULE}.so"
+    if not library.is_file() or not library.with_name("build.json").is_file():
+        raise MirrorUnavailable(f"no qualified native document mirror at {library} (library + build.json)")
+    sdk = os.environ.get(SDK_ENV) or (str(staged_dir() / "sdk") if (staged_dir() / "sdk").is_dir() else None)
+    return str(library.resolve()), sdk
+
+
+def shadow_status() -> dict:
     with _SHADOW_LOCK:
-        shadow = state.__dict__.setdefault("shadow", {})
-        shadow[key] = shadow.get(key, 0) + 1 if value is None else value
+        return dict(_shadow_counts)
+
+
+def _count(key, value=None):
+    with _SHADOW_LOCK:
+        _shadow_counts[key] = _shadow_counts.get(key, 0) + 1 if value is None else value
+
+
+def _interactive() -> bool:
+    bpy = sys.modules.get("bpy")
+    return bool(bpy is not None and not getattr(getattr(bpy, "app", None), "background", True))
 
 
 def _remove(scratch):
@@ -252,7 +305,7 @@ def _remove(scratch):
 
 
 def _prune_stale(root):
-    """Scratch left by a process that no longer exists (killed mid-compare)."""
+    """Scratch left by a process that no longer exists (killed mid-job)."""
     for folder in Path(root).glob(_SHADOW_PREFIX + "*"):
         try:
             pid = int(folder.name[len(_SHADOW_PREFIX):].split("-", 1)[0])
@@ -263,133 +316,212 @@ def _prune_stale(root):
             pass
 
 
-def shadow_save(model, path, version):
-    """Capture one completed rhino3dm save of `path` for the native shadow. Never raises,
-    never writes `path`. Call only while the document is exactly as written."""
-    if not configured():
-        return
+def _scratch(path):
+    import shutil
     import tempfile
+    if not _shadow_pruned[0]:
+        _shadow_pruned[0] = True
+        _prune_stale(tempfile.gettempdir())
+    scratch = Path(tempfile.mkdtemp(prefix=f"{_SHADOW_PREFIX}{os.getpid()}-"))
+    try:
+        shutil.copyfile(os.fspath(path), scratch / "rhino3dm.3dm")
+    except BaseException:
+        _remove(scratch)
+        raise
+    return scratch
+
+
+def _record(mode, outcome, stage=None, reason=None, report=None, seconds=None, scratch=None):
+    """One ledger line per job (and per save not compared), written by the Rust ledger
+    (`narwhal-document-core shadow-record`), which also diffs the job's record streams and
+    writes a diagnostic for a mismatch. Never raises."""
+    try:
+        from . import native_document
+        _count(outcome)
+        folder = shadow_dir()
+        args = [f"mode={mode}", f"outcome={outcome}", f"stage={stage or '-'}",
+                f"interactive={1 if _interactive() else 0}", f"library={(report or {}).get('library') or '-'}",
+                f"reason={reason or ''}"]
+        if seconds is not None:
+            args.append(f"seconds={seconds:.3f}")
+        streams = [Path(scratch) / name for name in ("native.nwmrc", "rhino3dm.nwmrc")] if scratch else []
+        if streams and all(path.is_file() for path in streams):
+            args += [f"native={streams[0]}", f"rhino3dm={streams[1]}"]
+        line = native_document._run(("shadow-record", str(folder), *args), timeout=120,
+                                    feature="mirror-shadow-v1").rstrip("\n").split("\t")
+        if len(line) == 14 and line[11] != "-":
+            _count("last_record", str(folder / line[11]))
+        if outcome not in ("matched", "written", "superseded"):
+            print(f"[narwhal3d] NATIVE SAVE {mode.upper()} {outcome.upper()} ({stage}): {reason or ''}; "
+                  f"ledger {folder / 'ledger.tsv'}", file=sys.stderr)
+        if outcome in ("mismatch", "failed", "timed_out") and _interactive():
+            with _SHADOW_LOCK:
+                _notices.append(f"the native check of an earlier save reported {outcome.replace('_', ' ')}; "
+                                f"details stay on this computer in {folder}")
+    except Exception as exc:  # noqa: BLE001 -- a diagnostic never raises into the app
+        print(f"[narwhal3d] native save {mode} {outcome}; ledger not written: {exc}", file=sys.stderr)
+
+
+def _timeout() -> float:
+    try:
+        value = float(os.environ.get(TIMEOUT_ENV) or _JOB_TIMEOUT)
+    except ValueError:
+        value = _JOB_TIMEOUT
+    return min(max(value, 1.0), 3600.0)
+
+
+def _job_env(library, sdk):
+    """The job's whole environment beyond converter_process's allow-list, taken when the
+    save is captured (the job may start later)."""
+    env = {ENV: library, "PYTHONNOUSERSITE": "1", TIMEOUT_ENV: str(_timeout())}
+    if sdk:
+        env["PYTHONPATH"] = sdk           # first on sys.path: the snapshot rhino3dm
+    for name in ("NARWHAL_DOCUMENT_CORE", "NARWHAL_MIRROR_JOB_FAULT"):
+        if os.environ.get(name):
+            env[name] = os.environ[name]
+    return env
+
+
+def _run_job(mode, scratch, env):
+    """Run mirror_job.py on `scratch` in a bounded process. Returns (outcome, stage, reason, report)."""
+    from . import converter_process
+    from .narwhal_document import _runtime_command
+    env = dict(env, NARWHAL_MIRROR_JOB_MODE=mode)
+    timeout = float(env[TIMEOUT_ENV])
+    result = converter_process.run(_runtime_command("mirror_job.py", scratch), timeout=timeout,
+                                   max_output=65536, memory_mib=_JOB_MEMORY_MIB, extra_env=env)
+    try:
+        stage = (scratch / "stage").read_text()[:40]
+    except OSError:
+        stage = "start"
+    marker = next((line for line in reversed(result.stdout.splitlines())
+                   if line.startswith("NARWHAL-MIRROR-JOB ")), None)
+    report = None
+    if marker is not None:
+        try:
+            report = json.loads(marker.split(" ", 1)[1])
+        except ValueError:
+            report = None
+    if result.timed_out:
+        return "timed_out", stage, f"the native job was stopped after {timeout:g} s", report or {}
+    if not isinstance(report, dict) or report.get("outcome") not in (
+            "matched", "mismatch", "refused", "unavailable", "written") or result.returncode != 0:
+        why = result.error or f"the native job process ended with status {result.returncode} without a valid report"
+        return "failed", stage, why, report if isinstance(report, dict) else {}
+    return report["outcome"], report.get("stage"), report.get("reason"), report
+
+
+def _say_once(key, text):
+    if key not in _said and _interactive():
+        _said.add(key)
+        with _SHADOW_LOCK:
+            _notices.append(text)
+
+
+def take_notices() -> list:
+    """Save notes waiting for the next save (the app logs them as "Save note: ...")."""
+    with _SHADOW_LOCK:
+        out, _notices[:] = list(_notices), []
+    return out
+
+
+def shadow_capture(path, version=8):
+    """Queue one completed save of `path` for the out-of-process native shadow. Never raises,
+    never writes `path`, never waits for the job: it only copies the file."""
+    if not shadow_enabled():
+        return
     import time
     began = time.perf_counter()
-    state = _state(model)
     scratch = None
     try:
         if version != 8:
-            _shadow_count(state, "skipped_version")    # the native writer writes version 8 only
+            _record("shadow", "skipped_version", reason=f"version {version}: the native writer writes version 8")
             return
-        module = load()
-        if not _shadow_pruned[0]:
-            _shadow_pruned[0] = True
-            _prune_stale(tempfile.gettempdir())
-        scratch = Path(tempfile.mkdtemp(prefix=f"{_SHADOW_PREFIX}{os.getpid()}-"))
         try:
-            mirror = module.build(model.file)
-        except Exception as exc:  # noqa: BLE001 -- a refusal is a finding, never a save failure
-            _shadow_finish(state, scratch, "refused", "build", f"{type(exc).__name__}: {exc}")
-            scratch = None
+            library, sdk = job_setup()
+        except MirrorUnavailable as exc:
+            if "unavailable" not in _said:
+                _said.add("unavailable")
+                _record("shadow", "unavailable", "setup", str(exc))
+            _count("unavailable_saves")
             return
-        import shutil
-        shutil.copyfile(os.fspath(path), scratch / "rhino3dm.3dm")
+        scratch = _scratch(path)
         with _SHADOW_LOCK:
             replaced = list(_shadow_queue)
-            _shadow_queue[:] = [(state, module, mirror, scratch)]
+            _shadow_queue[:] = [(scratch, _job_env(library, sdk))]
             scratch = None                              # the job owns it now
             if _shadow_thread[0] is None or not _shadow_thread[0].is_alive():
                 _shadow_thread[0] = threading.Thread(target=_shadow_worker, name="narwhal-mirror-shadow",
                                                      daemon=True)
                 _shadow_thread[0].start()
             _shadow_wake.notify_all()
-        _shadow_count(state, "captured")
+        _count("captured")
+        _say_once("on", "native save check on: a native copy of each save is compared on this computer "
+                        f"(nothing is uploaded; results in {shadow_dir()}). Turn it off with "
+                        "document_save_shadow = false in the preferences file")
         for old in replaced:
-            _shadow_count(old[0], "superseded")
-            print("[narwhal3d] native save shadow: a newer save replaced one not yet compared", file=sys.stderr)
-            _remove(old[3])
+            _record("shadow", "superseded", "queue", "a newer save replaced one not yet compared")
+            _remove(old[0])
     except Exception as exc:  # noqa: BLE001 -- the shadow never breaks the real save
-        _shadow_finish(state, scratch, "failed", "capture", f"{type(exc).__name__}: {exc}")
+        _record("shadow", "failed", "capture", f"{type(exc).__name__}: {exc}")
     finally:
-        _shadow_count(state, "capture_seconds", round(time.perf_counter() - began, 6))
+        _remove(scratch)
+        _count("capture_seconds", round(time.perf_counter() - began, 6))
 
 
 def _shadow_worker():
+    import time
     while True:
         with _SHADOW_LOCK:
             while not _shadow_queue:
                 _shadow_wake.wait()
             job = _shadow_running[0] = _shadow_queue.pop(0)
+        began = time.perf_counter()
         try:
-            _shadow_compare(*job)
+            outcome, stage, reason, report = _run_job("shadow", *job)
+            _record("shadow", outcome, stage, reason, report, time.perf_counter() - began, job[0])
+        except Exception as exc:  # noqa: BLE001
+            _record("shadow", "failed", "launch", f"{type(exc).__name__}: {exc}")
         finally:
-            job = None
+            _remove(job[0])
             with _SHADOW_LOCK:
                 _shadow_running[0] = None
                 _shadow_wake.notify_all()
 
 
-def _shadow_compare(state, module, mirror, scratch):
-    stage = "write"
+def native_write(document):
+    """S4: replace the staged rhino3dm `document` (version 8) with the native writer's file,
+    verified by a native record compare AND a rhino3dm read-back. Returns None when the
+    native file replaced it, else the named refusal (the save then keeps rhino3dm's file)."""
+    import hashlib
+    import time
+    began = time.perf_counter()
+    scratch = None
     try:
-        native, written = scratch / "native.3dm", scratch / "rhino3dm.3dm"
-        module.write(mirror, str(native))
-        if _shadow_fault is not None:
-            _shadow_fault(str(native))
-        stage = "read"
-        native_doc, written_doc = module.read(str(native)), module.read(str(written))
-        stage = "compare"
-        if module.records(native_doc) == module.records(written_doc):
-            _shadow_finish(state, scratch, "matched")
-        else:
-            _shadow_finish(state, scratch, "mismatch", stage, "native and rhino3dm record streams differ",
-                           module.digests(native_doc), module.digests(written_doc))
-    except Exception as exc:  # noqa: BLE001
-        _shadow_finish(state, scratch, "refused", stage, f"{type(exc).__name__}: {exc}")
-
-
-def _shadow_differences(native, written):
-    """Differing records as (kind, id, digest per side), keyed by kind, id and occurrence."""
-    def keyed(rows):
-        out, seen = {}, {}
-        for kind, rid, digest in rows:
-            seen[(kind, rid)] = seen.get((kind, rid), 0) + 1
-            out[(kind, rid, seen[(kind, rid)])] = digest
-        return out
-    a, b = keyed(native), keyed(written)
-    return [{"kind": key[0], "id": key[1], "native": a.get(key), "rhino3dm": b.get(key)}
-            for key in sorted(set(a) | set(b)) if a.get(key) != b.get(key)]
-
-
-def _shadow_finish(state, scratch, outcome, stage=None, reason=None, native=None, written=None):
-    """Count the outcome. Anything but a match is logged and written as ONE diagnostic file
-    holding record kinds, ids and digests only (no names, paths or geometry)."""
-    try:
-        _shadow_count(state, outcome)
-        if outcome == "matched":
-            return
-        import datetime
-        import uuid
-        now = datetime.datetime.now(datetime.timezone.utc)
-        record = {"format": SHADOW_RECORD_FORMAT, "outcome": outcome, "stage": stage,
-                  "reason": (reason or "")[:500], "time": now.isoformat(timespec="seconds"),
-                  "mirror_library_sha256": _loaded.get("digest")}
-        if native is not None:
-            differences = _shadow_differences(native, written)
-            record.update(records={"native": len(native), "rhino3dm": len(written)},
-                          differences=differences[:_SHADOW_MAX_DIFFERENCES], differences_total=len(differences))
-        folder = shadow_dir()
-        folder.mkdir(parents=True, exist_ok=True)
-        if sum(1 for _ in folder.glob("*.json")) >= _SHADOW_MAX_RECORDS:
-            _shadow_count(state, "unrecorded")
-            where = f"not recorded: {folder} already holds {_SHADOW_MAX_RECORDS} diagnostics"
-        else:
-            target = folder / f"{now.strftime('%Y%m%dT%H%M%SZ')}-{outcome}-{uuid.uuid4().hex[:8]}.json"
-            partial = target.with_suffix(".partial")
-            partial.write_text(json.dumps(record, indent=1, sort_keys=True) + "\n")
-            os.replace(partial, target)
-            _shadow_count(state, "last_record", str(target))
-            where = f"recorded in {target}"
-        print(f"[narwhal3d] NATIVE SAVE SHADOW {outcome.upper()} ({stage}): {record['reason']}; {where}",
-              file=sys.stderr)
-    except Exception as exc:  # noqa: BLE001 -- a diagnostic never raises into the app
-        print(f"[narwhal3d] native save shadow {outcome}; diagnostic not written: {exc}", file=sys.stderr)
+        library, sdk = job_setup()
+        scratch = _scratch(document)
+        outcome, stage, reason, report = _run_job("write", scratch, _job_env(library, sdk))
+        if outcome == "written":
+            native = Path(document).with_name(Path(document).name + ".native")
+            import shutil
+            shutil.copyfile(scratch / "native.3dm", native)
+            with open(native, "rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            if digest != report.get("sha256"):
+                native.unlink()
+                outcome, stage, reason = "refused", "handover", "the native file changed after it was verified"
+            else:
+                os.replace(native, document)
+        _record("write", outcome, stage, reason, report, time.perf_counter() - began, scratch)
+        if outcome == "written":
+            return None
+        return f"{outcome.replace('_', ' ')} at {stage}: {reason or 'no reason given'}"
+    except MirrorUnavailable as exc:
+        _record("write", "unavailable", "setup", str(exc))
+        return f"unavailable: {exc}"
+    except Exception as exc:  # noqa: BLE001 -- the native writer never fails the save
+        _record("write", "failed", "handover", f"{type(exc).__name__}: {exc}")
+        return f"failed: {type(exc).__name__}: {exc}"
     finally:
         _remove(scratch)
 
@@ -408,12 +540,12 @@ def shadow_wait(timeout=None) -> bool:
 
 
 def _shadow_exit():
-    """At exit: let a running compare finish briefly, then drop the waiting job's scratch."""
+    """At exit: let a running job finish briefly, then drop the waiting job's scratch."""
     shadow_wait(5.0)
     with _SHADOW_LOCK:
         left, _shadow_queue[:] = list(_shadow_queue), []
     for job in left:
-        _remove(job[3])
+        _remove(job[0])
 
 
 atexit.register(_shadow_exit)

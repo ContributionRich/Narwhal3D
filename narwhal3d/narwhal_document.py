@@ -258,7 +258,7 @@ def save_model(model, target: str | os.PathLike) -> bool:
     limits = {}
     while True:
         try:
-            ok = _save_once(model, target, **limits)
+            ok = _save_once(model, target, notes=notes, **limits)
         except NarwhalDocumentError as exc:
             limits = _recover_from_refusal(model, target, exc, notes, attempts, limits)
             continue
@@ -318,11 +318,14 @@ def _recover_from_refusal(model, target, exc, notes, attempts, limits):
     return limits
 
 
-def _save_once(model, target: str | os.PathLike, *, timeout=600, memory_mib=4096) -> bool:
+def _save_once(model, target: str | os.PathLike, *, timeout=600, memory_mib=4096,
+               notes=None) -> bool:
     staged = _stage(model, target)
     try:
         _validate_and_pack(staged, timeout=timeout, memory_mib=memory_mib)
     finally:
+        if notes is not None:
+            notes.extend(staged.notes)
         staged.cleanup()
     return True
 
@@ -339,6 +342,8 @@ class StagedSave:
         self.root = Path(directory.name)
         self.target = target
         self.count = count
+        #: save notes from the background half (native writer refusals, shadow notices)
+        self.notes = []
 
     def cleanup(self):
         try:
@@ -428,9 +433,6 @@ def _stage(model, target: str | os.PathLike) -> StagedSave:
             with names_written() if callable(names_written) else contextlib.nullcontext():
                 if not model.file.Write(str(document_path), 8):
                     raise NarwhalDocumentError("the metadata document writer failed")
-                shadow = getattr(model, "_mirror_shadow", None)
-                if callable(shadow):   # S2 native shadow: before the preview rewrites the file
-                    shadow(document_path, 8)
             # Display-only preview for file managers and Recent; never fails the save.
             file_preview.attach(document_path, model)
         finally:
@@ -463,6 +465,7 @@ def _stage(model, target: str | os.PathLike) -> StagedSave:
 def _validate_and_pack(staged: StagedSave, *, timeout=600, memory_mib=4096) -> None:
     """The slow half of a save. Reads only the staged directory -- never the model -- so
     the background save runs it off the main thread (the worker wait releases the GIL)."""
+    _native_document_writer(staged)
     # Admit the staged geometry with the SAME reader checks before replacing any
     # existing project. A serialization/reader disagreement cannot destroy a good save.
     validated = _validate_in_worker(staged.root, staged.count, reuse_proofs=True,
@@ -473,6 +476,23 @@ def _validate_and_pack(staged: StagedSave, *, timeout=600, memory_mib=4096) -> N
         native_document.pack(staged.root, staged.target)
     except native_document.DocumentCoreError as exc:
         raise NarwhalDocumentError(f"native container writer failed: {exc}") from exc
+
+
+def _native_document_writer(staged: StagedSave) -> None:
+    """Plan S4/S2 on the staged document.3dm (rhino3dm's write, preview included), before
+    validation and the atomic pack. `document_writer = native`: the verified native file
+    replaces it, or the save keeps rhino3dm's file and says why (a save note, never silent).
+    Otherwise the out-of-process shadow compares a copy and never touches the save."""
+    from . import native_document_mirror as mirror
+    document = staged.root / "document.3dm"
+    if mirror.writer() == "native":
+        refusal = mirror.native_write(document)
+        if refusal is not None:
+            staged.notes.append(f"the native document writer refused this save ({refusal}); "
+                                "it was written by rhino3dm")
+    else:
+        mirror.shadow_capture(document, 8)
+    staged.notes.extend(mirror.take_notices())
 
 
 def _read_manifest(path: Path) -> dict:
@@ -499,7 +519,12 @@ def _worker_argv(executable: Path, worker: Path, root: Path) -> tuple[str, ...]:
 
 
 def _worker_command(root: Path) -> tuple[str, ...]:
-    worker = Path(__file__).resolve().with_name("document_worker.py")
+    return _runtime_command("document_worker.py", root)
+
+
+def _runtime_command(script: str, root: Path) -> tuple[str, ...]:
+    """This runtime's own Python running the sibling `script` on `root` (never PATH)."""
+    worker = Path(__file__).resolve().with_name(script)
     executable = Path(sys.executable).resolve()
     # The validator needs OCCT/openNURBS, not a Blender UI/process. Stay within
     # this runtime's bundled Python; never select an arbitrary PATH interpreter.

@@ -5,6 +5,7 @@ pub mod png;
 pub mod preview;
 pub mod proxy;
 pub mod sha256;
+pub mod shadow;
 pub mod zlib;
 
 use std::ffi::OsString;
@@ -27,7 +28,12 @@ where
     }
 
     if args.len() == 1 && args[0] == "--capabilities" {
-        return if writeln!(stdout, "display-proxy-equivalence-v1\nfile-preview-v1").is_ok() {
+        return if writeln!(
+            stdout,
+            "display-proxy-equivalence-v1\nfile-preview-v1\nmirror-shadow-v1"
+        )
+        .is_ok()
+        {
             0
         } else {
             1
@@ -49,6 +55,9 @@ where
                 }
             };
         }
+    }
+    if let Some(code) = shadow_command(&args, stdout, stderr) {
+        return code;
     }
     if let [command, input, output, size] = args.as_slice() {
         if command == "thumbnail" {
@@ -82,7 +91,7 @@ where
         _ => {
             let _ = writeln!(
                 stderr,
-                "usage: {PROGRAM_NAME} --version | pack <staging-dir> <target-file> | unpack <source-file> <output-dir> | inspect <source-file> | --capabilities | compare-display-proxies <saved.bin> <canonical.bin> | thumbnail <file> <output.png> <size> | embed-preview <document.3dm> <capture.png>"
+                "usage: {PROGRAM_NAME} --version | pack <staging-dir> <target-file> | unpack <source-file> <output-dir> | inspect <source-file> | --capabilities | compare-display-proxies <saved.bin> <canonical.bin> | thumbnail <file> <output.png> <size> | embed-preview <document.3dm> <capture.png> | shadow-diff <native.nwmrc> <rhino3dm.nwmrc> | shadow-record <dir> key=value... | shadow-summary <dir> | shadow-evaluate <dir>"
             );
             return 2;
         }
@@ -105,6 +114,91 @@ fn report_preview(result: Result<(), String>, stderr: &mut dyn Write) -> i32 {
             1
         }
     }
+}
+
+/// Native save shadow evidence (`shadow`): record diff, ledger summary, S4 flip criteria.
+fn shadow_command(
+    args: &[OsString],
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> Option<i32> {
+    let result = match args {
+        [command, native, rhino3dm] if command == "shadow-diff" => {
+            let read = |path: &OsString| {
+                std::fs::read(path).map_err(|e| format!("{}: {e}", PathBuf::from(path).display()))
+            };
+            read(native)
+                .and_then(|a| read(rhino3dm).map(|b| (a, b)))
+                .and_then(|(a, b)| shadow::diff(&a, &b))
+                .map(|diff| (diff.to_json(), 0))
+        }
+        [command, dir, rest @ ..] if command == "shadow-record" => shadow_record(dir, rest),
+        [command, dir] if command == "shadow-summary" => shadow::read_ledger(&PathBuf::from(dir))
+            .map(|(entries, malformed)| (shadow::summary(&entries, malformed), 0)),
+        [command, dir] if command == "shadow-evaluate" => shadow::read_ledger(&PathBuf::from(dir))
+            .map(|(entries, _)| {
+                let (met, criteria) = shadow::evaluate(&entries);
+                (
+                    shadow::evaluation_report(met, &criteria),
+                    if met { 0 } else { 3 },
+                )
+            }),
+        _ => return None,
+    };
+    Some(match result {
+        Ok((text, code)) => {
+            if writeln!(stdout, "{}", text.trim_end()).is_ok() {
+                code
+            } else {
+                1
+            }
+        }
+        Err(error) => {
+            let _ = writeln!(stderr, "{PROGRAM_NAME}: {error}");
+            1
+        }
+    })
+}
+
+/// `shadow-record <dir> mode=.. outcome=.. stage=.. interactive=0|1 library=.. seconds=..
+/// reason=.. [native=<stream> rhino3dm=<stream>]`: one ledger line (and a mismatch diagnostic).
+fn shadow_record(dir: &OsString, args: &[OsString]) -> Result<(String, i32), String> {
+    let mut job = shadow::Job::default();
+    let (mut native, mut rhino3dm) = (None, None);
+    for arg in args {
+        let text = arg
+            .to_str()
+            .ok_or("shadow-record arguments must be UTF-8")?;
+        let (key, value) = text
+            .split_once('=')
+            .ok_or_else(|| format!("not key=value: {text}"))?;
+        match key {
+            "mode" => job.mode = value.into(),
+            "outcome" => job.outcome = value.into(),
+            "stage" => job.stage = value.into(),
+            "interactive" => job.interactive = value == "1",
+            "library" => job.library = value.into(),
+            "seconds" => job.seconds = value.parse().ok(),
+            "reason" => job.reason = value.into(),
+            "native" => {
+                native = Some(std::fs::read(value).map_err(|e| format!("native stream: {e}"))?)
+            }
+            "rhino3dm" => {
+                rhino3dm = Some(std::fs::read(value).map_err(|e| format!("rhino3dm stream: {e}"))?)
+            }
+            _ => return Err(format!("unknown shadow-record field {key}")),
+        }
+    }
+    let streams = match (&native, &rhino3dm) {
+        (Some(a), Some(b)) => Some((a.as_slice(), b.as_slice())),
+        (None, None) => None,
+        _ => return Err("shadow-record needs both record streams or neither".into()),
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_secs();
+    shadow::record(&PathBuf::from(dir), &job, streams, now).map(|line| (line, 0))
 }
 
 pub fn process_main() -> i32 {

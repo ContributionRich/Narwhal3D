@@ -58,12 +58,23 @@ class PreferencesTests(unittest.TestCase):
             "osnap_disabled": False, "osnap_project": False,
             "ai_config": {}, "ai_include_selection": True, "ai_metadata_permission": {}, "ai_build_mode": False, "ai_compatible_short_reasoning": False, "print_settings": {},
             "usage_monitor": False,
+            "document_save_shadow": True, "document_writer": "rhino3dm",
         }
         self.assertEqual(prefs.load(), expected)
         self.assertEqual({key: prefs.get(key) for key in expected}, expected)
         self.assertFalse(self.path.parent.exists())
         prefs.update({})
         self.assertFalse(self.path.exists())
+
+    def test_document_writer_and_save_shadow_are_validated(self):
+        prefs.update({"document_writer": "native", "document_save_shadow": False})
+        prefs.reset_cache()
+        self.assertEqual((prefs.get("document_writer"), prefs.get("document_save_shadow")), ("native", False))
+        for bad in ("Native", "occt", "", None, 1):
+            with self.assertRaises(ValueError):
+                prefs.update({"document_writer": bad})
+        self.write({"document_writer": "made up", "document_save_shadow": "no"})
+        self.assertEqual((prefs.load()["document_writer"], prefs.load()["document_save_shadow"]), ("rhino3dm", True))
 
     def test_ai_build_mode_is_explicit_boolean_and_survives_on_and_off_reload(self):
         self.assertFalse(prefs.get('ai_build_mode'))
