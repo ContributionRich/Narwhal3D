@@ -89,6 +89,75 @@ int32_t nh_window_invalidate(NhSessionHandle session, NhWindowHandle window);
 int32_t nh_redraw_request(NhSessionHandle session, NhWindowHandle window);
 NhRedrawResult nh_redraw_dispatch(NhSessionHandle session, NhWindowHandle window,
                                  NhRedrawCallback callback, uintptr_t userdata);
+/* Additive ABI-1 input-event service. The host normalizes its events; the core
+ * validates them and owns focus, capture and handler-chain routing. Text is the
+ * event's UTF-8: empty or exactly one non-control scalar, KEY press/repeat only,
+ * zero padding. Code 0 means "no normalized code"; the event is still delivered and
+ * host_code is an uninterpreted diagnostic. Producers send flags == 0; delivered
+ * copies carry FOCUSED/CAPTURED. Captures for the event's window are offered it
+ * first (newest first), then other callbacks in slot order, until one returns
+ * HANDLED. An invalid callback return stops delivery: status FAILED, handled 0.
+ * Window/document invalidation and callback unregistration end captures. Close
+ * rejects dispatch/capture with NH_CLOSED. Same fence/BUSY rules as nh_dispatch. */
+#define NH_INPUT_KEY 1u
+#define NH_INPUT_BUTTON 2u
+#define NH_INPUT_MOTION 3u
+#define NH_INPUT_WHEEL 4u
+#define NH_INPUT_FOCUS 5u
+#define NH_INPUT_NONE 0u
+#define NH_INPUT_PRESS 1u
+#define NH_INPUT_RELEASE 2u
+#define NH_INPUT_REPEAT 3u
+#define NH_INPUT_DOUBLE 4u
+#define NH_MOD_SHIFT 1u
+#define NH_MOD_CTRL 2u
+#define NH_MOD_ALT 4u
+#define NH_MOD_META 8u
+#define NH_MOD_HYPER 16u
+#define NH_INPUT_FLAG_FOCUSED 1u
+#define NH_INPUT_FLAG_CAPTURED 2u
+#define NH_INPUT_PASS 0u
+#define NH_INPUT_HANDLED 1u
+#define NH_KEY_UNMAPPED 0u
+#define NH_KEY_ESCAPE 0x100u
+#define NH_KEY_ENTER 0x101u
+#define NH_KEY_TAB 0x102u
+#define NH_KEY_BACKSPACE 0x103u
+#define NH_KEY_DELETE 0x104u
+#define NH_KEY_INSERT 0x105u
+#define NH_KEY_HOME 0x106u
+#define NH_KEY_END 0x107u
+#define NH_KEY_PAGE_UP 0x108u
+#define NH_KEY_PAGE_DOWN 0x109u
+#define NH_KEY_LEFT 0x10Au
+#define NH_KEY_RIGHT 0x10Bu
+#define NH_KEY_UP 0x10Cu
+#define NH_KEY_DOWN 0x10Du
+#define NH_KEY_F1 0x110u
+#define NH_KEY_F24 0x127u
+#define NH_KEY_MODIFIER_FIRST 0x130u
+#define NH_KEY_PAD_FIRST 0x140u
+#define NH_INPUT_TEXT_BYTES 8u
+#define NH_INPUT_CAPTURE_DEPTH 8u
+typedef struct {
+    uint32_t version, size;
+    NhWindowHandle window;
+    uint32_t kind, value, code, host_code, modifiers, flags;
+    int32_t x, y;
+    uint32_t text_len;
+    uint8_t text[NH_INPUT_TEXT_BYTES];
+    uint32_t reserved;
+} NhInputEvent;
+typedef struct { int32_t status; uint32_t handled, delivered; } NhInputResult;
+typedef uint32_t (*NhInputCallback)(uintptr_t userdata, NhInputEvent event);
+NhCallbackResult nh_input_register(NhSessionHandle session, NhInputCallback callback,
+                                   uintptr_t userdata);
+int32_t nh_input_unregister(NhSessionHandle session, NhCallbackHandle callback);
+int32_t nh_input_capture(NhSessionHandle session, NhWindowHandle window,
+                         NhCallbackHandle callback);
+int32_t nh_input_release(NhSessionHandle session, NhWindowHandle window,
+                         NhCallbackHandle callback);
+NhInputResult nh_input_dispatch(NhSessionHandle session, NhInputEvent event);
 #ifdef __cplusplus
 }
 #endif

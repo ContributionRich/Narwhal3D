@@ -125,6 +125,33 @@ Normal WM iteration already polls without OS-event waiting and requests a 5ms id
 sleep; this services worker requests without a new GHOST event. Long main-thread
 operations can still delay dispatch. No interruptible wakeup/latency guarantee is claimed.
 
+## Native input pilot
+
+`wm_event_do_handlers` calls `WM_narwhal_host_core_input(C, &win, event)` after the
+window context is set. When it returns true the event is removed and freed through the
+existing pie-filter path (`BLI_remlink` + `wm_event_free_last_handled`), exactly like a
+filtered event. The hook publishes only when `NARWHAL_HOST_CORE_PILOT=1` **and**
+`NARWHAL_HOST_CORE_INPUT_PILOT=1`, on the main thread, outside lifetime guards, and only
+for the pilot's tracked window scope; with the flag unset it returns before touching any
+service state.
+
+C++ translates `wmEvent` into `NhInputEvent` using the runtime's own enum names, so a
+renumbered enum fails to compile instead of silently remapping. Focus is derived from the
+native `wmWindow::active` state (activation queues only a motion event; deactivation can
+be filtered), published as FOCUS press/release on each transition and reset when the
+window scope changes. The pilot registers a pass-through observer and a capture receiver.
+F23 press toggles capture after dispatch returns (same-session mutation inside delivery is
+BUSY); while captured, the receiver consumes F24 press only, so consumption is observable
+in a real runtime. Input markers use the prefix `NARWHAL_HOST_CORE_INPUT`, a separate
+32-marker budget, and hex-encoded text.
+
+The standalone witness (`test_support/witness.cc`, fake `WM_types.hh` with the real enum
+names and values) asserts the exact marker sequence: focus gain, motion, Unicode key with
+modifiers, uncaptured pass-through, capture, captured consumption, release, control-text
+suppression, repeat, unmapped key with raw host code, double click with all modifiers,
+wheel, malformed UTF-8 refused by the core (host keeps the event), off-thread and
+unscoped refusal, capture ending with the window scope, and focus loss.
+
 ## Actual-host qualification
 
 `host/actual_host.rs` is a Rust supervisor for two owned GUI processes. Set

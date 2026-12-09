@@ -5,6 +5,7 @@
 #include "BLI_threads.h"
 #include "DNA_windowmanager_types.h"
 #include "WM_api.hh"
+#include "WM_types.hh"
 #include <array>
 #include <cstddef>
 #include <cstdio>
@@ -30,6 +31,10 @@ static_assert(sizeof(NhTaskReceipt) == 8 && sizeof(NhPumpResult) == 8);
 static_assert(sizeof(NhDocumentHandle) == 8 && sizeof(NhWindowHandle) == 8 &&
               sizeof(NhDocumentResult) == 12 && sizeof(NhWindowResult) == 12 &&
               sizeof(NhRedrawResult) == 8);
+static_assert(sizeof(NhInputEvent) == 64 && offsetof(NhInputEvent, window) == 8 &&
+              offsetof(NhInputEvent, kind) == 16 && offsetof(NhInputEvent, x) == 40 &&
+              offsetof(NhInputEvent, text) == 52 && offsetof(NhInputEvent, reserved) == 60);
+static_assert(sizeof(NhInputResult) == 12);
 
 namespace blender {
 namespace {
@@ -177,6 +182,240 @@ bool teardown() noexcept
   }
   return status == NH_OK;
 }
+namespace input {
+// OURS: input pilot scaffolding. One pass-through observer and one capture receiver.
+// F23 press toggles capture; the receiver consumes F24 press only while CAPTURED.
+struct State {
+  NhCallbackHandle observer{};
+  NhCallbackHandle receiver{};
+  NhWindowHandle captured{};
+  NhWindowHandle scope{};
+  bool capture_requested = false;
+  bool release_requested = false;
+  bool focus_known = false;
+  char last_active = 0;
+  unsigned markers = 0;
+  bool unscoped_reported = false;
+};
+State state;
+void emit(const char *phase, int status, const NhInputEvent &e, uint32_t handled) noexcept
+{
+  // Separate bounded budget: the lifetime pilot's 16 markers are unaffected.
+  if (state.markers >= 32) {
+    return;
+  }
+  ++state.markers;
+  char text[2 * NH_INPUT_TEXT_BYTES + 1] = {};
+  for (uint32_t i = 0; i < e.text_len && i < NH_INPUT_TEXT_BYTES; ++i) {
+    std::snprintf(text + 2 * i, 3, "%02x", static_cast<unsigned>(e.text[i]));
+  }
+  std::fprintf(stderr,
+               "NARWHAL_HOST_CORE_INPUT {\"schema\":1,\"phase\":\"%s\",\"status\":%d,"
+               "\"kind\":%u,\"value\":%u,\"code\":%u,\"host_code\":%u,\"modifiers\":%u,"
+               "\"flags\":%u,\"x\":%d,\"y\":%d,\"text\":\"%s\",\"handled\":%u,"
+               "\"source\":\"%s\"}\n",
+               phase, status, e.kind, e.value, e.code, e.host_code, e.modifiers, e.flags,
+               e.x, e.y, text, handled, provenance);
+  std::fflush(stderr);
+}
+extern "C" uint32_t observe(uintptr_t userdata, NhInputEvent e) noexcept
+{
+  try {
+    if (!BLI_thread_is_main() || userdata != 1) {
+      return NH_INPUT_PASS;
+    }
+    emit("input", NH_OK, e, 0);
+    if (e.kind == NH_INPUT_KEY && e.value == NH_INPUT_PRESS && e.code == NH_KEY_F1 + 22) {
+      // Same-session mutation inside delivery is BUSY by contract: request it here,
+      // perform it after dispatch returns.
+      if (state.captured.slot == 0) { state.capture_requested = true; }
+      else { state.release_requested = true; }
+    }
+    return NH_INPUT_PASS;
+  }
+  catch (...) {
+    return NH_INPUT_PASS;
+  }
+}
+extern "C" uint32_t receive_captured(uintptr_t userdata, NhInputEvent e) noexcept
+{
+  try {
+    if (!BLI_thread_is_main() || userdata != 2) {
+      return NH_INPUT_PASS;
+    }
+    if ((e.flags & NH_INPUT_FLAG_CAPTURED) && e.kind == NH_INPUT_KEY &&
+        e.value == NH_INPUT_PRESS && e.code == NH_KEY_F24)
+    {
+      emit("input_consumed", NH_OK, e, 1);
+      return NH_INPUT_HANDLED;
+    }
+    return NH_INPUT_PASS;
+  }
+  catch (...) {
+    return NH_INPUT_PASS;
+  }
+}
+uint32_t key_code(wmEventType type) noexcept
+{
+  if (type >= EVT_AKEY && type <= EVT_ZKEY) { return 'A' + uint32_t(type - EVT_AKEY); }
+  if (type >= EVT_ZEROKEY && type <= EVT_NINEKEY) { return '0' + uint32_t(type - EVT_ZEROKEY); }
+  if (type >= EVT_F1KEY && type <= EVT_F24KEY) { return NH_KEY_F1 + uint32_t(type - EVT_F1KEY); }
+  if (type >= EVT_PAD0 && type <= EVT_PAD9) { return NH_KEY_PAD_FIRST + uint32_t(type - EVT_PAD0); }
+  switch (type) {
+    case EVT_SPACEKEY: return ' ';
+    case EVT_SEMICOLONKEY: return ';';
+    case EVT_PERIODKEY: return '.';
+    case EVT_COMMAKEY: return ',';
+    case EVT_QUOTEKEY: return '\'';
+    case EVT_ACCENTGRAVEKEY: return '`';
+    case EVT_MINUSKEY: return '-';
+    case EVT_PLUSKEY: return '+';
+    case EVT_SLASHKEY: return '/';
+    case EVT_BACKSLASHKEY: return '\\';
+    case EVT_EQUALKEY: return '=';
+    case EVT_LEFTBRACKETKEY: return '[';
+    case EVT_RIGHTBRACKETKEY: return ']';
+    case EVT_ESCKEY: return NH_KEY_ESCAPE;
+    case EVT_RETKEY: return NH_KEY_ENTER;
+    case EVT_TABKEY: return NH_KEY_TAB;
+    case EVT_BACKSPACEKEY: return NH_KEY_BACKSPACE;
+    case EVT_DELKEY: return NH_KEY_DELETE;
+    case EVT_INSERTKEY: return NH_KEY_INSERT;
+    case EVT_HOMEKEY: return NH_KEY_HOME;
+    case EVT_ENDKEY: return NH_KEY_END;
+    case EVT_PAGEUPKEY: return NH_KEY_PAGE_UP;
+    case EVT_PAGEDOWNKEY: return NH_KEY_PAGE_DOWN;
+    case EVT_LEFTARROWKEY: return NH_KEY_LEFT;
+    case EVT_RIGHTARROWKEY: return NH_KEY_RIGHT;
+    case EVT_UPARROWKEY: return NH_KEY_UP;
+    case EVT_DOWNARROWKEY: return NH_KEY_DOWN;
+    case EVT_LEFTSHIFTKEY: return NH_KEY_MODIFIER_FIRST + 0;
+    case EVT_RIGHTSHIFTKEY: return NH_KEY_MODIFIER_FIRST + 1;
+    case EVT_LEFTCTRLKEY: return NH_KEY_MODIFIER_FIRST + 2;
+    case EVT_RIGHTCTRLKEY: return NH_KEY_MODIFIER_FIRST + 3;
+    case EVT_LEFTALTKEY: return NH_KEY_MODIFIER_FIRST + 4;
+    case EVT_RIGHTALTKEY: return NH_KEY_MODIFIER_FIRST + 5;
+    case EVT_OSKEY: return NH_KEY_MODIFIER_FIRST + 6;
+    case EVT_HYPER: return NH_KEY_MODIFIER_FIRST + 7;
+    case EVT_PADPERIOD: return NH_KEY_PAD_FIRST + 10;
+    case EVT_PADSLASHKEY: return NH_KEY_PAD_FIRST + 11;
+    case EVT_PADASTERKEY: return NH_KEY_PAD_FIRST + 12;
+    case EVT_PADMINUS: return NH_KEY_PAD_FIRST + 13;
+    case EVT_PADPLUSKEY: return NH_KEY_PAD_FIRST + 14;
+    case EVT_PADENTER: return NH_KEY_PAD_FIRST + 15;
+    default: return NH_KEY_UNMAPPED; // Delivered with host_code; never guessed.
+  }
+}
+uint32_t modifiers(wmEventModifierFlag m) noexcept
+{
+  return ((m & KM_SHIFT) ? NH_MOD_SHIFT : 0u) | ((m & KM_CTRL) ? NH_MOD_CTRL : 0u) |
+         ((m & KM_ALT) ? NH_MOD_ALT : 0u) | ((m & KM_OSKEY) ? NH_MOD_META : 0u) |
+         ((m & KM_HYPER) ? NH_MOD_HYPER : 0u);
+}
+// Translate one host event. False: not an input the service publishes (timers,
+// window/drag/IME/NDOF/trackpad events), left entirely to the host.
+bool normalize(const wmEvent &event, NhWindowHandle window, NhInputEvent &out) noexcept
+{
+  out = NhInputEvent{};
+  out.version = NH_ABI_VERSION;
+  out.size = sizeof(NhInputEvent);
+  out.window = window;
+  out.host_code = uint32_t(uint16_t(event.type));
+  out.modifiers = modifiers(event.modifier);
+  out.x = event.xy[0];
+  out.y = event.xy[1];
+  const wmEventType t = event.type;
+  if (t == MOUSEMOVE || t == INBETWEEN_MOUSEMOVE) {
+    out.kind = NH_INPUT_MOTION;
+    out.value = NH_INPUT_NONE;
+    return true;
+  }
+  uint32_t button = 0;
+  switch (t) {
+    case LEFTMOUSE: button = 1; break;
+    case MIDDLEMOUSE: button = 2; break;
+    case RIGHTMOUSE: button = 3; break;
+    case BUTTON4MOUSE: button = 4; break;
+    case BUTTON5MOUSE: button = 5; break;
+    case BUTTON6MOUSE: button = 6; break;
+    case BUTTON7MOUSE: button = 7; break;
+    default: break;
+  }
+  if (button != 0) {
+    out.kind = NH_INPUT_BUTTON;
+    out.code = button;
+    out.value = event.val == KM_PRESS     ? NH_INPUT_PRESS :
+                event.val == KM_RELEASE   ? NH_INPUT_RELEASE :
+                event.val == KM_DBL_CLICK ? NH_INPUT_DOUBLE : 0u;
+    return out.value != 0;
+  }
+  uint32_t wheel = 0;
+  switch (t) {
+    case WHEELUPMOUSE: wheel = 1; break;
+    case WHEELDOWNMOUSE: wheel = 2; break;
+    case WHEELLEFTMOUSE: wheel = 3; break;
+    case WHEELRIGHTMOUSE: wheel = 4; break;
+    default: break;
+  }
+  if (wheel != 0) {
+    out.kind = NH_INPUT_WHEEL;
+    out.code = wheel;
+    out.value = NH_INPUT_PRESS;
+    return event.val == KM_PRESS;
+  }
+  const bool keyboard = (t >= EVT_ZEROKEY && t <= EVT_RIGHTBRACKETKEY) ||
+                        (t >= EVT_F1KEY && t <= EVT_F24KEY);
+  if (!keyboard) {
+    return false;
+  }
+  out.kind = NH_INPUT_KEY;
+  out.code = key_code(t);
+  if (event.val == KM_PRESS) {
+    out.value = (event.flag & WM_EVENT_IS_REPEAT) ? NH_INPUT_REPEAT : NH_INPUT_PRESS;
+  }
+  else if (event.val == KM_RELEASE) {
+    out.value = NH_INPUT_RELEASE;
+  }
+  else {
+    return false;
+  }
+  // Raw UTF-8 bytes; the core validates them (one non-control scalar) and refuses
+  // anything else rather than this shim guessing at decoding.
+  const unsigned char first = static_cast<unsigned char>(event.utf8_buf[0]);
+  if (out.value != NH_INPUT_RELEASE && first >= 0x20 && first != 0x7f) {
+    size_t len = 0;
+    while (len < sizeof(event.utf8_buf) && event.utf8_buf[len] != '\0') { ++len; }
+    std::memcpy(out.text, event.utf8_buf, len);
+    out.text_len = uint32_t(len);
+  }
+  return true;
+}
+bool enabled() noexcept
+{
+  const char *flag = std::getenv("NARWHAL_HOST_CORE_INPUT_PILOT");
+  return flag && std::strcmp(flag, "1") == 0;
+}
+NhInputResult deliver(const NhInputEvent &e) noexcept
+{
+  const NhInputResult r = nh_input_dispatch(pilot.session, e);
+  if (r.status != NH_OK) {
+    emit("input_error", r.status, e, r.handled);
+  }
+  if (state.capture_requested) {
+    state.capture_requested = false;
+    const int status = nh_input_capture(pilot.session, pilot.window, state.receiver);
+    if (status == NH_OK) { state.captured = pilot.window; }
+    emit("input_capture", status, e, 0);
+  }
+  if (state.release_requested) {
+    state.release_requested = false;
+    const int status = nh_input_release(pilot.session, pilot.window, state.receiver);
+    state.captured = {};
+    emit("input_release", status, e, 0);
+  }
+  return r;
+}
+}  // namespace input
 }
 bool WM_narwhal_host_core_invalidate_begin() noexcept
 {
@@ -357,6 +596,74 @@ void WM_narwhal_host_core_tick(bContext *C) noexcept
   }
   catch (...) {
     marker("tick_exception", NH_FAILED, 0);
+  }
+}
+bool WM_narwhal_host_core_input(bContext *C, wmWindow *win, const wmEvent *event) noexcept
+{
+  try {
+    if (!BLI_thread_is_main() || !C || !win || !event) {
+      return false;
+    }
+    // Flags unset: return before touching any service state (stock behaviour).
+    if (!input::enabled() || !pilot.active || pilot.stopped || pilot.invalidation_depth != 0) {
+      return false;
+    }
+    if (pilot.window.slot == 0 || pilot.object.slot == 0) {
+      return false;
+    }
+    // One tracked window scope (the tick's window identity token, compared only).
+    if (reinterpret_cast<uintptr_t>(win) != pilot.identities[2]) {
+      if (!input::state.unscoped_reported) {
+        input::state.unscoped_reported = true;
+        NhInputEvent none{};
+        input::emit("input_unscoped", NH_STALE, none, 0);
+      }
+      return false;
+    }
+    if (input::state.observer.slot == 0) {
+      const NhCallbackResult r = nh_input_register(pilot.session, input::observe, 1);
+      if (r.status != NH_OK) { return false; }  // Retry on a later event.
+      input::state.observer = r.handle;
+    }
+    if (input::state.receiver.slot == 0) {
+      const NhCallbackResult r = nh_input_register(pilot.session, input::receive_captured, 2);
+      if (r.status != NH_OK) { return false; }
+      input::state.receiver = r.handle;
+    }
+    if (input::state.scope.slot != pilot.window.slot ||
+        input::state.scope.generation != pilot.window.generation)
+    {
+      // New window scope: the core already ended any capture and focus of the old one.
+      input::state.scope = pilot.window;
+      input::state.captured = {};
+      input::state.focus_known = false;
+    }
+    // Focus is observed from the native window state, not from a queued event:
+    // activation queues only a motion event, deactivation may be filtered.
+    if (!input::state.focus_known || win->active != input::state.last_active) {
+      if (input::state.focus_known || win->active) {
+        NhInputEvent focus{};
+        focus.version = NH_ABI_VERSION;
+        focus.size = sizeof(NhInputEvent);
+        focus.window = pilot.window;
+        focus.kind = NH_INPUT_FOCUS;
+        focus.value = win->active ? NH_INPUT_PRESS : NH_INPUT_RELEASE;
+        focus.x = event->xy[0];
+        focus.y = event->xy[1];
+        input::deliver(focus);
+      }
+      input::state.focus_known = true;
+      input::state.last_active = win->active;
+    }
+    NhInputEvent normalized;
+    if (!input::normalize(*event, pilot.window, normalized)) {
+      return false;
+    }
+    return input::deliver(normalized).handled == 1;
+  }
+  catch (...) {
+    marker("input_exception", NH_FAILED, 0);
+    return false;
   }
 }
 bool WM_narwhal_host_core_exit() noexcept

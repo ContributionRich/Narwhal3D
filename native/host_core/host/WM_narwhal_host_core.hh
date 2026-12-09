@@ -5,7 +5,12 @@
 #endif
 namespace blender {
 struct bContext;
+struct wmWindow;
+struct wmEvent;
 void WM_narwhal_host_core_tick(bContext *C) noexcept;
+// Opt-in native input service. True only when a native receiver HANDLED the event;
+// the caller then removes and frees it instead of running host handlers.
+bool WM_narwhal_host_core_input(bContext *C, wmWindow *win, const wmEvent *event) noexcept;
 // False refuses shutdown: callers must not free host resources until drained.
 bool WM_narwhal_host_core_exit() noexcept;
 // No host pointers enter either lifetime notification. False leaves the core

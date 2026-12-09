@@ -9,6 +9,19 @@ _Static_assert(sizeof(NhTaskReceipt) == 8 && sizeof(NhPumpResult) == 8, "task re
 _Static_assert(sizeof(NhDocumentHandle) == 8 && sizeof(NhWindowHandle) == 8, "typed handle ABI");
 _Static_assert(sizeof(NhDocumentResult) == 12 && sizeof(NhWindowResult) == 12, "typed result ABI");
 _Static_assert(sizeof(NhRedrawResult) == 8, "redraw result ABI");
+_Static_assert(sizeof(NhInputEvent) == 64 && offsetof(NhInputEvent, window) == 8 &&
+               offsetof(NhInputEvent, flags) == 36 && offsetof(NhInputEvent, x) == 40 &&
+               offsetof(NhInputEvent, text) == 52 && offsetof(NhInputEvent, reserved) == 60,
+               "input event ABI");
+_Static_assert(sizeof(NhInputResult) == 12, "input result ABI");
+static unsigned inputs;
+static uint32_t input(uintptr_t data, NhInputEvent event) {
+    assert(data == 23 && event.kind == NH_INPUT_KEY && event.text_len == 3);
+    assert(event.text[0] == 0xE2 && event.text[1] == 0x82 && event.text[2] == 0xAC);
+    assert(event.flags == NH_INPUT_FLAG_CAPTURED && event.modifiers == NH_MOD_SHIFT);
+    ++inputs;
+    return NH_INPUT_HANDLED;
+}
 static unsigned calls, redraws;
 static int32_t redraw(uintptr_t data, NhWindowHandle window) {
     assert(data == 71 && window.slot != 0);
@@ -51,6 +64,26 @@ int main(void) {
     NhRedrawResult drawn = nh_redraw_dispatch(s.handle, win.handle, redraw, 71);
     assert(drawn.status == NH_OK && drawn.delivered == 1 && redraws == 1);
     assert(nh_redraw_dispatch(s.handle, win.handle, redraw, 71).delivered == 0);
+    NhCallbackResult ic = nh_input_register(s.handle, input, 23);
+    assert(ic.status == NH_OK);
+    assert(nh_input_capture(s.handle, win.handle, ic.handle) == NH_OK);
+    NhInputEvent key = {0};
+    key.version = NH_ABI_VERSION;
+    key.size = sizeof(NhInputEvent);
+    key.window = win.handle;
+    key.kind = NH_INPUT_KEY;
+    key.value = NH_INPUT_PRESS;
+    key.code = NH_KEY_UNMAPPED;
+    key.modifiers = NH_MOD_SHIFT;
+    key.text_len = 3;
+    key.text[0] = 0xE2; key.text[1] = 0x82; key.text[2] = 0xAC;
+    NhInputResult routed = nh_input_dispatch(s.handle, key);
+    assert(routed.status == NH_OK && routed.handled == 1 && routed.delivered == 1 && inputs == 1);
+    key.text_len = 4; /* an embedded NUL is a second scalar: refused, never truncated */
+    assert(nh_input_dispatch(s.handle, key).status == NH_MALFORMED && inputs == 1);
+    key.text_len = 3;
+    assert(nh_input_unregister(s.handle, ic.handle) == NH_OK);
+    assert(nh_input_dispatch(s.handle, key).delivered == 0);
     assert(nh_document_invalidate(s.handle, doc.handle) == NH_OK);
     assert(nh_redraw_request(s.handle, win.handle) == NH_STALE);
     NhCallbackResult c = nh_callback_register(s.handle, receive, 19);

@@ -288,10 +288,13 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and reviewed PR #288 (Conic Tangent/Perpendicular),
 // and reviewed PR #290 (Pipe Diameter/Radius, Cap=Round, Thick, Multiple),
 // and reviewed PR #282 (Loft Closed, Point),
-// and reviewed PR #280 (Split Isocurve and Shrink).
+// and reviewed PR #280 (Split Isocurve and Shrink),
+// and the native input-event actual-host suite (#216).
 const REVIEWED_DISPATCH_SHA: &str =
-    "7bfd24464cc5d895d972c6b5adc0171160aff1c46d5f7fd32d9c6fcc67c5490b";
-const REVIEWED_ADDITIONS: [&str; 41] = [
+    "466e9e8a8b9a0cd5382043e3ab994a7469f7ab187790d0e916c0f1dcad8230f5";
+const REVIEWED_ADDITIONS: [&str; 42] = [
+    r#"    run "Native host-core owned GUI input" "$HOST_CORE_TEST_DIR/actual-host" --exact actual_gui_input --nocapture
+"#,
     r#"run "native document mirror save shadow (stage S2)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" PYTHONNOUSERSITE=1 PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
     "$PYTHON" -B spike/test_native_document_mirror_shadow.py

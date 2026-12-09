@@ -53,6 +53,264 @@ def open_owned_window():
 bpy.app.timers.register(open_owned_window, first_interval=2.0)
 "#;
 
+// Input qualification glue: a host modal operator records what the host's own handler
+// chain receives; simulated events enter the real window queue. No native service
+// registration, dispatch or capture happens in Python.
+const INPUT_DRIVER: &str = r#"import bpy
+
+class NARWHAL_OT_input_witness(bpy.types.Operator):
+    bl_idname = 'wm.narwhal_input_witness'
+    bl_label = 'Input witness'
+    def invoke(self, context, event):
+        context.window_manager.modal_handler_add(self)
+        return {'RUNNING_MODAL'}
+    def modal(self, context, event):
+        if event.type in {'A', 'F22', 'F23', 'F24', 'LEFTMOUSE', 'WHEELUPMOUSE'} and event.value in {'PRESS', 'RELEASE'}:
+            print('NARWHAL_HOST_CORE_TEST host_saw', event.type, event.value,
+                  event.unicode.encode().hex() or '-', int(event.shift), int(event.ctrl), flush=True)
+        return {'PASS_THROUGH'}
+
+bpy.utils.register_class(NARWHAL_OT_input_witness)
+
+def finish():
+    print('NARWHAL_HOST_CORE_TEST quit', flush=True)
+    bpy.ops.wm.quit_blender()
+    return None
+
+def send():
+    win = bpy.context.window_manager.windows[0]
+    def key(name, **kw):
+        win.event_simulate(name, 'PRESS', x=60, y=70, **kw)
+        win.event_simulate(name, 'RELEASE', x=60, y=70)
+    win.event_simulate('MOUSEMOVE', 'NOTHING', x=60, y=70)
+    key('A', unicode='é')
+    key('F22', shift=True, ctrl=True)
+    win.event_simulate('LEFTMOUSE', 'PRESS', x=60, y=70)
+    win.event_simulate('LEFTMOUSE', 'RELEASE', x=60, y=70)
+    win.event_simulate('WHEELUPMOUSE', 'PRESS', x=60, y=70)
+    key('F24')
+    key('F23')
+    key('F24')
+    key('F23')
+    key('F24')
+    print('NARWHAL_HOST_CORE_TEST input_sent', flush=True)
+    bpy.app.timers.register(finish, first_interval=1.0)
+    return None
+
+def start():
+    win = bpy.context.window_manager.windows[0]
+    with bpy.context.temp_override(window=win, area=win.screen.areas[0]):
+        bpy.ops.wm.narwhal_input_witness('INVOKE_DEFAULT')
+    print('NARWHAL_HOST_CORE_TEST witness_ready', flush=True)
+    bpy.app.timers.register(send, first_interval=1.0)
+    return None
+
+bpy.app.timers.register(start, first_interval=2.0)
+"#;
+
+const INPUT_PREFIX: &str = "NARWHAL_HOST_CORE_INPUT ";
+#[derive(Debug, Clone, PartialEq)]
+struct InputMarker {
+    phase: String,
+    status: i32,
+    fields: [i64; 9], // kind value code host_code modifiers flags x y handled
+    text: String,
+    line: usize,
+}
+const INPUT_KEYS: [&str; 8] = [
+    "kind",
+    "value",
+    "code",
+    "host_code",
+    "modifiers",
+    "flags",
+    "x",
+    "y",
+];
+// Fixed canonical producer schema only; any deviation is a refusal.
+fn input_markers(log: &str) -> Result<Vec<InputMarker>, String> {
+    let mut result = Vec::new();
+    for (line, text) in log.lines().enumerate() {
+        let Some(rest) = text.strip_prefix(INPUT_PREFIX) else {
+            if text.contains(INPUT_PREFIX) {
+                return Err(format!("embedded/truncated input marker at line {line}"));
+            }
+            continue;
+        };
+        let rest = rest
+            .strip_prefix("{\"schema\":1,\"phase\":\"")
+            .ok_or("invalid input marker schema")?;
+        let rest = rest
+            .strip_suffix(",\"source\":\"NARWHAL_HOST_CORE_PILOT_V1\"}")
+            .ok_or("invalid input marker source")?;
+        let (phase, rest) = rest.split_once("\",\"status\":").ok_or("invalid phase")?;
+        let (status, mut rest) = rest.split_once(',').ok_or("invalid status")?;
+        let mut fields = [0i64; 9];
+        for (i, key) in INPUT_KEYS.iter().enumerate() {
+            let prefix = format!("\"{key}\":");
+            let tail = rest
+                .strip_prefix(prefix.as_str())
+                .ok_or("input field order")?;
+            let (value, tail) = tail.split_once(',').ok_or("input field")?;
+            fields[i] = value.parse().map_err(|_| "invalid numeric input field")?;
+            rest = tail;
+        }
+        let tail = rest.strip_prefix("\"text\":\"").ok_or("input text")?;
+        let (text_hex, tail) = tail.split_once("\",\"handled\":").ok_or("input handled")?;
+        if text_hex.len() > 16 || !text_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("invalid input text".into());
+        }
+        fields[8] = tail.parse().map_err(|_| "invalid handled")?;
+        result.push(InputMarker {
+            phase: phase.into(),
+            status: status.parse().map_err(|_| "invalid numeric status")?,
+            fields,
+            text: text_hex.into(),
+            line,
+        });
+        if result.len() > 32 {
+            return Err("input pilot emitted more than 32 markers".into());
+        }
+    }
+    Ok(result)
+}
+
+fn test_lines(log: &str, phase: &str) -> Vec<usize> {
+    let expected = format!("NARWHAL_HOST_CORE_TEST {phase}");
+    log.lines()
+        .enumerate()
+        .filter_map(|(i, l)| (l == expected).then_some(i))
+        .collect()
+}
+
+fn validate_input(log: &str, enabled: bool) -> Result<(), String> {
+    let [ready, sent, quit] = ["witness_ready", "input_sent", "quit"].map(|p| test_lines(log, p));
+    if ready.len() != 1
+        || sent.len() != 1
+        || quit.len() != 1
+        || !(ready[0] < sent[0] && sent[0] < quit[0])
+    {
+        return Err("owned input driver phases missing or out of order".into());
+    }
+    let f24_seen = test_lines(log, "host_saw F24 PRESS - 0 0");
+    // Pass-through events reach the host's own modal handler unchanged.
+    let required_host = [
+        "host_saw A PRESS c3a9 0 0",
+        "host_saw F22 PRESS - 1 1",
+        "host_saw LEFTMOUSE PRESS - 0 0",
+        "host_saw LEFTMOUSE RELEASE - 0 0",
+    ];
+    for phase in required_host {
+        if test_lines(log, phase).len() != 1 {
+            return Err(format!(
+                "host handler did not receive exactly one `{phase}`"
+            ));
+        }
+    }
+    let trace = input_markers(log)?;
+    if !enabled {
+        if !trace.is_empty() || f24_seen.len() != 3 {
+            return Err("default-off run published input or consumed an event".into());
+        }
+        return Ok(());
+    }
+    if trace.iter().any(|m| m.status != 0) {
+        return Err(format!("nonzero input status: {trace:?}"));
+    }
+    let find = |phase: &str, f: &dyn Fn(&[i64; 9], &str) -> bool| {
+        trace
+            .iter()
+            .filter(|m| m.phase == phase && f(&m.fields, &m.text))
+            .collect::<Vec<_>>()
+    };
+    let checks: [(&str, Vec<&InputMarker>); 7] = [
+        (
+            "cursor motion",
+            find("input", &|f, _| f[0] == 3 && f[6] == 60 && f[7] == 70),
+        ),
+        (
+            "Unicode key",
+            find("input", &|f, t| {
+                f[0] == 1 && f[1] == 1 && f[2] == 65 && t == "c3a9"
+            }),
+        ),
+        (
+            "modifier key",
+            find("input", &|f, _| {
+                f[0] == 1 && f[1] == 1 && f[2] == 0x125 && f[4] == 3
+            }),
+        ),
+        (
+            "button press",
+            find("input", &|f, _| f[0] == 2 && f[1] == 1 && f[2] == 1),
+        ),
+        (
+            "button release",
+            find("input", &|f, _| f[0] == 2 && f[1] == 2 && f[2] == 1),
+        ),
+        ("wheel", find("input", &|f, _| f[0] == 4 && f[2] == 1)),
+        (
+            "key release",
+            find("input", &|f, _| f[0] == 1 && f[1] == 2 && f[2] == 65),
+        ),
+    ];
+    for (what, found) in checks {
+        // The runtime adds its own motion events (activation, button handling), so
+        // motion at the simulated cursor must exist; every other kind is exact.
+        let admitted = if what == "cursor motion" {
+            !found.is_empty()
+        } else {
+            found.len() == 1
+        };
+        if !admitted {
+            return Err(format!("expected exactly one {what} marker: {trace:?}"));
+        }
+    }
+    let captures = find("input_capture", &|_, _| true);
+    let releases = find("input_release", &|_, _| true);
+    let consumed = find("input_consumed", &|f, _| {
+        f[2] == 0x127 && f[5] & 2 == 2 && f[8] == 1
+    });
+    if captures.len() != 1 || releases.len() != 1 || consumed.len() != 1 {
+        return Err(format!(
+            "expected one capture, one consumption, one release: {trace:?}"
+        ));
+    }
+    let (c, x, r) = (captures[0].line, consumed[0].line, releases[0].line);
+    if !(ready[0] < c && c < x && x < r && r < quit[0]) {
+        return Err("capture/consume/release out of order".into());
+    }
+    // The consumed press never reached the host handler; the others did.
+    if f24_seen.len() != 2 || f24_seen.iter().any(|&l| c < l && l < r) {
+        return Err(format!(
+            "host saw the consumed event or lost a passed one: {f24_seen:?}"
+        ));
+    }
+    if test_lines(log, "host_saw F24 RELEASE - 0 0").len() != 3 {
+        return Err("captured receiver consumed more than the press".into());
+    }
+    // Focus is reported from the native window state; if present it must be consistent.
+    let focus: Vec<_> = find("input", &|f, _| f[0] == 5);
+    for m in &focus {
+        let gained = m.fields[1] == 1;
+        if gained != (m.fields[5] & 1 == 1) {
+            return Err(format!(
+                "focus marker inconsistent with FOCUSED flag: {m:?}"
+            ));
+        }
+    }
+    let markers = markers(log)?;
+    if markers.first().map(|m| m.phase) != Some("init")
+        || markers.last().map(|m| m.phase) != Some("teardown")
+        || markers.iter().any(|m| m.status != 0)
+    {
+        return Err(format!(
+            "host-core lifetime pilot did not init/teardown cleanly: {markers:?}"
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, PartialEq)]
 struct Marker<'a> {
     phase: &'a str,
@@ -297,6 +555,18 @@ fn run_gui(
     work: &Path,
     enabled: bool,
 ) -> Result<String, String> {
+    run_owned(binary, resources, scripts, work, enabled, TERMINATE, false)
+}
+
+fn run_owned(
+    binary: &Path,
+    resources: &Path,
+    scripts: &Path,
+    work: &Path,
+    enabled: bool,
+    driver: &str,
+    input: bool,
+) -> Result<String, String> {
     fs::create_dir(work).map_err(|e| e.to_string())?;
     for name in ["config", "scripts", "datafiles"] {
         fs::create_dir(work.join(name)).map_err(|e| e.to_string())?;
@@ -304,6 +574,10 @@ fn run_gui(
     let log_path = work.join("gui.log");
     let output = fs::File::create(&log_path).map_err(|e| e.to_string())?;
     let mut command = Command::new(binary);
+    if input {
+        // Real event path, deterministic input: the runtime ignores device events.
+        command.arg("--enable-event-simulate");
+    }
     command
         .args([
             "--factory-startup",
@@ -311,7 +585,7 @@ fn run_gui(
             "--python-exit-code",
             "1",
             "--python-expr",
-            TERMINATE,
+            driver,
         ])
         .env("BLENDER_SYSTEM_RESOURCES", resources)
         .env("BLENDER_SYSTEM_SCRIPTS", scripts)
@@ -320,17 +594,22 @@ fn run_gui(
         .env("BLENDER_USER_DATAFILES", work.join("datafiles"))
         .env_remove("NARWHAL_HOST_CORE_PILOT")
         .env_remove("NARWHAL_HOST_CORE_REDRAW_PILOT")
+        .env_remove("NARWHAL_HOST_CORE_INPUT_PILOT")
         .current_dir(work)
         .stdin(Stdio::null())
         .stdout(output.try_clone().map_err(|e| e.to_string())?)
         .stderr(output);
-    if enabled {
+    if enabled && input {
+        command
+            .env("NARWHAL_HOST_CORE_PILOT", "1")
+            .env("NARWHAL_HOST_CORE_INPUT_PILOT", "1");
+    } else if enabled {
         command
             .env("NARWHAL_HOST_CORE_PILOT", "1")
             .env("NARWHAL_HOST_CORE_REDRAW_PILOT", "1");
     }
     eprintln!(
-        "owned host-core GUI: enabled={enabled}, log={}",
+        "owned host-core GUI: enabled={enabled}, input={input}, log={}",
         log_path.display()
     );
     let mut child = OwnedChild(
@@ -413,6 +692,185 @@ fn actual_gui() -> Result<(), String> {
         root.display()
     );
     Ok(())
+}
+
+#[test]
+fn actual_gui_input() -> Result<(), String> {
+    let binary = env::var_os("NARWHAL_HOST_CORE_BLENDER")
+        .map(PathBuf::from)
+        .ok_or(
+            "NARWHAL_HOST_CORE_BLENDER must specify the actual built GUI executable (not a skip)",
+        )?
+        .canonicalize()
+        .map_err(|e| format!("actual Blender runtime unavailable: {e}"))?;
+    let resources = env::var_os("NARWHAL_HOST_CORE_RESOURCES")
+        .map(PathBuf::from)
+        .ok_or("NARWHAL_HOST_CORE_RESOURCES must specify the candidate's compatible resource root")?
+        .canonicalize()
+        .map_err(|e| format!("candidate Blender resources unavailable: {e}"))?;
+    let scripts = env::var_os("NARWHAL_HOST_CORE_SCRIPTS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| resources.join("scripts"))
+        .canonicalize()
+        .map_err(|e| format!("candidate Blender scripts unavailable: {e}"))?;
+    let _gui_lock = gui_lock()?;
+    let base = env::var_os("NARWHAL_HOST_CORE_ARTIFACTS")
+        .map(PathBuf::from)
+        .unwrap_or_else(env::temp_dir);
+    fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+    let root = base.join(format!(
+        "host-core-input-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos()
+    ));
+    fs::create_dir(&root).map_err(|e| e.to_string())?;
+    let run = |name: &str, enabled: bool| {
+        run_owned(
+            &binary,
+            &resources,
+            &scripts,
+            &root.join(name),
+            enabled,
+            INPUT_DRIVER,
+            true,
+        )
+    };
+    let disabled = run("disabled", false)?;
+    validate_input(&disabled, false).map_err(|e| format!("{e}; logs={}", root.display()))?;
+    assert!(
+        validate_input(&disabled, true).is_err(),
+        "default-off input trace admitted"
+    );
+    let enabled = run("enabled", true)?;
+    validate_input(&enabled, true).map_err(|e| format!("{e}; logs={}", root.display()))?;
+    let focus = input_markers(&enabled)?
+        .iter()
+        .filter(|m| m.fields[0] == 5)
+        .count();
+    eprintln!(
+        "host-core actual GUI input PASS: normalized motion/key/Unicode/modifiers/button/wheel, native capture consumed exactly the captured press before the host handler, default-off unchanged; focus markers observed={focus}; logs={}; IME/multi-window/Windows/macOS NOT QUALIFIED",
+        root.display()
+    );
+    Ok(())
+}
+
+#[test]
+fn input_trace_admission_rejects_faults() {
+    let marker = |phase: &str, f: [i64; 9], text: &str| {
+        format!(
+            "{INPUT_PREFIX}{{\"schema\":1,\"phase\":\"{phase}\",\"status\":0,\"kind\":{},\"value\":{},\"code\":{},\"host_code\":{},\"modifiers\":{},\"flags\":{},\"x\":{},\"y\":{},\"text\":\"{text}\",\"handled\":{},\"source\":\"NARWHAL_HOST_CORE_PILOT_V1\"}}\n",
+            f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8]
+        )
+    };
+    let life = |phase: &str| {
+        format!(
+            "{PREFIX}{{\"schema\":1,\"phase\":\"{phase}\",\"status\":0,\"value\":0,\"source\":\"NARWHAL_HOST_CORE_PILOT_V1\"}}\n"
+        )
+    };
+    let t = |p: &str| format!("NARWHAL_HOST_CORE_TEST {p}\n");
+    let host = |p: &str| t(&format!("host_saw {p}"));
+    let input = |f: [i64; 9], text: &str| marker("input", f, text);
+    let good = [
+        life("init"),
+        t("witness_ready"),
+        input([5, 1, 0, 0, 0, 1, 60, 70, 0], ""),
+        input([3, 0, 0, 4, 0, 1, 60, 70, 0], ""),
+        input([1, 1, 65, 97, 0, 1, 60, 70, 0], "c3a9"),
+        host("A PRESS c3a9 0 0"),
+        input([1, 2, 65, 97, 0, 1, 60, 70, 0], ""),
+        input([1, 1, 0x125, 321, 3, 1, 60, 70, 0], ""),
+        host("F22 PRESS - 1 1"),
+        input([2, 1, 1, 1, 0, 1, 60, 70, 0], ""),
+        host("LEFTMOUSE PRESS - 0 0"),
+        input([2, 2, 1, 1, 0, 1, 60, 70, 0], ""),
+        host("LEFTMOUSE RELEASE - 0 0"),
+        input([4, 1, 1, 10, 0, 1, 60, 70, 0], ""),
+        host("F24 PRESS - 0 0"),
+        host("F24 RELEASE - 0 0"),
+        marker("input_capture", [1, 1, 0x126, 322, 0, 0, 60, 70, 0], ""),
+        marker("input_consumed", [1, 1, 0x127, 323, 0, 3, 60, 70, 1], ""),
+        host("F24 RELEASE - 0 0"),
+        marker("input_release", [1, 1, 0x126, 322, 0, 0, 60, 70, 0], ""),
+        host("F24 PRESS - 0 0"),
+        host("F24 RELEASE - 0 0"),
+        t("input_sent"),
+        t("quit"),
+        life("teardown"),
+    ]
+    .concat();
+    validate_input(&good, true).unwrap();
+    assert!(validate_input(&good, false).is_err());
+    let leaked = good.replacen(
+        &marker("input_release", [1, 1, 0x126, 322, 0, 0, 60, 70, 0], ""),
+        &format!(
+            "{}{}",
+            host("F24 PRESS - 0 0"),
+            marker("input_release", [1, 1, 0x126, 322, 0, 0, 60, 70, 0], "")
+        ),
+        1,
+    );
+    assert!(
+        validate_input(&leaked, true)
+            .unwrap_err()
+            .contains("consumed event")
+    );
+    for (from, to) in [
+        ("\"text\":\"c3a9\"", "\"text\":\"\""),
+        ("\"modifiers\":3", "\"modifiers\":1"),
+        (
+            "\"phase\":\"input_capture\",\"status\":0",
+            "\"phase\":\"input_capture\",\"status\":5",
+        ),
+        ("\"flags\":3", "\"flags\":1"),
+        (
+            "\"schema\":1,\"phase\":\"input\"",
+            "\"schema\":2,\"phase\":\"input\"",
+        ),
+        ("\"kind\":4", "\"kind\":3"),
+        (
+            "\"x\":60,\"y\":70,\"text\":\"\",\"handled\":0,\"source\":\"NARWHAL_HOST_CORE_PILOT_V1\"}\nNARWHAL_HOST_CORE_INPUT {\"schema\":1,\"phase\":\"input\",\"status\":0,\"kind\":1",
+            "\"x\":61,\"y\":70,\"text\":\"\",\"handled\":0,\"source\":\"NARWHAL_HOST_CORE_PILOT_V1\"}\nNARWHAL_HOST_CORE_INPUT {\"schema\":1,\"phase\":\"input\",\"status\":0,\"kind\":1",
+        ),
+    ] {
+        let faulty = good.replacen(from, to, 1);
+        assert_ne!(faulty, good, "{from}");
+        assert!(validate_input(&faulty, true).is_err(), "{from} accepted");
+    }
+    let inconsistent_focus = good.replacen(
+        &input([5, 1, 0, 0, 0, 1, 60, 70, 0], ""),
+        &input([5, 1, 0, 0, 0, 0, 60, 70, 0], ""),
+        1,
+    );
+    assert!(validate_input(&inconsistent_focus, true).is_err());
+    for phase in ["witness_ready", "input_sent", "quit"] {
+        assert!(validate_input(&good.replace(&t(phase), ""), true).is_err());
+    }
+    let disabled: String = good
+        .lines()
+        .filter(|l| !l.starts_with(INPUT_PREFIX) && !l.starts_with(PREFIX))
+        .map(|l| format!("{l}\n"))
+        .collect::<String>()
+        .replacen(
+            &host("F24 RELEASE - 0 0"),
+            &format!("{}{}", host("F24 PRESS - 0 0"), host("F24 RELEASE - 0 0")),
+            2,
+        );
+    let disabled = disabled.replacen(
+        &format!("{}{}", host("F24 PRESS - 0 0"), host("F24 RELEASE - 0 0")),
+        &host("F24 RELEASE - 0 0"),
+        1,
+    );
+    assert!(validate_input(&disabled, false).is_ok(), "{disabled}");
+    assert!(
+        validate_input(
+            &format!("{disabled}{}", input([3, 0, 0, 4, 0, 0, 1, 1, 0], "")),
+            false
+        )
+        .is_err()
+    );
 }
 
 #[test]

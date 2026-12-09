@@ -150,6 +150,38 @@ breaking document cascade, failed redraw retry, notifier invocation and stopped
 drain retry went RED; restored tests passed. Exit-hook/declaration consistency
 mutations also went RED. Installed applications/releases remain unchanged.
 
+## Native input-event service (#216, first slice)
+
+`src/input.rs` adds an additive ABI-1 input service on the same session/window registry.
+The host normalizes its own events into `NhInputEvent` (C++ owns host enums and
+pointers); the core validates them and owns focus, capture and routing policy. Design and
+the full site map: `docs/NATIVE_INPUT_EVENTS.md`.
+
+- Kinds: KEY, BUTTON, MOTION, WHEEL, FOCUS, with a fixed value matrix per kind. Key codes
+  are normalized (`'A'..'Z'`, digits, ASCII punctuation, named keys, F1–F24, modifier
+  keys, numpad); code 0 means "no normalized code" and is still delivered with the raw
+  `host_code` as an uninterpreted diagnostic, never guessed.
+- Modifiers: SHIFT/CTRL/ALT/META (the `host_sdk` bits) plus HYPER; unknown bits are
+  MALFORMED. Cursor is window pixels (`i32`).
+- Text: the event's UTF-8 bytes. Empty or exactly one non-control Unicode scalar, KEY
+  press/repeat only, zero padding. Malformed UTF-8, encoded surrogates, embedded NUL and
+  multiple scalars are MALFORMED, never truncated.
+- Routing: captures for the event's window first (newest first, flagged CAPTURED), then
+  other input callbacks in slot order, until one returns HANDLED. An invalid callback
+  answer stops delivery and reports FAILED with `handled == 0`: never consumption.
+- Capture is a bounded per-window stack (8), the native analogue of host modal handlers.
+  Window/document invalidation, callback unregistration and session destruction end it;
+  generations never revive, so a capture cannot leak onto a reused slot.
+- Focus: one focused window per session from FOCUS events; delivered copies carry
+  FOCUSED. Focus loss does not end capture; the capturer receives the loss event.
+- Same in-flight fence as `nh_dispatch`: same-session dispatch/capture/release/
+  unregister/destroy/invalidate return BUSY inside delivery; other sessions route.
+  Queue close rejects input dispatch and capture with CLOSED.
+
+Not provided: IME composition, tablet/NDOF/trackpad gestures, multi-window publication
+by the pilot, and Windows/macOS hosts. No Python timer, modal operator or class
+registration has been moved onto this service yet; see the design note.
+
 ## Validation (run from this directory)
 
 ```sh
