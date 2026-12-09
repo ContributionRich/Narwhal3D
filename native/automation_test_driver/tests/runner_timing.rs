@@ -278,10 +278,11 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the source-tools Python retirement ledger check,
 // and reviewed PR #294 (Cylinder/Cone/Sphere construction modes),
 // and reviewed PR #295 (Shell EditThickness, OffsetSrf ThroughPoint),
-// and reviewed PR #296 (Move Normal and Rotate3D SurfaceNormal).
+// and reviewed PR #296 (Move Normal and Rotate3D SurfaceNormal),
+// and reviewed PR #291 (Ghosted display mode; X-Ray refused by name).
 const REVIEWED_DISPATCH_SHA: &str =
-    "cfd996dfe3ee22f65a5e91b05d4c2ec51d8b9a67406aa0a965cdf5ccff81ef07";
-const REVIEWED_ADDITIONS: [&str; 30] = [
+    "6f924952a6d69f2fa4473080983ce82a61982432ee916c8bc636a903f61fd835";
+const REVIEWED_ADDITIONS: [&str; 32] = [
     r#"run "native document mirror save shadow (stage S2)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" PYTHONNOUSERSITE=1 PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
     "$PYTHON" -B spike/test_native_document_mirror_shadow.py
@@ -387,6 +388,10 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_offset_shell.py
 "#,
     r#"    spike/test_transform_normal_options.py
+"#,
+    r#"    spike/test_display_modes_ghosted_xray.py
+"#,
+    r#"    spike/test_display_modes_blender.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored

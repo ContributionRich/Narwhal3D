@@ -41,6 +41,8 @@ def fake_area():
     sh.studio_light = "studio.sl"
     sh.show_shadows = False
     sh.color_type = "TEXTURE"
+    sh.show_xray = False
+    sh.xray_alpha = 1.0
     sh.single_color = (0.8, 0.8, 0.8)
     sh.shadow_intensity = 0.0
     sh.background_type = "VIEWPORT"
@@ -171,7 +173,17 @@ check(one in obs and two in obs,
 space.shading.color_type = "SINGLE"
 check(one in ui.rendered_picture_objects(space) and two in ui.rendered_picture_objects(space),
       "Rendered includes the same unlit Picture overlay")
+ui.pane_label = lambda _area: "Perspective"
+try:
+    ok_ghosted, _msg = ui.set_display_mode(area, "Ghosted")
+finally:
+    ui.pane_label = real_label
+check(ok_ghosted and ui.display_mode_of_space(space) == "Ghosted"
+      and one in ui.rendered_picture_objects(space)
+      and two in ui.rendered_picture_objects(space),
+      "Ghosted keeps Pictures in the unlit IMAGE overlay")
 space.shading.type = "WIREFRAME"
+space.shading.show_xray = False
 check(one not in ui.rendered_picture_objects(space) and two not in ui.rendered_picture_objects(space),
       "Wireframe does not paint image fills")
 

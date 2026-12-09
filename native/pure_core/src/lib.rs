@@ -32,6 +32,7 @@ pub mod coords_message;
 pub mod coords_owned;
 pub mod curvex;
 pub mod display;
+pub mod display_modes;
 pub mod dxf;
 pub mod dxf_approx;
 pub mod earclip;

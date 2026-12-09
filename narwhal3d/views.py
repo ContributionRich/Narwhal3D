@@ -12,15 +12,23 @@ from __future__ import annotations
 
 try:
     from . import design
-except ImportError:  # loaded by file path (pure tests): design.py is its sibling
+    from . import native_display_modes
+except ImportError:  # loaded by file path (pure tests): sibling modules
     import importlib.util as _ilu
     import os as _os
     import sys as _sys
+    _here = _os.path.dirname(_os.path.abspath(__file__))
     _design_spec = _ilu.spec_from_file_location(
-        "narwhal_design", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "design.py"))
+        "narwhal_design", _os.path.join(_here, "design.py"))
     design = _ilu.module_from_spec(_design_spec)
     _sys.modules.setdefault("narwhal_design", design)
     _design_spec.loader.exec_module(design)
+    _ndm_spec = _ilu.spec_from_file_location(
+        "narwhal_native_display_modes",
+        _os.path.join(_here, "native_display_modes.py"))
+    native_display_modes = _ilu.module_from_spec(_ndm_spec)
+    _sys.modules.setdefault("narwhal_native_display_modes", native_display_modes)
+    _ndm_spec.loader.exec_module(native_display_modes)
 
 # View quaternions used for `region_3d.view_rotation`.
 VIEW_TOP = (1.0, 0.0, 0.0, 0.0)
@@ -864,24 +872,29 @@ def hit_osnap_panel_row(x, y, boxes):
 # shaded mode", "Rendered Shades the viewport with a simulation of the rendered view",
 # "Ghosted ... translucent", "X-Ray"; SetDisplayMode shortcuts "Ctrl (CMD) + Alt + G
 # Ghosted, R Rendered, S Shaded, W Wireframe, X XRay"; options "Viewport Active / All".
-# Ghosted and X-Ray are listed so the menu reads like the reference CAD application's, and say they are not
-# built. The other built-ins (Technical, Artistic, Pen, ...) are not listed at all.
+# Wireframe, Shaded, Rendered, and Ghosted (`OURS (#65)` SOLID_GHOSTED) are implemented
+# in Rust (`native/pure_core/src/display_modes.rs`). X-Ray and other built-in reference
+# modes (Technical, Artistic, Pen, Arctic, Raytraced, Monochrome) are recognized and
+# refused by name as "not implemented yet".
 
 #: (name, Ctrl+Alt shortcut letter, implemented, Blender shading type)
-DISPLAY_MODES = (
-    ("Wireframe", "W", True, "WIREFRAME"),
-    ("Shaded", "S", True, "SOLID"),
-    # OURS, MEASURED: Blender's MATERIAL preview put a dark studio backdrop behind
-    # every viewport and drew an unmaterialled cylinder near-black -- not the reference CAD application's
-    # Rendered, which keeps the viewport background. "SOLID_LIT" is Solid shading with
-    # studio light, shadows, specular and cavity: lit and shadowed, background intact.
-    ("Rendered", "R", True, "SOLID_LIT"),
-    ("Ghosted", "G", False, None),
-    ("X-Ray", "X", False, None),
+#: Derived directly from Rust `native_display_modes.catalog()` so menus and
+#: commands cannot drift from the native policy table.
+DISPLAY_MODES = tuple(
+    (policy.name, policy.shortcut, policy.implemented, policy.shading)
+    for policy in native_display_modes.catalog()
 )
 #: the caption-menu placeholder the reference CAD application fills with its display-mode list (MEASURED in the
 #: resource tree: the row's label is literally this string)
 DISPLAY_MODE_PLACEHOLDER = "display_modes_don't_localize"
+
+
+def display_mode_policy(text):
+    """``(DisplayModePolicy, None)`` for typed text, or ``(None, error)``.
+
+    Backed by Rust ``native/pure_core/src/display_modes.rs`` with no Python fallback.
+    """
+    return native_display_modes.lookup(text)
 
 
 def display_mode(text):
@@ -889,25 +902,17 @@ def display_mode(text):
 
     Case-insensitive; the reference CAD application's `_`/`-` prefixes and a hyphen-less "XRay" accepted; a
     unique prefix is enough (`sh` -> Shaded)."""
-    t = (text or "").strip().lstrip("_-").replace("-", "").lower()
-    if not t:
-        return None, "no display mode given"
-    exact = [m for m in DISPLAY_MODES if m[0].replace("-", "").lower() == t]
-    hits = exact or [m for m in DISPLAY_MODES
-                     if m[0].replace("-", "").lower().startswith(t)]
-    if len(hits) == 1:
-        name, _k, impl, shading = hits[0]
-        return (name, impl, shading), None
-    if not hits:
-        return None, f"unknown display mode {text!r}"
-    return None, f"{text!r} is ambiguous: " + ", ".join(m[0] for m in hits)
+    policy, err = native_display_modes.lookup(text)
+    if policy is None:
+        return None, err
+    return (policy.name, policy.implemented, policy.shading), None
 
 
-def display_mode_for_shading(shading_type, lit=False):
-    """The mode a viewport is in, read back from its Blender shading (and whether its
-    Solid shading has the Rendered extras -- shadows -- switched on)."""
-    if shading_type == "WIREFRAME":
-        return "Wireframe"
-    if shading_type in ("MATERIAL", "RENDERED") or lit:
-        return "Rendered"
-    return "Shaded"
+def display_mode_for_shading(shading_type, lit=False, show_xray=False, xray_alpha=1.0):
+    """The mode a viewport is in, read back from its Blender shading state via Rust."""
+    return native_display_modes.from_shading(
+        shading_type,
+        lit=bool(lit),
+        show_xray=bool(show_xray),
+        xray_alpha=float(xray_alpha),
+    )
