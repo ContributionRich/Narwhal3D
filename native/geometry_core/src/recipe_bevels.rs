@@ -221,6 +221,9 @@ pub struct Signature {
     pub centroid: [f64; 3],
     pub bounds: [[f64; 3]; 2],
     pub adjacency: Value,
+    /// The measure and centroid builds before #404 gave a face on a knotted extrusion (they
+    /// integrated it across the basis knots), so a target persisted then still resolves.
+    pub legacy: Option<(f64, [f64; 3])>,
 }
 
 fn hex_f64(token: &str) -> Option<f64> {
@@ -252,9 +255,11 @@ pub fn parse_signatures(text: &str, component: u32) -> Option<Vec<Signature>> {
             .split(' ')
             .map(hex_f64)
             .collect::<Option<_>>()?;
-        if numbers.len() != 10 {
-            return None;
-        }
+        let legacy = match numbers.len() {
+            10 => None,
+            14 if component == FACE => Some((numbers[10], [numbers[11], numbers[12], numbers[13]])),
+            _ => return None,
+        };
         let adjacency = match component {
             FACE => {
                 let types = names(fields.get(2)?);
@@ -292,6 +297,7 @@ pub fn parse_signatures(text: &str, component: u32) -> Option<Vec<Signature>> {
                 [numbers[7], numbers[8], numbers[9]],
             ],
             adjacency,
+            legacy,
         });
     }
     Some(out)
@@ -439,11 +445,12 @@ pub fn signature_matches(
         return Ok(false);
     }
     let mass_tolerance = 2.5e-7 * tolerances.compare.max(measure.abs());
-    if (candidate.measure - measure).abs() > mass_tolerance {
-        return Ok(false);
-    }
     let compare = tolerances.compare;
-    if (0..3).any(|i| (candidate.centroid[i] - centroid[i]).abs() > compare) {
+    let same = |(mass, centre): (f64, [f64; 3])| {
+        (mass - measure).abs() <= mass_tolerance
+            && (0..3).all(|i| (centre[i] - centroid[i]).abs() <= compare)
+    };
+    if !same((candidate.measure, candidate.centroid)) && !candidate.legacy.is_some_and(same) {
         return Ok(false);
     }
     Ok((0..2).all(|side| {
@@ -1286,6 +1293,7 @@ mod tests {
             centroid: [1.0, 2.0, 3.0],
             bounds: [[0.0, 0.0, 0.0], [2.0, 4.0, 6.0]],
             adjacency: json!({"face_types": ["PLANE", "PLANE"], "endpoint_valences": [3, 3]}),
+            legacy: None,
         }
     }
 
@@ -1325,6 +1333,30 @@ mod tests {
         let mut text = target(10.0);
         text["measure"] = json!("10");
         assert!(signature_matches(&sig("LINE", 10.0), &text, &t).is_err());
+    }
+
+    #[test]
+    fn a_target_persisted_before_404_still_matches_its_legacy_measure() {
+        // A knotted extrusion face now measures 69 where builds before #404 recorded 69.795
+        // with another centroid; either recognises the part, a third value does not.
+        let t = tol();
+        let mut part = sig("LINE", 69.0);
+        part.centroid = [5.0, 2.0, 3.0];
+        part.legacy = Some((69.795, [1.0, 2.0, 3.0]));
+        assert!(signature_matches(&part, &target(69.795), &t).unwrap());
+        let mut exact = target(69.0);
+        exact["centroid"] = json!([5, 2, 3]);
+        assert!(signature_matches(&part, &exact, &t).unwrap());
+        // Measure and centroid must come from the SAME integration.
+        assert!(!signature_matches(&part, &target(69.0), &t).unwrap());
+        assert!(!signature_matches(&part, &target(69.5), &t).unwrap());
+        let line = "EXTRUSION\t0 0 0 0 0 0 0 0 0 0 0 0 0 0\tLINE\t0\n";
+        let faces = parse_signatures(line, FACE).unwrap();
+        assert_eq!(faces[0].legacy, Some((0.0, [0.0; 3])));
+        assert!(parse_signatures(line, EDGE).is_none());
+        assert!(parse_signatures(&line.replacen(" 0", "", 1), FACE).is_none());
+        let plain = "PLANE\t0 0 0 0 0 0 0 0 0 0\tLINE\t0\n";
+        assert_eq!(parse_signatures(plain, FACE).unwrap()[0].legacy, None);
     }
 
     #[test]

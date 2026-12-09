@@ -281,7 +281,7 @@ extern "C" std::int32_t narwhal_occt_adapter_join_stats(const std::uint8_t* inpu
     stats[0]=stats[1]=stats[2]=0.;
     for (TopoDS_Iterator it(shape);it.More();it.Next()) ++stats[0];
     for (TopExp_Explorer ex(shape,TopAbs_SOLID);ex.More();ex.Next()) ++stats[1];
-    GProp_GProps props; BRepGProp::SurfaceProperties(shape,props); stats[2]=props.Mass();
+    GProp_GProps props; span_safe_surface(shape,props); stats[2]=props.Mass();
     return 0;
   } catch (...) { return kUnexpectedFailure; }
 }

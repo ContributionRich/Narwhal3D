@@ -197,7 +197,7 @@ extern "C" std::int32_t narwhal_occt_adapter_cap_fixture(
       const auto hollow=BRepAlgoAPI_Cut(cylinder,BRepPrimAPI_MakeCylinder(1.,5.).Shape()).Shape();
       BRepBuilderAPI_Sewing sew(1e-7);
       for (TopExp_Explorer ex(hollow,TopAbs_FACE);ex.More();ex.Next()) {
-        GProp_GProps props; BRepGProp::SurfaceProperties(ex.Current(),props);
+        GProp_GProps props; span_safe_surface(ex.Current(),props);
         if (BRepAdaptor_Surface(TopoDS::Face(ex.Current())).GetType()==GeomAbs_Plane
             && props.CentreOfMass().Z()>4.) continue;
         sew.Add(ex.Current());

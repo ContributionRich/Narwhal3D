@@ -353,4 +353,143 @@ for shift in (0, -20, 20):
     assert digest(solid) == digest(previous), 'smooth wrapped profile retains exact legacy topology'
 print('WRAPPED_LIFETIME_PROFILE positive/negative domains; support knots excluded PASS')
 
+# Volume across an interior knot of an extruded B-spline edge. OCCT's own Gauss rule gave the
+# extrusion face ONE span along that edge: ExtrudeSrf of this region measured 68.729 (knot
+# 0.5) for the closed form 3 * 183/8 = 68.625, with a self-reported error near 1e-16. Closed
+# forms: Green's integral of x dy over the cubic's exact bezier pieces plus straight edges.
+for knot, area in ((0.5, 183 / 8), (0.2, 114 / 5)):
+    edge = r.NurbsCurve(3, False, 4, 6)
+    for i, xy in enumerate([(0, 0), (1, 0), (2, 0), (3, 0), (4, 1), (5, 2)]):
+        edge.Points[i] = r.Point4d(xy[0], xy[1], 0.0, 1.0)
+    for i, u in enumerate([0, 0, 0, knot, knot, 1, 1, 1]):
+        edge.Knots[i] = u
+    loop = r.PolyCurve()
+    for seg in (edge, r.LineCurve(r.Point3d(5, 2, 0), r.Point3d(5, 5, 0)),
+                r.LineCurve(r.Point3d(5, 5, 0), r.Point3d(0, 5, 0)),
+                r.LineCurve(r.Point3d(0, 5, 0), r.Point3d(0, 0, 0))):
+        loop.Append(seg)
+    solid = b._occt_operand(b.make_extrude_srf(b.make_planar_srf([loop])[0], 3.0, solid=True))
+    assert oc.face_types(solid) == {'EXTRUSION': 1, 'PLANE': 5} and oc.is_airtight(solid)
+    for name, got in (('volume', oc.volume(solid)),
+                      ('mass_properties', oc.mass_properties(solid)['volume'])):
+        assert abs(got - 3 * area) <= 1e-10 * 3 * area, (knot, name, got, 3 * area)
+print('KNOTTED_EXTRUSION_VOLUME C1 knots at 0.5 and 0.2 match closed forms PASS')
+
+# Area and centroid across an interior knot (#404 follow-up). OCCT's SurfaceProperties gives
+# the extrusion face ONE span too: this prism's lateral face measured 69.795 (eps 1e-10) for the
+# closed form 69. The edge is a Pythagorean-hodograph cubic with a C1 knot, so its speed is a
+# polynomial: length 23, moments 212 (x ds) and 654/5 (y ds), exact rationals.
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+from OCP.BRepBuilderAPI import (BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace,
+                                BRepBuilderAPI_MakeWire)
+from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+from OCP.BRepGProp import BRepGProp
+from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections
+from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone, BRepPrimAPI_MakeCylinder,
+                             BRepPrimAPI_MakePrism, BRepPrimAPI_MakeRevol,
+                             BRepPrimAPI_MakeSphere, BRepPrimAPI_MakeTorus)
+from OCP.GProp import GProp_GProps
+from OCP.TopAbs import TopAbs_EDGE
+from OCP.TopExp import TopExp_Explorer
+from OCP.TopoDS import TopoDS
+from OCP.gp import gp_Ax1, gp_Ax2, gp_Circ, gp_Dir, gp_Pln, gp_Pnt, gp_Vec
+
+
+def knotted_ph(poles, z=0.0):
+    edge = r.NurbsCurve(3, False, 4, 6)
+    for i, xy in enumerate(poles):
+        edge.Points[i] = r.Point4d(xy[0], xy[1], z, 1.0)
+    for i, u in enumerate([0, 0, 0, .5, .5, 1, 1, 1]):
+        edge.Knots[i] = u
+    return edge
+
+
+ph = [(0, 0), (4, 0), (8, 2), (14, 10), (15, 13), (15, 15)]
+loop = r.PolyCurve()
+for seg in (knotted_ph(ph), r.LineCurve(r.Point3d(15, 15, 0), r.Point3d(0, 15, 0)),
+            r.LineCurve(r.Point3d(0, 15, 0), r.Point3d(0, 0, 0))):
+    loop.Append(seg)
+geom = b.make_extrude_srf(b.make_planar_srf([loop])[0], 3.0, solid=True)
+solid = b._occt_operand(geom)
+faces = oc.unique_faces(solid)
+lateral = [i for i, f in enumerate(faces) if oc._face_type_name(f) == 'SURFACEOFEXTRUSION']
+assert oc.face_types(solid) == {'EXTRUSION': 1, 'PLANE': 4} and len(lateral) == 1
+index = lateral[0] + 1
+centre = (212 / 23, 654 / 115, 1.5)
+areas = [a for name, a in oc.face_summary_list(solid) if name == 'SURFACEOFEXTRUSION']
+signature = oc.local_subobject_signature(solid, 'face', index)
+assert abs(areas[0] - 69) <= 1e-10 * 69, areas
+assert abs(signature['measure'] - 69) <= 1e-10 * 69, signature
+for got in (oc.surface_centroid(faces[index - 1]), signature['centroid']):
+    assert all(abs(g - e) <= 1e-10 for g, e in zip(got, centre)), (got, centre)
+
+
+def raw(shape, eps):
+    props = GProp_GProps()
+    BRepGProp.SurfaceProperties_s(shape, props, eps)
+    c = props.CentreOfMass()
+    return props.Mass(), (c.X(), c.Y(), c.Z())
+
+
+# Bit-identical on every shape without a knotted extrusion face, whole and face by face: the
+# volume fix's shape list, plus the planar faces beside the knotted one.
+box = BRepPrimAPI_MakeBox(4, 4, 4).Shape()
+fillet = BRepFilletAPI_MakeFillet(box)
+explorer = TopExp_Explorer(box, TopAbs_EDGE)
+while explorer.More():
+    fillet.Add(0.5, TopoDS.Edge(explorer.Current()))
+    explorer.Next()
+ruled = BRepOffsetAPI_ThruSections(True, True)
+for z, x in ((0, 0), (5, 2)):
+    circle = gp_Circ(gp_Ax2(gp_Pnt(x, 0, z), gp_Dir(0, 0, 1)), 2)
+    ruled.AddWire(BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(circle).Edge()).Wire())
+ruled.Build()
+caps = [f for f in faces if oc._face_type_name(f) == 'PLANE']
+cap = max(caps, key=lambda f: raw(f, 1e-9)[0])
+shapes = {
+    'box': box, 'cylinder': BRepPrimAPI_MakeCylinder(2, 5).Shape(),
+    'frustum': BRepPrimAPI_MakeCone(5, 3, 6).Shape(), 'sphere': BRepPrimAPI_MakeSphere(3).Shape(),
+    'torus': BRepPrimAPI_MakeTorus(5, 1).Shape(),
+    'drilled': BRepAlgoAPI_Cut(box, BRepPrimAPI_MakeCylinder(
+        gp_Ax2(gp_Pnt(2, 2, -1), gp_Dir(0, 0, 1)), 1, 6).Shape()).Shape(),
+    'filleted': fillet.Shape(), 'oblique ruled': ruled.Shape(),
+    'knotted revolve': BRepPrimAPI_MakeRevol(cap, gp_Ax1(gp_Pnt(-1, 0, 0), gp_Dir(0, 1, 0)),
+                                             math.pi / 2).Shape(),
+    'natural-face prism': BRepPrimAPI_MakePrism(
+        BRepBuilderAPI_MakeFace(gp_Pln(), 0, 2, 0, 3).Face(), gp_Vec(0, 0, 1)).Shape(),
+}
+for name, shape in shapes.items():
+    for part in [shape] + oc.unique_faces(shape):
+        for eps in (1e-9, 1e-10):
+            assert oc._surface_properties(part, eps) == raw(part, eps), (name, eps)
+for face in caps:
+    assert oc._surface_properties(face, 1e-9) == raw(face, 1e-9)
+
+# A target persisted before #404 holds the old measure and centroid; it must still replay,
+# while a value that is neither the old nor the exact one refuses.
+recipe = k.recipe_of(geom)
+legacy_area, legacy_centre = raw(faces[index - 1], 1e-10)
+assert abs(legacy_area - 69) > 0.1
+legacy = dict(signature, measure=legacy_area, centroid=list(legacy_centre))
+for target, ok in ((signature, True), (legacy, True), (dict(legacy, measure=69.5), False)):
+    move = {'kind': 'local_move', 'a': recipe, 'component': 'face', 'index': index,
+            'vector': [0.5, 0, 0], 'target': target}
+    try:
+        moved = oc.from_recipe(move)
+        assert ok and oc.is_airtight(moved), target
+    except oc.KernelError as exc:
+        assert not ok and 'target signature' in str(exc), exc
+# A split piece across the knot, persisted with its old centroid, is recognised again.
+srf = b.extrude_curve(knotted_ph(ph), 3.0, direction=(0, 0, 1), solid=False)
+pieces, _report = b.split_surface(srf, [r.LineCurve(r.Point3d(5.875, 1.5, -1),
+                                                    r.Point3d(5.875, 1.5, 4))])
+assert len(pieces) == 2
+piece = max(pieces, key=lambda g: k.recipe_of(g)['signature']['area'])
+split = copy.deepcopy(k.recipe_of(piece))
+old = raw(b._occt_operand(piece), 1e-9)[1]
+assert max(abs(o - n) for o, n in zip(old, split['signature']['centroid'])) > 1e-3
+split['signature']['centroid'] = list(old)
+assert oc.face_types(oc.from_recipe(split)) == {'EXTRUSION': 1}
+print('KNOTTED_EXTRUSION_AREA closed forms, bit-identical elsewhere, legacy targets replay PASS')
+
 print('EXTRUSION_CREASES PASS')
