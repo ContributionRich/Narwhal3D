@@ -3217,24 +3217,20 @@ def loft_brep(sections, style="Straight", closed=False, align=True, *,
             f"{', '.join(LOFT_STYLES)} (Smooth is accepted as Normal)")
 
     curves = list(sections)
+    section_inputs = []
     for idx, c in enumerate(curves):
         if c is None or not isinstance(c, r3.Curve) or not getattr(c, "IsValid", False):
             raise ValueError(f"loft section {idx + 1} is not a valid curve")
         dom = c.Domain
-        if not (math.isfinite(dom.T0) and math.isfinite(dom.T1) and dom.T1 > dom.T0):
-            raise ValueError(f"loft section {idx + 1} has an invalid domain")
         nc = c.ToNurbsCurve() if hasattr(c, "ToNurbsCurve") else None
-        if nc is not None and getattr(nc, "Points", None) is not None and len(list(nc.Points)) >= 2:
-            cpts = []
-            for cp in nc.Points:
-                w = getattr(cp, "W", 1.0) or 1.0
-                cpts.append((cp.X / w, cp.Y / w, cp.Z / w))
-            collapsed = max(math.dist(cpts[0], p) for p in cpts[1:]) <= 1e-12
+        nc_pts = list(nc.Points) if (nc is not None and getattr(nc, "Points", None) is not None) else None
+        if nc_pts is not None and len(nc_pts) >= 2:
+            pts = [(cp.X, cp.Y, cp.Z, getattr(cp, "W", 1.0)) for cp in nc_pts]
+            homog = True
         else:
             pts = _samples(c, 17)
-            collapsed = max(math.dist(pts[0], p) for p in pts[1:]) <= 1e-12
-        if collapsed:
-            raise ValueError(f"loft section {idx + 1} is degenerate (zero length)")
+            homog = False
+        section_inputs.append((bool(c.IsClosed), (dom.T0, dom.T1), pts, homog))
 
     native = _native_loft()
     plan = native.plan_loft(
@@ -3242,7 +3238,7 @@ def loft_brep(sections, style="Straight", closed=False, align=True, *,
         bool(closed),
         start_point,
         end_point,
-        [bool(c.IsClosed) for c in curves],
+        section_inputs,
     )
 
     if align and len(curves) > 1:
