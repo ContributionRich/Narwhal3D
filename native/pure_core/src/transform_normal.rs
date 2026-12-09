@@ -306,6 +306,15 @@ mod tests {
         let (unit_f, end_f) = surface_normal_axis([1.0, 2.0, 3.0], [0.0, 3.0, 4.0], true).unwrap();
         assert!(approx_eq3(unit_f, [0.0, -0.6, -0.8], 1e-12));
         assert!(approx_eq3(end_f, [1.0, 1.4, 2.2], 1e-12));
+
+        // Fully 3D oblique normal (2, -3, 6) has exact norm 7 -> unit (2/7, -3/7, 6/7).
+        let (u3, e3) = surface_normal_axis([1.5, -2.0, 4.0], [2.0, -3.0, 6.0], true).unwrap();
+        assert!(approx_eq3(u3, [-2.0 / 7.0, 3.0 / 7.0, -6.0 / 7.0], 1e-12));
+        assert!(approx_eq3(
+            e3,
+            [1.5 - 2.0 / 7.0, -2.0 + 3.0 / 7.0, 4.0 - 6.0 / 7.0],
+            1e-12
+        ));
     }
 
     #[test]
@@ -337,6 +346,13 @@ mod tests {
             normal_displacement_to_point([0.0, 0.0, 0.0], [5.0, -2.0, 0.0], [0.0, 1.0, 0.0])
                 .unwrap();
         assert!(approx_eq3(d_neg, [0.0, -2.0, 0.0], 1e-12));
+
+        // Fully 3D oblique normal (2, -3, 6) (norm 7) with orthogonal component (3, 2, 0):
+        // diff = 2*(2, -3, 6) + (3, 2, 0) = (7, -4, 12); projection = (4, -6, 12).
+        let d_oblique =
+            normal_displacement_to_point([1.5, -2.0, 4.0], [8.5, -6.0, 16.0], [2.0, -3.0, 6.0])
+                .unwrap();
+        assert!(approx_eq3(d_oblique, [4.0, -6.0, 12.0], 1e-12));
 
         // Non-finite target refused
         assert!(normal_displacement_to_point(
@@ -449,5 +465,94 @@ mod tests {
         };
         assert_eq!(rc_alias, ERR_INVALID);
         assert_eq!(alias, [0.0, 2.0, 0.0]);
+    }
+
+    #[test]
+    fn ffi_maybe_uninit_outputs_ok_and_error_paths() {
+        use std::mem::MaybeUninit;
+
+        let origin = [1.5, -2.0, 4.0];
+        let raw = [2.0, -3.0, 6.0];
+        let target = [8.5, -6.0, 16.0];
+        let zero = [0.0, 0.0, 0.0];
+
+        // 1. surface_normal_axis_v1: error path with uninit outputs, then OK path.
+        let mut uninit_u = MaybeUninit::<[f64; 3]>::uninit();
+        let mut uninit_e = MaybeUninit::<[f64; 3]>::uninit();
+        let rc_axis_err = unsafe {
+            narwhal_pure_core_surface_normal_axis_v1(
+                origin.as_ptr(),
+                zero.as_ptr(),
+                0,
+                uninit_u.as_mut_ptr().cast::<f64>(),
+                uninit_e.as_mut_ptr().cast::<f64>(),
+            )
+        };
+        assert_eq!(rc_axis_err, ERR_INVALID);
+
+        let rc_axis_ok = unsafe {
+            narwhal_pure_core_surface_normal_axis_v1(
+                origin.as_ptr(),
+                raw.as_ptr(),
+                1,
+                uninit_u.as_mut_ptr().cast::<f64>(),
+                uninit_e.as_mut_ptr().cast::<f64>(),
+            )
+        };
+        assert_eq!(rc_axis_ok, OK);
+        let unit = unsafe { uninit_u.assume_init() };
+        let end = unsafe { uninit_e.assume_init() };
+        assert!(approx_eq3(unit, [-2.0 / 7.0, 3.0 / 7.0, -6.0 / 7.0], 1e-12));
+        assert!(approx_eq3(
+            end,
+            [1.5 - 2.0 / 7.0, -2.0 + 3.0 / 7.0, 4.0 - 6.0 / 7.0],
+            1e-12
+        ));
+
+        // 2. normal_displacement_distance_v1: error path with uninit output, then OK path.
+        let mut uninit_d = MaybeUninit::<[f64; 3]>::uninit();
+        let rc_dist_err = unsafe {
+            narwhal_pure_core_normal_displacement_distance_v1(
+                raw.as_ptr(),
+                f64::NAN,
+                uninit_d.as_mut_ptr().cast::<f64>(),
+            )
+        };
+        assert_eq!(rc_dist_err, ERR_INVALID);
+
+        let rc_dist_ok = unsafe {
+            narwhal_pure_core_normal_displacement_distance_v1(
+                raw.as_ptr(),
+                7.0,
+                uninit_d.as_mut_ptr().cast::<f64>(),
+            )
+        };
+        assert_eq!(rc_dist_ok, OK);
+        let delta_d = unsafe { uninit_d.assume_init() };
+        assert!(approx_eq3(delta_d, [2.0, -3.0, 6.0], 1e-12));
+
+        // 3. normal_displacement_point_v1: error path with uninit output, then OK path.
+        let mut uninit_p = MaybeUninit::<[f64; 3]>::uninit();
+        let rc_pt_err = unsafe {
+            narwhal_pure_core_normal_displacement_point_v1(
+                origin.as_ptr(),
+                target.as_ptr(),
+                zero.as_ptr(),
+                uninit_p.as_mut_ptr().cast::<f64>(),
+            )
+        };
+        assert_eq!(rc_pt_err, ERR_INVALID);
+
+        let rc_pt_ok = unsafe {
+            narwhal_pure_core_normal_displacement_point_v1(
+                origin.as_ptr(),
+                target.as_ptr(),
+                raw.as_ptr(),
+                uninit_p.as_mut_ptr().cast::<f64>(),
+            )
+        };
+        assert_eq!(rc_pt_ok, OK);
+        let delta_p = unsafe { uninit_p.assume_init() };
+        assert!(approx_eq3(delta_p, [4.0, -6.0, 12.0], 1e-12));
     }
 }
