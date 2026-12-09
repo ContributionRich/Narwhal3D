@@ -7012,7 +7012,8 @@ def edge_curve_data(geom):
     return occt.edge_curves(master)
 
 
-def pipe_occt(rail, radius, cap=False, end_radius=None, blend="Global"):
+def pipe_occt(rail, radius, cap=False, end_radius=None, blend="Global", *,
+              cap_mode=None, inner_radius=None, inner_end_radius=None):
     """An ANALYTIC pipe along `rail`, or None if OCCT cannot carry the rail.
 
     Returns the display proxy with its master registered, like the booleans. a
@@ -7021,8 +7022,10 @@ def pipe_occt(rail, radius, cap=False, end_radius=None, blend="Global"):
     the ideal by 3.8e-05 and could never be exact, because its stations are samples.
 
     `end_radius` (different from `radius`) is the linear taper, ShapeBlending=Global: an
-    exact CONE face on a line rail, a smooth B-spline law sweep otherwise
-    (`occt_backend.make_pipe_tapered`). The recipe records it, so it rebuilds on reload.
+    exact CONE face on a line rail, a smooth B-spline law sweep otherwise. `cap_mode="Round"`
+    closes open ends with exact OCCT hemispherical ``SPHERE`` faces, and `inner_radius` builds
+    a two-wall hollow solid — all built and replayed natively via ``geometry_core``. All
+    variants record durable recipes.
     """
     occt = _occt()
     if occt is None:
@@ -7031,13 +7034,27 @@ def pipe_occt(rail, radius, cap=False, end_radius=None, blend="Global"):
     if profile is None:
         _decline("the rail could not be serialized for the kernel")
         return None
+    effective_cap = str(cap_mode) if cap_mode is not None else ("Flat" if cap else "None")
     recipe = {"kind": "pipe", "rail": profile, "radius": float(radius)}
     if end_radius is not None and abs(float(end_radius) - float(radius)) > 1e-12:
         recipe["end_radius"] = float(end_radius)
         if blend != "Global":
             recipe["blend"] = str(blend)
-    if cap:
+    if inner_radius is not None:
+        recipe["inner_radius"] = float(inner_radius)
+        if (inner_end_radius is not None
+                and abs(float(inner_end_radius) - float(inner_radius)) > 1e-12):
+            recipe["inner_end_radius"] = float(inner_end_radius)
+            if blend != "Global":
+                recipe["blend"] = str(blend)
+        recipe["cap"] = effective_cap
+    elif effective_cap == "Round":
+        recipe["cap"] = "Round"
+    elif effective_cap == "Flat":
         recipe = {"kind": "cap", "a": recipe}
+    elif effective_cap != "None":
+        _decline(f"unsupported pipe cap mode {effective_cap!r}")
+        return None
     try:
         shape = occt.from_recipe(recipe)
         proxy = _proxy_from_occt(shape)

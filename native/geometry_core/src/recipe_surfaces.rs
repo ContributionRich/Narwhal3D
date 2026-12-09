@@ -18,6 +18,27 @@ extern "C" {
         r1: f64,
         blend: u32,
     ) -> i32;
+    fn narwhal_occt_adapter_replay_pipe_round_cap(
+        context: *mut c_void,
+        r0: f64,
+        r1: f64,
+        blend: u32,
+    ) -> i32;
+    fn narwhal_occt_adapter_replay_pipe_flat_cap(
+        context: *mut c_void,
+        r0: f64,
+        r1: f64,
+        blend: u32,
+    ) -> i32;
+    fn narwhal_occt_adapter_replay_pipe_thick(
+        context: *mut c_void,
+        ro0: f64,
+        ro1: f64,
+        ri0: f64,
+        ri1: f64,
+        blend: u32,
+        cap_mode: u32,
+    ) -> i32;
     fn narwhal_occt_adapter_replay_sweep1(context: *mut c_void, binormal: *const f64) -> i32;
     fn narwhal_occt_adapter_replay_edge_surface(
         context: *mut c_void,
@@ -60,6 +81,22 @@ const BLEND_GLOBAL: u32 = 0;
 const BLEND_LOCAL: u32 = 1;
 const BLEND_OTHER: u32 = 2;
 
+const PIPE_CAP_NONE: u32 = 0;
+const PIPE_CAP_FLAT: u32 = 1;
+const PIPE_CAP_ROUND: u32 = 2;
+
+const ALLOWED_PIPE_KEYS: &[&str] = &[
+    "kind",
+    "xform",
+    "rail",
+    "radius",
+    "end_radius",
+    "blend",
+    "cap",
+    "inner_radius",
+    "inner_end_radius",
+];
+
 fn number(value: &Value, what: &str) -> Result<f64, Refusal> {
     value
         .as_f64()
@@ -89,7 +126,36 @@ fn list<'a>(value: &'a Value, what: &str) -> Result<&'a Vec<Value>, Refusal> {
         .ok_or_else(|| refuse(format!("{what} must be a list")))
 }
 
+fn pipe_cap_mode(value: Option<&Value>) -> Result<Option<u32>, Refusal> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "none" => Ok(Some(PIPE_CAP_NONE)),
+            "flat" => Ok(Some(PIPE_CAP_FLAT)),
+            "round" => Ok(Some(PIPE_CAP_ROUND)),
+            _ => Err(refuse(format!("unsupported pipe cap mode {s:?}"))),
+        },
+        Some(other) => Err(refuse(format!("unsupported pipe cap mode {other}"))),
+    }
+}
+
+fn pipe_blend_mode(value: Option<&Value>) -> u32 {
+    match value {
+        None | Some(Value::Null) => BLEND_GLOBAL,
+        Some(Value::String(s)) if s == "Global" => BLEND_GLOBAL,
+        Some(Value::String(s)) if s == "Local" => BLEND_LOCAL,
+        Some(_) => BLEND_OTHER,
+    }
+}
+
 fn pipe(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(), Refusal> {
+    for key in recipe.keys() {
+        if !ALLOWED_PIPE_KEYS.contains(&key.as_str()) {
+            return Err(refuse(format!(
+                "the {kind:?} recipe does not support key {key:?}"
+            )));
+        }
+    }
     let need = |key: &str| {
         recipe.get(key).ok_or_else(|| {
             refuse(format!(
@@ -103,19 +169,73 @@ fn pipe(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(), 
         None | Some(Value::Null) => None,
         Some(v) => Some(number(v, "the pipe end radius")?),
     };
+    let inner_radius = match recipe.get("inner_radius") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(number(v, "the pipe inner radius")?),
+    };
+    let inner_end_radius = match recipe.get("inner_end_radius") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(number(v, "the pipe inner end radius")?),
+    };
+    let cap = pipe_cap_mode(recipe.get("cap"))?;
+    let blend = pipe_blend_mode(recipe.get("blend"));
+
+    if inner_radius.is_none() && inner_end_radius.is_some() {
+        return Err(refuse(
+            "the \"pipe\" recipe's 'inner_end_radius' requires 'inner_radius'",
+        ));
+    }
+
+    if let Some(ri0) = inner_radius {
+        let ro0 = radius;
+        let ro1 = end_radius.unwrap_or(ro0);
+        let ri1 = inner_end_radius.unwrap_or(ri0);
+        if !(0.0 < ri0 && ri0 < ro0 && 0.0 < ri1 && ri1 < ro1) {
+            return Err(refuse(format!(
+                "a thick pipe needs 0 < inner < outer at both ends (got start {ri0}/{ro0}, end {ri1}/{ro1})"
+            )));
+        }
+        let cap_mode = cap.unwrap_or(PIPE_CAP_FLAT);
+        push_curve(replay, rail)?;
+        let status = unsafe {
+            narwhal_occt_adapter_replay_pipe_thick(
+                replay.context(),
+                ro0,
+                ro1,
+                ri0,
+                ri1,
+                blend,
+                cap_mode,
+            )
+        };
+        return replay.check(status, kind);
+    }
+
+    let r1 = end_radius.unwrap_or(radius);
+    if radius <= 0.0 || r1 <= 0.0 {
+        return Err(refuse(format!(
+            "a pipe radius must be positive (got {radius}, {r1})"
+        )));
+    }
+
+    if cap == Some(PIPE_CAP_ROUND) {
+        push_curve(replay, rail)?;
+        let status = unsafe {
+            narwhal_occt_adapter_replay_pipe_round_cap(replay.context(), radius, r1, blend)
+        };
+        return replay.check(status, kind);
+    }
+
+    if cap == Some(PIPE_CAP_FLAT) {
+        push_curve(replay, rail)?;
+        let status = unsafe {
+            narwhal_occt_adapter_replay_pipe_flat_cap(replay.context(), radius, r1, blend)
+        };
+        return replay.check(status, kind);
+    }
+
     match end_radius {
         Some(r1) if (r1 - radius).abs() > 1e-12 => {
-            if radius <= 0.0 || r1 <= 0.0 {
-                return Err(refuse(format!(
-                    "a pipe radius must be positive (got {radius}, {r1})"
-                )));
-            }
-            let blend = match recipe.get("blend") {
-                None => BLEND_GLOBAL,
-                Some(Value::String(s)) if s == "Global" => BLEND_GLOBAL,
-                Some(Value::String(s)) if s == "Local" => BLEND_LOCAL,
-                Some(_) => BLEND_OTHER,
-            };
             push_curve(replay, rail)?;
             let status = unsafe {
                 narwhal_occt_adapter_replay_pipe_tapered(replay.context(), radius, r1, blend)
@@ -123,11 +243,6 @@ fn pipe(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(), 
             replay.check(status, kind)
         }
         _ => {
-            if radius <= 0.0 {
-                return Err(refuse(format!(
-                    "a pipe radius must be positive (got {radius})"
-                )));
-            }
             push_curve(replay, rail)?;
             let status = unsafe { narwhal_occt_adapter_replay_pipe(replay.context(), radius) };
             replay.check(status, kind)
@@ -422,6 +537,22 @@ mod tests {
             (
                 format!(r#"{{"kind":"pipe","rail":{circle},"radius":1,"end_radius":-1}}"#),
                 "radius must be positive",
+            ),
+            (
+                format!(r#"{{"kind":"pipe","rail":{circle},"radius":1,"unknown_opt":true}}"#),
+                "does not support key \"unknown_opt\"",
+            ),
+            (
+                format!(r#"{{"kind":"pipe","rail":{circle},"radius":1,"cap":"Square"}}"#),
+                "unsupported pipe cap mode",
+            ),
+            (
+                format!(r#"{{"kind":"pipe","rail":{circle},"radius":1,"inner_radius":1}}"#),
+                "0 < inner < outer",
+            ),
+            (
+                format!(r#"{{"kind":"pipe","rail":{circle},"radius":1,"inner_end_radius":0.5}}"#),
+                "requires 'inner_radius'",
             ),
             (r#"{"kind":"pipe","radius":1}"#.into(), "missing 'rail'"),
             (

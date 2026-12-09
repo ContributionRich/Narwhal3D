@@ -29,6 +29,7 @@ namespace {
 
 // A recipe the Python kernel rejects with KernelError (not an OCCT exception).
 struct SurfaceRefusal {};
+struct SurfaceKernelFailure {};
 
 template <typename Operation>
 std::int32_t surface_guard(void* const context, Operation&& operation) noexcept {
@@ -37,6 +38,16 @@ std::int32_t surface_guard(void* const context, Operation&& operation) noexcept 
       return operation(replay);
     } catch (const SurfaceRefusal&) {
       return kPolicyRefused;
+    } catch (const CapRefusal&) {
+      return kPolicyRefused;
+    } catch (const JoinRefusal&) {
+      return kPolicyRefused;
+    } catch (const CapLimit&) {
+      return kLimitExceeded;
+    } catch (const ExactBudgetExceeded&) {
+      return kLimitExceeded;
+    } catch (const SurfaceKernelFailure&) {
+      return kKernelFailure;
     }
   });
 }
@@ -331,6 +342,208 @@ gp_Pnt surface_signature_centroid(const TopoDS_Face& face) {
   return props.CentreOfMass();
 }
 
+void pipe_rail_end_frames(const TopoDS_Wire& rail, gp_Pnt& p0, gp_Vec& v0, gp_Pnt& p1,
+                          gp_Vec& v1, bool& closed) {
+  const BRepAdaptor_CompCurve adaptor(rail);
+  const double t0 = adaptor.FirstParameter();
+  const double t1 = adaptor.LastParameter();
+  adaptor.D1(t0, p0, v0);
+  adaptor.D1(t1, p1, v1);
+  if (v0.Magnitude() <= 0.0 || v1.Magnitude() <= 0.0) {
+    throw SurfaceRefusal{};
+  }
+  closed = adaptor.IsClosed() || p0.Distance(p1) <= 1e-9;
+}
+
+TopoDS_Shape pipe_build_tube(const TopoDS_Wire& rail, const double r0, const double r1,
+                             const std::uint32_t blend) {
+  const BRepAdaptor_CompCurve adaptor(rail);
+  const double t0 = adaptor.FirstParameter();
+  const double t1 = adaptor.LastParameter();
+  gp_Pnt origin;
+  gp_Vec tangent;
+  adaptor.D1(t0, origin, tangent);
+  if (tangent.Magnitude() <= 0.0) {
+    throw SurfaceRefusal{};
+  }
+  if (std::abs(r1 - r0) > 1e-12) {
+    const gp_Pnt end = adaptor.Value(t1);
+    if (blend == 0 && surface_wire_is_straight(rail, origin, end)) {
+      const double length = origin.Distance(end);
+      const gp_Ax2 axis(origin, gp_Dir(gp_Vec(origin, end)));
+      BRepPrimAPI_MakeCone cone(axis, r0, r1, length);
+      return cone.Cone().LateralFace();
+    }
+    const TopoDS_Wire profile =
+        BRepBuilderAPI_MakeWire(
+            BRepBuilderAPI_MakeEdge(new Geom_Circle(gp_Ax2(origin, gp_Dir(tangent)), 1.0)).Edge())
+            .Wire();
+    Handle(Law_Function) law;
+    if (blend == 1) {
+      Handle(Law_S) s = new Law_S();
+      s->Set(0.0, r0, 1.0, r1);
+      law = s;
+    } else {
+      Handle(Law_Linear) l = new Law_Linear();
+      l->Set(0.0, r0, 1.0, r1);
+      law = l;
+    }
+    BRepOffsetAPI_MakePipeShell ps(rail);
+    ps.SetMode(false);
+    ps.SetTolerance(1e-7, 1e-7, 1e-4);
+    ps.SetLaw(profile, law, false, false);
+    ps.Build();
+    if (!ps.IsDone()) {
+      throw SurfaceKernelFailure{};
+    }
+    return ps.Shape();
+  }
+  const gp_Ax2 axis(origin, gp_Dir(tangent));
+  const TopoDS_Wire profile =
+      BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(new Geom_Circle(axis, r0)).Edge()).Wire();
+  BRepOffsetAPI_MakePipe mk(rail, profile);
+  mk.Build();
+  if (!mk.IsDone()) {
+    throw SurfaceKernelFailure{};
+  }
+  return mk.Shape();
+}
+
+bool pipe_solid_from_closed_shell(const TopoDS_Shape& shape, TopoDS_Solid& out) {
+  if (shape.ShapeType() == TopAbs_SOLID && replay_airtight(shape)) {
+    TopoDS_Solid solid = TopoDS::Solid(shape);
+    if (replay_volume(solid) < 0.0) {
+      solid = TopoDS::Solid(solid.Reversed());
+    }
+    out = solid;
+    return true;
+  }
+  std::vector<TopoDS_Shell> shells;
+  for (TopExp_Explorer ex(shape, TopAbs_SHELL); ex.More(); ex.Next()) {
+    shells.push_back(TopoDS::Shell(ex.Current()));
+  }
+  if (shells.size() != 1) {
+    return false;
+  }
+  BRepBuilderAPI_MakeSolid mk(shells[0]);
+  if (!mk.IsDone()) {
+    return false;
+  }
+  TopoDS_Solid solid = mk.Solid();
+  if (!replay_airtight(solid)) {
+    return false;
+  }
+  if (replay_volume(solid) < 0.0) {
+    solid = TopoDS::Solid(solid.Reversed());
+  }
+  out = solid;
+  return true;
+}
+
+TopoDS_Face pipe_hemisphere_dome_face(const gp_Pnt& center, const gp_Vec& outward_dir,
+                                      const double radius) {
+  const gp_Ax2 axis(center, gp_Dir(outward_dir));
+  const TopoDS_Shape hemi = BRepPrimAPI_MakeSphere(axis, radius, 0.0, 0.5 * kPi).Shape();
+  for (TopExp_Explorer ex(hemi, TopAbs_FACE); ex.More(); ex.Next()) {
+    const TopoDS_Face face = TopoDS::Face(ex.Current());
+    if (BRepAdaptor_Surface(face).GetType() == GeomAbs_Sphere) {
+      return face;
+    }
+  }
+  throw SurfaceRefusal{};
+}
+
+TopoDS_Shape pipe_boolean(const TopoDS_Shape& a, const TopoDS_Shape& b, const bool is_union) {
+  TopoDS_Shape result;
+  bool done = false;
+  if (is_union) {
+    BRepAlgoAPI_Fuse builder(a, b);
+    builder.Build();
+    done = builder.IsDone();
+    if (done) result = builder.Shape();
+  } else {
+    BRepAlgoAPI_Cut builder(a, b);
+    builder.Build();
+    done = builder.IsDone();
+    if (done) result = builder.Shape();
+  }
+  if (!done || result.IsNull() || replay_count(result, TopAbs_SOLID) < 1) {
+    throw SurfaceKernelFailure{};
+  }
+  try {
+    const TopoDS_Shape unified = replay_unify(result);
+    if (!unified.IsNull() && replay_valid(unified) &&
+        replay_count(unified, TopAbs_SOLID) >= 1) {
+      result = unified;
+    }
+  } catch (...) {
+  }
+  return result;
+}
+
+TopoDS_Shape pipe_build_round_cap(const TopoDS_Wire& rail, const double r0, const double r1,
+                                  const std::uint32_t blend) {
+  const TopoDS_Shape tube = pipe_build_tube(rail, r0, r1, blend);
+  gp_Pnt p0, p1;
+  gp_Vec v0, v1;
+  bool closed = false;
+  pipe_rail_end_frames(rail, p0, v0, p1, v1, closed);
+  if (closed) {
+    TopoDS_Solid solid;
+    if (!pipe_solid_from_closed_shell(tube, solid)) {
+      throw SurfaceRefusal{};
+    }
+    return solid;
+  }
+  BRepBuilderAPI_Sewing sew(1e-6);
+  for (const TopoDS_Face& face : surface_explored_faces(tube)) {
+    sew.Add(face);
+  }
+  sew.Add(pipe_hemisphere_dome_face(p0, v0.Reversed(), r0));
+  sew.Add(pipe_hemisphere_dome_face(p1, v1, r1));
+  sew.Perform();
+  const TopoDS_Shape sewed = sew.SewedShape();
+  std::vector<TopoDS_Shell> shells;
+  for (TopExp_Explorer ex(sewed, TopAbs_SHELL); ex.More(); ex.Next()) {
+    shells.push_back(TopoDS::Shell(ex.Current()));
+  }
+  if (shells.size() != 1) {
+    throw SurfaceRefusal{};
+  }
+  BRepBuilderAPI_MakeSolid mk(shells[0]);
+  if (!mk.IsDone()) {
+    throw SurfaceRefusal{};
+  }
+  TopoDS_Solid solid = mk.Solid();
+  if (!replay_airtight(solid)) {
+    throw SurfaceRefusal{};
+  }
+  if (replay_volume(solid) < 0.0) {
+    solid = TopoDS::Solid(solid.Reversed());
+  }
+  if (!BRepAlgoAPI_Check(solid, true, true).IsValid()) {
+    throw SurfaceRefusal{};
+  }
+  return solid;
+}
+
+TopoDS_Shape pipe_build_flat_cap(const TopoDS_Wire& rail, const double r0, const double r1,
+                                 const std::uint32_t blend) {
+  const TopoDS_Shape tube = pipe_build_tube(rail, r0, r1, blend);
+  gp_Pnt p0, p1;
+  gp_Vec v0, v1;
+  bool closed = false;
+  pipe_rail_end_frames(rail, p0, v0, p1, v1, closed);
+  if (closed) {
+    TopoDS_Solid solid;
+    if (!pipe_solid_from_closed_shell(tube, solid)) {
+      throw SurfaceRefusal{};
+    }
+    return solid;
+  }
+  return replay_airtight(tube) ? tube : cap_exact_candidate(tube, 1e-6);
+}
+
 }  // namespace
 
 // occt_backend.make_pipe: a circle perpendicular to the rail's start, MakePipe along it.
@@ -399,6 +612,83 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_pipe_tapered(
     ps.Build();
     if (!ps.IsDone()) return kKernelFailure;
     replay.stack.push_back(ps.Shape());
+    return kOk;
+  });
+}
+
+// Exact pipe closed at open ends by analytic OCCT hemispherical SPHERE faces.
+extern "C" std::int32_t narwhal_occt_adapter_replay_pipe_round_cap(
+    void* const context, const double r0, const double r1, const std::uint32_t blend) noexcept {
+  if (blend > 2) return kInvalidArgument;
+  return surface_guard(context, [&](RecipeReplay& replay) {
+    const TopoDS_Wire rail = pop_wire(replay);
+    replay.stack.push_back(pipe_build_round_cap(rail, r0, r1, blend));
+    return kOk;
+  });
+}
+
+// Exact pipe closed at open ends by planar caps (or closed-rail solid promotion).
+extern "C" std::int32_t narwhal_occt_adapter_replay_pipe_flat_cap(
+    void* const context, const double r0, const double r1, const std::uint32_t blend) noexcept {
+  if (blend > 2) return kInvalidArgument;
+  return surface_guard(context, [&](RecipeReplay& replay) {
+    const TopoDS_Wire rail = pop_wire(replay);
+    replay.stack.push_back(pipe_build_flat_cap(rail, r0, r1, blend));
+    return kOk;
+  });
+}
+
+// Exact two-wall hollow pipe along rail. cap_mode: 0 None, 1 Flat, 2 Round.
+extern "C" std::int32_t narwhal_occt_adapter_replay_pipe_thick(
+    void* const context, const double ro0, const double ro1, const double ri0, const double ri1,
+    const std::uint32_t blend, const std::uint32_t cap_mode) noexcept {
+  if (blend > 2 || cap_mode > 2) return kInvalidArgument;
+  return surface_guard(context, [&](RecipeReplay& replay) {
+    const TopoDS_Wire rail = pop_wire(replay);
+    if (cap_mode == 0) {
+      const TopoDS_Shape outer_tube = pipe_build_tube(rail, ro0, ro1, blend);
+      const TopoDS_Shape inner_tube = pipe_build_tube(rail, ri0, ri1, blend);
+      TopoDS_Compound comp;
+      BRep_Builder builder;
+      builder.MakeCompound(comp);
+      builder.Add(comp, outer_tube);
+      builder.Add(comp, inner_tube);
+      replay.stack.push_back(comp);
+      return kOk;
+    }
+    if (cap_mode == 2) {
+      const TopoDS_Shape outer_solid = pipe_build_round_cap(rail, ro0, ro1, blend);
+      const TopoDS_Shape inner_solid = pipe_build_round_cap(rail, ri0, ri1, blend);
+      replay.stack.push_back(pipe_boolean(outer_solid, inner_solid, false));
+      return kOk;
+    }
+    const TopoDS_Shape outer_tube = pipe_build_tube(rail, ro0, ro1, blend);
+    const TopoDS_Shape inner_tube = pipe_build_tube(rail, ri0, ri1, blend);
+    gp_Pnt p0, p1;
+    gp_Vec v0, v1;
+    bool closed = false;
+    pipe_rail_end_frames(rail, p0, v0, p1, v1, closed);
+    TopoDS_Shape outer_solid;
+    TopoDS_Shape inner_solid;
+    if (closed) {
+      TopoDS_Solid os, is;
+      if (!pipe_solid_from_closed_shell(outer_tube, os) ||
+          !pipe_solid_from_closed_shell(inner_tube, is)) {
+        throw SurfaceRefusal{};
+      }
+      outer_solid = os;
+      inner_solid = is;
+    } else {
+      outer_solid = replay_airtight(outer_tube) ? outer_tube : cap_exact_candidate(outer_tube, 1e-6);
+      inner_solid = replay_airtight(inner_tube) ? inner_tube : cap_exact_candidate(inner_tube, 1e-6);
+      const double overshoot = std::max(1e-2, 0.25 * std::max(ro0, ro1));
+      const TopoDS_Shape ext0 =
+          BRepPrimAPI_MakeCylinder(gp_Ax2(p0, gp_Dir(v0.Reversed())), ri0, overshoot).Shape();
+      const TopoDS_Shape ext1 =
+          BRepPrimAPI_MakeCylinder(gp_Ax2(p1, gp_Dir(v1)), ri1, overshoot).Shape();
+      inner_solid = pipe_boolean(pipe_boolean(inner_solid, ext0, true), ext1, true);
+    }
+    replay.stack.push_back(pipe_boolean(outer_solid, inner_solid, false));
     return kOk;
   });
 }
