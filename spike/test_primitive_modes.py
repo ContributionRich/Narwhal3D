@@ -259,6 +259,23 @@ class _MockCurve:
         return (ox + t * dx, oy + t * dy, oz + t * dz), self.direction
 
 
+class _MockCircleCurve:
+    """Curved circle in XY plane with non-constant tangent for AroundCurve tests."""
+
+    def __init__(self, center=(0.0, 0.0, 0.0), radius=10.0):
+        self.center = center
+        self.radius = float(radius)
+
+    def closest_point_and_tangent(self, pick):
+        cx, cy, cz = self.center
+        dx = float(pick[0]) - cx
+        dy = float(pick[1]) - cy
+        theta = math.atan2(dy, dx)
+        pt = (cx + self.radius * math.cos(theta), cy + self.radius * math.sin(theta), cz)
+        tan = (-math.sin(theta), math.cos(theta), 0.0)
+        return pt, tan
+
+
 class _FakeCtx:
     """Minimal command context tracking added geometries and single-step Undo."""
 
@@ -1124,6 +1141,202 @@ class TestPrimitiveModeCommands(unittest.TestCase):
                     extracted,
                     [(0.0, 0.0, 0.0), (0.0, 1.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0)],
                 )
+
+    def test_around_curve_curved_arc_non_constant_tangent(self):
+        """AroundCurve on a curved circle must evaluate tangent at the picked parameter,
+        not a constant or endpoint tangent."""
+        with _IsolatedCommandsEnv() as env:
+            if env.using_real_r3:
+                import rhino3dm as r3
+                crv = r3.Circle(r3.Point3d(0.0, 0.0, 0.0), 10.0).ToNurbsCurve()
+            else:
+                crv = _MockCircleCurve(center=(0.0, 0.0, 0.0), radius=10.0)
+
+            # Pick off-curve along theta = 60 deg (radius 12 -> projects to radius 10).
+            pick_x = 6.0
+            pick_y = 6.0 * math.sqrt(3.0)
+            exp_pt = (5.0, 5.0 * math.sqrt(3.0), 0.0)
+            exp_tan = (-math.sqrt(3.0) / 2.0, 0.5, 0.0)
+            pick_str = f"w{pick_x:.12f},{pick_y:.12f},0"
+
+            for cmd_cls, args, exp_types, exp_vol in (
+                (
+                    env.commands.CylinderCmd,
+                    ["AroundCurve", pick_str, "2.0", "6.0"],
+                    {"CYLINDER": 1, "PLANE": 2},
+                    math.pi * 2.0 ** 2 * 6.0,
+                ),
+                (
+                    env.commands.ConeCmd,
+                    ["AroundCurve", pick_str, "2.5", "5.0"],
+                    {"CONE": 1, "PLANE": 1},
+                    math.pi * 2.5 ** 2 * 5.0 / 3.0,
+                ),
+                (
+                    env.commands.SphereCmd,
+                    ["AroundCurve", pick_str, "1.5"],
+                    {"SPHERE": 1},
+                    4.0 / 3.0 * math.pi * 1.5 ** 3,
+                ),
+            ):
+                ctx = _FakeCtx(plane=env.cplane.WORLD_TOP, objects={"Arc": crv}, selected=["Arc"])
+                _, ctx, msg, done = self._run(env, cmd_cls, args, ctx=ctx)
+                self.assertTrue(done)
+                self.assertIn(f"Created {cmd_cls.name}", msg)
+                self.assertEqual(len(ctx.undo_records), 1)
+                if not env.using_real_r3:
+                    call = env.recorded_calls[-1]
+                    center = call[1]
+                    pl = call[3] if cmd_cls is env.commands.SphereCmd else call[4]
+                    for g, e in zip(center, exp_pt):
+                        self.assertAlmostEqual(g, e, places=10)
+                    dot = sum(a * b for a, b in zip(pl.zaxis, exp_tan))
+                    self.assertAlmostEqual(abs(dot), 1.0, places=10)
+                else:
+                    geom = ctx.added[-1][1]
+                    self._assert_exact_solid(env, geom, exp_types, exp_vol)
+                    xf = env.kernel.recipe_of(geom)["xform"]
+                    origin = (xf[3], xf[7], xf[11])
+                    zaxis = (xf[2], xf[6], xf[10])
+                    for g, e in zip(origin, exp_pt):
+                        self.assertAlmostEqual(g, e, places=6)
+                    dot = sum(a * b for a, b in zip(zaxis, exp_tan))
+                    self.assertAlmostEqual(abs(dot), 1.0, places=6)
+
+    def test_asymmetric_off_origin_3point_and_fit_points(self):
+        """Non-symmetric, off-origin, tilted-plane inputs for 3Point and FitPoints."""
+        with _IsolatedCommandsEnv() as env:
+            # 1. Asymmetric tilted 3Point: circle centered at (1, 2, 3), r = 5,
+            #    in plane u=(1,0,0), v=(0,0.8,-0.6), normal=(0,0.6,0.8).
+            #    p1 = c + 5u = (6, 2, 3)
+            #    p2 = c + 5v = (1, 6, 0)
+            #    p3 = c + 5(-0.6u - 0.8v) = (-2, -1.2, 5.4)
+            exp_c = (1.0, 2.0, 3.0)
+            exp_n = (0.0, 0.6, 0.8)
+            _, ctx_3s, msg, done = self._run(
+                env,
+                env.commands.SphereCmd,
+                ["3Point", "w6,2,3", "w1,6,0", "w-2,-1.2,5.4"],
+            )
+            self.assertTrue(done)
+            self.assertIn("Created Sphere", msg)
+            if not env.using_real_r3:
+                _, c, r, pl = env.recorded_calls[-1]
+                for g, e in zip(c, exp_c):
+                    self.assertAlmostEqual(g, e, places=10)
+                self.assertAlmostEqual(r, 5.0, places=10)
+                dot = sum(a * b for a, b in zip(pl.zaxis, exp_n))
+                self.assertAlmostEqual(abs(dot), 1.0, places=10)
+            else:
+                geom = ctx_3s.added[-1][1]
+                self._assert_exact_solid(
+                    env,
+                    geom,
+                    {"SPHERE": 1},
+                    4.0 / 3.0 * math.pi * 5.0 ** 3,
+                    expected_bbox=(-4.0, -3.0, -2.0, 6.0, 7.0, 8.0),
+                )
+                xf = env.kernel.recipe_of(geom)["xform"]
+                zaxis = (xf[2], xf[6], xf[10])
+                self.assertAlmostEqual(abs(sum(a * b for a, b in zip(zaxis, exp_n))), 1.0, places=6)
+
+            _, ctx_3c, msg, done = self._run(
+                env,
+                env.commands.CylinderCmd,
+                ["3Point", "w6,2,3", "w1,6,0", "w-2,-1.2,5.4", "7"],
+            )
+            self.assertTrue(done)
+            self.assertIn("Created Cylinder", msg)
+            if not env.using_real_r3:
+                _, c, r, h, pl = env.recorded_calls[-1]
+                for g, e in zip(c, exp_c):
+                    self.assertAlmostEqual(g, e, places=10)
+                self.assertAlmostEqual(r, 5.0, places=10)
+                self.assertAlmostEqual(h, 7.0, places=10)
+                dot = sum(a * b for a, b in zip(pl.zaxis, exp_n))
+                self.assertAlmostEqual(abs(dot), 1.0, places=10)
+            else:
+                geom = ctx_3c.added[-1][1]
+                self._assert_exact_solid(
+                    env, geom, {"CYLINDER": 1, "PLANE": 2}, math.pi * 5.0 ** 2 * 7.0
+                )
+                xf = env.kernel.recipe_of(geom)["xform"]
+                for g, e in zip((xf[3], xf[7], xf[11]), exp_c):
+                    self.assertAlmostEqual(g, e, places=6)
+                zaxis = (xf[2], xf[6], xf[10])
+                self.assertAlmostEqual(abs(sum(a * b for a, b in zip(zaxis, exp_n))), 1.0, places=6)
+
+            # 2. Asymmetric off-origin FitPoints Sphere: center (2.5, -1.5, 4.0), r = 5.0.
+            mk_pt = (
+                (lambda p: __import__("rhino3dm").Point(__import__("rhino3dm").Point3d(*p)))
+                if env.using_real_r3
+                else (lambda p: types.SimpleNamespace(fit_points=[p]))
+            )
+            sphere_pts = {
+                "S1": mk_pt((7.5, -1.5, 4.0)),
+                "S2": mk_pt((-0.5, 2.5, 4.0)),
+                "S3": mk_pt((2.5, -4.5, 8.0)),
+                "S4": mk_pt((5.5, -1.5, 0.0)),
+                "S5": mk_pt((-1.5, -1.5, 7.0)),
+            }
+            ctx_fs = _FakeCtx(
+                plane=env.cplane.WORLD_TOP,
+                objects=sphere_pts,
+                selected=list(sphere_pts.keys()),
+            )
+            _, ctx_fs, msg, done = self._run(env, env.commands.SphereCmd, ["FitPoints"], ctx=ctx_fs)
+            self.assertTrue(done)
+            self.assertIn("Created Sphere", msg)
+            if not env.using_real_r3:
+                _, c, r, _ = env.recorded_calls[-1]
+                for g, e in zip(c, (2.5, -1.5, 4.0)):
+                    self.assertAlmostEqual(g, e, places=10)
+                self.assertAlmostEqual(r, 5.0, places=10)
+            else:
+                self._assert_exact_solid(
+                    env,
+                    ctx_fs.added[-1][1],
+                    {"SPHERE": 1},
+                    4.0 / 3.0 * math.pi * 5.0 ** 3,
+                    expected_bbox=(-2.5, -6.5, -1.0, 7.5, 3.5, 9.0),
+                )
+
+            # 3. Asymmetric tilted off-origin FitPoints Cylinder:
+            #    circle centered at (1, 2, 3), r = 5, normal (0, 0.6, 0.8), height = 7.
+            u = (1.0, 0.0, 0.0)
+            v = (0.0, 0.8, -0.6)
+            circle_pts = {}
+            for idx, ang in enumerate((0.1, 1.3, 2.7, 4.2, 5.5)):
+                ca, sa = math.cos(ang), math.sin(ang)
+                pt = tuple(exp_c[k] + 5.0 * (ca * u[k] + sa * v[k]) for k in range(3))
+                circle_pts[f"T{idx}"] = mk_pt(pt)
+            ctx_fc = _FakeCtx(
+                plane=env.cplane.WORLD_TOP,
+                objects=circle_pts,
+                selected=list(circle_pts.keys()),
+            )
+            _, ctx_fc, msg, done = self._run(
+                env, env.commands.CylinderCmd, ["FitPoints", "7"], ctx=ctx_fc
+            )
+            self.assertTrue(done)
+            self.assertIn("Created Cylinder", msg)
+            if not env.using_real_r3:
+                _, c, r, h, pl = env.recorded_calls[-1]
+                for g, e in zip(c, exp_c):
+                    self.assertAlmostEqual(g, e, places=10)
+                self.assertAlmostEqual(r, 5.0, places=10)
+                self.assertAlmostEqual(h, 7.0, places=10)
+                self.assertAlmostEqual(abs(sum(a * b for a, b in zip(pl.zaxis, exp_n))), 1.0, places=10)
+            else:
+                geom = ctx_fc.added[-1][1]
+                self._assert_exact_solid(
+                    env, geom, {"CYLINDER": 1, "PLANE": 2}, math.pi * 5.0 ** 2 * 7.0
+                )
+                xf = env.kernel.recipe_of(geom)["xform"]
+                for g, e in zip((xf[3], xf[7], xf[11]), exp_c):
+                    self.assertAlmostEqual(g, e, places=6)
+                zaxis = (xf[2], xf[6], xf[10])
+                self.assertAlmostEqual(abs(sum(a * b for a, b in zip(zaxis, exp_n))), 1.0, places=6)
 
 
 if __name__ == "__main__":
