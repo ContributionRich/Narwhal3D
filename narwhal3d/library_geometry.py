@@ -259,13 +259,19 @@ def _thumbnail(model, path):
         centre = (low + high) * 0.5
         extent = max((high - low).length, 1e-6)
         for item in model.file.Objects:
-            bm = bridge.geometry_to_bmesh(item.Geometry)
-            try:
-                mesh = bpy.data.meshes.new('Library thumbnail display')
+            if bridge.native_scene_publish_enabled():
+                # the runtime builds the same display mesh datablock (no object)
+                mesh = bridge.publish_display_mesh(
+                    'Library thumbnail display', bridge.geometry_display_spec(item.Geometry))
                 meshes.append(mesh)
-                bm.to_mesh(mesh)
-            finally:
-                bm.free()
+            else:
+                bm = bridge.geometry_to_bmesh(item.Geometry)
+                try:
+                    mesh = bpy.data.meshes.new('Library thumbnail display')
+                    meshes.append(mesh)
+                    bm.to_mesh(mesh)
+                finally:
+                    bm.free()
             display_points.extend(vertex.co.copy() for vertex in mesh.vertices)
             if not len(mesh.polygons) and not len(mesh.edges):
                 raise LibraryGeometryError(
@@ -291,7 +297,10 @@ def _thumbnail(model, path):
             frame = bridge.picture_frame(item.Geometry)
             if frame:
                 has_pictures = True
-                data.materials.append(_picture_display_material(frame['image']))
+                if bridge.native_scene_publish_enabled() and data is mesh:
+                    _picture_display_material(frame['image'], mesh)
+                else:
+                    data.materials.append(_picture_display_material(frame['image']))
             else:
                 material = bpy.data.materials.new('Library thumbnail surface')
                 material.diffuse_color = ob.color

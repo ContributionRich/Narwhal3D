@@ -247,6 +247,55 @@ Not wired, deliberately:
   still remove through `bpy.data` directly; `remove_display_objects` is the shared path
   they should call.
 
+## 5b. Implemented: S3 materials, interaction matrices, removal, thumbnails (opt-in)
+
+Same flag. `nh_scene_append_material` (checked by `nh_scene_material_check`: a named
+mesh, a material name and image path bounded like a path, a finite 0..1 layer colour XOR
+an absolute image path) makes the display material through the runtime's OWN RNA
+functions, called as `pyrna_func_call` calls them (parameters by identifier, the running
+context, an error report = the Python exception): `bpy.data.materials.get/new`,
+`nodes.get("Principled BSDF")`, `inputs["Base Color"].default_value`,
+`nodes.new("ShaderNodeTexImage")`, `images.load(path, check_existing=True)`,
+`tex.image = ...`, `links.new(...)` twice, then `mesh.materials.append`. Node defaults,
+locations and sockets are therefore the runtime's, never a copy. An unreadable image
+leaves the material untextured and returns a flag; Python logs the same line.
+
+* **Layer and Picture materials**: `_apply_layer_material`, `_picture_display_material`
+  (also in the library thumbnail scene).
+* **Interaction `matrix_world` writes** go through `bridge.set_matrix_world` ->
+  `nh_scene_set_properties`: commands (`_apply_transform_to_selection`,
+  `_NativeTransformCmd._native_display`, `MoveCmd._native_display`) and `ui.py` (three one-line edits: the in-place
+  rebuild reset, the Gumball deferred drag and its flush).
+* **Removal**: `rebuild_display`, `_remove_object_from_scene` and Delete's
+  `_remove_display_objects` call `bridge.remove_objects_from_scene` (`nh_scene_remove`
+  with `REMOVE_ORPHANS_MESH_ONLY`: unused MESHES only, as `meshes.remove` refuses other
+  data -- a camera's data survives exactly as before). `_remove_publication_allocations`
+  removes its objects without their data, then its own unused meshes
+  (`REMOVE_UNUSED_MESHES`).
+* **Library thumbnails**: `NH_SCENE_MODE_MESH` publishes a mesh datablock without an
+  object (`meshes.new` + `to_mesh`), so the thumbnail scene builds no Python BMesh.
+
+MEASURED and fixed on the way: `_picture_display_material` referenced `app_state`
+without importing it, so a Picture whose image file is missing raised `NameError`
+instead of logging "cannot be read; shown untextured" (both paths now log).
+
+Kept deliberately in Python BMesh: **`_welded_brep_mesh`** (the mesh-only Cap input and
+`edgefillet`). It is not display publication: it is a computational mesh whose
+consumers walk BMesh topology in Python and never publish it. Moving it into a runtime
+datablock would only add a round trip; its destination is the Rust geometry core, with
+the mesh commands. It keeps `_new_bmesh`, `_weld`, `_recalc_normals` and
+`brep_to_bmesh`'s BMesh branch alive after the flip.
+
+Selection state (S4) does not belong to the publication path -- display publication
+never selects -- and stays with the selection core and `ui.py`.
+
+Proof (`spike/test_native_scene_publish.py` section 9, 1347 checks): identical materials
+(nodes, locations, images, links, socket values, users), slots and log lines, first and
+second application, readable/unreadable/over-long image paths; refused before any
+material for an unknown mesh; mesh-only publication identical to `meshes.new` +
+`to_mesh`; removal with shared meshes and camera data; rollback with a reassigned
+mesh; interaction matrices; a whole rebuild. Mutants RED: 8 Python, 9 C++, 6 Rust.
+
 ## 6. Making native publication the default (prepared, NOT flipped)
 
 What has to be true first:
@@ -260,13 +309,12 @@ What has to be true first:
    owned-GUI host suites), not only the suites listed in the receipt.
 3. **An absent service is refused once, at startup, by name** -- not per object -- so a
    stale runtime cannot open a document that then fails object by object.
-4. **The BMesh consumers that are not display publication are routed or kept
-   deliberately**: the boolean mesh-only Cap input (`_welded_brep_mesh` ->
-   `brep_to_bmesh`) and the library thumbnail scene (`library_geometry.py`, which writes
-   a display BMesh into a temporary scene's mesh). Until then `_new_bmesh`,
-   `_recalc_normals`, `_shade_smooth` and `_weld` keep their BMesh branches (375 bytes).
-5. **S2 is done for the display paths** (section 5a); layer and picture materials are
-   S3, and the interaction-side `matrix_world` writes are not routed.
+4. **Decided** (section 5b): library thumbnails are routed; `_welded_brep_mesh` (Cap,
+   edgefillet) is kept deliberately, so `_new_bmesh`, `_recalc_normals`,
+   `_shade_smooth` and `_weld` keep their BMesh branches (375 bytes) after the flip.
+5. **S2 and S3 are done for the display paths** (sections 5a, 5b), including the
+   interaction matrices in commands and `ui.py`. Remaining direct `bpy.data` writes
+   outside the flag: selection (S4) and the thumbnail scene's camera/curves/render.
 6. **Open time is measured on a large document both ways** (the receipt has
    per-object timings only).
 
@@ -292,6 +340,15 @@ the receipt's script):
 | `commands._make_instance_display` `objects.new` + writes | 324 |
 | `commands._make_display_object` flag writes | 227 |
 | **S2 total** | **1,630** |
+| `commands._picture_display_material` Python body | 791 |
+| `commands._apply_layer_material` Python body | 425 |
+| `commands._make_display_object` Picture material append | 102 |
+| `commands._remove_publication_allocations` Python deletes | 450 |
+| `bridge.remove_objects_from_scene` Python loop | 289 |
+| `bridge.set_matrix_world` attribute branch | 43 |
+| `library_geometry._thumbnail` BMesh + material branch | 415 |
+| **S3 total** | **2,515** |
+| **all three** | **7,439** |
 
 The producers themselves (grids, trimmed planar faces, curve points) stay Python until
 they move to Rust; they no longer touch BMesh, so that move needs no runtime change.

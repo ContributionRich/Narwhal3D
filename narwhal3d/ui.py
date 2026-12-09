@@ -17423,7 +17423,7 @@ def _rebuild_one(name, geom):
     if ob is not None:
         from mathutils import Matrix
         if ob.matrix_world != Matrix.Identity(4):
-            ob.matrix_world = Matrix.Identity(4)
+            bridge.set_matrix_world(ob, Matrix.Identity(4))
             bridge.note_display_changed(ob.name)
     return True
 
@@ -24362,7 +24362,7 @@ def _gumball_defer(st, xform):
             # Curves remain at their original matrix: draw_curves applies the
             # accumulated transform to their single preview batch below.
             if ob.name not in d["curve_names"] or not modal_drag:
-                ob.matrix_world = mm @ ob.matrix_world
+                bridge.set_matrix_world(ob, mm @ ob.matrix_world)
                 if ob.name in d["curve_names"]:
                     # Standalone helper/probe callers have no modal draw state; retain
                     # the legacy matrix path for them. Real modal drags use the batch.
@@ -24380,7 +24380,7 @@ def _gumball_flush(st):
     for name, m in d["start"].items():
         ob = bpy.data.objects.get(name)
         if ob is not None:
-            ob.matrix_world = m
+            bridge.set_matrix_world(ob, m)
     # `apply_transform` transforms the SELECTION and nothing else, so those names are
     # the whole change. Reporting them (rather than dropping every cache) is what keeps
     # the next drag's first move from re-sampling the entire document -- Verified 14 s

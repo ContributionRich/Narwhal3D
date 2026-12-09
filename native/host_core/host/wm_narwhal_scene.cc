@@ -49,6 +49,7 @@
 #include "BKE_mesh.h"
 #include "BKE_mesh_types.hh"
 #include "BKE_object.hh"
+#include "BKE_report.hh"
 
 #include "DEG_depsgraph.hh"
 #include "DEG_depsgraph_build.hh"
@@ -427,6 +428,32 @@ Collection *editable_collection(Collection *collection)
   return collection;
 }
 
+/* `mesh = bpy.data.meshes.new(name); bm.to_mesh(mesh); bm.free()` -- no object. */
+int32_t create_mesh(Main *bmain, const NhSceneMeshRequest &request, NhScenePublishResult *result)
+{
+  int32_t status = NH_OK;
+  BMesh *bm = build_node(request.parts,
+                         0,
+                         (request.flags & NH_SCENE_REQUEST_REQUIRE_VERTICES) != 0,
+                         &status);
+  if (bm == nullptr) {
+    return status;
+  }
+  char name[MAX_ID_NAME - 2];
+  validated_name(request.name, name);
+  Mesh *mesh = BKE_mesh_add(bmain, name);
+  id_us_min(&mesh->id);
+  WM_main_add_notifier(NC_ID | NA_ADDED, nullptr);
+  write_mesh(bmain, bm, mesh);
+  BM_mesh_free(bm);
+  result->vertices = uint32_t(mesh->verts_num);
+  result->edges = uint32_t(mesh->edges_num);
+  result->faces = uint32_t(mesh->faces_num);
+  result->session_uid = mesh->id.session_uid;
+  copy_name(result->mesh_name, mesh->id);
+  return NH_OK;
+}
+
 int32_t create(Main *bmain, const NhSceneMeshRequest &request, NhScenePublishResult *result)
 {
   Scene *scene = reinterpret_cast<Scene *>(BKE_libblock_find_name(bmain, ID_SCE, request.scene));
@@ -508,8 +535,14 @@ extern "C" int32_t nh_scene_publish_mesh(const NhSceneMeshRequest *request,
     return NH_FAILED;
   }
   try {
-    return request->mode == NH_SCENE_MODE_REPLACE ? replace(bmain, *request, result) :
-                                                    create(bmain, *request, result);
+    switch (request->mode) {
+      case NH_SCENE_MODE_REPLACE:
+        return replace(bmain, *request, result);
+      case NH_SCENE_MODE_MESH:
+        return create_mesh(bmain, *request, result);
+      default:
+        return create(bmain, *request, result);
+    }
   }
   catch (...) {
     /* An allocation failure while building, before any datablock exists. */
@@ -797,6 +830,30 @@ extern "C" int32_t nh_scene_remove(const NhSceneRemove *request, uint64_t *remov
   if (bmain == nullptr) {
     return NH_FAILED;
   }
+  if (request->flags == NH_SCENE_REMOVE_UNUSED_MESHES) {
+    /* `if mesh.users == 0: bpy.data.meshes.remove(mesh)` for each allocated mesh */
+    Vector<ID *> meshes;
+    for (uint64_t i = 0; i < request->count; i++) {
+      ID *id = BKE_libblock_find_name(bmain, ID_ME, request->objects[i]);
+      if (id == nullptr) {
+        return NH_STALE;
+      }
+      meshes.append_non_duplicates(id);
+    }
+    Set<ID *> unused;
+    for (ID *id : meshes) {
+      if (id->us == 0) {
+        unused.add(id);
+      }
+    }
+    if (!unused.is_empty()) {
+      BKE_id_multi_delete(bmain, unused);
+      WM_main_add_notifier(NC_WINDOW, nullptr);
+    }
+    *removed = uint64_t(unused.size());
+    return NH_OK;
+  }
+  const bool mesh_only = (request->flags & NH_SCENE_REMOVE_ORPHANS_MESH_ONLY) != 0;
   Set<ID *> objects;
   Vector<ID *> data;
   for (uint64_t i = 0; i < request->count; i++) {
@@ -820,7 +877,8 @@ extern "C" int32_t nh_scene_remove(const NhSceneRemove *request, uint64_t *remov
   if ((request->flags & NH_SCENE_REMOVE_ORPHAN_MESHES) != 0) {
     Set<ID *> orphans;
     for (ID *id : data) {
-      if (id->us == 0) {
+      /* `meshes.remove(data)` refuses (TypeError) any other kind of data */
+      if (id->us == 0 && (!mesh_only || GS(id->name) == ID_ME)) {
         orphans.add(id);
       }
     }
@@ -899,6 +957,329 @@ extern "C" int32_t nh_scene_app_collection(const NhSceneCollection *request)
     {
       return NH_FAILED;
     }
+  }
+  return NH_OK;
+}
+
+/* ---------------------------------------------------------------------------------------
+ * S3: display materials, made through the runtime's own RNA functions exactly as the
+ * Python display code called them (`pyrna_func_call`: parameters by identifier, the
+ * running context, reports turned into a refusal), so node defaults, sockets and links
+ * are the runtime's, not a copy of them.
+ * ------------------------------------------------------------------------------------- */
+
+namespace blender {
+
+static_assert(sizeof(NhSceneMaterial) == 72, "scene material ABI");
+
+namespace {
+
+/* One RNA function call with its parameter list. */
+class RnaCall {
+ public:
+  RnaCall(const PointerRNA &self, const char *name) : self_(self)
+  {
+    func_ = RNA_struct_find_function(self_.type, name);
+    if (func_ != nullptr) {
+      RNA_parameter_list_create(&parms_, &self_, func_);
+      live_ = true;
+    }
+  }
+  ~RnaCall()
+  {
+    if (live_) {
+      RNA_parameter_list_free(&parms_);
+    }
+  }
+  RnaCall(const RnaCall &) = delete;
+  RnaCall &operator=(const RnaCall &) = delete;
+
+  bool string(const char *id, const char *value)
+  {
+    PropertyRNA *parm;
+    void *data = slot(id, &parm);
+    if (data == nullptr || RNA_property_type(parm) != PROP_STRING) {
+      return false;
+    }
+    if (RNA_property_flag(parm) & PROP_THICK_WRAP) {
+      BLI_strncpy(static_cast<char *>(data), value, RNA_property_string_maxlength(parm));
+    }
+    else {
+      *static_cast<const char **>(data) = value;
+    }
+    return true;
+  }
+  bool boolean(const char *id, const bool value)
+  {
+    PropertyRNA *parm;
+    void *data = slot(id, &parm);
+    if (data == nullptr || RNA_property_type(parm) != PROP_BOOLEAN) {
+      return false;
+    }
+    *static_cast<bool *>(data) = value;
+    return true;
+  }
+  /* `value` must outlive the call (a non-thick RNA pointer parameter keeps its address). */
+  bool pointer(const char *id, PointerRNA &value)
+  {
+    PropertyRNA *parm;
+    void *data = slot(id, &parm);
+    if (data == nullptr || RNA_property_type(parm) != PROP_POINTER) {
+      return false;
+    }
+    if (RNA_parameter_flag(parm) & PARM_RNAPTR) {
+      if (RNA_property_flag(parm) & PROP_THICK_WRAP) {
+        *static_cast<PointerRNA *>(data) = value;
+      }
+      else {
+        *static_cast<PointerRNA **>(data) = &value;
+      }
+    }
+    else {
+      *static_cast<void **>(data) = value.data;
+    }
+    return true;
+  }
+  /* False when the function is missing or reported an error (Python raised). */
+  bool call(bContext *C)
+  {
+    if (!live_) {
+      return false;
+    }
+    ReportList reports;
+    BKE_reports_init(&reports, RPT_STORE | RPT_PRINT_HANDLED_BY_OWNER);
+    RNA_function_call(C, &reports, &self_, func_, &parms_);
+    const bool failed = BKE_reports_contain(&reports, RPT_ERROR);
+    BKE_reports_free(&reports);
+    return !failed;
+  }
+  /* The returned pointer, as `pyrna_param_to_py` wraps it. */
+  PointerRNA result(const char *id)
+  {
+    PropertyRNA *parm;
+    void *data = slot(id, &parm);
+    if (data == nullptr || RNA_property_type(parm) != PROP_POINTER) {
+      return PointerRNA_NULL;
+    }
+    StructRNA *type = RNA_property_pointer_type(&self_, parm);
+    if (RNA_parameter_flag(parm) & PARM_RNAPTR) {
+      return (RNA_property_flag(parm) & PROP_THICK_WRAP) ?
+                 *static_cast<PointerRNA *>(data) :
+                 **static_cast<PointerRNA **>(data);
+    }
+    void *value = *static_cast<void **>(data);
+    if (value == nullptr) {
+      return PointerRNA_NULL;
+    }
+    return RNA_struct_is_ID(type) ? RNA_id_pointer_create(static_cast<ID *>(value)) :
+                                    RNA_pointer_create_discrete(self_.owner_id, type, value);
+  }
+
+ private:
+  void *slot(const char *id, PropertyRNA **r_parm)
+  {
+    if (!live_) {
+      return nullptr;
+    }
+    PropertyRNA *parm = RNA_function_find_parameter(&self_, func_, id);
+    if (parm == nullptr) {
+      return nullptr;
+    }
+    *r_parm = parm;
+    void *data = nullptr;
+    RNA_parameter_get(&parms_, parm, &data);
+    return data;
+  }
+
+  PointerRNA self_;
+  FunctionRNA *func_ = nullptr;
+  ParameterList parms_;
+  bool live_ = false;
+};
+
+/* `owner.<collection>` as Python sees it for a method call (`collection_type_get`). */
+bool collection_self(PointerRNA owner, const char *name, PointerRNA *r_self)
+{
+  PropertyRNA *prop = RNA_struct_find_property(&owner, name);
+  return prop != nullptr && RNA_property_type(prop) == PROP_COLLECTION &&
+         RNA_property_collection_type_get(&owner, prop, r_self);
+}
+
+/* `owner.<collection>[key]` / `.get(key)`; NULL pointer when absent. */
+PointerRNA lookup(PointerRNA owner, const char *collection, const char *key)
+{
+  PointerRNA found = PointerRNA_NULL;
+  PropertyRNA *prop = RNA_struct_find_property(&owner, collection);
+  if (prop == nullptr || RNA_property_type(prop) != PROP_COLLECTION ||
+      !RNA_property_collection_lookup_string(&owner, prop, key, &found))
+  {
+    return PointerRNA_NULL;
+  }
+  return found;
+}
+
+/* `bpy.data.materials.new(name)` */
+PointerRNA new_material(bContext *C, Main *bmain, const char *name)
+{
+  PointerRNA self;
+  if (!collection_self(RNA_main_pointer_create(bmain), "materials", &self)) {
+    return PointerRNA_NULL;
+  }
+  RnaCall call(self, "new");
+  if (!call.string("name", name) || !call.call(C)) {
+    return PointerRNA_NULL;
+  }
+  return call.result("material");
+}
+
+/* `socket.default_value = (r, g, b, a)` */
+bool set_color(bContext *C, PointerRNA socket, const double color[4])
+{
+  PropertyRNA *prop = RNA_struct_find_property(&socket, "default_value");
+  if (prop == nullptr || RNA_property_type(prop) != PROP_FLOAT ||
+      RNA_property_array_length(&socket, prop) != 4 || !RNA_property_editable(&socket, prop))
+  {
+    return false;
+  }
+  const float values[4] = {float(color[0]), float(color[1]), float(color[2]), float(color[3])};
+  RNA_property_float_set_array(&socket, prop, values);
+  update(C, socket, prop);
+  return true;
+}
+
+/* `links.new(output_socket, input_socket)` */
+bool new_link(bContext *C, PointerRNA tree, PointerRNA from, PointerRNA to)
+{
+  PointerRNA self;
+  if (from.data == nullptr || to.data == nullptr || !collection_self(tree, "links", &self)) {
+    return false;
+  }
+  RnaCall call(self, "new");
+  return call.pointer("input", from) && call.pointer("output", to) && call.call(C);
+}
+
+/* `_apply_layer_material` / `_picture_display_material`: the material, created when no
+ * material has this exact name. */
+int32_t display_material(bContext *C,
+                         Main *bmain,
+                         const NhSceneMaterial &request,
+                         PointerRNA *r_material,
+                         uint32_t *r_flags)
+{
+  if (ID *found = BKE_libblock_find_name(bmain, ID_MA, request.material)) {
+    *r_material = RNA_id_pointer_create(found);
+    return NH_OK;
+  }
+  PointerRNA material = new_material(C, bmain, request.material);
+  if (material.data == nullptr) {
+    return NH_FAILED;
+  }
+  *r_material = material;
+  /* mat.use_nodes = True */
+  if (set_boolean(C, material, "use_nodes", true) != NH_OK) {
+    return NH_FAILED;
+  }
+  PointerRNA tree = RNA_pointer_get(&material, "node_tree");
+  if (tree.data == nullptr) {
+    return NH_FAILED;
+  }
+  PointerRNA bsdf = lookup(tree, "nodes", "Principled BSDF");
+  if (request.kind == NH_SCENE_MATERIAL_LAYER) {
+    if (bsdf.data != nullptr &&
+        !set_color(C, lookup(bsdf, "inputs", "Base Color"), request.color))
+    {
+      return NH_FAILED;
+    }
+    return NH_OK;
+  }
+  /* tex = nodes.new("ShaderNodeTexImage") */
+  PointerRNA nodes;
+  if (!collection_self(tree, "nodes", &nodes)) {
+    return NH_FAILED;
+  }
+  PointerRNA tex;
+  {
+    RnaCall call(nodes, "new");
+    if (!call.string("type", "ShaderNodeTexImage") || !call.call(C)) {
+      return NH_FAILED;
+    }
+    tex = call.result("node");
+  }
+  if (tex.data == nullptr) {
+    return NH_FAILED;
+  }
+  /* tex.image = bpy.data.images.load(path, check_existing=True); RuntimeError -> logged */
+  PointerRNA images;
+  if (!collection_self(RNA_main_pointer_create(bmain), "images", &images)) {
+    return NH_FAILED;
+  }
+  RnaCall load(images, "load");
+  if (!load.string("filepath", request.image) || !load.boolean("check_existing", true)) {
+    return NH_FAILED;
+  }
+  if (load.call(C)) {
+    PointerRNA image = load.result("image");
+    PropertyRNA *prop = RNA_struct_find_property(&tex, "image");
+    if (prop == nullptr || RNA_property_type(prop) != PROP_POINTER ||
+        !RNA_property_editable(&tex, prop))
+    {
+      return NH_FAILED;
+    }
+    RNA_property_pointer_set(&tex, prop, image, nullptr);
+    update(C, tex, prop);
+  }
+  else {
+    *r_flags |= NH_SCENE_MATERIAL_IMAGE_UNREADABLE;
+  }
+  if (bsdf.data != nullptr) {
+    if (!new_link(C, tree, lookup(tex, "outputs", "Color"), lookup(bsdf, "inputs", "Base Color")) ||
+        !new_link(C, tree, lookup(tex, "outputs", "Alpha"), lookup(bsdf, "inputs", "Alpha")))
+    {
+      return NH_FAILED;
+    }
+  }
+  return NH_OK;
+}
+
+}  // namespace
+}  // namespace blender
+
+extern "C" int32_t nh_scene_append_material(const NhSceneMaterial *request, uint32_t *flags)
+{
+  using namespace blender;
+  if (flags == nullptr) {
+    return NH_MALFORMED;
+  }
+  *flags = 0;
+  if (!BLI_thread_is_main()) {
+    return NH_BUSY;
+  }
+  const int32_t checked = nh_scene_material_check(request);
+  if (checked != NH_OK) {
+    return checked;
+  }
+  Main *bmain = G_MAIN;
+  bContext *C = running_context();
+  if (bmain == nullptr || C == nullptr) {
+    return NH_FAILED;
+  }
+  ID *mesh = BKE_libblock_find_name(bmain, ID_ME, request->mesh);
+  if (mesh == nullptr) {
+    return NH_STALE; /* before any material is made */
+  }
+  PointerRNA material = PointerRNA_NULL;
+  const int32_t made = display_material(C, bmain, *request, &material, flags);
+  if (made != NH_OK) {
+    return made;
+  }
+  /* mesh.materials.append(material) */
+  PointerRNA slots;
+  if (!collection_self(RNA_id_pointer_create(mesh), "materials", &slots)) {
+    return NH_FAILED;
+  }
+  RnaCall append(slots, "append");
+  if (!append.pointer("material", material) || !append.call(C)) {
+    return NH_FAILED;
   }
   return NH_OK;
 }

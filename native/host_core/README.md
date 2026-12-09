@@ -279,5 +279,9 @@ and `nh_scene_app_collection` (checked by `nh_scene_property_check`,
 `nh_scene_object_new_check`, `nh_scene_remove_check`, `nh_scene_collection_check`) make
 the display's object lifecycle, placement and display-state writes through the runtime's
 property and ID-property layers; a property batch is checked whole before its first write.
+`nh_scene_append_material` (checked by `nh_scene_material_check`) makes the layer and
+Picture display materials through the runtime's own RNA functions and appends them;
+`NH_SCENE_MODE_MESH` publishes a display mesh without an object, and `nh_scene_remove`
+can restrict orphan deletion to meshes or roll back a publication's unused meshes.
 Display data only: never document geometry. Opt-in through
 `NARWHAL3D_NATIVE_SCENE_PUBLISH=1`. See `docs/NATIVE_SCENE_PUBLICATION.md`.
