@@ -46,6 +46,7 @@ pub const NATIVE_KINDS: &[&str] = &[
     "revolve",
     "shell",
     "sphere",
+    "split_isocurve_piece",
     "split_piece",
     "sweep1",
     "sweep1_freeform_approx",
@@ -515,6 +516,7 @@ fn required_keys(kind: &str) -> &'static str {
         "tube" => "('outer', 'inner', 'height')",
         "boolean" => "('op', 'a', 'b')",
         "native_master" => "('data',)",
+        "split_isocurve_piece" => "('a', 'u_params', 'v_params', 'signature')",
         _ => "its parameters",
     }
 }

@@ -6730,7 +6730,7 @@ def _project_to_plane(curve, origin, normal):
     return dup
 
 
-def _piece_geometry(face, source):
+def _piece_geometry(face, source, shrink=False):
     """The document geometry for one OCCT planar piece, carrying `source`'s Picture frame.
 
     ONE outer loop: `r3.Brep.CreateTrimmedPlane` builds the exact trimmed face natively
@@ -6744,6 +6744,9 @@ def _piece_geometry(face, source):
     k = _kernel()
     loops = occt.face_loops(face)
     recipe = {"kind": "planar_face", "loops": loops}
+    if shrink:
+        recipe["shrink"] = True
+        face = occt.from_recipe(recipe)
     geom = None
     if len(loops) == 1:
         o, x, y, _n = occt.face_plane(face)
@@ -6754,6 +6757,8 @@ def _piece_geometry(face, source):
             r3.Plane(r3.Point3d(*o), r3.Vector3d(*x), r3.Vector3d(*y)), pc)
         if trimmed is not None and trimmed.IsValid and len(trimmed.Faces) == 1:
             geom = trimmed
+            if shrink:
+                k.register_master(geom, face)
     if geom is None:
         geom = _proxy_from_occt(face)
         k.register_master(geom, face)
@@ -6764,7 +6769,7 @@ def _piece_geometry(face, source):
     return geom
 
 
-def split_planar_surface(geom, cutters):
+def split_planar_surface(geom, cutters, shrink=False):
     """the reference CAD application's Split on a PLANAR surface: the pieces the `cutters` (curves) make.
 
     The cutters are projected into the surface's plane and the face is split EXACTLY by
@@ -6790,7 +6795,7 @@ def split_planar_surface(geom, cutters):
     pieces = occt.split_face(face, wires)
     if len(pieces) < 2:
         return [geom]
-    return [_piece_geometry(p, geom) for p in pieces]
+    return [_piece_geometry(p, geom, shrink=shrink) for p in pieces]
 
 
 def trim_planar_surface(geom, cutters, pick):
@@ -6844,7 +6849,7 @@ def surface_face_shape(geom, record=True):
     return faces[0], recipe
 
 
-def split_surface(geom, cutters, direction=None):
+def split_surface(geom, cutters, direction=None, shrink=False):
     """the reference CAD application's Split on ANY single-face surface: the pieces the `cutters` (curves) make,
     each EXACT (; a planar surface keeps 's route).
 
@@ -6852,9 +6857,10 @@ def split_surface(geom, cutters, direction=None):
     on the surface -> as is; planar -> projected along its plane normal; a line (no unique
     plane) -> along `direction` (the command passes the active CPlane Z -- the plan-view
     case); 3-D -> pulled by closest points. Returns ``(pieces, report)``; one piece (the
-    surface itself) when nothing separates it. Raises ValueError by name."""
+    surface itself) when nothing separates it. When `shrink` is True, shrinks each
+    resulting piece's underlying surface to its active trim bounds. Raises ValueError by name."""
     if is_planar_surface(geom):
-        return split_planar_surface(geom, cutters), ["planar surface"]
+        return split_planar_surface(geom, cutters, shrink=shrink), ["planar surface"]
     occt = _occt()
     face, recipe = surface_face_shape(geom)
     if face is None:
@@ -6877,11 +6883,86 @@ def split_surface(geom, cutters, direction=None):
     pieces = occt.merge_seam_pieces(face, occt.split_face(face, tools))
     if len(pieces) < 2:
         return [geom], report
+    frame = picture_frame(geom)
     out = []
     for p in pieces:
-        out.append(occt_backed(p, {"kind": "split_piece", "a": recipe, "curves": curves,
-                                   "signature": occt.face_signature(p)}))
+        piece_recipe = {"kind": "split_piece", "a": recipe, "curves": curves,
+                        "signature": occt.face_signature(p)}
+        if shrink:
+            piece_recipe["shrink"] = True
+            p = occt.from_recipe(piece_recipe)
+        piece_geom = occt_backed(p, piece_recipe)
+        if frame is not None:
+            piece_geom.SetUserString("Narwhal3D:Picture", _picture().frame_to_json(frame))
+        out.append(piece_geom)
     return out, report
+
+
+def split_surface_isocurve(geom, points, direction="U", shrink=False, tolerance=1e-7):
+    """Split a single-face surface along exact U/V/Both isocurves through `points`.
+
+    Uses `native_split_isocurve` (Rust `pure_core`) to validate the surface UV domain,
+    enforce strict interior split parameters, and sort/deduplicate cuts, then delegates
+    the exact OCCT isocurve split and optional surface shrink to native `geometry_core`
+    via `occt_backend.from_recipe` so live creation and save/reload replay share one
+    implementation.
+    """
+    from . import native_split_isocurve
+
+    occt = _occt()
+    if occt is None:
+        raise ValueError("splitting a surface by isocurves needs the OCCT kernel, "
+                         "which is not installed")
+    if not is_single_surface(geom):
+        raise ValueError("Isocurve splitting supports single surfaces only")
+    face, recipe = surface_face_shape(geom)
+    if face is None:
+        raise ValueError(f"that surface cannot be split: {recipe}")
+    u0, u1, v0, v1, u_period, v_period = occt.face_uv_info(face)
+    proj_tol = max(float(tolerance), 1e-7)
+    uv_points = [occt.point_uv_on_face(face, pt, tol=proj_tol) for pt in points]
+    plan = native_split_isocurve.plan_isocurve_split(
+        (u0, u1),
+        (v0, v1),
+        direction,
+        uv_points,
+        u_period=u_period,
+        v_period=v_period,
+        param_tol=0.0,
+    )
+    compound = occt.from_recipe({
+        "kind": "split_isocurve_piece",
+        "a": recipe,
+        "u_params": list(plan.u_params),
+        "v_params": list(plan.v_params),
+        "shrink": bool(shrink),
+        "signature": "*",
+    })
+    pieces = occt.unique_faces(compound)
+    if len(pieces) < 2:
+        return [geom]
+    if occt.face_plane(face) is not None and not shrink:
+        return [_piece_geometry(p, geom, shrink=False) for p in pieces]
+    frame = picture_frame(geom)
+    out = []
+    for p in pieces:
+        if occt.face_plane(p) is not None and len(occt.face_loops(p)) == 1 and not shrink:
+            out.append(_piece_geometry(p, geom, shrink=False))
+            continue
+        piece_recipe = {
+            "kind": "split_isocurve_piece",
+            "a": recipe,
+            "u_params": list(plan.u_params),
+            "v_params": list(plan.v_params),
+            "signature": occt.face_signature(p),
+        }
+        if shrink:
+            piece_recipe["shrink"] = True
+        piece_geom = occt_backed(p, piece_recipe)
+        if frame is not None:
+            piece_geom.SetUserString("Narwhal3D:Picture", _picture().frame_to_json(frame))
+        out.append(piece_geom)
+    return out
 
 
 def _true_plane_normal(c, rel_tol=1e-9):

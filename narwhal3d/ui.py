@@ -9948,6 +9948,14 @@ class NARWHAL_OT_command_input(Operator):
                                       grid_axis=axis_constraint, mouse_region=(rx, ry))
                     if snapped is not None:
                         pt = snapped.point
+                    else:
+                        surface_target = (cmd.surface_pick_target()
+                                          if callable(getattr(cmd, "surface_pick_target", None))
+                                          else None)
+                        if surface_target:
+                            hit_pt = object_pick_location(area, sp, region, rx, ry, surface_target)
+                            if hit_pt is not None:
+                                pt = hit_pt
                     if pt is not None:
                         trim_drag_latched = (_trim_drag_command(cmd)
                                              and pick_curve_object(
