@@ -653,6 +653,7 @@ PURE_SUITES=(
     spike/test_research13_selection.py
     spike/test_set_group_name.py
     spike/test_purge.py
+    spike/test_pipe_options.py
     spike/test_purge_groups.py
     spike/test_gumball_align_object.py
     spike/test_measure.py

@@ -21496,16 +21496,18 @@ class PipeCmd(Command):
     "End radius". The end radius defaults to the start radius (Enter accepts it) -- the
     constant-radius pipe the reference CAD application's default flow produces.
 
-    (the help gives no default for Cap): `Cap` defaults to **Flat** -- a capped pipe
-    is airtight and manufacturable, the default a solid-waiting user expects, and it is
-    the one of the three Cap modes we build. `Cap=None` (open) and `Cap=Flat` are built;
-    `Cap=Round` (a hemispherical cap) is refused by name, not approximated.
+    `Cap` defaults to **Flat** -- a capped pipe is airtight and manufacturable.
+    `Cap=None` (open), `Cap=Flat` (planar caps), and `Cap=Round` (exact OCCT
+    hemispherical `SPHERE` caps) are built with durable recipes.
+    `Diameter/Radius` (default `Radius`), `Thick` (two-wall hollow pipe, default `No`),
+    and `Multiple` (multiple rail curves in one Undo step, default `No`) are built
+    with Rust option validation/normalization in `native/pure_core/src/pipe_options.rs`.
 
-    Declared, not built (each reports "not implemented yet" by name when used): `Thick`
-    (two walls), `Diameter/Radius`, `FitRail`, `Output`, `Multiple` (more
-    than one rail), `ChainEdges`. A taper (an end radius different from the start) is built
-    exactly: Global linear, Local with an S law. A refused option adds nothing. NEVER fall back to `sweep.pipe`'s loft route
-    (the geometry integrity rule).
+    Declared, not built (each reports "not implemented yet" by name when used):
+    `FitRail`, `Output=SubD`, `ChainEdges`, and an intermediate radius at a point
+    along the rail. A taper (an end radius different from the start) is built
+    exactly: Global linear, Local with an S law. A refused option adds nothing.
+    NEVER fall back to `sweep.pipe`'s loft route (the geometry integrity rule).
     """
     name = "Pipe"
     description = "Build an exact constant-radius pipe along a curve."
@@ -21523,8 +21525,59 @@ class PipeCmd(Command):
              ("Point for next radius. Press Enter for none:", TEXT)]
     preselect_names = 1
 
+    def __init__(self):
+        super().__init__()
+        self.size_mode = "radius"
+        self._thick_active = bool(self.opt.get("Thick", False))
+        self._multiple_active = bool(self.opt.get("Multiple", False))
+        self._sync_steps()
+
+    def _first_rail_name(self):
+        if not self.args:
+            return None
+        first = self.args[0]
+        if isinstance(first, list):
+            return first[0] if first else None
+        return first
+
+    def _sync_steps(self):
+        """Keep `self.steps` aligned with `Multiple`, `Thick`, and `Diameter/Radius`."""
+        select_kind = OBJECTS_MULTI if self._multiple_active else OBJECTS
+        diam = self.size_mode == "diameter"
+        noun = "diameter" if diam else "radius"
+        start_default = "2.000" if diam else "1.000"
+        if len(self.args) >= 2:
+            try:
+                second_default = f"{float(self.args[1]) * 0.5:.3f}"
+            except (TypeError, ValueError):
+                second_default = "1.000" if diam else "0.500"
+        else:
+            second_default = "1.000" if diam else "0.500"
+        if self._thick_active:
+            # OURS: Thick=Yes prompts for both walls at start and both walls at end.
+            self.steps = [
+                ("Select curves to pipe:", select_kind),
+                (f"Start {noun} <{start_default}>:", DISTANCE),
+                (f"Second start {noun} <{second_default}>:", DISTANCE),
+                (f"End {noun}:", DISTANCE),
+                (f"Second end {noun}:", DISTANCE),
+                ("Point for next radius. Press Enter for none:", TEXT),
+            ]
+        else:
+            self.steps = [
+                ("Select curves to pipe:", select_kind),
+                (f"Start {noun} <{start_default}>:", DISTANCE),
+                (f"End {noun}:", DISTANCE),
+                ("Point for next radius. Press Enter for none:", TEXT),
+            ]
+
+    def _is_end_step(self):
+        if self.opt.get("Thick"):
+            return self.step_index in (3, 4)
+        return self.step_index == 2
+
     def _rail_end(self, ctx_or_resolve, end):
-        name = self.args[0] if self.args else None
+        name = self._first_rail_name()
         resolve = (ctx_or_resolve if callable(ctx_or_resolve)
                    else getattr(ctx_or_resolve, "geom_by_name", None))
         rail = resolve(name) if (resolve and name) else None
@@ -21540,44 +21593,59 @@ class PipeCmd(Command):
             return parse_number(stripped)
         except ValueError:
             pass
-        found = self._rail_end(ctx, self.step_index == 2)
+        found = self._rail_end(ctx, self._is_end_step())
         if found is None:
             raise ValueError("Pipe: there is no rail to measure the radius from")
         point = parse_point(stripped, self._active_cplane(ctx), found[0])
-        return self._curve_distance(ctx, point)
+        dist = self._curve_distance(ctx, point)
+        # OURS: a picked point measures radial distance from the rail centerline, so in
+        # Diameter mode store 2 * dist so Rust halving reproduces the exact picked radius.
+        return 2.0 * dist if self.size_mode == "diameter" else dist
 
     def _curve_distance(self, ctx_or_resolve, point):
-        name = self.args[0] if self.args else None
+        name = self._first_rail_name()
         resolve = (ctx_or_resolve if callable(ctx_or_resolve)
                    else getattr(ctx_or_resolve, "geom_by_name", None))
         rail = resolve(name) if (resolve and name) else None
         from . import nearest
         return nearest.distance_to_curve(rail, tuple(point))     # solved, not sampled
 
+    def _preview_radius(self, raw_value):
+        from . import native_pipe
+        try:
+            return native_pipe.radius_from_input(
+                float(raw_value), is_diameter=(self.size_mode == "diameter"))
+        except ValueError:
+            return 0.0
+
     def preview_circles(self, resolve, cursor):
         """The live radius circle(s), across the rail at its start (and end)."""
         out = []
+        end_step = 3 if self.opt.get("Thick") else 2
         for end in (False, True):
-            if end and self.step_index < 2:
+            if end and self.step_index < end_step:
                 break
             found = self._rail_end(resolve, end)
             if found is None:
                 return []
             center, tangent = found
+            arg_idx = end_step if end else 1
             if end or self.step_index == 1:
-                live = len(self.args) == (3 if end else 2)
-                r = (float(self.args[2 if end else 1]) if live
+                has_value = len(self.args) > arg_idx
+                r = (self._preview_radius(self.args[arg_idx]) if has_value
                      else self._curve_distance(resolve, cursor))
             else:
-                r = float(self.args[1])
+                r = self._preview_radius(self.args[1])
             out.append((center, tangent, r))
         return out
+
     options = (
         opts.Option("Cap", opts.ENUM, choices=("None", "Flat", "Round"), default="Flat",
                     help="Specifies how to cap the ends (default: Flat)."),
         opts.Option("Thick", opts.TOGGLE, default=False,
                     help="Whether the pipe has two walls or one."),
-        opts.Option("Diameter/Radius", opts.MODE,
+        opts.Option("Diameter/Radius", opts.ENUM, choices=("Radius", "Diameter"),
+                    default="Radius",
                     help="Toggle between picking a Radius and picking a Diameter."),
         opts.Option("FitRail", opts.MODE,
                     help="Fit a polycurve of lines and arcs to a single surface."),
@@ -21586,18 +21654,62 @@ class PipeCmd(Command):
                     help="Local: the radius stays constant at the ends and changes in the "
                          "middle (S-curve law). Global: the radius is blended linearly "
                          "from one end to the other."),
-        opts.Option("Output", opts.MODE, help="Output type."),
-        opts.Option("Multiple", opts.MODE, help="Allow selecting more than one curve."),
+        opts.Option("Output", opts.ENUM, choices=("Surface", "SubD"), default="Surface",
+                    help="Output type (default: Surface; SubD is not implemented yet)."),
+        opts.Option("Multiple", opts.TOGGLE, default=False,
+                    help="Allow selecting more than one curve."),
         opts.Option("ChainEdges", opts.MODE,
                     help="Selects surface edges touching the selected edge."),
     )
+
+    def on_option_set(self, option, value, ctx):
+        if option.name == "Diameter/Radius":
+            new_mode = "diameter" if str(value).lower().startswith("d") else "radius"
+            if new_mode != self.size_mode:
+                # Preserve the physical radius of any values entered before switching modes.
+                scale = 2.0 if new_mode == "diameter" else 0.5
+                for idx in range(1, len(self.args)):
+                    if isinstance(self.args[idx], (int, float)):
+                        self.args[idx] = float(self.args[idx]) * scale
+                self.size_mode = new_mode
+            self._sync_steps()
+            return f"Pipe: size input is {self.size_mode}", False
+        if option.name == "Thick":
+            wanted = bool(value)
+            if wanted != self._thick_active and self.step_index > 1:
+                self.opt["Thick"] = self._thick_active
+                return "Pipe: Thick must be set before entering radii", False
+            self._thick_active = wanted
+            self._sync_steps()
+            return f"Pipe: Thick={'Yes' if wanted else 'No'}", False
+        if option.name == "Multiple":
+            wanted = bool(value)
+            if wanted != self._multiple_active and self.step_index > 0:
+                self.opt["Multiple"] = self._multiple_active
+                return "Pipe: Multiple must be set before selecting curves", False
+            self._multiple_active = wanted
+            self._sync_steps()
+            return f"Pipe: Multiple={'Yes' if wanted else 'No'}", False
+        return super().on_option_set(option, value, ctx)
 
     def _enter_default(self, ctx):
         # The end radius defaults to the start radius (Enter accepts it) -- the
         # constant-radius pipe is the default flow, so an empty Enter at the "End radius:"
         # step takes the value already given at "Start radius:".
+        diam = self.size_mode == "diameter"
         if self.step_index == 1:
-            return 1.0
+            return 2.0 if diam else 1.0
+        if self.opt.get("Thick"):
+            if self.step_index == 2 and len(self.args) >= 2:
+                # OURS: default second start wall to half the first start wall.
+                return float(self.args[1]) * 0.5
+            if self.step_index == 3 and len(self.args) >= 2:
+                return float(self.args[1])
+            if self.step_index == 4 and len(self.args) >= 3:
+                return float(self.args[2])
+            if self.step_index == 5:
+                return ""
+            return None
         if self.step_index == 2 and len(self.args) >= 2:
             return float(self.args[1])
         if self.step_index == 3:
@@ -21606,57 +21718,145 @@ class PipeCmd(Command):
 
     def escape_commits(self):
         # MEASURED (research_preview_14 P52): Esc at "Point for next radius" BUILT the pipe.
-        return self.step_index == 3 and self.pending_option is None
+        return self.step_index == len(self.steps) - 1 and self.pending_option is None
 
     def _feed(self, text, ctx):
-        if self.step_index == 3 and (text or "").strip() and self.pending_option is None:
+        if (self.step_index == len(self.steps) - 1
+                and (text or "").strip() and self.pending_option is None):
             return ("Pipe: a radius at a point along the rail is not implemented yet -- "
                     "press Enter for none"), False
-        return super()._feed(text, ctx)
+        prev_step = self.step_index
+        msg, done = super()._feed(text, ctx)
+        if not done and self._thick_active and prev_step == 1 and self.step_index == 2:
+            self._sync_steps()
+        return msg, done
 
     def execute(self, ctx: NarwhalContext):
-        name = self.args[0] if self.args else None
-        rail = ctx.geom_by_name(name) if name else None
-        if rail is None:
-            return f"Pipe: no object named {name!r}", True
-        if not isinstance(rail, r3.Curve):
-            return f"Pipe: {name!r} is not a curve (a pipe follows a curve)", True
         # Declared, not built: each refuses by name, before anything is added.
         if self.mode is not None:
             return f"Pipe: the {self.mode} option is not implemented yet", True
-        if self.opt.get("Thick"):
-            return "Pipe: the Thick option is not implemented yet (two walls)", True
-        cap = self.opt.get("Cap", "Flat")
-        if cap == "Round":
-            return ("Pipe: the Cap=Round option is not implemented yet "
-                    "(a hemispherical cap)"), True
+        if str(self.opt.get("Output", "Surface")) == "SubD":
+            return "Pipe: the Output=SubD option is not implemented yet", True
+
+        raw_names = self.args[0] if self.args else None
+        if isinstance(raw_names, list):
+            names = list(raw_names)
+        elif raw_names:
+            names = [raw_names]
+        else:
+            names = []
+        if not names:
+            return "Pipe: no curve selected", True
+
+        rails = []
+        for name in names:
+            rail = ctx.geom_by_name(name)
+            if rail is None:
+                return f"Pipe: no object named {name!r}", True
+            if not isinstance(rail, r3.Curve):
+                return f"Pipe: {name!r} is not a curve (a pipe follows a curve)", True
+            rails.append((name, rail))
+
+        thick = bool(self.opt.get("Thick", False))
         try:
-            start = float(self.args[1])
-            end = float(self.args[2]) if len(self.args) > 2 else start
+            if thick:
+                start_val = float(self.args[1])
+                second_start_val = float(self.args[2])
+                end_val = float(self.args[3]) if len(self.args) > 3 else start_val
+                second_end_val = (float(self.args[4]) if len(self.args) > 4
+                                  else second_start_val)
+            else:
+                start_val = float(self.args[1])
+                end_val = float(self.args[2]) if len(self.args) > 2 else start_val
+                second_start_val = 0.0
+                second_end_val = 0.0
         except (ValueError, IndexError):
             return "Pipe: a positive radius is required", True
-        if start <= 0 or end <= 0:
-            return "Pipe: the radius must be positive", True
-        tapered = abs(start - end) > 1e-9
-        blend = self.opt.get("ShapeBlending", "Local")
-        # MEASURED (research_preview_14 P52): the reference builds a tapered pipe by default
-        # (ShapeBlending=Local). Global is the exact linear taper; Local uses the S law (constant
-        # at the ends, fastest in the middle, as the help describes) -- OURS: its exact law was
-        # not measured, and the message says so.
-        out = bridge.pipe_occt(rail, start, cap=(cap == "Flat"),
-                               end_radius=end if tapered else None, blend=blend)
-        if out is None:
-            reason = bridge.last_occt_decline()
-            return (f"Pipe: the analytic pipe could not be built "
-                    f"({reason or 'reason unknown'}) -- a faceted fallback is refused "
-                    f"(rule 0)"), True
-        _, display = ctx.add_geometry(out, "Pipe")
-        if tapered:
-            law = ("linear taper" if blend == "Global"
+
+        from . import native_pipe
+        try:
+            plan = native_pipe.plan_pipe(
+                cap=str(self.opt.get("Cap", "Flat")),
+                size_mode=str(self.opt.get("Diameter/Radius", "Radius")),
+                blend=str(self.opt.get("ShapeBlending", "Local")),
+                thick=thick,
+                start_value=start_val,
+                end_value=end_val,
+                second_start_value=second_start_val,
+                second_end_value=second_end_val,
+            )
+        except (ValueError, native_pipe.NativePipeError) as exc:
+            return str(exc), True
+
+        # Build all rails before modifying the document so a failure leaves no partial output.
+        built = []
+        for _name, rail in rails:
+            out = bridge.pipe_occt(
+                rail,
+                plan.outer_start,
+                cap=(plan.cap == "Flat"),
+                end_radius=plan.outer_end if plan.tapered else None,
+                blend=plan.blend,
+                cap_mode=plan.cap,
+                inner_radius=plan.inner_start if plan.thick else None,
+                inner_end_radius=(plan.inner_end if (plan.thick and plan.tapered) else None),
+            )
+            if out is None:
+                reason = bridge.last_occt_decline()
+                return (f"Pipe: the analytic pipe could not be built "
+                        f"({reason or 'reason unknown'}) -- a faceted fallback is refused "
+                        f"(rule 0)"), True
+            built.append(out)
+
+        displays = []
+        published = []
+        use_guarded = hasattr(ctx, "_guarded_geometry_add")
+        try:
+            for out in built:
+                if use_guarded:
+                    obj_id, display = ctx.add_geometry(
+                        out, "Pipe", publication_check=lambda: None)
+                else:
+                    obj_id, display = ctx.add_geometry(out, "Pipe")
+                published.append((obj_id, display))
+                displays.append(display)
+        except Exception:
+            # Roll back any earlier pipes published in this batch before propagating.
+            for obj_id, display in reversed(published):
+                if hasattr(ctx, "model") and hasattr(ctx.model, "remove_object"):
+                    try:
+                        ctx.model.remove_object(obj_id)
+                    except Exception:  # noqa: BLE001
+                        pass
+                try:
+                    ob = None
+                    getter = getattr(ctx, "object_by_name", None)
+                    if callable(getter):
+                        ob = getter(display)
+                    if ob is None:
+                        import bpy
+                        ob = bpy.data.objects.get(display)
+                    if ob is not None:
+                        _remove_object_from_scene(ob)
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
+
+        target_label = displays[0] if len(displays) == 1 else f"{len(displays)} pipe(s)"
+        wall_desc = (
+            f"outer {plan.outer_start:g}..{plan.outer_end:g}, "
+            f"inner {plan.inner_start:g}..{plan.inner_end:g}"
+            if (plan.thick and plan.tapered)
+            else (f"outer {plan.outer_start:g}, inner {plan.inner_start:g}"
+                  if plan.thick else None)
+        )
+        if plan.tapered:
+            law = ("linear taper" if plan.blend == "Global"
                    else "Local S-curve blend, law not yet measured against the reference")
-            return (f"Created {display} (radius {start:g} to {end:g}, {cap} cap, {law})"), True
-        return (f"Created {display} (radius {start:g}, "
-                f"{cap} cap, constant)"), True
+            size_desc = wall_desc or f"radius {plan.outer_start:g} to {plan.outer_end:g}"
+            return f"Created {target_label} ({size_desc}, {plan.cap} cap, {law})", True
+        size_desc = wall_desc or f"radius {plan.outer_start:g}"
+        return f"Created {target_label} ({size_desc}, {plan.cap} cap, constant)", True
 
 
 def _build_registry():

@@ -68,6 +68,7 @@ pub mod output_layer;
 pub mod pickconstraint;
 pub mod picture_frame;
 pub mod picture_metadata;
+pub mod pipe_options;
 pub mod planar_area;
 pub mod preview_primitives;
 pub mod primitive_modes;
