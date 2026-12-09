@@ -18,6 +18,7 @@ Runs identically on Windows (without `rhino3dm`/`OCP`/`bpy`) and Linux CI
 """
 from __future__ import annotations
 
+import ast
 import ctypes
 import importlib.util
 import math
@@ -662,6 +663,126 @@ class GumballExtrudeBridgeAndPreviewTests(unittest.TestCase):
                 sys.modules["rhino3dm"] = saved_r3
 
 
+def _load_real_ui_gumball_drag_fns(env_overrides):
+    """Compile production `_gumball_begin` and `_gumball_update` from narwhal3d/ui.py."""
+    ui_path = ROOT / "narwhal3d" / "ui.py"
+    tree = ast.parse(ui_path.read_text(encoding="utf-8"), filename=str(ui_path))
+    wanted = {"_gumball_begin", "_gumball_update"}
+    selected = [
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name in wanted
+    ]
+    assert {n.name for n in selected} == wanted, (
+        f"missing expected functions in ui.py: {wanted - {n.name for n in selected}}"
+    )
+    mod_ast = ast.Module(body=selected, type_ignores=[])
+    ast.fix_missing_locations(mod_ast)
+    ns = {"gumball": gumball}
+    ns.update(env_overrides)
+    exec(compile(mod_ast, str(ui_path), "exec"), ns)
+    return ns
+
+
+class GumballExtrudeUiHeadlessTests(unittest.TestCase):
+    """Headless tests of production `ui.py` Move-2D + Ctrl plane-drag mapping."""
+
+    def test_ui_move2d_ctrl_cursor_to_plane_delta_extrude_dir_and_total(self):
+        origin = (0.0, 0.0, 0.0)
+        plane = types.SimpleNamespace(
+            origin=origin,
+            xaxis=(1.0, 0.0, 0.0),
+            yaxis=(0.0, 1.0, 0.0),
+            zaxis=(0.0, 0.0, 1.0),
+        )
+        area = types.SimpleNamespace(id="area0")
+        space = types.SimpleNamespace(region_3d=types.SimpleNamespace())
+        region = types.SimpleNamespace(x=10, y=20)
+        hit = types.SimpleNamespace(
+            kind=gumball.PLANE, axis=1, key="plane_xz", label="Move XZ"
+        )
+
+        # Ray-plane hits keyed by region-local cursor coords; includes a deliberate
+        # off-plane Y=7.5 component on the dragged point to verify `plane_delta`
+        # projects out the normal component.
+        ray_hits = {
+            (100, 200): (1.0, 0.0, 2.0),
+            (130, 240): (4.0, 7.5, 6.0),
+        }
+        ray_calls = []
+        preview_updates = []
+
+        def fake_ray_plane(_space, _region, lx, ly, pt_origin, normal):
+            ray_calls.append((lx, ly, pt_origin, normal))
+            return ray_hits.get((lx, ly))
+
+        env = {
+            "_gumball_enabled": True,
+            "_gumball_drag": None,
+            "_gumball_drag_strength": 100.0,
+            "_gumball_handles": lambda _a, _s, _r: ((origin, plane, 10.0), [hit]),
+            "_gumball_projected": lambda handles, _r, _rv3d: handles,
+            "_extrude_targets": lambda: ("part", ("Box", 1)),
+            "_pane_key": lambda _a: "Perspective",
+            "_area_by_pane_key": lambda key: (area, space, region) if key == "Perspective" else (None, None, None),
+            "selection_names": lambda: ["Box"],
+            "_ray_plane_point": fake_ray_plane,
+            "_prepare_extrude_preview": lambda st: st.setdefault("preview_prepared", True),
+            "_update_extrude_preview": lambda st: preview_updates.append(
+                (st.get("extrude_dir"), st.get("total"), st.get("extrude_vec"))
+            ),
+            "_tag_redraw_viewports": lambda: None,
+            "note_user_interaction": lambda: None,
+            "redraw_cmdbar": lambda: None,
+            "app_state": types.SimpleNamespace(
+                log=lambda _msg: None,
+                ctx=types.SimpleNamespace(begin_undo=lambda _label: None),
+            ),
+        }
+        ui_ns = _load_real_ui_gumball_drag_fns(env)
+
+        with patch.object(gumball, "pick", return_value=hit):
+            started = ui_ns["_gumball_begin"](
+                area, space, region, 110, 220, shift=False, ctrl=True
+            )
+        self.assertTrue(started)
+        st = ui_ns["_gumball_drag"]
+        self.assertIsNotNone(st)
+        self.assertEqual(st["mode"], gumball.EXTRUDE_PLANE)
+        self.assertEqual(st["plane_normal"], (0.0, 1.0, 0.0))
+        self.assertEqual(st["start_world"], (1.0, 0.0, 2.0))
+        self.assertTrue(st["preview_prepared"])
+
+        # Drag cursor to (140, 260) -> region-local (130, 240) -> world (4, 7.5, 6).
+        # Projected onto XZ plane (normal +Y): delta = (3, 0, 4), dist = 5, dir = (0.6, 0, 0.8).
+        self.assertTrue(ui_ns["_gumball_update"](140, 260))
+        self.assertEqual(ray_calls[-1], (130, 240, origin, (0.0, 1.0, 0.0)))
+        for got, exp in zip(st["extrude_vec"], (3.0, 0.0, 4.0)):
+            self.assertAlmostEqual(got, exp, places=12)
+        self.assertAlmostEqual(st["total"], 5.0, places=12)
+        for got, exp in zip(st["extrude_dir"], (0.6, 0.0, 0.8)):
+            self.assertAlmostEqual(got, exp, places=12)
+        self.assertEqual(len(preview_updates), 1)
+        for got, exp in zip(preview_updates[-1][0], (0.6, 0.0, 0.8)):
+            self.assertAlmostEqual(got, exp, places=12)
+        self.assertAlmostEqual(preview_updates[-1][1], 5.0, places=12)
+
+        # Drag strength scales magnitude while keeping the unit extrude_dir unchanged.
+        ui_ns["_gumball_drag_strength"] = 50.0
+        self.assertTrue(ui_ns["_gumball_update"](140, 260))
+        for got, exp in zip(st["extrude_vec"], (1.5, 0.0, 2.0)):
+            self.assertAlmostEqual(got, exp, places=12)
+        self.assertAlmostEqual(st["total"], 2.5, places=12)
+        for got, exp in zip(st["extrude_dir"], (0.6, 0.0, 0.8)):
+            self.assertAlmostEqual(got, exp, places=12)
+
+        # Returning to start point sets total=0 without dividing by zero or losing extrude_dir.
+        self.assertTrue(ui_ns["_gumball_update"](110, 220))
+        self.assertEqual(st["extrude_vec"], (0.0, 0.0, 0.0))
+        self.assertEqual(st["total"], 0.0)
+        for got, exp in zip(st["extrude_dir"], (0.6, 0.0, 0.8)):
+            self.assertAlmostEqual(got, exp, places=12)
+
+
 def _real_occt_env():
     if not _HAVE_RHINO3DM:
         return None
@@ -686,20 +807,27 @@ class GumballExtrudeRealOcctTests(unittest.TestCase):
     def test_open_l_channel_polysurface_extrude_exact_volume_and_replay(self):
         bridge, kernel, occt = _REAL_OCCT_ENV
         # Open L-channel of two perpendicular 4x3 faces (area 12 each, total area 24)
-        # sharing the edge (0, 0, 0) -> (0, 0, 3):
-        #   Face 1: x in [0, 4], y = 0, z in [0, 3]  (normal (0, 1, 0))
-        #   Face 2: x = 0, y in [-4, 0], z in [0, 3] (normal (1, 0, 0))
-        # Sweeping by v = (-1, 1, 0) / sqrt(2) * 2 keeps Prism 1 in x + y >= 0 and
-        # Prism 2 in x + y <= 0 (disjoint interiors meeting on x + y = 0), so the
+        # sharing the edge (4, 0, 0) -> (4, 0, 3):
+        #   Face 1: x in [0, 4], y = 0, z in [0, 3]  (normal (0, +/-1, 0))
+        #   Face 2: x = 4, y in [0, 4], z in [0, 3]  (normal (+/-1, 0, 0))
+        # Built via `bridge.extrude_curve(..., solid=False)` on an open 2-segment polyline.
+        # Sweeping by v = (-1, 1, 0) / sqrt(2) * 2 keeps Prism 1 in x + y <= 4 and
+        # Prism 2 in x + y >= 4 (disjoint interiors meeting on x + y = 4), so the
         # closed-form solid volume is exactly (12 + 12) * 2 / sqrt(2) = 24 * 2 / sqrt(2).
-        f1 = bridge.make_srf_pt([(0.0, 0.0, 0.0), (4.0, 0.0, 0.0), (4.0, 0.0, 3.0), (0.0, 0.0, 3.0)])
-        f2 = bridge.make_srf_pt([(0.0, 0.0, 0.0), (0.0, -4.0, 0.0), (0.0, -4.0, 3.0), (0.0, 0.0, 3.0)])
-        joined = bridge.join_breps([("f1", f1), ("f2", f2)], 1e-6)
-        self.assertEqual(len(joined), 1)
-        _names, l_channel, is_closed = joined[0]
-        self.assertFalse(is_closed)
+        profile = _REAL_R3.PolylineCurve([
+            _REAL_R3.Point3d(0.0, 0.0, 0.0),
+            _REAL_R3.Point3d(4.0, 0.0, 0.0),
+            _REAL_R3.Point3d(4.0, 4.0, 0.0),
+        ])
+        l_channel = bridge.extrude_curve(
+            profile, 3.0, direction=(0.0, 0.0, 1.0), solid=False
+        )
+        in_master = kernel.master_of(l_channel)
+        self.assertIsNotNone(in_master)
+        self.assertFalse(occt.is_airtight(in_master))
+        self.assertEqual(len(occt.unique_faces(in_master)), 2)
 
-        expected_vol = 24.0 * 2.0 / math.sqrt(2.0)
+        expected_vol = 24.0 * 2.0 / math.sqrt(2.0)  # 33.94112549695428
         out = bridge.gumball_extrude(
             l_channel, (-1.0, 1.0, 0.0), 2.0, part=None, solid=True,
             mode=gumball.EXTRUDE_AXIS,
@@ -718,6 +846,7 @@ class GumballExtrudeRealOcctTests(unittest.TestCase):
         self.assertEqual(occt.solid_count(rebuilt), 1)
         rebuilt_vol = occt.volume(rebuilt)
         self.assertLess(abs(rebuilt_vol - expected_vol) / expected_vol, 1e-6)
+        self.assertLess(abs(rebuilt_vol - vol) / expected_vol, 1e-9)
 
         # Sweeping along +Z lies in both faces' planes -> must refuse naming the face.
         with self.assertRaisesRegex(
