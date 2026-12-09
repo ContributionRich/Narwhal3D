@@ -7,6 +7,19 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from narwhal3d import bridge, kernel, ui  # noqa: E402
+
+
+def as_bmesh(spec, via=None):
+    """The mesh the runtime publishes for a recorded display mesh, read back as a BMesh
+    (the Python BMesh display builder was retired, docs/NATIVE_SCENE_PUBLICATION.md)."""
+    import bmesh
+    import bpy
+    me = (via or bridge).publish_display_mesh("display probe", spec)
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bpy.data.meshes.remove(me)
+    return bm
+
 from narwhal3d.state import app_state  # noqa: E402
 
 checks = []
@@ -47,7 +60,7 @@ display_master = display_occt.shape_from_bytes(display_move.data)
 display_solid = bridge.occt_backed(display_master, {
     "kind": "local_move", "a": display_recipe, "component": "vertex",
     "index": 1, "vector": list(display_vector), "target": display_target})
-display_mesh = bridge.geometry_to_bmesh(display_solid)
+display_mesh = as_bmesh(bridge.geometry_to_bmesh(display_solid))
 loose_edges = sum(not edge.link_faces for edge in display_mesh.edges)
 display_mesh.free()
 check(loose_edges == 0,

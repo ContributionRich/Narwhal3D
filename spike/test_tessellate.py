@@ -30,6 +30,19 @@ _spec = importlib.util.spec_from_file_location(
 bridge = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(bridge)
 
+
+def as_bmesh(spec, via=None):
+    """The mesh the runtime publishes for a recorded display mesh, read back as a BMesh
+    (the Python BMesh display builder was retired, docs/NATIVE_SCENE_PUBLICATION.md)."""
+    import bmesh
+    import bpy
+    me = (via or bridge).publish_display_mesh("display probe", spec)
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bpy.data.meshes.remove(me)
+    return bm
+
+
 failures = []
 
 
@@ -296,9 +309,9 @@ for _i in range(len(_cache_profile.Points)):
     _y = math.sin(_cache_angle) * _cp.X + math.cos(_cache_angle) * _cp.Y
     _cache_profile.Points[_i] = r3.Point4d(_x + 17.0, _y - 4.0, _cp.Z + 3.0, _cp.W)
 _cache_target = r3.Extrusion.Create(_cache_profile, 6.0, True)
-_cache_source_bm = bridge.geometry_to_bmesh(_cache_source)
+_cache_source_bm = as_bmesh(bridge.geometry_to_bmesh(_cache_source))
 _cache_before = bridge.extrusion_display_cache_stats()
-_cache_hit_bm = bridge.geometry_to_bmesh(_cache_target)
+_cache_hit_bm = as_bmesh(bridge.geometry_to_bmesh(_cache_target))
 _cache_after = bridge.extrusion_display_cache_stats()
 check(_cache_after["hits"] == _cache_before["hits"] + 1,
       "rigid-transform-equivalent extrusion did not hit the display cache")
@@ -307,7 +320,7 @@ check(len(_cache_hit_bm.verts) == len(_cache_source_bm.verts),
 check(len(_cache_hit_bm.faces) == len(_cache_source_bm.faces),
       "cached rigid extrusion face count changed")
 bridge.clear_extrusion_display_cache()
-_cache_fresh_bm = bridge.geometry_to_bmesh(_cache_target)
+_cache_fresh_bm = as_bmesh(bridge.geometry_to_bmesh(_cache_target))
 _cache_hit_snapshot = bmesh_snapshot(_cache_hit_bm)
 _cache_fresh_snapshot = bmesh_snapshot(_cache_fresh_bm)
 def _same_mesh(_left, _right):
@@ -489,8 +502,8 @@ def circle_curve(radius):
     return r3.NurbsCurve.CreateFromCircle(r3.Circle(float(radius)))
 
 
-small_bm = bridge.curve_display_bmesh(circle_curve(5.0))
-big_bm = bridge.curve_display_bmesh(circle_curve(500.0))
+small_bm = as_bmesh(bridge.curve_display_bmesh(circle_curve(5.0)))
+big_bm = as_bmesh(bridge.curve_display_bmesh(circle_curve(500.0)))
 small_v = len(small_bm.verts)
 big_v = len(big_bm.verts)
 small_bm.free()
@@ -526,7 +539,7 @@ print(f"real display deviation: worst {worst_ratio:.2f}x tolerance (bound 1.2x)"
 # round off). A 3-vertex open polyline -> exactly 3 display vertices.
 poly = r3.PolylineCurve([r3.Point3d(0, 0, 0), r3.Point3d(2, 2, 0),
                          r3.Point3d(4, 1, 0)])
-pbm = bridge.curve_display_bmesh(poly)
+pbm = as_bmesh(bridge.curve_display_bmesh(poly))
 poly_v = len(pbm.verts)
 pbm.free()
 check(poly_v == 3,
@@ -535,7 +548,7 @@ check(poly_v == 3,
 
 # a straight line -> 2 vertices (one segment), not 16
 line = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(10, 0, 0)).ToNurbsCurve()
-lbm = bridge.curve_display_bmesh(line)
+lbm = as_bmesh(bridge.curve_display_bmesh(line))
 line_v = len(lbm.verts)
 lbm.free()
 check(line_v == 2, f"straight line drawn with {line_v} verts, expected 2")
@@ -547,7 +560,7 @@ pc.Append(r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(5, 0, 0)))
 pc.Append(r3.NurbsCurve.CreateFromArc(
     r3.Arc(r3.Point3d(5, 0, 0), r3.Point3d(7, 2, 0), r3.Point3d(5, 4, 0))))
 pc.Append(r3.LineCurve(r3.Point3d(5, 4, 0), r3.Point3d(0, 4, 0)))
-pcbm = bridge.curve_display_bmesh(pc)
+pcbm = as_bmesh(bridge.curve_display_bmesh(pc))
 pc_pts = {(round(v.co.x, 3), round(v.co.y, 3), round(v.co.z, 3)) for v in pcbm.verts}
 pcbm.free()
 for corner in ((5.0, 0.0, 0.0), (5.0, 4.0, 0.0)):
@@ -692,7 +705,7 @@ print(f"full-multiplicity forcing: smooth simple-knot curves add 0 samples; "
 
 # a box: all faces smooth, yet it stays crisp because its 6 faces are separate
 # islands (unwelded) -- so the corner vertices are duplicated, not shared.
-bbm = bridge.geometry_to_bmesh(box_brep(0, 0, 0, 2, 2, 2))
+bbm = as_bmesh(bridge.geometry_to_bmesh(box_brep(0, 0, 0, 2, 2, 2)))
 check(all(f.smooth for f in bbm.faces), "box faces were not marked smooth")
 check(len(bbm.verts) > 8,
       f"box has {len(bbm.verts)} verts; welded (<=8) would smooth ACROSS its "
@@ -701,7 +714,7 @@ bbm.free()
 
 # a capped extrusion: all faces smooth, and the cylinder wall is ONE connected
 # island (it has interior manifold edges), so smoothing rounds it.
-sbm = bridge.geometry_to_bmesh(capped_circle_extrusion(5.0, 6.0))
+sbm = as_bmesh(bridge.geometry_to_bmesh(capped_circle_extrusion(5.0, 6.0)))
 check(all(f.smooth for f in sbm.faces), "extrusion faces were not marked smooth")
 manifold_edges = sum(1 for e in sbm.edges if len(e.link_faces) == 2)
 check(manifold_edges > 0,
@@ -877,7 +890,7 @@ pus = bridge._surface_axis_params(plane_srf, 0, TOL)
 pvs = bridge._surface_axis_params(plane_srf, 1, TOL)
 check(len(pus) - 1 == 1 and len(pvs) - 1 == 1,
       f"a plane should tessellate at the minimum 1x1, got {len(pus)-1}x{len(pvs)-1}")
-pbm = bridge.surface_to_bmesh(plane_srf)
+pbm = as_bmesh(bridge.surface_to_bmesh(plane_srf))
 check(len(pbm.verts) <= 4, f"a plane needs <=4 verts, got {len(pbm.verts)}")
 check(max(abs(v.co.z) for v in pbm.verts) < 1e-9, "a tessellated plane is not flat")
 pbm.free()
@@ -935,7 +948,7 @@ else:
 
 # CLOSED surfaces stay WELDED on the ADAPTIVE grid -- no duplicate seam column
 # Test both U and V closure so a one-axis implementation cannot pass.
-cyl_bm = bridge.surface_to_bmesh(cyl30)                 # closed in U
+cyl_bm = as_bmesh(bridge.surface_to_bmesh(cyl30))                 # closed in U
 cu, cv = len(bridge._surface_axis_params(cyl30, 0, TOL)) - 1, \
     len(bridge._surface_axis_params(cyl30, 1, TOL)) - 1
 check(len(cyl_bm.verts) == cu * (cv + 1),
@@ -952,7 +965,7 @@ torus30 = r3.RevSurface.Create(
     0.0, 2 * math.pi).ToNurbsSurface()
 tus = len(bridge._surface_axis_params(torus30, 0, TOL)) - 1
 tvs = len(bridge._surface_axis_params(torus30, 1, TOL)) - 1
-tor_bm = bridge.surface_to_bmesh(torus30)              # closed in BOTH
+tor_bm = as_bmesh(bridge.surface_to_bmesh(torus30))              # closed in BOTH
 check(len(tor_bm.verts) == tus * tvs,
       f"adaptive closed-both torus has {len(tor_bm.verts)} verts, expected "
       f"{tus*tvs} (both seams welded)")
@@ -987,7 +1000,7 @@ _g110_pts = [
 _g110_curve = r3.NurbsCurve.Create(
     True, 3, [r3.Point3d(*p) for p in _g110_pts])
 _g110_brep = r3.Extrusion.Create(_g110_curve, 17.59, True).ToBrep(False)
-_g110_bm = bridge.brep_to_bmesh(_g110_brep, trim_planar=True, adaptive=True)
+_g110_bm = as_bmesh(bridge.brep_to_bmesh(_g110_brep, trim_planar=True, adaptive=True))
 _g110_angles = [math.degrees(e.calc_face_angle()) for e in _g110_bm.edges
                 if len(e.link_faces) == 2]
 _g110_max = max(_g110_angles)
@@ -1045,7 +1058,7 @@ for _loop in _loops:
 _wbm.free()
 
 # the capped solid still TESSELLATES (a brep that is solid but won't draw is no win)
-_cbm = bridge.geometry_to_bmesh(_cap.brep)
+_cbm = as_bmesh(bridge.geometry_to_bmesh(_cap.brep))
 check(len(_cbm.verts) > 0 and len(_cbm.faces) > 0, "the capped solid will not tessellate")
 _cbm.free()
 

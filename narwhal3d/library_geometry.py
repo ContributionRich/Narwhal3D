@@ -244,12 +244,11 @@ def _bounds(model):
 
 def _thumbnail(model, path):
     """Render actual display geometry in a private Blender scene, not the viewport."""
-    import bpy
     from mathutils import Vector
     from .commands import _picture_display_material
     objects, meshes, curves, cameras, materials = [], [], [], [], []
-    # every write below goes through a bridge helper: Python, or behind the native
-    # publication flag the runtime's own data, property, spline and render layers
+    # every write below goes through a bridge helper: the runtime's own data, property,
+    # spline and render layers
     scene = bridge.new_data('scenes', 'Library thumbnail')
     has_pictures = False
     wires_only = all(isinstance(item.Geometry, r3.Curve) for item in model.file.Objects)
@@ -261,19 +260,10 @@ def _thumbnail(model, path):
         centre = (low + high) * 0.5
         extent = max((high - low).length, 1e-6)
         for item in model.file.Objects:
-            if bridge.native_scene_publish_enabled():
-                # the runtime builds the same display mesh datablock (no object)
-                mesh = bridge.publish_display_mesh(
-                    'Library thumbnail display', bridge.geometry_display_spec(item.Geometry))
-                meshes.append(mesh)
-            else:
-                bm = bridge.geometry_to_bmesh(item.Geometry)
-                try:
-                    mesh = bpy.data.meshes.new('Library thumbnail display')
-                    meshes.append(mesh)
-                    bm.to_mesh(mesh)
-                finally:
-                    bm.free()
+            # the runtime builds the display mesh datablock (no object)
+            mesh = bridge.publish_display_mesh(
+                'Library thumbnail display', bridge.geometry_display_spec(item.Geometry))
+            meshes.append(mesh)
             display_points.extend(vertex.co.copy() for vertex in mesh.vertices)
             if not len(mesh.polygons) and not len(mesh.edges):
                 raise LibraryGeometryError(
@@ -296,10 +286,10 @@ def _thumbnail(model, path):
             frame = bridge.picture_frame(item.Geometry)
             if frame:
                 has_pictures = True
-                if bridge.native_scene_publish_enabled() and data is mesh:
-                    _picture_display_material(frame['image'], mesh)
-                else:
-                    data.materials.append(_picture_display_material(frame['image']))
+                if data is not mesh:
+                    raise LibraryGeometryError(
+                        f'{item.Attributes.Name}: a picture without faces has no thumbnail yet')
+                _picture_display_material(frame['image'], mesh)
             else:
                 material = bridge.new_data('materials', 'Library thumbnail surface')
                 bridge.set_rna(material, [('diffuse_color', tuple(ob.color))])

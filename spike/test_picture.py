@@ -36,6 +36,19 @@ def _load(name, rel):
 
 cplane = _load("narwhal3d.cplane", "narwhal3d/cplane.py")
 bridge = _load("narwhal3d.bridge", "narwhal3d/bridge.py")
+
+
+def as_bmesh(spec, via=None):
+    """The mesh the runtime publishes for a recorded display mesh, read back as a BMesh
+    (the Python BMesh display builder was retired, docs/NATIVE_SCENE_PUBLICATION.md)."""
+    import bmesh
+    import bpy
+    me = (via or bridge).publish_display_mesh("display probe", spec)
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bpy.data.meshes.remove(me)
+    return bm
+
 analysis = _load("narwhal3d.analysis", "narwhal3d/analysis.py")
 model = _load("narwhal3d.model", "narwhal3d/model.py")
 _load("narwhal3d.options", "narwhal3d/options.py")
@@ -531,7 +544,7 @@ if HAVE_BMESH:
 
     print("\n-- the display mesh carries UVs (blender -b) --")
     ctx, g, msg, done = draw(["2,1,0", "12,1,0"])
-    bm = bridge.geometry_to_bmesh(g)
+    bm = as_bmesh(bridge.geometry_to_bmesh(g))
     layer = bm.loops.layers.uv.active
     uvs = {}
     for face in bm.faces:
@@ -542,7 +555,9 @@ if HAVE_BMESH:
           and uvs.get((12.0, 6.0)) == (1.0, 1.0) and uvs.get((12.0, 1.0)) == (1.0, 0.0),
           f"UVs run 0..1 across the frame ({uvs})")
     bm.free()
-    dm = commands._picture_display_material(PNG)
+    probe = bpy.data.meshes.new("picture material probe")
+    commands._picture_display_material(PNG, probe)     # made by the runtime, appended
+    dm = probe.materials[0]
     img = [n.image for n in dm.node_tree.nodes if n.type == "TEX_IMAGE"]
     linked = any(lk.to_node.type == "BSDF_PRINCIPLED" and lk.from_node.type == "TEX_IMAGE"
                  for lk in dm.node_tree.links)
