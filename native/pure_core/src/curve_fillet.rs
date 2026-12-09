@@ -1277,30 +1277,40 @@ unsafe fn write_f64_slice(dst: *mut f64, vals: &[f64]) {
     }
 }
 
-type BuiltNurbs<'a> = (Nurbs<'a>, (usize, usize), (usize, usize));
+type NurbsRegions = ((usize, usize), (usize, usize), usize);
 
-#[allow(clippy::too_many_arguments)]
-unsafe fn build_nurbs<'a>(
-    order: usize,
+/// Validate NURBS pointer spans without dereferencing memory, so callers can check
+/// input/output disjointness (`separate`) strictly before any reads or writes.
+fn nurbs_regions(
     knots_ptr: *const f64,
     knot_count: usize,
     cvs_ptr: *const f64,
     cv_count: usize,
-    rational: u8,
-) -> Result<BuiltNurbs<'a>, i32> {
+) -> Result<NurbsRegions, i32> {
     if cv_count == 0 || cv_count > MAX_CVS {
         return Err(ERR_INPUT);
     }
     let cv_doubles = cv_count.checked_mul(CV_STRIDE).ok_or(ERR_INPUT)?;
     let r_k = region(knots_ptr, knot_count).ok_or(ERR_NULL)?;
     let r_c = region(cvs_ptr, cv_doubles).ok_or(ERR_NULL)?;
+    Ok((r_k, r_c, cv_doubles))
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn build_nurbs_from_checked<'a>(
+    order: usize,
+    knots_ptr: *const f64,
+    knot_count: usize,
+    cvs_ptr: *const f64,
+    cv_doubles: usize,
+    rational: u8,
+) -> Result<Nurbs<'a>, i32> {
     let knots = unsafe { checked_slice(knots_ptr, knot_count) }.ok_or(ERR_NULL)?;
     let cvs = unsafe { checked_slice(cvs_ptr, cv_doubles) }.ok_or(ERR_NULL)?;
     if knots.iter().any(|v| !v.is_finite()) || cvs.iter().any(|v| !v.is_finite()) {
         return Err(ERR_INPUT);
     }
-    let nurbs = Nurbs::new(order, knots, cvs, rational != 0).ok_or(ERR_INPUT)?;
-    Ok((nurbs, r_k, r_c))
+    Nurbs::new(order, knots, cvs, rational != 0).ok_or(ERR_INPUT)
 }
 
 // ---------------------------------------------------------------------------
@@ -1635,35 +1645,43 @@ pub unsafe extern "C" fn narwhal_pure_core_curve_fillet_general_nurbs_v1(
     let Some(rout) = region(out.cast_const(), 15) else {
         return ERR_NULL;
     };
-    let (na, rka, rca) = match unsafe {
-        build_nurbs(
-            order_a,
-            knots_a,
-            knot_count_a,
-            cvs_a,
-            cv_count_a,
-            rational_a,
-        )
-    } {
+    let (rka, rca, cv_doubles_a) = match nurbs_regions(knots_a, knot_count_a, cvs_a, cv_count_a) {
         Ok(v) => v,
         Err(code) => return code,
     };
-    let (nb, rkb, rcb) = match unsafe {
-        build_nurbs(
-            order_b,
-            knots_b,
-            knot_count_b,
-            cvs_b,
-            cv_count_b,
-            rational_b,
-        )
-    } {
+    let (rkb, rcb, cv_doubles_b) = match nurbs_regions(knots_b, knot_count_b, cvs_b, cv_count_b) {
         Ok(v) => v,
         Err(code) => return code,
     };
     if !separate(&[rka, rca, rkb, rcb], &[rout]) {
         return ERR_NULL;
     }
+    let na = match unsafe {
+        build_nurbs_from_checked(
+            order_a,
+            knots_a,
+            knot_count_a,
+            cvs_a,
+            cv_doubles_a,
+            rational_a,
+        )
+    } {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let nb = match unsafe {
+        build_nurbs_from_checked(
+            order_b,
+            knots_b,
+            knot_count_b,
+            cvs_b,
+            cv_doubles_b,
+            rational_b,
+        )
+    } {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
     match fillet_general_nurbs(&na, closed_a != 0, &nb, closed_b != 0, radius, tol) {
         Ok(sol) => {
             let vals = [
@@ -1733,35 +1751,43 @@ pub unsafe extern "C" fn narwhal_pure_core_curve_fillet_newton_nurbs_v1(
     ) else {
         return ERR_NULL;
     };
-    let (na, rka, rca) = match unsafe {
-        build_nurbs(
-            order_a,
-            knots_a,
-            knot_count_a,
-            cvs_a,
-            cv_count_a,
-            rational_a,
-        )
-    } {
+    let (rka, rca, cv_doubles_a) = match nurbs_regions(knots_a, knot_count_a, cvs_a, cv_count_a) {
         Ok(v) => v,
         Err(code) => return code,
     };
-    let (nb, rkb, rcb) = match unsafe {
-        build_nurbs(
-            order_b,
-            knots_b,
-            knot_count_b,
-            cvs_b,
-            cv_count_b,
-            rational_b,
-        )
-    } {
+    let (rkb, rcb, cv_doubles_b) = match nurbs_regions(knots_b, knot_count_b, cvs_b, cv_count_b) {
         Ok(v) => v,
         Err(code) => return code,
     };
     if !separate(&[rka, rca, rkb, rcb, ro, re1, re2], &[rout]) {
         return ERR_NULL;
     }
+    let na = match unsafe {
+        build_nurbs_from_checked(
+            order_a,
+            knots_a,
+            knot_count_a,
+            cvs_a,
+            cv_doubles_a,
+            rational_a,
+        )
+    } {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let nb = match unsafe {
+        build_nurbs_from_checked(
+            order_b,
+            knots_b,
+            knot_count_b,
+            cvs_b,
+            cv_doubles_b,
+            rational_b,
+        )
+    } {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
     let (Some(po), Some(pe1), Some(pe2)) =
         (unsafe { read_p3(origin) }, unsafe { read_p3(e1) }, unsafe {
             read_p3(e2)
@@ -1847,35 +1873,43 @@ pub unsafe extern "C" fn narwhal_pure_core_curve_chamfer_general_nurbs_v1(
     ) else {
         return ERR_NULL;
     };
-    let (na, rka, rca) = match unsafe {
-        build_nurbs(
-            order_a,
-            knots_a,
-            knot_count_a,
-            cvs_a,
-            cv_count_a,
-            rational_a,
-        )
-    } {
+    let (rka, rca, cv_doubles_a) = match nurbs_regions(knots_a, knot_count_a, cvs_a, cv_count_a) {
         Ok(v) => v,
         Err(code) => return code,
     };
-    let (nb, rkb, rcb) = match unsafe {
-        build_nurbs(
-            order_b,
-            knots_b,
-            knot_count_b,
-            cvs_b,
-            cv_count_b,
-            rational_b,
-        )
-    } {
+    let (rkb, rcb, cv_doubles_b) = match nurbs_regions(knots_b, knot_count_b, cvs_b, cv_count_b) {
         Ok(v) => v,
         Err(code) => return code,
     };
     if !separate(&[rka, rca, rkb, rcb, rhp, rhta, rhtb], &[rout]) {
         return ERR_NULL;
     }
+    let na = match unsafe {
+        build_nurbs_from_checked(
+            order_a,
+            knots_a,
+            knot_count_a,
+            cvs_a,
+            cv_doubles_a,
+            rational_a,
+        )
+    } {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let nb = match unsafe {
+        build_nurbs_from_checked(
+            order_b,
+            knots_b,
+            knot_count_b,
+            cvs_b,
+            cv_doubles_b,
+            rational_b,
+        )
+    } {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
     let (Some(s_xyz), Some(s_ta), Some(s_tb)) = (
         unsafe { checked_slice(hits_xyz, hit_xyz_len) },
         unsafe { checked_slice(hits_ta, hit_count) },
@@ -2571,5 +2605,38 @@ mod tests {
             )
         };
         assert_eq!(rc_ok, OK);
+
+        // 3. NURBS FFI overlap rejection BEFORE any input reads (using uninitialized buffer)
+        let knots = [0.0, 0.0, 1.0, 1.0];
+        let mut uninit_overlap = MaybeUninit::<[f64; 15]>::uninit();
+        let cvs_b = [
+            0.0, 0.0, 0.0, 1.0, //
+            0.0, 5.0, 0.0, 1.0, //
+            -3.0, 10.0, 0.0, 1.0,
+        ];
+        // Passing `uninit_overlap` as both `cvs_a` (3 CVs = 12 doubles) and `out` (15 doubles)
+        // must be rejected by `separate` BEFORE dereferencing/reading `cvs_a`.
+        let rc_nurbs_overlap = unsafe {
+            narwhal_pure_core_curve_fillet_general_nurbs_v1(
+                3,
+                knots.as_ptr(),
+                knots.len(),
+                uninit_overlap.as_ptr().cast(),
+                3,
+                0,
+                0,
+                3,
+                knots.as_ptr(),
+                knots.len(),
+                cvs_b.as_ptr(),
+                3,
+                0,
+                0,
+                1.5,
+                1e-7,
+                uninit_overlap.as_mut_ptr().cast(),
+            )
+        };
+        assert_eq!(rc_nurbs_overlap, ERR_NULL);
     }
 }
