@@ -14,6 +14,8 @@ import rhino3dm as r3
 #: shows it (statusbar.py) and the reference CAD application's factory templates ship one layer named
 #: "Default", keeping the model, status bar, and live LayerTree consistent.
 STARTING_LAYER = "Default"
+CUSTOM_UNIT_SCALE_KEY = "Narwhal3D:CustomUnitScale"
+LAYER_STATES_KEY = "Narwhal3D:LayerStates"
 
 
 def _units():
@@ -770,6 +772,34 @@ def _purge_groups_api():
     return module
 
 
+def _units_layer_states_api():
+    import importlib.util
+    from pathlib import Path
+    name = 'narwhal3d.native_units_layer_states'
+    module = sys.modules.get(name)
+    if module is None:
+        spec = importlib.util.spec_from_file_location(
+            name, Path(__file__).with_name('native_units_layer_states.py'))
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return module
+
+
+def _layer_states_api():
+    import importlib.util
+    from pathlib import Path
+    name = 'narwhal3d.layer_states'
+    module = sys.modules.get(name)
+    if module is None:
+        spec = importlib.util.spec_from_file_location(
+            name, Path(__file__).with_name('layer_states.py'))
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return module
+
+
 def _history_api():
     # Undo's group-table plan belongs to application-core history, never the optional AI
     # workflow library. Direct file-path test loading must not import the add-on entry point.
@@ -897,6 +927,7 @@ class NarwhalModel:
         self.last_restore = None
         self._object_registry = _registry_api().Binding(self, self.file)
         self._blender_names = self._object_registry.names
+        self._layer_states_cache = None
         _WATCHERS.add(self)
         _WATCH['active'] = 1
         self._mirror_event("new")
@@ -1094,7 +1125,27 @@ class NarwhalModel:
         self.file.Settings.ModelAbsoluteTolerance = v
         return v
 
-    def set_unit_system(self, name, scale=False) -> float:
+    def custom_unit_scale(self) -> float | None:
+        """Validated metres-per-custom-unit scale when ``unit_system() == 'CustomUnits'``.
+
+        Raises ``ValueError`` with a named corrupt-metadata message when
+        ``Narwhal3D:CustomUnitScale`` is present on a ``CustomUnits`` document
+        but fails validation.
+        """
+        if self.unit_system() != "CustomUnits":
+            return None
+        raw = self.document_user_text(CUSTOM_UNIT_SCALE_KEY)
+        if raw is None:
+            return None
+        try:
+            validated, _scale_mm = _units_layer_states_api().validate_custom_unit_scale(raw)
+            return validated
+        except (ValueError, TypeError) as exc:
+            raise ValueError(
+                f"corrupt custom unit scale metadata in {CUSTOM_UNIT_SCALE_KEY} ({raw!r}): {exc}"
+            ) from exc
+
+    def set_unit_system(self, name, scale=False, meters_per_custom=None) -> float:
         """Change the model unit system. Returns the factor the geometry was scaled by
         (1.0 when `scale` is False or the unit did not change).
 
@@ -1108,30 +1159,111 @@ class NarwhalModel:
         `bridge.transform_geometry` so analytic masters and recipes remain synchronized.
         The absolute tolerance is scaled too, so it keeps its physical
         size; with `scale=False` every number -- geometry and tolerance -- stays as it
-        was and only its unit changes. Raises ValueError for a name that is not a unit.
+        was and only its unit changes. Raises ValueError for a name that is not a unit
+        or when CustomUnits lacks a positive finite `meters_per_custom`.
+
+        Note (#68): ``rhino3dm`` cannot write a custom unit's meters-per-unit directly
+        into the `.3dm` unit system header, so Narwhal 3D stores `meters_per_custom` in
+        the ``Narwhal3D:CustomUnitScale`` document metadata string; other applications
+        reopening the file will see ``CustomUnits`` with their own default scale.
         """
         u = _units()
         new = u.parse_unit(name)
-        if new not in u.UNIT_SCALE_MM:
-            raise ValueError(f"{new} needs a custom scale, which is not supported yet")
+        native = _units_layer_states_api()
+        validated_custom = None
+        new_mm = None
+        if new == "CustomUnits":
+            if meters_per_custom is None:
+                raise ValueError(
+                    "CustomUnits requires a positive finite meters_per_custom scale")
+            validated_custom, new_mm = native.validate_custom_unit_scale(meters_per_custom)
+        elif new in u.UNIT_SCALE_MM:
+            if meters_per_custom is not None:
+                raise ValueError(
+                    f"{new} has a fixed scale and does not accept meters_per_custom")
+            new_mm = u.UNIT_SCALE_MM[new]
+        else:
+            raise ValueError(f"{new} is not a supported unit system")
         old = self.unit_system()
+        corrupt_custom_err = None
+        try:
+            old_custom = self.custom_unit_scale()
+        except ValueError as exc:
+            old_custom = None
+            corrupt_custom_err = exc
+        changed = (new != old) or (
+            new == "CustomUnits"
+            and (corrupt_custom_err is not None or validated_custom != old_custom)
+        )
         factor = 1.0
-        if scale and new != old and old not in u.UNIT_SCALE_MM:
-            raise ValueError(f"the current unit system ({old}) has no fixed size, so the "
-                             f"model cannot be scaled to {new} -- change it without scaling")
-        if scale and new != old:
-            factor = u.scale_factor(old, new)
+        if scale and changed:
+            if old in u.UNIT_SCALE_MM:
+                old_mm = u.UNIT_SCALE_MM[old]
+            elif old == "CustomUnits" and corrupt_custom_err is not None:
+                raise ValueError(
+                    f"{corrupt_custom_err} -- change units without scaling to overwrite it"
+                ) from corrupt_custom_err
+            elif old == "CustomUnits" and old_custom is not None:
+                _, old_mm = native.validate_custom_unit_scale(old_custom)
+            else:
+                raise ValueError(
+                    f"the current unit system ({old}) has no fixed size, so the "
+                    f"model cannot be scaled to {new} -- change it without scaling")
+            factor = native.custom_unit_conversion_factor(old_mm, new_mm)
             from . import bridge
             xform = r3.Transform.Scale(r3.Point3d(0.0, 0.0, 0.0), factor)
             for fobj in list(self.file.Objects):
-                old = fobj.Geometry            # ONE wrapper: each access is a new one
-                moved = bridge.transform_geometry(old, xform)
-                if moved is not None and moved is not old:
+                geom = fobj.Geometry            # ONE wrapper: each access is a new one
+                moved = bridge.transform_geometry(geom, xform)
+                if moved is not None and moved is not geom:
                     self.replace_geometry(fobj.Attributes.Id, moved)   # not expected for a
                     # uniform scale, but never assume object identity is unchanged
             self.file.Settings.ModelAbsoluteTolerance = self.absolute_tolerance() * factor
         self.file.Settings.ModelUnitSystem = getattr(r3.UnitSystem, new)
+        if new == "CustomUnits":
+            self.set_document_user_text(CUSTOM_UNIT_SCALE_KEY, repr(validated_custom))
+        else:
+            self.set_document_user_text(CUSTOM_UNIT_SCALE_KEY, None)
         return factor
+
+    def get_layer_state_manager(self):
+        """Return the document's LayerStateManager hydrated from .3dm metadata."""
+        raw = self.document_user_text(LAYER_STATES_KEY)
+        cached = getattr(self, "_layer_states_cache", None)
+        if cached is not None and cached[0] == raw:
+            return cached[1]
+        ls_mod = _layer_states_api()
+        if raw is None:
+            manager = ls_mod.LayerStateManager()
+        else:
+            import json
+            try:
+                data = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    f"corrupt {LAYER_STATES_KEY} metadata (clear via SetDocumentUserText): {exc}"
+                ) from exc
+            manager = ls_mod.LayerStateManager.from_dict(data)
+        self._layer_states_cache = (raw, manager)
+        return manager
+
+    def save_layer_state_manager(self, manager) -> None:
+        """Persist `manager` in document metadata so it participates in Undo and .3dm save/load."""
+        import json
+        if len(manager) == 0:
+            raw = None
+        else:
+            raw = json.dumps(manager.to_dict(), separators=(",", ":"), sort_keys=True)
+        self.set_document_user_text(LAYER_STATES_KEY, raw)
+        self._layer_states_cache = (raw, manager)
+
+    @property
+    def layer_state_manager(self):
+        return self.get_layer_state_manager()
+
+    @layer_state_manager.setter
+    def layer_state_manager(self, manager):
+        self.save_layer_state_manager(manager)
 
     # ---------------------------------------------------------------- layers
 
@@ -1710,6 +1842,7 @@ class NarwhalModel:
         strings = getattr(snap, "strings", None)
         if strings is not None:
             self._document_metadata.restore(strings)
+            self._layer_states_cache = None
         settings = getattr(snap, "settings", None)
         if settings:
             # Undoing `Units` restores unit and tolerance with the geometry.

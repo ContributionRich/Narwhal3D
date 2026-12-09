@@ -82,8 +82,8 @@ from . import user_text
 # the pure Grid settings model/store.  This command updates settings only;
 # viewport redraw and UI application remain separate responsibilities.
 from . import grid_settings
-# the non-dialog Layer State Manager command-line backend.  The panel and
-#.3dm import remain explicit deferred capabilities.
+# the non-dialog Layer State Manager command-line backend.  Command-line
+# List/Save/Restore/Delete/Rename/Import are implemented; panel UI remains pending.
 from . import layer_states
 # OptionsImport/OptionsExport expose only the Aliases text
 # interchange.  The table itself is pure and atomic; these commands add
@@ -15129,7 +15129,9 @@ def _report_unit(ctx, choice):
     chosen = AreaCmd._UNIT_KEYS.get(choice)
     if chosen is None or model_unit is None:
         return 1.0, (model_unit or "").lower()
-    return _units.scale_factor(model_unit, chosen), chosen.lower()
+    custom_getter = getattr(ctx.model, "custom_unit_scale", None)
+    custom_scale = custom_getter() if callable(custom_getter) else None
+    return _units.scale_factor(model_unit, chosen, meters_per_custom=custom_scale), chosen.lower()
 
 
 class AreaCmd(Command):
@@ -19298,13 +19300,21 @@ class SnapSizeCmd(Command):
 class UnitsCmd(Command):
     """Set model units and absolute tolerance from the command line.
 
-    When a non-empty model changes unit systems, the command asks whether geometry should
-    be scaled by the conversion factor. Units may be entered through common abbreviations
-    such as ``mm``, ``in``, and ``ft`` or through names accepted by ``units.parse_unit``.
+    When a non-empty model changes unit systems (or custom scale), the command asks
+    whether geometry should be scaled by the conversion factor. Units may be entered
+    through common abbreviations such as ``mm``, ``in``, and ``ft``, ``Custom`` /
+    ``CustomUnits`` (which prompts for positive finite metres per custom unit), or
+    through names accepted by ``units.parse_unit``.
 
     Enter at the unit prompt keeps the current unit, allowing an
     ``AbsoluteTolerance``-only change. Enter at the scaling question accepts scaling.
     Both settings are stored in the .3dm document and undo as one operation.
+
+    Note (#68): ``rhino3dm`` cannot write a custom unit's meters-per-unit directly
+    into the `.3dm` unit system header, so Narwhal 3D persists the scale in
+    ``Narwhal3D:CustomUnitScale`` document metadata; other applications reopening the
+    file will see ``CustomUnits`` with their own default scale. The custom unit
+    ``Name`` option is refused explicitly as not implemented yet.
     """
 
     name = "Units"
@@ -19314,18 +19324,30 @@ class UnitsCmd(Command):
         opts.Option("AbsoluteTolerance", opts.VALUE, value_kind="number",
                     help="Tolerance in model units used when creating new geometry "
                          "that cannot be absolutely accurate."),
+        opts.Option("Name", opts.VALUE, value_kind="text",
+                    help="Custom unit display name (not implemented yet; tracked in #68)."),
     )
 
     def __init__(self):
         super().__init__()
         self._current = None
+        self._current_custom = None
+        self._corrupt_custom_error = None
         self._new = None
+        self._custom_scale = None
         self._tolerance = None
 
     def begin(self, ctx):
         model = getattr(ctx, "model", None)
         if model is not None and hasattr(model, "unit_system"):
             self._current = model.unit_system()
+            custom_getter = getattr(model, "custom_unit_scale", None)
+            if callable(custom_getter):
+                try:
+                    self._current_custom = custom_getter()
+                except ValueError as exc:
+                    self._current_custom = None
+                    self._corrupt_custom_error = str(exc)
             self.steps[0] = (f"Model units <{self._current}>:", TEXT)
             self.opt["AbsoluteTolerance"] = model.absolute_tolerance()
         return super().begin(ctx)
@@ -19336,12 +19358,32 @@ class UnitsCmd(Command):
                 self.opt["AbsoluteTolerance"] = ctx.model.absolute_tolerance()
                 return "Units: the absolute tolerance must be greater than zero", False
             self._tolerance = float(value)
+        elif option.name == "Name":
+            self.opt["Name"] = ""
+            return "Units: custom unit Name is not implemented yet (tracked in #68)", False
         return None
 
     def _enter_default(self, ctx):
         if self.step_index == 0:
             return self._current or ""          # keep the unit
+        if (self.step_index < len(self.steps)
+                and self.steps[self.step_index][0].startswith("Meters per custom unit")):
+            if self._current == "CustomUnits" and self._current_custom is not None:
+                return repr(self._current_custom)
+            return None
         return "Yes"                            # the scale question
+
+    @staticmethod
+    def _parse_custom_scale(text, units_mod):
+        raw = str(text or "").strip()
+        try:
+            value = float(raw)
+        except ValueError:
+            try:
+                value = parse_number(raw)
+            except ValueError as exc:
+                raise ValueError(f"invalid custom unit scale {raw!r}") from exc
+        return units_mod.validate_custom_scale(value)
 
     def execute(self, ctx: NarwhalContext):
         from . import units
@@ -19354,18 +19396,55 @@ class UnitsCmd(Command):
                 self.args.pop()
                 self.step_index = 0
                 return f"Units: {e}", False
-            if new not in units.UNIT_SCALE_MM:
-                self.args.pop()
-                self.step_index = 0
-                return f"Units: {new} needs a custom scale, which is not implemented yet", False
             self._new = new
+            if new == "CustomUnits":
+                if self._current == "CustomUnits" and self._current_custom is not None:
+                    prompt = f"Meters per custom unit <{_num(self._current_custom)}>:"
+                else:
+                    prompt = "Meters per custom unit:"
+                self.steps.append((prompt, TEXT))
+                return None, False
+        elif self._new == "CustomUnits" and self._custom_scale is None:
+            try:
+                self._custom_scale = self._parse_custom_scale(self.args[1], units)
+            except ValueError as e:
+                self.args.pop()
+                self.step_index = 1
+                return f"Units: {e}", False
+
+        scale_step_index = 2 if self._new == "CustomUnits" else 1
+        if len(self.steps) == scale_step_index:
             old = model.unit_system()
-            if new != old and model.object_count() > 0 and old in units.UNIT_SCALE_MM:
-                factor = units.scale_factor(old, new)
-                self.steps.append((f"Model units change from {old} to {new}, scale model "
-                                   f"by {_num(factor)}? <Yes>:", TEXT))
+            custom_getter = getattr(model, "custom_unit_scale", None)
+            old_custom = None
+            corrupt_err = None
+            if callable(custom_getter):
+                try:
+                    old_custom = custom_getter()
+                except ValueError as exc:
+                    corrupt_err = str(exc)
+            unit_changed = (self._new != old) or (
+                self._new == "CustomUnits"
+                and (corrupt_err is not None or self._custom_scale != old_custom)
+            )
+            old_has_scale = (old in units.UNIT_SCALE_MM) or (
+                old == "CustomUnits" and old_custom is not None
+            )
+            if unit_changed and model.object_count() > 0 and old_has_scale:
+                factor = units.conversion_scale(
+                    old,
+                    self._new,
+                    from_meters_per_custom=old_custom,
+                    to_meters_per_custom=self._custom_scale,
+                )
+                self.steps.append((
+                    f"Model units change from {old} to {self._new}, scale model "
+                    f"by {_num(factor)}? <Yes>:",
+                    TEXT,
+                ))
                 return None, False
             return self._apply(ctx, scale=False)
+
         answer = opts.parse_bool(self.args[-1])
         if answer is None:
             self.args.pop()
@@ -19376,9 +19455,34 @@ class UnitsCmd(Command):
     def _apply(self, ctx, scale):
         model = ctx.model
         old = model.unit_system()
+        custom_getter = getattr(model, "custom_unit_scale", None)
+        old_custom = None
+        corrupt_err = None
+        if callable(custom_getter):
+            try:
+                old_custom = custom_getter()
+            except ValueError as exc:
+                corrupt_err = str(exc)
+        unit_changed = (self._new != old) or (
+            self._new == "CustomUnits"
+            and (corrupt_err is not None or self._custom_scale != old_custom)
+        )
+        if not unit_changed and self._tolerance is None:
+            if self._new == "CustomUnits":
+                return (
+                    f"Model Units = {self._new} ({_num(self._custom_scale)} m/unit) "
+                    f"(unchanged)",
+                    True,
+                )
+            return f"Model Units = {self._new} (unchanged)", True
         ctx.note_change(self.name)
         try:
-            factor = model.set_unit_system(self._new, scale=scale)
+            if self._new == "CustomUnits":
+                factor = model.set_unit_system(
+                    self._new, scale=scale, meters_per_custom=self._custom_scale
+                )
+            else:
+                factor = model.set_unit_system(self._new, scale=scale)
             if self._tolerance is not None:
                 model.set_absolute_tolerance(self._tolerance)
         except ValueError as e:
@@ -19387,14 +19491,27 @@ class UnitsCmd(Command):
             rebuild = getattr(ctx, "rebuild_display", None)
             if callable(rebuild):
                 rebuild()
-        if old == self._new and self._tolerance is None:
-            return f"Model Units = {self._new} (unchanged)", True
-        msg = (f"Model units and tolerances modified. Model Units = {self._new}, "
+        unit_label = (
+            f"{self._new} ({_num(self._custom_scale)} m/unit)"
+            if self._new == "CustomUnits"
+            else self._new
+        )
+        msg = (f"Model units and tolerances modified. Model Units = {unit_label}, "
                f"absolute tolerance {_num(model.absolute_tolerance())}")
         if factor != 1.0:
             msg += f" (model scaled by {_num(factor)})"
-        elif old != self._new and model.object_count() > 0:
-            msg += " (model NOT scaled -- the numbers are unchanged)"
+        elif unit_changed and model.object_count() > 0:
+            if corrupt_err is not None:
+                msg += f" (model NOT scaled -- {corrupt_err})"
+            else:
+                msg += " (model NOT scaled -- the numbers are unchanged)"
+        if self._new == "CustomUnits":
+            msg += (
+                " [custom scale stored in Narwhal3D:CustomUnitScale metadata; "
+                "rhino3dm cannot write custom meters-per-unit to the .3dm unit "
+                "header, so other applications will see CustomUnits with their "
+                "own default scale; tracked in #68]"
+            )
         return msg, True
 
 
@@ -20579,8 +20696,12 @@ class ZoomCmd(Command):
 
         try:
             unit_name = ctx.model.unit_system()
+            custom_getter = getattr(ctx.model, "custom_unit_scale", None)
+            custom_scale = custom_getter() if callable(custom_getter) else None
             from . import units
-            scale_to_mm = units.scale_factor(unit_name, "Millimeters")
+            scale_to_mm = units.scale_factor(
+                unit_name, "Millimeters", meters_per_custom=custom_scale
+            )
         except Exception:  # noqa: BLE001
             return "Zoom 1to1: model unit scale is unavailable; view unchanged", True
 
@@ -21173,18 +21294,83 @@ class HelpCmd(Command):
 
 def _layer_state_manager(ctx):
     """Return the manager owned by this document/context, creating it once."""
-    manager = getattr(ctx, "layer_state_manager", None)
+    explicit = getattr(ctx, "layer_state_manager", None)
+    if explicit is not None:
+        return explicit
+    model = getattr(ctx, "model", None)
+    if model is not None and hasattr(model, "get_layer_state_manager"):
+        return model.get_layer_state_manager()
+    manager = getattr(model, "layer_state_manager", None)
     if manager is None:
-        model = getattr(ctx, "model", None)
-        manager = getattr(model, "layer_state_manager", None)
-        if manager is None:
-            manager = layer_states.LayerStateManager()
-            try:
-                ctx.layer_state_manager = manager
-            except AttributeError:
-                if model is not None:
-                    model.layer_state_manager = manager
+        manager = layer_states.LayerStateManager()
+        try:
+            ctx.layer_state_manager = manager
+        except AttributeError:
+            if model is not None:
+                model.layer_state_manager = manager
     return manager
+
+
+def _sync_layer_state_manager(ctx, manager):
+    """Persist layer state changes to NarwhalModel metadata when supported."""
+    model = getattr(ctx, "model", None)
+    saver = getattr(model, "save_layer_state_manager", None)
+    if callable(saver):
+        saver(manager)
+
+
+def _read_3dm_layer_states_and_layers(path):
+    """Read and validate saved layer states plus source layer hierarchy from a `.3dm` file."""
+    if not os.path.isfile(path):
+        raise ValueError(f"could not read {path!r}: file does not exist")
+    source_file = r3.File3dm.Read(path)
+    if source_file is None:
+        raise ValueError(f"could not read {path!r}")
+    payload = next(
+        (v for k, v in source_file.Strings if k == _native_model.LAYER_STATES_KEY),
+        None,
+    )
+    if payload is None or not str(payload).strip():
+        raise ValueError(
+            f"{path!r} contains no Narwhal 3D-saved layer states "
+            "(layer states saved by other applications cannot be read yet; "
+            "only Narwhal 3D-saved layer states can be imported; tracked in #68)"
+        )
+    try:
+        data = json.loads(payload)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid layer state data in {path!r}: {exc}") from exc
+    incoming = layer_states.LayerStateManager.from_dict(data)
+    if len(incoming) == 0:
+        raise ValueError(f"{path!r} contains no Narwhal 3D-saved layer states")
+    source_layers = []
+    for i in range(len(source_file.Layers)):
+        layer = source_file.Layers[i]
+        rec = {
+            "Id": str(layer.Id),
+            "Name": str(layer.Name),
+            "ParentLayerId": str(layer.ParentLayerId),
+        }
+        full_path = getattr(layer, "FullPath", None)
+        if full_path:
+            rec["FullPath"] = str(full_path)
+        source_layers.append(rec)
+    return incoming, source_layers
+
+
+def _current_layer_records_with_hierarchy(ctx):
+    """Read live layer records retaining hierarchy metadata (ParentLayerId / FullPath)."""
+    adapter = getattr(ctx, "document", None) or getattr(ctx, "model", None) or ctx
+    getter = getattr(adapter, "layer_records", None)
+    if callable(getter):
+        records = getter()
+    else:
+        records = getattr(adapter, "layers", None)
+        if callable(records):
+            records = records()
+    if records is None:
+        return None
+    return list(records)
 
 
 def _current_layer_records(ctx):
@@ -21192,13 +21378,21 @@ def _current_layer_records(ctx):
     adapter = getattr(ctx, "document", None) or getattr(ctx, "model", None) or ctx
     getter = getattr(adapter, "layer_records", None)
     if callable(getter):
-        return getter()
-    records = getattr(adapter, "layers", None)
-    if callable(records):
-        records = records()
-    if records is not None:
-        return records
-    raise RuntimeError("LayerStateManager: document adapter has no layer_records")
+        records = getter()
+    else:
+        records = getattr(adapter, "layers", None)
+        if callable(records):
+            records = records()
+    if records is None:
+        raise RuntimeError("LayerStateManager: document adapter has no layer_records")
+    # NarwhalModel.layer_records() includes ParentLayerId for hierarchy undo;
+    # LayerStateManager models the 7 measured LAYER_FIELDS without altering older saves.
+    return [
+        {k: r[k] for k in layer_states.LAYER_FIELDS if k in r}
+        if isinstance(r, dict)
+        else r
+        for r in records
+    ]
 
 
 def _apply_layer_records(ctx, records):
@@ -21235,15 +21429,14 @@ def _layer_state_note_change(ctx):
 class LayerStateManagerCmd(Command):
     """Command-line subset of the reference CAD application's ``LayerStateManager``.
 
-    actions are List, Save, Restore, Delete and Rename.  The panel is
-    pending UI wiring; Import (the 3dm action) is not
-    implemented yet and is refused by name rather than silently approximated.
+    Actions are List, Save, Restore, Delete, Rename, and Import (from a ``.3dm``
+    file). The panel UI remains pending.
     """
     name = "LayerStateManager"
-    description = ("Save, restore, rename, delete, or list layer states from the "
-                   "command line; panel and .3dm import UI pending.")
+    description = ("Save, restore, rename, delete, list, or import layer states from "
+                   "the command line; panel UI pending.")
     steps = []
-    records_undo = False
+    records_undo = True
     options = (
         opts.Option("List", opts.MODE, help="List saved layer states."),
         opts.Option("Save", opts.MODE, help="Save current layer settings."),
@@ -21255,14 +21448,17 @@ class LayerStateManagerCmd(Command):
 
     def begin(self, ctx):
         return ("LayerStateManager: choose List, Save, Restore, Delete, Rename, "
-                "or Import (panel/.3dm import UI pending)"), False
+                "or Import (panel UI pending)"), False
 
     def on_mode(self, name, ctx):
         self.mode = name
         if name == "List":
             return self.execute(ctx)
         if name == "Import":
-            return "LayerStateManager: .3dm import is not implemented yet; panel UI pending", True
+            self.steps = [("Layer state .3dm file path:", TEXT)]
+            self.step_index = 0
+            self.args = []
+            return "Import layer states from .3dm file:", False
         self.steps = [("Layer state name:", TEXT)]
         if name == "Rename":
             self.steps.append(("New layer state name:", TEXT))
@@ -21272,14 +21468,19 @@ class LayerStateManagerCmd(Command):
 
     def execute(self, ctx):
         action = getattr(self, "mode", None) or "List"
-        manager = _layer_state_manager(ctx)
         try:
+            manager = _layer_state_manager(ctx)
             if action == "List":
                 names = manager.list()
                 return ("Layer states: " + (", ".join(names) if names else "none")), True
             if action == "Save":
                 name = self.args[0]
-                manager.save(name, _current_layer_records(ctx))
+                records = _current_layer_records(ctx)
+                probe = layer_states.LayerStateManager.from_dict(manager.to_dict())
+                probe.save(name, records)
+                _layer_state_note_change(ctx)
+                manager.save(name, records)
+                _sync_layer_state_manager(ctx, manager)
                 return f"Saved layer state {name!r}", True
             if action == "Restore":
                 name = self.args[0]
@@ -21289,14 +21490,62 @@ class LayerStateManagerCmd(Command):
                 return f"Restored layer state {name!r}", True
             if action == "Delete":
                 name = self.args[0]
+                probe = layer_states.LayerStateManager.from_dict(manager.to_dict())
+                probe.delete(name)
+                _layer_state_note_change(ctx)
                 manager.delete(name)
+                _sync_layer_state_manager(ctx, manager)
                 return f"Deleted layer state {name!r}", True
             if action == "Rename":
                 old, new = self.args
+                probe = layer_states.LayerStateManager.from_dict(manager.to_dict())
+                probe.rename(old, new)
+                _layer_state_note_change(ctx)
                 manager.rename(old, new)
+                _sync_layer_state_manager(ctx, manager)
                 return f"Renamed layer state {old!r} to {new!r}", True
+            if action == "Import":
+                raw_path = str(self.args[0] or "").strip().strip('"')
+                if not raw_path:
+                    raise ValueError("a .3dm file path is required")
+                path = os.path.abspath(os.path.expanduser(raw_path))
+                incoming, source_layers = _read_3dm_layer_states_and_layers(path)
+                target_layers = _current_layer_records_with_hierarchy(ctx)
+                # All-or-nothing: validate every state name and remap every layer
+                # on a staged copy before recording Undo or mutating the document.
+                staged = layer_states.LayerStateManager.from_dict(manager.to_dict())
+                result = staged.merge_from(
+                    incoming,
+                    target_layers=target_layers,
+                    source_layers=source_layers,
+                )
+                if not result["added"]:
+                    return (
+                        f"LayerStateManager: no layer states imported from {path}; "
+                        f"colliding state(s) kept without overwriting: {', '.join(result['skipped'])}",
+                        True,
+                    )
+                _layer_state_note_change(ctx)
+                manager._order = staged._order
+                manager._states = staged._states
+                _sync_layer_state_manager(ctx, manager)
+                msg = (
+                    f"Imported {len(result['added'])} layer state(s) from {path}: "
+                    f"{', '.join(result['added'])}"
+                )
+                if result["skipped"]:
+                    msg += (
+                        "; skipped colliding state(s) without overwriting: "
+                        f"{', '.join(result['skipped'])}"
+                    )
+                if result.get("unmatched"):
+                    msg += (
+                        "; unmatched layer(s) not in current document: "
+                        f"{', '.join(result['unmatched'])}"
+                    )
+                return msg, True
             return f"LayerStateManager: the {action} option is not implemented yet", True
-        except (ValueError, RuntimeError) as error:
+        except (ValueError, RuntimeError, TypeError) as error:
             return f"LayerStateManager: {error}", True
 
 
