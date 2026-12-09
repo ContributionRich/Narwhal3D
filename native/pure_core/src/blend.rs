@@ -68,7 +68,7 @@ fn binom(j: usize, i: usize) -> u64 {
 /// The arithmetic mirrors the Python reference operation for operation (each
 /// scalar is computed once, then applied element by element, in the same order),
 /// so a bit-for-bit match holds on a conforming platform.
-fn compute(
+pub(crate) fn compute(
     p0: &[f64],
     p1: &[f64],
     k0: usize,
