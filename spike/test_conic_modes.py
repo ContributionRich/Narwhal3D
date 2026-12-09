@@ -415,6 +415,7 @@ if HAS_RHINO3DM:
 
     # Real rhino3dm constrained preview samples in Rust
     from narwhal3d import native_conic_modes as pkg_native_conic_modes
+    from narwhal3d import cplane as pkg_cplane
     sc_before = pkg_native_conic_modes.native_sample_calls()
     cmd_pv = commands.ConicCmd()
     cmd_pv._constraint_mode = "Perpendicular"
@@ -423,7 +424,7 @@ if HAS_RHINO3DM:
     rows_pv = preview.preview_conic(
         [(0.0, 0.0, 0.0), (2.0, 2.0, 0.0), (1.0, 2.0, 0.0)],
         (0.5, 1.5, 0.0),
-        model.NarwhalModel().cplane,
+        pkg_cplane.WORLD_TOP,
         cmd=cmd_pv,
     )
     check(
