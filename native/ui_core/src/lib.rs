@@ -10,6 +10,7 @@ mod completion_ffi;
 #[cfg(test)]
 mod completion_tests;
 mod content;
+mod draw_list;
 mod editor;
 mod glyphs;
 mod glyphs_ffi;

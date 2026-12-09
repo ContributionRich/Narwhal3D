@@ -295,10 +295,11 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the out-of-process save shadow and S4 native writer suites,
 // and the native startup runtime hook (#218: patcher tests and the owned-runtime check),
 // and the native scene-publication equivalence suite (blocker A5),
-// and the opt-in A7 native automation servicing owned-GUI suite.
+// and the opt-in A7 native automation servicing owned-GUI suite,
+// and the native painter runtime patch (A4 #214/#217: patcher tests).
 const REVIEWED_DISPATCH_SHA: &str =
-    "6a40703c08e1a0ae2fcdb65dac5b34cf600d6829913b1c8b51c035a2ecca1780";
-const REVIEWED_ADDITIONS: [&str; 49] = [
+    "f760ea61b4a4fbf3a8f58326b91181d71fa3686be5e2f96ba6adc180b01c85af";
+const REVIEWED_ADDITIONS: [&str; 51] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -306,6 +307,11 @@ const REVIEWED_ADDITIONS: [&str; 49] = [
             --manifest-path native/automation_core/Cargo.toml --target-dir "$AUTOMATION_TARGET" \
             --locked --offline --test native_pump_actual -- --ignored --nocapture
     fi
+"#,
+    r#"run "Rust native-painter patcher compilation" rustc +1.95.0 --edition=2024 --test \
+    blender_patches/apply_native_painter.rs -o "$HOST_CORE_TEST_DIR/painter-patcher"
+"#,
+    r#"run "Rust native-painter patcher tests" "$HOST_CORE_TEST_DIR/painter-patcher"
 "#,
     r#"run "Rust native-startup patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/apply_native_startup.rs -o "$HOST_CORE_TEST_DIR/startup-patcher"

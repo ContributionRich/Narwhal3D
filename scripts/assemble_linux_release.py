@@ -144,6 +144,11 @@ PATCH_INPUTS = (
     "blender_patches/apply_preclose.rs",
     "blender_patches/apply_host_core.rs",
     "blender_patches/apply_native_startup.rs",
+    "blender_patches/apply_native_painter.rs",
+    "blender_patches/native_painter/WM_narwhal_painter.hh",
+    "blender_patches/native_painter/wm_narwhal_painter.cc",
+    "blender_patches/native_painter/bpy_narwhal_painter.hh",
+    "blender_patches/native_painter/bpy_narwhal_painter.cc",
     "native/host_core/.gitignore",
     "native/host_core/Cargo.toml",
     "native/host_core/Cargo.lock",
@@ -438,6 +443,8 @@ def validate_lock_and_runtime(
         raise ReleaseError("native runtime binary lacks the host-core pilot marker")
     if not binary_contains(binary, b"NARWHAL_NATIVE_STARTUP_V1"):
         raise ReleaseError("native runtime binary lacks the native startup hook marker")
+    if not binary_contains(binary, b"NARWHAL_NATIVE_PAINTER_V1"):
+        raise ReleaseError("native runtime binary lacks the native painter marker")
     dependency_probe = r'''
 import importlib.metadata
 import json

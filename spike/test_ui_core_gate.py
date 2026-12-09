@@ -36,6 +36,10 @@ EXPORTS = ('narwhal_editor_abi', 'narwhal_editor_close', 'narwhal_editor_edit', 
            'narwhal_ui_completion_abi', 'narwhal_ui_completion_apply',
            'narwhal_ui_completion_hit', 'narwhal_ui_completion_read',
            'narwhal_ui_content_abi', 'narwhal_ui_content_read',
+           'narwhal_ui_draw_list_abi', 'narwhal_ui_draw_list_begin', 'narwhal_ui_draw_list_clip_pop',
+           'narwhal_ui_draw_list_clip_push', 'narwhal_ui_draw_list_discard', 'narwhal_ui_draw_list_finish',
+           'narwhal_ui_draw_list_lines', 'narwhal_ui_draw_list_rect', 'narwhal_ui_draw_list_text',
+           'narwhal_ui_draw_list_tris', 'narwhal_ui_draw_list_validate',
            'narwhal_ui_glyph_abi', 'narwhal_ui_glyph_batch', 'narwhal_ui_glyph_bounds',
            'narwhal_ui_modal_abi', 'narwhal_ui_modal_guard', 'narwhal_ui_modal_plan',
            'narwhal_ui_route_abi', 'narwhal_ui_route_console',
@@ -225,7 +229,7 @@ class GateTests(unittest.TestCase):
     def test_inventory_complete_and_ignores_only_build_caches(self):
         with self.fixture() as f:
             before = f.gate.source_inventory(f.root)
-            self.assertEqual(len(before), 58)
+            self.assertEqual(len(before), 59)
             for name in ('EXTRA.md', 'EXTRA2.md', 'extra_generator.py', 'src/extra_tests.rs'):
                 (f.crate / name).write_text('input')
             after = f.gate.source_inventory(f.root)

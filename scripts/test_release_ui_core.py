@@ -46,6 +46,10 @@ EXPORTS = (
     "narwhal_ui_completion_abi", "narwhal_ui_completion_apply",
     "narwhal_ui_completion_hit", "narwhal_ui_completion_read",
     "narwhal_ui_content_abi", "narwhal_ui_content_read",
+    "narwhal_ui_draw_list_abi", "narwhal_ui_draw_list_begin", "narwhal_ui_draw_list_clip_pop",
+    "narwhal_ui_draw_list_clip_push", "narwhal_ui_draw_list_discard", "narwhal_ui_draw_list_finish",
+    "narwhal_ui_draw_list_lines", "narwhal_ui_draw_list_rect", "narwhal_ui_draw_list_text",
+    "narwhal_ui_draw_list_tris", "narwhal_ui_draw_list_validate",
     "narwhal_ui_glyph_abi", "narwhal_ui_glyph_batch", "narwhal_ui_glyph_bounds",
     "narwhal_ui_modal_abi", "narwhal_ui_modal_guard", "narwhal_ui_modal_plan",
     "narwhal_ui_route_abi", "narwhal_ui_route_console",
@@ -396,7 +400,7 @@ class UiPackaging(unittest.TestCase):
                 put(source / name, (ROOT / name).read_bytes())
             put(binary / SO)
             receipt = source_receipt(binary, SO, source)
-            self.assertEqual(len(common.UI_CORE_REQUIRED_SOURCE), 58)
+            self.assertEqual(len(common.UI_CORE_REQUIRED_SOURCE), 59)
             for name in common.UI_CORE_REQUIRED_SOURCE:
                 path = source / "native/ui_core" / name
                 data = path.read_bytes()

@@ -156,6 +156,18 @@ substitutes for shaping. Cache memory is bounded and callbacks run outside the m
 `narwhal3d/native_text_layout.py` provides the Python adapter and BLF comparison hook;
 default caller activation in `textfield.py` remains gated until BLF qualification runs
 on the Linux Blender host. `layout_contract.rs` remains cfg(test) for mutation coverage.
+The patched runtime now exports a native BLF provider with exactly the
+`NarwhalTextMeasure` ABI (`WM_narwhal_text_measure`, see `docs/NATIVE_PAINTER.md`);
+callers may pass its address instead of a Python callback once they are activated.
+
+## Draw lists (Draw-list ABI 1, #214)
+
+`draw_list.rs` encodes and fully validates the versioned byte lists that the patched
+runtime's native painter paints without calling Python (`narwhal_ui_draw_list_abi`,
+`_begin`, `_clip_push`, `_clip_pop`, `_rect`, `_tris`, `_lines`, `_text`, `_finish`,
+`_discard`, `_validate`). Any invalid call latches; `finish` then fails, so a partial
+list is never produced. The format, limits and painter contract are in
+`docs/NATIVE_PAINTER.md`.
 
 ## Build / focused qualification
 

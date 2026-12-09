@@ -1,6 +1,11 @@
 const HOST_CORE_SOURCES: &[&str] = &[
     "blender_patches/apply_host_core.rs",
     "blender_patches/apply_native_startup.rs",
+    "blender_patches/apply_native_painter.rs",
+    "blender_patches/native_painter/WM_narwhal_painter.hh",
+    "blender_patches/native_painter/wm_narwhal_painter.cc",
+    "blender_patches/native_painter/bpy_narwhal_painter.hh",
+    "blender_patches/native_painter/bpy_narwhal_painter.cc",
     "native/host_core/.gitignore",
     "native/host_core/Cargo.toml",
     "native/host_core/Cargo.lock",
@@ -91,9 +96,11 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "native/ui_core/src/completion_tests.rs",
     "spike/test_ui_completion_layout.py",
     "narwhal3d/native_text_layout.py",
+    "narwhal3d/native_painter.py",
     "native/ui_core/src/text_metrics.rs",
     "native/ui_core/src/text_metrics_ffi.rs",
     "spike/test_ui_core_text_metrics.py",
+    "native/ui_core/src/draw_list.rs",
     "native/automation_test_driver/README.md",
     "native/automation_test_driver/tests/cli.rs",
     "native/automation_test_driver/tests/registration.rs",
@@ -525,13 +532,16 @@ mod host_core_registration_tests {
             ("locked archive build", "cargo +1.95.0 build --manifest-path \"$ROOT_DIR/native/host_core/Cargo.toml\""),
             ("release archive", "--release --locked --offline --target x86_64-unknown-linux-gnu --target-dir \"$HOST_CORE_TARGET\""),
             ("cmake archive", "-DNARWHAL_HOST_CORE_ARCHIVE=\"$HOST_CORE_ARCHIVE\""),
-            ("required inputs", "\"$HOST_CORE_PATCH\" \"$NATIVE_STARTUP_PATCH\" \"${HOST_CORE_INPUTS[@]}\"; do"),
-            ("self-check inputs", "\"$HOST_CORE_PATCH\" \"$NATIVE_STARTUP_PATCH\" \"${HOST_CORE_INPUTS[@]}\" <<'PY'"),
-            ("provenance inputs", "\"$ROOT_DIR\" \"$WINDOW_ICON_BUNDLE\" \"$HOST_CORE_PATCH\" \"$NATIVE_STARTUP_PATCH\" \"${HOST_CORE_INPUTS[@]}\" <<'PY'"),
-            ("binary marker", "narwhal_defer_close NARWHAL_HOST_CORE_PILOT_V1 NARWHAL_NATIVE_STARTUP_V1; do"),
+            ("required inputs", "\"$HOST_CORE_PATCH\" \"$NATIVE_STARTUP_PATCH\" \"${HOST_CORE_INPUTS[@]}\" \"$NATIVE_PAINTER_PATCH\" \"${NATIVE_PAINTER_INPUTS[@]}\"; do"),
+            ("self-check inputs", "\"$HOST_CORE_PATCH\" \"$NATIVE_STARTUP_PATCH\" \"${HOST_CORE_INPUTS[@]}\" \"$NATIVE_PAINTER_PATCH\" \"${NATIVE_PAINTER_INPUTS[@]}\" <<'PY'"),
+            ("provenance inputs", "\"$ROOT_DIR\" \"$WINDOW_ICON_BUNDLE\" \"$HOST_CORE_PATCH\" \"$NATIVE_STARTUP_PATCH\" \"${HOST_CORE_INPUTS[@]}\" \"$NATIVE_PAINTER_PATCH\" \"${NATIVE_PAINTER_INPUTS[@]}\" <<'PY'"),
+            ("binary marker", "narwhal_defer_close NARWHAL_HOST_CORE_PILOT_V1 NARWHAL_NATIVE_STARTUP_V1 NARWHAL_NATIVE_PAINTER_V1; do"),
             ("compile startup patcher", "rustc +1.95.0 --edition 2024 \"$NATIVE_STARTUP_PATCH\" -o \"$PRECLOSE_TOOL_DIR/apply_native_startup\""),
             ("apply startup patcher", "\"$PRECLOSE_TOOL_DIR/apply_native_startup\" \"$SOURCE_DIR/source/blender\"\n"),
             ("record-installed startup check", "\"$PRECLOSE_TOOL_DIR/apply_native_startup\" \"$SOURCE_DIR/source/blender\" --check"),
+            ("compile painter patcher", "rustc +1.95.0 --edition 2024 \"$NATIVE_PAINTER_PATCH\" -o \"$PRECLOSE_TOOL_DIR/apply_native_painter\""),
+            ("apply painter patcher", "\"$PRECLOSE_TOOL_DIR/apply_native_painter\" \"$SOURCE_DIR/source/blender\"\n"),
+            ("record-installed painter check", "\"$PRECLOSE_TOOL_DIR/apply_native_painter\" \"$SOURCE_DIR/source/blender\" --check"),
         ] {
             if !build.contains(needle) { problems.push(label); }
         }
@@ -552,6 +562,8 @@ mod host_core_registration_tests {
             "Rust native-startup patcher compilation",
             "Rust native-startup patcher tests",
             "Native startup hook in the owned runtime",
+            "Rust native-painter patcher compilation",
+            "Rust native-painter patcher tests",
         ] {
             if !gate.contains(&format!("run \"{needle}\"")) {
                 problems.push(needle);
@@ -680,6 +692,9 @@ mod host_core_registration_tests {
             "NARWHAL_NATIVE_STARTUP_V1",
             "\"$NATIVE_STARTUP_PATCH\"",
             "apply_native_startup\" \"$SOURCE_DIR/source/blender\" --check",
+            "NARWHAL_NATIVE_PAINTER_V1",
+            "\"${NATIVE_PAINTER_INPUTS[@]}\"",
+            "apply_native_painter\" \"$SOURCE_DIR/source/blender\" --check",
         ] {
             assert!(
                 !wiring_problems(&build.replace(needle, "REMOVED"), &gate).is_empty(),
@@ -693,6 +708,7 @@ mod host_core_registration_tests {
             "C++ host-core shim and real Rust ABI witness",
             "Rust native-startup patcher tests",
             "Native startup hook in the owned runtime",
+            "Rust native-painter patcher tests",
         ] {
             assert!(
                 !wiring_problems(&build, &gate.replace(needle, "REMOVED")).is_empty(),

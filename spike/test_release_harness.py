@@ -37,7 +37,8 @@ PURE_ADDITIONS = (
 LIVE_SUITES = (
     'test_v4_live.py', 'test_shell_fixes_gui.py', 'test_render_quality_gui.py',
     'test_component_fillet_gui.py', 'test_fillet_mouse_gui.py', 'test_preferences_gui.py',
-    'test_preferences_gui.py', 'test_window_overlay_gui.py', 'test_gumball_extrude_scale_gui.py',
+    'test_preferences_gui.py', 'test_window_overlay_gui.py', 'test_native_painter_gui.py',
+    'test_gumball_extrude_scale_gui.py',
     'test_face_pick_gui.py',
     'test_edge_pick_gui.py', 'test_workspace_dialogs_gui.py',
 )

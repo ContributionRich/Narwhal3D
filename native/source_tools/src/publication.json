@@ -67,6 +67,7 @@
       "docs/NATIVE_INPUT_EVENTS.md",
       "docs/NATIVE_SCENE_PUBLICATION.md",
       "docs/NATIVE_AUTOMATION_SERVICING.md",
+      "docs/NATIVE_PAINTER.md",
       "docs/reviews/2026-10-30-agent-v3-integration.md"
     ]
   },
@@ -342,6 +343,7 @@
       "spike/test_preferences_gui.py",
       "spike/test_window_overlay_patch.py",
       "spike/test_window_overlay_gui.py",
+      "spike/test_native_painter_gui.py",
       "spike/test_component_fillet_gui.py",
       "spike/test_variable_edge_fillet.py",
       "spike/test_fillet_handle_input.py",
@@ -727,6 +729,11 @@
     "$tuple": [
       "blender_patches/apply_host_core.rs",
       "blender_patches/apply_native_startup.rs",
+      "blender_patches/apply_native_painter.rs",
+      "blender_patches/native_painter/WM_narwhal_painter.hh",
+      "blender_patches/native_painter/wm_narwhal_painter.cc",
+      "blender_patches/native_painter/bpy_narwhal_painter.hh",
+      "blender_patches/native_painter/bpy_narwhal_painter.cc",
       "native/host_core/.gitignore",
       "native/host_core/Cargo.toml",
       "native/host_core/Cargo.lock",
@@ -836,7 +843,9 @@
       "spike/test_ui_completion_layout.py",
       "native/ui_core/src/text_metrics.rs",
       "native/ui_core/src/text_metrics_ffi.rs",
+      "native/ui_core/src/draw_list.rs",
       "narwhal3d/native_text_layout.py",
+      "narwhal3d/native_painter.py",
       "narwhal3d/native_gumball_frame.py",
       "narwhal3d/native_ellipse_around_curve.py",
       "narwhal3d/native_primitive_modes.py",
