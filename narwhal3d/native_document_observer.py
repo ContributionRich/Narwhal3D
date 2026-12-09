@@ -189,7 +189,7 @@ def load_candidate(library: str | Path, receipt: str | Path) -> Observer:
                 raise ObservationUnavailable('observer extension cannot be loaded')
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
-            if not all(callable(getattr(module, name, None)) for name in ('observe', 'index', 'copy_attributes')):
+            if not all(callable(getattr(module, name, None)) for name in ('observe', 'index', 'copy_attributes', 'object_count')):
                 raise ObservationUnavailable('observer entry point missing')
             sys.modules[_MODULE] = module
             _loaded = (expected, module)
@@ -224,6 +224,7 @@ class Observer:
         self._observe: Callable[[r3.File3dm], bytes] = module.observe
         self._index: Callable[[r3.File3dm], bytes] = module.index
         self._copy_attributes = module.copy_attributes
+        self._object_count = module.object_count
         self._master_lifetime = None
         required = ('lease_bind', 'lease_key', 'lease_unbind', 'lease_hold',
                     'lease_hold_key', 'lease_drain', 'file_owner', 'lease_stats')
@@ -293,6 +294,12 @@ class Observer:
         if type(data) is not bytes or not 12 <= len(data) <= 128 * 1024 * 1024 or data[:8] != b'NWIDX01\0':
             raise ObservationUnavailable('malformed native index reply')
         return data
+
+    def object_count(self, file: r3.File3dm) -> int:
+        """Object rows an observation lists: model geometry. ``len(file.Objects)`` also
+        counts render lights, which are not rows (see observer.cpp). The native entry
+        refuses anything but a compatible File3dm."""
+        return self._object_count(file)
 
     def copy_attributes(self, file, object_id, holder):
         if type(file) is not r3.File3dm or type(holder) is not r3.File3dm or file is holder:

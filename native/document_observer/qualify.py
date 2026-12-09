@@ -47,6 +47,16 @@ MUTATIONS = (
      'test_userdata_copy_counters_are_not_geometry_changes'),
     ('crc-witness', 'if (crc && chunk.m_end_offset >= crc)', 'if (false)',
      'test_userdata_copy_counters_are_not_geometry_changes'),
+    ('light-refused', '\n        const unsigned count = model->ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry);',
+     '\n        if (model->ActiveComponentCount(ON_ModelComponent::Type::RenderLight) != 0)'
+     ' throw std::runtime_error("render-light observation not implemented yet");'
+     '\n        const unsigned count = model->ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry);',
+     'test_render_light_is_not_an_object_row'),
+    ('object-count-lights',
+     'return PyLong_FromUnsignedLong(bound->m_model->ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry));',
+     'return PyLong_FromUnsignedLong(bound->m_model->ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry)'
+     ' + bound->m_model->ActiveComponentCount(ON_ModelComponent::Type::RenderLight));',
+     'test_render_light_is_not_an_object_row'),
     ('name-limit', '\n            if (name_length > max_name)', 'if (false)',
      'test_oversized_name_refuses'),
 )
