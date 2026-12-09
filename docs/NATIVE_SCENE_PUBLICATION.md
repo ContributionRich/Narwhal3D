@@ -1,6 +1,6 @@
 # Native scene and datablock publication (blocker A5)
 
-Status: design note, plus the first implemented opt-in service (section 5).
+Status: implemented and the default (section 6): native publication is the only display path.
 Measured at public commit `ae1327c4`. Tags: **MEASURED** (counted in source or run),
 **DERIVED** (follows from measured facts), **OURS** (a decision made here).
 
@@ -339,9 +339,41 @@ late in a batch refuse the whole batch; splines compared point by point; the sta
 check with no flag, a full runtime, a stale runtime and `register()` refusing before
 the UI. Mutants RED: 8 Python, 9 C++ (including the owner index), 7 Rust.
 
-## 6. Making native publication the default (prepared, NOT flipped)
+## 6. Native publication is the default (FLIPPED)
 
-What has to be true first:
+`NARWHAL3D_NATIVE_SCENE_PUBLISH` is gone: there is no opt-in and no `=0` revert inside the
+app, because the Python branches it selected were deleted rather than kept as a parallel
+engine. The revert is `git revert` of the flip commit. Display producers now RECORD by
+default (`_new_bmesh` returns a `DisplayMeshSpec`); only `building_bmesh()` -- the
+mesh-only Cap and edgefillet input, `_welded_brep_mesh` -- still makes a real BMesh, and
+`bmesh_to_object` refuses a BMesh by name. `register()` refuses a runtime without the
+service once, at startup.
+
+Proof without the Python twin: `spike/test_native_scene_publish.py` compares every
+publication, scene write, material, selection, spline and thumbnail EXACTLY with
+`spike/fixtures/native_scene_expected.json` (87 values: floats by hex, arrays and pixels
+by sha256), recorded from the Python path at ce0272a5 in the run that proved native
+byte-identical to it, and fails if any recorded value goes unused. Suites that inspected
+a producer's BMesh now inspect the mesh the runtime publishes (`as_bmesh`). Mutants RED:
+sharp-split step dropped, picture UV frame swapped, layer colour swapped, wire bevel
+doubled, `hide_render` stuck, the plan's deselects dropped, a partial startup bind, a
+BMesh accepted. A +5 degree shift of the 40 degree split threshold SURVIVES: no fixture
+has a fold near the threshold (MEASURED: an open two-face fold splits non-monotonically
+in angle -- 20 and 35 degrees split, 30 does not -- in the retired Python path and
+natively alike, because the orientation pass may flip one face of an open shell).
+
+Retired (MEASURED, production `narwhal3d/`): 11,657 bytes -- `bridge.py` 6,178,
+`commands.py` 5,024, `library_geometry.py` 448, `__init__.py` 7 -- recorded in the
+retirement ledger (`native-scene-publish-flag`, `scene-publication-python-*`).
+
+Still open after the flip:
+
+* **Windows.** The export is in the patch (source only, item 1) but the Windows build
+  does not apply the host_core patch yet, so a Windows build of this tree refuses to
+  start until it does.
+* **The full gate** (`./run_tests.sh`, `./uishot.sh`, the GUI suites) with this default.
+
+What had to be true first (kept for the record):
 
 1. **Every shipped runtime exports the service.** Linux: done in the candidate runtime
    (`nh_scene_*` exported; provenance lists `wm_narwhal_scene.cc`). Windows, source

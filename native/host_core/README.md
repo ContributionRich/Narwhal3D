@@ -288,5 +288,5 @@ object by name. The library thumbnail scene uses `nh_scene_data_new`, `nh_scene_
 `nh_scene_polylines`, `nh_scene_render` and `nh_scene_data_remove` (each with a Rust
 `*_check`; RNA paths and data collections are allowlisted). `register()` refuses a
 runtime missing any of them once, at startup, when the flag is set.
-Display data only: never document geometry. Opt-in through
-`NARWHAL3D_NATIVE_SCENE_PUBLISH=1`. See `docs/NATIVE_SCENE_PUBLICATION.md`.
+Display data only: never document geometry. The only display path (no opt-in flag); see
+`docs/NATIVE_SCENE_PUBLICATION.md`.

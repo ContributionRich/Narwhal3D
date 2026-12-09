@@ -18,7 +18,7 @@ def __getattr__(name):
 def register():
     from . import bridge
 
-    # Opt-in native scene publication: a runtime without the service is refused here,
+    # Native scene publication: a runtime without the service is refused here,
     # once and by name, before any document is opened (never object by object).
     bridge.require_native_scene_service()
     from . import ui

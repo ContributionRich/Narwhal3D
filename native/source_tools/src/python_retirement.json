@@ -1226,6 +1226,140 @@
         ]
       },
       "issue": null
+    },
+    {
+      "id": "native-scene-publish-flag",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "native_scene_publish_enabled",
+        "NATIVE_SCENE_PUBLISH_ENV"
+      ],
+      "bytes": 180,
+      "native_adapter": null,
+      "native_replacement": "native/host_core/src/scene.rs nh_scene_*_check; the runtime side is host/wm_narwhal_scene.cc (nh_scene_publish_mesh, set_properties, object_new, remove, app_collection, append_material, select, rna_set, data_new, data_remove, polylines, render)",
+      "status": "retired",
+      "reachable": "none: native scene publication is the only display path; register() binds every nh_scene_* entry point at startup and refuses a runtime missing one by name (NativeScenePublishUnavailable), and bmesh_to_object refuses a BMesh by name",
+      "evidence": {
+        "tests": [
+          "spike/test_native_scene_publish.py",
+          "native/host_core/tests/scene.rs"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red): ledger check RED",
+          "narwhal3d/bridge.py require_native_scene_service binds only nh_scene_publish_mesh: stale-runtime startup refusal RED"
+        ]
+      },
+      "issue": null,
+      "note": "The NARWHAL3D_NATIVE_SCENE_PUBLISH opt-in flag: native publication is the default and only path (A5 flip). Revert = git revert of the flip commit."
+    },
+    {
+      "id": "scene-publication-python-bmesh-bridge",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "bmesh_to_object",
+        "_tessellation_bmesh",
+        "_weld_shading",
+        "_dissolve_flat",
+        "_apply_picture_uvs",
+        "_cache_mesh_arrays",
+        "curve_collection",
+        "rebuild_object_mesh",
+        "retessellate_curve_for_view",
+        "remove_display_objects",
+        "apply_document_visibility",
+        "set_matrix_world",
+        "remove_objects_from_scene",
+        "new_data",
+        "new_object",
+        "set_rna",
+        "append_material",
+        "curve_polylines",
+        "render_still",
+        "remove_data",
+        "apply_selection",
+        "require_native_scene_service"
+      ],
+      "bytes": 6178,
+      "native_adapter": null,
+      "native_replacement": "native/host_core/src/scene.rs nh_scene_*_check; the runtime side is host/wm_narwhal_scene.cc (nh_scene_publish_mesh, set_properties, object_new, remove, app_collection, append_material, select, rna_set, data_new, data_remove, polylines, render)",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: native scene publication is the only display path; register() binds every nh_scene_* entry point at startup and refuses a runtime missing one by name (NativeScenePublishUnavailable), and bmesh_to_object refuses a BMesh by name",
+      "evidence": {
+        "tests": [
+          "spike/test_native_scene_publish.py",
+          "native/host_core/tests/scene.rs",
+          "spike/test_tessellate.py",
+          "spike/test_boolean.py",
+          "spike/test_app_drawn.py"
+        ],
+        "mutants": [
+          "narwhal3d/bridge.py _weld_shading drops its sharp-edge split step: recorded publication arrays RED (a +5 degree threshold shift SURVIVES: no fixture has a fold near 40 degrees whose split is monotonic in angle)",
+          "narwhal3d/bridge.py _apply_picture_uvs frame u/v swapped: recorded picture UVs RED",
+          "narwhal3d/bridge.py apply_document_visibility hide_render always False: 'S2 visibility' RED",
+          "narwhal3d/bridge.py require_native_scene_service binds only nh_scene_publish_mesh: stale-runtime startup refusal RED",
+          "narwhal3d/bridge.py bmesh_to_object accepts a BMesh: 'a BMesh is no longer published' RED"
+        ]
+      },
+      "issue": null,
+      "note": "Inline retirement: the flag-off Python bodies (BMesh building and bm.to_mesh publication, bpy.data writes, select_set/active writes, the thumbnail scene's data/RNA/spline/render writes) were deleted; the functions remain as the native path. Expected values were captured from the Python path at ce0272a5 into spike/fixtures/native_scene_expected.json before deletion. Originals backed up locally. Producers now record by default; only building_bmesh() (_welded_brep_mesh, the mesh-only Cap/edgefillet input) still makes a BMesh."
+    },
+    {
+      "id": "scene-publication-python-commands",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "_picture_display_material",
+        "NarwhalContext.select_by_names",
+        "NarwhalContext._remove_publication_allocations",
+        "NarwhalContext._append_bmesh",
+        "NarwhalContext._definition_bmesh",
+        "NarwhalContext._apply_layer_material",
+        "NarwhalContext._make_instance_display",
+        "NarwhalContext._make_display_object"
+      ],
+      "bytes": 5024,
+      "native_adapter": null,
+      "native_replacement": "native/host_core/src/scene.rs nh_scene_*_check; the runtime side is host/wm_narwhal_scene.cc (nh_scene_publish_mesh, set_properties, object_new, remove, app_collection, append_material, select, rna_set, data_new, data_remove, polylines, render)",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: native scene publication is the only display path; register() binds every nh_scene_* entry point at startup and refuses a runtime missing one by name (NativeScenePublishUnavailable), and bmesh_to_object refuses a BMesh by name",
+      "evidence": {
+        "tests": [
+          "spike/test_native_scene_publish.py",
+          "native/host_core/tests/scene.rs"
+        ],
+        "mutants": [
+          "narwhal3d/commands.py _apply_layer_material red/green swapped: 'S3 layer' RED",
+          "narwhal3d/commands.py select_by_names drops the plan's deselects: 'S4 selection' RED"
+        ]
+      },
+      "issue": null,
+      "note": "Inline retirement: the Python material nodes, BMesh block composition, objects.new/link, attribute writes, select_set loops and batch_remove rollback were deleted; the native calls remain."
+    },
+    {
+      "id": "scene-publication-python-thumbnail",
+      "python_file": "narwhal3d/library_geometry.py",
+      "symbols": [
+        "_thumbnail"
+      ],
+      "bytes": 448,
+      "native_adapter": null,
+      "native_replacement": "native/host_core/src/scene.rs nh_scene_*_check; the runtime side is host/wm_narwhal_scene.cc (nh_scene_publish_mesh, set_properties, object_new, remove, app_collection, append_material, select, rna_set, data_new, data_remove, polylines, render)",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: native scene publication is the only display path; register() binds every nh_scene_* entry point at startup and refuses a runtime missing one by name (NativeScenePublishUnavailable), and bmesh_to_object refuses a BMesh by name",
+      "evidence": {
+        "tests": [
+          "spike/test_native_scene_publish.py",
+          "native/host_core/tests/scene.rs",
+          "spike/test_library_geometry.py"
+        ],
+        "mutants": [
+          "narwhal3d/library_geometry.py wire bevel_depth doubled: 'S6 thumbnail wires' pixels RED"
+        ]
+      },
+      "issue": null,
+      "note": "Inline retirement: the meshes.new + BMesh to_mesh thumbnail branch and the Python picture material append were deleted."
     }
   ]
 }

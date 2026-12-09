@@ -29,6 +29,19 @@ def _load(name, relpath):
 
 kernel = _load("narwhal3d.kernel", "narwhal3d/kernel/__init__.py")
 bridge = _load("narwhal3d.bridge", "narwhal3d/bridge.py")
+
+
+def as_bmesh(spec, via=None):
+    """The mesh the runtime publishes for a recorded display mesh, read back as a BMesh
+    (the Python BMesh display builder was retired, docs/NATIVE_SCENE_PUBLICATION.md)."""
+    import bmesh
+    import bpy
+    me = (via or bridge).publish_display_mesh("display probe", spec)
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bpy.data.meshes.remove(me)
+    return bm
+
 sweep = _load("narwhal3d.sweep", "narwhal3d/sweep.py")
 nearest = _load("narwhal3d.nearest", "narwhal3d/nearest.py")
 arclength = _load("narwhal3d.arclength", "narwhal3d/arclength.py")
@@ -435,7 +448,7 @@ except Exception:
     HAVE_BPY = False
 
 if HAVE_BPY:
-    bm = bridge.geometry_to_bmesh(cyl)
+    bm = as_bmesh(bridge.geometry_to_bmesh(cyl))
     nv, nf = len(bm.verts), len(bm.faces)
     check(nv > 0 and nf > 0, f"cylinder sweep drew an empty bmesh: {nv} v, {nf} f")
     finite = all(math.isfinite(v.co.x) and math.isfinite(v.co.y)
@@ -449,13 +462,13 @@ if HAVE_BPY:
     pipe_flat = sweep.pipe(rail_line, R_PIPE, cap="Flat")
     check(pipe_flat is not None and pipe_flat.IsSolid is True,
           f"pipe Cap=Flat must be a closed solid (IsSolid), got {pipe_flat}")
-    pbm = bridge.geometry_to_bmesh(pipe_flat)
+    pbm = as_bmesh(bridge.geometry_to_bmesh(pipe_flat))
     check(len(pbm.verts) > 0 and len(pbm.faces) > 0,
           "capped pipe drew an empty bmesh")
     print(f"flat cap (bpy): pipe IsSolid={pipe_flat.IsSolid}, "
           f"{len(pbm.faces)} faces")
     # A two-rail swept surface tessellates.
-    s2bm = bridge.geometry_to_bmesh(s2)
+    s2bm = as_bmesh(bridge.geometry_to_bmesh(s2))
     check(len(s2bm.verts) > 0 and len(s2bm.faces) > 0,
           "sweep2 surface drew an empty bmesh")
     print(f"sweep2 draw (bpy): {len(s2bm.faces)} faces")

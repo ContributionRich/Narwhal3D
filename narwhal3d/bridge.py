@@ -8,7 +8,6 @@ Pure-rhino3dm helpers (sample_*) are testable without Blender; *_to_bmesh need b
 """
 from __future__ import annotations
 
-import contextlib
 import importlib
 import importlib.util
 from collections import OrderedDict
@@ -139,7 +138,9 @@ def sample_surface_normals(surface, nu: int = 32, nv: int = 32):
 # ---------------------------------------------------------------------------
 
 def _new_bmesh():
-    if _RECORDING[0]:
+    """A fresh display mesh: RECORDED for the runtime, unless `building_bmesh()` asks for
+    a real BMesh (the mesh-only Cap / edgefillet input, `_welded_brep_mesh`)."""
+    if not _BUILDING_BMESH[0]:
         return DisplayMeshSpec()
     import bmesh
     return bmesh.new()
@@ -148,16 +149,16 @@ def _new_bmesh():
 # ---------------------------------------------------------------------------
 # Display meshes RECORDED for the runtime (blocker A5, docs/NATIVE_SCENE_PUBLICATION.md)
 #
-# Inside `recording_display()` every display producer below builds a `DisplayMeshSpec`
-# instead of a BMesh: the same calls (`verts.new`, `faces.new`, `edges.new`) record
-# positions, polygons and loose edges, and each mesh operation (`_recalc_normals`,
-# `_shade_smooth`, `_weld`, ...) records one program step. The runtime's
-# `nh_scene_publish_mesh` then builds the identical mesh natively. One producer, two
-# builders: the BMesh one is retired when native publication becomes the default.
+# Every display producer below builds a `DisplayMeshSpec`: the same calls (`verts.new`,
+# `faces.new`, `edges.new`) record positions, polygons and loose edges, and each mesh
+# operation (`_recalc_normals`, `_shade_smooth`, `_weld`, ...) records one program step.
+# The runtime's `nh_scene_publish_mesh` then builds the mesh natively; the Python BMesh
+# display builder is retired. Only `building_bmesh()` -- the mesh-only Cap and
+# edgefillet input -- still makes a real BMesh, and none of it is ever published.
 # DISPLAY data only -- never document geometry.
 # ---------------------------------------------------------------------------
 
-_RECORDING = [0]
+_BUILDING_BMESH = [0]
 
 #: Program steps: the values of host_core.h's NH_SCENE_OP_*.
 OP_RECALC_NORMALS, OP_SHADE_SMOOTH, OP_WELD, OP_SPLIT_SHARP = 1, 2, 3, 4
@@ -165,14 +166,27 @@ OP_SPLIT_LISTED, OP_DISSOLVE_FLAT, OP_FRAME_UV = 5, 6, 7
 
 
 class recording_display:
-    """Context: display producers record `DisplayMeshSpec`s instead of building BMeshes."""
+    """Context: display producers record `DisplayMeshSpec`s -- the default; this undoes
+    an enclosing `building_bmesh()` for its extent."""
 
     def __enter__(self):
-        _RECORDING[0] += 1
+        self._saved, _BUILDING_BMESH[0] = _BUILDING_BMESH[0], 0
         return self
 
     def __exit__(self, *exc):
-        _RECORDING[0] -= 1
+        _BUILDING_BMESH[0] = self._saved
+        return False
+
+
+class building_bmesh:
+    """Context: producers build a real BMesh (computational input, never published)."""
+
+    def __enter__(self):
+        _BUILDING_BMESH[0] += 1
+        return self
+
+    def __exit__(self, *exc):
+        _BUILDING_BMESH[0] -= 1
         return False
 
 
@@ -1439,31 +1453,11 @@ def _weld_shading(bm, sharp_deg: float = 40.0):
     Shading/topology only -- no vertex MOVES, so the geometry (bbox, volume) is
     unchanged; this touches the DISPLAY mesh, never the brep.
     """
-    thresh = math.radians(sharp_deg)
-    if isinstance(bm, DisplayMeshSpec):
-        _recalc_normals(bm)
-        _weld(bm)
-        bm.step(OP_SPLIT_SHARP, sharp_angle=thresh)
-        _recalc_normals(bm)
-        _shade_smooth(bm)
-        return
-    import bmesh
-
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    _recalc_normals(bm)
     _weld(bm)
-    sharp = []
-    for e in bm.edges:
-        if len(e.link_faces) == 2:
-            try:
-                if e.calc_face_angle() > thresh:
-                    sharp.append(e)
-            except Exception:  # noqa: BLE001
-                pass
-    if sharp:
-        bmesh.ops.split_edges(bm, edges=sharp)
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    for f in bm.faces:
-        f.smooth = True
+    bm.step(OP_SPLIT_SHARP, sharp_angle=math.radians(sharp_deg))
+    _recalc_normals(bm)
+    _shade_smooth(bm)
 
 
 def _loop_points_3d(brep, loop, tolerance: float = CURVE_CHORD_TOL, tol: float = 1e-7):
@@ -1681,13 +1675,8 @@ def _cache_mesh_arrays(bm, frame):
 
     Vertex normals are not kept: the published mesh stores none (`bm.to_mesh` and the
     runtime both derive them from the faces), so a hit is rebuilt and re-derived."""
-    if isinstance(bm, DisplayMeshSpec):
-        vertices = tuple(_canonical_point(tuple(p), frame) for p in bm.positions().tolist())
-        return vertices, tuple(bm._faces)
-    bm.verts.ensure_lookup_table()
-    vertices = tuple(_canonical_point(tuple(v.co), frame) for v in bm.verts)
-    faces = tuple(tuple(v.index for v in face.verts) for face in bm.faces)
-    return vertices, faces
+    vertices = tuple(_canonical_point(tuple(p), frame) for p in bm.positions().tolist())
+    return vertices, tuple(bm._faces)
 
 
 def _mesh_array_bytes(arrays):
@@ -1847,44 +1836,19 @@ def _tessellation_bmesh(verts, tris, edges=None):
     up to its boundary. Without explicit edges, the angle-based ``_weld_shading`` fallback
     is used and can expose extra sliver boundaries on curved walls.
     """
-    bm = _new_bmesh()
-    if isinstance(bm, DisplayMeshSpec):
-        bm.set_triangles(verts, tris)
-        _recalc_normals(bm)
-        if edges is None:
-            _weld_shading(bm)
-            return bm
-        import numpy as np
+    import numpy as np
 
-        pairs = edges if not isinstance(edges, zip) else list(edges)
-        bm.split_edges = np.asarray(pairs, dtype=np.uint32).reshape(-1, 2)
-        bm.step(OP_SPLIT_LISTED)
-        _recalc_normals(bm)
-        _shade_smooth(bm)
-        return bm
-    bv = [bm.verts.new(v) for v in verts]
-    for a, b, c in tris:
-        try:
-            bm.faces.new((bv[a], bv[b], bv[c]))
-        except ValueError:
-            pass
-    import bmesh
-
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm = DisplayMeshSpec()
+    bm.set_triangles(verts, tris)
+    _recalc_normals(bm)
     if edges is None:
         _weld_shading(bm)
         return bm
-    bm.verts.ensure_lookup_table()
-    real = []
-    for a, b in edges:
-        e = bm.edges.get((bv[a], bv[b]))
-        if e is not None:
-            real.append(e)
-    if real:
-        bmesh.ops.split_edges(bm, edges=real)
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    for f in bm.faces:
-        f.smooth = True
+    pairs = edges if not isinstance(edges, zip) else list(edges)
+    bm.split_edges = np.asarray(pairs, dtype=np.uint32).reshape(-1, 2)
+    bm.step(OP_SPLIT_LISTED)
+    _recalc_normals(bm)
+    _shade_smooth(bm)
     return bm
 
 
@@ -2066,25 +2030,11 @@ def curve_collection(create=True):
     own drawing in every view layer. Created lazily; None if absent and not `create`."""
     import bpy
 
-    scene = bpy.context.scene
     coll = bpy.data.collections.get(CURVE_COLLECTION)
-    if native_scene_publish_enabled() and (coll is not None or create):
-        _app_collection_native(CURVE_COLLECTION, app_drawn_ok())
-        return bpy.data.collections.get(CURVE_COLLECTION)
-    if coll is None:
-        if not create:
-            return None
-        coll = bpy.data.collections.new(CURVE_COLLECTION)
-    if scene.collection.children.get(coll.name) is None:
-        scene.collection.children.link(coll)
-    for vl in scene.view_layers:
-        for lc in vl.layer_collection.children:
-            if lc.collection == coll and not lc.hide_viewport:
-                lc.hide_viewport = True
-    # the patched Blender keeps these objects out of its dependency graph entirely
-    if app_drawn_ok() and not coll.narwhal_app_drawn:
-        coll.narwhal_app_drawn = True
-    return coll
+    if coll is None and not create:
+        return None
+    _app_collection_native(CURVE_COLLECTION, app_drawn_ok())
+    return bpy.data.collections.get(CURVE_COLLECTION)
 
 
 def is_app_drawn(ob) -> bool:
@@ -2216,48 +2166,30 @@ class blender_sees_curves:
 
 
 def bmesh_to_object(name: str, bm, collection=None, *, allocations=None):
-    """Turn a bmesh into a Blender mesh object linked to `collection` (or scene).
+    """Publish a producer's recorded display mesh as an object, through the runtime.
 
-    With no `collection`, a bmesh with NO faces (a curve, a point) goes into the
-    app-drawn CURVE_COLLECTION, which Blender never draws -- see the block above.
-    An optional operation-local allocation ledger receives handles immediately,
-    before conversion/linking/callbacks can fail or another document can take over.
+    A mesh with NO faces (a curve, a point) goes into the app-drawn CURVE_COLLECTION,
+    which Blender never draws -- see the block above. An optional operation-local
+    allocation ledger receives handles immediately, before linking/callbacks can fail or
+    another document can take over.
     """
-    if _is_spec(bm) and collection is None:
-        return publish_display_spec(name, bm, allocations=allocations)
-    import bpy
-
-    faceless = len(bm.faces) == 0
-    me = bpy.data.meshes.new(name)
-    if allocations is not None:
-        allocations["meshes"].append(me)
-    try:
-        bm.to_mesh(me)
-    finally:
-        bm.free()
-    ob = bpy.data.objects.new(name, me)
-    if allocations is not None:
-        allocations["objects"].append(ob)
-    if collection is None:
-        collection = (curve_collection() if faceless
-                      else bpy.context.scene.collection)
-    collection.objects.link(ob)
-    if faceless:
-        note_display_changed(ob.name)
-    return ob
+    if not _is_spec(bm) or collection is not None:
+        # the Python BMesh publication was retired (docs/NATIVE_SCENE_PUBLICATION.md §6)
+        raise TypeError(f"{name}: display meshes are recorded and published by the "
+                        "runtime; a BMesh or an explicit collection is no longer accepted")
+    return publish_display_spec(name, bm, allocations=allocations)
 
 
 # ---------------------------------------------------------------------------
 # Native scene publication (blocker A5, docs/NATIVE_SCENE_PUBLICATION.md)
 #
-# Opt-in: with NARWHAL3D_NATIVE_SCENE_PUBLISH=1 every display mesh is RECORDED
-# (`recording_display`) and published by the runtime's exported `nh_scene_publish_mesh`
-# (host_core C++ + Rust check), with no Python BMesh. DISPLAY data only, never document
-# geometry. Python remains only because the callers are still Python; this is the ctypes
-# boundary to the native service.
+# The only display path: every display mesh is RECORDED and published by the runtime's
+# exported `nh_scene_publish_mesh` (host_core C++ + Rust check), with no Python BMesh, and
+# every scene write below goes through the same service. DISPLAY data only, never
+# document geometry. Python remains only because the callers are still Python; this is
+# the ctypes boundary to the native service. A runtime without it is refused at startup.
 # ---------------------------------------------------------------------------
 
-NATIVE_SCENE_PUBLISH_ENV = "NARWHAL3D_NATIVE_SCENE_PUBLISH"
 _NATIVE_SCENE_STATUS = {1: "malformed request", 2: "ABI version mismatch",
                         3: "beyond the runtime's mesh limits",
                         4: "unknown scene or object", 5: "not on the main thread",
@@ -2274,18 +2206,10 @@ class NativeScenePublishRefused(RuntimeError):
     """The native service refused a display mesh; nothing was added to the scene."""
 
 
-def native_scene_publish_enabled() -> bool:
-    import os
-
-    return os.environ.get(NATIVE_SCENE_PUBLISH_ENV) == "1"
-
-
 def require_native_scene_service():
-    """At startup: with the publication flag set, bind EVERY native scene entry point
-    now. Raises `NativeScenePublishUnavailable` naming what is missing; without the flag
-    nothing is bound and nothing is checked."""
-    if not native_scene_publish_enabled():
-        return False
+    """At startup: bind EVERY native scene entry point now. Raises
+    `NativeScenePublishUnavailable` naming what is missing, so a stale runtime is refused
+    once instead of failing object by object."""
     _native_scene()
     _native_lifecycle()
     return True
@@ -2524,7 +2448,7 @@ def replace_display_spec(ob, spec, transform=None):
             f"native display replacement of {ob.name!r} wrote another object")
 
 
-# --- S2: object lifecycle, placement and display state (same opt-in) ---------------------
+# --- S2: object lifecycle, placement and display state ----------------------------------
 
 OWNER_OBJECT, OWNER_MESH, OWNER_COLLECTION = 1, 2, 3
 _VALUE_KINDS = {"bool": 1, "matrix": 2, "idp_bool": 3, "idp_int": 4, "idp_double": 5,
@@ -2704,36 +2628,23 @@ def _remove_native(names, flags=REMOVE_ORPHANS):
 
 
 def set_matrix_world(ob, matrix):
-    """``ob.matrix_world = matrix`` -- natively behind the publication flag."""
-    if native_scene_publish_enabled():
-        set_display_properties([(OWNER_OBJECT, ob.name, "matrix", "matrix_world", matrix)])
-    else:
-        ob.matrix_world = matrix
+    """``ob.matrix_world = matrix``, through the runtime."""
+    set_display_properties([(OWNER_OBJECT, ob.name, "matrix", "matrix_world", matrix)])
 
 
 def remove_objects_from_scene(objects):
     """``objects.remove(ob, do_unlink=True)`` then ``meshes.remove`` of each mesh left
-    without users, one batch natively behind the flag (other data kinds stay)."""
+    without users, one native batch (other data kinds stay)."""
     import bpy
 
     obs = [ob for ob in objects if ob is not None]
     for ob in obs:
         note_display_changed([ob.name], removed=is_app_drawn(ob))
-    if native_scene_publish_enabled():
-        if obs:
-            _remove_native([ob.name for ob in obs], REMOVE_ORPHANS_MESH_ONLY)
-        return
-    for ob in obs:
-        data = ob.data
-        bpy.data.objects.remove(ob, do_unlink=True)
-        if data is not None and getattr(data, "users", 1) == 0:
-            try:
-                bpy.data.meshes.remove(data)
-            except (ReferenceError, TypeError):
-                pass
+    if obs:
+        _remove_native([ob.name for ob in obs], REMOVE_ORPHANS_MESH_ONLY)
 
 
-# --- S6: the library thumbnail scene (same opt-in) -------------------------------------
+# --- S6: the library thumbnail scene --------------------------------------------------
 
 def _id_code(a, b):
     return ord(a) | ord(b) << 8
@@ -2759,12 +2670,9 @@ def _code_of(datablock):
 
 
 def new_data(collection, name, kind=None):
-    """``bpy.data.<collection>.new(name[, kind])`` -- natively behind the flag."""
+    """``bpy.data.<collection>.new(name[, kind])``, through the runtime."""
     import bpy
 
-    if not native_scene_publish_enabled():
-        coll = getattr(bpy.data, collection)
-        return coll.new(name, kind) if kind is not None else coll.new(name)
     import ctypes as c
 
     functions = _native_lifecycle()[0]
@@ -2786,10 +2694,6 @@ def new_object(scene, name, data):
     """``ob = bpy.data.objects.new(name, data); scene.collection.objects.link(ob)``."""
     import bpy
 
-    if not native_scene_publish_enabled():
-        ob = bpy.data.objects.new(name, data)
-        scene.collection.objects.link(ob)
-        return ob
     import ctypes as c
 
     functions, _P, ObjectNew, _R, _C, Result = _native_lifecycle()
@@ -2810,11 +2714,6 @@ def set_rna(datablock, writes):
     identifier or string), or a datablock / None for an ID pointer."""
     from functools import reduce
 
-    if not native_scene_publish_enabled():
-        for path, value in writes:
-            *parents, last = path.split(".")
-            setattr(reduce(getattr, parents, datablock), last, value)
-        return
     import ctypes as c
 
     import numpy as np
@@ -2844,10 +2743,7 @@ def set_rna(datablock, writes):
 
 
 def append_material(data, material):
-    """``data.materials.append(material)`` (a mesh or curve) -- natively behind the flag."""
-    if not native_scene_publish_enabled():
-        data.materials.append(material)
-        return
+    """``data.materials.append(material)`` (a mesh or curve), through the runtime."""
     kind = 4 if _code_of(data)[0] == "curves" else 3
     append_display_material(data, kind, material.name)
 
@@ -2856,13 +2752,6 @@ def curve_polylines(curve, segments):
     """One POLY spline per ``((x, y, z), (x, y, z))`` segment, as
     ``splines.new('POLY'); points.add(1); point.co = (*co, 1)``."""
     segments = list(segments)
-    if not native_scene_publish_enabled():
-        for segment in segments:
-            spline = curve.splines.new('POLY')
-            spline.points.add(1)
-            for point, co in zip(spline.points, segment):
-                point.co = (*co, 1)
-        return
     import ctypes as c
 
     import numpy as np
@@ -2881,9 +2770,6 @@ def render_still(scene):
     """``bpy.ops.render.render(write_still=True, scene=scene.name)``."""
     import bpy
 
-    if not native_scene_publish_enabled():
-        bpy.ops.render.render(write_still=True, scene=scene.name)
-        return
     import ctypes as c
 
     functions = _native_lifecycle()[0]
@@ -2898,10 +2784,6 @@ def remove_data(datablocks):
     import bpy
 
     datablocks = [d for d in datablocks if d is not None]
-    if not native_scene_publish_enabled():
-        for d in datablocks:
-            getattr(bpy.data, _code_of(d)[0]).remove(d)
-        return
     import ctypes as c
 
     functions = _native_lifecycle()[0]
@@ -2922,30 +2804,10 @@ _KEEP_ACTIVE = object()
 def apply_selection(deselect=(), select=(), active=_KEEP_ACTIVE):
     """``ob.select_set(False)`` for each of ``deselect``, ``ob.select_set(True)`` for each
     of ``select`` (a refused one skipped), then -- when given -- ``view_layer.objects
-    .active = active`` (None clears it; a refusal ignored). Objects or names. Natively
-    behind the publication flag. Returns how many select_set calls took effect."""
+    .active = active`` (None clears it; a refusal ignored). Objects or names, through
+    the runtime. Returns how many select_set calls took effect."""
     import bpy
 
-    if not native_scene_publish_enabled():
-        applied = 0
-        for obs, state in ((deselect, False), (select, True)):
-            for ob in obs:
-                ob = bpy.data.objects.get(ob) if isinstance(ob, str) else ob
-                if ob is None:
-                    continue
-                try:
-                    ob.select_set(state)
-                    applied += 1
-                except Exception:  # noqa: BLE001
-                    pass
-        if active is not _KEEP_ACTIVE:
-            ob = bpy.data.objects.get(active) if isinstance(active, str) else active
-            if ob is not None or active is None:
-                try:
-                    bpy.context.view_layer.objects.active = ob
-                except Exception:  # noqa: BLE001
-                    pass
-        return applied
     import ctypes as c
 
     functions = _native_lifecycle()[0]
@@ -3032,25 +2894,17 @@ def rebuild_object_mesh(obj_name: str, geom) -> bool:
     ob = bpy.data.objects.get(obj_name)
     if ob is None or ob.data is None:
         return False
-    native = native_scene_publish_enabled()
-    with recording_display() if native else contextlib.nullcontext():
+    with recording_display():
         if isinstance(geom, r3.PolyCurve):
             # (what `geometry_to_bmesh` does for any curve) with the object's segment
             # cache: an in-place edit is usually a grip drag, re-run on every mouse move
             bm = curve_display_bmesh(geom, seg_cache=_seg_cache_for(ob.name))
         else:
             bm = geometry_to_bmesh(geom)
-    if native:
-        replace_display_spec(ob, bm)
-    else:
-        bm.to_mesh(ob.data)
-        bm.free()
+    replace_display_spec(ob, bm)
     if isinstance(geom, r3.Curve):
-        if native:
-            set_display_properties([(OWNER_MESH, ob.data.name, "idp_double",
-                                     CURVE_DISPLAY_TOL_KEY, display_tolerance(geom))])
-        else:
-            ob.data[CURVE_DISPLAY_TOL_KEY] = display_tolerance(geom)
+        set_display_properties([(OWNER_MESH, ob.data.name, "idp_double",
+                                 CURVE_DISPLAY_TOL_KEY, display_tolerance(geom))])
     ob.data.update()
     note_display_changed(ob.name)
     return True
@@ -3067,14 +2921,7 @@ def remove_display_objects(objects):
     if not obs:
         return 0
     note_display_changed([ob.name for ob in obs if is_app_drawn(ob)], removed=True)
-    if native_scene_publish_enabled():
-        _remove_native([ob.name for ob in obs])
-        return len(obs)
-    meshes = {ob.data for ob in obs if ob.data is not None}
-    bpy.data.batch_remove(obs)
-    orphans = [m for m in meshes if getattr(m, "users", 1) == 0]
-    if orphans:
-        bpy.data.batch_remove(orphans)
+    _remove_native([ob.name for ob in obs])
     return len(obs)
 
 
@@ -3172,9 +3019,7 @@ def retessellate_curve_for_view(obj_name, curve, pixels_per_unit,
         import tessellate
     pt = tessellate.SCREEN_PIXEL_TOL if pixel_tol is None else pixel_tol
     world_tol = pt / pixels_per_unit if pixels_per_unit > 0.0 else CURVE_CHORD_TOL
-    native = native_scene_publish_enabled()
-    bm = (curve_display_spec(curve, world_tol) if native else
-          curve_display_bmesh(curve, world_tol))
+    bm = curve_display_spec(curve, world_tol)
     # Document curves are in world coordinates, while mesh vertices are object-local.
     # A deferred Gumball commit keeps the old local mesh and carries the committed
     # transform on the display object; re-tessellating the already-transformed document
@@ -3185,18 +3030,9 @@ def retessellate_curve_for_view(obj_name, curve, pixels_per_unit,
     # `bm.to_mesh` tags the mesh's geometry for the depsgraph itself, which is all a
     # face-less display mesh needs. No `Mesh.update`: it re-tags the mesh broadly and
     # makes the next dependency-graph evaluation unnecessarily expensive on each zoom step.
-    if native:
-        replace_display_spec(ob, bm, None if inverse is None else _matrix16(inverse))
-    else:
-        if inverse is not None:
-            bm.transform(inverse)
-        bm.to_mesh(ob.data)
-        bm.free()
-    if native:
-        set_display_properties([(OWNER_MESH, ob.data.name, "idp_double",
-                                 CURVE_DISPLAY_TOL_KEY, float(world_tol))])
-    else:
-        ob.data[CURVE_DISPLAY_TOL_KEY] = float(world_tol)
+    replace_display_spec(ob, bm, None if inverse is None else _matrix16(inverse))
+    set_display_properties([(OWNER_MESH, ob.data.name, "idp_double",
+                             CURVE_DISPLAY_TOL_KEY, float(world_tol))])
     note_display_changed(ob.name)
     return True
 
@@ -3228,7 +3064,7 @@ def apply_document_visibility(model):
         return 0
     hidden_value = int(r3.ObjectMode.Hidden)
     hidden = 0
-    native = [] if native_scene_publish_enabled() else None
+    native = []
     for fobj in file3dm.Objects:
         name = fobj.Attributes.Name or ""
         if not name:
@@ -3237,12 +3073,8 @@ def apply_document_visibility(model):
         if ob is None:
             continue
         is_hidden = int(fobj.Attributes.Mode) == hidden_value
-        if native is not None:
-            native += [(OWNER_OBJECT, ob.name, "bool", "hide_viewport", is_hidden),
-                       (OWNER_OBJECT, ob.name, "bool", "hide_render", is_hidden)]
-        else:
-            ob.hide_viewport = is_hidden
-            ob.hide_render = is_hidden
+        native += [(OWNER_OBJECT, ob.name, "bool", "hide_viewport", is_hidden),
+                   (OWNER_OBJECT, ob.name, "bool", "hide_render", is_hidden)]
         if is_hidden:
             hidden += 1
     if native:
@@ -4713,7 +4545,8 @@ def _welded_brep_mesh(geom, nu: int = BOOLEAN_NU):
     watertight solver input. ``nu`` remains for signature compatibility and as the
     grid density the adaptive path still falls back to for a face it cannot ear-clip.
     """
-    bm = brep_to_bmesh(geom, nu, nu, trim_planar=True, adaptive=True)
+    with building_bmesh():
+        bm = brep_to_bmesh(geom, nu, nu, trim_planar=True, adaptive=True)
     _weld(bm)  # weld FIRST so the recalc below sees manifold topology
     import bmesh
 
@@ -7052,12 +6885,7 @@ def text_to_bmesh(text):
 
 def _dissolve_flat(bm, angle):
     """``bmesh.ops.dissolve_limit(angle_limit=angle, verts=all, edges=all)``, or its step."""
-    if isinstance(bm, DisplayMeshSpec):
-        bm.step(OP_DISSOLVE_FLAT, dissolve_angle=float(angle))
-        return
-    import bmesh
-
-    bmesh.ops.dissolve_limit(bm, angle_limit=angle, verts=bm.verts[:], edges=bm.edges[:])
+    bm.step(OP_DISSOLVE_FLAT, dissolve_angle=float(angle))
 
 
 def _has_holes(brep):
@@ -8188,20 +8016,12 @@ def is_planar_surface(geom):
 def _apply_picture_uvs(bm, frame):
     """Give a Picture's display mesh UVs solved against its frame (0..1 across the
     ORIGINAL rectangle, so a trimmed piece keeps its part of the image)."""
-    if isinstance(bm, DisplayMeshSpec):
-        # the runtime solves the same frame per loop (host_core `frame_uv`)
-        bm.uv_frame = [float(c) for key in ("origin", "u", "v") for c in frame[key]]
-        if bm.face_count() and not all(math.isfinite(c) for c in bm.uv_frame):
-            # the legacy per-loop solve refused exactly this, naming the reason
-            raise ValueError("Picture: non-finite or invalid frame/sizing input")
-        bm.step(OP_FRAME_UV)
-        return
-    pic = _picture()
-    layer = bm.loops.layers.uv.verify()
-    for face in bm.faces:
-        for loop in face.loops:
-            co = loop.vert.co
-            loop[layer].uv = pic.uv_of(frame, (co.x, co.y, co.z))
+    # the runtime solves the frame per loop (host_core `frame_uv`)
+    bm.uv_frame = [float(c) for key in ("origin", "u", "v") for c in frame[key]]
+    if bm.face_count() and not all(math.isfinite(c) for c in bm.uv_frame):
+        # the retired per-loop Python solve refused exactly this, naming the reason
+        raise ValueError("Picture: non-finite or invalid frame/sizing input")
+    bm.step(OP_FRAME_UV)
 
 
 def _edgepick():

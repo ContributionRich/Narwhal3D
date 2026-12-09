@@ -20,7 +20,6 @@ import os
 import sys
 import types
 
-import bmesh
 import bpy
 from mathutils import Matrix
 
@@ -64,7 +63,7 @@ bridge.DISPLAY_CHANGE_LISTENERS.append(lambda names, removed=False: heard.append
 
 
 def curve_bm(x):
-    bm = bmesh.new()
+    bm = bridge._new_bmesh()          # a recorded display mesh: the runtime publishes it
     a = bm.verts.new((x, 0.0, 0.0))
     b = bm.verts.new((x + 1.0, 2.0, 3.0))
     bm.edges.new((a, b))
@@ -72,7 +71,7 @@ def curve_bm(x):
 
 
 def solid_bm():
-    bm = bmesh.new()
+    bm = bridge._new_bmesh()
     vs = [bm.verts.new(p) for p in ((0, 0, 0), (1, 0, 0), (0, 1, 0))]
     bm.faces.new(vs)
     return bm

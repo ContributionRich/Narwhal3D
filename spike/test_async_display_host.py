@@ -16,6 +16,19 @@ import test_ai_modeling_host as host
 from narwhal3d import ai_modeling as ai, bridge, kernel, display_prepare as dp
 
 
+def as_bmesh(spec, via=None):
+    """The mesh the runtime publishes for a recorded display mesh, read back as a BMesh
+    (the Python BMesh display builder was retired, docs/NATIVE_SCENE_PUBLICATION.md)."""
+    import bmesh
+    import bpy
+    me = (via or bridge).publish_display_mesh("display probe", spec)
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bpy.data.meshes.remove(me)
+    return bm
+
+
+
 def fixture(radius=500):
     original = ai._construct(dict(op='sphere', center=[0,0,0], radius=radius), None)
     ai.inspect_geometry(original, .001)
@@ -56,7 +69,7 @@ class WorkerHost(unittest.TestCase):
             spec.loader.exec_module(standalone)
             ob = standalone._occt()
             geom = standalone.occt_backed(ob.make_sphere(5), dict(kind='sphere', radius=5))
-            bm = standalone.geometry_to_bmesh(geom)
+            bm = as_bmesh(standalone.geometry_to_bmesh(geom), via=standalone)
             self.assertGreater(len(bm.faces), 0)
             bm.free()
 
@@ -86,7 +99,7 @@ class WorkerHost(unittest.TestCase):
                 self.assertAlmostEqual((x/675)**2+(y/310)**2+(z/250)**2, 1, places=6)
             with patch.object(bridge, 'display_tessellation', side_effect=AssertionError('synchronous remesh')):
                 for _ in range(2):
-                    bm = bridge.geometry_to_bmesh(geom, prepared_display=mesh)
+                    bm = as_bmesh(bridge.geometry_to_bmesh(geom, prepared_display=mesh))
                     self.assertTrue(all(f.smooth for f in bm.faces))
                     bm.free()
             print('ASYNC_REPLAY', polls, 'polls; max poll', slowest, 'bytes', len(mesh.data), flush=True)
@@ -163,7 +176,7 @@ class WorkerHost(unittest.TestCase):
         try:
             mesh, _, _ = wait(job)
             self.assertLess(max(mesh.vertices[0::3]), 100)
-            bm = bridge.geometry_to_bmesh(geom, prepared_display=mesh)
+            bm = as_bmesh(bridge.geometry_to_bmesh(geom, prepared_display=mesh))
             bm.free()
             move_live_master(master)
             mutated = ob.shape_to_bytes(master, triangles=False)
