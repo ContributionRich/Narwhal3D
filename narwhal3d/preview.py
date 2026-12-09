@@ -425,6 +425,35 @@ def _variant_preview(name, args, cursor, plane, cmd, resolve=None):
             except (ValueError, RuntimeError):
                 return []
         return []
+    if name == "circle" and getattr(cmd, "_around_curve", False):
+        frame = getattr(cmd, "_around_curve_frame", None)
+        if frame is None:
+            return []
+        dist = _length(_sub(cur, frame.center))
+        if not dist > 0.0:
+            return []
+        radius_from = getattr(cmd, "radius_from", None)
+        r = radius_from(dist, getattr(cmd, "size_mode", "radius")) if callable(radius_from) else dist
+        if not r > 0.0:
+            return []
+        return [_ring(frame.center, frame.xaxis, frame.yaxis, r), [frame.center, cur]]
+    if name == "circle" and getattr(cmd, "_orientation_circle", False) and pts:
+        if len(pts) == 1:
+            return [[pts[0], cur]]
+        from . import native_circle_modes
+        try:
+            frame = native_circle_modes.orientation_frame(pts[0], pts[1])
+        except (native_circle_modes.CircleModesInputError,
+                native_circle_modes.NativeCircleModesError):
+            return []
+        dist = _length(_sub(cur, frame.center))
+        if not dist > 0.0:
+            return [[frame.center, cur]]
+        radius_from = getattr(cmd, "radius_from", None)
+        r = radius_from(dist, getattr(cmd, "size_mode", "radius")) if callable(radius_from) else dist
+        if not r > 0.0:
+            return [[frame.center, cur]]
+        return [_ring(frame.center, frame.xaxis, frame.yaxis, r), [frame.center, cur]]
     if name == "ellipse" and getattr(cmd, "_flow", None) in ("Diameter", "FromFoci") and pts:
         if len(pts) == 1:
             return [[pts[0], cur]]

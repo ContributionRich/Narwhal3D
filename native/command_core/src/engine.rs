@@ -303,9 +303,9 @@ impl CommandId {
                 .clone(),
             // MEASURED: commands.py CircleCmd (steps and options in order; the Enter default
             // `Radius <r>` is the host's sticky state, fed as typed text). Only the plain
-            // centre-radius circle runs natively; CIRCLE_HOST_OPTIONS are the host's
-            // (`Unsupported`). AroundCurve/FitPoints/Orientation are declared only, so the
-            // base refusal answers them exactly as Python's on_mode does.
+            // centre-radius circle runs natively; CIRCLE_HOST_OPTIONS (including AroundCurve
+            // and FitPoints) are handed off at either step, while Orientation hands off at
+            // the Radius step (`Unsupported`) and refuses before the centre natively.
             Self::Circle => CIRCLE
                 .get_or_init(|| {
                     let option =
@@ -1146,6 +1146,24 @@ impl Session {
                     if hosted.contains(&option) {
                         return Err(Error::Unsupported); // the host's compatibility path
                     }
+                    // MEASURED (research_all_13 #021): Circle Orientation belongs at the
+                    // Radius prompt (step 1, after the center is picked). Hand off to the
+                    // host at the radius step; before the center, answer natively as
+                    // Python's `CircleCmd.on_mode` does.
+                    if self.command == Some(CommandId::Circle) && option == "Orientation" {
+                        if self.protocol.step_index == 1 {
+                            return Err(Error::Unsupported);
+                        }
+                        let step = Step {
+                            message: Some(
+                                "Circle: Orientation is chosen at the Radius prompt (pick the center first)"
+                                    .into(),
+                            ),
+                            next: Next::Continue,
+                            clear_selection: false,
+                        };
+                        return Ok(next.after(request, step));
+                    }
                 }
             }
             if self.awaiting_second && input != Input::Cancel {
@@ -1570,11 +1588,14 @@ pub const LINE_HOST_MODES: [&str; 8] = [
 
 /// MEASURED `CircleCmd`: the options the host performs (its compatibility path) at any
 /// step: Deformable (Python stores it and still draws the exact circle), the 2Point,
-/// 3Point, Tangent and Vertical constructions, and the radius-equivalent size options.
-pub const CIRCLE_HOST_OPTIONS: [&str; 8] = [
+/// 3Point, AroundCurve, FitPoints, Tangent and Vertical constructions, and the
+/// radius-equivalent size options. `Orientation` is handed off at the Radius step only.
+pub const CIRCLE_HOST_OPTIONS: [&str; 10] = [
     "Deformable",
     "2Point",
     "3Point",
+    "AroundCurve",
+    "FitPoints",
     "Tangent",
     "Vertical",
     "Radius/Diameter",
