@@ -11,6 +11,7 @@ Run: tools/blender-5.2.2-linux-x64/5.2/python/bin/python3.13 spike/test_views.py
 import importlib.util
 import os
 import sys
+import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -23,11 +24,18 @@ sys.modules["narwhal_views"] = views
 _spec.loader.exec_module(views)
 
 # Load `osnap` too so the panel rows can be checked against the snap model.
-# Same by-path trick and the same reason.
+# Same by-path trick and the same reason. osnap imports its sibling
+# `native_selection` (the selection core is required), so it is loaded as a
+# member of a bare `narwhal3d` package whose __init__ (-> ui -> bpy) never runs.
+if "narwhal3d" not in sys.modules:
+    _pkg = types.ModuleType("narwhal3d")
+    _pkg.__path__ = [os.path.join(ROOT, "narwhal3d")]
+    _pkg.__package__ = "narwhal3d"
+    sys.modules["narwhal3d"] = _pkg
 _ospec = importlib.util.spec_from_file_location(
-    "narwhal_osnap", os.path.join(ROOT, "narwhal3d", "osnap.py"))
+    "narwhal3d.osnap", os.path.join(ROOT, "narwhal3d", "osnap.py"))
 osnap = importlib.util.module_from_spec(_ospec)
-sys.modules["narwhal_osnap"] = osnap
+sys.modules["narwhal3d.osnap"] = osnap
 _ospec.loader.exec_module(osnap)
 
 results = []
