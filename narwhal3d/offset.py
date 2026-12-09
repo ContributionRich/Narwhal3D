@@ -19,12 +19,15 @@ An exact NURBS offset does not exist in general -- the offset of
 a NURBS curve is usually NOT a NURBS curve, so every CAD system APPROXIMATES it to
 a tolerance. Here the EXACT cases are built exactly (a line -> a line, a
 circle/arc -> a concentric circle/arc with radius +/- d, a polyline -> a polyline
-with the chosen corner), and the general NURBS case is a fitted approximation
-whose ACHIEVED maximum deviation from the true offset locus is measured and
-reported. `Round`/`Smooth` corner fills are not implemented and are reported, not
-faked. Where an offset runs past the radius of curvature it cusps at the parameters where
-the radius equals the distance; those cusps are kept as kinks and the offset may doubled
-back on itself, as the reference's Trim=No does.
+or polycurve with Sharp/Chamfer/Round/Smooth corners and optional Flat/Round
+open-end caps computed in Rust `native_offset_corners`), and the general NURBS
+case is either a `Loose=Yes` edit-point offset (polylines/polycurves offset
+segments independently and break apart at corners; smooth NURBS preserve degree
+and knots) or a fitted approximation whose ACHIEVED maximum deviation from the
+true offset locus is measured and reported. Where an offset runs past the radius
+of curvature it cusps at the parameters where the radius equals the distance;
+those cusps are kept as kinks and the offset may double back on itself, as the
+reference's Trim=No does.
 """
 import math
 
@@ -32,13 +35,19 @@ import rhino3dm as r3
 
 
 class OffsetResult:
-    __slots__ = ("curve", "exact", "max_deviation", "warning")
+    __slots__ = ("curve", "exact", "max_deviation", "warning", "curves")
 
-    def __init__(self, curve, exact, max_deviation=0.0, warning=""):
+    def __init__(self, curve, exact, max_deviation=0.0, warning="", curves=None):
         self.curve = curve
         self.exact = exact
         self.max_deviation = max_deviation
         self.warning = warning
+        if curves is not None:
+            self.curves = tuple(curves)
+        elif curve is not None:
+            self.curves = (curve,)
+        else:
+            self.curves = ()
 
     def __repr__(self):
         kind = "exact" if self.exact else f"approx dev={self.max_deviation:.2e}"
@@ -47,34 +56,71 @@ class OffsetResult:
 
 
 def curve_offset(curve, distance, normal=(0.0, 0.0, 1.0), corner="Sharp",
-                 tolerance=1e-3):
+                 tolerance=1e-3, *, loose=False, trim=True, cap="None"):
     """Offset `curve` by `distance` in the plane with the given `normal`.
 
     Positive `distance` offsets toward ``cross(normal, tangent)`` (the curve's
     left when looking along +normal); negative offsets the other side. Returns an
-    `OffsetResult`; `.curve` is None when the offset is degenerate or the corner
-    style is unimplemented, with `.warning` saying why.
+    `OffsetResult`; `.curve` is None when the offset is degenerate or refused,
+    with `.warning` saying why.
     """
     n = _unit(normal)
+    style = str(corner).lower()
+    if style not in ("sharp", "chamfer", "round", "smooth"):
+        return OffsetResult(None, True, 0.0, f"unsupported corner style '{corner}'")
+    cap_style = str(cap or "None").lower()
+    if cap_style not in ("none", "flat", "round"):
+        return OffsetResult(None, True, 0.0, f"unsupported cap style '{cap}'")
+    if cap_style != "none" and bool(curve.IsClosed):
+        return OffsetResult(None, True, 0.0,
+                            "Offset: Cap cannot be applied to a closed curve")
     if abs(distance) < 1e-15:
+        if cap_style != "none":
+            return OffsetResult(None, True, 0.0,
+                                "Offset: Cap requires a non-zero offset distance")
         return OffsetResult(curve.Duplicate(), True, 0.0, "")
 
-    circle = curve.TryGetCircle()
-    if circle is not None:
-        return _offset_circle(curve, circle, distance, n, tolerance)
+    if loose:
+        res = _offset_loose(curve, distance, n, tolerance)
+    else:
+        circle = curve.TryGetCircle()
+        if circle is not None:
+            res = _offset_circle(curve, circle, distance, n, tolerance)
+        else:
+            arc = curve.TryGetArc()
+            if arc is not None:
+                res = _offset_arc(curve, arc, distance, n, tolerance)
+            elif _is_linear(curve):
+                res = _offset_line(curve, distance, n)
+            else:
+                verts = _polyline_verts(curve)
+                if verts is not None and len(verts) >= 2:
+                    res = _offset_polyline(verts, distance, n, corner, trim=trim)
+                elif style in ("round", "smooth", "chamfer"):
+                    return OffsetResult(
+                        None, False, 0.0,
+                        f"Offset: Corner={corner} on non-polyline curves is not implemented yet",
+                    )
+                elif not trim:
+                    return OffsetResult(
+                        None, False, 0.0,
+                        "Offset: Trim=No on non-polyline curves is not implemented yet",
+                    )
+                else:
+                    res = _offset_free_form_approx(curve, distance, n, tolerance)
 
-    arc = curve.TryGetArc()
-    if arc is not None:
-        return _offset_arc(curve, arc, distance, n, tolerance)
-
-    if _is_linear(curve):
-        return _offset_line(curve, distance, n)
-
-    verts = _polyline_verts(curve)
-    if verts is not None and len(verts) >= 2:
-        return _offset_polyline(verts, distance, n, corner)
-
-    return _offset_free_form_approx(curve, distance, n, tolerance)
+    if cap_style != "none" and res.curve is not None:
+        if len(res.curves) > 1:
+            return OffsetResult(
+                None, res.exact, res.max_deviation,
+                "Offset: Cap cannot be applied when Loose breaks the curve into separate segments",
+            )
+        try:
+            capped = cap_offset_pair(curve, res.curve, cap_style)
+        except (ValueError, RuntimeError) as exc:
+            return OffsetResult(None, res.exact, res.max_deviation, str(exc))
+        return OffsetResult(capped, res.exact, res.max_deviation, res.warning)
+    return res
 
 
 # ---------------------------------------------------------------------------
@@ -127,52 +173,187 @@ def _offset_line(curve, distance, n):
     return OffsetResult(r3.LineCurve(r3.Point3d(*a), r3.Point3d(*b)), True, 0.0, "")
 
 
-def _offset_polyline(verts, distance, n, corner):
+def _native_offset_corners():
+    try:
+        from . import native_offset_corners
+    except ImportError:  # support direct-file loading outside the package
+        import native_offset_corners
+    return native_offset_corners
+
+
+def _segment_to_curve(spec):
+    """Build an exact ``rhino3dm`` curve from a Rust ``offset_corners`` spec."""
+    kind = spec[0]
+    if kind == "line":
+        return r3.LineCurve(r3.Point3d(*spec[1]), r3.Point3d(*spec[2]))
+    if kind == "arc":
+        arc = r3.Arc(r3.Point3d(*spec[1]), r3.Point3d(*spec[2]), r3.Point3d(*spec[3]))
+        crv = r3.NurbsCurve.CreateFromArc(arc)
+        if crv is None:
+            raise ValueError("degenerate circular arc")
+        return crv
+    if kind == "smooth_bezier":
+        # Exact degree-3 clamped Bezier (4 control points) matching the
+        # reference CAD application's "degree 3 tangent segment" for Smooth.
+        cps = spec[1]
+        crv = r3.NurbsCurve(3, False, 4, 4)
+        for i, pt in enumerate(cps):
+            crv.Points[i] = r3.Point4d(*pt, 1.0)
+        for i, kv in enumerate((0.0, 0.0, 0.0, 1.0, 1.0, 1.0)):
+            crv.Knots[i] = kv
+        return crv
+    raise ValueError(f"unsupported segment kind: {kind!r}")
+
+
+def _build_curve_from_segments(segments):
+    """Assemble exact Rust segment specs into a ``PolylineCurve`` or ``PolyCurve``."""
+    if not segments:
+        return None
+    if all(s[0] == "line" for s in segments):
+        pts = [segments[0][1], segments[0][2]]
+        for seg in segments[1:]:
+            if _dist(pts[-1], seg[1]) > 1e-9:
+                pts.append(seg[1])
+            pts.append(seg[2])
+        return _polyline_curve(pts)
+    pc = r3.PolyCurve()
+    for seg in segments:
+        pc.Append(_segment_to_curve(seg))
+    return pc
+
+
+def cap_offset_pair(first_curve, second_curve, cap="Flat"):
+    """Close two open offset curves into one closed exact ``PolyCurve`` using Rust caps."""
+    cap_style = str(cap).lower()
+    if cap_style not in ("flat", "round"):
+        raise ValueError(f"unsupported cap style '{cap}'")
+    if bool(first_curve.IsClosed) or bool(second_curve.IsClosed):
+        raise ValueError("Offset: Cap cannot be applied to a closed curve")
+    a_start = _pt(first_curve.PointAtStart)
+    a_end = _pt(first_curve.PointAtEnd)
+    b_start = _pt(second_curve.PointAtStart)
+    b_end = _pt(second_curve.PointAtEnd)
+    t_start = _scale(_pt(first_curve.TangentAtStart), -1.0)
+    t_end = _pt(first_curve.TangentAtEnd)
+
+    native = _native_offset_corners()
+    end_spec = native.offset_cap(a_end, b_end, t_end, cap=cap_style)
+    start_spec = native.offset_cap(b_start, a_start, t_start, cap=cap_style)
+
+    pc = r3.PolyCurve()
+    pc.Append(first_curve.Duplicate())
+    pc.Append(_segment_to_curve(end_spec))
+    rev = second_curve.Duplicate()
+    rev.Reverse()
+    pc.Append(rev)
+    pc.Append(_segment_to_curve(start_spec))
+    return pc
+
+
+def _offset_loose(curve, distance, n, tolerance=1e-3):
+    """Loose=Yes: offset polyline/polycurve segments individually (segments
+    break apart at corners) and move smooth NURBS edit-point normals in Rust,
+    preserving exact degree, rationality, weights, and knots."""
+    circle = curve.TryGetCircle()
+    if circle is not None:
+        return _offset_circle(curve, circle, distance, n, tolerance)
+    arc = curve.TryGetArc()
+    if arc is not None:
+        return _offset_arc(curve, arc, distance, n, tolerance)
+    if _is_linear(curve):
+        return _offset_line(curve, distance, n)
+
+    verts = _polyline_verts(curve)
+    if verts is not None and len(verts) >= 2:
+        closed = _dist(verts[0], verts[-1]) < 1e-9
+        try:
+            segs = _native_offset_corners().offset_loose_polyline(
+                verts, n, distance, closed=closed
+            )
+        except (ValueError, RuntimeError) as exc:
+            return OffsetResult(None, True, 0.0, str(exc))
+        curves = [_segment_to_curve(seg) for seg in segs]
+        if not curves:
+            return OffsetResult(None, True, 0.0, "degenerate loose polyline offset")
+        return OffsetResult(curves[0], True, 0.0, "", curves=tuple(curves))
+
+    if isinstance(curve, r3.PolyCurve) and curve.SegmentCount >= 2:
+        out_curves = []
+        all_exact = True
+        worst_dev = 0.0
+        for i in range(curve.SegmentCount):
+            seg = curve.SegmentCurve(i)
+            if seg is None:
+                continue
+            sub = _offset_loose(seg, distance, n, tolerance)
+            if sub.curve is None:
+                return OffsetResult(None, False, 0.0, sub.warning or "degenerate segment")
+            out_curves.extend(sub.curves)
+            all_exact = all_exact and sub.exact
+            worst_dev = max(worst_dev, sub.max_deviation)
+        if not out_curves:
+            return OffsetResult(None, False, 0.0, "empty polycurve")
+        return OffsetResult(
+            out_curves[0], all_exact, worst_dev,
+            "" if all_exact else "loose edit-point offset",
+            curves=tuple(out_curves),
+        )
+
+    nurbs = curve if isinstance(curve, r3.NurbsCurve) else curve.ToNurbsCurve()
+    if nurbs is None or len(nurbs.Points) < 2:
+        return OffsetResult(None, False, 0.0, "cannot convert curve to NURBS for Loose offset")
+    rational = bool(nurbs.IsRational)
+    pts = []
+    weights = []
+    for i in range(len(nurbs.Points)):
+        p = nurbs.Points[i]
+        w = float(p.W) if rational else 1.0
+        if rational and abs(w) < 1e-15:
+            return OffsetResult(None, False, 0.0, "degenerate zero control-point weight")
+        pts.append((p.X / w, p.Y / w, p.Z / w) if rational else (p.X, p.Y, p.Z))
+        weights.append(w)
+
+    knots = [float(nurbs.Knots[i]) for i in range(len(nurbs.Knots))]
+    deg = int(nurbs.Degree)
+    dom = nurbs.Domain
+    tangents = []
+    for i in range(len(pts)):
+        g = _greville(knots, i, deg) if deg >= 1 and i + deg <= len(knots) else dom.T0
+        g = min(max(g, dom.T0), dom.T1)
+        tangents.append(_pt(nurbs.TangentAt(g)))
+
+    try:
+        moved = _native_offset_corners().offset_loose_points(
+            pts, tangents, n, distance, closed=bool(nurbs.IsClosed)
+        )
+    except (ValueError, RuntimeError) as exc:
+        return OffsetResult(None, False, 0.0, str(exc))
+    out = r3.NurbsCurve(3, rational, nurbs.Order, len(moved))
+    for i, (pt, w) in enumerate(zip(moved, weights)):
+        if rational:
+            out.Points[i] = r3.Point4d(pt[0] * w, pt[1] * w, pt[2] * w, w)
+        else:
+            out.Points[i] = r3.Point4d(pt[0], pt[1], pt[2], 1.0)
+    for i in range(len(nurbs.Knots)):
+        out.Knots[i] = nurbs.Knots[i]
+    exact = _is_linear(curve)
+    dev = 0.0 if exact else _offset_deviation(curve, out, distance, n)
+    return OffsetResult(out, exact, dev, "" if exact else "loose edit-point offset")
+
+
+def _offset_polyline(verts, distance, n, corner, *, trim=True):
     closed = _dist(verts[0], verts[-1]) < 1e-9
-    v = verts[:-1] if closed else verts
-    m = len(v)
-    # per-segment offset endpoints
-    seg = []
-    idxs = range(m) if closed else range(m - 1)
-    for i in idxs:
-        a = v[i]
-        b = v[(i + 1) % m]
-        d = _unit(_cross(n, _sub(b, a)))
-        seg.append((_add(a, _scale(d, distance)), _add(b, _scale(d, distance))))
-
     style = corner.lower()
-    if style in ("round", "smooth"):
-        return OffsetResult(None, True, 0.0,
-                            f"corner style '{corner}' not implemented "
-                            f"(Sharp and Chamfer are)")
-    if style == "chamfer":
-        out = []
-        for (a, b) in seg:
-            out.append(a)
-            out.append(b)
-        if closed:
-            out.append(out[0])
-        return OffsetResult(_polyline_curve(out), True, 0.0, "")
-
-    # Sharp (default): meet adjacent offset segments at their intersection
-    ns = len(seg)
-    if closed:
-        out = []
-        for i in range(ns):
-            a0, b0 = seg[i]
-            a1, b1 = seg[(i + 1) % ns]
-            p = _line_line_point(a0, b0, a1, b1)
-            out.append(p if p is not None else b0)
-        out.append(out[0])
-        return OffsetResult(_polyline_curve(out), True, 0.0, "")
-    out = [seg[0][0]]                       # start cap = first segment's A
-    for i in range(ns - 1):
-        a0, b0 = seg[i]
-        a1, b1 = seg[i + 1]
-        p = _line_line_point(a0, b0, a1, b1)
-        out.append(p if p is not None else b0)   # parallel -> shared point
-    out.append(seg[-1][1])                  # end cap = last segment's B
-    return OffsetResult(_polyline_curve(out), True, 0.0, "")
+    try:
+        segs = _native_offset_corners().offset_polyline(
+            verts, n, distance, corner=style, trim=trim, closed=closed
+        )
+    except (ValueError, RuntimeError) as exc:
+        return OffsetResult(None, True, 0.0, str(exc))
+    built = _build_curve_from_segments(segs)
+    if built is None:
+        return OffsetResult(None, True, 0.0, "degenerate polyline offset")
+    return OffsetResult(built, True, 0.0, "")
 
 
 # ---------------------------------------------------------------------------
@@ -264,7 +445,9 @@ def _python_compact_offset(curve, distance, n, tolerance):
                    _dist(_pt(curve.TangentAtStart), _pt(curve.TangentAtEnd)) > 1e-8)
     if boundaries or kinked_seam:
         try:
-            compact = _compact_offset_boundaries(curve, distance, n, tolerance, boundaries, cusps)
+            compact = _compact_offset_boundaries(
+                curve, distance, n, tolerance, boundaries, cusps
+            )
         except ValueError:  # existing interpolation can decline degenerate samples
             compact = None
         if compact is not None:
@@ -425,7 +608,10 @@ def _compact_offset_boundaries(curve, distance, n, tolerance, boundaries, cusps=
         pieces.append(fit)
         if k in fills:
             a, m, b = fills[k]
-            pieces.extend((_line_piece(a, m), _line_piece(m, b)))
+            if _dist(a, m) > 1e-12:
+                pieces.append(_line_piece(a, m))
+            if _dist(m, b) > 1e-12:
+                pieces.append(_line_piece(m, b))
     s = curve.Domain.T0
     for piece in pieces:
         length = piece.Domain.T1 - piece.Domain.T0

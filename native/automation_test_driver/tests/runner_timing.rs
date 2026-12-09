@@ -294,6 +294,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and reviewed PR #287 (CPlane options),
 // and reviewed PR #297 (Project Loose, Direction=View, OutputLayer),
 // and reviewed PR #292 (Sweep1/Sweep2 remaining options),
+// and reviewed PR #284 (Offset corner/trim options),
 // and the native input-event actual-host suite (#216),
 // and the native startup entry (#218: native/startup replaces spike/test_open_arg.py),
 // and the out-of-process save shadow and S4 native writer suites,
@@ -302,8 +303,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the opt-in A7 native automation servicing owned-GUI suite,
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
 const REVIEWED_DISPATCH_SHA: &str =
-    "4bf1b0428bba944df2391a02d75ba0dd498428f13181b9928aeb83e8b35c8867";
-const REVIEWED_ADDITIONS: [&str; 55] = [
+    "82db6a04a18c41ec14adfab2dc3ea7bfbccb72dc1c9eed1a59e0d5aeaa56c444";
+const REVIEWED_ADDITIONS: [&str; 56] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -470,6 +471,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_cplane_options.py
 "#,
     r#"    spike/test_project_cmd.py
+"#,
+    r#"    spike/test_offset_options.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
