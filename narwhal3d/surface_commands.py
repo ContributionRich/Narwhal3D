@@ -55,12 +55,15 @@ class CageEditCmd(Command):
     move.
 
     MEASURED: the owned reference planar probe starts with 4 points / degree 3.
-    OURS: BoundingBox uses a control-hull box; Line aligns X to the picked segment and
-    spans captives perpendicularly; Rectangle uses two opposite corners in the active
-    CPlane (planar for planar captives, spanning normal thickness for 3D captives); Box
-    uses two base corners and signed height along the active CPlane normal. This limited
-    path still skips region stages and preserves structure only (not Global/Local
-    extrapolation or refitting). Trimmed and solid captives remain unsupported."""
+    OURS: BoundingBox uses a control-hull box; Line builds a true 1D (`nx x 1 x 1`)
+    control object along the picked segment; Rectangle builds a true 2D (`nx x ny x 1`)
+    control object from two opposite corners in the active CPlane; Box builds a 3D
+    (`nx x ny x nz`) control cage from two base corners and signed height along the active
+    CPlane normal. Displacement-form deformation preserves exact perpendicular /
+    out-of-plane offsets of 3D captives for Line and Rectangle controllers; control points
+    outside the active domain remain unchanged. This limited path still skips region
+    stages and preserves structure only (not Global/Local extrapolation or refitting).
+    Trimmed and solid captives remain unsupported."""
     name = "CageEdit"
     description = ("Limited cage edit (BoundingBox, Line, Rectangle, Box), "
                    "preserving captive control-point structure.")
@@ -79,21 +82,28 @@ class CageEditCmd(Command):
                 ("Other corner of base:", POINT),
                 ("Height:", DISTANCE)),
     }
+    _CONTROLLER_AXES = {
+        "BoundingBox": ("X", "Y", "Z"),
+        "Line": ("X",),
+        "Rectangle": ("X", "Y"),
+        "Box": ("X", "Y", "Z"),
+    }
     _MODE_MESSAGES = {
         "BoundingBox": "CageEdit: the cage is the captives' bounding box",
         "Line": "CageEdit: Line controller -- pick the start and end of the line",
         "Rectangle": "CageEdit: Rectangle controller -- pick two opposite corners",
-        "Box": "CageEdit: Box controller -- pick two base corners and a height",
+        "Box": ("CageEdit: Box controller -- pick two base corners and a height "
+                "(control points outside the box remain unchanged)"),
     }
     options = (
         opts.Option("BoundingBox", opts.MODE,
                     help="Use the captives' bounding box as the cage (the default)."),
         opts.Option("Line", opts.MODE,
-                    help="Draw a line-aligned control cage spanning two picked points."),
+                    help="Draw a 1D line control object spanning two picked points."),
         opts.Option("Rectangle", opts.MODE,
-                    help="Draw a rectangle control cage from two opposite corners."),
+                    help="Draw a 2D rectangle control object from two opposite corners."),
         opts.Option("Box", opts.MODE,
-                    help="Draw a box control cage from two base corners and a height."),
+                    help="Draw a 3D box control cage from two base corners and a height."),
         _count_option("PointCountX", 4, "number of cage points"),
         _count_option("PointCountY", 4, "number of cage points"),
         _count_option("PointCountZ", 4, "number of cage points"),
@@ -105,10 +115,19 @@ class CageEditCmd(Command):
     def __init__(self):
         super().__init__()
         self._controller = "BoundingBox"
+        self._sync_options()
+
+    def _sync_options(self):
+        axes = self._CONTROLLER_AXES[self._controller]
+        allowed = set(self._CONTROLLER_STEPS) | {
+            f"PointCount{a}" for a in axes
+        } | {f"Degree{a}" for a in axes}
+        self.options = tuple(o for o in type(self).options if o.name in allowed)
 
     def on_mode(self, name, ctx):
         if name in self._CONTROLLER_STEPS:
             self._controller = name
+            self._sync_options()
             self.steps = [self.steps[0], *self._CONTROLLER_STEPS[name]]
             if self.step_index > 1:
                 self.step_index = 1
@@ -160,8 +179,9 @@ class CageEditCmd(Command):
             captives.append((oid, geom))
         if not captives:
             return "CageEdit: select the objects to edit", True
-        counts = [self.opt.get(f"PointCount{a}", 4) for a in "XYZ"]
-        degrees = [self.opt.get(f"Degree{a}", 3) for a in "XYZ"]
+        axes = self._CONTROLLER_AXES.get(self._controller, ("X", "Y", "Z"))
+        counts = [self.opt.get(f"PointCount{a}", 4) for a in axes]
+        degrees = [self.opt.get(f"Degree{a}", 3) for a in axes]
         # Python validates command input before conversions/FFI allocation; the
         # deformation and frame validation remain in Rust. Limits are OURS (ABI).
         try:
@@ -170,7 +190,8 @@ class CageEditCmd(Command):
             return "CageEdit: PointCount and Degree must be finite whole numbers", True
         if any(not math.isfinite(v) or not v.is_integer() for v in values):
             return "CageEdit: PointCount and Degree must be finite whole numbers", True
-        counts, degrees = [int(v) for v in values[:3]], [int(v) for v in values[3:]]
+        half = len(axes)
+        counts, degrees = [int(v) for v in values[:half]], [int(v) for v in values[half:]]
         if any(n < 2 or n > 64 for n in counts):
             return "CageEdit: PointCount must be at least 2 and at most 64 (implementation limit)", True
         if any(d < 1 or d > 63 for d in degrees):
@@ -181,7 +202,7 @@ class CageEditCmd(Command):
             elif self._controller == "Line":
                 control = cage.make_line_cage(
                     captives, self.args[1], self.args[2],
-                    plane=self._active_cplane(ctx), counts=counts, degrees=degrees)
+                    count=counts[0], degree=degrees[0])
             elif self._controller == "Rectangle":
                 control = cage.make_rectangle_cage(
                     captives, self.args[1], self.args[2],
@@ -202,8 +223,12 @@ class CageEditCmd(Command):
             ui.set_points_on([display], True)
         except Exception:  # noqa: BLE001 -- headless: the cage still exists
             pass
+        box_note = (
+            " Control points outside the box remain unchanged."
+            if self._controller == "Box" else ""
+        )
         return (f"Created {display} ({shape} cage points) around {len(captives)} "
-                f"object(s); edit its points to deform them. {self.LIMITATION}"), True
+                f"object(s); edit its points to deform them.{box_note} {self.LIMITATION}"), True
 
 
 PROVIDED = (SrfPtCmd, CageEditCmd)

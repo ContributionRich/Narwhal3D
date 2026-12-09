@@ -224,23 +224,23 @@ def _require_controller_core():
         raise CageError("CageEdit needs the Rust pure core, which is not available")
 
 
-def make_line_cage(captives, start, end, plane=None, counts=(4, 4, 4), degrees=(3, 3, 3)):
-    """OURS: Build a Line-controller cage spanning `start..end` around `captives`."""
+def make_line_cage(captives, start, end, count=4, degree=3):
+    """OURS: Build a true 1D Line-controller cage (`count x 1 x 1`) spanning `start..end`."""
     _require_controller_core()
-    points = _validated_captive_points(captives)
-    frame = native_cage.line_frame(start, end, _plane_axes(plane), points, degrees, counts)
+    _validated_captive_points(captives)
+    frame = native_cage.line_frame(start, end, degree=degree, count=count)
     if frame is None:
         raise CageError("Line controller requires two distinct points")
     return _build_cage_from_frame(captives, *frame)
 
 
 def make_rectangle_cage(captives, corner1, corner2, plane=None,
-                        counts=(4, 4, 4), degrees=(3, 3, 3)):
-    """OURS: Build a Rectangle-controller cage from two opposite corners in `plane`."""
+                        counts=(4, 4), degrees=(3, 3)):
+    """OURS: Build a true 2D Rectangle-controller cage (`nx x ny x 1`) in `plane`."""
     _require_controller_core()
-    points = _validated_captive_points(captives)
+    _validated_captive_points(captives)
     frame = native_cage.rectangle_frame(
-        corner1, corner2, _plane_axes(plane), points, degrees, counts)
+        corner1, corner2, _plane_axes(plane), degrees=degrees, counts=counts)
     if frame is None:
         raise CageError("Rectangle controller requires two corners with nonzero width and length")
     return _build_cage_from_frame(captives, *frame)
@@ -248,7 +248,7 @@ def make_rectangle_cage(captives, corner1, corner2, plane=None,
 
 def make_box_cage(captives, corner1, corner2, height, plane=None,
                   counts=(4, 4, 4), degrees=(3, 3, 3)):
-    """OURS: Build a Box-controller cage from two base corners and `height` in `plane`."""
+    """OURS: Build a 3D Box-controller cage from two base corners and `height` in `plane`."""
     _require_controller_core()
     _validated_captive_points(captives)
     frame = native_cage.box_frame(corner1, corner2, height, _plane_axes(plane), degrees, counts)

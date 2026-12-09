@@ -125,6 +125,7 @@ def deform(origin, axes, degrees, counts, lattice, points):
 _CONTROLLER_LINE = 1
 _CONTROLLER_RECTANGLE = 2
 _CONTROLLER_BOX = 3
+_WORLD_TOP_AXES = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 
 
 def _bind_controller():
@@ -141,8 +142,6 @@ def _bind_controller():
         ctypes.c_uint32,
         d,
         d,
-        d,
-        ctypes.c_size_t,
         u,
         d,
         ctypes.c_size_t,
@@ -157,7 +156,7 @@ def controller_available():
     return _bind_controller() is not None
 
 
-def _controller_frame(kind, p0, p1, height, plane_axes, captive_points, degrees, counts):
+def _controller_frame(kind, p0, p1, height, plane_axes, degrees, counts, active_dims):
     """Build ``(origin, axes, degrees, counts)`` via Rust, or None if unavailable/invalid."""
     fn = _bind_controller()
     if fn is None:
@@ -167,8 +166,12 @@ def _controller_frame(kind, p0, p1, height, plane_axes, captive_points, degrees,
             return None
         deg = tuple(operator.index(degrees[i]) for i in range(3))
         cnt = tuple(operator.index(counts[i]) for i in range(3))
-        if any(n < 2 or n > _MAX_COUNT or d < 1 or d >= _MAX_COUNT for d, n in zip(deg, cnt)):
-            return None
+        for i in range(active_dims):
+            if cnt[i] < 2 or cnt[i] > _MAX_COUNT or deg[i] < 1 or deg[i] >= _MAX_COUNT:
+                return None
+        for i in range(active_dims, 3):
+            if cnt[i] < 1 or cnt[i] > _MAX_COUNT or deg[i] < 0 or deg[i] >= _MAX_COUNT:
+                return None
         h = float(height)
         if not math.isfinite(h):
             return None
@@ -176,30 +179,14 @@ def _controller_frame(kind, p0, p1, height, plane_axes, captive_points, degrees,
         plane = array.array("d", [*_xyz(plane_axes[0]), *_xyz(plane_axes[1]),
                                   *_xyz(plane_axes[2])])
         req_shape = array.array("Q", [*deg, *cnt])
-        if captive_points is None:
-            count = 0
-            pts = None
-        else:
-            count = len(captive_points)
-            if count > _MAX_POINTS:
-                return None
-            pts = array.array("d", (c for p in captive_points for c in _xyz(p)))
-            if len(pts) != 3 * count:
-                return None
     except _INPUT_ERRORS:
         return None
-    if count == 0:
-        pts_ptr = ctypes.POINTER(ctypes.c_double)()
-    else:
-        pts_ptr = (ctypes.c_double * len(pts)).from_buffer(pts)
     out_f = array.array("d", [0.0]) * 12
     out_s = array.array("Q", [0]) * 6
     rc = fn(
         kind,
         (ctypes.c_double * 7).from_buffer(spec),
         (ctypes.c_double * 9).from_buffer(plane),
-        pts_ptr,
-        count,
         (ctypes.c_uint64 * 6).from_buffer(req_shape),
         (ctypes.c_double * 12).from_buffer(out_f),
         12,
@@ -219,16 +206,18 @@ def _controller_frame(kind, p0, p1, height, plane_axes, captive_points, degrees,
     return origin, axes, out_deg, out_cnt
 
 
-def line_frame(start, end, plane_axes, captive_points, degrees=(3, 3, 3), counts=(4, 4, 4)):
+def line_frame(start, end, degree=3, count=4):
     return _controller_frame(
-        _CONTROLLER_LINE, start, end, 0.0, plane_axes, captive_points, degrees, counts)
+        _CONTROLLER_LINE, start, end, 0.0, _WORLD_TOP_AXES,
+        (degree, 0, 0), (count, 1, 1), 1)
 
 
-def rectangle_frame(corner1, corner2, plane_axes, captive_points, degrees=(3, 3, 3), counts=(4, 4, 4)):
+def rectangle_frame(corner1, corner2, plane_axes, degrees=(3, 3), counts=(4, 4)):
     return _controller_frame(
-        _CONTROLLER_RECTANGLE, corner1, corner2, 0.0, plane_axes, captive_points, degrees, counts)
+        _CONTROLLER_RECTANGLE, corner1, corner2, 0.0, plane_axes,
+        (degrees[0], degrees[1], 0), (counts[0], counts[1], 1), 2)
 
 
 def box_frame(corner1, corner2, height, plane_axes, degrees=(3, 3, 3), counts=(4, 4, 4)):
     return _controller_frame(
-        _CONTROLLER_BOX, corner1, corner2, height, plane_axes, None, degrees, counts)
+        _CONTROLLER_BOX, corner1, corner2, height, plane_axes, degrees, counts, 3)
