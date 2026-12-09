@@ -1063,6 +1063,38 @@ for flag in ("", "1"):
         os.environ.pop(bridge.NATIVE_SCENE_PUBLISH_ENV, None)
 check(splined[""] == splined["1"], f"S6 wires: identical splines {splined}")
 
+# Windows: the executable is reached through its module handle (CDLL(None) cannot name
+# it). Emulated here: GetModuleHandleW(NULL) answers this process's own handle.
+import ctypes  # noqa: E402,F811
+
+real_platform, had_windll = sys.platform, hasattr(ctypes, "WinDLL")
+asked = []
+
+
+class FakeKernel32:
+    class GetModuleHandleW:
+        argtypes = restype = None
+
+        def __new__(cls, name):
+            asked.append(name)
+            return ctypes.CDLL(None)._handle
+
+
+ctypes.WinDLL = lambda name, **_k: FakeKernel32 if name == "kernel32" else None
+sys.platform = "win32"
+try:
+    exe = bridge._executable_module()
+    resolved = all(hasattr(exe, f"nh_scene_{n}") for n in (
+        "publish_mesh", "set_properties", "object_new", "remove", "app_collection",
+        "append_material", "select", "rna_set", "data_new", "data_remove", "polylines",
+        "render"))
+finally:
+    sys.platform = real_platform
+    if not had_windll:
+        del ctypes.WinDLL
+check(asked == [None] and resolved and exe._handle == ctypes.CDLL(None)._handle,
+      f"Windows: every entry point through GetModuleHandleW(NULL) ({asked}, {resolved})")
+
 # startup: an absent service is refused once, by name, before the UI registers
 check(bridge.require_native_scene_service() is False, "startup: without the flag, no check")
 os.environ[bridge.NATIVE_SCENE_PUBLISH_ENV] = "1"

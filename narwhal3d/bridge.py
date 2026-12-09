@@ -2291,6 +2291,27 @@ def require_native_scene_service():
     return True
 
 
+def _executable_module():
+    """The running executable as a ctypes library, where the scene service is exported.
+    POSIX: ``dlopen(NULL)``. Windows: ``CDLL(None)`` cannot name the executable, so wrap
+    the module handle ``GetModuleHandleW(NULL)`` returns (the .exe's export table)."""
+    import ctypes as c
+    import sys
+
+    if sys.platform != "win32":
+        return c.CDLL(None)
+    from ctypes import wintypes
+
+    kernel32 = c.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+    kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+    handle = kernel32.GetModuleHandleW(None)
+    if not handle:
+        raise NativeScenePublishUnavailable(
+            f"native scene publication: GetModuleHandleW(NULL) failed ({c.get_last_error()})")
+    return c.CDLL(sys.executable, handle=handle)
+
+
 def _native_scene():
     """``(function, part type, request type, result type)`` bound to the executable."""
     global _NATIVE_SCENE
@@ -2324,7 +2345,7 @@ def _native_scene():
                         ("object_name", c.c_char * 256), ("mesh_name", c.c_char * 256)]
 
         try:
-            function = c.CDLL(None).nh_scene_publish_mesh
+            function = _executable_module().nh_scene_publish_mesh
         except AttributeError:
             raise NativeScenePublishUnavailable(
                 "native scene publication is not in this runtime: the executable does not "
@@ -2540,7 +2561,7 @@ def _native_lifecycle():
                         ("flags", c.c_uint32), ("reserved", c.c_uint32)]
 
         _function, _Part, _Request, Result = _native_scene()
-        exe = c.CDLL(None)
+        exe = _executable_module()
         try:
             functions = {name: getattr(exe, f"nh_scene_{name}") for name in
                          ("set_properties", "object_new", "remove", "app_collection",

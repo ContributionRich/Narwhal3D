@@ -344,10 +344,15 @@ the UI. Mutants RED: 8 Python, 9 C++ (including the owner index), 7 Rust.
 What has to be true first:
 
 1. **Every shipped runtime exports the service.** Linux: done in the candidate runtime
-   (`nh_scene_publish_mesh` exported; provenance lists `wm_narwhal_scene.cc`). Windows:
-   not done -- the executable needs a `.def`/`dllexport` entry and the Python boundary
-   needs the executable's own module handle (`ctypes.CDLL(None)` is POSIX-only). The
-   qualified release must be rebuilt with this patch and pass `verify_linux_release.py`.
+   (`nh_scene_*` exported; provenance lists `wm_narwhal_scene.cc`). Windows, source
+   only: the patch's `WIN32` branch puts all twelve entry points in `blender.exe`'s
+   export table (`/INCLUDE` + `/EXPORT`, the linker form of a `.def` file; the patcher
+   test requires one per `extern "C"` entry in the shim), and `bridge._executable_module`
+   reaches them through `GetModuleHandleW(NULL)` instead of `CDLL(None)` (emulated in
+   `spike/test_native_scene_publish.py`). NOT yet built or qualified: the Windows build
+   (`scripts/build_windows_preview.ps1`) does not apply `apply_host_core.rs` at all, so a
+   Windows release has no host_core and no scene service until it does; the qualified
+   Linux release must be rebuilt with this patch and pass `verify_linux_release.py`.
 2. **The full gate is green with the flag on** (`./run_tests.sh`, `./uishot.sh` and the
    owned-GUI host suites), not only the suites listed in the receipt.
 3. **Done** (section 5c): an absent service is refused once, at startup, by name.
