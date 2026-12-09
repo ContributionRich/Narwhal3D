@@ -132,7 +132,10 @@ pub unsafe extern "C" fn narwhal_ui_color_convert(
     out_rgba: *mut f64,
     out_len: usize,
 ) -> u32 {
-    if !raw_span_is_valid(out_rgba, out_len) || out_rgba.is_null() {
+    if !raw_span_is_valid(out_rgba, out_len)
+        || out_rgba.is_null()
+        || byte_range(out_rgba, out_len).is_none()
+    {
         return 1;
     }
     match op {
