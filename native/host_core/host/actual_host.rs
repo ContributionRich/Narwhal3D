@@ -1069,7 +1069,8 @@ fn run_startup(
     command
         .args([
             "--factory-startup",
-            "--noaudio",
+            // Blender spells it with one dash; "--noaudio" is loaded as a file name.
+            "-noaudio",
             "--python-exit-code",
             "1",
             "--python-expr",
