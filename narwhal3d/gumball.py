@@ -767,10 +767,11 @@ def drag_mode(kind, shift=False, ctrl=False):
 
 #: Ctrl-drag on a move arrow (or plain Extrude dot) extrudes along that axis.
 EXTRUDE_AXIS = "extrude_axis"
-#: OURS: Ctrl-drag on a Move-2D plane handle extrudes along that plane's normal.
+#: OURS: Ctrl-drag on a Move-2D plane handle constrains extrusion on that plane
+#: along the in-plane drag vector (`plane_delta`).
 EXTRUDE_PLANE = "extrude_plane"
-#: OURS: Ctrl-drag on a scale handle extrudes a selected planar face inward/outward
-#: along its own normal via the exact push/pull extrusion kernel.
+#: OURS: Ctrl-drag on a scale handle measures drag along the selected planar
+#: face's outward normal and extrudes it inward/outward via exact push/pull.
 EXTRUDE_SCALE = "extrude_scale"
 #: All implemented Gumball extrude drag modes.
 EXTRUDE_MODES = frozenset({EXTRUDE_AXIS, EXTRUDE_PLANE, EXTRUDE_SCALE})
@@ -1638,7 +1639,7 @@ TOOLTIPS = {
             "Shift to Scale2D",
             "Tap Alt while dragging to copy",
             "Double-click to relocate the Gumball on the plane",
-            "Ctrl to extrude along the plane normal"),
+            "Ctrl to extrude on the plane"),
     ROTATE: ("Drag to rotate about the axis",
              "Click to type an angle",
              "Ctrl to loft between angles - not implemented"),

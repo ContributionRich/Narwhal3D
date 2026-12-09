@@ -7398,9 +7398,10 @@ def gumball_extrude(geom, axis_dir, distance, part=None, both=False, solid=True,
     selected." "Extend Face -- Shift... only available when all the surrounding faces are
     planar."
 
-    * `axis_dir` is the Gumball axis (or Move-2D plane normal) that was dragged,
-      `distance` the signed drag along it, and `mode` one of `"extrude_axis"`,
-      `"extrude_plane"`, or `"extrude_scale"` (default `"extrude_axis"`).
+    * `axis_dir` is the Gumball axis (or in-plane Move-2D drag direction for
+      `"extrude_plane"`) that was dragged, `distance` the signed drag along it, and
+      `mode` one of `"extrude_axis"`, `"extrude_plane"`, or `"extrude_scale"` (default
+      `"extrude_axis"`).
     * a CURVE: a closed planar curve with `solid` gives a capped solid, anything else a
       surface (`extrude_curve`, recipe `extrusion`);
     * a SURFACE (one face, no `part`): `make_extrude_srf` gives a solid, or the open sides
@@ -7480,12 +7481,36 @@ def gumball_extrude(geom, axis_dir, distance, part=None, both=False, solid=True,
                 try:
                     out = occt.from_recipe(recipe)
                 except Exception as e:  # noqa: BLE001
+                    for face_idx, face in enumerate(faces, start=1):
+                        plane = occt.face_plane(face)
+                        if plane is not None:
+                            try:
+                                native_gumball_extrude.plan_face_extrude(
+                                    "extrude_axis", ax, plane[3], d
+                                )
+                            except native_gumball_extrude.InPlaneExtrudeAxisError as exc:
+                                raise ValueError(
+                                    f"whole-polysurface extrusion refused: face {face_idx}: "
+                                    "extrusion direction lies in the face plane"
+                                ) from exc
                     raise ValueError(f"whole-polysurface extrusion failed ({e})") from e
                 return occt_backed(out, recipe)
             # OURS: Whole-polysurface solid extrusion sweeps each face of the open
             # polysurface along the drag vector and unions them into ONE airtight solid
             # using a balanced pairwise UNION tree (O(log N) depth, staying well under
             # MAX_RECIPE_DEPTH) of durable face/prism/boolean recipes.
+            for face_idx, face in enumerate(faces, start=1):
+                plane = occt.face_plane(face)
+                if plane is not None:
+                    try:
+                        native_gumball_extrude.plan_face_extrude(
+                            "extrude_axis", ax, plane[3], d
+                        )
+                    except native_gumball_extrude.InPlaneExtrudeAxisError as exc:
+                        raise ValueError(
+                            f"whole-polysurface extrusion refused: face {face_idx}: "
+                            "extrusion direction lies in the face plane"
+                        ) from exc
             layer = [
                 {
                     "kind": "prism",
@@ -7496,6 +7521,7 @@ def gumball_extrude(geom, axis_dir, distance, part=None, both=False, solid=True,
                 }
                 for face_idx in range(1, len(faces) + 1)
             ]
+            face_prisms = list(layer)
             while len(layer) > 1:
                 next_layer = []
                 for idx in range(0, len(layer), 2):
@@ -7510,6 +7536,26 @@ def gumball_extrude(geom, axis_dir, distance, part=None, both=False, solid=True,
             try:
                 out = occt.from_recipe(recipe)
             except Exception as e:  # noqa: BLE001
+                for face_idx, prism_recipe in enumerate(face_prisms, start=1):
+                    try:
+                        face_out = occt.from_recipe(prism_recipe)
+                        if occt.solid_count(face_out) != 1 or not occt.is_airtight(face_out):
+                            raise ValueError(
+                                f"whole-polysurface extrusion refused: face {face_idx}: "
+                                "extrusion direction produces a degenerate prism"
+                            ) from e
+                    except ValueError:
+                        raise
+                    except Exception:  # noqa: BLE001
+                        is_curved = occt.face_plane(faces[face_idx - 1]) is None
+                        reason = (
+                            "extrusion direction is tangent to the curved face or produces a degenerate prism"
+                            if is_curved
+                            else "extrusion direction lies in the face plane or produces a degenerate prism"
+                        )
+                        raise ValueError(
+                            f"whole-polysurface extrusion refused: face {face_idx}: {reason}"
+                        ) from e
                 raise ValueError(f"whole-polysurface extrusion failed ({e})") from e
             if occt.solid_count(out) != 1 or not occt.is_airtight(out):
                 raise ValueError("whole-polysurface extrusion did not produce ONE closed "

@@ -130,10 +130,11 @@ fn scale3(v: [f64; 3], s: f64) -> Option<[f64; 3]> {
 /// Route `(handle_kind, shift, ctrl)` to `(mode, implemented)`.
 ///
 /// OURS:
-/// - `PLANE + ctrl` maps to `MODE_EXTRUDE_PLANE` (implemented: extrudes along
-///   the Move-2D plane handle's normal).
-/// - `SCALE + ctrl` maps to `MODE_EXTRUDE_SCALE` (implemented: extrudes a
-///   selected planar face inward/outward along its own normal).
+/// - `PLANE + ctrl` maps to `MODE_EXTRUDE_PLANE` (implemented: constrains
+///   extrusion on the Move-2D handle plane along the in-plane drag vector).
+/// - `SCALE + ctrl` maps to `MODE_EXTRUDE_SCALE` (implemented: measures drag
+///   along the selected planar face's outward normal and extrudes it
+///   inward/outward along that normal).
 /// - `ROTATE + ctrl` remains `MODE_EXTRUDE` (unimplemented: straight loft
 ///   between angles is explicitly out of scope for issue #70).
 pub fn route_drag_mode(handle_kind: u32, shift: bool, ctrl: bool) -> Option<(u32, bool)> {
@@ -204,12 +205,16 @@ pub fn route_drag_mode(handle_kind: u32, shift: bool, ctrl: bool) -> Option<(u32
 /// `OP_DIFFERENCE`) for pushing/pulling a planar face of a solid.
 ///
 /// OURS:
-/// - `MODE_EXTRUDE_AXIS` and `MODE_EXTRUDE_PLANE` sweep along `unit(axis_dir)`
-///   by `distance`, refusing axes that lie in the face's plane
+/// - `MODE_EXTRUDE_AXIS` sweeps along the move-arrow `unit(axis_dir)` by
+///   `distance`, refusing axes that lie in the face's plane
+///   (`|dot(a_hat, n_hat)| < 1e-9`) with `ERR_IN_PLANE`.
+/// - `MODE_EXTRUDE_PLANE` sweeps along the Move-2D handle's in-plane drag
+///   direction `unit(axis_dir)` by `distance`, refusing coplanar drag vectors
 ///   (`|dot(a_hat, n_hat)| < 1e-9`) with `ERR_IN_PLANE`.
 /// - `MODE_EXTRUDE_SCALE` sweeps along `unit(face_normal)` by `distance`
-///   (positive outward -> `OP_UNION`, negative inward -> `OP_DIFFERENCE`),
-///   reusing the exact extrusion/boolean kernel rather than thick-solid offset.
+///   (measured along the face normal in the UI; positive outward -> `OP_UNION`,
+///   negative inward -> `OP_DIFFERENCE`), reusing the exact extrusion/boolean
+///   kernel rather than thick-solid offset.
 pub fn plan_face_extrude(
     mode: u32,
     axis_dir: [f64; 3],
