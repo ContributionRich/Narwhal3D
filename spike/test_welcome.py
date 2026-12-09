@@ -204,6 +204,40 @@ check(launch_case("2", "/m/x.3dm")[0] is None and "(protocol '2')" in launch_cas
 check("open_arg" not in source and "path = _launch_file()" in source,
       "main() takes the launch document only from the native hand-over")
 
+# First-session state is native (NARWHAL_NATIVE_STARTUP_V1): the bootstrap admits only a
+# runtime whose hook marked this very process, and keeps no Python fallback for it.
+admission = next(node for node in tree.body
+                 if isinstance(node, ast.FunctionDef) and node.name == "_require_native_startup")
+admission_namespace = {"os": os}
+exec(compile(ast.Module(body=[admission], type_ignores=[]), "launch/bootstrap.py", "exec"),
+     admission_namespace)
+
+
+def admitted(marker):
+    os.environ.pop("NARWHAL3D_NATIVE_STARTUP", None)
+    if marker is not None:
+        os.environ["NARWHAL3D_NATIVE_STARTUP"] = marker
+    try:
+        admission_namespace["_require_native_startup"]()
+        return True, ""
+    except SystemExit as exc:
+        return False, str(exc)
+    finally:
+        os.environ.pop("NARWHAL3D_NATIVE_STARTUP", None)
+
+
+check(admitted(f"1:{os.getpid()}") == (True, ""), "a runtime whose hook marked this process is admitted")
+for marker in (None, "", f"1:{os.getppid()}", f"2:{os.getpid()}", f"1:{os.getpid()}0", "1"):
+    allowed, message = admitted(marker)
+    check(not allowed and "lacks the native startup hook (NARWHAL_NATIVE_STARTUP_V1)" in message,
+          f"runtime without this process's native startup marker is refused by name: {marker!r}")
+main_body = source[source.index("def main():"):]
+check(main_body.index("_require_native_startup()") < main_body.index("narwhal3d.register()"),
+      "native startup admission precedes add-on registration")
+for retired in ("use_preferences_save", "show_splash", "bpy.data.objects.remove",
+                "unit_settings", "_clear_default_scene", "_suppress_splash"):
+    check(retired not in source, f"bootstrap keeps no Python fallback for native startup: {retired}")
+
 launcher = (ROOT / "narwhal3d.sh").read_text(encoding="utf-8")
 check('exec "$WELCOME" --runtime "$BLENDER" --bootstrap "$BOOTSTRAP" -- "$@"' in launcher,
       "launcher delegates child supervision and argument forwarding to the native welcome")

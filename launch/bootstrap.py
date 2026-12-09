@@ -123,45 +123,18 @@ def _welcome_request(state=None):
     return 0.1
 
 
-def _session_only_preferences():
-    """Keep our preference tweaks in-session.
+def _require_native_startup():
+    """Admit only a runtime whose native startup hook ran in this process.
 
-    `use_preferences_save` defaults to True, which would write our theme and view
-    changes into the user's real Blender config on exit. This app must not modify
-    a Blender install the user may also use directly.
+    Session-only preferences, no splash, an empty scene and millimetre units are applied
+    natively before Python starts (``NARWHAL_NATIVE_STARTUP_V1``, docs/NATIVE_STARTUP.md).
+    The hook marks its own process; a runtime without it is refused by name rather than
+    configured from Python.
     """
-    try:
-        bpy.context.preferences.use_preferences_save = False
-    except Exception as exc:  # noqa: BLE001
-        print(f"[narwhal3d] could not pin preferences to session-only: {exc!r}")
-
-
-def _suppress_splash():
-    """No Blender splash screen — this is supposed to be its own app.
-
-    There is no 'close splash' operator (only `wm.splash` / `wm.splash_about` to
-    open it), so the only lever is the preference, set before the first draw.
-    """
-    try:
-        bpy.context.preferences.view.show_splash = False
-    except Exception as exc:  # noqa: BLE001
-        print(f"[narwhal3d] could not suppress splash: {exc!r}")
-
-
-def _clear_default_scene():
-    """Remove Blender's default cube/light/camera so we open on an empty model."""
-    for ob in list(bpy.data.objects):
-        bpy.data.objects.remove(ob, do_unlink=True)
-
-
-def _configure_units():
-    """the reference CAD application defaults: millimeters, no unit scaling surprises."""
-    try:
-        scene = bpy.context.scene
-        scene.unit_settings.system = "METRIC"
-        scene.unit_settings.length_unit = "MILLIMETERS"
-    except Exception as exc:  # noqa: BLE001
-        print(f"[narwhal3d] unit setup skipped: {exc!r}")
+    if os.environ.get("NARWHAL3D_NATIVE_STARTUP") != f"1:{os.getpid()}":
+        raise SystemExit("[narwhal3d] refused: this runtime lacks the native startup hook "
+                         "(NARWHAL_NATIVE_STARTUP_V1); build it with "
+                         "scripts/build_blender_linux.sh")
 
 
 def _hide_blender_chrome():
@@ -278,10 +251,7 @@ def main():
     if os.environ.get("NARWHAL3D_WELCOME_REQUEST"):
         bpy.app.timers.register(_welcome_request, first_interval=0.1)
         bpy.app.timers.register(_update_exit_request, first_interval=0.2)
-    _session_only_preferences()
-    _suppress_splash()
-    _clear_default_scene()
-    _configure_units()
+    _require_native_startup()
 
     import narwhal3d
 

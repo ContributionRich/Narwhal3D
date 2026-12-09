@@ -252,3 +252,13 @@ window before file replacement, requiring pending-task cancellation strictly ins
 the native close call. A mutation accepting a cancellation elsewhere in the trace
 went RED; restored trace admission and actual GUI runs passed. This does not qualify
 Windows/macOS window handling or closing a dirty primary application window.
+
+## Native startup profile (#218, blocker A6)
+
+`nh_startup_profile` names the first-session steps (session-only preferences, no splash,
+an empty scene, metric millimetre units); `nh_startup_commit` admits the host's report
+only when every step completed, no object remains and every scene is in the profile's
+units, and then writes the process marker `1:<pid>`. The C++ hook
+(`host/wm_narwhal_startup.cc`, installed by `blender_patches/apply_native_startup.rs`)
+runs once in `WM_init` after the startup file is read and before Python starts. It is
+not opt-in: it is the application's startup state. See `docs/NATIVE_STARTUP.md`.

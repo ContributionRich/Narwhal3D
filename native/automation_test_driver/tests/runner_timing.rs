@@ -292,10 +292,18 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and reviewed PR #280 (Split Isocurve and Shrink),
 // and the native input-event actual-host suite (#216),
 // and the native startup entry (#218: native/startup replaces spike/test_open_arg.py),
-// and the out-of-process save shadow and S4 native writer suites.
+// and the out-of-process save shadow and S4 native writer suites,
+// and the native startup runtime hook (#218: patcher tests and the owned-runtime check).
 const REVIEWED_DISPATCH_SHA: &str =
-    "5cc2d8769311379a178f9f65aa9746e4d33c49923cb602b9ff5785cf1b3cffdc";
-const REVIEWED_ADDITIONS: [&str; 44] = [
+    "dd7587d8d5d1423c604e0b1fa3fe474d92a7facc65ac113f291fa115626f5778";
+const REVIEWED_ADDITIONS: [&str; 47] = [
+    r#"run "Rust native-startup patcher compilation" rustc +1.95.0 --edition=2024 --test \
+    blender_patches/apply_native_startup.rs -o "$HOST_CORE_TEST_DIR/startup-patcher"
+"#,
+    r#"run "Rust native-startup patcher tests" "$HOST_CORE_TEST_DIR/startup-patcher"
+"#,
+    r#"    run "Native startup hook in the owned runtime" "$HOST_CORE_TEST_DIR/actual-host" --exact actual_gui_startup --nocapture
+"#,
     r#"    run "Native host-core owned GUI input" "$HOST_CORE_TEST_DIR/actual-host" --exact actual_gui_input --nocapture
 "#,
     r#"    run "Rust native startup entry" cargo +1.95.0 test \

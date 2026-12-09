@@ -11,6 +11,7 @@ DEFERRED_PRESENT_PATCH="$PATCH_DIR/apply_deferred_first_present.py"
 STATUSBAR_HEIGHT_PATCH="$PATCH_DIR/apply_statusbar_height.py"
 PRECLOSE_PATCH="$PATCH_DIR/apply_preclose.rs"
 HOST_CORE_PATCH="$PATCH_DIR/apply_host_core.rs"
+NATIVE_STARTUP_PATCH="$PATCH_DIR/apply_native_startup.rs"
 HOST_CORE_INPUTS=(
   "$ROOT_DIR/native/host_core/.gitignore"
   "$ROOT_DIR/native/host_core/Cargo.toml"
@@ -23,11 +24,15 @@ HOST_CORE_INPUTS=(
   "$ROOT_DIR/native/host_core/tests/services.rs"
   "$ROOT_DIR/native/host_core/src/input.rs"
   "$ROOT_DIR/native/host_core/tests/input.rs"
+  "$ROOT_DIR/native/host_core/src/startup.rs"
+  "$ROOT_DIR/native/host_core/tests/startup.rs"
   "$ROOT_DIR/native/host_core/host/test_support/WM_api.hh"
   "$ROOT_DIR/native/host_core/include/host_core.h"
   "$ROOT_DIR/native/host_core/tests/abi.c"
   "$ROOT_DIR/native/host_core/host/WM_narwhal_host_core.hh"
   "$ROOT_DIR/native/host_core/host/wm_narwhal_host_core.cc"
+  "$ROOT_DIR/native/host_core/host/WM_narwhal_startup.hh"
+  "$ROOT_DIR/native/host_core/host/wm_narwhal_startup.cc"
   "$ROOT_DIR/native/host_core/host/README.md"
   "$ROOT_DIR/native/host_core/host/tests.rs"
   "$ROOT_DIR/native/host_core/host/test_support/BKE_context.hh"
@@ -47,6 +52,7 @@ INSTALL_DIR=""
 EXPECTED_COMMIT="$REQUIRED_COMMIT"
 SOURCE_DATE_EPOCH=""
 JOBS=""
+LIB_DIR=""
 SELF_CHECK=0
 RECORD_INSTALLED=0
 
@@ -67,6 +73,9 @@ Optional:
   --expected-commit SHA     Must equal the fixed required commit when supplied
   --source-date-epoch N     Optional native-build epoch recorded as build_source_date_epoch
   --jobs N                  Parallel build jobs
+  --lib-dir PATH            Pinned precompiled library tree (default SOURCE/lib/linux_x64);
+                            passed to CMake as LIBDIR so the audio pins and every other
+                            Blender library come from the same tree
   --self-check              Validate patch inputs and local script logic only
   --record-installed-provenance
                             Attest an already patched, built and installed runtime;
@@ -80,7 +89,7 @@ EOF
 
 while (($#)); do
   case "$1" in
-    --source-dir|--build-dir|--install-dir|--expected-commit|--source-date-epoch|--jobs)
+    --source-dir|--build-dir|--install-dir|--expected-commit|--source-date-epoch|--jobs|--lib-dir)
       [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }
       case "$1" in
         --source-dir) SOURCE_DIR="$2" ;;
@@ -89,6 +98,7 @@ while (($#)); do
         --expected-commit) EXPECTED_COMMIT="$2" ;;
         --source-date-epoch) SOURCE_DATE_EPOCH="$2" ;;
         --jobs) JOBS="$2" ;;
+        --lib-dir) LIB_DIR="$2" ;;
       esac
       shift 2
       ;;
@@ -114,12 +124,12 @@ done
 
 [[ "$(uname -s)" == "Linux" ]] || { echo "native build requires Linux" >&2; exit 2; }
 [[ "$(uname -m)" == "x86_64" ]] || { echo "native build requires x86_64" >&2; exit 2; }
-for patch_input in "$BRANDING_PATCH" "$APP_DRAWN_PATCH" "$BOUNDARY_PATCH" "$DEFERRED_PRESENT_PATCH" "$STATUSBAR_HEIGHT_PATCH" "$ICON_SOURCE" "$WINDOW_OVERLAY_PATCH" "$WINDOW_ICON_BUNDLE" "$PRECLOSE_PATCH" "$HOST_CORE_PATCH" "${HOST_CORE_INPUTS[@]}"; do
+for patch_input in "$BRANDING_PATCH" "$APP_DRAWN_PATCH" "$BOUNDARY_PATCH" "$DEFERRED_PRESENT_PATCH" "$STATUSBAR_HEIGHT_PATCH" "$ICON_SOURCE" "$WINDOW_OVERLAY_PATCH" "$WINDOW_ICON_BUNDLE" "$PRECLOSE_PATCH" "$HOST_CORE_PATCH" "$NATIVE_STARTUP_PATCH" "${HOST_CORE_INPUTS[@]}"; do
   [[ -f "$patch_input" && ! -L "$patch_input" ]] || { echo "required native patch input is missing or symlinked: $patch_input" >&2; exit 2; }
 done
 
 if ((SELF_CHECK)); then
-  python3 - "$REQUIRED_COMMIT" "$BRANDING_PATCH" "$APP_DRAWN_PATCH" "$BOUNDARY_PATCH" "$DEFERRED_PRESENT_PATCH" "$STATUSBAR_HEIGHT_PATCH" "$ICON_SOURCE" "$WINDOW_OVERLAY_PATCH" "$WINDOW_ICON_BUNDLE" "$PRECLOSE_PATCH" "$HOST_CORE_PATCH" "${HOST_CORE_INPUTS[@]}" <<'PY'
+  python3 - "$REQUIRED_COMMIT" "$BRANDING_PATCH" "$APP_DRAWN_PATCH" "$BOUNDARY_PATCH" "$DEFERRED_PRESENT_PATCH" "$STATUSBAR_HEIGHT_PATCH" "$ICON_SOURCE" "$WINDOW_OVERLAY_PATCH" "$WINDOW_ICON_BUNDLE" "$PRECLOSE_PATCH" "$HOST_CORE_PATCH" "$NATIVE_STARTUP_PATCH" "${HOST_CORE_INPUTS[@]}" <<'PY'
 import ast
 import hashlib
 from pathlib import Path
@@ -142,7 +152,7 @@ PY
   exit 0
 fi
 
-for command_name in git python3 rustc; do
+for command_name in git python3 rustc readelf; do
   command -v "$command_name" >/dev/null || { echo "required command is missing: $command_name" >&2; exit 2; }
 done
 [[ -n "$SOURCE_DIR" && -n "$INSTALL_DIR" ]] && { ((RECORD_INSTALLED)) || [[ -n "$BUILD_DIR" ]]; } || {
@@ -186,6 +196,7 @@ PRECLOSE_TOOL_DIR="$(mktemp -d)"
 trap 'rm -rf -- "$PRECLOSE_TOOL_DIR"' EXIT
 rustc --edition 2024 "$PRECLOSE_PATCH" -o "$PRECLOSE_TOOL_DIR/apply_preclose"
 rustc +1.95.0 --edition 2024 "$HOST_CORE_PATCH" -o "$PRECLOSE_TOOL_DIR/apply_host_core"
+rustc +1.95.0 --edition 2024 "$NATIVE_STARTUP_PATCH" -o "$PRECLOSE_TOOL_DIR/apply_native_startup"
 
 build_native() {
 [[ -z "$(git --no-pager --no-optional-locks -C "$SOURCE_DIR" status --porcelain --untracked-files=no)" ]] || {
@@ -236,6 +247,8 @@ PY
 
 "$PRECLOSE_TOOL_DIR/apply_preclose" "$SOURCE_DIR/source/blender"
 "$PRECLOSE_TOOL_DIR/apply_host_core" "$SOURCE_DIR/source/blender"
+# Requires the host_core ABI header installed just above.
+"$PRECLOSE_TOOL_DIR/apply_native_startup" "$SOURCE_DIR/source/blender"
 # Isolate the archive from ambient Cargo target/target-dir configuration.
 HOST_CORE_TARGET="$BUILD_DIR/narwhal-host-core"
 cargo +1.95.0 build --manifest-path "$ROOT_DIR/native/host_core/Cargo.toml" \
@@ -245,6 +258,33 @@ HOST_CORE_ARCHIVE="$HOST_CORE_TARGET/x86_64-unknown-linux-gnu/release/libnarwhal
   echo "host-core static archive missing or symlinked: $HOST_CORE_ARCHIVE" >&2; exit 2;
 }
 
+# The pinned libraries ship libsndfile as a static archive whose FLAC, Opus, Vorbis and
+# Ogg dependencies are separate static archives. Blender's Linux CMake links them only
+# through the FFmpeg component list, which searches by name and would accept a system
+# library (or a stray system libsndfile/libFLAC) when a pinned archive is absent. Keep
+# both audio codecs on and pin every archive to the pinned library tree, so the
+# release links exactly the pinned audio stack or refuses before configuring.
+LIBDIR="${LIB_DIR:-$SOURCE_DIR/lib/linux_x64}"
+[[ -d "$LIBDIR" ]] || { echo "pinned library tree is missing: $LIBDIR" >&2; exit 2; }
+LIBDIR="$(realpath "$LIBDIR")"
+CODEC_ARCHIVES=(
+  "SNDFILE=$LIBDIR/sndfile/lib/libsndfile.a"
+  "FLAC=$LIBDIR/sndfile/lib/libFLAC.a"
+  "OPUS=$LIBDIR/ffmpeg/lib/libopus.a"
+  "VORBIS=$LIBDIR/ffmpeg/lib/libvorbis.a"
+  "VORBISENC=$LIBDIR/ffmpeg/lib/libvorbisenc.a"
+  "VORBISFILE=$LIBDIR/ffmpeg/lib/libvorbisfile.a"
+  "OGG=$LIBDIR/ffmpeg/lib/libogg.a"
+)
+CODEC_ARGS=("-DLIBDIR=$LIBDIR" -DWITH_CODEC_FFMPEG=ON -DWITH_CODEC_SNDFILE=ON
+            "-DLIBSNDFILE_LIBRARY=$LIBDIR/sndfile/lib/libsndfile.a")
+for codec in "${CODEC_ARCHIVES[@]}"; do
+  [[ -f "${codec#*=}" && ! -L "${codec#*=}" ]] || {
+    echo "pinned audio archive missing or symlinked: ${codec#*=}" >&2; exit 2;
+  }
+  CODEC_ARGS+=("-DFFMPEG_${codec%%=*}_LIBRARY=${codec#*=}")
+done
+
 if [[ -n "$SOURCE_DATE_EPOCH" ]]; then
   export SOURCE_DATE_EPOCH
 fi
@@ -252,6 +292,7 @@ cmake -S "$SOURCE_DIR" -B "$BUILD_DIR" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX="$INSTALL_DIR" \
   -DWITH_INSTALL_PORTABLE=ON \
+  "${CODEC_ARGS[@]}" \
   -DNARWHAL_HOST_CORE_ARCHIVE="$HOST_CORE_ARCHIVE"
 if [[ -n "$JOBS" ]]; then
   cmake --build "$BUILD_DIR" --parallel "$JOBS"
@@ -285,6 +326,7 @@ for name, patch_path in (("statusbar", sys.argv[2]), ("window-overlay", sys.argv
 PY
   "$PRECLOSE_TOOL_DIR/apply_preclose" "$SOURCE_DIR/source/blender" --check
   "$PRECLOSE_TOOL_DIR/apply_host_core" "$SOURCE_DIR/source/blender" --check
+"$PRECLOSE_TOOL_DIR/apply_native_startup" "$SOURCE_DIR/source/blender" --check
 else
   build_native
 fi
@@ -308,7 +350,17 @@ LC_ALL=C grep -aFq "Narwhal 3D quit" "$BRANDED_BINARY" || {
   exit 2
 }
 
-for native_marker in NARWHAL3D_DEFER_FIRST_PRESENT NARWHAL3D_STATUSBAR_HEIGHT RNA_WINDOW_DRAW_HANDLE narwhal_defer_close NARWHAL_HOST_CORE_PILOT_V1; do
+# The audio stack is linked statically from the pinned tree. A dynamic dependency on a
+# system codec means the link silently resolved against the build host instead.
+DYNAMIC_SECTION="$(readelf -d "$BRANDED_BINARY")" || {
+  echo "cannot read the installed executable's dynamic section" >&2; exit 2;
+}
+if grep -Eo 'Shared library: \[(libsndfile|libFLAC|libogg|libvorbis[a-z]*|libopus|libmp3lame|libav[a-z]+|libsw[a-z]+)\.so[^]]*\]' <<<"$DYNAMIC_SECTION"; then
+  echo "installed executable links a system audio/video codec instead of the pinned static archives" >&2
+  exit 2
+fi
+
+for native_marker in NARWHAL3D_DEFER_FIRST_PRESENT NARWHAL3D_STATUSBAR_HEIGHT RNA_WINDOW_DRAW_HANDLE narwhal_defer_close NARWHAL_HOST_CORE_PILOT_V1 NARWHAL_NATIVE_STARTUP_V1; do
   LC_ALL=C grep -aFq "$native_marker" "$BRANDED_BINARY" || {
     echo "installed executable lacks the native patch marker: $native_marker" >&2
     exit 2
@@ -328,7 +380,7 @@ python3 - \
   "$STATUSBAR_HEIGHT_PATCH" \
   "$ICON_SOURCE" \
   "$WINDOW_OVERLAY_PATCH" "$PRECLOSE_PATCH" \
-  "$ROOT_DIR" "$WINDOW_ICON_BUNDLE" "$HOST_CORE_PATCH" "${HOST_CORE_INPUTS[@]}" <<'PY'
+  "$ROOT_DIR" "$WINDOW_ICON_BUNDLE" "$HOST_CORE_PATCH" "$NATIVE_STARTUP_PATCH" "${HOST_CORE_INPUTS[@]}" <<'PY'
 from datetime import datetime, timezone
 import hashlib
 import json

@@ -31,10 +31,10 @@ test modes start the runtime directly with `-b`.
 | 3 | 9 s presentation watchdog (`_presentation_watchdog`, :31) | `bpy.app.timers`, `area.tag_redraw` | no: needs the A3 native timer/event pump. The patched runtime already has its own 10 s fallback |
 | 4 | welcome request bridge (`_welcome_request`, :48) | timer + `app_state.feed_line` | no: needs the A3 pump and the A4/A5 command and document services |
 | 5 | update-restart bridge (`_update_exit_request`, :219) | timer + `file_commands.request_exit` | no: same as 4. Update policy is already Rust (welcome) |
-| 6 | session-only preferences (`_session_only_preferences`, :126) | `bpy.context.preferences` | runtime hook only (`U.pref_flag`); needs a patched-runtime rebuild |
-| 7 | no splash (`_suppress_splash`, :139) | `bpy.context.preferences.view` | runtime hook only (`U.uiflag`); needs a rebuild |
-| 8 | remove the factory scene objects (`_clear_default_scene`, :151) | `bpy.data` | runtime hook only; needs a rebuild |
-| 9 | millimetre scene units (`_configure_units`, :157) | `scene.unit_settings` | runtime hook only. Nothing in the application reads the scene unit settings; the document's own units come from the model |
+| 6 | session-only preferences (`_session_only_preferences`, :126) | `bpy.context.preferences` | **moved** to the runtime hook (section 6) |
+| 7 | no splash (`_suppress_splash`, :139) | `bpy.context.preferences.view` | **moved** to the runtime hook (section 6) |
+| 8 | remove the factory scene objects (`_clear_default_scene`, :151) | `bpy.data` | **moved** to the runtime hook (section 6) |
+| 9 | millimetre scene units (`_configure_units`, :157) | `scene.unit_settings` | **moved** to the runtime hook (section 6). Nothing in the application reads the scene unit settings; the document's own units come from the model |
 | 10 | **`narwhal3d.register()`** (:280) | the Python add-on | **no**. This is the irreducible step: the add-on's operators, panels, timers and handlers are Python. It goes away only as A3 (events), A4 (commands/UI) and A5 (scene publication) replace what `register()` installs |
 | 11 | attach inherited automation (`automation_host.attach_inherited`, :284) | Python automation host | no: A7 (servicing without the Python timer) |
 | 12 | hide view chrome after layout (`_hide_blender_chrome`, :167, timer) | `bpy` screen/space data | no: belongs with the layout work (A3/A5) |
@@ -93,14 +93,10 @@ today.
 | `narwhal3d.register()` | A3 native events/timers, A4 command and UI services, A5 scene publication: the add-on must have nothing left to register |
 | welcome request / update-restart / launch-file open timers | A3 pump plus A4 command entry (`Open`, `New`, `-Units`, exit approval) |
 | presentation watchdog and backend report | A3 timers, or a small runtime hook |
-| preferences, splash, factory scene, scene units | a runtime startup hook (C++ patch applied by a Rust patch tool, like `apply_preclose.rs`) and a rebuilt, GUI-qualified patched runtime |
 | automation attach | A7 |
 | Python semantic preflight | retirement of the Python adapters it drives; the geometry core's OCCT probe needs A1 native recipe replay |
 
-The runtime-hook rows are deliberately not part of this slice. A hook that is not in the
-qualified runtime would need a Python fallback for the stock and current patched runtimes,
-which is the duplicate path this repository refuses. Rebuilding and qualifying the runtime
-is a separate, owner-scheduled step.
+The runtime-hook rows moved in a second slice (section 6).
 
 ## 5. Tests
 
@@ -122,3 +118,39 @@ argument `"startup sample.3dm"` started from its directory reached the runtime a
 `NARWHAL3D_STARTUP_OPEN=<absolute path>`, `NARWHAL3D_STARTUP_PROTOCOL=1`, and the
 bootstrap opened it after layout. Windows and macOS were not run. Admission there uses
 `LoadLibraryExW` and `dlopen` with the loaders' own lookup slots.
+
+## 6. Second slice: the runtime startup hook
+
+Rows 6–9 are applied natively inside the patched runtime, before Python starts:
+
+* `native/host_core/src/startup.rs` owns the profile (session-only preferences, no
+  splash, an empty scene, metric units with millimetre length) and admits the C++ report.
+  A report that misses a step, leaves an object, or leaves a scene in other units is
+  refused, and no marker is written.
+* `native/host_core/host/wm_narwhal_startup.cc` applies the profile to Blender data
+  (`U.pref_flag`, `U.uiflag`, every object deleted, every scene's unit settings). It runs
+  in `WM_init` right after the startup file is read, so the first undo state, the
+  load-post handlers and every Python script already see the result.
+* `blender_patches/apply_native_startup.rs` installs it. It requires the host_core patch
+  (the hook links the host_core archive) and refuses a missing, duplicate or changed anchor
+  before writing anything. `scripts/build_blender_linux.sh` applies it after host_core,
+  checks it in `--record-installed-provenance`, hashes its inputs and requires the
+  `NARWHAL_NATIVE_STARTUP_V1` marker in the built executable.
+* On success the hook sets `NARWHAL3D_NATIVE_STARTUP=1:<pid>`, replacing any value the
+  process inherited. `launch/bootstrap.py` keeps no Python version of these steps: it
+  refuses to register the application, by name, unless the marker names its own process.
+  A runtime without the hook therefore stops with
+  `this runtime lacks the native startup hook (NARWHAL_NATIVE_STARTUP_V1)`.
+
+Consequence: only a runtime built by `scripts/build_blender_linux.sh` from this tree can
+start the application. The stock runtime and older patched runtimes are refused. The
+Windows and macOS runtime builders do not link host_core yet, so their runtimes are
+refused too until they do.
+
+Tests: Rust profile/admission tests (`native/host_core/tests/startup.rs`), the C ABI
+witness, the patcher's fixture tests (idempotence, either order with host_core, missing
+host_core, anchors, stray calls, mutated copies), the build-provenance fixture, the
+bootstrap admission checks in `spike/test_welcome.py`, and `actual_gui_startup` in
+`native/host_core/host/actual_host.rs`, which starts the real runtime in background and
+windowed mode with an inherited stale marker and reads back the state before any
+application code runs.

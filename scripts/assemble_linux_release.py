@@ -143,6 +143,7 @@ PATCH_INPUTS = (
     "blender_patches/apply_window_overlay.py",
     "blender_patches/apply_preclose.rs",
     "blender_patches/apply_host_core.rs",
+    "blender_patches/apply_native_startup.rs",
     "native/host_core/.gitignore",
     "native/host_core/Cargo.toml",
     "native/host_core/Cargo.lock",
@@ -154,11 +155,15 @@ PATCH_INPUTS = (
     "native/host_core/tests/services.rs",
     "native/host_core/src/input.rs",
     "native/host_core/tests/input.rs",
+    "native/host_core/src/startup.rs",
+    "native/host_core/tests/startup.rs",
     "native/host_core/host/test_support/WM_api.hh",
     "native/host_core/include/host_core.h",
     "native/host_core/tests/abi.c",
     "native/host_core/host/WM_narwhal_host_core.hh",
     "native/host_core/host/wm_narwhal_host_core.cc",
+    "native/host_core/host/WM_narwhal_startup.hh",
+    "native/host_core/host/wm_narwhal_startup.cc",
     "native/host_core/host/README.md",
     "native/host_core/host/tests.rs",
     "native/host_core/host/test_support/BKE_context.hh",
@@ -428,6 +433,8 @@ def validate_lock_and_runtime(
         raise ReleaseError("native runtime binary lacks the Narwhal quit marker")
     if not binary_contains(binary, b"NARWHAL_HOST_CORE_PILOT_V1"):
         raise ReleaseError("native runtime binary lacks the host-core pilot marker")
+    if not binary_contains(binary, b"NARWHAL_NATIVE_STARTUP_V1"):
+        raise ReleaseError("native runtime binary lacks the native startup hook marker")
     dependency_probe = r'''
 import importlib.metadata
 import json
