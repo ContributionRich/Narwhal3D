@@ -276,6 +276,10 @@ pub(crate) const RECIPE_SCHEMAS: &[(&str, &[KeySpec])] = &[
             req("radius", Number),
             opt("end_radius", NumberOrNull),
             opt("blend", StrOrNull),
+            // PR #290: Cap=Round and the two-wall Thick pipe (native adapters).
+            opt("cap", StrOrNull),
+            opt("inner_radius", NumberOrNull),
+            opt("inner_end_radius", NumberOrNull),
         ],
     ),
     ("planar_face", &[req("loops", List)]),
@@ -1178,22 +1182,12 @@ mod tests {
             r#"[[{"ctype":"polyline","points":[[0,0,0],[1,0,0],[1,1,0],[0,1,0],[0,0,0]]}]]"#;
         let face = format!(r#"{{"kind":"planar_face","loops":{square}}}"#);
         for (json, kind, key) in [
+            // `cap`, `inner_radius` and `inner_end_radius` are implemented since PR #290;
+            // a pipe option replay still does not implement must stay refused by name.
             (
-                format!(r#"{{"kind":"pipe","rail":{rail},"radius":1,"cap":"Round"}}"#),
+                format!(r#"{{"kind":"pipe","rail":{rail},"radius":1,"cap":"Round","thick":true}}"#),
                 "pipe",
-                "cap",
-            ),
-            (
-                format!(r#"{{"kind":"pipe","rail":{rail},"radius":2,"inner_radius":1}}"#),
-                "pipe",
-                "inner_radius",
-            ),
-            (
-                format!(
-                    r#"{{"kind":"pipe","rail":{rail},"radius":2,"end_radius":3,"inner_end_radius":1}}"#
-                ),
-                "pipe",
-                "inner_end_radius",
+                "thick",
             ),
             (
                 format!(r#"{{"kind":"prism","a":{face},"dir":[0,0,1],"split_at_tangents":true}}"#),
@@ -1234,11 +1228,11 @@ mod tests {
             assert!(r.detail.contains(&name), "{json}: {}", r.detail);
         }
         let r = refusal(&format!(
-            r#"{{"kind":"pipe","rail":{rail},"radius":1,"cap":"Round"}}"#
+            r#"{{"kind":"pipe","rail":{rail},"radius":1,"segments":8}}"#
         ));
         assert!(
             r.detail.contains(
-                "accepts only required (kind, rail, radius) and optional (xform, end_radius, blend)"
+                "accepts only required (kind, rail, radius) and optional (xform, end_radius, blend, cap, inner_radius, inner_end_radius)"
             ),
             "{}",
             r.detail

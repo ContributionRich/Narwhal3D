@@ -540,7 +540,7 @@ mod tests {
             ),
             (
                 format!(r#"{{"kind":"pipe","rail":{circle},"radius":1,"unknown_opt":true}}"#),
-                "does not support key \"unknown_opt\"",
+                "unsupported key 'unknown_opt'",
             ),
             (
                 format!(r#"{{"kind":"pipe","rail":{circle},"radius":1,"cap":"Square"}}"#),
