@@ -639,6 +639,51 @@ class TransformNormalCommandWiringTests(unittest.TestCase):
         self.assertEqual(closed, [True])
         self.assertEqual(_ends(ctx_n.geom_by_name("L")), [(1, 0, 2.5), (2, 0, 2.5)])
 
+        # Regression: empty-selection start -> viewport selection -> "" -> "Normal"
+        # must not replay "" onto the FROM step (bbox-center) after begin() consumes selection.
+        ctx_post = _FakeCtx()
+        ctx_post.add("L", _StubCurve((1, 0, 0), (2, 0, 0)), select=False)
+        ctx_post.add("Wall", _StubSurface((0, 0, 0), (0, 0, 5)))
+        closed_post = []
+
+        class _FakePostSelectNativeSession:
+            def __init__(self, *_a, **_kw):
+                self.first = types.SimpleNamespace(
+                    prompt="Select objects to move:", transition=1, message=None
+                )
+
+            def feed(self, _kind, text, *_a, **_kw):
+                if text == "Normal":
+                    raise self.native_cmd_err()
+                if text == "":
+                    return types.SimpleNamespace(
+                        prompt="Point to move from. Press Enter to use bounding box center:",
+                        transition=1,
+                        message=None,
+                    )
+                return self.first
+
+            def close(self):
+                closed_post.append(True)
+
+        _FakePostSelectNativeSession.native_cmd_err = self.native_cmd.Unsupported
+        self.native_cmd.Session = _FakePostSelectNativeSession
+
+        cmd_post = self.commands.MoveCmd()
+        cmd_post.begin(ctx_post)
+        ctx_post.select_by_names(["L"])
+        msg_enter, done_enter = cmd_post.feed("", ctx_post)
+        self.assertFalse(done_enter, msg_enter)
+        msg_norm, done_norm = cmd_post.feed("Normal", ctx_post)
+        self.assertFalse(done_norm, msg_norm)
+        self.assertIn("Move: Normal", msg_norm)
+        self.assertEqual(closed_post, [True])
+        cmd_post.feed("Wall", ctx_post)
+        cmd_post.feed("0,0,0", ctx_post)
+        msg_done, done_post = cmd_post.feed("4", ctx_post)
+        self.assertTrue(done_post, msg_done)
+        self.assertEqual(_ends(ctx_post.geom_by_name("L")), [(1, 0, 4.0), (2, 0, 4.0)])
+
     def test_rotate3d_surface_normal_copy_use_last_axis_and_refusals(self):
         self.commands._AngleCmd._last_axis_points.clear()
         ctx = _FakeCtx()

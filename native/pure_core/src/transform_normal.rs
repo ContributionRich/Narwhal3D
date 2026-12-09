@@ -466,4 +466,93 @@ mod tests {
         assert_eq!(rc_alias, ERR_INVALID);
         assert_eq!(alias, [0.0, 2.0, 0.0]);
     }
+
+    #[test]
+    fn ffi_maybe_uninit_outputs_ok_and_error_paths() {
+        use std::mem::MaybeUninit;
+
+        let origin = [1.5, -2.0, 4.0];
+        let raw = [2.0, -3.0, 6.0];
+        let target = [8.5, -6.0, 16.0];
+        let zero = [0.0, 0.0, 0.0];
+
+        // 1. surface_normal_axis_v1: error path with uninit outputs, then OK path.
+        let mut uninit_u = MaybeUninit::<[f64; 3]>::uninit();
+        let mut uninit_e = MaybeUninit::<[f64; 3]>::uninit();
+        let rc_axis_err = unsafe {
+            narwhal_pure_core_surface_normal_axis_v1(
+                origin.as_ptr(),
+                zero.as_ptr(),
+                0,
+                uninit_u.as_mut_ptr().cast::<f64>(),
+                uninit_e.as_mut_ptr().cast::<f64>(),
+            )
+        };
+        assert_eq!(rc_axis_err, ERR_INVALID);
+
+        let rc_axis_ok = unsafe {
+            narwhal_pure_core_surface_normal_axis_v1(
+                origin.as_ptr(),
+                raw.as_ptr(),
+                1,
+                uninit_u.as_mut_ptr().cast::<f64>(),
+                uninit_e.as_mut_ptr().cast::<f64>(),
+            )
+        };
+        assert_eq!(rc_axis_ok, OK);
+        let unit = unsafe { uninit_u.assume_init() };
+        let end = unsafe { uninit_e.assume_init() };
+        assert!(approx_eq3(unit, [-2.0 / 7.0, 3.0 / 7.0, -6.0 / 7.0], 1e-12));
+        assert!(approx_eq3(
+            end,
+            [1.5 - 2.0 / 7.0, -2.0 + 3.0 / 7.0, 4.0 - 6.0 / 7.0],
+            1e-12
+        ));
+
+        // 2. normal_displacement_distance_v1: error path with uninit output, then OK path.
+        let mut uninit_d = MaybeUninit::<[f64; 3]>::uninit();
+        let rc_dist_err = unsafe {
+            narwhal_pure_core_normal_displacement_distance_v1(
+                raw.as_ptr(),
+                f64::NAN,
+                uninit_d.as_mut_ptr().cast::<f64>(),
+            )
+        };
+        assert_eq!(rc_dist_err, ERR_INVALID);
+
+        let rc_dist_ok = unsafe {
+            narwhal_pure_core_normal_displacement_distance_v1(
+                raw.as_ptr(),
+                7.0,
+                uninit_d.as_mut_ptr().cast::<f64>(),
+            )
+        };
+        assert_eq!(rc_dist_ok, OK);
+        let delta_d = unsafe { uninit_d.assume_init() };
+        assert!(approx_eq3(delta_d, [2.0, -3.0, 6.0], 1e-12));
+
+        // 3. normal_displacement_point_v1: error path with uninit output, then OK path.
+        let mut uninit_p = MaybeUninit::<[f64; 3]>::uninit();
+        let rc_pt_err = unsafe {
+            narwhal_pure_core_normal_displacement_point_v1(
+                origin.as_ptr(),
+                target.as_ptr(),
+                zero.as_ptr(),
+                uninit_p.as_mut_ptr().cast::<f64>(),
+            )
+        };
+        assert_eq!(rc_pt_err, ERR_INVALID);
+
+        let rc_pt_ok = unsafe {
+            narwhal_pure_core_normal_displacement_point_v1(
+                origin.as_ptr(),
+                target.as_ptr(),
+                raw.as_ptr(),
+                uninit_p.as_mut_ptr().cast::<f64>(),
+            )
+        };
+        assert_eq!(rc_pt_ok, OK);
+        let delta_p = unsafe { uninit_p.assume_init() };
+        assert!(approx_eq3(delta_p, [4.0, -6.0, 12.0], 1e-12));
+    }
 }

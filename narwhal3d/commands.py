@@ -8404,6 +8404,7 @@ class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
     _native_apply = "apply_translate_objects"
     _native_ids = "moved"
     _native_moved = False
+    _SELECT_PROMPT = "Select objects to move"
     _FROM_PROMPT = "Point to move from"
 
     def begin(self, ctx):
@@ -8415,17 +8416,23 @@ class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
     def feed(self, text, ctx):
         if self._native is None:
             return super().feed(text, ctx)
+        was_select_step = self._native_prompt.startswith(self._SELECT_PROMPT)
         try:
             result = super().feed(text, ctx)
         except native_command.Unsupported:
             # Normal is owned by the host: close the native session and replay typed lines.
+            # When objects were selected in the viewport post-begin, super().begin(ctx)
+            # consumes ctx.selected_objects() and advances step_index past 0, so skip the
+            # recorded step-0 selection inputs instead of replaying "" onto the FROM step.
             self._native.close()
             self._native = None
             super(_NativeEffectCommand, self).begin(ctx)
-            for line in self._typed:
+            for from_select, line in self._typed:
+                if from_select and self.step_index > 0:
+                    continue
                 self.feed(line, ctx)
             return self.feed(text, ctx)
-        self._typed.append(text)
+        self._typed.append((was_select_step, text))
         return result
 
     def _native_input(self, text, ctx):
