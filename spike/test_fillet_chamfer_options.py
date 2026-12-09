@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ctypes
 import importlib.util
+import math
 import os
 from pathlib import Path
 import sys
@@ -87,6 +88,27 @@ class BevelOptionsNativeTests(unittest.TestCase):
         self.assertEqual(native_bevel_options.plan_edge_chain(gapped, 1, gap_tolerance=0.0)[0], [1])
         self.assertEqual(native_bevel_options.plan_edge_chain(gapped, 1, gap_tolerance=0.005)[0], [1, 2])
 
+        # Asymmetric non-axis-aligned tangent boundary (17 deg vs 20.5 deg -> 3.5 deg)
+        # with edge 2 stored in reversed orientation (sharing v1=20, tangent = -t2).
+        a1, a2 = math.radians(17.0), math.radians(20.5)
+        t1 = (math.cos(a1), math.sin(a1), 0.0)
+        t2 = (math.cos(a2), math.sin(a2), 0.0)
+        p_mid = (3.7 * t1[0], 3.7 * t1[1], 1.25)
+        p_far = (p_mid[0] + 2.9 * t2[0], p_mid[1] + 2.9 * t2[1], 1.25)
+        tilted = [
+            {"edge_id": 1, "v0": 10, "v1": 20, "p0": (0.0, 0.0, 1.25), "p1": p_mid, "t0": t1, "t1": t1},
+            {"edge_id": 2, "v0": 30, "v1": 20, "p0": p_far, "p1": p_mid,
+             "t0": (-t2[0], -t2[1], 0.0), "t1": (-t2[0], -t2[1], 0.0)},
+        ]
+        self.assertEqual(
+            native_bevel_options.plan_edge_chain(tilted, 1, angle_tolerance_deg=3.0, direction="Forward")[0],
+            [1],
+        )
+        self.assertEqual(
+            native_bevel_options.plan_edge_chain(tilted, 1, angle_tolerance_deg=4.0, direction="Forward")[0],
+            [1, 2],
+        )
+
         # Curvature explicitly refused
         with self.assertRaises(ValueError) as cm:
             native_bevel_options.plan_edge_chain(gapped, 1, continuity="Curvature")
@@ -107,7 +129,7 @@ class BevelOptionsNativeTests(unittest.TestCase):
         self.assertEqual(prev, {"merged": (2, 4, 1), "restored": 3, "added": 2, "missing": 1})
 
     def test_edit_recipe_validation_and_trim_plan(self):
-        base = {"kind": "box", "w": 10.0, "d": 10.0, "h": 10.0}
+        base = {"kind": "box", "dx": 10.0, "dy": 10.0, "dz": 10.0}
         valid_fillet = {
             "kind": "fillet",
             "size": 0.5,
@@ -455,7 +477,7 @@ class BevelOptionsCommandWiringTests(unittest.TestCase):
     def _box(self, tag="Box"):
         return self.FakeBrep(
             tag,
-            recipe={"kind": "box", "w": 10.0, "d": 10.0, "h": 10.0},
+            recipe={"kind": "box", "dx": 10.0, "dy": 10.0, "dz": 10.0},
             master={"tag": tag, "airtight": True, "valid": True, "edge_count": 13},
         )
 
@@ -535,7 +557,7 @@ class BevelOptionsCommandWiringTests(unittest.TestCase):
         self.assertIn("added 2", msg)
 
     def test_edit_loads_recipe_backed_solid_and_refuses_invalid_targets(self):
-        base_recipe = {"kind": "box", "w": 10.0, "d": 10.0, "h": 10.0}
+        base_recipe = {"kind": "box", "dx": 10.0, "dy": 10.0, "dz": 10.0}
         fillet_recipe = {
             "kind": "fillet",
             "size": 0.5,

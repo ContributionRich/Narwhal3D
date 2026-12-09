@@ -1432,5 +1432,185 @@ mod tests {
         assert_eq!(unsafe { plan_buf[1].assume_init() }, 0);
         assert_eq!(unsafe { plan_buf[2].assume_init() }, 1);
         assert_eq!(unsafe { plan_buf[3].assume_init() }, 1);
+
+        // EdgeChain FFI with MaybeUninit & short buffer
+        let chain_recs = [
+            make_edge(
+                1,
+                10,
+                20,
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+            ),
+            make_edge(
+                2,
+                20,
+                30,
+                [1.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+            ),
+        ];
+        let mut edge_out = [MaybeUninit::<u32>::uninit(); 2];
+        let mut edge_len = MaybeUninit::<usize>::uninit();
+        let mut branch_out = [MaybeUninit::<f64>::uninit(); 3];
+        let mut branch_len = MaybeUninit::<usize>::uninit();
+        let rc_chain_short = unsafe {
+            narwhal_pure_core_bevel_edge_chain_v1(
+                chain_recs.as_ptr(),
+                chain_recs.len(),
+                1,
+                CONTINUITY_TANGENCY,
+                DIRECTION_BOTH,
+                1.0,
+                0.0,
+                edge_out.as_mut_ptr().cast::<u32>(),
+                1,
+                edge_len.as_mut_ptr(),
+                branch_out.as_mut_ptr().cast::<f64>(),
+                1,
+                branch_len.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_chain_short, ERR_SHORT_BUFFER);
+        assert_eq!(unsafe { edge_len.assume_init() }, 2);
+        assert_eq!(unsafe { branch_len.assume_init() }, 0);
+        let rc_chain_ok = unsafe {
+            narwhal_pure_core_bevel_edge_chain_v1(
+                chain_recs.as_ptr(),
+                chain_recs.len(),
+                1,
+                CONTINUITY_TANGENCY,
+                DIRECTION_BOTH,
+                1.0,
+                0.0,
+                edge_out.as_mut_ptr().cast::<u32>(),
+                edge_out.len(),
+                edge_len.as_mut_ptr(),
+                branch_out.as_mut_ptr().cast::<f64>(),
+                1,
+                branch_len.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_chain_ok, OK);
+        assert_eq!(unsafe { edge_out[0].assume_init() }, 1);
+        assert_eq!(unsafe { edge_out[1].assume_init() }, 2);
+
+        // PreviousSelection FFI with MaybeUninit & short buffer
+        let prev = [4u32, 2, 99];
+        let mut prev_out = [MaybeUninit::<u32>::uninit(); 4];
+        let mut prev_len = MaybeUninit::<usize>::uninit();
+        let mut prev_restored = MaybeUninit::<usize>::uninit();
+        let mut prev_added = MaybeUninit::<usize>::uninit();
+        let mut prev_missing = MaybeUninit::<usize>::uninit();
+        let rc_prev_short = unsafe {
+            narwhal_pure_core_bevel_previous_selection_v1(
+                prev.as_ptr(),
+                prev.len(),
+                valid.as_ptr(),
+                valid.len(),
+                existing.as_ptr(),
+                existing.len(),
+                prev_out.as_mut_ptr().cast::<u32>(),
+                1,
+                prev_len.as_mut_ptr(),
+                prev_restored.as_mut_ptr(),
+                prev_added.as_mut_ptr(),
+                prev_missing.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_prev_short, ERR_SHORT_BUFFER);
+        assert_eq!(unsafe { prev_len.assume_init() }, 3);
+        let rc_prev_ok = unsafe {
+            narwhal_pure_core_bevel_previous_selection_v1(
+                prev.as_ptr(),
+                prev.len(),
+                valid.as_ptr(),
+                valid.len(),
+                existing.as_ptr(),
+                existing.len(),
+                prev_out.as_mut_ptr().cast::<u32>(),
+                prev_out.len(),
+                prev_len.as_mut_ptr(),
+                prev_restored.as_mut_ptr(),
+                prev_added.as_mut_ptr(),
+                prev_missing.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_prev_ok, OK);
+        assert_eq!(unsafe { prev_out[0].assume_init() }, 1);
+        assert_eq!(unsafe { prev_out[1].assume_init() }, 4);
+        assert_eq!(unsafe { prev_out[2].assume_init() }, 2);
+        assert_eq!(unsafe { prev_restored.assume_init() }, 2);
+        assert_eq!(unsafe { prev_added.assume_init() }, 2);
+        assert_eq!(unsafe { prev_missing.assume_init() }, 1);
+
+        // ValidateEdit FFI with explicit edges and variable radii
+        let edit_edges = [1u32, 3];
+        let edit_radii = [0.5f64, 0.75, 0.5, 0.5];
+        let edit_flags = EDIT_FLAG_HAS_BASE_RECIPE
+            | EDIT_FLAG_TRIM_AND_JOIN
+            | EDIT_FLAG_HAS_EXPLICIT_EDGES
+            | EDIT_FLAG_HAS_EDGE_TARGETS
+            | EDIT_FLAG_HAS_EDGE_RADII
+            | EDIT_FLAG_HAS_EDGE_ENDPOINTS;
+        let rc_edit = unsafe {
+            narwhal_pure_core_bevel_validate_edit_v1(
+                BEVEL_KIND_FILLET,
+                BEVEL_KIND_FILLET,
+                edit_flags,
+                0.5,
+                edit_edges.as_ptr(),
+                edit_edges.len(),
+                edit_edges.len(),
+                edit_radii.as_ptr(),
+                edit_edges.len(),
+                edit_edges.len(),
+            )
+        };
+        assert_eq!(rc_edit, EDIT_OK);
+    }
+
+    #[test]
+    fn edge_chain_asymmetric_tangent_boundary_and_reversed_orientation() {
+        // Independently derived angles: edge 1 arrives along 17 deg, edge 2 leaves along 20.5 deg
+        // (exact angular deviation = 3.5 deg), and edge 2 is stored with reversed orientation
+        // (sharing v1=20 with edge 1, so its entering direction is -t1).
+        let a1 = 17.0_f64.to_radians();
+        let a2 = 20.5_f64.to_radians();
+        let t1 = [a1.cos(), a1.sin(), 0.0];
+        let t2 = [a2.cos(), a2.sin(), 0.0];
+        let p_mid = [3.7 * a1.cos(), 3.7 * a1.sin(), 1.25];
+        let p_far = [p_mid[0] + 2.9 * t2[0], p_mid[1] + 2.9 * t2[1], 1.25];
+        let edges = [
+            make_edge(1, 10, 20, [0.0, 0.0, 1.25], p_mid, t1, t1),
+            // Stored backwards: p0 = p_far, p1 = p_mid, t = -t2 so entering at p1 is -(-t2) = +t2.
+            make_edge(
+                2,
+                30,
+                20,
+                p_far,
+                p_mid,
+                [-t2[0], -t2[1], 0.0],
+                [-t2[0], -t2[1], 0.0],
+            ),
+        ];
+        // Tolerance 3.0 deg < 3.5 deg -> must NOT chain
+        assert_eq!(
+            plan_edge_chain(&edges, 1, CONTINUITY_TANGENCY, DIRECTION_FORWARD, 3.0, 0.0)
+                .unwrap()
+                .edges,
+            vec![1]
+        );
+        // Tolerance 4.0 deg > 3.5 deg -> MUST chain in forward order [1, 2]
+        assert_eq!(
+            plan_edge_chain(&edges, 1, CONTINUITY_TANGENCY, DIRECTION_FORWARD, 4.0, 0.0)
+                .unwrap()
+                .edges,
+            vec![1, 2]
+        );
     }
 }

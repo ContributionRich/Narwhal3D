@@ -60,6 +60,7 @@ extern "C" {
         chosen: *const u64,
         count: usize,
         laws: *const f64,
+        trim_and_join: u32,
     ) -> i32;
     fn narwhal_occt_adapter_brep_data_new(sew_tolerance: f64) -> *mut c_void;
     fn narwhal_occt_adapter_brep_data_free(build: *mut c_void);
@@ -572,8 +573,24 @@ fn dist(a: &[f64], b: &[f64]) -> f64 {
     (0.0 + (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
+/// Optional `trim_and_join` key on `fillet`/`chamfer` recipes (default `true`).
+/// Refuses non-boolean values by name.
+pub(crate) fn parse_trim_and_join(
+    kind: &str,
+    recipe: &Map<String, Value>,
+) -> Result<bool, Refusal> {
+    match recipe.get("trim_and_join") {
+        None | Some(Value::Null) | Some(Value::Bool(true)) => Ok(true),
+        Some(Value::Bool(false)) => Ok(false),
+        Some(other) => Err(refuse(format!(
+            "the {kind:?} recipe's 'trim_and_join' must be true or false (got {other})"
+        ))),
+    }
+}
+
 fn bevel(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(), Refusal> {
     let chamfer = kind == "chamfer";
+    let trim_and_join = parse_trim_and_join(kind, recipe)?;
     let mut indices: Option<Vec<i64>> = None;
     let raw_indices = optional(recipe, "edges");
     let targets = optional(recipe, "edge_targets");
@@ -733,6 +750,7 @@ fn bevel(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(),
                 chosen.as_ptr(),
                 chosen.len(),
                 ptr::null(),
+                u32::from(trim_and_join),
             )
         };
         return replay.check(status, kind);
@@ -810,6 +828,7 @@ fn bevel(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(),
             chosen.as_ptr(),
             chosen.len(),
             laws.as_ptr(),
+            u32::from(trim_and_join),
         )
     };
     replay.check(status, kind)
@@ -1410,5 +1429,35 @@ mod tests {
         assert!(py_eq(&json!(true), &json!(1)));
         assert!(!py_eq(&json!("1"), &json!(1)));
         assert!(py_eq(&json!({"a": [1, 2]}), &json!({"a": [1.0, 2]})));
+    }
+
+    #[test]
+    fn parse_trim_and_join_defaults_and_refuses_non_bool() {
+        let empty = Map::new();
+        assert!(parse_trim_and_join("fillet", &empty).unwrap());
+
+        let mut null_map = Map::new();
+        null_map.insert("trim_and_join".into(), Value::Null);
+        assert!(parse_trim_and_join("fillet", &null_map).unwrap());
+
+        let mut true_map = Map::new();
+        true_map.insert("trim_and_join".into(), Value::Bool(true));
+        assert!(parse_trim_and_join("chamfer", &true_map).unwrap());
+
+        let mut false_map = Map::new();
+        false_map.insert("trim_and_join".into(), Value::Bool(false));
+        assert!(!parse_trim_and_join("chamfer", &false_map).unwrap());
+
+        let mut bad_str = Map::new();
+        bad_str.insert("trim_and_join".into(), json!("no"));
+        let err = parse_trim_and_join("fillet", &bad_str).unwrap_err();
+        assert!(err.detail.contains("\"fillet\""), "{}", err.detail);
+        assert!(err.detail.contains("'trim_and_join'"), "{}", err.detail);
+
+        let mut bad_int = Map::new();
+        bad_int.insert("trim_and_join".into(), json!(0));
+        let err = parse_trim_and_join("chamfer", &bad_int).unwrap_err();
+        assert!(err.detail.contains("\"chamfer\""), "{}", err.detail);
+        assert!(err.detail.contains("'trim_and_join'"), "{}", err.detail);
     }
 }
