@@ -280,7 +280,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and reviewed PR #295 (Shell EditThickness, OffsetSrf ThroughPoint),
 // and reviewed PR #296 (Move Normal and Rotate3D SurfaceNormal).
 const REVIEWED_DISPATCH_SHA: &str =
-    "b7164c37fa66e4e11d52a396d35a6ab83f7bc12a6887759f6cfc13c1f0e8d257";
+    "921808f69181cf733e987f715ec7101f78a56dc87103bb82b1856e3f5832c757";
 const REVIEWED_ADDITIONS: [&str; 30] = [
     r#"run "native document mirror save shadow (stage S2)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" PYTHONNOUSERSITE=1 PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
