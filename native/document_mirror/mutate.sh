@@ -185,11 +185,11 @@ rust_mutant plan-ignores-changed test_publication_edit_sequence \
 
 # ---------------------------------------------------- stage 3: native write/read parity
 cpp_mutant writer-drops-user-strings parity:test_native_write_then_rhino3dm_read \
-    'if (!m.model->Write(target.c_str(), 8, &log))' \
+    'ok = m.model->Write(file, 8, &log);' \
     '{ ONX_ModelComponentIterator it(*m.model, ON_ModelComponent::Type::ModelGeometry);
           for (auto ref = it.FirstComponentReference(); !ref.IsEmpty(); ref = it.NextComponentReference())
               if (auto* c = ON_ModelGeometryComponent::Cast(ref.ModelComponent())) if (auto* g = c->ExclusiveGeometry()) g->PurgeUserData(); }
-        if (!m.model->Write(target.c_str(), 8, &log))'
+                ok = m.model->Write(file, 8, &log);'
 cpp_mutant reader-skips-layers parity:test_rhino3dm_write_then_native_read \
     'if (!model->Read(source.c_str(), &log))' \
     'if (!model->Read(source.c_str(), ~static_cast<unsigned int>(ON_3dmArchiveTableType::layer_table), 0, &log))'
@@ -219,6 +219,9 @@ cpp_mutant build-skips-components parity:test_groups_are_carried_exactly \
     'for (const auto* live_component : components(live, table.type)) {' \
     'for (const auto* live_component : std::vector<const ON_ModelComponent*>()) {'
 # Index gaps (deleted table entries) are reproduced by an added-and-removed placeholder.
+# File references (material textures) are written for the save's path, not the scratch folder.
+cpp_mutant archive-path-ignored parity:test_file_references_are_written_for_the_save_path \
+    'const std::string written_for(archive_path ? archive_path : path);' 'const std::string written_for(path);'
 cpp_mutant index-gaps-not-reserved parity:test_index_gaps_are_carried_exactly \
     'while (mirror.ComponentIndexLimit(type) < limit) {' 'while (false) {'
 cpp_mutant index-gap-placeholder-kept parity:test_index_gaps_are_carried_exactly \

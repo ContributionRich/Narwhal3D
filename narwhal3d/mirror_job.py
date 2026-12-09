@@ -8,7 +8,7 @@ the record diff and the ledger are Rust (`narwhal-document-core shadow-record`).
 `native_document_mirror` runs this in a separate, time- and memory-bounded process
 (converter_process), so a crash or hang of the native writer can never reach the
 application or the user's save. Input: `<scratch>/rhino3dm.3dm`, a copy of the file the
-save wrote. Output: `<scratch>/native.3dm` and ONE report line on stdout. The stage in
+save wrote, and `<scratch>/archive-path`, the path it wrote. Output: `<scratch>/native.3dm` and ONE report line on stdout. The stage in
 progress is kept in `<scratch>/stage` so a process that dies still names where.
 
   shadow  write natively, read both files natively, compare record for record
@@ -85,7 +85,10 @@ def run(scratch: Path, mode: str) -> dict:
         stage("build")
         mirror = module.build(source)
         stage("write")
-        module.write(mirror, str(native))
+        # Written for the save's own path, not the scratch folder: file references are
+        # archived relative to the archive's folder (the save wrote them relative to its own).
+        archive_path = (scratch / "archive-path").read_text(encoding="utf-8")
+        module.write(mirror, str(native), archive_path)
         stage("compare")
         native_records = module.records(module.read(str(native)))
         saved_records = module.records(module.read(str(written)))

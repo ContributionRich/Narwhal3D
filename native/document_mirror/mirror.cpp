@@ -1736,13 +1736,19 @@ PyObject* stats(PyObject*, PyObject* capsule) {
 
 // Native .3dm writer (ONX_Model::Write, version 8). REFUSES by name when the mirror does
 // not carry a table its source document holds: never a lossy file.
+// `archive_path` (optional): the path the file is written FOR when it is written elsewhere
+// first (a scratch folder, a staged save). MEASURED (opennurbs_file_utilities.cpp
+// ON_FileReference::Write): every file reference -- a material's texture, an image -- is
+// written with a relative path computed from the archive's directory, so a file written in
+// a scratch folder holds paths relative to the scratch folder, not to the save.
 PyObject* write(PyObject*, PyObject* args) {
-    PyObject* capsule; const char* path;
-    if (!PyArg_ParseTuple(args, "Os", &capsule, &path)) return nullptr;
+    PyObject* capsule; const char* path; const char* archive_path = nullptr;
+    if (!PyArg_ParseTuple(args, "Os|z", &capsule, &path, &archive_path)) return nullptr;
     return guard([&]() -> PyObject* {
         auto& m = mirror_of(capsule);
         const py::object held = py::reinterpret_borrow<py::object>(capsule);   // the Mirror outlives the work
         const std::string target(path);
+        const std::string written_for(archive_path ? archive_path : path);
         without_gil([&] {
             // Exclusive: ONX_Model::Write changes the model (RDK user data, revision history).
             std::unique_lock<std::shared_mutex> lock(m.lock);
@@ -1754,8 +1760,17 @@ PyObject* write(PyObject*, PyObject* args) {
             }
             ON_wString log_text;
             ON_TextLog log(log_text);
-            if (!m.model->Write(target.c_str(), 8, &log))
-                throw std::runtime_error("native write failed: " + log_string(log_text));
+            FILE* fp = ON::OpenFile(target.c_str(), "wb");
+            if (!fp) throw std::runtime_error("native write failed: the file cannot be created");
+            bool ok = false;
+            {
+                ON_BinaryFile file(ON::archive_mode::write3dm, fp);
+                const ON_wString full_path(written_for.c_str());   // UTF-8
+                file.SetArchiveFullPath(static_cast<const wchar_t*>(full_path));
+                ok = m.model->Write(file, 8, &log);
+            }
+            ON::CloseFile(fp);
+            if (!ok) throw std::runtime_error("native write failed: " + log_string(log_text));
         });
         Py_RETURN_NONE;
     });
