@@ -19,7 +19,7 @@ namespace blender {
 
 static PyObject *painter_abi(PyObject * /*self*/, PyObject * /*args*/)
 {
-  return PyLong_FromLong(1);
+  return PyLong_FromLong(WM_NARWHAL_PAINTER_ABI);
 }
 
 static bool window_key(PyObject *value, uintptr_t *r_key)
@@ -62,6 +62,45 @@ static PyObject *painter_publish(PyObject * /*self*/, PyObject *args)
   Py_RETURN_NONE;
 }
 
+static PyObject *painter_publish_region(PyObject * /*self*/, PyObject *args)
+{
+  PyObject *py_window, *py_region, *py_data;
+  unsigned int slot;
+  if (!PyArg_ParseTuple(args, "OOIO:publish_region", &py_window, &py_region, &slot, &py_data)) {
+    return nullptr;
+  }
+  uintptr_t window, region;
+  if (!window_key(py_window, &window) || !window_key(py_region, &region)) {
+    return nullptr;
+  }
+  int status;
+  if (py_data == Py_None) {
+    status = WM_narwhal_painter_publish_region(window, region, slot, nullptr, 0);
+  }
+  else {
+    Py_buffer view;
+    if (PyObject_GetBuffer(py_data, &view, PyBUF_SIMPLE) != 0) {
+      return nullptr;
+    }
+    status = WM_narwhal_painter_publish_region(
+        window, region, slot, static_cast<const uint8_t *>(view.buf), size_t(view.len));
+    PyBuffer_Release(&view);
+  }
+  if (status != WM_NARWHAL_PAINTER_OK) {
+    return PyErr_Format(PyExc_ValueError, "native painter rejected the region list (status %d)", status);
+  }
+  Py_RETURN_NONE;
+}
+
+static PyObject *painter_image(PyObject * /*self*/, PyObject *value)
+{
+  uintptr_t key;
+  if (!window_key(value, &key)) {
+    return nullptr;
+  }
+  return PyLong_FromUnsignedLong(WM_narwhal_painter_image(key));
+}
+
 static PyObject *painter_window_size(PyObject * /*self*/, PyObject *value)
 {
   uintptr_t key;
@@ -79,13 +118,15 @@ static PyObject *painter_stats(PyObject * /*self*/, PyObject * /*args*/)
 {
   WMNarwhalPainterStats s;
   WM_narwhal_painter_stats(&s);
-  return Py_BuildValue("{sKsKsKsKsKsKsI}",
+  return Py_BuildValue("{sKsKsKsKsKsKsKsKsI}",
                        "published", (unsigned long long)s.published,
                        "rejected", (unsigned long long)s.rejected,
                        "cleared", (unsigned long long)s.cleared,
                        "painted", (unsigned long long)s.painted,
                        "stale", (unsigned long long)s.stale,
                        "records", (unsigned long long)s.records,
+                       "missing_images", (unsigned long long)s.missing_images,
+                       "region_painted", (unsigned long long)s.region_painted,
                        "last_status", s.last_status);
 }
 
@@ -136,9 +177,13 @@ static PyObject *painter_measure(PyObject * /*self*/, PyObject *args)
 }
 
 static PyMethodDef painter_methods[] = {
-    {"abi", painter_abi, METH_NOARGS, "Native painter ABI version (1)."},
+    {"abi", painter_abi, METH_NOARGS, "Native painter / Draw-list ABI version (2)."},
     {"publish", painter_publish, METH_VARARGS,
      "publish(window_pointer, layer, data_or_None): hand over a Rust-encoded draw list."},
+    {"publish_region", painter_publish_region, METH_VARARGS,
+     "publish_region(window_pointer, region_pointer, slot, data_or_None): a region-local list."},
+    {"image", painter_image, METH_O,
+     "image(image_datablock_pointer) -> image id for IMAGE records (0 = not a live image)."},
     {"window_size", painter_window_size, METH_O,
      "window_size(window_pointer) -> (width, height) native pixels, or None."},
     {"stats", painter_stats, METH_NOARGS, "Painter counters."},

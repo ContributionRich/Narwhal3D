@@ -1,4 +1,4 @@
-"""OURS: real-runtime pixel parity of the native painter (A4, #214/#217).
+"""OURS: real-runtime pixel parity of the native painter (A4, #214/#217, Draw-list ABI 2).
 
 Python is required only to drive Blender's GUI and capture its framebuffer; the code
 under test is the runtime's C++ painter and the Rust draw-list encoder.
@@ -6,11 +6,13 @@ Run SERIAL under the GUI lock, on a runtime built with apply_native_painter.rs:
   NARWHAL3D_SETTINGS_FILE=/tmp/<fresh>/preferences.json NARWHAL3D_DEFER_FIRST_PRESENT=1 \
   timeout 240s tools/blender-patched/blender --factory-startup --enable-event-simulate \
     --python-exit-code 1 --python spike/test_native_painter_gui.py --python launch/bootstrap.py
-For each window-chrome component that moved (sidebar tooltip, print dialog with its
-clipped page preview) and both themes, the whole window is captured with the host
-painter and then with the native painter; every pixel must be identical, the native
-pass must really paint (records/painted counters) and the host painter must not run
-for that component in the draw pass. A runtime whose painter is mutated must fail.
+For each window-chrome component that moved (sidebar tooltip, sidebar flyout with its
+icons, print dialog with its clipped page preview), each region that moved (command
+bar with its category icons, left band with its tool grid) and both themes, the whole
+window is captured with the host painter and then with the native painter; every pixel
+must be identical, the native pass must really paint (records/painted counters) and
+the host painter must issue no GPU draw for that component in native mode. A runtime
+whose painter is mutated must fail.
 """
 import json
 import os
@@ -85,8 +87,88 @@ def set_mode(native):
     if native:
         ui._publish_window_chrome(WIN)
     else:
-        for layer, _stage, _paint in ui._NATIVE_CHROME:
-            native_painter.publish(WIN, layer, None)
+        native_painter.clear_all()
+
+
+#: GPU draw calls (batches built + text runs drawn) per context region pointer.
+GPU_CALLS = {}
+UNROUTED = set()
+
+
+def install_gpu_counters():
+    """Count every host GPU draw issued while a given region is the drawing context:
+    a region painted natively must issue none (its handler only records)."""
+    import blf
+    import gpu_extras.batch as batch_module
+    originals = (batch_module.batch_for_shader, blf.draw)
+
+    def counted(original):
+        def wrapper(*args, **kwargs):
+            region = getattr(bpy.context, 'region', None)
+            key = region.as_pointer() if region is not None else None
+            GPU_CALLS[key] = GPU_CALLS.get(key, 0) + 1
+            if ui._RECORDER is not None:   # a paint call the recorder did not capture
+                import traceback as tb
+                UNROUTED.add(''.join(tb.format_stack(limit=4)[:-1]))
+            return original(*args, **kwargs)
+        return wrapper
+    batch_module.batch_for_shader = counted(originals[0])
+    blf.draw = counted(originals[1])
+
+
+def info_regions():
+    found = {}
+    for area in WIN.screen.areas:
+        if area.type != 'INFO':
+            continue
+        region = next(r for r in area.regions if r.type == 'WINDOW')
+        if not ui._info_area_is_band(area):
+            found['command_bar'] = region
+        elif ui._band_side(area) == 'left':
+            found['left_band'] = region
+    return found
+
+
+def compare_region(name, key):
+    """Pixel parity of one region painted natively vs by the host painter."""
+    region = info_regions()[key]
+    pointer = region.as_pointer()
+    set_mode(False)
+    yield from settle()
+    GPU_CALLS.clear()
+    yield from settle()
+    host = capture(name + '_host')
+    host_calls = GPU_CALLS.get(pointer, 0)
+    before = native_painter.service()[0].stats()
+    set_mode(True)
+    yield from settle()
+    GPU_CALLS.clear()
+    yield from settle()
+    native = capture(name + '_native')
+    native_calls = GPU_CALLS.get(pointer, 0)
+    after = native_painter.service()[0].stats()
+    set_mode(False)
+    yield from settle()
+    import numpy as np
+    diff = np.argwhere(np.any(host != native, axis=2))
+    box = lambda idx: ([int(idx[:, 1].min()), int(idx[:, 0].min()),
+                        int(idx[:, 1].max()), int(idx[:, 0].max())] if len(idx) else None)
+    row = RESULT['components'][name] = {
+        'size': list(host.shape[:2]), 'region_xywh': [region.x, region.y, region.width, region.height],
+        'differing_pixels': int(len(diff)), 'differing_box_xyxy': box(diff),
+        'host_gpu_calls': host_calls, 'native_mode_host_gpu_calls': native_calls,
+        'painted': after['region_painted'] - before['region_painted'],
+        'records': after['records'] - before['records'],
+        'stale': after['stale'] - before['stale'], 'published': after['published'] - before['published'],
+        'missing_images': after['missing_images'] - before['missing_images']}
+    check(host_calls > 10, name + ': host painter drew the region in host mode')
+    row['unrouted'] = sorted(UNROUTED)
+    check(native_calls == 0, name + ': no host GPU draw in the region in native mode')
+    check(row['published'] >= 1 and row['painted'] >= 1 and row['records'] > 0,
+          name + ': native painter published and painted region records')
+    check(row['missing_images'] == 0, name + ': every recorded icon image was live')
+    check(row['differing_pixels'] == 0, name + ': native region pixels IDENTICAL to the host painter',
+          fatal=False)
 
 
 def counted_draws(component):
@@ -137,7 +219,7 @@ def compare(name, component, prepare, dismiss):
         'native_mode_host_draw_calls': native_calls,
         'painted': after['painted'] - before['painted'], 'records': after['records'] - before['records'],
         'stale': after['stale'] - before['stale'], 'published': after['published'] - before['published'],
-        'preview': dict(PREVIEW),
+        'preview': dict(PREVIEW), 'missing_images': after['missing_images'] - before['missing_images'],
     }
     PREVIEW.clear()
     row = RESULT['components'][name]
@@ -147,6 +229,7 @@ def compare(name, component, prepare, dismiss):
     check(row['published'] >= 1 and row['painted'] >= 1 and row['records'] > 0,
           name + ': native painter published and painted records')
     check(row['stale'] == 0, name + ': no stale-size skips')
+    check(row['missing_images'] == 0, name + ': every recorded icon image was live')
     check(row['differing_pixels'] == 0, name + ': native pixels IDENTICAL to the host painter',
           fatal=False)
 
@@ -175,6 +258,83 @@ def open_overflowing_print():
 PREVIEW = {}
 
 
+def open_flyout():
+    """A linked tool's flyout, with a hovered cell (hover plate and its tooltip)."""
+    for index, button in enumerate(ui._sidebar_buttons):
+        if getattr(button, 'link', None) and ui.show_sidebar_flyout(button, index):
+            break
+    layout = ui.sidebar_flyout_layout()
+    check(layout is not None and len(layout['cells']) > 1, 'a linked sidebar flyout opens')
+    _, x0, y0, x1, y1 = layout['cells'][1]
+    ui.sidebar_flyout_hover_update(int((x0 + x1) / 2), int((y0 + y1) / 2))
+    ui._tag_redraw_viewports()
+
+
+def close_flyout():
+    ui.sidebar_flyout_close()
+
+
+def region_contract(module):
+    """Region publication refuses a list of the wrong size and an unknown region, and a
+    region list never outlives an explicit clear."""
+    region = info_regions()['command_bar']
+    good = native_painter.Recorder((region.width, region.height), 0)
+    good.rect(0, 0, 10, 10, (1, 0, 0, 1))
+    data = good.finish()
+    for label, args in (('wrong size', (region.width + 1, region.height)),):
+        wrong = native_painter.Recorder(args, 0)
+        wrong.rect(0, 0, 10, 10, (1, 0, 0, 1))
+        try:
+            module.publish_region(WIN.as_pointer(), region.as_pointer(), 7, wrong.finish())
+            check(False, 'region list of the ' + label + ' refused')
+        except ValueError:
+            pass
+    try:
+        module.publish_region(WIN.as_pointer(), region.as_pointer() + 8, 7, data)
+        check(False, 'unknown region refused')
+    except ValueError:
+        pass
+    try:
+        module.publish_region(WIN.as_pointer(), region.as_pointer(), 8, data)
+        check(False, 'region slot out of range refused')
+    except ValueError:
+        pass
+    module.publish_region(WIN.as_pointer(), region.as_pointer(), 7, None)
+    check(module.image(region.as_pointer()) == 0, 'a non-image pointer gets no image id')
+
+
+def region_confinement(module):
+    """A region list cannot paint outside its region: not by drawing past its edges and
+    not through a clip rectangle larger than the region. Neighbouring areas are
+    composited in screen order, so a spill is only visible on a neighbour composited
+    EARLIER; both docked regions spill, and every neighbour is probed."""
+    spill_colors = ((255, 0, 255), (0, 255, 255))
+    RESULT['region_confinement'] = {}
+    for key in ('command_bar', 'left_band'):
+        region = info_regions()[key]
+        w, h = region.width, region.height
+        spill = native_painter.Recorder((w, h), 0)
+        spill.rect(-60, -60, w + 60, h + 60, (1, 0, 1, 1))
+        spill.gpu.state.scissor_test_set(True)
+        spill.gpu.state.scissor_set(-60, -60, w + 120, h + 120)
+        spill.rect(-60, -60, w + 60, h + 60, (0, 1, 1, 1))
+        spill.gpu.state.scissor_test_set(False)
+        module.publish_region(WIN.as_pointer(), region.as_pointer(), 7, spill.finish())
+        yield from settle()
+        pixels = capture('region_confinement_' + key)
+        module.publish_region(WIN.as_pointer(), region.as_pointer(), 7, None)
+        height, width = pixels.shape[:2]
+        at = lambda x, y: tuple(int(v) for v in pixels[y, x, :3])   # rows start at the bottom
+        probes = [(region.x + w // 2, region.y + h + 15), (region.x + w // 2, region.y - 15),
+                  (region.x + w + 15, region.y + h // 2), (region.x + w + 15, region.y + h + 15)]
+        outside = [at(x, y) for x, y in probes if 0 <= x < width and 0 <= y < height]
+        inside = at(region.x + 20, region.y + 20)
+        RESULT['region_confinement'][key] = {'inside': inside, 'outside': outside}
+        check(inside == (0, 255, 255), key + ': region list paints inside its region')
+        check(all(p not in spill_colors for p in outside),
+              key + ': region list never paints outside its region, even through an oversized clip')
+
+
 def publication_contract(module):
     """The runtime's own memory-safety re-check refuses malformed lists (and clears the
     layer), and a list authored for another window size is never painted."""
@@ -191,7 +351,7 @@ def publication_contract(module):
         data = bytearray(good)
         data[at:at + 4] = struct.pack('<I', value)
         return bytes(data)
-    bad = {'truncated': good[:-4], 'magic': b'NWDX' + good[4:], 'version': patched(4, 2),
+    bad = {'truncated': good[:-4], 'magic': b'NWDX' + good[4:], 'version': patched(4, 1),
            'count': patched(8, 3), 'stage': patched(24, 2), 'reserved': patched(28, 1),
            'op': patched(32, 99), 'pop_empty': patched(32, 2),
            'text_offset': patched(text_record + 8, 1 << 16),
@@ -228,7 +388,8 @@ def production_triggers(module, pointer):
         for label, show, hide in (
                 ('tooltip', lambda: ui.sidebar_hover_redraw_update(*pointer),
                  lambda: ui.sidebar_hover_redraw_update(-1, -1)),
-                ('print dialog', ui.open_print_dialog, ui.close_print_dialog)):
+                ('print dialog', ui.open_print_dialog, ui.close_print_dialog),
+                ('flyout', open_flyout, close_flyout)):
             before = module.stats()
             show()
             shown = module.stats()
@@ -274,6 +435,11 @@ def run():
     # LINES inside the sheet AND its CLIP outside, so a painter dropping either is caught
     # (MEASURED: a fitted 20 mm circle produced no preview lines; 400 mm was all clipped).
     yield from publication_contract(module)
+    region_contract(module)
+    yield from region_confinement(module)
+    install_gpu_counters()
+    original_unavailable = ui._show_unavailable
+    ui.set_show_unavailable(True)   # disabled icons exercise the tone shader's grey path
     for line in ('Circle', '0,0,0', '120'):
         ui.app_state.feed_line(line)
     yield from settle()
@@ -295,6 +461,14 @@ def run():
                            lambda: ui.sidebar_hover_redraw_update(-1, -1))
         yield from compare(theme + '_print_dialog', 'draw_print_dialog', open_overflowing_print,
                            ui.close_print_dialog)
+        yield from compare(theme + '_flyout', 'draw_sidebar_flyout_overlay', open_flyout, close_flyout)
+        ui.app_state.feed_line('Circle')        # prompt with option buttons
+        ui.app_state.input_buffer = '3,4'
+        yield from compare_region(theme + '_command_bar', 'command_bar')
+        yield from compare_region(theme + '_left_band', 'left_band')
+        ui.app_state.cancel()
+        ui.app_state.input_buffer = ''
+        yield from settle()
         preview = RESULT['components'][theme + '_print_dialog']['preview']
         check(preview['inside_sheet'] > 0, theme + ': print preview has visible line points')
         check(preview['outside_sheet'] > 0, theme + ': preview overflows the sheet, so it is clipped')
@@ -305,6 +479,7 @@ def run():
     RESULT['frame_ms_print_dialog'] = {'host': frame_ms(False), 'native': frame_ms(True)}
     set_mode(False)
     ui.close_print_dialog()
+    ui.set_show_unavailable(original_unavailable)
     check(all(row['ok'] for row in RESULT['checks']), 'all native painter checks passed')
 
 

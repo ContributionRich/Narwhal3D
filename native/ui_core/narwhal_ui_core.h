@@ -280,7 +280,7 @@ uint32_t narwhal_ui_text_selection_rects(uint64_t handle,
     NarwhalTextSelectionRect *out_rects, size_t rect_capacity,
     size_t *out_count);
 
-/* Draw-list ABI 1 (#214): versioned native draw lists painted by the runtime's
+/* Draw-list ABI 2 (#214): versioned native draw lists painted by the runtime's
  * thin native painter without calling Python (docs/NATIVE_PAINTER.md). Rust encodes
  * and fully validates; any invalid call latches and finish then fails. finish with a
  * too-small or NULL buffer returns 5 with the needed length and keeps the builder.
@@ -300,6 +300,11 @@ uint32_t narwhal_ui_draw_list_lines(uint64_t handle, const float *xy, size_t ver
     double r, double g, double b, double a);
 uint32_t narwhal_ui_draw_list_text(uint64_t handle, double x, double y, double size,
     uint32_t font, double r, double g, double b, double a, const uint8_t *utf8, size_t len);
+/* ABI 2: a textured quad of a painter-registered image, and a blend-state change. */
+uint32_t narwhal_ui_draw_list_image(uint64_t handle, double x0, double y0, double x1, double y1,
+                                    double u0, double v0, double u1, double v1,
+                                    uint32_t image, uint32_t flags);
+uint32_t narwhal_ui_draw_list_blend(uint64_t handle, uint32_t mode);
 uint32_t narwhal_ui_draw_list_finish(uint64_t handle, uint8_t *out, size_t capacity,
     size_t *out_len);
 uint32_t narwhal_ui_draw_list_discard(uint64_t handle);

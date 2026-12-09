@@ -405,8 +405,8 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             let exports = assignment(&t, "UI_CORE_EXPORTS")?;
             let sources = assignment(&t, "UI_CORE_REQUIRED_SOURCE")?;
             check(
-                exports.as_array().is_some_and(|a| a.len() == 56),
-                "56 UI exports",
+                exports.as_array().is_some_and(|a| a.len() == 58),
+                "58 UI exports",
             );
             check(
                 sources.as_array().is_some_and(|a| a.len() == 59),

@@ -1,4 +1,4 @@
-//! Versioned native draw lists (Draw-list ABI 1, #214) and their C builder ABI.
+//! Versioned native draw lists (Draw-list ABI 2, #214) and their C builder ABI.
 //!
 //! GPL-3.0-or-later.
 //!
@@ -30,12 +30,18 @@
 //! * 6 TEXT       arena `offset`/`count` UTF-8 bytes, `font` = BLF font id,
 //!   `f[0..2]` = integral baseline x, y (rounded half-to-even like the host's
 //!   `round`), `f[2]` = size, `f[4..8]` = RGBA.
+//! * 7 IMAGE      (ABI 2) `count` = image id (nonzero, registered with the painter),
+//!   `font` = image flags (`IMAGE_*`), `f[0..4]` = x0, y0, x1, y1 of a textured quad,
+//!   `f[4..8]` = u0, v0, u1, v1. Drawn as a triangle fan (x0,y0) (x1,y0) (x1,y1) (x0,y1).
+//! * 8 BLEND      (ABI 2) `font` = 0 no blending, 1 alpha blending. Lists start with
+//!   alpha blending; text drawing leaves blending off, exactly like the host painter,
+//!   so a producer records every blend change the immediate painter made.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 
 pub const MAGIC: [u8; 4] = *b"NWDL";
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 pub const HEADER_BYTES: usize = 32;
 pub const RECORD_BYTES: usize = 48;
 pub const MAX_RECORDS: usize = 65_536;
@@ -53,6 +59,16 @@ pub const OP_RECT: u32 = 3;
 pub const OP_TRIS: u32 = 4;
 pub const OP_LINES: u32 = 5;
 pub const OP_TEXT: u32 = 6;
+pub const OP_IMAGE: u32 = 7;
+pub const OP_BLEND: u32 = 8;
+pub const MAX_IMAGE_ID: u32 = 65_535;
+/// IMAGE flags: the icon tone shader instead of the stock image shader ...
+pub const IMAGE_TONE: u32 = 1;
+/// ... with its dark-theme contrast ...
+pub const IMAGE_DARK: u32 = 2;
+/// ... and its unavailable (grey, translucent) treatment. Only valid with TONE.
+pub const IMAGE_UNAVAILABLE: u32 = 4;
+const IMAGE_FLAGS: u32 = IMAGE_TONE | IMAGE_DARK | IMAGE_UNAVAILABLE;
 
 /// Status codes shared by the builder ABI and `validate`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +109,12 @@ pub struct DrawList {
     arena: Vec<u8>,
     depth: usize,
     error: Option<DrawListError>,
+}
+
+fn image_args_ok(image: u32, flags: u32) -> bool {
+    (1..=MAX_IMAGE_ID).contains(&image)
+        && flags & !IMAGE_FLAGS == 0
+        && (flags & IMAGE_TONE != 0 || flags == 0)
 }
 
 fn finite(values: &[f64]) -> bool {
@@ -300,6 +322,45 @@ impl DrawList {
         self.push(record, utf8)
     }
 
+    /// A textured quad of a registered image (`image` nonzero) with uv rectangle `uv`.
+    pub fn image(
+        &mut self,
+        rect: [f64; 4],
+        uv: [f64; 4],
+        image: u32,
+        flags: u32,
+    ) -> Result<(), DrawListError> {
+        if !finite(&rect) || !finite(&uv) || !image_args_ok(image, flags) {
+            return self.fail(DrawListError::BadArg);
+        }
+        let f = [
+            rect[0], rect[1], rect[2], rect[3], uv[0], uv[1], uv[2], uv[3],
+        ]
+        .map(|v| v as f32);
+        self.push(
+            Record {
+                op: OP_IMAGE,
+                font: flags,
+                count: image,
+                f,
+                ..Record::default()
+            },
+            &[],
+        )
+    }
+
+    /// Record a blend-state change (`alpha` false = blending off).
+    pub fn blend(&mut self, alpha: bool) -> Result<(), DrawListError> {
+        self.push(
+            Record {
+                op: OP_BLEND,
+                font: u32::from(alpha),
+                ..Record::default()
+            },
+            &[],
+        )
+    }
+
     /// Exact encoded size of `finish`.
     pub fn encoded_len(&self) -> usize {
         HEADER_BYTES + self.records.len() * RECORD_BYTES + self.arena.len()
@@ -454,6 +515,19 @@ pub fn validate(bytes: &[u8]) -> Result<Summary, DrawListError> {
                     return Err(BadArg);
                 }
             }
+            OP_IMAGE => {
+                if offset != 0 {
+                    return Err(Malformed);
+                }
+                if !image_args_ok(count as u32, font) {
+                    return Err(BadArg);
+                }
+            }
+            OP_BLEND => {
+                if offset != 0 || count != 0 || font > 1 || f.iter().any(|v| *v != 0.0) {
+                    return Err(Malformed);
+                }
+            }
             _ => return Err(Malformed),
         }
     }
@@ -470,7 +544,7 @@ pub fn validate(bytes: &[u8]) -> Result<Summary, DrawListError> {
 }
 
 // ---------------------------------------------------------------------------
-// C builder ABI (Draw-list ABI 1). Status 0 = OK, otherwise `DrawListError`.
+// C builder ABI (Draw-list ABI 2). Status 0 = OK, otherwise `DrawListError`.
 // ---------------------------------------------------------------------------
 
 struct Registry {
@@ -654,6 +728,36 @@ pub unsafe extern "C" fn narwhal_ui_draw_list_text(
     })
 }
 
+/// A textured quad of a painter-registered image (ABI 2).
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn narwhal_ui_draw_list_image(
+    handle: u64,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    u0: f64,
+    v0: f64,
+    u1: f64,
+    v1: f64,
+    image: u32,
+    flags: u32,
+) -> u32 {
+    with_list(handle, |list| {
+        list.image([x0, y0, x1, y1], [u0, v0, u1, v1], image, flags)
+    })
+}
+
+/// Record a blend-state change: `mode` 0 = off, 1 = alpha (ABI 2).
+#[no_mangle]
+pub extern "C" fn narwhal_ui_draw_list_blend(handle: u64, mode: u32) -> u32 {
+    if mode > 1 {
+        return with_list(handle, |list| list.fail(DrawListError::BadArg));
+    }
+    with_list(handle, |list| list.blend(mode == 1))
+}
+
 /// Encode and consume a list. With a too-small `out` (or `out == NULL`) it
 /// returns 5, writes the required length to `out_len` and keeps the builder.
 /// Any other failure discards the builder: nothing partial is ever returned.
@@ -742,7 +846,7 @@ mod tests {
     fn round_trip_header_records_and_arena_are_exact() {
         let bytes = sample().finish().unwrap();
         assert_eq!(&bytes[0..4], b"NWDL");
-        assert_eq!(word(&bytes, 4), 1);
+        assert_eq!(word(&bytes, 4), 2);
         assert_eq!(word(&bytes, 8), 6);
         assert_eq!(
             (word(&bytes, 16), word(&bytes, 20), word(&bytes, 24)),
@@ -835,6 +939,100 @@ mod tests {
     }
 
     #[test]
+    fn images_and_blend_round_trip_and_reject_bad_arguments() {
+        let mut list = DrawList::new(64, 64, 0).unwrap();
+        list.blend(false).unwrap();
+        list.image(
+            [1.0, 2.0, 25.0, 26.0],
+            [0.0, 0.0, 1.0, 1.0],
+            7,
+            IMAGE_TONE | IMAGE_DARK,
+        )
+        .unwrap();
+        list.blend(true).unwrap();
+        let bytes = list.finish().unwrap();
+        assert_eq!(validate(&bytes).unwrap().records, 3);
+        let image = HEADER_BYTES + RECORD_BYTES;
+        assert_eq!(word(&bytes, image), OP_IMAGE);
+        assert_eq!(word(&bytes, image + 4), IMAGE_TONE | IMAGE_DARK);
+        assert_eq!(word(&bytes, image + 12), 7);
+        assert_eq!(float(&bytes, image + 16 + 8), 25.0);
+        assert_eq!(float(&bytes, image + 16 + 24), 1.0);
+        assert_eq!(word(&bytes, HEADER_BYTES), OP_BLEND);
+        assert_eq!(word(&bytes, HEADER_BYTES + 4), 0);
+        assert_eq!(word(&bytes, HEADER_BYTES + 2 * RECORD_BYTES + 4), 1);
+        let quad = [0.0, 0.0, 1.0, 1.0];
+        for (image, flags) in [
+            (0, 0),
+            (MAX_IMAGE_ID + 1, 0),
+            (1, IMAGE_DARK),
+            (1, IMAGE_UNAVAILABLE),
+            (1, 8),
+            (1, IMAGE_TONE | 8),
+        ] {
+            assert_eq!(
+                DrawList::new(8, 8, 0)
+                    .unwrap()
+                    .image(quad, quad, image, flags),
+                Err(DrawListError::BadArg),
+                "{image} {flags}"
+            );
+        }
+        assert_eq!(
+            DrawList::new(8, 8, 0)
+                .unwrap()
+                .image([0.0, f64::NAN, 1.0, 1.0], quad, 1, 0),
+            Err(DrawListError::BadArg)
+        );
+        // Encoded corruptions of the new ops are refused by the validator.
+        let corrupt = |at: usize, value: u32| {
+            let mut copy = bytes.clone();
+            copy[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            validate(&copy)
+        };
+        assert_eq!(corrupt(image + 12, 0), Err(DrawListError::BadArg));
+        assert_eq!(
+            corrupt(image + 4, IMAGE_UNAVAILABLE),
+            Err(DrawListError::BadArg)
+        );
+        assert_eq!(
+            corrupt(image + 4, IMAGE_TONE | 8),
+            Err(DrawListError::BadArg)
+        );
+        assert_eq!(corrupt(image + 8, 4), Err(DrawListError::Malformed));
+        assert_eq!(corrupt(HEADER_BYTES + 4, 2), Err(DrawListError::Malformed));
+        assert_eq!(corrupt(HEADER_BYTES + 12, 1), Err(DrawListError::Malformed));
+        assert_eq!(
+            corrupt(HEADER_BYTES + 16, 1.0f32.to_bits()),
+            Err(DrawListError::Malformed)
+        );
+        // The C builder ABI produces the identical buffer.
+        let mut handle = 0u64;
+        assert_eq!(
+            unsafe { narwhal_ui_draw_list_begin(64, 64, 0, &mut handle) },
+            0
+        );
+        assert_eq!(narwhal_ui_draw_list_blend(handle, 0), 0);
+        assert_eq!(
+            narwhal_ui_draw_list_image(handle, 1.0, 2.0, 25.0, 26.0, 0.0, 0.0, 1.0, 1.0, 7, 3),
+            0
+        );
+        assert_eq!(narwhal_ui_draw_list_blend(handle, 1), 0);
+        let mut out = vec![0u8; bytes.len()];
+        let mut len = 0usize;
+        assert_eq!(
+            unsafe { narwhal_ui_draw_list_finish(handle, out.as_mut_ptr(), out.len(), &mut len) },
+            0
+        );
+        assert_eq!(out, bytes);
+        let mut bad = 0u64;
+        assert_eq!(unsafe { narwhal_ui_draw_list_begin(8, 8, 0, &mut bad) }, 0);
+        assert_eq!(narwhal_ui_draw_list_blend(bad, 2), 1);
+        assert_eq!(narwhal_ui_draw_list_blend(bad, 1), 1, "the error latches");
+        assert_eq!(narwhal_ui_draw_list_discard(bad), 0);
+    }
+
+    #[test]
     fn empty_text_records_nothing() {
         let mut list = DrawList::new(10, 10, 0).unwrap();
         list.text(0.0, 0.0, 12.0, 0, INK, b"").unwrap();
@@ -855,7 +1053,8 @@ mod tests {
             patch(0, u32::from_le_bytes(*b"NWDX")),
             DrawListError::Malformed,
         ));
-        cases.push((patch(4, 2), DrawListError::Malformed));
+        cases.push((patch(4, 1), DrawListError::Malformed));
+        cases.push((patch(4, 3), DrawListError::Malformed));
         cases.push((patch(8, 7), DrawListError::Malformed));
         cases.push((patch(16, 0), DrawListError::Malformed));
         cases.push((patch(24, 2), DrawListError::Malformed));

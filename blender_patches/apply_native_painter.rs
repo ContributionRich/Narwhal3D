@@ -22,8 +22,12 @@ const PY_CMAKE: &str = "python/intern/CMakeLists.txt";
 const PY_INIT: &str = "python/intern/bpy_interface.cc";
 const STAGE0: &str = "  wmWindowViewport_ex(win, 0.0f);\n\n  wm_draw_callbacks(win);\n";
 const STAGE1: &str = "  wmWindowViewport(win);\n\n  /* Blend in floating regions (menus). */\n";
+const BLIT: &str = "      if (region.overlap == false) {\n        /* Blit from off-screen buffer. */\n        wm_draw_region_blit(&region, view);\n      }\n";
+const BLIT_CONTEXT: &str = "  /* Blit non-overlapping area regions. */\n  ED_screen_areas_iter (win, screen, area) {\n    for (ARegion &region : area->regionbase) {\n      if (!region.runtime->visible) {\n        continue;\n      }\n\n";
 const FREE: &str = "  BKE_screen_area_map_free(&win->global_areas);\n";
 const FREE_DECL: &str = "void wm_window_free(bContext *C, wmWindowManager *wm, wmWindow *win)\n";
+static BLIT_ANCHOR: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| format!("{BLIT_CONTEXT}{BLIT}"));
 fn edits() -> Vec<(&'static str, &'static str, String)> {
     vec![
         (DRAW, "#include \"WM_api.hh\"\n", "#include \"WM_api.hh\"\n#include \"WM_narwhal_painter.hh\"\n".into()),
@@ -36,6 +40,11 @@ fn edits() -> Vec<(&'static str, &'static str, String)> {
             DRAW,
             STAGE1,
             "  wmWindowViewport(win);\n  /* NARWHAL_NATIVE_PAINTER_V1: stage-1 draw lists, after host overlays. */\n  WM_narwhal_painter_draw(win, 1);\n\n  /* Blend in floating regions (menus). */\n".into(),
+        ),
+        (
+            DRAW,
+            BLIT_ANCHOR.as_str(),
+            format!("{BLIT_CONTEXT}      if (region.overlap == false) {{\n        /* Blit from off-screen buffer. */\n        wm_draw_region_blit(&region, view);\n        /* NARWHAL_NATIVE_PAINTER_V1: region draw lists over this region, no Python. */\n        WM_narwhal_painter_draw_region(win, &region);\n      }}\n"),
         ),
         (
             WINDOW,
@@ -104,7 +113,11 @@ fn plan(root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
         *text = text.replacen(old, &new, 1);
     }
     let draw = &files.iter().find(|(p, _)| p.ends_with(DRAW)).unwrap().1;
-    for stage in ["WM_narwhal_painter_draw(win, 0);", "WM_narwhal_painter_draw(win, 1);"] {
+    for stage in [
+        "WM_narwhal_painter_draw(win, 0);",
+        "WM_narwhal_painter_draw(win, 1);",
+        "WM_narwhal_painter_draw_region(win, &region);",
+    ] {
         if draw.matches(stage).count() != 1 {
             return Err(format!("changed or duplicate painter call: {DRAW}: {stage}"));
         }
@@ -154,8 +167,8 @@ mod tests {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     // Miniature stock texts holding every anchor, plus the neighbouring text other
     // runtime patches rely on (window overlay, host core, preclose).
-    const STOCK_DRAW: &str = "#include \"WM_api.hh\"\n\nvoid wm_draw_window_onscreen()\n{\n  /* Needs zero offset here or it looks blurry. #128112. */\n  wmWindowViewport_ex(win, 0.0f);\n\n  wm_draw_callbacks(win);\n  wmWindowViewport(win);\n\n  /* Blend in floating regions (menus). */\n}\n";
-    const OVERLAY_DRAW: &str = "#ifdef WITH_PYTHON\n#  include \"BPY_window_draw.hh\"\n#endif\n\n#include \"WM_api.hh\"\n\nvoid wm_draw_window_onscreen()\n{\n  /* Needs zero offset here or it looks blurry. #128112. */\n  wmWindowViewport_ex(win, 0.0f);\n\n  wm_draw_callbacks(win);\n#ifdef WITH_PYTHON\n  BPY_callback_window_draw(C, win);\n#endif\n  wmWindowViewport(win);\n\n  /* Blend in floating regions (menus). */\n}\n";
+    const STOCK_DRAW: &str = "#include \"WM_api.hh\"\n\nvoid wm_draw_window_onscreen()\n{\n  /* Blit non-overlapping area regions. */\n  ED_screen_areas_iter (win, screen, area) {\n    for (ARegion &region : area->regionbase) {\n      if (!region.runtime->visible) {\n        continue;\n      }\n\n      if (region.overlap == false) {\n        /* Blit from off-screen buffer. */\n        wm_draw_region_blit(&region, view);\n      }\n    }\n  }\n\n  /* Needs zero offset here or it looks blurry. #128112. */\n  wmWindowViewport_ex(win, 0.0f);\n\n  wm_draw_callbacks(win);\n  wmWindowViewport(win);\n\n  /* Blend in floating regions (menus). */\n}\n";
+    const OVERLAY_DRAW: &str = "#ifdef WITH_PYTHON\n#  include \"BPY_window_draw.hh\"\n#endif\n\n#include \"WM_api.hh\"\n\nvoid wm_draw_window_onscreen()\n{\n  /* Blit non-overlapping area regions. */\n  ED_screen_areas_iter (win, screen, area) {\n    for (ARegion &region : area->regionbase) {\n      if (!region.runtime->visible) {\n        continue;\n      }\n\n      if (region.overlap == false) {\n        /* Blit from off-screen buffer. */\n        wm_draw_region_blit(&region, view);\n      }\n    }\n  }\n\n  /* Needs zero offset here or it looks blurry. #128112. */\n  wmWindowViewport_ex(win, 0.0f);\n\n  wm_draw_callbacks(win);\n#ifdef WITH_PYTHON\n  BPY_callback_window_draw(C, win);\n#endif\n  wmWindowViewport(win);\n\n  /* Blend in floating regions (menus). */\n}\n";
     const WINDOW_TEXT: &str = "#include \"WM_narwhal_host_core.hh\"\n#include \"WM_api.hh\"\n#include \"WM_narwhal_close.hh\"\nvoid wm_window_free(bContext *C, wmWindowManager *wm, wmWindow *win)\n{\n  NarwhalHostCoreLifetimeGuard host_core_lifetime;\n  BKE_screen_area_map_free(&win->global_areas);\n}\n";
     const WM_CMAKE_TEXT: &str = "set(SRC\n  intern/wm_draw.cc\n  intern/wm_event_system.cc\n  intern/wm_narwhal_host_core.cc\n)\n";
     const PY_CMAKE_TEXT: &str = "set(SRC\n  bpy_interface.cc\n  bpy_interface_atexit.cc\n)\n";

@@ -246,6 +246,9 @@ def _draw_tri(shader, points, color):
         return
     if not points or len(points) != 3:
         return
+    if _RECORDER is not None:
+        _record_tris(points, color)
+        return
     batch = batch_for_shader(shader, "TRIS", {"pos": list(points)})
     shader.uniform_float("color", color)
     batch.draw(shader)
@@ -273,8 +276,17 @@ def _draw_rect(shader, x0, y0, x1, y1, color):
     batch.draw(shader)
 
 
+def _record_tris(points, color):
+    """Hand triangle vertices, in drawing order, to the active native recorder."""
+    from array import array
+    _RECORDER.tris(array('f', [c for p in points for c in p]), color)
+
+
 def _alpha_blend():
     """Re-enable alpha blending; `blf.draw` turns it off, which draws icons on black."""
+    if _RECORDER is not None:
+        _RECORDER.blend_set("ALPHA")
+        return
     try:
         import gpu
         gpu.state.blend_set("ALPHA")
@@ -304,9 +316,19 @@ def _round_rect_tris(x0, y0, x1, y1, radius, segments=6):
 
 def _draw_round_rect(shader, x0, y0, x1, y1, radius, color, border=None, border_width=1.0):
     """Fill a rounded rectangle; with `border`, a hairline frame of that colour."""
-    try:
-        from gpu_extras.batch import batch_for_shader
-    except Exception:  # noqa: BLE001
+    if _RECORDER is not None:
+        batch_for_shader = None
+    else:
+        try:
+            from gpu_extras.batch import batch_for_shader
+        except Exception:  # noqa: BLE001
+            return
+    if _RECORDER is not None:
+        if border is not None:
+            _record_tris(_round_rect_tris(x0, y0, x1, y1, radius), border)
+            x0, y0, x1, y1 = x0 + border_width, y0 + border_width, x1 - border_width, y1 - border_width
+            radius = max(0.0, radius - border_width)
+        _record_tris(_round_rect_tris(x0, y0, x1, y1, radius), color)
         return
     if border is not None:
         batch = batch_for_shader(shader, "TRIS", {"pos": _round_rect_tris(
@@ -326,13 +348,16 @@ def _draw_rects(shader, rects, color):
     themselves cannot show)."""
     if not rects:
         return
+    pos = []
+    for x0, y0, x1, y1 in rects:
+        pos += [(x0, y0), (x1, y0), (x0, y1), (x1, y0), (x1, y1), (x0, y1)]
+    if _RECORDER is not None:
+        _record_tris(pos, color)
+        return
     try:
         from gpu_extras.batch import batch_for_shader
     except Exception:  # noqa: BLE001
         return
-    pos = []
-    for x0, y0, x1, y1 in rects:
-        pos += [(x0, y0), (x1, y0), (x0, y1), (x1, y0), (x1, y1), (x0, y1)]
     batch = batch_for_shader(shader, "TRIS", {"pos": pos})
     shader.uniform_float("color", color)
     batch.draw(shader)
@@ -2151,9 +2176,11 @@ def draw_command_bar(context=None):
 
     if context is None:
         context = bpy.context
+    if _record_region(_REGION_SLOTS['command_bar'], lambda: draw_command_bar(context)):
+        return
 
     try:
-        import gpu
+        gpu = _paint_gpu()
         from gpu_extras.batch import batch_for_shader
     except Exception:  # noqa: BLE001
         return
@@ -5268,6 +5295,9 @@ def _draw_glyph(shader, tris, color):
     """One `glyphs` triangle list in one colour."""
     if not tris:
         return
+    if _RECORDER is not None:
+        _record_tris(tris, color)
+        return
     try:
         from gpu_extras.batch import batch_for_shader
     except Exception:  # noqa: BLE001
@@ -5541,15 +5571,10 @@ def _draw_right_tab_icons(box):
             continue
         x0, y0, x1, y1 = rightpanel.icon_box(tab_box)
         try:
-            img_shader.bind()
-            img_shader.uniform_sampler("image", tex)
-            batch_for_shader(
-                img_shader, "TRI_FAN",
-                {"pos": ((x0, y0), (x1, y0), (x1, y1), (x0, y1)),
-                 "texCoord": ((0, 0), (1, 0), (1, 1), (0, 1))},
-            ).draw(img_shader)
+            _draw_icon(img_shader, tab.icon, x0, y0, x1, y1)
         except Exception:  # noqa: BLE001
-            pass
+            if _RECORDER is not None:
+                raise
 
 
 # ---------------------------------------------------------------------------
@@ -8032,10 +8057,43 @@ def _disabled_icon_shader(unavailable=True):
           color=vec4(c.rgb,c.a*(unavailable?0.35:1.0));
         }''')
         _disabled_icon_shader_cache = gpu.shader.create_from_info(info)
+    global _disabled_icon_unavailable
     _disabled_icon_shader_cache.bind()
     _disabled_icon_shader_cache.uniform_bool('darkTheme', design.THEME == 'dark')
     _disabled_icon_shader_cache.uniform_bool('unavailable', unavailable)
+    _disabled_icon_unavailable = bool(unavailable)
     return _disabled_icon_shader_cache
+
+
+#: The tone shader's last uniforms, so a recorded icon quad carries the state it draws with.
+_disabled_icon_unavailable = False
+
+
+def _draw_icon(icon_shader, icon, x0, y0, x1, y1):
+    """Draw one UI icon texture as the host TRI_FAN quad with `icon_shader` as bound.
+
+    While a native recorder is active the quad is recorded instead (Draw-list ABI 2
+    IMAGE): the stock image shader, or the tone shader with its current uniforms."""
+    tex = _sidebar_texture(icon)
+    if tex is None or icon_shader is None:
+        return
+    if _RECORDER is not None:
+        from . import native_painter as np_
+        flags = 0
+        if icon_shader is _disabled_icon_shader_cache:
+            flags = np_.IMAGE_TONE
+            flags |= np_.IMAGE_DARK if design.THEME == 'dark' else 0
+            flags |= np_.IMAGE_UNAVAILABLE if _disabled_icon_unavailable else 0
+        _RECORDER.image(_sidebar_images[icon], x0, y0, x1, y1, flags)
+        return
+    from gpu_extras.batch import batch_for_shader
+    icon_shader.bind()
+    icon_shader.uniform_sampler("image", tex)
+    batch_for_shader(
+        icon_shader, "TRI_FAN",
+        {"pos": ((x0, y0), (x1, y0), (x1, y1), (x0, y1)),
+         "texCoord": ((0, 0), (1, 0), (1, 1), (0, 1))},
+    ).draw(icon_shader)
 
 
 def _sidebar_texture(icon):
@@ -8170,7 +8228,7 @@ def _draw_left_sidebar(shader, region):
     except Exception:  # noqa: BLE001
         return header_h + tbar.sidebar_height(len(buttons), columns=columns, cell=cell)
 
-    import gpu
+    gpu = _paint_gpu()
     clip_before = gpu.state.scissor_get()
     # Blender exposes the rectangle but no scissor enable-state getter.
     clip_on = True
@@ -8192,15 +8250,10 @@ def _draw_left_sidebar(shader, region):
             try:
                 icon_shader = _image_shader() if btn.enabled else _disabled_icon_shader()
                 _alpha_blend()
-                icon_shader.bind()
-                icon_shader.uniform_sampler("image", tex)
-                batch_for_shader(
-                    icon_shader, "TRI_FAN",
-                    {"pos": ((ix0, iy0), (ix1, iy0), (ix1, iy1), (ix0, iy1)),
-                     "texCoord": ((0, 0), (1, 0), (1, 1), (0, 1))},
-                ).draw(icon_shader)
+                _draw_icon(icon_shader, btn.icon, ix0, iy0, ix1, iy1)
             except Exception:  # noqa: BLE001
-                pass
+                if _RECORDER is not None:
+                    raise
         # The cascade marker. Verified (the reference CAD application documentation): this triangle means a
         # LINKED TOOLBAR, not merely a second right-click command. Its selectable box
         # is now visibly distinct on hover and press, using the SAME pure geometry as
@@ -8378,25 +8431,61 @@ def _native_chrome():
 
 
 def _draw_window_chrome():
-    native = _native_chrome()
-    if not native:
-        draw_sidebar_tooltip_overlay(window_level=True)
+    if _native_chrome():
+        return
+    draw_sidebar_tooltip_overlay(window_level=True)
     draw_sidebar_flyout_overlay(window_level=True)
-    if not native:
-        draw_print_dialog()
+    draw_print_dialog()
 
 
 # (layer, stage, painter): stage 0 paints before the host overlay callbacks and stage 1
-# after them, which keeps the tooltip / flyout / print-dialog stacking order unchanged.
+# after them. Window layers of one stage paint in layer order, which keeps the tooltip,
+# flyout and print-dialog stacking order of `_draw_window_chrome` unchanged.
 _NATIVE_CHROME = ((0, 0, lambda: draw_sidebar_tooltip_overlay(window_level=True)),
-                  (1, 1, lambda: draw_print_dialog()))
+                  (1, 1, lambda: draw_print_dialog()),
+                  (2, 0, lambda: draw_sidebar_flyout_overlay(window_level=True)))
+
+#: Region producers of the native painter: one slot per region draw handler.
+_REGION_SLOTS = {'command_bar': 0, 'left_band': 1}
+
+
+def _record_region(slot, painter):
+    """In native mode, run a region's POST_PIXEL `painter` as a RECORDING and publish it.
+
+    The handler's own layout still runs (it lives here, blocker B) but issues no GPU
+    call: its paint calls become a Rust draw list that the runtime paints, clipped to
+    the region, right after composing that region. An empty recording clears the
+    region's list. Returns False (host painting) when native painting is off, or when
+    the recording fails, which is reported by name rather than leaving the region blank.
+    """
+    global _RECORDER
+    if _RECORDER is not None or _chrome_publishing or not _native_chrome():
+        return False
+    from . import native_painter
+    context = bpy.context
+    region, window = getattr(context, 'region', None), getattr(context, 'window', None)
+    if region is None or window is None or region.width < 1 or region.height < 1:
+        return False
+    recorder = native_painter.Recorder((region.width, region.height), 0)
+    _RECORDER = recorder
+    try:
+        painter()
+        data = recorder.finish()
+    except Exception as error:  # noqa: BLE001
+        recorder.discard()
+        print(f"[narwhal3d] native region slot {slot} not recorded, host painter used: {error!r}")
+        data = False
+    finally:
+        _RECORDER = None
+    native_painter.publish_region(window, region, slot, data or None)
+    return data is not False
 
 
 def _publish_window_chrome(window=None):
-    """Record the sidebar tooltip and the print dialog as Rust draw lists and publish
+    """Record the sidebar tooltip, flyout and print dialog as Rust draw lists and publish
     them to the native painter, outside the draw pass. Called wherever the chrome asks
-    for a repaint; the painter itself never calls back into Python. The flyout still
-    paints through the host overlay: it needs icon textures (not in Draw-list ABI 1)."""
+    for a repaint; the painter itself never calls back into Python. The flyout's icons
+    are Draw-list ABI 2 IMAGE records of the same Image datablocks."""
     global _RECORDER, _chrome_publishing
     if _chrome_publishing or not _native_chrome():
         return
@@ -8765,7 +8854,7 @@ def draw_sidebar_flyout_overlay(window_level=False):
             or panel[3] <= region_box[1] or panel[1] >= region_box[3]):
         return
     try:
-        import gpu
+        gpu = _paint_gpu()
         from gpu_extras.batch import batch_for_shader
     except Exception:  # noqa: BLE001
         return
@@ -8805,13 +8894,7 @@ def draw_sidebar_flyout_overlay(window_level=False):
                 ix0, iy0 = round((x0 + x1 - icon_px) / 2), round((y0 + y1 - icon_px) / 2)
                 ix1, iy1 = ix0 + icon_px, iy0 + icon_px
                 image_shader = _image_shader() if button.enabled else _disabled_icon_shader()
-                image_shader.bind()
-                image_shader.uniform_sampler("image", tex)
-                batch_for_shader(
-                    image_shader, "TRI_FAN",
-                    {"pos": ((ix0, iy0), (ix1, iy0), (ix1, iy1), (ix0, iy1)),
-                     "texCoord": ((0, 0), (1, 0), (1, 1), (0, 1))},
-                ).draw(image_shader)
+                _draw_icon(image_shader, button.icon, ix0, iy0, ix1, iy1)
             if button.link:
                 shader.bind()
                 _draw_tri(shader, ((x1 - 3, y0 + 3), (x1 - 3, y0 + 8),
@@ -8832,6 +8915,8 @@ def draw_left_band():
     It paints the Sidebar on top and the Osnap panel below. Unsupported furniture is
     omitted rather than drawn as a placeholder that implies behavior does not exist.
     """
+    if _record_region(_REGION_SLOTS['left_band'], draw_left_band):
+        return
     context = bpy.context
     area = getattr(context, "area", None)
     region = getattr(context, "region", None)
@@ -8845,7 +8930,7 @@ def draw_left_band():
     if region.width < 4 or region.height < 4:
         return
     try:
-        import gpu
+        gpu = _paint_gpu()
     except Exception:  # noqa: BLE001
         return
     shader = _uniform_color_shader()
@@ -8928,7 +9013,7 @@ def draw_osnap_panel():
     _osnap_panel_boxes = boxes
 
     try:
-        import gpu
+        gpu = _paint_gpu()
     except Exception:  # noqa: BLE001
         return
     shader = _uniform_color_shader()
@@ -12215,13 +12300,10 @@ def _draw_toolbar_tab_row(shader, w, h, font_size):
             ix0, ix1 = cx - icon_px / 2.0, cx + icon_px / 2.0
             iy0, iy1 = icon_top - icon_px, icon_top
             try:
-                img_shader.bind()
-                img_shader.uniform_sampler("image", tex)
-                batch_for_shader(img_shader, "TRI_FAN", {
-                    "pos": ((ix0, iy0), (ix1, iy0), (ix1, iy1), (ix0, iy1)),
-                    "texCoord": ((0, 0), (1, 0), (1, 1), (0, 1))}).draw(img_shader)
+                _draw_icon(img_shader, tbar.category_icon(name), ix0, iy0, ix1, iy1)
             except Exception:  # noqa: BLE001
-                pass
+                if _RECORDER is not None:
+                    raise
         text_w = _text_width(name, label_size)
         _draw_text(cx - text_w / 2.0, y0 + _fpx(8), name, label_size,
                    TAB_ROW_ACTIVE_TEXT if name == active else TAB_ROW_TEXT)
