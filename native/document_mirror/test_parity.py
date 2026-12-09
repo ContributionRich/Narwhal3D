@@ -834,11 +834,59 @@ class Parity(unittest.TestCase):
         self.assertEqual(differing(self.path("sdk-written.3dm")), expected)
         self.assertEqual(M.records(M.read(self.path("native.3dm")))[:12], M.records(M.read(self.path("sdk-written.3dm")))[:12])
 
-    def test_layer_gaps_are_refused(self):
+    def test_render_lights_are_carried_exactly(self):
+        """A light is a model-geometry row of the RenderLight table (ONX_Model gives an
+        ON_Light its own component type). The mirror carries it as an object row: same
+        identity, attributes and exact archive, and the native write equals rhino3dm's own
+        encoding record for record."""
         live, _ids = rich_document()
-        live.Layers.Delete(str(live.Layers[0].Id))
-        with self.assertRaisesRegex(RuntimeError, "layer index gaps are not mirrored yet"):
-            M.build(live)
+        light = r3.Light()
+        light.Location, light.Diffuse = r3.Point3d(1, 2, 7), (10, 20, 30, 255)
+        light.Name = "Key"
+        attributes = r3.ObjectAttributes()
+        attributes.Name = "Key light"
+        attributes.SetUserString("LightNote", "kept")
+        light_id = live.Objects.Add(light, attributes)
+        self.carried(live)
+        # rhino3dm's object table lists model geometry only (MEASURED: FindId misses a light),
+        # so the carried light is read from the native record stream.
+        records = M.records(M.read(self.path("carried.3dm")))
+        self.assertIn(str(light_id).encode(), records)
+        self.assertIn("LightNote".encode(), records)
+
+    def test_index_gaps_are_carried_exactly(self):
+        """Deleting a table entry leaves an index gap (the manifest slot stays, MEASURED in
+        ON_ComponentManifestTableIndex::RemoveItem). The mirror reproduces each gap, so every
+        carried entry and reference keeps its live index, and the native write equals
+        rhino3dm's own record for record. Gaps in groups, layers, materials and dimension styles."""
+        live, _ids = rich_document()
+        for name in "abc":
+            group = r3.Group()
+            group.Name = name
+            live.Groups.Add(group)
+        for name in ("M0", "M1"):
+            material = r3.Material()
+            material.Name = name
+            live.Materials.Add(material)
+        style = r3.DimensionStyle()
+        style.Name = "Kept"
+        live.DimStyles.Add(style)
+        attributes = r3.ObjectAttributes()
+        attributes.AddToGroup(2)
+        live.Objects.AddPoint(4, 5, 6, attributes)
+        self.assertTrue(live.Groups.Delete(0))
+        self.assertTrue(live.Groups.Delete(1))
+        self.assertTrue(live.Layers.Delete(str(live.Layers[0].Id)))
+        self.assertTrue(live.Materials.Delete(str(live.Materials[0].Id)))
+        # MEASURED (rhino3dm 8.35): releasing a File3dm.Linetypes entry wrapper segfaults, so
+        # no line pattern is deleted here; every indexed table shares reserve_index_gaps.
+        self.assertTrue(live.DimStyles.Delete(str(live.DimStyles[0].Id)))
+        back = self.carried(live)
+        self.assertEqual([g.Name for g in back.Groups], ["c"])
+        self.assertIn([0], [list(o.Attributes.GetGroupList() or []) for o in back.Objects])
+        self.assertEqual([m.Name for m in back.Materials], ["M1"])
+        self.assertEqual([d.Name for d in back.DimStyles], ["Kept"])
+        self.assertEqual(len(back.Layers), len(live.Layers))
 
     def test_stock_host_is_refused_by_name(self):
         """A stock rhino3dm (no patched snapshot entry point) is refused BY NAME, and the
