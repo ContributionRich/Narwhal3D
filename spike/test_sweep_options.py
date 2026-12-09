@@ -525,10 +525,7 @@ class SweepGeometryOptionsTests(unittest.TestCase):
             arc = r3.NurbsCurve.CreateFromArc(
                 r3.Arc(r3.Point3d(10, 0, 0), r3.Vector3d(0, 1, 0), r3.Point3d(0, 10, 0))
             )
-            circ = r3.Circle(
-                r3.Plane(r3.Point3d(10, 0, 0), r3.Vector3d(1, 0, 0), r3.Vector3d(0, 0, 1)),
-                1.0,
-            ).ToNurbsCurve()
+            circ = sweep._perp_circle(arc, 1.0)
             s1_arc = sweep.sweep1(arc, circ, refit_tolerance=tol)
             self.assertIsNotNone(s1_arc)
             self.assertTrue(s1_arc.IsValid)
