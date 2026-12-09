@@ -6,9 +6,24 @@ public document layer-record shape used here is also MEASURED from
 ``NarwhalModel.layer_records``: every record has ``Id``, ``Name``, ``Color``,
 ``Visible``, ``Locked``, ``PlotColor`` and ``PlotWeight``.
 
-This module deliberately stores records; it does not open or import a .3dm.
-A caller owns applying a returned state to its document.  .3dm import is
-explicitly deferred.
+This module deliberately stores records and merges saved state collections; it
+does not read `.3dm` files directly (the command/model layer owns `File3dm` I/O).
+
+Collision policy for `.3dm` import is OURS (the help is silent): incoming state
+names are matched case-insensitively after trimming whitespace via Rust
+``native_units_layer_states``; existing states are preserved without overwriting
+on name clash, non-colliding incoming states are merged in source order, and
+skipped clashes are reported explicitly by name. Import is atomic all-or-nothing:
+every state name, record, and target layer mapping is validated on a staged copy
+before mutating the manager.
+
+Layer-ID remapping on import is OURS (the help is silent): imported layer records
+are matched to the current document's layers in Rust by canonical full path
+(``Parent::Child``, case-insensitive, segment-trimmed) first, falling back to
+unique leaf layer name only when no full-path match exists. Ambiguous matches
+(multiple target layers sharing the same full path or leaf name, or multiple
+source records mapping to one target layer) are refused explicitly by name with
+no partial import.
 
 Restore policy for layers added or removed after a save is OURS (the help is
 silent): records are matched by ``Id``; existing live layers receive the
@@ -24,6 +39,26 @@ import copy
 LAYER_FIELDS = (
     "Id", "Name", "Color", "Visible", "Locked", "PlotColor", "PlotWeight",
 )
+
+
+def _native_units_layer_states():
+    if __package__:
+        from . import native_units_layer_states
+        return native_units_layer_states
+    import importlib.util
+    from pathlib import Path
+    import sys
+
+    name = "narwhal3d.native_units_layer_states"
+    module = sys.modules.get(name)
+    if module is None:
+        spec = importlib.util.spec_from_file_location(
+            name, Path(__file__).with_name("native_units_layer_states.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return module
 
 
 class LayerStateManager:
@@ -136,6 +171,68 @@ class LayerStateManager:
             raise ValueError("states contains a name absent from order")
         return result
 
+    def merge_from(self, incoming, *, target_layers=None, source_layers=None):
+        """Atomically merge non-colliding states from `incoming` using Rust policy.
+
+        OURS:
+        - All-or-nothing: every state name, record, and layer-ID mapping is
+          validated on a staged copy before mutating ``self``; if any state is
+          refused, zero states are added.
+        - Name collisions (whitespace-trimmed, case-insensitive) keep the
+          existing state untouched without overwriting; non-colliding states are
+          appended in incoming order.
+        - When ``target_layers`` is supplied, imported layer records are remapped
+          to the target document's layer ``Id`` values by canonical full path
+          first and unique leaf name second (via Rust), refusing ambiguous
+          matches by name.
+        Returns ``{"added": (...), "skipped": (...)}``.
+        """
+        if not isinstance(incoming, LayerStateManager):
+            raise TypeError("incoming must be a LayerStateManager")
+        native = _native_units_layer_states()
+
+        incoming_names = incoming.list()
+        decisions, added, skipped = native.plan_layer_state_import(
+            self._order, incoming_names
+        )
+
+        # Stage the entire merge on an isolated copy so any refusal on a later
+        # state leaves `self` completely untouched.
+        staged = LayerStateManager.from_dict(self.to_dict())
+        target_list = list(target_layers) if target_layers is not None else None
+        target_triples = (
+            _layer_hierarchy_triples(target_list) if target_list is not None else None
+        )
+        source_triples = (
+            _layer_hierarchy_triples(source_layers) if source_layers is not None else []
+        )
+        unmatched = []
+        unmatched_seen = set()
+
+        for name, decision in zip(incoming_names, decisions):
+            if decision != native.DECISION_ADD:
+                continue
+            records = incoming.restore(name)
+            if target_list is not None:
+                records, state_unmatched = _remap_state_records(
+                    records,
+                    target_list,
+                    target_triples,
+                    source_triples,
+                    native,
+                    state_name=name,
+                )
+                for layer_name in state_unmatched:
+                    if layer_name not in unmatched_seen:
+                        unmatched_seen.add(layer_name)
+                        unmatched.append(layer_name)
+            staged.save(name, records)
+
+        # Commit atomically only after every incoming state validated cleanly.
+        self._order = staged._order
+        self._states = staged._states
+        return {"added": added, "skipped": skipped, "unmatched": tuple(unmatched)}
+
     @staticmethod
     def _key(name):
         return str(name).strip().casefold()
@@ -161,6 +258,52 @@ def _copy_records(records):
     return copied
 
 
+def _layer_hierarchy_triples(layer_records):
+    """Extract ``(Id, ParentLayerId, Name)`` string triples for Rust path derivation."""
+    return [
+        (
+            str(rec.get("Id", "")),
+            str(rec.get("ParentLayerId", "") or ""),
+            str(rec.get("Name", "")),
+        )
+        for rec in layer_records
+        if isinstance(rec, dict)
+    ]
+
+
+def _remap_state_records(
+    records,
+    target_list,
+    target_triples,
+    source_triples,
+    native,
+    *,
+    state_name,
+):
+    """Remap saved layer records' Id values onto matching target document layers."""
+    record_ids = [str(rec["Id"]) for rec in records]
+    record_names = [str(rec["Name"]) for rec in records]
+    mapped_indices = native.remap_layer_state_hierarchy(
+        target_triples,
+        source_triples,
+        record_ids,
+        record_names,
+        state_name=state_name,
+    )
+    remapped = []
+    unmatched = []
+    for rec, target_idx in zip(records, mapped_indices):
+        updated = copy.deepcopy(rec)
+        if target_idx is not None:
+            target = target_list[target_idx]
+            updated["Id"] = str(target["Id"])
+            updated["Name"] = str(target["Name"])
+        else:
+            unmatched.append(str(rec["Name"]))
+        remapped.append(updated)
+    return remapped, unmatched
+
+
 def _merged_record(live, saved):
     if saved is None:
         return copy.deepcopy(live)
@@ -181,5 +324,8 @@ def rules():
         "missing_and_new_layers":
             "OURS (help is silent: match Id; retain new; ignore missing)",
         "three_dm_import":
-            "DEFERRED (not implemented by this pure model)",
+            "OURS (atomic all-or-nothing merge; keep existing on case-insensitive name "
+            "collision without overwriting; merge non-colliding states in source order; "
+            "remap imported layer IDs by full path then unique leaf name, refusing "
+            "ambiguous matches by name)",
     }
