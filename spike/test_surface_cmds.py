@@ -242,7 +242,7 @@ for idx, ang in enumerate((0.0, 0.5 * math.pi, math.pi, 1.5 * math.pi)):
 ctx, msg = run("loft", torus_rings, [""], select=["t0", "t1", "t2", "t3"], opts_=[("Closed", True)])
 cm = kernel.master_of(ctx.added[0]) if ctx.added else None
 check(cm is not None and kernel.honesty_problem(ctx.added[0]) is None
-      and "Closed" in (msg or "") and not ob.looks_tessellated(cm),
+      and "Closed" in (msg or "") and ob.face_types(cm) == {"BSPLINE": 1},
       f"Closed=Yes with 4 ring curves builds an exact closed surface ({msg!r})")
 ctx, msg = run("loft", torus_rings[:2], [""], select=["t0", "t1"], opts_=[("Closed", True)])
 check(not ctx.added and "at least 3" in (msg or "").lower(),
