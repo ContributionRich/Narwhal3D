@@ -212,6 +212,18 @@ cpp_mutant build-skips-plugin-data parity:test_native_write_then_rhino3dm_read \
 cpp_mutant build-skips-components parity:test_groups_are_carried_exactly \
     'for (const auto* live_component : components(live, table.type)) {' \
     'for (const auto* live_component : std::vector<const ON_ModelComponent*>()) {'
+# Index gaps (deleted table entries) are reproduced by an added-and-removed placeholder.
+cpp_mutant index-gaps-not-reserved parity:test_index_gaps_are_carried_exactly \
+    'while (mirror.ComponentIndexLimit(type) < limit) {' 'while (false) {'
+cpp_mutant index-gap-placeholder-kept parity:test_index_gaps_are_carried_exactly \
+    'if (mirror.RemoveModelComponent(type, id).IsEmpty() || mirror.ComponentIndexLimit(type) != before + 1)' \
+    'if (mirror.ComponentIndexLimit(type) != before + 1)'
+cpp_mutant table-gaps-not-reserved parity:test_index_gaps_are_carried_exactly \
+    '            reserve_index_gaps(*mirror, table.type, static_cast<unsigned>(live_component->Index()), table.name);' ''
+cpp_mutant dimstyle-gaps-not-reserved parity:test_index_gaps_are_carried_exactly \
+    '        reserve_index_gaps(*mirror, ON_ModelComponent::Type::DimStyle, static_cast<unsigned>(live_style->Index()), "dimension style");' ''
+cpp_mutant layer-gaps-not-reserved test_layer_deletion_rebuilds_with_the_gap \
+    'reserve_index_gaps(*mirror, ON_ModelComponent::Type::Layer, static_cast<unsigned>(live_layer->Index()), "layer");' ''
 cpp_mutant record-omits-components parity:test_materials_and_linetypes_are_carried_exactly \
     'for (const auto* component : components(model, table.type)) {' \
     'for (const auto* component : std::vector<const ON_ModelComponent*>()) {'

@@ -946,6 +946,13 @@ Bytes records(const ONX_Model& model, const ONX_Model* document = nullptr,
             field(out, 14, Bytes(table.name, table.name + std::strlen(table.name)));
             field(out, 2, utf8(ON_wString(component->NameIsSet() ? component->NameAsPointer() : L"")));
             field(out, 3, i32(component->Index()));
+            // The index a component holds must be the one its model's manifest assigned it
+            // (references resolve through the manifest); an index the manifest does not
+            // know is a corrupt copy, never a record.
+            if (component->Index() != ON_UNSET_INT_INDEX &&
+                model.Manifest().ItemFromIndex(table.type, component->Index()).Id() != component->Id())
+                throw std::runtime_error(std::string(table.name) + " " + std::to_string(component->Index()) +
+                                         " is not at its index in the model manifest");
             try {
                 field(out, 10, component_archive(table, *component));
             } catch (const std::exception& exc) {
@@ -1050,6 +1057,30 @@ void restore_settings(const ON_3dmSettings& from, ON_3dmSettings& to) {
             for (int i = 0; i < b->Count(); ++i) restore_nested(&(*a)[i].m_vp, &(*b)[i].m_vp);
 }
 
+// MEASURED (opennurbs_archive_manifest.cpp ON_ComponentManifestTableIndex::RemoveItem): removing
+// an indexed component nulls its manifest slot and frees its id and name; the next component
+// takes the index limit (Internal_AddModelComponent). A live table with deleted entries (the
+// SDK's Groups.Delete, Layers.Delete, ...) therefore holds index gaps, and only the gap itself
+// survives. A placeholder of the table's type, added and removed, reproduces each gap exactly:
+// the mirror's manifest then assigns every carried component the index the live document gave
+// it. Trailing gaps are not reproduced: nothing follows them, and no writer persists an index.
+void reserve_index_gaps(ONX_Model& mirror, ON_ModelComponent::Type type, unsigned limit, const char* name) {
+    while (mirror.ComponentIndexLimit(type) < limit) {
+        const unsigned before = mirror.ComponentIndexLimit(type);
+        auto placeholder = std::make_unique<ON_ModelComponent>(type);
+        placeholder->SetId();
+        auto ref = mirror.AddModelComponentForExperts(placeholder.get(), true, true, true);
+        if (ref.IsEmpty()) throw std::runtime_error(std::string("mirror cannot reserve a ") + name + " index gap");
+        placeholder.release();
+        const ON_UUID id = ref.ModelComponent()->Id();
+        ref = ON_ModelComponentReference::Empty;
+        if (mirror.RemoveModelComponent(type, id).IsEmpty() || mirror.ComponentIndexLimit(type) != before + 1)
+            throw std::runtime_error(std::string("mirror cannot reserve a ") + name + " index gap");
+    }
+    if (mirror.ComponentIndexLimit(type) != limit)
+        throw std::runtime_error(std::string(name) + " index gaps are not mirrored yet");
+}
+
 std::unique_ptr<ONX_Model> build_model(const ONX_Model& live, const ONX_Model& doc) {
     auto mirror = std::make_unique<ONX_Model>();
     // `doc` is OUR runtime's model: plain copies are safe here (never live memory).
@@ -1073,8 +1104,8 @@ std::unique_ptr<ONX_Model> build_model(const ONX_Model& live, const ONX_Model& d
         // which substitutes default materials when their table is not carried. This is
         // a same-identity copy, not a merge. Keep references intact; do not claim their
         // target tables are owned. Require contiguous indices before expert insertion.
-        if (live_layer->Index() != static_cast<int>(mirror->ActiveComponentCount(ON_ModelComponent::Type::Layer)))
-            throw std::runtime_error("layer index gaps are not mirrored yet");
+        if (live_layer->Index() < 0) throw std::runtime_error("mirror cannot preserve a layer index");
+        reserve_index_gaps(*mirror, ON_ModelComponent::Type::Layer, static_cast<unsigned>(live_layer->Index()), "layer");
         if (!layer->SetIndex(live_layer->Index()))
             throw std::runtime_error("mirror cannot preserve a layer index");
         auto ref = mirror->AddModelComponentForExperts(layer.get(), true, false, false);
@@ -1085,6 +1116,8 @@ std::unique_ptr<ONX_Model> build_model(const ONX_Model& live, const ONX_Model& d
     }
     for (const auto* live_style : dimstyles(live)) {
         auto style = materialize<ON_DimStyle>(*live_style, nullptr, true);
+        if (live_style->Index() < 0) throw std::runtime_error("mirror cannot preserve a dimension style index");
+        reserve_index_gaps(*mirror, ON_ModelComponent::Type::DimStyle, static_cast<unsigned>(live_style->Index()), "dimension style");
         auto ref = mirror->AddManagedModelComponent(style.get(), false);
         if (ref.IsEmpty()) throw std::runtime_error("mirror refused a dimension style");
         style.release();
@@ -1102,11 +1135,10 @@ std::unique_ptr<ONX_Model> build_model(const ONX_Model& live, const ONX_Model& d
                 continue;
             }
             // Same-identity copy with the live index (references elsewhere use it); a
-            // table with deleted entries has index gaps, which refuse like layers.
-            if (live_component->Index() != static_cast<int>(mirror->ActiveComponentCount(table.type)))
-                throw std::runtime_error(std::string(table.name) + " index gaps are not mirrored yet (index " +
-                                         std::to_string(live_component->Index()) + ", expected " +
-                                         std::to_string(mirror->ActiveComponentCount(table.type)) + ")");
+            // table with deleted entries has index gaps, reproduced exactly (reserve_index_gaps).
+            if (live_component->Index() < 0)
+                throw std::runtime_error(std::string("mirror cannot preserve a ") + table.name + " index");
+            reserve_index_gaps(*mirror, table.type, static_cast<unsigned>(live_component->Index()), table.name);
             if (!component->SetIndex(live_component->Index()))
                 throw std::runtime_error(std::string("mirror cannot preserve a ") + table.name + " index");
             auto ref = mirror->AddModelComponentForExperts(component.get(), true, false, false);

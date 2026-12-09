@@ -228,16 +228,28 @@ class Mirror(unittest.TestCase):
 
     def test_unmirrorable_document_drops_the_mirror(self):
         """A rebuild that cannot reproduce the document leaves NO mirror rather than a
-        stale one. Live layer deletion leaves an index gap (Narwhal round-trips the file
-        afterwards, which closes it); gaps are not mirrored yet."""
-        self.f.Layers.Delete(str(self.f.Layers[0].Id))
-        with self.assertRaisesRegex(RuntimeError, "layer index gaps are not mirrored yet"):
+        stale one. Render lights are not mirrored yet (refused by name)."""
+        light = r3.Light()
+        light.Location = r3.Point3d(0, 0, 5)
+        self.f.Objects.Add(light)
+        with self.assertRaisesRegex(RuntimeError, "render lights are not mirrored yet"):
             M.publish(self.mirror, self.f, [])
         self.assertFalse(M.stats(self.mirror)["available"])
         with self.assertRaisesRegex(RuntimeError, "mirror was dropped"):
             M.digests(self.mirror)
-        with self.assertRaisesRegex(RuntimeError, "layer index gaps"):
+        with self.assertRaisesRegex(RuntimeError, "render lights"):
             M.build(self.f)
+
+    def test_layer_deletion_rebuilds_with_the_gap(self):
+        """Live layer deletion leaves an index gap; the rebuild reproduces it, so the mirror
+        stays available and equal to the live document (references keep their indices)."""
+        self.f.Layers.Delete(str(self.f.Layers[0].Id))
+        try:
+            M.publish(self.mirror, self.f, [])
+        except RuntimeError as error:
+            self.fail(f"layer deletion dropped the mirror: {error}")
+        self.assertTrue(M.stats(self.mirror)["available"])
+        self.assertIsNone(M.verify(self.mirror, self.f))
 
     def test_malformed_publication_refused(self):
         with self.assertRaises(RuntimeError):
