@@ -72,6 +72,15 @@ except Exception:
     HAVE_OCCT = False
 
 
+def _sec(
+    closed=False,
+    domain=(0.0, 1.0),
+    points=((0.0, 0.0, 0.0, 1.0), (1.0, 0.0, 0.0, 1.0)),
+    is_homogeneous=True,
+):
+    return (closed, domain, points, is_homogeneous)
+
+
 class NativeLoftAbiTests(unittest.TestCase):
     def setUp(self):
         native_loft._reset_for_tests()
@@ -81,27 +90,31 @@ class NativeLoftAbiTests(unittest.TestCase):
 
     def test_plan_closed_and_point_validation_rules(self):
         before = native_loft._native_calls
-        plan = native_loft.plan_loft("Normal", True, None, None, [False, False, False])
+        plan = native_loft.plan_loft("Normal", True, None, None, [_sec(False), _sec(False), _sec(False)])
         self.assertEqual(native_loft._native_calls, before + 1)
         self.assertEqual(plan.degree_v, 3)
         self.assertTrue(plan.is_periodic_v)
         self.assertEqual(plan.row_tags, (0, 1, 2))
         self.assertEqual(plan.knots_v, ())
 
-        loose_plan = native_loft.plan_loft("Loose", True, None, None, [True, True, True, True])
+        loose_plan = native_loft.plan_loft(
+            "Loose", True, None, None, [_sec(True), _sec(True), _sec(True), _sec(True)]
+        )
         self.assertEqual(loose_plan.degree_v, 3)
         self.assertTrue(loose_plan.is_periodic_v)
         self.assertEqual(loose_plan.row_tags, (0, 1, 2, 3, 0, 1, 2))
         self.assertEqual(loose_plan.knots_v, (0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0))
 
-        straight_plan = native_loft.plan_loft("Straight", True, None, None, [False, False, False])
+        straight_plan = native_loft.plan_loft(
+            "Straight", True, None, None, [_sec(False), _sec(False), _sec(False)]
+        )
         self.assertEqual(straight_plan.degree_v, 1)
         self.assertFalse(straight_plan.is_periodic_v)
         self.assertEqual(straight_plan.row_tags, (0, 1, 2, 0))
         self.assertEqual(straight_plan.knots_v, (0.0, 1.0, 2.0, 3.0))
 
         taper_both = native_loft.plan_loft(
-            "Normal", False, (0.0, 0.0, -4.0), (0.0, 0.0, 4.0), [True]
+            "Normal", False, (0.0, 0.0, -4.0), (0.0, 0.0, 4.0), [_sec(True)]
         )
         self.assertEqual(taper_both.degree_v, 2)
         self.assertFalse(taper_both.is_periodic_v)
@@ -110,25 +123,54 @@ class NativeLoftAbiTests(unittest.TestCase):
     def test_plan_refusals_cover_closed_min_incompatible_all_point_mixed_and_nonfinite(self):
         # Closed < 3 sections refused
         with self.assertRaisesRegex(native_loft.NativeLoftError, "at least 3"):
-            native_loft.plan_loft("Normal", True, None, None, [False, False])
+            native_loft.plan_loft("Normal", True, None, None, [_sec(False), _sec(False)])
         # Closed + Point refused
         with self.assertRaisesRegex(native_loft.NativeLoftError, "Closed|Point|closed"):
-            native_loft.plan_loft("Normal", True, None, (0.0, 0.0, 5.0), [True, True, True])
+            native_loft.plan_loft(
+                "Normal", True, None, (0.0, 0.0, 5.0), [_sec(True), _sec(True), _sec(True)]
+            )
         with self.assertRaisesRegex(native_loft.NativeLoftError, "Closed|Point|closed"):
-            native_loft.plan_loft("Normal", True, (0.0, 0.0, 0.0), None, [True, True, True])
+            native_loft.plan_loft(
+                "Normal", True, (0.0, 0.0, 0.0), None, [_sec(True), _sec(True), _sec(True)]
+            )
         # All-point (0 curves) refused
         with self.assertRaisesRegex(native_loft.NativeLoftError, "curve"):
             native_loft.plan_loft("Normal", False, (0.0, 0.0, 0.0), (0.0, 0.0, 5.0), [])
         # Single open curve without point refused
         with self.assertRaisesRegex(native_loft.NativeLoftError, "at least two"):
-            native_loft.plan_loft("Normal", False, None, None, [False])
+            native_loft.plan_loft("Normal", False, None, None, [_sec(False)])
         # Mixed open/closed curves refused
         with self.assertRaisesRegex(native_loft.NativeLoftError, "all open or all closed"):
-            native_loft.plan_loft("Normal", False, None, None, [False, True])
+            native_loft.plan_loft("Normal", False, None, None, [_sec(False), _sec(True)])
         # Non-finite coordinates refused
         for bad_pt in ((math.nan, 0.0, 0.0), (0.0, math.inf, 0.0), (True, 0.0, 0.0)):
             with self.assertRaises(native_loft.NativeLoftError):
-                native_loft.plan_loft("Normal", False, None, bad_pt, [True])
+                native_loft.plan_loft("Normal", False, None, bad_pt, [_sec(True)])
+
+    def test_plan_section_domain_and_dehomogenised_zero_length_refusals(self):
+        # Rational curve with (2,4,6,w=2) and (1,2,3,w=1) collapses to (1,2,3).
+        collapsed_rat = _sec(False, (0.0, 1.0), ((2.0, 4.0, 6.0, 2.0), (1.0, 2.0, 3.0, 1.0)), True)
+        with self.assertRaisesRegex(native_loft.NativeLoftError, r"loft section 2 is degenerate \(zero length\)"):
+            native_loft.plan_loft("Normal", False, None, None, [_sec(False), collapsed_rat])
+
+        # Converse & 1e-12 threshold: (1,0,0,1) vs (2,0,0,2) refused; (0,0,0,1) vs (1e-9,0,0,1) accepted.
+        collapsed_x = _sec(False, (0.0, 1.0), ((1.0, 0.0, 0.0, 1.0), (2.0, 0.0, 0.0, 2.0)), True)
+        with self.assertRaisesRegex(native_loft.NativeLoftError, r"loft section 1 is degenerate \(zero length\)"):
+            native_loft.plan_loft("Normal", False, None, None, [collapsed_x, _sec(False)])
+        tiny_ok = _sec(False, (0.0, 1.0), ((0.0, 0.0, 0.0, 1.0), (1e-9, 0.0, 0.0, 1.0)), True)
+        plan = native_loft.plan_loft("Normal", False, None, None, [tiny_ok, _sec(False)])
+        self.assertEqual(plan.row_tags, (0, 1))
+
+        # Invalid domain bounds report 1-based section index.
+        for bad_dom in ((1.0, 1.0), (2.0, 1.0), (math.nan, 1.0), (0.0, math.inf)):
+            bad_sec = _sec(False, bad_dom, ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0)), False)
+            with self.assertRaisesRegex(native_loft.NativeLoftError, "loft section 2 has an invalid domain"):
+                native_loft.plan_loft("Normal", False, None, None, [_sec(False), bad_sec])
+
+        # Non-NURBS Euclidean samples path.
+        collapsed_samples = _sec(False, (0.0, 1.0), ((4.0, 5.0, 6.0), (4.0, 5.0, 6.0)), False)
+        with self.assertRaisesRegex(native_loft.NativeLoftError, r"loft section 1 is degenerate \(zero length\)"):
+            native_loft.plan_loft("Normal", False, None, None, [collapsed_samples, _sec(False)])
 
     def test_closed_skin_matches_periodic_curve_interpolation_across_styles(self):
         ring = [
@@ -179,16 +221,17 @@ class NativeLoftAbiTests(unittest.TestCase):
             native_loft.closed_skin_control_net(sections, style="Developable")
 
     def test_missing_stale_or_corrupt_native_core_refuses_without_fallback(self):
+        secs = [_sec(False), _sec(False), _sec(False)]
         with patch.dict(os.environ, {"NARWHAL_PURE_CORE": ""}):
             native_loft._reset_for_tests()
             with self.assertRaises(native_loft.NativeLoftUnavailable):
-                native_loft.plan_loft("Normal", True, None, None, [False, False, False])
+                native_loft.plan_loft("Normal", True, None, None, secs)
         native_loft._reset_for_tests()
 
         with patch.dict(os.environ, {"NARWHAL_PURE_CORE": str(ROOT / "missing_pure_core.dll")}):
             native_loft._reset_for_tests()
             with self.assertRaises(native_loft.NativeLoftUnavailable):
-                native_loft.plan_loft("Normal", True, None, None, [False, False, False])
+                native_loft.plan_loft("Normal", True, None, None, secs)
         native_loft._reset_for_tests()
 
         class BadVersion:
@@ -199,17 +242,17 @@ class NativeLoftAbiTests(unittest.TestCase):
         with patch.object(native_loft.ctypes, "CDLL", return_value=BadVersion()):
             native_loft._reset_for_tests()
             with self.assertRaises(native_loft.NativeLoftUnavailable):
-                native_loft.plan_loft("Normal", True, None, None, [False, False, False])
+                native_loft.plan_loft("Normal", True, None, None, secs)
         native_loft._reset_for_tests()
 
         def corrupt_plan(*args):
-            # Mutate out_degree_v (index 8) despite returning error -3.
-            args[8]._obj.value = 1
+            # Mutate out_degree_v (index 13) despite returning error -3.
+            args[13]._obj.value = 1
             return -3
 
         with patch.object(native_loft, "_bindings", return_value=(corrupt_plan, lambda *_: -1)):
             with self.assertRaisesRegex(native_loft.NativeLoftUnavailable, "wrote output buffer"):
-                native_loft.plan_loft("Normal", True, None, None, [False, False, False])
+                native_loft.plan_loft("Normal", True, None, None, secs)
 
 
 class MockLoftCmdTests(unittest.TestCase):
@@ -353,7 +396,7 @@ class MockLoftCmdTests(unittest.TestCase):
                 bool(closed),
                 start_point,
                 end_point,
-                [bool(c.IsClosed) for c in secs],
+                [_sec(bool(c.IsClosed)) for c in secs],
             )
             calls.append((len(secs), style, closed, start_point, end_point, plan))
             return object()
@@ -619,8 +662,39 @@ class BridgeLoftClosedPointWiringTests(unittest.TestCase):
                 b_wrap = bridge.loft_brep([tri_wrap], style="Straight", end_point=(0, 0, 5), align=False)
                 self.assertEqual(b_wrap.surf.cv, 2)
                 collapsed = _FakeNurbsCurve([(2, 2, 2, 1), (2, 2, 2, 1)], closed=False)
-                with self.assertRaisesRegex(ValueError, "degenerate"):
+                with self.assertRaisesRegex(ValueError, "loft section 1 is degenerate"):
                     bridge.loft_brep([collapsed], style="Straight", end_point=(0, 0, 5), align=False)
+                collapsed_rat = _FakeNurbsCurve([(1, 2, 3, 2), (1, 2, 3, 1)], closed=False)
+                with self.assertRaisesRegex(ValueError, "loft section 2 is degenerate"):
+                    bridge.loft_brep([tri_wrap, collapsed_rat], style="Straight", align=False)
+                bad_dom = _FakeNurbsCurve([(0, 0, 0, 1), (1, 0, 0, 1)], closed=False)
+                bad_dom.Domain = _FakeInterval(1.0, 0.0)
+                with self.assertRaisesRegex(ValueError, "loft section 2 has an invalid domain"):
+                    bridge.loft_brep([tri_wrap, bad_dom], style="Straight", align=False)
+
+                # Non-NURBS curve falls back to 17 samples in bridge.loft_brep -> Rust.
+                class _FakeSampleOnlyCurve(fake_r3.Curve):
+                    IsValid = True
+                    IsClosed = False
+
+                    def __init__(self, p0, p1):
+                        self._p0 = p0
+                        self._p1 = p1
+                        self.Domain = _FakeInterval(0.0, 1.0)
+
+                    def ToNurbsCurve(self):
+                        return None
+
+                    def PointAt(self, t):
+                        return _FakePoint3d(
+                            (1 - t) * self._p0[0] + t * self._p1[0],
+                            (1 - t) * self._p0[1] + t * self._p1[1],
+                            (1 - t) * self._p0[2] + t * self._p1[2],
+                        )
+
+                collapsed_sample = _FakeSampleOnlyCurve((3, 3, 3), (3, 3, 3))
+                with self.assertRaisesRegex(ValueError, "loft section 1 is degenerate"):
+                    bridge.loft_brep([collapsed_sample], style="Straight", end_point=(0, 0, 5), align=False)
 
             with self.assertRaisesRegex(ValueError, "closed"):
                 bridge.loft_brep(segs[:2], style="Normal", closed=True, align=False)

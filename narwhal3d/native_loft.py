@@ -54,6 +54,9 @@ _ERR_MESSAGES = {
     -8: "loft taper point must have finite coordinates",
     -9: "closed loft interpolation system is singular",
 }
+_ERR_SECTION_INVALID_DOMAIN = -10
+_ERR_SECTION_DEGENERATE = -11
+_ERR_SECTION_INVALID_POINTS = -12
 
 _U8P = ctypes.POINTER(ctypes.c_uint8)
 _U32P = ctypes.POINTER(ctypes.c_uint32)
@@ -125,7 +128,7 @@ def _bindings():
             version.argtypes, version.restype = [], ctypes.c_uint32
             if version() != _ABI_VERSION:
                 raise NativeLoftUnavailable(f"Loft native ABI mismatch: {path}")
-            plan_fn = lib.narwhal_pure_core_loft_plan_v1
+            plan_fn = lib.narwhal_pure_core_loft_plan_v2
             plan_fn.argtypes = [
                 ctypes.c_ubyte,
                 ctypes.c_ubyte,
@@ -134,6 +137,11 @@ def _bindings():
                 ctypes.c_ubyte,
                 _DP,
                 _U8P,
+                _DP,
+                _SIZEP,
+                _U8P,
+                _DP,
+                ctypes.c_size_t,
                 ctypes.c_size_t,
                 _U32P,
                 _U8P,
@@ -142,6 +150,7 @@ def _bindings():
                 _SIZEP,
                 _DP,
                 ctypes.c_size_t,
+                _SIZEP,
                 _SIZEP,
             ]
             plan_fn.restype = ctypes.c_int32
@@ -190,8 +199,17 @@ def _coerce_point(pt, label):
     return tuple(out)
 
 
-def plan_loft(style, closed, start_point, end_point, curve_closed_flags):
-    """Validate options and curve sections in Rust and return a :class:`LoftPlan`."""
+def _coerce_float(val, label):
+    if type(val) is bool:
+        raise NativeLoftError(-8, f"{label} cannot be bool")
+    try:
+        return float(val)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise NativeLoftError(-8, f"{label} must be numeric: {exc}") from exc
+
+
+def plan_loft(style, closed, start_point, end_point, sections):
+    """Validate sections, domains, degeneracy, and options in Rust and return a :class:`LoftPlan`."""
     global _native_calls
     st_key = (style or "").lower()
     if st_key not in STYLE_CODES:
@@ -204,13 +222,39 @@ def plan_loft(style, closed, start_point, end_point, curve_closed_flags):
     ep = _coerce_point(end_point, "end")
 
     flags = []
-    for flag in curve_closed_flags:
-        if type(flag) is not bool:
-            raise ValueError("curve_closed_flags entries must be bool")
-        flags.append(1 if flag else 0)
+    domains = []
+    counts = []
+    homog_flags = []
+    flat_points = []
+    for entry in sections:
+        if len(entry) != 4:
+            raise ValueError("each section entry must be (is_closed, domain, points, is_homogeneous)")
+        is_closed, dom, pts, is_homog = entry
+        if type(is_closed) is not bool:
+            raise ValueError("section is_closed must be bool")
+        if type(is_homog) is not bool:
+            raise ValueError("section is_homogeneous must be bool")
+        if len(dom) != 2:
+            raise ValueError("section domain must have 2 bounds")
+        flags.append(1 if is_closed else 0)
+        domains.append(_coerce_float(dom[0], "loft section domain"))
+        domains.append(_coerce_float(dom[1], "loft section domain"))
+        homog_flags.append(1 if is_homog else 0)
+        stride = 4 if is_homog else 3
+        pt_count = 0
+        for pt in pts:
+            if len(pt) != stride:
+                raise ValueError(f"section point must have {stride} coordinates")
+            for coord in pt:
+                flat_points.append(_coerce_float(coord, "loft section point"))
+            pt_count += 1
+        counts.append(pt_count)
+
     n = len(flags)
     if n > _MAX_CURVES:
         raise NativeLoftError(-1, f"loft curve count exceeds limit ({_MAX_CURVES})")
+    if len(flat_points) > _MAX_VALUES:
+        raise NativeLoftError(-1, f"loft section points exceed limit ({_MAX_VALUES})")
 
     plan_fn, _ = _bindings()
 
@@ -220,6 +264,14 @@ def plan_loft(style, closed, start_point, end_point, curve_closed_flags):
     ep_ptr = (ctypes.c_double * 3).from_buffer(ep_arr) if ep_arr is not None else None
     flags_arr = array.array("B", flags) if n else None
     flags_ptr = (ctypes.c_uint8 * n).from_buffer(flags_arr) if flags_arr is not None else None
+    dom_arr = array.array("d", domains) if n else None
+    dom_ptr = (ctypes.c_double * (2 * n)).from_buffer(dom_arr) if dom_arr is not None else None
+    counts_ptr = (ctypes.c_size_t * n)(*counts) if n else None
+    homog_arr = array.array("B", homog_flags) if n else None
+    homog_ptr = (ctypes.c_uint8 * n).from_buffer(homog_arr) if homog_arr is not None else None
+    pts_len = len(flat_points)
+    pts_arr = array.array("d", flat_points) if pts_len else None
+    pts_ptr = (ctypes.c_double * pts_len).from_buffer(pts_arr) if pts_arr is not None else None
 
     row_cap = n + 5
     knot_cap = n + 8
@@ -232,6 +284,7 @@ def plan_loft(style, closed, start_point, end_point, curve_closed_flags):
     out_per = ctypes.c_uint8(_SENTINEL_U8)
     out_row_len = ctypes.c_size_t(_SENTINEL_LEN)
     out_knot_len = ctypes.c_size_t(_SENTINEL_LEN)
+    out_err_section = ctypes.c_size_t(_SENTINEL_LEN)
 
     try:
         code = plan_fn(
@@ -242,6 +295,11 @@ def plan_loft(style, closed, start_point, end_point, curve_closed_flags):
             1 if ep is not None else 0,
             ep_ptr,
             flags_ptr,
+            dom_ptr,
+            counts_ptr,
+            homog_ptr,
+            pts_ptr,
+            pts_len,
             n,
             ctypes.byref(out_deg),
             ctypes.byref(out_per),
@@ -251,6 +309,7 @@ def plan_loft(style, closed, start_point, end_point, curve_closed_flags):
             knot_ptr,
             knot_cap,
             ctypes.byref(out_knot_len),
+            ctypes.byref(out_err_section),
         )
     except (ctypes.ArgumentError, OSError, TypeError, ValueError) as exc:
         raise NativeLoftUnavailable(f"Loft native plan ABI call failed: {exc}") from exc
@@ -263,6 +322,23 @@ def plan_loft(style, closed, start_point, end_point, curve_closed_flags):
             or any(not math.isnan(v) for v in knot_arr)
         ):
             raise NativeLoftUnavailable("Loft native plan error wrote output buffer")
+        if code in (
+            _ERR_SECTION_INVALID_DOMAIN,
+            _ERR_SECTION_DEGENERATE,
+            _ERR_SECTION_INVALID_POINTS,
+        ):
+            if out_row_len.value != _SENTINEL_LEN or out_knot_len.value != _SENTINEL_LEN:
+                raise NativeLoftUnavailable("Loft native plan section error wrote output length")
+            sec_idx = out_err_section.value
+            if not (1 <= sec_idx <= n):
+                raise NativeLoftUnavailable("Loft native plan returned out-of-range section index")
+            if code == _ERR_SECTION_INVALID_DOMAIN:
+                raise NativeLoftError(code, f"loft section {sec_idx} has an invalid domain")
+            if code == _ERR_SECTION_DEGENERATE:
+                raise NativeLoftError(code, f"loft section {sec_idx} is degenerate (zero length)")
+            raise NativeLoftError(code, f"loft section {sec_idx} is not a valid curve")
+        if out_err_section.value != _SENTINEL_LEN:
+            raise NativeLoftUnavailable("Loft native plan error wrote section index")
         if code in _ERR_MESSAGES:
             msg = _ERR_MESSAGES[code]
             if code == -5:
@@ -273,6 +349,8 @@ def plan_loft(style, closed, start_point, end_point, curve_closed_flags):
             raise NativeLoftError(code, msg)
         raise NativeLoftUnavailable(f"Loft native plan protocol failure ({code})")
 
+    if out_err_section.value != 0:
+        raise NativeLoftUnavailable("Loft native plan returned non-zero error section on success")
     rlen = out_row_len.value
     klen = out_knot_len.value
     if not (0 < rlen <= row_cap and 0 <= klen <= knot_cap):
