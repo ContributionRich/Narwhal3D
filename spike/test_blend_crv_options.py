@@ -699,8 +699,9 @@ def check_real_rhino3dm():
             check(bg.PointAtStart.DistanceTo(p1) < 1e-6 and bg.PointAtEnd.DistanceTo(p2) < 1e-6,
                   "real rhino3dm PickPoint blend starts and ends at picked points")
             t1_orig = arc1.Domain.T0 + 0.75 * (arc1.Domain.T1 - arc1.Domain.T0)
-            k_orig = blend.curvature_vector(arc1, t1_orig)
-            k_blend = blend.curvature_vector(bg, bg.Domain.T0)
+            # SDK curvature vectors (blend.curvature_vector was retired as dead code).
+            k_orig = (lambda v: (v.X, v.Y, v.Z))(arc1.CurvatureAt(t1_orig))
+            k_blend = (lambda v: (v.X, v.Y, v.Z))(bg.CurvatureAt(bg.Domain.T0))
             check(math.dist(k_orig, k_blend) < 1e-6,
                   f"real rhino3dm PickPoint G2 curvature matches original arc: {k_orig} vs {k_blend}")
         # Verify single Undo restores both original untrimmed arcs.
