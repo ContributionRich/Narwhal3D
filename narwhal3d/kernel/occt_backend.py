@@ -3669,6 +3669,56 @@ def nearest_face_radius(shape, point):
     return out
 
 
+def nearest_face_frame(shape, point):
+    """Exact ``(foot, du, dv, normal)`` on the face of `shape` closest to `point`, or None.
+
+    Uses trim-aware ``BRepExtrema_DistShapeShape`` to find the closest face point
+    (including trimmed boundaries and hole rims), recovers ``(u, v)`` on that
+    face via ``ShapeAnalysis_Surface::ValueOfUV``, and evaluates
+    ``BRepAdaptor_Surface::D1`` (accounting for ``TopAbs_REVERSED``) so marked
+    triangulated display proxies are never evaluated in place of the exact master.
+    """
+    _need()
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.ShapeAnalysis import ShapeAnalysis_Surface
+    from OCP.TopAbs import TopAbs_REVERSED
+    from OCP.gp import gp_Pnt, gp_Vec
+
+    vertex = BRepBuilderAPI_MakeVertex(gp_Pnt(*[float(c) for c in point])).Vertex()
+    best = None
+    for face in unique_faces(shape):
+        ext = BRepExtrema_DistShapeShape(vertex, face)
+        if not ext.IsDone() or ext.NbSolution() < 1:
+            continue
+        d = ext.Value()
+        q = ext.PointOnShape2(1)
+        if best is None or d < best[0]:
+            best = (d, face, (q.X(), q.Y(), q.Z()))
+    if best is None:
+        return None
+    _dist, face, foot = best
+    # `BRep_Tool.Surface_s(face)` (1-arg overload) already returns the surface
+    # transformed by `face.Location()`, so `foot` must remain in world coordinates.
+    foot_pnt = gp_Pnt(*foot)
+    tol = max(float(BRep_Tool.Tolerance_s(face)), 1e-7)
+    uv = ShapeAnalysis_Surface(BRep_Tool.Surface_s(face)).ValueOfUV(foot_pnt, tol)
+    surf = BRepAdaptor_Surface(face)
+    pnt, d1u, d1v = gp_Pnt(), gp_Vec(), gp_Vec()
+    surf.D1(uv.X(), uv.Y(), pnt, d1u, d1v)
+    normal = d1u.Crossed(d1v)
+    if face.Orientation() == TopAbs_REVERSED:
+        normal.Reverse()
+    return (
+        (pnt.X(), pnt.Y(), pnt.Z()),
+        (d1u.X(), d1u.Y(), d1u.Z()),
+        (d1v.X(), d1v.Y(), d1v.Z()),
+        (normal.X(), normal.Y(), normal.Z()),
+    )
+
+
 # --------------------------------------------------------------------------
 # Exact Trim / Split of a planar face by curves
 # --------------------------------------------------------------------------

@@ -291,6 +291,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and reviewed PR #282 (Loft Closed, Point),
 // and reviewed PR #280 (Split Isocurve and Shrink),
 // and reviewed PR #277 (LayerStateManager Import and Units custom scale),
+// and reviewed PR #287 (CPlane options),
 // and the native input-event actual-host suite (#216),
 // and the native startup entry (#218: native/startup replaces spike/test_open_arg.py),
 // and the out-of-process save shadow and S4 native writer suites,
@@ -299,8 +300,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the opt-in A7 native automation servicing owned-GUI suite,
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
 const REVIEWED_DISPATCH_SHA: &str =
-    "83706db148c31d3003d59bc8b774e0e26ce65cf443a80ded7aced2f53aa27b0e";
-const REVIEWED_ADDITIONS: [&str; 52] = [
+    "44aeff78efa4906bf7c4318d6bf3645451512dbda32c6b599d616af2d39c14e7";
+const REVIEWED_ADDITIONS: [&str; 53] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -461,6 +462,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_split_isocurve_shrink.py
 "#,
     r#"    spike/test_units_custom_and_layer_state_import.py
+"#,
+    r#"    spike/test_cplane_options.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
