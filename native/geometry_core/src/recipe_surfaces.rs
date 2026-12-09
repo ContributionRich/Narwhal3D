@@ -140,8 +140,10 @@ fn pipe_cap_mode(value: Option<&Value>) -> Result<Option<u32>, Refusal> {
 }
 
 fn pipe_blend_mode(value: Option<&Value>) -> u32 {
+    // An explicit `"blend": null` is NOT Global: historical saves hold it and the
+    // retired Python replayed it as a linear law without the cone shortcut (golden 59).
     match value {
-        None | Some(Value::Null) => BLEND_GLOBAL,
+        None => BLEND_GLOBAL,
         Some(Value::String(s)) if s == "Global" => BLEND_GLOBAL,
         Some(Value::String(s)) if s == "Local" => BLEND_LOCAL,
         Some(_) => BLEND_OTHER,

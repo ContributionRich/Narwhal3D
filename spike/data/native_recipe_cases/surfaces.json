@@ -2148,6 +2148,82 @@
      ]
     }
    }
+  },
+  {
+   "name": "pipe_round_cap_quarter_arc",
+   "recipe": {
+    "kind": "pipe",
+    "rail": {
+     "ctype": "arc",
+     "center": [
+      0,
+      0,
+      0
+     ],
+     "normal": [
+      0,
+      0,
+      1
+     ],
+     "xaxis": [
+      1,
+      0,
+      0
+     ],
+     "radius": 10.0,
+     "start": 0.0,
+     "end": 1.5707963267948966
+    },
+    "radius": 1.0,
+    "cap": "Round"
+   },
+   "expect": {
+    "face_types": {
+     "TORUS": 1,
+     "SPHERE": 2
+    },
+    "airtight": true,
+    "volume": 53.53681221023318,
+    "places": 6
+   }
+  },
+  {
+   "name": "pipe_thick_default_flat_quarter_arc",
+   "recipe": {
+    "kind": "pipe",
+    "rail": {
+     "ctype": "arc",
+     "center": [
+      0,
+      0,
+      0
+     ],
+     "normal": [
+      0,
+      0,
+      1
+     ],
+     "xaxis": [
+      1,
+      0,
+      0
+     ],
+     "radius": 10.0,
+     "start": 0.0,
+     "end": 1.5707963267948966
+    },
+    "radius": 2.0,
+    "inner_radius": 1.0
+   },
+   "expect": {
+    "face_types": {
+     "TORUS": 2,
+     "PLANE": 2
+    },
+    "airtight": true,
+    "volume": 148.04406601634037,
+    "places": 6
+   }
   }
  ],
  "refused": [
@@ -2365,7 +2441,7 @@
    }
   },
   {
-   "name": "pipe_unknown_cap_option",
+   "name": "pipe_unknown_thick_option",
    "kind": "pipe",
    "recipe": {
     "kind": "pipe",
@@ -2391,11 +2467,12 @@
      "end": 1.5707963267948966
     },
     "radius": 1.0,
-    "cap": "Round"
+    "cap": "Round",
+    "thick": true
    }
   },
   {
-   "name": "pipe_unknown_inner_radius",
+   "name": "pipe_inner_end_radius_without_inner_radius",
    "kind": "pipe",
    "recipe": {
     "kind": "pipe",
@@ -2421,7 +2498,7 @@
      "end": 1.5707963267948966
     },
     "radius": 2.0,
-    "inner_radius": 1.0
+    "inner_end_radius": 1.0
    }
   },
   {
