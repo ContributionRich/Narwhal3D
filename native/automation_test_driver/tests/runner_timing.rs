@@ -293,9 +293,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native input-event actual-host suite (#216),
 // and the native startup entry (#218: native/startup replaces spike/test_open_arg.py),
 // and the out-of-process save shadow and S4 native writer suites,
-// and the native startup runtime hook (#218: patcher tests and the owned-runtime check).
+// and the native startup runtime hook (#218: patcher tests and the owned-runtime check),
+// and the alias/macro/macro-plan/command-search test retirement (#326).
 const REVIEWED_DISPATCH_SHA: &str =
-    "dd7587d8d5d1423c604e0b1fa3fe474d92a7facc65ac113f291fa115626f5778";
+    "9da22af5ecff9ec59d0d3697dce341ce7d117d7e5f526f6e36db5934160f19ad";
 const REVIEWED_ADDITIONS: [&str; 47] = [
     r#"run "Rust native-startup patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/apply_native_startup.rs -o "$HOST_CORE_TEST_DIR/startup-patcher"
@@ -444,7 +445,17 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 7] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 9] = [
+    // Alias/macro/macro-plan/command-search computational suites moved into pure_core
+    // Rust tests (#326); one trimmed host-adapter smoke suite per feature remains.
+    (
+        "    spike/test_macro.py\n    spike/test_native_macro_plan.py\n",
+        "    spike/test_macro.py\n    spike/test_native_macro.py\n    spike/test_macro_plan.py\n    spike/test_native_macro_plan.py\n",
+    ),
+    (
+        "    spike/test_native_search02_adapter.py\n",
+        "    spike/test_native_command_search.py\n",
+    ),
     // Launch-file resolution moved to native/startup; its Rust tests replace this suite.
     (
         "    spike/test_automation_windows_transport.py\n    spike/test_printdialog.py\n",

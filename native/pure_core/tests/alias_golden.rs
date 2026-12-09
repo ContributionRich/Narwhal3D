@@ -276,3 +276,125 @@ fn alias_golden_replays_the_original_reference_grammar() {
         "alias_golden: case accounting mismatch"
     );
 }
+
+#[test]
+fn alias_representative_cases_and_bounds_match_contract() {
+    use narwhal_pure_core::alias_owned::{ALIAS_ABI_IDENTITY, CODE_BOUND, LIMIT};
+
+    assert_eq!(
+        narwhal_pure_core::alias_owned::narwhal_pure_core_alias_identity(),
+        ALIAS_ABI_IDENTITY
+    );
+
+    type AliasCase<'a> = (&'a str, Option<&'a str>, Option<&'a str>, &'a [&'a str]);
+    let cases: [AliasCase<'_>; 15] = [
+        ("'Zoom", Some("'"), Some("Zoom"), &[]),
+        ("'_Zoom", Some("'"), Some("Zoom"), &[]),
+        ("'_Zoom _Extents", Some("'"), Some("Zoom"), &["Extents"]),
+        ("Zoom A B", None, Some("Zoom"), &["A", "B"]),
+        ("Zoom A\n", None, Some("Zoom"), &["A"]),
+        ("Zoom A\n\n", None, None, &[]),
+        ("!!", None, None, &[]),
+        ("", None, None, &[]),
+        ("   ", None, None, &[]),
+        ("Zoom _A", None, Some("Zoom"), &["A"]),
+        ("Zoom _A___B", None, Some("Zoom"), &["A___B"]),
+        ("Zöom", None, Some("Zöom"), &[]),
+        ("_ x", Some("_"), Some("x"), &[]),
+        ("'_SelWindow", Some("'"), Some("SelWindow"), &[]),
+        ("Zoom\n", None, Some("Zoom"), &[]),
+    ];
+
+    for (macro_text, exp_prefix, exp_cmd, exp_opts) in cases {
+        let input: Vec<u32> = macro_text.chars().map(|c| c as u32).collect();
+        let mut reply = Reply::default();
+        let mut opts = vec![0u32; input.len() * 2 + 2];
+        let rc = unsafe {
+            narwhal_pure_core_alias_parse(
+                input.as_ptr(),
+                input.len(),
+                UNICODE_151,
+                &mut reply as *mut Reply,
+                std::mem::size_of::<Reply>(),
+                opts.as_mut_ptr(),
+                opts.len(),
+            )
+        };
+        assert_eq!(rc, 0, "input {macro_text:?}");
+        assert_eq!(reply.reserved, 0, "input {macro_text:?}");
+        match exp_cmd {
+            Some(cmd) => {
+                assert_eq!(reply.code, CODE_OK, "input {macro_text:?}");
+                let got_prefix = if reply.prefix_start == reply.prefix_end {
+                    None
+                } else {
+                    Some(
+                        input[reply.prefix_start as usize..reply.prefix_end as usize]
+                            .iter()
+                            .map(|&cp| char::from_u32(cp).unwrap())
+                            .collect::<String>(),
+                    )
+                };
+                assert_eq!(got_prefix.as_deref(), exp_prefix, "input {macro_text:?}");
+                let got_cmd: String = input
+                    [reply.command_start as usize..reply.command_end as usize]
+                    .iter()
+                    .map(|&cp| char::from_u32(cp).unwrap())
+                    .collect();
+                assert_eq!(got_cmd, cmd, "input {macro_text:?}");
+                assert_eq!(
+                    reply.option_count as usize,
+                    exp_opts.len(),
+                    "input {macro_text:?}"
+                );
+                for (i, want_opt) in exp_opts.iter().enumerate() {
+                    let s = opts[i * 2] as usize;
+                    let e = opts[i * 2 + 1] as usize;
+                    let got_opt: String = input[s..e]
+                        .iter()
+                        .map(|&cp| char::from_u32(cp).unwrap())
+                        .collect();
+                    assert_eq!(&got_opt, want_opt, "input {macro_text:?} opt {i}");
+                }
+            }
+            None => {
+                assert_eq!(reply.code, CODE_INVALID, "input {macro_text:?}");
+                assert_eq!(reply.option_count, 0, "input {macro_text:?}");
+            }
+        }
+    }
+
+    // 4096 codepoints is admitted; 4097 codepoints is refused with CODE_BOUND.
+    let at_limit = vec!['a' as u32; LIMIT as usize];
+    let mut reply = Reply::default();
+    let rc = unsafe {
+        narwhal_pure_core_alias_parse(
+            at_limit.as_ptr(),
+            at_limit.len(),
+            UNICODE_151,
+            &mut reply as *mut Reply,
+            std::mem::size_of::<Reply>(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    assert_eq!(rc, 0);
+    assert_eq!(reply.code, CODE_OK);
+    assert_eq!((reply.command_start, reply.command_end), (0, LIMIT));
+
+    let over_limit = vec!['a' as u32; LIMIT as usize + 1];
+    let mut over_reply = Reply::default();
+    let rc = unsafe {
+        narwhal_pure_core_alias_parse(
+            over_limit.as_ptr(),
+            over_limit.len(),
+            UNICODE_151,
+            &mut over_reply as *mut Reply,
+            std::mem::size_of::<Reply>(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    assert_eq!(rc, CODE_BOUND);
+    assert_eq!(over_reply.code, CODE_BOUND);
+}
