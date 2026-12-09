@@ -484,20 +484,25 @@ void user_strings(Bytes& out, const ON_Object& object, unsigned char scope) {
 struct Row { const ON_ModelGeometryComponent* component; const ON_Geometry* geometry; const ON_3dmObjectAttributes* attributes; };
 
 std::vector<Row> rows(const ONX_Model& model) {
-    if (model.ActiveAndDeletedComponentCount(ON_ModelComponent::Type::RenderLight) != 0)
-        throw std::runtime_error("render lights are not mirrored yet");
-    const unsigned count = model.ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry);
+    // A light is an ON_ModelGeometryComponent like any object, but ONX_Model files it in its
+    // own RenderLight table (ON_ModelGeometryComponent::ComponentType of an ON_Light). Every
+    // writer emits that table from the same component (geometry + attributes), so lights are
+    // rows too, after the model geometry, in table order.
+    const unsigned count = model.ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry) +
+                           model.ActiveComponentCount(ON_ModelComponent::Type::RenderLight);
     if (count > max_rows) throw std::runtime_error("mirror row limit");
     std::vector<Row> out;
-    ONX_ModelComponentIterator it(model, ON_ModelComponent::Type::ModelGeometry);
-    for (auto ref = it.FirstComponentReference(); !ref.IsEmpty(); ref = it.NextComponentReference()) {
-        // Cross-library ON_ClassId::Cast cannot work (pointer compare); RTTI can.
-        const auto* c = dynamic_cast<const ON_ModelGeometryComponent*>(ref.ModelComponent());
-        if (!c) throw std::runtime_error("unsupported native model component");
-        const auto* g = c->Geometry(nullptr);
-        const auto* a = c->Attributes(nullptr);
-        if (!g || !a) throw std::runtime_error("incomplete native object");
-        out.push_back({c, g, a});
+    for (const auto type : {ON_ModelComponent::Type::ModelGeometry, ON_ModelComponent::Type::RenderLight}) {
+        ONX_ModelComponentIterator it(model, type);
+        for (auto ref = it.FirstComponentReference(); !ref.IsEmpty(); ref = it.NextComponentReference()) {
+            // Cross-library ON_ClassId::Cast cannot work (pointer compare); RTTI can.
+            const auto* c = dynamic_cast<const ON_ModelGeometryComponent*>(ref.ModelComponent());
+            if (!c) throw std::runtime_error("unsupported native model component");
+            const auto* g = c->Geometry(nullptr);
+            const auto* a = c->Attributes(nullptr);
+            if (!g || !a) throw std::runtime_error("incomplete native object");
+            out.push_back({c, g, a});
+        }
     }
     if (out.size() != count) throw std::runtime_error("mirror membership changed while reading");
     return out;

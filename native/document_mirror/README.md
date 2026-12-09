@@ -103,7 +103,12 @@ openNURBS manifest keeps a deleted entry's slot, so the mirror adds and removes 
 for each gap and every carried entry and reference keeps its live index
 (`test_parity.py --case test_index_gaps_are_carried_exactly`,
 `test_mirror.py --case test_layer_deletion_rebuilds_with_the_gap`); every record checks that
-its index is the one its model's manifest holds. Render lights and userdata on embedded files and on render content or any of its
+its index is the one its model's manifest holds. Render lights are carried as object rows:
+ONX_Model files an `ON_Light` model-geometry component in its own RenderLight table, and every
+writer emits that table from the same geometry and attributes (`test_parity.py --case
+test_render_lights_are_carried_exactly`); note the document observer still refuses a
+document holding lights, so a Narwhal document with lights stays outside the observed path.
+Userdata on embedded files and on render content or any of its
 descendants (no writer persists it, MEASURED below) refuse at build by name; goo nested where
 no SDK declaration reaches (below) refuses at build by the exact archive comparison.
 

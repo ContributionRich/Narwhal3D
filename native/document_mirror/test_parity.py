@@ -834,6 +834,26 @@ class Parity(unittest.TestCase):
         self.assertEqual(differing(self.path("sdk-written.3dm")), expected)
         self.assertEqual(M.records(M.read(self.path("native.3dm")))[:12], M.records(M.read(self.path("sdk-written.3dm")))[:12])
 
+    def test_render_lights_are_carried_exactly(self):
+        """A light is a model-geometry row of the RenderLight table (ONX_Model gives an
+        ON_Light its own component type). The mirror carries it as an object row: same
+        identity, attributes and exact archive, and the native write equals rhino3dm's own
+        encoding record for record."""
+        live, _ids = rich_document()
+        light = r3.Light()
+        light.Location, light.Diffuse = r3.Point3d(1, 2, 7), (10, 20, 30, 255)
+        light.Name = "Key"
+        attributes = r3.ObjectAttributes()
+        attributes.Name = "Key light"
+        attributes.SetUserString("LightNote", "kept")
+        light_id = live.Objects.Add(light, attributes)
+        self.carried(live)
+        # rhino3dm's object table lists model geometry only (MEASURED: FindId misses a light),
+        # so the carried light is read from the native record stream.
+        records = M.records(M.read(self.path("carried.3dm")))
+        self.assertIn(str(light_id).encode(), records)
+        self.assertIn("LightNote".encode(), records)
+
     def test_index_gaps_are_carried_exactly(self):
         """Deleting a table entry leaves an index gap (the manifest slot stays, MEASURED in
         ON_ComponentManifestTableIndex::RemoveItem). The mirror reproduces each gap, so every

@@ -193,8 +193,14 @@ cpp_mutant writer-drops-user-strings parity:test_native_write_then_rhino3dm_read
 cpp_mutant reader-skips-layers parity:test_rhino3dm_write_then_native_read \
     'if (!model->Read(source.c_str(), &log))' \
     'if (!model->Read(source.c_str(), ~static_cast<unsigned int>(ON_3dmArchiveTableType::layer_table), 0, &log))'
-# Every inventory table is now carried (render lights refuse at build), so the writer's
+# Every inventory table is now carried (render lights too), so the writer's
 # refusal is driven through the native fixture with a mirror naming uncarried tables.
+# Render lights: object rows of the RenderLight table, carried like model geometry.
+cpp_mutant rows-skip-lights parity:test_render_lights_are_carried_exactly \
+    'for (const auto type : {ON_ModelComponent::Type::ModelGeometry, ON_ModelComponent::Type::RenderLight}) {' \
+    'for (const auto type : {ON_ModelComponent::Type::ModelGeometry}) {'
+rust_mutant render-light-uncarried parity:test_render_lights_are_carried_exactly \
+    '    "RenderLight",' '' 'pub const CARRIED: [&str; 18] = [' 'pub const CARRIED: [&str; 17] = ['
 ref_mutant writer-ignores-uncarried parity:test_uncarried_write_refusal \
     'if (!m.uncarried.empty()) {' 'if (false) {'
 cpp_mutant build-drops-settings parity:test_native_write_then_rhino3dm_read \
@@ -241,7 +247,7 @@ cpp_mutant embedded-loaded-length parity:test_embedded_files_are_carried_exactly
 cpp_mutant embedded-drops-identity parity:test_embedded_files_are_carried_exactly \
     'if (!file->SetId(source.Id()))' 'if (false && !file->SetId(source.Id()))'
 rust_mutant embedded-file-uncarried parity:test_embedded_files_are_carried_exactly \
-    '    "EmbeddedFile",' '' 'pub const CARRIED: [&str; 17] = [' 'pub const CARRIED: [&str; 16] = ['
+    '    "EmbeddedFile",' '' 'pub const CARRIED: [&str; 18] = [' 'pub const CARRIED: [&str; 17] = ['
 # Render content (record kind 6): the host's XML text read twice, identity of content and children.
 cpp_mutant build-drops-render-content parity:test_render_content_is_carried_exactly \
     '    {"RenderContent", ON_ModelComponent::Type::RenderContent, 13},' ''
@@ -254,7 +260,7 @@ ref_mutant render-content-drops-child-identity parity:test_render_content_transf
 ref_mutant content-record-omits-children parity:test_render_content_transfer \
     '    content_children(out, rc);' '    (void)0;'
 rust_mutant render-content-uncarried parity:test_render_content_is_carried_exactly \
-    '    "RenderContent",' '' 'pub const CARRIED: [&str; 17] = [' 'pub const CARRIED: [&str; 16] = ['
+    '    "RenderContent",' '' 'pub const CARRIED: [&str; 18] = [' 'pub const CARRIED: [&str; 17] = ['
 # Unknown plug-in userdata on a model component (block definition): our runtime's clone,
 # kept in the source's userdata order with its version provenance.
 ref_mutant component-goo-refused parity:test_idef_userdata_transfer \

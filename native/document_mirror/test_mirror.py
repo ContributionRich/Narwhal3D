@@ -9,7 +9,10 @@ rhino3dm 8.35.0 CPython 3.13 host:
 """
 import argparse
 import importlib.util
+import os
 import sys
+import tempfile
+from pathlib import Path
 import unittest
 
 import rhino3dm as r3
@@ -228,16 +231,18 @@ class Mirror(unittest.TestCase):
 
     def test_unmirrorable_document_drops_the_mirror(self):
         """A rebuild that cannot reproduce the document leaves NO mirror rather than a
-        stale one. Render lights are not mirrored yet (refused by name)."""
-        light = r3.Light()
-        light.Location = r3.Point3d(0, 0, 5)
-        self.f.Objects.Add(light)
-        with self.assertRaisesRegex(RuntimeError, "render lights are not mirrored yet"):
+        stale one. An embedded file past the 16 MiB object limit is refused by name."""
+        payload = Path(tempfile.mkdtemp(dir="/var/tmp")) / "large.bin"
+        payload.write_bytes(os.urandom(17 << 20))
+        self.f.EmbeddedFiles.Add(r3.EmbeddedFile.Read(str(payload)))
+        payload.unlink()
+        payload.parent.rmdir()
+        with self.assertRaisesRegex(RuntimeError, "mirror cannot serialize an embedded file"):
             M.publish(self.mirror, self.f, [])
         self.assertFalse(M.stats(self.mirror)["available"])
         with self.assertRaisesRegex(RuntimeError, "mirror was dropped"):
             M.digests(self.mirror)
-        with self.assertRaisesRegex(RuntimeError, "render lights"):
+        with self.assertRaisesRegex(RuntimeError, "cannot serialize an embedded file"):
             M.build(self.f)
 
     def test_layer_deletion_rebuilds_with_the_gap(self):
