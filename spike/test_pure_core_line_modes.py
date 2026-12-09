@@ -252,6 +252,49 @@ try:
           and near3(res_nurbs_p[1], (8.0, 0.0, 0.0), tol=1e-11),
           f"solve_2curves Perpendicular exact NURBS ellipse + circle (<1e-11) ({res_nurbs_p})")
 
+    # PointToCurve (Issue #400): Tangent & Perpendicular from a fixed point to a curve
+    res_p2c_ell = nlm.solve_point_to_curve(
+        nlm.KIND_TANGENT, (8.0, 0.0, 0.0), e1_desc, (2.0, 1.7, 0.0), (0.0, 0.0, 1.0)
+    )
+    check(res_p2c_ell is not None
+          and near3(res_p2c_ell[0], (8.0, 0.0, 0.0), tol=1e-12)
+          and near3(res_p2c_ell[1], (2.0, math.sqrt(3.0), 0.0), tol=1e-12),
+          f"solve_point_to_curve Tangent exact NURBS ellipse (<1e-12) ({res_p2c_ell})")
+
+    parabola_desc = (
+        nlm.CURVE_NURBS_OPEN,
+        [3.0, 0.0, 4.0, 3.0, 0.0, 0.0, 1.0, 1.0, -2.0, 4.0, 0.0, 1.0, 0.0, -4.0, 0.0, 1.0, 2.0, 4.0, 0.0, 1.0],
+    )
+    res_p2c_parab = nlm.solve_point_to_curve(
+        nlm.KIND_PERPENDICULAR, (0.0, 2.0, 0.0), parabola_desc, (1.2, 1.5, 0.0), (0.0, 0.0, 1.0)
+    )
+    check(res_p2c_parab is not None
+          and near3(res_p2c_parab[0], (0.0, 2.0, 0.0), tol=1e-12)
+          and near3(res_p2c_parab[1], (math.sqrt(1.5), 1.5, 0.0), tol=1e-12),
+          f"solve_point_to_curve Perpendicular NURBS parabola (<1e-12) ({res_p2c_parab})")
+
+    circle_r5_nurbs = _nurbs_ellipse_desc(10.0, 0.0, 5.0, 5.0)
+    s109 = math.sqrt(109.0)
+    res_p2c_circ = nlm.solve_point_to_curve(
+        nlm.KIND_PERPENDICULAR, (0.0, 3.0, 0.0), circle_r5_nurbs, (5.0, 1.0, 0.0), (0.0, 0.0, 1.0)
+    )
+    check(res_p2c_circ is not None
+          and near3(res_p2c_circ[0], (0.0, 3.0, 0.0), tol=1e-12)
+          and near3(res_p2c_circ[1], (10.0 - 50.0 / s109, 15.0 / s109, 0.0), tol=1e-12),
+          f"solve_point_to_curve Perpendicular rational NURBS circle (<1e-12) ({res_p2c_circ})")
+
+    check(nlm.solve_point_to_curve(
+        nlm.KIND_TANGENT, (10.0, 0.0, 0.0), circle_r5_nurbs, (5.0, 1.0, 0.0), (0.0, 0.0, 1.0)
+    ) is None, "solve_point_to_curve Tangent from circle center returns None")
+
+    check(nlm.solve_point_to_curve(
+        nlm.KIND_PERPENDICULAR,
+        (2.0, -4.0, 0.0),
+        (nlm.CURVE_LINE, [-5.0, -4.0, 0.0, 5.0, -4.0, 0.0]),
+        (2.0, -4.0, 0.0),
+        (0.0, 0.0, 1.0),
+    ) == "zero", "solve_point_to_curve zero-length solution returns 'zero'")
+
     # Missing library refusal (no Python fallback)
     old_env = os.environ.get("NARWHAL_PURE_CORE")
     try:
@@ -466,6 +509,7 @@ try:
     import ast
 
     src = (ROOT / "narwhal3d" / "commands.py").read_text(encoding="utf-8")
+    check("_solve_on_curve" not in src, "_solve_on_curve twin is deleted from narwhal3d/commands.py")
     tree = ast.parse(src, filename="narwhal3d/commands.py")
     line_nodes = [
         node for node in tree.body
@@ -475,7 +519,7 @@ try:
         or (isinstance(node, (ast.FunctionDef, ast.ClassDef))
             and node.name in (
                 "_is_visible_object", "_pick_tolerance", "_curve_near",
-                "_solve_on_curve", "LineCmd",
+                "LineCmd",
             ))
     ]
     ns = {
@@ -696,6 +740,124 @@ try:
     p1, p2 = _ends(ctx.added[0])
     check(done and near3(p1, (0, 0, 0)) and near3(p2, (3, 3, 0)),
           f"LineCmd Bisector picked end via Rust project_end ({p1}, {p2})")
+
+    # Perpendicular / Tangent -> Point routed through Rust point_to_curve_v1
+    ctx, msg, done = _run_cmd(
+        ["Perpendicular", "2,2,0", "3,-4,0"],
+        [_LineCurve((-5, -4, 0), (5, -4, 0))],
+    )
+    p1, p2 = _ends(ctx.added[0])
+    check(done and len(ctx.added) == 1 and near3(p1, (2, 2, 0)) and near3(p2, (2, -4, 0)),
+          f"LineCmd Perpendicular Point to line: (2,2,0)-(2,-4,0) ({msg})")
+
+    ctx, msg, done = _run_cmd(
+        ["BothSides=Yes", "Perpendicular", "Point", "2,2,0", "3,-4,0"],
+        [_LineCurve((-5, -4, 0), (5, -4, 0))],
+    )
+    p1, p2 = _ends(ctx.added[0])
+    check(done and len(ctx.added) == 1 and near3(p1, (2, 8, 0)) and near3(p2, (2, -4, 0)),
+          f"LineCmd BothSides Perpendicular Point: (2,8,0)-(2,-4,0) ({msg})")
+
+    ctx, msg, done = _run_cmd(
+        ["Tangent", "10,0,0", "5,1,0"],
+        [_CircleCurve((10, 0, 0), 5.0)],
+    )
+    check(done and not ctx.added and msg == "Line: no tangent point on that curve near the pick",
+          f"LineCmd Tangent Point from circle center refused ({msg!r})")
+
+    # Rational/non-rational NURBS through LineCmd -> pack_curve -> solve_point_to_curve
+    class _NurbsMockCurve(_Curve):
+        def __init__(self, order, rational, knots, cvs, closed, closest_fn):
+            self.Order = order
+            self.IsRational = rational
+            self.IsClosed = closed
+            self.Knots = list(knots)
+            self.Points = [types.SimpleNamespace(X=c[0], Y=c[1], Z=c[2], W=c[3]) for c in cvs]
+            self._closest_fn = closest_fn
+
+        def IsLinear(self):
+            return False
+
+        def TryGetCircle(self):
+            return None
+
+        def TryGetArc(self):
+            return None
+
+        def GetBoundingBox(self):
+            xs = [p.X / p.W for p in self.Points]
+            ys = [p.Y / p.W for p in self.Points]
+            zs = [p.Z / p.W for p in self.Points]
+            return types.SimpleNamespace(
+                Min=_P3(min(xs), min(ys), min(zs)),
+                Max=_P3(max(xs), max(ys), max(zs)),
+            )
+
+    def _mock_nurbs_cp(curve, pt):
+        if isinstance(curve, _NurbsMockCurve):
+            q, dist_val = curve._closest_fn(pt)
+            return types.SimpleNamespace(t=0.0, point=q, distance=dist_val)
+        return _mock_cp_curve(curve, pt)
+
+    mock_nearest.closest_point_on_curve = _mock_nurbs_cp
+    mock_nearest.distance_to_curve = lambda c, p: _mock_nurbs_cp(c, p).distance
+
+    def _nurbs_ellipse_obj(cx, cy, a, b):
+        hp = math.pi / 2.0
+        w = math.sqrt(0.5)
+        knots = [0.0, 0.0, hp, hp, math.pi, math.pi, 3.0 * hp, 3.0 * hp, math.tau, math.tau]
+        cvs = [
+            (cx + a, cy, 0.0, 1.0),
+            ((cx + a) * w, (cy + b) * w, 0.0, w),
+            (cx, cy + b, 0.0, 1.0),
+            ((cx - a) * w, (cy + b) * w, 0.0, w),
+            (cx - a, cy, 0.0, 1.0),
+            ((cx - a) * w, (cy - b) * w, 0.0, w),
+            (cx, cy - b, 0.0, 1.0),
+            ((cx + a) * w, (cy - b) * w, 0.0, w),
+            (cx + a, cy, 0.0, 1.0),
+        ]
+        return _NurbsMockCurve(3, True, knots, cvs, True, lambda pt: ((2.0, 1.7, 0.0), 0.1))
+
+    ctx, msg, done = _run_cmd(
+        ["Tangent", "8,0,0", "2,1.7,0"],
+        [_nurbs_ellipse_obj(0.0, 0.0, 4.0, 2.0)],
+    )
+    p1, p2 = _ends(ctx.added[0])
+    check(done and len(ctx.added) == 1
+          and near3(p1, (8.0, 0.0, 0.0), tol=1e-12)
+          and near3(p2, (2.0, math.sqrt(3.0), 0.0), tol=1e-12),
+          f"LineCmd Tangent Point NURBS ellipse (<1e-12): ({p1}, {p2})")
+
+    circle_nurbs_obj = _NurbsMockCurve(
+        3, True,
+        [0.0, 0.0, math.pi / 2.0, math.pi / 2.0, math.pi, math.pi, 1.5 * math.pi, 1.5 * math.pi, math.tau, math.tau],
+        [
+            (15.0, 0.0, 0.0, 1.0),
+            (15.0 * math.sqrt(0.5), 5.0 * math.sqrt(0.5), 0.0, math.sqrt(0.5)),
+            (10.0, 5.0, 0.0, 1.0),
+            (5.0 * math.sqrt(0.5), 5.0 * math.sqrt(0.5), 0.0, math.sqrt(0.5)),
+            (5.0, 0.0, 0.0, 1.0),
+            (5.0 * math.sqrt(0.5), -5.0 * math.sqrt(0.5), 0.0, math.sqrt(0.5)),
+            (10.0, -5.0, 0.0, 1.0),
+            (15.0 * math.sqrt(0.5), -5.0 * math.sqrt(0.5), 0.0, math.sqrt(0.5)),
+            (15.0, 0.0, 0.0, 1.0),
+        ],
+        True,
+        lambda pt: ((5.0, 1.0, 0.0), 0.1),
+    )
+    ctx, msg, done = _run_cmd(
+        ["Perpendicular", "0,3,0", "5,1,0"],
+        [circle_nurbs_obj],
+    )
+    p1, p2 = _ends(ctx.added[0])
+    check(done and len(ctx.added) == 1
+          and near3(p1, (0.0, 3.0, 0.0), tol=1e-12)
+          and near3(p2, (10.0 - 50.0 / s109, 15.0 / s109, 0.0), tol=1e-12),
+          f"LineCmd Perpendicular Point rational NURBS circle (<1e-12): ({p1}, {p2})")
+
+    mock_nearest.closest_point_on_curve = _mock_cp_curve
+    mock_nearest.distance_to_curve = lambda c, p: _mock_cp_curve(c, p).distance
 
 finally:
     # Cleanly restore BOTH sys.modules AND narwhal3d package attributes
