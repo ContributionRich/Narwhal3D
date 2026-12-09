@@ -265,11 +265,14 @@ not opt-in: it is the application's startup state. See `docs/NATIVE_STARTUP.md`.
 
 ## Native scene publication (blocker A5, first service)
 
-`nh_scene_display_mesh_check` (Rust) refuses a malformed display-mesh request — names,
-versions, buffers, finite single-precision positions, index ranges, 32-bit mesh limits —
-before the host touches Blender data. `nh_scene_publish_display_mesh` (C++,
-`host/wm_narwhal_scene.cc`, installed by `blender_patches/apply_host_core.rs` and exported
-from the executable by name) builds the display mesh with the runtime's own BMesh
-operators, exactly as the Python BMesh path did, and publishes the mesh and object into
-the named scene's collection, all or nothing. Display data only: never document geometry.
-Opt-in through `NARWHAL3D_NATIVE_SCENE_PUBLISH=1`. See `docs/NATIVE_SCENE_PUBLICATION.md`.
+`nh_scene_mesh_check` (Rust) refuses a malformed mesh request — names for the mode,
+versions, buffers, finite single-precision positions, polygon offsets, index ranges, the
+program of mesh steps, the block-definition part tree, 32-bit mesh limits — before the
+host touches Blender data. `nh_scene_publish_mesh` (C++, `host/wm_narwhal_scene.cc`,
+installed by `blender_patches/apply_host_core.rs` and exported from the executable by
+name) builds the display mesh with the runtime's own BMesh operators, exactly as the
+Python display producers did, and either publishes a new mesh and object (into the scene
+collection, or a face-less one into the app-drawn collection) or rewrites an existing
+object's mesh in place, all or nothing. `nh_scene_frame_uv` is the picture UV solve.
+Display data only: never document geometry. Opt-in through
+`NARWHAL3D_NATIVE_SCENE_PUBLISH=1`. See `docs/NATIVE_SCENE_PUBLICATION.md`.

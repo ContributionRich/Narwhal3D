@@ -8,6 +8,7 @@ Pure-rhino3dm helpers (sample_*) are testable without Blender; *_to_bmesh need b
 """
 from __future__ import annotations
 
+import contextlib
 import importlib
 import importlib.util
 from collections import OrderedDict
@@ -138,8 +139,218 @@ def sample_surface_normals(surface, nu: int = 32, nv: int = 32):
 # ---------------------------------------------------------------------------
 
 def _new_bmesh():
+    if _RECORDING[0]:
+        return DisplayMeshSpec()
     import bmesh
     return bmesh.new()
+
+
+# ---------------------------------------------------------------------------
+# Display meshes RECORDED for the runtime (blocker A5, docs/NATIVE_SCENE_PUBLICATION.md)
+#
+# Inside `recording_display()` every display producer below builds a `DisplayMeshSpec`
+# instead of a BMesh: the same calls (`verts.new`, `faces.new`, `edges.new`) record
+# positions, polygons and loose edges, and each mesh operation (`_recalc_normals`,
+# `_shade_smooth`, `_weld`, ...) records one program step. The runtime's
+# `nh_scene_publish_mesh` then builds the identical mesh natively. One producer, two
+# builders: the BMesh one is retired when native publication becomes the default.
+# DISPLAY data only -- never document geometry.
+# ---------------------------------------------------------------------------
+
+_RECORDING = [0]
+
+#: Program steps: the values of host_core.h's NH_SCENE_OP_*.
+OP_RECALC_NORMALS, OP_SHADE_SMOOTH, OP_WELD, OP_SPLIT_SHARP = 1, 2, 3, 4
+OP_SPLIT_LISTED, OP_DISSOLVE_FLAT, OP_FRAME_UV = 5, 6, 7
+
+
+class recording_display:
+    """Context: display producers record `DisplayMeshSpec`s instead of building BMeshes."""
+
+    def __enter__(self):
+        _RECORDING[0] += 1
+        return self
+
+    def __exit__(self, *exc):
+        _RECORDING[0] -= 1
+        return False
+
+
+class _SpecVert:
+    __slots__ = ("index", "normal")       # `normal`: written by producers, never stored
+
+    def __init__(self, index):
+        self.index = index
+
+
+class _SpecVerts:
+    __slots__ = ("_spec",)
+
+    def __init__(self, spec):
+        self._spec = spec
+
+    def new(self, co):
+        points = self._spec._points
+        points.append((float(co[0]), float(co[1]), float(co[2])))
+        return _SpecVert(len(points) - 1)
+
+    def __len__(self):
+        return self._spec.vertex_count()
+
+    def ensure_lookup_table(self):
+        pass
+
+
+class _SpecFaces:
+    __slots__ = ("_spec",)
+
+    def __init__(self, spec):
+        self._spec = spec
+
+    def new(self, verts):
+        self._spec._faces.append(tuple(v.index for v in verts))
+
+    def __len__(self):
+        return self._spec.face_count()
+
+
+class _SpecEdges:
+    __slots__ = ("_spec",)
+
+    def __init__(self, spec):
+        self._spec = spec
+
+    def new(self, verts):
+        a, b = verts
+        self._spec._loose.append((a.index, b.index))
+
+
+class DisplayMeshSpec:
+    """One display mesh as data: what a producer would have built into a BMesh.
+
+    Polygons are recorded as asked; the runtime skips the ones `faces.new` would refuse
+    (too short, a repeated vertex, an existing face), exactly as the producers' own
+    ``try/except ValueError`` did. `program` is the producer's mesh operations, in order.
+    """
+
+    def __init__(self):
+        self._points = []
+        self._faces = []
+        self._loose = []
+        self._arrays = None                # bulk (positions (n, 3), triangles (m, 3))
+        self.split_edges = None
+        self.program = []
+        self.uv_frame = None
+        self.params = {}
+        self.verts = _SpecVerts(self)
+        self.faces = _SpecFaces(self)
+        self.edges = _SpecEdges(self)
+
+    def free(self):
+        pass
+
+    def normal_update(self):
+        pass                               # the runtime derives normals; none are stored
+
+    def step(self, op, **params):
+        for key, value in params.items():
+            if self.params.setdefault(key, value) != value:
+                raise ValueError(f"display mesh step {op}: two different {key} values")
+        self.program.append(op)
+
+    def set_triangles(self, verts, tris):
+        """Bulk positions and triangles (a tessellation) for an empty spec."""
+        import numpy as np
+
+        if self._points or self._faces or self._arrays is not None:
+            raise ValueError("bulk triangles go into an empty display mesh")
+        pos = np.asarray(verts if not isinstance(verts, zip) else list(verts),
+                         dtype=np.float64).reshape(-1, 3)
+        tri = np.asarray(tris if not isinstance(tris, zip) else list(tris),
+                         dtype=np.uint32).reshape(-1, 3)
+        self._arrays = (pos, tri)
+
+    def positions(self):
+        import numpy as np
+
+        if self._arrays is not None:
+            return self._arrays[0]
+        return np.asarray(self._points, dtype=np.float64).reshape(-1, 3)
+
+    def polygons(self):
+        """``(offsets, indices)`` of the recorded polygons."""
+        import numpy as np
+
+        if self._arrays is not None:
+            tri = self._arrays[1]
+            return (np.arange(0, 3 * len(tri) + 1, 3, dtype=np.uint32),
+                    np.ascontiguousarray(tri.reshape(-1)))
+        sizes = np.fromiter((len(f) for f in self._faces), dtype=np.uint64,
+                            count=len(self._faces))
+        offsets = np.zeros(len(self._faces) + 1, dtype=np.uint64)
+        np.cumsum(sizes, out=offsets[1:])
+        from itertools import chain
+        indices = np.fromiter(chain.from_iterable(self._faces), dtype=np.uint32,
+                              count=int(offsets[-1]))
+        return offsets.astype(np.uint32), indices
+
+    def vertex_count(self):
+        return len(self._arrays[0]) if self._arrays is not None else len(self._points)
+
+    def has_faces(self):
+        return bool(self._faces) or (self._arrays is not None and len(self._arrays[1]) > 0)
+
+    def face_count(self):
+        """How many faces the recorded polygons make (`faces.new` refusals excluded)."""
+        faces = self._faces if self._arrays is None else map(tuple, self._arrays[1].tolist())
+        seen = set()
+        for face in faces:
+            key = frozenset(face)
+            if len(face) >= 3 and len(key) == len(face) and key not in seen:
+                seen.add(key)
+        return len(seen)
+
+
+class DisplayMeshGroup:
+    """A block definition's display mesh: children appended in order, each through its
+    optional matrix (``commands._append_bmesh``)."""
+
+    def __init__(self):
+        self.children = []
+
+    def add(self, child, matrix=None):
+        self.children.append((child, None if matrix is None else _matrix16(matrix)))
+
+    def vertex_count(self):
+        return sum(child.vertex_count() for child, _m in self.children)
+
+    def has_faces(self):
+        return any(child.has_faces() for child, _m in self.children)
+
+    def free(self):
+        pass
+
+
+def _matrix16(matrix):
+    """A 4x4 `mathutils.Matrix` as the runtime's 16 column-major floats."""
+    import numpy as np
+
+    return np.array([matrix.col[c][r] for c in range(4) for r in range(4)],
+                    dtype=np.float32)
+
+
+def _is_spec(bm) -> bool:
+    return isinstance(bm, (DisplayMeshSpec, DisplayMeshGroup))
+
+
+def _recalc_normals(bm):
+    """``bmesh.ops.recalc_face_normals(faces=all)``, or its recorded step."""
+    if isinstance(bm, DisplayMeshSpec):
+        bm.step(OP_RECALC_NORMALS)
+        return
+    import bmesh
+
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
 
 
 def curve_to_bmesh(curve, n: int = 64):
@@ -875,8 +1086,6 @@ def surface_to_bmesh(surface, nu=None, nv=None):
     on the surface's own knots. Passing explicit `nu`/`nv` forces a uniform grid,
     for callers that need a fixed one.
     """
-    import bmesh
-
     bm = _new_bmesh()
     if nu is None or nv is None:
         us = _surface_axis_params(surface, 0, CURVE_CHORD_TOL)
@@ -885,7 +1094,7 @@ def surface_to_bmesh(surface, nu=None, nv=None):
         us = _uniform_params(surface.Domain(0), nu)
         vs = _uniform_params(surface.Domain(1), nv)
     _build_grid(bm, surface, us, vs)
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    _recalc_normals(bm)
     _shade_smooth(bm)
     return bm
 
@@ -1207,6 +1416,9 @@ def _shade_smooth(bm):
     face (a box side, a triangulated cap) is coplanar, so smoothing it still
     reads flat. Shading flags only; no vertex moves, so booleans are unaffected.
     """
+    if isinstance(bm, DisplayMeshSpec):
+        bm.step(OP_SHADE_SMOOTH)
+        return
     for f in bm.faces:
         f.smooth = True
 
@@ -1227,11 +1439,18 @@ def _weld_shading(bm, sharp_deg: float = 40.0):
     Shading/topology only -- no vertex MOVES, so the geometry (bbox, volume) is
     unchanged; this touches the DISPLAY mesh, never the brep.
     """
+    thresh = math.radians(sharp_deg)
+    if isinstance(bm, DisplayMeshSpec):
+        _recalc_normals(bm)
+        _weld(bm)
+        bm.step(OP_SPLIT_SHARP, sharp_angle=thresh)
+        _recalc_normals(bm)
+        _shade_smooth(bm)
+        return
     import bmesh
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     _weld(bm)
-    thresh = math.radians(sharp_deg)
     sharp = []
     for e in bm.edges:
         if len(e.link_faces) == 2:
@@ -1457,47 +1676,36 @@ def _world_point(point, frame):
             origin[2] + point[0] * x[2] + point[1] * y[2] + point[2] * z[2])
 
 
-def _world_normal(normal, frame):
-    _origin, x, y, z, _height = frame
-    return (normal[0] * x[0] + normal[1] * y[0] + normal[2] * z[0],
-            normal[0] * x[1] + normal[1] * y[1] + normal[2] * z[1],
-            normal[0] * x[2] + normal[1] * y[2] + normal[2] * z[2])
-
-
 def _cache_mesh_arrays(bm, frame):
-    bm.normal_update()
+    """Canonical (frame-local) positions and polygons of a fresh extrusion display mesh.
+
+    Vertex normals are not kept: the published mesh stores none (`bm.to_mesh` and the
+    runtime both derive them from the faces), so a hit is rebuilt and re-derived."""
+    if isinstance(bm, DisplayMeshSpec):
+        vertices = tuple(_canonical_point(tuple(p), frame) for p in bm.positions().tolist())
+        return vertices, tuple(bm._faces)
     bm.verts.ensure_lookup_table()
     vertices = tuple(_canonical_point(tuple(v.co), frame) for v in bm.verts)
-    normals = tuple((_dot3(tuple(v.normal), frame[1]),
-                     _dot3(tuple(v.normal), frame[2]),
-                     _dot3(tuple(v.normal), frame[3])) for v in bm.verts)
     faces = tuple(tuple(v.index for v in face.verts) for face in bm.faces)
-    return vertices, faces, normals
+    return vertices, faces
 
 
 def _mesh_array_bytes(arrays):
-    vertices, faces, normals = arrays
-    return 24 * (len(vertices) + len(normals)) + 4 * sum(len(f) for f in faces)
+    vertices, faces = arrays
+    return 24 * len(vertices) + 4 * sum(len(f) for f in faces)
 
 
 def _cached_extrusion_bmesh(arrays, frame):
-    import bmesh
-    vertices, faces, normals = arrays
+    vertices, faces = arrays
     bm = _new_bmesh()
-    verts = []
-    for point, normal in zip(vertices, normals):
-        v = bm.verts.new(_world_point(point, frame))
-        v.normal = _world_normal(normal, frame)
-        verts.append(v)
+    verts = [bm.verts.new(_world_point(point, frame)) for point in vertices]
     for indices in faces:
         try:
             bm.faces.new(tuple(verts[i] for i in indices))
         except ValueError:
             pass
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    _recalc_normals(bm)
     bm.normal_update()
-    for vertex, normal in zip(verts, normals):
-        vertex.normal = _world_normal(normal, frame)
     _shade_smooth(bm)
     return bm
 
@@ -1552,8 +1760,6 @@ def brep_to_bmesh(brep, nu: int = 32, nv: int = 32, trim_planar: bool = False,
     (``trim_planar=False``, ``adaptive=False``, fixed 32x32) so their input
     meshing -- and every boolean test -- is unchanged.
     """
-    import bmesh
-
     bm = _new_bmesh()
     for face in brep.Faces:
         if trim_planar:
@@ -1570,7 +1776,7 @@ def brep_to_bmesh(brep, nu: int = 32, nv: int = 32, trim_planar: bool = False,
             vs = _uniform_params(face.Domain(1), nv)
         _build_grid(bm, face, us, vs)
 
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    _recalc_normals(bm)
     _shade_smooth(bm)
     return bm
 
@@ -1642,6 +1848,20 @@ def _tessellation_bmesh(verts, tris, edges=None):
     is used and can expose extra sliver boundaries on curved walls.
     """
     bm = _new_bmesh()
+    if isinstance(bm, DisplayMeshSpec):
+        bm.set_triangles(verts, tris)
+        _recalc_normals(bm)
+        if edges is None:
+            _weld_shading(bm)
+            return bm
+        import numpy as np
+
+        pairs = edges if not isinstance(edges, zip) else list(edges)
+        bm.split_edges = np.asarray(pairs, dtype=np.uint32).reshape(-1, 2)
+        bm.step(OP_SPLIT_LISTED)
+        _recalc_normals(bm)
+        _shade_smooth(bm)
+        return bm
     bv = [bm.verts.new(v) for v in verts]
     for a, b, c in tris:
         try:
@@ -2000,6 +2220,8 @@ def bmesh_to_object(name: str, bm, collection=None, *, allocations=None):
     An optional operation-local allocation ledger receives handles immediately,
     before conversion/linking/callbacks can fail or another document can take over.
     """
+    if _is_spec(bm) and collection is None:
+        return publish_display_spec(name, bm, allocations=allocations)
     import bpy
 
     faceless = len(bm.faces) == 0
@@ -2025,18 +2247,19 @@ def bmesh_to_object(name: str, bm, collection=None, *, allocations=None):
 # ---------------------------------------------------------------------------
 # Native scene publication (blocker A5, docs/NATIVE_SCENE_PUBLICATION.md)
 #
-# Opt-in: with NARWHAL3D_NATIVE_SCENE_PUBLISH=1 a master-backed display mesh is published by
-# the runtime's exported `nh_scene_publish_display_mesh` (host_core C++ + Rust check) from
-# its buffers, with no Python BMesh. DISPLAY data only: the buffers are the viewport mesh
-# of the analytic master, never document geometry. Python remains only because the
-# callers are still Python; this is the ctypes boundary to the native service.
+# Opt-in: with NARWHAL3D_NATIVE_SCENE_PUBLISH=1 every display mesh is RECORDED
+# (`recording_display`) and published by the runtime's exported `nh_scene_publish_mesh`
+# (host_core C++ + Rust check), with no Python BMesh. DISPLAY data only, never document
+# geometry. Python remains only because the callers are still Python; this is the ctypes
+# boundary to the native service.
 # ---------------------------------------------------------------------------
 
 NATIVE_SCENE_PUBLISH_ENV = "NARWHAL3D_NATIVE_SCENE_PUBLISH"
 _NATIVE_SCENE_STATUS = {1: "malformed request", 2: "ABI version mismatch",
-                        3: "beyond the runtime's mesh limits", 4: "unknown scene",
-                        5: "not on the main thread", 6: "the runtime failed",
-                        9: "every triangle collapsed"}
+                        3: "beyond the runtime's mesh limits",
+                        4: "unknown scene or object", 5: "not on the main thread",
+                        6: "the runtime failed", 9: "nothing to draw",
+                        10: "the face-less collection is missing"}
 _NATIVE_SCENE = None
 
 
@@ -2055,18 +2278,30 @@ def native_scene_publish_enabled() -> bool:
 
 
 def _native_scene():
-    """``(function, request type, result type)`` bound to the running executable."""
+    """``(function, part type, request type, result type)`` bound to the executable."""
     global _NATIVE_SCENE
     if _NATIVE_SCENE is None:
         import ctypes as c
 
-        class Mesh(c.Structure):
+        class Part(c.Structure):
+            _fields_ = [("version", c.c_uint32), ("size", c.c_uint32),
+                        ("positions", c.c_void_p), ("face_offsets", c.c_void_p),
+                        ("face_indices", c.c_void_p), ("loose_edges", c.c_void_p),
+                        ("split_edges", c.c_void_p), ("uv_frame", c.c_void_p),
+                        ("matrix", c.c_void_p), ("program", c.c_void_p),
+                        ("vertex_count", c.c_uint64), ("face_count", c.c_uint64),
+                        ("loose_edge_count", c.c_uint64), ("split_edge_count", c.c_uint64),
+                        ("program_length", c.c_uint32), ("flags", c.c_uint32),
+                        ("descendants", c.c_uint32), ("reserved", c.c_uint32),
+                        ("weld_distance", c.c_double), ("sharp_angle", c.c_double),
+                        ("dissolve_angle", c.c_double)]
+
+        class Request(c.Structure):
             _fields_ = [("version", c.c_uint32), ("size", c.c_uint32),
                         ("scene", c.c_char_p), ("name", c.c_char_p),
-                        ("positions", c.c_void_p), ("triangles", c.c_void_p),
-                        ("edges", c.c_void_p), ("vertex_count", c.c_uint64),
-                        ("triangle_count", c.c_uint64), ("edge_count", c.c_uint64),
-                        ("flags", c.c_uint32), ("reserved", c.c_uint32)]
+                        ("faceless_collection", c.c_char_p), ("parts", c.c_void_p),
+                        ("transform", c.c_void_p), ("part_count", c.c_uint64),
+                        ("mode", c.c_uint32), ("flags", c.c_uint32)]
 
         class Result(c.Structure):
             _fields_ = [("version", c.c_uint32), ("size", c.c_uint32),
@@ -2075,77 +2310,143 @@ def _native_scene():
                         ("object_name", c.c_char * 256), ("mesh_name", c.c_char * 256)]
 
         try:
-            function = c.CDLL(None).nh_scene_publish_display_mesh
+            function = c.CDLL(None).nh_scene_publish_mesh
         except AttributeError:
             raise NativeScenePublishUnavailable(
                 "native scene publication is not in this runtime: the executable does not "
-                "export nh_scene_publish_display_mesh") from None
-        function.argtypes = [c.POINTER(Mesh), c.POINTER(Result)]
+                "export nh_scene_publish_mesh") from None
+        function.argtypes = [c.POINTER(Request), c.POINTER(Result)]
         function.restype = c.c_int32
-        _NATIVE_SCENE = (function, Mesh, Result)
+        _NATIVE_SCENE = (function, Part, Request, Result)
     return _NATIVE_SCENE
 
 
-def native_display_buffers(geom, prepared_display=None):
-    """``(verts, tris, real_edges)`` of a master-backed display, or None.
-
-    Exactly the buffers `geometry_to_bmesh` would turn into a BMesh for this geometry:
-    a worker-prepared display, or the analytic master's welded tessellation. None for
-    everything else (and when the master yields no tessellation, which the BMesh path
-    answers by drawing the brep's own faces). ``real_edges`` is None when a prefetched
-    tessellation carried none; that mesh is shaded by angle, in Python.
-    """
-    if prepared_display is not None:
-        prepared_display._check_master(_kernel().master_of(geom))
-        return (prepared_display.vertices, prepared_display.triangles,
-                prepared_display.edges)
-    if not isinstance(geom, (r3.Brep, r3.Extrusion)) or _occt() is None:
-        return None
-    master = _kernel().master_of(geom)
-    if master is None:
-        return None
-    try:
-        from .display_prepare import DisplayPreparationError
-    except ImportError:  # loaded standalone by actual-host probes
-        from display_prepare import DisplayPreparationError
-    try:
-        return _master_tessellation(master)
-    except DisplayPreparationError:
-        raise
-    except Exception:  # noqa: BLE001 -- as `geometry_to_bmesh`: draw the brep's faces
-        return None
+def geometry_display_spec(geom, *, prepared_display=None):
+    """`geometry_to_bmesh`'s display mesh of `geom`, recorded for the runtime."""
+    with recording_display():
+        if prepared_display is None:
+            return geometry_to_bmesh(geom)
+        return geometry_to_bmesh(geom, prepared_display=prepared_display)
 
 
-def publish_display_mesh(name: str, verts, tris, edges, *, allocations=None):
-    """Publish a display mesh through the native service; return its new object.
+def curve_display_spec(curve, tolerance=None, seg_cache=None):
+    """`curve_display_bmesh`'s edge chain, recorded for the runtime."""
+    with recording_display():
+        return curve_display_bmesh(curve, tolerance, seg_cache)
 
-    ``verts``/``tris``/``edges`` are flat or row sequences of positions, triangles and
-    real-edge vertex pairs. The result is the object `bmesh_to_object(name,
-    _tessellation_bmesh(verts, tris, edges))` makes, in the scene collection. Raises
-    `NativeScenePublishUnavailable` or `NativeScenePublishRefused` -- never a silent
-    return to the Python path.
-    """
+
+def _spec_parts(spec, Part):
+    """The preorder part array of `spec` and the buffers it points into."""
     import ctypes as c
 
-    import bpy
     import numpy as np
 
-    function, Mesh, Result = _native_scene()
-    pos = np.ascontiguousarray(np.asarray(verts, dtype=np.float64).reshape(-1))
-    tri = np.ascontiguousarray(np.asarray(tris, dtype=np.uint32).reshape(-1))
-    edg = np.ascontiguousarray(np.asarray(edges, dtype=np.uint32).reshape(-1))
-    if pos.size % 3 or tri.size % 3 or edg.size % 2:
-        raise NativeScenePublishRefused(f"display mesh of {name!r} has ragged buffers")
-    request = Mesh(1, c.sizeof(Mesh), bpy.context.scene.name.encode(), name.encode(),
-                   pos.ctypes.data, tri.ctypes.data, edg.ctypes.data if edg.size else None,
-                   pos.size // 3, tri.size // 3, edg.size // 2, 0, 0)
+    keep, parts = [], []
+
+    def ptr(array):
+        if array is None or len(array) == 0:
+            return None
+        array = np.ascontiguousarray(array)
+        keep.append(array)
+        return array.ctypes.data
+
+    def visit(node, matrix):
+        index = len(parts)
+        parts.append(None)
+        part = Part()
+        part.version, part.size = 1, c.sizeof(Part)
+        part.matrix = ptr(matrix)
+        if isinstance(node, DisplayMeshGroup):
+            for child, child_matrix in node.children:
+                visit(child, child_matrix)
+            part.flags = 1                                   # NH_SCENE_PART_GROUP
+            part.descendants = len(parts) - index - 1
+        else:
+            pos = np.ascontiguousarray(node.positions(), dtype=np.float64).reshape(-1)
+            offsets, indices = node.polygons()
+            loose = np.asarray(node._loose, dtype=np.uint32).reshape(-1)
+            split = (np.zeros(0, np.uint32) if node.split_edges is None else
+                     np.asarray(node.split_edges, dtype=np.uint32).reshape(-1))
+            program = np.asarray(node.program, dtype=np.uint8)
+            part.positions = ptr(pos)
+            part.face_count = len(offsets) - 1
+            part.face_offsets = ptr(offsets) if part.face_count else None
+            part.face_indices = ptr(indices)
+            part.loose_edges, part.loose_edge_count = ptr(loose), len(loose) // 2
+            part.split_edges, part.split_edge_count = ptr(split), len(split) // 2
+            part.program, part.program_length = ptr(program), len(program)
+            if node.uv_frame is not None:
+                part.uv_frame = ptr(np.asarray(node.uv_frame, dtype=np.float64))
+            part.vertex_count = len(pos) // 3
+            part.weld_distance = node.params.get("weld_distance", 0.0)
+            part.sharp_angle = node.params.get("sharp_angle", 0.0)
+            part.dissolve_angle = node.params.get("dissolve_angle", 0.0)
+        parts[index] = part
+
+    visit(spec, None)
+    array = (Part * len(parts))(*parts)
+    keep.append(array)
+    return array, keep
+
+
+def _publish(spec, *, name, scene=None, faceless=None, replace=False, transform=None,
+             require_vertices=False):
+    """One `nh_scene_publish_mesh` call: ``(status, result)``."""
+    import ctypes as c
+
+    import numpy as np
+
+    function, Part, Request, Result = _native_scene()
+    parts, keep = _spec_parts(spec, Part)
+    request = Request()
+    request.version, request.size = 1, c.sizeof(Request)
+    request.scene = scene.encode() if scene is not None else None
+    request.name = name.encode()
+    request.faceless_collection = faceless.encode() if faceless is not None else None
+    request.parts, request.part_count = c.addressof(parts), len(parts)
+    if transform is not None:
+        matrix = np.ascontiguousarray(transform, dtype=np.float32)
+        keep.append(matrix)
+        request.transform = matrix.ctypes.data
+    request.mode = 1 if replace else 0
+    request.flags = 1 if require_vertices else 0
     result = Result()
     result.version, result.size = 1, c.sizeof(Result)
     status = function(c.byref(request), c.byref(result))
+    del keep
+    return status, result
+
+
+def _refused(name, status):
+    return NativeScenePublishRefused(
+        f"native display publication of {name!r} refused: "
+        f"{_NATIVE_SCENE_STATUS.get(status, f'status {status}')}; nothing was changed")
+
+
+def publish_display_spec(name: str, spec, *, allocations=None, require_vertices=False):
+    """Publish a recorded display mesh as a new object; return it.
+
+    The object `bmesh_to_object(name, <the producer's BMesh>)` makes: in the scene
+    collection, or -- face-less -- in the app-drawn `CURVE_COLLECTION`, noted for the
+    curve pass. Raises `NativeScenePublishUnavailable` or `NativeScenePublishRefused`
+    (``require_vertices``: a composition without vertices) -- never a silent return to
+    the Python path.
+    """
+    import bpy
+
+    scene = bpy.context.scene.name
+    faceless = not spec.has_faces()
+    if faceless:
+        curve_collection()                 # as bmesh_to_object does before linking
+    status, result = _publish(spec, name=name, scene=scene, faceless=CURVE_COLLECTION,
+                              require_vertices=require_vertices)
+    if status == 10:                       # every recorded face collapsed: rare
+        curve_collection()
+        faceless = True
+        status, result = _publish(spec, name=name, scene=scene, faceless=CURVE_COLLECTION,
+                                  require_vertices=require_vertices)
     if status != 0:
-        raise NativeScenePublishRefused(
-            f"native display publication of {name!r} refused: "
-            f"{_NATIVE_SCENE_STATUS.get(status, f'status {status}')}; nothing was added")
+        raise _refused(name, status)
     ob = bpy.data.objects.get(result.object_name.decode())
     if ob is None or ob.session_uid != result.session_uid:
         raise NativeScenePublishRefused(
@@ -2153,7 +2454,22 @@ def publish_display_mesh(name: str, verts, tris, edges, *, allocations=None):
     if allocations is not None:
         allocations["meshes"].append(ob.data)
         allocations["objects"].append(ob)
+    if result.faces == 0:
+        if not faceless:
+            curve_collection()
+        note_display_changed(ob.name)
     return ob
+
+
+def replace_display_spec(ob, spec, transform=None):
+    """Write a recorded display mesh into `ob`'s existing mesh (`bm.to_mesh(ob.data)`),
+    after `bm.transform(transform)` when given. Raises like `publish_display_spec`."""
+    status, result = _publish(spec, name=ob.name, replace=True, transform=transform)
+    if status != 0:
+        raise _refused(ob.name, status)
+    if result.session_uid != ob.session_uid:
+        raise NativeScenePublishRefused(
+            f"native display replacement of {ob.name!r} wrote another object")
 
 
 def rebuild_object_mesh(obj_name: str, geom) -> bool:
@@ -2185,14 +2501,19 @@ def rebuild_object_mesh(obj_name: str, geom) -> bool:
     ob = bpy.data.objects.get(obj_name)
     if ob is None or ob.data is None:
         return False
-    if isinstance(geom, r3.PolyCurve):
-        # (what `geometry_to_bmesh` does for any curve) with the object's segment
-        # cache: an in-place edit is usually a grip drag, re-run on every mouse move
-        bm = curve_display_bmesh(geom, seg_cache=_seg_cache_for(ob.name))
+    native = native_scene_publish_enabled()
+    with recording_display() if native else contextlib.nullcontext():
+        if isinstance(geom, r3.PolyCurve):
+            # (what `geometry_to_bmesh` does for any curve) with the object's segment
+            # cache: an in-place edit is usually a grip drag, re-run on every mouse move
+            bm = curve_display_bmesh(geom, seg_cache=_seg_cache_for(ob.name))
+        else:
+            bm = geometry_to_bmesh(geom)
+    if native:
+        replace_display_spec(ob, bm)
     else:
-        bm = geometry_to_bmesh(geom)
-    bm.to_mesh(ob.data)
-    bm.free()
+        bm.to_mesh(ob.data)
+        bm.free()
     if isinstance(geom, r3.Curve):
         ob.data[CURVE_DISPLAY_TOL_KEY] = display_tolerance(geom)
     ob.data.update()
@@ -2313,20 +2634,26 @@ def retessellate_curve_for_view(obj_name, curve, pixels_per_unit,
         import tessellate
     pt = tessellate.SCREEN_PIXEL_TOL if pixel_tol is None else pixel_tol
     world_tol = pt / pixels_per_unit if pixels_per_unit > 0.0 else CURVE_CHORD_TOL
-    bm = curve_display_bmesh(curve, world_tol)
+    native = native_scene_publish_enabled()
+    bm = (curve_display_spec(curve, world_tol) if native else
+          curve_display_bmesh(curve, world_tol))
     # Document curves are in world coordinates, while mesh vertices are object-local.
     # A deferred Gumball commit keeps the old local mesh and carries the committed
     # transform on the display object; re-tessellating the already-transformed document
     # curve under that matrix would apply the move a second time. Preserve the matrix and
     # express the fresh tessellation in its local space before uploading it.
     matrix = ob.matrix_world
-    if not matrix.is_identity:
-        bm.transform(matrix.inverted_safe())
+    inverse = None if matrix.is_identity else matrix.inverted_safe()
     # `bm.to_mesh` tags the mesh's geometry for the depsgraph itself, which is all a
     # face-less display mesh needs. No `Mesh.update`: it re-tags the mesh broadly and
     # makes the next dependency-graph evaluation unnecessarily expensive on each zoom step.
-    bm.to_mesh(ob.data)
-    bm.free()
+    if native:
+        replace_display_spec(ob, bm, None if inverse is None else _matrix16(inverse))
+    else:
+        if inverse is not None:
+            bm.transform(inverse)
+        bm.to_mesh(ob.data)
+        bm.free()
     ob.data[CURVE_DISPLAY_TOL_KEY] = float(world_tol)
     note_display_changed(ob.name)
     return True
@@ -3814,6 +4141,9 @@ BOOLEAN_NU = 32  # fallback grid density for `_welded_brep_mesh` (see note above
 
 def _weld(bm, dist: float = 1e-6):
     """Weld coincident verts. Blender 5.x renamed remove_doubles -> merge_by_dist."""
+    if isinstance(bm, DisplayMeshSpec):
+        bm.step(OP_WELD, weld_distance=float(dist))   # the runtime's remove_doubles
+        return
     import bmesh
 
     if hasattr(bmesh.ops, "merge_by_dist"):
@@ -6152,8 +6482,6 @@ def _glyph_top(font, ch):
 
 def text_to_bmesh(text):
     """The glyphs of an `r3.Text`, filled, on its plane (see the TEXT note above)."""
-    import bmesh
-
     body, o, xa, ya, h, family = text_layout(text)
     bm = _new_bmesh()
     if not body.strip() or h <= 0.0:
@@ -6169,8 +6497,18 @@ def text_to_bmesh(text):
         except ValueError:
             pass
     # one flat face per glyph region instead of a triangle fan (cleaner in Wireframe)
-    bmesh.ops.dissolve_limit(bm, angle_limit=1e-3, verts=bm.verts[:], edges=bm.edges[:])
+    _dissolve_flat(bm, 1e-3)
     return bm
+
+
+def _dissolve_flat(bm, angle):
+    """``bmesh.ops.dissolve_limit(angle_limit=angle, verts=all, edges=all)``, or its step."""
+    if isinstance(bm, DisplayMeshSpec):
+        bm.step(OP_DISSOLVE_FLAT, dissolve_angle=float(angle))
+        return
+    import bmesh
+
+    bmesh.ops.dissolve_limit(bm, angle_limit=angle, verts=bm.verts[:], edges=bm.edges[:])
 
 
 def _has_holes(brep):
@@ -7280,6 +7618,14 @@ def is_planar_surface(geom):
 def _apply_picture_uvs(bm, frame):
     """Give a Picture's display mesh UVs solved against its frame (0..1 across the
     ORIGINAL rectangle, so a trimmed piece keeps its part of the image)."""
+    if isinstance(bm, DisplayMeshSpec):
+        # the runtime solves the same frame per loop (host_core `frame_uv`)
+        bm.uv_frame = [float(c) for key in ("origin", "u", "v") for c in frame[key]]
+        if bm.face_count() and not all(math.isfinite(c) for c in bm.uv_frame):
+            # the legacy per-loop solve refused exactly this, naming the reason
+            raise ValueError("Picture: non-finite or invalid frame/sizing input")
+        bm.step(OP_FRAME_UV)
+        return
     pic = _picture()
     layer = bm.loops.layers.uv.verify()
     for face in bm.faces:

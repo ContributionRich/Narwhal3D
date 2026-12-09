@@ -6,6 +6,13 @@
 //! A display mesh is never document geometry. The exact geometry is the analytic master
 //! and its recipe; these buffers are its viewport render mesh, rebuilt freely and never
 //! read back, measured, saved or booleaned.
+//!
+//! A request is a tree of parts in preorder. A mesh part is positions, polygons, loose
+//! edges and a short program of mesh operations -- the steps the Python display producers
+//! used to run through `bmesh.ops`. A group part (a block definition) has no mesh data of
+//! its own: its `descendants` parts follow it, and each child is appended into it,
+//! optionally through the child's matrix, exactly as a block reference composes its
+//! definition.
 use super::*;
 use std::ffi::{c_char, CStr};
 
@@ -14,27 +21,69 @@ use std::ffi::{c_char, CStr};
 /// longer request would be truncated by the runtime rather than published as asked.
 pub const NAME_MAX: usize = 255;
 /// Bounds that keep every derived count inside the runtime's 32-bit signed mesh indices:
-/// splitting at real edges can at most give each triangle corner its own vertex.
+/// splitting edges can at most give each face corner its own vertex.
 pub const MAX_VERTICES: u64 = 0x1000_0000;
-pub const MAX_TRIANGLES: u64 = 0x2000_0000;
-/// Every triangle collapsed or repeated another: there is nothing to draw.
+pub const MAX_CORNERS: u64 = 0x2000_0000;
+pub const MAX_PARTS: u64 = 0x10_0000;
+pub const PROGRAM_MAX: u32 = 16;
+/// A composition requested REQUIRE_VERTICES built a group with no vertices.
 pub const EMPTY: i32 = 9;
+/// The mesh came out face-less and its face-less collection does not exist yet.
+pub const NEEDS_COLLECTION: i32 = 10;
+
+/// Program operations, in the order a part lists them. Each is one Python display step.
+pub const OP_RECALC_NORMALS: u8 = 1; // bmesh.ops.recalc_face_normals(faces=all)
+pub const OP_SHADE_SMOOTH: u8 = 2; // face.smooth = True for every face
+pub const OP_WELD: u8 = 3; // bmesh.ops.remove_doubles(verts=all, dist=weld_distance)
+pub const OP_SPLIT_SHARP: u8 = 4; // split two-face edges whose angle > sharp_angle
+pub const OP_SPLIT_LISTED: u8 = 5; // split the existing edges among split_edges
+pub const OP_DISSOLVE_FLAT: u8 = 6; // bmesh.ops.dissolve_limit(angle_limit=dissolve_angle)
+pub const OP_FRAME_UV: u8 = 7; // loop UVs solved against uv_frame (a picture)
+
+pub const MODE_CREATE: u32 = 0;
+pub const MODE_REPLACE: u32 = 1;
+pub const PART_GROUP: u32 = 1;
+pub const REQUEST_REQUIRE_VERTICES: u32 = 1;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct DisplayMesh {
+pub struct MeshPart {
+    pub version: u32,
+    pub size: u32,
+    pub positions: *const f64,
+    pub face_offsets: *const u32,
+    pub face_indices: *const u32,
+    pub loose_edges: *const u32,
+    pub split_edges: *const u32,
+    pub uv_frame: *const f64,
+    pub matrix: *const f32,
+    pub program: *const u8,
+    pub vertex_count: u64,
+    pub face_count: u64,
+    pub loose_edge_count: u64,
+    pub split_edge_count: u64,
+    pub program_length: u32,
+    pub flags: u32,
+    pub descendants: u32,
+    pub reserved: u32,
+    pub weld_distance: f64,
+    pub sharp_angle: f64,
+    pub dissolve_angle: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MeshRequest {
     pub version: u32,
     pub size: u32,
     pub scene: *const c_char,
     pub name: *const c_char,
-    pub positions: *const f64,
-    pub triangles: *const u32,
-    pub edges: *const u32,
-    pub vertex_count: u64,
-    pub triangle_count: u64,
-    pub edge_count: u64,
+    pub faceless_collection: *const c_char,
+    pub parts: *const MeshPart,
+    pub transform: *const f32,
+    pub part_count: u64,
+    pub mode: u32,
     pub flags: u32,
-    pub reserved: u32,
 }
 
 #[repr(C)]
@@ -51,7 +100,7 @@ pub struct PublishResult {
 }
 
 /// A name is 1..=NAME_MAX bytes of UTF-8 followed by a terminator within that bound.
-unsafe fn name_ok(name: *const c_char) -> bool {
+pub(crate) unsafe fn name_ok(name: *const c_char) -> bool {
     if name.is_null() {
         return false;
     }
@@ -70,63 +119,291 @@ unsafe fn name_ok(name: *const c_char) -> bool {
     text.to_str().is_ok()
 }
 
-fn check(mesh: &DisplayMesh) -> i32 {
-    if mesh.version != VERSION {
+/// `slice::from_raw_parts` for a count that is zero or backed by a non-null pointer.
+unsafe fn view<'a, T>(data: *const T, count: u64) -> Option<&'a [T]> {
+    if count == 0 {
+        return Some(&[]);
+    }
+    if data.is_null() {
+        return None;
+    }
+    Some(unsafe { std::slice::from_raw_parts(data, count as usize) })
+}
+
+/// The runtime stores single-precision positions; a value that does not survive that
+/// conversion as a finite number cannot be drawn where the document says it is.
+fn storable(values: &[f64]) -> bool {
+    values
+        .iter()
+        .all(|&v| v.is_finite() && v.abs() <= f32::MAX as f64)
+}
+
+fn pairs_ok(pairs: &[u32], vertices: u64) -> bool {
+    pairs
+        .chunks_exact(2)
+        .all(|p| u64::from(p[0]) < vertices && u64::from(p[1]) < vertices && p[0] != p[1])
+}
+
+fn matrix_ok(matrix: *const f32) -> bool {
+    match unsafe { view(matrix, 16) } {
+        Some(m) => m.iter().all(|v| v.is_finite()),
+        None => false,
+    }
+}
+
+fn program_ok(part: &MeshPart, program: &[u8]) -> bool {
+    let mut removed = false;
+    let mut framed = false;
+    for &op in program {
+        match op {
+            OP_RECALC_NORMALS | OP_SHADE_SMOOTH => {}
+            OP_WELD => {
+                if !(part.weld_distance.is_finite() && part.weld_distance >= 0.0) {
+                    return false;
+                }
+                removed = true;
+            }
+            OP_SPLIT_SHARP => {
+                if !part.sharp_angle.is_finite() {
+                    return false;
+                }
+            }
+            // Listed edges name construction-time vertices: none may have been merged away.
+            OP_SPLIT_LISTED => {
+                if removed {
+                    return false;
+                }
+            }
+            OP_DISSOLVE_FLAT => {
+                if !(part.dissolve_angle.is_finite() && part.dissolve_angle >= 0.0) {
+                    return false;
+                }
+                removed = true;
+            }
+            OP_FRAME_UV => framed = true,
+            _ => return false,
+        }
+    }
+    // A frame without a FRAME_UV step (or the reverse) is a caller bug, not a no-op.
+    framed != part.uv_frame.is_null()
+}
+
+/// Check one mesh or group part; on success add its vertex and corner counts.
+fn check_part(part: &MeshPart, totals: &mut (u64, u64)) -> i32 {
+    if part.version != VERSION {
         return VERSION_MISMATCH;
     }
-    if mesh.size != std::mem::size_of::<DisplayMesh>() as u32
-        || mesh.flags != 0
-        || mesh.reserved != 0
+    if part.size != std::mem::size_of::<MeshPart>() as u32
+        || part.flags & !PART_GROUP != 0
+        || part.reserved != 0
     {
         return MALFORMED;
     }
-    if !unsafe { name_ok(mesh.scene) } || !unsafe { name_ok(mesh.name) } {
-        return MALFORMED;
+    if part.flags & PART_GROUP != 0 {
+        let empty = part.vertex_count == 0
+            && part.face_count == 0
+            && part.loose_edge_count == 0
+            && part.split_edge_count == 0
+            && part.program_length == 0
+            && part.uv_frame.is_null();
+        return if empty { OK } else { MALFORMED };
     }
-    let (vertices, triangles, edges) = (mesh.vertex_count, mesh.triangle_count, mesh.edge_count);
-    if vertices == 0 || triangles == 0 {
-        return MALFORMED;
-    }
-    if vertices > MAX_VERTICES || triangles > MAX_TRIANGLES || edges > MAX_TRIANGLES * 3 {
+    let vertices = part.vertex_count;
+    if vertices > MAX_VERTICES
+        || part.face_count > MAX_CORNERS
+        || part.loose_edge_count > MAX_CORNERS
+        || part.split_edge_count > MAX_CORNERS
+    {
         return CAPACITY;
     }
-    if mesh.positions.is_null() || mesh.triangles.is_null() || edges != 0 && mesh.edges.is_null() {
+    if part.program_length > PROGRAM_MAX {
         return MALFORMED;
     }
-    let positions = unsafe { std::slice::from_raw_parts(mesh.positions, vertices as usize * 3) };
-    // The runtime stores single-precision positions; a value that does not survive that
-    // conversion as a finite number cannot be drawn where the document says it is.
-    if positions
-        .iter()
-        .any(|&v| !v.is_finite() || v.abs() > f32::MAX as f64)
+    let Some(positions) = (unsafe { view(part.positions, vertices * 3) }) else {
+        return MALFORMED;
+    };
+    if !storable(positions) {
+        return MALFORMED;
+    }
+    let corners = if part.face_count == 0 {
+        0
+    } else {
+        let Some(offsets) = (unsafe { view(part.face_offsets, part.face_count + 1) }) else {
+            return MALFORMED;
+        };
+        if offsets[0] != 0 || offsets.windows(2).any(|w| w[1] < w[0]) {
+            return MALFORMED;
+        }
+        u64::from(offsets[offsets.len() - 1])
+    };
+    if corners > MAX_CORNERS {
+        return CAPACITY;
+    }
+    let Some(indices) = (unsafe { view(part.face_indices, corners) }) else {
+        return MALFORMED;
+    };
+    if indices.iter().any(|&i| u64::from(i) >= vertices) {
+        return MALFORMED;
+    }
+    for (data, count) in [
+        (part.loose_edges, part.loose_edge_count),
+        (part.split_edges, part.split_edge_count),
+    ] {
+        match unsafe { view(data, count * 2) } {
+            Some(pairs) if pairs_ok(pairs, vertices) => {}
+            _ => return MALFORMED,
+        }
+    }
+    let Some(program) = (unsafe { view(part.program, u64::from(part.program_length)) }) else {
+        return MALFORMED;
+    };
+    if !program_ok(part, program) {
+        return MALFORMED;
+    }
+    if !part.uv_frame.is_null()
+        && !unsafe { view(part.uv_frame, 9) }.is_some_and(|f| f.iter().all(|v| v.is_finite()))
     {
         return MALFORMED;
     }
-    let tris = unsafe { std::slice::from_raw_parts(mesh.triangles, triangles as usize * 3) };
-    if tris.iter().any(|&i| u64::from(i) >= vertices) {
+    totals.0 += vertices;
+    totals.1 += corners;
+    if totals.0 > MAX_VERTICES || totals.1 > MAX_CORNERS {
+        return CAPACITY;
+    }
+    OK
+}
+
+fn check(request: &MeshRequest) -> i32 {
+    if request.version != VERSION {
+        return VERSION_MISMATCH;
+    }
+    if request.size != std::mem::size_of::<MeshRequest>() as u32
+        || request.flags & !REQUEST_REQUIRE_VERTICES != 0
+    {
         return MALFORMED;
     }
-    if edges != 0 {
-        let pairs = unsafe { std::slice::from_raw_parts(mesh.edges, edges as usize * 2) };
-        if pairs
-            .chunks_exact(2)
-            .any(|p| u64::from(p[0]) >= vertices || u64::from(p[1]) >= vertices || p[0] == p[1])
-        {
+    if !unsafe { name_ok(request.name) } {
+        return MALFORMED;
+    }
+    let names_ok = match request.mode {
+        // A new object goes into a scene, and optionally a face-less one elsewhere.
+        MODE_CREATE => {
+            let scene_ok = unsafe { name_ok(request.scene) };
+            let collection_ok = request.faceless_collection.is_null()
+                || unsafe { name_ok(request.faceless_collection) };
+            scene_ok && collection_ok
+        }
+        MODE_REPLACE => request.scene.is_null() && request.faceless_collection.is_null(),
+        _ => false,
+    };
+    if !names_ok {
+        return MALFORMED;
+    }
+    if request.part_count == 0 {
+        return MALFORMED;
+    }
+    if request.part_count > MAX_PARTS {
+        return CAPACITY;
+    }
+    if !request.transform.is_null() && !matrix_ok(request.transform) {
+        return MALFORMED;
+    }
+    let Some(parts) = (unsafe { view(request.parts, request.part_count) }) else {
+        return MALFORMED;
+    };
+    let mut totals = (0u64, 0u64);
+    for part in parts {
+        let status = check_part(part, &mut totals);
+        if status != OK {
+            return status;
+        }
+    }
+    // Preorder tree: the root spans everything; a mesh part has no descendants; every
+    // subtree ends inside its parent's; only a non-root part may carry a matrix.
+    if u64::from(parts[0].descendants) + 1 != request.part_count || !parts[0].matrix.is_null() {
+        return MALFORMED;
+    }
+    let mut open: Vec<usize> = Vec::new(); // end (exclusive) of each enclosing group
+    for (i, part) in parts.iter().enumerate() {
+        while open.last().is_some_and(|&end| i >= end) {
+            open.pop();
+        }
+        let end = i + 1 + part.descendants as usize;
+        if open.last().is_some_and(|&outer| end > outer) || end > parts.len() {
             return MALFORMED;
+        }
+        if part.flags & PART_GROUP == 0 && part.descendants != 0 {
+            return MALFORMED;
+        }
+        if !part.matrix.is_null() && !matrix_ok(part.matrix) {
+            return MALFORMED;
+        }
+        if part.flags & PART_GROUP != 0 {
+            open.push(end);
         }
     }
     OK
 }
 
-/// Check a display-mesh publication request. `OK` means the host may build it.
+/// Check a mesh publication request. `OK` means the host may build it.
 ///
 /// # Safety
-/// `mesh` is null or readable; its non-null buffers are readable for their counts and
+/// `request` is null or readable; its non-null buffers are readable for their counts and
 /// its names are readable up to their terminator or `NAME_MAX + 1` bytes.
 #[no_mangle]
-pub unsafe extern "C" fn nh_scene_display_mesh_check(mesh: *const DisplayMesh) -> i32 {
-    match unsafe { mesh.as_ref() } {
-        Some(mesh) => check(mesh),
+pub unsafe extern "C" fn nh_scene_mesh_check(request: *const MeshRequest) -> i32 {
+    match unsafe { request.as_ref() } {
+        Some(request) => check(request),
         None => MALFORMED,
+    }
+}
+
+/// A picture's texture coordinate of `p`, solved against its frame (origin, u, v): the
+/// same arithmetic as `pure_core::picture_frame::uv_of`, which the Python display path
+/// called for every loop. None where that returns None (a non-finite input or result).
+pub fn frame_uv(frame: &[f64; 9], p: [f64; 3]) -> Option<[f64; 2]> {
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let origin = [frame[0], frame[1], frame[2]];
+    let u = [frame[3], frame[4], frame[5]];
+    let v = [frame[6], frame[7], frame[8]];
+    if !frame.iter().chain(p.iter()).all(|x| x.is_finite()) {
+        return None;
+    }
+    let d = [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
+    let (uu, vv, uv) = (dot(u, u), dot(v, v), dot(u, v));
+    let det = uu * vv - uv * uv;
+    if !det.is_finite() {
+        return None;
+    }
+    if det.abs() <= 1e-300 {
+        return Some([0.0, 0.0]);
+    }
+    let (du, dv) = (dot(d, u), dot(d, v));
+    let su = (du * vv - dv * uv) / det;
+    let sv = (dv * uu - du * uv) / det;
+    (su.is_finite() && sv.is_finite()).then_some([su, sv])
+}
+
+/// `frame_uv` for the host: `frame` is 9 doubles, `point` 3, `out` receives 2.
+///
+/// # Safety
+/// Each pointer is null or readable (writable for `out`) for its stated count.
+#[no_mangle]
+pub unsafe extern "C" fn nh_scene_frame_uv(
+    frame: *const f64,
+    point: *const f64,
+    out: *mut f64,
+) -> i32 {
+    if frame.is_null() || point.is_null() || out.is_null() {
+        return MALFORMED;
+    }
+    let frame = unsafe { &*(frame as *const [f64; 9]) };
+    let point = unsafe { *(point as *const [f64; 3]) };
+    match frame_uv(frame, point) {
+        Some(uv) => {
+            unsafe { std::ptr::copy_nonoverlapping(uv.as_ptr(), out, 2) };
+            OK
+        }
+        None => FAILED,
     }
 }

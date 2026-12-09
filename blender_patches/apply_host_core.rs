@@ -36,8 +36,8 @@ endif()
 # creator/symbols_unix.map, so in-process callers can reach it.
 if(UNIX AND NOT APPLE)
   target_link_options(bf_windowmanager INTERFACE
-    "LINKER:--undefined=nh_scene_publish_display_mesh"
-    "LINKER:--export-dynamic-symbol=nh_scene_publish_display_mesh")
+    "LINKER:--undefined=nh_scene_publish_mesh"
+    "LINKER:--export-dynamic-symbol=nh_scene_publish_mesh")
 endif()
 "#;
 // Native input service: consumed events leave through the existing pie-filter
@@ -646,8 +646,8 @@ mod tests {
             "intern/wm_narwhal_host_core.cc intern/wm_narwhal_scene.cc PROPERTIES COMPILE_OPTIONS \"-fexceptions\""
         ));
         for option in [
-            "\"LINKER:--undefined=nh_scene_publish_display_mesh\"",
-            "\"LINKER:--export-dynamic-symbol=nh_scene_publish_display_mesh\"",
+            "\"LINKER:--undefined=nh_scene_publish_mesh\"",
+            "\"LINKER:--export-dynamic-symbol=nh_scene_publish_mesh\"",
         ] {
             assert_eq!(cmake.matches(option).count(), 1, "{option}");
         }

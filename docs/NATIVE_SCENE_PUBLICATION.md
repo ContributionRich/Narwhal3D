@@ -135,50 +135,113 @@ text-metrics work (A4).
 
 ## 5. Implemented: S1 display-mesh publication (opt-in)
 
-* **Rust** (`native/host_core/src/scene.rs`, `include/host_core.h`): `NhSceneDisplayMesh`,
-  `NhScenePublishResult` and `nh_scene_display_mesh_check`, which refuses by status
-  before any Blender data is touched: wrong version/size, non-zero flags or reserved
-  field, a missing, empty, over-long (more than `MAX_ID_NAME - 3` = 255 bytes, which the
-  runtime would truncate) or non-UTF-8 name, null buffers, a non-finite or out-of-`float`
-  position, a triangle or edge index out of range, an edge with equal ends, or counts
-  beyond the runtime's 32-bit mesh indices (`NH_CAPACITY`).
-* **C++** (`native/host_core/host/wm_narwhal_scene.cc`, installed into the runtime's
-  window manager by `blender_patches/apply_host_core.rs`):
-  `nh_scene_publish_display_mesh` runs the Rust check, then repeats the Python path's
-  calls natively -- BMesh with operator flags, one vertex per position, one face per
-  triangle (a collapsed or already existing face skipped), `recalc_face_normals`,
-  `split_edges` at the real edges that exist, `recalc_face_normals`, every face smooth,
-  `BKE_mesh_add` + `BM_mesh_bm_to_me` (same parameters and geometry tag as
-  `bm.to_mesh`), `BKE_object_add_only_object` with the same user counts and material
-  sync as `bpy.data.objects.new`, and `BKE_collection_object_add` with the same
-  dependency-graph tags and notifiers as `Collection.objects.link`. Both datablocks are
-  published or neither is; an unknown scene is `NH_STALE`, a request whose triangles all
-  collapse is `NH_SCENE_EMPTY` (9), off the main thread `NH_BUSY`.
-* **Export**: the patch adds `nh_scene_*` to the executable's symbol map and links
-  `nh_scene_publish_display_mesh` with `--undefined` + `--export-dynamic-symbol` (Linux;
-  nothing inside the executable calls it). Windows and macOS exports are not done yet.
-* **Opt-in**: `NARWHAL3D_NATIVE_SCENE_PUBLISH=1`. `NarwhalContext._make_display_object`
-  then publishes a master-backed display (an analytic master's welded tessellation, or a
-  worker-prepared display) natively, through `bridge.publish_display_mesh`. Pictures,
-  textured breps, curves, untracked breps and a prefetched tessellation without real
-  edges keep the BMesh path. Once the native route is chosen, a refusal or a runtime
-  without the export raises (`NativeScenePublishRefused`,
-  `NativeScenePublishUnavailable`); it never quietly becomes the Python publication.
-  Without the flag nothing changes.
-* **Equivalence, MEASURED** in the rebuilt runtime (`spike/test_native_scene_publish.py`,
-  359/359): box, cylinder, sphere, torus, box UNION cylinder, drilled box and a box with
-  every edge filleted (up to 11,025 vertices / 22,050 faces), plus an open shell with
-  inconsistent winding, repeated and collapsed triangles and a non-mesh real edge, a box
-  with one face wound inward, and the prepared-display buffer layout: vertex positions,
-  edges, faces, corners, smoothing, face and vertex normals, every attribute, object
-  type, user counts, matrix, material slots and collection are identical to the Python
-  path; name collisions resolve to the same `.001` names; refusals add nothing. Through
-  the flag, the main display path publishes master-backed results natively (identical
-  objects, layer material and boundary-wire flag) and enters the rollback ledger. A
-  runtime whose provenance lists this patch but lacks the export fails the suite; a
-  runtime without the patch is reported as not qualified.
+**One producer, two builders.** Every display producer in `bridge.py` (curves, points,
+surfaces, trimmed-planar and gridded breps, facet breps, pictures, OCCT tessellations of
+masters and of declined breps, prefetched tessellations, cached extrusions, document
+meshes, text) runs unchanged inside `bridge.recording_display()`, where `_new_bmesh()`
+returns a `DisplayMeshSpec`: the same `verts.new` / `faces.new` / `edges.new` calls record
+positions, polygons and loose edges, and each mesh operation records one program step
+(`_recalc_normals`, `_shade_smooth`, `_weld`, `_weld_shading`'s angle split, the listed
+real-edge split, `_dissolve_flat`, `_apply_picture_uvs`). A block definition records a
+`DisplayMeshGroup` of its parts and their matrices. Without recording, the producers build
+the BMesh as before.
 
-Remaining Python in S1: building the BMesh for non-master geometry (curves, planar
-pictures, untracked breps, angle-shaded prefetches), in-place updates
-(`rebuild_object_mesh`, zoom re-tessellation), block instances, and the flags set on the
-published object (`narwhal_boundary_wires`, layer material) -- services S2/S3.
+* **Rust** (`native/host_core/src/scene.rs`, `include/host_core.h`): `NhSceneMeshPart`,
+  `NhSceneMeshRequest`, `NhScenePublishResult`, `nh_scene_mesh_check` and
+  `nh_scene_frame_uv`. The check refuses by status before any Blender data is touched:
+  wrong version/size, unknown flags, non-zero reserved fields, a missing, empty,
+  over-long (more than `MAX_ID_NAME - 3` = 255 bytes, which the runtime would truncate)
+  or non-UTF-8 name, names that do not fit the mode, null buffers behind a count, a
+  non-finite or out-of-`float` position, non-monotonic polygon offsets, an index out of
+  range, a loose or split edge with equal ends, an unknown or over-long program, a listed
+  split after a vertex-removing step (its vertex indices would no longer exist), a UV
+  frame without its step (or the reverse), non-finite step parameters or matrices, a
+  part tree that is not one preorder tree, and counts beyond the runtime's 32-bit mesh
+  indices (`NH_CAPACITY`). `nh_scene_frame_uv` is `pure_core::picture_frame::uv_of`'s
+  arithmetic, which the Python path called for every loop.
+* **C++** (`native/host_core/host/wm_narwhal_scene.cc`, installed into the runtime's window
+  manager by `blender_patches/apply_host_core.rs`): `nh_scene_publish_mesh` runs the Rust
+  check, then repeats the Python calls natively: `bmesh.new()` with operator flags,
+  `verts.new`, `faces.new` (too short, a repeated vertex or an existing face skipped),
+  `edges.new` (an existing edge skipped), then the program -- `recalc_face_normals`, smooth
+  flags, `remove_doubles`, `split_edges` at two-face edges whose `calc_face_angle()`
+  exceeds the angle, `split_edges` at the listed edges that exist, `dissolve_limit`, loop
+  UVs through `uv.verify()` -- and, for a group, `_append_bmesh` (vertices through the
+  mathutils `matrix @ co` arithmetic: float products summed in double; faces with their
+  smooth flag; then face-less edges). It then either creates the mesh and object
+  (`BKE_mesh_add` + `BM_mesh_bm_to_me` with `bm.to_mesh`'s parameters and geometry tag,
+  `BKE_object_add_only_object` with `bpy.data.objects.new`'s user counts and material
+  sync, `BKE_collection_object_add` with `Collection.objects.link`'s tags and notifiers)
+  in the scene collection -- or, face-less, in the named app-drawn collection
+  (`NH_SCENE_NEEDS_COLLECTION` when it does not exist yet) -- or (`NH_SCENE_MODE_REPLACE`)
+  writes into the named object's existing mesh after `bm.transform`'s `mul_m4_v3`. All
+  or nothing; unknown scene or object `NH_STALE`; an empty block definition with
+  `REQUIRE_VERTICES` `NH_SCENE_EMPTY`; off the main thread `NH_BUSY`.
+* **Export**: the patch adds `nh_scene_*` to the executable's symbol map and links
+  `nh_scene_publish_mesh` with `--undefined` + `--export-dynamic-symbol` (Linux; nothing
+  inside the executable calls it). Windows and macOS exports are not done yet.
+* **Opt-in**: `NARWHAL3D_NATIVE_SCENE_PUBLISH=1` routes every display mesh through the
+  runtime: `_make_display_object` (all geometry, including worker-prepared displays and
+  texture frames), `_definition_bmesh`/`_make_instance_display` (block definitions),
+  `rebuild_object_mesh` and `retessellate_curve_for_view` (in place, the moved-display
+  inverse matrix included). `bmesh_to_object` hands a recorded mesh to
+  `publish_display_spec`. A refusal or a runtime without the export raises
+  (`NativeScenePublishRefused`, `NativeScenePublishUnavailable`); it never quietly becomes
+  the Python publication. Without the flag nothing changes.
+* **Equivalence, MEASURED** in the rebuilt runtime (`spike/test_native_scene_publish.py`):
+  every producer site above, published both ways, gives identical vertex positions,
+  edges, faces, corners, smoothing, face and vertex normals, every attribute (UV maps
+  included), object type, user counts, matrix, material slots and collection; face-less
+  results land in the app-drawn collection and are noted for the curve pass; in-place
+  rewrites keep the object and mesh datablocks and their properties; a nested,
+  transformed block definition mixing solids and wires is identical; name collisions
+  resolve to the same `.001` names; refusals add nothing. Through the flag, the display
+  paths make no Python BMesh at all and give the same objects, materials, display flags
+  and properties.
+* **MEASURED, existing behaviour kept**: the glyph dissolve in `text_to_bmesh` changes
+  nothing (553 triangles before and after for "Hi 8"): fresh faces carry no normals yet,
+  so no angle is under the limit. The native step reproduces that; the step itself is
+  proven on a flat fan whose normals are computed first.
+
+## 6. Making native publication the default (prepared, NOT flipped)
+
+What has to be true first:
+
+1. **Every shipped runtime exports the service.** Linux: done in the candidate runtime
+   (`nh_scene_publish_mesh` exported; provenance lists `wm_narwhal_scene.cc`). Windows:
+   not done -- the executable needs a `.def`/`dllexport` entry and the Python boundary
+   needs the executable's own module handle (`ctypes.CDLL(None)` is POSIX-only). The
+   qualified release must be rebuilt with this patch and pass `verify_linux_release.py`.
+2. **The full gate is green with the flag on** (`./run_tests.sh`, `./uishot.sh` and the
+   owned-GUI host suites), not only the suites listed in the receipt.
+3. **An absent service is refused once, at startup, by name** -- not per object -- so a
+   stale runtime cannot open a document that then fails object by object.
+4. **The BMesh consumers that are not display publication are routed or kept
+   deliberately**: the boolean mesh-only Cap input (`_welded_brep_mesh` ->
+   `brep_to_bmesh`) and the library thumbnail scene (`library_geometry.py`, which writes
+   a display BMesh into a temporary scene's mesh). Until then `_new_bmesh`,
+   `_recalc_normals`, `_shade_smooth` and `_weld` keep their BMesh branches (375 bytes).
+5. **Block instances after the first** (`objects.new` with the shared mesh, matrix and
+   properties) and the post-publication flags go native (S2); layer and picture materials
+   are S3.
+6. **Open time is measured on a large document both ways** (the receipt has
+   per-object timings only).
+
+What is then deleted (bytes of the current tree, the BMesh-only branches; MEASURED with
+the receipt's script):
+
+| Site | Bytes |
+|---|---|
+| `bridge._weld_shading` BMesh branch | 490 |
+| `bridge._tessellation_bmesh` BMesh branch | 650 |
+| `bridge._dissolve_flat` BMesh branch | 108 |
+| `bridge._apply_picture_uvs` BMesh branch | 215 |
+| `bridge._cache_mesh_arrays` BMesh branch | 214 |
+| `bridge.bmesh_to_object` BMesh publication | 573 |
+| `bridge.rebuild_object_mesh` `to_mesh` branch | 56 |
+| `bridge.retessellate_curve_for_view` `to_mesh` branch | 122 |
+| `commands._append_bmesh` BMesh append | 866 |
+| **total** | **3,294** |
+
+The producers themselves (grids, trimmed planar faces, curve points) stay Python until
+they move to Rust; they no longer touch BMesh, so that move needs no runtime change.

@@ -183,37 +183,74 @@ int32_t nh_startup_profile(NhStartupProfile *profile);
 int32_t nh_startup_commit(const NhStartupReport *report, uint64_t pid, char *marker,
                           size_t capacity);
 /* Scene publication (blocker A5): DISPLAY data only, never document geometry.
- * A display mesh is welded positions, triangles and the vertex pairs on the solid's
- * real edges. Names are NUL-terminated UTF-8 of 1..NH_SCENE_NAME_MAX bytes; flags and
- * reserved are zero. The core checks a request (nh_scene_display_mesh_check) before the
- * host touches any Blender data; the host's nh_scene_publish_display_mesh builds the
- * mesh with the runtime's own mesh operators, creates the mesh and object datablocks and
- * links the object to the named scene's collection -- all or nothing -- and reports the
- * names the runtime chose. Main thread only (otherwise NH_BUSY); an unknown scene is
- * NH_STALE; triangles that all collapse are NH_SCENE_EMPTY. Nothing is retained. */
+ * A request is a preorder tree of parts. A mesh part is positions, polygons (face_offsets
+ * of face_count + 1 entries into face_indices), loose edges, the vertex pairs to split at
+ * (split_edges) and a program of NH_SCENE_OP_* steps -- the display producers' mesh
+ * operations, run by the runtime in order. A group part (NH_SCENE_PART_GROUP) has no mesh
+ * data; its `descendants` parts follow it and each child is appended into it through the
+ * child's optional matrix (16 floats, column-major), as a block reference composes its
+ * definition. Names are NUL-terminated UTF-8 of 1..NH_SCENE_NAME_MAX bytes; reserved
+ * fields are zero. The core checks a request (nh_scene_mesh_check) before the host
+ * touches any Blender data. nh_scene_publish_mesh builds the mesh with the runtime's own
+ * mesh operators and either creates a mesh and an object linked to the named scene's
+ * collection -- or, face-less, to `faceless_collection` when given (NH_SCENE_NEEDS_COLLECTION
+ * if it does not exist yet) -- or (NH_SCENE_MODE_REPLACE) writes it into the existing
+ * object `name`'s mesh. `transform` (optional, 16 floats) is applied to the finished mesh.
+ * All or nothing; main thread only (otherwise NH_BUSY); an unknown scene or object is
+ * NH_STALE; with NH_SCENE_REQUEST_REQUIRE_VERTICES an empty group is NH_SCENE_EMPTY.
+ * Nothing is retained. */
 #define NH_SCENE_NAME_MAX 255u
 #define NH_SCENE_MAX_VERTICES 0x10000000u
-#define NH_SCENE_MAX_TRIANGLES 0x20000000u
+#define NH_SCENE_MAX_CORNERS 0x20000000u
+#define NH_SCENE_MAX_PARTS 0x100000u
+#define NH_SCENE_PROGRAM_MAX 16u
 #define NH_SCENE_EMPTY 9
+#define NH_SCENE_NEEDS_COLLECTION 10
+#define NH_SCENE_OP_RECALC_NORMALS 1u
+#define NH_SCENE_OP_SHADE_SMOOTH 2u
+#define NH_SCENE_OP_WELD 3u
+#define NH_SCENE_OP_SPLIT_SHARP 4u
+#define NH_SCENE_OP_SPLIT_LISTED 5u
+#define NH_SCENE_OP_DISSOLVE_FLAT 6u
+#define NH_SCENE_OP_FRAME_UV 7u
+#define NH_SCENE_MODE_CREATE 0u
+#define NH_SCENE_MODE_REPLACE 1u
+#define NH_SCENE_PART_GROUP 1u
+#define NH_SCENE_REQUEST_REQUIRE_VERTICES 1u
 typedef struct {
     uint32_t version, size;
-    const char *scene;
-    const char *name;
-    const double *positions;   /* vertex_count x,y,z */
-    const uint32_t *triangles; /* triangle_count vertex triples */
-    const uint32_t *edges;     /* edge_count real-edge vertex pairs; may be null if 0 */
-    uint64_t vertex_count, triangle_count, edge_count;
-    uint32_t flags, reserved;
-} NhSceneDisplayMesh;
+    const double *positions;       /* vertex_count x,y,z */
+    const uint32_t *face_offsets;  /* face_count + 1, from 0, non-decreasing */
+    const uint32_t *face_indices;  /* face_offsets[face_count] vertex indices */
+    const uint32_t *loose_edges;   /* loose_edge_count vertex pairs */
+    const uint32_t *split_edges;   /* split_edge_count vertex pairs */
+    const double *uv_frame;        /* origin, u, v: present iff the program has FRAME_UV */
+    const float *matrix;           /* applied when appended to the parent group */
+    const uint8_t *program;        /* program_length NH_SCENE_OP_* steps */
+    uint64_t vertex_count, face_count, loose_edge_count, split_edge_count;
+    uint32_t program_length, flags;
+    uint32_t descendants, reserved;
+    double weld_distance, sharp_angle, dissolve_angle;
+} NhSceneMeshPart;
+typedef struct {
+    uint32_t version, size;
+    const char *scene;               /* CREATE only */
+    const char *name;                /* the new object's name, or the object to replace */
+    const char *faceless_collection; /* CREATE only, optional */
+    const NhSceneMeshPart *parts;
+    const float *transform;          /* optional, column-major */
+    uint64_t part_count;
+    uint32_t mode, flags;
+} NhSceneMeshRequest;
 typedef struct {
     uint32_t version, size;
     uint32_t vertices, edges, faces, session_uid;
     char object_name[NH_SCENE_NAME_MAX + 1];
     char mesh_name[NH_SCENE_NAME_MAX + 1];
 } NhScenePublishResult;
-int32_t nh_scene_display_mesh_check(const NhSceneDisplayMesh *mesh);
-int32_t nh_scene_publish_display_mesh(const NhSceneDisplayMesh *mesh,
-                                      NhScenePublishResult *result);
+int32_t nh_scene_mesh_check(const NhSceneMeshRequest *request);
+int32_t nh_scene_frame_uv(const double *frame, const double *point, double *out);
+int32_t nh_scene_publish_mesh(const NhSceneMeshRequest *request, NhScenePublishResult *result);
 #ifdef __cplusplus
 }
 #endif
