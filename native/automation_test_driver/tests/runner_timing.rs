@@ -283,10 +283,11 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and reviewed PR #289 (BlendCrv BlendStart=PickPoint, Trim, Point),
 // and reviewed PR #293 (Line Normal, Extension, PointOnCurve, 2Curves),
 // and reviewed PR #281 (Helix/Spiral AroundCurve),
-// and reviewed PR #285 (Circle AroundCurve/FitPoints/Orientation).
+// and reviewed PR #285 (Circle AroundCurve/FitPoints/Orientation),
+// and reviewed PR #286 (shared SubCrv input step).
 const REVIEWED_DISPATCH_SHA: &str =
-    "2feb09499470012d74deb004496e8b34ed8161a07b1bea1b4e6eae815b90aa65";
-const REVIEWED_ADDITIONS: [&str; 36] = [
+    "19583bfda57598f60116556a166e3d1f66afa8d6aa627ca8191150d4740e0603";
+const REVIEWED_ADDITIONS: [&str; 37] = [
     r#"run "native document mirror save shadow (stage S2)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" PYTHONNOUSERSITE=1 PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
     "$PYTHON" -B spike/test_native_document_mirror_shadow.py
@@ -404,6 +405,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_coil_around_curve.py
 "#,
     r#"    spike/test_circle_modes.py
+"#,
+    r#"    spike/test_subcrv_input.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored

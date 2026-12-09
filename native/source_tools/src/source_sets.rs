@@ -306,6 +306,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/offset_boundary.rs",
             "native/pure_core/src/output_layer.rs",
             "native/pure_core/src/stl.rs",
+            "native/pure_core/src/subcrv.rs",
             "native/pure_core/src/surface.rs",
             "native/pure_core/src/surface_display.rs",
             "native/pure_core/src/dxf_approx.rs",
@@ -386,6 +387,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "spike/test_offset_shell.py",
             "spike/test_revolve_options.py",
             "spike/test_transform_normal_options.py",
+            "spike/test_subcrv_input.py",
         ],
     ),
     (

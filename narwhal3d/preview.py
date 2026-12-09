@@ -1755,9 +1755,17 @@ def preview_offset(args, cursor, plane, resolve, cmd=None):
     is drawn live on the cursor's side at the Distance, and flips side with the cursor.
     The running command computes it with the same exact offset as the commit."""
     fn = getattr(cmd, "preview_curves", None)
-    if not args or not callable(fn):
+    if not callable(fn):
+        return []
+    if not args and getattr(cmd, "_subcrv_state", None) is None:
         return []
     return fn(resolve, cursor)
+
+
+def preview_divide(args, cursor, plane, resolve, cmd=None):
+    """`Divide` -- display-only live ``SubCrv`` span while picking the second point."""
+    fn = getattr(cmd, "preview_curves", None)
+    return fn(resolve, cursor) if callable(fn) else []
 
 
 def preview_trace_picture(args, cursor, plane, resolve, cmd=None):
@@ -1880,6 +1888,7 @@ PREVIEWS_WITH_DOC = {
     "revolve": preview_revolve,
     "pipe": preview_pipe,
     "offset": preview_offset,
+    "divide": preview_divide,
     "tracepicture": preview_trace_picture,
     "extrudecrv": preview_extrudecrv,
     "extrudecrvtapered": preview_extrudecrv,

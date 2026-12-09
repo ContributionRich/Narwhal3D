@@ -1537,6 +1537,18 @@ def _option_click_line(cmd, opt_name):
     return opt_name
 
 
+def _subcrv_stage(cmd):
+    """Return the active ``SubCrv`` stage ('curve'|'start'|'end'), or None."""
+    if cmd is None or getattr(cmd, "pending_option", None) is not None:
+        return None
+    state = getattr(cmd, "_subcrv_state", None)
+    if isinstance(state, dict):
+        stage = state.get("stage")
+        if stage in commands.SUBCRV_STAGE_PROMPTS:
+            return stage
+    return None
+
+
 def _prompt_segments_for(cmd):
     """The running command's prompt, split into clickable option segments.
 
@@ -1550,7 +1562,10 @@ def _prompt_segments_for(cmd):
     pending = getattr(cmd, "pending_option", None)
     if pending is not None:
         return opts.value_prompt_segments(pending)
-    if getattr(cmd, "variable_points", False):
+    stage = _subcrv_stage(cmd)
+    if stage is not None:
+        base = commands.SUBCRV_STAGE_PROMPTS[stage]
+    elif getattr(cmd, "variable_points", False):
         base = f"{cmd.name} Point {len(cmd.args) + 1}:"
     else:
         steps = getattr(cmd, "steps", [])
@@ -9223,6 +9238,12 @@ def _wants_point(cmd) -> bool:
     rubber band vanish after the first click of `Circle` as well as making the
     click itself do nothing.
     """
+    if getattr(cmd, "_subcrv_state", None) is not None:
+        if getattr(cmd, "pending_option", None) is not None:
+            return False
+        stage = _subcrv_stage(cmd)
+        if stage is not None:
+            return stage in ("start", "end")
     if getattr(cmd, "variable_points", False):
         return True
     steps = getattr(cmd, "steps", [])
@@ -14700,7 +14721,9 @@ def typed_size_cursor(cmd, cursor, area=None):
       a Diameter / Circumference / Area size mode converted by `radius_from`.
     Preview only: the typed text still goes to the command on Enter.
     """
-    if cmd is None or cursor is None or getattr(cmd, "pending_option", None) is not None:
+    if (cmd is None or cursor is None
+            or getattr(cmd, "pending_option", None) is not None
+            or getattr(cmd, "_subcrv_state", None) is not None):
         return None
     steps = getattr(cmd, "steps", [])
     idx = getattr(cmd, "step_index", 0)
@@ -18635,9 +18658,17 @@ def _hover_object(area, space, region, rx, ry):
 
 
 def _hover_target(cmd, area, space, region, rx, ry):
+    if getattr(cmd, "pending_option", None) is not None:
+        return None
+    stage = _subcrv_stage(cmd)
+    if stage is not None:
+        if stage != "curve":
+            return None
+        name = _hover_object(area, space, region, rx, ry)
+        return ("object", name) if name else None
     steps = getattr(cmd, "steps", None) or []
     idx = getattr(cmd, "step_index", 0)
-    if idx >= len(steps) or getattr(cmd, "pending_option", None) is not None:
+    if idx >= len(steps):
         return None
     prompt, kind = steps[idx][0].lower(), steps[idx][1]
     args = getattr(cmd, "args", None) or []
@@ -22214,24 +22245,28 @@ def _answer_objects_step_with_click(area, space, region, rx, ry):
     hit = _last_click_hit
     if cmd is None or hit is None or getattr(cmd, "pending_option", None) is not None:
         return None
+    stage = _subcrv_stage(cmd)
+    if stage in ("start", "end"):
+        return None
     steps = getattr(cmd, "steps", None) or []
     idx = getattr(cmd, "step_index", 0)
-    if idx >= len(steps) or steps[idx][1] != commands.OBJECTS:
-        return None
-    if cmd is _sweep_selection_command():
-        # The UUID/content was captured by the actual pick before selection
-        # callbacks; a name feed here would discard that acceptance identity.
-        app_state.history.append("> " + hit)
-        before = len(app_state.history)
-        app_state.feed_line('')
-        return app_state.history[-1] if len(app_state.history) > before else None
-    where = object_pick_location(area, space, region, rx, ry, hit)
-    picks = dict(getattr(cmd, "pick_points", None) or {})
-    if where is not None:
-        picks[idx] = tuple(float(c) for c in where)
-    else:
-        picks.pop(idx, None)
-    cmd.pick_points = picks
+    if stage != "curve":
+        if idx >= len(steps) or steps[idx][1] != commands.OBJECTS:
+            return None
+        if cmd is _sweep_selection_command():
+            # The UUID/content was captured by the actual pick before selection
+            # callbacks; a name feed here would discard that acceptance identity.
+            app_state.history.append("> " + hit)
+            before = len(app_state.history)
+            app_state.feed_line('')
+            return app_state.history[-1] if len(app_state.history) > before else None
+        where = object_pick_location(area, space, region, rx, ry, hit)
+        picks = dict(getattr(cmd, "pick_points", None) or {})
+        if where is not None:
+            picks[idx] = tuple(float(c) for c in where)
+        else:
+            picks.pop(idx, None)
+        cmd.pick_points = picks
     app_state.history.append("> " + hit)
     before = len(app_state.history)
     app_state.feed_line(hit)
@@ -22240,6 +22275,9 @@ def _answer_objects_step_with_click(area, space, region, rx, ry):
 
 def _at_selection_step(cmd):
     """True while `cmd` is waiting at an object-selection step (single or set)."""
+    stage = _subcrv_stage(cmd)
+    if stage is not None:
+        return stage == "curve"
     steps = getattr(cmd, "steps", None) or []
     idx = getattr(cmd, "step_index", 0)
     return (idx < len(steps) and steps[idx][1] in commands.SELECTION_KINDS
