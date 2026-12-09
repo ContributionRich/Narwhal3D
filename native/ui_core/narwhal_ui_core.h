@@ -327,6 +327,18 @@ uint32_t narwhal_ui_completion_read(uint64_t handle, uint64_t revision,
 uint32_t narwhal_ui_completion_hit(uint64_t handle, uint64_t revision,
     double x, double y, NarwhalCompletionHitResult *output, size_t output_bytes);
 
+/* Theme / scale / DPI / colour ABI 1 (#386): interface scale, DPI view scale,
+ * IEC 61966-2-1 sRGB/linear colour conversion, design token palettes, and
+ * Blender widget/space theme field maps.
+ * Status: 0 OK, 1 bad argument/pointer/alignment/overlap, 3 buffer too short or bound. */
+uint32_t narwhal_ui_theme_abi(void);
+uint32_t narwhal_ui_scale_compute(uint32_t op, double a, double b, double c,
+    int64_t i_arg, double *out_value, uint32_t *out_flag);
+uint32_t narwhal_ui_color_convert(uint32_t op, double r, double g, double b,
+    double alpha, double *out_rgba, size_t out_len);
+uint32_t narwhal_ui_theme_query(uint32_t op, const uint8_t *input, size_t input_len,
+    uint8_t *output, size_t output_capacity, size_t *output_needed);
+
 #ifdef __cplusplus
 }
 #endif

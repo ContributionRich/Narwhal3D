@@ -33,16 +33,19 @@ EXPORTS = ('narwhal_editor_abi', 'narwhal_editor_close', 'narwhal_editor_edit', 
            'narwhal_transcript_stats',
            'narwhal_ui_cmdbar_abi', 'narwhal_ui_cmdbar_apply',
            'narwhal_ui_cmdbar_hit', 'narwhal_ui_cmdbar_read',
+           'narwhal_ui_color_convert',
            'narwhal_ui_completion_abi', 'narwhal_ui_completion_apply',
            'narwhal_ui_completion_hit', 'narwhal_ui_completion_read',
            'narwhal_ui_content_abi', 'narwhal_ui_content_read',
            'narwhal_ui_glyph_abi', 'narwhal_ui_glyph_batch', 'narwhal_ui_glyph_bounds',
            'narwhal_ui_modal_abi', 'narwhal_ui_modal_guard', 'narwhal_ui_modal_plan',
            'narwhal_ui_route_abi', 'narwhal_ui_route_console',
+           'narwhal_ui_scale_compute',
            'narwhal_ui_text_caret_xy', 'narwhal_ui_text_index_at', 'narwhal_ui_text_layout_abi',
            'narwhal_ui_text_metrics_create', 'narwhal_ui_text_metrics_destroy',
            'narwhal_ui_text_metrics_set_epoch', 'narwhal_ui_text_metrics_stats',
-           'narwhal_ui_text_selection_rects', 'narwhal_ui_text_wrap_spans')
+           'narwhal_ui_text_selection_rects', 'narwhal_ui_text_wrap_spans',
+           'narwhal_ui_theme_abi', 'narwhal_ui_theme_query')
 
 
 def load(source=SOURCE):
@@ -75,6 +78,7 @@ def fake_library(editor=1, popup=1, size=88, missing=(), read_status=0, close_st
     lib.narwhal_ui_cmdbar_abi = lambda: 1
     lib.narwhal_ui_completion_abi = lambda: 1
     lib.narwhal_ui_text_layout_abi = lambda: 1
+    lib.narwhal_ui_theme_abi = lambda: 1
     for name in missing:
         delattr(lib, name)
     return lib
@@ -225,7 +229,7 @@ class GateTests(unittest.TestCase):
     def test_inventory_complete_and_ignores_only_build_caches(self):
         with self.fixture() as f:
             before = f.gate.source_inventory(f.root)
-            self.assertEqual(len(before), 58)
+            self.assertEqual(len(before), 63)
             for name in ('EXTRA.md', 'EXTRA2.md', 'extra_generator.py', 'src/extra_tests.rs'):
                 (f.crate / name).write_text('input')
             after = f.gate.source_inventory(f.root)

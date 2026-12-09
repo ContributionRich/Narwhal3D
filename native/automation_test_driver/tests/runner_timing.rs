@@ -295,8 +295,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the out-of-process save shadow and S4 native writer suites,
 // and the native startup runtime hook (#218: patcher tests and the owned-runtime check).
 const REVIEWED_DISPATCH_SHA: &str =
-    "dd7587d8d5d1423c604e0b1fa3fe474d92a7facc65ac113f291fa115626f5778";
-const REVIEWED_ADDITIONS: [&str; 47] = [
+    "cf0af757d135f659e8e62f1187bbdad7d7a0e515527d7c5001ae1986c05ee7fd";
+const REVIEWED_ADDITIONS: [&str; 48] = [
     r#"run "Rust native-startup patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/apply_native_startup.rs -o "$HOST_CORE_TEST_DIR/startup-patcher"
 "#,
@@ -398,6 +398,9 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"    run "Rust UI-core completion layout" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
         "$PYTHON" -B spike/test_ui_completion_layout.py
+"#,
+    r#"    run "Rust UI-core theme ABI" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
+        "$PYTHON" -B spike/test_ui_theme_abi.py
 "#,
     r#"    spike/test_gumball_align_object.py
 "#,
