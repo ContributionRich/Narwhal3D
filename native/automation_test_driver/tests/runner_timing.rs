@@ -332,9 +332,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 // and PR #456 (Extend Join=Yes and Join=No output planner and integration suite).
 // Gate29 integration: union of the #456 Extend Join suite and the selection-state suite.
+// and the ui_core test retirement (#334: editor/popup/layout/text-metrics assertions moved to Rust).
 const REVIEWED_DISPATCH_SHA: &str =
-    "62e91bda2a0969c5a4661a454a9e189388bdf54d8d6b84877d0baef42bed255e";
-const REVIEWED_ADDITIONS: [&str; 81] = [
+    "fbc9bb776d6a6f7ca1b863bcbef59ab69de3bf672001aaa23f23baad34821668";
+const REVIEWED_ADDITIONS: [&str; 80] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -449,9 +450,6 @@ run "document observer native master lifetime against the snapshot SDK" env PYTH
 run "document observer product master lifetime against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
     "$PYTHON" "$MIRROR_APP/native/document_observer/test_master_lifetime_product.py"
 "#,
-    r#"    run "Rust UI-core completion layout" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
-        "$PYTHON" -B spike/test_ui_completion_layout.py
-"#,
     r#"    spike/test_native_scene_publish.py
 "#,
     r#"    run "Rust UI-core theme ABI" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
@@ -564,7 +562,24 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 20] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 21] = [
+    // Issue #334: ui_core computational/ABI/layout/text-metrics suites moved to native/ui_core/tests/.
+    (
+        r#"    for suite in editor popup_failure; do
+        run "Rust UI-core $suite" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
+            "$PYTHON" -B "spike/test_ui_core_$suite.py"
+    done
+"#,
+        r#"    for suite in editor popup popup_failure callers layout; do
+        run "Rust UI-core $suite" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
+            "$PYTHON" -B "spike/test_ui_core_$suite.py"
+    done
+    run "Rust UI-core cmdbar layout" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
+        "$PYTHON" -B spike/test_ui_cmdbar_layout.py
+    run "Rust UI-core text metrics" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
+        "$PYTHON" -B spike/test_ui_core_text_metrics.py
+"#,
+    ),
     // #520: user_settings.py and spike/test_user_settings.py retired into application_core.
     (
         "    spike/test_preferences.py\n    spike/test_grid_render.py\n",

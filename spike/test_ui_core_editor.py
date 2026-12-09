@@ -1,328 +1,297 @@
-"""Persistent editor qualification. Requires NARWHAL_UI_CORE_LIBRARY, no bpy.
+"""Trimmed ui_core host-adapter smoke. Requires NARWHAL_UI_CORE_LIBRARY, no bpy.
 
-Run python3 -B spike/test_ui_core_editor.py. Golden DATA was captured from the
-original before retirement; no executable Python editor is used as an oracle.
+Computational, ABI, layout, and text-metrics tests live in Rust under
+`native/ui_core/tests/`. This suite retains Python-only loader/stale-library
+refusal across all five production ui_core adapters plus editor/layout/text-metric
+ctypes boundary assertions.
 """
+import ast
 import copy
 import ctypes as C
 import gc
 import importlib.util
-from pathlib import Path
-import hashlib
-from ui_golden_data import DATA
+import math
 import os
+from pathlib import Path
 import sys
-import unicodedata
+from types import ModuleType, SimpleNamespace as NS
 import unittest
 from unittest.mock import patch
 import weakref
 
+from ui_golden_data import GOLDEN_PATH, load_data
+
 ROOT = Path(os.environ.get("UI_CORE_SOURCE_DIR", Path(__file__).resolve().parents[1]))
-spec = importlib.util.spec_from_file_location("ui_core_subject", ROOT / "narwhal3d/textfield.py")
-tf = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(tf)
-adapter = sys.modules["_narwhal_native_textfield"]
+ENV = "NARWHAL_UI_CORE_LIBRARY"
+PKG = ModuleType("_ui_core_host_smoke")
+PKG.__path__ = [str(ROOT / "narwhal3d")]
+sys.modules[PKG.__name__] = PKG
 
 
-def state(f):
+def _load(name, rel):
+    spec = importlib.util.spec_from_file_location(name, ROOT / rel)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+tf = _load("_ui_smoke_tf", "narwhal3d/textfield.py")
+ed = sys.modules["_narwhal_native_textfield"]
+nt = _load(PKG.__name__ + ".native_textfield", "narwhal3d/native_textfield.py")
+np = _load(PKG.__name__ + ".native_popup", "narwhal3d/native_popup.py")
+cb = _load("_ui_smoke_cb", "narwhal3d/native_cmdbar.py")
+cp = _load("_ui_smoke_cp", "narwhal3d/native_completion_layout.py")
+tm = _load("_ui_smoke_tm", "narwhal3d/native_text_layout.py")
+
+
+def _state(f):
     return f.text, f.caret, f.anchor, f.multiline, f.max_chars
 
 
-def outcome(f, method, args):
-    try:
-        return "ok", getattr(f, method)(*args)
-    except Exception as exc:
-        return "error", type(exc).__name__, str(exc)
+class UiCoreHostAdapterSmokeTests(unittest.TestCase):
+    def test_no_bpy_and_all_five_adapters_load_and_refuse_stale(self):
+        self.assertNotIn("bpy", sys.modules)
+        self.assertEqual(ed.library().narwhal_editor_abi(), 1)
+        self.assertEqual(np.library().narwhal_popup_abi(), 1)
+        self.assertEqual(cb.library().narwhal_ui_cmdbar_abi(), 1)
+        self.assertEqual(cp.library().narwhal_ui_completion_abi(), 1)
+        self.assertEqual(tm.library().narwhal_ui_text_layout_abi(), 1)
 
+        stale = NS(**{k: (lambda: 99) for k in (
+            "narwhal_editor_abi", "narwhal_popup_abi", "narwhal_ui_cmdbar_abi",
+            "narwhal_ui_completion_abi", "narwhal_ui_text_layout_abi")})
 
-class EditorTests(unittest.TestCase):
-    def field(self, *args, **kwargs):
-        f = tf.TextField(*args, **kwargs)
-        self.assertIsNotNone(f._native)
-        self.assertIsInstance(f.text, str)  # Prime the same read projection as the old pair fixture.
-        return f
+        with patch.object(ed, "_loaded_library", None), patch.dict(os.environ, {ENV: "/missing/ui.so"}):
+            with self.assertRaises(RuntimeError):
+                tf.TextField("preserve")
+        with patch.object(ed, "_loaded_library", None), patch.object(C, "CDLL", return_value=stale), \
+                patch.dict(os.environ, {ENV: "stale"}):
+            with self.assertRaises(RuntimeError):
+                tf.TextField("preserve")
+        with patch.object(ed, "library", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "required native"):
+                tf.TextField("a\r\nb")
+        with patch.object(ed, "_loaded_library", None), patch.object(Path, "is_file", return_value=False), \
+                patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "required native"):
+                ed.library()
+        with patch.object(ed.unicodedata, "unidata_version", "99.0.0"):
+            with self.assertRaisesRegex(RuntimeError, "unsupported Unicode"):
+                tf.TextField("abc")
 
-    def test_adapter_method_dispatch(self):
-        # The full 6000-transition corpus is replayed by Rust; keep real ctypes
-        # dispatch coverage for every public method through the live adapter.
-        self.assertEqual(len(DATA['editor_adapter']), 1)
-        self.assertEqual(len(DATA['editor_adapter'][0]['steps']), 59)
-        self.assertEqual({step[0] for step in DATA['editor_adapter'][0]['steps']},
-                         {'insert', 'cut', 'move', 'delete', 'set_text', 'home',
-                          'select_all', 'set_caret', 'backspace', '_delete_selection', 'end'})
-        for trace in DATA['editor_adapter']:
-            f = self.field(*trace['args'])
-            self.assertEqual(list(state(f)), trace['initial'])
-            for method, args, expected, after in trace['steps']:
-                self.assertEqual(list(outcome(f, method, args)), expected, (method, args))
-                self.assertEqual(list(state(f)), after, (method, args))
-                self.assertIsNotNone(f._native)
+        with patch.object(np, "library", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "required native"):
+                np.model((1000, 800), 1, None)
+        with patch.object(nt, "_loaded_library", None), patch.dict(os.environ, {ENV: "/missing/no.so"}):
+            with self.assertRaisesRegex(RuntimeError, "cannot load"):
+                np.model((1000, 800), 1, None)
+        with patch.object(nt, "library", return_value=NS()):
+            with self.assertRaisesRegex(RuntimeError, "popup core"):
+                np.library()
 
-    def test_raw_assignments_remain_native(self):
-        f = self.field('abc')
+        for mod in (cb, cp):
+            with patch.object(mod, "_bound", None), patch.object(mod._editor, "library", return_value=stale):
+                with self.assertRaises(RuntimeError):
+                    mod.library()
+        with patch.object(tm, "_loaded_library", None), patch.object(C, "CDLL", return_value=stale), \
+                patch.dict(os.environ, {ENV: "stale"}):
+            with self.assertRaises(RuntimeError):
+                tm.library()
+
+    def test_editor_properties_coercions_hooks_faults_and_layer_ast(self):
+        f = tf.TextField("abc")
         owner = f._native
-        f.caret, f.anchor = 1, 2
-        f.text = 'x\x00\r\ud800'
-        f.max_chars, f.multiline = 2, True
-        self.assertEqual(state(f), ('x\x00\r\ud800', 1, 2, True, 2))
+        f.caret, f.anchor, f.text, f.max_chars, f.multiline = 1, 2, "x\x00\r\ud800", 2, True
+        self.assertEqual(_state(f), ("x\x00\r\ud800", 1, 2, True, 2))
         self.assertIs(f._native, owner)
-        self.assertNotIn('text', f.__dict__)
-        self.assertNotIn('caret', f.__dict__)
-        f.anchor = None
-        self.assertIsNone(f.selection())
-        f.caret = True
-        f.max_chars = True
-        f.multiline = 0
-        self.assertEqual(state(f)[1:], (1, None, False, 1))
+        self.assertNotIn("text", f.__dict__)
+        f.anchor, f.caret, f.max_chars, f.multiline = None, True, True, 0
+        self.assertEqual(_state(f)[1:], (1, None, False, 1))
 
-    def test_invalid_assignments_rejected_atomically(self):
-        for key, value, error in [('caret', -1, ValueError), ('caret', 99, ValueError),
-                ('anchor', 99, ValueError), ('anchor', -1, ValueError),
-                ('anchor', '1', TypeError), ('max_chars', 2.5, TypeError),
-                ('max_chars', 2**90, OverflowError), ('text', None, TypeError),
-                ('text', ['a'], TypeError), ('text', b'abc', TypeError), ('text', 'x', ValueError)]:
-            f = self.field('abc')
-            owner, before, calls = f._native, state(f), f._native.calls
-            with self.assertRaises(error, msg=(key, value)):
-                setattr(f, key, value)
-            self.assertEqual(state(f), before)
-            self.assertIs(f._native, owner)
-            self.assertEqual(owner.calls, calls)
-            f.insert('X')
-            self.assertEqual(f.text, 'abcX')
+        for k, v, err in (("caret", -1, ValueError), ("caret", 99, ValueError), ("anchor", "1", TypeError),
+                          ("max_chars", 2.5, TypeError), ("max_chars", 2**90, OverflowError),
+                          ("text", None, TypeError), ("text", b"abc", TypeError)):
+            g = tf.TextField("abc")
+            before, calls = _state(g), g._native.calls
+            with self.assertRaises(err):
+                setattr(g, k, v)
+            self.assertEqual((_state(g), g._native.calls), (before, calls))
 
-    def test_error_order_and_coercions(self):
-        for select in (True, False):
-            f = self.field('abcd')
-            f.set_caret(1, True)
-            before, calls = state(f), f._native.calls
-            with self.assertRaises(ValueError):
-                f.set_caret('bad', select)
-            self.assertEqual(state(f), before)  # OURS: no partial anchor mutation.
-            self.assertEqual(f._native.calls, calls)
-        f = self.field(b'ab', multiline=1, max_chars=True)
-        self.assertEqual(state(f), ('b', 1, None, True, 1))
-        f.max_chars = None
-        f.set_text(None)
-        self.assertEqual(f.text, 'None')
-        f.set_caret('1', 'yes')
-        self.assertEqual(f.selection(), (1, 4))
-        f.insert(5)
-        self.assertEqual(f.text, 'N5')
-        f.set_text('abcd')
-        f.move(-1.5)
-        self.assertEqual(f.caret, 2)
-        f.move(2**100)
-        self.assertEqual(f.caret, 4)
-        f.move(-2**100)
-        self.assertEqual(f.caret, 0)
-        f.set_caret(2, True)
-        f.move(-.5)
-        self.assertEqual((f.caret, f.anchor), (0, None))
-        class Coercion:
+        g = tf.TextField("abcd")
+        g.set_caret(1, True)
+        with self.assertRaises(ValueError):
+            g.set_caret("bad", True)
+        self.assertEqual(g.selection(), (1, 4))
+        h = tf.TextField(b"ab", multiline=1, max_chars=True)
+        self.assertEqual(_state(h), ("b", 1, None, True, 1))
+        h.max_chars = None
+        h.set_text(None)
+        self.assertEqual(h.text, "None")
+
+        class Coerce:
             def __str__(self):
-                f.set_caret(0)
-                return 'X'
-        f.insert(Coercion())
-        self.assertEqual(state(f)[:3], ('Xabcd', 1, None))
+                g.set_caret(0)
+                return "X"
 
-    def test_subclasses_and_copy_preserve_public_hooks(self):
-        class Field(tf.TextField):
+        g.insert(Coerce())
+        self.assertEqual(_state(g)[:3], ("Xabcd", 1, None))
+
+        class Sub(tf.TextField):
             def set_text(self, text):
-                self.label = 'subclass'
+                self.tag = "sub"
                 super().set_text(str(text).upper())
-            def insert(self, text):
-                return super().insert(str(text).upper())
-        f = Field('abc')
-        self.assertEqual(f.text, 'ABC')
-        f.insert('x')
-        for g in (copy.copy(f), copy.deepcopy(f)):
-            self.assertIs(type(g), Field)
-            self.assertEqual((g.text, g.label), ('ABCX', 'subclass'))
-            self.assertNotEqual(g._native.state.handle, f._native.state.handle)
-            g.insert('y')
-            self.assertEqual(g.text, 'ABCXY')
-        self.assertEqual(f.text, 'ABCX')
 
-    def test_projection_and_no_upload_on_movement(self):
-        f = self.field("a" * 100000)
-        n = f._native
-        text = f.text
-        revision, copied, calls = n.state.text_revision, (n.uploaded, n.downloaded), n.calls
-        for _ in range(100):
-            f.move(-1)
-            self.assertIs(f.text, text)
-        self.assertEqual(n.calls - calls, 100)
-        self.assertEqual((n.uploaded, n.downloaded), copied)
-        self.assertEqual(n.state.text_revision, revision)
-        f.insert("Z")
-        self.assertEqual(n.uploaded - copied[0], 4)
-        self.assertNotEqual(f.text, text)
-        self.assertGreater(n.state.text_revision, revision)
+        s = Sub("ab")
+        for c in (copy.copy(s), copy.deepcopy(s)):
+            self.assertIs(type(c), Sub)
+            self.assertEqual((c.text, c.tag), ("AB", "sub"))
+            self.assertNotEqual(c._native.state.handle, s._native.state.handle)
 
-    def test_lazy_delta_projection(self):
-        f = self.field("a" * 100000)
-        n = f._native
-        before = n.downloaded
-        f.insert("Z")
-        self.assertEqual(f.text, "a" * 100000 + "Z")
-        f.backspace()
-        self.assertEqual(f.text, "a" * 100000)
-        self.assertEqual(n.downloaded - before, 4)
-        # Missing an intermediate projection deliberately falls back to a full READ,
-        # never a full-state upload or replayed edit.
-        f.insert("1")
-        f.insert("2")
-        self.assertEqual(f.text, "a" * 100000 + "12")
-        f.insert("3")
-        g = copy.copy(f)
-        f.move(-1)
-        self.assertEqual(f.text, g.text)
-        self.assertEqual(f.text, "a" * 100000 + "123")
-        f.set_caret(1)
-        f.set_caret(5, True)
-        f.insert("😀")
-        self.assertEqual(f.text, "a😀" + "a" * 99995 + "123")
-
-    def test_native_read_and_output_bounds(self):
-        f = self.field("abc")
-        n, out = f._native, adapter.State()
-        data = (C.c_uint32 * 1)(88)
-        for size in (0, C.sizeof(out)-1, C.sizeof(out)+1):
-            rc = n.lib.narwhal_editor_edit(n.state.handle, 2, 0, 0, data, 1, C.byref(out), size)
-            self.assertEqual(rc, 1)
-        for start, count in ((4, 0), (2, 2), (2**63, 0)):
-            self.assertEqual(n.lib.narwhal_editor_read(n.state.handle, n.state.text_revision, start, data, count), 3)
-        self.assertEqual(f.text, "abc")
-
-    def test_lifetime_and_copy(self):
-        f = self.field("abc")
-        f.set_caret(1, True)
-        for clone in (copy.copy(f), copy.deepcopy(f)):
-            self.assertEqual(state(clone), state(f))
-            self.assertNotEqual(clone._native.state.handle, f._native.state.handle)
-            clone.insert("X")
-            self.assertEqual(f.text, "abc")
-        n = f._native
-        lib, handle = n.lib, n.state.handle
-        ref = weakref.ref(n)
-        del f, n
+        p = tf.TextField("hello")
+        cached = p.text
+        p.move(-1)
+        self.assertIs(p.text, cached)
+        for ver in ("15.1.0", "16.0.0"):
+            with patch.object(ed.unicodedata, "unidata_version", ver):
+                self.assertEqual(bool(tf.TextField("a\u0085b", True)._native.state.flags & 8), ver == "16.0.0")
+        ref = weakref.ref(p._native)
+        del p
         gc.collect()
         self.assertIsNone(ref())
-        self.assertEqual(lib.narwhal_editor_close(handle), 2)
-        f = self.field("closed")
-        f._native.close()
-        for action in (lambda: f.text, lambda: f.insert("x"), lambda: copy.copy(f)):
-            with self.assertRaises(RuntimeError):
-                action()
 
-    def test_adapter_boundary_smoke_chunk0(self):
-        # Adapter-boundary smoke (NOT exhaustive): one real ctypes round-trip
-        # per supported Unicode version, using the original chunk 0 (8192
-        # code points). The exhaustive 272-chunk classifier case now lives in
-        # Rust (native/ui_core/tests/unicode28_golden.rs); this retains the
-        # real Python version dispatch + UTF-32 marshalling through the live
-        # adapter.
-        text = "".join(map(chr, range(8192)))
-        for version in ("15.1.0", "16.0.0"):
-            expected = DATA['unicode_adapter'][version]
-            with patch.object(adapter.unicodedata, "unidata_version", version):
-                f = self.field(text, True)
-                digest = hashlib.sha256(f.text.encode('utf-32-le', 'surrogatepass')).hexdigest()
-                self.assertEqual(digest, expected, (version, digest))
-                self.assertEqual(bool(f._native.state.flags & 8), version == "16.0.0")
-
-    def test_hostile_projection_never_replays(self):
-        for corruption in ("length", "caret", "anchor", "handle", "revision", "text_revision", "flags", "change_start", "change_end", "inserted"):
-            f = self.field("abc")
-            n = f._native
-            real = n.lib
-            class Hostile:
-                def narwhal_editor_edit(self, handle, op, value, flags, data, length, out, size):
-                    rc = real.narwhal_editor_edit(handle, op, value, flags, data, length, out, size)
-                    setattr(out._obj, corruption, (1 << 40) if corruption not in ("revision", "text_revision") else 0)
-                    return rc
-            n.lib = Hostile()
+        cl = tf.TextField("closed")
+        cl._native.close()
+        for fn in (lambda: cl.text, lambda: cl.insert("x"), lambda: copy.copy(cl)):
             with self.assertRaises(RuntimeError):
-                f.insert("X")
-            self.assertIs(f._native, n)
-            calls = n.calls
-            with self.assertRaises(RuntimeError):
-                f.insert("Y")
-            self.assertEqual(n.calls, calls)
-            self.assertNotIn("text", f.__dict__)
-        f = self.field("abc")
-        class Failure:
-            def narwhal_editor_edit(self, *args):
-                return 37
-        f._native.lib = Failure()
-        with self.assertRaises(RuntimeError):
-            f.insert("x")
+                fn()
 
-    def test_transport_exceptions_are_terminal_without_replay(self):
-        for operation in ('edit', 'read'):
-            f = self.field('abc')
-            n, real = f._native, f._native.lib
-            class Transport:
-                def narwhal_editor_edit(self, *args):
-                    real.narwhal_editor_edit(*args)
-                    raise OSError('after native mutation')
-                def narwhal_editor_read(self, *args):
-                    raise OSError('during native read')
-            if operation == 'read':
-                f.insert('X')
-            n.lib = Transport()
+        for fld in ("length", "caret", "handle", "revision", "text_revision", "inserted"):
+            hf = tf.TextField("abc")
+            real = hf._native.lib
+            entries = 0
+
+            def bad_edit(*a, real=real, fld=fld):
+                nonlocal entries
+                entries += 1
+                rc = real.narwhal_editor_edit(*a)
+                setattr(a[-2]._obj, fld, 0 if "revision" in fld else (1 << 40))
+                return rc
+
+            hf._native.lib = NS(narwhal_editor_edit=bad_edit)
+            with self.assertRaises(RuntimeError):
+                hf.insert("X")
+            with self.assertRaises(RuntimeError):
+                hf.insert("Y")
+            self.assertEqual(entries, 1)
+
+        for op in ("edit", "read"):
+            tr = tf.TextField("abc")
+            real = tr._native.lib
+
+            def boom_edit(*a, real=real):
+                real.narwhal_editor_edit(*a)
+                raise OSError("boom")
+
+            if op == "read":
+                tr.insert("X")
+            tr._native.lib = NS(narwhal_editor_edit=boom_edit,
+                                narwhal_editor_read=lambda *a: (_ for _ in ()).throw(OSError("boom")))
             with self.assertRaises(OSError):
-                f.insert('X') if operation == 'edit' else f.text
-            self.assertTrue(n.failed)
-            self.assertIs(f._native, n)
-            calls = n.calls
-            for action in (lambda: f.insert('Y'), lambda: f.text, lambda: copy.copy(f)):
-                with self.assertRaises(RuntimeError):
-                    action()
-            self.assertEqual(n.calls, calls)
+                tr.insert("X") if op == "edit" else tr.text
+            self.assertTrue(tr._native.failed)
+            with self.assertRaises(RuntimeError):
+                tr.text
 
-    def test_input_bound_rejection_preserves_owner(self):
-        f = self.field('abc')
-        before, owner, calls = state(f), f._native, f._native.calls
-        with patch.object(adapter, 'LIMIT', 3):
-            for action in (lambda: f.set_text('abcd'), lambda: f.insert('abcd'),
-                           lambda: setattr(f, 'text', 'abcd')):
+        lim = tf.TextField("abcd")
+        with patch.object(ed, "LIMIT", 3):
+            with self.assertRaises(OverflowError):
+                lim.insert("abcd")
+            with self.assertRaises(RuntimeError):
+                copy.copy(lim)
+
+        tree = ast.parse((ROOT / "narwhal3d/ui.py").read_text(encoding="utf-8"))
+        names = {"layer_rename_begin", "layer_rename_editing", "layer_rename_cancel", "layer_rename_key"}
+        nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+        self.assertEqual(len(nodes), len(names))
+        ns = dict(textfield=tf, _layer_edit=None, _tag_redraw_bands=lambda: None)
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), "ui.py:layer", "exec"), ns)
+        self.assertTrue(ns["layer_rename_begin"]("Original"))
+        lf = ns["_layer_edit"]["field"]
+        self.assertIsNotNone(lf._native)
+        ns["layer_rename_key"]("paste", "New\r\nlayer😀")
+        self.assertEqual(lf.text, "New layer😀")
+        ns["layer_rename_key"]("left", shift=True)
+        ns["layer_rename_key"]("back")
+        self.assertEqual(lf.text, "New layer")
+        ns["layer_rename_key"]("esc")
+        self.assertFalse(ns["layer_rename_editing"]())
+
+    def test_cmdbar_completion_text_metrics_and_golden_digest_boundaries(self):
+        lay = cb.CmdbarLayout()
+        try:
+            s1, s2 = lay.publish(width=400.0, height=94.0), lay.publish(width=500.0, height=94.0)
+            with self.assertRaises(cb.StaleSnapshotError):
+                s1.read_items()
+            with self.assertRaises(ValueError):
+                s2.hit(math.nan, 10.0)
+            with self.assertRaises(ValueError):
+                lay.publish(width=400.0, height=94.0, segments=[("A", "A")], measure=None)
+            for kw in ({"history_count": -1}, {"scroll_offset": -1}, {"max_completions": -1}):
+                with self.assertRaises(ValueError):
+                    lay.publish(width=400.0, height=94.0, **kw)
+        finally:
+            lay.close()
+
+        cl = cp.CompletionLayout()
+        base = dict(anchor_x=0.0, anchor_y=200.0, bounds_width=600.0, bounds_height=200.0)
+        try:
+            c1, c2 = cl.publish(entries=["A"], **base), cl.publish(entries=["B"], **base)
+            with self.assertRaises(cp.StaleSnapshotError):
+                c1.read_items()
+            with self.assertRaises(AttributeError):
+                c2.revision = 1
+            with self.assertRaises(ValueError):
+                cl.publish(entries=["A"], measure=None, auto_width=True, **base)
+            for kw in ({"max_rows": -1}, {"scroll_offset": -1}):
+                with self.assertRaises(ValueError):
+                    cl.publish(**base, **kw)
+            for kw in ({"max_rows": (1 << 64) + 1}, {"scroll_offset": 1 << 64}, {"highlighted_index": 1 << 63}):
                 with self.assertRaises(OverflowError):
-                    action()
-                self.assertEqual(state(f), before)
-                self.assertIs(f._native, owner)
-                self.assertEqual(owner.calls, calls)
-        self.assertFalse(owner.failed)
+                    cl.publish(**base, **kw)
+            seen = []
+            with self.assertRaises(OverflowError):
+                cl.publish(entries=(f"C{i}" for i in range(5000)),
+                           measure=lambda s: seen.append(s) or 7.0, **base)
+            self.assertEqual(seen, [])
+        finally:
+            cl.close()
 
-    def test_clone_length_bound_before_any_read(self):
-        f = self.field("abcd")
-        with patch.object(adapter, "LIMIT", 3):
-            with self.assertRaises(RuntimeError):
-                copy.copy(f)
+        ts = tm.NativeTextLayoutSession(tm.TextMetricEpoch(1, 1, 13.0, 1.0, 1, 1, 1, 45.0))
+        try:
+            with self.assertRaises(tm.StaleMetricEpochError):
+                ts.wrap_spans("AV", 45.0, lambda s: 10.0,
+                              epoch=tm.TextMetricEpoch(2, 1, 13.0, 1.0, 1, 1, 1, 45.0))
+            with self.assertRaises(IndexError):
+                ts.caret_xy([], "AV", 0, lambda s: 10.0)
+            with self.assertRaises(OverflowError):
+                ts.index_at([(0, (1 << 63) - 1)], "A", 0.0, 0, lambda s: 10.0)
+            with self.assertRaises(IndexError):
+                ts.selection_rects([(0, -5)], "AV", (0, 1), lambda s: 10.0)
+            with self.assertRaises(tm.TextMetricFailureError):
+                ts.wrap_spans("AV", 45.0, lambda s: math.inf)
+        finally:
+            ts.close()
+        with patch.object(tm, "__package__", "_qfix"), \
+                patch.dict(sys.modules, {"blf": NS(size=lambda *a: None), "_qfix": NS(textfield=tf)}):
+            with self.assertRaisesRegex(ValueError, "non-empty"):
+                tm.qualify_against_blf([])
+        with self.assertRaisesRegex(RuntimeError, "blf module is unavailable"):
+            tm.qualify_against_blf([("AV fi", 45.0)])
 
-    def test_loader_missing_broken_and_version(self):
-        with patch.object(adapter, "_loaded_library", None), patch.dict(adapter.os.environ, {"NARWHAL_UI_CORE_LIBRARY": "/missing/ui-core.so"}):
-            with self.assertRaises(RuntimeError):
-                tf.TextField("preserve")
-        class Fn:
-            def __call__(self): return 99
-        class Stale:
-            narwhal_editor_abi = Fn()
-        with patch.object(adapter, "_loaded_library", None), patch.object(C, "CDLL", return_value=Stale()), patch.dict(adapter.os.environ, {"NARWHAL_UI_CORE_LIBRARY": "stale"}):
-            with self.assertRaises(RuntimeError):
-                tf.TextField("preserve")
-        with patch.object(adapter, "library", return_value=None):
-            with self.assertRaisesRegex(RuntimeError, 'required native'):
-                tf.TextField('a\r\nb')
-        with patch.object(adapter, '_loaded_library', None), patch.object(Path, 'is_file', return_value=False), patch.dict(os.environ, {}, clear=True):
-            with self.assertRaisesRegex(RuntimeError, 'required native'):
-                adapter.library()
-            with self.assertRaisesRegex(RuntimeError, 'required native'):
-                tf.TextField('preserve')
-        with patch.object(adapter.unicodedata, "unidata_version", "99.0.0"):
-            with self.assertRaisesRegex(RuntimeError, 'unsupported Unicode'):
-                tf.TextField('abc')
+        with patch.object(Path, "read_bytes", return_value=GOLDEN_PATH.read_bytes() + b"\n# tampered\n"):
+            with self.assertRaisesRegex(ValueError, "DATA SHA-256 mismatch"):
+                load_data()
 
 
 if __name__ == "__main__":
