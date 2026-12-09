@@ -4138,22 +4138,24 @@ def draw_ground_shadow():
     # Its scene/GPU batch is cached now, so keep drawing that same cheap batch while moving.
     if space is None or rv3d is None or not _ground_shadow_should_draw(space):
         return
-    from . import ground_shadow
-
-    boxes = ground_shadow_objects()
-    if not boxes:
-        return
-    z = ground_shadow.ground_altitude(boxes)
-    inv = rv3d.view_matrix.inverted()
-    if rv3d.is_perspective:
-        seen = ground_shadow.visible_from(z, eye=tuple(inv.translation))
-    else:
-        seen = ground_shadow.visible_from(z, view_dir_z=float(inv.col[2][2]))
-    if not seen:
-        return
+    gpu = None
     try:
-        import gpu
+        from . import ground_shadow
 
+        boxes = ground_shadow_objects()
+        if not boxes:
+            return
+        z = ground_shadow.ground_altitude(boxes)
+        inv = rv3d.view_matrix.inverted()
+        if rv3d.is_perspective:
+            seen = ground_shadow.visible_from(z, eye=tuple(inv.translation))
+        else:
+            seen = ground_shadow.visible_from(z, view_dir_z=float(inv.col[2][2]))
+        if not seen:
+            return
+        import gpu as _gpu
+
+        gpu = _gpu
         shader = gpu.shader.from_builtin("SMOOTH_COLOR")
         _z, batch = _ground_shadow_draw(boxes, _ground_shadow_key(), shader)
         if batch is None:
@@ -4166,12 +4168,13 @@ def draw_ground_shadow():
     except Exception as e:  # noqa: BLE001
         print(f"[narwhal3d] ground shadow draw failed: {e!r}")
     finally:
-        try:
-            gpu.state.blend_set("NONE")
-            gpu.state.depth_test_set("NONE")
-            gpu.state.depth_mask_set(True)
-        except Exception:  # noqa: BLE001
-            pass
+        if gpu is not None:
+            try:
+                gpu.state.blend_set("NONE")
+                gpu.state.depth_test_set("NONE")
+                gpu.state.depth_mask_set(True)
+            except Exception:  # noqa: BLE001
+                pass
 
 
 #: Backwards-compatible legacy override used only by old pure/display fixtures. Live UI
