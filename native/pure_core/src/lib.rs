@@ -49,6 +49,7 @@ pub mod interpolate;
 pub mod joinchain;
 pub mod line_modes;
 pub mod line_samples;
+pub mod loft;
 pub mod macro_parse;
 pub mod macro_plan;
 mod metadata_ffi;

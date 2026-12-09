@@ -228,9 +228,46 @@ if loose is not None:
     check(gap > 0.5, f"Style=Loose is a different surface that leaves the middle curve ({gap:.2f})")
 else:
     check(False, f"Style=Loose builds ({msg!r})")
-ctx, msg = run("loft", rings, [""], select=["r1", "r2", "r3"], opts_=[("Closed", True)])
-check(not ctx.added and "not implemented" in (msg or ""),
-      f"Closed=Yes says it is not implemented ({msg!r})")
+# Closed=Yes requires >= 3 curves and builds an exact periodic closed surface.
+torus_rings = []
+for idx, ang in enumerate((0.0, 0.5 * math.pi, math.pi, 1.5 * math.pi)):
+    ring = r3.Circle(r3.Point3d(0.0, 0.0, 0.0), 3.0).ToNurbsCurve()
+    ring = bridge.transform_geometry(
+        ring, r3.Transform.Rotation(0.5 * math.pi, r3.Vector3d(1.0, 0.0, 0.0), r3.Point3d(0.0, 0.0, 0.0)))
+    ring = bridge.transform_geometry(ring, r3.Transform.Translation(10.0, 0.0, 0.0))
+    if ang != 0.0:
+        ring = bridge.transform_geometry(
+            ring, r3.Transform.Rotation(ang, r3.Vector3d(0.0, 0.0, 1.0), r3.Point3d(0.0, 0.0, 0.0)))
+    torus_rings.append((f"t{idx}", ring))
+ctx, msg = run("loft", torus_rings, [""], select=["t0", "t1", "t2", "t3"], opts_=[("Closed", True)])
+cm = kernel.master_of(ctx.added[0]) if ctx.added else None
+check(cm is not None and kernel.honesty_problem(ctx.added[0]) is None
+      and "Closed" in (msg or "") and ob.face_types(cm) == {"BSPLINE": 1},
+      f"Closed=Yes with 4 ring curves builds an exact closed surface ({msg!r})")
+ctx, msg = run("loft", torus_rings[:2], [""], select=["t0", "t1"], opts_=[("Closed", True)])
+check(not ctx.added and "at least 3" in (msg or "").lower(),
+      f"Closed=Yes with <3 curves is refused ({msg!r})")
+ctx, msg = run("loft", rings, ["r1", "Point", "0,0,10"])
+pm = kernel.master_of(ctx.added[0]) if ctx.added else None
+check(pm is not None and kernel.honesty_problem(ctx.added[0]) is None
+      and "Point" in (msg or ""),
+      f"Loft Point tapers a circle to an exact apex surface ({msg!r})")
+if pm is not None:
+    from OCP.BRep import BRep_Tool
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+    degen_edges = 0
+    exp_e = TopExp_Explorer(pm, TopAbs_EDGE)
+    while exp_e.More():
+        edge = TopoDS.Edge_s(exp_e.Current()) if hasattr(TopoDS, "Edge_s") else TopoDS.Edge(exp_e.Current())
+        if BRep_Tool.Degenerated_s(edge):
+            degen_edges += 1
+        exp_e.Next()
+    check(degen_edges == 1, f"Point-tapered loft has 1 degenerate apex edge in OCCT (got {degen_edges})")
+ctx, msg = run("loft", rings, ["Closed=Yes", "Point"])
+check(not ctx.added and "cannot be used together" in (msg or "").lower(),
+      f"Closed=Yes and Point cannot be combined ({msg!r})")
 ctx, msg = run("loft", rings[:1] + [("l1", L((0, 0, 5), (5, 0, 5)))], [""], select=["r1", "l1"])
 check(not ctx.added and "all open or all closed" in (msg or ""),
       f"mixing open and closed curves is refused ({msg!r})")

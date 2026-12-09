@@ -8639,13 +8639,13 @@ class RevolveCmd(Command):
 
 class LoftCmd(Command):
     """`Loft` -- the command behavior: "Select the curves in the order in which the
-    surface should pass through them." MEASURED: this used to loft exactly two curves
-    with a ruled surface and no options. It now takes any number of sections in pick
-    order, aligns their directions and seams automatically, and builds every
-    `LoftType` the reference API defines except the obsolete Developable -- all exact
-    NURBS with a recipe (`bridge.loft_brep`)."""
+    surface should pass through them." Takes any number of sections in pick order,
+    aligns their directions and seams automatically, supports `Closed` (>= 3 curves,
+    periodic seam at the first curve) and `Point` (taper to a start and/or end apex
+    point), and builds every `LoftType` except the obsolete Developable as exact NURBS
+    with a durable recipe (`bridge.loft_brep`)."""
     name = "Loft"
-    description = "Loft a surface through two or more curves, in the order picked."
+    description = "Loft a surface through curves (optionally closed or tapered to a point)."
     steps = [("Select curves to loft:", OBJECTS_MULTI)]
     accepts_curve_subobjects = True
     accepts_subobjects = True
@@ -8656,10 +8656,117 @@ class LoftCmd(Command):
                     help="Normal: chord-length skin. Loose: control points of the curves. "
                          "Tight: square-root chord skin. Straight: ruled. Uniform: uniform knots."),
         opts.Option("Closed", opts.TOGGLE, default=False,
-                    help="Continue the surface past the last curve back to the first "
-                         "(not implemented yet)."),
-        opts.Option("Point", opts.MODE, help="Taper to a point (not implemented yet)."),
+                    help="Continue the surface past the last curve back to the first."),
+        opts.Option("Point", opts.MODE, help="Taper to a point at the start or end."),
     )
+
+    def __init__(self):
+        super().__init__()
+        self._start_point = None
+        self._end_point = None
+        self._picking_point = None  # None | "start" | "end"
+
+    def _last_point(self):
+        if self._start_point is not None:
+            return self._start_point
+        return super()._last_point()
+
+    def active_modes(self):
+        modes = {m for m in super().active_modes() if m != "Point"}
+        if self._start_point is not None or self._end_point is not None or self._picking_point is not None:
+            modes.add("Point")
+        return modes
+
+    def on_option_set(self, option, value, ctx):
+        if option.name == "Closed" and value and (
+                self._start_point is not None or self._end_point is not None
+                or self._picking_point is not None):
+            self.opt["Closed"] = False
+            return "Loft: Closed and Point cannot be used together", False
+        return super().on_option_set(option, value, ctx)
+
+    def _capture_selected_curves_for_point(self, ctx):
+        if self.accepts_curve_subobjects:
+            try:
+                refs = self._curve_component_refs(ctx)
+            except curve_inputs.CurveInputError as exc:
+                return False, f"Loft: {exc}"
+            if refs:
+                self._pending_multi.extend(refs)
+                self._clear_curve_input_selection(ctx)
+                return True, None
+        if self._pending_multi:
+            return True, None
+        getter = getattr(ctx, "selected_objects", None)
+        try:
+            selected = [o.name for o in (getter() or [])] if callable(getter) else []
+        except Exception:  # noqa: BLE001
+            selected = []
+        if selected:
+            self._pending_multi.extend(selected)
+            self._clear_curve_input_selection(ctx)
+            return True, None
+        return False, None
+
+    def on_mode(self, name, ctx):
+        if name == "Point":
+            if self.opt.get("Closed"):
+                return "Loft: Closed and Point cannot be used together", False
+            if self._picking_point is not None:
+                return "Loft: pick the taper point or press Enter to cancel", False
+            has_curves, err = self._capture_selected_curves_for_point(ctx)
+            if err:
+                return err, False
+            if not has_curves:
+                if self._start_point is not None:
+                    return "Loft: select at least one curve before picking the end point", False
+                self._picking_point = "start"
+                self.steps = [("Start point for loft:", POINT)]
+                self.step_index = 0
+                return None, False
+            if self._end_point is not None:
+                return "Loft: an end point has already been picked", False
+            self._picking_point = "end"
+            self.steps = [("End point for loft:", POINT)]
+            self.step_index = 0
+            return None, False
+        return super().on_mode(name, ctx)
+
+    def _feed(self, text: str, ctx):
+        if self._picking_point is not None and self.pending_option is None:
+            raw = (text or "").strip()
+            if self.options and raw and not self._numeric_input_wins(raw):
+                m = opts.match(raw, self.options, self.opt)
+                if m.status != opts.NONE:
+                    return self._apply_option(m, ctx)
+            if not raw:
+                return "Loft cancelled", True
+            try:
+                pt = self._parse(POINT, raw, ctx)
+            except ValueError as exc:
+                return str(exc), False
+            role = self._picking_point
+            self._picking_point = None
+            if role == "start":
+                self._start_point = pt
+                self.steps = [("Select curves to loft:", OBJECTS_MULTI)]
+                self.step_index = 0
+                return f"Loft start point set ({pt[0]:g}, {pt[1]:g}, {pt[2]:g}) -- select curves to loft", False
+            self._end_point = pt
+            self.args = [list(self._pending_multi)]
+            self._pending_multi = []
+            self.steps = [("Select curves to loft:", OBJECTS_MULTI)]
+            self.step_index = 1
+            return self.execute(ctx)
+        if (self._start_point is not None and not (text or "").strip()
+                and not self._pending_multi and self.pending_option is None
+                and self.step_index == 0):
+            has_curves, err = self._capture_selected_curves_for_point(ctx)
+            if err:
+                return err, False
+            if not has_curves:
+                return "Loft: select at least one curve (all-point loft is invalid)", True
+        return super()._feed(text, ctx)
 
     def execute(self, ctx: NarwhalContext):
         names = list(self.args[0]) if self.args else []
@@ -8669,20 +8776,28 @@ class LoftCmd(Command):
             return f"Loft: {exc}", True
         if bad:
             return f"Loft: only curves can be lofted ({', '.join(bad)})", True
-        if len(curves) < 2:
-            return "Loft: select at least two curves", True
-        if self.opt.get("Closed"):
-            return "Loft: Closed=Yes is not implemented yet. Nothing was created.", True
-        closed = {bool(g.IsClosed) for _n, g in curves}
-        if len(closed) > 1:
-            return "Loft: the curves must be all open or all closed", True
+        closed_opt = bool(self.opt.get("Closed"))
+        has_point = self._start_point is not None or self._end_point is not None
         style = self.opt.get("Style", "Normal")
         try:
-            brep = bridge.loft_brep([g for _n, g in curves], style=style)
-        except ValueError as e:
+            kwargs = {"style": style}
+            if closed_opt:
+                kwargs["closed"] = True
+            if self._start_point is not None:
+                kwargs["start_point"] = self._start_point
+            if self._end_point is not None:
+                kwargs["end_point"] = self._end_point
+            brep = bridge.loft_brep([g for _n, g in curves], **kwargs)
+        except (ValueError, RuntimeError) as e:
             return f"Loft failed: {e}", True
         _, display_name = ctx.add_geometry(brep, "Loft")
-        return f"Created {display_name} ({style}, {len(curves)} curves)", True
+        tags = [style]
+        if closed_opt:
+            tags.append("Closed")
+        tags.append(f"{len(curves)} curve{'s' if len(curves) != 1 else ''}")
+        if has_point:
+            tags.append("Point")
+        return f"Created {display_name} ({', '.join(tags)})", True
 
 
 def _offset_input_key(geom):

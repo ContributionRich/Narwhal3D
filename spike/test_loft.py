@@ -286,14 +286,92 @@ raised, msg = refused(lambda: bridge.loft_brep([line, wave], style="Developable"
 check(raised and "Developable" in msg,
       f"unknown style must refuse by name (raised={raised}, msg={msg!r})")
 
-# --- 8. closed loft refused by name; <2 sections refused. --------------
+# --- 8. closed loft requires >= 3 sections (refuses < 3); >= 3 succeeds with
+#        closed V & exact recipe; Point tapers to singular apex; < 2 open sections
+#        and all-point lofts refused. ---------------------------------------
 raised, msg = refused(lambda: bridge.loft_brep([line, wave], closed=True))
-check(raised and "closed" in msg.lower(),
-      f"closed loft must refuse by name (raised={raised}, msg={msg!r})")
+check(raised and "closed" in msg.lower() and "3" in msg,
+      f"closed loft of <3 curves must refuse by name (raised={raised}, msg={msg!r})")
 
 for n in (0, 1):
     raised, msg = refused(lambda k=n: bridge.loft_brep([line] * k))
     check(raised, f"loft of {n} sections must be refused")
+
+raised, msg = refused(lambda: bridge.loft_brep([], start_point=(0, 0, 0), end_point=(0, 0, 5)))
+check(raised, f"all-point loft with no curves must be refused (raised={raised}, msg={msg!r})")
+
+# Closed loft through 5 asymmetric open lines (non-uniform spacing and offsets so a
+# broken cyclic solver cannot hide behind symmetry) closes in V and passes through
+# EVERY section at its style-defined V parameter, not just the seam.
+asym_pts = ((6.0, 0.0), (1.0, 5.0), (-8.0, 3.0), (-3.0, -4.0), (2.5, -5.5))
+asym_lines = [
+    r3.LineCurve(r3.Point3d(x, y, 0), r3.Point3d(x, y, 6)).ToNurbsCurve()
+    for x, y in asym_pts
+]
+asym_chords = [
+    math.hypot(asym_pts[(j + 1) % len(asym_pts)][0] - asym_pts[j][0],
+               asym_pts[(j + 1) % len(asym_pts)][1] - asym_pts[j][1])
+    for j in range(len(asym_pts))
+]
+
+
+def _closed_params(weights):
+    total = sum(weights)
+    acc, out = 0.0, [0.0]
+    for w in weights[:-1]:
+        acc += w
+        out.append(acc / total)
+    return out
+
+
+closed_expected_params = {
+    "Normal": _closed_params(asym_chords),
+    "Tight": _closed_params([math.sqrt(d) for d in asym_chords]),
+    "Uniform": [j / float(len(asym_pts)) for j in range(len(asym_pts))],
+    "Straight": [j / float(len(asym_pts)) for j in range(len(asym_pts))],
+}
+for st_closed in ("Normal", "Tight", "Uniform", "Loose", "Straight"):
+    bc = bridge.loft_brep(asym_lines, style=st_closed, closed=True)
+    check(bc is not None and len(bc.Faces) == 1,
+          f"closed {st_closed} loft of 5 asymmetric lines: expected 1-face Brep, got {bc}")
+    if bc is not None and len(bc.Faces) == 1:
+        srf = bc.Surfaces[0].ToNurbsSurface()
+        check(bool(srf.IsClosed(1)) and not bool(srf.IsClosed(0)),
+              f"closed {st_closed} loft of open lines must be closed in V and open in U")
+        if st_closed in ("Normal", "Tight", "Uniform"):
+            check(bool(srf.IsPeriodic(1)),
+                  f"closed {st_closed} loft must be periodic in V")
+        if st_closed in closed_expected_params:
+            face_c = bc.Faces[0]
+            dv_c = face_c.Domain(1)
+            worst_sec = max(
+                edge_error(face_c, sec, dv_c.T0 + (dv_c.T1 - dv_c.T0) * vp)
+                for sec, vp in zip(asym_lines, closed_expected_params[st_closed])
+            )
+            e_end = edge_error(face_c, asym_lines[0], dv_c.T1)
+            check(worst_sec < 1e-9 and e_end < 1e-9,
+                  f"closed {st_closed} must pass through every asymmetric section "
+                  f"(worst section {worst_sec:.2e}, closing seam {e_end:.2e})")
+
+# Point taper: 1 circle + end apex point -> exact surface with singular pole at V=T1.
+bp = bridge.loft_brep([c0], style="Normal", end_point=(0, 0, 10))
+check(bp is not None and len(bp.Faces) == 1,
+      f"point loft (1 circle + end_point) expected 1-face Brep, got {bp}")
+if bp is not None and len(bp.Faces) == 1:
+    srf_p = bp.Surfaces[0].ToNurbsSurface()
+    du_p, dv_p = srf_p.Domain(0), srf_p.Domain(1)
+    check(bool(srf_p.IsAtSingularity(du_p.T0, dv_p.T1, True))
+          and not bool(srf_p.IsAtSingularity(du_p.T0, dv_p.T0, True)),
+          "point loft end must be singular at V=T1 and non-singular at V=T0")
+    check(len(bp.Edges) == 2,
+          f"circle-to-point loft must have 2 real edges (base + seam), got {len(bp.Edges)}")
+    apex_pt = srf_p.PointAt(du_p.T0, dv_p.T1)
+    check(math.dist((apex_pt.X, apex_pt.Y, apex_pt.Z), (0, 0, 10)) < 1e-9,
+          "point loft apex must lie at (0, 0, 10)")
+
+raised, msg = refused(lambda: bridge.loft_brep(asym_lines, closed=True, end_point=(0, 0, 8)))
+check(raised and "closed" in msg.lower(),
+      f"closed + point loft must refuse by name (raised={raised}, msg={msg!r})")
 
 # --- 9. the lofted surface TESSELLATES. Under Blender we DRIVE the real
 #        display path, geometry_to_bmesh, and assert the mesh is non-empty, finite,
