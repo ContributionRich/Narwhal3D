@@ -293,9 +293,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native input-event actual-host suite (#216),
 // and the native startup entry (#218: native/startup replaces spike/test_open_arg.py),
 // and the out-of-process save shadow and S4 native writer suites,
-// and the native startup runtime hook (#218: patcher tests and the owned-runtime check).
+// and the native startup runtime hook (#218: patcher tests and the owned-runtime check),
+// and #328 test retirement (SVG path and vector-export suites moved into pure_core Rust tests).
 const REVIEWED_DISPATCH_SHA: &str =
-    "dd7587d8d5d1423c604e0b1fa3fe474d92a7facc65ac113f291fa115626f5778";
+    "27561475915a21ac90cf763339ccc59918d1d19a2e3254ec94700ad07727364d";
 const REVIEWED_ADDITIONS: [&str; 47] = [
     r#"run "Rust native-startup patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/apply_native_startup.rs -o "$HOST_CORE_TEST_DIR/startup-patcher"
@@ -444,7 +445,24 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 7] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 8] = [
+    // #328: SVG path and vector-export suites moved into pure_core Rust tests; trimmed host boundary suites remain.
+    (
+        r#"    spike/test_native_macro_plan.py
+    spike/test_native_svgpath.py
+    spike/test_native_joinchain.py
+    spike/test_interpolate.py
+    spike/test_native_vector_export.py
+"#,
+        r#"    spike/test_native_macro_plan.py
+    spike/test_svgpath.py
+    spike/test_native_svgpath.py
+    spike/test_native_joinchain.py
+    spike/test_interpolate.py
+    spike/test_vector_export.py
+    spike/test_native_vector_export.py
+"#,
+    ),
     // Launch-file resolution moved to native/startup; its Rust tests replace this suite.
     (
         "    spike/test_automation_windows_transport.py\n    spike/test_printdialog.py\n",
