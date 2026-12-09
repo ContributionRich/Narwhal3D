@@ -89,9 +89,55 @@ ctx, command, _message, done = run(["Apex", "-1,0,0", "0,1,0", "1,0,0", "0.5"])
 check(done and ctx.made and ctx.made[0].PointAtStart.DistanceTo(r3.Point3d(-1, 0, 0)) < 1e-12,
       "Apex option changes pick order without changing geometry semantics")
 
-ctx, command, message, done = run(["Tangent"])
+def run_with_curve(curve, lines):
+    ctx = Ctx()
+    ctx.model.add_object(curve, "RefCurve", 0)
+    command = commands.ConicCmd()
+    message, done = command.begin(ctx)
+    for line in lines:
+        if done:
+            break
+        message, done = command.feed(line, ctx)
+    return ctx, command, message, done
+
+
+ref_line = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(4, 0, 0))
+ctx, command, message, done = run_with_curve(
+    ref_line, ["Tangent", "0,0,0", "2,2,0", "2,1,0", "0.5"]
+)
+tan_curve = ctx.made[0] if ctx.made else None
+if tan_curve is not None:
+    tan_vec = tan_curve.TangentAt(tan_curve.Domain.T0)
+    ref_vec = ref_line.TangentAt(ref_line.Domain.T0)
+    cross_z = abs(tan_vec.X * ref_vec.Y - tan_vec.Y * ref_vec.X)
+    cross_x = abs(tan_vec.Y * ref_vec.Z - tan_vec.Z * ref_vec.Y)
+    cross_y = abs(tan_vec.Z * ref_vec.X - tan_vec.X * ref_vec.Z)
+    tan_angle = (cross_x * cross_x + cross_y * cross_y + cross_z * cross_z) ** 0.5
+else:
+    tan_angle = 1.0
+check(done and tan_curve is not None and tan_curve.Degree == 2 and tan_curve.IsRational
+      and len(tan_curve.Points) == 3 and not tan_curve.IsPolyline()
+      and tan_angle < 1e-9 and "exact rational quadratic" in message,
+      "Tangent mode creates exact rational quadratic parallel to curve tangent (< 1e-9 rad)")
+
+ctx, command, message, done = run_with_curve(
+    ref_line, ["Perpendicular", "0,0,0", "2,2,0", "1,2,0", "0.5"]
+)
+perp_curve = ctx.made[0] if ctx.made else None
+if perp_curve is not None:
+    perp_vec = perp_curve.TangentAt(perp_curve.Domain.T0)
+    ref_vec = ref_line.TangentAt(ref_line.Domain.T0)
+    perp_dot = abs(perp_vec.X * ref_vec.X + perp_vec.Y * ref_vec.Y + perp_vec.Z * ref_vec.Z)
+else:
+    perp_dot = 1.0
+check(done and perp_curve is not None and perp_curve.Degree == 2 and perp_curve.IsRational
+      and len(perp_curve.Points) == 3 and not perp_curve.IsPolyline()
+      and perp_dot < 1e-9 and "exact rational quadratic" in message,
+      "Perpendicular mode creates exact rational quadratic perpendicular to curve tangent (< 1e-9)")
+
+ctx, command, message, done = run(["SubCrv"])
 check(not done and not ctx.made and "not implemented yet" in message,
-      "unmeasured Tangent mode refuses explicitly")
+      "SubCrv mode still refuses explicitly")
 check("conic" in commands.COMMANDS, "Conic is registered")
 preview_rows = preview.segments(
     "Conic", [(-1, 0, 0), (1, 0, 0), (0, 1, 0)], (0, 0.5, 0),

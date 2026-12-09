@@ -28,6 +28,7 @@ pub mod calc_owned;
 pub mod catenary;
 pub mod coil;
 pub mod command_search;
+pub mod conic_modes;
 pub mod coords_message;
 pub mod coords_owned;
 pub mod curvex;

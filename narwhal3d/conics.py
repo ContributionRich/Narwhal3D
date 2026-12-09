@@ -237,6 +237,21 @@ def hyperbola_from_center(center, focus, end):
     return curve, a, b
 
 
+def make_rational_quadratic(p0, p1, p2, weights):
+    """Build one exact rational quadratic NURBS from solved control net and weights."""
+    curve = r3.NurbsCurve(3, True, 3, 3)
+    for index, (point, w) in enumerate(zip((p0, p1, p2), weights)):
+        w = float(w)
+        if not (math.isfinite(w) and w > 0.0):
+            raise ValueError("rational quadratic weights must be finite and positive")
+        curve.Points[index] = r3.Point4d(point[0] * w, point[1] * w, point[2] * w, w)
+    curve.Knots[0] = curve.Knots[1] = 0.0
+    curve.Knots[2] = curve.Knots[3] = 1.0
+    if not curve.IsValid:
+        raise ValueError("conic construction produced an invalid NURBS curve")
+    return curve
+
+
 def make_conic(start, end, apex, rho):
     """Create one exact rational quadratic conic segment."""
     rho = float(rho)
@@ -245,11 +260,4 @@ def make_conic(start, end, apex, rho):
     if math.dist(start, end) <= 1e-12:
         raise ValueError("start and end must be different")
     weight = rho / (1.0 - rho)
-    curve = r3.NurbsCurve(3, True, 3, 3)
-    for index, (point, w) in enumerate(((start, 1.0), (apex, weight), (end, 1.0))):
-        curve.Points[index] = r3.Point4d(point[0] * w, point[1] * w, point[2] * w, w)
-    curve.Knots[0] = curve.Knots[1] = 0.0
-    curve.Knots[2] = curve.Knots[3] = 1.0
-    if not curve.IsValid:
-        raise ValueError("conic construction produced an invalid NURBS curve")
-    return curve
+    return make_rational_quadratic(start, apex, end, (1.0, weight, 1.0))

@@ -1617,6 +1617,62 @@ def preview_conic(args, cursor, plane, cmd=None):
     points = [tuple(value) for value in (args or []) if _is_point(value)]
     if not points:
         return []
+    constraint_mode = getattr(cmd, "_constraint_mode", None)
+    resolved = getattr(cmd, "_resolved_constraint", None)
+    if constraint_mode is not None and resolved is not None:
+        constrained_end = getattr(cmd, "_constraint_end", "start")
+        curve_point, curve_tangent, plane_normal = resolved
+        if len(points) == 1:
+            anchor = curve_point if constrained_end == "start" else points[0]
+            return [[anchor, tuple(cursor)]]
+        other_end = points[1] if constrained_end == "start" else points[0]
+        try:
+            from . import native_conic_modes
+        except ImportError:
+            import native_conic_modes
+        if len(points) == 2:
+            try:
+                p0, p1, p2, _w, _rho = native_conic_modes.solve_conic_mode(
+                    constraint_mode,
+                    constrained_end,
+                    curve_point,
+                    curve_tangent,
+                    plane_normal,
+                    other_end,
+                    tuple(cursor),
+                    rho=0.5,
+                )
+                return [[p0, p1, p2]]
+            except (ValueError, native_conic_modes.NativeConicModesError):
+                return [[points[0], tuple(cursor), points[1]]]
+        try:
+            p0, p1, p2, weights, _rho = native_conic_modes.solve_conic_mode(
+                constraint_mode,
+                constrained_end,
+                curve_point,
+                curve_tangent,
+                plane_normal,
+                other_end,
+                points[2],
+                through_point=tuple(cursor),
+            )
+            curve = native_conic_modes.sample_conic(p0, p1, p2, weights[1], segments=64)
+            return [[p0, p1, p2], curve]
+        except (ValueError, native_conic_modes.NativeConicModesError):
+            try:
+                p0, p1, p2, _w, _rho = native_conic_modes.solve_conic_mode(
+                    constraint_mode,
+                    constrained_end,
+                    curve_point,
+                    curve_tangent,
+                    plane_normal,
+                    other_end,
+                    points[2],
+                    rho=0.5,
+                )
+                return [[p0, p1, p2]]
+            except (ValueError, native_conic_modes.NativeConicModesError):
+                return [[points[0], points[2], points[1]]]
     if len(points) == 2 and not getattr(cmd, "_apex_first", False):
         # MEASURED (research_preview_14 P31): at "Apex" two rubber lines, from the start and
         # from the end to the cursor -- no chord, no arc yet.
