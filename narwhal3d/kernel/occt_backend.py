@@ -708,7 +708,7 @@ def make_extrusion(profile, direction):
         raise KernelError(f"could not extrude the profile: {e}") from e
 
 
-def make_prism(shape, direction, both=False, solid=True, split_at_tangents=False):
+def make_prism(shape, direction, both=False, solid=True):
     """Extrude `shape` (a face or shell) straight along `direction` -- ExtrudeSrf.
 
     `BRepPrimAPI_MakePrism`: a FACE sweeps into a closed SOLID (its two copies are the
@@ -727,17 +727,6 @@ def make_prism(shape, direction, both=False, solid=True, split_at_tangents=False
     if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) <= 0.0:
         raise KernelError("the extrusion distance is zero")
     base = shape
-    if split_at_tangents:
-        # OURS: split C1/G1 tangent joints on general OCCT surfaces/edges while
-        # preserving analytic and C2 smooth geometry exactly.
-        from OCP.GeomAbs import GeomAbs_C2
-        from OCP.ShapeUpgrade import ShapeUpgrade_ShapeDivideContinuity
-
-        divider = ShapeUpgrade_ShapeDivideContinuity(base)
-        divider.SetBoundaryCriterion(GeomAbs_C2)
-        divider.SetSurfaceCriterion(GeomAbs_C2)
-        divider.Perform()
-        base = divider.Result()
     if not solid:
         from OCP.BRep import BRep_Builder
         from OCP.TopoDS import TopoDS_Compound
@@ -745,7 +734,7 @@ def make_prism(shape, direction, both=False, solid=True, split_at_tangents=False
         comp = TopoDS_Compound()
         builder = BRep_Builder()
         builder.MakeCompound(comp)
-        for f in unique_faces(base):
+        for f in unique_faces(shape):
             builder.Add(comp, BRepTools.OuterWire_s(f))
             for w in _inner_wires(f):
                 builder.Add(comp, w)

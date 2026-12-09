@@ -7437,10 +7437,12 @@ def make_extrude_srf(geom, distance, direction=None, both=False, solid=True,
     if split_at_tangents:
         recipe["split_at_tangents"] = True
     try:
-        if rebuild_base:
-            shape = occt.from_recipe(base)
-        out = occt.make_prism(shape, vec, both=both, solid=solid,
-                              split_at_tangents=bool(split_at_tangents))
+        if split_at_tangents:
+            out = occt.from_recipe(recipe)
+        else:
+            if rebuild_base:
+                shape = occt.from_recipe(base)
+            out = occt.make_prism(shape, vec, both=both, solid=solid)
     except Exception as e:  # noqa: BLE001
         raise ValueError(f"ExtrudeSrf: {e}") from e
     if solid and not occt.is_airtight(out):

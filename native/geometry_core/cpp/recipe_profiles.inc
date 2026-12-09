@@ -272,11 +272,12 @@ std::int32_t replay_make_prism_shape(TopoDS_Shape base, const double* const d,
                                      const std::uint32_t split_at_tangents,
                                      TopoDS_Shape& out) {
   if (split_at_tangents == 1) {
-    // OURS: split C1/G1 tangent joints on general OCCT surfaces/edges while
-    // preserving analytic and C2 smooth geometry exactly.
+    // OURS: split only C1/G1 boundary edges and pcurves while keeping each face's
+    // underlying surface intact (avoiding interior walls on C1 NURBS surfaces).
     ShapeUpgrade_ShapeDivideContinuity divider(base);
     divider.SetBoundaryCriterion(GeomAbs_C2);
-    divider.SetSurfaceCriterion(GeomAbs_C2);
+    divider.SetPCurveCriterion(GeomAbs_C2);
+    divider.SetSurfaceCriterion(GeomAbs_C0);
     divider.Perform();
     base = divider.Result();
   }
