@@ -296,7 +296,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native startup runtime hook (#218: patcher tests and the owned-runtime check),
 // and Issue #308 (Split/Trim cut-parameter policy in pure_core).
 const REVIEWED_DISPATCH_SHA: &str =
-    "96a7e3859be55a0131508698db00b905b7e23a9916a4ef6540021979935480ec";
+    "96a7e3859be55a0131508698db00b905b7e23a991604732f425dace269363409";
 const REVIEWED_ADDITIONS: [&str; 48] = [
     r#"run "Rust native-startup patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/apply_native_startup.rs -o "$HOST_CORE_TEST_DIR/startup-patcher"
