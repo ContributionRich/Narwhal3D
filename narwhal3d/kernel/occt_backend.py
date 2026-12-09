@@ -3949,6 +3949,52 @@ def edge_adjacent_face_planes(shape, edge_index):
     return [face_plane(faces[idx - 1]) for idx in edge_adjacent_face_indices(shape, edge_index)]
 
 
+def face_covers_translated_face(face, boundary_face, vec):
+    """Return True iff ``boundary_face`` covers ``face`` translated by ``vec``.
+
+    Translates ``face`` onto the boundary plane and checks exact OCCT common
+    surface area (``BRepAlgoAPI_Common`` + ``BRepGProp.SurfaceProperties_s``)
+    so trimmed polygonal, holed, and curved planar boundaries are exact.
+    """
+    _need()
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+    from OCP.collections import List_TopoDS_Shape
+    from OCP.gp import gp_Trsf, gp_Vec
+
+    trsf = gp_Trsf()
+    trsf.SetTranslation(gp_Vec(float(vec[0]), float(vec[1]), float(vec[2])))
+    moved = BRepBuilderAPI_Transform(face, trsf, True).Shape()
+
+    face_props = GProp_GProps()
+    BRepGProp.SurfaceProperties_s(moved, face_props, 1e-12)
+    face_area = float(face_props.Mass())
+    if not math.isfinite(face_area) or face_area <= 1e-12:
+        return False
+
+    args, tools = List_TopoDS_Shape(), List_TopoDS_Shape()
+    args.Append(moved)
+    tools.Append(boundary_face)
+    op = BRepAlgoAPI_Common()
+    op.SetArguments(args)
+    op.SetTools(tools)
+    op.SetNonDestructive(True)
+    op.Build()
+    if not op.IsDone():
+        return False
+    common = op.Shape()
+    if _document_empty_result(common):
+        return False
+
+    common_props = GProp_GProps()
+    BRepGProp.SurfaceProperties_s(common, common_props, 1e-12)
+    common_area = float(common_props.Mass())
+    tol = max(1e-6 * face_area, 1e-9)
+    return math.isfinite(common_area) and common_area >= face_area - tol
+
+
 def split_face(face, tool_wires):
     """The pieces of `face` cut by `tool_wires` (curves IN its plane): a list of faces.
 

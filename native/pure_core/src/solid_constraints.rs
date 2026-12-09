@@ -1,12 +1,13 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
 //!
-//! Pure-math constraint projection and boundary displacement for `MoveEdge`
-//! (`DirectionConstraint`) and `MoveFace` (`ToBoundary`).
+//! Pure-math constraint projection, boundary displacement, and exact 2D
+//! polygon-with-holes coverage for `MoveEdge` (`DirectionConstraint`) and
+//! `MoveFace` (`ToBoundary`).
 //!
 //! All geometry handles and topology traversal remain in OCCT/Python; this
-//! module performs deterministic unit-normal validation, projection, and
-//! ray-plane boundary displacement across a stateless C ABI over caller-owned
-//! buffers.
+//! module performs deterministic unit-normal validation, projection,
+//! ray-plane boundary displacement, and exact trimmed-polygon coverage across
+//! a stateless C ABI over caller-owned buffers.
 
 use crate::{checked_slice, raw_span_is_valid};
 use std::mem::size_of;
@@ -36,26 +37,32 @@ pub const FACE_ERR_BOUNDARY_OUT_OF_REACH: i32 = 7;
 
 /// OURS: Conservative bound on adjacent faces per edge passed across the ABI.
 pub const MAX_ADJACENT_FACES: usize = 16;
+/// OURS: Conservative bounds on trimmed planar face loops passed across the ABI.
+pub const MAX_LOOPS: usize = 64;
+pub const MAX_LOOP_POINTS: usize = 16_384;
 
 const NORM_EPS: f64 = 1.0e-12;
 const OPPOSING_EPS: f64 = 1.0e-9;
 const PARALLEL_EPS: f64 = 1.0e-9;
 /// OURS: Maximum `|u_f x u_b|` (sine of angle) accepted as a parallel boundary plane.
 const TILT_EPS: f64 = 1.0e-6;
-/// OURS: Tolerance on projected 2D footprint coverage in the boundary plane.
-const REACH_TOL: f64 = 1.0e-6;
+/// OURS: Geometric tolerance for exact 2D trimmed-loop coverage in the boundary plane.
+const COVERAGE_TOL: f64 = 1.0e-6;
 const ZERO_MOVE_EPS: f64 = 1.0e-12;
 const PROJECTION_ZERO_EPS: f64 = 1.0e-14;
 
+type Vec2 = [f64; 2];
 type Vec3 = [f64; 3];
-type BBox3 = [f64; 6];
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum PointLocation {
+    Outside,
+    OnBoundary,
+    StrictlyInside,
+}
 
 fn finite_vec(v: Vec3) -> bool {
     v.iter().all(|c| c.is_finite())
-}
-
-fn valid_bbox(b: BBox3) -> bool {
-    b.iter().all(|c| c.is_finite()) && b[0] <= b[3] && b[1] <= b[4] && b[2] <= b[5]
 }
 
 fn dot(a: Vec3, b: Vec3) -> f64 {
@@ -105,31 +112,349 @@ fn plane_basis(unit_normal: Vec3) -> Option<(Vec3, Vec3)> {
     finite_vec(v).then_some((u, v))
 }
 
-fn project_bbox_uv(bbox: BBox3, u: Vec3, v: Vec3) -> Option<(f64, f64, f64, f64)> {
-    let xs = [bbox[0], bbox[3]];
-    let ys = [bbox[1], bbox[4]];
-    let zs = [bbox[2], bbox[5]];
-    let mut u_min = f64::INFINITY;
-    let mut u_max = f64::NEG_INFINITY;
-    let mut v_min = f64::INFINITY;
-    let mut v_max = f64::NEG_INFINITY;
-    for &x in &xs {
-        for &y in &ys {
-            for &z in &zs {
-                let p = [x, y, z];
-                let pu = dot(p, u);
-                let pv = dot(p, v);
-                if !pu.is_finite() || !pv.is_finite() {
-                    return None;
-                }
-                u_min = u_min.min(pu);
-                u_max = u_max.max(pu);
-                v_min = v_min.min(pv);
-                v_max = v_max.max(pv);
+fn cross2(a: Vec2, b: Vec2) -> f64 {
+    a[0] * b[1] - a[1] * b[0]
+}
+
+fn dist2(a: Vec2, b: Vec2) -> f64 {
+    (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+fn lerp2(a: Vec2, b: Vec2, t: f64) -> Vec2 {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+}
+
+fn point_on_segment_2d(p: Vec2, a: Vec2, b: Vec2, tol: f64) -> bool {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let len_sq = dx * dx + dy * dy;
+    if !len_sq.is_finite() || len_sq <= tol * tol {
+        return dist2(p, a) <= tol;
+    }
+    let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len_sq).clamp(0.0, 1.0);
+    let q = [a[0] + dx * t, a[1] + dy * t];
+    dist2(p, q) <= tol
+}
+
+fn classify_point_in_loop(p: Vec2, poly: &[Vec2], tol: f64) -> PointLocation {
+    let n = poly.len();
+    if n < 3 {
+        return PointLocation::Outside;
+    }
+    for i in 0..n {
+        if point_on_segment_2d(p, poly[i], poly[(i + 1) % n], tol) {
+            return PointLocation::OnBoundary;
+        }
+    }
+    let mut inside = false;
+    for i in 0..n {
+        let a = poly[i];
+        let b = poly[(i + 1) % n];
+        if (a[1] > p[1]) != (b[1] > p[1]) {
+            let x_intersect = a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+            if p[0] < x_intersect {
+                inside = !inside;
             }
         }
     }
-    Some((u_min, u_max, v_min, v_max))
+    if inside {
+        PointLocation::StrictlyInside
+    } else {
+        PointLocation::Outside
+    }
+}
+
+fn classify_point_in_region(p: Vec2, loops: &[Vec<Vec2>], tol: f64) -> PointLocation {
+    let Some(outer) = loops.first() else {
+        return PointLocation::Outside;
+    };
+    let holes = &loops[1..];
+    match classify_point_in_loop(p, outer, tol) {
+        PointLocation::Outside => PointLocation::Outside,
+        PointLocation::OnBoundary => {
+            for hole in holes {
+                if classify_point_in_loop(p, hole, tol) == PointLocation::StrictlyInside {
+                    return PointLocation::Outside;
+                }
+            }
+            PointLocation::OnBoundary
+        }
+        PointLocation::StrictlyInside => {
+            for hole in holes {
+                match classify_point_in_loop(p, hole, tol) {
+                    PointLocation::StrictlyInside => return PointLocation::Outside,
+                    PointLocation::OnBoundary => return PointLocation::OnBoundary,
+                    PointLocation::Outside => {}
+                }
+            }
+            PointLocation::StrictlyInside
+        }
+    }
+}
+
+/// Inspect segment `(a0, a1)` against segment `(b0, b1)`:
+/// returns `(proper_crossing, splits_on_a)`.
+fn segment_relation(a0: Vec2, a1: Vec2, b0: Vec2, b1: Vec2, tol: f64) -> (bool, [Option<f64>; 2]) {
+    let d1 = [a1[0] - a0[0], a1[1] - a0[1]];
+    let d2 = [b1[0] - b0[0], b1[1] - b0[1]];
+    let len1 = d1[0].hypot(d1[1]);
+    let len2 = d2[0].hypot(d2[1]);
+    if len1 <= tol || len2 <= tol {
+        return (false, [None, None]);
+    }
+    let eps_t = (tol / len1).min(0.25);
+    let eps_u = (tol / len2).min(0.25);
+    let denom = cross2(d1, d2);
+    let scale_sq = len1.max(len2).max(1.0).powi(2);
+
+    if denom.abs() > 1.0e-12 * scale_sq {
+        let diff = [b0[0] - a0[0], b0[1] - a0[1]];
+        let t = cross2(diff, d2) / denom;
+        let u = cross2(diff, d1) / denom;
+        if t.is_finite() && u.is_finite() {
+            let crossing = t > eps_t && t < 1.0 - eps_t && u > eps_u && u < 1.0 - eps_u;
+            let split = if t > eps_t && t < 1.0 - eps_t && u >= -eps_u && u <= 1.0 + eps_u {
+                Some(t)
+            } else {
+                None
+            };
+            return (crossing, [split, None]);
+        }
+        return (false, [None, None]);
+    }
+
+    // Parallel / collinear segments: record any endpoint of B lying on A.
+    let mut splits = [None, None];
+    let len1_sq = len1 * len1;
+    for (slot, pt) in [b0, b1].iter().enumerate() {
+        if point_on_segment_2d(*pt, a0, a1, tol) {
+            let t = ((pt[0] - a0[0]) * d1[0] + (pt[1] - a0[1]) * d1[1]) / len1_sq;
+            if t.is_finite() && t > eps_t && t < 1.0 - eps_t {
+                splits[slot] = Some(t);
+            }
+        }
+    }
+    (false, splits)
+}
+
+fn find_region_interior_point(loops: &[Vec<Vec2>], tol: f64) -> Option<Vec2> {
+    let outer = loops.first()?;
+    if outer.len() < 3 {
+        return None;
+    }
+    // Fast path: centroid of outer loop (succeeds immediately for convex/star faces without central hole).
+    let inv_n = 1.0 / (outer.len() as f64);
+    let centroid = [
+        outer.iter().map(|p| p[0]).sum::<f64>() * inv_n,
+        outer.iter().map(|p| p[1]).sum::<f64>() * inv_n,
+    ];
+    if classify_point_in_region(centroid, loops, tol) == PointLocation::StrictlyInside {
+        return Some(centroid);
+    }
+
+    // Exact horizontal scanline across all distinct vertex Y levels.
+    let mut ys: Vec<f64> = loops
+        .iter()
+        .flat_map(|loop_pts| loop_pts.iter().map(|p| p[1]))
+        .collect();
+    ys.sort_by(f64::total_cmp);
+    ys.dedup_by(|a, b| (*a - *b).abs() <= tol);
+
+    let mut xs = Vec::new();
+    for pair in ys.windows(2) {
+        if pair[1] - pair[0] <= 2.0 * tol {
+            continue;
+        }
+        let y_mid = 0.5 * (pair[0] + pair[1]);
+        xs.clear();
+        for loop_pts in loops {
+            let n = loop_pts.len();
+            for i in 0..n {
+                let a = loop_pts[i];
+                let b = loop_pts[(i + 1) % n];
+                if (a[1] > y_mid) != (b[1] > y_mid) {
+                    let x = a[0] + (y_mid - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+                    if x.is_finite() {
+                        xs.push(x);
+                    }
+                }
+            }
+        }
+        xs.sort_by(f64::total_cmp);
+        for span in xs.windows(2) {
+            if span[1] - span[0] <= 2.0 * tol {
+                continue;
+            }
+            let pt = [0.5 * (span[0] + span[1]), y_mid];
+            if classify_point_in_region(pt, loops, tol) == PointLocation::StrictlyInside {
+                return Some(pt);
+            }
+        }
+    }
+    None
+}
+
+fn find_loop_interior_point(poly: &[Vec2], tol: f64) -> Option<Vec2> {
+    let single = [poly.to_vec()];
+    find_region_interior_point(&single, tol)
+}
+
+/// Exact 2D trimmed-polygon coverage test: returns `true` iff every point of
+/// polygonal region `face_loops` (outer loop + optional holes) is covered by
+/// polygonal region `boundary_loops` (outer loop + optional holes) within `tol`.
+fn region_covers_region(face_loops: &[Vec<Vec2>], boundary_loops: &[Vec<Vec2>], tol: f64) -> bool {
+    if face_loops.is_empty() || boundary_loops.is_empty() {
+        return false;
+    }
+
+    // 1. Every vertex of F must lie inside or on B (and not strictly inside any hole of B).
+    for f_loop in face_loops {
+        if f_loop.len() < 3 {
+            return false;
+        }
+        for &v in f_loop {
+            if classify_point_in_region(v, boundary_loops, tol) == PointLocation::Outside {
+                return false;
+            }
+        }
+    }
+    for b_loop in boundary_loops {
+        if b_loop.len() < 3 {
+            return false;
+        }
+    }
+
+    // 2. No edge of F may transversely cross any edge of B, and every sub-segment
+    //    midpoint of F (split at touch points with B) must lie in B.
+    let mut splits = Vec::new();
+    for f_loop in face_loops {
+        let fn_len = f_loop.len();
+        for i in 0..fn_len {
+            let a0 = f_loop[i];
+            let a1 = f_loop[(i + 1) % fn_len];
+            splits.clear();
+            splits.push(0.0);
+            splits.push(1.0);
+            for b_loop in boundary_loops {
+                let bn_len = b_loop.len();
+                for j in 0..bn_len {
+                    let b0 = b_loop[j];
+                    let b1 = b_loop[(j + 1) % bn_len];
+                    let (crossing, touch) = segment_relation(a0, a1, b0, b1, tol);
+                    if crossing {
+                        return false;
+                    }
+                    for t in touch.into_iter().flatten() {
+                        splits.push(t);
+                    }
+                }
+            }
+            splits.sort_by(f64::total_cmp);
+            splits.dedup_by(|x, y| (*x - *y).abs() <= 1.0e-9);
+            for pair in splits.windows(2) {
+                let mid = lerp2(a0, a1, 0.5 * (pair[0] + pair[1]));
+                if classify_point_in_region(mid, boundary_loops, tol) == PointLocation::Outside {
+                    return false;
+                }
+            }
+        }
+    }
+
+    // 3. No vertex of B (outer or hole) may lie strictly inside F.
+    for b_loop in boundary_loops {
+        for &v in b_loop {
+            if classify_point_in_region(v, face_loops, tol) == PointLocation::StrictlyInside {
+                return false;
+            }
+        }
+    }
+
+    // 4. No sub-segment of B (outer or hole) may pass through the strict interior of F.
+    for b_loop in boundary_loops {
+        let bn_len = b_loop.len();
+        for j in 0..bn_len {
+            let b0 = b_loop[j];
+            let b1 = b_loop[(j + 1) % bn_len];
+            splits.clear();
+            splits.push(0.0);
+            splits.push(1.0);
+            for f_loop in face_loops {
+                let fn_len = f_loop.len();
+                for i in 0..fn_len {
+                    let a0 = f_loop[i];
+                    let a1 = f_loop[(i + 1) % fn_len];
+                    let (crossing, touch) = segment_relation(b0, b1, a0, a1, tol);
+                    if crossing {
+                        return false;
+                    }
+                    for t in touch.into_iter().flatten() {
+                        splits.push(t);
+                    }
+                }
+            }
+            splits.sort_by(f64::total_cmp);
+            splits.dedup_by(|x, y| (*x - *y).abs() <= 1.0e-9);
+            for pair in splits.windows(2) {
+                let mid = lerp2(b0, b1, 0.5 * (pair[0] + pair[1]));
+                if classify_point_in_region(mid, face_loops, tol) == PointLocation::StrictlyInside {
+                    return false;
+                }
+            }
+        }
+    }
+
+    // 5. A strictly interior point of F must lie in B (catches coincident hole == F).
+    let Some(face_interior) = find_region_interior_point(face_loops, tol) else {
+        return false;
+    };
+    if classify_point_in_region(face_interior, boundary_loops, tol) == PointLocation::Outside {
+        return false;
+    }
+
+    // 6. No hole of B may have a strictly interior point inside F (belt-and-suspenders
+    //    for holes whose vertices all touch the boundary of F).
+    for hole in &boundary_loops[1..] {
+        if let Some(hole_interior) = find_loop_interior_point(hole, tol) {
+            if classify_point_in_region(hole_interior, face_loops, tol)
+                == PointLocation::StrictlyInside
+            {
+                return false;
+            }
+        }
+    }
+
+    true
+}
+
+fn project_loops_3d_to_2d(loops: &[&[Vec3]], u: Vec3, v: Vec3) -> Option<Vec<Vec<Vec2>>> {
+    if loops.len() > MAX_LOOPS {
+        return None;
+    }
+    let mut total_points = 0usize;
+    let mut projected = Vec::with_capacity(loops.len());
+    for loop_pts in loops {
+        if loop_pts.len() < 3 {
+            return None;
+        }
+        total_points = total_points.checked_add(loop_pts.len())?;
+        if total_points > MAX_LOOP_POINTS {
+            return None;
+        }
+        let mut pts2 = Vec::with_capacity(loop_pts.len());
+        for &p in *loop_pts {
+            if !finite_vec(p) {
+                return None;
+            }
+            let pu = dot(p, u);
+            let pv = dot(p, v);
+            if !pu.is_finite() || !pv.is_finite() {
+                return None;
+            }
+            pts2.push([pu, pv]);
+        }
+        projected.push(pts2);
+    }
+    Some(projected)
 }
 
 fn ranges_overlap<T, U>(a: *const T, a_len: usize, b: *const U, b_len: usize) -> bool {
@@ -234,28 +559,34 @@ pub fn move_edge_constrain(
 }
 
 /// Compute the translation vector moving a planar face along its normal to a
-/// parallel planar target boundary whose trimmed surface covers the translated
-/// face footprint.
+/// parallel planar target boundary, optionally verifying exact 2D trimmed-loop
+/// coverage (outer loop + hole loops) in the boundary plane.
 ///
 /// OURS: `ToBoundary` currently supports only parallel planar boundaries whose
-/// projected 2D bounding footprint covers the moved face's projected footprint.
-/// Non-planar faces/boundaries, move directions parallel to the boundary plane
+/// trimmed surface covers the translated face footprint. Non-planar
+/// faces/boundaries, move directions parallel to the boundary plane
 /// (`|u_f . u_b| <= 1e-9`), tilted/non-parallel boundaries (`|u_f x u_b| > 1e-6`),
-/// out-of-reach boundaries whose footprint does not cover the translated face,
-/// and zero-distance moves (`|t| <= 1e-12`) are refused explicitly by error code.
+/// out-of-reach boundaries that do not cover the translated face (triangles,
+/// diamonds, holed frames, partial overlaps, distant faces), and zero-distance
+/// moves (`|t| <= 1e-12`) are refused explicitly by error code.
+///
+/// When both `face_loops` and `boundary_loops` are non-empty, exact 2D
+/// polygon-with-holes coverage is verified directly here. When both are empty,
+/// the caller is responsible for verifying exact OCCT trimmed-face coverage
+/// (e.g. `BRepAlgoAPI_Common` area equality) for arbitrary curved/holed faces.
+/// Passing one non-empty and the other empty is rejected with `ERR_INVALID`.
 pub fn move_face_to_boundary(
     face_origin: Vec3,
     face_normal: Option<Vec3>,
-    face_bbox: BBox3,
+    face_loops: &[&[Vec3]],
     boundary_origin: Vec3,
     boundary_normal: Option<Vec3>,
-    boundary_bbox: BBox3,
+    boundary_loops: &[&[Vec3]],
 ) -> Result<Vec3, i32> {
-    if !finite_vec(face_origin)
-        || !finite_vec(boundary_origin)
-        || !valid_bbox(face_bbox)
-        || !valid_bbox(boundary_bbox)
-    {
+    if !finite_vec(face_origin) || !finite_vec(boundary_origin) {
+        return Err(ERR_INVALID);
+    }
+    if face_loops.is_empty() != boundary_loops.is_empty() {
         return Err(ERR_INVALID);
     }
     let Some(nf_raw) = face_normal else {
@@ -285,17 +616,14 @@ pub fn move_face_to_boundary(
         return Err(FACE_ERR_TILTED_BOUNDARY);
     }
 
-    let (u_axis, v_axis) = plane_basis(nb).ok_or(ERR_INVALID)?;
-    let (fu_min, fu_max, fv_min, fv_max) =
-        project_bbox_uv(face_bbox, u_axis, v_axis).ok_or(ERR_INVALID)?;
-    let (bu_min, bu_max, bv_min, bv_max) =
-        project_bbox_uv(boundary_bbox, u_axis, v_axis).ok_or(ERR_INVALID)?;
-    if bu_min > fu_min + REACH_TOL
-        || bu_max < fu_max - REACH_TOL
-        || bv_min > fv_min + REACH_TOL
-        || bv_max < fv_max - REACH_TOL
-    {
-        return Err(FACE_ERR_BOUNDARY_OUT_OF_REACH);
+    if !face_loops.is_empty() {
+        let (u_axis, v_axis) = plane_basis(nb).ok_or(ERR_INVALID)?;
+        let face_2d = project_loops_3d_to_2d(face_loops, u_axis, v_axis).ok_or(ERR_INVALID)?;
+        let boundary_2d =
+            project_loops_3d_to_2d(boundary_loops, u_axis, v_axis).ok_or(ERR_INVALID)?;
+        if !region_covers_region(&face_2d, &boundary_2d, COVERAGE_TOL) {
+            return Err(FACE_ERR_BOUNDARY_OUT_OF_REACH);
+        }
     }
 
     let delta = sub(boundary_origin, face_origin);
@@ -400,7 +728,56 @@ pub unsafe extern "C" fn narwhal_pure_core_move_edge_constrain_v1(
     }
 }
 
-/// Compute `MoveFace` `ToBoundary` displacement along the moved face's normal.
+unsafe fn decode_loops_ffi(
+    points_ptr: *const f64,
+    counts_ptr: *const usize,
+    loop_count: usize,
+    out_vec: *const f64,
+) -> Option<Vec<Vec<Vec3>>> {
+    if loop_count == 0 {
+        return Some(Vec::new());
+    }
+    if loop_count > MAX_LOOPS || points_ptr.is_null() || counts_ptr.is_null() {
+        return None;
+    }
+    if ranges_overlap(counts_ptr, loop_count, out_vec, 3) {
+        return None;
+    }
+    let counts = unsafe { checked_slice(counts_ptr, loop_count) }?;
+    let mut total_pts = 0usize;
+    for &c in counts {
+        if c < 3 {
+            return None;
+        }
+        total_pts = total_pts.checked_add(c)?;
+        if total_pts > MAX_LOOP_POINTS {
+            return None;
+        }
+    }
+    let coord_len = total_pts.checked_mul(3)?;
+    if ranges_overlap(points_ptr, coord_len, out_vec, 3) {
+        return None;
+    }
+    let coords = unsafe { checked_slice(points_ptr, coord_len) }?;
+    let mut loops = Vec::with_capacity(loop_count);
+    let mut offset = 0usize;
+    for &c in counts {
+        let mut pts = Vec::with_capacity(c);
+        for _ in 0..c {
+            let v = [coords[offset], coords[offset + 1], coords[offset + 2]];
+            if !finite_vec(v) {
+                return None;
+            }
+            pts.push(v);
+            offset += 3;
+        }
+        loops.push(pts);
+    }
+    Some(loops)
+}
+
+/// Compute `MoveFace` `ToBoundary` displacement along the moved face's normal,
+/// with optional exact 2D polygon-with-holes coverage verification.
 ///
 /// Returns `0` on success (writing 3 `f64` values to `out_vec`), a positive
 /// `FACE_ERR_*` code on geometric refusal, or `-1` on invalid ABI input/overlap.
@@ -408,30 +785,34 @@ pub unsafe extern "C" fn narwhal_pure_core_move_edge_constrain_v1(
 ///
 /// # Safety
 /// Each of `face_origin`, `face_normal`, `boundary_origin`, and `boundary_normal`
-/// must reference 3 readable `f64` values, each of `face_bbox` and `boundary_bbox`
-/// must reference 6 readable `f64` values (`[xmin, ymin, zmin, xmax, ymax, zmax]`),
-/// and `out_vec` must reference 3 writable `f64` slots disjoint from all six input spans.
+/// must reference 3 readable `f64` values. When `face_loop_count > 0`,
+/// `face_loop_counts` must reference `face_loop_count` readable `usize` values
+/// and `face_loop_points` must reference `sum(face_loop_counts) * 3` readable
+/// `f64` values (and likewise for `boundary_loop_*`). `out_vec` must reference
+/// 3 writable `f64` slots disjoint from all input buffers.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn narwhal_pure_core_move_face_to_boundary_v1(
     face_planar: u8,
     face_origin: *const f64,
     face_normal: *const f64,
-    face_bbox: *const f64,
+    face_loop_points: *const f64,
+    face_loop_counts: *const usize,
+    face_loop_count: usize,
     boundary_planar: u8,
     boundary_origin: *const f64,
     boundary_normal: *const f64,
-    boundary_bbox: *const f64,
+    boundary_loop_points: *const f64,
+    boundary_loop_counts: *const usize,
+    boundary_loop_count: usize,
     out_vec: *mut f64,
 ) -> i32 {
     if face_planar > 1
         || boundary_planar > 1
         || face_origin.is_null()
         || face_normal.is_null()
-        || face_bbox.is_null()
         || boundary_origin.is_null()
         || boundary_normal.is_null()
-        || boundary_bbox.is_null()
         || out_vec.is_null()
         || !raw_span_is_valid(out_vec.cast_const(), 3)
     {
@@ -439,10 +820,8 @@ pub unsafe extern "C" fn narwhal_pure_core_move_face_to_boundary_v1(
     }
     if ranges_overlap(face_origin, 3, out_vec.cast_const(), 3)
         || ranges_overlap(face_normal, 3, out_vec.cast_const(), 3)
-        || ranges_overlap(face_bbox, 6, out_vec.cast_const(), 3)
         || ranges_overlap(boundary_origin, 3, out_vec.cast_const(), 3)
         || ranges_overlap(boundary_normal, 3, out_vec.cast_const(), 3)
-        || ranges_overlap(boundary_bbox, 6, out_vec.cast_const(), 3)
     {
         return ERR_INVALID;
     }
@@ -452,32 +831,46 @@ pub unsafe extern "C" fn narwhal_pure_core_move_face_to_boundary_v1(
     let Some(fn_raw) = (unsafe { checked_slice(face_normal, 3) }) else {
         return ERR_INVALID;
     };
-    let Some(fb) = (unsafe { checked_slice(face_bbox, 6) }) else {
-        return ERR_INVALID;
-    };
     let Some(bo) = (unsafe { checked_slice(boundary_origin, 3) }) else {
         return ERR_INVALID;
     };
     let Some(bn_raw) = (unsafe { checked_slice(boundary_normal, 3) }) else {
         return ERR_INVALID;
     };
-    let Some(bb) = (unsafe { checked_slice(boundary_bbox, 6) }) else {
+    let Some(f_loops_owned) = (unsafe {
+        decode_loops_ffi(
+            face_loop_points,
+            face_loop_counts,
+            face_loop_count,
+            out_vec.cast_const(),
+        )
+    }) else {
+        return ERR_INVALID;
+    };
+    let Some(b_loops_owned) = (unsafe {
+        decode_loops_ffi(
+            boundary_loop_points,
+            boundary_loop_counts,
+            boundary_loop_count,
+            out_vec.cast_const(),
+        )
+    }) else {
         return ERR_INVALID;
     };
 
     let f_ori = [fo[0], fo[1], fo[2]];
     let f_norm_vec = [fn_raw[0], fn_raw[1], fn_raw[2]];
-    let f_box = [fb[0], fb[1], fb[2], fb[3], fb[4], fb[5]];
     let b_ori = [bo[0], bo[1], bo[2]];
     let b_norm_vec = [bn_raw[0], bn_raw[1], bn_raw[2]];
-    let b_box = [bb[0], bb[1], bb[2], bb[3], bb[4], bb[5]];
     if !finite_vec(f_norm_vec) || !finite_vec(b_norm_vec) {
         return ERR_INVALID;
     }
 
     let f_norm = (face_planar == 1).then_some(f_norm_vec);
     let b_norm = (boundary_planar == 1).then_some(b_norm_vec);
-    match move_face_to_boundary(f_ori, f_norm, f_box, b_ori, b_norm, b_box) {
+    let f_loop_refs: Vec<&[Vec3]> = f_loops_owned.iter().map(Vec::as_slice).collect();
+    let b_loop_refs: Vec<&[Vec3]> = b_loops_owned.iter().map(Vec::as_slice).collect();
+    match move_face_to_boundary(f_ori, f_norm, &f_loop_refs, b_ori, b_norm, &b_loop_refs) {
         Ok(vec) => {
             unsafe {
                 std::ptr::copy_nonoverlapping(vec.as_ptr(), out_vec, 3);
@@ -504,6 +897,10 @@ mod tests {
         }
     }
 
+    fn rect_loop(x0: f64, y0: f64, x1: f64, y1: f64, z: f64) -> [Vec3; 4] {
+        [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]]
+    }
+
     #[test]
     fn move_edge_first_second_and_average_face_normals_project_correctly() {
         let normals = [Some([0.0, -3.0, 0.0]), Some([0.0, 0.0, 5.0])];
@@ -515,8 +912,6 @@ mod tests {
         let second = move_edge_constrain(EDGE_MODE_SECOND_FACE_NORMAL, disp, &normals).unwrap();
         assert_vec_close(second, [0.0, 0.0, 3.0], 1e-12);
 
-        // u1 = (0, -1, 0), u2 = (0, 0, 1), axis = (0, -1/sqrt(2), 1/sqrt(2))
-        // dot((2.5, 1, 3), axis) = 2 / sqrt(2) -> projection = (0, -1, 1)
         let avg = move_edge_constrain(EDGE_MODE_AVERAGE_FACES_NORMAL, disp, &normals).unwrap();
         assert_vec_close(avg, [0.0, -1.0, 1.0], 1e-12);
     }
@@ -597,78 +992,216 @@ mod tests {
 
     #[test]
     fn move_face_to_boundary_computes_exact_outward_and_inward_parallel_displacements() {
-        let face_box = [0.0, 0.0, 3.0, 4.0, 4.0, 3.0];
-        let outward_box = [-1.0, -1.0, 7.5, 5.0, 5.0, 7.5];
+        let face_outer = rect_loop(0.0, 0.0, 4.0, 4.0, 3.0);
+        let outward_outer = rect_loop(-1.0, -1.0, 5.0, 5.0, 7.5);
         let outward = move_face_to_boundary(
             [2.0, 2.0, 3.0],
             Some([0.0, 0.0, 1.0]),
-            face_box,
+            &[&face_outer],
             [2.0, 2.0, 7.5],
             Some([0.0, 0.0, -2.0]),
-            outward_box,
+            &[&outward_outer],
         )
         .unwrap();
         assert_vec_close(outward, [0.0, 0.0, 4.5], 1e-12);
 
-        let tall_face_box = [0.0, 0.0, 10.0, 4.0, 4.0, 10.0];
-        let inward_box = [0.0, 0.0, 6.0, 4.0, 4.0, 6.0];
+        let tall_outer = rect_loop(0.0, 0.0, 4.0, 4.0, 10.0);
+        let inward_outer = rect_loop(0.0, 0.0, 4.0, 4.0, 6.0);
         let inward = move_face_to_boundary(
             [2.0, 2.0, 10.0],
             Some([0.0, 0.0, 1.0]),
-            tall_face_box,
+            &[&tall_outer],
             [2.0, 2.0, 6.0],
             Some([0.0, 0.0, 1.0]),
-            inward_box,
+            &[&inward_outer],
         )
         .unwrap();
         assert_vec_close(inward, [0.0, 0.0, -4.0], 1e-12);
+
+        // Holed boundary whose hole lies completely outside the face footprint still covers it.
+        let cover_outer = rect_loop(-1.0, -1.0, 5.0, 5.0, 8.0);
+        let outside_hole = rect_loop(4.2, 4.2, 4.8, 4.8, 8.0);
+        let ok_hole = move_face_to_boundary(
+            [2.0, 2.0, 3.0],
+            Some([0.0, 0.0, 1.0]),
+            &[&face_outer],
+            [2.0, 2.0, 8.0],
+            Some([0.0, 0.0, 1.0]),
+            &[&cover_outer, &outside_hole],
+        )
+        .unwrap();
+        assert_vec_close(ok_hole, [0.0, 0.0, 5.0], 1e-12);
     }
 
     #[test]
-    fn move_face_to_boundary_refuses_tilted_distant_partial_non_planar_parallel_and_zero() {
-        let face_box = [0.0, 0.0, 3.0, 4.0, 4.0, 3.0];
-        let cover_box = [-1.0, -1.0, 8.0, 5.0, 5.0, 8.0];
+    fn move_face_to_boundary_refuses_triangle_diamond_and_holed_frame_boundaries() {
+        // 4x4x3 box top face at z = 3; all three boundaries have AABBs enclosing [0,4]x[0,4]
+        // but none of them covers the translated face footprint at z = 8.
+        let face_outer = rect_loop(0.0, 0.0, 4.0, 4.0, 3.0);
 
-        // 30-degree tilted plane through (2, 2, 6): refused explicitly as tilted.
-        let tilt_rad = 30.0_f64.to_radians();
-        let tilted_normal = [0.0, -tilt_rad.sin(), tilt_rad.cos()];
-        let tilted_box = [-1.0, -1.0, 4.0, 5.0, 5.0, 8.0];
+        // 1. Triangle (-1,-1), (5,-1), (-1,5): face corner (4,4) lies outside it.
+        let triangle = [[-1.0, -1.0, 8.0], [5.0, -1.0, 8.0], [-1.0, 5.0, 8.0]];
         assert_eq!(
             move_face_to_boundary(
                 [2.0, 2.0, 3.0],
                 Some([0.0, 0.0, 1.0]),
-                face_box,
+                &[&face_outer],
+                [1.0, 1.0, 8.0],
+                Some([0.0, 0.0, 1.0]),
+                &[&triangle],
+            ),
+            Err(FACE_ERR_BOUNDARY_OUT_OF_REACH)
+        );
+
+        // 2. Diamond (2,-1.5), (5.5,2), (2,5.5), (-1.5,2): all 4 face corners lie outside it.
+        let diamond = [
+            [2.0, -1.5, 8.0],
+            [5.5, 2.0, 8.0],
+            [2.0, 5.5, 8.0],
+            [-1.5, 2.0, 8.0],
+        ];
+        assert_eq!(
+            move_face_to_boundary(
+                [2.0, 2.0, 3.0],
+                Some([0.0, 0.0, 1.0]),
+                &[&face_outer],
+                [2.0, 2.0, 8.0],
+                Some([0.0, 0.0, 1.0]),
+                &[&diamond],
+            ),
+            Err(FACE_ERR_BOUNDARY_OUT_OF_REACH)
+        );
+
+        // 3. Holed frame (-1,-1)-(5,5) with hole (-0.5,-0.5)-(4.5,4.5) over the whole face.
+        let frame_outer = rect_loop(-1.0, -1.0, 5.0, 5.0, 8.0);
+        let big_hole = rect_loop(-0.5, -0.5, 4.5, 4.5, 8.0);
+        assert_eq!(
+            move_face_to_boundary(
+                [2.0, 2.0, 3.0],
+                Some([0.0, 0.0, 1.0]),
+                &[&face_outer],
+                [2.0, 2.0, 8.0],
+                Some([0.0, 0.0, 1.0]),
+                &[&frame_outer, &big_hole],
+            ),
+            Err(FACE_ERR_BOUNDARY_OUT_OF_REACH)
+        );
+
+        // 4. Small central hole (1,1)-(3,3) inside face (all 4 face corners lie on frame).
+        let small_hole = rect_loop(1.0, 1.0, 3.0, 3.0, 8.0);
+        assert_eq!(
+            move_face_to_boundary(
+                [2.0, 2.0, 3.0],
+                Some([0.0, 0.0, 1.0]),
+                &[&face_outer],
+                [2.0, 2.0, 8.0],
+                Some([0.0, 0.0, 1.0]),
+                &[&frame_outer, &small_hole],
+            ),
+            Err(FACE_ERR_BOUNDARY_OUT_OF_REACH)
+        );
+
+        // 5. Exact coincident hole (0,0)-(4,4) matching face boundary.
+        let exact_hole = rect_loop(0.0, 0.0, 4.0, 4.0, 8.0);
+        assert_eq!(
+            move_face_to_boundary(
+                [2.0, 2.0, 3.0],
+                Some([0.0, 0.0, 1.0]),
+                &[&face_outer],
+                [2.0, 2.0, 8.0],
+                Some([0.0, 0.0, 1.0]),
+                &[&frame_outer, &exact_hole],
+            ),
+            Err(FACE_ERR_BOUNDARY_OUT_OF_REACH)
+        );
+
+        // 6. Inscribed diamond hole (2,0)-(4,2)-(2,4)-(0,2) touching only face edge midpoints.
+        let inscribed_hole = [
+            [2.0, 0.0, 8.0],
+            [4.0, 2.0, 8.0],
+            [2.0, 4.0, 8.0],
+            [0.0, 2.0, 8.0],
+        ];
+        assert_eq!(
+            move_face_to_boundary(
+                [2.0, 2.0, 3.0],
+                Some([0.0, 0.0, 1.0]),
+                &[&face_outer],
+                [2.0, 2.0, 8.0],
+                Some([0.0, 0.0, 1.0]),
+                &[&frame_outer, &inscribed_hole],
+            ),
+            Err(FACE_ERR_BOUNDARY_OUT_OF_REACH)
+        );
+
+        // 7. Concave C-shape whose notch intrudes into the face even though all 4 corners are inside.
+        let c_shape = [
+            [-1.0, -1.0, 8.0],
+            [5.0, -1.0, 8.0],
+            [5.0, 1.5, 8.0],
+            [2.0, 1.5, 8.0],
+            [2.0, 2.5, 8.0],
+            [5.0, 2.5, 8.0],
+            [5.0, 5.0, 8.0],
+            [-1.0, 5.0, 8.0],
+        ];
+        assert_eq!(
+            move_face_to_boundary(
+                [2.0, 2.0, 3.0],
+                Some([0.0, 0.0, 1.0]),
+                &[&face_outer],
+                [2.0, 2.0, 8.0],
+                Some([0.0, 0.0, 1.0]),
+                &[&c_shape],
+            ),
+            Err(FACE_ERR_BOUNDARY_OUT_OF_REACH)
+        );
+    }
+
+    #[test]
+    fn move_face_to_boundary_refuses_tilted_distant_partial_non_planar_parallel_and_zero() {
+        let face_outer = rect_loop(0.0, 0.0, 4.0, 4.0, 3.0);
+        let cover_outer = rect_loop(-1.0, -1.0, 5.0, 5.0, 8.0);
+
+        // 30-degree tilted plane through (2, 2, 6): refused explicitly as tilted.
+        let tilt_rad = 30.0_f64.to_radians();
+        let tilted_normal = [0.0, -tilt_rad.sin(), tilt_rad.cos()];
+        assert_eq!(
+            move_face_to_boundary(
+                [2.0, 2.0, 3.0],
+                Some([0.0, 0.0, 1.0]),
+                &[&face_outer],
                 [2.0, 2.0, 6.0],
                 Some(tilted_normal),
-                tilted_box,
+                &[&cover_outer],
             ),
             Err(FACE_ERR_TILTED_BOUNDARY)
         );
 
         // Distant small planar surface at (100..104, 100..104, 8): refused as out of reach.
-        let distant_box = [100.0, 100.0, 8.0, 104.0, 104.0, 8.0];
+        let distant_outer = rect_loop(100.0, 100.0, 104.0, 104.0, 8.0);
         assert_eq!(
             move_face_to_boundary(
                 [2.0, 2.0, 3.0],
                 Some([0.0, 0.0, 1.0]),
-                face_box,
+                &[&face_outer],
                 [102.0, 102.0, 8.0],
                 Some([0.0, 0.0, 1.0]),
-                distant_box,
+                &[&distant_outer],
             ),
             Err(FACE_ERR_BOUNDARY_OUT_OF_REACH)
         );
 
         // Partially overlapping parallel boundary at (2..6, 0..4, 8): does not cover face.
-        let partial_box = [2.0, 0.0, 8.0, 6.0, 4.0, 8.0];
+        let partial_outer = rect_loop(2.0, 0.0, 6.0, 4.0, 8.0);
         assert_eq!(
             move_face_to_boundary(
                 [2.0, 2.0, 3.0],
                 Some([0.0, 0.0, 1.0]),
-                face_box,
+                &[&face_outer],
                 [4.0, 2.0, 8.0],
                 Some([0.0, 0.0, 1.0]),
-                partial_box,
+                &[&partial_outer],
             ),
             Err(FACE_ERR_BOUNDARY_OUT_OF_REACH)
         );
@@ -677,10 +1210,10 @@ mod tests {
             move_face_to_boundary(
                 [0.0, 0.0, 0.0],
                 None,
-                face_box,
+                &[],
                 [0.0, 0.0, 5.0],
                 Some([0.0, 0.0, 1.0]),
-                cover_box,
+                &[],
             ),
             Err(FACE_ERR_NON_PLANAR_FACE)
         );
@@ -688,10 +1221,10 @@ mod tests {
             move_face_to_boundary(
                 [0.0, 0.0, 0.0],
                 Some([0.0, 0.0, 1.0]),
-                face_box,
+                &[],
                 [0.0, 0.0, 5.0],
                 None,
-                cover_box,
+                &[],
             ),
             Err(FACE_ERR_NON_PLANAR_BOUNDARY)
         );
@@ -699,21 +1232,22 @@ mod tests {
             move_face_to_boundary(
                 [0.0, 0.0, 0.0],
                 Some([0.0, 0.0, 1.0]),
-                face_box,
+                &[],
                 [5.0, 0.0, 0.0],
                 Some([1.0, 0.0, 0.0]),
-                [5.0, 0.0, 0.0, 5.0, 4.0, 4.0],
+                &[],
             ),
             Err(FACE_ERR_PARALLEL_BOUNDARY)
         );
+        let coplanar_outer = rect_loop(0.0, 0.0, 4.0, 4.0, 3.0);
         assert_eq!(
             move_face_to_boundary(
                 [2.0, 2.0, 3.0],
                 Some([0.0, 0.0, 1.0]),
-                face_box,
+                &[&face_outer],
                 [2.0, 2.0, 3.0],
                 Some([0.0, 0.0, 1.0]),
-                [0.0, 0.0, 3.0, 4.0, 4.0, 3.0],
+                &[&coplanar_outer],
             ),
             Err(FACE_ERR_ZERO_MOVE)
         );
@@ -721,22 +1255,22 @@ mod tests {
             move_face_to_boundary(
                 [0.0, 0.0, 0.0],
                 Some([0.0, 0.0, 0.0]),
-                face_box,
+                &[],
                 [0.0, 0.0, 5.0],
                 Some([0.0, 0.0, 1.0]),
-                cover_box,
+                &[],
             ),
             Err(FACE_ERR_DEGENERATE_NORMAL)
         );
-        // Inverted bbox (min > max) is rejected as invalid input.
+        // Mismatched empty vs non-empty loops is rejected as invalid input.
         assert_eq!(
             move_face_to_boundary(
                 [2.0, 2.0, 3.0],
                 Some([0.0, 0.0, 1.0]),
-                [4.0, 0.0, 3.0, 0.0, 4.0, 3.0],
+                &[&face_outer],
                 [2.0, 2.0, 8.0],
                 Some([0.0, 0.0, 1.0]),
-                cover_box,
+                &[],
             ),
             Err(ERR_INVALID)
         );
@@ -776,7 +1310,6 @@ mod tests {
         let initialized = unsafe { uninit_out.assume_init() };
         assert_vec_close(initialized, [0.0, 2.5, 2.5], 1e-12);
 
-        // Overlapping input/output buffer is rejected before reading or writing.
         let mut aliased = [1.0, 2.0, 3.0];
         let rc_overlap = unsafe {
             narwhal_pure_core_move_edge_constrain_v1(
@@ -791,7 +1324,6 @@ mod tests {
         assert_eq!(rc_overlap, ERR_INVALID);
         assert_eq!(aliased, [1.0, 2.0, 3.0]);
 
-        // Null pointer or invalid planar flag is rejected.
         let bad_planar = [1u8, 2u8];
         let mut sentinel = [42.0_f64; 3];
         let rc_bad_flag = unsafe {
@@ -809,14 +1341,20 @@ mod tests {
     }
 
     #[test]
-    fn ffi_face_to_boundary_handles_maybe_uninit_errors_and_overlaps() {
+    fn ffi_face_to_boundary_handles_maybe_uninit_errors_loops_and_overlaps() {
         let fo = [2.0, 2.0, 3.0];
         let fn_v = [0.0, 0.0, 1.0];
-        let fb = [0.0, 0.0, 3.0, 4.0, 4.0, 3.0];
         let bo = [2.0, 2.0, 8.0];
         let bn_v = [0.0, 0.0, 1.0];
-        let bb = [-1.0, -1.0, 8.0, 5.0, 5.0, 8.0];
-        let distant_bb = [100.0, 100.0, 8.0, 104.0, 104.0, 8.0];
+
+        let face_pts = [0.0, 0.0, 3.0, 4.0, 0.0, 3.0, 4.0, 4.0, 3.0, 0.0, 4.0, 3.0];
+        let face_counts = [4usize];
+        let cover_pts = [
+            -1.0, -1.0, 8.0, 5.0, -1.0, 8.0, 5.0, 5.0, 8.0, -1.0, 5.0, 8.0,
+        ];
+        let cover_counts = [4usize];
+        let tri_pts = [-1.0, -1.0, 8.0, 5.0, -1.0, 8.0, -1.0, 5.0, 8.0];
+        let tri_counts = [3usize];
 
         let mut uninit_out = MaybeUninit::<[f64; 3]>::uninit();
         let rc_parallel = unsafe {
@@ -824,11 +1362,15 @@ mod tests {
                 1,
                 fo.as_ptr(),
                 fn_v.as_ptr(),
-                fb.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
                 1,
                 bo.as_ptr(),
                 [1.0, 0.0, 0.0].as_ptr(),
-                bb.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
                 uninit_out.as_mut_ptr().cast(),
             )
         };
@@ -839,41 +1381,53 @@ mod tests {
                 1,
                 fo.as_ptr(),
                 fn_v.as_ptr(),
-                fb.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
                 1,
                 bo.as_ptr(),
                 [0.0, -0.5, 0.866_025_403_784_438_6].as_ptr(),
-                bb.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
                 uninit_out.as_mut_ptr().cast(),
             )
         };
         assert_eq!(rc_tilted, FACE_ERR_TILTED_BOUNDARY);
 
-        let rc_distant = unsafe {
+        let rc_tri = unsafe {
             narwhal_pure_core_move_face_to_boundary_v1(
                 1,
                 fo.as_ptr(),
                 fn_v.as_ptr(),
-                fb.as_ptr(),
+                face_pts.as_ptr(),
+                face_counts.as_ptr(),
                 1,
-                [102.0, 102.0, 8.0].as_ptr(),
+                1,
+                bo.as_ptr(),
                 bn_v.as_ptr(),
-                distant_bb.as_ptr(),
+                tri_pts.as_ptr(),
+                tri_counts.as_ptr(),
+                1,
                 uninit_out.as_mut_ptr().cast(),
             )
         };
-        assert_eq!(rc_distant, FACE_ERR_BOUNDARY_OUT_OF_REACH);
+        assert_eq!(rc_tri, FACE_ERR_BOUNDARY_OUT_OF_REACH);
 
         let rc_ok = unsafe {
             narwhal_pure_core_move_face_to_boundary_v1(
                 1,
                 fo.as_ptr(),
                 fn_v.as_ptr(),
-                fb.as_ptr(),
+                face_pts.as_ptr(),
+                face_counts.as_ptr(),
+                1,
                 1,
                 bo.as_ptr(),
                 bn_v.as_ptr(),
-                bb.as_ptr(),
+                cover_pts.as_ptr(),
+                cover_counts.as_ptr(),
+                1,
                 uninit_out.as_mut_ptr().cast(),
             )
         };
@@ -887,11 +1441,15 @@ mod tests {
                 1,
                 fo.as_ptr(),
                 fn_v.as_ptr(),
-                fb.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
                 1,
                 aliased.as_ptr(),
                 bn_v.as_ptr(),
-                bb.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
                 aliased.as_mut_ptr(),
             )
         };
@@ -904,11 +1462,15 @@ mod tests {
                 1,
                 [f64::NAN, 0.0, 0.0].as_ptr(),
                 fn_v.as_ptr(),
-                fb.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
                 1,
                 bo.as_ptr(),
                 bn_v.as_ptr(),
-                bb.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
                 nan_sentinel.as_mut_ptr(),
             )
         };

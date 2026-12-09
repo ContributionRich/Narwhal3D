@@ -46,6 +46,9 @@ _FACE_REFUSALS = {
 
 _FP = ctypes.POINTER(ctypes.c_double)
 _BP = ctypes.POINTER(ctypes.c_uint8)
+_SP = ctypes.POINTER(ctypes.c_size_t)
+_MAX_LOOPS = 64
+_MAX_LOOP_POINTS = 16384
 
 _lock = threading.Lock()
 _cache = None
@@ -113,10 +116,14 @@ def _binding():
                 _FP,
                 _FP,
                 _FP,
+                _SP,
+                ctypes.c_size_t,
                 ctypes.c_uint8,
                 _FP,
                 _FP,
                 _FP,
+                _SP,
+                ctypes.c_size_t,
                 _FP,
             ]
             face_fn.restype = ctypes.c_int32
@@ -166,15 +173,28 @@ def _validate_vec3(vec, label):
     return out
 
 
-def _validate_bbox6(bbox, label):
-    if len(bbox) != 6:
-        raise ValueError(f"{label} must have 6 components (xmin,ymin,zmin,xmax,ymax,zmax)")
-    out = tuple(float(c) for c in bbox)
-    if not all(math.isfinite(c) for c in out):
-        raise ValueError(f"{label} must contain finite numbers")
-    if out[0] > out[3] or out[1] > out[4] or out[2] > out[5]:
-        raise ValueError(f"{label} has min > max")
-    return out
+def _pack_loops(loops, label):
+    if not loops:
+        return None, None, None, None, 0
+    loop_list = list(loops)
+    if len(loop_list) > _MAX_LOOPS:
+        raise ValueError(f"{label} has too many loops ({len(loop_list)})")
+    flat = []
+    counts = []
+    total_pts = 0
+    for loop in loop_list:
+        pts = list(loop)
+        if len(pts) < 3:
+            raise ValueError(f"{label} loop must have at least 3 points")
+        total_pts += len(pts)
+        if total_pts > _MAX_LOOP_POINTS:
+            raise ValueError(f"{label} has too many loop points ({total_pts})")
+        counts.append(len(pts))
+        for p in pts:
+            flat.extend(_validate_vec3(p, f"{label} vertex"))
+    pts_owner, pts_ptr = _pack_f64(flat)
+    cnt_view = (ctypes.c_size_t * len(counts))(*counts)
+    return pts_owner, pts_ptr, cnt_view, cnt_view, len(counts)
 
 
 def _read_checked_out(out_buf):
@@ -242,30 +262,33 @@ def move_edge_constrain(mode_name, displacement, adjacent_normals):
 def move_face_to_boundary(
     face_origin,
     face_normal,
-    face_bbox,
     boundary_origin,
     boundary_normal,
-    boundary_bbox,
     *,
     face_planar=True,
     boundary_planar=True,
+    face_loops=None,
+    boundary_loops=None,
 ):
-    """Compute exact ``MoveFace`` ``ToBoundary`` translation vector in Rust."""
+    """Compute exact ``MoveFace`` ``ToBoundary`` translation vector in Rust.
+
+    When ``face_loops`` and ``boundary_loops`` (each an outer loop followed by
+    optional hole loops of 3D vertices) are supplied, Rust also performs exact
+    2D polygon-with-holes coverage verification in the boundary plane.
+    """
     global _native_calls
     fo = _validate_vec3(face_origin, "face origin")
     fn = _validate_vec3(face_normal, "face normal") if face_planar else (0.0, 0.0, 0.0)
-    fb = _validate_bbox6(face_bbox, "face bbox")
     bo = _validate_vec3(boundary_origin, "boundary origin")
     bn = _validate_vec3(boundary_normal, "boundary normal") if boundary_planar else (0.0, 0.0, 0.0)
-    bb = _validate_bbox6(boundary_bbox, "boundary bbox")
+    _fl_o, fl_ptr, _fc_o, fc_ptr, fl_cnt = _pack_loops(face_loops, "face loops")
+    _bl_o, bl_ptr, _bc_o, bc_ptr, bl_cnt = _pack_loops(boundary_loops, "boundary loops")
 
     _edge_fn, face_fn = _binding()
     _fo_owner, fo_ptr = _pack_f64(fo)
     _fn_owner, fn_ptr = _pack_f64(fn)
-    _fb_owner, fb_ptr = _pack_f64(fb)
     _bo_owner, bo_ptr = _pack_f64(bo)
     _bn_owner, bn_ptr = _pack_f64(bn)
-    _bb_owner, bb_ptr = _pack_f64(bb)
     out_buf, out_ptr = _alloc_out_vec3()
 
     try:
@@ -273,11 +296,15 @@ def move_face_to_boundary(
             1 if face_planar else 0,
             fo_ptr,
             fn_ptr,
-            fb_ptr,
+            fl_ptr,
+            fc_ptr,
+            fl_cnt,
             1 if boundary_planar else 0,
             bo_ptr,
             bn_ptr,
-            bb_ptr,
+            bl_ptr,
+            bc_ptr,
+            bl_cnt,
             out_ptr,
         )
     except (ctypes.ArgumentError, OSError, TypeError, ValueError) as exc:
