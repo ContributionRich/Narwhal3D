@@ -263,7 +263,7 @@ def main() -> None:
     for name in ("LICENSE", "THIRD_PARTY_NOTICES", "CHANGELOG.md", "STATUS.md"):
         shutil.copy2(source / name, app / name)
     (app / "launch").mkdir()
-    for name in ("bootstrap.py", "open_arg.py", "narwhal3d.png"):
+    for name in ("bootstrap.py", "narwhal3d.png"):
         shutil.copy2(source / "launch" / name, app / "launch" / name)
     runtime_app = bundle / "Contents/Resources/runtime/Blender.app"
     runtime_app.parent.mkdir()

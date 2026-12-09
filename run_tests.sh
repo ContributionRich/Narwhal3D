@@ -540,6 +540,8 @@ fi
 
 if command -v cargo >/dev/null 2>&1; then
     gate_group welcome --after packaging
+    run "Rust native startup entry" cargo +1.95.0 test \
+        --manifest-path native/startup/Cargo.toml --locked --offline
     run "Rust welcome window" cargo +1.95.0 test \
         --manifest-path native/welcome/Cargo.toml --locked --offline
     run "Rust portable installer" cargo +1.95.0 test \
@@ -806,7 +808,6 @@ PURE_SUITES=(
     spike/test_automation_bridge.py
     spike/test_automation_host.py
     spike/test_automation_windows_transport.py
-    spike/test_open_arg.py
     spike/test_printdialog.py
     spike/test_printdialog_layout.py
     spike/test_workspace_overlay.py
