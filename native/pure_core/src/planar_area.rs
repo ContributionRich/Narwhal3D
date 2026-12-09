@@ -27,9 +27,11 @@ use crate::nurbs_record;
 use crate::offset::knot_vector_is_valid;
 
 const ERR_NULL: i32 = -1;
-/// Python runs `planar_curve_area_centroid` itself.
+/// Non-finite or malformed numeric input.
+const ERR_INPUT: i32 = -2;
+/// Record not recognised by this crate's evaluators.
 const NOT_RECOGNISED: i32 = 1;
-/// Python returns None: no plane, or a region of no area.
+/// No planar region, degenerate/zero area, or zero-length direction.
 const NO_REGION: i32 = 3;
 
 /// `curve_plane`'s default `samples`.
@@ -142,6 +144,43 @@ impl PlaneCurve<'_> {
     }
 }
 
+/// Newell plane fit of 3-D points: `(origin, unit normal)`, or `None` if degenerate
+/// (collinear/zero-area) or non-planar.
+fn newell_plane(pts: &[P3]) -> Option<(P3, P3)> {
+    if pts.len() < 3 {
+        return None;
+    }
+    let mut n = [0.0; 3];
+    for (i, &p) in pts.iter().enumerate() {
+        let q = pts[(i + 1) % pts.len()];
+        n[0] += (p[1] - q[1]) * (p[2] + q[2]);
+        n[1] += (p[2] - q[2]) * (p[0] + q[0]);
+        n[2] += (p[0] - q[0]) * (p[1] + q[1]);
+    }
+    let ln = norm(n);
+    if !ln.is_finite() || ln <= 1e-300 {
+        return None;
+    }
+    let origin = pts[0];
+    let nrm = [n[0] / ln, n[1] / ln, n[2] / ln];
+    if !nrm.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    // Reject non-planar loops: every sampled point must lie in the fitted plane.
+    let mut max_extent = 0.0_f64;
+    let mut max_dev = 0.0_f64;
+    for &p in pts {
+        let d = [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
+        max_extent = py_max(max_extent, norm(d));
+        max_dev = py_max(max_dev, dot(d, nrm).abs());
+    }
+    let tol = py_max(1e-7, max_extent * 1e-6);
+    if !max_dev.is_finite() || max_dev > tol {
+        return None;
+    }
+    Some((origin, nrm))
+}
+
 /// `analysis.curve_plane(curve)` after `IsPlanar`: `(origin, unit normal)`, or None.
 fn curve_plane(curve: &PlaneCurve) -> Result<Option<(P3, P3)>, Declined> {
     let (t0, t1) = curve.domain();
@@ -151,18 +190,105 @@ fn curve_plane(curve: &PlaneCurve) -> Result<Option<(P3, P3)>, Declined> {
             curve.point(t0 + (t1 - t0) * i as f64 / PLANE_SAMPLES as f64),
         )?);
     }
-    let mut n = [0.0; 3];
-    for (i, &p) in pts.iter().enumerate() {
-        let q = pts[(i + 1) % PLANE_SAMPLES];
-        n[0] += (p[1] - q[1]) * (p[2] + q[2]);
-        n[1] += (p[2] - q[2]) * (p[0] + q[0]);
-        n[2] += (p[0] - q[0]) * (p[1] + q[1]);
+    Ok(newell_plane(&pts))
+}
+
+/// Sampled shoelace area of a closed planar curve (`analysis.closed_curve_area`).
+fn shoelace_area(pts: &[P3]) -> Option<f64> {
+    let m = pts.len();
+    if m < 3 {
+        return None;
     }
-    let ln = norm(n);
-    if ln <= 1e-300 {
-        return Ok(None);
+    let (v0, v1, v2) = (pts[0], pts[m / 3], pts[(2 * m) / 3]);
+    let u = [v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]];
+    let w = [v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2]];
+    let normal = cross(u, w);
+    let max_comp = py_max(py_max(normal[0].abs(), normal[1].abs()), normal[2].abs());
+    if !max_comp.is_finite() || max_comp < 1e-9 {
+        return None;
     }
-    Ok(Some((pts[0], [n[0] / ln, n[1] / ln, n[2] / ln])))
+    let mut dominant = 0usize;
+    let mut best_val = normal[0].abs();
+    for (k, &c) in normal.iter().enumerate().skip(1) {
+        if c.abs() > best_val {
+            dominant = k;
+            best_val = c.abs();
+        }
+    }
+    let (k0, k1) = match dominant {
+        0 => (1, 2),
+        1 => (0, 2),
+        _ => (0, 1),
+    };
+    let nlen = norm(normal);
+    if !nlen.is_finite() || nlen <= 1e-300 {
+        return None;
+    }
+    let unit_n = [normal[0] / nlen, normal[1] / nlen, normal[2] / nlen];
+    let mut max_extent = 0.0_f64;
+    let mut max_dev = 0.0_f64;
+    for &p in pts {
+        let d = [p[0] - v0[0], p[1] - v0[1], p[2] - v0[2]];
+        max_extent = py_max(max_extent, norm(d));
+        max_dev = py_max(max_dev, dot(d, unit_n).abs());
+    }
+    if !max_dev.is_finite() || max_dev > py_max(1e-7, max_extent * 1e-6) {
+        return None;
+    }
+    let scale = normal[dominant].abs() / nlen;
+    let mut area = 0.0;
+    for i in 0..m {
+        let p = pts[i];
+        let q = pts[(i + 1) % m];
+        area += p[k0] * q[k1] - q[k0] * p[k1];
+    }
+    let res = area.abs() / 2.0 / scale;
+    res.is_finite().then_some(res)
+}
+
+/// Cumulative centroid with first-order error propagation (`analysis.combine_centroids`).
+fn combine_centroids_slice(parts: &[[f64; RESULT_LEN]]) -> Option<[f64; RESULT_LEN]> {
+    if parts.is_empty() {
+        return None;
+    }
+    let mut total = 0.0;
+    let mut total_err = 0.0;
+    for p in parts {
+        total += p[0];
+        total_err += p[1];
+    }
+    if !total.is_finite() || total <= 0.0 || !total_err.is_finite() {
+        return None;
+    }
+    let mut c = [0.0; 3];
+    for (axis, ci) in c.iter_mut().enumerate() {
+        let mut acc = 0.0;
+        for p in parts {
+            acc += p[0] * p[2 + axis];
+        }
+        *ci = acc / total;
+    }
+    let mut c_err = [0.0; 3];
+    for (axis, ei) in c_err.iter_mut().enumerate() {
+        let mut acc = 0.0;
+        for p in parts {
+            acc += p[0] * p[5 + axis] + (p[2 + axis] - c[axis]).abs() * p[1];
+        }
+        *ei = acc / total;
+    }
+    let out = [
+        total, total_err, c[0], c[1], c[2], c_err[0], c_err[1], c_err[2],
+    ];
+    out.iter().all(|v| v.is_finite()).then_some(out)
+}
+
+/// Angle between two direction vectors in degrees `[0, 180]` (`analysis.angle_between`).
+fn angle_between_vecs(u: P3, v: P3) -> Option<f64> {
+    if norm(u) <= 1e-300 || norm(v) <= 1e-300 {
+        return None;
+    }
+    let deg = norm(cross(u, v)).atan2(dot(u, v)).to_degrees();
+    deg.is_finite().then_some(deg)
 }
 
 /// `arclength._interior_knots(curve)` of a NurbsCurve.
@@ -325,7 +451,10 @@ pub unsafe extern "C" fn narwhal_pure_core_planar_area_centroid(
     let (Some(sr), Some(rr), Some(or)) = ranges else {
         return ERR_NULL;
     };
-    if out.is_null() || !separate(&[sr, rr], &[or]) {
+    if out.is_null()
+        || !crate::raw_span_is_valid(out.cast_const(), RESULT_LEN)
+        || !separate(&[sr, rr], &[or])
+    {
         return ERR_NULL;
     }
     let (Some(shape_data), Some(data)) = (
@@ -336,15 +465,193 @@ pub unsafe extern "C" fn narwhal_pure_core_planar_area_centroid(
     };
     match decide(shape_data, data) {
         Ok(Some(values)) => {
-            let Some(slot) = (unsafe { crate::checked_slice_mut(out, RESULT_LEN) }) else {
-                return ERR_NULL;
-            };
-            slot.copy_from_slice(&values);
+            unsafe {
+                std::ptr::copy_nonoverlapping(values.as_ptr(), out, RESULT_LEN);
+            }
             0
         }
         Ok(None) => NO_REGION,
         Err(Declined) => NOT_RECOGNISED,
     }
+}
+
+/// Newell plane fit of `point_count` 3-D points (`[x0, y0, z0, ...]`).
+///
+/// Writes `[origin_x, origin_y, origin_z, normal_x, normal_y, normal_z]` into `out` and
+/// returns 0. Returns `NO_REGION` (3) if fewer than 3 points, degenerate/collinear, or
+/// non-planar; `ERR_INPUT` (-2) if any coordinate is non-finite; `ERR_NULL` (-1) for null,
+/// misaligned, overflowing, or overlapping buffers. `out` is written only on 0.
+///
+/// # Safety
+/// `points` is readable for `point_count * 3` doubles and `out` is writable for 6 doubles.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_curve_plane_v1(
+    points: *const f64,
+    point_count: usize,
+    out: *mut f64,
+) -> i32 {
+    let Some(total) = point_count.checked_mul(3) else {
+        return ERR_NULL;
+    };
+    let (Some(pr), Some(or)) = (region(points, total), region(out.cast_const(), 6)) else {
+        return ERR_NULL;
+    };
+    if out.is_null() || !crate::raw_span_is_valid(out.cast_const(), 6) || !separate(&[pr], &[or]) {
+        return ERR_NULL;
+    }
+    let Some(raw) = (unsafe { crate::checked_slice(points, total) }) else {
+        return ERR_NULL;
+    };
+    if !raw.iter().all(|v| v.is_finite()) {
+        return ERR_INPUT;
+    }
+    let pts: Vec<P3> = raw.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let Some((origin, nrm)) = newell_plane(&pts) else {
+        return NO_REGION;
+    };
+    let values = [origin[0], origin[1], origin[2], nrm[0], nrm[1], nrm[2]];
+    unsafe {
+        std::ptr::copy_nonoverlapping(values.as_ptr(), out, 6);
+    }
+    0
+}
+
+/// Sampled shoelace area of a closed planar curve from `point_count` 3-D points.
+///
+/// Writes the area into `out_area` and returns 0. Returns `NO_REGION` (3) if fewer than 3
+/// points, degenerate, or non-planar; `ERR_INPUT` (-2) for non-finite coordinates; `ERR_NULL`
+/// (-1) for null, misaligned, overflowing, or overlapping buffers. `out_area` is written only
+/// on 0.
+///
+/// # Safety
+/// `points` is readable for `point_count * 3` doubles and `out_area` is writable for 1 double.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_closed_curve_area_v1(
+    points: *const f64,
+    point_count: usize,
+    out_area: *mut f64,
+) -> i32 {
+    let Some(total) = point_count.checked_mul(3) else {
+        return ERR_NULL;
+    };
+    let (Some(pr), Some(or)) = (region(points, total), region(out_area.cast_const(), 1)) else {
+        return ERR_NULL;
+    };
+    if out_area.is_null()
+        || !crate::raw_span_is_valid(out_area.cast_const(), 1)
+        || !separate(&[pr], &[or])
+    {
+        return ERR_NULL;
+    }
+    let Some(raw) = (unsafe { crate::checked_slice(points, total) }) else {
+        return ERR_NULL;
+    };
+    if !raw.iter().all(|v| v.is_finite()) {
+        return ERR_INPUT;
+    }
+    let pts: Vec<P3> = raw.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let Some(area) = shoelace_area(&pts) else {
+        return NO_REGION;
+    };
+    unsafe {
+        std::ptr::write(out_area, area);
+    }
+    0
+}
+
+/// Combine `part_count` centroid measurements (`8` doubles each:
+/// `[mass, mass_err, cx, cy, cz, cx_err, cy_err, cz_err]`).
+///
+/// Writes the combined 8-double result into `out` and returns 0. Returns `NO_REGION` (3) if
+/// `part_count == 0` or total mass is not positive; `ERR_INPUT` (-2) for non-finite inputs or
+/// overflow; `ERR_NULL` (-1) for null, misaligned, overflowing, or overlapping buffers. `out` is
+/// written only on 0.
+///
+/// # Safety
+/// `parts` is readable for `part_count * 8` doubles and `out` is writable for 8 doubles.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_combine_centroids_v1(
+    parts: *const f64,
+    part_count: usize,
+    out: *mut f64,
+) -> i32 {
+    let Some(total) = part_count.checked_mul(RESULT_LEN) else {
+        return ERR_NULL;
+    };
+    let (Some(pr), Some(or)) = (region(parts, total), region(out.cast_const(), RESULT_LEN)) else {
+        return ERR_NULL;
+    };
+    if out.is_null()
+        || !crate::raw_span_is_valid(out.cast_const(), RESULT_LEN)
+        || !separate(&[pr], &[or])
+    {
+        return ERR_NULL;
+    }
+    let Some(raw) = (unsafe { crate::checked_slice(parts, total) }) else {
+        return ERR_NULL;
+    };
+    if !raw.iter().all(|v| v.is_finite()) {
+        return ERR_INPUT;
+    }
+    let rows: Vec<[f64; RESULT_LEN]> = raw
+        .chunks_exact(RESULT_LEN)
+        .map(|c| std::array::from_fn(|i| c[i]))
+        .collect();
+    let Some(values) = combine_centroids_slice(&rows) else {
+        return NO_REGION;
+    };
+    unsafe {
+        std::ptr::copy_nonoverlapping(values.as_ptr(), out, RESULT_LEN);
+    }
+    0
+}
+
+/// Angle in degrees (`[0, 180]`) between two 3-D direction vectors `u` and `v`.
+///
+/// Writes the angle into `out_degrees` and returns 0. Returns `NO_REGION` (3) if either vector
+/// has length `<= 1e-300`; `ERR_INPUT` (-2) for non-finite components; `ERR_NULL` (-1) for
+/// null, misaligned, or overlapping buffers (`u` and `v` may alias each other). `out_degrees`
+/// is written only on 0.
+///
+/// # Safety
+/// `u` and `v` are readable for 3 doubles each and `out_degrees` is writable for 1 double.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_angle_between_v1(
+    u: *const f64,
+    v: *const f64,
+    out_degrees: *mut f64,
+) -> i32 {
+    let (Some(ur), Some(vr), Some(or)) = (
+        region(u, 3),
+        region(v, 3),
+        region(out_degrees.cast_const(), 1),
+    ) else {
+        return ERR_NULL;
+    };
+    if u.is_null()
+        || v.is_null()
+        || out_degrees.is_null()
+        || !crate::raw_span_is_valid(out_degrees.cast_const(), 1)
+        || !separate(&[ur, vr], &[or])
+    {
+        return ERR_NULL;
+    }
+    let (Some(us), Some(vs)) = (
+        (unsafe { crate::checked_slice(u, 3) }),
+        (unsafe { crate::checked_slice(v, 3) }),
+    ) else {
+        return ERR_NULL;
+    };
+    if !us.iter().chain(vs).all(|x| x.is_finite()) {
+        return ERR_INPUT;
+    }
+    let Some(deg) = angle_between_vecs([us[0], us[1], us[2]], [vs[0], vs[1], vs[2]]) else {
+        return NO_REGION;
+    };
+    unsafe {
+        std::ptr::write(out_degrees, deg);
+    }
+    0
 }
 
 #[cfg(test)]
@@ -515,6 +822,215 @@ mod tests {
             )
         };
         assert_eq!(code, ERR_NULL);
+    }
+
+    #[test]
+    fn l_shape_centroid_matches_closed_form() {
+        // [0,4]x[0,4] minus [2,4]x[2,4] in z = 2.0:
+        // Area = 16 - 4 = 12; centroid = ((16*2 - 4*3)/12, (16*2 - 4*3)/12, 2) = (5/3, 5/3, 2).
+        let pts = [
+            [0.0, 0.0, 2.0],
+            [4.0, 0.0, 2.0],
+            [4.0, 2.0, 2.0],
+            [2.0, 2.0, 2.0],
+            [2.0, 4.0, 2.0],
+            [0.0, 4.0, 2.0],
+            [0.0, 0.0, 2.0],
+        ];
+        let rec = nurbs_record(2, &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &pts);
+        let (code, out) = unsafe { call(&rec) };
+        assert_eq!(code, 0);
+        assert!((out[0] - 12.0).abs() < 1e-12, "{out:?}");
+        assert!((out[2] - 5.0 / 3.0).abs() < 1e-12, "{out:?}");
+        assert!((out[3] - 5.0 / 3.0).abs() < 1e-12, "{out:?}");
+        assert!((out[4] - 2.0).abs() < 1e-12, "{out:?}");
+    }
+
+    #[test]
+    fn clockwise_curve_keeps_positive_area_and_flips_newell_normal() {
+        let ccw = [
+            [0.0, 0.0, 1.0],
+            [2.0, 0.0, 1.0],
+            [2.0, 3.0, 1.0],
+            [0.0, 3.0, 1.0],
+            [0.0, 0.0, 1.0],
+        ];
+        let cw = [
+            [0.0, 0.0, 1.0],
+            [0.0, 3.0, 1.0],
+            [2.0, 3.0, 1.0],
+            [2.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+        ];
+        let (_, n_ccw) = newell_plane(&ccw[..4]).unwrap();
+        let (_, n_cw) = newell_plane(&cw[..4]).unwrap();
+        assert!((n_ccw[2] - 1.0).abs() < 1e-12, "{n_ccw:?}");
+        assert!((n_cw[2] + 1.0).abs() < 1e-12, "{n_cw:?}");
+
+        let rec_cw = nurbs_record(2, &[0.0, 1.0, 2.0, 3.0, 4.0], &cw);
+        let (code, out) = unsafe { call(&rec_cw) };
+        assert_eq!(code, 0);
+        assert!((out[0] - 6.0).abs() < 1e-12, "{out:?}");
+        assert!((out[2] - 1.0).abs() < 1e-12 && (out[3] - 1.5).abs() < 1e-12);
+        assert!((out[4] - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn non_planar_curve_is_refused_as_no_region() {
+        // A 3-D saddle loop whose vertices do not lie in any single plane.
+        let saddle = [
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 2.0, 1.0],
+            [0.0, 2.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ];
+        let rec = nurbs_record(2, &[0.0, 1.0, 2.0, 3.0, 4.0], &saddle);
+        let (code, out) = unsafe { call(&rec) };
+        assert_eq!(code, NO_REGION);
+        assert_eq!(out, [-7.0; RESULT_LEN]);
+        assert!(newell_plane(&saddle[..4]).is_none());
+        assert!(shoelace_area(&saddle[..4]).is_none());
+    }
+
+    #[test]
+    fn newell_normal_of_tilted_square() {
+        // Square in the plane x + y + z = 0 with unit normal (1, 1, 1)/sqrt(3).
+        let u = [1.0 / 2.0_f64.sqrt(), -1.0 / 2.0_f64.sqrt(), 0.0];
+        let v = [
+            1.0 / 6.0_f64.sqrt(),
+            1.0 / 6.0_f64.sqrt(),
+            -2.0 / 6.0_f64.sqrt(),
+        ];
+        let side = 3.0;
+        let pt = |a: f64, b: f64| {
+            [
+                a * u[0] + b * v[0],
+                a * u[1] + b * v[1],
+                a * u[2] + b * v[2],
+            ]
+        };
+        let sq = [pt(0.0, 0.0), pt(side, 0.0), pt(side, side), pt(0.0, side)];
+        let flat: Vec<f64> = sq.iter().flat_map(|p| *p).collect();
+        let mut out = std::mem::MaybeUninit::<[f64; 6]>::uninit();
+        let code = unsafe {
+            narwhal_pure_core_curve_plane_v1(flat.as_ptr(), sq.len(), out.as_mut_ptr().cast())
+        };
+        assert_eq!(code, 0);
+        let got = unsafe { out.assume_init() };
+        let inv_sqrt3 = 1.0 / 3.0_f64.sqrt();
+        // u x v = (1/sqrt(3), 1/sqrt(3), 1/sqrt(3)).
+        assert!((got[3] - inv_sqrt3).abs() < 1e-12, "{got:?}");
+        assert!((got[4] - inv_sqrt3).abs() < 1e-12, "{got:?}");
+        assert!((got[5] - inv_sqrt3).abs() < 1e-12, "{got:?}");
+    }
+
+    #[test]
+    fn closed_curve_area_v1_tilted_polygon_and_refusals() {
+        // Tilted 3x4 rectangle rotated 40 degrees around X has exact area 12.
+        let ang = 40.0_f64.to_radians();
+        let (c, s) = (ang.cos(), ang.sin());
+        let rot = |x: f64, y: f64| [x, y * c, y * s];
+        let pts = [rot(0.0, 0.0), rot(3.0, 0.0), rot(3.0, 4.0), rot(0.0, 4.0)];
+        let flat: Vec<f64> = pts.iter().flat_map(|p| *p).collect();
+        let mut area = std::mem::MaybeUninit::<f64>::uninit();
+        let code = unsafe {
+            narwhal_pure_core_closed_curve_area_v1(flat.as_ptr(), pts.len(), area.as_mut_ptr())
+        };
+        assert_eq!(code, 0);
+        assert!((unsafe { area.assume_init() } - 12.0).abs() < 1e-12);
+
+        // Degenerate collinear points -> NO_REGION.
+        let line = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0];
+        let mut sentinel = -9.0;
+        let code =
+            unsafe { narwhal_pure_core_closed_curve_area_v1(line.as_ptr(), 3, &mut sentinel) };
+        assert_eq!((code, sentinel), (NO_REGION, -9.0));
+
+        // Non-finite -> ERR_INPUT.
+        let bad = [0.0, 0.0, f64::NAN, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let code =
+            unsafe { narwhal_pure_core_closed_curve_area_v1(bad.as_ptr(), 3, &mut sentinel) };
+        assert_eq!((code, sentinel), (ERR_INPUT, -9.0));
+    }
+
+    #[test]
+    fn combine_centroids_v1_error_propagation_and_refusals() {
+        // Part 1: mass 2 +/- 0.1 at (0, 0, 0) +/- (0.01, 0.01, 0.01)
+        // Part 2: mass 6 +/- 0.3 at (4, 0, 0) +/- (0.02, 0.02, 0.02)
+        // Total mass = 8 +/- 0.4, C = (3, 0, 0)
+        // dCx = (2*0.01 + |0-3|*0.1 + 6*0.02 + |4-3|*0.3) / 8 = (0.02 + 0.3 + 0.12 + 0.3) / 8 = 0.74 / 8 = 0.0925
+        let parts = [
+            2.0, 0.1, 0.0, 0.0, 0.0, 0.01, 0.01, 0.01, 6.0, 0.3, 4.0, 0.0, 0.0, 0.02, 0.02, 0.02,
+        ];
+        let mut out = std::mem::MaybeUninit::<[f64; RESULT_LEN]>::uninit();
+        let code = unsafe {
+            narwhal_pure_core_combine_centroids_v1(parts.as_ptr(), 2, out.as_mut_ptr().cast())
+        };
+        assert_eq!(code, 0);
+        let got = unsafe { out.assume_init() };
+        assert!((got[0] - 8.0).abs() < 1e-12);
+        assert!((got[1] - 0.4).abs() < 1e-12);
+        assert!((got[2] - 3.0).abs() < 1e-12 && got[3].abs() < 1e-12 && got[4].abs() < 1e-12);
+        assert!((got[5] - 0.0925).abs() < 1e-12, "{got:?}");
+
+        // Empty -> NO_REGION, nothing written.
+        let mut sentinel = [-5.0; RESULT_LEN];
+        let code = unsafe {
+            narwhal_pure_core_combine_centroids_v1(std::ptr::null(), 0, sentinel.as_mut_ptr())
+        };
+        assert_eq!((code, sentinel), (NO_REGION, [-5.0; RESULT_LEN]));
+    }
+
+    #[test]
+    fn angle_between_v1_exact_tiny_and_refusals() {
+        let mut deg = std::mem::MaybeUninit::<f64>::uninit();
+        let u = [1.0, 0.0, 0.0];
+        let v = [1.0, 1e-9, 0.0];
+        let code =
+            unsafe { narwhal_pure_core_angle_between_v1(u.as_ptr(), v.as_ptr(), deg.as_mut_ptr()) };
+        assert_eq!(code, 0);
+        let got = unsafe { deg.assume_init() };
+        let want = (1e-9_f64).atan().to_degrees();
+        assert!((got - want).abs() / want < 1e-12, "{got} vs {want}");
+
+        // Same pointer for u and v is allowed (0 degrees).
+        let code =
+            unsafe { narwhal_pure_core_angle_between_v1(u.as_ptr(), u.as_ptr(), deg.as_mut_ptr()) };
+        assert_eq!(code, 0);
+        assert_eq!(unsafe { deg.assume_init() }, 0.0);
+
+        // Zero vector -> NO_REGION.
+        let zero = [0.0, 0.0, 0.0];
+        let mut sentinel = -3.0;
+        let code =
+            unsafe { narwhal_pure_core_angle_between_v1(zero.as_ptr(), u.as_ptr(), &mut sentinel) };
+        assert_eq!((code, sentinel), (NO_REGION, -3.0));
+
+        // Overlapping output -> ERR_NULL.
+        let mut overlap = [1.0, 0.0, 0.0];
+        let code = unsafe {
+            narwhal_pure_core_angle_between_v1(overlap.as_ptr(), u.as_ptr(), overlap.as_mut_ptr())
+        };
+        assert_eq!(code, ERR_NULL);
+    }
+
+    #[test]
+    fn planar_area_centroid_writes_uninitialized_buffer() {
+        let rec = rectangle();
+        let mut out = std::mem::MaybeUninit::<[f64; RESULT_LEN]>::uninit();
+        let code = unsafe {
+            narwhal_pure_core_planar_area_centroid(
+                std::ptr::null(),
+                0,
+                rec.as_ptr(),
+                rec.len(),
+                out.as_mut_ptr().cast(),
+            )
+        };
+        assert_eq!(code, 0);
+        let got = unsafe { out.assume_init() };
+        assert!((got[0] - 6.0).abs() < 1e-12);
     }
 
     #[test]

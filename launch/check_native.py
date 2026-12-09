@@ -156,6 +156,10 @@ def check_pure_consumers():
         getattr(ctypes.CDLL(str(library)), 'narwhal_pure_core_dxf_approx_points')
         getattr(ctypes.CDLL(str(library)), 'narwhal_pure_core_surface_offset')
         getattr(ctypes.CDLL(str(library)), 'narwhal_pure_core_planar_area_centroid')
+        getattr(ctypes.CDLL(str(library)), 'narwhal_pure_core_curve_plane_v1')
+        getattr(ctypes.CDLL(str(library)), 'narwhal_pure_core_closed_curve_area_v1')
+        getattr(ctypes.CDLL(str(library)), 'narwhal_pure_core_combine_centroids_v1')
+        getattr(ctypes.CDLL(str(library)), 'narwhal_pure_core_angle_between_v1')
         getattr(ctypes.CDLL(str(library)), 'narwhal_pure_core_surface_grid')
         getattr(ctypes.CDLL(str(library)), 'narwhal_pure_core_surface_display_params')
         # Scalar: a tiny caller-owned NURBS, searched through the required native
