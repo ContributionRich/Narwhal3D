@@ -65,6 +65,7 @@
       "docs/RUST_TEST_RETIREMENT_18.md",
       "docs/HANDLECURVE_PERSISTENTCLOSE_SHARP_SPEC.md",
       "docs/NATIVE_INPUT_EVENTS.md",
+      "docs/NATIVE_AUTOMATION_SERVICING.md",
       "docs/reviews/2026-10-30-agent-v3-integration.md"
     ]
   },
