@@ -159,6 +159,19 @@ if '--read' in sys.argv:
 import bpy
 
 
+def live_masters():
+    """Key -> live exact master, read without taking native ownership leases.
+
+    Since A1 the registry capture is an opaque native snapshot; the native store is the
+    authority and every published master is cached under its live handle."""
+    out = {}
+    for key, _generation in tuple(kernel._DECODED):
+        shape = kernel._live_decoded(key)
+        if shape is not None:
+            out[key] = shape
+    return out
+
+
 class CommandIntegrationTests(unittest.TestCase):
     def setup_case(self, kind='arc', **kw):
         bridge.remove_display_objects(list(bpy.data.objects))
@@ -599,7 +612,7 @@ class CommandIntegrationTests(unittest.TestCase):
         external_shape = ob.make_box(2, 3, 4)
         kernel.collect_masters()
         # Plain dict: the oracle must not itself acquire native ownership leases.
-        retained = dict(kernel.master_registry_snapshot())
+        retained = live_masters()
         real = self.ctx.model.register_blender_object
         def replace(*args):
             real(*args)
@@ -618,12 +631,12 @@ class CommandIntegrationTests(unittest.TestCase):
         kernel.collect_masters()
         expected = dict(retained)
         expected[kernel.master_key_of(external)] = external_shape
-        self.assertEqual(dict(kernel.master_registry_snapshot()), expected)
+        self.assertEqual(live_masters(), expected)
         self.assertIs(kernel.master_of(retained_copy), detached_shape)
         del retained_copy
         kernel.collect_masters()
         del expected[detached_key]
-        self.assertEqual(dict(kernel.master_registry_snapshot()), expected)
+        self.assertEqual(live_masters(), expected)
         self.assertIs(kernel.master_of(external), external_shape)
         self.assertEqual(self.ctx.undo.undo_names(), [])
 
@@ -650,9 +663,9 @@ class CommandIntegrationTests(unittest.TestCase):
         a, b = object(), object()
         key = kernel.register_master(r3.Point(r3.Point3d(0, 0, 0)), a)
         self.assertFalse(kernel.discard_master_binding(key, b))
-        self.assertIs(kernel.master_registry_snapshot()[key], a)
+        self.assertIs(live_masters()[key], a)
         self.assertTrue(kernel.discard_master_binding(key, a))
-        self.assertNotIn(key, kernel.master_registry_snapshot())
+        self.assertNotIn(key, live_masters())
 
     def test_command_derived_step(self):
         self.setup_case('nonplanar')
