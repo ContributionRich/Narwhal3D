@@ -340,6 +340,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/split_isocurve.rs",
             "native/pure_core/src/surface_offset.rs",
             "native/pure_core/src/svgpath.rs",
+            "native/pure_core/src/sweep_options.rs",
             "native/pure_core/src/transform_normal.rs",
             "native/pure_core/src/tween.rs",
             "native/pure_core/src/user_text_policy.rs",
@@ -412,6 +413,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "spike/test_transform_normal_options.py",
             "spike/test_subcrv_input.py",
             "spike/test_split_isocurve_shrink.py",
+            "spike/test_sweep_options.py",
         ],
     ),
     (
