@@ -68,8 +68,15 @@ with tempfile.TemporaryDirectory(prefix="narwhal-compat-") as temporary:
     extrusion = next(o.Geometry for o in loaded.file.Objects
                      if o.Attributes.Name == "Historical analytic extrusion")
     extrusion_master = kernel.master_of(extrusion)
-    check(abs(occt.volume(extrusion_master) - occt.volume(occt._nurbs_convert(extrusion_master))) > 0.1,
-          "fixture exposes the extrusion/NURBS integration discrepancy")
+    # The frozen schema-1 measurement keeps OCCT's own integration, which is off across
+    # the knots of an extrusion's B-spline basis; the live measurement is exact (#404).
+    extrusion_nurbs = occt._nurbs_convert(extrusion_master)
+    check(abs(document_compat.schema1_volume(extrusion_master)
+              - document_compat.schema1_volume(extrusion_nurbs)) > 0.1,
+          "fixture exposes the frozen schema-1 extrusion/NURBS integration discrepancy")
+    live_volume = occt.volume(extrusion_master)
+    check(abs(live_volume - occt.volume(extrusion_nurbs)) <= 1e-9 * max(1.0, abs(live_volume)),
+          "live exact volume agrees for the extrusion and its NURBS conversion (#404)")
     check(any(v[0] == {"EXTRUSION": 1, "PLANE": 2} for v in initial.values()),
           "extrusion retains its analytic side and two caps, not a replacement mesh")
 
