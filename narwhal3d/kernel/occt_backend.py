@@ -237,6 +237,8 @@ RECIPE_KINDS = {
     # One piece of a curved single-face surface split by curves: `a` is the surface's
     # recipe, `curves` [[curve, normal|None], ...], `signature` {area, centroid} of the piece.
     "split_piece": ("a", "curves", "signature"),
+    # One piece of a single-face surface split by exact UV isocurves (`u_params`, `v_params`).
+    "split_isocurve_piece": ("a", "u_params", "v_params", "signature"),
     # Shell (`remove` = 1-based face indices of `a`) and OffsetSrf Solid=Yes.
     "shell": ("a", "remove", "thickness"),
     "thick_surface": ("a", "distance"),
@@ -4095,22 +4097,30 @@ def face_signature(face):
     return {"area": mp["area"], "centroid": [float(v) for v in surface_centroid(face)]}
 
 
-def split_piece(base_face, curves, signature):
-    """Rebuild one piece of `base_face` split by `curves` (as `curve_tools_on_face`):
-    the piece whose area and centroid match `signature`. Raises KernelError when none does
-    (to 1e-6 of the area) -- never a different piece."""
-    tools, _r = curve_tools_on_face(base_face, curves)
-    pieces = merge_seam_pieces(base_face, split_face(base_face, tools))
-    best, err = None, None
-    for p in pieces:
-        s = face_signature(p)
-        e = abs(s["area"] - signature["area"]) + sum(
-            abs(a - b) for a, b in zip(s["centroid"], signature["centroid"]))
-        if err is None or e < err:
-            best, err = p, e
-    if best is None or err > 1e-6 * max(1.0, abs(signature["area"])):
-        raise KernelError("the split piece could not be found again")
-    return best
+def face_uv_info(face):
+    """Return ``(u0, u1, v0, v1, u_period, v_period)`` for `face`."""
+    _need()
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepTools import BRepTools
+
+    u0, u1, v0, v1 = BRepTools.UVBounds_s(face)
+    surf = BRep_Tool.Surface_s(face)
+    u_period = float(surf.UPeriod()) if surf.IsUPeriodic() else 0.0
+    v_period = float(surf.VPeriod()) if surf.IsVPeriodic() else 0.0
+    return float(u0), float(u1), float(v0), float(v1), u_period, v_period
+
+
+def point_uv_on_face(face, point, tol=1e-7):
+    """Project a 3-D `point` onto `face`'s exact underlying surface, returning ``(u, v)``."""
+    _need()
+    from OCP.BRep import BRep_Tool
+    from OCP.ShapeAnalysis import ShapeAnalysis_Surface
+    from OCP.gp import gp_Pnt
+
+    surf = BRep_Tool.Surface_s(face)
+    sas = ShapeAnalysis_Surface(surf)
+    uv = sas.ValueOfUV(gp_Pnt(float(point[0]), float(point[1]), float(point[2])), float(tol))
+    return float(uv.X()), float(uv.Y())
 
 
 def minimum_distance(left, right):

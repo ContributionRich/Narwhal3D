@@ -321,6 +321,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/purge_groups.rs",
             "native/pure_core/src/offset_shell.rs",
             "native/pure_core/src/revolve_options.rs",
+            "native/pure_core/src/split_isocurve.rs",
             "native/pure_core/src/surface_offset.rs",
             "native/pure_core/src/svgpath.rs",
             "native/pure_core/src/transform_normal.rs",
@@ -394,6 +395,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "spike/test_revolve_options.py",
             "spike/test_transform_normal_options.py",
             "spike/test_subcrv_input.py",
+            "spike/test_split_isocurve_shrink.py",
         ],
     ),
     (

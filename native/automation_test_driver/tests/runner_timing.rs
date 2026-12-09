@@ -287,10 +287,11 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and reviewed PR #286 (shared SubCrv input step),
 // and reviewed PR #288 (Conic Tangent/Perpendicular),
 // and reviewed PR #290 (Pipe Diameter/Radius, Cap=Round, Thick, Multiple),
-// and reviewed PR #282 (Loft Closed, Point).
+// and reviewed PR #282 (Loft Closed, Point),
+// and reviewed PR #280 (Split Isocurve and Shrink).
 const REVIEWED_DISPATCH_SHA: &str =
-    "848d8d110ea5f8ba87abb34fdad3018d862930460c9be90f3154fe9c31e07a1a";
-const REVIEWED_ADDITIONS: [&str; 40] = [
+    "7bfd24464cc5d895d972c6b5adc0171160aff1c46d5f7fd32d9c6fcc67c5490b";
+const REVIEWED_ADDITIONS: [&str; 41] = [
     r#"run "native document mirror save shadow (stage S2)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" PYTHONNOUSERSITE=1 PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
     "$PYTHON" -B spike/test_native_document_mirror_shadow.py
@@ -416,6 +417,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_pipe_options.py
 "#,
     r#"    spike/test_loft_closed_point.py
+"#,
+    r#"    spike/test_split_isocurve_shrink.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored

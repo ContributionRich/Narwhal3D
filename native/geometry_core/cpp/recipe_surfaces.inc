@@ -10,6 +10,7 @@
 #include <BRepAlgoAPI_Splitter.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
+#include <BRepLib.hxx>
 #include <BRepOffsetAPI_MakePipe.hxx>
 #include <BRepOffsetAPI_MakePipeShell.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
@@ -22,6 +23,7 @@
 #include <Geom_BezierCurve.hxx>
 #include <Law_Linear.hxx>
 #include <Law_S.hxx>
+#include <TopLoc_Location.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <gp_Lin.hxx>
 
@@ -544,6 +546,177 @@ TopoDS_Shape pipe_build_flat_cap(const TopoDS_Wire& rail, const double r0, const
   return replay_airtight(tube) ? tube : cap_exact_candidate(tube, 1e-6);
 }
 
+// Shrink a face's underlying surface to its active trim UV bounds (exact, no faceting).
+TopoDS_Face surface_shrink_face(const TopoDS_Face& face) {
+  double u0 = 0.0, u1 = 0.0, v0 = 0.0, v1 = 0.0;
+  BRepTools::UVBounds(face, u0, u1, v0, v1);
+  if (!(u1 > u0 && v1 > v0)) {
+    return face;
+  }
+  const TopoDS_Face copied = TopoDS::Face(BRepBuilderAPI_Copy(face, true, false).Shape());
+  const TopoDS_Face ff = TopoDS::Face(copied.Oriented(TopAbs_FORWARD));
+  TopLoc_Location loc;
+  const Handle(Geom_Surface) surf = BRep_Tool::Surface(ff, loc);
+  if (surf.IsNull()) {
+    return copied;
+  }
+  double su0 = 0.0, su1 = 0.0, sv0 = 0.0, sv1 = 0.0;
+  surf->Bounds(su0, su1, sv0, sv1);
+  if (!surf->IsUPeriodic()) {
+    u0 = std::max(u0, su0);
+    u1 = std::min(u1, su1);
+  }
+  if (!surf->IsVPeriodic()) {
+    v0 = std::max(v0, sv0);
+    v1 = std::min(v1, sv1);
+  }
+  if (!(u1 > u0 + 1e-12 && v1 > v0 + 1e-12)) {
+    return face;
+  }
+  if (std::abs(u0 - su0) <= 1e-12 && std::abs(u1 - su1) <= 1e-12 &&
+      std::abs(v0 - sv0) <= 1e-12 && std::abs(v1 - sv1) <= 1e-12) {
+    return copied;
+  }
+  const double tol = std::max(BRep_Tool::Tolerance(ff), 1e-7);
+  const Handle(Geom_BSplineSurface) bspline = Handle(Geom_BSplineSurface)::DownCast(surf);
+  if (!bspline.IsNull() && !bspline->IsUPeriodic() && !bspline->IsVPeriodic()) {
+    bspline->Segment(u0, u1, v0, v1);
+    BRepTools::Update(copied);
+    return copied;
+  }
+
+  struct EdgePCurve {
+    TopoDS_Edge edge;
+    bool is_closed;
+    Handle(Geom2d_Curve) c2_fwd;
+    Handle(Geom2d_Curve) c2_rev;
+    double etol;
+  };
+  std::vector<EdgePCurve> pcurves;
+  std::vector<TopoDS_Edge> seen;
+  for (TopExp_Explorer exp(ff, TopAbs_EDGE); exp.More(); exp.Next()) {
+    const TopoDS_Edge edge = TopoDS::Edge(exp.Current());
+    bool already = false;
+    for (const TopoDS_Edge& old : seen) {
+      if (edge.IsSame(old)) {
+        already = true;
+        break;
+      }
+    }
+    if (already) continue;
+    seen.push_back(edge);
+    const double etol = BRep_Tool::Tolerance(edge);
+    double first = 0.0, last = 0.0;
+    if (BRep_Tool::IsClosed(edge, ff)) {
+      const Handle(Geom2d_Curve) c2_fwd = BRep_Tool::CurveOnSurface(
+          TopoDS::Edge(edge.Oriented(TopAbs_FORWARD)), ff, first, last);
+      const Handle(Geom2d_Curve) c2_rev = BRep_Tool::CurveOnSurface(
+          TopoDS::Edge(edge.Oriented(TopAbs_REVERSED)), ff, first, last);
+      pcurves.push_back({edge, true, c2_fwd, c2_rev, etol});
+    } else {
+      const Handle(Geom2d_Curve) c2 = BRep_Tool::CurveOnSurface(edge, ff, first, last);
+      pcurves.push_back({edge, false, c2, Handle(Geom2d_Curve)(), etol});
+    }
+  }
+
+  Handle(Geom_Surface) basis = surf;
+  while (!Handle(Geom_RectangularTrimmedSurface)::DownCast(basis).IsNull()) {
+    basis = Handle(Geom_RectangularTrimmedSurface)::DownCast(basis)->BasisSurface();
+  }
+  const Handle(Geom_Surface) shrunk_surf =
+      new Geom_RectangularTrimmedSurface(basis, u0, u1, v0, v1);
+  BRep_Builder builder;
+  builder.UpdateFace(ff, shrunk_surf, loc, tol);
+  for (const EdgePCurve& ep : pcurves) {
+    const double use_tol = std::max(ep.etol, tol);
+    if (ep.is_closed) {
+      if (!ep.c2_fwd.IsNull() && !ep.c2_rev.IsNull()) {
+        builder.UpdateEdge(ep.edge, ep.c2_fwd, ep.c2_rev, ff, use_tol);
+      }
+    } else if (!ep.c2_fwd.IsNull()) {
+      builder.UpdateEdge(ep.edge, ep.c2_fwd, ff, use_tol);
+    }
+  }
+  BRepLib::BuildCurves3d(copied);
+  BRepTools::Update(copied);
+  for (const EdgePCurve& ep : pcurves) {
+    double first = 0.0, last = 0.0;
+    if (ep.is_closed) {
+      if (BRep_Tool::CurveOnSurface(TopoDS::Edge(ep.edge.Oriented(TopAbs_FORWARD)), ff, first, last)
+              .IsNull() ||
+          BRep_Tool::CurveOnSurface(TopoDS::Edge(ep.edge.Oriented(TopAbs_REVERSED)), ff, first,
+                                    last)
+              .IsNull()) {
+        throw SurfaceRefusal{};
+      }
+    } else if (BRep_Tool::CurveOnSurface(ep.edge, ff, first, last).IsNull()) {
+      throw SurfaceRefusal{};
+    }
+  }
+  return copied;
+}
+
+std::vector<TopoDS_Shape> surface_isocurve_tools(const TopoDS_Face& face,
+                                                 const double* const u_params,
+                                                 const std::size_t u_count,
+                                                 const double* const v_params,
+                                                 const std::size_t v_count) {
+  double u0 = 0.0, u1 = 0.0, v0 = 0.0, v1 = 0.0;
+  BRepTools::UVBounds(face, u0, u1, v0, v1);
+  const Handle(Geom_Surface) surf = BRep_Tool::Surface(face);
+  if (surf.IsNull()) throw SurfaceRefusal{};
+  double su0 = 0.0, su1 = 0.0, sv0 = 0.0, sv1 = 0.0;
+  surf->Bounds(su0, su1, sv0, sv1);
+  const double va = surf->IsVPeriodic() ? v0 : std::max(sv0, v0);
+  const double vb = surf->IsVPeriodic() ? v1 : std::min(sv1, v1);
+  const double ua = surf->IsUPeriodic() ? u0 : std::max(su0, u0);
+  const double ub = surf->IsUPeriodic() ? u1 : std::min(su1, u1);
+  std::vector<TopoDS_Shape> tools;
+  tools.reserve(u_count + v_count);
+  for (std::size_t i = 0; i < u_count; ++i) {
+    const Handle(Geom_Curve) iso = surf->UIso(u_params[i]);
+    if (iso.IsNull()) throw SurfaceRefusal{};
+    BRepBuilderAPI_MakeEdge mk_e(iso, va, vb);
+    if (!mk_e.IsDone()) throw SurfaceRefusal{};
+    BRepBuilderAPI_MakeWire mk_w(mk_e.Edge());
+    if (!mk_w.IsDone()) throw SurfaceRefusal{};
+    tools.push_back(mk_w.Wire());
+  }
+  for (std::size_t i = 0; i < v_count; ++i) {
+    const Handle(Geom_Curve) iso = surf->VIso(v_params[i]);
+    if (iso.IsNull()) throw SurfaceRefusal{};
+    BRepBuilderAPI_MakeEdge mk_e(iso, ua, ub);
+    if (!mk_e.IsDone()) throw SurfaceRefusal{};
+    BRepBuilderAPI_MakeWire mk_w(mk_e.Edge());
+    if (!mk_w.IsDone()) throw SurfaceRefusal{};
+    tools.push_back(mk_w.Wire());
+  }
+  return tools;
+}
+
+std::optional<TopoDS_Face> surface_match_piece(const std::vector<TopoDS_Face>& pieces,
+                                               const double area, const double* const centroid,
+                                               const std::size_t centroid_count) {
+  std::optional<TopoDS_Face> best;
+  double err = 0.0;
+  for (const TopoDS_Face& p : pieces) {
+    const double a = surface_signature_area(p);
+    const gp_Pnt c = surface_signature_centroid(p);
+    const double xyz[3] = {c.X(), c.Y(), c.Z()};
+    double sum = 0.0;
+    for (std::size_t i = 0; i < centroid_count; ++i) sum += std::abs(xyz[i] - centroid[i]);
+    const double e = std::abs(a - area) + sum;
+    if (!best || e < err) {
+      best = p;
+      err = e;
+    }
+  }
+  if (!best || err > 1e-6 * std::max(1.0, std::abs(area))) {
+    return std::nullopt;
+  }
+  return best;
+}
+
 }  // namespace
 
 // occt_backend.make_pipe: a circle perpendicular to the rail's start, MakePipe along it.
@@ -879,24 +1052,67 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_split_piece(
         surface_curve_tools(face, wires, normals, has_normal);
     const std::vector<TopoDS_Face> pieces =
         surface_merge_seam_pieces(face, surface_split_face(face, tools));
-    std::optional<TopoDS_Face> best;
-    double err = 0.0;
-    for (const TopoDS_Face& p : pieces) {
-      const double a = surface_signature_area(p);
-      const gp_Pnt c = surface_signature_centroid(p);
-      const double xyz[3] = {c.X(), c.Y(), c.Z()};
-      double sum = 0.0;
-      for (std::size_t i = 0; i < centroid_count; ++i) sum += std::abs(xyz[i] - centroid[i]);
-      const double e = std::abs(a - area) + sum;
-      if (!best || e < err) {
-        best = p;
-        err = e;
-      }
-    }
-    if (!best || err > 1e-6 * std::max(1.0, std::abs(area))) {
+    const std::optional<TopoDS_Face> best =
+        surface_match_piece(pieces, area, centroid, centroid_count);
+    if (!best) {
       return kPolicyRefused;  // the split piece could not be found again
     }
     replay.stack.push_back(*best);
+    return kOk;
+  });
+}
+
+// Split the operand's ONE face along exact constant-U (`u_params`) and constant-V (`v_params`)
+// isocurves. When `all_pieces == 1`, pushes a TopoDS_Compound of all resulting faces (used by
+// the live producer so producer and replay share one native implementation); otherwise pushes
+// the single face matching `area`/`centroid`.
+extern "C" std::int32_t narwhal_occt_adapter_replay_split_isocurve_piece(
+    void* const context, const double* const u_params, const std::size_t u_count,
+    const double* const v_params, const std::size_t v_count, const std::uint32_t shrink,
+    const std::uint32_t all_pieces, const double area, const double* const centroid,
+    const std::size_t centroid_count) noexcept {
+  if ((u_count > 0 && u_params == nullptr) || (v_count > 0 && v_params == nullptr) ||
+      (u_count == 0 && v_count == 0) || shrink > 1 || all_pieces > 1 ||
+      (all_pieces == 0 && centroid_count > 0 && centroid == nullptr) || centroid_count > 3) {
+    return kInvalidArgument;
+  }
+  return surface_guard(context, [&](RecipeReplay& replay) {
+    const std::vector<TopoDS_Face> base = surface_unique_faces(pop_shape(replay));
+    if (base.size() != 1) return kPolicyRefused;  // the surface must be ONE face
+    const TopoDS_Face& face = base[0];
+    const std::vector<TopoDS_Shape> tools =
+        surface_isocurve_tools(face, u_params, u_count, v_params, v_count);
+    const std::vector<TopoDS_Face> pieces =
+        surface_merge_seam_pieces(face, surface_split_face(face, tools));
+    if (all_pieces == 1) {
+      TopoDS_Compound comp;
+      BRep_Builder b;
+      b.MakeCompound(comp);
+      if (pieces.size() < 2) {
+        b.Add(comp, face);
+      } else {
+        for (const TopoDS_Face& p : pieces) {
+          b.Add(comp, shrink == 1 ? surface_shrink_face(p) : p);
+        }
+      }
+      replay.stack.push_back(comp);
+      return kOk;
+    }
+    if (pieces.size() < 2) return kPolicyRefused;
+    const std::optional<TopoDS_Face> best =
+        surface_match_piece(pieces, area, centroid, centroid_count);
+    if (!best) return kPolicyRefused;
+    replay.stack.push_back(shrink == 1 ? surface_shrink_face(*best) : *best);
+    return kOk;
+  });
+}
+
+// Shrink the top single-face shape on the replay stack to its active trim UV bounds.
+extern "C" std::int32_t narwhal_occt_adapter_replay_shrink_top(void* const context) noexcept {
+  return surface_guard(context, [&](RecipeReplay& replay) {
+    const std::vector<TopoDS_Face> faces = surface_unique_faces(pop_shape(replay));
+    if (faces.size() != 1) return kPolicyRefused;
+    replay.stack.push_back(surface_shrink_face(faces[0]));
     return kOk;
   });
 }

@@ -73,6 +73,20 @@ extern "C" {
         centroid: *const f64,
         centroid_count: usize,
     ) -> i32;
+    #[allow(clippy::too_many_arguments)]
+    fn narwhal_occt_adapter_replay_split_isocurve_piece(
+        context: *mut c_void,
+        u_params: *const f64,
+        u_count: usize,
+        v_params: *const f64,
+        v_count: usize,
+        shrink: u32,
+        all_pieces: u32,
+        area: f64,
+        centroid: *const f64,
+        centroid_count: usize,
+    ) -> i32;
+    fn narwhal_occt_adapter_replay_shrink_top(context: *mut c_void) -> i32;
 }
 
 /// `make_pipe_tapered`'s `blend`: Global (straight rail -> exact cone), Local (S law),
@@ -307,22 +321,27 @@ fn polyhedron(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Resul
     replay.check(status, kind)
 }
 
-fn split_piece(
-    replay: &Replay,
-    kind: &str,
+pub(crate) fn optional_bool(
     recipe: &Map<String, Value>,
-    operand: &mut dyn FnMut(&Value) -> Result<(), Refusal>,
-) -> Result<(), Refusal> {
-    let need = |key: &str| {
-        recipe.get(key).ok_or_else(|| {
-            refuse(format!(
-                "the {kind:?} recipe is missing '{key}'; it needs ('a', 'curves', 'signature')"
-            ))
-        })
-    };
-    let a = need("a")?;
-    let curves = list(need("curves")?, "split curves")?;
-    let signature = need("signature")?
+    kind: &str,
+    key: &str,
+) -> Result<bool, Refusal> {
+    match recipe.get(key) {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => Ok(false),
+        Some(Value::Bool(true)) => Ok(true),
+        Some(other) => Err(refuse(format!(
+            "the {kind:?} recipe's '{key}' must be true or false (got {other})"
+        ))),
+    }
+}
+
+pub(crate) fn shrink_top(replay: &Replay, kind: &str) -> Result<(), Refusal> {
+    let status = unsafe { narwhal_occt_adapter_replay_shrink_top(replay.context()) };
+    replay.check(status, kind)
+}
+
+fn parse_signature(value: &Value) -> Result<(f64, Vec<f64>), Refusal> {
+    let signature = value
         .as_object()
         .ok_or_else(|| refuse("a split piece's signature must be a dict"))?;
     let area = number(
@@ -341,6 +360,26 @@ fn split_piece(
     .take(3) // Python zip() stops at the shorter of the two centroids.
     .map(|v| number(v, "a signature centroid coordinate"))
     .collect::<Result<Vec<_>, _>>()?;
+    Ok((area, centroid))
+}
+
+fn split_piece(
+    replay: &Replay,
+    kind: &str,
+    recipe: &Map<String, Value>,
+    operand: &mut dyn FnMut(&Value) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    let need = |key: &str| {
+        recipe.get(key).ok_or_else(|| {
+            refuse(format!(
+                "the {kind:?} recipe is missing '{key}'; it needs ('a', 'curves', 'signature')"
+            ))
+        })
+    };
+    let a = need("a")?;
+    let curves = list(need("curves")?, "split curves")?;
+    let (area, centroid) = parse_signature(need("signature")?)?;
+    let shrink = optional_bool(recipe, kind, "shrink")?;
     operand(a)?;
     let (mut normals, mut has_normal) = (Vec::new(), Vec::new());
     for entry in curves {
@@ -366,6 +405,64 @@ fn split_piece(
             curves.len(),
             normals.as_ptr(),
             has_normal.as_ptr(),
+            area,
+            centroid.as_ptr(),
+            centroid.len(),
+        )
+    };
+    replay.check(status, kind)?;
+    if shrink {
+        shrink_top(replay, kind)?;
+    }
+    Ok(())
+}
+
+fn split_isocurve_piece(
+    replay: &Replay,
+    kind: &str,
+    recipe: &Map<String, Value>,
+    operand: &mut dyn FnMut(&Value) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    let need = |key: &str| {
+        recipe.get(key).ok_or_else(|| {
+            refuse(format!(
+                "the {kind:?} recipe is missing '{key}'; it needs ('a', 'u_params', 'v_params', 'signature')"
+            ))
+        })
+    };
+    let a = need("a")?;
+    let u_params = list(need("u_params")?, "isocurve u_params")?
+        .iter()
+        .map(|v| number(v, "an isocurve u parameter"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let v_params = list(need("v_params")?, "isocurve v_params")?
+        .iter()
+        .map(|v| number(v, "an isocurve v parameter"))
+        .collect::<Result<Vec<_>, _>>()?;
+    if u_params.is_empty() && v_params.is_empty() {
+        return Err(refuse(
+            "split_isocurve_piece requires at least one u_param or v_param",
+        ));
+    }
+    let shrink = optional_bool(recipe, kind, "shrink")?;
+    let sig_val = need("signature")?;
+    let (all_pieces, area, centroid) = match sig_val {
+        Value::String(s) if s == "*" => (1u32, 0.0, Vec::new()),
+        other => {
+            let (area, centroid) = parse_signature(other)?;
+            (0u32, area, centroid)
+        }
+    };
+    operand(a)?;
+    let status = unsafe {
+        narwhal_occt_adapter_replay_split_isocurve_piece(
+            replay.context(),
+            u_params.as_ptr(),
+            u_params.len(),
+            v_params.as_ptr(),
+            v_params.len(),
+            u32::from(shrink),
+            all_pieces,
             area,
             centroid.as_ptr(),
             centroid.len(),
@@ -494,6 +591,7 @@ fn eval_kind(
         }
         "polyhedron" => polyhedron(replay, kind, recipe)?,
         "split_piece" => split_piece(replay, kind, recipe, operand)?,
+        "split_isocurve_piece" => split_isocurve_piece(replay, kind, recipe, operand)?,
         _ => return Ok(false),
     }
     Ok(true)
@@ -593,6 +691,22 @@ mod tests {
                 r#"{"kind":"split_piece","a":{"kind":"box","dx":1,"dy":1,"dz":1},"curves":[],"signature":{"centroid":[0,0,0]}}"#.into(),
                 "missing 'area'",
             ),
+            (
+                r#"{"kind":"split_piece","a":{"kind":"box","dx":1,"dy":1,"dz":1},"curves":[],"signature":{"area":1,"centroid":[0,0,0]},"shrink":1}"#.into(),
+                "must be true or false",
+            ),
+            (
+                r#"{"kind":"split_isocurve_piece","a":{"kind":"box","dx":1,"dy":1,"dz":1},"u_params":[],"v_params":[],"signature":{"area":1,"centroid":[0,0,0]}}"#.into(),
+                "at least one u_param or v_param",
+            ),
+            (
+                r#"{"kind":"split_isocurve_piece","a":{"kind":"box","dx":1,"dy":1,"dz":1},"u_params":[2.0],"v_params":[],"signature":42}"#.into(),
+                "'signature' must be a dict or \"*\"",
+            ),
+            (
+                r#"{"kind":"split_isocurve_piece","a":{"kind":"box","dx":1,"dy":1,"dz":1},"u_params":[2.0],"v_params":[],"signature":{"area":1,"centroid":[0,0,0]},"shrink":"yes"}"#.into(),
+                "must be true or false",
+            ),
         ] {
             let r = replay_recipe(json.as_bytes(), 0).expect_err(&json);
             assert_eq!(r.code, ERROR_RECIPE_REFUSED, "{json}");
@@ -634,5 +748,29 @@ mod tests {
             r#"{{"kind":"split_piece","a":{square},"curves":[[{{"ctype":"line","a":[2,-1,0],"b":[2,4,0]}},null]],"signature":{{"area":6,"centroid":[1,1.5,0]}}}}"#
         );
         assert!(replay_recipe(found.as_bytes(), 0).is_ok());
+        // With shrink=true on split_piece and planar_face
+        let found_shrunk = format!(
+            r#"{{"kind":"split_piece","a":{square},"curves":[[{{"ctype":"line","a":[2,-1,0],"b":[2,4,0]}},null]],"shrink":true,"signature":{{"area":6,"centroid":[1,1.5,0]}}}}"#
+        );
+        assert!(replay_recipe(found_shrunk.as_bytes(), 0).is_ok());
+        // Isocurve split: constant v=1.0 (Direction=U). MEASURED: the plane OCCT fits to the
+        // [0,4]x[0,3] square is centred on it (UV bounds [-2,2]x[-1.5,1.5]), so v=1.0 is
+        // y=2.5: bottom area 10, centroid (2, 1.25, 0); top area 2, centroid (2, 2.75, 0).
+        let iso_bottom = format!(
+            r#"{{"kind":"split_isocurve_piece","a":{square},"u_params":[],"v_params":[1.0],"shrink":true,"signature":{{"area":10,"centroid":[2,1.25,0]}}}}"#
+        );
+        assert!(replay_recipe(iso_bottom.as_bytes(), 0).is_ok());
+        // The y=1 piece the old expectation named does not exist: refused, never another piece.
+        let iso_wrong = format!(
+            r#"{{"kind":"split_isocurve_piece","a":{square},"u_params":[],"v_params":[1.0],"signature":{{"area":4,"centroid":[2,0.5,0]}}}}"#
+        );
+        assert_eq!(
+            replay_recipe(iso_wrong.as_bytes(), 0).unwrap_err().code,
+            ERROR_POLICY_REFUSED
+        );
+        let iso_all = format!(
+            r#"{{"kind":"split_isocurve_piece","a":{square},"u_params":[],"v_params":[1.0],"shrink":true,"signature":"*"}}"#
+        );
+        assert!(replay_recipe(iso_all.as_bytes(), 0).is_ok());
     }
 }
