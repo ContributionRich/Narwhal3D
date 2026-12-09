@@ -27,6 +27,13 @@ else()
   message(FATAL_ERROR "host_core pilot exception boundary requires a qualified compiler")
 endif()
 "#;
+// Native input service: consumed events leave through the existing pie-filter
+// free path, so a handled event is released exactly like a filtered one.
+const INPUT_ANCHOR: &str = "      CTX_wm_window_set(C, &win);\n\n#ifdef WITH_XR_OPENXR\n      if (event->type == EVT_XR_ACTION) {";
+const INPUT_CALL: &str = "WM_narwhal_host_core_input(";
+fn input_hook() -> String {
+    "      CTX_wm_window_set(C, &win);\n\n      if (WM_narwhal_host_core_input(C, &win, event)) {\n        BLI_remlink(&win.runtime->event_queue, event);\n        wm_event_free_last_handled(&win, event);\n        continue;\n      }\n\n#ifdef WITH_XR_OPENXR\n      if (event->type == EVT_XR_ACTION) {".into()
+}
 fn edits() -> Vec<(&'static str, &'static str, String)> {
     let include = "#include \"WM_api.hh\"";
     vec![
@@ -42,6 +49,7 @@ fn edits() -> Vec<(&'static str, &'static str, String)> {
          format!("#include \"WM_narwhal_host_core.hh\"\n{include}")),
         ("windowmanager/intern/wm_event_system.cc", "void wm_event_do_handlers(bContext *C)\n{",
          "void wm_event_do_handlers(bContext *C)\n{\n  WM_narwhal_host_core_tick(C);".into()),
+        ("windowmanager/intern/wm_event_system.cc", INPUT_ANCHOR, input_hook()),
         ("windowmanager/intern/wm_init_exit.cc", "void WM_exit_ex(bContext *C, const bool do_python_exit, const bool do_user_exit_actions)\n{",
          "void WM_exit_ex(bContext *C, const bool do_python_exit, const bool do_user_exit_actions)\n{\n  if (!WM_narwhal_host_core_exit()) {\n    return;\n  }".into()),
         ("windowmanager/intern/wm_files.cc", "bool WM_file_read(bContext *C,\n                  const char *filepath,\n                  const bool use_scripts_autoexec_check,\n                  ReportList *reports)\n{", "bool WM_file_read(bContext *C,\n                  const char *filepath,\n                  const bool use_scripts_autoexec_check,\n                  ReportList *reports)\n{\n  NarwhalHostCoreLifetimeGuard host_core_lifetime;\n  if (!host_core_lifetime) {\n    return false;\n  }".into()),
@@ -130,6 +138,7 @@ fn plan(root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
         }
         if text.matches(old).count() != 1
             || text.contains("WM_narwhal_host_core_tick(C);") && old.starts_with("void wm_event")
+            || old == INPUT_ANCHOR && text.contains(INPUT_CALL)
         {
             return Err(format!(
                 "missing, changed or ambiguous anchor: {relative}: {old}"
@@ -500,6 +509,76 @@ mod tests {
                 (p, bytes)
             })
             .collect()
+    }
+    #[test]
+    fn input_hook_consumes_through_filter_path_and_refuses_mutation() {
+        let f = Fixture::new();
+        let path = f.0.join("windowmanager/intern/wm_event_system.cc");
+        apply(&f.0, false).unwrap();
+        let patched = fs::read_to_string(&path).unwrap();
+        assert_eq!(patched.matches(INPUT_CALL).count(), 1);
+        let hook = patched.split_once(INPUT_CALL).unwrap().1;
+        assert!(hook.starts_with(
+            "C, &win, event)) {\n        BLI_remlink(&win.runtime->event_queue, event);\n        wm_event_free_last_handled(&win, event);\n        continue;"
+        ));
+        apply(&f.0, true).unwrap();
+        // A neutralized or reordered installed hook is never accepted or re-stacked.
+        for mutated in [
+            patched.replacen(
+                "if (WM_narwhal_host_core_input(",
+                "if (false && WM_narwhal_host_core_input(",
+                1,
+            ),
+            patched.replacen(
+                "        continue;\n      }\n\n#ifdef WITH_XR",
+                "      }\n\n#ifdef WITH_XR",
+                1,
+            ),
+            patched.replacen(
+                "        wm_event_free_last_handled(&win, event);\n        continue;",
+                "        continue;",
+                1,
+            ),
+        ] {
+            assert_ne!(mutated, patched);
+            fs::write(&path, &mutated).unwrap();
+            assert!(apply(&f.0, true).is_err());
+            assert!(apply(&f.0, false).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), mutated);
+        }
+        // A stray hook beside an untouched anchor (a partial or foreign install) would
+        // otherwise be stacked into a second, unguarded consumer: refuse it.
+        let stray = Fixture::new();
+        let stray_path = stray.0.join("windowmanager/intern/wm_event_system.cc");
+        let text = fs::read_to_string(&stray_path).unwrap();
+        fs::write(
+            &stray_path,
+            format!("{text}if (WM_narwhal_host_core_input(C, &win, event)) {{}}\n"),
+        )
+        .unwrap();
+        assert!(apply(&stray.0, false).is_err());
+        assert!(
+            !stray
+                .0
+                .join("windowmanager/WM_narwhal_host_core.hh")
+                .exists()
+        );
+        // A changed upstream anchor is refused before any file is written.
+        let fresh = Fixture::new();
+        let event = fresh.0.join("windowmanager/intern/wm_event_system.cc");
+        let original = fs::read_to_string(&event).unwrap();
+        fs::write(
+            &event,
+            original.replacen("#ifdef WITH_XR_OPENXR", "#if WITH_XR_OPENXR", 1),
+        )
+        .unwrap();
+        assert!(apply(&fresh.0, false).is_err());
+        assert!(
+            !fresh
+                .0
+                .join("windowmanager/WM_narwhal_host_core.hh")
+                .exists()
+        );
     }
     #[test]
     fn missing_anchor_is_preflighted() {

@@ -64,6 +64,9 @@ struct Session {
     in_flight: bool,
     tasks: Vec<Option<Entry<scheduler::Task>>>,
     accepting_tasks: bool,
+    input_callbacks: Vec<Option<Entry<(input::InputCallback, usize)>>>,
+    captures: Vec<input::Capture>,
+    focus: Option<services::WindowHandle>,
 }
 struct Registry {
     next: u32,
@@ -135,6 +138,7 @@ result!(SessionResult, SessionHandle);
 result!(ObjectResult, ObjectHandle);
 result!(CallbackResult, CallbackHandle);
 
+pub mod input;
 pub mod scheduler;
 pub mod services;
 #[no_mangle]
@@ -156,6 +160,9 @@ pub extern "C" fn nh_session_create(c: Config) -> SessionResult {
             in_flight: false,
             tasks: Vec::new(),
             accepting_tasks: true,
+            input_callbacks: Vec::new(),
+            captures: Vec::new(),
+            focus: None,
         };
         let Some(slot) = insert(&mut r.sessions, SESSIONS, generation, s) else {
             return CAPACITY;

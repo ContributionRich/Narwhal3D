@@ -1,6 +1,6 @@
 # Native input events, timer pump and modal routing (#216 / blocker A3)
 
-Status: design note (step 1 of #216 slice); the opt-in input-event service follows it.
+Status: design note plus the implemented opt-in input-event service (section 4).
 Measured at public commit `35e59132`. Tags: **MEASURED** (counted in source or run),
 **DERIVED** (follows from measured facts), **OURS** (a decision made here).
 
@@ -128,11 +128,29 @@ the native painter (A4) for their redraws. Operator/menu/panel `register_class` 
 remain until the UI is painted natively (A4) and started without Python (A6); there is
 no native replacement for a Python-defined `Operator`/`Menu`/`Panel` class to register.
 
-## 4. What is still not done
+## 4. Implemented slice and evidence
 
-* Real-runtime qualification requires a candidate runtime built with this patch; the
-  installed development runtime does not contain `host_core` at all (MEASURED: no
-  `NARWHAL_HOST_CORE` marker string in the binary).
+* Rust: `native/host_core/src/input.rs` (validation, focus, capture stack, routing) with
+  `native/host_core/tests/input.rs` (layout, every malformed shape, routing order, nested
+  capture, focus transitions, window/document/callback lifetime, fence, close) and the C
+  ABI witness `tests/abi.c`.
+* C++: `WM_narwhal_host_core_input` in the shim, one exact patcher anchor, and the
+  standalone witness with a fake `WM_types.hh` asserting the exact marker sequence.
+* Real runtime (MEASURED, Linux, a candidate built from the pinned source with every
+  runtime patch, reduced features: no Cycles/USD/Alembic/MaterialX/OpenVDB/FFmpeg/
+  libsndfile): `actual_host.rs` `actual_gui_input` drives the real window queue with
+  `--enable-event-simulate`. Default-off publishes nothing and the host handler sees
+  every F24 press; enabled publishes motion at the simulated cursor, `é` as `c3a9` on
+  key A, Shift+Ctrl on F22, button press/release, wheel, and focus gain/loss from the
+  compositor; the captured F24 press is consumed natively and never reaches the host's
+  modal handler while the surrounding presses and releases do. A producer mutation that
+  ignores the CAPTURED flag went RED in the real runtime; restored, GREEN. The existing
+  lifecycle qualification (`actual_gui`) also passed on the same candidate.
+
+Still not done:
+
+* The installed development runtime does not contain `host_core` at all (MEASURED: no
+  `NARWHAL_HOST_CORE` string in its binary); a release runtime must be rebuilt.
 * IME composition (`WM_IME_COMPOSITE_*`), tablet pressure, NDOF and trackpad gestures
   are not normalized; they are not published (they are not part of section 1's needs).
 * Multi-window: the pilot scopes one tracked window; other windows are not published.
