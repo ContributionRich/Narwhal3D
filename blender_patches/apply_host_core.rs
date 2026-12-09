@@ -10,8 +10,8 @@ const ABI: &str = include_str!("../native/host_core/include/host_core.h");
 // Scene publication (A5): display data only; exported by name from the executable.
 const SCENE: &str = include_str!("../native/host_core/host/wm_narwhal_scene.cc");
 const SYMBOLS: &str = "../creator/symbols_unix.map";
-const SYMBOLS_ANCHOR: &str = "\nlocal:\n  *;\n};";
-const SYMBOLS_EXPORT: &str = "\n  /* NARWHAL_SCENE_PUBLICATION_V1: native scene-publication entry points. */\n  nh_scene_*;\nlocal:\n  *;\n};";
+const SCENE_SYMBOLS_ANCHOR: &str = "\nlocal:\n  *;\n};";
+const SCENE_SYMBOLS_EXPORT: &str = "\n  /* NARWHAL_SCENE_PUBLICATION_V1: native scene-publication entry points. */\n  nh_scene_*;\nlocal:\n  *;\n};";
 const CMAKE: &str = r#"
 # NARWHAL_HOST_CORE_PILOT_V1: required static Rust archive, never a Python module.
 if(NOT IS_ABSOLUTE "${NARWHAL_HOST_CORE_ARCHIVE}" OR
@@ -51,6 +51,20 @@ const INPUT_CALL: &str = "WM_narwhal_host_core_input(";
 fn input_hook() -> String {
     "      CTX_wm_window_set(C, &win);\n\n      if (WM_narwhal_host_core_input(C, &win, event)) {\n        BLI_remlink(&win.runtime->event_queue, event);\n        wm_event_free_last_handled(&win, event);\n        continue;\n      }\n\n#ifdef WITH_XR_OPENXR\n      if (event->type == EVT_XR_ACTION) {".into()
 }
+// A7 native servicing registration: the only two host-core entry points exported
+// from the executable (exact names, never a wildcard). Unix version script only.
+// Shares SYMBOLS with the scene export above; the two anchors are disjoint.
+const SERVICE_SYMBOLS_ANCHOR: &str = "global:\n  /* Essential symbols for the program to start and exit. */";
+const SERVICE_EXPORTS: [&str; 2] = [
+    "narwhal_host_core_service_register",
+    "narwhal_host_core_service_unregister",
+];
+fn symbols_export() -> String {
+    format!(
+        "global:\n  /* NARWHAL_HOST_CORE_SERVICE_V1: native automation servicing registration. */\n  {};\n  {};\n  /* Essential symbols for the program to start and exit. */",
+        SERVICE_EXPORTS[0], SERVICE_EXPORTS[1]
+    )
+}
 fn edits() -> Vec<(&'static str, &'static str, String)> {
     let include = "#include \"WM_api.hh\"";
     vec![
@@ -78,7 +92,7 @@ fn edits() -> Vec<(&'static str, &'static str, String)> {
          "/* Host-core drain refusal may return before process termination. */\nvoid WM_exit(bContext *C, int exit_code);".into()),
         ("windowmanager/CMakeLists.txt", "  intern/wm_files.cc\n",
          "  intern/wm_files.cc\n  intern/wm_narwhal_scene.cc\n".into()),
-        (SYMBOLS, SYMBOLS_ANCHOR, SYMBOLS_EXPORT.into()),
+        (SYMBOLS, SCENE_SYMBOLS_ANCHOR, SCENE_SYMBOLS_EXPORT.into()),
         ("windowmanager/CMakeLists.txt", "  intern/wm_event_system.cc\n",
          "  intern/wm_event_system.cc\n  intern/wm_narwhal_host_core.cc\n  WM_narwhal_host_core.hh\n  narwhal_host_core_abi.h\n".into()),
         ("windowmanager/CMakeLists.txt", "blender_add_lib_nolist(bf_windowmanager \"${SRC}\" \"${INC}\" \"${INC_SYS}\" \"${LIB}\")",
@@ -87,7 +101,7 @@ fn edits() -> Vec<(&'static str, &'static str, String)> {
         "windowmanager/intern/wm_init_exit.cc",
         "void WM_exit(bContext *C, const int exit_code)\n{",
         "void WM_exit(bContext *C, const int exit_code)\n{\n  if (!WM_narwhal_host_core_exit()) {\n    return;\n  }".into(),
-    ))).collect()
+    ))).chain(std::iter::once((SYMBOLS, SERVICE_SYMBOLS_ANCHOR, symbols_export()))).collect()
 }
 fn plan(root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
     let mut files: Vec<(PathBuf, String)> = Vec::new();
@@ -174,7 +188,9 @@ fn plan(root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
             }
         }
         // A mutated installed export must not be stacked under a second one.
-        if relative == SYMBOLS && text.contains("NARWHAL_SCENE_PUBLICATION_V1") {
+        if relative == SYMBOLS
+            && old == SCENE_SYMBOLS_ANCHOR
+            && text.contains("NARWHAL_SCENE_PUBLICATION_V1") {
             return Err(format!("changed installed symbol export: {relative}"));
         }
         // Partial/mutated installed CMake blocks must not be stacked.
@@ -259,6 +275,7 @@ mod tests {
                     .push_str(&format!("{old}\n"));
             }
             for (path, text) in originals {
+                fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
                 fs::write(root.join(path), text).unwrap();
             }
             Self(root)
@@ -268,6 +285,31 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(self.0.parent().unwrap());
         }
+    }
+    #[test]
+    fn service_exports_are_exact_and_reach_the_version_script() {
+        let f = Fixture::new();
+        apply(&f.0, false).unwrap();
+        let map = fs::read_to_string(f.0.join(SYMBOLS)).unwrap();
+        for name in SERVICE_EXPORTS {
+            assert_eq!(map.matches(&format!("  {name};\n")).count(), 1, "{name}");
+            // Declared inside `extern "C" {` and defined with C linkage, or the
+            // version script cannot name it.
+            let definition = format!("extern \"C\" NARWHAL_HOST_CORE_EXPORT int32_t {name}(");
+            assert_eq!(SHIM.matches(&definition).count(), 1, "{name} definition");
+            let block = SHIM.find("extern \"C\" {\n").expect("C declaration block");
+            let declared = SHIM[block..].find(&format!("NARWHAL_HOST_CORE_EXPORT int32_t {name}("));
+            assert!(declared.is_some_and(|d| block + d < SHIM.find(&definition).unwrap()), "{name}");
+        }
+        assert!(!map.contains("narwhal_host_core_service_*"), "never a wildcard export");
+        apply(&f.0, true).unwrap();
+        // A changed anchor is refused before any write.
+        let g = Fixture::new();
+        let path = g.0.join(SYMBOLS);
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, text.replacen("global:", "global :", 1)).unwrap();
+        assert!(apply(&g.0, false).is_err());
+        assert!(!g.0.join("windowmanager/WM_narwhal_host_core.hh").exists());
     }
     #[test]
     fn idempotence_and_check() {

@@ -92,6 +92,11 @@ fn cpp_shim_real_rust_abi() {
             String::from_utf8_lossy(&retry.stderr)
         );
     }
+    let service = Command::new(&executable).arg("service").output().unwrap();
+    let service_log = String::from_utf8(service.stderr).unwrap();
+    assert!(service.status.success(), "{service_log}");
+    assert!(service_log.contains("\"phase\":\"service_register\""), "{service_log}");
+    assert!(service_log.contains("service ticks 4 other"), "{service_log}");
     let input = Command::new(&executable).arg("input").output().unwrap();
     let input_log = String::from_utf8(input.stderr).unwrap();
     assert!(input.status.success(), "{input_log}");

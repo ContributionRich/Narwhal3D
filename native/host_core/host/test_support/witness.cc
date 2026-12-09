@@ -266,11 +266,57 @@ static void input_case(bContext &c)
   WM_narwhal_host_core_exit();
   assert(!WM_narwhal_host_core_input(&c, c.win, &f24));
 }
+extern "C" int32_t narwhal_host_core_service_register(NhCallback, uintptr_t,
+                                                   NhCallbackHandle *) noexcept;
+extern "C" int32_t narwhal_host_core_service_unregister(NhCallbackHandle) noexcept;
+static unsigned service_ticks = 0, service_other = 0;
+extern "C" void service_callback(uintptr_t userdata, NhEvent event) noexcept
+{
+  assert(userdata == 77 && test_main_thread);
+  if (event.kind == 1) { ++service_ticks; } else { ++service_other; }
+}
+// A7: a native service registered through the export receives the pilot tick.
+static void service_case(bContext &c)
+{
+  NhCallbackHandle h{};
+  assert(narwhal_host_core_service_register(service_callback, 77, nullptr) == NH_MALFORMED);
+  unsetenv("NARWHAL_HOST_CORE_PILOT");
+  assert(narwhal_host_core_service_register(service_callback, 77, &h) == NH_CLOSED && h.slot == 0);
+  setenv("NARWHAL_HOST_CORE_PILOT", "1", 1);
+  test_main_thread = false;
+  assert(narwhal_host_core_service_register(service_callback, 77, &h) == NH_FAILED);
+  test_main_thread = true;
+  assert(narwhal_host_core_service_register(nullptr, 77, &h) == NH_MALFORMED);
+  // Before the first tick: registration creates the pilot session lazily.
+  assert(narwhal_host_core_service_register(service_callback, 77, &h) == NH_OK && h.slot != 0);
+  for (int i = 0; i < 3; ++i) { WM_narwhal_host_core_tick(&c); }
+  assert(service_ticks == 3 && service_other >= 1);
+  // Guarded replacement refuses registration without touching existing ones.
+  assert(WM_narwhal_host_core_invalidate_begin());
+  NhCallbackHandle h2{};
+  assert(narwhal_host_core_service_register(service_callback, 77, &h2) == NH_BUSY && h2.slot == 0);
+  WM_narwhal_host_core_invalidate_end();
+  assert(narwhal_host_core_service_unregister(h) == NH_OK);
+  const unsigned before = service_ticks;
+  WM_narwhal_host_core_tick(&c);
+  assert(service_ticks == before);
+  assert(narwhal_host_core_service_unregister(h) == NH_STALE);
+  NhCallbackHandle h3{};
+  assert(narwhal_host_core_service_register(service_callback, 77, &h3) == NH_OK);
+  WM_narwhal_host_core_tick(&c);
+  assert(service_ticks == before + 1);
+  assert(WM_narwhal_host_core_exit());
+  assert(narwhal_host_core_service_unregister(h3) == NH_CLOSED);
+  assert(narwhal_host_core_service_register(service_callback, 77, &h3) == NH_CLOSED);
+  WM_narwhal_host_core_tick(&c);
+  assert(service_ticks == before + 1);
+  std::fprintf(stderr, "service ticks %u other %u\n", service_ticks, service_other);
+}
 int main(int argc, char **argv) {
   wmWindowManager wm{};
   wmWindow win{};
   bContext c{nullptr, &wm, &win, nullptr};
-  if (argc == 2 && (std::strcmp(argv[1], "enabled") == 0 || std::strcmp(argv[1], "stress") == 0 || std::strcmp(argv[1], "lifetime") == 0 || std::strcmp(argv[1], "contention") == 0 || std::strcmp(argv[1], "redraw") == 0 || std::strcmp(argv[1], "close_retry") == 0 || std::strcmp(argv[1], "destroy_retry") == 0 || std::strcmp(argv[1], "input") == 0)) {
+  if (argc == 2 && (std::strcmp(argv[1], "enabled") == 0 || std::strcmp(argv[1], "stress") == 0 || std::strcmp(argv[1], "lifetime") == 0 || std::strcmp(argv[1], "contention") == 0 || std::strcmp(argv[1], "redraw") == 0 || std::strcmp(argv[1], "close_retry") == 0 || std::strcmp(argv[1], "destroy_retry") == 0 || std::strcmp(argv[1], "input") == 0 || std::strcmp(argv[1], "service") == 0)) {
     setenv("NARWHAL_HOST_CORE_PILOT", "1", 1);
   } else {
     unsetenv("NARWHAL_HOST_CORE_PILOT");
@@ -281,6 +327,10 @@ int main(int argc, char **argv) {
   test_main_thread = true;
   if (argc == 2 && (std::strcmp(argv[1], "close_retry") == 0 || std::strcmp(argv[1], "destroy_retry") == 0)) {
     lifecycle_retry_case(c, std::strcmp(argv[1], "destroy_retry") == 0);
+    return 0;
+  }
+  if (argc == 2 && std::strcmp(argv[1], "service") == 0) {
+    service_case(c);
     return 0;
   }
   if (argc == 2 && std::strcmp(argv[1], "input") == 0) {

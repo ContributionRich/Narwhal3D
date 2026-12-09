@@ -66,6 +66,7 @@
       "docs/HANDLECURVE_PERSISTENTCLOSE_SHARP_SPEC.md",
       "docs/NATIVE_INPUT_EVENTS.md",
       "docs/NATIVE_SCENE_PUBLICATION.md",
+      "docs/NATIVE_AUTOMATION_SERVICING.md",
       "docs/reviews/2026-10-30-agent-v3-integration.md"
     ]
   },
@@ -1203,6 +1204,7 @@
       "native/automation_core/src/curve_inspection.rs",
       "native/automation_core/src/export_action.rs",
       "native/automation_core/src/groups.rs",
+      "native/automation_core/src/host_service.rs",
       "native/automation_core/src/modeling.rs",
       "native/automation_core/src/modeling_quality.rs",
       "native/automation_core/src/visual.rs",
@@ -1210,6 +1212,7 @@
       "native/automation_core/tests/cross_provider_recovery.rs",
       "native/automation_core/tests/fixtures/modeling_quality_v1.json",
       "native/automation_core/tests/http_transport_cancel.rs",
+      "native/automation_core/tests/native_pump_actual.rs",
       "native/automation_core/tests/modeling_policy.rs",
       "native/automation_core/tests/modeling_quality.rs",
       "native/automation_core/tests/modeling_recovery.rs",
