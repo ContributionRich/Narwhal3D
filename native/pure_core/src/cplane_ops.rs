@@ -1135,6 +1135,57 @@ mod tests {
     }
 
     #[test]
+    fn record_after_undo_clears_redo_stack() {
+        let mut hist = CPlaneHistory::new(4).unwrap();
+        let p0 = CPlaneFrame {
+            origin: [0.0, 0.0, 0.0],
+            xaxis: [1.0, 0.0, 0.0],
+            yaxis: [0.0, 1.0, 0.0],
+        };
+        let p1 = CPlaneFrame {
+            origin: [1.0, 0.0, 0.0],
+            xaxis: [1.0, 0.0, 0.0],
+            yaxis: [0.0, 1.0, 0.0],
+        };
+        let p2 = CPlaneFrame {
+            origin: [2.0, 0.0, 0.0],
+            xaxis: [1.0, 0.0, 0.0],
+            yaxis: [0.0, 1.0, 0.0],
+        };
+        let p3 = CPlaneFrame {
+            origin: [3.0, 0.0, 0.0],
+            xaxis: [1.0, 0.0, 0.0],
+            yaxis: [0.0, 1.0, 0.0],
+        };
+
+        assert!(hist.record("vpA", p0, p1));
+        assert!(hist.record("vpA", p1, p2));
+        assert!(hist.record("vpB", p0, p1));
+
+        // Undo both viewports so both have a populated Redo stack.
+        assert_eq!(hist.commit_undo("vpA", p2), Some(p1));
+        assert_eq!(hist.commit_undo("vpB", p1), Some(p0));
+        assert!(hist.can_redo("vpA"));
+        assert_eq!(hist.peek_redo("vpA"), Some(p2));
+        assert!(hist.can_redo("vpB"));
+
+        // No-op record (previous == next) must not clear Redo.
+        assert!(!hist.record("vpA", p1, p1));
+        assert!(hist.can_redo("vpA"));
+        assert_eq!(hist.peek_redo("vpA"), Some(p2));
+
+        // Recording a new distinct CPlane on vpA must clear vpA's Redo stack
+        // while leaving vpB's Redo stack intact.
+        assert!(hist.record("vpA", p1, p3));
+        assert!(!hist.can_redo("vpA"));
+        assert_eq!(hist.peek_redo("vpA"), None);
+        assert_eq!(hist.commit_redo("vpA", p3), None);
+        assert_eq!(hist.peek_undo("vpA"), Some(p1));
+        assert!(hist.can_redo("vpB"));
+        assert_eq!(hist.peek_redo("vpB"), Some(p1));
+    }
+
+    #[test]
     fn abi_handles_maybe_uninit_short_ok_and_overlap_checks() {
         let p1 = [1.0, 0.0, 0.0];
         let p2 = [2.0, 0.0, 0.0];

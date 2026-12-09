@@ -117,6 +117,33 @@ def _scoped_pure_core_env():
             os.environ.pop("NARWHAL_PURE_CORE", None)
 
 
+_NATIVE_EXT_ROOTS = ("OCP", "rhino3dm")
+
+
+def _is_real_native_ext(key, mod):
+    return (
+        key.split(".")[0] in _NATIVE_EXT_ROOTS
+        and not getattr(mod, "_narwhal_test_stub", False)
+    )
+
+
+def _restore_modules(saved_modules, existing_pkg, saved_pkg_attrs):
+    """Restore `sys.modules` and `narwhal3d` package attrs without evicting
+    real compiled native extension packages (`OCP`, `rhino3dm`), which cannot
+    be re-imported once dropped in the same Python process."""
+    for key in list(sys.modules.keys()):
+        mod = sys.modules.get(key)
+        if _is_real_native_ext(key, mod):
+            continue
+        if key not in saved_modules:
+            sys.modules.pop(key, None)
+        elif mod is not saved_modules[key]:
+            sys.modules[key] = saved_modules[key]
+    if existing_pkg is not None and saved_pkg_attrs is not None:
+        existing_pkg.__dict__.clear()
+        existing_pkg.__dict__.update(saved_pkg_attrs)
+
+
 @contextmanager
 def _isolated_narwhal_modules():
     """Load `cplane` and `native_cplane_ops` cleanly, restoring `sys.modules` and
@@ -137,14 +164,7 @@ def _isolated_narwhal_modules():
         setattr(pkg, "native_cplane_ops", native_ops)
         yield pkg, cplane, native_ops
     finally:
-        for key in list(sys.modules.keys()):
-            if key not in saved_modules:
-                sys.modules.pop(key, None)
-            elif sys.modules[key] is not saved_modules[key]:
-                sys.modules[key] = saved_modules[key]
-        if existing_pkg is not None and saved_pkg_attrs is not None:
-            existing_pkg.__dict__.clear()
-            existing_pkg.__dict__.update(saved_pkg_attrs)
+        _restore_modules(saved_modules, existing_pkg, saved_pkg_attrs)
 
 
 def _run_native_and_history_tests():
@@ -497,6 +517,7 @@ def _run_located_face_test():
                 )
 
         ocp_root = types.ModuleType("OCP")
+        ocp_root._narwhal_test_stub = True
         sys.modules["OCP"] = ocp_root
         for sub, attrs in (
             ("OCP.BRep", {
@@ -517,6 +538,7 @@ def _run_located_face_test():
             ("OCP.gp", {"gp_Pnt": _GpPnt, "gp_Vec": _GpVec}),
         ):
             m = types.ModuleType(sub)
+            m._narwhal_test_stub = True
             for k, v in attrs.items():
                 setattr(m, k, v)
             sys.modules[sub] = m
@@ -548,14 +570,7 @@ def _run_located_face_test():
                 f"Located cylinder (+100 X) pick (105,0,2.5) -> foot (102,0,2.5), normal +X (got {foot}, {n_hat})",
             )
     finally:
-        for key in list(sys.modules.keys()):
-            if key not in saved_modules:
-                sys.modules.pop(key, None)
-            elif sys.modules[key] is not saved_modules[key]:
-                sys.modules[key] = saved_modules[key]
-        if existing_pkg is not None and saved_pkg_attrs is not None:
-            existing_pkg.__dict__.clear()
-            existing_pkg.__dict__.update(saved_pkg_attrs)
+        _restore_modules(saved_modules, existing_pkg, saved_pkg_attrs)
 
 
 @contextmanager
@@ -766,6 +781,7 @@ def _isolated_commands_env():
                 return "triangulated" if key == "Narwhal3D:DocumentForm" else ""
 
         r3 = types.ModuleType("rhino3dm")
+        r3._narwhal_test_stub = True
         r3.Point3d = _Pt
         r3.Vector3d = _Pt
         r3.Interval = _Interval
@@ -975,14 +991,7 @@ def _isolated_commands_env():
 
         yield commands, cplane, _Helpers, False
     finally:
-        for key in list(sys.modules.keys()):
-            if key not in saved_modules:
-                sys.modules.pop(key, None)
-            elif sys.modules[key] is not saved_modules[key]:
-                sys.modules[key] = saved_modules[key]
-        if existing_pkg is not None and saved_pkg_attrs is not None:
-            existing_pkg.__dict__.clear()
-            existing_pkg.__dict__.update(saved_pkg_attrs)
+        _restore_modules(saved_modules, existing_pkg, saved_pkg_attrs)
 
 
 def _run_command_tests():
@@ -1242,12 +1251,15 @@ def _run_command_tests():
             and ctx_tri.active_cplane() == before_tno,
             "CPlane Object refuses non-planar master-backed proxy without leaking proxy facet",
         )
-        ctx_tri.add("TRIM", helpers.trimmed_brep())
+        ctx_trim = _MockCtx(cplane.WORLD_TOP)
+        ctx_trim.add("TRIM", helpers.trimmed_brep())
+        before_trim = ctx_trim.active_cplane()
         if has_r3:
             # Real holed planar face (outer r=5, inner hole r=2 at z=5): picking hole center
-            # (0,0,5) must land on the hole rim (radius 2), proving trim-aware evaluation.
-            _, m_trim, d_trim = drive(["Surface", "TRIM", "0,0,5"], ctx_tri)
-            trim_pl = ctx_tri.active_cplane()
+            # (0,0,5) in a fresh world-XY context must land on the hole rim (radius 2),
+            # proving trim-aware evaluation.
+            _, m_trim, d_trim = drive(["Surface", "TRIM", "0,0,5"], ctx_trim)
+            trim_pl = ctx_trim.active_cplane()
             rim_r = math.hypot(trim_pl.origin[0], trim_pl.origin[1])
             check(
                 d_trim and m_trim is None
@@ -1257,9 +1269,9 @@ def _run_command_tests():
                 f"CPlane Surface on holed planar face snaps hole-center pick to r=2 rim (got r={rim_r:.4f})",
             )
         else:
-            _, m_trim, d_trim = drive(["Surface", "TRIM", "2,2,10"], ctx_tri)
+            _, m_trim, d_trim = drive(["Surface", "TRIM", "2,2,10"], ctx_trim)
             check(
-                d_trim and "trimmed Brep" in (m_trim or "") and ctx_tri.active_cplane() == before_tno,
+                d_trim and "trimmed Brep" in (m_trim or "") and ctx_trim.active_cplane() == before_trim,
                 "CPlane Surface refuses trimmed Brep face when OCCT trim evaluator is unavailable",
             )
 
@@ -1388,9 +1400,14 @@ def main():
         _run_located_face_test()
         _run_command_tests()
     after_mods = set(sys.modules.keys())
+    leaked = {
+        k for k in (after_mods - before_mods)
+        if not _is_real_native_ext(k, sys.modules.get(k))
+    }
+    removed = before_mods - after_mods
     check(
-        before_mods == after_mods,
-        "Isolated test helpers restore sys.modules cleanly on exit",
+        not leaked and not removed,
+        f"Isolated test helpers restore sys.modules cleanly on exit (leaked={sorted(leaked)}, removed={sorted(removed)})",
     )
     passed = sum(1 for ok, _ in checks if ok)
     failed = [lbl for ok, lbl in checks if not ok]
