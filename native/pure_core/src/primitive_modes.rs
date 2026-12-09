@@ -990,6 +990,11 @@ mod tests {
         assert!(approx3(f_locked.xaxis, [1.0, 0.0, 0.0], 1e-12));
         assert_orthonormal_rh(f_locked);
 
+        let f_locked_origin =
+            solve_vertical([0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [0.0, 0.0, 1.0], 8.0).unwrap();
+        assert!(approx(f_locked_origin.radius, 8.0, 1e-12));
+        assert_orthonormal_rh(f_locked_origin);
+
         // Pick directly along CPlane normal -> degenerate direction.
         assert_eq!(
             solve_vertical([0.0, 0.0, 0.0], [0.0, 0.0, 5.0], [0.0, 0.0, 1.0], 0.0),
@@ -1027,6 +1032,18 @@ mod tests {
             Err(ERR_DEGENERATE)
         );
 
+        // AroundCurve with tangent perpendicular to ref_up.
+        let ac_xy =
+            solve_around_curve([2.0, 0.0, 1.0], [0.0, 5.0, 0.0], 1.5, [0.0, 0.0, 1.0]).unwrap();
+        assert!(approx3(ac_xy.center, [2.0, 0.0, 1.0], 1e-12));
+        assert!(approx(ac_xy.radius, 1.5, 1e-12));
+        assert!(approx(ac_xy.zaxis[1], 1.0, 1e-12));
+        assert_orthonormal_rh(ac_xy);
+        assert_eq!(
+            solve_around_curve([2.0, 0.0, 1.0], [0.0, 0.0, 0.0], 1.5, [0.0, 0.0, 1.0]),
+            Err(ERR_DEGENERATE)
+        );
+
         // AroundCurve with tangent parallel to ref_up still builds a valid frame.
         let ac =
             solve_around_curve([2.0, 0.0, 0.0], [0.0, 0.0, 4.0], 1.25, [0.0, 0.0, 1.0]).unwrap();
@@ -1057,6 +1074,19 @@ mod tests {
         assert!(approx3(f.center, c, 1e-11));
         assert!(approx(f.radius, r, 1e-11));
         assert_orthonormal_rh(f);
+
+        // Asymmetric off-origin 5-point sphere (mean != center, exercises rhs != 0).
+        let asym_pts = [
+            [7.5, -1.5, 4.0],
+            [-0.5, 2.5, 4.0],
+            [2.5, -4.5, 8.0],
+            [5.5, -1.5, 0.0],
+            [-1.5, -1.5, 7.0],
+        ];
+        let f_asym = solve_fit_sphere(&asym_pts).unwrap();
+        assert!(approx3(f_asym.center, [2.5, -1.5, 4.0], 1e-11));
+        assert!(approx(f_asym.radius, 5.0, 1e-11));
+        assert_orthonormal_rh(f_asym);
 
         // Fewer than 4 points -> degenerate.
         assert_eq!(solve_fit_sphere(&pts[..3]), Err(ERR_DEGENERATE));
@@ -1089,6 +1119,10 @@ mod tests {
         let line = [[0.0, 0.0, 0.0], [1.0, 2.0, 3.0], [2.0, 4.0, 6.0]];
         assert_eq!(solve_fit_circle(&line), Err(ERR_DEGENERATE));
         assert_eq!(solve_fit_circle(&line[..2]), Err(ERR_DEGENERATE));
+        assert_eq!(
+            solve_fit_circle(&[[0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [2.0, 2.0, 2.0]]),
+            Err(ERR_DEGENERATE)
+        );
     }
 
     #[test]
