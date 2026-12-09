@@ -60,6 +60,15 @@ HOST_INPUTS = (
     "native/host_core/host/test_support/witness.cc",
 )
 CURRENT_INPUTS = tuple(sorted((*INPUTS, *HOST_INPUTS)))
+CODECS = {
+    "SNDFILE": "sndfile/lib/libsndfile.a",
+    "FLAC": "sndfile/lib/libFLAC.a",
+    "OPUS": "ffmpeg/lib/libopus.a",
+    "VORBIS": "ffmpeg/lib/libvorbis.a",
+    "VORBISENC": "ffmpeg/lib/libvorbisenc.a",
+    "VORBISFILE": "ffmpeg/lib/libvorbisfile.a",
+    "OGG": "ffmpeg/lib/libogg.a",
+}
 BINARY = """#!/bin/sh
 # - Narwhal 3D
 # Narwhal 3D quit
@@ -209,6 +218,15 @@ mkdir -p "$target/x86_64-unknown-linux-gnu/release"
 printf 'fixture archive\\n' > "$target/x86_64-unknown-linux-gnu/release/libnarwhal_host_core.a"
 """, executable=True)
         write(self.commands / "ninja", "#!/bin/sh\nexit 92\n", executable=True)
+        # The dynamic section of the fixture executable; a system codec here must be refused.
+        write(self.commands / "readelf", """#!/bin/sh
+[ "$1" = '-d' ] || exit 95
+printf ' 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]\\n'
+[ -z "${FIXTURE_NEEDED:-}" ] || printf ' 0x0000000000000001 (NEEDED)             Shared library: [%s]\\n' "$FIXTURE_NEEDED"
+""", executable=True)
+        self.codecs = {name: self.source / "lib/linux_x64" / relative for name, relative in CODECS.items()}
+        for path in self.codecs.values():
+            write(path, "fixture archive\n")
         self.env = dict(os.environ, PATH=str(self.commands) + os.pathsep + os.environ["PATH"],
                         PYTHONDONTWRITEBYTECODE="1", FIXTURE_LOG=str(self.log),
                         FIXTURE_SCREEN=str(self.screen),
@@ -218,6 +236,7 @@ printf 'fixture archive\\n' > "$target/x86_64-unknown-linux-gnu/release/libnarwh
         self.env.pop("ENV", None)
         self.env.pop("FIXTURE_COMMIT", None)
         self.env.pop("FIXTURE_DIRTY", None)
+        self.env.pop("FIXTURE_NEEDED", None)
 
     def run_builder(self, *args, ok=True):
         result = subprocess.run(["bash", "--noprofile", "--norc", str(self.script), *map(str, args)],
@@ -291,12 +310,40 @@ printf 'fixture archive\\n' > "$target/x86_64-unknown-linux-gnu/release/libnarwh
         self.assertIn("--parallel 1", commands[1])
         archive = self.root / 'build/narwhal-host-core/x86_64-unknown-linux-gnu/release/libnarwhal_host_core.a'
         self.assertIn(f'-DNARWHAL_HOST_CORE_ARCHIVE={archive}', commands[0])
+        # Both audio codecs stay on, and every static audio dependency is the pinned archive.
+        self.assertIn('-DWITH_CODEC_FFMPEG=ON -DWITH_CODEC_SNDFILE=ON', commands[0])
+        self.assertIn(f'-DLIBSNDFILE_LIBRARY={self.codecs["SNDFILE"]}', commands[0])
+        for name, path in self.codecs.items():
+            self.assertIn(f'-DFFMPEG_{name}_LIBRARY={path}', commands[0])
         self.assertTrue(archive.is_file())
         self.assertIn('--release --locked --offline --target x86_64-unknown-linux-gnu',
                       (self.root / 'cargo.log').read_text())
         self.assertIn('NarwhalHostCoreLifetimeGuard',
                       (self.native_source / 'windowmanager/intern/wm_files.cc').read_text())
         self.assertTrue(commands[2].startswith("--install "))
+
+    def test_missing_pinned_audio_archive_refuses_before_configure(self):
+        for name, path in self.codecs.items():
+            with self.subTest(codec=name):
+                data = path.read_bytes()
+                path.unlink()
+                self.assertIn(f"pinned audio archive missing or symlinked: {path}", self.build(ok=False))
+                self.assertFalse(self.log.exists())
+                self.assertFalse(self.marker.exists())
+                path.write_bytes(data)
+
+    def test_system_codec_dependency_is_refused_after_link(self):
+        for library in ("libFLAC.so.14", "libsndfile.so.1", "libogg.so.0", "libvorbisenc.so.2",
+                        "libopus.so.0", "libavcodec.so.61"):
+            with self.subTest(library=library):
+                self.env["FIXTURE_NEEDED"] = library
+                self.assertIn("links a system audio/video codec", self.build(ok=False))
+                self.assertFalse(self.marker.exists())
+                self.assertIn("links a system audio/video codec", self.record(ok=False))
+                self.assertFalse(self.marker.exists())
+        self.env["FIXTURE_NEEDED"] = "libpulse.so.0"
+        self.build()
+        self.assert_marker()
 
     def test_host_closure_is_required_before_build_admission(self):
         for name in HOST_INPUTS:

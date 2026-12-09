@@ -142,7 +142,7 @@ PY
   exit 0
 fi
 
-for command_name in git python3 rustc; do
+for command_name in git python3 rustc readelf; do
   command -v "$command_name" >/dev/null || { echo "required command is missing: $command_name" >&2; exit 2; }
 done
 [[ -n "$SOURCE_DIR" && -n "$INSTALL_DIR" ]] && { ((RECORD_INSTALLED)) || [[ -n "$BUILD_DIR" ]]; } || {
@@ -245,6 +245,31 @@ HOST_CORE_ARCHIVE="$HOST_CORE_TARGET/x86_64-unknown-linux-gnu/release/libnarwhal
   echo "host-core static archive missing or symlinked: $HOST_CORE_ARCHIVE" >&2; exit 2;
 }
 
+# The pinned libraries ship libsndfile as a static archive whose FLAC, Opus, Vorbis and
+# Ogg dependencies are separate static archives. Blender's Linux CMake links them only
+# through the FFmpeg component list, which searches by name and would accept a system
+# library (or a stray system libsndfile/libFLAC) when a pinned archive is absent. Keep
+# both audio codecs on and pin every archive to the pinned library tree, so the
+# release links exactly the pinned audio stack or refuses before configuring.
+LIBDIR="$SOURCE_DIR/lib/linux_x64"
+CODEC_ARCHIVES=(
+  "SNDFILE=$LIBDIR/sndfile/lib/libsndfile.a"
+  "FLAC=$LIBDIR/sndfile/lib/libFLAC.a"
+  "OPUS=$LIBDIR/ffmpeg/lib/libopus.a"
+  "VORBIS=$LIBDIR/ffmpeg/lib/libvorbis.a"
+  "VORBISENC=$LIBDIR/ffmpeg/lib/libvorbisenc.a"
+  "VORBISFILE=$LIBDIR/ffmpeg/lib/libvorbisfile.a"
+  "OGG=$LIBDIR/ffmpeg/lib/libogg.a"
+)
+CODEC_ARGS=(-DWITH_CODEC_FFMPEG=ON -DWITH_CODEC_SNDFILE=ON
+            "-DLIBSNDFILE_LIBRARY=$LIBDIR/sndfile/lib/libsndfile.a")
+for codec in "${CODEC_ARCHIVES[@]}"; do
+  [[ -f "${codec#*=}" && ! -L "${codec#*=}" ]] || {
+    echo "pinned audio archive missing or symlinked: ${codec#*=}" >&2; exit 2;
+  }
+  CODEC_ARGS+=("-DFFMPEG_${codec%%=*}_LIBRARY=${codec#*=}")
+done
+
 if [[ -n "$SOURCE_DATE_EPOCH" ]]; then
   export SOURCE_DATE_EPOCH
 fi
@@ -252,6 +277,7 @@ cmake -S "$SOURCE_DIR" -B "$BUILD_DIR" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX="$INSTALL_DIR" \
   -DWITH_INSTALL_PORTABLE=ON \
+  "${CODEC_ARGS[@]}" \
   -DNARWHAL_HOST_CORE_ARCHIVE="$HOST_CORE_ARCHIVE"
 if [[ -n "$JOBS" ]]; then
   cmake --build "$BUILD_DIR" --parallel "$JOBS"
@@ -307,6 +333,16 @@ LC_ALL=C grep -aFq "Narwhal 3D quit" "$BRANDED_BINARY" || {
   echo "installed executable lacks the Narwhal quit marker" >&2
   exit 2
 }
+
+# The audio stack is linked statically from the pinned tree. A dynamic dependency on a
+# system codec means the link silently resolved against the build host instead.
+DYNAMIC_SECTION="$(readelf -d "$BRANDED_BINARY")" || {
+  echo "cannot read the installed executable's dynamic section" >&2; exit 2;
+}
+if grep -Eo 'Shared library: \[(libsndfile|libFLAC|libogg|libvorbis[a-z]*|libopus|libmp3lame|libav[a-z]+|libsw[a-z]+)\.so[^]]*\]' <<<"$DYNAMIC_SECTION"; then
+  echo "installed executable links a system audio/video codec instead of the pinned static archives" >&2
+  exit 2
+fi
 
 for native_marker in NARWHAL3D_DEFER_FIRST_PRESENT NARWHAL3D_STATUSBAR_HEIGHT RNA_WINDOW_DRAW_HANDLE narwhal_defer_close NARWHAL_HOST_CORE_PILOT_V1; do
   LC_ALL=C grep -aFq "$native_marker" "$BRANDED_BINARY" || {
