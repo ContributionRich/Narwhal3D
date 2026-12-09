@@ -168,37 +168,17 @@ class SolidConstraintsNativeTests(unittest.TestCase):
                     native_solid_constraints.move_edge_constrain(*bad_args)
 
     def test_face_to_boundary_matches_oracle_and_refuses_invalid_boundaries(self):
-        def rect_z(x0, y0, x1, y1, z):
-            return [(x0, y0, z), (x1, y0, z), (x1, y1, z), (x0, y1, z)]
-
-        def rect_x(y0, z0, y1, z1, x):
-            return [(x, y0, z0), (x, y1, z0), (x, y1, z1), (x, y0, z1)]
-
         cases = [
-            (
-                (2.0, 2.0, 3.0), (0.0, 0.0, 1.0), [rect_z(0.0, 0.0, 4.0, 4.0, 3.0)],
-                (2.0, 2.0, 7.5), (0.0, 0.0, -2.0), [rect_z(-1.0, -1.0, 5.0, 5.0, 7.5)],
-            ),
-            (
-                (2.0, 2.0, 10.0), (0.0, 0.0, 1.0), [rect_z(0.0, 0.0, 4.0, 4.0, 10.0)],
-                (2.0, 2.0, 6.0), (0.0, 0.0, 1.0), [rect_z(0.0, 0.0, 4.0, 4.0, 6.0)],
-            ),
-            (
-                (3.0, 2.0, 2.0), (1.0, 0.0, 0.0), [rect_x(0.0, 0.0, 4.0, 4.0, 3.0)],
-                (8.5, 2.0, 2.0), (-1.0, 0.0, 0.0), [rect_x(-1.0, -1.0, 5.0, 5.0, 8.5)],
-            ),
+            ((2.0, 2.0, 3.0), (0.0, 0.0, 1.0), (2.0, 2.0, 7.5), (0.0, 0.0, -2.0)),
+            ((2.0, 2.0, 10.0), (0.0, 0.0, 1.0), (2.0, 2.0, 6.0), (0.0, 0.0, 1.0)),
+            ((3.0, 2.0, 2.0), (1.0, 0.0, 0.0), (8.5, 2.0, 2.0), (-1.0, 0.0, 0.0)),
         ]
-        for fo, fn, fl, bo, bn, bl in cases:
+        for fo, fn, bo, bn in cases:
             with self.subTest(fo=fo, fn=fn, bo=bo, bn=bn):
                 before = native_solid_constraints._native_calls
-                got = native_solid_constraints.move_face_to_boundary(
-                    fo, fn, bo, bn, face_loops=fl, boundary_loops=bl
-                )
+                got = native_solid_constraints.move_face_to_boundary(fo, fn, bo, bn)
                 self.assertEqual(native_solid_constraints._native_calls, before + 1)
                 self.assertVecAlmostEqual(got, _oracle_face_to_boundary(fo, fn, bo, bn))
-
-        face_loops = [rect_z(0.0, 0.0, 4.0, 4.0, 3.0)]
-        cover_loops = [rect_z(-1.0, -1.0, 5.0, 5.0, 8.0)]
 
         # 30-degree tilted plane through (2, 2, 6): refused explicitly as tilted / not implemented yet.
         tilt_rad = math.radians(30.0)
@@ -206,40 +186,9 @@ class SolidConstraintsNativeTests(unittest.TestCase):
             native_solid_constraints.move_face_to_boundary(
                 (2.0, 2.0, 3.0), (0.0, 0.0, 1.0),
                 (2.0, 2.0, 6.0), (0.0, -math.sin(tilt_rad), math.cos(tilt_rad)),
-                face_loops=face_loops,
-                boundary_loops=cover_loops,
             )
         self.assertIn("tilted", str(tilted_err.exception))
         self.assertIn("not implemented yet", str(tilted_err.exception))
-
-        # Exact trimmed-boundary coverage refusals (all have AABBs enclosing [0,4]x[0,4]):
-        triangle_loops = [[(-1.0, -1.0, 8.0), (5.0, -1.0, 8.0), (-1.0, 5.0, 8.0)]]
-        diamond_loops = [[(2.0, -1.5, 8.0), (5.5, 2.0, 8.0), (2.0, 5.5, 8.0), (-1.5, 2.0, 8.0)]]
-        holed_frame_loops = [
-            rect_z(-1.0, -1.0, 5.0, 5.0, 8.0),
-            rect_z(-0.5, -0.5, 4.5, 4.5, 8.0),
-        ]
-        small_hole_loops = [
-            rect_z(-1.0, -1.0, 5.0, 5.0, 8.0),
-            rect_z(1.0, 1.0, 3.0, 3.0, 8.0),
-        ]
-        for label, bad_loops in (
-            ("triangle", triangle_loops),
-            ("diamond", diamond_loops),
-            ("holed_frame", holed_frame_loops),
-            ("small_hole", small_hole_loops),
-            ("distant", [rect_z(100.0, 100.0, 104.0, 104.0, 8.0)]),
-            ("partial", [rect_z(2.0, 0.0, 6.0, 4.0, 8.0)]),
-        ):
-            with self.subTest(non_covering_boundary=label):
-                with self.assertRaises(ValueError) as reach_err:
-                    native_solid_constraints.move_face_to_boundary(
-                        (2.0, 2.0, 3.0), (0.0, 0.0, 1.0),
-                        (2.0, 2.0, 8.0), (0.0, 0.0, 1.0),
-                        face_loops=face_loops,
-                        boundary_loops=bad_loops,
-                    )
-                self.assertIn("does not reach", str(reach_err.exception))
 
         with self.assertRaises(ValueError):
             native_solid_constraints.move_face_to_boundary(
@@ -262,8 +211,6 @@ class SolidConstraintsNativeTests(unittest.TestCase):
             native_solid_constraints.move_face_to_boundary(
                 (2.0, 2.0, 3.0), (0.0, 0.0, 1.0),
                 (2.0, 2.0, 3.0), (0.0, 0.0, 1.0),
-                face_loops=face_loops,
-                boundary_loops=[rect_z(0.0, 0.0, 4.0, 4.0, 3.0)],
             )
 
     def test_c_abi_rejects_overlap_non_finite_and_preserves_output_on_error(self):
@@ -285,28 +232,22 @@ class SolidConstraintsNativeTests(unittest.TestCase):
         self.assertEqual(rc_one, 3)
         self.assertEqual(list(out), [sentinel, sentinel, sentinel])
 
-        # Tilted boundary (code 6), triangle boundary (code 7), and NaN (-1) leave out untouched.
+        # Tilted boundary (code 6), overlap (-1), and NaN (-1) leave out untouched.
         fo = (ctypes.c_double * 3)(2.0, 2.0, 3.0)
         fn = (ctypes.c_double * 3)(0.0, 0.0, 1.0)
         bo = (ctypes.c_double * 3)(2.0, 2.0, 8.0)
         bn_tilted = (ctypes.c_double * 3)(0.0, -0.5, math.sqrt(3.0) / 2.0)
-        rc_tilted = face_fn(1, fo, fn, None, None, 0, 1, bo, bn_tilted, None, None, 0, out)
+        rc_tilted = face_fn(1, fo, fn, 1, bo, bn_tilted, out)
         self.assertEqual(rc_tilted, 6)
         self.assertEqual(list(out), [sentinel, sentinel, sentinel])
 
         bn_par = (ctypes.c_double * 3)(0.0, 0.0, 1.0)
-        face_pts = (ctypes.c_double * 12)(
-            0.0, 0.0, 3.0, 4.0, 0.0, 3.0, 4.0, 4.0, 3.0, 0.0, 4.0, 3.0
-        )
-        face_cnt = (ctypes.c_size_t * 1)(4)
-        tri_pts = (ctypes.c_double * 9)(-1.0, -1.0, 8.0, 5.0, -1.0, 8.0, -1.0, 5.0, 8.0)
-        tri_cnt = (ctypes.c_size_t * 1)(3)
-        rc_tri = face_fn(1, fo, fn, face_pts, face_cnt, 1, 1, bo, bn_par, tri_pts, tri_cnt, 1, out)
-        self.assertEqual(rc_tri, 7)
-        self.assertEqual(list(out), [sentinel, sentinel, sentinel])
+        rc_face_overlap = face_fn(1, fo, fn, 1, bo, bn_par, bo)
+        self.assertEqual(rc_face_overlap, -1)
+        self.assertEqual(list(bo), [2.0, 2.0, 8.0])
 
         bo_nan = (ctypes.c_double * 3)(0.0, 0.0, math.nan)
-        rc_nan = face_fn(1, fo, fn, None, None, 0, 1, bo_nan, bn_par, None, None, 0, out)
+        rc_nan = face_fn(1, fo, fn, 1, bo_nan, bn_par, out)
         self.assertEqual(rc_nan, -1)
         self.assertEqual(list(out), [sentinel, sentinel, sentinel])
 
@@ -562,13 +503,10 @@ class SolidCommandFlowTests(unittest.TestCase):
             moves = []
             undo_log = []
 
-            def rect_loop(x0, y0, x1, y1, z):
-                return [(x0, y0, z), (x1, y0, z), (x1, y1, z), (x0, y1, z)]
-
             class MockFace:
-                def __init__(self, plane, loops):
+                def __init__(self, plane, *, covers=True):
                     self.plane = plane
-                    self.loops = loops
+                    self.covers = covers
 
             class MockGeom(r3_mod.Brep):
                 def __init__(self, shape_tag, faces, edges=None, adjacent=None, adjacent_ids=None):
@@ -596,8 +534,8 @@ class SolidCommandFlowTests(unittest.TestCase):
                     return face.plane[0]
 
                 @staticmethod
-                def face_loops_3d(face):
-                    return face.loops
+                def face_covers_translated_face(face, bface, vec):
+                    return bool(getattr(bface, "covers", True))
 
                 @staticmethod
                 def edge_adjacent_face_planes(shape, edge_idx):
@@ -610,14 +548,8 @@ class SolidCommandFlowTests(unittest.TestCase):
             box = MockGeom(
                 "box",
                 faces=[
-                    MockFace(
-                        ((2.0, 2.0, 3.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
-                        [rect_loop(0.0, 0.0, 4.0, 4.0, 3.0)],
-                    ),
-                    MockFace(
-                        ((2.0, 0.0, 1.5), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, -1.0, 0.0)),
-                        [[(0.0, 0.0, 0.0), (4.0, 0.0, 0.0), (4.0, 0.0, 3.0), (0.0, 0.0, 3.0)]],
-                    ),
+                    MockFace(((2.0, 2.0, 3.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))),
+                    MockFace(((2.0, 0.0, 1.5), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, -1.0, 0.0))),
                 ],
                 edges=["e1", "e2", "e3"],
                 adjacent={
@@ -635,31 +567,7 @@ class SolidCommandFlowTests(unittest.TestCase):
             )
             wall = MockGeom(
                 "wall",
-                faces=[MockFace(
-                    ((2.0, 2.0, 8.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
-                    [rect_loop(-1.0, -1.0, 5.0, 5.0, 8.0)],
-                )],
-            )
-            triangle_wall = MockGeom(
-                "triangle",
-                faces=[MockFace(
-                    ((1.0, 1.0, 8.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
-                    [[(-1.0, -1.0, 8.0), (5.0, -1.0, 8.0), (-1.0, 5.0, 8.0)]],
-                )],
-            )
-            diamond_wall = MockGeom(
-                "diamond",
-                faces=[MockFace(
-                    ((2.0, 2.0, 8.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
-                    [[(2.0, -1.5, 8.0), (5.5, 2.0, 8.0), (2.0, 5.5, 8.0), (-1.5, 2.0, 8.0)]],
-                )],
-            )
-            holed_frame_wall = MockGeom(
-                "holed_frame",
-                faces=[MockFace(
-                    ((2.0, 2.0, 8.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
-                    [rect_loop(-1.0, -1.0, 5.0, 5.0, 8.0), rect_loop(-0.5, -0.5, 4.5, 4.5, 8.0)],
-                )],
+                faces=[MockFace(((2.0, 2.0, 8.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)))],
             )
             tilt_rad = math.radians(30.0)
             tilted_wall = MockGeom(
@@ -668,35 +576,25 @@ class SolidCommandFlowTests(unittest.TestCase):
                     ((2.0, 2.0, 6.0), (1.0, 0.0, 0.0),
                      (0.0, math.cos(tilt_rad), math.sin(tilt_rad)),
                      (0.0, -math.sin(tilt_rad), math.cos(tilt_rad))),
-                    [rect_loop(-1.0, -1.0, 5.0, 5.0, 6.0)],
                 )],
             )
             distant_wall = MockGeom(
                 "distant",
                 faces=[MockFace(
                     ((102.0, 102.0, 8.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
-                    [rect_loop(100.0, 100.0, 104.0, 104.0, 8.0)],
+                    covers=False,
                 )],
             )
             side_wall = MockGeom(
                 "side",
-                faces=[MockFace(
-                    ((8.0, 2.0, 1.5), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0)),
-                    [[(8.0, 0.0, 0.0), (8.0, 4.0, 0.0), (8.0, 4.0, 3.0), (8.0, 0.0, 3.0)]],
-                )],
+                faces=[MockFace(((8.0, 2.0, 1.5), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0)))],
             )
-            curved_wall = MockGeom("curved", faces=[MockFace(None, None)])
+            curved_wall = MockGeom("curved", faces=[MockFace(None)])
             multi_wall = MockGeom(
                 "multi",
                 faces=[
-                    MockFace(
-                        ((2.0, 2.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, -1.0)),
-                        [rect_loop(-1.0, -1.0, 5.0, 5.0, 0.0)],
-                    ),
-                    MockFace(
-                        ((2.0, 2.0, 7.5), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
-                        [rect_loop(-1.0, -1.0, 5.0, 5.0, 7.5)],
-                    ),
+                    MockFace(((2.0, 2.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, -1.0))),
+                    MockFace(((2.0, 2.0, 7.5), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))),
                 ],
             )
 
@@ -891,18 +789,12 @@ class SolidCommandFlowTests(unittest.TestCase):
             self.assertEqual(moves[-1], ("face", 1, (0.0, 0.0, 4.5)))
             self.assertEqual(undo_log[undo_before:], [("begin", "MoveFace"), ("end", None)])
 
-            # 6. MoveFace ToBoundary refusals: triangle, diamond, holed frame, tilted, distant, parallel, curved, coplanar, missing
+            # 6. MoveFace ToBoundary refusals: tilted, non-covering, parallel, curved, coplanar, missing
             coplanar_wall = MockGeom(
                 "coplanar",
-                faces=[MockFace(
-                    ((2.0, 2.0, 3.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
-                    [rect_loop(0.0, 0.0, 4.0, 4.0, 3.0)],
-                )],
+                faces=[MockFace(((2.0, 2.0, 3.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)))],
             )
             for target_name, expect_sub in (
-                ("Triangle", "does not reach"),
-                ("Diamond", "does not reach"),
-                ("HoledFrame", "does not reach"),
                 ("Tilted", "tilted"),
                 ("Tilted", "not implemented yet"),
                 ("Distant", "does not reach"),
@@ -914,9 +806,6 @@ class SolidCommandFlowTests(unittest.TestCase):
                 ctx_bad = MockCtx(
                     {
                         "B": box,
-                        "Triangle": triangle_wall,
-                        "Diamond": diamond_wall,
-                        "HoledFrame": holed_frame_wall,
                         "Tilted": tilted_wall,
                         "Distant": distant_wall,
                         "Side": side_wall,
@@ -1164,6 +1053,9 @@ class RealOcctSolidConstraintsTests(unittest.TestCase):
         # 1. Triangle (-1,-1), (5,-1), (-1,5) at z=8: face corner (4,4) lies outside.
         # 2. Diamond (2,-1.5), (5.5,2), (2,5.5), (-1.5,2) at z=8: all 4 face corners lie outside.
         # 3. Holed frame (-1,-1)-(5,5) with hole (-0.5,-0.5)-(4.5,4.5) at z=8: hole removes the whole face.
+        # 4. Small interior hole (-1,-1)-(5,5) with hole (1.5,1.5)-(2.5,2.5) at z=8: all 4 face corners lie on frame,
+        #    but the interior hole uncovers the center of the 4x4 face.
+        # 5. Circular disc radius 2.5 centered at (2, 2, 8): box corners at distance 2*sqrt(2) ~= 2.828 lie outside.
         tri_curve = bridge.make_polyline(
             [(-1.0, -1.0, 8.0), (5.0, -1.0, 8.0), (-1.0, 5.0, 8.0)],
             degree=1,
@@ -1176,10 +1068,14 @@ class RealOcctSolidConstraintsTests(unittest.TestCase):
         )
         frame_outer = bridge.make_rectangle((-1.0, -1.0, 8.0), (5.0, 5.0, 8.0))
         frame_hole = bridge.make_rectangle((-0.5, -0.5, 8.0), (4.5, 4.5, 8.0))
+        small_hole = bridge.make_rectangle((1.5, 1.5, 8.0), (2.5, 2.5, 8.0))
+        small_disc_curve = r3.Circle(r3.Point3d(2.0, 2.0, 8.0), 2.5).ToNurbsCurve()
         for bname, bgeom in (
             ("Triangle", bridge.make_planar_srf([tri_curve])[0]),
             ("Diamond", bridge.make_planar_srf([diamond_curve])[0]),
             ("HoledFrame", bridge.make_planar_srf([frame_outer, frame_hole])[0]),
+            ("SmallHoleFrame", bridge.make_planar_srf([frame_outer, small_hole])[0]),
+            ("SmallDisc", bridge.make_planar_srf([small_disc_curve])[0]),
         ):
             with self.subTest(exact_coverage_refusal=bname):
                 ctx_cov = RealCtx()
@@ -1198,6 +1094,38 @@ class RealOcctSolidConstraintsTests(unittest.TestCase):
                 self.assertIsNotNone(ctx_cov.geom_by_name(bname))
                 _, hi_cov = ob.tight_bbox(bridge._occt_operand(ctx_cov.geom_by_name("B")))
                 self.assertAlmostEqual(hi_cov[2], 3.0, delta=1e-9)
+
+        # Positive exact curved-boundary coverage: circular disc radius 3.5 centered at (2, 2, 8)
+        # covers the entire 4x4 face (corner distance 2*sqrt(2) ~= 2.828 < 3.5) -> moves by (0, 0, 5).
+        ctx_disc = RealCtx()
+        ctx_disc.add(bridge.make_box((0, 0, 0), (4, 4, 0), 3), "B")
+        big_disc_curve = r3.Circle(r3.Point3d(2.0, 2.0, 8.0), 3.5).ToNurbsCurve()
+        ctx_disc.add(bridge.make_planar_srf([big_disc_curve])[0], "BigDisc")
+        undo_disc_before = len(ctx_disc.undo._undo)
+        _cmd, msg_disc, done_disc = drive(
+            "moveface", ["2,2,3", "ToBoundary", "BigDisc"], ctx_disc, select=["B"]
+        )
+        self.assertTrue(done_disc, msg_disc)
+        self.assertIn("Moved face", msg_disc)
+        self.assertEqual(len(ctx_disc.undo._undo), undo_disc_before + 1)
+        disc_vec = tuple(float(c) for c in msg_disc.split(" by ", 1)[1].split(","))
+        self.assertEqual(len(disc_vec), 3)
+        for a, b in zip(disc_vec, (0.0, 0.0, 5.0)):
+            self.assertAlmostEqual(a, b, delta=1e-9)
+        moved_disc = ctx_disc.geom_by_name("B")
+        self.assertTrue(moved_disc.IsSolid)
+        disc_master = bridge._occt_operand(moved_disc)
+        self.assertIsNotNone(disc_master)
+        self.assertTrue(ob.is_airtight(disc_master))
+        lo_disc, hi_disc = ob.tight_bbox(disc_master)
+        self.assertAlmostEqual(lo_disc[2], 0.0, delta=1e-9)
+        self.assertAlmostEqual(hi_disc[2], 8.0, delta=1e-9)
+        rebuilt_disc = ob.from_recipe(kernel.recipe_of(moved_disc))
+        self.assertTrue(ob.is_airtight(rebuilt_disc))
+        self.assertAlmostEqual(ob.tight_bbox(rebuilt_disc)[1][2], 8.0, delta=1e-9)
+        self.assertEqual(ctx_disc.undo_last(), "MoveFace")
+        _, hi_disc_back = ob.tight_bbox(bridge._occt_operand(ctx_disc.geom_by_name("B")))
+        self.assertAlmostEqual(hi_disc_back[2], 3.0, delta=1e-9)
 
         # Refusal: distant small planar surface at (100..104, 100..104, 8) -- does not reach, solid untouched.
         ctx_far = RealCtx()

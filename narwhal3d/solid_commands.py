@@ -1351,33 +1351,18 @@ class MoveFaceCmd(_MoveSubObjectCmd):
         b_normal = tuple(float(c) for c in b_plane[3]) if b_plane is not None else (0.0, 0.0, 0.0)
 
         cover_fn = getattr(occt, "face_covers_translated_face", None)
-        loops_fn = getattr(occt, "face_loops_3d", None)
-        if callable(cover_fn):
-            vec = native_solid_constraints.move_face_to_boundary(
-                f_origin,
-                f_normal,
-                b_origin,
-                b_normal,
-                face_planar=(f_plane is not None),
-                boundary_planar=(b_plane is not None),
-            )
-            if not cover_fn(face, bface, vec):
-                raise ValueError("the boundary surface does not reach the moved face footprint")
-        elif callable(loops_fn):
-            f_loops = loops_fn(face) if (f_plane is not None and b_plane is not None) else None
-            b_loops = loops_fn(bface) if (f_plane is not None and b_plane is not None) else None
-            vec = native_solid_constraints.move_face_to_boundary(
-                f_origin,
-                f_normal,
-                b_origin,
-                b_normal,
-                face_planar=(f_plane is not None),
-                boundary_planar=(b_plane is not None),
-                face_loops=f_loops,
-                boundary_loops=b_loops,
-            )
-        else:
+        if not callable(cover_fn):
             raise ValueError("cannot verify trimmed boundary coverage without OCCT coverage support")
+        vec = native_solid_constraints.move_face_to_boundary(
+            f_origin,
+            f_normal,
+            b_origin,
+            b_normal,
+            face_planar=(f_plane is not None),
+            boundary_planar=(b_plane is not None),
+        )
+        if not cover_fn(face, bface, vec):
+            raise ValueError("the boundary surface does not reach the moved face footprint")
         return self._constrain(vec, geom, ctx)
 
     def execute(self, ctx):

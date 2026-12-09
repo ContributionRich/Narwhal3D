@@ -3955,6 +3955,11 @@ def face_covers_translated_face(face, boundary_face, vec):
     Translates ``face`` onto the boundary plane and checks exact OCCT common
     surface area (``BRepAlgoAPI_Common`` + ``BRepGProp.SurfaceProperties_s``)
     so trimmed polygonal, holed, and curved planar boundaries are exact.
+
+    This check currently lives in Python OCP glue because it operates directly
+    on live ``TopoDS_Face`` operands via OCCT's ``BRepAlgoAPI_Common`` and
+    ``BRepGProp.SurfaceProperties_s``; it can be moved into
+    ``native/geometry_core`` once live face-coverage FFI is added.
     """
     _need()
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
