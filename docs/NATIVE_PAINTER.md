@@ -1,7 +1,8 @@
 # Native draw lists, painter and text measurement (#214 / #217 / #213, blocker A4)
 
-Status: design note plus the implemented opt-in painter (sections 3-6).
-Measured at public commit `ae1327c4`. Tags: **MEASURED** (counted in source or run),
+Status: design note plus the implemented opt-in painter (sections 3-6), Draw-list ABI 2.
+Inventory measured at public commit `ae1327c4`; ABI 2, region layers and the moved sites
+measured at `df01243c` plus this change. Tags: **MEASURED** (counted in source or run),
 **DERIVED** (follows from measured facts), **OURS** (a decision made here).
 
 ## 1. What keeps painting in Python today
@@ -61,9 +62,9 @@ substring widths. The only implementation was a Python `ctypes` callback over
   `NarwhalTextMeasure` ABI, so `ui_core` can call BLF directly; Python only passes the
   function address once (`_narwhal_painter.measure_service(font, size)`).
 
-## 3. Draw-list ABI 1 (`ui_core`, `narwhal_ui_draw_list_*`)
+## 3. Draw-list ABI 2 (`ui_core`, `narwhal_ui_draw_list_*`)
 
-Little-endian, 4-byte aligned: a 32-byte header (`"NWDL"`, version 1, record count, arena
+Little-endian, 4-byte aligned: a 32-byte header (`"NWDL"`, version 2, record count, arena
 bytes, target width and height in native pixels, stage, reserved 0), 48-byte records
 (`op`, `font`, `offset`, `count`, eight `f32`), then an arena of UTF-8 text and `f32`
 vertex pairs. Ops: 1 CLIP_PUSH (integral x, y, w, h; intersects its parent), 2 CLIP_POP,
@@ -75,13 +76,42 @@ size <= 1000, window extent <= 65,536. Builder errors latch: once any call is in
 `finish` fails and nothing partial can be published. `finish` also refuses unbalanced
 clips. `narwhal_ui_draw_list_validate` exposes the full validator.
 
-Not in ABI 1 (explicit blockers, section 7): images/icon textures with resource
-lifetimes, rounded rectangles as a primitive (callers may send TRIS), 3D/POST_VIEW
-geometry with depth and view matrices, line width/smoothing, per-op blend changes.
+ABI 2 adds two ops (version 1 lists are refused; the producer and the runtime move
+together):
+
+* **7 IMAGE** -- a textured quad (`f[0..4]` x0, y0, x1, y1; `f[4..8]` u0, v0, u1, v1),
+  drawn as the host's `TRI_FAN` (x0,y0) (x1,y0) (x1,y1) (x0,y1). `count` is an **image
+  id** (1..65,535) handed out by the runtime for a live Image datablock
+  (`_narwhal_painter.image(pointer)`); `font` holds the flags TONE (1), DARK (2) and
+  UNAVAILABLE (4; DARK/UNAVAILABLE only with TONE). Without TONE the stock image shader
+  draws it; with TONE the application's icon tone shader does, with those uniforms.
+* **8 BLEND** -- `font` 0 = blending off, 1 = alpha. A list starts with alpha blending;
+  text leaves blending off in the native painter exactly as in the host painter, so the
+  producer records every blend change the immediate painter made (`_alpha_blend`,
+  `gpu.state.blend_set`).
+
+Still not in the draw list (section 7): 3D/POST_VIEW geometry with depth and view
+matrices, line width/smoothing, rounded rectangles as a primitive (callers send TRIS).
 
 ## 4. The runtime painter (`NARWHAL_NATIVE_PAINTER_V1`)
 
-* **Where it paints.** `wm_draw_window_onscreen`: stage 0 right after
+* **Region layers (ABI 2).** `publish_region(window, region, slot, list)` binds a list
+  authored in one region's local pixel space (its size must equal the region's) to that
+  region; up to 8 slots per region separate independent producers, 64 region lists in
+  all. `wm_draw_window_onscreen` paints them **right after it blits that region**, with
+  exactly the viewport and projection the region's own pass used
+  (`wmOrtho2_region_pixelspace`, offset to the region's place) and a scissor to the
+  region, so screen edges, overlays and window layers stay above them as they did
+  above the region's own pixels. A region that is hidden or no longer composited is
+  simply not painted; one whose size or region type changed is skipped (`stale`).
+* **Images (ABI 2).** An image id records the datablock address and session uid; every
+  paint re-finds the datablock by session uid and requires the same address, then takes
+  its texture with the very call `gpu.texture.from_image` makes
+  (`BKE_image_get_gpu_texture` with a default image user). A missing image skips the
+  quad and counts `missing_images`. The tone shader is compiled from the same create
+  info (names, slots, types, GLSL) through the same entry point the host language uses
+  (`GPU_shader_create_from_info_python`), so it is the same program.
+* **Where it paints window layers.** `wm_draw_window_onscreen`: stage 0 right after
   `wmWindowViewport_ex(win, 0.0f)` and before `wm_draw_callbacks`; stage 1 right after
   the host overlay callbacks and `wmWindowViewport`, before native floating menus. Both
   anchors are stock text left intact by the overlay, host-core and preclose patches, so
@@ -107,12 +137,19 @@ geometry with depth and view matrices, line width/smoothing, per-op blend change
 ## 5. Activation (opt-in)
 
 `NARWHAL3D_NATIVE_PAINTER=1`. If requested but the runtime lacks the painter or the UI
-core lacks Draw-list ABI 1, the application says so once by name and the host painter
+core lacks Draw-list ABI 2, the application says so once by name and the host painter
 keeps drawing (never a silent switch). When enabled:
 
-* `_draw_window_chrome` no longer paints the sidebar tooltip or the print dialog;
-* `_publish_window_chrome` records those two components into Rust draw lists (tooltip
-  stage 0, print dialog stage 1, preserving the tooltip / flyout / dialog stacking) and
+* `_draw_window_chrome` paints nothing: the sidebar tooltip (layer 0, stage 0), the
+  sidebar flyout with its icons (layer 2, stage 0) and the print dialog (layer 1,
+  stage 1) are native, in the same stacking order;
+* the command bar (with its category icon row) and the left dock band (tool grid with
+  enabled and unavailable icons, Osnap panel) are **region layers**: their POST_PIXEL
+  handlers run as recordings (`_record_region`) -- their layout still runs, but every
+  paint call becomes a draw-list record and no GPU call is made -- and the runtime
+  paints the list after composing the region. A recording that fails is reported by
+  name and that frame is painted by the host painter instead;
+* `_publish_window_chrome` records the window components into Rust draw lists and
   publishes them from `_tag_redraw_viewports` and `_tag_redraw_bands`, the two repaint
   requests every state change of these components already makes. Unchanged lists are
   not re-sent; an empty recording clears the layer.
@@ -123,33 +160,83 @@ until the next repaint request republishes it; the old size is never painted str
 ## 6. Qualification
 
 * `cargo test` in `native/ui_core`: encoder/validator round trip, latching, clip
-  balance, every malformed-buffer class, FFI parity with the Rust builder.
+  balance, every malformed-buffer class, FFI parity with the Rust builder, and for ABI 2
+  the IMAGE/BLEND encoding, bad image ids and flag combinations, and their corruptions.
 * `rustc --test blender_patches/apply_native_painter.rs`: anchors around stock and
-  overlay-patched text, idempotence, refusal without partial writes, `--check`, and that
-  the painter sources contain no Python API.
-* `spike/test_native_painter_gui.py` on a runtime built with the patch (one GUI process):
-  for the tooltip and for the print dialog (with a page preview that is partly clipped
-  by its scissor), in both themes, the whole window captured with the host painter and
-  with the native painter must be identical pixel for pixel; the host painter must not
-  run in the draw pass in native mode; the repaint requests must publish and dismissal
-  must clear; malformed lists are refused by the runtime; a wrong-size list is skipped;
-  native BLF measurement equals `blf.dimensions`. It also records frame time with the
-  print dialog open for both painters.
+  overlay-patched text (window stages and the region blit), idempotence, refusal without
+  partial writes, `--check`, and that the painter sources contain no Python API.
+* `spike/test_native_painter_gui.py` on a runtime built with the patch (one GUI process).
+  For the sidebar tooltip, the sidebar flyout (icons, hover plate, hover card, with
+  unavailable tools shown), the print dialog (page preview partly clipped by its
+  scissor), the command bar (category icon row, a prompt with option buttons and typed
+  input) and the left band (tool grid with enabled and unavailable icons, Osnap panel),
+  in both themes, the whole window captured with the host painter and with the native
+  painter must be identical pixel for pixel. In native mode the window components'
+  host painters must not run in the draw pass, and the regions must issue **no host GPU
+  draw** (every `batch_for_shader` and `blf.draw` is counted per region). It also
+  checks: repaint requests publish and dismissal clears (tooltip, print dialog, flyout);
+  malformed lists, wrong-size region lists, unknown regions, out-of-range slots and
+  non-image pointers are refused; a region list cannot paint outside its region, even
+  through an oversized clip; every recorded image is live; native BLF measurement
+  equals `blf.dimensions`; frame time with the print dialog open for both painters.
+
+MEASURED (Linux candidate runtime, 2560x1470): 0 differing pixels for all ten
+component/theme pairs; frame time with the print dialog open host ~11.9 ms, native
+~11.2 ms (20 frames each, whole window).
 
 ## 7. What remains, and why
 
-Every site in section 1 except the tooltip and print dialog keeps its Python painter:
+Moved: sidebar tooltip, sidebar flyout, print dialog (window layers) and the command
+bar with its category row and the left dock band with its tool grid and Osnap panel
+(region layers). Every other site in section 1 keeps its Python painter:
 
 | Remaining site | Blocker |
 |---|---|
-| sidebar flyout (`_draw_window_chrome`) | icon textures and the disabled-icon shader: needs an image resource service (typed ids, generations, lifetime) in a Draw-list ABI 2 |
-| shell popups, AI settings, rebuild dialog | popups are also input-modal; besides icons they need publication on every popup model change (B: their layout moves to `ui_core` first) |
-| command bar, docks, sidebar, Osnap panel, viewport label/tabs/completion | per-area POST_PIXEL passes: needs region-scoped layers (area/region identity, region-local coordinates) and icons |
-| snap and point markers | per-region layers; marker shapes can use TRIS |
+| right dock band (layers, properties, display, AI, bug-report panels; tab icons) | mechanical with ABI 2, but it is the largest painter (text fields, transcripts, panel scissors, glyphs); each panel's direct `gpu`/`blf` calls must be routed and its pixels qualified -- next region slot |
+| viewport label, tabs, completion overlay, snap and point markers (View3D POST_PIXEL) | region layers work for View3D regions too, but a region list paints after the region's blit, i.e. above everything the region drew. These five handlers interleave in one region (registration order decides which is on top), so they must move together, and the snap/point markers are TRIS in region space -- one region-layer step, after the right band |
+| shell popups, AI settings, rebuild dialog | input-modal popups drawn through the window overlay with their own icons; need publication on every popup model change (B: their layout moves to `ui_core` first) |
 | POST_VIEW passes (grid, pictures, command preview, curves, ground shadow, gumball, picture ghost) | 3D geometry with view/projection matrices, depth testing, line width and textures: a separate scene-overlay service, not a 2D draw list |
+| overlapping regions (`region.overlap`) | region layers are painted only for non-overlapping regions; an overlapping region is blended later and would need its own hook |
 | `native_text_layout.py` BLF callback | the native measurement service exists; switching `ui_core` callers to the function address needs their production activation (B) |
-| layout in `ui.py` | Rust layout for these components (B); Python still records their paint calls |
+| layout in `ui.py` | Rust layout for these components (B); Python still runs the layout and records the paint calls |
 | `apply_window_overlay.py` callback boundary | removable only after the last Python Window overlay registration moves |
 
 Windows and macOS runtimes are not built with this patch yet: the painter is qualified
 on the Linux runtime only.
+
+## 8. Making the native painter the default (prepared, NOT flipped)
+
+What has to be true first:
+
+1. **Every shipped runtime carries the painter** (Linux candidate: done; Windows and
+   macOS: not built). `verify_linux_release.py` already requires the
+   `NARWHAL_NATIVE_PAINTER_V1` marker.
+2. **The full gate is green with `NARWHAL3D_NATIVE_PAINTER=1`** (`./run_tests.sh`,
+   `./uishot.sh`, the owned-GUI host suites), not only the suites in the receipt --
+   in particular every GUI suite that reads band or chrome pixels.
+3. **An unavailable painter is refused once at startup by name** instead of the
+   per-process fallback message (`native_painter.enabled`), so a stale runtime cannot
+   run with half the chrome missing.
+4. **A failed region recording is an error**, not a frame painted by the host painter
+   (`_record_region` returns False today so the app keeps working while opt-in).
+
+What is then deleted (bytes of the current `ui.py`, MEASURED with `ast` source
+segments):
+
+| Site | Bytes |
+|---|---|
+| `_draw_window_chrome` (window overlay paints nothing natively) and its registration | 194 + 1 line |
+| stock-runtime tooltip/flyout region fallbacks (`_attach_view_labels`) | 734 |
+| `window_level` region-mode guards in the tooltip and flyout painters | 300 |
+| `native_painter.requested`/`enabled` opt-in fallback, `_record_region` host fallback | ~1,200 |
+| **At the flip** | **~2,430** |
+
+What is deleted once the remaining sites (section 7) have moved, because only they
+still reach the host GPU branches:
+
+| Site | Bytes |
+|---|---|
+| host GPU branches of `_draw_rect`, `_draw_text`, `_draw_tri`, `_draw_rects`, `_draw_glyph`, `_draw_round_rect`, `_draw_icon` | 2,089 |
+| `_image_shader`, `_disabled_icon_shader` (GLSL), `_uniform_color_shader`, `_alpha_blend`, `_paint_gpu`, `_paint_shader` | 3,670 |
+| `blender_patches/apply_window_overlay.py` (after the last Window overlay moves) | 16,779 |
+| its host-language tests (`test_window_overlay_patch.py`, `test_window_overlay_gui.py`) once replaced by Rust and painter qualification | 42,735 |
