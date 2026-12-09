@@ -59,11 +59,15 @@ class Ctx:
         self.plane = plane
         self.undo_begins = 0
         self.undo_ends = 0
+        self.undo_steps = 0
         self._undo_depth = 0
+        self._step_changed = False
         self.undo = types.SimpleNamespace(abandon=lambda: None)
 
     def add_geometry(self, geom, base_name, layer_index=None):
         self.added.append(geom)
+        if self._undo_depth > 0:
+            self._step_changed = True
         name = f"{base_name}{len(self.added)}"
         self.model.add_object(geom, name, 0)
         return name, name
@@ -75,17 +79,22 @@ class Ctx:
         return []
 
     def note_change(self, label=None):
-        pass
+        if self._undo_depth > 0:
+            self._step_changed = True
 
     def begin_undo(self, label=None):
         if self._undo_depth == 0:
             self.undo_begins += 1
+            self._step_changed = False
         self._undo_depth += 1
 
     def end_undo(self):
         self._undo_depth = max(0, self._undo_depth - 1)
         if self._undo_depth == 0:
             self.undo_ends += 1
+            if self._step_changed:
+                self.undo_steps += 1
+                self._step_changed = False
 
 
 def run(lines, plane=None, seed_geoms=()):
@@ -272,6 +281,54 @@ for label, inputs, geoms in (
     ctx_far, _, msgs_far, _, done_far = run(inputs, plane=cplane.WORLD_TOP, seed_geoms=geoms)
     check(done_far and not ctx_far.added and "pick tolerance" in (msgs_far[-1] or ""),
           f"{label} refuses out-of-tolerance pick ({msgs_far[-1]!r})")
+
+# --- Issue #400: Line Perpendicular/Tangent -> Point via Rust exact curve solver ---
+# 1. Tangent from (8,0,0) to ellipse x^2/16 + y^2/4 = 1, pick near (2,1.7,0) -> (2, sqrt(3), 0)
+ell_p2c = bridge.make_ellipse((0, 0, 0), (4, 0, 0), (0, 2, 0))
+ctx, cmd, msgs, prompts, done = run(["Tangent", "8,0,0", "2,1.7,0"],
+                                    plane=cplane.WORLD_TOP, seed_geoms=[ell_p2c])
+g = ctx.added[0] if ctx.added else None
+check(done and len(ctx.added) == 1 and ctx.undo_steps == 1 and g is not None
+      and g.PointAtStart.DistanceTo(r3.Point3d(8.0, 0.0, 0.0)) < 1e-12
+      and g.PointAtEnd.DistanceTo(r3.Point3d(2.0, math.sqrt(3.0), 0.0)) < 1e-12,
+      f"Tangent Point to ellipse: (8,0,0)-(2,sqrt(3),0), 1 Undo step ({msgs[-1]!r})")
+
+# 2. Perpendicular from (0,2,0) to parabola y = x^2 (degree-2 NURBS), pick near (1.2,1.5,0)
+parabola = r3.NurbsCurve.CreateControlPointCurve(
+    [r3.Point3d(-2.0, 4.0, 0.0), r3.Point3d(0.0, -4.0, 0.0), r3.Point3d(2.0, 4.0, 0.0)],
+    2,
+)
+ctx, cmd, msgs, prompts, done = run(["Perpendicular", "0,2,0", "1.2,1.5,0"],
+                                    plane=cplane.WORLD_TOP, seed_geoms=[parabola])
+g = ctx.added[0] if ctx.added else None
+check(done and len(ctx.added) == 1 and ctx.undo_steps == 1 and g is not None
+      and g.PointAtStart.DistanceTo(r3.Point3d(0.0, 2.0, 0.0)) < 1e-12
+      and g.PointAtEnd.DistanceTo(r3.Point3d(math.sqrt(1.5), 1.5, 0.0)) < 1e-12,
+      f"Perpendicular Point to parabola: (0,2,0)-(sqrt(1.5),1.5,0), 1 Undo step ({msgs[-1]!r})")
+
+# 3. Perpendicular, rational: from (0,3,0) to circle centered at (10,0,0) r=5 (both Circle and
+#    rational NURBS forms), pick near (5,1,0) -> (10 - 50/sqrt(109), 15/sqrt(109), 0)
+s109 = math.sqrt(109.0)
+exp_circ_pt = r3.Point3d(10.0 - 50.0 / s109, 15.0 / s109, 0.0)
+for label, circ_geom in (
+    ("circle", bridge.make_circle((10, 0, 0), 5.0, cplane.WORLD_TOP)),
+    ("rational NURBS circle", bridge.make_ellipse((10, 0, 0), (15, 0, 0), (10, 5, 0))),
+):
+    ctx, cmd, msgs, prompts, done = run(["Perpendicular", "0,3,0", "5,1,0"],
+                                        plane=cplane.WORLD_TOP, seed_geoms=[circ_geom])
+    g = ctx.added[0] if ctx.added else None
+    check(done and len(ctx.added) == 1 and ctx.undo_steps == 1 and g is not None
+          and g.PointAtStart.DistanceTo(r3.Point3d(0.0, 3.0, 0.0)) < 1e-12
+          and g.PointAtEnd.DistanceTo(exp_circ_pt) < 1e-12,
+          f"Perpendicular Point to {label}: 1e-12 + 1 Undo step ({msgs[-1]!r})")
+
+# 4. Refusal: Tangent from (10,0,0), center of that circle, has no solution.
+circ_r5 = bridge.make_circle((10, 0, 0), 5.0, cplane.WORLD_TOP)
+ctx, cmd, msgs, prompts, done = run(["Tangent", "10,0,0", "5,1,0"],
+                                    plane=cplane.WORLD_TOP, seed_geoms=[circ_r5])
+check(done and not ctx.added and ctx.undo_steps == 0
+      and msgs[-1] == "Line: no tangent point on that curve near the pick",
+      f"Tangent Point from circle center refused ({msgs[-1]!r})")
 
 failed = [label for ok, label in checks if not ok]
 print(f"\n{len(checks) - len(failed)}/{len(checks)} passed")
