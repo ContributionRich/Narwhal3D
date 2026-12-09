@@ -1905,17 +1905,19 @@ class NarwhalContext:
         loop (rebuild_display reads it ONCE, then passes it in). When None (add_geometry, or
         a direct call), it is read here as before -- other callers are unchanged.
         """
-        import bpy
-
-        bm = (bridge.geometry_to_bmesh(geom) if prepared_display is None else
-              bridge.geometry_to_bmesh(geom, prepared_display=prepared_display))
-        frame = bridge.picture_frame(geom)
-        if frame is None and fobj is not None:
-            frame = self._texture_frame(geom, fobj)
-            if frame is not None:
-                bridge._apply_picture_uvs(bm, frame)
-        ob = (bridge.bmesh_to_object(display_name, bm) if allocations is None else
-              bridge.bmesh_to_object(display_name, bm, allocations=allocations))
+        ob = self._publish_native_display(geom, display_name, fobj, allocations,
+                                          prepared_display)
+        frame = None
+        if ob is None:
+            bm = (bridge.geometry_to_bmesh(geom) if prepared_display is None else
+                  bridge.geometry_to_bmesh(geom, prepared_display=prepared_display))
+            frame = bridge.picture_frame(geom)
+            if frame is None and fobj is not None:
+                frame = self._texture_frame(geom, fobj)
+                if frame is not None:
+                    bridge._apply_picture_uvs(bm, frame)
+            ob = (bridge.bmesh_to_object(display_name, bm) if allocations is None else
+                  bridge.bmesh_to_object(display_name, bm, allocations=allocations))
         if (frame is None and isinstance(geom, (r3.Brep, r3.Extrusion, r3.Surface))
                 and hasattr(ob.data, "narwhal_boundary_wires")):
             # Patched Blender: this mesh is only the shaded proxy of analytic CAD geometry.
@@ -1939,6 +1941,29 @@ class NarwhalContext:
             layers = self.model.layers()
         self._apply_layer_material(ob, layer_index, layers)
         return ob
+
+    def _publish_native_display(self, geom, display_name, fobj, allocations, prepared_display):
+        """The display object published natively (opt-in, blocker A5), or None.
+
+        Only with `NARWHAL3D_NATIVE_SCENE_PUBLISH=1`, and only for a master-backed display
+        with real-edge buffers and no picture image; everything else keeps the BMesh
+        path. Once chosen, a native refusal propagates: it never quietly turns into the
+        Python publication."""
+        if not bridge.native_scene_publish_enabled():
+            return None
+        if bridge.picture_frame(geom) is not None or (
+                fobj is not None and self._texture_frame(geom, fobj) is not None):
+            return None
+        buffers = bridge.native_display_buffers(geom, prepared_display)
+        if buffers is None:
+            return None
+        verts, tris, edges = buffers
+        if edges is None:
+            ob = bridge.bmesh_to_object(display_name, bridge._tessellation_bmesh(verts, tris),
+                                        allocations=allocations)
+            return ob
+        return bridge.publish_display_mesh(display_name, verts, tris, edges,
+                                           allocations=allocations)
 
     def _texture_frame(self, geom, fobj):
         """A picture frame for a REAL the reference CAD application picture: an all-planar brep whose render

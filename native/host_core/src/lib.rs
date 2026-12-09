@@ -139,6 +139,7 @@ result!(ObjectResult, ObjectHandle);
 result!(CallbackResult, CallbackHandle);
 
 pub mod input;
+pub mod scene;
 pub mod scheduler;
 pub mod services;
 pub mod startup;

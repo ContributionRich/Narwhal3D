@@ -1,6 +1,6 @@
 # Native scene and datablock publication (blocker A5)
 
-Status: design note. The first service (S1) is planned in section 5.
+Status: design note, plus the first implemented opt-in service (section 5).
 Measured at public commit `ae1327c4`. Tags: **MEASURED** (counted in source or run),
 **DERIVED** (follows from measured facts), **OURS** (a decision made here).
 
@@ -114,12 +114,12 @@ native document runtime) reaches the same code.
 
 | Service | Native API (ABI 1, additive) | Replaces |
 |---|---|---|
-| S1 display mesh | `nh_scene_publish_display_mesh_v1(const NhSceneDisplayMeshV1 *, NhScenePublishResultV1 *)`; later `nh_scene_replace_display_mesh_v1` (same buffers into an existing object's mesh, for `rebuild_object_mesh` / zoom re-tessellation) | `_tessellation_bmesh` + `bmesh_to_object`; `rebuild_object_mesh`; `retessellate_curve_for_view` |
-| S2 lifecycle | `nh_scene_remove_objects_v1(names[], count)` (one batched delete plus orphan meshes); `nh_scene_set_visibility_v1(name, hidden)`; `nh_scene_set_matrix_v1(name, double[16])`; `nh_scene_app_drawn_collection_v1(scene)` | `remove_display_objects`, `rebuild_display`, rollback, `apply_document_visibility`, matrix writes, `curve_collection` |
-| S3 materials | `nh_scene_layer_material_v1(layer_index, rgba)` (find-or-create, idempotent) and `nh_scene_assign_material_v1(name, layer_index)` | `_apply_layer_material`, `_retint`, `set_layer_color` |
-| S4 selection | `nh_scene_select_v1(names[], count, mode, active)` with `mode` = replace / add / remove; selection is owned by the Rust selection core and mirrored, never decided, here | `select_by_names` and the pick paths |
-| S5 depsgraph | `nh_scene_sync_v1(scene)` (one explicit relations/evaluation sync) | `view_layer.update()` |
-| S6 text | `nh_scene_glyph_outlines_v1(font_path, utf8, size, out buffers)` returning filled glyph polygons; no datablock outlives the call | `_text_font`, `_font_mesh` |
+| S1 display mesh | `nh_scene_publish_display_mesh(const NhSceneDisplayMesh *, NhScenePublishResult *)`; later `nh_scene_replace_display_mesh` (same buffers into an existing object's mesh, for `rebuild_object_mesh` / zoom re-tessellation) | `_tessellation_bmesh` + `bmesh_to_object`; `rebuild_object_mesh`; `retessellate_curve_for_view` |
+| S2 lifecycle | `nh_scene_remove_objects(names[], count)` (one batched delete plus orphan meshes); `nh_scene_set_visibility(name, hidden)`; `nh_scene_set_matrix(name, double[16])`; `nh_scene_app_drawn_collection(scene)` | `remove_display_objects`, `rebuild_display`, rollback, `apply_document_visibility`, matrix writes, `curve_collection` |
+| S3 materials | `nh_scene_layer_material(layer_index, rgba)` (find-or-create, idempotent) and `nh_scene_assign_material(name, layer_index)` | `_apply_layer_material`, `_retint`, `set_layer_color` |
+| S4 selection | `nh_scene_select(names[], count, mode, active)` with `mode` = replace / add / remove; selection is owned by the Rust selection core and mirrored, never decided, here | `select_by_names` and the pick paths |
+| S5 depsgraph | `nh_scene_sync(scene)` (one explicit relations/evaluation sync) | `view_layer.update()` |
+| S6 text | `nh_scene_glyph_outlines(font_path, utf8, size, out buffers)` returning filled glyph polygons; no datablock outlives the call | `_text_font`, `_font_mesh` |
 
 Names are resolved inside C++ through the main database; a name the runtime renamed on
 collision is returned to the caller, who must use the returned name.
@@ -133,10 +133,52 @@ ledger). S3 and S4 follow once the selection core owns selection fully; S5 disap
 when S1/S2 tag the dependency graph themselves; S6 needs a font service shared with the
 text-metrics work (A4).
 
-## 5. First service: S1 display-mesh publication (planned)
+## 5. Implemented: S1 display-mesh publication (opt-in)
 
-Rust owns the request/result structs and validation; C++ builds the display mesh with
-Blender's own BMesh operators in the order the Python path uses, writes the mesh and
-object datablocks and links them, all or nothing. Opt-in behind
-`NARWHAL3D_NATIVE_SCENE_PUBLISH=1`; a real-runtime test must show the native result is
-identical to the Python one before the main display-proxy path uses it.
+* **Rust** (`native/host_core/src/scene.rs`, `include/host_core.h`): `NhSceneDisplayMesh`,
+  `NhScenePublishResult` and `nh_scene_display_mesh_check`, which refuses by status
+  before any Blender data is touched: wrong version/size, non-zero flags or reserved
+  field, a missing, empty, over-long (more than `MAX_ID_NAME - 3` = 255 bytes, which the
+  runtime would truncate) or non-UTF-8 name, null buffers, a non-finite or out-of-`float`
+  position, a triangle or edge index out of range, an edge with equal ends, or counts
+  beyond the runtime's 32-bit mesh indices (`NH_CAPACITY`).
+* **C++** (`native/host_core/host/wm_narwhal_scene.cc`, installed into the runtime's
+  window manager by `blender_patches/apply_host_core.rs`):
+  `nh_scene_publish_display_mesh` runs the Rust check, then repeats the Python path's
+  calls natively -- BMesh with operator flags, one vertex per position, one face per
+  triangle (a collapsed or already existing face skipped), `recalc_face_normals`,
+  `split_edges` at the real edges that exist, `recalc_face_normals`, every face smooth,
+  `BKE_mesh_add` + `BM_mesh_bm_to_me` (same parameters and geometry tag as
+  `bm.to_mesh`), `BKE_object_add_only_object` with the same user counts and material
+  sync as `bpy.data.objects.new`, and `BKE_collection_object_add` with the same
+  dependency-graph tags and notifiers as `Collection.objects.link`. Both datablocks are
+  published or neither is; an unknown scene is `NH_STALE`, a request whose triangles all
+  collapse is `NH_SCENE_EMPTY` (9), off the main thread `NH_BUSY`.
+* **Export**: the patch adds `nh_scene_*` to the executable's symbol map and links
+  `nh_scene_publish_display_mesh` with `--undefined` + `--export-dynamic-symbol` (Linux;
+  nothing inside the executable calls it). Windows and macOS exports are not done yet.
+* **Opt-in**: `NARWHAL3D_NATIVE_SCENE_PUBLISH=1`. `NarwhalContext._make_display_object`
+  then publishes a master-backed display (an analytic master's welded tessellation, or a
+  worker-prepared display) natively, through `bridge.publish_display_mesh`. Pictures,
+  textured breps, curves, untracked breps and a prefetched tessellation without real
+  edges keep the BMesh path. Once the native route is chosen, a refusal or a runtime
+  without the export raises (`NativeScenePublishRefused`,
+  `NativeScenePublishUnavailable`); it never quietly becomes the Python publication.
+  Without the flag nothing changes.
+* **Equivalence, MEASURED** in the rebuilt runtime (`spike/test_native_scene_publish.py`,
+  359/359): box, cylinder, sphere, torus, box UNION cylinder, drilled box and a box with
+  every edge filleted (up to 11,025 vertices / 22,050 faces), plus an open shell with
+  inconsistent winding, repeated and collapsed triangles and a non-mesh real edge, a box
+  with one face wound inward, and the prepared-display buffer layout: vertex positions,
+  edges, faces, corners, smoothing, face and vertex normals, every attribute, object
+  type, user counts, matrix, material slots and collection are identical to the Python
+  path; name collisions resolve to the same `.001` names; refusals add nothing. Through
+  the flag, the main display path publishes master-backed results natively (identical
+  objects, layer material and boundary-wire flag) and enters the rollback ledger. A
+  runtime whose provenance lists this patch but lacks the export fails the suite; a
+  runtime without the patch is reported as not qualified.
+
+Remaining Python in S1: building the BMesh for non-master geometry (curves, planar
+pictures, untracked breps, angle-shaded prefetches), in-place updates
+(`rebuild_object_mesh`, zoom re-tessellation), block instances, and the flags set on the
+published object (`narwhal_boundary_wires`, layer material) -- services S2/S3.

@@ -293,10 +293,11 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native input-event actual-host suite (#216),
 // and the native startup entry (#218: native/startup replaces spike/test_open_arg.py),
 // and the out-of-process save shadow and S4 native writer suites,
-// and the native startup runtime hook (#218: patcher tests and the owned-runtime check).
+// and the native startup runtime hook (#218: patcher tests and the owned-runtime check),
+// and the native scene-publication equivalence suite (blocker A5).
 const REVIEWED_DISPATCH_SHA: &str =
-    "dd7587d8d5d1423c604e0b1fa3fe474d92a7facc65ac113f291fa115626f5778";
-const REVIEWED_ADDITIONS: [&str; 47] = [
+    "e791eb0430c903de7a116309bc058d4c3378ecefb88f4ba43b793e5247b47273";
+const REVIEWED_ADDITIONS: [&str; 48] = [
     r#"run "Rust native-startup patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/apply_native_startup.rs -o "$HOST_CORE_TEST_DIR/startup-patcher"
 "#,
@@ -398,6 +399,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"    run "Rust UI-core completion layout" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
         "$PYTHON" -B spike/test_ui_completion_layout.py
+"#,
+    r#"    spike/test_native_scene_publish.py
 "#,
     r#"    spike/test_gumball_align_object.py
 "#,

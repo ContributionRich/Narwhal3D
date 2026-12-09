@@ -19,6 +19,11 @@ _Static_assert(sizeof(NhStartupProfile) == 32 && offsetof(NhStartupProfile, leng
                offsetof(NhStartupProfile, marker_name) == 24, "startup profile ABI");
 _Static_assert(sizeof(NhStartupReport) == 32 && offsetof(NhStartupReport, reserved) == 24,
                "startup report ABI");
+_Static_assert(sizeof(NhSceneDisplayMesh) == 80 && offsetof(NhSceneDisplayMesh, positions) == 24 &&
+               offsetof(NhSceneDisplayMesh, vertex_count) == 48 &&
+               offsetof(NhSceneDisplayMesh, flags) == 72, "scene display mesh ABI");
+_Static_assert(sizeof(NhScenePublishResult) == 24 + 2 * (NH_SCENE_NAME_MAX + 1) &&
+               offsetof(NhScenePublishResult, object_name) == 24, "scene publish result ABI");
 static unsigned inputs;
 static uint32_t input(uintptr_t data, NhInputEvent event) {
     assert(data == 23 && event.kind == NH_INPUT_KEY && event.text_len == 3);
@@ -131,4 +136,12 @@ int main(void) {
     report.applied = NH_STARTUP_STEPS_ALL & ~NH_STARTUP_NO_SPLASH;
     assert(nh_startup_commit(&report, 4242, marker, sizeof marker) == NH_STARTUP_INCOMPLETE);
     assert(marker[0] == 0);
+    const double positions[] = {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1};
+    const uint32_t triangles[] = {0, 2, 1, 0, 1, 3, 1, 2, 3, 0, 3, 2};
+    uint32_t edges[] = {0, 1, 0, 2, 0, 3, 1, 2, 1, 3, 2, 3};
+    NhSceneDisplayMesh mesh = {NH_ABI_VERSION, sizeof(NhSceneDisplayMesh), "Scene", "Box1",
+                               positions, triangles, edges, 4, 4, 6, 0, 0};
+    assert(nh_scene_display_mesh_check(&mesh) == NH_OK);
+    edges[1] = 0;
+    assert(nh_scene_display_mesh_check(&mesh) == NH_MALFORMED);
 }

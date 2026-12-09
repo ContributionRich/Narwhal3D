@@ -1607,15 +1607,20 @@ def _display_density(brep) -> int:
 
 
 
-def _master_bmesh(master):
-    """The display mesh of an analytic MASTER: OCCT's tessellation, welded, smooth-shaded
-    with its hard edges kept -- what the triangulated proxy used to be drawn from."""
+def _master_tessellation(master):
+    """``(verts, tris, real_edges or None)`` of an analytic MASTER's display mesh."""
     hit = _PREFETCH_TESS.pop(id(master), None) if _PREFETCH_TESS else None
     if hit is not None and hit[0] is master:
         # an Open's worker tessellated this very master (`prefetch_document`)
         edges = _rows2(hit[3]) if len(hit) > 3 and hit[3] is not None else None
-        return _tessellation_bmesh(_rows3(hit[1]), _rows3(hit[2]), edges)
-    return _tessellation_bmesh(*display_tessellation(master))
+        return _rows3(hit[1]), _rows3(hit[2]), edges
+    return display_tessellation(master)
+
+
+def _master_bmesh(master):
+    """The display mesh of an analytic MASTER: OCCT's tessellation, welded, smooth-shaded
+    with its hard edges kept -- what the triangulated proxy used to be drawn from."""
+    return _tessellation_bmesh(*_master_tessellation(master))
 
 
 def display_tessellation(master):
@@ -2014,6 +2019,140 @@ def bmesh_to_object(name: str, bm, collection=None, *, allocations=None):
     collection.objects.link(ob)
     if faceless:
         note_display_changed(ob.name)
+    return ob
+
+
+# ---------------------------------------------------------------------------
+# Native scene publication (blocker A5, docs/NATIVE_SCENE_PUBLICATION.md)
+#
+# Opt-in: with NARWHAL3D_NATIVE_SCENE_PUBLISH=1 a master-backed display mesh is published by
+# the runtime's exported `nh_scene_publish_display_mesh` (host_core C++ + Rust check) from
+# its buffers, with no Python BMesh. DISPLAY data only: the buffers are the viewport mesh
+# of the analytic master, never document geometry. Python remains only because the
+# callers are still Python; this is the ctypes boundary to the native service.
+# ---------------------------------------------------------------------------
+
+NATIVE_SCENE_PUBLISH_ENV = "NARWHAL3D_NATIVE_SCENE_PUBLISH"
+_NATIVE_SCENE_STATUS = {1: "malformed request", 2: "ABI version mismatch",
+                        3: "beyond the runtime's mesh limits", 4: "unknown scene",
+                        5: "not on the main thread", 6: "the runtime failed",
+                        9: "every triangle collapsed"}
+_NATIVE_SCENE = None
+
+
+class NativeScenePublishUnavailable(RuntimeError):
+    """Native publication was requested but this runtime does not provide it."""
+
+
+class NativeScenePublishRefused(RuntimeError):
+    """The native service refused a display mesh; nothing was added to the scene."""
+
+
+def native_scene_publish_enabled() -> bool:
+    import os
+
+    return os.environ.get(NATIVE_SCENE_PUBLISH_ENV) == "1"
+
+
+def _native_scene():
+    """``(function, request type, result type)`` bound to the running executable."""
+    global _NATIVE_SCENE
+    if _NATIVE_SCENE is None:
+        import ctypes as c
+
+        class Mesh(c.Structure):
+            _fields_ = [("version", c.c_uint32), ("size", c.c_uint32),
+                        ("scene", c.c_char_p), ("name", c.c_char_p),
+                        ("positions", c.c_void_p), ("triangles", c.c_void_p),
+                        ("edges", c.c_void_p), ("vertex_count", c.c_uint64),
+                        ("triangle_count", c.c_uint64), ("edge_count", c.c_uint64),
+                        ("flags", c.c_uint32), ("reserved", c.c_uint32)]
+
+        class Result(c.Structure):
+            _fields_ = [("version", c.c_uint32), ("size", c.c_uint32),
+                        ("vertices", c.c_uint32), ("edges", c.c_uint32),
+                        ("faces", c.c_uint32), ("session_uid", c.c_uint32),
+                        ("object_name", c.c_char * 256), ("mesh_name", c.c_char * 256)]
+
+        try:
+            function = c.CDLL(None).nh_scene_publish_display_mesh
+        except AttributeError:
+            raise NativeScenePublishUnavailable(
+                "native scene publication is not in this runtime: the executable does not "
+                "export nh_scene_publish_display_mesh") from None
+        function.argtypes = [c.POINTER(Mesh), c.POINTER(Result)]
+        function.restype = c.c_int32
+        _NATIVE_SCENE = (function, Mesh, Result)
+    return _NATIVE_SCENE
+
+
+def native_display_buffers(geom, prepared_display=None):
+    """``(verts, tris, real_edges)`` of a master-backed display, or None.
+
+    Exactly the buffers `geometry_to_bmesh` would turn into a BMesh for this geometry:
+    a worker-prepared display, or the analytic master's welded tessellation. None for
+    everything else (and when the master yields no tessellation, which the BMesh path
+    answers by drawing the brep's own faces). ``real_edges`` is None when a prefetched
+    tessellation carried none; that mesh is shaded by angle, in Python.
+    """
+    if prepared_display is not None:
+        prepared_display._check_master(_kernel().master_of(geom))
+        return (prepared_display.vertices, prepared_display.triangles,
+                prepared_display.edges)
+    if not isinstance(geom, (r3.Brep, r3.Extrusion)) or _occt() is None:
+        return None
+    master = _kernel().master_of(geom)
+    if master is None:
+        return None
+    try:
+        from .display_prepare import DisplayPreparationError
+    except ImportError:  # loaded standalone by actual-host probes
+        from display_prepare import DisplayPreparationError
+    try:
+        return _master_tessellation(master)
+    except DisplayPreparationError:
+        raise
+    except Exception:  # noqa: BLE001 -- as `geometry_to_bmesh`: draw the brep's faces
+        return None
+
+
+def publish_display_mesh(name: str, verts, tris, edges, *, allocations=None):
+    """Publish a display mesh through the native service; return its new object.
+
+    ``verts``/``tris``/``edges`` are flat or row sequences of positions, triangles and
+    real-edge vertex pairs. The result is the object `bmesh_to_object(name,
+    _tessellation_bmesh(verts, tris, edges))` makes, in the scene collection. Raises
+    `NativeScenePublishUnavailable` or `NativeScenePublishRefused` -- never a silent
+    return to the Python path.
+    """
+    import ctypes as c
+
+    import bpy
+    import numpy as np
+
+    function, Mesh, Result = _native_scene()
+    pos = np.ascontiguousarray(np.asarray(verts, dtype=np.float64).reshape(-1))
+    tri = np.ascontiguousarray(np.asarray(tris, dtype=np.uint32).reshape(-1))
+    edg = np.ascontiguousarray(np.asarray(edges, dtype=np.uint32).reshape(-1))
+    if pos.size % 3 or tri.size % 3 or edg.size % 2:
+        raise NativeScenePublishRefused(f"display mesh of {name!r} has ragged buffers")
+    request = Mesh(1, c.sizeof(Mesh), bpy.context.scene.name.encode(), name.encode(),
+                   pos.ctypes.data, tri.ctypes.data, edg.ctypes.data if edg.size else None,
+                   pos.size // 3, tri.size // 3, edg.size // 2, 0, 0)
+    result = Result()
+    result.version, result.size = 1, c.sizeof(Result)
+    status = function(c.byref(request), c.byref(result))
+    if status != 0:
+        raise NativeScenePublishRefused(
+            f"native display publication of {name!r} refused: "
+            f"{_NATIVE_SCENE_STATUS.get(status, f'status {status}')}; nothing was added")
+    ob = bpy.data.objects.get(result.object_name.decode())
+    if ob is None or ob.session_uid != result.session_uid:
+        raise NativeScenePublishRefused(
+            f"native display publication of {name!r} reported an object that is not there")
+    if allocations is not None:
+        allocations["meshes"].append(ob.data)
+        allocations["objects"].append(ob)
     return ob
 
 

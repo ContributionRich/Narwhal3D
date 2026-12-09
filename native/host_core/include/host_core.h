@@ -182,6 +182,38 @@ typedef struct {
 int32_t nh_startup_profile(NhStartupProfile *profile);
 int32_t nh_startup_commit(const NhStartupReport *report, uint64_t pid, char *marker,
                           size_t capacity);
+/* Scene publication (blocker A5): DISPLAY data only, never document geometry.
+ * A display mesh is welded positions, triangles and the vertex pairs on the solid's
+ * real edges. Names are NUL-terminated UTF-8 of 1..NH_SCENE_NAME_MAX bytes; flags and
+ * reserved are zero. The core checks a request (nh_scene_display_mesh_check) before the
+ * host touches any Blender data; the host's nh_scene_publish_display_mesh builds the
+ * mesh with the runtime's own mesh operators, creates the mesh and object datablocks and
+ * links the object to the named scene's collection -- all or nothing -- and reports the
+ * names the runtime chose. Main thread only (otherwise NH_BUSY); an unknown scene is
+ * NH_STALE; triangles that all collapse are NH_SCENE_EMPTY. Nothing is retained. */
+#define NH_SCENE_NAME_MAX 255u
+#define NH_SCENE_MAX_VERTICES 0x10000000u
+#define NH_SCENE_MAX_TRIANGLES 0x20000000u
+#define NH_SCENE_EMPTY 9
+typedef struct {
+    uint32_t version, size;
+    const char *scene;
+    const char *name;
+    const double *positions;   /* vertex_count x,y,z */
+    const uint32_t *triangles; /* triangle_count vertex triples */
+    const uint32_t *edges;     /* edge_count real-edge vertex pairs; may be null if 0 */
+    uint64_t vertex_count, triangle_count, edge_count;
+    uint32_t flags, reserved;
+} NhSceneDisplayMesh;
+typedef struct {
+    uint32_t version, size;
+    uint32_t vertices, edges, faces, session_uid;
+    char object_name[NH_SCENE_NAME_MAX + 1];
+    char mesh_name[NH_SCENE_NAME_MAX + 1];
+} NhScenePublishResult;
+int32_t nh_scene_display_mesh_check(const NhSceneDisplayMesh *mesh);
+int32_t nh_scene_publish_display_mesh(const NhSceneDisplayMesh *mesh,
+                                      NhScenePublishResult *result);
 #ifdef __cplusplus
 }
 #endif

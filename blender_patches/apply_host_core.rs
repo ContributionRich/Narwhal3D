@@ -7,6 +7,11 @@ use std::{
 const SHIM: &str = include_str!("../native/host_core/host/wm_narwhal_host_core.cc");
 const HEADER: &str = include_str!("../native/host_core/host/WM_narwhal_host_core.hh");
 const ABI: &str = include_str!("../native/host_core/include/host_core.h");
+// Scene publication (A5): display data only; exported by name from the executable.
+const SCENE: &str = include_str!("../native/host_core/host/wm_narwhal_scene.cc");
+const SYMBOLS: &str = "../creator/symbols_unix.map";
+const SYMBOLS_ANCHOR: &str = "\nlocal:\n  *;\n};";
+const SYMBOLS_EXPORT: &str = "\n  /* NARWHAL_SCENE_PUBLICATION_V1: native scene-publication entry points. */\n  nh_scene_*;\nlocal:\n  *;\n};";
 const CMAKE: &str = r#"
 # NARWHAL_HOST_CORE_PILOT_V1: required static Rust archive, never a Python module.
 if(NOT IS_ABSOLUTE "${NARWHAL_HOST_CORE_ARCHIVE}" OR
@@ -20,11 +25,19 @@ if(UNIX AND NOT APPLE)
 endif()
 # Blender may disable exceptions globally; only this boundary shim needs catch(...).
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  set_source_files_properties(intern/wm_narwhal_host_core.cc PROPERTIES COMPILE_OPTIONS "-fexceptions")
+  set_source_files_properties(intern/wm_narwhal_host_core.cc intern/wm_narwhal_scene.cc PROPERTIES COMPILE_OPTIONS "-fexceptions")
 elseif(MSVC)
-  set_source_files_properties(intern/wm_narwhal_host_core.cc PROPERTIES COMPILE_OPTIONS "/EHsc")
+  set_source_files_properties(intern/wm_narwhal_host_core.cc intern/wm_narwhal_scene.cc PROPERTIES COMPILE_OPTIONS "/EHsc")
 else()
   message(FATAL_ERROR "host_core pilot exception boundary requires a qualified compiler")
+endif()
+# NARWHAL_SCENE_PUBLICATION_V1: the executable links (nothing in it calls the entry point)
+# and exports the scene-publication entry point by name, also listed in
+# creator/symbols_unix.map, so in-process callers can reach it.
+if(UNIX AND NOT APPLE)
+  target_link_options(bf_windowmanager INTERFACE
+    "LINKER:--undefined=nh_scene_publish_display_mesh"
+    "LINKER:--export-dynamic-symbol=nh_scene_publish_display_mesh")
 endif()
 "#;
 // Native input service: consumed events leave through the existing pie-filter
@@ -59,6 +72,9 @@ fn edits() -> Vec<(&'static str, &'static str, String)> {
         ("windowmanager/intern/wm.cc", "void wm_close_and_free(bContext *C, wmWindowManager *wm)\n{", "void wm_close_and_free(bContext *C, wmWindowManager *wm)\n{\n  NarwhalHostCoreLifetimeGuard host_core_lifetime;\n  if (!host_core_lifetime) {\n    return;\n  }".into()),
         ("windowmanager/WM_api.hh", "void WM_exit(bContext *C, int exit_code) ATTR_NORETURN;",
          "/* Host-core drain refusal may return before process termination. */\nvoid WM_exit(bContext *C, int exit_code);".into()),
+        ("windowmanager/CMakeLists.txt", "  intern/wm_files.cc\n",
+         "  intern/wm_files.cc\n  intern/wm_narwhal_scene.cc\n".into()),
+        (SYMBOLS, SYMBOLS_ANCHOR, SYMBOLS_EXPORT.into()),
         ("windowmanager/CMakeLists.txt", "  intern/wm_event_system.cc\n",
          "  intern/wm_event_system.cc\n  intern/wm_narwhal_host_core.cc\n  WM_narwhal_host_core.hh\n  narwhal_host_core_abi.h\n".into()),
         ("windowmanager/CMakeLists.txt", "blender_add_lib_nolist(bf_windowmanager \"${SRC}\" \"${INC}\" \"${INC_SYS}\" \"${LIB}\")",
@@ -153,6 +169,10 @@ fn plan(root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
                 return Err(format!("changed lifetime guard: {relative}"));
             }
         }
+        // A mutated installed export must not be stacked under a second one.
+        if relative == SYMBOLS && text.contains("NARWHAL_SCENE_PUBLICATION_V1") {
+            return Err(format!("changed installed symbol export: {relative}"));
+        }
         // Partial/mutated installed CMake blocks must not be stacked.
         if old.starts_with("blender_add_lib") && text.contains("NARWHAL_HOST_CORE_PILOT_V1") {
             return Err(format!("changed installed CMake block: {relative}"));
@@ -163,6 +183,7 @@ fn plan(root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
         ("windowmanager/intern/wm_narwhal_host_core.cc", SHIM),
         ("windowmanager/WM_narwhal_host_core.hh", HEADER),
         ("windowmanager/narwhal_host_core_abi.h", ABI),
+        ("windowmanager/intern/wm_narwhal_scene.cc", SCENE),
     ] {
         let path = root.join(relative);
         if let Ok(meta) = fs::symlink_metadata(&path) {
@@ -214,15 +235,18 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+    /// `.0` is the fixture's `source/blender`; its parent also holds `creator/`.
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
-            let root = env::temp_dir().join(format!(
+            let base = env::temp_dir().join(format!(
                 "host-core-patcher-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
+            let root = base.join("blender");
             fs::create_dir_all(root.join("windowmanager/intern")).unwrap();
+            fs::create_dir_all(base.join("creator")).unwrap();
             let mut originals = std::collections::BTreeMap::<&str, String>::new();
             for (path, old, _) in edits() {
                 originals
@@ -238,7 +262,7 @@ mod tests {
     }
     impl Drop for Fixture {
         fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+            let _ = fs::remove_dir_all(self.0.parent().unwrap());
         }
     }
     #[test]
@@ -609,5 +633,38 @@ mod tests {
         fs::write(cmake, text).unwrap();
         assert!(apply(&f.0, true).is_err());
         assert!(apply(&f.0, false).is_err());
+    }
+    #[test]
+    fn scene_publication_is_compiled_and_exported_by_name_only() {
+        let f = Fixture::new();
+        apply(&f.0, false).unwrap();
+        let shim = f.0.join("windowmanager/intern/wm_narwhal_scene.cc");
+        assert_eq!(fs::read_to_string(&shim).unwrap(), SCENE);
+        let cmake = fs::read_to_string(f.0.join("windowmanager/CMakeLists.txt")).unwrap();
+        assert_eq!(cmake.matches("  intern/wm_narwhal_scene.cc\n").count(), 1);
+        assert!(cmake.contains(
+            "intern/wm_narwhal_host_core.cc intern/wm_narwhal_scene.cc PROPERTIES COMPILE_OPTIONS \"-fexceptions\""
+        ));
+        for option in [
+            "\"LINKER:--undefined=nh_scene_publish_display_mesh\"",
+            "\"LINKER:--export-dynamic-symbol=nh_scene_publish_display_mesh\"",
+        ] {
+            assert_eq!(cmake.matches(option).count(), 1, "{option}");
+        }
+        let map = f.0.join(SYMBOLS);
+        let text = fs::read_to_string(&map).unwrap();
+        assert_eq!(text.matches("nh_scene_*;").count(), 1);
+        assert!(text.find("nh_scene_*;").unwrap() < text.find("local:").unwrap());
+        // Mutating or losing the export refuses, and a re-run never stacks a second one.
+        fs::write(&map, text.replace("nh_scene_*;", "nh_scene_x;")).unwrap();
+        assert!(apply(&f.0, true).is_err());
+        assert!(apply(&f.0, false).is_err());
+        fs::write(&map, &text).unwrap();
+        fs::write(&shim, "mutated scene shim").unwrap();
+        assert!(apply(&f.0, true).is_err());
+        apply(&f.0, false).unwrap();
+        apply(&f.0, false).unwrap();
+        assert_eq!(fs::read_to_string(&map).unwrap(), text);
+        assert_eq!(fs::read_to_string(&shim).unwrap(), SCENE);
     }
 }

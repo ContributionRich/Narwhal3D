@@ -262,3 +262,14 @@ units, and then writes the process marker `1:<pid>`. The C++ hook
 (`host/wm_narwhal_startup.cc`, installed by `blender_patches/apply_native_startup.rs`)
 runs once in `WM_init` after the startup file is read and before Python starts. It is
 not opt-in: it is the application's startup state. See `docs/NATIVE_STARTUP.md`.
+
+## Native scene publication (blocker A5, first service)
+
+`nh_scene_display_mesh_check` (Rust) refuses a malformed display-mesh request — names,
+versions, buffers, finite single-precision positions, index ranges, 32-bit mesh limits —
+before the host touches Blender data. `nh_scene_publish_display_mesh` (C++,
+`host/wm_narwhal_scene.cc`, installed by `blender_patches/apply_host_core.rs` and exported
+from the executable by name) builds the display mesh with the runtime's own BMesh
+operators, exactly as the Python BMesh path did, and publishes the mesh and object into
+the named scene's collection, all or nothing. Display data only: never document geometry.
+Opt-in through `NARWHAL3D_NATIVE_SCENE_PUBLISH=1`. See `docs/NATIVE_SCENE_PUBLICATION.md`.
