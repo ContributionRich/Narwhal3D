@@ -278,10 +278,11 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the source-tools Python retirement ledger check,
 // and reviewed PR #294 (Cylinder/Cone/Sphere construction modes),
 // and reviewed PR #295 (Shell EditThickness, OffsetSrf ThroughPoint),
-// and reviewed PR #296 (Move Normal and Rotate3D SurfaceNormal).
+// and reviewed PR #296 (Move Normal and Rotate3D SurfaceNormal),
+// and reviewed PR #285 (Circle AroundCurve/FitPoints/Orientation).
 const REVIEWED_DISPATCH_SHA: &str =
-    "b7164c37fa66e4e11d52a396d35a6ab83f7bc12a6887759f6cfc13c1f0e8d257";
-const REVIEWED_ADDITIONS: [&str; 30] = [
+    "83e0366cf06c7889be86120f5b02f7bb164827c2852a33516f4456a7ca03094a";
+const REVIEWED_ADDITIONS: [&str; 31] = [
     r#"run "native document mirror save shadow (stage S2)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" PYTHONNOUSERSITE=1 PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
     "$PYTHON" -B spike/test_native_document_mirror_shadow.py
@@ -387,6 +388,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_offset_shell.py
 "#,
     r#"    spike/test_transform_normal_options.py
+"#,
+    r#"    spike/test_circle_modes.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
