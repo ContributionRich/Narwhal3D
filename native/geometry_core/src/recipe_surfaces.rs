@@ -568,7 +568,7 @@ mod tests {
             ),
             (
                 r#"{"kind":"split_isocurve_piece","a":{"kind":"box","dx":1,"dy":1,"dz":1},"u_params":[2.0],"v_params":[],"signature":42}"#.into(),
-                "signature must be a dict",
+                "'signature' must be a dict or \"*\"",
             ),
             (
                 r#"{"kind":"split_isocurve_piece","a":{"kind":"box","dx":1,"dy":1,"dz":1},"u_params":[2.0],"v_params":[],"signature":{"area":1,"centroid":[0,0,0]},"shrink":"yes"}"#.into(),

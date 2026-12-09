@@ -127,6 +127,9 @@ pub(crate) enum KeyType {
     ListOrNull,
     /// A JSON object: a nested operand recipe, a serialized curve or a data record.
     Dict,
+    /// A JSON object, or the string `"*"`: a split signature, or the live producer's request
+    /// for every piece (`split_isocurve_piece`).
+    DictOrAll,
 }
 
 impl KeyType {
@@ -144,6 +147,7 @@ impl KeyType {
             KeyType::List => value.is_array(),
             KeyType::ListOrNull => value.is_array() || value.is_null(),
             KeyType::Dict => value.is_object(),
+            KeyType::DictOrAll => value.is_object() || value.as_str() == Some("*"),
         }
     }
 
@@ -160,6 +164,7 @@ impl KeyType {
             KeyType::List => "must be a list",
             KeyType::ListOrNull => "must be a list or null",
             KeyType::Dict => "must be a dict",
+            KeyType::DictOrAll => "must be a dict or \"*\"",
         }
     }
 }
@@ -190,7 +195,8 @@ const fn opt(key: &'static str, ty: KeyType) -> KeySpec {
 }
 
 use KeyType::{
-    BoolOrNull, Dict, Draft, Flag, Integer, List, ListOrNull, Number, NumberOrNull, Str, StrOrNull,
+    BoolOrNull, Dict, DictOrAll, Draft, Flag, Integer, List, ListOrNull, Number, NumberOrNull, Str,
+    StrOrNull,
 };
 
 /// Every key each native kind accepts, besides `kind` and the universal optional `xform`
@@ -279,7 +285,10 @@ pub(crate) const RECIPE_SCHEMAS: &[(&str, &[KeySpec])] = &[
             opt("blend", StrOrNull),
         ],
     ),
-    ("planar_face", &[req("loops", List)]),
+    (
+        "planar_face",
+        &[req("loops", List), opt("shrink", BoolOrNull)],
+    ),
     (
         "polyhedron",
         &[req("vertices", List), req("faces", List), opt("open", Flag)],
@@ -312,8 +321,23 @@ pub(crate) const RECIPE_SCHEMAS: &[(&str, &[KeySpec])] = &[
     ),
     ("sphere", &[req("radius", Number)]),
     (
+        "split_isocurve_piece",
+        &[
+            req("a", Dict),
+            req("u_params", List),
+            req("v_params", List),
+            req("signature", DictOrAll),
+            opt("shrink", BoolOrNull),
+        ],
+    ),
+    (
         "split_piece",
-        &[req("a", Dict), req("curves", List), req("signature", Dict)],
+        &[
+            req("a", Dict),
+            req("curves", List),
+            req("signature", Dict),
+            opt("shrink", BoolOrNull),
+        ],
     ),
     (
         "sweep1",
@@ -1088,7 +1112,7 @@ mod tests {
             KeyType::Flag | KeyType::BoolOrNull | KeyType::Draft => Value::Bool(true),
             KeyType::Str | KeyType::StrOrNull => Value::from("x"),
             KeyType::List | KeyType::ListOrNull => Value::Array(vec![]),
-            KeyType::Dict => Value::Object(Map::new()),
+            KeyType::Dict | KeyType::DictOrAll => Value::Object(Map::new()),
         }
     }
 
@@ -1098,7 +1122,7 @@ mod tests {
             KeyType::Str | KeyType::StrOrNull | KeyType::List | KeyType::ListOrNull => {
                 Value::from(7)
             }
-            KeyType::Dict => Value::from("not a dict"),
+            KeyType::Dict | KeyType::DictOrAll => Value::from("not a dict"),
             KeyType::Integer => Value::from(1.5),
             _ => Value::from("seven"),
         }
@@ -1210,16 +1234,16 @@ mod tests {
                 "closed",
             ),
             (
-                format!(r#"{{"kind":"planar_face","loops":{square},"shrink":true}}"#),
+                format!(r#"{{"kind":"planar_face","loops":{square},"shrink":true,"trim":true}}"#),
                 "planar_face",
-                "shrink",
+                "trim",
             ),
             (
                 format!(
-                    r#"{{"kind":"split_piece","a":{face},"curves":[],"signature":{{}},"shrink":true}}"#
+                    r#"{{"kind":"split_piece","a":{face},"curves":[],"signature":{{}},"shrink":true,"trim":true}}"#
                 ),
                 "split_piece",
-                "shrink",
+                "trim",
             ),
             // Nested operands are checked too, at any depth.
             (
