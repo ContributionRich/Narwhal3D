@@ -2488,38 +2488,6 @@ def _curve_near(ctx, point):
     return best[1] if best is not None else None
 
 
-def _solve_on_curve(curve, start_point, pick, condition):
-    """Newton on curve parameter t from the point nearest `pick`, to make
-    `condition(C(t) - start, C'(t))` zero. Returns C(t) or None."""
-    from . import nearest
-    t = nearest.closest_point_on_curve(curve, tuple(pick)).t
-    dom = curve.Domain
-    h = 1e-6 * (dom.T1 - dom.T0)
-
-    def at(u):
-        p = curve.PointAt(u)
-        return (p.X, p.Y, p.Z)
-
-    def f(u):
-        a, b = at(min(u + h, dom.T1)), at(max(u - h, dom.T0))
-        d = tuple((a[i] - b[i]) for i in range(3))
-        n = math.sqrt(cplane.dot(d, d)) or 1.0
-        return condition(_sub3(at(u), start_point), tuple(c / n for c in d))
-
-    for _ in range(60):
-        v = f(t)
-        dv = (f(min(t + h, dom.T1)) - f(max(t - h, dom.T0))) / (
-            min(t + h, dom.T1) - max(t - h, dom.T0))
-        if dv == 0:
-            break
-        step = v / dv
-        t = min(max(t - step, dom.T0), dom.T1)
-        if abs(step) <= 1e-15 * max(1.0, abs(t)):
-            break
-    reach = math.dist(at(t), tuple(start_point))
-    return at(t) if abs(f(t)) <= 1e-9 * max(1.0, reach) else None
-
-
 class LineCmd(Command):
     """`Line` -- the command behavior.
 
@@ -2894,18 +2862,36 @@ class LineCmd(Command):
                 geom = bridge.make_line(p1, p2)
                 _, display_name = ctx.add_geometry(geom, "Line")
                 return f"Created {display_name}", True
+            from . import native_line_modes
+
             p1, pick = self.args
             curve = _curve_near(ctx, pick)
             if curve is None:
                 return "Line: pick a curve for the end of the line", True
-            if to_curve == "Perpendicular":
-                cond = lambda v, d: cplane.dot(v, d)            # noqa: E731
-            else:
-                n = tuple(self._active_cplane(ctx).zaxis)
-                cond = lambda v, d: cplane.dot(cplane.cross(v, d), n)   # noqa: E731
-            p2 = _solve_on_curve(curve, p1, pick, cond)
-            if p2 is None:
+            plane = self._active_cplane(ctx)
+            kind = (native_line_modes.KIND_PERPENDICULAR
+                    if to_curve == "Perpendicular"
+                    else native_line_modes.KIND_TANGENT)
+            try:
+                c_desc = native_line_modes.pack_curve(curve)
+            except Exception:  # noqa: BLE001
+                return f"Line: unable to evaluate selected curve for {to_curve}", True
+            solved = native_line_modes.solve_point_to_curve(
+                kind,
+                p1,
+                c_desc,
+                pick,
+                tuple(float(c) for c in plane.zaxis),
+                both_sides=both_sides,
+            )
+            if solved == "zero":
+                return self._reprompt_end()
+            if solved is None:
                 return f"Line: no {to_curve.lower()} point on that curve near the pick", True
+            p1, p2 = solved
+            geom = bridge.make_line(p1, p2)
+            _, display_name = ctx.add_geometry(geom, "Line")
+            return f"Created {display_name}", True
         elif mode is not None:
             from . import native_line_modes
 
