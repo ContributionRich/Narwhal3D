@@ -620,12 +620,21 @@ mod tests {
             r#"{{"kind":"split_piece","a":{square},"curves":[[{{"ctype":"line","a":[2,-1,0],"b":[2,4,0]}},null]],"shrink":true,"signature":{{"area":6,"centroid":[1,1.5,0]}}}}"#
         );
         assert!(replay_recipe(found_shrunk.as_bytes(), 0).is_ok());
-        // Isocurve split: constant v=1.0 (Direction=U) splits [0,4]x[0,3] into bottom (area 4,
-        // centroid (2, 0.5, 0)) and top (area 8, centroid (2, 2.0, 0)).
+        // Isocurve split: constant v=1.0 (Direction=U). MEASURED: the plane OCCT fits to the
+        // [0,4]x[0,3] square is centred on it (UV bounds [-2,2]x[-1.5,1.5]), so v=1.0 is
+        // y=2.5: bottom area 10, centroid (2, 1.25, 0); top area 2, centroid (2, 2.75, 0).
         let iso_bottom = format!(
-            r#"{{"kind":"split_isocurve_piece","a":{square},"u_params":[],"v_params":[1.0],"shrink":true,"signature":{{"area":4,"centroid":[2,0.5,0]}}}}"#
+            r#"{{"kind":"split_isocurve_piece","a":{square},"u_params":[],"v_params":[1.0],"shrink":true,"signature":{{"area":10,"centroid":[2,1.25,0]}}}}"#
         );
         assert!(replay_recipe(iso_bottom.as_bytes(), 0).is_ok());
+        // The y=1 piece the old expectation named does not exist: refused, never another piece.
+        let iso_wrong = format!(
+            r#"{{"kind":"split_isocurve_piece","a":{square},"u_params":[],"v_params":[1.0],"signature":{{"area":4,"centroid":[2,0.5,0]}}}}"#
+        );
+        assert_eq!(
+            replay_recipe(iso_wrong.as_bytes(), 0).unwrap_err().code,
+            ERROR_POLICY_REFUSED
+        );
         let iso_all = format!(
             r#"{{"kind":"split_isocurve_piece","a":{square},"u_params":[],"v_params":[1.0],"shrink":true,"signature":"*"}}"#
         );
