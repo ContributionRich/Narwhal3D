@@ -69,7 +69,7 @@ def main():
     target = out / 'target'
     common = ['--release', '--manifest-path', str(crate / 'Cargo.toml'), '--target-dir', str(target), '-j', '1']
     compiler = [*memory_bound.prefix('1G'), 'flock', '-w', '60', str(memory_bound.lock_path('narwhal3d-heavy-build.lock')), 'cargo']
-    test = [sys.executable, '-B', str(ROOT / 'spike/test_ui_core_popup.py')]
+    test = [sys.executable, '-B', str(ROOT / 'spike/test_ui_core_popup_failure.py')]
     receipts = []
 
     def run(name, command):
@@ -87,7 +87,7 @@ def main():
             assert run(name + '-build', compiler + ['build'] + common)[0] == 0, (name, 'compile is NOT a kill')
             env['NARWHAL_UI_CORE_LIBRARY'] = str(target / 'release/libnarwhal_ui_core.so')
             py_rc, py_log = run(name + '-python', test)
-            rust_rc, rust_log = run(name + '-rust', compiler + ['test'] + common + ['--lib'])
+            rust_rc, rust_log = run(name + '-rust', compiler + ['test'] + common + ['--lib', '--test', 'popup28_native', '--test', 'editor_popup_abi'])
             assert (py_rc and 'FAIL:' in py_log) or (rust_rc and 'assertion' in rust_log), (name, 'no assertion kill', out)
             receipts.append(dict(name=name, result='RED', python=py_rc, rust=rust_rc))
         finally:

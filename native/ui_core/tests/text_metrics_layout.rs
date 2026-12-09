@@ -727,6 +727,18 @@ fn json_f64(v: &Value) -> f64 {
     }
 }
 
+fn unique_first_order(calls: &[Value]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for v in calls {
+        let s = v.as_str().unwrap().to_string();
+        if seen.insert(s.clone()) {
+            out.push(s);
+        }
+    }
+    out
+}
+
 #[test]
 fn text_layout_golden_non_stateful_traces_from_host_ui31() {
     let raw = fs::read(HOST_UI31_PATH).expect("read host_ui31.json");
@@ -771,6 +783,15 @@ fn text_layout_golden_non_stateful_traces_from_host_ui31() {
                 assert!(got.is_err(), "trace {ti} expected error");
             }
             other => panic!("unexpected result tag: {other}"),
+        }
+        // Cache deduplicates repeated substring probes within the same epoch, so
+        // non-failing traces must invoke the exact first-seen callback sequence.
+        if fail_at.is_none() {
+            assert_eq!(
+                ctx.calls,
+                unique_first_order(trace["calls"].as_array().unwrap()),
+                "trace {ti} wrap_spans callback sequence mismatch"
+            );
         }
 
         for helper in trace["helpers"].as_array().unwrap() {
@@ -851,6 +872,13 @@ fn text_layout_golden_non_stateful_traces_from_host_ui31() {
                     }
                 }
                 other => panic!("unexpected helper {other}"),
+            }
+            if fail_at.is_none() {
+                assert_eq!(
+                    hctx.calls,
+                    unique_first_order(harr[3].as_array().unwrap()),
+                    "trace {ti} {name} callback sequence mismatch"
+                );
             }
         }
     }

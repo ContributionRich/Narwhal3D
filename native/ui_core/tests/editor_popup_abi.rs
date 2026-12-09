@@ -1030,3 +1030,63 @@ fn popup_failure_reopen_reentrancy_stale_and_guard_transfer() {
     assert_eq!(unsafe { narwhal_popup_destroy(b1.handle) }, 0);
     assert_eq!(unsafe { narwhal_popup_destroy(c2.handle) }, 0);
 }
+
+#[test]
+fn header_c11_layout_and_prototypes() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let compiler = ["cc", "gcc", "clang"].into_iter().find(|c| {
+        Command::new(c)
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    });
+    let Some(cc) = compiler else {
+        #[cfg(unix)]
+        panic!("ABI header check requires a C compiler on Unix");
+        #[cfg(not(unix))]
+        return;
+    };
+    let source = r#"#include "narwhal_ui_core.h"
+_Static_assert(sizeof(NarwhalEditorState) == 88, "editor ABI changed");
+_Static_assert(sizeof(NarwhalPopupRow) == 24, "row layout");
+_Static_assert(sizeof(NarwhalPopupRequest) == 64, "request layout");
+_Static_assert(sizeof(NarwhalPopupReply) == 48, "reply layout");
+_Static_assert(sizeof(NarwhalPopupPanel) == 192, "panel layout");
+uint32_t probe(uint64_t h, NarwhalPopupRequest *r, NarwhalPopupRow *rows,
+               NarwhalPopupMeasure m, NarwhalPopupReply *out) {
+    return narwhal_popup_apply(h, r, sizeof(*r), 0, 0, rows, 1, m, out, sizeof(*out));
+}
+"#;
+    let mut child = Command::new(cc)
+        .args([
+            "-std=c11",
+            "-Werror",
+            "-fsyntax-only",
+            "-I",
+            env!("CARGO_MANIFEST_DIR"),
+            "-x",
+            "c",
+            "-",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn C compiler");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(source.as_bytes())
+        .expect("write C probe");
+    let out = child.wait_with_output().expect("wait C compiler");
+    assert!(
+        out.status.success(),
+        "C11 header check failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
