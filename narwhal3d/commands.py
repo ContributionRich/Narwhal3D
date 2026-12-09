@@ -171,6 +171,15 @@ SELECTION_KINDS = (OBJECTS, OBJECTS_MULTI)
 #: modal and the commands cannot disagree about what is clickable.
 CLICKABLE_KINDS = (POINT, DISTANCE)
 
+#: Shared prompt bases for the three stages of the ``SubCrv`` input step.
+#: Shared by `Command.prompt` and `ui._prompt_segments_for` so command-line and
+#: command-bar rendering stay aligned.
+SUBCRV_STAGE_PROMPTS = {
+    "curve": "Select curve for SubCrv:",
+    "start": "First point on sub-curve:",
+    "end": "Second point on sub-curve:",
+}
+
 
 # ---------------------------------------------------------------------------
 # command base
@@ -217,6 +226,10 @@ class Command:
     # to operate on (or delete) a component's owner. Python only routes UI/API calls.
     accepts_curve_subobjects = False
     accepts_subobjects = False
+    # OURS: opt-in flag for commands that accept an ephemeral SubCrv (part of a
+    # curve) without modifying the source curve in the document.
+    accepts_subcrv = False
+    subcrv_refusal: str | None = None
     # does this command's work belong in an undo record? True for anything
     # that can change the document. `Undo` and `Redo` set it False -- they NAVIGATE
     # history rather than adding to it, and running them inside an open record
@@ -255,12 +268,18 @@ class Command:
         # Per-instance, like every other piece of step state here -- a class-level
         # list would leak one command's operands into the next run.
         self._pending_multi = []
+        self._subcrv_state = None
+        self._subcrv_result = None
 
     @property
     def prompt(self) -> str:
         # waiting on a value for a bare ENUM/VALUE option: ask for just that
         if self.pending_option is not None:
             return opts.value_prompt(self.pending_option)
+        if getattr(self, "_subcrv_state", None) is not None:
+            stage = self._subcrv_state["stage"]
+            base = SUBCRV_STAGE_PROMPTS[stage]
+            return opts.format_prompt(base, self.options, self.opt)
         if self.variable_points:
             base = self.variable_prompt(len(self.args) + 1)
         elif self.step_index < len(self.steps):
@@ -405,7 +424,7 @@ class Command:
         there a bare number is a distance constraint, not a step value, and the
         existing behaviour is already documented and tested.
         """
-        if self.pending_option is not None:
+        if self.pending_option is not None or getattr(self, "_subcrv_state", None) is not None:
             return False                # the sub-prompt owns this line
         steps = getattr(self, "steps", [])
         idx = getattr(self, "step_index", 0)
@@ -436,7 +455,187 @@ class Command:
         option and appearing to work -- an unimplemented option must never look
         implemented. Returns (message|None, done:bool).
         """
+        if name == "SubCrv":
+            if not getattr(self, "accepts_subcrv", False):
+                reason = getattr(self, "subcrv_refusal", None)
+                if reason:
+                    return f"{self.name}: {reason}", False
+                return f"{self.name}: the {name} option is not implemented yet", False
+            return self._begin_subcrv(ctx)
         return f"{self.name}: the {name} option is not implemented yet", False
+
+    def _subcrv_preflight(self, ctx):
+        """Return a named refusal string if ``SubCrv`` cannot run now, else None."""
+        return None
+
+    @staticmethod
+    def _subcrv_source_id(ctx, ref):
+        if isinstance(ref, curve_inputs.WholeCurvePick):
+            return ref.object_id
+        model = getattr(ctx, "model", None)
+        finder = getattr(model, "object_id_by_name", None)
+        if callable(finder):
+            try:
+                return finder(curve_inputs.owner_name(ref))
+            except Exception:  # noqa: BLE001
+                return None
+        return None
+
+    def _begin_subcrv(self, ctx):
+        """Enter the shared ``SubCrv`` sub-curve input step without mutating the document."""
+        refusal = self._subcrv_preflight(ctx)
+        if refusal:
+            return refusal, False
+        existing_ref = None
+        if self.steps and self.args:
+            kind = self.steps[0][1]
+            if kind == OBJECTS_MULTI:
+                items = self.args[0] if isinstance(self.args[0], list) else [self.args[0]]
+                if len(items) > 1:
+                    return f"{self.name}: SubCrv accepts one curve at a time", False
+                if len(items) == 1:
+                    existing_ref = items[0]
+            elif kind == OBJECTS:
+                existing_ref = self.args[0]
+        if existing_ref is not None:
+            try:
+                geom = curve_inputs.resolve(ctx, existing_ref)
+            except curve_inputs.CurveInputError as exc:
+                return f"{self.name}: {exc}", False
+            if not isinstance(geom, r3.Curve):
+                return f"{self.name}: {curve_inputs.humanlabel(existing_ref)} is not a curve", False
+            self._subcrv_state = {
+                "stage": "start",
+                "source_ref": existing_ref,
+                "source_curve": geom,
+                "start_point": None,
+                "t0": None,
+            }
+            return None, False
+        self._subcrv_state = {
+            "stage": "curve",
+            "source_ref": None,
+            "source_curve": None,
+            "start_point": None,
+            "t0": None,
+        }
+        return None, False
+
+    def _feed_subcrv(self, text: str, ctx):
+        """Process one line of input for the active shared ``SubCrv`` step."""
+        from . import native_subcrv
+
+        state = self._subcrv_state
+        stage = state["stage"]
+        if stage == "curve":
+            ref = text
+            if not ref:
+                if self.accepts_curve_subobjects:
+                    try:
+                        refs = self._curve_component_refs(ctx)
+                    except curve_inputs.CurveInputError as exc:
+                        return f"{self.name}: {exc}", False
+                    if len(refs) > 1:
+                        return f"{self.name}: select one curve for SubCrv", False
+                    if refs:
+                        ref = refs[0]
+                if not ref:
+                    getter = getattr(ctx, "selected_objects", None)
+                    try:
+                        selected = list(getter()) if callable(getter) else []
+                    except Exception:  # noqa: BLE001
+                        selected = []
+                    if not selected:
+                        return "Nothing selected", False
+                    if len(selected) > 1:
+                        return f"{self.name}: select one curve for SubCrv", False
+                    ref = selected[0].name
+            try:
+                geom = curve_inputs.resolve(ctx, ref)
+            except curve_inputs.CurveInputError as exc:
+                return f"{self.name}: {exc}", False
+            if not isinstance(geom, r3.Curve):
+                return f"{self.name}: {curve_inputs.humanlabel(ref)} is not a curve", False
+            state["source_ref"] = ref
+            state["source_curve"] = geom
+            state["stage"] = "start"
+            self._clear_curve_input_selection(ctx)
+            return None, False
+
+        if stage == "start":
+            if not text:
+                self._subcrv_state = None
+                return f"{self.name} cancelled", True
+            try:
+                pt = self._parse(POINT, text, ctx)
+            except ValueError as exc:
+                return str(exc), False
+            try:
+                t0, pt_on_curve, dist = curve_inputs.project_point_to_curve(
+                    state["source_curve"], pt, tolerance=_document_tolerance(ctx)
+                )
+            except curve_inputs.CurveInputError as exc:
+                return f"{self.name}: {exc}", False
+            if not _within_pick_range(state["source_curve"], dist, 0.05):
+                return f"{self.name}: that point is not on the curve ({_num(dist)} away)", False
+            state["t0"] = t0
+            state["start_point"] = pt_on_curve
+            state["stage"] = "end"
+            return None, False
+
+        # stage == "end"
+        if not text:
+            self._subcrv_state = None
+            return f"{self.name} cancelled", True
+        try:
+            pt = self._parse(POINT, text, ctx)
+        except ValueError as exc:
+            return str(exc), False
+        try:
+            t1, _, dist = curve_inputs.project_point_to_curve(
+                state["source_curve"], pt, tolerance=_document_tolerance(ctx)
+            )
+        except curve_inputs.CurveInputError as exc:
+            return f"{self.name}: {exc}", False
+        if not _within_pick_range(state["source_curve"], dist, 0.05):
+            return f"{self.name}: that point is not on the curve ({_num(dist)} away)", False
+        try:
+            sub = curve_inputs.trim_subcurve(
+                state["source_curve"],
+                state["t0"],
+                t1,
+                source_id=self._subcrv_source_id(ctx, state["source_ref"]),
+                source_name=curve_inputs.owner_name(state["source_ref"]),
+            )
+        except (curve_inputs.CurveInputError, native_subcrv.NativeSubCrvError) as exc:
+            return f"{self.name}: {exc}", False
+
+        self._subcrv_result = sub
+        self._subcrv_state = None
+        source_ref = state["source_ref"]
+        val = [source_ref] if (self.steps and self.steps[0][1] == OBJECTS_MULTI) else source_ref
+        if not self.args:
+            self.args.append(val)
+        else:
+            self.args[0] = val
+        self.step_index = max(self.step_index, 1)
+        return f"{self.name}: using sub-curve of {curve_inputs.humanlabel(source_ref)}", False
+
+    def _subcrv_preview_curves(self, cursor):
+        """Return display-only polyline samples for the active ``SubCrv`` second-point span."""
+        state = getattr(self, "_subcrv_state", None)
+        if state is None or state.get("stage") != "end" or cursor is None:
+            return []
+        curve = state.get("source_curve")
+        t0 = state.get("t0")
+        if curve is None or t0 is None:
+            return []
+        try:
+            t_cur, _, _ = curve_inputs.project_point_to_curve(curve, tuple(cursor))
+        except curve_inputs.CurveInputError:
+            return []
+        pts = curve_inputs.sample_subcurve_preview(curve, t0, t_cur)
+        return [pts] if len(pts) >= 2 else []
 
     def unknown_option_message(self, text: str):
         """The refusal line for text that is not one of this command's options.
@@ -537,7 +736,7 @@ class Command:
     #: MODE options that are one-shot ACTIONS, not states -- never shown as "in use"
     ACTION_MODES = frozenset({"Undo", "Redo", "SetBasePoint", "Toggle", "On", "Off",
                               "Enable", "Disable", "UseLastCenter", "UseLastAxis",
-                              "List", "SelectCurve", "Label", "MarkEnds"})
+                              "List", "SelectCurve", "Label", "MarkEnds", "SubCrv"})
 
     def _note_mode(self, name, out):
         """Remember a MODE option that took effect, for `active_modes`. A refused one
@@ -926,6 +1125,9 @@ class Command:
             m = opts.match(text, self.options, self.opt)
             if m.status != opts.NONE:
                 return self._apply_option(m, ctx)
+
+        if getattr(self, "_subcrv_state", None) is not None:
+            return self._feed_subcrv(text, ctx)
 
         if self.variable_points:
             # keep collecting points until an empty Enter finishes the command
@@ -7726,8 +7928,9 @@ class OffsetCmd(Command):
     # against `bridge.offset_curve`: it already accepts
     # `corner` (Sharp/Chamfer built; Round/Smooth refuse), `tolerance`, and
     # `plane_normal` (InCPlane).  BothSides runs the route with +d and -d.
-    # Loose, Trim, Cap and OutputLayer/SubCrv need geometry or machinery we do
+    # Loose, Trim, Cap and OutputLayer need geometry or machinery we do
     # not have and are refused by name, never silently ignored.
+    # SubCrv uses the shared SubCrv curve input step.
     options = (
         opts.Option("Distance", opts.VALUE, value_kind="number", default=1.0,
                     help="The offset distance used with a picked side."),
@@ -7796,9 +7999,12 @@ class OffsetCmd(Command):
                     f"(Sharp and Chamfer are)", False)
         return None
 
+    accepts_subcrv = True
+
     def _feed(self, text, ctx):
         raw = (text or "").strip()
-        if self.step_index == 1 and raw and self.pending_option is None:
+        if (self.step_index == 1 and raw and self.pending_option is None
+                and getattr(self, "_subcrv_state", None) is None):
             try:
                 value = parse_number(raw)
             except ValueError:
@@ -7853,9 +8059,12 @@ class OffsetCmd(Command):
 
     def preview_curves(self, ctx_or_resolve, cursor):
         """The live offset toward `cursor` (display only), as point lists."""
+        if getattr(self, "_subcrv_state", None) is not None:
+            return self._subcrv_preview_curves(cursor)
+        sub = getattr(self, "_subcrv_result", None)
         name = self.args[0] if self.args else None
         resolve = ctx_or_resolve if callable(ctx_or_resolve) else None
-        geom = resolve(name) if (resolve and name) else None
+        geom = sub.curve if sub is not None else (resolve(name) if (resolve and name) else None)
         if not isinstance(geom, r3.Curve):
             return []
         dist = float(self.opt.get("Distance", 1.0))
@@ -7871,9 +8080,8 @@ class OffsetCmd(Command):
         return [list(best[1])]
 
     def on_mode(self, name, ctx):
-        """OutputLayer and SubCrv need machinery (layer management, sub-curve
-        selection) that is not built.  Refuse by name."""
-        if name in ("OutputLayer", "SubCrv"):
+        """OutputLayer needs layer-management machinery that is not built. Refuse by name."""
+        if name == "OutputLayer":
             return (f"Offset: the {name} option is not implemented yet", False)
         return super().on_mode(name, ctx)
 
@@ -7886,9 +8094,13 @@ class OffsetCmd(Command):
 
     def execute(self, ctx: NarwhalContext):
         name, dist = self.args
-        if not name and ctx.selected_objects():
-            name = ctx.selected_objects()[0].name
-        geom = ctx.geom_by_name(name)
+        sub = getattr(self, "_subcrv_result", None)
+        if sub is not None:
+            geom = sub.curve
+        else:
+            if not name and ctx.selected_objects():
+                name = ctx.selected_objects()[0].name
+            geom = ctx.geom_by_name(name)
         if geom is None or not isinstance(geom, r3.Curve):
             return f"No curve named {name!r}", True
         # the exact route (bridge.offset_curve).  Exact for
@@ -7960,10 +8172,14 @@ class OffsetCmd(Command):
         from `_distance_base`) does not apply here.
         """
         stripped = (text or "").strip()
-        name = self.args[0] if self.args else None
-        if not name and ctx.selected_objects():
-            name = ctx.selected_objects()[0].name
-        geom = ctx.geom_by_name(name)
+        sub = getattr(self, "_subcrv_result", None)
+        if sub is not None:
+            geom = sub.curve
+        else:
+            name = self.args[0] if self.args else None
+            if not name and ctx.selected_objects():
+                name = ctx.selected_objects()[0].name
+            geom = ctx.geom_by_name(name)
         if geom is None or not isinstance(geom, r3.Curve):
             raise ValueError("there is no curve to offset to that side")
         self._side_point = parse_point(stripped, self._active_cplane(ctx), self._last_point())
@@ -8849,6 +9065,10 @@ class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
     surface's normal at a picked point); `SubCrv` is declared."""
 
     name = "Move"
+    subcrv_refusal = (
+        "SubCrv is not implemented yet "
+        "(Move transforms document objects rather than an ephemeral sub-curve)"
+    )
     description = "Move selected objects: a point to move from, then a point to move to."
     # MEASURED (research_preview_14 P44): "Point to move from. Press Enter to use bounding box
     # center", "Point to move to" (a typed number locks the distance -- the UI's pick constraint).
@@ -9173,6 +9393,10 @@ class Rotate3DCmd(_AngleCmd):
     last Rotate3D axis this session answer both axis prompts); `SubCrv` declared."""
 
     name = "Rotate3D"
+    subcrv_refusal = (
+        "SubCrv is not implemented yet "
+        "(Rotate3D transforms document objects rather than an ephemeral sub-curve)"
+    )
     description = "Rotate selected objects about an axis given by two points."
     steps = [("Select objects to rotate:", OBJECTS_MULTI),
              ("Start of rotation axis:", POINT), ("End of rotation axis:", POINT),
@@ -9386,6 +9610,10 @@ class _ScaleBase(_TransformCmd):
 
 class ScaleCmd(_NativeTransformCmd, _ScaleBase):
     name = "Scale"
+    subcrv_refusal = (
+        "SubCrv is not implemented yet "
+        "(this transform acts on document objects rather than an ephemeral sub-curve)"
+    )
     description = "Scale selected objects uniformly from a base point."
     # MEASURED (research_preview_14 P24): the base prompt ends with a full stop before the
     # options: "Base point. Press Enter for automatic. ( Copy=No  Rigid=No ):".
@@ -10692,6 +10920,10 @@ class MirrorCmd(_NativeTransformCmd, _TransformCmd):
     """
 
     name = "Mirror"
+    subcrv_refusal = (
+        "SubCrv is not implemented yet "
+        "(Mirror transforms document objects rather than an ephemeral sub-curve)"
+    )
     verb = "Mirrored"
     description = "Mirror selected objects across a plane perpendicular to the CPlane."
     steps = [("Select objects to mirror:", OBJECTS_MULTI),
@@ -12061,11 +12293,13 @@ class DivideCmd(Command):
     (`EqualChordLength` with `Split` is refused by name); `DeleteRemainder` then drops
     a Length run's final, shorter piece. `MarkEnds` adds a point at each end of each
     curve (one for a closed curve) unless a division point is already there, and
-    `GroupOutput` puts everything one run creates into one new group. `SubCrv` is not
-    implemented yet and reports honestly.
+    `GroupOutput` puts everything one run creates into one new group. `SubCrv` uses
+    the shared sub-curve picker without modifying the source curve (`Split` with
+    `SubCrv` is refused by name).
     """
 
     name = "Divide"
+    accepts_subcrv = True
     description = ("Place point objects along selected curves, by segment "
                    "count, arc length or chord length.")
     # (the command behavior) "Select curves. Type the number of
@@ -12094,6 +12328,25 @@ class DivideCmd(Command):
                     help="Selects part of a curve as input."),
     )
 
+    def _subcrv_preflight(self, ctx):
+        if self.opt.get("Split"):
+            return ("Divide: Split with SubCrv is not supported "
+                    "(SubCrv does not modify the source curve)")
+        return None
+
+    def on_option_set(self, option, value, ctx):
+        if (option.name == "Split" and value
+                and (getattr(self, "_subcrv_state", None) is not None
+                     or getattr(self, "_subcrv_result", None) is not None)):
+            self.opt["Split"] = False
+            return ("Divide: Split with SubCrv is not supported "
+                    "(SubCrv does not modify the source curve)", False)
+        return None
+
+    def preview_curves(self, resolve, cursor):
+        """Display-only live SubCrv span while picking the second point."""
+        return self._subcrv_preview_curves(cursor)
+
     def on_mode(self, name, ctx):
         if name in ("Length", "EqualChordLength"):
             self._divide_mode = name
@@ -12108,7 +12361,6 @@ class DivideCmd(Command):
                     break
             return (f"Divide: mode is now {name} -- type a value at the "
                     f"next prompt.", False)
-        # SubCrv: honest.
         return super().on_mode(name, ctx)
 
     def _split_params(self, curve, mode, value):
@@ -12156,20 +12408,28 @@ class DivideCmd(Command):
 
     def execute(self, ctx: NarwhalContext):
         mode = getattr(self, "_divide_mode", None) or "count"
-        names = [ob.name for ob in ctx.selected_objects()]
-        if not names:
-            return "Divide: select one or more curves first", True
+        sub = getattr(self, "_subcrv_result", None)
+        if sub is not None:
+            if self.opt.get("Split"):
+                return ("Divide: Split with SubCrv is not supported "
+                        "(SubCrv does not modify the source curve)"), True
+            curves = [(sub.source_name or "SubCrv", sub.curve)]
+            non_curves = []
+        else:
+            names = [ob.name for ob in ctx.selected_objects()]
+            if not names:
+                return "Divide: select one or more curves first", True
 
-        curves, non_curves = [], []
-        for name in names:
-            geom = ctx.geom_by_name(name)
-            if geom is not None and isinstance(geom, r3.Curve):
-                curves.append((name, geom))
-            else:
-                non_curves.append(name)
-        if not curves:
-            return ("Divide: only curves can be divided -- the selection "
-                    "contains no curves"), True
+            curves, non_curves = [], []
+            for name in names:
+                geom = ctx.geom_by_name(name)
+                if geom is not None and isinstance(geom, r3.Curve):
+                    curves.append((name, geom))
+                else:
+                    non_curves.append(name)
+            if not curves:
+                return ("Divide: only curves can be divided -- the selection "
+                        "contains no curves"), True
 
         if not self.args:
             return "Divide: no value given", True
