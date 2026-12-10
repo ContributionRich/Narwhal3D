@@ -225,9 +225,9 @@ def _embed_picture(item, model):
     return path
 
 
-def _bounds(model):
+def _bounds(items):
     box = None
-    for item in model.file.Objects:
+    for item in items:
         # OCCT tight bounds, never display triangles, for analytic masters.
         master = kernel.master_of(item.Geometry)
         if master is not None:
@@ -242,8 +242,11 @@ def _bounds(model):
     return box
 
 
-def _thumbnail(model, path):
-    """Render actual display geometry in a private Blender scene, not the viewport."""
+def _thumbnail(model, path, items=None):
+    """Render actual display geometry in a private Blender scene, not the viewport.
+
+    `items` (default: every object of `model`) are the file objects to frame; save-time
+    document previews pass the visible ones so Recent tiles share this framing."""
     from mathutils import Vector
     from .commands import _picture_display_material
     objects, meshes, curves, cameras, materials = [], [], [], [], []
@@ -251,15 +254,16 @@ def _thumbnail(model, path):
     # spline and render layers
     scene = bridge.new_data('scenes', 'Library thumbnail')
     has_pictures = False
-    wires_only = all(isinstance(item.Geometry, r3.Curve) for item in model.file.Objects)
+    items = list(model.file.Objects if items is None else items)
+    wires_only = all(isinstance(item.Geometry, r3.Curve) for item in items)
     display_points = []
     try:
-        box = _bounds(model)
+        box = _bounds(items)
         low = Vector((box.Min.X, box.Min.Y, box.Min.Z))
         high = Vector((box.Max.X, box.Max.Y, box.Max.Z))
         centre = (low + high) * 0.5
         extent = max((high - low).length, 1e-6)
-        for item in model.file.Objects:
+        for item in items:
             # the runtime builds the display mesh datablock (no object)
             mesh = bridge.publish_display_mesh(
                 'Library thumbnail display', bridge.geometry_display_spec(item.Geometry))
@@ -540,7 +544,7 @@ def _insert_prepared(ctx, asset, prepared, point, plane):
     _pictures(candidate)
     _admit_table_resources(candidate)
     _admit_table_resources(ctx.model)
-    box = _bounds(candidate)
+    box = _bounds(candidate.file.Objects)
     factor = r3.UnitSystem.UnitScale(candidate.file.Settings.ModelUnitSystem,
                                      ctx.model.file.Settings.ModelUnitSystem)
     if not math.isfinite(factor) or factor <= 0:
