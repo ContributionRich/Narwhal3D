@@ -483,6 +483,68 @@ with tempfile.TemporaryDirectory(prefix="narwhal-preview-") as directory:
     finally:
         file_preview._capture = original_capture
 
+
+
+def _object_extent(png):
+    """Fraction of the side covered by non-white pixels: (width, height, centre x, centre y)."""
+    import bpy
+    image = bpy.data.images.load(str(png), check_existing=False)
+    try:
+        side_x, side_y = image.size
+        pixels = list(image.pixels)
+    finally:
+        bpy.data.images.remove(image)
+    marked = [(i // 4 % side_x, i // 4 // side_x) for i in range(0, len(pixels), 4)
+              if min(pixels[i:i + 3]) < 0.9]
+    if not marked:
+        return 0.0, 0.0, 0.0, 0.0
+    xs, ys = [x for x, _ in marked], [y for _, y in marked]
+    return ((max(xs) - min(xs) + 1) / side_x, (max(ys) - min(ys) + 1) / side_y,
+            (max(xs) + min(xs) + 1) / 2 / side_x, (max(ys) + min(ys) + 1) / 2 / side_y)
+
+
+_original_render = file_preview._render
+
+# Recent-document previews are framed like Library thumbnails: a small object far from the
+# origin fills the tile; hidden objects, hidden layers and points do not widen the frame.
+with tempfile.TemporaryDirectory(prefix="narwhal-framed-preview-") as directory:
+    root = Path(directory)
+    scene = NarwhalModel()
+    scene.add_object(bridge.make_box((5000, 4000, 20), (5003, 4002, 20), 1.5), "SmallFarBox", 0)
+    scene.add_object(bridge.make_box((-9000, -9000, 0), (-8990, -8990, 0), 5), "Hidden", 0)
+    scene.add_object(r3.Point(r3.Point3d(9000, -9000, 0)), "FarPoint", 0)
+    for item in scene.file.Objects:
+        if item.Attributes.Name == "Hidden":
+            item.Attributes.Visible = False
+    original = file_preview._displayed, file_preview._capture
+    zoomed_out = []
+    try:
+        file_preview._displayed = lambda model: model is scene
+        file_preview._capture = lambda model, folder: zoomed_out.append(model) or None
+        ok = _saved(scene, root / "framed.3dm") and _has_preview(root / "framed.3dm", root / "f.png")
+        check(ok and not zoomed_out, "a displayed document's preview is the framed render, not a capture")
+        if ok:
+            subprocess.run((str(native_document.require("file-preview-v1")), "thumbnail",
+                            str(root / "framed.3dm"), str(root / "f.png"), "256"), check=True)
+            if os.environ.get("NARWHAL_PREVIEW_ARTIFACT"):     # before/after evidence copy
+                shutil.copyfile(root / "f.png", os.environ["NARWHAL_PREVIEW_ARTIFACT"])
+            width, height, cx, cy = _object_extent(root / "f.png")
+            check(max(width, height) >= 0.7 and min(width, height) >= 0.35,
+                  "a small far-off object fills the recent-document preview",
+                  f"covers {width:.0%} x {height:.0%}")
+            check(abs(cx - 0.5) < 0.1 and abs(cy - 0.5) < 0.1,
+                  "the framed object is centred", f"centre {cx:.2f},{cy:.2f}")
+
+        def declined(model, folder):
+            raise RuntimeError("simulated render failure")
+        file_preview._render = declined
+        file_preview._capture = lambda model, folder: _capture_png(folder) if model is scene else None
+        check(_saved(scene, root / "fallback.3dm") and _has_preview(root / "fallback.3dm", root / "g.png"),
+              "a declined framed render falls back to the viewport capture")
+    finally:
+        file_preview._displayed, file_preview._capture = original
+        file_preview._render = _original_render
+
 print(f"\n{checks - len(failures)}/{checks} native-document checks passed")
 if failures:
     raise SystemExit("FAIL: " + ", ".join(failures))
