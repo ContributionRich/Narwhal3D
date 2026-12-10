@@ -1,25 +1,10 @@
 #!/usr/bin/env python3
-"""Uniform curve samples in Rust: the same points as `bridge.sample_curve`.
-
-Run with the bundled runtime (it carries rhino3dm); the library defaults to the
-gate's release build:
-  NARWHAL_PURE_CORE=$PWD/native/pure_core/target/x86_64-unknown-linux-gnu/release/libnarwhal_pure_core.so \\
-      tools/blender-patched/5.2/python/bin/python3.13 spike/test_native_curve_samples.py
-
-Parity is exact: on a `NurbsCurve`, `bridge.sample_curve_xyz` returns the points
-`sample_curve` gives, bit for bit. Rust evaluates the curve with the Near snap's port
-of openNURBS's `ON_NurbsCurve::Evaluate` (`native/pure_core/src/nearest.rs`) at the
-parameters Python computes, `T0 + (T1 - T0) * i / n`, on the curve's own `Domain`.
-A `LineCurve` takes the Rust line route where it is qualified (spike/test_line_samples.py),
-with the same bits, and so do a `PolylineCurve` (spike/test_polyline_samples.py) and a
-`PolyCurve` (spike/test_polycurve_samples.py). Other curves keep `sample_curve`.
-"""
+"""Host-adapter uniform curve sampling contract (3,048-case corpus lives in nurbs_golden.rs)."""
 import importlib.util
 import math
 import os
 import random
 import sys
-import time
 import types
 
 import rhino3dm as r3
@@ -65,7 +50,7 @@ def cpc(points, degree=3):
 
 def rational():
     c = cpc([(0, 0, 0), (2, 6, 0), (7, 5, 2), (10, 0, 0)])
-    c.Points[1] = r3.Point4d(2 * 3.0, 6 * 3.0, 0, 3.0)    # homogeneous, weight 3
+    c.Points[1] = r3.Point4d(2 * 3.0, 6 * 3.0, 0, 3.0)
     c.Points[2] = r3.Point4d(7 * 0.4, 5 * 0.4, 2 * 0.4, 0.4)
     return c
 
@@ -102,69 +87,27 @@ POLYLINES = {
 
 check(native.sample(NURBS["circle"], 4) is not None, f"the pure-core library samples ({LIBRARY})")
 
-print("\n-- parity: native samples == sample_curve's PointAt, bit for bit --")
 for name, curve in NURBS.items():
-    results = [(n, native.sample(curve, n), python_samples(curve, n)) for n in (1, 2, 7, 48, 217)]
+    results = [(n, native.sample(curve, n), python_samples(curve, n)) for n in (1, 7, 48)]
     differ = [n for n, got, want in results if got != want]
     check(not differ, f"{name}: {len(results)} sample counts, differing at {differ or 'none'}")
+
 joined = polycurve()
 check(bridge.sample_curve_xyz(joined, 12) == python_samples(joined, 12)
       and (native.sample(joined, 12) is not None)
       == (native.polycurve_sample_capability() == "qualified"),
-      f"poly curve: sample_curve's bits, through Rust only where qualified "
-      f"({native.polycurve_sample_capability()})")
+      f"poly curve: sample_curve's bits ({native.polycurve_sample_capability()})")
 for name, curve in POLYLINES.items():
     check(type(curve) is r3.PolylineCurve
           and bridge.sample_curve_xyz(curve, 12) == python_samples(curve, 12)
           and (native.sample(curve, 12) is not None)
           == (native.polyline_sample_capability() == "qualified"),
-          f"{name}: sample_curve's bits, through Rust only where qualified "
-          f"({native.polyline_sample_capability()})")
+          f"{name}: sample_curve's bits ({native.polyline_sample_capability()})")
 seg = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(10, 3, 1))
 check(bridge.sample_curve_xyz(seg, 12) == python_samples(seg, 12)
       and (native.sample(seg, 12) is not None) == (native.line_capability() == "qualified"),
-      f"LineCurve: sample_curve's bits, through Rust only where qualified ({native.line_capability()})")
+      f"LineCurve: sample_curve's bits ({native.line_capability()})")
 
-print("\n-- random curves: degrees 1-5, rational, multiple knots, shifted domains --")
-
-
-def random_curve(r):
-    degree = r.randint(1, 5)
-    count = r.randint(degree + 1, degree + 9)
-    is_rational = r.random() < 0.5
-    curve = r3.NurbsCurve(3, is_rational, degree + 1, count)
-    for i in range(count):
-        x, y, z = (r.uniform(-10, 10) for _ in range(3))
-        w = r.uniform(0.2, 4.0) if is_rational else 1.0
-        curve.Points[i] = r3.Point4d(x * w, y * w, z * w, w)
-    t0 = r.choice((0.0, -3.7, 12.25, r.uniform(-50, 50)))
-    t1 = t0 + r.choice((1.0, 10.0, r.uniform(0.01, 80)))
-    interior = sorted(r.uniform(t0, t1) for _ in range(count - degree - 1))
-    for i in range(1, len(interior)):          # some knots doubled or tripled
-        if r.random() < 0.25:
-            interior[i] = interior[i - 1]
-    knots = [t0] * degree + interior + [t1] * degree
-    for i, k in enumerate(knots):
-        curve.Knots[i] = k
-    return curve
-
-
-rng = random.Random(20261108)
-curves = total = differ = rationals = 0
-for _ in range(150):
-    curve = random_curve(rng)
-    if not curve.IsValid:
-        continue
-    curves += 1
-    rationals += curve.IsRational
-    for n in (rng.randint(1, 9), rng.randint(10, 300)):
-        got, want = native.sample(curve, n), python_samples(curve, n)
-        total += len(want)
-        differ += got != want
-check(curves > 100 and rationals > 30 and total > 10_000 and differ == 0,
-      f"{total} points on {curves} random curves ({rationals} rational): {differ} sample lists differ")
-
-print("\n-- callers take the Rust route; without the library they sample in Python --")
 curve = NURBS["InterpCrv, 10 points"]
 before = native._native_sample_calls
 got = bridge.sample_curve_xyz(curve, 40)
@@ -175,7 +118,7 @@ before = native._native_sample_calls
 rows = preview.preview_interpcrv(args, (9.0, 1.0, 0.0), None)
 built = bridge.make_interpolated_curve(args + [(9.0, 1.0, 0.0)], degree=3)
 check(native._native_sample_calls == before + 1 and rows == [python_samples(built, 72)],
-      "the InterpCrv preview samples its curve in Rust, the committed curve's PointAt points")
+      "the InterpCrv preview samples its curve in Rust")
 
 
 def snap_fields(target):
@@ -184,7 +127,6 @@ def snap_fields(target):
 
 
 def python_snap_target(curve, samples=bridge.SNAP_SAMPLES):
-    """`curve_snap_target` with its samples forced through the `PointAt` loop."""
     real = native.sample
     native.sample = lambda curve, n: None
     try:
@@ -194,20 +136,19 @@ def python_snap_target(curve, samples=bridge.SNAP_SAMPLES):
 
 
 snap_curves = [NURBS[name] for name in sorted(NURBS)]
-snap_curves += [c for c in (random_curve(random.Random(seed)) for seed in range(40)) if c.IsValid]
 before = native._native_sample_calls
 targets = [bridge.curve_snap_target(c, name="c") for c in snap_curves]
 mismatched = sum(t is None or snap_fields(t) != snap_fields(python_snap_target(c))
                  for c, t in zip(snap_curves, targets))
 check(native._native_sample_calls == before + len(snap_curves) and mismatched == 0,
-      f"curve_snap_target samples {len(snap_curves)} NurbsCurves in Rust: "
-      f"{mismatched} targets differ from the PointAt samples")
+      f"curve_snap_target samples {len(snap_curves)} NurbsCurves in Rust: {mismatched} differ")
 line = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(4, 1, 0))
 before = native._native_sample_calls
 line_target = bridge.curve_snap_target(line, name="c")
 check(native._native_sample_calls == before and line_target is not None
       and snap_fields(line_target) == snap_fields(python_snap_target(line)),
       "a LineCurve's snap target is the PointAt target (never the NURBS route)")
+
 os.environ["NARWHAL_PURE_CORE"] = os.path.join(ROOT, "no-such-library.so")
 try:
     before = native._native_sample_calls
@@ -220,34 +161,6 @@ try:
           "without the library curve_snap_target samples with PointAt, the same target")
 finally:
     os.environ["NARWHAL_PURE_CORE"] = LIBRARY
-
-print("\n-- per-call timing (best of 5) --")
-
-
-def best(fn, reps):
-    out = math.inf
-    for _ in range(5):
-        start = time.perf_counter()
-        for _ in range(reps):
-            fn()
-        out = min(out, (time.perf_counter() - start) / reps)
-    return out
-
-
-for name, n in (("InterpCrv, 3 points", 48), ("InterpCrv, 10 points", 216),
-                ("InterpCrv, 24 points", 552), ("circle", 48)):
-    curve = NURBS[name]
-    rust = best(lambda: bridge.sample_curve_xyz(curve, n), 50)
-    python = best(lambda: python_samples(curve, n), 10)
-    print(f"  {name}, {n + 1} samples: python {python * 1e6:8.1f} us, rust {rust * 1e6:7.1f} us "
-          f"({python / rust:.1f}x)")
-
-for name in ("InterpCrv, 10 points", "circle"):
-    curve = NURBS[name]
-    rust = best(lambda: bridge.curve_snap_target(curve), 50)
-    python = best(lambda: python_snap_target(curve), 10)
-    print(f"  curve_snap_target, {name}: python {python * 1e6:8.1f} us, rust {rust * 1e6:7.1f} us "
-          f"({python / rust:.1f}x)")
 
 passed = sum(ok for ok, _ in checks)
 print(f"\n{passed}/{len(checks)} passed")

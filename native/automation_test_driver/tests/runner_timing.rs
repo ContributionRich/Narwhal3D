@@ -332,8 +332,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 // and PR #456 (Extend Join=Yes and Join=No output planner and integration suite).
 // Gate29 integration: union of the #456 Extend Join suite and the selection-state suite.
+// and #329 (retire 4 duplicate pure-core sampling/nurbs-record gate suites).
 const REVIEWED_DISPATCH_SHA: &str =
-    "62e91bda2a0969c5a4661a454a9e189388bdf54d8d6b84877d0baef42bed255e";
+    "96c3dba5ea92e7560a1d277dfce133d33d14847988e2f1844ea958472d1fb3b9";
 const REVIEWED_ADDITIONS: [&str; 81] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
@@ -564,7 +565,7 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 20] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 21] = [
     // #520: user_settings.py and spike/test_user_settings.py retired into application_core.
     (
         "    spike/test_preferences.py\n    spike/test_grid_render.py\n",
@@ -720,6 +721,13 @@ done
     (
         "    spike/test_rebuild_performance.py\n    spike/test_native_tween.py\n",
         "    spike/test_rebuild_performance.py\n    spike/test_native_interpolate.py\n    spike/test_interpolate_owned_boundary.py\n    spike/test_native_tween.py\n",
+    ),
+    // #329: probe identities and missing-export refusals already run in
+    // native/source_tools/tests/pure_gate.rs; platform/witness checks live in the
+    // retained host suites and C-ABI contracts in line_samples_host_cases / nurbs_record_host_cases.
+    (
+        "    spike/test_native_intersect.py\n    spike/test_native_coil_preview.py\n",
+        "    spike/test_native_intersect.py\n    spike/test_pure_core_nurbs_record_gate.py\n    spike/test_pure_core_line_samples_gate.py\n    spike/test_pure_core_polyline_samples_gate.py\n    spike/test_pure_core_polycurve_samples_gate.py\n    spike/test_native_coil_preview.py\n",
     ),
     // Issue #330: nearest, polyline-nearest, curve-hit and gate suites moved into
     // native/pure_core/tests/{nearest_host_cases,curvex_host_cases}.rs and the
