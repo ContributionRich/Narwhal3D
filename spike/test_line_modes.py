@@ -244,6 +244,26 @@ else:
     ok_ell = False
 check(ok_ell, f"Tangent 2Curves exact NURBS ellipses (<1e-11 pos, <1e-9 deg; deg={deg_err:.2e})")
 
+# A failing nurbs_data.arrays is reported as a ValueError naming the curve, never re-read by hand.
+import narwhal3d.native_line_modes as nlm_mod
+import narwhal3d.nurbs_data as nurbs_data_mod
+
+_real_arrays = nurbs_data_mod.arrays
+try:
+    def _boom(_nc):
+        raise RuntimeError("boom")
+    nurbs_data_mod.arrays = _boom
+    try:
+        nlm_mod.pack_curve(e1)
+        packed_err = None
+    except ValueError as exc:
+        packed_err = str(exc)
+finally:
+    nurbs_data_mod.arrays = _real_arrays
+check(packed_err is not None and "NurbsCurve" in packed_err and "boom" in packed_err,
+      f"pack_curve reports a failing nurbs_data.arrays as a ValueError ({packed_err!r})")
+check(nlm_mod.pack_curve(e1)[0] == nlm_mod.CURVE_NURBS_CLOSED, "pack_curve packs the ellipse once arrays works")
+
 # Hidden curves and out-of-tolerance picks refused in Extension, PointOnCurve, 2Curves, Normal
 ctx_hid = Ctx(cplane.WORLD_TOP)
 ctx_hid.model.add_object(bridge.make_line((0, 0, 0), (10, 0, 0)), "HiddenLine", 0)
