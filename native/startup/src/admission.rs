@@ -420,7 +420,9 @@ mod tests {
     }
 
     fn python_tuple(path: &str, name: &str) -> BTreeSet<String> {
-        let text = fs::read_to_string(repository().join(path)).unwrap();
+        let text = fs::read_to_string(repository().join(path))
+            .unwrap()
+            .replace("\r\n", "\n");
         let start = text.find(&format!("\n{name} = (")).unwrap();
         let end = start + text[start..].find("\n)").unwrap();
         quoted_names(&text[start..end], "narwhal_")

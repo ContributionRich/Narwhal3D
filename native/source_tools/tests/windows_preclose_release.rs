@@ -58,15 +58,17 @@ fn admit(script: &str) -> Result<(), &'static str> {
 
 #[test]
 fn windows_preclose_build_and_resume_are_fail_closed() {
-    let script =
-        fs::read_to_string(source_root().join("scripts/build_windows_preview.ps1")).unwrap();
+    let script = fs::read_to_string(source_root().join("scripts/build_windows_preview.ps1"))
+        .unwrap()
+        .replace("\r\n", "\n");
     assert_eq!(admit(&script), Ok(()));
 }
 
 #[test]
 fn windows_preclose_old_recipe_and_missing_api_are_rejected() {
-    let script =
-        fs::read_to_string(source_root().join("scripts/build_windows_preview.ps1")).unwrap();
+    let script = fs::read_to_string(source_root().join("scripts/build_windows_preview.ps1"))
+        .unwrap()
+        .replace("\r\n", "\n");
     for missing in [
         "\"apply_preclose.rs\"",
         "\nInvoke-PreclosePatch\n",

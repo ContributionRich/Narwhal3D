@@ -126,7 +126,9 @@ fn win32_producer_contract_holds(source: &str) -> bool {
 
 #[test]
 fn win32_producer_contract_survives_crlf_checkout() {
-    let crlf = include_str!("lib.rs").replace("\r\n", "\n").replace('\n', "\r\n");
+    let crlf = include_str!("lib.rs")
+        .replace("\r\n", "\n")
+        .replace('\n', "\r\n");
     assert!(crlf.contains("\r\n"));
     assert!(win32_producer_contract_holds(&crlf));
 }
