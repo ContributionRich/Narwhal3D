@@ -104,6 +104,8 @@ pub const SELECTION_EXPORTS: &[&str] = &[
     "narwhal_gumball_polyline_distances_f64",
     "narwhal_screen_rects_from_aabbs_f64",
     "narwhal_reached_screen_rect_indices_f64",
+    "narwhal_reached_aabb_indices_f64",
+    "narwhal_min_screen_rect_distances2_f64",
     "narwhal_screen_boxes_from_world_f64",
     "narwhal_discrete_snap_survivors_f64",
     "narwhal_oriented_bbox_center_f64",
