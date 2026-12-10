@@ -1152,7 +1152,7 @@ def launch(args):
                PYTHONPATH=str(ROOT / 'vendor/occt'), NARWHAL3D_OPEN_WORKERS='0',
                NARWHAL3D_SETTINGS_FILE=str(out / 'settings.json'),
                OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1', LP_NUM_THREADS='1')
-    runtime = ROOT / 'tools/blender-5.2.2-linux-x64'
+    runtime = ROOT / 'tools/blender-patched'
     phases = ('model', 'commands') if args.phase == 'all' else (args.phase,)
     statuses = []
     for phase in phases:
