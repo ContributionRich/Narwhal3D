@@ -303,8 +303,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the opt-in A7 native automation servicing owned-GUI suite,
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
 const REVIEWED_DISPATCH_SHA: &str =
-    "82db6a04a18c41ec14adfab2dc3ea7bfbccb72dc1c9eed1a59e0d5aeaa56c444";
-const REVIEWED_ADDITIONS: [&str; 56] = [
+    "4dbb5fecfd33f5c98b13db871bbacd9a5550352ea596ed4a781c952fb2d077d3";
+const REVIEWED_ADDITIONS: [&str; 57] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -421,6 +421,9 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
         "$PYTHON" -B spike/test_ui_completion_layout.py
 "#,
     r#"    spike/test_native_scene_publish.py
+"#,
+    r#"    run "Rust UI-core keymap policy" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
+        "$PYTHON" -B spike/test_ui_keymap_policy.py
 "#,
     r#"    spike/test_gumball_align_object.py
 "#,

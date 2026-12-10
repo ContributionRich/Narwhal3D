@@ -119,6 +119,8 @@ UI_CORE_EXPORTS = (
     "narwhal_ui_draw_list_lines", "narwhal_ui_draw_list_rect", "narwhal_ui_draw_list_text",
     "narwhal_ui_draw_list_tris", "narwhal_ui_draw_list_validate",
     "narwhal_ui_glyph_abi", "narwhal_ui_glyph_batch", "narwhal_ui_glyph_bounds",
+    "narwhal_ui_keymap_policy_abi", "narwhal_ui_keymap_policy_eval_v1",
+    "narwhal_ui_keymap_policy_tables_v1",
     "narwhal_ui_modal_abi", "narwhal_ui_modal_guard", "narwhal_ui_modal_plan",
     "narwhal_ui_route_abi", "narwhal_ui_route_console",
     "narwhal_ui_text_caret_xy", "narwhal_ui_text_index_at", "narwhal_ui_text_layout_abi",
@@ -140,6 +142,7 @@ UI_CORE_REQUIRED_SOURCE = (
     'src/content.rs',
     'src/routing.rs', 'src/routing_ffi.rs', 'src/routing_tests.rs', 'src/modal_ffi.rs',
     'src/glyphs.rs', 'src/glyphs_ffi.rs',
+    'src/keymap_policy.rs', 'src/keymap_policy_ffi.rs', 'src/keymap_policy_tests.rs',
     'src/cmdbar.rs', 'src/cmdbar_ffi.rs', 'src/cmdbar_tests.rs',
     'src/completion.rs', 'src/completion_ffi.rs', 'src/completion_tests.rs',
     'src/text_metrics.rs', 'src/text_metrics_ffi.rs',
@@ -167,6 +170,8 @@ UI_CORE_REQUIRED_SOURCE = (
     "tests/support/golden27_sha256.rs",
     "tests/data/editor27_golden.bin",
     "tests/data/editor27_golden.provenance.json",
+    "tests/data/keymap_policy_trace.json",
+    "tests/data/keymap_policy_trace.provenance.json",
 )
 UI_CORE_PROBE = r'''
 import ctypes as c, json, struct, sys
@@ -310,6 +315,10 @@ lib.narwhal_ui_glyph_abi.argtypes = []
 lib.narwhal_ui_glyph_abi.restype = c.c_uint32
 if lib.narwhal_ui_glyph_abi() != 1:
     raise RuntimeError("ui-core glyph ABI mismatch")
+lib.narwhal_ui_keymap_policy_abi.argtypes = []
+lib.narwhal_ui_keymap_policy_abi.restype = c.c_uint32
+if lib.narwhal_ui_keymap_policy_abi() != 1:
+    raise RuntimeError("ui-core keymap policy ABI mismatch")
 lib.narwhal_ui_cmdbar_abi.argtypes = []
 lib.narwhal_ui_cmdbar_abi.restype = c.c_uint32
 if lib.narwhal_ui_cmdbar_abi() != 1:

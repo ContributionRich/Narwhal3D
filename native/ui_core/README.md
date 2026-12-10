@@ -11,7 +11,7 @@ policies, and the AppState integration. Historical fallback/handover receipts in
 those documents do not override the current mandatory-native application policy.
 Editor ABI 1 / State88 and the unqualified editor-layout paths below are unchanged.
 
-The source/package contract requires all 45 editor/popup/transcript/content/route/modal/glyph/cmdbar/text-layout/completion exports.
+The source/package contract requires all 48 editor/popup/transcript/content/route/modal/glyph/keymap-policy/cmdbar/text-layout/completion exports.
 Source integration, ABI checks and focused receipts are not final installed-runtime,
 cross-platform GUI or release acceptance. Those require matching source inventories
 and their own qualification. Editing this README changes the source inventory and

@@ -1,0 +1,1456 @@
+{
+  "shortcuts": [
+    [
+      "3D View",
+      "VIEW_3D",
+      "ESC",
+      [
+        false,
+        false,
+        false
+      ],
+      "narwhal.cancel",
+      null
+    ],
+    [
+      "3D View",
+      "VIEW_3D",
+      "RET",
+      [
+        false,
+        false,
+        false
+      ],
+      "narwhal.repeat_last",
+      null
+    ],
+    [
+      "3D View",
+      "VIEW_3D",
+      "SPACE",
+      [
+        false,
+        false,
+        false
+      ],
+      "narwhal.repeat_last",
+      null
+    ],
+    [
+      "3D View",
+      "VIEW_3D",
+      "DEL",
+      [
+        false,
+        false,
+        false
+      ],
+      "narwhal.run_command",
+      "Delete"
+    ],
+    [
+      "Window",
+      "EMPTY",
+      "S",
+      [
+        true,
+        false,
+        false
+      ],
+      "narwhal.run_command",
+      "Save"
+    ],
+    [
+      "Window",
+      "EMPTY",
+      "O",
+      [
+        true,
+        false,
+        false
+      ],
+      "narwhal.run_command",
+      "Open"
+    ],
+    [
+      "Window",
+      "EMPTY",
+      "N",
+      [
+        true,
+        false,
+        false
+      ],
+      "narwhal.run_command",
+      "New"
+    ],
+    [
+      "Window",
+      "EMPTY",
+      "Q",
+      [
+        true,
+        false,
+        false
+      ],
+      "narwhal.run_command",
+      "Exit"
+    ],
+    [
+      "Window",
+      "EMPTY",
+      "W",
+      [
+        true,
+        false,
+        true
+      ],
+      "narwhal.run_command",
+      "SetDisplayMode Wireframe"
+    ],
+    [
+      "Window",
+      "EMPTY",
+      "S",
+      [
+        true,
+        false,
+        true
+      ],
+      "narwhal.run_command",
+      "SetDisplayMode Shaded"
+    ],
+    [
+      "Window",
+      "EMPTY",
+      "R",
+      [
+        true,
+        false,
+        true
+      ],
+      "narwhal.run_command",
+      "SetDisplayMode Rendered"
+    ],
+    [
+      "Window",
+      "EMPTY",
+      "G",
+      [
+        true,
+        false,
+        true
+      ],
+      "narwhal.run_command",
+      "SetDisplayMode Ghosted"
+    ],
+    [
+      "Window",
+      "EMPTY",
+      "X",
+      [
+        true,
+        false,
+        true
+      ],
+      "narwhal.run_command",
+      "SetDisplayMode XRay"
+    ],
+    [
+      "Window",
+      "EMPTY",
+      "P",
+      [
+        true,
+        false,
+        false
+      ],
+      "narwhal.run_command",
+      "Print"
+    ],
+    [
+      "Window",
+      "EMPTY",
+      "Z",
+      [
+        true,
+        false,
+        false
+      ],
+      "narwhal.run_command",
+      "Undo"
+    ],
+    [
+      "Window",
+      "EMPTY",
+      "Y",
+      [
+        true,
+        false,
+        false
+      ],
+      "narwhal.run_command",
+      "Redo"
+    ],
+    [
+      "Window",
+      "EMPTY",
+      "Z",
+      [
+        true,
+        true,
+        false
+      ],
+      "narwhal.run_command",
+      "Redo"
+    ],
+    [
+      "Window",
+      "EMPTY",
+      "F1",
+      [
+        false,
+        false,
+        false
+      ],
+      "narwhal.run_command",
+      "Help"
+    ],
+    [
+      "Window",
+      "EMPTY",
+      "C",
+      [
+        true,
+        false,
+        false
+      ],
+      "narwhal.run_command",
+      "CopyToClipboard"
+    ],
+    [
+      "Window",
+      "EMPTY",
+      "V",
+      [
+        true,
+        false,
+        false
+      ],
+      "narwhal.run_command",
+      "Paste"
+    ],
+    [
+      "Window",
+      "EMPTY",
+      "X",
+      [
+        true,
+        false,
+        false
+      ],
+      "narwhal.run_command",
+      "Cut"
+    ],
+    [
+      "Window",
+      "EMPTY",
+      "J",
+      [
+        true,
+        false,
+        false
+      ],
+      "narwhal.run_command",
+      "Join"
+    ],
+    [
+      "Window",
+      "EMPTY",
+      "F10",
+      [
+        false,
+        false,
+        false
+      ],
+      "narwhal.run_command",
+      "PointsOn"
+    ],
+    [
+      "Window",
+      "EMPTY",
+      "F11",
+      [
+        false,
+        false,
+        false
+      ],
+      "narwhal.run_command",
+      "PointsOff"
+    ],
+    [
+      "Window",
+      "EMPTY",
+      "F8",
+      [
+        false,
+        false,
+        false
+      ],
+      "narwhal.run_command",
+      "Ortho"
+    ]
+  ],
+  "typeable": [
+    "a",
+    "b",
+    "c",
+    "d",
+    "e",
+    "f",
+    "g",
+    "h",
+    "i",
+    "j",
+    "k",
+    "l",
+    "m",
+    "n",
+    "o",
+    "p",
+    "q",
+    "r",
+    "s",
+    "t",
+    "u",
+    "v",
+    "w",
+    "x",
+    "y",
+    "z"
+  ],
+  "typeable_upper": [
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    "G",
+    "H",
+    "I",
+    "J",
+    "K",
+    "L",
+    "M",
+    "N",
+    "O",
+    "P",
+    "Q",
+    "R",
+    "S",
+    "T",
+    "U",
+    "V",
+    "W",
+    "X",
+    "Y",
+    "Z"
+  ],
+  "nav_modifiers": [
+    [
+      false,
+      false,
+      false
+    ],
+    [
+      false,
+      true,
+      false
+    ],
+    [
+      true,
+      false,
+      false
+    ],
+    [
+      false,
+      false,
+      true
+    ],
+    [
+      true,
+      true,
+      false
+    ],
+    [
+      false,
+      true,
+      true
+    ],
+    [
+      true,
+      false,
+      true
+    ],
+    [
+      true,
+      true,
+      true
+    ]
+  ],
+  "ctrl_wheel_zoom_keys": [
+    [
+      "WHEELINMOUSE",
+      1
+    ],
+    [
+      "WHEELOUTMOUSE",
+      -1
+    ]
+  ],
+  "suppress_target_keymaps": [
+    "Object Mode",
+    "3D View",
+    "Object Non-modal"
+  ],
+  "claimed_key_combos": [
+    [
+      "C",
+      true,
+      false,
+      false
+    ],
+    [
+      "DEL",
+      false,
+      false,
+      false
+    ],
+    [
+      "ESC",
+      false,
+      false,
+      false
+    ],
+    [
+      "F1",
+      false,
+      false,
+      false
+    ],
+    [
+      "F10",
+      false,
+      false,
+      false
+    ],
+    [
+      "F11",
+      false,
+      false,
+      false
+    ],
+    [
+      "F8",
+      false,
+      false,
+      false
+    ],
+    [
+      "G",
+      true,
+      false,
+      true
+    ],
+    [
+      "J",
+      true,
+      false,
+      false
+    ],
+    [
+      "N",
+      true,
+      false,
+      false
+    ],
+    [
+      "O",
+      true,
+      false,
+      false
+    ],
+    [
+      "P",
+      true,
+      false,
+      false
+    ],
+    [
+      "Q",
+      true,
+      false,
+      false
+    ],
+    [
+      "R",
+      true,
+      false,
+      true
+    ],
+    [
+      "RET",
+      false,
+      false,
+      false
+    ],
+    [
+      "S",
+      true,
+      false,
+      false
+    ],
+    [
+      "S",
+      true,
+      false,
+      true
+    ],
+    [
+      "SPACE",
+      false,
+      false,
+      false
+    ],
+    [
+      "V",
+      true,
+      false,
+      false
+    ],
+    [
+      "W",
+      true,
+      false,
+      true
+    ],
+    [
+      "X",
+      true,
+      false,
+      false
+    ],
+    [
+      "X",
+      true,
+      false,
+      true
+    ],
+    [
+      "Y",
+      true,
+      false,
+      false
+    ],
+    [
+      "Z",
+      true,
+      false,
+      false
+    ],
+    [
+      "Z",
+      true,
+      true,
+      false
+    ]
+  ],
+  "cases": [
+    {
+      "index": 0,
+      "keymap_name": "Object Mode",
+      "idname": "transform.translate",
+      "map_type": "KEYBOARD",
+      "key_type": "G",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 1
+    },
+    {
+      "index": 1,
+      "keymap_name": "Object Mode",
+      "idname": "transform.rotate",
+      "map_type": "KEYBOARD",
+      "key_type": "R",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 1
+    },
+    {
+      "index": 2,
+      "keymap_name": "Object Mode",
+      "idname": "transform.resize",
+      "map_type": "KEYBOARD",
+      "key_type": "S",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 1
+    },
+    {
+      "index": 3,
+      "keymap_name": "Object Mode",
+      "idname": "object.delete",
+      "map_type": "KEYBOARD",
+      "key_type": "X",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 1
+    },
+    {
+      "index": 4,
+      "keymap_name": "Object Mode",
+      "idname": "object.delete",
+      "map_type": "KEYBOARD",
+      "key_type": "X",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": true,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 1
+    },
+    {
+      "index": 5,
+      "keymap_name": "Object Mode",
+      "idname": "object.duplicate_move",
+      "map_type": "KEYBOARD",
+      "key_type": "D",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": true,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 1
+    },
+    {
+      "index": 6,
+      "keymap_name": "Object Mode",
+      "idname": "wm.call_menu",
+      "map_type": "KEYBOARD",
+      "key_type": "A",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": true,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 1
+    },
+    {
+      "index": 7,
+      "keymap_name": "Object Mode",
+      "idname": "object.select_all",
+      "map_type": "KEYBOARD",
+      "key_type": "A",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 1
+    },
+    {
+      "index": 8,
+      "keymap_name": "Object Mode",
+      "idname": "object.hide_view_set",
+      "map_type": "KEYBOARD",
+      "key_type": "H",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 1
+    },
+    {
+      "index": 9,
+      "keymap_name": "3D View",
+      "idname": "view3d.view_all",
+      "map_type": "KEYBOARD",
+      "key_type": "C",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": true,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 1
+    },
+    {
+      "index": 10,
+      "keymap_name": "3D View",
+      "idname": "view3d.zoom_border",
+      "map_type": "KEYBOARD",
+      "key_type": "B",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": true,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 1
+    },
+    {
+      "index": 11,
+      "keymap_name": "3D View",
+      "idname": "narwhal.begin_typing",
+      "map_type": "KEYBOARD",
+      "key_type": "G",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 12,
+      "keymap_name": "3D View",
+      "idname": "narwhal.begin_typing",
+      "map_type": "KEYBOARD",
+      "key_type": "G",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": true,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 13,
+      "keymap_name": "3D View",
+      "idname": "view3d.view_axis",
+      "map_type": "KEYBOARD",
+      "key_type": "NUMPAD_1",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 14,
+      "keymap_name": "3D View",
+      "idname": "view3d.view_persportho",
+      "map_type": "KEYBOARD",
+      "key_type": "NUMPAD_5",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 15,
+      "keymap_name": "Object Mode",
+      "idname": "wm.search_menu",
+      "map_type": "KEYBOARD",
+      "key_type": "F3",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 16,
+      "keymap_name": "Object Mode",
+      "idname": "wm.save_mainfile",
+      "map_type": "KEYBOARD",
+      "key_type": "S",
+      "value": "PRESS",
+      "ctrl": true,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 17,
+      "keymap_name": "Object Mode",
+      "idname": "wm.open_mainfile",
+      "map_type": "KEYBOARD",
+      "key_type": "O",
+      "value": "PRESS",
+      "ctrl": true,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 18,
+      "keymap_name": "Object Mode",
+      "idname": "wm.call_menu",
+      "map_type": "KEYBOARD",
+      "key_type": "Q",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": false,
+      "alt": true,
+      "oskey": false,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 19,
+      "keymap_name": "Object Mode",
+      "idname": "wm.call_menu",
+      "map_type": "KEYBOARD",
+      "key_type": "A",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": false,
+      "alt": false,
+      "oskey": true,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 20,
+      "keymap_name": "Object Mode",
+      "idname": "object.delete",
+      "map_type": "KEYBOARD",
+      "key_type": "DEL",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 3
+    },
+    {
+      "index": 21,
+      "keymap_name": "Object Mode",
+      "idname": "object.delete",
+      "map_type": "KEYBOARD",
+      "key_type": "DEL",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": true,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 3
+    },
+    {
+      "index": 22,
+      "keymap_name": "Object Mode",
+      "idname": "object.delete",
+      "map_type": "KEYBOARD",
+      "key_type": "BACK_SPACE",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 3
+    },
+    {
+      "index": 23,
+      "keymap_name": "3D View",
+      "idname": "narwhal.run_command",
+      "map_type": "KEYBOARD",
+      "key_type": "DEL",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 24,
+      "keymap_name": "Object Mode",
+      "idname": "wm.call_menu",
+      "map_type": "KEYBOARD",
+      "key_type": "DEL",
+      "value": "PRESS",
+      "ctrl": true,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 25,
+      "keymap_name": "3D View",
+      "idname": "view3d.copybuffer",
+      "map_type": "KEYBOARD",
+      "key_type": "C",
+      "value": "PRESS",
+      "ctrl": true,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 4
+    },
+    {
+      "index": 26,
+      "keymap_name": "3D View",
+      "idname": "view3d.pastebuffer",
+      "map_type": "KEYBOARD",
+      "key_type": "V",
+      "value": "PRESS",
+      "ctrl": true,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 4
+    },
+    {
+      "index": 27,
+      "keymap_name": "Object Mode",
+      "idname": "object.duplicate_move_linked",
+      "map_type": "KEYBOARD",
+      "key_type": "D",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": false,
+      "alt": true,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 4
+    },
+    {
+      "index": 28,
+      "keymap_name": "Object Mode",
+      "idname": "object.duplicate_move",
+      "map_type": "KEYBOARD",
+      "key_type": "D",
+      "value": "PRESS",
+      "ctrl": true,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 4
+    },
+    {
+      "index": 29,
+      "keymap_name": "Object Mode",
+      "idname": "object.join",
+      "map_type": "KEYBOARD",
+      "key_type": "J",
+      "value": "PRESS",
+      "ctrl": true,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 4
+    },
+    {
+      "index": 30,
+      "keymap_name": "Object Mode",
+      "idname": "object.location_clear",
+      "map_type": "KEYBOARD",
+      "key_type": "G",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": false,
+      "alt": true,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 4
+    },
+    {
+      "index": 31,
+      "keymap_name": "Object Mode",
+      "idname": "object.rotation_clear",
+      "map_type": "KEYBOARD",
+      "key_type": "R",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": false,
+      "alt": true,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 4
+    },
+    {
+      "index": 32,
+      "keymap_name": "Object Mode",
+      "idname": "object.scale_clear",
+      "map_type": "KEYBOARD",
+      "key_type": "S",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": false,
+      "alt": true,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 4
+    },
+    {
+      "index": 33,
+      "keymap_name": "Object Mode",
+      "idname": "transform.mirror",
+      "map_type": "KEYBOARD",
+      "key_type": "M",
+      "value": "PRESS",
+      "ctrl": true,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 4
+    },
+    {
+      "index": 34,
+      "keymap_name": "Object Mode",
+      "idname": "object.transform_apply",
+      "map_type": "KEYBOARD",
+      "key_type": "A",
+      "value": "PRESS",
+      "ctrl": true,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 4
+    },
+    {
+      "index": 35,
+      "keymap_name": "Object Mode",
+      "idname": "mesh.primitive_cube_add",
+      "map_type": "KEYBOARD",
+      "key_type": "K",
+      "value": "PRESS",
+      "ctrl": true,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 4
+    },
+    {
+      "index": 36,
+      "keymap_name": "Object Mode",
+      "idname": "curve.subdivide",
+      "map_type": "KEYBOARD",
+      "key_type": "U",
+      "value": "PRESS",
+      "ctrl": true,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 4
+    },
+    {
+      "index": 37,
+      "keymap_name": "Object Mode",
+      "idname": "object.select_all",
+      "map_type": "KEYBOARD",
+      "key_type": "A",
+      "value": "PRESS",
+      "ctrl": true,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 38,
+      "keymap_name": "Object Mode",
+      "idname": "object.mode_set",
+      "map_type": "KEYBOARD",
+      "key_type": "TAB",
+      "value": "PRESS",
+      "ctrl": true,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 39,
+      "keymap_name": "Object Mode",
+      "idname": "object.hide_view_clear",
+      "map_type": "KEYBOARD",
+      "key_type": "H",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": false,
+      "alt": true,
+      "oskey": false,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 40,
+      "keymap_name": "Object Non-modal",
+      "idname": "object.editmode_toggle",
+      "map_type": "KEYBOARD",
+      "key_type": "TAB",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 41,
+      "keymap_name": "Object Mode",
+      "idname": "object.custom_op",
+      "map_type": "KEYBOARD",
+      "key_type": "S",
+      "value": "PRESS",
+      "ctrl": true,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 42,
+      "keymap_name": "Object Mode",
+      "idname": "transform.custom_op",
+      "map_type": "KEYBOARD",
+      "key_type": "Z",
+      "value": "PRESS",
+      "ctrl": true,
+      "shift": true,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 43,
+      "keymap_name": "Object Mode",
+      "idname": "object.custom_op",
+      "map_type": "KEYBOARD",
+      "key_type": "W",
+      "value": "PRESS",
+      "ctrl": true,
+      "shift": false,
+      "alt": true,
+      "oskey": false,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 44,
+      "keymap_name": "Object Mode",
+      "idname": "object.custom_op",
+      "map_type": "KEYBOARD",
+      "key_type": "F8",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 45,
+      "keymap_name": "Mesh",
+      "idname": "mesh.delete",
+      "map_type": "KEYBOARD",
+      "key_type": "X",
+      "value": "PRESS",
+      "ctrl": true,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 46,
+      "keymap_name": "Armature",
+      "idname": "object.join",
+      "map_type": "KEYBOARD",
+      "key_type": "J",
+      "value": "PRESS",
+      "ctrl": true,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 47,
+      "keymap_name": "Node Editor",
+      "idname": "view3d.copybuffer",
+      "map_type": "KEYBOARD",
+      "key_type": "C",
+      "value": "PRESS",
+      "ctrl": true,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 48,
+      "keymap_name": "Object Mode",
+      "idname": "wm.call_menu",
+      "map_type": "MOUSE",
+      "key_type": "RIGHTMOUSE",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 2
+    },
+    {
+      "index": 49,
+      "keymap_name": "3D View",
+      "idname": "view3d.cursor3d",
+      "map_type": "MOUSE",
+      "key_type": "RIGHTMOUSE",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": true,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 2
+    },
+    {
+      "index": 50,
+      "keymap_name": "3D View",
+      "idname": "transform.translate",
+      "map_type": "MOUSE",
+      "key_type": "RIGHTMOUSE",
+      "value": "CLICK_DRAG",
+      "ctrl": false,
+      "shift": true,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 2
+    },
+    {
+      "index": 51,
+      "keymap_name": "3D View",
+      "idname": "view3d.select_lasso",
+      "map_type": "MOUSE",
+      "key_type": "RIGHTMOUSE",
+      "value": "CLICK_DRAG",
+      "ctrl": true,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 2
+    },
+    {
+      "index": 52,
+      "keymap_name": "3D View",
+      "idname": "view3d.select_lasso",
+      "map_type": "MOUSE",
+      "key_type": "RIGHTMOUSE",
+      "value": "CLICK_DRAG",
+      "ctrl": true,
+      "shift": true,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": true,
+      "reason": 2
+    },
+    {
+      "index": 53,
+      "keymap_name": "3D View",
+      "idname": "narwhal.navigate",
+      "map_type": "MOUSE",
+      "key_type": "RIGHTMOUSE",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 54,
+      "keymap_name": "3D View",
+      "idname": "view3d.select",
+      "map_type": "MOUSE",
+      "key_type": "LEFTMOUSE",
+      "value": "CLICK",
+      "ctrl": false,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 55,
+      "keymap_name": "3D View",
+      "idname": "wm.call_menu",
+      "map_type": "MOUSE",
+      "key_type": "RIGHTMOUSE",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 56,
+      "keymap_name": "Object Mode",
+      "idname": "view3d.cursor3d",
+      "map_type": "MOUSE",
+      "key_type": "RIGHTMOUSE",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": true,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 57,
+      "keymap_name": "3D View",
+      "idname": "view3d.cursor3d",
+      "map_type": "KEYBOARD",
+      "key_type": "RIGHTMOUSE",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": true,
+      "alt": false,
+      "oskey": false,
+      "any": false,
+      "suppress": false,
+      "reason": 0
+    },
+    {
+      "index": 58,
+      "keymap_name": "Object Mode",
+      "idname": "transform.translate",
+      "map_type": "KEYBOARD",
+      "key_type": "G",
+      "value": "PRESS",
+      "ctrl": false,
+      "shift": false,
+      "alt": false,
+      "oskey": false,
+      "any": true,
+      "suppress": true,
+      "reason": 1
+    }
+  ]
+}

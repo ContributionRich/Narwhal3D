@@ -352,6 +352,29 @@ uint32_t narwhal_ui_completion_read(uint64_t handle, uint64_t revision,
 uint32_t narwhal_ui_completion_hit(uint64_t handle, uint64_t revision,
     double x, double y, NarwhalCompletionHitResult *output, size_t output_bytes);
 
+/* Keymap & shortcut-competition policy ABI 1 (#366).
+ * ItemDesc=48 bytes (string fields are (offset, len) byte spans into `strings`),
+ * SuppressMatch=8 bytes. Status: 0 OK, 1 invalid/overlap/UTF-8/flags, 3 short buffer. */
+typedef struct NarwhalKeymapItemDesc {
+    uint32_t keymap_off, keymap_len;
+    uint32_t idname_off, idname_len;
+    uint32_t map_type_off, map_type_len;
+    uint32_t key_type_off, key_type_len;
+    uint32_t value_off, value_len;
+    uint32_t mods, reserved;
+} NarwhalKeymapItemDesc;
+typedef struct NarwhalKeymapSuppressMatch {
+    uint32_t index, reason;
+} NarwhalKeymapSuppressMatch;
+uint32_t narwhal_ui_keymap_policy_abi(void);
+uint32_t narwhal_ui_keymap_policy_eval_v1(
+    const NarwhalKeymapItemDesc *items, size_t item_count,
+    const uint8_t *strings, size_t strings_len,
+    NarwhalKeymapSuppressMatch *out_matches, size_t out_capacity,
+    size_t *out_count);
+uint32_t narwhal_ui_keymap_policy_tables_v1(
+    uint8_t *out_json, size_t out_capacity, size_t *out_len);
+
 #ifdef __cplusplus
 }
 #endif
