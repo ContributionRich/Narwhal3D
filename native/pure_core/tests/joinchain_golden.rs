@@ -19,7 +19,7 @@
 //! Keys are SEGMENT INDICES: the native ABI reports members as
 //! `(segment_index, reverse)` and never sees the caller's labels. The
 //! arbitrary-LABEL mapping (index -> host key) is a pure-Python host concern,
-//! verified separately by `spike/test_joinchain_owned.py`; it is NOT part of
+//! verified separately by `spike/test_native_joinchain.py`; it is NOT part of
 //! this fixture.
 //!
 //! Guardrails (each exists because a prior defect slipped through):

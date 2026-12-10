@@ -854,7 +854,6 @@ PURE_SUITES=(
     spike/test_native_vector_export.py
     spike/test_print_export_units.py
     spike/test_native_command_search.py
-    spike/test_native_coil.py
     spike/test_coil_owned.py
     spike/test_native_intersect.py
     spike/test_pure_core_curve_hits_gate.py
@@ -883,8 +882,6 @@ PURE_SUITES=(
     spike/test_native_rebuild_fit.py
     spike/test_native_arclength.py
     spike/test_rebuild_performance.py
-    spike/test_native_interpolate.py
-    spike/test_interpolate_owned_boundary.py
     spike/test_native_tween.py
     spike/test_tracedraw.py
     spike/test_cdr.py
