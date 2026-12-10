@@ -132,6 +132,12 @@ def embed_preview(document: str | os.PathLike, capture: str | os.PathLike) -> No
          timeout=60, feature="file-preview-v1")
 
 
+def embed_tile_preview(document: str | os.PathLike, render: str | os.PathLike) -> None:
+    """Store a transparent render over the Library tile grid as the preview (Rust)."""
+    _run(("embed-tile-preview", os.fspath(document), os.fspath(render)),
+         timeout=60, feature="file-preview-tile-v1")
+
+
 def compare_display_proxies(left: Path, right: Path) -> bool:
     """Qualified Rust comparison of schema-1 display surfaces, not manufacturing geometry."""
     answer = _run(("compare-display-proxies", os.fspath(left), os.fspath(right)),

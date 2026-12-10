@@ -146,6 +146,53 @@ pub struct TileStyle {
     pub border: egui::Color32,
 }
 
+/// OURS: corner radius of a Recent tile, shared by its frame and its clipped preview.
+pub const TILE_CORNER_RADIUS: u8 = 8;
+
+/// The centred part of an image of `image` pixels that covers a `tile` exactly
+/// (like CSS `object-fit: cover`), as a UV rectangle. Never letterboxes.
+pub fn cover_uv(image: [usize; 2], tile: egui::Vec2) -> egui::Rect {
+    let image_aspect = image[0].max(1) as f32 / image[1].max(1) as f32;
+    let tile_aspect = tile.x.max(1.0) / tile.y.max(1.0);
+    let (width, height) = if image_aspect > tile_aspect {
+        (tile_aspect / image_aspect, 1.0)
+    } else {
+        (1.0, image_aspect / tile_aspect)
+    };
+    egui::Rect::from_center_size(egui::pos2(0.5, 0.5), egui::vec2(width, height))
+}
+
+/// Show a Recent tile. A stored preview fills the whole rounded square, edge to edge,
+/// clipped to its corners; a file without one shows the labelled placeholder button.
+pub fn show_tile(
+    ui: &mut egui::Ui,
+    preview: Preview<'_>,
+    path: &Path,
+    size: egui::Vec2,
+    style: &TileStyle,
+) -> egui::Response {
+    let Preview::Ready(texture) = preview else {
+        return ui.add(tile_button(preview, path, size, style));
+    };
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        ui.painter()
+            .rect_filled(rect, TILE_CORNER_RADIUS, style.fill);
+        egui::Image::from_texture(egui::load::SizedTexture::from_handle(texture))
+            .uv(cover_uv(texture.size(), rect.size()))
+            .corner_radius(TILE_CORNER_RADIUS)
+            .paint_at(ui, rect);
+        let stroke = if response.hovered() {
+            ui.visuals().widgets.hovered.bg_stroke
+        } else {
+            egui::Stroke::new(1.0, style.border)
+        };
+        ui.painter()
+            .rect_stroke(rect, TILE_CORNER_RADIUS, stroke, egui::StrokeKind::Inside);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// The clickable tile: the stored preview when there is one, else the labelled placeholder.
 pub fn tile_button<'a>(
     preview: Preview<'a>,
@@ -169,7 +216,7 @@ pub fn tile_button<'a>(
     button
         .fill(style.fill)
         .stroke(egui::Stroke::new(1.0, style.border))
-        .corner_radius(8)
+        .corner_radius(TILE_CORNER_RADIUS)
         .min_size(size)
 }
 
@@ -313,5 +360,220 @@ mod tests {
             "{text}"
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A preview like the ones Save stores: Library grid background, 256x144.
+    fn tile_preview_archive(path: &Path) {
+        let (width, height) = (256u32, 144u32);
+        let mut pixels = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                let inside = (90..166).contains(&x) && (30..114).contains(&y);
+                pixels.extend_from_slice(if inside {
+                    &[120, 120, 120, 255]
+                } else {
+                    &[0, 0, 0, 0]
+                });
+            }
+        }
+        previewed_archive(path);
+        let image = narwhal_document_core::png::Rgba::new(width, height, pixels).unwrap();
+        preview::embed_preview(path, &preview::over_tile_background(&image)).unwrap();
+    }
+
+    fn cross(a: egui::Vec2, b: egui::Vec2) -> f32 {
+        a.x * b.y - a.y * b.x
+    }
+
+    /// CPU raster of the tile's tessellated output (solid colours + the preview texture,
+    /// sampled nearest), so the real widget can be measured and saved as a PNG headless.
+    fn raster_tile(
+        ctx: &egui::Context,
+        image: &egui::ColorImage,
+        path: &Path,
+        previews: &mut RecentPreviews,
+        size: egui::Vec2,
+    ) -> (Vec<[u8; 4]>, usize, usize) {
+        let style = TileStyle {
+            fill: egui::Color32::from_rgb(40, 40, 40),
+            text: egui::Color32::WHITE,
+            border: egui::Color32::from_rgb(90, 90, 90),
+        };
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                size + egui::vec2(20.0, 20.0),
+            )),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let preview = previews.get(ui.ctx(), path);
+            show_tile(ui, preview, path, size, &style);
+        });
+        output.textures_delta.clear(); // no GPU: textures are sampled from `image` below
+        let (w, h) = ((size.x + 20.0) as usize, (size.y + 20.0) as usize);
+        let mut canvas = vec![[255u8, 0, 255, 255]; w * h]; // magenta: anything unpainted
+        for clipped in ctx.tessellate(output.shapes, 1.0) {
+            let egui::epaint::Primitive::Mesh(mesh) = clipped.primitive else {
+                continue;
+            };
+            let textured = mesh.texture_id != egui::TextureId::default();
+            for tri in mesh.indices.chunks(3) {
+                let v = [
+                    &mesh.vertices[tri[0] as usize],
+                    &mesh.vertices[tri[1] as usize],
+                    &mesh.vertices[tri[2] as usize],
+                ];
+                let area = cross(v[1].pos - v[0].pos, v[2].pos - v[0].pos);
+                if area.abs() < 1e-6 {
+                    continue;
+                }
+                let (x0, x1) = (
+                    v.iter()
+                        .map(|p| p.pos.x)
+                        .fold(f32::MAX, f32::min)
+                        .floor()
+                        .max(0.0) as usize,
+                    v.iter()
+                        .map(|p| p.pos.x)
+                        .fold(f32::MIN, f32::max)
+                        .ceil()
+                        .min(w as f32) as usize,
+                );
+                let (y0, y1) = (
+                    v.iter()
+                        .map(|p| p.pos.y)
+                        .fold(f32::MAX, f32::min)
+                        .floor()
+                        .max(0.0) as usize,
+                    v.iter()
+                        .map(|p| p.pos.y)
+                        .fold(f32::MIN, f32::max)
+                        .ceil()
+                        .min(h as f32) as usize,
+                );
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let p = egui::pos2(x as f32 + 0.5, y as f32 + 0.5);
+                        let b0 = cross(v[2].pos - v[1].pos, p - v[1].pos) / area;
+                        let b1 = cross(v[0].pos - v[2].pos, p - v[2].pos) / area;
+                        let b2 = 1.0 - b0 - b1;
+                        if b0 < 0.0 || b1 < 0.0 || b2 < 0.0 {
+                            continue;
+                        }
+                        let colour =
+                            |i: usize| -> [f32; 4] { v[i].color.to_array().map(f32::from) };
+                        let mut c = [0f32; 4];
+                        for (k, value) in c.iter_mut().enumerate() {
+                            *value = colour(0)[k] * b0 + colour(1)[k] * b1 + colour(2)[k] * b2;
+                        }
+                        if textured {
+                            let uv = v[0].uv.to_vec2() * b0
+                                + v[1].uv.to_vec2() * b1
+                                + v[2].uv.to_vec2() * b2;
+                            let tx =
+                                ((uv.x * image.size[0] as f32) as usize).min(image.size[0] - 1);
+                            let ty =
+                                ((uv.y * image.size[1] as f32) as usize).min(image.size[1] - 1);
+                            let t = image.pixels[ty * image.size[0] + tx].to_array();
+                            for k in 0..4 {
+                                c[k] = c[k] * f32::from(t[k]) / 255.0;
+                            }
+                        }
+                        // premultiplied "over"
+                        let dst = &mut canvas[y * w + x];
+                        let a = c[3] / 255.0;
+                        for k in 0..3 {
+                            dst[k] =
+                                (c[k] + f32::from(dst[k]) * (1.0 - a)).round().min(255.0) as u8;
+                        }
+                    }
+                }
+            }
+        }
+        (canvas, w, h)
+    }
+
+    #[test]
+    fn a_stored_preview_fills_the_rounded_tile_with_the_library_grid() {
+        let root = scratch("fill");
+        let ctx = egui::Context::default();
+        let mut previews = RecentPreviews::default();
+        let model = root.join("model.3dm");
+        tile_preview_archive(&model);
+        assert!(matches!(
+            settle(&mut previews, &ctx, &model),
+            Preview::Ready(_)
+        ));
+        let image = load_image(&model).unwrap();
+        let size = egui::vec2(136.0, 78.0);
+        let (canvas, w, _h) = raster_tile(&ctx, &image, &model, &mut previews, size);
+        if let Ok(out) = std::env::var("NARWHAL_WELCOME_TILE_PNG") {
+            let mut bytes = Vec::new();
+            for p in &canvas {
+                bytes.extend_from_slice(p);
+            }
+            let rgba = narwhal_document_core::png::Rgba::new(
+                w as u32,
+                canvas.len() as u32 / w as u32,
+                bytes,
+            )
+            .unwrap();
+            std::fs::write(out, narwhal_document_core::png::encode(&rgba)).unwrap();
+        }
+        // The tile occupies (0,0)..(136,78) (no panel margin headless). Inside, away from the
+        // rounded corners, every pixel must be preview, never tile fill or unpainted.
+        let fill = [40u8, 40, 40];
+        let tile = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let inner = tile.shrink(TILE_CORNER_RADIUS as f32);
+        let mut covered = 0usize;
+        let mut total = 0usize;
+        let mut grid = 0usize;
+        let background = preview::TILE_FILL;
+        for y in inner.min.y as usize..inner.max.y as usize {
+            for x in tile.min.x as usize + 2..tile.max.x as usize - 2 {
+                let p = canvas[y * w + x];
+                total += 1;
+                let rgb = [p[0], p[1], p[2]];
+                if rgb != fill && rgb != [255, 0, 255] {
+                    covered += 1;
+                }
+                if rgb != background
+                    && rgb
+                        .iter()
+                        .zip(background)
+                        .all(|(a, b)| a < &b && b - a < 12)
+                {
+                    grid += 1;
+                }
+            }
+        }
+        let coverage = covered as f32 / total as f32;
+        assert!(
+            coverage > 0.99,
+            "preview covers {:.0}% of the tile",
+            coverage * 100.0
+        );
+        assert!(
+            grid > 40,
+            "the Library grid shows in the tile ({grid} grid pixels)"
+        );
+        // the image is clipped to the rounded corner: the very corner pixel is not preview
+        let corner = canvas[(tile.min.y as usize) * w + tile.min.x as usize];
+        assert_ne!(
+            [corner[0], corner[1], corner[2]],
+            background,
+            "corners are rounded off"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cover_uv_crops_instead_of_letterboxing() {
+        let uv = cover_uv([256, 144], egui::vec2(136.0, 78.0));
+        assert!((uv.width() / uv.height() * 256.0 / 144.0 - 136.0 / 78.0).abs() < 1e-3);
+        assert!(uv.width() <= 1.0 && uv.height() <= 1.0 && (uv.center().x - 0.5).abs() < 1e-6);
+        let square = cover_uv([256, 256], egui::vec2(136.0, 78.0));
+        assert!((square.width() - 1.0).abs() < 1e-6 && square.height() < 0.6);
     }
 }

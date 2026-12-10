@@ -51,6 +51,11 @@ def _capture(model, folder):
     return path if os.path.isfile(path) else None
 
 
+# OURS: the welcome window's Recent tile is about 136x78 points; render at that aspect
+# so the tile's cover crop trims almost nothing.
+TILE_SIZE = (256, 144)
+
+
 def _visible(model, item):
     try:
         if not item.Attributes.Visible:
@@ -69,7 +74,7 @@ def _render(model, folder):
     if not items:
         return None
     path = os.path.join(folder, "render.png")
-    library_geometry._thumbnail(model, path, items)
+    library_geometry._thumbnail(model, path, items, TILE_SIZE)
     return path if os.path.isfile(path) else None
 
 
@@ -91,7 +96,11 @@ def attach(document, model) -> bool:
             if capture is None:
                 return False
             from . import native_document
-            native_document.embed_preview(document, capture)
+            if os.path.basename(capture) == "render.png":
+                # transparent render: Rust lays it on the Library tile grid
+                native_document.embed_tile_preview(document, capture)
+            else:
+                native_document.embed_preview(document, capture)
             return True
     except Exception as exc:  # noqa: BLE001 -- a preview must never cost the user a save
         print(f"[narwhal3d] preview image omitted from {os.path.basename(os.fspath(document))}: "

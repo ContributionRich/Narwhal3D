@@ -394,3 +394,64 @@ fn each_checksum_layer_is_enforced_on_its_own() {
 fn unreadable_paths_are_errors() {
     assert!(read_preview(Path::new("/nonexistent/narwhal/preview.3dm")).is_err());
 }
+
+#[test]
+fn tile_previews_keep_the_library_grid_under_a_transparent_render() {
+    use narwhal_document_core::preview::{TILE_FILL, TILE_GRID_STEP};
+    let scratch = Scratch::new("tile-cli");
+    let document = scratch.file("document.3dm", &archive_without_preview(80));
+    // A transparent 256x144 render with one opaque grey square in the middle.
+    let (width, height) = (256u32, 144u32);
+    let mut pixels = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            let inside = (100..156).contains(&x) && (50..94).contains(&y);
+            pixels.extend_from_slice(if inside {
+                &[128, 128, 128, 255]
+            } else {
+                &[0, 0, 0, 0]
+            });
+        }
+    }
+    let render = scratch.file(
+        "render.png",
+        &png::encode(&Rgba::new(width, height, pixels).unwrap()),
+    );
+    let (code, text) = cli(&[
+        "embed-tile-preview",
+        document.to_str().unwrap(),
+        render.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "{text}");
+    let stored = read_preview(&document).unwrap().unwrap();
+    assert_eq!((stored.width, stored.height), (width, height));
+    let at = |x: u32, y: u32| {
+        let i = ((y * width + x) * 4) as usize;
+        [stored.pixels[i], stored.pixels[i + 1], stored.pixels[i + 2]]
+    };
+    assert_eq!(
+        at(5, 5),
+        TILE_FILL,
+        "background is the Library tile fill, not white"
+    );
+    let line = at(TILE_GRID_STEP, 5);
+    assert_ne!(line, TILE_FILL, "grid lines are visible");
+    assert!(
+        line.iter().zip(TILE_FILL).all(|(l, f)| *l < f),
+        "grid lines are darker: {line:?}"
+    );
+    assert_eq!(
+        at(5, TILE_GRID_STEP),
+        line,
+        "horizontal and vertical lines match"
+    );
+    assert_eq!(
+        at(128, 72),
+        [128, 128, 128],
+        "opaque render pixels are unchanged"
+    );
+    let (_, capabilities) = cli(&["--capabilities"]);
+    assert!(capabilities
+        .lines()
+        .any(|line| line == "file-preview-tile-v1"));
+}

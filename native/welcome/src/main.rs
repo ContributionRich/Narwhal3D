@@ -1998,16 +1998,16 @@ impl WelcomeApp {
                             text: palette.chrome_text,
                             border: palette.border_strong,
                         };
-                        let preview = recent_previews::tile_button(
-                            self.previews.get(ui.ctx(), path),
+                        let preview = self.previews.get(ui.ctx(), path);
+                        if recent_previews::show_tile(
+                            ui,
+                            preview,
                             path,
                             Vec2::new(tile_width, 78.0),
                             &style,
-                        );
-                        if ui
-                            .add(preview)
-                            .on_hover_text(path.display().to_string())
-                            .clicked()
+                        )
+                        .on_hover_text(path.display().to_string())
+                        .clicked()
                         {
                             self.submit_and_hide(
                                 "open",
