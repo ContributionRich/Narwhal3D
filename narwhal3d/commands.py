@@ -20714,6 +20714,8 @@ def _selection_facts(fobj, selector=0):
     mark = _geometry_fingerprint(geom) if selector == 18 else None
     # repr is exact for the fingerprint's floats; +0.0 folds -0.0, which compares equal
     mark = None if mark is None else repr(_zero_signs(mark))
+    if selector == 20:      # SelID: the text slot carries the object's ID
+        mark = str(attrs.Id)
     return attrs.Name, kind, flags, faces, groups, user, int(attrs.LayerIndex), mark
 
 
@@ -20874,6 +20876,16 @@ class SelDupCmd(_NativeSelectCmd):
 class SelNameCmd(_NativeSelectCmd):
     name, description, selector = "SelName", "Select objects by name.", 10
     steps = [("Object name:", TEXT)]
+
+
+class SelIDCmd(_NativeSelectCmd):
+    """`SelID` -- select one object by its object ID (the decision is native, #358).
+
+    OURS: the prompt is `Object ID:`; one ID per run, compared case-insensitively with or
+    without braces; hidden or locked matches are not selected."""
+
+    name, description, selector = "SelID", "Select an object by its object ID.", 20
+    steps = [("Object ID:", TEXT)]
 
 
 class SetObjectNameCmd(Command):
@@ -23242,7 +23254,7 @@ def _build_registry():
                 UndoCmd, RedoCmd, ClearUndoCmd, PointsOnCmd, PointsOffCmd,
                 SelAllCmd, SelNoneCmd, InvertCmd,
                 SelCrvCmd, SelSrfCmd, SelPolysrfCmd, SelPtCmd,
-                SelClosedCrvCmd, SelOpenCrvCmd, SelDupCmd, SelNameCmd, SetObjectNameCmd,
+                SelClosedCrvCmd, SelOpenCrvCmd, SelDupCmd, SelNameCmd, SelIDCmd, SetObjectNameCmd,
                 SelGroupCmd, SelKeyCmd, SelValueCmd, SelKeyValueCmd, SelLayerCmd,
                 SelLastCmd, SelPrevCmd,
                 HideCmd, ShowCmd, LockCmd, UnlockCmd,

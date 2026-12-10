@@ -73,7 +73,7 @@ pub const BASE: &[&str] = &[
     "Project", "ProjectToCPlane", "Extend", "Divide", "ExtractWireframe", "Select", "Zoom",
     "Undo", "Redo", "ClearUndo", "PointsOn", "PointsOff", "SelAll", "SelNone", "Invert",
     "SelCrv", "SelSrf", "SelPolysrf", "SelPt", "SelClosedCrv", "SelOpenCrv", "SelDup",
-    "SelName", "SetObjectName", "SelGroup", "SelKey", "SelValue", "SelKeyValue", "SelLayer",
+    "SelName", "SelID", "SetObjectName", "SelGroup", "SelKey", "SelValue", "SelKeyValue", "SelLayer",
     "SelLast", "SelPrev", "Hide", "Show", "Lock", "Unlock", "ShowSelected", "UnlockSelected",
     "HideSwap", "LockSwap", "Isolate", "Unisolate", "AddToGroup", "RemoveFromGroup",
     "SetGroupName", "Group", "Ungroup", "UngroupAll", "DupEdge", "DupBorder", "Purge",

@@ -76,6 +76,7 @@ selclosedcrv	SelClosedCrv	SelClosedCrvCmd
 selopencrv	SelOpenCrv	SelOpenCrvCmd
 seldup	SelDup	SelDupCmd
 selname	SelName	SelNameCmd
+selid	SelID	SelIDCmd
 setobjectname	SetObjectName	SetObjectNameCmd
 selgroup	SelGroup	SelGroupCmd
 selkey	SelKey	SelKeyCmd

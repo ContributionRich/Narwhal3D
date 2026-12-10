@@ -321,7 +321,9 @@ selected them, which was a parity bug.
 Property family, same exports (no new ones): SelName (`fnmatch` `*`/`?`/`[...]`,
 case-insensitive), SelGroup (exact, case-sensitive group name; missing/ambiguous
 refused), SelKey/SelValue/SelKeyValue (`?`/`*`/`~`, key and value on the SAME row) add
-Normal-mode objects after the current selection. Fact rows carry group indices and user
+Normal-mode objects after the current selection; SelID (#358) adds the one object whose
+ID (carried in the row's text slot) matches the typed ID, case-insensitively with or
+without braces, refusing unknown, malformed, hidden and locked IDs by name. Fact rows carry group indices and user
 text; the request carries the group table and the typed answers. `property_select.py`
 is retired. Correction: its user-text dedupe keyed on `id()` of transient rhino3dm
 wrappers, which CPython reuses, so it could silently drop matching objects (MEASURED:

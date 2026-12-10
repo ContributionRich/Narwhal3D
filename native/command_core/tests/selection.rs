@@ -576,3 +576,92 @@ fn select_answers_all_none_names_and_enter() {
         "Enter ends the prompt"
     );
 }
+
+// ---- SelID (#358): expectations written by hand from the issue's acceptance list.
+const ID_A: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+const ID_B: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+const ID_C: &str = "b3c8e5a1-1111-4222-8333-444455556666";
+
+fn with_id(name: &str, flags: u32, id: &str) -> ObjectFacts {
+    ObjectFacts {
+        fingerprint: Some(id.to_string()),
+        ..obj(name, OBJECT_CURVE, flags, 0)
+    }
+}
+
+fn id_fixture() -> Vec<ObjectFacts> {
+    vec![
+        with_id("First", 0, ID_A),
+        with_id("Second", 0, ID_B),
+        with_id("Third", 0, ID_C),
+        with_id(
+            "Hidden",
+            OBJECT_HIDDEN,
+            "11111111-2222-3333-4444-555555555555",
+        ),
+        with_id(
+            "Locked",
+            OBJECT_LOCKED,
+            "99999999-8888-7777-6666-555555555555",
+        ),
+    ]
+}
+
+fn sel_id(typed: &str, before: &[&str]) -> Result<Vec<String>, String> {
+    let f = id_fixture();
+    picked(
+        &f,
+        before,
+        select_property(SELECT_ID, &f, before, &[], &[typed]).unwrap(),
+    )
+}
+
+#[test]
+fn selid_selects_exactly_the_object_with_that_id_in_any_case_with_or_without_braces() {
+    let upper_braced = format!("{{{}}}", ID_B.to_uppercase());
+    assert_eq!(sel_id(&upper_braced, &[]), Ok(vec!["Second".into()]));
+    assert_eq!(sel_id(&ID_B.to_uppercase(), &[]), Ok(vec!["Second".into()]));
+    assert_eq!(
+        sel_id(&format!("  {{{ID_B}}} "), &[]),
+        Ok(vec!["Second".into()])
+    );
+    // Combines with the current selection exactly as SelName: it stays first, no repeat.
+    assert_eq!(
+        sel_id(ID_B, &["Third"]),
+        Ok(vec!["Third".into(), "Second".into()])
+    );
+    assert_eq!(sel_id(ID_B, &["SECOND"]), Ok(vec!["SECOND".into()]));
+}
+
+#[test]
+fn selid_refuses_unknown_malformed_empty_hidden_and_locked_by_name() {
+    assert_eq!(
+        sel_id("0f8fad5b-d9cb-469f-a165-70867728ffff", &["Third"]),
+        Err("SelID: no object with ID '0f8fad5b-d9cb-469f-a165-70867728ffff'".into())
+    );
+    for bad in [
+        "nope",
+        "0f8fad5b",
+        "{0f8fad5b-d9cb-469f-a165-70867728950e",
+        "0f8fad5bd9cb469fa16570867728950e",
+        "0f8fad5b-d9cb-469f-a165-70867728950g",
+    ] {
+        let line = sel_id(bad, &[]).unwrap_err();
+        assert!(
+            line.starts_with("SelID: ") && line.contains("is not an object ID"),
+            "{bad}: {line}"
+        );
+    }
+    assert_eq!(sel_id("  ", &[]), Err("SelID: no object ID given".into()));
+    for hidden in [
+        "11111111-2222-3333-4444-555555555555",
+        "99999999-8888-7777-6666-555555555555",
+    ] {
+        assert_eq!(
+            sel_id(hidden, &[]),
+            Err(format!(
+                "SelID: the object with ID '{hidden}' is hidden or locked and cannot be selected"
+            ))
+        );
+    }
+}
