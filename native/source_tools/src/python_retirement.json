@@ -1881,6 +1881,36 @@
         ]
       },
       "issue": 516
+    },
+    {
+      "id": "orphaned-document-units-model",
+      "python_file": "narwhal3d/document_units.py",
+      "symbols": [
+        "_DISPLAY_MODES",
+        "_DECIMAL_RANGE",
+        "_FRACTION_DENOMINATORS",
+        "_number",
+        "_canonical_unit",
+        "DocumentUnits",
+        "DocumentUnits.conversion_plan",
+        "UnitsSettings"
+      ],
+      "bytes": 8798,
+      "native_adapter": null,
+      "native_replacement": "none: no production importer, no test; unit conversion and formatting already live in native/pure_core unit_ops.rs and unitformat.rs (issue #517)",
+      "status": "retired",
+      "reachable": "none: nothing imported narwhal3d.document_units; the `document_units` strings in automation_core actions.rs and spike tests are an unrelated JSON field value",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "native/pure_core/src/unit_ops.rs"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "document_units.py restored with `from . import document_units` in commands.py: ledger check RED"
+        ]
+      },
+      "issue": 517
     }
   ]
 }
