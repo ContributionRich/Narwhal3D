@@ -28,6 +28,8 @@ mod routing_ffi;
 mod routing_tests;
 mod text_metrics;
 mod text_metrics_ffi;
+mod theme;
+mod theme_ffi;
 mod transcript;
 mod transcript_ffi;
 #[cfg(test)]

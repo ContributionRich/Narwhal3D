@@ -305,6 +305,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and reviewed PR #413 (SVG/vector-export suites to Rust),
 // and reviewed PR #414 (STL/OBJ/DXF suites to Rust),
 // and reviewed PR #417 (alias/macro/command-search suites to Rust),
+// and reviewed PR #418 (PR418),
 // and the native input-event actual-host suite (#216),
 // and the native startup entry (#218: native/startup replaces spike/test_open_arg.py),
 // and the out-of-process save shadow and S4 native writer suites,
@@ -314,8 +315,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
 // and PR #298 (ExtrudeCrv / ExtrudeSrf options).
 const REVIEWED_DISPATCH_SHA: &str =
-    "a8736d9e0eeb3c8a7621bef04d170aed43984bbc55fb12915c19d90f3b5ff0f4";
-const REVIEWED_ADDITIONS: [&str; 65] = [
+    "5d0769c12f383aaa8e9ef12297d7c8f162c4aec76e2446f3dab701d65aa7a110";
+const REVIEWED_ADDITIONS: [&str; 66] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -432,6 +433,9 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
         "$PYTHON" -B spike/test_ui_completion_layout.py
 "#,
     r#"    spike/test_native_scene_publish.py
+"#,
+    r#"    run "Rust UI-core theme ABI" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
+        "$PYTHON" -B spike/test_ui_theme_abi.py
 "#,
     r#"    spike/test_gumball_align_object.py
 "#,
