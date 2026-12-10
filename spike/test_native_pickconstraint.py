@@ -1,20 +1,14 @@
 #!/usr/bin/env python3
-"""Focused v1 ABI, public behavior, differential and complete-adapter benchmarks.
+"""Host-adapter contract for pickconstraint v1 (CPlane, cache, routing, library loading).
 
-Set NARWHAL_PURE_CORE to a source-built library. --benchmark compares the retained
-compatibility path with binding disabled outside timed loops. Optionally pass
---oracle-dir DIR containing pickconstraint_oracle.py and ortho_oracle.py to compare
-unchanged archived implementations instead. No private files are required.
+The 1,200-case differential corpus and direct C ABI safety checks now run in
+`native/pure_core/tests/pickconstraint_host_cases.rs`.
 """
 import ctypes
-import importlib.util
 import math
 import os
 from pathlib import Path
-import random
-import statistics
 import sys
-import timeit
 import types
 import unittest
 from unittest.mock import patch
@@ -23,15 +17,6 @@ ROOT = Path(__file__).resolve().parents[1]
 pkg = types.ModuleType("narwhal3d")
 pkg.__path__ = [str(ROOT / "narwhal3d")]
 sys.modules["narwhal3d"] = pkg
-
-
-def load(name, path):
-    spec = importlib.util.spec_from_file_location("narwhal3d." + name, path)
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
 
 from narwhal3d import native_pickconstraint as native, pickconstraint as pc, ortho, cplane
 
@@ -83,115 +68,6 @@ class NativePickTests(unittest.TestCase):
         self.assertEqual(pc.parse("0"), None)
         self.assertEqual(pc.parse("<90"), ("angle", 90))
         self.assertEqual(pc.parse("-2"), ("distance", -2))
-
-    def test_differential(self):
-        rng = random.Random(74219)
-        planes = [cplane.WORLD_TOP, cplane.WORLD_FRONT,
-                  cplane.CPlane((5, -7, 9), (1, 2, 3), (-2, 1, 0))]
-        for i in range(1200):
-            plane = planes[i % 3]
-            base = tuple(rng.uniform(-100, 100) for _ in range(3))
-            cursor = tuple(rng.uniform(-150, 150) for _ in range(3))
-            p = pc.PickConstraint()
-            q = pc.PickConstraint()
-            actions = []
-            if i % 4:
-                actions.append(("set_angle", rng.uniform(-720, 720)))
-            if i % 5:
-                actions.append(("set_distance", rng.choice([-1, 1]) * rng.uniform(.01, 30)))
-            if i % 2:
-                actions.reverse()
-            for method, value in actions:
-                actual = getattr(p, method)("key", base, plane, value)
-                with patch.object(native, "binding", return_value=None):
-                    expected = getattr(q, method)("key", base, plane, value)
-                self.close(actual, expected)
-            for _ in range(i % 4):
-                actual = p.tab("key", base, plane, cursor)
-                with patch.object(native, "binding", return_value=None):
-                    expected = q.tab("key", base, plane, cursor)
-                self.assertEqual(actual, expected)
-                self.close(p.lock_dir, q.lock_dir)
-                if p.lock_radius is not None:
-                    self.assertAlmostEqual(p.lock_radius, q.lock_radius, places=10)
-            expected = self.python_apply(q, cursor)
-            self.close(p.apply(cursor), expected)
-            if p.base is not None:
-                self.close(native.constraint(p, 0, cursor), expected)
-            step = rng.choice([15, 30, 45, 90, 125, .01])
-            actual = ortho.constrain(base, cursor, plane, step)
-            with patch.object(native, "binding", return_value=None):
-                expected = ortho.constrain(base, cursor, plane, step)
-            self.close(actual, expected)
-
-    @staticmethod
-    def python_apply(p, cursor):
-        with patch.object(native, "binding", return_value=None):
-            return p.apply(cursor)
-
-    def test_ffi_no_partial_output(self):
-        fn = native.binding()
-        a = (ctypes.c_double * 32)()
-        out = (ctypes.c_double * 4)(*([12345] * 4))
-        cases = [(99, a, 32, out, 4), (0, None, 32, out, 4),
-                 (0, a, 31, out, 4), (0, a, 32, out, 3),
-                 (0, a, 32, None, 4)]
-        for args in cases:
-            self.assertLess(fn(*args), 0)
-            self.assertEqual(list(out), [12345] * 4)
-        for value in [math.nan, math.inf, -math.inf]:
-            a[3] = value
-            self.assertLess(fn(0, a, 32, out, 4), 0)
-            self.assertEqual(list(out), [12345] * 4)
-        a[3] = 0
-        self.assertEqual(fn(2, a, 32, out, 4), 1)
-        self.assertEqual(list(out), [12345] * 4)
-        a[24] = 5
-        self.assertLess(fn(0, a, 32, out, 4), 0)
-        self.assertEqual(list(out), [12345] * 4)
-        a[24] = 1
-        a[23] = 1e308
-        a[28] = 1
-        a[18] = 1e308
-        self.assertLess(fn(1, a, 32, out, 4), 0)
-        self.assertEqual(list(out), [12345] * 4)
-
-    def test_ffi_alias_alignment_and_event_packet(self):
-        fn = native.binding()
-        a = (ctypes.c_double * 32)(*range(32))
-        out = (ctypes.c_double * 4)(*([12345] * 4))
-        before = bytes(a)
-        self.assertEqual(fn(0, a, 32, a, 4), -1)
-        self.assertEqual(bytes(a), before)
-        overlap = ctypes.cast(ctypes.byref(a, 24), native._D)
-        self.assertEqual(fn(0, a, 32, overlap, 4), -1)
-        self.assertEqual(bytes(a), before)
-        raw = ctypes.create_string_buffer(264)
-        bad = ctypes.cast(ctypes.addressof(raw) + 1, native._D)
-        self.assertEqual(fn(0, bad, 32, out, 4), -1)
-        self.assertEqual(fn(0, a, 32, bad, 4), -1)
-        overflow = ctypes.cast(ctypes.c_void_p((1 << (8 * ctypes.sizeof(ctypes.c_void_p))) - 8), native._D)
-        self.assertEqual(fn(0, overflow, 32, out, 4), -1)
-        self.assertEqual(list(out), [12345] * 4)
-        event = native.Event()
-        event.output[:] = [12345] * 4
-        self.assertEqual(fn.event(None), -1)
-        # Bad header size is refused without reading the full input payload.
-        self.assertEqual(fn.event(ctypes.byref(event)), -1)
-        event.byte_size = ctypes.sizeof(event)
-        event.operation = 99
-        self.assertEqual(fn.event(ctypes.byref(event)), -1)
-        event.operation = 2
-        self.assertEqual(fn.event(ctypes.byref(event)), 1)
-        for value in (math.nan, math.inf, -math.inf):
-            event.input[3] = value
-            self.assertEqual(fn.event(ctypes.byref(event)), -2)
-            self.assertEqual(list(event.output), [12345] * 4)
-        event.input[3] = 1
-        self.assertEqual(fn.event(ctypes.byref(event)), 0)
-        self.assertEqual(list(event.output), [1, 0, 0, 0])
-        misaligned = ctypes.cast(ctypes.addressof(raw) + 1, ctypes.POINTER(native.Event))
-        self.assertEqual(fn.event(misaligned), -1)
 
     def test_cache_updates_and_protocol_plane(self):
         plane = cplane.CPlane()
@@ -337,63 +213,5 @@ class NativePickTests(unittest.TestCase):
             self.assertIsNotNone(native.reload_binding())
 
 
-def benchmark(oracle_dir=None):
-    if oracle_dir is None:
-        ref, ref_ortho = pc, ortho
-        print("Reference: public Python compatibility, binding disabled outside timed loops")
-    else:
-        oracle_dir = Path(oracle_dir)
-        ref = load("pickconstraint_oracle", oracle_dir / "pickconstraint_oracle.py")
-        ref_ortho = load("ortho_oracle", oracle_dir / "ortho_oracle.py")
-        print(f"Reference: unchanged oracle at {oracle_dir}")
-    assert native.binding() is not None
-    plane = cplane.CPlane((5, -7, 9), (1, 2, 3), (-2, 1, 0))
-    for case in ["distance", "increment", "angle", "circle", "direction", "fixed",
-                 "direction_fixed", "angle_increment", "direction_increment", "circle_distance", "ortho"]:
-        p, q = pc.PickConstraint(), ref.PickConstraint()
-        for obj in (p, q):
-            if case in ("distance", "increment", "fixed", "direction_fixed", "angle_increment", "direction_increment", "circle_distance"):
-                obj.set_distance("k", (2, 3, 5), plane, -3 if "increment" in case else 3)
-            if case in ("angle", "fixed", "angle_increment"):
-                obj.set_angle("k", (2, 3, 5), plane, 31)
-            if case in ("direction", "direction_fixed", "direction_increment", "circle", "circle_distance"):
-                obj.tab("k", (2, 3, 5), plane, (8, 3, 4))
-                if "circle" in case:
-                    obj.tab("k", (2, 3, 5), plane, (8, 3, 4))
-        # A moving cursor, public adapter calls, tuple results and warm buffers.
-        cursors = [(i * .01, 8 + i * .03, 4 - i * .02) for i in range(1000)]
-        if case == "ortho":
-            a = lambda: [ortho.constrain((2, 3, 5), c, plane) for c in cursors]
-            b = lambda: [ref_ortho.constrain((2, 3, 5), c, plane) for c in cursors]
-        else:
-            a = lambda: [p.apply(c) for c in cursors]
-            b = lambda: [q.apply(c) for c in cursors]
-        a()
-        # Alternate order to reduce temperature/frequency/order bias. Disable
-        # native for the whole reference timing, never via a per-event Mock.
-        native_times, python_times = [], []
-        for sample in range(7):
-            for is_native in ((True, False) if sample % 2 else (False, True)):
-                if is_native:
-                    native_times.append(timeit.timeit(a, number=30))
-                elif oracle_dir is None:
-                    with patch.object(native, "binding", lambda: None):
-                        python_times.append(timeit.timeit(b, number=30))
-                else:
-                    python_times.append(timeit.timeit(b, number=30))
-        nt = statistics.median(native_times) / 30000 * 1e6
-        pt = statistics.median(python_times) / 30000 * 1e6
-        route = "native" if case in ("fixed", "angle_increment", "circle_distance", "ortho") else "Python"
-        print(f"{case:20s} routed/{route:6s} {nt:.3f} us/event reference {pt:.3f} us/event ratio {nt/pt:.3f}")
-
-
 if __name__ == "__main__":
-    if "--benchmark" in sys.argv:
-        import argparse
-        parser = argparse.ArgumentParser(description=__doc__)
-        parser.add_argument("--benchmark", action="store_true")
-        parser.add_argument("--oracle-dir", type=Path)
-        args = parser.parse_args()
-        benchmark(args.oracle_dir)
-    else:
-        unittest.main()
+    unittest.main()

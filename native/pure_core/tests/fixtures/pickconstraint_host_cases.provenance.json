@@ -1,0 +1,23 @@
+{
+  "source": "narwhal3d/{pickconstraint,ortho,cplane}.py (Python compatibility path with native.binding patched to None)",
+  "source_sha256": {
+    "narwhal3d/pickconstraint.py": "060440fd0a12423aa4c06ec2f16c92bbd728a74310ff772a9e70fe0b1fb85c68",
+    "narwhal3d/ortho.py": "5b034068d26b080dac9559ca51a94753080a74ae97ae26373951f8e612b82cb0",
+    "narwhal3d/cplane.py": "9747741dc86c988f92a7ea4d9b1a67469c9dcb4fe2d0c8f1667d1e35eafe2386"
+  },
+  "runtime": "CPython 3.13.17 (win32/AMD64)",
+  "seed": 74219,
+  "iterations": 1200,
+  "rows": 5700,
+  "op_counts": {
+    "apply": 1140,
+    "fixed": 1860,
+    "unit": 900,
+    "radius": 600,
+    "ortho": 1200
+  },
+  "fixtures": {
+    "native/pure_core/tests/fixtures/pickconstraint_host_cases.tsv": "0da0513328ea6c620f143bd0f574dfd4c5c22b081b2b0badcf78feb0c28eab48"
+  },
+  "tolerance": "rel_tol=2e-12, abs_tol=2e-10 (matching original spike/test_native_pickconstraint.py::NativePickTests.close)"
+}

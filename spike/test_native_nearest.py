@@ -1,61 +1,49 @@
 #!/usr/bin/env python3
-"""Real-rhino3dm required Near integration, refusal, packing and performance guards.
+"""Real-rhino3dm host smoke, adapter routing, refusal and qualification checks for nearest.
 
-The original random numeric corpus now replays directly against Rust ABIs in
-native/pure_core/tests/nurbs_golden.rs. Every original fixture host query and all
-wrapper fields are frozen in fixtures/nurbs_host.txt; no random engine lives here.
-
-Run with the bundled runtime (it carries rhino3dm); the library defaults to the
-gate's release build:
-  NARWHAL_PURE_CORE=$PWD/native/pure_core/target/x86_64-unknown-linux-gnu/release/libnarwhal_pure_core.so \
-      tools/blender-patched/5.2/python/bin/python3.13 spike/test_native_nearest.py
-
-Parity is exact: on a `NurbsCurve` the native search returns the same parameter,
-point, distance and end flag as the captured original search, bit for bit. Rust evaluates the
-curve with openNURBS's own algorithms (span search, Bezier de Casteljau and Lee,
-basis functions and derivatives, quotient rule) in openNURBS's operation order, and
-mirrors every arithmetic step of the Python search. Other curves (a line, polyline or poly curve) retain their original SDK evaluation
-through native callback search; no Python numerical search remains.
-
-Tie rule: both scan the same candidates in the same order (samples by parameter,
-then Newton results by seed) and keep the first strictly smaller distance, so an
-exact tie goes to the earlier candidate. The equal-minima fixtures check that both
-pick the same one of two mirror-image minima.
+Computational corpora, polyline/batch ABI safety, and callback transcripts live in
+`native/pure_core/tests/{nurbs_golden,nearest25_golden,nearest_host_cases}.rs`.
+This trimmed host suite keeps actual-SDK packing, analytic/osnap/overlap routing,
+owned callback/snapshot boundaries, and `scripts/check_pure_core.py` probe checks.
 """
 import importlib.util
-import hashlib
-import json
 import math
 import os
+from pathlib import Path
+import platform
 import sys
-import time
 import types
+from unittest.mock import patch
 
 import rhino3dm as r3
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LIBRARY = os.environ.setdefault("NARWHAL_PURE_CORE", os.path.join(
-    ROOT, "native", "pure_core", "target", "x86_64-unknown-linux-gnu", "release",
-    "libnarwhal_pure_core.so"))
+ROOT = Path(__file__).resolve().parents[1]
+LIBRARY = os.environ.setdefault("NARWHAL_PURE_CORE", str(
+    ROOT / "native/pure_core/target/x86_64-unknown-linux-gnu/release/libnarwhal_pure_core.so"))
+sys.path.insert(0, str(ROOT / "scripts"))
+import check_pure_core as gate  # noqa: E402
+
 pkg = types.ModuleType("narwhal3d")
-pkg.__path__ = [os.path.join(ROOT, "narwhal3d")]
+pkg.__path__ = [str(ROOT / "narwhal3d")]
 sys.modules["narwhal3d"] = pkg
 
 
 def load(name):
-    spec = importlib.util.spec_from_file_location(
-        f"narwhal3d.{name}", os.path.join(ROOT, "narwhal3d", f"{name}.py"))
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    setattr(pkg, name, module)
-    spec.loader.exec_module(module)
-    return module
+    spec = importlib.util.spec_from_file_location(f"narwhal3d.{name}", ROOT / "narwhal3d" / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    setattr(pkg, name, mod)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 load("units")
+load("nurbs_data")
 native = load("native_nearest")
 nearest = load("nearest")
 osnap = load("osnap")
+ix = load("intersect")
+P = r3.Point3d
 TOL = 0.01
 checks = []
 
@@ -65,270 +53,243 @@ def check(ok, label):
     print(f"  {'ok  ' if ok else 'FAIL'} {label}")
 
 
-def cpc(points, degree=3):
-    return r3.NurbsCurve.CreateControlPointCurve([r3.Point3d(*p) for p in points], degree)
+def fields(r):
+    return (r.t, tuple(r.point), r.distance, r.method, r.at_end, r.ambiguous)
 
 
-def periodic(points, degree=3):
-    return r3.NurbsCurve.CreateFromPoints([r3.Point3d(*p) for p in points], degree, True) \
-        if hasattr(r3.NurbsCurve, "CreateFromPoints") else None
+def cpc(pts, deg=3):
+    return r3.NurbsCurve.CreateControlPointCurve([P(*p) for p in pts], deg)
 
 
-def rational():
-    c = cpc([(0, 0, 0), (2, 6, 0), (7, 5, 2), (10, 0, 0)])
-    c.Points[1] = r3.Point4d(2 * 3.0, 6 * 3.0, 0, 3.0)    # homogeneous, weight 3
-    c.Points[2] = r3.Point4d(7 * 0.4, 5 * 0.4, 2 * 0.4, 0.4)
-    return c
+def refused(probe, path):
+    try:
+        probe(Path(path))
+    except ValueError:
+        return True
+    return False
 
 
-def polycurve():
-    pc = r3.PolyCurve()
-    pc.Append(r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(4, 0, 0)))
-    pc.Append(r3.Arc(r3.Point3d(4, 0, 0), r3.Point3d(6, 2, 0), r3.Point3d(8, 0, 0)).ToNurbsCurve())
-    pc.Append(cpc([(8, 0, 0), (9, -3, 1), (12, -1, 0), (14, 2, 0)]))
-    return pc
+# -- 1. Library probes (batch + polyline nearest qualification contracts) --
+check(native.available(), f"pure-core library loads ({LIBRARY})")
+LIBM = next((p for p in ("/lib64/libm.so.6", "/usr/lib64/libm.so.6",
+                         "/usr/lib/x86_64-linux-gnu/libm.so.6") if os.path.isfile(p)), None)
+for label, probe, expected_id in (
+    ("nearest_batch", gate.probe_pure_core_nearest_batch, gate.PURE_CORE_NEAREST_BATCH_IDENTITY),
+    ("polyline_nearest", gate.probe_pure_core_polyline_nearest, gate.PURE_CORE_POLYLINE_NEAREST_IDENTITY),
+):
+    check(Path(LIBRARY).is_file() and probe(Path(LIBRARY)) == expected_id, f"probe {label} matches pinned identity")
+    check(refused(probe, ROOT / "no-such-library.so"), f"probe {label} refuses missing library")
+    if sys.platform == "linux" and LIBM:
+        check(refused(probe, LIBM), f"probe {label} refuses libm without export")
 
+# -- 2. Real-rhino3dm packing, snapshot ownership, analytic & osnap smoke --
+line_c = r3.LineCurve(P(0, 0, 0), P(10, 3, 1))
+lin_cubic = cpc([(0, 0, 0), (1, 0, 0), (2, 0, 0), (10, 0, 0)])
+circle = r3.Circle(P(1, 2, 0), 5.0).ToNurbsCurve()
+cubic12 = cpc([(i, math.sin(i) * 3, 0.2 * i) for i in range(12)])
+rat = cpc([(0, 0, 0), (2, 6, 0), (7, 5, 2), (10, 0, 0)])
+rat.Points[1] = r3.Point4d(6.0, 18.0, 0.0, 3.0)
+rat.Points[2] = r3.Point4d(2.8, 2.0, 0.8, 0.4)
+poly = r3.PolylineCurve([P(2, -1, 0), P(9, -1, 0), P(9, 1.5, 0), P(2, 1.5, 0), P(2, -1, 0)])
+pc = r3.PolyCurve()
+pc.Append(r3.LineCurve(P(0, 0, 0), P(4, 0, 0)))
+pc.Append(r3.Arc(P(4, 0, 0), P(6, 2, 0), P(8, 0, 0)).ToNurbsCurve())
 
-def closed_cubic():
-    pts = [(math.cos(2 * math.pi * i / 8) * (5 + (i % 2)), math.sin(2 * math.pi * i / 8) * (5 + (i % 2)), 0.3 * (i % 3))
-           for i in range(8)]
-    knots = [float(i) for i in range(len(pts) + 3 + 4 - 2)]
-    c = r3.NurbsCurve(3, False, 4, len(pts) + 3)
-    for i in range(len(pts) + 3):
-        x, y, z = pts[i % len(pts)]
-        c.Points[i] = r3.Point4d(x, y, z, 1.0)
-    for i, k in enumerate(knots):
-        c.Knots[i] = k
-    return c
+for name, curve in (("circle", circle), ("cubic12", cubic12), ("rational", rat)):
+    packed = native.pack(curve)
+    check(list(packed.knots) == list(curve.Knots.ToList())
+          and list(packed.cvs) == [v for cp in curve.Points for v in (cp.X, cp.Y, cp.Z, cp.W)]
+          and packed.order == curve.Order and packed.rational == curve.IsRational
+          and packed.closed == curve.IsClosed, f"{name}: homogeneous SDK framing")
 
+edited = rat.Duplicate()
+old_pack = native.pack(edited)
+snap = tuple(old_pack.cvs)
+cp1 = edited.Points[1]
+edited.Points[1] = r3.Point4d(cp1.X + 1, cp1.Y, cp1.Z, cp1.W)
+check(tuple(old_pack.cvs) == snap and tuple(native.pack(edited).cvs) != snap,
+      "packed NURBS owns snapshot across control-point edits")
 
-FIXTURES = {
-    "LineCurve": r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(10, 3, 1)),
-    "uneven linear cubic": cpc([(0, 0, 0), (1, 0, 0), (2, 0, 0), (10, 0, 0)]),
-    "circle": r3.Circle(r3.Point3d(1, 2, 0), 5.0).ToNurbsCurve(),
-    "arc": r3.Arc(r3.Circle(r3.Point3d(0, 0, 0), 5.0), 1.5).ToNurbsCurve(),
-    "tilted arc": r3.Arc(r3.Point3d(0, 0, 0), r3.Point3d(3, 4, 2), r3.Point3d(7, 1, -1)).ToNurbsCurve(),
-    "open cubic, 4 points": cpc([(0, 0, 0), (3, 5, 0), (6, -2, 1), (10, 3, 0)]),
-    "open cubic, 12 points": cpc([(i, math.sin(i) * 3, 0.2 * i) for i in range(12)]),
-    "open cubic, 40 points": cpc([(i * 0.5, math.sin(i * 0.4) * 3, math.cos(i * 0.3)) for i in range(40)]),
-    "open quadratic": cpc([(0, 0, 0), (2, 4, 0), (5, -1, 0), (8, 3, 2), (11, 0, 0)], 2),
-    "closed cubic": closed_cubic(),
-    "rational cubic": rational(),
-    "polyline curve": r3.PolylineCurve([r3.Point3d(0, 0, 0), r3.Point3d(3, 4, 0), r3.Point3d(6, 0, 0), r3.Point3d(9, 4, 1)]),
-    "poly curve": polycurve(),
-}
+ccache = nearest.NearCache(circle)
+check(ccache.analytic is not None and ccache.analytic[0] == "circle", "circle recognised once")
+check(math.dist(nearest.near_point(circle, (9.0, 8.0, 3.0), ccache, TOL), (5.0, 5.0, 0.0)) < 1e-12,
+      "circle radial projection")
+on_axis = nearest.closest_point_on_curve(circle, (1.0, 2.0, 7.0), TOL)
+check(on_axis.ambiguous and on_axis.t == circle.Domain.T0
+      and nearest.near_point(circle, (1.0, 2.0, 7.0), ccache, TOL) == on_axis.point,
+      "circle on-axis query is ambiguous domain start")
+check(math.dist(nearest.near_point(lin_cubic, (4.0, 3.0, 0.0), nearest.NearCache(lin_cubic), TOL),
+                (4.0, 0.0, 0.0)) < 1e-9
+      and nearest.near_point(lin_cubic, (-5.0, 1.0, 0.0), nearest.NearCache(lin_cubic), TOL) == (0.0, 0.0, 0.0),
+      "uneven linear cubic foot and off-end")
 
-
-check(native.available(), f"the pure-core library loads ({LIBRARY})")
-
-# Numeric search is replayed in Rust. Preserve EVERY original fixture host query,
-# including non-NURBS fallback and analytic method/ambiguity verification cases.
-host_fixture = "nurbs_host_windows_msvc.txt" if sys.platform == "win32" else "nurbs_host.txt"
-with open(os.path.join(ROOT, "native/pure_core/tests/fixtures", host_fixture), "rb") as source:
-    host_bytes = source.read()
-check(hashlib.sha256(host_bytes).hexdigest()
-      == ("5681c6a1c32ef5582c3eb1064e99b6150245daa9046bdae2665a19dba6041aa8" if sys.platform == "win32" else
-          "4cb19de12f9879bb0d63a5ee8ad1e07084961e107eb8a342733c799b691e3433"),
-      "all 31 original host groups / 3096 queries have frozen byte integrity")
-HOST = {(name, count): (queries, answers)
-        for name, count, queries, answers in map(json.loads, host_bytes.splitlines())}
-
-
-def host_case(curve, count):
-    name = next(name for name, candidate in FIXTURES.items() if candidate is curve)
-    return HOST[name, count]
-
-
-def queries_for(curve, count):
-    return host_case(curve, count)[0]
-
-
-def frozen_fields(curve, count):
-    return [(t, tuple(point), distance, method, end, ambiguous)
-            for t, point, distance, method, end, ambiguous in host_case(curve, count)[1]]
-
-for name, curve in FIXTURES.items():
-    cache = nearest.NearCache(curve)
-    before = native._native_calls + native._native_callback_calls + native._native_polyline_calls
-    queries = queries_for(curve, 150)
-    got = [nearest.near_point(curve, q, cache, TOL) for q in queries]
-    is_nurbs = isinstance(curve, r3.NurbsCurve)
-    want = [answer[1] for answer in frozen_fields(curve, 150)]
-    check(cache.packed is not None and got == want
-          and native._native_calls + native._native_callback_calls
-          + native._native_polyline_calls > before,
-          f"{name}: all {len(queries)} original host queries, type packing/routing")
-    if is_nurbs:
-        packed = cache.packed
-        check(list(packed.knots) == list(curve.Knots.ToList())
-              and list(packed.cvs) == [v for cp in curve.Points for v in (cp.X, cp.Y, cp.Z, cp.W)]
-              and packed.order == curve.Order and packed.rational == curve.IsRational
-              and packed.closed == curve.IsClosed, f"{name}: real homogeneous adapter framing")
-
-edited = FIXTURES["rational cubic"].Duplicate()
-old = native.pack(edited)
-snapshot = tuple(old.cvs)
-cp = edited.Points[1]
-edited.Points[1] = r3.Point4d(cp.X + 1, cp.Y, cp.Z, cp.W)
-check(tuple(old.cvs) == snapshot and tuple(native.pack(edited).cvs) != snapshot,
-      "packed arrays own a snapshot; repacking sees real control-point edits")
-
-print("\n-- analytic cases keep their exact answers --")
-circle = FIXTURES["circle"]
-cache = nearest.NearCache(circle)
-check(cache.analytic is not None and cache.analytic[0] == "circle", "a circle is recognised once")
-got = nearest.near_point(circle, (9.0, 8.0, 3.0), cache, TOL)
-check(math.dist(got, (5.0, 5.0, 0.0)) < 1e-12, f"circle: the radial projection {got}")
-check(nearest.near_point(circle, (1.0, 2.0, 7.0), cache, TOL)
-      == nearest.closest_point_on_curve(circle, (1.0, 2.0, 7.0), TOL).point,
-      "on the circle's axis both return the domain start")
-line = FIXTURES["uneven linear cubic"]
-got = nearest.near_point(line, (4.0, 3.0, 0.0), nearest.NearCache(line), TOL)
-check(math.dist(got, (4.0, 0.0, 0.0)) < 1e-9, f"uneven linear cubic: the perpendicular foot {got}")
-got = nearest.near_point(line, (-5.0, 1.0, 0.0), nearest.NearCache(line), TOL)
-check(got == (0.0, 0.0, 0.0), "off the end: the end point")
-
-print("\n-- closest_point_on_curve: an analytic target's verification search runs in Rust --")
-
-
-def all_fields(c):
-    return (c.t, c.point, c.distance, c.method, c.at_end, c.ambiguous)
-
-
-for name in ("circle", "arc", "tilted arc", "uneven linear cubic", "LineCurve"):
-    curve = FIXTURES[name]
-    queries = queries_for(curve, 60)
-    before = native._native_calls
-    got = [all_fields(nearest.closest_point_on_curve(curve, q)) for q in queries]
-    calls = native._native_calls - before
-    check(got == frozen_fields(curve, 60)
-              and (calls >= len(queries) if isinstance(curve, r3.NurbsCurve) else calls == 0),
-          f"{name}: {len(queries)} frozen full answers, {calls} packed native searches")
-on_axis = nearest.closest_point_on_curve(FIXTURES["circle"], (1.0, 2.0, 7.0))
-check(on_axis.ambiguous and on_axis.t == FIXTURES["circle"].Domain.T0,
-      "an on-axis query is still the ambiguous domain start")
-
-print("\n-- the snap requires native search --")
-target = osnap.SnapTarget(points=[(0, 0, 0), (10, 3, 0)], curve=FIXTURES["open cubic, 12 points"])
+st = osnap.SnapTarget(points=[(0, 0, 0), (10, 3, 0)], curve=cubic12)
 before = native._native_calls
-p1 = osnap._refine_near(target, (4.0, 1.0, 0.0))
-check(native._native_calls > before and target._near is not None, "Near takes the Rust route and caches the curve")
-check(nearest.near_point(FIXTURES["poly curve"], (5.0, 1.0, 0.0), nearest.NearCache(FIXTURES["poly curve"]), TOL)
-      == nearest.closest_point_on_curve(FIXTURES["poly curve"], (5.0, 1.0, 0.0), TOL).point,
-      "a poly curve uses native search with its original SDK callbacks")
-check(p1 == nearest.closest_point_on_curve(target.curve, (4.0, 1.0, 0.0)).point,
-      "and returns the Python point")
-os.environ["NARWHAL_PURE_CORE"] = os.path.join(ROOT, "no-such-library.so")
-try:
-    before = native._native_calls
-    try:
-        nearest.closest_point_on_curve(target.curve, (4.0, 1.0, 0.0))
-    except native.NativeNearestError:
-        check(native._native_calls == before, "missing native explicitly refuses without Python replay")
-    else:
-        check(False, "missing nearest native must refuse")
-finally:
-    os.environ["NARWHAL_PURE_CORE"] = LIBRARY
+p1 = osnap._refine_near(st, (4.0, 1.0, 0.0))
+check(native._native_calls > before and st._near is not None
+      and p1 == nearest.closest_point_on_curve(cubic12, (4.0, 1.0, 0.0)).point,
+      "osnap Near uses native route and caches curve")
+check(nearest.near_point(pc, (5.0, 1.0, 0.0), nearest.NearCache(pc), TOL)
+      == nearest.closest_point_on_curve(pc, (5.0, 1.0, 0.0), TOL).point,
+      "PolyCurve uses native callback search")
 
-print("\n-- PreparedCurve.closest_many: one native call, the same answers as closest --")
-
-
-def fields(c):
-    return (c.t, c.point, c.distance, c.method, c.at_end, c.ambiguous)
-
-
-for name, curve in FIXTURES.items():
-    prepared = nearest.PreparedCurve(curve)
-    queries = queries_for(curve, 40) + [(float("nan"), 0.0, 0.0)]
-    before = native._native_many_calls
-    got = [fields(c) for c in prepared.closest_many(queries[:-1])]
-    batched = native._native_many_calls - before
-    want = [fields(prepared.closest(q)) for q in queries[:-1]]
-    general = isinstance(curve, r3.NurbsCurve) and nearest._is_general_nurbs(curve)
-    expected = int(general) if native.batch_capability() == "qualified" else 0
-    check(got == want == frozen_fields(curve, 40) and batched == expected,
-          f"{name}: {len(want)} answers equal closest, {'one batch' if expected else 'per point'}")
-cubic = nearest.PreparedCurve(FIXTURES["open cubic, 12 points"])
-mixed = [(1.0, 2.0, 0.0), (float("nan"), 1.0, 0.0), (5.0, -1.0, 0.0)]
-
-
-def outcome(fn):
-    try:
-        return ("value", fn())
-    except Exception as exc:  # noqa: BLE001 -- the error itself is compared
-        return ("error", type(exc).__name__)
-
-
-got = outcome(lambda: [fields(c) for c in cubic.closest_many(mixed)])
-check(got == outcome(lambda: [fields(cubic.closest(q)) for q in mixed]) and got[0] == "error",
-      f"a non-finite point goes to closest itself, which raises as before ({got[1]})")
-check([fields(c) for c in cubic.closest_many(mixed[::2])] == [fields(cubic.closest(q)) for q in mixed[::2]],
-      "the finite points are answered by the batch")
-os.environ["NARWHAL_PURE_CORE"] = os.path.join(ROOT, "no-such-library.so")
-try:
-    before = native._native_many_calls
-    try:
-        nearest.PreparedCurve(FIXTURES["open cubic, 12 points"])
-    except native.NativeNearestError:
-        check(native._native_many_calls == before, "missing native cannot prepare a Python fallback")
-    else:
-        check(False, "missing nearest native must refuse preparation")
-finally:
-    os.environ["NARWHAL_PURE_CORE"] = LIBRARY
-
-bad = native.pack(FIXTURES["open cubic, 12 points"])
-bad.order = 0
-before = (native._native_calls, native._native_many_calls)
-for name, call in (("scalar", lambda: native.search(bad, (1.0, 2.0, 0.0))),
-                   ("batch", lambda: native.search_many(bad, [(1.0, 2.0, 0.0)]))):
-    if name == "batch" and native.batch_capability() != "qualified":
-        check(call() is None and before == (native._native_calls, native._native_many_calls),
-              "unqualified invalid batch is not called; scalar path owns refusal")
-        continue
-    try:
-        call()
-    except native.NearestInputError:
-        check(before == (native._native_calls, native._native_many_calls),
-              f"{name}: invalid packed metadata explicitly refused without native success")
-    else:
-        check(False, f"{name}: invalid packed metadata must refuse")
-platform = sys.platform
-signature, binding = native._many_signature, native._many_binding
-try:
-    sys.platform = "win32"
+# -- 3. PreparedCurve batch, platform gating & polyline routing/overlap --
+check(native.BATCH_QUALIFIED_PLATFORMS == gate.PURE_CORE_BATCH_QUALIFIED_PLATFORMS == frozenset({"linux"}),
+      "batch qualified platforms match check_pure_core")
+check(native.POLYLINE_QUALIFIED_PLATFORMS == gate.PURE_CORE_POLYLINE_NEAREST_QUALIFIED_PLATFORMS,
+      "polyline qualified platforms match check_pure_core")
+prep_c = nearest.PreparedCurve(cubic12)
+pts = [(1.0, 2.0, 0.0), (5.0, -1.0, 0.0)]
+check([fields(c) for c in prep_c.closest_many(pts)] == [fields(prep_c.closest(q)) for q in pts],
+      "PreparedCurve.closest_many matches closest")
+with patch.object(native.sys, "platform", "win32"):
     native._many_signature = None
-    before = native._native_many_calls
-    check(native.batch_capability().startswith("not qualified")
-          and native.search_many(cubic._packed, mixed[::2]) is None
-          and [fields(c) for c in cubic.closest_many(mixed[::2])]
-              == [fields(cubic.closest(q)) for q in mixed[::2]]
-          and native._native_many_calls == before,
-          "unqualified batch platform uses real scalar routing, not a batch")
+    check(native.batch_capability().startswith("not qualified on win32")
+          and native.search_many(prep_c._packed, pts) is None
+          and native.search(prep_c._packed, pts[0]) is not None
+          and [fields(c) for c in prep_c.closest_many(pts)] == [fields(prep_c.closest(q)) for q in pts],
+          "win32 disables batch and routes through scalar")
+native._many_signature = None
+
+rect_gate = r3.PolylineCurve([P(*p) for p in ((0, 0, 0), (4, 0, 0), (4, 2, 0), (0, 2, 0), (0, 0, 0))])
+exp_rect = (0.5, (2.0, 0.0, 0.0), 1.0, False)
+here = (sys.platform, platform.machine())
+native._polyline_state = None
+if here in native.POLYLINE_QUALIFIED_PLATFORMS:
+    check(native.polyline_capability() == "qualified"
+          and native._polyline_rows(native.pack(rect_gate), [(2.0, -1.0, 0.0)]) == [exp_rect],
+          f"{here} polyline route qualified and answers rectangle")
+    before = native._native_polyline_calls
+    edge = r3.LineCurve(P(3, -1, 0), P(8, -1, 0))
+    ov = ix._detect_overlap(edge, poly, 1e-6)
+    check(ov is not None and native._native_polyline_calls > before,
+          "overlap test on Rectangle uses Rust polyline route")
+else:
+    check(native.polyline_capability().startswith("not qualified"), f"{here} polyline route off")
+
+real_plat, real_mach = sys.platform, platform.machine
+try:
+    for plat, mach in (("win32", "AMD64"), ("linux", "aarch64"), ("darwin", "arm64")):
+        sys.platform, platform.machine = plat, (lambda m=mach: m)
+        native._polyline_state = None
+        check(native.polyline_capability().startswith(f"not qualified on {plat}/{mach}")
+              and native._polyline_rows(native.pack(rect_gate), [(2.0, -1.0, 0.0)]) is None
+              and native.search(native.pack(rect_gate), (2.0, -1.0, 0.0)) == exp_rect,
+              f"{plat}/{mach} keeps SDK callback search for polylines")
 finally:
-    sys.platform = platform
-    native._many_signature, native._many_binding = signature, binding
+    sys.platform, platform.machine = real_plat, real_mach
+    native._polyline_state = None
 
-print("\n-- per-query Near timing (best of 3, cache built once) --")
+real_cb = native._callback_search
+native._callback_search = lambda pk, q: (lambda t, p, d, e: (t, (p[0] + 2.0 ** -40, p[1], p[2]), d, e))(*real_cb(pk, q))
+try:
+    native._polyline_state = None
+    check("differ" in native.polyline_capability()
+          and native._polyline_rows(native.pack(rect_gate), [(2.0, -1.0, 0.0)]) is None,
+          "SDK witness parity failure keeps callback search")
+finally:
+    native._callback_search = real_cb
+    native._polyline_state = None
 
+coincident = r3.PolylineCurve([P(0, 0, 0), P(1, 0, 0), P(1, 0, 0), P(2, 1, 0)])
+check(isinstance(native.pack(poly), native.PolylineCallbackCurve) and native.pack(poly).record is not None
+      and not coincident.IsValid and native.pack(coincident).record is None,
+      "valid polyline carries record; invalid coincident polyline falls back to callbacks")
+before = native._native_polyline_calls
+nearest.closest_point_on_curve(line_c, (4.0, 1.0, 0.0))
+check(native._native_polyline_calls == before, "LineCurve does not take polyline route")
 
-def best(fn, reps):
-    out = math.inf
-    for _ in range(3):
-        start = time.perf_counter()
-        for _ in range(reps):
+# -- 4. Host callback identity, refusals, resource bounds & owned snapshots --
+failure = LookupError("SDK identity must survive C")
+class FailingCurve:
+    Domain, Knots, SpanCount, IsClosed = r3.Interval(0, 1), None, 1, False
+    def PointAt(self, t): raise failure
+try:
+    native.search(native.pack(FailingCurve()), (0, 0, 0))
+    check(False, "callback exception identity must propagate")
+except LookupError as exc:
+    check(exc is failure, "SDK callback exception identity survives C")
+
+for abi in (1, 999):
+    fake = types.SimpleNamespace(narwhal_pure_core_abi_version=lambda a=abi: a)
+    with patch.object(native, "_curve_cache", None), patch.object(native.ctypes, "CDLL", return_value=fake):
+        try:
+            native._required_bindings()
+            check(False, f"wrong ABI {abi} must raise")
+        except native.NativeNearestError:
+            check(True, f"wrong ABI {abi} explicitly raises NativeNearestError")
+
+with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "no-such-library.so")):
+    for label, fn in (
+        ("closest_point_on_curve", lambda: nearest.closest_point_on_curve(cubic12, (4.0, 1.0, 0.0))),
+        ("PreparedCurve", lambda: nearest.PreparedCurve(cubic12)),
+    ):
+        try:
             fn()
-        out = min(out, (time.perf_counter() - start) / reps)
-    return out
+            check(False, f"missing library must refuse {label}")
+        except native.NativeNearestError:
+            check(True, f"missing library refuses {label} without Python replay")
 
+unit_line = r3.LineCurve(P(0, 0, 0), P(1, 0, 0))
+unit_nurbs = unit_line.ToNurbsCurve()
+with patch.object(native, "_nearest_binding", return_value=lambda *a: -1):
+    try:
+        native.search(native.pack(unit_nurbs), (0.5, 0.0, 0.0))
+        check(False, "protocol -1 must raise NativeNearestError")
+    except native.NativeNearestError:
+        check(True, "protocol -1 raises NativeNearestError")
 
-queries = [(math.cos(k) * 7, math.sin(k * 1.3) * 6, 0.5) for k in range(30)]
-for name in ("circle", "open cubic, 4 points", "open cubic, 40 points"):
-    curve = FIXTURES[name]
-    cache = nearest.NearCache(curve)
-    rust = best(lambda: [nearest.near_point(curve, q, cache, TOL) for q in queries], 3) / len(queries)
-    python = best(lambda: [nearest.closest_point_on_curve(curve, q, TOL) for q in queries], 3) / len(queries)
-    print(f"  [perf] {name}: cached native {rust * 1e6:.1f} us, uncached native {python * 1e6:.1f} us, ratio {rust / python:.3f}")
-    check(rust / python <= 0.9, f"cached Near wins by at least 10% on {name}")
+for target in ((math.nan, 0, 0), (0, math.inf, 0), (1e308, 0, 0)):
+    for c in (unit_line, unit_nurbs):
+        try:
+            native.search(native.pack(c), target)
+            check(False, f"nonfinite {target} must refuse")
+        except native.NearestInputError:
+            pass
+check(True, "nonfinite/overflow targets raise NearestInputError on callback and NURBS")
+
+with patch.object(native, "BATCH_QUALIFIED_PLATFORMS", frozenset()):
+    before_enc = unit_nurbs.Encode()
+    try:
+        nearest.PreparedCurve(unit_nurbs).closest_many([(1e308, 0.0, 0.0)])
+        check(False, "unqualified batch overflow must raise NearestInputError")
+    except native.NearestInputError:
+        check(unit_nurbs.Encode() == before_enc, "unqualified batch overflow is typed refusal")
+
+bad_nurbs = r3.NurbsCurve(3, False, 4, 8)
+for i, pt in enumerate(((0,0,0),(1,3,0),(2,-2,1),(4,2,0),(5,-1,2),(7,3,1),(8,0,0),(9,2,-1))):
+    bad_nurbs.Points[i] = r3.Point4d(*pt, 1.0)
+for i, k in enumerate((0,0,0,0,0.4,1.1,3,3,3,3)):
+    bad_nurbs.Knots[i] = k
+try:
+    native.search(native.CallbackCurve(bad_nurbs), (2.597081784348423, -0.2094045502309657, -0.2480143898458369))
+    check(False, "invalid SDK derivatives must refuse")
+except native.NearestInputError:
+    check(not bad_nurbs.IsValid, "invalid SDK derivatives raise NearestInputError")
+
+class HugeSpans:
+    Domain, Knots, SpanCount, IsClosed = r3.Interval(0, 1), None, 20001, False
+for label, fn in (
+    ("span_count>20000", lambda: native.pack(HugeSpans())),
+    ("targets>100000", lambda: nearest.PreparedCurve(unit_nurbs).closest_many(((0, 0, 0) for _ in range(100001)))),
+    ("bad PackedCurve", lambda: native.PackedCurve(4, [0] * 6, [0] * 13, False, False)),
+):
+    try:
+        fn()
+        check(False, f"resource bound {label} must refuse")
+    except native.NearestInputError:
+        check(True, f"resource bound {label} refused with NearestInputError")
+
+snap_line = r3.LineCurve(P(0, 0, 0), P(1, 0, 0))
+prep_line = nearest.PreparedCurve(snap_line)
+before_f = fields(prep_line.closest((0.5, 2, 0)))
+snap_line.Domain = r3.Interval(20, 21)
+check(fields(prep_line.closest((0.5, 2, 0))) == before_f
+      and fields(nearest.closest_point_on_curve(snap_line, (0.5, 2, 0))) != before_f,
+      "PreparedCurve owns non-NURBS snapshot across Domain edits")
+check(not hasattr(nearest, "_newton") and not hasattr(nearest, "_seed_params")
+      and callable(nearest.closest_point_on_surface),
+      "no Python curve search engine; surface nearest intact")
 
 failed = sum(not ok for ok, _ in checks)
 print(f"\n{len(checks) - failed}/{len(checks)} passed")

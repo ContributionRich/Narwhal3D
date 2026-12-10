@@ -857,11 +857,6 @@ PURE_SUITES=(
     spike/test_native_coil.py
     spike/test_coil_owned.py
     spike/test_native_intersect.py
-    spike/test_pure_core_curve_hits_gate.py
-    spike/test_pure_core_curve_record_hits_gate.py
-    spike/test_polyline_curve_hits.py
-    spike/test_pure_core_polyline_nearest_gate.py
-    spike/test_polyline_nearest.py
     spike/test_pure_core_nurbs_record_gate.py
     spike/test_pure_core_line_modes.py
     spike/test_pure_core_line_samples_gate.py
@@ -876,7 +871,6 @@ PURE_SUITES=(
     spike/test_native_tessellate.py
     spike/test_native_unit_table.py
     spike/test_native_nearest.py
-    spike/test_pure_core_nearest_batch_gate.py
     spike/test_native_curve_samples.py
     spike/test_nurbs_data.py
     spike/test_native_display_samples.py

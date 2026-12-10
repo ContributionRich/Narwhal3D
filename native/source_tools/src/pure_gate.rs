@@ -495,14 +495,11 @@ fn test_artifacts(text: &str, crate_: &Path, c: &Value) -> Result<Vec<TestArtifa
     artifacts.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(artifacts)
 }
-// MEASURED: full review of these three suites found only process-local patches,
+// MEASURED: full review of these two suites found only process-local patches,
 // in-memory reference geometry, read-only library loads and isolated ABI probes.
 // Re-review side effects before adding a suite or changing this allowlist.
-const ADAPTER_REFERENCE_SUITES: [&str; 3] = [
-    "spike/test_native_intersect.py",
-    "spike/test_polyline_curve_hits.py",
-    "spike/test_offset_fit.py",
-];
+const ADAPTER_REFERENCE_SUITES: [&str; 2] =
+    ["spike/test_native_intersect.py", "spike/test_offset_fit.py"];
 const ADAPTER_REFERENCE_WORKERS: usize = 2;
 
 fn adapter_suite(

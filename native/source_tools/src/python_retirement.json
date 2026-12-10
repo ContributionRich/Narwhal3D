@@ -165,9 +165,7 @@
       "evidence": {
         "tests": [
           "spike/test_native_intersect.py",
-          "spike/test_pure_core_curve_hits_gate.py",
-          "spike/test_pure_core_curve_record_hits_gate.py",
-          "spike/test_polyline_curve_hits.py"
+          "native/pure_core/tests/curvex_host_cases.rs"
         ],
         "mutants": []
       },
@@ -190,8 +188,8 @@
       "reachable": "runtime parity witnesses re-run the Python recursion before the native polyline route activates",
       "evidence": {
         "tests": [
-          "spike/test_polyline_curve_hits.py",
-          "spike/test_pure_core_curve_record_hits_gate.py"
+          "spike/test_native_intersect.py",
+          "native/pure_core/tests/curvex_host_cases.rs"
         ],
         "mutants": []
       },
