@@ -1891,6 +1891,32 @@
       },
       "issue": null,
       "note": "Goldens revolve_rectangle_full/revolve_arc_partial in test_native_recipe_replay; test_revolve_options closed-form cylinder/cone."
+    },
+    {
+      "id": "occt-python-sweep1",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "make_sweep1",
+        "SWEEP_TOLERANCE"
+      ],
+      "bytes": 1891,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe_surfaces.rs sweep1 kind + cpp/recipe_surfaces.inc narwhal_occt_adapter_replay_sweep1 (BRepOffsetAPI_MakePipeShell, CorrectedFrenet, tolerance 1e-7), reached through occt_backend.from_recipe",
+      "status": "retired",
+      "reachable": "none: production sweeps build a sweep1 recipe and replay it natively; the only caller was spike/test_surfacing_parallel.py test_single_section_route_unchanged, which now checks the native single-section replay directly",
+      "evidence": {
+        "tests": [
+          "spike/test_surfacing_parallel.py",
+          "spike/test_native_recipe_replay.py",
+          "spike/audit_representation.py"
+        ],
+        "mutants": [
+          "cpp/recipe_surfaces.inc replay_sweep1 pushes an empty shape instead of ps.Shape(): test_surfacing_parallel test_single_section_route_unchanged RED (the binary BRep held no shape)",
+          "def make_sweep1 reintroduced in occt_backend.py: ledger check RED (retired symbol still defined)"
+        ]
+      },
+      "issue": null,
+      "note": "Gate 4 SMOOTHNESS (sweep degree >= 2 along the rail) is held by audit_representation on the native route."
     }
   ]
 }

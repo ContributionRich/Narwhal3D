@@ -616,10 +616,6 @@ def _outward(shape):
     return shape
 
 
-#: MakePipeShell's measured 3-D approximation tolerance, in model units.
-SWEEP_TOLERANCE = 1e-7
-
-
 def freeform_inputs_bytes(rail, sections):
     """OCP-handle interop only: exact ordered wires for the native sweep adapter."""
     from OCP.BRep import BRep_Builder
@@ -631,45 +627,6 @@ def freeform_inputs_bytes(rail, sections):
     for curve in [rail] + list(sections):
         builder.Add(compound, wire_from_curve(curve))
     return shape_to_bytes(compound, triangles=False)
-
-
-def make_sweep1(rail, section, binormal=None):
-    """Sweep the serialized `section` along the serialized `rail` exactly.
-
-    `BRepOffsetAPI_MakePipeShell`: the section keeps its placement relative to the rail's
-    START frame (as `sweep.sweep1_sections` does). `binormal` None = corrected Frenet, a
-    rotation-minimising frame (the reference CAD application's Freeform: "the cross-section rotates to maintain its
-    angle to the rail"); a direction = the constant-binormal trihedron (the reference CAD application's Roadlike:
-    x = tangent x up, y = x x tangent). A circle r=1 along a quarter arc R=10 is one
-    `TORUS` face, every point 1 from the arc to 3.8e-15 --
-    the skinned sweep it replaces missed by 1.7e-5.
-    """
-    _need()
-    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakePipeShell
-    from OCP.gp import gp_Dir
-
-    spine = wire_from_curve(rail)
-    profile = wire_from_curve(section)
-    try:
-        ps = BRepOffsetAPI_MakePipeShell(spine)
-        if binormal is None:
-            ps.SetMode(False)                 # CorrectedFrenet
-        else:
-            ps.SetMode(gp_Dir(*[float(v) for v in binormal]))
-        # MEASURED: the default 1e-4 left the swept B-spline 5.5e-5 off the frame
-        # construction; 1e-7 brings it to 6.7e-8 (ErrorOnSurface 8.7e-8). Accuracy beats
-        # convenience (rule 0). Analytic cases (a circle along an arc -> TORUS) are exact
-        # either way.
-        ps.SetTolerance(SWEEP_TOLERANCE, SWEEP_TOLERANCE, 1e-4)
-        ps.Add(profile)
-        ps.Build()
-        if not ps.IsDone():
-            raise KernelError("the sweep did not complete")
-        return ps.Shape()
-    except KernelError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"could not sweep the section: {e}") from e
 
 
 def edge_curves(shape):

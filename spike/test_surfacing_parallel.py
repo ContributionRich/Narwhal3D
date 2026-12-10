@@ -321,9 +321,11 @@ class SweepTests(unittest.TestCase):
 
     def test_single_section_route_unchanged(self):
         r,s,p=fixture(parallel=True)
-        original=ob.make_sweep1(r,s[0])
-        self.assertTrue(ob.is_valid(original))
-        self.assertTrue(ob.is_valid(ob.from_recipe(dict(kind='sweep1',rail=r,section=s[0]))))
+        # The retired Python make_sweep1 twin is gone; the single-section route is the
+        # native `sweep1` recipe replay, and it must stay an exact, valid surface.
+        single=ob.from_recipe(dict(kind='sweep1',rail=r,section=s[0]))
+        self.assertTrue(ob.is_valid(single))
+        self.assertGreaterEqual(len(ob.face_summary_list(single)),1)
 
 
 def inject_mutation(name):
