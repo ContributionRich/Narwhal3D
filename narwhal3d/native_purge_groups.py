@@ -174,6 +174,17 @@ def unused_group_indices(group_count, memberships):
     return result
 
 
+def unused_linetype_indices(linetype_count, references):
+    """Ascending unused linetype-table indices, from the same Rust table-usage engine.
+
+    `Purge Linetypes` asks the same question as `Purge Groups` -- which entries of an
+    index-addressed table are referenced by no object or layer -- so it calls the same
+    `narwhal_pure_core_unused_groups_v1` export (negative built-in or stale indices and
+    indices past the table are ignored by Rust) instead of a second engine.
+    """
+    return unused_group_indices(linetype_count, references)
+
+
 def _reset_for_tests():
     global _cache, _native_calls
     with _lock:

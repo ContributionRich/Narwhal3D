@@ -183,9 +183,55 @@ msg, done = purge(ctx, "Groups")
 check(done and "no unused groups" in msg, f"an empty group table: nothing to do ({msg!r})")
 
 print()
+print("Linetypes: unused ones are detected by Rust, deleting is refused by name")
+
+
+def linetype_doc():
+    """Linetypes 0..3 (A-D); P1 uses 2 (C), the layer 'Used' uses 0 (A); P2 uses built-in -1."""
+    ctx = real_ctx()
+    for _ in range(4):
+        ctx.model.file.Linetypes.Add(r3.Linetype.Dashed)
+    layer = r3.Layer()
+    layer.Name = "Used"
+    layer.LinetypeIndex = 0
+    ctx.model.file.Layers.Add(layer)
+    for name, x in (("P1", 0), ("P2", 1)):
+        ctx.model.add_object(bridge.make_point((x, 0, 0)), name)
+    for fobj in ctx.model.file.Objects:
+        fobj.Attributes.LinetypeIndex = {"P1": 2, "P2": -1}[fobj.Attributes.Name]
+    return ctx
+
+
+ctx = linetype_doc()
+check(ctx.model.unused_linetype_indices() == [1, 3],
+      f"object on C and layer on A: B and D are unused ({ctx.model.unused_linetype_indices()})")
+before = (len(ctx.model.file.Linetypes), [int(o.Attributes.LinetypeIndex) for o in ctx.model.file.Objects])
+undo_before = len(getattr(ctx.undo, "_undo", ()) or ()) if hasattr(ctx, "undo") else 0
+msg, done = purge(ctx, "Linetypes")
+check(done and msg.startswith("Purge Linetypes: 2 unused linetype(s) found, none deleted")
+      and "not implemented yet" in msg and "Undo snapshot" in msg,
+      f"Linetypes names the two unused ones and refuses to delete ({msg!r})")
+check(before == (len(ctx.model.file.Linetypes), [int(o.Attributes.LinetypeIndex) for o in ctx.model.file.Objects])
+      and (len(getattr(ctx.undo, "_undo", ()) or ()) if hasattr(ctx, "undo") else 0) == undo_before,
+      "the refusal changes nothing and records no Undo step")
+ctx.model.file.Layers[1].LinetypeIndex = 1          # the layer now uses B instead of A
+check(ctx.model.unused_linetype_indices() == [0, 3],
+      f"layer on B, object on C: A and D are unused ({ctx.model.unused_linetype_indices()})")
+for fobj in ctx.model.file.Objects:
+    fobj.Attributes.LinetypeIndex = {"P1": 0, "P2": 3}[fobj.Attributes.Name]
+ctx.model.file.Layers[1].LinetypeIndex = 2
+ctx.model.file.Layers[0].LinetypeIndex = 1
+check(ctx.model.unused_linetype_indices() == [], "every linetype referenced: none unused")
+msg, done = purge(ctx, "Linetypes")
+check(done and msg == "Purge Linetypes: no unused linetypes to delete", f"nothing unused says so ({msg!r})")
+ctx = real_ctx()
+msg, done = purge(ctx, "Linetypes")
+check(done and msg == "Purge Linetypes: no unused linetypes to delete", f"an empty table: nothing to do ({msg!r})")
+
+print()
 print("Block Definitions and the unbuilt types refuse by name")
 for option in ("Block Definitions", "Annotation Styles", "Bitmaps", "Environments",
-               "Hatch Patterns", "Linetypes", "Materials", "Textures"):
+               "Hatch Patterns", "Materials", "Textures"):
     ctx = grouped_doc()
     msg, done = purge(ctx, option)
     check(done and f"the {option} option is not implemented yet" in msg
