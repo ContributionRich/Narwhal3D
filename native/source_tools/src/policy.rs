@@ -81,7 +81,8 @@ pub fn inputs(root: &Path, name: &str) -> Result<Vec<String>, String> {
         ],
         "blend_host_has_no_embedded_numeric_reference" => vec!["spike/test_native_blend.py".into()],
         "reference_decoders_cannot_restore_retired_engines" => {
-            ["svgpath", "calc", "coords", "macro", "macro_plan"]
+            // svgpath/macro/macro_plan reference decoders were deleted by #413 and #417.
+            ["calc", "coords"]
                 .map(|n| format!("spike/{n}_reference.py"))
                 .to_vec()
         }

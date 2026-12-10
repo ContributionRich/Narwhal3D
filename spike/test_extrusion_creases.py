@@ -145,7 +145,7 @@ zero_version = copy.deepcopy(legacy)
 zero_version['profile']['extrusion_kinks'] = 0
 assert digest(oc.from_recipe(zero_version)) == old_hash, 'explicit zero retains legacy semantics'
 bad_version = copy.deepcopy(legacy)
-bad_version['profile']['extrusion_kinks'] = 2
+bad_version['profile']['extrusion_kinks'] = 3
 try:
     oc.from_recipe(bad_version)
 except oc.KernelError as error:
