@@ -299,6 +299,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and reviewed PR #390 (CageEdit controllers),
 // and reviewed PR #283 (MoveFace/MoveEdge constraints),
 // and reviewed PR #275 (retire numpy object-snap fallbacks),
+// and reviewed PR #408 (ground-shadow footprint to Rust),
 // and the native input-event actual-host suite (#216),
 // and the native startup entry (#218: native/startup replaces spike/test_open_arg.py),
 // and the out-of-process save shadow and S4 native writer suites,
@@ -308,8 +309,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
 // and PR #298 (ExtrudeCrv / ExtrudeSrf options).
 const REVIEWED_DISPATCH_SHA: &str =
-    "a1e49525f33c3e66cf5efe37a66858caee8e53fda849ad701ea7ae6691783405";
-const REVIEWED_ADDITIONS: [&str; 62] = [
+    "86bb493d93c76c65ceba3f3d58cac16d7797204177a4734fb94d1fb474b1a386";
+const REVIEWED_ADDITIONS: [&str; 63] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -493,6 +494,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"    run "Rust selection-core retirement and refusal" env NARWHAL_SELECTION_CORE="$SELECTION_CORE" \
         "$PYTHON" spike/test_selection_core_retirement.py
+"#,
+    r#"    spike/test_ground_shadow.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored

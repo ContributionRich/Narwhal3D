@@ -45,6 +45,7 @@ pub mod extrude_plan;
 pub mod fit;
 pub mod gridsnap;
 pub mod gumball_extrude;
+pub mod ground_shadow;
 pub mod gumball_frame;
 pub mod handlecurve;
 pub mod handlecurve_spec;
