@@ -3076,18 +3076,9 @@ def edge_chain(shape, start_index, continuity="Tangency", angle_tolerance_deg=1.
     """Ordered 1-based edge indices of the chain through edge `start_index` (the numbering
     of `edge_curves`), walking from edge to edge through shared vertices.
 
-    ``Position``: the next edge must meet the junction -- share its vertex, or have an
-    endpoint within `gap_tolerance` of it. ``Tangency``: as Position, and the direction of
-    travel leaving the current edge must agree with the direction of travel entering the
-    next one within `angle_tolerance_deg`. Both directions come from ``BRepAdaptor_Curve``
-    D1 at the junction, with each edge's orientation taken into account. ``Curvature`` is
-    refused by name.
-
-    ``Direction`` ``Forward`` leaves the start edge at its last parameter, ``Backward`` at
-    its first, ``Both`` both ways. Seam and degenerate edges are never chained. A junction
-    with MORE than one qualifying continuation is a branch: the walk stops there and nothing
-    is guessed. If `report` is a dict it receives ``"branch_points"``, the junctions where
-    the walk stopped on a branch. Only endpoint and derivative evaluations are used.
+    OCCT extracts exact edge vertices, endpoints, D1 tangents, and seam/degenerate flags;
+    the graph walk, continuity angle check, gap bridging, and branch detection run in
+    ``narwhal_pure_core`` via :mod:`narwhal3d.native_bevel_options`.
     """
     _need()
     from OCP.BRep import BRep_Tool
@@ -3099,6 +3090,8 @@ def edge_chain(shape, start_index, continuity="Tangency", angle_tolerance_deg=1.
         IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher as _Ancestors,
         IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as _Map)
     from OCP.gp import gp_Pnt, gp_Vec
+
+    from .. import native_bevel_options
 
     if continuity == "Curvature":
         raise KernelError("ChainContinuity=Curvature is not implemented yet -- "
@@ -3122,99 +3115,147 @@ def edge_chain(shape, start_index, continuity="Tangency", angle_tolerance_deg=1.
     if start != start_index or not 1 <= start <= count:
         raise KernelError(f"edge index {start_index} out of range; this shape has {count} "
                           f"edges numbered 1..{count}")
-    vmap = _Ancestors()
-    TopExp.MapShapesAndAncestors_s(shape, TopAbs_VERTEX, TopAbs_EDGE, vmap)
+    vmap = _Map()
+    TopExp.MapShapes_s(shape, TopAbs_VERTEX, vmap)
     fmap = _Ancestors()
     TopExp.MapShapesAndAncestors_s(shape, TopAbs_EDGE, TopAbs_FACE, fmap)
-    cache = {}
 
     def tangent_at(adaptor, u):
         point, d1 = gp_Pnt(), gp_Vec()
         adaptor.D1(u, point, d1)
-        return _unit(d1)
+        vec = _unit(d1)
+        return (0.0, 0.0, 0.0) if vec is None else vec
 
-    def record(k):
-        """Vertices, points and unit tangents at both ends of edge k; None if seam or degenerate."""
-        if k not in cache:
-            edge = TopoDS.Edge(emap.FindKey(k))
-            faces = ([TopoDS.Face(f) for f in fmap.FindFromKey(edge)]
-                     if fmap.Contains(edge) else [])
-            rec = None
-            if not BRep_Tool.Degenerated_s(edge) and not any(
-                    BRep_Tool.IsClosed_s(edge, f) for f in faces):
-                adaptor = BRepAdaptor_Curve(edge)
-                u0, u1 = adaptor.FirstParameter(), adaptor.LastParameter()
-                rec = {"vertices": (TopExp.FirstVertex_s(edge, False),
-                                    TopExp.LastVertex_s(edge, False)),
-                       "points": (_xyz(adaptor.Value(u0)), _xyz(adaptor.Value(u1))),
-                       "tangents": (tangent_at(adaptor, u0), tangent_at(adaptor, u1))}
-            cache[k] = rec
-        return cache[k]
+    records = []
+    start_is_seam = False
+    for k in range(1, count + 1):
+        edge = TopoDS.Edge(emap.FindKey(k))
+        faces = ([TopoDS.Face(f) for f in fmap.FindFromKey(edge)]
+                 if fmap.Contains(edge) else [])
+        is_seam = bool(BRep_Tool.Degenerated_s(edge) or any(
+            BRep_Tool.IsClosed_s(edge, f) for f in faces))
+        if k == start and is_seam:
+            start_is_seam = True
+        if is_seam:
+            records.append({
+                "edge_id": k,
+                "flags": native_bevel_options.EDGE_FLAG_SEAM_OR_DEGENERATE,
+                "v0": 0, "v1": 0,
+                "p0": (0.0, 0.0, 0.0), "p1": (0.0, 0.0, 0.0),
+                "t0": (0.0, 0.0, 0.0), "t1": (0.0, 0.0, 0.0),
+            })
+            continue
+        adaptor = BRepAdaptor_Curve(edge)
+        u0, u1 = adaptor.FirstParameter(), adaptor.LastParameter()
+        v0 = TopExp.FirstVertex_s(edge, False)
+        v1 = TopExp.LastVertex_s(edge, False)
+        records.append({
+            "edge_id": k,
+            "flags": 0,
+            "v0": int(vmap.FindIndex(v0)) if vmap.Contains(v0) else 0,
+            "v1": int(vmap.FindIndex(v1)) if vmap.Contains(v1) else 0,
+            "p0": _xyz(adaptor.Value(u0)),
+            "p1": _xyz(adaptor.Value(u1)),
+            "t0": tangent_at(adaptor, u0),
+            "t1": tangent_at(adaptor, u1),
+        })
 
-    def reached(vertex, point):
-        """Edge numbers meeting the junction: sharing `vertex`, or with an end within the gap."""
-        found = set()
-        if vmap.Contains(vertex):
-            found.update(emap.FindIndex(TopoDS.Edge(e)) for e in vmap.FindFromKey(vertex))
-        if gap > 0.0:
-            for k in range(1, count + 1):
-                rec = record(k)
-                if rec is not None and any(math.dist(p, point) <= gap for p in rec["points"]):
-                    found.add(k)
-        return found
-
-    def entry_end(rec, vertex, point):
-        """0 or 1 when exactly one end of the edge meets the junction, else None."""
-        ends = [e for e in (0, 1) if rec["vertices"][e].IsSame(vertex)
-                or (gap > 0.0 and math.dist(rec["points"][e], point) <= gap)]
-        return ends[0] if len(ends) == 1 else None
-
-    branch_points = []
-
-    def walk(k, leave, out_dir, visited):
-        """Edges chained on from edge `k`, which is left at end `leave` travelling `out_dir`."""
-        chain = []
-        while True:
-            rec = record(k)
-            vertex, point = rec["vertices"][leave], rec["points"][leave]
-            options = []
-            for n in sorted(reached(vertex, point) - visited):
-                nxt = record(n)
-                enter = None if nxt is None else entry_end(nxt, vertex, point)
-                if enter is None:
-                    continue
-                if enter == 0:
-                    entering, next_leave = nxt["tangents"][0], 1
-                    next_out = nxt["tangents"][1]
-                else:
-                    entering, next_leave = _neg(nxt["tangents"][1]), 0
-                    next_out = _neg(nxt["tangents"][0])
-                joins = (continuity == "Position" or (
-                    out_dir is not None and entering is not None
-                    and _turn_degrees(out_dir, entering) <= angle_limit))
-                if joins:
-                    options.append((n, next_leave, next_out))
-            if not options:
-                return chain
-            if len(options) > 1:
-                branch_points.append(point)
-                return chain
-            k, leave, out_dir = options[0]
-            visited.add(k)
-            chain.append(k)
-
-    first = record(start)
-    if first is None:
+    if start_is_seam:
         raise KernelError(f"edge {start} is a seam or degenerate edge and cannot start a chain")
-    visited = {start}
-    forward, backward = [], []
-    if direction in ("Forward", "Both"):
-        forward = walk(start, 1, first["tangents"][1], visited)
-    if direction in ("Backward", "Both"):
-        backward = walk(start, 0, _neg(first["tangents"][0]), visited)
+    try:
+        chain, branch_points = native_bevel_options.plan_edge_chain(
+            records, start, continuity=continuity,
+            angle_tolerance_deg=angle_limit, gap_tolerance=gap,
+            direction=direction)
+    except ValueError as exc:
+        raise KernelError(str(exc)) from exc
     if report is not None:
         report["branch_points"] = list(branch_points)
-    return list(reversed(backward)) + [start] + forward
+    return chain
+
+
+def face_edge_descriptors(shape, face_index):
+    """Extract 1-based edge IDs and seam/degenerate flags belonging to face `face_index`.
+
+    Returns ``{"face_edges": [...], "face_edge_flags": [...], "valid_edges": [...]}``
+    for pure-Rust selection planning in :mod:`narwhal3d.native_bevel_options`.
+    """
+    _need()
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
+    from OCP.BRepLib import BRepLib
+    from OCP.GeomAbs import (GeomAbs_C1, GeomAbs_C2, GeomAbs_C3, GeomAbs_CN,
+                             GeomAbs_G1, GeomAbs_G2)
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
+    from OCP.TopExp import TopExp, TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+    from OCP.collections import (
+        IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher as _Ancestors,
+        IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as _Map)
+
+    from .. import native_bevel_options
+
+    try:
+        copied = BRepBuilderAPI_Copy(shape, True).Shape()
+        BRepLib.EncodeRegularity_s(copied)
+    except Exception as exc:  # noqa: BLE001
+        raise KernelError(f"FaceEdges: failed to classify edge continuity: {exc}") from exc
+
+    fmap = _Map()
+    TopExp.MapShapes_s(copied, TopAbs_FACE, fmap)
+    fcount = fmap.Extent()
+    idx = int(face_index)
+    if idx != face_index or not 1 <= idx <= fcount:
+        raise KernelError(f"face index {face_index} out of range; this shape has {fcount} "
+                          f"faces numbered 1..{fcount}")
+    emap = _Map()
+    TopExp.MapShapes_s(copied, TopAbs_EDGE, emap)
+    ecount = emap.Extent()
+    ef_ancestors = _Ancestors()
+    TopExp.MapShapesAndAncestors_s(copied, TopAbs_EDGE, TopAbs_FACE, ef_ancestors)
+    tangent_continuities = (
+        GeomAbs_G1, GeomAbs_G2, GeomAbs_C1, GeomAbs_C2, GeomAbs_C3, GeomAbs_CN
+    )
+
+    face = TopoDS.Face(fmap.FindKey(idx))
+    face_edges = []
+    face_edge_flags = []
+    exp = TopExp_Explorer(face, TopAbs_EDGE)
+    while exp.More():
+        edge = TopoDS.Edge(exp.Current())
+        eid = int(emap.FindIndex(edge))
+        if eid >= 1:
+            faces = ([TopoDS.Face(f) for f in ef_ancestors.FindFromKey(edge)]
+                     if ef_ancestors.Contains(edge) else [])
+            is_seam = bool(BRep_Tool.Degenerated_s(edge) or any(
+                BRep_Tool.IsClosed_s(edge, f) for f in faces))
+            distinct_faces = []
+            for f in faces:
+                if not any(f.IsSame(prev) for prev in distinct_faces):
+                    distinct_faces.append(f)
+            is_tangent = False
+            if len(distinct_faces) == 2:
+                try:
+                    continuity = BRep_Tool.Continuity_s(
+                        edge, distinct_faces[0], distinct_faces[1])
+                except Exception as exc:  # noqa: BLE001
+                    raise KernelError(
+                        f"FaceEdges: failed to read edge continuity on edge {eid}: {exc}"
+                    ) from exc
+                is_tangent = continuity in tangent_continuities
+            flags = 0
+            if is_seam:
+                flags |= native_bevel_options.EDGE_FLAG_SEAM_OR_DEGENERATE
+            if is_tangent:
+                flags |= native_bevel_options.EDGE_FLAG_TANGENT
+            face_edges.append(eid)
+            face_edge_flags.append(flags)
+        exp.Next()
+    return {
+        "face_edges": face_edges,
+        "face_edge_flags": face_edge_flags,
+        "valid_edges": list(range(1, ecount + 1)),
+    }
 
 
 def edge_midpoint(shape, index):
@@ -3445,6 +3486,24 @@ def local_subobject_signature(shape, kind, index):
         "bounds": [[float(value) for value in corner] for corner in bounds],
         "adjacency": _local_signature_adjacency(shape, kind, part),
     }
+
+
+def resolve_edge_targets(shape, hints, targets):
+    """Resolve persisted edge_targets signatures via native/geometry_core::recipe_bevels::resolve_in."""
+    _need()
+    import json
+
+    if not isinstance(targets, (list, tuple)) or len(targets) != len(hints):
+        raise KernelError("persisted edge_targets signatures are missing or mismatched")
+    native_geometry = _sibling("native_geometry")
+    if native_geometry is None:
+        raise KernelError("native edge target resolution is unavailable: geometry-core loader missing")
+    brep = shape_to_bytes(shape, triangles=False)
+    payload = json.dumps({"hints": list(hints), "targets": list(targets)}, allow_nan=False)
+    outcome = native_geometry.resolve_edge_targets(brep, payload, len(hints))
+    if not outcome.ok:
+        raise KernelError(outcome.detail or "native edge target resolution failed")
+    return list(outcome.data)
 
 
 def _local_part_measure(part, kind):

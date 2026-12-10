@@ -20,6 +20,7 @@ pub mod alias_owned;
 pub mod arclength;
 pub mod array_polar_spec;
 pub mod bearing_owned;
+pub mod bevel_options;
 pub mod blend;
 pub mod blend_crv;
 pub mod bounding_box;

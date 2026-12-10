@@ -733,6 +733,52 @@ def replay_recipe(recipe_json, *, supervised=False, in_worker=False):
             return MoveResult("error", detail=f"native recipe replay transport failed: {exc}")
 
 
+def resolve_edge_targets_available():
+    with _lock:
+        binding = _load_locked()
+        return (binding is not None
+                and bool(int(binding.library.narwhal_geometry_core_capabilities()) & CAP_RECIPE_REPLAY)
+                and hasattr(binding.library, "narwhal_geometry_core_resolve_edge_targets_v1"))
+
+
+def resolve_edge_targets(brep, targets_json, count):
+    """Resolve persisted edge_targets signatures on exact BinTools bytes via recipe_bevels.rs."""
+    with _lock:
+        if not resolve_edge_targets_available():
+            return MoveResult("unavailable", detail="native edge target resolution capability unavailable")
+        try:
+            data = bytes(brep)
+            if not data or len(data) > MAX_BUFFER_BYTES:
+                return MoveResult("error", status=-2, detail="BRep input exceeds transport budget")
+            payload = targets_json.encode("utf-8") if isinstance(targets_json, str) else bytes(targets_json)
+            if not payload or len(payload) > MAX_BUFFER_BYTES:
+                return MoveResult("error", status=-2, detail="edge_targets payload exceeds transport budget")
+            expected = int(count)
+            if expected < 0 or expected > MAX_BUFFER_BYTES // ctypes.sizeof(ctypes.c_uint64):
+                return MoveResult("error", status=-1, detail="invalid edge target count")
+            fn = _load_locked().library.narwhal_geometry_core_resolve_edge_targets_v1
+            fn.argtypes = [_ByteP, ctypes.c_size_t, _ByteP, ctypes.c_size_t,
+                           ctypes.POINTER(ctypes.c_uint64), ctypes.c_size_t,
+                           _ByteP, ctypes.c_size_t]
+            fn.restype = ctypes.c_int64
+            brep_buf = (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
+            json_buf = (ctypes.c_ubyte * len(payload)).from_buffer_copy(payload)
+            detail = (ctypes.c_ubyte * 1024)()
+            out = (ctypes.c_uint64 * expected)() if expected > 0 else None
+            written = int(fn(brep_buf, len(data), json_buf, len(payload),
+                             out, expected, detail, len(detail)))
+            if written < 0:
+                message = bytes(detail).split(b"\0", 1)[0].decode("utf-8", "replace")
+                return MoveResult("refused" if written == STATUS_RECIPE_REFUSED else "error",
+                                  status=written, detail=message)
+            if written != expected:
+                return MoveResult("error", status=written,
+                                  detail="native edge target resolution count mismatch")
+            return MoveResult("ok", data=[int(out[i]) for i in range(written)], status=0)
+        except (TypeError, ValueError, OverflowError, OSError) as exc:
+            return MoveResult("error", detail=f"native edge target resolution transport failed: {exc}")
+
+
 CAP_STEP_EXPORT = 1 << 12
 
 

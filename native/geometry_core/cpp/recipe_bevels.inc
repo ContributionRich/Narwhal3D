@@ -533,13 +533,62 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_bevel_contours(
   });
 }
 
+// OURS: TrimAndJoin=No extracts only the exact newly generated bevel/corner analytic
+// faces into a valid TopoDS_Compound without replacing the input solid.
+template <typename Maker>
+bool extract_untrimmed_bevel_faces(
+    const TopoDS_Shape& shape, Maker& mk, const BevelMap& edges,
+    const std::uint64_t* const chosen, const std::size_t count,
+    const TopoDS_Shape& result, TopoDS_Compound& out) {
+  BevelMap kept_or_mod;
+  BevelMap orig_faces;
+  TopExp::MapShapes(shape, TopAbs_FACE, orig_faces);
+  for (int idx = 1; idx <= orig_faces.Extent(); ++idx) {
+    const TopoDS_Face f = TopoDS::Face(orig_faces.FindKey(idx));
+    kept_or_mod.Add(f);
+    for (TopTools_ListOfShape::Iterator it(mk.Modified(f)); it.More(); it.Next()) {
+      for (TopExp_Explorer mexp(it.Value(), TopAbs_FACE); mexp.More(); mexp.Next()) {
+        kept_or_mod.Add(TopoDS::Face(mexp.Current()));
+      }
+    }
+  }
+  BevelMap new_faces;
+  for (std::size_t k = 0; k < count; ++k) {
+    for (TopTools_ListOfShape::Iterator it(mk.Generated(bevel_edge(edges, chosen[k])));
+         it.More(); it.Next()) {
+      for (TopExp_Explorer gexp(it.Value(), TopAbs_FACE); gexp.More(); gexp.Next()) {
+        new_faces.Add(TopoDS::Face(gexp.Current()));
+      }
+    }
+  }
+  for (TopExp_Explorer rexp(result, TopAbs_FACE); rexp.More(); rexp.Next()) {
+    const TopoDS_Face rf = TopoDS::Face(rexp.Current());
+    if (!kept_or_mod.Contains(rf)) {
+      new_faces.Add(rf);
+    }
+  }
+  if (new_faces.Extent() == 0) {
+    return false;
+  }
+  BRep_Builder builder;
+  builder.MakeCompound(out);
+  for (int idx = 1; idx <= new_faces.Extent(); ++idx) {
+    builder.Add(out, TopoDS::Face(new_faces.FindKey(idx)));
+  }
+  return replay_valid(out);
+}
+
 // occt_backend.bevel_edges. laws == null: Add(size, edge) per chosen edge. Otherwise
 // (fillet only) Add(edge) per chosen edge, then per chosen edge SetRadius on its contour
-// with laws[2k], laws[2k+1] (already oriented by Rust). Replaces the top shape.
+// with laws[2k], laws[2k+1] (already oriented by Rust). trim_and_join == 0 extracts
+// only the exact newly generated bevel/corner faces as a TopoDS_Compound. Replaces the
+// top shape.
 extern "C" std::int32_t narwhal_occt_adapter_replay_bevel(
     void* const context, const std::uint32_t chamfer, const double size,
-    const std::uint64_t* const chosen, const std::size_t count, const double* const laws) noexcept {
-  if (chosen == nullptr || count == 0 || chamfer > 1 || (chamfer == 1 && laws != nullptr)) {
+    const std::uint64_t* const chosen, const std::size_t count, const double* const laws,
+    const std::uint32_t trim_and_join) noexcept {
+  if (chosen == nullptr || count == 0 || chamfer > 1 || trim_and_join > 1 ||
+      (chamfer == 1 && laws != nullptr)) {
     return kInvalidArgument;
   }
   return replay_guard(context, [&](RecipeReplay& replay) {
@@ -553,6 +602,14 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_bevel(
       mk.Build();
       if (!mk.IsDone()) return kKernelFailure;
       result = mk.Shape();
+      if (trim_and_join == 0) {
+        TopoDS_Compound comp;
+        if (!extract_untrimmed_bevel_faces(shape, mk, edges, chosen, count, result, comp)) {
+          return kKernelFailure;
+        }
+        replay.stack.back() = comp;
+        return kOk;
+      }
     } else {
       BRepFilletAPI_MakeFillet mk(shape);
       if (laws == nullptr) {
@@ -574,6 +631,14 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_bevel(
       mk.Build();
       if (!mk.IsDone()) return kKernelFailure;
       result = mk.Shape();
+      if (trim_and_join == 0) {
+        TopoDS_Compound comp;
+        if (!extract_untrimmed_bevel_faces(shape, mk, edges, chosen, count, result, comp)) {
+          return kKernelFailure;
+        }
+        replay.stack.back() = comp;
+        return kOk;
+      }
     }
     // A built but invalid or open result is a named refusal, not a kernel failure.
     if (!replay_valid(result) || !replay_airtight(result)) {

@@ -305,7 +305,7 @@ pub(crate) fn span_metadata_is_valid<T>(pointer: *const T, length: usize) -> boo
     bytes <= isize::MAX as usize && (pointer as usize).checked_add(bytes).is_some()
 }
 
-fn spans_overlap(
+pub(crate) fn spans_overlap(
     first: *const u8,
     first_length: usize,
     second: *const u8,

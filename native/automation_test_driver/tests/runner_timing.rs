@@ -306,6 +306,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and reviewed PR #414 (STL/OBJ/DXF suites to Rust),
 // and reviewed PR #417 (alias/macro/command-search suites to Rust),
 // and reviewed PR #418 (PR418),
+// and reviewed PR #391 Implement remaining FilletEdge and ChamferEdge options (Refs,
 // and the native input-event actual-host suite (#216),
 // and the native startup entry (#218: native/startup replaces spike/test_open_arg.py),
 // and the out-of-process save shadow and S4 native writer suites,
@@ -315,8 +316,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
 // and PR #298 (ExtrudeCrv / ExtrudeSrf options).
 const REVIEWED_DISPATCH_SHA: &str =
-    "ce4e700b8afc90feff6c431f3782a369e00e9fce0e50c1ca670db8bc40e50b47";
-const REVIEWED_ADDITIONS: [&str; 67] = [
+    "614fe626638dd3960c793b2014e59a751fd1f627773590b21dc780e30ca8b6a8";
+const REVIEWED_ADDITIONS: [&str; 68] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -512,6 +513,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     // A4 painter-4: the live native-painter pixel suite (behind the GUI lock).
     r#"    run "Native painter exact pixels live (Draw-list ABI 4)" "$PYTHON" spike/test_native_painter_gui.py --launch
+"#,
+    r#"    spike/test_fillet_chamfer_options.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored

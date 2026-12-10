@@ -1,0 +1,722 @@
+"""Tests for FilletEdge and ChamferEdge options backed by narwhal_pure_core.
+
+Covers:
+1. Direct Rust C ABI and ``narwhal3d.native_bevel_options`` parity, refusal,
+   short-buffer, and error contracts for ``ChainEdges``, ``FaceEdges``,
+   ``PreviousEdgeSelection``, ``Edit``, and ``TrimAndJoin``.
+2. Isolated command-wiring tests for ``FilletEdgeCmd`` and ``ChamferEdgeCmd``
+   exercising ``FaceEdges``, ``PreviousEdgeSelection``, ``Edit``, ``TrimAndJoin``,
+   and explicit ``History`` refusal (compatible with or without ``rhino3dm``/OCCT).
+"""
+from __future__ import annotations
+
+import ctypes
+import importlib.util
+import math
+import os
+from pathlib import Path
+import sys
+import types
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+if "narwhal3d" not in sys.modules:
+    _pkg = types.ModuleType("narwhal3d")
+    _pkg.__path__ = [str(ROOT / "narwhal3d")]
+    _pkg.__package__ = "narwhal3d"
+    sys.modules["narwhal3d"] = _pkg
+
+from narwhal3d import native_bevel_options  # noqa: E402
+
+try:
+    import rhino3dm as _r3  # noqa: F401
+    _HAVE_RHINO3DM = True
+except ImportError:
+    _HAVE_RHINO3DM = False
+
+
+class BevelOptionsNativeTests(unittest.TestCase):
+    def setUp(self):
+        native_bevel_options._reset_for_tests()
+
+    def test_edge_chain_loop_direction_branch_gap_and_curvature_refusal(self):
+        loop = [
+            {"edge_id": 1, "flags": 0, "v0": 10, "v1": 20,
+             "p0": (0, 0, 0), "p1": (1, 0, 0), "t0": (1, 0, 0), "t1": (1, 0, 0)},
+            {"edge_id": 2, "flags": 0, "v0": 20, "v1": 30,
+             "p0": (1, 0, 0), "p1": (2, 1, 0), "t0": (1, 0, 0), "t1": (0, 1, 0)},
+            {"edge_id": 3, "flags": 0, "v0": 30, "v1": 40,
+             "p0": (2, 1, 0), "p1": (1, 2, 0), "t0": (0, 1, 0), "t1": (-1, 0, 0)},
+            {"edge_id": 4, "flags": 0, "v0": 40, "v1": 10,
+             "p0": (1, 2, 0), "p1": (0, 0, 0), "t0": (-1, 0, 0), "t1": (1, 0, 0)},
+        ]
+        before = native_bevel_options._native_calls
+        edges, branches = native_bevel_options.plan_edge_chain(
+            loop, 1, continuity="Tangency", angle_tolerance_deg=1.0,
+            gap_tolerance=0.0, direction="Both",
+        )
+        self.assertEqual(native_bevel_options._native_calls, before + 1)
+        self.assertEqual(edges, [1, 2, 3, 4])
+        self.assertEqual(branches, [])
+
+        fwd, _ = native_bevel_options.plan_edge_chain(loop, 1, direction="Forward")
+        back, _ = native_bevel_options.plan_edge_chain(loop, 1, direction="Backward")
+        self.assertEqual(fwd, [1, 2, 3, 4])
+        self.assertEqual(back, [2, 3, 4, 1])
+
+        # Branch stop reports junction point
+        branched = [
+            {"edge_id": 1, "v0": 10, "v1": 20,
+             "p0": (0, 0, 0), "p1": (1, 0, 0), "t0": (1, 0, 0), "t1": (1, 0, 0)},
+            {"edge_id": 2, "v0": 20, "v1": 30,
+             "p0": (1, 0, 0), "p1": (2, 0, 0), "t0": (1, 0, 0), "t1": (1, 0, 0)},
+            {"edge_id": 3, "v0": 20, "v1": 40,
+             "p0": (1, 0, 0), "p1": (2, 0, 0), "t0": (1, 0, 0), "t1": (1, 0, 0)},
+        ]
+        b_edges, b_pts = native_bevel_options.plan_edge_chain(branched, 1)
+        self.assertEqual(b_edges, [1])
+        self.assertEqual(b_pts, [(1.0, 0.0, 0.0)])
+
+        # Gap bridging
+        gapped = [
+            {"edge_id": 1, "v0": 10, "v1": 20,
+             "p0": (0, 0, 0), "p1": (10, 0, 0), "t0": (1, 0, 0), "t1": (1, 0, 0)},
+            {"edge_id": 2, "v0": 30, "v1": 40,
+             "p0": (10.004, 0, 0), "p1": (20, 0, 0), "t0": (1, 0, 0), "t1": (1, 0, 0)},
+        ]
+        self.assertEqual(native_bevel_options.plan_edge_chain(gapped, 1, gap_tolerance=0.0)[0], [1])
+        self.assertEqual(native_bevel_options.plan_edge_chain(gapped, 1, gap_tolerance=0.005)[0], [1, 2])
+
+        # Asymmetric non-axis-aligned tangent boundary (17 deg vs 20.5 deg -> 3.5 deg)
+        # with edge 2 stored in reversed orientation (sharing v1=20, tangent = -t2).
+        a1, a2 = math.radians(17.0), math.radians(20.5)
+        t1 = (math.cos(a1), math.sin(a1), 0.0)
+        t2 = (math.cos(a2), math.sin(a2), 0.0)
+        p_mid = (3.7 * t1[0], 3.7 * t1[1], 1.25)
+        p_far = (p_mid[0] + 2.9 * t2[0], p_mid[1] + 2.9 * t2[1], 1.25)
+        tilted = [
+            {"edge_id": 1, "v0": 10, "v1": 20, "p0": (0.0, 0.0, 1.25), "p1": p_mid, "t0": t1, "t1": t1},
+            {"edge_id": 2, "v0": 30, "v1": 20, "p0": p_far, "p1": p_mid,
+             "t0": (-t2[0], -t2[1], 0.0), "t1": (-t2[0], -t2[1], 0.0)},
+        ]
+        self.assertEqual(
+            native_bevel_options.plan_edge_chain(tilted, 1, angle_tolerance_deg=3.0, direction="Forward")[0],
+            [1],
+        )
+        self.assertEqual(
+            native_bevel_options.plan_edge_chain(tilted, 1, angle_tolerance_deg=4.0, direction="Forward")[0],
+            [1, 2],
+        )
+
+        # Curvature explicitly refused
+        with self.assertRaises(ValueError) as cm:
+            native_bevel_options.plan_edge_chain(gapped, 1, continuity="Curvature")
+        self.assertIn("Curvature is not implemented yet", str(cm.exception))
+
+    def test_face_edges_and_previous_selection_planning(self):
+        res = native_bevel_options.plan_face_edges(
+            [8, 3, 5, 3, 7],
+            [0, 0, native_bevel_options.EDGE_FLAG_SEAM_OR_DEGENERATE, 0, 0],
+            [1, 2, 3, 4, 5, 6, 7, 8],
+            [7, 1],
+        )
+        self.assertEqual(res, {"merged": (7, 1, 3, 8), "added": 2, "skipped_seam": 1})
+
+        prev = native_bevel_options.plan_previous_selection(
+            [4, 2, 99, 2, 1], [1, 2, 3, 4], [2]
+        )
+        self.assertEqual(prev, {"merged": (2, 4, 1), "restored": 3, "added": 2, "missing": 1})
+
+    def test_edit_recipe_validation_and_trim_plan(self):
+        base = {"kind": "box", "dx": 10.0, "dy": 10.0, "dz": 10.0}
+        valid_fillet = {
+            "kind": "fillet",
+            "size": 0.5,
+            "a": base,
+            "edges": [1, 2],
+            "edge_targets": [{"id": 1}, {"id": 2}],
+            "edge_radii": [[0.5, 0.75], [0.5, 0.5]],
+            "edge_endpoints": [[[0, 0, 0], [10, 0, 0]], [[10, 0, 0], [10, 10, 0]]],
+        }
+        self.assertIsNone(native_bevel_options.validate_edit_recipe("fillet", valid_fillet))
+        self.assertIn("not a matching chamfer",
+                      native_bevel_options.validate_edit_recipe("chamfer", valid_fillet))
+        self.assertIn("transformed",
+                      native_bevel_options.validate_edit_recipe("fillet", {**valid_fillet, "xform": [1]}))
+        self.assertIn("untrimmed",
+                      native_bevel_options.validate_edit_recipe("fillet", {**valid_fillet, "trim_and_join": False}))
+        self.assertIn("base solid",
+                      native_bevel_options.validate_edit_recipe("fillet", {"kind": "fillet", "size": 0.5}))
+        self.assertIn("radius laws",
+                      native_bevel_options.validate_edit_recipe(
+                          "chamfer", {**valid_fillet, "kind": "chamfer"}))
+
+        solid_plan = native_bevel_options.plan_trim_and_join(True, False, False, 2)
+        self.assertEqual(solid_plan, {
+            "replace_input": True,
+            "require_airtight": True,
+            "record_trim_flag": False,
+            "keep_previous_selection": True,
+        })
+        sheet_plan = native_bevel_options.plan_trim_and_join(False, False, True, 2)
+        self.assertEqual(sheet_plan, {
+            "replace_input": False,
+            "require_airtight": False,
+            "record_trim_flag": True,
+            "keep_previous_selection": True,
+        })
+        with self.assertRaises(ValueError):
+            native_bevel_options.plan_trim_and_join(False, True, False, 2)
+
+    def test_direct_c_abi_short_buffer_and_missing_library_refusal(self):
+        native_bevel_options._binding()
+        lib = native_bevel_options._cache[2]
+        fn = lib.narwhal_pure_core_bevel_face_edges_v1
+
+        face = (ctypes.c_uint32 * 2)(4, 2)
+        flags = (ctypes.c_uint32 * 2)(0, 0)
+        valid = (ctypes.c_uint32 * 4)(1, 2, 3, 4)
+        existing = (ctypes.c_uint32 * 1)(1)
+        sentinel = native_bevel_options._SENTINEL_U32
+        out_buf = (ctypes.c_uint32 * 4)(sentinel, sentinel, sentinel, sentinel)
+        out_len = ctypes.c_size_t(0)
+        out_added = ctypes.c_size_t(0)
+        out_skipped = ctypes.c_size_t(0)
+
+        rc_short = fn(
+            face, 2, flags, 2, valid, 4, existing, 1,
+            out_buf, 1,
+            ctypes.byref(out_len), ctypes.byref(out_added), ctypes.byref(out_skipped),
+        )
+        self.assertEqual(rc_short, native_bevel_options.ERR_SHORT_BUFFER)
+        self.assertEqual(out_len.value, 3)
+        self.assertEqual(list(out_buf), [sentinel] * 4)
+
+        with patch.dict(os.environ, {"NARWHAL_PURE_CORE": ""}):
+            native_bevel_options._reset_for_tests()
+            with self.assertRaises(native_bevel_options.NativeBevelOptionsError):
+                native_bevel_options.plan_trim_and_join(True, False, False, 1)
+
+
+def _load_isolated_solid_commands():
+    """Load real ``narwhal3d.solid_commands`` with minimal stubs for rhino3dm/OCCT/bridge.
+
+    Binds stubs onto BOTH ``sys.modules[...]`` AND ``narwhal3d`` package attributes,
+    returning ``(solid_mod, env, cleanup)`` so tests run identically whether ``rhino3dm``
+    is installed (Linux CI PURE_SUITES) or absent (Windows).
+    """
+    pkg = sys.modules["narwhal3d"]
+    mod_names = [
+        "rhino3dm",
+        "narwhal3d.options",
+        "narwhal3d.commands",
+        "narwhal3d.bridge",
+        "narwhal3d.curve_inputs",
+        "narwhal3d.kernel",
+        "narwhal3d.solid_commands",
+    ]
+    saved_modules = {name: sys.modules.get(name) for name in mod_names}
+    pkg_attrs = ["options", "commands", "bridge", "curve_inputs", "kernel", "solid_commands"]
+    saved_pkg_attrs = {attr: getattr(pkg, attr, _MISSING) for attr in pkg_attrs}
+
+    class FakeBrep:
+        def __init__(self, tag, recipe=None, master=None):
+            self.tag = tag
+            self.recipe = recipe
+            self.master = master if master is not None else {"tag": tag, "airtight": True, "valid": True}
+
+    class FakeExtrusion(FakeBrep):
+        pass
+
+    r3_stub = types.ModuleType("rhino3dm")
+    r3_stub.Brep = FakeBrep
+    r3_stub.Extrusion = FakeExtrusion
+
+    # Load real narwhal3d/options.py so option parsing/matching/toggles are real.
+    opt_spec = importlib.util.spec_from_file_location("narwhal3d.options", ROOT / "narwhal3d" / "options.py")
+    opt_mod = importlib.util.module_from_spec(opt_spec)
+    opt_spec.loader.exec_module(opt_mod)
+
+    class BaseCommand:
+        options = ()
+        def __init__(self):
+            self.opt = {o.name: o.default for o in self.options}
+            self.pending_option = None
+
+        def begin(self, ctx):
+            return self.prompt, False
+
+        def feed(self, text, ctx):
+            return self._feed(text, ctx)
+
+        def _feed(self, text, ctx):
+            if self.pending_option is not None:
+                opt = self.pending_option
+                self.pending_option = None
+                raw = (text or "").strip()
+                if not raw:
+                    return f"{self.name}: kept {opt.name}={self.opt[opt.name]}", False
+                val = float(raw)
+                self.opt[opt.name] = val
+                return self.on_option_set(opt, val, ctx)
+            return "", False
+
+        def _apply_option(self, match, ctx):
+            if match.status == opt_mod.SET:
+                self.opt[match.option.name] = match.value
+                return self.on_option_set(match.option, match.value, ctx)
+            if match.status == opt_mod.NEEDS_VALUE:
+                self.pending_option = match.option
+                return self.prompt, False
+            if match.status == opt_mod.BRANCH:
+                return self.on_mode(match.option.name, ctx)
+            return match.message, False
+
+        def on_mode(self, name, ctx):
+            return f"{self.name}: {name} is not implemented yet", False
+
+        def on_option_set(self, option, value, ctx):
+            return f"{self.name}: {option.name}={value}", False
+
+    commands_stub = types.ModuleType("narwhal3d.commands")
+    commands_stub.OBJECTS = "OBJECTS"
+    commands_stub.OBJECTS_MULTI = "OBJECTS_MULTI"
+    commands_stub.POINT = "POINT"
+    commands_stub.DISTANCE = "DISTANCE"
+    commands_stub.NUMBER = "NUMBER"
+    commands_stub.INTEGER = "INTEGER"
+    commands_stub.STRING = "STRING"
+    commands_stub.NAME = "NAME"
+    commands_stub.Command = BaseCommand
+    commands_stub.HeightAxisMixin = type("HeightAxisMixin", (), {})
+    commands_stub.COMMANDS = {}
+    commands_stub._num = lambda v: f"{float(v):g}"
+    commands_stub._layer_index_of = lambda ctx, name: 0
+    commands_stub._remove_object_from_scene = lambda ob: None
+    commands_stub._document_tolerance = lambda ctx: 0.001
+    commands_stub.parse_number = lambda raw: float(raw)
+
+    kernel_stub = types.ModuleType("narwhal3d.kernel")
+    kernel_stub.KernelError = ValueError
+    kernel_stub.recipe_of = lambda geom: getattr(geom, "recipe", None)
+    kernel_stub.master_of = lambda geom: getattr(geom, "master", None)
+    kernel_stub.honesty_problem = lambda geom: None
+
+    # Synthetic 12-edge box topology
+    edge_ends = {
+        i: ((float(i), 0.0, 0.0), (float(i), 10.0, 0.0)) for i in range(1, 13)
+    }
+    face_map = {
+        1: {"face_edges": [1, 2, 3, 4], "face_edge_flags": [0, 0, 0, 0], "valid_edges": list(range(1, 13))},
+        2: {"face_edges": [5, 6, 7], "face_edge_flags": [0, native_bevel_options.EDGE_FLAG_SEAM_OR_DEGENERATE, 0], "valid_edges": list(range(1, 13))},
+        3: {"face_edges": [8, 9, 10, 11], "face_edge_flags": [0, native_bevel_options.EDGE_FLAG_TANGENT, 0, 0], "valid_edges": list(range(1, 13))},
+    }
+
+    class FakeOcct:
+        def edge_curves(self, operand):
+            return [{"index": i} for i in range(1, operand.get("edge_count", 13))]
+
+        def edge_midpoint(self, operand, eid):
+            p0, p1 = edge_ends[eid]
+            return ((p0[0] + p1[0]) / 2.0, (p0[1] + p1[1]) / 2.0, (p0[2] + p1[2]) / 2.0)
+
+        def resolve_edge_targets(self, operand, hints, targets):
+            if not isinstance(targets, (list, tuple)) or len(targets) != len(hints):
+                raise ValueError("persisted edge_targets signatures are missing or mismatched")
+            resolved = []
+            for target in targets:
+                if not isinstance(target, dict) or "id" not in target:
+                    raise ValueError("persisted edge target signature is missing or malformed")
+                resolved.append(int(target["id"]))
+            return resolved
+
+        def is_airtight(self, master):
+            return bool(master.get("airtight", True))
+
+        def is_valid(self, master):
+            return bool(master.get("valid", True))
+
+    fake_occt = FakeOcct()
+
+    bridge_stub = types.ModuleType("narwhal3d.bridge")
+    bridge_stub._last_decline = None
+    bridge_stub._occt = lambda: fake_occt
+    bridge_stub._occt_operand = lambda geom: getattr(geom, "master", None)
+    bridge_stub.last_occt_decline = lambda: bridge_stub._last_decline
+    bridge_stub.bevel_affected_edges_occt = lambda geom, size, edge_indices, chamfer=False: list(edge_indices)
+    bridge_stub.bevel_edge_endpoints_occt = lambda geom, edge_indices: {i: list(edge_ends[i]) for i in edge_indices}
+    bridge_stub.bevel_edge_sections_occt = lambda *a, **kw: None
+    bridge_stub.bevel_face_edges_occt = lambda geom, face_id: face_map[face_id]
+
+    def _fake_solid_from_recipe(recipe):
+        return FakeBrep("RebuiltBase", recipe=recipe, master={"tag": "RebuiltBase", "airtight": True, "valid": True, "edge_count": 13})
+
+    def _fake_bevel_edges_occt(geom, size, chamfer=False, edge_points=None,
+                               edge_indices=None, edge_radii=None, edge_endpoints=None,
+                               trim_and_join=True):
+        kind = "chamfer" if chamfer else "fillet"
+        recipe = {"kind": kind, "size": float(size), "a": geom.recipe}
+        if edge_indices is not None:
+            recipe["edges"] = list(dict.fromkeys(edge_indices))
+            recipe["edge_targets"] = [{"id": i} for i in recipe["edges"]]
+            if edge_radii is not None:
+                recipe["edge_radii"] = [list(edge_radii.get(i, (size, size))) for i in recipe["edges"]]
+                recipe["edge_endpoints"] = [list(edge_endpoints[i]) for i in recipe["edges"]]
+        if not trim_and_join:
+            recipe["trim_and_join"] = False
+        master = {"tag": f"{kind}_out", "airtight": bool(trim_and_join), "valid": True, "edge_count": 13}
+        return FakeBrep(f"{kind}_out", recipe=recipe, master=master)
+
+    bridge_stub.solid_from_recipe_occt = _fake_solid_from_recipe
+    bridge_stub.bevel_edges_occt = _fake_bevel_edges_occt
+
+    curve_inputs_stub = types.ModuleType("narwhal3d.curve_inputs")
+    curve_inputs_stub.PickSequence = type("PickSequence", (), {})
+
+    stubs = {
+        "rhino3dm": r3_stub,
+        "narwhal3d.options": opt_mod,
+        "narwhal3d.commands": commands_stub,
+        "narwhal3d.bridge": bridge_stub,
+        "narwhal3d.curve_inputs": curve_inputs_stub,
+        "narwhal3d.kernel": kernel_stub,
+    }
+    for full_name, mod in stubs.items():
+        sys.modules[full_name] = mod
+        if full_name.startswith("narwhal3d."):
+            setattr(pkg, full_name.split(".", 1)[1], mod)
+
+    solid_spec = importlib.util.spec_from_file_location(
+        "narwhal3d.solid_commands", ROOT / "narwhal3d" / "solid_commands.py"
+    )
+    solid_mod = importlib.util.module_from_spec(solid_spec)
+    sys.modules["narwhal3d.solid_commands"] = solid_mod
+    setattr(pkg, "solid_commands", solid_mod)
+    solid_spec.loader.exec_module(solid_mod)
+
+    def cleanup():
+        for full_name, orig in saved_modules.items():
+            if orig is None:
+                sys.modules.pop(full_name, None)
+            else:
+                sys.modules[full_name] = orig
+        for attr, orig in saved_pkg_attrs.items():
+            if orig is _MISSING:
+                if hasattr(pkg, attr):
+                    delattr(pkg, attr)
+            else:
+                setattr(pkg, attr, orig)
+
+    return solid_mod, {"FakeBrep": FakeBrep}, cleanup
+
+
+_MISSING = object()
+
+
+class _FakeModel:
+    def __init__(self):
+        self.file = types.SimpleNamespace(
+            Settings=types.SimpleNamespace(ModelAngleToleranceRadians=0.017453292519943295)
+        )
+        self._objects = {}
+        self._next_id = 1
+
+    def add(self, name, geom, oid=None):
+        if oid is None:
+            oid = self._next_id
+            self._next_id += 1
+        self._objects[name] = (oid, geom)
+        return oid
+
+    def object_id_by_name(self, name):
+        entry = self._objects.get(name)
+        return entry[0] if entry else None
+
+    def remove_object(self, oid):
+        for name, (cur_id, _) in list(self._objects.items()):
+            if cur_id == oid:
+                del self._objects[name]
+                return True
+        return False
+
+    def geom_by_name(self, name):
+        entry = self._objects.get(name)
+        return entry[1] if entry else None
+
+    def names(self):
+        return list(self._objects.keys())
+
+
+class _FakeCtx:
+    def __init__(self, initial=()):
+        self.model = _FakeModel()
+        self.undo_captures = 0
+        self.added = []
+        self._selected = []
+        for name, geom in initial:
+            self.model.add(name, geom)
+
+    def geom_by_name(self, name):
+        return self.model.geom_by_name(name)
+
+    def object_by_name(self, name):
+        return None
+
+    def selected_objects(self):
+        return list(self._selected)
+
+    def note_change(self, label=None):
+        self.undo_captures += 1
+
+    def add_geometry(self, geom, base_name, layer_index=None):
+        self.note_change(base_name)
+        name = f"{base_name}_{len(self.added) + 1}"
+        self.model.add(name, geom)
+        self.added.append((name, geom))
+        return name, name
+
+
+class BevelOptionsCommandWiringTests(unittest.TestCase):
+    def setUp(self):
+        native_bevel_options._reset_for_tests()
+        self.solid, self.env, cleanup = _load_isolated_solid_commands()
+        self.addCleanup(cleanup)
+        self.solid._EdgeBevelCmd._previous_selection = None
+        self.FakeBrep = self.env["FakeBrep"]
+
+    def _box(self, tag="Box"):
+        return self.FakeBrep(
+            tag,
+            recipe={"kind": "box", "dx": 10.0, "dy": 10.0, "dz": 10.0},
+            master={"tag": tag, "airtight": True, "valid": True, "edge_count": 13},
+        )
+
+    def test_face_edges_selects_non_seam_edges_and_skips_seams(self):
+        ctx = _FakeCtx([("Box", self._box())])
+        cmd = self.solid.FilletEdgeCmd()
+        cmd.begin(ctx)
+
+        # Outside FaceEdges mode, pick_face returns None so normal picking is untouched.
+        self.assertIsNone(cmd.pick_face("Box", 1, None, ctx))
+
+        msg, done = cmd.feed("FaceEdges", ctx)
+        self.assertFalse(done)
+        self.assertIn("pick a face", msg)
+        self.assertTrue(cmd._face_edges_mode)
+        # While in FaceEdges mode, pick_edge yields to pick_face.
+        self.assertIsNone(cmd.pick_edge("Box", 1, (1, 5, 0), "plain", ctx))
+
+        msg, done = cmd.pick_face("Box", 2, None, ctx)
+        self.assertFalse(done)
+        self.assertFalse(cmd._face_edges_mode)
+        self.assertEqual(list(cmd._edge_points), [5, 7])
+        self.assertIn("skipped 1 seam/degenerate/tangent", msg)
+
+        # Commit produces exact solid in one Undo boundary
+        cmd.feed("", ctx)
+        msg, done = cmd.feed("", ctx)
+        self.assertTrue(done)
+        self.assertIn("Filleted 2 edge(s)", msg)
+        self.assertNotIn("Box", ctx.model.names())
+        self.assertEqual(len(ctx.added), 1)
+        self.assertEqual(ctx.added[0][1].recipe["edges"], [5, 7])
+
+    def test_trim_and_join_no_keeps_input_solid_and_records_recipe(self):
+        ctx = _FakeCtx([("Box", self._box())])
+        cmd = self.solid.ChamferEdgeCmd()
+        cmd.begin(ctx)
+        cmd.feed("NextChamferDistance=0.5", ctx)
+        cmd.pick_edge("Box", 1, (1, 5, 0), "plain", ctx)
+        cmd.feed("", ctx)  # -> EDIT_HANDLES
+
+        msg, done = cmd.feed("TrimAndJoin=No", ctx)
+        self.assertFalse(done)
+        self.assertIs(cmd.opt["TrimAndJoin"], False)
+        self.assertIn("TrimAndJoin=No", msg)
+
+        msg, done = cmd.feed("", ctx)
+        self.assertTrue(done)
+        self.assertIn("Chamfered 1 edge(s)", msg)
+        # Input solid remains intact; untrimmed bevel surface is added separately
+        self.assertIn("Box", ctx.model.names())
+        self.assertEqual(len(ctx.added), 1)
+        out_geom = ctx.added[0][1]
+        self.assertIs(out_geom.recipe["trim_and_join"], False)
+        self.assertIs(out_geom.master["airtight"], False)
+
+    def test_previous_edge_selection_recalls_committed_edges_and_refuses_when_empty(self):
+        ctx = _FakeCtx([("Box", self._box())])
+        cmd0 = self.solid.FilletEdgeCmd()
+        cmd0.begin(ctx)
+        msg, done = cmd0.feed("PreviousEdgeSelection", ctx)
+        self.assertFalse(done)
+        self.assertIn("no previous edge selection", msg)
+
+        # Commit with TrimAndJoin=No so Box remains in the document with same owner_id
+        cmd0.pick_edge("Box", 1, (1, 5, 0), "plain", ctx)
+        cmd0.pick_edge("Box", 3, (3, 5, 0), "plain", ctx)
+        cmd0.feed("", ctx)
+        cmd0.feed("TrimAndJoin=No", ctx)
+        cmd0.feed("", ctx)
+
+        cmd1 = self.solid.ChamferEdgeCmd()
+        cmd1.begin(ctx)
+        msg, done = cmd1.feed("PreviousEdgeSelection", ctx)
+        self.assertFalse(done)
+        self.assertEqual(list(cmd1._edge_points), [1, 3])
+        self.assertIn("added 2", msg)
+
+    def test_edit_loads_recipe_backed_solid_and_refuses_invalid_targets(self):
+        base_recipe = {"kind": "box", "dx": 10.0, "dy": 10.0, "dz": 10.0}
+        fillet_recipe = {
+            "kind": "fillet",
+            "size": 0.5,
+            "a": base_recipe,
+            "edges": [1, 2],
+            "edge_targets": [{"id": 1}, {"id": 2}],
+        }
+        chamfer_recipe = {
+            "kind": "chamfer",
+            "size": 0.5,
+            "a": base_recipe,
+            "edges": [1],
+            "edge_targets": [{"id": 1}],
+        }
+        ctx = _FakeCtx([
+            ("Filleted_1", self.FakeBrep("Filleted_1", recipe=fillet_recipe)),
+            ("Chamfered_1", self.FakeBrep("Chamfered_1", recipe=chamfer_recipe)),
+            ("Bare", self.FakeBrep("Bare", recipe=None)),
+        ])
+
+        cmd = self.solid.FilletEdgeCmd()
+        cmd.begin(ctx)
+        msg, done = cmd.feed("Edit", ctx)
+        self.assertFalse(done)
+        self.assertTrue(cmd._edit_mode)
+
+        # Mismatched chamfer and bare solid are refused cleanly
+        msg, done = cmd.feed("Chamfered_1", ctx)
+        self.assertFalse(done)
+        self.assertIn("not a matching fillet", msg)
+        msg, done = cmd.feed("Bare", ctx)
+        self.assertFalse(done)
+        self.assertIn("no rebuildable fillet recipe", msg)
+
+        # Valid filleted solid loads into EDIT_HANDLES
+        msg, done = cmd.feed("Filleted_1", ctx)
+        self.assertFalse(done)
+        self.assertEqual(cmd.phase, cmd.EDIT_HANDLES)
+        self.assertEqual(list(cmd._edge_points), [1, 2])
+        self.assertEqual(cmd._edge_radii[1], (0.5, 0.5))
+
+        # TrimAndJoin=No is explicitly refused during in-place Edit
+        msg, done = cmd.feed("TrimAndJoin=No", ctx)
+        self.assertFalse(done)
+        self.assertIs(cmd.opt["TrimAndJoin"], True)
+        self.assertIn("not supported while editing", msg)
+
+        # Adjust handle radius and commit replaces Filleted_1 in place
+        orig_oid = ctx.model.object_id_by_name("Filleted_1")
+        msg, done = cmd.set_handle_radius(("Filleted_1", 1, 0), 0.75, ctx)
+        self.assertFalse(done)
+        msg, done = cmd.feed("", ctx)
+        self.assertTrue(done)
+        self.assertNotEqual(ctx.model.object_id_by_name("Filleted_1"), orig_oid)
+        self.assertEqual(len(ctx.added), 1)
+        self.assertIs(ctx.geom_by_name("Filleted_1"), ctx.added[0][1])
+        self.assertEqual(ctx.added[0][1].recipe["a"], base_recipe)
+        self.assertEqual(ctx.added[0][1].recipe["edge_radii"], [[0.75, 0.5], [0.5, 0.5]])
+
+    def test_face_edges_skips_g1_tangent_edges(self):
+        ctx = _FakeCtx([("Box", self._box())])
+        cmd = self.solid.FilletEdgeCmd()
+        cmd.begin(ctx)
+        cmd.feed("FaceEdges", ctx)
+        msg, done = cmd.pick_face("Box", 3, None, ctx)
+        self.assertFalse(done)
+        self.assertEqual(list(cmd._edge_points), [8, 10, 11])
+        self.assertNotIn(9, cmd._edge_points)
+        self.assertIn("skipped 1 seam/degenerate/tangent", msg)
+
+    def test_previous_edge_selection_recalls_cancelled_edges(self):
+        ctx = _FakeCtx([("Box", self._box())])
+        cmd0 = self.solid.FilletEdgeCmd()
+        cmd0.begin(ctx)
+        cmd0.pick_edge("Box", 2, (2, 5, 0), "plain", ctx)
+        cmd0.pick_edge("Box", 4, (4, 5, 0), "plain", ctx)
+        cmd0.on_cancel()
+
+        cmd1 = self.solid.ChamferEdgeCmd()
+        cmd1.begin(ctx)
+        msg, done = cmd1.feed("PreviousEdgeSelection", ctx)
+        self.assertFalse(done)
+        self.assertEqual(list(cmd1._edge_points), [2, 4])
+        self.assertIn("added 2", msg)
+
+    def test_edit_refuses_missing_edge_targets_without_falling_back_to_raw_edges(self):
+        base_recipe = {"kind": "box", "dx": 10.0, "dy": 10.0, "dz": 10.0}
+        legacy_recipe = {
+            "kind": "fillet",
+            "size": 0.5,
+            "a": base_recipe,
+            "edges": [1, 2],
+        }
+        ctx = _FakeCtx([("Legacy", self.FakeBrep("Legacy", recipe=legacy_recipe))])
+        cmd = self.solid.FilletEdgeCmd()
+        cmd.begin(ctx)
+        cmd.feed("Edit", ctx)
+        msg, done = cmd.feed("Legacy", ctx)
+        self.assertFalse(done)
+        self.assertIn("cannot edit Legacy", msg)
+        self.assertEqual(cmd.phase, cmd.SELECT_EDGES)
+
+    def test_edit_enter_uses_selected_object_name_and_cancel_preserves_previous_selection(self):
+        base_recipe = {"kind": "box", "dx": 10.0, "dy": 10.0, "dz": 10.0}
+        fillet_recipe = {
+            "kind": "fillet",
+            "size": 0.5,
+            "a": base_recipe,
+            "edges": [1, 2],
+            "edge_targets": [{"id": 1}, {"id": 2}],
+        }
+        ctx = _FakeCtx([
+            ("Box", self._box()),
+            ("Filleted_1", self.FakeBrep("Filleted_1", recipe=fillet_recipe)),
+        ])
+        prior = {
+            "document": ctx.model.file,
+            "owner_id": ctx.model.object_id_by_name("Box"),
+            "owner_name": "Box",
+            "edges": (3, 4),
+        }
+        self.solid._EdgeBevelCmd._previous_selection = prior
+        ctx._selected = [types.SimpleNamespace(name="Filleted_1")]
+
+        cmd = self.solid.FilletEdgeCmd()
+        cmd.begin(ctx)
+        cmd.feed("Edit", ctx)
+        msg, done = cmd.feed("", ctx)
+        self.assertFalse(done)
+        self.assertEqual(cmd.phase, cmd.EDIT_HANDLES)
+        self.assertEqual(cmd._owner_name, "Filleted_1")
+        self.assertEqual(list(cmd._edge_points), [1, 2])
+        self.assertIn("Editing Filleted_1", msg)
+
+        # Cancelling Edit must not record base-solid edge IDs under Filleted_1's owner_id.
+        cmd.on_cancel()
+        self.assertEqual(self.solid._EdgeBevelCmd._previous_selection, prior)
+
+    def test_history_option_remains_explicitly_refused(self):
+        ctx = _FakeCtx([("Box", self._box())])
+        for cls in (self.solid.FilletEdgeCmd, self.solid.ChamferEdgeCmd):
+            cmd = cls()
+            cmd.begin(ctx)
+            msg, done = cmd.feed("History", ctx)
+            self.assertFalse(done)
+            self.assertIn("History is not implemented yet", msg)
+            self.assertEqual(ctx.added, [])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
