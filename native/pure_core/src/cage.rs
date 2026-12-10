@@ -1,21 +1,33 @@
-//! CageEdit: a trivariate B-spline volume that deforms captive control points.
+//! CageEdit: a B-spline cage that deforms captive control points in displacement form.
 //!
-//! The cage is a box frame (origin plus three orthogonal edge vectors) carrying a
+//! The cage is a frame (origin plus three mutually orthogonal edge vectors, where inactive
+//! directions have zero length, count 1, and degree 0) carrying a
 //! `counts[0] x counts[1] x counts[2]` lattice of control points with clamped uniform
 //! knots of the given degrees. At rest every lattice point sits at its Greville
-//! abscissa, and B-splines reproduce linear functions, so an unmoved cage maps points
-//! in its spanned domain to themselves (up to floating-point roundoff). Moving cage
-//! points moves each captive control point to the volume's value at its rest parameters.
+//! abscissa `q_rest`. Moving cage points to `q` maps each captive control point `p` in
+//! the cage's active domain by the displacement form:
+//!
+//! `p' = p + sum_{i,j,k} B_i(u) B_j(v) B_k(w) (q_{ijk} - q_rest_{ijk})`
+//!
+//! For a 3D cage, B-splines reproduce linear functions so `sum B * q_rest == p` and the
+//! displacement form equals `sum B * q` while giving exact zero-error rest identity
+//! (`q == q_rest => p' == p`). For true 1D (`Line`: `nx x 1 x 1`) and 2D (`Rectangle`:
+//! `nx x ny x 1`) control objects, displacement form preserves exact perpendicular /
+//! out-of-plane offsets of 3D captives.
 //!
 //! Only CONTROL POINTS are mapped. A captive NURBS curve or surface therefore stays an
 //! exact NURBS of the same degree and knots -- it is never sampled or tessellated.
-//! Points outside the box are left where they are (OURS: inside-only behavior, not
-//! reference parity). The documented Global region DOES affect points outside the
+//! Points outside the active domain are left where they are (OURS: inside-only behavior,
+//! not reference parity). The documented Global region DOES affect points outside the
 //! cage; that extrapolation is not implemented here.
 
 const ERR_NULL: i32 = -1;
 const ERR_INPUT: i32 = -2;
+const ERR_SHORT_BUFFER: i32 = -3;
 const MAX_COUNT: usize = 64;
+const CONTROLLER_LINE: u32 = 1;
+const CONTROLLER_RECTANGLE: u32 = 2;
+const CONTROLLER_BOX: u32 = 3;
 
 /// A validated cage frame and lattice shape.
 #[derive(Clone, Copy, Debug)]
@@ -28,6 +40,57 @@ pub struct Cage {
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn scale(v: [f64; 3], s: f64) -> [f64; 3] {
+    [v[0] * s, v[1] * s, v[2] * s]
+}
+
+fn finite3(v: [f64; 3]) -> bool {
+    v[0].is_finite() && v[1].is_finite() && v[2].is_finite()
+}
+
+fn normalize_unit(v: [f64; 3]) -> Option<[f64; 3]> {
+    if !finite3(v) {
+        return None;
+    }
+    let norm2 = dot(v, v);
+    if !norm2.is_finite() || norm2 <= 0.0 {
+        return None;
+    }
+    let inv = 1.0 / norm2.sqrt();
+    let out = scale(v, inv);
+    if finite3(out) {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+fn validate_orthonormal_axes(axes: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
+    let u = [
+        normalize_unit(axes[0])?,
+        normalize_unit(axes[1])?,
+        normalize_unit(axes[2])?,
+    ];
+    for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+        if dot(u[a], u[b]).abs() > 1e-6 {
+            return None;
+        }
+    }
+    Some(u)
+}
+
+fn validate_active_axis(degree: usize, count: usize) -> bool {
+    (2..=MAX_COUNT).contains(&count) && (1..MAX_COUNT).contains(&degree)
 }
 
 /// Full clamped uniform knot vector on [0, 1] for `n` control points of degree `p`.
@@ -193,17 +256,22 @@ impl Cage {
         out
     }
 
-    /// The deformed position of `point` for the lattice `cage_points`, or the point
-    /// unchanged when it is outside the box.
+    /// Deform `point` in displacement form using a precomputed `rest_points` lattice:
+    /// `p' = p + sum B_i(u) B_j(v) B_k(w) (q_ijk - q_rest_ijk)`.
     #[allow(clippy::needless_range_loop)]
-    pub fn deform(&self, cage_points: &[[f64; 3]], point: [f64; 3]) -> [f64; 3] {
+    fn deform_with_rest(
+        &self,
+        rest_points: &[[f64; 3]],
+        cage_points: &[[f64; 3]],
+        point: [f64; 3],
+    ) -> [f64; 3] {
         let Some(uvw) = self.local(point) else {
             return point;
         };
         let b: Vec<Vec<f64>> = (0..3)
             .map(|d| basis(self.counts[d], self.degrees[d], uvw[d]))
             .collect();
-        let mut out = [0.0; 3];
+        let mut out = point;
         for k in 0..self.counts[2] {
             if b[2][k] == 0.0 {
                 continue;
@@ -218,14 +286,122 @@ impl Cage {
                     if weight == 0.0 {
                         continue;
                     }
-                    let q = cage_points[self.index(i, j, k)];
+                    let idx = self.index(i, j, k);
+                    let q = cage_points[idx];
+                    let r = rest_points[idx];
                     for c in 0..3 {
-                        out[c] += weight * q[c];
+                        out[c] += weight * (q[c] - r[c]);
                     }
                 }
             }
         }
         out
+    }
+
+    /// The deformed position of `point` for the lattice `cage_points`, or the point
+    /// unchanged when it is outside the cage's active domain.
+    pub fn deform(&self, cage_points: &[[f64; 3]], point: [f64; 3]) -> [f64; 3] {
+        let rest = self.rest_points();
+        self.deform_with_rest(&rest, cage_points, point)
+    }
+
+    /// OURS: Build a true 1D Line-controller cage (`count x 1 x 1`, degree `(deg, 0, 0)`)
+    /// spanning `start..end`. Displacement-form deformation preserves exact perpendicular
+    /// offsets of arbitrary 3D captives while deforming along `u in [0, 1]`.
+    pub fn from_line(start: [f64; 3], end: [f64; 3], degree: usize, count: usize) -> Option<Cage> {
+        if !finite3(start) || !finite3(end) || !validate_active_axis(degree, count) {
+            return None;
+        }
+        let axis0 = sub(end, start);
+        let out_degree = degree.min(count - 1);
+        Cage::new(
+            start,
+            [axis0, [0.0; 3], [0.0; 3]],
+            [out_degree, 0, 0],
+            [count, 1, 1],
+        )
+    }
+
+    /// OURS: Build a true 2D Rectangle-controller cage (`nx x ny x 1`, degree `(dx, dy, 0)`)
+    /// from two opposite corners in the active CPlane (`plane_axes = [x, y, z]`), with
+    /// canonical non-negative X/Y extents. Displacement-form deformation preserves exact
+    /// out-of-plane Z offsets of arbitrary 3D captives while deforming over `(u, v) in [0, 1]^2`.
+    pub fn from_rectangle(
+        corner1: [f64; 3],
+        corner2: [f64; 3],
+        plane_axes: [[f64; 3]; 3],
+        degrees: [usize; 2],
+        counts: [usize; 2],
+    ) -> Option<Cage> {
+        if !finite3(corner1)
+            || !finite3(corner2)
+            || !validate_active_axis(degrees[0], counts[0])
+            || !validate_active_axis(degrees[1], counts[1])
+        {
+            return None;
+        }
+        let [px, py, _pz] = validate_orthonormal_axes(plane_axes)?;
+        let delta = sub(corner2, corner1);
+        let dx = dot(delta, px);
+        let dy = dot(delta, py);
+        if !dx.is_finite() || !dy.is_finite() || dx == 0.0 || dy == 0.0 {
+            return None;
+        }
+        let ox = if dx < 0.0 { dx } else { 0.0 };
+        let oy = if dy < 0.0 { dy } else { 0.0 };
+        let origin = add(add(corner1, scale(px, ox)), scale(py, oy));
+        let axis0 = scale(px, dx.abs());
+        let axis1 = scale(py, dy.abs());
+        let out_counts = [counts[0], counts[1], 1];
+        let out_degrees = [
+            degrees[0].min(counts[0] - 1),
+            degrees[1].min(counts[1] - 1),
+            0,
+        ];
+        Cage::new(origin, [axis0, axis1, [0.0; 3]], out_degrees, out_counts)
+    }
+
+    /// OURS: Build a Box-controller cage from two opposite base corners in the active
+    /// CPlane (`plane_axes = [x, y, z]`) extruded by signed `height` along the normal.
+    pub fn from_box(
+        corner1: [f64; 3],
+        corner2: [f64; 3],
+        height: f64,
+        plane_axes: [[f64; 3]; 3],
+        degrees: [usize; 3],
+        counts: [usize; 3],
+    ) -> Option<Cage> {
+        if !finite3(corner1)
+            || !finite3(corner2)
+            || !height.is_finite()
+            || height == 0.0
+            || !(0..3).all(|d| validate_active_axis(degrees[d], counts[d]))
+        {
+            return None;
+        }
+        let [px, py, pz] = validate_orthonormal_axes(plane_axes)?;
+        let delta = sub(corner2, corner1);
+        let dx = dot(delta, px);
+        let dy = dot(delta, py);
+        if !dx.is_finite() || !dy.is_finite() || dx == 0.0 || dy == 0.0 {
+            return None;
+        }
+        let ox = if dx < 0.0 { dx } else { 0.0 };
+        let oy = if dy < 0.0 { dy } else { 0.0 };
+        let oz = if height < 0.0 { height } else { 0.0 };
+        let origin = add(
+            add(add(corner1, scale(px, ox)), scale(py, oy)),
+            scale(pz, oz),
+        );
+        let axis0 = scale(px, dx.abs());
+        let axis1 = scale(py, dy.abs());
+        let axis2 = scale(pz, height.abs());
+        let out_degrees = [
+            degrees[0].min(counts[0] - 1),
+            degrees[1].min(counts[1] - 1),
+            degrees[2].min(counts[2] - 1),
+        ];
+        Cage::new(origin, [axis0, axis1, axis2], out_degrees, counts)
     }
 }
 
@@ -313,14 +489,167 @@ pub unsafe extern "C" fn narwhal_pure_core_cage_deform(
     let Some(slot) = crate::checked_slice_mut(out, count * 3) else {
         return i64::from(ERR_NULL);
     };
+    let rest = cage.rest_points();
     let mut inside = 0i64;
     for (chunk, p) in slot.chunks_exact_mut(3).zip(&input) {
         if cage.local(*p).is_some() {
             inside += 1;
         }
-        chunk.copy_from_slice(&cage.deform(&lattice, *p));
+        chunk.copy_from_slice(&cage.deform_with_rest(&rest, &lattice, *p));
     }
     inside
+}
+
+fn spans_overlap(a_ptr: usize, a_bytes: usize, b_ptr: usize, b_bytes: usize) -> bool {
+    if a_bytes == 0 || b_bytes == 0 {
+        return false;
+    }
+    let Some(a_end) = a_ptr.checked_add(a_bytes) else {
+        return true;
+    };
+    let Some(b_end) = b_ptr.checked_add(b_bytes) else {
+        return true;
+    };
+    a_ptr < b_end && b_ptr < a_end
+}
+
+/// Build a validated cage frame and shape for a Line (1, true 1D `nx x 1 x 1`),
+/// Rectangle (2, true 2D `nx x ny x 1`), or Box (3, 3D `nx x ny x nz`) controller.
+///
+/// - `spec`: 7 doubles `[p0_x, p0_y, p0_z, p1_x, p1_y, p1_z, height]`.
+/// - `plane_axes`: 9 doubles `[xaxis(3), yaxis(3), zaxis(3)]` (active CPlane for Rectangle/Box).
+/// - `requested_shape`: 6 u64s `[deg_x, deg_y, deg_z, cnt_x, cnt_y, cnt_z]`.
+/// - `out_frame`: caller buffer of at least 12 `f64`s (`[origin, axis0, axis1, axis2]`).
+/// - `out_shape`: caller buffer of at least 6 `u64`s (`[deg0..2, cnt0..2]`).
+///
+/// Returns `0` on success, `ERR_NULL` (-1) for null/invalid/overlapping pointers,
+/// `ERR_INPUT` (-2) for invalid inputs or degenerate geometry, or `ERR_SHORT_BUFFER` (-3)
+/// when `out_frame_cap < 12` or `out_shape_cap < 6`.
+/// # Safety
+/// Buffers must be valid for their declared capacities and non-overlapping with outputs.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_pure_core_cage_controller_frame(
+    controller_kind: u32,
+    spec: *const f64,
+    plane_axes: *const f64,
+    requested_shape: *const u64,
+    out_frame: *mut f64,
+    out_frame_cap: usize,
+    out_shape: *mut u64,
+    out_shape_cap: usize,
+) -> i32 {
+    if spec.is_null()
+        || plane_axes.is_null()
+        || requested_shape.is_null()
+        || out_frame.is_null()
+        || out_shape.is_null()
+    {
+        return ERR_NULL;
+    }
+    if out_frame_cap < 12 || out_shape_cap < 6 {
+        return ERR_SHORT_BUFFER;
+    }
+    if !crate::raw_span_is_valid(out_frame.cast_const(), 12)
+        || !crate::raw_span_is_valid(out_shape.cast_const(), 6)
+    {
+        return ERR_NULL;
+    }
+    let f64_size = std::mem::size_of::<f64>();
+    let u64_size = std::mem::size_of::<u64>();
+    let out_f_addr = out_frame as usize;
+    let out_f_bytes = 12 * f64_size;
+    let out_s_addr = out_shape as usize;
+    let out_s_bytes = 6 * u64_size;
+    let inputs = [
+        (spec as usize, 7 * f64_size),
+        (plane_axes as usize, 9 * f64_size),
+        (requested_shape as usize, 6 * u64_size),
+    ];
+    if spans_overlap(out_f_addr, out_f_bytes, out_s_addr, out_s_bytes)
+        || inputs.iter().any(|&(ptr, bytes)| {
+            spans_overlap(out_f_addr, out_f_bytes, ptr, bytes)
+                || spans_overlap(out_s_addr, out_s_bytes, ptr, bytes)
+        })
+    {
+        return ERR_NULL;
+    }
+
+    let Some(spec_slice) = crate::checked_slice(spec, 7) else {
+        return ERR_NULL;
+    };
+    let Some(plane_slice) = crate::checked_slice(plane_axes, 9) else {
+        return ERR_NULL;
+    };
+    let Some(shape_slice) = crate::checked_slice(requested_shape, 6) else {
+        return ERR_NULL;
+    };
+    let mut sizes = [0usize; 6];
+    for (slot, value) in sizes.iter_mut().zip(shape_slice) {
+        let Ok(v) = usize::try_from(*value) else {
+            return ERR_INPUT;
+        };
+        *slot = v;
+    }
+    let degrees = [sizes[0], sizes[1], sizes[2]];
+    let counts = [sizes[3], sizes[4], sizes[5]];
+    let p0 = [spec_slice[0], spec_slice[1], spec_slice[2]];
+    let p1 = [spec_slice[3], spec_slice[4], spec_slice[5]];
+    let height = spec_slice[6];
+    let axes = [
+        [plane_slice[0], plane_slice[1], plane_slice[2]],
+        [plane_slice[3], plane_slice[4], plane_slice[5]],
+        [plane_slice[6], plane_slice[7], plane_slice[8]],
+    ];
+
+    let cage = match controller_kind {
+        CONTROLLER_LINE => Cage::from_line(p0, p1, degrees[0], counts[0]),
+        CONTROLLER_RECTANGLE => Cage::from_rectangle(
+            p0,
+            p1,
+            axes,
+            [degrees[0], degrees[1]],
+            [counts[0], counts[1]],
+        ),
+        CONTROLLER_BOX => Cage::from_box(p0, p1, height, axes, degrees, counts),
+        _ => None,
+    };
+
+    let Some(cage) = cage else {
+        return ERR_INPUT;
+    };
+
+    let frame_vals = [
+        cage.origin[0],
+        cage.origin[1],
+        cage.origin[2],
+        cage.axes[0][0],
+        cage.axes[0][1],
+        cage.axes[0][2],
+        cage.axes[1][0],
+        cage.axes[1][1],
+        cage.axes[1][2],
+        cage.axes[2][0],
+        cage.axes[2][1],
+        cage.axes[2][2],
+    ];
+    let shape_vals = [
+        cage.degrees[0] as u64,
+        cage.degrees[1] as u64,
+        cage.degrees[2] as u64,
+        cage.counts[0] as u64,
+        cage.counts[1] as u64,
+        cage.counts[2] as u64,
+    ];
+    let out_f = std::slice::from_raw_parts_mut(out_frame.cast::<std::mem::MaybeUninit<f64>>(), 12);
+    for (dst, src) in out_f.iter_mut().zip(frame_vals) {
+        dst.write(src);
+    }
+    let out_s = std::slice::from_raw_parts_mut(out_shape.cast::<std::mem::MaybeUninit<u64>>(), 6);
+    for (dst, src) in out_s.iter_mut().zip(shape_vals) {
+        dst.write(src);
+    }
+    0
 }
 
 #[cfg(test)]
@@ -544,6 +873,328 @@ mod tests {
         }
         for c in 0..6 {
             assert!((out[c] - points[c]).abs() < 1e-12);
+        }
+    }
+
+    const WORLD_TOP: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+    #[test]
+    fn line_controller_is_true_1d_and_preserves_3d_captive_offsets() {
+        // True 1D cubic line: only 4 cage points, degrees = [3, 0, 0], counts = [4, 1, 1].
+        let line_cubic = Cage::from_line([0.0, 0.0, 0.0], [10.0, 0.0, 0.0], 3, 4).unwrap();
+        assert_eq!(line_cubic.counts, [4, 1, 1]);
+        assert_eq!(line_cubic.degrees, [3, 0, 0]);
+        let rest_cubic = line_cubic.rest_points();
+        assert_eq!(rest_cubic.len(), 4);
+
+        // Genuinely 3D captive points: nonzero extent in BOTH perpendicular directions (Y and Z).
+        let pts3d = [
+            [0.0, -2.5, 1.25],
+            [2.5, 4.0, -3.5],
+            [5.0, -1.75, 6.0],
+            [7.5, 3.25, -2.0],
+            [10.0, 1.5, 4.5],
+        ];
+        // Rest identity: q == q_rest => p' == p to machine precision for arbitrary 3D points.
+        for p in pts3d {
+            let q = line_cubic.deform(&rest_cubic, p);
+            for c in 0..3 {
+                assert!(
+                    (q[c] - p[c]).abs() < 1e-14,
+                    "rest identity failed for {p:?}: {q:?}"
+                );
+            }
+        }
+
+        // Cubic basis closed form: lifting q[1] by (0, 2, 8) moves p by B_1(u) * (0, 2, 8)
+        // where B_1(u) = 3 u (1 - u)^2, preserving exact perpendicular offsets (y, z).
+        let mut moved_cubic = rest_cubic.clone();
+        moved_cubic[1][1] += 2.0;
+        moved_cubic[1][2] += 8.0;
+        for p in pts3d {
+            let u = p[0] / 10.0;
+            let b1 = 3.0 * u * (1.0 - u) * (1.0 - u);
+            let q = line_cubic.deform(&moved_cubic, p);
+            assert!((q[0] - p[0]).abs() < 1e-12);
+            assert!((q[1] - (p[1] + 2.0 * b1)).abs() < 1e-12);
+            assert!((q[2] - (p[2] + 8.0 * b1)).abs() < 1e-12);
+        }
+        // Points outside u in [0, 1] are left unchanged.
+        assert_eq!(
+            line_cubic.deform(&moved_cubic, [12.0, 3.0, -4.0]),
+            [12.0, 3.0, -4.0]
+        );
+        assert_eq!(
+            line_cubic.deform(&moved_cubic, [-1.0, 3.0, -4.0]),
+            [-1.0, 3.0, -4.0]
+        );
+
+        // Oblique 3D line (1, 2, 3) -> (7, 10, 3) (length 10, dir (0.6, 0.8, 0)) with 3D point
+        // offset in both perpendicular directions: (-0.8, 0.6, 0) by +3.0 and (0, 0, 1) by -5.0.
+        // At u = 0.25: p = (1,2,3) + 2.5*(0.6,0.8,0) + 3*(-0.8,0.6,0) + (0,0,-5) = (0.1, 5.8, -2.0).
+        let oblique = Cage::from_line([1.0, 2.0, 3.0], [7.0, 10.0, 3.0], 1, 2).unwrap();
+        assert_eq!(oblique.counts, [2, 1, 1]);
+        assert_eq!(oblique.degrees, [1, 0, 0]);
+        let mut moved_ob = oblique.rest_points();
+        assert_eq!(moved_ob.len(), 2);
+        moved_ob[1] = [
+            moved_ob[1][0] + 4.0,
+            moved_ob[1][1] - 8.0,
+            moved_ob[1][2] + 12.0,
+        ];
+        let p_ob = [0.1, 5.8, -2.0];
+        let q_ob = oblique.deform(&moved_ob, p_ob);
+        assert!((q_ob[0] - (0.1 + 1.0)).abs() < 1e-12);
+        assert!((q_ob[1] - (5.8 - 2.0)).abs() < 1e-12);
+        assert!((q_ob[2] - (-2.0 + 3.0)).abs() < 1e-12);
+
+        // Degenerate coincident endpoints or invalid count/degree refused.
+        assert!(Cage::from_line([1.0, 1.0, 1.0], [1.0, 1.0, 1.0], 1, 2).is_none());
+        assert!(Cage::from_line([0.0, 0.0, 0.0], [5.0, 0.0, 0.0], 0, 2).is_none());
+        assert!(Cage::from_line([0.0, 0.0, 0.0], [5.0, 0.0, 0.0], 1, 1).is_none());
+    }
+
+    #[test]
+    fn rectangle_controller_is_true_2d_and_preserves_3d_captive_z_offsets() {
+        // Reversed corners canonicalize to positive axes; true 2D lattice (2 x 2 x 1, 4 points).
+        let rect =
+            Cage::from_rectangle([10.0, 8.0, 0.0], [2.0, 2.0, 0.0], WORLD_TOP, [1, 1], [2, 2])
+                .unwrap();
+        assert_eq!(rect.origin, [2.0, 2.0, 0.0]);
+        assert_eq!(rect.axes, [[8.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0; 3]]);
+        assert_eq!(rect.counts, [2, 2, 1]);
+        assert_eq!(rect.degrees, [1, 1, 0]);
+        let rest = rect.rest_points();
+        assert_eq!(rest.len(), 4);
+
+        // Genuinely 3D captives spanning X, Y, AND both positive and negative Z offsets.
+        let pts3d = [
+            [4.0, 6.5, -3.25], // u=0.25, v=0.75, z=-3.25
+            [6.0, 5.0, 4.5],   // u=0.50, v=0.50, z=+4.5
+            [8.0, 3.5, 1.75],  // u=0.75, v=0.25, z=+1.75
+        ];
+        // Rest identity: exact for arbitrary 3D points regardless of Z offset.
+        for p in pts3d {
+            let q = rect.deform(&rest, p);
+            for c in 0..3 {
+                assert!((q[c] - p[c]).abs() < 1e-14);
+            }
+        }
+
+        // Lift corner (1, 0, 0) (index 1) by (0, 0, +8) so swapping u and v fails:
+        // p' = (x, y, z + 8 * u * (1 - v)), preserving exact out-of-plane z offset.
+        let mut moved = rest.clone();
+        moved[rect.index(1, 0, 0)][2] += 8.0;
+        for p in pts3d {
+            let u = (p[0] - 2.0) / 8.0;
+            let v = (p[1] - 2.0) / 6.0;
+            let q = rect.deform(&moved, p);
+            assert!((q[0] - p[0]).abs() < 1e-12);
+            assert!((q[1] - p[1]).abs() < 1e-12);
+            assert!((q[2] - (p[2] + 8.0 * u * (1.0 - v))).abs() < 1e-12);
+        }
+        // Outside rectangle footprint stays untouched.
+        assert_eq!(rect.deform(&moved, [20.0, 5.0, 4.5]), [20.0, 5.0, 4.5]);
+
+        // Bicubic 4 x 4 x 1 rectangle has only 16 cage points (not 64) and preserves 3D Z offsets.
+        let rect_cubic =
+            Cage::from_rectangle([0.0, 0.0, 0.0], [8.0, 8.0, 0.0], WORLD_TOP, [3, 3], [4, 4])
+                .unwrap();
+        assert_eq!(rect_cubic.counts, [4, 4, 1]);
+        assert_eq!(rect_cubic.degrees, [3, 3, 0]);
+        let mut moved_c = rect_cubic.rest_points();
+        assert_eq!(moved_c.len(), 16);
+        moved_c[rect_cubic.index(1, 1, 0)][2] += 8.0;
+        // At (u=0.5, v=0.5, z=-7.25): B_1(0.5) = 0.375 -> dz = 8 * 0.375^2 = 1.125.
+        let q_c = rect_cubic.deform(&moved_c, [4.0, 4.0, -7.25]);
+        assert!((q_c[0] - 4.0).abs() < 1e-12);
+        assert!((q_c[1] - 4.0).abs() < 1e-12);
+        assert!((q_c[2] - (-7.25 + 1.125)).abs() < 1e-12);
+
+        // Front CPlane (x=+X, y=+Z, z=-Y) with 3D captive offset along CPlane normal (Y = -3.0).
+        let front = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]];
+        let rect_front =
+            Cage::from_rectangle([0.0, 0.0, 0.0], [8.0, 0.0, 6.0], front, [1, 1], [2, 2]).unwrap();
+        assert_eq!(rect_front.counts, [2, 2, 1]);
+        let rest_f = rect_front.rest_points();
+        let p_front_3d = [2.0, -3.0, 4.5]; // u=0.25, v=0.75, normal offset Y=-3.0
+        assert_eq!(rect_front.deform(&rest_f, p_front_3d), p_front_3d);
+        let mut moved_f = rest_f;
+        moved_f[rect_front.index(1, 1, 0)][1] += 16.0;
+        let q_f = rect_front.deform(&moved_f, p_front_3d);
+        assert!((q_f[0] - 2.0).abs() < 1e-12);
+        assert!((q_f[1] - (-3.0 + 16.0 * 0.25 * 0.75)).abs() < 1e-12);
+        assert!((q_f[2] - 4.5).abs() < 1e-12);
+
+        // Zero width or length refused.
+        assert!(
+            Cage::from_rectangle([0.0, 0.0, 0.0], [0.0, 5.0, 0.0], WORLD_TOP, [1, 1], [2, 2])
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn box_controller_handles_signed_height_and_cplanes() {
+        let bx = Cage::from_box(
+            [10.0, 6.0, 5.0],
+            [2.0, 2.0, 5.0],
+            -4.0,
+            WORLD_TOP,
+            [1, 1, 1],
+            [2, 2, 2],
+        )
+        .unwrap();
+        assert_eq!(bx.origin, [2.0, 2.0, 1.0]);
+        assert_eq!(bx.axes, [[8.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]);
+        let mut moved = bx.rest_points();
+        moved[bx.index(1, 1, 1)][2] += 8.0;
+        // Centre (6, 4, 3) has (u,v,w)=(0.5,0.5,0.5) -> rises by 8 * 1/8 = 1.0.
+        let mid = bx.deform(&moved, [6.0, 4.0, 3.0]);
+        assert!((mid[2] - 4.0).abs() < 1e-12);
+        // Outside box stays untouched.
+        assert_eq!(bx.deform(&moved, [6.0, 4.0, 20.0]), [6.0, 4.0, 20.0]);
+
+        // Right CPlane: x = +Y, y = +Z, z = +X.
+        let right = [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
+        let bx_r = Cage::from_box(
+            [1.0, 0.0, 0.0],
+            [1.0, 4.0, 6.0],
+            3.0,
+            right,
+            [3, 3, 3],
+            [4, 4, 4],
+        )
+        .unwrap();
+        assert_eq!(bx_r.origin, [1.0, 0.0, 0.0]);
+        assert_eq!(
+            bx_r.axes,
+            [[0.0, 4.0, 0.0], [0.0, 0.0, 6.0], [3.0, 0.0, 0.0]]
+        );
+        let rest_r = bx_r.rest_points();
+        let q = bx_r.deform(&rest_r, [2.5, 2.0, 3.0]);
+        for c in 0..3 {
+            assert!((q[c] - [2.5, 2.0, 3.0][c]).abs() < 1e-12);
+        }
+
+        // Zero height or zero base side refused.
+        assert!(Cage::from_box(
+            [0.0, 0.0, 0.0],
+            [4.0, 4.0, 0.0],
+            0.0,
+            WORLD_TOP,
+            [1, 1, 1],
+            [2, 2, 2]
+        )
+        .is_none());
+        assert!(Cage::from_box(
+            [0.0, 0.0, 0.0],
+            [4.0, 0.0, 0.0],
+            2.0,
+            WORLD_TOP,
+            [1, 1, 1],
+            [2, 2, 2]
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn controller_frame_abi_round_trips_and_enforces_soundness_guards() {
+        let plane = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        let req_shape = [3u64, 3, 3, 4, 4, 4];
+        let mut out_frame = [99.0; 12];
+        let mut out_shape = [99u64; 6];
+
+        // Short buffer leaves outputs untouched.
+        let box_spec = [0.0, 0.0, 0.0, 8.0, 8.0, 0.0, 4.0];
+        unsafe {
+            assert_eq!(
+                narwhal_pure_core_cage_controller_frame(
+                    CONTROLLER_BOX,
+                    box_spec.as_ptr(),
+                    plane.as_ptr(),
+                    req_shape.as_ptr(),
+                    out_frame.as_mut_ptr(),
+                    11,
+                    out_shape.as_mut_ptr(),
+                    6,
+                ),
+                ERR_SHORT_BUFFER
+            );
+            assert_eq!(out_frame, [99.0; 12]);
+            assert_eq!(out_shape, [99u64; 6]);
+
+            // Overlapping output/input rejected.
+            let mut aliased = [0.0; 12];
+            assert_eq!(
+                narwhal_pure_core_cage_controller_frame(
+                    CONTROLLER_BOX,
+                    aliased.as_ptr(),
+                    plane.as_ptr(),
+                    req_shape.as_ptr(),
+                    aliased.as_mut_ptr(),
+                    12,
+                    out_shape.as_mut_ptr(),
+                    6,
+                ),
+                ERR_NULL
+            );
+
+            // Unknown controller kind rejected without writing outputs.
+            assert_eq!(
+                narwhal_pure_core_cage_controller_frame(
+                    99,
+                    box_spec.as_ptr(),
+                    plane.as_ptr(),
+                    req_shape.as_ptr(),
+                    out_frame.as_mut_ptr(),
+                    12,
+                    out_shape.as_mut_ptr(),
+                    6,
+                ),
+                ERR_INPUT
+            );
+            assert_eq!(out_frame, [99.0; 12]);
+
+            // Valid Line (1D), Rectangle (2D), and Box (3D) calls produce true 1D/2D/3D shapes.
+            for (kind, spec, expected_shape) in [
+                (
+                    CONTROLLER_LINE,
+                    [0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0],
+                    [3u64, 0, 0, 4, 1, 1],
+                ),
+                (
+                    CONTROLLER_RECTANGLE,
+                    [0.0, 0.0, 0.0, 8.0, 8.0, 0.0, 0.0],
+                    [3u64, 3, 0, 4, 4, 1],
+                ),
+                (CONTROLLER_BOX, box_spec, [3u64, 3, 3, 4, 4, 4]),
+            ] {
+                assert_eq!(
+                    narwhal_pure_core_cage_controller_frame(
+                        kind,
+                        spec.as_ptr(),
+                        plane.as_ptr(),
+                        req_shape.as_ptr(),
+                        out_frame.as_mut_ptr(),
+                        12,
+                        out_shape.as_mut_ptr(),
+                        6,
+                    ),
+                    0
+                );
+                assert_eq!(out_shape, expected_shape);
+                let total = (out_shape[3] * out_shape[4] * out_shape[5]) as usize;
+                let mut rest = vec![0.0; total * 3];
+                assert_eq!(
+                    narwhal_pure_core_cage_rest_points(
+                        out_frame.as_ptr(),
+                        out_shape.as_ptr(),
+                        rest.as_mut_ptr(),
+                        rest.len(),
+                    ),
+                    total as i64
+                );
+            }
         }
     }
 }

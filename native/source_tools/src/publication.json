@@ -277,6 +277,7 @@
       "spike/test_drawing_behavior_gui.py",
       "spike/test_native_cage_safety.py",
       "spike/test_cage_boundary.py",
+      "spike/test_cage_controllers.py",
       "spike/test_spiral.py",
       "spike/test_coil_preview.py",
       "spike/test_boolean.py",
