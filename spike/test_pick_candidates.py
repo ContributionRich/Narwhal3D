@@ -65,8 +65,13 @@ class DisplayAdapter:
     def _unpickable_names_cached(self):
         return {ob.name for ob in self.objects if ob.hide_select}
 
-    def _brep_parts_all(self):
-        return self.parts
+    def _brep_parts_all(self, names=None):
+        self.extracted = getattr(self, 'extracted', [])
+        if names is None:
+            self.extracted.append(None)
+            return self.parts
+        self.extracted.append(frozenset(names))
+        return {name: parts for name, parts in self.parts.items() if name in names}
 
     @staticmethod
     def _curve_points(curve):
@@ -336,6 +341,58 @@ class PickCandidateTests(unittest.TestCase):
         picker._objects.clear()
         self.assertEqual(self._signature(warm), self._signature(picker.collect(self.ui, 'part')))
 
+    def reach_scene(self):
+        boxes = [self.ui.box(f'reach{i}', low=(i * .22 - .95, -.4, -.4 - i * .05),
+                             high=(i * .22 - .8, .4, 0.0 - i * .05)) for i in range(9)]
+        self.ui.line('reach_line', y=.6)
+        return boxes
+
+    def culled_and_full(self, mode, xy):
+        picker.clear()
+        picker._objects.clear()
+        with patch.object(picker, '_reached_solids', return_value=None):
+            full = [c.key for c in self.hits(mode, xy)]
+        picker.clear()
+        picker._objects.clear()
+        self.ui.extracted = []
+        culled = [c.key for c in self.hits(mode, xy)]
+        return culled, full
+
+    def test_first_pick_extracts_only_solids_reaching_the_cursor_with_identical_hits(self):
+        self.reach_scene()
+        compared = 0
+        for shading in ('WIREFRAME', 'SOLID'):
+            self.space.shading.type = shading
+            for mode in ('part', 'edge'):
+                for x in range(0, 800, 9):
+                    # inside, just outside each bound (within tolerance), and far outside
+                    for y in (300, 135, 465, 100, 500):
+                        culled, full = self.culled_and_full(mode, (x, y))
+                        self.assertEqual(culled, full, f'{shading} {mode} at {(x, y)}')
+                        compared += bool(full)
+        self.assertGreater(compared, 100, 'the comparison must include real hits')
+        self.space.shading.type = 'WIREFRAME'
+        culled, _full = self.culled_and_full('part', (400, 300))   # on the middle box only
+        asked = [names for names in self.ui.extracted if names is not None]
+        self.assertTrue(asked and all(len(n) <= 2 for n in asked) and None not in self.ui.extracted,
+                        f'only solids near the cursor are extracted ({self.ui.extracted})')
+        self.assertTrue(culled, 'a pick on a solid still hits it')
+
+    def test_reach_bounds_follow_a_moved_solid(self):
+        box = self.ui.box('reach_moved', low=(-.9, -.4, -.4), high=(-.7, .4, 0.0))
+        self.assertTrue(self.keys('part', (80, 300)))
+        self.assertFalse(self.keys('part', (720, 300)))
+        box.location.x += 1.6
+        bpy.context.view_layer.update()
+        parts = self.ui.parts[box.name]
+        shift = lambda p: (p[0] + 1.6, p[1], p[2])
+        self.ui.parts[box.name] = {
+            'edges': [(i, tuple(shift(p) for p in pl)) for i, pl in parts['edges']],
+            'faces': [(i, tuple(tuple(shift(p) for p in t) for t in ts)) for i, ts in parts['faces']],
+            'vertices': [(i, shift(p)) for i, p in parts['vertices']]}
+        self.ui.key += 1
+        self.assertTrue(self.keys('part', (720, 300)), 'bounds follow the moved display')
+
     def _move_in_place(self, ob, dx):
         """What a Gumball commit does: the SAME live wrapper now holds moved geometry."""
         row = next(row for row in self.ui.rows if row[0] == ob.name)
@@ -566,6 +623,16 @@ def mutations():
          'test_forget_drops_in_place_candidates_without_a_display_stamp'),
         ('pick_candidates', '            missed.add(name)', '            pass',
          'test_crossing_uses_drawn_faces_not_the_bounding_box'),
+        ('pick_candidates', 'pad = REACH_PAD *', 'pad = -0.3 *',
+         'test_first_pick_extracts_only_solids_reaching_the_cursor_with_identical_hits'),
+        ('pick_candidates', 'rects, np.ones(len(lower), dtype=np.uint8), xy, tolerance, margin=0.0)',
+         'rects, np.ones(len(lower), dtype=np.uint8), xy, 0.0, margin=0.0)',
+         'test_first_pick_extracts_only_solids_reaching_the_cursor_with_identical_hits'),
+        ('pick_candidates', "        if known is None or known[0] != key:", "        if known is None:",
+         'test_reach_bounds_follow_a_moved_solid'),
+        ('pick_candidates', "                            else ui._brep_parts_all(set(reached)))",
+         "                            else ui._brep_parts_all())",
+         'test_first_pick_extracts_only_solids_reaching_the_cursor_with_identical_hits'),
         ('pick_candidates', 'tree.ray_cast(origin, direction, limit)[0] is None',
          'True', 'test_crossing_uses_drawn_faces_not_the_bounding_box'),
     ]

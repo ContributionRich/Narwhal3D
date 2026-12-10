@@ -18579,7 +18579,19 @@ def _subobject_candidates(names=None):
     file3dm = getattr(model, "file", None)
     if file3dm is None:
         return out
-    for fobj in file3dm.Objects:
+    if names is None:
+        objects = file3dm.Objects
+    else:
+        # Look the named objects up instead of walking the whole table on every redraw.
+        objects = []
+        for wanted in names:
+            try:
+                found = file3dm.Objects.FindId(model.object_id_by_name(wanted))
+            except Exception:  # noqa: BLE001 -- a deleted name simply has no segments
+                found = None
+            if found is not None:
+                objects.append(found)
+    for fobj in objects:
         name = fobj.Attributes.Name or ""
         if names is not None and name not in names:
             continue
@@ -18624,8 +18636,12 @@ _BREP_KINDS = (subobject.FACE, subobject.EDGE, subobject.VERTEX)
 _brep_parts_cache = {"serial": object(), "parts": {}, "model": None, "file": None}
 
 
-def _brep_parts_all():
+def _brep_parts_all(names=None):
     """Exact visible parts, reusing only equal per-object source values.
+
+    `names` (a set) limits the work to those objects -- what the per-redraw readers of the
+    SELECTED parts need (Gumball frame, highlight). Every other cache entry is kept
+    untouched, never served: they are re-checked when a full call evaluates them.
 
     The global Undo serial controls selection lifetime, NOT geometry cache validity.
     Unchanged recipe-only solids must not replay expensive construction after an
@@ -18648,7 +18664,20 @@ def _brep_parts_all():
         cache["parts"] = {}
         return {}
     previous, current, out = cache["parts"], {}, {}
-    for fobj in file3dm.Objects:
+    if names is None:
+        objects = file3dm.Objects
+    else:
+        current.update(previous)
+        objects = []
+        for wanted in names:
+            try:
+                found = file3dm.Objects.FindId(model.object_id_by_name(wanted))
+            except Exception:  # noqa: BLE001 -- a deleted name simply has no parts
+                found = None
+            current.pop(wanted, None)
+            if found is not None:
+                objects.append(found)
+    for fobj in objects:
         attrs = fobj.Attributes
         name = attrs.Name or ""
         if not name:
@@ -18678,9 +18707,19 @@ def _brep_parts_all():
             stale = {k for k in _selected_subobjects if k[0] == name and k[1] in _BREP_KINDS}
             _selected_subobjects.difference_update(stale)
             parts = None
+            # A recipe-only solid that was only MOVED reuses its remembered exact replay,
+            # transformed, instead of replaying its construction (seconds for a prism).
+            old_raw = None
+            if (fingerprint is not None and fingerprint[0] == "recipe"
+                    and known is not None and known[0] is not None and known[0][0] == identity
+                    and known[0][1] is not None and known[0][1][0] == "recipe"):
+                old_raw = known[0][1][1]
             for _attempt in range(2):
                 try:
-                    candidate = bridge.subobject_parts(geom)
+                    candidate = bridge.subobject_parts_moved(geom, old_raw) if old_raw else None
+                    old_raw = None
+                    if candidate is None:
+                        candidate = bridge.subobject_parts(geom)
                     after = bridge.subobject_source_fingerprint(geom, source=source)
                 except Exception:  # noqa: BLE001 -- failed extraction must not retain old parts
                     key = None
@@ -18913,11 +18952,11 @@ def _hover_world_lines(target):
         if isinstance(g, r3.Curve):
             lines.append(_curve_points(g))
         else:
-            parts = _brep_parts_all().get(target[1]) or {}
+            parts = _brep_parts_all({target[1]}).get(target[1]) or {}
             lines.extend(pl for _i, pl in parts.get("edges", ()))
     else:
         name, kind, sid = target[1]
-        parts = _brep_parts_all().get(name) or {}
+        parts = _brep_parts_all({name}).get(name) or {}
         if kind == subobject.EDGE:
             lines.extend(pl for i, pl in parts.get("edges", ()) if i == sid)
         else:
@@ -19155,7 +19194,8 @@ def _selected_subobject_points():
     # a solid's selected face/edge/vertex is a Gumball target too, so the widget
     # sits on the PART (its box centre) rather than needing the whole object selected
     if any(k[1] in _BREP_KINDS for k in _selected_subobjects):
-        for name, parts in _brep_parts_all().items():
+        for name, parts in _brep_parts_all(
+                {k[0] for k in _selected_subobjects if k[1] in _BREP_KINDS}).items():
             for fid, ftris in parts.get("faces", ()):
                 if (name, subobject.FACE, fid) in _selected_subobjects:
                     pts.extend(p for tri in ftris for p in tri)
@@ -19332,7 +19372,7 @@ def draw_subobject_highlight(region, rv3d, shader, batch_for_shader):
     drag = _gumball_drag
     if drag is not None and drag.get("brep_part") is not None:
         part = tuple(drag["brep_part"])
-        parts = _brep_parts_all().get(part[0]) or {}
+        parts = _brep_parts_all({part[0]}).get(part[0]) or {}
         for line in _brep_preview_wireframe(
                 parts, part, drag.get("brep_vec") or (0.0, 0.0, 0.0)):
             positions = [_project_2d(region, rv3d, point) for point in line]
@@ -19356,7 +19396,8 @@ def draw_subobject_highlight(region, rv3d, shader, batch_for_shader):
         def _sh(p):
             return (p[0] + off[0], p[1] + off[1], p[2] + off[2])
 
-        for name, parts in _brep_parts_all().items():
+        for name, parts in _brep_parts_all(
+                {k[0] for k in selected_keys if k[1] in _BREP_KINDS}).items():
             for fid, ftris in parts.get("faces", ()):
                 if (name, subobject.FACE, fid) in selected_keys:
                     for tri in ftris:
@@ -22395,7 +22436,7 @@ def _answer_edge_prompt_with_click(area, space, region, rx, ry,
     if hit is None or hit[1] != subobject.EDGE:
         return False
     name, _kind, edge_id = hit
-    parts = _brep_parts_all().get(name, {})
+    parts = _brep_parts_all({name}).get(name, {})
     polyline = next((points for ident, points in parts.get("edges", ())
                      if ident == edge_id), None)
     if not polyline or len(polyline) < 2:
@@ -24308,7 +24349,7 @@ def _brep_part_frame(default_plane):
     if len(parts) != 1 or parts[0][1] != subobject.FACE:
         return None
     name, _k, fid = parts[0]
-    tris = dict(_brep_parts_all().get(name, {}).get("faces", ())).get(fid)
+    tris = dict(_brep_parts_all({name}).get(name, {}).get("faces", ())).get(fid)
     if not tris:
         return None
     n = [0.0, 0.0, 0.0]

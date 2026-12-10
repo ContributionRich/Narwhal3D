@@ -4885,14 +4885,195 @@ def subobject_source_fingerprint(geom, *, source=None):
             return None
         if master is None:
             return ("document", document)
-        import hashlib
-        data = _occt().shape_to_bytes(master, triangles=False)
-        if not data:
+        token = _master_value_token(kernel.master_key_of(geom), master)
+        if token is None:
             return None
-        return ("master", document, type(master).__name__, len(data),
-                hashlib.blake2b(data, digest_size=16).digest())
+        return ("master", document, type(master).__name__, token)
     except Exception:  # noqa: BLE001 -- an uncheckable source is never a cache hit
         return None
+
+
+def _master_value_token(key, master):
+    """A cheap value identity for a registered OCCT master: its registry key, the
+    native shape hash (OCCT's own: shared topology TShape + location), its orientation and
+    its placement.
+
+    This replaces serialising the whole shape (`shape_to_bytes`) on every pick and every
+    Gumball redraw -- MEASURED as the largest per-frame cost on a 238-object document.
+    Every supported change of a master yields a different token: producers and
+    `transform_geometry` register a NEW shape (new key, new TShape), and an in-place
+    `Move`/`Location`/`Reverse` on the registered shape changes its placement or
+    orientation. Display/pick only: the exact master itself is never touched.
+    """
+    try:
+        trsf = master.Location().Transformation()
+        placement = tuple(trsf.Value(r, c) for r in (1, 2, 3) for c in (1, 2, 3, 4))
+        return (key, hash(master), int(master.Orientation()), placement)
+    except Exception:  # noqa: BLE001 -- uncheckable: never a cache hit
+        return None
+
+
+#: Exact shapes replayed from a recipe for sub-object PICKING only, keyed by the recipe's
+#: stored JSON (a content key: an equal recipe replays to an equal shape, so an entry can
+#: never be stale). Bounded LRU; consulted only by `subobject_parts_moved`.
+_SUBOBJECT_REPLAYS = {}
+_SUBOBJECT_REPLAYS_MAX = 16
+
+
+#: Exact BinTools bytes of recipe replays PREPARED in the background after an Open, keyed
+#: by the recipe's stored JSON (content key: never stale). `_subobject_source` decodes one
+#: instead of replaying on the interaction path. Cleared by every new preparation.
+_PREPARED_REPLAYS = {}
+_PREPARE_STATE = {"generation": 0, "thread": None}
+
+
+def prepare_subobject_replays(objects):
+    """Replay every recipe-only solid among `objects` (geometries) in a background thread,
+    so the first sub-object pick after an Open never waits for a construction replay
+    (MEASURED: ~4 s for one 238-object document, ~2 s of it one validated prism).
+
+    The thread only moves bytes: it calls the native replay (a ctypes call that releases
+    the GIL and builds its own independent OCCT shapes) and stores the exact BinTools
+    result. The native library links its OWN OCCT copy, separate from OCP's, so the
+    thread never shares OCCT data with the main thread; overlap is limited to
+    independent data in two kernel copies. Nothing is registered, decoded or attached to the document here; a later pick
+    decodes the bytes on the main thread exactly as `from_recipe` would. A replay the
+    native side refuses in-process (supervised Cap trees) is skipped and still replays on
+    demand. Returns the number of recipes queued. Orchestration only (Python owns threads).
+    """
+    import json
+    import threading
+
+    k = _kernel()
+    _PREPARED_REPLAYS.clear()
+    _PREPARE_STATE["generation"] += 1
+    generation = _PREPARE_STATE["generation"]
+    if _occt() is None:
+        return 0
+    pending = []
+    for geom in objects:
+        if not isinstance(geom, (r3.Brep, r3.Extrusion, r3.Surface)):
+            continue
+        try:
+            if k.master_of(geom) is not None:
+                continue
+            raw = geom.GetUserString(k.RECIPE_KEY)
+        except Exception:  # noqa: BLE001
+            continue
+        if raw and raw not in pending:
+            pending.append(raw)
+    if not pending:
+        return 0
+    try:
+        from . import native_geometry
+    except ImportError:  # direct-file loading outside the package
+        import native_geometry
+
+    def run():
+        for raw in pending:
+            if _PREPARE_STATE["generation"] != generation:
+                return                       # a newer document replaced this one
+            try:
+                payload = json.dumps(json.loads(raw), allow_nan=False)
+                result = native_geometry.replay_recipe(payload)
+            except Exception:  # noqa: BLE001 -- the pick replays on demand instead
+                continue
+            if result.ok and _PREPARE_STATE["generation"] == generation:
+                _PREPARED_REPLAYS[raw] = result.data
+
+    thread = threading.Thread(target=run, name="narwhal-prepare-replays", daemon=True)
+    _PREPARE_STATE["thread"] = thread
+    thread.start()
+    return len(pending)
+
+
+def _prepared_replay(geom):
+    """The background-prepared exact shape for `geom`'s recipe, decoded, or None."""
+    try:
+        raw = geom.GetUserString(_kernel().RECIPE_KEY)
+    except Exception:  # noqa: BLE001
+        return None
+    data = _PREPARED_REPLAYS.get(raw) if raw else None
+    if data is None:
+        return None
+    occt = _occt()
+    try:
+        return occt._downcast(occt.shape_from_bytes(data))
+    except Exception:  # noqa: BLE001 -- undecodable: replay on demand
+        _PREPARED_REPLAYS.pop(raw, None)
+        return None
+
+
+def _remember_subobject_replay(raw, shape):
+    if not raw or shape is None:
+        return
+    _SUBOBJECT_REPLAYS.pop(raw, None)
+    _SUBOBJECT_REPLAYS[raw] = shape
+    while len(_SUBOBJECT_REPLAYS) > _SUBOBJECT_REPLAYS_MAX:
+        _SUBOBJECT_REPLAYS.pop(next(iter(_SUBOBJECT_REPLAYS)))
+
+
+def _invert_affine16(m):
+    """Inverse of a row-major affine 4x4 (16 floats), or None when singular."""
+    a = [[float(m[r * 4 + c]) for c in range(3)] for r in range(3)]
+    t = [float(m[3]), float(m[7]), float(m[11])]
+    det = (a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+           - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+           + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]))
+    if abs(det) < 1e-300:
+        return None
+    inv = [[(a[(c + 1) % 3][(r + 1) % 3] * a[(c + 2) % 3][(r + 2) % 3]
+             - a[(c + 1) % 3][(r + 2) % 3] * a[(c + 2) % 3][(r + 1) % 3]) / det
+            for c in range(3)] for r in range(3)]
+    it = [-sum(inv[r][c] * t[c] for c in range(3)) for r in range(3)]
+    return [inv[0][0], inv[0][1], inv[0][2], it[0],
+            inv[1][0], inv[1][1], inv[1][2], it[1],
+            inv[2][0], inv[2][1], inv[2][2], it[2],
+            0.0, 0.0, 0.0, 1.0]
+
+
+def subobject_parts_moved(geom, old_raw):
+    """`subobject_parts(geom)` WITHOUT replaying its recipe, when `geom`'s recipe differs from
+    the recipe `old_raw` (whose replayed shape is remembered) ONLY by its top-level
+    ``xform`` -- i.e. the object was moved, rotated or uniformly scaled.
+
+    A moved recipe-only solid otherwise replays its whole construction on the next pick
+    (MEASURED: 2.0 s for one validated prism). `from_recipe` applies ``xform`` LAST, so the
+    new shape is the remembered one moved by ``new @ inverse(old)`` -- the same exact OCCT
+    transform `transform_geometry` applies to masters -- and the topology (hence every
+    face/edge/vertex id) is unchanged. Returns None (the caller replays) for anything else.
+    The shape is used for picking only; it is never registered or saved.
+    """
+    occt = _occt()
+    if occt is None or not isinstance(geom, (r3.Brep, r3.Extrusion, r3.Surface)):
+        return None
+    k = _kernel()
+    old_shape = _SUBOBJECT_REPLAYS.get(old_raw) if old_raw else None
+    if old_shape is None or k.master_of(geom) is not None:
+        return None
+    try:
+        import json
+        new_raw = geom.GetUserString(k.RECIPE_KEY)
+        old, new = json.loads(old_raw), json.loads(new_raw)
+        if not isinstance(old, dict) or not isinstance(new, dict):
+            return None
+        old_x = old.pop("xform", None) or _IDENTITY16
+        new_x = new.pop("xform", None) or _IDENTITY16
+        if old != new:
+            return None
+        inv = _invert_affine16(old_x)
+        if inv is None:
+            return None
+        delta = _mat_mul(new_x, inv)
+        if not occt.is_similarity(delta):
+            return None
+        shape = occt.transform(old_shape, delta)
+        parts = occt.subobject_topology(shape)
+    except Exception:  # noqa: BLE001 -- the caller falls back to an exact replay
+        return None
+    _remember_subobject_replay(new_raw, shape)
+    parts["source"] = "recipe"
+    return parts
 
 
 def _subobject_source(geom):
@@ -4911,7 +5092,9 @@ def _subobject_source(geom):
     k = _kernel()
     if _occt() is not None:
         source = "master" if k.master_of(geom) is not None else "recipe"
-        shape = _occt_operand(geom)
+        shape = _prepared_replay(geom) if source == "recipe" else None
+        if shape is None:
+            shape = _occt_operand(geom)
         if shape is not None:
             return source, shape
     if isinstance(geom, r3.Brep):
@@ -4996,12 +5179,18 @@ def subobject_parts(geom):
 
     Not cached: the caller should keep the result for an object until it changes.
     """
+    try:
+        raw = geom.GetUserString(_kernel().RECIPE_KEY)   # read BEFORE the replay
+    except Exception:  # noqa: BLE001
+        raw = None
     source, topo = _subobject_source(geom)
     if source is None or topo is None:
         return None
     if source in ("master", "recipe"):
         parts = _occt().subobject_topology(topo)
         parts["source"] = source
+        if source == "recipe":
+            _remember_subobject_replay(raw, topo)
         return parts
     faces = [(i + 1, _brep_face_triangles(topo, topo.Faces[i])) for i in range(len(topo.Faces))]
     edges = [(i + 1, _brep_edge_polyline(topo.Edges[i])) for i in range(len(topo.Edges))]

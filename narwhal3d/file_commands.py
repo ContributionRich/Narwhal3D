@@ -270,6 +270,13 @@ def _rebuild_display():
     except Exception:  # noqa: BLE001 -- headless suites have no viewport
         drawn = 0
     _settle_heap()
+    # Replay recipe-only solids off the interaction path, so the first sub-object pick
+    # does not wait seconds for them (bridge.prepare_subobject_replays).
+    try:
+        from . import bridge
+        bridge.prepare_subobject_replays(o.Geometry for o in app.model.file.Objects)
+    except Exception:  # noqa: BLE001 -- an optimisation only; picks replay on demand
+        pass
     return drawn
 
 
