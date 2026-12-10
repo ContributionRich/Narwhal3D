@@ -267,6 +267,20 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_extrusion(
 
 namespace {
 
+// True when `base` is exactly one planar face and `v` leaves its plane by far more than
+// the shape's tolerance (OURS: 1e-6 absolute and 1e3 x the largest sub-shape tolerance).
+bool replay_planar_prism_base(const TopoDS_Shape& base, const double* const v) {
+  if (replay_count(base, TopAbs_FACE) != 1) return false;
+  TopExp_Explorer faces(base, TopAbs_FACE);
+  const TopoDS_Face face = TopoDS::Face(faces.Current());
+  BRepAdaptor_Surface surface(face, false);
+  if (surface.GetType() != GeomAbs_Plane) return false;
+  const gp_Dir n = surface.Plane().Axis().Direction();
+  const double height = std::abs(v[0] * n.X() + v[1] * n.Y() + v[2] * n.Z());
+  const double tol = BRep_Tool::MaxTolerance(base, TopAbs_VERTEX);
+  return std::isfinite(height) && height > 1e-6 && height > 1e3 * tol;
+}
+
 std::int32_t replay_make_prism_shape(TopoDS_Shape base, const double* const d,
                                      const std::uint32_t both, const std::uint32_t solid,
                                      const std::uint32_t split_at_tangents,
@@ -307,8 +321,17 @@ std::int32_t replay_make_prism_shape(TopoDS_Shape base, const double* const d,
   if (!maker.IsDone()) return kKernelFailure;
   out = maker.Shape();
   const std::size_t solids = replay_count(out, TopAbs_SOLID);
-  if (solid == 1 && solids > 0 && !BRepAlgoAPI_Check(out, true, true).IsValid()) {
-    return kPolicyRefused;  // invalid or self-intersecting solid extrusion
+  if (solid == 1 && solids > 0) {
+    // A single valid PLANAR face swept along a vector that leaves its plane is an
+    // injective affine image of face x [0, 1], so the solid self-intersects exactly when
+    // the face does. Checking the face (one plane, its edges) replaces the pairwise
+    // side-face interference test, which costs ~1 s for a 193-edge profile. Anything
+    // else -- several or curved faces, a near-in-plane vector -- keeps the full check.
+    const bool valid = replay_planar_prism_base(base, v)
+                           ? BRepAlgoAPI_Check(base, true, true).IsValid() &&
+                                 BRepCheck_Analyzer(out, true).IsValid()
+                           : BRepAlgoAPI_Check(out, true, true).IsValid();
+    if (!valid) return kPolicyRefused;  // invalid or self-intersecting solid extrusion
   }
   if (solid == 1 && solids == 1 && replay_volume(out) < 0.0) {
     out = out.Reversed();
