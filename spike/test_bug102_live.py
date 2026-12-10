@@ -48,7 +48,7 @@ display_recipe = kernel.recipe_of(display_source)
 display_occt = bridge._occt()
 # Build the fixture directly in OCCT and move it with the native core (exact local
 # moves are native-only); the box is not rehydrated through the document.
-display_shape = display_occt.make_box(4, 4, 4)
+display_shape = display_occt.from_recipe({"kind": "box", "dx": 4, "dy": 4, "dz": 4})
 display_vector = (0.5, 0.2, 1.0)
 display_target = display_occt.local_subobject_signature(
     display_shape, "vertex", 1)

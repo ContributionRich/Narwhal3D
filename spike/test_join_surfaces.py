@@ -285,7 +285,7 @@ def fresh_reload(path):
         from OCP.GProp import GProp_GProps
         props = GProp_GProps(); BRepGProp.VolumeProperties_s(master, props)
         assert abs(props.CentreOfMass().X()-100) < 1e-9
-        inner = ob.transform(ob.make_box(.5,.5,.5), MOVE)
+        inner = ob.transform(ob.from_recipe({"kind": "box", "dx": .5, "dy": .5, "dz": .5}), MOVE)
         fused = ob.boolean(master, inner, "UNION")
         assert ob.is_airtight(fused) and ob.face_types(fused).get("CYLINDER") == 1
         output = Path(path).with_suffix(".step")

@@ -151,7 +151,7 @@ class ExactBoundsTests(unittest.TestCase):
             def Value(self):
                 return self.query.Value()
         with patch.object(extrema, 'BRepExtrema_DistShapeShape', Distance):
-            shape = ob.make_sphere(2)
+            shape = ob.from_recipe({"kind": "sphere", "radius": 2})
             result = ob._exact_bounds(shape, [-2]*3, [2]*3, parallel=True)
         self.assertEqual(len(instances), 1)
         self.assertEqual([v for k,v in events if k == 'parallel'], [True])
@@ -166,7 +166,7 @@ class ExactBoundsTests(unittest.TestCase):
                 self.assertAlmostEqual(actual, expected, places=9)
 
     def test_bbox_forwards_explicit_parallel_only(self):
-        shape = ob._nurbs_convert(ob.make_sphere(2))
+        shape = ob._nurbs_convert(ob.from_recipe({"kind": "sphere", "radius": 2}))
         with patch.object(ob, '_exact_bounds', return_value='native bounds') as exact:
             self.assertEqual(ob.tight_bbox(shape, parallel=True), 'native bounds')
             self.assertEqual(exact.call_args.kwargs, {'parallel': True})
@@ -181,7 +181,7 @@ class ExactBoundsTests(unittest.TestCase):
             calls.append(args)
             return real(*args)
         with patch.object(extrema, 'BRepExtrema_DistShapeShape', construct):
-            ob._exact_bounds(ob.make_sphere(2), [-2]*3, [2]*3)
+            ob._exact_bounds(ob.from_recipe({"kind": "sphere", "radius": 2}), [-2]*3, [2]*3)
         self.assertEqual(len(calls), 6)
         self.assertTrue(all(len(args) == 2 for args in calls))
 
@@ -191,7 +191,7 @@ class ExactBoundsTests(unittest.TestCase):
         import resource
         model = NarwhalModel()
         geometry = bridge.make_box((0,0,0), (2,3,0), 4)
-        kernel.register_master(geometry, ob.make_box(2, 3, 4))
+        kernel.register_master(geometry, ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4}))
         geometry.SetUserString(kernel.DOCUMENT_FORM_KEY, 'exact')
         model.add_object(geometry, 'Exact', 0)
         with tempfile.TemporaryDirectory(prefix='exact-worker-test-') as directory:

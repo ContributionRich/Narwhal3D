@@ -160,21 +160,20 @@ def negative_controls():
                                     0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0])
     fails(parent, shifted, "face", 2, VECTOR, "unchanged",
           "a whole-solid translation claimed as a local face move")
-    sphere = ob.make_sphere(2.0)
-    octahedron = ob.make_polyhedron(
-        [(2, 0, 0), (-2, 0, 0), (0, 2, 0), (0, -2, 0), (0, 0, 2), (0, 0, -2)],
-        [[[1, 3, 5]], [[3, 2, 5]], [[2, 4, 5]], [[4, 1, 5]],
-         [[3, 1, 6]], [[2, 3, 6]], [[4, 2, 6]], [[1, 4, 6]]])
+    sphere = ob.from_recipe({"kind": "sphere", "radius": 2.0})
+    octahedron = ob.from_recipe({"kind": "polyhedron", "vertices": [
+        [2, 0, 0], [-2, 0, 0], [0, 2, 0], [0, -2, 0], [0, 0, 2], [0, 0, -2]], "faces": [
+        [[1, 3, 5]], [[3, 2, 5]], [[2, 4, 5]], [[4, 1, 5]],
+        [[3, 1, 6]], [[2, 3, 6]], [[4, 2, 6]], [[1, 4, 6]]]})
     fails(sphere, octahedron, "face", 1, (0.0, 0.0, 0.0), "topology",
           "a faceted octahedron standing in for a sphere")
-    open_shell = ob.make_polyhedron(
-        [(2.0, 0, 0), (-2.0, 0, 0), (0, 2.0, 0), (0, -2.0, 0), (0, 0, 2.0)],
-        [[[1, 2, 3]], [[2, 4, 5]], [[3, 4, 1]], [[1, 4, 2]], [[2, 3, 5]]],
-        open_shell=True)
+    open_shell = ob.from_recipe({"kind": "polyhedron", "open": True, "vertices": [
+        [2.0, 0, 0], [-2.0, 0, 0], [0, 2.0, 0], [0, -2.0, 0], [0, 0, 2.0]], "faces": [
+        [[1, 2, 3]], [[2, 4, 5]], [[3, 4, 1]], [[1, 4, 2]], [[2, 3, 5]]]})
     check(not orc.verdicts(open_shell, open_shell, "vertex", 1, (0.0, 0.0, 0.0))["airtight"],
           "an open shell fails 'airtight'")
-    box = ob.make_box(20.0, 10.0, 33.8393)
-    fails(box, ob.make_box(20.0, 10.0, 40.0), "face", 1, VECTOR, "containment",
+    box = ob.from_recipe({"kind": "box", "dx": 20.0, "dy": 10.0, "dz": 33.8393})
+    fails(box, ob.from_recipe({"kind": "box", "dx": 20.0, "dy": 10.0, "dz": 40.0}), "face", 1, VECTOR, "containment",
           "same-topology damage outside the selected face")
     # Equal area, and every sample of the square lies on the candidate (a notch and an
     # equal bump fall between boundary samples): only the candidate->old direction fails.
@@ -264,7 +263,7 @@ def native_contract():
           "owner sphere patch records one unchanged zero-length pole boundary")
     result = native_move(base, "vertex", 8, VECTOR)[0]
     check(result.kind == "refused", f"vertex8 (changed degenerate pole) refuses: {result.detail}")
-    cylinder = ob.make_cylinder(2.0, 5.0)
+    cylinder = ob.from_recipe({"kind": "cylinder", "radius": 2.0, "height": 5.0})
     cap = next(i for i, face in enumerate(ob.unique_faces(cylinder), 1)
                if ob.face_plane(face) is not None)
     moved = native_move(cylinder, "face", cap, (0.0, 0.0, 0.5))[1]

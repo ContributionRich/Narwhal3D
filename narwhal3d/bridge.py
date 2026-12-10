@@ -5745,7 +5745,7 @@ def move_subobject(geom, kind, sub_id, vector, *, live=False):
     # 4000 + 100). The old per-face test refused exactly that. A solid that really turns
     # inside out (a box's top pushed through its bottom) has signed volume with
     # the original windings; one that passes through itself is refused by the kernel's
-    # self-intersection check in `make_polyhedron`.
+    # self-intersection check in the native "polyhedron" recipe.
     if _polyhedron_signed_volume(occt, new, faces) <= tol * size * size:
         raise ValueError("that move would turn the solid inside out")
     recipe = {"kind": "polyhedron", "vertices": [list(p) for p in new],

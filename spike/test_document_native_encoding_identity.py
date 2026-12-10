@@ -160,7 +160,7 @@ class IdentityTests(unittest.TestCase):
                                  [expected])
 
     def test_full_data_and_declared_format_not_digest(self):
-        shape = ob.make_box(2, 3, 4)
+        shape = ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4})
         current = ob.document_current_binary_format()
         data = encoded(shape)
         self.assertTrue(worker._recipe_encoding_matches(data, shape, current))
@@ -214,15 +214,15 @@ class IdentityTests(unittest.TestCase):
     def test_viewport_meshed_master_still_proves_identity(self):
         """The live app meshes masters for display; that cache state is not geometry."""
         from OCP.BRepMesh import BRepMesh_IncrementalMesh
-        shape = ob.make_box(2, 3, 4)
+        shape = ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4})
         current = ob.document_current_binary_format()
         before = encoded(shape)
         BRepMesh_IncrementalMesh(shape, 0.01, False, 0.5, True)
         after = encoded(shape)
         self.assertNotEqual(before, after, 'fixture must expose mesher cache-state bytes')
-        recipe = ob.make_box(2, 3, 4)
+        recipe = ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4})
         self.assertTrue(worker._recipe_encoding_matches(after, recipe, current, 'TopoDS_Solid'))
-        moved = ob.make_box(2, 3, 4.000001)
+        moved = ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4.000001})
         self.assertFalse(worker._recipe_encoding_matches(after, moved, current, 'TopoDS_Solid'))
         self.assertFalse(worker._recipe_encoding_matches(b'not native bytes', recipe, current,
                                                          'TopoDS_Solid'))

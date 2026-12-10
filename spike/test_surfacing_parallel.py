@@ -348,14 +348,14 @@ def inject_mutation(name):
         real=sb.sweep1_parallel
         def planar(*args,**kw):
             result=real(*args,**kw)
-            return sb.SweepSurface(ob.unique_faces(ob.make_box(1,1,1))[0],result.recipe,result.report)
+            return sb.SweepSurface(ob.unique_faces(ob.from_recipe({"kind": "box", "dx": 1, "dy": 1, "dz": 1}))[0],result.recipe,result.report)
         sb.sweep1_parallel=planar
         return 'test_geometry'
     if name=='wrong-master':
         bridge.transform_geometry=lambda geom,xf: geom.Transform(xf)
         return 'test_transform'
     if name=='replay-loss':
-        sb.replay=lambda recipe: ob.make_box(1,1,1)
+        sb.replay=lambda recipe: ob.from_recipe({"kind": "box", "dx": 1, "dy": 1, "dz": 1})
         return 'test_recipe_and_subsequent_exact_operations'
     raise ValueError(name)
 

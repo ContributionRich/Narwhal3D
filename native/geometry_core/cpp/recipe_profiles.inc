@@ -1,4 +1,5 @@
 // Native recipe replay: serialized profile curves and the solids built from them.
+#include <BRepAlgoAPI_Section.hxx>
 // Mirrors occt_backend.wire_from_curve / wire_from_curves / make_extrusion(_ex) /
 // make_prism / make_revolve / face_from_curve_loops. Included after recipe_adapter.inc.
 
@@ -267,6 +268,20 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_extrusion(
 
 namespace {
 
+// True when `base` is exactly one planar face and `v` leaves its plane by far more than
+// the shape's tolerance (OURS: 1e-6 absolute and 1e3 x the largest sub-shape tolerance).
+bool replay_planar_prism_base(const TopoDS_Shape& base, const double* const v) {
+  if (replay_count(base, TopAbs_FACE) != 1) return false;
+  TopExp_Explorer faces(base, TopAbs_FACE);
+  const TopoDS_Face face = TopoDS::Face(faces.Current());
+  BRepAdaptor_Surface surface(face, false);
+  if (surface.GetType() != GeomAbs_Plane) return false;
+  const gp_Dir n = surface.Plane().Axis().Direction();
+  const double height = std::abs(v[0] * n.X() + v[1] * n.Y() + v[2] * n.Z());
+  const double tol = BRep_Tool::MaxTolerance(base, TopAbs_VERTEX);
+  return std::isfinite(height) && height > 1e-6 && height > 1e3 * tol;
+}
+
 std::int32_t replay_make_prism_shape(TopoDS_Shape base, const double* const d,
                                      const std::uint32_t both, const std::uint32_t solid,
                                      const std::uint32_t split_at_tangents,
@@ -307,8 +322,17 @@ std::int32_t replay_make_prism_shape(TopoDS_Shape base, const double* const d,
   if (!maker.IsDone()) return kKernelFailure;
   out = maker.Shape();
   const std::size_t solids = replay_count(out, TopAbs_SOLID);
-  if (solid == 1 && solids > 0 && !BRepAlgoAPI_Check(out, true, true).IsValid()) {
-    return kPolicyRefused;  // invalid or self-intersecting solid extrusion
+  if (solid == 1 && solids > 0) {
+    // A single valid PLANAR face swept along a vector that leaves its plane is an
+    // injective affine image of face x [0, 1], so the solid self-intersects exactly when
+    // the face does. Checking the face (one plane, its edges) replaces the pairwise
+    // side-face interference test, which costs ~1 s for a 193-edge profile. Anything
+    // else -- several or curved faces, a near-in-plane vector -- keeps the full check.
+    const bool valid = replay_planar_prism_base(base, v)
+                           ? BRepAlgoAPI_Check(base, true, true).IsValid() &&
+                                 BRepCheck_Analyzer(out, true).IsValid()
+                           : BRepAlgoAPI_Check(out, true, true).IsValid();
+    if (!valid) return kPolicyRefused;  // invalid or self-intersecting solid extrusion
   }
   if (solid == 1 && solids == 1 && replay_volume(out) < 0.0) {
     out = out.Reversed();
@@ -602,4 +626,94 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_planar_face(void* const cont
     replay.stack.push_back(fix.Face());
     return kOk;
   });
+}
+
+// occt_backend.curve_shape_intersection. Pops the top shape and the top profile wire. Section of
+// the shape and the wire; its vertices are the crossings, bounded by the faces' real trims.
+// Points are de-duplicated in explorer order at distance `tol`; *edges counts section edges
+// (the curve lying IN a face), which the caller must not silently drop. Two-pass: with
+// `capacity` too small, writes *count and returns kBufferTooSmall, stack untouched.
+extern "C" std::int32_t narwhal_occt_adapter_replay_section(
+    void* const context, const double tol, double* const points, const std::size_t capacity,
+    std::size_t* const count, std::uint64_t* const edges) noexcept {
+  if (count == nullptr || edges == nullptr || !std::isfinite(tol) || tol < 0.0 ||
+      (capacity != 0 && points == nullptr)) {
+    return kInvalidArgument;
+  }
+  return replay_guard(context, [&](RecipeReplay& replay) {
+    if (replay.stack.empty() || replay.wires.empty()) return kInvalidArgument;
+    const TopoDS_Shape wire = replay.wires.back();
+    const TopoDS_Shape shape = replay.stack.back();
+    BRepAlgoAPI_Section section(shape, wire);
+    section.Build();
+    if (!section.IsDone()) return kKernelFailure;
+    const TopoDS_Shape result = section.Shape();
+    std::uint64_t n_edges = 0;
+    for (TopExp_Explorer e(result, TopAbs_EDGE); e.More(); e.Next()) ++n_edges;
+    std::vector<gp_Pnt> found;
+    for (TopExp_Explorer e(result, TopAbs_VERTEX); e.More(); e.Next()) {
+      const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(e.Current()));
+      bool fresh = true;
+      for (const gp_Pnt& o : found) {
+        if (p.SquareDistance(o) <= tol * tol) {
+          fresh = false;
+          break;
+        }
+      }
+      if (fresh) found.push_back(p);
+    }
+    *count = found.size();
+    *edges = n_edges;
+    if (capacity < found.size()) return kBufferTooSmall;
+    for (std::size_t k = 0; k < found.size(); ++k) {
+      points[3 * k] = found[k].X();
+      points[3 * k + 1] = found[k].Y();
+      points[3 * k + 2] = found[k].Z();
+    }
+    replay.wires.pop_back();
+    replay.stack.pop_back();
+    return kOk;
+  });
+}
+
+// occt_backend.split_face: the pieces of a face cut by tool wires lying in it, via
+// BRepAlgoAPI_Splitter (exact). Output: a compound of the pieces in the splitter result's
+// explorer order. A tool that separates nothing leaves the face whole (one piece).
+extern "C" std::int32_t narwhal_occt_adapter_split_face(
+    const std::uint8_t* face_data, std::size_t face_length,
+    const std::uint8_t* const* tool_data, const std::size_t* tool_lengths, std::size_t tool_count,
+    std::uint8_t* output, std::size_t capacity, std::size_t* required) noexcept {
+  if (face_data == nullptr || required == nullptr || (tool_count != 0 && (tool_data == nullptr || tool_lengths == nullptr))) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape face;
+  TopTools_ListOfShape args, tools;
+  try {
+    face = deserialize_shape(face_data, face_length);
+    for (std::size_t k = 0; k < tool_count; ++k) {
+      if (tool_data[k] == nullptr) return kInvalidArgument;
+      tools.Append(deserialize_shape(tool_data[k], tool_lengths[k]));
+    }
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    args.Append(face);
+    BRepAlgoAPI_Splitter splitter;
+    splitter.SetArguments(args);
+    splitter.SetTools(tools);
+    splitter.Build();
+    if (!splitter.IsDone()) return kKernelFailure;
+    TopoDS_Compound pieces;
+    BRep_Builder builder;
+    builder.MakeCompound(pieces);
+    for (TopExp_Explorer e(splitter.Shape(), TopAbs_FACE); e.More(); e.Next()) {
+      builder.Add(pieces, e.Current());
+    }
+    return copy_serialized(serialize_shape(pieces), output, capacity, required);
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
 }

@@ -256,7 +256,7 @@ class CompactIntegration(unittest.TestCase):
         self.assertEqual(m.file.Objects.FindId(ids[0]).Geometry.Count, 750000)
         from narwhal3d import bridge, kernel
         from narwhal3d.kernel import occt_backend as occt
-        shape = occt.make_cylinder(2, 5)
+        shape = occt.from_recipe({"kind": "cylinder", "radius": 2, "height": 5})
         proxy = bridge.occt_backed(shape, {'kind': 'cylinder', 'radius': 2, 'height': 5})
         master_id = m.add_object(proxy, 'analytic master')[0]
         observation = Path(self.temp.name) / 'actual-model.witness'

@@ -180,12 +180,12 @@ class CorrespondenceTests(unittest.TestCase):
         half = BRepBuilderAPI_MakeFace(gp_Pln(), 0, 2, 0, 4).Face()
         self.assertFalse(ob.document_same_open_support(full, half))
         self.assertFalse(ob.document_same_open_support(half, full))
-        side = next(face for face in ob.unique_faces(ob.make_cylinder(2, 4))
+        side = next(face for face in ob.unique_faces(ob.from_recipe({"kind": "cylinder", "radius": 2, "height": 4}))
                     if ob.face_types(face) == {'CYLINDER': 1})
         self.assertTrue(ob.document_same_open_support(side, ob._nurbs_convert(side)))
 
     def test_record_local_exact_byte_reuse_and_nonfinite_rejection(self):
-        a, b = ob.make_box(2, 3, 4), ob.make_box(2, 3, 5)
+        a, b = ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4}), ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 5})
         proofs = {}
         with patch.object(worker, '_exclusive_volume_pair', return_value=(0.0, 0.0)) as native:
             self.assertTrue(worker._corresponds(a, b, True, 24, proofs))
@@ -201,7 +201,7 @@ class CorrespondenceTests(unittest.TestCase):
             with patch.object(worker, '_exclusive_volume_pair', return_value=pair):
                 self.assertFalse(worker._corresponds(a, b, True, 24, {}), pair)
         with patch.object(worker, '_exclusive_volume_pair', return_value=(0.0, 0.0)) as native:
-            changed = ob.make_box(2, 3, 6)
+            changed = ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 6})
             worker._corresponds(a, changed, True, 24, proofs)
             self.assertEqual(native.call_count, 1)
         from OCP.gp import gp_Trsf, gp_Vec
@@ -222,7 +222,7 @@ class CorrespondenceTests(unittest.TestCase):
         # flags, so a 1,500-face pair went to a Boolean needing 12 GB (segfault under the
         # worker limit). Flag-only differences are proven by exact re-encoding instead.
         from OCP.BRepMesh import BRepMesh_IncrementalMesh
-        shape = ob.make_cylinder(2, 4)
+        shape = ob.from_recipe({"kind": "cylinder", "radius": 2, "height": 4})
         data = bytes(ob.shape_to_bytes(shape, triangles=False))
         drawn = ob.shape_from_bytes(data)
         BRepMesh_IncrementalMesh(drawn, 0.01, False, 0.5, True)
@@ -233,7 +233,7 @@ class CorrespondenceTests(unittest.TestCase):
                           side_effect=AssertionError('must not compute')):
             self.assertTrue(worker._corresponds(shape, drawn, True, 16 * math.pi, {}))
         # Equal-length encodings that differ in geometry are never accepted this way.
-        taller = ob.make_cylinder(2, 5)
+        taller = ob.from_recipe({"kind": "cylinder", "radius": 2, "height": 5})
         self.assertEqual(len(bytes(ob.shape_to_bytes(taller, triangles=False))), len(data))
         self.assertFalse(worker._same_native_value(
             data, bytes(ob.shape_to_bytes(taller, triangles=False))))
@@ -242,7 +242,7 @@ class CorrespondenceTests(unittest.TestCase):
             self.assertEqual(native.call_count, 1)
 
     def test_cache_normalization_keeps_topology_flags_and_inputs(self):
-        shape = ob.make_cylinder(2, 4)
+        shape = ob.from_recipe({"kind": "cylinder", "radius": 2, "height": 4})
         data = bytes(ob.shape_to_bytes(shape, triangles=False))
         for flag in ('Closed', 'Convex', 'Orientable', 'Infinite'):
             changed = ob.shape_from_bytes(data)
@@ -280,56 +280,50 @@ class CorrespondenceTests(unittest.TestCase):
             self.assertIn('recipe correspondence cannot be established', message)
 
     def test_invalid_native_difference_is_not_a_proof(self):
-        with patch.object(ob, 'is_valid', return_value=False):
-            with self.assertRaisesRegex(ob.KernelError, 'NURBS conversion failed'):
-                ob.document_exclusive_volume_pair(ob.make_box(2, 3, 4), ob.make_box(2, 3, 5))
+        # Native test seam 2: the checker rejects every shape. The retry cannot waive it.
+        with self.assertRaisesRegex(ob.KernelError, 'NURBS conversion failed'):
+            ob._document_differences(ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4}), ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 5}), 0, flags=2)
 
     def test_empty_results_are_not_invalid_nonempty_geometry(self):
-        from OCP.BRep import BRep_Builder
-        from OCP.TopoDS import TopoDS_Compound
-        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
-        from OCP.gp import gp_Pnt
-        empty = TopoDS_Compound()
-        builder = BRep_Builder()
-        builder.MakeCompound(empty)
-        self.assertTrue(ob._document_empty_result(empty))
-        vertex = BRepBuilderAPI_MakeVertex(gp_Pnt(0, 0, 0)).Vertex()
-        builder.Add(empty, vertex)
-        self.assertFalse(ob._document_empty_result(empty))
-        a = ob.make_box(2, 3, 4)
+        # The empty-result exemption is native (diff_empty, cpp/exact_conversion.inc);
+        # test_invalid_native_difference_is_not_a_proof holds its nonempty side.
+        a = ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4})
         b = ob.shape_from_bytes(bytes(ob.shape_to_bytes(a, triangles=False)))
         # A runtime/checker rejecting an empty compound cannot turn no material
         # into an invalid nonempty result. No other invalid topology is exempted.
-        with patch.object(ob, 'is_valid', return_value=False):
-            self.assertEqual(ob.document_exclusive_volume_pair(a, b), (0.0, 0.0))
+        result = ob._document_differences(a, b, 0, flags=2)
+        self.assertEqual((tuple(result.volumes), result.retried), ((0.0, 0.0), 0))
 
     def test_retry_proves_both_directions_on_exact_scratch_copies(self):
-        a = ob.make_box(2, 3, 4)
+        a = ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4})
         b = ob.shape_from_bytes(bytes(ob.shape_to_bytes(a, triangles=False)))
         originals = tuple(bytes(ob.shape_to_bytes(s, triangles=False)) for s in (a,b))
-        native = ob._document_difference_pair
-        attempts = []
-        def fast_invalid(first, second, **kwargs):
-            attempts.append(kwargs)
-            if kwargs.get('shared', True):
-                raise ob._DocumentBooleanInvalidResult('synthetic invalid fast result')
-            return native(first, second, **kwargs)
-        with patch.object(ob, '_document_difference_pair', side_effect=fast_invalid), \
-                patch.object(ob, '_nurbs_convert', wraps=ob._nurbs_convert) as convert:
-            self.assertEqual(ob.document_exclusive_volume_pair(a, b), (0.0, 0.0))
-            self.assertEqual(convert.call_count, 2)
-            self.assertEqual(attempts, [{}, {'shared': False}])
+        native = ob._document_differences
+        # Native test seam 1: the shared-filler pass is treated as invalid, so the proof
+        # must come from the NURBS-copy retry with independent intersections.
+        def fast_invalid(first, second, mode, flags=0):
+            return native(first, second, mode, flags=flags | 1)
+        result = fast_invalid(a, b, 0)
+        # The retry runs on exact NURBS copies, not the originals: all 2 x 6 box faces of
+        # its operands are B-spline surfaces.
+        self.assertEqual((tuple(result.volumes), result.retried, result.converted),
+                         ((0.0, 0.0), 1, 12))
         self.assertEqual(originals, tuple(bytes(ob.shape_to_bytes(s, triangles=False)) for s in (a,b)))
         # A retry remains a proof, not a waiver: one direction alone is empty here.
-        with patch.object(ob, '_document_difference_pair', side_effect=fast_invalid):
-            self.assertFalse(worker._corresponds(a, ob.make_box(2, 3, 5), True, 24, {}))
+        taller = ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 5})
+        result = fast_invalid(a, taller, 0)
+        self.assertEqual(result.retried, 1)
+        self.assertAlmostEqual(result.volumes[0], 0.0, places=9)
+        self.assertAlmostEqual(result.volumes[1], 6.0, places=9)
+        with patch.object(ob, '_document_differences', side_effect=fast_invalid):
+            self.assertFalse(worker._corresponds(a, taller, True, 24, {}))
             geometry, wrong, shape = surface_pair()
             wrong_shape = ob.shape_from_brep_data(bridge.brep_data(wrong), sew_tolerance=1e-6)
             self.assertFalse(ob.document_same_open_support(shape, wrong_shape))
 
     def test_worker_uses_original_master_for_geometry_and_normalized_volume(self):
         geometry = bridge.make_cylinder((0, 0, 0), 2, 4)
-        master = ob.make_cylinder(2, 4)
+        master = ob.from_recipe({"kind": "cylinder", "radius": 2, "height": 4})
         kernel.register_master(geometry, master)
         geometry.SetUserString(kernel.DOCUMENT_FORM_KEY, 'exact')
         decoded, converted, measured, comparisons = [], [], [], []
@@ -392,14 +386,11 @@ class CorrespondenceTests(unittest.TestCase):
             master = ob.shape_from_bytes((root / record['member']).read_bytes(), record['wrapper_type'])
             recipe = ob.from_recipe(kernel.recipe_of(item.Geometry))
             originals = tuple(bytes(ob.shape_to_bytes(s, triangles=False)) for s in (master, recipe))
-            with self.assertRaises(ob._DocumentBooleanInvalidResult):
-                ob._document_difference_pair(master, recipe)
-            converted = (ob._nurbs_convert(master), ob._nurbs_convert(recipe))
-            with self.assertRaises(ob._DocumentBooleanInvalidResult):
-                ob._document_difference_pair(*converted)
+            # MEASURED: the shared-filler pass is invalid here, so only the NURBS-copy
+            # retry with independent intersections can prove both differences empty.
             start = time.perf_counter()
-            results = ob._document_correspondence_differences(master, recipe)
-            self.assertTrue(all(ob._document_empty_result(result) for result in results))
+            result = ob._document_differences(master, recipe, 0)
+            self.assertEqual((tuple(result.volumes), result.retried), ((0.0, 0.0), 1))
             print('POLYSURFACE31 VALID EMPTY RETRY', time.perf_counter()-start, flush=True)
             self.assertEqual(originals, tuple(bytes(ob.shape_to_bytes(s, triangles=False)) for s in (master, recipe)))
         start = time.perf_counter()
@@ -544,55 +535,10 @@ def mutations():
         print('MUTATION RED: cubic model-tolerance material allowance', flush=True)
     finally:
         worker._corresponds = original_proof
-    original = ob._document_difference_pair
-    source = inspect.getsource(original)
-    old = 'if not result.IsNull() and not is_valid(result):'
-    assert old in source
-    exec(compile(source.replace(old, 'if False:'), '<invalid-result-mutant>', 'exec'), ob.__dict__)
-    try:
-        assert not run_tests(['test_invalid_native_difference_is_not_a_proof']).wasSuccessful()
-        print('MUTATION RED: invalid native result accepted', flush=True)
-    finally:
-        ob._document_difference_pair = original
-    original = ob.document_same_open_support
-    source = inspect.getsource(original)
-    old = '_document_correspondence_differences(shape_a, shape_b):'
-    assert old in source
-    exec(compile(source.replace(old, '_document_correspondence_differences(shape_a, shape_b)[:1]:'),
-                 '<surface-direction-mutant>', 'exec'), ob.__dict__)
-    try:
-        assert not run_tests(['test_native_open_edges_and_trimmed_surfaces']).wasSuccessful()
-        print('MUTATION RED: one-sided open support', flush=True)
-    finally:
-        ob.document_same_open_support = original
-    original = ob._document_correspondence_differences
-    source = inspect.getsource(original)
-    for label, old, new, name in (
-        ('remove exact retry', 'return _document_difference_pair(*converted, shared=False)',
-         'raise _DocumentBooleanInvalidResult("retry removed")',
-         'test_retry_proves_both_directions_on_exact_scratch_copies'),
-        ('reuse broken intersection filler', 'shared=False', 'shared=True',
-         ('test_archive_readability_and_native_retry' if '--archive' in sys.argv else
-          'test_retry_proves_both_directions_on_exact_scratch_copies')),
-        ('skip exact conversion', 'converted = tuple(_nurbs_convert(shape) for shape in (shape_a, shape_b))',
-         'converted = (shape_a, shape_b)', 'test_retry_proves_both_directions_on_exact_scratch_copies')):
-        assert old in source
-        exec(compile(source.replace(old, new), '<retry-mutant>', 'exec'), ob.__dict__)
-        try:
-            assert not run_tests([name]).wasSuccessful(), 'SURVIVED: ' + label
-            print('MUTATION RED:', label, flush=True)
-        finally:
-            ob._document_correspondence_differences = original
-    original = ob._document_empty_result
-    source = inspect.getsource(original)
-    old = 'and not TopoDS_Iterator(shape).More()'
-    assert old in source
-    exec(compile(source.replace(old, ''), '<empty-mutant>', 'exec'), ob.__dict__)
-    try:
-        assert not run_tests(['test_empty_results_are_not_invalid_nonempty_geometry']).wasSuccessful()
-        print('MUTATION RED: nonempty compound called empty', flush=True)
-    finally:
-        ob._document_empty_result = original
+    # The invalid-result, one-sided-support and retry mutants now live in native code
+    # (narwhal_occt_adapter_document_differences, cpp/exact_conversion.inc); they are
+    # run by rebuilding geometry-core and are recorded in the Python retirement ledger,
+    # as is the empty-result exemption (diff_empty).
     assert run_tests().wasSuccessful()
     print('RESTORED GREEN', flush=True)
 
@@ -648,31 +594,19 @@ def diagnose_archive(source):
                   ob.face_types(master), ob.face_types(recipe), flush=True)
             from OCP.BRep import BRep_Builder
             from OCP.TopoDS import TopoDS_Compound, TopoDS_Iterator
-            from OCP.TopAbs import TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX
-            from OCP.TopExp import TopExp_Explorer
             empty = TopoDS_Compound()
             BRep_Builder().MakeCompound(empty)
             print('EMPTY VALIDITY', ob.is_valid(empty), 'has children', TopoDS_Iterator(empty).More(), flush=True)
-            converted = (ob._nurbs_convert(master), ob._nurbs_convert(recipe))
-            # Diagnostic-only raw results, never used for admission or receipts.
-            namespace = dict(ob.__dict__)
-            code = inspect.getsource(ob._document_difference_pair).replace(
-                'if not result.IsNull() and not is_valid(result):', 'if False:')
-            exec(compile(code, '<diagnostic-only>', 'exec'), namespace)
-            for label, a, b, shared in (
-                    ('native-shared', master, recipe, True),
-                    ('nurbs-shared', *converted, True),
-                    ('nurbs-independent', *converted, False)):
+            # Diagnostic-only: the native proof, with and without the forced retry seam.
+            for label, flags in (('native', 0), ('forced-retry', 1)):
                 start = time.perf_counter()
-                results = namespace['_document_difference_pair'](a, b, shared=shared)
-                print('DIAGNOSE (RAW, NOT A PROOF)', label,
-                      'empty', [ob._document_empty_result(r) for r in results],
-                      'valid', [ob.is_valid(r) for r in results],
-                      'volumes', [ob.document_schema1_volume(r) for r in results],
-                      'face/edge/vertex', [[ob._count(r, kind) for kind in
-                                           (TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX)] for r in results],
+                try:
+                    result = ob._document_differences(master, recipe, 0, flags=flags)
+                    outcome = ('volumes', list(result.volumes), 'retried', result.retried)
+                except Exception as exc:  # noqa: BLE001 -- a diagnostic reports, never admits
+                    outcome = ('refused', repr(exc))
+                print('DIAGNOSE (NOT A PROOF)', label, *outcome,
                       'seconds', time.perf_counter()-start, flush=True)
-
 
 
 if __name__ == '__main__':

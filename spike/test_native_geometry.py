@@ -204,7 +204,7 @@ class NativeGeometryBoundaryTests(unittest.TestCase):
             occt_backend = importlib.util.module_from_spec(backend_spec)
             backend_spec.loader.exec_module(occt_backend)
             source = occt_backend.shape_to_bytes(
-                occt_backend.make_box(4, 5, 6), triangles=False)
+                occt_backend.from_recipe({"kind": "box", "dx": 4, "dy": 5, "dz": 6}), triangles=False)
         except Exception as exc:
             self.skipTest(f"OCCT Python backend unavailable: {exc}")
         os.environ["NARWHAL_GEOMETRY_CORE"] = configured

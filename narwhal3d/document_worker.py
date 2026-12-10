@@ -50,10 +50,6 @@ def fail(message):
     raise SystemExit(1)
 
 
-def _exclusive_volume(shape_a, shape_b):
-    return occt_backend.document_exclusive_volume(shape_a, shape_b)
-
-
 def _exclusive_volume_pair(shape_a, shape_b):
     return occt_backend.document_exclusive_volume_pair(shape_a, shape_b)
 

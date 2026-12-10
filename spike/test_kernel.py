@@ -423,9 +423,9 @@ spec2.loader.exec_module(occt)
 if not occt.available():
     skip("every OCCT check", occt.unavailable_reason())
 else:
-    box = occt.make_box(10, 10, 10)
-    cyl = occt.make_cylinder(3, 20)
-    sph = occt.make_sphere(6)
+    box = occt.from_recipe({"kind": "box", "dx": 10, "dy": 10, "dz": 10})
+    cyl = occt.from_recipe({"kind": "cylinder", "radius": 3, "height": 20})
+    sph = occt.from_recipe({"kind": "sphere", "radius": 6})
     check(occt.is_airtight(box), "a box is airtight by the kernel's own checker")
     check(abs(occt.volume(box) - 1000.0) < 1e-9,
           f"and its volume is EXACT, not sampled ({occt.volume(box)})")
@@ -457,7 +457,7 @@ else:
                   f"valid ones")
 
     # disjoint inputs must FAIL, not return an empty shape
-    far = occt.make_box(1, 1, 1)
+    far = occt.from_recipe({"kind": "box", "dx": 1, "dy": 1, "dz": 1})
     try:
         from OCP.gp import gp_Trsf, gp_Vec
         from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
@@ -629,7 +629,7 @@ if occt.available():
 
     print("\n-- unify merges same-surface faces without moving geometry --")
     # Check both seam removal and preservation of the underlying shape.
-    raw_a = occt.make_cylinder(3.0, 5.0)
+    raw_a = occt.from_recipe({"kind": "cylinder", "radius": 3.0, "height": 5.0})
     raw_b = occt.from_recipe({"kind": "cylinder", "radius": 3.0, "height": 5.0,
                               "xform": shifted(2, 0, 0)})
     joined = occt.boolean(raw_a, raw_b, "UNION")
@@ -663,7 +663,7 @@ if occt.available():
     # PROPERTY 2: it must NOT over-merge. A real fillet's faces are distinct surfaces.
     # Union with a box strictly INSIDE it leaves the filleted box itself, so the result is
     # exactly what unification makes of the 26-face blend.
-    filleted_raw = occt.bevel_edges(occt.make_box(10, 10, 10), 1.0)
+    filleted_raw = occt.bevel_edges(occt.from_recipe({"kind": "box", "dx": 10, "dy": 10, "dz": 10}), 1.0)
     inner = occt.from_recipe({"kind": "box", "dx": 2, "dy": 2, "dz": 2,
                               "xform": shifted(4, 4, 4)})
     filleted_unified = occt.boolean(filleted_raw, inner, "UNION")
@@ -685,6 +685,32 @@ if occt.available():
           f"COMPOSE because the master is an OCCT shape, not a recipe")
 else:
     skip("the OCCT recipe/boolean checks", occt.unavailable_reason())
+
+if occt.available():
+    # Planar split, native: expected areas follow from the layout alone. A 10x10 square cut
+    # by an r=3 circle is 9pi and 100 - 9pi; two crossing midlines make four 25s; a short
+    # segment that separates nothing leaves the face whole.
+    _sq = {"kind": "planar_face", "loops": [[{"ctype": "polyline", "points": [
+        [0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0], [0, 0, 0]]}]]}
+    _face = occt.unique_faces(occt.from_recipe(_sq))[0]
+    _wire = lambda d: occt.wire_from_curve(d)  # noqa: E731
+    _line = lambda a, b: _wire({"ctype": "line", "a": a, "b": b})  # noqa: E731
+
+    def _areas(pieces):
+        return sorted(sum(a for _, a in occt.face_summary_list(p)) for p in pieces)
+
+    _cut = _areas(occt.split_face(_face, [_wire({"ctype": "circle", "center": [5, 5, 0],
+                                                 "normal": [0, 0, 1], "radius": 3.0})]))
+    check(len(_cut) == 2 and abs(_cut[0] - 9 * math.pi) < 1e-9
+          and abs(_cut[1] - (100 - 9 * math.pi)) < 1e-9,
+          f"a square split by a circle is exactly 9pi + (100 - 9pi): {_cut}")
+    _four = _areas(occt.split_face(_face, [_line([5, -1, 0], [5, 11, 0]),
+                                           _line([-1, 5, 0], [11, 5, 0])]))
+    check(len(_four) == 4 and all(abs(a - 25.0) < 1e-9 for a in _four),
+          f"two crossing midlines split the square into four 25s: {_four}")
+    _whole = _areas(occt.split_face(_face, [_line([2, 2, 0], [4, 4, 0])]))
+    check(len(_whole) == 1 and abs(_whole[0] - 100.0) < 1e-9,
+          f"a tool that separates nothing leaves the face whole: {_whole}")
 
 
 print()

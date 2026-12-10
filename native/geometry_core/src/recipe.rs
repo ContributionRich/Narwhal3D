@@ -687,7 +687,7 @@ fn apply_transform(replay: &Replay, kind: &str, value: &Value) -> Result<(), Ref
     replay.check(status, kind)
 }
 
-fn eval(replay: &Replay, value: &Value, depth: usize) -> Result<(), Refusal> {
+pub(crate) fn eval(replay: &Replay, value: &Value, depth: usize) -> Result<(), Refusal> {
     if depth > MAX_RECIPE_DEPTH {
         return Err(refuse(format!(
             "recipe nested deeper than {MAX_RECIPE_DEPTH}; refusing to rebuild rather than hang on a cyclic or runaway construction tree"
@@ -1102,6 +1102,91 @@ mod tests {
         let r = refusal(&bad);
         assert_eq!(r.code, ERROR_RECIPE_REFUSED);
         assert!(r.detail.contains("must be true or false"), "{}", r.detail);
+    }
+
+    /// A closed planar loop of `n` cubic Bezier spans around a wavy circle, as one
+    /// serialized curve per span (the shape `face_loops` gives a many-edge profile).
+    fn wavy_bezier_loop(n: usize) -> String {
+        let point = |k: usize| {
+            let t = std::f64::consts::TAU * k as f64 / n as f64;
+            let r = 20.0 + 3.0 * (7.0 * t).sin();
+            let dr = 21.0 * (7.0 * t).cos();
+            let (s, c) = t.sin_cos();
+            ([r * c, r * s], [dr * c - r * s, dr * s + r * c])
+        };
+        let h = std::f64::consts::TAU / n as f64 / 3.0;
+        let spans: Vec<String> = (0..n)
+            .map(|k| {
+                let (a, da) = point(k);
+                let (b, db) = point((k + 1) % n);
+                format!(
+                    r#"{{"ctype":"nurbs","degree":3,"poles":[[{},{},0],[{},{},0],[{},{},0],[{},{},0]],"weights":[1,1,1,1],"knots":[0,0,0,1,1,1],"periodic":false}}"#,
+                    a[0],
+                    a[1],
+                    a[0] + h * da[0],
+                    a[1] + h * da[1],
+                    b[0] - h * db[0],
+                    b[1] - h * db[1],
+                    b[0],
+                    b[1]
+                )
+            })
+            .collect();
+        format!("[{}]", spans.join(","))
+    }
+
+    #[test]
+    fn planar_prism_validates_the_face_not_every_side_face_pair() {
+        // A 386-edge planar profile: the pairwise side-face interference test took
+        // seconds here (MEASURED ~1 s at 193 edges); checking the planar base is exact
+        // and fast, because a planar face swept off its plane cannot fold.
+        let json = format!(
+            r#"{{"kind":"prism","a":{{"kind":"planar_face","loops":[{}]}},"dir":[0,0,10],"solid":true}}"#,
+            wavy_bezier_loop(386)
+        );
+        let mut best = std::time::Duration::MAX;
+        for _ in 0..3 {
+            let start = std::time::Instant::now();
+            replay_recipe(json.as_bytes(), 0).expect("the many-edge planar prism replays");
+            best = best.min(start.elapsed());
+        }
+        assert!(
+            best < std::time::Duration::from_millis(1500),
+            "planar prism replay took {best:?}"
+        );
+    }
+
+    #[test]
+    fn planar_prism_still_refuses_a_self_intersecting_profile() {
+        let bow = r#"{"ctype":"polyline","points":[[0,0,0],[10,10,0],[10,0,0],[0,10,0],[0,0,0]]}"#;
+        for dir in ["[0,0,5]", "[3,1,5]"] {
+            let json = format!(
+                r#"{{"kind":"prism","a":{{"kind":"planar_face","loops":[[{bow}]]}},"dir":{dir},"solid":true}}"#
+            );
+            let r = replay_recipe(json.as_bytes(), 0).expect_err("a bow-tie must not extrude");
+            assert_eq!(r.code, crate::ERROR_POLICY_REFUSED, "{dir}: {}", r.detail);
+        }
+        // A 2e-7 micro-edge: only the small-edge test (not BRepCheck) refuses it, exactly
+        // as the full solid check did, so the fast route must still test the base face.
+        let micro = r#"{"ctype":"polyline","points":[[0,0,0],[10,0,0],[10,2e-7,0],[10,10,0],[0,10,0],[0,0,0]]}"#;
+        let json = format!(
+            r#"{{"kind":"prism","a":{{"kind":"planar_face","loops":[[{micro}]]}},"dir":[0,0,5],"solid":true}}"#
+        );
+        let r = replay_recipe(json.as_bytes(), 0).expect_err("a micro-edge profile");
+        assert_eq!(r.code, crate::ERROR_POLICY_REFUSED, "{}", r.detail);
+    }
+
+    #[test]
+    fn curved_prism_keeps_the_full_interference_check() {
+        // A half-cylinder face swept 3 along x overlaps its own copy: only the full
+        // side-face test sees that, so a non-planar base must never take the fast route.
+        let arc = r#"{"ctype":"arc","center":[0,0,0],"normal":[0,0,1],"xaxis":[1,0,0],"radius":5,"start":0,"end":3.141592653589793}"#;
+        let face =
+            format!(r#"{{"kind":"extrusion","profile":{arc},"dir":[0,0,10],"solid":false}}"#);
+        replay_recipe(face.as_bytes(), 0).expect("the half-cylinder face replays");
+        let json = format!(r#"{{"kind":"prism","a":{face},"dir":[3,0,0],"solid":true}}"#);
+        let r = replay_recipe(json.as_bytes(), 0).expect_err("a folding curved prism");
+        assert_eq!(r.code, crate::ERROR_POLICY_REFUSED, "{}", r.detail);
     }
 
     #[test]

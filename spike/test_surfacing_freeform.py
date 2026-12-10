@@ -336,7 +336,7 @@ def document_process(mode,path):
         if path.endswith('.narwhal'): assert nd.save_model(model,path)
         else: assert model.file.Write(path,8)
     else:
-        bridge.occt_backed(ob.make_box(1,2,3),dict(kind='box',dx=1,dy=2,dz=3))
+        bridge.occt_backed(ob.from_recipe({"kind": "box", "dx": 1, "dy": 2, "dz": 3}),dict(kind='box',dx=1,dy=2,dz=3))
         if path.endswith('.narwhal'):
             model=nd.load_model(path); geom=list(model.file.Objects)[0].Geometry
             assert kernel.master_of(geom) is None; nd.commit_masters(model)

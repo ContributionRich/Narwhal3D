@@ -243,7 +243,7 @@ class LibraryTests(unittest.TestCase):
     def test_brep_capture_preserves_master_without_replaying_source_history(self):
         # Actual SDK/master boundary: a valid solid may have unreplayable old
         # history. Library snapshots must keep the master, not that history.
-        master = occt.make_box(2, 3, 4)
+        master = occt.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4})
         geometry = bridge._proxy_from_occt(master)
         kernel.register_master(geometry, master)
         wrong = kernel.recipe_of(bridge.make_cylinder((0, 0, 0), 1, 2))

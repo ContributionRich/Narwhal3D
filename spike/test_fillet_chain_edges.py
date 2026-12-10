@@ -70,7 +70,7 @@ def contiguous(order, rows):
 def filleted_box():
     """A 10 mm box whose four vertical edges carry radius-1 fillets: the top outline is a
     tangent loop of 4 lines and 4 arcs."""
-    box = ob.make_box(10, 10, 10)
+    box = ob.from_recipe({"kind": "box", "dx": 10, "dy": 10, "dz": 10})
     return ob.bevel_edges(box, 1.0, indices=vertical_edges(ends(box)))
 
 
@@ -104,7 +104,7 @@ class ChainWalkTests(unittest.TestCase):
         self.assertTrue(contiguous(chain, rows), "the order is a walk, not a bag")
 
     def test_plain_box_tangency_is_only_the_picked_edge(self):
-        box = ob.make_box(10, 10, 10)
+        box = ob.from_recipe({"kind": "box", "dx": 10, "dy": 10, "dz": 10})
         self.assertEqual(ob.edge_chain(box, 1, continuity="Tangency"), [1],
                          "a 90 degree corner is not tangent, so nothing joins")
 
@@ -113,7 +113,7 @@ class ChainWalkTests(unittest.TestCase):
         box corner three edges meet, so the two other top edges and the vertical edge all
         qualify as Position continuations. That is a branch, and the walk refuses to choose.
         The report names the two corners where it stopped."""
-        box = ob.make_box(10, 10, 10)
+        box = ob.from_recipe({"kind": "box", "dx": 10, "dy": 10, "dz": 10})
         rows = ends(box)
         rep = {}
         self.assertEqual(ob.edge_chain(box, 1, continuity="Position", report=rep), [1])
@@ -121,7 +121,7 @@ class ChainWalkTests(unittest.TestCase):
                          "stopped at both ends of the picked edge")
 
     def test_angle_tolerance_decides_the_90_degree_corner(self):
-        box = ob.make_box(10, 10, 10)
+        box = ob.from_recipe({"kind": "box", "dx": 10, "dy": 10, "dz": 10})
         rep = {}
         self.assertEqual(ob.edge_chain(box, 1, continuity="Tangency", angle_tolerance_deg=89,
                                        report=rep), [1])
@@ -159,11 +159,11 @@ class ChainWalkTests(unittest.TestCase):
 
     def test_curvature_is_refused_by_name(self):
         with self.assertRaises(KernelError) as cm:
-            ob.edge_chain(ob.make_box(10, 10, 10), 1, continuity="Curvature")
+            ob.edge_chain(ob.from_recipe({"kind": "box", "dx": 10, "dy": 10, "dz": 10}), 1, continuity="Curvature")
         self.assertIn("Curvature is not implemented yet", str(cm.exception))
 
     def test_seam_edges_never_chain(self):
-        cyl = ob.make_cylinder(3, 5)
+        cyl = ob.from_recipe({"kind": "cylinder", "radius": 3, "height": 5})
         rows = ends(cyl)
         seams = [k for k, (p, q) in rows.items() if abs(p[2] - q[2]) > 1e-6]
         self.assertEqual(len(seams), 1, "one seam line on the cylinder")

@@ -75,104 +75,6 @@ def _need():
 
 
 # --------------------------------------------------------------------------
-# primitives -- enough to test the pipeline end to end without a converter
-# --------------------------------------------------------------------------
-
-def make_box(dx, dy, dz):
-    """An analytic box solid."""
-    _need()
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
-
-    try:
-        return BRepPrimAPI_MakeBox(float(dx), float(dy), float(dz)).Shape()
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"could not build a box: {e}") from e
-
-
-def make_cylinder(radius, height):
-    """An analytic cylinder solid -- a real `CYLINDER` face, not 32 strips."""
-    _need()
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
-
-    try:
-        return BRepPrimAPI_MakeCylinder(float(radius), float(height)).Shape()
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"could not build a cylinder: {e}") from e
-
-
-def make_sphere(radius):
-    """An analytic sphere solid."""
-    _need()
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeSphere
-
-    try:
-        return BRepPrimAPI_MakeSphere(float(radius)).Shape()
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"could not build a sphere: {e}") from e
-
-
-def make_cone(radius, height):
-    """An analytic cone solid (apex on the axis) -- a base disc + one CONE face."""
-    _need()
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCone
-
-    try:
-        return BRepPrimAPI_MakeCone(float(radius), 0.0, float(height)).Shape()
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"could not build a cone: {e}") from e
-
-
-def make_torus(major, minor):
-    """A ring torus about +Z -- one `TORUS` face, volume 2 pi^2 R r^2. A spindle or
-    horn torus (minor >= major) intersects itself and is refused."""
-    _need()
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeTorus
-
-    if not (0.0 < float(minor) < float(major)):
-        raise KernelError(f"a torus needs 0 < minor radius < major radius (got major "
-                          f"{major}, minor {minor}); a spindle or horn torus intersects "
-                          f"itself")
-    try:
-        return BRepPrimAPI_MakeTorus(float(major), float(minor)).Shape()
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"could not build a torus: {e}") from e
-
-
-def make_truncated_cone(radius, top, height):
-    """A frustum about +Z, base `radius` at z=0 and `top` at z=`height` --
-    `{CONE: 1, PLANE: 2}`, volume pi h (R^2 + R r + r^2) / 3."""
-    _need()
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCone
-
-    r1, r2, h = float(radius), float(top), float(height)
-    if r1 <= 0.0 or r2 <= 0.0 or h <= 0.0 or abs(r1 - r2) <= 1e-12:
-        raise KernelError(f"a truncated cone needs two DIFFERENT positive radii and a "
-                          f"positive height (got {r1}, {r2}, {h})")
-    try:
-        return BRepPrimAPI_MakeCone(r1, r2, h).Shape()
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"could not build a truncated cone: {e}") from e
-
-
-def make_tube(outer, inner, height):
-    """A cylinder with a wall about +Z -- `{CYLINDER: 2, PLANE: 2}` (two annular
-    caps), volume pi h (R^2 - r^2). Built as outer cylinder MINUS inner, unified."""
-    _need()
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
-    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
-
-    ro, ri, h = float(outer), float(inner), float(height)
-    if not (0.0 < ri < ro) or h <= 0.0:
-        raise KernelError(f"a tube needs 0 < inner radius < outer radius and a positive "
-                          f"height (got outer {ro}, inner {ri}, height {h})")
-    a = BRepPrimAPI_MakeCylinder(ro, h).Shape()
-    # the cutter overshoots both caps so no face of it is coplanar with a cap
-    ax = gp_Ax2(gp_Pnt(0.0, 0.0, -h), gp_Dir(0.0, 0.0, 1.0))
-    b = BRepPrimAPI_MakeCylinder(ax, ri, 3.0 * h).Shape()
-    return boolean(a, b, "DIFFERENCE")
-
-
-# --------------------------------------------------------------------------
 # RECIPES -- how a rhino3dm solid is REBUILT here, exactly
 #
 # A rhino3dm Brep cannot be converted into an OCCT shape faithfully, because a
@@ -725,65 +627,24 @@ def make_prism(shape, direction, both=False, solid=True):
 
     `BRepPrimAPI_MakePrism`: a FACE sweeps into a closed SOLID (its two copies are the
     caps), exact -- a planar face of area A gives volume A |d| with every face analytic.
-    `solid=False` extrudes only the face's BOUNDARY (the side surfaces, open), as the reference CAD application's
-    Solid=No. `both` = BothSides: the result runs from -direction to +direction (twice as
-    long, MEASURED: "creating the object twice as long as you indicate").
+    `solid=False` extrudes only the face's BOUNDARY (the side surfaces, open), as the
+    reference CAD application's Solid=No. `both` = BothSides: the result runs from
+    -direction to +direction (twice as long, MEASURED: "creating the object twice as long
+    as you indicate").
+
+    NATIVE: the operand travels as an exact `native_master` snapshot inside a transient
+    `prism` recipe, so a live extrusion and its replay run the same C++ -- including the
+    validity check. A swept face can fold into a closed, BRepCheck-valid shell whose caps
+    intersect (positive volume alone missed that in the Freeform STEP fixture), so a solid
+    is refused as "invalid or self-intersecting". A single planar face swept off its plane
+    checks the face instead of every side-face pair, which is exact for that case.
     """
     _need()
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
-    from OCP.BRepTools import BRepTools
-    from OCP.gp import gp_Trsf, gp_Vec
-
     d = [float(v) for v in direction]
     if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) <= 0.0:
         raise KernelError("the extrusion distance is zero")
-    base = shape
-    if not solid:
-        from OCP.BRep import BRep_Builder
-        from OCP.TopoDS import TopoDS_Compound
-
-        comp = TopoDS_Compound()
-        builder = BRep_Builder()
-        builder.MakeCompound(comp)
-        for f in unique_faces(shape):
-            builder.Add(comp, BRepTools.OuterWire_s(f))
-            for w in _inner_wires(f):
-                builder.Add(comp, w)
-        base = comp
-    try:
-        if both:
-            t = gp_Trsf()
-            t.SetTranslation(gp_Vec(-d[0], -d[1], -d[2]))
-            base = BRepBuilderAPI_Transform(base, t, True).Shape()
-            d = [2 * v for v in d]
-        mk = BRepPrimAPI_MakePrism(base, gp_Vec(*d))
-        mk.Build()
-        if not mk.IsDone():
-            raise KernelError("the extrusion did not complete")
-        out = mk.Shape()
-    except KernelError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"could not extrude: {e}") from e
-    if solid and solid_count(out):
-        # OCP-handle validation, not Python geometry. A swept face can fold into
-        # a closed, BRepCheck-valid shell whose caps intersect; positive volume
-        # alone missed that manufacturing defect in the Freeform STEP fixture.
-        from OCP.BRepAlgoAPI import BRepAlgoAPI_Check
-
-        try:
-            valid = BRepAlgoAPI_Check(out, True, True).IsValid()
-        except Exception as exc:  # noqa: BLE001
-            raise KernelError(f"could not validate the solid extrusion: {exc}") from exc
-        if not valid:
-            raise KernelError("the solid extrusion is invalid or self-intersecting")
-    if solid and solid_count(out) == 1 and volume(out) < 0:
-        from OCP.TopoDS import TopoDS
-
-        out = TopoDS.Solid(out.Reversed()) if out.ShapeType().name == "TopAbs_SOLID" \
-            else out.Reversed()
-    return out
+    return from_recipe({"kind": "prism", "a": native_master_recipe(shape), "dir": d,
+                        "both": bool(both), "solid": bool(solid)})
 
 
 def _inner_wires(face):
@@ -2248,20 +2109,6 @@ def document_schema1_volume(shape):
     return properties.Mass()
 
 
-def document_exclusive_volume(shape_a, shape_b):
-    """Exact volume of ``shape_a - shape_b`` without rejecting an empty result."""
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut as cut
-
-    builder = cut(shape_a, shape_b)
-    if not builder.IsDone():
-        builder.Build()
-    if not builder.IsDone():
-        raise RuntimeError("exact proxy correlation Boolean failed")
-    result = builder.Shape()
-    return 0.0 if result.IsNull() else abs(float(document_schema1_volume(result)))
-
-
-# Bounds facts are ephemeral worker output, never part of a project/archive.
 from contextlib import contextmanager as _bounds_contextmanager
 from contextvars import ContextVar as _BoundsContextVar
 
@@ -2500,83 +2347,66 @@ class _DocumentBooleanInvalidResult(KernelError):
     """A completed native cut returned nonempty invalid geometry, not a proof."""
 
 
-def _document_empty_result(shape):
-    """Only null or an actually empty compound is unconditionally an empty result."""
-    from OCP.TopAbs import TopAbs_COMPOUND
-    from OCP.TopoDS import TopoDS_Iterator
-    return (shape.IsNull() or (shape.ShapeType() == TopAbs_COMPOUND
-                              and not TopoDS_Iterator(shape).More()))
+_NATIVE_POLICY_REFUSED = -7
+
+#: Refusal details reported by `narwhal_geometry_core_document_differences_v1`.
+_DOCUMENT_DIFFERENCE_REFUSALS = {
+    1: (lambda: _DocumentBooleanInvalidResult(
+        "exact correspondence Boolean returned invalid geometry")),
+    2: (lambda: KernelError("exact correspondence NURBS conversion failed")),
+    3: (lambda: KernelError("exact open correspondence returned an unrecognized residual")),
+    4: (lambda: RuntimeError("exact proxy correlation intersections failed")),
+    5: (lambda: RuntimeError("exact proxy correlation Boolean failed")),
+}
 
 
-def _document_difference_pair(shape_a, shape_b, *, shared=True):
-    """Native bidirectional differences; normally share one intersection filler."""
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
-    from OCP.BOPAlgo import BOPAlgo_PaveFiller
-    from OCP.collections import List_TopoDS_Shape
-    if shared:
-        arguments = List_TopoDS_Shape()
-        arguments.Append(shape_a)
-        arguments.Append(shape_b)
-        filler = BOPAlgo_PaveFiller()
-        filler.SetArguments(arguments)
-        filler.SetNonDestructive(True)
-        filler.SetRunParallel(True)
-        filler.SetUseOBB(True)
-        filler.Perform()
-        if filler.HasErrors():
-            raise RuntimeError("exact proxy correlation intersections failed")
-    results = []
-    for source, tool in ((shape_a, shape_b), (shape_b, shape_a)):
-        sources, tools = List_TopoDS_Shape(), List_TopoDS_Shape()
-        sources.Append(source)
-        tools.Append(tool)
-        builder = BRepAlgoAPI_Cut(filler) if shared else BRepAlgoAPI_Cut()
-        builder.SetArguments(sources)
-        builder.SetTools(tools)
-        builder.SetNonDestructive(True)
-        builder.SetRunParallel(True)
-        if not shared:
-            builder.SetUseOBB(True)
-        builder.Build()
-        if not builder.IsDone():
-            raise RuntimeError("exact proxy correlation Boolean failed")
-        result = builder.Shape()
-        if not result.IsNull() and not is_valid(result):
-            if not _document_empty_result(result):
-                raise _DocumentBooleanInvalidResult(
-                    "exact correspondence Boolean returned invalid geometry")
-        results.append(result)
-    return tuple(results)
+def _document_differences(shape_a, shape_b, mode, flags=0):
+    """Both exact non-destructive differences A-B and B-A, run NATIVELY.
 
-
-def _document_correspondence_differences(shape_a, shape_b):
-    """Retry an invalid cut with exact NURBS copies and independent intersections.
-
-    MEASURED: historical Polysurface31 has valid native operands but invalid cuts;
-    conversion alone with a shared filler still leaves an invalid second result.
-    Fresh non-destructive cuts of exact NURBS copies prove both differences empty.
-    This is another complete native proof, never an acceptance of the failed one.
-    No healing, fuzzy tolerance, meshing, or persisted-master modification occurs.
+    `narwhal_geometry_core_document_differences_v1` shares one intersection filler, and on
+    a result the checker rejects (other than an actually empty compound) retries once on
+    seam-safe NURBS copies with independent intersections -- another complete proof, never
+    a waiver. No healing, fuzzy tolerance or meshing. Python only serializes the operands.
+    `mode` 0 returns the two volumes, 1 the open-support verdict. `flags` are the native
+    test seams (1 = treat the shared pass as invalid, 2 = the checker rejects every shape).
     """
-    try:
-        return _document_difference_pair(shape_a, shape_b)
-    except _DocumentBooleanInvalidResult:
-        converted = tuple(_nurbs_convert(shape) for shape in (shape_a, shape_b))
-        for original, candidate in zip((shape_a, shape_b), converted):
-            if (candidate.IsNull() or not is_valid(candidate)
-                    or candidate.ShapeType() != original.ShapeType()
-                    or candidate.Orientation() != original.Orientation()
-                    or face_count(candidate) != face_count(original)):
-                raise KernelError("exact correspondence NURBS conversion failed")
-        return _document_difference_pair(*converted, shared=False)
+    import ctypes
+    from .. import native_geometry
+
+    class Result(ctypes.Structure):
+        _fields_ = [("volumes", ctypes.c_double * 2), ("support", ctypes.c_int32),
+                    ("detail", ctypes.c_int32), ("retried", ctypes.c_int32),
+                    ("converted", ctypes.c_int32)]
+
+    data = [bytes(shape_to_bytes(shape, triangles=False)) for shape in (shape_a, shape_b)]
+    if not all(0 < len(item) <= native_geometry.MAX_BUFFER_BYTES for item in data):
+        raise KernelError("exact correspondence input exceeds transport budget")
+    buffers = [(ctypes.c_ubyte * len(item)).from_buffer_copy(item) for item in data]
+    out = Result()
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        if binding is None or not hasattr(binding.library,
+                                          "narwhal_geometry_core_document_differences_v1"):
+            raise KernelError("native exact correspondence differences unavailable")
+        fn = binding.library.narwhal_geometry_core_document_differences_v1
+        bytep = ctypes.POINTER(ctypes.c_ubyte)
+        fn.argtypes = [bytep, ctypes.c_size_t, bytep, ctypes.c_size_t, ctypes.c_uint32,
+                       ctypes.c_uint32, ctypes.POINTER(Result)]
+        fn.restype = ctypes.c_int64
+        status = fn(buffers[0], len(data[0]), buffers[1], len(data[1]), mode, flags,
+                    ctypes.byref(out))
+    if status == _NATIVE_POLICY_REFUSED and out.detail in _DOCUMENT_DIFFERENCE_REFUSALS:
+        raise _DOCUMENT_DIFFERENCE_REFUSALS[out.detail]()
+    if status != 0:
+        raise KernelError(f"native exact correspondence differences failed ({status})")
+    return out
 
 
 def document_exclusive_volume_pair(shape_a, shape_b):
     """Exact A-minus-B and B-minus-A volumes with shared native intersections."""
     if shape_a.IsEqual(shape_b):
         return (0.0, 0.0)
-    return tuple(0.0 if result.IsNull() else abs(float(document_schema1_volume(result)))
-                 for result in _document_correspondence_differences(shape_a, shape_b))
+    return tuple(_document_differences(shape_a, shape_b, 0).volumes)
 
 
 def document_same_open_support(shape_a, shape_b):
@@ -2587,21 +2417,9 @@ def document_same_open_support(shape_a, shape_b):
     original shape tolerances: no sampling, meshing, fuzzy tolerance or healing.
     Unsupported mixed-dimensional operations raise rather than claiming a proof.
     """
-    from OCP.TopAbs import TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX, TopAbs_COMPOUND
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS_Iterator
     if shape_a.IsEqual(shape_b):
         return True
-    for result in _document_correspondence_differences(shape_a, shape_b):
-        if result.IsNull():
-            continue
-        if any(TopExp_Explorer(result, kind).More()
-               for kind in (TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX)):
-            return False
-        # Only an actually empty compound is an established empty Boolean result.
-        if result.ShapeType() != TopAbs_COMPOUND or TopoDS_Iterator(result).More():
-            raise KernelError("exact open correspondence returned an unrecognized residual")
-    return True
+    return _document_differences(shape_a, shape_b, 1).support == 1
 
 
 def document_planar_normalized_types(shape, tolerance):
@@ -2749,37 +2567,48 @@ def _newell(points):
 def curve_shape_intersection(profile, shape, tol=1e-7):
     """Where the serialized curve `profile` meets the faces of `shape`, EXACTLY.
 
-    `BRepAlgoAPI_Section` of the shape and the curve's wire: the result's vertices are the
-    crossings, bounded by the faces' real trims (a hit outside a trim is not one). Returns
-    ``(points, overlap_edges)`` -- de-duplicated world points, and how many section edges
-    came back (the curve lying IN a face), which the caller must not silently drop.
+    NATIVE (`narwhal_geometry_core_curve_section_v1`): an OCCT section of the shape and the
+    curve's wire, whose vertices are the crossings, bounded by the faces' real trims (a hit
+    outside a trim is not one). Returns ``(points, overlap_edges)`` -- de-duplicated world
+    points, and how many section edges came back (the curve lying IN a face), which the
+    caller must not silently drop. An unsupported profile is refused by name.
     """
     _need()
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Section
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_VERTEX
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
+    import ctypes
+    import json
+    from .. import native_geometry
 
-    section = BRepAlgoAPI_Section(shape, wire_from_curve(profile))
-    section.Build()
-    if not section.IsDone():
-        raise KernelError("the curve/shape section failed")
-    result = section.Shape()
-    edges = 0
-    explorer = TopExp_Explorer(result, TopAbs_EDGE)
-    while explorer.More():
-        edges += 1
-        explorer.Next()
-    points = []
-    explorer = TopExp_Explorer(result, TopAbs_VERTEX)
-    while explorer.More():
-        p = BRep_Tool.Pnt_s(TopoDS.Vertex(explorer.Current()))
-        q = (p.X(), p.Y(), p.Z())
-        if all(sum((q[i] - o[i]) ** 2 for i in range(3)) > tol * tol for o in points):
-            points.append(q)
-        explorer.Next()
-    return points, edges
+    if not isinstance(profile, dict):
+        raise KernelError(f"a profile must be a dict (got {type(profile).__name__})")
+    try:
+        payload = json.dumps({"shape": native_master_recipe(shape), "profile": profile,
+                              "tol": float(tol)}, allow_nan=False).encode()
+    except (TypeError, ValueError) as exc:
+        raise KernelError(f"the curve section input is not exact JSON data: {exc}") from exc
+    edges = ctypes.c_uint64(0)
+    detail = ctypes.create_string_buffer(1024)
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        if binding is None or not hasattr(binding.library,
+                                          "narwhal_geometry_core_curve_section_v1"):
+            raise KernelError("native curve section unavailable")
+        fn = binding.library.narwhal_geometry_core_curve_section_v1
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_double),
+                       ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint64), ctypes.c_char_p,
+                       ctypes.c_size_t]
+        fn.restype = ctypes.c_int64
+        capacity = 16
+        while True:
+            points = (ctypes.c_double * (3 * capacity))()
+            count = fn(payload, len(payload), points, capacity, ctypes.byref(edges),
+                       detail, len(detail))
+            if count < 0:
+                raise KernelError(detail.value.decode(errors="replace")
+                                  or f"the curve/shape section failed ({count})")
+            if count <= capacity:
+                break
+            capacity = count
+    return [tuple(points[3 * k:3 * k + 3]) for k in range(count)], int(edges.value)
 
 
 def infinite_plane_face(face):
@@ -2878,76 +2707,6 @@ def _face_type_name(face):
         return str(BRepAdaptor_Surface(face).GetType()).split("_")[-1].upper()
     except Exception:  # noqa: BLE001
         return "not a plane"
-
-
-def make_polyhedron(vertices, faces, open_shell=False):
-    """Build a closed, valid solid of planar polygon faces (`planar_polyhedron`'s form:
-    each face a list of loops of 1-based vertex indices, outer first, then holes).
-
-    `open_shell` (the recipe's optional `open`) instead returns the sewn SHELL, which must
-    be valid, connected and NOT closed -- Pyramid Solid=No, MEASURED in the reference CAD application as an
-    "open polysurface with 5 surfaces" (research_all_13 note 119). Each face is still an
-    exact PLANE; only the missing face makes it open.
-
-    Each face is a real PLANE bounded by straight edges through its own corners. The faces
-    are sewn into one shell, and the solid is turned outward if it came back inside-out
-    (the `cap_planar_holes` lesson). Refused by name if a face is not planar, the result
-    is not airtight, or `BRepAlgoAPI_Check` finds it self-intersecting.
-    """
-    _need()
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Check
-    from OCP.BRepBuilderAPI import (BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon,
-                                    BRepBuilderAPI_MakeSolid, BRepBuilderAPI_Sewing)
-    from OCP.ShapeFix import ShapeFix_Face
-    from OCP.TopAbs import TopAbs_ShapeEnum
-    from OCP.TopoDS import TopoDS
-    from OCP.gp import gp_Pnt
-
-    pts = [gp_Pnt(*[float(c) for c in v]) for v in vertices]
-
-    def wire(loop, i):
-        poly = BRepBuilderAPI_MakePolygon()
-        for j in loop:
-            poly.Add(pts[int(j) - 1])
-        poly.Close()
-        if not poly.IsDone():
-            raise KernelError(f"face {i}'s corners do not make a polygon")
-        return poly.Wire()
-
-    sew = BRepBuilderAPI_Sewing(1e-7)
-    for i, loops in enumerate(faces, start=1):
-        mk = BRepBuilderAPI_MakeFace(wire(loops[0], i), True)
-        if not mk.IsDone():
-            raise KernelError(f"face {i}'s corners are not in one plane")
-        for hole in loops[1:]:
-            mk.Add(wire(hole, i))
-        face = mk.Face()
-        if len(loops) > 1:
-            fix = ShapeFix_Face(face)          # a hole must run opposite to its outer loop
-            fix.FixOrientation()
-            fix.Perform()
-            face = fix.Face()
-        sew.Add(face)
-    sew.Perform()
-    sewed = sew.SewedShape()
-    if sewed.ShapeType() != TopAbs_ShapeEnum.TopAbs_SHELL:
-        raise KernelError("the faces did not sew into a single shell")
-    if open_shell:
-        shell = TopoDS.Shell(sewed)
-        if not is_valid(shell):
-            raise KernelError("the open shell is not valid")
-        if BRepBuilderAPI_MakeSolid(shell).IsDone() and is_airtight(
-                BRepBuilderAPI_MakeSolid(shell).Solid()):
-            raise KernelError("an open polyhedron's faces close into a solid")
-        return shell
-    solid = BRepBuilderAPI_MakeSolid(TopoDS.Shell(sewed)).Solid()
-    if not is_airtight(solid):
-        raise KernelError("the faces do not close into a solid")
-    if volume(solid) < 0:
-        solid = TopoDS.Solid(solid.Reversed())
-    if not BRepAlgoAPI_Check(solid).IsValid():
-        raise KernelError("the result intersects itself")
-    return solid
 
 
 def _sample_edge(edge, deflection, angle):
@@ -4098,84 +3857,89 @@ def edge_adjacent_face_planes(shape, edge_index):
 def face_covers_translated_face(face, boundary_face, vec):
     """Return True iff ``boundary_face`` covers ``face`` translated by ``vec``.
 
-    Translates ``face`` onto the boundary plane and checks exact OCCT common
-    surface area (``BRepAlgoAPI_Common`` + ``BRepGProp.SurfaceProperties_s``)
-    so trimmed polygonal, holed, and curved planar boundaries are exact.
-
-    This check currently lives in Python OCP glue because it operates directly
-    on live ``TopoDS_Face`` operands via OCCT's ``BRepAlgoAPI_Common`` and
-    ``BRepGProp.SurfaceProperties_s``; it can be moved into
-    ``native/geometry_core`` once live face-coverage FFI is added.
+    NATIVE (`narwhal_geometry_core_face_covers_translated_v1`): translates ``face`` onto the
+    boundary plane and checks the exact OCCT common surface area (``BRepAlgoAPI_Common`` +
+    surface properties at 1e-12), so trimmed polygonal, holed and curved planar boundaries
+    are exact. Python only serializes the two faces.
     """
     _need()
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
-    from OCP.BRepGProp import BRepGProp
-    from OCP.GProp import GProp_GProps
-    from OCP.collections import List_TopoDS_Shape
-    from OCP.gp import gp_Trsf, gp_Vec
+    import ctypes
+    from .. import native_geometry
 
-    trsf = gp_Trsf()
-    trsf.SetTranslation(gp_Vec(float(vec[0]), float(vec[1]), float(vec[2])))
-    moved = BRepBuilderAPI_Transform(face, trsf, True).Shape()
-
-    face_props = GProp_GProps()
-    BRepGProp.SurfaceProperties_s(moved, face_props, 1e-12)
-    face_area = float(face_props.Mass())
-    if not math.isfinite(face_area) or face_area <= 1e-12:
-        return False
-
-    args, tools = List_TopoDS_Shape(), List_TopoDS_Shape()
-    args.Append(moved)
-    tools.Append(boundary_face)
-    op = BRepAlgoAPI_Common()
-    op.SetArguments(args)
-    op.SetTools(tools)
-    op.SetNonDestructive(True)
-    op.Build()
-    if not op.IsDone():
-        return False
-    common = op.Shape()
-    if _document_empty_result(common):
-        return False
-
-    common_props = GProp_GProps()
-    BRepGProp.SurfaceProperties_s(common, common_props, 1e-12)
-    common_area = float(common_props.Mass())
-    tol = max(1e-6 * face_area, 1e-9)
-    return math.isfinite(common_area) and common_area >= face_area - tol
+    vector = [float(c) for c in vec]
+    if len(vector) != 3 or not all(math.isfinite(c) for c in vector):
+        raise KernelError("a face-coverage translation must be three finite numbers")
+    data = [bytes(shape_to_bytes(shape, triangles=False)) for shape in (face, boundary_face)]
+    if not all(0 < len(item) <= native_geometry.MAX_BUFFER_BYTES for item in data):
+        raise KernelError("face-coverage input exceeds transport budget")
+    buffers = [(ctypes.c_ubyte * len(item)).from_buffer_copy(item) for item in data]
+    vec3 = (ctypes.c_double * 3)(*vector)
+    covers = ctypes.c_int32(0)
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        if binding is None or not hasattr(binding.library,
+                                          "narwhal_geometry_core_face_covers_translated_v1"):
+            raise KernelError("native face coverage unavailable")
+        fn = binding.library.narwhal_geometry_core_face_covers_translated_v1
+        bytep = ctypes.POINTER(ctypes.c_ubyte)
+        fn.argtypes = [bytep, ctypes.c_size_t, bytep, ctypes.c_size_t,
+                       ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_int32)]
+        fn.restype = ctypes.c_int64
+        status = fn(buffers[0], len(data[0]), buffers[1], len(data[1]), vec3,
+                    ctypes.byref(covers))
+    if status != 0:
+        raise KernelError(f"native face coverage failed ({status})")
+    return covers.value == 1
 
 
 def split_face(face, tool_wires):
     """The pieces of `face` cut by `tool_wires` (curves IN its plane): a list of faces.
 
-    `BRepAlgoAPI_Splitter` -- exact (MEASURED: a 10x10 square cut by an r=3 circle gives
-    71.7256661176919 + 28.2743338823081, i.e. 100 - 9pi and 9pi to 1e-14). A tool that does
-    not separate anything leaves the face whole (one piece).
+    NATIVE (`narwhal_geometry_core_split_face_v1`, OCCT's exact splitter) -- MEASURED: a
+    10x10 square cut by an r=3 circle gives 71.7256661176919 + 28.2743338823081, i.e.
+    100 - 9pi and 9pi to 1e-14. A tool that does not separate anything leaves the face whole
+    (one piece). Python only serializes the operands and reads the pieces back in order.
     """
     _need()
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Splitter
-    from OCP.collections import List_TopoDS_Shape
+    import ctypes
     from OCP.TopAbs import TopAbs_FACE
     from OCP.TopExp import TopExp_Explorer
     from OCP.TopoDS import TopoDS
+    from .. import native_geometry
 
-    args, tools = List_TopoDS_Shape(), List_TopoDS_Shape()
-    args.Append(face)
-    for w in tool_wires:
-        tools.Append(w)
-    sp = BRepAlgoAPI_Splitter()
-    sp.SetArguments(args)
-    sp.SetTools(tools)
-    sp.Build()
-    if not sp.IsDone():
+    blobs = [bytes(shape_to_bytes(shape, triangles=False)) for shape in (face, *tool_wires)]
+    if not all(0 < len(item) <= native_geometry.MAX_BUFFER_BYTES for item in blobs):
+        raise KernelError("planar split input exceeds transport budget")
+    buffers = [(ctypes.c_ubyte * len(item)).from_buffer_copy(item) for item in blobs]
+    tools = buffers[1:]
+    bytep = ctypes.POINTER(ctypes.c_ubyte)
+    tool_data = (bytep * max(1, len(tools)))(*[ctypes.cast(b, bytep) for b in tools])
+    tool_lengths = (ctypes.c_size_t * max(1, len(tools)))(*[len(b) for b in blobs[1:]])
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        if binding is None or not hasattr(binding.library, "narwhal_geometry_core_split_face_v1"):
+            raise KernelError("native planar split unavailable")
+        fn = binding.library.narwhal_geometry_core_split_face_v1
+        fn.argtypes = [bytep, ctypes.c_size_t, ctypes.POINTER(bytep),
+                       ctypes.POINTER(ctypes.c_size_t), ctypes.c_size_t, bytep, ctypes.c_size_t]
+        fn.restype = ctypes.c_int64
+        args = (ctypes.cast(buffers[0], bytep), len(blobs[0]), tool_data, tool_lengths,
+                len(tools))
+        size = fn(*args, None, 0)
+        if size > 0:
+            out = (ctypes.c_ubyte * size)()
+            size = fn(*args, ctypes.cast(out, bytep), size)
+    if size == -4:
         raise KernelError("the planar split did not complete")
-    out = []
-    exp = TopExp_Explorer(sp.Shape(), TopAbs_FACE)
+    if size <= 0:
+        raise KernelError(f"native planar split failed ({size})")
+    pieces = shape_from_bytes(bytes(out)[:size])
+    found = []
+    exp = TopExp_Explorer(pieces, TopAbs_FACE)
     while exp.More():
-        out.append(TopoDS.Face(exp.Current()))
+        found.append(TopoDS.Face(exp.Current()))
         exp.Next()
-    return out
+    return found
 
 
 #: The measured 3-D tolerance used to approximate a pulled curve.

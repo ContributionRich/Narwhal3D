@@ -105,6 +105,9 @@ enum NarwhalGeometryQualityScope {
 /* Live-shape NURBS conversion with exact angular endpoint support construction.
  * Raw untrusted BinTools decoding requires the same supervised boundary. */
 int64_t narwhal_geometry_core_nurbs_convert_seam_safe_v1(const uint8_t*, size_t, uint8_t*, size_t);
+typedef struct { double volumes[2]; int32_t support; int32_t detail; int32_t retried; int32_t converted; } NarwhalDocumentDifferencesV1;
+int64_t narwhal_geometry_core_document_differences_v1(const uint8_t*, size_t, const uint8_t*, size_t, uint32_t, uint32_t, NarwhalDocumentDifferencesV1*);
+int64_t narwhal_geometry_core_face_covers_translated_v1(const uint8_t*, size_t, const uint8_t*, size_t, const double*, int32_t*);
 
 /* Exact volume: output[5] = {volume, cx, cy, cz, error}; centre NaN for zero volume.
  * eps in (0, 1) is the integration epsilon; only_closed (0/1) counts only closed shells.
@@ -144,6 +147,8 @@ int64_t narwhal_geometry_core_step_export_v1(const uint8_t *brep, size_t length,
 #define NARWHAL_GEOMETRY_REPLAY_FLAG_IN_WORKER UINT32_C(2)
 /* flags: SUPERVISED when the caller runs under a memory/time supervisor; exact Cap
  * closure (cap trees, tapered extrusions) is refused without it. */
+int64_t narwhal_geometry_core_curve_section_v1(const uint8_t*, size_t, double*, size_t, uint64_t*, uint8_t*, size_t);
+int64_t narwhal_geometry_core_split_face_v1(const uint8_t*, size_t, const uint8_t* const*, const size_t*, size_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_recipe_replay_v1(const uint8_t *recipe_json, size_t length,
                                                uint32_t flags, uint8_t *output, size_t capacity,
                                                uint8_t *detail, size_t detail_capacity);

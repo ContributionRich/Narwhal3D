@@ -1793,6 +1793,145 @@
         ]
       },
       "issue": 305
+    },
+    {
+      "id": "occt-python-primitives",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "make_box",
+        "make_cylinder",
+        "make_sphere",
+        "make_cone",
+        "make_torus",
+        "make_truncated_cone",
+        "make_tube"
+      ],
+      "bytes": 3916,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe.rs primitive kinds box/cylinder/sphere/cone/torus/truncated_cone/tube + cpp/recipe_adapter.inc narwhal_occt_adapter_replay_primitive, reached through occt_backend.from_recipe",
+      "status": "retired",
+      "reachable": "none: no production caller; production builds primitives through recipes and native replay. 97 test calls in 27 spike files now use from_recipe; make_cone/torus/truncated_cone/tube had no callers at all",
+      "evidence": {
+        "tests": [
+          "spike/test_kernel.py",
+          "spike/test_document_correspondence.py",
+          "spike/test_document_worker_bounds.py",
+          "spike/test_variable_edge_fillet.py",
+          "spike/audit_representation.py",
+          "spike/test_native_recipe_replay.py"
+        ],
+        "mutants": [
+          "native/geometry_core/src/recipe.rs cylinder primitive radius/height swapped: spike/test_kernel.py RED (6 checks: drilled hole loses its CYLINDER face)",
+          "def make_box reintroduced in occt_backend.py: ledger check RED (retired symbol still defined)"
+        ]
+      },
+      "issue": null,
+      "note": "Python OCP primitives retired after native recipe replay became the only production path."
+    },
+    {
+      "id": "occt-python-document-differences",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "document_exclusive_volume",
+        "_document_difference_pair",
+        "_document_correspondence_differences"
+      ],
+      "bytes": 1249,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_document_differences_v1 (shared-filler A-B/B-A cuts, seam-safe NURBS retry, volumes or open support) and narwhal_geometry_core_face_covers_translated_v1 (exact Common coverage, span-safe areas); document_exclusive_volume_pair, document_same_open_support and face_covers_translated_face now only serialize their operands",
+      "status": "retired",
+      "reachable": "none: document_exclusive_volume had no caller; the pair, open-support and face-coverage callers now run native",
+      "evidence": {
+        "tests": [
+          "spike/test_document_correspondence.py",
+          "spike/test_move_face_edge_constraints.py",
+          "spike/test_document_worker_bounds.py",
+          "spike/test_document_exact_work.py",
+          "spike/test_document_save_repair.py",
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc invalid result accepted: Rust test and test_invalid_native_difference_is_not_a_proof RED",
+          "exact_conversion.inc open support checks only A-B: Rust test and test_native_open_edges_and_trimmed_surfaces RED",
+          "exact_conversion.inc NURBS retry removed: Rust test and test_retry_proves_both_directions_on_exact_scratch_copies RED",
+          "exact_conversion.inc retry skips NURBS conversion: B-spline face witness RED (Rust and Python)",
+          "exact_conversion.inc retry reuses the shared filler: Rust test and retry test RED",
+          "exact_conversion.inc empty compound treated as invalid: Rust test and test_empty_results_are_not_invalid_nonempty_geometry RED",
+          "exact_conversion.inc coverage accepts any overlap: test_face_coverage_is_exact_on_real_faces RED",
+          "exact_conversion.inc coverage ignores the translation: test_face_coverage_is_exact_on_real_faces RED"
+        ]
+      },
+      "issue": null,
+      "note": "Face coverage parity on 7 real cases (square/disk under big, 1x1, holed and missed plates) matched the retired Python exactly. Native areas use span_safe_surface (#404), so a knotted extrusion face is now measured correctly where the Python raw BRepGProp call was not."
+    },
+    {
+      "id": "document-worker-dead-exclusive-volume",
+      "python_file": "narwhal3d/document_worker.py",
+      "symbols": [
+        "_exclusive_volume"
+      ],
+      "bytes": 111,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere; the worker uses _exclusive_volume_pair",
+      "status": "retired",
+      "reachable": "none: uncalled helper",
+      "evidence": {
+        "tests": [
+          "spike/test_document_correspondence.py"
+        ],
+        "mutants": [
+          "def _exclusive_volume reintroduced in document_worker.py: ledger check RED (retired symbol still defined)"
+        ]
+      },
+      "issue": null,
+      "note": "Dead wrapper of the retired occt_backend.document_exclusive_volume."
+    },
+    {
+      "bytes": 3131,
+      "evidence": {
+        "mutants": [
+          "recipe_surfaces.inc polyhedron: BRepAlgoAPI_Check validity refusal disabled -> Rust kernel_rejections_fail_explicitly RED (apex-through octahedron built)"
+        ],
+        "tests": [
+          "spike/test_local_brep_move_oracle.py",
+          "native/geometry_core/src/recipe_surfaces.rs"
+        ]
+      },
+      "id": "occt-backend-make-polyhedron",
+      "issue": 496,
+      "native_adapter": "narwhal_geometry_core_recipe_replay_v1 (kind polyhedron)",
+      "native_replacement": "native polyhedron recipe via occt_backend.from_recipe",
+      "note": "Parity 9/9 against the old Python (closed, inward, open, holed, three refusals); the self-intersecting octahedron is refused by both.",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "reachable": "from_recipe({\"kind\":\"polyhedron\"})",
+      "status": "retired",
+      "symbols": [
+        "make_polyhedron"
+      ]
+    },
+    {
+      "bytes": 347,
+      "evidence": {
+        "mutants": [
+          "exact_conversion.inc diff_empty: nonempty compound called empty -> Rust exact_conversion + test_invalid_native_difference_is_not_a_proof RED",
+          "exact_conversion.inc diff_empty: never exempt -> Rust exact_conversion + test_empty_results_are_not_invalid_nonempty_geometry RED"
+        ],
+        "tests": [
+          "spike/test_document_correspondence.py",
+          "native/geometry_core/src/exact_conversion.rs"
+        ]
+      },
+      "id": "occt-backend-document-empty-result",
+      "issue": null,
+      "native_adapter": "narwhal_geometry_core_document_differences_v1",
+      "native_replacement": "native/geometry_core/cpp/exact_conversion.inc diff_empty via narwhal_geometry_core_document_differences_v1",
+      "note": "Parity: null and empty compound are empty; a compound holding a vertex and a solid are not. Old Python and native agree. Only test callers remained.",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "reachable": "native document differences",
+      "status": "retired",
+      "symbols": [
+        "_document_empty_result"
+      ]
     }
   ]
 }
