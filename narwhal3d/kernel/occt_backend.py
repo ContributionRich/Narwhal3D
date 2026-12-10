@@ -477,151 +477,6 @@ def wire_from_curve(profile):
         raise KernelError(f"could not rebuild a {ctype!r} profile: {e}") from e
 
 
-#: the reference CAD application's ExtrudeCrvTapered Corners values map to OCCT transition modes (Smooth = G2
-#: blends has no OCCT transition and is refused by name).
-DRAFT_CORNERS = ("Sharp", "Round")
-
-
-def make_revolve(profile, origin, axis, angle_deg):
-    """Revolve a serialized curve about an axis -- EXACT (`BRepPrimAPI_MakeRevol`): a
-    line revolves into a cone/cylinder/plane, an arc into a sphere/torus, a NURBS curve
-    into a surface of revolution. A closed profile revolved a full turn becomes a
-    closed solid; anything else stays an open surface (the reference command does not
-    cap a revolve)."""
-    _need()
-    import math
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeSolid
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeRevol
-    from OCP.TopAbs import TopAbs_ShapeEnum
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-    from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt
-
-    angle = float(angle_deg)
-    if not 0.0 < abs(angle) <= 360.0:
-        raise KernelError(f"revolve: angle {angle:g} must be in (0, 360] degrees")
-    wire = wire_from_curve(profile)
-    ax = gp_Ax1(gp_Pnt(*[float(v) for v in origin]), gp_Dir(*[float(v) for v in axis]))
-    full = abs(abs(angle) - 360.0) <= 1e-9
-    maker = BRepPrimAPI_MakeRevol(wire, ax, math.radians(angle) if not full else 2 * math.pi, True)
-    maker.Build()
-    if not maker.IsDone():
-        raise KernelError("revolve: OCCT could not revolve the curve")
-    shape = maker.Shape()
-    if full and wire.Closed():
-        shells = []
-        explorer = TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_SHELL)
-        while explorer.More():
-            shells.append(TopoDS.Shell(explorer.Current()))
-            explorer.Next()
-        if len(shells) == 1:
-            solid = BRepBuilderAPI_MakeSolid(shells[0]).Solid()
-            if volume(solid) < 0:
-                solid.Reverse()
-            if is_airtight(solid):
-                shape = solid
-    return shape
-
-
-def make_extrusion_ex(profile, direction, both=False, solid=True, draft_deg=None,
-                      corners="Sharp", flip=False):
-    """Build ExtrudeCrv / ExtrudeCrvTapered exactly; `direction` is the full vector.
-
-    * straight: `BRepPrimAPI_MakePrism` of the profile's FACE (closed planar + `solid`:
-      a capped solid) or of its WIRE (an open curve, or Solid=No: the side surface only);
-    * `both` = BothSides: from -direction to +direction;
-    * `draft_deg` = a taper built with `BRepOffsetAPI_MakeDraft`, then capped. `Perform`
-      takes the slant length (h / cos a; passing h yields h cos a), while
-      `SetDraft(internal)` rather than the angle's sign selects the side. A circle r=5,
-      h=4 at 10 degrees produces a cone frustum exact to 2.1e-16; a square produces a
-      six-plane frustum exact to 3.3e-16. Positive means inward for a closed profile;
-      `flip` implements FlipAngle.
-      `corners` Sharp / Round (the reference CAD application's Corners; Smooth is refused).
-    """
-    _need()
-    from OCP.BRepBuilderAPI import (BRepBuilderAPI_MakeFace, BRepBuilderAPI_Transform,
-                                    BRepBuilderAPI_TransitionMode)
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
-    from OCP.gp import gp_Dir, gp_Trsf, gp_Vec
-
-    d = [float(v) for v in direction]
-    length = math.sqrt(sum(v * v for v in d))
-    if length <= 0.0:
-        raise KernelError("the extrusion distance is zero")
-    wire = wire_from_curve(profile)
-    closed = wire.Closed()
-    face = None
-    if closed and solid:
-        try:
-            mk = BRepBuilderAPI_MakeFace(wire, True)
-            face = mk.Face() if mk.IsDone() else None
-        except Exception:  # noqa: BLE001
-            face = None
-    if draft_deg not in (None, 0, 0.0):
-        if both:
-            raise KernelError("a tapered extrusion has no BothSides")
-        if corners not in DRAFT_CORNERS:
-            raise KernelError(f"Corners={corners} is not implemented yet (only "
-                              f"{', '.join(DRAFT_CORNERS)})")
-        from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeDraft
-
-        a = math.radians(abs(float(draft_deg)))
-        if a >= math.pi / 2:
-            raise KernelError("the draft angle must be less than 90 degrees")
-        inward = (float(draft_deg) > 0) != bool(flip)
-        mode = (BRepBuilderAPI_TransitionMode.BRepBuilderAPI_RightCorner
-                if corners == "Sharp" else
-                BRepBuilderAPI_TransitionMode.BRepBuilderAPI_RoundCorner)
-        md = BRepOffsetAPI_MakeDraft(wire, gp_Dir(*[v / length for v in d]), a)
-        md.SetOptions(mode)
-        # MEASURED: SetDraft(True) is INWARD whichever way the curve runs (a CW and a CCW
-        # circle / square give the same frustum), so no orientation fix-up is needed
-        md.SetDraft(inward)
-        md.Perform(length / math.cos(a))
-        if not md.IsDone():
-            raise KernelError("the tapered extrusion did not complete")
-        shell = md.Shape()
-        return cap_planar_holes(shell) if face is not None else shell
-    base = face if face is not None else wire
-    vec = d
-    if both:
-        t = gp_Trsf()
-        t.SetTranslation(gp_Vec(-d[0], -d[1], -d[2]))
-        base = BRepBuilderAPI_Transform(base, t, True).Shape()
-        vec = [2 * v for v in d]
-    mk = BRepPrimAPI_MakePrism(base, gp_Vec(*vec))
-    mk.Build()
-    if not mk.IsDone():
-        raise KernelError("the extrusion did not complete")
-    return mk.Shape()
-
-
-def make_extrusion(profile, direction):
-    """Extrude a CLOSED planar `profile` along `direction`. An analytic solid.
-
-    A radius-3 circle extruded by 5 gives `{CYLINDER: 1, PLANE: 2}` with volume
-    141.371669412, matching pi*r^2*h exactly: two planar caps and one wrapping cylinder.
-    """
-    _need()
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
-    from OCP.gp import gp_Vec
-
-    wire = wire_from_curve(profile)
-    try:
-        face = BRepBuilderAPI_MakeFace(wire, True).Face()
-        vec = gp_Vec(*[float(v) for v in direction])
-        builder = BRepPrimAPI_MakePrism(face, vec)
-        builder.Build()
-        if not builder.IsDone():
-            raise KernelError("the extrusion did not complete")
-        return builder.Shape()
-    except KernelError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"could not extrude the profile: {e}") from e
-
-
 def make_prism(shape, direction, both=False, solid=True):
     """Extrude `shape` (a face or shell) straight along `direction` -- ExtrudeSrf.
 
@@ -662,81 +517,6 @@ def _inner_wires(face):
             out.append(w)
         exp.Next()
     return out
-
-
-def make_edge_surface(curves):
-    """EdgeSrf -- the surface bounded by 2, 3 or 4 serialized curves, given in loop
-    ORDER, each running from the previous one's end (the caller orders and orients them).
-
-    `GeomFill_BSplineCurves` (Stretch style), a Coons patch, is exact on these closed
-    forms: four lines bounding a twisted square give
-    z = xy to 1.1e-16; two quarter arcs + two lines give the quarter CYLINDER to 1.8e-15;
-    four bulging arcs' surface reproduces the input curves on its boundary to 6.9e-16.
-    Three curves: the 3-curve Coons (a singular corner opposite the first, as the help
-    says). Two curves: the caller closes the loop with the two straight end segments
-    (GeomFill's own 2-curve mode is NOT a ruled surface: 1.46 off the cylinder).
-    """
-    _need()
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-    from OCP.GeomFill import GeomFill_BSplineCurves, GeomFill_FillingStyle
-
-    if len(curves) not in (3, 4):
-        raise KernelError("an edge surface needs 3 or 4 curves in loop order (2 curves are "
-                          "closed with straight segments by the caller)")
-    bs = [_bspline_any(c) for c in curves]
-    style = GeomFill_FillingStyle.GeomFill_StretchStyle
-    try:
-        filler = GeomFill_BSplineCurves(*bs, style)
-        surf = filler.Surface()
-        face = BRepBuilderAPI_MakeFace(surf, 1e-7).Face()
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"the edge curves do not bound a surface: {e}") from e
-    return face
-
-
-def _bspline_any(d):
-    """A serialized curve of ANY ctype as a `Geom_BSplineCurve` (exact conversion)."""
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepAdaptor import BRepAdaptor_Curve
-    from OCP.Geom import Geom_TrimmedCurve
-    from OCP.GeomConvert import GeomConvert
-    from OCP.TopAbs import TopAbs_EDGE
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-
-    w = wire_from_curve(d)
-    exp = TopExp_Explorer(w, TopAbs_EDGE)
-    edges = []
-    while exp.More():
-        edges.append(TopoDS.Edge(exp.Current()))
-        exp.Next()
-    def one(e):
-        a = BRepAdaptor_Curve(e)
-        c = BRep_Tool.Curve_s(e, a.FirstParameter(), a.LastParameter())
-        return GeomConvert.CurveToBSplineCurve_s(
-            Geom_TrimmedCurve(c, a.FirstParameter(), a.LastParameter()))
-
-    if len(edges) == 1:
-        return one(edges[0])
-    if d.get("ctype") != "polycurve" or not edges:
-        raise KernelError("an edge-surface boundary must be ONE curve (join polylines into "
-                          "a single curve first)")
-    # A joined curve arrives segment by segment; an edge surface needs it as
-    # ONE B-spline, so the segments are concatenated EXACTLY (C0 knots at the joints), in
-    # their stored order -- `bridge._polycurve_segment_recipes` already runs them
-    # head-to-tail, and a closed wire's explorer would start at an arbitrary edge.
-    from OCP.GeomConvert import GeomConvert_CompCurveToBSplineCurve
-
-    joiner = None
-    for seg in d["segments"]:
-        bs = _bspline_any(seg)
-        if joiner is None:
-            joiner = GeomConvert_CompCurveToBSplineCurve(bs)
-        # After=True: a closed loop's last segment also touches the START, and without it
-        # OCCT prepends it there (MEASURED: the curve then began at the last joint)
-        elif not joiner.Add(bs, 1e-7, True):
-            raise KernelError("the joined curve's segments do not meet end to end")
-    return joiner.BSplineCurve()
 
 
 def planar_regions(loops):
@@ -836,10 +616,6 @@ def _outward(shape):
     return shape
 
 
-#: MakePipeShell's measured 3-D approximation tolerance, in model units.
-SWEEP_TOLERANCE = 1e-7
-
-
 def freeform_inputs_bytes(rail, sections):
     """OCP-handle interop only: exact ordered wires for the native sweep adapter."""
     from OCP.BRep import BRep_Builder
@@ -851,45 +627,6 @@ def freeform_inputs_bytes(rail, sections):
     for curve in [rail] + list(sections):
         builder.Add(compound, wire_from_curve(curve))
     return shape_to_bytes(compound, triangles=False)
-
-
-def make_sweep1(rail, section, binormal=None):
-    """Sweep the serialized `section` along the serialized `rail` exactly.
-
-    `BRepOffsetAPI_MakePipeShell`: the section keeps its placement relative to the rail's
-    START frame (as `sweep.sweep1_sections` does). `binormal` None = corrected Frenet, a
-    rotation-minimising frame (the reference CAD application's Freeform: "the cross-section rotates to maintain its
-    angle to the rail"); a direction = the constant-binormal trihedron (the reference CAD application's Roadlike:
-    x = tangent x up, y = x x tangent). A circle r=1 along a quarter arc R=10 is one
-    `TORUS` face, every point 1 from the arc to 3.8e-15 --
-    the skinned sweep it replaces missed by 1.7e-5.
-    """
-    _need()
-    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakePipeShell
-    from OCP.gp import gp_Dir
-
-    spine = wire_from_curve(rail)
-    profile = wire_from_curve(section)
-    try:
-        ps = BRepOffsetAPI_MakePipeShell(spine)
-        if binormal is None:
-            ps.SetMode(False)                 # CorrectedFrenet
-        else:
-            ps.SetMode(gp_Dir(*[float(v) for v in binormal]))
-        # MEASURED: the default 1e-4 left the swept B-spline 5.5e-5 off the frame
-        # construction; 1e-7 brings it to 6.7e-8 (ErrorOnSurface 8.7e-8). Accuracy beats
-        # convenience (rule 0). Analytic cases (a circle along an arc -> TORUS) are exact
-        # either way.
-        ps.SetTolerance(SWEEP_TOLERANCE, SWEEP_TOLERANCE, 1e-4)
-        ps.Add(profile)
-        ps.Build()
-        if not ps.IsDone():
-            raise KernelError("the sweep did not complete")
-        return ps.Shape()
-    except KernelError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"could not sweep the section: {e}") from e
 
 
 def edge_curves(shape):
@@ -998,109 +735,6 @@ def face_summary_list(shape):
         except Exception:  # noqa: BLE001
             out.append((name, 0.0))
     return out
-
-
-def _wire_is_straight(wire, start, end, line_type):
-    """True when `wire` is one straight edge from `start` to `end`: an OCCT line, or a
-    B-spline/Bezier whose every pole lies on that chord (the convex-hull property makes the
-    curve itself straight then -- this is a proof, not a sample)."""
-    from OCP.BRepAdaptor import BRepAdaptor_Curve
-    from OCP.GeomAbs import GeomAbs_BezierCurve, GeomAbs_BSplineCurve
-    from OCP.TopAbs import TopAbs_EDGE
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-    from OCP.gp import gp_Lin, gp_Dir, gp_Vec
-
-    edges = []
-    ex = TopExp_Explorer(wire, TopAbs_EDGE)
-    while ex.More():
-        edges.append(TopoDS.Edge_s(ex.Current()) if hasattr(TopoDS, "Edge_s")
-                     else TopoDS.Edge(ex.Current()))
-        ex.Next()
-    length = start.Distance(end)
-    if len(edges) != 1 or length <= 1e-12:
-        return False
-    c = BRepAdaptor_Curve(edges[0])
-    kind = c.GetType()
-    if kind == line_type:
-        return True
-    if kind == GeomAbs_BSplineCurve:
-        geom = c.BSpline()
-    elif kind == GeomAbs_BezierCurve:
-        geom = c.Bezier()
-    else:
-        return False
-    chord = gp_Lin(start, gp_Dir(gp_Vec(start, end)))
-    tol = 1e-12 * max(1.0, length)
-    return all(chord.Distance(geom.Pole(i)) <= tol for i in range(1, geom.NbPoles() + 1))
-
-
-def make_pipe_tapered(rail, radius, end_radius, blend="Global"):
-    """A round tube whose radius blends LINEARLY from `radius` to `end_radius` along `rail`
-    (the reference CAD application's Pipe with ShapeBlending=Global: "The radius is linearly
-    blended from one end to the other, creating pipes that taper").
-
-    A LINE rail gives an exact CONE face (`BRepPrimAPI_MakeCone`) -- a straight taper is a
-    cone, so nothing is fitted. Any other rail goes through `BRepOffsetAPI_MakePipeShell`
-    with a linear `Law_Linear` on the circular section, at the same 1e-7 tolerance as
-    `make_sweep1`: MEASURED, a r 1 -> 2 taper along a quarter arc R 10 is one B-spline
-    face within 4.0e-9 of the true linear radius, and capped its volume matches
-    pi*L*(r0^2 + r0*r1 + r1^2)/3 to 1e-12 relative. There is no closed-form analytic surface
-    for a taper along a curve, so this smooth B-spline is the geometry (never facets).
-    OURS: on a free-form rail the blend follows the rail's normalised parameter; along a line
-    or an arc that is the same as arc length.
-
-    ``blend="Local"`` (the reference CAD application's default ShapeBlending): "The pipe radius
-    stays constant at the ends and changes more rapidly in the middle" -- built with OCCT's
-    S law r0 + (r1 - r0)(3t^2 - 2t^3), which has exactly that property (zero slope at both
-    ends). OURS: the reference program's exact Local law was not measured.
-    """
-    _need()
-    from OCP.BRepAdaptor import BRepAdaptor_CompCurve
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeWire
-    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakePipeShell
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCone
-    from OCP.GeomAbs import GeomAbs_Line
-    from OCP.Geom import Geom_Circle
-    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Vec
-    from OCP.Law import Law_Linear
-
-    r0, r1 = float(radius), float(end_radius)
-    if r0 <= 0 or r1 <= 0:
-        raise KernelError(f"a pipe radius must be positive (got {r0}, {r1})")
-    rail_wire = wire_from_curve(rail)
-    try:
-        adaptor = BRepAdaptor_CompCurve(rail_wire)
-        t0, t1 = adaptor.FirstParameter(), adaptor.LastParameter()
-        origin, tangent = gp_Pnt(), gp_Vec()
-        adaptor.D1(t0, origin, tangent)
-        if tangent.Magnitude() <= 0:
-            raise KernelError("the rail has no tangent at its start")
-        end = adaptor.Value(t1)
-        if blend == "Global" and _wire_is_straight(rail_wire, origin, end, GeomAbs_Line):
-            length = origin.Distance(end)
-            axis = gp_Ax2(origin, gp_Dir(gp_Vec(origin, end)))
-            return BRepPrimAPI_MakeCone(axis, r0, r1, length).Cone().LateralFace()
-        profile = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(
-            Geom_Circle(gp_Ax2(origin, gp_Dir(tangent)), 1.0)).Edge()).Wire()
-        if blend == "Local":
-            from OCP.Law import Law_S
-            law = Law_S()
-        else:
-            law = Law_Linear()
-        law.Set(0.0, r0, 1.0, r1)
-        ps = BRepOffsetAPI_MakePipeShell(rail_wire)
-        ps.SetMode(False)                     # CorrectedFrenet, as `make_sweep1`
-        ps.SetTolerance(SWEEP_TOLERANCE, SWEEP_TOLERANCE, 1e-4)
-        ps.SetLaw(profile, law, False, False)
-        ps.Build()
-        if not ps.IsDone():
-            raise KernelError("the tapered pipe could not be built along that rail")
-        return ps.Shape()
-    except KernelError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"tapered pipe failed: {e}") from e
 
 
 def _cap_native_binding():
@@ -3600,25 +3234,14 @@ def wire_from_curves(dicts):
 def face_from_curve_loops(loops):
     """A planar `TopoDS_Face` from boundary loops (outer first, then holes).
 
-    `ShapeFix_Face` sets the hole wires' orientation: a hole must run opposite to the outer
-    boundary, and a serialized loop does not know which way it was walked.
+    NATIVE: the loops travel as a transient `planar_face` recipe, so a live face and its
+    replay run the same C++ (`BRepBuilderAPI_MakeFace` + `ShapeFix_Face`, which sets the
+    hole wires' orientation: a serialized loop does not know which way it was walked).
     """
     _need()
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-    from OCP.ShapeFix import ShapeFix_Face
-
     if not loops:
         raise KernelError("a planar face needs at least its outer boundary")
-    wires = [wire_from_curves(loop) for loop in loops]
-    mk = BRepBuilderAPI_MakeFace(wires[0], True)
-    if not mk.IsDone():
-        raise KernelError("the outer boundary is not a closed PLANAR loop")
-    for w in wires[1:]:
-        mk.Add(w)
-    fix = ShapeFix_Face(mk.Face())
-    fix.FixOrientation()
-    fix.Perform()
-    return fix.Face()
+    return _downcast(from_recipe({"kind": "planar_face", "loops": list(loops)}))
 
 
 def _edge_dict(edge):
@@ -4024,85 +3647,6 @@ def curve_tools_on_face(face, curves, tol=1e-7):
         tools.append(comp)
         report.append(how)
     return tools, report
-
-
-def merge_seam_pieces(face, pieces, tol=1e-7):
-    """Rejoin split pieces separated only by `face`'s periodic seam.
-
-    MEASURED: a cylinder wall cut by two lines into two regions came back as THREE faces --
-    the region spanning the seam was split along it (57.96 + 57.96 where the region is
-    115.93). The seam is a parameterisation artefact, not a cut, so pieces sharing a seam
-    edge are sewn and `ShapeUpgrade_UnifySameDomain` makes them one face again. Pieces
-    shared only along a real CUT stay separate (the merge looks at seam edges only).
-    """
-    _need()
-    from OCP.BRep import BRep_Builder, BRep_Tool
-    from OCP.BRepAdaptor import BRepAdaptor_Curve
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_Sewing
-    from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS, TopoDS_Compound
-
-    def edges(shape):
-        out, e = [], TopExp_Explorer(shape, TopAbs_EDGE)
-        while e.More():
-            out.append(TopoDS.Edge(e.Current()))
-            e.Next()
-        return out
-
-    seams = [e for e in edges(face) if BRep_Tool.IsClosed_s(e, face)]
-    if not seams or len(pieces) < 2:
-        return pieces
-    seam_comp = TopoDS_Compound()
-    b = BRep_Builder()
-    b.MakeCompound(seam_comp)
-    for e in seams:
-        b.Add(seam_comp, e)
-
-    def on_seam(e):
-        a = BRepAdaptor_Curve(e)
-        t0, t1 = a.FirstParameter(), a.LastParameter()
-        for k in range(9):
-            p = a.Value(t0 + (t1 - t0) * (k + 0.5) / 9)
-            if distance_to_shape(seam_comp, (p.X(), p.Y(), p.Z())) > tol:
-                return False
-        return True
-
-    parent = list(range(len(pieces)))
-
-    def find(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    pe = [edges(p) for p in pieces]
-    for i in range(len(pieces)):
-        for j in range(i + 1, len(pieces)):
-            if any(ei.IsSame(ej) and on_seam(ei) for ei in pe[i] for ej in pe[j]):
-                parent[find(i)] = find(j)
-    groups = {}
-    for i in range(len(pieces)):
-        groups.setdefault(find(i), []).append(pieces[i])
-    out = []
-    for grp in groups.values():
-        if len(grp) == 1:
-            out.append(grp[0])
-            continue
-        sew = BRepBuilderAPI_Sewing(tol)
-        for f in grp:
-            sew.Add(f)
-        sew.Perform()
-        uni = ShapeUpgrade_UnifySameDomain(sew.SewedShape(), True, True, False)
-        uni.Build()
-        merged = []
-        exp = TopExp_Explorer(uni.Shape(), TopAbs_FACE)
-        while exp.More():
-            merged.append(TopoDS.Face(exp.Current()))
-            exp.Next()
-        out.extend(merged if len(merged) == 1 else grp)
-    return out
 
 
 def face_signature(face):

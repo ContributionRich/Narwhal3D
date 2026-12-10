@@ -712,6 +712,18 @@ if occt.available():
     check(len(_whole) == 1 and abs(_whole[0] - 100.0) < 1e-9,
           f"a tool that separates nothing leaves the face whole: {_whole}")
 
+    # Seam merge, native (split_piece "*"): a cylinder wall r=3 h=5 cut by two vertical lines
+    # at 90 and 270 degrees is TWO halves of 15pi. Without the merge the half that spans the
+    # periodic seam (angle 0) comes back as two faces -- three pieces (MEASURED before A1).
+    _wall = {"kind": "extrusion", "profile": {"ctype": "circle", "center": [0, 0, 0],
+             "normal": [0, 0, 1], "radius": 3.0}, "dir": [0, 0, 5], "solid": False}
+    _halves = _areas(occt.unique_faces(occt.from_recipe({
+        "kind": "split_piece", "a": _wall, "signature": "*",
+        "curves": [[{"ctype": "line", "a": [0, 3, 0], "b": [0, 3, 5]}, None],
+                   [{"ctype": "line", "a": [0, -3, 0], "b": [0, -3, 5]}, None]]})))
+    check(len(_halves) == 2 and all(abs(a - 15 * math.pi) < 1e-9 for a in _halves),
+          f"a cylinder wall split across its seam is two 15pi halves, not three: {_halves}")
+
 
 print()
 print("=" * 70)

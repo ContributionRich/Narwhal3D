@@ -1,5 +1,5 @@
 // Native recipe replay: swept and surface kinds. Mirrors occt_backend.make_pipe /
-// make_pipe_tapered / make_sweep1 / make_edge_surface (+ _bspline_any) / make_shell /
+// (retired Python originals) make_pipe_tapered / make_sweep1 / make_edge_surface (+ _bspline_any) / make_shell /
 // make_thick_surface / make_polyhedron / split_piece (+ curve_tools_on_face, split_face,
 // merge_seam_pieces, face_signature). Included after recipe_profiles.inc and
 // exact_conversion.inc. Exact OCCT geometry only; every failure is reported.
@@ -91,7 +91,7 @@ TopoDS_Shape surface_outward(const TopoDS_Shape& shape) {
   return shape;
 }
 
-// occt_backend._wire_is_straight with GeomAbs_Line.
+// Port of the retired Python occt_backend._wire_is_straight with GeomAbs_Line.
 bool surface_wire_is_straight(const TopoDS_Wire& wire, const gp_Pnt& start, const gp_Pnt& end) {
   const std::vector<TopoDS_Edge> edges = surface_edges(wire);
   const double length = start.Distance(end);
@@ -121,7 +121,7 @@ bool surface_wire_is_straight(const TopoDS_Wire& wire, const gp_Pnt& start, cons
   return true;
 }
 
-// occt_backend._bspline_any: one edge -> its trimmed B-spline; a joined curve's segments
+// Port of the retired Python _bspline_any: one edge -> its trimmed B-spline; a joined curve's segments
 // concatenated exactly in stored order.
 Handle(Geom_BSplineCurve) surface_bspline_any(const TopoDS_Wire& whole,
                                               const std::vector<TopoDS_Wire>& segments,
@@ -228,7 +228,7 @@ std::vector<TopoDS_Face> surface_split_face(const TopoDS_Face& face,
   return surface_explored_faces(sp.Shape());
 }
 
-// occt_backend.merge_seam_pieces (tol 1e-7)
+// Seam merge (the retired Python occt_backend.merge_seam_pieces), tol 1e-7
 std::vector<TopoDS_Face> surface_merge_seam_pieces(const TopoDS_Face& face,
                                                    const std::vector<TopoDS_Face>& pieces) {
   const double tol = 1e-7;
@@ -751,7 +751,7 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_pipe(void* const context,
   });
 }
 
-// occt_backend.make_pipe_tapered. blend: 0 Global, 1 Local (Law_S), 2 other (Law_Linear,
+// pipe_tapered (retired Python make_pipe_tapered). blend: 0 Global, 1 Local (Law_S), 2 other (Law_Linear,
 // never the cone shortcut).
 extern "C" std::int32_t narwhal_occt_adapter_replay_pipe_tapered(
     void* const context, const double r0, const double r1, const std::uint32_t blend) noexcept {
@@ -874,7 +874,7 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_pipe_thick(
   });
 }
 
-// occt_backend.make_sweep1: pops section then rail. binormal null = CorrectedFrenet.
+// sweep1 (retired Python make_sweep1): pops section then rail. binormal null = CorrectedFrenet.
 extern "C" std::int32_t narwhal_occt_adapter_replay_sweep1(void* const context,
                                                            const double* const binormal) noexcept {
   return surface_guard(context, [&](RecipeReplay& replay) {
@@ -895,7 +895,7 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_sweep1(void* const context,
   });
 }
 
-// occt_backend.make_edge_surface. Per curve the wires are [whole, segment...]; segments[i]
+// edge_surface (retired Python make_edge_surface). Per curve the wires are [whole, segment...]; segments[i]
 // is how many segment wires follow curve i (0 unless it is a joined curve).
 extern "C" std::int32_t narwhal_occt_adapter_replay_edge_surface(
     void* const context, const std::size_t count, const std::uint32_t* const segments) noexcept {
@@ -1038,12 +1038,15 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_polyhedron(
   });
 }
 
-// occt_backend.split_piece of the operand's ONE face by the last `curve_count` wires.
+// occt_backend.split_piece of the operand's ONE face by the last `curve_count` wires. When
+// `all_pieces == 1`, pushes a TopoDS_Compound of every seam-merged piece (the live SplitSrf
+// producer, so producer and replay share one native implementation; the face itself when
+// nothing separates it); otherwise pushes the single piece matching `area`/`centroid`.
 extern "C" std::int32_t narwhal_occt_adapter_replay_split_piece(
     void* const context, const std::size_t curve_count, const double* const normals,
-    const std::uint32_t* const has_normal, const double area, const double* const centroid,
-    const std::size_t centroid_count) noexcept {
-  if ((curve_count > 0 && (normals == nullptr || has_normal == nullptr)) ||
+    const std::uint32_t* const has_normal, const std::uint32_t all_pieces, const double area,
+    const double* const centroid, const std::size_t centroid_count) noexcept {
+  if ((curve_count > 0 && (normals == nullptr || has_normal == nullptr)) || all_pieces > 1 ||
       (centroid_count > 0 && centroid == nullptr) || centroid_count > 3) {
     return kInvalidArgument;
   }
@@ -1060,6 +1063,18 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_split_piece(
         surface_curve_tools(face, wires, normals, has_normal);
     const std::vector<TopoDS_Face> pieces =
         surface_merge_seam_pieces(face, surface_split_face(face, tools));
+    if (all_pieces == 1) {
+      TopoDS_Compound comp;
+      BRep_Builder b;
+      b.MakeCompound(comp);
+      if (pieces.size() < 2) {
+        b.Add(comp, face);
+      } else {
+        for (const TopoDS_Face& p : pieces) b.Add(comp, p);
+      }
+      replay.stack.push_back(comp);
+      return kOk;
+    }
     const std::optional<TopoDS_Face> best =
         surface_match_piece(pieces, area, centroid, centroid_count);
     if (!best) {

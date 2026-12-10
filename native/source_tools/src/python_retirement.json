@@ -2078,6 +2078,134 @@
       },
       "issue": null,
       "note": "The bpy.app.timers pump (_Host) and the Windows loopback transport were deleted; _NativeHost and attach_inherited remain. Bytes are the file's net shrink (17378 -> 11755); REVOKED was the timer pump's revocation line, now printed only by host_service.rs. Original backed up locally."
+    },
+    {
+      "id": "occt-python-dead-builders",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "make_extrusion_ex",
+        "DRAFT_CORNERS",
+        "make_edge_surface",
+        "_bspline_any",
+        "make_pipe_tapered",
+        "_wire_is_straight"
+      ],
+      "bytes": 12067,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe_composite.rs + cpp/recipe_profiles.inc (extrusion/draft), src/recipe_surfaces.rs + cpp/recipe_surfaces.inc (edge_surface, pipe_tapered), reached through occt_backend.from_recipe",
+      "status": "retired",
+      "reachable": "none: no caller in narwhal3d/, spike/, native/ or run_tests.sh (git grep -w finds only comments naming the C++ ports); production builds extrusions, EdgeSrf and tapered pipes through recipes and native replay",
+      "evidence": {
+        "tests": [
+          "spike/audit_representation.py",
+          "spike/test_native_recipe_replay.py"
+        ],
+        "mutants": [
+          "def make_pipe_tapered reintroduced in occt_backend.py: ledger check RED (retired symbol still defined)"
+        ]
+      },
+      "issue": null,
+      "note": "Dead Python OCP twins of native recipe kinds; deleted without test changes because no test called them."
+    },
+    {
+      "id": "occt-python-extrusion",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "make_extrusion"
+      ],
+      "bytes": 965,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe.rs extrusion kind + cpp/recipe_profiles.inc (mode 0, face of the closed profile prism), reached through bridge.extrude_curve -> occt_backend.from_recipe",
+      "status": "retired",
+      "reachable": "none: bridge.make_extrusion builds the extrusion recipe and replays it natively via extrude_curve; git grep finds no call of occt_backend.make_extrusion in narwhal3d/, spike/, native/ or run_tests.sh (bridge.make_extrusion is a different function)",
+      "evidence": {
+        "tests": [
+          "spike/audit_representation.py",
+          "spike/test_native_recipe_replay.py",
+          "spike/test_extrusion_creases.py"
+        ],
+        "mutants": [
+          "def make_extrusion reintroduced in occt_backend.py: ledger check RED (retired symbol still defined)"
+        ]
+      },
+      "issue": null,
+      "note": "Native extrusion replay keeps an extruded circle {CYLINDER:1, PLANE:2} (audit row make_extrusion(circle)); goldens extrude_circle/extrude_nurbs_circle in test_native_recipe_replay."
+    },
+    {
+      "id": "occt-python-revolve",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "make_revolve"
+      ],
+      "bytes": 1770,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe.rs revolve kind + cpp/recipe_profiles.inc (BRepPrimAPI_MakeRevol, closed full-turn shell made solid), reached through bridge.make_revolve -> occt_backend.from_recipe",
+      "status": "retired",
+      "reachable": "none: bridge.make_revolve builds a revolve recipe and replays it natively; git grep finds no call of occt_backend.make_revolve in narwhal3d/, spike/, native/ or run_tests.sh (bridge.make_revolve is a different function)",
+      "evidence": {
+        "tests": [
+          "spike/audit_representation.py",
+          "spike/test_native_recipe_replay.py",
+          "spike/test_revolve_options.py"
+        ],
+        "mutants": [
+          "def make_revolve reintroduced in occt_backend.py: ledger check RED (retired symbol still defined)"
+        ]
+      },
+      "issue": null,
+      "note": "Goldens revolve_rectangle_full/revolve_arc_partial in test_native_recipe_replay; test_revolve_options closed-form cylinder/cone."
+    },
+    {
+      "id": "occt-python-sweep1",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "make_sweep1",
+        "SWEEP_TOLERANCE"
+      ],
+      "bytes": 1891,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe_surfaces.rs sweep1 kind + cpp/recipe_surfaces.inc narwhal_occt_adapter_replay_sweep1 (BRepOffsetAPI_MakePipeShell, CorrectedFrenet, tolerance 1e-7), reached through occt_backend.from_recipe",
+      "status": "retired",
+      "reachable": "none: production sweeps build a sweep1 recipe and replay it natively; the only caller was spike/test_surfacing_parallel.py test_single_section_route_unchanged, which now checks the native single-section replay directly",
+      "evidence": {
+        "tests": [
+          "spike/test_surfacing_parallel.py",
+          "spike/test_native_recipe_replay.py",
+          "spike/audit_representation.py"
+        ],
+        "mutants": [
+          "cpp/recipe_surfaces.inc replay_sweep1 pushes an empty shape instead of ps.Shape(): test_surfacing_parallel test_single_section_route_unchanged RED (the binary BRep held no shape)",
+          "def make_sweep1 reintroduced in occt_backend.py: ledger check RED (retired symbol still defined)"
+        ]
+      },
+      "issue": null,
+      "note": "Gate 4 SMOOTHNESS (sweep degree >= 2 along the rail) is held by audit_representation on the native route."
+    },
+    {
+      "id": "occt-python-merge-seam-pieces",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "merge_seam_pieces"
+      ],
+      "bytes": 2813,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/cpp/recipe_surfaces.inc surface_merge_seam_pieces inside narwhal_occt_adapter_replay_split_piece; recipe_surfaces.rs split_piece now accepts signature \"*\" (all pieces as one compound), reached through occt_backend.from_recipe",
+      "status": "retired",
+      "reachable": "none: the only caller, bridge.split_surface, now gets every seam-merged piece from one native split_piece \"*\" replay (the same C++ that rebuilds each piece)",
+      "evidence": {
+        "tests": [
+          "spike/test_kernel.py",
+          "spike/audit_representation.py",
+          "native/geometry_core/src/recipe_surfaces.rs"
+        ],
+        "mutants": [
+          "cpp/recipe_surfaces.inc surface_merge_seam_pieces returns the unmerged pieces: test_kernel cylinder-wall seam check RED ([23.56, 23.56, 47.12], three pieces)",
+          "recipe_surfaces.rs \"*\" + shrink refusal disabled: malformed_surface_recipes_are_refused RED",
+          "def merge_seam_pieces reintroduced in occt_backend.py: ledger check RED"
+        ]
+      },
+      "issue": null,
+      "note": "A cylinder wall r3 h5 cut by lines at 90/270 degrees is two 15pi halves natively."
     }
   ]
 }

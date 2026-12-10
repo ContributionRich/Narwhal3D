@@ -1,6 +1,6 @@
 //! Native recipe replay of the swept and surface kinds: pipe (incl. tapered), sweep1,
 //! edge_surface, shell, thick_surface, polyhedron and split_piece. Mirrors
-//! `occt_backend.make_pipe` (retired) / `make_pipe_tapered` / `make_sweep1` / `make_edge_surface` /
+//! retired Python `occt_backend.make_pipe` / `make_pipe_tapered` / `make_sweep1` / `make_edge_surface` /
 //! `make_shell` (retired) / `make_thick_surface` (retired) / `make_polyhedron` (retired) / `split_piece`.
 //! Rust parses and validates; `cpp/recipe_surfaces.inc` executes the OCCT calls.
 
@@ -69,6 +69,7 @@ extern "C" {
         curve_count: usize,
         normals: *const f64,
         has_normal: *const u32,
+        all_pieces: u32,
         area: f64,
         centroid: *const f64,
         centroid_count: usize,
@@ -359,8 +360,22 @@ fn split_piece(
     };
     let a = need("a")?;
     let curves = list(need("curves")?, "split curves")?;
-    let (area, centroid) = parse_signature(need("signature")?)?;
     let shrink = optional_bool(recipe, kind, "shrink")?;
+    // signature "*": every piece as one compound (the live SplitSrf producer).
+    let (all_pieces, area, centroid) = match need("signature")? {
+        Value::String(s) if s == "*" => {
+            if shrink {
+                return Err(refuse(
+                    "split_piece with signature \"*\" cannot shrink; shrink each piece",
+                ));
+            }
+            (1u32, 0.0, Vec::new())
+        }
+        other => {
+            let (area, centroid) = parse_signature(other)?;
+            (0u32, area, centroid)
+        }
+    };
     operand(a)?;
     let (mut normals, mut has_normal) = (Vec::new(), Vec::new());
     for entry in curves {
@@ -386,6 +401,7 @@ fn split_piece(
             curves.len(),
             normals.as_ptr(),
             has_normal.as_ptr(),
+            all_pieces,
             area,
             centroid.as_ptr(),
             centroid.len(),
@@ -675,6 +691,14 @@ mod tests {
             (
                 r#"{"kind":"split_piece","a":{"kind":"box","dx":1,"dy":1,"dz":1},"curves":[],"signature":{"area":1,"centroid":[0,0,0]},"shrink":1}"#.into(),
                 "must be true or false",
+            ),
+            (
+                r#"{"kind":"split_piece","a":{"kind":"box","dx":1,"dy":1,"dz":1},"curves":[],"signature":"*","shrink":true}"#.into(),
+                "cannot shrink",
+            ),
+            (
+                r#"{"kind":"split_piece","a":{"kind":"box","dx":1,"dy":1,"dz":1},"curves":[],"signature":"all"}"#.into(),
+                "'signature' must be a dict or \"*\"",
             ),
             (
                 r#"{"kind":"split_isocurve_piece","a":{"kind":"box","dx":1,"dy":1,"dz":1},"u_params":[],"v_params":[],"signature":{"area":1,"centroid":[0,0,0]}}"#.into(),

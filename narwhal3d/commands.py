@@ -7772,7 +7772,7 @@ class ExtrudeCrvTaperedCmd(ExtrudeCmd):
     by tracing the path of a curve in a straight line tapering in or out at a specified
     draft angle"; options Direction, DraftAngle, Solid, Corners (Sharp / Round / Smooth),
     DeleteInput, FlipAngle, ToBoundary, SetBasePoint, SplitAtTangents. Shares ExtrudeCrv's
-    code. Exact: OCCT MakeDraft (`occt_backend.make_extrusion_ex`). DraftAngle
+    code. Exact: OCCT MakeDraft (native `extrusion` recipe replay, recipe_composite.inc). DraftAngle
     defaults 5 deg (no default is documented anywhere we hold); positive tapers INWARD;
     Corners=Smooth (G2 blends) is not implemented and says so."""
     name = "ExtrudeCrvTapered"

@@ -34,7 +34,7 @@ extern "C" {
     ) -> i32;
 }
 
-/// `occt_backend.DRAFT_CORNERS`.
+/// ExtrudeCrvTapered Corners values (the retired Python `occt_backend.DRAFT_CORNERS`).
 pub const DRAFT_CORNERS: &[&str] = &["Sharp", "Round"];
 /// Default Cap tolerance of `cap_planar_holes` and historical cap trees.
 pub const CAP_DEFAULT_TOLERANCE: f64 = 1e-6;
@@ -489,7 +489,7 @@ fn eval_sweep1_freeform(replay: &Replay, recipe: &Map<String, Value>) -> Result<
     push_bytes(replay, &data, "sweep1_freeform_approx")
 }
 
-/// `make_extrusion_ex` with a nonzero draft. Returns Ok(false) when not tapered.
+/// Tapered extrusion (retired Python `make_extrusion_ex`) with a nonzero draft. Returns Ok(false) when not tapered.
 pub(crate) fn eval_tapered_extrusion(
     replay: &Replay,
     recipe: &Map<String, Value>,
