@@ -232,3 +232,273 @@ fn overlapping_input_output_is_supported() {
     assert_eq!(result["status"], "ok");
     close(&result["owner"]);
 }
+
+fn row(i: u64, name: &str) -> Value {
+    json!({
+        "id": format!("00000000-0000-0000-0000-{i:012x}"),
+        "name": name,
+        "display": null,
+        "payload": i,
+    })
+}
+
+fn request_rows(owner: &Value, offset: u64, limit: u64) -> Value {
+    let input = serde_json::to_vec(&json!({
+        "op": "rows",
+        "owner": owner,
+        "offset": offset,
+        "limit": limit,
+    }))
+    .unwrap();
+    let (n, out) = call(&input, 4096);
+    assert!(n > 0);
+    let out = if n as usize > out.len() {
+        let (retry, larger) = call(&input, n as usize);
+        assert_eq!(retry, n);
+        larger
+    } else {
+        out
+    };
+    serde_json::from_slice(&out[..n as usize]).unwrap()
+}
+
+#[test]
+fn queries_order_case_insensitive_find_name_and_noop_revision() {
+    let r1 = row(1, "same");
+    let r2 = row(2, "same");
+    let owner = request(json!({"op": "create", "rows": [r2, r1]}))["owner"].clone();
+    assert_eq!(request_rows(&owner, 0, 100)["rows"], json!([r2, r1]));
+    assert_eq!(
+        request(json!({"op": "find_name", "owner": owner, "name": "SAME"}))["id"],
+        r2["id"]
+    );
+    assert_eq!(
+        request(json!({"op": "get", "owner": owner, "id": r1["id"]}))["row"],
+        r1
+    );
+    let noop = request(json!({
+        "op": "prepare",
+        "owner": owner,
+        "revision": 0,
+        "rows": [r2, r1],
+        "rebuild": false,
+    }));
+    assert_eq!(noop["status"], "ok");
+    assert_eq!(
+        request(json!({"op": "begin_apply", "owner": owner, "ticket": noop["ticket"]}))["status"],
+        "ok"
+    );
+    assert_eq!(
+        request(json!({"op": "commit", "owner": owner, "ticket": noop["ticket"]}))["status"],
+        "ok"
+    );
+    assert_eq!(
+        request(json!({"op": "info", "owner": owner}))["revision"],
+        0
+    );
+    let reorder = request(json!({
+        "op": "prepare",
+        "owner": owner,
+        "revision": 0,
+        "rows": [r1, r2],
+        "rebuild": false,
+    }));
+    assert_eq!(reorder["status"], "ok");
+    assert_eq!(
+        request(json!({"op": "begin_apply", "owner": owner, "ticket": reorder["ticket"]}))["status"],
+        "ok"
+    );
+    assert_eq!(
+        request(json!({"op": "commit", "owner": owner, "ticket": reorder["ticket"]}))["status"],
+        "ok"
+    );
+    assert_eq!(
+        request(json!({"op": "info", "owner": owner}))["revision"],
+        1
+    );
+    assert_eq!(request_rows(&owner, 0, 100)["rows"], json!([r1, r2]));
+    close(&owner);
+}
+
+#[test]
+fn batch_edits_replace_append_and_delete_over_abi() {
+    let initial: Vec<Value> = (1..=2000).map(|i| row(i, "same")).collect();
+    let owner = request(json!({"op": "create", "rows": initial}))["owner"].clone();
+    let prep = request(json!({
+        "op": "prepare_edits",
+        "owner": owner,
+        "revision": 0,
+        "edits": [
+            {"kind": "replace", "row": row(10, "new"), "append": true},
+            {"kind": "delete", "id": row(12, "same")["id"]},
+        ],
+    }));
+    assert_eq!(prep["status"], "ok");
+    assert_eq!(
+        request(json!({"op": "begin_apply", "owner": owner, "ticket": prep["ticket"]}))["status"],
+        "ok"
+    );
+    assert_eq!(
+        request(json!({"op": "commit", "owner": owner, "ticket": prep["ticket"]}))["status"],
+        "ok"
+    );
+    assert_eq!(
+        request(json!({"op": "info", "owner": owner}))["count"],
+        1999
+    );
+    assert_eq!(
+        request(json!({"op": "get", "owner": owner, "id": row(10, "new")["id"]}))["row"]["name"],
+        "new"
+    );
+    let last_page = request_rows(&owner, 1998, 10);
+    assert_eq!(last_page["rows"][0]["id"], row(10, "new")["id"]);
+    close(&owner);
+}
+
+#[test]
+fn prepare_abort_begin_apply_invalidate_and_rebuild_over_abi() {
+    let r1 = row(1, "same");
+    let owner = request(json!({"op": "create", "rows": [r1]}))["owner"].clone();
+    let t = request(json!({
+        "op": "prepare",
+        "owner": owner,
+        "revision": 0,
+        "rows": [],
+        "rebuild": false,
+    }));
+    assert_eq!(
+        request(json!({"op": "abort", "owner": owner, "ticket": t["ticket"]}))["status"],
+        "ok"
+    );
+    assert_eq!(request_rows(&owner, 0, 10)["rows"], json!([r1]));
+    let t = request(json!({
+        "op": "prepare",
+        "owner": owner,
+        "revision": 0,
+        "rows": [],
+        "rebuild": false,
+    }));
+    assert_eq!(
+        request(json!({"op": "begin_apply", "owner": owner, "ticket": t["ticket"]}))["status"],
+        "ok"
+    );
+    assert_eq!(
+        request(json!({"op": "abort", "owner": owner, "ticket": t["ticket"]}))["code"],
+        "possibly_applied"
+    );
+    assert_eq!(
+        request(json!({"op": "invalidate", "owner": owner}))["status"],
+        "ok"
+    );
+    assert_eq!(
+        request(json!({"op": "info", "owner": owner}))["authoritative"],
+        false
+    );
+    assert_eq!(
+        request(json!({"op": "rows", "owner": owner, "offset": 0, "limit": 10}))["code"],
+        "authority_invalid"
+    );
+    let rebuild = request(json!({
+        "op": "prepare",
+        "owner": owner,
+        "revision": request(json!({"op": "info", "owner": owner}))["revision"],
+        "rows": [],
+        "rebuild": true,
+    }));
+    assert_eq!(
+        request(json!({"op": "begin_apply", "owner": owner, "ticket": rebuild["ticket"]}))["status"],
+        "ok"
+    );
+    assert_eq!(
+        request(json!({"op": "commit", "owner": owner, "ticket": rebuild["ticket"]}))["status"],
+        "ok"
+    );
+    assert_eq!(
+        request(json!({"op": "info", "owner": owner}))["authoritative"],
+        true
+    );
+    assert_eq!(request_rows(&owner, 0, 10)["rows"], json!([]));
+    close(&owner);
+}
+
+#[test]
+fn snapshot_lifetimes_wrong_owner_and_release_over_abi() {
+    let r1 = row(1, "same");
+    let owner = request(json!({"op": "create", "rows": [r1]}))["owner"].clone();
+    let other = request(json!({"op": "create", "rows": []}))["owner"].clone();
+    let snap = request(json!({"op": "snapshot", "owner": owner}))["snapshot"].clone();
+    assert_eq!(
+        request(json!({
+            "op": "prepare_restore",
+            "owner": other,
+            "revision": 0,
+            "snapshot": snap,
+        }))["code"],
+        "invalid_snapshot"
+    );
+    let clear = request(json!({
+        "op": "prepare",
+        "owner": owner,
+        "revision": 0,
+        "rows": [],
+        "rebuild": false,
+    }));
+    request(json!({"op": "begin_apply", "owner": owner, "ticket": clear["ticket"]}));
+    request(json!({"op": "commit", "owner": owner, "ticket": clear["ticket"]}));
+    let restore = request(json!({
+        "op": "prepare_restore",
+        "owner": owner,
+        "revision": 1,
+        "snapshot": snap,
+    }));
+    request(json!({"op": "begin_apply", "owner": owner, "ticket": restore["ticket"]}));
+    request(json!({"op": "commit", "owner": owner, "ticket": restore["ticket"]}));
+    assert_eq!(request_rows(&owner, 0, 10)["rows"], json!([r1]));
+    assert_eq!(
+        request(json!({"op": "release_snapshot", "owner": owner, "snapshot": snap}))["status"],
+        "ok"
+    );
+    assert_eq!(
+        request(json!({
+            "op": "prepare_restore",
+            "owner": owner,
+            "revision": 2,
+            "snapshot": snap,
+        }))["code"],
+        "invalid_snapshot"
+    );
+    close(&owner);
+    close(&other);
+}
+
+#[test]
+fn stale_revision_and_duplicate_uuid_do_not_mutate_over_abi() {
+    let r1 = row(1, "same");
+    let owner = request(json!({"op": "create", "rows": [r1]}))["owner"].clone();
+    assert_eq!(
+        request(json!({
+            "op": "prepare",
+            "owner": owner,
+            "revision": 0,
+            "rows": [r1, r1],
+            "rebuild": false,
+        }))["code"],
+        "duplicate_uuid"
+    );
+    assert_eq!(
+        request(json!({
+            "op": "prepare",
+            "owner": owner,
+            "revision": 100,
+            "rows": [],
+            "rebuild": false,
+        }))["code"],
+        "stale_revision"
+    );
+    assert_eq!(request_rows(&owner, 0, 10)["rows"], json!([r1]));
+    assert_eq!(
+        request(json!({"op": "info", "owner": owner}))["revision"],
+        0
+    );
+    close(&owner);
+}

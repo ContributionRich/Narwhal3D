@@ -61,12 +61,7 @@ pub fn inputs(root: &Path, name: &str) -> Result<Vec<String>, String> {
                 .map(|n| format!("narwhal3d/{n}.py"))
                 .collect::<Vec<_>>();
             p.extend(
-                [
-                    "test_rust_history_abi",
-                    "test_rust_history_profile",
-                    "test_ui_core_editor",
-                ]
-                .map(|n| format!("spike/{n}.py")),
+                ["test_rust_history_abi", "test_ui_core_editor"].map(|n| format!("spike/{n}.py")),
             );
             for path in recursive_files(root, "narwhal3d", &config())? {
                 if path.ends_with(".py") {

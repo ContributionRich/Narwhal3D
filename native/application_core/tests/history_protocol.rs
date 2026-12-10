@@ -893,3 +893,105 @@ fn history_mutation_descriptor_preflight_and_pure_large_reads() {
         h.info()
     );
 }
+
+#[test]
+fn history_begin_no_change_advances_generation_while_preserving_state_id() {
+    let h = H::new(1);
+    let p = h.payload();
+    let initial = h.info();
+    let state0 = initial["state_id"].clone();
+    let gen0 = initial["generation"].as_u64().unwrap();
+    h.begin("no change");
+    assert!(h.info()["generation"].as_u64().unwrap() > gen0);
+    assert_eq!(h.ok(json!({"op":"end"}))["result"]["committed"], false);
+    assert_eq!(h.info()["state_id"], state0);
+    h.step("first", &p);
+    let state1 = h.info()["state_id"].clone();
+    let r = h.step("second", &p);
+    let state2 = h.info()["state_id"].clone();
+    assert_ne!(state0, state1);
+    assert_ne!(state1, state2);
+    assert_ne!(state0, state2);
+    let generation = h.info()["generation"].clone();
+    h.ok(json!({"op":"retain_record","record":r}));
+    assert_eq!(h.info()["generation"], generation);
+    h.nav("undo", &p);
+    assert_eq!(h.info()["state_id"], state1);
+    h.nav("redo", &p);
+    assert_eq!(h.info()["state_id"], state2);
+    h.ok(json!({"op":"clear"}));
+    assert_eq!(h.info()["state_id"], state2);
+    assert_eq!(h.record(&r)["before"], p);
+    h.ok(json!({"op":"release_record","record":r}));
+}
+
+#[test]
+fn history_navigation_abort_preserves_every_field_for_both_undo_and_redo() {
+    let h = H::new(10);
+    let p = h.payload();
+    let q = h.payload();
+    let a = h.step("A", &p);
+    let b = h.step("B", &p);
+    for direction in ["undo", "redo"] {
+        let before_info = h.info();
+        let before_undo = h.records("undo");
+        let before_redo = h.records("redo");
+        let before_a = h.record(&a);
+        let before_b = h.record(&b);
+        let nav = h.prepare(direction, &q);
+        h.err(
+            json!({"op":"prepare_nav","direction":"undo","current":null}),
+            "navigation_busy",
+        );
+        h.err(
+            json!({"op":"prepare_nav","direction":"redo","current":null}),
+            "navigation_busy",
+        );
+        h.ok(json!({"op":"abort_nav","ticket":nav["ticket"],"unknown":false}));
+        assert_eq!(h.records("undo"), before_undo);
+        assert_eq!(h.records("redo"), before_redo);
+        assert_eq!(h.record(&a), before_a);
+        assert_eq!(h.record(&b), before_b);
+        assert_eq!(h.info()["state_id"], before_info["state_id"]);
+        assert_eq!(h.info()["uncertain"], false);
+        let retry = h.nav(direction, &q);
+        assert_eq!(retry["record"], b);
+    }
+}
+
+#[test]
+fn history_every_op_returns_authoritative_info_header() {
+    let h = H::new(10);
+    let assert_header = |reply: Value| {
+        assert_eq!(reply["info"], h.info());
+        reply["result"].clone()
+    };
+    let payload = assert_header(h.ok(json!({"op":"register_payload"})))["payload"].clone();
+    let unused = assert_header(h.ok(json!({"op":"register_payload"})))["payload"].clone();
+    assert_header(h.ok(json!({"op":"begin","name":"header"})));
+    let record = h.info()["open_record"].clone();
+    assert_header(h.ok(json!({"op":"capture","payload":payload})));
+    assert_header(h.ok(json!({"op":"retain_record","record":record})));
+    assert_header(h.ok(json!({"op":"record","record":record})));
+    assert_header(h.ok(json!({"op":"records","side":"undo"})));
+    assert_header(h.ok(json!({"op":"names","side":"undo"})));
+    assert_header(h.ok(json!({"op":"set_name","record":record,"name":"renamed"})));
+    assert_header(h.ok(json!({"op":"set_before","record":record,"payload":null})));
+    assert_header(h.ok(json!({"op":"set_before","record":record,"payload":payload})));
+    assert_header(h.ok(json!({"op":"set_after","record":record,"payload":payload})));
+    assert_header(h.ok(json!({"op":"end"})));
+    let nav = assert_header(h.ok(json!({"op":"prepare_nav","direction":"undo","current":payload})));
+    assert_header(h.ok(json!({"op":"abort_nav","ticket":nav["ticket"],"unknown":false})));
+    let nav = assert_header(h.ok(json!({"op":"prepare_nav","direction":"undo","current":payload})));
+    assert_header(h.ok(json!({"op":"commit_nav","ticket":nav["ticket"]})));
+    let nav = assert_header(h.ok(json!({"op":"prepare_nav","direction":"redo","current":null})));
+    assert_header(h.ok(json!({"op":"commit_nav","ticket":nav["ticket"]})));
+    assert_header(h.ok(json!({"op":"release_record","record":record})));
+    assert_header(h.ok(json!({"op":"clear"})));
+    let garbage = assert_header(h.ok(json!({"op":"garbage","limit":128})))["payloads"].clone();
+    assert_eq!(garbage, json!([payload]));
+    assert_header(h.ok(json!({"op":"ack_garbage","payloads":garbage})));
+    assert_header(h.ok(json!({"op":"drop_payload","payload":unused})));
+    assert_header(h.ok(json!({"op":"enable","value":false})));
+    assert_header(h.ok(json!({"op":"abandon"})));
+}
