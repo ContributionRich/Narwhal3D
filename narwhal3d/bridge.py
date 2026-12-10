@@ -10603,11 +10603,36 @@ def explode_curve(geom):
             return None
         return parts or None
     verts = _polyline_vertices(geom)
+    if verts is None and isinstance(geom, r3.NurbsCurve):
+        return _explode_nurbs_at_kinks(geom)
     if verts is None or len(verts) < 3:
         return None          # a single line/arc/circle is already one segment
     return [r3.LineCurve(r3.Point3d(*a), r3.Point3d(*b))
             for a, b in zip(verts, verts[1:])
             if math.dist(a, b) > 0.0]
+
+
+def _explode_nurbs_at_kinks(geom):
+    """One NURBS curve split at its kinks (#155), or None when it has none.
+
+    DERIVED: a kink is "a point where a curve dramatically changes direction" and
+    InsertKink leaves "multiple joined curves", so Explode separates them. The kink
+    parameters come from Rust (`nurbs_data.kink_parameters`); every piece is
+    openNURBS's exact `Trim` at a full-multiplicity knot, so no geometry is refit.
+    """
+    from . import nurbs_data
+    params = nurbs_data.kink_parameters(geom)
+    if not params:
+        return None
+    dom = geom.Domain
+    cuts = [dom.T0, *params, dom.T1]
+    pieces = []
+    for t0, t1 in zip(cuts, cuts[1:]):
+        piece = geom.Trim(t0, t1)
+        if piece is None:
+            return None      # refuse whole rather than drop a piece
+        pieces.append(piece)
+    return pieces
 
 
 def curve_segments(geom, samples=16):

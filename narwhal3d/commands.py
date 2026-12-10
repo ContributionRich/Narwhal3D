@@ -12502,10 +12502,12 @@ class ExplodeCmd(Command):
         for name in names:
             geom = ctx.geom_by_name(name)
             if geom is not None and bridge.curve_ends(geom) is not None:
-                pieces = bridge.explode_curve(geom)
+                # Old packed-Bezier traces split at every span (#113) before the
+                # general kink split (#155) gets a say.
+                from .trace_picture import legacy_bezier_segments
+                pieces = legacy_bezier_segments(r3, geom)
                 if pieces is None:
-                    from .trace_picture import legacy_bezier_segments
-                    pieces = legacy_bezier_segments(r3, geom)
+                    pieces = bridge.explode_curve(geom)
                 if pieces is None:
                     already_single.append(name)
                 else:
