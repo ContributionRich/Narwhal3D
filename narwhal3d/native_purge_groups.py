@@ -190,3 +190,14 @@ def _reset_for_tests():
     with _lock:
         _cache = None
         _native_calls = 0
+
+
+def unused_material_indices(material_count, references):
+    """Ascending unused material-table indices, from the same Rust table-usage engine.
+
+    `Purge Materials` asks the same question as `Purge Groups` -- which entries of an
+    index-addressed table no object or layer refers to -- so it calls the same
+    `narwhal_pure_core_unused_groups_v1` export (negative "no material" indices and indices
+    past the table are ignored by Rust) instead of a second engine.
+    """
+    return unused_group_indices(material_count, references)

@@ -15082,13 +15082,15 @@ class DupBorderCmd(Command):
 class PurgeCmd(Command):
     """Purge -- remove unused entries from the document.
 
-    the `Layers` and `Groups` options. The other eight options are DECLARED (so the
-    command's option list is faithful) but NOT built: picking one REFUSES
+    the `Layers`, `Groups` and `Materials` options. The other seven options are DECLARED (so
+    the command's option list is faithful) but NOT built: picking one REFUSES
     by name (the explicit-refusal policy -- an unimplemented thing must never look implemented) rather
     than silently purging nothing or purging the wrong thing.
 
     `Groups`: an unused group is one with no active object members (`model.purge_unused_groups`,
     backed by Rust `narwhal_pure_core_unused_groups_v1` with no Python fallback).
+    `Materials`: an unused material is one no object attribute and no layer refers to
+    (`model.purge_unused_materials`, the same Rust table-usage engine as Groups).
     `Block Definitions` refuses with its reason: the block definition table has no
     delete here.
 
@@ -15107,7 +15109,7 @@ class PurgeCmd(Command):
     """
 
     name = "Purge"
-    description = "Purge unused layers or groups (the other unused types are not implemented)."
+    description = "Purge unused layers, groups or materials (the other unused types are not implemented)."
     steps = []
     records_undo = True        # deleting layers is a document change
     options = (
@@ -15139,12 +15141,12 @@ class PurgeCmd(Command):
         return ("Purge: choose what to purge "
                 "(Annotation Styles / Bitmaps / Block Definitions / Environments / "
                 "Groups / Hatch Patterns / Layers / Linetypes / Materials / Textures). "
-                "Only Layers and Groups are implemented."), False
+                "Only Layers, Groups and Materials are implemented."), False
 
     def execute(self, ctx):
         # A bare Enter with no option: nothing was chosen. Say so by name rather
         # than guessing (the explicit-refusal policy) -- a bare `Purge` must not purge everything.
-        return ("Purge: no type chosen; only the Layers and Groups options are implemented "
+        return ("Purge: no type chosen; only the Layers, Groups and Materials options are implemented "
                 "(the other types are not built yet)"), True
 
     def on_mode(self, name, ctx):
@@ -15154,6 +15156,8 @@ class PurgeCmd(Command):
             return self._purge_groups(ctx)
         if name == "Linetypes":
             return self._purge_linetypes(ctx)
+        if name == "Materials":
+            return self._purge_materials(ctx)
         if name == "Block Definitions":
             return ("Purge: the Block Definitions option is not implemented yet -- the "
                     "block definition table cannot delete entries in this document "
@@ -15174,6 +15178,14 @@ class PurgeCmd(Command):
                 "deleting linetype table entries is not implemented yet (this rhino3dm build "
                 "crashes when a linetype entry is released, and the Undo snapshot cannot "
                 "restore the linetype table)"), True
+
+    def _purge_materials(self, ctx):
+        """Delete the materials no object or layer uses (Rust decides which; see
+        `model.purge_unused_materials`). One Undo step; nothing unused records nothing."""
+        if not ctx.model.unused_material_indices():
+            return "Purge Materials: no unused materials to delete", True
+        ctx.note_change(self.name)
+        return f"Purged {ctx.model.purge_unused_materials()} unused material(s)", True
 
     def _purge_groups(self, ctx):
         if not ctx.model.unused_group_ids():

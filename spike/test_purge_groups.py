@@ -318,7 +318,6 @@ class PurgeGroupsHostTests(unittest.TestCase):
             "Block Definitions",
             "Environments",
             "Hatch Patterns",
-            "Materials",
             "Textures",
         )
         for option in unbuilt:

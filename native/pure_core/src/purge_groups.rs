@@ -1,8 +1,9 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
 //!
-//! Pure unused-group detection for `Purge Groups`, and unused-linetype detection for
-//! `Purge Linetypes`: both ask which entries of an index-addressed table no object or layer
-//! refers to, so one engine serves both (negative built-in indices are ignored).
+//! Pure unused-group detection for `Purge Groups`, unused-linetype detection for
+//! `Purge Linetypes` and unused-material detection for `Purge Materials`: each asks which
+//! entries of an index-addressed table no object or layer refers to, so one engine serves
+//! all three (negative built-in / "none" indices are ignored).
 //!
 //! Computes which group table indices (`0..group_count`) have zero active object
 //! references, handling sparse, duplicate, and out-of-range membership indices
@@ -175,6 +176,26 @@ mod tests {
         // Every linetype referenced, some more than once: nothing to purge.
         assert_eq!(
             unused_group_indices(4, &[3, 2, 1, 0, 0, 3]),
+            Some(Vec::new())
+        );
+    }
+
+    #[test]
+    fn material_table_usage_from_objects_and_layers() {
+        // Four materials; objects refer to [2, 2, 99, -1] (99 is stale, -1 is "no material")
+        // and a layer to [0]: B and D (1 and 3) are unused.
+        assert_eq!(
+            unused_group_indices(4, &[2, 2, 99, -1, 0]),
+            Some(vec![1, 3])
+        );
+        // Ignoring the layer reference would wrongly report A (0) as unused too.
+        assert_eq!(
+            unused_group_indices(4, &[2, 2, 99, -1]),
+            Some(vec![0, 1, 3])
+        );
+        // An empty table gives an empty result whatever the references.
+        assert_eq!(
+            unused_group_indices(0, &[2, 2, 99, -1, 0]),
             Some(Vec::new())
         );
     }
