@@ -1259,7 +1259,7 @@ result = native_pure.grid_snap(
     (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), 1.0)
 if result != (1.0, -1.0, 0.0):
     raise SystemExit(f"packaged Grid Snap ABI failed: {result!r}")
-source = occt_backend.shape_to_bytes(occt_backend.make_box(4, 5, 6), triangles=False)
+source = occt_backend.shape_to_bytes(occt_backend.from_recipe({"kind": "box", "dx": 4.0, "dy": 5.0, "dz": 6.0}), triangles=False)
 moved = native_geometry.move_component(object(), lambda: source, 1, 1, (1, 0, 0), live=False)
 if not moved.ok or not moved.data or moved.data == source:
     raise SystemExit(f"packaged geometry-core move failed: {moved.kind} {moved.detail}")

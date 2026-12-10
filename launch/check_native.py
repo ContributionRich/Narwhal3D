@@ -244,7 +244,7 @@ def check_geometry_consumers():
             raise RuntimeError("exact Join SDK/recipe semantics differ")
     import copy
     changed = copy.deepcopy(tree)
-    changed["result"] = backend.native_master_recipe(backend.make_box(1, 1, 1))
+    changed["result"] = backend.native_master_recipe(backend.from_recipe({"kind": "box", "dx": 1.0, "dy": 1.0, "dz": 1.0}))
     try:
         backend.from_recipe(changed)
     except kernel.KernelError:
@@ -281,7 +281,7 @@ def check_cap_consumers():
                 or not math.isclose(backend.volume(shape), 12 * math.pi, rel_tol=1e-10)):
             raise RuntimeError("exact Cap SDK/recipe semantics differ")
     changed = copy.deepcopy(tree)
-    changed["result"] = backend.native_master_recipe(backend.make_box(1, 1, 1))
+    changed["result"] = backend.native_master_recipe(backend.from_recipe({"kind": "box", "dx": 1.0, "dy": 1.0, "dz": 1.0}))
     try:
         backend.from_recipe(changed)
     except kernel.KernelError:
