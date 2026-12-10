@@ -1843,6 +1843,30 @@
       },
       "issue": null,
       "note": "Dead Python OCP twins of native recipe kinds; deleted without test changes because no test called them."
+    },
+    {
+      "id": "occt-python-extrusion",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "make_extrusion"
+      ],
+      "bytes": 965,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe.rs extrusion kind + cpp/recipe_profiles.inc (mode 0, face of the closed profile prism), reached through bridge.extrude_curve -> occt_backend.from_recipe",
+      "status": "retired",
+      "reachable": "none: bridge.make_extrusion builds the extrusion recipe and replays it natively via extrude_curve; git grep finds no call of occt_backend.make_extrusion in narwhal3d/, spike/, native/ or run_tests.sh (bridge.make_extrusion is a different function)",
+      "evidence": {
+        "tests": [
+          "spike/audit_representation.py",
+          "spike/test_native_recipe_replay.py",
+          "spike/test_extrusion_creases.py"
+        ],
+        "mutants": [
+          "def make_extrusion reintroduced in occt_backend.py: ledger check RED (retired symbol still defined)"
+        ]
+      },
+      "issue": null,
+      "note": "Native extrusion replay keeps an extruded circle {CYLINDER:1, PLANE:2} (audit row make_extrusion(circle)); goldens extrude_circle/extrude_nurbs_circle in test_native_recipe_replay."
     }
   ]
 }

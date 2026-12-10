@@ -518,32 +518,6 @@ def make_revolve(profile, origin, axis, angle_deg):
     return shape
 
 
-def make_extrusion(profile, direction):
-    """Extrude a CLOSED planar `profile` along `direction`. An analytic solid.
-
-    A radius-3 circle extruded by 5 gives `{CYLINDER: 1, PLANE: 2}` with volume
-    141.371669412, matching pi*r^2*h exactly: two planar caps and one wrapping cylinder.
-    """
-    _need()
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
-    from OCP.gp import gp_Vec
-
-    wire = wire_from_curve(profile)
-    try:
-        face = BRepBuilderAPI_MakeFace(wire, True).Face()
-        vec = gp_Vec(*[float(v) for v in direction])
-        builder = BRepPrimAPI_MakePrism(face, vec)
-        builder.Build()
-        if not builder.IsDone():
-            raise KernelError("the extrusion did not complete")
-        return builder.Shape()
-    except KernelError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"could not extrude the profile: {e}") from e
-
-
 def make_prism(shape, direction, both=False, solid=True):
     """Extrude `shape` (a face or shell) straight along `direction` -- ExtrudeSrf.
 
