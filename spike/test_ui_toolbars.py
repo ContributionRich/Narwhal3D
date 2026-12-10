@@ -40,7 +40,18 @@ class TestToolbarNativeBoundary(unittest.TestCase):
         self.assertEqual(len(limited), 2)
         self.assertEqual(toolbars.tabs_hidden(names, limited), 13)
         self.assertEqual(toolbars.hit_tab_row(10.0, 95.0, wide, 100.0), "Standard")
+        self.assertEqual(toolbars.hit_tab_row(10.0, 100.0, wide, 100.0), "Standard")
+        self.assertEqual(toolbars.hit_tab_row(10.0, 82.0, wide, 100.0), "Standard")
+        self.assertIsNone(toolbars.hit_tab_row(10.0, 100.1, wide, 100.0))
+        self.assertIsNone(toolbars.hit_tab_row(10.0, 100.5, wide, 100.0))
         self.assertIsNone(toolbars.hit_tab_row(10.0, 81.9, wide, 100.0))
+        right_edge = wide[-1][2]
+        self.assertEqual(toolbars.hit_tab_row(right_edge - 0.1, 95.0, wide, 100.0), wide[-1][0])
+        self.assertIsNone(toolbars.hit_tab_row(right_edge, 95.0, wide, 100.0))
+        self.assertIsNone(toolbars.hit_tab_row(right_edge + 0.5, 95.0, wide, 100.0))
+        self.assertEqual(toolbars.hit_tab_row(10.0, 100.0, wide, 100.0, row_h=0.0), "Standard")
+        self.assertIsNone(toolbars.hit_tab_row(10.0, 99.9, wide, 100.0, row_h=0.0))
+        self.assertIsNone(toolbars.hit_tab_row(10.0, 100.0, wide, 100.0, row_h=-1.0))
 
         narrow = toolbars.category_boxes(names, 500, 80, gap=2, x0=5)
         self.assertEqual(len(narrow), 6)

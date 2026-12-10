@@ -309,11 +309,23 @@ def hit_tab_row(x, y, boxes, row_top, row_h=18.0):
     boxes = list(boxes or ())
     if not boxes:
         return None
+    xv = _finite(x, "x")
+    yv = _finite(y, "y")
     rt = _finite(row_top, "row_top")
     rh = _finite(row_h, "row_h")
-    raw = [ToolbarCellInput(index=i, rect=Rect(_finite(x0), rt - rh, _finite(x1), rt))
-           for i, (_name, x0, x1) in enumerate(boxes)]
-    vp = Rect(min(b[1] for b in boxes), rt - rh, max(b[2] for b in boxes) + 1.0, rt + 1.0)
+    if rh < 0.0:
+        return None
+    if rh == 0.0:
+        if yv != rt:
+            return None
+        cell_bot = rt - 1.0
+    else:
+        cell_bot = rt - rh
+    xs0 = [_finite(x0, "x0") for _name, x0, _x1 in boxes]
+    xs1 = [_finite(x1, "x1") for _name, _x0, x1 in boxes]
+    raw = [ToolbarCellInput(index=i, rect=Rect(x0, cell_bot, x1, rt))
+           for i, (x0, x1) in enumerate(zip(xs0, xs1))]
+    vp = Rect(min(xs0), cell_bot, max(xs1), rt)
     lib = library()
     c_arr = (ToolbarCellInput * len(raw))(*raw)
     req = ToolbarRequest(op=OP_CREATE_SCROLL_CELLS, viewport=vp)
@@ -326,7 +338,7 @@ def hit_tab_row(x, y, boxes, row_top, row_h=18.0):
     try:
         out = ToolbarHit()
         rc = lib.narwhal_ui_toolbar_hit(
-            int(reply.handle), int(reply.revision), _finite(x, "x"), _finite(y, "y"),
+            int(reply.handle), int(reply.revision), xv, yv,
             HIT_FLAG_TAB_ROW, 0.0, 0.0, 0.0, C.byref(out), C.sizeof(out),
         )
         if rc != 0:
