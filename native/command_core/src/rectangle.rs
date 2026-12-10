@@ -26,29 +26,47 @@ pub const ROUNDED_PROMPT: &str = "Radius or point for rounded corner to pass thr
 const ZERO_TOL: f64 = 1e-12;
 const AREA_TOL: f64 = 1e-9;
 
+pub const RECT_FLAG_ROUNDED: u32 = 1;
+pub const RECT_FLAG_STEP_DISTANCE: u32 = 2;
+pub const RECT_FLAG_PERMITS_ORTHO: u32 = 4;
+pub const RECT_FLAG_HAS_TYPED_LENGTH: u32 = 8;
+pub const RECT_FLAG_HAS_VERT_HEIGHT: u32 = 16;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RectMode {
-    Default,
-    Center,
-    ThreePoint,
-    Vertical,
+#[repr(u32)]
+pub enum RectMode {
+    Default = 0,
+    Center = 1,
+    ThreePoint = 2,
+    Vertical = 3,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RectStep {
-    FirstCorner,
-    OtherOrLength,
-    Width,
-    Center,
-    CenterCorner,
-    ThreeCorner1,
-    ThreeCorner2,
-    ThreeOpposite,
-    VertStart,
-    VertEnd,
-    VertHeight,
-    VertSide,
-    RoundedRadius,
+#[repr(u32)]
+pub enum RectStep {
+    FirstCorner = 0,
+    OtherOrLength = 1,
+    Width = 2,
+    Center = 3,
+    CenterCorner = 4,
+    ThreeCorner1 = 5,
+    ThreeCorner2 = 6,
+    ThreeOpposite = 7,
+    VertStart = 8,
+    VertEnd = 9,
+    VertHeight = 10,
+    VertSide = 11,
+    RoundedRadius = 12,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RectSnapshot {
+    pub mode: u32,
+    pub step: u32,
+    pub flags: u32,
+    pub point_count: u32,
+    pub scalar: f64,
+    pub points: [[f64; 3]; 4],
 }
 
 impl RectStep {
@@ -116,6 +134,50 @@ impl RectangleState {
 
     pub fn current_prompt(&self) -> Option<&'static str> {
         self.steps.get(self.step_index).map(|s| s.prompt())
+    }
+
+    pub fn snapshot(&self) -> RectSnapshot {
+        let step = self.current_step().unwrap_or(RectStep::FirstCorner);
+        let mut flags = 0u32;
+        if self.rounded {
+            flags |= RECT_FLAG_ROUNDED;
+        }
+        if step.kind() == StepKind::Distance {
+            flags |= RECT_FLAG_STEP_DISTANCE;
+        }
+        let permits_ortho = matches!(self.mode, RectMode::ThreePoint | RectMode::Vertical)
+            || !matches!(step, RectStep::OtherOrLength | RectStep::CenterCorner);
+        if permits_ortho {
+            flags |= RECT_FLAG_PERMITS_ORTHO;
+        }
+        let mut scalar = 0.0;
+        if let Some(len) = self.typed_length() {
+            flags |= RECT_FLAG_HAS_TYPED_LENGTH;
+            scalar = len;
+        } else if self.mode == RectMode::Vertical {
+            if let Some(Arg::Number(h)) = self.args.get(2) {
+                flags |= RECT_FLAG_HAS_VERT_HEIGHT;
+                scalar = *h;
+            }
+        }
+        let mut points = [[0.0; 3]; 4];
+        let mut point_count = 0u32;
+        for arg in &self.args {
+            if let Arg::Point(p) = arg {
+                if (point_count as usize) < points.len() {
+                    points[point_count as usize] = *p;
+                    point_count += 1;
+                }
+            }
+        }
+        RectSnapshot {
+            mode: self.mode as u32,
+            step: step as u32,
+            flags,
+            point_count,
+            scalar,
+            points,
+        }
     }
 
     fn current_step(&self) -> Option<RectStep> {
@@ -459,6 +521,9 @@ impl RectangleState {
                     "Rectangle: the edge must not run along the construction plane normal"
                         .to_owned()
                 })?;
+                // Project `b` into the active CPlane through `a` so an edge end at a
+                // different elevation does not tilt the edge or shrink height != |h|.
+                let b_proj = add(a, e_proj);
                 let side = add(a, scale(n, sign * h));
                 let vplane = CPlane {
                     origin: a,
@@ -466,7 +531,7 @@ impl RectangleState {
                     y: n,
                     z: cross(e, n),
                 };
-                three_point_corners(a, b, side, &vplane)
+                three_point_corners(a, b_proj, side, &vplane)
             }
         }
     }
@@ -488,6 +553,10 @@ impl RectangleState {
         }
         if radius < 0.0 {
             return Err("Rounded rectangle: the corner radius cannot be negative".into());
+        }
+        if radius <= ZERO_TOL {
+            // Zero radius produces a plain sharp rectangle rather than degenerate corner arcs.
+            return Ok(Payload::CreateRectangle(corners, None));
         }
         let mut min_side = f64::INFINITY;
         for i in 0..4 {
@@ -575,6 +644,8 @@ fn three_point_corners(
         ));
     }
     let (dx, dy) = (px * width, py * width);
+    // MEASURED from `bridge.py::make_rectangle_3point` (at ae1327c4): projects the
+    // three inputs onto the active CPlane (`w = 0.0`).
     Ok([
         cplane.to_world(ax, ay, 0.0),
         cplane.to_world(bx, by, 0.0),

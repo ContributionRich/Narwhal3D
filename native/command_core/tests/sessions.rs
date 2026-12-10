@@ -2770,3 +2770,124 @@ fn rectangle_refusals_invalid_retry_and_enter_escape_cancel() {
     );
     nc_session_destroy(s);
 }
+
+fn rect_state(s: SessionHandle) -> Result<RectangleStateRecord, i32> {
+    let mut rec = RectangleStateRecord {
+        version: ABI_VERSION,
+        size: size_of::<RectangleStateRecord>() as u32,
+        mode: 0,
+        step: 0,
+        flags: 0,
+        point_count: 0,
+        scalar: 0.0,
+        points: [[0.0; 3]; 4],
+    };
+    match unsafe { nc_session_rectangle_state(s, &mut rec) } {
+        OK => Ok(rec),
+        status => Err(status),
+    }
+}
+
+#[test]
+fn rectangle_state_query_zero_radius_elevated_3point_and_vertical_projection() {
+    use narwhal_command_core::rectangle::{
+        RectMode, RectStep, RECT_FLAG_HAS_TYPED_LENGTH, RECT_FLAG_HAS_VERT_HEIGHT,
+        RECT_FLAG_PERMITS_ORTHO, RECT_FLAG_ROUNDED, RECT_FLAG_STEP_DISTANCE,
+    };
+
+    // 1. State query tracks accepted points, mode, step, flags, and scalar without re-parsing.
+    let s = rectangle(0);
+    let st = rect_state(s).unwrap();
+    assert_eq!(
+        (st.mode, st.step, st.point_count),
+        (RectMode::Default as u32, RectStep::FirstCorner as u32, 0)
+    );
+    assert_ne!(st.flags & RECT_FLAG_PERMITS_ORTHO, 0);
+    assert_eq!(st.flags & RECT_FLAG_STEP_DISTANCE, 0);
+
+    feed(s, &text(1, 0, "1,2,3")).unwrap();
+    let st = rect_state(s).unwrap();
+    assert_eq!(st.step, RectStep::OtherOrLength as u32);
+    assert_eq!(st.point_count, 1);
+    assert!(approx3(st.points[0], [1.0, 2.0, 3.0], 1e-12));
+    assert_eq!(st.flags & RECT_FLAG_PERMITS_ORTHO, 0);
+    assert_ne!(st.flags & RECT_FLAG_STEP_DISTANCE, 0);
+
+    feed(s, &text(2, 0, "10")).unwrap();
+    let st = rect_state(s).unwrap();
+    assert_eq!(st.step, RectStep::Width as u32);
+    assert_ne!(st.flags & RECT_FLAG_HAS_TYPED_LENGTH, 0);
+    assert!((st.scalar - 10.0).abs() < 1e-12);
+
+    feed(s, &text(3, 0, "Rounded")).unwrap();
+    let st = rect_state(s).unwrap();
+    assert_ne!(st.flags & RECT_FLAG_ROUNDED, 0);
+
+    // Non-Rectangle session returns UNSUPPORTED; closed session returns CLOSED; null -> MALFORMED.
+    let (pt_s, _) = create(0);
+    assert_eq!(rect_state(pt_s).err(), Some(UNSUPPORTED));
+    nc_session_destroy(pt_s);
+    assert_eq!(
+        unsafe { nc_session_rectangle_state(s, ptr::null_mut()) },
+        MALFORMED
+    );
+    feed(s, &input(4, 0, INPUT_CANCEL)).unwrap();
+    assert_eq!(rect_state(s).err(), Some(CLOSED));
+    nc_session_destroy(s);
+
+    // 2. Rounded with radius == 0 emits a plain 4-point sharp rectangle (no degenerate arcs).
+    let s = rectangle(10);
+    feed(s, &text(1, 10, "Rounded")).unwrap();
+    feed(s, &text(2, 10, "0,0,0")).unwrap();
+    feed(s, &text(3, 10, "10,6,0")).unwrap();
+    let eff = feed(s, &text(4, 10, "0")).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 13));
+    let pts = effect_points(s, 4, eff.effect).unwrap();
+    assert_eq!(pts.len(), 4, "r=0 emits plain 4-corner rectangle");
+    let done = resolve(
+        s,
+        &outcome(4, eff.effect, 11, OUTCOME_APPLIED, "Rectangle 1"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Rectangle 1")
+    );
+    nc_session_destroy(s);
+
+    // 3. Elevated 3Point matches bridge.py::make_rectangle_3point (projects onto active CPlane w=0).
+    let s = rectangle(0);
+    feed(s, &text(1, 0, "3Point")).unwrap();
+    feed(s, &text(2, 0, "w0,0,5")).unwrap();
+    feed(s, &text(3, 0, "w3,4,5")).unwrap();
+    let eff = feed(s, &text(4, 0, "w-4,3,5")).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 13));
+    let pts = effect_points(s, 4, eff.effect).unwrap();
+    assert_eq!(pts.len(), 4);
+    assert!(approx3(pts[0], [0.0, 0.0, 0.0], 1e-12));
+    assert!(approx3(pts[1], [3.0, 4.0, 0.0], 1e-12));
+    assert!(approx3(pts[2], [-1.0, 7.0, 0.0], 1e-12));
+    assert!(approx3(pts[3], [-4.0, 3.0, 0.0], 1e-12));
+    nc_session_destroy(s);
+
+    // 4. Vertical with elevated edge end b=(4,0,3) projects b into active CPlane through a=(0,0,0)
+    // so the edge stays horizontal and the vertical height equals the typed height (5.0).
+    let s = rectangle(0);
+    feed(s, &text(1, 0, "Vertical")).unwrap();
+    feed(s, &text(2, 0, "0,0,0")).unwrap();
+    feed(s, &text(3, 0, "w4,0,3")).unwrap();
+    feed(s, &text(4, 0, "5")).unwrap();
+    let st = rect_state(s).unwrap();
+    assert_eq!(st.mode, RectMode::Vertical as u32);
+    assert_ne!(st.flags & RECT_FLAG_HAS_VERT_HEIGHT, 0);
+    assert!((st.scalar - 5.0).abs() < 1e-12);
+    let eff = feed(s, &text(5, 0, "w2,0,1")).unwrap();
+    assert_eq!((eff.transition, eff.effect_kind), (2, 13));
+    let pts = effect_points(s, 5, eff.effect).unwrap();
+    assert_eq!(pts.len(), 4);
+    assert!(approx3(pts[0], [0.0, 0.0, 0.0], 1e-12));
+    assert!(approx3(pts[1], [4.0, 0.0, 0.0], 1e-12));
+    assert!(approx3(pts[2], [4.0, 0.0, 5.0], 1e-12));
+    assert!(approx3(pts[3], [0.0, 0.0, 5.0], 1e-12));
+    nc_session_destroy(s);
+}

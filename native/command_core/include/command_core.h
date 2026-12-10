@@ -84,6 +84,41 @@ extern "C" {
 
 #define NC_REPLY_CLEAR_SELECTION 1u /* host must clear the viewport selection */
 
+/* Active Rectangle session state (#320): read-only snapshot for host preview,
+ * command-bar step kind, ortho permission and axis constraint. */
+#define NC_RECT_MODE_DEFAULT 0u
+#define NC_RECT_MODE_CENTER 1u
+#define NC_RECT_MODE_3POINT 2u
+#define NC_RECT_MODE_VERTICAL 3u
+
+#define NC_RECT_STEP_FIRST_CORNER 0u
+#define NC_RECT_STEP_OTHER_OR_LENGTH 1u
+#define NC_RECT_STEP_WIDTH 2u
+#define NC_RECT_STEP_CENTER 3u
+#define NC_RECT_STEP_CENTER_CORNER 4u
+#define NC_RECT_STEP_3POINT_CORNER1 5u
+#define NC_RECT_STEP_3POINT_CORNER2 6u
+#define NC_RECT_STEP_3POINT_OPPOSITE 7u
+#define NC_RECT_STEP_VERT_START 8u
+#define NC_RECT_STEP_VERT_END 9u
+#define NC_RECT_STEP_VERT_HEIGHT 10u
+#define NC_RECT_STEP_VERT_SIDE 11u
+#define NC_RECT_STEP_ROUNDED_RADIUS 12u
+
+#define NC_RECT_FLAG_ROUNDED 1u
+#define NC_RECT_FLAG_STEP_DISTANCE 2u
+#define NC_RECT_FLAG_PERMITS_ORTHO 4u
+#define NC_RECT_FLAG_HAS_TYPED_LENGTH 8u
+#define NC_RECT_FLAG_HAS_VERT_HEIGHT 16u
+
+typedef struct {
+    uint32_t version, size;
+    uint32_t mode, step;
+    uint32_t flags, point_count;
+    double scalar;       /* typed length or vertical height, else 0.0 */
+    double points[4][3]; /* accepted world points in order (0..point_count) */
+} NcRectangleState;
+
 /* APPLIED: CREATE_POINT/CREATE_LINE/CREATE_CIRCLE revision > effect_revision, text = display name.
  * HIDE/LOCK/SHOW/UNLOCK/TRANSLATE text = changed count in canonical decimal
  * (HIDE/LOCK/TRANSLATE: no more than the name count); revision >= effect_revision (an attribute edit is journalled
@@ -213,6 +248,8 @@ int32_t nc_session_claim(NcSession session, NcClaim *claim);
 int32_t nc_session_effect_names(NcSession session, NcEffectNames *names);
 /* Read-only, like nc_session_effect_names (#219). */
 int32_t nc_session_effect_points(NcSession session, NcEffectPoints *points);
+/* Read-only snapshot of an active/awaiting Rectangle session (#320). */
+int32_t nc_session_rectangle_state(NcSession session, NcRectangleState *out);
 /* Valid in every state; the handle is stale afterwards and is never reissued.
  * Handles are lifetime checks, not capabilities: in-process callers can guess them. */
 int32_t nc_session_destroy(NcSession session);

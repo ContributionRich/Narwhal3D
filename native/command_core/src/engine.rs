@@ -694,6 +694,18 @@ impl Session {
         self.state == State::Finished
     }
 
+    /// Read-only snapshot of an active/awaiting Rectangle session's mode, step,
+    /// ortho/distance flags, and accepted points/scalar for host preview & UI (#320).
+    pub fn rectangle_state(&self) -> Result<rectangle::RectSnapshot, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        let Some(rect) = &self.rectangle else {
+            return Err(Error::Unsupported);
+        };
+        Ok(rect.snapshot())
+    }
+
     fn name(&self) -> &str {
         &self.protocol.descriptor().name
     }

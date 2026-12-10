@@ -5025,6 +5025,21 @@ class RectangleCmd(Command):
                     help=("Rounds the corners of the rectangle with arcs or "
                           "conic sections.")),
     )
+    _RECT_STEP_LABELS = (
+        FIRST_PROMPT,
+        OTHER_PROMPT,
+        WIDTH_PROMPT,
+        "Center:",
+        "Corner:",
+        "Corner 1:",
+        "Corner 2:",
+        "Opposite side:",
+        "Start of edge:",
+        "End of edge:",
+        "Height. Press Enter to use width:",
+        "Choose rectangle:",
+        ROUNDED_PROMPT,
+    )
     _native = None
     _publication = None
 
@@ -5033,6 +5048,7 @@ class RectangleCmd(Command):
         self._native = None
         self._native_prompt = self.FIRST_PROMPT
         self._publication = None
+        self._rect_state = None
         self._mode_name = None
         self._rounded = False
         self._vertical_rect = False
@@ -5044,6 +5060,7 @@ class RectangleCmd(Command):
                 native_command.COMMAND_RECTANGLE, _registry_revision(ctx),
                 self._active_cplane(ctx), coords.MODEL_UNIT)
             self._native_prompt = self._native.first.prompt
+            self._sync_preview()
         return self._native
 
     def begin(self, ctx):
@@ -5053,6 +5070,7 @@ class RectangleCmd(Command):
         self.args = []
         self.step_index = 0
         self.steps = [(self.FIRST_PROMPT, POINT)]
+        self._rect_state = None
         self._mode_name = None
         self._rounded = False
         self._vertical_rect = False
@@ -5072,11 +5090,9 @@ class RectangleCmd(Command):
 
     def permits_ortho(self):
         """No Ortho for the OPPOSITE corner (default and Center modes). OURS (report #152)."""
-        if self._mode_name == "3Point" or self._vertical_rect:
-            return True
-        p = self.prompt
-        return not (p.startswith(self.OTHER_PROMPT.rstrip(":"))
-                    or p.startswith(("Corner:", "Corner (")))
+        if self._rect_state is not None:
+            return bool(self._rect_state.flags & native_command.RECT_FLAG_PERMITS_ORTHO)
+        return True
 
     def _cursor_sign(self, ctx, axis):
         """+1 / -1: which side of corner 1 the live cursor is on along `axis`.
@@ -5101,7 +5117,8 @@ class RectangleCmd(Command):
 
     def axis_constraint(self, plane, resolve=None):
         """At the Width step the cursor rides the far side of the typed length."""
-        if (not self.prompt.startswith(self.WIDTH_PROMPT.rstrip(":"))
+        st = self._rect_state
+        if (st is None or st.step != native_command.RECT_STEP_WIDTH
                 or self._typed_len is None or not self.args):
             return None
         c1 = self.args[0]
@@ -5128,16 +5145,19 @@ class RectangleCmd(Command):
         self._publication = None
         return result
 
-    def _apply_cursor_sign(self, text, prev_prompt, plane, ctx):
+    def _apply_cursor_sign(self, text, plane, ctx):
+        st = self._rect_state
+        if st is None:
+            return text
         stripped = (text or "").strip()
-        if prev_prompt.startswith(self.OTHER_PROMPT.rstrip(":")) and stripped:
+        if st.step == native_command.RECT_STEP_OTHER_OR_LENGTH and stripped:
             try:
                 val = parse_number(stripped)
             except ValueError:
                 return text
             if self._cursor_sign(ctx, plane.xaxis) < 0.0:
                 return repr(-val)
-        elif prev_prompt.startswith(self.WIDTH_PROMPT.rstrip(":")):
+        elif st.step == native_command.RECT_STEP_WIDTH:
             if not stripped and self._typed_len is not None:
                 if self._cursor_sign(ctx, plane.yaxis) < 0.0:
                     return repr(-abs(self._typed_len))
@@ -5150,61 +5170,38 @@ class RectangleCmd(Command):
                     return repr(-val)
         return text
 
-    def _sync_preview(self, prev_prompt, fed_text, reply, plane):
-        new_prompt = reply.prompt
-        base = new_prompt.split(" (", 1)[0].rstrip(":") + ":" if new_prompt else self.FIRST_PROMPT
-        kind = (DISTANCE if base.startswith((
-            self.OTHER_PROMPT.rstrip(":"),
-            self.WIDTH_PROMPT.rstrip(":"),
-            "Height.",
-            self.ROUNDED_PROMPT.rstrip(":"),
-        )) else POINT)
-        self.steps = [(base, kind)]
+    def _sync_preview(self):
+        """Project active native Rectangle state into host preview/UI fields (no Python re-parsing)."""
+        st = self._native.rectangle_state()
+        self._rect_state = st
+        self._mode_name = {
+            native_command.RECT_MODE_CENTER: "Center",
+            native_command.RECT_MODE_3POINT: "3Point",
+        }.get(st.mode)
+        self._vertical_rect = st.mode == native_command.RECT_MODE_VERTICAL
+        self._rounded = bool(st.flags & native_command.RECT_FLAG_ROUNDED)
+        has_len = bool(st.flags & native_command.RECT_FLAG_HAS_TYPED_LENGTH)
+        has_vh = bool(st.flags & native_command.RECT_FLAG_HAS_VERT_HEIGHT)
+        self._typed_len = st.scalar if has_len else None
+        args = list(st.points)
+        if has_len or has_vh:
+            args.append(st.scalar)
+        self.args = args
+        label = (self._RECT_STEP_LABELS[st.step]
+                 if st.step < len(self._RECT_STEP_LABELS) else self.FIRST_PROMPT)
+        kind = DISTANCE if (st.flags & native_command.RECT_FLAG_STEP_DISTANCE) else POINT
+        self.steps = [(label, kind)]
         self.step_index = 0
-        if new_prompt.startswith(("Center:", "Center (")):
-            self._mode_name, self._vertical_rect = "Center", False
-        elif new_prompt.startswith("Corner 1"):
-            self._mode_name, self._vertical_rect = "3Point", False
-        elif new_prompt.startswith("Start of edge"):
-            self._mode_name, self._vertical_rect = None, True
-        if (reply.message or "").startswith("Rectangle: Rounded --"):
-            self._rounded = True
-        if new_prompt == prev_prompt:
-            return
-        if prev_prompt.startswith((self.FIRST_PROMPT.rstrip(":"), "Center:", "Center (",
-                                   "Corner 1", "Corner 2", "Start of edge", "End of edge")):
-            try:
-                self.args.append(parse_point((fed_text or "").strip(), plane, self._last_point()))
-            except ValueError:
-                pass
-        elif (prev_prompt.startswith(self.OTHER_PROMPT.rstrip(":"))
-              and new_prompt.startswith(self.WIDTH_PROMPT.rstrip(":"))):
-            try:
-                val = float(parse_number((fed_text or "").strip()))
-                self._typed_len = val
-                self.args.append(val)
-            except ValueError:
-                pass
-        elif prev_prompt.startswith("Height.") and new_prompt.startswith("Choose rectangle"):
-            stripped = (fed_text or "").strip()
-            if not stripped and len(self.args) >= 2:
-                self.args.append(math.dist(self.args[0], self.args[1]))
-            else:
-                try:
-                    self.args.append(float(parse_number(stripped)))
-                except ValueError:
-                    pass
 
     def _feed(self, text: str, ctx):
         session = self._session(ctx)
         plane = self._active_cplane(ctx)
-        prev_prompt = self._native_prompt
-        fed = self._apply_cursor_sign(text, prev_prompt, plane, ctx)
+        fed = self._apply_cursor_sign(text, plane, ctx)
         reply = session.feed(native_command.INPUT_TEXT, fed, _registry_revision(ctx),
                              plane, coords.MODEL_UNIT)
         self._native_prompt = reply.prompt
         if reply.transition == native_command.PROMPT:
-            self._sync_preview(prev_prompt, fed, reply, plane)
+            self._sync_preview()
             return reply.message, False
         if reply.transition != native_command.EFFECT:
             session.close()
@@ -5215,7 +5212,8 @@ class RectangleCmd(Command):
         pts = session.effect_points(reply)
         corners = pts[:4]
         geom = (bridge.make_rounded_rectangle(corners, pts[4][0])
-                if len(pts) == 5 else bridge.make_polyline([*corners, corners[0]], degree=1))
+                if len(pts) == 5 and pts[4][0] > 1e-12
+                else bridge.make_polyline([*corners, corners[0]], degree=1))
         if getattr(ctx, "undo", None) is not None:
             entry = selection_state._state.get(ctx.model)
             self._publication = {
@@ -5227,8 +5225,14 @@ class RectangleCmd(Command):
                     list(entry["created"]), list(entry["batch"]) if "batch" in entry else None),
             }
         _, display_name = ctx.add_geometry(geom, "Rectangle")
-        done = session.resolve(reply, native_command.APPLIED, _registry_revision(ctx),
-                               display_name)
+        rev = _registry_revision(ctx)
+        if rev <= reply.effect_revision and hasattr(ctx.model, "snapshot"):
+            # Lightweight headless contexts (e.g. FakeCtx) call model.add_object
+            # without register_blender_object; observe the real object table so the
+            # registry revision reflects the actual document addition.
+            ctx.model.snapshot()
+            rev = _registry_revision(ctx)
+        done = session.resolve(reply, native_command.APPLIED, rev, display_name)
         session.close()
         return done.message, True
 

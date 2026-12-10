@@ -129,6 +129,43 @@ check(pts is not None and len(pts) == 5 and abs(pts[4][0] - 2.0) < 1e-12,
 check(done is not None and done.message == "Created Rectangle 1 (corners R2)",
       f"Rounded APPLIED message formats corner radius ({done and done.message!r})")
 
+# Rounded with radius == 0 emits plain 4-point sharp rectangle
+eff, pts, done = _run_session(["Rounded", "0,0,0", "10,6,0", "0"])
+check(pts is not None and len(pts) == 4 and done is not None and done.message == "Created Rectangle 1",
+      f"Rounded r=0 emits plain 4-corner rectangle ({pts and len(pts)}, {done and done.message!r})")
+
+# Vertical with elevated edge end b=(4,0,3) projects b into CPlane so height == 5.0
+eff, pts, _ = _run_session(["Vertical", "0,0,0", "w4,0,3", "5", "w2,0,1"])
+check(pts is not None and len(pts) == 4
+      and near3(pts[0], (0, 0, 0)) and near3(pts[1], (4, 0, 0))
+      and near3(pts[2], (4, 0, 5)) and near3(pts[3], (0, 0, 5)),
+      f"Vertical projects elevated edge end into CPlane with exact height 5 ({pts})")
+
+# Native session state query drives preview/mode/step/ortho without Python re-parsing
+s = native_command.Session(native_command.COMMAND_RECTANGLE, 1, cplane.WORLD_TOP, "Millimeters")
+try:
+    st0 = s.rectangle_state()
+    s.feed(native_command.INPUT_TEXT, "1,2,3", 1, cplane.WORLD_TOP, "Millimeters")
+    st1 = s.rectangle_state()
+    s.feed(native_command.INPUT_TEXT, "10", 1, cplane.WORLD_TOP, "Millimeters")
+    st2 = s.rectangle_state()
+finally:
+    s.close()
+check(st0.mode == native_command.RECT_MODE_DEFAULT
+      and st0.step == native_command.RECT_STEP_FIRST_CORNER
+      and bool(st0.flags & native_command.RECT_FLAG_PERMITS_ORTHO)
+      and st0.points == [],
+      f"initial rectangle_state reports default/first-corner ({st0})")
+check(st1.step == native_command.RECT_STEP_OTHER_OR_LENGTH
+      and not (st1.flags & native_command.RECT_FLAG_PERMITS_ORTHO)
+      and bool(st1.flags & native_command.RECT_FLAG_STEP_DISTANCE)
+      and len(st1.points) == 1 and near3(st1.points[0], (1, 2, 3)),
+      f"after first corner rectangle_state reports accepted point and DISTANCE ({st1})")
+check(st2.step == native_command.RECT_STEP_WIDTH
+      and bool(st2.flags & native_command.RECT_FLAG_HAS_TYPED_LENGTH)
+      and abs(st2.scalar - 10.0) < 1e-12,
+      f"after typed length rectangle_state reports WIDTH and scalar=10 ({st2})")
+
 # Refusals: EdgeMidpoint, AroundCurve, zero-area, oversized radius, Cancel
 s = native_command.Session(native_command.COMMAND_RECTANGLE, 1, cplane.WORLD_TOP, "Millimeters")
 try:
@@ -199,7 +236,7 @@ else:
           "cancelled Rectangle leaves document unchanged")
 
     # Rounded Rectangle on Front CPlane: 1 Undo record, exact rational arcs, save/reload exact
-    ctx.set_cplane(cplane.WORLD_FRONT)
+    ctx.active_cplane = lambda: cplane.WORLD_FRONT
     cmd = commands.RectangleCmd()
     cmd.begin(ctx)
     for line in ("Rounded", "0,0,0", "10,6,0", "2"):

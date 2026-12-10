@@ -288,6 +288,13 @@ int main(void) {
     r = reply();
     created = nc_session_create(&recting, &r);
     CHECK(created.status == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    NcRectangleState rstate;
+    memset(&rstate, 0, sizeof rstate);
+    rstate.version = NC_ABI_VERSION;
+    rstate.size = sizeof rstate;
+    CHECK(nc_session_rectangle_state(created.session, &rstate) == NC_OK);
+    CHECK(rstate.mode == NC_RECT_MODE_DEFAULT && rstate.step == NC_RECT_STEP_FIRST_CORNER);
+    CHECK(rstate.point_count == 0 && (rstate.flags & NC_RECT_FLAG_PERMITS_ORTHO) != 0);
     const char *rect_answers[2] = {"0,0,0", "10,6,0"};
     for (int i = 0; i < 2; ++i) {
         memset(&input, 0, sizeof input);
