@@ -313,6 +313,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and reviewed PR #429 Port closest point on a NURBS surface to Rust pure_core (#30,
 // and reviewed PR #436 Add MatchCrvDir: reverse curves to run the way a reference c,
 // and reviewed PR #434 UI Rust port: point-object and control-point marker geometry,
+// and reviewed PR #444 Retire nearest, curve-hit and pick-constraint Python suites ,
 // and the native input-event actual-host suite (#216),
 // and the native startup entry (#218: native/startup replaces spike/test_open_arg.py),
 // and the out-of-process save shadow and S4 native writer suites,
@@ -322,7 +323,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
 // and PR #298 (ExtrudeCrv / ExtrudeSrf options).
 const REVIEWED_DISPATCH_SHA: &str =
-    "d27644938f72c22e527bd068abec22c2b97cd6e0e11e598e29f43800772f5035";
+    "0555ef61f04af759515f6c234513d816deb7783dc459f72e8a3cff864d3ebea2";
 const REVIEWED_ADDITIONS: [&str; 73] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
@@ -535,7 +536,7 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 13] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 15] = [
     // #328: SVG path and vector-export suites moved into pure_core Rust tests; trimmed host boundary suites remain.
     (
         r#"    spike/test_native_macro_plan.py
@@ -676,6 +677,31 @@ done
     (
         "    spike/test_rebuild_performance.py\n    spike/test_native_tween.py\n",
         "    spike/test_rebuild_performance.py\n    spike/test_native_interpolate.py\n    spike/test_interpolate_owned_boundary.py\n    spike/test_native_tween.py\n",
+    ),
+    // Issue #330: nearest, polyline-nearest, curve-hit and gate suites moved into
+    // native/pure_core/tests/{nearest_host_cases,curvex_host_cases}.rs and the
+    // retained trimmed host suites test_native_intersect.py / test_native_nearest.py.
+    (
+        r#"    spike/test_native_intersect.py
+    spike/test_pure_core_nurbs_record_gate.py
+"#,
+        r#"    spike/test_native_intersect.py
+    spike/test_pure_core_curve_hits_gate.py
+    spike/test_pure_core_curve_record_hits_gate.py
+    spike/test_polyline_curve_hits.py
+    spike/test_pure_core_polyline_nearest_gate.py
+    spike/test_polyline_nearest.py
+    spike/test_pure_core_nurbs_record_gate.py
+"#,
+    ),
+    (
+        r#"    spike/test_native_nearest.py
+    spike/test_native_curve_samples.py
+"#,
+        r#"    spike/test_native_nearest.py
+    spike/test_pure_core_nearest_batch_gate.py
+    spike/test_native_curve_samples.py
+"#,
     ),
 ];
 fn actual_dispatch(source: &str) -> String {

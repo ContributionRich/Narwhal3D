@@ -3,7 +3,8 @@
 native pickconstraint, ortho, typed constraint parsing, and typed_size_cursor.
 
 Set NARWHAL_PURE_CORE to a source-built pure_core library. No private files are
-required.
+required. The direct C ABI safety checks (no partial output, aliasing/alignment, event
+packet) run in `native/pure_core/tests/pickconstraint_host_cases.rs` (#444).
 """
 import ast
 import ctypes
@@ -246,69 +247,6 @@ class NativePickTests(unittest.TestCase):
         # Toggle helpers
         self.assertEqual(ns["toggle_grid_snap"](), "Grid Snap on")
         self.assertEqual(ns["toggle_ortho"](), "Ortho on")
-
-    def test_ffi_no_partial_output(self):
-        fn = native.binding()
-        a = (ctypes.c_double * 32)()
-        out = (ctypes.c_double * 4)(*([12345] * 4))
-        cases = [(99, a, 32, out, 4), (0, None, 32, out, 4),
-                 (0, a, 31, out, 4), (0, a, 32, out, 3),
-                 (0, a, 32, None, 4)]
-        for args in cases:
-            self.assertLess(fn(*args), 0)
-            self.assertEqual(list(out), [12345] * 4)
-        for value in [math.nan, math.inf, -math.inf]:
-            a[3] = value
-            self.assertLess(fn(0, a, 32, out, 4), 0)
-            self.assertEqual(list(out), [12345] * 4)
-        a[3] = 0
-        self.assertEqual(fn(2, a, 32, out, 4), 1)
-        self.assertEqual(list(out), [12345] * 4)
-        a[24] = 5
-        self.assertLess(fn(0, a, 32, out, 4), 0)
-        self.assertEqual(list(out), [12345] * 4)
-        a[24] = 1
-        a[23] = 1e308
-        a[28] = 1
-        a[18] = 1e308
-        self.assertLess(fn(1, a, 32, out, 4), 0)
-        self.assertEqual(list(out), [12345] * 4)
-
-    def test_ffi_alias_alignment_and_event_packet(self):
-        fn = native.binding()
-        a = (ctypes.c_double * 32)(*range(32))
-        out = (ctypes.c_double * 4)(*([12345] * 4))
-        before = bytes(a)
-        self.assertEqual(fn(0, a, 32, a, 4), -1)
-        self.assertEqual(bytes(a), before)
-        overlap = ctypes.cast(ctypes.byref(a, 24), native._D)
-        self.assertEqual(fn(0, a, 32, overlap, 4), -1)
-        self.assertEqual(bytes(a), before)
-        raw = ctypes.create_string_buffer(264)
-        bad = ctypes.cast(ctypes.addressof(raw) + 1, native._D)
-        self.assertEqual(fn(0, bad, 32, out, 4), -1)
-        self.assertEqual(fn(0, a, 32, bad, 4), -1)
-        overflow = ctypes.cast(ctypes.c_void_p((1 << (8 * ctypes.sizeof(ctypes.c_void_p))) - 8), native._D)
-        self.assertEqual(fn(0, overflow, 32, out, 4), -1)
-        self.assertEqual(list(out), [12345] * 4)
-        event = native.Event()
-        event.output[:] = [12345] * 4
-        self.assertEqual(fn.event(None), -1)
-        self.assertEqual(fn.event(ctypes.byref(event)), -1)
-        event.byte_size = ctypes.sizeof(event)
-        event.operation = 99
-        self.assertEqual(fn.event(ctypes.byref(event)), -1)
-        event.operation = 2
-        self.assertEqual(fn.event(ctypes.byref(event)), 1)
-        for value in (math.nan, math.inf, -math.inf):
-            event.input[3] = value
-            self.assertEqual(fn.event(ctypes.byref(event)), -2)
-            self.assertEqual(list(event.output), [12345] * 4)
-        event.input[3] = 1
-        self.assertEqual(fn.event(ctypes.byref(event)), 0)
-        self.assertEqual(list(event.output), [1, 0, 0, 0])
-        misaligned = ctypes.cast(ctypes.addressof(raw) + 1, ctypes.POINTER(native.Event))
-        self.assertEqual(fn.event(misaligned), -1)
 
     def test_cache_updates_and_protocol_plane(self):
         plane = cplane.CPlane()

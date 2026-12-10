@@ -778,7 +778,7 @@ fn state(event: Option<(&str, &str)>) -> (usize, usize) {
 fn main() {
     let args: Vec<_> = env::args().collect(); assert_eq!(args.len(), 2);
     let suite = &args[1];
-    let heavy = ["spike/test_native_intersect.py", "spike/test_polyline_curve_hits.py", "spike/test_offset_fit.py"].contains(&suite.as_str());
+    let heavy = ["spike/test_native_intersect.py", "spike/test_offset_fit.py"].contains(&suite.as_str());
     assert!(!env::var("NARWHAL_PURE_CORE").unwrap().is_empty());
     assert_eq!(env::var("OMP_NUM_THREADS").unwrap(), if heavy {"1"} else {"7"});
     assert_eq!(env::var("RAYON_NUM_THREADS").unwrap(), if heavy {"1"} else {"7"});
@@ -818,11 +818,10 @@ fn main() {
         "spike/test_offset_fit.py",
         "spike/unrelated_gui.py",
         "spike/test_native_intersect.py",
-        "spike/test_polyline_curve_hits.py",
         "spike/test_native_intersect.py.unreviewed",
     ];
-    let heavy = [manifest[1], manifest[3], manifest[4]];
-    let sequential = [manifest[0], manifest[2], manifest[5]];
+    let heavy = [manifest[1], manifest[3]];
+    let sequential = [manifest[0], manifest[2], manifest[4]];
     let trace = scratch.0.join("trace");
     let state = scratch.0.join("state");
     let mut c = gate::metadata();
@@ -1036,29 +1035,22 @@ fn pure_core_manifest_is_exactly_the_reviewed_suite_set() {
         "spike/test_native_tween.py",
         "spike/test_native_unit_table.py",
         "spike/test_native_vector_export.py",
-        "spike/test_nearest25_owned.py",
         "spike/test_numparse.py",
         "spike/test_numparse_owned.py",
         "spike/test_nurbs_data.py",
         "spike/test_offset_fit.py",
         "spike/test_planar_area.py",
         "spike/test_polycurve_samples.py",
-        "spike/test_polyline_curve_hits.py",
-        "spike/test_polyline_nearest.py",
         "spike/test_polyline_samples.py",
         "spike/test_preview24_boundaries.py",
         "spike/test_preview_curve_native.py",
         "spike/test_printwidths_contract.py",
         "spike/test_printwidths_owned.py",
-        "spike/test_pure_core_curve_hits_gate.py",
-        "spike/test_pure_core_curve_record_hits_gate.py",
         "spike/test_pure_core_line_samples_gate.py",
-        "spike/test_pure_core_nearest_batch_gate.py",
         "spike/test_pure_core_nurbs_record_gate.py",
         "spike/test_pure_core_offset_fit_gate.py",
         "spike/test_pure_core_packaging.py",
         "spike/test_pure_core_polycurve_samples_gate.py",
-        "spike/test_pure_core_polyline_nearest_gate.py",
         "spike/test_pure_core_polyline_samples_gate.py",
         "spike/test_pure_core_surface_offset_gate.py",
         "spike/test_rebuild_owned.py",
@@ -1075,7 +1067,7 @@ fn pure_core_manifest_is_exactly_the_reviewed_suite_set() {
     ]
     .into_iter()
     .collect();
-    assert_eq!(expected.len(), 84);
+    assert_eq!(expected.len(), 77);
     let metadata = rpc(json!({"op":"pure_gate_metadata"})).unwrap();
     // The wire form the Python callers decode: a tuple of suite paths.
     let actual: std::collections::BTreeSet<&str> = metadata["PURE_CORE_PYTESTS"]["$tuple"]

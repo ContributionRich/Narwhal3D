@@ -52,7 +52,7 @@ HOST_SUITES = (
     ['spike/test_trim_box_gui.py', '--launch', '--baseline'],
 )
 NEW_TESTS = (
-    "pure_core_nearest_batch_gate", "rebuild_performance",
+    "rebuild_performance",
     "document_correspondence", "document_runtime_identity",
     'right_dock_rmb_gui',
     'project_to_cplane_delete',
@@ -102,10 +102,9 @@ NEW_SOURCES = (
     'native/pure_core/src/nurbs_record.rs',
     'native/pure_core/src/curvex_polyline_cases.rs',
     'native/pure_core/src/nearest_polyline_cases.rs',
-    'spike/test_polyline_curve_hits.py',
-    'spike/test_polyline_nearest.py',
-    'spike/test_pure_core_curve_record_hits_gate.py',
-    'spike/test_pure_core_polyline_nearest_gate.py',
+    'native/pure_core/tests/curvex_host_cases.rs',
+    'native/pure_core/tests/nearest_host_cases.rs',
+    'native/pure_core/tests/pickconstraint_host_cases.rs',
     'native/geometry_core/src/exact_conversion.rs',
     'native/geometry_core/cpp/exact_conversion.inc',
     'native/geometry_core/src/cap.rs',
