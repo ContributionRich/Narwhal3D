@@ -42,6 +42,8 @@ class OBJHost(unittest.TestCase):
         self.assertFalse(missing.exists())
 
     def test_small_file_native_and_count(self):
+        self.assertNotIn("bpy", sys.modules)
+        self.assertTrue(callable(obj.write_obj))
         before = native._native_obj_calls
         n = obj.write_obj(self.path, mesh())
         self.assertEqual(n, self.path.stat().st_size)
@@ -164,88 +166,11 @@ def _install_decoder_checks():
             return fn
         return deco
 
-    @check("native decode of a single mesh returns (meshes, ignored) and moves the counter")
+    @check("read_obj routes through native decode, resets ignored_kinds, and names error lines")
     def _():
         _reset()
-        assert native.available() is True, native.backend_status()
-        data = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"
-        before = native._native_decode_obj_calls
-        got = native.decode_obj(data, "m")
-        assert native._native_decode_obj_calls == before + 1, \
-            ("counter must move on a successful native decode",
-             before, native._native_decode_obj_calls)
-        assert got == ([("m", [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)],
-                         [(0, 1, 2)])], {}), got
-
-
-    @check("native decode of a two-mesh file is struct-identical to the Python reader")
-    def _():
-        _reset()
-        assert native.available() is True, native.backend_status()
-        # A file the paired writer would emit (mesh A: 4 verts / 2 tris; mesh B:
-        # 4 verts / 1 quad, written with GLOBAL indices 5 6 7 8).
-        data = (b"o floor\n"
-                b"v 0 0 0\nv 10 0 0\nv 10 10 0\nv 0 10 0\n"
-                b"f 1 2 3\nf 1 3 4\n"
-                b"o roof\n"
-                b"v 0 0 5\nv 10 0 5\nv 10 10 5\nv 0 10 5\n"
-                b"f 5 6 7 8\n")
-        meshes, ignored = native.decode_obj(data, "model")
-        assert ignored == {}, ignored
-        assert [m[0] for m in meshes] == ["floor", "roof"], [m[0] for m in meshes]
-        # Mesh A: two triangles. Mesh B: one quad (kept at its polygon degree).
-        assert meshes[0][1] == [(0.0, 0.0, 0.0), (10.0, 0.0, 0.0),
-                                (10.0, 10.0, 0.0), (0.0, 10.0, 0.0)], meshes[0][1]
-        assert meshes[0][2] == [(0, 1, 2), (0, 2, 3)], meshes[0][2]
-        assert meshes[1][2] == [(0, 1, 2, 3)], meshes[1][2]
-
-
-    @check("native decode keeps negative indices and all four face forms")
-    def _():
-        _reset()
-        assert native.available() is True, native.backend_status()
-        data = (b"v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\n"
-                b"f -4 -3 -2 -1\n"
-                b"f 1 2 3\n"
-                b"f 1/2 2/3 3/4\n"
-                b"f 1//2 2//3 3//4\n"
-                b"f 1/2/3 2/3/4 3/4/5\n")
-        meshes, _ = native.decode_obj(data, "m")
-        assert meshes[0][2] == [(0, 1, 2, 3), (0, 1, 2), (0, 1, 2),
-                                (0, 1, 2), (0, 1, 2)], meshes[0][2]
-
-
-    @check("native decode handles CRLF and CR line endings")
-    def _():
-        _reset()
-        assert native.available() is True, native.backend_status()
-        for data in (b"v 0 0 0\r\nv 1 0 0\r\nv 0 1 0\r\nf 1 2 3\r\n",
-                     b"v 0 0 0\rv 1 0 0\rv 0 1 0\rf 1 2 3\r"):
-            meshes, _ = native.decode_obj(data, "m")
-            assert meshes[0][1] == [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0),
-                                    (0.0, 1.0, 0.0)], meshes[0][1]
-            assert meshes[0][2] == [(0, 1, 2)], meshes[0][2]
-
-
-    @check("native decode counts the ignored kinds (vt vn vp s mtllib usemtl)")
-    def _():
-        _reset()
-        assert native.available() is True, native.backend_status()
-        data = (b"mtllib mat.mtl\nusemtl steel\n"
-                b"v 0 0 0\nv 1 0 0\nv 0 1 0\n"
-                b"vt 0 0\nvt 1 0\n"
-                b"vn 0 0 1\n"
-                b"vp 0 0 0 1\n"
-                b"s 1\n"
-                b"f 1 2 3\n")
-        meshes, ignored = native.decode_obj(data, "m")
-        assert ignored == {"mtllib": 1, "usemtl": 1, "vt": 2, "vn": 1, "vp": 1,
-                           "s": 1}, ignored
-
-
-    @check("read_obj activates the native decode route (counter moves, output matches Python)")
-    def _():
-        _reset()
+        assert "bpy" not in sys.modules
+        assert callable(rdr.read_obj) and callable(rdr.ignored_kinds)
         assert native.available() is True, native.backend_status()
         text = ("# comment\n"
                 "o A\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"
@@ -256,16 +181,27 @@ def _install_decoder_checks():
             fh.write(text)
         before = native._native_decode_obj_calls
         got = rdr.read_obj(p)
-        assert native._native_decode_obj_calls > before, \
-            ("route did not use native decode (counter %d -> %d)" %
-             (before, native._native_decode_obj_calls))
-        assert [m[0] for m in got] == ["A", "B"], [m[0] for m in got]
-        assert got[0][2] == [(0, 1, 2)] and got[1][2] == [(0, 1, 2)], got
-        kinds = rdr.ignored_kinds()
-        assert kinds.get("mtllib") == 1, kinds
-        assert kinds.get("vt") == 1, kinds
-        assert kinds.get("vn") == 1, kinds
-        assert kinds.get("s") == 1, kinds
+        assert native._native_decode_obj_calls > before, (before, native._native_decode_obj_calls)
+        assert [m[0] for m in got] == ["A", "B"], got
+        assert rdr.ignored_kinds() == {"mtllib": 1, "vt": 1, "vn": 1, "s": 1}, rdr.ignored_kinds()
+        # Clean second read must reset ignored_kinds and default mesh name to filename stem.
+        p2 = os.path.join(TMP, "mypart.obj")
+        with open(p2, "w", encoding="latin-1") as fh:
+            fh.write("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
+        got2 = rdr.read_obj(p2)
+        assert got2[0][0] == "mypart", got2
+        assert rdr.ignored_kinds() == {}, rdr.ignored_kinds()
+        # Host error formatting names the line and out-of-range index.
+        for fname, bad, want_tok in (("bad.obj", "v 0 0 0\nv 1 0 0\nf 1 2 99\n", "99"),
+                                     ("badneg.obj", "v 0 0 0\nv 1 0 0\nf -3 -2 -1\n", "line 3")):
+            bp = os.path.join(TMP, fname)
+            with open(bp, "w", encoding="latin-1") as fh:
+                fh.write(bad)
+            try:
+                rdr.read_obj(bp)
+                raise AssertionError("expected ValueError for " + fname)
+            except ValueError as e:
+                assert "line 3" in str(e) and want_tok in str(e), str(e)
 
 
     @check("read_obj on an empty file returns [] via native decode")
@@ -277,35 +213,18 @@ def _install_decoder_checks():
             fh.write("")
         before = native._native_decode_obj_calls
         got = rdr.read_obj(p)
-        assert native._native_decode_obj_calls > before, \
-            ("empty file must go through native decode (counter %d -> %d)" %
-             (before, native._native_decode_obj_calls))
+        assert native._native_decode_obj_calls > before, (before, native._native_decode_obj_calls)
         assert got == [], got
         assert rdr.ignored_kinds() == {}, rdr.ignored_kinds()
 
 
-    @check("native decode rejects a v with too few coordinates")
+    @check("native decode rejection does not increment call counter")
     def _():
         _reset()
         assert native.available() is True, native.backend_status()
-        data = b"v 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"
         before = native._native_decode_obj_calls
-        got = native.decode_obj(data, "m")
-        assert got is None, got
-        assert native._native_decode_obj_calls == before, \
-            "counter must not move on a rejected file"
-
-
-    @check("native decode rejects a face index beyond the vertex count")
-    def _():
-        _reset()
-        assert native.available() is True, native.backend_status()
-        data = b"v 0 0 0\nv 1 0 0\nf 1 2 99\n"
-        before = native._native_decode_obj_calls
-        got = native.decode_obj(data, "m")
-        assert got is None, got
-        assert native._native_decode_obj_calls == before, \
-            "counter must not move on a rejected file"
+        assert native.decode_obj(b"v 0 0 0\nv 1 0 0\nf 1 2 99\n", "m") is None
+        assert native._native_decode_obj_calls == before
 
 
     @check("fallback: missing library -> Python reader, counter NOT moved")

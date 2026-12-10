@@ -834,15 +834,10 @@ PURE_SUITES=(
     spike/test_printdialog_layout.py
     spike/test_workspace_overlay.py
     spike/test_import_dialog.py
-    spike/test_dxf_reader.py
     spike/test_dxf_reader24_boundaries.py
-    spike/test_dxf_writer.py
     spike/test_dxf_writer_owned.py
     spike/test_native_dxf.py
-    spike/test_obj_reader.py
-    spike/test_obj_writer.py
     spike/test_native_obj.py
-    spike/test_stl_writer.py
     spike/test_native_stl.py
     spike/test_stl_import_boundary.py
     spike/test_numparse.py

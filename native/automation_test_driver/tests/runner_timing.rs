@@ -302,8 +302,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native scene-publication equivalence suite (blocker A5),
 // and the opt-in A7 native automation servicing owned-GUI suite,
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
+// and the STL/OBJ/DXF exchange-format test retirement (#327: moved into pure_core Rust tests).
 const REVIEWED_DISPATCH_SHA: &str =
-    "82db6a04a18c41ec14adfab2dc3ea7bfbccb72dc1c9eed1a59e0d5aeaa56c444";
+    "54e1e3ad6dfce3e8fbb5ee6a79cad1b71b879e7bb270a3ecb9bcb1a06ab9be7a";
 const REVIEWED_ADDITIONS: [&str; 56] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
@@ -477,7 +478,7 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 7] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 8] = [
     // Launch-file resolution moved to native/startup; its Rust tests replace this suite.
     (
         "    spike/test_automation_windows_transport.py\n    spike/test_printdialog.py\n",
@@ -554,6 +555,32 @@ done
     (
         r#"run "object snaps (native selection core vs retired-Python capture)""#,
         r#"run "object snaps (native/Python parity)""#,
+    ),
+    // Issue #327: STL, OBJ and DXF format/reader/writer suites retired into pure_core
+    // Rust integration tests (`stl_host_cases`, `obj_host_cases`, `dxf_host_cases`);
+    // host-adapter smoke and actual-host boundary suites remain dispatched.
+    (
+        r#"    spike/test_import_dialog.py
+    spike/test_dxf_reader24_boundaries.py
+    spike/test_dxf_writer_owned.py
+    spike/test_native_dxf.py
+    spike/test_native_obj.py
+    spike/test_native_stl.py
+    spike/test_stl_import_boundary.py
+"#,
+        r#"    spike/test_import_dialog.py
+    spike/test_dxf_reader.py
+    spike/test_dxf_reader24_boundaries.py
+    spike/test_dxf_writer.py
+    spike/test_dxf_writer_owned.py
+    spike/test_native_dxf.py
+    spike/test_obj_reader.py
+    spike/test_obj_writer.py
+    spike/test_native_obj.py
+    spike/test_stl_writer.py
+    spike/test_native_stl.py
+    spike/test_stl_import_boundary.py
+"#,
     ),
 ];
 fn actual_dispatch(source: &str) -> String {
