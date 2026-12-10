@@ -92,6 +92,29 @@ static PyObject *painter_publish_region(PyObject * /*self*/, PyObject *args)
   Py_RETURN_NONE;
 }
 
+static PyObject *painter_paint_inline(PyObject * /*self*/, PyObject *args)
+{
+  PyObject *py_window, *py_region, *py_data;
+  if (!PyArg_ParseTuple(args, "OOO:paint_inline", &py_window, &py_region, &py_data)) {
+    return nullptr;
+  }
+  uintptr_t window, region;
+  if (!window_key(py_window, &window) || !window_key(py_region, &region)) {
+    return nullptr;
+  }
+  Py_buffer view;
+  if (PyObject_GetBuffer(py_data, &view, PyBUF_SIMPLE) != 0) {
+    return nullptr;
+  }
+  const int status = WM_narwhal_painter_paint_inline(
+      window, region, static_cast<const uint8_t *>(view.buf), size_t(view.len));
+  PyBuffer_Release(&view);
+  if (status != WM_NARWHAL_PAINTER_OK) {
+    return PyErr_Format(PyExc_ValueError, "native painter refused the inline list (status %d)", status);
+  }
+  Py_RETURN_NONE;
+}
+
 static PyObject *painter_image(PyObject * /*self*/, PyObject *value)
 {
   uintptr_t key;
@@ -118,7 +141,7 @@ static PyObject *painter_stats(PyObject * /*self*/, PyObject * /*args*/)
 {
   WMNarwhalPainterStats s;
   WM_narwhal_painter_stats(&s);
-  return Py_BuildValue("{sKsKsKsKsKsKsKsKsI}",
+  return Py_BuildValue("{sKsKsKsKsKsKsKsKsKsI}",
                        "published", (unsigned long long)s.published,
                        "rejected", (unsigned long long)s.rejected,
                        "cleared", (unsigned long long)s.cleared,
@@ -127,6 +150,7 @@ static PyObject *painter_stats(PyObject * /*self*/, PyObject * /*args*/)
                        "records", (unsigned long long)s.records,
                        "missing_images", (unsigned long long)s.missing_images,
                        "region_painted", (unsigned long long)s.region_painted,
+                       "inline_painted", (unsigned long long)s.inline_painted,
                        "last_status", s.last_status);
 }
 
@@ -177,11 +201,14 @@ static PyObject *painter_measure(PyObject * /*self*/, PyObject *args)
 }
 
 static PyMethodDef painter_methods[] = {
-    {"abi", painter_abi, METH_NOARGS, "Native painter / Draw-list ABI version (2)."},
+    {"abi", painter_abi, METH_NOARGS, "Native painter / Draw-list ABI version (4)."},
     {"publish", painter_publish, METH_VARARGS,
      "publish(window_pointer, layer, data_or_None): hand over a Rust-encoded draw list."},
     {"publish_region", painter_publish_region, METH_VARARGS,
      "publish_region(window_pointer, region_pointer, slot, data_or_None): a region-local list."},
+    {"paint_inline", painter_paint_inline, METH_VARARGS,
+     "paint_inline(window_pointer, region_pointer, data): paint a region-local list now, "
+     "inside that region's own draw pass (in place of a host draw callback)."},
     {"image", painter_image, METH_O,
      "image(image_datablock_pointer) -> image id for IMAGE records (0 = not a live image)."},
     {"window_size", painter_window_size, METH_O,

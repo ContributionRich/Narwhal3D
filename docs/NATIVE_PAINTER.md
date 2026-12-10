@@ -1,8 +1,9 @@
 # Native draw lists, painter and text measurement (#214 / #217 / #213, blocker A4)
 
-Status: design note plus the implemented opt-in painter (sections 3-6), Draw-list ABI 2.
+Status: design note plus the implemented opt-in painter (sections 3-6), Draw-list ABI 4.
 Inventory measured at public commit `ae1327c4`; ABI 2, region layers and the moved sites
-measured at `df01243c` plus this change. Tags: **MEASURED** (counted in source or run),
+measured at `df01243c`; ABI 3, the right band, the 3D viewport group, inline painting
+and the startup/recording errors measured at `de201dc0` plus this change. Tags: **MEASURED** (counted in source or run),
 **DERIVED** (follows from measured facts), **OURS** (a decision made here).
 
 ## 1. What keeps painting in Python today
@@ -62,9 +63,9 @@ substring widths. The only implementation was a Python `ctypes` callback over
   `NarwhalTextMeasure` ABI, so `ui_core` can call BLF directly; Python only passes the
   function address once (`_narwhal_painter.measure_service(font, size)`).
 
-## 3. Draw-list ABI 2 (`ui_core`, `narwhal_ui_draw_list_*`)
+## 3. Draw-list ABI 4 (`ui_core`, `narwhal_ui_draw_list_*`)
 
-Little-endian, 4-byte aligned: a 32-byte header (`"NWDL"`, version 2, record count, arena
+Little-endian, 4-byte aligned: a 32-byte header (`"NWDL"`, version 4, record count, arena
 bytes, target width and height in native pixels, stage, reserved 0), 48-byte records
 (`op`, `font`, `offset`, `count`, eight `f32`), then an arena of UTF-8 text and `f32`
 vertex pairs. Ops: 1 CLIP_PUSH (integral x, y, w, h; intersects its parent), 2 CLIP_POP,
@@ -90,6 +91,31 @@ together):
   producer records every blend change the immediate painter made (`_alpha_blend`,
   `gpu.state.blend_set`).
 
+ABI 3 (version 3; ABI 2 lists are refused, producer and runtime move together):
+
+* **9 TEXT_RAW** -- as TEXT, but the baseline is not rounded: the producer positioned
+  BLF directly (`blf.position` + `blf.draw`) with a fractional pen, which BLF keeps.
+* **10 TEXT_CLIP** -- `font` = BLF font id, `count` 1 enables / 0 disables BLF glyph
+  clipping for that font, `f[0..4]` = xmin, ymin, xmax, ymax (BLF truncates them to
+  integers, as `blf.clipping` does). The recorder emits it lazily, only before a text
+  run whose font's clipping state differs from what the list last set; the painter
+  disables clipping again on every font a list enabled once the list ends.
+* IMAGE flag **SCENE_LINEAR (8)**, only alone: the quad is drawn through the host's
+  `IMAGE_SCENE_LINEAR_TO_REC709_SRGB` shader (the library panel's thumbnails).
+
+ABI 4 (version 4; earlier lists are refused):
+
+* **11 PROJECTED** -- world-space triangles (`font` 0) or line segments (`font` 1) drawn
+  by the painter through the application's control-point shader: the same GLSL and
+  create info `ui._cp_gpu_shader` builds, compiled through the same entry point, so the
+  GPU projects them exactly as before. The arena holds `persmat` (16 `f32`,
+  column-major, as the uniform receives it) and then 6 `f32` per vertex (x, y, z, pixel
+  offset x, y, dash phase); `f[0..4]` = RGBA, `f[4]`/`f[5]` = dash/gap (0 = solid). The
+  shader's `viewport` is the list size. Indexed host batches are recorded expanded by
+  their index buffer, which rasterises identically.
+* **12 LINE_WIDTH** -- `f[0]` = width in pixels (0 < w <= 64) for later lines, as
+  `gpu.state.line_width_set`; the painter restores the host's width after each list.
+
 Still not in the draw list (section 7): 3D/POST_VIEW geometry with depth and view
 matrices, line width/smoothing, rounded rectangles as a primitive (callers send TRIS).
 
@@ -104,6 +130,18 @@ matrices, line width/smoothing, rounded rectangles as a primitive (callers send 
   region, so screen edges, overlays and window layers stay above them as they did
   above the region's own pixels. A region that is hidden or no longer composited is
   simply not painted; one whose size or region type changed is skipped (`stale`).
+* **Inline region painting (ABI 3).** `paint_inline(window, region, list)` validates a
+  region-local list and paints it at once, from inside that region's own draw pass (the
+  bound viewport must be the region's offscreen pass, exactly (0, 0, winx, winy)), with
+  the region's projection and a scissor to it. The 3D viewport's 2D callbacks use it:
+  each one is painted in its own place among the region's POST_PIXEL callbacks, so it
+  stays layered exactly as before relative to callbacks still painted by the host
+  (POST_VIEW passes). Counted as `inline_painted`; a refused list raises. A callback
+  that must hand one piece to the host (the extrusion guide's own displacing shader
+  inside `draw_point_markers`, during a Gumball extrude drag) does so with
+  `_paint_host_segment`: the list so far is painted natively, the host draws that
+  piece, and recording resumes in a new list that starts from the same blend, line
+  width, scissor and text-clip state, so the order is unchanged.
 * **Images (ABI 2).** An image id records the datablock address and session uid; every
   paint re-finds the datablock by session uid and requires the same address, then takes
   its texture with the very call `gpu.texture.from_image` makes
@@ -134,11 +172,15 @@ matrices, line width/smoothing, rounded rectangles as a primitive (callers send 
 * **Diagnostics.** `_narwhal_painter.stats()` reports published, rejected, cleared,
   painted, stale and painted-record counts.
 
-## 5. Activation (opt-in)
+## 5. Activation (the Linux default)
 
-`NARWHAL3D_NATIVE_PAINTER=1`. If requested but the runtime lacks the painter or the UI
-core lacks Draw-list ABI 2, the application says so once by name and the host painter
-keeps drawing (never a silent switch). When enabled:
+On Linux the native painter is the **only** painter (`native_painter.NATIVE`); the
+`NARWHAL3D_NATIVE_PAINTER` opt-in flag is retired (ledger `native-painter-flag`; revert =
+`git revert` of the flip commit). If the runtime lacks the painter or the UI core lacks
+Draw-list ABI 4, startup is **refused once, by name** (`native_painter.require()` from
+`launch/bootstrap.py`, beside the native startup hook check); there is no per-call
+fallback. Windows and macOS runtimes are not built with the painter yet, so there the
+host painter still draws (section 8). On Linux:
 
 * `_draw_window_chrome` paints nothing: the sidebar tooltip (layer 0, stage 0), the
   sidebar flyout with its icons (layer 2, stage 0) and the print dialog (layer 1,
@@ -147,8 +189,17 @@ keeps drawing (never a silent switch). When enabled:
   enabled and unavailable icons, Osnap panel) are **region layers**: their POST_PIXEL
   handlers run as recordings (`_record_region`) -- their layout still runs, but every
   paint call becomes a draw-list record and no GPU call is made -- and the runtime
-  paints the list after composing the region. A recording that fails is reported by
-  name and that frame is painted by the host painter instead;
+  paints the list after composing the region. The right dock band (every tab: layers,
+  properties, display, bug report, library with its thumbnails, AI assistant) is a
+  region layer the same way;
+* the 3D viewport's pane labels (with the maximize icon), tab strip, completion list and
+  snap marker, and the point markers (point objects, control points and the dashed
+  control polygon as PROJECTED records, sub-object and hover highlights, edge handles,
+  sweep guides, the selection window with its 2 px stroke) are recorded the same way and
+  **painted inline** (section 4), each in its own callback's place;
+* a recording that fails is an **error**: the producer and error are kept in
+  `ui._REGION_RECORDING_ERRORS`, the region's list is cleared, the draw callback raises,
+  and nothing is painted for it -- the host painter is never used as a fallback;
 * `_publish_window_chrome` records the window components into Rust draw lists and
   publishes them from `_tag_redraw_viewports` and `_tag_redraw_bands`, the two repaint
   requests every state change of these components already makes. Unchanged lists are
@@ -165,35 +216,51 @@ until the next repaint request republishes it; the old size is never painted str
 * `rustc --test blender_patches/apply_native_painter.rs`: anchors around stock and
   overlay-patched text (window stages and the region blit), idempotence, refusal without
   partial writes, `--check`, and that the painter sources contain no Python API.
-* `spike/test_native_painter_gui.py` on a runtime built with the patch (one GUI process).
-  For the sidebar tooltip, the sidebar flyout (icons, hover plate, hover card, with
-  unavailable tools shown), the print dialog (page preview partly clipped by its
-  scissor), the command bar (category icon row, a prompt with option buttons and typed
-  input) and the left band (tool grid with enabled and unavailable icons, Osnap panel),
-  in both themes, the whole window captured with the host painter and with the native
-  painter must be identical pixel for pixel. In native mode the window components'
-  host painters must not run in the draw pass, and the regions must issue **no host GPU
-  draw** (every `batch_for_shader` and `blf.draw` is counted per region). It also
-  checks: repaint requests publish and dismissal clears (tooltip, print dialog, flyout);
-  malformed lists, wrong-size region lists, unknown regions, out-of-range slots and
-  non-image pointers are refused; a region list cannot paint outside its region, even
-  through an oversized clip; every recorded image is live; native BLF measurement
-  equals `blf.dimensions`; frame time with the print dialog open for both painters.
+* `spike/test_native_painter_gui.py --launch` (in `./run_tests.sh`, one GUI process
+  under the GUI lock, isolated HOME/XDG, settings, data and logs, a 1600x1000 window).
+  There is no host pass on Linux any more: every component is compared with **exact
+  pixels recorded from the host painter** (`spike/fixtures/native_painter_expected.json`,
+  sha256 of each component's crop, keyed by the window size the compositor actually
+  gave -- MEASURED 1600x1000 and 1600x999 -- and recorded with
+  `NARWHAL_PAINTER_RECORD_HOST=1`, which runs the same states through the host
+  painter). A window size without expected values fails by name, and so does an expected
+  value that was not compared. Components, both themes: sidebar tooltip, sidebar flyout
+  (icons, hover plate, hover card, unavailable tools shown), print dialog (page preview
+  partly clipped by its scissor), command bar (category icons, a prompt with option
+  buttons and typed input), left band (tool grid, Osnap panel), every right-band tab,
+  and the 3D viewport group in all four panes (labels, tab strip, completion list, snap
+  marker, point markers with the dashed control polygon and a 2 px selection stroke).
+  Natively painted components must issue **no host GPU draw** (every
+  `batch_for_shader` and `blf.draw` is counted per region and per inline callback), and
+  the native counters must show painting (PROJECTED and LINE_WIDTH records for the point
+  markers). It also checks: repaint requests publish and dismissal clears (tooltip,
+  print dialog, flyout); malformed lists, wrong-size region lists, unknown regions,
+  out-of-range slots and non-image pointers are refused; a region list cannot paint
+  outside its region, even through an oversized clip; every recorded image is live;
+  native BLF measurement equals `blf.dimensions`; a recording failure injected into
+  every producer is an error per producer with **no host draw and no inline paint**; a
+  list after `flush` restates blend, line width, scissor and text clip; a runtime whose
+  painter or UI core cannot load is refused by name; native frame time with the print
+  dialog open.
 
-MEASURED (Linux candidate runtime, 2560x1470): 0 differing pixels for all ten
-component/theme pairs; frame time with the print dialog open host ~11.9 ms, native
-~11.2 ms (20 frames each, whole window).
+MEASURED (Linux candidate runtime, 2560x1470, ABI 2): 0 differing pixels for all ten
+component/theme pairs. MEASURED (ABI 3, 1920x1006 window, interface scale 0.95): 0
+differing pixels for all 22 component/theme pairs. MEASURED (ABI 4, 1600x1000, before
+the flip, host and native in one run): 0 differing pixels for all 24 component/theme
+pairs, including the point markers; these host captures are the 1600x1000 expected
+values.
 
 ## 7. What remains, and why
 
-Moved: sidebar tooltip, sidebar flyout, print dialog (window layers) and the command
-bar with its category row and the left dock band with its tool grid and Osnap panel
-(region layers). Every other site in section 1 keeps its Python painter:
+Moved: sidebar tooltip, sidebar flyout, print dialog (window layers); the command bar,
+the left dock band and the right dock band with every tab (region layers); the 3D
+viewport's labels, tab strip, completion list, snap marker and point markers (inline). Every other site
+in section 1 keeps its Python painter:
 
 | Remaining site | Blocker |
 |---|---|
-| right dock band (layers, properties, display, AI, bug-report panels; tab icons) | mechanical with ABI 2, but it is the largest painter (text fields, transcripts, panel scissors, glyphs); each panel's direct `gpu`/`blf` calls must be routed and its pixels qualified -- next region slot |
-| viewport label, tabs, completion overlay, snap and point markers (View3D POST_PIXEL) | region layers work for View3D regions too, but a region list paints after the region's blit, i.e. above everything the region drew. These five handlers interleave in one region (registration order decides which is on top), so they must move together, and the snap/point markers are TRIS in region space -- one region-layer step, after the right band |
+| extrusion guide inside `draw_point_markers` (Gumball extrude drag only) | its shader displaces anti-aliased lines along the extrusion axis on the GPU (`extrude_preview`); it is a scene overlay like the POST_VIEW passes, painted by the host in its exact place through `_paint_host_segment` |
+| library drag ghost (View3D POST_PIXEL while dragging an asset) | not moved; inline painting keeps the order, so nothing changes for it |
 | shell popups, AI settings, rebuild dialog | input-modal popups drawn through the window overlay with their own icons; need publication on every popup model change (B: their layout moves to `ui_core` first) |
 | POST_VIEW passes (grid, pictures, command preview, curves, ground shadow, gumball, picture ghost) | 3D geometry with view/projection matrices, depth testing, line width and textures: a separate scene-overlay service, not a 2D draw list |
 | overlapping regions (`region.overlap`) | region layers are painted only for non-overlapping regions; an overlapping region is blended later and would need its own hook |
@@ -204,21 +271,26 @@ bar with its category row and the left dock band with its tool grid and Osnap pa
 Windows and macOS runtimes are not built with this patch yet: the painter is qualified
 on the Linux runtime only.
 
-## 8. Making the native painter the default (prepared, NOT flipped)
+## 8. The default flip (Linux done; Windows and macOS not)
 
 What has to be true first:
 
 1. **Every shipped runtime carries the painter** (Linux candidate: done; Windows and
    macOS: not built). `verify_linux_release.py` already requires the
    `NARWHAL_NATIVE_PAINTER_V1` marker.
-2. **The full gate is green with `NARWHAL3D_NATIVE_PAINTER=1`** (`./run_tests.sh`,
+2. **The full gate is green with the native painter** (now the Linux default) (`./run_tests.sh`,
    `./uishot.sh`, the owned-GUI host suites), not only the suites in the receipt --
    in particular every GUI suite that reads band or chrome pixels.
-3. **An unavailable painter is refused once at startup by name** instead of the
-   per-process fallback message (`native_painter.enabled`), so a stale runtime cannot
-   run with half the chrome missing.
-4. **A failed region recording is an error**, not a frame painted by the host painter
-   (`_record_region` returns False today so the app keeps working while opt-in).
+3. Done (ABI 3): **an unavailable painter is refused once at startup by name**
+   (`native_painter.require`), so a stale runtime cannot run with half the chrome missing.
+4. Done (ABI 3): **a failed region recording is an error** (`_record_region_list`
+   raises, the list is cleared, nothing is painted), never a host-painted frame.
+
+Done (A4 painter-4, Linux): the opt-in flag (`FLAG`, `requested`, 90 bytes) is
+retired. The sites below stay because they are still reached: the host painter is the
+only painter on the Windows and macOS runtimes (the stock-runtime fallbacks, for a
+runtime without the window-overlay patch, are a separate decision). They are deleted
+once those runtimes carry the painter:
 
 What is then deleted (bytes of the current `ui.py`, MEASURED with `ast` source
 segments):
@@ -228,8 +300,8 @@ segments):
 | `_draw_window_chrome` (window overlay paints nothing natively) and its registration | 194 + 1 line |
 | stock-runtime tooltip/flyout region fallbacks (`_attach_view_labels`) | 734 |
 | `window_level` region-mode guards in the tooltip and flyout painters | 300 |
-| `native_painter.requested`/`enabled` opt-in fallback, `_record_region` host fallback | ~1,200 |
-| **At the flip** | **~2,430** |
+| `native_painter.requested`/`enabled`, `ui._native_chrome` and the `_native_region_target` mode test (`require` stays, unconditional) | 702 |
+| **At the flip** | **1,930** |
 
 What is deleted once the remaining sites (section 7) have moved, because only they
 still reach the host GPU branches:

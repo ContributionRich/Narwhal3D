@@ -280,7 +280,7 @@ uint32_t narwhal_ui_text_selection_rects(uint64_t handle,
     NarwhalTextSelectionRect *out_rects, size_t rect_capacity,
     size_t *out_count);
 
-/* Draw-list ABI 2 (#214): versioned native draw lists painted by the runtime's
+/* Draw-list ABI 3 (#214): versioned native draw lists painted by the runtime's
  * thin native painter without calling Python (docs/NATIVE_PAINTER.md). Rust encodes
  * and fully validates; any invalid call latches and finish then fails. finish with a
  * too-small or NULL buffer returns 5 with the needed length and keeps the builder.
@@ -305,6 +305,22 @@ uint32_t narwhal_ui_draw_list_image(uint64_t handle, double x0, double y0, doubl
                                     double u0, double v0, double u1, double v1,
                                     uint32_t image, uint32_t flags);
 uint32_t narwhal_ui_draw_list_blend(uint64_t handle, uint32_t mode);
+/* ABI 3: text at an unrounded baseline (a direct BLF pen position). */
+uint32_t narwhal_ui_draw_list_text_raw(uint64_t handle, double x, double y, double size,
+                                       uint32_t font, double r, double g, double b, double a,
+                                       const char *utf8, size_t len);
+/* ABI 3: enable (`enabled` 1, with rectangle xmin, ymin, xmax, ymax) or disable (0) BLF
+ * glyph clipping for `font` from here on; scene-linear images use IMAGE flag 8 alone. */
+uint32_t narwhal_ui_draw_list_text_clip(uint64_t handle, uint32_t font, uint32_t enabled,
+                                        double x0, double y0, double x1, double y1);
+/* ABI 4: world-space TRIS (lines 0) or LINES (1) projected like the application's
+ * control-point shader: `persmat` 16 floats column-major, `count` vertices of 6 floats
+ * (x, y, z, pixel offset x, y, dash phase); dash/gap 0 draws solid. */
+uint32_t narwhal_ui_draw_list_projected(uint64_t handle, uint32_t lines, const float *persmat,
+                                        const float *vertices, size_t count, double r,
+                                        double g, double b, double a, double dash, double gap);
+/* ABI 4: line width in pixels (0 < width <= 64) for the lines that follow. */
+uint32_t narwhal_ui_draw_list_line_width(uint64_t handle, double width);
 uint32_t narwhal_ui_draw_list_finish(uint64_t handle, uint8_t *out, size_t capacity,
     size_t *out_len);
 uint32_t narwhal_ui_draw_list_discard(uint64_t handle);

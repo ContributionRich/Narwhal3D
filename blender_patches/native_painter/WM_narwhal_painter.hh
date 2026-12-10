@@ -4,7 +4,7 @@
 #pragma once
 
 /* NARWHAL_NATIVE_PAINTER_V1: thin native painter for versioned draw lists
- * (Draw-list ABI 2, authored and validated by the Rust UI core) plus a BLF text
+ * (Draw-list ABI 4, authored and validated by the Rust UI core) plus a BLF text
  * measurement service. Painting never calls into Python. See
  * docs/NATIVE_PAINTER.md in the application repository. */
 
@@ -18,7 +18,7 @@ struct wmWindow;
 enum {
   WM_NARWHAL_PAINTER_LAYERS = 4,
   WM_NARWHAL_PAINTER_REGION_SLOTS = 8,
-  WM_NARWHAL_PAINTER_ABI = 2,
+  WM_NARWHAL_PAINTER_ABI = 4,
   /* Status codes, deliberately equal to the Rust draw-list error codes. */
   WM_NARWHAL_PAINTER_OK = 0,
   WM_NARWHAL_PAINTER_BAD_ARG = 1,
@@ -38,6 +38,7 @@ struct WMNarwhalPainterStats {
   uint64_t records;
   uint64_t missing_images;
   uint64_t region_painted;
+  uint64_t inline_painted;
   uint32_t last_status;
 };
 
@@ -66,6 +67,15 @@ void WM_narwhal_painter_draw(wmWindow *win, uint32_t stage);
  * composition blits that region (so later screen edges and overlays stay above it).
  * Only the window's own composition calls this, with a region it is drawing. */
 void WM_narwhal_painter_draw_region(wmWindow *win, const ARegion *region);
+/* ABI 3: validate and paint a region-local list NOW, inside the draw pass of `region`
+ * of `win` (both addresses, compared only), in the place of a host draw callback: the
+ * list's size must equal the region's and the bound viewport must be the region's own
+ * offscreen pass. Keeps the host's callback order, so a moved callback stays layered
+ * exactly where it was among callbacks that still paint through the host. */
+int WM_narwhal_painter_paint_inline(uintptr_t window_key,
+                                    uintptr_t region_key,
+                                    const uint8_t *bytes,
+                                    size_t len);
 /* Native pixel size of a live window, or false. Main thread only. */
 bool WM_narwhal_painter_window_size(uintptr_t window_key, int r_size[2]);
 void WM_narwhal_painter_stats(WMNarwhalPainterStats *r_stats);

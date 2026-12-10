@@ -1,0 +1,444 @@
+{
+ "crop": "sha256 of RGBA bytes inside box = [x0, y0, x1, y1] inclusive, rows from the bottom",
+ "recorded_from": "the retired host (Python) painter at 1595daee, with host and native captures pixel-identical in the same run",
+ "runtime": "Linux candidate runtime built with apply_native_painter.rs (Draw-list ABI 4)",
+ "schema": 2,
+ "windows": {
+  "1600x1000": {
+   "dark_command_bar": {
+    "box": [
+     1,
+     850,
+     1598,
+     977
+    ],
+    "sha256": "1ed8a63f83f597410151041a4314e4d5ef8e49946ba1117d89f5f3e25fbb2905"
+   },
+   "dark_flyout": {
+    "box": [
+     110,
+     716,
+     497,
+     819
+    ],
+    "sha256": "76b39a8af2542b798e2bcd7044e5d636999408793ed6acc9d8a17a2ce8107c13"
+   },
+   "dark_left_band": {
+    "box": [
+     1,
+     30,
+     106,
+     848
+    ],
+    "sha256": "229576648cd5cbb596111ca6477e40b9af1971c22202dd2bc7e7ecf4887c1a9b"
+   },
+   "dark_print_dialog": {
+    "box": [
+     108,
+     30,
+     1361,
+     848
+    ],
+    "sha256": "214a31e595b2b35887e98b0a6a1402fc3c06d35d8ce4013ee0e8f52b5fbafa0e"
+   },
+   "dark_right_band_ai_assistant": {
+    "box": [
+     1363,
+     30,
+     1598,
+     848
+    ],
+    "sha256": "89ad0d4324f6a00c5b8bf4493e22b2bfe61cfed5c367cebcbc82a5e2ce26e776"
+   },
+   "dark_right_band_bug_report": {
+    "box": [
+     1363,
+     30,
+     1598,
+     848
+    ],
+    "sha256": "3c61c45b14e14af3b63557f5638879d23979cd544a99f4ca1ffc71c5b8d1f118"
+   },
+   "dark_right_band_display": {
+    "box": [
+     1363,
+     30,
+     1598,
+     848
+    ],
+    "sha256": "2b10d8c4728bf2c5e80f94671e4a9870e6b003d403bb44bb50b356256be9af87"
+   },
+   "dark_right_band_layers": {
+    "box": [
+     1363,
+     30,
+     1598,
+     848
+    ],
+    "sha256": "51fd584f5d7363f027b2152c0b6da8d7d5a6b4ebd6e24e5b51616f7a637b3372"
+   },
+   "dark_right_band_library": {
+    "box": [
+     1363,
+     30,
+     1598,
+     848
+    ],
+    "sha256": "880a0a36747cc07302c13153afceb991b6f5ae4e09519331c684f17a4b7c98a8"
+   },
+   "dark_right_band_properties": {
+    "box": [
+     1363,
+     30,
+     1598,
+     848
+    ],
+    "sha256": "b37d901fa6c0f5365b6452cd9abb1d627418744104839e5fde3c569e4298579f"
+   },
+   "dark_tooltip": {
+    "box": [
+     4,
+     758,
+     178,
+     819
+    ],
+    "sha256": "b3599dff871147bb5d365bcb33714db8717a3bc49ff1c25b758e587f0d42891a"
+   },
+   "dark_view3d": {
+    "box": [
+     108,
+     30,
+     1361,
+     848
+    ],
+    "sha256": "586411f8c00ad35e9935e6f5df482dab3118939dd37e8104c6781c8d474444fe"
+   },
+   "light_command_bar": {
+    "box": [
+     1,
+     850,
+     1598,
+     977
+    ],
+    "sha256": "1fb72242268a3449ee495553d8eef0c5e22e5b94a61279d4399b2850e9c6fbf2"
+   },
+   "light_flyout": {
+    "box": [
+     110,
+     716,
+     497,
+     819
+    ],
+    "sha256": "3ec0b81a7c699522ee9bb788c0b1142ddae8ec78bd5b5435ea2a2791e0a1315b"
+   },
+   "light_left_band": {
+    "box": [
+     1,
+     30,
+     106,
+     848
+    ],
+    "sha256": "bf9abb03055318a599b2cfed592e4ad43499673009016820da114f67311e43be"
+   },
+   "light_print_dialog": {
+    "box": [
+     108,
+     30,
+     1361,
+     848
+    ],
+    "sha256": "ea2e0ca2b3c57102714ff819eb27498c73480e49c83a93ca7cc3c456709e1184"
+   },
+   "light_right_band_ai_assistant": {
+    "box": [
+     1363,
+     30,
+     1598,
+     848
+    ],
+    "sha256": "14b1cbfaddcfc236cd3b3fdf34ee58d76e71ead7dee805f8a7118d97f02ba48e"
+   },
+   "light_right_band_bug_report": {
+    "box": [
+     1363,
+     30,
+     1598,
+     848
+    ],
+    "sha256": "045324f99b66fca3327c139ce52b23746cec4d931c1e883501665313bbc97fb6"
+   },
+   "light_right_band_display": {
+    "box": [
+     1363,
+     30,
+     1598,
+     848
+    ],
+    "sha256": "699a581fef99f990cfbea49066b9e519e041d55c422f9acfca9afebed775b8ab"
+   },
+   "light_right_band_layers": {
+    "box": [
+     1363,
+     30,
+     1598,
+     848
+    ],
+    "sha256": "0103b18c064ef075390c11f410416de0a1208e147d7081149d7199827c5755f1"
+   },
+   "light_right_band_library": {
+    "box": [
+     1363,
+     30,
+     1598,
+     848
+    ],
+    "sha256": "67469d05ce31371cfa672d0ae1dcdfd5a2d9d1ec7797dc7a778adcd7075d5441"
+   },
+   "light_right_band_properties": {
+    "box": [
+     1363,
+     30,
+     1598,
+     848
+    ],
+    "sha256": "9b217e9e02fe1299fd44b1484c32793ce419f2304dff228cd10dfc7e9fb70ba7"
+   },
+   "light_tooltip": {
+    "box": [
+     4,
+     758,
+     178,
+     819
+    ],
+    "sha256": "ece708f5f520f46fd113035c464c49fade17814d5e5f91ef14be5aa3f4e6566e"
+   },
+   "light_view3d": {
+    "box": [
+     108,
+     30,
+     1361,
+     848
+    ],
+    "sha256": "0b4c0f3524fc7e37457f0e599658114fd22e7c0e50a028b6375a20acdb24ef4a"
+   }
+  },
+  "1600x999": {
+   "dark_command_bar": {
+    "box": [
+     1,
+     847,
+     1598,
+     974
+    ],
+    "sha256": "eb959ea90635d5198252906bf79e846ad6e963f6e3bc77931fea3813aa54f3b2"
+   },
+   "dark_flyout": {
+    "box": [
+     110,
+     713,
+     497,
+     816
+    ],
+    "sha256": "f6f0e8f1d467d8e6882d563df37e034f201157884b1d9aff581d35b3a8fb08d5"
+   },
+   "dark_left_band": {
+    "box": [
+     1,
+     31,
+     106,
+     845
+    ],
+    "sha256": "5de3ad08c59e914523a9d9f10cd7ab06e55372f8cb58ffbced6ecfffb1bd83d4"
+   },
+   "dark_print_dialog": {
+    "box": [
+     108,
+     31,
+     1361,
+     845
+    ],
+    "sha256": "cfbfd60bbc27f3e38c77a66c39514ca59a15670020edfe27b9223f1c46b32df3"
+   },
+   "dark_right_band_ai_assistant": {
+    "box": [
+     1363,
+     31,
+     1598,
+     845
+    ],
+    "sha256": "d982d30b95cfe7fb192194df34ed655aa3f0cccccc9f6beacc64d17cebc335fd"
+   },
+   "dark_right_band_bug_report": {
+    "box": [
+     1363,
+     31,
+     1598,
+     845
+    ],
+    "sha256": "e804fec4bff3ad26d1fc4b896eeab0e9a6d523efbaa4a1ad85e659bf272df3a2"
+   },
+   "dark_right_band_display": {
+    "box": [
+     1363,
+     31,
+     1598,
+     845
+    ],
+    "sha256": "742c4141caa7eadb032ae1f88e6ca1012fc8a0141751f444c2eeb1082ee64132"
+   },
+   "dark_right_band_layers": {
+    "box": [
+     1363,
+     31,
+     1598,
+     845
+    ],
+    "sha256": "3a6703bc0681c87c4c692f6d3653e6703578e44a318d217f64c86d820ffbfe9d"
+   },
+   "dark_right_band_library": {
+    "box": [
+     1363,
+     31,
+     1598,
+     845
+    ],
+    "sha256": "b74f3caa7b34f1325214599f5816dc690c6884575fa4ae5c1e33e5ea8994a700"
+   },
+   "dark_right_band_properties": {
+    "box": [
+     1363,
+     31,
+     1598,
+     845
+    ],
+    "sha256": "4c1b55e0fee902ba20467e0d8a6ed4d69c24190f0997e101518453f83f99afef"
+   },
+   "dark_tooltip": {
+    "box": [
+     4,
+     755,
+     178,
+     816
+    ],
+    "sha256": "9fcbaf71035fdb94770b7d3aee8d61d6dce9ec6055d8fc0abd8de85ac85c02e6"
+   },
+   "dark_view3d": {
+    "box": [
+     108,
+     31,
+     1361,
+     845
+    ],
+    "sha256": "097489f3dd38cf5bbe8e9fe15c8871ad8b1049551fb179d8d98a63cd69bd27e9"
+   },
+   "light_command_bar": {
+    "box": [
+     1,
+     847,
+     1598,
+     974
+    ],
+    "sha256": "ca72424daf66ad5e5acc62f0d64dcb29db1c74ca807cbbaacdae9e8140fa8f68"
+   },
+   "light_flyout": {
+    "box": [
+     110,
+     713,
+     497,
+     816
+    ],
+    "sha256": "d8442b359642df273ba806437ff0f5e6983775887ad87188c3b5fd748d17be07"
+   },
+   "light_left_band": {
+    "box": [
+     1,
+     31,
+     106,
+     845
+    ],
+    "sha256": "4c1e864ed05171ec20a94e805228bb6f7950eab854941801faf707acd6c37106"
+   },
+   "light_print_dialog": {
+    "box": [
+     108,
+     31,
+     1361,
+     845
+    ],
+    "sha256": "aeee42b9180d696f6042d6ce4f35dbc3ab79a40f6a5b727bdeeb2b653a0bf35f"
+   },
+   "light_right_band_ai_assistant": {
+    "box": [
+     1363,
+     31,
+     1598,
+     845
+    ],
+    "sha256": "3ada10ba8907bab39cdd3cca8b7e2089f1ba98d8455f0cbcdebe2c01c801e9ef"
+   },
+   "light_right_band_bug_report": {
+    "box": [
+     1363,
+     31,
+     1598,
+     845
+    ],
+    "sha256": "c2f26f2dbfdc6d1cbde3bf636a0b769965eb67e4eb48fa0a5bc6f22b136a64aa"
+   },
+   "light_right_band_display": {
+    "box": [
+     1363,
+     31,
+     1598,
+     845
+    ],
+    "sha256": "0a392b48e1301c5e6dd73926ac909c45bc91334ffa960f661bf114568984d7cc"
+   },
+   "light_right_band_layers": {
+    "box": [
+     1363,
+     31,
+     1598,
+     845
+    ],
+    "sha256": "527d726475cc7534738e7b8610a812209f0c66e377d0afcdcf51891eb005c90d"
+   },
+   "light_right_band_library": {
+    "box": [
+     1363,
+     31,
+     1598,
+     845
+    ],
+    "sha256": "adc8a60e4a27e83bee5da17b04b9261661ace56047b276edf40d43ee30cafdda"
+   },
+   "light_right_band_properties": {
+    "box": [
+     1363,
+     31,
+     1598,
+     845
+    ],
+    "sha256": "14f368da1b3f522f35bf72d3b325712783f77dc4944108fd8d94e1fe98aa9288"
+   },
+   "light_tooltip": {
+    "box": [
+     4,
+     755,
+     178,
+     816
+    ],
+    "sha256": "133a88de373f75f50cfb149395e3cd8640638f15c483110e4b05db99aa197542"
+   },
+   "light_view3d": {
+    "box": [
+     108,
+     31,
+     1361,
+     845
+    ],
+    "sha256": "dc1b4a6bd3a26439b73fd02952f8627dabc0d43902c7964a43e19fd73b05df23"
+   }
+  }
+ }
+}

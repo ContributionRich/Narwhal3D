@@ -252,6 +252,9 @@ def main():
         bpy.app.timers.register(_welcome_request, first_interval=0.1)
         bpy.app.timers.register(_update_exit_request, first_interval=0.2)
     _require_native_startup()
+    from narwhal3d import native_painter
+
+    native_painter.require()
 
     import narwhal3d
 

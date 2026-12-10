@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <vector>
 
@@ -25,6 +26,7 @@
 #include "DNA_screen_types.h"
 #include "DNA_windowmanager_types.h"
 #include "GPU_batch.hh"
+#include "GPU_context.hh"
 #include "GPU_matrix.hh"
 #include "GPU_shader.hh"
 #include "GPU_shader_builtin.hh"
@@ -39,7 +41,7 @@
 namespace blender {
 namespace {
 
-constexpr uint32_t VERSION = 2;
+constexpr uint32_t VERSION = 4;
 constexpr size_t HEADER_BYTES = 32;
 constexpr size_t RECORD_BYTES = 48;
 constexpr size_t MAX_RECORDS = 65536;
@@ -47,6 +49,8 @@ constexpr size_t MAX_ARENA_BYTES = 8 * 1024 * 1024;
 constexpr size_t MAX_TEXT_BYTES = 4096;
 constexpr int MAX_CLIP_DEPTH = 16;
 constexpr uint32_t MAX_FONT_ID = 63;
+constexpr size_t PROJECTED_STRIDE = 6;
+constexpr float MAX_LINE_WIDTH = 64.0f;
 constexpr uint32_t MAX_IMAGE_ID = 65535;
 constexpr size_t MAX_REGION_LAYERS = 64;
 enum : uint32_t {
@@ -57,9 +61,13 @@ enum : uint32_t {
   OP_LINES,
   OP_TEXT,
   OP_IMAGE,
-  OP_BLEND
+  OP_BLEND,
+  OP_TEXT_RAW,
+  OP_TEXT_CLIP,
+  OP_PROJECTED,
+  OP_LINE_WIDTH
 };
-enum : uint32_t { IMAGE_TONE = 1, IMAGE_DARK = 2, IMAGE_UNAVAILABLE = 4 };
+enum : uint32_t { IMAGE_TONE = 1, IMAGE_DARK = 2, IMAGE_UNAVAILABLE = 4, IMAGE_SCENE_LINEAR = 8 };
 
 struct Record {
   uint32_t op, font, offset, count;
@@ -141,14 +149,39 @@ int check_list(const uint8_t *bytes, size_t len)
         break;
       case OP_IMAGE:
         if (r.count == 0 || r.count > MAX_IMAGE_ID ||
-            (r.font & ~uint32_t(IMAGE_TONE | IMAGE_DARK | IMAGE_UNAVAILABLE)) != 0 ||
-            (r.font != 0 && (r.font & IMAGE_TONE) == 0))
+            (r.font != IMAGE_SCENE_LINEAR &&
+             ((r.font & ~uint32_t(IMAGE_TONE | IMAGE_DARK | IMAGE_UNAVAILABLE)) != 0 ||
+              (r.font != 0 && (r.font & IMAGE_TONE) == 0))))
         {
           return WM_NARWHAL_PAINTER_MALFORMED;
         }
         break;
       case OP_BLEND:
         if (r.font > 1) {
+          return WM_NARWHAL_PAINTER_MALFORMED;
+        }
+        break;
+      case OP_PROJECTED:
+        if (r.font > 1 || r.count == 0 || r.count % (r.font ? 2 : 3) != 0 ||
+            r.count > arena / (PROJECTED_STRIDE * 4))
+        {
+          return WM_NARWHAL_PAINTER_MALFORMED;
+        }
+        need = (16 + size_t(r.count) * PROJECTED_STRIDE) * 4;
+        break;
+      case OP_LINE_WIDTH:
+        if (r.offset != 0 || r.count != 0 || r.font != 0 ||
+            !(r.f[0] > 0.0f && r.f[0] <= MAX_LINE_WIDTH))
+        {
+          return WM_NARWHAL_PAINTER_MALFORMED;
+        }
+        break;
+      case OP_TEXT_CLIP:
+        if (r.offset != 0 || r.count > 1 || r.font > MAX_FONT_ID ||
+            !(std::isfinite(r.f[0]) && std::isfinite(r.f[1]) && std::isfinite(r.f[2]) &&
+              std::isfinite(r.f[3])) ||
+            r.f[4] != 0.0f || r.f[5] != 0.0f || r.f[6] != 0.0f || r.f[7] != 0.0f)
+        {
           return WM_NARWHAL_PAINTER_MALFORMED;
         }
         break;
@@ -160,6 +193,7 @@ int check_list(const uint8_t *bytes, size_t len)
         need = size_t(r.count) * 8;
         break;
       case OP_TEXT:
+      case OP_TEXT_RAW:
         if (r.count == 0 || r.count > MAX_TEXT_BYTES || r.font > MAX_FONT_ID || !(r.f[2] > 0.0f)) {
           return WM_NARWHAL_PAINTER_MALFORMED;
         }
@@ -193,6 +227,9 @@ wmWindow *live_window(uintptr_t key)
 struct Target {
   int x = 0, y = 0, w = 0, h = 0;
   const ARegion *region = nullptr;
+  /* Painting inside the region's own draw pass, into its offscreen buffer (x = y = 0):
+   * the window viewport is not touched. */
+  bool inline_pass = false;
 };
 
 /* Same state contract as the window overlay pass: pixel-space ortho, no scissor,
@@ -202,6 +239,7 @@ struct Target {
  * scissor to its rectangle: what the region's offscreen buffer bounded before. */
 class PainterGPUState {
   GPUBlend blend_ = GPU_blend_get();
+  float line_width_ = GPU_line_width_get();
   GPUDepthTest depth_ = GPU_depth_test_get();
   GPUWriteMask mask_ = GPU_write_mask_get();
   GPUFaceCullTest cull_ = GPU_face_culling_get();
@@ -216,7 +254,9 @@ class PainterGPUState {
     GPU_scissor_get(scissor_);
     GPU_matrix_push();
     GPU_matrix_push_projection();
-    wmWindowViewport_ex(win, 0.0f);
+    if (!target.inline_pass) {
+      wmWindowViewport_ex(win, 0.0f);
+    }
     GPU_scissor_test(false);
     if (target.region != nullptr) {
       GPU_viewport(target.x, target.y, target.w, target.h);
@@ -241,6 +281,7 @@ class PainterGPUState {
     GPU_scissor(scissor_[0], scissor_[1], scissor_[2], scissor_[3]);
     GPU_scissor_test(false);
     GPU_blend(blend_);
+    GPU_line_width(line_width_);
     GPU_depth_test(depth_);
     GPU_write_mask(mask_);
     GPU_face_culling(cull_);
@@ -312,6 +353,123 @@ gpu::Shader *tone_shader()
   return shader;
 }
 
+/* The application's control-point / control-polygon shader, byte for byte the GLSL and
+ * create info the host language builds (`ui._cp_gpu_shader`), through the same entry
+ * point, so it is the same program. */
+const char *PROJECTED_VERTEX = R"GLSL(
+void main()
+{
+  vec4 p = persmat * vec4(pos, 1.0);
+  v_arc = arc;
+  if (p.w <= 0.0) {
+    /* behind the eye: `location_3d_to_region_2d` gives None, so draw nothing */
+    gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+  }
+  else {
+    /* + 0.01 px: the POST_PIXEL ortho the per-point path draws in, exactly --
+     * `ED_region_pixelspace` -> `wmOrtho2_region_pixelspace` -> offset -0.01
+     * (wm_subwindow.cc). Without any offset, outlines on whole pixels fell on pixel
+     * edges and came out broken. It was + 0.375 (GLA_PIXEL_OFS, the WINDOW ortho's):
+     * 0.365 px off, so any marker or dash edge mid-pixel landed a pixel away from the
+     * per-point drawing -- MEASURED by uishot's A/B at interface scale 0.95. */
+    gl_Position = vec4(p.xy / p.w + (ofs + 0.01) * 2.0 / viewport, 0.0, 1.0);
+  }
+}
+)GLSL";
+const char *PROJECTED_FRAGMENT = R"GLSL(
+void main()
+{
+  if (dash > 0.0 && mod(v_arc, dash + gap) >= dash) {
+    discard;
+  }
+  /* Blender's `blender_srgb_to_framebuffer_space`, which the builtin UNIFORM_COLOR
+   * shader applies and a Python shader cannot include: our colours are sRGB, and the
+   * viewport's overlay target is an sRGB buffer that expects LINEAR writes. Blender
+   * sets the builtin `srgbTarget` uniform on bind. MEASURED without it: the navy
+   * control-point outline came out visibly lighter than the per-point drawing. */
+  vec4 c = color;
+  if (srgbTarget) {
+    vec3 s = max(c.rgb, vec3(0.0));
+    c.rgb = mix(s * (1.0 / 12.92), pow((s + 0.055) * (1.0 / 1.055), vec3(2.4)),
+                step(vec3(0.04045), s));
+  }
+  fragColor = c;
+}
+)GLSL";
+
+gpu::Shader *projected_shader()
+{
+  using namespace gpu::shader;
+  static gpu::Shader *shader = nullptr;
+  if (shader == nullptr) {
+    static StageInterfaceInfo iface("narwhal_cp_iface", "");
+    iface.no_perspective(Type::float_t, "v_arc");
+    static ShaderCreateInfo info("pyGPU_Shader");
+    info.push_constant(Type::float4x4_t, "persmat");
+    info.push_constant(Type::float4_t, "color");
+    info.push_constant(Type::float2_t, "viewport");
+    info.push_constant(Type::float_t, "dash");
+    info.push_constant(Type::float_t, "gap");
+    info.push_constant(Type::bool_t, "srgbTarget");
+    info.vertex_in(0, Type::float3_t, "pos");
+    info.vertex_in(1, Type::float2_t, "ofs");
+    info.vertex_in(2, Type::float_t, "arc");
+    info.vertex_out(iface);
+    info.fragment_out(0, Type::float4_t, "fragColor");
+    info.vertex_source("draw_colormanagement_lib.glsl");
+    info.vertex_source_generated = PROJECTED_VERTEX;
+    info.fragment_source("draw_colormanagement_lib.glsl");
+    info.fragment_source_generated = PROJECTED_FRAGMENT;
+    shader = GPU_shader_create_from_info_python(reinterpret_cast<const GPUShaderCreateInfo *>(&info));
+  }
+  return shader;
+}
+
+/* Mirrors `_draw_point_batches`: shader.bind(); persmat, viewport, dash, gap, color
+ * uniforms; one TRIS or LINES batch of (pos, ofs, arc) vertices. */
+void draw_projected(const Record &r, const uint8_t *arena, const Target &target)
+{
+  gpu::Shader *shader = projected_shader();
+  if (shader == nullptr) {
+    return;
+  }
+  static GPUVertFormat format = {0};
+  static uint pos = 0, ofs = 0, arc = 0;
+  if (format.attr_len == 0) {
+    pos = GPU_vertformat_attr_add_legacy(&format, "pos", GPU_COMP_F32, 3, GPU_FETCH_FLOAT);
+    ofs = GPU_vertformat_attr_add_legacy(&format, "ofs", GPU_COMP_F32, 2, GPU_FETCH_FLOAT);
+    arc = GPU_vertformat_attr_add_legacy(&format, "arc", GPU_COMP_F32, 1, GPU_FETCH_FLOAT);
+  }
+  float persmat[16];
+  memcpy(persmat, arena + r.offset, sizeof(persmat));
+  const uint8_t *data = arena + r.offset + sizeof(persmat);
+  std::vector<float> p(size_t(r.count) * 3), o(size_t(r.count) * 2), a(r.count);
+  for (uint32_t v = 0; v < r.count; v++) {
+    float vertex[PROJECTED_STRIDE];
+    memcpy(vertex, data + size_t(v) * sizeof(vertex), sizeof(vertex));
+    p[v * 3] = vertex[0], p[v * 3 + 1] = vertex[1], p[v * 3 + 2] = vertex[2];
+    o[v * 2] = vertex[3], o[v * 2 + 1] = vertex[4];
+    a[v] = vertex[5];
+  }
+  gpu::VertBuf *vbo = GPU_vertbuf_create_with_format(format);
+  GPU_vertbuf_data_alloc(*vbo, r.count);
+  GPU_vertbuf_attr_fill(vbo, pos, p.data());
+  GPU_vertbuf_attr_fill(vbo, ofs, o.data());
+  GPU_vertbuf_attr_fill(vbo, arc, a.data());
+  gpu::Batch *batch = GPU_batch_create_ex(
+      r.font ? GPU_PRIM_LINES : GPU_PRIM_TRIS, vbo, nullptr, GPU_BATCH_OWNS_VBO);
+  GPU_shader_bind(shader);
+  const float viewport[2] = {float(target.w), float(target.h)};
+  GPU_shader_uniform_float_ex(shader, GPU_shader_get_uniform(shader, "persmat"), 16, 1, persmat);
+  GPU_shader_uniform_float_ex(shader, GPU_shader_get_uniform(shader, "viewport"), 2, 1, viewport);
+  GPU_shader_uniform_float_ex(shader, GPU_shader_get_uniform(shader, "dash"), 1, 1, &r.f[4]);
+  GPU_shader_uniform_float_ex(shader, GPU_shader_get_uniform(shader, "gap"), 1, 1, &r.f[5]);
+  GPU_shader_uniform_float_ex(shader, GPU_shader_get_uniform(shader, "color"), 4, 1, r.f);
+  GPU_batch_set_shader(batch, shader);
+  GPU_batch_draw(batch);
+  GPU_batch_discard(batch);
+}
+
 void uniform_bool(gpu::Shader *shader, const char *name, bool value)
 {
   const int location = GPU_shader_get_uniform(shader, name);
@@ -334,8 +492,12 @@ Image *live_image(uint32_t id)
 void draw_image(const Record &r)
 {
   Image *image = live_image(r.count);
-  gpu::Shader *shader = (r.font & IMAGE_TONE) ? tone_shader() :
-                                                GPU_shader_get_builtin_shader(GPU_SHADER_3D_IMAGE);
+  gpu::Shader *shader = (r.font & IMAGE_TONE) ?
+                            tone_shader() :
+                            GPU_shader_get_builtin_shader(
+                                r.font == IMAGE_SCENE_LINEAR ?
+                                    GPU_SHADER_3D_IMAGE_SCENE_LINEAR_TO_REC709_SRGB :
+                                    GPU_SHADER_3D_IMAGE);
   if (image == nullptr || shader == nullptr) {
     stats.missing_images++;
     return;
@@ -392,6 +554,7 @@ void paint(wmWindow *win, const std::vector<uint8_t> &list, const Target &target
   }
   const int root = top;
   std::vector<float> xy;
+  uint64_t clipped_fonts = 0; /* BLF clipping this list enabled; disabled again below. */
   for (size_t i = 0; i < count; i++) {
     const Record r = record(bytes, i);
     const float *color = r.f + 4;
@@ -433,7 +596,8 @@ void paint(wmWindow *win, const std::vector<uint8_t> &list, const Target &target
         memcpy(xy.data(), arena + r.offset, xy.size() * sizeof(float));
         draw_flat(shader, r.op == OP_TRIS ? GPU_PRIM_TRIS : GPU_PRIM_LINES, xy.data(), r.count, color);
         break;
-      case OP_TEXT: {
+      case OP_TEXT:
+      case OP_TEXT_RAW: {
         const int font = int(r.font);
         BLF_size(font, r.f[2]);
         BLF_color4fv(font, color);
@@ -447,6 +611,31 @@ void paint(wmWindow *win, const std::vector<uint8_t> &list, const Target &target
       case OP_BLEND:
         GPU_blend(r.font ? GPU_BLEND_ALPHA : GPU_BLEND_NONE);
         break;
+      case OP_PROJECTED:
+        draw_projected(r, arena, target);
+        break;
+      case OP_LINE_WIDTH:
+        GPU_line_width(r.f[0]); /* gpu.state.line_width_set; restored on exit. */
+        break;
+      case OP_TEXT_CLIP: {
+        /* Mirrors blf.clipping(font, *rect) (float args truncated to int) and
+         * blf.enable/disable(font, CLIPPING). */
+        const int font = int(r.font);
+        BLF_clipping(font, int(r.f[0]), int(r.f[1]), int(r.f[2]), int(r.f[3]));
+        if (r.count) {
+          BLF_enable(font, BLF_CLIPPING);
+          clipped_fonts |= uint64_t(1) << r.font;
+        }
+        else {
+          BLF_disable(font, BLF_CLIPPING);
+        }
+        break;
+      }
+    }
+  }
+  for (uint32_t font = 0; font <= MAX_FONT_ID; font++) {
+    if (clipped_fonts & (uint64_t(1) << font)) {
+      BLF_disable(int(font), BLF_CLIPPING);
     }
   }
   if (top != root) {
@@ -654,6 +843,49 @@ void WM_narwhal_painter_draw_region(wmWindow *win, const ARegion *region)
     stats.region_painted++;
   }
   painting = false;
+}
+
+int WM_narwhal_painter_paint_inline(uintptr_t window_key,
+                                    uintptr_t region_key,
+                                    const uint8_t *bytes,
+                                    size_t len)
+{
+  if (!BLI_thread_is_main() || painting || GPU_context_active_get() == nullptr) {
+    return WM_NARWHAL_PAINTER_THREAD;
+  }
+  wmWindow *win = live_window(window_key);
+  ARegion *region = win ? live_region(win, region_key) : nullptr;
+  int status = win == nullptr ? WM_NARWHAL_PAINTER_NO_WINDOW :
+               region == nullptr || bytes == nullptr ? WM_NARWHAL_PAINTER_BAD_ARG :
+                                                       check_list(bytes, len);
+  if (status == WM_NARWHAL_PAINTER_OK) {
+    /* Authored for this region, and called while its own pass is bound: the viewport
+     * of a region's offscreen pass is exactly (0, 0, winx, winy). */
+    int viewport[4];
+    GPU_viewport_size_get_i(viewport);
+    if (int(word(bytes, 16)) != region->winx || int(word(bytes, 20)) != region->winy ||
+        viewport[0] != 0 || viewport[1] != 0 || viewport[2] != region->winx ||
+        viewport[3] != region->winy)
+    {
+      status = WM_NARWHAL_PAINTER_BAD_ARG;
+    }
+  }
+  stats.last_status = uint32_t(status);
+  if (status != WM_NARWHAL_PAINTER_OK) {
+    stats.rejected++;
+    return status;
+  }
+  Target target;
+  target.w = region->winx;
+  target.h = region->winy;
+  target.region = region;
+  target.inline_pass = true;
+  painting = true;
+  const std::vector<uint8_t> list(bytes, bytes + len);
+  paint(win, list, target);
+  painting = false;
+  stats.inline_painted++;
+  return WM_NARWHAL_PAINTER_OK;
 }
 
 bool WM_narwhal_painter_window_size(uintptr_t window_key, int r_size[2])

@@ -1676,6 +1676,33 @@
       },
       "issue": null,
       "note": "Parity measured before the switch against the retired Python BRepFilletAPI path: box fillet-all r0.5 {PLANE:6,CYLINDER:12,SPHERE:8} vol 61.592182246; chamfer-all {PLANE:26} 58.666666667; two edges {PLANE:6,CYLINDER:2} 63.570796327; cylinder rim {CYLINDER:1,TORUS:1,PLANE:2} 62.195309713; box-minus-cylinder fillet-all r0.3 {PLANE:6,CYLINDER:14,SPHERE:10,TORUS:2} 966.219592717; all airtight, identical to 1e-9."
+    },
+    {
+      "id": "native-painter-flag",
+      "python_file": "narwhal3d/native_painter.py",
+      "symbols": [
+        "FLAG",
+        "requested"
+      ],
+      "bytes": 90,
+      "native_adapter": null,
+      "native_replacement": "blender_patches/native_painter/wm_narwhal_painter.cc paints every Draw-list ABI 4 list recorded through native/ui_core/src/draw_list.rs (narwhal_ui_draw_list_*); the runtime module is blender_patches/native_painter/bpy_narwhal_painter.cc",
+      "status": "retired",
+      "reachable": "none: on Linux the native painter is the only painter (native_painter.NATIVE); bootstrap's require() refuses a runtime without the painter or a UI core without Draw-list ABI 4 by name. Windows and macOS runtimes are not built with the painter yet, so their host painter is still live and was not retired",
+      "evidence": {
+        "tests": [
+          "spike/test_native_painter_gui.py",
+          "native/ui_core/src/draw_list.rs"
+        ],
+        "mutants": [
+          "narwhal3d/native_painter.py projected dash/gap dropped: fixture pixels RED",
+          "narwhal3d/native_painter.py persmat row-major: fixture pixels RED",
+          "narwhal3d/native_painter.py batch colour ignored: fixture pixels RED",
+          "narwhal3d/native_painter.py line width never recorded: fixture pixels and flush replay RED"
+        ]
+      },
+      "issue": null,
+      "note": "The NARWHAL3D_NATIVE_PAINTER opt-in flag: the native painter is the default and only painter on Linux (A4 flip). Revert = git revert of the flip commit."
     }
   ]
 }

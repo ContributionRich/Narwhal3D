@@ -315,8 +315,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
 // and PR #298 (ExtrudeCrv / ExtrudeSrf options).
 const REVIEWED_DISPATCH_SHA: &str =
-    "5d0769c12f383aaa8e9ef12297d7c8f162c4aec76e2446f3dab701d65aa7a110";
-const REVIEWED_ADDITIONS: [&str; 66] = [
+    "ce4e700b8afc90feff6c431f3782a369e00e9fce0e50c1ca670db8bc40e50b47";
+const REVIEWED_ADDITIONS: [&str; 67] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -509,6 +509,9 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_cut_policy.py
 "#,
     r#"    spike/test_native_fillet.py
+"#,
+    // A4 painter-4: the live native-painter pixel suite (behind the GUI lock).
+    r#"    run "Native painter exact pixels live (Draw-list ABI 4)" "$PYTHON" spike/test_native_painter_gui.py --launch
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
