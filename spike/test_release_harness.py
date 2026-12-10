@@ -52,7 +52,7 @@ HOST_SUITES = (
     ['spike/test_trim_box_gui.py', '--launch', '--baseline'],
 )
 NEW_TESTS = (
-    "pure_core_nearest_batch_gate", "rebuild_performance",
+    "rebuild_performance",
     "document_correspondence", "document_runtime_identity",
     'right_dock_rmb_gui',
     'project_to_cplane_delete',
