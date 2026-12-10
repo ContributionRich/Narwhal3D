@@ -89,6 +89,7 @@ pub const PURE_EXPORTS: &[&str] = &[
     "narwhal_pure_core_angle_between_v1",
     "narwhal_pure_core_surface_grid",
     "narwhal_pure_core_surface_display_params",
+    "narwhal_pure_core_conic_net_v1",
 ];
 
 /// `narwhal3d/native_selection.py` `_REQUIRED_EXPORTS`, in the same order.

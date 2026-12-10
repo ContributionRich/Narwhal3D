@@ -480,6 +480,7 @@
       "native/pure_core/src/transform_normal.rs",
       "native/pure_core/src/tween.rs",
       "native/pure_core/src/vector_export.rs",
+      "native/pure_core/tests/conics_net.rs",
       "native/pure_core/tests/interpolate32_properties.rs",
       "native/pure_core/tests/curve_construction_host_cases.rs",
       "native/pure_core/tests/curvex_host_cases.rs",

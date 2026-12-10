@@ -19,7 +19,8 @@ def check_pure_consumers():
     """
     from narwhal3d import (native_interpolate, native_coil, native_stl, native_obj,
                           native_vector_export, native_dxf, native_tween, native_tessellate,
-                          native_bspline, native_preview, native_dxf_reader, native_nearest, options)
+                          native_bspline, native_preview, native_dxf_reader, native_nearest,
+                          native_conic_modes, options)
 
     def interpolation():
         points = [(0., 0., 0.), (1., 0., 0.)]
@@ -196,12 +197,21 @@ def check_pure_consumers():
                 ('3Point', '3Point'), (' ):', None)]:
             raise RuntimeError('option prompt lost native text or clickable labels')
 
+    def conics():
+        # Exercise the required conic control-net export (narwhal_pure_core_conic_net_v1).
+        homog, knots, is_rat, _v, _f, rho, _a, _b = native_conic_modes.conic_net(
+            native_conic_modes.CONIC_KIND_CONIC,
+            (-1.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), scalar=0.5)
+        if not is_rat or knots != (0.0, 0.0, 1.0, 1.0) or homog[7] != 1.0 or rho != 0.5:
+            raise RuntimeError('required conic control-net native support returned invalid startup data')
+
     for owner, probe in (('interpolation', interpolation), ('coil', coil),
                          ('catenary', catenary), ('STL', stl), ('OBJ', obj),
                          ('vector', vector), ('DXF', dxf), ('Tween', tween),
                          ('earclip', earclip), ('control preview', control_preview),
                          ('preview', preview), ('DXF reader', dxf_reader),
-                         ('joint', joint), ('nearest', nearest), ('options', option_framework)):
+                         ('joint', joint), ('nearest', nearest), ('options', option_framework),
+                         ('conics', conics)):
         try:
             probe()
         except Exception as error:
