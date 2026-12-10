@@ -1791,6 +1791,30 @@
       "symbols": [
         "make_polyhedron"
       ]
+    },
+    {
+      "bytes": 347,
+      "evidence": {
+        "mutants": [
+          "exact_conversion.inc diff_empty: nonempty compound called empty -> Rust exact_conversion + test_invalid_native_difference_is_not_a_proof RED",
+          "exact_conversion.inc diff_empty: never exempt -> Rust exact_conversion + test_empty_results_are_not_invalid_nonempty_geometry RED"
+        ],
+        "tests": [
+          "spike/test_document_correspondence.py",
+          "native/geometry_core/src/exact_conversion.rs"
+        ]
+      },
+      "id": "occt-backend-document-empty-result",
+      "issue": null,
+      "native_adapter": "narwhal_geometry_core_document_differences_v1",
+      "native_replacement": "native/geometry_core/cpp/exact_conversion.inc diff_empty via narwhal_geometry_core_document_differences_v1",
+      "note": "Parity: null and empty compound are empty; a compound holding a vertex and a solid are not. Old Python and native agree. Only test callers remained.",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "reachable": "native document differences",
+      "status": "retired",
+      "symbols": [
+        "_document_empty_result"
+      ]
     }
   ]
 }

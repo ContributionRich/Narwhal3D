@@ -2347,14 +2347,6 @@ class _DocumentBooleanInvalidResult(KernelError):
     """A completed native cut returned nonempty invalid geometry, not a proof."""
 
 
-def _document_empty_result(shape):
-    """Only null or an actually empty compound is unconditionally an empty result."""
-    from OCP.TopAbs import TopAbs_COMPOUND
-    from OCP.TopoDS import TopoDS_Iterator
-    return (shape.IsNull() or (shape.ShapeType() == TopAbs_COMPOUND
-                              and not TopoDS_Iterator(shape).More()))
-
-
 _NATIVE_POLICY_REFUSED = -7
 
 #: Refusal details reported by `narwhal_geometry_core_document_differences_v1`.

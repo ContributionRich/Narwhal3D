@@ -285,17 +285,8 @@ class CorrespondenceTests(unittest.TestCase):
             ob._document_differences(ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4}), ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 5}), 0, flags=2)
 
     def test_empty_results_are_not_invalid_nonempty_geometry(self):
-        from OCP.BRep import BRep_Builder
-        from OCP.TopoDS import TopoDS_Compound
-        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
-        from OCP.gp import gp_Pnt
-        empty = TopoDS_Compound()
-        builder = BRep_Builder()
-        builder.MakeCompound(empty)
-        self.assertTrue(ob._document_empty_result(empty))
-        vertex = BRepBuilderAPI_MakeVertex(gp_Pnt(0, 0, 0)).Vertex()
-        builder.Add(empty, vertex)
-        self.assertFalse(ob._document_empty_result(empty))
+        # The empty-result exemption is native (diff_empty, cpp/exact_conversion.inc);
+        # test_invalid_native_difference_is_not_a_proof holds its nonempty side.
         a = ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4})
         b = ob.shape_from_bytes(bytes(ob.shape_to_bytes(a, triangles=False)))
         # A runtime/checker rejecting an empty compound cannot turn no material
@@ -546,17 +537,8 @@ def mutations():
         worker._corresponds = original_proof
     # The invalid-result, one-sided-support and retry mutants now live in native code
     # (narwhal_occt_adapter_document_differences, cpp/exact_conversion.inc); they are
-    # run by rebuilding geometry-core and are recorded in the Python retirement ledger.
-    original = ob._document_empty_result
-    source = inspect.getsource(original)
-    old = 'and not TopoDS_Iterator(shape).More()'
-    assert old in source
-    exec(compile(source.replace(old, ''), '<empty-mutant>', 'exec'), ob.__dict__)
-    try:
-        assert not run_tests(['test_empty_results_are_not_invalid_nonempty_geometry']).wasSuccessful()
-        print('MUTATION RED: nonempty compound called empty', flush=True)
-    finally:
-        ob._document_empty_result = original
+    # run by rebuilding geometry-core and are recorded in the Python retirement ledger,
+    # as is the empty-result exemption (diff_empty).
     assert run_tests().wasSuccessful()
     print('RESTORED GREEN', flush=True)
 
