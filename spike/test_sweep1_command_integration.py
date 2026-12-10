@@ -325,17 +325,15 @@ class CommandIntegrationTests(unittest.TestCase):
         history = (list(self.ctx.undo._undo), list(self.ctx.undo._redo))
         self.enter_sources()
         registry = kernel.master_registry_snapshot()
-        real = bridge.geometry_to_bmesh
+        # Display meshes are recorded and published by the native runtime (blocker A5):
+        # fail after the runtime allocated the mesh and object, before the command returns.
+        real = bridge.publish_display_spec
         allocated = []
-        class FailingBMesh:
-            def __init__(self, bm): self.bm = bm
-            @property
-            def faces(self): return self.bm.faces
-            def free(self): self.bm.free()
-            def to_mesh(self, mesh):
-                allocated.append(mesh.name)
-                raise RuntimeError('mesh conversion failed after allocation, before object')
-        with patch.object(bridge, 'geometry_to_bmesh', lambda *a, **kw: FailingBMesh(real(*a, **kw))):
+        def publish_then_fail(name, spec, *, allocations=None, **kw):
+            ob = real(name, spec, allocations=allocations, **kw)
+            allocated.append(ob.data.name)
+            raise RuntimeError('display failed after mesh allocation, before return')
+        with patch.object(bridge, 'publish_display_spec', publish_then_fail):
             self.assertIn('failed', self.finish())
         self.assertEqual(allocated, ['Sweep1.001'])
         self.assertEqual(bpy.data.meshes.get('Sweep1').as_pointer(), original_pointer)
