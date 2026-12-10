@@ -532,6 +532,7 @@ pub fn tables_json() -> &'static str {
             "ctrl_wheel_zoom_keys": wheel,
             "suppress_target_keymaps": SUPPRESS_TARGET_KEYMAPS,
             "registrations": registrations_json(),
+            "draw_handlers": crate::draw_handlers::draw_handlers_json(),
         })
         .to_string()
     })

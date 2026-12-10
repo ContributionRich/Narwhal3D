@@ -14,6 +14,7 @@ mod curve_pass;
 mod curve_pass_ffi;
 #[cfg(test)]
 mod curve_pass_tests;
+pub mod draw_handlers;
 mod draw_list;
 mod editor;
 mod glyphs;

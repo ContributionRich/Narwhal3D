@@ -6,7 +6,6 @@ RNA, but replaces only the final GPU allocation with a counter.
 Run: tools/blender-patched/blender -b --factory-startup --python \
          spike/test_picture_display.py
 """
-import inspect
 import os
 import sys
 
@@ -155,12 +154,12 @@ def picture_object(name, image, x):
 
 
 print("\n-- Pictures use cached unlit overlay batches --")
-order_src = inspect.getsource(ui._attach_preview_handler)
-check("draw_rendered_pictures" in order_src
-      and order_src.index("draw_rendered_pictures") < order_src.index("draw_command_preview")
-      < order_src.index("draw_curves"),
+order = [row[2] for row in ui.DRAW_HANDLERS]
+check("draw_rendered_pictures" in order
+      and order.index("draw_rendered_pictures") < order.index("draw_command_preview")
+      < order.index("draw_curves"),
       "the Picture image pass is behind both live previews and completed tracing curves")
-check("draw_rendered_pictures" not in inspect.getsource(ui._attach_point_handler),
+check(order.count("draw_rendered_pictures") == 1,
       "Picture is not registered a second time after curves by the point-marker pass")
 image = bpy.data.images.new("bug70_source", width=2, height=2)
 one = picture_object("Bug70PictureA", image, 0)

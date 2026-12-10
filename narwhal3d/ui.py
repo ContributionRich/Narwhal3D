@@ -14348,41 +14348,27 @@ def _unregister_keymaps():
 _cmdbar_handlers = []  # (space type, handler_id) pairs registered here
 
 
-def _attach_cmdbar_handler():
-    """Register the command-bar draw handler on the INFO **space type**.
+DRAW_HANDLERS = _keymap_policy.tables()["draw_handlers"]
 
-    ``Space.draw_handler_add`` is a CLASSMETHOD: registering through any
-    instance already applies to every space of that type. The old code looked
-    up the INFO *area* first and bailed when it did not exist yet -- which is
-    exactly what happened after the command bar moved to a top strip that
-    the GUI build only creates on a later timer tick (~2s), long after this
-    runs (~0.2s). Result: the handler was never registered, the strip rendered
-    as Blender's stock dark Info editor, and the command bar drew nothing.
 
-    Registering on ``bpy.types.SpaceInfo`` needs no existing area, so drawing no
-    longer depends on layout timing and that whole class of ordering bug is gone.
-    (Verified: the type-level add/remove works even with zero INFO areas.)
+def _attach_draw_handlers():
+    """Register every draw handler in the Rust manifest (ui_core draw_handlers.rs).
+
+    Type-level (``Space.draw_handler_add`` is a classmethod), so each covers panes
+    and dock bands that do not exist yet when this runs. Order is the paint-order
+    contract and lives, with its reasons, in Rust. Each group records into its own
+    ``_<group>_handlers`` list and attaches once, so a second call is a no-op.
     """
-    if _cmdbar_handlers:
-        return True  # already registered (type-level, so once is enough)
-    handler_id = bpy.types.SpaceInfo.draw_handler_add(
-        draw_command_bar, (), "WINDOW", "POST_PIXEL")
-    _cmdbar_handlers.append((bpy.types.SpaceInfo, handler_id))
-    # the LEFT DOCK BAND is the other INFO area, so its handler goes on the
-    # same space type and in the same place. Both handlers run for both areas and
-    # each establishes which one it is in by geometry -- the band is tall and narrow,
-    # the bar wide and short. Registered here rather than on area creation for the
-    # reason in this function's docstring: the band is carved on a later timer tick,
-    # and waiting for an area to exist would recreate the same ordering bug.
-    band_id = bpy.types.SpaceInfo.draw_handler_add(
-        draw_left_band, (), "WINDOW", "POST_PIXEL")
-    _cmdbar_handlers.append((bpy.types.SpaceInfo, band_id))
-    # and the RIGHT DOCK BAND is the third. Same space type, same place; it
-    # tells itself apart from the other two with `_band_side`, which is why that
-    # helper exists rather than reusing `_info_area_is_band` (true of both bands).
-    right_id = bpy.types.SpaceInfo.draw_handler_add(
-        draw_right_band, (), "WINDOW", "POST_PIXEL")
-    _cmdbar_handlers.append((bpy.types.SpaceInfo, right_id))
+    window_chrome = hasattr(bpy.types.Window, "draw_handler_add")
+    fresh = {}
+    for group, space, callback, region, stage, without_chrome in DRAW_HANDLERS:
+        records = globals()[f"_{group}_handlers"]
+        if fresh.setdefault(group, not records) is False:
+            continue
+        if without_chrome and window_chrome:
+            continue
+        owner = getattr(bpy.types, space)
+        records.append((owner, owner.draw_handler_add(globals()[callback], (), region, stage)))
     return True
 
 
@@ -16631,20 +16617,6 @@ def draw_snap_marker():
         print(f"[narwhal3d] snap marker draw failed: {e!r}")
     finally:
         gpu.state.blend_set(prev_blend)
-
-
-def _attach_snap_handler():
-    """Register the snap-marker handler on the VIEW_3D space TYPE, in POST_PIXEL.
-
-    Type-level for the same reason as every other handler here: it must cover
-    panes that do not exist yet when this runs.
-    """
-    if _snap_handlers:
-        return False
-    handler_id = bpy.types.SpaceView3D.draw_handler_add(
-        draw_snap_marker, (), "WINDOW", "POST_PIXEL")
-    _snap_handlers.append((bpy.types.SpaceView3D, handler_id))
-    return True
 
 
 def _detach_snap_handler():
@@ -19113,20 +19085,6 @@ def draw_subobject_highlight(region, rv3d, shader, batch_for_shader):
     gpu_mod.state.line_width_set(1.0)
 
 
-def _attach_point_handler():
-    """Register the point-marker handler on the VIEW_3D space TYPE, POST_PIXEL."""
-    if _point_handlers:
-        return False
-    handler_id = bpy.types.SpaceView3D.draw_handler_add(
-        draw_point_markers, (), "WINDOW", "POST_PIXEL")
-    _point_handlers.append((bpy.types.SpaceView3D, handler_id))
-    # Register the picture ghost so 1:1 placement updates immediately.
-    ghost_id = bpy.types.SpaceView3D.draw_handler_add(
-        draw_picture_ghost, (), "WINDOW", "POST_VIEW")
-    _point_handlers.append((bpy.types.SpaceView3D, ghost_id))
-    return True
-
-
 def picture_ghost():
     """``(image path, (origin, u, v))`` of the picture the running `Picture` command would
     place at the cursor, or None."""
@@ -20479,40 +20437,11 @@ def _offer_crash_recovery(crashed):
     return None
 
 
-def _attach_preview_handler():
-    """Register the preview draw handler on the VIEW_3D space TYPE, in POST_VIEW.
-
-    Type-level for the same reason as the labels and the command bar: it must
-    cover panes that do not exist yet when this runs.
-    """
-    if _preview_handlers:
-        return True
-    # the reference CAD application's finite CPlane grid. FIRST, because POST_VIEW handlers draw
-    # in registration order and the overlays below write no depth: registered later, the
-    # grid would paint over a coloured curve lying on the CPlane.
-    gr_id = bpy.types.SpaceView3D.draw_handler_add(
-        draw_cplane_grid, (), "WINDOW", "POST_VIEW")
-    _preview_handlers.append((bpy.types.SpaceView3D, gr_id))
-    # A Picture is an unlit image pass in Shaded/Rendered. Register it before BOTH live
-    # previews and completed curves: POST_VIEW handlers draw in registration order, so
-    # reference images remain behind every line the user is drawing or has committed.
-    pic_id = bpy.types.SpaceView3D.draw_handler_add(
-        draw_rendered_pictures, (), "WINDOW", "POST_VIEW")
-    _preview_handlers.append((bpy.types.SpaceView3D, pic_id))
-    handler_id = bpy.types.SpaceView3D.draw_handler_add(
-        draw_command_preview, (), "WINDOW", "POST_VIEW")
-    _preview_handlers.append((bpy.types.SpaceView3D, handler_id))
-    # every curve (Blender no longer draws them -- see `draw_curves`), layer
-    # colours included
-    lc_id = bpy.types.SpaceView3D.draw_handler_add(
-        draw_curves, (), "WINDOW", "POST_VIEW")
-    _preview_handlers.append((bpy.types.SpaceView3D, lc_id))
+def _attach_preview_hooks():
+    """Non-draw hooks that ride with the viewport passes: the curve depsgraph
+    handler, the Print dialog opener, the SetDisplayMode setter and exit handling.
+    The POST_VIEW passes themselves are in the Rust draw-handler manifest."""
     _attach_curve_depsgraph_handler()
-
-    # Rendered mode's soft ground shadow
-    gs_id = bpy.types.SpaceView3D.draw_handler_add(
-        draw_ground_shadow, (), "WINDOW", "POST_VIEW")
-    _preview_handlers.append((bpy.types.SpaceView3D, gs_id))
     # The Print dialog is painted by the native window-level chrome handler.
     if not bpy.app.background:
         from . import print_commands
@@ -25203,24 +25132,6 @@ def draw_gumball():
         gpu.state.blend_set(prev_blend)
 
 
-def _attach_gumball_handler():
-    """Register the widget's draw handlers: POST_VIEW for the widget, POST_PIXEL
-    for its tooltip.
-
-    Two handlers because they need different spaces. The widget is world geometry
-    (POST_VIEW, so Blender's own view matrix applies); the tooltip is screen text
-    beside the cursor, which must not scale with zoom.
-    """
-    if _gumball_handlers:
-        return True
-    handler_id = bpy.types.SpaceView3D.draw_handler_add(
-        draw_gumball, (), "WINDOW", "POST_VIEW")
-    _gumball_handlers.append((bpy.types.SpaceView3D, handler_id))
-    # Passive handle descriptions are intentionally hidden; numeric drag input
-    # and command prompts remain available without a tooltip covering the model.
-    return True
-
-
 def _detach_gumball_handler():
     for owner, handler_id in list(_gumball_handlers):
         try:
@@ -25230,54 +25141,13 @@ def _detach_gumball_handler():
     _gumball_handlers.clear()
 
 
-def _attach_view_labels():
-    """Register the pane-label draw handler on the VIEW_3D **space type**.
-
-    Same reasoning as ``_attach_cmdbar_handler``: ``draw_handler_add`` is a
-    classmethod, so one type-level registration covers all four panes -- including
-    panes that do not exist yet when this runs (the GUI build splits them in over
-    several later ticks). The old per-area loop only worked by luck, because a
-    single default VIEW_3D happens to exist at startup; it would have silently
-    drawn nothing had the panes been built the way the command bar now is.
-    """
-    if _view_label_handlers:
-        return True  # already registered (type-level, so once is enough)
-    handler_id = bpy.types.SpaceView3D.draw_handler_add(
-        draw_viewport_label, (), "WINDOW", "POST_PIXEL")
-    _view_label_handlers.append((bpy.types.SpaceView3D, handler_id))
-    # The TAB STRIP rides along on the same registration, for the same reason: it is
-    # per-pane chrome in POST_PIXEL, and it must cover panes that do not exist yet
-    # when this runs (the GUI build splits them over several later ticks).
-    tab_id = bpy.types.SpaceView3D.draw_handler_add(
-        draw_viewport_tabs, (), "WINDOW", "POST_PIXEL")
-    _view_label_handlers.append((bpy.types.SpaceView3D, tab_id))
-    # the Osnap panel is NO LONGER registered here. It used to be a
-    # VIEW_3D handler drawing into the bottom-left pane -- i.e. floating over a
-    # viewport -- and it is now drawn inside the LEFT DOCK BAND by `draw_left_band`,
-    # which is where the reference CAD application docks it (the reference layout description, the band's lower bar).
-    # the floating autocomplete list. LAST, so it draws ON TOP of the labels and
-    # the tab strip -- POST_PIXEL handlers run in registration order.
-    comp_id = bpy.types.SpaceView3D.draw_handler_add(
-        draw_completion_overlay, (), "WINDOW", "POST_PIXEL")
-    _view_label_handlers.append((bpy.types.SpaceView3D, comp_id))
-    # Sidebar icon names are compact cards beside the dock, drawn in viewport space so
-    # the left INFO region cannot clip them.
+def _attach_window_chrome():
+    """Sidebar icon names are compact cards drawn window-level, so the left INFO
+    region cannot clip them. Hosts without ``Window.draw_handler_add`` get the
+    manifest's ``without_window_chrome`` per-space fallbacks instead."""
     global _window_chrome_handle
-    if hasattr(bpy.types.Window, 'draw_handler_add'):
-        if _window_chrome_handle is None:
-            _window_chrome_handle = bpy.types.Window.draw_handler_add(_draw_window_chrome, (), 'POST_PIXEL')
-        return True
-    tooltip_id = bpy.types.SpaceView3D.draw_handler_add(
-        draw_sidebar_tooltip_overlay, (), "WINDOW", "POST_PIXEL")
-    _view_label_handlers.append((bpy.types.SpaceView3D, tooltip_id))
-    tooltip_info = bpy.types.SpaceInfo.draw_handler_add(
-        draw_sidebar_tooltip_overlay, (), 'WINDOW', 'POST_PIXEL')
-    _view_label_handlers.append((bpy.types.SpaceInfo, tooltip_info))
-    # The cascade popup must be last so its floating toolbar and hover card stay
-    # above viewport labels, command completion chrome, and the anchor tooltip.
-    flyout_id = bpy.types.SpaceView3D.draw_handler_add(
-        draw_sidebar_flyout_overlay, (), "WINDOW", "POST_PIXEL")
-    _view_label_handlers.append((bpy.types.SpaceView3D, flyout_id))
+    if hasattr(bpy.types.Window, 'draw_handler_add') and _window_chrome_handle is None:
+        _window_chrome_handle = bpy.types.Window.draw_handler_add(_draw_window_chrome, (), 'POST_PIXEL')
     return True
 
 
@@ -25337,12 +25207,9 @@ def register():
             # property carries `rna_userdef_screen_update` so setting it here
             # re-initialises the action zones that are already there.
             suppress_region_toggle_chips()
-            _attach_cmdbar_handler()
-            _attach_view_labels()
-            _attach_preview_handler()
-            _attach_snap_handler()
-            _attach_point_handler()
-            _attach_gumball_handler()
+            _attach_draw_handlers()
+            _attach_window_chrome()
+            _attach_preview_hooks()
             # `Units` opens its window (`-Units` stays on the command line).
             # Looked up by name at call time, so the harness can stand in for it.
             app_state.dialog_openers["units"] = lambda: globals()["_open_units_dialog"]()

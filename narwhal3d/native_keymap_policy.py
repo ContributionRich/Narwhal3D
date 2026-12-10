@@ -135,6 +135,7 @@ def tables() -> dict:
     raw = json.loads(bytes(buf[: actual.value]).decode("utf-8"))
     return {
         "suppress_target_keymaps": tuple(raw["suppress_target_keymaps"]),
+        "draw_handlers": tuple(tuple(row) for row in raw["draw_handlers"]),
         "registrations": tuple(
             (km, sp, key, _mods_dict(int(mask)), idn, tuple((n, v) for n, v in props))
             for km, sp, key, mask, idn, props in raw["registrations"]
