@@ -780,6 +780,10 @@ try:
           not Path(override).is_symlink() and not settings.exists(), 'REFUSE non-temporary/existing settings path')
     check(os.environ.get('NARWHAL3D_DEFER_FIRST_PRESENT') == '1', 'require deferred presentation')
     check('--enable-event-simulate' in sys.argv, 'require simulated GUI events')
+    # The Library tab crop is recorded with an empty library. Under v4_live_gui.sh earlier
+    # suites share one data home and leave assets behind (gate25 attempt 5: "Your assets
+    # · 5"), so this suite always reads its own fresh, empty library root.
+    os.environ['NARWHAL_LIBRARY_ROOT'] = tempfile.mkdtemp(prefix='painter-library-')
     import bpy
     sys.path.insert(0, str(ROOT))
     from narwhal3d import ui, native_painter, preferences
