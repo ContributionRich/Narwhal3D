@@ -1,7 +1,8 @@
-"""Opt-in native painter publication (A4, #214/#217): Rust encodes, native C++ paints.
+"""Native painter publication (A4, #214/#217): Rust encodes, native C++ paints.
 
-Set ``NARWHAL3D_NATIVE_PAINTER=1``. The chrome's existing paint calls are recorded into
-a Rust draw list (``ui_core`` Draw-list ABI 3) and handed to the patched runtime's
+The only painter on Linux, whose runtime carries it (other platforms' runtimes do not
+yet, so the host painter still draws there). The chrome's paint calls are recorded into
+a Rust draw list (``ui_core`` Draw-list ABI 4) and handed to the patched runtime's
 ``_narwhal_painter`` module, whose painter never calls Python. Window chrome is published
 outside the draw pass; a region's list is recorded by that region's own draw handler
 (which then issues no GPU call) and painted by the runtime clipped to the region.
@@ -16,13 +17,10 @@ import platform
 import sys
 from types import SimpleNamespace
 
-FLAG = 'NARWHAL3D_NATIVE_PAINTER'
 ABI = 4
 _DOUBLES = [C.c_double] * 4
-
-
-def requested():
-    return os.environ.get(FLAG) == '1'
+#: Platforms whose runtime is built with the native painter (`apply_native_painter.rs`).
+NATIVE = sys.platform.startswith('linux')
 
 
 @lru_cache(maxsize=1)
@@ -83,20 +81,21 @@ def service():
 
 
 def require():
-    """Startup, once: a requested painter that this runtime cannot provide is refused by
-    name, so a stale runtime never runs with half its chrome unpainted."""
-    if requested():
+    """Startup, once: on a native-painter platform a runtime without the painter (or a
+    UI core without its draw-list ABI) is refused by name, so a stale runtime never runs
+    with its chrome unpainted."""
+    if NATIVE:
         module, reason = service()
         if module is None:
-            raise SystemExit(f'[narwhal3d] refused: {FLAG}=1 but the native painter is '
-                             f'unavailable ({reason}); build the runtime with '
+            raise SystemExit(f'[narwhal3d] refused: the native painter is unavailable '
+                             f'({reason}); build the runtime with '
                              'scripts/build_blender_linux.sh')
 
 
 def enabled():
-    """Native painting is on exactly when requested; `require` refused an unavailable
-    painter at startup, so there is no per-call fallback."""
-    return requested()
+    """True on a native-painter platform; `require` refused an unavailable painter at
+    startup, so there is no per-call fallback."""
+    return NATIVE
 
 
 def window_size(window):

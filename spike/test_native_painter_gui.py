@@ -1,22 +1,21 @@
-"""OURS: real-runtime pixel parity of the native painter (A4, #214/#217, Draw-list ABI 3).
+"""OURS: real-runtime exact pixels of the native painter (A4, #214/#217, Draw-list ABI 4).
 
 Python is required only to drive Blender's GUI and capture its framebuffer; the code
-under test is the runtime's C++ painter and the Rust draw-list encoder.
-Run SERIAL under the GUI lock, on a runtime built with apply_native_painter.rs:
-  NARWHAL3D_SETTINGS_FILE=/tmp/<fresh>/preferences.json NARWHAL3D_DEFER_FIRST_PRESENT=1 \
-  timeout 240s tools/blender-patched/blender --factory-startup --enable-event-simulate \
-    --python-exit-code 1 --python spike/test_native_painter_gui.py --python launch/bootstrap.py
-For each window-chrome component that moved (sidebar tooltip, sidebar flyout with its
-icons, print dialog with its clipped page preview), each region that moved (command
-bar with its category icons, left band with its tool grid, right band with every dock
-tab) and the 3D viewport's 2D group painted inline (pane labels, tab strip, completion
-list, snap marker) in both themes, the whole
-window is captured with the host painter and then with the native painter; every pixel
-must be identical, the native pass must really paint (records/painted counters) and
-the host painter must issue no GPU draw for that component in native mode. A failed
-recording must be an error with nothing painted (no host fallback), and a requested
-but unavailable painter must be refused at startup. A runtime whose painter is mutated
-must fail.
+under test is the runtime's C++ painter and the Rust draw-list encoder. On Linux the
+native painter is the only painter, so there is no host pass to compare against:
+every component is compared with the exact pixels recorded from the retired host
+painter path (`spike/fixtures/native_painter_expected.json`, sha256 of each crop of a
+1600x1000 window), and an unused expected value fails the run.
+Gate entry (isolated HOME/XDG, settings, data, logs; the GUI lock):
+  python3 spike/test_native_painter_gui.py --launch
+Components: sidebar tooltip, sidebar flyout with its icons, print dialog with its
+clipped page preview, command bar, left band, right band with every dock tab, and the
+3D viewport's inline 2D group (pane labels, tab strip, completion list, snap marker,
+point markers with the projected dashed control polygon and the 2 px selection
+stroke), in both themes. The native pass must really paint (records/painted counters)
+and no host GPU draw may happen for a natively painted component. A failed recording
+must be an error with nothing painted (no host fallback), and a runtime without the
+painter must be refused at startup. A runtime whose painter is mutated must fail.
 """
 import json
 import os
@@ -36,6 +35,7 @@ LOCK = threading.Lock()
 #: Fixed window size: the interface scale follows the window, and fixed expected values
 #: need one geometry.
 WINDOW_GEOMETRY = ('0', '0', '1600', '1000')
+FIXTURE = ROOT / 'spike' / 'fixtures' / 'native_painter_expected.json'
 
 if '--launch' in sys.argv:
     # Gate entry: disposable HOME/XDG, settings and logs; the shared GUI lock; one window.
@@ -127,14 +127,40 @@ def capture(name):
         bpy.data.images.remove(image)
 
 
-def set_mode(native):
-    """Host painter vs native painter for the SAME app state. Production fixes the mode
-    per process; the test flips it so both captures share one window and layout."""
-    os.environ[native_painter.FLAG] = '1' if native else '0'
-    if native:
-        ui._publish_window_chrome(WIN)
-    else:
-        native_painter.clear_all()
+def crop_hash(image, box):
+    """sha256 of the RGBA bytes inside `box` (x0, y0, x1, y1 inclusive, rows from the
+    bottom as Blender stores them)."""
+    import hashlib
+    import numpy as np
+    x0, y0, x1, y1 = box
+    return hashlib.sha256(np.ascontiguousarray(image[y0:y1 + 1, x0:x1 + 1]).tobytes()).hexdigest()
+
+
+#: NARWHAL_PAINTER_RECORD_HOST=1: record expected values for this window size from the
+#: host painter (the path other platforms still use) instead of testing the native one.
+RECORD = os.environ.get('NARWHAL_PAINTER_RECORD_HOST') == '1'
+EXPECTED = {}
+USED = set()
+RECORDED = {}
+
+
+def native_check(ok, label):
+    if not RECORD:
+        check(ok, label)
+
+
+def expect(name, image, box):
+    """The native crop equals the exact pixels recorded from the host painter."""
+    if RECORD:
+        RECORDED[name] = {'box': [int(v) for v in box], 'sha256': crop_hash(image, box)}
+        return
+    want = EXPECTED.get(name)
+    check(want is not None, name + ': has an expected value')
+    USED.add(name)
+    got = crop_hash(image, want['box'])
+    RESULT['components'][name]['sha256'] = got
+    check(got == want['sha256'], name + ': native pixels IDENTICAL to the recorded host pixels',
+          fatal=False)
 
 
 #: GPU draw calls (batches built + text runs drawn) per context region pointer.
@@ -217,47 +243,31 @@ def info_regions():
 
 
 def compare_region(name, key):
-    """Pixel parity of one region painted natively vs by the host painter."""
+    """Exact pixels of one natively painted region."""
     region = info_regions()[key]
     pointer = region.as_pointer()
-    set_mode(False)
     yield from settle()
-    GPU_CALLS.clear()
-    yield from settle()
-    host = capture(name + '_host')
-    host_calls = GPU_CALLS.get(pointer, 0)
     before = native_painter.service()[0].stats()
-    set_mode(True)
-    yield from settle()
     GPU_CALLS.clear()
     yield from settle()
     native = capture(name + '_native')
     native_calls = GPU_CALLS.get(pointer, 0)
     after = native_painter.service()[0].stats()
-    set_mode(False)
-    yield from settle()
-    import numpy as np
-    diff = np.argwhere(np.any(host != native, axis=2))
-    box = lambda idx: ([int(idx[:, 1].min()), int(idx[:, 0].min()),
-                        int(idx[:, 1].max()), int(idx[:, 0].max())] if len(idx) else None)
     row = RESULT['components'][name] = {
-        'size': list(host.shape[:2]), 'region_xywh': [region.x, region.y, region.width, region.height],
-        'differing_pixels': int(len(diff)), 'differing_box_xyxy': box(diff),
-        'host_gpu_calls': host_calls, 'native_mode_host_gpu_calls': native_calls,
+        'size': list(native.shape[:2]), 'region_xywh': [region.x, region.y, region.width, region.height],
+        'native_mode_host_gpu_calls': native_calls,
         'painted': after['region_painted'] - before['region_painted'],
         'records': after['records'] - before['records'],
         'stale': after['stale'] - before['stale'], 'published': after['published'] - before['published'],
         'missing_images': after['missing_images'] - before['missing_images']}
     row['recording_failures'] = list(RECORDING_FAILURES)
     RECORDING_FAILURES.clear()
-    check(host_calls > 10, name + ': host painter drew the region in host mode')
     row['unrouted'] = sorted(UNROUTED)
-    check(native_calls == 0, name + ': no host GPU draw in the region in native mode')
-    check(row['published'] >= 1 and row['painted'] >= 1 and row['records'] > 0,
-          name + ': native painter published and painted region records')
-    check(row['missing_images'] == 0, name + ': every recorded icon image was live')
-    check(row['differing_pixels'] == 0, name + ': native region pixels IDENTICAL to the host painter',
-          fatal=False)
+    native_check(native_calls == 0, name + ': no host GPU draw in the region')
+    # An unchanged list is not republished (`publish_region`), so only painting counts.
+    native_check(row['painted'] >= 1 and row['records'] > 0, name + ': native painter painted region records')
+    native_check(row['missing_images'] == 0, name + ': every recorded icon image was live')
+    expect(name, native, (region.x, region.y, region.x + region.width - 1, region.y + region.height - 1))
 
 
 def view3d_state(shown):
@@ -279,56 +289,49 @@ def view3d_state(shown):
     ui._tag_redraw_viewports()
 
 
+def view3d_box():
+    """The four panes' WINDOW regions, as one window-pixel box."""
+    regions = [r for a in WIN.screen.areas if a.type == 'VIEW_3D' for r in a.regions
+               if r.type == 'WINDOW']
+    return (min(r.x for r in regions), min(r.y for r in regions),
+            max(r.x + r.width for r in regions) - 1, max(r.y + r.height for r in regions) - 1)
+
+
 def compare_view3d(name):
-    """Pixel parity of the inline-painted 3D viewport group in every pane."""
+    """Exact pixels of the inline-painted 3D viewport group in every pane."""
     view3d_state(True)
-    set_mode(False)
-    yield from settle()
-    INLINE_CALLS.clear()
-    yield from settle()
-    host = capture(name + '_host')
-    host_calls = dict(INLINE_CALLS)
-    before = native_painter.service()[0].stats()
-    set_mode(True)
     yield from settle()
     INLINE_CALLS.clear()
     PROJECTED_CALLS[0] = LINE_WIDTH_CALLS[0] = 0
+    before = native_painter.service()[0].stats()
     yield from settle()
     native = capture(name + '_native')
     native_calls = dict(INLINE_CALLS)
     after = native_painter.service()[0].stats()
-    set_mode(False)
     view3d_state(False)
     yield from settle()
     empty = capture(name + '_dismissed')
     import numpy as np
-    diff = np.argwhere(np.any(host != native, axis=2))
-    shown = np.argwhere(np.any(host != empty, axis=2))
-    box = lambda idx: ([int(idx[:, 1].min()), int(idx[:, 0].min()),
-                        int(idx[:, 1].max()), int(idx[:, 0].max())] if len(idx) else None)
+    shown = np.argwhere(np.any(native != empty, axis=2))
     row = RESULT['components'][name] = {
-        'size': list(host.shape[:2]), 'differing_pixels': int(len(diff)),
-        'differing_box_xyxy': box(diff), 'completion_and_snap_pixels': int(len(shown)),
-        'host_gpu_calls': host_calls, 'native_mode_host_gpu_calls': native_calls,
+        'size': list(native.shape[:2]), 'completion_and_snap_pixels': int(len(shown)),
+        'native_mode_host_gpu_calls': native_calls,
         'inline_painted': after['inline_painted'] - before['inline_painted'],
         'records': after['records'] - before['records'],
         'rejected': after['rejected'] - before['rejected'],
         'missing_images': after['missing_images'] - before['missing_images'],
         'errors': dict(ui._REGION_RECORDING_ERRORS),
         'projected': PROJECTED_CALLS[0], 'line_width': LINE_WIDTH_CALLS[0]}
-    for callback in INLINE:
-        check(host_calls.get(callback, 0) > 0, f'{name}: host painter drew {callback}')
-    check(row['projected'] > 0 and row['line_width'] > 0,
+    native_check(row['projected'] > 0 and row['line_width'] > 0,
           name + ': control polygon/markers recorded as PROJECTED, selection stroke as LINE_WIDTH')
     check(row['completion_and_snap_pixels'] > 200, name + ': completion list and snap marker visible')
-    check(not native_calls, name + ': no host GPU draw from an inline callback in native mode')
+    native_check(not native_calls, name + ': no host GPU draw from an inline callback')
     # 4 panes x labels + tabs (bottom row) + completion (owning pane) + snap: at least 6
     # inline lists per frame, over two settled frames.
-    check(row['inline_painted'] >= 12 and row['rejected'] == 0 and row['records'] > 0,
+    native_check(row['inline_painted'] >= 12 and row['rejected'] == 0 and row['records'] > 0,
           name + ': native painter painted every inline list')
-    check(row['missing_images'] == 0 and not row['errors'], name + ': no missing image, no failed recording')
-    check(row['differing_pixels'] == 0, name + ': native 3D viewport group IDENTICAL to the host painter',
-          fatal=False)
+    native_check(row['missing_images'] == 0 and not row['errors'], name + ': no missing image, no failed recording')
+    expect(name, native, view3d_box())
 
 
 def failed_recording_is_an_error():
@@ -342,7 +345,6 @@ def failed_recording_is_an_error():
         raise RuntimeError('injected recording failure')
     view3d_state(True)
     ui._REGION_RECORDING_ERRORS.clear()
-    set_mode(True)
     yield from settle()
     native_painter.Recorder.finish = broken
     try:
@@ -368,7 +370,6 @@ def failed_recording_is_an_error():
           'a failed recording is not painted by the host painter (no fallback)')
     check(after['inline_painted'] == before['inline_painted'], 'a failed inline recording paints nothing')
     ui._REGION_RECORDING_ERRORS.clear()
-    set_mode(False)
     view3d_state(False)
     yield from settle()
 
@@ -398,33 +399,33 @@ def flush_replays_state():
 
 
 def startup_refusal():
-    """A requested painter whose native half cannot load is refused at startup, by name;
-    without the request nothing is refused."""
-    saved = {k: os.environ.get(k) for k in (native_painter.FLAG, 'NARWHAL_UI_CORE_LIBRARY')}
+    """On a native-painter platform a runtime whose painter (or UI core) cannot load is
+    refused at startup, by name; on another platform nothing is refused."""
+    saved = os.environ.get('NARWHAL_UI_CORE_LIBRARY'), native_painter.NATIVE
     try:
         os.environ['NARWHAL_UI_CORE_LIBRARY'] = str(OUT / 'no-such-ui-core.so')
         native_painter._binding.cache_clear()
         native_painter.service.cache_clear()
-        os.environ[native_painter.FLAG] = '0'
-        native_painter.require()            # not requested: nothing to refuse
-        os.environ[native_painter.FLAG] = '1'
+        native_painter.NATIVE = False
+        native_painter.require()            # host-painter platform: nothing to refuse
+        native_painter.NATIVE = True
         try:
             native_painter.require()
             refused = None
         except SystemExit as exit_:
             refused = str(exit_)
         RESULT['startup_refusal'] = {'refused': refused, 'service': repr(native_painter.service())}
-        check(refused is not None and 'refused' in refused and native_painter.FLAG in refused,
-              'requested but unavailable native painter is refused at startup by name')
+        check(refused is not None and 'refused' in refused and 'native painter' in refused,
+              'unavailable native painter is refused at startup by name')
     finally:
-        for key, value in saved.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
+        if saved[0] is None:
+            os.environ.pop('NARWHAL_UI_CORE_LIBRARY', None)
+        else:
+            os.environ['NARWHAL_UI_CORE_LIBRARY'] = saved[0]
+        native_painter.NATIVE = saved[1]
         native_painter._binding.cache_clear()
         native_painter.service.cache_clear()
-    native_painter.require()                # the real runtime: requested or not, admitted
+    native_painter.require()                # the real runtime is admitted
     check(native_painter.service()[0] is not None, 'painter service restored after the refusal probe')
 
 
@@ -441,38 +442,26 @@ def counted_draws(component):
 
 
 def compare(name, component, prepare, dismiss):
+    before = native_painter.service()[0].stats()
     prepare()
-    yield from settle()
-    set_mode(False)
     yield from settle()
     original, wrapper, calls = counted_draws(component)
     setattr(ui, component, wrapper)
     try:
-        yield from settle()
-        host = capture(name + '_host')
-        host_calls = len(calls)
-        calls.clear()
-        before = native_painter.service()[0].stats()
-        set_mode(True)
         yield from settle()
         native = capture(name + '_native')
         after = native_painter.service()[0].stats()
         native_calls = len(calls)
     finally:
         setattr(ui, component, original)
-    set_mode(False)
     dismiss()
     yield from settle()
     empty = capture(name + '_dismissed')
     import numpy as np
-    diff = np.argwhere(np.any(host != native, axis=2))
-    visible = np.argwhere(np.any(host != empty, axis=2))
-    box = lambda idx: ([int(idx[:, 1].min()), int(idx[:, 0].min()),
-                        int(idx[:, 1].max()), int(idx[:, 0].max())] if len(idx) else None)
+    visible = np.argwhere(np.any(native != empty, axis=2))
+    box = lambda idx: (int(idx[:, 1].min()), int(idx[:, 0].min()), int(idx[:, 1].max()), int(idx[:, 0].max()))
     RESULT['components'][name] = {
-        'size': list(host.shape[:2]), 'differing_pixels': int(len(diff)),
-        'differing_box_xyxy': box(diff), 'component_pixels': int(len(visible)),
-        'component_box_xyxy': box(visible), 'host_draw_calls': host_calls,
+        'size': list(native.shape[:2]), 'component_pixels': int(len(visible)),
         'native_mode_host_draw_calls': native_calls,
         'painted': after['painted'] - before['painted'], 'records': after['records'] - before['records'],
         'stale': after['stale'] - before['stale'], 'published': after['published'] - before['published'],
@@ -480,15 +469,13 @@ def compare(name, component, prepare, dismiss):
     }
     PREVIEW.clear()
     row = RESULT['components'][name]
-    check(row['component_pixels'] > 200, name + ': component visibly painted by the host painter')
-    check(host_calls > 0, name + ': host painter ran in host mode')
-    check(native_calls == 0, name + ': host painter did NOT run in the draw pass in native mode')
-    check(row['published'] >= 1 and row['painted'] >= 1 and row['records'] > 0,
+    check(row['component_pixels'] > 200, name + ': component visibly painted')
+    native_check(native_calls == 0, name + ': host painter did NOT run in the draw pass')
+    native_check(row['published'] >= 1 and row['painted'] >= 1 and row['records'] > 0,
           name + ': native painter published and painted records')
-    check(row['stale'] == 0, name + ': no stale-size skips')
-    check(row['missing_images'] == 0, name + ': every recorded icon image was live')
-    check(row['differing_pixels'] == 0, name + ': native pixels IDENTICAL to the host painter',
-          fatal=False)
+    native_check(row['stale'] == 0, name + ': no stale-size skips')
+    native_check(row['missing_images'] == 0, name + ': every recorded icon image was live')
+    expect(name, native, box(visible) if len(visible) else (0, 0, 0, 0))
 
 
 def open_overflowing_print():
@@ -638,33 +625,28 @@ def publication_contract(module):
 
 
 def production_triggers(module, pointer):
-    """With the flag set, the chrome's own repaint requests publish and clear the native
-    lists -- no explicit publication call."""
-    os.environ[native_painter.FLAG] = '1'
-    try:
-        for label, show, hide in (
-                ('tooltip', lambda: HELD["sidebar_hover_redraw_update"](*pointer),
-                 lambda: HELD["sidebar_hover_redraw_update"](-1, -1)),
-                ('print dialog', ui.open_print_dialog, ui.close_print_dialog),
-                ('flyout', open_flyout, close_flyout)):
-            before = module.stats()
-            show()
-            shown = module.stats()
-            yield from settle()
-            painted = module.stats()
-            hide()
-            hidden = module.stats()
-            check(shown['published'] > before['published'], label + ': repaint request published')
-            check(painted['painted'] > shown['painted'], label + ': native painter painted it')
-            check(hidden['cleared'] > painted['cleared'], label + ': dismissal cleared the list')
-            yield from settle()
-            check(module.stats()['painted'] == hidden['painted'], label + ': nothing painted after dismissal')
-    finally:
-        os.environ[native_painter.FLAG] = '0'
+    """The chrome's own repaint requests publish and clear the native lists -- no
+    explicit publication call."""
+    for label, show, hide in (
+            ('tooltip', lambda: HELD["sidebar_hover_redraw_update"](*pointer),
+             lambda: HELD["sidebar_hover_redraw_update"](-1, -1)),
+            ('print dialog', ui.open_print_dialog, ui.close_print_dialog),
+            ('flyout', open_flyout, close_flyout)):
+        before = module.stats()
+        show()
+        shown = module.stats()
+        yield from settle()
+        painted = module.stats()
+        hide()
+        hidden = module.stats()
+        check(shown['published'] > before['published'], label + ': repaint request published')
+        check(painted['painted'] > shown['painted'], label + ': native painter painted it')
+        check(hidden['cleared'] > painted['cleared'], label + ': dismissal cleared the list')
+        yield from settle()
+        check(module.stats()['painted'] == hidden['painted'], label + ': nothing painted after dismissal')
 
 
-def frame_ms(native, iterations=20):
-    set_mode(native)
+def frame_ms(iterations=20):
     bpy.ops.wm.redraw_timer(type='DRAW_WIN_SWAP', iterations=2)
     start = time.perf_counter()
     bpy.ops.wm.redraw_timer(type='DRAW_WIN_SWAP', iterations=iterations)
@@ -679,6 +661,13 @@ def run():
         check(time.monotonic() < deadline, 'bootstrap ready within 60s')
         yield .2
     WIN = bpy.context.window
+    RESULT['window'] = size = '%dx%d' % (WIN.width, WIN.height)
+    fixture = json.loads(FIXTURE.read_text())
+    check(fixture['schema'] == 2, 'expected-value schema 2')
+    if not RECORD:
+        check(size in fixture['windows'], f'expected values exist for this {size} window '
+              f'(recorded: {sorted(fixture["windows"])}); record them with NARWHAL_PAINTER_RECORD_HOST=1')
+        EXPECTED.update(fixture['windows'][size])
     module, reason = native_painter.service()
     check(module is not None, f'runtime has the native painter module ({reason})')
     check(ui._window_chrome_handle is not None, 'host window chrome overlay registered')
@@ -738,16 +727,21 @@ def run():
         check(preview['inside_sheet'] > 0, theme + ': print preview has visible line points')
         check(preview['outside_sheet'] > 0, theme + ': preview overflows the sheet, so it is clipped')
     ui.set_shell_theme(original_theme)
+    if RECORD:
+        (OUT / ('native_painter_expected_' + RESULT['window'] + '.json')).write_text(
+            json.dumps(RECORDED, indent=1, sort_keys=True))
+        ui.set_show_unavailable(original_unavailable)
+        return
     yield from failed_recording_is_an_error()
     flush_replays_state()
     startup_refusal()
     yield from production_triggers(module, pointer)
     check(ui.open_print_dialog(), 'print dialog reopens for frame timing')
     yield from settle()
-    RESULT['frame_ms_print_dialog'] = {'host': frame_ms(False), 'native': frame_ms(True)}
-    set_mode(False)
+    RESULT['frame_ms_print_dialog'] = {'native': frame_ms()}
     ui.close_print_dialog()
     ui.set_show_unavailable(original_unavailable)
+    check(not set(EXPECTED) - USED, 'every expected value was compared: ' + repr(sorted(set(EXPECTED) - USED)))
     check(all(row['ok'] for row in RESULT['checks']), 'all native painter checks passed')
 
 
@@ -775,7 +769,9 @@ try:
     from narwhal3d import ui, native_painter, preferences
     check(not bpy.app.background and not ui._preferences_ready, 'GUI test precedes bootstrap')
     check(preferences.settings_path().resolve() == settings, 'settings API honors isolated override')
-    os.environ[native_painter.FLAG] = '0'
+    check(native_painter.enabled(), 'the native painter is the Linux painter')
+    if RECORD:
+        native_painter.NATIVE = False
     OUT.mkdir(exist_ok=True)
     STEPS = run()
     bpy.app.timers.register(tick, first_interval=.1)

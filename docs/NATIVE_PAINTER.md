@@ -172,12 +172,15 @@ matrices, line width/smoothing, rounded rectangles as a primitive (callers send 
 * **Diagnostics.** `_narwhal_painter.stats()` reports published, rejected, cleared,
   painted, stale and painted-record counts.
 
-## 5. Activation (opt-in)
+## 5. Activation (the Linux default)
 
-`NARWHAL3D_NATIVE_PAINTER=1`. If requested but the runtime lacks the painter or the UI
-core lacks Draw-list ABI 3, startup is **refused once, by name**
-(`native_painter.require()` from `launch/bootstrap.py`, beside the native startup hook
-check); there is no per-call fallback. When enabled:
+On Linux the native painter is the **only** painter (`native_painter.NATIVE`); the
+`NARWHAL3D_NATIVE_PAINTER` opt-in flag is retired (ledger `native-painter-flag`; revert =
+`git revert` of the flip commit). If the runtime lacks the painter or the UI core lacks
+Draw-list ABI 4, startup is **refused once, by name** (`native_painter.require()` from
+`launch/bootstrap.py`, beside the native startup hook check); there is no per-call
+fallback. Windows and macOS runtimes are not built with the painter yet, so there the
+host painter still draws (section 8). On Linux:
 
 * `_draw_window_chrome` paints nothing: the sidebar tooltip (layer 0, stage 0), the
   sidebar flyout with its icons (layer 2, stage 0) and the print dialog (layer 1,
@@ -213,32 +216,39 @@ until the next repaint request republishes it; the old size is never painted str
 * `rustc --test blender_patches/apply_native_painter.rs`: anchors around stock and
   overlay-patched text (window stages and the region blit), idempotence, refusal without
   partial writes, `--check`, and that the painter sources contain no Python API.
-* `spike/test_native_painter_gui.py` on a runtime built with the patch (one GUI process).
-  For the sidebar tooltip, the sidebar flyout (icons, hover plate, hover card, with
-  unavailable tools shown), the print dialog (page preview partly clipped by its
-  scissor), the command bar (category icon row, a prompt with option buttons and typed
-  input) and the left band (tool grid with enabled and unavailable icons, Osnap panel),
-  in both themes, the whole window captured with the host painter and with the native
-  painter must be identical pixel for pixel. In native mode the window components'
-  host painters must not run in the draw pass, and the regions must issue **no host GPU
-  draw** (every `batch_for_shader` and `blf.draw` is counted per region). It also
-  checks: repaint requests publish and dismissal clears (tooltip, print dialog, flyout);
-  malformed lists, wrong-size region lists, unknown regions, out-of-range slots and
-  non-image pointers are refused; a region list cannot paint outside its region, even
-  through an oversized clip; every recorded image is live; native BLF measurement
-  equals `blf.dimensions`; frame time with the print dialog open for both painters.
-  ABI 3 adds: every right-band tab and the 3D viewport group (all four panes, with the
-  completion list and a snap marker shown; each moved callback must have drawn in host
-  mode and issue no host GPU draw in native mode) identical in both themes; a recording
-  failure injected into every producer is an error per producer with **no host draw and
-  no inline paint**; and a requested painter whose UI core cannot load is refused by
-  name.
+* `spike/test_native_painter_gui.py --launch` (in `./run_tests.sh`, one GUI process
+  under the GUI lock, isolated HOME/XDG, settings, data and logs, a 1600x1000 window).
+  There is no host pass on Linux any more: every component is compared with **exact
+  pixels recorded from the host painter** (`spike/fixtures/native_painter_expected.json`,
+  sha256 of each component's crop, keyed by the window size the compositor actually
+  gave -- MEASURED 1600x1000 and 1600x999 -- and recorded with
+  `NARWHAL_PAINTER_RECORD_HOST=1`, which runs the same states through the host
+  painter). A window size without expected values fails by name, and so does an expected
+  value that was not compared. Components, both themes: sidebar tooltip, sidebar flyout
+  (icons, hover plate, hover card, unavailable tools shown), print dialog (page preview
+  partly clipped by its scissor), command bar (category icons, a prompt with option
+  buttons and typed input), left band (tool grid, Osnap panel), every right-band tab,
+  and the 3D viewport group in all four panes (labels, tab strip, completion list, snap
+  marker, point markers with the dashed control polygon and a 2 px selection stroke).
+  Natively painted components must issue **no host GPU draw** (every
+  `batch_for_shader` and `blf.draw` is counted per region and per inline callback), and
+  the native counters must show painting (PROJECTED and LINE_WIDTH records for the point
+  markers). It also checks: repaint requests publish and dismissal clears (tooltip,
+  print dialog, flyout); malformed lists, wrong-size region lists, unknown regions,
+  out-of-range slots and non-image pointers are refused; a region list cannot paint
+  outside its region, even through an oversized clip; every recorded image is live;
+  native BLF measurement equals `blf.dimensions`; a recording failure injected into
+  every producer is an error per producer with **no host draw and no inline paint**; a
+  list after `flush` restates blend, line width, scissor and text clip; a runtime whose
+  painter or UI core cannot load is refused by name; native frame time with the print
+  dialog open.
 
 MEASURED (Linux candidate runtime, 2560x1470, ABI 2): 0 differing pixels for all ten
 component/theme pairs. MEASURED (ABI 3, 1920x1006 window, interface scale 0.95): 0
-differing pixels for all 22 component/theme pairs (tooltip, print dialog, flyout,
-command bar, left band, six right-band tabs, 3D viewport group, two themes); frame time with the print dialog open host ~11.9 ms, native
-~11.2 ms (20 frames each, whole window).
+differing pixels for all 22 component/theme pairs. MEASURED (ABI 4, 1600x1000, before
+the flip, host and native in one run): 0 differing pixels for all 24 component/theme
+pairs, including the point markers; these host captures are the 1600x1000 expected
+values.
 
 ## 7. What remains, and why
 
@@ -261,20 +271,26 @@ in section 1 keeps its Python painter:
 Windows and macOS runtimes are not built with this patch yet: the painter is qualified
 on the Linux runtime only.
 
-## 8. Making the native painter the default (prepared, NOT flipped)
+## 8. The default flip (Linux done; Windows and macOS not)
 
 What has to be true first:
 
 1. **Every shipped runtime carries the painter** (Linux candidate: done; Windows and
    macOS: not built). `verify_linux_release.py` already requires the
    `NARWHAL_NATIVE_PAINTER_V1` marker.
-2. **The full gate is green with `NARWHAL3D_NATIVE_PAINTER=1`** (`./run_tests.sh`,
+2. **The full gate is green with the native painter** (now the Linux default) (`./run_tests.sh`,
    `./uishot.sh`, the owned-GUI host suites), not only the suites in the receipt --
    in particular every GUI suite that reads band or chrome pixels.
 3. Done (ABI 3): **an unavailable painter is refused once at startup by name**
    (`native_painter.require`), so a stale runtime cannot run with half the chrome missing.
 4. Done (ABI 3): **a failed region recording is an error** (`_record_region_list`
    raises, the list is cleared, nothing is painted), never a host-painted frame.
+
+Done (A4 painter-4, Linux): the opt-in flag (`FLAG`, `requested`, 90 bytes) is
+retired. The sites below stay because they are still reached: the host painter is the
+only painter on the Windows and macOS runtimes (the stock-runtime fallbacks, for a
+runtime without the window-overlay patch, are a separate decision). They are deleted
+once those runtimes carry the painter:
 
 What is then deleted (bytes of the current `ui.py`, MEASURED with `ast` source
 segments):
