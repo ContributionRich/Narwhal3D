@@ -301,7 +301,7 @@ segments):
 | Site | Bytes |
 |---|---|
 | `_draw_window_chrome` (window overlay paints nothing natively) and its registration | 194 + 1 line |
-| stock-runtime tooltip/flyout region fallbacks (`_attach_view_labels`) | 734 |
+| stock-runtime tooltip/flyout region fallbacks (`without_window_chrome` rows of `native/ui_core/src/draw_handlers.rs`; was `_attach_view_labels`) | 734 |
 | `window_level` region-mode guards in the tooltip and flyout painters | 300 |
 | `native_painter.requested`/`enabled`, `ui._native_chrome` and the `_native_region_target` mode test (`require` stays, unconditional) | 702 |
 | **At the flip** | **1,930** |

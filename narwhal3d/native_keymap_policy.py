@@ -134,15 +134,8 @@ def tables() -> dict:
         raise RuntimeError(f"narwhal_ui_keymap_policy_tables_v1 read failed: status={status}")
     raw = json.loads(bytes(buf[: actual.value]).decode("utf-8"))
     return {
-        "shortcuts": tuple(
-            (km, sp, key, _mods_dict(int(mask)), idn, cmd)
-            for km, sp, key, mask, idn, cmd in raw["shortcuts"]
-        ),
-        "typeable": list(raw["typeable"]),
-        "typeable_upper": list(raw["typeable_upper"]),
-        "nav_modifiers": tuple(_mods_dict(int(mask)) for mask in raw["nav_modifiers"]),
-        "ctrl_wheel_zoom_keys": tuple((k, int(d)) for k, d in raw["ctrl_wheel_zoom_keys"]),
         "suppress_target_keymaps": tuple(raw["suppress_target_keymaps"]),
+        "draw_handlers": tuple(tuple(row) for row in raw["draw_handlers"]),
         "registrations": tuple(
             (km, sp, key, _mods_dict(int(mask)), idn, tuple((n, v) for n, v in props))
             for km, sp, key, mask, idn, props in raw["registrations"]
