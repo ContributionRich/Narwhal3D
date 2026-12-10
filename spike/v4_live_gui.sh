@@ -29,8 +29,19 @@ trap 'rm -f "$LOG"; rm -rf "$PREFS_DIR"' EXIT
 exec 9>"${NARWHAL_LOCK_DIR:-${TMPDIR:-/tmp}}/narwhal3d_gui.lock"
 flock 9
 
+# The painter suite injects recording failures on purpose; each prints a traceback ending
+# in one of these two errors. Any other traceback in any suite is a failure.
+INJECTED_PAINTER_ERRORS='^RuntimeError: (injected recording failure|native painter: recording .* failed; nothing painted)$'
+unexpected_tracebacks() {
+  local tracebacks injected=0
+  tracebacks=$(grep -c '^Traceback' "$2")
+  [[ "$1" == spike/test_native_painter_gui.py ]] && injected=$(grep -cE "$INJECTED_PAINTER_ERRORS" "$2")
+  [[ $tracebacks -ne $injected ]]
+}
+
 run_gui() {
   local suite=$1 marker=$2 order=$3 limit=${4:-200} status=0
+  local failure_lines='draw failed|panel failed|viewport setup .*failed'
   local verdict="^${marker} {.*\"status\": \"passed\""
   if [[ "$marker" == TRIM_LIVE_RESULT ]]; then
     verdict="^TRIM_LIVE_RESULT passed checks [0-9]+ failures 0$"
@@ -52,7 +63,7 @@ run_gui() {
     "${geometry[@]}" --python-exit-code 1 "${scripts[@]}" >"$LOG" 2>&1 || status=$?
   # Preferences includes phase before status in its JSON; do not require status to be first.
   if [[ $status -ne 0 ]] || ! grep -qE "$verdict" "$LOG" \
-      || grep -qE 'Traceback|draw failed|panel failed|viewport setup .*failed' "$LOG"; then
+      || grep -qE "$failure_lines" "$LOG" || unexpected_tracebacks "$suite" "$LOG"; then
     cat "$LOG"
     echo "FAIL: $suite${NARWHAL_PREF_TEST_PHASE:+ ($NARWHAL_PREF_TEST_PHASE)} (exit $status)" >&2
     return 1
