@@ -13,6 +13,10 @@ mod content;
 mod editor;
 mod glyphs;
 mod glyphs_ffi;
+pub mod keymap_policy;
+mod keymap_policy_ffi;
+#[cfg(test)]
+mod keymap_policy_tests;
 mod layout_algorithm;
 #[cfg(test)]
 mod layout_contract;

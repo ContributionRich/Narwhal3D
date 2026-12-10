@@ -1,0 +1,14 @@
+{
+  "description": "Pre-retirement Python keymap policy behavior parity trace captured from narwhal3d/ui.py and narwhal3d/navigate.py before Rust port (#366).",
+  "source_commit": "ae1327c4f2d8fa905774a6756c76e24d6a80d714",
+  "source_files": [
+    "narwhal3d/ui.py",
+    "narwhal3d/navigate.py"
+  ],
+  "data_path": "native/ui_core/tests/data/keymap_policy_trace.json",
+  "data_bytes": 26226,
+  "data_sha256": "f49902e07e94d0698c2e02b9bec54e43cf25dafab74700f201b1561995856ba8",
+  "case_count": 59,
+  "suppressed_count": 32,
+  "shortcut_count": 25
+}
