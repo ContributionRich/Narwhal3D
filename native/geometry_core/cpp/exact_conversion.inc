@@ -1,4 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
+#include <BOPAlgo_PaveFiller.hxx>
+#include <TopoDS_Iterator.hxx>
+#include <array>
+#include <memory>
 #include <BRepBuilderAPI_NurbsConvert.hxx>
 #include <BRepTools_NurbsConvertModification.hxx>
 #include <Convert_ConeToBSplineSurface.hxx>
@@ -100,4 +106,216 @@ extern "C" std::int32_t narwhal_occt_adapter_conversion_corner_error(
       *error=std::max(*error,a->Value(u,v).Distance(b->Value(u,v)));
     return kOk;
   } catch (...) {return kUnexpectedFailure;}
+}
+
+// occt_backend document correspondence: two non-destructive exact differences A-B and B-A.
+// Normally they share one intersection filler; a result the checker rejects (other than an
+// actually empty compound) is retried ONCE on seam-safe NURBS copies with independent
+// intersections. That retry is another complete proof, never a waiver: no healing, fuzzy
+// tolerance or meshing. mode 0 writes the two |volumes| (schema-1 epsilon 1e-13); mode 1
+// writes *support = 1 when neither difference leaves a face, edge or vertex.
+// *detail names a refusal: 1 invalid result after the retry, 2 NURBS conversion failed,
+// 3 unrecognized open residual, 4 intersections failed, 5 Boolean failed.
+// Test seams (flags): 1 = treat the shared pass as invalid, 2 = the checker rejects every
+// shape. *retried reports whether the NURBS retry ran; *converted_count counts the faces of
+// the retry's operand copies that are B-spline surfaces (proof the copies were converted).
+namespace {
+constexpr std::uint32_t kDiffForceSharedInvalid = 1U;
+constexpr std::uint32_t kDiffCheckerRejects = 2U;
+struct DiffRefused { std::int32_t detail; };
+struct DiffInvalid {};
+
+bool diff_valid(const TopoDS_Shape& s, std::uint32_t flags) {
+  if ((flags & kDiffCheckerRejects) != 0U) return false;
+  try { return BRepCheck_Analyzer(s).IsValid(); } catch (...) { return false; }
+}
+bool diff_empty(const TopoDS_Shape& s) {
+  return s.IsNull() || (s.ShapeType() == TopAbs_COMPOUND && !TopoDS_Iterator(s).More());
+}
+int diff_faces(const TopoDS_Shape& s) {
+  int n = 0;
+  for (TopExp_Explorer e(s, TopAbs_FACE); e.More(); e.Next()) ++n;
+  return n;
+}
+std::array<TopoDS_Shape, 2> diff_pair(const TopoDS_Shape& a, const TopoDS_Shape& b, bool shared,
+                                      std::uint32_t flags) {
+  BOPAlgo_PaveFiller filler;
+  if (shared) {
+    TopTools_ListOfShape arguments;
+    arguments.Append(a);
+    arguments.Append(b);
+    filler.SetArguments(arguments);
+    filler.SetNonDestructive(true);
+    filler.SetRunParallel(true);
+    filler.SetUseOBB(true);
+    filler.Perform();
+    if (filler.HasErrors()) throw DiffRefused{4};
+  }
+  std::array<TopoDS_Shape, 2> out;
+  const TopoDS_Shape* sides[2][2] = {{&a, &b}, {&b, &a}};
+  for (int k = 0; k < 2; ++k) {
+    TopTools_ListOfShape sources, tools;
+    sources.Append(*sides[k][0]);
+    tools.Append(*sides[k][1]);
+    std::unique_ptr<BRepAlgoAPI_Cut> builder =
+        shared ? std::make_unique<BRepAlgoAPI_Cut>(filler) : std::make_unique<BRepAlgoAPI_Cut>();
+    builder->SetArguments(sources);
+    builder->SetTools(tools);
+    builder->SetNonDestructive(true);
+    builder->SetRunParallel(true);
+    if (!shared) builder->SetUseOBB(true);
+    builder->Build();
+    if (!builder->IsDone()) throw DiffRefused{5};
+    const TopoDS_Shape result = builder->Shape();
+    if (!result.IsNull() && !diff_valid(result, flags) && !diff_empty(result)) throw DiffInvalid{};
+    out[k] = result;
+  }
+  if (shared && (flags & kDiffForceSharedInvalid) != 0U) throw DiffInvalid{};
+  return out;
+}
+TopoDS_Shape diff_nurbs(const TopoDS_Shape& source) {
+  const auto clean = BRepBuilderAPI_Copy(source, true, false).Shape();
+  BRepTools::Clean(clean);
+  return SeamSafeNurbsConvert(clean).Shape();
+}
+}  // namespace
+
+extern "C" std::int32_t narwhal_occt_adapter_document_differences(
+    const std::uint8_t* a_data, std::size_t a_length, const std::uint8_t* b_data,
+    std::size_t b_length, std::uint32_t mode, std::uint32_t flags, double* volumes,
+    std::int32_t* support, std::int32_t* detail, std::int32_t* retried,
+    std::int32_t* converted_count) noexcept {
+  if (a_data == nullptr || b_data == nullptr || volumes == nullptr || support == nullptr ||
+      detail == nullptr || retried == nullptr || converted_count == nullptr || mode > 1U || flags > 3U) {
+    return kInvalidArgument;
+  }
+  *detail = 0;
+  *retried = 0;
+  *converted_count = 0;
+  try {
+    // Trusted live-shape serializations from the document worker, as for the converter.
+    TopoDS_Shape a, b;
+    try {
+      a = deserialize_shape(a_data, a_length);
+      b = deserialize_shape(b_data, b_length);
+    } catch (...) {
+      return kMalformedBrep;  // any decode failure is malformed input, not a kernel verdict
+    }
+    std::array<TopoDS_Shape, 2> results;
+    try {
+      results = diff_pair(a, b, true, flags);
+    } catch (const DiffInvalid&) {
+      *retried = 1;
+      const TopoDS_Shape originals[2] = {a, b};
+      TopoDS_Shape converted[2];
+      for (int k = 0; k < 2; ++k) {
+        converted[k] = diff_nurbs(originals[k]);
+        const TopoDS_Shape& c = converted[k];
+        if (c.IsNull() || !diff_valid(c, flags) || c.ShapeType() != originals[k].ShapeType() ||
+            c.Orientation() != originals[k].Orientation() ||
+            diff_faces(c) != diff_faces(originals[k])) {
+          throw DiffRefused{2};
+        }
+        // Witness of the conversion itself: faces now on a B-spline surface.
+        for (TopExp_Explorer e(c, TopAbs_FACE); e.More(); e.Next()) {
+          TopLoc_Location location;
+          if (!Handle(Geom_BSplineSurface)::DownCast(
+                   BRep_Tool::Surface(TopoDS::Face(e.Current()), location)).IsNull()) {
+            ++*converted_count;
+          }
+        }
+      }
+      try {
+        results = diff_pair(converted[0], converted[1], false, flags);
+      } catch (const DiffInvalid&) {
+        throw DiffRefused{1};
+      }
+    }
+    if (mode == 0U) {
+      for (int k = 0; k < 2; ++k) {
+        if (results[k].IsNull()) {
+          volumes[k] = 0.0;
+          continue;
+        }
+        GProp_GProps properties;
+        BRepGProp::VolumeProperties(results[k], properties, 1e-13);
+        volumes[k] = std::abs(properties.Mass());
+      }
+      return kOk;
+    }
+    *support = 1;
+    for (const TopoDS_Shape& result : results) {
+      if (result.IsNull()) continue;
+      for (TopAbs_ShapeEnum kind : {TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX}) {
+        if (TopExp_Explorer(result, kind).More()) {
+          *support = 0;
+          return kOk;
+        }
+      }
+      if (result.ShapeType() != TopAbs_COMPOUND || TopoDS_Iterator(result).More()) {
+        throw DiffRefused{3};
+      }
+    }
+    return kOk;
+  } catch (const DiffRefused& refused) {
+    *detail = refused.detail;
+    return kPolicyRefused;
+  } catch (const std::invalid_argument&) {
+    return kMalformedBrep;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
+// occt_backend.face_covers_translated_face: does `boundary` cover `face` translated by
+// (dx, dy, dz)? Exact OCCT common surface area (BRepAlgoAPI_Common + SurfaceProperties at
+// epsilon 1e-12), so trimmed polygonal, holed and curved planar boundaries are exact.
+// *covers = 1 iff the common area reaches the moved face's area within max(1e-6 * area, 1e-9).
+extern "C" std::int32_t narwhal_occt_adapter_face_covers_translated(
+    const std::uint8_t* face_data, std::size_t face_length, const std::uint8_t* boundary_data,
+    std::size_t boundary_length, const double* vec, std::int32_t* covers) noexcept {
+  if (face_data == nullptr || boundary_data == nullptr || vec == nullptr || covers == nullptr ||
+      !std::isfinite(vec[0]) || !std::isfinite(vec[1]) || !std::isfinite(vec[2])) {
+    return kInvalidArgument;
+  }
+  *covers = 0;
+  TopoDS_Shape face, boundary;
+  try {
+    face = deserialize_shape(face_data, face_length);
+    boundary = deserialize_shape(boundary_data, boundary_length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    gp_Trsf trsf;
+    trsf.SetTranslation(gp_Vec(vec[0], vec[1], vec[2]));
+    const TopoDS_Shape moved = BRepBuilderAPI_Transform(face, trsf, true).Shape();
+    GProp_GProps face_props;
+    span_safe_surface(moved, face_props, 1e-12);
+    const double face_area = face_props.Mass();
+    if (!std::isfinite(face_area) || face_area <= 1e-12) return kOk;
+    TopTools_ListOfShape args, tools;
+    args.Append(moved);
+    tools.Append(boundary);
+    BRepAlgoAPI_Common op;
+    op.SetArguments(args);
+    op.SetTools(tools);
+    op.SetNonDestructive(true);
+    op.Build();
+    if (!op.IsDone()) return kOk;
+    const TopoDS_Shape common = op.Shape();
+    if (diff_empty(common)) return kOk;
+    GProp_GProps common_props;
+    span_safe_surface(common, common_props, 1e-12);
+    const double common_area = common_props.Mass();
+    const double tol = std::max(1e-6 * face_area, 1e-9);
+    *covers = (std::isfinite(common_area) && common_area >= face_area - tol) ? 1 : 0;
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
 }

@@ -2150,20 +2150,6 @@ def document_schema1_volume(shape):
     return properties.Mass()
 
 
-def document_exclusive_volume(shape_a, shape_b):
-    """Exact volume of ``shape_a - shape_b`` without rejecting an empty result."""
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut as cut
-
-    builder = cut(shape_a, shape_b)
-    if not builder.IsDone():
-        builder.Build()
-    if not builder.IsDone():
-        raise RuntimeError("exact proxy correlation Boolean failed")
-    result = builder.Shape()
-    return 0.0 if result.IsNull() else abs(float(document_schema1_volume(result)))
-
-
-# Bounds facts are ephemeral worker output, never part of a project/archive.
 from contextlib import contextmanager as _bounds_contextmanager
 from contextvars import ContextVar as _BoundsContextVar
 
@@ -2410,75 +2396,66 @@ def _document_empty_result(shape):
                               and not TopoDS_Iterator(shape).More()))
 
 
-def _document_difference_pair(shape_a, shape_b, *, shared=True):
-    """Native bidirectional differences; normally share one intersection filler."""
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
-    from OCP.BOPAlgo import BOPAlgo_PaveFiller
-    from OCP.collections import List_TopoDS_Shape
-    if shared:
-        arguments = List_TopoDS_Shape()
-        arguments.Append(shape_a)
-        arguments.Append(shape_b)
-        filler = BOPAlgo_PaveFiller()
-        filler.SetArguments(arguments)
-        filler.SetNonDestructive(True)
-        filler.SetRunParallel(True)
-        filler.SetUseOBB(True)
-        filler.Perform()
-        if filler.HasErrors():
-            raise RuntimeError("exact proxy correlation intersections failed")
-    results = []
-    for source, tool in ((shape_a, shape_b), (shape_b, shape_a)):
-        sources, tools = List_TopoDS_Shape(), List_TopoDS_Shape()
-        sources.Append(source)
-        tools.Append(tool)
-        builder = BRepAlgoAPI_Cut(filler) if shared else BRepAlgoAPI_Cut()
-        builder.SetArguments(sources)
-        builder.SetTools(tools)
-        builder.SetNonDestructive(True)
-        builder.SetRunParallel(True)
-        if not shared:
-            builder.SetUseOBB(True)
-        builder.Build()
-        if not builder.IsDone():
-            raise RuntimeError("exact proxy correlation Boolean failed")
-        result = builder.Shape()
-        if not result.IsNull() and not is_valid(result):
-            if not _document_empty_result(result):
-                raise _DocumentBooleanInvalidResult(
-                    "exact correspondence Boolean returned invalid geometry")
-        results.append(result)
-    return tuple(results)
+_NATIVE_POLICY_REFUSED = -7
+
+#: Refusal details reported by `narwhal_geometry_core_document_differences_v1`.
+_DOCUMENT_DIFFERENCE_REFUSALS = {
+    1: (lambda: _DocumentBooleanInvalidResult(
+        "exact correspondence Boolean returned invalid geometry")),
+    2: (lambda: KernelError("exact correspondence NURBS conversion failed")),
+    3: (lambda: KernelError("exact open correspondence returned an unrecognized residual")),
+    4: (lambda: RuntimeError("exact proxy correlation intersections failed")),
+    5: (lambda: RuntimeError("exact proxy correlation Boolean failed")),
+}
 
 
-def _document_correspondence_differences(shape_a, shape_b):
-    """Retry an invalid cut with exact NURBS copies and independent intersections.
+def _document_differences(shape_a, shape_b, mode, flags=0):
+    """Both exact non-destructive differences A-B and B-A, run NATIVELY.
 
-    MEASURED: historical Polysurface31 has valid native operands but invalid cuts;
-    conversion alone with a shared filler still leaves an invalid second result.
-    Fresh non-destructive cuts of exact NURBS copies prove both differences empty.
-    This is another complete native proof, never an acceptance of the failed one.
-    No healing, fuzzy tolerance, meshing, or persisted-master modification occurs.
+    `narwhal_geometry_core_document_differences_v1` shares one intersection filler, and on
+    a result the checker rejects (other than an actually empty compound) retries once on
+    seam-safe NURBS copies with independent intersections -- another complete proof, never
+    a waiver. No healing, fuzzy tolerance or meshing. Python only serializes the operands.
+    `mode` 0 returns the two volumes, 1 the open-support verdict. `flags` are the native
+    test seams (1 = treat the shared pass as invalid, 2 = the checker rejects every shape).
     """
-    try:
-        return _document_difference_pair(shape_a, shape_b)
-    except _DocumentBooleanInvalidResult:
-        converted = tuple(_nurbs_convert(shape) for shape in (shape_a, shape_b))
-        for original, candidate in zip((shape_a, shape_b), converted):
-            if (candidate.IsNull() or not is_valid(candidate)
-                    or candidate.ShapeType() != original.ShapeType()
-                    or candidate.Orientation() != original.Orientation()
-                    or face_count(candidate) != face_count(original)):
-                raise KernelError("exact correspondence NURBS conversion failed")
-        return _document_difference_pair(*converted, shared=False)
+    import ctypes
+    from .. import native_geometry
+
+    class Result(ctypes.Structure):
+        _fields_ = [("volumes", ctypes.c_double * 2), ("support", ctypes.c_int32),
+                    ("detail", ctypes.c_int32), ("retried", ctypes.c_int32),
+                    ("converted", ctypes.c_int32)]
+
+    data = [bytes(shape_to_bytes(shape, triangles=False)) for shape in (shape_a, shape_b)]
+    if not all(0 < len(item) <= native_geometry.MAX_BUFFER_BYTES for item in data):
+        raise KernelError("exact correspondence input exceeds transport budget")
+    buffers = [(ctypes.c_ubyte * len(item)).from_buffer_copy(item) for item in data]
+    out = Result()
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        if binding is None or not hasattr(binding.library,
+                                          "narwhal_geometry_core_document_differences_v1"):
+            raise KernelError("native exact correspondence differences unavailable")
+        fn = binding.library.narwhal_geometry_core_document_differences_v1
+        bytep = ctypes.POINTER(ctypes.c_ubyte)
+        fn.argtypes = [bytep, ctypes.c_size_t, bytep, ctypes.c_size_t, ctypes.c_uint32,
+                       ctypes.c_uint32, ctypes.POINTER(Result)]
+        fn.restype = ctypes.c_int64
+        status = fn(buffers[0], len(data[0]), buffers[1], len(data[1]), mode, flags,
+                    ctypes.byref(out))
+    if status == _NATIVE_POLICY_REFUSED and out.detail in _DOCUMENT_DIFFERENCE_REFUSALS:
+        raise _DOCUMENT_DIFFERENCE_REFUSALS[out.detail]()
+    if status != 0:
+        raise KernelError(f"native exact correspondence differences failed ({status})")
+    return out
 
 
 def document_exclusive_volume_pair(shape_a, shape_b):
     """Exact A-minus-B and B-minus-A volumes with shared native intersections."""
     if shape_a.IsEqual(shape_b):
         return (0.0, 0.0)
-    return tuple(0.0 if result.IsNull() else abs(float(document_schema1_volume(result)))
-                 for result in _document_correspondence_differences(shape_a, shape_b))
+    return tuple(_document_differences(shape_a, shape_b, 0).volumes)
 
 
 def document_same_open_support(shape_a, shape_b):
@@ -2489,21 +2466,9 @@ def document_same_open_support(shape_a, shape_b):
     original shape tolerances: no sampling, meshing, fuzzy tolerance or healing.
     Unsupported mixed-dimensional operations raise rather than claiming a proof.
     """
-    from OCP.TopAbs import TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX, TopAbs_COMPOUND
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS_Iterator
     if shape_a.IsEqual(shape_b):
         return True
-    for result in _document_correspondence_differences(shape_a, shape_b):
-        if result.IsNull():
-            continue
-        if any(TopExp_Explorer(result, kind).More()
-               for kind in (TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX)):
-            return False
-        # Only an actually empty compound is an established empty Boolean result.
-        if result.ShapeType() != TopAbs_COMPOUND or TopoDS_Iterator(result).More():
-            raise KernelError("exact open correspondence returned an unrecognized residual")
-    return True
+    return _document_differences(shape_a, shape_b, 1).support == 1
 
 
 def document_planar_normalized_types(shape, tolerance):
@@ -3941,52 +3906,39 @@ def edge_adjacent_face_planes(shape, edge_index):
 def face_covers_translated_face(face, boundary_face, vec):
     """Return True iff ``boundary_face`` covers ``face`` translated by ``vec``.
 
-    Translates ``face`` onto the boundary plane and checks exact OCCT common
-    surface area (``BRepAlgoAPI_Common`` + ``BRepGProp.SurfaceProperties_s``)
-    so trimmed polygonal, holed, and curved planar boundaries are exact.
-
-    This check currently lives in Python OCP glue because it operates directly
-    on live ``TopoDS_Face`` operands via OCCT's ``BRepAlgoAPI_Common`` and
-    ``BRepGProp.SurfaceProperties_s``; it can be moved into
-    ``native/geometry_core`` once live face-coverage FFI is added.
+    NATIVE (`narwhal_geometry_core_face_covers_translated_v1`): translates ``face`` onto the
+    boundary plane and checks the exact OCCT common surface area (``BRepAlgoAPI_Common`` +
+    surface properties at 1e-12), so trimmed polygonal, holed and curved planar boundaries
+    are exact. Python only serializes the two faces.
     """
     _need()
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
-    from OCP.BRepGProp import BRepGProp
-    from OCP.GProp import GProp_GProps
-    from OCP.collections import List_TopoDS_Shape
-    from OCP.gp import gp_Trsf, gp_Vec
+    import ctypes
+    from .. import native_geometry
 
-    trsf = gp_Trsf()
-    trsf.SetTranslation(gp_Vec(float(vec[0]), float(vec[1]), float(vec[2])))
-    moved = BRepBuilderAPI_Transform(face, trsf, True).Shape()
-
-    face_props = GProp_GProps()
-    BRepGProp.SurfaceProperties_s(moved, face_props, 1e-12)
-    face_area = float(face_props.Mass())
-    if not math.isfinite(face_area) or face_area <= 1e-12:
-        return False
-
-    args, tools = List_TopoDS_Shape(), List_TopoDS_Shape()
-    args.Append(moved)
-    tools.Append(boundary_face)
-    op = BRepAlgoAPI_Common()
-    op.SetArguments(args)
-    op.SetTools(tools)
-    op.SetNonDestructive(True)
-    op.Build()
-    if not op.IsDone():
-        return False
-    common = op.Shape()
-    if _document_empty_result(common):
-        return False
-
-    common_props = GProp_GProps()
-    BRepGProp.SurfaceProperties_s(common, common_props, 1e-12)
-    common_area = float(common_props.Mass())
-    tol = max(1e-6 * face_area, 1e-9)
-    return math.isfinite(common_area) and common_area >= face_area - tol
+    vector = [float(c) for c in vec]
+    if len(vector) != 3 or not all(math.isfinite(c) for c in vector):
+        raise KernelError("a face-coverage translation must be three finite numbers")
+    data = [bytes(shape_to_bytes(shape, triangles=False)) for shape in (face, boundary_face)]
+    if not all(0 < len(item) <= native_geometry.MAX_BUFFER_BYTES for item in data):
+        raise KernelError("face-coverage input exceeds transport budget")
+    buffers = [(ctypes.c_ubyte * len(item)).from_buffer_copy(item) for item in data]
+    vec3 = (ctypes.c_double * 3)(*vector)
+    covers = ctypes.c_int32(0)
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        if binding is None or not hasattr(binding.library,
+                                          "narwhal_geometry_core_face_covers_translated_v1"):
+            raise KernelError("native face coverage unavailable")
+        fn = binding.library.narwhal_geometry_core_face_covers_translated_v1
+        bytep = ctypes.POINTER(ctypes.c_ubyte)
+        fn.argtypes = [bytep, ctypes.c_size_t, bytep, ctypes.c_size_t,
+                       ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_int32)]
+        fn.restype = ctypes.c_int64
+        status = fn(buffers[0], len(data[0]), buffers[1], len(data[1]), vec3,
+                    ctypes.byref(covers))
+    if status != 0:
+        raise KernelError(f"native face coverage failed ({status})")
+    return covers.value == 1
 
 
 def split_face(face, tool_wires):

@@ -1710,6 +1710,64 @@
       },
       "issue": null,
       "note": "Python OCP primitives retired after native recipe replay became the only production path."
+    },
+    {
+      "id": "occt-python-document-differences",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "document_exclusive_volume",
+        "_document_difference_pair",
+        "_document_correspondence_differences"
+      ],
+      "bytes": 1249,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/exact_conversion.rs narwhal_geometry_core_document_differences_v1 (shared-filler A-B/B-A cuts, seam-safe NURBS retry, volumes or open support) and narwhal_geometry_core_face_covers_translated_v1 (exact Common coverage, span-safe areas); document_exclusive_volume_pair, document_same_open_support and face_covers_translated_face now only serialize their operands",
+      "status": "retired",
+      "reachable": "none: document_exclusive_volume had no caller; the pair, open-support and face-coverage callers now run native",
+      "evidence": {
+        "tests": [
+          "spike/test_document_correspondence.py",
+          "spike/test_move_face_edge_constraints.py",
+          "spike/test_document_worker_bounds.py",
+          "spike/test_document_exact_work.py",
+          "spike/test_document_save_repair.py",
+          "native/geometry_core/src/exact_conversion.rs"
+        ],
+        "mutants": [
+          "exact_conversion.inc invalid result accepted: Rust test and test_invalid_native_difference_is_not_a_proof RED",
+          "exact_conversion.inc open support checks only A-B: Rust test and test_native_open_edges_and_trimmed_surfaces RED",
+          "exact_conversion.inc NURBS retry removed: Rust test and test_retry_proves_both_directions_on_exact_scratch_copies RED",
+          "exact_conversion.inc retry skips NURBS conversion: B-spline face witness RED (Rust and Python)",
+          "exact_conversion.inc retry reuses the shared filler: Rust test and retry test RED",
+          "exact_conversion.inc empty compound treated as invalid: Rust test and test_empty_results_are_not_invalid_nonempty_geometry RED",
+          "exact_conversion.inc coverage accepts any overlap: test_face_coverage_is_exact_on_real_faces RED",
+          "exact_conversion.inc coverage ignores the translation: test_face_coverage_is_exact_on_real_faces RED"
+        ]
+      },
+      "issue": null,
+      "note": "Face coverage parity on 7 real cases (square/disk under big, 1x1, holed and missed plates) matched the retired Python exactly. Native areas use span_safe_surface (#404), so a knotted extrusion face is now measured correctly where the Python raw BRepGProp call was not."
+    },
+    {
+      "id": "document-worker-dead-exclusive-volume",
+      "python_file": "narwhal3d/document_worker.py",
+      "symbols": [
+        "_exclusive_volume"
+      ],
+      "bytes": 111,
+      "native_adapter": null,
+      "native_replacement": "none: no caller anywhere; the worker uses _exclusive_volume_pair",
+      "status": "retired",
+      "reachable": "none: uncalled helper",
+      "evidence": {
+        "tests": [
+          "spike/test_document_correspondence.py"
+        ],
+        "mutants": [
+          "def _exclusive_volume reintroduced in document_worker.py: ledger check RED (retired symbol still defined)"
+        ]
+      },
+      "issue": null,
+      "note": "Dead wrapper of the retired occt_backend.document_exclusive_volume."
     }
   ]
 }

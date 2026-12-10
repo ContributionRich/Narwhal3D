@@ -105,6 +105,9 @@ enum NarwhalGeometryQualityScope {
 /* Live-shape NURBS conversion with exact angular endpoint support construction.
  * Raw untrusted BinTools decoding requires the same supervised boundary. */
 int64_t narwhal_geometry_core_nurbs_convert_seam_safe_v1(const uint8_t*, size_t, uint8_t*, size_t);
+typedef struct { double volumes[2]; int32_t support; int32_t detail; int32_t retried; int32_t converted; } NarwhalDocumentDifferencesV1;
+int64_t narwhal_geometry_core_document_differences_v1(const uint8_t*, size_t, const uint8_t*, size_t, uint32_t, uint32_t, NarwhalDocumentDifferencesV1*);
+int64_t narwhal_geometry_core_face_covers_translated_v1(const uint8_t*, size_t, const uint8_t*, size_t, const double*, int32_t*);
 
 /* Exact volume: output[5] = {volume, cx, cy, cz, error}; centre NaN for zero volume.
  * eps in (0, 1) is the integration epsilon; only_closed (0/1) counts only closed shells.

@@ -1154,5 +1154,50 @@ class RealOcctSolidConstraintsTests(unittest.TestCase):
         self.assertAlmostEqual(hi_par[2], 3.0, delta=1e-9)
 
 
+    def test_face_coverage_is_exact_on_real_faces(self):
+        """Native face coverage on real OCCT faces; expected answers follow from the layout.
+
+        A 2x2 square (or r=1 disk) at z=2 moves up 3 onto the underside of a plate at z=5.
+        The 10x10 plate covers it; a 1x1 plate, a plate with an r=0.5 hole under it, or a
+        plate the move misses do not.
+        """
+        from narwhal3d.kernel import occt_backend as ob  # noqa: E402
+        from OCP.BRepGProp import BRepGProp
+        from OCP.GProp import GProp_GProps
+
+        if not ob.available():
+            self.skipTest(f"OCCT unavailable: {ob.unavailable_reason()}")
+
+        def z(face):
+            props = GProp_GProps()
+            BRepGProp.SurfaceProperties_s(face, props)
+            return props.CentreOfMass().Z()
+
+        def at(z0, **recipe):
+            return ob.from_recipe({**recipe, "xform": [1, 0, 0, 0, 0, 1, 0, 0,
+                                                       0, 0, 1, z0, 0, 0, 0, 1]})
+
+        top = lambda shape: max(ob.unique_faces(shape), key=z)  # noqa: E731
+        bottom = lambda shape: min(ob.unique_faces(shape), key=z)  # noqa: E731
+        square = top(ob.from_recipe({"kind": "box", "dx": 2, "dy": 2, "dz": 2}))
+        disk = top(ob.from_recipe({"kind": "cylinder", "radius": 1, "height": 2}))
+        big = bottom(at(5, kind="box", dx=10, dy=10, dz=1))
+        tiny = bottom(at(5, kind="box", dx=1, dy=1, dz=1))
+        holed = bottom(ob.boolean(at(5, kind="box", dx=10, dy=10, dz=1),
+                                  at(4, kind="cylinder", radius=0.5, height=3), "DIFFERENCE"))
+        for label, face, boundary, vec, expected in (
+                ("square under the big plate", square, big, (0, 0, 3), True),
+                ("square under a 1x1 plate", square, tiny, (0, 0, 3), False),
+                ("square over the hole", square, holed, (0, 0, 3), False),
+                ("square moved off the plate", square, big, (20, 0, 3), False),
+                ("disk under the big plate", disk, big, (2, 2, 3), True),
+                ("disk over the hole", disk, holed, (0, 0, 3), False),
+                ("disk beside the hole", disk, holed, (5, 5, 3), True)):
+            with self.subTest(label):
+                self.assertIs(ob.face_covers_translated_face(face, boundary, vec), expected)
+        with self.assertRaises(ob.KernelError):
+            ob.face_covers_translated_face(square, big, (0, 0, float("nan")))
+
+
 if __name__ == "__main__":
     unittest.main()
