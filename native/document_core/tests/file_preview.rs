@@ -435,7 +435,11 @@ fn tile_previews_keep_the_library_grid_under_a_transparent_render() {
         "background is the Library tile fill, not white"
     );
     let line = at(TILE_GRID_STEP, 5);
-    assert_ne!(line, TILE_FILL, "grid lines are visible");
+    assert_eq!(
+        line,
+        [166, 177, 191],
+        "grid lines are the Library's, over the grey"
+    );
     assert!(
         line.iter().zip(TILE_FILL).all(|(l, f)| *l < f),
         "grid lines are darker: {line:?}"

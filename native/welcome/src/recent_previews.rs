@@ -549,6 +549,12 @@ mod tests {
             }
         }
         let coverage = covered as f32 / total as f32;
+        let sample = canvas[20 * w + 12];
+        assert_eq!(
+            [sample[0], sample[1], sample[2]],
+            [170, 181, 193],
+            "the tile shows the light viewport grey behind the grid"
+        );
         assert!(
             coverage > 0.99,
             "preview covers {:.0}% of the tile",

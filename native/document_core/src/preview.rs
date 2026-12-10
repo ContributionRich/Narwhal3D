@@ -728,10 +728,11 @@ pub fn embed_preview(path: &Path, image: &Rgba) -> Result<()> {
     result
 }
 
-/// OURS: the Library tile art background (`library_panel.py`, light theme): fill
-/// (237, 242, 248) with 1 px lines of (90, 116, 151) at 5.5 % opacity. Lines are spaced
-/// for a preview shown at roughly half size, so they match the Library's 18 px cells.
-pub const TILE_FILL: [u8; 3] = [237, 242, 248];
+/// OURS: the Recent-tile preview background. The fill is the app's light-theme viewport
+/// background (`narwhal3d/design.py` `VIEWPORT_BG` = #AAB5C1), slightly greyer than the
+/// Library tiles; the grid lines are the Library tile's (`library_panel.py`): (90, 116, 151)
+/// at 5.5 % opacity, spaced for a preview shown at roughly half size.
+pub const TILE_FILL: [u8; 3] = [170, 181, 193];
 pub const TILE_GRID: [u8; 3] = [90, 116, 151];
 pub const TILE_GRID_ALPHA: f32 = 0.055;
 pub const TILE_GRID_STEP: u32 = 32;
