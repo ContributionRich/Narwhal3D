@@ -333,8 +333,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and PR #456 (Extend Join=Yes and Join=No output planner and integration suite).
 // Gate29 integration: union of the #456 Extend Join suite and the selection-state suite.
 const REVIEWED_DISPATCH_SHA: &str =
-    "62e91bda2a0969c5a4661a454a9e189388bdf54d8d6b84877d0baef42bed255e";
-const REVIEWED_ADDITIONS: [&str; 81] = [
+    "64a2b890f64198067ce8bbc5f5b3908ad3d3448f4563d9e0dbf700dd0ff2a515";
+const REVIEWED_ADDITIONS: [&str; 82] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -506,6 +506,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_pipe_options.py
 "#,
     r#"    spike/test_loft_closed_point.py
+"#,
+    r#"    spike/test_sweep_frames_native.py
 "#,
     r#"    spike/test_split_isocurve_shrink.py
 "#,

@@ -106,6 +106,7 @@ pub mod surface_offset;
 pub(crate) mod surface_record;
 pub mod svg_import;
 pub mod svgpath;
+pub mod sweep_frames;
 pub mod sweep_options;
 pub mod transform_normal;
 pub mod tween;

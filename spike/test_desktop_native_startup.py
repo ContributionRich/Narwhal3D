@@ -102,6 +102,17 @@ PROTOCOL_EXPORTS.update({name: owner for name, owner in REQUIRED_PURE_EXPORTS.it
 REQUIRED_PURE_EXPORTS['narwhal_pure_core_remove_join_cv_v1'] = 'joint'
 PROTOCOL_EXPORTS['narwhal_pure_core_remove_join_cv_v1'] = 'joint'
 
+REQUIRED_PURE_EXPORTS.update({
+    'narwhal_pure_core_sweep_rail_stations_v1': 'sweep_frames',
+    'narwhal_pure_core_sweep1_frames_v1': 'sweep_frames',
+    'narwhal_pure_core_sweep2_frames_v1': 'sweep_frames',
+})
+PROTOCOL_EXPORTS.update({
+    'narwhal_pure_core_sweep_rail_stations_v1': 'sweep_frames',
+    'narwhal_pure_core_sweep1_frames_v1': 'sweep_frames',
+    'narwhal_pure_core_sweep2_frames_v1': 'sweep_frames',
+})
+
 
 def elf_export_entries(data):
     """Test-only ELF64 metadata, not a loader; modify only temporary copied SOs.

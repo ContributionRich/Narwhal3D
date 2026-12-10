@@ -716,6 +716,7 @@ PURE_SUITES=(
     spike/test_loft_closed_point.py
     spike/test_units_custom_and_layer_state_import.py
     spike/test_sweep_options.py
+    spike/test_sweep_frames_native.py
     spike/test_gumball_extrude_face.py
     spike/test_move_face_edge_constraints.py
     spike/test_measure.py

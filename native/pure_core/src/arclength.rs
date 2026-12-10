@@ -17,6 +17,8 @@
 //! parameters are positions along an existing curve; this never creates or changes
 //! document geometry.
 
+use std::sync::OnceLock;
+
 use crate::nearest::Nurbs;
 use crate::nearest_record::{self, Eval};
 
@@ -242,6 +244,178 @@ impl Prepared<'_, '_> {
         }
         Some(t)
     }
+    /// Domain-aware arc length to `t` for interior station inversion.
+    fn length_to_interior(&self, t: f64, eps: f64) -> Option<f64> {
+        if t <= self.t0 + eps {
+            return Some(0.0);
+        }
+        if t >= self.t1 - eps {
+            return Some(self.total);
+        }
+        let k = bisect_left(self.knots, t - eps);
+        Some(self.cum[k] + self.gauss_span(self.cut(k), t)?)
+    }
+
+    /// Invert an interior arc-length target `0 < s < total` without snapping to endpoints.
+    fn invert_interior(&self, s: f64, tol: f64, eps: f64) -> Option<f64> {
+        let total = self.total;
+        if !total.is_finite() || total <= 0.0 {
+            return Some(self.t0 + (self.t1 - self.t0) * 0.5);
+        }
+        let stop = (tol * 1e-3).min(total * 1e-9).max(1e-15);
+        let (mut lo, mut hi) = (self.t0, self.t1);
+        let mut t = self.t0 + (self.t1 - self.t0) * (s / total);
+        for _ in 0..NEWTON_STEPS {
+            let f = self.length_to_interior(t, eps)? - s;
+            if f.abs() <= stop {
+                break;
+            }
+            if f > 0.0 {
+                hi = t;
+            } else {
+                lo = t;
+            }
+            let speed = self.speed(t)?;
+            let step = if speed > PARAM_EPS {
+                t - f / speed
+            } else {
+                0.5 * (lo + hi)
+            };
+            t = if lo < step && step < hi {
+                step
+            } else {
+                0.5 * (lo + hi)
+            };
+        }
+        t.is_finite().then_some(t)
+    }
+}
+
+/// 24-point Gauss-Legendre rule on `[-1, 1]`, matching `arclength._gauss_legendre(24)`.
+fn gauss_legendre_24() -> &'static ([f64; GL_ORDER], [f64; GL_ORDER]) {
+    static RULE: OnceLock<([f64; GL_ORDER], [f64; GL_ORDER])> = OnceLock::new();
+    RULE.get_or_init(|| {
+        let mut nodes = [0.0; GL_ORDER];
+        let mut weights = [0.0; GL_ORDER];
+        let nf = GL_ORDER as f64;
+        for i in 0..GL_ORDER {
+            let mut x = (std::f64::consts::PI * (i as f64 + 0.75) / (nf + 0.5)).cos();
+            let mut dp = 0.0;
+            for _ in 0..100 {
+                let (mut p0, mut p1) = (1.0, 0.0);
+                for k in 1..=GL_ORDER {
+                    let kf = k as f64;
+                    let next = ((2.0 * kf - 1.0) * x * p0 - (kf - 1.0) * p1) / kf;
+                    p1 = p0;
+                    p0 = next;
+                }
+                dp = nf * (x * p0 - p1) / (x * x - 1.0);
+                let dx = p0 / dp;
+                x -= dx;
+                if dx.abs() <= 1e-15 {
+                    break;
+                }
+            }
+            nodes[i] = x;
+            weights[i] = 2.0 / ((1.0 - x * x) * dp * dp);
+        }
+        (nodes, weights)
+    })
+}
+
+/// Station parameters evenly spaced by normalised arc length on `curve`.
+///
+/// Reuses `Prepared`'s Gauss-Legendre span integration and bisection-guarded Newton
+/// inversion (`arclength._prepare` / `_invert`). Interior stations always invert
+/// without snapping to endpoints; returns `None` when `n < 2`, `tol` is
+/// non-positive/non-finite, or curve evaluation fails.
+pub(crate) fn station_params_by_arclength(
+    curve: &Nurbs<'_>,
+    n: usize,
+    tol: f64,
+) -> Option<Vec<f64>> {
+    if n < 2 || !tol.is_finite() || tol <= 0.0 {
+        return None;
+    }
+    let (t0, t1) = curve.domain();
+    if !t0.is_finite() || !t1.is_finite() || t1 < t0 {
+        return None;
+    }
+    let (nodes, weights) = gauss_legendre_24();
+    let span = t1 - t0;
+    let eps = if span > 0.0 {
+        (span * PARAM_EPS).min(PARAM_EPS)
+    } else {
+        0.0
+    };
+    let (_, raw_knots) = curve.degree_and_knots();
+    let mut interior: Vec<f64> = raw_knots
+        .iter()
+        .copied()
+        .filter(|&k| k > t0 + eps && k < t1 - eps)
+        .collect();
+    interior.sort_by(f64::total_cmp);
+    interior.dedup();
+
+    let mut cuts = Vec::with_capacity(interior.len() + 2);
+    cuts.push(t0);
+    cuts.extend_from_slice(&interior);
+    cuts.push(t1);
+
+    let probe = Prepared {
+        curve: Speed::Nurbs(curve),
+        exact: false,
+        end_branch: false,
+        t0,
+        t1,
+        knots: &interior,
+        cum: &[],
+        total: 0.0,
+        nodes,
+        weights,
+    };
+    let mut cum = Vec::with_capacity(cuts.len());
+    cum.push(0.0);
+    for seg in cuts.windows(2) {
+        let len = probe.gauss_span(seg[0], seg[1])?;
+        if !len.is_finite() {
+            return None;
+        }
+        cum.push(cum[cum.len() - 1] + len);
+    }
+    let total = *cum.last()?;
+    if !total.is_finite() {
+        return None;
+    }
+
+    let prepared = Prepared {
+        curve: Speed::Nurbs(curve),
+        exact: false,
+        end_branch: false,
+        t0,
+        t1,
+        knots: &interior,
+        cum: &cum,
+        total,
+        nodes,
+        weights,
+    };
+    let denom = (n - 1) as f64;
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        if i == 0 {
+            out.push(t0);
+        } else if i == n - 1 {
+            out.push(t1);
+        } else if total <= 0.0 {
+            out.push(t0 + span * (i as f64) / denom);
+        } else {
+            let s = total * (i as f64) / denom;
+            let t = prepared.invert_interior(s, tol, eps)?;
+            out.push(t);
+        }
+    }
+    Some(out)
 }
 
 /// `PreparedLength.parameter_at(s, tolerance)` for each of `lengths`.
