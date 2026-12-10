@@ -1,0 +1,468 @@
+{
+  "alignments": [
+    "CPlane",
+    "Object",
+    "World",
+    "View"
+  ],
+  "compact_coordinates": [
+    {
+      "input": null,
+      "output": "x -  y -  z -"
+    },
+    {
+      "input": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "output": "x 0.000  y 0.000  z 0.000"
+    },
+    {
+      "input": [
+        25.075,
+        -12.5,
+        0.0
+      ],
+      "output": "x 25.075  y -12.500  z 0.000"
+    },
+    {
+      "input": [
+        -12345.678,
+        987654.321,
+        -0.001
+      ],
+      "output": "x -12345.678  y 987654.321  z -0.001"
+    },
+    {
+      "input": [
+        14.667,
+        0.0,
+        1.943
+      ],
+      "output": "x 14.667  y 0.000  z 1.943"
+    },
+    {
+      "input": [
+        1.0,
+        2.0,
+        -3.0
+      ],
+      "output": "x 1.000  y 2.000  z -3.000"
+    },
+    {
+      "input": [
+        -0.0,
+        123456.789,
+        -999999.999
+      ],
+      "output": "x -0.000  y 123456.789  z -999999.999"
+    }
+  ],
+  "coord_field_width": 10,
+  "coordinate_placeholder": "x -          y -          z -         ",
+  "padded_coordinates": [
+    {
+      "input": null,
+      "output": "x -          y -          z -         "
+    },
+    {
+      "input": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "output": "x 0.000      y 0.000      z 0.000     "
+    },
+    {
+      "input": [
+        25.075,
+        -12.5,
+        0.0
+      ],
+      "output": "x 25.075     y -12.500    z 0.000     "
+    },
+    {
+      "input": [
+        -12345.678,
+        987654.321,
+        -0.001
+      ],
+      "output": "x -12345.678 y 987654.321 z -0.001    "
+    },
+    {
+      "input": [
+        14.667,
+        0.0,
+        1.943
+      ],
+      "output": "x 14.667     y 0.000      z 1.943     "
+    },
+    {
+      "input": [
+        1.0,
+        2.0,
+        -3.0
+      ],
+      "output": "x 1.000      y 2.000      z -3.000    "
+    },
+    {
+      "input": [
+        -0.0,
+        123456.789,
+        -999999.999
+      ],
+      "output": "x -0.000     y 123456.789 z -999999.999"
+    }
+  ],
+  "panes": [
+    {
+      "clickable": true,
+      "id": "cplane",
+      "kind": "readout",
+      "label": "CPlane",
+      "width_chars": 6
+    },
+    {
+      "clickable": false,
+      "id": "coordinates",
+      "kind": "readout",
+      "label": "x y z",
+      "width_chars": 38
+    },
+    {
+      "clickable": true,
+      "id": "units",
+      "kind": "readout",
+      "label": "Units",
+      "width_chars": 12
+    },
+    {
+      "clickable": true,
+      "id": "layer",
+      "kind": "readout",
+      "label": "Layer",
+      "width_chars": 12
+    },
+    {
+      "clickable": true,
+      "id": "grid_snap",
+      "kind": "toggle",
+      "label": "Grid Snap",
+      "width_chars": 9
+    },
+    {
+      "clickable": true,
+      "id": "ortho",
+      "kind": "toggle",
+      "label": "Ortho",
+      "width_chars": 5
+    },
+    {
+      "clickable": true,
+      "id": "planar",
+      "kind": "toggle",
+      "label": "Planar",
+      "width_chars": 6
+    },
+    {
+      "clickable": true,
+      "id": "osnap",
+      "kind": "toggle",
+      "label": "Osnap",
+      "width_chars": 5
+    },
+    {
+      "clickable": true,
+      "id": "smarttrack",
+      "kind": "toggle",
+      "label": "SmartTrack",
+      "width_chars": 10
+    },
+    {
+      "clickable": true,
+      "id": "gumball",
+      "kind": "alignment",
+      "label": "Gumball",
+      "width_chars": 16
+    },
+    {
+      "clickable": true,
+      "id": "auto_cplane",
+      "kind": "alignment",
+      "label": "Auto CPlane",
+      "width_chars": 20
+    },
+    {
+      "clickable": true,
+      "id": "record_history",
+      "kind": "toggle",
+      "label": "Record History",
+      "width_chars": 14
+    },
+    {
+      "clickable": true,
+      "id": "filter",
+      "kind": "toggle",
+      "label": "Filter",
+      "width_chars": 6
+    },
+    {
+      "clickable": true,
+      "id": "info",
+      "kind": "readout",
+      "label": "Info",
+      "width_chars": 12
+    },
+    {
+      "clickable": true,
+      "id": "tolerance",
+      "kind": "readout",
+      "label": "Absolute Tolerance",
+      "width_chars": 26
+    }
+  ],
+  "scenarios": [
+    {
+      "active": {
+        "auto_cplane": false,
+        "coordinates": false,
+        "cplane": false,
+        "filter": false,
+        "grid_snap": true,
+        "gumball": true,
+        "info": false,
+        "layer": false,
+        "ortho": false,
+        "osnap": true,
+        "planar": false,
+        "record_history": false,
+        "smarttrack": false,
+        "tolerance": false,
+        "units": false
+      },
+      "name": "millimeters_cplane_negative",
+      "rendered": {
+        "auto_cplane": "Auto CPlane (Object)",
+        "coordinates": "x -12.500    y 25.075     z -0.001    ",
+        "cplane": "CPlane",
+        "filter": "Filter",
+        "grid_snap": "Grid Snap",
+        "gumball": "Gumball (CPlane)",
+        "info": "Memory use",
+        "layer": "Default",
+        "ortho": "Ortho",
+        "osnap": "Osnap",
+        "planar": "Planar",
+        "record_history": "Record History",
+        "smarttrack": "SmartTrack",
+        "tolerance": "Absolute Tolerance: 0.001",
+        "units": "Millimeters"
+      },
+      "state": {
+        "auto_cplane": {
+          "alignment": "Object",
+          "on": false
+        },
+        "coordinates": [
+          -12.5,
+          25.075,
+          -0.001
+        ],
+        "cplane": "CPlane",
+        "filter": false,
+        "grid_snap": true,
+        "gumball": {
+          "alignment": "CPlane",
+          "on": true
+        },
+        "info": "Memory use",
+        "layer": "Default",
+        "ortho": false,
+        "osnap": true,
+        "planar": false,
+        "record_history": false,
+        "smarttrack": false,
+        "tolerance": "Absolute Tolerance: 0.001",
+        "units": "Millimeters"
+      }
+    },
+    {
+      "active": {
+        "auto_cplane": true,
+        "coordinates": false,
+        "cplane": false,
+        "filter": true,
+        "grid_snap": false,
+        "gumball": false,
+        "info": false,
+        "layer": false,
+        "ortho": true,
+        "osnap": false,
+        "planar": true,
+        "record_history": true,
+        "smarttrack": true,
+        "tolerance": false,
+        "units": false
+      },
+      "name": "inches_world_large",
+      "rendered": {
+        "auto_cplane": "Auto CPlane (View)",
+        "coordinates": "x -12345.678 y 987654.321 z 0.000     ",
+        "cplane": "World",
+        "filter": "Filter",
+        "grid_snap": "Grid Snap",
+        "gumball": "Gumball (World)",
+        "info": "Object count",
+        "layer": "varies",
+        "ortho": "Ortho",
+        "osnap": "Osnap",
+        "planar": "Planar",
+        "record_history": "Record History",
+        "smarttrack": "SmartTrack",
+        "tolerance": "Absolute Tolerance: 0.01",
+        "units": "Inches"
+      },
+      "state": {
+        "auto_cplane": {
+          "alignment": "View",
+          "on": true
+        },
+        "coordinates": [
+          -12345.678,
+          987654.321,
+          0.0
+        ],
+        "cplane": "World",
+        "filter": true,
+        "grid_snap": false,
+        "gumball": {
+          "alignment": "World",
+          "on": false
+        },
+        "info": "Object count",
+        "layer": "varies",
+        "ortho": true,
+        "osnap": false,
+        "planar": true,
+        "record_history": true,
+        "smarttrack": true,
+        "tolerance": "Absolute Tolerance: 0.01",
+        "units": "Inches"
+      }
+    },
+    {
+      "active": {
+        "auto_cplane": false,
+        "coordinates": false,
+        "cplane": false,
+        "filter": false,
+        "grid_snap": false,
+        "gumball": true,
+        "info": false,
+        "layer": false,
+        "ortho": false,
+        "osnap": false,
+        "planar": false,
+        "record_history": false,
+        "smarttrack": false,
+        "tolerance": false,
+        "units": false
+      },
+      "name": "meters_idle",
+      "rendered": {
+        "auto_cplane": "Auto CPlane (CPlane)",
+        "coordinates": "x -          y -          z -         ",
+        "cplane": "CPlane",
+        "filter": "Filter",
+        "grid_snap": "Grid Snap",
+        "gumball": "Gumball (Object)",
+        "info": "Info",
+        "layer": "Layer",
+        "ortho": "Ortho",
+        "osnap": "Osnap",
+        "planar": "Planar",
+        "record_history": "Record History",
+        "smarttrack": "SmartTrack",
+        "tolerance": "Absolute Tolerance",
+        "units": "Meters"
+      },
+      "state": {
+        "auto_cplane": null,
+        "coordinates": null,
+        "cplane": "CPlane",
+        "filter": false,
+        "grid_snap": false,
+        "gumball": "Object",
+        "info": null,
+        "layer": null,
+        "ortho": false,
+        "osnap": false,
+        "planar": false,
+        "record_history": false,
+        "smarttrack": false,
+        "tolerance": null,
+        "units": "Meters"
+      }
+    },
+    {
+      "active": {
+        "auto_cplane": true,
+        "coordinates": false,
+        "cplane": false,
+        "filter": false,
+        "grid_snap": false,
+        "gumball": true,
+        "info": false,
+        "layer": false,
+        "ortho": false,
+        "osnap": false,
+        "planar": false,
+        "record_history": false,
+        "smarttrack": false,
+        "tolerance": false,
+        "units": false
+      },
+      "name": "screenshot_state",
+      "rendered": {
+        "auto_cplane": "Auto CPlane (Object)",
+        "coordinates": "x -          y -          z -         ",
+        "cplane": "CPlane",
+        "filter": "Filter",
+        "grid_snap": "Grid Snap",
+        "gumball": "Gumball (CPlane)",
+        "info": "Memory use",
+        "layer": "Default",
+        "ortho": "Ortho",
+        "osnap": "Osnap",
+        "planar": "Planar",
+        "record_history": "Record History",
+        "smarttrack": "SmartTrack",
+        "tolerance": "Absolute Tolerance",
+        "units": "Millimeters"
+      },
+      "state": {
+        "auto_cplane": {
+          "alignment": "Object",
+          "on": true
+        },
+        "coordinates": null,
+        "cplane": "CPlane",
+        "filter": false,
+        "grid_snap": false,
+        "gumball": {
+          "alignment": "CPlane",
+          "on": true
+        },
+        "info": "Memory use",
+        "layer": "Default",
+        "ortho": false,
+        "osnap": false,
+        "planar": false,
+        "record_history": false,
+        "smarttrack": false,
+        "units": "Millimeters"
+      }
+    }
+  ]
+}
