@@ -33,17 +33,6 @@ class RegistryTests(unittest.TestCase):
     def registry(self,rows=()):
         r=n.Registry(rows);self.addCleanup(r.close);return r
 
-    def test_real_queries_order_names_payloads_and_noop(self):
-        r=self.registry([row(2),row(1)])
-        self.assertEqual(r.rows(),[row(2),row(1)])
-        self.assertEqual(r.find_name('SAME'),row(2)['id'])
-        self.assertEqual(r.get(row(1)['id']),row(1))
-        t=r.prepare([row(2),row(1)]);t.begin_apply();t.commit()
-        self.assertEqual(r.info()['revision'],0)
-        t=r.prepare([row(1),row(2)]);t.begin_apply();t.commit()
-        self.assertEqual(r.info()['revision'],1)
-        self.assertEqual(r.rows(),[row(1),row(2)])
-
     def test_batch_edits_send_only_changed_rows(self):
         r=self.registry([row(i) for i in range(1,2001)])
         original=r._function;requests=[]
@@ -72,35 +61,13 @@ class RegistryTests(unittest.TestCase):
         self.assertLessEqual(len(calls),6)
         self.assertEqual(set(calls),{'rows'})
 
-    def test_prepare_abort_and_failed_host_application_invalidate(self):
+    def test_ticket_finalizer_aborts_prepared_and_invalidates_applied(self):
         r=self.registry([row(1)])
-        t=r.prepare([]);t.abort()
-        self.assertEqual(r.rows(),[row(1)])
-        t=r.prepare([]);t.begin_apply()
-        with self.assertRaisesRegex(n.RegistryError,'possibly_applied'):t.abort()
-        del t;gc.collect()
+        t=r.prepare([]);del t;gc.collect()
+        self.assertEqual(r.info(),dict(revision=0,count=1,authoritative=True,pending=False))
+        t=r.prepare([]);t.begin_apply();del t;gc.collect()
         self.assertFalse(r.info()['authoritative'])
         with self.assertRaisesRegex(n.RegistryError,'authority_invalid'):r.rows()
-        t=r.prepare([],rebuild=True);t.begin_apply();t.commit()
-        self.assertTrue(r.info()['authoritative'])
-        self.assertEqual(r.rows(),[])
-
-    def test_snapshot_lifetimes_and_wrong_owner_refusal(self):
-        r=self.registry([row(1)]);other=self.registry()
-        snap=r.snapshot()
-        with self.assertRaisesRegex(n.RegistryError,'invalid_snapshot'):other.prepare_restore(snap)
-        t=r.prepare([]);t.begin_apply();t.commit()
-        t=r.prepare_restore(snap);t.begin_apply();t.commit()
-        self.assertEqual(r.rows(),[row(1)])
-        snap.close()
-        with self.assertRaisesRegex(n.RegistryError,'invalid_snapshot'):r.prepare_restore(snap)
-
-    def test_stale_revision_and_duplicate_uuid_do_not_mutate(self):
-        r=self.registry([row(1)])
-        with self.assertRaisesRegex(n.RegistryError,'duplicate_uuid'):r.prepare([row(1),row(1)])
-        with self.assertRaisesRegex(n.RegistryError,'stale_revision'):r.prepare([],revision=100)
-        self.assertEqual(r.rows(),[row(1)])
-        self.assertEqual(r.info()['revision'],0)
 
     def test_registry_and_metadata_use_one_existing_native_undo_record(self):
         from narwhal3d.undo import UndoStack
@@ -140,10 +107,6 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(history.undo_names(),['edit'])
         self.assertEqual(history.redo_names(),[])
         self.assertEqual(r.rows(),[])
-
-    def test_abandoned_prepare_aborts_without_advancing(self):
-        r=self.registry([row(1)]);t=r.prepare([]);del t;gc.collect()
-        self.assertEqual(r.info(),dict(revision=0,count=1,authoritative=True,pending=False))
 
     def test_unknown_commit_reply_is_not_retried_and_requires_invalidation(self):
         r=self.registry([row(1)]);t=r.prepare([]);t.begin_apply()

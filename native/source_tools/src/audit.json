@@ -218,6 +218,7 @@
       "native/application_core/tests/data/history30_trace.provenance.json",
       "native/application_core/tests/history30_golden.rs",
       "native/application_core/tests/history_protocol.rs",
+      "native/application_core/tests/load_save_jobs_protocol.rs",
       "native/application_core/tests/protocol.rs",
       "native/automation_core/Cargo.lock",
       "native/automation_core/Cargo.toml",
