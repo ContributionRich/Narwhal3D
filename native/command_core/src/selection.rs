@@ -38,6 +38,9 @@ pub const SELECT_PREVIOUS: u32 = 17;
 pub const SELECT_DUPLICATES: u32 = 18;
 /// One answer at Select's "Select objects:" prompt: `arguments[0]` = the typed word.
 pub const SELECT_WORD: u32 = 19;
+/// SelID: `arguments[0]` = the typed object ID; each row's `fingerprint` carries that object's
+/// `Attributes.Id` text. Adds to the selection like SelName.
+pub const SELECT_ID: u32 = 20;
 
 /// Object kinds the host reports (the rhino3dm geometry class).
 pub const OBJECT_OTHER: u32 = 0;
@@ -80,7 +83,8 @@ pub struct ObjectFacts {
     pub user_text: Vec<(String, String)>,
     /// `Attributes.LayerIndex`.
     pub layer: u32,
-    /// The host's shape-and-position fingerprint (SelDup); `None` when unreadable.
+    /// A host text fact: SelDup's shape-and-position fingerprint, or SelID's object ID text;
+    /// `None` when unreadable (or not asked for).
     pub fingerprint: Option<String>,
 }
 
@@ -272,6 +276,23 @@ fn text_matches(text: &str, pattern: &str) -> bool {
     go(&text.chars().collect::<Vec<_>>(), &toks)
 }
 
+/// A canonical object ID (`8-4-4-4-12` hexadecimal digits), optionally in braces, lowercased.
+/// `None` when `text` is not one.
+fn canonical_object_id(text: &str) -> Option<String> {
+    let t = strip_py(text);
+    let t = t
+        .strip_prefix('{')
+        .map_or(Some(t), |inner| inner.strip_suffix('}'))?;
+    let groups: Vec<&str> = t.split('-').collect();
+    let widths = [8usize, 4, 4, 4, 12];
+    let ok = groups.len() == widths.len()
+        && groups
+            .iter()
+            .zip(widths)
+            .all(|(g, w)| g.len() == w && g.chars().all(|c| c.is_ascii_hexdigit()));
+    ok.then(|| t.to_ascii_lowercase())
+}
+
 /// The property family: `Ok(rows)` (indices into `objects`, then `before`, for
 /// [`APPLY_ADD`]) or `Err(refusal line)`. `groups` is the document group table.
 pub fn select_property(
@@ -296,6 +317,37 @@ pub fn select_property(
                 return Some(Err(format!(
                     "SelName: no visible, unlocked object matching {}",
                     crate::text::repr(pattern)
+                )));
+            }
+            rows
+        }
+        SELECT_ID => {
+            let typed = arg(0);
+            if strip_py(typed).is_empty() {
+                return Some(Err("SelID: no object ID given".into()));
+            }
+            let quoted = crate::text::repr(typed);
+            let Some(id) = canonical_object_id(typed) else {
+                return Some(Err(format!(
+                    "SelID: {quoted} is not an object ID (expected 8-4-4-4-12 hexadecimal digits)"
+                )));
+            };
+            let found: Vec<usize> = (0..objects.len())
+                .filter(|&i| {
+                    objects[i]
+                        .fingerprint
+                        .as_deref()
+                        .and_then(canonical_object_id)
+                        .is_some_and(|other| other == id)
+                })
+                .collect();
+            if found.is_empty() {
+                return Some(Err(format!("SelID: no object with ID {quoted}")));
+            }
+            let rows: Vec<usize> = found.into_iter().filter(|&i| objects[i].normal()).collect();
+            if rows.is_empty() {
+                return Some(Err(format!(
+                    "SelID: the object with ID {quoted} is hidden or locked and cannot be selected"
                 )));
             }
             rows
@@ -743,7 +795,7 @@ pub unsafe extern "C" fn nc_selection_report(request: *mut SelectionRequest) -> 
             .map(|&i| i as usize)
             .collect();
         if wanted.iter().any(|&i| i >= objects.len() + before.len())
-            || !(SELECT_ALL..=SELECT_KEY_VALUE).contains(&r.command)
+            || !((SELECT_ALL..=SELECT_KEY_VALUE).contains(&r.command) || r.command == SELECT_ID)
         // later ids report from compute
         {
             return Err(MALFORMED);
