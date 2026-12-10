@@ -1,0 +1,1773 @@
+//! SPDX-License-Identifier: GPL-3.0-or-later
+//!
+//! Pure 2-D vector output computation for Print/PDF/SVG/AI/DXF/CDR:
+//! piecewise-Bezier span extraction, exact degree elevation for non-rational
+//! curves of degree <= 3, named Hermite approximation for rational/high-degree
+//! curves split until within `PAGE_TOL_MM`, parallel view projection, object
+//! visibility/width/colour resolution, and page layout (paper sizes, units,
+//! extents, scale, margins).
+//!
+//! Accuracy contract:
+//! - Non-rational curves of degree <= 3 (lines, polylines, quadratic/cubic
+//!   NURBS) are converted EXACTLY: degree elevation is exact.
+//! - Rational curves (circles, arcs, ellipses, conics) and curves of degree > 3
+//!   cannot be represented as a single exact cubic Bezier. Each span is fitted
+//!   with an explicit Hermite cubic approximation (`approx_fit_rational_span`)
+//!   that matches end points and end tangents exactly, and is subdivided at
+//!   midpoint until the worst sampled deviation is within tolerance
+//!   (`PAGE_TOL_MM` = 0.001 mm on paper).
+//! - Parallel projection is affine, so projecting Bezier control points adds
+//!   zero geometric error.
+
+use crate::{checked_slice, raw_span_is_valid};
+use std::mem::size_of;
+use std::ptr;
+
+/// Paper tolerance in millimetres (one micron on paper).
+pub const PAGE_TOL_MM: f64 = 0.001;
+
+/// Maximum recursive subdivision depth for `approx_fit_rational_span`.
+const MAX_APPROX_DEPTH: u32 = 18;
+
+/// Conservative safety caps for C ABI inputs/outputs.
+const MAX_POINTS: usize = 4_000_000;
+const MAX_CURVES: usize = 1_000_000;
+const MAX_OBJECTS: usize = 1_000_000;
+const MAX_CUBICS: usize = 4_000_000;
+const MAX_NAME_BYTES: usize = 128;
+
+pub const OK: i32 = 0;
+pub const ERR_SHORT: i32 = 1;
+pub const ERR_PERSPECTIVE: i32 = 2;
+pub const ERR_UNKNOWN_PAPER_SIZE: i32 = 3;
+pub const ERR_INVALID_CUSTOM_SIZE: i32 = 4;
+pub const ERR_INVALID: i32 = -1;
+
+pub const COLOR_MODE_PRINT: u32 = 0;
+pub const COLOR_MODE_DISPLAY: u32 = 1;
+pub const COLOR_MODE_BLACK_WHITE: u32 = 2;
+
+pub const PAPER_UNIT_MM: u8 = 0;
+pub const PAPER_UNIT_CM: u8 = 1;
+pub const PAPER_UNIT_IN: u8 = 2;
+
+/// A 3-D point `[x, y, z]`.
+pub type Vec3 = [f64; 3];
+/// A 4-D point `[x, y, z, w]` (either Euclidean+weight or homogeneous).
+pub type Vec4 = [f64; 4];
+/// A 3-D cubic Bezier `[p0, p1, p2, p3]`.
+pub type Cubic3 = [Vec3; 4];
+/// A 2-D cubic Bezier `[p0, p1, p2, p3]`.
+pub type Cubic2 = [[f64; 2]; 4];
+
+// ---------------------------------------------------------------------------
+// Paper sizes, units, and object style resolution
+// ---------------------------------------------------------------------------
+
+/// Resolve a standard paper size name in millimetres `(short_or_w, long_or_h)`.
+fn standard_paper_mm(name: &str) -> Option<(f64, f64)> {
+    match name {
+        "Letter" => Some((215.9, 279.4)),
+        "Legal" => Some((215.9, 355.6)),
+        "Tabloid" => Some((279.4, 431.8)),
+        "A4" => Some((210.0, 297.0)),
+        "A3" => Some((297.0, 420.0)),
+        "A2" => Some((420.0, 594.0)),
+        "A1" => Some((594.0, 841.0)),
+        "A0" => Some((841.0, 1189.0)),
+        _ => None,
+    }
+}
+
+/// Resolve `(width_mm, height_mm)` for a paper size specification (excluding
+/// `"Drawing"`). Matches `print2d.page_size`.
+pub fn resolve_page_size(
+    size_name: &str,
+    landscape: bool,
+    custom_w_mm: f64,
+    custom_h_mm: f64,
+) -> Result<(f64, f64), i32> {
+    if size_name == "Custom" {
+        if !(custom_w_mm.is_finite()
+            && custom_h_mm.is_finite()
+            && custom_w_mm > 0.0
+            && custom_h_mm > 0.0)
+        {
+            return Err(ERR_INVALID_CUSTOM_SIZE);
+        }
+        return Ok((custom_w_mm, custom_h_mm));
+    }
+    let Some((w, h)) = standard_paper_mm(size_name) else {
+        return Err(ERR_UNKNOWN_PAPER_SIZE);
+    };
+    if landscape {
+        Ok((w.max(h), w.min(h)))
+    } else {
+        Ok((w.min(h), w.max(h)))
+    }
+}
+
+/// Millimetres per model unit (matches `print2d.UNIT_MM`, defaulting to 1.0).
+pub fn unit_mm(unit_name: &str) -> f64 {
+    match unit_name {
+        "Millimeters" => 1.0,
+        "Centimeters" => 10.0,
+        "Meters" => 1000.0,
+        "Inches" => 25.4,
+        "Feet" => 304.8,
+        "Microns" => 0.001,
+        "Kilometers" => 1.0e6,
+        "Yards" => 914.4,
+        _ => 1.0,
+    }
+}
+
+/// Paper unit code (`PAPER_UNIT_MM`, `PAPER_UNIT_CM`, or `PAPER_UNIT_IN`) for a
+/// document unit-system name. Matches `print2d.paper_unit`.
+pub fn paper_unit_code(unit_name: &str) -> u8 {
+    match unit_name {
+        "Millimeters" => PAPER_UNIT_MM,
+        "Centimeters" => PAPER_UNIT_CM,
+        "Inches" | "Microinches" | "Mils" | "Feet" | "Yards" | "Miles" | "PrinterPoints"
+        | "PrinterPicas" => PAPER_UNIT_IN,
+        _ => PAPER_UNIT_MM,
+    }
+}
+
+/// Resolve print colour RGB in `[0.0, 1.0]` for one object.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_rgb(
+    color_mode: u32,
+    color_source: i32,
+    plot_color_source: i32,
+    obj_rgb: [u8; 3],
+    obj_plot_rgb: [u8; 3],
+    layer_rgb: [u8; 3],
+    layer_plot_rgb: [u8; 3],
+) -> [f64; 3] {
+    if color_mode == COLOR_MODE_BLACK_WHITE {
+        return [0.0, 0.0, 0.0];
+    }
+    let col = if color_mode == COLOR_MODE_DISPLAY {
+        if color_source == 1 {
+            obj_rgb
+        } else {
+            layer_rgb
+        }
+    } else {
+        // PlotColorSource: 0 layer, 1 object, 2 display
+        if plot_color_source == 1 {
+            obj_plot_rgb
+        } else if plot_color_source == 2 {
+            if color_source == 1 {
+                obj_rgb
+            } else {
+                layer_rgb
+            }
+        } else {
+            layer_plot_rgb
+        }
+    };
+    [
+        f64::from(col[0]) / 255.0,
+        f64::from(col[1]) / 255.0,
+        f64::from(col[2]) / 255.0,
+    ]
+}
+
+/// Resolve print width in mm, or `None` for "No Print" (`w < 0`).
+pub fn resolve_width(
+    plot_weight_source: i32,
+    obj_plot_weight: f64,
+    layer_plot_weight: f64,
+    default_width_mm: f64,
+) -> Option<f64> {
+    let w = if plot_weight_source == 1 {
+        obj_plot_weight
+    } else {
+        layer_plot_weight
+    };
+    if w < 0.0 {
+        None
+    } else if w > 0.0 {
+        Some(w)
+    } else {
+        Some(default_width_mm)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Curve-to-cubic conversion (exact for non-rational d <= 3, named approx else)
+// ---------------------------------------------------------------------------
+
+#[inline]
+fn lerp3(a: Vec3, b: Vec3, t: f64) -> Vec3 {
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
+}
+
+#[inline]
+fn lerp4(a: Vec4, b: Vec4, t: f64) -> Vec4 {
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+        a[3] + (b[3] - a[3]) * t,
+    ]
+}
+
+/// Exact degree elevation of a non-rational degree 1, 2, or 3 Bezier span to a
+/// cubic Bezier. Returns `None` if `degree` is outside `1..=3` or `pts.len() != degree + 1`.
+pub fn elevate_nonrational_to_cubic(degree: usize, pts: &[Vec3]) -> Option<Cubic3> {
+    if pts.len() != degree + 1 {
+        return None;
+    }
+    match degree {
+        3 => Some([pts[0], pts[1], pts[2], pts[3]]),
+        2 => {
+            let p0 = pts[0];
+            let p1 = pts[1];
+            let p2 = pts[2];
+            Some([p0, lerp3(p0, p1, 2.0 / 3.0), lerp3(p2, p1, 2.0 / 3.0), p2])
+        }
+        1 => {
+            let p0 = pts[0];
+            let p1 = pts[1];
+            Some([p0, lerp3(p0, p1, 1.0 / 3.0), lerp3(p0, p1, 2.0 / 3.0), p1])
+        }
+        _ => None,
+    }
+}
+
+/// Convert Euclidean `(x, y, z, w)` points into homogeneous `(x*w, y*w, z*w, w)`.
+fn to_homogeneous(span: &[Vec4]) -> Vec<Vec4> {
+    span.iter()
+        .map(|&[x, y, z, w]| [x * w, y * w, z * w, w])
+        .collect()
+}
+
+/// Project homogeneous point `[wx, wy, wz, w]` to Euclidean `[x, y, z]`.
+#[inline]
+fn to_euclid(q: Vec4) -> Vec3 {
+    [q[0] / q[3], q[1] / q[3], q[2] / q[3]]
+}
+
+/// De Casteljau split of homogeneous control points `h` at parameter `t`.
+/// Returns `(left, right, point)`.
+fn casteljau(h: &[Vec4], t: f64) -> (Vec<Vec4>, Vec<Vec4>, Vec4) {
+    let n = h.len();
+    let mut left = Vec::with_capacity(n);
+    let mut right = Vec::with_capacity(n);
+    left.push(h[0]);
+    right.push(h[n - 1]);
+    let mut pts = h.to_vec();
+    while pts.len() > 1 {
+        let next_len = pts.len() - 1;
+        for i in 0..next_len {
+            pts[i] = lerp4(pts[i], pts[i + 1], t);
+        }
+        pts.truncate(next_len);
+        left.push(pts[0]);
+        right.push(pts[next_len - 1]);
+    }
+    right.reverse();
+    (left, right, pts[0])
+}
+
+#[inline]
+fn eval_rational(h: &[Vec4], t: f64) -> Vec3 {
+    let (_, _, p) = casteljau(h, t);
+    to_euclid(p)
+}
+
+/// Named approximation: cubic Bezier matching a rational Bezier's end points
+/// and end tangents (Hermite interpolation).
+fn approx_hermite_cubic(h: &[Vec4]) -> Cubic3 {
+    let last = h.len() - 1;
+    let n = last as f64;
+    let p0 = to_euclid(h[0]);
+    let p1 = to_euclid(h[1]);
+    let pn = to_euclid(h[last]);
+    let pm = to_euclid(h[last - 1]);
+    let k0 = n * h[1][3] / h[0][3];
+    let k1 = n * h[last - 1][3] / h[last][3];
+    let d0 = [
+        k0 * (p1[0] - p0[0]),
+        k0 * (p1[1] - p0[1]),
+        k0 * (p1[2] - p0[2]),
+    ];
+    let d1 = [
+        k1 * (pn[0] - pm[0]),
+        k1 * (pn[1] - pm[1]),
+        k1 * (pn[2] - pm[2]),
+    ];
+    [
+        p0,
+        [
+            p0[0] + d0[0] / 3.0,
+            p0[1] + d0[1] / 3.0,
+            p0[2] + d0[2] / 3.0,
+        ],
+        [
+            pn[0] - d1[0] / 3.0,
+            pn[1] - d1[1] / 3.0,
+            pn[2] - d1[2] / 3.0,
+        ],
+        pn,
+    ]
+}
+
+#[inline]
+pub fn cubic3_at(c: &Cubic3, t: f64) -> Vec3 {
+    let s = 1.0 - t;
+    let s2 = s * s;
+    let t2 = t * t;
+    let b0 = s2 * s;
+    let b1 = 3.0 * s2 * t;
+    let b2 = 3.0 * s * t2;
+    let b3 = t2 * t;
+    [
+        b0 * c[0][0] + b1 * c[1][0] + b2 * c[2][0] + b3 * c[3][0],
+        b0 * c[0][1] + b1 * c[1][1] + b2 * c[2][1] + b3 * c[3][1],
+        b0 * c[0][2] + b1 * c[1][2] + b2 * c[2][2] + b3 * c[3][2],
+    ]
+}
+
+#[inline]
+fn dist3(a: Vec3, b: Vec3) -> f64 {
+    let dx = a[0] - b[0];
+    let dy = a[1] - b[1];
+    let dz = a[2] - b[2];
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+/// Named approximation: recursively split a homogeneous rational (or high-degree)
+/// Bezier span at `t = 0.5` until its Hermite cubic approximation stays within
+/// `tol` at all 15 interior sample points (`k / 16`, `k = 1..16`), capped at
+/// `MAX_APPROX_DEPTH`.
+fn approx_fit_rational_span(h: &[Vec4], tol: f64, depth: u32, out: &mut Vec<Cubic3>) -> bool {
+    let c = approx_hermite_cubic(h);
+    let mut worst = 0.0_f64;
+    for k in 1..16 {
+        let t = f64::from(k) / 16.0;
+        let d = dist3(cubic3_at(&c, t), eval_rational(h, t));
+        if d > worst {
+            worst = d;
+        }
+    }
+    if worst <= tol || depth >= MAX_APPROX_DEPTH {
+        if out.len() >= MAX_CUBICS {
+            return false;
+        }
+        out.push(c);
+        return true;
+    }
+    let (left, right, _) = casteljau(h, 0.5);
+    approx_fit_rational_span(&left, tol, depth + 1, out)
+        && approx_fit_rational_span(&right, tol, depth + 1, out)
+}
+
+/// Extract piecewise-Bezier spans from flat premultiplied homogeneous 4-D points
+/// `[x, y, z, w, ...]` (as produced by `NurbsCurve.MakePiecewiseBezier(True)`),
+/// normalize by weight, and convert each span to 3-D cubic Beziers:
+/// - exact degree elevation for non-rational spans of degree <= 3
+/// - `approx_fit_rational_span` for rational or degree > 3 spans.
+pub fn piecewise_bezier_to_cubics(
+    degree: usize,
+    raw_xyzw: &[f64],
+    tol: f64,
+    out: &mut Vec<Cubic3>,
+) -> Result<(), i32> {
+    if !tol.is_finite() || tol < 0.0 {
+        return Err(ERR_INVALID);
+    }
+    if !raw_xyzw.len().is_multiple_of(4) {
+        return Err(ERR_INVALID);
+    }
+    let n_pts = raw_xyzw.len() / 4;
+    if n_pts == 0 {
+        return Ok(());
+    }
+    if degree == 0 {
+        return Err(ERR_INVALID);
+    }
+    let mut pts = Vec::with_capacity(n_pts);
+    for chunk in raw_xyzw.chunks_exact(4) {
+        let rx = chunk[0];
+        let ry = chunk[1];
+        let rz = chunk[2];
+        let rw = chunk[3];
+        if !rx.is_finite() || !ry.is_finite() || !rz.is_finite() || !rw.is_finite() {
+            return Err(ERR_INVALID);
+        }
+        let w = if rw != 0.0 { rw } else { 1.0 };
+        pts.push([rx / w, ry / w, rz / w, w]);
+    }
+    let mut s = 0usize;
+    while s + degree < n_pts {
+        let span = &pts[s..=s + degree];
+        let mut min_w = span[0][3];
+        let mut max_w = span[0][3];
+        for p in &span[1..] {
+            if p[3] < min_w {
+                min_w = p[3];
+            }
+            if p[3] > max_w {
+                max_w = p[3];
+            }
+        }
+        let rational = (max_w - min_w) > 1e-12 * max_w.max(1.0);
+        if !rational && degree <= 3 {
+            let euc: Vec<Vec3> = span.iter().map(|p| [p[0], p[1], p[2]]).collect();
+            let Some(cubic) = elevate_nonrational_to_cubic(degree, &euc) else {
+                return Err(ERR_INVALID);
+            };
+            if out.len() >= MAX_CUBICS {
+                return Err(ERR_INVALID);
+            }
+            out.push(cubic);
+        } else {
+            let h = to_homogeneous(span);
+            if !approx_fit_rational_span(&h, tol, 0, out) {
+                return Err(ERR_INVALID);
+            }
+        }
+        s += degree;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// View projection and full page layout
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy)]
+pub struct ParallelView {
+    pub xaxis: Vec3,
+    pub yaxis: Vec3,
+    pub center: Vec3,
+    pub width: f64,
+    pub height: f64,
+    pub perspective: bool,
+}
+
+impl ParallelView {
+    #[inline]
+    pub fn to_view(&self, p: Vec3) -> [f64; 2] {
+        let dx = p[0] - self.center[0];
+        let dy = p[1] - self.center[1];
+        let dz = p[2] - self.center[2];
+        [
+            dx * self.xaxis[0] + dy * self.xaxis[1] + dz * self.xaxis[2],
+            dx * self.yaxis[0] + dy * self.yaxis[1] + dz * self.yaxis[2],
+        ]
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LayoutOutput {
+    pub width_mm: f64,
+    pub height_mm: f64,
+    pub scale: f64,
+    pub paper_unit: u8,
+    pub seg_counts: Vec<usize>,
+    pub beziers_2d: Vec<Cubic2>,
+}
+
+/// Lay packed piecewise-Bezier curves out onto a 2-D page:
+/// validates view/paper setup, computes view-plane extents when requested,
+/// computes paper dimensions and scale (mm/cm/in), converts curves to cubics
+/// at `PAGE_TOL_MM / scale`, and projects control points to page coordinates.
+#[allow(clippy::too_many_arguments)]
+pub fn layout_page(
+    view: &ParallelView,
+    size_name: &str,
+    landscape: bool,
+    custom_w_mm: f64,
+    custom_h_mm: f64,
+    area_extents: bool,
+    scale_is_fit: bool,
+    scale_value: f64,
+    margin_mm: f64,
+    unit_name: &str,
+    curve_degrees: &[u32],
+    curve_pt_counts: &[usize],
+    points_xyzw: &[f64],
+) -> Result<LayoutOutput, i32> {
+    if view.perspective {
+        return Err(ERR_PERSPECTIVE);
+    }
+    for v in view
+        .xaxis
+        .iter()
+        .chain(view.yaxis.iter())
+        .chain(view.center.iter())
+    {
+        if !v.is_finite() {
+            return Err(ERR_INVALID);
+        }
+    }
+    if !view.width.is_finite()
+        || !view.height.is_finite()
+        || !margin_mm.is_finite()
+        || (!scale_is_fit && !scale_value.is_finite())
+    {
+        return Err(ERR_INVALID);
+    }
+    let drawing = size_name == "Drawing";
+    let (mut pw, mut ph) = if drawing {
+        (0.0, 0.0)
+    } else {
+        resolve_page_size(size_name, landscape, custom_w_mm, custom_h_mm)?
+    };
+    let u_mm = unit_mm(unit_name);
+    let p_unit = paper_unit_code(unit_name);
+
+    // Precompute byte-safe slice ranges per curve.
+    let curve_count = curve_degrees.len();
+    if curve_pt_counts.len() != curve_count {
+        return Err(ERR_INVALID);
+    }
+    let mut curve_ranges: Vec<(usize, usize)> = Vec::with_capacity(curve_count);
+    let mut offset = 0usize;
+    for &cnt in curve_pt_counts {
+        let scalars = cnt.checked_mul(4).ok_or(ERR_INVALID)?;
+        let end = offset.checked_add(scalars).ok_or(ERR_INVALID)?;
+        if end > points_xyzw.len() {
+            return Err(ERR_INVALID);
+        }
+        curve_ranges.push((offset, end));
+        offset = end;
+    }
+    if offset != points_xyzw.len() {
+        return Err(ERR_INVALID);
+    }
+
+    let avail_w = pw - 2.0 * margin_mm;
+    let avail_h = ph - 2.0 * margin_mm;
+
+    let (cu, cv, ext_w, ext_h) = if area_extents || drawing {
+        let coarse = 1e-4 * view.width.max(view.height).max(1e-9);
+        let mut min_u = f64::INFINITY;
+        let mut max_u = f64::NEG_INFINITY;
+        let mut min_v = f64::INFINITY;
+        let mut max_v = f64::NEG_INFINITY;
+        let mut any_pts = false;
+        let mut scratch = Vec::new();
+        for i in 0..curve_count {
+            let (start, end) = curve_ranges[i];
+            if start == end {
+                continue;
+            }
+            scratch.clear();
+            piecewise_bezier_to_cubics(
+                curve_degrees[i] as usize,
+                &points_xyzw[start..end],
+                coarse,
+                &mut scratch,
+            )?;
+            for c in &scratch {
+                for k in 0..=16 {
+                    let [u, v] = view.to_view(cubic3_at(c, f64::from(k) / 16.0));
+                    if u < min_u {
+                        min_u = u;
+                    }
+                    if u > max_u {
+                        max_u = u;
+                    }
+                    if v < min_v {
+                        min_v = v;
+                    }
+                    if v > max_v {
+                        max_v = v;
+                    }
+                    any_pts = true;
+                }
+            }
+        }
+        if any_pts {
+            (
+                (min_u + max_u) / 2.0,
+                (min_v + max_v) / 2.0,
+                max_u - min_u,
+                max_v - min_v,
+            )
+        } else {
+            (0.0, 0.0, view.width, view.height)
+        }
+    } else {
+        (0.0, 0.0, view.width, view.height)
+    };
+
+    let scale = if drawing {
+        let k = if scale_is_fit { 1.0 } else { scale_value };
+        let s = k * u_mm;
+        pw = (ext_w * s + 2.0 * margin_mm).max(1.0);
+        ph = (ext_h * s + 2.0 * margin_mm).max(1.0);
+        s
+    } else if scale_is_fit {
+        let sx = if ext_w > 0.0 {
+            avail_w / ext_w
+        } else {
+            f64::INFINITY
+        };
+        let sy = if ext_h > 0.0 {
+            avail_h / ext_h
+        } else {
+            f64::INFINITY
+        };
+        let s = sx.min(sy);
+        if s.is_finite() {
+            s
+        } else {
+            1.0
+        }
+    } else {
+        scale_value * u_mm
+    };
+
+    let ox = pw / 2.0;
+    let oy = ph / 2.0;
+    let world_tol = if scale > 0.0 {
+        PAGE_TOL_MM / scale
+    } else {
+        PAGE_TOL_MM
+    };
+
+    let mut seg_counts = Vec::with_capacity(curve_count);
+    let mut beziers_2d = Vec::new();
+    let mut scratch = Vec::new();
+    for i in 0..curve_count {
+        let (start, end) = curve_ranges[i];
+        if start == end {
+            seg_counts.push(0);
+            continue;
+        }
+        scratch.clear();
+        piecewise_bezier_to_cubics(
+            curve_degrees[i] as usize,
+            &points_xyzw[start..end],
+            world_tol,
+            &mut scratch,
+        )?;
+        if beziers_2d.len().saturating_add(scratch.len()) > MAX_CUBICS {
+            return Err(ERR_INVALID);
+        }
+        seg_counts.push(scratch.len());
+        for c in &scratch {
+            let mut c2 = [[0.0_f64; 2]; 4];
+            for (slot, &p3) in c2.iter_mut().zip(c.iter()) {
+                let [u, v] = view.to_view(p3);
+                *slot = [ox + (u - cu) * scale, oy + (v - cv) * scale];
+            }
+            beziers_2d.push(c2);
+        }
+    }
+
+    Ok(LayoutOutput {
+        width_mm: pw,
+        height_mm: ph,
+        scale,
+        paper_unit: p_unit,
+        seg_counts,
+        beziers_2d,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// FFI pointer/overlap validation helpers (strictly BEFORE any reads or writes)
+// ---------------------------------------------------------------------------
+
+fn byte_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
+    if len == 0 {
+        return Some((0, 0));
+    }
+    let bytes = len.checked_mul(size_of::<T>())?;
+    let start = ptr as usize;
+    let end = start.checked_add(bytes)?;
+    Some((start, end))
+}
+
+fn ranges_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
+    a.0 < a.1 && b.0 < b.1 && a.0 < b.1 && b.0 < a.1
+}
+
+fn has_any_overlap(inputs: &[(usize, usize)], outputs: &[(usize, usize)]) -> bool {
+    for &out_a in outputs {
+        for &inp in inputs {
+            if ranges_overlap(inp, out_a) {
+                return true;
+            }
+        }
+    }
+    for (i, &out_a) in outputs.iter().enumerate() {
+        for &out_b in &outputs[i + 1..] {
+            if ranges_overlap(out_a, out_b) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// C ABI exports (_v1)
+// ---------------------------------------------------------------------------
+
+/// Convert one piecewise-Bezier curve (`degree`, `point_count` premultiplied
+/// 4-D points `[x, y, z, w, ...]`) to 3-D cubic Beziers (12 `f64` per cubic).
+///
+/// Two-pass buffer protocol:
+/// - `OK (0)`: writes `*out_len` cubics to `out_cubics` and publishes `*out_len`.
+/// - `ERR_SHORT (1)`: `out_capacity < required`; writes ONLY `*out_len = required`.
+/// - `ERR_INVALID (-1)`: invalid pointers, alignment, overlap, or malformed data;
+///   touches no outputs.
+///
+/// # Safety
+/// All non-empty input spans must be readable and initialized, output spans must
+/// be writable and aligned for their capacities, and output spans must not
+/// overlap any input span or each other.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_print2d_curve_cubics_v1(
+    degree: u32,
+    points_xyzw: *const f64,
+    point_count: usize,
+    tol: f64,
+    out_cubics: *mut f64,
+    out_capacity: usize,
+    out_len: *mut usize,
+) -> i32 {
+    if point_count > MAX_POINTS || out_capacity > MAX_CUBICS {
+        return ERR_INVALID;
+    }
+    let Some(in_scalars) = point_count.checked_mul(4) else {
+        return ERR_INVALID;
+    };
+    let Some(out_scalars) = out_capacity.checked_mul(12) else {
+        return ERR_INVALID;
+    };
+    if !raw_span_is_valid(points_xyzw, in_scalars)
+        || !raw_span_is_valid(out_cubics.cast_const(), out_scalars)
+        || out_len.is_null()
+        || !raw_span_is_valid(out_len.cast_const(), 1)
+    {
+        return ERR_INVALID;
+    }
+    let Some(in_range) = byte_range(points_xyzw, in_scalars) else {
+        return ERR_INVALID;
+    };
+    let Some(out_range) = byte_range(out_cubics.cast_const(), out_scalars) else {
+        return ERR_INVALID;
+    };
+    let Some(len_range) = byte_range(out_len.cast_const(), 1) else {
+        return ERR_INVALID;
+    };
+    if has_any_overlap(&[in_range], &[out_range, len_range]) {
+        return ERR_INVALID;
+    }
+
+    let Some(raw) = (unsafe { checked_slice(points_xyzw, in_scalars) }) else {
+        return ERR_INVALID;
+    };
+    let mut cubics = Vec::new();
+    if let Err(code) = piecewise_bezier_to_cubics(degree as usize, raw, tol, &mut cubics) {
+        return code;
+    }
+    if cubics.len() > out_capacity {
+        unsafe { ptr::write(out_len, cubics.len()) };
+        return ERR_SHORT;
+    }
+    for (idx, c) in cubics.iter().enumerate() {
+        let flat: [f64; 12] = [
+            c[0][0], c[0][1], c[0][2], c[1][0], c[1][1], c[1][2], c[2][0], c[2][1], c[2][2],
+            c[3][0], c[3][1], c[3][2],
+        ];
+        unsafe {
+            ptr::copy_nonoverlapping(flat.as_ptr(), out_cubics.add(idx * 12), 12);
+        }
+    }
+    unsafe { ptr::write(out_len, cubics.len()) };
+    OK
+}
+
+/// Resolve paper size `(width_mm, height_mm)` for standard or `"Custom"` paper.
+///
+/// Returns `OK (0)`, `ERR_UNKNOWN_PAPER_SIZE (3)`, `ERR_INVALID_CUSTOM_SIZE (4)`,
+/// or `ERR_INVALID (-1)`. On error, `out_size_mm` is not written.
+///
+/// # Safety
+/// `size_name` must be readable for `size_name_len` bytes, `out_size_mm` must be
+/// writable for 2 `f64`s, and the two spans must not overlap.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_print2d_page_size_v1(
+    size_name: *const u8,
+    size_name_len: usize,
+    landscape: u8,
+    custom_w_mm: f64,
+    custom_h_mm: f64,
+    out_size_mm: *mut f64,
+) -> i32 {
+    if size_name_len > MAX_NAME_BYTES
+        || !raw_span_is_valid(size_name, size_name_len)
+        || out_size_mm.is_null()
+        || !raw_span_is_valid(out_size_mm.cast_const(), 2)
+    {
+        return ERR_INVALID;
+    }
+    let Some(name_range) = byte_range(size_name, size_name_len) else {
+        return ERR_INVALID;
+    };
+    let Some(out_range) = byte_range(out_size_mm.cast_const(), 2) else {
+        return ERR_INVALID;
+    };
+    if has_any_overlap(&[name_range], &[out_range]) {
+        return ERR_INVALID;
+    }
+
+    let Some(name_bytes) = (unsafe { checked_slice(size_name, size_name_len) }) else {
+        return ERR_INVALID;
+    };
+    let Ok(name_str) = std::str::from_utf8(name_bytes) else {
+        return ERR_INVALID;
+    };
+    let (w, h) = match resolve_page_size(name_str, landscape != 0, custom_w_mm, custom_h_mm) {
+        Ok(pair) => pair,
+        Err(code) => return code,
+    };
+    unsafe {
+        ptr::write(out_size_mm, w);
+        ptr::write(out_size_mm.add(1), h);
+    }
+    OK
+}
+
+/// Resolve visibility, print width, and RGB colour for `obj_count` document objects.
+///
+/// Input layouts per object `i`:
+/// - `flags[2*i..2*i+2]` = `[obj_visible, layer_visible]`
+/// - `sources[3*i..3*i+3]` = `[color_source, plot_color_source, plot_weight_source]`
+/// - `weights[2*i..2*i+2]` = `[obj_plot_weight, layer_plot_weight]`
+/// - `colors_u8[12*i..12*i+12]` = `[obj_rgb(3), obj_plot_rgb(3), layer_rgb(3), layer_plot_rgb(3)]`
+///
+/// Outputs:
+/// - `out_printable[i]`: `1` if visible and print width >= 0, else `0`
+/// - `out_widths[i]`: resolved print width in mm (`0.0` if not printable)
+/// - `out_rgb[3*i..3*i+3]`: resolved RGB in `[0.0, 1.0]`
+///
+/// # Safety
+/// All non-empty input spans must be readable and initialized, output spans must
+/// be writable and aligned for `obj_count` objects, and no output span may
+/// overlap any input span or another output span.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_pure_core_print2d_resolve_objects_v1(
+    color_mode: u32,
+    default_width_mm: f64,
+    obj_count: usize,
+    flags: *const u8,
+    sources: *const i32,
+    weights: *const f64,
+    colors_u8: *const u8,
+    out_printable: *mut u8,
+    out_widths: *mut f64,
+    out_rgb: *mut f64,
+) -> i32 {
+    if obj_count > MAX_OBJECTS || !default_width_mm.is_finite() {
+        return ERR_INVALID;
+    }
+    let Some(flags_len) = obj_count.checked_mul(2) else {
+        return ERR_INVALID;
+    };
+    let Some(sources_len) = obj_count.checked_mul(3) else {
+        return ERR_INVALID;
+    };
+    let Some(weights_len) = obj_count.checked_mul(2) else {
+        return ERR_INVALID;
+    };
+    let Some(colors_len) = obj_count.checked_mul(12) else {
+        return ERR_INVALID;
+    };
+    let Some(out_rgb_len) = obj_count.checked_mul(3) else {
+        return ERR_INVALID;
+    };
+    if !raw_span_is_valid(flags, flags_len)
+        || !raw_span_is_valid(sources, sources_len)
+        || !raw_span_is_valid(weights, weights_len)
+        || !raw_span_is_valid(colors_u8, colors_len)
+        || !raw_span_is_valid(out_printable.cast_const(), obj_count)
+        || !raw_span_is_valid(out_widths.cast_const(), obj_count)
+        || !raw_span_is_valid(out_rgb.cast_const(), out_rgb_len)
+    {
+        return ERR_INVALID;
+    }
+
+    let (Some(r_f), Some(r_s), Some(r_w), Some(r_c)) = (
+        byte_range(flags, flags_len),
+        byte_range(sources, sources_len),
+        byte_range(weights, weights_len),
+        byte_range(colors_u8, colors_len),
+    ) else {
+        return ERR_INVALID;
+    };
+    let (Some(ro_p), Some(ro_w), Some(ro_rgb)) = (
+        byte_range(out_printable.cast_const(), obj_count),
+        byte_range(out_widths.cast_const(), obj_count),
+        byte_range(out_rgb.cast_const(), out_rgb_len),
+    ) else {
+        return ERR_INVALID;
+    };
+    if has_any_overlap(&[r_f, r_s, r_w, r_c], &[ro_p, ro_w, ro_rgb]) {
+        return ERR_INVALID;
+    }
+
+    let (Some(s_flags), Some(s_sources), Some(s_weights), Some(s_colors)) = (unsafe {
+        (
+            checked_slice(flags, flags_len),
+            checked_slice(sources, sources_len),
+            checked_slice(weights, weights_len),
+            checked_slice(colors_u8, colors_len),
+        )
+    }) else {
+        return ERR_INVALID;
+    };
+
+    // Validate finiteness of all weights before writing any output.
+    for &w in s_weights {
+        if !w.is_finite() {
+            return ERR_INVALID;
+        }
+    }
+
+    for i in 0..obj_count {
+        let visible = s_flags[2 * i] != 0 && s_flags[2 * i + 1] != 0;
+        let color_source = s_sources[3 * i];
+        let plot_color_source = s_sources[3 * i + 1];
+        let plot_weight_source = s_sources[3 * i + 2];
+        let obj_w = s_weights[2 * i];
+        let layer_w = s_weights[2 * i + 1];
+        let c = &s_colors[12 * i..12 * i + 12];
+        let rgb = resolve_rgb(
+            color_mode,
+            color_source,
+            plot_color_source,
+            [c[0], c[1], c[2]],
+            [c[3], c[4], c[5]],
+            [c[6], c[7], c[8]],
+            [c[9], c[10], c[11]],
+        );
+        let width_opt = resolve_width(plot_weight_source, obj_w, layer_w, default_width_mm);
+        let (printable, resolved_w) = match (visible, width_opt) {
+            (true, Some(w)) => (1u8, w),
+            _ => (0u8, 0.0),
+        };
+        unsafe {
+            ptr::write(out_printable.add(i), printable);
+            ptr::write(out_widths.add(i), resolved_w);
+            ptr::copy_nonoverlapping(rgb.as_ptr(), out_rgb.add(3 * i), 3);
+        }
+    }
+    OK
+}
+
+/// Lay out packed piecewise-Bezier curves onto a 2-D page.
+///
+/// Two-pass buffer protocol:
+/// - `OK (0)`: writes `out_page_meta` (`[width_mm, height_mm, scale]`),
+///   `*out_paper_unit`, `out_seg_counts[..curve_count]`,
+///   `out_beziers[..8 * total_beziers]`, and `*out_total_beziers`.
+/// - `ERR_SHORT (1)`: `out_beziers_capacity < total_beziers`; writes ONLY
+///   `*out_total_beziers = total_beziers`.
+/// - `ERR_PERSPECTIVE (2)`, `ERR_UNKNOWN_PAPER_SIZE (3)`,
+///   `ERR_INVALID_CUSTOM_SIZE (4)`, `ERR_INVALID (-1)`: touches no outputs.
+///
+/// # Safety
+/// All non-empty input spans must be readable and initialized, output spans must
+/// be writable and aligned for their capacities, and no output span may overlap
+/// any input span or another output span.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_pure_core_print2d_layout_v1(
+    view_xaxis: *const f64,
+    view_yaxis: *const f64,
+    view_center: *const f64,
+    view_width: f64,
+    view_height: f64,
+    view_perspective: u8,
+    size_name: *const u8,
+    size_name_len: usize,
+    orientation_landscape: u8,
+    custom_w_mm: f64,
+    custom_h_mm: f64,
+    area_extents: u8,
+    scale_is_fit: u8,
+    scale_value: f64,
+    margin_mm: f64,
+    unit_name: *const u8,
+    unit_name_len: usize,
+    curve_count: usize,
+    curve_degrees: *const u32,
+    curve_pt_counts: *const usize,
+    points_xyzw: *const f64,
+    total_points: usize,
+    out_page_meta: *mut f64,
+    out_paper_unit: *mut u8,
+    out_seg_counts: *mut usize,
+    out_beziers: *mut f64,
+    out_beziers_capacity: usize,
+    out_total_beziers: *mut usize,
+) -> i32 {
+    if size_name_len > MAX_NAME_BYTES
+        || unit_name_len > MAX_NAME_BYTES
+        || curve_count > MAX_CURVES
+        || total_points > MAX_POINTS
+        || out_beziers_capacity > MAX_CUBICS
+    {
+        return ERR_INVALID;
+    }
+    let Some(in_pt_scalars) = total_points.checked_mul(4) else {
+        return ERR_INVALID;
+    };
+    let Some(out_bez_scalars) = out_beziers_capacity.checked_mul(8) else {
+        return ERR_INVALID;
+    };
+    if view_xaxis.is_null()
+        || !raw_span_is_valid(view_xaxis, 3)
+        || view_yaxis.is_null()
+        || !raw_span_is_valid(view_yaxis, 3)
+        || view_center.is_null()
+        || !raw_span_is_valid(view_center, 3)
+        || !raw_span_is_valid(size_name, size_name_len)
+        || !raw_span_is_valid(unit_name, unit_name_len)
+        || !raw_span_is_valid(curve_degrees, curve_count)
+        || !raw_span_is_valid(curve_pt_counts, curve_count)
+        || !raw_span_is_valid(points_xyzw, in_pt_scalars)
+        || out_page_meta.is_null()
+        || !raw_span_is_valid(out_page_meta.cast_const(), 3)
+        || out_paper_unit.is_null()
+        || !raw_span_is_valid(out_paper_unit.cast_const(), 1)
+        || !raw_span_is_valid(out_seg_counts.cast_const(), curve_count)
+        || !raw_span_is_valid(out_beziers.cast_const(), out_bez_scalars)
+        || out_total_beziers.is_null()
+        || !raw_span_is_valid(out_total_beziers.cast_const(), 1)
+    {
+        return ERR_INVALID;
+    }
+
+    let (
+        Some(r_vx),
+        Some(r_vy),
+        Some(r_vc),
+        Some(r_sn),
+        Some(r_un),
+        Some(r_cd),
+        Some(r_cp),
+        Some(r_pts),
+    ) = (
+        byte_range(view_xaxis, 3),
+        byte_range(view_yaxis, 3),
+        byte_range(view_center, 3),
+        byte_range(size_name, size_name_len),
+        byte_range(unit_name, unit_name_len),
+        byte_range(curve_degrees, curve_count),
+        byte_range(curve_pt_counts, curve_count),
+        byte_range(points_xyzw, in_pt_scalars),
+    )
+    else {
+        return ERR_INVALID;
+    };
+    let (Some(ro_meta), Some(ro_unit), Some(ro_segs), Some(ro_bez), Some(ro_tot)) = (
+        byte_range(out_page_meta.cast_const(), 3),
+        byte_range(out_paper_unit.cast_const(), 1),
+        byte_range(out_seg_counts.cast_const(), curve_count),
+        byte_range(out_beziers.cast_const(), out_bez_scalars),
+        byte_range(out_total_beziers.cast_const(), 1),
+    ) else {
+        return ERR_INVALID;
+    };
+    if has_any_overlap(
+        &[r_vx, r_vy, r_vc, r_sn, r_un, r_cd, r_cp, r_pts],
+        &[ro_meta, ro_unit, ro_segs, ro_bez, ro_tot],
+    ) {
+        return ERR_INVALID;
+    }
+
+    let (
+        Some(vx),
+        Some(vy),
+        Some(vc),
+        Some(sn_bytes),
+        Some(un_bytes),
+        Some(degs),
+        Some(pt_cnts),
+        Some(pts),
+    ) = (unsafe {
+        (
+            checked_slice(view_xaxis, 3),
+            checked_slice(view_yaxis, 3),
+            checked_slice(view_center, 3),
+            checked_slice(size_name, size_name_len),
+            checked_slice(unit_name, unit_name_len),
+            checked_slice(curve_degrees, curve_count),
+            checked_slice(curve_pt_counts, curve_count),
+            checked_slice(points_xyzw, in_pt_scalars),
+        )
+    })
+    else {
+        return ERR_INVALID;
+    };
+    let (Ok(sn_str), Ok(un_str)) = (std::str::from_utf8(sn_bytes), std::str::from_utf8(un_bytes))
+    else {
+        return ERR_INVALID;
+    };
+
+    let view = ParallelView {
+        xaxis: [vx[0], vx[1], vx[2]],
+        yaxis: [vy[0], vy[1], vy[2]],
+        center: [vc[0], vc[1], vc[2]],
+        width: view_width,
+        height: view_height,
+        perspective: view_perspective != 0,
+    };
+    let layout = match layout_page(
+        &view,
+        sn_str,
+        orientation_landscape != 0,
+        custom_w_mm,
+        custom_h_mm,
+        area_extents != 0,
+        scale_is_fit != 0,
+        scale_value,
+        margin_mm,
+        un_str,
+        degs,
+        pt_cnts,
+        pts,
+    ) {
+        Ok(res) => res,
+        Err(code) => return code,
+    };
+
+    let total_bez = layout.beziers_2d.len();
+    if total_bez > out_beziers_capacity {
+        unsafe { ptr::write(out_total_beziers, total_bez) };
+        return ERR_SHORT;
+    }
+    let meta = [layout.width_mm, layout.height_mm, layout.scale];
+    unsafe {
+        ptr::copy_nonoverlapping(meta.as_ptr(), out_page_meta, 3);
+        ptr::write(out_paper_unit, layout.paper_unit);
+        if curve_count > 0 {
+            ptr::copy_nonoverlapping(layout.seg_counts.as_ptr(), out_seg_counts, curve_count);
+        }
+        for (idx, c2) in layout.beziers_2d.iter().enumerate() {
+            let flat: [f64; 8] = [
+                c2[0][0], c2[0][1], c2[1][0], c2[1][1], c2[2][0], c2[2][1], c2[3][0], c2[3][1],
+            ];
+            ptr::copy_nonoverlapping(flat.as_ptr(), out_beziers.add(idx * 8), 8);
+        }
+        ptr::write(out_total_beziers, total_bez);
+    }
+    OK
+}
+
+// ---------------------------------------------------------------------------
+// Hand-derived unit tests & MaybeUninit FFI soundness tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::MaybeUninit;
+
+    fn pack_4d(pts: &[Vec4]) -> Vec<f64> {
+        let mut out = Vec::with_capacity(pts.len() * 4);
+        for &[x, y, z, w] in pts {
+            out.extend_from_slice(&[x, y, z, w]);
+        }
+        out
+    }
+
+    /// Hand-derived exact 4-span rational quadratic Bezier representation of a
+    /// full circle of radius `r` in the XY plane centred at `(0, 0, 0)`.
+    /// Each quadrant has weights `[1, sqrt(2)/2, 1]` and premultiplied middle
+    /// control point `w * corner`.
+    fn exact_circle_piecewise_xyzw(r: f64) -> Vec<f64> {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let rw = r * w;
+        // 4 quadratic spans sharing endpoints: 2*4 + 1 = 9 points.
+        let pts: [Vec4; 9] = [
+            [r, 0.0, 0.0, 1.0],
+            [rw, rw, 0.0, w],
+            [0.0, r, 0.0, 1.0],
+            [-rw, rw, 0.0, w],
+            [-r, 0.0, 0.0, 1.0],
+            [-rw, -rw, 0.0, w],
+            [0.0, -r, 0.0, 1.0],
+            [rw, -rw, 0.0, w],
+            [r, 0.0, 0.0, 1.0],
+        ];
+        pack_4d(&pts)
+    }
+
+    #[test]
+    fn cubic_nurbs_converts_to_identical_bezier_control_points() {
+        // Non-rational single-span cubic NURBS with arbitrary 3D control points.
+        let p0 = [1.25, -2.5, 0.75];
+        let p1 = [3.5, 4.0, -1.0];
+        let p2 = [7.0, -1.5, 2.25];
+        let p3 = [10.0, 3.0, 0.5];
+        let raw = pack_4d(&[
+            [p0[0], p0[1], p0[2], 1.0],
+            [p1[0], p1[1], p1[2], 1.0],
+            [p2[0], p2[1], p2[2], 1.0],
+            [p3[0], p3[1], p3[2], 1.0],
+        ]);
+        let mut cubics = Vec::new();
+        piecewise_bezier_to_cubics(3, &raw, PAGE_TOL_MM, &mut cubics).unwrap();
+        assert_eq!(cubics.len(), 1);
+        assert_eq!(cubics[0], [p0, p1, p2, p3]);
+    }
+
+    #[test]
+    fn quadratic_nonrational_is_degree_elevated_exactly() {
+        // Quadratic Bezier P0=(0,0,0), P1=(3,9,6), P2=(12,0,3).
+        // Exact degree elevation formula:
+        //   Q0 = P0 = (0, 0, 0)
+        //   Q1 = P0 + (2/3)*(P1 - P0) = (2, 6, 4)
+        //   Q2 = P2 + (2/3)*(P1 - P2) = (6, 6, 5)
+        //   Q3 = P2 = (12, 0, 3)
+        let raw = pack_4d(&[
+            [0.0, 0.0, 0.0, 1.0],
+            [3.0, 9.0, 6.0, 1.0],
+            [12.0, 0.0, 3.0, 1.0],
+        ]);
+        let mut cubics = Vec::new();
+        piecewise_bezier_to_cubics(2, &raw, PAGE_TOL_MM, &mut cubics).unwrap();
+        assert_eq!(cubics.len(), 1);
+        let c = cubics[0];
+        let expected = [
+            [0.0, 0.0, 0.0],
+            [2.0, 6.0, 4.0],
+            [6.0, 6.0, 5.0],
+            [12.0, 0.0, 3.0],
+        ];
+        for i in 0..4 {
+            for j in 0..3 {
+                assert!(
+                    (c[i][j] - expected[i][j]).abs() < 1e-14,
+                    "control point [{i}][{j}]: got {}, want {}",
+                    c[i][j],
+                    expected[i][j]
+                );
+            }
+        }
+        // Independent Bernstein evaluation check at t = 0.25 and t = 0.7:
+        for &t in &[0.25_f64, 0.7] {
+            let s = 1.0 - t;
+            let q = [
+                s * s * 0.0 + 2.0 * s * t * 3.0 + t * t * 12.0,
+                s * s * 0.0 + 2.0 * s * t * 9.0 + t * t * 0.0,
+                s * s * 0.0 + 2.0 * s * t * 6.0 + t * t * 3.0,
+            ];
+            assert!(dist3(cubic3_at(&c, t), q) < 1e-13);
+        }
+    }
+
+    #[test]
+    fn full_circle_cubics_within_page_tol_with_exact_endpoints_and_tangents() {
+        let r = 20.0_f64;
+        let raw = exact_circle_piecewise_xyzw(r);
+        let mut cubics = Vec::new();
+        piecewise_bezier_to_cubics(2, &raw, PAGE_TOL_MM, &mut cubics).unwrap();
+        // A single 90-degree Hermite cubic on r=20 has radial error ~0.0054 mm > 0.001 mm,
+        // so each quadrant MUST subdivide at least once (>= 8 cubics total).
+        assert!(
+            cubics.len() >= 8,
+            "expected subdivision for r=20 circle, got {} cubics",
+            cubics.len()
+        );
+
+        let mut worst_radial_err = 0.0_f64;
+        for c in &cubics {
+            // 1. Endpoints lie on the exact circle (radius r).
+            let r0 = c[0][0].hypot(c[0][1]);
+            let r3 = c[3][0].hypot(c[3][1]);
+            assert!((r0 - r).abs() < 1e-12, "start point off circle: {r0}");
+            assert!((r3 - r).abs() < 1e-12, "end point off circle: {r3}");
+
+            // 2. End tangents are strictly orthogonal to the radius vectors.
+            let t0 = [c[1][0] - c[0][0], c[1][1] - c[0][1]];
+            let t1 = [c[3][0] - c[2][0], c[3][1] - c[2][1]];
+            let dot0 = (c[0][0] * t0[0] + c[0][1] * t0[1]).abs();
+            let dot1 = (c[3][0] * t1[0] + c[3][1] * t1[1]).abs();
+            assert!(dot0 < 1e-11, "start tangent not orthogonal: {dot0}");
+            assert!(dot1 < 1e-11, "end tangent not orthogonal: {dot1}");
+
+            // 3. Dense independent check across 100 samples per cubic.
+            for k in 0..=100 {
+                let p = cubic3_at(c, f64::from(k) / 100.0);
+                let err = (p[0].hypot(p[1]) - r).abs();
+                if err > worst_radial_err {
+                    worst_radial_err = err;
+                }
+            }
+        }
+        assert!(
+            worst_radial_err <= PAGE_TOL_MM,
+            "worst radial error {worst_radial_err} exceeded PAGE_TOL_MM ({PAGE_TOL_MM})"
+        );
+    }
+
+    #[test]
+    fn page_scale_and_units_for_mm_and_inch_paper() {
+        let top = ParallelView {
+            xaxis: [1.0, 0.0, 0.0],
+            yaxis: [0.0, 1.0, 0.0],
+            center: [0.0, 0.0, 0.0],
+            width: 200.0,
+            height: 150.0,
+            perspective: false,
+        };
+        // A 2-unit line from (0, 0, 0) to (2, 0, 0).
+        let line_pts = pack_4d(&[[0.0, 0.0, 0.0, 1.0], [2.0, 0.0, 0.0, 1.0]]);
+
+        // 1. Millimeters on A4 Portrait at 1:1 -> width 210, height 297, scale 1.0.
+        let mm_out = layout_page(
+            &top,
+            "A4",
+            false,
+            0.0,
+            0.0,
+            false,
+            false,
+            1.0,
+            0.0,
+            "Millimeters",
+            &[1],
+            &[2],
+            &line_pts,
+        )
+        .unwrap();
+        assert_eq!((mm_out.width_mm, mm_out.height_mm), (210.0, 297.0));
+        assert_eq!(mm_out.scale, 1.0);
+        assert_eq!(mm_out.paper_unit, PAPER_UNIT_MM);
+        assert_eq!(mm_out.beziers_2d.len(), 1);
+        assert!((mm_out.beziers_2d[0][0][0] - 105.0).abs() < 1e-12);
+        assert!((mm_out.beziers_2d[0][3][0] - 107.0).abs() < 1e-12);
+
+        // 2. Inches on Letter Landscape at 1:1 -> width 279.4, height 215.9, scale 25.4.
+        // 2 inches = 50.8 mm on paper.
+        let in_out = layout_page(
+            &top,
+            "Letter",
+            true,
+            0.0,
+            0.0,
+            false,
+            false,
+            1.0,
+            0.0,
+            "Inches",
+            &[1],
+            &[2],
+            &line_pts,
+        )
+        .unwrap();
+        assert_eq!((in_out.width_mm, in_out.height_mm), (279.4, 215.9));
+        assert!((in_out.scale - 25.4).abs() < 1e-12);
+        assert_eq!(in_out.paper_unit, PAPER_UNIT_IN);
+        let dx = in_out.beziers_2d[0][3][0] - in_out.beziers_2d[0][0][0];
+        assert!(
+            (dx - 50.8).abs() < 1e-12,
+            "2 in at 1:1 should be 50.8 mm, got {dx}"
+        );
+
+        // 3. Asymmetric scale 1:2 in Inches -> scale 12.7 mm/in, 2 in = 25.4 mm.
+        let half_in = layout_page(
+            &top,
+            "Letter",
+            true,
+            0.0,
+            0.0,
+            false,
+            false,
+            0.5,
+            0.0,
+            "Inches",
+            &[1],
+            &[2],
+            &line_pts,
+        )
+        .unwrap();
+        assert!((half_in.scale - 12.7).abs() < 1e-12);
+        let dx_half = half_in.beziers_2d[0][3][0] - half_in.beziers_2d[0][0][0];
+        assert!((dx_half - 25.4).abs() < 1e-12);
+
+        // 4. Feet model uses Inches paper unit and 304.8 mm/ft at 1:1.
+        let ft_out = layout_page(
+            &top,
+            "Drawing",
+            true,
+            0.0,
+            0.0,
+            true,
+            false,
+            1.0,
+            5.0,
+            "Feet",
+            &[1],
+            &[2],
+            &line_pts,
+        )
+        .unwrap();
+        assert_eq!(ft_out.paper_unit, PAPER_UNIT_IN);
+        assert!((ft_out.scale - 304.8).abs() < 1e-12);
+        // Width = 2 ft * 304.8 + 2*5 mm margin = 619.6 mm; height clamped to max(1.0, 0 + 10) = 10.0.
+        assert!((ft_out.width_mm - 619.6).abs() < 1e-9);
+        assert!((ft_out.height_mm - 10.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn perspective_unknown_and_invalid_custom_sizes_are_refused() {
+        let persp = ParallelView {
+            xaxis: [1.0, 0.0, 0.0],
+            yaxis: [0.0, 1.0, 0.0],
+            center: [0.0, 0.0, 0.0],
+            width: 100.0,
+            height: 100.0,
+            perspective: true,
+        };
+        assert_eq!(
+            layout_page(
+                &persp,
+                "Letter",
+                true,
+                0.0,
+                0.0,
+                false,
+                true,
+                1.0,
+                0.0,
+                "Millimeters",
+                &[],
+                &[],
+                &[],
+            )
+            .unwrap_err(),
+            ERR_PERSPECTIVE
+        );
+        let top = ParallelView {
+            perspective: false,
+            ..persp
+        };
+        assert_eq!(
+            layout_page(
+                &top,
+                "Foolscap",
+                true,
+                0.0,
+                0.0,
+                false,
+                true,
+                1.0,
+                0.0,
+                "Millimeters",
+                &[],
+                &[],
+                &[],
+            )
+            .unwrap_err(),
+            ERR_UNKNOWN_PAPER_SIZE
+        );
+        assert_eq!(
+            layout_page(
+                &top,
+                "Custom",
+                true,
+                0.0,
+                100.0,
+                false,
+                true,
+                1.0,
+                0.0,
+                "Millimeters",
+                &[],
+                &[],
+                &[],
+            )
+            .unwrap_err(),
+            ERR_INVALID_CUSTOM_SIZE
+        );
+    }
+
+    #[test]
+    fn ffi_curve_cubics_maybeuninit_err_short_ok_and_overlap() {
+        let raw = exact_circle_piecewise_xyzw(20.0);
+        let mut out_len = MaybeUninit::<usize>::uninit();
+        let mut small = [MaybeUninit::<f64>::uninit(); 12]; // capacity 1 cubic
+
+        // 1. ERR_SHORT on uninitialized buffer -> writes only out_len.
+        let rc = unsafe {
+            narwhal_pure_core_print2d_curve_cubics_v1(
+                2,
+                raw.as_ptr(),
+                raw.len() / 4,
+                PAGE_TOL_MM,
+                small.as_mut_ptr().cast::<f64>(),
+                1,
+                out_len.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc, ERR_SHORT);
+        let needed = unsafe { out_len.assume_init() };
+        assert!(needed >= 8);
+
+        // 2. OK on uninitialized buffer of exact size.
+        let mut full = vec![MaybeUninit::<f64>::uninit(); needed * 12];
+        let mut out_len2 = MaybeUninit::<usize>::uninit();
+        let rc2 = unsafe {
+            narwhal_pure_core_print2d_curve_cubics_v1(
+                2,
+                raw.as_ptr(),
+                raw.len() / 4,
+                PAGE_TOL_MM,
+                full.as_mut_ptr().cast::<f64>(),
+                needed,
+                out_len2.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc2, OK);
+        assert_eq!(unsafe { out_len2.assume_init() }, needed);
+        let x0 = unsafe { full[0].assume_init() };
+        let y0 = unsafe { full[1].assume_init() };
+        assert!((x0 - 20.0).abs() < 1e-12 && y0.abs() < 1e-12);
+
+        // 3. Overlap rejection (input overlaps output) BEFORE any read/write.
+        let mut aliased = raw.clone();
+        let mut len_guard = 0xDEADusize;
+        let rc_ov = unsafe {
+            narwhal_pure_core_print2d_curve_cubics_v1(
+                2,
+                aliased.as_ptr(),
+                aliased.len() / 4,
+                PAGE_TOL_MM,
+                aliased.as_mut_ptr(),
+                1,
+                &mut len_guard,
+            )
+        };
+        assert_eq!(rc_ov, ERR_INVALID);
+        assert_eq!(len_guard, 0xDEADusize);
+    }
+
+    #[test]
+    fn ffi_layout_maybeuninit_err_short_ok_and_overlap() {
+        let vx = [1.0, 0.0, 0.0];
+        let vy = [0.0, 1.0, 0.0];
+        let vc = [0.0, 0.0, 0.0];
+        let size = b"Letter";
+        let unit = b"Millimeters";
+        let degs = [2u32];
+        let raw = exact_circle_piecewise_xyzw(20.0);
+        let pt_cnts = [raw.len() / 4];
+
+        let mut meta = [MaybeUninit::<f64>::uninit(); 3];
+        let mut punit = MaybeUninit::<u8>::uninit();
+        let mut segs = [MaybeUninit::<usize>::uninit(); 1];
+        let mut small_bez = [MaybeUninit::<f64>::uninit(); 8];
+        let mut total_bez = MaybeUninit::<usize>::uninit();
+
+        // 1. ERR_SHORT with uninitialized buffers.
+        let rc = unsafe {
+            narwhal_pure_core_print2d_layout_v1(
+                vx.as_ptr(),
+                vy.as_ptr(),
+                vc.as_ptr(),
+                200.0,
+                150.0,
+                0,
+                size.as_ptr(),
+                size.len(),
+                1,
+                0.0,
+                0.0,
+                0,
+                0,
+                1.0,
+                0.0,
+                unit.as_ptr(),
+                unit.len(),
+                1,
+                degs.as_ptr(),
+                pt_cnts.as_ptr(),
+                raw.as_ptr(),
+                raw.len() / 4,
+                meta.as_mut_ptr().cast::<f64>(),
+                punit.as_mut_ptr(),
+                segs.as_mut_ptr().cast::<usize>(),
+                small_bez.as_mut_ptr().cast::<f64>(),
+                1,
+                total_bez.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc, ERR_SHORT);
+        let needed = unsafe { total_bez.assume_init() };
+        assert!(needed >= 8);
+
+        // 2. OK with exact-sized uninitialized output buffer.
+        let mut bez = vec![MaybeUninit::<f64>::uninit(); needed * 8];
+        let mut total_bez2 = MaybeUninit::<usize>::uninit();
+        let rc2 = unsafe {
+            narwhal_pure_core_print2d_layout_v1(
+                vx.as_ptr(),
+                vy.as_ptr(),
+                vc.as_ptr(),
+                200.0,
+                150.0,
+                0,
+                size.as_ptr(),
+                size.len(),
+                1,
+                0.0,
+                0.0,
+                0,
+                0,
+                1.0,
+                0.0,
+                unit.as_ptr(),
+                unit.len(),
+                1,
+                degs.as_ptr(),
+                pt_cnts.as_ptr(),
+                raw.as_ptr(),
+                raw.len() / 4,
+                meta.as_mut_ptr().cast::<f64>(),
+                punit.as_mut_ptr(),
+                segs.as_mut_ptr().cast::<usize>(),
+                bez.as_mut_ptr().cast::<f64>(),
+                needed,
+                total_bez2.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc2, OK);
+        assert_eq!(unsafe { total_bez2.assume_init() }, needed);
+        assert_eq!(unsafe { punit.assume_init() }, PAPER_UNIT_MM);
+        assert_eq!(unsafe { segs[0].assume_init() }, needed);
+        let w = unsafe { meta[0].assume_init() };
+        let h = unsafe { meta[1].assume_init() };
+        assert!((w - 279.4).abs() < 1e-12 && (h - 215.9).abs() < 1e-12);
+        // Circle starts at (w/2 + 20, h/2).
+        let x0 = unsafe { bez[0].assume_init() };
+        let y0 = unsafe { bez[1].assume_init() };
+        assert!((x0 - (279.4 / 2.0 + 20.0)).abs() < 1e-12);
+        assert!((y0 - (215.9 / 2.0)).abs() < 1e-12);
+
+        // 3. Output-vs-output overlap rejection (out_seg_counts == out_total_beziers).
+        let mut shared_slot = 0xCAFEusize;
+        let rc_ov = unsafe {
+            narwhal_pure_core_print2d_layout_v1(
+                vx.as_ptr(),
+                vy.as_ptr(),
+                vc.as_ptr(),
+                200.0,
+                150.0,
+                0,
+                size.as_ptr(),
+                size.len(),
+                1,
+                0.0,
+                0.0,
+                0,
+                0,
+                1.0,
+                0.0,
+                unit.as_ptr(),
+                unit.len(),
+                1,
+                degs.as_ptr(),
+                pt_cnts.as_ptr(),
+                raw.as_ptr(),
+                raw.len() / 4,
+                meta.as_mut_ptr().cast::<f64>(),
+                punit.as_mut_ptr(),
+                &mut shared_slot,
+                bez.as_mut_ptr().cast::<f64>(),
+                needed,
+                &mut shared_slot,
+            )
+        };
+        assert_eq!(rc_ov, ERR_INVALID);
+        assert_eq!(shared_slot, 0xCAFEusize);
+    }
+
+    #[test]
+    fn ffi_resolve_objects_and_page_size_maybeuninit_and_overlap() {
+        // Page size OK + overlap.
+        let mut sz = [MaybeUninit::<f64>::uninit(); 2];
+        let name = b"A4";
+        let rc = unsafe {
+            narwhal_pure_core_print2d_page_size_v1(
+                name.as_ptr(),
+                name.len(),
+                0,
+                0.0,
+                0.0,
+                sz.as_mut_ptr().cast::<f64>(),
+            )
+        };
+        assert_eq!(rc, OK);
+        assert_eq!(unsafe { sz[0].assume_init() }, 210.0);
+        assert_eq!(unsafe { sz[1].assume_init() }, 297.0);
+
+        let mut alias_buf = [0.0_f64; 2];
+        let rc_ov = unsafe {
+            narwhal_pure_core_print2d_page_size_v1(
+                alias_buf.as_ptr().cast::<u8>(),
+                2,
+                0,
+                0.0,
+                0.0,
+                alias_buf.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_ov, ERR_INVALID);
+
+        // Resolve objects: 3 objects (visible normal, hidden layer, No Print weight < 0).
+        let flags: [u8; 6] = [1, 1, 1, 0, 1, 1];
+        let sources: [i32; 9] = [1, 1, 1, 0, 0, 0, 0, 2, 0];
+        let weights: [f64; 6] = [0.35, 0.0, 0.0, 0.0, 0.0, -1.0];
+        let colors: [u8; 36] = [
+            // obj 0: obj_rgb=(10,20,30), obj_plot=(255,0,0), layer=(1,2,3), layer_plot=(4,5,6)
+            10, 20, 30, 255, 0, 0, 1, 2, 3, 4, 5, 6, // obj 1
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // obj 2
+            0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0,
+        ];
+        let mut out_p = [MaybeUninit::<u8>::uninit(); 3];
+        let mut out_w = [MaybeUninit::<f64>::uninit(); 3];
+        let mut out_rgb = [MaybeUninit::<f64>::uninit(); 9];
+        let rc_res = unsafe {
+            narwhal_pure_core_print2d_resolve_objects_v1(
+                COLOR_MODE_PRINT,
+                0.13,
+                3,
+                flags.as_ptr(),
+                sources.as_ptr(),
+                weights.as_ptr(),
+                colors.as_ptr(),
+                out_p.as_mut_ptr().cast::<u8>(),
+                out_w.as_mut_ptr().cast::<f64>(),
+                out_rgb.as_mut_ptr().cast::<f64>(),
+            )
+        };
+        assert_eq!(rc_res, OK);
+        assert_eq!(unsafe { out_p[0].assume_init() }, 1);
+        assert_eq!(unsafe { out_p[1].assume_init() }, 0);
+        assert_eq!(unsafe { out_p[2].assume_init() }, 0);
+        assert!((unsafe { out_w[0].assume_init() } - 0.35).abs() < 1e-12);
+        assert!((unsafe { out_rgb[0].assume_init() } - 1.0).abs() < 1e-12);
+        assert!((unsafe { out_rgb[1].assume_init() }).abs() < 1e-12);
+    }
+}
