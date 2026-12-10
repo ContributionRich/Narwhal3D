@@ -1,0 +1,2642 @@
+//! SPDX-License-Identifier: GPL-3.0-or-later
+//!
+//! Two-curve `Fillet` / `Chamfer` corner solver (2-D curve tools, not solid edges).
+//!
+//! Moves the computational slice of `narwhal3d/fillet.py` to Rust:
+//! * Line/line corner intersection (reusing `curvex::line_line`), exact bisector fillet
+//!   centre `r / sin(theta / 2)`, tangent points, arc midpoint, and two-distance chamfer.
+//! * Closed-form primitive/primitive fillet (line/arc, line/circle, arc/arc, circle/circle):
+//!   common plane, 2-D offset loci, analytic locus intersections, perpendicular-foot tangent
+//!   points, extent checks, and smallest-sweep selection.
+//! * General NURBS curve/curve fillet: coarse closest-approach seeding (reusing
+//!   `nearest::Nurbs` and `nearest::search`), four-quadrant 2-D Newton refinement of
+//!   `dist(C, A) = dist(C, B) = r` with documented convergence tolerance and explicit
+//!   non-convergence refusal.
+//! * General NURBS curve/curve chamfer: closest-approach hit selection and exact
+//!   Gauss-Legendre arc-length walk-back with bisection-guarded Newton inversion.
+//! * Joined-curve pick-to-segment and adjacent-corner selection (`segment_near`,
+//!   `corner_for_picks`, `fillet_adjacent_segments`).
+//!
+//! All FFI outputs validate pointer spans with `raw_span_is_valid` and check input/output
+//! byte-range disjointness before any reads or writes; outputs are written via `ptr::write`
+//! / `ptr::copy_nonoverlapping` without ever forming `&mut [T]` over uninitialized buffers.
+
+use std::ptr;
+
+use crate::curvex::line_line;
+use crate::nearest::{region, search, separate, Nurbs};
+use crate::{checked_slice, raw_span_is_valid};
+
+pub const OK: i32 = 0;
+pub const ERR_NULL: i32 = -1;
+pub const ERR_INPUT: i32 = -2;
+pub const ERR_NONPOSITIVE_RADIUS: i32 = -3;
+pub const ERR_PARALLEL: i32 = -4;
+pub const ERR_RADIUS_TOO_LARGE: i32 = -5;
+pub const ERR_NEGATIVE_DIST: i32 = -6;
+pub const ERR_DIST_TOO_LARGE: i32 = -7;
+pub const ERR_CONCENTRIC: i32 = -8;
+pub const ERR_NO_FIT: i32 = -9;
+pub const ERR_COINCIDENT_TANGENTS: i32 = -10;
+pub const ERR_NO_CONVERGENCE: i32 = -11;
+pub const ERR_NO_HITS: i32 = -12;
+pub const ERR_SAME_SEGMENT: i32 = -13;
+pub const ERR_NOT_ADJACENT: i32 = -14;
+pub const ERR_WRONG_CORNER: i32 = -15;
+pub const ERR_SHORT: i32 = -16;
+
+pub const PRIM_LINE: u32 = 0;
+pub const PRIM_CIRCLE: u32 = 1;
+pub const PRIM_ARC: u32 = 2;
+
+const MAX_NEWTON_ITERS: usize = 80;
+const NEWTON_STEP_TOL: f64 = 1e-12;
+/// Documented Newton residual tolerance: `|dist(C, A) - r| <= 1e-6` and `|dist(C, B) - r| <= 1e-6`.
+pub const NEWTON_RESIDUAL_TOL: f64 = 1e-6;
+const CLOSEST_APPROACH_SAMPLES: usize = 36;
+const ARCLEN_NEWTON_STEPS: usize = 60;
+const ARCLEN_TOL: f64 = 1e-9;
+const MAX_CVS: usize = 1 << 20;
+const CV_STRIDE: usize = 4;
+
+// 8-point Gauss-Legendre nodes and weights on [-1, 1] (matches narwhal3d/arclength.py).
+#[allow(clippy::excessive_precision)]
+const GL8_NODES: [f64; 8] = [
+    -0.96028985649753623168,
+    -0.79666647741362673959,
+    -0.52553240991632898582,
+    -0.18343464249564980494,
+    0.18343464249564980494,
+    0.52553240991632898582,
+    0.79666647741362673959,
+    0.96028985649753623168,
+];
+#[allow(clippy::excessive_precision)]
+const GL8_WEIGHTS: [f64; 8] = [
+    0.10122853629037625915,
+    0.22238103445337447054,
+    0.31370664587788728734,
+    0.36268378337836198297,
+    0.36268378337836198297,
+    0.31370664587788728734,
+    0.22238103445337447054,
+    0.10122853629037625915,
+];
+
+type P2 = [f64; 2];
+type P3 = [f64; 3];
+
+// ---------------------------------------------------------------------------
+// Vector primitives
+// ---------------------------------------------------------------------------
+
+fn finite3(p: P3) -> bool {
+    p[0].is_finite() && p[1].is_finite() && p[2].is_finite()
+}
+
+fn add3(a: P3, b: P3) -> P3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn sub3(a: P3, b: P3) -> P3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn scale3(a: P3, s: f64) -> P3 {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+
+fn dot3(a: P3, b: P3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross3(a: P3, b: P3) -> P3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn dist3(a: P3, b: P3) -> f64 {
+    let d = sub3(a, b);
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
+
+fn unit3(v: P3) -> P3 {
+    let m = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if m < 1e-15 {
+        [0.0, 0.0, 0.0]
+    } else {
+        [v[0] / m, v[1] / m, v[2] / m]
+    }
+}
+
+fn is_zero3(v: P3) -> bool {
+    v[0] == 0.0 && v[1] == 0.0 && v[2] == 0.0
+}
+
+fn sub2(a: P2, b: P2) -> P2 {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+fn unit2(v: P2) -> P2 {
+    let m = v[0].hypot(v[1]);
+    if m < 1e-15 {
+        [0.0, 0.0]
+    } else {
+        [v[0] / m, v[1] / m]
+    }
+}
+
+fn dist2(a: P2, b: P2) -> f64 {
+    (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+fn rot90(v: P2) -> P2 {
+    [-v[1], v[0]]
+}
+
+fn proj_pt(p: P3, origin: P3, e1: P3, e2: P3) -> P2 {
+    let d = sub3(p, origin);
+    [dot3(d, e1), dot3(d, e2)]
+}
+
+fn proj_dir(v: P3, e1: P3, e2: P3) -> P2 {
+    [dot3(v, e1), dot3(v, e2)]
+}
+
+fn proj_dir_unit(v: P3, e1: P3, e2: P3) -> Option<P2> {
+    let p = proj_dir(v, e1, e2);
+    let m = p[0].hypot(p[1]);
+    if m < 1e-12 {
+        None
+    } else {
+        Some([p[0] / m, p[1] / m])
+    }
+}
+
+fn from_plane(xy: P2, origin: P3, e1: P3, e2: P3) -> P3 {
+    [
+        origin[0] + xy[0] * e1[0] + xy[1] * e2[0],
+        origin[1] + xy[0] * e1[1] + xy[1] * e2[1],
+        origin[2] + xy[0] * e1[2] + xy[1] * e2[2],
+    ]
+}
+
+fn sweep_angle(center: P3, a: P3, b: P3) -> f64 {
+    let va = unit3(sub3(a, center));
+    let vb = unit3(sub3(b, center));
+    dot3(va, vb).clamp(-1.0, 1.0).acos()
+}
+
+fn arc_midpoint(center: P3, ta: P3, tb: P3, radius: f64) -> Option<P3> {
+    if dist3(ta, tb) < 1e-12 {
+        return None;
+    }
+    let bisector = unit3(add3(sub3(ta, center), sub3(tb, center)));
+    if is_zero3(bisector) {
+        return None;
+    }
+    Some(add3(center, scale3(bisector, radius)))
+}
+
+// ---------------------------------------------------------------------------
+// Line/line corner, fillet, and chamfer
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy)]
+pub struct LineCorner {
+    pub point: P3,
+    pub dir_a: P3,
+    pub dir_b: P3,
+    pub arm_a: f64,
+    pub arm_b: f64,
+    pub far_a: P3,
+    pub far_b: P3,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct LineFilletSolution {
+    pub centre: P3,
+    pub t1: P3,
+    pub mid: P3,
+    pub t2: P3,
+    pub far_a: P3,
+    pub far_b: P3,
+    pub tan_len: f64,
+    pub arm_a: f64,
+    pub arm_b: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct LineChamferSolution {
+    pub t1: P3,
+    pub t2: P3,
+    pub far_a: P3,
+    pub far_b: P3,
+    pub arm_a: f64,
+    pub arm_b: f64,
+}
+
+/// Intersection corner of two 3-D lines using `curvex::line_line` (`ON_Intersect`).
+pub fn line_line_corner(a0: P3, a1: P3, b0: P3, b1: P3) -> Result<LineCorner, i32> {
+    if !(finite3(a0) && finite3(a1) && finite3(b0) && finite3(b1)) {
+        return Err(ERR_INPUT);
+    }
+    let (ok, u, _v) = line_line(a0, a1, b0, b1);
+    if !ok || !u.is_finite() {
+        return Err(ERR_PARALLEL);
+    }
+    let p = add3(a0, scale3(sub3(a1, a0), u));
+    if !finite3(p) {
+        return Err(ERR_PARALLEL);
+    }
+    let far_a = if dist3(p, a1) >= dist3(p, a0) { a1 } else { a0 };
+    let far_b = if dist3(p, b1) >= dist3(p, b0) { b1 } else { b0 };
+    let arm_a = dist3(p, far_a);
+    let arm_b = dist3(p, far_b);
+    let dir_a = unit3(sub3(far_a, p));
+    let dir_b = unit3(sub3(far_b, p));
+    Ok(LineCorner {
+        point: p,
+        dir_a,
+        dir_b,
+        arm_a,
+        arm_b,
+        far_a,
+        far_b,
+    })
+}
+
+/// Exact fillet arc of `radius` between two lines.
+pub fn fillet_lines(
+    a0: P3,
+    a1: P3,
+    b0: P3,
+    b1: P3,
+    radius: f64,
+) -> Result<LineFilletSolution, (i32, f64, f64, f64)> {
+    if !radius.is_finite() {
+        return Err((ERR_INPUT, 0.0, 0.0, 0.0));
+    }
+    if radius <= 0.0 {
+        return Err((ERR_NONPOSITIVE_RADIUS, 0.0, 0.0, 0.0));
+    }
+    let c = line_line_corner(a0, a1, b0, b1).map_err(|code| (code, 0.0, 0.0, 0.0))?;
+    let half = dot3(c.dir_a, c.dir_b).clamp(-1.0, 1.0).acos() / 2.0;
+    if half.sin() < 1e-9 || half < 1e-9 {
+        return Err((ERR_PARALLEL, 0.0, c.arm_a, c.arm_b));
+    }
+    let tan_len = radius / half.tan();
+    if tan_len > c.arm_a + 1e-12 || tan_len > c.arm_b + 1e-12 {
+        return Err((ERR_RADIUS_TOO_LARGE, tan_len, c.arm_a, c.arm_b));
+    }
+    let t1 = add3(c.point, scale3(c.dir_a, tan_len));
+    let t2 = add3(c.point, scale3(c.dir_b, tan_len));
+    let bisector = unit3(add3(c.dir_a, c.dir_b));
+    let centre = add3(c.point, scale3(bisector, radius / half.sin()));
+    let mid = arc_midpoint(centre, t1, t2, radius).ok_or((
+        ERR_COINCIDENT_TANGENTS,
+        tan_len,
+        c.arm_a,
+        c.arm_b,
+    ))?;
+    Ok(LineFilletSolution {
+        centre,
+        t1,
+        mid,
+        t2,
+        far_a: c.far_a,
+        far_b: c.far_b,
+        tan_len,
+        arm_a: c.arm_a,
+        arm_b: c.arm_b,
+    })
+}
+
+/// Exact straight chamfer at two distances between two lines.
+pub fn chamfer_lines(
+    a0: P3,
+    a1: P3,
+    b0: P3,
+    b1: P3,
+    dist_a: f64,
+    dist_b: f64,
+) -> Result<LineChamferSolution, (i32, f64, f64)> {
+    if !dist_a.is_finite() || !dist_b.is_finite() {
+        return Err((ERR_INPUT, 0.0, 0.0));
+    }
+    if dist_a < 0.0 || dist_b < 0.0 {
+        return Err((ERR_NEGATIVE_DIST, 0.0, 0.0));
+    }
+    let c = line_line_corner(a0, a1, b0, b1).map_err(|code| (code, 0.0, 0.0))?;
+    if dist_a > c.arm_a + 1e-12 || dist_b > c.arm_b + 1e-12 {
+        return Err((ERR_DIST_TOO_LARGE, c.arm_a, c.arm_b));
+    }
+    let t1 = add3(c.point, scale3(c.dir_a, dist_a));
+    let t2 = add3(c.point, scale3(c.dir_b, dist_b));
+    Ok(LineChamferSolution {
+        t1,
+        t2,
+        far_a: c.far_a,
+        far_b: c.far_b,
+        arm_a: c.arm_a,
+        arm_b: c.arm_b,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Primitive/primitive closed-form fillet (line/arc, line/circle, arc/arc)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy)]
+pub struct Plane3 {
+    pub origin: P3,
+    pub x_axis: P3,
+    pub y_axis: P3,
+    pub z_axis: P3,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Primitive3 {
+    Line {
+        p0: P3,
+        p1: P3,
+    },
+    Circle {
+        center: P3,
+        radius: f64,
+        plane: Plane3,
+    },
+    Arc {
+        center: P3,
+        radius: f64,
+        plane: Plane3,
+        start_angle: f64,
+        end_angle: f64,
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Primitive2 {
+    Line { p0: P2, p1: P2 },
+    Circle { center: P2, radius: f64 },
+}
+
+#[derive(Debug, Clone, Copy)]
+enum OffsetLocus2 {
+    Line { point: P2, dir: P2 },
+    Circle { center: P2, radius: f64 },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PrimitiveCandidate {
+    pub centre: P3,
+    pub ta3: P3,
+    pub tb3: P3,
+    pub normal: P3,
+    pub sweep: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PrimitiveFilletSolution {
+    pub centre: P3,
+    pub ta3: P3,
+    pub mid: P3,
+    pub tb3: P3,
+    pub normal: P3,
+    pub sweep: f64,
+}
+
+fn decode_primitive(kind: u32, data: &[f64]) -> Result<Primitive3, i32> {
+    if data.len() < 18 || data.iter().any(|v| !v.is_finite()) {
+        return Err(ERR_INPUT);
+    }
+    match kind {
+        PRIM_LINE => Ok(Primitive3::Line {
+            p0: [data[0], data[1], data[2]],
+            p1: [data[3], data[4], data[5]],
+        }),
+        PRIM_CIRCLE | PRIM_ARC => {
+            let radius = data[3];
+            if radius <= 0.0 {
+                return Err(ERR_INPUT);
+            }
+            let plane = Plane3 {
+                origin: [data[4], data[5], data[6]],
+                x_axis: [data[7], data[8], data[9]],
+                y_axis: [data[10], data[11], data[12]],
+                z_axis: [data[13], data[14], data[15]],
+            };
+            if kind == PRIM_CIRCLE {
+                Ok(Primitive3::Circle {
+                    center: [data[0], data[1], data[2]],
+                    radius,
+                    plane,
+                })
+            } else {
+                Ok(Primitive3::Arc {
+                    center: [data[0], data[1], data[2]],
+                    radius,
+                    plane,
+                    start_angle: data[16],
+                    end_angle: data[17],
+                })
+            }
+        }
+        _ => Err(ERR_INPUT),
+    }
+}
+
+fn common_plane(pa: Primitive3, pb: Primitive3) -> Plane3 {
+    for p in [pa, pb] {
+        match p {
+            Primitive3::Circle { plane, .. } | Primitive3::Arc { plane, .. } => return plane,
+            Primitive3::Line { .. } => {}
+        }
+    }
+    if let (Primitive3::Line { p0: a0, p1: a1 }, Primitive3::Line { p0: b0, p1: b1 }) = (pa, pb) {
+        let da = unit3(sub3(a1, a0));
+        let db = unit3(sub3(b1, b0));
+        let mut n = unit3(cross3(da, db));
+        if is_zero3(n) {
+            n = [0.0, 0.0, 1.0];
+        }
+        let e1 = if is_zero3(da) { [1.0, 0.0, 0.0] } else { da };
+        let e2 = unit3(cross3(n, e1));
+        Plane3 {
+            origin: a0,
+            x_axis: e1,
+            y_axis: e2,
+            z_axis: n,
+        }
+    } else {
+        unreachable!()
+    }
+}
+
+fn to_plane(prim: Primitive3, pl: Plane3) -> Primitive2 {
+    match prim {
+        Primitive3::Line { p0, p1 } => Primitive2::Line {
+            p0: proj_pt(p0, pl.origin, pl.x_axis, pl.y_axis),
+            p1: proj_pt(p1, pl.origin, pl.x_axis, pl.y_axis),
+        },
+        Primitive3::Circle { center, radius, .. } | Primitive3::Arc { center, radius, .. } => {
+            Primitive2::Circle {
+                center: proj_pt(center, pl.origin, pl.x_axis, pl.y_axis),
+                radius,
+            }
+        }
+    }
+}
+
+fn offset_loci(prim: Primitive2, r: f64) -> ([Option<OffsetLocus2>; 2], usize) {
+    match prim {
+        Primitive2::Line { p0, p1 } => {
+            let d = unit2(sub2(p1, p0));
+            let nrm = [-d[1], d[0]];
+            let l0 = OffsetLocus2::Line {
+                point: [p0[0] + nrm[0] * r, p0[1] + nrm[1] * r],
+                dir: d,
+            };
+            let l1 = OffsetLocus2::Line {
+                point: [p0[0] - nrm[0] * r, p0[1] - nrm[1] * r],
+                dir: d,
+            };
+            ([Some(l0), Some(l1)], 2)
+        }
+        Primitive2::Circle { center, radius } => {
+            let outer = OffsetLocus2::Circle {
+                center,
+                radius: radius + r,
+            };
+            if radius - r > 1e-9 {
+                let inner = OffsetLocus2::Circle {
+                    center,
+                    radius: radius - r,
+                };
+                ([Some(outer), Some(inner)], 2)
+            } else {
+                ([Some(outer), None], 1)
+            }
+        }
+    }
+}
+
+fn line_line_2d(ap: P2, ad: P2, bp: P2, bd: P2) -> Option<P2> {
+    let det = ad[0] * (-bd[1]) - ad[1] * (-bd[0]);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let rx = bp[0] - ap[0];
+    let ry = bp[1] - ap[1];
+    let t = (rx * (-bd[1]) - ry * (-bd[0])) / det;
+    Some([ap[0] + ad[0] * t, ap[1] + ad[1] * t])
+}
+
+fn line_circle_2d(lp: P2, ld: P2, center: P2, r: f64) -> ([Option<P2>; 2], usize) {
+    let fx = lp[0] - center[0];
+    let fy = lp[1] - center[1];
+    let b = 2.0 * (fx * ld[0] + fy * ld[1]);
+    let c = fx * fx + fy * fy - r * r;
+    let disc = b * b - 4.0 * c;
+    if disc < -1e-9 {
+        return ([None, None], 0);
+    }
+    let root = disc.max(0.0).sqrt();
+    let s0 = (-b + root) / 2.0;
+    let s1 = (-b - root) / 2.0;
+    (
+        [
+            Some([lp[0] + ld[0] * s0, lp[1] + ld[1] * s0]),
+            Some([lp[0] + ld[0] * s1, lp[1] + ld[1] * s1]),
+        ],
+        2,
+    )
+}
+
+fn circle_circle_2d(c0: P2, r0: f64, c1: P2, r1: f64) -> ([Option<P2>; 2], usize) {
+    let dx = c1[0] - c0[0];
+    let dy = c1[1] - c0[1];
+    let d = dx.hypot(dy);
+    if d < 1e-12 || d > r0 + r1 + 1e-9 || d < (r0 - r1).abs() - 1e-9 {
+        return ([None, None], 0);
+    }
+    let a = (r0 * r0 - r1 * r1 + d * d) / (2.0 * d);
+    let h = (r0 * r0 - a * a).max(0.0).sqrt();
+    let mx = c0[0] + a * dx / d;
+    let my = c0[1] + a * dy / d;
+    let ox = -dy / d * h;
+    let oy = dx / d * h;
+    ([Some([mx + ox, my + oy]), Some([mx - ox, my - oy])], 2)
+}
+
+fn locus_intersections(ca: OffsetLocus2, cb: OffsetLocus2) -> ([Option<P2>; 2], usize) {
+    match (ca, cb) {
+        (OffsetLocus2::Line { point: ap, dir: ad }, OffsetLocus2::Line { point: bp, dir: bd }) => {
+            if let Some(pt) = line_line_2d(ap, ad, bp, bd) {
+                ([Some(pt), None], 1)
+            } else {
+                ([None, None], 0)
+            }
+        }
+        (OffsetLocus2::Line { point: lp, dir: ld }, OffsetLocus2::Circle { center, radius })
+        | (OffsetLocus2::Circle { center, radius }, OffsetLocus2::Line { point: lp, dir: ld }) => {
+            line_circle_2d(lp, ld, center, radius)
+        }
+        (
+            OffsetLocus2::Circle {
+                center: c0,
+                radius: r0,
+            },
+            OffsetLocus2::Circle {
+                center: c1,
+                radius: r1,
+            },
+        ) => circle_circle_2d(c0, r0, c1, r1),
+    }
+}
+
+/// Foot of the perpendicular from 2-D centre `c` onto `prim`.
+fn tangent_point(prim: Primitive2, c: P2) -> Option<P2> {
+    match prim {
+        Primitive2::Line { p0, p1 } => {
+            let d = unit2(sub2(p1, p0));
+            let s = (c[0] - p0[0]) * d[0] + (c[1] - p0[1]) * d[1];
+            Some([p0[0] + d[0] * s, p0[1] + d[1] * s])
+        }
+        Primitive2::Circle { center, radius } => {
+            let v = sub2(c, center);
+            let m = v[0].hypot(v[1]);
+            if m < 1e-12 {
+                return None;
+            }
+            Some([center[0] + v[0] / m * radius, center[1] + v[1] / m * radius])
+        }
+    }
+}
+
+fn arc_angle(plane: Plane3, center: P3, pt3: P3) -> f64 {
+    let v = sub3(pt3, center);
+    dot3(v, plane.y_axis).atan2(dot3(v, plane.x_axis))
+}
+
+fn angle_in_span(phi: f64, sa: f64, ea: f64) -> bool {
+    let tau = 2.0 * std::f64::consts::PI;
+    let rel = (phi - sa).rem_euclid(tau);
+    rel <= (ea - sa) + 1e-9
+}
+
+fn on_input(prim: Primitive3, pt3: P3) -> bool {
+    match prim {
+        Primitive3::Line { p0, p1 } => {
+            let d = sub3(p1, p0);
+            let dd = dot3(d, d);
+            if dd < 1e-18 {
+                return false;
+            }
+            let s = dot3(sub3(pt3, p0), d) / dd;
+            (-1e-9..=1.0 + 1e-9).contains(&s)
+        }
+        Primitive3::Circle { .. } => true,
+        Primitive3::Arc {
+            center,
+            plane,
+            start_angle,
+            end_angle,
+            ..
+        } => angle_in_span(arc_angle(plane, center, pt3), start_angle, end_angle),
+    }
+}
+
+/// All valid on-input fillet candidates between two coplanar primitives.
+pub fn primitive_candidates(
+    pa: Primitive3,
+    pb: Primitive3,
+    radius: f64,
+    tol: f64,
+) -> Result<Vec<PrimitiveCandidate>, i32> {
+    if !radius.is_finite() || !tol.is_finite() || tol < 0.0 {
+        return Err(ERR_INPUT);
+    }
+    if radius <= 0.0 {
+        return Err(ERR_NONPOSITIVE_RADIUS);
+    }
+    let pl = common_plane(pa, pb);
+    let la = to_plane(pa, pl);
+    let lb = to_plane(pb, pl);
+    if let (Primitive2::Circle { center: ca, .. }, Primitive2::Circle { center: cb, .. }) = (la, lb)
+    {
+        if dist2(ca, cb) < tol {
+            return Err(ERR_CONCENTRIC);
+        }
+    }
+
+    let (loci_a, na) = offset_loci(la, radius);
+    let (loci_b, nb) = offset_loci(lb, radius);
+    let mut out = Vec::new();
+    for ca in loci_a.into_iter().take(na).flatten() {
+        for cb in loci_b.into_iter().take(nb).flatten() {
+            let (pts, np) = locus_intersections(ca, cb);
+            for c in pts.into_iter().take(np).flatten() {
+                let (Some(tan_a), Some(tan_b)) = (tangent_point(la, c), tangent_point(lb, c))
+                else {
+                    continue;
+                };
+                if (dist2(c, tan_a) - radius).abs() > 1e-6
+                    || (dist2(c, tan_b) - radius).abs() > 1e-6
+                {
+                    continue;
+                }
+                let ta3 = from_plane(tan_a, pl.origin, pl.x_axis, pl.y_axis);
+                let tb3 = from_plane(tan_b, pl.origin, pl.x_axis, pl.y_axis);
+                if !on_input(pa, ta3) || !on_input(pb, tb3) {
+                    continue;
+                }
+                let c3 = from_plane(c, pl.origin, pl.x_axis, pl.y_axis);
+                let sweep = sweep_angle(c3, ta3, tb3);
+                out.push(PrimitiveCandidate {
+                    centre: c3,
+                    ta3,
+                    tb3,
+                    normal: pl.z_axis,
+                    sweep,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Closed-form fillet between two primitives (smallest-sweep valid candidate).
+pub fn fillet_primitives(
+    pa: Primitive3,
+    pb: Primitive3,
+    radius: f64,
+    tol: f64,
+) -> Result<PrimitiveFilletSolution, i32> {
+    let cands = primitive_candidates(pa, pb, radius, tol)?;
+    let mut best: Option<PrimitiveCandidate> = None;
+    for cand in cands {
+        if best.is_none_or(|b| cand.sweep < b.sweep) {
+            best = Some(cand);
+        }
+    }
+    let chosen = best.ok_or(ERR_NO_FIT)?;
+    let mid = arc_midpoint(chosen.centre, chosen.ta3, chosen.tb3, radius)
+        .ok_or(ERR_COINCIDENT_TANGENTS)?;
+    Ok(PrimitiveFilletSolution {
+        centre: chosen.centre,
+        ta3: chosen.ta3,
+        mid,
+        tb3: chosen.tb3,
+        normal: chosen.normal,
+        sweep: chosen.sweep,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// General NURBS curve/curve fillet (Newton refinement)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy)]
+pub struct NewtonFilletSolution {
+    pub centre: P3,
+    pub fa3: P3,
+    pub fb3: P3,
+    pub ta: f64,
+    pub tb: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct GeneralFilletSolution {
+    pub centre: P3,
+    pub fa3: P3,
+    pub mid: P3,
+    pub fb3: P3,
+    pub ta: f64,
+    pub tb: f64,
+    pub sweep: f64,
+}
+
+fn closest_approach_nurbs(
+    a: &Nurbs,
+    _closed_a: bool,
+    b: &Nurbs,
+    closed_b: bool,
+    n: usize,
+) -> (f64, f64, P3, P3, P3) {
+    let (t0, t1) = a.domain();
+    let mut best: Option<(f64, f64, f64, P3, P3)> = None;
+    for i in 0..=n {
+        let ta = t0 + (t1 - t0) * (i as f64) / (n as f64);
+        let pa = a.point(ta);
+        let rb = search(b, pa, closed_b);
+        if best.is_none_or(|cur| rb.distance < cur.0) {
+            best = Some((rb.distance, ta, rb.t, pa, rb.point));
+        }
+    }
+    let (_, ta, tb, pa3, pb3) = best.expect("n >= 0 produces at least one sample");
+    let corner = [
+        0.5 * (pa3[0] + pb3[0]),
+        0.5 * (pa3[1] + pb3[1]),
+        0.5 * (pa3[2] + pb3[2]),
+    ];
+    let tan_a = unit3(a.point_and_tangent(ta)[1]);
+    let tan_b = unit3(b.point_and_tangent(tb)[1]);
+    (ta, tb, corner, tan_a, tan_b)
+}
+
+/// 2-D Newton refinement for `dist(C, A) = dist(C, B) = radius` on two exact NURBS curves.
+///
+/// Convergence tolerance: `|dist(C, A) - radius| <= NEWTON_RESIDUAL_TOL` (1e-6) and
+/// `|dist(C, B) - radius| <= NEWTON_RESIDUAL_TOL`, with step convergence at 1e-12.
+/// Refuses non-convergence, parallel gradients, or feet landing on curve endpoints with
+/// `ERR_NO_CONVERGENCE`.
+#[allow(clippy::too_many_arguments)]
+pub fn fillet_newton_nurbs(
+    a: &Nurbs,
+    closed_a: bool,
+    b: &Nurbs,
+    closed_b: bool,
+    radius: f64,
+    origin: P3,
+    e1: P3,
+    e2: P3,
+    seed: P2,
+    max_iters: usize,
+) -> Result<NewtonFilletSolution, i32> {
+    if !radius.is_finite()
+        || !finite3(origin)
+        || !finite3(e1)
+        || !finite3(e2)
+        || !seed[0].is_finite()
+        || !seed[1].is_finite()
+    {
+        return Err(ERR_INPUT);
+    }
+    if radius <= 0.0 {
+        return Err(ERR_NONPOSITIVE_RADIUS);
+    }
+    let mut c2 = seed;
+    let iters = max_iters.clamp(1, 200);
+    for _ in 0..iters {
+        let c3 = from_plane(c2, origin, e1, e2);
+        let ra = search(a, c3, closed_a);
+        let rb = search(b, c3, closed_b);
+        let (Some(ga), Some(gb)) = (
+            proj_dir_unit(sub3(c3, ra.point), e1, e2),
+            proj_dir_unit(sub3(c3, rb.point), e1, e2),
+        ) else {
+            return Err(ERR_NO_CONVERGENCE);
+        };
+        let f0 = ra.distance - radius;
+        let f1 = rb.distance - radius;
+        let det = ga[0] * gb[1] - ga[1] * gb[0];
+        if det.abs() < 1e-9 {
+            return Err(ERR_NO_CONVERGENCE);
+        }
+        let dx = (f0 * gb[1] - f1 * ga[1]) / det;
+        let dy = (ga[0] * f1 - gb[0] * f0) / det;
+        c2 = [c2[0] - dx, c2[1] - dy];
+        if !c2[0].is_finite() || !c2[1].is_finite() {
+            return Err(ERR_NO_CONVERGENCE);
+        }
+        if dx.hypot(dy) < NEWTON_STEP_TOL {
+            break;
+        }
+    }
+    let c3 = from_plane(c2, origin, e1, e2);
+    let ra = search(a, c3, closed_a);
+    let rb = search(b, c3, closed_b);
+    if (ra.distance - radius).abs() > NEWTON_RESIDUAL_TOL
+        || (rb.distance - radius).abs() > NEWTON_RESIDUAL_TOL
+    {
+        return Err(ERR_NO_CONVERGENCE);
+    }
+    if ra.at_end || rb.at_end {
+        return Err(ERR_NO_CONVERGENCE);
+    }
+    Ok(NewtonFilletSolution {
+        centre: c3,
+        fa3: ra.point,
+        fb3: rb.point,
+        ta: ra.t,
+        tb: rb.t,
+    })
+}
+
+/// General NURBS curve/curve fillet via four-quadrant Newton refinement.
+pub fn fillet_general_nurbs(
+    a: &Nurbs,
+    closed_a: bool,
+    b: &Nurbs,
+    closed_b: bool,
+    radius: f64,
+    tol: f64,
+) -> Result<GeneralFilletSolution, i32> {
+    if !radius.is_finite() || !tol.is_finite() || tol < 0.0 {
+        return Err(ERR_INPUT);
+    }
+    if radius <= 0.0 {
+        return Err(ERR_NONPOSITIVE_RADIUS);
+    }
+    let (_ta0, _tb0, corner, tan_a, tan_b) =
+        closest_approach_nurbs(a, closed_a, b, closed_b, CLOSEST_APPROACH_SAMPLES);
+    let n = unit3(cross3(tan_a, tan_b));
+    if is_zero3(n) {
+        return Err(ERR_PARALLEL);
+    }
+    let e1 = unit3(tan_a);
+    let e2 = unit3(cross3(n, e1));
+    let na2 = rot90(proj_dir(tan_a, e1, e2));
+    let nb2 = rot90(proj_dir(tan_b, e1, e2));
+
+    let mut best: Option<(f64, NewtonFilletSolution)> = None;
+    for sa in [1.0, -1.0] {
+        for sb in [1.0, -1.0] {
+            let seed = [
+                radius * (sa * na2[0] + sb * nb2[0]),
+                radius * (sa * na2[1] + sb * nb2[1]),
+            ];
+            if let Ok(sol) = fillet_newton_nurbs(
+                a,
+                closed_a,
+                b,
+                closed_b,
+                radius,
+                corner,
+                e1,
+                e2,
+                seed,
+                MAX_NEWTON_ITERS,
+            ) {
+                let sw = sweep_angle(sol.centre, sol.fa3, sol.fb3);
+                if best.is_none_or(|b_cur| sw < b_cur.0) {
+                    best = Some((sw, sol));
+                }
+            }
+        }
+    }
+    let (sw, sol) = best.ok_or(ERR_NO_CONVERGENCE)?;
+    let mid = arc_midpoint(sol.centre, sol.fa3, sol.fb3, radius).ok_or(ERR_COINCIDENT_TANGENTS)?;
+    Ok(GeneralFilletSolution {
+        centre: sol.centre,
+        fa3: sol.fa3,
+        mid,
+        fb3: sol.fb3,
+        ta: sol.ta,
+        tb: sol.tb,
+        sweep: sw,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// General NURBS curve/curve chamfer (exact Gauss-Legendre arc-length walk-back)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy)]
+pub struct GeneralChamferSolution {
+    pub pa3: P3,
+    pub ta: f64,
+    pub pb3: P3,
+    pub tb: f64,
+    pub arm_a: f64,
+    pub arm_b: f64,
+}
+
+fn nurbs_speed(curve: &Nurbs, t: f64) -> Option<f64> {
+    let [_, d] = curve.point_and_tangent(t);
+    let s = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    s.is_finite().then_some(s)
+}
+
+fn gauss_span_length(curve: &Nurbs, lo: f64, hi: f64) -> Option<f64> {
+    if (hi - lo).abs() < 1e-15 {
+        return Some(0.0);
+    }
+    let half = 0.5 * (hi - lo);
+    let mid = 0.5 * (hi + lo);
+    let mut acc = 0.0;
+    for (&x, &w) in GL8_NODES.iter().zip(GL8_WEIGHTS.iter()) {
+        acc += w * nurbs_speed(curve, mid + half * x)?;
+    }
+    Some(half * acc)
+}
+
+fn nurbs_span_cuts(curve: &Nurbs, lo: f64, hi: f64) -> Vec<f64> {
+    let (_, knots) = curve.degree_and_knots();
+    let grain = (hi - lo).abs() * 1e-12;
+    let mut cuts = vec![lo];
+    for &k in knots {
+        if k > lo + grain && k < hi - grain && cuts.last().is_none_or(|&prev| k - prev > grain) {
+            cuts.push(k);
+        }
+    }
+    cuts.push(hi);
+    cuts
+}
+
+fn nurbs_arc_length(curve: &Nurbs, lo: f64, hi: f64) -> Option<f64> {
+    if hi <= lo {
+        return Some(0.0);
+    }
+    let cuts = nurbs_span_cuts(curve, lo, hi);
+    let mut total = 0.0;
+    for pair in cuts.windows(2) {
+        total += gauss_span_length(curve, pair[0], pair[1])?;
+    }
+    Some(total)
+}
+
+fn nurbs_parameter_at_length(curve: &Nurbs, target_s: f64) -> Option<f64> {
+    let (t0, t1) = curve.domain();
+    let cuts = nurbs_span_cuts(curve, t0, t1);
+    let mut cum = Vec::with_capacity(cuts.len());
+    cum.push(0.0);
+    let mut acc = 0.0;
+    for pair in cuts.windows(2) {
+        acc += gauss_span_length(curve, pair[0], pair[1])?;
+        cum.push(acc);
+    }
+    let total = acc;
+    if target_s < -ARCLEN_TOL || target_s > total + ARCLEN_TOL {
+        return None;
+    }
+    let s = target_s.clamp(0.0, total);
+    if s <= ARCLEN_TOL {
+        return Some(t0);
+    }
+    if s >= total - ARCLEN_TOL {
+        return Some(t1);
+    }
+    // Locate the span containing s
+    let span = cum
+        .partition_point(|&v| v < s)
+        .saturating_sub(1)
+        .min(cuts.len() - 2);
+    let span_base_s = cum[span];
+    let span_lo = cuts[span];
+    let span_hi = cuts[span + 1];
+    let span_len = cum[span + 1] - span_base_s;
+    let mut lo = span_lo;
+    let mut hi = span_hi;
+    let mut t = if span_len > 1e-15 {
+        span_lo + (span_hi - span_lo) * ((s - span_base_s) / span_len)
+    } else {
+        0.5 * (span_lo + span_hi)
+    };
+    for _ in 0..ARCLEN_NEWTON_STEPS {
+        let cur_s = span_base_s + gauss_span_length(curve, span_lo, t)?;
+        let f = cur_s - s;
+        if f.abs() <= ARCLEN_TOL * 1e-3 {
+            break;
+        }
+        if f > 0.0 {
+            hi = t;
+        } else {
+            lo = t;
+        }
+        let spd = nurbs_speed(curve, t)?;
+        let next = if spd > 1e-12 {
+            t - f / spd
+        } else {
+            0.5 * (lo + hi)
+        };
+        t = if lo < next && next < hi {
+            next
+        } else {
+            0.5 * (lo + hi)
+        };
+    }
+    Some(t)
+}
+
+/// Walk `dist` of arc length along `curve` from `t_corner` toward the farther end.
+pub fn walk_back_nurbs(
+    curve: &Nurbs,
+    t_corner: f64,
+    dist: f64,
+) -> Result<(P3, f64, f64), (i32, f64)> {
+    if !t_corner.is_finite() || !dist.is_finite() {
+        return Err((ERR_INPUT, 0.0));
+    }
+    if dist < 0.0 {
+        return Err((ERR_NEGATIVE_DIST, 0.0));
+    }
+    let (t0, t1) = curve.domain();
+    let tc = t_corner.clamp(t0, t1);
+    let s_corner = nurbs_arc_length(curve, t0, tc).ok_or((ERR_INPUT, 0.0))?;
+    let total = nurbs_arc_length(curve, t0, t1).ok_or((ERR_INPUT, 0.0))?;
+    let toward_t1 = (total - s_corner) >= s_corner;
+    let arm = if toward_t1 {
+        total - s_corner
+    } else {
+        s_corner
+    };
+    if dist > arm + 1e-9 {
+        return Err((ERR_DIST_TOO_LARGE, arm));
+    }
+    let s = if toward_t1 {
+        s_corner + dist
+    } else {
+        s_corner - dist
+    };
+    let t = nurbs_parameter_at_length(curve, s).ok_or((ERR_DIST_TOO_LARGE, arm))?;
+    let pt = curve.point(t);
+    if !finite3(pt) {
+        return Err((ERR_INPUT, arm));
+    }
+    Ok((pt, t, arm))
+}
+
+/// Select the corner crossing nearest closest-approach midpoint and walk both NURBS curves back.
+pub fn chamfer_general_nurbs(
+    a: &Nurbs,
+    closed_a: bool,
+    b: &Nurbs,
+    closed_b: bool,
+    hits: &[(P3, f64, f64)],
+    dist_a: f64,
+    dist_b: f64,
+) -> Result<GeneralChamferSolution, (i32, f64, f64)> {
+    if !dist_a.is_finite() || !dist_b.is_finite() {
+        return Err((ERR_INPUT, 0.0, 0.0));
+    }
+    if dist_a < 0.0 || dist_b < 0.0 {
+        return Err((ERR_NEGATIVE_DIST, 0.0, 0.0));
+    }
+    if hits.is_empty() {
+        return Err((ERR_NO_HITS, 0.0, 0.0));
+    }
+    let (_ta, _tb, approx, _, _) =
+        closest_approach_nurbs(a, closed_a, b, closed_b, CLOSEST_APPROACH_SAMPLES);
+    let mut best_hit = hits[0];
+    let mut best_d = dist3(best_hit.0, approx);
+    for &h in &hits[1..] {
+        let d = dist3(h.0, approx);
+        if d < best_d {
+            best_d = d;
+            best_hit = h;
+        }
+    }
+    let (ta_domain_lo, ta_domain_hi) = a.domain();
+    let mut hit_ta = best_hit.1;
+    if !hit_ta.is_finite()
+        || hit_ta < ta_domain_lo
+        || hit_ta > ta_domain_hi
+        || dist3(a.point(hit_ta), best_hit.0) > 1e-7
+    {
+        hit_ta = search(a, best_hit.0, closed_a).t;
+    }
+    let (tb_domain_lo, tb_domain_hi) = b.domain();
+    let mut hit_tb = best_hit.2;
+    if !hit_tb.is_finite()
+        || hit_tb < tb_domain_lo
+        || hit_tb > tb_domain_hi
+        || dist3(b.point(hit_tb), best_hit.0) > 1e-7
+    {
+        hit_tb = search(b, best_hit.0, closed_b).t;
+    }
+    let (pa3, ta, arm_a) =
+        walk_back_nurbs(a, hit_ta, dist_a).map_err(|(code, arm)| (code, arm, 0.0))?;
+    let (pb3, tb, arm_b) =
+        walk_back_nurbs(b, hit_tb, dist_b).map_err(|(code, arm)| (code, arm_a, arm))?;
+    Ok(GeneralChamferSolution {
+        pa3,
+        ta,
+        pb3,
+        tb,
+        arm_a,
+        arm_b,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Joined-curve pick selection & adjacent-segment corner validation
+// ---------------------------------------------------------------------------
+
+pub fn pick_corner_segments(
+    distances_p0: &[f64],
+    distances_p1: &[f64],
+    closed: bool,
+    seg_starts: &[P3],
+    seg_ends: &[P3],
+    p0: P3,
+    p1: P3,
+) -> Result<(usize, usize), i32> {
+    let n = distances_p0.len();
+    if n == 0
+        || distances_p1.len() != n
+        || seg_starts.len() != n
+        || seg_ends.len() != n
+        || !finite3(p0)
+        || !finite3(p1)
+    {
+        return Err(ERR_INPUT);
+    }
+    if distances_p0.iter().any(|d| !d.is_finite()) || distances_p1.iter().any(|d| !d.is_finite()) {
+        return Err(ERR_INPUT);
+    }
+    let mut i = 0usize;
+    for (idx, &d) in distances_p0.iter().enumerate().skip(1) {
+        if d < distances_p0[i] {
+            i = idx;
+        }
+    }
+    let mut j = 0usize;
+    for (idx, &d) in distances_p1.iter().enumerate().skip(1) {
+        if d < distances_p1[j] {
+            j = idx;
+        }
+    }
+    if i != j {
+        return Ok((i, j));
+    }
+    let start = seg_starts[i];
+    let end = seg_ends[i];
+    if !finite3(start) || !finite3(end) {
+        return Err(ERR_INPUT);
+    }
+    let side0 = dist3(p0, start) <= dist3(p0, end);
+    let side1 = dist3(p1, start) <= dist3(p1, end);
+    if side0 != side1 {
+        return Err(ERR_SAME_SEGMENT);
+    }
+    let k = if side0 {
+        if i > 0 {
+            Some(i - 1)
+        } else if closed {
+            Some(n - 1)
+        } else {
+            None
+        }
+    } else if i + 1 < n {
+        Some(i + 1)
+    } else if closed {
+        Some(0)
+    } else {
+        None
+    };
+    let other = k.ok_or(ERR_SAME_SEGMENT)?;
+    Ok((i, other))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn validate_adjacent_pair(
+    seg_count: usize,
+    closed: bool,
+    i: usize,
+    j: usize,
+    corner_check: Option<(P3, P3, P3, P3)>,
+) -> Result<(usize, usize), i32> {
+    if seg_count == 0 || i >= seg_count || j >= seg_count {
+        return Err(ERR_INPUT);
+    }
+    if i == j {
+        return Err(ERR_SAME_SEGMENT);
+    }
+    let pair = if i.abs_diff(j) == 1 {
+        (i.min(j), i.max(j))
+    } else if closed && ((i == 0 && j == seg_count - 1) || (i == seg_count - 1 && j == 0)) {
+        (seg_count - 1, 0)
+    } else {
+        return Err(ERR_NOT_ADJACENT);
+    };
+    if let Some((c0, c1, near_pt, arc_mid)) = corner_check {
+        if !(finite3(c0) && finite3(c1) && finite3(near_pt) && finite3(arc_mid)) {
+            return Err(ERR_INPUT);
+        }
+        if closed && seg_count == 2 {
+            let (want, other) = if dist3(c0, near_pt) <= dist3(c1, near_pt) {
+                (c0, c1)
+            } else {
+                (c1, c0)
+            };
+            if dist3(arc_mid, want) >= dist3(arc_mid, other) {
+                return Err(ERR_WRONG_CORNER);
+            }
+        }
+    }
+    Ok(pair)
+}
+
+// ---------------------------------------------------------------------------
+// FFI helpers
+// ---------------------------------------------------------------------------
+
+unsafe fn read_p3(ptr: *const f64) -> Option<P3> {
+    let s = unsafe { checked_slice(ptr, 3) }?;
+    Some([s[0], s[1], s[2]])
+}
+
+unsafe fn write_f64_slice(dst: *mut f64, vals: &[f64]) {
+    unsafe {
+        ptr::copy_nonoverlapping(vals.as_ptr(), dst, vals.len());
+    }
+}
+
+type NurbsRegions = ((usize, usize), (usize, usize), usize);
+
+/// Validate NURBS pointer spans without dereferencing memory, so callers can check
+/// input/output disjointness (`separate`) strictly before any reads or writes.
+fn nurbs_regions(
+    knots_ptr: *const f64,
+    knot_count: usize,
+    cvs_ptr: *const f64,
+    cv_count: usize,
+) -> Result<NurbsRegions, i32> {
+    if cv_count == 0 || cv_count > MAX_CVS {
+        return Err(ERR_INPUT);
+    }
+    let cv_doubles = cv_count.checked_mul(CV_STRIDE).ok_or(ERR_INPUT)?;
+    let r_k = region(knots_ptr, knot_count).ok_or(ERR_NULL)?;
+    let r_c = region(cvs_ptr, cv_doubles).ok_or(ERR_NULL)?;
+    Ok((r_k, r_c, cv_doubles))
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn build_nurbs_from_checked<'a>(
+    order: usize,
+    knots_ptr: *const f64,
+    knot_count: usize,
+    cvs_ptr: *const f64,
+    cv_doubles: usize,
+    rational: u8,
+) -> Result<Nurbs<'a>, i32> {
+    let knots = unsafe { checked_slice(knots_ptr, knot_count) }.ok_or(ERR_NULL)?;
+    let cvs = unsafe { checked_slice(cvs_ptr, cv_doubles) }.ok_or(ERR_NULL)?;
+    if knots.iter().any(|v| !v.is_finite()) || cvs.iter().any(|v| !v.is_finite()) {
+        return Err(ERR_INPUT);
+    }
+    Nurbs::new(order, knots, cvs, rational != 0).ok_or(ERR_INPUT)
+}
+
+// ---------------------------------------------------------------------------
+// C ABI exports
+// ---------------------------------------------------------------------------
+
+/// Line/line fillet: writes 21 doubles to `out` on `OK` (and `[18..21]` on `ERR_RADIUS_TOO_LARGE`).
+///
+/// # Safety
+/// `a0`, `a1`, `b0`, `b1` must each be readable for 3 `f64` values; `out` must be writable
+/// for 21 `f64` values and disjoint from all input spans.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_curve_fillet_lines_v1(
+    a0: *const f64,
+    a1: *const f64,
+    b0: *const f64,
+    b1: *const f64,
+    radius: f64,
+    out: *mut f64,
+) -> i32 {
+    if !raw_span_is_valid(out.cast_const(), 21) {
+        return ERR_NULL;
+    }
+    let (Some(ra0), Some(ra1), Some(rb0), Some(rb1), Some(rout)) = (
+        region(a0, 3),
+        region(a1, 3),
+        region(b0, 3),
+        region(b1, 3),
+        region(out.cast_const(), 21),
+    ) else {
+        return ERR_NULL;
+    };
+    if !separate(&[ra0, ra1, rb0, rb1], &[rout]) {
+        return ERR_NULL;
+    }
+    let (Some(pa0), Some(pa1), Some(pb0), Some(pb1)) = (
+        unsafe { read_p3(a0) },
+        unsafe { read_p3(a1) },
+        unsafe { read_p3(b0) },
+        unsafe { read_p3(b1) },
+    ) else {
+        return ERR_NULL;
+    };
+    match fillet_lines(pa0, pa1, pb0, pb1, radius) {
+        Ok(sol) => {
+            let vals = [
+                sol.centre[0],
+                sol.centre[1],
+                sol.centre[2],
+                sol.t1[0],
+                sol.t1[1],
+                sol.t1[2],
+                sol.mid[0],
+                sol.mid[1],
+                sol.mid[2],
+                sol.t2[0],
+                sol.t2[1],
+                sol.t2[2],
+                sol.far_a[0],
+                sol.far_a[1],
+                sol.far_a[2],
+                sol.far_b[0],
+                sol.far_b[1],
+                sol.far_b[2],
+                sol.tan_len,
+                sol.arm_a,
+                sol.arm_b,
+            ];
+            unsafe { write_f64_slice(out, &vals) };
+            OK
+        }
+        Err((code, tan_len, arm_a, arm_b)) => {
+            if code == ERR_RADIUS_TOO_LARGE {
+                let mut vals = [0.0; 21];
+                vals[18] = tan_len;
+                vals[19] = arm_a;
+                vals[20] = arm_b;
+                unsafe { write_f64_slice(out, &vals) };
+            }
+            code
+        }
+    }
+}
+
+/// Line/line chamfer: writes 14 doubles to `out` on `OK` (and `[12..14]` on `ERR_DIST_TOO_LARGE`).
+///
+/// # Safety
+/// `a0`, `a1`, `b0`, `b1` must each be readable for 3 `f64` values; `out` must be writable
+/// for 14 `f64` values and disjoint from all input spans.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_curve_chamfer_lines_v1(
+    a0: *const f64,
+    a1: *const f64,
+    b0: *const f64,
+    b1: *const f64,
+    dist_a: f64,
+    dist_b: f64,
+    out: *mut f64,
+) -> i32 {
+    if !raw_span_is_valid(out.cast_const(), 14) {
+        return ERR_NULL;
+    }
+    let (Some(ra0), Some(ra1), Some(rb0), Some(rb1), Some(rout)) = (
+        region(a0, 3),
+        region(a1, 3),
+        region(b0, 3),
+        region(b1, 3),
+        region(out.cast_const(), 14),
+    ) else {
+        return ERR_NULL;
+    };
+    if !separate(&[ra0, ra1, rb0, rb1], &[rout]) {
+        return ERR_NULL;
+    }
+    let (Some(pa0), Some(pa1), Some(pb0), Some(pb1)) = (
+        unsafe { read_p3(a0) },
+        unsafe { read_p3(a1) },
+        unsafe { read_p3(b0) },
+        unsafe { read_p3(b1) },
+    ) else {
+        return ERR_NULL;
+    };
+    match chamfer_lines(pa0, pa1, pb0, pb1, dist_a, dist_b) {
+        Ok(sol) => {
+            let vals = [
+                sol.t1[0],
+                sol.t1[1],
+                sol.t1[2],
+                sol.t2[0],
+                sol.t2[1],
+                sol.t2[2],
+                sol.far_a[0],
+                sol.far_a[1],
+                sol.far_a[2],
+                sol.far_b[0],
+                sol.far_b[1],
+                sol.far_b[2],
+                sol.arm_a,
+                sol.arm_b,
+            ];
+            unsafe { write_f64_slice(out, &vals) };
+            OK
+        }
+        Err((code, arm_a, arm_b)) => {
+            if code == ERR_DIST_TOO_LARGE {
+                let mut vals = [0.0; 14];
+                vals[12] = arm_a;
+                vals[13] = arm_b;
+                unsafe { write_f64_slice(out, &vals) };
+            }
+            code
+        }
+    }
+}
+
+/// Closed-form primitive/primitive fillet: writes 16 doubles to `out` on `OK`.
+///
+/// # Safety
+/// `data_a` and `data_b` must each be readable for 18 `f64` values; `out` must be writable
+/// for 16 `f64` values and disjoint from all input spans.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_curve_fillet_primitives_v1(
+    kind_a: u32,
+    data_a: *const f64,
+    kind_b: u32,
+    data_b: *const f64,
+    radius: f64,
+    tol: f64,
+    out: *mut f64,
+) -> i32 {
+    if !raw_span_is_valid(out.cast_const(), 16) {
+        return ERR_NULL;
+    }
+    let (Some(ra), Some(rb), Some(rout)) = (
+        region(data_a, 18),
+        region(data_b, 18),
+        region(out.cast_const(), 16),
+    ) else {
+        return ERR_NULL;
+    };
+    if !separate(&[ra, rb], &[rout]) {
+        return ERR_NULL;
+    }
+    let (Some(sa), Some(sb)) = (unsafe { checked_slice(data_a, 18) }, unsafe {
+        checked_slice(data_b, 18)
+    }) else {
+        return ERR_NULL;
+    };
+    let pa = match decode_primitive(kind_a, sa) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let pb = match decode_primitive(kind_b, sb) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    match fillet_primitives(pa, pb, radius, tol) {
+        Ok(sol) => {
+            let vals = [
+                sol.centre[0],
+                sol.centre[1],
+                sol.centre[2],
+                sol.ta3[0],
+                sol.ta3[1],
+                sol.ta3[2],
+                sol.mid[0],
+                sol.mid[1],
+                sol.mid[2],
+                sol.tb3[0],
+                sol.tb3[1],
+                sol.tb3[2],
+                sol.normal[0],
+                sol.normal[1],
+                sol.normal[2],
+                sol.sweep,
+            ];
+            unsafe { write_f64_slice(out, &vals) };
+            OK
+        }
+        Err(code) => code,
+    }
+}
+
+/// All valid on-input fillet candidates between two primitives (12 doubles per candidate).
+/// Writes candidate count to `out_count`. Returns `ERR_SHORT` if `out_cap < count * 12`.
+///
+/// # Safety
+/// `data_a` and `data_b` must each be readable for 18 `f64` values; `out_count` must be
+/// writable for 1 `usize`; `out_buf` must be writable for `out_cap` `f64` values when
+/// `out_cap > 0`; all outputs must be disjoint from inputs and each other.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_curve_fillet_primitive_candidates_v1(
+    kind_a: u32,
+    data_a: *const f64,
+    kind_b: u32,
+    data_b: *const f64,
+    radius: f64,
+    tol: f64,
+    out_buf: *mut f64,
+    out_cap: usize,
+    out_count: *mut usize,
+) -> i32 {
+    if !raw_span_is_valid(out_count.cast_const(), 1)
+        || !raw_span_is_valid(out_buf.cast_const(), out_cap)
+    {
+        return ERR_NULL;
+    }
+    let (Some(ra), Some(rb), Some(rcount), Some(rbuf)) = (
+        region(data_a, 18),
+        region(data_b, 18),
+        region(out_count.cast_const(), 1),
+        region(out_buf.cast_const(), out_cap),
+    ) else {
+        return ERR_NULL;
+    };
+    if !separate(&[ra, rb], &[rcount, rbuf]) {
+        return ERR_NULL;
+    }
+    let (Some(sa), Some(sb)) = (unsafe { checked_slice(data_a, 18) }, unsafe {
+        checked_slice(data_b, 18)
+    }) else {
+        return ERR_NULL;
+    };
+    let pa = match decode_primitive(kind_a, sa) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let pb = match decode_primitive(kind_b, sb) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let cands = match primitive_candidates(pa, pb, radius, tol) {
+        Ok(c) => c,
+        Err(code) => return code,
+    };
+    let needed = cands.len() * 12;
+    unsafe { ptr::write(out_count, cands.len()) };
+    if out_cap < needed {
+        return ERR_SHORT;
+    }
+    for (idx, c) in cands.iter().enumerate() {
+        let vals = [
+            c.centre[0],
+            c.centre[1],
+            c.centre[2],
+            c.ta3[0],
+            c.ta3[1],
+            c.ta3[2],
+            c.tb3[0],
+            c.tb3[1],
+            c.tb3[2],
+            c.normal[0],
+            c.normal[1],
+            c.normal[2],
+        ];
+        unsafe { write_f64_slice(out_buf.add(idx * 12), &vals) };
+    }
+    OK
+}
+
+/// General NURBS curve/curve fillet via four-quadrant Newton refinement.
+/// Writes 15 doubles to `out` on `OK`.
+///
+/// # Safety
+/// Curve knot/CV pointers must be readable for their counts; `out` must be writable for
+/// 15 `f64` values and disjoint from all input spans.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_curve_fillet_general_nurbs_v1(
+    order_a: usize,
+    knots_a: *const f64,
+    knot_count_a: usize,
+    cvs_a: *const f64,
+    cv_count_a: usize,
+    rational_a: u8,
+    closed_a: u8,
+    order_b: usize,
+    knots_b: *const f64,
+    knot_count_b: usize,
+    cvs_b: *const f64,
+    cv_count_b: usize,
+    rational_b: u8,
+    closed_b: u8,
+    radius: f64,
+    tol: f64,
+    out: *mut f64,
+) -> i32 {
+    if !raw_span_is_valid(out.cast_const(), 15) {
+        return ERR_NULL;
+    }
+    let Some(rout) = region(out.cast_const(), 15) else {
+        return ERR_NULL;
+    };
+    let (rka, rca, cv_doubles_a) = match nurbs_regions(knots_a, knot_count_a, cvs_a, cv_count_a) {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let (rkb, rcb, cv_doubles_b) = match nurbs_regions(knots_b, knot_count_b, cvs_b, cv_count_b) {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    if !separate(&[rka, rca, rkb, rcb], &[rout]) {
+        return ERR_NULL;
+    }
+    let na = match unsafe {
+        build_nurbs_from_checked(
+            order_a,
+            knots_a,
+            knot_count_a,
+            cvs_a,
+            cv_doubles_a,
+            rational_a,
+        )
+    } {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let nb = match unsafe {
+        build_nurbs_from_checked(
+            order_b,
+            knots_b,
+            knot_count_b,
+            cvs_b,
+            cv_doubles_b,
+            rational_b,
+        )
+    } {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    match fillet_general_nurbs(&na, closed_a != 0, &nb, closed_b != 0, radius, tol) {
+        Ok(sol) => {
+            let vals = [
+                sol.centre[0],
+                sol.centre[1],
+                sol.centre[2],
+                sol.fa3[0],
+                sol.fa3[1],
+                sol.fa3[2],
+                sol.mid[0],
+                sol.mid[1],
+                sol.mid[2],
+                sol.fb3[0],
+                sol.fb3[1],
+                sol.fb3[2],
+                sol.ta,
+                sol.tb,
+                sol.sweep,
+            ];
+            unsafe { write_f64_slice(out, &vals) };
+            OK
+        }
+        Err(code) => code,
+    }
+}
+
+/// Single-seed 2-D Newton fillet refinement on two NURBS curves.
+/// Writes 11 doubles to `out` on `OK`: `[c3(3), fa3(3), fb3(3), ta, tb]`.
+///
+/// # Safety
+/// Curve knot/CV pointers must be readable for their counts; `origin`, `e1`, `e2` must each
+/// be readable for 3 `f64` values; `out` must be writable for 11 `f64` values and disjoint.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_curve_fillet_newton_nurbs_v1(
+    order_a: usize,
+    knots_a: *const f64,
+    knot_count_a: usize,
+    cvs_a: *const f64,
+    cv_count_a: usize,
+    rational_a: u8,
+    closed_a: u8,
+    order_b: usize,
+    knots_b: *const f64,
+    knot_count_b: usize,
+    cvs_b: *const f64,
+    cv_count_b: usize,
+    rational_b: u8,
+    closed_b: u8,
+    radius: f64,
+    origin: *const f64,
+    e1: *const f64,
+    e2: *const f64,
+    seed_x: f64,
+    seed_y: f64,
+    max_iters: u32,
+    out: *mut f64,
+) -> i32 {
+    if !raw_span_is_valid(out.cast_const(), 11) {
+        return ERR_NULL;
+    }
+    let (Some(ro), Some(re1), Some(re2), Some(rout)) = (
+        region(origin, 3),
+        region(e1, 3),
+        region(e2, 3),
+        region(out.cast_const(), 11),
+    ) else {
+        return ERR_NULL;
+    };
+    let (rka, rca, cv_doubles_a) = match nurbs_regions(knots_a, knot_count_a, cvs_a, cv_count_a) {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let (rkb, rcb, cv_doubles_b) = match nurbs_regions(knots_b, knot_count_b, cvs_b, cv_count_b) {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    if !separate(&[rka, rca, rkb, rcb, ro, re1, re2], &[rout]) {
+        return ERR_NULL;
+    }
+    let na = match unsafe {
+        build_nurbs_from_checked(
+            order_a,
+            knots_a,
+            knot_count_a,
+            cvs_a,
+            cv_doubles_a,
+            rational_a,
+        )
+    } {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let nb = match unsafe {
+        build_nurbs_from_checked(
+            order_b,
+            knots_b,
+            knot_count_b,
+            cvs_b,
+            cv_doubles_b,
+            rational_b,
+        )
+    } {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let (Some(po), Some(pe1), Some(pe2)) =
+        (unsafe { read_p3(origin) }, unsafe { read_p3(e1) }, unsafe {
+            read_p3(e2)
+        })
+    else {
+        return ERR_NULL;
+    };
+    match fillet_newton_nurbs(
+        &na,
+        closed_a != 0,
+        &nb,
+        closed_b != 0,
+        radius,
+        po,
+        pe1,
+        pe2,
+        [seed_x, seed_y],
+        max_iters as usize,
+    ) {
+        Ok(sol) => {
+            let vals = [
+                sol.centre[0],
+                sol.centre[1],
+                sol.centre[2],
+                sol.fa3[0],
+                sol.fa3[1],
+                sol.fa3[2],
+                sol.fb3[0],
+                sol.fb3[1],
+                sol.fb3[2],
+                sol.ta,
+                sol.tb,
+            ];
+            unsafe { write_f64_slice(out, &vals) };
+            OK
+        }
+        Err(code) => code,
+    }
+}
+
+/// General NURBS curve/curve chamfer: selects corner crossing and walks back by arc length.
+/// Writes 10 doubles to `out` on `OK` (and `[8..10]` on `ERR_DIST_TOO_LARGE`).
+///
+/// # Safety
+/// Curve knot/CV pointers and hit arrays must be readable for their counts; `out` must be
+/// writable for 10 `f64` values and disjoint from all input spans.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_curve_chamfer_general_nurbs_v1(
+    order_a: usize,
+    knots_a: *const f64,
+    knot_count_a: usize,
+    cvs_a: *const f64,
+    cv_count_a: usize,
+    rational_a: u8,
+    closed_a: u8,
+    order_b: usize,
+    knots_b: *const f64,
+    knot_count_b: usize,
+    cvs_b: *const f64,
+    cv_count_b: usize,
+    rational_b: u8,
+    closed_b: u8,
+    hits_xyz: *const f64,
+    hits_ta: *const f64,
+    hits_tb: *const f64,
+    hit_count: usize,
+    dist_a: f64,
+    dist_b: f64,
+    out: *mut f64,
+) -> i32 {
+    if !raw_span_is_valid(out.cast_const(), 10) {
+        return ERR_NULL;
+    }
+    let Some(hit_xyz_len) = hit_count.checked_mul(3) else {
+        return ERR_INPUT;
+    };
+    let (Some(rhp), Some(rhta), Some(rhtb), Some(rout)) = (
+        region(hits_xyz, hit_xyz_len),
+        region(hits_ta, hit_count),
+        region(hits_tb, hit_count),
+        region(out.cast_const(), 10),
+    ) else {
+        return ERR_NULL;
+    };
+    let (rka, rca, cv_doubles_a) = match nurbs_regions(knots_a, knot_count_a, cvs_a, cv_count_a) {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let (rkb, rcb, cv_doubles_b) = match nurbs_regions(knots_b, knot_count_b, cvs_b, cv_count_b) {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    if !separate(&[rka, rca, rkb, rcb, rhp, rhta, rhtb], &[rout]) {
+        return ERR_NULL;
+    }
+    let na = match unsafe {
+        build_nurbs_from_checked(
+            order_a,
+            knots_a,
+            knot_count_a,
+            cvs_a,
+            cv_doubles_a,
+            rational_a,
+        )
+    } {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let nb = match unsafe {
+        build_nurbs_from_checked(
+            order_b,
+            knots_b,
+            knot_count_b,
+            cvs_b,
+            cv_doubles_b,
+            rational_b,
+        )
+    } {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let (Some(s_xyz), Some(s_ta), Some(s_tb)) = (
+        unsafe { checked_slice(hits_xyz, hit_xyz_len) },
+        unsafe { checked_slice(hits_ta, hit_count) },
+        unsafe { checked_slice(hits_tb, hit_count) },
+    ) else {
+        return ERR_NULL;
+    };
+    let mut hits = Vec::with_capacity(hit_count);
+    for idx in 0..hit_count {
+        let p = [s_xyz[idx * 3], s_xyz[idx * 3 + 1], s_xyz[idx * 3 + 2]];
+        let ta = s_ta[idx];
+        let tb = s_tb[idx];
+        if !finite3(p) || !ta.is_finite() || !tb.is_finite() {
+            return ERR_INPUT;
+        }
+        hits.push((p, ta, tb));
+    }
+    match chamfer_general_nurbs(
+        &na,
+        closed_a != 0,
+        &nb,
+        closed_b != 0,
+        &hits,
+        dist_a,
+        dist_b,
+    ) {
+        Ok(sol) => {
+            let vals = [
+                sol.pa3[0], sol.pa3[1], sol.pa3[2], sol.ta, sol.pb3[0], sol.pb3[1], sol.pb3[2],
+                sol.tb, sol.arm_a, sol.arm_b,
+            ];
+            unsafe { write_f64_slice(out, &vals) };
+            OK
+        }
+        Err((code, arm_a, arm_b)) => {
+            if code == ERR_DIST_TOO_LARGE {
+                let mut vals = [0.0; 10];
+                vals[8] = arm_a;
+                vals[9] = arm_b;
+                unsafe { write_f64_slice(out, &vals) };
+            }
+            code
+        }
+    }
+}
+
+/// Resolve two pick points on a joined curve to a corner segment pair `(i, j)`.
+/// Writes 2 `usize` values to `out_indices` on `OK`.
+///
+/// # Safety
+/// `distances_p0`, `distances_p1` readable for `seg_count`; `seg_starts`, `seg_ends` readable
+/// for `seg_count * 3`; `p0`, `p1` readable for 3; `out_indices` writable for 2 `usize` values
+/// and disjoint from all input spans.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_curve_fillet_pick_corner_v1(
+    distances_p0: *const f64,
+    distances_p1: *const f64,
+    seg_count: usize,
+    closed: u8,
+    seg_starts: *const f64,
+    seg_ends: *const f64,
+    p0: *const f64,
+    p1: *const f64,
+    out_indices: *mut usize,
+) -> i32 {
+    if !raw_span_is_valid(out_indices.cast_const(), 2) {
+        return ERR_NULL;
+    }
+    let Some(pts_len) = seg_count.checked_mul(3) else {
+        return ERR_INPUT;
+    };
+    let (Some(rd0), Some(rd1), Some(rs), Some(re), Some(rp0), Some(rp1), Some(rout)) = (
+        region(distances_p0, seg_count),
+        region(distances_p1, seg_count),
+        region(seg_starts, pts_len),
+        region(seg_ends, pts_len),
+        region(p0, 3),
+        region(p1, 3),
+        region(out_indices.cast_const(), 2),
+    ) else {
+        return ERR_NULL;
+    };
+    if !separate(&[rd0, rd1, rs, re, rp0, rp1], &[rout]) {
+        return ERR_NULL;
+    }
+    let (Some(d0), Some(d1), Some(ss), Some(se), Some(pp0), Some(pp1)) = (
+        unsafe { checked_slice(distances_p0, seg_count) },
+        unsafe { checked_slice(distances_p1, seg_count) },
+        unsafe { checked_slice(seg_starts, pts_len) },
+        unsafe { checked_slice(seg_ends, pts_len) },
+        unsafe { read_p3(p0) },
+        unsafe { read_p3(p1) },
+    ) else {
+        return ERR_NULL;
+    };
+    let starts: Vec<P3> = ss.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let ends: Vec<P3> = se.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+    match pick_corner_segments(d0, d1, closed != 0, &starts, &ends, pp0, pp1) {
+        Ok((i, j)) => {
+            unsafe {
+                ptr::write(out_indices, i);
+                ptr::write(out_indices.add(1), j);
+            }
+            OK
+        }
+        Err(code) => code,
+    }
+}
+
+/// Validate and order an adjacent segment pair `(i, j)` for `fillet_adjacent_segments`,
+/// optionally verifying that a two-segment closed-curve fillet landed at the picked corner.
+/// Writes 2 `usize` values `[first, second]` to `out_pair` on `OK`.
+///
+/// # Safety
+/// When `has_near != 0`, `corner0`, `corner1`, `near_pt`, `arc_mid` must each be readable for
+/// 3 `f64` values; `out_pair` must be writable for 2 `usize` values and disjoint.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_curve_fillet_adjacent_pair_v1(
+    seg_count: usize,
+    closed: u8,
+    i: usize,
+    j: usize,
+    has_near: u8,
+    corner0: *const f64,
+    corner1: *const f64,
+    near_pt: *const f64,
+    arc_mid: *const f64,
+    out_pair: *mut usize,
+) -> i32 {
+    if !raw_span_is_valid(out_pair.cast_const(), 2) {
+        return ERR_NULL;
+    }
+    let Some(rout) = region(out_pair.cast_const(), 2) else {
+        return ERR_NULL;
+    };
+    let check = if has_near != 0 {
+        let (Some(rc0), Some(rc1), Some(rn), Some(rm)) = (
+            region(corner0, 3),
+            region(corner1, 3),
+            region(near_pt, 3),
+            region(arc_mid, 3),
+        ) else {
+            return ERR_NULL;
+        };
+        if !separate(&[rc0, rc1, rn, rm], &[rout]) {
+            return ERR_NULL;
+        }
+        let (Some(c0), Some(c1), Some(np), Some(am)) = (
+            unsafe { read_p3(corner0) },
+            unsafe { read_p3(corner1) },
+            unsafe { read_p3(near_pt) },
+            unsafe { read_p3(arc_mid) },
+        ) else {
+            return ERR_NULL;
+        };
+        Some((c0, c1, np, am))
+    } else {
+        None
+    };
+    match validate_adjacent_pair(seg_count, closed != 0, i, j, check) {
+        Ok((first, second)) => {
+            unsafe {
+                ptr::write(out_pair, first);
+                ptr::write(out_pair.add(1), second);
+            }
+            OK
+        }
+        Err(code) => code,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests (hand-derived closed forms, Newton convergence, refusals, MaybeUninit FFI)
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::MaybeUninit;
+
+    fn xy_plane() -> Plane3 {
+        Plane3 {
+            origin: [0.0, 0.0, 0.0],
+            x_axis: [1.0, 0.0, 0.0],
+            y_axis: [0.0, 1.0, 0.0],
+            z_axis: [0.0, 0.0, 1.0],
+        }
+    }
+
+    fn assert_close(actual: f64, expected: f64, tol: f64, label: &str) {
+        assert!(
+            (actual - expected).abs() <= tol,
+            "{label}: actual={actual}, expected={expected}, diff={}",
+            (actual - expected).abs()
+        );
+    }
+
+    fn assert_pt_close(actual: P3, expected: P3, tol: f64, label: &str) {
+        let d = dist3(actual, expected);
+        assert!(
+            d <= tol,
+            "{label}: actual={actual:?}, expected={expected:?}, dist={d}"
+        );
+    }
+
+    #[test]
+    fn line_line_fillet_60_degree_bisector_closed_form() {
+        // Two lines meeting at origin with included angle theta = 60 deg (pi/3):
+        // half = pi/6, sin(half) = 0.5, tan(half) = 1/sqrt(3).
+        // For r = 2: centre distance = r / sin(pi/6) = 4 along bisector (cos 30, sin 30) = (sqrt(3)/2, 0.5)
+        // -> centre = (2*sqrt(3), 2, 0), tan_len = 2*sqrt(3).
+        let theta = std::f64::consts::FRAC_PI_3;
+        let a0 = [0.0, 0.0, 0.0];
+        let a1 = [10.0, 0.0, 0.0];
+        let b0 = [0.0, 0.0, 0.0];
+        let b1 = [10.0 * theta.cos(), 10.0 * theta.sin(), 0.0];
+        let r = 2.0;
+
+        let sol = fillet_lines(a0, a1, b0, b1, r).expect("60-deg corner should fillet");
+        let expected_tan = r / (theta / 2.0).tan(); // 2*sqrt(3)
+        let expected_centre = [2.0 * 3.0_f64.sqrt(), 2.0, 0.0];
+        let expected_t1 = [expected_tan, 0.0, 0.0];
+        let expected_t2 = [expected_tan * theta.cos(), expected_tan * theta.sin(), 0.0];
+
+        assert_close(sol.tan_len, expected_tan, 1e-12, "tan_len");
+        assert_pt_close(
+            sol.centre,
+            expected_centre,
+            1e-12,
+            "centre on bisector at r/sin(theta/2)",
+        );
+        assert_pt_close(sol.t1, expected_t1, 1e-12, "t1");
+        assert_pt_close(sol.t2, expected_t2, 1e-12, "t2");
+        assert_close(dist3(sol.centre, sol.t1), r, 1e-12, "|centre - t1| == r");
+        assert_close(dist3(sol.centre, sol.t2), r, 1e-12, "|centre - t2| == r");
+        assert_close(dist3(sol.centre, sol.mid), r, 1e-12, "|centre - mid| == r");
+    }
+
+    #[test]
+    fn line_line_fillet_refusals() {
+        // Radius too large for 3-unit right-angle corner
+        let err = fillet_lines(
+            [0.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 3.0, 0.0],
+            5.0,
+        )
+        .unwrap_err();
+        assert_eq!(err.0, ERR_RADIUS_TOO_LARGE);
+
+        // Parallel lines
+        let err = fillet_lines(
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [10.0, 2.0, 0.0],
+            1.0,
+        )
+        .unwrap_err();
+        assert_eq!(err.0, ERR_PARALLEL);
+
+        // Zero / negative radius
+        let err = fillet_lines(
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 10.0, 0.0],
+            0.0,
+        )
+        .unwrap_err();
+        assert_eq!(err.0, ERR_NONPOSITIVE_RADIUS);
+    }
+
+    #[test]
+    fn line_line_chamfer_two_distances_and_refusals() {
+        let sol = chamfer_lines(
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 10.0, 0.0],
+            2.0,
+            3.0,
+        )
+        .expect("chamfer should succeed");
+        assert_pt_close(sol.t1, [2.0, 0.0, 0.0], 1e-12, "chamfer t1");
+        assert_pt_close(sol.t2, [0.0, 3.0, 0.0], 1e-12, "chamfer t2");
+
+        let err = chamfer_lines(
+            [0.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 3.0, 0.0],
+            4.0,
+            1.0,
+        )
+        .unwrap_err();
+        assert_eq!(err.0, ERR_DIST_TOO_LARGE);
+    }
+
+    #[test]
+    fn line_circle_and_arc_arc_closed_form_tangent_points() {
+        // Circle R=5 at origin + horizontal line y=6 from x=0..10, fillet R=1:
+        // centre y = 6 - 1 = 5, |centre| = 5 + 1 = 6 => x = sqrt(36 - 25) = sqrt(11).
+        // Tangent on line: (sqrt(11), 6, 0).
+        // Tangent on circle: (5/6 * sqrt(11), 25/6, 0).
+        let circle = Primitive3::Circle {
+            center: [0.0, 0.0, 0.0],
+            radius: 5.0,
+            plane: xy_plane(),
+        };
+        let line = Primitive3::Line {
+            p0: [0.0, 6.0, 0.0],
+            p1: [10.0, 6.0, 0.0],
+        };
+        let sol = fillet_primitives(circle, line, 1.0, 1e-7).expect("line/circle fillet");
+        let s11 = 11.0_f64.sqrt();
+        assert_pt_close(sol.centre, [s11, 5.0, 0.0], 1e-12, "line/circle centre");
+        assert_pt_close(
+            sol.ta3,
+            [5.0 * s11 / 6.0, 25.0 / 6.0, 0.0],
+            1e-12,
+            "tangent on circle",
+        );
+        assert_pt_close(sol.tb3, [s11, 6.0, 0.0], 1e-12, "tangent on line");
+
+        // Two non-intersecting arcs: C0=(0,0) R=5 (angles 0..pi/2), C1=(11,0) R=5 (angles pi/2..pi).
+        // Because |C1 - C0| = 11 > R0 + R1 = 10, only the external offset loci (R0+r=6, R1+r=6)
+        // intersect: centre at x = 5.5, y = sqrt(6^2 - 5.5^2) = sqrt(5.75).
+        // Tangent on arc 0: (5/6 * 5.5, 5/6 * sqrt(5.75)).
+        // Tangent on arc 1: (11 - 5/6 * 5.5, 5/6 * sqrt(5.75)).
+        let arc0 = Primitive3::Arc {
+            center: [0.0, 0.0, 0.0],
+            radius: 5.0,
+            plane: xy_plane(),
+            start_angle: 0.0,
+            end_angle: std::f64::consts::FRAC_PI_2,
+        };
+        let arc1 = Primitive3::Arc {
+            center: [11.0, 0.0, 0.0],
+            radius: 5.0,
+            plane: xy_plane(),
+            start_angle: std::f64::consts::FRAC_PI_2,
+            end_angle: std::f64::consts::PI,
+        };
+        let sol_aa = fillet_primitives(arc0, arc1, 1.0, 1e-7).expect("arc/arc fillet");
+        let y_c = (36.0_f64 - 5.5 * 5.5).sqrt();
+        assert_pt_close(sol_aa.centre, [5.5, y_c, 0.0], 1e-12, "arc/arc centre");
+        assert_pt_close(
+            sol_aa.ta3,
+            [5.0 * 5.5 / 6.0, 5.0 * y_c / 6.0, 0.0],
+            1e-12,
+            "arc/arc tangent A",
+        );
+        assert_pt_close(
+            sol_aa.tb3,
+            [11.0 - 5.0 * 5.5 / 6.0, 5.0 * y_c / 6.0, 0.0],
+            1e-12,
+            "arc/arc tangent B",
+        );
+
+        // Concentric circles refusal
+        let inner = Primitive3::Circle {
+            center: [0.0, 0.0, 0.0],
+            radius: 3.0,
+            plane: xy_plane(),
+        };
+        assert_eq!(
+            fillet_primitives(circle, inner, 1.0, 1e-7).unwrap_err(),
+            ERR_CONCENTRIC
+        );
+    }
+
+    #[test]
+    fn general_nurbs_newton_converges_and_refuses_nonconvergence() {
+        // Two quadratic Bezier curves meeting at (0,0,0) and curving gently outward:
+        // A: CVs (0,0,0), (5,0,0), (10,-3,0)
+        // B: CVs (0,0,0), (0,5,0), (-3,10,0)
+        // Curved free-form corner (not lines, not arcs!).
+        let knots = [0.0, 0.0, 1.0, 1.0];
+        let cvs_a = [
+            0.0, 0.0, 0.0, 1.0, //
+            5.0, 0.0, 0.0, 1.0, //
+            10.0, -3.0, 0.0, 1.0,
+        ];
+        let cvs_b = [
+            0.0, 0.0, 0.0, 1.0, //
+            0.0, 5.0, 0.0, 1.0, //
+            -3.0, 10.0, 0.0, 1.0,
+        ];
+        let na = Nurbs::new(3, &knots, &cvs_a, false).unwrap();
+        let nb = Nurbs::new(3, &knots, &cvs_b, false).unwrap();
+
+        let r = 1.5;
+        let sol = fillet_general_nurbs(&na, false, &nb, false, r, 1e-7)
+            .expect("general NURBS fillet should converge");
+        // Verify independently: exact distance to both curves equals r within NEWTON_RESIDUAL_TOL,
+        // and radius vector (centre - foot) is orthogonal to curve tangent at both feet!
+        assert_close(
+            dist3(sol.centre, sol.fa3),
+            r,
+            NEWTON_RESIDUAL_TOL,
+            "dist(C, fa3) == r",
+        );
+        assert_close(
+            dist3(sol.centre, sol.fb3),
+            r,
+            NEWTON_RESIDUAL_TOL,
+            "dist(C, fb3) == r",
+        );
+        assert_close(
+            dist3(sol.centre, sol.mid),
+            r,
+            NEWTON_RESIDUAL_TOL,
+            "dist(C, mid) == r",
+        );
+        let tan_a = unit3(na.point_and_tangent(sol.ta)[1]);
+        let tan_b = unit3(nb.point_and_tangent(sol.tb)[1]);
+        assert_close(
+            dot3(unit3(sub3(sol.centre, sol.fa3)), tan_a),
+            0.0,
+            1e-6,
+            "tangent orthogonality on A",
+        );
+        assert_close(
+            dot3(unit3(sub3(sol.centre, sol.fb3)), tan_b),
+            0.0,
+            1e-6,
+            "tangent orthogonality on B",
+        );
+
+        // Radius way too large -> refuses with ERR_NO_CONVERGENCE (feet run off curve ends)
+        assert_eq!(
+            fillet_general_nurbs(&na, false, &nb, false, 50.0, 1e-7).unwrap_err(),
+            ERR_NO_CONVERGENCE
+        );
+    }
+
+    #[test]
+    fn general_nurbs_chamfer_walk_back_closed_form() {
+        // Straight NURBS along X (0..10) and along Y (0..10) meeting at origin:
+        // walk_back by dist_a=2.5, dist_b=4.0 must land at (2.5, 0, 0) and (0, 4.0, 0).
+        let knots = [0.0, 1.0];
+        let cvs_a = [0.0, 0.0, 0.0, 1.0, 10.0, 0.0, 0.0, 1.0];
+        let cvs_b = [0.0, 0.0, 0.0, 1.0, 0.0, 10.0, 0.0, 1.0];
+        let na = Nurbs::new(2, &knots, &cvs_a, false).unwrap();
+        let nb = Nurbs::new(2, &knots, &cvs_b, false).unwrap();
+        let hits = [([0.0, 0.0, 0.0], 0.0, 0.0)];
+
+        let sol = chamfer_general_nurbs(&na, false, &nb, false, &hits, 2.5, 4.0)
+            .expect("general chamfer should succeed");
+        assert_pt_close(sol.pa3, [2.5, 0.0, 0.0], 1e-9, "walk_back A");
+        assert_pt_close(sol.pb3, [0.0, 4.0, 0.0], 1e-9, "walk_back B");
+
+        // Distance > arm length -> ERR_DIST_TOO_LARGE
+        assert_eq!(
+            chamfer_general_nurbs(&na, false, &nb, false, &hits, 12.0, 1.0)
+                .unwrap_err()
+                .0,
+            ERR_DIST_TOO_LARGE
+        );
+
+        // Parameter-remapping regression (ArcCurve -> ToNurbsCurve parameterization mismatch):
+        // Rational degree-2 quarter circle R=10 in XY (angle 0..pi/2) crossed by radial line at pi/6.
+        // Passing the raw arc-angle parameter (pi/6) while the NURBS domain is [0, 1] must recover
+        // the exact NURBS parameter from the 3-D hit point and walk back by 0.5 along the arc
+        // (new angle = pi/6 + 0.5/10 = pi/6 + 0.05 toward the longer arm pi/2).
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let arc_knots = [0.0, 0.0, 1.0, 1.0];
+        let arc_cvs = [
+            10.0,
+            0.0,
+            0.0,
+            1.0, //
+            10.0 * w,
+            10.0 * w,
+            0.0,
+            w, //
+            0.0,
+            10.0,
+            0.0,
+            1.0,
+        ];
+        let arc_nurbs = Nurbs::new(3, &arc_knots, &arc_cvs, true).unwrap();
+        let phi = std::f64::consts::FRAC_PI_6;
+        let hit_pt = [10.0 * phi.cos(), 10.0 * phi.sin(), 0.0];
+        let ray_cvs = [
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            12.0 * phi.cos(),
+            12.0 * phi.sin(),
+            0.0,
+            1.0,
+        ];
+        let ray_nurbs = Nurbs::new(2, &knots, &ray_cvs, false).unwrap();
+        // Deliberately pass arc-angle `phi` (~0.5236) which does NOT match the rational NURBS param
+        let remap_hits = [(hit_pt, phi, 10.0 / 12.0)];
+        let sol_arc =
+            chamfer_general_nurbs(&arc_nurbs, false, &ray_nurbs, false, &remap_hits, 0.5, 0.5)
+                .expect("remapped arc/line chamfer should succeed");
+        let exp_phi = phi + 0.5 / 10.0;
+        assert_pt_close(
+            sol_arc.pa3,
+            [10.0 * exp_phi.cos(), 10.0 * exp_phi.sin(), 0.0],
+            1e-6,
+            "remapped arc walk_back",
+        );
+        assert_pt_close(
+            sol_arc.pb3,
+            [9.5 * phi.cos(), 9.5 * phi.sin(), 0.0],
+            1e-6,
+            "ray walk_back",
+        );
+    }
+
+    #[test]
+    fn newton_rejects_nontangent_endpoint_distance_solution() {
+        // Segment (0,0)..(1,0) and quadratic Bezier (2.8,-0.6), (0.8,0.4), (2.8,1.4) at z=0.
+        // Centre (1.3, 0.4) is at distance 0.5 from both curves, but the foot on the segment is
+        // the endpoint (1,0) and NOT tangent — `at_end` guard must reject it.
+        let lin_knots = [0.0, 1.0];
+        let seg_cvs = [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0];
+        let bez_knots = [0.0, 0.0, 1.0, 1.0];
+        let bez_cvs = [
+            2.8, -0.6, 0.0, 1.0, //
+            0.8, 0.4, 0.0, 1.0, //
+            2.8, 1.4, 0.0, 1.0,
+        ];
+        let seg = Nurbs::new(2, &lin_knots, &seg_cvs, false).unwrap();
+        let bez = Nurbs::new(3, &bez_knots, &bez_cvs, false).unwrap();
+        let res = fillet_newton_nurbs(
+            &seg,
+            false,
+            &bez,
+            false,
+            0.5,
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.3, 0.4],
+            80,
+        );
+        assert_eq!(res.unwrap_err(), ERR_NO_CONVERGENCE);
+    }
+
+    #[test]
+    fn pick_corner_and_adjacent_pair_rules() {
+        // Open 3-segment polyline: (0,0)-(10,0)-(10,10)-(0,10)
+        let starts = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 10.0, 0.0]];
+        let ends = [[10.0, 0.0, 0.0], [10.0, 10.0, 0.0], [0.0, 10.0, 0.0]];
+        // Both picks near end of segment 0 (near corner (10,0)) -> resolves to (0, 1)
+        let pair = pick_corner_segments(
+            &[0.0, 1.0, 10.0],
+            &[0.0, 0.5, 10.0],
+            false,
+            &starts,
+            &ends,
+            [9.0, 0.0, 0.0],
+            [9.5, 0.0, 0.0],
+        )
+        .expect("same-segment near shared end resolves to corner");
+        assert_eq!(pair, (0, 1));
+
+        // Both picks near free start of segment 0 on open curve -> ERR_SAME_SEGMENT
+        assert_eq!(
+            pick_corner_segments(
+                &[0.0, 9.0, 10.0],
+                &[0.0, 8.5, 10.0],
+                false,
+                &starts,
+                &ends,
+                [1.0, 0.0, 0.0],
+                [1.5, 0.0, 0.0],
+            )
+            .unwrap_err(),
+            ERR_SAME_SEGMENT
+        );
+
+        // Non-adjacent segments (0, 2) on open curve -> ERR_NOT_ADJACENT
+        assert_eq!(
+            validate_adjacent_pair(3, false, 0, 2, None).unwrap_err(),
+            ERR_NOT_ADJACENT
+        );
+        // Wrap-around on closed curve -> (2, 0)
+        assert_eq!(validate_adjacent_pair(3, true, 0, 2, None).unwrap(), (2, 0));
+
+        // Two-segment closed curve wrong-corner refusal
+        assert_eq!(
+            validate_adjacent_pair(
+                2,
+                true,
+                0,
+                1,
+                Some((
+                    [0.0, 0.0, 0.0],
+                    [10.0, 0.0, 0.0],
+                    [0.5, 0.0, 0.0],
+                    [9.5, 0.0, 0.0]
+                ))
+            )
+            .unwrap_err(),
+            ERR_WRONG_CORNER
+        );
+    }
+
+    #[test]
+    fn ffi_maybe_uninit_soundness_and_err_short() {
+        // 1. Line/line fillet into MaybeUninit buffer + overlap rejection
+        let a0 = [0.0, 0.0, 0.0];
+        let a1 = [10.0, 0.0, 0.0];
+        let b0 = [0.0, 0.0, 0.0];
+        let b1 = [0.0, 10.0, 0.0];
+        let mut out = MaybeUninit::<[f64; 21]>::uninit();
+        let rc = unsafe {
+            narwhal_pure_core_curve_fillet_lines_v1(
+                a0.as_ptr(),
+                a1.as_ptr(),
+                b0.as_ptr(),
+                b1.as_ptr(),
+                2.0,
+                out.as_mut_ptr().cast(),
+            )
+        };
+        assert_eq!(rc, OK);
+        let vals = unsafe { out.assume_init() };
+        assert_pt_close(
+            [vals[0], vals[1], vals[2]],
+            [2.0, 2.0, 0.0],
+            1e-12,
+            "FFI centre",
+        );
+
+        // Overlapping input/output rejected before any reads/writes
+        let mut shared = [0.0_f64; 21];
+        let rc_overlap = unsafe {
+            narwhal_pure_core_curve_fillet_lines_v1(
+                shared.as_ptr(),
+                a1.as_ptr(),
+                b0.as_ptr(),
+                b1.as_ptr(),
+                2.0,
+                shared.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_overlap, ERR_NULL);
+
+        // 2. Primitive candidates two-pass ERR_SHORT -> OK into MaybeUninit
+        let mut data_a = [0.0_f64; 18];
+        data_a[3] = 5.0; // circle R=5 at origin
+        data_a[7] = 1.0; // XAxis
+        data_a[11] = 1.0; // YAxis
+        data_a[15] = 1.0; // ZAxis
+        let mut data_b = [0.0_f64; 18];
+        data_b[0] = 0.0;
+        data_b[1] = 6.0;
+        data_b[3] = 10.0;
+        data_b[4] = 6.0;
+
+        let mut count = MaybeUninit::<usize>::uninit();
+        let rc_short = unsafe {
+            narwhal_pure_core_curve_fillet_primitive_candidates_v1(
+                PRIM_CIRCLE,
+                data_a.as_ptr(),
+                PRIM_LINE,
+                data_b.as_ptr(),
+                1.0,
+                1e-7,
+                ptr::null_mut(),
+                0,
+                count.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_short, ERR_SHORT);
+        let n_cands = unsafe { count.assume_init() };
+        assert!(n_cands >= 1);
+
+        let mut buf: Vec<MaybeUninit<f64>> = vec![MaybeUninit::uninit(); n_cands * 12];
+        let rc_ok = unsafe {
+            narwhal_pure_core_curve_fillet_primitive_candidates_v1(
+                PRIM_CIRCLE,
+                data_a.as_ptr(),
+                PRIM_LINE,
+                data_b.as_ptr(),
+                1.0,
+                1e-7,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                count.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_ok, OK);
+
+        // 3. NURBS FFI overlap rejection BEFORE any input reads (using uninitialized buffer)
+        let knots = [0.0, 0.0, 1.0, 1.0];
+        let mut uninit_overlap = MaybeUninit::<[f64; 15]>::uninit();
+        let cvs_b = [
+            0.0, 0.0, 0.0, 1.0, //
+            0.0, 5.0, 0.0, 1.0, //
+            -3.0, 10.0, 0.0, 1.0,
+        ];
+        // Passing `uninit_overlap` as both `cvs_a` (3 CVs = 12 doubles) and `out` (15 doubles)
+        // must be rejected by `separate` BEFORE dereferencing/reading `cvs_a`.
+        let rc_nurbs_overlap = unsafe {
+            narwhal_pure_core_curve_fillet_general_nurbs_v1(
+                3,
+                knots.as_ptr(),
+                knots.len(),
+                uninit_overlap.as_ptr().cast(),
+                3,
+                0,
+                0,
+                3,
+                knots.as_ptr(),
+                knots.len(),
+                cvs_b.as_ptr(),
+                3,
+                0,
+                0,
+                1.5,
+                1e-7,
+                uninit_overlap.as_mut_ptr().cast(),
+            )
+        };
+        assert_eq!(rc_nurbs_overlap, ERR_NULL);
+    }
+}

@@ -1559,6 +1559,68 @@
       "issue": 308,
       "note": "Inline retirement: parameter deduplication, end-filtering, closed-curve seam check, and nearest-piece index selection moved to curvex_cut_policy.rs; host wrappers remain for rhino3dm Curve.Trim and PolyCurve seam join.",
       "inline": true
+    },
+    {
+      "id": "curve-fillet-chamfer-solver",
+      "python_file": "narwhal3d/fillet.py",
+      "symbols": [
+        "_corner",
+        "_walk_back",
+        "_closest_approach",
+        "_line_line_2d",
+        "_line_circle_2d",
+        "_circle_circle_2d",
+        "_sweep_angle",
+        "_angle_in_span",
+        "_kind",
+        "_add",
+        "_scale",
+        "_sub2",
+        "_unit2",
+        "_dist2",
+        "_dist",
+        "_clamp",
+        "_proj2_unit",
+        "_arclength"
+      ],
+      "bytes": 18400,
+      "native_adapter": "narwhal3d/native_fillet.py",
+      "native_replacement": "native/pure_core/src/curve_fillet.rs narwhal_pure_core_curve_fillet_* / narwhal_pure_core_curve_chamfer_*",
+      "status": "retired",
+      "reachable": "none: fillet_lines, chamfer_lines, fillet_curves, chamfer_curves, _fillet_general, _fillet_newton, _chamfer_general, corner_for_picks, and fillet_adjacent_segments require native_fillet with no Python fallback",
+      "evidence": {
+        "tests": [
+          "spike/test_native_fillet.py",
+          "spike/test_curve_tools.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/curve_fillet.rs tangent_point circle branch sign flipped (+ -> -): Rust unit tests and spike/test_native_fillet.py RED"
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "fillet-tangent-circle-loci-shims",
+      "python_file": "narwhal3d/fillet.py",
+      "symbols": [
+        "_offset_loci",
+        "_locus_intersections",
+        "_tangent_point",
+        "_on_input"
+      ],
+      "bytes": 2480,
+      "native_adapter": "narwhal3d/native_fillet.py",
+      "native_replacement": "native/pure_core/src/curve_fillet.rs narwhal_pure_core_curve_fillet_primitive_candidates_v1",
+      "status": "twin",
+      "reachable": "only called by narwhal3d/tangent_circle.py until #302 migrates tangent_circle.py to Rust; fillet.py itself never calls these helpers",
+      "evidence": {
+        "tests": [
+          "spike/test_native_fillet.py"
+        ],
+        "mutants": []
+      },
+      "issue": 302,
+      "note": "Retained as compatibility shims for narwhal3d/tangent_circle.py; delete when #302 lands."
     }
   ]
 }

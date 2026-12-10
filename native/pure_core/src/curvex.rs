@@ -1397,7 +1397,7 @@ fn line_closest_point(from: P3, to: P3, p: P3) -> P3 {
 }
 
 /// `ON_Intersect(ON_Line, ON_Line, &a, &b)`: `(ok, a, b)` as `Intersection.LineLine`.
-fn line_line(a0: P3, a1: P3, b0: P3, b1: P3) -> (bool, f64, f64) {
+pub(crate) fn line_line(a0: P3, a1: P3, b0: P3, b1: P3) -> (bool, f64, f64) {
     let a: P3 = std::array::from_fn(|i| a1[i] - a0[i]);
     let b: P3 = std::array::from_fn(|i| b1[i] - b0[i]);
     let c: P3 = std::array::from_fn(|i| b0[i] - a0[i]);
