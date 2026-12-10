@@ -105,6 +105,19 @@ INLINE_CALLS = {}
 RECORDING_FAILURES = []
 
 
+#: The window's own MOUSEMOVE path re-derives sidebar/flyout hover from the real pointer;
+#: an event reaching the test window would reset the state under test between its
+#: captures (MEASURED: 2 of 9 runs). The test drives hover itself, through these.
+HELD = {}
+
+
+def hold_hover():
+    """Detach the window's pointer-driven hover updates for the whole run."""
+    for name in ('sidebar_hover_redraw_update', 'sidebar_flyout_hover_update'):
+        HELD[name] = getattr(ui, name)
+        setattr(ui, name, lambda *_args: False)
+
+
 def install_gpu_counters():
     """Count every host GPU draw issued while a given region is the drawing context:
     a region painted natively must issue none (its handler only records)."""
@@ -418,7 +431,7 @@ def open_flyout():
     layout = ui.sidebar_flyout_layout()
     check(layout is not None and len(layout['cells']) > 1, 'a linked sidebar flyout opens')
     _, x0, y0, x1, y1 = layout['cells'][1]
-    ui.sidebar_flyout_hover_update(int((x0 + x1) / 2), int((y0 + y1) / 2))
+    HELD["sidebar_flyout_hover_update"](int((x0 + x1) / 2), int((y0 + y1) / 2))
     ui._tag_redraw_viewports()
 
 
@@ -538,8 +551,8 @@ def production_triggers(module, pointer):
     os.environ[native_painter.FLAG] = '1'
     try:
         for label, show, hide in (
-                ('tooltip', lambda: ui.sidebar_hover_redraw_update(*pointer),
-                 lambda: ui.sidebar_hover_redraw_update(-1, -1)),
+                ('tooltip', lambda: HELD["sidebar_hover_redraw_update"](*pointer),
+                 lambda: HELD["sidebar_hover_redraw_update"](-1, -1)),
                 ('print dialog', ui.open_print_dialog, ui.close_print_dialog),
                 ('flyout', open_flyout, close_flyout)):
             before = module.stats()
@@ -590,6 +603,7 @@ def run():
     region_contract(module)
     yield from region_confinement(module)
     install_gpu_counters()
+    hold_hover()
     original_unavailable = ui._show_unavailable
     ui.set_show_unavailable(True)   # disabled icons exercise the tone shader's grey path
     for line in ('Circle', '0,0,0', '120'):
@@ -609,8 +623,8 @@ def run():
         ui.sidebar_hover_update(-1, -1)
         check(pointer is not None, theme + ': a sidebar button shows a tooltip')
         yield from compare(theme + '_tooltip', 'draw_sidebar_tooltip_overlay',
-                           lambda: ui.sidebar_hover_redraw_update(*pointer),
-                           lambda: ui.sidebar_hover_redraw_update(-1, -1))
+                           lambda: HELD["sidebar_hover_redraw_update"](*pointer),
+                           lambda: HELD["sidebar_hover_redraw_update"](-1, -1))
         yield from compare(theme + '_print_dialog', 'draw_print_dialog', open_overflowing_print,
                            ui.close_print_dialog)
         yield from compare(theme + '_flyout', 'draw_sidebar_flyout_overlay', open_flyout, close_flyout)
