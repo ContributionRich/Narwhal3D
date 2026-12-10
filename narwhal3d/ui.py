@@ -15465,9 +15465,7 @@ def _snap_index_entries():
                     and name.lower() not in stale):
                 group = old_groups.get(name)
             if group is None:
-                group = [[name, src, ext, None, None, None, is_edge]
-                         for src, is_edge, ext
-                         in bridge.object_snap_sources(geom)]
+                group = _snap_group(name, geom, bridge.object_snap_sources)
             groups[name] = group
             entries.extend(group)
     except Exception as e:  # noqa: BLE001
@@ -15517,6 +15515,25 @@ def _snap_sources_for(geom, previous, current):
     return sources
 
 
+#: Names whose snap sources could not be extracted, with the error (#158). Reported once
+#: per name so the console says WHICH object lost its snaps.
+_snap_failed_objects = {}
+
+
+def _snap_group(name, geom, sources):
+    """One object's snap-index entries. A failure drops only THIS object's snaps (#158):
+    one brep whose crease extraction raised used to empty the whole index, so no object
+    snapped at all."""
+    try:
+        return [[name, src, ext, None, None, None, is_edge]
+                for src, is_edge, ext in sources(geom)]
+    except Exception as e:  # noqa: BLE001
+        if _snap_failed_objects.get(name) != repr(e):
+            _snap_failed_objects[name] = repr(e)
+            print(f"[narwhal3d] snap targets of {name} unavailable: {e!r}")
+        return []
+
+
 def _snap_build_step(budget_s):
     """Advance the from-scratch build of the snap index by about `budget_s` seconds
     (None: to the end). True once the index for the current document state is
@@ -15539,8 +15556,8 @@ def _snap_build_step(budget_s):
     t0 = time.perf_counter()
     while b["pos"] < len(rows):
         name, _mode, _layer, geom, _attrs = rows[b["pos"]]
-        group = [[name, src, ext, None, None, None, is_edge]
-                 for src, is_edge, ext in _snap_sources_for(geom, _snap_sources_memo, b["memo"])]
+        group = _snap_group(name, geom, lambda g: _snap_sources_for(
+            g, _snap_sources_memo, b["memo"]))
         b["groups"][name] = group
         b["entries"].extend(group)
         b["pos"] += 1

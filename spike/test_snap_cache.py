@@ -315,6 +315,33 @@ try:
           "...and once it is replaced by an OPEN one, the polygon no longer closes",
           repr(poly))
     agree(all_cursors(), "at the end")
+
+    # ---------------- #158: one object whose snap sources raise must not empty the index
+    import rhino3dm as r3
+    real_sources = bridge.object_snap_sources
+
+    def failing_sources(geom):
+        if isinstance(geom, r3.Curve) and geom.IsClosed:     # only the circle C1
+            raise RuntimeError("crease extraction failed (test)")
+        return real_sources(geom)
+
+    bridge.object_snap_sources = failing_sources
+    try:
+        ui._snap_index.update(key=None, entries=None, stale=set())   # a full rebuild
+        full = snap_point((13.1, 0.1, 0))
+        ui._snap_index["stale"] = {C1.lower(), L1.lower()}           # the incremental path
+        incremental = snap_point((13.1, 0.1, 0))
+        circle = snap_point((-11.0, 8.1, 0))
+    finally:
+        bridge.object_snap_sources = real_sources
+        ui._snap_index.update(key=None, entries=None, stale=set())
+    check(full == ("End", (13.0, 0.0, 0.0)) and incremental == full,
+          "one object's failing snap sources leave every other object snapping (#158)",
+          f"full={full} incremental={incremental}")
+    check(circle is None or circle[1] != (-11.0, 8.0, 0.0),
+          "...and only the failing object loses its snaps", repr(circle))
+    check(C1 in ui._snap_failed_objects, "the failing object is named, not silently dropped",
+          repr(ui._snap_failed_objects))
 except Exception:  # noqa: BLE001
     results.append((False, "suite raised", traceback.format_exc()))
 
