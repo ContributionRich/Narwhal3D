@@ -69,7 +69,7 @@ SURFACES = {
     "right/Bug Report": ("bugreport.py", "textfield.py"),
     "right/AI chat": ("ai_assistant.py", "ai_transport.py", "textfield.py", "ui.py"),
     "right/AI settings popup": ("ai_settings_popup.py", "glyphs.py", "preferences.py"),
-    "status/snaps/units/filters": ("statusbar.py", "osnap.py", "selection_filter.py", "units.py"),
+    "status/snaps/units/filters": ("statusbar.py", "osnap.py", "units.py"),
     "dialogs/preferences/files/print/color": ("shell_popup.py", "preferences.py", "filedialog.py", "printdialog.py", "colordialog.py"),
 }
 
