@@ -763,7 +763,8 @@ try:
             self.Order = order
             self.IsRational = rational
             self.IsClosed = closed
-            self.Knots = list(knots)
+            # rhino3dm's NurbsCurveKnotList: nurbs_data.arrays reads it through ToList().
+            self.Knots = type("_KnotList", (list,), {"ToList": lambda self: list(self)})(knots)
             self.Points = [types.SimpleNamespace(X=c[0], Y=c[1], Z=c[2], W=c[3]) for c in cvs]
             self._closest_fn = closest_fn
 

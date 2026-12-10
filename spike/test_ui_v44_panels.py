@@ -229,7 +229,9 @@ class PanelTests(unittest.TestCase):
             '_draw_shell_icon': lambda *args: log.append(('icon', args)),
             'selected_display_names': lambda: [],
             '_tool_scroll_event': lambda event: False,
-            '_shell_scroll_at': lambda *args: False}
+            '_shell_scroll_at': lambda *args: False,
+            # A4 painter-4: drawing reaches gpu/blf through the painter seam (recorder or module).
+            '_paint_gpu': lambda: sys.modules['gpu'], '_paint_blf': lambda: sys.modules['blf']}
         for name, source in UI_FUNCTIONS.items():
             if MUTATION and MUTATION[0] == 'ui' and MUTATION[1] in source:
                 source = source.replace(MUTATION[1], MUTATION[2])
