@@ -220,11 +220,14 @@ until the next repaint request republishes it; the old size is never painted str
   under the GUI lock, isolated HOME/XDG, settings, data and logs, a 1600x1000 window).
   There is no host pass on Linux any more: every component is compared with **exact
   pixels recorded from the host painter** (`spike/fixtures/native_painter_expected.json`,
-  sha256 of each component's crop, keyed by the window size the compositor actually
-  gave -- MEASURED 1600x1000 and 1600x999 -- and recorded with
+  sha256 of each component's crop of a 1600x1000 window, recorded with
   `NARWHAL_PAINTER_RECORD_HOST=1`, which runs the same states through the host
-  painter). A window size without expected values fails by name, and so does an expected
-  value that was not compared. Components, both themes: sidebar tooltip, sidebar flyout
+  painter). `--launch` runs Blender on X11 (Xwayland, `WAYLAND_DISPLAY` emptied), which
+  gives the requested pixel size on every output; native Wayland sizes the window in
+  the output's logical units (MEASURED 1600x999 on a 1.75-scaled output) and the gate25
+  run came up at 2560x1348. The test waits up to 10 s for the requested size, then a
+  window of any other size fails by name, and so does an expected value that was not
+  compared. Components, both themes: sidebar tooltip, sidebar flyout
   (icons, hover plate, hover card, unavailable tools shown), print dialog (page preview
   partly clipped by its scissor), command bar (category icons, a prompt with option
   buttons and typed input), left band (tool grid, Osnap panel), every right-band tab,

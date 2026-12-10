@@ -48,6 +48,11 @@ if '--launch' in sys.argv:
     env = os.environ.copy()
     for key in ('NARWHAL3D_UI_READY', 'NARWHAL3D_WELCOME_REQUEST', 'NARWHAL3D_THEME'):
         env.pop(key, None)
+    if env.get('DISPLAY'):
+        # X11 (Xwayland) honours --window-geometry in pixels on every output. Native
+        # Wayland sizes the window in the output's logical units: MEASURED 1600x999 on a
+        # 1.75-scaled output, and a compositor may maximize it (gate25: 2560x1348).
+        env['WAYLAND_DISPLAY'] = ''
     data = subprocess.check_output(['bash', str(ROOT / 'narwhal3d.sh')], cwd=ROOT, text=True,
                                    env=dict(env, NARWHAL3D_LAUNCHER_TEST='native-paths'), timeout=10)
     for row in data.splitlines():
@@ -661,7 +666,14 @@ def run():
         check(time.monotonic() < deadline, 'bootstrap ready within 60s')
         yield .2
     WIN = bpy.context.window
+    want = '%sx%s' % WINDOW_GEOMETRY[2:]
+    deadline = time.monotonic() + 10
+    while '%dx%d' % (WIN.width, WIN.height) != want and time.monotonic() < deadline:
+        yield .2                              # a late compositor configure settles here
     RESULT['window'] = size = '%dx%d' % (WIN.width, WIN.height)
+    RESULT['window_backend'] = 'wayland' if os.environ.get('WAYLAND_DISPLAY') else 'x11'
+    check(size == want, f'window has the requested {want} (got {size} on '
+          f'{RESULT["window_backend"]}); expected pixels exist only for {want}')
     fixture = json.loads(FIXTURE.read_text())
     check(fixture['schema'] == 2, 'expected-value schema 2')
     if not RECORD:
