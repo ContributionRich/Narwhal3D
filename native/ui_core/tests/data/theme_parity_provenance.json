@@ -1,0 +1,12 @@
+{
+  "command": "NARWHAL3D_THEME=light python - (captured from narwhal3d/uiscale.py, design.py, views.py at commit ae1327c)",
+  "git_commit": "ae1327c",
+  "golden_file": "theme_parity_golden.json",
+  "golden_sha256": "1f422e64a613b23c9d93fe52079cf2fe21e2ae8fd26f6fe3024af811b24ee623",
+  "issue": 386,
+  "source_files": [
+    "narwhal3d/uiscale.py",
+    "narwhal3d/design.py",
+    "narwhal3d/views.py"
+  ]
+}

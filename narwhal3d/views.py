@@ -127,40 +127,18 @@ INACTIVE_TITLE_TEXT = design.CHIP_TEXT
 
 
 def srgb_to_linear(component):
-    """One 0-255 sRGB channel -> Blender's linear 0.0-1.0.
-
-    Correct for **theme** colours: Blender stores those linear and sRGB-encodes
-    them on output, so a colour sampled from display output must be converted or it
-    renders far too bright. The documented datapoint: stored 0.34 renders as ~157.
-
-    **Do NOT use this for `gpu` drawing** -- see :func:`gpu_rgba`.
-    """
-    c = component / 255.0
-    if c <= 0.04045:
-        return c / 12.92
-    return ((c + 0.055) / 1.055) ** 2.4
+    """One 0-255 sRGB channel -> Blender's linear 0.0-1.0 (Rust ui_core)."""
+    return design.srgb_to_linear(component)
 
 
 def srgb_rgba(rgb, alpha=1.0):
     """An (r, g, b) sRGB byte triple -> a LINEAR RGBA tuple, for theme colours."""
-    return (srgb_to_linear(rgb[0]), srgb_to_linear(rgb[1]),
-            srgb_to_linear(rgb[2]), alpha)
+    return design.linear(rgb, alpha)
 
 
 def gpu_rgba(rgb, alpha=1.0):
-    """An (r, g, b) sRGB byte triple -> the RGBA tuple to hand a `gpu` shader.
-
-    MEASURED, because this is the opposite of the theme-colour rule and guessing
-    it wrong is invisible in unit tests: colours drawn through `gpu` (our command
-    bar and viewport titles) are written to the UI framebuffer **without** sRGB
-    encoding, so they must be passed as the plain byte ratio. Passing a linearised
-    value renders far too dark -- the active title chip came out (42,93,255)
-    instead of the intended (107,163,255).
-
-    Both rules are real and they are not in conflict: theme colours go through
-    Blender's colour management, immediate-mode `gpu` draws do not.
-    """
-    return (rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0, alpha)
+    """An (r, g, b) sRGB byte triple -> plain byte ratio RGBA for immediate-mode `gpu`."""
+    return design.rgb01(rgb, alpha)
 
 
 def clip_range_for(view_distance, view_location, scene_radius, scene_center=(0, 0, 0)):
@@ -527,10 +505,8 @@ TOOL_PRESSED = design.ACCENT
 
 
 def ui_rgba(rgb, alpha=1.0):
-    """An sRGB byte triple -> a Blender UI WIDGET theme colour. Widget colours are
-    plain sRGB fractions (Blender's own default menu back 0.094 is #181818), unlike the
-    colour-managed viewport colours `srgb_rgba` converts."""
-    return (rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0, alpha)
+    """An sRGB byte triple -> a Blender UI WIDGET theme colour (plain sRGB fractions)."""
+    return design.rgb01(rgb, alpha)
 
 
 def menu_theme():

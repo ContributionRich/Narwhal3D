@@ -11,7 +11,7 @@ policies, and the AppState integration. Historical fallback/handover receipts in
 those documents do not override the current mandatory-native application policy.
 Editor ABI 1 / State88 and the unqualified editor-layout paths below are unchanged.
 
-The source/package contract requires all 45 editor/popup/transcript/content/route/modal/glyph/cmdbar/text-layout/completion exports.
+The source/package contract requires all 49 editor/popup/transcript/content/route/modal/glyph/cmdbar/text-layout/completion/theme exports.
 Source integration, ABI checks and focused receipts are not final installed-runtime,
 cross-platform GUI or release acceptance. Those require matching source inventories
 and their own qualification. Editing this README changes the source inventory and
@@ -245,7 +245,9 @@ Exact host-substring text metrics/layout adds
 `narwhal_ui_text_selection_rects` (text layout ABI1), and bounded completion popup layout
 & immutable revisioned draw/hit-test snapshots add `narwhal_ui_completion_abi`,
 `narwhal_ui_completion_apply`, `narwhal_ui_completion_read`, `narwhal_ui_completion_hit`
-(completion ABI1, `#212`): **45 total exports**.
+(completion ABI1, `#212`), and interface scale/DPI/sRGB/theme computation adds
+`narwhal_ui_theme_abi`, `narwhal_ui_scale_compute`, `narwhal_ui_color_convert`,
+`narwhal_ui_theme_query` (theme ABI1, `#386`): **49 total exports**.
 Four data facades now transport Rust-owned authored DATA and menu expansion with
 minimal ctypes glue. Independently frozen typed pre-conversion fixtures preserve
 macro/icon variants, ordering, casefold behavior and six registry cases. Missing

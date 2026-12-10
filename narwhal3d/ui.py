@@ -533,43 +533,33 @@ def _theme_set(obj, name, value):
 
 
 def apply_menu_theme():
-    """Light window chrome: the menu bar, its drop-downs and every popup menu use the
-    measured light palette (`views.menu_theme`) instead of Blender's dark widgets.
-    Returns how many theme properties were written."""
+    """Write the Rust-computed Blender widget/space theme plan into `bpy.context.preferences`."""
     try:
         theme = bpy.context.preferences.themes[0]
         widgets = theme.user_interface
     except Exception:  # noqa: BLE001
         return 0
+    plan = design._native.blender_theme_plan(design.THEME)
     written = 0
-    for widget_name, values in views.menu_theme().items():
+    for widget_name, values in plan["widgets"].items():
         widget = getattr(widgets, widget_name, None)
         if widget is None:
             print(f"[narwhal3d] theme widget {widget_name} is missing; menus keep its default")
             continue
         for prop, value in values.items():
             written += _theme_set(widget, prop, value)
-    # A softer drop shadow than Blender's, closer to a flat desktop menu.
-    written += _theme_set(widgets, "menu_shadow_fac", 0.25)
-    written += _theme_set(widgets, "menu_shadow_width", 4)
-    # Editor headers/backgrounds and the gaps between panels (the design's darkest layer,
-    # which frames each rounded viewport).
-    for editor, (colour, text, strong) in design.space_colours().items():
+    written += _theme_set(widgets, "menu_shadow_fac", plan["menu_shadow_fac"])
+    written += _theme_set(widgets, "menu_shadow_width", plan["menu_shadow_width"])
+    for editor, props in plan["spaces"].items():
         space = getattr(getattr(theme, editor, None), "space", None)
         if space is None:
             continue
-        for prop in ("header", "back"):
+        for prop, value in props.items():
             if hasattr(space, prop):
-                written += _theme_set(space, prop, design.rgb01(colour))
-        for prop in ("text", "header_text", "title"):
-            if hasattr(space, prop):
-                written += _theme_set(space, prop, design.rgb01(text))
-        for prop in ("text_hi", "header_text_hi"):
-            if hasattr(space, prop):
-                written += _theme_set(space, prop, design.rgb01(strong))
+                written += _theme_set(space, prop, value)
     for prop in ("editor_border", "editor_outline"):
         if hasattr(widgets, prop):
-            written += _theme_set(widgets, prop, design.rgb01(design.APP_BG))
+            written += _theme_set(widgets, prop, plan[prop])
     return written
 
 
@@ -20169,18 +20159,17 @@ def _ui_scale():
 
 def _fpx(size):
     """A font size / pixel length at scale 1 -> at the interface scale."""
-    return float(size) * uiscale.current()
+    return uiscale.px(size)
 
 
 def interface_scale_for_window(w, h, percent=None):
-    """$NARWHAL3D_UI_SCALE if set (an explicit choice, and how the harness tests other
-    scales), else `percent` if given (a preview), else the scale this session started
-    with, else the saved View > Interface Scale percentage; `uiscale.auto_scale` for
-    Automatic."""
+    """$NARWHAL3D_UI_SCALE if set, else `percent`, else session/saved choice (Rust ui_core)."""
     env = os.environ.get("NARWHAL3D_UI_SCALE")
     if env:
         try:
-            return max(uiscale.MIN_SCALE, min(uiscale.MAX_SCALE, float(env)))
+            clamped = uiscale._native.clamp_env_scale(float(env))
+            if clamped is not None:
+                return clamped
         except ValueError:
             pass
     if percent is None:
