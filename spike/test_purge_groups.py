@@ -311,14 +311,13 @@ class PurgeGroupsHostTests(unittest.TestCase):
         self.assertEqual(self._group_names(ctx), ["Empty"])
         self.assertEqual(len(ctx.undo._undo), depth)
 
-    def test_other_eight_unbuilt_options_remain_explicitly_refused(self):
+    def test_other_seven_unbuilt_options_remain_explicitly_refused(self):
         unbuilt = (
             "Annotation Styles",
             "Bitmaps",
             "Block Definitions",
             "Environments",
             "Hatch Patterns",
-            "Linetypes",
             "Materials",
             "Textures",
         )
