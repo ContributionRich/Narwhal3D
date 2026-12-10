@@ -220,7 +220,8 @@ static void input_case(bContext &c)
 {
   const wmEvent f23 = make_event(EVT_F23KEY, KM_PRESS);
   const wmEvent f24 = make_event(EVT_F24KEY, KM_PRESS);
-  // Pilot on, input flag off: the hook returns before touching any state.
+  // Input probe off: events are published to the default session, but no probe
+  // observer or capture receiver exists, so nothing is consumed or logged.
   unsetenv("NARWHAL_HOST_CORE_INPUT_PILOT");
   WM_narwhal_host_core_tick(&c);
   assert(!WM_narwhal_host_core_input(&c, c.win, &f24));
@@ -280,8 +281,16 @@ static void service_case(bContext &c)
 {
   NhCallbackHandle h{};
   assert(narwhal_host_core_service_register(service_callback, 77, nullptr) == NH_MALFORMED);
+  // A7 flip: the session is on by default. Without the probe flag the export
+  // registers, the callback receives the tick, and nothing is logged.
   unsetenv("NARWHAL_HOST_CORE_PILOT");
-  assert(narwhal_host_core_service_register(service_callback, 77, &h) == NH_CLOSED && h.slot == 0);
+  assert(narwhal_host_core_service_register(service_callback, 77, &h) == NH_OK && h.slot != 0);
+  WM_narwhal_host_core_tick(&c);
+  assert(service_ticks == 1);
+  assert(narwhal_host_core_service_unregister(h) == NH_OK);
+  service_ticks = 0;
+  service_other = 0;
+  h = {};
   setenv("NARWHAL_HOST_CORE_PILOT", "1", 1);
   test_main_thread = false;
   assert(narwhal_host_core_service_register(service_callback, 77, &h) == NH_FAILED);

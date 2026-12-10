@@ -1,4 +1,4 @@
-"""Pure lifecycle tests: mocked children/timers + real Unix socketpairs/pipes.
+"""Pure lifecycle tests: mocked children and native pump ABI + real Unix socketpairs/pipes.
 
 No Blender window, builds, network, provider credentials or user documents.
 Run: python3 -B spike/test_automation_host.py
@@ -42,21 +42,42 @@ def load(path, name, replacement=None):
     return module
 
 
-class Timers:
-    def __init__(self):
-        self.callbacks = set()
+class FakeFn:
+    """A ctypes-function stand-in: records argtypes/restype and calls `impl`."""
 
-    def is_registered(self, callback):
-        return callback in self.callbacks
+    def __init__(self, impl):
+        self.impl = impl
+        self.calls = []
 
-    def register(self, callback, **_kwargs):
-        self.callbacks.add(callback)
+    def __call__(self, *args):
+        self.calls.append(args)
+        return self.impl(*args)
 
-    def unregister(self, callback):
-        self.callbacks.remove(callback)
+
+class FakePumpLibrary:
+    """The automation library's host_service ABI, without a runtime host export."""
+
+    def __init__(self, attach_result=7):
+        self.attached = []
+        self.closed_state = 0
+        self.detach_result = 0
+        self.narwhal_automation_host_abi = FakeFn(lambda: 1)
+
+        def attach(fd, life, session, session_len, tools, tools_len, callback, userdata):
+            self.attached.append((fd, life, session, tools, callback))
+            for descriptor in (fd, life):
+                os.close(descriptor)        # Rust owns (and here closes) the duplicates.
+            return attach_result
+        self.narwhal_automation_host_attach = FakeFn(attach)
+        self.narwhal_automation_host_detach = FakeFn(lambda handle: self.detach_result)
+        self.narwhal_automation_host_closed = FakeFn(lambda handle: self.closed_state)
 
 
 class HostTests(unittest.TestCase):
+    """The application half of A7: environment admission, the native attach and the one
+    Python execution callback. Framing, readiness, replay and EOF are Rust's
+    (native/automation_core/src/host_service.rs tests; native_pump_actual.rs in the real
+    runtime), so they are not re-tested here."""
     mutation = None
 
     def setUp(self):
@@ -70,8 +91,11 @@ class HostTests(unittest.TestCase):
         self.state.app_state = self.app
         sys.modules[self.state.__name__] = self.state
         package.state = self.state
-        self.timers = Timers()
-        self.bpy = types.SimpleNamespace(app=types.SimpleNamespace(timers=self.timers, version_string="5.2.2"))
+        self.library = FakePumpLibrary()
+        assistant = types.ModuleType(self.package + ".ai_assistant")
+        assistant._load_workflow_library = lambda: self.library
+        sys.modules[assistant.__name__] = assistant
+        self.bpy = types.SimpleNamespace(app=types.SimpleNamespace(version_string="5.2.2"))
         self.stack = contextlib.ExitStack()
         self.stack.enter_context(patch.dict(sys.modules, {"bpy": self.bpy}))
         self.stack.enter_context(patch.dict(os.environ, {}, clear=True))
@@ -105,20 +129,132 @@ class HostTests(unittest.TestCase):
         os.environ.update(env)
         return self.host.attach_inherited(self.app, VERSION)
 
-    def ready(self):
-        host = self.attach()
-        self.assertIn(host.pump, self.timers.callbacks)
-        host.pump()
-        self.assertEqual(self.peer.recv(256), self.host.READY_PREFIX + NONCE.encode() + b"\n")
-        return host
+    def execute(self, host, tool, arguments=b"{}", capacity=65536):
+        import ctypes
+        tool = tool.encode("ascii")
+        out = ctypes.create_string_buffer(capacity)
+        size = ctypes.c_size_t(0)
+        status = host._execute(0, ctypes.cast(ctypes.c_char_p(tool), ctypes.c_void_p), len(tool),
+                               ctypes.cast(ctypes.c_char_p(arguments), ctypes.c_void_p),
+                               len(arguments), ctypes.cast(out, ctypes.c_void_p), capacity,
+                               ctypes.pointer(size))
+        return status, out.raw[:size.value]
 
-    def test_worker_cannot_attach_pump_or_close(self):
-        host = self.ready()
+    def test_native_attach_hands_rust_the_channel_and_no_timer(self):
+        host = self.attach()
+        self.assertEqual(len(self.library.attached), 1)
+        _fd, _life, session, tools, _callback = self.library.attached[0]
+        self.assertEqual(session, NONCE.encode())
+        self.assertIn(b"narwhal.application_info", tools.split(b"\n"))
+        self.assertNotIn("NARWHAL_AUTOMATION_SESSION", os.environ)
+        # Python's own sockets closed at attach: the launcher end sees EOF only once Rust
+        # (here: the fake, which closed its duplicates) lets go too.
+        self.assertEqual(self.peer.recv(1), b"")
+        self.assertFalse(host.closed)
+        self.assertFalse(hasattr(self.host, "register_timer"))
+
+    def test_execute_reads_application_info(self):
+        host = self.attach()
+        status, data = self.execute(host, "narwhal.application_info")
+        self.assertEqual(status, 0, data)
+        reply = json.loads(data)
+        self.assertEqual(reply["application_version"], VERSION)
+        self.assertEqual(reply["permissions"], {"read_only": True, "mutations": False})
+
+    def test_execute_refuses_unknown_tool_with_static_code(self):
+        host = self.attach()
+        status, data = self.execute(host, "narwhal.execute")
+        self.assertEqual(status, 1)
+        self.assertIn(data.decode(), self.host.SAFE_ERRORS)
+
+    def test_result_too_large_is_a_static_error(self):
+        host = self.attach()
+        self.assertEqual(self.execute(host, "narwhal.application_info", capacity=20),
+                         (1, b"result_too_large"))
+
+    def startup_check(self, exported):
+        bridge = types.ModuleType(self.package + ".bridge")
+        bridge._executable_module = lambda: types.SimpleNamespace(**{n: object() for n in exported})
+        sys.modules[bridge.__name__] = bridge
+        return self.host.require_native_host_service()
+
+    def test_startup_refuses_runtime_without_host_service_by_name(self):
+        self.assertTrue(self.startup_check(self.host.HOST_SERVICE_EXPORTS))
+        with self.assertRaisesRegex(self.host.NativeHostServiceUnavailable,
+                                    "does not export narwhal_host_core_service_unregister$"):
+            self.startup_check(["narwhal_host_core_service_register"])
+        with self.assertRaisesRegex(self.host.NativeHostServiceUnavailable,
+                                    "narwhal_host_core_service_register, narwhal_host_core_service_unregister"):
+            self.startup_check([])
+
+    def test_tiny_buffer_closes_instead_of_overrunning(self):
+        host = self.attach()
+        self.assertEqual(self.execute(host, "narwhal.application_info", capacity=8), (3, b""))
+
+    def test_model_switch_revokes_before_reading(self):
+        host = self.attach()
+        old = self.app.model
+        self.app.model = types.SimpleNamespace(file=object())
+        self.assertEqual(self.execute(host, "narwhal.application_info")[0], 2)
+        self.app.model = old
+        self.assertEqual(self.execute(host, "narwhal.application_info")[0], 0)
+
+    def test_file_identity_switch_revokes(self):
+        host = self.attach()
+        self.app.model.file = object()
+        self.assertEqual(self.execute(host, "narwhal.application_info")[0], 2)
+
+    def test_state_singleton_switch_revokes(self):
+        host = self.attach()
+        self.state.app_state = types.SimpleNamespace(model=self.app.model)
+        self.assertEqual(self.execute(host, "narwhal.application_info")[0], 2)
+
+    def test_worker_thread_execute_closes(self):
+        host = self.attach()
+        result = []
+        thread = threading.Thread(target=lambda: result.append(
+            self.execute(host, "narwhal.application_info")[0]))
+        thread.start()
+        thread.join(timeout=1)
+        self.assertEqual(result, [3])
+
+    def test_close_detaches_once_and_is_idempotent(self):
+        host = self.attach()
+        self.host.close()
+        self.host.close()
+        self.assertTrue(host.closed)
+        self.assertEqual(len(self.library.narwhal_automation_host_detach.calls), 1)
+        self.assertEqual(self.execute(host, "narwhal.application_info")[0], 2)
+        self.assertIsNone(self.host.attach_inherited(self.app, VERSION))
+
+    def test_busy_detach_keeps_the_handle(self):
+        host = self.attach()
+        self.library.detach_result = 5
+        self.host.close()
+        self.assertTrue(host._handle)            # Rust still owns state under a callback.
+        self.assertEqual(self.execute(host, "narwhal.application_info")[0], 2)
+
+    def test_missing_runtime_export_refuses_by_name(self):
+        self.library = FakePumpLibrary(attach_result=-3)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaisesRegex(ValueError, "^invalid_automation_launch$"):
+            self.attach()
+        self.assertIn("host_pump_unavailable", err.getvalue())
+        self.assertEqual(self.peer.recv(1), b"")
+
+    def test_unqualified_platform_refuses_by_name(self):
+        err = io.StringIO()
+        with patch.object(self.host.sys, "platform", "win32"), contextlib.redirect_stderr(err), \
+                self.assertRaisesRegex(ValueError, "^invalid_automation_launch$"):
+            self.attach()
+        self.assertIn("automation_platform_not_qualified", err.getvalue())
+        self.assertEqual(self.library.attached, [])
+
+    def test_worker_cannot_attach_or_close(self):
         failures = []
 
         def worker():
-            for action in (lambda: self.host.attach_inherited(self.app, VERSION),
-                           host.pump, self.host.close):
+            for action in (lambda: self.host.attach_inherited(self.app, VERSION), self.host.close):
                 try:
                     action()
                 except RuntimeError as exc:
@@ -126,17 +262,7 @@ class HostTests(unittest.TestCase):
         thread = threading.Thread(target=worker)
         thread.start()
         thread.join(timeout=1)
-        self.assertFalse(thread.is_alive())
-        self.assertEqual(failures, ["main_thread_required"] * 3)
-        self.assertFalse(host.closed)
-
-    def test_timer_teardown_failure_still_closes_socket(self):
-        host = self.ready()
-        with patch.object(self.host, "unregister_timer", side_effect=RuntimeError("teardown")):
-            self.host.close()
-        self.assertTrue(host.closed)
-        self.assertIsNone(host.pump())
-        self.assertEqual(self.peer.recv(1), b"")
+        self.assertEqual(failures, ["main_thread_required"] * 2)
 
     def test_datagram_socket_refused(self):
         self.endpoint.close()
@@ -144,93 +270,18 @@ class HostTests(unittest.TestCase):
         self.endpoint, self.peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
         with self.assertRaisesRegex(ValueError, "invalid_automation_launch"):
             self.attach()
-        self.assertFalse(self.timers.callbacks)
+        self.assertEqual(self.library.attached, [])
 
-    def test_no_optin_no_timer_or_socket(self):
+    def test_no_optin_no_socket(self):
         with patch.object(self.host.socket, "socket", side_effect=AssertionError("no socket")):
             self.assertIsNone(self.host.attach_inherited(self.app, VERSION))
-        self.assertFalse(self.timers.callbacks)
-
-    def test_real_handoff_application_info_and_unregister(self):
-        host = self.ready()
-        self.assertNotIn("NARWHAL_AUTOMATION_SESSION", os.environ)
-        self.assertFalse(os.get_inheritable(host._endpoint.fileno()))
-        self.peer.sendall(json.dumps({"session": NONCE, "seq": 1,
-                                     "tool": "narwhal.application_info", "arguments": {}}).encode() + b"\n")
-        host.pump()
-        reply = json.loads(self.peer.recv(4096))
-        self.assertEqual(reply["result"]["application_version"], VERSION)
-        self.assertEqual(reply["result"]["permissions"], {"read_only": True, "mutations": False})
-        self.host.close()
-        self.host.close()
-        self.assertTrue(host.closed)
-        self.assertFalse(self.timers.callbacks)
-        self.assertEqual(self.peer.recv(1), b"")
-        self.assertIsNone(self.host.attach_inherited(self.app, VERSION))
-
-    def test_waits_for_normal_ui_readiness(self):
-        host = self.attach(NARWHAL3D_UI_READY="0")
-        self.assertIsNotNone(host.pump())
-        self.peer.setblocking(False)
-        with self.assertRaises(BlockingIOError):
-            self.peer.recv(256)
-        os.environ["NARWHAL3D_UI_READY"] = "1"
-        host.pump()
-        self.assertTrue(self.peer.recv(256).startswith(self.host.READY_PREFIX))
-
-    def test_boot_deadline(self):
-        host = self.attach(NARWHAL3D_UI_READY="0")
-        with patch.object(self.host.time, "monotonic", return_value=host._deadline + 1):
-            self.assertIsNone(host.pump())
-        self.assertTrue(host.closed)
-
-    def test_model_switch_refuses_queued_read_and_cannot_resume(self):
-        host = self.ready()
-        old = self.app.model
-        self.peer.sendall(json.dumps({"session": NONCE, "seq": 1,
-                                     "tool": "narwhal.application_info", "arguments": {}}).encode() + b"\n")
-        self.app.model = types.SimpleNamespace(file=object())
-        with contextlib.redirect_stderr(io.StringIO()):
-            self.assertIsNone(host.pump())
-        self.assertTrue(host.closed)
-        self.assertEqual(self.life_cli.recv(1), b"")
-        self.assertIsNot(self.app.model, old)  # Revocation does not close/change the new document.
-        self.app.model = old
-        self.assertIsNone(host.pump())
-
-    def test_file_identity_switch_revokes(self):
-        host = self.ready()
-        self.app.model.file = object()
-        with contextlib.redirect_stderr(io.StringIO()):
-            self.assertIsNone(host.pump())
-        self.assertTrue(host.closed)
-
-    def test_state_singleton_switch_revokes(self):
-        host = self.ready()
-        self.state.app_state = types.SimpleNamespace(model=self.app.model)
-        with contextlib.redirect_stderr(io.StringIO()):
-            self.assertIsNone(host.pump())
-        self.assertTrue(host.closed)
-
-    def test_eof_and_mutation_tool_close(self):
-        host = self.ready()
-        self.peer.sendall(json.dumps({"session": NONCE, "seq": 1,
-                                     "tool": "narwhal.execute", "arguments": {}}).encode() + b"\n")
-        with contextlib.redirect_stderr(io.StringIO()):
-            self.assertIsNone(host.pump())
-        self.assertTrue(host.closed)
-
-    def test_eof_before_ready(self):
-        host = self.attach(NARWHAL3D_UI_READY="0")
-        self.peer.close()
-        self.assertIsNone(host.pump())
-        self.assertTrue(host.closed)
+        self.assertEqual(self.library.attached, [])
 
     def test_bad_origin_closes_capability(self):
         with self.assertRaisesRegex(ValueError, "^invalid_automation_launch$"):
             self.attach(NARWHAL_AUTOMATION_ROOT="/not-the-source-root")
         self.assertEqual(self.peer.recv(1), b"")
-        self.assertFalse(self.timers.callbacks)
+        self.assertEqual(self.library.attached, [])
 
     def test_not_the_real_singleton_is_refused(self):
         self.state.app_state = object()
@@ -575,10 +626,19 @@ class CliTests(unittest.TestCase):
 
 def mutation_checks():
     variants = (
-        (HostTests, "test_model_switch_refuses_queued_read_and_cannot_resume",
-         ("self._app.model is not self._model", "False")),
-        (HostTests, "test_waits_for_normal_ui_readiness",
-         ('os.environ.get("NARWHAL3D_UI_READY") != "1"', "False")),
+        (HostTests, "test_model_switch_revokes_before_reading",
+         ("if (self._closed or state.app_state is not self._app or self._app.model is not self._model",
+          "if (self._closed or state.app_state is not self._app")),
+        (HostTests, "test_unqualified_platform_refuses_by_name",
+         ('if not sys.platform.startswith("linux"):', "if False:")),
+        (HostTests, "test_missing_runtime_export_refuses_by_name",
+         ('if handle <= 0:', "if handle == 0:")),
+        (HostTests, "test_startup_refuses_runtime_without_host_service_by_name",
+         ("if not hasattr(module, name)]", "if False]")),
+        (HostTests, "test_tiny_buffer_closes_instead_of_overrunning",
+         ("if len(data) > capacity:\n                return 3", "if False:\n                return 3")),
+        (HostTests, "test_busy_detach_keeps_the_handle",
+         ("self._detach_fn(self._handle) != 5", "True")),
         (HostTests, "test_bad_origin_closes_capability",
          ('values["NARWHAL_AUTOMATION_ROOT"] != str(_ROOT)', "False")),
         (CliTests, "test_startup_queue_is_bounded",

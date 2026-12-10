@@ -38,7 +38,7 @@ static_assert(sizeof(NhInputResult) == 12);
 
 namespace blender {
 namespace {
-// NARWHAL_HOST_CORE_PILOT_V1: native opt-in foundation, not a full host API.
+// NARWHAL_HOST_CORE_PILOT_V1 (provenance marker): the default host-core session.
 constexpr const char *provenance = "NARWHAL_HOST_CORE_PILOT_V1";
 struct Pilot {
   NhSessionHandle session{};
@@ -59,8 +59,13 @@ struct Pilot {
   bool stopped = false;
 };
 Pilot pilot;
+bool pilot_enabled() noexcept;
 void marker(const char *phase, int status, uint64_t value) noexcept
 {
+  // Diagnostics belong to the qualification probe only; the default session is silent.
+  if (!pilot_enabled()) {
+    return;
+  }
   // Bounded over the entire process, including errors and invalidations.
   if (pilot.markers >= 16 ||
       (pilot.markers >= 15 && std::strcmp(phase, "teardown") != 0)) {
@@ -149,6 +154,9 @@ bool release_terminal() noexcept
   }
   return true;
 }
+// A3/A7 flip (OURS): the host-core session is the application's session and runs by
+// default. NARWHAL_HOST_CORE_PILOT=1 now only adds the qualification PROBE: markers, the
+// scalar observer, the task-queue exercise and the redraw producer.
 bool pilot_enabled() noexcept
 {
   const char *enabled = std::getenv("NARWHAL_HOST_CORE_PILOT");
@@ -217,8 +225,12 @@ struct State {
   bool unscoped_reported = false;
 };
 State state;
+bool enabled() noexcept;
 void emit(const char *phase, int status, const NhInputEvent &e, uint32_t handled) noexcept
 {
+  if (!enabled() && !pilot_enabled()) {
+    return; // Probe diagnostics only.
+  }
   // Separate bounded budget: the lifetime pilot's 16 markers are unaffected.
   if (state.markers >= 32) {
     return;
@@ -409,6 +421,8 @@ bool normalize(const wmEvent &event, NhWindowHandle window, NhInputEvent &out) n
   }
   return true;
 }
+// Publication is the default (A3 flip). This flag only adds the input PROBE: the
+// pass-through observer, the F23/F24 capture receiver and its markers.
 bool enabled() noexcept
 {
   const char *flag = std::getenv("NARWHAL_HOST_CORE_INPUT_PILOT");
@@ -492,13 +506,11 @@ void WM_narwhal_host_core_tick(bContext *C) noexcept
     if (pilot.invalidation_depth != 0 || !C) {
       return;
     }
-    if (!pilot_enabled()) {
-      return;
-    }
     if (ensure_session() != NH_OK) {
       return;
     }
-    if (pilot.callback.slot == 0) {
+    const bool probe = pilot_enabled();
+    if (probe && pilot.callback.slot == 0) {
       const NhCallbackResult cb = nh_callback_register(pilot.session, receive, 0);
       if (cb.status != NH_OK) {
         marker("init", cb.status, 0);
@@ -559,6 +571,9 @@ void WM_narwhal_host_core_tick(bContext *C) noexcept
       marker("dispatch_error", status, pilot.ticks);
       return;
     }
+    if (!probe) {
+      return; // The default session: scopes, tick and input; no probe exercise.
+    }
     // Main-thread native scheduling pilot. Leave one task pending between ticks
     // so file/window replacement exercises cancellation before resource release.
     if (pilot.pending.slot != 0) {
@@ -616,8 +631,7 @@ bool WM_narwhal_host_core_input(bContext *C, wmWindow *win, const wmEvent *event
     if (!BLI_thread_is_main() || !C || !win || !event) {
       return false;
     }
-    // Flags unset: return before touching any service state (stock behaviour).
-    if (!input::enabled() || !pilot.active || pilot.stopped || pilot.invalidation_depth != 0) {
+    if (!pilot.active || pilot.stopped || pilot.invalidation_depth != 0) {
       return false;
     }
     if (pilot.window.slot == 0 || pilot.object.slot == 0) {
@@ -632,12 +646,12 @@ bool WM_narwhal_host_core_input(bContext *C, wmWindow *win, const wmEvent *event
       }
       return false;
     }
-    if (input::state.observer.slot == 0) {
+    if (input::enabled() && input::state.observer.slot == 0) {
       const NhCallbackResult r = nh_input_register(pilot.session, input::observe, 1);
       if (r.status != NH_OK) { return false; }  // Retry on a later event.
       input::state.observer = r.handle;
     }
-    if (input::state.receiver.slot == 0) {
+    if (input::enabled() && input::state.receiver.slot == 0) {
       const NhCallbackResult r = nh_input_register(pilot.session, input::receive_captured, 2);
       if (r.status != NH_OK) { return false; }
       input::state.receiver = r.handle;
@@ -697,7 +711,7 @@ bool WM_narwhal_host_core_exit() noexcept
 // A7 native servicing export (OURS). Registers one native callback on the pilot
 // session; it then receives the scalar tick (kind 1) dispatched every
 // wm_event_do_handlers iteration, under the session's in-flight fence. Main thread
-// only, pilot opt-in only, refused during shutdown and guarded replacement. No
+// only, on by default (A7 flip), refused during shutdown and guarded replacement. No
 // Python object or Blender pointer crosses this boundary. Exported through the
 // Unix version script; not qualified on Windows/macOS.
 #if defined(__GNUC__)
@@ -725,7 +739,7 @@ extern "C" NARWHAL_HOST_CORE_EXPORT int32_t narwhal_host_core_service_register(
     if (!callback) {
       return NH_MALFORMED;
     }
-    if (pilot.stopped || !pilot_enabled()) {
+    if (pilot.stopped) {
       return NH_CLOSED;
     }
     if (pilot.invalidation_depth != 0) {

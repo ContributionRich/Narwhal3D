@@ -21,6 +21,9 @@ def register():
     # Native scene publication: a runtime without the service is refused here,
     # once and by name, before any document is opened (never object by object).
     bridge.require_native_scene_service()
+    # The host-core session (input events and the automation pump) likewise.
+    from . import automation_host
+    automation_host.require_native_host_service()
     from . import ui
     ui.register()
 

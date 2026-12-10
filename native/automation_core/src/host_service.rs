@@ -5,8 +5,8 @@
 //! the close-only lifetime stream) and everything about the channel: non-blocking
 //! I/O budgets, EOF detection, newline framing, frame bounds, the pending-data
 //! expiry, the readiness handshake, strict envelope validation, replay protection
-//! and reply encoding. It is the Rust twin of `MainThreadBridge.pump`/`_dispatch`
-//! and `_Host.pump` in `narwhal3d/automation_bridge.py`/`automation_host.py`, with
+//! and reply encoding. It replaced the retired `MainThreadBridge.pump`/`_dispatch`
+//! and the retired Python timer pump (`_Host.pump`, removed by the A7 flip), with
 //! the same constants and the same static error codes.
 //!
 //! The one thing it does NOT do is execute the read: the readers walk the Python
@@ -596,6 +596,9 @@ pub mod unix {
 
     /// The host-core callback. Ignores every event but the pilot tick. Runs under
     /// the session's in-flight fence; never calls back into the host session.
+    /// Exported so a process without a window main loop (a background test) can
+    /// deliver the same tick; an unknown `userdata` is a no-op.
+    #[unsafe(no_mangle)]
     pub extern "C" fn narwhal_automation_host_tick(userdata: usize, event: NhEvent) {
         if event.kind != TICK_KIND {
             return;

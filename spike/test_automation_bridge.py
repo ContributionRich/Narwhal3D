@@ -1,8 +1,12 @@
-"""Lightweight fake-based bridge tests; no Blender, UI, builds or source mutations.
+"""Lightweight fake-based reader tests through the application's execution callback.
 
 Run: python3 -B spike/test_automation_bridge.py
-All mutation variants are exec'd in isolated package namespaces in memory. Real
-Blender integration, including native read latency, belongs to the parent harness.
+The channel (framing, envelopes, replay, budgets, deadlines) is Rust's
+(native/automation_core/src/host_service.rs); its Python twin was retired by the A7
+flip. These tests drive `automation_tools` through `automation_host._NativeHost._execute`,
+the one Python call the native pump makes per admitted request, and wrap results the way
+host_service frames them. All mutation variants are exec'd in isolated package
+namespaces in memory. Real Blender integration belongs to the parent harness.
 """
 from __future__ import annotations
 
@@ -22,7 +26,7 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = {name: (ROOT / "narwhal3d" / (name + ".py")).read_text()
-           for name in ("automation_tools", "automation_bridge")}
+           for name in ("automation_tools", "automation_host")}
 SESSION = "a1" * 16
 SECRET = "private-token-MUST-NOT-LEAK"
 TOOL = "narwhal.document_summary"
@@ -37,6 +41,7 @@ def load_modules(sources):
     for name, source in sources.items():
         module = types.ModuleType(package_name + "." + name)
         module.__package__ = package_name
+        module.__file__ = str(ROOT / "narwhal3d" / (name + ".py"))
         sys.modules[module.__name__] = module
         exec(compile(source, name + ".py", "exec"), module.__dict__)
         setattr(package, name, module)
@@ -48,7 +53,7 @@ def load_modules(sources):
     sys.modules[kernel.__name__] = kernel
     spec.loader.exec_module(kernel)
     package.kernel = kernel
-    return package_name, modules["automation_tools"], modules["automation_bridge"], kernel
+    return package_name, modules["automation_tools"], modules["automation_host"], kernel
 
 
 def unload(package_name):
@@ -131,35 +136,6 @@ class Reader:
         return self.result
 
 
-class InstrumentedSocket:
-    """Real socketpair input, controllable short/blocking writes and probe budgets."""
-    def __init__(self, sock):
-        self.sock = sock
-        self.family = sock.family
-        self.recv_bytes = []
-        self.send_bytes = []
-        self.block_send = False
-        self.send_limit = None
-        self.zero_send = False
-
-    def __getattr__(self, name):
-        return getattr(self.sock, name)
-
-    def recv(self, size, flags=0):
-        self.recv_bytes.append(size)
-        return self.sock.recv(size, flags)
-
-    def send(self, data):
-        self.send_bytes.append(len(data))
-        if self.zero_send:
-            return 0
-        if self.block_send:
-            raise BlockingIOError()
-        if self.send_limit is not None:
-            data = data[:self.send_limit]
-        return self.sock.send(data)
-
-
 def worker_call(call):
     results = []
 
@@ -176,310 +152,69 @@ def worker_call(call):
     return results
 
 
+MAX_FRAME = 65_536   # host_service.rs MAX_FRAME, which is also the result capacity
+
+
 class Controls(unittest.TestCase):
     tools = None
-    bridge_module = None
+    bridge_module = None   # the automation_host module (kept name: dependants import it)
     kernel = None
 
-    def pair(self, reader=None):
-        left, right = socket.socketpair()
-        self.addCleanup(right.close)
-        self.addCleanup(left.close)
-        sock = InstrumentedSocket(left)
-        bridge = self.bridge_module.MainThreadBridge(sock, reader or Reader(), SESSION)
-        self.addCleanup(bridge.close)
-        right.setblocking(False)
-        return bridge, right, sock
-
-    def request(self, seq=1, tool=TOOL, arguments=None, **overrides):
-        request = {"session": SESSION, "seq": seq, "tool": tool,
-                   "arguments": {} if arguments is None else arguments}
-        request.update(overrides)
-        return json.dumps(request, separators=(",", ":")).encode() + b"\n"
-
-    def receive(self, peer):
-        data = bytearray()
-        while True:
-            try:
-                chunk = peer.recv(65536)
-            except BlockingIOError:
-                break
-            if not chunk:
-                break
-            data.extend(chunk)
-        return bytes(data)
+    def execute(self, reader, tool=TOOL, arguments=None, seq=1, app=None):
+        """One admitted request through `_NativeHost._execute`, framed as host_service
+        frames it. Returns the reply dict, or None where Rust closes the channel."""
+        import ctypes
+        host_module = self.bridge_module
+        app = app if app is not None else getattr(reader, "_app", None) or app_fixture()
+        state = types.ModuleType(host_module.__package__ + ".state")
+        state.app_state = app
+        sys.modules[state.__name__] = state
+        host = object.__new__(host_module._NativeHost)
+        host._app, host._model, host._file = app, app.model, app.model.file
+        host._reader, host._closed, host._handle = reader, False, 0
+        tool_b = tool.encode("ascii")
+        args_b = json.dumps({} if arguments is None else arguments).encode()
+        out = ctypes.create_string_buffer(MAX_FRAME)
+        size = ctypes.c_size_t(0)
+        status = host._execute(0, ctypes.cast(ctypes.c_char_p(tool_b), ctypes.c_void_p), len(tool_b),
+                               ctypes.cast(ctypes.c_char_p(args_b), ctypes.c_void_p), len(args_b),
+                               ctypes.cast(out, ctypes.c_void_p), MAX_FRAME, ctypes.pointer(size))
+        data = out.raw[:size.value].decode("ascii")
+        if status == 0:
+            wire = '{"session":"%s","seq":%d,"result":%s}\n' % (SESSION, seq, data)
+        elif status == 1 and data != "result_too_large":
+            wire = '{"session":"%s","seq":%d,"error":"%s"}\n' % (SESSION, seq, data)
+        else:
+            return None
+        if len(wire) > MAX_FRAME:
+            return None
+        return json.loads(wire)
 
     def reader(self, app=None):
-        return self.tools.ApplicationReader(app or app_fixture(), "0.4.6-test")
+        reader = self.tools.ApplicationReader(app or app_fixture(), "0.4.6-test")
+        return reader
 
-    def test_main_thread_for_all_public_lifecycle_calls(self):
-        bridge, _peer, _sock = self.pair()
+    def test_main_thread_for_reader_calls(self):
         reader = self.reader()
-        left, right = socket.socketpair()
-        self.addCleanup(left.close)
-        self.addCleanup(right.close)
-        for call in (bridge.pump, bridge.close,
-                     lambda: self.bridge_module.MainThreadBridge(left, Reader(), SESSION),
-                     lambda: self.tools.ApplicationReader(app_fixture(), "version"),
-                     lambda: reader.read(TOOL, {}),
-                     lambda: self.bridge_module.register_timer(bridge),
-                     lambda: self.bridge_module.unregister_timer(bridge)):
+        for call in (lambda: self.tools.ApplicationReader(app_fixture(), "version"),
+                     lambda: reader.read(TOOL, {})):
             with self.subTest(call=call):
                 errors = worker_call(call)
                 self.assertEqual(len(errors), 1)
                 self.assertEqual(str(errors[0]), "main_thread_required")
-        self.assertFalse(bridge.closed)
 
-    def test_constructor_and_idle_close(self):
-        left, right = socket.socketpair()
-        self.addCleanup(left.close)
-        self.addCleanup(right.close)
-        for value in ("", "A" * 32, "x" * 32, SESSION + "\n", None):
-            with self.assertRaises(ValueError):
-                self.bridge_module.MainThreadBridge(left, Reader(), value)
-        tcp = socket.socket()
-        self.addCleanup(tcp.close)
-        with self.assertRaises(ValueError):
-            self.bridge_module.MainThreadBridge(tcp, Reader(), SESSION)
-        disconnected = socket.socket(socket.AF_UNIX)
-        self.addCleanup(disconnected.close)
-        with self.assertRaises(OSError):
-            self.bridge_module.MainThreadBridge(disconnected, Reader(), SESSION)
-        bridge, _peer, sock = self.pair()
-        self.assertFalse(sock.getblocking())
-        self.assertEqual(bridge.pump(), .02)
-        self.assertFalse(bridge.closed)
-        bridge.close()
-        bridge.close()
-        self.assertIsNone(bridge.pump())
-        self.assertEqual(sock.fileno(), -1)
-
-    def test_valid_partial_and_one_request_per_tick(self):
-        reader = Reader()
-        bridge, peer, _sock = self.pair(reader)
-        wire = self.request()
-        peer.sendall(wire[:20])
-        bridge.pump()
-        self.assertEqual(reader.calls, [])
-        peer.sendall(wire[20:] + self.request(seq=2))
-        self.assertEqual(bridge.pump(), .02)
-        self.assertEqual(len(reader.calls), 1)
-        reply = json.loads(self.receive(peer))
-        self.assertEqual(reply, {"session": SESSION, "seq": 1, "result": {"ok": True}})
-        bridge.pump()
-        self.assertEqual(len(reader.calls), 2)
-        self.assertEqual(json.loads(self.receive(peer))["seq"], 2)
-        peer.sendall(self.request(seq=9))  # monotonic, not necessarily consecutive
-        bridge.pump()
-        self.assertEqual(json.loads(self.receive(peer))["seq"], 9)
-
-    def test_auth_and_strict_envelopes_fail_closed(self):
-        valid = json.loads(self.request())
-        invalid = [b"\n", b"{}\n", b"[]\n", b"null\n", b"\xff\n",
-                   b"{\"session\":NaN}\n", b"[" * 2000 + b"\n"]
-        for key in valid:
-            missing = dict(valid)
-            del missing[key]
-            invalid.append(json.dumps(missing).encode() + b"\n")
-        for changes in ({"session": "b2" * 16}, {"session": "A" * 32},
-                        {"session": 2}, {"session": "é" * 32},
-                        {"seq": 0}, {"seq": -1}, {"seq": True}, {"seq": 1.0},
-                        {"seq": "1"}, {"tool": "narwhal.delete"}, {"tool": []},
-                        {"arguments": []}, {"extra": SECRET}):
-            invalid.append(self.request(**changes))
-        invalid.append(self.request().replace(b'"seq":1', b'"seq":1,"seq":2'))
-        invalid.append(self.request().replace(b'"arguments":{}',
-                                             b'"arguments":{"x":1,"x":2}'))
-        for wire in invalid:
-            with self.subTest(wire=wire[:60]):
-                reader = Reader()
-                bridge, peer, _sock = self.pair(reader)
-                peer.sendall(wire)
-                for _ in range(4):
-                    bridge.pump()
-                    if bridge.closed:
-                        break
-                self.assertTrue(bridge.closed)
-                self.assertEqual(reader.calls, [])
-                self.assertEqual(self.receive(peer), b"")
-
-    def test_compare_digest_is_used(self):
-        bridge, peer, _sock = self.pair()
-        peer.sendall(self.request())
-        original = self.bridge_module.hmac.compare_digest
-        with patch.object(self.bridge_module.hmac, "compare_digest", wraps=original) as compare:
-            bridge.pump()
-        compare.assert_called_once_with(SESSION, SESSION)
-
-    def test_replay_and_backward_seq_close(self):
-        for seq in (1, 2):
-            reader = Reader()
-            bridge, peer, _sock = self.pair(reader)
-            peer.sendall(self.request(seq=2))
-            bridge.pump()
-            self.receive(peer)
-            peer.sendall(self.request(seq=seq))
-            bridge.pump()
-            self.assertTrue(bridge.closed)
-            self.assertEqual(len(reader.calls), 1)
-            self.assertEqual(self.receive(peer), b"")
-
-    def test_argument_errors_do_not_dispatch_and_consume_sequence(self):
-        bad = [(TOOL, {"secret": SECRET}), ("narwhal.object_summary", {}),
-               ("narwhal.object_summary", {"object_id": SECRET}),
-               ("narwhal.object_summary", {"object_id": str(uuid.UUID(int=1)), "x": 1})]
-        for tool, args in bad:
-            reader = Reader()
-            bridge, peer, _sock = self.pair(reader)
-            peer.sendall(self.request(tool=tool, arguments=args))
-            bridge.pump()
-            self.assertEqual(json.loads(self.receive(peer))["error"], "invalid_arguments")
-            self.assertEqual(reader.calls, [])
-            self.assertFalse(bridge.closed)
-            peer.sendall(self.request())
-            bridge.pump()
-            self.assertTrue(bridge.closed)
-
-    def test_eof_discards_queued_work(self):
-        reader = Reader()
-        bridge, peer, _sock = self.pair(reader)
-        peer.sendall(self.request() + self.request(seq=2))
-        bridge.pump()
-        self.assertEqual(len(reader.calls), 1)
-        peer.close()
-        self.assertIsNone(bridge.pump())
-        self.assertTrue(bridge.closed)
-        self.assertEqual(len(reader.calls), 1)
-        reader = Reader()
-        bridge, peer, _sock = self.pair(reader)
-        peer.sendall(self.request())
-        peer.shutdown(socket.SHUT_WR)
-        bridge.pump()
-        self.assertTrue(bridge.closed)
-        self.assertEqual(reader.calls, [])
-
-    def test_recv_and_send_budgets_backpressure_and_short_writes(self):
-        reader = Reader({"name": "x" * 9000})
-        bridge, peer, sock = self.pair(reader)
-        sock.block_send = True
-        peer.sendall(self.request() + self.request(seq=2))
-        bridge.pump()
-        pending = bytes(bridge._output)
-        bridge.pump()
-        self.assertEqual(len(reader.calls), 1)
-        self.assertEqual(bytes(bridge._output), pending)
-        sock.block_send = False
-        sock.send_limit = 333
-        received = bytearray()
-        for _ in range(100):
-            sock.recv_bytes.clear()
-            sock.send_bytes.clear()
-            bridge.pump()
-            self.assertLessEqual(sum(sock.recv_bytes), 4096)
-            self.assertLessEqual(sum(sock.send_bytes), 4096)
-            self.assertLessEqual(len(sock.send_bytes), 1)
-            received.extend(self.receive(peer))
-            if received.count(b"\n") == 2:
-                break
-        replies = [json.loads(line) for line in received.splitlines()]
-        self.assertEqual([reply["seq"] for reply in replies], [1, 2])
-        self.assertEqual(replies[0]["result"], reader.result)
-        self.assertFalse(bridge.closed)
-
-    def test_frame_boundaries_and_input_memory(self):
-        limit = 65536
-        for size, accepted in ((limit, True), (limit + 1, False)):
-            bridge, peer, sock = self.pair()
-            base = self.request()
-            wire = base[:-1] + b" " * (size - len(base)) + b"\n"
-            peer.sendall(wire)
-            for _ in range(30):
-                sock.recv_bytes.clear()
-                bridge.pump()
-                self.assertLessEqual(sum(sock.recv_bytes), 4096)
-                self.assertLessEqual(len(bridge._input), limit)
-                if bridge.closed or bridge._last_seq:
-                    break
-            self.assertEqual(not bridge.closed, accepted)
-            if accepted:
-                self.assertEqual(json.loads(self.receive(peer))["seq"], 1)
-        reader = Reader()
-        bridge, peer, sock = self.pair(reader)
-        sock.block_send = True
-        peer.sendall(self.request() * 700)
-        for _ in range(25):
-            bridge.pump()
-            self.assertLessEqual(len(bridge._input), limit)
-            self.assertLessEqual(len(bridge._output), limit)
-        self.assertEqual(len(reader.calls), 1)
-
-    def test_result_boundaries_and_safe_failures(self):
-        limit = 65536
-        base = {"session": SESSION, "seq": 1, "result": {"x": ""}}
-        empty = len(json.dumps(base, separators=(",", ":")).encode()) + 1
-        for size in (limit - empty, limit - empty + 1):
-            bridge, peer, _sock = self.pair(Reader({"x": "y" * size}))
-            peer.sendall(self.request())
-            result = bytearray()
-            for _ in range(20):
-                bridge.pump()
-                result.extend(self.receive(peer))
-                if b"\n" in result or bridge.closed:
-                    break
-            self.assertLessEqual(len(result), limit)
-            if size == limit - empty:
-                self.assertEqual(len(result), limit)
-                self.assertIn("result", json.loads(result))
-            else:
-                self.assertTrue(bridge.closed)
-                self.assertEqual(result, b"")
-        for error in (RuntimeError(SECRET), self.tools.ReadError(SECRET)):
-            bridge, peer, _sock = self.pair(Reader(error=error))
-            peer.sendall(self.request())
-            capture = io.StringIO()
-            with contextlib.redirect_stdout(capture), contextlib.redirect_stderr(capture):
-                bridge.pump()
-            wire = self.receive(peer)
-            self.assertEqual(capture.getvalue(), "")
-            self.assertNotIn(SECRET.encode(), wire)
-            self.assertEqual(json.loads(wire)["error"], "read_failed")
-        for result in ([], {"value": float("nan")}, {"value": object()}):
-            bridge, peer, _sock = self.pair(Reader(result))
-            peer.sendall(self.request())
-            bridge.pump()
-            self.assertEqual(json.loads(self.receive(peer))["error"], "read_failed")
-
-    def test_synchronous_read_deadline_discards_late_reply(self):
-        reader = Reader()
-        bridge, peer, _sock = self.pair(reader)
-        peer.sendall(self.request())
-        with patch.object(self.bridge_module.time, "monotonic", side_effect=[10, 15]):
-            bridge.pump()
-        self.assertEqual(len(reader.calls), 1)
-        self.assertTrue(bridge.closed)
-        self.assertEqual(self.receive(peer), b"")
-
-    def test_pending_deadline_and_zero_send(self):
-        bridge, peer, _sock = self.pair()
-        with patch.object(self.bridge_module.time, "monotonic", return_value=10):
-            peer.sendall(b"{")
-            bridge.pump()
-        with patch.object(self.bridge_module.time, "monotonic", return_value=15):
-            self.assertIsNone(bridge.pump())
-        self.assertTrue(bridge.closed)
-        bridge, peer, sock = self.pair()
-        sock.block_send = True
-        with patch.object(self.bridge_module.time, "monotonic", return_value=10):
-            peer.sendall(self.request())
-            bridge.pump()
-        with patch.object(self.bridge_module.time, "monotonic", return_value=15):
-            bridge.pump()
-        self.assertTrue(bridge.closed)
-        bridge, peer, sock = self.pair()
-        sock.zero_send = True
-        peer.sendall(self.request())
-        self.assertIsNone(bridge.pump())
-        self.assertTrue(bridge.closed)
+    def test_execute_wraps_results_and_static_errors(self):
+        app = app_fixture()
+        reply = self.execute(self.reader(app), app=app)
+        self.assertEqual(set(reply), {"session", "seq", "result"})
+        self.assertEqual(reply["result"]["object_count"], 1)
+        reply = self.execute(self.reader(app), tool="narwhal.object_summary",
+                             arguments={"secret": SECRET}, app=app)
+        self.assertEqual(reply, {"session": SESSION, "seq": 1, "error": "invalid_arguments"})
+        failing = Reader(error=RuntimeError(SECRET))
+        reply = self.execute(failing, app=app)
+        self.assertEqual(reply["error"], "read_failed")
+        self.assertNotIn(SECRET, json.dumps(reply))
 
     def test_reader_application_and_document(self):
         app = app_fixture()
@@ -580,25 +315,15 @@ class Controls(unittest.TestCase):
                 self.assertEqual(app.ctx.probes, 64)
                 self.assertEqual([obj.Attributes.Name for obj in rows], names)
 
-    def test_combined_unicode_selection_bridge_roundtrip(self):
+    def test_combined_unicode_selection_execute_roundtrip(self):
         for first_codepoint in (0x1F300, 0x4E00):
             with self.subTest(first_codepoint=first_codepoint):
                 names = [chr(first_codepoint + i) * 256 for i in range(64)]
                 app = app_fixture([row(i + 1, name) for i, name in enumerate(names)], names)
-                bridge, peer, _sock = self.pair(self.reader(app))
-                peer.sendall(self.request(tool="narwhal.selection_summary"))
-                wire = bytearray()
-                for _ in range(20):
-                    self.assertEqual(bridge.pump(), .02)
-                    self.assertFalse(bridge.closed)
-                    wire.extend(self.receive(peer))
-                    if b"\n" in wire:
-                        break
-                self.assertTrue(wire.endswith(b"\n"))
-                self.assertLessEqual(len(wire), 65536)
-                reply = json.loads(wire)
+                reader = self.reader(app)
+                reply = self.execute(reader, tool="narwhal.selection_summary", app=app)
+                self.assertIsNotNone(reply)
                 self.assertEqual(set(reply), {"session", "seq", "result"})
-                self.assertEqual((reply["session"], reply["seq"]), (SESSION, 1))
                 result = reply["result"]
                 self.assertLessEqual(len(json.dumps(result, ensure_ascii=True,
                                                      separators=(",", ":")).encode("ascii")),
@@ -608,12 +333,9 @@ class Controls(unittest.TestCase):
                 self.assertLess(len(result["objects"]), 64)
                 self.assertEqual([obj["name"] for obj in result["objects"]],
                                  names[:len(result["objects"])])
-                peer.sendall(self.request(seq=2))
-                bridge.pump()
-                followup = json.loads(self.receive(peer))
+                followup = self.execute(reader, seq=2, app=app)
                 self.assertEqual(followup["seq"], 2)
                 self.assertEqual(followup["result"]["object_count"], 64)
-                self.assertFalse(bridge.closed)
 
     def test_scan_limit_precedes_iteration_and_selection(self):
         app = app_fixture()
@@ -663,46 +385,9 @@ class Controls(unittest.TestCase):
                      self.kernel.master_store().stats(), vars(app.model), vars(app))
             self.assertEqual(before, after)
 
-    def test_timer_is_explicit_idempotent_and_does_not_own_close(self):
-        callbacks = set()
-        calls = []
-        def register(callback, first_interval):
-            callbacks.add(callback)
-            calls.append(first_interval)
-        timers = types.SimpleNamespace(is_registered=lambda cb: cb in callbacks,
-                                       register=register, unregister=callbacks.remove)
-        with patch.dict(sys.modules, {"bpy": types.SimpleNamespace(app=types.SimpleNamespace(timers=timers))}):
-            bridge, _peer, _sock = self.pair()
-            self.assertEqual(calls, [])
-            self.bridge_module.register_timer(bridge)
-            self.bridge_module.register_timer(bridge)
-            self.assertEqual(calls, [.02])
-            self.assertEqual(callbacks, {bridge.pump})
-            self.bridge_module.unregister_timer(bridge)
-            self.bridge_module.unregister_timer(bridge)
-            self.assertFalse(bridge.closed)
-            self.assertEqual(callbacks, set())
-            bridge.close()
-            with self.assertRaises(ValueError):
-                self.bridge_module.register_timer(bridge)
 
 
 MUTATIONS = (
-    ("authentication", "automation_bridge", "if not hmac.compare_digest(session, self._session):", "if False:"),
-    ("replay", "automation_bridge", "seq <= self._last_seq", "seq <= 0"),
-    ("strict fields", "automation_bridge", "set(request) != _FIELDS", "not _FIELDS.issubset(request)"),
-    ("boolean sequence", "automation_bridge", "type(seq) is not int", "not isinstance(seq, int)"),
-    ("duplicate JSON keys", "automation_bridge", "if key in result:", "if False:"),
-    ("receive budget", "automation_bridge", "RECV_BUDGET = 4096", "RECV_BUDGET = 8192"),
-    ("send budget", "automation_bridge", "SEND_BUDGET = 4096", "SEND_BUDGET = 8192"),
-    ("frame bound", "automation_bridge", "MAX_FRAME = 65_536", "MAX_FRAME = 131_072"),
-    ("response bound", "automation_bridge", "len(output) + len(chunk) + 1 > MAX_FRAME", "False"),
-    ("oversized response closes", "automation_bridge", "if code == \"result_too_large\":", "if False:"),
-    ("post-read deadline", "automation_bridge", "time.monotonic() - self._pending_since >= _PENDING_TIMEOUT", "False"),
-    ("one in-flight reply", "automation_bridge", "if not self._output and b\"\\n\" in self._input:", "if b\"\\n\" in self._input:"),
-    ("EOF before queued input", "automation_bridge", "return self._socket.recv(1, sockets.MSG_PEEK) == b\"\"", "return False"),
-    ("deadline", "automation_bridge", "_PENDING_TIMEOUT = 5.0", "_PENDING_TIMEOUT = 50.0"),
-    ("secret-safe errors", "automation_bridge", "code = code if type(code) is str and code in SAFE_ERRORS else \"read_failed\"", "code = str(exc)"),
     ("main-thread guard", "automation_tools", "threading.current_thread() is not threading.main_thread()", "False"),
     ("scan limit", "automation_tools", "if len(objects) > MAX_SCAN:", "if False:"),
     ("selection cap", "automation_tools", "MAX_SELECTION = 64", "MAX_SELECTION = 128"),
@@ -711,6 +396,7 @@ MUTATIONS = (
     ("name bound", "automation_tools", "return value[:MAX_NAME]", "return value"),
     ("missing master on open surface", "automation_tools", "missing = declared == kernel.ANALYTIC_MASTER and not master_present", "missing = False"),
     ("unverified analytic claim", "automation_tools", "\"missing_master\" if missing else \"not_audited\"", "\"missing_master\" if missing else \"analytic_validated\""),
+    ("secret-safe errors", "automation_host", "code = code if type(code) is str and code in SAFE_ERRORS else \"read_failed\"", "code = str(exc)"),
 )
 
 

@@ -3,7 +3,8 @@
 
 Exercises the real compiled `narwhal-automation.exe` binary on Windows MSVC
 plus cross-platform contract tests for the Windows loopback helpers in
-`scripts/narwhal_mcp.py` and `narwhal3d/automation_host.py`.
+`scripts/narwhal_mcp.py`. The application side refuses automation on Windows until the
+native pump is qualified there (A7).
 
 Run on Windows:
     python -B spike/test_automation_windows_transport.py
@@ -13,18 +14,15 @@ from __future__ import annotations
 import argparse
 import contextlib
 import importlib.util
-import io
 import json
 import os
 from pathlib import Path
-import secrets
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-import types
 import unittest
 from unittest.mock import patch
 import uuid
@@ -261,92 +259,6 @@ class LoopbackContractTests(unittest.TestCase):
         with self.assertRaisesRegex(self.cli.LaunchError, "authentication"):
             self.cli._accept_authenticated_peer(listener2, TOKEN, time.monotonic() + 3.0)
         t2.join(timeout=3)
-
-    @unittest.skipUnless(sys.platform == "win32", "Windows host attachment requires win32")
-    def test_windows_host_attach_and_read_only_bridge(self):
-        pkg_name = "_win_host_test_" + uuid.uuid4().hex
-        pkg = types.ModuleType(pkg_name)
-        pkg.__path__ = [str(ROOT / "narwhal3d")]
-        sys.modules[pkg_name] = pkg
-        host_mod = load_module(ROOT / "narwhal3d/automation_host.py", pkg_name + ".automation_host")
-        app = types.SimpleNamespace(model=types.SimpleNamespace(file=object()))
-        state_mod = types.ModuleType(pkg_name + ".state")
-        state_mod.app_state = app
-        sys.modules[state_mod.__name__] = state_mod
-        pkg.state = state_mod
-        callbacks = set()
-        timers = types.SimpleNamespace(
-            is_registered=lambda cb: cb in callbacks,
-            register=lambda cb, **_kw: callbacks.add(cb),
-            unregister=lambda cb: callbacks.discard(cb),
-        )
-        bpy = types.SimpleNamespace(app=types.SimpleNamespace(timers=timers, version_string="5.2.2"))
-        bridge_listener, bridge_addr = self.cli._bind_loopback_listener()
-        life_listener, life_addr = self.cli._bind_loopback_listener()
-        accepted: dict[str, socket.socket] = {}
-
-        def accept_both():
-            accepted["bridge"] = self.cli._accept_authenticated_peer(
-                bridge_listener, TOKEN, time.monotonic() + 5.0
-            )
-            accepted["life"] = self.cli._accept_authenticated_peer(
-                life_listener, TOKEN, time.monotonic() + 5.0
-            )
-
-        t = threading.Thread(target=accept_both, daemon=True)
-        t.start()
-        try:
-            with patch.dict(sys.modules, {"bpy": bpy}), patch.dict(
-                os.environ,
-                {
-                    "NARWHAL_AUTOMATION_OPT_IN": host_mod.OPT_IN,
-                    "NARWHAL_AUTOMATION_ADDR": bridge_addr,
-                    "NARWHAL_AUTOMATION_LIFETIME_ADDR": life_addr,
-                    "NARWHAL_AUTOMATION_TOKEN": TOKEN,
-                    "NARWHAL_AUTOMATION_SESSION": SESSION,
-                    "NARWHAL_AUTOMATION_ROOT": str(ROOT),
-                    "NARWHAL3D_VERSION": "0.4.6-test",
-                    "NARWHAL3D_UI_READY": "1",
-                },
-                clear=True,
-            ):
-                session = host_mod.attach_inherited(app, "0.4.6-test")
-                t.join(timeout=5)
-                self.assertIsNotNone(session)
-                self.assertNotIn("NARWHAL_AUTOMATION_TOKEN", os.environ)
-                session.pump()
-                peer = accepted["bridge"]
-                peer.settimeout(3.0)
-                self.assertEqual(
-                    recv_line(peer), host_mod.READY_PREFIX + SESSION.encode("ascii")
-                )
-                peer.sendall(
-                    json.dumps(
-                        {
-                            "session": SESSION,
-                            "seq": 1,
-                            "tool": "narwhal.application_info",
-                            "arguments": {},
-                        }
-                    ).encode("utf-8")
-                    + b"\n"
-                )
-                session.pump()
-                reply = json.loads(recv_line(peer).decode("utf-8"))
-                self.assertEqual(reply["seq"], 1)
-                self.assertEqual(
-                    reply["result"]["permissions"], {"read_only": True, "mutations": False}
-                )
-                host_mod.close()
-                self.assertTrue(session.closed)
-        finally:
-            for sock in accepted.values():
-                sock.close()
-            bridge_listener.close()
-            life_listener.close()
-            for name in list(sys.modules):
-                if name == pkg_name or name.startswith(pkg_name + "."):
-                    del sys.modules[name]
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows MSVC binary E2E requires win32")

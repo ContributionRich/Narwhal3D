@@ -1360,6 +1360,81 @@
       },
       "issue": null,
       "note": "Inline retirement: the meshes.new + BMesh to_mesh thumbnail branch and the Python picture material append were deleted."
+    },
+    {
+      "id": "automation-python-timer-bridge",
+      "python_file": "narwhal3d/automation_bridge.py",
+      "symbols": [
+        "MainThreadBridge",
+        "register_timer",
+        "unregister_timer",
+        "_pairs",
+        "_constant",
+        "_encode",
+        "MAX_FRAME",
+        "RECV_BUDGET",
+        "SEND_BUDGET",
+        "POLL_INTERVAL",
+        "_PENDING_TIMEOUT",
+        "_SESSION",
+        "_FIELDS"
+      ],
+      "bytes": 9312,
+      "native_adapter": null,
+      "native_replacement": "native/automation_core/src/host_service.rs narwhal_automation_host_attach/tick/detach (channel I/O, framing, envelope validation, replay protection, reply encoding), ticked by native/host_core/host/wm_narwhal_host_core.cc narwhal_host_core_service_register",
+      "status": "retired",
+      "reachable": "none: the host-core native pump is the only automation path on Linux (A7 flip; no NARWHAL_AUTOMATION_NATIVE_PUMP opt-in exists); register() refuses a runtime missing narwhal_host_core_service_register/unregister by name (NativeHostServiceUnavailable), and other platforms refuse automation by name (automation_platform_not_qualified)",
+      "evidence": {
+        "tests": [
+          "spike/test_automation_host.py",
+          "spike/test_automation_bridge.py",
+          "spike/test_automation_context.py",
+          "native/automation_core/tests/native_pump_actual.rs",
+          "native/automation_core/src/host_service.rs"
+        ],
+        "mutants": [
+          "narwhal3d/automation_host.py require_native_host_service never reports a missing export: startup-refusal test RED",
+          "narwhal3d/automation_host.py _execute capacity guard removed: tiny-buffer test RED",
+          "native/host_core/host/wm_narwhal_host_core.cc service_register gated on NARWHAL_HOST_CORE_PILOT again: witness service_case RED"
+        ]
+      },
+      "issue": null,
+      "note": "Whole file deleted; the readers stay in automation_tools.py and execute through _NativeHost._execute. Original backed up locally."
+    },
+    {
+      "id": "automation-python-timer-host",
+      "python_file": "narwhal3d/automation_host.py",
+      "symbols": [
+        "_Host",
+        "_parse_loopback_addr",
+        "_connect_windows_loopback",
+        "AUTH_PREFIX",
+        "AUTH_OK_PREFIX",
+        "READY_PREFIX",
+        "_TOKEN_RE",
+        "_LOOPBACK_ADDR_RE",
+        "_MAX_AUTH_LINE"
+      ],
+      "bytes": 5557,
+      "native_adapter": null,
+      "native_replacement": "native/automation_core/src/host_service.rs narwhal_automation_host_* (Linux); Windows automation is refused by name until the Windows host service is qualified",
+      "status": "retired",
+      "reachable": "none: the host-core native pump is the only automation path on Linux (A7 flip; no NARWHAL_AUTOMATION_NATIVE_PUMP opt-in exists); register() refuses a runtime missing narwhal_host_core_service_register/unregister by name (NativeHostServiceUnavailable), and other platforms refuse automation by name (automation_platform_not_qualified)",
+      "evidence": {
+        "tests": [
+          "spike/test_automation_host.py",
+          "spike/test_automation_bridge.py",
+          "spike/test_automation_context.py",
+          "native/automation_core/tests/native_pump_actual.rs",
+          "native/automation_core/src/host_service.rs"
+        ],
+        "mutants": [
+          "narwhal3d/automation_host.py platform refusal disabled: unqualified-platform test RED",
+          "narwhal3d/automation_host.py attach accepts a zero handle: missing-runtime-export test RED"
+        ]
+      },
+      "issue": null,
+      "note": "The bpy.app.timers pump (_Host) and the Windows loopback transport were deleted; _NativeHost and attach_inherited remain. Bytes are the file's net shrink (17378 -> 11821). Original backed up locally."
     }
   ]
 }

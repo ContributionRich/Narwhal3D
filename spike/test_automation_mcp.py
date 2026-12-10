@@ -355,9 +355,11 @@ def live_demo(server, blender, *, modern=False):
     """The test controller is outside Blender and owns MCP stdin/stdout."""
     with tempfile.TemporaryDirectory(prefix="narwhal-mcp-live-") as work:
         app_end, server_end = socket.socketpair()
+        life_app, life_ctl = socket.socketpair()
         session = secrets.token_hex(16)
         env = os.environ.copy()
         env.update({"NARWHAL_AUTOMATION_FD": str(app_end.fileno()),
+                    "NARWHAL_AUTOMATION_LIFETIME_FD": str(life_app.fileno()),
                     "NARWHAL_AUTOMATION_SESSION": session,
                     "NARWHAL_AUTOMATION_TEST_DIR": work,
                     "PYTHONDONTWRITEBYTECODE": "1",
@@ -368,8 +370,10 @@ def live_demo(server, blender, *, modern=False):
             app = subprocess.Popen([str(blender), "-b", "--factory-startup", "--threads", "2",
                                     "--python-exit-code", "1", "--python",
                                     str(ROOT / "spike/test_automation_live.py")],
-                                   env=env, pass_fds=(app_end.fileno(),), stdout=log, stderr=log)
+                                   env=env, pass_fds=(app_end.fileno(), life_app.fileno()),
+                                   stdout=log, stderr=log)
             app_end.close()
+            life_app.close()
             client = None
             try:
                 ready = Path(work) / "ready.json"
@@ -380,6 +384,16 @@ def live_demo(server, blender, *, modern=False):
                         raise AssertionError("Blender bootstrap failed: " + log.read().decode(errors="replace")[-8000:])
                     time.sleep(.02)
                 fixture = json.loads(ready.read_text())
+                # The native host announces readiness first, as the launcher expects;
+                # the launcher consumes that line before the server owns the channel.
+                server_end.settimeout(30)
+                line = bytearray()
+                while not line.endswith(b"\n"):
+                    byte = server_end.recv(1)
+                    assert byte, "application closed before readiness"
+                    line.extend(byte)
+                assert bytes(line) == b"narwhal-automation-ready-v1 " + session.encode() + b"\n", line
+                server_end.settimeout(None)
                 client = Client(server, server_end, session, modern=modern)
                 server_end.close()
                 if modern:
@@ -438,6 +452,7 @@ def live_demo(server, blender, *, modern=False):
                       "external discovery + four tools; live 2→3 objects and selection change; refused mutation unchanged; main-thread and EOF checks")
             finally:
                 server_end.close()
+                life_ctl.close()
                 if client is not None:
                     client.close()
                 if app.poll() is None:

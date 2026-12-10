@@ -2,6 +2,10 @@
 
 No product UI registration. Creates a real AppState/NarwhalModel, real NURBS
 geometry and actual Blender selection. The external controller owns MCP pipes.
+The application side is the production one (A7): Rust's host_service owns the channel
+and calls `automation_host._NativeHost._execute` per request. A background Blender runs
+no window main loop, so this script delivers the host-core tick itself through
+`narwhal_automation_host_tick`, the callback the runtime would call every iteration.
 """
 from __future__ import annotations
 
@@ -28,7 +32,7 @@ sys.modules["narwhal3d"] = pkg
 state = importlib.import_module("narwhal3d.state")
 kernel = importlib.import_module("narwhal3d.kernel")
 tools = importlib.import_module("narwhal3d.automation_tools")
-bridge = importlib.import_module("narwhal3d.automation_bridge")
+host_module = importlib.import_module("narwhal3d.automation_host")
 
 # Read the existing declared product version without executing the UI initializer.
 init = ast.parse((ROOT / "narwhal3d/__init__.py").read_text())
@@ -90,23 +94,47 @@ class CheckedReader:
 checked = CheckedReader()
 session = os.environ.pop("NARWHAL_AUTOMATION_SESSION")
 fd = int(os.environ.pop("NARWHAL_AUTOMATION_FD"))
-channel = bridge.MainThreadBridge(socket.socket(fileno=fd), checked, session)
+life_fd = int(os.environ.pop("NARWHAL_AUTOMATION_LIFETIME_FD"))
+os.environ["NARWHAL3D_UI_READY"] = "1"
+host = host_module._NativeHost(socket.socket(fileno=fd), app, version, session,
+                               socket.socket(fileno=life_fd))
+host._reader = checked     # the production reader, wrapped to assert no mutation
+import ctypes  # noqa: E402
+from narwhal3d.ai_assistant import _load_workflow_library  # noqa: E402
+
+
+class _Event(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint32), ("size", ctypes.c_uint32),
+                ("object_slot", ctypes.c_uint32), ("object_generation", ctypes.c_uint32),
+                ("kind", ctypes.c_uint32), ("reserved", ctypes.c_uint32), ("payload", ctypes.c_uint64)]
+
+
+_tick = _load_workflow_library().narwhal_automation_host_tick
+_tick.argtypes = [ctypes.c_size_t, _Event]
+_tick.restype = None
+
+
+def pump():
+    _tick(host._handle, _Event(1, ctypes.sizeof(_Event), 0, 0, 1, 0, 0))
+
+
 work = Path(os.environ["NARWHAL_AUTOMATION_TEST_DIR"])
 ready = {"circle_id": circle_id, "name": name, "blender_version": bpy.app.version_string}
 (work / "ready.tmp").write_text(json.dumps(ready))
 (work / "ready.tmp").replace(work / "ready.json")
 advanced = False
 deadline = time.monotonic() + 60
-while not channel.closed and time.monotonic() < deadline:
+while not host.closed and time.monotonic() < deadline:
     if not advanced and (work / "advance").exists():
         # Test-only local controller action. Not reachable through the bridge.
         app.model.add_object(r3.Point(r3.Point3d(1, 2, 3)), "FixtureChange")
         ob.select_set(False)
         advanced = True
         (work / "advanced").write_text("fixture")
-    channel.pump()
+    pump()
     time.sleep(.005)
-assert channel.closed, "bridge did not observe external MCP disconnect"
+assert host.closed, "the native host did not observe the external MCP disconnect"
+host.close()
 assert advanced and checked.calls == 7, checked.calls
 assert app.model.object_count() == 3
 print("AUTOMATION_LIVE_PASS")
