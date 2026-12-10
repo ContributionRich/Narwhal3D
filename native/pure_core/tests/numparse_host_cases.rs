@@ -285,6 +285,199 @@ fn exact_large_fraction_ties_to_even_and_subnormals() {
             expected.to_bits()
         );
     }
+
+    // Deterministic multi-hundred-bit large-fraction exact IEEE-754 ties-to-even rounding
+    // (migrated from spike/test_numparse_owned.py::test_exact_large_fraction_rounding).
+    // Independent binary big-int oracle: converts a/b (both up to 1800 bits) directly to f64.
+    fn big_bit_len(limbs: &[u64]) -> usize {
+        for (i, &w) in limbs.iter().enumerate().rev() {
+            if w != 0 {
+                return i * 64 + (64 - w.leading_zeros() as usize);
+            }
+        }
+        0
+    }
+    fn big_shl(limbs: &[u64], shift: usize) -> Vec<u64> {
+        let words = shift / 64;
+        let bits = shift % 64;
+        let mut out = vec![0u64; words];
+        let mut carry = 0u64;
+        for &w in limbs {
+            out.push((w << bits) | carry);
+            carry = if bits == 0 { 0 } else { w >> (64 - bits) };
+        }
+        if carry != 0 {
+            out.push(carry);
+        }
+        while out.len() > 1 && out.last() == Some(&0) {
+            out.pop();
+        }
+        out
+    }
+    fn big_cmp(a: &[u64], b: &[u64]) -> std::cmp::Ordering {
+        let al = a.iter().rposition(|&w| w != 0).map_or(0, |i| i + 1);
+        let bl = b.iter().rposition(|&w| w != 0).map_or(0, |i| i + 1);
+        al.cmp(&bl)
+            .then_with(|| a[..al].iter().rev().cmp(b[..bl].iter().rev()))
+    }
+    fn big_sub_in_place(a: &mut [u64], b: &[u64]) {
+        let mut borrow = 0u128;
+        for (i, slot) in a.iter_mut().enumerate() {
+            let rhs = u128::from(*b.get(i).unwrap_or(&0)) + borrow;
+            let lhs = u128::from(*slot);
+            if lhs >= rhs {
+                *slot = (lhs - rhs) as u64;
+                borrow = 0;
+            } else {
+                *slot = ((1u128 << 64) + lhs - rhs) as u64;
+                borrow = 1;
+            }
+        }
+        assert_eq!(borrow, 0);
+    }
+    fn big_div_u64_rem_nonzero(num: &[u64], den: &[u64]) -> (u64, Vec<u64>) {
+        // Quotient is guaranteed < 2^54 (at most 54 bits) by exponent scaling.
+        let mut rem = num.to_vec();
+        let mut q = 0u64;
+        let shift_max = big_bit_len(num).saturating_sub(big_bit_len(den));
+        for bit in (0..=shift_max).rev() {
+            let shifted = big_shl(den, bit);
+            if big_cmp(&rem, &shifted) != std::cmp::Ordering::Less {
+                big_sub_in_place(&mut rem, &shifted);
+                q |= 1u64 << bit;
+            }
+        }
+        (q, rem)
+    }
+    fn big_ratio_to_f64(a: &[u64], b: &[u64]) -> Option<f64> {
+        let ab = big_bit_len(a);
+        let bb = big_bit_len(b);
+        if ab == 0 {
+            return Some(0.0);
+        }
+        // Estimate floor(log2(a/b)) in [ab - bb - 1, ab - bb].
+        let mut exp = (ab as isize) - (bb as isize);
+        let cmp = if exp >= 0 {
+            big_cmp(a, &big_shl(b, exp as usize))
+        } else {
+            big_cmp(&big_shl(a, (-exp) as usize), b)
+        };
+        if cmp == std::cmp::Ordering::Less {
+            exp -= 1;
+        }
+        if exp > 1023 {
+            return None; // overflow
+        }
+        if exp < -1075 {
+            return Some(0.0);
+        }
+        // Number of mantissa bits to extract: 53 for normal, fewer for subnormal.
+        let shift = if exp >= -1022 { 52 - exp } else { 1074 };
+        let (num, den) = if shift >= 0 {
+            (big_shl(a, shift as usize), b.to_vec())
+        } else {
+            (a.to_vec(), big_shl(b, (-shift) as usize))
+        };
+        let (mut sig, rem) = big_div_u64_rem_nonzero(&num, &den);
+        // Ties-to-even rounding: compare 2*rem vs den.
+        let twice_rem = big_shl(&rem, 1);
+        let round_up = match big_cmp(&twice_rem, &den) {
+            std::cmp::Ordering::Greater => true,
+            std::cmp::Ordering::Equal => (sig & 1) == 1,
+            std::cmp::Ordering::Less => false,
+        };
+        if round_up {
+            sig += 1;
+        }
+        if exp >= -1022 {
+            let mut biased = (exp + 1023) as u64;
+            if sig == (1u64 << 53) {
+                sig >>= 1;
+                biased += 1;
+                if biased >= 2047 {
+                    return None; // rounded to infinity
+                }
+            }
+            Some(f64::from_bits((biased << 52) | (sig & ((1u64 << 52) - 1))))
+        } else if sig >= (1u64 << 52) {
+            // Rounded up from max subnormal to min normal.
+            Some(f64::from_bits(1u64 << 52))
+        } else {
+            Some(f64::from_bits(sig))
+        }
+    }
+    fn big_to_decimal(limbs: &[u64]) -> String {
+        if big_bit_len(limbs) == 0 {
+            return "0".to_owned();
+        }
+        let mut cur = limbs.to_vec();
+        let mut chunks = Vec::new();
+        while big_bit_len(&cur) > 0 {
+            let mut rem = 0u128;
+            for w in cur.iter_mut().rev() {
+                let v = (rem << 64) | u128::from(*w);
+                *w = (v / 1_000_000_000) as u64;
+                rem = v % 1_000_000_000;
+            }
+            chunks.push(rem as u32);
+        }
+        let mut out = chunks.pop().unwrap().to_string();
+        for c in chunks.into_iter().rev() {
+            out.push_str(&format!("{c:09}"));
+        }
+        out
+    }
+
+    // SplitMix64 PRNG (seed 8072, matching test_numparse_owned.py).
+    fn next_u64(state: &mut u64) -> u64 {
+        *state = state.wrapping_add(0x9e3779b97f4a7c15);
+        let mut z = *state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        z ^ (z >> 31)
+    }
+    fn rand_big(state: &mut u64, bits: usize) -> Vec<u64> {
+        let words = bits.div_ceil(64);
+        let mut limbs = vec![0u64; words];
+        for w in &mut limbs {
+            *w = next_u64(state);
+        }
+        let rem = bits % 64;
+        if rem != 0 {
+            *limbs.last_mut().unwrap() &= (1u64 << rem) - 1;
+        }
+        limbs
+    }
+
+    let mut state = 8072u64;
+    let mut checked_large = 0usize;
+    for _ in 0..300 {
+        let abits = 1 + (next_u64(&mut state) as usize % 1799);
+        let bbits = 1 + (next_u64(&mut state) as usize % 1799);
+        let a = rand_big(&mut state, abits);
+        let mut b = rand_big(&mut state, bbits);
+        if big_bit_len(&b) == 0 {
+            b[0] = 1;
+        }
+        let Some(want) = big_ratio_to_f64(&a, &b) else {
+            continue;
+        };
+        let expr = format!("{}/{}", big_to_decimal(&a), big_to_decimal(&b));
+        let r = call_parse(&u32s(&expr), None, 151);
+        assert_eq!(r.code, 0, "{expr}: {r:?}");
+        assert_eq!(
+            r.value.to_bits(),
+            want.to_bits(),
+            "large fraction mismatch for {abits}b/{bbits}b: got {:016x}, expected {:016x}",
+            r.value.to_bits(),
+            want.to_bits()
+        );
+        checked_large += 1;
+    }
+    assert!(
+        checked_large >= 200,
+        "too few finite large fractions: {checked_large}"
+    );
 }
 
 // Minimal self-contained JSON decoder for spike/fixtures/numparse_golden.json
@@ -419,10 +612,78 @@ impl<'a> JsonCursor<'a> {
     }
 }
 
+fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64) * 8;
+    let mut buf = data.to_vec();
+    buf.push(0x80);
+    while buf.len() % 64 != 56 {
+        buf.push(0);
+    }
+    buf.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in buf.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes(chunk[i * 4..i * 4 + 4].try_into().unwrap());
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (slot, delta) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *slot = slot.wrapping_add(delta);
+        }
+    }
+    h.iter().map(|v| format!("{v:08x}")).collect()
+}
+
 #[test]
 fn frozen_numparse_golden_json_all_rows_unicode_151_and_160() {
+    const DIGEST: &str = "9016730b186ee2f394449b0eaa0c6761c7b5b101b66e89331f005ca0ab2203dd";
     let raw = include_bytes!("../../../spike/fixtures/numparse_golden.json");
-    let mut cur = JsonCursor::new(raw);
+    let lf_bytes: Vec<u8> = raw.iter().copied().filter(|&b| b != b'\r').collect();
+    assert_eq!(sha256_hex(&lf_bytes), DIGEST);
+    let mut cur = JsonCursor::new(&lf_bytes);
     cur.expect(b'{');
     let mut checked_151 = 0usize;
     let mut checked_160 = 0usize;
