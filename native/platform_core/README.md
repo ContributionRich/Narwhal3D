@@ -122,12 +122,16 @@ new-file acceptance, overwrite confirmation, Unicode and Cancel/error behavior.
 ## Interactive native Windows qualification executable
 
 `examples/qualify_windows_dialogs.rs` opens the **real public platform C ABI**
-file dialog. It is dependency-free Rust and statically links the production
-`narwhal_platform_core` archive; it neither copies the dialog implementation nor
-requires the platform DLL. The crate exposes only staticlib/cdylib, not an rlib,
-so the example mirrors the public header's ABI records and uses an explicit
-native archive search path. Native Win32 libraries follow the archive in link
-order. No Cargo manifest changes or third-party dependencies are required.
+file dialog. It is dependency-free Rust and never copies the dialog
+implementation. The crate exposes only staticlib/cdylib, not an rlib, so the
+example mirrors the public header's ABI records. On `x86_64-pc-windows-gnu`, it
+statically links the production `narwhal_platform_core` archive using an
+explicit native archive search path, with native Win32 libraries following the
+archive in link order, so no platform DLL is needed alongside the executable. On
+native Windows MSVC (`x86_64-pc-windows-msvc`), it imports the production
+`narwhal_platform_core.dll` directly via `raw-dylib` so `link.exe` does not
+encounter duplicate Rust `std`/`core` symbols from the staticlib. No Cargo
+manifest changes or third-party dependencies are required.
 
 Build from `native/platform_core` on the Linux cross-build host:
 
@@ -136,9 +140,21 @@ cargo build --lib --target x86_64-pc-windows-gnu
 cargo rustc --example qualify_windows_dialogs --target x86_64-pc-windows-gnu -- -L native=target/x86_64-pc-windows-gnu/debug
 ```
 
+Or build natively on Windows MSVC from `native/platform_core`:
+
+```text
+cargo build --lib
+cargo build --example qualify_windows_dialogs
+```
+
+For the native MSVC build, keep `target/debug/narwhal_platform_core.dll` next to
+`target/debug/examples/qualify_windows_dialogs.exe` or on `PATH` (handled
+automatically by `cargo run --example qualify_windows_dialogs`).
+
 Transport the resulting
-`target/x86_64-pc-windows-gnu/debug/examples/qualify_windows_dialogs.exe` to the
-Windows VM. Run in its interactive desktop session, for example:
+`target/x86_64-pc-windows-gnu/debug/examples/qualify_windows_dialogs.exe` (or
+the native MSVC executable and `narwhal_platform_core.dll`) to the Windows VM.
+Run in its interactive desktop session, for example:
 
 ```text
 qualify_windows_dialogs.exe --kind picture --directory C:\dialog-fixtures --receipt C:\dialog-receipts\picture-png.json
