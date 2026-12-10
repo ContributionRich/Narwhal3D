@@ -57,7 +57,7 @@ EXPECTED_RUNNABLE_COUNTS = {
     "File": 8,
     "Edit": 52,
     "View": 14,
-    "Curve": 47,
+    "Curve": 48,
     "Surface": 13,
     "SubD": 0,
     "Solid": 18,

@@ -81,7 +81,7 @@ pub const BASE: &[&str] = &[
     "NamedCPlane", "Save", "Open", "Help", "Layer", "LayerStateManager", "OptionsImport",
     "OptionsExport", "BooleanUnion", "BooleanDifference", "BooleanIntersection", "Length",
     "Area", "Volume", "Distance", "BoundingBox", "Angle", "Radius", "Diameter", "AreaCentroid",
-    "VolumeCentroid", "EvaluatePt", "Flip", "Dir", "What", "ChangeDegree", "InsertKnot",
+    "VolumeCentroid", "EvaluatePt", "Flip", "Dir", "MatchCrvDir", "What", "ChangeDegree", "InsertKnot",
     "CrvStart", "CrvEnd", "ExtractPt", "ExtractControlPolygon", "Fillet", "Chamfer", "Split",
     "Trim", "Intersect", "SetUserText", "GetUserText", "SetDocumentUserText",
     "GetDocumentUserText", "Grid", "SnapSize", "Units", "Picture", "TracePicture", "BlendCrv",

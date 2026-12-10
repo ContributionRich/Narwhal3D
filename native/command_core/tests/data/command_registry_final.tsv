@@ -136,6 +136,7 @@ volumecentroid	VolumeCentroid	VolumeCentroidCmd	commands
 evaluatept	EvaluatePt	EvaluatePtCmd	commands
 flip	Flip	FlipCmd	commands
 dir	Dir	DirCmd	commands
+matchcrvdir	MatchCrvDir	MatchCrvDirCmd	commands
 what	What	WhatCmd	commands
 changedegree	ChangeDegree	ChangeDegreeCmd	commands
 insertknot	InsertKnot	InsertKnotCmd	commands
