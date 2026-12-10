@@ -98,6 +98,39 @@ fn normalized_empty_patterns_nuls_and_original_input_bounds_are_rejected() {
     );
 }
 
+/// Source-text matchers must not depend on checkout line endings (Windows CRLF).
+fn win32_producer_contract_holds(source: &str) -> bool {
+    let source = source.replace("\r\n", "\n");
+    let Some(producer) = source
+        .split("pub(super) fn show_file_dialog(")
+        .nth(1)
+        .and_then(|rest| rest.split("pub(super) fn show_message_box(").next())
+    else {
+        return false;
+    };
+    [
+        "dialog_start::buffers(",
+        "std::path::Path::new(start_path).is_dir()",
+        "file: file.as_mut_ptr()",
+        "start_path.as_ptr()",
+        "let default_extension = default_extension::from_filters(kind, filters)",
+        "default_extension: default_extension",
+        ".map_or(ptr::null(), |extension| extension.as_ptr())",
+        "OFN_FILEMUSTEXIST\n                } else {\n                    OFN_OVERWRITEPROMPT | OFN_NOREADONLYRETURN",
+        "common_dialog_status(false, error)",
+        "GetSaveFileNameW(&mut value)",
+    ]
+    .iter()
+    .all(|needle| producer.contains(needle))
+}
+
+#[test]
+fn win32_producer_contract_survives_crlf_checkout() {
+    let crlf = include_str!("lib.rs").replace("\r\n", "\n").replace('\n', "\r\n");
+    assert!(crlf.contains("\r\n"));
+    assert!(win32_producer_contract_holds(&crlf));
+}
+
 #[test]
 fn win32_producer_uses_seeded_buffers_and_keeps_dialog_contract() {
     let source = include_str!("lib.rs").replace("\r\n", "\n");
