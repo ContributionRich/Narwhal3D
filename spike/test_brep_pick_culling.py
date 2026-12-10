@@ -221,6 +221,91 @@ def run_scene(label, rv3d, parts_by_name, rng):
         ui._project_with_depth = real_project
 
 
+
+def run_reach_scene():
+    """Solid culling BEFORE extraction: `pick_brep_part` asks `_brep_parts_all` only for the
+    solids whose padded display bounds reach the cursor, and answers exactly as with every
+    solid extracted, over a cursor grid, both shadings, faces-only and not."""
+    import rhino3dm as r3
+    from unittest.mock import patch
+    from narwhal3d import pick_candidates
+    parts_by_name = scene(23, solids=40, faces=6, edges=8, vertices=6)
+    rng = random.Random(29)
+    for name in list(parts_by_name):   # spread the solids so most cannot reach a cursor
+        dx, dy = rng.uniform(-14, 14), rng.uniform(-14, 14)
+        mv = lambda p, dx=dx, dy=dy: (p[0] + dx, p[1] + dy, p[2])  # noqa: E731
+        old = parts_by_name[name]
+        parts_by_name[name] = {
+            "faces": [(f, [tuple(mv(p) for p in t) for t in tris]) for f, tris in old["faces"]],
+            "edges": [(e, [mv(p) for p in pl]) for e, pl in old["edges"]],
+            "vertices": [(v, mv(p)) for v, p in old["vertices"]]}
+    # A display object per solid whose mesh spans exactly its exact parts.
+    made = []
+    for name, parts in parts_by_name.items():
+        points = [p for _f, tris in parts["faces"] for t in tris for p in t]
+        points += [p for _e, pl in parts["edges"] for p in pl] + [p for _v, p in parts["vertices"]]
+        mesh = bpy.data.meshes.new(name)
+        mesh.from_pydata(points, [], [])
+        ob = bpy.data.objects.new(name, mesh)
+        bpy.context.scene.collection.objects.link(ob)
+        made.append(ob)
+    rows = [(name, 0, 0, r3.Brep(), None) for name in parts_by_name]
+    asked = []
+
+    def parts_all(names=None):
+        asked.append(None if names is None else len(names))
+        return dict(parts_by_name) if names is None else {
+            n: p for n, p in parts_by_name.items() if n in names}
+
+    rv3d = RV3D(view_matrix((10, -30, 25), (0, 0, 0)), projection())
+    region = Region()
+    grid = [(x, y) for x in range(5, W, 23) for y in range(5, H, 19)]
+    grid += cursors(rv3d, parts_by_name, rng)
+    # Just inside the pick tolerance of every vertex, outward on both axes: hull vertices
+    # put these beyond the padded bounds, so only the tolerance in the reach test keeps them.
+    for parts in parts_by_name.values():
+        for _vid, p in parts["vertices"]:
+            q = ui._project_with_depth(region, rv3d, p)
+            if q is not None:
+                for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    grid.append((q[0] + dx * (TOLERANCE - 1), q[1] + dy * (TOLERANCE - 1)))
+    mismatches, hits, picks = [], 0, 0
+    try:
+        with patch.object(ui, "_doc_rows", lambda: rows), \
+                patch.object(ui, "_brep_parts_all", parts_all):
+            for shading in ("SOLID", "WIREFRAME"):
+                space = Space(rv3d, shading)
+                for faces_only in (False, True):
+                    for rx, ry in grid:
+                        pick_candidates.clear()
+                        with patch.object(pick_candidates, "_reached_solids", return_value=None):
+                            full = ui.pick_brep_part(None, space, region, rx, ry, TOLERANCE,
+                                                     faces_only)
+                        got = ui.pick_brep_part(None, space, region, rx, ry, TOLERANCE,
+                                                faces_only)
+                        picks += 1
+                        hits += full is not None
+                        if got != full and len(mismatches) < 5:
+                            mismatches.append((shading, faces_only, rx, ry, full, got))
+    finally:
+        for ob in made:
+            mesh = ob.data
+            bpy.data.objects.remove(ob)
+            bpy.data.meshes.remove(mesh)
+        pick_candidates.clear()
+    culled = [n for n in asked if n is not None]
+    check(not mismatches and hits > picks // 10,
+          "reach scene: culled extraction picks == full extraction on every cursor",
+          f"{len(mismatches)} mismatches {mismatches!r}; {hits}/{picks} cursors hit")
+    check(len(culled) == picks and asked.count(None) == picks
+          and sum(culled) <= 0.25 * len(parts_by_name) * len(culled),
+          "reach scene: only solids reaching the cursor are extracted",
+          f"{len(culled)} culled calls of {picks}; mean "
+          f"{sum(culled) / max(1, len(culled)):.1f} of {len(parts_by_name)} solids")
+    print(f"[brep-pick] reach scene: {picks} picks, {hits} hits, mean extracted "
+          f"{sum(culled) / max(1, len(culled)):.1f}/{len(parts_by_name)}", flush=True)
+
+
 try:
     rng = random.Random(11)
     view = view_matrix((30, -45, 30), (0, 0, 0))
@@ -255,6 +340,7 @@ try:
     run_scene("perspective scene B (other view)", RV3D(view_matrix((-25, 20, 12), (1, 0, 0)),
                                                        projection()),
               scene(19, solids=6, faces=30, edges=40, vertices=14), random.Random(5))
+    run_reach_scene()
 except BaseException:
     results.append((False, "suite crashed", traceback.format_exc()))
 
