@@ -1,7 +1,7 @@
 // Native recipe replay: serialized profile curves and the solids built from them.
 #include <BRepAlgoAPI_Section.hxx>
-// Mirrors occt_backend.wire_from_curve / wire_from_curves / make_extrusion(_ex) /
-// make_prism / make_revolve / face_from_curve_loops. Included after recipe_adapter.inc.
+// Native ports of occt_backend.wire_from_curve / wire_from_curves / make_extrusion(_ex) /
+// make_prism / make_revolve / face_from_curve_loops (make_extrusion(_ex) and make_revolve are retired in Python). Included after recipe_adapter.inc.
 
 #include <BRepAlgoAPI_Check.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
@@ -227,7 +227,7 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_wire_join(void* const contex
   });
 }
 
-// mode 0: make_extrusion (face of the closed profile). mode 1: make_extrusion_ex without
+// mode 0: plain extrusion (face of the closed profile). mode 1: extrusion with options, without
 // draft (face when closed && solid, else the wire; `both` = BothSides).
 extern "C" std::int32_t narwhal_occt_adapter_replay_extrusion(
     void* const context, const double* const d, const std::uint32_t mode,
@@ -579,7 +579,7 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_extrude_to_boundary(
   });
 }
 
-// occt_backend.make_revolve. v = origin(3), axis(3), angle (degrees, validated by Rust).
+// revolve (retired Python occt_backend.make_revolve). v = origin(3), axis(3), angle (degrees, validated by Rust).
 extern "C" std::int32_t narwhal_occt_adapter_replay_revolve(void* const context,
                                                             const double* const v) noexcept {
   if (v == nullptr) return kInvalidArgument;

@@ -1002,7 +1002,7 @@ def _taper_profile(profile, height, draft_deg, flip):
     Each sample moves toward (positive draft) or away from (FlipAngle) the profile's centroid
     by |height| * tan(draft). That is exact for a circle -- the committed shape is a cone
     frustum -- and close for other profiles, whose committed top is a true offset curve built
-    by OCCT MakeDraft. Inward-for-positive matches `occt_backend.make_extrusion_ex`.
+    by OCCT MakeDraft. Inward-for-positive matches the native `extrusion` recipe replay (recipe_composite.inc).
     """
     inset = abs(height) * math.tan(math.radians(draft_deg))
     if flip:

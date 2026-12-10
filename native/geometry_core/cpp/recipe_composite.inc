@@ -68,7 +68,7 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_expect_type(
   });
 }
 
-// make_extrusion_ex with a draft: BRepOffsetAPI_MakeDraft of the profile wire, pushed as
+// Tapered extrusion (was the retired Python make_extrusion_ex) with a draft: BRepOffsetAPI_MakeDraft of the profile wire, pushed as
 // the open shell; Rust caps it (supervised) when the profile is closed and solid.
 // v = direction unit(3), angle (radians), slant length; sharp: 1 RightCorner, 0 RoundCorner.
 // Pushes the shell and reports whether a planar face could be made (cap needed).
