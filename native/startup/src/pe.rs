@@ -167,13 +167,25 @@ pub fn inspect_pe(bytes: &[u8]) -> Result<PeInspection, String> {
     let mut sections = Vec::with_capacity(num_sections);
     for i in 0..num_sections {
         let entry = sec_table
-            .checked_add(i * 40)
+            .checked_add(i.checked_mul(40).ok_or("PE section offset overflow")?)
             .ok_or("PE section offset overflow")?;
         sections.push(Section {
-            virtual_size: read_u32(bytes, entry + 8)?,
-            virtual_address: read_u32(bytes, entry + 12)?,
-            raw_size: read_u32(bytes, entry + 16)?,
-            raw_pointer: read_u32(bytes, entry + 20)?,
+            virtual_size: read_u32(
+                bytes,
+                entry.checked_add(8).ok_or("PE section offset overflow")?,
+            )?,
+            virtual_address: read_u32(
+                bytes,
+                entry.checked_add(12).ok_or("PE section offset overflow")?,
+            )?,
+            raw_size: read_u32(
+                bytes,
+                entry.checked_add(16).ok_or("PE section offset overflow")?,
+            )?,
+            raw_pointer: read_u32(
+                bytes,
+                entry.checked_add(20).ok_or("PE section offset overflow")?,
+            )?,
         });
     }
 
@@ -184,13 +196,27 @@ pub fn inspect_pe(bytes: &[u8]) -> Result<PeInspection, String> {
         let mut terminated = false;
         for i in 0..MAX_IMPORT_DESCRIPTORS {
             let desc = base
-                .checked_add(i * 20)
+                .checked_add(i.checked_mul(20).ok_or("PE import descriptor overflow")?)
                 .ok_or("PE import descriptor overflow")?;
             let orig_first_thunk = read_u32(bytes, desc)?;
-            let time_date = read_u32(bytes, desc + 4)?;
-            let forwarder = read_u32(bytes, desc + 8)?;
-            let name_rva = read_u32(bytes, desc + 12)?;
-            let first_thunk = read_u32(bytes, desc + 16)?;
+            let time_date = read_u32(
+                bytes,
+                desc.checked_add(4).ok_or("PE import descriptor overflow")?,
+            )?;
+            let forwarder = read_u32(
+                bytes,
+                desc.checked_add(8).ok_or("PE import descriptor overflow")?,
+            )?;
+            let name_rva = read_u32(
+                bytes,
+                desc.checked_add(12)
+                    .ok_or("PE import descriptor overflow")?,
+            )?;
+            let first_thunk = read_u32(
+                bytes,
+                desc.checked_add(16)
+                    .ok_or("PE import descriptor overflow")?,
+            )?;
             if orig_first_thunk == 0
                 && time_date == 0
                 && forwarder == 0

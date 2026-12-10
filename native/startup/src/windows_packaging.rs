@@ -282,14 +282,16 @@ pub fn verify_installed_candidate(
 }
 
 /// Verify receipt/PE integrity, confirm every required core DLL is covered by the receipt,
-/// AND run native core admission (loading, ABI check, exports, and clean handle release).
+/// AND directly admit the candidate's packaged DLLs at `root` (loading, ABI check, exports,
+/// and clean handle release, immune to ambient `NARWHAL_*_CORE` overrides or dev-slot fallbacks).
 pub fn verify_and_admit_installed_candidate(
     root: &Path,
     receipt: &WindowsBridgeReceipt,
 ) -> Result<(), String> {
     verify_installed_candidate(root, receipt)?;
     for core in &admission::REQUIRED {
-        let expected_rel = format!("narwhal3d/native/{}", admission::library_file(core.stem));
+        let file_name = admission::library_file(core.stem);
+        let expected_rel = format!("narwhal3d/native/{file_name}");
         if !receipt
             .artifacts
             .iter()
@@ -299,9 +301,13 @@ pub fn verify_and_admit_installed_candidate(
                 "receipt omits required native core artifact: {expected_rel}"
             ));
         }
+        #[cfg(windows)]
+        {
+            let packaged = root.join("narwhal3d").join("native").join(&file_name);
+            admission::admit_path(core, &packaged)
+                .map_err(|err| format!("required {} native core unavailable: {err}", core.owner))?;
+        }
     }
-    #[cfg(windows)]
-    admission::admit_required(root)?;
     Ok(())
 }
 

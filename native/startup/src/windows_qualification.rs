@@ -8,12 +8,14 @@
 //! - Transactional upgrade, failed-upgrade preservation, explicit rollback, and
 //!   clean shutdown (proving `FreeLibrary` releases NTFS file locks).
 
-use crate::admission::{self, library_file, REQUIRED};
+#[cfg(windows)]
+use crate::admission;
+use crate::admission::{library_file, REQUIRED};
+#[cfg(windows)]
 use crate::fixtures::{build_stub, Stub};
-use crate::pe::{
-    self, build_minimal_pe_fixture, IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_ARM64,
-    IMAGE_FILE_MACHINE_I386,
-};
+#[cfg(windows)]
+use crate::pe::{self, IMAGE_FILE_MACHINE_ARM64, IMAGE_FILE_MACHINE_I386};
+use crate::pe::{build_minimal_pe_fixture, IMAGE_FILE_MACHINE_AMD64};
 use crate::windows_packaging::{
     rollback_candidate, sha256_file_hex, upgrade_candidate, verify_and_admit_installed_candidate,
     ArtifactRecord, CompilerIdentity, CrtIdentity, WindowsBridgeReceipt, EXPECTED_CRT_LINKAGE,
@@ -78,7 +80,6 @@ fn stage_complete_candidate(root: &Path, version: &str) -> WindowsBridgeReceipt 
         }
         #[cfg(not(windows))]
         {
-            let _ = (&build_stub, &Stub::complete);
             let bytes = build_minimal_pe_fixture(
                 IMAGE_FILE_MACHINE_AMD64,
                 true,

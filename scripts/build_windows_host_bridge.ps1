@@ -51,11 +51,11 @@ if (-not $Vcvars -or -not (Test-Path -LiteralPath $Vcvars -PathType Leaf)) {
 New-Item -ItemType Directory -Path $Out -Force | Out-Null
 $TargetDir = Join-Path $Out 'target'
 
-$RustcVersion = (& rustc "+$Toolchain" --version).Trim()
+$RustcVersion = ([string](& rustc "+$Toolchain" --version | Select-Object -First 1)).Trim()
 if ($LASTEXITCODE -ne 0 -or -not $RustcVersion) {
     throw "pinned Rust toolchain +$Toolchain unavailable"
 }
-$ClBanner = (& cmd.exe /d /c "call `"$Vcvars`" >nul && cl 2>&1" | Select-Object -First 1).Trim()
+$ClBanner = ([string](& cmd.exe /d /c "call `"$Vcvars`" >nul && cl 2>&1" | Select-Object -First 1)).Trim()
 if (-not $ClBanner) {
     throw 'MSVC cl.exe unavailable from vcvars64.bat'
 }
