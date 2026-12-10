@@ -108,7 +108,7 @@ class PackageTests(unittest.TestCase):
         # Path/AST metadata only: never load the golden corpora into this test.
         closure = gate.require_rust_public_closure(ROOT / "native/pure_core")
         self.assertEqual(set(closure), set(gate.RUST_INTEGRATION_FILES))
-        self.assertEqual(len(gate.RUST_INTEGRATION_SUITES), 42)
+        self.assertEqual(len(gate.RUST_INTEGRATION_SUITES), 43)
         for suite in ("coords_message_golden", "legacy_v1_cases", "interpolate32_properties", "options29_engine", "options29_ffi", "options29_prompt",
                       "options29_prompt_ffi", "options29_registration"):
             self.assertIn(suite, gate.RUST_INTEGRATION_SUITES)
