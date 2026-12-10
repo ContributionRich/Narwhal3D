@@ -1962,8 +1962,7 @@
           "native/pure_core/tests/nearest_record_golden.rs",
           "native/pure_core/tests/fixtures/nearest_record_host_linux.tsv",
           "spike/test_native_nearest.py",
-          "spike/test_polyline_nearest.py",
-          "spike/test_pure_core_polyline_nearest_gate.py"
+          "native/pure_core/tests/nearest_host_cases.rs"
         ],
         "mutants": [
           "narwhal3d/native_nearest.py pack returns CallbackCurve for record classes: test_native_nearest 5 and test_polyline_nearest 6 checks RED",
@@ -1991,7 +1990,7 @@
           "native/pure_core/tests/nearest_record_golden.rs",
           "native/pure_core/tests/fixtures/nearest_record_host_linux.tsv",
           "spike/test_native_nearest.py",
-          "spike/test_polyline_nearest.py"
+          "native/pure_core/tests/nearest_host_cases.rs"
         ],
         "mutants": [
           "nearest_record.rs arc angle rate (scale *= rat -> 1.0), angle map (drop a0 term), radius field, derivative rotation sign: nearest_record_golden RED",
