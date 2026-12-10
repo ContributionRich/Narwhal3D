@@ -302,9 +302,17 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native scene-publication equivalence suite (blocker A5),
 // and the opt-in A7 native automation servicing owned-GUI suite,
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
+// and the selection-core osnap AABB/rect retirement Rust + Python suites (#75).
 const REVIEWED_DISPATCH_SHA: &str =
-    "82db6a04a18c41ec14adfab2dc3ea7bfbccb72dc1c9eed1a59e0d5aeaa56c444";
-const REVIEWED_ADDITIONS: [&str; 56] = [
+    "88511d2c1d31b2d9351bce8a47352eae190268d036e9a2ffd81f0f58f3dbc787";
+const REVIEWED_ADDITIONS: [&str; 58] = [
+    r#"run "Rust selection-core unit and osnap retirement tests" cargo +1.95.0 test \
+    --manifest-path native/selection_core/Cargo.toml --locked --offline --jobs 2 \
+    --lib --test osnap_retirement
+"#,
+    r#"    run "Rust selection-core retirement and refusal" env NARWHAL_SELECTION_CORE="$SELECTION_CORE" \
+        "$PYTHON" spike/test_selection_core_retirement.py
+"#,
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
