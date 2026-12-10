@@ -131,6 +131,8 @@ RECIPE_KINDS = {
     # A shape extruded straight (ExtrudeSrf): `a` is the operand's recipe, `dir` the
     # full extrusion vector; `both` = BothSides, `solid` = Solid (a face -> a closed solid).
     "prism": ("a", "dir"),
+    # Intersect InfinitePlane: the unbounded face on the plane of `a`'s ONE planar face.
+    "infinite_plane": ("a",),
     # ExtrudeCrv / ExtrudeSrf ToBoundary: exact OCCT boolean split against `boundary`.
     "extrude_to_boundary": ("source", "boundary", "dir"),
     # EdgeSrf -- the Coons surface of 2, 3 or 4 boundary curves (in loop order).
@@ -2243,23 +2245,6 @@ def curve_shape_intersection(profile, shape, tol=1e-7):
                 break
             capacity = count
     return [tuple(points[3 * k:3 * k + 3]) for k in range(count)], int(edges.value)
-
-
-def infinite_plane_face(face):
-    """The UNBOUNDED face on the plane of the planar `face` (Intersect's InfinitePlane).
-
-    Built from the face's own `gp_Pln`, so it is exact; a section against it is not
-    limited by the original face's trims. Raises KernelError for a non-planar face.
-    """
-    _need()
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-    from OCP.GeomAbs import GeomAbs_Plane
-
-    surf = BRepAdaptor_Surface(face)
-    if surf.GetType() != GeomAbs_Plane:
-        raise KernelError("the face is not planar")
-    return BRepBuilderAPI_MakeFace(surf.Plane()).Face()
 
 
 def planar_polyhedron(shape):

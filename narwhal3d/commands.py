@@ -18393,7 +18393,9 @@ class IntersectCmd(Command):
                     return (f"Intersect: InfinitePlane needs a planar surface, and {nm} "
                             f"is not one; nothing was created"), True
                 from .kernel import occt_backend as ob
-                surfaces.append((nm, ob.infinite_plane_face(face)))
+                # NATIVE `infinite_plane` recipe: the unbounded face on the face's own gp_Pln.
+                surfaces.append((nm, ob._downcast(ob.from_recipe(
+                    {"kind": "infinite_plane", "a": ob.native_master_recipe(face)}))))
             elif g is not None:
                 shape = analysis.occt_shape_of(g)
                 if shape is None:

@@ -12,7 +12,9 @@
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <Bnd_Box.hxx>
+#include <GeomAbs_SurfaceType.hxx>
 #include <GeomAbs_Shape.hxx>
 #include <ShapeFix_Face.hxx>
 #include <ShapeUpgrade_ShapeDivideContinuity.hxx>
@@ -624,6 +626,30 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_planar_face(void* const cont
     fix.Perform();
     replay.wires.resize(first);
     replay.stack.push_back(fix.Face());
+    return kOk;
+  });
+}
+
+// Intersect InfinitePlane: the UNBOUNDED face on the plane of the operand's ONE planar face,
+// built from its own gp_Pln (exact; a section against it is not limited by the face's trims).
+// A non-planar face, or an operand that is not exactly one face, is refused.
+extern "C" std::int32_t narwhal_occt_adapter_replay_infinite_plane(void* const context) noexcept {
+  return replay_guard(context, [&](RecipeReplay& replay) {
+    const TopoDS_Shape shape = pop_shape(replay);
+    TopoDS_Face face;
+    std::size_t count = 0;
+    for (TopExp_Explorer e(shape, TopAbs_FACE); e.More(); e.Next()) {
+      if (count == 0 || !e.Current().IsSame(face)) {
+        face = TopoDS::Face(e.Current());
+        ++count;
+      }
+    }
+    if (count != 1) return kPolicyRefused;
+    const BRepAdaptor_Surface surf(face);
+    if (surf.GetType() != GeomAbs_Plane) return kPolicyRefused;
+    BRepBuilderAPI_MakeFace make(surf.Plane());
+    if (!make.IsDone()) return kKernelFailure;
+    replay.stack.push_back(make.Face());
     return kOk;
   });
 }
