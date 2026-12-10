@@ -295,7 +295,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the out-of-process save shadow and S4 native writer suites,
 // and the native startup runtime hook (#218: patcher tests and the owned-runtime check).
 const REVIEWED_DISPATCH_SHA: &str =
-    "dd7587d8d5d1423c604e0b1fa3fe474d92a7facc65ac113f291fa115626f5778";
+    "226999b839de100acc1256c19edb775f763dbe45d85f1ae9868914b9f93b814d";
 const REVIEWED_ADDITIONS: [&str; 47] = [
     r#"run "Rust native-startup patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/apply_native_startup.rs -o "$HOST_CORE_TEST_DIR/startup-patcher"
@@ -444,7 +444,7 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 7] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 8] = [
     // Launch-file resolution moved to native/startup; its Rust tests replace this suite.
     (
         "    spike/test_automation_windows_transport.py\n    spike/test_printdialog.py\n",
@@ -521,6 +521,12 @@ done
     (
         r#"run "object snaps (native selection core vs retired-Python capture)""#,
         r#"run "object snaps (native/Python parity)""#,
+    ),
+    // Issue #332: offset-fit and surface-offset gate probes moved into pure_core
+    // Rust integration tests and their retained host suites.
+    (
+        "    spike/test_pure_core_polycurve_samples_gate.py\n    spike/test_native_coil_preview.py\n",
+        "    spike/test_pure_core_polycurve_samples_gate.py\n    spike/test_pure_core_offset_fit_gate.py\n    spike/test_pure_core_surface_offset_gate.py\n    spike/test_native_coil_preview.py\n",
     ),
 ];
 fn actual_dispatch(source: &str) -> String {

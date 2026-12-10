@@ -111,15 +111,4 @@ class Tests(unittest.TestCase):
             self.assertNotIn(name, source)
 
 if __name__ == "__main__":
-    benchmark = "--benchmark" in sys.argv
-    if benchmark:
-        sys.argv.remove("--benchmark")
-    suite = unittest.main(exit=False)
-    if not suite.result.wasSuccessful(): raise SystemExit(1)
-    if benchmark:
-        native._binding = None  # benchmark must load the genuine selected library
-        args = ([(0.,0.,0.), (1.,1.,0.), (2.,0.,0.)], [0.,.5,1.], 3, 2, False, ((0.,0.,0.), (2.,0.,0.)))
-        native.fit(*args)
-        start = time.perf_counter()
-        for _ in range(10000): native.fit(*args)
-        print(f"warm 3-point fit including Python validation/buffers: {(time.perf_counter()-start)*1e6/10000:.2f} us/call (10000 calls)")
+    unittest.main()

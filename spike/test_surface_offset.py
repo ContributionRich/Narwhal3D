@@ -174,88 +174,72 @@ check((by_rust or not qualified) and got.exact and got.max_deviation < 1e-12
       and bits(got) == bits(python_route(plane, 0.25, 1e-3)),
       "a plane offsets exactly, and is still reported exact")
 
-print("\n-- malformed calls to the export are refused, writing nothing (child process) --")
-PROBE = r"""
-import ctypes as c, json, sys
-fn = c.CDLL(sys.argv[1]).narwhal_pure_core_surface_offset
-Z = c.c_size_t
-fn.argtypes = [c.c_void_p, Z, c.c_double, c.c_double, c.c_uint32, c.c_void_p, Z, c.c_void_p,
-               c.c_void_p]
-fn.restype = c.c_int32
-rec = bytes.fromhex(sys.argv[2])
-buf = c.create_string_buffer(rec, len(rec))
-out = (c.c_ubyte * 65536)(*[0xA5] * 65536)
-length, dev = c.c_uint64(7), c.c_double(-9.0)
-shared = (c.c_double * 8192)()
-c.memmove(shared, rec, min(len(rec), 8 * 8192))
-od, ld, dd = (c.cast(x, c.c_void_p) for x in (out, c.pointer(length), c.pointer(dev)))
-odd = c.c_void_p(c.addressof(shared) + 1)
+print("\n-- qualification: the probe, the platform set, and the parity check --")
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import check_pure_core as gate  # noqa: E402
+
+library = os.environ["NARWHAL_PURE_CORE"]
+try:
+    identity = gate.probe_pure_core_surface_offset(gate.Path(library))
+except ValueError as exc:
+    identity = str(exc)
+check(identity == gate.PURE_CORE_SURFACE_OFFSET_IDENTITY,
+      "the probe gives the pinned witness surfaces, and the refusals their pinned statuses")
+try:
+    gate.probe_pure_core_surface_offset(gate.Path(ROOT) / "no-such-library.so")
+    refused = False
+except ValueError:
+    refused = True
+check(refused, "a missing library is refused by the probe")
+libm = next((q for q in ("/lib64/libm.so.6", "/usr/lib64/libm.so.6",
+                         "/usr/lib/x86_64-linux-gnu/libm.so.6") if os.path.isfile(q)), None)
+if sys.platform == "linux" and libm:
+    try:
+        gate.probe_pure_core_surface_offset(gate.Path(libm))
+        refused = False
+    except ValueError:
+        refused = True
+    check(refused, "libm, which lacks the pure-core exports, is refused by the probe")
+check(native.SURFACE_OFFSET_QUALIFIED_PLATFORMS
+      == gate.PURE_CORE_SURFACE_OFFSET_QUALIFIED_PLATFORMS,
+      "the runtime platform set equals the qualification record in check_pure_core")
+bump = r3.NurbsSurface.Create(3, False, 4, 4, 6, 6)
+for i in range(6):
+    for j in range(6):
+        bump.Points[i, j] = r3.Point4d(i, j, 1.0 if 2 <= i < 4 and 2 <= j < 4 else 0.0, 1.0)
+for knots in (bump.KnotsU, bump.KnotsV):
+    for i, k in enumerate((0, 0, 0, 1, 2, 3, 3, 3)):
+        knots[i] = float(k)
+real_platform, real_machine = sys.platform, platform.machine
+try:
+    for plat, machine in (("win32", "AMD64"), ("linux", "aarch64"), ("darwin", "arm64")):
+        sys.platform, platform.machine = plat, (lambda m=machine: m)
+        native._surface_offset_state = None
+        before = native._native_surface_offset_calls
+        check(native.surface_offset_capability(off._python_surface_offset)
+              .startswith(f"not qualified on {plat}/{machine}")
+              and native.surface_offset_fit(bump, 0.3, 1e-2, 6, off._python_surface_offset) is None
+              and native._native_surface_offset_calls == before,
+              f"{plat}/{machine} keeps the Python route")
+finally:
+    sys.platform, platform.machine = real_platform, real_machine
+    native._surface_offset_state = None
 
 
-def call(record=buf, size=len(rec), distance=0.3, tolerance=0.01, max_refine=6, out_record=od,
-         capacity=65536, out_len=ld, out_dev=dd):
-    return fn(record, size, distance, tolerance, max_refine, out_record, capacity, out_len,
-              out_dev)
+def nudged(surface, distance, tolerance, max_refine):
+    result, dev, within = off._python_surface_offset(surface, distance, tolerance, max_refine)
+    p = result.Points[1, 1]
+    result.Points[1, 1] = r3.Point4d(math.nextafter(p.X, math.inf), p.Y, p.Z, p.W)
+    return result, dev, within
 
 
-got = {
-    "zero distance": call(distance=0.0),
-    "infinite distance": call(distance=float("inf")),
-    "NaN tolerance": call(tolerance=float("nan")),
-    "eleven rounds": call(max_refine=11),
-    "not a record": call(record=b"not a record", size=12),
-    "truncated record": call(size=len(rec) - 1),
-    "empty record": call(record=None, size=0),
-    "null record": call(record=None),
-    "null output": call(out_record=None),
-    "null length": call(out_len=None),
-    "null deviation": call(out_dev=None),
-    "misaligned length": call(out_len=odd),
-    "output overlapping the record": call(record=shared, out_record=shared, capacity=4096),
-    "length inside the output": call(out_len=c.c_void_p(c.addressof(out) + 64)),
-}
-untouched = list(out) == [0xA5] * 65536 and length.value == 7 and dev.value == -9.0
-print(json.dumps({"statuses": got, "untouched": untouched}))
-"""
-record = base64.b64decode(native._surface_offset_witnesses()[1][0].Encode()["data"])
-child = subprocess.run([sys.executable, "-I", "-c", PROBE, os.environ["NARWHAL_PURE_CORE"],
-                        record.hex()], capture_output=True, text=True, timeout=60)
-result = json.loads(child.stdout or "{}")
-want = {"zero distance": -2, "infinite distance": -2, "NaN tolerance": -2, "eleven rounds": -2,
-        "not a record": 1, "truncated record": 1, "empty record": 1, "null record": -1,
-        "null output": -1, "null length": -1, "null deviation": -1, "misaligned length": -1,
-        "output overlapping the record": -1, "length inside the output": -1}
-check(child.returncode == 0 and result.get("statuses") == want and result.get("untouched"),
-      f"{len(want)} malformed calls refused with their statuses, nothing written "
-      f"(exit {child.returncode}: {result.get('statuses')} {child.stderr[-300:]})")
-
-if qualified:
-    print("\n-- cost of one surface offset (best of 3) --")
-
-    def best(fn, reps):
-        out = math.inf
-        for _ in range(3):
-            start = time.perf_counter()
-            for _ in range(reps):
-                fn()
-            out = min(out, (time.perf_counter() - start) / reps)
-        return out
-
-    six = r3.NurbsSurface.Create(3, False, 4, 4, 6, 6)
-    for i in range(6):
-        for j in range(6):
-            six.Points[i, j] = r3.Point4d(i * 2.0, j * 2.0, math.sin(i) * math.cos(j) * 1.5, 1.0)
-    for knots in (six.KnotsU, six.KnotsV):
-        for i in range(8):
-            knots[i] = float(min(max(i - 2, 0), 3))
-    sphere = r3.Sphere(r3.Point3d(0, 0, 0), 5.0).ToNurbsSurface()
-    for label, surface, distance, tolerance in (("6x6 bump, tolerance 1e-2", six, 0.5, 1e-2),
-                                                ("6x6 bump, tolerance 1e-3", six, 0.5, 1e-3),
-                                                ("10x10 bump, tolerance 1e-2", big, 0.5, 1e-2),
-                                                ("sphere, tolerance 1e-2", sphere, 0.5, 1e-2)):
-        slow = best(lambda: python_route(surface, distance, tolerance), 1)
-        fast = best(lambda: off.surface_offset(surface, distance, tolerance), 3)
-        print(f"  {label}: Python {slow * 1e3:6.1f} ms, Rust {fast * 1e3:5.2f} ms ({slow / fast:.0f}x)")
+native._surface_offset_state = None
+check("differs" in native.surface_offset_capability(nudged)
+      and native.surface_offset_fit(bump, 0.3, 1e-2, 6, nudged) is None,
+      "an SDK that fails the witness parity keeps the Python route")
+native._surface_offset_state = None
+check(native.surface_offset_capability(off._python_surface_offset) == "qualified" or not qualified,
+      "the parity check passes again with the real SDK")
 
 passed = sum(ok for ok, _ in checks)
 print(f"\n{passed}/{len(checks)} passed")
