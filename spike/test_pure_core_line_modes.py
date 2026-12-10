@@ -4,7 +4,7 @@
 Tests:
 1. Direct C ABI parity via ``narwhal3d/native_line_modes.py`` against the compiled
    ``narwhal_pure_core`` shared library (Normal, Extension, project_end, PointOnCurve,
-   2Curves analytic + Hermite sampled curves, and missing-library explicit refusal).
+   2Curves analytic + exact NURBS curves, and missing-library explicit refusal).
 2. End-to-end ``LineCmd`` integration for ``Normal``, ``Extension``, ``PointOnCurve``,
    and ``2Curves`` using lightweight mock geometry, cleanly isolating and restoring
    both ``sys.modules`` and ``narwhal3d`` package attributes.
@@ -116,89 +116,6 @@ try:
     check(near3(p1, (-1, 0, 0)) and near3(p2, (5, 0, 0)),
           f"solve_point_on_curve Tangent BothSides -> (-1,0,0)-(5,0,0) ({p1}, {p2})")
 
-    # 2Curves: circles (analytic) + parabola (Hermite sampled) + refusal
-    c1_desc = (nlm.CURVE_ARC, [0, 0, 0, 1, 0, 0, 0, 1, 0, 2, 0, math.tau, 1])
-    c2_desc = (nlm.CURVE_ARC, [10, 0, 0, 1, 0, 0, 0, 1, 0, 2, 0, math.tau, 1])
-    res_t = nlm.solve_2curves(
-        nlm.KIND_TANGENT, c1_desc, c2_desc, (0.3, 2.0, 0.0), (9.7, 2.0, 0.0), (0, 0, 1)
-    )
-    check(res_t is not None and near3(res_t[0], (0, 2, 0)) and near3(res_t[1], (10, 2, 0)),
-          f"solve_2curves Tangent equal circles -> (0,2,0)-(10,2,0) ({res_t})")
-
-    res_p = nlm.solve_2curves(
-        nlm.KIND_PERPENDICULAR, c1_desc, c2_desc, (2.0, 0.2, 0.0), (8.0, 0.2, 0.0), (0, 0, 1)
-    )
-    check(res_p is not None and near3(res_p[0], (2, 0, 0)) and near3(res_p[1], (8, 0, 0)),
-          f"solve_2curves Perpendicular equal circles -> (2,0,0)-(8,0,0) ({res_p})")
-
-    # Hermite sampled curves: two parallel sampled curves y=0 and y=6
-    samp1, samp2 = [], []
-    for i in range(33):
-        x = 10.0 * i / 32.0
-        samp1.extend((x, 0.0, 0.0, 1.0, 0.0, 0.0))
-        samp2.extend((x, 6.0, 0.0, 1.0, 0.0, 0.0))
-    res_h = nlm.solve_2curves(
-        nlm.KIND_PERPENDICULAR,
-        (nlm.CURVE_SAMPLED_OPEN, samp1),
-        (nlm.CURVE_SAMPLED_OPEN, samp2),
-        (4.0, 0.1, 0.0),
-        (4.5, 5.9, 0.0),
-        (0, 0, 1),
-    )
-    check(res_h is not None and near3(res_h[0], (4, 0, 0)) and near3(res_h[1], (4, 6, 0)),
-          f"solve_2curves Perpendicular Hermite sampled -> (4,0,0)-(4,6,0) ({res_h})")
-
-    # Concentric circles: no tangent
-    c_outer = (nlm.CURVE_ARC, [0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 0, math.tau, 1])
-    check(nlm.solve_2curves(
-        nlm.KIND_TANGENT, c1_desc, c_outer, (0, 2, 0), (0, 5, 0), (0, 0, 1)
-    ) is None, "solve_2curves Tangent concentric circles returns None")
-
-    # Closed-curve seam regressions (pick on/near angle=0 or Hermite seam)
-    c2_off = (nlm.CURVE_ARC, [10, 0.5, 0, 1, 0, 0, 0, 1, 0, 2, 0, math.tau, 1])
-    res_seam_p = nlm.solve_2curves(
-        nlm.KIND_PERPENDICULAR, c1_desc, c2_off, (2.0, 0.0, 0.0), (8.0, 0.5, 0.0), (0, 0, 1)
-    )
-    d_ctr = math.hypot(10.0, 0.5)
-    ux, uy = 10.0 / d_ctr, 0.5 / d_ctr
-    check(res_seam_p is not None
-          and near3(res_seam_p[0], (2.0 * ux, 2.0 * uy, 0.0))
-          and near3(res_seam_p[1], (10.0 - 2.0 * ux, 0.5 - 2.0 * uy, 0.0)),
-          f"solve_2curves Perpendicular across circle seam -> exact ({res_seam_p})")
-
-    ellipse_samp = []
-    for i in range(129):
-        th = math.tau * i / 128.0
-        s, c = math.sin(th), math.cos(th)
-        tx, ty = -4.0 * s, 2.0 * c
-        tn = math.hypot(tx, ty)
-        ellipse_samp.extend((4.0 * c, 2.0 * s, 0.0, tx / tn, ty / tn, 0.0))
-    res_ell = nlm.solve_2curves(
-        nlm.KIND_PERPENDICULAR,
-        (nlm.CURVE_SAMPLED_CLOSED, ellipse_samp),
-        c2_desc,
-        (3.9, 0.1, 0.0),
-        (8.0, 0.1, 0.0),
-        (0, 0, 1),
-    )
-    check(res_ell is not None
-          and near3(res_ell[0], (4.0, 0.0, 0.0), tol=1e-7)
-          and near3(res_ell[1], (8.0, 0.0, 0.0), tol=1e-7),
-          f"solve_2curves Perpendicular across closed Hermite ellipse seam ({res_ell})")
-
-    c2_y = (nlm.CURVE_ARC, [0, 10, 0, 1, 0, 0, 0, 1, 0, 2, 0, math.tau, 1])
-    res_seam_t = nlm.solve_2curves(
-        nlm.KIND_TANGENT, c1_desc, c2_y, (2.0, 1e-7, 0.0), (2.0, 10.0 - 1e-7, 0.0), (0, 0, 1)
-    )
-    check(res_seam_t is not None
-          and near3(res_seam_t[0], (2.0, 0.0, 0.0))
-          and near3(res_seam_t[1], (2.0, 10.0, 0.0)),
-          f"solve_2curves Tangent across angle=0 seam on both circles ({res_seam_t})")
-
-    # Exact rational NURBS ellipses (a=4, b=2 at (0,0,0) and (10,4,0)):
-    # independently known closed-form upper external tangent:
-    #   P1 = (-16/sqrt(41), 10/sqrt(41), 0)
-    #   P2 = (10 - 16/sqrt(41), 4 + 10/sqrt(41), 0)
     def _nurbs_ellipse_desc(cx, cy, a, b):
         hp = math.pi / 2.0
         w = math.sqrt(0.5)
@@ -216,6 +133,81 @@ try:
         ]
         return (nlm.CURVE_NURBS_CLOSED, [3.0, 1.0, float(len(knots)), 9.0, *knots, *cvs])
 
+    # 2Curves: circles (analytic) + exact NURBS + refusal
+    c1_desc = (nlm.CURVE_ARC, [0, 0, 0, 1, 0, 0, 0, 1, 0, 2, 0, math.tau, 1])
+    c2_desc = (nlm.CURVE_ARC, [10, 0, 0, 1, 0, 0, 0, 1, 0, 2, 0, math.tau, 1])
+    res_t = nlm.solve_2curves(
+        nlm.KIND_TANGENT, c1_desc, c2_desc, (0.3, 2.0, 0.0), (9.7, 2.0, 0.0), (0, 0, 1)
+    )
+    check(res_t is not None and near3(res_t[0], (0, 2, 0)) and near3(res_t[1], (10, 2, 0)),
+          f"solve_2curves Tangent equal circles -> (0,2,0)-(10,2,0) ({res_t})")
+
+    res_p = nlm.solve_2curves(
+        nlm.KIND_PERPENDICULAR, c1_desc, c2_desc, (2.0, 0.2, 0.0), (8.0, 0.2, 0.0), (0, 0, 1)
+    )
+    check(res_p is not None and near3(res_p[0], (2, 0, 0)) and near3(res_p[1], (8, 0, 0)),
+          f"solve_2curves Perpendicular equal circles -> (2,0,0)-(8,0,0) ({res_p})")
+
+    # Exact open NURBS: two parallel straight records y=0 and y=6 (order 2, two CVs)
+    def _nurbs_line_desc(y):
+        return (nlm.CURVE_NURBS_OPEN,
+                [2.0, 0.0, 2.0, 2.0, 0.0, 10.0, 0.0, y, 0.0, 1.0, 10.0, y, 0.0, 1.0])
+
+    res_h = nlm.solve_2curves(
+        nlm.KIND_PERPENDICULAR,
+        _nurbs_line_desc(0.0),
+        _nurbs_line_desc(6.0),
+        (4.0, 0.1, 0.0),
+        (4.5, 5.9, 0.0),
+        (0, 0, 1),
+    )
+    check(res_h is not None and near3(res_h[0], (4, 0, 0)) and near3(res_h[1], (4, 6, 0)),
+          f"solve_2curves Perpendicular parallel open NURBS lines -> (4,0,0)-(4,6,0) ({res_h})")
+
+    # Concentric circles: no tangent
+    c_outer = (nlm.CURVE_ARC, [0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 0, math.tau, 1])
+    check(nlm.solve_2curves(
+        nlm.KIND_TANGENT, c1_desc, c_outer, (0, 2, 0), (0, 5, 0), (0, 0, 1)
+    ) is None, "solve_2curves Tangent concentric circles returns None")
+
+    # Closed-curve seam regressions (pick on/near angle=0 or the NURBS seam)
+    c2_off = (nlm.CURVE_ARC, [10, 0.5, 0, 1, 0, 0, 0, 1, 0, 2, 0, math.tau, 1])
+    res_seam_p = nlm.solve_2curves(
+        nlm.KIND_PERPENDICULAR, c1_desc, c2_off, (2.0, 0.0, 0.0), (8.0, 0.5, 0.0), (0, 0, 1)
+    )
+    d_ctr = math.hypot(10.0, 0.5)
+    ux, uy = 10.0 / d_ctr, 0.5 / d_ctr
+    check(res_seam_p is not None
+          and near3(res_seam_p[0], (2.0 * ux, 2.0 * uy, 0.0))
+          and near3(res_seam_p[1], (10.0 - 2.0 * ux, 0.5 - 2.0 * uy, 0.0)),
+          f"solve_2curves Perpendicular across circle seam -> exact ({res_seam_p})")
+
+    res_ell = nlm.solve_2curves(
+        nlm.KIND_PERPENDICULAR,
+        _nurbs_ellipse_desc(0.0, 0.0, 4.0, 2.0),
+        c2_desc,
+        (3.9, 0.1, 0.0),
+        (8.0, 0.1, 0.0),
+        (0, 0, 1),
+    )
+    check(res_ell is not None
+          and near3(res_ell[0], (4.0, 0.0, 0.0), tol=1e-7)
+          and near3(res_ell[1], (8.0, 0.0, 0.0), tol=1e-7),
+          f"solve_2curves Perpendicular across closed NURBS ellipse seam ({res_ell})")
+
+    c2_y = (nlm.CURVE_ARC, [0, 10, 0, 1, 0, 0, 0, 1, 0, 2, 0, math.tau, 1])
+    res_seam_t = nlm.solve_2curves(
+        nlm.KIND_TANGENT, c1_desc, c2_y, (2.0, 1e-7, 0.0), (2.0, 10.0 - 1e-7, 0.0), (0, 0, 1)
+    )
+    check(res_seam_t is not None
+          and near3(res_seam_t[0], (2.0, 0.0, 0.0))
+          and near3(res_seam_t[1], (2.0, 10.0, 0.0)),
+          f"solve_2curves Tangent across angle=0 seam on both circles ({res_seam_t})")
+
+    # Exact rational NURBS ellipses (a=4, b=2 at (0,0,0) and (10,4,0)):
+    # independently known closed-form upper external tangent:
+    #   P1 = (-16/sqrt(41), 10/sqrt(41), 0)
+    #   P2 = (10 - 16/sqrt(41), 4 + 10/sqrt(41), 0)
     e1_desc = _nurbs_ellipse_desc(0.0, 0.0, 4.0, 2.0)
     e2_desc = _nurbs_ellipse_desc(10.0, 4.0, 4.0, 2.0)
     s41 = math.sqrt(41.0)

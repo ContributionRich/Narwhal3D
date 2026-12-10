@@ -24,8 +24,6 @@ ERR_NO_SOLUTION = 3
 
 CURVE_LINE = 0
 CURVE_ARC = 1
-CURVE_SAMPLED_OPEN = 2
-CURVE_SAMPLED_CLOSED = 3
 CURVE_NURBS_OPEN = 4
 CURVE_NURBS_CLOSED = 5
 
@@ -268,18 +266,13 @@ def _pack_nurbs_record(curve):
     nc = curve if (hasattr(curve, "Knots") and hasattr(curve, "Points")) else curve.ToNurbsCurve()
     if nc is None:
         raise ValueError("curve cannot be converted to an exact NurbsCurve")
+    from . import nurbs_data
+
     try:
-        from . import nurbs_data
         order, rational, knots, cvs = nurbs_data.arrays(nc)
-        return int(order), bool(rational), [float(k) for k in knots], [float(v) for v in cvs]
-    except Exception:  # noqa: BLE001
-        pass
-    knots_raw = nc.Knots.ToList() if hasattr(nc.Knots, "ToList") else list(nc.Knots)
-    knots = [float(k) for k in knots_raw]
-    cvs = []
-    for cv in nc.Points:
-        cvs.extend((float(cv.X), float(cv.Y), float(cv.Z), float(getattr(cv, "W", 1.0))))
-    return int(nc.Order), bool(getattr(nc, "IsRational", False)), knots, cvs
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(f"{type(curve).__name__} NURBS data could not be read: {exc}") from exc
+    return int(order), bool(rational), [float(k) for k in knots], [float(v) for v in cvs]
 
 
 def pack_curve(curve):
