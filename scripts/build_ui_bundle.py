@@ -64,7 +64,7 @@ SURFACES = {
     "console/history/autocomplete/options": ("cmdbar.py", "command_history.py", "shell_input.py", "textfield.py", "options.py"),
     "viewports/title menus/navigation/grid/selection/gumball": ("views.py", "viewport_menu_data.py", "navigate.py", "grid_render.py", "select.py", "gumball.py", "preview.py"),
     "right/Layers": ("rightpanel.py", "layers.py", "layer_commands.py"),
-    "right/Properties": ("rightpanel.py", "object_properties.py", "user_text.py"),
+    "right/Properties": ("rightpanel.py", "object_properties.py"),
     "right/Display": ("rightpanel.py", "native_display_modes.py", "display_commands.py"),
     "right/Bug Report": ("bugreport.py", "textfield.py"),
     "right/AI chat": ("ai_assistant.py", "ai_transport.py", "textfield.py", "ui.py"),

@@ -269,8 +269,6 @@
       "spike/test_helix.py",
       "spike/review_v4/test_curve_degree.py",
       "spike/review_v4/test_curve_degree_gui.py",
-      "spike/review_v4/test_document_import.py",
-      "spike/test_document_user_text.py",
       "spike/review_v4/test_ai_evidence.py",
       "spike/test_polygon_behavior.py",
       "spike/test_polygon_behavior_gui.py",

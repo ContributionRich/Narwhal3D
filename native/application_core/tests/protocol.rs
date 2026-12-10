@@ -136,6 +136,39 @@ fn native_replay_order_spelling_empty_and_exact_lookup() {
 }
 
 #[test]
+fn period_keys_and_field_text_are_ordinary_exact_rows() {
+    // Live GetDocumentUserText lists every row and looks keys up exactly; a leading
+    // `.` does not hide a row in the native table, and `%<...>%`/`{...}` text is an
+    // opaque value. Replaces the live-path checks of the retired Python
+    // document_user_text.py model test (issue #518).
+    let s = Session::new(json!([
+        ["Material", "Brass"],
+        [".secret", "literal {Textfield} %<Date()>%"]
+    ]));
+    assert_eq!(
+        s.rows(),
+        json!([
+            ["Material", "Brass"],
+            [".secret", "literal {Textfield} %<Date()>%"]
+        ])
+    );
+    assert_eq!(
+        s.ok(json!({"op":"get","key":".secret","exact":true})),
+        json!({"status":"ok","found":true,"value":"literal {Textfield} %<Date()>%","key":".secret"})
+    );
+    assert_eq!(
+        s.ok(json!({"op":"get","key":".SECRET","exact":true}))["found"],
+        false
+    );
+    assert_eq!(
+        s.ok(json!({"op":"get","key":"secret","exact":false}))["found"],
+        false
+    );
+    s.set(".secret", Value::Null);
+    assert_eq!(s.rows(), json!([["Material", "Brass"]]));
+}
+
+#[test]
 fn document_user_text_count_matches_native_and_is_read_only() {
     // MEASURED from rhino3dm 8.35.0, including Main's integration fixtures.
     let fixtures = [

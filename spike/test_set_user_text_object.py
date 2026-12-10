@@ -160,7 +160,7 @@ def _load_command_stack():
     for module_name in (
         "cplane", "bridge", "gumball", "osnap", "coords", "options",
         "undo", "divide", "project", "extend",
-        "named_cplanes", "isolate_state", "selection_state", "user_text",
+        "named_cplanes", "isolate_state", "selection_state",
     ):
         _load(f"narwhal3d.{module_name}", f"narwhal3d/{module_name}.py")
     _load("narwhal3d.model", "narwhal3d/model.py")
