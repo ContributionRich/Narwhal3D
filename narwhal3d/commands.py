@@ -76,11 +76,6 @@ from . import isolate_state
 # previous selection set, keyed by model identity. Pure, with no bpy or rhino3dm
 # dependency.
 from . import selection_state
-# pure exact-name/property selection rules shared by SelGroup and later
-# property-selection commands (no bpy and no document mutation).
-# Attribute User Text's pure row rules are used by the Properties
-# model; command data itself remains in the document's ObjectAttributes.
-from . import user_text
 # the pure Grid settings model/store.  This command updates settings only;
 # viewport redraw and UI application remain separate responsibilities.
 from . import grid_settings

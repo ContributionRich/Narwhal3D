@@ -2232,6 +2232,194 @@
       },
       "issue": null,
       "note": "New native kind; the Python OCP twin is deleted. Exact: the unbounded plane, never a mesh."
+    },
+    {
+      "id": "orphaned-selection-filter-model",
+      "python_file": "narwhal3d/selection_filter.py",
+      "symbols": [
+        "OBJECT_TYPES",
+        "SUBOBJECT_TYPES",
+        "SelectionFilter"
+      ],
+      "bytes": 4974,
+      "native_adapter": null,
+      "native_replacement": "none: no production importer, no test, no string dispatch; only listed in the UI bundle surface map (issue #515)",
+      "status": "retired",
+      "reachable": "none: nothing imported narwhal3d.selection_filter; the SelectionFilter command is not implemented",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_ui_bundle.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "selection_filter.py restored with `from . import selection_filter` in commands.py: ledger check RED"
+        ]
+      },
+      "issue": 515
+    },
+    {
+      "id": "orphaned-document-notes-model",
+      "python_file": "narwhal3d/document_notes.py",
+      "symbols": [
+        "NotesLockedError",
+        "PrintPlacement",
+        "_TEMPLATE_PREFIXES",
+        "is_template_description_line",
+        "split_template_description",
+        "DocumentNotes",
+        "_coerce_bool",
+        "Notes"
+      ],
+      "bytes": 4761,
+      "native_adapter": null,
+      "native_replacement": "none: no production importer, no test, no string dispatch; the Notes panel is not implemented (issue #516)",
+      "status": "retired",
+      "reachable": "none: nothing imported narwhal3d.document_notes; templates.py only read a `document_notes` dict key",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "document_notes.py restored with `from . import document_notes` in commands.py: ledger check RED"
+        ]
+      },
+      "issue": 516
+    },
+    {
+      "id": "orphaned-template-catalog-model",
+      "python_file": "narwhal3d/templates.py",
+      "symbols": [
+        "_DESCRIPTION_PREFIXES",
+        "TemplateMetadata",
+        "NoTemplate",
+        "TemplateEntry",
+        "NO_TEMPLATE",
+        "is_description_line",
+        "split_description",
+        "_text",
+        "_field",
+        "metadata_from_reader",
+        "_default_reader",
+        "discover",
+        "TemplateCatalog"
+      ],
+      "bytes": 7914,
+      "native_adapter": null,
+      "native_replacement": "none: no production importer, no test, no string dispatch; the New-document template chooser is not implemented (issue #516)",
+      "status": "retired",
+      "reachable": "none: nothing imported narwhal3d.templates; its description-line rule duplicated the equally unreachable document_notes.py copy",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "templates.py restored with `from . import templates` in commands.py: ledger check RED"
+        ]
+      },
+      "issue": 516
+    },
+    {
+      "id": "orphaned-document-units-model",
+      "python_file": "narwhal3d/document_units.py",
+      "symbols": [
+        "_DISPLAY_MODES",
+        "_DECIMAL_RANGE",
+        "_FRACTION_DENOMINATORS",
+        "_number",
+        "_canonical_unit",
+        "DocumentUnits",
+        "DocumentUnits.conversion_plan",
+        "UnitsSettings"
+      ],
+      "bytes": 8798,
+      "native_adapter": null,
+      "native_replacement": "none: no production importer, no test; unit conversion and formatting already live in native/pure_core unit_ops.rs and unitformat.rs (issue #517)",
+      "status": "retired",
+      "reachable": "none: nothing imported narwhal3d.document_units; the `document_units` strings in automation_core actions.rs and spike tests are an unrelated JSON field value",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "native/pure_core/src/unit_ops.rs"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "document_units.py restored with `from . import document_units` in commands.py: ledger check RED"
+        ]
+      },
+      "issue": 517
+    },
+    {
+      "id": "unused-attribute-user-text-model",
+      "python_file": "narwhal3d/user_text.py",
+      "symbols": [
+        "PLAIN",
+        "BLOCK_ATTRIBUTE",
+        "TEXTFIELD",
+        "TYPES",
+        "SHARED_ALL",
+        "SHARED_SOME",
+        "Row",
+        "AggregateRow",
+        "Table",
+        "aggregate"
+      ],
+      "bytes": 6335,
+      "native_adapter": null,
+      "native_replacement": "none: imported by commands.py but never used; object user text runs through native_metadata and native/pure_core user_text_policy.rs (issue #518)",
+      "status": "retired",
+      "reachable": "none: commands.py imported the module and never referenced `user_text.`; no other importer, only the UI bundle surface map listed it",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs",
+          "spike/test_set_user_text_object.py",
+          "spike/test_ui_bundle.py"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "user_text.py restored with `from . import user_text` in commands.py: ledger check RED",
+          "user_text.py re-listed in build_ui_bundle SURFACES: spike/test_ui_bundle.py RED (required input missing)"
+        ]
+      },
+      "issue": 518
+    },
+    {
+      "id": "unused-document-user-text-model",
+      "python_file": "narwhal3d/document_user_text.py",
+      "symbols": [
+        "PLAIN",
+        "BLOCK_ATTRIBUTE",
+        "TEXTFIELD",
+        "TYPES",
+        "ThreeDMImportDependencyError",
+        "Row",
+        "Table",
+        "_ORIGINAL_INIT",
+        "_ORIGINAL_ADD",
+        "_ORIGINAL_GET",
+        "DocumentUserText"
+      ],
+      "bytes": 9145,
+      "native_adapter": null,
+      "native_replacement": "none: only its own model tests loaded it; live document user text is model.document_user_text/set_document_user_text over native/application_core/src/table.rs (issue #518)",
+      "status": "retired",
+      "reachable": "none: loaded by file path only from spike/test_document_user_text.py and spike/review_v4/test_document_import.py, both retired with it",
+      "evidence": {
+        "tests": [
+          "native/application_core/tests/protocol.rs::period_keys_and_field_text_are_ordinary_exact_rows",
+          "native/application_core/tests/protocol.rs::native_replay_order_spelling_empty_and_exact_lookup",
+          "spike/test_set_document_user_text.py",
+          "spike/test_get_document_user_text.py"
+        ],
+        "mutants": [
+          "native/application_core/src/table.rs find() refuses period-prefixed keys: period_keys_and_field_text_are_ordinary_exact_rows RED",
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
+        ]
+      },
+      "issue": 518,
+      "note": "Model-only assertions (CSV/TXT interchange, panel hiding of period keys, sort/search, paste-to-layouts, subclass hooks) went with the model; no live path implements them."
     }
   ]
 }
