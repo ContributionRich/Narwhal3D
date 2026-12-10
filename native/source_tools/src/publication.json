@@ -971,6 +971,8 @@
       "native/pure_core/tests/fixtures/windows_msvc_provenance.txt",
       "native/pure_core/tests/coords_golden.rs",
       "native/pure_core/tests/coords_message_golden.rs",
+      "native/pure_core/tests/pickconstraint_golden.rs",
+      "native/pure_core/tests/fixtures/pickconstraint_ui_parity.txt",
       "native/pure_core/tests/fixtures/alias_golden.txt",
       "native/pure_core/tests/fixtures/bearing_golden.txt",
       "native/pure_core/tests/fixtures/calc_boundary.txt",

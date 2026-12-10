@@ -1621,6 +1621,34 @@
       },
       "issue": 302,
       "note": "Retained as compatibility shims for narwhal3d/tangent_circle.py; delete when #302 lands."
+    },
+    {
+      "id": "pickconstraint-python-twins",
+      "python_file": "narwhal3d/pickconstraint.py",
+      "symbols": [
+        "_sub",
+        "_add",
+        "_scale",
+        "_dot",
+        "_unit"
+      ],
+      "bytes": 1487,
+      "native_adapter": "narwhal3d/native_pickconstraint.py",
+      "native_replacement": "native/pure_core/src/pickconstraint.rs narwhal_pure_core_pickconstraint_event_v1, narwhal_pure_core_pickconstraint_parse_v1, describe_v1, size_cursor_v1, ortho_effective_v1, prompt_policy_v1",
+      "status": "retired",
+      "reachable": "none: libnarwhal_pure_core is required; missing or wrong-ABI library raises PickConstraintCoreUnavailable with no Python fallback",
+      "evidence": {
+        "tests": [
+          "spike/test_native_pickconstraint.py",
+          "native/pure_core/tests/pickconstraint_golden.rs",
+          "native/pure_core/tests/fixtures/pickconstraint_ui_parity.txt"
+        ],
+        "mutants": [
+          "native/pure_core/src/pickconstraint.rs parse_constraint angle value + 1.0: parse_typed_tokens_hand_derived and frozen_parity_fixture_matches_rust RED"
+        ]
+      },
+      "issue": 389,
+      "note": "Deleted _sub/_add/_scale/_dot/_unit/_angle_dir and all Python fallback math in pickconstraint.py, ortho.py, and ui.py typed_size_cursor."
     }
   ]
 }
