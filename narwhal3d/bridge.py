@@ -4920,6 +4920,88 @@ _SUBOBJECT_REPLAYS = {}
 _SUBOBJECT_REPLAYS_MAX = 16
 
 
+#: Exact BinTools bytes of recipe replays PREPARED in the background after an Open, keyed
+#: by the recipe's stored JSON (content key: never stale). `_subobject_source` decodes one
+#: instead of replaying on the interaction path. Cleared by every new preparation.
+_PREPARED_REPLAYS = {}
+_PREPARE_STATE = {"generation": 0, "thread": None}
+
+
+def prepare_subobject_replays(objects):
+    """Replay every recipe-only solid among `objects` (geometries) in a background thread,
+    so the first sub-object pick after an Open never waits for a construction replay
+    (MEASURED: ~4 s for one 238-object document, ~2 s of it one validated prism).
+
+    The thread only moves bytes: it calls the native replay (a ctypes call that releases
+    the GIL and builds its own independent OCCT shapes) and stores the exact BinTools
+    result. Nothing is registered, decoded or attached to the document here; a later pick
+    decodes the bytes on the main thread exactly as `from_recipe` would. A replay the
+    native side refuses in-process (supervised Cap trees) is skipped and still replays on
+    demand. Returns the number of recipes queued. Orchestration only (Python owns threads).
+    """
+    import json
+    import threading
+
+    k = _kernel()
+    _PREPARED_REPLAYS.clear()
+    _PREPARE_STATE["generation"] += 1
+    generation = _PREPARE_STATE["generation"]
+    if _occt() is None:
+        return 0
+    pending = []
+    for geom in objects:
+        if not isinstance(geom, (r3.Brep, r3.Extrusion, r3.Surface)):
+            continue
+        try:
+            if k.master_of(geom) is not None:
+                continue
+            raw = geom.GetUserString(k.RECIPE_KEY)
+        except Exception:  # noqa: BLE001
+            continue
+        if raw and raw not in pending:
+            pending.append(raw)
+    if not pending:
+        return 0
+    try:
+        from . import native_geometry
+    except ImportError:  # direct-file loading outside the package
+        import native_geometry
+
+    def run():
+        for raw in pending:
+            if _PREPARE_STATE["generation"] != generation:
+                return                       # a newer document replaced this one
+            try:
+                payload = json.dumps(json.loads(raw), allow_nan=False)
+                result = native_geometry.replay_recipe(payload)
+            except Exception:  # noqa: BLE001 -- the pick replays on demand instead
+                continue
+            if result.ok and _PREPARE_STATE["generation"] == generation:
+                _PREPARED_REPLAYS[raw] = result.data
+
+    thread = threading.Thread(target=run, name="narwhal-prepare-replays", daemon=True)
+    _PREPARE_STATE["thread"] = thread
+    thread.start()
+    return len(pending)
+
+
+def _prepared_replay(geom):
+    """The background-prepared exact shape for `geom`'s recipe, decoded, or None."""
+    try:
+        raw = geom.GetUserString(_kernel().RECIPE_KEY)
+    except Exception:  # noqa: BLE001
+        return None
+    data = _PREPARED_REPLAYS.get(raw) if raw else None
+    if data is None:
+        return None
+    occt = _occt()
+    try:
+        return occt._downcast(occt.shape_from_bytes(data))
+    except Exception:  # noqa: BLE001 -- undecodable: replay on demand
+        _PREPARED_REPLAYS.pop(raw, None)
+        return None
+
+
 def _remember_subobject_replay(raw, shape):
     if not raw or shape is None:
         return
@@ -5008,7 +5090,9 @@ def _subobject_source(geom):
     k = _kernel()
     if _occt() is not None:
         source = "master" if k.master_of(geom) is not None else "recipe"
-        shape = _occt_operand(geom)
+        shape = _prepared_replay(geom) if source == "recipe" else None
+        if shape is None:
+            shape = _occt_operand(geom)
         if shape is not None:
             return source, shape
     if isinstance(geom, r3.Brep):

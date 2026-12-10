@@ -270,6 +270,7 @@ def main():
             check(not prism_calls, "unrelated Undo/Redo never replays make_prism")
         print(f"prism cold {cold_ms:.3f} ms / unchanged-source reuse {reuse_ms:.3f} ms; make_prism reuse calls 0", flush=True)
     moved_recipe_and_master_checks(ctx)
+    prepared_replay_checks(ctx)
     shape = bridge._occt_operand(obj(prism).Geometry)
     check(occt.is_airtight(shape) and math.isclose(occt.volume(shape), 2*math.pi, rel_tol=1e-10),
           "picker caching never substitutes faceted manufacturing geometry")
@@ -370,6 +371,47 @@ def moved_recipe_and_master_checks(ctx):
         parts = ui._brep_parts_all()[r]
         check(same(parts, r),
               f"non-similarity follows a fresh exact source ({counts})")
+
+
+def prepared_replay_checks(ctx):
+    """After an Open, recipe replays are prepared off the interaction path."""
+    _, p = ctx.add_geometry(bridge.make_box((60,0,0), (2,2,0), 3), "Prepared", 0)
+    ctx.undo.clear()
+    ui._brep_parts_cache.update(serial=object(), parts={})
+    queued = bridge.prepare_subobject_replays(o.Geometry for o in ctx.model.file.Objects)
+    bridge._PREPARE_STATE["thread"].join(60)
+    check(queued >= 1 and bridge._PREPARED_REPLAYS, f"recipe-only solids were prepared ({queued})")
+    calls = []
+    original = occt.from_recipe
+    def counted(recipe, *args, **kwargs):
+        calls.append(recipe["kind"])
+        return original(recipe, *args, **kwargs)
+    with patch.object(occt, "from_recipe", counted):
+        parts = ui._brep_parts_all()
+        check(not calls, f"the first pick after preparation replays nothing ({calls})")
+        check(vertices(parts[p]) == vertices(fresh_parts(p)),
+              "a prepared replay gives the same exact parts as a fresh replay")
+        # A prepared entry is keyed by recipe content: an edit can never be served stale.
+        ctx.begin_undo("edit prepared")
+        ctx.note_change()
+        value = kernel.recipe_of(obj(p).Geometry)
+        value["dz"] = 7
+        kernel.record_recipe(obj(p).Geometry, value)
+        ctx.end_undo()
+        calls.clear()
+        edited = ui._brep_parts_all()[p]
+        check(calls == ["box"] and max(q[2] for _,q in edited["vertices"]) == 7,
+              f"an edited recipe is replayed, never served from preparation ({calls})")
+    # Every New/Open ends in `_rebuild_display`, which must start the preparation.
+    from narwhal3d import file_commands
+    started = []
+    with patch.object(bridge, "prepare_subobject_replays", lambda objs: started.append(list(objs))):
+        file_commands._rebuild_display()
+    check(len(started) == 1 and len(started[0]) == len(ctx.model.file.Objects),
+          "New/Open prepares the document's recipe replays")
+    # A newer document's preparation discards the older one's results.
+    bridge.prepare_subobject_replays([])
+    check(not bridge._PREPARED_REPLAYS, "a new preparation clears the previous document's")
 
 
 if __name__ == "__main__":
