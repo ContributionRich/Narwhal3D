@@ -14624,42 +14624,30 @@ _constraint_cursor = None
 
 
 def _constraint_prompt(cmd):
-    """``(key, base)`` when `cmd` is at a POINT prompt that has a previous point.
-
-    Only POINT prompts: at a DISTANCE or NUMBER prompt (Circle's radius, Cylinder's
-    height) a typed number IS the answer and must reach the command untouched. A
-    prompt with no previous point has nothing to measure from, so a bare number there
-    also goes to the command, which explains itself.
-    """
+    """Host glue: inspect `cmd` attributes and delegate eligibility to pure_core."""
     if cmd is None:
         return None
-    if getattr(cmd, "pending_option", None) is not None:
-        return None
-    if getattr(cmd, "variable_points", False):
-        kind = commands.POINT
-    else:
-        steps = getattr(cmd, "steps", [])
-        idx = getattr(cmd, "step_index", 0)
-        if idx >= len(steps):
-            return None
-        kind = steps[idx][1]
-    if kind != commands.POINT:
+    has_pending = getattr(cmd, "pending_option", None) is not None
+    var_pts = bool(getattr(cmd, "variable_points", False))
+    steps = getattr(cmd, "steps", [])
+    idx = getattr(cmd, "step_index", 0)
+    step_is_point = (idx < len(steps)) and (steps[idx][1] == commands.POINT)
+    if not pickconstraint.prompt_eligible(
+            True, has_pending, var_pts, idx, len(steps), step_is_point,
+            True, True):
         return None
     last = getattr(cmd, "_last_point", None)
     base = last() if callable(last) else None
-    if base is None:
+    token = _cmd_token(cmd) if base is not None else None
+    if not pickconstraint.prompt_eligible(
+            True, has_pending, var_pts, idx, len(steps), step_is_point,
+            base is not None, token is not None):
         return None
-    # NOT id(cmd): CPython reuses an id once the object is freed, so the next Line
-    # could inherit the last one's constraint. A per-command token cannot collide.
-    token = _cmd_token(cmd)
-    if token is None:
-        return None
-    key = (token, len(getattr(cmd, "args", ())), getattr(cmd, "step_index", 0))
-    return key, base
+    return (token, len(getattr(cmd, "args", ())), idx), base
 
 
 def _cmd_token(cmd):
-    """A per-RUN identity for a command object (never reused, unlike `id`)."""
+    """Host glue: per-run identity stored on the Python command instance."""
     token = getattr(cmd, "_pick_token", None)
     if token is None:
         token = next(_pick_tokens)
@@ -14671,14 +14659,7 @@ def _cmd_token(cmd):
 
 
 def _typed_constraint(cmd):
-    """The constraint the command line would arm if Enter were pressed NOW, or None.
-
-    A number or ``<angle`` already present in the command line shapes the marker and
-    preview before Enter is pressed.
-    Built on a COPY of the armed constraint, so a typed angle combines with an
-    armed distance (and vice versa) exactly as Enter would combine them -- and
-    nothing is armed until Enter is actually pressed.
-    """
+    """Host glue: preview constraint built from `app_state.input_buffer`."""
     import copy as _copy
 
     prompt = _constraint_prompt(cmd)
@@ -14700,11 +14681,6 @@ def _typed_constraint(cmd):
     return c
 
 
-# ---------------------------------------------------------------------------
-# ORTHO. The pure `ortho` module owns the rule; this is the shared state and the one
-# path every point pick uses.
-# ---------------------------------------------------------------------------
-
 #: Persistent Grid Snap mode (`Snap`, `SetSnap`, status pane). Off at startup.
 _grid_snap_on = False
 
@@ -14722,15 +14698,12 @@ def set_grid_snap(on):
 
 
 def toggle_grid_snap():
-    on = set_grid_snap(not _grid_snap_on)
+    on = set_grid_snap(pickconstraint.toggle_state(_grid_snap_on))
     return f"Grid Snap {'on' if on else 'off'}"
 
 
-#: The persistent Ortho mode (status bar / F8 / `Ortho`). Off at start, as the reference CAD application's
-#: default status bar shows it.
+#: Persistent Ortho mode (status bar / F8 / `Ortho`).
 _ortho_on = False
-#: The ortho angle in degrees. application-defined until `OrthoAngle` is built: the reference CAD application's documented
-#: default (`ortho.DEFAULT_ANGLE`).
 _ortho_angle = ortho.DEFAULT_ANGLE
 
 
@@ -14739,7 +14712,7 @@ def ortho_on():
 
 
 def set_ortho(on):
-    """Set the persistent Ortho mode. Returns the new state."""
+    """Host glue: persist Ortho mode and tag viewport redraw."""
     global _ortho_on
     _ortho_on = bool(on)
     _remember_preferences({'ortho': _ortho_on})
@@ -14748,23 +14721,18 @@ def set_ortho(on):
 
 
 def toggle_ortho():
-    """Flip Ortho; returns the line to log."""
-    on = set_ortho(not _ortho_on)
+    """Host glue: flip Ortho via pure_core policy and return log line."""
+    on = set_ortho(pickconstraint.toggle_state(_ortho_on))
     return f"Ortho {'on' if on else 'off'}"
 
 
 def apply_ortho(cmd, point, area, shift_held):
-    """`point` restricted by Ortho for the running command's NEXT pick, or unchanged.
-
-    In effect when the persistent mode XOR Shift is ("Shift ... Toggles Ortho mode",
-    the reference CAD application keyboard documentation), and only once there is a previous point -- Ortho is
-    measured "from the last point created" (the reference CAD application documentation), so a command's first pick is
-    never restricted. In the plane of the pane the pick is made in."""
+    """Host glue: delegate Ortho eligibility and projection to pure_core."""
     if point is None or cmd is None or not ortho.effective(_ortho_on, shift_held):
         return point
     permits = getattr(cmd, "permits_ortho", None)
     if callable(permits) and not permits():
-        return point                      # e.g. a Rectangle's opposite corner (#152)
+        return point
     base = _snap_base(cmd)
     if base is None:
         return point
@@ -14772,7 +14740,7 @@ def apply_ortho(cmd, point, area, shift_held):
 
 
 def constrain_pick(cmd, point):
-    """Apply the armed constraint -- or the one being TYPED -- to a world point."""
+    """Host glue: apply armed or typed pick constraint to a world point."""
     prompt = _constraint_prompt(cmd)
     if prompt is None or point is None:
         return point
@@ -14786,60 +14754,47 @@ def constrain_pick(cmd, point):
 
 
 def pick_consumes_typed(cmd):
-    """True when a click now would use a constraint still sitting in the command
-    line -- the click then takes it, and the text must not be left behind."""
+    """Host glue: whether a click now consumes typed constraint text."""
     return _typed_constraint(cmd) is not None
 
 
 def typed_changed():
-    """The command-line text changed: re-shape the live preview without a mouse move."""
+    """Host glue: re-shape live preview when command-line buffer changes."""
     cmd = app_state.active_command
     if cmd is not None:
         _reapply_constraint_preview(cmd)
 
 
 def pick_constraint():
-    """The live constraint object (for tests and the report)."""
+    """Host glue: live constraint container."""
     return _pick_constraint
 
 
 def typed_size_cursor(cmd, cursor, area=None):
-    """Where the preview cursor goes for a SIZE being typed at a DISTANCE prompt, or None.
-
-    Typed values update distance previews before Enter. The typed-length rule above
-    covers point prompts only; circle radius and cylinder dimensions are distance
-    prompts, where the number IS the answer -- so nothing moved until Enter.
-
-    The cursor is placed where that size would land, using the SAME arithmetic the
-    command applies to the typed number:
-    * a step with an AXIS (a height; `axis_constraint`): origin + axis * value, signed,
-      as `_parse_distance` measures along the axis;
-    * otherwise (a radius): `_distance_base` + value along the cursor's direction, with
-      a Diameter / Circumference / Area size mode converted by `radius_from`.
-    Preview only: the typed text still goes to the command on Enter.
-    """
-    if (cmd is None or cursor is None
-            or getattr(cmd, "pending_option", None) is not None
-            or getattr(cmd, "_subcrv_state", None) is not None):
-        return None
-    steps = getattr(cmd, "steps", [])
-    idx = getattr(cmd, "step_index", 0)
-    if idx >= len(steps) or steps[idx][1] != commands.DISTANCE:
+    """Host glue: preview cursor for a typed DISTANCE prompt via pure_core."""
+    steps = getattr(cmd, "steps", []) if cmd is not None else []
+    idx = getattr(cmd, "step_index", 0) if cmd is not None else 0
+    step_is_dist = (idx < len(steps)) and (steps[idx][1] == commands.DISTANCE)
+    if not pickconstraint.size_cursor_eligible(
+            cmd is not None, cursor is not None,
+            getattr(cmd, "pending_option", None) is not None if cmd is not None else False,
+            getattr(cmd, "_subcrv_state", None) is not None if cmd is not None else False,
+            idx, len(steps), step_is_dist):
         return None
     text = (app_state.input_buffer or "").strip()
     if not text:
         return None
     try:
         value = commands.parse_number(text)
-    except Exception:  # noqa: BLE001 (not a number yet: "1.", "<", a name)
+    except Exception:  # noqa: BLE001
         return None
     axis = _command_axis_constraint(cmd, area or active_pane_area())
     if axis is not None:
-        (ox, oy, oz), d = axis
+        origin, d = axis
         extrusion_distance = getattr(cmd, "extrusion_typed_distance", None)
         if callable(extrusion_distance):
             value = extrusion_distance(value)
-        return (ox + d[0] * value, oy + d[1] * value, oz + d[2] * value)
+        return pickconstraint.size_cursor_axis(origin, d, value)
     base_fn = getattr(cmd, "_distance_base", None)
     base = base_fn() if callable(base_fn) else None
     if base is None:
@@ -14847,13 +14802,7 @@ def typed_size_cursor(cmd, cursor, area=None):
     if getattr(cmd, "size_mode", None) and idx == getattr(cmd, "_size_step_index", -1):
         value = cmd.radius_from(value, cmd.size_mode)
     plane = get_cplane(area) if area is not None else active_cplane()
-    v = [cursor[i] - base[i] for i in range(3)]
-    n = plane.zaxis
-    along = sum(v[i] * n[i] for i in range(3))
-    v = [v[i] - along * n[i] for i in range(3)]        # in the plane, as a radius is
-    length = sum(c * c for c in v) ** 0.5
-    u = [c / length for c in v] if length > 1e-9 else list(plane.xaxis)
-    return tuple(base[i] + u[i] * value for i in range(3))
+    return pickconstraint.size_cursor_radial(base, cursor, plane, value)
 
 
 def _pane_area(key):
@@ -14861,7 +14810,7 @@ def _pane_area(key):
 
 
 def _reapply_constraint_preview(cmd):
-    """Re-place the preview after a constraint changed, without a mouse move."""
+    """Host glue: update Blender preview cursor without a mouse move."""
     if _constraint_cursor is None:
         return
     pt = constrain_pick(cmd, _constraint_cursor)
@@ -14880,15 +14829,7 @@ def _feed_constrained_point(st, point):
 
 
 def handle_constraint_line(line):
-    """Intercept a submitted line that is a pick constraint. True if it was consumed.
-
-    * a bare number -> distance constraint (negative = incremental);
-    * ``<angle``     -> angle constraint;
-    * an EMPTY line while a constraint is armed -> place the point where the marker
-      is ("Right-click or press Enter", the reference CAD application documentation).
-
-    Everything else returns False and goes to the command exactly as before.
-    """
+    """Host glue: intercept submitted pick-constraint line and feed app_state."""
     st = app_state
     cmd = st.active_command
     prompt = _constraint_prompt(cmd)
@@ -14933,11 +14874,7 @@ def handle_constraint_line(line):
 
 
 def constraint_tab():
-    """Tab during a point pick: direction lock, then circle lock, then release.
-
-    Returns the new lock state, or False when Tab does not apply here (no command at
-    a point prompt with a previous point, or the cursor has not been seen yet).
-    """
+    """Host glue: Tab key handler for direction lock -> circle lock -> release."""
     st = app_state
     cmd = st.active_command
     prompt = _constraint_prompt(cmd)
@@ -14946,7 +14883,6 @@ def constraint_tab():
     key, base = prompt
     marker = _constraint_cursor
     if _pick_constraint.active_for(key) and _pick_constraint.lock is None:
-        # a distance/angle is armed: lock the direction through the CONSTRAINED marker
         marker = _pick_constraint.apply(marker)
     state = _pick_constraint.tab(key, base, active_cplane(), marker)
     note = _pick_constraint.describe() or "lock released"
