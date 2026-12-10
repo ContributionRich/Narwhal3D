@@ -1818,6 +1818,69 @@
         ]
       },
       "issue": 515
+    },
+    {
+      "id": "orphaned-document-notes-model",
+      "python_file": "narwhal3d/document_notes.py",
+      "symbols": [
+        "NotesLockedError",
+        "PrintPlacement",
+        "_TEMPLATE_PREFIXES",
+        "is_template_description_line",
+        "split_template_description",
+        "DocumentNotes",
+        "_coerce_bool",
+        "Notes"
+      ],
+      "bytes": 4761,
+      "native_adapter": null,
+      "native_replacement": "none: no production importer, no test, no string dispatch; the Notes panel is not implemented (issue #516)",
+      "status": "retired",
+      "reachable": "none: nothing imported narwhal3d.document_notes; templates.py only read a `document_notes` dict key",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "document_notes.py restored with `from . import document_notes` in commands.py: ledger check RED"
+        ]
+      },
+      "issue": 516
+    },
+    {
+      "id": "orphaned-template-catalog-model",
+      "python_file": "narwhal3d/templates.py",
+      "symbols": [
+        "_DESCRIPTION_PREFIXES",
+        "TemplateMetadata",
+        "NoTemplate",
+        "TemplateEntry",
+        "NO_TEMPLATE",
+        "is_description_line",
+        "split_description",
+        "_text",
+        "_field",
+        "metadata_from_reader",
+        "_default_reader",
+        "discover",
+        "TemplateCatalog"
+      ],
+      "bytes": 7914,
+      "native_adapter": null,
+      "native_replacement": "none: no production importer, no test, no string dispatch; the New-document template chooser is not implemented (issue #516)",
+      "status": "retired",
+      "reachable": "none: nothing imported narwhal3d.templates; its description-line rule duplicated the equally unreachable document_notes.py copy",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs"
+        ],
+        "mutants": [
+          "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
+          "templates.py restored with `from . import templates` in commands.py: ledger check RED"
+        ]
+      },
+      "issue": 516
     }
   ]
 }
