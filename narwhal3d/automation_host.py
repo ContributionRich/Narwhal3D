@@ -58,7 +58,10 @@ def _main_window_context():
     rebuild.
     """
     import contextlib
-    import bpy
+    try:
+        import bpy
+    except ImportError:  # No Blender host (the out-of-process bridge suites): no window.
+        return contextlib.nullcontext()
     context = bpy.context
     if getattr(context, "window", None) is not None:
         return contextlib.nullcontext()
