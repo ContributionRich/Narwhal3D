@@ -524,5 +524,8 @@ fn nurbs_nearest_refusals_and_callback_missing_derivatives() {
     );
     assert_eq!(out, [0.2, 0.2, 0.0, 0.0, 2.0]);
     assert_eq!(end, 0);
-    assert_eq!(ctx1.deriv_calls, 2);
+    // The seed's Newton (one answer, then the failure that stops it) and one stopped
+    // Newton for each sample interval the A2 kink scan opens (2026-12-10 transcript,
+    // previously spike/test_nearest25_owned.py).
+    assert_eq!(ctx1.deriv_calls, 7);
 }
