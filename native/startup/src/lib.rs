@@ -9,12 +9,16 @@
 //! * [`configure_runtime`]: build the runtime command line and environment. The resolved
 //!   document goes in [`ENV_OPEN`] and [`ENV_PROTOCOL`] marks the hand-over.
 //!
-//! `launch/bootstrap.py` reads only those two variables. It never parses the runtime's
+//! * [`request`]: the welcome's request vocabulary; [`request::ENV_UNITS`] hands the
+//!   admitted units to the bootstrap bridge.
+//!
+//! `launch/bootstrap.py` reads only those variables. It never parses the runtime's
 //! argument list. See `docs/NATIVE_STARTUP.md`.
 
 pub mod admission;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod fixtures;
+pub mod request;
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
@@ -106,7 +110,8 @@ pub fn configure_runtime(
         .env("NARWHAL3D_STATUSBAR_HEIGHT", STATUSBAR_HEIGHT)
         .env_remove("NARWHAL3D_UI_READY")
         .env_remove("NARWHAL3D_PRESENT_WATCHDOG")
-        .env(ENV_PROTOCOL, PROTOCOL);
+        .env(ENV_PROTOCOL, PROTOCOL)
+        .env(request::ENV_UNITS, request::units_value());
     match open {
         Some(path) => command.env(ENV_OPEN, path),
         None => command.env_remove(ENV_OPEN),
@@ -282,6 +287,10 @@ mod tests {
                 ("NARWHAL3D_STARTUP_PROTOCOL".into(), some("1")),
                 ("NARWHAL3D_STATUSBAR_HEIGHT".into(), some("37")),
                 ("NARWHAL3D_UI_READY".into(), None),
+                (
+                    "NARWHAL3D_WELCOME_UNITS".into(),
+                    some("Millimeters,Centimeters,Meters,Inches,Feet")
+                ),
             ]
         );
         // No launch file: an inherited value must not leak into the runtime.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 import builtins
 import os
 from pathlib import Path
@@ -38,11 +39,13 @@ ast.fix_missing_locations(module)
 opened = []
 commands = []
 saved = []
-welcome_units = {"Millimeters", "Centimeters", "Meters", "Inches", "Feet"}
+# The vocabulary lives only in Rust; read it from there so the bridge is tested against it.
+request_rust = (ROOT / "native" / "startup" / "src" / "request.rs").read_text(encoding="utf-8")
+welcome_units = re.findall(r'"([A-Za-z]+)"',
+                           re.search(r"pub const NEW_UNITS[^=]*= \[([^\]]*)\]", request_rust)[1])
 namespace = {
     "os": os,
     "sys": sys,
-    "_WELCOME_UNITS": welcome_units,
     "_open_launch_file": lambda path: opened.append(path),
 }
 exec(compile(module, "launch/bootstrap.py", "exec"), namespace)
@@ -72,6 +75,7 @@ sys.modules["narwhal3d.state"] = state_module
 with tempfile.TemporaryDirectory(prefix="narwhal-welcome-test-") as temporary:
     request = Path(temporary) / "request"
     os.environ["NARWHAL3D_WELCOME_REQUEST"] = str(request)
+    os.environ["NARWHAL3D_WELCOME_UNITS"] = ",".join(welcome_units)
     os.environ.pop("NARWHAL3D_UI_READY", None)
 
     request.write_text("open-dialog\n", encoding="utf-8")
@@ -118,13 +122,13 @@ with tempfile.TemporaryDirectory(prefix="narwhal-welcome-test-") as temporary:
           "Open request waits while the application UI is not ready")
     check(not request.exists() and state["lines"] == ["open-dialog"],
           "atomic request is retained in timer state after its file is consumed")
-    request.write_text("new\n", encoding="utf-8")
-    check(welcome_request(state) == 0.1 and state["lines"] == ["new"],
+    request.write_text("new\nMillimeters\n", encoding="utf-8")
+    check(welcome_request(state) == 0.1 and state["lines"] == ["new", "Millimeters"],
           "a later pre-readiness choice replaces the earlier pending action")
     os.environ["NARWHAL3D_UI_READY"] = "1"
     check(welcome_request(state) == 0.1
           and commands == ["New", "-Units", "Millimeters"] and saved == [True],
-          "default New choice uses real scripted Units command and becomes the baseline")
+          "New choice uses real scripted Units command and becomes the baseline")
 
     request.write_text("new\nInches\n", encoding="utf-8")
     check(welcome_request(state) == 0.1
@@ -147,6 +151,19 @@ with tempfile.TemporaryDirectory(prefix="narwhal-welcome-test-") as temporary:
     check(welcome_request(invalid_state) == 0.1 and commands == before_invalid,
           "unknown welcome units are refused instead of silently substituted")
 
+    request.write_text("new\n", encoding="utf-8")
+    check(welcome_request({"tries": 0, "lines": None}) == 0.1 and commands == before_invalid,
+          "a New request without a unit is refused; the bridge has no default of its own")
+
+    os.environ.pop("NARWHAL3D_WELCOME_UNITS")
+    request.write_text("new\nInches\n", encoding="utf-8")
+    check(welcome_request({"tries": 0, "lines": None}) == 0.1 and commands == before_invalid,
+          "without the native unit hand-over every unit is refused, never guessed")
+    request.write_text("new\n\n", encoding="utf-8")
+    check(welcome_request({"tries": 0, "lines": None}) == 0.1 and commands == before_invalid,
+          "an empty unit is refused even without the native unit hand-over")
+    os.environ["NARWHAL3D_WELCOME_UNITS"] = ",".join(welcome_units)
+
     request.write_text("open-dialog\n", encoding="utf-8")
     open_dialog_state = {"tries": 0, "lines": None}
     check(welcome_request(open_dialog_state) == 0.1 and commands[-1] == "Open",
@@ -168,6 +185,7 @@ with tempfile.TemporaryDirectory(prefix="narwhal-welcome-test-") as temporary:
           "queued action executes before its close marker stops the listener")
 
 os.environ.pop("NARWHAL3D_WELCOME_REQUEST", None)
+os.environ.pop("NARWHAL3D_WELCOME_UNITS", None)
 os.environ.pop("NARWHAL3D_UI_READY", None)
 
 # The bootstrap opens only the native entry's hand-over and never re-parses argv.
@@ -359,7 +377,8 @@ top_tabs_end = rust.index("fn recent_grid", top_tabs_start)
 top_tabs = rust[top_tabs_start:top_tabs_end]
 check("welcome-drag" not in rust
       and 'self.send_request("open-dialog"' not in top_tabs
-      and all(unit in rust for unit in welcome_units)
+      and len(welcome_units) == 5 and "_WELCOME_UNITS =" not in source
+      and "NEW_UNITS.into_iter()" in rust
       and 'self.submit_and_hide("new", Some(unit), ui.ctx())' in rust
       and 'Button::new(RichText::new("Choose a model…")' in rust
       and 'ui.heading("Narwhal 3D")' in rust,

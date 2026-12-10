@@ -42,7 +42,6 @@ def _presentation_watchdog():
 
 
 _WELCOME_STATE = {"tries": 0, "lines": None}
-_WELCOME_UNITS = frozenset({"Millimeters", "Centimeters", "Meters", "Inches", "Feet"})
 
 
 def _welcome_request(state=None):
@@ -100,10 +99,11 @@ def _welcome_request(state=None):
         if action == "open-dialog":
             app_state.feed_line("Open")
         else:
-            unit = lines[1] if len(lines) > 1 else "Millimeters"
-            if unit not in _WELCOME_UNITS:
-                print(f"[narwhal3d] welcome refused unknown unit {unit!r}",
-                      file=sys.stderr, flush=True)
+            admitted = os.environ.get("NARWHAL3D_WELCOME_UNITS", "").split(",")
+            unit = lines[1] if len(lines) > 1 else None
+            if not unit or unit not in admitted:  # vocabulary: narwhal_startup::request
+                print(f"[narwhal3d] welcome refused unit {unit!r}: not in "
+                      "NARWHAL3D_WELCOME_UNITS", file=sys.stderr, flush=True)
                 state["lines"] = None
                 return 0.1
             # Use the real command paths. New may be cancelled to protect unsaved work, so only
