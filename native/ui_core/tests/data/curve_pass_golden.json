@@ -1,0 +1,108 @@
+{
+  "curve_pass": {
+    "after_settle": {
+      "builds": 0,
+      "dirty": 0,
+      "errors": 0,
+      "folds": 3,
+      "groups": 2,
+      "hidden": 0,
+      "static": 70
+    },
+    "before_settle": {
+      "builds": 0,
+      "dirty": 65,
+      "errors": 0,
+      "folds": 2,
+      "groups": 2,
+      "hidden": 0,
+      "static": 70
+    },
+    "dirty_64": {
+      "builds": 0,
+      "dirty": 64,
+      "errors": 0,
+      "folds": 1,
+      "groups": 2,
+      "hidden": 0,
+      "static": 70
+    },
+    "idle": {
+      "builds": 0,
+      "dirty": 0,
+      "errors": 0,
+      "folds": 1,
+      "groups": 2,
+      "hidden": 0,
+      "static": 70
+    },
+    "initial": {
+      "builds": 0,
+      "dirty": 0,
+      "errors": 0,
+      "folds": 1,
+      "groups": 2,
+      "hidden": 0,
+      "static": 70
+    },
+    "initial_names_count": 70,
+    "max_age_fold": {
+      "builds": 0,
+      "dirty": 0,
+      "errors": 0,
+      "folds": 2,
+      "groups": 2,
+      "hidden": 0,
+      "static": 70
+    },
+    "plan_after_c00_dirty": {
+      "0": [
+        [
+          10,
+          10
+        ]
+      ]
+    },
+    "while_nav": {
+      "builds": 0,
+      "dirty": 65,
+      "errors": 0,
+      "folds": 2,
+      "groups": 2,
+      "hidden": 0,
+      "static": 70
+    }
+  },
+  "zoom_retess": {
+    "arm_deferred_pan": 2,
+    "arm_initial": 1,
+    "arm_small_same_view": 1,
+    "deferred_live": [
+      "off_coarse"
+    ],
+    "queue_full": [
+      [
+        2,
+        "off_coarse",
+        40
+      ],
+      [
+        1,
+        "on_dense",
+        40
+      ],
+      [
+        0,
+        "on_coarse",
+        40
+      ]
+    ],
+    "queue_live": [
+      [
+        0,
+        "on_coarse",
+        40
+      ]
+    ]
+  }
+}

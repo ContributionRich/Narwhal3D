@@ -63,6 +63,7 @@ from . import shell_input
 from . import grid_render
 from . import theme_bindings
 from . import preferences
+from . import native_curve_pass
 from . import edge_handles
 from . import extrude_preview
 from . import sessionlog
@@ -4563,49 +4564,60 @@ _curve_pass = {
 _layer_curve_batches = _curve_pass
 
 
+def _curve_doc_key_str(doc):
+    """Deterministic string key for Rust state machines (host `_doc_key` glue)."""
+    return None if doc is None else repr(doc)
+
+
+def _sync_curve_dg_view(res, names=None):
+    """Mirror Rust depsgraph counters into `_curve_dg` for external host readers."""
+    dg = _curve_dg
+    dg["serial"] = res["serial"]
+    dg["vis"] = res["vis"]
+    dg["scene"] = res["scene"]
+    dg["t"] = res["t"]
+    if names is not None:
+        s = res["serial"]
+        for n in names:
+            dg["changed"][n] = s
+
+
 @bpy.app.handlers.persistent
 def _curve_depsgraph_update(_scene, depsgraph):
-    """`depsgraph_update_post`: note which objects' geometry/transform changed."""
+    """`depsgraph_update_post` host glue: classify Blender updates, delegate to Rust."""
     import time
 
-    dg = _curve_dg
-    dg["serial"] += 1
-    s = dg["serial"]
-    changed = dg["changed"]
+    changed = []
     vis = scene = False
     try:
         for u in depsgraph.updates:
             idb = u.id
             if isinstance(idb, bpy.types.Object):
                 if u.is_updated_geometry or u.is_updated_transform:
-                    changed[idb.name] = s
+                    changed.append(idb.name)
             elif isinstance(idb, bpy.types.Scene):
                 scene = True
             elif not isinstance(idb, (bpy.types.Mesh, bpy.types.Material)):
                 vis = True
     except Exception:  # noqa: BLE001
         vis = scene = True
-    if vis:
-        dg["vis"] = s
-    if scene:
-        dg["scene"] = s
-    dg["t"] = time.monotonic()
+    res = native_curve_pass.default_engine().call(
+        native_curve_pass.OP_DEPSGRAPH_UPDATE,
+        {"changed": changed, "vis": vis, "scene": scene, "now": time.monotonic()},
+    )
+    _sync_curve_dg_view(res, changed)
 
 
 def _curve_display_changed(names, removed=False):
-    """`bridge.note_display_changed` listener: the same record a depsgraph geometry /
-    transform update makes. With the patched Blender, app-drawn objects are outside the
-    dependency graph and raise no depsgraph update at all, so this is THE signal."""
+    """`bridge.note_display_changed` listener: forward display changes to Rust."""
     import time
 
-    dg = _curve_dg
-    dg["serial"] += 1
-    s = dg["serial"]
-    for n in names:
-        dg["changed"][n] = s
-    if removed:
-        dg["vis"] = s
-    dg["t"] = time.monotonic()
+    name_list = list(names)
+    res = native_curve_pass.default_engine().call(
+        native_curve_pass.OP_DISPLAY_CHANGED,
+        {"names": name_list, "removed": bool(removed), "now": time.monotonic()},
+    )
+    _sync_curve_dg_view(res, name_list)
 
 
 def _attach_curve_depsgraph_handler():
@@ -4651,8 +4663,15 @@ def _curve_record(ob):
     recs = _curve_pass["recs"]
     name = ob.name
     rec = recs.get(name)
-    if (rec is not None and rec["key"] == key
-            and rec["serial"] >= _curve_dg["changed"].get(name, 0)):
+    stale_res = native_curve_pass.default_engine().call(
+        native_curve_pass.OP_RECORD_STALE,
+        {
+            "name": name,
+            "key_matches": rec is not None and rec["key"] == key,
+            "rec_serial": int(rec["serial"]) if rec is not None else 0,
+        },
+    )
+    if not stale_res["stale"]:
         return rec
     nv, ne = key[2], key[3]
     if ne:
@@ -4671,213 +4690,201 @@ def _curve_record(ob):
     else:
         lines = np.zeros((0, 3), dtype=np.float32)
         lo = hi = None
-    rec = {"key": key, "serial": _curve_dg["serial"], "lines": lines,
+    rec = {"key": key, "serial": stale_res["serial"], "lines": lines,
            "lo": lo, "hi": hi, "n": len(lines)}
     recs[name] = rec
     return rec
 
 
 def _curve_style(name, cmap):
-    """``(rgba, width)`` a curve is drawn in when not selected."""
+    """``(rgba, width)`` from Rust curve-pass style policy."""
     c = cmap.get(name)
-    if c is not None:
-        return c, CURVE_LAYER_WIDTH
-    return WIRE_COLOR + (1.0,), CURVE_WIRE_WIDTH
+    res = native_curve_pass.default_engine().call(
+        native_curve_pass.OP_CURVE_STYLE,
+        {"layer_rgba": list(c) if c is not None else None, "wire_rgb": list(WIRE_COLOR)},
+    )
+    return tuple(res["rgba"]), float(res["width"])
 
 
-def _curve_fold(coll, st, key):
-    """Rebuild the static per-colour arrays from every shown curve (CPU side)."""
+def _curve_fold(coll, st, key, stale_changed=(), now=None):
+    """Host glue: read Blender curve meshes, delegate grouping/ranges to Rust."""
+    import time
     import numpy as np
 
-    dg = _curve_dg
+    eng = native_curve_pass.default_engine()
     recs = st["recs"]
-    for n, s in dg["changed"].items():
+    for n, s in stale_changed:
         r = recs.get(n)
         if r is not None and r["serial"] < s:
             del recs[n]
-    dg["changed"] = {}
+    _curve_dg["changed"] = {}
     hidden = st["hidden"]
     cmap = st["cmap"]
-    present = set()
+    present = []
+    present_set = set()
     object_refs = {}
-    groups = {}
+    rec_by_name = {}
+    curves_in = []
     for ob in coll.objects:
         name = ob.name
-        present.add(name)
+        present.append(name)
+        present_set.add(name)
         object_refs[name] = ob
         if name in hidden:
             continue
         rec = _curve_record(ob)
         if rec is None or not rec["n"]:
             continue
-        groups.setdefault(_curve_style(name, cmap), []).append((name, rec))
-    for n in [n for n in recs if n not in present]:
+        rec_by_name[name] = rec
+        c = cmap.get(name)
+        curves_in.append({
+            "name": name,
+            "count": int(rec["n"]),
+            "rgba": list(c) if c is not None else None,
+        })
+    for n in [n for n in recs if n not in present_set]:
         del recs[n]
-    out, totals, ranges, names, los, his = [], [], {}, [], [], []
-    for gi, ((rgba, width), members) in enumerate(groups.items()):
-        off = 0
-        arrs = []
-        for name, rec in members:
-            k = rec["n"]
-            ranges[name] = (gi, off, k)
-            off += k
-            arrs.append(rec["lines"])
-            names.append(name)
-            los.append(rec["lo"])
-            his.append(rec["hi"])
-        out.append((rgba, width, np.concatenate(arrs)))
-        totals.append(off)
+    res = eng.call(
+        native_curve_pass.OP_COMMIT_FOLD,
+        {
+            "items_ver": int(key[0]),
+            "present": present,
+            "curves": curves_in,
+            "wire_rgb": list(WIRE_COLOR),
+            "now": time.monotonic() if now is None else float(now),
+        },
+    )
+    try:
+        out, totals, names, los, his = [], [], [], [], []
+        for grp in res["groups"]:
+            arrs = []
+            for name in grp["members"]:
+                rec = rec_by_name[name]
+                arrs.append(rec["lines"])
+                names.append(name)
+                los.append(rec["lo"])
+                his.append(rec["hi"])
+            out.append((tuple(grp["rgba"]), float(grp["width"]), np.concatenate(arrs)))
+            totals.append(int(grp["total"]))
+    except Exception:
+        eng.call(native_curve_pass.OP_INVALIDATE_FOLD, {})
+        raise
+    ranges = {n: (int(v[0]), int(v[1]), int(v[2])) for n, v in res["ranges"].items()}
     st.update(fold_key=key, groups=out, totals=totals, ranges=ranges, pick_names=names,
-              present=frozenset(present), objects=object_refs,
+              present=frozenset(present_set), objects=object_refs,
               pick_lo=np.array(los, dtype=np.float64).reshape(-1, 3),
               pick_hi=np.array(his, dtype=np.float64).reshape(-1, 3),
               dirty=frozenset(), dirty_serial=-1, plan={}, objb={}, sel_key=None,
-              sel_batch=None)
-    st["folds"] += 1
+              sel_batch=None, folds=int(res["folds"]))
 
 
-def _curve_reconcile(coll, st):
-    """Mark as changed every curve the static batches do not account for: present but
-    neither folded nor already changed (a rename, an object linked without
-    `note_display_changed`), or folded but gone. Names only -- one C-side `keys` and
-    two set differences."""
-    dg = _curve_dg
-    present = set(coll.objects.keys())
-    folded = st.get("present") or frozenset()     # every name the last fold saw
-    changed = dg["changed"]
-    odd = [n for n in present if n not in folded and n not in changed]
-    odd += [n for n in folded if n not in present and n not in changed]
-    if odd:
-        dg["serial"] += 1
-        for n in odd:
-            changed[n] = dg["serial"]
+def _curve_reconcile(coll, st, doc=None):
+    """Host glue: read collection keys, delegate reconciliation to Rust."""
+    res = native_curve_pass.default_engine().call(
+        native_curve_pass.OP_RECONCILE,
+        {"present": list(coll.objects.keys()), "doc_key": _curve_doc_key_str(doc)},
+    )
+    _curve_dg["serial"] = int(res["serial"])
 
 
-def _curve_plan(st):
-    """Which objects are dirty, and which ranges of each static batch still draw."""
-    dirty = set()
-    changed = _curve_dg["changed"]
-    # one map, not `bpy.data.objects.get` per name (~0.1 ms each -- Verified 60-120 ms a
-    # frame with a few hundred changed curves during a zoom)
-    objs = ({ob.name: ob for ob in bpy.data.objects} if len(changed) > 32 else None)
-    for n in changed:
+def _curve_plan(st, changed_names=None):
+    """Host glue: check `bpy.data.objects` / `bridge.is_app_drawn`, delegate plan to Rust."""
+    names = list(_curve_dg["changed"]) if changed_names is None else list(changed_names)
+    objs = ({ob.name: ob for ob in bpy.data.objects} if len(names) > 32 else None)
+    cands = []
+    for n in names:
         ob = objs.get(n) if objs is not None else bpy.data.objects.get(n)
-        if ob is None:
-            if n in st["ranges"]:
-                dirty.add(n)               # GONE: its static range must not draw
-        elif bridge.is_app_drawn(ob):
-            dirty.add(n)
-    excl = {}
-    for n in dirty:
-        r = st["ranges"].get(n)
-        if r is not None:
-            excl.setdefault(r[0], []).append((r[1], r[2]))
-    plan = {}
-    for gi, spans in excl.items():
-        spans.sort()
-        segs, pos = [], 0
-        for a, c in spans:
-            if a > pos:
-                segs.append((pos, a - pos))
-            pos = max(pos, a + c)
-        total = st["totals"][gi]
-        if total > pos:
-            segs.append((pos, total - pos))
-        plan[gi] = segs
-    st.update(dirty=frozenset(dirty), plan=plan, dirty_serial=_curve_dg["serial"])
+        cands.append({
+            "name": n,
+            "exists": ob is not None,
+            "app_drawn": bool(ob is not None and bridge.is_app_drawn(ob)),
+        })
+    res = native_curve_pass.default_engine().call(
+        native_curve_pass.OP_COMMIT_PLAN,
+        {"candidates": cands},
+    )
+    plan = {int(k): [(int(a), int(c)) for a, c in segs] for k, segs in res["plan"].items()}
+    st.update(dirty=frozenset(res["dirty"]), plan=plan, dirty_serial=int(res["dirty_serial"]))
 
 
 def _curve_sync():
-    """Bring the curve pass's CPU state up to date; the state, or None (no curves)."""
+    """Host glue: apply layer/visibility state, delegate fold/plan policy to Rust."""
     import time
 
     coll = bpy.data.collections.get(bridge.CURVE_COLLECTION)
     if coll is None:
         return None
-    # The document decides what is shown (Hide/Show, Lock, layer On/Off). Applied HERE,
-    # before any curve is drawn: the right band applied it too, but a band draws after
-    # the panes, so the first frame after `Hide` still drew the hidden curve in the
-    # selection colour (Verified, a focused runtime check). Cheap: it early-outs
-    # unless the document, a layer flag or the scene changed.
     try:
         apply_layer_state()
     except Exception as e:  # noqa: BLE001
         print(f"[narwhal3d] layer state not applied: {e!r}")
+    eng = native_curve_pass.default_engine()
     st = _curve_pass
     dg = _curve_dg
     items = _curve_colour_map()
     if st["items"] is not items:
-        # held, and versioned: an id alone could be reused by the NEXT map
         st["items"] = items
         st["items_ver"] += 1
         st["cmap"] = items
-    # the hidden set also reads `hide_get`, whose `hide_set` reports only the Scene
-    vis_key = (dg["vis"], dg["scene"])
-    if st["hidden_vis"] != vis_key:
-        hid = set()
+    doc = _doc_key()
+    pf = eng.call(
+        native_curve_pass.OP_SYNC_PREFLIGHT,
+        {
+            "doc_key": _curve_doc_key_str(doc),
+            "vis_override": int(dg["vis"]),
+            "scene_override": int(dg["scene"]),
+        },
+    )
+    if pf["need_hidden"]:
+        hid = []
         for ob in coll.objects:
             try:
                 if ob.hide_viewport or ob.hide_get():
-                    hid.add(ob.name)
+                    hid.append(ob.name)
             except Exception:  # noqa: BLE001 (not in this view layer: not shown)
-                hid.add(ob.name)
-        if hid != st["hidden"]:
-            st["hidden"] = frozenset(hid)
-        st["hidden_vis"] = vis_key
-    # The document key is NOT part of the fold key: a document change reaches the
-    # pass as named display changes (`bridge.note_display_changed`: mesh written,
-    # object added or removed), drawn per object until the next fold, and as colour /
-    # hidden changes (both in the key). Refolding every curve
-    # curves on every document change was 23-77 ms of the first frame after a Delete,
-    # its undo, or a Gumball release. What no writer announces -- a rename, an object
-    # linked by other code -- is found by `_curve_reconcile` once per document state.
-    key = (st["items_ver"], st["hidden"])
-    doc = _doc_key()
-    doc_moved = doc is None or doc != st.get("fold_doc")
+                hid.append(ob.name)
+        eng.call(native_curve_pass.OP_SET_HIDDEN, {"hidden": hid})
+        st["hidden"] = frozenset(hid)
+        st["hidden_vis"] = (int(pf["vis"]), int(pf["scene"]))
+    doc_moved = bool(pf["doc_moved"])
     if doc_moved:
-        _curve_reconcile(coll, st)
+        _curve_reconcile(coll, st, doc)
         st["fold_doc"] = doc
+    key = (st["items_ver"], st["hidden"])
     now = time.monotonic()
-    # Fold the dirty objects back into the static batches once the changes settle --
-    # or, while a long stream of them runs (the sliced zoom re-tessellation rewrites
-    # thousands of meshes), at most every CURVE_FOLD_EVERY_S: Verified, letting them
-    # pile up to 3,000 per-object batches made every frame of a zoom 170-400 ms.
-    many = len(dg["changed"]) > CURVE_DIRTY_FOLD
-    # ...and never while the user navigates: a view change is no depsgraph update, so
-    # "settled" came true 0.3 s into a pan started after a zoom pass's last slice, and
-    # the fold (~30 ms + re-uploading ~1M vertices) landed in the pan (Verified,
-    # a focused runtime check). The document key still folds at once (below).
-    settled = many and not navigating() and (
-        now - dg["t"] > CURVE_SETTLE_S
-        or now - st.get("fold_t", 0.0) > CURVE_FOLD_EVERY_S)
-    # (a document change of MANY objects -- an Open, a rebuild -- folds at once, as
-    # drawing thousands of per-object batches until it settles would be far slower)
-    if key != st["fold_key"] or settled or (doc_moved and many):
-        _curve_fold(coll, st, key)
+    dec = eng.call(
+        native_curve_pass.OP_SYNC_DECIDE,
+        {"items_ver": int(st["items_ver"]), "doc_moved": doc_moved, "now": now},
+    )
+    if dec["should_fold"]:
+        _curve_fold(coll, st, key, dec["stale_changed"], now)
         st["fold_t"] = now
-    if st["dirty_serial"] != dg["serial"]:
-        _curve_plan(st)
+    if dec["needs_plan"]:
+        _curve_plan(st, [] if dec["should_fold"] else dec["changed_names"])
     return st
 
 
 def curve_pass_stats():
-    """Counters of the curve pass (for tests and probes)."""
+    """Counters of the curve pass from Rust state + host GPU counters."""
     st = _curve_pass
-    return {"folds": st["folds"], "builds": st["builds"], "dirty": len(st["dirty"]),
-            "static": len(st["ranges"]), "groups": len(st["totals"]),
-            "hidden": len(st["hidden"]), "errors": st["errors"]}
+    return native_curve_pass.default_engine().call(
+        native_curve_pass.OP_STATS,
+        {"builds": int(st["builds"]), "errors": int(st["errors"])},
+    )
 
 
 def curve_pass_names():
-    """Names the curve pass draws right now (static + dirty, hidden ones excluded)."""
+    """Names the curve pass draws right now, computed by Rust."""
     st = _curve_sync()
     if st is None:
         return set()
     coll = bpy.data.collections.get(bridge.CURVE_COLLECTION)
-    present = set(coll.objects.keys()) if coll is not None else set()
-    # (a removed curve stays `dirty` -- its static range masked -- until the next fold)
-    return (set(st["ranges"]) - st["dirty"]) | ((set(st["dirty"]) - st["hidden"])
-                                                & present)
+    present = list(coll.objects.keys()) if coll is not None else []
+    res = native_curve_pass.default_engine().call(
+        native_curve_pass.OP_PASS_NAMES,
+        {"present": present},
+    )
+    return set(res["names"])
 
 
 def draw_curves():
@@ -4918,6 +4925,9 @@ def draw_curves():
             if any(c is None for _r, _w, c in st["groups"]):
                 # uploaded (and freed) for the other shader kind: fold afresh
                 st["fold_key"] = None
+                native_curve_pass.default_engine().call(
+                    native_curve_pass.OP_INVALIDATE_FOLD, {}
+                )
                 if _curve_sync() is None:
                     return
             built = []
@@ -16156,49 +16166,64 @@ _retess_done = {"doc": None, "ppu": None, "deferred": 0, "moved": None}
 RETESS_PPU_STEP = 1.1
 
 
-def note_view_zoom(region, rv3d):
-    """Called from the pane draw pass: record this pane's scale, arm a rebuild.
+def _region_ptr(region):
+    """Host glue: extract stable integer pointer for a Blender region."""
+    try:
+        return int(region.as_pointer())
+    except Exception:  # noqa: BLE001
+        return int(id(region))
 
-    Cheap by design -- it must be, because it runs on every pane on every redraw.
-    It does no mesh work at all (see design point 1 above); it remembers this pane's
-    `pixels_per_unit` and arms a one-shot timer ONLY when the largest pane scale moved
-    by more than `RETESS_PPU_STEP` since the last pass, or the document changed.
-    """
+
+def _rv3d_payload(rv3d):
+    """Host glue: read Blender `RegionView3D` matrix/distance/projection."""
+    try:
+        mat = [float(v) for row in rv3d.view_matrix for v in row]
+        if len(mat) != 16:
+            return None
+        return mat, float(rv3d.view_distance), bool(rv3d.is_perspective)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _mesh_density_state_list(name, objects=None):
+    st = _mesh_density_state(name, objects)
+    if st is None:
+        return None
+    return [int(st[0]), int(st[1]), int(st[2]), None if st[3] is None else float(st[3])]
+
+
+def note_view_zoom(region, rv3d):
+    """Host glue: read pane scale/view from Blender, delegate zoom arming to Rust."""
+    import time
+
     global _retess_armed, _retess_ppu
     if region is None or rv3d is None:
         return
-    # measured at the ORBIT CENTRE: in a perspective pane the scale at the world origin
-    # changes when orbiting around another point and can arm work despite no zoom. At
-    # the pivot, an orbit leaves the scale unchanged.
     ppu = _pixels_per_unit(region, rv3d, tuple(rv3d.view_location))
     if ppu is None or ppu <= 0.0:
         return
-    _note_view_motion(region, rv3d)
-    try:
-        _pane_ppu[region.as_pointer()] = ppu
-    except Exception:  # noqa: BLE001
-        _pane_ppu[id(region)] = ppu
-    # the most zoomed-in pane sets the requirement, because one display mesh serves
-    # all four panes -- tessellating for the coarsest would leave the closest faceted
-    target = max(_pane_ppu.values())
-    _retess_ppu = target
-    if _retess_armed:
-        return
-    done = _retess_done["ppu"]
-    if (done is not None and _retess_done["doc"] == _doc_key()
-            and max(target / done, done / target) < RETESS_PPU_STEP
-            # ...unless the last pass DEFERRED off-screen curves that are too coarse
-            # for this zoom and the view has moved since, which may have brought them
-            # on screen (see `_retess_queue`). Nothing deferred: a pan or orbit arms
-            # nothing at all.
-            and not (_retess_done.get("deferred")
-                     and _retess_done.get("moved") != _view_motion["t"])):
+    ptr = _region_ptr(region)
+    view = _rv3d_payload(rv3d)
+    payload = {
+        "region_ptr": ptr,
+        "ppu": float(ppu),
+        "doc_key": _curve_doc_key_str(_doc_key()),
+        "now": time.monotonic(),
+    }
+    if view is not None:
+        payload["view_matrix"], payload["view_distance"], payload["is_perspective"] = view
+    res = native_curve_pass.default_engine().call(native_curve_pass.OP_NOTE_VIEW_ZOOM, payload)
+    _pane_ppu[ptr] = float(ppu)
+    _retess_ppu = res["target_ppu"]
+    _view_motion["t"] = float(res["motion_t"])
+    if not res["should_arm"]:
         return
     _retess_armed = True
     try:
         bpy.app.timers.register(_retess_tick, first_interval=0.05)
     except Exception:  # noqa: BLE001
         _retess_armed = False
+        native_curve_pass.default_engine().call(native_curve_pass.OP_DISARM_RETESS, {})
 
 
 def _live_region_pointers():
@@ -16234,104 +16259,134 @@ NAV_QUIET_S = 0.25
 
 
 def _note_view_motion(region, rv3d):
-    """From the draw pass: remember when any viewport last MOVED (orbit, pan, zoom)."""
+    """Host glue: read Blender view matrix, delegate motion tracking to Rust."""
     import time
 
-    try:
-        key = tuple(round(v, 9) for row in rv3d.view_matrix for v in row) + (
-            round(rv3d.view_distance, 9), bool(rv3d.is_perspective))
-        ptr = region.as_pointer()
-    except Exception:  # noqa: BLE001
+    view = _rv3d_payload(rv3d)
+    if view is None:
         return
-    if _view_motion["views"].get(ptr) != key:
-        _view_motion["views"][ptr] = key
-        _view_motion["t"] = time.monotonic()
+    res = native_curve_pass.default_engine().call(
+        native_curve_pass.OP_NOTE_VIEW_MOTION,
+        {
+            "region_ptr": _region_ptr(region),
+            "view_matrix": view[0],
+            "view_distance": view[1],
+            "is_perspective": view[2],
+            "now": time.monotonic(),
+        },
+    )
+    _view_motion["t"] = float(res["motion_t"])
 
 
 def navigating():
-    """True while some viewport moved -- or the user pressed to navigate or dragged the
-    Gumball (`note_user_interaction`) -- within the last `NAV_QUIET_S` seconds."""
+    """True while viewport motion or user interaction is within Rust's quiet window."""
     import time
 
-    return (time.monotonic() - max(_view_motion["t"], _view_motion.get("input", 0.0))
-            < NAV_QUIET_S)
+    res = native_curve_pass.default_engine().call(
+        native_curve_pass.OP_NAVIGATING,
+        {"now": time.monotonic()},
+    )
+    return bool(res["navigating"])
 
 
 def _note_view_wheel(over_tabs):
     """Mark a wheel as navigation unless the viewport-tab strip consumed it."""
-    if over_tabs:
+    import time
+
+    res = native_curve_pass.default_engine().call(
+        native_curve_pass.OP_NOTE_VIEW_WHEEL,
+        {"over_tabs": bool(over_tabs), "now": time.monotonic()},
+    )
+    if not res["consumed"]:
         return False
     note_user_interaction()
     return True
 
 
 def note_user_interaction():
-    """The user has started (or is in) an interaction that wants every frame: a right /
-    middle press that may become a view drag, or a Gumball drag. Background display
-    work (`_retess_tick`, the curve pass's periodic fold) waits from NOW.
-
-    Large-document interaction profiling showed that with the
-    zoom re-tessellation running, a Shift+right drag's first ~0.5 s ran at 100-135 ms
-    a frame, because `navigating` only noticed once a frame had DRAWN the view
-    moved -- and each slice in between cost a depsgraph evaluation and a 4-pane
-    redraw. Kept apart from `_view_motion["t"]`: a press is not a view change, so it
-    must not make the zoom pass re-plan what is on screen."""
+    """Record user interaction timestamp in Rust (distinct from view motion)."""
     import time
 
-    _view_motion["input"] = time.monotonic()
+    res = native_curve_pass.default_engine().call(
+        native_curve_pass.OP_NOTE_USER_INTERACTION,
+        {"now": time.monotonic()},
+    )
+    _view_motion["input"] = float(res["input_t"])
 
 
 def _retess_tick():
-    """One SLICE of the zoom re-tessellation (a repeating timer while work remains).
-
-    Waits while the user is navigating (`navigating`): Verified, slices interleaved with
-    a scroll or an orbit turned every frame into 170-400 ms, because each slice's rebuilt
-    curves are drawn one by one until they fold back into the batches."""
+    """Host timer glue: run one Rust-scheduled zoom re-tessellation slice."""
     import time
 
     global _retess_armed, _retess_ppu
     if navigating():
         return NAV_QUIET_S
+    eng = native_curve_pass.default_engine()
     live = _live_region_pointers()
     if live is not None:
-        # a pane that was closed (a maximize, a layout change) no longer counts
         for key in [k for k in _pane_ppu if k not in live]:
             _pane_ppu.pop(key, None)
-    ppu = max(_pane_ppu.values()) if _pane_ppu else _retess_ppu
+    override_ppu = max(_pane_ppu.values()) if _pane_ppu else _retess_ppu
+    doc = _doc_key()
+    doc_s = _curve_doc_key_str(doc)
     job = _retess_job
     try:
-        if not ppu:
+        begin = eng.call(
+            native_curve_pass.OP_RETESS_TICK_BEGIN,
+            {
+                "live_regions": sorted(int(k) for k in live) if live is not None else None,
+                "doc_key": doc_s,
+                "now": time.monotonic(),
+                "navigating_override": False,
+                "override_ppu": float(override_ppu) if override_ppu else None,
+                "force_replan": job["ppu"] is None or not job["queue"],
+            },
+        )
+        act = begin["action"]
+        if act == "defer_nav":
+            return float(begin["defer_s"])
+        if act == "done":
             _retess_armed = False
             return None
-        doc = _doc_key()
-        moved = _view_motion["t"]
-        if (job["ppu"] is None or job["doc"] != doc
-                or max(ppu / job["ppu"], job["ppu"] / ppu) >= RETESS_PPU_STEP
-                or job.get("moved") != moved
-                or not job["queue"]):
-            # (re)plan at the CURRENT zoom and view: a scroll that is still going
-            # re-plans, a pan re-plans what is on screen now, and the slices already
-            # done are simply re-judged by the hysteresis
+        slice_s = float(begin.get("slice_s", RETESS_SLICE_S))
+        if act == "replan":
+            ppu = float(begin["ppu"])
             deferred = []
-            job.update(ppu=ppu, doc=doc, moved=moved,
-                       queue=_retess_queue(ppu, _visible_curve_names(), deferred),
-                       deferred=len(deferred))
+            queue = _retess_queue(
+                ppu, _visible_curve_names(), deferred, commit_job=True, doc_key=doc_s
+            )
+            job.update(ppu=ppu, doc=doc, queue=queue, deferred=len(deferred))
         objects = None
         t0 = time.perf_counter()
-        while job["queue"] and time.perf_counter() - t0 < RETESS_SLICE_S:
+        while job["queue"] and time.perf_counter() - t0 < slice_s:
             if objects is None:
                 objects = {ob.name: ob for ob in bpy.data.objects}
             _prio, name, geom, want = job["queue"].pop()
             if bridge.retessellate_curve_for_view(name, geom, job["ppu"]):
-                _curve_display_density[name] = (want, _mesh_density_state(name, objects))
-        if job["queue"]:
-            return RETESS_SLICE_GAP_S                  # more slices to come
-        _retess_done.update(doc=doc, ppu=job["ppu"], deferred=job.get("deferred", 0),
-                            moved=job.get("moved"))
+                eng.call(
+                    native_curve_pass.OP_RECORD_DENSITY,
+                    {"name": name, "want": int(want), "mesh_state": _mesh_density_state_list(name, objects)},
+                )
+        fin = eng.call(
+            native_curve_pass.OP_RETESS_TICK_FINISH,
+            {"remaining": len(job["queue"]), "doc_key": doc_s, "failed": False},
+        )
+        if fin["next_interval"] is not None:
+            return float(fin["next_interval"])
         job["ppu"] = None
     except Exception as e:  # noqa: BLE001
         print(f"[narwhal3d] zoom re-tessellation failed: {e!r}")
         job.update(ppu=None, queue=[])
+        _retess_armed = False
+        _retess_ppu = None
+        try:
+            eng.call(
+                native_curve_pass.OP_RETESS_TICK_FINISH,
+                {"remaining": 0, "doc_key": doc_s, "failed": True},
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        return None
     _retess_armed = False
     _retess_ppu = None
     return None
@@ -16365,88 +16420,56 @@ def _visible_curve_names():
         return None
 
 
-def _retess_queue(pixels_per_unit, visible=None, deferred=None):
-    """The curves a zoom pass must rebuild, as a STACK (the next one popped is the most
-    urgent): on-screen curves that are too COARSE first, then on-screen ones that are
-    needlessly dense, then off-screen ones in the same order. Coarse-on-screen is the only
-    kind anyone can see; the rest is housekeeping done in the background.
-
-    With a `deferred` list (the LIVE, sliced pass) only on-screen curves that are too
-    COARSE are queued: an off-screen curve is appended to `deferred` instead (the pass
-    re-plans once the view has moved -- `note_view_zoom`), and a needlessly DENSE curve
-    is left as it is. Deferring off-screen and needlessly dense curves avoids prolonged
-    background work and interaction stutter. Neither kind of work
-    can be SEEN: an off-screen curve is not drawn, and a dense one looks the same.
-    (`retessellate_curves_for_zoom`, the explicit whole-document pass, still does all.)
-    """
-    try:
-        from . import tessellate
-    except Exception:  # noqa: BLE001
-        return []
+def _retess_queue(pixels_per_unit, visible=None, deferred=None, commit_job=False, doc_key=None):
+    """Host glue: gather Blender mesh states/tolerances, delegate queue planning to Rust."""
     objects = {ob.name: ob for ob in bpy.data.objects}
-    out = []
+    geoms = []
+    cands = []
     for name, geom, length in _density_curves():
-        want = tessellate.screen_segments_for(length, pixels_per_unit)
-        have = _recorded_density(name, objects)
-        if have is None:
-            # Total vertex count cannot bound local chord error: a mixed PolyCurve
-            # may contain many large-arc vertices and still draw a tiny arc as a V.
-            # Fresh meshes use the world tolerance; in-place writers record their
-            # requested tolerance on the display mesh, never on document geometry.
-            ob = objects.get(name)
-            tolerance = (ob.data.get(bridge.CURVE_DISPLAY_TOL_KEY, bridge.display_tolerance(geom))
-                         if ob is not None and ob.data is not None else bridge.display_tolerance(geom))
-            if tolerance * pixels_per_unit <= tessellate.SCREEN_PIXEL_TOL:
-                _curve_display_density[name] = (want, _mesh_density_state(name, objects))
-                continue
-            finer = True
-        elif not tessellate.should_retessellate(have, want):
-            continue
-        else:
-            finer = want > have
-        on = visible is None or name in visible
-        if deferred is not None:
-            if not finer:
-                continue
-            if not on:
-                deferred.append(name)
-                continue
-        prio = (0 if on else 2) + (0 if finer else 1)
-        out.append((prio, name, geom, want))
-    out.sort(key=lambda t: -t[0])          # popped from the END: priority 0 last
-    return out
+        geoms.append(geom)
+        ob = objects.get(name)
+        tol = ob.data.get(bridge.CURVE_DISPLAY_TOL_KEY) if ob is not None and ob.data is not None else None
+        if tol is None:
+            tol = bridge.display_tolerance(geom)
+        cands.append({
+            "name": name,
+            "length": float(length),
+            "visible": visible is None or name in visible,
+            "display_tol": float(tol),
+            "mesh_state": _mesh_density_state_list(name, objects),
+        })
+    res = native_curve_pass.default_engine().call(
+        native_curve_pass.OP_RETESS_PLAN_QUEUE,
+        {
+            "ppu": float(pixels_per_unit),
+            "doc_key": doc_key,
+            "use_visible": visible is not None,
+            "deferred_mode": deferred is not None,
+            "commit_job": bool(commit_job),
+            "candidates": cands,
+        },
+    )
+    if deferred is not None:
+        deferred.extend(res["deferred"])
+    return [(int(p), n, geoms[int(idx)], int(w))
+            for (p, n, w), idx in zip(res["queue"], res["indices"])]
 
 
 def retessellate_curves_for_zoom(pixels_per_unit):
-    """Re-tessellate every document CURVE whose density is wrong at this zoom.
-
-    Returns the list of display object names actually rebuilt, which is what the
-    gates assert -- "nothing was rebuilt" and "everything was rebuilt" are both
-    failures and a boolean cannot tell them apart.
-
-    Walks the document's object table rather than Blender's, for the reason
-    `bridge.snap_targets` gives: the document holds the real geometry and the Blender
-    meshes are only a tessellation of it. Only curves are considered -- surfaces got
-    their own adaptive treatment in  and are not keyed off this.
-
-    The hysteresis is the load-bearing part. Without it this would rebuild every
-    curve on every scroll frame, which would be a worse performance bug than the
-    cosmetic issue it fixes, so the work must remain selective.
-    """
+    """Host glue: rebuild curves queued by Rust and record their new densities."""
     rebuilt = []
     if not pixels_per_unit or pixels_per_unit <= 0.0:
         return rebuilt
-    # Build one object dictionary per pass instead of calling `bpy.data.objects.get`
-    # once per curve. One dict of the
-    # display objects per pass, and the curve list (name, geometry, length) once per
-    # document state, make a pass that rebuilds nothing a few ms of arithmetic.
-    # (The LIVE path is `_retess_tick`, which does this same work in slices.)
+    eng = native_curve_pass.default_engine()
     queue = _retess_queue(pixels_per_unit)
     objects = {ob.name: ob for ob in bpy.data.objects}
     while queue:
         _prio, name, geom, want = queue.pop()
         if bridge.retessellate_curve_for_view(name, geom, pixels_per_unit):
-            _curve_display_density[name] = (want, _mesh_density_state(name, objects))
+            eng.call(
+                native_curve_pass.OP_RECORD_DENSITY,
+                {"name": name, "want": int(want), "mesh_state": _mesh_density_state_list(name, objects)},
+            )
             rebuilt.append(name)
     return rebuilt
 
@@ -16541,20 +16564,12 @@ def _mesh_density_state(name, objects=None):
 
 
 def _recorded_density(name, objects=None):
-    """Last zoom-density signal, only for this unchanged display mesh/tolerance.
-
-    Copy, Explode and Undo can replace a mesh with the SAME vertex count. An
-    in-place rebuild can also restore world tolerance without replacing its UUID.
-    Neither may inherit a previous finer tessellation's hysteresis certificate.
-    """
-    rec = _curve_display_density.get(name)
-    if rec is None:
-        return None
-    count, state = rec
-    if state != _mesh_density_state(name, objects):
-        _curve_display_density.pop(name, None)
-        return None
-    return count
+    """Last zoom-density signal validated by Rust against live mesh state."""
+    res = native_curve_pass.default_engine().call(
+        native_curve_pass.OP_RECORDED_DENSITY,
+        {"name": name, "mesh_state": _mesh_density_state_list(name, objects)},
+    )
+    return res["density"]
 
 
 def _curve_length_for_density(geom):
@@ -16611,12 +16626,8 @@ _density_length_cache = {}
 
 
 def forget_curve_densities():
-    """Drop the recorded densities. For tests, and for a document reset.
-
-    Not required for correctness after a `rebuild_display` -- `_recorded_density`
-    detects that case by measuring the live mesh (see `_curve_display_density`) --
-    but a cheap explicit reset is still worth having where one is natural.
-    """
+    """Drop recorded densities in Rust and reset host job/cache state."""
+    native_curve_pass.default_engine().call(native_curve_pass.OP_FORGET_DENSITIES, {})
     _curve_display_density.clear()
     _retess_done["doc"] = _retess_done["ppu"] = None
     _retess_job.update(ppu=None, doc=None, queue=[])

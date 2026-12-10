@@ -10,6 +10,10 @@ mod completion_ffi;
 #[cfg(test)]
 mod completion_tests;
 mod content;
+mod curve_pass;
+mod curve_pass_ffi;
+#[cfg(test)]
+mod curve_pass_tests;
 mod draw_list;
 mod editor;
 mod glyphs;
