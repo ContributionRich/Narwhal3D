@@ -1533,6 +1533,43 @@ pub unsafe extern "C" fn narwhal_pure_core_svgpath_owned(
     0
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct ParsedSubpath {
+    pub(crate) beziers: Vec<[f64; 8]>,
+    pub(crate) closed: bool,
+}
+
+pub(crate) fn parse_svg_path_str(d: &str) -> Result<Vec<ParsedSubpath>, PathError> {
+    if d.len() > SVG_MAX_INPUT_BYTES
+        && d.chars().take(SVG_MAX_INPUT_BYTES + 1).count() > SVG_MAX_INPUT_BYTES
+    {
+        return Err(PathError {
+            kind: 5,
+            ..PathError::default()
+        });
+    }
+    let cps: Vec<u32> = d.chars().map(|c| c as u32).collect();
+    let toks = tokenize_owned(&cps)?;
+    let subs = parse_path(&toks)?;
+    for sub in &subs {
+        for bez in &sub.beziers {
+            if bez.iter().any(|v| !v.is_finite()) {
+                return Err(PathError {
+                    kind: 5,
+                    ..PathError::default()
+                });
+            }
+        }
+    }
+    Ok(subs
+        .into_iter()
+        .map(|s| ParsedSubpath {
+            beziers: s.beziers,
+            closed: s.closed,
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod owned_tests {
     use super::*;

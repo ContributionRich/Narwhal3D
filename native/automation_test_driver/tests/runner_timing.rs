@@ -308,6 +308,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and reviewed PR #418 (PR418),
 // and reviewed PR #391 Implement remaining FilletEdge and ChamferEdge options (Refs,
 // and reviewed PR #420 Port print2d curve-to-cubic conversion and page layout to pu,
+// and reviewed PR #426 Port SVG import document walk to pure_core and retire Python,
 // and the native input-event actual-host suite (#216),
 // and the native startup entry (#218: native/startup replaces spike/test_open_arg.py),
 // and the out-of-process save shadow and S4 native writer suites,
@@ -317,8 +318,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
 // and PR #298 (ExtrudeCrv / ExtrudeSrf options).
 const REVIEWED_DISPATCH_SHA: &str =
-    "7c776f8d4d62716a3ea441b6d46806588ebd44550f5a0cd80d8e3176e7521170";
-const REVIEWED_ADDITIONS: [&str; 69] = [
+    "267053982390c48448f5cf59e077da1f920afbe9ea297ce9cc5fa152c7cd079c";
+const REVIEWED_ADDITIONS: [&str; 70] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -518,6 +519,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_fillet_chamfer_options.py
 "#,
     r#"    spike/test_native_print2d.py
+"#,
+    r#"    spike/test_svg_import_native.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored

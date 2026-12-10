@@ -1739,6 +1739,32 @@
         ]
       },
       "issue": 318
+    },
+    {
+      "id": "import-svg-document-walk",
+      "python_file": "narwhal3d/import_commands.py",
+      "symbols": [
+        "_num_unit",
+        "_parse_transform",
+        "_svg_style",
+        "_svg_rgb",
+        "SVG_UNIT_MM"
+      ],
+      "bytes": 11563,
+      "native_adapter": "narwhal3d/native_svg_import.py",
+      "native_replacement": "native/pure_core/src/svg_import.rs narwhal_pure_core_svg_import_plan_v1 via narwhal3d/native_svg_import.py",
+      "status": "retired",
+      "reachable": "none: SVG XML traversal, viewBox/unit scaling, nested transforms, style/colour inheritance, <use> cycle protection, and shape planning moved to native/pure_core/src/svg_import.rs",
+      "evidence": {
+        "tests": [
+          "spike/test_svg_import_native.py",
+          "spike/test_import.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/svg_import.rs mat_mul(parent_m, local_m) -> mat_mul(local_m, parent_m): nested_transforms_compose_in_svg_parent_then_child_order and spike/test_svg_import_native.py RED"
+        ]
+      },
+      "issue": 319
     }
   ]
 }

@@ -42,6 +42,7 @@
       "spike/test_macro.py",
       "spike/test_native_macro_plan.py",
       "spike/test_native_svgpath.py",
+      "spike/test_svg_import_native.py",
       "spike/test_alias_owned.py",
       "spike/test_native_vector_export.py",
       "spike/test_native_search02_adapter.py",

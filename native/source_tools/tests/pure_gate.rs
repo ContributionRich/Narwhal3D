@@ -1070,6 +1070,7 @@ fn pure_core_manifest_is_exactly_the_reviewed_suite_set() {
         "spike/test_surface_display_params.py",
         "spike/test_surface_grid.py",
         "spike/test_surface_offset.py",
+        "spike/test_svg_import_native.py",
         "spike/test_unit_ops_owned.py",
         "spike/test_unit_table_owned.py",
         "spike/test_unitformat_contract.py",
@@ -1077,7 +1078,7 @@ fn pure_core_manifest_is_exactly_the_reviewed_suite_set() {
     ]
     .into_iter()
     .collect();
-    assert_eq!(expected.len(), 86);
+    assert_eq!(expected.len(), 87);
     let metadata = rpc(json!({"op":"pure_gate_metadata"})).unwrap();
     // The wire form the Python callers decode: a tuple of suite paths.
     let actual: std::collections::BTreeSet<&str> = metadata["PURE_CORE_PYTESTS"]["$tuple"]
