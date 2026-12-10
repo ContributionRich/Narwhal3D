@@ -1,6 +1,8 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
 //!
-//! Pure unused-group detection for `Purge Groups`.
+//! Pure unused-group detection for `Purge Groups`, and unused-linetype detection for
+//! `Purge Linetypes`: both ask which entries of an index-addressed table no object or layer
+//! refers to, so one engine serves both (negative built-in indices are ignored).
 //!
 //! Computes which group table indices (`0..group_count`) have zero active object
 //! references, handling sparse, duplicate, and out-of-range membership indices
@@ -160,6 +162,20 @@ mod tests {
         assert_eq!(
             unused_group_indices(7, &memberships),
             Some(vec![1, 3, 4, 6])
+        );
+    }
+
+    #[test]
+    fn linetype_table_usage_from_objects_and_layers() {
+        // Linetypes A, B, C, D (0..=3). An object uses C (2), a layer uses A (0), another
+        // object uses the built-in -1 and a stale 9: B and D are unused.
+        assert_eq!(unused_group_indices(4, &[2, 0, -1, 9]), Some(vec![1, 3]));
+        // Dropping the object references would wrongly report C unused as well.
+        assert_eq!(unused_group_indices(4, &[0]), Some(vec![1, 2, 3]));
+        // Every linetype referenced, some more than once: nothing to purge.
+        assert_eq!(
+            unused_group_indices(4, &[3, 2, 1, 0, 0, 3]),
+            Some(Vec::new())
         );
     }
 

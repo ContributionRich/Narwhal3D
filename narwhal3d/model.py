@@ -1448,6 +1448,17 @@ class NarwhalModel:
         unused = _purge_groups_api().unused_group_indices(group_count, memberships)
         return [str(self.file.Groups[i].Id) for i in unused]
 
+    def unused_linetype_indices(self):
+        """Linetype-table indices no object attribute and no layer refers to (Rust-backed).
+
+        OURS: any `LinetypeIndex` reference counts as use, whatever the linetype source;
+        built-in (negative) indices refer to no table entry. Reads only counts and index
+        fields -- never a linetype entry wrapper, whose release crashes this rhino3dm build.
+        """
+        references = [int(o.Attributes.LinetypeIndex) for o in self.file.Objects]
+        references += [int(self.file.Layers[i].LinetypeIndex) for i in range(len(self.file.Layers))]
+        return list(_purge_groups_api().unused_linetype_indices(len(self.file.Linetypes), references))
+
     def purge_unused_groups(self):
         """Delete every group with no members; returns how many were deleted.
 
