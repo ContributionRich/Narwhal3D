@@ -297,6 +297,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and reviewed PR #284 (Offset corner/trim options),
 // and reviewed PR #392 (Gumball Extrude Face),
 // and reviewed PR #390 (CageEdit controllers),
+// and reviewed PR #283 (MoveFace/MoveEdge constraints),
 // and the native input-event actual-host suite (#216),
 // and the native startup entry (#218: native/startup replaces spike/test_open_arg.py),
 // and the out-of-process save shadow and S4 native writer suites,
@@ -306,8 +307,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
 // and PR #298 (ExtrudeCrv / ExtrudeSrf options).
 const REVIEWED_DISPATCH_SHA: &str =
-    "b32f1fbaeba44708136400b23ca1d27b4d3210d0e8586df0a167f2b2f357601b";
-const REVIEWED_ADDITIONS: [&str; 59] = [
+    "c0b2f73ba8fa6d5c9c82237521d01c05b89a3c2fdd2c7e25d5e653c19f4e384f";
+const REVIEWED_ADDITIONS: [&str; 60] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -482,6 +483,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_extrude_plan_options.py
 "#,
     r#"    spike/test_cage_controllers.py
+"#,
+    r#"    spike/test_move_face_edge_constraints.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored

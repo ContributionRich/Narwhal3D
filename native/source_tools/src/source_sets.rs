@@ -353,6 +353,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/purge_groups.rs",
             "native/pure_core/src/offset_shell.rs",
             "native/pure_core/src/revolve_options.rs",
+            "native/pure_core/src/solid_constraints.rs",
             "native/pure_core/src/split_isocurve.rs",
             "native/pure_core/src/units_layer_states.rs",
             "native/pure_core/src/surface_offset.rs",
@@ -437,6 +438,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "spike/test_units_custom_and_layer_state_import.py",
             "spike/test_sweep_options.py",
             "spike/test_offset_options.py",
+            "spike/test_move_face_edge_constraints.py",
         ],
     ),
     (

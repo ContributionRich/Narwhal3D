@@ -3998,6 +3998,95 @@ def face_plane(face):
     return t(ax.Location()), t(ax.XDirection()), t(ax.YDirection()), n
 
 
+def edge_adjacent_face_indices(shape, edge_index):
+    """Return 1-based ``unique_faces(shape)`` indices incident to 1-based ``edge_index``.
+
+    OURS: Returned in ascending 1-based face index order so ``MoveEdge`` can echo
+    which face is "first" and "second" in its prompt and status line.
+    """
+    _need()
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    edges = _unique_edges(shape)
+    i = int(edge_index)
+    if i < 1 or i > len(edges):
+        raise KernelError(f"edge {i} is out of range; this shape has {len(edges)} edges")
+    target = edges[i - 1]
+    out = []
+    for idx, face in enumerate(unique_faces(shape), 1):
+        explorer = TopExp_Explorer(face, TopAbs_EDGE)
+        while explorer.More():
+            if TopoDS.Edge(explorer.Current()).IsSame(target):
+                out.append(idx)
+                break
+            explorer.Next()
+    return out
+
+
+def edge_adjacent_face_planes(shape, edge_index):
+    """Return ``[face_plane(face), ...]`` for faces incident to 1-based ``edge_index``.
+
+    OURS: Adjacent faces are collected in ascending ``unique_faces(shape)`` 1-based
+    index order so ``FirstFaceNormal`` / ``SecondFaceNormal`` are deterministic and
+    independent of viewport pick order.
+    """
+    faces = unique_faces(shape)
+    return [face_plane(faces[idx - 1]) for idx in edge_adjacent_face_indices(shape, edge_index)]
+
+
+def face_covers_translated_face(face, boundary_face, vec):
+    """Return True iff ``boundary_face`` covers ``face`` translated by ``vec``.
+
+    Translates ``face`` onto the boundary plane and checks exact OCCT common
+    surface area (``BRepAlgoAPI_Common`` + ``BRepGProp.SurfaceProperties_s``)
+    so trimmed polygonal, holed, and curved planar boundaries are exact.
+
+    This check currently lives in Python OCP glue because it operates directly
+    on live ``TopoDS_Face`` operands via OCCT's ``BRepAlgoAPI_Common`` and
+    ``BRepGProp.SurfaceProperties_s``; it can be moved into
+    ``native/geometry_core`` once live face-coverage FFI is added.
+    """
+    _need()
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+    from OCP.collections import List_TopoDS_Shape
+    from OCP.gp import gp_Trsf, gp_Vec
+
+    trsf = gp_Trsf()
+    trsf.SetTranslation(gp_Vec(float(vec[0]), float(vec[1]), float(vec[2])))
+    moved = BRepBuilderAPI_Transform(face, trsf, True).Shape()
+
+    face_props = GProp_GProps()
+    BRepGProp.SurfaceProperties_s(moved, face_props, 1e-12)
+    face_area = float(face_props.Mass())
+    if not math.isfinite(face_area) or face_area <= 1e-12:
+        return False
+
+    args, tools = List_TopoDS_Shape(), List_TopoDS_Shape()
+    args.Append(moved)
+    tools.Append(boundary_face)
+    op = BRepAlgoAPI_Common()
+    op.SetArguments(args)
+    op.SetTools(tools)
+    op.SetNonDestructive(True)
+    op.Build()
+    if not op.IsDone():
+        return False
+    common = op.Shape()
+    if _document_empty_result(common):
+        return False
+
+    common_props = GProp_GProps()
+    BRepGProp.SurfaceProperties_s(common, common_props, 1e-12)
+    common_area = float(common_props.Mass())
+    tol = max(1e-6 * face_area, 1e-9)
+    return math.isfinite(common_area) and common_area >= face_area - tol
+
+
 def split_face(face, tool_wires):
     """The pieces of `face` cut by `tool_wires` (curves IN its plane): a list of faces.
 
