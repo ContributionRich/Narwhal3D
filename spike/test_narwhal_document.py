@@ -485,8 +485,11 @@ with tempfile.TemporaryDirectory(prefix="narwhal-preview-") as directory:
 
 
 
+_TILE_FILL = (170 / 255, 181 / 255, 193 / 255)   # light viewport grey behind the grid
+
+
 def _object_extent(png):
-    """Fraction of the side covered by non-white pixels: (width, height, centre x, centre y)."""
+    """Fraction of the side covered by non-background pixels: (width, height, centre x, centre y)."""
     import bpy
     image = bpy.data.images.load(str(png), check_existing=False)
     try:
@@ -495,7 +498,7 @@ def _object_extent(png):
     finally:
         bpy.data.images.remove(image)
     marked = [(i // 4 % side_x, i // 4 // side_x) for i in range(0, len(pixels), 4)
-              if min(pixels[i:i + 3]) < 0.8]   # below the Library grid lines
+              if max(abs(c - b) for c, b in zip(pixels[i:i + 3], _TILE_FILL)) > 0.05]
     if not marked:
         return 0.0, 0.0, 0.0, 0.0
     xs, ys = [x for x, _ in marked], [y for _, y in marked]
@@ -536,8 +539,8 @@ with tempfile.TemporaryDirectory(prefix="narwhal-framed-preview-") as directory:
             # first vertical grid line x=32 sit away from the object.
             rgb = lambda x, y: tuple(round(c * 255) for c in pixels[(y * size[0] + x) * 4:][:3])
             check(size == (256, 144), "the preview has the welcome tile's aspect", f"{size}")
-            check(rgb(2, 2) == (237, 242, 248) and rgb(32, 2) == (229, 235, 243),
-                  "the preview sits on the Library tile grid, not white",
+            check(rgb(2, 2) == (170, 181, 193) and rgb(32, 2) == (166, 177, 191),
+                  "the preview sits on the grey viewport background with the grid, not white",
                   f"fill {rgb(2, 2)}, line {rgb(32, 2)}")
             if os.environ.get("NARWHAL_PREVIEW_ARTIFACT"):     # before/after evidence copy
                 shutil.copyfile(root / "f.png", os.environ["NARWHAL_PREVIEW_ARTIFACT"])
