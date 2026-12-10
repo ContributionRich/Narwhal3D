@@ -378,17 +378,32 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_prism(
   });
 }
 
-// ExtrudeCrv / ExtrudeSrf ToBoundary: build prism over the planned span, split
-// against the boundary shape via BRepAlgoAPI_Splitter, and keep the piece
-// touching the source profile/surface.
+constexpr std::uint32_t kBoundaryReasonNone = 0;
+constexpr std::uint32_t kBoundaryReasonZeroDir = 1;
+constexpr std::uint32_t kBoundaryReasonInvalidBbox = 2;
+constexpr std::uint32_t kBoundaryReasonNotReached = 3;
+constexpr std::uint32_t kBoundaryReasonNoSplit = 4;
+constexpr std::uint32_t kBoundaryReasonNoAnchorTouch = 5;
+constexpr std::uint32_t kBoundaryReasonAmbiguousSplit = 6;
+constexpr std::uint32_t kBoundaryReasonNotAirtight = 7;
+
+// ExtrudeCrv / ExtrudeSrf ToBoundary: build prism strictly along +dir over the
+// forward span, split against the boundary shape via BRepAlgoAPI_Splitter, and
+// keep the unique piece touching the source profile/surface.
 // source_kind: 0 = curve (wire on replay.wires), 1 = shape (shape on replay.stack).
 extern "C" std::int32_t narwhal_occt_adapter_replay_extrude_to_boundary(
     void* const context, const double* const d, const std::uint32_t source_kind,
-    const std::uint32_t solid, const std::uint32_t split_at_tangents) noexcept {
+    const std::uint32_t solid, const std::uint32_t split_at_tangents,
+    std::uint32_t* const reason) noexcept {
+  if (reason != nullptr) *reason = kBoundaryReasonNone;
   if (d == nullptr || source_kind > 1 || solid > 1 || split_at_tangents > 1) {
     return kInvalidArgument;
   }
   return replay_guard(context, [&](RecipeReplay& replay) {
+    auto refuse_with = [&](const std::uint32_t code) -> std::int32_t {
+      if (reason != nullptr) *reason = code;
+      return kPolicyRefused;
+    };
     const TopoDS_Shape boundary = pop_shape(replay);
     TopoDS_Wire source_wire;
     TopoDS_Shape source_shape;
@@ -403,54 +418,34 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_extrude_to_boundary(
 
     const double d_len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
     if (!std::isfinite(d_len) || d_len <= 1e-12) {
-      return kPolicyRefused;
+      return refuse_with(kBoundaryReasonZeroDir);
     }
     const std::array<double, 3> unit = {d[0] / d_len, d[1] / d_len, d[2] / d_len};
 
     std::array<double, 3> src_lo{}, src_hi{}, bnd_lo{}, bnd_hi{};
     if (!replay_tight_bbox(anchor, src_lo, src_hi) ||
         !replay_tight_bbox(boundary, bnd_lo, bnd_hi)) {
-      return kPolicyRefused;
+      return refuse_with(kBoundaryReasonInvalidBbox);
     }
 
     constexpr double kBoundaryEps = 1e-9;
-    const auto [s_lo, s_hi] = replay_project_box(src_lo, src_hi, unit);
-    const auto [b_lo, b_hi] = replay_project_box(bnd_lo, bnd_hi, unit);
-    const double pos_reach = b_hi - s_lo;
-    const double neg_reach = s_hi - b_lo;
-    double sign = 1.0;
-    double reach = pos_reach;
-    if (b_hi > s_lo + kBoundaryEps && b_lo >= s_lo - kBoundaryEps) {
-      sign = 1.0;
-      reach = pos_reach;
-    } else if (b_lo < s_hi - kBoundaryEps && b_hi <= s_hi + kBoundaryEps) {
-      sign = -1.0;
-      reach = neg_reach;
-    } else {
-      const double s_mid = 0.5 * (s_lo + s_hi);
-      const double b_mid = 0.5 * (b_lo + b_hi);
-      if (b_mid >= s_mid) {
-        sign = 1.0;
-        reach = pos_reach;
-      } else {
-        sign = -1.0;
-        reach = neg_reach;
-      }
-    }
+    const double s_lo = replay_project_box(src_lo, src_hi, unit).first;
+    const double b_hi = replay_project_box(bnd_lo, bnd_hi, unit).second;
+    const double reach = b_hi - s_lo;
     if (!std::isfinite(reach) || reach <= kBoundaryEps) {
-      return kPolicyRefused;
+      return refuse_with(kBoundaryReasonNotReached);
     }
     const double diag =
         std::max(replay_box_diag(src_lo, src_hi), replay_box_diag(bnd_lo, bnd_hi));
     const double margin = std::max(1.0, 0.25 * std::max(reach, diag));
-    const double signed_over = sign * (reach + margin);
-    if (!std::isfinite(signed_over)) {
-      return kPolicyRefused;
+    const double over = reach + margin;
+    if (!std::isfinite(over)) {
+      return refuse_with(kBoundaryReasonInvalidBbox);
     }
     const double over_arr[3] = {
-        unit[0] * signed_over,
-        unit[1] * signed_over,
-        unit[2] * signed_over,
+        unit[0] * over,
+        unit[1] * over,
+        unit[2] * over,
     };
 
     TopoDS_Shape raw;
@@ -493,30 +488,32 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_extrude_to_boundary(
       return ext.Value();
     };
 
+    constexpr double kTouchTol = 1e-4;
     if (solid == 1 && replay_count(raw, TopAbs_SOLID) >= 1) {
       NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> solids;
       TopExp::MapShapes(split_shape, TopAbs_SOLID, solids);
       if (solids.Extent() < 2) {
-        return kPolicyRefused;
+        return refuse_with(kBoundaryReasonNoSplit);
       }
-      double best_dist = std::numeric_limits<double>::infinity();
-      TopoDS_Shape kept;
+      std::vector<TopoDS_Shape> touching;
       for (int i = 1; i <= solids.Extent(); ++i) {
         const TopoDS_Shape piece = solids.FindKey(i);
-        const double dist = dist_to_anchor(piece);
-        if (dist < best_dist) {
-          best_dist = dist;
-          kept = piece;
+        if (dist_to_anchor(piece) <= kTouchTol) {
+          touching.push_back(piece);
         }
       }
-      if (kept.IsNull() || best_dist > 1e-4) {
-        return kPolicyRefused;
+      if (touching.empty()) {
+        return refuse_with(kBoundaryReasonNoAnchorTouch);
       }
+      if (touching.size() > 1) {
+        return refuse_with(kBoundaryReasonAmbiguousSplit);
+      }
+      TopoDS_Shape kept = touching[0];
       if (replay_volume(kept) < 0.0) {
         kept = kept.Reversed();
       }
       if (!replay_airtight(kept)) {
-        return kPolicyRefused;
+        return refuse_with(kBoundaryReasonNotAirtight);
       }
       replay.stack.push_back(kept);
       return kOk;
@@ -524,18 +521,22 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_extrude_to_boundary(
 
     NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> split_faces;
     TopExp::MapShapes(split_shape, TopAbs_FACE, split_faces);
-    if (static_cast<std::size_t>(split_faces.Extent()) <= replay_count(raw, TopAbs_FACE)) {
-      return kPolicyRefused;
+    const std::size_t raw_faces = replay_count(raw, TopAbs_FACE);
+    if (static_cast<std::size_t>(split_faces.Extent()) <= raw_faces) {
+      return refuse_with(kBoundaryReasonNoSplit);
     }
     std::vector<TopoDS_Shape> attached;
     for (int i = 1; i <= split_faces.Extent(); ++i) {
       const TopoDS_Shape face = split_faces.FindKey(i);
-      if (dist_to_anchor(face) <= 1e-4) {
+      if (dist_to_anchor(face) <= kTouchTol) {
         attached.push_back(face);
       }
     }
     if (attached.empty()) {
-      return kPolicyRefused;
+      return refuse_with(kBoundaryReasonNoAnchorTouch);
+    }
+    if (attached.size() > raw_faces) {
+      return refuse_with(kBoundaryReasonAmbiguousSplit);
     }
     if (attached.size() == 1) {
       replay.stack.push_back(attached[0]);

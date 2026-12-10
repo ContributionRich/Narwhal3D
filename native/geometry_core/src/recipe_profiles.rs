@@ -50,6 +50,7 @@ extern "C" {
         source_kind: u32,
         solid: u32,
         split_at_tangents: u32,
+        reason: *mut u32,
     ) -> i32;
     fn narwhal_occt_adapter_replay_revolve(context: *mut c_void, v: *const f64) -> i32;
     fn narwhal_occt_adapter_replay_planar_face(context: *mut c_void, count: usize) -> i32;
@@ -415,6 +416,7 @@ pub(crate) fn eval_profile_kind(
             operand(boundary)?;
             let solid = u32::from(truthy(recipe.get("solid"), true));
             let split_at_tangents = u32::from(truthy(recipe.get("split_at_tangents"), false));
+            let mut reason: u32 = 0;
             let status = unsafe {
                 narwhal_occt_adapter_replay_extrude_to_boundary(
                     replay.context(),
@@ -422,9 +424,28 @@ pub(crate) fn eval_profile_kind(
                     source_kind,
                     solid,
                     split_at_tangents,
+                    &mut reason,
                 )
             };
-            replay.check(status, kind)?;
+            if status != 0 {
+                if let Some(msg) = match reason {
+                    1 => Some("extrude_to_boundary: the extrusion direction is zero"),
+                    2 => Some("extrude_to_boundary: source or boundary has an invalid bounding box"),
+                    3 => Some(
+                        "extrude_to_boundary: boundary is not reached along the extrusion direction",
+                    ),
+                    4 => Some("extrude_to_boundary: boundary does not split the extrusion"),
+                    5 => Some("extrude_to_boundary: no split piece touches the source profile"),
+                    6 => Some(
+                        "extrude_to_boundary: boundary splits the extrusion into multiple pieces touching the profile (ambiguous)",
+                    ),
+                    7 => Some("extrude_to_boundary: resulting solid is not airtight"),
+                    _ => None,
+                } {
+                    return Err(refuse(msg));
+                }
+                replay.check(status, kind)?;
+            }
         }
         "revolve" => {
             let profile = need("profile")?;

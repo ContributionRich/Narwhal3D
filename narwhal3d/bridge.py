@@ -3189,6 +3189,9 @@ def extrude_curve_to_boundary(curve, boundary_geom, direction=None, both=False, 
         shape = occt.from_recipe(recipe)
     except Exception as e:  # noqa: BLE001
         raise ValueError(str(e)) from e
+    if solid and curve.IsClosed and profile_normal(curve) is not None \
+            and not occt.is_airtight(shape):
+        raise ValueError("ExtrudeCrv: the result is not a closed solid")
     return occt_backed(shape, recipe)
 
 
