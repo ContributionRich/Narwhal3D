@@ -201,6 +201,11 @@ class CallbackCurve:
                 raise
             except Exception:
                 knots = []
+        if not knots:
+            knots = _segment_breaks(curve)
+            if knots:   # joints added to, never instead of, the equal spans
+                d0, d1, n = self.t0, self.t1, _span_count(curve)
+                knots += [d0 + (d1 - d0) * i / n for i in range(1, n)]
         self._knots = array.array("d", knots)
         self.knots = (ctypes.c_double * len(knots)).from_buffer(self._knots)
         self.span_count = 1
@@ -215,6 +220,39 @@ class CallbackCurve:
             self.closed = bool(curve.IsClosed)
         except Exception:
             self.closed = False
+
+
+def _span_count(curve):
+    try:
+        return min(max(1, int(curve.SpanCount)), 20000)
+    except Exception:  # noqa: BLE001 -- one span, as CallbackCurve takes it
+        return 1
+
+
+def _segment_breaks(curve):
+    """A PolyCurve's segment joints and its NURBS segments' knots, in its own parameter.
+
+    SDK glue: only the host can read the segment structure. The Rust search brackets
+    at these breaks; equal spans would straddle a kink and miss the foot beside it.
+    """
+    try:
+        count = int(curve.SegmentCount)
+    except Exception:
+        return []
+    out = []
+    for i in range(min(count, 20000)):
+        try:
+            d = curve.SegmentDomain(i)
+            a, b = float(d.T0), float(d.T1)
+            out.append(a)
+            seg = curve.SegmentCurve(i)
+            s0, s1 = float(seg.Domain.T0), float(seg.Domain.T1)
+            ks = getattr(seg, "Knots", None)
+            if ks is not None and s1 > s0 and len(out) + len(ks) < 100000:
+                out.extend(a + (b - a) * (float(k) - s0) / (s1 - s0) for k in ks)
+        except Exception:
+            return []
+    return [v for v in out if math.isfinite(v)]
 
 
 class RecordCurve:

@@ -235,6 +235,30 @@ impl Shape {
         (out.1 < out.2 && (out.2 - out.1).is_finite()).then_some(out)
     }
 
+    /// What the host's `_segment_breaks` hands the callback search for a polycurve (its
+    /// segment starts and each NURBS segment's knots mapped into its own parameter); empty
+    /// for any other curve. The search brackets at these, so no sample interval straddles
+    /// a joint.
+    fn segment_breaks(&self) -> Vec<f64> {
+        let Shape::Poly { t, segments } = self else {
+            return vec![];
+        };
+        let mut out = vec![];
+        for (i, seg) in segments.iter().enumerate() {
+            let (a, b) = (t[i], t[i + 1]);
+            out.push(a);
+            if let Shape::Nurbs { order, knots, .. } = seg {
+                let count = knots.len() + 2 - order;
+                let (s0, s1) = (knots[order - 2], knots[count - 1]);
+                if s1 > s0 && out.len() + knots.len() < 100_000 {
+                    out.extend(knots.iter().map(|k| a + (b - a) * (k - s0) / (s1 - s0)));
+                }
+            }
+        }
+        out.retain(|v| v.is_finite());
+        out
+    }
+
     /// `SpanCount()`: one for a line or an arc, the segments of a polyline, the non-empty
     /// knot spans of a NURBS curve and the sum over a polycurve's segments.
     #[cfg(test)]
@@ -382,7 +406,12 @@ pub unsafe extern "C" fn narwhal_pure_core_nearest_on_curve_record(
     let Some((curve, t0, t1)) = shape.eval() else {
         return NOT_RECOGNISED;
     };
-    let Some(breaks) = callback_breaks(t0, t1, &[], span_count) else {
+    // The joints are added to, never instead of, the equal spans (as the host does).
+    let mut joints = shape.segment_breaks();
+    if !joints.is_empty() {
+        joints.extend((1..span_count).map(|i| t0 + (t1 - t0) * i as f64 / span_count as f64));
+    }
+    let Some(breaks) = callback_breaks(t0, t1, &joints, span_count) else {
         return ERR_INPUT;
     };
     let samples = (breaks.len() - 1) * SAMPLES_PER_SPAN + 1;

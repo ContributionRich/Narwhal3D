@@ -90,7 +90,7 @@ fn nearest_all_original_queries_scalar_and_batch_bits() {
     let rows = fixture(
         include_str!("fixtures/nurbs_nearest.txt"),
         5678,
-        0xf644a1490a8284d1,
+        0xcaf49888966492d2,
     );
     // Batch each original query group by packed curve; every row independently has Python expectations.
     for (id, c) in cs.iter().enumerate() {

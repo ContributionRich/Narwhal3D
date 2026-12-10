@@ -1,6 +1,6 @@
 {
   "fixture": "native/pure_core/tests/fixtures/nearest_record_host_linux.tsv",
-  "sha256": "00b83d787cb065a2389b3d164a636bd2c96569adafb9919319c9b2a6d5325855",
+  "sha256": "c6002207742816a429e49be00a880197115ba880892488391aa94a0a3849bf11",
   "runtime": "CPython 3.13 bundled Linux x86_64 runtime, rhino3dm 8.35.0",
   "curves": 23,
   "searches": 253,

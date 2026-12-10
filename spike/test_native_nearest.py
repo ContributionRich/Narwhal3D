@@ -130,7 +130,7 @@ with open(os.path.join(ROOT, "native/pure_core/tests/fixtures", host_fixture), "
     host_bytes = source.read()
 check(hashlib.sha256(host_bytes).hexdigest()
       == ("5681c6a1c32ef5582c3eb1064e99b6150245daa9046bdae2665a19dba6041aa8" if sys.platform == "win32" else
-          "4cb19de12f9879bb0d63a5ee8ad1e07084961e107eb8a342733c799b691e3433"),
+          "35d7c9ce199e4d39aa18e5aeca7bbeb2387bfb14c4728bbeae422748188beb57"),
       "all 31 original host groups / 3096 queries have frozen byte integrity")
 HOST = {(name, count): (queries, answers)
         for name, count, queries, answers in map(json.loads, host_bytes.splitlines())}

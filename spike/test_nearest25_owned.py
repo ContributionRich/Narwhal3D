@@ -133,7 +133,9 @@ class RequiredNearest(unittest.TestCase):
         curve = Curve()
         self.assertEqual(native.search(native.pack(curve), (.2, 2., 0.)),
                          (.2, (.2, 0., 0.), 2., False))
-        self.assertEqual(curve.calls, 2)
+        # The seed's Newton (one answer, then the failure that stops it) and one stopped
+        # Newton for each sample interval the kink scan opens: the 2026-12-10 transcript.
+        self.assertEqual(curve.calls, 7)
 
     def test_missing_stale_and_wrong_abi_explicit(self):
         with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / "nearest25-absent")):

@@ -570,6 +570,7 @@
       "scripts/build_windows_preview.ps1",
       "scripts/check_application_core.py",
       "scripts/check_pure_core.py",
+      "scripts/capture_nearest_fixtures.py",
       "scripts/check_ui_core.py",
       "scripts/collect_windows_build_info.ps1",
       "scripts/fast_checks.sh",
@@ -1639,7 +1640,7 @@
       "native/source_tools/fixtures/pure_abi_v1/blobs/f30360dba4ccaf8e7fd788faad4270bd77e0e37eee6e83795d3b8382e536854a",
       "native/source_tools/fixtures/pure_abi_v1/blobs/f3a9db6f3cc70bfe001f4e6ed4220b849f77051af1d73e32ff1959abea708d89",
       "native/source_tools/fixtures/pure_abi_v1/blobs/f405c4839a596df6f6d7cef40bf3f5ebdd641f3e6f98be683fc78779c8db4719",
-      "native/source_tools/fixtures/pure_abi_v1/blobs/f4826c3eb17f7e78d97f1c2e6db6ca64ca39e93dfa0e7caba5dfa1928a5d6076",
+      "native/source_tools/fixtures/pure_abi_v1/blobs/847d3047940c654ed7f0c590c6d965824a2e974a47842a34c61a047f88ee672b",
       "native/source_tools/fixtures/pure_abi_v1/blobs/f494e0f91af1c344a65be9a137b5538044992997c7b7bb4e8a4aa2d1809557f5",
       "native/source_tools/fixtures/pure_abi_v1/blobs/f4a7c1888532bbcefb8dbb673c4126688cf41d719d0d1e9cf937856c6c8bd04e",
       "native/source_tools/fixtures/pure_abi_v1/blobs/f4ebc0a433a944666625ac28ab4fc0093c47b354b7c4d86ee45a2e9c44982467",
@@ -2733,8 +2734,8 @@
   "FROZEN_NEAREST_FILES": {
     "native/pure_core/tests/fixtures/nearest25_callbacks_linux.tsv": {
       "$tuple": [
-        648806,
-        "43bc3ab6fb1e74fd25ffa6be7ff1f41a8aa4447484cd90788a4fcede0b5b70f4"
+        996010,
+        "0151b2a7bb47d72244b56a40fc5b7b27eb9582efde856ab38816c3ed29d239fa"
       ]
     },
     "native/pure_core/tests/fixtures/nearest25_callbacks_windows_msvc.tsv": {
@@ -2745,8 +2746,8 @@
     },
     "native/pure_core/tests/fixtures/nearest25_host_linux.jsonl": {
       "$tuple": [
-        1432199,
-        "573d49ff3d06ca3df75d42d385a59278d38c0366af750964a7d99887e34d1a2e"
+        1922910,
+        "5d1ecd629d60b29448fd6854a083c0b24ded21bcc5ced26c4dc7077b31904993"
       ]
     },
     "native/pure_core/tests/fixtures/nearest25_host_windows_msvc.jsonl": {
@@ -5455,9 +5456,9 @@
       "bytes": 160,
       "sha256": "f405c4839a596df6f6d7cef40bf3f5ebdd641f3e6f98be683fc78779c8db4719"
     },
-    "native/source_tools/fixtures/pure_abi_v1/blobs/f4826c3eb17f7e78d97f1c2e6db6ca64ca39e93dfa0e7caba5dfa1928a5d6076": {
+    "native/source_tools/fixtures/pure_abi_v1/blobs/847d3047940c654ed7f0c590c6d965824a2e974a47842a34c61a047f88ee672b": {
       "bytes": 160,
-      "sha256": "f4826c3eb17f7e78d97f1c2e6db6ca64ca39e93dfa0e7caba5dfa1928a5d6076"
+      "sha256": "847d3047940c654ed7f0c590c6d965824a2e974a47842a34c61a047f88ee672b"
     },
     "native/source_tools/fixtures/pure_abi_v1/blobs/f494e0f91af1c344a65be9a137b5538044992997c7b7bb4e8a4aa2d1809557f5": {
       "bytes": 400,
@@ -5581,7 +5582,7 @@
     },
     "native/source_tools/fixtures/pure_abi_v1/cases.json": {
       "bytes": 1789180,
-      "sha256": "ab415dcd7cabb340a34ced3b0cb4d16dcbff660fa3a787f64904eef4518d9adc"
+      "sha256": "eca975579daeea21538aefe08afdc06a199ddf79019a004830d1f8e32af4b39c"
     },
     "native/source_tools/fixtures/pure_abi_v1/counterexamples.json": {
       "bytes": 190882,
@@ -5593,7 +5594,7 @@
     },
     "native/source_tools/fixtures/pure_abi_v1/provenance.json": {
       "bytes": 433,
-      "sha256": "8a1ddc936ec78fd04f3ad0c5498e2f292f1af3bc82d6a10bb3508a7ce85f1850"
+      "sha256": "bc033b608dacc174ecef819e11fe74101b95a78abdcd7e6857fbaa5419f763d2"
     }
   }
 }
