@@ -12241,6 +12241,7 @@ TAB_ROW_ACTIVE_TEXT = design.rgb01(design.BAR_TEXT_STRONG)
 #: then measured from the very glyphs we drew and cannot drift from it.
 _toolbar_tab_boxes = []
 _toolbar_tab_row_top = 0.0
+_toolbar_tab_snapshot = None
 
 
 #: The compact category strip (UI design). True draws it in place of the old icon
@@ -12252,28 +12253,32 @@ _toolbar_tab_row_h = float(tbar.TAB_ROW_H)
 def _draw_toolbar_tab_row(shader, w, h, font_size):
     """Draw the category strip across the top of the command-bar region and return
     the height it used (0.0 when nothing fits).
-
-    UI design: one compact button per category -- icon over label, the selected one
-    filled with the accent -- choosing which tools the LEFT panel shows. It is a
-    category selector, deliberately not a ribbon of commands.
     """
     global _toolbar_tab_boxes, _toolbar_tab_row_top, _toolbar_tab_row_h
-    global _category_scroll, _category_scroll_max
+    global _category_scroll, _category_scroll_max, _toolbar_tab_snapshot
 
     names = tbar.tab_names()
     strip_h = float(_fpx(design.CATEGORY_H))
     if not names or h < strip_h + 20:
         _toolbar_tab_boxes = []
+        if _toolbar_tab_snapshot is not None:
+            _toolbar_tab_snapshot.close()
+            _toolbar_tab_snapshot = None
         return 0.0
     row_top = float(h)
     row_bot = row_top - strip_h
     pad = _fpx(5.0)
     button_w = float(_fpx(design.CATEGORY_BUTTON_W))
-    scrolling = tbar.category_scroll_layout(names, (0, row_bot, w, row_top),
-        _category_scroll, button_w=button_w, gap=_fpx(design.CATEGORY_GAP), pad=_fpx(design.CATEGORY_PAD_X))
-    _category_scroll, _category_scroll_max = scrolling['offset'], scrolling['max_offset']
-    boxes = [(names[i], x0, x1) for i, x0, y0, x1, y1 in scrolling['cells']]
-    _toolbar_tab_boxes = [(names[i], x0, x1) for i, x0, y0, x1, y1 in scrolling['hit_cells']]
+    if _toolbar_tab_snapshot is None:
+        _toolbar_tab_snapshot = tbar._native.ToolbarSnapshot()
+    draw_cells, hit_cells = _toolbar_tab_snapshot.publish_category_scroll(
+        names, (0, row_bot, w, row_top), _category_scroll,
+        button_w=button_w, gap=_fpx(design.CATEGORY_GAP), pad=_fpx(design.CATEGORY_PAD_X),
+    )
+    _category_scroll = _toolbar_tab_snapshot.reply.offset
+    _category_scroll_max = _toolbar_tab_snapshot.reply.max_offset
+    boxes = [(names[i], x0, x1) for i, x0, y0, x1, y1 in draw_cells]
+    _toolbar_tab_boxes = [(names[i], x0, x1) for i, x0, y0, x1, y1 in hit_cells]
     _toolbar_tab_row_top = row_top
     _toolbar_tab_row_h = strip_h
 
@@ -12335,8 +12340,9 @@ def toolbar_tab_row_at(mouse_x, mouse_y):
     if region is None or not (region.x <= mouse_x < region.x + region.width
                               and region.y <= mouse_y < region.y + region.height):
         return None
-    return tbar.hit_tab_row(mouse_x - region.x, mouse_y - region.y,
-                            _toolbar_tab_boxes, _toolbar_tab_row_top, _toolbar_tab_row_h)
+    if _toolbar_tab_snapshot is None:
+        return None
+    return _toolbar_tab_snapshot.hit_tab_name(mouse_x - region.x, mouse_y - region.y)
 
 
 #: The category button under the pointer, highlighted by the draw.

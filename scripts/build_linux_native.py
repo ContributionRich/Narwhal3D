@@ -140,6 +140,8 @@ UI_CORE_EXPORTS = (
     "narwhal_ui_text_metrics_set_epoch", "narwhal_ui_text_metrics_stats",
     "narwhal_ui_text_selection_rects", "narwhal_ui_text_wrap_spans",
     "narwhal_ui_theme_abi", "narwhal_ui_theme_query",
+    "narwhal_ui_toolbar_abi", "narwhal_ui_toolbar_apply",
+    "narwhal_ui_toolbar_hit", "narwhal_ui_toolbar_query", "narwhal_ui_toolbar_read",
 )
 UI_CORE_IDENTITY = {"content_abi": 1, "editor_abi": 1, "popup_abi": 1, "state_bytes": 88,
                     "transcript_abi": 1, "transcript_capabilities": 7,
@@ -163,6 +165,7 @@ UI_CORE_REQUIRED_SOURCE = (
     'src/text_metrics.rs', 'src/text_metrics_ffi.rs',
     'src/draw_list.rs',
     'src/theme.rs', 'src/theme_ffi.rs',
+    'src/toolbar.rs', 'src/toolbar_ffi.rs', 'src/toolbar_tests.rs',
     'src/content_data/content.json',
     'tests/content13.rs',
     'tests/content13_host.rs',
@@ -364,6 +367,10 @@ lib.narwhal_ui_theme_abi.argtypes = []
 lib.narwhal_ui_theme_abi.restype = c.c_uint32
 if lib.narwhal_ui_theme_abi() != 1:
     raise RuntimeError("ui-core theme ABI mismatch")
+lib.narwhal_ui_toolbar_abi.argtypes = []
+lib.narwhal_ui_toolbar_abi.restype = c.c_uint32
+if lib.narwhal_ui_toolbar_abi() != 1:
+    raise RuntimeError("ui-core toolbar ABI mismatch")
 print(json.dumps(result, sort_keys=True))
 '''
 

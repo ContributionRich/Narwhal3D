@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 
 from . import flyout_icon_data
+from . import native_toolbars as _native
 from . import toolbar_data
 from . import toolbar_macro_data
 from . import ui_icon_data
@@ -21,27 +22,29 @@ V4_ICON_NAMES = frozenset({
 })
 
 
+_TAB_META = None
+
+
+def _tab_meta():
+    global _TAB_META
+    if _TAB_META is None:
+        _TAB_META = _native.query(7)
+    return _TAB_META
+
+
 def container_name():
     """Return the name of this project's toolbar container."""
-    return toolbar_data.CONTAINER
+    return _tab_meta()["container"]
 
 
 def tab_names():
     """Return the original category names in display order."""
-    return tuple(tab["name"] for tab in toolbar_data.TABS)
+    return tuple(_tab_meta()["tab_names"])
 
 
 def default_tab():
     """Return the first category, or ``None`` when no categories exist."""
-    names = tab_names()
-    return names[0] if names else None
-
-
-def _tab(name):
-    for tab in toolbar_data.TABS:
-        if tab["name"] == name:
-            return tab
-    return None
+    return _tab_meta()["default_tab"]
 
 
 # Project-owned display metrics. Values remain compatible with the current host UI.
@@ -52,16 +55,7 @@ TAB_FONT_SIZE = 12.0
 
 def tab_row_boxes(names, text_widths, width, pad_x=None):
     """Return fitted ``(name, x0, x1)`` tab boxes from left to right."""
-    pad_x = TAB_PAD_X if pad_x is None else pad_x
-    out = []
-    x = 0.0
-    for name, text_width in zip(names or (), text_widths or ()):
-        box_width = text_width + pad_x * 2.0
-        if x + box_width > width:
-            break
-        out.append((name, x, x + box_width))
-        x += box_width
-    return out
+    return _native.tab_row_boxes(names, text_widths, width, TAB_PAD_X if pad_x is None else pad_x)
 
 
 def tabs_hidden(names, boxes):
@@ -71,13 +65,7 @@ def tabs_hidden(names, boxes):
 
 def hit_tab_row(x, y, boxes, row_top, row_h=None):
     """Return the tab name at a point, using half-open horizontal boxes."""
-    row_h = TAB_ROW_H if row_h is None else row_h
-    if y < row_top - row_h or y > row_top:
-        return None
-    for name, x0, x1 in boxes or ():
-        if x0 <= x < x1:
-            return name
-    return None
+    return _native.hit_tab_row(x, y, boxes, row_top, TAB_ROW_H if row_h is None else row_h)
 
 
 class Button:
@@ -117,15 +105,16 @@ class Button:
 
     def hover_text(self):
         """Identify the primary action and any alternate right-click action."""
-        parts = []
-        left = self.tooltip or self.text or (self.left or "")
-        if left:
-            parts.append(left if self.enabled else f"{left} - not implemented yet")
-        if self.right:
-            right = self.right_tooltip or self.right
-            parts.append(f"right-click: {right}" if self.right_enabled
-                         else f"right-click: {right} - not implemented yet")
-        return "\n".join(parts)
+        return _native.query(
+            5,
+            text=self.text or "",
+            tooltip=self.tooltip or "",
+            left=self.left,
+            right=self.right,
+            right_tooltip=self.right_tooltip or "",
+            enabled=self.enabled,
+            right_enabled=self.right_enabled,
+        )["hover"]
 
     def __repr__(self):  # pragma: no cover - debugging aid
         mark = "" if self.enabled else " (disabled)"
@@ -137,40 +126,25 @@ def _macros_for(record):
     return toolbar_macro_data.MACROS.get(key) or (None, None)
 
 
-def macro_lines(macro, command):
-    """The command-line answers a button macro gives AFTER starting `command`.
-
-    ``"! _Line _BothSides"`` -> ``["BothSides"]``: the button is the Line command with its
-    BothSides option -- "Line: from midpoint". Returns None when the macro does not start
-    `command` (it is some other macro), and ``(answers, rest)`` otherwise, where ``rest`` is
-    True when the macro continues after a Pause (that part waits for the user, and is not
-    replayed here)."""
-    if not macro or not command:
+def _tokenize_macro(macro):
+    if not macro:
         return None
     try:
         from . import macro as _macro
-        steps = _macro.tokenize(macro)
+        return _macro.tokenize(macro)
     except Exception:  # noqa: BLE001 -- an unreadable macro is treated as absent
         return None
-    steps = [st for st in steps if st.get("kind") != "cancel"]
-    if not steps or steps[0].get("kind") != "command" \
-            or str(steps[0].get("name", "")).lower() != command.lower():
+
+
+def macro_lines(macro, command):
+    """Command-line answers a button macro gives after starting ``command``."""
+    if not macro or not command:
         return None
-    answers = []
-    for i, st in enumerate(steps[1:], 1):
-        kind = st.get("kind")
-        if kind == "pause":
-            return answers, any(x.get("kind") != "pause" for x in steps[i + 1:])
-        if kind == "command":
-            answers.append(str(st.get("name")))
-        elif kind == "option":
-            answers.append(f"{str(st.get('name')).lstrip('_-')}={str(st.get('value')).lstrip('_')}")
-        elif kind == "text":
-            # an English-prefixed word that starts with a digit (`_3Point`) is read as text
-            answers.append(str(st.get("value")).lstrip("_"))
-        elif kind == "enter":
-            answers.append("")
-    return answers, False
+    steps = _tokenize_macro(macro)
+    if steps is None:
+        return None
+    res = _native.query(4, steps=steps, command=command)
+    return None if res is None else (res["answers"], bool(res["rest"]))
 
 
 def _button(record, implemented):
@@ -208,13 +182,11 @@ def _presented_buttons(category, records, implemented):
 
 def tab_rows(name, implemented):
     """Return buttons for one category, or ``[]`` for an unknown category."""
-    tab = _tab(name)
+    tab = next((t for t in toolbar_data.TABS if t["name"] == name), None)
     if tab is None:
         return []
     implemented = set(implemented or ())
-    # The approved Standard category is the sidebar, not this legacy top tab.
-    return _presented_buttons(name if name != "Standard" else None,
-                              tab["buttons"], implemented)
+    return _presented_buttons(name if name != "Standard" else None, tab["buttons"], implemented)
 
 
 def icon_path(icon):
@@ -249,9 +221,8 @@ def icons_available():
 
 def coverage(implemented):
     """Return ``(enabled, total)`` primary actions across all category tabs."""
-    rows = [button for name in tab_names() for button in tab_rows(name, implemented)]
-    actionable = [button for button in rows if button.left]
-    return sum(button.enabled for button in actionable), len(actionable)
+    res = _native.query(8, implemented=sorted(implemented or ()))
+    return int(res["enabled"]), int(res["total"])
 
 
 # Fixed-size, responsive favorites grid. These values are original UI choices.
@@ -322,29 +293,26 @@ def sidebar_flyout_rows(button, implemented=None):
     return [_button(record, implemented) for record in records]
 
 
+def _activation(button, right):
+    if button is None:
+        return (), False
+    macro = button.macros[1 if right else 0]
+    steps = _tokenize_macro(macro) if (right or not button.preset) else None
+    res = _native.query(
+        6, left=button.left, right=button.right,
+        preset=list(button.preset), steps=steps, right_click=bool(right),
+    )
+    return tuple(res["lines"]), bool(res["has_rest"])
+
+
 def activation_lines(button, right=False):
     """Command-line tokens for one toolbar activation, preserving flyout presets."""
-    if button is None:
-        return ()
-    command = button.right if right else button.left
-    if not command:
-        return ()
-    if not right and button.preset:
-        return (command, *button.preset)
-    planned = macro_lines(button.macros[1 if right else 0], command)
-    if planned is not None:
-        return (command, *planned[0])
-    return (command,)
+    return _activation(button, right)[0]
 
 
 def activation_has_rest(button, right=False):
-    """True when the button's macro continues after a Pause -- that part (it waits for the
-    user's pick) is not replayed, and the caller says so."""
-    if button is None or (not right and button.preset):
-        return False
-    command = button.right if right else button.left
-    planned = macro_lines(button.macros[1 if right else 0], command)
-    return bool(planned and planned[1])
+    """True when the button's macro continues after a Pause."""
+    return _activation(button, right)[1]
 
 
 def button_key(button):
@@ -587,43 +555,16 @@ def hit_sidebar(x, y, cells):
     return None
 
 
-# ---------------------------------------------------------------------------
-# Category strip and contextual left toolbar (UI design, light slate concept).
-#
-# The top strip holds one compact button per category (icon over label) -- it selects
-# a category, it is NOT a ribbon of commands. The left panel then shows that
-# category's tools. Standard keeps the favourite drawing palette, which is what the
-# design reference shows under "Standard".
-# ---------------------------------------------------------------------------
-
-#: One representative bundled icon per category.
-CATEGORY_ICONS = {
-    "Standard": "narwhal-box.png",
-    "CPlanes": "narwhal-cplane.png",
-    "Set View": "narwhal-rotateview.png",
-    "Display": "narwhal-viewport_shaded.png",
-    "Select": "narwhal-selall.png",
-    "Viewport Layout": "narwhal-4view.png",
-    "Visibility": "narwhal-hide.png",
-    "Transform": "narwhal-move.png",
-    "Curve Tools": "narwhal-fillet.png",
-    "Surface Tools": "narwhal-loft.png",
-    "Solid Tools": "narwhal-booleanunion.png",
-    "SubD Tools": "narwhal-removecrease.png",
-    "Mesh Tools": "narwhal-meshrepair.png",
-    "Render": "narwhal-render.png",
-    "Drafting": "narwhal-dim.png",
-}
-CATEGORY_ICON = 26.0        # icon inside a category button
+CATEGORY_ICON = 26.0
 CATEGORY_LABEL_FONT = 11.0
 CONTEXT_COLUMNS = 3
-CONTEXT_HEADER_H = 30.0     # "Standard" header strip above the tools
+CONTEXT_HEADER_H = 30.0
 CONTEXT_MIN_CELL = 26.0
 
 
 def category_icon(name):
     """The bundled icon for a category, or None."""
-    return CATEGORY_ICONS.get(name)
+    return _native.query(3, name=name or "")["icon"]
 
 
 def context_buttons(category, implemented=None):
@@ -634,138 +575,77 @@ def context_buttons(category, implemented=None):
 
 
 def category_boxes(names, width, button_w, gap=2.0, x0=0.0):
-    """Fixed-width ``(name, x0, x1)`` category buttons left to right; buttons that do
-    not fit are omitted (see :func:`tabs_hidden`)."""
-    out = []
-    x = float(x0)
-    for name in names or ():
-        if x + button_w > width:
-            break
-        out.append((name, x, x + button_w))
-        x += button_w + gap
-    return out
+    """Fixed-width ``(name, x0, x1)`` category buttons left to right."""
+    return _native.category_boxes(names, width, button_w, gap=gap, x0=x0)
 
 
 def context_grid(n_buttons, width, height, cell, columns=CONTEXT_COLUMNS,
                  min_cell=CONTEXT_MIN_CELL):
-    """``(cell, shown)`` for the contextual grid: the preferred `cell` when all
-    `n_buttons` fit in `height`, else a smaller cell down to `min_cell`; `shown` is how
-    many buttons are drawn (the rest are reported, never silently dropped)."""
-    columns = max(1, int(columns))
-    cell = min(float(cell), max(1.0, float(width)) / columns)
-    rows = -(-max(0, int(n_buttons)) // columns)
-    if rows and rows * cell > height:
-        cell = max(float(min_cell), float(height) / rows)
-    fit_rows = int(max(0.0, float(height)) // cell) if cell > 0 else 0
-    return cell, min(int(n_buttons), fit_rows * columns)
+    """``(cell, shown)`` for the contextual grid."""
+    res = _native.query(
+        1, n_buttons=int(n_buttons), width=_native._finite(width, "width"),
+        height=_native._finite(height, "height"), cell=_native._finite(cell, "cell"),
+        columns=int(columns), min_cell=_native._finite(min_cell, "min_cell"),
+    )
+    return float(res["cell"]), int(res["shown"])
 
 
-# OURS: opt-in v4 UI coordinate glue, kept in Python beside the host's draw/hit
-# adapters. These small box layouts neither compute nor approximate CAD geometry.
 def bounded_scroll_offset(offset, content_extent, viewport_extent):
     """Return ``(offset, max_offset)`` in pixels, clamping stale resize/filter state."""
-    maximum = max(0.0, float(content_extent) - max(0.0, float(viewport_extent)))
-    return min(maximum, max(0.0, float(offset))), maximum
+    res = _native.query(
+        0, offset=_native._finite(offset, "offset"),
+        content_extent=_native._finite(content_extent, "content_extent"),
+        viewport_extent=_native._finite(viewport_extent, "viewport_extent"),
+    )
+    return float(res["offset"]), float(res["max_offset"])
 
 
 def scroll_cells(viewport, cells):
-    """Record visible indexed draw boxes and their half-open hit intersections.
-
-    ``viewport`` is ``(x0, y0, x1, y1)`` in bottom-left-origin coordinates.
-    ``cells`` entries are ``(original_index, x0, y0, x1, y1)``. Draw using the
-    returned full-size ``cells`` under a scissor of ``viewport``; never anchor an
-    icon to its clipped ``hit_cells`` box. Use :func:`hit_scroll` for picking.
-    Degenerate/reversed viewport dimensions produce no visible or hittable cells.
-    """
-    vx0, vy0, vx1, vy1 = viewport
-    visible, hits = [], []
-    for index, x0, y0, x1, y1 in cells:
-        clipped = (index, max(vx0, x0), max(vy0, y0), min(vx1, x1), min(vy1, y1))
-        if clipped[1] < clipped[3] and clipped[2] < clipped[4]:
-            visible.append((index, x0, y0, x1, y1))
-            hits.append(clipped)
-    return {"viewport": tuple(viewport), "cells": tuple(visible), "hit_cells": tuple(hits)}
+    """Record visible indexed draw boxes and their half-open hit intersections."""
+    return _native.scroll_cells(viewport, cells)
 
 
 def hit_scroll(x, y, layout):
     """Original item index under the point, using the layout's recorded hit boxes."""
-    return hit_sidebar(x, y, layout["hit_cells"])
+    return _native.hit_scroll(x, y, layout)
 
 
 def category_scroll_layout(names, viewport, offset=0.0, *, button_w=80.0,
                            gap=3.0, pad=7.0):
-    """Opt-in horizontal category strip; fixed-width buttons, padding on all sides.
-
-    In addition to :func:`scroll_cells`' keys, returns bounded ``offset``,
-    ``max_offset``, ``content_extent`` (width including end padding), and ``total``.
-    Indices address the original ``names`` sequence, even with duplicate labels.
-    Positive offset reveals later categories. All lengths use the caller's pixel
-    space; pass scaled metrics when the viewport is in physical pixels.
-    """
-    if button_w <= 0 or gap < 0 or pad < 0:
-        raise ValueError("category width must be positive; gap/padding nonnegative")
-    names = tuple(names or ())
-    x0, y0, x1, y1 = viewport
-    extent = 2 * pad + len(names) * button_w + max(0, len(names) - 1) * gap if names else 0.0
-    offset, maximum = bounded_scroll_offset(offset, extent, x1 - x0)
-    cells = ((i, x0 + pad + i * (button_w + gap) - offset, y0 + pad,
-              x0 + pad + i * (button_w + gap) - offset + button_w, y1 - pad)
-             for i in range(len(names)))
-    out = scroll_cells(viewport, cells)
-    out.update(offset=offset, max_offset=maximum, content_extent=extent, total=len(names))
-    return out
+    """Horizontal category strip; fixed-width buttons, padding on all sides."""
+    return _native.category_scroll_layout(names, viewport, offset, button_w=button_w, gap=gap, pad=pad)
 
 
 def context_scroll_layout(n_buttons, viewport, offset=0.0, *, cell=35.0,
                           columns=3, gap=3.0, pad=4.0, x_offset=0.0):
-    """Opt-in fixed-cell context grid, three columns, scrolling top-to-bottom.
-
-    ``offset``/``max_offset`` refer to vertical pixels; ``content_extent`` is the
-    padded content height. ``content_width`` is the required width (119 by default).
-    For narrower viewports the host can use ``x_offset``/``max_x_offset`` to reach
-    every column without shrinking cells. Both offsets are bounded. Also returns
-    ``total`` and :func:`scroll_cells`' draw/hit boxes. Exclude the context header
-    from ``viewport``; pass scaled cell/gap/pad explicitly for physical pixels.
-    """
-    if cell <= 0 or columns < 1 or int(columns) != columns or gap < 0 or pad < 0:
-        raise ValueError("positive cell/integer columns and nonnegative gap/padding required")
-    columns = int(columns)
-    count = max(0, int(n_buttons))
-    rows = (count + columns - 1) // columns
-    extent = 2 * pad + rows * cell + max(0, rows - 1) * gap if count else 0.0
-    width = 2 * pad + columns * cell + (columns - 1) * gap if count else 0.0
-    x0, y0, x1, y1 = viewport
-    offset, maximum = bounded_scroll_offset(offset, extent, y1 - y0)
-    x_offset, max_x = bounded_scroll_offset(x_offset, width, x1 - x0)
-    cells = []
-    for i in range(count):
-        left = x0 + pad + (i % columns) * (cell + gap) - x_offset
-        top = y1 - pad - (i // columns) * (cell + gap) + offset
-        cells.append((i, left, top - cell, left + cell, top))
-    out = scroll_cells(viewport, cells)
-    out.update(offset=offset, max_offset=maximum, content_extent=extent, total=count,
-               x_offset=x_offset, max_x_offset=max_x, content_width=width)
-    return out
+    """Fixed-cell context grid, three columns, scrolling top-to-bottom."""
+    return _native.context_scroll_layout(
+        n_buttons, viewport, offset, cell=cell, columns=columns, gap=gap, pad=pad, x_offset=x_offset,
+    )
 
 
 def scroll_indicator(layout, width=6.0, inset=2.0, minimum=24.0):
     """Track/thumb boxes for a vertical overflowing tool viewport, in its coordinates."""
-    if not layout or layout.get('max_offset', 0) <= 0:
+    if not layout or layout.get("max_offset", 0) <= 0:
         return None
-    x0, y0, x1, y1 = layout['viewport']
-    track = (x1 - inset - width, y0 + inset, x1 - inset, y1 - inset)
-    height = max(0.0, track[3] - track[1])
-    if height <= 0:
+    res = _native.query(
+        2, viewport=[_native._finite(v) for v in layout["viewport"]],
+        offset=_native._finite(layout["offset"], "offset"),
+        max_offset=_native._finite(layout["max_offset"], "max_offset"),
+        content_extent=_native._finite(layout["content_extent"], "content_extent"),
+        width=_native._finite(width, "width"), inset=_native._finite(inset, "inset"),
+        minimum=_native._finite(minimum, "minimum"),
+    )
+    if res is None:
         return None
-    thumb_h = min(height, max(minimum, height * max(0, y1-y0) / layout['content_extent']))
-    travel = height - thumb_h
-    offset = min(layout['max_offset'], max(0.0, layout['offset']))
-    top = track[3] - travel * offset / layout['max_offset']
-    return {'track': track, 'thumb': (track[0], top-thumb_h, track[2], top), 'travel': travel}
+    return {"track": tuple(res["track"]), "thumb": tuple(res["thumb"]), "travel": float(res["travel"])}
 
 
 def context_scroll_action_at(x, y, layout, buttons, pad=None, mark=None, hot=None):
     """Clipped picking with flyout corners anchored to the FULL fixed-size cells."""
-    if hit_scroll(x, y, layout) is None:
-        return None
-    return sidebar_action_at(x, y, layout["cells"], buttons, pad=pad, mark=mark, hot=hot)
+    return _native.context_scroll_action_at(
+        x, y, layout, buttons,
+        pad=SIDEBAR_PAD if pad is None else pad,
+        mark=SIDEBAR_MARK if mark is None else mark,
+        hot=SIDEBAR_FLYOUT_HOT if hot is None else hot,
+    )
