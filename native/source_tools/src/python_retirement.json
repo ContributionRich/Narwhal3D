@@ -1226,6 +1226,36 @@
         ]
       },
       "issue": null
+    },
+    {
+      "id": "nearest-python-surface-solver",
+      "python_file": "narwhal3d/nearest.py",
+      "symbols": [
+        "_surface_ambiguous",
+        "_surface_gauss_newton",
+        "_surface_seeds",
+        "_seed_axis",
+        "_srf_eval",
+        "_srf_deriv",
+        "_wrap_or_clamp",
+        "_srf_closed",
+        "_AMBIGUITY_DISK_FACTOR"
+      ],
+      "bytes": 4950,
+      "native_adapter": "narwhal3d/native_surface_nearest.py",
+      "native_replacement": "native/pure_core/src/nearest.rs narwhal_pure_core_nearest_on_nurbs_surface_v1 and narwhal_pure_core_nearest_on_surface_callbacks_v1",
+      "status": "retired",
+      "reachable": "none: closest_point_on_surface delegates to required native_surface_nearest.search_surface; missing/stale pure_core raises NativeSurfaceNearestError with no Python fallback",
+      "evidence": {
+        "tests": [
+          "spike/test_surface_nearest.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/nearest.rs wrap_or_clamp seam wrapping disabled: periodic_cylinder_wraps_across_seam_without_on_edge RED, restored GREEN",
+          "native/pure_core/src/nearest.rs surface_ambiguous_with returning Ok(false): cylinder_radial_projection_and_axis_ambiguity and sphere_radial_projection_and_centre_ambiguity RED, restored GREEN"
+        ]
+      },
+      "issue": 305
     }
   ]
 }
