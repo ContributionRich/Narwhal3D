@@ -448,7 +448,9 @@ fn ffi_maybe_uninit_all_three_exports_short_ok_and_overlap() {
     ];
     assert!((up_init[2].abs() - 1.0).abs() < 1e-12);
 
-    // Overlap: out_rail_up aliases out_params
+    // Overlap: out_rail_up aliases out_params; sentinels must stay untouched.
+    let mut ov_params = vec![555.0_f64; auto_n];
+    let mut ov_count: usize = 0xCAFE_BABE;
     let rc_ov = unsafe {
         narwhal_pure_core_sweep_rail_stations_v1(
             o,
@@ -460,14 +462,16 @@ fn ffi_maybe_uninit_all_three_exports_short_ok_and_overlap() {
             0,
             0,
             1e-9,
-            params.as_mut_ptr().cast(),
-            params.len(),
-            params.as_mut_ptr().cast(),
+            ov_params.as_mut_ptr(),
+            ov_params.len(),
+            ov_params.as_mut_ptr(),
             3,
-            n_out.as_mut_ptr(),
+            &mut ov_count,
         )
     };
     assert_eq!(rc_ov, ERR_NULL);
+    assert_eq!(ov_count, 0xCAFE_BABE);
+    assert!(ov_params.iter().all(|&v| v == 555.0));
 
     // 2. sweep2_frames_v1: STATUS_SHORT -> STATUS_OK -> overlap ERR_NULL
     let mut n2 = MaybeUninit::<usize>::uninit();
@@ -539,7 +543,10 @@ fn ffi_maybe_uninit_all_three_exports_short_ok_and_overlap() {
     assert!((unsafe { scales2[0].assume_init() } - 1.0).abs() < 1e-12);
     assert!((unsafe { scales2[6].assume_init() } - 3.0).abs() < 1e-12);
 
-    // Overlap: out_scales aliases out_frames
+    // Overlap: out_scales aliases out_frames; sentinels must stay untouched.
+    let mut ov_base = [666.0_f64; FRAME_STRIDE];
+    let mut ov_frames2 = vec![888.0_f64; 7 * FRAME_STRIDE];
+    let mut ov_n2: usize = 0xBAD0_C0DE;
     let rc2_ov = unsafe {
         narwhal_pure_core_sweep2_frames_v1(
             o,
@@ -560,16 +567,19 @@ fn ffi_maybe_uninit_all_three_exports_short_ok_and_overlap() {
             s1.as_ptr(),
             7,
             1e-9,
-            base_f.as_mut_ptr().cast(),
-            base_f.len(),
-            frames2.as_mut_ptr().cast(),
-            frames2.len(),
-            frames2.as_mut_ptr().cast(),
+            ov_base.as_mut_ptr(),
+            ov_base.len(),
+            ov_frames2.as_mut_ptr(),
+            ov_frames2.len(),
+            ov_frames2.as_mut_ptr(),
             7,
-            n2.as_mut_ptr(),
+            &mut ov_n2,
         )
     };
     assert_eq!(rc2_ov, ERR_NULL);
+    assert_eq!(ov_n2, 0xBAD0_C0DE);
+    assert!(ov_base.iter().all(|&v| v == 666.0));
+    assert!(ov_frames2.iter().all(|&v| v == 888.0));
 
     // 3. sweep1_frames_v1 null out_station_count rejected
     let rc1_null = unsafe {

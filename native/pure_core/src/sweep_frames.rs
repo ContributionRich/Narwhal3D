@@ -889,7 +889,9 @@ mod tests {
         assert_eq!(params_init[0], 0.0);
         assert_eq!(params_init[4], 1.0);
 
-        // Overlap rejection: out_params aliases out_frames.
+        // Overlap rejection: out_params aliases out_frames; sentinels must stay untouched.
+        let mut sentinel_buf = [777.0_f64; 60];
+        let mut sentinel_count: usize = 0xDEAD_BEEF;
         let rc_overlap = unsafe {
             narwhal_pure_core_sweep1_frames_v1(
                 order,
@@ -904,13 +906,15 @@ mod tests {
                 ptr::null(),
                 5,
                 1e-9,
-                frames.as_mut_ptr().cast(),
-                frames.len(),
-                frames.as_mut_ptr().cast(),
+                sentinel_buf.as_mut_ptr(),
+                sentinel_buf.len(),
+                sentinel_buf.as_mut_ptr(),
                 5,
-                count_ok.as_mut_ptr(),
+                &mut sentinel_count,
             )
         };
         assert_eq!(rc_overlap, ERR_NULL);
+        assert_eq!(sentinel_count, 0xDEAD_BEEF);
+        assert!(sentinel_buf.iter().all(|&v| v == 777.0));
     }
 }
