@@ -301,9 +301,12 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native startup runtime hook (#218: patcher tests and the owned-runtime check),
 // and the native scene-publication equivalence suite (blocker A5),
 // and the opt-in A7 native automation servicing owned-GUI suite,
-// and the native painter runtime patch (A4 #214/#217: patcher tests).
+// and the native painter runtime patch (A4 #214/#217: patcher tests),
+// and curve-construction test retirement (#331: spike/test_native_coil.py,
+// spike/test_native_interpolate.py, spike/test_interpolate_owned_boundary.py retired into
+// native/pure_core/tests/curve_construction_host_cases.rs and trimmed host smokes).
 const REVIEWED_DISPATCH_SHA: &str =
-    "82db6a04a18c41ec14adfab2dc3ea7bfbccb72dc1c9eed1a59e0d5aeaa56c444";
+    "c68ac2825c962e7073cc600ec39e5e2d867e5c4453df04840d836710b5058912";
 const REVIEWED_ADDITIONS: [&str; 56] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
@@ -477,7 +480,7 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 7] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 9] = [
     // Launch-file resolution moved to native/startup; its Rust tests replace this suite.
     (
         "    spike/test_automation_windows_transport.py\n    spike/test_printdialog.py\n",
@@ -554,6 +557,16 @@ done
     (
         r#"run "object snaps (native selection core vs retired-Python capture)""#,
         r#"run "object snaps (native/Python parity)""#,
+    ),
+    // Curve-construction test retirement (#331): numeric/ABI cases moved into
+    // native/pure_core/tests/curve_construction_host_cases.rs and trimmed host smokes.
+    (
+        "    spike/test_native_command_search.py\n    spike/test_coil_owned.py\n",
+        "    spike/test_native_command_search.py\n    spike/test_native_coil.py\n    spike/test_coil_owned.py\n",
+    ),
+    (
+        "    spike/test_rebuild_performance.py\n    spike/test_native_tween.py\n",
+        "    spike/test_rebuild_performance.py\n    spike/test_native_interpolate.py\n    spike/test_interpolate_owned_boundary.py\n    spike/test_native_tween.py\n",
     ),
 ];
 fn actual_dispatch(source: &str) -> String {

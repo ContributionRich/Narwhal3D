@@ -1008,8 +1008,6 @@ fn pure_core_manifest_is_exactly_the_reviewed_suite_set() {
         "spike/test_dxf_writer.py",
         "spike/test_dxf_writer_owned.py",
         "spike/test_interpolate.py",
-        "spike/test_interpolate_owned_boundary.py",
-        "spike/test_joinchain_owned.py",
         "spike/test_line_samples.py",
         "spike/test_macro.py",
         "spike/test_macro_owned.py",
@@ -1020,14 +1018,12 @@ fn pure_core_manifest_is_exactly_the_reviewed_suite_set() {
         "spike/test_native_bearing.py",
         "spike/test_native_blend.py",
         "spike/test_native_calc.py",
-        "spike/test_native_coil.py",
         "spike/test_native_coil_preview.py",
         "spike/test_native_command_search.py",
         "spike/test_native_coords.py",
         "spike/test_native_curve_samples.py",
         "spike/test_native_display_samples.py",
         "spike/test_native_dxf.py",
-        "spike/test_native_interpolate.py",
         "spike/test_native_intersect.py",
         "spike/test_native_joinchain.py",
         "spike/test_native_macro.py",
@@ -1093,7 +1089,7 @@ fn pure_core_manifest_is_exactly_the_reviewed_suite_set() {
     ]
     .into_iter()
     .collect();
-    assert_eq!(expected.len(), 102);
+    assert_eq!(expected.len(), 98);
     let metadata = rpc(json!({"op":"pure_gate_metadata"})).unwrap();
     // The wire form the Python callers decode: a tuple of suite paths.
     let actual: std::collections::BTreeSet<&str> = metadata["PURE_CORE_PYTESTS"]["$tuple"]
