@@ -3774,19 +3774,22 @@ def _polycurve_segment_recipes(crv):
     return out
 
 
-def _version_extrusion_profiles(record):
-    """Copy a NEW extrusion recipe tree with explicit G1-split profile version.
+def _version_extrusion_profiles(record, version=1):
+    """Copy a NEW extrusion recipe tree with explicit kink/tangent split version.
 
-    Existing recipes/masters are never upgraded in place. This is serialization
-    glue; exact discontinuity evaluation and trimming run inside OCCT.
+    Version 1 splits G1 kinks; version 2 also splits tangent-continuous span
+    joints (OURS: SplitAtTangents=Yes). Existing recipes/masters are never
+    upgraded in place. This is serialization glue; exact discontinuity evaluation
+    runs inside OCCT and split selection runs in Rust.
     """
     if isinstance(record, list):
-        return [_version_extrusion_profiles(value) for value in record]
+        return [_version_extrusion_profiles(value, version=version) for value in record]
     if not isinstance(record, dict):
         return record
-    out = {key: _version_extrusion_profiles(value) for key, value in record.items()}
+    out = {key: _version_extrusion_profiles(value, version=version)
+           for key, value in record.items()}
     if out.get("ctype") == "nurbs":
-        out["extrusion_kinks"] = 1
+        out["extrusion_kinks"] = int(version)
     return out
 
 
@@ -3806,8 +3809,8 @@ def make_extrusion(profile_curve, height):
 
 
 def extrude_curve(curve, distance, direction=None, both=False, solid=True, draft_deg=None,
-                  corners="Sharp", flip=False):
-    """ExtrudeCrv with its options (BothSides, Solid, Direction) and the tapered
+                  corners="Sharp", flip=False, split_at_tangents=False):
+    """ExtrudeCrv with its options (BothSides, Solid, Direction, SplitAtTangents) and the tapered
     form (ExtrudeCrvTapered: DraftAngle, Corners, FlipAngle) -- EXACT, via OCCT, with an
     `extrusion` recipe carrying the options so it booleans and reloads.
 
@@ -3830,10 +3833,73 @@ def extrude_curve(curve, distance, direction=None, both=False, solid=True, draft
     if d == 0.0:
         raise ValueError("the extrusion distance must not be zero")
     vec = [direction[0] * d, direction[1] * d, direction[2] * d]
-    recipe = {"kind": "extrusion", "profile": _version_extrusion_profiles(profile),
+    kink_ver = 2 if split_at_tangents else 1
+    recipe = {"kind": "extrusion",
+              "profile": _version_extrusion_profiles(profile, version=kink_ver),
               "dir": vec, "both": bool(both), "solid": bool(solid)}
     if draft_deg not in (None, 0, 0.0):
         recipe.update(draft=float(draft_deg), corners=str(corners), flip=bool(flip))
+    try:
+        shape = occt.from_recipe(recipe)
+    except Exception as e:  # noqa: BLE001
+        raise ValueError(str(e)) from e
+    return occt_backed(shape, recipe)
+
+
+def _exact_surface_operand(geom, occt):
+    """Resolve an exact OCCT shape and durable recipe for a surface/solid operand."""
+    k = _kernel()
+    shape = planar_face_shape(geom)
+    base = k.recipe_of(geom)
+    if shape is not None:
+        if not base:
+            base = {"kind": "planar_face", "loops": occt.face_loops(shape)}
+    else:
+        shape = _occt_operand(geom)
+        if (shape is None or not base) and isinstance(geom, r3.Brep) \
+                and record_exact_recipe(geom):
+            shape, base = k.master_of(geom), k.recipe_of(geom)
+    return shape, base
+
+
+def extrude_curve_to_boundary(curve, boundary_geom, direction=None, both=False, solid=True,
+                              draft_deg=None, corners="Sharp", flip=False,
+                              split_at_tangents=False):
+    """ExtrudeCrv ToBoundary -- exact OCCT extrusion split by `boundary_geom`.
+
+    Records a durable `extrude_to_boundary` recipe so the result booleans and reloads.
+    """
+    occt = _occt()
+    if occt is None:
+        raise ValueError("extruding to a boundary needs the OCCT kernel, which is not "
+                         "installed")
+    if both:
+        raise ValueError("ToBoundary cannot be combined with BothSides")
+    if draft_deg not in (None, 0, 0.0):
+        raise ValueError("ToBoundary cannot be combined with DraftAngle yet")
+    profile = curve_recipe(curve)
+    if profile is None:
+        raise ValueError("the curve could not be carried to the kernel")
+    if direction is None:
+        direction = profile_normal(curve) if curve.IsClosed else None
+        if direction is None:
+            raise ValueError("a non-planar or open curve needs an extrusion direction")
+    bnd_shape, bnd_recipe = _exact_surface_operand(boundary_geom, occt)
+    if bnd_shape is None or not bnd_recipe:
+        raise ValueError("the boundary object has no exact surface to extrude to")
+    kink_ver = 2 if split_at_tangents else 1
+    versioned_profile = _version_extrusion_profiles(profile, version=kink_ver)
+    recipe = {
+        "kind": "extrude_to_boundary",
+        "source_kind": "curve",
+        "source": versioned_profile,
+        "boundary": bnd_recipe,
+        "dir": [float(c) for c in direction],
+        "both": False,
+        "solid": bool(solid),
+    }
+    if split_at_tangents:
+        recipe["split_at_tangents"] = True
     try:
         shape = occt.from_recipe(recipe)
     except Exception as e:  # noqa: BLE001
@@ -8090,7 +8156,7 @@ def make_planar_srf(curves):
 
 
 def make_extrude_srf(geom, distance, direction=None, both=False, solid=True,
-                     split_profile_kinks=False):
+                     split_profile_kinks=False, split_at_tangents=False):
     """ExtrudeSrf -- a surface (or one face) extruded straight into a SOLID.
 
     (the command behavior): "A planar surface extrudes vertically to the
@@ -8102,17 +8168,7 @@ def make_extrude_srf(geom, distance, direction=None, both=False, solid=True,
     occt = _occt()
     if occt is None:
         raise ValueError("ExtrudeSrf needs the OCCT kernel, which is not installed")
-    k = _kernel()
-    shape = planar_face_shape(geom)
-    base = k.recipe_of(geom)
-    if shape is not None:
-        if not base:
-            base = {"kind": "planar_face", "loops": occt.face_loops(shape)}
-    else:
-        shape = _occt_operand(geom)
-        if (shape is None or not base) and isinstance(geom, r3.Brep) \
-                and record_exact_recipe(geom):
-            shape, base = k.master_of(geom), k.recipe_of(geom)
+    shape, base = _exact_surface_operand(geom, occt)
     if shape is None or not base:
         raise ValueError("that surface has no exact shape to extrude")
     if direction is None:
@@ -8125,15 +8181,68 @@ def make_extrude_srf(geom, distance, direction=None, both=False, solid=True,
     if abs(d) <= 0.0:
         raise ValueError("the extrusion distance must not be zero")
     vec = [direction[0] * d, direction[1] * d, direction[2] * d]
-    if split_profile_kinks:
+    rebuild_base = split_profile_kinks or (split_at_tangents and base.get("kind") == "planar_face")
+    if rebuild_base:
         if base.get("kind") != "planar_face":
             raise ValueError("profile kink splitting requires an exact planar region recipe")
-        base = _version_extrusion_profiles(base)
-        shape = occt.from_recipe(base)
+        kink_ver = 2 if split_at_tangents else 1
+        base = _version_extrusion_profiles(base, version=kink_ver)
     recipe = {"kind": "prism", "a": base, "dir": vec, "both": bool(both),
               "solid": bool(solid)}
+    if split_at_tangents:
+        recipe["split_at_tangents"] = True
     try:
-        out = occt.make_prism(shape, vec, both=both, solid=solid)
+        if split_at_tangents:
+            out = occt.from_recipe(recipe)
+        else:
+            if rebuild_base:
+                shape = occt.from_recipe(base)
+            out = occt.make_prism(shape, vec, both=both, solid=solid)
+    except Exception as e:  # noqa: BLE001
+        raise ValueError(f"ExtrudeSrf: {e}") from e
+    if solid and not occt.is_airtight(out):
+        raise ValueError("ExtrudeSrf: the result is not a closed solid")
+    return occt_backed(out, recipe)
+
+
+def make_extrude_srf_to_boundary(geom, boundary_geom, direction=None, both=False, solid=True,
+                                 split_at_tangents=False):
+    """ExtrudeSrf ToBoundary -- exact OCCT prism split by `boundary_geom`.
+
+    Records a durable `extrude_to_boundary` recipe so the result booleans and reloads.
+    """
+    occt = _occt()
+    if occt is None:
+        raise ValueError("ExtrudeSrf needs the OCCT kernel, which is not installed")
+    if both:
+        raise ValueError("ToBoundary cannot be combined with BothSides")
+    shape, base = _exact_surface_operand(geom, occt)
+    if shape is None or not base:
+        raise ValueError("that surface has no exact shape to extrude")
+    bnd_shape, bnd_recipe = _exact_surface_operand(boundary_geom, occt)
+    if bnd_shape is None or not bnd_recipe:
+        raise ValueError("the boundary object has no exact surface to extrude to")
+    if direction is None:
+        faces = occt.unique_faces(shape)
+        pl = occt.face_plane(faces[0]) if len(faces) == 1 else None
+        if pl is None:
+            raise ValueError("a non-planar surface needs an extrusion direction")
+        direction = pl[3]
+    if split_at_tangents and base.get("kind") == "planar_face":
+        base = _version_extrusion_profiles(base, version=2)
+    recipe = {
+        "kind": "extrude_to_boundary",
+        "source_kind": "shape",
+        "source": base,
+        "boundary": bnd_recipe,
+        "dir": [float(c) for c in direction],
+        "both": False,
+        "solid": bool(solid),
+    }
+    if split_at_tangents:
+        recipe["split_at_tangents"] = True
+    try:
+        out = occt.from_recipe(recipe)
     except Exception as e:  # noqa: BLE001
         raise ValueError(f"ExtrudeSrf: {e}") from e
     if solid and not occt.is_airtight(out):

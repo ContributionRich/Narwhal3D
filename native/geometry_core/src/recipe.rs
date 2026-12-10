@@ -33,6 +33,7 @@ pub const NATIVE_KINDS: &[&str] = &[
     "cone",
     "cylinder",
     "edge_surface",
+    "extrude_to_boundary",
     "extrusion",
     "face",
     "fillet",
@@ -236,6 +237,19 @@ pub(crate) const RECIPE_SCHEMAS: &[(&str, &[KeySpec])] = &[
     ("cylinder", &[req("radius", Number), req("height", Number)]),
     ("edge_surface", &[req("curves", List)]),
     (
+        "extrude_to_boundary",
+        &[
+            req("source", Dict),
+            req("boundary", Dict),
+            req("dir", List),
+            opt("source_kind", StrOrNull),
+            opt("both", Flag),
+            opt("solid", Flag),
+            opt("draft", Draft),
+            opt("split_at_tangents", Flag),
+        ],
+    ),
+    (
         "extrusion",
         &[
             req("profile", Dict),
@@ -304,6 +318,7 @@ pub(crate) const RECIPE_SCHEMAS: &[(&str, &[KeySpec])] = &[
             req("dir", List),
             opt("both", Flag),
             opt("solid", Flag),
+            opt("split_at_tangents", Flag),
         ],
     ),
     (
@@ -543,6 +558,7 @@ fn required_keys(kind: &str) -> &'static str {
         "truncated_cone" => "('radius', 'top', 'height')",
         "tube" => "('outer', 'inner', 'height')",
         "boolean" => "('op', 'a', 'b')",
+        "extrude_to_boundary" => "('source', 'boundary', 'dir')",
         "native_master" => "('data',)",
         "split_isocurve_piece" => "('a', 'u_params', 'v_params', 'signature')",
         _ => "its parameters",
@@ -1216,9 +1232,11 @@ mod tests {
                 "thick",
             ),
             (
-                format!(r#"{{"kind":"prism","a":{face},"dir":[0,0,1],"split_at_tangents":true}}"#),
+                format!(
+                    r#"{{"kind":"prism","a":{face},"dir":[0,0,1],"split_at_tangents":true,"taper":true}}"#
+                ),
                 "prism",
-                "split_at_tangents",
+                "taper",
             ),
             (
                 format!(

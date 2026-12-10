@@ -2502,7 +2502,7 @@
    }
   },
   {
-   "name": "prism_unknown_split_at_tangents",
+   "name": "prism_unknown_taper",
    "kind": "prism",
    "recipe": {
     "kind": "prism",
@@ -2550,7 +2550,8 @@
     ],
     "both": false,
     "solid": true,
-    "split_at_tangents": true
+    "split_at_tangents": true,
+    "taper": true
    }
   },
   {
