@@ -9,6 +9,14 @@ use std::ffi::c_void;
 pub const CURVE_TYPES: &[&str] = &["circle", "arc", "line", "polyline", "nurbs", "polycurve"];
 
 extern "C" {
+    fn narwhal_occt_adapter_replay_section(
+        context: *mut c_void,
+        tol: f64,
+        points: *mut f64,
+        capacity: usize,
+        count: *mut usize,
+        edges: *mut u64,
+    ) -> i32;
     fn narwhal_occt_adapter_replay_wire_circle(context: *mut c_void, v: *const f64) -> i32;
     fn narwhal_occt_adapter_replay_wire_arc(context: *mut c_void, v: *const f64) -> i32;
     fn narwhal_occt_adapter_replay_wire_polygon(
@@ -468,6 +476,104 @@ pub(crate) fn eval_profile_kind(
     Ok(true)
 }
 
+/// `occt_backend.curve_shape_intersection`: where the serialized curve meets the shape.
+/// Input JSON `{"shape": <recipe>, "profile": <curve>, "tol": <distance>}`.
+fn curve_section(json: &[u8], capacity: usize, points: *mut f64) -> Result<(usize, u64), Refusal> {
+    let value: Value = serde_json::from_slice(json)
+        .map_err(|e| refuse(format!("the curve section input is not JSON: {e}")))?;
+    let Some(input) = value.as_object() else {
+        return Err(refuse("the curve section input must be a dict"));
+    };
+    let shape = input
+        .get("shape")
+        .ok_or_else(|| refuse("the curve section input is missing 'shape'"))?;
+    let profile = input
+        .get("profile")
+        .ok_or_else(|| refuse("the curve section input is missing 'profile'"))?;
+    let tol = match input.get("tol") {
+        None => 1e-7,
+        Some(v) => finite(v, "tol")?,
+    };
+    if tol < 0.0 {
+        return Err(refuse("the curve section 'tol' must not be negative"));
+    }
+    let replay = Replay::new(false)?;
+    crate::recipe::eval(&replay, shape, 0)?;
+    push_curve(&replay, profile)?;
+    let (mut count, mut edges) = (0usize, 0u64);
+    let status = unsafe {
+        narwhal_occt_adapter_replay_section(
+            replay.context(),
+            tol,
+            points,
+            capacity,
+            &mut count,
+            &mut edges,
+        )
+    };
+    if status == 1 {
+        return Ok((count, edges));
+    }
+    if crate::adapter_error(status) == crate::ERROR_KERNEL_FAILURE && status != 0 {
+        return Err(Refusal {
+            code: crate::ERROR_KERNEL_FAILURE,
+            detail: "the curve/shape section failed".into(),
+        });
+    }
+    replay.check(status, "section")?;
+    Ok((count, edges))
+}
+
+/// Exact curve/shape crossings (BRepAlgoAPI_Section), trims honoured.
+///
+/// Writes up to `capacity` XYZ points to `points` and the section-edge count to `edges`,
+/// and returns the number of points; a return larger than `capacity` means nothing was
+/// written and the caller retries with that capacity. A refusal returns a negative code
+/// and a NUL-terminated message in `detail`.
+///
+/// # Safety
+///
+/// `input` readable for `input_length` bytes; `points` writable for `3 * capacity` doubles
+/// when `capacity > 0`; `edges` one writable u64; `detail` writable for `detail_capacity`.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_curve_section_v1(
+    input: *const u8,
+    input_length: usize,
+    points: *mut f64,
+    capacity: usize,
+    edges: *mut u64,
+    detail: *mut u8,
+    detail_capacity: usize,
+) -> i64 {
+    crate::recipe::write_detail(detail, detail_capacity, "");
+    if input_length == 0
+        || !crate::span_metadata_is_valid(input, input_length)
+        || edges.is_null()
+        || !(edges as usize).is_multiple_of(std::mem::align_of::<u64>())
+        || (capacity != 0
+            && (points.is_null() || !(points as usize).is_multiple_of(std::mem::align_of::<f64>())))
+    {
+        return crate::ERROR_INVALID_ARGUMENT;
+    }
+    if input_length > crate::MAX_BUFFER_BYTES || capacity > crate::MAX_BUFFER_BYTES / 24 {
+        return crate::ERROR_LIMIT_EXCEEDED;
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let json = unsafe { std::slice::from_raw_parts(input, input_length) };
+        match curve_section(json, capacity, points) {
+            Ok((count, n_edges)) => {
+                unsafe { edges.write(n_edges) };
+                count as i64
+            }
+            Err(refusal) => {
+                crate::recipe::write_detail(detail, detail_capacity, &refusal.detail);
+                refusal.code
+            }
+        }
+    }))
+    .unwrap_or(crate::ERROR_UNEXPECTED_FAILURE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -490,5 +596,83 @@ mod tests {
         assert!(truthy(Some(&Value::from(2)), false));
         assert!(!truthy(Some(&Value::Null), true));
         assert!(!truthy(Some(&Value::from("")), true));
+    }
+
+    fn section(json: &str, capacity: usize) -> (i64, Vec<f64>, u64, String) {
+        let mut points = vec![0.0; 3 * capacity.max(1)];
+        let mut edges = 0u64;
+        let mut detail = vec![0u8; 256];
+        let n = unsafe {
+            super::narwhal_geometry_core_curve_section_v1(
+                json.as_ptr(),
+                json.len(),
+                points.as_mut_ptr(),
+                capacity,
+                &mut edges,
+                detail.as_mut_ptr(),
+                detail.len(),
+            )
+        };
+        let end = detail.iter().position(|&b| b == 0).unwrap_or(detail.len());
+        (
+            n,
+            points,
+            edges,
+            String::from_utf8_lossy(&detail[..end]).into(),
+        )
+    }
+
+    #[test]
+    fn curve_section_crosses_trimmed_faces_exactly() {
+        // A 2x2x2 box; a vertical line through x=y=1 crosses the bottom and top faces.
+        let through = r#"{"shape":{"kind":"box","dx":2,"dy":2,"dz":2},
+            "profile":{"ctype":"line","a":[1,1,-1],"b":[1,1,3]}}"#;
+        let (n, points, edges, _) = section(through, 0);
+        assert_eq!((n, edges), (2, 0));
+        let (n, points2, _, _) = section(through, 2);
+        assert_eq!(n, 2);
+        assert_eq!(points[..3], [0.0; 3]);
+        let mut z: Vec<f64> = vec![points2[2], points2[5]];
+        z.sort_by(f64::total_cmp);
+        assert_eq!((points2[0], points2[1]), (1.0, 1.0));
+        assert!(
+            (z[0] - 0.0).abs() < 1e-12 && (z[1] - 2.0).abs() < 1e-12,
+            "{points2:?}"
+        );
+        // Outside the trims (x = 5): no crossing at all.
+        let (n, _, edges, _) = section(
+            r#"{"shape":{"kind":"box","dx":2,"dy":2,"dz":2},
+                "profile":{"ctype":"line","a":[5,1,-1],"b":[5,1,3]}}"#,
+            4,
+        );
+        assert_eq!((n, edges), (0, 0));
+        // Lying IN the top face: an overlap edge the caller must not drop.
+        let (_, _, edges, _) = section(
+            r#"{"shape":{"kind":"box","dx":2,"dy":2,"dz":2},
+                "profile":{"ctype":"line","a":[0.5,1,2],"b":[1.5,1,2]}}"#,
+            8,
+        );
+        assert!(edges >= 1);
+        let (code, _, _, detail) = section(
+            r#"{"shape":{"kind":"box","dx":2,"dy":2,"dz":2},"profile":{"ctype":"spiral"}}"#,
+            4,
+        );
+        assert_eq!(code, crate::recipe::ERROR_RECIPE_REFUSED);
+        assert!(detail.contains("no OCCT builder"), "{detail}");
+        // Through two box corners, where three faces meet: each corner once, not per face.
+        let (n, corners, _, _) = section(
+            r#"{"shape":{"kind":"box","dx":2,"dy":2,"dz":2},
+                "profile":{"ctype":"line","a":[-1,-1,-1],"b":[3,3,3]}}"#,
+            8,
+        );
+        assert_eq!(n, 2, "{corners:?}");
+        // A polyline whose corner touches the bottom face: both of its segments meet the
+        // face at that one corner, which must be reported once.
+        let (n, touch, edges, _) = section(
+            r#"{"shape":{"kind":"box","dx":2,"dy":2,"dz":2},
+                "profile":{"ctype":"polyline","points":[[1,1,-1],[1,1,0],[1.5,1,-1]]}}"#,
+            8,
+        );
+        assert_eq!((n, edges), (1, 0), "{touch:?}");
     }
 }

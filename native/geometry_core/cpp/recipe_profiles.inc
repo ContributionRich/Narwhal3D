@@ -1,4 +1,5 @@
 // Native recipe replay: serialized profile curves and the solids built from them.
+#include <BRepAlgoAPI_Section.hxx>
 // Mirrors occt_backend.wire_from_curve / wire_from_curves / make_extrusion(_ex) /
 // make_prism / make_revolve / face_from_curve_loops. Included after recipe_adapter.inc.
 
@@ -600,6 +601,54 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_planar_face(void* const cont
     fix.Perform();
     replay.wires.resize(first);
     replay.stack.push_back(fix.Face());
+    return kOk;
+  });
+}
+
+// occt_backend.curve_shape_intersection. Pops the top shape and the top profile wire. Section of
+// the shape and the wire; its vertices are the crossings, bounded by the faces' real trims.
+// Points are de-duplicated in explorer order at distance `tol`; *edges counts section edges
+// (the curve lying IN a face), which the caller must not silently drop. Two-pass: with
+// `capacity` too small, writes *count and returns kBufferTooSmall, stack untouched.
+extern "C" std::int32_t narwhal_occt_adapter_replay_section(
+    void* const context, const double tol, double* const points, const std::size_t capacity,
+    std::size_t* const count, std::uint64_t* const edges) noexcept {
+  if (count == nullptr || edges == nullptr || !std::isfinite(tol) || tol < 0.0 ||
+      (capacity != 0 && points == nullptr)) {
+    return kInvalidArgument;
+  }
+  return replay_guard(context, [&](RecipeReplay& replay) {
+    if (replay.stack.empty() || replay.wires.empty()) return kInvalidArgument;
+    const TopoDS_Shape wire = replay.wires.back();
+    const TopoDS_Shape shape = replay.stack.back();
+    BRepAlgoAPI_Section section(shape, wire);
+    section.Build();
+    if (!section.IsDone()) return kKernelFailure;
+    const TopoDS_Shape result = section.Shape();
+    std::uint64_t n_edges = 0;
+    for (TopExp_Explorer e(result, TopAbs_EDGE); e.More(); e.Next()) ++n_edges;
+    std::vector<gp_Pnt> found;
+    for (TopExp_Explorer e(result, TopAbs_VERTEX); e.More(); e.Next()) {
+      const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(e.Current()));
+      bool fresh = true;
+      for (const gp_Pnt& o : found) {
+        if (p.SquareDistance(o) <= tol * tol) {
+          fresh = false;
+          break;
+        }
+      }
+      if (fresh) found.push_back(p);
+    }
+    *count = found.size();
+    *edges = n_edges;
+    if (capacity < found.size()) return kBufferTooSmall;
+    for (std::size_t k = 0; k < found.size(); ++k) {
+      points[3 * k] = found[k].X();
+      points[3 * k + 1] = found[k].Y();
+      points[3 * k + 2] = found[k].Z();
+    }
+    replay.wires.pop_back();
+    replay.stack.pop_back();
     return kOk;
   });
 }

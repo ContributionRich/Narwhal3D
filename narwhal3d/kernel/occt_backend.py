@@ -2616,37 +2616,48 @@ def _newell(points):
 def curve_shape_intersection(profile, shape, tol=1e-7):
     """Where the serialized curve `profile` meets the faces of `shape`, EXACTLY.
 
-    `BRepAlgoAPI_Section` of the shape and the curve's wire: the result's vertices are the
-    crossings, bounded by the faces' real trims (a hit outside a trim is not one). Returns
-    ``(points, overlap_edges)`` -- de-duplicated world points, and how many section edges
-    came back (the curve lying IN a face), which the caller must not silently drop.
+    NATIVE (`narwhal_geometry_core_curve_section_v1`): an OCCT section of the shape and the
+    curve's wire, whose vertices are the crossings, bounded by the faces' real trims (a hit
+    outside a trim is not one). Returns ``(points, overlap_edges)`` -- de-duplicated world
+    points, and how many section edges came back (the curve lying IN a face), which the
+    caller must not silently drop. An unsupported profile is refused by name.
     """
     _need()
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Section
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_VERTEX
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
+    import ctypes
+    import json
+    from .. import native_geometry
 
-    section = BRepAlgoAPI_Section(shape, wire_from_curve(profile))
-    section.Build()
-    if not section.IsDone():
-        raise KernelError("the curve/shape section failed")
-    result = section.Shape()
-    edges = 0
-    explorer = TopExp_Explorer(result, TopAbs_EDGE)
-    while explorer.More():
-        edges += 1
-        explorer.Next()
-    points = []
-    explorer = TopExp_Explorer(result, TopAbs_VERTEX)
-    while explorer.More():
-        p = BRep_Tool.Pnt_s(TopoDS.Vertex(explorer.Current()))
-        q = (p.X(), p.Y(), p.Z())
-        if all(sum((q[i] - o[i]) ** 2 for i in range(3)) > tol * tol for o in points):
-            points.append(q)
-        explorer.Next()
-    return points, edges
+    if not isinstance(profile, dict):
+        raise KernelError(f"a profile must be a dict (got {type(profile).__name__})")
+    try:
+        payload = json.dumps({"shape": native_master_recipe(shape), "profile": profile,
+                              "tol": float(tol)}, allow_nan=False).encode()
+    except (TypeError, ValueError) as exc:
+        raise KernelError(f"the curve section input is not exact JSON data: {exc}") from exc
+    edges = ctypes.c_uint64(0)
+    detail = ctypes.create_string_buffer(1024)
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        if binding is None or not hasattr(binding.library,
+                                          "narwhal_geometry_core_curve_section_v1"):
+            raise KernelError("native curve section unavailable")
+        fn = binding.library.narwhal_geometry_core_curve_section_v1
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_double),
+                       ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint64), ctypes.c_char_p,
+                       ctypes.c_size_t]
+        fn.restype = ctypes.c_int64
+        capacity = 16
+        while True:
+            points = (ctypes.c_double * (3 * capacity))()
+            count = fn(payload, len(payload), points, capacity, ctypes.byref(edges),
+                       detail, len(detail))
+            if count < 0:
+                raise KernelError(detail.value.decode(errors="replace")
+                                  or f"the curve/shape section failed ({count})")
+            if count <= capacity:
+                break
+            capacity = count
+    return [tuple(points[3 * k:3 * k + 3]) for k in range(count)], int(edges.value)
 
 
 def infinite_plane_face(face):

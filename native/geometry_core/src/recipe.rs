@@ -495,7 +495,7 @@ impl Drop for Replay {
 }
 
 impl Replay {
-    fn new(supervised: bool) -> Result<Self, Refusal> {
+    pub(crate) fn new(supervised: bool) -> Result<Self, Refusal> {
         let pointer = unsafe { narwhal_occt_adapter_replay_new() };
         if pointer.is_null() {
             return Err(Refusal {
@@ -686,7 +686,7 @@ fn apply_transform(replay: &Replay, kind: &str, value: &Value) -> Result<(), Ref
     replay.check(status, kind)
 }
 
-fn eval(replay: &Replay, value: &Value, depth: usize) -> Result<(), Refusal> {
+pub(crate) fn eval(replay: &Replay, value: &Value, depth: usize) -> Result<(), Refusal> {
     if depth > MAX_RECIPE_DEPTH {
         return Err(refuse(format!(
             "recipe nested deeper than {MAX_RECIPE_DEPTH}; refusing to rebuild rather than hang on a cyclic or runaway construction tree"
@@ -904,7 +904,7 @@ pub const REPLAY_FLAG_SUPERVISED: u32 = 1;
 /// The caller IS the supervised Cap worker (no worker transport to reproduce).
 pub const REPLAY_FLAG_IN_WORKER: u32 = 2;
 
-fn write_detail(detail: *mut u8, capacity: usize, text: &str) {
+pub(crate) fn write_detail(detail: *mut u8, capacity: usize, text: &str) {
     if capacity == 0 || !output_metadata_is_valid(detail, capacity) {
         return;
     }
