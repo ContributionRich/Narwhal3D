@@ -19,7 +19,6 @@ from .automation_tools import (ApplicationReader, ReadError, SAFE_ERRORS, TOOLS,
                                require_main_thread, validate_arguments)
 
 OPT_IN = "new-app-read-only-v1"
-REVOKED = "narwhal automation: document_changed_relaunch_session"
 CLOSED = "narwhal automation: read_session_closed_relaunch_session"
 _ROOT = Path(__file__).resolve().parents[1]
 _session = None
