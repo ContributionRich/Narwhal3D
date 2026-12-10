@@ -1,6 +1,8 @@
 """Spiral command: variable-radius, Flat, options and smooth NURBS geometry."""
 import importlib.util
+import math
 import os
+import re
 import sys
 import types
 
@@ -63,6 +65,35 @@ class Ctx:
         return None
 
 
+def says_turns(message, n):
+    """True when the message reports exactly n turns ("6.25 turns" is not "5 turns")."""
+    return re.search(r"(?<![\d.])%s turns\b" % re.escape(str(n)), message or "") is not None
+
+
+def swept_turns(curve, samples=2001):
+    """Unwrapped angle swept around the Z axis by the curve, in turns, plus the start/end
+    radial directions. Measured on the curve itself, not on the command message."""
+    t0, t1 = curve.Domain.T0, curve.Domain.T1
+    total, prev, first, last = 0.0, None, None, None
+    for i in range(samples):
+        p = curve.PointAt(t0 + (t1 - t0) * i / (samples - 1))
+        ang = math.atan2(p.Y, p.X)
+        if prev is not None:
+            total += (ang - prev + math.pi) % (2 * math.pi) - math.pi
+        prev = ang
+        r = math.hypot(p.X, p.Y)
+        last = (p.X / r, p.Y / r)
+        first = first or last
+    return total / (2 * math.pi), first, last
+
+
+def check_five_turns(curve, sign, label):
+    turns, first, last = swept_turns(curve)
+    check(abs(turns - 5 * sign) * 2 * math.pi < 1e-3
+          and math.hypot(first[0] - last[0], first[1] - last[1]) < 1e-6,
+          "%s sweeps exactly 5 turns (%.6f), end radial direction equals the start" % (label, turns))
+
+
 # MEASURED (research_preview_14 P55): a typed FIRST radius stays locked until Enter (or a
 # pick), so each typed first radius below is followed by "".
 def run(lines, plane=cplane.WORLD_TOP):
@@ -89,8 +120,9 @@ check("radii 1->3" in message and "NURBS deviation" in message,
 
 ctx, command, message, done = run(
     ["Pitch=2", "0,0,0", "0,0,10", "1", "", "2"])
-check(done and "5 turns" in message,
+check(done and says_turns(message, 5),
       "Pitch precedence derives Spiral turn count")
+check_five_turns(ctx.made[0][1], 1, "Spiral Pitch=2 on a 10-long axis")
 
 ctx, command, _message, done = run(
     ["Diameter/Radius=Diameter", "0,0,0", "0,0,4", "2", "", "6"])
@@ -126,7 +158,6 @@ check(done and vertical is not None
 
 # OURS (#41): Spiral AroundCurve winds a variable-radius rotation-minimizing
 # cubic NURBS coil around a selected spine curve, honoring Turns, Pitch, and ReverseTwist.
-import math
 ctx = Ctx(cplane.WORLD_TOP)
 spine_arc = commands.r3.Arc(
     commands.r3.Circle(commands.r3.Point3d(0, 0, 0), 10.0), math.pi
@@ -146,7 +177,7 @@ for line in ("Turns=4", "SpineArc", "1", "", "3"):
 around_spiral = ctx.made[0][1] if ctx.made else None
 check(done and around_spiral is not None
       and around_spiral.Degree == 3 and not around_spiral.IsPolyline()
-      and "4 turns" in (message or "") and "radii 1->3" in (message or ""),
+      and says_turns(message, 4) and "radii 1->3" in (message or ""),
       "Spiral AroundCurve builds a smooth variable-radius cubic NURBS around a curve")
 if around_spiral is not None:
     p_start = around_spiral.PointAtStart
@@ -173,9 +204,10 @@ check(not bad_done and bad_msg and bad_msg.startswith("Spiral:"),
 for line in ("", "2"):
     msg_p, done_p = cmd_p.feed(line, ctx_p)
 rev_spiral = ctx_p.made[0][1] if ctx_p.made else None
-check(done_p and rev_spiral is not None and "5 turns" in (msg_p or "")
+check(done_p and rev_spiral is not None and says_turns(msg_p, 5)
       and rev_spiral.Points[1].Y < 0.0,
       "Spiral AroundCurve honors Pitch precedence and ReverseTwist")
+check_five_turns(rev_spiral, -1, "Spiral AroundCurve Pitch=2 ReverseTwist")
 check("spiral" in commands.COMMANDS
       and isinstance(commands.COMMANDS["spiral"], commands.SpiralCmd),
       "Spiral is registered as a runnable command")
