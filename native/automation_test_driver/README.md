@@ -143,7 +143,8 @@ the clean returned it to GREEN. No full gate was run for this checkpoint.
 
 `run_tests.sh` prints `TIME: <suite> (<seconds>s)` and writes a TSV row after
 every suite, including failures. The default receipt is a unique per-process file
-under TMPDIR (or `/var/tmp`); its path is printed at startup. Set
+under TMPDIR (or `/var/tmp`); its path is printed at startup, and it is removed when
+the run passes. Every other per-run file lives in one run root that the EXIT trap removes. Set
 `NARWHAL_TEST_TIMINGS_FILE` to choose an explicit receipt destination. Reusing an
 explicit destination starts fresh evidence; it never skips a command or reuses a
 previous verdict. Seconds are coarse elapsed wall time, including lock waits and
