@@ -652,3 +652,45 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_section(
     return kOk;
   });
 }
+
+// occt_backend.split_face: the pieces of a face cut by tool wires lying in it, via
+// BRepAlgoAPI_Splitter (exact). Output: a compound of the pieces in the splitter result's
+// explorer order. A tool that separates nothing leaves the face whole (one piece).
+extern "C" std::int32_t narwhal_occt_adapter_split_face(
+    const std::uint8_t* face_data, std::size_t face_length,
+    const std::uint8_t* const* tool_data, const std::size_t* tool_lengths, std::size_t tool_count,
+    std::uint8_t* output, std::size_t capacity, std::size_t* required) noexcept {
+  if (face_data == nullptr || required == nullptr || (tool_count != 0 && (tool_data == nullptr || tool_lengths == nullptr))) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape face;
+  TopTools_ListOfShape args, tools;
+  try {
+    face = deserialize_shape(face_data, face_length);
+    for (std::size_t k = 0; k < tool_count; ++k) {
+      if (tool_data[k] == nullptr) return kInvalidArgument;
+      tools.Append(deserialize_shape(tool_data[k], tool_lengths[k]));
+    }
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    args.Append(face);
+    BRepAlgoAPI_Splitter splitter;
+    splitter.SetArguments(args);
+    splitter.SetTools(tools);
+    splitter.Build();
+    if (!splitter.IsDone()) return kKernelFailure;
+    TopoDS_Compound pieces;
+    BRep_Builder builder;
+    builder.MakeCompound(pieces);
+    for (TopExp_Explorer e(splitter.Shape(), TopAbs_FACE); e.More(); e.Next()) {
+      builder.Add(pieces, e.Current());
+    }
+    return copy_serialized(serialize_shape(pieces), output, capacity, required);
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}

@@ -9,6 +9,17 @@ use std::ffi::c_void;
 pub const CURVE_TYPES: &[&str] = &["circle", "arc", "line", "polyline", "nurbs", "polycurve"];
 
 extern "C" {
+    #[allow(clippy::too_many_arguments)]
+    fn narwhal_occt_adapter_split_face(
+        face: *const u8,
+        face_length: usize,
+        tool_data: *const *const u8,
+        tool_lengths: *const usize,
+        tool_count: usize,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
     fn narwhal_occt_adapter_replay_section(
         context: *mut c_void,
         tol: f64,
@@ -574,6 +585,74 @@ pub unsafe extern "C" fn narwhal_geometry_core_curve_section_v1(
     .unwrap_or(crate::ERROR_UNEXPECTED_FAILURE)
 }
 
+/// `occt_backend.split_face`: the pieces of a face (BinTools) cut by `tool_count` tool
+/// wires (BinTools spans) lying in it, via OCCT's exact splitter. Returns the byte length
+/// of a BinTools compound of the pieces; a return larger than `capacity` means nothing was
+/// written and the caller retries with that capacity.
+///
+/// # Safety
+///
+/// Every span must be readable for its length; `tool_data`/`tool_lengths` hold
+/// `tool_count` entries; `output` is writable for `capacity` bytes when nonzero.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_split_face_v1(
+    face: *const u8,
+    face_length: usize,
+    tool_data: *const *const u8,
+    tool_lengths: *const usize,
+    tool_count: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if face_length == 0
+        || face_length > crate::MAX_BUFFER_BYTES
+        || capacity > crate::MAX_BUFFER_BYTES
+    {
+        return crate::ERROR_LIMIT_EXCEEDED;
+    }
+    if !crate::span_metadata_is_valid(face, face_length)
+        || !crate::output_metadata_is_valid(output, capacity)
+        || (tool_count != 0 && (tool_data.is_null() || tool_lengths.is_null()))
+        || tool_count > 4096
+    {
+        return crate::ERROR_INVALID_ARGUMENT;
+    }
+    for k in 0..tool_count {
+        let (data, length) = unsafe { (*tool_data.add(k), *tool_lengths.add(k)) };
+        if length == 0 || length > crate::MAX_BUFFER_BYTES {
+            return crate::ERROR_LIMIT_EXCEEDED;
+        }
+        if !crate::span_metadata_is_valid(data, length) {
+            return crate::ERROR_INVALID_ARGUMENT;
+        }
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut required = 0usize;
+        let status = unsafe {
+            narwhal_occt_adapter_split_face(
+                face,
+                face_length,
+                tool_data,
+                tool_lengths,
+                tool_count,
+                output,
+                capacity,
+                &mut required,
+            )
+        };
+        if status == 0 || status == 1 {
+            if required > crate::MAX_BUFFER_BYTES {
+                crate::ERROR_LIMIT_EXCEEDED
+            } else {
+                required as i64
+            }
+        } else {
+            crate::adapter_error(status)
+        }
+    }))
+    .unwrap_or(crate::ERROR_UNEXPECTED_FAILURE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -674,5 +753,26 @@ mod tests {
             8,
         );
         assert_eq!((n, edges), (1, 0), "{touch:?}");
+    }
+
+    #[test]
+    fn split_face_transport_refusals() {
+        let junk = [7u8; 16];
+        let call = |face: &[u8], tools: &[&[u8]]| unsafe {
+            let data: Vec<*const u8> = tools.iter().map(|t| t.as_ptr()).collect();
+            let lengths: Vec<usize> = tools.iter().map(|t| t.len()).collect();
+            super::narwhal_geometry_core_split_face_v1(
+                face.as_ptr(),
+                face.len(),
+                data.as_ptr(),
+                lengths.as_ptr(),
+                tools.len(),
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!(call(&junk, &[]), crate::ERROR_MALFORMED_BREP);
+        assert_eq!(call(&junk, &[&[]]), crate::ERROR_LIMIT_EXCEEDED);
+        assert_eq!(call(&[], &[]), crate::ERROR_LIMIT_EXCEEDED);
     }
 }

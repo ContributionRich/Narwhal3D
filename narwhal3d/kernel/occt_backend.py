@@ -3955,33 +3955,51 @@ def face_covers_translated_face(face, boundary_face, vec):
 def split_face(face, tool_wires):
     """The pieces of `face` cut by `tool_wires` (curves IN its plane): a list of faces.
 
-    `BRepAlgoAPI_Splitter` -- exact (MEASURED: a 10x10 square cut by an r=3 circle gives
-    71.7256661176919 + 28.2743338823081, i.e. 100 - 9pi and 9pi to 1e-14). A tool that does
-    not separate anything leaves the face whole (one piece).
+    NATIVE (`narwhal_geometry_core_split_face_v1`, OCCT's exact splitter) -- MEASURED: a
+    10x10 square cut by an r=3 circle gives 71.7256661176919 + 28.2743338823081, i.e.
+    100 - 9pi and 9pi to 1e-14. A tool that does not separate anything leaves the face whole
+    (one piece). Python only serializes the operands and reads the pieces back in order.
     """
     _need()
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Splitter
-    from OCP.collections import List_TopoDS_Shape
+    import ctypes
     from OCP.TopAbs import TopAbs_FACE
     from OCP.TopExp import TopExp_Explorer
     from OCP.TopoDS import TopoDS
+    from .. import native_geometry
 
-    args, tools = List_TopoDS_Shape(), List_TopoDS_Shape()
-    args.Append(face)
-    for w in tool_wires:
-        tools.Append(w)
-    sp = BRepAlgoAPI_Splitter()
-    sp.SetArguments(args)
-    sp.SetTools(tools)
-    sp.Build()
-    if not sp.IsDone():
+    blobs = [bytes(shape_to_bytes(shape, triangles=False)) for shape in (face, *tool_wires)]
+    if not all(0 < len(item) <= native_geometry.MAX_BUFFER_BYTES for item in blobs):
+        raise KernelError("planar split input exceeds transport budget")
+    buffers = [(ctypes.c_ubyte * len(item)).from_buffer_copy(item) for item in blobs]
+    tools = buffers[1:]
+    bytep = ctypes.POINTER(ctypes.c_ubyte)
+    tool_data = (bytep * max(1, len(tools)))(*[ctypes.cast(b, bytep) for b in tools])
+    tool_lengths = (ctypes.c_size_t * max(1, len(tools)))(*[len(b) for b in blobs[1:]])
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        if binding is None or not hasattr(binding.library, "narwhal_geometry_core_split_face_v1"):
+            raise KernelError("native planar split unavailable")
+        fn = binding.library.narwhal_geometry_core_split_face_v1
+        fn.argtypes = [bytep, ctypes.c_size_t, ctypes.POINTER(bytep),
+                       ctypes.POINTER(ctypes.c_size_t), ctypes.c_size_t, bytep, ctypes.c_size_t]
+        fn.restype = ctypes.c_int64
+        args = (ctypes.cast(buffers[0], bytep), len(blobs[0]), tool_data, tool_lengths,
+                len(tools))
+        size = fn(*args, None, 0)
+        if size > 0:
+            out = (ctypes.c_ubyte * size)()
+            size = fn(*args, ctypes.cast(out, bytep), size)
+    if size == -4:
         raise KernelError("the planar split did not complete")
-    out = []
-    exp = TopExp_Explorer(sp.Shape(), TopAbs_FACE)
+    if size <= 0:
+        raise KernelError(f"native planar split failed ({size})")
+    pieces = shape_from_bytes(bytes(out)[:size])
+    found = []
+    exp = TopExp_Explorer(pieces, TopAbs_FACE)
     while exp.More():
-        out.append(TopoDS.Face(exp.Current()))
+        found.append(TopoDS.Face(exp.Current()))
         exp.Next()
-    return out
+    return found
 
 
 #: The measured 3-D tolerance used to approximate a pulled curve.

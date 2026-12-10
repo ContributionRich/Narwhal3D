@@ -686,6 +686,32 @@ if occt.available():
 else:
     skip("the OCCT recipe/boolean checks", occt.unavailable_reason())
 
+if occt.available():
+    # Planar split, native: expected areas follow from the layout alone. A 10x10 square cut
+    # by an r=3 circle is 9pi and 100 - 9pi; two crossing midlines make four 25s; a short
+    # segment that separates nothing leaves the face whole.
+    _sq = {"kind": "planar_face", "loops": [[{"ctype": "polyline", "points": [
+        [0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0], [0, 0, 0]]}]]}
+    _face = occt.unique_faces(occt.from_recipe(_sq))[0]
+    _wire = lambda d: occt.wire_from_curve(d)  # noqa: E731
+    _line = lambda a, b: _wire({"ctype": "line", "a": a, "b": b})  # noqa: E731
+
+    def _areas(pieces):
+        return sorted(sum(a for _, a in occt.face_summary_list(p)) for p in pieces)
+
+    _cut = _areas(occt.split_face(_face, [_wire({"ctype": "circle", "center": [5, 5, 0],
+                                                 "normal": [0, 0, 1], "radius": 3.0})]))
+    check(len(_cut) == 2 and abs(_cut[0] - 9 * math.pi) < 1e-9
+          and abs(_cut[1] - (100 - 9 * math.pi)) < 1e-9,
+          f"a square split by a circle is exactly 9pi + (100 - 9pi): {_cut}")
+    _four = _areas(occt.split_face(_face, [_line([5, -1, 0], [5, 11, 0]),
+                                           _line([-1, 5, 0], [11, 5, 0])]))
+    check(len(_four) == 4 and all(abs(a - 25.0) < 1e-9 for a in _four),
+          f"two crossing midlines split the square into four 25s: {_four}")
+    _whole = _areas(occt.split_face(_face, [_line([2, 2, 0], [4, 4, 0])]))
+    check(len(_whole) == 1 and abs(_whole[0] - 100.0) < 1e-9,
+          f"a tool that separates nothing leaves the face whole: {_whole}")
+
 
 print()
 print("=" * 70)
