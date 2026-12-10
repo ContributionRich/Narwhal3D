@@ -1,335 +1,231 @@
-"""Required calculator routing; the legacy compatibility route is retired.
+"""Minimal Python host-adapter smoke for the required native calculator ABI 2.
 
-The production adapter owns successful AND rejected formulas. calc_reference
-only decodes captured original-Python answers; it contains no evaluator. Missing/stale
-calculator ABIs or malformed replies raise RuntimeError, never replay Python.
-The legacy native_pure._native_calc route is retired; the export keeps Rust ABI tests.
-The unchanged original performance report is archived privately, not replaced by fixture timings.
+Computational, golden, and ABI tests live in Rust (`calc_golden.rs`, `calc_host_cases.rs`).
+This suite keeps only Python-side host boundaries: library loading/caching, thread safety,
+object admission, Unicode DB guard, host ERANGE formatting, fault rejection, and AST hygiene.
 """
+import ast
 import ctypes
+import errno
 import importlib.util
-import math
 import os
 import shutil
 import sys
 import tempfile
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from pathlib import Path
 from unittest.mock import patch
 
-
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LIB_CANDIDATES = [
-    os.environ.get("NARWHAL_PURE_CORE", ""),
-    os.path.join(ROOT, "native", "pure_core", "target",
-                 "x86_64-unknown-linux-gnu", "release",
-                 "libnarwhal_pure_core.so"),
-    os.path.join(ROOT, "native", "pure_core", "target", "release",
-                 "libnarwhal_pure_core.so"),
-]
+ROOT = Path(__file__).resolve().parents[1]
+_SUFFIX = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+           "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+           "libnarwhal_pure_core.so")
 
 
 def _locate_lib():
-    for candidate in LIB_CANDIDATES:
+    for candidate in (
+        os.environ.get("NARWHAL_PURE_CORE", ""),
+        str(ROOT / "native/pure_core/target/x86_64-unknown-linux-gnu/release" / _SUFFIX),
+        str(ROOT / "native/pure_core/target/release" / _SUFFIX),
+        str(ROOT / "narwhal3d/native" / _SUFFIX),
+    ):
         if candidate and os.path.isfile(candidate):
             return candidate
-    return None
+    raise RuntimeError("Required current pure-core library missing; no test-time build")
 
 
 _LIB = _locate_lib()
-if _LIB is None:
-    raise RuntimeError('Required current pure-core library missing; no test-time build')
 os.environ["NARWHAL_PURE_CORE"] = _LIB
 
 
 def _load(name, filename):
-    spec = importlib.util.spec_from_file_location(
-        name, os.path.join(ROOT, "narwhal3d", filename))
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
+    spec = importlib.util.spec_from_file_location(name, ROOT / "narwhal3d" / filename)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
 
 
-calc = _load("narwhal_native_test_calc", "calc.py")
-if hasattr(calc, "native_calc"):
-    native = calc.native_calc
-elif hasattr(calc, "_adapter"):
-    native = calc._adapter()
-else:
-    raise RuntimeError("Required native_calc production candidate is not activated")
-compat = _load("narwhal_native_test_calc_compat", "native_pure.py")
-reference_spec = importlib.util.spec_from_file_location(
-    "narwhal_native_test_calc_reference", os.path.join(ROOT, "spike", "calc_reference.py"))
-reference = importlib.util.module_from_spec(reference_spec)
-reference_spec.loader.exec_module(reference)
+class CalcHostSmoke(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.calc = _load("narwhal_host_smoke_calc", "calc.py")
+        cls.native = cls.calc._adapter()
+        cls.compat = _load("narwhal_host_smoke_calc_compat", "native_pure.py")
+        cls.tmp = Path(tempfile.mkdtemp(prefix="native_calc_smoke_"))
 
-results = []
-TMP = tempfile.mkdtemp(prefix="native_calc_")
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
 
+    def _reset(self):
+        with self.native._lock:
+            self.native._signature = self.native._binding = self.native._library = self.native._cache = None
+            self.native._native_calc_calls = 0
+        self.compat._reset_for_tests()
 
-def check(name):
-    def deco(fn):
-        try:
-            fn()
-            results.append((name, "PASS", ""))
-        except Exception as error:  # collect every independent check
-            results.append((name, "FAIL", repr(error)))
-    return deco
+    @contextmanager
+    def _lib_env(self, path):
+        with patch.dict(os.environ, {"NARWHAL_PURE_CORE": str(path)}):
+            self._reset()
+            try:
+                yield
+            finally:
+                self._reset()
 
+    def test_canonical_adapter_forwarding_and_live_smoke(self):
+        again = _load("narwhal_host_smoke_calc_again", "calc.py")
+        self.assertIs(again._adapter(), self.native)
+        self.assertTrue(callable(self.native._required_binding()))
+        marker = object()
+        with patch.object(self.native, "evaluate", return_value=marker) as fwd:
+            for src, unit in [("1+2", "Meters"), ("", []), (None, None)]:
+                self.assertIs(self.calc.evaluate(src, unit), marker)
+                fwd.assert_called_with(src, unit)
+            self.assertEqual(fwd.call_count, 3)
+        self._reset()
+        self.assertEqual(self.calc.evaluate("1+2*3"), (7.0, None))
+        self.assertEqual(self.calc.evaluate("27cm", "Meters"), (0.27, None))
+        self.assertEqual(self.calc.evaluate("1/0"), (None, "bad number: '1/0'"))
+        self.assertEqual(self.calc.evaluate("pow(1e308,2)"),
+                         (None, "pow: %s" % (str((errno.ERANGE, os.strerror(errno.ERANGE))),)))
+        self.assertEqual(self.native._native_calc_calls, 4)
 
-def _reset():
-    """Reset only test-visible discovery state; no production reset API needed."""
-    with native._lock:
-        native._signature = native._binding = native._library = None
-        native._native_calc_calls = 0
-    compat._reset_for_tests()
+    def test_host_admission_no_coercion_and_unicode_guard(self):
+        class NoCoercion:
+            def __str__(self): raise AssertionError("str coercion")
+            def __repr__(self): raise AssertionError("repr coercion")
+            def __float__(self): raise AssertionError("float coercion")
+        with patch.object(self.native, "_required_binding", side_effect=AssertionError("nonstring")):
+            for src in (None, 0, 1.5, [], b"1", NoCoercion()):
+                before = self.native._native_calc_calls
+                self.assertEqual(self.calc.evaluate(src), (None, "expected a string"))
+                self.assertEqual(self.native._native_calc_calls, before)
+        self.assertEqual(self.calc.evaluate("1+2*3", NoCoercion()), (7.0, None))
+        self.assertEqual(self.calc.evaluate("1mm", NoCoercion()), (None, "unknown unit: 'mm'"))
+        self.assertEqual(self.calc.evaluate("16'5\"", NoCoercion()), (None, "expected a model unit string"))
+        with patch.object(self.native.unicodedata, "unidata_version", "16.0.0"):
+            self.assertEqual(self.calc.evaluate(None), (None, "expected a string"))
+            with self.assertRaisesRegex(RuntimeError, "Unicode"):
+                self.calc.evaluate("1")
 
+    def test_host_erange_wording_and_immutable_tables(self):
+        for wording in ("Result too large", "Numerical result out of range", "custom host wording"):
+            with patch("os.strerror", return_value=wording) as mock_err:
+                mod = _load("narwhal_erange_calc", "native_calc.py")
+            self.assertEqual(mod._MATH_ERRORS[23], str((errno.ERANGE, wording)))
+            mock_err.assert_called_once_with(errno.ERANGE)
+        for name in ("_FIXED_ERRORS", "_QUOTED_ERRORS", "_MATH_ERRORS"):
+            with self.assertRaises(TypeError):
+                getattr(self.native, name)[12345] = "mutated"
 
-def _assert_native_ran(before, count, label):
-    assert native._native_calc_calls == before + count, (
-        label, "each admitted formula must make one native call", before,
-        native._native_calc_calls, count)
+    def test_cache_invalidation_lockfree_warm_and_concurrency(self):
+        mod = _load("narwhal_cache_calc", "native_calc.py")
+        here = self.tmp / "pkg_calc"
+        (here / "native").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(_LIB, here / "native" / _SUFFIX)
+        mod.__file__ = str(here / "adapter.py")
+        with patch.dict(os.environ, {"NARWHAL_PURE_CORE": _LIB}):
+            self.assertEqual(mod.evaluate("1+2"), (3.0, None))
+            # Env change without reset must invalidate cache.
+            os.environ["NARWHAL_PURE_CORE"] = str(self.tmp / "missing-changed.so")
+            with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                mod.evaluate("1+2")
+            os.environ.pop("NARWHAL_PURE_CORE")
+            self.assertEqual(mod.evaluate("1+2"), (3.0, None))
+            self.assertIsNone(mod._cache[0])
+            os.environ["NARWHAL_PURE_CORE"] = _LIB
+            self.assertEqual(mod.evaluate("1+2"), (3.0, None))
+            # Warm path: no Path construction, no lock acquisition.
+            class NoLock:
+                def __enter__(self): raise AssertionError("hot path acquired lock")
+                def __exit__(self, *a): pass
+            with patch.object(mod, "Path", side_effect=AssertionError("warm Path")), \
+                    patch.object(mod, "_lock", NoLock()):
+                self.assertEqual(mod.evaluate("1+2"), (3.0, None))
+                self.assertEqual(mod.evaluate("1/0"), (None, "bad number: '1/0'"))
+        # 8 concurrent cold misses load CDLL once; old binding retains CDLL owner.
+        cold = _load("narwhal_cold_calc", "native_calc.py")
+        cold.__file__ = str(here / "adapter.py")
+        barrier, real_cdll, loads = threading.Barrier(8), ctypes.CDLL, []
+        def counted(p):
+            loads.append(p)
+            return real_cdll(p)
+        with patch.object(cold.ctypes, "CDLL", side_effect=counted):
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                bindings = list(pool.map(lambda _: (barrier.wait(10), cold._required_binding())[1], range(8)))
+        self.assertEqual(len(loads), 1)
+        self.assertTrue(all(b is bindings[0] for b in bindings))
+        old_binding, old_lib = bindings[0], cold._library
+        with patch.dict(os.environ, {"NARWHAL_PURE_CORE": ""}):
+            cold._required_binding()
+        self.assertTrue(any(v is old_lib for v in old_binding._objects.values()))
+        for length in range(150):
+            cold._array_type(length)
+        self.assertEqual(cold._array_type.cache_info().maxsize, 128)
+        b1, b2 = cold._buffer("123"), cold._buffer("456")
+        b1[0] = ord("9")
+        self.assertEqual(list(b2), list(map(ord, "456")))
 
+    def test_missing_stale_and_fault_injection_never_replay(self):
+        empty = self.tmp / "empty.so"
+        empty.write_bytes(b"")
+        for path in (self.tmp / "no_such_lib.so", empty):
+            with self._lib_env(path):
+                for text in ("1+2*3", "1/0", ""):
+                    with self.assertRaises(RuntimeError):
+                        self.calc.evaluate(text)
+                self.assertEqual(self.native._native_calc_calls, 0)
+        class Id:
+            def __init__(self, v): self.v = v
+            def __call__(self): return self.v
+        class Stale:
+            narwhal_pure_core_abi_version = Id(1)
+            narwhal_pure_core_calc_abi2 = Id(1)
+        class Missing:
+            narwhal_pure_core_abi_version = Id(1)
+        for fake in (Stale(), Missing()):
+            with self._lib_env(self.tmp / "stale.so"):
+                with patch.object(self.native.ctypes, "CDLL", return_value=fake):
+                    with self.assertRaises(RuntimeError):
+                        self.calc.evaluate("1+2*3")
+                    self.assertEqual(self.native._native_calc_calls, 0)
+        def fault(**changes):
+            def call(*args):
+                out = ctypes.cast(args[-2], ctypes.POINTER(self.native.CalcReply)).contents
+                out.code = 0
+                for k, v in changes.items():
+                    if k != "rc":
+                        setattr(out, k, v)
+                return changes.get("rc", 0)
+            return call
+        def broken(*args): raise OSError("injected")
+        faults = [lambda *a: 0, broken, fault(rc=1), fault(code=100), fault(reserved=1),
+                  fault(value=float("nan")), fault(value=float("inf")), fault(start=2, end=1),
+                  fault(end=100), fault(aux=1), fault(code=3, value=1, start=0, end=1),
+                  fault(code=5, start=0, end=0), fault(code=14, start=0, end=1, aux=(1 << 16) | 1),
+                  fault(code=24), fault(code=28, start=1, end=1)]
+        self._reset()
+        for binding in faults:
+            with patch.object(self.native, "_required_binding", return_value=binding):
+                with self.assertRaises(RuntimeError):
+                    self.calc.evaluate("1+2*3")
+        self.assertEqual(self.native._native_calc_calls, 0)
 
-@contextmanager
-def _library_path(path):
-    with patch.dict(os.environ, {"NARWHAL_PURE_CORE": path}):
-        _reset()
-        try:
-            yield
-        finally:
-            _reset()
-
-
-def _runtime_error(fn):
-    try:
-        fn()
-    except RuntimeError as error:
-        assert str(error), "installation/protocol errors must be actionable"
-    else:
-        raise AssertionError("required calculator failure was silently bypassed")
-
-
-# Preserve the existing success and rejection corpus and numerical tolerances.
-VALID = [
-    ("1+2*3", "Millimeters", 7.0),
-    ("(1+2)*3", "Millimeters", 9.0),
-    ("10/4", "Millimeters", 2.5),
-    ("2-3-4", "Millimeters", -5.0),
-    ("-5+2", "Millimeters", -3.0),
-    ("--5", "Millimeters", 5.0),
-    ("5/16", "Millimeters", 5.0 / 16.0),
-    ("1-3/4+1", "Millimeters", 2.75),
-    ("1.23456e-3+1", "Millimeters", 1.00123456),
-    ("pi/4", "Millimeters", 3.141592653589793 / 4),
-    ("sin(0)", "Millimeters", 0.0),
-    ("tan(pi/4)", "Millimeters", 1.0),
-    ("atan2(1,1)", "Millimeters", 3.141592653589793 / 4),
-    ("ln(exp(1))", "Millimeters", 1.0),
-    ("log10(1000)", "Millimeters", 3.0),
-    ("sqrt(16)", "Millimeters", 4.0),
-    ("pow(2,10)", "Millimeters", 1024.0),
-    ("pow(9,1/2)", "Millimeters", 3.0),
-    ("10*sin(30degrees)", "Millimeters", 5.0),
-    ("sin(30d)", "Millimeters", 0.5),
-    ("tan(45d)", "Millimeters", 1.0),
-    ("27cm", "Meters", 0.27),
-    ("27cm+10cm", "Meters", 0.37),
-    ("10m", "Millimeters", 10000.0),
-    ("1'6\"", "Feet", 1.5),
-    ("16'5\"", "Millimeters", 5003.8),
-    ("16'5\"+1", "Millimeters", 5004.8),
-    ("10+2'6\"", "Millimeters", 772.0),
-    ("2.5'3\"", "Millimeters", 838.2),
-    ("1'2-3/4\"", "Millimeters", 374.65),
-    ("1'2-3/4\"+1", "Millimeters", 375.65),
-    ("(16'5\")", "Millimeters", 5003.8),
-    ("16'5\"*2", "Millimeters", 10007.6),
-    ("(10*sin(pi/4)+63.00)/1.234e12+-56.3", "Millimeters",
-     (10 * 0.7071067811865476 + 63.00) / 1.234e12 + -56.3),
-]
-
-# The rejected formulas: (text, model_unit). The exact error string is NOT
-# hardcoded here -- it is asserted to be byte-for-byte identical to the
-# captured original-Python result (see the check below), which is the real invariant.
-REJECTED = [
-    ("1 + 2", "Millimeters"),
-    ("abc", "Millimeters"),
-    ("(1+2", "Millimeters"),
-    ("1+2)", "Millimeters"),
-    ("1/0", "Millimeters"),
-    ("5/(3-3)", "Millimeters"),
-    ("sqrt(-1)", "Millimeters"),
-    ("asin(2)", "Millimeters"),
-    ("ln(0)", "Millimeters"),
-    ("acos(-2)", "Millimeters"),
-    ("__import__('os')", "Millimeters"),
-    ("", "Millimeters"),
-    ("1+*2", "Millimeters"),
-    ("pow(2)", "Millimeters"),
-    ("foo(1)", "Millimeters"),
-    ("pow(-8,1/3)", "Millimeters"),
-    ("1.", "Millimeters"),
-    ("pow(0,-1)", "Millimeters"),
-    ("exp(1000)", "Millimeters"),
-    ("2'6\"5", "Millimeters"),
-    ("2'6\"mm", "Millimeters"),
-]
-
-
-@check("required ABI resolves through the production adapter; fixed answers have no parser")
-def _():
-    assert _LIB is not None
-    assert callable(native._required_binding())
-    assert hasattr(native, "_native_calc_calls")
-    if hasattr(calc, "native_calc"):
-        assert calc.native_calc is native
-    else:
-        assert calc._adapter() is native
-    assert not hasattr(reference, '_tokenize')
-
-
-@check("all successful evaluate cases are native-owned and retain expected values")
-def _():
-    _reset()
-    before = native._native_calc_calls
-    for text, unit, want in VALID:
-        value, error = calc.evaluate(text, unit)
-        assert error is None and value is not None, (text, unit, value, error)
-        assert math.isfinite(value), (text, value)
-        assert abs(value - want) <= 1e-9 * max(1.0, abs(want)), (text, value, want)
-    _assert_native_ran(before, len(VALID), "valid evaluate")
-
-
-@check("native evaluate equals fixed original-Python answers on the SAME valid inputs")
-def _():
-    _reset()
-    for text, unit, _ in VALID:
-        before = native._native_calc_calls
-        expected = reference.expected(text, unit)
-        assert native._native_calc_calls == before, "oracle used production expression adapter"
-        actual = calc.evaluate(text, unit)
-        assert expected[1] is None and expected[0] is not None, (text, expected)
-        assert actual[1] is None and actual[0] is not None, (text, actual)
-        assert abs(actual[0] - expected[0]) <= 1e-9 * max(1.0, abs(expected[0])), (
-            text, unit, actual, expected)
-        _assert_native_ran(before, 1, text)
-
-
-@check("every rejected formula is native-owned with byte-identical captured errors")
-def _():
-    _reset()
-    for text, unit in REJECTED:
-        before = native._native_calc_calls
-        expected = reference.expected(text, unit)
-        assert expected[0] is None and isinstance(expected[1], str) and expected[1], (
-            text, "reference must be an error", expected)
-        assert native._native_calc_calls == before, "oracle used production expression adapter"
-        actual = calc.evaluate(text, unit)
-        assert actual == expected, (text, unit, actual, "expected", expected)
-        _assert_native_ran(before, 1, text)
+    def test_retired_legacy_route_absent_and_no_python_engine(self):
+        for name in ("_native_calc", "_calc_binding", "_native_calc_calls"):
+            self.assertFalse(hasattr(self.compat, name), name)
+        for rel in ("narwhal3d/native_calc.py", "narwhal3d/calc.py"):
+            tree = ast.parse((ROOT / rel).read_text(encoding="utf-8"))
+            imports = {n.names[0].name for n in ast.walk(tree) if isinstance(n, ast.Import)}
+            self.assertNotIn("re", imports)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                    self.assertNotIn(node.func.id, ("eval", "exec", "_tokenize", "_parse_expr"))
 
 
-@check("documented rejection strings remain EXACT and increment native ownership counter")
-def _():
-    _reset()
-    pins = [
-        ("1 + 2", "no spaces in formulas"),
-        ("1/0", "bad number: '1/0'"),
-        ("5/(3-3)", "division by zero"),
-        ("1+*2", "unexpected token: '*'"),
-        ("pow(2)", "pow takes 2 argument(s), got 1"),
-        ("", "empty formula"),
-    ]
-    for text, want in pins:
-        assert calc.evaluate(text) == (None, want), (text, want)
-    _assert_native_ran(0, len(pins), "contract pins")
-
-
-@check("domain/overflow/arity/nonfinite rejections retain native ownership and parity")
-def _():
-    _reset()
-    texts = ["sin()", "sin(1,2)", "atan2(1)", "pow(1,2,3)", "sinh(1000)",
-             "cosh(1000)", "pow(1e308,2)", "pow(-1e308,1.5)", "1e308*2",
-             "sin(1e308*2)", "ln(1e308*2)", "1e999", "sqrt(-1)@"]
-    for text in texts:
-        expected = reference.expected(text)
-        assert expected[0] is None and expected[1], (text, expected)
-        before = native._native_calc_calls
-        assert calc.evaluate(text) == expected, (text, expected)
-        _assert_native_ran(before, 1, text)
-
-
-@check("missing and unloadable required ABIs raise RuntimeError without Python replay")
-def _():
-    empty = os.path.join(TMP, "empty.so")
-    with open(empty, "wb"):
-        pass
-    for path in [os.path.join(TMP, "no_such_lib.so"), empty]:
-        with _library_path(path):
-            for text, unit in [("pi", "Millimeters"), ("1+2*3", "Millimeters"),
-                               ("27cm", "Meters"), ("1/0", "Millimeters"),
-                               ("sqrt(-1)", "Millimeters"), ("", "Millimeters")]:
-                _runtime_error(lambda: calc.evaluate(text, unit))
-            assert native._native_calc_calls == 0
-
-
-@check("stale identity or missing calculator export raises RuntimeError, never replay")
-def _():
-    class Identity:
-        def __init__(self, value):
-            self.value = value
-        def __call__(self):
-            return self.value
-    class Stale:
-        narwhal_pure_core_abi_version = Identity(1)
-        narwhal_pure_core_calc_abi2 = Identity(1)
-    class Missing:
-        narwhal_pure_core_abi_version = Identity(1)
-    for library in [Stale(), Missing()]:
-        with _library_path(os.path.join(TMP, "stale.so")):
-            with patch.object(native.ctypes, "CDLL", return_value=library):
-                for text in ["1+2*3", "1/0", "pi", "sqrt(-1)"]:
-                    _runtime_error(lambda: calc.evaluate(text))
-                assert native._native_calc_calls == 0
-
-
-@check("unwritten, invalid, nonfinite or failed native replies raise RuntimeError")
-def _():
-    def fault(**changes):
-        def call(*args):
-            reply = ctypes.cast(args[-2], ctypes.POINTER(native.CalcReply)).contents
-            reply.code = 0
-            for key, value in changes.items():
-                if key != "rc":
-                    setattr(reply, key, value)
-            return changes.get("rc", 0)
-        return call
-    def broken(*args):
-        raise OSError("injected native call failure")
-    faults = [lambda *args: 0, broken, fault(rc=1), fault(code=100), fault(reserved=1),
-              fault(value=float("nan")), fault(value=float("inf")),
-              fault(start=2, end=1), fault(end=100), fault(aux=1),
-              fault(code=3, value=1, start=0, end=1), fault(code=5, start=0, end=0)]
-    _reset()
-    for binding in faults:
-        with patch.object(native, "_required_binding", return_value=binding):
-            for text in ["1+2*3", "1/0"]:
-                _runtime_error(lambda: calc.evaluate(text))
-    assert native._native_calc_calls == 0, "invalid replies must not count as classified results"
-
-
-@check("the retired legacy calculator route is absent from native_pure")
-def _():
-    for name in ("_native_calc", "_calc_binding", "_native_calc_calls"):
-        assert not hasattr(compat, name), name
-
-
-failed = 0
-for name, status, detail in results:
-    print(f"[{status}] {name}" + (f"  -- {detail}" if detail else ""))
-    if status == "FAIL":
-        failed += 1
-shutil.rmtree(TMP, ignore_errors=True)
-print(f"\n{len(results) - failed}/{len(results)} passed")
-sys.exit(1 if failed else 0)
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

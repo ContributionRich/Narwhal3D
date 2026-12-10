@@ -301,9 +301,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native startup runtime hook (#218: patcher tests and the owned-runtime check),
 // and the native scene-publication equivalence suite (blocker A5),
 // and the opt-in A7 native automation servicing owned-GUI suite,
-// and the native painter runtime patch (A4 #214/#217: patcher tests).
+// and the native painter runtime patch (A4 #214/#217: patcher tests),
+// and #324 test retirement (calc, numparse, coords, bearing Python suites retired into pure_core Rust tests).
 const REVIEWED_DISPATCH_SHA: &str =
-    "82db6a04a18c41ec14adfab2dc3ea7bfbccb72dc1c9eed1a59e0d5aeaa56c444";
+    "9f1154fb39ad11f3be9d5d28f18c407150c1785c0b29a8579f9e79fc7ada3be8";
 const REVIEWED_ADDITIONS: [&str; 56] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
@@ -477,7 +478,30 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 7] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 8] = [
+    // #324: calc/numparse/bearing/coords computational & ABI suites moved into pure_core Rust tests;
+    // one minimal Python host-adapter smoke per feature remains in PURE_SUITES.
+    (
+        r#"    spike/test_stl_import_boundary.py
+    spike/test_numparse_owned.py
+    spike/test_native_calc.py
+    spike/test_native_bearing.py
+    spike/test_native_coords.py
+    spike/test_native_pickconstraint.py
+"#,
+        r#"    spike/test_stl_import_boundary.py
+    spike/test_numparse.py
+    spike/test_native_numparse.py
+    spike/test_calc.py
+    spike/test_native_calc.py
+    spike/test_native_math_error_format.py
+    spike/test_bearing.py
+    spike/test_native_bearing.py
+    spike/test_coords.py
+    spike/test_native_coords.py
+    spike/test_native_pickconstraint.py
+"#,
+    ),
     // Launch-file resolution moved to native/startup; its Rust tests replace this suite.
     (
         "    spike/test_automation_windows_transport.py\n    spike/test_printdialog.py\n",

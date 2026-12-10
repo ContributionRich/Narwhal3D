@@ -133,7 +133,7 @@
       "evidence": {
         "tests": [
           "spike/test_native_coords.py",
-          "spike/test_coords_owned.py",
+          "native/pure_core/tests/coords_host_cases.rs",
           "native/pure_core/tests/coords_golden.rs",
           "native/pure_core/tests/legacy_v1_cases.rs"
         ],

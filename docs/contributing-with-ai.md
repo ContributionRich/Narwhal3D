@@ -102,7 +102,7 @@ scripts/run_suite.sh spike/test_boolean.py       # a BLENDER_SUITES entry: runs 
 ```
 
 Run with the bare interpreter, suites that need a Rust core fail instead (for example
-`spike/test_numparse.py`: "Required Rust number parser unavailable"). Look in `run_tests.sh`
+`spike/test_numparse_owned.py`: "Required Rust number parser unavailable"). Look in `run_tests.sh`
 for any extra arguments a suite expects.
 
 ### Known setup limits
