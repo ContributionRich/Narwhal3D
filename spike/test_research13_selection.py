@@ -228,6 +228,32 @@ check(prop("selprev", selected=["l1"]) == (["l1"], "No objects added to selectio
 # as a duplicate of the original.
 ctx = fixture()
 ctx.add("D", 0, r3.ObjectMode.Locked)   # same line as L1, locked
+# #358 SelID, native: objects are matched by their real Attributes.Id, case-insensitively, with or
+# without braces; it combines with the current selection exactly as SelName does.
+def object_id(name):
+    return next(str(f.Attributes.Id) for f in ctx.model.file.Objects if f.Attributes.Name == name)
+
+
+l2 = object_id("L2")
+check(prop("selid", "{" + l2.upper() + "}") == (["L2"], "1 curve added to selection."),
+      "SelID: an upper-case ID in braces selects exactly that object")
+check(prop("selid", l2, selected=["L1"]) == (["L1", "L2"], "1 curve added to selection."),
+      "SelID adds after the current selection, as SelName does")
+check(prop("selid", l2, selected=["L2"]) == (["L2"], "No objects added to selection."),
+      "SelID of an already selected object adds nothing")
+check(prop("selid", "00000000-0000-0000-0000-000000000000", selected=["L1"])
+      == (["L1"], "SelID: no object with ID '00000000-0000-0000-0000-000000000000'"),
+      "SelID: an unknown ID is reported by name and the selection is unchanged")
+check(prop("selid", "not-an-id", selected=["L1"])[0] == ["L1"]
+      and "is not an object ID" in prop("selid", "not-an-id", selected=["L1"])[1],
+      "SelID: malformed text is refused by name and the selection is unchanged")
+for hidden in ("H", "K"):
+    got = prop("selid", object_id(hidden), selected=["L1"])
+    check(got[0] == ["L1"] and "hidden or locked and cannot be selected" in got[1],
+          f"SelID never selects the {hidden} object and says why ({got[1]!r})")
+check(commands.COMMANDS["selid"].records_undo is False, "SelID records no Undo step")
+
+
 ctx.add("E", 0)                         # same line as L1
 check(prop("seldup") == (["E"], "Found 1 duplicate. 1 object added to selection."),
       "SelDup selects the unlocked copy only")
