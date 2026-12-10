@@ -33,7 +33,7 @@ fn unit(a: [f64; 3], b: [f64; 3]) -> Option<[f64; 3]> {
 
 /// The interior parameters where the curve kinks, ascending, or None for invalid input.
 pub fn kink_parameters(order: usize, knots: &[f64], cvs: &[f64], cos_tol: f64) -> Option<Vec<f64>> {
-    if order < 2 || cvs.len() % 4 != 0 {
+    if order < 2 || !cvs.len().is_multiple_of(4) {
         return None;
     }
     let cv_count = cvs.len() / 4;
