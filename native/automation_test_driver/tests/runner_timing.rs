@@ -302,8 +302,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native scene-publication equivalence suite (blocker A5),
 // and the opt-in A7 native automation servicing owned-GUI suite,
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
+// and #328 test retirement (SVG path and vector-export suites moved into pure_core Rust tests).
 const REVIEWED_DISPATCH_SHA: &str =
-    "82db6a04a18c41ec14adfab2dc3ea7bfbccb72dc1c9eed1a59e0d5aeaa56c444";
+    "58c01f95d03f10096d625a5959d37007b980027e7638ea30bd074594b87ca86c";
 const REVIEWED_ADDITIONS: [&str; 56] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
@@ -477,7 +478,24 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 7] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 8] = [
+    // #328: SVG path and vector-export suites moved into pure_core Rust tests; trimmed host boundary suites remain.
+    (
+        r#"    spike/test_native_macro_plan.py
+    spike/test_native_svgpath.py
+    spike/test_native_joinchain.py
+    spike/test_interpolate.py
+    spike/test_native_vector_export.py
+"#,
+        r#"    spike/test_native_macro_plan.py
+    spike/test_svgpath.py
+    spike/test_native_svgpath.py
+    spike/test_native_joinchain.py
+    spike/test_interpolate.py
+    spike/test_vector_export.py
+    spike/test_native_vector_export.py
+"#,
+    ),
     // Launch-file resolution moved to native/startup; its Rust tests replace this suite.
     (
         "    spike/test_automation_windows_transport.py\n    spike/test_printdialog.py\n",

@@ -841,7 +841,6 @@
       "evidence": {
         "tests": [
           "spike/test_native_svgpath.py",
-          "spike/test_svgpath_owned.py",
           "spike/test_import.py",
           "native/pure_core/tests/svgpath_golden.rs"
         ],
@@ -866,8 +865,7 @@
       "reachable": "none: public forwarders used only by the retired compatibility tests; parse_path converts inside native_svgpath",
       "evidence": {
         "tests": [
-          "spike/test_native_svgpath.py",
-          "spike/test_svgpath_owned.py"
+          "spike/test_native_svgpath.py"
         ],
         "mutants": [
           "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"

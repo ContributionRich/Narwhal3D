@@ -24,3 +24,4 @@ Private unchanged originals and generator are in ignored legacy/retired-rust18; 
 Original --benchmark ran unchanged before retirement with bundled Python 3.13 and artifact dcadae316da3; private receipt original-benchmark.txt.
 Benchmark criteria preserved: 30 end-to-end calls at k=1,100,2000; report timings (no original speed threshold assertion). Rust correctness tests do NOT replace this relative-speed benchmark.
 Mutation receipts in private archive: arc-direction, reflection, typed-errors, error-span each assertion RED then restored GREEN.
+Issue #328 retirement: spike/test_svgpath.py, spike/test_svgpath_owned.py, and spike/svgpath_reference.py retired into native/pure_core/tests/svgpath_golden.rs; trimmed host boundary checks remain in spike/test_native_svgpath.py.
