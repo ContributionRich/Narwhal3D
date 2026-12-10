@@ -81,6 +81,14 @@ status, value and source revision. Init, first three events, identity invalidati
 queued execution/cancellation/close, and teardown are observable. At most 16 markers are emitted, reserving the last
 slot for teardown. Nothing is enabled by default; no full host API is advertised.
 
+Activation is observable separately. When the shim creates the session it prints one
+line, `NARWHAL_HOST_CORE_SESSION {"schema":1,"mode":"default"|"pilot","source":...}`,
+whatever the probe flag says; the mode is decided by the C++ code that starts the
+session, not by a test. It is outside the 16-marker budget. The actual-host harness
+(`actual_host.rs`, `session_mode`/`require_mode`) requires `mode == "default"` from
+its flag-free runs and `mode == "pilot"` from its probe runs, so a runtime that makes
+the session opt-in again fails the flag-free case instead of passing it as silent.
+
 ## Focused validation (no Blender build)
 
 ```

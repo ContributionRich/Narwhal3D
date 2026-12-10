@@ -2,6 +2,7 @@
 //! rustc --edition 2024 --test native/host_core/host/tests.rs -o /tmp/host-tests
 //! /tmp/host-tests
 use std::{fs, path::PathBuf, process::Command};
+const SESSION_PREFIX: &str = "NARWHAL_HOST_CORE_SESSION ";
 #[test]
 fn cpp_shim_real_rust_abi() {
     let host = PathBuf::from(file!())
@@ -92,6 +93,17 @@ fn cpp_shim_real_rust_abi() {
             String::from_utf8_lossy(&retry.stderr)
         );
     }
+    // A3: activation mode is decided by the shim, observable without the probe flag.
+    let default = Command::new(&executable).arg("default").output().unwrap();
+    let default_log = String::from_utf8(default.stderr).unwrap();
+    assert!(default.status.success(), "{default_log}");
+    assert_eq!(
+        default_log,
+        format!(
+            "{SESSION_PREFIX}{{\"schema\":1,\"mode\":\"default\",\"source\":\"NARWHAL_HOST_CORE_PILOT_V1\"}}\n"
+        ),
+        "default session must start without NARWHAL_HOST_CORE_PILOT and stay otherwise silent"
+    );
     let service = Command::new(&executable).arg("service").output().unwrap();
     let service_log = String::from_utf8(service.stderr).unwrap();
     assert!(service.status.success(), "{service_log}");
@@ -122,17 +134,42 @@ fn cpp_shim_real_rust_abi() {
     let stress = Command::new(&executable).arg("stress").output().unwrap();
     assert!(stress.status.success());
     let bounded = String::from_utf8(stress.stderr).unwrap();
-    assert_eq!(bounded.lines().count(), 16, "{bounded}");
+    // The one session line is outside the probe's 16-marker budget.
+    assert_eq!(
+        bounded
+            .lines()
+            .filter(|l| l.starts_with("NARWHAL_HOST_CORE "))
+            .count(),
+        16,
+        "{bounded}"
+    );
+    assert_eq!(bounded.lines().count(), 17, "{bounded}");
     assert!(
         bounded.lines().last().unwrap().contains("teardown"),
         "{bounded}"
     );
+    assert_eq!(
+        service_log.matches("\"mode\":\"default\"").count(),
+        1,
+        "{service_log}"
+    );
     let disabled = Command::new(&executable).output().unwrap();
     assert!(disabled.status.success());
-    assert!(disabled.stderr.is_empty());
+    // No flag: the default session starts and nothing but its activation line is logged.
+    assert_eq!(String::from_utf8(disabled.stderr).unwrap(), default_log);
     let enabled = Command::new(&executable).arg("enabled").output().unwrap();
     assert!(enabled.status.success());
     let stderr = String::from_utf8(enabled.stderr).unwrap();
+    assert_eq!(
+        stderr
+            .lines()
+            .filter(|l| l.starts_with(SESSION_PREFIX))
+            .collect::<Vec<_>>(),
+        [format!(
+            "{SESSION_PREFIX}{{\"schema\":1,\"mode\":\"pilot\",\"source\":\"NARWHAL_HOST_CORE_PILOT_V1\"}}"
+        )],
+        "{stderr}"
+    );
     assert_eq!(stderr.matches("\"phase\":\"init\"").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("\"phase\":\"event\"").count(), 3, "{stderr}");
     assert!(

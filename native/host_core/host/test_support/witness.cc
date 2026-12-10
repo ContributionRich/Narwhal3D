@@ -338,6 +338,12 @@ int main(int argc, char **argv) {
     lifecycle_retry_case(c, std::strcmp(argv[1], "destroy_retry") == 0);
     return 0;
   }
+  if (argc == 2 && std::strcmp(argv[1], "default") == 0) {
+    // A3: no probe flag at all. The session must still start on the first main tick.
+    for (int i = 0; i < 3; ++i) { blender::WM_narwhal_host_core_tick(&c); }
+    assert(blender::WM_narwhal_host_core_exit());
+    return 0;
+  }
   if (argc == 2 && std::strcmp(argv[1], "service") == 0) {
     service_case(c);
     return 0;

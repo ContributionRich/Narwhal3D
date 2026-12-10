@@ -174,6 +174,13 @@ int ensure_session() noexcept
   }
   pilot.session = s.handle;
   pilot.active = true;
+  // A3 (OURS): one always-on activation line, decided here where the session starts,
+  // so an actual-host run can tell "on by default" from "opted in". Separate prefix:
+  // the probe's bounded marker stream stays silent in the default mode.
+  std::fprintf(stderr,
+               "NARWHAL_HOST_CORE_SESSION {\"schema\":1,\"mode\":\"%s\",\"source\":\"%s\"}\n",
+               pilot_enabled() ? "pilot" : "default", provenance);
+  std::fflush(stderr);
   return NH_OK;
 }
 bool teardown() noexcept
