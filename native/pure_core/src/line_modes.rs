@@ -17,13 +17,10 @@ const ERR_NO_SOLUTION: i32 = 3;
 
 const EPS_LEN: f64 = 1e-12;
 const EPS_RESIDUAL: f64 = 1e-9;
-const MAX_CURVE_SAMPLES: usize = 4096;
 
 /// Curve descriptor kinds for `narwhal_pure_core_line_mode_2curves_v1`.
 pub const CURVE_LINE: u32 = 0;
 pub const CURVE_ARC: u32 = 1;
-pub const CURVE_SAMPLED_OPEN: u32 = 2;
-pub const CURVE_SAMPLED_CLOSED: u32 = 3;
 pub const CURVE_NURBS_OPEN: u32 = 4;
 pub const CURVE_NURBS_CLOSED: u32 = 5;
 
@@ -285,7 +282,7 @@ pub fn solve_point_on_curve(
 }
 
 // ---------------------------------------------------------------------------
-// 2Curves solver: exact Line, exact Circle/Arc, exact NURBS, and Hermite sampled curves
+// 2Curves solver: exact Line, exact Circle/Arc and exact NURBS curves
 // ---------------------------------------------------------------------------
 
 struct CurveDerivs {
@@ -313,13 +310,6 @@ enum CurveRep<'a> {
     },
     Nurbs {
         nurbs: crate::nearest::Nurbs<'a>,
-        closed: bool,
-    },
-    Hermite {
-        s: Vec<f64>,
-        pts: Vec<[f64; 3]>,
-        tans: Vec<[f64; 3]>,
-        total: f64,
         closed: bool,
     },
 }
@@ -413,41 +403,6 @@ impl<'a> CurveRep<'a> {
                     closed: kind == CURVE_NURBS_CLOSED,
                 })
             }
-            CURVE_SAMPLED_OPEN | CURVE_SAMPLED_CLOSED => {
-                if data.len() < 12 || !data.len().is_multiple_of(6) {
-                    return Err(ERR_INPUT);
-                }
-                let n = data.len() / 6;
-                if n > MAX_CURVE_SAMPLES {
-                    return Err(ERR_INPUT);
-                }
-                let mut pts = Vec::with_capacity(n);
-                let mut tans = Vec::with_capacity(n);
-                for chunk in data.chunks_exact(6) {
-                    let p = [chunk[0], chunk[1], chunk[2]];
-                    let t = normalize([chunk[3], chunk[4], chunk[5]]).ok_or(ERR_DEGENERATE)?;
-                    pts.push(p);
-                    tans.push(t);
-                }
-                let mut s = Vec::with_capacity(n);
-                s.push(0.0);
-                let mut total = 0.0;
-                for i in 1..n {
-                    let seg = dist(pts[i], pts[i - 1]);
-                    total += seg.max(1e-12);
-                    s.push(total);
-                }
-                if total <= EPS_LEN {
-                    return Err(ERR_DEGENERATE);
-                }
-                Ok(Self::Hermite {
-                    s,
-                    pts,
-                    tans,
-                    total,
-                    closed: kind == CURVE_SAMPLED_CLOSED,
-                })
-            }
             _ => Err(ERR_INPUT),
         }
     }
@@ -460,7 +415,6 @@ impl<'a> CurveRep<'a> {
                 let (t0, t1) = nurbs.domain();
                 (t0, t1, *closed)
             }
-            Self::Hermite { total, closed, .. } => (0.0, *total, *closed),
         }
     }
 
@@ -479,7 +433,7 @@ impl<'a> CurveRep<'a> {
     }
 
     /// Exact `(position, dC/du, unit_tangent, d(unit_tangent)/du)` for analytic & NURBS curves.
-    /// Returns `None` for Hermite sampled curves or at a zero-speed parameter.
+    /// Returns `None` at a zero-speed parameter.
     fn eval_derivs(&self, u: f64) -> Option<CurveDerivs> {
         let u = self.wrap_or_clamp(u);
         match self {
@@ -529,7 +483,6 @@ impl<'a> CurveRep<'a> {
                 let dt = scale(d2_perp, 1.0 / speed);
                 Some(CurveDerivs { pos, d1, tan, dt })
             }
-            Self::Hermite { .. } => None,
         }
     }
 
@@ -564,43 +517,6 @@ impl<'a> CurveRep<'a> {
             Self::Nurbs { nurbs, .. } => {
                 let [pos, d1] = nurbs.point_and_tangent(u);
                 let tan = normalize(d1).unwrap_or([0.0, 0.0, 0.0]);
-                (pos, tan)
-            }
-            Self::Hermite { s, pts, tans, .. } => {
-                let n = s.len();
-                let idx = match s.binary_search_by(|v| v.total_cmp(&u)) {
-                    Ok(i) => i.min(n - 2),
-                    Err(i) => i.saturating_sub(1).min(n - 2),
-                };
-                let s0 = s[idx];
-                let s1 = s[idx + 1];
-                let h = (s1 - s0).max(1e-12);
-                let tau = ((u - s0) / h).clamp(0.0, 1.0);
-                let tau2 = tau * tau;
-                let tau3 = tau2 * tau;
-                let h00 = 2.0 * tau3 - 3.0 * tau2 + 1.0;
-                let h10 = tau3 - 2.0 * tau2 + tau;
-                let h01 = -2.0 * tau3 + 3.0 * tau2;
-                let h11 = tau3 - tau2;
-                let p0 = pts[idx];
-                let p1 = pts[idx + 1];
-                let m0 = tans[idx];
-                let m1 = tans[idx + 1];
-                let pos = [
-                    h00 * p0[0] + h10 * h * m0[0] + h01 * p1[0] + h11 * h * m1[0],
-                    h00 * p0[1] + h10 * h * m0[1] + h01 * p1[1] + h11 * h * m1[1],
-                    h00 * p0[2] + h10 * h * m0[2] + h01 * p1[2] + h11 * h * m1[2],
-                ];
-                let dh00 = 6.0 * tau2 - 6.0 * tau;
-                let dh10 = 3.0 * tau2 - 4.0 * tau + 1.0;
-                let dh01 = -6.0 * tau2 + 6.0 * tau;
-                let dh11 = 3.0 * tau2 - 2.0 * tau;
-                let dp = [
-                    (dh00 * p0[0] + dh01 * p1[0]) / h + dh10 * m0[0] + dh11 * m1[0],
-                    (dh00 * p0[1] + dh01 * p1[1]) / h + dh10 * m0[1] + dh11 * m1[1],
-                    (dh00 * p0[2] + dh01 * p1[2]) / h + dh10 * m0[2] + dh11 * m1[2],
-                ];
-                let tan = normalize(dp).unwrap_or(m0);
                 (pos, tan)
             }
         }
@@ -723,40 +639,6 @@ impl<'a> CurveRep<'a> {
                     }
                 }
                 best_u
-            }
-            Self::Hermite { s, pts, .. } => {
-                let mut best_i = 0usize;
-                let mut best_d = f64::INFINITY;
-                for (i, p) in pts.iter().enumerate() {
-                    let d = dist(*p, pick);
-                    if d < best_d {
-                        best_d = d;
-                        best_i = i;
-                    }
-                }
-                let mut u = s[best_i];
-                let (t0, t1, _) = self.domain();
-                let h = 1e-6 * (t1 - t0).max(1.0);
-                for _ in 0..20 {
-                    let (p, t) = self.eval(u);
-                    let f = dot(sub(p, pick), t);
-                    let (u_hi, u_lo, denom) = self.fd_pair(u, h);
-                    if denom.abs() <= 1e-15 {
-                        break;
-                    }
-                    let (p_hi, t_hi) = self.eval(u_hi);
-                    let (p_lo, t_lo) = self.eval(u_lo);
-                    let df = (dot(sub(p_hi, pick), t_hi) - dot(sub(p_lo, pick), t_lo)) / denom;
-                    if df.abs() <= 1e-15 {
-                        break;
-                    }
-                    let step = (f / df).clamp(-0.25 * (t1 - t0), 0.25 * (t1 - t0));
-                    u = self.wrap_or_clamp(u - step);
-                    if step.abs() <= 1e-13 * (t1 - t0).max(1.0) {
-                        break;
-                    }
-                }
-                u
             }
         }
     }
@@ -1710,6 +1592,58 @@ mod tests {
     }
 
     #[test]
+    fn two_curves_refuses_the_removed_sampled_curve_kinds() {
+        let circle = circle_desc(0.0, 0.0, 0.0, 2.0);
+        let samples = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        let (pk, cn) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+        for removed in [2u32, 3u32] {
+            let mut out = [7.0f64; 6];
+            let rc = unsafe {
+                narwhal_pure_core_line_mode_2curves_v1(
+                    KIND_PERPENDICULAR,
+                    removed,
+                    samples.as_ptr(),
+                    samples.len(),
+                    CURVE_ARC,
+                    circle.as_ptr(),
+                    circle.len(),
+                    pk.as_ptr(),
+                    pk.as_ptr(),
+                    cn.as_ptr(),
+                    0,
+                    out.as_mut_ptr(),
+                )
+            };
+            assert_eq!(
+                (rc, out),
+                (ERR_INPUT, [7.0; 6]),
+                "kind {removed} as curve 1"
+            );
+            let rc = unsafe {
+                narwhal_pure_core_line_mode_2curves_v1(
+                    KIND_PERPENDICULAR,
+                    CURVE_ARC,
+                    circle.as_ptr(),
+                    circle.len(),
+                    removed,
+                    samples.as_ptr(),
+                    samples.len(),
+                    pk.as_ptr(),
+                    pk.as_ptr(),
+                    cn.as_ptr(),
+                    0,
+                    out.as_mut_ptr(),
+                )
+            };
+            assert_eq!(
+                (rc, out),
+                (ERR_INPUT, [7.0; 6]),
+                "kind {removed} as curve 2"
+            );
+        }
+    }
+
+    #[test]
     fn two_curves_closed_seam_jacobian_regression() {
         // 1. Offset circles with pick1 directly on circle 1's angle=0 seam (2, 0, 0).
         let c1 = circle_desc(0.0, 0.0, 0.0, 2.0);
@@ -1732,23 +1666,12 @@ mod tests {
         assert_near3(p1, [2.0 * ux, 2.0 * uy, 0.0], 1e-9);
         assert_near3(p2, [10.0 - 2.0 * ux, 0.5 - 2.0 * uy, 0.0], 1e-9);
 
-        // 2. Closed Hermite ellipse (a=4, b=2, seam at (4,0,0)) + circle at (10,0,0) r=2.
-        let n = 128usize;
-        let mut ellipse = Vec::with_capacity(6 * (n + 1));
-        for i in 0..=n {
-            let th = std::f64::consts::TAU * (i as f64) / (n as f64);
-            let (s, c) = th.sin_cos();
-            let px = 4.0 * c;
-            let py = 2.0 * s;
-            let tx = -4.0 * s;
-            let ty = 2.0 * c;
-            let tn = tx.hypot(ty);
-            ellipse.extend_from_slice(&[px, py, 0.0, tx / tn, ty / tn, 0.0]);
-        }
+        // 2. Closed exact NURBS ellipse (a=4, b=2, seam at (4,0,0)) + circle at (10,0,0) r=2.
+        let ellipse = nurbs_ellipse_desc(0.0, 0.0, 4.0, 2.0);
         let c2_x = circle_desc(10.0, 0.0, 0.0, 2.0);
         let (p1, p2) = solve_2curves(
             KIND_PERPENDICULAR,
-            CURVE_SAMPLED_CLOSED,
+            CURVE_NURBS_CLOSED,
             &ellipse,
             CURVE_ARC,
             &c2_x,
