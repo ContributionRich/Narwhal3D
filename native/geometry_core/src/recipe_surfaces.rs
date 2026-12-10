@@ -99,18 +99,6 @@ const PIPE_CAP_NONE: u32 = 0;
 const PIPE_CAP_FLAT: u32 = 1;
 const PIPE_CAP_ROUND: u32 = 2;
 
-const ALLOWED_PIPE_KEYS: &[&str] = &[
-    "kind",
-    "xform",
-    "rail",
-    "radius",
-    "end_radius",
-    "blend",
-    "cap",
-    "inner_radius",
-    "inner_end_radius",
-];
-
 fn number(value: &Value, what: &str) -> Result<f64, Refusal> {
     value
         .as_f64()
@@ -165,13 +153,6 @@ fn pipe_blend_mode(value: Option<&Value>) -> u32 {
 }
 
 fn pipe(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(), Refusal> {
-    for key in recipe.keys() {
-        if !ALLOWED_PIPE_KEYS.contains(&key.as_str()) {
-            return Err(refuse(format!(
-                "the {kind:?} recipe does not support key {key:?}"
-            )));
-        }
-    }
     let need = |key: &str| {
         recipe.get(key).ok_or_else(|| {
             refuse(format!(

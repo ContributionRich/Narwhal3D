@@ -585,6 +585,52 @@ class PipeOcctExactGeometryTests(unittest.TestCase):
         self.assertEqual(ob.face_types(rebuilt), {"CYLINDER": 1, "SPHERE": 2})
         self.assertAlmostEqual(ob.volume(rebuilt), expected_vol, delta=1e-6 * expected_vol)
 
+    def test_tapered_cap_round_cone_with_two_hemispheres_of_their_own_radii(self):
+        from narwhal3d import bridge, kernel
+        from narwhal3d.kernel import occt_backend as ob
+        from OCP.BRepAdaptor import BRepAdaptor_Surface
+        from OCP.GeomAbs import GeomAbs_Sphere
+        from OCP.TopAbs import TopAbs_FACE
+        from OCP.TopExp import TopExp_Explorer
+        from OCP.TopoDS import TopoDS
+
+        rail = bridge.make_line((0, 0, 0), (10, 0, 0))
+        r0, r1, length = 2.0, 3.0, 10.0
+        proxy = bridge.pipe_occt(rail, r0, end_radius=r1, cap_mode="Round")
+        self.assertIsNotNone(proxy, bridge.last_occt_decline())
+        master = kernel.master_of(proxy)
+        self.assertTrue(ob.is_airtight(master))
+        self.assertIsNone(kernel.honesty_problem(proxy))
+        self.assertEqual(ob.face_types(master), {"CONE": 1, "SPHERE": 2})
+
+        # Closed form: the frustum pi L (r0^2 + r0 r1 + r1^2) / 3 plus two hemispheres
+        # (2/3) pi (r0^3 + r1^3)  =  272.27136...
+        expected = (math.pi * length * (r0 * r0 + r0 * r1 + r1 * r1) / 3.0
+                    + (2.0 / 3.0) * math.pi * (r0 ** 3 + r1 ** 3))
+        self.assertAlmostEqual(expected, 272.27136, places=4)
+        self.assertLess(abs(ob.volume(master) - expected) / expected, 1e-9)
+
+        def dome_radii(shape):
+            """{x of the sphere's centre: radius} read from the exact sphere faces."""
+            out = {}
+            ex = TopExp_Explorer(shape, TopAbs_FACE)
+            while ex.More():
+                surface = BRepAdaptor_Surface(TopoDS.Face(ex.Current()))
+                if surface.GetType() == GeomAbs_Sphere:
+                    sphere = surface.Sphere()
+                    out[round(sphere.Location().X(), 9)] = round(sphere.Radius(), 9)
+                ex.Next()
+            return out
+
+        # Each dome uses the radius of the end it closes: 2 at x = 0 and 3 at x = 10.
+        self.assertEqual(dome_radii(master), {0.0: r0, length: r1})
+
+        rebuilt = ob.from_recipe(kernel.recipe_of(proxy))
+        self.assertTrue(ob.is_airtight(rebuilt))
+        self.assertEqual(ob.face_types(rebuilt), {"CONE": 1, "SPHERE": 2})
+        self.assertLess(abs(ob.volume(rebuilt) - expected) / expected, 1e-9)
+        self.assertEqual(dome_radii(rebuilt), {0.0: r0, length: r1})
+
     def test_thick_pipe_exact_volume_and_recipe_reload(self):
         from narwhal3d import bridge, kernel
         from narwhal3d.kernel import occt_backend as ob
