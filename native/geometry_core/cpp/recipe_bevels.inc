@@ -533,6 +533,60 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_bevel_contours(
   });
 }
 
+// occt_backend.bevel_affected_edges: every source edge (1-based, TopExp::MapShapes order)
+// OCCT puts in the bevel contours of the `count` chosen edges at constant `size`. Writes the
+// sorted, unique ids to `out` when `capacity` allows; *required is always the id count.
+extern "C" std::int32_t narwhal_occt_adapter_bevel_affected_edges(
+    const std::uint8_t* const data, const std::size_t length, const std::uint32_t chamfer,
+    const double size, const std::uint64_t* const chosen, const std::size_t count,
+    std::uint64_t* const out, const std::size_t capacity, std::size_t* const required) noexcept {
+  if (data == nullptr || required == nullptr || chamfer > 1 || (count != 0 && chosen == nullptr) ||
+      (capacity != 0 && out == nullptr) || !(size > 0.0) || !std::isfinite(size)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = deserialize_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  return bevel_guard([&]() -> std::int32_t {
+    BevelMap edges;
+    TopExp::MapShapes(shape, TopAbs_EDGE, edges);
+    for (std::size_t k = 0; k < count; ++k) {
+      if (chosen[k] < 1 || chosen[k] > static_cast<std::uint64_t>(edges.Extent())) {
+        return kInvalidArgument;
+      }
+    }
+    std::vector<std::uint64_t> affected;
+    auto collect = [&](auto& mk) -> std::int32_t {
+      for (std::size_t k = 0; k < count; ++k) mk.Add(size, bevel_edge(edges, chosen[k]));
+      for (int contour = 1; contour <= mk.NbContours(); ++contour) {
+        for (int position = 1; position <= mk.NbEdges(contour); ++position) {
+          const int index = edges.FindIndex(mk.Edge(contour, position));
+          if (index <= 0) return kKernelFailure;  // a contour edge outside the source solid
+          affected.push_back(static_cast<std::uint64_t>(index));
+        }
+      }
+      return kOk;
+    };
+    std::int32_t status;
+    if (chamfer == 1) {
+      BRepFilletAPI_MakeChamfer mk(shape);
+      status = collect(mk);
+    } else {
+      BRepFilletAPI_MakeFillet mk(shape);
+      status = collect(mk);
+    }
+    if (status != kOk) return status;
+    std::sort(affected.begin(), affected.end());
+    affected.erase(std::unique(affected.begin(), affected.end()), affected.end());
+    *required = affected.size();
+    if (capacity >= affected.size()) std::copy(affected.begin(), affected.end(), out);
+    return kOk;
+  });
+}
+
 // occt_backend.bevel_edges. laws == null: Add(size, edge) per chosen edge. Otherwise
 // (fillet only) Add(edge) per chosen edge, then per chosen edge SetRadius on its contour
 // with laws[2k], laws[2k+1] (already oriented by Rust). Replaces the top shape.

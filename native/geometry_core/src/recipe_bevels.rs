@@ -18,6 +18,18 @@ use std::ptr;
 const ANALYTIC_RECOGNITION_TOL: f64 = 1e-9;
 
 extern "C" {
+    #[allow(clippy::too_many_arguments)]
+    fn narwhal_occt_adapter_bevel_affected_edges(
+        data: *const u8,
+        length: usize,
+        chamfer: u32,
+        size: f64,
+        chosen: *const u64,
+        count: usize,
+        out: *mut u64,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
     fn narwhal_occt_adapter_replay_part_count(
         context: *mut c_void,
         kind: u32,
@@ -1292,8 +1304,115 @@ pub(crate) fn eval_bevel_kind(
     Ok(true)
 }
 
+/// `occt_backend.bevel_affected_edges`: every source edge (1-based, `TopExp::MapShapes`
+/// order) OCCT puts in the fillet (`chamfer` 0) or chamfer (1) contours of the `count`
+/// chosen edges at constant `size` -- a tangent chain grows the set. Returns the number of
+/// ids; they are written sorted and unique to `output` only when `capacity` holds them all
+/// (otherwise the caller retries with the returned count). Negative: an error code.
+///
+/// # Safety
+///
+/// `shape` must be readable for `shape_length` bytes, `chosen` for `count` ids, and
+/// `output` writable for `capacity` ids when nonzero.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_bevel_affected_edges_v1(
+    shape: *const u8,
+    shape_length: usize,
+    chamfer: u32,
+    size: f64,
+    chosen: *const u64,
+    count: usize,
+    output: *mut u64,
+    capacity: usize,
+) -> i64 {
+    if shape_length == 0 || shape_length > MAX_BUFFER_BYTES || count > 1 << 20 || capacity > 1 << 20
+    {
+        return crate::ERROR_LIMIT_EXCEEDED;
+    }
+    if !crate::span_metadata_is_valid(shape, shape_length)
+        || chamfer > 1
+        || !(size.is_finite() && size > 0.0)
+        || (count != 0 && chosen.is_null())
+        || (capacity != 0 && output.is_null())
+    {
+        return crate::ERROR_INVALID_ARGUMENT;
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut required = 0usize;
+        let status = unsafe {
+            narwhal_occt_adapter_bevel_affected_edges(
+                shape,
+                shape_length,
+                chamfer,
+                size,
+                chosen,
+                count,
+                output,
+                capacity,
+                &mut required,
+            )
+        };
+        if status == 0 {
+            required as i64
+        } else {
+            crate::adapter_error(status)
+        }
+    }))
+    .unwrap_or(crate::ERROR_UNEXPECTED_FAILURE)
+}
+
 #[cfg(test)]
 mod tests {
+
+    fn affected(shape: &[u8], chamfer: u32, size: f64, chosen: &[u64]) -> Result<Vec<u64>, i64> {
+        let mut out = vec![0u64; 64];
+        let n = unsafe {
+            super::narwhal_geometry_core_bevel_affected_edges_v1(
+                shape.as_ptr(),
+                shape.len(),
+                chamfer,
+                size,
+                chosen.as_ptr(),
+                chosen.len(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        if n < 0 {
+            return Err(n);
+        }
+        out.truncate(n as usize);
+        Ok(out)
+    }
+
+    #[test]
+    fn bevel_affected_edges_follow_tangent_chains() {
+        use crate::recipe::replay_recipe;
+        // MEASURED with the retired Python OCP bevel_affected_edges on the same shapes.
+        let plain = replay_recipe(br#"{"kind":"box","dx":10,"dy":8,"dz":6}"#, 0).unwrap();
+        assert_eq!(affected(&plain, 0, 0.5, &[3, 1]), Ok(vec![1, 3]));
+        assert_eq!(affected(&plain, 0, 0.5, &[]), Ok(vec![]));
+        let rounded = replay_recipe(
+            br#"{"kind":"fillet","size":1.0,"edges":[1],"a":{"kind":"box","dx":10,"dy":8,"dz":6}}"#,
+            0,
+        )
+        .unwrap();
+        // edge 4 runs tangent into the round: its contour is the chain 4, 9, 13
+        for chamfer in [0, 1] {
+            assert_eq!(affected(&rounded, chamfer, 0.5, &[4]), Ok(vec![4, 9, 13]));
+            assert_eq!(affected(&rounded, chamfer, 0.5, &[5]), Ok(vec![1, 5, 7]));
+        }
+        assert_eq!(
+            affected(&plain, 0, 0.5, &[13]),
+            Err(crate::ERROR_INVALID_ARGUMENT),
+            "edge id out of range"
+        );
+        assert_eq!(
+            affected(&plain, 0, 0.0, &[1]),
+            Err(crate::ERROR_INVALID_ARGUMENT)
+        );
+    }
+
     use super::*;
 
     fn sig(kind: &str, measure: f64) -> Signature {

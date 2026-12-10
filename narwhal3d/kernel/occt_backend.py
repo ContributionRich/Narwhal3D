@@ -4192,35 +4192,37 @@ def _exact_bounds(shape, lo, hi, *, parallel=False):
 
 
 def bevel_affected_edges(shape, size, indices, chamfer=False):
-    """Return every source edge OCCT puts in the named bevel contours."""
+    """Every source edge OCCT puts in the named bevel contours (NATIVE contour query)."""
     _need()
-    from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
+    import ctypes as C
+    from .. import native_geometry as ng
 
     if size <= 0:
         raise KernelError(f"a bevel size must be positive (got {size})")
-    edges = _unique_edges(shape)
+    count = len(_unique_edges(shape))
     chosen = sorted({int(i) for i in indices})
-    bad = [i for i in chosen if i < 1 or i > len(edges)]
+    bad = [i for i in chosen if i < 1 or i > count]
     if bad:
-        raise KernelError(
-            f"edge index {bad} out of range; this solid has {len(edges)} edges "
-            f"numbered 1..{len(edges)}")
+        raise KernelError(f"edge index {bad} out of range; this solid has {count} edges "
+                          f"numbered 1..{count}")
     if not chosen:
         return []
-    mk = (BRepFilletAPI_MakeChamfer(shape) if chamfer
-          else BRepFilletAPI_MakeFillet(shape))
-    for i in chosen:
-        mk.Add(float(size), edges[i - 1])
-    affected = set()
-    for contour in range(1, mk.NbContours() + 1):
-        for position in range(1, mk.NbEdges(contour) + 1):
-            edge = mk.Edge(contour, position)
-            index = next((i for i, candidate in enumerate(edges, 1)
-                          if candidate.IsSame(edge)), None)
-            if index is None:
-                raise KernelError("OCCT reported a bevel-contour edge outside the source solid")
-            affected.add(index)
-    return sorted(affected)
+    blob = bytes(shape_to_bytes(shape, triangles=False))
+    U, Z = C.c_uint64, C.c_size_t
+    args = ((C.c_ubyte * len(blob)).from_buffer_copy(blob), Z(len(blob)),
+            C.c_uint32(bool(chamfer)), C.c_double(size), (U * len(chosen))(*chosen),
+            Z(len(chosen)))
+    with ng._lock:
+        fn = getattr(getattr(ng._load_locked(), "library", None),
+                     "narwhal_geometry_core_bevel_affected_edges_v1", None)
+        if fn is None:
+            raise KernelError("native bevel contour query unavailable")
+        fn.restype = C.c_int64
+        out = (U * count)()
+        n = fn(*args, out, Z(count))
+    if n < 0:
+        raise KernelError(f"the native bevel contour query failed ({n})")
+    return list(out[:n])
 
 
 def _bevel_radius_map(edge_radii):
