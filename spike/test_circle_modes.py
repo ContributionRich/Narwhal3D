@@ -509,6 +509,33 @@ else:
         f"CircleCmd Orientation before center is refused ({m_early!r})",
     )
 
+    # 3h. Per-step option lists (#397), MEASURED in the reference CAD application: the centre
+    # prompt lists the construction modes, the Radius prompt the size options.
+    ctx_pr = UndoTrackingCtx()
+    cmd_pr = commands.CircleCmd()
+    cmd_pr.begin(ctx_pr)
+    check(
+        cmd_pr.prompt == "Center of circle ( Deformable=No  Vertical  2Point  3Point  Tangent  "
+                         "AroundCurve  FitPoints ):",
+        f"CircleCmd centre prompt lists only the construction modes ({cmd_pr.prompt!r})",
+    )
+    m_ori, d_ori = cmd_pr.feed("Orientation", ctx_pr)
+    check(
+        not d_ori and m_ori == "Circle: Orientation is chosen at the Radius prompt (pick the center first)"
+        and cmd_pr.step_index == 0 and not ctx_pr.geoms(),
+        f"Orientation typed at the centre prompt is still refused by name ({m_ori!r})",
+    )
+    m_abbr, _ = cmd_pr.feed("ori", ctx_pr)
+    check(
+        cmd_pr.step_index == 0 and "Orientation is chosen" not in (m_abbr or ""),
+        f"an abbreviation of a hidden option is not offered at the centre prompt ({m_abbr!r})",
+    )
+    cmd_pr.feed("0,0,0", ctx_pr)
+    check(
+        cmd_pr.prompt == "Radius <1.000> ( Radius/Diameter=Radius  Orientation  Circumference  Area ):",
+        f"CircleCmd radius prompt lists only the size options ({cmd_pr.prompt!r})",
+    )
+
 print(f"\n{checks - len(failures)}/{checks} checks passed")
 if failures:
     for item in failures:

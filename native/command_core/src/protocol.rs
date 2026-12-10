@@ -81,6 +81,10 @@ pub struct Descriptor {
     pub silent_empty_cancel: bool,
     /// Implemented MODE options; every other MODE refuses as "not implemented yet".
     pub mode_switches: Vec<ModeSwitch>,
+    /// Per-step option visibility: `step_options[s]` lists, in prompt order, the indices into
+    /// `options` shown (and offered for completion) at step `s`. Empty, or a step past the end,
+    /// shows every option in declaration order, so commands without the rule are unchanged.
+    pub step_options: Vec<Vec<usize>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +93,9 @@ pub enum DescriptorError {
     OptionName,
     /// A default whose type does not fit its option kind.
     Default,
+    /// A `step_options` entry naming an option that does not exist, twice, or for a step that
+    /// does not exist.
+    StepOptions,
     /// Too many options/steps for the bounded engine.
     Bounds,
 }
@@ -97,6 +104,17 @@ impl Descriptor {
     pub fn validate(&self) -> Result<(), DescriptorError> {
         if self.options.len() > 256 || self.steps.len() > 64 || self.name.len() > 256 {
             return Err(DescriptorError::Bounds);
+        }
+        if self.step_options.len() > self.steps.len() {
+            return Err(DescriptorError::StepOptions);
+        }
+        for shown in &self.step_options {
+            let mut seen = vec![false; self.options.len()];
+            for &i in shown {
+                if i >= self.options.len() || std::mem::replace(&mut seen[i], true) {
+                    return Err(DescriptorError::StepOptions);
+                }
+            }
         }
         for o in &self.options {
             if o.name.is_empty() || !o.name.is_ascii() || o.name.len() > 256 {
@@ -332,6 +350,14 @@ impl Protocol {
         self.mode.map(|i| self.desc.options[i].name.as_str())
     }
 
+    /// The option indices shown at the current step, in prompt order.
+    fn visible_options(&self) -> Vec<usize> {
+        match self.desc.step_options.get(self.step_index) {
+            Some(shown) if !self.desc.step_options.is_empty() => shown.clone(),
+            _ => (0..self.desc.options.len()).collect(),
+        }
+    }
+
     fn format_option(&self, i: usize) -> String {
         let o = &self.desc.options[i];
         match (&o.kind, &self.values[i]) {
@@ -376,7 +402,9 @@ impl Protocol {
         } else {
             return String::new();
         };
-        let fields: Vec<Vec<u32>> = (0..self.desc.options.len())
+        let fields: Vec<Vec<u32>> = self
+            .visible_options()
+            .into_iter()
             .map(|i| cps(&self.format_option(i)))
             .collect();
         options_prompt::assemble(&cps(&base), &fields, 0)
@@ -460,11 +488,12 @@ impl Protocol {
         if name_part.is_empty() {
             return Match::None;
         }
-        let names: Vec<Name> = self
-            .desc
-            .options
+        // Completion follows the options shown at this step; a hidden option is still reached
+        // by its full name (so its refusal is unchanged) but never by an abbreviation.
+        let shown = self.visible_options();
+        let names: Vec<Name> = shown
             .iter()
-            .map(|o| ascii_name(&o.name))
+            .map(|&k| ascii_name(&self.desc.options[k].name))
             .collect();
         let Some(q) = query(name_part) else {
             return Match::None;
@@ -472,13 +501,21 @@ impl Protocol {
         let Ok(hit) = owned::resolve(&names, &q) else {
             return Match::None;
         };
+        let hidden_exact = || {
+            (0..self.desc.options.len()).find(|k| {
+                !shown.contains(k) && self.desc.options[*k].name.eq_ignore_ascii_case(name_part)
+            })
+        };
         let i = match hit.status {
-            ResolveStatus::None => return Match::None,
+            ResolveStatus::None => match hidden_exact() {
+                Some(k) => k,
+                None => return Match::None,
+            },
             ResolveStatus::Ambiguous => {
                 let list: Vec<&str> = hit
                     .option_indices
                     .iter()
-                    .map(|&k| self.desc.options[k].name.as_str())
+                    .map(|&k| self.desc.options[shown[k]].name.as_str())
                     .collect();
                 return Match::Message(format!(
                     "{} is ambiguous ({})",
@@ -486,7 +523,7 @@ impl Protocol {
                     list.join(", ")
                 ));
             }
-            ResolveStatus::Set => hit.option_indices[0],
+            ResolveStatus::Set => shown[hit.option_indices[0]],
         };
         let o = &self.desc.options[i];
         if o.kind == OptionKind::Mode {

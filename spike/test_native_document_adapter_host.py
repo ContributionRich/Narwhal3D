@@ -316,15 +316,15 @@ try:
         """The Python Circle's own stored geometry (bridge.make_circle)."""
         return bridge.make_circle(centre, radius, plane)
 
-    circle_options = ("( Deformable=No  2Point  3Point  AroundCurve  FitPoints  Tangent  Vertical  "
-                      "Radius/Diameter=Radius  Orientation  Circumference  Area ):")
+    centre_options = "( Deformable=No  Vertical  2Point  3Point  Tangent  AroundCurve  FitPoints ):"
+    radius_options = "( Radius/Diameter=Radius  Orientation  Circumference  Area ):"
     with forbid(commands.CircleCmd, "Circle"):
         st.start_command("Circle")
-        check(st.active_command.prompt == "Center of circle " + circle_options, "native Circle centre prompt",
+        check(st.active_command.prompt == "Center of circle " + centre_options, "native Circle centre prompt",
               st.active_command.prompt)
         st.feed_line("w1.25,-2.5,3.75")
         check(st.active_command._native is not None
-              and st.active_command.prompt == "Radius <1.000> " + circle_options,
+              and st.active_command.prompt == "Radius <1.000> " + radius_options,
               "native Circle shows the host's sticky radius default", st.active_command.prompt)
         st.cancel()
         edit("Circle", "Circle", ["w1.25,-2.5,3.75", "2.5"], "Created Circle1 (r=2.5)", undo="Circle", inserts=1,
