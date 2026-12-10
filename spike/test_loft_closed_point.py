@@ -207,9 +207,38 @@ class NativeLoftAbiTests(unittest.TestCase):
             args[8]._obj.value = 1
             return -3
 
-        with patch.object(native_loft, "_bindings", return_value=(corrupt_plan, lambda *_: -1)):
+        with patch.object(native_loft, "_bindings", return_value=(corrupt_plan, lambda *_: -1, lambda *_: -1)):
             with self.assertRaisesRegex(native_loft.NativeLoftUnavailable, "wrote output buffer"):
                 native_loft.plan_loft("Normal", True, None, None, [False, False, False])
+
+    def test_section_validation_comes_from_rust_with_named_sections(self):
+        line = [(0.0, 0.0, 0.0, 1.0), (1.0, 0.0, 0.0, 1.0)]
+        native_loft.validate_sections([(True, (0.0, 1.0), line), (True, (0.0, 1.0), line)])
+        cases = [
+            ([(True, (0.0, 1.0), line), (False, (0.0, 0.0), ())], "loft section 2 is not a valid curve"),
+            ([(True, (1.0, 1.0), line)], "loft section 1 has an invalid domain"),
+            ([(True, (0.0, float("nan")), line)], "loft section 1 has an invalid domain"),
+            # (2,4,6,w=2) and (1,2,3,w=1) are the same Euclidean point (1,2,3).
+            ([(True, (0.0, 1.0), line), (True, (0.0, 1.0), [(2.0, 4.0, 6.0, 2.0), (1.0, 2.0, 3.0, 1.0)])],
+             "loft section 2 is degenerate (zero length)"),
+        ]
+        for sections, message in cases:
+            with self.assertRaises(native_loft.NativeLoftError) as caught:
+                native_loft.validate_sections(sections)
+            self.assertEqual(str(caught.exception), message)
+        native_loft.validate_sections([(True, (0.0, 1.0), [(0.0, 0.0, 0.0, 1.0), (1e-9, 0.0, 0.0, 1.0)])])
+
+    def test_section_validation_refuses_without_fallback_when_library_is_stale(self):
+        class NoValidate:
+            @staticmethod
+            def narwhal_pure_core_abi_version():
+                return 1
+
+        with patch.object(native_loft.ctypes, "CDLL", return_value=NoValidate()):
+            native_loft._reset_for_tests()
+            with self.assertRaises(native_loft.NativeLoftUnavailable):
+                native_loft.validate_sections([(True, (0.0, 1.0), [(0.0, 0.0, 0.0, 1.0), (1.0, 0.0, 0.0, 1.0)])])
+        native_loft._reset_for_tests()
 
 
 class MockLoftCmdTests(unittest.TestCase):

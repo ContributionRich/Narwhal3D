@@ -507,6 +507,154 @@ pub unsafe extern "C" fn narwhal_pure_core_loft_plan_v1(
     OK
 }
 
+pub const ERR_SECTION_INVALID_CURVE: i32 = -10;
+pub const ERR_SECTION_INVALID_DOMAIN: i32 = -11;
+pub const ERR_SECTION_DEGENERATE: i32 = -12;
+
+/// Largest per-section control-point or sample count accepted by the section validator.
+pub const MAX_SECTION_POINTS: usize = 1_000_000;
+
+/// Distance at or below which every point of a section is the same point.
+const SECTION_COLLAPSE_TOLERANCE: f64 = 1e-12;
+
+/// One loft section as read from the host SDK. `points` holds homogeneous control points
+/// `(x*w, y*w, z*w, w)`; a section with no NURBS form passes its samples with `w = 1`.
+#[derive(Debug, Clone, Copy)]
+pub struct LoftSectionInput<'a> {
+    pub is_valid_curve: bool,
+    pub domain: (f64, f64),
+    pub points: &'a [[f64; 4]],
+}
+
+/// Check each section in order: a valid curve, a finite increasing domain, and not all
+/// points coincident. Returns the refusal code and the 1-based index of the first bad section.
+pub fn validate_loft_sections(sections: &[LoftSectionInput<'_>]) -> Result<(), (i32, usize)> {
+    for (i, sec) in sections.iter().enumerate() {
+        let index = i + 1;
+        if !sec.is_valid_curve {
+            return Err((ERR_SECTION_INVALID_CURVE, index));
+        }
+        let (t0, t1) = sec.domain;
+        if !(t0.is_finite() && t1.is_finite() && t1 > t0) {
+            return Err((ERR_SECTION_INVALID_DOMAIN, index));
+        }
+        if sec.points.len() < 2 {
+            return Err((ERR_SECTION_INVALID_CURVE, index));
+        }
+        // A zero weight is treated as 1, as the SDK reader has always done.
+        let euclid = |p: &[f64; 4]| {
+            let w = if p[3] == 0.0 { 1.0 } else { p[3] };
+            [p[0] / w, p[1] / w, p[2] / w]
+        };
+        let first = euclid(&sec.points[0]);
+        let mut farthest = 0.0f64;
+        for p in &sec.points[1..] {
+            let q = euclid(p);
+            if !(q[0].is_finite() && q[1].is_finite() && q[2].is_finite()) {
+                return Err((ERR_SECTION_INVALID_CURVE, index));
+            }
+            let d =
+                ((q[0] - first[0]).powi(2) + (q[1] - first[1]).powi(2) + (q[2] - first[2]).powi(2))
+                    .sqrt();
+            farthest = farthest.max(d);
+        }
+        if !first.iter().all(|c| c.is_finite()) {
+            return Err((ERR_SECTION_INVALID_CURVE, index));
+        }
+        if farthest <= SECTION_COLLAPSE_TOLERANCE {
+            return Err((ERR_SECTION_DEGENERATE, index));
+        }
+    }
+    Ok(())
+}
+
+/// Validate loft sections across the C ABI.
+///
+/// `valid_flags[i]` is 1 when section `i` is a valid curve, `domains` holds `(t0, t1)` per
+/// section, `point_counts[i]` (each >= 2) is the number of 4-double homogeneous points of
+/// section `i` in `points`, laid out section after section.
+///
+/// Returns `0` when every section is acceptable. Returns `-10` (invalid curve), `-11`
+/// (invalid domain) or `-12` (degenerate, zero length) and writes the 1-based index of the first
+/// bad section to `*out_bad_section`. Returns `-1` for malformed arguments; nothing is written.
+///
+/// # Safety
+/// All non-empty caller buffers must be valid for their stated lengths and must not overlap
+/// `out_bad_section`.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_loft_validate_sections_v1(
+    section_count: usize,
+    valid_flags: *const u8,
+    domains: *const f64,
+    point_counts: *const usize,
+    points: *const f64,
+    out_bad_section: *mut usize,
+) -> i32 {
+    if section_count > MAX_CURVES
+        || out_bad_section.is_null()
+        || !raw_span_is_valid(out_bad_section.cast_const(), 1)
+    {
+        return ERR_INVALID;
+    }
+    let Some(flags) = (unsafe { checked_slice(valid_flags, section_count) }) else {
+        return ERR_INVALID;
+    };
+    let Some(doms) = (unsafe { checked_slice(domains, section_count.saturating_mul(2)) }) else {
+        return ERR_INVALID;
+    };
+    let Some(counts) = (unsafe { checked_slice(point_counts, section_count) }) else {
+        return ERR_INVALID;
+    };
+    let mut total = 0usize;
+    for &c in counts {
+        if !(2..=MAX_SECTION_POINTS).contains(&c) {
+            return ERR_INVALID;
+        }
+        let Some(next) = total.checked_add(c) else {
+            return ERR_INVALID;
+        };
+        total = next;
+    }
+    if total > MAX_VALUES / 4 || flags.iter().any(|&f| f > 1) {
+        return ERR_INVALID;
+    }
+    let Some(coords) = (unsafe { checked_slice(points, total * 4) }) else {
+        return ERR_INVALID;
+    };
+    let inputs = [
+        byte_span(valid_flags, section_count),
+        byte_span(domains, section_count * 2),
+        byte_span(point_counts, section_count),
+        byte_span(points, total * 4),
+    ];
+    if any_buffer_overlap(&inputs, &[byte_span(out_bad_section.cast_const(), 1)]) {
+        return ERR_INVALID;
+    }
+
+    let mut cursor = 0usize;
+    let mut rows: Vec<&[[f64; 4]]> = Vec::with_capacity(section_count);
+    for &c in counts {
+        let flat = &coords[cursor * 4..(cursor + c) * 4];
+        // SAFETY: `flat` has exactly c * 4 doubles and [f64; 4] has the alignment of f64.
+        rows.push(unsafe { std::slice::from_raw_parts(flat.as_ptr().cast::<[f64; 4]>(), c) });
+        cursor += c;
+    }
+    let sections: Vec<LoftSectionInput<'_>> = (0..section_count)
+        .map(|i| LoftSectionInput {
+            is_valid_curve: flags[i] == 1,
+            domain: (doms[2 * i], doms[2 * i + 1]),
+            points: rows[i],
+        })
+        .collect();
+    match validate_loft_sections(&sections) {
+        Ok(()) => OK,
+        Err((code, index)) => {
+            unsafe { out_bad_section.write(index) };
+            code
+        }
+    }
+}
+
 /// Compute exact periodic cubic V-skinning for closed lofts across the C ABI.
 ///
 /// Returns:
@@ -614,6 +762,130 @@ mod tests {
     use super::*;
     use crate::interpolate::solve_periodic;
     use std::mem::MaybeUninit;
+
+    fn section<'a>(points: &'a [[f64; 4]]) -> LoftSectionInput<'a> {
+        LoftSectionInput {
+            is_valid_curve: true,
+            domain: (0.0, 1.0),
+            points,
+        }
+    }
+
+    #[test]
+    fn section_zero_length_needs_dehomogenisation() {
+        let ok = [[0.0, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 1.0]];
+        // (2,4,6,w=2) and (1,2,3,w=1) are both the Euclidean point (1,2,3).
+        let rational = [[2.0, 4.0, 6.0, 2.0], [1.0, 2.0, 3.0, 1.0]];
+        assert_eq!(
+            validate_loft_sections(&[section(&ok), section(&rational)]),
+            Err((ERR_SECTION_DEGENERATE, 2))
+        );
+        // (1,0,0,w=1) and (2,0,0,w=2) are both (1,0,0).
+        let converse = [[1.0, 0.0, 0.0, 1.0], [2.0, 0.0, 0.0, 2.0]];
+        assert_eq!(
+            validate_loft_sections(&[section(&converse)]),
+            Err((ERR_SECTION_DEGENERATE, 1))
+        );
+        // Raw homogeneous coordinates differ here but the points are distinct: accepted.
+        let distinct = [[1.0, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 2.0]];
+        assert_eq!(validate_loft_sections(&[section(&distinct)]), Ok(()));
+    }
+
+    #[test]
+    fn section_collapse_threshold_is_one_e_minus_twelve() {
+        let near = [[0.0, 0.0, 0.0, 1.0], [1e-9, 0.0, 0.0, 1.0]];
+        assert_eq!(validate_loft_sections(&[section(&near)]), Ok(()));
+        let tiny = [[0.0, 0.0, 0.0, 1.0], [1e-13, 0.0, 0.0, 1.0]];
+        assert_eq!(
+            validate_loft_sections(&[section(&tiny)]),
+            Err((ERR_SECTION_DEGENERATE, 1))
+        );
+        let zero_weight = [[0.0, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 0.0]];
+        assert_eq!(validate_loft_sections(&[section(&zero_weight)]), Ok(()));
+    }
+
+    #[test]
+    fn section_domain_and_validity_refusals_name_the_section() {
+        let pts = [[0.0, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 1.0]];
+        let with = |domain| LoftSectionInput {
+            is_valid_curve: true,
+            domain,
+            points: &pts,
+        };
+        for domain in [
+            (1.0, 1.0),
+            (2.0, 1.0),
+            (0.0, f64::NAN),
+            (0.0, f64::INFINITY),
+            (f64::NAN, 1.0),
+        ] {
+            assert_eq!(
+                validate_loft_sections(&[section(&pts), section(&pts), with(domain)]),
+                Err((ERR_SECTION_INVALID_DOMAIN, 3))
+            );
+        }
+        let bad = LoftSectionInput {
+            is_valid_curve: false,
+            domain: (0.0, 0.0),
+            points: &[],
+        };
+        assert_eq!(
+            validate_loft_sections(&[bad]),
+            Err((ERR_SECTION_INVALID_CURVE, 1))
+        );
+        let nan_point = [[0.0, 0.0, 0.0, 1.0], [f64::NAN, 0.0, 0.0, 1.0]];
+        assert_eq!(
+            validate_loft_sections(&[section(&nan_point)]),
+            Err((ERR_SECTION_INVALID_CURVE, 1))
+        );
+    }
+
+    #[test]
+    fn ffi_validate_sections_reports_index_and_rejects_malformed_input() {
+        let flags = [1u8, 1u8];
+        let domains = [0.0, 1.0, 0.0, 1.0];
+        let counts = [2usize, 2usize];
+        let pts = [
+            0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, //
+            2.0, 4.0, 6.0, 2.0, 1.0, 2.0, 3.0, 1.0,
+        ];
+        let mut bad = 0usize;
+        let rc = unsafe {
+            narwhal_pure_core_loft_validate_sections_v1(
+                2,
+                flags.as_ptr(),
+                domains.as_ptr(),
+                counts.as_ptr(),
+                pts.as_ptr(),
+                &mut bad,
+            )
+        };
+        assert_eq!((rc, bad), (ERR_SECTION_DEGENERATE, 2));
+        let short_counts = [1usize, 2usize];
+        bad = 99;
+        let rc = unsafe {
+            narwhal_pure_core_loft_validate_sections_v1(
+                2,
+                flags.as_ptr(),
+                domains.as_ptr(),
+                short_counts.as_ptr(),
+                pts.as_ptr(),
+                &mut bad,
+            )
+        };
+        assert_eq!((rc, bad), (ERR_INVALID, 99));
+        let rc = unsafe {
+            narwhal_pure_core_loft_validate_sections_v1(
+                2,
+                flags.as_ptr(),
+                domains.as_ptr(),
+                counts.as_ptr(),
+                pts.as_ptr(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, ERR_INVALID);
+    }
 
     #[test]
     fn closed_loft_requires_at_least_three_curves_and_refuses_point() {

@@ -44,6 +44,12 @@ _SKIN_STYLES = {
     "uniform": 2,
 }
 
+_SECTION_MESSAGES = {
+    -10: "loft section {} is not a valid curve",
+    -11: "loft section {} has an invalid domain",
+    -12: "loft section {} is degenerate (zero length)",
+}
+
 _ERR_MESSAGES = {
     -2: "unsupported loft style",
     -3: "closed loft cannot be combined with Point option",
@@ -110,7 +116,7 @@ def _bindings():
     global _cache
     signature = _signature_from_env()
     if _cache is not None and _cache[0] == signature:
-        return _cache[1], _cache[2]
+        return _cache[1], _cache[2], _cache[3]
     path = (
         Path(signature[1]).expanduser()
         if signature[0] == "env"
@@ -118,7 +124,7 @@ def _bindings():
     )
     with _lock:
         if _cache is not None and _cache[0] == signature:
-            return _cache[1], _cache[2]
+            return _cache[1], _cache[2], _cache[3]
         try:
             lib = ctypes.CDLL(str(path))
             version = lib.narwhal_pure_core_abi_version
@@ -160,12 +166,23 @@ def _bindings():
                 _SIZEP,
             ]
             skin_fn.restype = ctypes.c_int32
+
+            validate_fn = lib.narwhal_pure_core_loft_validate_sections_v1
+            validate_fn.argtypes = [
+                ctypes.c_size_t,
+                _U8P,
+                _DP,
+                _SIZEP,
+                _DP,
+                _SIZEP,
+            ]
+            validate_fn.restype = ctypes.c_int32
         except (AttributeError, OSError) as exc:
             raise NativeLoftUnavailable(
                 f"required Loft native library missing or stale: {path}: {exc}"
             ) from exc
-        _cache = (signature, plan_fn, skin_fn, lib)
-        return plan_fn, skin_fn
+        _cache = (signature, plan_fn, skin_fn, validate_fn, lib)
+        return plan_fn, skin_fn, validate_fn
 
 
 def _coerce_point(pt, label):
@@ -190,6 +207,50 @@ def _coerce_point(pt, label):
     return tuple(out)
 
 
+def validate_sections(sections):
+    """Refuse an invalid, empty-domain or zero-length section in Rust.
+
+    ``sections`` is a sequence of ``(is_valid_curve, (t0, t1), points)`` where ``points`` are
+    homogeneous ``(x*w, y*w, z*w, w)`` rows (samples with ``w = 1`` when a curve has no NURBS form).
+    """
+    global _native_calls
+    n = len(sections)
+    if n > _MAX_CURVES:
+        raise NativeLoftError(-1, f"loft curve count exceeds limit ({_MAX_CURVES})")
+    if n == 0:
+        return
+    flags = array.array("B", [1 if valid else 0 for valid, _, _ in sections])
+    domains = array.array("d")
+    counts = array.array("Q")
+    coords = array.array("d")
+    for valid, domain, points in sections:
+        domains.extend((float(domain[0]), float(domain[1])))
+        if not valid:
+            points = ((0.0, 0.0, 0.0, 1.0), (0.0, 0.0, 0.0, 1.0))
+        counts.append(len(points))
+        for p in points:
+            coords.extend((float(p[0]), float(p[1]), float(p[2]), float(p[3])))
+    _, _, validate_fn = _bindings()
+    bad = ctypes.c_size_t(0)
+    try:
+        code = validate_fn(
+            n,
+            (ctypes.c_uint8 * n).from_buffer(flags),
+            (ctypes.c_double * len(domains)).from_buffer(domains),
+            (ctypes.c_size_t * n).from_buffer(counts),
+            (ctypes.c_double * len(coords)).from_buffer(coords),
+            ctypes.byref(bad),
+        )
+    except (ctypes.ArgumentError, OSError, TypeError, ValueError) as exc:
+        raise NativeLoftUnavailable(f"Loft native section ABI call failed: {exc}") from exc
+    _native_calls += 1
+    if code == 0:
+        return
+    if code in _SECTION_MESSAGES and bad.value >= 1:
+        raise NativeLoftError(code, _SECTION_MESSAGES[code].format(bad.value))
+    raise NativeLoftUnavailable(f"Loft native section validation protocol failure ({code})")
+
+
 def plan_loft(style, closed, start_point, end_point, curve_closed_flags):
     """Validate options and curve sections in Rust and return a :class:`LoftPlan`."""
     global _native_calls
@@ -212,7 +273,7 @@ def plan_loft(style, closed, start_point, end_point, curve_closed_flags):
     if n > _MAX_CURVES:
         raise NativeLoftError(-1, f"loft curve count exceeds limit ({_MAX_CURVES})")
 
-    plan_fn, _ = _bindings()
+    plan_fn, _, _ = _bindings()
 
     sp_arr = array.array("d", sp) if sp is not None else None
     ep_arr = array.array("d", ep) if ep is not None else None
@@ -320,7 +381,7 @@ def closed_skin_control_net(sections, style="Normal"):
     if len(flat) != k * width * 3 or any(not math.isfinite(v) for v in flat):
         raise NativeLoftError(-1, "closed skinning requires finite 3D control points")
 
-    _, skin_fn = _bindings()
+    _, skin_fn, _ = _bindings()
     net_cap = width * (k + 3) * 3
     knot_cap = k + 7
     net_arr = array.array("d", [_SENTINEL_F64]) * net_cap
