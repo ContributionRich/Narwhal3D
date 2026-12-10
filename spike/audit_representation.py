@@ -181,6 +181,12 @@ row("make_planar_srf (square with a round hole)", "1 planar, holed",
 row("make_extrude_srf (of that holed square)", "PLANE + CYLINDER",
     lambda: bridge.make_extrude_srf(
         bridge.make_planar_srf([_G91_SQ, bridge.make_circle((2, 2, 0), 1.0)])[0], 3.0))
+# ExtrudeSrf ToBoundary: a disc extruded up to a SPHERE must end on the exact spherical
+# cap -- {PLANE:1, CYLINDER:1, SPHERE:1}, airtight; volume 40pi - (2pi/3)(216 - 32^1.5).
+_ETB_DISC = lambda: bridge.make_planar_srf([bridge.make_circle((0, 0, 0), 2.0)])[0]
+_ETB_BALL = lambda: bridge.make_sphere((0, 0, 10), 6.0)
+row("make_extrude_srf_to_boundary (disc up to a sphere)", "PLANE + CYLINDER + SPHERE",
+    lambda: bridge.make_extrude_srf_to_boundary(_ETB_DISC(), _ETB_BALL(), direction=(0, 0, 1)))
 # A curved surface split by a projected circle must stay one cylinder
 # face (gate 1), never strips.
 row("split_surface (cylinder wall, projected circle)", "1 curved, holed",
@@ -413,6 +419,9 @@ print(hdr)
 print("-" * 116)
 bad = []
 notairtight = []
+# A producer that RAISES built nothing, so no gate below can measure it. It used to pass
+# every gate silently; it is a failure in its own right.
+raised = []
 for label, expect, kind, total, planar, solid, closure, verdict in ROWS:
     st = "-" if solid is None else ("yes" if solid else "NO")
     print(f"{label:<32}{expect:<26}{str(kind):<12}{total:>6}{planar:>7}{st:>7}  {verdict}")
@@ -420,6 +429,8 @@ for label, expect, kind, total, planar, solid, closure, verdict in ROWS:
         bad.append(label)
     if closure == "solid" and solid is False:
         notairtight.append(label)
+    if kind in ("RAISED", "LOAD FAILED"):
+        raised.append(label)
 
 # ==========================================================================
 # CURVES. Smooth inputs must remain exact rather than becoming line segments.
@@ -625,6 +636,11 @@ print("=" * 116)
 print("GATE 2 -- AIRTIGHT: `Brep.IsSolid`, because a leaky solid cannot be made")
 print("=" * 116)
 leaks = [n for n in notairtight if n not in EXPECTED_OPEN and n not in KNOWN_LEAKS]
+if raised:
+    print(f"  FAIL: {len(raised)} producer(s) RAISED instead of building, so nothing "
+          "was measured:")
+    for n in raised:
+        print(f"          *** {n}")
 if leaks:
     print(f"  FAIL: {len(leaks)} producer(s) claim to build a SOLID but are NOT closed:")
     for n in leaks:
@@ -725,6 +741,9 @@ except NameError:
     SROWS.append(("sweep.* (module not loaded)", 0, 0, 1, 0, 0, "sweep module missing"))
 srow("loft_brep([3 circles], Smooth)",
      lambda: bridge.loft_brep([_C1, _C2, _C3], style="Smooth"))
+srow("make_extrude_srf_to_boundary(disc to sphere)",
+     lambda: bridge.make_extrude_srf_to_boundary(_ETB_DISC(), _ETB_BALL(),
+                                                 direction=(0, 0, 1)))
 srow("make_revolve(curved profile)",
      lambda: bridge.make_revolve(bridge.make_arc((2, 0, 0), (4, 0, 3), (2, 0, 6)),
                                  (0, 0, 0), (0, 0, 1)), direction=0)
@@ -1113,5 +1132,6 @@ else:
     print("      reload, exactly, and anything unrebuildable is demoted honestly.")
 print("=" * 116)
 
-sys.exit(1 if (unexpected or leaks or uncovered or seg_bad or incoherent or broken_rt)
+sys.exit(1 if (unexpected or leaks or raised or uncovered or seg_bad or incoherent
+                or broken_rt)
          else 0)
