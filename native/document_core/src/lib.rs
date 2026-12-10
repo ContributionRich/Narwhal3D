@@ -30,7 +30,7 @@ where
     if args.len() == 1 && args[0] == "--capabilities" {
         return if writeln!(
             stdout,
-            "display-proxy-equivalence-v1\nfile-preview-v1\nmirror-shadow-v1"
+            "display-proxy-equivalence-v1\nfile-preview-v1\nfile-preview-tile-v1\nmirror-shadow-v1"
         )
         .is_ok()
         {
@@ -77,6 +77,13 @@ where
                 preview::embed_preview_from_png(&PathBuf::from(document), &PathBuf::from(capture));
             return report_preview(result, stderr);
         }
+        if command == "embed-tile-preview" {
+            let result = preview::embed_tile_preview_from_png(
+                &PathBuf::from(document),
+                &PathBuf::from(capture),
+            );
+            return report_preview(result, stderr);
+        }
     }
     let result = match args.as_slice() {
         [command, staging, target] if command == "pack" => {
@@ -91,7 +98,7 @@ where
         _ => {
             let _ = writeln!(
                 stderr,
-                "usage: {PROGRAM_NAME} --version | pack <staging-dir> <target-file> | unpack <source-file> <output-dir> | inspect <source-file> | --capabilities | compare-display-proxies <saved.bin> <canonical.bin> | thumbnail <file> <output.png> <size> | embed-preview <document.3dm> <capture.png> | shadow-diff <native.nwmrc> <rhino3dm.nwmrc> | shadow-record <dir> key=value... | shadow-summary <dir> | shadow-evaluate <dir>"
+                "usage: {PROGRAM_NAME} --version | pack <staging-dir> <target-file> | unpack <source-file> <output-dir> | inspect <source-file> | --capabilities | compare-display-proxies <saved.bin> <canonical.bin> | thumbnail <file> <output.png> <size> | embed-preview <document.3dm> <capture.png> | embed-tile-preview <document.3dm> <render.png> | shadow-diff <native.nwmrc> <rhino3dm.nwmrc> | shadow-record <dir> key=value... | shadow-summary <dir> | shadow-evaluate <dir>"
             );
             return 2;
         }

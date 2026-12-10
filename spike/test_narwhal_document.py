@@ -495,7 +495,7 @@ def _object_extent(png):
     finally:
         bpy.data.images.remove(image)
     marked = [(i // 4 % side_x, i // 4 // side_x) for i in range(0, len(pixels), 4)
-              if min(pixels[i:i + 3]) < 0.9]
+              if min(pixels[i:i + 3]) < 0.8]   # below the Library grid lines
     if not marked:
         return 0.0, 0.0, 0.0, 0.0
     xs, ys = [x for x, _ in marked], [y for _, y in marked]
@@ -526,11 +526,27 @@ with tempfile.TemporaryDirectory(prefix="narwhal-framed-preview-") as directory:
         if ok:
             subprocess.run((str(native_document.require("file-preview-v1")), "thumbnail",
                             str(root / "framed.3dm"), str(root / "f.png"), "256"), check=True)
+            import bpy
+            image = bpy.data.images.load(str(root / "f.png"), check_existing=False)
+            try:
+                size, pixels = tuple(image.size), list(image.pixels)
+            finally:
+                bpy.data.images.remove(image)
+            # Blender images are bottom-up: row 0 is the bottom. Pixels (x, y=2) and the
+            # first vertical grid line x=32 sit away from the object.
+            rgb = lambda x, y: tuple(round(c * 255) for c in pixels[(y * size[0] + x) * 4:][:3])
+            check(size == (256, 144), "the preview has the welcome tile's aspect", f"{size}")
+            check(rgb(2, 2) == (237, 242, 248) and rgb(32, 2) == (229, 235, 243),
+                  "the preview sits on the Library tile grid, not white",
+                  f"fill {rgb(2, 2)}, line {rgb(32, 2)}")
             if os.environ.get("NARWHAL_PREVIEW_ARTIFACT"):     # before/after evidence copy
                 shutil.copyfile(root / "f.png", os.environ["NARWHAL_PREVIEW_ARTIFACT"])
             width, height, cx, cy = _object_extent(root / "f.png")
             check(max(width, height) >= 0.7 and min(width, height) >= 0.35,
                   "a small far-off object fills the recent-document preview",
+                  f"covers {width:.0%} x {height:.0%}")
+            check(max(width, height) <= 0.95,
+                  "the framed object is not cut off by the tile edges",
                   f"covers {width:.0%} x {height:.0%}")
             check(abs(cx - 0.5) < 0.1 and abs(cy - 0.5) < 0.1,
                   "the framed object is centred", f"centre {cx:.2f},{cy:.2f}")

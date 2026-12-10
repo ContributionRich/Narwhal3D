@@ -728,6 +728,64 @@ pub fn embed_preview(path: &Path, image: &Rgba) -> Result<()> {
     result
 }
 
+/// OURS: the Library tile art background (`library_panel.py`, light theme): fill
+/// (237, 242, 248) with 1 px lines of (90, 116, 151) at 5.5 % opacity. Lines are spaced
+/// for a preview shown at roughly half size, so they match the Library's 18 px cells.
+pub const TILE_FILL: [u8; 3] = [237, 242, 248];
+pub const TILE_GRID: [u8; 3] = [90, 116, 151];
+pub const TILE_GRID_ALPHA: f32 = 0.055;
+pub const TILE_GRID_STEP: u32 = 32;
+
+/// The tile background colour at pixel (x, y): fill, or fill under a grid line.
+pub fn tile_background(x: u32, y: u32) -> [u8; 3] {
+    let line =
+        (x > 0 && x.is_multiple_of(TILE_GRID_STEP)) || (y > 0 && y.is_multiple_of(TILE_GRID_STEP));
+    if !line {
+        return TILE_FILL;
+    }
+    let mut out = [0u8; 3];
+    for (channel, value) in out.iter_mut().enumerate() {
+        let fill = f32::from(TILE_FILL[channel]);
+        let grid = f32::from(TILE_GRID[channel]);
+        *value = (fill + (grid - fill) * TILE_GRID_ALPHA).round() as u8;
+    }
+    out
+}
+
+/// Composite a (partly transparent) render over the Library tile background, opaque.
+pub fn over_tile_background(image: &Rgba) -> Rgba {
+    let mut pixels = Vec::with_capacity(image.pixels.len());
+    for y in 0..image.height {
+        for x in 0..image.width {
+            let at = ((y * image.width + x) * 4) as usize;
+            let alpha = u32::from(image.pixels[at + 3]);
+            let back = tile_background(x, y);
+            for (channel, value) in back.iter().enumerate() {
+                let source = u32::from(image.pixels[at + channel]);
+                pixels
+                    .push(((source * alpha + u32::from(*value) * (255 - alpha) + 127) / 255) as u8);
+            }
+            pixels.push(255);
+        }
+    }
+    Rgba {
+        width: image.width,
+        height: image.height,
+        pixels,
+    }
+}
+
+/// Store a transparent render over the Library tile background (`embed-tile-preview`).
+pub fn embed_tile_preview_from_png(document: &Path, render: &Path) -> Result<()> {
+    let metadata =
+        fs::metadata(render).map_err(|error| format!("inspect {}: {error}", render.display()))?;
+    if metadata.len() > MAX_COMPRESSED_BYTES {
+        return Err("preview render is too large".into());
+    }
+    let bytes = fs::read(render).map_err(|error| format!("read {}: {error}", render.display()))?;
+    embed_preview(document, &over_tile_background(&png::decode(&bytes)?))
+}
+
 /// Read a PNG capture and store it as the archive's preview (`embed-preview`).
 pub fn embed_preview_from_png(document: &Path, capture: &Path) -> Result<()> {
     let metadata =

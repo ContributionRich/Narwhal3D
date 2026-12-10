@@ -242,11 +242,12 @@ def _bounds(items):
     return box
 
 
-def _thumbnail(model, path, items=None):
+def _thumbnail(model, path, items=None, size=(256, 256)):
     """Render actual display geometry in a private Blender scene, not the viewport.
 
     `items` (default: every object of `model`) are the file objects to frame; save-time
-    document previews pass the visible ones so Recent tiles share this framing."""
+    document previews pass the visible ones so Recent tiles share this framing. `size` is
+    (width, height) in pixels; the camera fits the objects on both axes."""
     from mathutils import Vector
     from .commands import _picture_display_material
     objects, meshes, curves, cameras, materials = [], [], [], [], []
@@ -319,9 +320,12 @@ def _thumbnail(model, path, items=None):
         bridge.set_rna(ob, [('rotation_euler', tuple(orientation.to_euler()))])
         # Fit camera-space display bounds, not the world bounding-box diagonal.
         projected = [orientation.inverted() @ (point-centre) for point in display_points]
+        aspect = size[0] / size[1]
         bridge.set_rna(camera, [
             ('type', 'ORTHO'),
-            ('ortho_scale', max(max(abs(point.x), abs(point.y)) for point in projected)*2.35),
+            # Blender's ortho_scale spans the wider image side: fit both half-extents.
+            ('ortho_scale', max(max(abs(point.x), abs(point.y)*aspect) for point in projected)
+             * 2.35 / min(aspect, 1.0)),
             ('clip_start', extent / 1000), ('clip_end', extent * 10)])
         bridge.set_rna(scene, [
             ('camera', ob), ('render.engine', 'BLENDER_WORKBENCH'),
@@ -335,7 +339,7 @@ def _thumbnail(model, path, items=None):
         bridge.set_rna(scene, [('world', world)])
         bridge.set_rna(world, [('color', (0.055, 0.055, 0.055))])
         bridge.set_rna(scene, [
-            ('render.resolution_x', 256), ('render.resolution_y', 256),
+            ('render.resolution_x', size[0]), ('render.resolution_y', size[1]),
             ('render.resolution_percentage', 100),
             ('view_settings.view_transform', 'Standard'), ('render.film_transparent', True),
             ('render.image_settings.color_mode', 'RGBA'),
