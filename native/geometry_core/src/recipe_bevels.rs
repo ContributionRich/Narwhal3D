@@ -1305,6 +1305,20 @@ pub(crate) fn eval_bevel_kind(
     Ok(true)
 }
 
+fn resolve_edge_targets_in(
+    parts: &[Signature],
+    tolerances: &Tolerances,
+    hints: &[Value],
+    targets: &[Value],
+) -> Result<Vec<u64>, Refusal> {
+    let mut resolved = Vec::with_capacity(hints.len());
+    for (hint, target) in hints.iter().zip(targets) {
+        let found = resolve_in(parts, "edge", hint, target, tolerances)?;
+        resolved.push(found as u64 + 1);
+    }
+    Ok(resolved)
+}
+
 /// Resolve persisted `edge_targets` signatures on an exact BinTools BRep into unique
 /// 1-based edge indices, delegating directly to [`resolve_in`].
 pub fn resolve_edge_targets_core(brep: &[u8], targets_json: &[u8]) -> Result<Vec<u64>, Refusal> {
@@ -1334,12 +1348,7 @@ pub fn resolve_edge_targets_core(brep: &[u8], targets_json: &[u8]) -> Result<Vec
     replay.check(status, "edge_targets")?;
     let tolerances = local_tolerances(&replay, "edge_targets")?;
     let parts = signatures(&replay, "edge_targets", EDGE)?;
-    let mut resolved = Vec::with_capacity(hints.len());
-    for (hint, target) in hints.iter().zip(targets) {
-        let found = resolve_in(&parts, "edge", hint, target, &tolerances)?;
-        resolved.push(found as u64 + 1);
-    }
-    Ok(resolved)
+    resolve_edge_targets_in(&parts, &tolerances, hints, targets)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1598,5 +1607,102 @@ mod tests {
         let err = parse_trim_and_join("chamfer", &bad_int).unwrap_err();
         assert!(err.detail.contains("\"chamfer\""), "{}", err.detail);
         assert!(err.detail.contains("'trim_and_join'"), "{}", err.detail);
+    }
+
+    #[test]
+    fn resolve_edge_targets_core_resolves_one_based_and_refuses_bad_targets() {
+        let required = unsafe {
+            crate::narwhal_geometry_core_make_box_brep(12.0, 8.0, 6.0, ptr::null_mut(), 0)
+        };
+        assert!(required > 0);
+        let mut brep = vec![0u8; required as usize];
+        let written = unsafe {
+            crate::narwhal_geometry_core_make_box_brep(
+                12.0,
+                8.0,
+                6.0,
+                brep.as_mut_ptr(),
+                brep.len(),
+            )
+        };
+        assert_eq!(written, required);
+
+        let replay = Replay::new(false).unwrap();
+        let status = unsafe {
+            narwhal_occt_adapter_replay_bytes(replay.context(), brep.as_ptr(), brep.len())
+        };
+        replay.check(status, "edge_targets").unwrap();
+        let parts = signatures(&replay, "edge_targets", EDGE).unwrap();
+        assert_eq!(parts.len(), 12);
+
+        let as_target = |s: &Signature| {
+            json!({
+                "version": 1,
+                "component": s.component,
+                "type": s.kind,
+                "measure": s.measure,
+                "centroid": s.centroid,
+                "bounds": s.bounds,
+                "adjacency": s.adjacency,
+            })
+        };
+
+        // Recorded edge signatures resolve to 1-based indices (ignoring stale hints).
+        let payload = json!({
+            "hints": [99, 99],
+            "targets": [as_target(&parts[0]), as_target(&parts[11])],
+        })
+        .to_string();
+        assert_eq!(
+            resolve_edge_targets_core(&brep, payload.as_bytes()).unwrap(),
+            vec![1, 12]
+        );
+        assert_eq!(
+            resolve_edge_targets_core(&brep, br#"{"hints":[],"targets":[]}"#).unwrap(),
+            Vec::<u64>::new()
+        );
+
+        // Malformed payloads and targets are refused by name.
+        let err = resolve_edge_targets_core(&brep, b"{not json").unwrap_err();
+        assert!(err.detail.contains("not valid JSON"), "{}", err.detail);
+
+        let err = resolve_edge_targets_core(&brep, br#"{"hints":[1]}"#).unwrap_err();
+        assert!(
+            err.detail.contains("missing or malformed"),
+            "{}",
+            err.detail
+        );
+
+        let err =
+            resolve_edge_targets_core(&brep, br#"{"hints":[1,2],"targets":[{}]}"#).unwrap_err();
+        assert!(
+            err.detail.contains("missing or mismatched"),
+            "{}",
+            err.detail
+        );
+
+        let wrong_component = json!({
+            "hints": [1],
+            "targets": [{"component": "face"}],
+        })
+        .to_string();
+        let err = resolve_edge_targets_core(&brep, wrong_component.as_bytes()).unwrap_err();
+        assert!(
+            err.detail.contains("missing or malformed"),
+            "{}",
+            err.detail
+        );
+
+        // Ambiguous target (two candidate edges matching the same signature) is refused by name,
+        // and a unique match resolves to its 1-based index.
+        let distinct = vec![sig("LINE", 10.0), sig("LINE", 20.0)];
+        assert_eq!(
+            resolve_edge_targets_in(&distinct, &tol(), &[json!(99)], &[target(20.0)]).unwrap(),
+            vec![2]
+        );
+        let twins = vec![sig("LINE", 10.0), sig("LINE", 10.0)];
+        let err =
+            resolve_edge_targets_in(&twins, &tol(), &[json!(1)], &[target(10.0)]).unwrap_err();
+        assert!(err.detail.contains("resolved to 2 edges"), "{}", err.detail);
     }
 }

@@ -1097,33 +1097,59 @@ check(asym_m is not None and ob.face_types(asym_m) == {"CYLINDER": 2}
       and rel(asym_rebuilt_area, asym_expected_area) < 1e-6,
       f"asymmetric TrimAndJoin=No and replay both produce 2 CYLINDER faces of area 9*pi (live={asym_live_area:.6f}, replay={asym_rebuilt_area:.6f})")
 
-print("\n-- FilletEdge Edit on real filleted solid & FaceEdges G1 tangent exclusion --")
+print("\n-- FilletEdge Edit on real asymmetric filleted solid & FaceEdges G1 tangent exclusion --")
+filleted_asym = bridge.bevel_edges_occt(ASYM_BOX, 1.0, edge_indices=[ae1], trim_and_join=True)
+filleted_asym_m = kernel.master_of(filleted_asym) if filleted_asym is not None else None
+check(filleted_asym is not None and filleted_asym_m is not None
+      and ob.face_types(filleted_asym_m) == {"PLANE": 6, "CYLINDER": 1},
+      "base 12x8x6 solid with one r=1 vertical fillet at (12, 8, 3) builds cleanly")
+
+# Edit resolves persisted edge_targets via occt.resolve_edge_targets to the exact original edge
+edit_ctx = Ctx([("FilletedAsym", filleted_asym)])
+ec = type(commands.COMMANDS["filletedge"])()
+ec.begin(edit_ctx)
+ec.feed("Edit", edit_ctx)
+msg, done = ec.feed("FilletedAsym", edit_ctx)
+edit_eids = list(ec._edge_points)
+loaded_mid = ec._edge_points[edit_eids[0]] if len(edit_eids) == 1 else None
+loaded_ends = (sorted(tuple(round(c, 6) for c in p) for p in ec._edge_endpoints[edit_eids[0]])
+               if len(edit_eids) == 1 else None)
+check(not done and ec.phase == ec.EDIT_HANDLES and len(edit_eids) == 1
+      and edit_eids[0] == ae1
+      and ec._edge_radii[edit_eids[0]] == (1.0, 1.0)
+      and loaded_mid is not None and all(abs(a - b) < 1e-6 for a, b in zip(loaded_mid, (12.0, 8.0, 3.0)))
+      and loaded_ends == [(12.0, 8.0, 0.0), (12.0, 8.0, 6.0)],
+      f"Edit loads original edge {ae1} at (12, 8, 3) into EDIT_HANDLES via edge_targets (eid={edit_eids}, mid={loaded_mid}, ends={loaded_ends}, {msg!r})")
+if len(edit_eids) == 1:
+    ec.set_handle_radius(("FilletedAsym", edit_eids[0], 0), 2.0, edit_ctx)
+    ec.set_handle_radius(("FilletedAsym", edit_eids[0], 1), 2.0, edit_ctx)
+    msg, done = ec.feed("", edit_ctx)
+    edited_geom = edit_ctx.added[-1] if edit_ctx.added else None
+    edited_m = kernel.master_of(edited_geom) if edited_geom is not None else None
+    expected_v2 = 12.0 * 8.0 * 6.0 - (1.0 - math.pi / 4.0) * (2.0 ** 2) * 6.0
+    cyl_faces = ([f_ for f_ in ob.unique_faces(edited_m) if ob.face_types(f_) == {"CYLINDER": 1}]
+                 if edited_m is not None else [])
+    cyl_bbox = ob.tight_bbox(cyl_faces[0]) if len(cyl_faces) == 1 else None
+    cyl_lo, cyl_hi = cyl_bbox if cyl_bbox is not None else (None, None)
+    cyl_bbox_ok = (cyl_lo is not None and cyl_hi is not None
+                   and all(abs(a - b) < 1e-6 for a, b in zip(cyl_lo, (10.0, 6.0, 0.0)))
+                   and all(abs(a - b) < 1e-6 for a, b in zip(cyl_hi, (12.0, 8.0, 6.0))))
+    cyl_centroid = (ob.mass_properties(cyl_faces[0], solid=False)["area_centroid"]
+                    if len(cyl_faces) == 1 else None)
+    expected_centroid = (10.0 + 4.0 / math.pi, 6.0 + 4.0 / math.pi, 3.0)
+    cyl_centroid_ok = (cyl_centroid is not None
+                       and all(abs(a - b) < 1e-5 for a, b in zip(cyl_centroid, expected_centroid)))
+    check(done and edited_m is not None and ob.is_airtight(edited_m)
+          and ob.face_types(edited_m) == {"PLANE": 6, "CYLINDER": 1}
+          and rel(ob.volume(edited_m), expected_v2) < 1e-6
+          and cyl_bbox_ok and cyl_centroid_ok,
+          f"Edit commits updated r=2 fillet on original edge with exact volume & cylinder bbox/centroid (vol={ob.volume(edited_m) if edited_m else 0:.6f} vs {expected_v2:.6f}, bbox={cyl_bbox}, centroid={cyl_centroid})")
+
 filleted_10 = bridge.bevel_edges_occt(BOX10, 1.0, edge_indices=[v_eid], trim_and_join=True)
 filleted_10_m = kernel.master_of(filleted_10) if filleted_10 is not None else None
 check(filleted_10 is not None and filleted_10_m is not None
       and ob.face_types(filleted_10_m) == {"PLANE": 6, "CYLINDER": 1},
       "base 10x10x10 solid with one r=1 vertical fillet builds cleanly")
-
-# Edit resolves persisted edge_targets via occt.resolve_edge_targets without crashing
-edit_ctx = Ctx([("Filleted10", filleted_10)])
-ec = type(commands.COMMANDS["filletedge"])()
-ec.begin(edit_ctx)
-ec.feed("Edit", edit_ctx)
-msg, done = ec.feed("Filleted10", edit_ctx)
-edit_eids = list(ec._edge_points)
-check(not done and ec.phase == ec.EDIT_HANDLES and len(edit_eids) == 1
-      and ec._edge_radii[edit_eids[0]] == (1.0, 1.0),
-      f"Edit loads real filleted solid into EDIT_HANDLES via edge_targets ({msg!r})")
-if len(edit_eids) == 1:
-    ec.set_handle_radius(("Filleted10", edit_eids[0], 0), 2.0, edit_ctx)
-    ec.set_handle_radius(("Filleted10", edit_eids[0], 1), 2.0, edit_ctx)
-    msg, done = ec.feed("", edit_ctx)
-    edited_geom = edit_ctx.added[-1] if edit_ctx.added else None
-    edited_m = kernel.master_of(edited_geom) if edited_geom is not None else None
-    expected_v2 = 1000.0 - (1.0 - math.pi / 4.0) * (2.0 ** 2) * 10.0
-    check(done and edited_m is not None and ob.is_airtight(edited_m)
-          and rel(ob.volume(edited_m), expected_v2) < 1e-6,
-          f"Edit commits updated r=2 fillet with exact volume ({ob.volume(edited_m) if edited_m else 0:.6f} vs {expected_v2:.6f})")
 
 # FaceEdges on the x=10 side face adjacent to the r=1 fillet must skip the G1 tangent edge at (10, 9, 5)
 side_face_idx = None
