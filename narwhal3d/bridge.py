@@ -1818,14 +1818,85 @@ def _display_density(brep) -> int:
 
 
 
+#: id(master) -> (master, verts (N,3) float64, tris (M,3) uint32, edges (K,2) uint32 or
+#: None, 4x4 rigid matrix or None): recent masters' DISPLAY meshes, so a rigidly moved or
+#: copied solid is drawn from its source's tessellation instead of re-meshing the same
+#: exact shape (an Alt-copy of an 80-face filleted solid spent ~1 s in BRepMesh + weld).
+#: Display only: the moved master is still OCCT's exact transform, and the matrix is
+#: applied lazily, so carrying an entry across a move is O(1). The master is held so its
+#: id cannot be reused while the entry exists; bounded LRU.
+_DISPLAY_TESS = __import__("collections").OrderedDict()
+DISPLAY_TESS_CACHE_SIZE = 16
+#: counts master display meshes built vs reused (tests assert reuse with it)
+DISPLAY_TESS_STATS = {"meshed": 0, "reused": 0}
+
+
+def _remember_display_tessellation(master, verts, tris, edges):
+    import numpy as np
+
+    v = np.asarray(verts, dtype=np.float64).reshape(-1, 3)
+    t = np.asarray(tris, dtype=np.uint32).reshape(-1, 3)
+    e = None if edges is None else np.asarray(edges, dtype=np.uint32).reshape(-1, 2)
+    _store_display_tessellation(master, (master, v, t, e, None))
+
+
+def _store_display_tessellation(master, entry):
+    _DISPLAY_TESS[id(master)] = entry
+    _DISPLAY_TESS.move_to_end(id(master))
+    while len(_DISPLAY_TESS) > DISPLAY_TESS_CACHE_SIZE:
+        _DISPLAY_TESS.popitem(last=False)
+
+
+def _rigid_matrix(matrix):
+    """A 4x4 numpy matrix if row-major ``matrix`` is a proper rigid motion, else None.
+
+    Rotation + translation only: a scale changes BRepMesh's deflection and a mirror flips
+    triangle winding, so those re-mesh rather than reuse."""
+    import numpy as np
+
+    m = np.asarray(matrix, dtype=np.float64).reshape(4, 4)
+    r = m[:3, :3]
+    if (np.abs(m[3] - (0.0, 0.0, 0.0, 1.0)).max() > 1e-12
+            or np.abs(r @ r.T - np.eye(3)).max() > 1e-9 or np.linalg.det(r) <= 0.0):
+        return None
+    return m
+
+
+def _carry_display_tessellation(old_master, new_master, matrix):
+    """`transform_geometry` moved ``old_master`` rigidly: its display mesh, moved, is
+    ``new_master``'s. O(1) -- the composed matrix is applied when the mesh is used."""
+    hit = _DISPLAY_TESS.get(id(old_master))
+    if hit is None or hit[0] is not old_master:
+        return
+    m = _rigid_matrix(matrix)
+    if m is None:
+        return
+    _store_display_tessellation(
+        new_master, (new_master, hit[1], hit[2], hit[3], m if hit[4] is None else m @ hit[4]))
+
+
 def _master_tessellation(master):
     """``(verts, tris, real_edges or None)`` of an analytic MASTER's display mesh."""
     hit = _PREFETCH_TESS.pop(id(master), None) if _PREFETCH_TESS else None
     if hit is not None and hit[0] is master:
         # an Open's worker tessellated this very master (`prefetch_document`)
         edges = _rows2(hit[3]) if len(hit) > 3 and hit[3] is not None else None
-        return _rows3(hit[1]), _rows3(hit[2]), edges
-    return display_tessellation(master)
+        verts, tris = _rows3(hit[1]), _rows3(hit[2])
+        _remember_display_tessellation(master, verts, tris, edges)
+        return verts, tris, edges
+    hit = _DISPLAY_TESS.get(id(master))
+    if hit is not None and hit[0] is master:
+        _DISPLAY_TESS.move_to_end(id(master))
+        DISPLAY_TESS_STATS["reused"] += 1
+        verts = hit[1]
+        if hit[4] is not None:
+            verts = verts @ hit[4][:3, :3].T + hit[4][:3, 3]
+        return verts, hit[2], hit[3]
+    DISPLAY_TESS_STATS["meshed"] += 1
+    verts, tris, edges = display_tessellation(master)
+    _remember_display_tessellation(master, verts, tris, edges)
+    hit = _DISPLAY_TESS[id(master)]
+    return hit[1], hit[2], hit[3]
 
 
 def _master_bmesh(master):
@@ -7715,11 +7786,15 @@ def transform_geometry(geom, xform):
         occt = _occt()
         if occt is not None:
             try:
-                k.register_master(geom, occt.transform(master, matrix))
+                moved = occt.transform(master, matrix)
+                k.register_master(geom, moved)
             except Exception:  # noqa: BLE001
                 # If the master cannot follow, the proxy must NOT keep claiming one --
                 # a stale master is the exact failure this function exists to stop.
                 k.drop_master(geom)
+            else:
+                # display only: the moved mesh of a rigid move, never the geometry
+                _carry_display_tessellation(master, moved, matrix)
         else:
             k.drop_master(geom)
 

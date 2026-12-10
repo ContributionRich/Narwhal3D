@@ -295,6 +295,7 @@
       "spike/test_cage_edit.py",
       "spike/test_picture_display.py",
       "spike/test_gumball_region_extrude.py",
+      "spike/test_gumball_alt_copy_perf.py",
       "spike/test_gumball_extrude_scale_gui.py",
       "spike/test_bug102_live.py",
       "spike/test_local_move_scale.py",

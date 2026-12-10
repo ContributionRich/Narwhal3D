@@ -956,6 +956,7 @@ BLENDER_SUITES=(
     spike/test_group_pick.py
     spike/test_group_copy.py
     spike/test_gumball_region_extrude.py
+    spike/test_gumball_alt_copy_perf.py
     spike/test_gumball_align_object_ui.py
     spike/test_extrude_mixed_profiles.py
     spike/test_bug102_live.py
