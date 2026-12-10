@@ -1226,6 +1226,66 @@
         ]
       },
       "issue": null
+    },
+    {
+      "id": "ground-shadow-internal-helpers",
+      "python_file": "narwhal3d/ground_shadow.py",
+      "symbols": [
+        "MAX_ALPHA",
+        "SPREAD_XY",
+        "SPREAD_Z",
+        "RINGS",
+        "ARC_STEP",
+        "spread_of",
+        "falloff",
+        "_corner_angles",
+        "_ring",
+        "shadow_triangles"
+      ],
+      "bytes": 3078,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/ground_shadow.rs narwhal_pure_core_ground_shadow_scene_v1",
+      "status": "retired",
+      "reachable": "none: internal geometry helpers and constants deleted from Python; production ui.py calls only convex_hull, ground_altitude, visible_from, scene_shadow via narwhal_pure_core",
+      "evidence": {
+        "tests": [
+          "spike/test_ground_shadow.py",
+          "spike/test_picture_display.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/ground_shadow.rs convex_hull keeps collinear points (c < -COLLINEAR_EPS): 4 Rust unit tests RED",
+          "native/pure_core/src/ground_shadow.rs convex_hull reverses orientation (lower.reverse()): 3 Rust unit tests RED"
+        ]
+      },
+      "issue": 317
+    },
+    {
+      "id": "ground-shadow-inline-geometry",
+      "python_file": "narwhal3d/ground_shadow.py",
+      "symbols": [
+        "convex_hull",
+        "ground_altitude",
+        "visible_from",
+        "scene_shadow"
+      ],
+      "bytes": 2247,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/ground_shadow.rs narwhal_pure_core_ground_shadow_{convex_hull,ground_altitude,visible_from,scene}_v1",
+      "status": "retired",
+      "reachable": "none: thin ctypes wrappers raise NativeGroundShadowError when narwhal_pure_core is missing/stale; ui.draw_ground_shadow catches, logs, and skips the shadow",
+      "evidence": {
+        "tests": [
+          "spike/test_ground_shadow.py",
+          "spike/test_picture_display.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/ground_shadow.rs convex_hull keeps collinear points (c < -COLLINEAR_EPS): 4 Rust unit tests RED",
+          "native/pure_core/src/ground_shadow.rs convex_hull reverses orientation (lower.reverse()): 3 Rust unit tests RED"
+        ]
+      },
+      "issue": 317,
+      "note": "Inline retirement: all Python geometry computation in these functions was deleted and replaced with thin ctypes wrappers over narwhal_pure_core.",
+      "inline": true
     }
   ]
 }

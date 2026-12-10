@@ -43,6 +43,7 @@ pub mod earclip;
 pub mod ellipse_around_curve;
 pub mod fit;
 pub mod gridsnap;
+pub mod ground_shadow;
 pub mod gumball_frame;
 pub mod handlecurve;
 pub mod handlecurve_spec;
