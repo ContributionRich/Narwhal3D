@@ -261,6 +261,27 @@ class LiveUnitsHost(unittest.TestCase):
                     self.assertEqual((res, events), next(exp_conv))
         self.assertEqual(list(exp_conv), [])
 
+        exp_cust = iter(_HOST["test_live_convert_custom_invalid:348"])
+        exp_scale = iter(_HOST["test_live_convert_custom_invalid:350"])
+        names = ["Millimeters", "Inches", "CustomUnits", "None", "Unset", "bad", None, [], {}]
+        for a in names:
+            for b in names:
+                for custom in [None, 0.0, -0.0, -0.25, 0.125, "2.5", "bad", math.inf, math.nan]:
+                    for value in [1.25, "bad", None, []]:
+                        self.assertEqual(outcome(self.live.convert, value, a, b, custom), next(exp_cust))
+            for custom in [None, 0.0, "bad", 0.125]:
+                self.assertEqual(outcome(self.live.unit_scale_mm, a, custom), next(exp_scale))
+        self.assertEqual(list(exp_cust), [])
+        self.assertEqual(list(exp_scale), [])
+
+        exp_ang_host = iter(_HOST["test_live_angles_nine_pairs_and_host_coercions:390"])
+        angle_names = [" DEGREES ", "\x1cRadians\xa0", "gradians", "degree", "d", None, [], "İ", "\ud800"]
+        for a in angle_names:
+            for b in angle_names:
+                for value in [1.0, "bad", None]:
+                    self.assertEqual(outcome(self.live.convert_angle, value, a, b), next(exp_ang_host))
+        self.assertEqual(list(exp_ang_host), [])
+
         class AngleProbe:
             def __init__(self, events, label, text, fail=False):
                 self.events, self.label, self.text, self.fail = (events, label, text, fail)
