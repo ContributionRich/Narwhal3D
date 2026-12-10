@@ -202,10 +202,7 @@ class CallbackCurve:
             except Exception:
                 knots = []
         if not knots:
-            knots = _segment_breaks(curve)
-            if knots:   # joints added to, never instead of, the equal spans
-                d0, d1, n = self.t0, self.t1, _span_count(curve)
-                knots += [d0 + (d1 - d0) * i / n for i in range(1, n)]
+            knots = _segment_breaks(curve, self.t0, self.t1)
         self._knots = array.array("d", knots)
         self.knots = (ctypes.c_double * len(knots)).from_buffer(self._knots)
         self.span_count = 1
@@ -229,30 +226,63 @@ def _span_count(curve):
         return 1
 
 
-def _segment_breaks(curve):
-    """A PolyCurve's segment joints and its NURBS segments' knots, in its own parameter.
+def _segment_breaks(curve, t0, t1):
+    """Rust's callback brackets for a PolyCurve (polycurve_breaks.rs): its joints and its
+    NURBS segments' knots in its own parameter, then the equal spans; [] when none.
 
-    SDK glue: only the host can read the segment structure. The Rust search brackets
-    at these breaks; equal spans would straddle a kink and miss the foot beside it.
+    SDK glue only: the host reads the segment structure, Rust maps every number.
     """
     try:
         count = int(curve.SegmentCount)
     except Exception:
         return []
-    out = []
+    rows, knots = array.array("d"), array.array("d")
     for i in range(min(count, 20000)):
         try:
             d = curve.SegmentDomain(i)
-            a, b = float(d.T0), float(d.T1)
-            out.append(a)
             seg = curve.SegmentCurve(i)
-            s0, s1 = float(seg.Domain.T0), float(seg.Domain.T1)
+            sd = seg.Domain
             ks = getattr(seg, "Knots", None)
-            if ks is not None and s1 > s0 and len(out) + len(ks) < 100000:
-                out.extend(a + (b - a) * (float(k) - s0) / (s1 - s0) for k in ks)
+            ks = None if ks is None else [float(k) for k in ks]
+            rows.extend((float(d.T0), float(d.T1), float(sd.T0), float(sd.T1),
+                         -1.0 if ks is None else float(len(ks))))
+            if ks is not None:
+                knots.extend(ks)
         except Exception:
             return []
-    return [v for v in out if math.isfinite(v)]
+    n = len(rows) // 5
+    out = array.array("d", bytes(8 * (n + len(knots) + 20000)))
+    got = ctypes.c_size_t()
+    code = _breaks_binding()(
+        (ctypes.c_double * len(rows)).from_buffer(rows) if n else None, n,
+        (ctypes.c_double * len(knots)).from_buffer(knots) if knots else None, len(knots),
+        float(t0), float(t1), _span_count(curve),
+        (ctypes.c_double * len(out)).from_buffer(out), len(out), ctypes.byref(got))
+    if code != 0:
+        raise NativeNearestError(f"native polycurve breaks protocol status {code}")
+    return list(out[:got.value])
+
+
+_breaks_cache = None
+
+
+def _breaks_binding():
+    global _breaks_cache
+    key = os.environ.get(_ENV) or "<packaged>"
+    if _breaks_cache is not None and _breaks_cache[0] == key:
+        return _breaks_cache[1]
+    path = (Path(key).expanduser() if key != "<packaged>" else
+            Path(__file__).resolve().parent / "native" / _library_name())
+    try:
+        fn = ctypes.CDLL(str(path)).narwhal_pure_core_polycurve_callback_breaks_v1
+    except (OSError, AttributeError) as exc:
+        raise NativeNearestError(
+            f"required polycurve breaks library missing or stale: {path}: {exc}") from exc
+    fn.argtypes = [_D, ctypes.c_size_t, _D, ctypes.c_size_t, ctypes.c_double, ctypes.c_double,
+                   ctypes.c_size_t, _D, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+    fn.restype = ctypes.c_int32
+    _breaks_cache = key, fn
+    return fn
 
 
 class RecordCurve:
