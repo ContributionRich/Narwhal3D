@@ -642,6 +642,7 @@
       "spike/test_brep_picker_source_cache.py",
       "spike/test_bugreport.py",
       "spike/test_cage_boundary.py",
+      "spike/test_cage_controllers.py",
       "spike/test_cap_command.py",
       "spike/test_cap_surfaces.py",
       "spike/test_catenary.py",

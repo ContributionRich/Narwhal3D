@@ -30,6 +30,7 @@ def _load(name, rel):
 
 _load("narwhal3d.cplane", "narwhal3d/cplane.py")
 bridge = _load("narwhal3d.bridge", "narwhal3d/bridge.py")
+undo = _load("narwhal3d.undo", "narwhal3d/undo.py")
 model = _load("narwhal3d.model", "narwhal3d/model.py")
 _load("narwhal3d.options", "narwhal3d/options.py")
 commands = _load("narwhal3d.commands", "narwhal3d/commands.py")
@@ -58,11 +59,51 @@ if not native_cage.available():
 class Ctx:
     def __init__(self, named=()):
         self.model = model.NarwhalModel()
+        self.undo = undo.UndoStack()
         self.added = []
         for nm, g in named:
             self.model.add_object(g, nm, 0)
 
+    def begin_undo(self, name):
+        return self.undo.begin(name)
+
+    def end_undo(self):
+        return self.undo.end()
+
+    def abandon_undo(self):
+        return self.undo.abandon()
+
+    def note_change(self, label=None):
+        if not self.undo.enabled:
+            return False
+        if self.undo.recording and self.undo.captured:
+            return False
+        implicit = not self.undo.recording
+        if implicit:
+            self.undo.begin(label or "Change")
+        captured = self.undo.capture(self.model.snapshot())
+        if implicit:
+            self.undo.end()
+        return captured
+
+    def undo_last(self):
+        if not self.undo.can_undo:
+            return None
+        name = self.undo.undo_name
+        record = self.undo.undo(self.model.snapshot())
+        self.model.restore(record.before)
+        return name
+
+    def redo_last(self):
+        if not self.undo.can_redo:
+            return None
+        name = self.undo.redo_name
+        record = self.undo.redo(self.model.snapshot())
+        self.model.restore(record.after)
+        return name
+
     def add_geometry(self, geom, base_name, layer_index=None):
+        self.note_change(base_name)
         nm = f"{base_name}_{len(self.added) + 1}"
         self.model.add_object(geom, nm, 0)
         self.added.append(nm)
@@ -82,9 +123,6 @@ class Ctx:
 
     def active_cplane(self):
         return None
-
-    def note_change(self, label=None):
-        pass
 
 
 def run(named, select, opts_=()):
@@ -207,6 +245,130 @@ ctx, msg = run([("box", box)], ["box"])
 check(not ctx.added and "not implemented yet" in (msg or ""), f"a solid is refused by name ({msg!r})")
 ctx, msg = run([("ring", circle)], ["ring"], [("PointCountX", 1)])
 check(not ctx.added and "at least 2" in (msg or ""), f"PointCount=1 is refused ({msg!r})")
+
+print("\n-- Line, Rectangle, and Box controllers deform exact NURBS captives --")
+def run_controller(named, select, mode, feeds, opts_=()):
+    ctx = Ctx(named)
+    ctx.selection = []
+    c = type(commands.COMMANDS["cageedit"])()
+    for k, v in opts_:
+        c.opt[k] = v
+    c.begin(ctx)
+    msg, done = c.feed(mode, ctx)
+    check(not done and c.active_modes() == {mode}, f"{mode} mode activates ({msg!r})")
+    ctx.selection = list(select)
+    c.feed("", ctx)
+    for token in feeds:
+        msg, done = c.feed(token, ctx)
+    check(done, f"{mode} controller completes ({msg!r})")
+    return ctx, msg
+
+lin_opts = [("PointCountX", 2), ("PointCountY", 2), ("PointCountZ", 2),
+            ("DegreeX", 1), ("DegreeY", 1), ("DegreeZ", 1)]
+# Line controller around planar circle: true 1D 2x1x1 cage; lifting q[1] by +2 lifts each CV by 2u.
+ctx, msg = run_controller([("ring", circle)], ["ring"], "Line", ["1,3,2", "9,3,2"], lin_opts)
+check(ctx.added == ["Cage_1"] and "2 x 1 x 1" in (msg or ""),
+      f"Line controller creates true 1D 2x1x1 cage ({msg!r})")
+knots_before = [circle.Knots[i] for i in range(len(circle.Knots))]
+edit_cage(ctx, "Cage_1", {1: (0.0, 0.0, 2.0)})
+moved_line = ctx.geom_by_name("ring")
+line_coords_ok = all(
+    abs(x - x0) < 1e-12 and abs(y - y0) < 1e-12
+    and abs(z - (2.0 + 2.0 * (x0 - 1.0) / 8.0)) < 1e-12 and abs(w - w0) < 1e-15
+    for (x, y, z, w), (x0, y0, z0, w0) in zip(euclid(moved_line), euclid(circle))
+)
+check(line_coords_ok, "Line controller lifts every circle CV by exact closed-form 2u")
+check(isinstance(moved_line, r3.NurbsCurve) and moved_line.Degree == circle.Degree
+      and [moved_line.Knots[i] for i in range(len(moved_line.Knots))] == knots_before
+      and moved_line.IsRational and moved_line.IsClosed,
+      "Line controller preserves exact NURBS degree, knot vector, and rationality")
+
+# Line controller around a genuinely 3D NURBS curve (nonzero extent in BOTH Y and Z):
+# true 1D 2x1x1 cage (only 2 points), exact rest identity, closed-form displacement, one Undo/Redo.
+curve3d = r3.NurbsCurve.CreateControlPointCurve(
+    [r3.Point3d(1.0, -1.0, -2.5), r3.Point3d(3.0, 5.0, 4.0),
+     r3.Point3d(6.0, -2.0, 3.5), r3.Point3d(9.0, 4.0, -3.0)],
+    3,
+)
+knots3d = [curve3d.Knots[i] for i in range(len(curve3d.Knots))]
+ctx, msg = run_controller([("crv3d", curve3d)], ["crv3d"], "Line", ["1,0,0", "9,0,0"], lin_opts)
+line3d_binding = cage.binding_of(ctx.geom_by_name("Cage_1"))
+check(line3d_binding is not None and line3d_binding["counts"] == [2, 1, 1]
+      and line3d_binding["degrees"] == [1, 0, 0]
+      and len(bridge.control_points(ctx.geom_by_name("Cage_1"))) == 2,
+      "Line controller around 3D curve builds a true 1D 2-point cage")
+check(len(ctx.undo.undo_names()) == 1 and ctx.undo_last() is not None
+      and ctx.geom_by_name("Cage_1") is None
+      and ctx.redo_last() is not None and ctx.geom_by_name("Cage_1") is not None,
+      "Line cage creation is one Undo step and Redo restores it")
+edit_cage(ctx, "Cage_1", {})
+check(all(max(abs(a - b) for a, b in zip(p, q)) < 1e-13
+          for p, q in zip(euclid(ctx.geom_by_name("crv3d")), euclid(curve3d))),
+      "Line controller rest identity is exact for 3D captive")
+edit_cage(ctx, "Cage_1", {1: (0.0, 2.0, 4.0)})
+moved_line3d = ctx.geom_by_name("crv3d")
+line3d_ok = all(
+    abs(x - x0) < 1e-12
+    and abs(y - (y0 + 2.0 * (x0 - 1.0) / 8.0)) < 1e-12
+    and abs(z - (z0 + 4.0 * (x0 - 1.0) / 8.0)) < 1e-12
+    for (x, y, z, _w), (x0, y0, z0, _w0) in zip(euclid(moved_line3d), euclid(curve3d))
+)
+check(line3d_ok and moved_line3d.Degree == curve3d.Degree
+      and [moved_line3d.Knots[i] for i in range(len(moved_line3d.Knots))] == knots3d,
+      "Line controller deforms 3D curve preserving exact perpendicular Y/Z offsets and knots")
+
+# Rectangle controller around a genuinely 3D NURBS curve: true 2D 2x2x1 cage (4 points),
+# exact rest identity, closed-form displacement preserving Z offsets, one Undo/Redo.
+ctx, msg = run_controller([("crv3d", curve3d)], ["crv3d"], "Rectangle", ["1,-3,0", "9,5,0"], lin_opts)
+rect3d_binding = cage.binding_of(ctx.geom_by_name("Cage_1"))
+check(rect3d_binding is not None and rect3d_binding["counts"] == [2, 2, 1]
+      and rect3d_binding["degrees"] == [1, 1, 0]
+      and len(bridge.control_points(ctx.geom_by_name("Cage_1"))) == 4,
+      f"Rectangle controller around 3D curve builds a true 2D 2x2x1 cage ({msg!r})")
+check(len(ctx.undo.undo_names()) == 1 and ctx.undo_last() is not None
+      and ctx.geom_by_name("Cage_1") is None
+      and ctx.redo_last() is not None and ctx.geom_by_name("Cage_1") is not None,
+      "Rectangle cage creation is one Undo step and Redo restores it")
+edit_cage(ctx, "Cage_1", {})
+check(all(max(abs(a - b) for a, b in zip(p, q)) < 1e-13
+          for p, q in zip(euclid(ctx.geom_by_name("crv3d")), euclid(curve3d))),
+      "Rectangle controller rest identity is exact for 3D captive")
+edit_cage(ctx, "Cage_1", {1: (0.0, 0.0, 8.0)})
+moved_rect3d = ctx.geom_by_name("crv3d")
+rect3d_ok = all(
+    abs(x - x0) < 1e-12 and abs(y - y0) < 1e-12
+    and abs(z - (z0 + 8.0 * ((x0 - 1.0) / 8.0) * (1.0 - (y0 + 3.0) / 8.0))) < 1e-12
+    for (x, y, z, _w), (x0, y0, z0, _w0) in zip(euclid(moved_rect3d), euclid(curve3d))
+)
+check(rect3d_ok and moved_rect3d.Degree == curve3d.Degree
+      and [moved_rect3d.Knots[i] for i in range(len(moved_rect3d.Knots))] == knots3d,
+      "Rectangle controller deforms 3D curve preserving exact Z offsets and knots")
+
+# Box controller around 3D pair of rings: lifting (1,1,1) by +3 leaves w=0 fixed, lifts w=1 by 3uv.
+ctx, msg = run_controller([("ring", circle), ("top", lifted)], ["ring", "top"],
+                          "Box", ["1,-1,2", "9,7,2", "4"], lin_opts)
+check(ctx.added == ["Cage_1"] and "2 x 2 x 2" in (msg or "")
+      and "outside the box" in (msg or "").lower(),
+      f"Box controller creates 2x2x2 cage and notes inside-only rule ({msg!r})")
+check(len(ctx.undo.undo_names()) == 1 and ctx.undo_last() is not None
+      and ctx.geom_by_name("Cage_1") is None
+      and ctx.redo_last() is not None and ctx.geom_by_name("Cage_1") is not None,
+      "Box cage creation is one Undo step and Redo restores it")
+edit_cage(ctx, "Cage_1", {7: (0.0, 0.0, 3.0)})
+moved_box_bottom = ctx.geom_by_name("ring")
+moved_box = ctx.geom_by_name("top")
+box_bottom_ok = all(abs(z - 2.0) < 1e-12 for _x, _y, z, _w in euclid(moved_box_bottom))
+box_top_ok = all(
+    abs(x - x0) < 1e-12 and abs(y - y0) < 1e-12
+    and abs(z - (6.0 + 3.0 * ((x0 - 1.0) / 8.0) * ((y0 + 1.0) / 8.0))) < 1e-12
+    and abs(w - w0) < 1e-15
+    for (x, y, z, w), (x0, y0, z0, w0) in zip(euclid(moved_box), euclid(lifted))
+)
+check(box_bottom_ok and box_top_ok,
+      "Box controller leaves w=0 untouched and lifts w=1 by exact closed-form 3uv")
+check(isinstance(moved_box, r3.NurbsCurve) and moved_box.Degree == lifted.Degree
+      and len(moved_box.Points) == 9 and moved_box.IsRational and moved_box.IsClosed,
+      "Box controller preserves exact NURBS structure")
 
 print("\n-- Rust only: no silent Python deformation --")
 saved = os.environ.get("NARWHAL_PURE_CORE")

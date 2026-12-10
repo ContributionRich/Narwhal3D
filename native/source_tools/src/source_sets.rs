@@ -360,6 +360,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/user_text_policy.rs",
             "native/pure_core/src/vector_export.rs",
             "scripts/check_pure_core.py",
+            "spike/test_cage_controllers.py",
             "spike/test_catenary.py",
             "spike/test_catenary_modes.py",
             "spike/test_circle_modes.py",
