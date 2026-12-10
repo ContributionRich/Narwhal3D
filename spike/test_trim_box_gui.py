@@ -188,15 +188,35 @@ class BatchObserver:
             shader.uniform_float('color', (1.0, 0.0, 1.0, 1.0))
         result = self.batch.draw(shader.shader if isinstance(shader, ShaderObserver) else shader)
         if is_rect:
+            state = ui._paint_gpu().state     # the recorder's state while recording
             PAINT.append({'kind': self.kind, 'vertices': self.vertices,
-                          'color': shader.color, 'line_width': gpu.state.line_width_get(),
-                          'blend': gpu.state.blend_get(), 'pane': ui._pane_key(bpy.context.area)})
+                          'color': shader.color, 'line_width': state.line_width_get(),
+                          'blend': state.blend_get(), 'pane': ui._pane_key(bpy.context.area)})
         return result
 
 
 def observed_batch(shader, kind, content, **kwargs):
     real = shader.shader if isinstance(shader, ShaderObserver) else shader
     return BatchObserver(ORIGINAL_BATCH(real, kind, content, **kwargs), kind, content)
+
+
+# draw_point_markers takes its shader and batch factory from ui._paint_shader() /
+# ui._paint_batch_for_shader(): the host GPU objects, or the native painter's recorder
+# stand-ins. Observing there sees the rectangle on either painter.
+def observed_paint_shader():
+    shader = ORIGINAL_PAINT_SHADER()
+    if shader is not None and sys._getframe(1).f_code is ui.draw_point_markers.__code__:
+        return ShaderObserver(shader)
+    return shader
+
+
+def observed_paint_batch_for_shader():
+    factory = ORIGINAL_PAINT_BATCH()
+
+    def batch(shader, kind, content, **kwargs):
+        real = shader.shader if isinstance(shader, ShaderObserver) else shader
+        return BatchObserver(factory(real, kind, content, **kwargs), kind, content)
+    return batch
 
 
 def document():
@@ -512,6 +532,10 @@ try:
     ORIGINAL_BATCH = gpu_extras.batch.batch_for_shader
     ui._uniform_color_shader = observed_shader
     gpu_extras.batch.batch_for_shader = observed_batch
+    ORIGINAL_PAINT_SHADER = ui._paint_shader
+    ORIGINAL_PAINT_BATCH = ui._paint_batch_for_shader
+    ui._paint_shader = observed_paint_shader
+    ui._paint_batch_for_shader = observed_paint_batch_for_shader
     RESULT['source_sha256'] = {name: hashlib.sha256((ROOT / 'narwhal3d' / name).read_bytes()).hexdigest()
                                for name in ('ui.py', 'commands.py')}
     STEPS = run()
