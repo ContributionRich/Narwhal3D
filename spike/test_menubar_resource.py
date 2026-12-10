@@ -137,14 +137,14 @@ def _():
 
 @check("live bare-package registry includes all sibling providers")
 def _():
-    assert len(registered) == 193, len(registered)
+    assert len(registered) == 194, len(registered)
     assert {
         "import", "filletedge", "saveas", "print", "export", "setdisplaymode",
         "changelayer",
     } <= registered
 
 
-@check("all 193 registered commands appear exactly once")
+@check("all 194 registered commands appear exactly once")
 def _():
     runnable = [command for _menu, _path, _label, command in leaves()
                 if command in registered]
@@ -179,7 +179,7 @@ def _():
         for tab in data.toolbar_data.TABS for record in tab["buttons"]
         if record.get("command")
     }
-    assert len(todos) == 362, len(todos)
+    assert len(todos) == 361, len(todos)
     assert EXPECTED_SERVICE_TODOS <= payloads
     assert toolbar_commands - registered <= payloads
     for menu, label, command in todos:

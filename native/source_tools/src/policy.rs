@@ -76,10 +76,9 @@ pub fn inputs(root: &Path, name: &str) -> Result<Vec<String>, String> {
         ],
         "blend_host_has_no_embedded_numeric_reference" => vec!["spike/test_native_blend.py".into()],
         "reference_decoders_cannot_restore_retired_engines" => {
-            // svgpath/macro/macro_plan reference decoders were deleted by #413 and #417.
-            ["calc", "coords"]
-                .map(|n| format!("spike/{n}_reference.py"))
-                .to_vec()
+            // Every reference decoder is retired: svgpath (#413), macro/macro_plan (#417) and
+            // calc/coords (#428). The check below holds them deleted; nothing is left to parse.
+            Vec::new()
         }
         "width_format_macro_python_engines_are_retired" => FORBIDDEN_ENGINES
             .iter()
@@ -115,6 +114,9 @@ pub fn inputs(root: &Path, name: &str) -> Result<Vec<String>, String> {
     p.dedup();
     Ok(p)
 }
+/// Reference decoders retired into Rust tests; none may come back (#413, #417, #428).
+const RETIRED_REFERENCE_DECODERS: [&str; 5] = ["svgpath", "calc", "coords", "macro", "macro_plan"];
+
 pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value, String> {
     let mut out = checks::Checks::default();
     let selected: BTreeSet<_> = ["NATIVE_FILES", "TEST_FILES", "LAUNCH_FILES"]
@@ -249,6 +251,13 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             );
         }
         "reference_decoders_cannot_restore_retired_engines" => {
+            for n in RETIRED_REFERENCE_DECODERS {
+                let p = format!("spike/{n}_reference.py");
+                check(
+                    !root.join(&p).exists(),
+                    &format!("retired reference decoder stays deleted: {p}"),
+                );
+            }
             let forbidden = [
                 "_tokenize",
                 "_parse_expr",

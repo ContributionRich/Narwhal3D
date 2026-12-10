@@ -303,6 +303,10 @@ class PipeCmdWiringTests(unittest.TestCase):
             bridge_stub.LOFT_STYLES = ("Normal",)
             bridge_stub.note_display_changed = lambda *args, **kwargs: None
             bridge_stub.is_app_drawn = lambda _ob: True
+            # commands._remove_object_from_scene delegates to the bridge (one removal path for
+            # every collection); the stub removes from the fake bpy display store.
+            bridge_stub.remove_objects_from_scene = lambda obs: [
+                sys.modules["bpy"].data.objects.remove(ob, do_unlink=True) for ob in obs]
             sys.modules["narwhal3d.bridge"] = bridge_stub
             narwhal3d.bridge = bridge_stub
 
