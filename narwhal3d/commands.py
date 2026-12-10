@@ -7824,6 +7824,7 @@ class CurveThroughPolylineCmd(Command):
     description = "Create curves from the vertex points of selected polylines."
     steps = [("Select polylines:", OBJECTS_MULTI)]
     preselect_names = 1
+    accepts_subcrv = True
     cancel_on_empty_set = True
     options = (
         opts.Option("Degree", opts.VALUE, default=3, value_kind="number",
@@ -7838,10 +7839,11 @@ class CurveThroughPolylineCmd(Command):
         opts.Option("SubCrv", opts.MODE, help="Use part of a curve as input."),
     )
 
-    def on_mode(self, name, ctx):
-        if name == "SubCrv":
-            return "CurveThroughPolyline: SubCrv is not implemented yet", False
-        return super().on_mode(name, ctx)
+    def _feed_subcrv(self, text, ctx):
+        message, done = super()._feed_subcrv(text, ctx)
+        if not done and self._subcrv_result is not None and self._subcrv_state is None:
+            return self.execute(ctx)
+        return message, done
 
     def execute(self, ctx):
         names = list(self.args[0]) if self.args else []
@@ -7858,6 +7860,10 @@ class CurveThroughPolylineCmd(Command):
             vertices = bridge._polyline_vertices(geom) if isinstance(geom, r3.Curve) else None
             if vertices is None or len(vertices) < 2:
                 return f"CurveThroughPolyline: {name!r} is not a polyline", True
+            if self._subcrv_result is not None:
+                vertices = bridge._polyline_vertices(self._subcrv_result.curve)
+                if vertices is None or len(vertices) < 2:
+                    return "CurveThroughPolyline: selected span is not a polyline", True
             try:
                 if self.opt.get("CurveType") == "Interpolated":
                     result = bridge.make_interpolated_curve(
