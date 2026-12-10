@@ -2,19 +2,21 @@
 """Light Windows build-driver fixtures: no VM, network, Blender or native build.
 
 Python is required to exercise the Python orchestration embedded in PowerShell.
-PowerShell wiring is checked structurally; this is NOT a PowerShell/MSVC execution test.
-The Linux host-core pilot is unsupported by the Windows build driver.
+PowerShell wiring is checked structurally; this is NOT a full Blender/MSVC build test.
 """
 from __future__ import annotations
 
 import ast
 from collections import defaultdict
 from contextlib import redirect_stdout
+import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -26,8 +28,38 @@ NAMES = (
     'apply_narwhal3d_branding.py', 'apply_app_drawn.py', 'apply_cad_boundary_wires.py',
     'apply_deferred_first_present.py', 'apply_statusbar_height.py',
     'narwhal3d_app_icon.svg', 'narwhal3d_window_icons.json', 'apply_window_overlay.py',
-    'apply_preclose.rs',
+    'apply_preclose.rs', 'apply_host_core.rs', 'apply_native_startup.rs',
 )
+HOST_CORE_INPUTS = (
+    'native/host_core/.gitignore',
+    'native/host_core/Cargo.toml',
+    'native/host_core/Cargo.lock',
+    'native/host_core/README.md',
+    'native/host_core/src/lib.rs',
+    'native/host_core/src/scheduler.rs',
+    'native/host_core/tests/scheduler.rs',
+    'native/host_core/src/services.rs',
+    'native/host_core/tests/services.rs',
+    'native/host_core/src/input.rs',
+    'native/host_core/tests/input.rs',
+    'native/host_core/src/startup.rs',
+    'native/host_core/tests/startup.rs',
+    'native/host_core/host/test_support/WM_api.hh',
+    'native/host_core/include/host_core.h',
+    'native/host_core/tests/abi.c',
+    'native/host_core/host/WM_narwhal_host_core.hh',
+    'native/host_core/host/wm_narwhal_host_core.cc',
+    'native/host_core/host/WM_narwhal_startup.hh',
+    'native/host_core/host/wm_narwhal_startup.cc',
+    'native/host_core/host/README.md',
+    'native/host_core/host/tests.rs',
+    'native/host_core/host/test_support/BKE_context.hh',
+    'native/host_core/host/test_support/BLI_threads.h',
+    'native/host_core/host/test_support/WM_types.hh',
+    'native/host_core/host/test_support/DNA_windowmanager_types.h',
+    'native/host_core/host/test_support/witness.cc',
+)
+ALL_INPUTS = NAMES + HOST_CORE_INPUTS
 
 
 def embedded(script, variable):
@@ -70,11 +102,15 @@ def run_checks(check):
     linux = (ROOT / 'scripts/build_blender_linux.sh').read_text()
     names = re.search(r'\$NativeInputNames = @\((.*?)\n\)', script, re.S)[1]
     check(tuple(re.findall(r'"([^"]+)"', names)) == NAMES,
-          'Windows native provenance uses exactly the nine current inputs')
-    check('apply_host_core.rs' not in names,
-          'Windows host-core pilot is unsupported; no host pilot attestation is claimed')
+          'Windows native provenance uses all eleven current patch inputs')
+    host_core_names = re.search(r'\$HostCoreInputPaths = @\((.*?)\n\)', script, re.S)[1]
+    check(tuple(re.findall(r'"([^"]+)"', host_core_names)) == HOST_CORE_INPUTS,
+          'Windows native provenance includes all 27 host_core inputs matching Linux')
     for name in NAMES:
-        check('blender_patches/' + name in linux, 'native input also attested by Linux: ' + name)
+        check('blender_patches/' + name in linux or name in linux,
+              'native input also attested by Linux: ' + name)
+    for rel in HOST_CORE_INPUTS:
+        check(rel in linux, 'host_core input also attested by Linux: ' + rel)
     for token in (
         'if ($ResumePackaging -and $RebuildRuntime)',
         'if ($SourceOverlay -and -not $RebuildRuntime)',
@@ -90,8 +126,17 @@ def run_checks(check):
         "'require current compiled runtime before resuming packaging'",
         "'verify packaged runtime matches compiled input provenance'",
         "'verify packaged native UI APIs'",
+        'function Invoke-HostCorePatch([switch]$Check)',
+        'function Invoke-NativeStartupPatch([switch]$Check)',
+        'apply_host_core.rs', 'apply_native_startup.rs',
+        'Invoke-HostCorePatch -Check', 'Invoke-NativeStartupPatch -Check',
+        'native\\host_core\\Cargo.toml', 'narwhal_host_core.lib',
+        '-DNARWHAL_HOST_CORE_ARCHIVE=', '$env:NARWHAL_HOST_CORE_ARCHIVE = $HostCoreArchiveCmake',
     ):
         check(token in script, 'PowerShell safety/integration guard: ' + token)
+    check(script.index('\nInvoke-HostCorePatch\n') < script.index('\nInvoke-NativeStartupPatch\n') <
+          script.index('make.bat 2022 x64 release ninja nobuild'),
+          'host_core and native_startup patches apply in order before CMake configure')
     check(script.index('Incremental CMake source/generator/configuration mismatch') <
           script.index('"reset script-owned Narwhal clone"'),
           'incremental cache validation precedes any app clone reset')
@@ -163,7 +208,7 @@ def run_checks(check):
         root = Path(temporary)
         source = root / 'blender-source'
         source.mkdir()
-        patches = root / 'patches'
+        patches = root / 'blender_patches'
         patches.mkdir()
         calls = root / 'calls.jsonl'
         prelude = ('from pathlib import Path\nimport json\n'
@@ -210,17 +255,22 @@ def run_checks(check):
             path = source / 'source/blender' / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(''.join(chunks))
+        for rel in HOST_CORE_INPUTS:
+            real = ROOT / rel
+            dest = root / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(real.read_bytes())
         runtime = root / 'runtime'
         runtime.mkdir()
         namespace = {'__name__': 'fixture'}
         exec(codes['ProvenanceDriver'], namespace)
         binary = runtime / 'blender.exe'
         binary.write_bytes(b'MZ' + b'\0'.join(namespace['NATIVE_MARKERS']))
-        args = (source, patches, runtime, 'd13f752e3b9c4f8c261cda552b1021f8bcc0382c', *NAMES)
+        args = (source, patches, runtime, 'd13f752e3b9c4f8c261cda552b1021f8bcc0382c', *ALL_INPUTS)
 
-        def refused(mode, label):
+        def refused(mode, label, custom_args=None):
             try:
-                execute(codes['ProvenanceDriver'], (mode, *args))
+                execute(codes['ProvenanceDriver'], (mode, *(custom_args or args)))
             except SystemExit:
                 check(True, label)
             else:
@@ -229,12 +279,33 @@ def run_checks(check):
         refused('check', 'ResumePackaging refuses missing compiled provenance')
         execute(codes['ProvenanceDriver'], ('record', *args))
         execute(codes['ProvenanceDriver'], ('check', *args))
-        check(True, 'record then resume accepts matching binary and nine current inputs')
+        check(True, 'record then resume accepts matching binary and all 38 current inputs')
+        recorded = json.loads((runtime / '.narwhal3d-native-runtime.json').read_text(encoding='utf-8'))
+        recorded_map = {item['path']: item['sha256'] for item in recorded['patch_inputs']}
+        for patch_name in ('apply_host_core.rs', 'apply_native_startup.rs'):
+            expected_sha = hashlib.sha256((ROOT / 'blender_patches' / patch_name).read_bytes()).hexdigest()
+            check(recorded_map.get('blender_patches/' + patch_name) == expected_sha,
+                  'provenance records exact SHA-256 for ' + patch_name)
+            omitted = tuple(x for x in ALL_INPUTS if x != patch_name)
+            omitted_args = (source, patches, runtime, 'd13f752e3b9c4f8c261cda552b1021f8bcc0382c', *omitted)
+            refused('record', 'MUTATION RED: omitting patch fails provenance record: ' + patch_name, omitted_args)
+            refused('check', 'MUTATION RED: omitting patch fails provenance check: ' + patch_name, omitted_args)
+        for marker in (b'NARWHAL_HOST_CORE_PILOT_V1', b'NARWHAL_NATIVE_STARTUP_V1'):
+            original = binary.read_bytes()
+            binary.write_bytes(original.replace(marker, b'MISSING_MARKER'))
+            refused('record', 'MUTATION RED: binary missing marker rejected: ' + marker.decode())
+            binary.write_bytes(original)
         for name in NAMES:
             path = patches / name
             original = path.read_bytes()
             path.write_bytes(original + b'\n')
             refused('check', 'MUTATION RED: stale compiled input rejected: ' + name)
+            path.write_bytes(original)
+        for rel in ('native/host_core/Cargo.toml', 'native/host_core/include/host_core.h'):
+            path = root / rel
+            original = path.read_bytes()
+            path.write_bytes(original + b'\n')
+            refused('check', 'MUTATION RED: stale host_core input rejected: ' + rel)
             path.write_bytes(original)
         original = binary.read_bytes()
         binary.write_bytes(original + b'new binary')
@@ -287,60 +358,147 @@ def run_checks(check):
                           context=SimpleNamespace(preferences=SimpleNamespace(system=system),
                           window_manager=SimpleNamespace(narwhal_defer_close=False,
                                                         narwhal_close_requested=False)))
-    execute(codes['RuntimeApiProbe'], modules={'bpy': bpy})
-    check([call[2:] for call in handles] == [('HEADER', 'POST_PIXEL'), ('WINDOW', 'POST_PIXEL'), ('POST_PIXEL',)],
-          'UI probe exercises header, Info and Window callback signatures')
-    def probe_allows(code, scale, background):
-        system.ui_scale = scale
-        bpy.app.background = background
-        try:
-            execute(code, modules={'bpy': bpy})
-        except SystemExit:
-            return False
-        return True
+    with patch.dict(os.environ, {'NARWHAL3D_NATIVE_STARTUP': f'1:{os.getpid()}'}):
+        execute(codes['RuntimeApiProbe'], modules={'bpy': bpy})
+        check([call[2:] for call in handles] == [('HEADER', 'POST_PIXEL'), ('WINDOW', 'POST_PIXEL'), ('POST_PIXEL',)],
+              'UI probe exercises header, Info and Window callback signatures')
+        def probe_allows(code, scale, background):
+            system.ui_scale = scale
+            bpy.app.background = background
+            try:
+                execute(code, modules={'bpy': bpy})
+            except SystemExit:
+                return False
+            return True
 
-    scale_cases = [(scale, background, allowed)
-                   for background in (False, True)
-                   for scale, allowed in ((0.0, background), (1.25, True),
-                                          (-1.0, False), (-0.01, False),
-                                          (float('nan'), False), (float('inf'), False),
-                                          (float('-inf'), False))]
-    for scale, background, allowed in scale_cases:
-        check(probe_allows(codes['RuntimeApiProbe'], scale, background) == allowed,
-              f'UI scale {scale}, background={background}, accepted={allowed}')
-    probe = codes['RuntimeApiProbe']
-    for label, broken in (
-        ('missing background guard', probe.replace('bpy.app.background and scale == 0', 'scale == 0')),
-        ('nonfinite scale allowed', probe.replace('math.isfinite(scale) and ', '')),
-        ('negative background scale allowed', probe.replace('scale == 0', 'scale <= 0')),
-        ('NaN silently normalized', probe.replace('scale = bpy.context.preferences.system.ui_scale',
-             'scale = bpy.context.preferences.system.ui_scale\nscale = 1.0 if math.isnan(scale) else scale')),
-        ('background zero rejected again', probe.replace(' or (bpy.app.background and scale == 0)', '')),
-    ):
-        check(any(probe_allows(broken, scale, background) != allowed
-                  for scale, background, allowed in scale_cases), 'MUTATION RED: ' + label)
-    system.ui_scale = 1.25
-    bpy.app.background = False
-
-    for mutation in ('window', 'scale', 'header', 'preclose'):
-        if mutation == 'window':
-            window.draw_handler_add = None
-        elif mutation == 'scale':
-            system.ui_scale = float('nan')
-        elif mutation == 'preclose':
-            types.WindowManager.bl_rna.properties.remove('narwhal_close_requested')
-        else:
-            types.STATUSBAR_HT_header.draw = None
-        try:
-            execute(codes['RuntimeApiProbe'], modules={'bpy': bpy})
-        except SystemExit:
-            check(True, 'MUTATION RED: missing/invalid native UI API refused: ' + mutation)
-        else:
-            check(False, 'MUTATION RED: missing/invalid native UI API refused: ' + mutation)
-        window.draw_handler_add = add
+        scale_cases = [(scale, background, allowed)
+                       for background in (False, True)
+                       for scale, allowed in ((0.0, background), (1.25, True),
+                                              (-1.0, False), (-0.01, False),
+                                              (float('nan'), False), (float('inf'), False),
+                                              (float('-inf'), False))]
+        for scale, background, allowed in scale_cases:
+            check(probe_allows(codes['RuntimeApiProbe'], scale, background) == allowed,
+                  f'UI scale {scale}, background={background}, accepted={allowed}')
+        probe = codes['RuntimeApiProbe']
+        for label, broken in (
+            ('missing background guard', probe.replace('bpy.app.background and scale == 0', 'scale == 0')),
+            ('nonfinite scale allowed', probe.replace('math.isfinite(scale) and ', '')),
+            ('negative background scale allowed', probe.replace('scale == 0', 'scale <= 0')),
+            ('NaN silently normalized', probe.replace('scale = bpy.context.preferences.system.ui_scale',
+                 'scale = bpy.context.preferences.system.ui_scale\nscale = 1.0 if math.isnan(scale) else scale')),
+            ('background zero rejected again', probe.replace(' or (bpy.app.background and scale == 0)', '')),
+        ):
+            check(any(probe_allows(broken, scale, background) != allowed
+                      for scale, background, allowed in scale_cases), 'MUTATION RED: ' + label)
         system.ui_scale = 1.25
-        types.STATUSBAR_HT_header.draw = lambda: None
-        types.WindowManager.bl_rna.properties.add('narwhal_close_requested')
+        bpy.app.background = False
+
+        for mutation in ('window', 'scale', 'header', 'preclose'):
+            if mutation == 'window':
+                window.draw_handler_add = None
+            elif mutation == 'scale':
+                system.ui_scale = float('nan')
+            elif mutation == 'preclose':
+                types.WindowManager.bl_rna.properties.remove('narwhal_close_requested')
+            else:
+                types.STATUSBAR_HT_header.draw = None
+            try:
+                execute(codes['RuntimeApiProbe'], modules={'bpy': bpy})
+            except SystemExit:
+                check(True, 'MUTATION RED: missing/invalid native UI API refused: ' + mutation)
+            else:
+                check(False, 'MUTATION RED: missing/invalid native UI API refused: ' + mutation)
+            window.draw_handler_add = add
+            system.ui_scale = 1.25
+            types.STATUSBAR_HT_header.draw = lambda: None
+            types.WindowManager.bl_rna.properties.add('narwhal_close_requested')
+    for bad_env_label, bad_env in (('missing', {}), ('wrong pid', {'NARWHAL3D_NATIVE_STARTUP': '1:0'})):
+        env_copy = dict(os.environ)
+        env_copy.pop('NARWHAL3D_NATIVE_STARTUP', None)
+        env_copy.update(bad_env)
+        with patch.dict(os.environ, env_copy, clear=True):
+            try:
+                execute(codes['RuntimeApiProbe'], modules={'bpy': bpy})
+            except SystemExit:
+                check(True, 'MUTATION RED: native startup smoke check rejects ' + bad_env_label + ' marker')
+            else:
+                check(False, 'MUTATION RED: native startup smoke check rejects ' + bad_env_label + ' marker')
+
+    # Real Rust patcher compilation, apply, --check, and skip-startup mutation test.
+    rustup = shutil.which('rustup')
+    if rustup and subprocess.run([rustup, 'run', '1.95.0', 'rustc', '--version'],
+                                 capture_output=True).returncode == 0:
+        with tempfile.TemporaryDirectory(prefix='windows_patchers_') as ptmp:
+            pdir = Path(ptmp)
+            suffix = '.exe' if os.name == 'nt' else ''
+            host_bin = pdir / ('apply_host_core' + suffix)
+            startup_bin = pdir / ('apply_native_startup' + suffix)
+            compiled = True
+            for src_name, out_bin in (('apply_host_core.rs', host_bin), ('apply_native_startup.rs', startup_bin)):
+                r = subprocess.run([rustup, 'run', '1.95.0', 'rustc', '--edition', '2024',
+                                    str(ROOT / 'blender_patches' / src_name), '-o', str(out_bin)],
+                                   capture_output=True, text=True)
+                ok = r.returncode == 0 and out_bin.is_file()
+                check(ok, f'rustup 1.95.0 compiles {src_name}: {r.stderr.strip()}')
+                compiled = compiled and ok
+            if compiled:
+                sb = pdir / 'source/blender'
+                (sb / 'windowmanager/intern').mkdir(parents=True)
+                fixture_files = {
+                    'windowmanager/intern/wm_event_system.cc': (
+                        '#include "WM_api.hh"\nvoid wm_event_do_handlers(bContext *C)\n{\n}\n'
+                        '      CTX_wm_window_set(C, &win);\n\n#ifdef WITH_XR_OPENXR\n'
+                        '      if (event->type == EVT_XR_ACTION) {\n'
+                    ),
+                    'windowmanager/intern/wm_files.cc': (
+                        '#include "WM_api.hh"\n'
+                        'bool WM_file_read(bContext *C,\n                  const char *filepath,\n'
+                        '                  const bool use_scripts_autoexec_check,\n'
+                        '                  ReportList *reports)\n{\n}\n'
+                        'void wm_homefile_read_ex(bContext *C,\n'
+                        '                         const wmHomeFileRead_Params *params_homefile,\n'
+                        '                         ReportList *reports,\n'
+                        '                         wmFileReadPost_Params **r_params_file_read_post)\n{\n}\n'
+                    ),
+                    'windowmanager/intern/wm_window.cc': (
+                        '#include "WM_api.hh"\n'
+                        'void wm_window_free(bContext *C, wmWindowManager *wm, wmWindow *win)\n{\n}\n'
+                        'void wm_window_close(bContext *C, wmWindowManager *wm, wmWindow *win)\n{\n}\n'
+                    ),
+                    'windowmanager/intern/wm.cc': (
+                        '#include "WM_api.hh"\n'
+                        'void wm_close_and_free(bContext *C, wmWindowManager *wm)\n{\n}\n'
+                    ),
+                    'windowmanager/intern/wm_init_exit.cc': (
+                        '#include "WM_api.hh"\n'
+                        'void WM_init(bContext *C, int argc, const char **argv)\n{\n'
+                        '  wm_homefile_read_ex(C, &read_homefile_params, nullptr, &params_file_read_post);\n'
+                        '  BLT_lang_set(nullptr);\n}\n'
+                        'void WM_exit_ex(bContext *C, const bool do_python_exit, const bool do_user_exit_actions)\n{\n}\n'
+                        'void WM_exit(bContext *C, const int exit_code)\n{\n}\n'
+                    ),
+                    'windowmanager/WM_api.hh': 'void WM_exit(bContext *C, int exit_code) ATTR_NORETURN;\n',
+                    'windowmanager/CMakeLists.txt': (
+                        'set(SRC\n  intern/wm_event_system.cc\n  intern/wm_init_exit.cc\n)\n'
+                        'blender_add_lib_nolist(bf_windowmanager "${SRC}" "${INC}" "${INC_SYS}" "${LIB}")\n'
+                    ),
+                }
+                for rel, content in fixture_files.items():
+                    (sb / rel).write_bytes(content.encode('utf-8'))
+                check(subprocess.run([str(host_bin), str(sb)], capture_output=True).returncode == 0,
+                      'apply_host_core applies cleanly to minimal Blender source fixture')
+                check(subprocess.run([str(host_bin), str(sb), '--check'], capture_output=True).returncode == 0,
+                      'apply_host_core --check passes after apply')
+                # Mutation: skipping apply_native_startup causes startup --check to fail RED.
+                check(subprocess.run([str(startup_bin), str(sb), '--check'], capture_output=True).returncode != 0,
+                      'MUTATION RED: skipping apply_native_startup fails --check')
+                check(subprocess.run([str(startup_bin), str(sb)], capture_output=True).returncode == 0,
+                      'apply_native_startup applies cleanly after apply_host_core')
+                check(subprocess.run([str(startup_bin), str(sb), '--check'], capture_output=True).returncode == 0,
+                      'apply_native_startup --check passes GREEN after restore')
+                check(subprocess.run([str(host_bin), str(sb), '--check'], capture_output=True).returncode == 0,
+                      'apply_host_core --check remains GREEN after apply_native_startup')
 
     process = SimpleNamespace(pid=123, wait=lambda **kwargs: 0)
     with patch.object(subprocess, 'Popen', return_value=process) as spawn:
