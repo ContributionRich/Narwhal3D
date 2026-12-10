@@ -6259,20 +6259,25 @@ def refit_rail_curve(rail, tolerance):
 
     Python owns only host rhino3dm glue (measuring arc length and invoking
     ``rebuild.rebuild_curve``). Initial point budget, convergence checks,
-    doubling progression, and cap refusal live in Rust (``native_sweep_options``).
+    doubling progression, and cap refusal live in Rust (``native_sweep_options``),
+    which caps the progression at ``MAX_REFIT_POINTS`` (128) and raises if
+    unconverged. Python also enforces a defensive ``max_iters`` upper bound so a
+    stale or ABI-mismatched library can never hang the UI.
     """
     from . import arclength, native_sweep_options, rebuild
 
     tol = float(tolerance)
     rail_len = float(arclength.length_of(rail))
     pts = native_sweep_options.refit_initial_point_count(rail_len, tol)
-    while True:
+    max_iters = 16
+    for _ in range(max_iters):
         fitted, report = rebuild.rebuild_curve(rail, pts, degree=3)
         dev = float(report.get("deviation", math.inf))
         next_pts = native_sweep_options.refit_step(pts, dev, tol)
         if next_pts == 0:
             return fitted
         pts = next_pts
+    raise RuntimeError("RefitRail/RefitRails exceeded maximum refit iterations")
 
 
 def record_exact_recipe(geom, tolerance=1e-6):
