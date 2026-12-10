@@ -1659,6 +1659,66 @@ pub unsafe extern "C" fn narwhal_geometry_core_bevel_sections_v1(
 #[cfg(test)]
 mod tests {
 
+    /// The reordering scenario: the SAME world edge under a different edge id and the
+    /// opposite topological direction (the box turned 180 degrees about X through its
+    /// centre occupies the same space). Sections must follow the world anchors, not the id
+    /// or the edge's own direction.
+    #[test]
+    fn bevel_sections_survive_edge_reorder_and_reversal() {
+        use serde_json::Value;
+        let call = |q: String| -> Value {
+            serde_json::from_str(&super::bevel_sections(q.as_bytes()).expect(&q)).unwrap()
+        };
+        let plain = r#"{"kind":"box","dx":10,"dy":10,"dz":10}"#;
+        // The same box built another way: the top square swept DOWN. Its edges are numbered
+        // differently and its vertical edges run from z = 10 to z = 0.
+        let turned = r#"{"kind":"prism","a":{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[0,0,10],[10,0,10],[10,10,10],[0,10,10],[0,0,10]]}]]},"dir":[0,0,-10],"solid":true}"#;
+        let ends = |shape: &str, id: u64| -> Vec<Value> {
+            let v = call(format!(r#"{{"a":{shape},"size":1,"edges":[{id}]}}"#));
+            v[id.to_string()]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["anchor"].clone())
+                .collect()
+        };
+        let close = |p: &Value, q: &Value| {
+            (0..3).all(|k| (p[k].as_f64().unwrap() - q[k].as_f64().unwrap()).abs() < 1e-9)
+        };
+        let turned_ends: Vec<Vec<Value>> = (1..=12u64).map(|id| ends(turned, id)).collect();
+        // An edge that is renumbered AND runs the other way in the turned box.
+        let (p1, k, a) = (1..=12u64)
+            .find_map(|p| {
+                let a = ends(plain, p);
+                turned_ends.iter().enumerate().find_map(|(j, e)| {
+                    let k = j as u64 + 1;
+                    (k != p && close(&e[0], &a[1]) && close(&e[1], &a[0]))
+                        .then(|| (p, k, a.clone()))
+                })
+            })
+            .expect("some edge must be renumbered and reversed for this test to mean anything");
+        let law = |shape: &str, id: u64| {
+            call(format!(
+                r#"{{"a":{shape},"size":1,"edges":[{id}],"edge_radii":[[{id},[0.5,1.5]]],"edge_endpoints":[[{id},[{},{}]]]}}"#,
+                a[0], a[1]
+            ))[id.to_string()]
+            .clone()
+        };
+        let (x, y) = (law(plain, p1), law(turned, k));
+        for e in 0..2 {
+            assert!(close(&x[e]["anchor"], &y[e]["anchor"]), "anchor {e}");
+            assert!(
+                close(&x[e]["circle_center"], &y[e]["circle_center"]),
+                "center {e}"
+            );
+            assert!(close(&x[e]["grip_point"], &y[e]["grip_point"]), "grip {e}");
+            assert!(
+                (x[e]["radius"].as_f64().unwrap() - y[e]["radius"].as_f64().unwrap()).abs() < 1e-9
+            );
+        }
+        assert!((x[0]["radius"].as_f64().unwrap() - 0.5).abs() < 1e-9);
+    }
+
     #[test]
     fn bevel_sections_follow_their_anchors() {
         use serde_json::Value;
