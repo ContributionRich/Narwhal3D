@@ -124,7 +124,7 @@ def run(observation=False, witness=False, live=False, sharing=False):
     if available < 5*1024**2:raise RuntimeError('need 4 GiB desktop reserve plus compiler allowance')
     # Shared mode: a bounded one-job build may overlap other shared builders, never an
     # exclusive holder (GUI drivers, unbounded builds).
-    command=['flock','-s','-w','120','/tmp/narwhal3d-heavy-build.lock',
+    command=['flock','-s','-w','120',str(memory_bound.lock_path('narwhal3d-heavy-build.lock')),
              *memory_bound.prefix('1024M'),
              'timeout','--kill-after=5s','120s',
              'cargo','test','--offline','--lib',

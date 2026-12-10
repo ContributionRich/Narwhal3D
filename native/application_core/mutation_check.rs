@@ -2,6 +2,17 @@
 //! Usage: mutation_check CRATE_DIR EXTERNAL_SCRATCH_DIR
 //! Each actual Cargo invocation takes the shared lock and a 1 GiB/no-swap scope.
 use std::{env, fs, path::Path, process::Command};
+
+/// The heavy-build lock in `$NARWHAL_LOCK_DIR` (unset or empty: `/tmp`).
+fn heavy_lock() -> String {
+    let dir = env::var("NARWHAL_LOCK_DIR").unwrap_or_default();
+    let dir = if dir.is_empty() {
+        "/tmp".to_owned()
+    } else {
+        dir
+    };
+    format!("{dir}/narwhal3d-heavy-build.lock")
+}
 struct Mutant {
     name: &'static str,
     file: &'static str,
@@ -101,11 +112,12 @@ fn main() {
             "Reserve 4 GiB desktop + 1 GiB build"
         );
         let target = format!("CARGO_TARGET_DIR={}", scratch.join("target").display());
+        let heavy_lock = heavy_lock();
         let output = Command::new("flock")
             .args([
                 "-w",
                 "30",
-                "/tmp/narwhal3d-heavy-build.lock",
+                &heavy_lock,
                 "python3",
                 &memory_bound,
                 "--max",

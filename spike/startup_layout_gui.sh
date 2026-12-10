@@ -30,7 +30,7 @@ if [[ -z "${NARWHAL_PURE_CORE:-}" && -f "$PURE_CORE" ]]; then
 fi
 
 LOG="${TMPDIR:-/tmp}/narwhal3d_startup_layout.$$.log"
-LOCK="${TMPDIR:-/tmp}/narwhal3d_gui.lock"
+LOCK="${NARWHAL_LOCK_DIR:-${TMPDIR:-/tmp}}/narwhal3d_gui.lock"
 trap 'rm -f "$LOG"' EXIT
 if command -v flock >/dev/null 2>&1; then
   exec 9>"$LOCK"

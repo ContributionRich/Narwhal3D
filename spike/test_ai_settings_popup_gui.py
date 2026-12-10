@@ -66,7 +66,7 @@ def launch():
     (out/'launch.json').write_text(json.dumps({'command': cmd, 'scratch': str(scratch),
         'source_sha256_before': hashes, 'native_paths': paths, 'mode': mode}, indent=2))
     print('AI_SETTINGS_GUI_EVIDENCE', out, flush=True)
-    with open('/tmp/narwhal3d_gui.lock', 'a') as lock:
+    with open(str(memory_bound.lock_path('narwhal3d_gui.lock')), 'a') as lock:
         deadline = time.monotonic()+60
         while True:
             try:

@@ -174,8 +174,8 @@ list is never produced. The format, limits and painter contract are in
 From repository root, with at least 4 GiB available desktop RAM, one worker:
 
 ```sh
-flock -w 60 /tmp/narwhal3d-heavy-build.lock cargo test --manifest-path native/ui_core/Cargo.toml --target-dir /tmp/narwhal-ui-core -j 1
-flock -w 60 /tmp/narwhal3d-heavy-build.lock cargo build --release --manifest-path native/ui_core/Cargo.toml --target-dir /tmp/narwhal-ui-core -j 1
+flock -w 60 "${NARWHAL_LOCK_DIR:-/tmp}/narwhal3d-heavy-build.lock" cargo test --manifest-path native/ui_core/Cargo.toml --target-dir /tmp/narwhal-ui-core -j 1
+flock -w 60 "${NARWHAL_LOCK_DIR:-/tmp}/narwhal3d-heavy-build.lock" cargo build --release --manifest-path native/ui_core/Cargo.toml --target-dir /tmp/narwhal-ui-core -j 1
 NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_editor.py
 NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_callers.py
 NARWHAL_UI_CORE_LIBRARY=/tmp/narwhal-ui-core/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_layout.py

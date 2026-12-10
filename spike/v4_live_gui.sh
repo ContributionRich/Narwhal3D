@@ -26,7 +26,7 @@ LOG="${TMPDIR:-/tmp}/narwhal3d_v4_live.$$.log"
 PREFS_DIR="$(mktemp -d "${TMPDIR:-/tmp}/narwhal3d-gui-prefs.XXXXXX")"
 export NARWHAL3D_SETTINGS_FILE="$PREFS_DIR/preferences.json"
 trap 'rm -f "$LOG"; rm -rf "$PREFS_DIR"' EXIT
-exec 9>"${TMPDIR:-/tmp}/narwhal3d_gui.lock"
+exec 9>"${NARWHAL_LOCK_DIR:-${TMPDIR:-/tmp}}/narwhal3d_gui.lock"
 flock 9
 
 run_gui() {

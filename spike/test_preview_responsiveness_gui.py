@@ -56,7 +56,7 @@ def public_run():
     base.mkdir(parents=True, exist_ok=True)
     output = Path(tempfile.mkdtemp(prefix='preview-' + args.run + '-', dir=base))
     print('PREVIEW_RUN_OUTPUT', output, flush=True)
-    with open('/tmp/narwhal3d_gui.lock', 'a') as lock:
+    with open(str(memory_bound.lock_path('narwhal3d_gui.lock')), 'a') as lock:
         print('Waiting for shared GUI lock (120 s bound)', flush=True)
         until = time.monotonic() + 120
         while True:

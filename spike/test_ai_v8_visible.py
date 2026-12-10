@@ -76,7 +76,7 @@ def launch():
         str(runtime_paths.blender(ROOT)),'--factory-startup','-t','1','-p','40','40','1440','1000','--enable-event-simulate',
         '--python-exit-code','1','--python',str(Path(__file__).resolve()),'--python',str(ROOT/'launch/bootstrap.py')]
     print('REVIEW07_EVIDENCE',out,flush=True)
-    with open('/tmp/narwhal3d_gui.lock','a') as lock:
+    with open(str(memory_bound.lock_path('narwhal3d_gui.lock')),'a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB);_headroom(2048)
         before=inventory(executable,ui_library);(out/'launch.json').write_text(json.dumps(dict(command=command,source_sha256=before,case=args.case,scale=args.scale,ui_library_override=str(ui_library) if ui_library else None),indent=2))
         with (out/'run.log').open('w') as log:

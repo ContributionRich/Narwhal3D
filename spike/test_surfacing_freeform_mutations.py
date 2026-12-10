@@ -106,5 +106,5 @@ def worker():
 if __name__=='__main__':
     if '--worker' in sys.argv: worker()
     else:
-        args=['flock','-w','120','/tmp/narwhal3d-heavy-build.lock',*memory_bound.prefix('2G', properties=('CPUQuota=200%',), quiet=False),sys.executable,'-B',__file__,'--worker'] + sys.argv[1:]
+        args=['flock','-w','120',str(memory_bound.lock_path('narwhal3d-heavy-build.lock')),*memory_bound.prefix('2G', properties=('CPUQuota=200%',), quiet=False),sys.executable,'-B',__file__,'--worker'] + sys.argv[1:]
         raise SystemExit(subprocess.run(args,cwd=ROOT,timeout=900).returncode)

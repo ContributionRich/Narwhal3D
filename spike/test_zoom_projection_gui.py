@@ -9,7 +9,7 @@ per model inch is ASSUMED, not a physical monitor calibration. No analytical
 project_ortho_point helper participates in the measurement.
 
 Python is necessary Blender/UI/test glue. Fresh HOME/settings per child, shared
-/var/tmp/narwhal3d_gui.lock, 3G memory bound, 150s total child-run deadline, no
+the GUI lock (narwhal3d_gui.lock in NARWHAL_LOCK_DIR, default /var/tmp), 3G memory bound, 150s total child-run deadline, no
 shared artifacts, no builds, no other-process termination or production layout edits.
 """
 import hashlib
@@ -54,7 +54,7 @@ def launch():
                PYTHONPATH=str(ROOT / 'vendor/occt'), ZOOM_PROJECTION_MUTATION=args.mutation)
     failed = False
     bounded_prefix = memory_bound.prefix('3G')
-    with open('/var/tmp/narwhal3d_gui.lock', 'a') as lock:
+    with open(str(memory_bound.lock_path('narwhal3d_gui.lock', '/var/tmp')), 'a') as lock:
         wait_until = time.monotonic() + 60
         while True:
             try:

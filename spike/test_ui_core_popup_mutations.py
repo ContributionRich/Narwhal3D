@@ -68,7 +68,7 @@ def main():
     control = env['NARWHAL_UI_CORE_LIBRARY']
     target = out / 'target'
     common = ['--release', '--manifest-path', str(crate / 'Cargo.toml'), '--target-dir', str(target), '-j', '1']
-    compiler = [*memory_bound.prefix('1G'), 'flock', '-w', '60', '/tmp/narwhal3d-heavy-build.lock', 'cargo']
+    compiler = [*memory_bound.prefix('1G'), 'flock', '-w', '60', str(memory_bound.lock_path('narwhal3d-heavy-build.lock')), 'cargo']
     test = [sys.executable, '-B', str(ROOT / 'spike/test_ui_core_popup.py')]
     receipts = []
 

@@ -26,7 +26,7 @@ def run(target, legacy=False):
                ROOT/'native/automation_core/src/lib.rs',ROOT/'spike/test_ai_accepted_review.py',
                ROOT/'spike/test_ai_accepted_review_native.py']
     hashes={str(path):hashlib.sha256(path.read_bytes()).hexdigest() for path in protected}
-    with open('/tmp/narwhal3d_gui.lock','a') as lock, tempfile.TemporaryDirectory(prefix='narwhal-ai-v5-publisher-') as settings:
+    with open(str(memory_bound.lock_path('narwhal3d_gui.lock')),'a') as lock, tempfile.TemporaryDirectory(prefix='narwhal-ai-v5-publisher-') as settings:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         _headroom(2048)
         env=os.environ.copy()

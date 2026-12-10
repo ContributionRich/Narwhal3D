@@ -373,7 +373,7 @@ fn go() -> Result<(), String> {
     let lock = OpenOptions::new()
         .create(true)
         .append(true)
-        .open("/tmp/narwhal3d-heavy-build.lock")
+        .open(lock_path("narwhal3d-heavy-build.lock"))
         .map_err(err)?;
     heavy_lock_shared(&lock)?;
     // Fail closed: a real scope must start successfully before any build.

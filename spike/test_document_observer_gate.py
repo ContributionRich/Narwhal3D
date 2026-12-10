@@ -56,7 +56,7 @@ class GateTests(unittest.TestCase):
             gate.run(['compiler', 'input'], seconds=30)
         args, kwargs = run.call_args
         command = args[0]
-        self.assertEqual(command[:4], ['flock', '-w', '120', '/tmp/narwhal3d-heavy-build.lock'])
+        self.assertEqual(command[:4], ['flock', '-w', '120', os.path.join(os.environ.get('NARWHAL_LOCK_DIR') or '/tmp', 'narwhal3d-heavy-build.lock')])
         self.assertIn('MemoryMax=1024M', command)
         self.assertIn('MemorySwapMax=0', command)
         self.assertIn('30s', command)

@@ -26,7 +26,7 @@ MUTATIONS=[
 
 def run(target, mutations, geometry, mutation_filter=None):
     assert not target.is_relative_to(ROOT)
-    with open('/tmp/narwhal3d-heavy-build.lock','a') as lock:
+    with open(str(memory_bound.lock_path('narwhal3d-heavy-build.lock')),'a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         compile_crate(CRATE,target,'test');compile_crate(CRATE,target,'build')
         library=str(target/'debug/libnarwhal_automation.so')
@@ -54,7 +54,7 @@ def run(target, mutations, geometry, mutation_filter=None):
         if geometry:
             memory=int(next(line.split()[1] for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemAvailable:')))
             assert memory >= (4096+1536)*1024,'desktop reserve plus Blender cap not available'
-            with open('/tmp/narwhal3d_gui.lock','a') as gui, tempfile.TemporaryDirectory(prefix='narwhal-ai-prototype-settings-') as settings:
+            with open(str(memory_bound.lock_path('narwhal3d_gui.lock')),'a') as gui, tempfile.TemporaryDirectory(prefix='narwhal-ai-prototype-settings-') as settings:
                 fcntl.flock(gui,fcntl.LOCK_EX|fcntl.LOCK_NB)
                 checked([*memory_bound.prefix('1536M', quiet=False),
                     'timeout','--kill-after=5s','90s','env','PYTHONDONTWRITEBYTECODE=1','OMP_NUM_THREADS=1','NARWHAL3D_OPEN_WORKERS=0',

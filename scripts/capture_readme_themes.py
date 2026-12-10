@@ -295,7 +295,7 @@ def capture(args):
     require(binary_hash == identity["runtime_binary_sha256"], "runtime binary hash mismatch")
     require(not out.is_relative_to(root), "output must be outside the read-only package")
     require(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"), "no desktop display")
-    with open("/tmp/narwhal3d_gui.lock", "a") as lock:
+    with open(os.path.join(os.environ.get("NARWHAL_LOCK_DIR") or "/tmp", "narwhal3d_gui.lock"), "a") as lock:
         print("Waiting for shared GUI lock", flush=True)
         lock_deadline = time.monotonic() + 120
         while True:

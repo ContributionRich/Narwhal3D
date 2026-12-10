@@ -60,7 +60,7 @@ def launch():
         deadline = time.monotonic() + 90
         while True:
             try:
-                for name in ('/tmp/narwhal3d-heavy-build.lock', '/tmp/narwhal3d_gui.lock'):
+                for name in (str(memory_bound.lock_path('narwhal3d-heavy-build.lock')), str(memory_bound.lock_path('narwhal3d_gui.lock'))):
                     lock = open(name, 'a')
                     locks.append(lock)
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

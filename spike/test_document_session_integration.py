@@ -9,7 +9,7 @@ Run with the existing application-core selected, using host Python:
     python3 -B spike/test_document_session_integration.py --launch --mutations
 
 The launcher runs model-only and actual registered-command phases sequentially.
-Only Blender holds /tmp/narwhal3d_gui.lock (no native-builder lock). Each process
+Only Blender holds the GUI lock (narwhal3d_gui.lock in NARWHAL_LOCK_DIR, default /tmp) (no native-builder lock). Each process
 and its descendants have an external 2 GiB cgroup cap and zero additional swap;
 launch requires another 4 GiB available. Sources are read-only in bubblewrap.
 Reports remain in a unique /tmp directory; document fixtures are disposable.
@@ -1158,7 +1158,7 @@ def launch(args):
     for phase in phases:
         with ExitStack() as stack:
             if phase == 'commands':
-                lock = stack.enter_context(open('/tmp/narwhal3d_gui.lock', 'a'))
+                lock = stack.enter_context(open(str(memory_bound.lock_path('narwhal3d_gui.lock')), 'a'))
                 deadline = time.monotonic() + 90
                 while True:
                     try:

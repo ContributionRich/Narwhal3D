@@ -52,7 +52,7 @@ def build(target):
         raise ValueError('application-core target must be outside the source checkout')
     before = source_inventory()
     target.mkdir(parents=True, exist_ok=True)
-    with open('/tmp/narwhal3d-heavy-build.lock', 'a') as lock:
+    with open(str(memory_bound.lock_path('narwhal3d-heavy-build.lock')), 'a') as lock:
         deadline = time.monotonic() + 120
         while True:
             try:

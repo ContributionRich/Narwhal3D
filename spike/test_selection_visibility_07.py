@@ -63,7 +63,7 @@ def launch():
     scratch.mkdir(parents=True, exist_ok=True)
     out = Path(tempfile.mkdtemp(prefix='', dir=scratch))
     print('SELECTION_VISIBILITY_07_OUTPUT', out, flush=True)
-    with open('/tmp/narwhal3d_gui.lock', 'a') as lock:
+    with open(str(memory_bound.lock_path('narwhal3d_gui.lock')), 'a') as lock:
         deadline = time.monotonic() + 60
         while True:
             try:
