@@ -367,20 +367,38 @@ class ExtendSdkAndCommandTests(unittest.TestCase):
 
     def test_extend_cmd_single_undo_and_arc_save_reload_preserves_radius(self):
         import rhino3dm as r3
-        from narwhal3d import bridge, commands, context, model
+        from narwhal3d import bridge, commands, model
 
         m = model.NarwhalModel()
-        ctx = context.NarwhalContext(m, ui=None)
+        ctx = commands.NarwhalContext(m)
+        # Stub only the bpy-touching display hooks so this runs headless in PURE_SUITES.
+        ctx.selected_objects = lambda: []
+        ctx.rebuild_display = lambda: None
+        ctx.select_by_names = lambda names, already_expanded=False: []
+        ctx.object_by_name = lambda name: None
+
+        def _headless_add_geometry(geom, base_name, layer_index=None, **_kw):
+            ctx.note_change(base_name)
+            display_name = ctx.next_name(base_name)
+            oid = ctx.model.add_object(geom, display_name, layer_index)
+            return oid, display_name
+
+        ctx.add_geometry = _headless_add_geometry
+
         arc = bridge.make_arc((4, 0, 0), (0, 4, 0), (-4, 0, 0))
         oid, name = ctx.add_geometry(arc, "Arc")
         self.assertIsNotNone(oid)
 
         before_undo = len(ctx.undo.undo_names())
-        cmd = commands.COMMANDS["extend"]()
-        cmd.feed("2", ctx)
-        cmd.pick_points = {1: (-3.9, 0.2, 0.0)}
-        cmd.feed(name, ctx)
-        msg, done = cmd.feed("", ctx)
+        cmd = type(commands.COMMANDS["extend"])()
+        ctx.begin_undo(cmd.name)
+        try:
+            cmd.feed("2", ctx)
+            cmd.pick_points = {1: (-3.9, 0.2, 0.0)}
+            cmd.feed(name, ctx)
+            msg, done = cmd.feed("", ctx)
+        finally:
+            ctx.end_undo()
         self.assertTrue(done, msg)
         self.assertEqual(len(ctx.undo.undo_names()), before_undo + 1)
 
