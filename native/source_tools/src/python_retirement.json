@@ -1867,6 +1867,30 @@
       },
       "issue": null,
       "note": "Native extrusion replay keeps an extruded circle {CYLINDER:1, PLANE:2} (audit row make_extrusion(circle)); goldens extrude_circle/extrude_nurbs_circle in test_native_recipe_replay."
+    },
+    {
+      "id": "occt-python-revolve",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "make_revolve"
+      ],
+      "bytes": 1770,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe.rs revolve kind + cpp/recipe_profiles.inc (BRepPrimAPI_MakeRevol, closed full-turn shell made solid), reached through bridge.make_revolve -> occt_backend.from_recipe",
+      "status": "retired",
+      "reachable": "none: bridge.make_revolve builds a revolve recipe and replays it natively; git grep finds no call of occt_backend.make_revolve in narwhal3d/, spike/, native/ or run_tests.sh (bridge.make_revolve is a different function)",
+      "evidence": {
+        "tests": [
+          "spike/audit_representation.py",
+          "spike/test_native_recipe_replay.py",
+          "spike/test_revolve_options.py"
+        ],
+        "mutants": [
+          "def make_revolve reintroduced in occt_backend.py: ledger check RED (retired symbol still defined)"
+        ]
+      },
+      "issue": null,
+      "note": "Goldens revolve_rectangle_full/revolve_arc_partial in test_native_recipe_replay; test_revolve_options closed-form cylinder/cone."
     }
   ]
 }

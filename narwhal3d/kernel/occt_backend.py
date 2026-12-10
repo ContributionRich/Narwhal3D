@@ -477,47 +477,6 @@ def wire_from_curve(profile):
         raise KernelError(f"could not rebuild a {ctype!r} profile: {e}") from e
 
 
-def make_revolve(profile, origin, axis, angle_deg):
-    """Revolve a serialized curve about an axis -- EXACT (`BRepPrimAPI_MakeRevol`): a
-    line revolves into a cone/cylinder/plane, an arc into a sphere/torus, a NURBS curve
-    into a surface of revolution. A closed profile revolved a full turn becomes a
-    closed solid; anything else stays an open surface (the reference command does not
-    cap a revolve)."""
-    _need()
-    import math
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeSolid
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeRevol
-    from OCP.TopAbs import TopAbs_ShapeEnum
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-    from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt
-
-    angle = float(angle_deg)
-    if not 0.0 < abs(angle) <= 360.0:
-        raise KernelError(f"revolve: angle {angle:g} must be in (0, 360] degrees")
-    wire = wire_from_curve(profile)
-    ax = gp_Ax1(gp_Pnt(*[float(v) for v in origin]), gp_Dir(*[float(v) for v in axis]))
-    full = abs(abs(angle) - 360.0) <= 1e-9
-    maker = BRepPrimAPI_MakeRevol(wire, ax, math.radians(angle) if not full else 2 * math.pi, True)
-    maker.Build()
-    if not maker.IsDone():
-        raise KernelError("revolve: OCCT could not revolve the curve")
-    shape = maker.Shape()
-    if full and wire.Closed():
-        shells = []
-        explorer = TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_SHELL)
-        while explorer.More():
-            shells.append(TopoDS.Shell(explorer.Current()))
-            explorer.Next()
-        if len(shells) == 1:
-            solid = BRepBuilderAPI_MakeSolid(shells[0]).Solid()
-            if volume(solid) < 0:
-                solid.Reverse()
-            if is_airtight(solid):
-                shape = solid
-    return shape
-
-
 def make_prism(shape, direction, both=False, solid=True):
     """Extrude `shape` (a face or shell) straight along `direction` -- ExtrudeSrf.
 
