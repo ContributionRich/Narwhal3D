@@ -24835,7 +24835,11 @@ def _gumball_apply(xform):
         return True
     if gumball_targets_subobjects():
         return _apply_xform_to_subobjects(xform)
-    if st is not None and not st.get("copy"):
+    if st is not None:
+        # Copy mode defers too: `_gumball_toggle_copy` flushes before it leaves its
+        # copies, so the copies are already in the document and only the ORIGINALS keep
+        # moving. Applying each mouse event exactly (the old copy-mode path) re-ran
+        # OCCT's transform, master serialisation and an Undo capture per frame.
         return _gumball_defer(st, xform)
     try:
         commands.apply_transform(app_state.ctx, xform)
