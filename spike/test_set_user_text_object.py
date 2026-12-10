@@ -295,10 +295,31 @@ def _build_sdk_test_case():
             self.assertEqual(ctx.model.file.Objects.FindId(oid).Attributes.GetUserString("Material"), "Brass")
             self.assertEqual(ctx.model.file.Objects.FindId(oid).Geometry.GetUserString("Material"), "")
 
-        def test_attach_to_object_never_silently_falls_back_to_attributes(self):
+        def test_object_attach_is_qualified_by_default_and_writes_the_geometry_only(self):
+            self.assertTrue(commands.SetUserTextCmd._object_attach_qualified())
+            ctx = Ctx()
+            oid, _ = ctx.model.add_object(bridge.make_line((0, 0, 0), (1, 0, 0)), "L")
+            cmd = commands.SetUserTextCmd()
+            cmd.begin(ctx)
+            cmd.feed("L", ctx)
+            opt_msg, opt_done = cmd.feed("AttachTo=Object", ctx)
+            self.assertFalse(opt_done)
+            self.assertEqual(cmd.opt["AttachTo"], "Object")
+            cmd.feed("Material", ctx)
+            msg, done = cmd.feed("Brass", ctx)
+            self.assertTrue(done)
+            stored = ctx.model.file.Objects.FindId(oid)
+            self.assertEqual(stored.Geometry.GetUserString("Material"), "Brass")
+            self.assertEqual(stored.Attributes.GetUserString("Material"), "")
+            self.assertTrue(ctx.undo.can_undo)
+
+        def test_unqualified_object_attach_never_silently_falls_back_to_attributes(self):
             ctx = Ctx()
             line = bridge.make_line((0, 0, 0), (1, 0, 0))
             oid, _ = ctx.model.add_object(line, "L")
+            patcher = patch.object(commands.SetUserTextCmd, "_OBJECT_USER_TEXT_QUALIFIED", False)
+            patcher.start()
+            self.addCleanup(patcher.stop)
             cmd = commands.SetUserTextCmd()
             cmd.begin(ctx)
             cmd.feed("L", ctx)
@@ -459,6 +480,76 @@ def _build_sdk_test_case():
                 msg, done = cmd.feed('""', ctx)
                 self.assertTrue(done)
                 self.assertEqual(ctx.model.file.Objects.FindId(oid).Geometry.GetUserString("Material"), "")
+
+        def test_analytic_solid_geometry_text_keeps_master_recipe_and_faces(self):
+            occt = bridge._occt()
+            self.assertIsNotNone(occt, "the exact kernel is required for this qualification")
+            ctx = Ctx()
+            solid = bridge.make_truncated_cone((0.0, 0.0, 0.0), 3.0, 1.0, 4.0)
+            oid, _ = ctx.model.add_object(solid, "Cone")
+            self.assertIsNotNone(kernel.master_of(solid))
+
+            def exact_state():
+                geom = ctx.model.file.Objects.FindId(oid).Geometry
+                master = kernel.master_of(geom)
+                return (master is not None, occt.face_types(master) if master is not None else None,
+                        kernel.recipe_of(geom), kernel.representation_of(geom))
+
+            def text():
+                return ctx.model.file.Objects.FindId(oid).Geometry.GetUserString("Material")
+
+            before = exact_state()
+            self.assertEqual(before[1], {"CONE": 1, "PLANE": 2})
+
+            def run(value):
+                cmd = commands.SetUserTextCmd()
+                cmd.begin(ctx)
+                cmd.feed("Cone", ctx)
+                cmd.feed("AttachTo=Object", ctx)
+                cmd.feed("Material", ctx)
+                return cmd.feed(value, ctx)
+
+            depth = len(ctx.undo._undo)
+            for value, want in (("Brass", "Brass"), ("Copper", "Copper"), ('""', "")):
+                msg, done = run(value)
+                self.assertTrue(done, msg)
+                self.assertEqual(text(), want, msg)
+                depth += 1
+                self.assertEqual(len(ctx.undo._undo), depth, f"{value!r}: one Undo step")
+                self.assertEqual(exact_state(), before, f"{value!r}: master, recipe and faces unchanged")
+                self.assertEqual(ctx.model.file.Objects.FindId(oid).Attributes.GetUserString("Material"), "")
+            # Undo walks back through delete, edit, create; Redo forward again.
+            for want in ("Copper", "Brass", ""):
+                record = ctx.undo.undo(ctx.model.snapshot())
+                self.assertIsNotNone(record)
+                ctx.model.restore(record.before)
+                self.assertEqual(text(), want)
+                self.assertEqual(exact_state(), before)
+            for want in ("Brass", "Copper", ""):
+                redo = ctx.undo.redo(ctx.model.snapshot())
+                self.assertIsNotNone(redo)
+                ctx.model.restore(redo.after)
+                self.assertEqual(text(), want)
+                self.assertEqual(exact_state(), before)
+            # Save and reload, in the interchange format and in the native container.
+            msg, done = run("Brass")
+            self.assertTrue(done, msg)
+            with tempfile.TemporaryDirectory() as td:
+                path = os.path.join(td, "cone.3dm")
+                self.assertTrue(ctx.model.save(path))
+                kernel.forget_masters()
+                back = [o.Geometry for o in r3.File3dm.Read(path).Objects]
+                restored, lost = bridge.rehydrate_document(back)
+                self.assertEqual((restored, lost), (1, 0))
+                self.assertEqual(back[0].GetUserString("Material"), "Brass")
+                self.assertEqual(occt.face_types(kernel.master_of(back[0])), before[1])
+                native_path = os.path.join(td, "cone.narwhal")
+                narwhal_document = _load("narwhal3d.narwhal_document", "narwhal3d/narwhal_document.py")
+                self.assertTrue(narwhal_document.save_model(ctx.model, native_path))
+                loaded = narwhal_document.load_model(native_path)
+                reloaded = next(o for o in loaded.file.Objects if o.Attributes.Name == "Cone")
+                self.assertEqual(reloaded.Geometry.GetUserString("Material"), "Brass")
+                self.assertEqual(occt.face_types(kernel.master_of(reloaded.Geometry)), before[1])
 
         def test_failed_rollback_disables_object_writes_and_preserves_recovery_undo(self):
             for rollback_fault in ("raises", "returns_false", "does_not_restore"):
