@@ -77,6 +77,7 @@ from . import select
 # unavailable or invalid so selection retains the exact Python/cache path below.
 from . import native_selection
 from . import native_pure
+from . import native_keymap_policy as _keymap_policy
 # SUB-OBJECT selection (Ctrl+Shift+click). A different chord and a different rule
 # from object selection -- the same chord both selects and deselects, so it
 # TOGGLES -- which is why it is not folded into `select.py`.
@@ -14066,118 +14067,21 @@ CLASSES = (
 )
 
 
-# (keymap name, space_type, key, modifiers, operator, command property)
-#
-# The keymap NAME matters: addon keymaps are looked up by name against the
-# active keyconfig, so an invented name (e.g. "THE REFERENCE CAD APPLICATION Shortcuts") registers
-# without error but is never consulted and the shortcuts silently never fire.
-# "3D View" and "Window" both exist in the default keyconfig.
-SHORTCUTS = (
-    ("3D View", "VIEW_3D", "ESC", {}, "narwhal.cancel", None),
-    ("3D View", "VIEW_3D", "RET", {}, "narwhal.repeat_last", None),
-    ("3D View", "VIEW_3D", "SPACE", {}, "narwhal.repeat_last", None),
-    ("3D View", "VIEW_3D", "DEL", {}, "narwhal.run_command", "Delete"),
-    ("Window", "EMPTY", "S", {"ctrl": True}, "narwhal.run_command", "Save"),
-    ("Window", "EMPTY", "O", {"ctrl": True}, "narwhal.run_command", "Open"),
-    # Verified (the reference CAD application documentation) "New Ctrl (CMD) + N". Claimed here so it
-    # does not fall through to Blender's own File > New, which would replace the
-    # Blender scene behind the document's back.
-    ("Window", "EMPTY", "N", {"ctrl": True}, "narwhal.run_command", "New"),
-    # Verified (the File menu resource) "E&xit Ctrl+Q". Claimed so it does not
-    # reach Blender's own quit, whose prompt is about the .blend scene.
-    ("Window", "EMPTY", "Q", {"ctrl": True}, "narwhal.run_command", "Exit"),
-    # Verified (SetDisplayMode) "Ctrl (CMD) + Alt + G Ghosted, R Rendered,
-    # S Shaded, W Wireframe, X XRay" -- the active viewport's display mode.
-    ("Window", "EMPTY", "W", {"ctrl": True, "alt": True}, "narwhal.run_command",
-     "SetDisplayMode Wireframe"),
-    ("Window", "EMPTY", "S", {"ctrl": True, "alt": True}, "narwhal.run_command",
-     "SetDisplayMode Shaded"),
-    ("Window", "EMPTY", "R", {"ctrl": True, "alt": True}, "narwhal.run_command",
-     "SetDisplayMode Rendered"),
-    ("Window", "EMPTY", "G", {"ctrl": True, "alt": True}, "narwhal.run_command",
-     "SetDisplayMode Ghosted"),
-    ("Window", "EMPTY", "X", {"ctrl": True, "alt": True}, "narwhal.run_command",
-     "SetDisplayMode XRay"),
-    # Verified (the reference CAD application documentation) "Print Ctrl (CMD) + P".
-    ("Window", "EMPTY", "P", {"ctrl": True}, "narwhal.run_command", "Print"),
-    # the reference CAD application's undo/redo shortcuts. Verified -- the reference CAD application documentation lists
-    # "Ctrl (CMD) + Z" against Edit > Undo and "Ctrl (CMD) + Y" against
-    # Edit > Redo.
-    #
-    # These MUST be claimed rather than left to Blender. Blender's Ctrl+Z runs
-    # `ed.undo`, which reverts the Blender scene and knows nothing about the
-    # .3dm document -- so it would silently desynchronise the two: the viewport
-    # would show one model and the saved file another. The suppression walk
-    # deliberately ignores Ctrl combos ("the rest are harmless"), which was true
-    # until undo existed; binding ours in the addon keyconfig takes precedence.
-    #
-    # Shift+Ctrl+Z is Blender's redo. It is bound here too, to Redo, so the
-    # habit does not fall through to `ed.redo`.
-    ("Window", "EMPTY", "Z", {"ctrl": True}, "narwhal.run_command", "Undo"),
-    ("Window", "EMPTY", "Y", {"ctrl": True}, "narwhal.run_command", "Redo"),
-    ("Window", "EMPTY", "Z", {"ctrl": True, "shift": True},
-     "narwhal.run_command", "Redo"),
-    ("Window", "EMPTY", "F1", {}, "narwhal.run_command", "Help"),
-    # the reference CAD application's CLIPBOARD shortcuts. Verified (the reference CAD application documentation, which carries
-    # all three): "Cut ... Edit > Cut ... Ctrl (CMD) + X", "CopyToClipboard ...
-    # Edit > Copy ... Ctrl (CMD) + C", and Paste on the same page.
-    #
-    # Blender owns Ctrl+C/Ctrl+V as `view3d.copybuffer`/`view3d.pastebuffer`, which
-    # duplicate only display objects and never touch the document. Those operators remain
-    # suppressed; these bindings run the document-fragment commands instead. Text editors
-    # and the bug/print fields intercept their own clipboard keys earlier in the modal path.
-    ("Window", "EMPTY", "C", {"ctrl": True}, "narwhal.run_command",
-     "CopyToClipboard"),
-    ("Window", "EMPTY", "V", {"ctrl": True}, "narwhal.run_command", "Paste"),
-    ("Window", "EMPTY", "X", {"ctrl": True}, "narwhal.run_command", "Cut"),
-    # Join. Verified: the reference CAD application documentation lists "Ctrl (CMD) + J" against
-    # Edit > Join. Blender's Ctrl+J is `object.join`, which welds Blender MESHES
-    # and knows nothing about the .3dm document -- exactly the desynchronisation
-    # trap the Ctrl+Z note above describes, so this one is claimed for the same
-    # reason.
-    ("Window", "EMPTY", "J", {"ctrl": True}, "narwhal.run_command", "Join"),
-    # Control points on/off. Verified: the reference CAD application documentation lists F10 against
-    # Edit > Control Points > Control Points On, and F11 against Control Points
-    # Off (whose page is the PointsOff anchor of the same topic).
-    ("Window", "EMPTY", "F10", {}, "narwhal.run_command", "PointsOn"),
-    ("Window", "EMPTY", "F11", {}, "narwhal.run_command", "PointsOff"),
-    # Ortho. Verified (the reference CAD application documentation): "The Ortho command, clicking Ortho in the
-    # status bar, and the F8 key, are all toggles."
-    ("Window", "EMPTY", "F8", {}, "narwhal.run_command", "Ortho"),
-)
-
-# Characters the user can "just start typing" to begin a command.
-# Letters a-z only: every command in the table starts with a letter, and
-# binding digits would clobber Blender's 1/2/3/7 viewport-navigation shortcuts
-# (worth keeping). Add digits here for full the reference CAD application digit-typing if ever wanted.
-TYPEABLE = [chr(c) for c in range(ord("a"), ord("z") + 1)]
-
-# Blender key types are uppercase ("A".."Z"); TYPEABLE holds the lowercase
-# characters the buffer receives. The suppression walk needs the key
-# types, so keep both spellings next to each other.
-TYPEABLE_UPPER = [c.upper() for c in TYPEABLE]
-
-# the modifier combinations the reference CAD application's right-button navigation uses. A Blender
-# keymap item matches an EXACT modifier set, so a bare RIGHTMOUSE binding does
-# NOT fire for Ctrl+RIGHTMOUSE -- every combination needs its own item. Derived
-# from the table in `navigate.py` so the two cannot drift apart.
-NAV_MODIFIERS = (
-    {},
-    {"shift": True},
-    {"ctrl": True},
-    {"alt": True},
-    {"ctrl": True, "shift": True},
-    {"shift": True, "alt": True},
-    {"ctrl": True, "alt": True},
-    {"ctrl": True, "shift": True, "alt": True},
-)
+# Application shortcut registration tables (owned by native/ui_core/src/keymap_policy.rs).
+_KEYMAP_TABLES = _keymap_policy.tables()
+SHORTCUTS = _KEYMAP_TABLES["shortcuts"]
+TYPEABLE = _KEYMAP_TABLES["typeable"]
+TYPEABLE_UPPER = _KEYMAP_TABLES["typeable_upper"]
+NAV_MODIFIERS = _KEYMAP_TABLES["nav_modifiers"]
+CTRL_WHEEL_ZOOM_KEYS = _KEYMAP_TABLES["ctrl_wheel_zoom_keys"]
+SUPPRESS_TARGET_KEYMAPS = _KEYMAP_TABLES["suppress_target_keymaps"]
 
 
 _keymap_entries = []  # (keymap, keymap_item) pairs we own
 
 
 def _register_keymaps():
-    """Install the reference CAD application's shortcuts into the addon keyconfig."""
+    """Install the application's shortcuts into the Blender addon keyconfig (bpy host glue)."""
     kc = bpy.context.window_manager.keyconfigs.addon
     if kc is None:  # can happen in some headless configurations
         return
@@ -14194,7 +14098,6 @@ def _register_keymaps():
         km = _keymap(km_name, space_type)
         kmi = km.keymap_items.new(idname, key, "PRESS", **mods)
         if prop is not None:
-            # operator properties live on kmi.properties, never on the kmi
             setattr(kmi.properties, prop, value)
         _keymap_entries.append((km, kmi))
 
@@ -14202,20 +14105,6 @@ def _register_keymaps():
         _add(km_name, space_type, key, mods, idname,
              "command" if command is not None else None, command)
 
-    # "just start typing" — bind each letter to begin_typing(char=...).
-    # Letters are uppercase keys in Blender (Shift is a modifier); we bind the
-    # unshifted key and pass the lowercase character so the buffer holds
-    # lowercase command names.
-    # bind the SHIFTED key too, with the same lowercase char. the reference CAD application's
-    # command line is case-insensitive (BOX/Box/box), so a capital must do
-    # exactly what its lowercase twin does. disabled 14 of Blender's
-    # Shift+letter shortcuts (Shift+D duplicate, Shift+X delete, ...), so
-    # without this binding Shift+letter is a dead key.
-    # bind into BOTH the viewport ("3D View") and the command bar
-    # ("Info") keymaps. Keymaps are region-scoped, so without the "Info" copy
-    # typing only started a command when the pointer happened to hover a
-    # viewport. "Info" is the real keymap for the INFO area (space_type=INFO,
-    # region=WINDOW), so it is in the active keyconfig and fires over the bar.
     for km_name, space_type in (("3D View", "VIEW_3D"), ("Info", "INFO")):
         for ch in TYPEABLE:
             _add(km_name, space_type, ch.upper(), {}, "narwhal.begin_typing",
@@ -14223,43 +14112,21 @@ def _register_keymaps():
             _add(km_name, space_type, ch.upper(), {"shift": True},
                  "narwhal.begin_typing", "char", ch.lower())
 
-    # the reference CAD application navigates by dragging the RIGHT button. One binding per
-    # modifier combination, because a keymap item matches an EXACT modifier set:
-    # a bare RIGHTMOUSE item does not fire for Ctrl+RIGHTMOUSE. The operator
-    # itself decides what each combination means (and whether the pane is
-    # perspective), so this list only has to cover the combinations the reference CAD application uses.
     for mods in NAV_MODIFIERS:
         _add("3D View", "VIEW_3D", "RIGHTMOUSE", mods, "narwhal.navigate",
              None, None)
 
-    # The MIDDLE button, same shape and the same reason: one item per modifier
-    # combination, because a keymap item matches an EXACT modifier set. the reference CAD application's
-    # MMB tables use Ctrl, Shift and Alt (the reference CAD application documentation), and NAV_MODIFIERS
-    # already enumerates exactly those combinations.
-    #
-    # These MUST be claimed. Blender's MMB is `view3d.rotate` and its Shift/Ctrl
-    # variants are pan and zoom -- close enough to look right and wrong in the
-    # details, which is the same trap documents for the right button.
     for mods in NAV_MODIFIERS:
         _add("3D View", "VIEW_3D", "MIDDLEMOUSE", mods, "narwhal.navigate_mmb",
              None, None)
 
-    # Ctrl+wheel zooms about the VIEW CENTRE (the bare wheel zooms about the
-    # cursor -- `apply_navigation_preferences`). Verified (the reference CAD application documentation, Keys):
-    # "Ctrl (CMD) + Mouse wheel -- Zoom In and Out (Focus on view center)". Blender's
-    # own Ctrl+wheel PANS sideways. `use_cursor_init=False` is what makes Blender's
-    # zoom ignore the cursor (view3d_navigate.cc clears ZOOM_TO_MOUSE without it).
-    for key, delta in (CTRL_WHEEL_ZOOM_KEYS):
+    for key, delta in CTRL_WHEEL_ZOOM_KEYS:
         km = _keymap("3D View", "VIEW_3D")
         kmi = km.keymap_items.new("view3d.zoom", key, "PRESS", ctrl=True)
         kmi.properties.delta = delta
         kmi.properties.use_cursor_init = False
         _keymap_entries.append((km, kmi))
 
-
-#: 's Ctrl+wheel bindings (key, zoom step): in = closer, out = farther, the same
-#: event types Blender's bare-wheel zoom uses
-CTRL_WHEEL_ZOOM_KEYS = (("WHEELINMOUSE", 1), ("WHEELOUTMOUSE", -1))
 
 #: Wheel zoom focuses on the initial cursor location. The bare wheel uses Blender's
 #: `view3d.zoom`,
@@ -14282,265 +14149,48 @@ def apply_navigation_preferences():
         return False
 
 
-# ---------------------------------------------------------------------------
-# silence Blender's competing bare-letter shortcuts
-#
-# Blender's G/S/R/X (transform.translate/resize/rotate, object.delete) live in
-# the "Object Mode" keymap, which is a DIFFERENT keymap from our "3D View"
-# bindings. Whether ours win is decided by C-level handler order Python cannot
-# inspect — and a stray Blender transform would move the mesh WITHOUT touching
-# the rhino3dm document, so Save would write stale coordinates. Rather than
-# gamble on precedence, switch the competitors off. Then it does not matter
-# who would have won.
-#
-# Measured in a real GUI session (the live keymap checks, and the review
-# audit that produced these exact numbers):
-#  * kmi.active is writable on wm.keyconfigs.user items and survives update
-#  * 29 competing items: 21 in "Object Mode", 8 in "3D View", 0 in
-#   "Object Non-modal". ALL 29 are active in a factory config — none are
-#   off by default.
-#  * They collapse to 25 recorded DESCRIPTORS because 4 (name,key,idname)
-#   triples are shared by two items each that differ only in their operator
-#  * Their operator properties distinguish A/object.select_all (select vs deselect),
-#    X/object.delete,
-#   M/wm.call_menu, H/object.hide_view_set. Suppress disables both sharers
-#   and restore re-enables both, so this is symmetric *today*; it would stop
-#   being exact only if a user config left one sharer off.
-#  * 14 of the 29 are SHIFT+letter (Shift+A add menu, Shift+D duplicate,
-#   Shift+X delete, Shift+C view_all, Shift+B zoom border, ...): the
-#   predicate deliberately ignores `shift` — see _is_competing_letter.
-#  * "Object Mode" does NOT exist under `blender -b` (per-mode keymaps are
-#   created lazily on region init) -> the code must tolerate missing keymaps
-#   and the real assertion has to run in a GUI window.
-#  * launch/bootstrap.py pins use_preferences_save=False, so none of this
-#   persists into the user's real Blender prefs
-# ---------------------------------------------------------------------------
-
-SUPPRESS_TARGET_KEYMAPS = ("Object Mode", "3D View", "Object Non-modal")
-
 _suppressed = []  # (keymap name, key, idname) descriptors of items we switched off
 _suppress_done = False
 
 
-def _is_competing_letter(kmi):
-    """An A-Z key press, with or without Shift, bound to a non-reference CAD application operator.
-
-    `shift` is deliberately NOT excluded: 14 of the 29 competitors are
-    Shift+letter (Shift+A add menu, Shift+D duplicate, Shift+X delete,
-    Shift+C view-all, Shift+B zoom-border), and a the reference CAD application clone wants those gone
-    too. Ctrl/Alt/OS combos ARE excluded — Ctrl+S/Ctrl+O are ours and the rest
-    are harmless.
-
-    Consequence to be aware of: with Blender's Shift+letter actions disabled and
-    our own bindings being unshifted-only, Shift+letter is currently a dead key.
-    the reference CAD application types a capital letter into the command line instead.
-    """
-    return (kmi.map_type == "KEYBOARD"
-            and kmi.type in TYPEABLE_UPPER
-            and not kmi.ctrl and not kmi.alt and not kmi.oskey
-            and not kmi.idname.startswith("narwhal."))
-
-
-def _is_competing_destructive(kmi):
-    """A non-letter key bound to a Blender operator that would edit geometry.
-
-    Blender's `object.delete` is bound to **DEL** in the `Object Mode` keymap and bypasses
-    keymap -- twice -- and `_is_competing_letter` could not see it, because that
-    predicate matches `kmi.type in TYPEABLE_UPPER` and `DEL` is not a letter. So the
-    Delete key removed the BLENDER object and left the .3dm entry untouched, and the
-    next `rebuild_display` (which every control-point move ends with) recreated it
-    from the document. The object was never deleted at all; it only looked deleted
-    until something forced a rebuild.
-
-    This is the same class of hazard the letter predicate exists for -- "a stray
-    Blender edit that does not reach the document, so Save writes stale
-    coordinates" -- so it is suppressed the same way, through the same descriptor
-    recording, and restored by the same code.
-
-    Ctrl/Alt combinations are excluded for the same reason as there: Ctrl+Z is ours
-    and the rest are harmless.
-    """
-    return (kmi.map_type == "KEYBOARD"
-            and kmi.type in DESTRUCTIVE_KEYS
-            and not kmi.ctrl and not kmi.alt and not kmi.oskey
-            and not kmi.idname.startswith("narwhal."))
-
-
-#: Non-letter keys whose Blender bindings would change geometry behind the
-#: document's back. `DEL`/`BACK_SPACE` are Blender's `object.delete`; both are
-#: the reference CAD application's Delete (the reference CAD application documentation: "Press the Delete key").
-DESTRUCTIVE_KEYS = ("DEL", "BACK_SPACE")
-
-#: Blender OPERATORS that add or remove objects without telling the rhino3dm
-#: document. Matched by operator name rather than by key, deliberately: a rebind
-#: changes the key but not the operator, and the operator is what does the damage.
-#:
-#: Blender's `view3d.copybuffer` / `view3d.pastebuffer` duplicate only the display
-#: object and never update the document, leaving no corresponding `File3dm` entry.
-#: `_BooleanCmd` then asks `ctx.geom_by_name` for it, gets None, and reports "No
-#: solid named ...". It would not have been SAVED either, which is the worse half.
-#:
-#: Verified (a focused runtime check, in a real window because headless loads
-#: only ~108 of 280 keymaps): after our existing suppression, `3D View Ctrl+C ->
-#: view3d.copybuffer`, `3D View Ctrl+V -> view3d.pastebuffer`, `Object Mode Alt+D ->
-#: object.duplicate_move_linked` and `Object Mode Ctrl+J -> object.join` were all
-#: still ACTIVE, while `Shift+D` duplicate and `DEL`/`X` delete were already off.
-#:
-#: This also corrects `_is_competing_letter`'s claim that Ctrl combinations "are
-#: harmless" apart from Ctrl+Z. Three of the four above are Ctrl or Alt, which is
-#: exactly why they slipped through a predicate that only looks at bare letters.
-DOCUMENT_BYPASS_OPERATORS = (
-    "view3d.copybuffer",
-    "view3d.pastebuffer",
-    "object.duplicate_move_linked",
-    "object.duplicate_move",
-    "object.join",
-)
-
-#: Operator PREFIXES whose operators edit object data. Broader than the explicit list
-#: above, and it exists because widening the audit found fourteen more siblings the
-#: moment Ctrl/Alt combinations were included -- among them `Alt+G`
-#: (`object.location_clear`), `Alt+R` (`object.rotation_clear`), `Alt+S`
-#: (`object.scale_clear`) and `Ctrl+M` (`transform.mirror`). Each of those MOVES or
-#: RESHAPES the Blender object while the `.3dm` keeps the old coordinates, so Save
-#: would write a model that does not match the screen.
-#:
-#: Matched by prefix rather than enumerated, so Blender adding another one is covered
-#: by default. `the live-window UI checks` imports these two tuples instead of restating them,
-#: so the audit and the suppression cannot drift apart.
-DOCUMENT_MUTATOR_PREFIXES = (
-    "object.", "mesh.", "curve.", "transform.",
-    "view3d.copybuffer", "view3d.pastebuffer",
-)
-
-#: Operators matching :data:`DOCUMENT_MUTATOR_PREFIXES` that are nonetheless SAFE --
-#: they change selection or mode, not geometry. Keeping them live matters: the
-#: selection is how every the reference CAD application command takes its input.
-DOCUMENT_MUTATOR_SAFE = (
-    "object.select", "object.mode_set", "object.hide_view_clear",
-    "object.editmode_toggle",
-)
-
-#: Keymaps whose bindings can actually fire in our app. The suppression is limited to
-#: these on purpose: the same operators appear in Armature/Mesh/Sequencer/Node
-#: keymaps, and we never enter those modes, so disabling them would be over-broad --
-#: and over-broad suppression is harder to reason about than targeted suppression.
-DOCUMENT_BYPASS_KEYMAPS = ("3D View", "Object Mode", "Object Non-modal")
-
-
-def _claimed_key_combos():
-    """``{(key, ctrl, shift, alt)}`` that WE bind, from :data:`SHORTCUTS`.
-
-    A combination we claim ourselves must not be suppressed -- our addon keymap takes
-    precedence over Blender's, so disabling Blender's copy as well would be harmless
-    but pointless, and disabling application-defined would be a bug. Computed from the table rather
-    than hand-listed so claiming a new key excuses it automatically.
-    """
-    out = set()
-    for _km, _sp, key, mods, _idn, _cmd in SHORTCUTS:
-        out.add((key, bool(mods.get("ctrl")), bool(mods.get("shift")),
-                 bool(mods.get("alt"))))
-    return out
-
-
-def _is_competing_document_bypass(kmi, keymap_name):
-    """A Blender binding that would edit object data outside the document.
-
-    See :data:`DOCUMENT_BYPASS_OPERATORS` for the affected bindings,
-    and :data:`DOCUMENT_MUTATOR_PREFIXES` for the fourteen siblings that turned up as
-    soon as modifier combinations were audited at all.
-
-    Matched on the OPERATOR, so a user rebinding Ctrl+C elsewhere is still covered, and
-    scoped to :data:`DOCUMENT_BYPASS_KEYMAPS` so we do not reach into Armature, Mesh,
-    Sequencer or Node keymaps for modes we never enter -- over-broad suppression is
-    harder to reason about than targeted suppression.
-
-    NOT restricted by modifier, unlike `_is_competing_letter`: the whole point is that
-    these ARE modifier combinations, and that predicate's claim that Ctrl combos "are
-    harmless" is what let Ctrl+C/Ctrl+V through.
-    """
-    if keymap_name not in DOCUMENT_BYPASS_KEYMAPS:
-        return False
-    if kmi.map_type != "KEYBOARD" or kmi.idname.startswith("narwhal."):
-        return False
-    if kmi.idname in DOCUMENT_BYPASS_OPERATORS:
-        return True
-    if kmi.idname.startswith(DOCUMENT_MUTATOR_SAFE):
-        return False
-    if not kmi.idname.startswith(DOCUMENT_MUTATOR_PREFIXES):
-        return False
-    # A BARE letter is `_is_competing_letter`'s job; leave it there so the two
-    # predicates do not both claim the same item and confuse the restore bookkeeping.
-    if (kmi.type in TYPEABLE_UPPER
-            and not (kmi.ctrl or kmi.alt or kmi.oskey)):
-        return False
-    return (kmi.type, bool(kmi.ctrl), bool(kmi.shift),
-            bool(kmi.alt)) not in _claimed_key_combos()
-
-
-def _is_competing_rmb(kmi, keymap_name):
-    """A RIGHTMOUSE binding that would fight the reference CAD application's right-button navigation.
-
-    the reference CAD application drags the view with the right button; Blender uses it for the
-    context menu, the 3D cursor, lasso select and -- worst -- a Shift+RMB drag
-    bound to ``transform.translate``, which would MOVE geometry in Blender
-    without updating the rhino3dm document, so Save would write stale
-    coordinates. That is the same data-integrity hazard the shortcut suppression
-    closes, so navigation cannot simply be added alongside these bindings.
-
-    The list of (keymap, operator) pairs is measured, and lives in the pure
-    ``navigate`` module so it is unit-tested (spike/test_navigate.py) and shared with
-    runtime validation.
-    """
-    return (kmi.map_type == "MOUSE"
-            and kmi.type == "RIGHTMOUSE"
-            and not kmi.idname.startswith("narwhal.")
-            and nav.is_rmb_competitor(keymap_name, kmi.idname))
-
-
 def _target_keymaps():
-    """The target keymaps, as a {name: KeyMap} dict (absent ones skipped).
-
-    NOTE: `keyconfigs.user` is a bpy_struct — only its `.keymaps` COLLECTION
-    supports `.get(name)`. `user.get(name)` raises TypeError ("this type
-    doesn't support IDProperties"). Verified in focused runtime checks.
-    """
+    """The target keymaps, as a {name: KeyMap} dict (bpy host glue)."""
     kms = bpy.context.window_manager.keyconfigs.user.keymaps
     return {name: kms.get(name) for name in SUPPRESS_TARGET_KEYMAPS}
 
 
 def suppress_blender_shortcuts() -> bool:
-    """Disable Blender's bare-letter shortcuts in the keymaps we sit in.
-
-    Returns True once every target keymap has been inspected at least once.
-    "Object Mode" is created lazily on first region init, so a single pass on
-    the first tick may miss it; the caller retries on later ticks until all
-    targets exist (or a cap is reached).
-
-    The items are recorded by *descriptor* (keymap name, key, idname), NOT by
-    Python KeyMapItem wrapper: Blender re-materialises the merged user keymaps
-    (e.g. on keyconfigs.update), which invalidates stale wrappers — writing
-    through one is a silent no-op, and holding one across unregister is a
-    use-after-free (segfault, observed). A descriptor re-resolves against the
-    live keymap each pass, so suppress/restore stay exact inverses.
-    """
+    """Disable competing host shortcuts via Rust policy (bpy host glue)."""
     global _suppress_done
     pending = []
+    candidates = []
+    descriptors = []
     for name, km in _target_keymaps().items():
         if km is None:
             pending.append(name)
             continue
         for kmi in km.keymap_items:
-            # adds the RIGHTMOUSE competitors to the same walk, so they are
-            # recorded and restored by exactly the same descriptor machinery.
-            if ((_is_competing_letter(kmi) or _is_competing_rmb(kmi, name)
-                    or _is_competing_destructive(kmi)
-                    or _is_competing_document_bypass(kmi, name))
-                    and kmi.active):
-                kmi.active = False
-                desc = (name, kmi.type, kmi.idname)
-                if desc not in _suppressed:
-                    _suppressed.append(desc)
+            if not kmi.active:
+                continue
+            candidates.append((name, kmi))
+            descriptors.append((
+                name,
+                kmi.idname,
+                kmi.map_type,
+                kmi.type,
+                kmi.value,
+                bool(kmi.ctrl),
+                bool(kmi.shift),
+                bool(kmi.alt),
+                bool(kmi.oskey),
+                bool(kmi.any),
+            ))
+    for idx, _reason in _keymap_policy.evaluate_suppression(descriptors):
+        name, kmi = candidates[idx]
+        kmi.active = False
+        desc = (name, kmi.type, kmi.idname)
+        if desc not in _suppressed:
+            _suppressed.append(desc)
     _suppress_done = not pending
     return _suppress_done
 

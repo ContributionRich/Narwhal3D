@@ -52,6 +52,8 @@ EXPORTS = (
     "narwhal_ui_draw_list_line_width", "narwhal_ui_draw_list_lines", "narwhal_ui_draw_list_projected", "narwhal_ui_draw_list_rect", "narwhal_ui_draw_list_text", "narwhal_ui_draw_list_text_clip", "narwhal_ui_draw_list_text_raw",
     "narwhal_ui_draw_list_tris", "narwhal_ui_draw_list_validate",
     "narwhal_ui_glyph_abi", "narwhal_ui_glyph_batch", "narwhal_ui_glyph_bounds",
+    "narwhal_ui_keymap_policy_abi", "narwhal_ui_keymap_policy_eval_v1",
+    "narwhal_ui_keymap_policy_tables_v1",
     "narwhal_ui_modal_abi", "narwhal_ui_modal_guard", "narwhal_ui_modal_plan",
     "narwhal_ui_route_abi", "narwhal_ui_route_console",
     "narwhal_ui_scale_compute",
@@ -169,6 +171,7 @@ def fake_library(editor=1, popup=1, missing=(), state_bytes=88, edit_status=0, r
     add_transcript_fixture(lib, transcript, capabilities, request_bytes, reply_bytes, transcript_fault)
     add_content_fixture(lib)
     lib.narwhal_ui_glyph_abi = lambda: 1
+    lib.narwhal_ui_keymap_policy_abi = lambda: 1
     lib.narwhal_ui_cmdbar_abi = lambda: 1
     lib.narwhal_ui_completion_abi = lambda: 1
     lib.narwhal_ui_text_layout_abi = lambda: 1
@@ -190,7 +193,7 @@ def execute_probe(command, **kwargs):
     return types.SimpleNamespace(stdout=output.getvalue())
 
 
-def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capabilities=7, content=1, cmdbar=1, completion=1, text_layout=1, theme=1):
+def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capabilities=7, content=1, cmdbar=1, completion=1, text_layout=1, keymap_policy=1, theme=1):
     """Synthetic mapped PE32+ with distinct, nonoverlapping export tables/code."""
     data = bytearray(0x3200)
     data[:2] = b"MZ"
@@ -218,7 +221,8 @@ def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capab
         value = {"narwhal_popup_abi": popup, "narwhal_transcript_abi": transcript,
                  "narwhal_transcript_capabilities": capabilities, "narwhal_ui_cmdbar_abi": cmdbar,
                  "narwhal_ui_completion_abi": completion,
-                 "narwhal_ui_content_abi": content, "narwhal_ui_text_layout_abi": text_layout,
+                 "narwhal_ui_content_abi": content, "narwhal_ui_keymap_policy_abi": keymap_policy,
+                 "narwhal_ui_text_layout_abi": text_layout,
                  "narwhal_ui_theme_abi": theme}.get(symbol, editor)
         data[at(function_rva):at(function_rva) + 6] = b"\xb8" + struct.pack("<I", value) + b"\xc3"
         if unknown and symbol == "narwhal_popup_abi":
