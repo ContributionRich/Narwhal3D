@@ -54,7 +54,6 @@ import math
 import os
 import re
 import tempfile
-import xml.etree.ElementTree as ET
 
 import rhino3dm as r3
 
@@ -80,10 +79,6 @@ DXF_UNITS = {1: "Inches", 2: "Feet", 3: "Miles", 4: "Millimeters", 5: "Centimete
 #: OURS: AutoCAD Color Index 1..7 -> RGB for the layers a DXF brings in; others grey.
 ACI_RGB = {1: (255, 0, 0), 2: (255, 255, 0), 3: (0, 255, 0), 4: (0, 255, 255),
            5: (0, 0, 255), 6: (255, 0, 255), 7: (0, 0, 0)}
-
-#: CSS absolute units in mm (SVG `width`/`height`)
-SVG_UNIT_MM = {"mm": 1.0, "cm": 10.0, "in": 25.4, "pt": 25.4 / 72.0, "pc": 25.4 / 6.0,
-               "px": 25.4 / 96.0, "": 25.4 / 96.0, "q": 0.25}
 
 
 class Imported:
@@ -286,50 +281,17 @@ def _dxf_from_dict(data, model):
     return out
 
 
-# --------------------------------------------------------------------------- SVG
-
-def _num_unit(text):
-    m = re.match(r"\s*([-+]?[\d.]+(?:[eE][-+]?\d+)?)\s*([a-zA-Z%]*)", text or "")
-    if not m:
-        return None, None
-    return float(m.group(1)), m.group(2).lower()
+# --------------------------------------------------------------------------- SVG / 2D affine helpers
 
 
 def _mat_mul(a, b):
-    """2x3 affine matrices (a, b, c, d, e, f) as in SVG: x' = a x + c y + e."""
+    """2x3 affine matrices (a, b, c, d, e, f): x' = a x + c y + e."""
     return (a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1],
             a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
             a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5])
 
 
 IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
-
-
-def _parse_transform(text):
-    m = IDENTITY
-    for name, args in re.findall(r"([a-zA-Z]+)\s*\(([^)]*)\)", text or ""):
-        v = [float(x) for x in re.findall(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?", args)]
-        name = name.lower()
-        if name == "matrix" and len(v) == 6:
-            t = tuple(v)
-        elif name == "translate":
-            t = (1, 0, 0, 1, v[0], v[1] if len(v) > 1 else 0.0)
-        elif name == "scale":
-            t = (v[0], 0, 0, v[1] if len(v) > 1 else v[0], 0, 0)
-        elif name == "rotate":
-            a = math.radians(v[0])
-            t = (math.cos(a), math.sin(a), -math.sin(a), math.cos(a), 0, 0)
-            if len(v) == 3:
-                t = _mat_mul(_mat_mul((1, 0, 0, 1, v[1], v[2]), t),
-                             (1, 0, 0, 1, -v[1], -v[2]))
-        elif name == "skewx":
-            t = (1, 0, math.tan(math.radians(v[0])), 1, 0, 0)
-        elif name == "skewy":
-            t = (1, math.tan(math.radians(v[0])), 0, 1, 0, 0)
-        else:
-            continue
-        m = _mat_mul(m, t)
-    return m
 
 
 def _apply(m, p):
@@ -376,209 +338,61 @@ def _conic(cx, cy, rx, ry, m):
     return nc
 
 
-def _svg_style(el, inherited):
-    """Computed subset of SVG style needed for import (paint + visibility)."""
-    style = dict(inherited)
-    for part in (el.get("style") or "").split(";"):
-        if ":" in part:
-            key, value = part.split(":", 1)
-            style[key.strip().lower()] = value.strip()
-    for key in ("stroke", "fill", "display", "visibility"):
-        if el.get(key) is not None:
-            style[key] = el.get(key).strip()
-    return style
-
-
-def _svg_rgb(value):
-    """Common SVG colour spellings -> 8-bit RGB, or None for no paint/unknown."""
-    text = (value or "").strip().lower()
-    if not text or text in ("none", "transparent", "currentcolor") or text.startswith("url("):
-        return None
-    named = {"black": (0, 0, 0), "white": (255, 255, 255), "red": (255, 0, 0),
-             "green": (0, 128, 0), "blue": (0, 0, 255), "yellow": (255, 255, 0),
-             "cyan": (0, 255, 255), "aqua": (0, 255, 255),
-             "magenta": (255, 0, 255), "fuchsia": (255, 0, 255),
-             "gray": (128, 128, 128), "grey": (128, 128, 128)}
-    if text in named:
-        return named[text]
-    if re.fullmatch(r"#[0-9a-f]{3}", text):
-        return tuple(int(ch * 2, 16) for ch in text[1:])
-    if re.fullmatch(r"#[0-9a-f]{6}", text):
-        return tuple(int(text[i:i + 2], 16) for i in (1, 3, 5))
-    match = re.fullmatch(r"rgb\s*\(([^)]*)\)", text)
-    if match:
-        bits = [x.strip() for x in match.group(1).split(",")]
-        if len(bits) == 3:
-            try:
-                if all(x.endswith("%") for x in bits):
-                    return tuple(max(0, min(255, round(float(x[:-1]) * 2.55))) for x in bits)
-                return tuple(max(0, min(255, round(float(x)))) for x in bits)
-            except ValueError:
-                return None
-    return None
-
-
 def _read_svg(path, model, offset=(0.0, 0.0)):
-    from . import svgpath
+    from . import native_svg_import
 
-    root = ET.parse(path).getroot()
-    vb = [float(v) for v in re.split(r"[\s,]+", (root.get("viewBox") or "").strip()) if v]
-    w, wu = _num_unit(root.get("width"))
-    h, hu = _num_unit(root.get("height"))
-    if len(vb) == 4 and w and wu in SVG_UNIT_MM and wu != "%":
-        s = w * SVG_UNIT_MM[wu] / vb[2]          # mm per user unit
-        unit_note = f"user unit = {s:g} mm (width {w:g}{wu} / viewBox {vb[2]:g})"
-    else:
-        s = SVG_UNIT_MM["px"]
-        unit_note = "user unit = 1 px = 1/96 in"
-    if len(vb) == 4:
-        top = vb[1] + vb[3]
-        left = vb[0]
-    else:
-        left = 0.0
-        top = (h * SVG_UNIT_MM.get(hu, SVG_UNIT_MM["px"]) / s) if h else 0.0
-    k = s / _units().UNIT_SCALE_MM[_model_unit(model)]   # model units per user unit
-    # user -> model: x' = k (x - left), y' = k (top - y), plus an optional
-    # model-space page offset used by PDF/AI multi-page import.
-    base = (k, 0.0, 0.0, -k, -k * left + offset[0], k * top + offset[1])
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    unit_scale_mm = _units().UNIT_SCALE_MM[_model_unit(model)]
+    plan = native_svg_import.plan_svg_bytes(raw, unit_scale_mm, offset)
+
     out = Imported()
-    if len(vb) == 4:
-        out.page_size = (abs(vb[2] * k), abs(vb[3] * k))
-    elif w and h:
-        out.page_size = (abs(w * SVG_UNIT_MM.get(wu, SVG_UNIT_MM["px"]) /
-                             _units().UNIT_SCALE_MM[_model_unit(model)]),
-                         abs(h * SVG_UNIT_MM.get(hu, SVG_UNIT_MM["px"]) /
-                             _units().UNIT_SCALE_MM[_model_unit(model)]))
-    arcs = skipped = clipped = 0
-    ids = {el.get("id"): el for el in root.iter() if el.get("id")}
-    layer_colors = {}
+    out.page_size = plan.page_size
+    out.layers.update(plan.layers)
+    for kind, payload, base_name, layer_name in plan.items:
+        if kind == "line":
+            p0, p1 = payload
+            geom = r3.LineCurve(r3.Point3d(p0[0], p0[1], 0.0),
+                                r3.Point3d(p1[0], p1[1], 0.0))
+        elif kind == "polyline":
+            geom = r3.PolylineCurve([r3.Point3d(x, y, 0.0) for x, y in payload])
+        elif kind == "cubic":
+            _closed, ctrl = payload
+            n_spans = (len(ctrl) - 1) // 3
+            geom = r3.NurbsCurve(3, False, 4, len(ctrl))
+            for i, (x, y) in enumerate(ctrl):
+                geom.Points[i] = r3.Point4d(x, y, 0.0, 1.0)
+            knots = [float(i) for i in range(n_spans + 1) for _ in range(3)]
+            for i, kv in enumerate(knots):
+                geom.Knots[i] = kv
+        elif kind == "conic":
+            geom = r3.Circle(r3.Point3d(0, 0, 0), 1.0).ToNurbsCurve()
+            for i, (x, y, w) in enumerate(payload):
+                geom.Points[i] = r3.Point4d(x * w, y * w, 0.0, w)
+        else:
+            raise native_svg_import.NativeSvgImportError(
+                f"unknown SVG import plan item kind {kind!r}")
+        out.items.append((geom, base_name, layer_name))
 
-    def item_layer(label, style):
-        # A stroked path uses its stroke colour; a fill-only path uses its fill.
-        # Unknown/default paint stays black, matching SVG's default fill.
-        rgb = _svg_rgb(style.get("stroke")) or _svg_rgb(style.get("fill")) or (0, 0, 0)
-        if label:
-            name = label
-            prior = layer_colors.get(name)
-            if prior is not None and prior != rgb:
-                name = f"{label} [#{rgb[0]:02X}{rgb[1]:02X}{rgb[2]:02X}]"
-            layer_colors[name] = rgb
-            out.layers[name] = rgb
-            return name
-        if rgb != (0, 0, 0):
-            name = f"Vector #{rgb[0]:02X}{rgb[1]:02X}{rgb[2]:02X}"
-            layer_colors[name] = rgb
-            out.layers[name] = rgb
-            return name
-        return None
-
-    def add(geom, base_name, label, style):
-        out.items.append((geom, base_name, item_layer(label, style)))
-
-    def add_path_data(d, transform, label, style, force_closed=None):
-        for subpath in svgpath.parse_path(d):
-            if subpath["beziers"]:
-                add(_bezier_curve(
-                    subpath["beziers"], transform,
-                    subpath["closed"] if force_closed is None else force_closed),
-                    "Curve", label, style)
-
-    def walk(el, m, layer=None, inherited_style=None, resolving=()):
-        nonlocal arcs, skipped, clipped
-        style = _svg_style(el, inherited_style or {})
-        if style.get("display", "").lower() == "none" or \
-                style.get("visibility", "").lower() in ("hidden", "collapse"):
-            return
-        m = _mat_mul(m, _parse_transform(el.get("transform")))
-        tag = el.tag.rsplit("}", 1)[-1]
-        if tag == "g":
-            groupmode = next((v for k, v in el.attrib.items() if k.endswith("}groupmode")), None)
-            label = next((v for k, v in el.attrib.items() if k.endswith("}label")), None)
-            if groupmode == "layer" and label:
-                layer = label
-        if el.get("clip-path"):
-            clipped += 1
-        f = lambda n, d=0.0: float(el.get(n, d) or d)  # noqa: E731
-        geometry_tags = {"path", "circle", "ellipse", "rect", "line", "polyline", "polygon"}
-        # LibreOffice writes non-drawing helpers such as object BoundingBox
-        # rectangles with both paints explicitly disabled. They must never become
-        # imported document curves.
-        if tag in geometry_tags and style.get("fill", "").lower() == "none" \
-                and style.get("stroke", "").lower() == "none":
-            return
-
-        if tag == "path":
-            d = el.get("d") or ""
-            if re.search(r"[Aa]", d):
-                arcs += 1
-            add_path_data(d, m, layer, style)
-        elif tag in ("circle", "ellipse"):
-            rx = f("r") if tag == "circle" else f("rx")
-            ry = f("r") if tag == "circle" else f("ry")
-            if rx > 0 and ry > 0:
-                add(_conic(f("cx"), f("cy"), rx, ry, m),
-                    "Circle" if tag == "circle" else "Ellipse", layer, style)
-        elif tag == "rect":
-            x, y, ww, hh = f("x"), f("y"), f("width"), f("height")
-            if f("rx") or f("ry"):
-                rx = f("rx") or f("ry")
-                ry = f("ry") or rx
-                d = (f"M{x + rx},{y} H{x + ww - rx} A{rx},{ry} 0 0 1 {x + ww},{y + ry} "
-                     f"V{y + hh - ry} A{rx},{ry} 0 0 1 {x + ww - rx},{y + hh} H{x + rx} "
-                     f"A{rx},{ry} 0 0 1 {x},{y + hh - ry} V{y + ry} "
-                     f"A{rx},{ry} 0 0 1 {x + rx},{y} Z")
-                arcs += 1
-                add_path_data(d, m, layer, style, force_closed=True)
-            elif ww > 0 and hh > 0:
-                pts = [(x, y), (x + ww, y), (x + ww, y + hh), (x, y + hh), (x, y)]
-                add(r3.PolylineCurve(
-                    [r3.Point3d(*_apply(m, p), 0.0) for p in pts]),
-                    "Rectangle", layer, style)
-        elif tag == "line":
-            pts = [(f("x1"), f("y1")), (f("x2"), f("y2"))]
-            add(r3.LineCurve(r3.Point3d(*_apply(m, pts[0]), 0.0),
-                             r3.Point3d(*_apply(m, pts[1]), 0.0)),
-                "Line", layer, style)
-        elif tag in ("polyline", "polygon"):
-            v = [float(t) for t in re.findall(
-                r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?", el.get("points") or "")]
-            pts = list(zip(v[0::2], v[1::2]))
-            if tag == "polygon" and pts:
-                pts.append(pts[0])
-            if len(pts) >= 2:
-                add(r3.PolylineCurve(
-                    [r3.Point3d(*_apply(m, p), 0.0) for p in pts]),
-                    "Polyline", layer, style)
-        elif tag == "use":
-            href = el.get("href") or el.get("{http://www.w3.org/1999/xlink}href") or ""
-            target_id = href[1:] if href.startswith("#") else ""
-            target = ids.get(target_id)
-            if target is None or target_id in resolving:
-                skipped += 1
-                return
-            use_m = _mat_mul(m, (1, 0, 0, 1, f("x"), f("y")))
-            walk(target, use_m, layer, style, resolving + (target_id,))
-            return
-        elif tag in ("text", "image", "tspan"):
-            skipped += 1
-            return
-        if tag in ("svg", "g", "a", "switch", "symbol") or \
-                tag == root.tag.rsplit("}", 1)[-1]:
-            for child in el:
-                walk(child, m, layer, style, resolving)
-
-    for child in root:
-        walk(child, base)
+    if plan.has_explicit_unit_scale:
+        unit_note = (f"user unit = {plan.user_unit_mm:g} mm "
+                     f"(width {plan.width_val:g}{plan.width_unit} "
+                     f"/ viewBox {plan.vb_width:g})")
+    else:
+        unit_note = "user unit = 1 px = 1/96 in"
     out.notes.append(unit_note)
-    if arcs:
-        out.notes.append(f"APPROXIMATE: {arcs} path(s) with elliptical arcs came in as "
-                         f"cubic Beziers within 3e-4 of the radius (SVG arcs are not "
-                         f"NURBS-exact through svgpath)")
-    if skipped:
-        out.notes.append(f"NOT imported: {skipped} text/image/unresolved-use element(s)")
-    if clipped:
-        out.notes.append(f"WARNING: {clipped} clipped group/path(s); clip boundaries are not "
-                         "applied, so geometry outside a complex clip may remain")
+    if plan.arcs:
+        out.notes.append(
+            f"APPROXIMATE: {plan.arcs} path(s) with elliptical arcs came in as "
+            f"cubic Beziers within 3e-4 of the radius (SVG arcs are not "
+            f"NURBS-exact through svgpath)")
+    if plan.skipped:
+        out.notes.append(
+            f"NOT imported: {plan.skipped} text/image/unresolved-use element(s)")
+    if plan.clipped:
+        out.notes.append(
+            f"WARNING: {plan.clipped} clipped group/path(s); clip boundaries are not "
+            "applied, so geometry outside a complex clip may remain")
     return out
 
 

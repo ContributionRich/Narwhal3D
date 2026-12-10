@@ -295,8 +295,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the out-of-process save shadow and S4 native writer suites,
 // and the native startup runtime hook (#218: patcher tests and the owned-runtime check).
 const REVIEWED_DISPATCH_SHA: &str =
-    "dd7587d8d5d1423c604e0b1fa3fe474d92a7facc65ac113f291fa115626f5778";
-const REVIEWED_ADDITIONS: [&str; 47] = [
+    "1a81ec2bdede9fa8d6eaa8bae34b3efd5c0fe70f315ed42c6bc15dc616fbca3c";
+const REVIEWED_ADDITIONS: [&str; 48] = [
     r#"run "Rust native-startup patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/apply_native_startup.rs -o "$HOST_CORE_TEST_DIR/startup-patcher"
 "#,
@@ -440,6 +440,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_loft_closed_point.py
 "#,
     r#"    spike/test_split_isocurve_shrink.py
+"#,
+    r#"    spike/test_svg_import_native.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
