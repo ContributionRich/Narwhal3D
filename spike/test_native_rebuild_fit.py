@@ -170,27 +170,6 @@ def isolated(body):
     return proc.returncode, (json.loads(lines[-1]) if lines else None)
 
 
-direct = isolated(
-    "lib = ctypes.CDLL(os.environ['NARWHAL_PURE_CORE'])\n"
-    "fn = lib.narwhal_pure_core_rebuild_fit\n"
-    "D = ctypes.POINTER(ctypes.c_double)\n"
-    "fn.argtypes = [D, D, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_ubyte,\n"
-    "               ctypes.c_ubyte, D, D, D, ctypes.POINTER(ctypes.c_size_t)]\n"
-    "fn.restype = ctypes.c_int32\n"
-    "import math\n"
-    "def call(n, p, samples=40):\n"
-    "    prm = [i / samples for i in range(samples)]\n"
-    "    pts = [c for u in prm for c in (math.cos(6.283185307179586 * u), math.sin(6.283185307179586 * u), 0.0)]\n"
-    "    P = (ctypes.c_double * len(pts))(*pts); U = (ctypes.c_double * samples)(*prm)\n"
-    "    C = (ctypes.c_double * (3 * (n + p)))(); K = (ctypes.c_double * (n + 2 * p))(); m = ctypes.c_size_t()\n"
-    "    return fn(P, U, samples, n, p, 1, 0, (ctypes.c_double * 1)(), C, K, ctypes.byref(m)), m.value\n"
-    "print(json.dumps({'degree above count': call(3, 5), 'degree equals count': call(3, 3),\n"
-    "                  'too large': call(1366, 3, 4)}))\n")
-check(direct[0] == 0 and direct[1] == {"degree above count": [-2, 0], "degree equals count": [0, 6],
-                                       "too large": [-5, 0]},
-      f"direct ABI: a closed degree-5 fit of 3 points is refused, degree == count fits, "
-      f"1366 closed points are refused before allocating, no crash ({direct})")
-
 adapter = isolated(
     "native = load('native_rebuild')\n"
     "pts = [(float(i), float(i % 3), 0.0) for i in range(30)]\n"

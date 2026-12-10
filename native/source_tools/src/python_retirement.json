@@ -217,7 +217,7 @@
       "evidence": {
         "tests": [
           "spike/test_offset_fit.py",
-          "spike/test_pure_core_offset_fit_gate.py",
+          "native/pure_core/tests/offset_fit_host_cases.rs",
           "spike/test_offset_compact.py",
           "spike/test_offset_fit_native.py"
         ],
@@ -244,8 +244,8 @@
       "reachable": "same platform/parity gates as the curve offset; Rust also refuses periodic knots and zero weights",
       "evidence": {
         "tests": [
-          "spike/test_pure_core_surface_offset_gate.py",
-          "spike/test_surface_offset.py"
+          "spike/test_surface_offset.py",
+          "native/pure_core/tests/surface_offset_host_cases.rs"
         ],
         "mutants": []
       },
@@ -266,7 +266,8 @@
       "reachable": "linux-x86_64 plus a runtime parity check; otherwise bridge._build_grid evaluates points/normals in Python",
       "evidence": {
         "tests": [
-          "spike/test_surface_grid.py"
+          "spike/test_surface_grid.py",
+          "native/pure_core/tests/surface_display_host_cases.rs"
         ],
         "mutants": []
       },
@@ -286,7 +287,8 @@
       "reachable": "linux-x86_64 plus parity; Rust hands overflowed chord distances back to Python",
       "evidence": {
         "tests": [
-          "spike/test_surface_display_params.py"
+          "spike/test_surface_display_params.py",
+          "native/pure_core/tests/surface_display_host_cases.rs"
         ],
         "mutants": []
       },
@@ -370,7 +372,8 @@
       "evidence": {
         "tests": [
           "spike/test_planar_area.py",
-          "native/pure_core/src/planar_area.rs"
+          "native/pure_core/src/planar_area.rs",
+          "native/pure_core/tests/planar_area_host_cases.rs"
         ],
         "mutants": [
           "native/pure_core/src/planar_area.rs zeroing one Gauss-Legendre weight in gauss_legendre(): a_rational_circle_has_area_pi_r_squared and frozen witness probe RED"

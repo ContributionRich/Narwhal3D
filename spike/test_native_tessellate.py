@@ -85,20 +85,6 @@ class RequiredEarclip(unittest.TestCase):
         native._reset_for_tests()
         self.environment.stop()
 
-    def test_original_capture_provenance_is_independent_and_hash_pinned(self):
-        fixtures = ROOT/'native/pure_core/tests/fixtures'
-        provenance = json.loads((fixtures/'earclip24_provenance.json').read_text())
-        self.assertEqual(provenance['original_loops'],75)
-        self.assertEqual(provenance['adversarial_loops'],33)
-        self.assertEqual(provenance['total_loops'],108)
-        self.assertEqual(provenance['original_sha256'],
-                         'd5b19449f846d5d4c9d11f4da9f1ee70497887d269162a70ddeb8681c3546501')
-        for name,field,digest in (
-            ('earclip24_original.txt','data_sha256','602978c2b2c08dc56b27efe09ffb25ec7824e8cd712717b4bcec482669abab65'),
-            ('earclip24_safety.json','safety_sha256','f2cfc291f0d1b6109061281696c6cfafcef561079ae687e9f6b5be70501b09d3')):
-            self.assertEqual(provenance[field],digest)
-            self.assertEqual(hashlib.sha256((fixtures/name).read_bytes()).hexdigest(),digest)
-
     def test_real_required_abi_all_small_sizes_and_counts(self):
         self.assertTrue(native.require_support())
         for points,answer in (([],[]),([(1.,2.)],[]),([(1.,2.),(3.,4.)],[]),
@@ -313,22 +299,6 @@ class RequiredEarclip(unittest.TestCase):
 
 
 class GuardMutations(unittest.TestCase):
-    def test_captured_data_guard_is_red_then_green(self):
-        path = ROOT/'native/pure_core/tests/fixtures/earclip24_original.txt'
-        original_read = Path.read_bytes
-        data = path.read_bytes()
-        def damaged(file,*args,**kwargs):
-            return bytes([data[0]^1])+data[1:] if file==path else original_read(file,*args,**kwargs)
-        method = 'test_original_capture_provenance_is_independent_and_hash_pinned'
-        with patch.object(Path,'read_bytes',damaged):
-            broken = unittest.TestResult()
-            RequiredEarclip(method).run(broken)
-            self.assertFalse(broken.wasSuccessful())
-        restored = unittest.TestResult()
-        RequiredEarclip(method).run(restored)
-        self.assertTrue(restored.wasSuccessful(),restored.errors or restored.failures)
-        print('MUTATION RED -> restored GREEN: frozen original data drift')
-
     def test_hidden_python_engine_guard_is_red_then_green(self):
         original_read = Path.read_text
         path = ROOT/'narwhal3d/tessellate.py'

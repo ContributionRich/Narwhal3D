@@ -548,7 +548,7 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 16] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 17] = [
     // #328: SVG path and vector-export suites moved into pure_core Rust tests; trimmed host boundary suites remain.
     (
         r#"    spike/test_native_macro_plan.py
@@ -737,6 +737,12 @@ done
     spike/test_native_coords.py
     spike/test_native_pickconstraint.py
 "#,
+    ),
+    // Issue #332: offset-fit and surface-offset gate probes moved into pure_core
+    // Rust integration tests and their retained host suites.
+    (
+        "    spike/test_pure_core_polycurve_samples_gate.py\n    spike/test_native_coil_preview.py\n",
+        "    spike/test_pure_core_polycurve_samples_gate.py\n    spike/test_pure_core_offset_fit_gate.py\n    spike/test_pure_core_surface_offset_gate.py\n    spike/test_native_coil_preview.py\n",
     ),
 ];
 fn actual_dispatch(source: &str) -> String {

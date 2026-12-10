@@ -303,89 +303,65 @@ for curve in (wave, smooth):
               f"{'closed' if curve.IsClosed else 'open'} curve at {distance}: "
               f"{len(a.curve.Points)} controls, deviation {a.max_deviation:.2e}")
 
-print("\n-- malformed calls to the export are refused, writing nothing (child process) --")
-PROBE = r"""
-import ctypes as c, json, sys
-fn = c.CDLL(sys.argv[1]).narwhal_pure_core_offset_fit
-D, Z = c.POINTER(c.c_double), c.c_size_t
-fn.argtypes = [c.c_void_p, Z, c.c_double, c.c_void_p, c.c_double, c.c_void_p, Z, c.c_void_p, Z,
-               c.c_void_p, c.c_void_p]
-fn.restype = c.c_int32
-rec = bytes.fromhex(sys.argv[2])
-buf = c.create_string_buffer(rec, len(rec))
-cvs, knots = (c.c_double * 375)(*[-9.0] * 375), (c.c_double * 127)(*[-9.0] * 127)
-counts, dev = (c.c_uint64 * 2)(7, 7), c.c_double(-9.0)
-n, nan = (c.c_double * 3)(0.0, 0.0, 1.0), (c.c_double * 3)(float("nan"), 0.0, 1.0)
-shared = (c.c_double * 600)()
-c.memmove(shared, rec, min(len(rec), 4800))
-cd, kd, sd, dd = (c.cast(x, c.c_void_p) for x in (cvs, knots, counts, c.pointer(dev)))
-odd = c.c_void_p(c.addressof(shared) + 1)
+print("\n-- qualification: the probe, the platform set, and the parity check --")
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import check_pure_core as gate  # noqa: E402
+
+library = os.environ["NARWHAL_PURE_CORE"]
+try:
+    identity = gate.probe_pure_core_offset_fit(gate.Path(library))
+except ValueError as exc:
+    identity = str(exc)
+check(identity == gate.PURE_CORE_OFFSET_FIT_IDENTITY,
+      "the probe gives the pinned witness fits, and the refusals their pinned statuses")
+for label, bad_path in (("missing library", gate.Path(ROOT) / "no-such-library.so"),):
+    try:
+        gate.probe_pure_core_offset_fit(bad_path)
+        refused = False
+    except ValueError:
+        refused = True
+    check(refused, f"a {label} is refused by the probe")
+libm = next((q for q in ("/lib64/libm.so.6", "/usr/lib64/libm.so.6",
+                         "/usr/lib/x86_64-linux-gnu/libm.so.6") if os.path.isfile(q)), None)
+if sys.platform == "linux" and libm:
+    try:
+        gate.probe_pure_core_offset_fit(gate.Path(libm))
+        refused = False
+    except ValueError:
+        refused = True
+    check(refused, "libm, which lacks the pure-core exports, is refused by the probe")
+check(native.OFFSET_QUALIFIED_PLATFORMS == gate.PURE_CORE_OFFSET_FIT_QUALIFIED_PLATFORMS,
+      "the runtime platform set equals the qualification record in check_pure_core")
+real_platform, real_machine = sys.platform, platform.machine
+try:
+    for plat, machine in (("win32", "AMD64"), ("linux", "aarch64"), ("darwin", "arm64")):
+        sys.platform, platform.machine = plat, (lambda m=machine: m)
+        native._offset_state = None
+        before = native._native_offset_calls
+        check(native.offset_capability(off._python_compact_offset)
+              .startswith(f"not qualified on {plat}/{machine}")
+              and native.offset_fit(wave, 1.0, Z, 0.01, off._python_compact_offset) is None
+              and native._native_offset_calls == before,
+              f"{plat}/{machine} keeps the Python route")
+finally:
+    sys.platform, platform.machine = real_platform, real_machine
+    native._offset_state = None
 
 
-def call(record=buf, size=len(rec), distance=0.5, normal=n, tolerance=0.01, out_cvs=cd,
-         cv_capacity=375, out_knots=kd, knot_capacity=127, out_counts=sd, out_dev=dd):
-    return fn(record, size, distance, normal, tolerance, out_cvs, cv_capacity, out_knots,
-              knot_capacity, out_counts, out_dev)
+def nudged(curve, distance, normal, tolerance):
+    result = off._python_compact_offset(curve, distance, normal, tolerance)
+    p = result.curve.Points[1]
+    result.curve.Points[1] = r3.Point4d(math.nextafter(p.X, math.inf), p.Y, p.Z, p.W)
+    return result
 
 
-got = {
-    "zero distance": call(distance=0.0),
-    "infinite distance": call(distance=float("inf")),
-    "NaN tolerance": call(tolerance=float("nan")),
-    "NaN normal": call(normal=nan),
-    "small control buffer": call(cv_capacity=374),
-    "small knot buffer": call(knot_capacity=126),
-    "not a record": call(record=b"not a record", size=12),
-    "truncated record": call(size=len(rec) - 1),
-    "empty record": call(record=None, size=0),
-    "null record": call(record=None),
-    "null normal": call(normal=None),
-    "null controls": call(out_cvs=None),
-    "null counts": call(out_counts=None),
-    "null deviation": call(out_dev=None),
-    "misaligned controls": call(out_cvs=odd, cv_capacity=375),
-    "controls overlapping the record": call(record=shared, out_cvs=shared, cv_capacity=375),
-    "knots overlapping the controls": call(out_knots=c.c_void_p(c.addressof(cvs) + 8 * 300)),
-}
-untouched = (list(cvs) == [-9.0] * 375 and list(knots) == [-9.0] * 127
-             and list(counts) == [7, 7] and dev.value == -9.0)
-print(json.dumps({"statuses": got, "untouched": untouched}))
-"""
-record = base64.b64decode(wave.Encode()["data"])
-child = subprocess.run([sys.executable, "-I", "-c", PROBE, os.environ["NARWHAL_PURE_CORE"],
-                        record.hex()], capture_output=True, text=True, timeout=60)
-result = json.loads(child.stdout or "{}")
-want = {"zero distance": -2, "infinite distance": -2, "NaN tolerance": -2, "NaN normal": -2,
-        "small control buffer": -3, "small knot buffer": -3, "not a record": 1,
-        "truncated record": 1, "empty record": 1, "null record": -1, "null normal": -1,
-        "null controls": -1, "null counts": -1, "null deviation": -1,
-        "misaligned controls": -1, "controls overlapping the record": -1,
-        "knots overlapping the controls": -1}
-check(child.returncode == 0 and result.get("statuses") == want and result.get("untouched"),
-      f"{len(want)} malformed calls refused with their statuses, nothing written "
-      f"(exit {child.returncode}: {result.get('statuses')} {child.stderr[-300:]})")
-
-if qualified:
-    print("\n-- cost of one free-form offset (best of 3) --")
-
-    def best(fn, reps):
-        out = math.inf
-        for _ in range(3):
-            start = time.perf_counter()
-            for _ in range(reps):
-                fn()
-            out = min(out, (time.perf_counter() - start) / reps)
-        return out
-
-    witnesses = native._offset_witnesses()
-    for label, curve, distance, tolerance in (("12-point open cubic, tolerance 1e-2", wave, 1.0, 1e-2),
-                                              ("12-point open cubic, tolerance 1e-3", wave, 1.0, 1e-3),
-                                              ("14-point closed cubic, tolerance 1e-3", smooth, .25, 1e-3),
-                                              ("two C0 corners, a trim and a fill", *witnesses[2][:2], 0.05),
-                                              ("a wave through two cusps", *witnesses[3][:2], 0.05)):
-        slow = best(lambda: off._python_compact_offset(curve, distance, Z, tolerance), 1)
-        fast = best(lambda: off._compact_offset(curve, distance, Z, tolerance), 10)
-        print(f"  {label}: Python {slow * 1e3:6.1f} ms, Rust {fast * 1e3:5.2f} ms ({slow / fast:.0f}x)")
+native._offset_state = None
+check("differs" in native.offset_capability(nudged)
+      and native.offset_fit(wave, 1.0, Z, 0.01, nudged) is None,
+      "an SDK that fails the witness parity keeps the Python route")
+native._offset_state = None
+check(native.offset_capability(off._python_compact_offset) == "qualified" or not qualified,
+      "the parity check passes again with the real SDK")
 
 passed = sum(ok for ok, _ in checks)
 print(f"\n{passed}/{len(checks)} passed")

@@ -339,3 +339,93 @@ fn rebuild_golden_replays_the_original_reference_engine() {
         "rebuild_golden: no control/knot bits replayed"
     );
 }
+
+#[test]
+fn direct_abi_closed_degree_bounds_and_allocation_limit() {
+    let call = |n: usize, p: usize, samples: usize| -> (i32, usize) {
+        let params: Vec<f64> = (0..samples).map(|i| i as f64 / samples as f64).collect();
+        let mut points = Vec::with_capacity(3 * samples);
+        for &u in &params {
+            let angle = std::f64::consts::TAU * u;
+            points.push(angle.cos());
+            points.push(angle.sin());
+            points.push(0.0);
+        }
+        let dummy_end = [0.0f64; 1];
+        let mut out_ctrl = vec![0.0f64; 3 * (n + p)];
+        let mut out_knots = vec![0.0f64; n + 2 * p];
+        let mut cv_count = usize::MAX;
+        let rc = unsafe {
+            narwhal_pure_core_rebuild_fit(
+                points.as_ptr(),
+                params.as_ptr(),
+                samples,
+                n,
+                p,
+                1,
+                0,
+                dummy_end.as_ptr(),
+                out_ctrl.as_mut_ptr(),
+                out_knots.as_mut_ptr(),
+                &mut cv_count,
+            )
+        };
+        (rc, cv_count)
+    };
+
+    assert_eq!(call(3, 5, 40), (-2, 0), "closed degree above count refused");
+    assert_eq!(call(3, 3, 40), (0, 6), "closed degree equals count fits");
+    assert_eq!(
+        call(1366, 3, 4),
+        (-5, 0),
+        "1366 closed points refused before allocating"
+    );
+
+    // Exact 3-point open degree-2 witness from spike/test_rebuild_owned.py.
+    let pts = [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 2.0, 0.0, 0.0];
+    let prm = [0.0, 0.5, 1.0];
+    let ends = [0.0, 0.0, 0.0, 2.0, 0.0, 0.0];
+    let mut out_ctrl = [0.0f64; 9];
+    let mut out_knots = [0.0f64; 4];
+    let mut cv_count = usize::MAX;
+    let rc = unsafe {
+        narwhal_pure_core_rebuild_fit(
+            pts.as_ptr(),
+            prm.as_ptr(),
+            3,
+            3,
+            2,
+            0,
+            0,
+            ends.as_ptr(),
+            out_ctrl.as_mut_ptr(),
+            out_knots.as_mut_ptr(),
+            &mut cv_count,
+        )
+    };
+    assert_eq!(rc, 0);
+    assert_eq!(cv_count, 3);
+    assert_eq!(out_ctrl, [0.0, 0.0, 0.0, 1.0, 2.0, 0.0, 2.0, 0.0, 0.0]);
+    assert_eq!(out_knots, [0.0, 0.0, 1.0, 1.0]);
+
+    // Singular closed fit (duplicate parameters) returns -4 with cv_count == 0.
+    let mut sing_ctrl = [0.0f64; 3 * (8 + 3)];
+    let mut sing_knots = [0.0f64; 8 + 6];
+    let mut sing_count = usize::MAX;
+    let sing_rc = unsafe {
+        narwhal_pure_core_rebuild_fit(
+            pts.as_ptr(),
+            [0.0, 0.0, 0.0].as_ptr(),
+            3,
+            8,
+            3,
+            1,
+            0,
+            ends.as_ptr(),
+            sing_ctrl.as_mut_ptr(),
+            sing_knots.as_mut_ptr(),
+            &mut sing_count,
+        )
+    };
+    assert_eq!((sing_rc, sing_count), (-4, 0));
+}

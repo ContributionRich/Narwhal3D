@@ -3,3 +3,7 @@
 nearest25_callbacks_linux.tsv -whitespace
 nearest25_callbacks_windows_msvc.tsv -whitespace
 pickconstraint_host_cases.tsv -whitespace
+offset_fit_witnesses.txt -whitespace
+surface_offset_witnesses.txt -whitespace
+surface_display_witnesses.txt -whitespace
+planar_area_witnesses.txt -whitespace
