@@ -1703,6 +1703,42 @@
       },
       "issue": null,
       "note": "The NARWHAL3D_NATIVE_PAINTER opt-in flag: the native painter is the default and only painter on Linux (A4 flip). Revert = git revert of the flip commit."
+    },
+    {
+      "id": "print2d-curve-conversion-and-layout",
+      "python_file": "narwhal3d/print2d.py",
+      "symbols": [
+        "_spans",
+        "_lerp",
+        "_elevate",
+        "_homog",
+        "_casteljau",
+        "_eval",
+        "_euclid",
+        "_hermite",
+        "_cubic_at",
+        "_fit",
+        "_width",
+        "_visible"
+      ],
+      "bytes": 10462,
+      "native_adapter": "narwhal3d/native_print2d.py",
+      "native_replacement": "native/pure_core/src/print2d.rs narwhal_pure_core_print2d_curve_cubics_v1, narwhal_pure_core_print2d_page_size_v1, narwhal_pure_core_print2d_resolve_objects_v1, narwhal_pure_core_print2d_layout_v1",
+      "status": "retired",
+      "reachable": "none: print2d requires narwhal3d/native_print2d.py with no Python fallback; retired helpers deleted from narwhal3d/print2d.py",
+      "evidence": {
+        "tests": [
+          "spike/test_native_print2d.py",
+          "spike/test_print_cmd.py",
+          "spike/test_print_export_units.py",
+          "native/pure_core/src/print2d.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/print2d.rs skip subdivision loop in approx_fit_rational_span: full_circle_cubics_within_page_tol_with_exact_endpoints_and_tangents and spike/test_native_print2d.py RED",
+          "retired symbol reintroduced in print2d.py: spike/test_native_print2d.py and ledger check RED"
+        ]
+      },
+      "issue": 318
     }
   ]
 }
