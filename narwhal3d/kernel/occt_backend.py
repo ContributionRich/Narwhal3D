@@ -4898,41 +4898,6 @@ def _exact_bounds(shape, lo, hi, *, parallel=False):
     return tuple(out_lo), tuple(out_hi)
 
 
-def fillet_all_edges(shape, radius):
-    """Round every edge of `shape` by `radius`. Analytic faces throughout.
-
-    MEASURED: a box with all 12 edges filleted is one valid, airtight solid of **26 faces --
-    6 PLANE, 12 CYLINDER and 8 SPHERE** at the corners. (An earlier version of this docstring
-    said 20 faces / 10 CYLINDER / 4 SPHERE; that was wrong, and the re-measurement is
-    recorded here rather than quietly corrected.) `bmesh.ops.bevel` cannot produce
-    that at all -- it makes 492 faceted strips.
-
-    Edges are collected ONCE via `_unique_edges`: a `TopExp_Explorer` visits each edge twice,
-    so the previous version added every edge to the fillet builder TWICE. Same defect as the
-    one `edge_curves` was caught on.
-    """
-    _need()
-    from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
-
-    try:
-        edges = _unique_edges(shape)
-        if not edges:
-            raise KernelError("the shape has no edges to fillet")
-        mk = BRepFilletAPI_MakeFillet(shape)
-        for edge in edges:
-            mk.Add(float(radius), edge)
-        mk.Build()
-        if not mk.IsDone():
-            raise KernelError(
-                f"could not fillet at radius {radius} -- it may exceed the size of "
-                f"an adjacent face")
-        return mk.Shape()
-    except KernelError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"fillet failed: {e}") from e
-
-
 def bevel_affected_edges(shape, size, indices, chamfer=False):
     """Return every source edge OCCT puts in the named bevel contours."""
     _need()
@@ -5162,8 +5127,7 @@ def bevel_edges(shape, size, indices=None, chamfer=False, edge_radii=None,
                 edge_endpoints=None):
     """Fillet or chamfer the edges named by `indices` (1-based, from `edge_curves`).
 
-    `indices=None` means EVERY edge, which is what `fillet_all_edges`/`chamfer_all_edges`
-    do. Naming a subset is what lets a user round ONE edge of a solid, which is most of what
+    `indices=None` means EVERY edge. Naming a subset is what lets a user round ONE edge of a solid, which is most of what
     the reference CAD application's `FilletEdge` is for.
 
     The indices are positions in OCCT's unique-shape map, carried on each dict from
@@ -5176,87 +5140,41 @@ def bevel_edges(shape, size, indices=None, chamfer=False, edge_radii=None,
     Ends follow `bevel_edge_endpoints`, or explicit `edge_endpoints` anchors. Unequal radii
     use OCCT's native law, never an average. Only isolated open contours are supported for
     unequal radii; tangent chains/closed contours and conflicting constant laws refuse.
+
+    NATIVE: the operand travels as an exact `native_master` snapshot inside a transient
+    fillet/chamfer recipe, and `narwhal_geometry_core_recipe_replay_v1` runs OCCT's
+    `BRepFilletAPI` in C++ -- the same code that rebuilds a saved bevel, so a live result and
+    its replay cannot drift. The C++ side refuses an invalid or non-airtight result.
     """
     _need()
-    from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
-
     if not math.isfinite(size) or size <= 0:
         raise KernelError(f"a bevel size must be finite and positive (got {size})")
     radii = _bevel_radius_map(edge_radii)
-    if radii is not None and chamfer:
-        raise KernelError("endpoint radius laws are not supported for chamfers")
     if edge_endpoints is not None and radii is None:
         raise KernelError("edge_endpoints requires edge_radii")
     if indices is None and radii is not None:
         indices = list(radii)
-    edges = _unique_edges(shape)
-    if not edges:
-        raise KernelError("the shape has no edges to bevel")
-    if indices is None:
-        chosen = list(range(1, len(edges) + 1))
-    else:
+    recipe = {"kind": "chamfer" if chamfer else "fillet", "size": float(size),
+              "a": native_master_recipe(shape)}
+    if indices is not None:
         chosen = sorted({int(i) for i in indices})
-        bad = [i for i in chosen if i < 1 or i > len(edges)]
-        if bad:
-            raise KernelError(
-                f"edge index {bad} out of range; this solid has {len(edges)} edges "
-                f"numbered 1..{len(edges)}")
-        if not chosen:
-            raise KernelError("no edges were named to bevel")
-    if radii is not None and not set(radii) <= set(chosen):
-        raise KernelError("edge_radii names an edge outside the selected edges")
-    try:
-        mk = (BRepFilletAPI_MakeChamfer(shape) if chamfer
-              else BRepFilletAPI_MakeFillet(shape))
-        if radii is None:
-            for i in chosen:
-                mk.Add(float(size), edges[i - 1])
-        else:
-            _set_bevel_laws(mk, shape, edges, chosen, size, radii, edge_endpoints)
-        mk.Build()
-        if not mk.IsDone():
-            raise KernelError(
-                f"could not bevel at size {size} -- it may exceed the size of an "
-                f"adjacent face")
-        result = mk.Shape()
-        if not is_valid(result) or not is_airtight(result):
-            raise KernelError("the beveled result is invalid or not airtight")
-        return result
-    except KernelError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"bevel failed: {e}") from e
-
-
-def chamfer_all_edges(shape, distance):
-    """Flat-cut every edge of `shape` by `distance`. Analytic PLANE faces throughout.
-
-    the reference CAD application's `ChamferEdge`. A chamfer is a planar cut, so unlike a fillet the new faces are
-    PLANES -- the honest answer, not a shortcut: there is no curvature to preserve.
-
-    `BRepFilletAPI_MakeChamfer.Add` has a `(Dis, E)` overload, so the adjacent face does
-    not need to be supplied and no edge-to-face ancestor map is necessary.
-    """
-    _need()
-    from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer
-
-    try:
-        edges = _unique_edges(shape)
-        if not edges:
-            raise KernelError("the shape has no edges to chamfer")
-        mk = BRepFilletAPI_MakeChamfer(shape)
-        for edge in edges:
-            mk.Add(float(distance), edge)
-        mk.Build()
-        if not mk.IsDone():
-            raise KernelError(
-                f"could not chamfer at distance {distance} -- it may exceed the size "
-                f"of an adjacent face")
-        return mk.Shape()
-    except KernelError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"chamfer failed: {e}") from e
+        recipe["edges"] = chosen
+        if radii is not None:
+            if not set(radii) <= set(chosen):
+                raise KernelError("edge_radii names an edge outside the selected edges")
+            count = len(_unique_edges(shape))
+            bad = [i for i in chosen if i < 1 or i > count]
+            if bad:   # before the signatures below, which cannot describe a missing edge
+                raise KernelError(f"edge index {bad} out of range; this solid has {count} "
+                                  f"edges numbered 1..{count}")
+            anchors = bevel_edge_endpoints(shape, chosen)
+            if edge_endpoints is not None:
+                anchors.update(dict(edge_endpoints))
+            recipe["edge_targets"] = [
+                local_subobject_signature(shape, "edge", i) for i in chosen]
+            recipe["edge_radii"] = [list(radii.get(i, (size, size))) for i in chosen]
+            recipe["edge_endpoints"] = [anchors[i] for i in chosen]
+    return from_recipe(recipe)
 
 
 # --------------------------------------------------------------------------
