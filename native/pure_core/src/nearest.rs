@@ -19,7 +19,7 @@ const ERR_NULL: i32 = -1;
 const ERR_INPUT: i32 = -2;
 /// A well-formed call whose curve record this does not read.
 const NOT_RECOGNISED: i32 = 1;
-const SAMPLES_PER_SPAN: usize = 6;
+pub(crate) const SAMPLES_PER_SPAN: usize = 6;
 const MAX_NEWTON: usize = 60;
 const PARAM_EPS: f64 = 1e-12;
 pub(crate) const MAX_ORDER: usize = 32;
@@ -553,7 +553,7 @@ where
 {
     Ok(eval(t, 0)?.ok_or(-4)?[0])
 }
-fn search_with<E>(
+pub(crate) fn search_with<E>(
     eval: &mut E,
     target: [f64; 3],
     closed: bool,
@@ -622,10 +622,10 @@ pub fn search(curve: &Nurbs, target: [f64; 3], closed: bool) -> Closest {
     )
     .expect("infallible NURBS evaluator")
 }
-const MAX_SEARCH_SPANS: usize = 20_000;
-const MAX_SEARCH_TARGETS: usize = 100_000;
-const MAX_SEARCH_WORK: usize = 500_000_000;
-const MAX_CALLBACKS: usize = 1_000_000;
+pub(crate) const MAX_SEARCH_SPANS: usize = 20_000;
+pub(crate) const MAX_SEARCH_TARGETS: usize = 100_000;
+pub(crate) const MAX_SEARCH_WORK: usize = 500_000_000;
+pub(crate) const MAX_CALLBACKS: usize = 1_000_000;
 fn work_allowed(curve: &Nurbs, targets: usize) -> bool {
     let (lo, hi) = curve.domain();
     let spans = curve.breakpoints(lo, hi).len() - 1;
@@ -692,13 +692,13 @@ pub(crate) fn separate(inputs: &[(usize, usize)], outputs: &[(usize, usize)]) ->
     }
     true
 }
-fn finite_result(r: &Closest) -> bool {
+pub(crate) fn finite_result(r: &Closest) -> bool {
     r.t.is_finite() && r.distance.is_finite() && r.point.iter().all(|v| v.is_finite())
 }
 /// The callback search's spans: the domain ends and the knots inside it or, with no
 /// knots, `span_count` equal spans, merged closer than 1e-12 of the domain. None when
 /// there are more than `MAX_SEARCH_SPANS`. `t0 < t1` are finite, `ks` finite.
-fn callback_breaks(t0: f64, t1: f64, ks: &[f64], span_count: usize) -> Option<Vec<f64>> {
+pub(crate) fn callback_breaks(t0: f64, t1: f64, ks: &[f64], span_count: usize) -> Option<Vec<f64>> {
     let span = t1 - t0;
     let grain = span.abs() * 1e-12;
     let mut vals = vec![t0, t1];

@@ -201,7 +201,7 @@ pub fn read(data: &[u8]) -> Option<Record<'_>> {
 }
 
 /// The checked `TCODE_OPENNURBS_CLASS_DATA` payload of a whole record of class `uuid`.
-fn class_payload<'a>(data: &'a [u8], uuid: &[u8; 16]) -> Option<&'a [u8]> {
+pub(crate) fn class_payload<'a>(data: &'a [u8], uuid: &[u8; 16]) -> Option<&'a [u8]> {
     let (payload, crc) = class_payload_and_crc(data, uuid)?;
     (crc32(payload) == crc).then_some(payload)
 }

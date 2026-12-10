@@ -1,0 +1,12 @@
+{
+  "fixture": "native/pure_core/tests/fixtures/nearest_record_host_linux.tsv",
+  "sha256": "00b83d787cb065a2389b3d164a636bd2c96569adafb9919319c9b2a6d5325855",
+  "runtime": "CPython 3.13 bundled Linux x86_64 runtime, rhino3dm 8.35.0",
+  "curves": 23,
+  "searches": 253,
+  "evaluations": 575,
+  "capture": "Each curve's Encode() record, SpanCount and IsClosed; DerivativeAt(t, 2) at 25 uniform parameters; and for 11 targets (5 near, 4 farther, 1 outside the box, 1 on the curve) the answer of narwhal_pure_core_nearest_on_callbacks_v1 on the SDK's own PointAt / DerivativeAt, the route the record search replaces. Doubles are little-endian IEEE-754 hex.",
+  "corpus": "LineCurve (plain, shifted domain, tiny and far from the origin), ArcCurve arcs (3-point, tilted, shifted domain, reflex, trimmed so the angle interval does not start at 0) and circles (plain, tilted, shifted domain), rational and plain NurbsCurves, PolylineCurves (open, closed, shifted 3-D) and PolyCurves (lines, line+arc+cubic, arc+polyline on a shifted domain, rational arc+line, nested, closed).",
+  "tolerance": "1e-9 relative to max(1, the largest magnitude in the row)",
+  "windows": "Not captured. The record search reads no host SDK at run time, so its answers do not depend on the host build; a Windows capture of the SDK reference is a qualification follow-up."
+}

@@ -339,6 +339,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/macro_plan.rs",
             "native/pure_core/src/nearest.rs",
             "native/pure_core/src/nearest_polyline_cases.rs",
+            "native/pure_core/src/nearest_record.rs",
             "native/pure_core/src/numparse.rs",
             "native/pure_core/src/nurbs_record.rs",
             "native/pure_core/src/nurbs_trim.rs",

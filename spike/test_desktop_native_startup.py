@@ -77,12 +77,13 @@ PROTOCOL_EXPORTS.update({name: REQUIRED_PURE_EXPORTS[name] for name in (
     'narwhal_pure_core_dxf_reader24_decode')})
 
 
-# The two required native nearest exports (scalar + host-callback).
+# The three required native nearest exports (scalar, curve record + host-callback).
 # The batch export (narwhal_pure_core_nearest_on_nurbs_many) is optional and
 # platform-qualified, so it is not a required startup export.
 REQUIRED_PURE_EXPORTS.update({
     'narwhal_pure_core_nearest_on_nurbs': 'nearest',
     'narwhal_pure_core_nearest_on_callbacks_v1': 'nearest',
+    'narwhal_pure_core_nearest_on_curve_record': 'nearest',
 })
 PROTOCOL_EXPORTS.update({name: REQUIRED_PURE_EXPORTS[name] for name in (
     'narwhal_pure_core_nearest_on_nurbs',
