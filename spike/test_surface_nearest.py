@@ -316,7 +316,7 @@ class SurfaceNearestTests(unittest.TestCase):
 
     @unittest.skipIf(r3 is None or nearest is None, "rhino3dm not available in standalone Python")
     def test_rhino3dm_surface_integration(self):
-        cyl = r3.Cylinder(r3.Circle(r3.Plane.WorldXY(), 3.0), 10.0).ToNurbsSurface()
+        cyl = r3.Cylinder(r3.Circle(r3.Point3d(0.0, 0.0, 0.0), 3.0), 10.0).ToNurbsSurface()
         res = nearest.closest_point_on_surface(cyl, (0.0, 6.0, 4.0), 0.01)
         self.assertLess(_dist(res.point, (0.0, 3.0, 4.0)), 1e-7)
         self.assertAlmostEqual(res.distance, 3.0, places=7)
