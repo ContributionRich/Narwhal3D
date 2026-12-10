@@ -142,11 +142,31 @@ command.execute(ctx)
 check(ctx.made and ctx.made[0].Degree == 2,
       "Degree controls the supported output degree")
 
-ctx = Ctx()
-command = commands.CurveThroughPolylineCmd()
-message, done = command.on_mode("SubCrv", ctx)
-check(not done and "not implemented yet" in message and not ctx.made,
-      "SubCrv refuses explicitly")
+subcrv_vertices = [(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)]
+for delete_source in (False, True):
+    ctx = Ctx(source_vertices=subcrv_vertices)
+    source_id = ctx.model.object_id_by_name("Source")
+    command = commands.CurveThroughPolylineCmd()
+    command.opt["DeleteInput"] = delete_source
+    for line in ("SubCrv", "Source", "5,0,0", "10,5,0"):
+        message, done = command.feed(line, ctx)
+        if done:
+            break
+    ends = bridge.curve_ends(ctx.made[0]) if ctx.made else None
+    check(done and len(ctx.made) == 1 and ends is not None
+          and math.dist(ends[0], (5, 0, 0)) < 1e-9
+          and math.dist(ends[1], (10, 5, 0)) < 1e-9,
+          f"SubCrv uses only the picked span (DeleteInput={delete_source}): {message}")
+    if delete_source:
+        check(ctx.model.object_id_by_name("Source") is None
+              and ctx.undo_last() == "CurveThroughPolyline"
+              and ctx.model.object_id_by_name("Source") == source_id
+              and ctx.model.object_count() == 1,
+              "SubCrv DeleteInput and curve creation share one Undo step")
+    else:
+        check(ctx.model.object_id_by_name("Source") == source_id
+              and bridge._polyline_vertices(ctx.geom_by_name("Source")) == subcrv_vertices,
+              "SubCrv retains the original source polyline")
 check("curvethroughpolyline" in commands.COMMANDS,
       "CurveThroughPolyline is registered")
 
