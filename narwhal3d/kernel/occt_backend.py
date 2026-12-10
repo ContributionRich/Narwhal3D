@@ -3677,6 +3677,11 @@ def nearest_face_frame(shape, point):
     face via ``ShapeAnalysis_Surface::ValueOfUV``, and evaluates
     ``BRepAdaptor_Surface::D1`` (accounting for ``TopAbs_REVERSED``) so marked
     triangulated display proxies are never evaluated in place of the exact master.
+
+    Lives in Python OCP glue for now because it runs direct
+    ``BRepExtrema_DistShapeShape`` and ``BRepAdaptor_Surface.D1`` queries on live
+    ``TopoDS_Face`` operands; ready to move into ``native/geometry_core`` once
+    live face-frame FFI is added.
     """
     _need()
     from OCP.BRep import BRep_Tool
@@ -3711,12 +3716,19 @@ def nearest_face_frame(shape, point):
     normal = d1u.Crossed(d1v)
     if face.Orientation() == TopAbs_REVERSED:
         normal.Reverse()
-    return (
-        (pnt.X(), pnt.Y(), pnt.Z()),
-        (d1u.X(), d1u.Y(), d1u.Z()),
-        (d1v.X(), d1v.Y(), d1v.Z()),
-        (normal.X(), normal.Y(), normal.Z()),
-    )
+    out_pt = (pnt.X(), pnt.Y(), pnt.Z())
+    out_du = (d1u.X(), d1u.Y(), d1u.Z())
+    out_dv = (d1v.X(), d1v.Y(), d1v.Z())
+    out_n = (normal.X(), normal.Y(), normal.Z())
+    if not (
+        all(math.isfinite(c) for c in (*out_pt, *out_du, *out_dv, *out_n))
+        and math.hypot(*out_n) > 1e-12
+        and math.hypot(*out_du) > 1e-12
+    ):
+        raise ValueError(
+            "degenerate surface point (zero-length or non-finite normal/du)"
+        )
+    return (out_pt, out_du, out_dv, out_n)
 
 
 # --------------------------------------------------------------------------

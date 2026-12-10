@@ -1050,6 +1050,80 @@ mod tests {
     }
 
     #[test]
+    fn surface_tangent_and_from_xz_reject_zero_or_non_finite_axes() {
+        // Degenerate cone apex / sphere pole: zero normal and zero du.
+        assert_eq!(
+            cplane_surface_tangent(
+                [0.0, 0.0, 5.0],
+                [0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0],
+            ),
+            Err(ERR_DEGENERATE)
+        );
+        // All-zero derivatives and normal.
+        assert_eq!(
+            cplane_surface_tangent(
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+            ),
+            Err(ERR_DEGENERATE)
+        );
+        // Non-finite normal, du, dv, or point.
+        assert_eq!(
+            cplane_surface_tangent(
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, f64::NAN],
+            ),
+            Err(ERR_DEGENERATE)
+        );
+        assert_eq!(
+            cplane_surface_tangent(
+                [0.0, 0.0, 0.0],
+                [f64::INFINITY, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ),
+            Err(ERR_DEGENERATE)
+        );
+        assert_eq!(
+            cplane_surface_tangent(
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, f64::NEG_INFINITY, 0.0],
+                [0.0, 0.0, 1.0],
+            ),
+            Err(ERR_DEGENERATE)
+        );
+        assert_eq!(
+            cplane_surface_tangent(
+                [f64::NAN, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ),
+            Err(ERR_DEGENERATE)
+        );
+        // cplane_from_xz rejects zero or non-finite z_axis and non-finite x_hint.
+        assert_eq!(
+            cplane_from_xz([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]),
+            Err(ERR_DEGENERATE)
+        );
+        assert_eq!(
+            cplane_from_xz([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, f64::NAN]),
+            Err(ERR_DEGENERATE)
+        );
+        assert_eq!(
+            cplane_from_xz([0.0, 0.0, 0.0], [f64::INFINITY, 0.0, 0.0], [0.0, 0.0, 1.0]),
+            Err(ERR_DEGENERATE)
+        );
+    }
+
+    #[test]
     fn history_enforces_bound_per_viewport_isolation_and_ffi_lifecycle() {
         let mut hist = CPlaneHistory::new(2).unwrap();
         let p0 = CPlaneFrame {

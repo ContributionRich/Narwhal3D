@@ -21291,6 +21291,14 @@ class CPlaneCmd(Command):
                         True,
                     )
                 pt, du, dv, normal = info
+                if not (
+                    all(math.isfinite(c) for c in (*pt, *du, *dv, *normal))
+                    and math.hypot(*normal) > 1e-12
+                    and math.hypot(*du) > 1e-12
+                ):
+                    raise ValueError(
+                        "degenerate surface point (zero-length or non-finite normal/du)"
+                    )
                 plane = self._native_cplane_ops().cplane_surface_tangent(pt, du, dv, normal)
             except (ValueError, RuntimeError) as exc:
                 return f"CPlane: Surface failed ({exc})", True
