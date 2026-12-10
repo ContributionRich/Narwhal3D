@@ -327,6 +327,18 @@ uint32_t narwhal_ui_completion_read(uint64_t handle, uint64_t revision,
 uint32_t narwhal_ui_completion_hit(uint64_t handle, uint64_t revision,
     double x, double y, NarwhalCompletionHitResult *output, size_t output_bytes);
 
+/* Curve Pass ABI 1 (#387): viewport curve-pass fold/dirty policy and zoom
+ * re-tessellation scheduler with injected clock. Buffers are caller-owned,
+ * valid, aligned, and pairwise non-overlapping. Status 0 OK, 1 ERR_ARG,
+ * 2 ERR_HANDLE, 3 ERR_SHORT (writes needed bytes to *required, no mutation),
+ * 4 ERR_POISON. */
+uint32_t narwhal_ui_curve_pass_abi(void);
+uint32_t narwhal_ui_curve_pass_create(uint64_t *handle_out);
+uint32_t narwhal_ui_curve_pass_destroy(uint64_t handle);
+uint32_t narwhal_ui_curve_pass_call(uint64_t handle, uint32_t op,
+    const uint8_t *input, size_t input_len, uint8_t *output, size_t capacity,
+    size_t *required);
+
 #ifdef __cplusplus
 }
 #endif
