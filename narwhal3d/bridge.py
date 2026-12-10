@@ -8572,8 +8572,8 @@ def make_extrude_srf_to_boundary(geom, boundary_geom, direction=None, both=False
 
 
 def gumball_extrude(geom, axis_dir, distance, part=None, both=False, solid=True,
-                    extend=False):
-    """ what a Gumball EXTRUDE drag makes. Returns a NEW exact object
+                    extend=False, mode=None):
+    """What a Gumball EXTRUDE drag makes. Returns a NEW exact object
     (master + recipe) or raises ValueError, naming what is not built.
 
     (the command behavior, extrude): "A closed planar curve or a surface can be
@@ -8583,25 +8583,37 @@ def gumball_extrude(geom, axis_dir, distance, part=None, both=False, solid=True,
     selected." "Extend Face -- Shift... only available when all the surrounding faces are
     planar."
 
-    * `axis_dir` is the Gumball axis that was dragged (any length), `distance` the signed
-      drag along it;
+    * `axis_dir` is the Gumball axis (or in-plane Move-2D drag direction for
+      `"extrude_plane"`) that was dragged, `distance` the signed drag along it, and
+      `mode` one of `"extrude_axis"`, `"extrude_plane"`, or `"extrude_scale"` (default
+      `"extrude_axis"`).
     * a CURVE: a closed planar curve with `solid` gives a capped solid, anything else a
       surface (`extrude_curve`, recipe `extrusion`);
     * a SURFACE (one face, no `part`): `make_extrude_srf` gives a solid, or the open sides
       when `solid` is False (Ctrl);
-    * `part=("face", id)` of a SOLID (id): PUSH/PULL. That planar face is extruded
-      along the axis as a `prism` and UNIONED when it moves outward, SUBTRACTED when it
-      moves inward. The result must be ONE airtight solid. Its recipe nests the solid's
-      recipe, so it reloads and booleans;
+    * an OPEN POLYSURFACE (multiple faces, not airtight, no `part`): OURS -- sweeps each
+      face as an exact `prism` and unions them into ONE airtight solid with a durable
+      nested `boolean`/`prism`/`face` recipe (or open boundary `prism` when `solid=False`).
+      A closed solid refuses by name and instructs the user to pick one of its faces;
+    * `part=("face", id)` of a SOLID: PUSH/PULL. Vector and boolean op (`UNION` outward,
+      `DIFFERENCE` inward) are planned in Rust (`native_gumball_extrude.plan_face_extrude`).
+      `extrude_axis` and `extrude_plane` sweep along `axis_dir`; OURS: `extrude_scale`
+      sweeps along the selected planar face's own outward normal. The result must be ONE
+      airtight solid whose recipe nests the solid's recipe;
     * not implemented, and refused by name: `extend` (Extend Face), inner loops / edges /
-      vertices, a curved face, `both` on a solid's face (the help allows Shift only for
-      curves and surfaces), and an axis lying in the face's plane.
+      vertices, a curved face, `both` on a solid's face, an axis lying in the face's
+      plane, and bare triangulated display proxies without exact masters/recipes.
     """
+    from . import native_gumball_extrude
+
     occt = _occt()
     if occt is None:
         raise ValueError("a Gumball extrude needs the OCCT kernel, which is not installed")
     if extend:
         raise ValueError("Gumball Extend Face is not implemented yet")
+    effective_mode = "extrude_axis" if mode is None else mode
+    if effective_mode not in ("extrude_axis", "extrude_plane", "extrude_scale"):
+        raise ValueError(f"unsupported Gumball extrude mode: {effective_mode}")
     ax = [float(c) for c in axis_dir]
     n = math.sqrt(sum(c * c for c in ax))
     if n <= 0.0:
@@ -8612,17 +8624,128 @@ def gumball_extrude(geom, axis_dir, distance, part=None, both=False, solid=True,
         raise ValueError("the extrusion distance must not be zero")
     if part is None:
         if isinstance(geom, r3.Curve):
+            if effective_mode == "extrude_scale":
+                # OURS: Ctrl-drag on a scale handle is scoped to planar faces / planar surfaces.
+                raise ValueError("Gumball Ctrl-drag on a scale handle requires a selected "
+                                 "planar face or single planar surface")
             closed_planar = bool(geom.IsClosed) and profile_normal(geom) is not None
             return extrude_curve(geom, d, direction=ax, both=both,
                                  solid=bool(solid) and closed_planar)
         if isinstance(geom, (r3.Brep, r3.Extrusion, r3.Surface)):
             source, shape = _subobject_source(geom)
-            faces = occt.unique_faces(shape) if source in ("master", "recipe") else None
-            count = len(faces) if faces is not None else len(getattr(shape, "Faces", ()))
-            if count != 1:
-                raise ValueError("extruding a whole POLYSURFACE is not implemented yet -- "
-                                 "pick one of its faces (Ctrl+Shift) to push or pull it")
-            return make_extrude_srf(geom, d, direction=ax, both=both, solid=bool(solid))
+            if source not in ("master", "recipe") or shape is None:
+                raw_faces = getattr(geom, "Faces", None)
+                if raw_faces is not None and len(raw_faces) != 1:
+                    raise ValueError("that polysurface has no exact shape (no master or "
+                                     "recipe) to extrude")
+                if effective_mode == "extrude_scale":
+                    return make_extrude_srf(geom, d, direction=None, both=both,
+                                            solid=bool(solid))
+                return make_extrude_srf(geom, d, direction=ax, both=both, solid=bool(solid))
+            faces = occt.unique_faces(shape)
+            is_closed = bool(occt.is_airtight(shape) or occt.solid_count(shape) > 0)
+            vec, strategy = native_gumball_extrude.plan_polysurface_extrude(
+                len(faces), is_closed, bool(solid), ax, d
+            )
+            if strategy == "single_face":
+                if effective_mode == "extrude_scale":
+                    # OURS: Ctrl-drag on a scale handle extrudes a planar surface along its normal.
+                    return make_extrude_srf(geom, d, direction=None, both=both,
+                                            solid=bool(solid))
+                return make_extrude_srf(geom, d, direction=ax, both=both, solid=bool(solid))
+            if effective_mode == "extrude_scale":
+                # OURS: Ctrl-drag on a scale handle is scoped to planar faces / planar surfaces.
+                raise ValueError("Gumball Ctrl-drag on a scale handle requires a selected "
+                                 "planar face or single planar surface")
+            base = _kernel().recipe_of(geom)
+            if not base:
+                raise ValueError("that polysurface has no exact recipe to extrude")
+            if strategy == "open_polysurface_open":
+                recipe = {"kind": "prism", "a": base, "dir": list(vec),
+                          "both": bool(both), "solid": False}
+                try:
+                    out = occt.from_recipe(recipe)
+                except Exception as e:  # noqa: BLE001
+                    for face_idx, face in enumerate(faces, start=1):
+                        plane = occt.face_plane(face)
+                        if plane is not None:
+                            try:
+                                native_gumball_extrude.plan_face_extrude(
+                                    "extrude_axis", ax, plane[3], d
+                                )
+                            except native_gumball_extrude.InPlaneExtrudeAxisError as exc:
+                                raise ValueError(
+                                    f"whole-polysurface extrusion refused: face {face_idx}: "
+                                    "extrusion direction lies in the face plane"
+                                ) from exc
+                    raise ValueError(f"whole-polysurface extrusion failed ({e})") from e
+                return occt_backed(out, recipe)
+            # OURS: Whole-polysurface solid extrusion sweeps each face of the open
+            # polysurface along the drag vector and unions them into ONE airtight solid
+            # using a balanced pairwise UNION tree (O(log N) depth, staying well under
+            # MAX_RECIPE_DEPTH) of durable face/prism/boolean recipes.
+            for face_idx, face in enumerate(faces, start=1):
+                plane = occt.face_plane(face)
+                if plane is not None:
+                    try:
+                        native_gumball_extrude.plan_face_extrude(
+                            "extrude_axis", ax, plane[3], d
+                        )
+                    except native_gumball_extrude.InPlaneExtrudeAxisError as exc:
+                        raise ValueError(
+                            f"whole-polysurface extrusion refused: face {face_idx}: "
+                            "extrusion direction lies in the face plane"
+                        ) from exc
+            layer = [
+                {
+                    "kind": "prism",
+                    "a": {"kind": "face", "a": base, "index": face_idx},
+                    "dir": list(vec),
+                    "both": bool(both),
+                    "solid": True,
+                }
+                for face_idx in range(1, len(faces) + 1)
+            ]
+            face_prisms = list(layer)
+            while len(layer) > 1:
+                next_layer = []
+                for idx in range(0, len(layer), 2):
+                    if idx + 1 < len(layer):
+                        next_layer.append(
+                            {"kind": "boolean", "op": "UNION", "a": layer[idx], "b": layer[idx + 1]}
+                        )
+                    else:
+                        next_layer.append(layer[idx])
+                layer = next_layer
+            recipe = layer[0]
+            try:
+                out = occt.from_recipe(recipe)
+            except Exception as e:  # noqa: BLE001
+                for face_idx, prism_recipe in enumerate(face_prisms, start=1):
+                    try:
+                        face_out = occt.from_recipe(prism_recipe)
+                        if occt.solid_count(face_out) != 1 or not occt.is_airtight(face_out):
+                            raise ValueError(
+                                f"whole-polysurface extrusion refused: face {face_idx}: "
+                                "extrusion direction produces a degenerate prism"
+                            ) from e
+                    except ValueError:
+                        raise
+                    except Exception:  # noqa: BLE001
+                        is_curved = occt.face_plane(faces[face_idx - 1]) is None
+                        reason = (
+                            "extrusion direction is tangent to the curved face or produces a degenerate prism"
+                            if is_curved
+                            else "extrusion direction lies in the face plane or produces a degenerate prism"
+                        )
+                        raise ValueError(
+                            f"whole-polysurface extrusion refused: face {face_idx}: {reason}"
+                        ) from e
+                raise ValueError(f"whole-polysurface extrusion failed ({e})") from e
+            if occt.solid_count(out) != 1 or not occt.is_airtight(out):
+                raise ValueError("whole-polysurface extrusion did not produce ONE closed "
+                                 "solid -- nothing changed")
+            return occt_backed(out, recipe)
         raise ValueError(f"a {type(geom).__name__} cannot be extruded")
 
     kind, sub_id = part
@@ -8647,12 +8770,7 @@ def gumball_extrude(geom, axis_dir, distance, part=None, both=False, solid=True,
     plane = occt.face_plane(faces[i - 1])
     if plane is None:
         raise ValueError("pushing or pulling a CURVED face is not implemented yet")
-    along = sum(a * b for a, b in zip(ax, plane[3]))
-    if abs(along) < 1e-9:
-        raise ValueError("the extrude axis lies in the face's plane, so it cannot push or "
-                         "pull it")
-    vec = [c * d for c in ax]
-    outward = sum(a * b for a, b in zip(vec, plane[3])) > 0.0
+    vec, op = native_gumball_extrude.plan_face_extrude(effective_mode, ax, plane[3], d)
     # The tool is the face REBUILT from its own exact loops (`planar_face`), not the solid's
     # face itself. on a drilled box's top face: a prism of the solid's own face
     # shares its edges with the solid, and the union then kept the hole as TWO coaxial
@@ -8661,9 +8779,8 @@ def gumball_extrude(geom, axis_dir, distance, part=None, both=False, solid=True,
     # not depend on face numbering.
     tool = {"kind": "prism",
             "a": {"kind": "planar_face", "loops": occt.face_loops(faces[i - 1])},
-            "dir": vec, "both": False, "solid": True}
-    recipe = {"kind": "boolean", "op": "UNION" if outward else "DIFFERENCE",
-              "a": base, "b": tool}
+            "dir": list(vec), "both": False, "solid": True}
+    recipe = {"kind": "boolean", "op": op, "a": base, "b": tool}
     try:
         out = occt.from_recipe(recipe)
     except Exception as e:  # noqa: BLE001
