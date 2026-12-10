@@ -23,7 +23,7 @@ class Reachability(unittest.TestCase):
             old, new = MUTATION
             self.assertEqual(source.count(old), 1, 'unique mutation anchor')
             source = source.replace(old, new, 1)
-        names = {'_ai_review_event', '_ai_transcript_event', '_ai_draw_action_review'}
+        names = {'_ai_review_event', '_ai_transcript_event', '_ai_draw_action_review', '_paint_gpu'}
         nodes = [n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name in names]
         self.calls = []
         self.rectangles = []
@@ -31,7 +31,7 @@ class Reachability(unittest.TestCase):
         self.state = SimpleNamespace(focus=False)
         self.ai = {'state': self.state, 'action_pending': self.pending,
                    'lay': {'transcript': (0, 0, 300, 700)}, 'region': (0, 0)}
-        self.g = dict(__name__='narwhal3d.ui', __package__='narwhal3d', _ai=self.ai,
+        self.g = dict(__name__='narwhal3d.ui', __package__='narwhal3d', _ai=self.ai, _RECORDER=None,
                       ai_panel_open=lambda: True, _tag_redraw_bands=lambda: None,
                       _ai_decide_action_review=lambda accepted, pending: self.calls.append((accepted, pending)),
                       _inside_box=lambda x, y, b: b[0] <= x < b[2] and b[1] <= y < b[3],

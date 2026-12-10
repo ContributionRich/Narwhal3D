@@ -55,11 +55,11 @@ class Eviction(long.NormalNativeLongReply):
         def layout(messages, *_args):
             seen.extend(messages)
             raise Captured()
-        namespace = dict(ai_assistant=ai, _ai={},
+        namespace = dict(ai_assistant=ai, _ai={}, _RECORDER=None,
             ai_presentation=SimpleNamespace(PALETTES={'test':{'canvas':0}}, transcript_layout=layout),
             design=SimpleNamespace(THEME='test', rgb01=lambda x:x, ACCENT=0, TEXT_STRONG=0, BORDER=0),
             _draw_round_rect=lambda *_args:None, _bug_measure=lambda _size:len)
-        exec(compile(ast.Module(body=[functions['_ai_activity_projection'], node],
+        exec(compile(ast.Module(body=[functions['_ai_activity_projection'], functions['_paint_gpu'], node],
                                 type_ignores=[]), str(source), 'exec'), namespace)
         state = ai.AssistantState()
         for index in range(101):
