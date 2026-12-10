@@ -182,14 +182,13 @@ def _plane_axes(plane):
     )
 
 
-def _validated_captive_points(captives):
-    """Validate every captive up front and return all their exact control points."""
+def _validate_captives(captives):
+    """Validate every captive up front so unsupported objects are refused before building."""
     if not captives:
         raise CageError("select the objects to edit")
     points = [p for _oid, geom in captives for p in captive_points(geom)]
     if not points:
         raise CageError("select the objects to edit")
-    return points
 
 
 def _build_cage_from_frame(captives, origin, axes, deg, cnt):
@@ -227,7 +226,7 @@ def _require_controller_core():
 def make_line_cage(captives, start, end, count=4, degree=3):
     """OURS: Build a true 1D Line-controller cage (`count x 1 x 1`) spanning `start..end`."""
     _require_controller_core()
-    _validated_captive_points(captives)
+    _validate_captives(captives)
     frame = native_cage.line_frame(start, end, degree=degree, count=count)
     if frame is None:
         raise CageError("Line controller requires two distinct points")
@@ -238,7 +237,7 @@ def make_rectangle_cage(captives, corner1, corner2, plane=None,
                         counts=(4, 4), degrees=(3, 3)):
     """OURS: Build a true 2D Rectangle-controller cage (`nx x ny x 1`) in `plane`."""
     _require_controller_core()
-    _validated_captive_points(captives)
+    _validate_captives(captives)
     frame = native_cage.rectangle_frame(
         corner1, corner2, _plane_axes(plane), degrees=degrees, counts=counts)
     if frame is None:
@@ -250,7 +249,7 @@ def make_box_cage(captives, corner1, corner2, height, plane=None,
                   counts=(4, 4, 4), degrees=(3, 3, 3)):
     """OURS: Build a 3D Box-controller cage from two base corners and `height` in `plane`."""
     _require_controller_core()
-    _validated_captive_points(captives)
+    _validate_captives(captives)
     frame = native_cage.box_frame(corner1, corner2, height, _plane_axes(plane), degrees, counts)
     if frame is None:
         raise CageError(

@@ -758,6 +758,64 @@ class CageEditControllerCommandTests(unittest.TestCase):
             self.assertAlmostEqual(cp.Y / cp.W, ey, places=12)
             self.assertAlmostEqual(cp.Z / cp.W, ez, places=12)
 
+    def test_line_1d_zero_axes_save_reload_round_trip_deforms_3d_captive(self):
+        curve = self._rational_3d_curve()
+        ctx = _FakeCtx([("crv", curve)], selection=[])
+        cmd = self.env.surface_commands.CageEditCmd()
+        cmd.opt["PointCountX"] = 2
+        cmd.opt["DegreeX"] = 1
+
+        cmd.begin(ctx)
+        cmd.feed("Line", ctx)
+        cmd.feed("crv", ctx)
+        cmd.feed("2,0,0", ctx)
+        msg, done = cmd.feed("10,0,0", ctx)
+        self.assertTrue(done)
+        self.assertEqual(ctx.added, ["Cage_1"])
+
+        # Serialize the saved 1D Line cage (vertices + CAGE_KEY JSON) and captive object,
+        # confirming [0, 0, 0] perpendicular axes in the persisted binding.
+        orig_cage = ctx.geom_by_name("Cage_1")
+        saved_json = orig_cage.GetUserString(self.env.cage.CAGE_KEY)
+        self.assertIsNotNone(saved_json)
+        saved_binding = json.loads(saved_json)
+        self.assertEqual(saved_binding["axes"][1], [0.0, 0.0, 0.0])
+        self.assertEqual(saved_binding["axes"][2], [0.0, 0.0, 0.0])
+        self.assertEqual(saved_binding["counts"], [2, 1, 1])
+        self.assertEqual(saved_binding["degrees"], [1, 0, 0])
+        saved_cage_pts = list(self.env.bridge.control_points(orig_cage))
+        saved_captive_id = saved_binding["captives"][0]["id"]
+        saved_captive_payload = json.loads(json.dumps(ctx.geom_by_name("crv").Encode()))
+
+        # Reload into a brand-new model/context from the serialized state.
+        reloaded_ctx = _FakeCtx()
+        reloaded_crv = self.env.r3.CommonObject.Decode(saved_captive_payload)
+        reloaded_ctx.model._objects[saved_captive_id] = ("crv", reloaded_crv)
+        reloaded_ctx.model._ids["crv"] = saved_captive_id
+        reloaded_cage = self.env.r3.PolylineCurve(
+            [self.env.r3.Point3d(*p) for p in saved_cage_pts]
+        )
+        reloaded_cage.SetUserString(self.env.cage.CAGE_KEY, saved_json)
+        reloaded_ctx.model.add_object(reloaded_cage, "Cage_1")
+
+        # Deform after reload: 3D captive points far off the line must still deform
+        # (not be treated as outside the domain).
+        self.assertEqual(self._move_cage_point(reloaded_ctx, "Cage_1", 1, (0.0, -4.0, 8.0)), 1)
+        moved = reloaded_ctx.geom_by_name("crv")
+        self.assertEqual(moved.Degree, curve.Degree)
+        self.assertEqual(moved.Knots, curve.Knots)
+        self.assertAlmostEqual(moved.Points[1].W, math.sqrt(0.5), places=15)
+        expected = [
+            (2.0, 3.0, -2.5),               # u=0.0
+            (4.0, 6.5 - 1.0, 4.0 + 2.0),    # u=0.25 -> dy=-1.0, dz=2.0
+            (10.0, 2.0 - 4.0, -1.5 + 8.0),  # u=1.0 -> dy=-4.0, dz=8.0
+        ]
+        for idx, (ex, ey, ez) in enumerate(expected):
+            cp = moved.Points[idx]
+            self.assertAlmostEqual(cp.X / cp.W, ex, places=12)
+            self.assertAlmostEqual(cp.Y / cp.W, ey, places=12)
+            self.assertAlmostEqual(cp.Z / cp.W, ez, places=12)
+
     def test_rectangle_controller_deforms_3d_curve_preserving_z_offsets_and_undo_redo(self):
         curve = self._rational_3d_curve()
         ctx = _FakeCtx([("crv", curve)], selection=[])

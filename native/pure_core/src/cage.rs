@@ -1197,4 +1197,84 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn line_1d_zero_axes_reload_round_trip_deforms_3d_captive() {
+        // Construct a 1D Line cage via the controller ABI and verify its saved frame
+        // has exact [0.0, 0.0, 0.0] perpendicular Y/Z axes and shape [3, 0, 0, 4, 1, 1].
+        let plane = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        let req_shape = [3u64, 3, 3, 4, 4, 4];
+        let line_spec = [0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0];
+        let mut saved_frame = [0.0; 12];
+        let mut saved_shape = [0u64; 6];
+        unsafe {
+            assert_eq!(
+                narwhal_pure_core_cage_controller_frame(
+                    CONTROLLER_LINE,
+                    line_spec.as_ptr(),
+                    plane.as_ptr(),
+                    req_shape.as_ptr(),
+                    saved_frame.as_mut_ptr(),
+                    12,
+                    saved_shape.as_mut_ptr(),
+                    6,
+                ),
+                0
+            );
+        }
+        assert_eq!(&saved_frame[6..9], &[0.0, 0.0, 0.0]);
+        assert_eq!(&saved_frame[9..12], &[0.0, 0.0, 0.0]);
+        assert_eq!(saved_shape, [3, 0, 0, 4, 1, 1]);
+
+        // Reload from saved frame + shape buffers via read_cage / C ABI:
+        // must accept [0, 0, 0] Y/Z axes and treat 3D captives far off the line as inside.
+        let mut rest = [0.0; 12];
+        let reloaded = unsafe {
+            let cage = read_cage(saved_frame.as_ptr(), saved_shape.as_ptr())
+                .expect("read_cage must reload 1D Line cage with [0,0,0] Y/Z axes");
+            assert_eq!(
+                narwhal_pure_core_cage_rest_points(
+                    saved_frame.as_ptr(),
+                    saved_shape.as_ptr(),
+                    rest.as_mut_ptr(),
+                    rest.len(),
+                ),
+                4
+            );
+            cage
+        };
+        assert_eq!(reloaded.axes[1], [0.0, 0.0, 0.0]);
+        assert_eq!(reloaded.axes[2], [0.0, 0.0, 0.0]);
+
+        let mut moved = rest;
+        // Move lattice point q[1] by (0, +2, +8).
+        moved[3 + 1] += 2.0;
+        moved[3 + 2] += 8.0;
+
+        // 3D points far off the line in both Y and Z, plus one point outside u in [0, 1].
+        let pts = [
+            2.5, -7.5, 9.25, // u = 0.25 (inside)
+            5.0, 11.0, -13.5, // u = 0.50 (inside)
+            15.0, 1.0, 2.0, // u = 1.50 (outside)
+        ];
+        let mut out = [0.0; 9];
+        let inside = unsafe {
+            narwhal_pure_core_cage_deform(
+                saved_frame.as_ptr(),
+                saved_shape.as_ptr(),
+                moved.as_ptr(),
+                pts.as_ptr(),
+                3,
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(inside, 2, "both 3D points with u in [0,1] must be inside");
+        for (i, u) in [(0, 0.25_f64), (1, 0.5_f64)] {
+            let b1 = 3.0 * u * (1.0 - u) * (1.0 - u);
+            assert!((out[3 * i] - pts[3 * i]).abs() < 1e-12);
+            assert!((out[3 * i + 1] - (pts[3 * i + 1] + 2.0 * b1)).abs() < 1e-12);
+            assert!((out[3 * i + 2] - (pts[3 * i + 2] + 8.0 * b1)).abs() < 1e-12);
+        }
+        assert_eq!(&out[6..9], &[15.0, 1.0, 2.0]);
+    }
 }
