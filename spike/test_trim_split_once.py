@@ -134,6 +134,27 @@ check(refused == "Trim: the cutting objects do not cross Target" and nothing == 
       "cutters that miss the target are refused and change nothing", repr(refused))
 check(len(calls) == 1, "the refusal path also intersects once", f"{len(calls)} call(s)")
 
+# Report #156: picking the trim target walked the whole object table once per visible
+# name (geom_by_name per name), O(objects^2) per pick -- ~1.2 s on the owner's 245-object
+# document. The pick must cost a bounded number of table walks, whatever the object count.
+class CountingTable(list):
+    walks = 0
+
+    def __iter__(self):
+        CountingTable.walks += 1
+        return super().__iter__()
+
+
+crowd = CountingTable([scene_object("Target", target), scene_object("CutA", cut_a),
+                       scene_object("CutB", cut_b)]
+                      + [scene_object(f"Far{i}", line((0, 100 + i, 0), (1, 100 + i, 0)))
+                         for i in range(80)])
+CountingTable.walks = 0
+walk_msg, walk_added = run_trim(crowd, ["CutA", "CutB"], pick)
+check(walk_msg.startswith("Trimmed Target") and CountingTable.walks <= 10,
+      "a Trim pick walks the object table a bounded number of times, not once per object",
+      f"{CountingTable.walks} walk(s); {walk_msg}")
+
 # Operand preparation. The overlap test asks one operand ~120 closest-point questions. Each
 # used to pack that operand again for the native search; one PreparedCurve packs it once.
 # The pack count is the observable; a mutant that drops the prepared operand packs per question.

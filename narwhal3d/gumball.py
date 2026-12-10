@@ -1545,11 +1545,12 @@ DEFAULT_SNAPPY_DRAGGING = True
 
 
 #: The drag modes where "Snaps to object snap locations" has a meaning we can
-#: honour. All four track a real world POINT as the drag runs, so a snap simply
-#: replaces that point and the arithmetic downstream is untouched:
+#: honour. ORIGIN tracks a real world POINT as the drag runs, so a snap simply
+#: replaces that point: the snapped point IS the new location.
 #:
-#:   ORIGIN  free movement -- the snapped point IS the new location
-#:   ROTATE  the angle is taken from a point on the rotation plane
+#: ROTATE is deliberately absent (owner report #157, OURS): object snaps jumping
+#: around a rotation arc fought the angle the user was dragging. Rotation is
+#: constrained by Shift angle steps instead (:func:`shift_rotate_angle`).
 #:
 #: MOVE axis arrows and PLANE squares do not snap. Axis snapping would project a snap
 #: location onto the arrow and cause jumps; planar handles intentionally drag smoothly.
@@ -1559,12 +1560,24 @@ DEFAULT_SNAPPY_DRAGGING = True
 #: snap supplies a LOCATION, so there is no honest reading of "snap to" for one.
 #: the reference CAD application's option text says nothing about scaling either. Deciding it here, in one
 #: pure place, is what stops the UI from quietly snapping a scale.
-SNAPPY_MODES = (ORIGIN, ROTATE)
+SNAPPY_MODES = (ORIGIN,)
 
 
 def snappy_applies(mode):
     """True when "Snappy gumball" affects drag `mode`. See :data:`SNAPPY_MODES`."""
     return mode in SNAPPY_MODES
+
+
+#: Shift-drag on a rotate arc snaps the angle to whole steps of this size. OURS
+#: (owner report #157): the reference documentation is silent on Shift while
+#: rotating, and the owner asked for 45-degree increments, not the 90-degree ortho angle.
+SHIFT_ROTATE_STEP_DEG = 45.0
+
+
+def shift_rotate_angle(total_rad, step_deg=SHIFT_ROTATE_STEP_DEG):
+    """`total_rad` rounded to the nearest whole Shift step (radians in, radians out)."""
+    inc = math.radians(step_deg)
+    return round(total_rad / inc) * inc
 
 
 def project_onto_axis(origin, axis_dir, point):

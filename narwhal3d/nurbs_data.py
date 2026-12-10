@@ -146,3 +146,51 @@ def parse(data, fn=None):
     del knots[knot_count:]
     del cvs[4 * cv_count:]
     return order, bool(rational), knots, cvs
+
+
+_kink_signature = None
+_kink_binding = None
+
+
+def _kink_fn():
+    global _kink_signature, _kink_binding
+    explicit = os.environ.get(_ENV)
+    signature = explicit or "<packaged>"
+    if _kink_signature == signature:
+        return _kink_binding
+    with _lock:
+        _kink_signature, _kink_binding = signature, None
+        path = (Path(explicit).expanduser() if explicit else
+                Path(__file__).resolve().parent / "native" / _library_name())
+        try:
+            fn = ctypes.CDLL(str(path)).narwhal_pure_core_nurbs_kink_parameters_v1
+        except (AttributeError, OSError):
+            return None
+        d = ctypes.POINTER(ctypes.c_double)
+        fn.argtypes = [ctypes.c_size_t, d, ctypes.c_size_t, d, ctypes.c_size_t,
+                       ctypes.c_double, d, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+        fn.restype = ctypes.c_int32
+        _kink_binding = fn
+        return fn
+
+
+def kink_parameters(curve):
+    """Interior parameters where a `NurbsCurve` kinks (Rust: native/pure_core/src/nurbs_kinks.rs).
+
+    Raises RuntimeError when the native library lacks the export: there is no Python
+    twin, and a missing answer must not read as "no kinks".
+    """
+    fn = _kink_fn()
+    if fn is None:
+        raise RuntimeError("Explode at kinks needs the native pure core "
+                           "(narwhal_pure_core_nurbs_kink_parameters_v1 not found)")
+    order, _rational, knots, cvs = arrays(curve)
+    out = (ctypes.c_double * max(len(knots), 1))()
+    count = ctypes.c_size_t(0)
+    k = (ctypes.c_double * len(knots)).from_buffer(knots) if knots else None
+    c = (ctypes.c_double * len(cvs)).from_buffer(cvs) if cvs else None
+    code = fn(order, k, len(knots), c, len(cvs), 0.9998476951563913, out, len(out),
+              ctypes.byref(count))
+    if code != 0:
+        raise RuntimeError(f"kink export refused the curve ({code})")
+    return list(out[:count.value])

@@ -391,6 +391,55 @@ for source in (tp.nurbs_curve(r3, controls), tp.bezier_loop(r3, controls)):
     check(all(g.Degree == 3 and g.IsValid for g, *_ in ctx.added),
           "the traced pieces remain real cubic curves, never sampled lines")
 
+# Bug #155: one degree-2 NURBS curve holding straight spans and a quarter arc, joined at
+# kinks (the owner's document had one). Explode splits it at the kinks, exactly.
+def _kinked_curve():
+    s = math.sqrt(0.5)
+    pts = [(-1, 0, 0, 1), (-0.5, 0, 0, 1), (0, 0, 0, 1), (1, 0, 0, s), (1, 1, 0, 1),
+           (1, 0.5, 0, 1), (1, 0, 0, 1), (2, 0, 0, 1), (3, 0, 0, 1)]
+    crv = r3.NurbsCurve(3, True, 3, len(pts))
+    for i, (x, y, z, w) in enumerate(pts):
+        crv.Points[i] = r3.Point4d(x * w, y * w, z * w, w)
+    for i, k in enumerate([0, 0, 1, 1, 2, 2, 3, 3, 4, 4]):
+        crv.Knots[i] = k
+    return crv
+
+
+def _xyz(p):
+    return (p.X, p.Y, p.Z)
+
+
+kinked = _kinked_curve()
+check(kinked.IsValid and not kinked.IsPolyline(), "the #155 curve is one valid NURBS curve")
+ctx = FakeCtx()
+ctx.add_input(kinked, "Copy01")
+msg, done = fresh_cmd().execute(ctx)
+# line->arc is tangent (not a kink); arc top->down and down->right are kinks
+check(done and len(ctx.added) == 3,
+      f"Explode splits a kinked NURBS curve at its kinks  ({len(ctx.added)}: {msg})")
+if len(ctx.added) == 3:
+    a, b, c = (g for g, *_ in ctx.added)
+    check(close(ends(a)[1], (1, 1, 0)) and close(ends(b)[1], (1, 0, 0))
+          and close(ends(c)[1], (3, 0, 0)), "the pieces end at the kinks")
+    check(all(isinstance(g, r3.NurbsCurve) and g.Degree == 2 for g in (a, b, c)),
+          "every piece stays an exact degree-2 NURBS curve")
+    # the arc half of piece a stays on the unit circle about (0, 1)
+    arc_ok = all(abs(math.dist((p.X, p.Y), (0, 1)) - 1) < 1e-12
+                 for p in (a.PointAt(1.0 + f) for f in (0.1, 0.5, 0.9)))
+    check(arc_ok, "the arc span is still an exact circular arc")
+    same = all(math.dist(_xyz(g.PointAt(t)), _xyz(kinked.PointAt(t))) < 1e-12
+               for g in (a, b, c)
+               for t in (g.Domain.T0 + f * (g.Domain.T1 - g.Domain.T0)
+                         for f in (0.0, 0.3, 0.7, 1.0)))
+    check(same, "each piece traces the original curve exactly")
+check(ctx.changes == ["Explode"], "the kink explosion is one undoable change")
+
+ctx = FakeCtx()
+ctx.add_input(r3.Circle(P(0, 0, 0), 2.0).ToNurbsCurve(), "Circle01")
+msg, done = fresh_cmd().execute(ctx)
+check(ctx.added == [] and "already a single" in msg,
+      f"a NURBS circle (double knots, tangent-continuous) has no kinks  ({msg})")
+
 print()
 print("=" * 60)
 if failures:

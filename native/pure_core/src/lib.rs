@@ -57,6 +57,7 @@ mod metadata_ffi;
 pub mod nearest;
 pub mod numparse;
 pub mod numparse_owned;
+pub mod nurbs_kinks;
 pub mod nurbs_record;
 mod nurbs_trim;
 pub mod obj;

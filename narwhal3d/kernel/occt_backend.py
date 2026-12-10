@@ -381,6 +381,8 @@ def extrusion_crease_curves(shape):
     from OCP.Geom2d import Geom2d_Line
     from OCP.Geom2dAdaptor import Geom2dAdaptor_Curve
     from OCP.Geom2dHatch import Geom2dHatch_Hatcher, Geom2dHatch_Intersector
+    from OCP.BRep import BRep_Tool
+    from OCP.GeomAbs import GeomAbs_Line
     from OCP.TopAbs import TopAbs_FORWARD, TopAbs_EDGE
     from OCP.TopExp import TopExp_Explorer
     from OCP.TopoDS import TopoDS
@@ -403,10 +405,20 @@ def extrusion_crease_curves(shape):
         hatcher = Geom2dHatch_Hatcher(
             Geom2dHatch_Intersector(1e-9, 1e-9), 1e-9, 1e-7)
         explorer = TopExp_Explorer(face, TopAbs_EDGE)
+        boundary_isos = []
         while explorer.More():
             edge = TopoDS.Edge(explorer.Current())
-            hatcher.AddElement(BRepAdaptor_Curve2d(edge, face), edge.Orientation())
+            pcurve = BRepAdaptor_Curve2d(edge, face)
+            hatcher.AddElement(pcurve, edge.Orientation())
+            if pcurve.GetType() == GeomAbs_Line and pcurve.Line().Direction().X() == 0.0:
+                boundary_isos.append((pcurve.Line().Location().X(),
+                                      adaptor.UResolution(BRep_Tool.Tolerance_s(edge))))
             explorer.Next()
+        # A crease that IS a trim edge (#158: a boolean cut exactly at the profile kink) is
+        # already an edge with its own snaps, and hatching along a boundary is ill-posed
+        # (HatchGen_IncoherentParity). Skip it rather than lose the whole object's snaps.
+        parameters = [u for u in parameters
+                      if not any(abs(u - x) <= tol for x, tol in boundary_isos)]
         for u in parameters:
             index = hatcher.AddHatching(Geom2dAdaptor_Curve(
                 Geom2d_Line(gp_Pnt2d(u, 0), gp_Dir2d(0, 1))))
