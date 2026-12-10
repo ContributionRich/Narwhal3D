@@ -1593,20 +1593,27 @@ mod tests {
 
     #[test]
     fn two_curves_refuses_the_removed_sampled_curve_kinds() {
-        let circle = circle_desc(0.0, 0.0, 0.0, 2.0);
-        let samples = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        // Kinds 2 and 3 are not curve kinds any more. The payload must be one a regression
+        // WOULD accept: a valid record for each remaining curve type, so re-accepting the kind
+        // as a line, an arc/circle or a NURBS curve each lets the call through.
+        let other = circle_desc(0.0, 0.0, 0.0, 2.0);
+        let payloads: [(&str, Vec<f64>); 3] = [
+            ("line record", vec![0.0, 0.0, 0.0, 10.0, 0.0, 0.0]),
+            ("arc record", circle_desc(8.0, 0.0, 0.0, 2.0).to_vec()),
+            ("NURBS record", nurbs_ellipse_desc(8.0, 0.0, 4.0, 2.0)),
+        ];
         let (pk, cn) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
-        for removed in [2u32, 3u32] {
+        let call = |kind1: u32, d1: &[f64], kind2: u32, d2: &[f64]| {
             let mut out = [7.0f64; 6];
             let rc = unsafe {
                 narwhal_pure_core_line_mode_2curves_v1(
                     KIND_PERPENDICULAR,
-                    removed,
-                    samples.as_ptr(),
-                    samples.len(),
-                    CURVE_ARC,
-                    circle.as_ptr(),
-                    circle.len(),
+                    kind1,
+                    d1.as_ptr(),
+                    d1.len(),
+                    kind2,
+                    d2.as_ptr(),
+                    d2.len(),
                     pk.as_ptr(),
                     pk.as_ptr(),
                     cn.as_ptr(),
@@ -1614,32 +1621,32 @@ mod tests {
                     out.as_mut_ptr(),
                 )
             };
-            assert_eq!(
-                (rc, out),
-                (ERR_INPUT, [7.0; 6]),
-                "kind {removed} as curve 1"
+            (rc, out)
+        };
+        // Each payload is valid for its own kind: with the kind it belongs to, it is accepted.
+        for (kind, (label, data)) in [CURVE_LINE, CURVE_ARC, CURVE_NURBS_OPEN]
+            .iter()
+            .zip(&payloads)
+        {
+            assert_ne!(
+                call(*kind, data, CURVE_ARC, &other).0,
+                ERR_INPUT,
+                "{label} is valid"
             );
-            let rc = unsafe {
-                narwhal_pure_core_line_mode_2curves_v1(
-                    KIND_PERPENDICULAR,
-                    CURVE_ARC,
-                    circle.as_ptr(),
-                    circle.len(),
-                    removed,
-                    samples.as_ptr(),
-                    samples.len(),
-                    pk.as_ptr(),
-                    pk.as_ptr(),
-                    cn.as_ptr(),
-                    0,
-                    out.as_mut_ptr(),
-                )
-            };
-            assert_eq!(
-                (rc, out),
-                (ERR_INPUT, [7.0; 6]),
-                "kind {removed} as curve 2"
-            );
+        }
+        for removed in [2u32, 3u32] {
+            for (label, data) in &payloads {
+                assert_eq!(
+                    call(removed, data, CURVE_ARC, &other),
+                    (ERR_INPUT, [7.0; 6]),
+                    "kind {removed} with a {label} as curve 1"
+                );
+                assert_eq!(
+                    call(CURVE_ARC, &other, removed, data),
+                    (ERR_INPUT, [7.0; 6]),
+                    "kind {removed} with a {label} as curve 2"
+                );
+            }
         }
     }
 
