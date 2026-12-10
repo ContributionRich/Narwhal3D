@@ -102,6 +102,7 @@ impl CommandId {
                     cancel_on_empty_set: true,
                     silent_empty_cancel: false,
                     mode_switches: Vec::new(),
+                    step_options: Vec::new(),
                 })
             };
         // MEASURED: commands.py HideCmd/LockCmd (one OBJECTS_MULTI step, preselect 1,
@@ -116,6 +117,7 @@ impl CommandId {
                 cancel_on_empty_set: true,
                 silent_empty_cancel: true,
                 mode_switches: Vec::new(),
+                step_options: Vec::new(),
             })
         };
         let all = |name: &str| {
@@ -128,6 +130,7 @@ impl CommandId {
                 cancel_on_empty_set: false,
                 silent_empty_cancel: false,
                 mode_switches: Vec::new(),
+                step_options: Vec::new(),
             })
         };
         match self {
@@ -142,6 +145,7 @@ impl CommandId {
                         cancel_on_empty_set: false,
                         silent_empty_cancel: false,
                         mode_switches: Vec::new(),
+                        step_options: Vec::new(),
                     })
                 })
                 .clone(),
@@ -158,6 +162,7 @@ impl CommandId {
                         cancel_on_empty_set: true,
                         silent_empty_cancel: false,
                         mode_switches: Vec::new(),
+                        step_options: Vec::new(),
                     })
                 })
                 .clone(),
@@ -201,6 +206,7 @@ impl CommandId {
                             last_step: StepKind::DistanceOrPoint,
                             message: "Move: Vertical -- the move is along the CPlane normal".into(),
                         }],
+                        step_options: Vec::new(),
                     })
                 })
                 .clone(),
@@ -244,6 +250,7 @@ impl CommandId {
                         cancel_on_empty_set: false,
                         silent_empty_cancel: false,
                         mode_switches: Vec::new(),
+                        step_options: Vec::new(),
                     })
                 })
                 .clone(),
@@ -343,6 +350,9 @@ impl CommandId {
                         cancel_on_empty_set: false,
                         silent_empty_cancel: false,
                         mode_switches: Vec::new(),
+                        // MEASURED in the reference CAD application: the centre prompt offers the
+                        // construction modes (in this order), the Radius prompt the size options.
+                        step_options: vec![vec![0, 6, 1, 2, 5, 3, 4], vec![7, 8, 9, 10]],
                     })
                 })
                 .clone(),
@@ -379,6 +389,7 @@ impl CommandId {
                         cancel_on_empty_set: true,
                         silent_empty_cancel: false,
                         mode_switches: Vec::new(),
+                        step_options: Vec::new(),
                     })
                 })
                 .clone(),
