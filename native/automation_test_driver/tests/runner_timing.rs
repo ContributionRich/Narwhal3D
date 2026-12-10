@@ -303,8 +303,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the opt-in A7 native automation servicing owned-GUI suite,
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
 const REVIEWED_DISPATCH_SHA: &str =
-    "82db6a04a18c41ec14adfab2dc3ea7bfbccb72dc1c9eed1a59e0d5aeaa56c444";
-const REVIEWED_ADDITIONS: [&str; 56] = [
+    "8ea6dda189e2399207cb483da60b4ba229e20705864a15b10167cf71f74df5e8";
+const REVIEWED_ADDITIONS: [&str; 57] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -317,6 +317,8 @@ const REVIEWED_ADDITIONS: [&str; 56] = [
     blender_patches/apply_native_painter.rs -o "$HOST_CORE_TEST_DIR/painter-patcher"
 "#,
     r#"run "Rust native-painter patcher tests" "$HOST_CORE_TEST_DIR/painter-patcher"
+"#,
+    r#"    spike/test_pointdisplay.py
 "#,
     r#"run "Rust native-startup patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/apply_native_startup.rs -o "$HOST_CORE_TEST_DIR/startup-patcher"
