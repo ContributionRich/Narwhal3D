@@ -2083,10 +2083,18 @@ fn transform_prompts_refusals_and_outcomes_match_python() {
 // MEASURED in the Blender host (2026-12-04, commands.py CircleCmd through app_state): the
 // prompts below are Python's without the host's sticky "<r>" default, which the host owns
 // (it shows it and feeds it as typed text on Enter, as Scale's factor default).
-const CIRCLE_OPTIONS: &str = "( Deformable=No  2Point  3Point  AroundCurve  FitPoints  Tangent  Vertical  Radius/Diameter=Radius  Orientation  Circumference  Area ):";
+// MEASURED in the reference CAD application (#397): each step lists only its own options.
+const CIRCLE_CENTER_OPTIONS: &str =
+    "( Deformable=No  Vertical  2Point  3Point  Tangent  AroundCurve  FitPoints ):";
+const CIRCLE_RADIUS_OPTIONS: &str = "( Radius/Diameter=Radius  Orientation  Circumference  Area ):";
 
 fn circle_prompt(base: &str) -> String {
-    format!("{base} {CIRCLE_OPTIONS}")
+    let options = if base.starts_with("Center") {
+        CIRCLE_CENTER_OPTIONS
+    } else {
+        CIRCLE_RADIUS_OPTIONS
+    };
+    format!("{base} {options}")
 }
 
 fn circle(revision: u64) -> SessionHandle {
@@ -2340,6 +2348,18 @@ fn circle_refuses_a_circle_that_is_not_finite() {
     nc_session_destroy(s);
 }
 
+/// Abbreviations that are NOT offered at a step because they only abbreviate an option the step
+/// does not list (MEASURED by feeding each; the options' full names, and `o` / `a`, which also
+/// abbreviate a listed option, still reach the host at both steps).
+fn offered_at_step(typed: &str, at_radius: bool) -> bool {
+    let hidden_abbreviations: &[&str] = if at_radius {
+        &["d", "2p", "3P", "f", "t", "v"]
+    } else {
+        &["r", "c"]
+    };
+    !hidden_abbreviations.contains(&typed)
+}
+
 #[test]
 fn circle_options_the_host_performs_are_unsupported_and_change_nothing() {
     // Every hosted option, by name or prefix (MEASURED: opts.match("o") branches 3Point and
@@ -2382,6 +2402,22 @@ fn circle_options_the_host_performs_are_unsupported_and_change_nothing() {
                 feed(s, &text(request, 0, "0,0,0")).unwrap();
                 request += 1;
             }
+            // #397: an abbreviation of an option the step does not list is not offered there
+            // (the full name of a hidden option still reaches the host, as before).
+            if !offered_at_step(typed, at_radius) {
+                let r = feed(s, &text(request, 0, typed))
+                    .unwrap_or_else(|e| panic!("{typed} (radius step: {at_radius}) -> {e}"));
+                // Answered natively as ordinary input (an invalid number or point), never as
+                // an option, and the step does not advance.
+                assert!(
+                    r.message.contains("is not a number") || r.message.contains("prefix"),
+                    "{typed} (radius step: {at_radius}): {}",
+                    r.message
+                );
+                assert_eq!(r.transition, 1, "{typed} (radius step: {at_radius})");
+                nc_session_destroy(s);
+                continue;
+            }
             assert_eq!(
                 feed(s, &text(request, 0, typed)).err(),
                 Some(UNSUPPORTED),
@@ -2399,6 +2435,40 @@ fn circle_options_the_host_performs_are_unsupported_and_change_nothing() {
             nc_session_destroy(s);
         }
     }
+}
+
+#[test]
+fn circle_prompts_list_only_their_own_step_options() {
+    // MEASURED in the reference CAD application (#397).
+    let (s, first) = create_command(13, 0, ptr::null());
+    assert_eq!(
+        first.prompt,
+        "Center of circle ( Deformable=No  Vertical  2Point  3Point  Tangent  AroundCurve  FitPoints ):"
+    );
+    let r = feed(s, &text(1, 0, "0,0,0")).unwrap();
+    assert_eq!(
+        r.prompt,
+        "Radius ( Radius/Diameter=Radius  Orientation  Circumference  Area ):"
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn circle_orientation_abbreviation_is_not_offered_at_the_centre_but_the_name_is_refused() {
+    let s = circle(0);
+    let r = feed(s, &text(1, 0, "ori")).unwrap();
+    assert_eq!(r.message, "'ori' is not a number (unknown name: ori)");
+    assert_eq!(r.prompt, circle_prompt("Center of circle"));
+    let r = feed(s, &text(2, 0, "ORIENTATION")).unwrap();
+    assert_eq!(
+        r.message,
+        "Circle: Orientation is chosen at the Radius prompt (pick the center first)"
+    );
+    assert_eq!(
+        (r.transition, r.prompt),
+        (1, circle_prompt("Center of circle"))
+    );
+    nc_session_destroy(s);
 }
 
 #[test]

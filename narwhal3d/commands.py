@@ -290,7 +290,28 @@ class Command:
             return ""
         # the reference CAD application shows the options in brackets before the colon. With no
         # options this returns `base` untouched.
-        return opts.format_prompt(base, self.options, self.opt)
+        return opts.format_prompt(base, self._visible_options(), self.opt)
+
+    def _visible_options(self):
+        """The options listed (and completed) at the current prompt, in prompt order.
+
+        Every declared option by default; a command whose steps list different options (Circle's
+        centre vs radius prompt) overrides this. An option hidden here is not offered by
+        abbreviation, but typing its full name still reaches `on_mode` / its own refusal.
+        """
+        return self.options
+
+    def _match_visible(self, text):
+        """`opts.match` over the visible options, then a hidden option by its full name only."""
+        visible = self._visible_options()
+        m = opts.match(text, visible, self.opt)
+        if m.status == opts.NONE and visible is not self.options:
+            name = text.partition("=")[0].strip().lower()
+            hidden = tuple(o for o in self.options
+                           if o not in visible and o.name.lower() == name)
+            if hidden:
+                m = opts.match(text, hidden, self.opt)
+        return m
 
     def _active_cplane(self, ctx):
         """The construction plane typed points are read in.
@@ -1138,7 +1159,7 @@ class Command:
         # option name. An option is still reachable there by its letters
         # (`2P`, `2Po`, `2Point`), which is how the reference CAD application invokes it.
         if self.options and text and not self._numeric_input_wins(text):
-            m = opts.match(text, self.options, self.opt)
+            m = self._match_visible(text)
             if m.status != opts.NONE:
                 return self._apply_option(m, ctx)
 
@@ -3105,6 +3126,20 @@ class CircleCmd(_StickySizeMixin, SizeStepMixin, Command):
         opts.Option("Area", opts.VALUE, value_kind="number",
                     help="Specify the circle's area."),
     )
+
+    # MEASURED in the reference CAD application (#397): each prompt lists only its own options.
+    _CENTER_OPTIONS = ("Deformable", "Vertical", "2Point", "3Point", "Tangent", "AroundCurve",
+                       "FitPoints")
+    _RADIUS_OPTIONS = ("Radius/Diameter", "Orientation", "Circumference", "Area")
+
+    def _visible_options(self):
+        # Only the plain centre -> radius flow is narrowed; the mode flows replace `steps` and
+        # keep every option, as before.
+        if self.steps == type(self).steps and self.step_index in (0, 1):
+            names = self._CENTER_OPTIONS if self.step_index == 0 else self._RADIUS_OPTIONS
+            by_name = {o.name: o for o in self.options}
+            return tuple(by_name[n] for n in names)
+        return self.options
 
     def _reset_circle_modes(self):
         """Clear mutually exclusive Circle mode flags before entering another mode."""

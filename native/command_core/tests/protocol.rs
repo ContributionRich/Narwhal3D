@@ -28,6 +28,7 @@ fn desc(
         cancel_on_empty_set: false,
         silent_empty_cancel: false,
         mode_switches: Vec::new(),
+        step_options: Vec::new(),
     }
 }
 
@@ -882,4 +883,58 @@ fn descriptors_refuse_what_the_engine_cannot_represent_exactly() {
     let mut d = circle();
     d.options[3].default = Some(Value::Text("Oval".into()));
     assert!(d.validate().is_err());
+}
+
+#[test]
+fn step_options_choose_what_each_step_lists_in_the_given_order() {
+    // Options: 0 2Point, 1 3Point, 2 Diameter, 3 Style, 4 Scale, 5 Label (see `circle_options`).
+    let mut d = circle();
+    d.step_options = vec![vec![3, 0], vec![5, 2]];
+    d.validate().expect("valid per-step options");
+    let ctx = Context::default();
+    let mut p = Protocol::new(Arc::new(d));
+    p.begin(&ctx);
+    assert_eq!(p.prompt(), "Center of circle ( Style=Round  2Point )");
+    // Shown options complete as usual; a hidden one is not completed from an abbreviation...
+    let step = p.feed_text("3p", &ctx);
+    assert!(
+        !step
+            .message
+            .as_deref()
+            .unwrap_or("")
+            .contains("not implemented yet"),
+        "hidden abbreviation branched: {step:?}"
+    );
+    assert_eq!(p.prompt(), "Center of circle ( Style=Round  2Point )");
+    let step = p.feed_text("sc", &ctx);
+    assert_ne!(
+        step.message.as_deref(),
+        Some("Scale=1.5"),
+        "hidden abbreviation completed"
+    );
+    // ...but a hidden option is still reached by its full name.
+    let step = p.feed_text("Scale=2", &ctx);
+    assert_eq!(step.message.as_deref(), Some("Scale=2"));
+    let step = p.feed_text("0,0,0", &ctx);
+    assert_eq!(step.next, Next::Continue);
+    assert_eq!(p.prompt(), "Radius ( Label=a  Diameter=No )");
+}
+
+#[test]
+fn step_options_refuse_bad_indices_duplicates_and_extra_steps() {
+    for bad in [
+        vec![vec![6]],
+        vec![vec![0, 0]],
+        vec![vec![], vec![], vec![]],
+    ] {
+        let mut d = circle();
+        d.step_options = bad;
+        assert!(d.validate().is_err());
+    }
+    let mut d = circle();
+    d.step_options = vec![vec![], vec![0]];
+    assert!(
+        d.validate().is_ok(),
+        "an empty list shows no options at that step"
+    );
 }
