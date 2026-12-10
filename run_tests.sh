@@ -163,6 +163,13 @@ fi
 # Host suites place same-filesystem scratch under the ignored repository tmp/.
 # Create it here: the geometry-core block that used to make it can be skipped.
 mkdir -p "$ROOT/tmp"
+# Owner data isolation: no suite may resolve the owner's real data directory, session log or
+# save-shadow ledger. A launched test app otherwise rotates ~/.local/share/narwhal3d/logs/
+# session.log under the owner's running session (bug report #158 captured a test's output).
+export NARWHAL3D_DATA_DIR="$RUN_SCRATCH/owner-isolation/data"
+export NARWHAL3D_LOG_DIR="$RUN_SCRATCH/owner-isolation/logs"
+export NARWHAL_RUN_TESTS_ISOLATED=1
+mkdir -p "$NARWHAL3D_DATA_DIR" "$NARWHAL3D_LOG_DIR"
 [[ -n "${GATE_MODE:-}" ]] || printf 'Run scratch: %s\n' "$RUN_SCRATCH"
 # GUI drivers derive the shared GUI lock from TMPDIR; give them the caller's TMPDIR.
 host_tmpdir() {
@@ -722,6 +729,7 @@ PURE_SUITES=(
     spike/test_surface_grid.py
     spike/test_surface_display_params.py
     spike/test_offset_compact.py
+    spike/test_offset_options.py
     spike/test_offset_report127.py
     spike/test_report121_124.py
     spike/test_extrusion_creases.py

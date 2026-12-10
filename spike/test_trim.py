@@ -27,6 +27,19 @@ def _load(name, relpath):
 
 
 bridge = _load("narwhal3d.bridge", "narwhal3d/bridge.py")
+
+
+def as_bmesh(spec, via=None):
+    """The mesh the runtime publishes for a recorded display mesh, read back as a BMesh
+    (the Python BMesh display builder was retired, docs/NATIVE_SCENE_PUBLICATION.md)."""
+    import bmesh
+    import bpy
+    me = (via or bridge).publish_display_mesh("display probe", spec)
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bpy.data.meshes.remove(me)
+    return bm
+
 trim = _load("narwhal3d.trim", "narwhal3d/trim.py")
 
 failures = []
@@ -140,7 +153,7 @@ except Exception:
     HAVE_BPY = False
 
 if HAVE_BPY:
-    bm = bridge.trim_result_to_bmesh(disc)
+    bm = as_bmesh(bridge.trim_result_to_bmesh(disc))
     nverts, nfaces = len(bm.verts), len(bm.faces)
     check(nverts > 0 and nfaces > 0,
           f"trim result drew an empty bmesh: {nverts} verts, {nfaces} faces")

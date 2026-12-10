@@ -69,6 +69,18 @@ def png(path, width=48, height=32):
                      + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
+def oversized_embedded_file(folder):
+    """A document the mirror refuses by name at build: render lights are carried now,
+    but an embedded file past the 16 MiB object limit is not."""
+    payload = os.path.join(folder, "large.bin")
+    with open(payload, "wb") as stream:
+        stream.write(os.urandom(17 << 20))
+    f = r3.File3dm()
+    f.EmbeddedFiles.Add(r3.EmbeddedFile.Read(payload))
+    os.unlink(payload)
+    return f
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.assertTrue(LIBRARY and SDK, "set NARWHAL_DOCUMENT_MIRROR and NARWHAL_DOCUMENT_MIRROR_SDK")
@@ -149,6 +161,26 @@ class Base(unittest.TestCase):
 
 
 class Shadow(Base):
+    def test_textured_material_save_is_compared_for_its_own_path(self):
+        """A material texture is archived with a path relative to the saved file's folder.
+        The job writes its native copy in a scratch folder, so it must write it FOR the
+        save's path, or the compare reports every textured material (MEASURED on a real
+        save: 538 RenderMaterial archives)."""
+        model = self.model(exact=False)
+        os.makedirs(self.path("textures"))
+        with open(self.path("textures/tex.png"), "wb") as stream:
+            stream.write(b"\x89PNG fixture")
+        material = r3.Material()
+        material.Name = "Textured"
+        texture = r3.Texture()
+        texture.FileName = self.path("textures/tex.png")
+        material.SetBitmapTexture(texture)
+        model.file.Materials.Add(material)
+        os.makedirs(self.path("a/b"))
+        self.assertTrue(model.save(self.path("a/b/textured.3dm")))
+        self.assertTrue(ndm.shadow_wait(120))
+        self.assertEqual(self.outcomes(), [("shadow", "matched")])
+
     def test_matching_saves_are_compared_out_of_process(self):
         model = self.model()
         self.assertTrue(model.save(self.path("first.3dm")))         # never-saved: stamps revision
@@ -250,12 +282,11 @@ class Shadow(Base):
         self.assertEqual(outcomes, ["superseded", "timed_out", "timed_out"])
 
     def test_refusal_and_missing_library_are_recorded_not_raised(self):
-        f = r3.File3dm()
-        f.Objects.Add(r3.Light(), None)              # a render light: not carried
-        self.assertTrue(f.Write(self.path("light.3dm"), 8))
-        ndm.shadow_capture(self.path("light.3dm"), 8)
+        f = oversized_embedded_file(self.dir)       # past the mirror's 16 MiB object limit
+        self.assertTrue(f.Write(self.path("large.3dm"), 8))
+        ndm.shadow_capture(self.path("large.3dm"), 8)
         self.assertEqual([(r[3], r[4], r[12]) for r in self.ledger()],
-                         [("refused", "build", "RuntimeError: render lights are not mirrored yet")])
+                         [("refused", "build", "RuntimeError: mirror cannot serialize an embedded file")])
         model = self.model(exact=False)
         with mock.patch.dict(os.environ, {ndm.ENV: self.path("missing.so")}):
             self.assertTrue(model.save(self.path("doc.3dm")))
@@ -440,8 +471,7 @@ class NativeWriter(Base):
     def test_an_uncarried_record_type_is_refused_by_name(self):
         folder = self.path("staged")
         os.mkdir(folder)
-        f = r3.File3dm()
-        f.Objects.Add(r3.Light(), None)
+        f = oversized_embedded_file(folder)
         self.assertTrue(f.Write(os.path.join(folder, "document.3dm"), 8))
         before = sha(os.path.join(folder, "document.3dm"))
         staged = mock.Mock(root=Path(folder), notes=[])
@@ -449,7 +479,7 @@ class NativeWriter(Base):
         self.assertEqual(sha(os.path.join(folder, "document.3dm")), before, "rhino3dm's file is kept")
         self.assertEqual(len(staged.notes), 1, staged.notes)
         [note] = staged.notes
-        self.assertIn("refused at build: RuntimeError: render lights are not mirrored yet", note)
+        self.assertIn("refused at build: RuntimeError: mirror cannot serialize an embedded file", note)
         self.assertEqual(os.listdir(folder), ["document.3dm"], "no native file left in the save")
 
     def test_writer_setting_reverts_with_one_preference(self):

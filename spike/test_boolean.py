@@ -20,6 +20,19 @@ _spec = importlib.util.spec_from_file_location(
 bridge = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(bridge)
 
+
+def as_bmesh(spec, via=None):
+    """The mesh the runtime publishes for a recorded display mesh, read back as a BMesh
+    (the Python BMesh display builder was retired, docs/NATIVE_SCENE_PUBLICATION.md)."""
+    import bmesh
+    import bpy
+    me = (via or bridge).publish_display_mesh("display probe", spec)
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bpy.data.meshes.remove(me)
+    return bm
+
+
 _aspec = importlib.util.spec_from_file_location(
     "analysis", os.path.join(ROOT, "narwhal3d", "analysis.py"))
 analysis = importlib.util.module_from_spec(_aspec)
@@ -211,7 +224,7 @@ def _vf(bm):
 cyl_a = bridge.make_cylinder((0, 0, 0), 3.0, 4.0)
 cyl_b = bridge.make_cylinder((3, 0, 0), 3.0, 4.0)
 cu = bridge.boolean_brep(cyl_a, cyl_b, "UNION")
-cbm = bridge.geometry_to_bmesh(cu)
+cbm = as_bmesh(bridge.geometry_to_bmesh(cu))
 cv, cf = _vf(cbm)
 # DIAGNOSIS recorded in the suite (the gate asks for the vertex-vs-face count): an
 # UNWELDED mesh has ~4 verts/face (lone quads), a welded one well under 1.
@@ -242,9 +255,12 @@ def iso_box_bmesh():
     return bm
 
 
-bx = iso_box_bmesh()
+bx = as_bmesh(iso_box_bmesh())
 check(len(bx.verts) == 24, f"iso box fixture should start at 24 verts, got {len(bx.verts)}")
+bx.free()
+bx = iso_box_bmesh()
 bridge._weld_shading(bx)
+bx = as_bmesh(bx)
 check(len(bx.verts) == 24,
       f"a box's 90-degree edges were welded smooth ({len(bx.verts)} verts, not 24) -- "
       f"hard edges would render rounded")
@@ -265,9 +281,12 @@ def roof_bmesh(fold_deg):
     return bm
 
 
-rf = roof_bmesh(10.0)
+rf = as_bmesh(roof_bmesh(10.0))
 check(len(rf.verts) == 8, f"roof fixture should start at 8 verts, got {len(rf.verts)}")
+rf.free()
+rf = roof_bmesh(10.0)
 bridge._weld_shading(rf)
+rf = as_bmesh(rf)
 check(len(rf.verts) == 6,
       f"a shallow (10 deg) join was not welded ({len(rf.verts)} verts, not 6) -- "
       f"a smooth surface would still render faceted")

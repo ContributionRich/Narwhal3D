@@ -326,8 +326,11 @@ uint64_t compact_archive(CompactSpool& spool, uint64_t base, const ON_Object& ob
 
 Bytes compact_model(const ONX_Model& model, const RuntimeHashV1& provider, CompactBudget& budget) {
     budget.check();
-    if (model.ActiveAndDeletedComponentCount(ON_ModelComponent::Type::RenderLight) != 0)
-        throw std::runtime_error("render-light observation not implemented yet");
+    // Render lights are NOT object rows: ONX_Model files them in their own table, which
+    // rhino3dm's File3dm.Objects lists after the geometry but cannot find (FindId) or
+    // delete (Delete) -- both search model geometry only (bnd_extensions.cpp). Like layers
+    // and settings, that table is outside this observation and passes through the SDK
+    // untouched; object_count gives the host the matching model-geometry count.
     const unsigned count = model.ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry);
     if (count > max_rows) throw std::runtime_error("observation row limit");
     Bytes output;
@@ -452,8 +455,11 @@ PyObject* observe_impl(PyObject* obj, bool full, bool raw = false, bool fast_crc
         }
         const ONX_Model* model = bound->m_model.get();
         if (!model) throw std::runtime_error("native model unavailable");
-        if (model->ActiveAndDeletedComponentCount(ON_ModelComponent::Type::RenderLight) != 0)
-            throw std::runtime_error("render-light observation not implemented yet");
+        // Render lights are NOT object rows: ONX_Model files them in their own table, which
+        // rhino3dm's File3dm.Objects lists after the geometry but cannot find (FindId) or
+        // delete (Delete) -- both search model geometry only (bnd_extensions.cpp). Like layers
+        // and settings, that table is outside this observation and passes through the SDK
+        // untouched; object_count gives the host the matching model-geometry count.
         const unsigned count = model->ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry);
         if (count > max_rows) throw std::runtime_error("observation row limit");
         Bytes output;
@@ -493,6 +499,22 @@ PyObject* observe_impl(PyObject* obj, bool full, bool raw = false, bool fast_crc
         return nullptr;
     } catch (...) {
         PyErr_SetString(PyExc_RuntimeError, "unknown native observation failure");
+        return nullptr;
+    }
+}
+
+// The number of object rows an observation lists: active model geometry (no lights).
+PyObject* object_count(PyObject*, PyObject* obj) {
+    try {
+        auto* bound = pybind11_conduit_v1::get_type_pointer_ephemeral<BND_ONXModel>(obj);
+        if (!bound) {
+            if (!PyErr_Occurred()) PyErr_SetString(PyExc_TypeError, "compatible File3dm required");
+            return nullptr;
+        }
+        if (!bound->m_model) throw std::runtime_error("native model unavailable");
+        return PyLong_FromUnsignedLong(bound->m_model->ActiveComponentCount(ON_ModelComponent::Type::ModelGeometry));
+    } catch (const std::exception& error) {
+        PyErr_SetString(PyExc_RuntimeError, error.what());
         return nullptr;
     }
 }
@@ -851,6 +873,7 @@ PyMethodDef methods[] = {
     {"compact_fixture", compact_fixture, METH_VARARGS, "Qualification-only native SDK fixture."},
 #endif
     {"observe_reference", observe_reference, METH_O, "Test-only original CRC-enabled witness writer; byte parity oracle."},
+    {"object_count", object_count, METH_O, "Count the object rows an observation lists (model geometry; render lights are not rows)."},
     {"index", index, METH_O, "Read UUID/name index only; does not serialize geometry."},
     {"copy_attributes", copy_attributes, METH_VARARGS, "Copy complete attributes into a private native holder."},
     {"observe", observe, METH_O, "Read a bounded NWOBS01 host observation; does not certify registry authority."},

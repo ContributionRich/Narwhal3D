@@ -1,4 +1,4 @@
-"""Required Rust adapter for Line Normal, Extension, PointOnCurve, and 2Curves solvers.
+"""Required Rust adapter for Line Normal, Extension, PointOnCurve, PointToCurve, and 2Curves solvers.
 
 All geometric computation runs in ``native/pure_core/src/line_modes.rs`` through its
 caller-owned C ABI. There is no Python solver fallback: a missing library or export
@@ -99,6 +99,15 @@ def _load_binding():
             _D, _D, _D, ctypes.c_uint32, _D,
         ]
         fn_2c.restype = ctypes.c_int32
+
+        fn_p2c = lib.narwhal_pure_core_line_mode_point_to_curve_v1
+        fn_p2c.argtypes = [
+            ctypes.c_uint32,
+            _D,
+            ctypes.c_uint32, _D, ctypes.c_size_t,
+            _D, _D, ctypes.c_uint32, _D,
+        ]
+        fn_p2c.restype = ctypes.c_int32
     except AttributeError as exc:
         raise NativeLineModesError(
             f"native pure_core library at {path} is missing line_modes v1 exports: {exc}"
@@ -109,6 +118,7 @@ def _load_binding():
         "project_end": fn_proj,
         "point_on_curve": fn_poc,
         "two_curves": fn_2c,
+        "point_to_curve": fn_p2c,
     }
 
 
@@ -377,3 +387,37 @@ def solve_2curves(
     if rc in (ERR_NO_SOLUTION, ERR_DEGENERATE, ERR_ZERO_LENGTH):
         return None
     raise NativeLineModesError(f"line_mode_2curves_v1 failed with status {rc}")
+
+
+def solve_point_to_curve(
+    kind: int,
+    start_pt,
+    c_desc,
+    pick,
+    cplane_normal,
+    *,
+    both_sides: bool = False,
+):
+    """Return `(p1, p2)`, ``'zero'`` if zero-length, or ``None`` if no solution."""
+    fn = binding()["point_to_curve"]
+    c_kind, c_vals = c_desc
+    c_arr = (ctypes.c_double * len(c_vals))(*c_vals)
+    out = (ctypes.c_double * 6)()
+    rc = fn(
+        int(kind),
+        _vec3(start_pt),
+        int(c_kind),
+        c_arr,
+        len(c_vals),
+        _vec3(pick),
+        _vec3(cplane_normal),
+        1 if both_sides else 0,
+        out,
+    )
+    if rc == OK:
+        return (out[0], out[1], out[2]), (out[3], out[4], out[5])
+    if rc == ERR_ZERO_LENGTH:
+        return "zero"
+    if rc in (ERR_NO_SOLUTION, ERR_DEGENERATE):
+        return None
+    raise NativeLineModesError(f"line_mode_point_to_curve_v1 failed with status {rc}")

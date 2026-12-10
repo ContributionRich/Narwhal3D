@@ -3577,8 +3577,7 @@ def apply_layer_state():
         # hidden curve went on drawing its control points
         if is_hidden:
             try:
-                if ob.select_get():
-                    ob.select_set(False)
+                if ob.select_get() and bridge.apply_selection(deselect=[ob]):
                     wrote = True
             except Exception:  # noqa: BLE001
                 pass
@@ -3775,7 +3774,7 @@ def layer_menu_action(action, layer_name=None):
                 continue
             ob = bpy.data.objects.get(fobj.Attributes.Name or "")
             if ob is not None and bridge.display_visible(ob) and not ob.hide_select:
-                ob.select_set(True)
+                bridge.apply_selection(select=[ob])
                 n += 1
         _tag_redraw_viewports()
         return f"{n} object(s) selected on layer {name!r}"
@@ -17563,7 +17562,7 @@ def _rebuild_one(name, geom):
     if ob is not None:
         from mathutils import Matrix
         if ob.matrix_world != Matrix.Identity(4):
-            ob.matrix_world = Matrix.Identity(4)
+            bridge.set_matrix_world(ob, Matrix.Identity(4))
             bridge.note_display_changed(ob.name)
     return True
 
@@ -17700,7 +17699,7 @@ def rebuild_display_keeping_selection(changes=None):
 
             ob = bpy.data.objects.get(active_name)
             if ob is not None:
-                bpy.context.view_layer.objects.active = ob
+                bridge.apply_selection(active=ob)
         return len(found or [])
     except Exception:  # noqa: BLE001
         return 0
@@ -22017,18 +22016,8 @@ def _pick_object_at(area, space, region, rx, ry):
         return None
     finally:
         # put the selection back exactly as it was; the caller owns what happens
-        for ob in bridge.view_layer_selected():
-            try:
-                ob.select_set(False)
-            except Exception:  # noqa: BLE001
-                pass
-        for ob in before:
-            try:
-                ob.select_set(True)
-            except Exception:  # noqa: BLE001
-                pass
         try:
-            bpy.context.view_layer.objects.active = active_before
+            bridge.apply_selection(bridge.view_layer_selected(), before, active_before)
         except Exception:  # noqa: BLE001
             pass
     return hit
@@ -24502,7 +24491,7 @@ def _gumball_defer(st, xform):
             # Curves remain at their original matrix: draw_curves applies the
             # accumulated transform to their single preview batch below.
             if ob.name not in d["curve_names"] or not modal_drag:
-                ob.matrix_world = mm @ ob.matrix_world
+                bridge.set_matrix_world(ob, mm @ ob.matrix_world)
                 if ob.name in d["curve_names"]:
                     # Standalone helper/probe callers have no modal draw state; retain
                     # the legacy matrix path for them. Real modal drags use the batch.
@@ -24520,7 +24509,7 @@ def _gumball_flush(st):
     for name, m in d["start"].items():
         ob = bpy.data.objects.get(name)
         if ob is not None:
-            ob.matrix_world = m
+            bridge.set_matrix_world(ob, m)
     # `apply_transform` transforms the SELECTION and nothing else, so those names are
     # the whole change. Reporting them (rather than dropping every cache) is what keeps
     # the next drag's first move from re-sampling the entire document -- Verified 14 s

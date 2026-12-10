@@ -34,6 +34,19 @@ _load("narwhal3d.runtime_tools", "narwhal3d/runtime_tools.py")
 td = _load("narwhal3d.tracedraw", "narwhal3d/tracedraw.py")
 vi = _load("narwhal3d.vector_import", "narwhal3d/vector_import.py")
 bridge = _load("narwhal3d.bridge", "narwhal3d/bridge.py")
+
+
+def as_bmesh(spec, via=None):
+    """The mesh the runtime publishes for a recorded display mesh, read back as a BMesh
+    (the Python BMesh display builder was retired, docs/NATIVE_SCENE_PUBLICATION.md)."""
+    import bmesh
+    import bpy
+    me = (via or bridge).publish_display_mesh("display probe", spec)
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bpy.data.meshes.remove(me)
+    return bm
+
 analysis = _load("narwhal3d.analysis", "narwhal3d/analysis.py")
 model = _load("narwhal3d.model", "narwhal3d/model.py")
 nearest = _load("narwhal3d.nearest", "narwhal3d/nearest.py")
@@ -1087,7 +1100,7 @@ check(m3 is not None and m3.object_count() == 1
 
 try:
     import bmesh  # noqa: F401
-    bm = bridge.geometry_to_bmesh(mesh)
+    bm = as_bmesh(bridge.geometry_to_bmesh(mesh))
     check(len(bm.faces) == 12 and len(bm.verts) == 8,
           f"a MESH object is drawn as itself ({len(bm.faces)} faces)")
     bm.free()

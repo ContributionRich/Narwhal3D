@@ -556,7 +556,7 @@ pub fn digests(data: &[u8]) -> Result<Vec<u8>, String> {
 
 /// Tables a mirror built from a live document carries. Everything else a document can
 /// hold is NOT carried, and a native write of such a mirror must refuse by name.
-pub const CARRIED: [&str; 17] = [
+pub const CARRIED: [&str; 18] = [
     "Layer",
     "ModelGeometry",
     "Document",
@@ -574,6 +574,7 @@ pub const CARRIED: [&str; 17] = [
     "SectionStyle",
     "EmbeddedFile",
     "RenderContent",
+    "RenderLight",
 ];
 
 /// `inventory` lines are `Name count`. Returns the uncarried names with a nonzero count,

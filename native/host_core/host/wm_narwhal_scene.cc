@@ -31,7 +31,9 @@
 #include "BLI_string.h"
 #include "BLI_string_utf8.h"
 #include "BLI_threads.h"
+#include "BLI_map.hh"
 #include "BLI_vector.hh"
+#include <string>
 
 #include "DNA_collection_types.h"
 #include "DNA_mesh_types.h"
@@ -39,6 +41,7 @@
 #include "DNA_scene_types.h"
 
 #include "BKE_collection.hh"
+#include "BKE_context.hh"
 #include "BKE_customdata.hh"
 #include "BKE_global.hh"
 #include "BKE_idprop.hh"
@@ -49,12 +52,15 @@
 #include "BKE_mesh.h"
 #include "BKE_mesh_types.hh"
 #include "BKE_object.hh"
+#include "BKE_report.hh"
+#include "MEM_guardedalloc.h"
 
 #include "DEG_depsgraph.hh"
 #include "DEG_depsgraph_build.hh"
 #include "DEG_depsgraph_query.hh"
 
 #include "RNA_access.hh"
+#include "RNA_path.hh"
 #include "RNA_prototypes.hh"
 
 #include "WM_api.hh"
@@ -399,12 +405,17 @@ int32_t replace(Main *bmain, const NhSceneMeshRequest &request, NhScenePublishRe
 
 /* bpy.data.objects.new(name, mesh); <collection>.objects.link(object). nullptr (and no
  * object left behind) if the link fails. */
-Object *new_linked_object(Main *bmain, Collection *collection, const char *name, Mesh *mesh)
+/* `bpy.data.objects.new(name, data)` + `collection.objects.link(object)` */
+Object *new_linked_object(Main *bmain, Collection *collection, const char *name, ID *data)
 {
-  id_us_plus(&mesh->id);
-  Object *object = BKE_object_add_only_object(bmain, OB_MESH, name);
-  object->data = &mesh->id;
-  BKE_object_materials_sync_length(bmain, object, &mesh->id);
+  const int type = BKE_object_obdata_to_type(data);
+  if (type == -1) {
+    return nullptr;
+  }
+  id_us_plus(data);
+  Object *object = BKE_object_add_only_object(bmain, ObjectType(type), name);
+  object->data = data;
+  BKE_object_materials_sync_length(bmain, object, data);
   WM_main_add_notifier(NC_ID | NA_ADDED, nullptr);
 
   if (!BKE_collection_object_add(bmain, collection, object)) {
@@ -425,6 +436,32 @@ Collection *editable_collection(Collection *collection)
     return nullptr;
   }
   return collection;
+}
+
+/* `mesh = bpy.data.meshes.new(name); bm.to_mesh(mesh); bm.free()` -- no object. */
+int32_t create_mesh(Main *bmain, const NhSceneMeshRequest &request, NhScenePublishResult *result)
+{
+  int32_t status = NH_OK;
+  BMesh *bm = build_node(request.parts,
+                         0,
+                         (request.flags & NH_SCENE_REQUEST_REQUIRE_VERTICES) != 0,
+                         &status);
+  if (bm == nullptr) {
+    return status;
+  }
+  char name[MAX_ID_NAME - 2];
+  validated_name(request.name, name);
+  Mesh *mesh = BKE_mesh_add(bmain, name);
+  id_us_min(&mesh->id);
+  WM_main_add_notifier(NC_ID | NA_ADDED, nullptr);
+  write_mesh(bmain, bm, mesh);
+  BM_mesh_free(bm);
+  result->vertices = uint32_t(mesh->verts_num);
+  result->edges = uint32_t(mesh->edges_num);
+  result->faces = uint32_t(mesh->faces_num);
+  result->session_uid = mesh->id.session_uid;
+  copy_name(result->mesh_name, mesh->id);
+  return NH_OK;
 }
 
 int32_t create(Main *bmain, const NhSceneMeshRequest &request, NhScenePublishResult *result)
@@ -470,7 +507,7 @@ int32_t create(Main *bmain, const NhSceneMeshRequest &request, NhScenePublishRes
   write_mesh(bmain, bm, mesh);
   BM_mesh_free(bm);
 
-  Object *object = new_linked_object(bmain, collection, name, mesh);
+  Object *object = new_linked_object(bmain, collection, name, &mesh->id);
   if (object == nullptr) {
     BKE_id_delete(bmain, mesh);
     return NH_FAILED;
@@ -508,8 +545,14 @@ extern "C" int32_t nh_scene_publish_mesh(const NhSceneMeshRequest *request,
     return NH_FAILED;
   }
   try {
-    return request->mode == NH_SCENE_MODE_REPLACE ? replace(bmain, *request, result) :
-                                                    create(bmain, *request, result);
+    switch (request->mode) {
+      case NH_SCENE_MODE_REPLACE:
+        return replace(bmain, *request, result);
+      case NH_SCENE_MODE_MESH:
+        return create_mesh(bmain, *request, result);
+      default:
+        return create(bmain, *request, result);
+    }
   }
   catch (...) {
     /* An allocation failure while building, before any datablock exists. */
@@ -682,12 +725,38 @@ int32_t set_id_property(ID *id, const NhSceneProperty &p, const bool write)
   return NH_OK;
 }
 
-ID *find_owner(Main *bmain, const NhSceneProperty &p)
+/* `BKE_libblock_find_name` (the first LOCAL ID of a type with a name) for a whole batch:
+ * one pass over each ID list instead of one per entry, which made a 5,702-object
+ * visibility batch quadratic. */
+class OwnerIndex {
+ public:
+  ID *find(Main *bmain, const short code, const char *name)
+  {
+    Map<std::string, ID *> &index = indices_.lookup_or_add_cb(code, [&]() {
+      Map<std::string, ID *> made;
+      ListBase *list = which_libbase(bmain, code);
+      for (ID *id = list ? static_cast<ID *>(list->first) : nullptr; id;
+           id = static_cast<ID *>(id->next))
+      {
+        if (id->lib == nullptr) {
+          made.add(id->name + 2, id); /* keeps the first, as the linear search finds */
+        }
+      }
+      return made;
+    });
+    return index.lookup_default(name, nullptr);
+  }
+
+ private:
+  Map<short, Map<std::string, ID *>> indices_;
+};
+
+ID *find_owner(Main *bmain, const NhSceneProperty &p, OwnerIndex &index)
 {
   const short code = p.owner_type == NH_SCENE_OWNER_OBJECT ? ID_OB :
                      p.owner_type == NH_SCENE_OWNER_MESH   ? ID_ME :
                                                              ID_GR;
-  return BKE_libblock_find_name(bmain, code, p.owner);
+  return index.find(bmain, code, p.owner);
 }
 
 }  // namespace
@@ -711,10 +780,11 @@ extern "C" int32_t nh_scene_set_properties(const NhSceneProperty *properties,
   }
   /* Pass 0 resolves and checks every entry, pass 1 writes: a stale owner or a refused
    * property anywhere in the batch leaves the scene untouched. */
+  OwnerIndex index; /* the writes below create, rename and delete no ID */
   for (const bool write : {false, true}) {
     for (uint64_t i = 0; i < count; i++) {
       const NhSceneProperty &p = properties[i];
-      ID *id = find_owner(bmain, p);
+      ID *id = find_owner(bmain, p, index);
       if (id == nullptr) {
         return NH_STALE;
       }
@@ -761,7 +831,8 @@ extern "C" int32_t nh_scene_object_new(const NhSceneObjectNew *request,
     return NH_FAILED;
   }
   Scene *scene = reinterpret_cast<Scene *>(BKE_libblock_find_name(bmain, ID_SCE, request->scene));
-  Mesh *mesh = reinterpret_cast<Mesh *>(BKE_libblock_find_name(bmain, ID_ME, request->mesh));
+  const short code = request->data_code == 0 ? short(ID_ME) : short(request->data_code);
+  ID *mesh = BKE_libblock_find_name(bmain, code, request->mesh);
   if (scene == nullptr || scene->master_collection == nullptr || mesh == nullptr) {
     return NH_STALE;
   }
@@ -775,7 +846,14 @@ extern "C" int32_t nh_scene_object_new(const NhSceneObjectNew *request,
   if (object == nullptr) {
     return NH_FAILED;
   }
-  report(result, *object, *mesh);
+  if (code == ID_ME) {
+    report(result, *object, *reinterpret_cast<Mesh *>(mesh));
+  }
+  else {
+    result->session_uid = object->id.session_uid;
+    copy_name(result->object_name, object->id);
+    copy_name(result->mesh_name, *mesh);
+  }
   return NH_OK;
 }
 
@@ -797,6 +875,30 @@ extern "C" int32_t nh_scene_remove(const NhSceneRemove *request, uint64_t *remov
   if (bmain == nullptr) {
     return NH_FAILED;
   }
+  if (request->flags == NH_SCENE_REMOVE_UNUSED_MESHES) {
+    /* `if mesh.users == 0: bpy.data.meshes.remove(mesh)` for each allocated mesh */
+    Vector<ID *> meshes;
+    for (uint64_t i = 0; i < request->count; i++) {
+      ID *id = BKE_libblock_find_name(bmain, ID_ME, request->objects[i]);
+      if (id == nullptr) {
+        return NH_STALE;
+      }
+      meshes.append_non_duplicates(id);
+    }
+    Set<ID *> unused;
+    for (ID *id : meshes) {
+      if (id->us == 0) {
+        unused.add(id);
+      }
+    }
+    if (!unused.is_empty()) {
+      BKE_id_multi_delete(bmain, unused);
+      WM_main_add_notifier(NC_WINDOW, nullptr);
+    }
+    *removed = uint64_t(unused.size());
+    return NH_OK;
+  }
+  const bool mesh_only = (request->flags & NH_SCENE_REMOVE_ORPHANS_MESH_ONLY) != 0;
   Set<ID *> objects;
   Vector<ID *> data;
   for (uint64_t i = 0; i < request->count; i++) {
@@ -820,7 +922,8 @@ extern "C" int32_t nh_scene_remove(const NhSceneRemove *request, uint64_t *remov
   if ((request->flags & NH_SCENE_REMOVE_ORPHAN_MESHES) != 0) {
     Set<ID *> orphans;
     for (ID *id : data) {
-      if (id->us == 0) {
+      /* `meshes.remove(data)` refuses (TypeError) any other kind of data */
+      if (id->us == 0 && (!mesh_only || GS(id->name) == ID_ME)) {
         orphans.add(id);
       }
     }
@@ -901,4 +1004,815 @@ extern "C" int32_t nh_scene_app_collection(const NhSceneCollection *request)
     }
   }
   return NH_OK;
+}
+
+/* ---------------------------------------------------------------------------------------
+ * S3: display materials, made through the runtime's own RNA functions exactly as the
+ * Python display code called them (`pyrna_func_call`: parameters by identifier, the
+ * running context, reports turned into a refusal), so node defaults, sockets and links
+ * are the runtime's, not a copy of them.
+ * ------------------------------------------------------------------------------------- */
+
+namespace blender {
+
+static_assert(sizeof(NhSceneMaterial) == 72, "scene material ABI");
+
+namespace {
+
+/* One RNA function call with its parameter list. */
+class RnaCall {
+ public:
+  RnaCall(const PointerRNA &self, const char *name) : self_(self)
+  {
+    func_ = RNA_struct_find_function(self_.type, name);
+    if (func_ != nullptr) {
+      RNA_parameter_list_create(&parms_, &self_, func_);
+      live_ = true;
+    }
+  }
+  ~RnaCall()
+  {
+    if (live_) {
+      RNA_parameter_list_free(&parms_);
+    }
+  }
+  RnaCall(const RnaCall &) = delete;
+  RnaCall &operator=(const RnaCall &) = delete;
+
+  bool string(const char *id, const char *value)
+  {
+    PropertyRNA *parm;
+    void *data = slot(id, &parm);
+    if (data != nullptr && RNA_property_type(parm) == PROP_ENUM) {
+      /* an enum parameter by identifier, as `pyrna_py_to_prop` converts it */
+      int found;
+      if (!RNA_property_enum_value(running_context(), &self_, parm, value, &found)) {
+        return false;
+      }
+      *static_cast<int *>(data) = found;
+      return true;
+    }
+    if (data == nullptr || RNA_property_type(parm) != PROP_STRING) {
+      return false;
+    }
+    if (RNA_property_flag(parm) & PROP_THICK_WRAP) {
+      BLI_strncpy(static_cast<char *>(data), value, RNA_property_string_maxlength(parm));
+    }
+    else {
+      *static_cast<const char **>(data) = value;
+    }
+    return true;
+  }
+  bool boolean(const char *id, const bool value)
+  {
+    PropertyRNA *parm;
+    void *data = slot(id, &parm);
+    if (data == nullptr || RNA_property_type(parm) != PROP_BOOLEAN) {
+      return false;
+    }
+    *static_cast<bool *>(data) = value;
+    return true;
+  }
+  bool integer(const char *id, const int value)
+  {
+    PropertyRNA *parm;
+    void *data = slot(id, &parm);
+    if (data == nullptr || RNA_property_type(parm) != PROP_INT) {
+      return false;
+    }
+    *static_cast<int *>(data) = value;
+    return true;
+  }
+  /* `value` must outlive the call (a non-thick RNA pointer parameter keeps its address). */
+  bool pointer(const char *id, PointerRNA &value)
+  {
+    PropertyRNA *parm;
+    void *data = slot(id, &parm);
+    if (data == nullptr || RNA_property_type(parm) != PROP_POINTER) {
+      return false;
+    }
+    if (RNA_parameter_flag(parm) & PARM_RNAPTR) {
+      if (RNA_property_flag(parm) & PROP_THICK_WRAP) {
+        *static_cast<PointerRNA *>(data) = value;
+      }
+      else {
+        *static_cast<PointerRNA **>(data) = &value;
+      }
+    }
+    else {
+      *static_cast<void **>(data) = value.data;
+    }
+    return true;
+  }
+  /* False when the function is missing or reported an error (Python raised). */
+  bool call(bContext *C)
+  {
+    if (!live_) {
+      return false;
+    }
+    ReportList reports;
+    BKE_reports_init(&reports, RPT_STORE | RPT_PRINT_HANDLED_BY_OWNER);
+    RNA_function_call(C, &reports, &self_, func_, &parms_);
+    const bool failed = BKE_reports_contain(&reports, RPT_ERROR);
+    BKE_reports_free(&reports);
+    return !failed;
+  }
+  /* The returned pointer, as `pyrna_param_to_py` wraps it. */
+  PointerRNA result(const char *id)
+  {
+    PropertyRNA *parm;
+    void *data = slot(id, &parm);
+    if (data == nullptr || RNA_property_type(parm) != PROP_POINTER) {
+      return PointerRNA_NULL;
+    }
+    StructRNA *type = RNA_property_pointer_type(&self_, parm);
+    if (RNA_parameter_flag(parm) & PARM_RNAPTR) {
+      return (RNA_property_flag(parm) & PROP_THICK_WRAP) ?
+                 *static_cast<PointerRNA *>(data) :
+                 **static_cast<PointerRNA **>(data);
+    }
+    void *value = *static_cast<void **>(data);
+    if (value == nullptr) {
+      return PointerRNA_NULL;
+    }
+    return RNA_struct_is_ID(type) ? RNA_id_pointer_create(static_cast<ID *>(value)) :
+                                    RNA_pointer_create_discrete(self_.owner_id, type, value);
+  }
+
+ private:
+  void *slot(const char *id, PropertyRNA **r_parm)
+  {
+    if (!live_) {
+      return nullptr;
+    }
+    PropertyRNA *parm = RNA_function_find_parameter(&self_, func_, id);
+    if (parm == nullptr) {
+      return nullptr;
+    }
+    *r_parm = parm;
+    void *data = nullptr;
+    RNA_parameter_get(&parms_, parm, &data);
+    return data;
+  }
+
+  PointerRNA self_;
+  FunctionRNA *func_ = nullptr;
+  ParameterList parms_;
+  bool live_ = false;
+};
+
+/* `owner.<collection>` as Python sees it for a method call (`collection_type_get`). */
+bool collection_self(PointerRNA owner, const char *name, PointerRNA *r_self)
+{
+  PropertyRNA *prop = RNA_struct_find_property(&owner, name);
+  return prop != nullptr && RNA_property_type(prop) == PROP_COLLECTION &&
+         RNA_property_collection_type_get(&owner, prop, r_self);
+}
+
+/* `owner.<collection>[key]` / `.get(key)`; NULL pointer when absent. */
+PointerRNA lookup(PointerRNA owner, const char *collection, const char *key)
+{
+  PointerRNA found = PointerRNA_NULL;
+  PropertyRNA *prop = RNA_struct_find_property(&owner, collection);
+  if (prop == nullptr || RNA_property_type(prop) != PROP_COLLECTION ||
+      !RNA_property_collection_lookup_string(&owner, prop, key, &found))
+  {
+    return PointerRNA_NULL;
+  }
+  return found;
+}
+
+/* `bpy.data.materials.new(name)` */
+PointerRNA new_material(bContext *C, Main *bmain, const char *name)
+{
+  PointerRNA self;
+  if (!collection_self(RNA_main_pointer_create(bmain), "materials", &self)) {
+    return PointerRNA_NULL;
+  }
+  RnaCall call(self, "new");
+  if (!call.string("name", name) || !call.call(C)) {
+    return PointerRNA_NULL;
+  }
+  return call.result("material");
+}
+
+/* `socket.default_value = (r, g, b, a)` */
+bool set_color(bContext *C, PointerRNA socket, const double color[4])
+{
+  PropertyRNA *prop = RNA_struct_find_property(&socket, "default_value");
+  if (prop == nullptr || RNA_property_type(prop) != PROP_FLOAT ||
+      RNA_property_array_length(&socket, prop) != 4 || !RNA_property_editable(&socket, prop))
+  {
+    return false;
+  }
+  const float values[4] = {float(color[0]), float(color[1]), float(color[2]), float(color[3])};
+  RNA_property_float_set_array(&socket, prop, values);
+  update(C, socket, prop);
+  return true;
+}
+
+/* `links.new(output_socket, input_socket)` */
+bool new_link(bContext *C, PointerRNA tree, PointerRNA from, PointerRNA to)
+{
+  PointerRNA self;
+  if (from.data == nullptr || to.data == nullptr || !collection_self(tree, "links", &self)) {
+    return false;
+  }
+  RnaCall call(self, "new");
+  return call.pointer("input", from) && call.pointer("output", to) && call.call(C);
+}
+
+/* `_apply_layer_material` / `_picture_display_material`: the material, created when no
+ * material has this exact name. */
+int32_t display_material(bContext *C,
+                         Main *bmain,
+                         const NhSceneMaterial &request,
+                         PointerRNA *r_material,
+                         uint32_t *r_flags)
+{
+  if (ID *found = BKE_libblock_find_name(bmain, ID_MA, request.material)) {
+    *r_material = RNA_id_pointer_create(found);
+    return NH_OK;
+  }
+  PointerRNA material = new_material(C, bmain, request.material);
+  if (material.data == nullptr) {
+    return NH_FAILED;
+  }
+  *r_material = material;
+  /* mat.use_nodes = True */
+  if (set_boolean(C, material, "use_nodes", true) != NH_OK) {
+    return NH_FAILED;
+  }
+  PointerRNA tree = RNA_pointer_get(&material, "node_tree");
+  if (tree.data == nullptr) {
+    return NH_FAILED;
+  }
+  PointerRNA bsdf = lookup(tree, "nodes", "Principled BSDF");
+  if (request.kind == NH_SCENE_MATERIAL_LAYER) {
+    if (bsdf.data != nullptr &&
+        !set_color(C, lookup(bsdf, "inputs", "Base Color"), request.color))
+    {
+      return NH_FAILED;
+    }
+    return NH_OK;
+  }
+  /* tex = nodes.new("ShaderNodeTexImage") */
+  PointerRNA nodes;
+  if (!collection_self(tree, "nodes", &nodes)) {
+    return NH_FAILED;
+  }
+  PointerRNA tex;
+  {
+    RnaCall call(nodes, "new");
+    if (!call.string("type", "ShaderNodeTexImage") || !call.call(C)) {
+      return NH_FAILED;
+    }
+    tex = call.result("node");
+  }
+  if (tex.data == nullptr) {
+    return NH_FAILED;
+  }
+  /* tex.image = bpy.data.images.load(path, check_existing=True); RuntimeError -> logged */
+  PointerRNA images;
+  if (!collection_self(RNA_main_pointer_create(bmain), "images", &images)) {
+    return NH_FAILED;
+  }
+  RnaCall load(images, "load");
+  if (!load.string("filepath", request.image) || !load.boolean("check_existing", true)) {
+    return NH_FAILED;
+  }
+  if (load.call(C)) {
+    PointerRNA image = load.result("image");
+    PropertyRNA *prop = RNA_struct_find_property(&tex, "image");
+    if (prop == nullptr || RNA_property_type(prop) != PROP_POINTER ||
+        !RNA_property_editable(&tex, prop))
+    {
+      return NH_FAILED;
+    }
+    RNA_property_pointer_set(&tex, prop, image, nullptr);
+    update(C, tex, prop);
+  }
+  else {
+    *r_flags |= NH_SCENE_MATERIAL_IMAGE_UNREADABLE;
+  }
+  if (bsdf.data != nullptr) {
+    if (!new_link(C, tree, lookup(tex, "outputs", "Color"), lookup(bsdf, "inputs", "Base Color")) ||
+        !new_link(C, tree, lookup(tex, "outputs", "Alpha"), lookup(bsdf, "inputs", "Alpha")))
+    {
+      return NH_FAILED;
+    }
+  }
+  return NH_OK;
+}
+
+}  // namespace
+}  // namespace blender
+
+extern "C" int32_t nh_scene_append_material(const NhSceneMaterial *request, uint32_t *flags)
+{
+  using namespace blender;
+  if (flags == nullptr) {
+    return NH_MALFORMED;
+  }
+  *flags = 0;
+  if (!BLI_thread_is_main()) {
+    return NH_BUSY;
+  }
+  const int32_t checked = nh_scene_material_check(request);
+  if (checked != NH_OK) {
+    return checked;
+  }
+  Main *bmain = G_MAIN;
+  bContext *C = running_context();
+  if (bmain == nullptr || C == nullptr) {
+    return NH_FAILED;
+  }
+  const bool to_curve = request->kind == NH_SCENE_MATERIAL_APPEND_TO_CURVE;
+  ID *mesh = BKE_libblock_find_name(bmain, to_curve ? ID_CU_LEGACY : ID_ME, request->mesh);
+  if (mesh == nullptr) {
+    return NH_STALE; /* before any material is made */
+  }
+  PointerRNA material = PointerRNA_NULL;
+  if (request->kind >= NH_SCENE_MATERIAL_APPEND_TO_MESH) {
+    ID *found = BKE_libblock_find_name(bmain, ID_MA, request->material);
+    if (found == nullptr) {
+      return NH_STALE;
+    }
+    material = RNA_id_pointer_create(found);
+  }
+  else {
+    const int32_t made = display_material(C, bmain, *request, &material, flags);
+    if (made != NH_OK) {
+      return made;
+    }
+  }
+  /* mesh.materials.append(material) */
+  PointerRNA slots;
+  if (!collection_self(RNA_id_pointer_create(mesh), "materials", &slots)) {
+    return NH_FAILED;
+  }
+  RnaCall append(slots, "append");
+  if (!append.pointer("material", material) || !append.call(C)) {
+    return NH_FAILED;
+  }
+  return NH_OK;
+}
+
+/* ---------------------------------------------------------------------------------------
+ * S4: selection writes. The selection plan (which names change) is the caller's; this
+ * makes the writes: `ob.select_set(state)` through the runtime's RNA function, and the
+ * active object through `view_layer.objects.active`, each refusal skipped as the Python
+ * `try/except` did.
+ * ------------------------------------------------------------------------------------- */
+
+namespace blender {
+
+static_assert(sizeof(NhSceneSelect) == 56, "scene selection ABI");
+
+namespace {
+
+uint64_t select_each(bContext *C,
+                     Main *bmain,
+                     const char *const *names,
+                     const uint64_t count,
+                     const bool state)
+{
+  uint64_t applied = 0;
+  for (uint64_t i = 0; i < count; i++) {
+    ID *id = BKE_libblock_find_name(bmain, ID_OB, names[i]);
+    if (id == nullptr) {
+      continue; /* `by_name.get(name)` found nothing */
+    }
+    RnaCall call(RNA_id_pointer_create(id), "select_set");
+    if (call.boolean("state", state) && call.call(C)) {
+      applied++;
+    }
+  }
+  return applied;
+}
+
+}  // namespace
+}  // namespace blender
+
+extern "C" int32_t nh_scene_select(const NhSceneSelect *request, uint64_t *applied)
+{
+  using namespace blender;
+  if (applied == nullptr) {
+    return NH_MALFORMED;
+  }
+  *applied = 0;
+  if (!BLI_thread_is_main()) {
+    return NH_BUSY;
+  }
+  const int32_t checked = nh_scene_select_check(request);
+  if (checked != NH_OK) {
+    return checked;
+  }
+  Main *bmain = G_MAIN;
+  bContext *C = running_context();
+  if (bmain == nullptr || C == nullptr) {
+    return NH_FAILED;
+  }
+  *applied = select_each(C, bmain, request->deselect, request->deselect_count, false) +
+             select_each(C, bmain, request->select, request->select_count, true);
+  if ((request->flags & NH_SCENE_SELECT_SET_ACTIVE) == 0) {
+    return NH_OK;
+  }
+  /* bpy.context.view_layer.objects.active = <object or None> */
+  Scene *scene = CTX_data_scene(C);
+  ViewLayer *view_layer = CTX_data_view_layer(C);
+  if (scene == nullptr || view_layer == nullptr) {
+    return NH_FAILED;
+  }
+  PointerRNA objects;
+  PointerRNA layer = RNA_pointer_create_discrete(&scene->id, RNA_ViewLayer, view_layer);
+  if (!collection_self(layer, "objects", &objects)) {
+    return NH_FAILED;
+  }
+  PropertyRNA *prop = RNA_struct_find_property(&objects, "active");
+  if (prop == nullptr || RNA_property_type(prop) != PROP_POINTER) {
+    return NH_FAILED;
+  }
+  PointerRNA active = PointerRNA_NULL;
+  if (request->active != nullptr) {
+    ID *id = BKE_libblock_find_name(bmain, ID_OB, request->active);
+    if (id == nullptr) {
+      return NH_OK; /* the Python caller only assigns an object it found */
+    }
+    active = RNA_id_pointer_create(id);
+  }
+  ReportList reports;
+  BKE_reports_init(&reports, RPT_STORE | RPT_PRINT_HANDLED_BY_OWNER);
+  RNA_property_pointer_set(&objects, prop, active, &reports);
+  const bool refused = BKE_reports_contain(&reports, RPT_ERROR);
+  BKE_reports_free(&reports);
+  if (!refused) {
+    update(C, objects, prop);
+  }
+  return NH_OK;
+}
+
+/* ---------------------------------------------------------------------------------------
+ * S6: the library thumbnail scene, through the runtime's own layers: `bpy.data`
+ * collection functions for datablocks, the RNA path layer for property writes, the
+ * spline functions for wires, and the render operator as `bpy.ops` calls it.
+ * ------------------------------------------------------------------------------------- */
+
+namespace blender {
+
+static_assert(sizeof(NhSceneRna) == 56, "scene RNA write ABI");
+static_assert(sizeof(NhSceneDataNew) == 32, "scene data ABI");
+static_assert(sizeof(NhSceneDataRemove) == 40, "scene data removal ABI");
+static_assert(sizeof(NhScenePolylines) == 40, "scene polyline ABI");
+static_assert(sizeof(NhSceneRender) == 24, "scene render ABI");
+static_assert(NH_SCENE_ID_CU == uint32_t(ID_CU_LEGACY) && NH_SCENE_ID_SCE == uint32_t(ID_SCE),
+              "runtime ID codes");
+
+namespace {
+
+struct DataCollection {
+  short code;
+  const char *collection;
+  const char *parameter;
+};
+
+constexpr DataCollection DATA_COLLECTIONS[] = {
+    {ID_OB, "objects", "object"},
+    {ID_ME, "meshes", "mesh"},
+    {ID_CU_LEGACY, "curves", "curve"},
+    {ID_CA, "cameras", "camera"},
+    {ID_MA, "materials", "material"},
+    {ID_WO, "worlds", "world"},
+    {ID_SCE, "scenes", "scene"},
+};
+
+const DataCollection *data_collection(const uint32_t code)
+{
+  for (const DataCollection &c : DATA_COLLECTIONS) {
+    if (uint32_t(c.code) == code) {
+      return &c;
+    }
+  }
+  return nullptr;
+}
+
+/* `owner.<path> = value`, as `pyrna_py_to_prop` assigns it; `write` false only checks. */
+int32_t set_rna(bContext *C, Main *bmain, const NhSceneRna &e, const bool write)
+{
+  ID *owner = BKE_libblock_find_name(bmain, short(e.owner_code), e.owner);
+  if (owner == nullptr) {
+    return NH_STALE;
+  }
+  PointerRNA id_ptr = RNA_id_pointer_create(owner);
+  PointerRNA ptr;
+  PropertyRNA *prop;
+  if (!RNA_path_resolve_property(&id_ptr, e.path, &ptr, &prop) ||
+      !RNA_property_editable(&ptr, prop))
+  {
+    return NH_FAILED;
+  }
+  const PropertyType type = RNA_property_type(prop);
+  const int length = RNA_property_array_check(prop) ? RNA_property_array_length(&ptr, prop) : 0;
+  const bool shaped = length == 0 ? e.value_count == 1 : int(e.value_count) == length;
+  switch (e.kind) {
+    case NH_SCENE_RNA_BOOL:
+      if (type != PROP_BOOLEAN || !shaped || length != 0) {
+        return NH_FAILED;
+      }
+      if (write) {
+        RNA_property_boolean_set(&ptr, prop, e.values[0] != 0.0);
+      }
+      break;
+    case NH_SCENE_RNA_INT:
+      if (type != PROP_INT || !shaped || length != 0) {
+        return NH_FAILED;
+      }
+      if (write) {
+        RNA_property_int_set(&ptr, prop, int(e.values[0]));
+      }
+      break;
+    case NH_SCENE_RNA_FLOAT: {
+      if (type != PROP_FLOAT || !shaped || length > 16) {
+        return NH_FAILED;
+      }
+      if (write) {
+        if (length == 0) {
+          RNA_property_float_set(&ptr, prop, float(e.values[0]));
+        }
+        else {
+          float values[16];
+          for (int i = 0; i < length; i++) {
+            values[i] = float(e.values[i]);
+          }
+          RNA_property_float_set_array(&ptr, prop, values);
+        }
+      }
+      break;
+    }
+    case NH_SCENE_RNA_TEXT:
+      if (type == PROP_ENUM) {
+        int value;
+        if (!RNA_property_enum_value(C, &ptr, prop, e.text, &value)) {
+          return NH_FAILED; /* Python raises TypeError for an unknown identifier */
+        }
+        if (write) {
+          RNA_property_enum_set(&ptr, prop, value);
+        }
+      }
+      else if (type == PROP_STRING) {
+        if (write) {
+          RNA_property_string_set(&ptr, prop, e.text);
+        }
+      }
+      else {
+        return NH_FAILED;
+      }
+      break;
+    case NH_SCENE_RNA_ID: {
+      if (type != PROP_POINTER) {
+        return NH_FAILED;
+      }
+      PointerRNA value = PointerRNA_NULL;
+      if (e.text != nullptr) {
+        const short code = RNA_type_to_ID_code(RNA_property_pointer_type(&ptr, prop));
+        ID *id = code ? BKE_libblock_find_name(bmain, code, e.text) : nullptr;
+        if (id == nullptr) {
+          return NH_STALE;
+        }
+        value = RNA_id_pointer_create(id);
+      }
+      if (write) {
+        ReportList reports;
+        BKE_reports_init(&reports, RPT_STORE | RPT_PRINT_HANDLED_BY_OWNER);
+        RNA_property_pointer_set(&ptr, prop, value, &reports);
+        const bool refused = BKE_reports_contain(&reports, RPT_ERROR);
+        BKE_reports_free(&reports);
+        if (refused) {
+          return NH_FAILED;
+        }
+      }
+      break;
+    }
+    default:
+      return NH_MALFORMED;
+  }
+  if (write) {
+    update(C, ptr, prop);
+  }
+  return NH_OK;
+}
+
+}  // namespace
+}  // namespace blender
+
+extern "C" int32_t nh_scene_rna_set(const NhSceneRna *entries, const uint64_t count)
+{
+  using namespace blender;
+  if (!BLI_thread_is_main()) {
+    return NH_BUSY;
+  }
+  const int32_t checked = nh_scene_rna_check(entries, count);
+  if (checked != NH_OK) {
+    return checked;
+  }
+  Main *bmain = G_MAIN;
+  bContext *C = running_context();
+  if (bmain == nullptr || C == nullptr) {
+    return NH_FAILED;
+  }
+  /* pass 0 resolves and checks every entry, pass 1 writes: a refusal changes nothing */
+  for (const bool write : {false, true}) {
+    for (uint64_t i = 0; i < count; i++) {
+      const int32_t status = set_rna(C, bmain, entries[i], write);
+      if (status != NH_OK) {
+        return status;
+      }
+    }
+  }
+  return NH_OK;
+}
+
+extern "C" int32_t nh_scene_data_new(const NhSceneDataNew *request, NhScenePublishResult *result)
+{
+  using namespace blender;
+  if (result == nullptr || result->size != sizeof(NhScenePublishResult)) {
+    return NH_MALFORMED;
+  }
+  if (result->version != NH_ABI_VERSION) {
+    return NH_VERSION_MISMATCH;
+  }
+  std::memset(reinterpret_cast<char *>(result) + 8, 0, sizeof(NhScenePublishResult) - 8);
+  if (!BLI_thread_is_main()) {
+    return NH_BUSY;
+  }
+  const int32_t checked = nh_scene_data_new_check(request);
+  if (checked != NH_OK) {
+    return checked;
+  }
+  Main *bmain = G_MAIN;
+  bContext *C = running_context();
+  const DataCollection *kind = data_collection(request->code);
+  PointerRNA self;
+  if (bmain == nullptr || C == nullptr || kind == nullptr ||
+      !collection_self(RNA_main_pointer_create(bmain), kind->collection, &self))
+  {
+    return NH_FAILED;
+  }
+  /* bpy.data.<collection>.new(name[, type]) */
+  RnaCall call(self, "new");
+  if (!call.string("name", request->name) ||
+      (request->kind != nullptr && !call.string("type", request->kind)) || !call.call(C))
+  {
+    return NH_FAILED;
+  }
+  PointerRNA made = call.result(kind->parameter);
+  if (made.data == nullptr || made.owner_id == nullptr) {
+    return NH_FAILED;
+  }
+  result->session_uid = made.owner_id->session_uid;
+  copy_name(result->mesh_name, *made.owner_id);
+  return NH_OK;
+}
+
+extern "C" int32_t nh_scene_data_remove(const NhSceneDataRemove *request)
+{
+  using namespace blender;
+  if (!BLI_thread_is_main()) {
+    return NH_BUSY;
+  }
+  const int32_t checked = nh_scene_data_remove_check(request);
+  if (checked != NH_OK) {
+    return checked;
+  }
+  Main *bmain = G_MAIN;
+  bContext *C = running_context();
+  if (bmain == nullptr || C == nullptr) {
+    return NH_FAILED;
+  }
+  for (uint64_t i = 0; i < request->count; i++) {
+    if (BKE_libblock_find_name(bmain, short(request->codes[i]), request->names[i]) == nullptr) {
+      return NH_STALE; /* nothing removed yet */
+    }
+  }
+  for (uint64_t i = 0; i < request->count; i++) {
+    const DataCollection *kind = data_collection(request->codes[i]);
+    ID *id = BKE_libblock_find_name(bmain, short(request->codes[i]), request->names[i]);
+    PointerRNA self;
+    if (kind == nullptr || id == nullptr ||
+        !collection_self(RNA_main_pointer_create(bmain), kind->collection, &self))
+    {
+      return NH_FAILED;
+    }
+    /* bpy.data.<collection>.remove(id) -- do_unlink defaults to True */
+    PointerRNA target = RNA_id_pointer_create(id);
+    RnaCall call(self, "remove");
+    if (!call.pointer(kind->parameter, target) || !call.call(C)) {
+      return NH_FAILED;
+    }
+  }
+  return NH_OK;
+}
+
+extern "C" int32_t nh_scene_polylines(const NhScenePolylines *request)
+{
+  using namespace blender;
+  if (!BLI_thread_is_main()) {
+    return NH_BUSY;
+  }
+  const int32_t checked = nh_scene_polylines_check(request);
+  if (checked != NH_OK) {
+    return checked;
+  }
+  Main *bmain = G_MAIN;
+  bContext *C = running_context();
+  if (bmain == nullptr || C == nullptr) {
+    return NH_FAILED;
+  }
+  ID *curve = BKE_libblock_find_name(bmain, ID_CU_LEGACY, request->curve);
+  if (curve == nullptr) {
+    return NH_STALE;
+  }
+  PointerRNA splines;
+  if (!collection_self(RNA_id_pointer_create(curve), "splines", &splines)) {
+    return NH_FAILED;
+  }
+  for (uint64_t s = 0; s < request->segments; s++) {
+    /* spline = curve.splines.new('POLY') */
+    PointerRNA spline;
+    {
+      RnaCall call(splines, "new");
+      if (!call.string("type", "POLY") || !call.call(C)) {
+        return NH_FAILED;
+      }
+      spline = call.result("spline");
+    }
+    /* spline.points.add(1) */
+    PointerRNA points;
+    if (spline.data == nullptr || !collection_self(spline, "points", &points)) {
+      return NH_FAILED;
+    }
+    {
+      RnaCall call(points, "add");
+      if (!call.integer("count", 1) || !call.call(C)) {
+        return NH_FAILED;
+      }
+    }
+    /* point.co = (*vertex, 1) for the segment's two points */
+    PropertyRNA *list = RNA_struct_find_property(&spline, "points");
+    for (int k = 0; k < 2; k++) {
+      PointerRNA point;
+      if (list == nullptr || !RNA_property_collection_lookup_int(&spline, list, k, &point)) {
+        return NH_FAILED;
+      }
+      PropertyRNA *co = RNA_struct_find_property(&point, "co");
+      if (co == nullptr || RNA_property_array_length(&point, co) != 4) {
+        return NH_FAILED;
+      }
+      const double *p = request->points + s * 6 + k * 3;
+      const float value[4] = {float(p[0]), float(p[1]), float(p[2]), 1.0f};
+      RNA_property_float_set_array(&point, co, value);
+      update(C, point, co);
+    }
+  }
+  return NH_OK;
+}
+
+extern "C" int32_t nh_scene_render(const NhSceneRender *request)
+{
+  using namespace blender;
+  if (!BLI_thread_is_main()) {
+    return NH_BUSY;
+  }
+  const int32_t checked = nh_scene_render_check(request);
+  if (checked != NH_OK) {
+    return checked;
+  }
+  bContext *C = running_context();
+  wmOperatorType *ot = WM_operatortype_find("RENDER_OT_render", true);
+  if (C == nullptr || ot == nullptr) {
+    return NH_FAILED;
+  }
+  /* bpy.ops.render.render(write_still=..., scene=name): EXEC_DEFAULT, no undo push */
+  if (!WM_operator_poll_context(C, ot, wm::OpCallContext::ExecDefault)) {
+    CTX_wm_operator_poll_msg_clear(C);
+    return NH_FAILED;
+  }
+  PointerRNA ptr = WM_operator_properties_create_ptr(ot);
+  WM_operator_properties_sanitize(&ptr, false);
+  RNA_boolean_set(&ptr, "write_still", (request->flags & NH_SCENE_RENDER_WRITE_STILL) != 0);
+  RNA_string_set(&ptr, "scene", request->scene);
+  ReportList *reports = MEM_new<ReportList>("wmOperatorReportList");
+  BKE_reports_init(reports, RPT_STORE | RPT_OP_HOLD | RPT_PRINT_HANDLED_BY_OWNER);
+  WM_operator_call_py(C, ot, wm::OpCallContext::ExecDefault, &ptr, reports, false);
+  const bool failed = BKE_reports_contain(reports, RPT_ERROR);
+  BKE_reports_clear(reports);
+  if ((reports->flag & RPT_FREE) == 0) {
+    BKE_reports_free(reports);
+    MEM_delete(reports);
+  }
+  else {
+    reports->flag &= ~RPT_OP_HOLD;
+  }
+  WM_operator_properties_free(&ptr);
+  return failed ? NH_FAILED : NH_OK;
 }

@@ -52,8 +52,12 @@ stability are tested separately.
 
 Limits:100,000 rows,4096 UTF-8 bytes/name,16MiB/archive,128MiB/batch. Rust validates
 complete framing, identity uniqueness, UTF-8, nonempty full witness fields and bounds.
-Render-light documents and top-level unknown or uncopyable native userdata currently
-refuse explicitly. External OCCT master internals, document settings, layers and
+Render lights are not object rows: rhino3dm lists them in `File3dm.Objects` after the
+geometry, but its `FindId` and `Delete` reach model geometry only, so the app cannot address
+them as objects. A document holding lights is observed (geometry rows only) and the light
+table passes through the SDK untouched, like layers; `object_count` gives the registry the
+row count (`len(File3dm.Objects)` includes lights). Top-level unknown or uncopyable native
+userdata currently refuses explicitly. External OCCT master internals, document settings, layers and
 selection are NOT certified by this observer. The counter is not a full-document
 revision. Exact geometry/master/recipe handling remains with openNURBS/OCCT.
 

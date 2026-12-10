@@ -97,8 +97,18 @@ groups, materials, line patterns, text styles, hatch patterns, block definitions
 texture mappings, history records (unindexed), section styles, embedded files and render
 content. A native write (`write`) REFUSES BY NAME, leaving no file, when the source document
 holds a table the mirror does not carry; every table of today's inventory is carried, so
-the refusal is held by a native fixture (`test_uncarried_write_refusal`). Render lights,
-table index gaps and userdata on embedded files and on render content or any of its
+the refusal is held by a native fixture (`test_uncarried_write_refusal`). Table index gaps
+(a deleted layer, dimension style, group, material or other indexed entry) are carried: an
+openNURBS manifest keeps a deleted entry's slot, so the mirror adds and removes a placeholder
+for each gap and every carried entry and reference keeps its live index
+(`test_parity.py --case test_index_gaps_are_carried_exactly`,
+`test_mirror.py --case test_layer_deletion_rebuilds_with_the_gap`); every record checks that
+its index is the one its model's manifest holds. Render lights are carried as object rows:
+ONX_Model files an `ON_Light` model-geometry component in its own RenderLight table, and every
+writer emits that table from the same geometry and attributes (`test_parity.py --case
+test_render_lights_are_carried_exactly`); note the document observer still refuses a
+document holding lights, so a Narwhal document with lights stays outside the observed path.
+Userdata on embedded files and on render content or any of its
 descendants (no writer persists it, MEASURED below) refuse at build by name; goo nested where
 no SDK declaration reaches (below) refuses at build by the exact archive comparison.
 

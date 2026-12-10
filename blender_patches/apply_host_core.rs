@@ -41,7 +41,31 @@ if(UNIX AND NOT APPLE)
     "LINKER:--export-dynamic-symbol=nh_scene_set_properties"
     "LINKER:--export-dynamic-symbol=nh_scene_object_new"
     "LINKER:--export-dynamic-symbol=nh_scene_remove"
-    "LINKER:--export-dynamic-symbol=nh_scene_app_collection")
+    "LINKER:--export-dynamic-symbol=nh_scene_app_collection"
+    "LINKER:--export-dynamic-symbol=nh_scene_append_material"
+    "LINKER:--export-dynamic-symbol=nh_scene_select"
+    "LINKER:--export-dynamic-symbol=nh_scene_rna_set"
+    "LINKER:--export-dynamic-symbol=nh_scene_data_new"
+    "LINKER:--export-dynamic-symbol=nh_scene_data_remove"
+    "LINKER:--export-dynamic-symbol=nh_scene_polylines"
+    "LINKER:--export-dynamic-symbol=nh_scene_render")
+elseif(WIN32)
+  # The same entry points in blender.exe's export table (MSVC: the /EXPORT form of a .def
+  # file), reached in-process through GetModuleHandleW(NULL) + GetProcAddress.
+  target_link_options(bf_windowmanager INTERFACE
+    "LINKER:/INCLUDE:nh_scene_publish_mesh"
+    "LINKER:/EXPORT:nh_scene_publish_mesh"
+    "LINKER:/EXPORT:nh_scene_set_properties"
+    "LINKER:/EXPORT:nh_scene_object_new"
+    "LINKER:/EXPORT:nh_scene_remove"
+    "LINKER:/EXPORT:nh_scene_app_collection"
+    "LINKER:/EXPORT:nh_scene_append_material"
+    "LINKER:/EXPORT:nh_scene_select"
+    "LINKER:/EXPORT:nh_scene_rna_set"
+    "LINKER:/EXPORT:nh_scene_data_new"
+    "LINKER:/EXPORT:nh_scene_data_remove"
+    "LINKER:/EXPORT:nh_scene_polylines"
+    "LINKER:/EXPORT:nh_scene_render")
 endif()
 "#;
 // Native input service: consumed events leave through the existing pie-filter
@@ -698,8 +722,32 @@ mod tests {
             "\"LINKER:--export-dynamic-symbol=nh_scene_object_new\"",
             "\"LINKER:--export-dynamic-symbol=nh_scene_remove\"",
             "\"LINKER:--export-dynamic-symbol=nh_scene_app_collection\"",
+            "\"LINKER:--export-dynamic-symbol=nh_scene_append_material\"",
+            "\"LINKER:--export-dynamic-symbol=nh_scene_select\"",
+            "\"LINKER:--export-dynamic-symbol=nh_scene_rna_set\"",
+            "\"LINKER:--export-dynamic-symbol=nh_scene_data_new\"",
+            "\"LINKER:--export-dynamic-symbol=nh_scene_data_remove\"",
+            "\"LINKER:--export-dynamic-symbol=nh_scene_polylines\"",
+            "\"LINKER:--export-dynamic-symbol=nh_scene_render\"",
         ] {
             assert_eq!(cmake.matches(option).count(), 1, "{option}");
+        }
+        // Windows: every entry point exported from the executable, inside the WIN32 branch.
+        let windows = &cmake[cmake.find("elseif(WIN32)").expect("windows export branch")..];
+        assert!(windows.contains("\"LINKER:/INCLUDE:nh_scene_publish_mesh\""));
+        let shim_exports: Vec<&str> = SCENE
+            .match_indices("extern \"C\" int32_t nh_scene_")
+            .map(|(at, _)| {
+                let name = &SCENE[at + "extern \"C\" int32_t ".len()..];
+                &name[..name.find('(').unwrap()]
+            })
+            .collect();
+        assert_eq!(shim_exports.len(), 12, "{shim_exports:?}");
+        for name in shim_exports {
+            let unix = format!("\"LINKER:--export-dynamic-symbol={name}\"");
+            let win = format!("\"LINKER:/EXPORT:{name}\"");
+            assert_eq!(cmake.matches(&unix).count(), 1, "{unix}");
+            assert_eq!(windows.matches(&win).count(), 1, "{win}");
         }
         let map = f.0.join(SYMBOLS);
         let text = fs::read_to_string(&map).unwrap();

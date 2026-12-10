@@ -31,6 +31,19 @@ def _load(name, relpath):
 
 bridge = _load("narwhal3d.bridge", "narwhal3d/bridge.py")
 
+
+def as_bmesh(spec, via=None):
+    """The mesh the runtime publishes for a recorded display mesh, read back as a BMesh
+    (the Python BMesh display builder was retired, docs/NATIVE_SCENE_PUBLICATION.md)."""
+    import bmesh
+    import bpy
+    me = (via or bridge).publish_display_mesh("display probe", spec)
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bpy.data.meshes.remove(me)
+    return bm
+
+
 failures = []
 checks = 0
 
@@ -389,7 +402,7 @@ except Exception:
 
 if HAVE_BPY:
     b = bridge.loft_brep([c0, c1], style="Loose")
-    bm = bridge.geometry_to_bmesh(b)
+    bm = as_bmesh(bridge.geometry_to_bmesh(b))
     nverts, nfaces = len(bm.verts), len(bm.faces)
     check(nverts > 0 and nfaces > 0,
           f"loose loft tessellated to an empty mesh: {nverts} verts, {nfaces} faces")

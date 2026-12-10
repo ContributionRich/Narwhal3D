@@ -36,6 +36,12 @@ pub const ERR_CLOSED_MIN_SECTIONS: i32 = -6;
 pub const ERR_MIXED_CURVE_CLOSURE: i32 = -7;
 pub const ERR_NON_FINITE_POINT: i32 = -8;
 pub const ERR_SINGULAR: i32 = -9;
+pub const ERR_SECTION_INVALID_DOMAIN: i32 = -10;
+pub const ERR_SECTION_DEGENERATE: i32 = -11;
+pub const ERR_SECTION_INVALID_POINTS: i32 = -12;
+
+/// Euclidean span threshold below which a loft section is refused as degenerate.
+pub const DEGENERATE_TOLERANCE: f64 = 1e-12;
 
 /// OURS: conservative admission caps matching `interpolate.rs`.
 pub const MAX_CURVES: usize = 2048;
@@ -47,6 +53,84 @@ pub struct LoftPlan {
     pub is_periodic_v: bool,
     pub row_tags: Vec<i32>,
     pub knots: Vec<f64>,
+}
+
+/// Geometry summary for one loft section passed to [`plan_loft_v2`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SectionPoints<'a> {
+    /// Homogeneous NURBS control points `(x * w, y * w, z * w, w)`.
+    Homogeneous(&'a [[f64; 4]]),
+    /// Euclidean sample points `(x, y, z)` when no NURBS form is available.
+    Samples(&'a [[f64; 3]]),
+}
+
+/// Per-section input for [`plan_loft_v2`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LoftSection<'a> {
+    pub is_closed: bool,
+    pub domain: (f64, f64),
+    pub points: SectionPoints<'a>,
+}
+
+/// Structured refusal from [`plan_loft_v2`], carrying an optional 1-based section index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoftPlanError {
+    pub code: i32,
+    pub section_index: Option<usize>,
+}
+
+impl LoftPlanError {
+    pub const fn new(code: i32) -> Self {
+        Self {
+            code,
+            section_index: None,
+        }
+    }
+
+    pub const fn section(code: i32, section_index: usize) -> Self {
+        Self {
+            code,
+            section_index: Some(section_index),
+        }
+    }
+
+    pub fn message(&self) -> String {
+        match (self.code, self.section_index) {
+            (ERR_SECTION_INVALID_DOMAIN, Some(n)) => {
+                format!("loft section {n} has an invalid domain")
+            }
+            (ERR_SECTION_DEGENERATE, Some(n)) => {
+                format!("loft section {n} is degenerate (zero length)")
+            }
+            (ERR_SECTION_INVALID_POINTS, Some(n)) => {
+                format!("loft section {n} is not a valid curve")
+            }
+            (ERR_STYLE, _) => "unsupported loft style".to_string(),
+            (ERR_CLOSED_WITH_POINT, _) => {
+                "closed loft cannot be combined with Point option".to_string()
+            }
+            (ERR_NO_CURVES, _) => {
+                "loft needs at least one curve section (all-point loft is invalid)".to_string()
+            }
+            (ERR_MIN_SECTIONS, _) => "loft needs at least two sections".to_string(),
+            (ERR_CLOSED_MIN_SECTIONS, _) => {
+                "closed loft needs at least 3 section curves".to_string()
+            }
+            (ERR_MIXED_CURVE_CLOSURE, _) => {
+                "loft curves must be all open or all closed".to_string()
+            }
+            (ERR_NON_FINITE_POINT, _) => {
+                "loft taper point must have finite coordinates".to_string()
+            }
+            _ => format!("invalid loft plan input ({})", self.code),
+        }
+    }
+}
+
+impl std::fmt::Display for LoftPlanError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message())
+    }
 }
 
 fn byte_span<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
@@ -207,6 +291,102 @@ pub fn plan_loft(
         row_tags,
         knots,
     })
+}
+
+fn dehomogenize_point(p: [f64; 4]) -> Option<[f64; 3]> {
+    let [xw, yw, zw, w] = p;
+    if !xw.is_finite() || !yw.is_finite() || !zw.is_finite() || !w.is_finite() || w == 0.0 {
+        return None;
+    }
+    let x = xw / w;
+    let y = yw / w;
+    let z = zw / w;
+    if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+        return None;
+    }
+    Some([x, y, z])
+}
+
+fn max_euclidean_spread<I>(mut points: I, section_number: usize) -> Result<f64, LoftPlanError>
+where
+    I: Iterator<Item = Option<[f64; 3]>>,
+{
+    let p0 = points
+        .next()
+        .flatten()
+        .ok_or_else(|| LoftPlanError::section(ERR_SECTION_INVALID_POINTS, section_number))?;
+    let mut count = 1usize;
+    let mut max_d = 0.0_f64;
+    for maybe_p in points {
+        let p = maybe_p
+            .ok_or_else(|| LoftPlanError::section(ERR_SECTION_INVALID_POINTS, section_number))?;
+        let d = (p[0] - p0[0]).hypot(p[1] - p0[1]).hypot(p[2] - p0[2]);
+        if !d.is_finite() {
+            return Err(LoftPlanError::section(
+                ERR_SECTION_INVALID_POINTS,
+                section_number,
+            ));
+        }
+        max_d = max_d.max(d);
+        count += 1;
+    }
+    if count < 2 {
+        return Err(LoftPlanError::section(
+            ERR_SECTION_INVALID_POINTS,
+            section_number,
+        ));
+    }
+    Ok(max_d)
+}
+
+fn validate_section(section: &LoftSection<'_>, section_number: usize) -> Result<(), LoftPlanError> {
+    let (t0, t1) = section.domain;
+    if !t0.is_finite() || !t1.is_finite() || t1 <= t0 {
+        return Err(LoftPlanError::section(
+            ERR_SECTION_INVALID_DOMAIN,
+            section_number,
+        ));
+    }
+    let max_dist = match section.points {
+        SectionPoints::Homogeneous(pts) => {
+            max_euclidean_spread(pts.iter().copied().map(dehomogenize_point), section_number)?
+        }
+        SectionPoints::Samples(pts) => max_euclidean_spread(
+            pts.iter()
+                .copied()
+                .map(|p| p.iter().all(|v| v.is_finite()).then_some(p)),
+            section_number,
+        )?,
+    };
+    if max_dist <= DEGENERATE_TOLERANCE {
+        return Err(LoftPlanError::section(
+            ERR_SECTION_DEGENERATE,
+            section_number,
+        ));
+    }
+    Ok(())
+}
+
+/// Validate per-section geometry (domain and non-degeneracy), options, and
+/// curve sections, and produce the V-section layout plan.
+pub fn plan_loft_v2(
+    style: u8,
+    closed: bool,
+    start_point: Option<[f64; 3]>,
+    end_point: Option<[f64; 3]>,
+    sections: &[LoftSection<'_>],
+) -> Result<LoftPlan, LoftPlanError> {
+    if style > STYLE_STRAIGHT {
+        return Err(LoftPlanError::new(ERR_STYLE));
+    }
+    if sections.len() > MAX_CURVES {
+        return Err(LoftPlanError::new(ERR_INVALID));
+    }
+    for (idx, section) in sections.iter().enumerate() {
+        validate_section(section, idx + 1)?;
+    }
+    let flags: Vec<bool> = sections.iter().map(|s| s.is_closed).collect();
+    plan_loft(style, closed, start_point, end_point, &flags).map_err(LoftPlanError::new)
 }
 
 /// Exact periodic cubic B-spline V-skinning for closed lofts (`k >= 3` sections).
@@ -503,6 +683,218 @@ pub unsafe extern "C" fn narwhal_pure_core_loft_plan_v1(
         if needed_knots > 0 {
             std::ptr::copy_nonoverlapping(plan.knots.as_ptr(), out_knots, needed_knots);
         }
+    }
+    OK
+}
+
+/// Validate per-section domains/degeneracy and plan a loft operation across the C ABI.
+///
+/// Returns:
+/// - `0`: success; `*out_degree_v`, `*out_is_periodic_v`, `*out_row_len`, `*out_knot_len`,
+///   `out_row_tags[..*out_row_len]`, `out_knots[..*out_knot_len]`, and `*out_err_section = 0`
+///   are written.
+/// - `1` (`ERR_SHORT`): `out_row_capacity` or `out_knot_capacity` is smaller than required;
+///   `*out_row_len` and `*out_knot_len` receive required capacities and all other outputs
+///   are untouched.
+/// - `ERR_SECTION_INVALID_DOMAIN` / `ERR_SECTION_DEGENERATE` / `ERR_SECTION_INVALID_POINTS`:
+///   `*out_err_section` receives the 1-based failing section index and all other outputs are
+///   untouched.
+/// - Other `< 0`: invalid input, option conflict, or span/overlap error; no outputs written.
+///
+/// # Safety
+/// All non-empty caller buffers must point to disjoint valid memory for their stated lengths.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_loft_plan_v2(
+    style: u8,
+    closed: u8,
+    has_start_point: u8,
+    start_point: *const f64,
+    has_end_point: u8,
+    end_point: *const f64,
+    curve_closed_flags: *const u8,
+    section_domains: *const f64,
+    section_point_counts: *const usize,
+    section_is_homogeneous: *const u8,
+    section_points: *const f64,
+    section_points_len: usize,
+    curve_count: usize,
+    out_degree_v: *mut u32,
+    out_is_periodic_v: *mut u8,
+    out_row_tags: *mut i32,
+    out_row_capacity: usize,
+    out_row_len: *mut usize,
+    out_knots: *mut f64,
+    out_knot_capacity: usize,
+    out_knot_len: *mut usize,
+    out_err_section: *mut usize,
+) -> i32 {
+    if closed > 1
+        || has_start_point > 1
+        || has_end_point > 1
+        || curve_count > MAX_CURVES
+        || section_points_len > MAX_VALUES
+        || out_row_capacity > MAX_CURVES + 8
+        || out_knot_capacity > MAX_CURVES + 16
+    {
+        return ERR_INVALID;
+    }
+    if out_degree_v.is_null()
+        || !raw_span_is_valid(out_degree_v.cast_const(), 1)
+        || out_is_periodic_v.is_null()
+        || !raw_span_is_valid(out_is_periodic_v.cast_const(), 1)
+        || out_row_len.is_null()
+        || !raw_span_is_valid(out_row_len.cast_const(), 1)
+        || out_knot_len.is_null()
+        || !raw_span_is_valid(out_knot_len.cast_const(), 1)
+        || out_err_section.is_null()
+        || !raw_span_is_valid(out_err_section.cast_const(), 1)
+        || !raw_span_is_valid(out_row_tags.cast_const(), out_row_capacity)
+        || !raw_span_is_valid(out_knots.cast_const(), out_knot_capacity)
+    {
+        return ERR_INVALID;
+    }
+
+    let Some(domains_len) = curve_count.checked_mul(2) else {
+        return ERR_INVALID;
+    };
+    let Some(flags_raw) = (unsafe { checked_slice(curve_closed_flags, curve_count) }) else {
+        return ERR_INVALID;
+    };
+    let Some(domains_raw) = (unsafe { checked_slice(section_domains, domains_len) }) else {
+        return ERR_INVALID;
+    };
+    let Some(counts_raw) = (unsafe { checked_slice(section_point_counts, curve_count) }) else {
+        return ERR_INVALID;
+    };
+    let Some(homog_raw) = (unsafe { checked_slice(section_is_homogeneous, curve_count) }) else {
+        return ERR_INVALID;
+    };
+    let Some(points_raw) = (unsafe { checked_slice(section_points, section_points_len) }) else {
+        return ERR_INVALID;
+    };
+    let start_slice = if has_start_point == 1 {
+        if start_point.is_null() {
+            return ERR_INVALID;
+        }
+        let Some(s) = (unsafe { checked_slice(start_point, 3) }) else {
+            return ERR_INVALID;
+        };
+        Some(s)
+    } else {
+        None
+    };
+    let end_slice = if has_end_point == 1 {
+        if end_point.is_null() {
+            return ERR_INVALID;
+        }
+        let Some(s) = (unsafe { checked_slice(end_point, 3) }) else {
+            return ERR_INVALID;
+        };
+        Some(s)
+    } else {
+        None
+    };
+
+    let inputs = [
+        byte_span(curve_closed_flags, curve_count),
+        byte_span(section_domains, domains_len),
+        byte_span(section_point_counts, curve_count),
+        byte_span(section_is_homogeneous, curve_count),
+        byte_span(section_points, section_points_len),
+        start_slice.and_then(|s| byte_span(s.as_ptr(), s.len())),
+        end_slice.and_then(|s| byte_span(s.as_ptr(), s.len())),
+    ];
+    let outputs = [
+        byte_span(out_degree_v.cast_const(), 1),
+        byte_span(out_is_periodic_v.cast_const(), 1),
+        byte_span(out_row_tags.cast_const(), out_row_capacity),
+        byte_span(out_row_len.cast_const(), 1),
+        byte_span(out_knots.cast_const(), out_knot_capacity),
+        byte_span(out_knot_len.cast_const(), 1),
+        byte_span(out_err_section.cast_const(), 1),
+    ];
+    if any_buffer_overlap(&inputs, &outputs) {
+        return ERR_INVALID;
+    }
+
+    if flags_raw.iter().any(|&f| f > 1) || homog_raw.iter().any(|&h| h > 1) {
+        return ERR_INVALID;
+    }
+
+    let mut sections = Vec::with_capacity(curve_count);
+    let mut offset = 0usize;
+    for i in 0..curve_count {
+        let is_homog = homog_raw[i] == 1;
+        let stride = if is_homog { 4usize } else { 3usize };
+        let Some(n_vals) = counts_raw[i].checked_mul(stride) else {
+            return ERR_INVALID;
+        };
+        let Some(end_offset) = offset.checked_add(n_vals) else {
+            return ERR_INVALID;
+        };
+        if end_offset > section_points_len {
+            return ERR_INVALID;
+        }
+        let slice = &points_raw[offset..end_offset];
+        offset = end_offset;
+        let pts = if is_homog {
+            let (chunks, rem) = slice.as_chunks::<4>();
+            if !rem.is_empty() {
+                return ERR_INVALID;
+            }
+            SectionPoints::Homogeneous(chunks)
+        } else {
+            let (chunks, rem) = slice.as_chunks::<3>();
+            if !rem.is_empty() {
+                return ERR_INVALID;
+            }
+            SectionPoints::Samples(chunks)
+        };
+        sections.push(LoftSection {
+            is_closed: flags_raw[i] == 1,
+            domain: (domains_raw[2 * i], domains_raw[2 * i + 1]),
+            points: pts,
+        });
+    }
+    if offset != section_points_len {
+        return ERR_INVALID;
+    }
+
+    let sp = start_slice.map(|s| [s[0], s[1], s[2]]);
+    let ep = end_slice.map(|s| [s[0], s[1], s[2]]);
+
+    let plan = match plan_loft_v2(style, closed == 1, sp, ep, &sections) {
+        Ok(p) => p,
+        Err(err) => {
+            if let Some(sec_idx) = err.section_index {
+                unsafe {
+                    out_err_section.write(sec_idx);
+                }
+            }
+            return err.code;
+        }
+    };
+
+    let needed_rows = plan.row_tags.len();
+    let needed_knots = plan.knots.len();
+    unsafe {
+        out_row_len.write(needed_rows);
+        out_knot_len.write(needed_knots);
+    }
+    if out_row_capacity < needed_rows || out_knot_capacity < needed_knots {
+        return ERR_SHORT;
+    }
+    unsafe {
+        out_degree_v.write(plan.degree_v);
+        out_is_periodic_v.write(u8::from(plan.is_periodic_v));
+        if needed_rows > 0 {
+            std::ptr::copy_nonoverlapping(plan.row_tags.as_ptr(), out_row_tags, needed_rows);
+        }
+        if needed_knots > 0 {
+            std::ptr::copy_nonoverlapping(plan.knots.as_ptr(), out_knots, needed_knots);
+        }
+        out_err_section.write(0);
     }
     OK
 }
@@ -1011,5 +1403,298 @@ mod tests {
         assert_eq!(klen, 888);
         assert_eq!(kbuf, [777.0f64; 16]);
         assert_eq!(aliased, sections);
+    }
+
+    #[test]
+    fn plan_loft_v2_refuses_collapsed_rational_curve_after_dehomogenisation() {
+        let valid_sec = LoftSection {
+            is_closed: false,
+            domain: (0.0, 1.0),
+            points: SectionPoints::Homogeneous(&[[0.0, 0.0, 0.0, 1.0], [5.0, 0.0, 0.0, 1.0]]),
+        };
+        // Section 2: homogeneous (2, 4, 6, w=2) and (1, 2, 3, w=1) are both Euclidean (1, 2, 3).
+        let collapsed_rational = LoftSection {
+            is_closed: false,
+            domain: (0.0, 1.0),
+            points: SectionPoints::Homogeneous(&[[2.0, 4.0, 6.0, 2.0], [1.0, 2.0, 3.0, 1.0]]),
+        };
+        let err = plan_loft_v2(
+            STYLE_NORMAL,
+            false,
+            None,
+            None,
+            &[valid_sec, collapsed_rational],
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ERR_SECTION_DEGENERATE);
+        assert_eq!(err.section_index, Some(2));
+        assert_eq!(
+            err.to_string(),
+            "loft section 2 is degenerate (zero length)"
+        );
+    }
+
+    #[test]
+    fn plan_loft_v2_pins_dehomogenisation_and_1e12_threshold() {
+        let valid_sec = LoftSection {
+            is_closed: false,
+            domain: (0.0, 1.0),
+            points: SectionPoints::Homogeneous(&[[0.0, 0.0, 0.0, 1.0], [5.0, 0.0, 0.0, 1.0]]),
+        };
+        // (1, 0, 0, w=1) and (2, 0, 0, w=2) are both Euclidean (1, 0, 0) -> refused.
+        let collapsed = LoftSection {
+            is_closed: false,
+            domain: (0.0, 1.0),
+            points: SectionPoints::Homogeneous(&[[1.0, 0.0, 0.0, 1.0], [2.0, 0.0, 0.0, 2.0]]),
+        };
+        let err =
+            plan_loft_v2(STYLE_NORMAL, false, None, None, &[collapsed, valid_sec]).unwrap_err();
+        assert_eq!(err.code, ERR_SECTION_DEGENERATE);
+        assert_eq!(err.section_index, Some(1));
+        assert_eq!(
+            err.to_string(),
+            "loft section 1 is degenerate (zero length)"
+        );
+
+        // (0, 0, 0, 1) and (1e-9, 0, 0, 1) exceed 1e-12 -> accepted.
+        let tiny_nonzero = LoftSection {
+            is_closed: false,
+            domain: (0.0, 1.0),
+            points: SectionPoints::Homogeneous(&[[0.0, 0.0, 0.0, 1.0], [1e-9, 0.0, 0.0, 1.0]]),
+        };
+        let plan = plan_loft_v2(STYLE_NORMAL, false, None, None, &[tiny_nonzero, valid_sec])
+            .expect("1e-9 span exceeds 1e-12 threshold");
+        assert_eq!(plan.row_tags, vec![0, 1]);
+    }
+
+    #[test]
+    fn plan_loft_v2_refuses_invalid_domains_with_one_based_section_index() {
+        let valid_sec = LoftSection {
+            is_closed: false,
+            domain: (0.0, 1.0),
+            points: SectionPoints::Homogeneous(&[[0.0, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 1.0]]),
+        };
+        for (idx, bad_dom) in [
+            (0usize, (1.0, 1.0)),
+            (1usize, (2.0, 1.0)),
+            (2usize, (f64::NAN, 1.0)),
+            (3usize, (0.0, f64::NAN)),
+            (4usize, (f64::NEG_INFINITY, 1.0)),
+            (5usize, (0.0, f64::INFINITY)),
+        ] {
+            let bad_sec = LoftSection {
+                is_closed: false,
+                domain: bad_dom,
+                points: SectionPoints::Samples(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]),
+            };
+            let mut secs = vec![valid_sec; idx + 1];
+            secs[idx] = bad_sec;
+            let err = plan_loft_v2(STYLE_NORMAL, false, None, None, &secs).unwrap_err();
+            let expected_section = idx + 1;
+            assert_eq!(err.code, ERR_SECTION_INVALID_DOMAIN);
+            assert_eq!(err.section_index, Some(expected_section));
+            assert_eq!(
+                err.to_string(),
+                format!("loft section {expected_section} has an invalid domain")
+            );
+        }
+    }
+
+    #[test]
+    fn plan_loft_v2_checks_samples_for_non_nurbs_sections() {
+        let valid_samples = LoftSection {
+            is_closed: false,
+            domain: (0.0, 1.0),
+            points: SectionPoints::Samples(&[[0.0, 0.0, 0.0], [0.0, 2.0, 0.0]]),
+        };
+        let collapsed_samples = LoftSection {
+            is_closed: false,
+            domain: (0.0, 1.0),
+            points: SectionPoints::Samples(&[[3.0, 3.0, 3.0], [3.0, 3.0, 3.0]]),
+        };
+        let err = plan_loft_v2(
+            STYLE_NORMAL,
+            false,
+            None,
+            None,
+            &[valid_samples, collapsed_samples],
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ERR_SECTION_DEGENERATE);
+        assert_eq!(err.section_index, Some(2));
+        assert!(plan_loft_v2(
+            STYLE_NORMAL,
+            false,
+            None,
+            None,
+            &[valid_samples, valid_samples]
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn ffi_plan_v2_maybeuninit_short_ok_section_errors_and_overlap_checks() {
+        let flags = [1u8, 1u8, 1u8];
+        let domains = [0.0, 1.0, 0.0, 1.0, 0.0, 1.0];
+        let counts = [2usize, 2usize, 2usize];
+        let is_homog = [1u8, 0u8, 1u8];
+        let points = [
+            // section 1 (homogeneous, 2 pts)
+            0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, //
+            // section 2 (samples, 2 pts)
+            0.0, 1.0, 0.0, 1.0, 1.0, 0.0, //
+            // section 3 (homogeneous, 2 pts)
+            0.0, 2.0, 0.0, 1.0, 1.0, 2.0, 0.0, 1.0,
+        ];
+
+        let mut deg = MaybeUninit::<u32>::uninit();
+        let mut per = MaybeUninit::<u8>::uninit();
+        let mut tags = [MaybeUninit::<i32>::uninit(); 8];
+        let mut row_len = MaybeUninit::<usize>::uninit();
+        let mut knots = [MaybeUninit::<f64>::uninit(); 12];
+        let mut knot_len = MaybeUninit::<usize>::uninit();
+        let mut err_sec = MaybeUninit::<usize>::uninit();
+
+        let rc_short = unsafe {
+            narwhal_pure_core_loft_plan_v2(
+                STYLE_LOOSE,
+                1,
+                0,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                flags.as_ptr(),
+                domains.as_ptr(),
+                counts.as_ptr(),
+                is_homog.as_ptr(),
+                points.as_ptr(),
+                points.len(),
+                3,
+                deg.as_mut_ptr(),
+                per.as_mut_ptr(),
+                tags.as_mut_ptr().cast::<i32>(),
+                2,
+                row_len.as_mut_ptr(),
+                knots.as_mut_ptr().cast::<f64>(),
+                2,
+                knot_len.as_mut_ptr(),
+                err_sec.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_short, ERR_SHORT);
+        assert_eq!(unsafe { row_len.assume_init() }, 6);
+        assert_eq!(unsafe { knot_len.assume_init() }, 8);
+
+        let rc_ok = unsafe {
+            narwhal_pure_core_loft_plan_v2(
+                STYLE_LOOSE,
+                1,
+                0,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                flags.as_ptr(),
+                domains.as_ptr(),
+                counts.as_ptr(),
+                is_homog.as_ptr(),
+                points.as_ptr(),
+                points.len(),
+                3,
+                deg.as_mut_ptr(),
+                per.as_mut_ptr(),
+                tags.as_mut_ptr().cast::<i32>(),
+                tags.len(),
+                row_len.as_mut_ptr(),
+                knots.as_mut_ptr().cast::<f64>(),
+                knots.len(),
+                knot_len.as_mut_ptr(),
+                err_sec.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_ok, OK);
+        assert_eq!(unsafe { deg.assume_init() }, 3);
+        assert_eq!(unsafe { per.assume_init() }, 1);
+        assert_eq!(unsafe { row_len.assume_init() }, 6);
+        assert_eq!(unsafe { knot_len.assume_init() }, 8);
+        assert_eq!(unsafe { err_sec.assume_init() }, 0);
+
+        // Section 2 degenerate rational via FFI: sets err_sec = 2 and touches no other outputs.
+        let bad_points = [
+            0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, // sec 1
+            2.0, 4.0, 6.0, 2.0, 1.0, 2.0, 3.0, 1.0, // sec 2 collapsed rational
+        ];
+        let bad_flags = [0u8, 0u8];
+        let bad_domains = [0.0, 1.0, 0.0, 1.0];
+        let bad_counts = [2usize, 2usize];
+        let bad_homog = [1u8, 1u8];
+        let mut deg_v = 99u32;
+        let mut per_v = 99u8;
+        let mut rlen = 99usize;
+        let mut klen = 99usize;
+        let mut esec = 99usize;
+        let rc_degen = unsafe {
+            narwhal_pure_core_loft_plan_v2(
+                STYLE_NORMAL,
+                0,
+                0,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                bad_flags.as_ptr(),
+                bad_domains.as_ptr(),
+                bad_counts.as_ptr(),
+                bad_homog.as_ptr(),
+                bad_points.as_ptr(),
+                bad_points.len(),
+                2,
+                &mut deg_v,
+                &mut per_v,
+                tags.as_mut_ptr().cast::<i32>(),
+                tags.len(),
+                &mut rlen,
+                knots.as_mut_ptr().cast::<f64>(),
+                knots.len(),
+                &mut klen,
+                &mut esec,
+            )
+        };
+        assert_eq!(rc_degen, ERR_SECTION_DEGENERATE);
+        assert_eq!(esec, 2);
+        assert_eq!(deg_v, 99);
+        assert_eq!(per_v, 99);
+        assert_eq!(rlen, 99);
+        assert_eq!(klen, 99);
+
+        // Input/output overlap on out_err_section must fail before writing anything.
+        let mut overlap_counts = [2usize, 2usize];
+        let rc_overlap = unsafe {
+            narwhal_pure_core_loft_plan_v2(
+                STYLE_NORMAL,
+                0,
+                0,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                bad_flags.as_ptr(),
+                bad_domains.as_ptr(),
+                overlap_counts.as_ptr(),
+                bad_homog.as_ptr(),
+                bad_points.as_ptr(),
+                bad_points.len(),
+                2,
+                &mut deg_v,
+                &mut per_v,
+                tags.as_mut_ptr().cast::<i32>(),
+                tags.len(),
+                &mut rlen,
+                knots.as_mut_ptr().cast::<f64>(),
+                knots.len(),
+                &mut klen,
+                overlap_counts.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc_overlap, ERR_INVALID);
+        assert_eq!(overlap_counts, [2usize, 2usize]);
+        assert_eq!(deg_v, 99);
     }
 }

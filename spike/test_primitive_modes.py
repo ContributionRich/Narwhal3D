@@ -1,10 +1,8 @@
 """Tests for Sphere, Cylinder, and Cone construction modes (#58).
 
 Verifies:
-1. Rust `native/pure_core` primitive-mode solvers via `narwhal3d.native_primitive_modes`
-   (`2Point`, `3Point`, `Vertical`, `Orientation`, `AroundCurve`, `FitPoints` 3D sphere
-   and 2D plane/circle fits, degenerate/non-finite/missing-library refusals, zero Python
-   fallback).
+1. `narwhal3d.native_primitive_modes` adapter contract (missing library refusal, zero Python
+   fallback; pure solver unit tests live in `native/pure_core/src/primitive_modes.rs`).
 2. Command-level workflows for `SphereCmd`, `CylinderCmd`, and `ConeCmd` in
    `narwhal3d.commands`:
    - Default `Center` + `Radius` (+ `Height`) behaviour preserved.
@@ -62,22 +60,6 @@ def _has_real_rhino3dm() -> bool:
         return False
 
 
-def _vec_dot(a, b):
-    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-
-
-def _vec_cross(a, b):
-    return (
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    )
-
-
-def _vec_norm(v):
-    return math.sqrt(_vec_dot(v, v))
-
-
 class _IsolatedCommandsEnv:
     """Context manager that loads `narwhal3d.commands` with real `rhino3dm` if
     available, or with clean minimal stubs while restoring BOTH `sys.modules`
@@ -130,6 +112,12 @@ class _IsolatedCommandsEnv:
             class _Curve:
                 pass
 
+            class _PolylineCurve(_Curve):
+                pass
+
+            class _NurbsCurve(_Curve):
+                pass
+
             class _NurbsSurface:
                 pass
 
@@ -143,11 +131,79 @@ class _IsolatedCommandsEnv:
             r3_stub.Point = _Point
             r3_stub.PointCloud = _PointCloud
             r3_stub.Curve = _Curve
+            r3_stub.PolylineCurve = _PolylineCurve
+            r3_stub.NurbsCurve = _NurbsCurve
             r3_stub.NurbsSurface = _NurbsSurface
             r3_stub.Brep = _Brep
             r3_stub.Mesh = _Mesh
             r3_stub.ObjectMode = types.SimpleNamespace(Normal=0, Hidden=1, Locked=2)
             sys.modules["rhino3dm"] = r3_stub
+            self.r3 = r3_stub
+
+            class _MockCurve(_Curve):
+                """Stand-in ``r3.Curve`` line for AroundCurve tests on the mock path."""
+
+                def __init__(self, origin=(2.0, 0.0, 1.0), direction=(0.0, 1.0, 0.0)):
+                    self.origin = origin
+                    self.direction = direction
+                    self.Domain = types.SimpleNamespace(T0=-100.0, T1=100.0)
+                    self.SpanCount = 1
+                    self.IsClosed = False
+                    self.Knots = None
+
+                def IsLinear(self):
+                    return True
+
+                def PointAt(self, t):
+                    ox, oy, oz = self.origin
+                    dx, dy, dz = self.direction
+                    return _Point3d(ox + t * dx, oy + t * dy, oz + t * dz)
+
+                def DerivativeAt(self, t, _order):
+                    dx, dy, dz = self.direction
+                    return [self.PointAt(t), _Point3d(dx, dy, dz), _Point3d(0.0, 0.0, 0.0)]
+
+                def TangentAt(self, _t):
+                    dx, dy, dz = self.direction
+                    norm = math.sqrt(dx * dx + dy * dy + dz * dz)
+                    return _Point3d(dx / norm, dy / norm, dz / norm)
+
+            class _MockCircleCurve(_Curve):
+                """Stand-in ``r3.Curve`` circle in XY plane with non-constant tangent."""
+
+                def __init__(self, center=(0.0, 0.0, 0.0), radius=10.0):
+                    self.center = center
+                    self.radius = float(radius)
+                    self.Domain = types.SimpleNamespace(T0=0.0, T1=math.tau)
+                    self.SpanCount = 4
+                    self.IsClosed = True
+                    self.Knots = None
+
+                def IsLinear(self):
+                    return False
+
+                def PointAt(self, t):
+                    cx, cy, cz = self.center
+                    return _Point3d(
+                        cx + self.radius * math.cos(t),
+                        cy + self.radius * math.sin(t),
+                        cz,
+                    )
+
+                def DerivativeAt(self, t, _order):
+                    r = self.radius
+                    ca, sa = math.cos(t), math.sin(t)
+                    return [
+                        self.PointAt(t),
+                        _Point3d(-r * sa, r * ca, 0.0),
+                        _Point3d(-r * ca, -r * sa, 0.0),
+                    ]
+
+                def TangentAt(self, t):
+                    return _Point3d(-math.sin(t), math.cos(t), 0.0)
+
+            self.MockCurve = _MockCurve
+            self.MockCircleCurve = _MockCircleCurve
 
             pkg = types.ModuleType("narwhal3d")
             pkg.__path__ = [os.path.join(ROOT, "narwhal3d")]
@@ -156,6 +212,11 @@ class _IsolatedCommandsEnv:
             for mod_name, rel in (
                 ("narwhal3d.cplane", "narwhal3d/cplane.py"),
                 ("narwhal3d.native_primitive_modes", "narwhal3d/native_primitive_modes.py"),
+                ("narwhal3d.native_unit_table", "narwhal3d/native_unit_table.py"),
+                ("narwhal3d.native_unit_ops", "narwhal3d/native_unit_ops.py"),
+                ("narwhal3d.units", "narwhal3d/units.py"),
+                ("narwhal3d.native_nearest", "narwhal3d/native_nearest.py"),
+                ("narwhal3d.nearest", "narwhal3d/nearest.py"),
                 ("narwhal3d.options", "narwhal3d/options.py"),
                 ("narwhal3d.coords", "narwhal3d/coords.py"),
                 ("narwhal3d.native_command", "narwhal3d/native_command.py"),
@@ -229,11 +290,13 @@ class _IsolatedCommandsEnv:
 
     def __exit__(self, exc_type, exc, tb):
         # Restore sys.modules completely, except native extension packages (OCP,
-        # rhino3dm): a compiled module cannot be re-imported once dropped, so a later
-        # lazy `from OCP.X import ...` would find a half-registered package.
+        # real rhino3dm): a compiled module cannot be re-imported once dropped, so a
+        # later lazy `from OCP.X import ...` would find a half-registered package.
+        # On the mock path, `rhino3dm` is our pure-Python stub and must be removed.
+        skip_prefixes = ("OCP", "rhino3dm") if self.using_real_r3 else ("OCP",)
         for key in list(sys.modules.keys()):
             if (key not in self._saved_modules
-                    and key.split(".")[0] not in ("OCP", "rhino3dm")):
+                    and key.split(".")[0] not in skip_prefixes):
                 del sys.modules[key]
         for key, mod in self._saved_modules.items():
             sys.modules[key] = mod
@@ -242,38 +305,6 @@ class _IsolatedCommandsEnv:
             self._existing_pkg.__dict__.clear()
             self._existing_pkg.__dict__.update(self._saved_pkg_attrs)
         return False
-
-
-class _MockCurve:
-    """Straight line along +Y through (2, 0, 1) for AroundCurve tests."""
-
-    def __init__(self, origin=(2.0, 0.0, 1.0), direction=(0.0, 1.0, 0.0)):
-        self.origin = origin
-        self.direction = direction
-
-    def closest_point_and_tangent(self, pick):
-        ox, oy, oz = self.origin
-        dx, dy, dz = self.direction
-        d2 = dx * dx + dy * dy + dz * dz
-        t = ((pick[0] - ox) * dx + (pick[1] - oy) * dy + (pick[2] - oz) * dz) / d2
-        return (ox + t * dx, oy + t * dy, oz + t * dz), self.direction
-
-
-class _MockCircleCurve:
-    """Curved circle in XY plane with non-constant tangent for AroundCurve tests."""
-
-    def __init__(self, center=(0.0, 0.0, 0.0), radius=10.0):
-        self.center = center
-        self.radius = float(radius)
-
-    def closest_point_and_tangent(self, pick):
-        cx, cy, cz = self.center
-        dx = float(pick[0]) - cx
-        dy = float(pick[1]) - cy
-        theta = math.atan2(dy, dx)
-        pt = (cx + self.radius * math.cos(theta), cy + self.radius * math.sin(theta), cz)
-        tan = (-math.sin(theta), math.cos(theta), 0.0)
-        return pt, tan
 
 
 class _FakeCtx:
@@ -338,8 +369,8 @@ class _FakeCtx:
         pass
 
 
-class TestNativePrimitiveModes(unittest.TestCase):
-    """Direct Rust pure_core DLL tests (no Python fallback)."""
+class TestNativePrimitiveModesAdapter(unittest.TestCase):
+    """Python ctypes adapter refusal contract (no Python fallback)."""
 
     @classmethod
     def setUpClass(cls):
@@ -351,105 +382,6 @@ class TestNativePrimitiveModes(unittest.TestCase):
         cls.npm = _load_direct(
             "narwhal3d.native_primitive_modes", "narwhal3d/native_primitive_modes.py"
         )
-
-    def _assert_orthonormal_rh(self, frame):
-        self.assertAlmostEqual(_vec_norm(frame.xaxis), 1.0, places=11)
-        self.assertAlmostEqual(_vec_norm(frame.yaxis), 1.0, places=11)
-        self.assertAlmostEqual(_vec_norm(frame.zaxis), 1.0, places=11)
-        self.assertAlmostEqual(_vec_dot(frame.xaxis, frame.yaxis), 0.0, places=11)
-        self.assertAlmostEqual(_vec_dot(frame.xaxis, frame.zaxis), 0.0, places=11)
-        self.assertAlmostEqual(_vec_dot(frame.yaxis, frame.zaxis), 0.0, places=11)
-        cross = _vec_cross(frame.xaxis, frame.yaxis)
-        for i in range(3):
-            self.assertAlmostEqual(cross[i], frame.zaxis[i], places=11)
-
-    def test_2point_and_degenerate_refusal(self):
-        f = self.npm.solve_2point((1, 2, 3), (7, 2, 3), (1, 0, 0), (0, 0, 1))
-        self.assertEqual(f.center, (4.0, 2.0, 3.0))
-        self.assertAlmostEqual(f.radius, 3.0, places=12)
-        self.assertAlmostEqual(f.zaxis[1], -1.0, places=12)
-        self._assert_orthonormal_rh(f)
-        with self.assertRaises(ValueError):
-            self.npm.solve_2point((1, 2, 3), (1, 2, 3), (1, 0, 0), (0, 1, 0))
-
-    def test_3point_and_collinear_refusal(self):
-        f = self.npm.solve_3point((6, 2, 3), (1, 5, 7), (-4, 2, 3))
-        for got, exp in zip(f.center, (1.0, 2.0, 3.0)):
-            self.assertAlmostEqual(got, exp, places=12)
-        self.assertAlmostEqual(f.radius, 5.0, places=12)
-        self._assert_orthonormal_rh(f)
-        with self.assertRaises(ValueError):
-            self.npm.solve_3point((0, 0, 0), (1, 1, 1), (2, 2, 2))
-
-    def test_vertical_unlocked_and_locked(self):
-        f = self.npm.solve_vertical((0, 0, 0), (3, 4, 0), (0, 0, 1), 0.0)
-        self.assertAlmostEqual(f.radius, 5.0, places=12)
-        self.assertAlmostEqual(f.yaxis[2], 1.0, places=12)
-        self._assert_orthonormal_rh(f)
-
-        fl = self.npm.solve_vertical((0, 0, 0), (3, 0, 0), (0, 0, 1), 8.0)
-        self.assertAlmostEqual(fl.radius, 8.0, places=12)
-        self._assert_orthonormal_rh(fl)
-
-        with self.assertRaises(ValueError):
-            self.npm.solve_vertical((0, 0, 0), (0, 0, 5), (0, 0, 1), 0.0)
-
-    def test_orientation_and_around_curve(self):
-        fo = self.npm.solve_orientation((1, 2, 3), (1, 5, 7), 2.5, (1, 0, 0), (0, 1, 0))
-        self.assertAlmostEqual(fo.radius, 2.5, places=12)
-        self.assertAlmostEqual(fo.zaxis[1], 0.6, places=12)
-        self.assertAlmostEqual(fo.zaxis[2], 0.8, places=12)
-        self._assert_orthonormal_rh(fo)
-        with self.assertRaises(ValueError):
-            self.npm.solve_orientation((1, 2, 3), (1, 2, 3), 2.5, (1, 0, 0), (0, 1, 0))
-
-        fa = self.npm.solve_around_curve((2, 0, 1), (0, 5, 0), 1.5, (0, 0, 1))
-        self.assertAlmostEqual(fa.radius, 1.5, places=12)
-        self.assertAlmostEqual(fa.zaxis[1], 1.0, places=12)
-        self._assert_orthonormal_rh(fa)
-        with self.assertRaises(ValueError):
-            self.npm.solve_around_curve((2, 0, 1), (0, 0, 0), 1.5, (0, 0, 1))
-
-    def test_fit_sphere_and_fit_circle(self):
-        c = (2.0, -3.0, 5.0)
-        r = 4.5
-        spts = [
-            (c[0] + r, c[1], c[2]),
-            (c[0] - r, c[1], c[2]),
-            (c[0], c[1] + r, c[2]),
-            (c[0], c[1] - r, c[2]),
-            (c[0], c[1], c[2] + r),
-            (c[0], c[1], c[2] - r),
-        ]
-        fs = self.npm.solve_fit_sphere(spts)
-        for got, exp in zip(fs.center, c):
-            self.assertAlmostEqual(got, exp, places=11)
-        self.assertAlmostEqual(fs.radius, r, places=11)
-        # Coplanar 4 points must refuse.
-        with self.assertRaises(ValueError):
-            self.npm.solve_fit_sphere(spts[:4])
-
-        # Tilted circle in 3D.
-        cc = (1.0, 2.0, 3.0)
-        u = (1.0, 0.0, 0.0)
-        v = (0.0, 0.8, -0.6)
-        cr = 3.0
-        cpts = [
-            (
-                cc[0] + cr * (math.cos(a) * u[0] + math.sin(a) * v[0]),
-                cc[1] + cr * (math.cos(a) * u[1] + math.sin(a) * v[1]),
-                cc[2] + cr * (math.cos(a) * u[2] + math.sin(a) * v[2]),
-            )
-            for a in (math.tau * k / 8.0 for k in range(8))
-        ]
-        fc = self.npm.solve_fit_circle(cpts)
-        for got, exp in zip(fc.center, cc):
-            self.assertAlmostEqual(got, exp, places=11)
-        self.assertAlmostEqual(fc.radius, cr, places=11)
-        self.assertAlmostEqual(abs(_vec_dot(fc.zaxis, (0.0, 0.6, 0.8))), 1.0, places=11)
-        self._assert_orthonormal_rh(fc)
-        with self.assertRaises(ValueError):
-            self.npm.solve_fit_circle([(0, 0, 0), (1, 1, 1), (2, 2, 2)])
 
     def test_required_native_refuses_empty_env_without_fallback(self):
         prev = os.environ.get("NARWHAL_PURE_CORE")
@@ -739,7 +671,7 @@ class TestPrimitiveModeCommands(unittest.TestCase):
                 import rhino3dm as r3
                 crv = r3.LineCurve(r3.Point3d(2.0, -5.0, 1.0), r3.Point3d(2.0, 15.0, 1.0))
             else:
-                crv = _MockCurve((2.0, 0.0, 1.0), (0.0, 1.0, 0.0))
+                crv = env.MockCurve((2.0, 0.0, 1.0), (0.0, 1.0, 0.0))
 
             ctx = _FakeCtx(plane=env.cplane.WORLD_TOP, objects={"Crv1": crv})
             _, ctx, msg, done = self._run(
@@ -990,11 +922,8 @@ class TestPrimitiveModeCommands(unittest.TestCase):
             self.assertIn("4 non-coplanar", msg)
             self.assertEqual(ctx_bad.added, [])
 
-    def test_coderabbit_edge_cases_and_regressions(self):
+    def test_vertical_numeric_lock_negative_radius_and_diameter_after_commit(self):
         with _IsolatedCommandsEnv() as env:
-            # 1. Vertical bare integer "2" locks radius 2 (does not prefix-match 2Point),
-            #    negative "-1" is rejected without storing, and Diameter after radius is
-            #    committed at height prompt is refused.
             ctx = _FakeCtx(plane=env.cplane.WORLD_TOP)
             cmd = env.commands.CylinderCmd()
             cmd.begin(ctx)
@@ -1028,7 +957,8 @@ class TestPrimitiveModeCommands(unittest.TestCase):
                     math.pi * 2.0 ** 2 * 6.0,
                 )
 
-            # 2. Refused mode switch keeps active mode unchanged.
+    def test_refused_mode_switch_preserves_active_mode(self):
+        with _IsolatedCommandsEnv() as env:
             ctx2 = _FakeCtx(plane=env.cplane.WORLD_TOP)
             cmd2 = env.commands.SphereCmd()
             cmd2.begin(ctx2)
@@ -1039,7 +969,8 @@ class TestPrimitiveModeCommands(unittest.TestCase):
             self.assertEqual(cmd2.mode, "2Point")
             self.assertNotIn("3Point", cmd2.active_modes())
 
-            # 3. 3Point height picked as location measures from circumcenter (5.0, not sqrt(26)).
+    def test_3point_height_location_measures_from_circumcenter(self):
+        with _IsolatedCommandsEnv() as env:
             ctx3 = _FakeCtx(plane=env.cplane.WORLD_TOP)
             cmd3 = env.commands.CylinderCmd()
             cmd3.begin(ctx3)
@@ -1065,8 +996,8 @@ class TestPrimitiveModeCommands(unittest.TestCase):
                     expected_bbox=(-1.0, -1.0, 0.0, 1.0, 1.0, 5.0),
                 )
 
-            # 4. FitPoints Cylinder solves base before height prompt so location w0,0,5 works,
-            #    and does not pollute default sticky radius history.
+    def test_fit_points_cylinder_height_location_and_sticky_isolation(self):
+        with _IsolatedCommandsEnv() as env:
             default_r_before = env.commands.CylinderCmd()._sticky_store()[1]
             mk_pt = (
                 (lambda p: __import__("rhino3dm").Point(__import__("rhino3dm").Point3d(*p)))
@@ -1098,9 +1029,10 @@ class TestPrimitiveModeCommands(unittest.TestCase):
                     expected_bbox=(-2.0, -2.0, 0.0, 2.0, 2.0, 5.0),
                 )
 
-            # 5. AroundCurve uses rail tangent for axis_constraint and keeps cached frame.
+    def test_around_curve_axis_constraint_and_cached_frame(self):
+        with _IsolatedCommandsEnv() as env:
             if not env.using_real_r3:
-                crv = _MockCurve((0.0, 0.0, 0.0), (1.0, 0.0, 0.0))
+                crv = env.MockCurve((0.0, 0.0, 0.0), (1.0, 0.0, 0.0))
                 ctx5 = _FakeCtx(plane=env.cplane.WORLD_TOP, objects={"Rail": crv}, selected=["Rail"])
                 cmd5 = env.commands.CylinderCmd()
                 cmd5.begin(ctx5)
@@ -1120,7 +1052,8 @@ class TestPrimitiveModeCommands(unittest.TestCase):
                 self.assertAlmostEqual(r5, 2.0, places=12)
                 self.assertAlmostEqual(h5, 4.0, places=12)
 
-            # 6. _extract_fit_points handles Point4d (X/W) and NurbsSurface (CountU/CountV/GetPoint).
+    def test_extract_fit_points_point4d_and_nurbs_surface_grid(self):
+        with _IsolatedCommandsEnv() as env:
             if not env.using_real_r3:
                 class _Pt4:
                     def __init__(self, x, y, z, w):
@@ -1150,7 +1083,7 @@ class TestPrimitiveModeCommands(unittest.TestCase):
                 import rhino3dm as r3
                 crv = r3.Circle(r3.Point3d(0.0, 0.0, 0.0), 10.0).ToNurbsCurve()
             else:
-                crv = _MockCircleCurve(center=(0.0, 0.0, 0.0), radius=10.0)
+                crv = env.MockCircleCurve(center=(0.0, 0.0, 0.0), radius=10.0)
 
             # Pick off-curve along theta = 60 deg (radius 12 -> projects to radius 10).
             pick_x = 6.0

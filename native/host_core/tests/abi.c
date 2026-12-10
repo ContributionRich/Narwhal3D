@@ -31,6 +31,14 @@ _Static_assert(sizeof(NhSceneProperty) == 64 && offsetof(NhSceneProperty, number
 _Static_assert(sizeof(NhSceneObjectNew) == 40 && sizeof(NhSceneRemove) == 32 &&
                offsetof(NhSceneRemove, count) == 16 && sizeof(NhSceneCollection) == 32,
                "scene lifecycle ABI");
+_Static_assert(sizeof(NhSceneMaterial) == 72 && offsetof(NhSceneMaterial, color) == 32 &&
+               offsetof(NhSceneMaterial, kind) == 64, "scene material ABI");
+_Static_assert(sizeof(NhSceneSelect) == 56 && offsetof(NhSceneSelect, active) == 40,
+               "scene selection ABI");
+_Static_assert(sizeof(NhSceneRna) == 56 && offsetof(NhSceneRna, owner_code) == 40 &&
+               sizeof(NhSceneDataNew) == 32 && sizeof(NhSceneDataRemove) == 40 &&
+               sizeof(NhScenePolylines) == 40 && sizeof(NhSceneRender) == 24,
+               "thumbnail scene ABI");
 static unsigned inputs;
 static uint32_t input(uintptr_t data, NhInputEvent event) {
     assert(data == 23 && event.kind == NH_INPUT_KEY && event.text_len == 3);
@@ -176,4 +184,28 @@ int main(void) {
     NhSceneObjectNew shared = {NH_ABI_VERSION, sizeof(NhSceneObjectNew), "Scene", "Box1.001",
                                "Box1", 0};
     assert(nh_scene_object_new_check(&shared) == NH_OK);
+    NhSceneMaterial layer = {NH_ABI_VERSION, sizeof(NhSceneMaterial), "Box1", "narwhal_layer_0",
+                             NULL, {0.5, 0.25, 1.0, 1.0}, NH_SCENE_MATERIAL_LAYER, 0};
+    assert(nh_scene_material_check(&layer) == NH_OK);
+    layer.image = "/tmp/a.png";
+    assert(nh_scene_material_check(&layer) == NH_MALFORMED);
+    NhSceneRemove rollback = {NH_ABI_VERSION, sizeof(NhSceneRemove), names, 2,
+                              NH_SCENE_REMOVE_UNUSED_MESHES, 0};
+    assert(nh_scene_remove_check(&rollback) == NH_OK);
+    NhSceneSelect selection = {NH_ABI_VERSION, sizeof(NhSceneSelect), names, 2, names, 1,
+                               "Box1", NH_SCENE_SELECT_SET_ACTIVE, 0};
+    assert(nh_scene_select_check(&selection) == NH_OK);
+    selection.flags = 0;
+    assert(nh_scene_select_check(&selection) == NH_MALFORMED);
+    const double resolution[] = {256};
+    NhSceneRna write = {NH_ABI_VERSION, sizeof(NhSceneRna), "Scene", "render.resolution_x",
+                        NULL, resolution, NH_SCENE_ID_SCE, NH_SCENE_RNA_INT, 1, 0};
+    assert(nh_scene_rna_check(&write, 1) == NH_OK);
+    write.path = "render.engine";
+    assert(nh_scene_rna_check(&write, 1) == NH_OK);
+    write.path = "frame_current";
+    assert(nh_scene_rna_check(&write, 1) == NH_MALFORMED);
+    NhSceneRender still = {NH_ABI_VERSION, sizeof(NhSceneRender), "Scene",
+                           NH_SCENE_RENDER_WRITE_STILL, 0};
+    assert(nh_scene_render_check(&still) == NH_OK);
 }

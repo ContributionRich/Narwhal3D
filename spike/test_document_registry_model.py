@@ -248,6 +248,57 @@ class ModelRegistryTests(unittest.TestCase):
             self.assertEqual(obj.Attributes.GetUserString('fixture'), 'preserve')
             self.assertEqual(len(restored.snapshot()), 1)
 
+    def test_render_light_document_stays_on_the_observed_path(self):
+        """A light is listed by File3dm.Objects but is not an object row (rhino3dm's
+        FindId/Delete reach model geometry only). A document holding one loads, edits,
+        undoes (row-wise and whole-table), saves and reloads with the light untouched,
+        and the hot count matches the observed rows without rescanning."""
+        with tempfile.TemporaryDirectory(prefix='nw-registry-light-', dir='/var/tmp') as directory:
+            source = r3.File3dm()
+            point = str(source.Objects.AddPoint(r3.Point3d(1, 2, 3)))
+            light = r3.Light()
+            light.Location = r3.Point3d(0, 0, 9)
+            attributes = r3.ObjectAttributes()
+            attributes.Name = 'Key light'
+            light_id = str(source.Objects.Add(light, attributes))
+            path = Path(directory) / 'light.3dm'
+            self.assertTrue(source.Write(str(path), 8))
+            try:
+                loaded = model.NarwhalModel.load(str(path))
+            except RuntimeError as error:
+                self.fail(f'a document holding a render light left the observed path: {error}')
+            self.addCleanup(loaded._object_registry.close)
+
+            def lights(file):
+                return [(str(o.Attributes.Id), o.Attributes.Name, o.Geometry.Location.Z)
+                        for o in file.Objects if isinstance(o.Geometry, r3.Light)]
+
+            self.assertEqual(lights(loaded.file), [(light_id, 'Key light', 9.0)])
+            before = loaded.snapshot()
+            self.assertEqual([entry['id'] for entry in before], [point])
+            observer = loaded._object_registry.observer
+            with patch.object(observer, '_index', side_effect=AssertionError('count rescanned the index')):
+                self.assertEqual(loaded.object_count(), 1)
+            added = loaded.add_object(r3.Point(r3.Point3d(5, 5, 5)), 'added')[0]
+            after = loaded.snapshot()
+            loaded.restore(before)
+            self.assertEqual(loaded.object_count(), 1)
+            loaded.restore(after)
+            self.assertEqual(loaded.object_count(), 2)
+            layer = r3.Layer()
+            layer.Name = 'Extra'
+            loaded.file.Layers.Add(layer)
+            extra = loaded.snapshot()
+            loaded.restore(after)           # the layer table differs: whole-table restore
+            loaded.restore(extra)
+            self.assertEqual(lights(loaded.file), [(light_id, 'Key light', 9.0)])
+            saved = Path(directory) / 'saved.3dm'
+            self.assertTrue(loaded.save(str(saved)))
+            reread = r3.File3dm.Read(str(saved))
+            self.assertEqual(lights(reread), [(light_id, 'Key light', 9.0)])
+            self.assertEqual(sorted(str(o.Attributes.Id) for o in reread.Objects
+                                    if not isinstance(o.Geometry, r3.Light)), sorted([point, added]))
+
 
 def mutations():
     binding = model._registry_api().Binding
@@ -274,11 +325,21 @@ def mutations():
          binding.snapshot.__globals__,namespace)
     stale_snapshot = namespace['snapshot']
 
+    count_source = textwrap.dedent(inspect.getsource(binding.count))
+    count_anchor = 'host_count = self.observer.object_count(self.file)'
+    assert count_source.count(count_anchor) == 1
+    namespace = {}
+    exec(compile(count_source.replace(count_anchor, 'host_count = len(self.file.Objects)'),
+                 '<count-includes-lights-mutant>', 'exec'), binding.count.__globals__, namespace)
+    light_count = namespace['count']
+
     variants = (
         ('reuse-initial-observation', binding, 'snapshot', stale_snapshot,
          'test_snapshot_second_observation_rejects_late_callback_write'),
         ('hot-full-scan', binding, 'count', lambda self: self.sync()['count'],
          'test_count_and_display_hot_reads_do_not_scan_or_serialize_document'),
+        ('count-includes-lights', binding, 'count', light_count,
+         'test_render_light_document_stays_on_the_observed_path'),
         ('missing-native-mark', binding, 'mark', lambda *a, **k: None,
          'test_current_index_and_dirty_journal_are_native'),
         ('mutable-snapshot-attributes', model.NarwhalModel, '_entry', mutable_attributes,

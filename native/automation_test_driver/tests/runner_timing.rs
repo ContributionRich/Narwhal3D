@@ -294,6 +294,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and reviewed PR #287 (CPlane options),
 // and reviewed PR #297 (Project Loose, Direction=View, OutputLayer),
 // and reviewed PR #292 (Sweep1/Sweep2 remaining options),
+// and reviewed PR #284 (Offset corner/trim options),
 // and the native input-event actual-host suite (#216),
 // and the native startup entry (#218: native/startup replaces spike/test_open_arg.py),
 // and the out-of-process save shadow and S4 native writer suites,
@@ -302,8 +303,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the opt-in A7 native automation servicing owned-GUI suite,
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
 const REVIEWED_DISPATCH_SHA: &str =
-    "4bf1b0428bba944df2391a02d75ba0dd498428f13181b9928aeb83e8b35c8867";
-const REVIEWED_ADDITIONS: [&str; 55] = [
+    "82db6a04a18c41ec14adfab2dc3ea7bfbccb72dc1c9eed1a59e0d5aeaa56c444";
+const REVIEWED_ADDITIONS: [&str; 56] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -470,6 +471,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_cplane_options.py
 "#,
     r#"    spike/test_project_cmd.py
+"#,
+    r#"    spike/test_offset_options.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
@@ -934,4 +937,35 @@ fn run_scratch_root_owns_and_removes_every_per_run_target() {
     );
     scratch_contract(&source).unwrap();
     assert_eq!(runner(), source, "shared runner bytes changed");
+}
+
+#[test]
+fn every_suite_runs_isolated_from_the_owners_data_and_session_log() {
+    // Report #158: a launched test app rotated the owner's real session log. Every suite must
+    // see a private data directory, session-log directory and disabled save shadow, set before
+    // the first suite runs.
+    let source = runner();
+    let first_run = source.find("\nrun \"").expect("run_tests.sh runs suites");
+    for export in [
+        "export NARWHAL_DOCUMENT_SHADOW=0\n",
+        "export NARWHAL3D_DATA_DIR=\"$RUN_SCRATCH/owner-isolation/data\"\n",
+        "export NARWHAL3D_LOG_DIR=\"$RUN_SCRATCH/owner-isolation/logs\"\n",
+        "export NARWHAL_RUN_TESTS_ISOLATED=1\n",
+    ] {
+        let at = source
+            .find(export)
+            .unwrap_or_else(|| panic!("run_tests.sh lacks {export:?}"));
+        assert!(at < first_run, "{export:?} must precede the first suite");
+    }
+    for unset in [
+        "unset NARWHAL3D_DATA_DIR",
+        "unset NARWHAL3D_LOG_DIR",
+        "-u NARWHAL3D_DATA_DIR",
+        "-u NARWHAL3D_LOG_DIR",
+    ] {
+        assert!(
+            !source.contains(unset),
+            "run_tests.sh must not drop the isolation ({unset})"
+        );
+    }
 }

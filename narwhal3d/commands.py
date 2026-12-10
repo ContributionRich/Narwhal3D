@@ -1289,34 +1289,19 @@ def _assign_picture_material(model, obj_id, geom):
         return None
 
 
-def _picture_display_material(image_path):
+def _picture_display_material(image_path, mesh):
     """The Blender material that SHOWS a picture: an Image Texture node on the base colour,
     read through the mesh's UV map. One per image file. A missing file still gets a
-    material (untextured) rather than failing the object."""
+    material (untextured) rather than failing the object. The runtime makes it (or finds
+    it by name) and appends it to ``mesh``."""
     import os
 
-    import bpy
+    from .state import app_state  # MEASURED: was unbound, so an unreadable image crashed
 
     path = os.path.abspath(image_path)
     name = f"narwhal_picture:{path}"
-    mat = bpy.data.materials.get(name)
-    if mat is not None:
-        return mat
-    mat = bpy.data.materials.new(name)
-    mat.use_nodes = True
-    nodes = mat.node_tree.nodes
-    bsdf = nodes.get("Principled BSDF")
-    tex = nodes.new("ShaderNodeTexImage")
-    try:
-        tex.image = bpy.data.images.load(path, check_existing=True)
-    except RuntimeError:
+    if not bridge.append_display_material(mesh, 2, name, image=path):
         app_state.log(f"Picture: the image file {path} cannot be read; shown untextured")
-    if bsdf is not None:
-        mat.node_tree.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
-        # a PNG's transparency is part of the picture: without this its clear pixels
-        # render as their stored colour (usually black).
-        mat.node_tree.links.new(tex.outputs["Alpha"], bsdf.inputs["Alpha"])
-    return mat
 
 
 def selection_plan(records, names):
@@ -1480,21 +1465,10 @@ class NarwhalContext:
         plan = selection_plan(records, names)
         by_name = {ob.name.lower(): ob for ob in objects}
         found = []
-        for name in plan["deselect"]:
-            ob = by_name.get(name.lower())
-            if ob is not None:
-                try:
-                    ob.select_set(False)
-                except Exception:  # noqa: BLE001
-                    pass
-        for name in plan["select"]:
-            ob = by_name.get(name.lower())
-            if ob is None:
-                continue
-            try:
-                ob.select_set(True)
-            except Exception:  # noqa: BLE001
-                continue
+        # the plan's writes in one runtime call (S4); reads stay here
+        bridge.apply_selection(
+            [by_name[n.lower()] for n in plan["deselect"] if n.lower() in by_name],
+            [by_name[n.lower()] for n in plan["select"] if n.lower() in by_name])
         for name in plan["found"]:
             ob = by_name.get(name.lower())
             if ob is None:
@@ -1505,11 +1479,8 @@ class NarwhalContext:
             except Exception:  # noqa: BLE001
                 continue
         active = by_name.get(plan["active"].lower()) if plan["active"] else None
-        try:
-            if active is not None:
-                bpy.context.view_layer.objects.active = active
-        except Exception:  # noqa: BLE001
-            pass
+        if active is not None:
+            bridge.apply_selection(active=active)
         # the selection changed -- the OLD current set is now the
         # "previous" selection that `SelPrev` re-selects. `select_by_names`
         # is the single choke point that also records it.
@@ -1700,16 +1671,19 @@ class NarwhalContext:
             except ReferenceError:
                 pass  # An external document replacement already deleted it.
         bridge.note_display_changed([o.name for o in objects if bridge.is_app_drawn(o)], removed=True)
+        # Objects alone, never their data (not remove_display_objects: a callback may have
+        # assigned an unrelated mesh to our object), then our own unused meshes.
         if objects:
-            # Do not use remove_display_objects: a callback may have assigned an
-            # unrelated mesh to our object, and that helper also deletes its data.
-            bpy.data.batch_remove(objects)
+            bridge._remove_native([o.name for o in objects], 0)
+        meshes = []
         for mesh in allocations["meshes"]:
             try:
-                if mesh.as_pointer() and mesh.users == 0:
-                    bpy.data.meshes.remove(mesh)
+                if mesh.as_pointer():
+                    meshes.append(mesh.name)
             except ReferenceError:
                 pass
+        if meshes:
+            bridge._remove_native(meshes, bridge.REMOVE_UNUSED_MESHES)
 
     def _guarded_geometry_add(self, geom, base_name, layer_index, check):
         """Opt-in single-result rollback; never restore an entire document/registry.
@@ -1840,44 +1814,18 @@ class NarwhalContext:
     @staticmethod
     def _append_bmesh(target, source, matrix=None):
         """Append ``source`` to ``target``, optionally transformed; consume ``source``."""
-        if isinstance(target, bridge.DisplayMeshGroup):
-            target.add(source, matrix)     # the runtime appends it (blocker A5)
-            return
-        vertices = {}
-        try:
-            for vertex in source.verts:
-                co = matrix @ vertex.co if matrix is not None else vertex.co
-                vertices[vertex] = target.verts.new(co)
-            for face in source.faces:
-                try:
-                    made = target.faces.new(tuple(vertices[v] for v in face.verts))
-                    made.smooth = face.smooth
-                except ValueError:
-                    pass
-            # Faces create their own edges. Preserve wires/points in a mixed definition too.
-            for edge in source.edges:
-                if edge.link_faces:
-                    continue
-                try:
-                    target.edges.new((vertices[edge.verts[0]], vertices[edge.verts[1]]))
-                except ValueError:
-                    pass
-        finally:
-            source.free()
+        target.add(source, matrix)     # the runtime appends it (blocker A5)
 
     def _definition_bmesh(self, definition_id, definitions, objects, stack=()):
         """One block definition in its local coordinates, recursively and non-destructively."""
-        import bmesh
-
         key = str(definition_id)
         if key in stack:
             raise ValueError(f"cyclic block definition {key}")
         definition = definitions.get(key)
         if definition is None:
             raise ValueError(f"missing block definition {key}")
-        native = bridge.native_scene_publish_enabled()
-        result = bridge.DisplayMeshGroup() if native else bmesh.new()
-        produce = bridge.geometry_display_spec if native else bridge.geometry_to_bmesh
+        result = bridge.DisplayMeshGroup()
+        produce = bridge.geometry_display_spec
         try:
             for object_id in definition.GetObjectIds():
                 fobj = objects.get(str(object_id))
@@ -1890,7 +1838,7 @@ class NarwhalContext:
                     self._append_bmesh(result, part, self._matrix_from_xform(geom.Xform))
                 else:
                     self._append_bmesh(result, produce(geom))
-            if not (result.vertex_count() if native else result.verts):
+            if not result.vertex_count():
                 raise ValueError(f"block definition {definition.Name!r} has no drawable geometry")
             return result
         except Exception:
@@ -1902,14 +1850,8 @@ class NarwhalContext:
 
         if 0 <= layer_index < len(layers):
             r, g, b = (c / 255.0 for c in layers[layer_index]["color"][:3])
-            mat = bpy.data.materials.get(f"narwhal_layer_{layer_index}")
-            if mat is None:
-                mat = bpy.data.materials.new(f"narwhal_layer_{layer_index}")
-                mat.use_nodes = True
-                bsdf = mat.node_tree.nodes.get("Principled BSDF")
-                if bsdf:
-                    bsdf.inputs["Base Color"].default_value = (r, g, b, 1.0)
-            ob.data.materials.append(mat)
+            bridge.append_display_material(ob.data, 1, f"narwhal_layer_{layer_index}",
+                                           color=(r, g, b, 1.0))
 
     def _make_instance_display(self, fobj, display_name, layer_index, layers,
                                definitions, definition_objects, mesh_cache):
@@ -1922,28 +1864,18 @@ class NarwhalContext:
         mesh = mesh_cache.get(cache_key)
         if mesh is None:
             bm = self._definition_bmesh(definition_key, definitions, definition_objects)
-            ob = (bridge.publish_display_spec(display_name, bm, require_vertices=True)
-                  if isinstance(bm, bridge.DisplayMeshGroup) else
-                  bridge.bmesh_to_object(display_name, bm))
+            ob = bridge.publish_display_spec(display_name, bm, require_vertices=True)
             self._apply_layer_material(ob, layer_index, layers)
             mesh_cache[cache_key] = ob.data
-        elif bridge.native_scene_publish_enabled():
-            ob = bridge.new_shared_object(display_name, mesh)
         else:
-            ob = bpy.data.objects.new(display_name, mesh)
-            bpy.context.scene.collection.objects.link(ob)
-        if bridge.native_scene_publish_enabled():
-            bridge.set_display_properties([
-                (bridge.OWNER_OBJECT, ob.name, "matrix", "matrix_world",
-                 self._matrix_from_xform(ref.Xform)),
-                (bridge.OWNER_OBJECT, ob.name, "idp_string", "narwhal_instance_definition",
-                 definition_key),
-                (bridge.OWNER_OBJECT, ob.name, "idp_int", "narwhal_instance_layer",
-                 int(layer_index))])
-            return ob
-        ob.matrix_world = self._matrix_from_xform(ref.Xform)
-        ob["narwhal_instance_definition"] = definition_key
-        ob["narwhal_instance_layer"] = int(layer_index)
+            ob = bridge.new_shared_object(display_name, mesh)
+        bridge.set_display_properties([
+            (bridge.OWNER_OBJECT, ob.name, "matrix", "matrix_world",
+             self._matrix_from_xform(ref.Xform)),
+            (bridge.OWNER_OBJECT, ob.name, "idp_string", "narwhal_instance_definition",
+             definition_key),
+            (bridge.OWNER_OBJECT, ob.name, "idp_int", "narwhal_instance_layer",
+             int(layer_index))])
         return ob
 
     def _make_file_object_display(self, fobj, layers, definitions=None,
@@ -1983,10 +1915,9 @@ class NarwhalContext:
         loop (rebuild_display reads it ONCE, then passes it in). When None (add_geometry, or
         a direct call), it is read here as before -- other callers are unchanged.
         """
-        # Opt-in native publication (blocker A5): the same producers RECORD the mesh and
-        # the runtime builds it; `bmesh_to_object` hands a recorded mesh to the runtime.
-        native = bridge.native_scene_publish_enabled()
-        produce = bridge.geometry_display_spec if native else bridge.geometry_to_bmesh
+        # Native publication (blocker A5): the producers RECORD the mesh and the runtime
+        # builds it; `bmesh_to_object` hands the recorded mesh to the runtime.
+        produce = bridge.geometry_display_spec
         bm = (produce(geom) if prepared_display is None else
               produce(geom, prepared_display=prepared_display))
         frame = bridge.picture_frame(geom)
@@ -2000,31 +1931,21 @@ class NarwhalContext:
                 and hasattr(ob.data, "narwhal_boundary_wires")):
             # Patched Blender: this mesh is only the shaded proxy of analytic CAD geometry.
             # Draw split Brep boundaries, never manifold triangulation edges.
-            if native:
-                bridge.set_display_properties([(bridge.OWNER_MESH, ob.data.name, "bool",
-                                                "narwhal_boundary_wires", True)])
-            else:
-                ob.data.narwhal_boundary_wires = True
+            bridge.set_display_properties([(bridge.OWNER_MESH, ob.data.name, "bool",
+                                            "narwhal_boundary_wires", True)])
         elif isinstance(geom, r3.Mesh):
             # A mesh command's edges ARE its geometry; unlike a CAD solid, show all of them.
-            if native:
-                bridge.set_display_properties([(bridge.OWNER_OBJECT, ob.name, "bool",
-                                                "show_all_edges", True)])
-            else:
-                ob.show_all_edges = True
+            bridge.set_display_properties([(bridge.OWNER_OBJECT, ob.name, "bool",
+                                            "show_all_edges", True)])
         if frame is not None:
             # a Picture shows its IMAGE (UVs come from the frame, see
             # bridge.geometry_to_bmesh), and "Isocurves and edges are turned off on picture
             # objects in all display modes"  -- the object is flagged so the
             # viewport layer can skip its edges, and Blender's own wire is off.
-            ob.data.materials.append(_picture_display_material(frame["image"]))
-            if native:
-                bridge.set_display_properties([
-                    (bridge.OWNER_OBJECT, ob.name, "bool", "show_wire", False),
-                    (bridge.OWNER_OBJECT, ob.name, "idp_bool", "narwhal_picture", True)])
-                return ob
-            ob.show_wire = False
-            ob["narwhal_picture"] = True
+            _picture_display_material(frame["image"], ob.data)
+            bridge.set_display_properties([
+                (bridge.OWNER_OBJECT, ob.name, "bool", "show_wire", False),
+                (bridge.OWNER_OBJECT, ob.name, "idp_bool", "narwhal_picture", True)])
             return ob
 
         # color by layer (the reference CAD application colors objects by layer by default)
@@ -2092,15 +2013,7 @@ class NarwhalContext:
         import bpy
         import re
 
-        for ob in list(bpy.data.objects):
-            data = ob.data
-            bridge.note_display_changed([ob.name], removed=bridge.is_app_drawn(ob))
-            bpy.data.objects.remove(ob, do_unlink=True)
-            if data is not None and getattr(data, "users", 1) == 0:
-                try:
-                    bpy.data.meshes.remove(data)
-                except (ReferenceError, TypeError):
-                    pass
+        bridge.remove_objects_from_scene(list(bpy.data.objects))
 
         self.counters = {}
         # read the layer table ONCE for the whole file, not once per object.
@@ -2466,38 +2379,6 @@ def _curve_near(ctx, point):
         if best is None or d < best[0]:
             best = (d, g)
     return best[1] if best is not None else None
-
-
-def _solve_on_curve(curve, start_point, pick, condition):
-    """Newton on curve parameter t from the point nearest `pick`, to make
-    `condition(C(t) - start, C'(t))` zero. Returns C(t) or None."""
-    from . import nearest
-    t = nearest.closest_point_on_curve(curve, tuple(pick)).t
-    dom = curve.Domain
-    h = 1e-6 * (dom.T1 - dom.T0)
-
-    def at(u):
-        p = curve.PointAt(u)
-        return (p.X, p.Y, p.Z)
-
-    def f(u):
-        a, b = at(min(u + h, dom.T1)), at(max(u - h, dom.T0))
-        d = tuple((a[i] - b[i]) for i in range(3))
-        n = math.sqrt(cplane.dot(d, d)) or 1.0
-        return condition(_sub3(at(u), start_point), tuple(c / n for c in d))
-
-    for _ in range(60):
-        v = f(t)
-        dv = (f(min(t + h, dom.T1)) - f(max(t - h, dom.T0))) / (
-            min(t + h, dom.T1) - max(t - h, dom.T0))
-        if dv == 0:
-            break
-        step = v / dv
-        t = min(max(t - step, dom.T0), dom.T1)
-        if abs(step) <= 1e-15 * max(1.0, abs(t)):
-            break
-    reach = math.dist(at(t), tuple(start_point))
-    return at(t) if abs(f(t)) <= 1e-9 * max(1.0, reach) else None
 
 
 class LineCmd(Command):
@@ -2874,18 +2755,36 @@ class LineCmd(Command):
                 geom = bridge.make_line(p1, p2)
                 _, display_name = ctx.add_geometry(geom, "Line")
                 return f"Created {display_name}", True
+            from . import native_line_modes
+
             p1, pick = self.args
             curve = _curve_near(ctx, pick)
             if curve is None:
                 return "Line: pick a curve for the end of the line", True
-            if to_curve == "Perpendicular":
-                cond = lambda v, d: cplane.dot(v, d)            # noqa: E731
-            else:
-                n = tuple(self._active_cplane(ctx).zaxis)
-                cond = lambda v, d: cplane.dot(cplane.cross(v, d), n)   # noqa: E731
-            p2 = _solve_on_curve(curve, p1, pick, cond)
-            if p2 is None:
+            plane = self._active_cplane(ctx)
+            kind = (native_line_modes.KIND_PERPENDICULAR
+                    if to_curve == "Perpendicular"
+                    else native_line_modes.KIND_TANGENT)
+            try:
+                c_desc = native_line_modes.pack_curve(curve)
+            except Exception:  # noqa: BLE001
+                return f"Line: unable to evaluate selected curve for {to_curve}", True
+            solved = native_line_modes.solve_point_to_curve(
+                kind,
+                p1,
+                c_desc,
+                pick,
+                tuple(float(c) for c in plane.zaxis),
+                both_sides=both_sides,
+            )
+            if solved == "zero":
+                return self._reprompt_end()
+            if solved is None:
                 return f"Line: no {to_curve.lower()} point on that curve near the pick", True
+            p1, p2 = solved
+            geom = bridge.make_line(p1, p2)
+            _, display_name = ctx.add_geometry(geom, "Line")
+            return f"Created {display_name}", True
         elif mode is not None:
             from . import native_line_modes
 
@@ -4427,12 +4326,6 @@ def _resolve_curve_point_and_tangent(curve_name, pick, ctx):
         cp = nearest.closest_point_on_curve(geom, tuple(pick))
         tan = geom.TangentAt(cp.t)
         return cp.point, (float(tan.X), float(tan.Y), float(tan.Z))
-    if hasattr(geom, "closest_point_and_tangent"):
-        pt, tan = geom.closest_point_and_tangent(tuple(pick))
-        return (
-            (float(pt[0]), float(pt[1]), float(pt[2])),
-            (float(tan[0]), float(tan[1]), float(tan[2])),
-        )
     raise ValueError(f"{curve_name!r} is not a curve")
 
 
@@ -8940,6 +8833,7 @@ class OffsetCmd(Command):
         super().__init__()
         self.opt["Distance"] = OffsetCmd._sticky_distance[0]
         self._side_point = None
+        self._output_layer_explicit = False
         self._preview_memo = {}
     # the top-level options the the reference CAD application 8 help documents for Offset
     # (the command behavior).  Sub-options (Yes/No under Loose, Sharp/Round/
@@ -8947,11 +8841,9 @@ class OffsetCmd(Command):
     # OutputLayer) are NOT declared separately -- the framework answers them
     # honestly through the ENUM choices or the refuse-by-name default.
     #
-    # against `bridge.offset_curve`: it already accepts
-    # `corner` (Sharp/Chamfer built; Round/Smooth refuse), `tolerance`, and
-    # `plane_normal` (InCPlane).  BothSides runs the route with +d and -d.
-    # Loose, Trim, Cap and OutputLayer need geometry or machinery we do
-    # not have and are refused by name, never silently ignored.
+    # against `bridge.offset_curve`: supports `corner` (Sharp/Round/Smooth/Chamfer),
+    # `tolerance`, `plane_normal` (InCPlane), `loose`, `trim`, `cap` (None/Flat/Round),
+    # `OutputLayer` (Current/Input), and `BothSides` (+d and -d).
     # SubCrv uses the shared SubCrv curve input step.
     options = (
         opts.Option("Distance", opts.VALUE, value_kind="number", default=1.0,
@@ -8964,9 +8856,10 @@ class OffsetCmd(Command):
                     default="Sharp",
                     help="How convex corners are filled when the offset is "
                          "convex.  Sharp: extend adjacent segments.  Chamfer: "
-                         "straight segment.  Round/Smooth: not implemented."),
-        opts.Option("Trim", opts.TOGGLE, default=False,
-                    help="Trim the offset segments to the corners."),
+                         "straight segment.  Round: exact circular arc.  "
+                         "Smooth: degree-3 tangent segment."),
+        opts.Option("Trim", opts.TOGGLE, default=True,
+                    help="Trim the offset segments at concave corners."),
         opts.Option("Tolerance", opts.VALUE, value_kind="number", default=1e-3,
                     help="Tolerance for the offset curve.  0 uses the system "
                          "default."),
@@ -8975,24 +8868,20 @@ class OffsetCmd(Command):
         opts.Option("InCPlane", opts.TOGGLE, default=False,
                     help="Offset in the current construction plane instead of "
                          "the curve's own plane."),
-        opts.Option("Cap", opts.TOGGLE, default=False,
-                    help="Close the gap at open curve ends (Flat or Round)."),
-        opts.Option("OutputLayer", opts.MODE,
+        opts.Option("Cap", opts.ENUM,
+                    choices=("None", "Flat", "Round"),
+                    default="None",
+                    help="Close the gap at open curve ends (None, Flat, or Round)."),
+        opts.Option("OutputLayer", opts.ENUM,
+                    choices=("Current", "Input"),
+                    default="Current",
                     help="Place the result on the Current or Input layer."),
         opts.Option("SubCrv", opts.MODE,
                     help="Select part of a curve as input."),
     )
 
     def on_option_set(self, option, value, ctx):
-        """Refuse the options that need geometry we do not have, and let the
-        built ones through.  Returning (msg, done) keeps the command alive;
-        returning None falls through to the standard acknowledgement.
-
-        The framework has already stored `value` in `self.opt` before calling
-        this hook (see `_apply_option`), so a refused option would show as
-        in-use in the prompt (``Loose=Yes``) -- exactly the dishonesty the
-        framework exists to prevent.  Reset to the default on refusal so the
-        prompt reflects what is actually in effect."""
+        """Validate option values and keep the sticky Distance synchronized."""
         if option.name == "Distance":
             try:
                 d = float(value)
@@ -9003,22 +8892,14 @@ class OffsetCmd(Command):
                 return "Offset: the distance must be positive", False
             OffsetCmd._sticky_distance[0] = d
             return None
-        if option.name == "Loose":
+        if option.name == "Cap" and value not in ("None", "Flat", "Round"):
             self.opt[option.name] = option.default
-            return ("Offset: the Loose option (offset by moving edit points) is "
-                    "not implemented yet", False)
-        if option.name == "Trim":
-            self.opt[option.name] = option.default
-            return ("Offset: the Trim option (trim offset segments to corners) "
-                    "is not implemented yet", False)
-        if option.name == "Cap":
-            self.opt[option.name] = option.default
-            return ("Offset: the Cap option (close the gap at open ends) is "
-                    "not implemented yet", False)
-        if option.name == "Corner" and value in ("Round", "Smooth"):
-            self.opt[option.name] = option.default
-            return (f"Offset: the {value} corner style is not implemented yet "
-                    f"(Sharp and Chamfer are)", False)
+            return f"Offset: Cap must be None, Flat, or Round (got {value!r})", False
+        if option.name == "OutputLayer":
+            if value not in ("Current", "Input"):
+                self.opt[option.name] = option.default
+                return f"Offset: OutputLayer must be Current or Input (got {value!r})", False
+            self._output_layer_explicit = True
         return None
 
     accepts_subcrv = True
@@ -9051,22 +8932,38 @@ class OffsetCmd(Command):
         """
         corner = self.opt.get("Corner", "Sharp")
         tol = self.opt.get("Tolerance", 1e-3) or 1e-3
+        loose = bool(self.opt.get("Loose", False))
+        trim = bool(self.opt.get("Trim", True))
+        cap = self.opt.get("Cap", "None")
         source = _offset_input_key(geom)
-        key = None if source is None else (source, dist, corner, tol, bool(self.opt.get("InCPlane")))
+        key = (None if source is None
+               else (source, dist, corner, tol, bool(self.opt.get("InCPlane")),
+                     loose, trim, cap))
         sides = self._preview_memo.get(key) if key is not None else None
         if sides is None:
             sides = []
             for d in (dist, -dist):
                 try:
-                    res = bridge.offset_curve(geom, d, corner=corner, tolerance=tol)
+                    # Select preview side against the uncapped offset (matching execute),
+                    # then apply open-end caps to the displayed preview curve.
+                    res = bridge.offset_curve(geom, d, corner=corner, tolerance=tol,
+                                              loose=loose, trim=trim, cap="None")
                 except ValueError:
                     res = None
                 if res is None or res.curve is None:
                     sides.append(None)
                     continue
                 curve = res.curve
-                sides.append((curve, tuple(bridge.sample_curve_xyz(curve, 256)),
-                              tuple(bridge.sample_curve_xyz(curve, 2 if curve.IsLinear() else 96))))
+                display_curve = curve
+                if cap != "None" and not bool(geom.IsClosed):
+                    try:
+                        display_curve = bridge.cap_offset_curves(geom, curve, cap=cap)
+                    except (ValueError, RuntimeError):
+                        sides.append(None)
+                        continue
+                sides.append((display_curve, tuple(bridge.sample_curve_xyz(curve, 256)),
+                              tuple(bridge.sample_curve_xyz(
+                                  display_curve, 2 if display_curve.IsLinear() else 96))))
             if key is not None:
                 if len(self._preview_memo) >= self._PREVIEW_MEMO_LIMIT:
                     self._preview_memo.pop(next(iter(self._preview_memo)))
@@ -9101,12 +8998,6 @@ class OffsetCmd(Command):
             return []
         return [list(best[1])]
 
-    def on_mode(self, name, ctx):
-        """OutputLayer needs layer-management machinery that is not built. Refuse by name."""
-        if name == "OutputLayer":
-            return (f"Offset: the {name} option is not implemented yet", False)
-        return super().on_mode(name, ctx)
-
     def _offset_plane_normal(self, ctx):
         """InCPlane: the active CPlane's normal, or None to use the curve's own
         plane (the bridge default)."""
@@ -9130,22 +9021,37 @@ class OffsetCmd(Command):
         # free-form curve.
         corner = self.opt.get("Corner", "Sharp")
         tol = self.opt.get("Tolerance", 1e-3) or self._document_tolerance(ctx)
+        loose = bool(self.opt.get("Loose", False))
+        trim = bool(self.opt.get("Trim", True))
+        cap = self.opt.get("Cap", "None")
+        both_sides = bool(self.opt.get("BothSides", False))
+        output_layer = self.opt.get("OutputLayer", "Current")
+        # Reference: Cap=Flat/Round puts the result on the input object's layer,
+        # unless the user explicitly overrode OutputLayer=Current.
+        if output_layer == "Input" or (cap != "None" and not self._output_layer_explicit):
+            layer_index = _layer_index_of(ctx, name)
+        else:
+            layer_index = None
+        if cap != "None" and bool(geom.IsClosed):
+            return "Offset: Cap cannot be applied to a closed curve", True
         plane_normal = self._offset_plane_normal(ctx)
-        if self._side_point is not None and not self.opt.get("BothSides"):
+        if self._side_point is not None and not both_sides:
             # The side is whichever signed offset lands nearer the picked point.
             best = None
             reasons = []
             for d in (dist, -dist):
                 try:
                     res = bridge.offset_curve(geom, d, plane_normal=plane_normal,
-                                              corner=corner, tolerance=tol)
+                                              corner=corner, tolerance=tol,
+                                              loose=loose, trim=trim, cap="None")
                 except ValueError as e:
                     reasons.append(str(e))
                     continue
                 if res.curve is None:
                     reasons.append(getattr(res, "warning", None) or "no curve")
                     continue
-                gap = bridge.distance_to_curve(res.curve, self._side_point)
+                gap = min(bridge.distance_to_curve(c, self._side_point)
+                          for c in getattr(res, "curves", (res.curve,)))
                 if best is None or gap < best[0]:
                     best = (gap, d)
             if best is None:
@@ -9153,11 +9059,14 @@ class OffsetCmd(Command):
                 return "Offset failed" + (f": {why}" if why else " (degenerate)"), True
             dist = best[1]
         results = []
-        for d in ([dist, -dist] if self.opt.get("BothSides") else [dist]):
+        per_side_cap = "None" if both_sides else cap
+        for d in ([dist, -dist] if both_sides else [dist]):
             try:
                 res = bridge.offset_curve(geom, d,
                                           plane_normal=plane_normal,
-                                          corner=corner, tolerance=tol)
+                                          corner=corner, tolerance=tol,
+                                          loose=loose, trim=trim,
+                                          cap=per_side_cap)
             except ValueError as e:
                 return f"Offset: {e}", True
             if res.curve is None:
@@ -9165,15 +9074,39 @@ class OffsetCmd(Command):
                 return "Offset failed" + (f": {why}" if why else " (degenerate)"), True
             results.append(res)
         if len(results) == 2:
-            # BothSides: add both curves, report both
+            if cap != "None":
+                if (len(getattr(results[0], "curves", (results[0].curve,))) > 1
+                        or len(getattr(results[1], "curves", (results[1].curve,))) > 1):
+                    return ("Offset: Cap cannot be applied when Loose breaks the "
+                            "curve into separate segments", True)
+                try:
+                    capped = bridge.cap_offset_curves(
+                        results[0].curve, results[1].curve, cap=cap
+                    )
+                except (ValueError, RuntimeError) as e:
+                    return f"Offset: {e}", True
+                _, display_name = ctx.add_geometry(capped, "Offset", layer_index)
+                return f"Created {display_name} (both sides, Cap={cap})", True
+            # BothSides: add all offset curves, report count
             first_name = None
+            added = 0
             for res in results:
-                _, dn = ctx.add_geometry(res.curve, "Offset")
+                for crv in getattr(res, "curves", (res.curve,)):
+                    _, dn = ctx.add_geometry(crv, "Offset", layer_index)
+                    if first_name is None:
+                        first_name = dn
+                    added += 1
+            return f"Created {first_name} and {added - 1} more (both sides)", True
+        out_curves = getattr(results[0], "curves", (results[0].curve,))
+        if len(out_curves) > 1:
+            first_name = None
+            for crv in out_curves:
+                _, dn = ctx.add_geometry(crv, "Offset", layer_index)
                 if first_name is None:
                     first_name = dn
-            return f"Created {first_name} and 1 more (both sides)", True
-        out = results[0].curve
-        _, display_name = ctx.add_geometry(out, "Offset")
+            return f"Created {first_name} and {len(out_curves) - 1} more (d={dist:g}, loose)", True
+        out = out_curves[0]
+        _, display_name = ctx.add_geometry(out, "Offset", layer_index)
         # For a circle, report the radius (expects "r=7" for r=5 offset by 2).
         try:
             c = out.TryGetCircle(1e-9)
@@ -9316,7 +9249,7 @@ def _apply_transform_to_selection(ctx: NarwhalContext, xform: r3.Transform,
         if refused:
             continue
         if obj_mm is not None and hasattr(ob, "matrix_world"):
-            ob.matrix_world = obj_mm @ ob.matrix_world
+            bridge.set_matrix_world(ob, obj_mm @ ob.matrix_world)
             bridge.note_display_changed(ob.name)
         moved.append(ob.name)
     return moved
@@ -9838,7 +9771,7 @@ class _NativeTransformCmd(_NativeEffectCommand):
         for name in names:
             ob = ctx.object_by_name(name)
             if ob is not None and ctx.model.object_id_by_name(name) in moved:
-                ob.matrix_world = mm @ ob.matrix_world
+                bridge.set_matrix_world(ob, mm @ ob.matrix_world)
                 bridge.note_display_changed(ob.name)
 
     def _native_committed(self):
@@ -10280,7 +10213,7 @@ class MoveCmd(_NativeEffectCommand, _FromToTransformCmd):
         for name in names:
             ob = ctx.object_by_name(name)
             if ob is not None and ctx.model.object_id_by_name(name) in moved:
-                ob.matrix_world = mm @ ob.matrix_world
+                bridge.set_matrix_world(ob, mm @ ob.matrix_world)
                 bridge.note_display_changed(ob.name)
 
     def _native_step(self, ctx, reply):
@@ -11571,13 +11504,7 @@ class ArrayPolarCmd(Command):
 
 def _remove_object_from_scene(ob):
     """Remove a Blender object and its mesh data (if now unused)."""
-    import bpy
-
-    me = ob.data
-    bridge.note_display_changed([ob.name], removed=bridge.is_app_drawn(ob))
-    bpy.data.objects.remove(ob, do_unlink=True)   # unlinks from every collection
-    if me is not None and me.users == 0:
-        bpy.data.meshes.remove(me)
+    bridge.remove_objects_from_scene([ob])  # from every collection, then an unused mesh
 
 
 def _world_geom(ctx: NarwhalContext, name: str):
@@ -17298,13 +17225,8 @@ def _replace_curve(ctx, name, new_curves, base="Curve", keep_selection=False):
         _remove_object_from_scene(ob)
     out = [display for _oid, display in added]
     if keep_selection and was_selected:
-        for display in out:
-            nob = ctx.object_by_name(display)
-            if nob is not None:
-                try:
-                    nob.select_set(True)
-                except Exception:  # noqa: BLE001
-                    pass
+        bridge.apply_selection(select=[nob for nob in map(ctx.object_by_name, out)
+                                       if nob is not None])
     return out
 
 
@@ -19958,14 +19880,7 @@ class PasteCmd(Command):
 
 def _remove_display_objects(objects):
     """Remove Delete's display objects (and meshes no longer used) from every collection."""
-    import bpy
-
-    for ob in objects:
-        data = ob.data
-        bridge.note_display_changed([ob.name], removed=bridge.is_app_drawn(ob))
-        bpy.data.objects.remove(ob, do_unlink=True)   # from every collection
-        if data and data.users == 0:
-            bpy.data.meshes.remove(data)
+    bridge.remove_objects_from_scene(objects)  # from every collection, then unused meshes
 
 
 class DeleteCmd(_NativeEffectCommand, Command):

@@ -42,6 +42,8 @@ pub const OP_FRAME_UV: u8 = 7; // loop UVs solved against uv_frame (a picture)
 
 pub const MODE_CREATE: u32 = 0;
 pub const MODE_REPLACE: u32 = 1;
+/// A mesh datablock only (`bpy.data.meshes.new(name)` + `bm.to_mesh`), no object.
+pub const MODE_MESH: u32 = 2;
 pub const PART_GROUP: u32 = 1;
 pub const REQUEST_REQUIRE_VERTICES: u32 = 1;
 
@@ -293,7 +295,9 @@ fn check(request: &MeshRequest) -> i32 {
                 || unsafe { name_ok(request.faceless_collection) };
             scene_ok && collection_ok
         }
-        MODE_REPLACE => request.scene.is_null() && request.faceless_collection.is_null(),
+        MODE_REPLACE | MODE_MESH => {
+            request.scene.is_null() && request.faceless_collection.is_null()
+        }
         _ => false,
     };
     if !names_ok {
@@ -427,6 +431,12 @@ pub const IDP_NAME_MAX: usize = 63;
 pub const IDP_STRING_MAX: usize = 4096;
 pub const BATCH_MAX: u64 = 0x10_0000;
 pub const REMOVE_ORPHAN_MESHES: u32 = 1;
+/// With `REMOVE_ORPHAN_MESHES`: only mesh data left without users is deleted
+/// (`bpy.data.meshes.remove`), other data kinds stay.
+pub const REMOVE_ORPHANS_MESH_ONLY: u32 = 2;
+/// The names are MESHES, each deleted only while it has no users (rollback of a
+/// publication's own allocations); exclusive with the other flags.
+pub const REMOVE_UNUSED_MESHES: u32 = 4;
 pub const COLLECTION_APP_DRAWN: u32 = 1;
 
 /// The RNA booleans the display sets, by owner. Anything else is not this service's.
@@ -463,7 +473,8 @@ pub struct ObjectNew {
     pub scene: *const c_char,
     pub name: *const c_char,
     pub mesh: *const c_char,
-    pub reserved: u64,
+    /// The data's ID code (`ID_CU`, `ID_CA`), or 0 for a mesh.
+    pub data_code: u64,
 }
 
 #[repr(C)]
@@ -601,7 +612,10 @@ pub unsafe extern "C" fn nh_scene_object_new_check(request: *const ObjectNew) ->
         return VERSION_MISMATCH;
     }
     let names = unsafe { name_ok(r.scene) && name_ok(r.name) && name_ok(r.mesh) };
-    if r.size != std::mem::size_of::<ObjectNew>() as u32 || r.reserved != 0 || !names {
+    if r.size != std::mem::size_of::<ObjectNew>() as u32
+        || ![0, u64::from(ID_CU), u64::from(ID_CA)].contains(&r.data_code)
+        || !names
+    {
         return MALFORMED;
     }
     OK
@@ -621,7 +635,9 @@ pub unsafe extern "C" fn nh_scene_remove_check(request: *const Remove) -> i32 {
     }
     if r.size != std::mem::size_of::<Remove>() as u32
         || r.reserved != 0
-        || r.flags & !REMOVE_ORPHAN_MESHES != 0
+        || r.flags & !(REMOVE_ORPHAN_MESHES | REMOVE_ORPHANS_MESH_ONLY | REMOVE_UNUSED_MESHES) != 0
+        || (r.flags & REMOVE_ORPHANS_MESH_ONLY != 0 && r.flags & REMOVE_ORPHAN_MESHES == 0)
+        || (r.flags & REMOVE_UNUSED_MESHES != 0 && r.flags != REMOVE_UNUSED_MESHES)
     {
         return MALFORMED;
     }
@@ -655,6 +671,450 @@ pub unsafe extern "C" fn nh_scene_collection_check(request: *const Collection) -
         || r.reserved != 0
         || r.flags & !COLLECTION_APP_DRAWN != 0
         || !names
+    {
+        return MALFORMED;
+    }
+    OK
+}
+
+// ---------------------------------------------------------------------------------------
+// S3: display materials.
+// ---------------------------------------------------------------------------------------
+
+pub const MATERIAL_LAYER: u32 = 1;
+pub const MATERIAL_PICTURE: u32 = 2;
+/// Append an EXISTING material (no creation) to a mesh / to a legacy curve.
+pub const MATERIAL_APPEND_TO_MESH: u32 = 3;
+pub const MATERIAL_APPEND_TO_CURVE: u32 = 4;
+/// Output flag: the Picture's image could not be read (the material is untextured).
+pub const MATERIAL_IMAGE_UNREADABLE: u32 = 1;
+/// A material name or image path longer than this is refused. Picture material names
+/// embed the absolute image path, so they are bounded like a path, not an ID name; the
+/// runtime truncates the stored name exactly as `bpy.data.materials.new` does.
+pub const PATH_MAX: usize = 4095;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Material {
+    pub version: u32,
+    pub size: u32,
+    pub mesh: *const c_char,
+    pub material: *const c_char,
+    pub image: *const c_char,
+    pub color: [f64; 4],
+    pub kind: u32,
+    pub reserved: u32,
+}
+
+/// Check a display-material request: a layer colour (finite, 0..=1, no image) or a
+/// Picture image (an absolute path, no colour), appended to a named mesh.
+///
+/// # Safety
+/// `request` is null or readable, its strings terminated or readable to their bound.
+#[no_mangle]
+pub unsafe extern "C" fn nh_scene_material_check(request: *const Material) -> i32 {
+    let Some(r) = (unsafe { request.as_ref() }) else {
+        return MALFORMED;
+    };
+    if r.version != VERSION {
+        return VERSION_MISMATCH;
+    }
+    if r.size != std::mem::size_of::<Material>() as u32 || r.reserved != 0 {
+        return MALFORMED;
+    }
+    let mesh = unsafe { name_ok(r.mesh) };
+    let material = unsafe { bounded_text(r.material, PATH_MAX, false) }.is_some();
+    let value = match r.kind {
+        MATERIAL_LAYER => {
+            r.image.is_null()
+                && r.color
+                    .iter()
+                    .all(|c| c.is_finite() && (0.0..=1.0).contains(c))
+        }
+        MATERIAL_PICTURE => {
+            r.color == [0.0; 4]
+                && unsafe { bounded_text(r.image, PATH_MAX, false) }
+                    .is_some_and(|p| p.starts_with('/') || p.get(1..3) == Some(":\\"))
+        }
+        MATERIAL_APPEND_TO_MESH | MATERIAL_APPEND_TO_CURVE => {
+            r.image.is_null() && r.color == [0.0; 4]
+        }
+        _ => false,
+    };
+    if mesh && material && value {
+        OK
+    } else {
+        MALFORMED
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// S4: selection and the active object.
+// ---------------------------------------------------------------------------------------
+
+/// `active` is applied (`view_layer.objects.active = <active or None>`).
+pub const SELECT_SET_ACTIVE: u32 = 1;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Select {
+    pub version: u32,
+    pub size: u32,
+    pub deselect: *const *const c_char,
+    pub deselect_count: u64,
+    pub select: *const *const c_char,
+    pub select_count: u64,
+    pub active: *const c_char,
+    pub flags: u32,
+    pub reserved: u32,
+}
+
+unsafe fn names_ok(names: *const *const c_char, count: u64) -> Option<bool> {
+    if count > BATCH_MAX {
+        return None;
+    }
+    if count == 0 {
+        return Some(true);
+    }
+    let Some(names) = (unsafe { view(names, count) }) else {
+        return Some(false);
+    };
+    Some(names.iter().all(|&n| unsafe { name_ok(n) }))
+}
+
+/// Check a selection write: objects to deselect, then to select (in order), and -- with
+/// `SELECT_SET_ACTIVE` -- the active object (null clears it; without the flag it must be
+/// null).
+///
+/// # Safety
+/// `request` is null or readable; its arrays hold their counts of terminated names.
+#[no_mangle]
+pub unsafe extern "C" fn nh_scene_select_check(request: *const Select) -> i32 {
+    let Some(r) = (unsafe { request.as_ref() }) else {
+        return MALFORMED;
+    };
+    if r.version != VERSION {
+        return VERSION_MISMATCH;
+    }
+    if r.size != std::mem::size_of::<Select>() as u32
+        || r.reserved != 0
+        || r.flags & !SELECT_SET_ACTIVE != 0
+    {
+        return MALFORMED;
+    }
+    let active_ok = if r.active.is_null() {
+        true
+    } else {
+        r.flags & SELECT_SET_ACTIVE != 0 && unsafe { name_ok(r.active) }
+    };
+    match unsafe {
+        (
+            names_ok(r.deselect, r.deselect_count),
+            names_ok(r.select, r.select_count),
+        )
+    } {
+        (Some(true), Some(true)) if active_ok => OK,
+        (None, _) | (_, None) => CAPACITY,
+        _ => MALFORMED,
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// S6: the library thumbnail scene -- data, properties, curves, removal and the render.
+// ---------------------------------------------------------------------------------------
+
+/// A runtime ID code: two ASCII letters, the first in the low byte (`MAKE_ID2`).
+pub const fn id_code(a: u8, b: u8) -> u32 {
+    a as u32 | (b as u32) << 8
+}
+pub const ID_OB: u32 = id_code(b'O', b'B');
+pub const ID_ME: u32 = id_code(b'M', b'E');
+pub const ID_CU: u32 = id_code(b'C', b'U');
+pub const ID_CA: u32 = id_code(b'C', b'A');
+pub const ID_MA: u32 = id_code(b'M', b'A');
+pub const ID_WO: u32 = id_code(b'W', b'O');
+pub const ID_SCE: u32 = id_code(b'S', b'C');
+
+pub const RNA_BOOL: u32 = 1;
+pub const RNA_INT: u32 = 2;
+pub const RNA_FLOAT: u32 = 3;
+pub const RNA_TEXT: u32 = 4;
+pub const RNA_ID: u32 = 5;
+pub const RNA_VALUES_MAX: u32 = 16;
+
+/// The `bpy.data` collections the thumbnail scene creates and removes, by ID code, with
+/// the identifier of their `new`/`remove` datablock parameter.
+pub const DATA_COLLECTIONS: &[(u32, &str, &str)] = &[
+    (ID_OB, "objects", "object"),
+    (ID_ME, "meshes", "mesh"),
+    (ID_CU, "curves", "curve"),
+    (ID_CA, "cameras", "camera"),
+    (ID_MA, "materials", "material"),
+    (ID_WO, "worlds", "world"),
+    (ID_SCE, "scenes", "scene"),
+];
+
+/// The property paths the thumbnail scene writes, by owner. Anything else is refused.
+pub const THUMBNAIL_PATHS: &[(u32, &str)] = &[
+    (ID_OB, "location"),
+    (ID_OB, "rotation_euler"),
+    (ID_OB, "color"),
+    (ID_CA, "type"),
+    (ID_CA, "ortho_scale"),
+    (ID_CA, "clip_start"),
+    (ID_CA, "clip_end"),
+    (ID_CU, "dimensions"),
+    (ID_CU, "bevel_depth"),
+    (ID_CU, "bevel_resolution"),
+    (ID_MA, "diffuse_color"),
+    (ID_WO, "color"),
+    (ID_SCE, "camera"),
+    (ID_SCE, "world"),
+    (ID_SCE, "render.engine"),
+    (ID_SCE, "display.shading.light"),
+    (ID_SCE, "display.shading.color_type"),
+    (ID_SCE, "display.shading.studio_light"),
+    (ID_SCE, "display.shading.show_shadows"),
+    (ID_SCE, "display.shading.show_cavity"),
+    (ID_SCE, "display.shading.background_type"),
+    (ID_SCE, "display.shading.background_color"),
+    (ID_SCE, "render.resolution_x"),
+    (ID_SCE, "render.resolution_y"),
+    (ID_SCE, "render.resolution_percentage"),
+    (ID_SCE, "view_settings.view_transform"),
+    (ID_SCE, "render.film_transparent"),
+    (ID_SCE, "render.image_settings.color_mode"),
+    (ID_SCE, "render.image_settings.file_format"),
+    (ID_SCE, "render.filepath"),
+];
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Rna {
+    pub version: u32,
+    pub size: u32,
+    pub owner: *const c_char,
+    pub path: *const c_char,
+    pub text: *const c_char,
+    pub values: *const f64,
+    pub owner_code: u32,
+    pub kind: u32,
+    pub value_count: u32,
+    pub reserved: u32,
+}
+
+fn check_rna(r: &Rna) -> i32 {
+    if r.version != VERSION {
+        return VERSION_MISMATCH;
+    }
+    if r.size != std::mem::size_of::<Rna>() as u32 || r.reserved != 0 {
+        return MALFORMED;
+    }
+    let path = unsafe { bounded_text(r.path, NAME_MAX, false) };
+    if !unsafe { name_ok(r.owner) }
+        || !path.is_some_and(|p| THUMBNAIL_PATHS.contains(&(r.owner_code, p)))
+    {
+        return MALFORMED;
+    }
+    let numbers = || {
+        if r.value_count == 0 || r.value_count > RNA_VALUES_MAX || !r.text.is_null() {
+            return None;
+        }
+        unsafe { view(r.values, u64::from(r.value_count)) }
+    };
+    let ok = match r.kind {
+        RNA_BOOL => numbers().is_some_and(|v| v.iter().all(|&x| x == 0.0 || x == 1.0)),
+        RNA_INT => numbers().is_some_and(|v| {
+            v.iter()
+                .all(|&x| x.fract() == 0.0 && x >= f64::from(i32::MIN) && x <= f64::from(i32::MAX))
+        }),
+        RNA_FLOAT => numbers().is_some_and(storable),
+        RNA_TEXT => {
+            r.values.is_null()
+                && r.value_count == 0
+                && unsafe { bounded_text(r.text, PATH_MAX, true) }.is_some()
+        }
+        RNA_ID => {
+            r.values.is_null()
+                && r.value_count == 0
+                && (r.text.is_null() || unsafe { name_ok(r.text) })
+        }
+        _ => false,
+    };
+    if ok {
+        OK
+    } else {
+        MALFORMED
+    }
+}
+
+/// Check a batch of thumbnail-scene property writes (`owner.<path> = value`).
+///
+/// # Safety
+/// `entries` holds `count` readable entries whose pointers are terminated or readable to
+/// their bounds.
+#[no_mangle]
+pub unsafe extern "C" fn nh_scene_rna_check(entries: *const Rna, count: u64) -> i32 {
+    if count == 0 || count > BATCH_MAX {
+        return if count == 0 { MALFORMED } else { CAPACITY };
+    }
+    let Some(entries) = (unsafe { view(entries, count) }) else {
+        return MALFORMED;
+    };
+    entries
+        .iter()
+        .map(check_rna)
+        .find(|&s| s != OK)
+        .unwrap_or(OK)
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DataNew {
+    pub version: u32,
+    pub size: u32,
+    pub name: *const c_char,
+    pub kind: *const c_char,
+    pub code: u32,
+    pub reserved: u32,
+}
+
+/// Check `bpy.data.<collection>.new(name[, type])`: cameras, curves (with a type), worlds,
+/// scenes or materials.
+///
+/// # Safety
+/// `request` is null or readable, its strings terminated or readable to their bound.
+#[no_mangle]
+pub unsafe extern "C" fn nh_scene_data_new_check(request: *const DataNew) -> i32 {
+    let Some(r) = (unsafe { request.as_ref() }) else {
+        return MALFORMED;
+    };
+    if r.version != VERSION {
+        return VERSION_MISMATCH;
+    }
+    let typed = r.code == ID_CU;
+    let kind_ok = if typed {
+        unsafe { bounded_text(r.kind, 63, false) }.is_some_and(|k| k == "CURVE")
+    } else {
+        r.kind.is_null()
+    };
+    if r.size != std::mem::size_of::<DataNew>() as u32
+        || r.reserved != 0
+        || ![ID_CU, ID_CA, ID_MA, ID_WO, ID_SCE].contains(&r.code)
+        || !kind_ok
+        || !unsafe { name_ok(r.name) }
+    {
+        return MALFORMED;
+    }
+    OK
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DataRemove {
+    pub version: u32,
+    pub size: u32,
+    pub names: *const *const c_char,
+    pub codes: *const u32,
+    pub count: u64,
+    pub reserved: u64,
+}
+
+/// Check `bpy.data.<collection>.remove(id)` for each named ID, in order.
+///
+/// # Safety
+/// `names` and `codes` hold `count` readable entries.
+#[no_mangle]
+pub unsafe extern "C" fn nh_scene_data_remove_check(request: *const DataRemove) -> i32 {
+    let Some(r) = (unsafe { request.as_ref() }) else {
+        return MALFORMED;
+    };
+    if r.version != VERSION {
+        return VERSION_MISMATCH;
+    }
+    if r.size != std::mem::size_of::<DataRemove>() as u32 || r.reserved != 0 {
+        return MALFORMED;
+    }
+    if r.count > BATCH_MAX {
+        return CAPACITY;
+    }
+    let (Some(names), Some(codes)) = (unsafe { view(r.names, r.count) }, unsafe {
+        view(r.codes, r.count)
+    }) else {
+        return MALFORMED;
+    };
+    let known = |c: &u32| DATA_COLLECTIONS.iter().any(|(k, _, _)| k == c);
+    if names.iter().all(|&n| unsafe { name_ok(n) }) && codes.iter().all(known) {
+        OK
+    } else {
+        MALFORMED
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Polylines {
+    pub version: u32,
+    pub size: u32,
+    pub curve: *const c_char,
+    pub points: *const f64,
+    pub segments: u64,
+    pub reserved: u64,
+}
+
+/// Check one POLY spline per two-point segment (`points`: 6 doubles per segment).
+///
+/// # Safety
+/// `points` holds `6 * segments` readable doubles.
+#[no_mangle]
+pub unsafe extern "C" fn nh_scene_polylines_check(request: *const Polylines) -> i32 {
+    let Some(r) = (unsafe { request.as_ref() }) else {
+        return MALFORMED;
+    };
+    if r.version != VERSION {
+        return VERSION_MISMATCH;
+    }
+    if r.size != std::mem::size_of::<Polylines>() as u32 || r.reserved != 0 {
+        return MALFORMED;
+    }
+    if r.segments > MAX_PARTS {
+        return CAPACITY;
+    }
+    match unsafe { view(r.points, r.segments * 6) } {
+        Some(points) if unsafe { name_ok(r.curve) } && storable(points) => OK,
+        _ => MALFORMED,
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Render {
+    pub version: u32,
+    pub size: u32,
+    pub scene: *const c_char,
+    pub flags: u32,
+    pub reserved: u32,
+}
+
+/// `write_still`: the render operator writes the still to the scene's output path.
+pub const RENDER_WRITE_STILL: u32 = 1;
+
+/// Check a still render of a named scene.
+///
+/// # Safety
+/// `request` is null or readable, its scene name terminated or readable to its bound.
+#[no_mangle]
+pub unsafe extern "C" fn nh_scene_render_check(request: *const Render) -> i32 {
+    let Some(r) = (unsafe { request.as_ref() }) else {
+        return MALFORMED;
+    };
+    if r.version != VERSION {
+        return VERSION_MISMATCH;
+    }
+    if r.size != std::mem::size_of::<Render>() as u32
+        || r.reserved != 0
+        || r.flags & !RENDER_WRITE_STILL != 0
+        || !unsafe { name_ok(r.scene) }
     {
         return MALFORMED;
     }

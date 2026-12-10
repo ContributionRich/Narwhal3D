@@ -1,6 +1,6 @@
 # Native scene and datablock publication (blocker A5)
 
-Status: design note, plus the first implemented opt-in service (section 5).
+Status: implemented and the default (section 6): native publication is the only display path.
 Measured at public commit `ae1327c4`. Tags: **MEASURED** (counted in source or run),
 **DERIVED** (follows from measured facts), **OURS** (a decision made here).
 
@@ -247,28 +247,156 @@ Not wired, deliberately:
   still remove through `bpy.data` directly; `remove_display_objects` is the shared path
   they should call.
 
-## 6. Making native publication the default (prepared, NOT flipped)
+## 5b. Implemented: S3 materials, interaction matrices, removal, thumbnails (opt-in)
 
-What has to be true first:
+Same flag. `nh_scene_append_material` (checked by `nh_scene_material_check`: a named
+mesh, a material name and image path bounded like a path, a finite 0..1 layer colour XOR
+an absolute image path) makes the display material through the runtime's OWN RNA
+functions, called as `pyrna_func_call` calls them (parameters by identifier, the running
+context, an error report = the Python exception): `bpy.data.materials.get/new`,
+`nodes.get("Principled BSDF")`, `inputs["Base Color"].default_value`,
+`nodes.new("ShaderNodeTexImage")`, `images.load(path, check_existing=True)`,
+`tex.image = ...`, `links.new(...)` twice, then `mesh.materials.append`. Node defaults,
+locations and sockets are therefore the runtime's, never a copy. An unreadable image
+leaves the material untextured and returns a flag; Python logs the same line.
+
+* **Layer and Picture materials**: `_apply_layer_material`, `_picture_display_material`
+  (also in the library thumbnail scene).
+* **Interaction `matrix_world` writes** go through `bridge.set_matrix_world` ->
+  `nh_scene_set_properties`: commands (`_apply_transform_to_selection`,
+  `_NativeTransformCmd._native_display`, `MoveCmd._native_display`) and `ui.py` (three one-line edits: the in-place
+  rebuild reset, the Gumball deferred drag and its flush).
+* **Removal**: `rebuild_display`, `_remove_object_from_scene` and Delete's
+  `_remove_display_objects` call `bridge.remove_objects_from_scene` (`nh_scene_remove`
+  with `REMOVE_ORPHANS_MESH_ONLY`: unused MESHES only, as `meshes.remove` refuses other
+  data -- a camera's data survives exactly as before). `_remove_publication_allocations`
+  removes its objects without their data, then its own unused meshes
+  (`REMOVE_UNUSED_MESHES`).
+* **Library thumbnails**: `NH_SCENE_MODE_MESH` publishes a mesh datablock without an
+  object (`meshes.new` + `to_mesh`), so the thumbnail scene builds no Python BMesh.
+
+MEASURED and fixed on the way: `_picture_display_material` referenced `app_state`
+without importing it, so a Picture whose image file is missing raised `NameError`
+instead of logging "cannot be read; shown untextured" (both paths now log).
+
+Kept deliberately in Python BMesh: **`_welded_brep_mesh`** (the mesh-only Cap input and
+`edgefillet`). It is not display publication: it is a computational mesh whose
+consumers walk BMesh topology in Python and never publish it. Moving it into a runtime
+datablock would only add a round trip; its destination is the Rust geometry core, with
+the mesh commands. It keeps `_new_bmesh`, `_weld`, `_recalc_normals` and
+`brep_to_bmesh`'s BMesh branch alive after the flip.
+
+Selection state (S4) does not belong to the display publication path -- publication
+never selects -- and is routed separately (section 5c).
+
+Proof (`spike/test_native_scene_publish.py` section 9, 1347 checks): identical materials
+(nodes, locations, images, links, socket values, users), slots and log lines, first and
+second application, readable/unreadable/over-long image paths; refused before any
+material for an unknown mesh; mesh-only publication identical to `meshes.new` +
+`to_mesh`; removal with shared meshes and camera data; rollback with a reassigned
+mesh; interaction matrices; a whole rebuild. Mutants RED: 8 Python, 9 C++, 6 Rust.
+
+## 5c. Implemented: S4 selection writes, the thumbnail scene, the startup check (opt-in)
+
+**Selection writes.** `nh_scene_select` (checked by `nh_scene_select_check`) deselects
+then selects objects by name through the same RNA `select_set` call Python makes (a
+missing or refused object is skipped, as Python's `try` skipped it), then optionally
+sets or clears the view layer's active object. `bridge.apply_selection` is the one
+Python entry; `commands.select_by_names`, the keep-selection path of the display
+replacement, and four one-line sites in `ui.py` (hide deselect, layer select, the
+keep-selection active object, the pick restore) call it. The selection core still only
+*picks*; it never writes scene state, so the plan it returns is applied here. Selection
+*reads* (`select_get`, `view_layer.objects.active`) stay Python: they publish nothing.
+
+**Thumbnail scene.** `library_geometry._thumbnail` now builds its whole scene through
+the bridge: `nh_scene_data_new` (curves, cameras, materials, worlds, scenes;
+allowlisted collections), `nh_scene_rna_set` (an allowlisted set of RNA paths, enum by
+identifier, ID pointers by name; checked in full before any write), `nh_scene_polylines`
+(wire thumbnails as POLY splines), `nh_scene_object_new` with a curve or camera datablock
+(`data_code`), material append to a mesh or curve, `nh_scene_render` (`render.render`
+with `write_still`, no Undo push) and `nh_scene_data_remove`. The legacy
+`meshes.new` + BMesh branch runs only with the flag off.
+
+**Startup check.** `register()` calls `bridge.require_native_scene_service()` before the
+UI registers. With the flag set it binds every entry point once and raises
+`NativeScenePublishUnavailable` naming the first missing symbol, so a stale runtime is
+refused at startup, not object by object. Without the flag it does nothing.
+
+**Open time** (MEASURED, a 5,702-object, 1.19M-vertex private corpus document opened
+read-only from a hashed copy, `-b`, four runs per flag): load 15.2-15.3 s off vs
+13.6-14.7 s on; display rebuild 19.7-21.6 s off vs 21.8-22.2 s on; visibility pass
+3.05-3.10 s off vs 2.78-2.82 s on. Before an owner-name index was added to
+`nh_scene_set_properties` the native visibility pass was ~27% *slower* (a linear
+`BKE_libblock_find_name` per entry); the index builds one map per ID type per batch.
+The display rebuild remains ~5% slower natively and is within run-to-run noise of
+the flag-off spread; a 41-object document is at parity.
+
+Proof (`spike/test_native_scene_publish.py` section 10, suite now 1363 checks): flag
+off vs on, selection by names with a refused `select_set`, a missing name, active
+set/cleared, a short request refused; solid, wire and picture thumbnails
+pixel-identical with no datablock left behind; an unknown RNA path and an unknown enum
+late in a batch refuse the whole batch; splines compared point by point; the startup
+check with no flag, a full runtime, a stale runtime and `register()` refusing before
+the UI. Mutants RED: 8 Python, 9 C++ (including the owner index), 7 Rust.
+
+## 6. Native publication is the default (FLIPPED)
+
+`NARWHAL3D_NATIVE_SCENE_PUBLISH` is gone: there is no opt-in and no `=0` revert inside the
+app, because the Python branches it selected were deleted rather than kept as a parallel
+engine. The revert is `git revert` of the flip commit. Display producers now RECORD by
+default (`_new_bmesh` returns a `DisplayMeshSpec`); only `building_bmesh()` -- the
+mesh-only Cap and edgefillet input, `_welded_brep_mesh` -- still makes a real BMesh, and
+`bmesh_to_object` refuses a BMesh by name. `register()` refuses a runtime without the
+service once, at startup.
+
+Proof without the Python twin: `spike/test_native_scene_publish.py` compares every
+publication, scene write, material, selection, spline and thumbnail EXACTLY with
+`spike/fixtures/native_scene_expected.json` (87 values: floats by hex, arrays and pixels
+by sha256), recorded from the Python path at ce0272a5 in the run that proved native
+byte-identical to it, and fails if any recorded value goes unused. Suites that inspected
+a producer's BMesh now inspect the mesh the runtime publishes (`as_bmesh`). Mutants RED:
+sharp-split step dropped, picture UV frame swapped, layer colour swapped, wire bevel
+doubled, `hide_render` stuck, the plan's deselects dropped, a partial startup bind, a
+BMesh accepted. A +5 degree shift of the 40 degree split threshold SURVIVES: no fixture
+has a fold near the threshold (MEASURED: an open two-face fold splits non-monotonically
+in angle -- 20 and 35 degrees split, 30 does not -- in the retired Python path and
+natively alike, because the orientation pass may flip one face of an open shell).
+
+Retired (MEASURED, production `narwhal3d/`): 11,657 bytes -- `bridge.py` 6,178,
+`commands.py` 5,024, `library_geometry.py` 448, `__init__.py` 7 -- recorded in the
+retirement ledger (`native-scene-publish-flag`, `scene-publication-python-*`).
+
+Still open after the flip:
+
+* **Windows.** The export is in the patch (source only, item 1) but the Windows build
+  does not apply the host_core patch yet, so a Windows build of this tree refuses to
+  start until it does.
+* **The full gate** (`./run_tests.sh`, `./uishot.sh`, the GUI suites) with this default.
+
+What had to be true first (kept for the record):
 
 1. **Every shipped runtime exports the service.** Linux: done in the candidate runtime
-   (`nh_scene_publish_mesh` exported; provenance lists `wm_narwhal_scene.cc`). Windows:
-   not done -- the executable needs a `.def`/`dllexport` entry and the Python boundary
-   needs the executable's own module handle (`ctypes.CDLL(None)` is POSIX-only). The
-   qualified release must be rebuilt with this patch and pass `verify_linux_release.py`.
+   (`nh_scene_*` exported; provenance lists `wm_narwhal_scene.cc`). Windows, source
+   only: the patch's `WIN32` branch puts all twelve entry points in `blender.exe`'s
+   export table (`/INCLUDE` + `/EXPORT`, the linker form of a `.def` file; the patcher
+   test requires one per `extern "C"` entry in the shim), and `bridge._executable_module`
+   reaches them through `GetModuleHandleW(NULL)` instead of `CDLL(None)` (emulated in
+   `spike/test_native_scene_publish.py`). NOT yet built or qualified: the Windows build
+   (`scripts/build_windows_preview.ps1`) does not apply `apply_host_core.rs` at all, so a
+   Windows release has no host_core and no scene service until it does; the qualified
+   Linux release must be rebuilt with this patch and pass `verify_linux_release.py`.
 2. **The full gate is green with the flag on** (`./run_tests.sh`, `./uishot.sh` and the
    owned-GUI host suites), not only the suites listed in the receipt.
-3. **An absent service is refused once, at startup, by name** -- not per object -- so a
-   stale runtime cannot open a document that then fails object by object.
-4. **The BMesh consumers that are not display publication are routed or kept
-   deliberately**: the boolean mesh-only Cap input (`_welded_brep_mesh` ->
-   `brep_to_bmesh`) and the library thumbnail scene (`library_geometry.py`, which writes
-   a display BMesh into a temporary scene's mesh). Until then `_new_bmesh`,
-   `_recalc_normals`, `_shade_smooth` and `_weld` keep their BMesh branches (375 bytes).
-5. **S2 is done for the display paths** (section 5a); layer and picture materials are
-   S3, and the interaction-side `matrix_world` writes are not routed.
-6. **Open time is measured on a large document both ways** (the receipt has
-   per-object timings only).
+3. **Done** (section 5c): an absent service is refused once, at startup, by name.
+4. **Decided** (section 5b): library thumbnails are routed; `_welded_brep_mesh` (Cap,
+   edgefillet) is kept deliberately, so `_new_bmesh`, `_recalc_normals`,
+   `_shade_smooth` and `_weld` keep their BMesh branches (375 bytes) after the flip.
+5. **S2 and S3 are done for the display paths** (sections 5a, 5b), including the
+   interaction matrices in commands and `ui.py`. S4 selection writes and the whole
+   thumbnail scene are routed too (section 5c); no direct `bpy.data` write remains
+   outside the flag except `_welded_brep_mesh`.
+6. **Done** (section 5c): open time measured on a large document both ways; load and
+   visibility are faster natively, display rebuild ~5% slower (within noise).
 
 What is then deleted (bytes of the current tree, the BMesh-only branches; MEASURED with
 the receipt's script):
@@ -292,6 +420,19 @@ the receipt's script):
 | `commands._make_instance_display` `objects.new` + writes | 324 |
 | `commands._make_display_object` flag writes | 227 |
 | **S2 total** | **1,630** |
+| `commands._picture_display_material` Python body | 791 |
+| `commands._apply_layer_material` Python body | 425 |
+| `commands._make_display_object` Picture material append | 102 |
+| `commands._remove_publication_allocations` Python deletes | 450 |
+| `bridge.remove_objects_from_scene` Python loop | 289 |
+| `bridge.set_matrix_world` attribute branch | 43 |
+| `library_geometry._thumbnail` BMesh + material branch | 415 |
+| **S3 total** | **2,515** |
+| `bridge.apply_selection` Python branch | 814 |
+| `library_geometry._thumbnail` BMesh display branch | 250 |
+| thumbnail helper Python branches (`new_data`, `new_object`, `set_rna`, `append_material`, `curve_polylines`, `render_still`, `remove_data`) | 1,144 |
+| **S4 + thumbnail scene total** | **2,208** |
+| **all four** | **9,647** |
 
 The producers themselves (grids, trimmed planar faces, curve points) stay Python until
 they move to Rust; they no longer touch BMesh, so that move needs no runtime change.

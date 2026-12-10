@@ -347,6 +347,9 @@ def _scratch(path):
     scratch = Path(tempfile.mkdtemp(prefix=f"{_SHADOW_PREFIX}{os.getpid()}-"))
     try:
         shutil.copyfile(os.fspath(path), scratch / "rhino3dm.3dm")
+        # The native file is written FOR `path`: file references (textures, images) hold
+        # paths relative to the archive's folder (mirror_job.py, mirror.cpp `write`).
+        (scratch / "archive-path").write_text(os.path.abspath(os.fspath(path)), encoding="utf-8")
     except BaseException:
         _remove(scratch)
         raise
