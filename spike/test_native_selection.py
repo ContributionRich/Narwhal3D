@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import math
 import os
 from pathlib import Path
@@ -438,14 +439,30 @@ try:
     aabb_upper = np.array(((1.0, 1.0, 1.0),
                            (1.0, 1.0, -1.0),
                            (1.0, 1.0, 1.0)), dtype=np.float64)
-    expected_aabbs = ui.osnap.boxes_screen_rects(
-        aabb_lower, aabb_upper, aabb_matrix, 800, 600)
+    aabb_capture = json.loads(
+        (ROOT / "native/selection_core/tests/data/osnap_aabb_numpy_capture.json")
+        .read_text(encoding="utf-8")
+    )["canonical_three"]
+    expected_rects = aabb_capture["rects"]
+    expected_aabbs = (
+        np.array([float(v) for v in expected_rects["x0"]], dtype=np.float64),
+        np.array([float(v) for v in expected_rects["y0"]], dtype=np.float64),
+        np.array([float(v) for v in expected_rects["x1"]], dtype=np.float64),
+        np.array([float(v) for v in expected_rects["y1"]], dtype=np.float64),
+        np.array(expected_rects["unbounded"], dtype=bool),
+        np.array(expected_rects["all_behind"], dtype=bool),
+    )
     native_aabbs = native_selection.screen_rects_from_aabbs(
         aabb_lower, aabb_upper, aabb_matrix, 800, 600)
     check(native_aabbs is not None
           and all(np.array_equal(actual, expected)
                   for actual, expected in zip(native_aabbs, expected_aabbs)),
-          "AABB adapter exactly preserves bounded, behind, and straddling rectangles")
+          "AABB adapter exactly preserves frozen NumPy bounded, behind, and straddling rectangles")
+    native_reached_aabbs = native_selection.reached_aabb_indices(
+        aabb_lower, aabb_upper, aabb_matrix, 800, 600,
+        tuple(aabb_capture["mouse"]), aabb_capture["radius"], aabb_capture["margin"])
+    check(native_reached_aabbs == tuple(aabb_capture["reached_indices"]),
+          "fused AABB reach adapter matches frozen NumPy boxes_reach indices")
     near_polylines = (
         np.array(((-1.0, 0.0, 0.0), (1.0, 0.0, 0.0)), dtype=np.float64),
         np.array(((0.25, 0.5, 0.0),), dtype=np.float64),
@@ -762,16 +779,21 @@ try:
         malformed_aabb_rects(0, 0, (2.0, 0.0, 1.0, 1.0)),
         malformed_aabb_rects(0, 1, (0.0, 0.0, 1.0, 1.0)),
     )
-    malformed_aabb_fallback = True
+    malformed_aabb_faulted = True
     for aabb_call in malformed_aabb_cases:
         fake_aabb_library = types.SimpleNamespace(
             narwhal_screen_rects_from_aabbs_f64=aabb_call)
         native_selection._native_binding = (
             fake_aabb_library, None, None, None, None, Path("bad-aabb-native"))
-        malformed_aabb_fallback &= native_selection.screen_rects_from_aabbs(
-            aabb_lower[:1], aabb_upper[:1], identity, 800, 600) is None
-    check(malformed_aabb_fallback,
-          "malformed native AABB masks and rectangles are declined (None)")
+        try:
+            native_selection.screen_rects_from_aabbs(
+                aabb_lower[:1], aabb_upper[:1], identity, 800, 600)
+        except native_selection.SelectionCoreFault:
+            pass
+        else:
+            malformed_aabb_faulted = False
+    check(malformed_aabb_faulted,
+          "malformed native AABB masks and rectangles raise SelectionCoreFault")
 
     def malformed_projected_near(validity, segment, parameter, distance):
         def call(*args):
@@ -915,13 +937,20 @@ try:
               clip_values, clip_offsets, clip_flags, 800, 600) is None
           and native_selection.screen_boxes_from_world(
               world_values, identity, clip_offsets, clip_flags, 800, 600) is None
-          and native_selection.screen_rects_from_aabbs(
-              aabb_lower, aabb_upper, identity, 800, 600) is None
           and native_selection.nearest_projected_polylines(
               near_polylines, identity, 800, 600, (400.0, 300.0)) is None
           and native_selection.projected_snap_distances(
               point_values, identity, 800, 600, (400.0, 300.0), 10.0) is None,
           "older ABI-1 library without later point, polyline, or box symbols declines (None)")
+    try:
+        native_selection.screen_rects_from_aabbs(
+            aabb_lower, aabb_upper, identity, 800, 600)
+    except native_selection.SelectionCoreUnavailable as exc:
+        aabb_missing_refused = "narwhal_screen_rects_from_aabbs_f64" in str(exc)
+    else:
+        aabb_missing_refused = False
+    check(aabb_missing_refused,
+          "older ABI-1 library without narwhal_screen_rects_from_aabbs_f64 raises SelectionCoreUnavailable")
 
     # The selection core is REQUIRED: absence or staleness refuses by name.
     missing_library = ROOT / "missing-selection-core.so"
@@ -1147,7 +1176,7 @@ real_native_screen = ui.native_selection.nearest_screen_polyline
 real_curve_crosses = ui._curve_crosses_selection_rect
 real_curve_sync = ui._curve_sync
 real_unpickable = ui._unpickable_names_cached
-real_boxes_reach = ui.osnap.boxes_reach
+real_reached_aabbs = ui.native_selection.reached_aabb_indices
 real_project = ui._project_2d
 real_native_available = ui.native_selection.available
 real_native_point = ui.native_selection.nearest_projected_point
@@ -1316,7 +1345,7 @@ try:
     }
     ui._curve_sync = lambda: pick_state
     ui._unpickable_names_cached = lambda: frozenset()
-    ui.osnap.boxes_reach = lambda *_args: np.array((True, True))
+    ui.native_selection.reached_aabb_indices = lambda *_args: (0, 1)
     nearest_calls = []
     ui.native_selection.nearest_projected_curve = (
         lambda *args: nearest_calls.append(args) or (1, 0.5))
@@ -1737,7 +1766,7 @@ finally:
     ui._curve_crosses_selection_rect = real_curve_crosses
     ui._curve_sync = real_curve_sync
     ui._unpickable_names_cached = real_unpickable
-    ui.osnap.boxes_reach = real_boxes_reach
+    ui.native_selection.reached_aabb_indices = real_reached_aabbs
     ui._project_2d = real_project
     ui.native_selection.available = real_native_available
     ui.native_selection.nearest_projected_point = real_native_point

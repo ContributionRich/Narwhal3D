@@ -81,8 +81,12 @@ ORIGINAL_AST_EXPORTS = [
 ]
 # Newer C ABI exports the built artifact also exposes (absent from the original AST).
 NEWER_ARTIFACT_EXPORTS = [
-    "narwhal_gumball_polyline_distances_f64", "narwhal_nearest_projected_polylines_clipped_f64",
-    "narwhal_nearest_projected_sample_f64", "narwhal_reached_screen_rect_indices_f64",
+    "narwhal_gumball_polyline_distances_f64",
+    "narwhal_min_screen_rect_distances2_f64",
+    "narwhal_nearest_projected_polylines_clipped_f64",
+    "narwhal_nearest_projected_sample_f64",
+    "narwhal_reached_aabb_indices_f64",
+    "narwhal_reached_screen_rect_indices_f64",
 ]
 
 lib.narwhal_selection_core_abi_version.restype = ctypes.c_uint32

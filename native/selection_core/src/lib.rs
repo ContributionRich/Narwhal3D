@@ -98,10 +98,56 @@ fn valid_slice_len<T>(len: usize) -> bool {
     len <= isize::MAX as usize / mem::size_of::<T>()
 }
 
+#[inline]
+fn raw_span_is_valid<T>(ptr: *const T, len: usize) -> bool {
+    if len == 0 {
+        return true;
+    }
+    if ptr.is_null() || !(ptr as usize).is_multiple_of(mem::align_of::<T>()) {
+        return false;
+    }
+    let Some(bytes) = len.checked_mul(mem::size_of::<T>()) else {
+        return false;
+    };
+    bytes <= isize::MAX as usize && (ptr as usize).checked_add(bytes).is_some()
+}
+
+#[inline]
+fn spans_overlap<T, U>(a: *const T, a_len: usize, b: *const U, b_len: usize) -> bool {
+    if a_len == 0 || b_len == 0 {
+        return false;
+    }
+    let Some(a_bytes) = a_len.checked_mul(mem::size_of::<T>()) else {
+        return true;
+    };
+    let Some(b_bytes) = b_len.checked_mul(mem::size_of::<U>()) else {
+        return true;
+    };
+    let a0 = a as usize;
+    let b0 = b as usize;
+    let (Some(a1), Some(b1)) = (a0.checked_add(a_bytes), b0.checked_add(b_bytes)) else {
+        return true;
+    };
+    a0 < b1 && b0 < a1
+}
+
+#[inline]
+unsafe fn checked_read_slice<'a, T>(ptr: *const T, len: usize) -> Option<&'a [T]> {
+    if len == 0 {
+        return Some(&[]);
+    }
+    if !raw_span_is_valid(ptr, len) {
+        return None;
+    }
+    Some(unsafe { slice::from_raw_parts(ptr, len) })
+}
+
 #[cfg(test)]
 std::thread_local! {
     static MATRIX_PREPARE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static SNAP_HYPOT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static NEAR_DISTANCE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SCREEN_DISTANCE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[inline]
@@ -287,13 +333,10 @@ impl PythonFloatSum {
     }
 }
 
-#[cfg(test)]
-static NEAR_DISTANCE_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
 #[inline]
 fn screen_near_parameter(mouse: [f64; 2], a: [f64; 2], b: [f64; 2]) -> (f64, f64) {
     #[cfg(test)]
-    NEAR_DISTANCE_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    NEAR_DISTANCE_CALLS.with(|calls| calls.set(calls.get() + 1));
     let dx = b[0] - a[0];
     let dy = b[1] - a[1];
     let denominator = dx * dx + dy * dy;
@@ -339,13 +382,9 @@ fn screen_segment_aabb_could_beat(mouse: [f64; 2], a: [f64; 2], b: [f64; 2], lim
     axis_could_beat(mouse[0], a[0], b[0]) && axis_could_beat(mouse[1], a[1], b[1])
 }
 
-#[cfg(test)]
-static SCREEN_DISTANCE_CALLS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-
 fn screen_point_segment_distance(mouse: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     #[cfg(test)]
-    SCREEN_DISTANCE_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    SCREEN_DISTANCE_CALLS.with(|calls| calls.set(calls.get() + 1));
     let dx = b[0] - a[0];
     let dy = b[1] - a[1];
     let denominator = dx * dx + dy * dy;
@@ -2175,6 +2214,134 @@ pub unsafe extern "C" fn narwhal_world_rect_hit_mask_f64(
     0
 }
 
+#[inline]
+fn project_aabb_screen_rect(
+    matrix: &[f64],
+    lower: &[f64],
+    upper: &[f64],
+    half_width: f64,
+    half_height: f64,
+) -> ([f64; 4], bool, bool) {
+    let mut bounds = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    let mut behind_count = 0usize;
+    let mut any_nonfront = false;
+    let mut any_nonfinite = false;
+    for corner in 0..8usize {
+        let x = if corner & 4 == 0 { lower[0] } else { upper[0] };
+        let y = if corner & 2 == 0 { lower[1] } else { upper[1] };
+        let z = if corner & 1 == 0 { lower[2] } else { upper[2] };
+        let w0 = matrix[12] * x;
+        let w1 = matrix[13] * y;
+        let w2 = matrix[14] * z;
+        let w = w0 + w1 + w2 + matrix[15];
+        if w <= 0.0 || w.is_nan() {
+            any_nonfront = true;
+            let scale = w0.abs() + w1.abs() + w2.abs() + matrix[15].abs();
+            if w < -1.0e-5 * scale {
+                behind_count += 1;
+            }
+            continue;
+        }
+        let clip_x = matrix[0] * x + matrix[1] * y + matrix[2] * z + matrix[3];
+        let clip_y = matrix[4] * x + matrix[5] * y + matrix[6] * z + matrix[7];
+        let pixel_x = half_width + half_width * (clip_x / w);
+        let pixel_y = half_height + half_height * (clip_y / w);
+        if !pixel_x.is_finite() || !pixel_y.is_finite() {
+            any_nonfinite = true;
+            continue;
+        }
+        if pixel_x < bounds[0] {
+            bounds[0] = pixel_x;
+        }
+        if pixel_y < bounds[1] {
+            bounds[1] = pixel_y;
+        }
+        if pixel_x > bounds[2] {
+            bounds[2] = pixel_x;
+        }
+        if pixel_y > bounds[3] {
+            bounds[3] = pixel_y;
+        }
+    }
+    let all_behind = behind_count == 8;
+    let finite = bounds.iter().all(|value| value.is_finite());
+    let unbounded = (any_nonfront && !all_behind) || any_nonfinite || !finite;
+    (bounds, unbounded, all_behind)
+}
+
+#[inline]
+fn screen_rect_axis_valid(lo: f64, hi: f64) -> bool {
+    !lo.is_nan() && !hi.is_nan() && (lo <= hi || (lo == f64::INFINITY && hi == f64::NEG_INFINITY))
+}
+
+#[inline]
+fn screen_rect_axis_delta(value: f64, lo: f64, hi: f64) -> f64 {
+    if value < lo {
+        lo - value
+    } else if value > hi {
+        value - hi
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn screen_rect_distance2(x0: f64, y0: f64, x1: f64, y1: f64, mouse: [f64; 2]) -> f64 {
+    let dx = screen_rect_axis_delta(mouse[0], x0, x1);
+    let dy = screen_rect_axis_delta(mouse[1], y0, y1);
+    dx * dx + dy * dy
+}
+
+#[inline]
+fn screen_rect_reaches(
+    bounds: [f64; 4],
+    unbounded: bool,
+    all_behind: bool,
+    mouse: [f64; 2],
+    radius: f64,
+    margin: f64,
+) -> Option<bool> {
+    if all_behind {
+        return Some(false);
+    }
+    if unbounded {
+        return Some(true);
+    }
+    if !bounds.iter().all(|value| value.is_finite())
+        || bounds[0] > bounds[2]
+        || bounds[1] > bounds[3]
+    {
+        return None;
+    }
+    let dx = screen_rect_axis_delta(mouse[0], bounds[0], bounds[2]);
+    let dy = screen_rect_axis_delta(mouse[1], bounds[1], bounds[3]);
+    let reach = radius + margin;
+    // Exact boundary rule matching the retired NumPy `osnap.rects_reach`:
+    // inclusive squared-distance test `dx*dx + dy*dy <= (radius + margin)^2`
+    // (no libm `hypot`), with zero-reach underflow and extreme-scale overflow guards.
+    if reach == 0.0 {
+        return Some(dx == 0.0 && dy == 0.0);
+    }
+    let reach2 = reach * reach;
+    if reach2.is_finite() {
+        Some(dx * dx + dy * dy <= reach2)
+    } else {
+        let hdx = screen_rect_axis_delta(mouse[0] * 0.5, bounds[0] * 0.5, bounds[2] * 0.5);
+        let hdy = screen_rect_axis_delta(mouse[1] * 0.5, bounds[1] * 0.5, bounds[3] * 0.5);
+        let hreach = 0.5 * radius + 0.5 * margin;
+        let scale = hdx.max(hdy).max(hreach);
+        let sdx = hdx / scale;
+        let sdy = hdy / scale;
+        let sreach = hreach / scale;
+        Some(sdx * sdx + sdy * sdy <= sreach * sreach)
+    }
+}
+
 /// Project f64 world-axis-aligned boxes to cached screen rectangles.
 ///
 /// The output for each source box is `(x0, y0, x1, y1)` plus separate unbounded and
@@ -2250,62 +2417,13 @@ pub unsafe extern "C" fn narwhal_screen_rects_from_aabbs_f64(
     let half_height = height / 2.0;
     for box_index in 0..box_count {
         let base = box_index * 3;
-        let mut bounds = [
-            f64::INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::NEG_INFINITY,
-        ];
-        let mut behind_count = 0usize;
-        let mut any_nonfront = false;
-        for corner in 0..8usize {
-            let x = if corner & 4 == 0 {
-                lower[base]
-            } else {
-                upper[base]
-            };
-            let y = if corner & 2 == 0 {
-                lower[base + 1]
-            } else {
-                upper[base + 1]
-            };
-            let z = if corner & 1 == 0 {
-                lower[base + 2]
-            } else {
-                upper[base + 2]
-            };
-            let w0 = matrix[12] * x;
-            let w1 = matrix[13] * y;
-            let w2 = matrix[14] * z;
-            let w = w0 + w1 + w2 + matrix[15];
-            if w <= 0.0 || w.is_nan() {
-                any_nonfront = true;
-                let scale = w0.abs() + w1.abs() + w2.abs() + matrix[15].abs();
-                if w < -1.0e-5 * scale {
-                    behind_count += 1;
-                }
-                continue;
-            }
-            let clip_x = matrix[0] * x + matrix[1] * y + matrix[2] * z + matrix[3];
-            let clip_y = matrix[4] * x + matrix[5] * y + matrix[6] * z + matrix[7];
-            let pixel_x = half_width + half_width * (clip_x / w);
-            let pixel_y = half_height + half_height * (clip_y / w);
-            if pixel_x < bounds[0] {
-                bounds[0] = pixel_x;
-            }
-            if pixel_y < bounds[1] {
-                bounds[1] = pixel_y;
-            }
-            if pixel_x > bounds[2] {
-                bounds[2] = pixel_x;
-            }
-            if pixel_y > bounds[3] {
-                bounds[3] = pixel_y;
-            }
-        }
-        let all_behind = behind_count == 8;
-        let finite = bounds.iter().all(|value| value.is_finite());
-        let unbounded = (any_nonfront && !all_behind) || !finite;
+        let (bounds, unbounded, all_behind) = project_aabb_screen_rect(
+            matrix,
+            &lower[base..base + 3],
+            &upper[base..base + 3],
+            half_width,
+            half_height,
+        );
         out_rects[box_index * 4..box_index * 4 + 4].copy_from_slice(&bounds);
         out_unbounded[box_index] = u8::from(unbounded);
         out_all_behind[box_index] = u8::from(all_behind);
@@ -2316,7 +2434,9 @@ pub unsafe extern "C" fn narwhal_screen_rects_from_aabbs_f64(
 /// Return source-ordered indices of cached screen rectangles that can reach a snap.
 ///
 /// Rows without extents and eye-straddling/unbounded rows are retained; all-behind
-/// rows are rejected; bounded rows use inclusive squared distance to the rectangle.
+/// rows are rejected; bounded rows use the inclusive squared-distance boundary rule
+/// `dx * dx + dy * dy <= (radius + margin) * (radius + margin)` (matching the retired
+/// NumPy `osnap.rects_reach` without `hypot`).
 ///
 /// # Safety
 ///
@@ -2366,7 +2486,8 @@ pub unsafe extern "C" fn narwhal_reached_screen_rect_indices_f64(
     {
         return ERR_SIZE;
     }
-    let mouse = slice::from_raw_parts(mouse_ptr, 2);
+    let mouse_slice = slice::from_raw_parts(mouse_ptr, 2);
+    let mouse = [mouse_slice[0], mouse_slice[1]];
     if !mouse.iter().all(|value| value.is_finite())
         || !radius.is_finite()
         || !margin.is_finite()
@@ -2383,8 +2504,6 @@ pub unsafe extern "C" fn narwhal_reached_screen_rect_indices_f64(
     let all_behind = slice::from_raw_parts(all_behind_ptr, count);
     let has_extent = slice::from_raw_parts(has_extent_ptr, count);
     let out = slice::from_raw_parts_mut(out_indices_ptr, output_capacity);
-    let reach = radius + margin;
-    let reach2 = reach * reach;
     let mut written = 0usize;
     for index in 0..count {
         if unbounded[index] > 1 || all_behind[index] > 1 || has_extent[index] > 1 {
@@ -2392,35 +2511,18 @@ pub unsafe extern "C" fn narwhal_reached_screen_rect_indices_f64(
         }
         let keep = if has_extent[index] == 0 {
             true
-        } else if all_behind[index] == 1 {
-            false
-        } else if unbounded[index] == 1 {
-            true
         } else {
-            if !x0[index].is_finite()
-                || !y0[index].is_finite()
-                || !x1[index].is_finite()
-                || !y1[index].is_finite()
-                || x0[index] > x1[index]
-                || y0[index] > y1[index]
-            {
+            let Some(reached) = screen_rect_reaches(
+                [x0[index], y0[index], x1[index], y1[index]],
+                unbounded[index] == 1,
+                all_behind[index] == 1,
+                mouse,
+                radius,
+                margin,
+            ) else {
                 return ERR_INPUT;
-            }
-            let dx = if mouse[0] < x0[index] {
-                x0[index] - mouse[0]
-            } else if mouse[0] > x1[index] {
-                mouse[0] - x1[index]
-            } else {
-                0.0
             };
-            let dy = if mouse[1] < y0[index] {
-                y0[index] - mouse[1]
-            } else if mouse[1] > y1[index] {
-                mouse[1] - y1[index]
-            } else {
-                0.0
-            };
-            dx * dx + dy * dy <= reach2
+            reached
         };
         if keep {
             out[written] = index as u64;
@@ -2428,6 +2530,255 @@ pub unsafe extern "C" fn narwhal_reached_screen_rect_indices_f64(
         }
     }
     *out_count_ptr = written as u64;
+    0
+}
+
+/// Return source-ordered indices of world AABBs whose projected screen rectangles reach `mouse`.
+///
+/// Mirrors `narwhal_screen_rects_from_aabbs_f64` followed by
+/// `narwhal_reached_screen_rect_indices_f64` with `has_extent = 1` without
+/// materializing intermediate screen-rectangle buffers.
+///
+/// # Safety
+///
+/// `matrix_ptr` must reference 16 readable `f64` values, `mouse_ptr` 2 readable
+/// `f64` values, `lower_ptr` and `upper_ptr` `box_count * 3` readable `f64` values
+/// (non-null when `box_count > 0`), `out_indices_ptr` `output_capacity` writable
+/// `u64` slots (non-null when `output_capacity > 0`), and `out_count_ptr` one
+/// writable `u64`. All input and output buffers must be aligned; otherwise valid
+/// overlapping input/output spans are safely rejected with `ERR_INPUT`.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_reached_aabb_indices_f64(
+    matrix_ptr: *const f64,
+    lower_ptr: *const f64,
+    upper_ptr: *const f64,
+    box_count: usize,
+    width: f64,
+    height: f64,
+    mouse_ptr: *const f64,
+    radius: f64,
+    margin: f64,
+    out_indices_ptr: *mut u64,
+    output_capacity: usize,
+    out_count_ptr: *mut u64,
+) -> i32 {
+    if out_count_ptr.is_null()
+        || matrix_ptr.is_null()
+        || mouse_ptr.is_null()
+        || (box_count > 0 && (lower_ptr.is_null() || upper_ptr.is_null()))
+        || (output_capacity > 0 && out_indices_ptr.is_null())
+    {
+        return ERR_NULL;
+    }
+    let Some(coordinate_values) = box_count.checked_mul(3) else {
+        return ERR_SIZE;
+    };
+    if !valid_slice_len::<f64>(coordinate_values) || !valid_slice_len::<u64>(output_capacity) {
+        return ERR_SIZE;
+    }
+    if !raw_span_is_valid(out_count_ptr.cast_const(), 1)
+        || !raw_span_is_valid(out_indices_ptr.cast_const(), output_capacity)
+    {
+        return ERR_INPUT;
+    }
+    let Some(matrix) = (unsafe { checked_read_slice(matrix_ptr, 16) }) else {
+        return ERR_INPUT;
+    };
+    let Some(mouse_slice) = (unsafe { checked_read_slice(mouse_ptr, 2) }) else {
+        return ERR_INPUT;
+    };
+    let Some(lower) = (unsafe { checked_read_slice(lower_ptr, coordinate_values) }) else {
+        return ERR_INPUT;
+    };
+    let Some(upper) = (unsafe { checked_read_slice(upper_ptr, coordinate_values) }) else {
+        return ERR_INPUT;
+    };
+    let out_indices_const = out_indices_ptr.cast_const();
+    let out_count_const = out_count_ptr.cast_const();
+    if spans_overlap(out_indices_const, output_capacity, out_count_const, 1)
+        || spans_overlap(matrix_ptr, 16, out_indices_const, output_capacity)
+        || spans_overlap(mouse_ptr, 2, out_indices_const, output_capacity)
+        || spans_overlap(
+            lower_ptr,
+            coordinate_values,
+            out_indices_const,
+            output_capacity,
+        )
+        || spans_overlap(
+            upper_ptr,
+            coordinate_values,
+            out_indices_const,
+            output_capacity,
+        )
+        || spans_overlap(matrix_ptr, 16, out_count_const, 1)
+        || spans_overlap(mouse_ptr, 2, out_count_const, 1)
+        || spans_overlap(lower_ptr, coordinate_values, out_count_const, 1)
+        || spans_overlap(upper_ptr, coordinate_values, out_count_const, 1)
+    {
+        return ERR_INPUT;
+    }
+    let mouse = [mouse_slice[0], mouse_slice[1]];
+    if !valid_matrix(matrix)
+        || !valid_dimensions(width, height)
+        || !mouse.iter().all(|value| value.is_finite())
+        || !radius.is_finite()
+        || !margin.is_finite()
+        || radius < 0.0
+        || margin < 0.0
+    {
+        return ERR_INPUT;
+    }
+    if !lower
+        .iter()
+        .chain(upper.iter())
+        .all(|value| value.is_finite())
+    {
+        return ERR_INPUT;
+    }
+    for index in 0..coordinate_values {
+        if lower[index] > upper[index] {
+            return ERR_INPUT;
+        }
+    }
+    if output_capacity < box_count {
+        unsafe {
+            ptr::write(out_count_ptr, 0);
+        }
+        return ERR_SIZE;
+    }
+    let half_width = width / 2.0;
+    let half_height = height / 2.0;
+    let mut written = 0usize;
+    for box_index in 0..box_count {
+        let base = box_index * 3;
+        let (bounds, unbounded, all_behind) = project_aabb_screen_rect(
+            matrix,
+            &lower[base..base + 3],
+            &upper[base..base + 3],
+            half_width,
+            half_height,
+        );
+        if screen_rect_reaches(bounds, unbounded, all_behind, mouse, radius, margin)
+            .unwrap_or(false)
+        {
+            unsafe {
+                ptr::write(out_indices_ptr.add(written), box_index as u64);
+            }
+            written += 1;
+        }
+    }
+    unsafe {
+        ptr::write(out_count_ptr, written as u64);
+    }
+    0
+}
+
+/// Compute the minimum squared pixel distance from any 2-D point in `points` to
+/// each indexed screen rectangle `(x0, y0, x1, y1)`.
+///
+/// Mirrors `min(rects_distance2(rects, p)[indices] for p in points)`.
+///
+/// # Safety
+///
+/// Each rectangle coordinate array must reference `rect_count` readable `f64`
+/// values (non-null when `rect_count > 0`), `indices_ptr` `index_count` readable
+/// `u64` indices `< rect_count`, `points_ptr` `point_count * 2` readable finite `f64`
+/// coordinates (`point_count >= 1`), and `out_distances2_ptr` `index_count` writable
+/// `f64` slots. All buffers must be aligned; otherwise valid overlapping
+/// input/output spans are safely rejected with `ERR_INPUT`.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_min_screen_rect_distances2_f64(
+    x0_ptr: *const f64,
+    y0_ptr: *const f64,
+    x1_ptr: *const f64,
+    y1_ptr: *const f64,
+    rect_count: usize,
+    indices_ptr: *const u64,
+    index_count: usize,
+    points_ptr: *const f64,
+    point_count: usize,
+    out_distances2_ptr: *mut f64,
+) -> i32 {
+    if points_ptr.is_null()
+        || (rect_count > 0
+            && (x0_ptr.is_null() || y0_ptr.is_null() || x1_ptr.is_null() || y1_ptr.is_null()))
+        || (index_count > 0 && (indices_ptr.is_null() || out_distances2_ptr.is_null()))
+    {
+        return ERR_NULL;
+    }
+    let Some(point_values) = point_count.checked_mul(2) else {
+        return ERR_SIZE;
+    };
+    if !valid_slice_len::<f64>(rect_count)
+        || !valid_slice_len::<u64>(index_count)
+        || !valid_slice_len::<f64>(index_count)
+        || !valid_slice_len::<f64>(point_values)
+    {
+        return ERR_SIZE;
+    }
+    let Some(points) = (unsafe { checked_read_slice(points_ptr, point_values) }) else {
+        return ERR_INPUT;
+    };
+    let Some(x0) = (unsafe { checked_read_slice(x0_ptr, rect_count) }) else {
+        return ERR_INPUT;
+    };
+    let Some(y0) = (unsafe { checked_read_slice(y0_ptr, rect_count) }) else {
+        return ERR_INPUT;
+    };
+    let Some(x1) = (unsafe { checked_read_slice(x1_ptr, rect_count) }) else {
+        return ERR_INPUT;
+    };
+    let Some(y1) = (unsafe { checked_read_slice(y1_ptr, rect_count) }) else {
+        return ERR_INPUT;
+    };
+    let Some(indices) = (unsafe { checked_read_slice(indices_ptr, index_count) }) else {
+        return ERR_INPUT;
+    };
+    if !raw_span_is_valid(out_distances2_ptr.cast_const(), index_count) {
+        return ERR_INPUT;
+    }
+    let out_const = out_distances2_ptr.cast_const();
+    if spans_overlap(x0_ptr, rect_count, out_const, index_count)
+        || spans_overlap(y0_ptr, rect_count, out_const, index_count)
+        || spans_overlap(x1_ptr, rect_count, out_const, index_count)
+        || spans_overlap(y1_ptr, rect_count, out_const, index_count)
+        || spans_overlap(indices_ptr, index_count, out_const, index_count)
+        || spans_overlap(points_ptr, point_values, out_const, index_count)
+    {
+        return ERR_INPUT;
+    }
+    if point_count == 0 || !points.iter().all(|value| value.is_finite()) {
+        return ERR_INPUT;
+    }
+    for &raw_index in indices {
+        let Ok(index) = usize::try_from(raw_index) else {
+            return ERR_INPUT;
+        };
+        if index >= rect_count {
+            return ERR_INPUT;
+        }
+        if !screen_rect_axis_valid(x0[index], x1[index])
+            || !screen_rect_axis_valid(y0[index], y1[index])
+        {
+            return ERR_INPUT;
+        }
+    }
+    for (out_slot, &raw_index) in indices.iter().enumerate() {
+        let index = raw_index as usize;
+        let (rx0, ry0, rx1, ry1) = (x0[index], y0[index], x1[index], y1[index]);
+        let mut best = f64::INFINITY;
+        for point in points.chunks_exact(2) {
+            let d2 = screen_rect_distance2(rx0, ry0, rx1, ry1, [point[0], point[1]]);
+            if d2 < best {
+                best = d2;
+            }
+        }
+        unsafe {
+            ptr::write(out_distances2_ptr.add(out_slot), best);
+        }
+    }
     0
 }
 
@@ -4349,7 +4700,7 @@ mod tests {
         }
         let far_visible = [1_u8; 101];
         let far_offsets = [0_u64, 101];
-        SCREEN_DISTANCE_CALLS.store(0, std::sync::atomic::Ordering::Relaxed);
+        SCREEN_DISTANCE_CALLS.with(|calls| calls.set(0));
         let far_miss = unsafe {
             narwhal_nearest_screen_polyline_f64(
                 far_pixels.as_ptr(),
@@ -4364,10 +4715,7 @@ mod tests {
             )
         };
         assert_eq!(far_miss, 0);
-        assert_eq!(
-            SCREEN_DISTANCE_CALLS.load(std::sync::atomic::Ordering::Relaxed),
-            0,
-        );
+        assert_eq!(SCREEN_DISTANCE_CALLS.with(std::cell::Cell::get), 0);
     }
 
     #[test]
@@ -4502,7 +4850,7 @@ mod tests {
         let mut parameter = [f64::NAN];
         let mut distance = [f64::INFINITY];
         let mut valid = [0_u8];
-        NEAR_DISTANCE_CALLS.store(0, std::sync::atomic::Ordering::Relaxed);
+        NEAR_DISTANCE_CALLS.with(|calls| calls.set(0));
         let result = unsafe {
             narwhal_nearest_projected_polylines_f64(
                 IDENTITY.as_ptr(),
@@ -4523,10 +4871,7 @@ mod tests {
             (result, segment, parameter, distance, valid),
             (0, [0], [0.0], [0.0], [1])
         );
-        assert_eq!(
-            NEAR_DISTANCE_CALLS.load(std::sync::atomic::Ordering::Relaxed),
-            2,
-        );
+        assert_eq!(NEAR_DISTANCE_CALLS.with(std::cell::Cell::get), 2);
     }
 
     #[test]
@@ -5147,5 +5492,212 @@ mod tests {
         };
         assert_eq!(sizing, 0);
         assert_eq!(required as usize, snaps.len());
+    }
+
+    #[test]
+    fn reached_aabb_indices_maybe_uninit_boundary_and_errors() {
+        let matrix = [
+            1.0, 0.0, 0.0, 0.0, //
+            0.0, 1.0, 0.0, 0.0, //
+            0.0, 0.0, 1.0, 0.0, //
+            0.0, 0.0, 1.0, 0.0, // w = z
+        ];
+        // Box 0: front, projects to [0, 800] x [0, 600]? Wait: x=[-1,1], y=[-1,1], z=[1,1] => [0, 800] x [0, 600]
+        // Box 1: behind eye (z=[-2, -1]) => all_behind => culled
+        // Box 2: straddles eye (z=[-1, 1]) => unbounded => kept
+        // Box 3: front, small box at x=[0, 0.025], y=[0, 0], z=[1, 1] => pixel [400, 410] x [300, 300]
+        let lower = [
+            -1.0, -1.0, 1.0, //
+            -1.0, -1.0, -2.0, //
+            -1.0, -1.0, -1.0, //
+            0.0, 0.0, 1.0, //
+        ];
+        let upper = [
+            1.0, 1.0, 1.0, //
+            1.0, 1.0, -1.0, //
+            1.0, 1.0, 1.0, //
+            0.025, 0.0, 1.0, //
+        ];
+        // Box 0: [0, 800] x [0, 600], Box 3: [400, 410] x [300, 300]
+        // Mouse at (415, 300): dist to Box 0 is 0, dist to Box 3 is 5.0.
+        // With radius=1.0, margin=4.0 -> reach=5.0: Box 3 is on exact inclusive boundary!
+        let mouse = [415.0, 300.0];
+        let mut out_uninit = [mem::MaybeUninit::<u64>::uninit(); 4];
+        let mut count_uninit = mem::MaybeUninit::<u64>::uninit();
+
+        // ERR_SIZE with capacity < box_count must leave out_uninit untouched.
+        let short_code = unsafe {
+            narwhal_reached_aabb_indices_f64(
+                matrix.as_ptr(),
+                lower.as_ptr(),
+                upper.as_ptr(),
+                4,
+                800.0,
+                600.0,
+                mouse.as_ptr(),
+                1.0,
+                4.0,
+                out_uninit.as_mut_ptr().cast(),
+                3,
+                count_uninit.as_mut_ptr(),
+            )
+        };
+        assert_eq!(short_code, ERR_SIZE);
+        assert_eq!(unsafe { count_uninit.assume_init() }, 0);
+
+        let ok_code = unsafe {
+            narwhal_reached_aabb_indices_f64(
+                matrix.as_ptr(),
+                lower.as_ptr(),
+                upper.as_ptr(),
+                4,
+                800.0,
+                600.0,
+                mouse.as_ptr(),
+                1.0,
+                4.0,
+                out_uninit.as_mut_ptr().cast(),
+                4,
+                count_uninit.as_mut_ptr(),
+            )
+        };
+        assert_eq!(ok_code, 0);
+        let count = unsafe { count_uninit.assume_init() } as usize;
+        assert_eq!(count, 3);
+        let hits: Vec<u64> = (0..count)
+            .map(|i| unsafe { out_uninit[i].assume_init() })
+            .collect();
+        assert_eq!(hits, vec![0, 2, 3]);
+
+        // 1 ULP further than 5.0 on mouse[0] excludes Box 3.
+        let far_mouse = [f64::from_bits(415.0_f64.to_bits() + 1), 300.0];
+        let mut tight_out = [mem::MaybeUninit::<u64>::uninit(); 4];
+        let mut tight_count = mem::MaybeUninit::<u64>::uninit();
+        let tight_code = unsafe {
+            narwhal_reached_aabb_indices_f64(
+                matrix.as_ptr(),
+                lower.as_ptr(),
+                upper.as_ptr(),
+                4,
+                800.0,
+                600.0,
+                far_mouse.as_ptr(),
+                1.0,
+                4.0,
+                tight_out.as_mut_ptr().cast(),
+                4,
+                tight_count.as_mut_ptr(),
+            )
+        };
+        assert_eq!(tight_code, 0);
+        let tcount = unsafe { tight_count.assume_init() } as usize;
+        assert_eq!(tcount, 2);
+        let thits: Vec<u64> = (0..tcount)
+            .map(|i| unsafe { tight_out[i].assume_init() })
+            .collect();
+        assert_eq!(thits, vec![0, 2]);
+
+        // Overlap rejection: out_indices overlapping lower_ptr is refused before writes.
+        let mut aliased = [0.0_f64; 12];
+        let aliased_ptr = aliased.as_mut_ptr();
+        let mut aliased_count = u64::MAX;
+        let overlap_code = unsafe {
+            narwhal_reached_aabb_indices_f64(
+                matrix.as_ptr(),
+                aliased_ptr.cast_const(),
+                upper.as_ptr(),
+                4,
+                800.0,
+                600.0,
+                mouse.as_ptr(),
+                1.0,
+                4.0,
+                aliased_ptr.cast(),
+                4,
+                &mut aliased_count,
+            )
+        };
+        assert_eq!(overlap_code, ERR_INPUT);
+        assert_eq!(aliased_count, u64::MAX);
+    }
+
+    #[test]
+    fn min_screen_rect_distances2_maybe_uninit_multi_point_and_errors() {
+        // Rect 0: [0, 0, 10, 10]
+        // Rect 1: [inf, inf, -inf, -inf] (empty-front-corners sentinel from behind-eye/straddle)
+        // Rect 2: [50, 50, 60, 60]
+        let x0 = [0.0, f64::INFINITY, 50.0];
+        let y0 = [0.0, f64::INFINITY, 50.0];
+        let x1 = [10.0, f64::NEG_INFINITY, 60.0];
+        let y1 = [10.0, f64::NEG_INFINITY, 60.0];
+        let indices = [2_u64, 1_u64, 0_u64];
+        // Two points: (20, 5) and (53, 47).
+        // Rect 2: dist2 to (20,5)=30^2+45^2=2925; to (53,47)=0^2+3^2=9 -> min=9.
+        // Rect 1: inf
+        // Rect 0: dist2 to (20,5)=10^2+0^2=100; to (53,47)=43^2+37^2=3218 -> min=100.
+        let points = [20.0, 5.0, 53.0, 47.0];
+        let mut out_uninit = [mem::MaybeUninit::<f64>::uninit(); 3];
+        let ok_code = unsafe {
+            narwhal_min_screen_rect_distances2_f64(
+                x0.as_ptr(),
+                y0.as_ptr(),
+                x1.as_ptr(),
+                y1.as_ptr(),
+                3,
+                indices.as_ptr(),
+                3,
+                points.as_ptr(),
+                2,
+                out_uninit.as_mut_ptr().cast(),
+            )
+        };
+        assert_eq!(ok_code, 0);
+        let out: Vec<f64> = (0..3)
+            .map(|i| unsafe { out_uninit[i].assume_init() })
+            .collect();
+        assert_eq!(out[0], 9.0);
+        assert!(out[1].is_infinite() && out[1].is_sign_positive());
+        assert_eq!(out[2], 100.0);
+
+        // Inverted finite rect rejected before any output write.
+        let bad_x0 = [20.0, 0.0, 50.0];
+        let mut sentinel_out = [-1.0_f64; 3];
+        let bad_idx = [2_u64, 0_u64, 1_u64];
+        let bad_code = unsafe {
+            narwhal_min_screen_rect_distances2_f64(
+                bad_x0.as_ptr(),
+                y0.as_ptr(),
+                x1.as_ptr(),
+                y1.as_ptr(),
+                3,
+                bad_idx.as_ptr(),
+                3,
+                points.as_ptr(),
+                2,
+                sentinel_out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(bad_code, ERR_INPUT);
+        assert_eq!(sentinel_out, [-1.0, -1.0, -1.0]);
+
+        // Overlap rejected before writes.
+        let mut overlap_x0 = [0.0, 10.0, 20.0];
+        let overlap_ptr = overlap_x0.as_mut_ptr();
+        let overlap_code = unsafe {
+            narwhal_min_screen_rect_distances2_f64(
+                overlap_ptr.cast_const(),
+                y0.as_ptr(),
+                x1.as_ptr(),
+                y1.as_ptr(),
+                3,
+                indices.as_ptr(),
+                3,
+                points.as_ptr(),
+                2,
+                overlap_ptr,
+            )
+        };
+        assert_eq!(overlap_code, ERR_INPUT);
+        assert_eq!(overlap_x0, [0.0, 10.0, 20.0]);
     }
 }

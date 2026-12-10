@@ -5076,7 +5076,7 @@ def pick_curve_object(area, space, region, rx, ry, tolerance=CURVE_PICK_PX, excl
     Blender's `view3d.select` cannot hit a curve any more (Blender does not draw them),
     so curves get their own picker. It tests the very coordinates `draw_curves`
     draws, culling first by each curve's world box projected to the screen
-    (`osnap.boxes_reach`, vectorised), then measuring segments only for survivors.
+    (`native_selection.reached_aabb_indices`), then measuring segments only for survivors.
     Hidden and locked curves are not pickable.
 
     application-defined, curve vs surface: a curve within tolerance WINS over a surface or solid at the
@@ -5105,9 +5105,27 @@ def pick_curve_object(area, space, region, rx, ry, tolerance=CURVE_PICK_PX, excl
     cands = []
     names = st["pick_names"]
     if names:
-        keep = osnap.boxes_reach(st["pick_lo"], st["pick_hi"], m, width, height,
-                                 mouse, tolerance)
-        for i in np.flatnonzero(keep):
+        lo = np.asarray(st["pick_lo"], dtype=np.float64)
+        hi = np.asarray(st["pick_hi"], dtype=np.float64)
+        finite = np.isfinite(lo).all(axis=1) & np.isfinite(hi).all(axis=1)
+        if bool(finite.all()):
+            reached = native_selection.reached_aabb_indices(
+                lo, hi, m, width, height,
+                mouse, tolerance, osnap.RECT_MARGIN_PX)
+            if reached is None:
+                return None
+            hit_indices = reached
+        elif bool(finite.any()):
+            valid_rows = np.flatnonzero(finite)
+            reached = native_selection.reached_aabb_indices(
+                lo[valid_rows], hi[valid_rows], m, width, height,
+                mouse, tolerance, osnap.RECT_MARGIN_PX)
+            if reached is None:
+                return None
+            hit_indices = [int(valid_rows[i]) for i in reached]
+        else:
+            hit_indices = ()
+        for i in hit_indices:
             n = names[i]
             if n not in dirty and n not in locked and n not in exclude:
                 cands.append((n, st["recs"].get(n)))
@@ -15915,11 +15933,13 @@ def _gumball_warm_plan_pane(origin, pane, seen, todo):
     drop = set(selection_names())
     radius = GUMBALL_WARM_PX + float(_snap_settings.radius_px or 0.0)
     reach = _snap_reach(region, rv3d, mouse, radius)
-    idx = np.flatnonzero(_snap_reach_mask(entries, reach))
+    reached = _snap_reach_indices(entries, reach)
+    idx = (np.arange(len(entries), dtype=np.int64) if reached is None
+           else np.array(reached, dtype=np.int64))
     # NEAREST first, by an entry's distance from the widget in WHICHEVER pane it is
     # closest: the drag may start in any pane, and its first move lands next to the
     # handle -- so if the user grabs the widget before the warm-up is through, what it
-    # reaches first is done. (`_snap_reach_mask` just cached this view's rectangles.)
+    # reaches first is done. (`_snap_reach_indices` just cached this view's rectangles.)
     # Plan pane by pane so one viewport's ordering cannot dominate another's drag.
     # The distance is to the nearest of the widget's centre and its three axis-handle
     # tips, where a drag is grabbed. Center-only ordering leaves too many entries near
@@ -15927,9 +15947,10 @@ def _gumball_warm_plan_pane(origin, pane, seen, todo):
     rects = _snap_boxes[0][5] if _snap_boxes[0] is not None else None
     d2 = np.zeros(len(idx))
     if rects is not None and len(idx):
-        d2 = osnap.rects_distance2(rects, mouse)[idx]
-        for tip in _gumball_warm_tips(origin, region, rv3d):
-            d2 = np.minimum(d2, osnap.rects_distance2(rects, tip)[idx])
+        points = [mouse, *_gumball_warm_tips(origin, region, rv3d)]
+        native_d2 = native_selection.min_screen_rect_distances2(rects, points, idx)
+        if native_d2 is not None:
+            d2 = native_d2
     for i, d in zip(idx.tolist(), d2.tolist()):
         e = entries[i]
         if e[3] is not None or e[2] is None or e[0] in drop:
@@ -16031,14 +16052,14 @@ def _snap_targets(exclude_names=(), reach=None):
     kept_names = set()
     entries = _snap_index_entries()
     # A pane's reach (`_snap_reach`) is tested for EVERY entry at once with
-    # `osnap.boxes_reach` -- the same rule box by box (spike/test_curve_pick.py holds
+    # `native_selection.reached_aabb_indices` -- the same rule box by box (spike/test_curve_pick.py holds
     # the two equal). Batch testing avoids a Python loop on the first Gumball move.
     keep = compact = None
     if reach is not None and getattr(reach, "view", None) is not None and entries:
         try:
             compact = _snap_reach_indices(entries, reach)
-            if compact is None:
-                keep = _snap_reach_mask(entries, reach)
+        except native_selection.REFUSALS:
+            raise
         except Exception:  # noqa: BLE001
             keep = compact = None
     source = ((i, entries[i]) for i in compact) if compact is not None else enumerate(entries)
@@ -16088,7 +16109,7 @@ def _snap_reach(region, rv3d, mouse, radius_px):
     return reach
 
 
-#: ``(entries list, lo (N, 3), hi (N, 3), has extent (N,))`` for `_snap_reach_mask`.
+#: ``(entries list, lo (N, 3), hi (N, 3), has extent (N,))`` for `_snap_reach_indices`.
 _snap_boxes = [None]
 
 
@@ -16112,28 +16133,19 @@ def _snap_reach_data(entries, reach):
         matrix, width, height = reach.view
         rects = native_selection.screen_rects_from_aabbs(
             lo, hi, matrix, width, height)
-        if rects is None:
-            rects = osnap.boxes_screen_rects(lo, hi, matrix, width, height)
         c[4], c[5] = reach.view, rects
     return has, rects
 
 
 def _snap_reach_indices(entries, reach):
-    """Compact ordered native indices, or ``None`` for the full-mask fallback."""
+    """Compact ordered native indices of snap entries that can reach the cursor, or None if declined."""
     if reach.radius_px is None or reach.mouse is None:
         return tuple(range(len(entries)))
     has, rects = _snap_reach_data(entries, reach)
+    if rects is None:
+        return None
     return native_selection.reached_screen_rect_indices(
         rects, has, reach.mouse, reach.radius_px, osnap.RECT_MARGIN_PX)
-
-
-def _snap_reach_mask(entries, reach):
-    """Boolean per entry retained as the complete old-library fallback."""
-    import numpy as np
-    if reach.radius_px is None or reach.mouse is None:
-        return np.ones(len(entries), dtype=bool)
-    has, rects = _snap_reach_data(entries, reach)
-    return osnap.rects_reach(rects, reach.mouse, reach.radius_px) | ~has
 
 
 def active_snap():
@@ -16228,6 +16240,7 @@ _curve_display_density = {}
 #: True while a re-tessellation timer is armed, so a burst of draw passes during a
 #: scroll arms ONE pass and not one per frame.
 _retess_armed = False
+_retess_selection_error_logged = False
 
 #: Set by `note_view_zoom`, read by the timer. The pane that changed is irrelevant to
 #: the work (a curve has one display mesh shared by all four panes), so only the
@@ -16262,7 +16275,7 @@ def note_view_zoom(region, rv3d):
     `pixels_per_unit` and arms a one-shot timer ONLY when the largest pane scale moved
     by more than `RETESS_PPU_STEP` since the last pass, or the document changed.
     """
-    global _retess_armed, _retess_ppu
+    global _retess_armed, _retess_ppu, _retess_selection_error_logged
     if region is None or rv3d is None:
         return
     # measured at the ORBIT CENTRE: in a perspective pane the scale at the world origin
@@ -16387,7 +16400,7 @@ def _retess_tick():
     curves are drawn one by one until they fold back into the batches."""
     import time
 
-    global _retess_armed, _retess_ppu
+    global _retess_armed, _retess_ppu, _retess_selection_error_logged
     if navigating():
         return NAV_QUIET_S
     live = _live_region_pointers()
@@ -16411,8 +16424,17 @@ def _retess_tick():
             # re-plans, a pan re-plans what is on screen now, and the slices already
             # done are simply re-judged by the hysteresis
             deferred = []
+            try:
+                visible = _visible_curve_names()
+            except native_selection.REFUSALS as exc:
+                if not _retess_selection_error_logged:
+                    _retess_selection_error_logged = True
+                    msg = f"Zoom visibility check failed ({type(exc).__name__}): {exc}"
+                    app_state.log(msg)
+                    print(f"[narwhal3d] {msg}")
+                visible = None
             job.update(ppu=ppu, doc=doc, moved=moved,
-                       queue=_retess_queue(ppu, _visible_curve_names(), deferred),
+                       queue=_retess_queue(ppu, visible, deferred),
                        deferred=len(deferred))
         objects = None
         t0 = time.perf_counter()
@@ -16445,7 +16467,7 @@ def _visible_curve_names():
         if st is None or not st["pick_names"]:
             return None
         names = st["pick_names"]
-        seen = np.zeros(len(names), dtype=bool)
+        seen = set()
         for win in bpy.context.window_manager.windows:
             for area in win.screen.areas:
                 if area.type != "VIEW_3D":
@@ -16456,9 +16478,16 @@ def _visible_curve_names():
                     continue
                 m = np.array(sp.region_3d.perspective_matrix, dtype=np.float64)
                 w, h = reg.width, reg.height
-                seen |= osnap.boxes_reach(st["pick_lo"], st["pick_hi"], m, w, h,
-                                          (w / 2.0, h / 2.0), 0.5 * (w * w + h * h) ** 0.5)
-        return {names[i] for i in np.flatnonzero(seen)}
+                reached = native_selection.reached_aabb_indices(
+                    st["pick_lo"], st["pick_hi"], m, w, h,
+                    (w / 2.0, h / 2.0), 0.5 * (w * w + h * h) ** 0.5,
+                    osnap.RECT_MARGIN_PX)
+                if reached is None:
+                    return None
+                seen.update(reached)
+        return {names[i] for i in seen}
+    except native_selection.REFUSALS:
+        raise
     except Exception:  # noqa: BLE001
         return None
 
@@ -21894,8 +21923,8 @@ _pick_boxes = {"key": None, "unbounded": False, "lo": None, "hi": None}
 
 def _pick_could_hit(region, rv3d, rx, ry):
     """False only when NO object Blender's picker could hit lies near region pixel
-    (rx, ry): every visible non-curve object's world box is projected (`osnap.
-    boxes_reach`, exact for boxes in front of the eye, conservative otherwise) and none
+    (rx, ry): every visible non-curve object's world box is projected (`native_selection.
+    reached_aabb_indices`, exact for boxes in front of the eye, conservative otherwise) and none
     comes within `PICK_OBJECT_CULL_PX`. Curves are not Blender's to pick (app-drawn).
     Anything that is not a mesh cannot be bounded this way, so it keeps the picker on.
 
@@ -21945,19 +21974,14 @@ def _pick_could_hit(region, rv3d, rx, ry):
     try:
         matrix = np.array(rv3d.perspective_matrix, dtype=np.float64)
         mouse = (float(rx), float(ry))
-        rects = native_selection.screen_rects_from_aabbs(
-            los, his, matrix, float(region.width), float(region.height))
-        if rects is None:
-            keep = osnap.boxes_reach(
-                los, his, matrix, float(region.width), float(region.height),
-                mouse, PICK_OBJECT_CULL_PX)
-        else:
-            keep = osnap.rects_reach(rects, mouse, PICK_OBJECT_CULL_PX)
+        reached = native_selection.reached_aabb_indices(
+            los, his, matrix, float(region.width), float(region.height),
+            mouse, PICK_OBJECT_CULL_PX, osnap.RECT_MARGIN_PX)
     except native_selection.REFUSALS:
         raise
     except Exception:  # noqa: BLE001
         return True
-    return bool(keep.any())
+    return True if reached is None else bool(reached)
 
 
 def _pick_object_at(area, space, region, rx, ry):

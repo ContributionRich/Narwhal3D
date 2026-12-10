@@ -487,11 +487,13 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
         &[
             "native/selection_core/Cargo.toml",
             "native/selection_core/src/lib.rs",
+            "native/selection_core/tests/osnap_retirement.rs",
             "scripts/build_selection_core.py",
             "scripts/verify_selection_core.py",
             "spike/test_native_selection.py",
             "spike/test_rust_selection_core.py",
             "spike/test_selection_core_packaging.py",
+            "spike/test_selection_core_retirement.py",
         ],
     ),
     (
