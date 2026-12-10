@@ -1465,6 +1465,35 @@ class NarwhalModel:
         _mark_all(self.file)                # memberships were renumbered by the rewrite
         return len(unused)
 
+    def unused_material_indices(self):
+        """Material-table indices no object attribute and no layer refers to (Rust-backed).
+
+        OURS: any `MaterialIndex` or `RenderMaterialIndex` reference counts as use, whatever
+        the object's material source, so nothing that might be in use is ever purged."""
+        references = [int(o.Attributes.MaterialIndex) for o in self.file.Objects]
+        references += [int(self.file.Layers[i].RenderMaterialIndex)
+                       for i in range(len(self.file.Layers))]
+        return list(_purge_groups_api().unused_material_indices(len(self.file.Materials), references))
+
+    def purge_unused_materials(self):
+        """Delete every material no object or layer uses; returns how many were deleted.
+
+        MEASURED (rhino3dm 8.35): materials A, B, C, D with an object on C and a layer on A;
+        `Materials.Delete(<id of B>)`, then a write and re-read (`_round_trip`) leaves A, C, D,
+        the layer still on A (index 0) and the object's index moved 2 -> 1, still on C. The
+        Undo snapshot carries the material table and each layer's material index, so one Undo
+        restores every material at its original index.
+        """
+        unused = self.unused_material_indices()
+        if not unused:
+            return 0
+        ids = [str(self.file.Materials[i].Id) for i in unused]
+        for material_id in ids:
+            self.file.Materials.Delete(material_id)
+        self._round_trip()
+        _mark_all(self.file)          # object material indices were renumbered by the rewrite
+        return len(unused)
+
     def set_layer_visible(self, index: int, visible: bool):
         self.file.Layers[index].Visible = bool(visible)
 
