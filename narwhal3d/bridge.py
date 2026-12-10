@@ -4934,7 +4934,9 @@ def prepare_subobject_replays(objects):
 
     The thread only moves bytes: it calls the native replay (a ctypes call that releases
     the GIL and builds its own independent OCCT shapes) and stores the exact BinTools
-    result. Nothing is registered, decoded or attached to the document here; a later pick
+    result. The native library links its OWN OCCT copy, separate from OCP's, so the
+    thread never shares OCCT data with the main thread; overlap is limited to
+    independent data in two kernel copies. Nothing is registered, decoded or attached to the document here; a later pick
     decodes the bytes on the main thread exactly as `from_recipe` would. A replay the
     native side refuses in-process (supervised Cap trees) is skipped and still replays on
     demand. Returns the number of recipes queued. Orchestration only (Python owns threads).
