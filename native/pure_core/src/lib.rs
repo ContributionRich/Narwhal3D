@@ -73,6 +73,7 @@ pub mod pipe_options;
 pub mod planar_area;
 pub mod preview_primitives;
 pub mod primitive_modes;
+pub mod print2d;
 pub mod printwidths;
 pub mod purge_groups;
 pub mod python_norm;

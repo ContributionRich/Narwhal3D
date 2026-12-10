@@ -852,6 +852,7 @@ PURE_SUITES=(
     spike/test_interpolate.py
     spike/test_vector_export.py
     spike/test_native_vector_export.py
+    spike/test_native_print2d.py
     spike/test_print_export_units.py
     spike/test_native_command_search.py
     spike/test_native_coil.py
