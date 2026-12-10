@@ -302,9 +302,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native scene-publication equivalence suite (blocker A5),
 // and the opt-in A7 native automation servicing owned-GUI suite,
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
+// and PR #283 (MoveFace ToBoundary and MoveEdge DirectionConstraint).
 const REVIEWED_DISPATCH_SHA: &str =
-    "82db6a04a18c41ec14adfab2dc3ea7bfbccb72dc1c9eed1a59e0d5aeaa56c444";
-const REVIEWED_ADDITIONS: [&str; 56] = [
+    "37a6e8003711c753c24e2c4426a2d4a0fe9643259a3deda841faa7947d80583b";
+const REVIEWED_ADDITIONS: [&str; 57] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -473,6 +474,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_project_cmd.py
 "#,
     r#"    spike/test_offset_options.py
+"#,
+    r#"    spike/test_move_face_edge_constraints.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
