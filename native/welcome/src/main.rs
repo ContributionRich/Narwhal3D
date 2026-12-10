@@ -47,13 +47,7 @@ const DOWNLOAD_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(180);
-const NEW_UNITS: [(&str, &str); 5] = [
-    ("Millimeters", "Millimeters"),
-    ("Centimeters", "Centimeters"),
-    ("Meters", "Meters"),
-    ("Inches", "Inches"),
-    ("Feet", "Feet"),
-];
+use narwhal_startup::request::{Request, NEW_UNITS};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -185,9 +179,14 @@ impl PendingRequest {
         argument: Option<&str>,
         now: Instant,
     ) -> std::io::Result<Self> {
+        // Refuse before creating anything: the bridge must never receive a request it
+        // cannot carry out exactly.
+        let payload = Request::parse(action, argument)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?
+            .payload();
         let temporary = request.with_extension("tmp");
         let mut file = fs::File::create(&temporary)?;
-        file.write_all(request_payload(action, argument).as_bytes())?;
+        file.write_all(payload.as_bytes())?;
         file.sync_all()?;
         Ok(Self {
             temporary,
@@ -336,15 +335,6 @@ fn replace_request(temporary: &Path, request: &Path) -> std::io::Result<()> {
         Err(error) => return Err(error),
     }
     fs::rename(temporary, request)
-}
-
-fn request_payload(action: &str, argument: Option<&str>) -> String {
-    let mut payload = format!("{action}\n");
-    if let Some(argument) = argument {
-        payload.push_str(argument);
-        payload.push('\n');
-    }
-    payload
 }
 
 fn is_ready_line(line: &str) -> bool {
@@ -2039,12 +2029,12 @@ impl WelcomeApp {
             .num_columns(2)
             .spacing([10.0, 10.0])
             .show(ui, |ui| {
-                for (index, (label, unit)) in NEW_UNITS.into_iter().enumerate() {
+                for (index, unit) in NEW_UNITS.into_iter().enumerate() {
                     if ui
                         .add_sized(
                             [width, 42.0],
                             egui::Button::new("")
-                                .left_text(label)
+                                .left_text(unit)
                                 .stroke(Stroke::new(1.0, self.theme.palette().border_strong)),
                         )
                         .clicked()
@@ -2747,11 +2737,11 @@ mod tests {
     use super::{
         asset_matches_platform, digest_matches, error_chain, is_ready_line, parse_args_from,
         parse_sha256, parse_version, progress_state, read_limited, recent_files_from,
-        replace_request, request_payload, safe_absolute_path, select_release, supervise_child,
+        replace_request, safe_absolute_path, select_release, supervise_child,
         trusted_production_host, validate_windows_update_paths, GithubRelease, PendingRequest,
         ReleaseAsset, RuntimeEvent, UpdatePlatform, WelcomeLifetime, API_RESPONSE_LIMIT,
-        ATTENTION_GRACE_SECONDS, CONNECT_TIMEOUT, DOWNLOAD_LIMIT, EXIT_PENDING, NEW_UNITS,
-        READY_MARKER, REQUEST_TIMEOUT, SUBMIT_DELAY, UPDATE_USER_AGENT, WINDOWS_UPDATER_SCRIPT,
+        ATTENTION_GRACE_SECONDS, CONNECT_TIMEOUT, DOWNLOAD_LIMIT, EXIT_PENDING, READY_MARKER,
+        REQUEST_TIMEOUT, SUBMIT_DELAY, UPDATE_USER_AGENT, WINDOWS_UPDATER_SCRIPT,
     };
     use std::fs;
     use std::io::Cursor;
@@ -3211,23 +3201,20 @@ mod tests {
     }
 
     #[test]
-    fn request_payload_and_new_units_are_line_oriented_and_exact() {
-        assert_eq!(request_payload("new", None), "new\n");
-        assert_eq!(request_payload("new", Some("Inches")), "new\nInches\n");
-        assert_eq!(
-            request_payload("open", Some("/models/Clock face.3dm")),
-            "open\n/models/Clock face.3dm\n"
-        );
-        assert_eq!(
-            NEW_UNITS,
-            [
-                ("Millimeters", "Millimeters"),
-                ("Centimeters", "Centimeters"),
-                ("Meters", "Meters"),
-                ("Inches", "Inches"),
-                ("Feet", "Feet"),
-            ]
-        );
+    fn pending_request_refuses_what_the_bridge_cannot_carry_out() {
+        let root = temporary_dir("refused-publisher");
+        let request = root.join("welcome.request");
+        for (action, argument) in [("new", Some("Furlongs")), ("new", None), ("save", None)] {
+            let error = PendingRequest::prepare(&request, action, argument, Instant::now())
+                .err()
+                .expect("refused");
+            assert!(
+                error.to_string().contains("welcome request refused"),
+                "{error}"
+            );
+        }
+        assert!(!request.exists() && !request.with_extension("tmp").exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

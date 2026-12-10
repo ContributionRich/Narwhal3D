@@ -154,3 +154,64 @@ bootstrap admission checks in `spike/test_welcome.py`, and `actual_gui_startup` 
 `native/host_core/host/actual_host.rs`, which starts the real runtime in background and
 windowed mode with an inherited stale marker and reads back the state before any
 application code runs.
+
+## 7. Third slice: the welcome request vocabulary
+
+Measured on `be150d8c` before this slice: rows 6–9 (preferences, splash, empty scene,
+units) and row 13 (launch-file resolution) were already native. The pure decisions left
+in `launch/bootstrap.py` were the welcome's unit vocabulary with a silent `Millimeters`
+default, the launch-file protocol check, the per-process native marker check, and the
+status-strip height default.
+
+* `native/startup/src/request.rs` owns the welcome request: the actions (`open`,
+  `open-dialog`, `new`), the units `new` may carry (`NEW_UNITS`), and the exact payload.
+  `Request::parse` refuses by name an unknown action or unit, a `new` without a unit, an
+  `open` without a path or with a line break. The welcome builds every request through it
+  and writes nothing for a refused one.
+* `configure_runtime` hands the vocabulary to the runtime as `NARWHAL3D_WELCOME_UNITS`.
+* `launch/bootstrap.py` keeps no unit list and no default. It admits a unit only if that
+  variable lists it, and otherwise logs `welcome refused unit … not in
+  NARWHAL3D_WELCOME_UNITS` and does nothing, so a missing hand-over refuses every unit.
+
+Retired from `launch/bootstrap.py`: `_WELCOME_UNITS` and the `Millimeters` default. The
+Python retirement ledger accepts only `narwhal3d/*.py` paths, so like `launch/open_arg.py`
+this retirement is recorded here. Mutants seen RED: `Request::parse` admitting any unit;
+`configure_runtime` dropping the variable; the welcome ignoring a refusal; the bridge
+skipping membership; the bridge dropping its empty-unit guard.
+
+Still in Python, with the reason:
+
+| decision | why it stays |
+|---|---|
+| `NARWHAL3D_STATUSBAR_HEIGHT` default | about 20 GUI harnesses start the runtime with `NARWHAL3D_DEFER_FIRST_PRESENT=1` and no height. Removing it needs the default in the runtime's startup hook (`wm_narwhal_startup.cc`), which needs a runtime build |
+| native marker pid check | it must run in the process being admitted; it is one comparison |
+| launch-file protocol check | the bridge must know whether a hand-over exists before it opens a file through the Python `Open` command |
+
+## 8. What A8 needs: native extensions without CPython
+
+The document adapter, the document observer (`observer.cpp`, entry `PyObject*
+observe_compact`) and the document mirror are CPython extension modules. Their logic is
+native, but CPython loads them and calls them with Python objects. They leave the Python
+path only when all of the following hold:
+
+1. **A host that is not Python.** Something native must own the process after startup and
+   call the libraries. Today, after `nh_startup_commit` admits the runtime, the next owner is
+   `bootstrap.py`, then `narwhal3d.register()`. A8 cannot finish before A6 removes
+   `register()`, and that needs A3 (events and timers), A4 (commands and UI) and A5 (scene
+   publication).
+2. **A plain C ABI for each library.** Each `PyObject*` entry point needs a C twin that
+   takes versioned structs or buffers, in the style of `nh_startup_profile` and
+   `nh_startup_commit`. The CPython module then becomes a thin shim over that ABI, and is
+   removed with its last Python caller.
+3. **Document access without rhino3dm objects.** The observer and the mirror read
+   `rhino3dm` objects through CPython. Without Python they need the native document (A1
+   native recipe replay, and the native save and read path) as their input.
+4. **Loading and admission.** The libraries must be located and ABI-checked like the pure,
+   selection and CorelDRAW cores in `narwhal_startup::admission`, with the same
+   no-fallback rule.
+5. **Linking.** On Linux, `host_core` is linked into the patched runtime, and the startup
+   hook links it there. The extensions could join it or be loaded by `host_core`. The Windows
+   runtime builder does not link `host_core` yet, so this needs Windows build parity.
+
+Until (1) holds, CPython stays on the path even after (2) to (5). This is a design note
+only; none of it is implemented here.

@@ -255,6 +255,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/startup/Cargo.toml",
             "native/startup/src/lib.rs",
             "native/startup/src/admission.rs",
+            "native/startup/src/request.rs",
             "native/startup/src/fixtures.rs",
             "spike/test_welcome.py",
         ],
