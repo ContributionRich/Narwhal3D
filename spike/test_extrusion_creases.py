@@ -328,6 +328,58 @@ for moved in (False, True):
     assert digest(witness) == before
 print('TRIM_HOLE_CLIP valid native trapezoid + hole; located and unlocated; exact intervals PASS')
 
+# #158: a boolean cut exactly at the profile kink leaves the crease AS a trim edge (u=1),
+# while the opposite edge's pcurve starts a hair outside it, so the face's UV bounds
+# straddle the kink. Hatching along that boundary raised HatchGen_IncoherentParity and
+# the object lost every snap. The crease is already an edge: no extra isocurve, no error.
+from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex as _MV
+from OCP.BRep import BRep_Builder
+from OCP.BRepTools import BRepTools as _BT
+from OCP.TopoDS import TopoDS_Wire
+from OCP.Geom2d import Geom2d_BSplineCurve
+from OCP.collections import Array1_gp_Pnt2d, Array1_double, Array1_int
+
+
+def _uv_bspline(points):
+    poles = Array1_gp_Pnt2d(1, len(points))
+    for i, point in enumerate(points, 1):
+        poles.SetValue(i, gp_Pnt2d(*point))
+    knots, mults = Array1_double(1, 2), Array1_int(1, 2)
+    for i in (1, 2):
+        knots.SetValue(i, i - 1.0)
+        mults.SetValue(i, len(points))
+    return Geom2d_BSplineCurve(poles, knots, mults, len(points) - 1)
+
+
+# u in [1, 2] between two kinks; both sides are exact u-iso trim edges; the curved top
+# edge ends a hair beyond each (within vertex tolerance), as the boolean result did.
+corners = [(1, 0), (2, 0), (2 + 4e-6, 2), (1 - 6e-7, 2)]
+verts = [_MV(surface.Value(*c)).Vertex() for c in corners]
+builder = BRep_Builder()
+for v in verts:
+    builder.UpdateVertex(v, 1e-5)
+wire = TopoDS_Wire()
+builder.MakeWire(wire)
+for i, seg in enumerate([((1, 0), (2, 0)), ((2, 0), (2, 2)), None, ((1, 2), (1, 0))]):
+    if seg is None:
+        top = _uv_bspline([corners[2], (1.5, 2.1), corners[3]])
+        edge = BRepBuilderAPI_MakeEdge(top, surface, verts[2], verts[3], 0, 1).Edge()
+    else:
+        start, end = seg
+        dx, dy = end[0] - start[0], end[1] - start[1]
+        line = Geom2d_Line(gp_Pnt2d(*start), gp_Dir2d(dx, dy))
+        edge = BRepBuilderAPI_MakeEdge(line, surface, verts[i], verts[(i + 1) % 4],
+                                       0, math.hypot(dx, dy)).Edge()
+    builder.Add(wire, edge)
+on_crease = BRepBuilderAPI_MakeFace(surface, wire, True).Face()
+BRepLib.BuildCurves3d_s(on_crease)
+lo, hi = _BT.UVBounds_s(on_crease)[:2]
+assert lo < 1.0 and hi > 2.0, ('witness must straddle both kinks', lo, hi)
+assert {1.0, 2.0} <= set(oc.extrusion_kink_parameters(surface.BasisCurve()))
+records = oc.extrusion_crease_curves(on_crease)
+assert records == [], records
+print('CREASE_ON_TRIM_EDGE a crease that is a trim edge adds no isocurve and no error PASS')
+
 # This is the full lifetime fixture's wrapped cubic, not a polygon substitute.
 # Support knot 9 lies outside active domain [2,8]; splitting there is invalid.
 wrapped = b.make_polyline([(0, 14, 0), (3, 14, 0), (4, 16, 0),
