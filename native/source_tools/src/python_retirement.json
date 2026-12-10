@@ -1226,6 +1226,62 @@
         ]
       },
       "issue": null
+    },
+    {
+      "id": "intersect-cut-policy-helpers",
+      "python_file": "narwhal3d/intersect.py",
+      "symbols": [
+        "_overlap_cut_params",
+        "_snap_to_cutter_ends",
+        "_departure",
+        "_dedupe_params"
+      ],
+      "bytes": 3519,
+      "native_adapter": "narwhal3d/native_cut_policy.py",
+      "native_replacement": "native/pure_core/src/curvex_cut_policy.rs narwhal_pure_core_cut_policy_snap_ends_v1 narwhal_pure_core_cut_policy_overlap_cuts_v1 narwhal_pure_core_cut_policy_plan_splits_v1",
+      "status": "retired",
+      "reachable": "none: native_cut_policy requires narwhal_pure_core and raises NativeCutPolicyError when missing or stale",
+      "evidence": {
+        "tests": [
+          "spike/test_cut_policy.py",
+          "spike/test_trim_report128.py",
+          "spike/test_curve_tools.py",
+          "spike/test_polyline_curve_hits.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/curvex_cut_policy.rs disable cutter-end snapping: report_146_c_shaped_cutter_touching_corner_snaps_to_exact_6 and ffi_maybe_uninit_short_ok_and_error_isolation RED"
+        ]
+      },
+      "issue": 308
+    },
+    {
+      "id": "intersect-cut-policy-inline",
+      "python_file": "narwhal3d/intersect.py",
+      "symbols": [
+        "split_curve_at",
+        "split_curve_by",
+        "split_curve_at_params",
+        "trim_curve_by"
+      ],
+      "bytes": 4425,
+      "native_adapter": "narwhal3d/native_cut_policy.py",
+      "native_replacement": "native/pure_core/src/curvex_cut_policy.rs narwhal_pure_core_cut_policy_plan_splits_v1 narwhal_pure_core_cut_policy_trim_select_v1",
+      "status": "retired",
+      "reachable": "none: native_cut_policy requires narwhal_pure_core; Python keeps only SDK Curve.Trim and PolyCurve.Append glue",
+      "evidence": {
+        "tests": [
+          "spike/test_cut_policy.py",
+          "spike/test_trim_report128.py",
+          "spike/test_curve_tools.py",
+          "spike/test_polyline_curve_hits.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/curvex_cut_policy.rs disable cutter-end snapping: report_146_c_shaped_cutter_touching_corner_snaps_to_exact_6 and test_report_146_corner_snap_to_exact_6 RED"
+        ]
+      },
+      "issue": 308,
+      "note": "Inline retirement: parameter deduplication, end-filtering, closed-curve seam check, and nearest-piece index selection moved to curvex_cut_policy.rs; host wrappers remain for rhino3dm Curve.Trim and PolyCurve seam join.",
+      "inline": true
     }
   ]
 }

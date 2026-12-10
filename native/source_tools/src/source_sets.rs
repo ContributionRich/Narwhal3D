@@ -306,6 +306,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/cplane_ops.rs",
             "narwhal3d/native_cplane_ops.py",
             "native/pure_core/src/curvex.rs",
+            "native/pure_core/src/curvex_cut_policy.rs",
             "native/pure_core/src/curvex_polyline_cases.rs",
             "native/pure_core/src/display.rs",
             "native/pure_core/src/display_modes.rs",
@@ -432,6 +433,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "spike/test_units_custom_and_layer_state_import.py",
             "spike/test_sweep_options.py",
             "spike/test_offset_options.py",
+            "spike/test_cut_policy.py",
         ],
     ),
     (
