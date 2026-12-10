@@ -12,7 +12,7 @@ Verifies:
   non-planar refusal, tilted-square Newell normal, shoelace area, centroid combination
   with error propagation, and `angle_between`;
 - Frozen witness capture probe (`PURE_CORE_PLANAR_AREA_PROBE`) and platform qualification
-  record (`linux/x86_64` and `win32/AMD64` qualified; macOS explicitly unqualified);
+  record (`linux/x86_64` and `win32/AMD64` qualified);
 - Missing library raises `NativeNearestError` with no Python fallback;
 - Malformed C ABI calls to all five exports are refused without writing output buffers.
 """
@@ -28,9 +28,7 @@ import types
 import rhino3dm as r3
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LIB_NAME = ("narwhal_pure_core.dll" if sys.platform == "win32" else
-            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
-            "libnarwhal_pure_core.so")
+LIB_NAME = "narwhal_pure_core.dll" if sys.platform == "win32" else "libnarwhal_pure_core.so"
 DEFAULT_LIB = (os.path.join(ROOT, "native", "pure_core", "target", "release", LIB_NAME)
                if sys.platform == "win32" else
                os.path.join(ROOT, "native", "pure_core", "target", "x86_64-unknown-linux-gnu",
@@ -176,11 +174,9 @@ except ValueError as exc:
     identity = str(exc)
 check(identity == gate.PURE_CORE_PLANAR_AREA_IDENTITY,
       "frozen witness probe matches pinned PURE_CORE_PLANAR_AREA_IDENTITY")
-check(("linux", "x86_64") in gate.PURE_CORE_PLANAR_AREA_QUALIFIED_PLATFORMS
-      and ("win32", "AMD64") in gate.PURE_CORE_PLANAR_AREA_QUALIFIED_PLATFORMS
-      and ("darwin", "arm64") not in gate.PURE_CORE_PLANAR_AREA_QUALIFIED_PLATFORMS
-      and ("darwin", "x86_64") not in gate.PURE_CORE_PLANAR_AREA_QUALIFIED_PLATFORMS,
-      "Linux x86_64 and Windows MSVC qualified; macOS explicitly unqualified")
+check(gate.PURE_CORE_PLANAR_AREA_QUALIFIED_PLATFORMS
+      == {("linux", "x86_64"), ("win32", "AMD64")},
+      "Linux x86_64 and Windows MSVC qualified")
 
 print("\n-- missing library raises NativeNearestError with no Python fallback --")
 saved_env = os.environ.get("NARWHAL_PURE_CORE")

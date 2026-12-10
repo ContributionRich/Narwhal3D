@@ -379,7 +379,7 @@
         ]
       },
       "issue": null,
-      "note": "Retired in #313: runtime parity witnesses replaced by frozen captures, Windows MSVC qualified alongside Linux x86_64, macOS explicitly unqualified, and missing library raises NativeNearestError."
+      "note": "Retired in #313: runtime parity witnesses replaced by frozen captures, Linux x86_64 and Windows MSVC qualified, and missing library raises NativeNearestError."
     },
     {
       "id": "arclength-inversion",
