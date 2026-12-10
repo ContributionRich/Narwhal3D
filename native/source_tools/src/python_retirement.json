@@ -1768,6 +1768,29 @@
       },
       "issue": null,
       "note": "Dead wrapper of the retired occt_backend.document_exclusive_volume."
+    },
+    {
+      "bytes": 3131,
+      "evidence": {
+        "mutants": [
+          "recipe_surfaces.inc polyhedron: BRepAlgoAPI_Check validity refusal disabled -> Rust kernel_rejections_fail_explicitly RED (apex-through octahedron built)"
+        ],
+        "tests": [
+          "spike/test_local_brep_move_oracle.py",
+          "native/geometry_core/src/recipe_surfaces.rs"
+        ]
+      },
+      "id": "occt-backend-make-polyhedron",
+      "issue": 496,
+      "native_adapter": "narwhal_geometry_core_recipe_replay_v1 (kind polyhedron)",
+      "native_replacement": "native polyhedron recipe via occt_backend.from_recipe",
+      "note": "Parity 9/9 against the old Python (closed, inward, open, holed, three refusals); the self-intersecting octahedron is refused by both.",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "reachable": "from_recipe({\"kind\":\"polyhedron\"})",
+      "status": "retired",
+      "symbols": [
+        "make_polyhedron"
+      ]
     }
   ]
 }

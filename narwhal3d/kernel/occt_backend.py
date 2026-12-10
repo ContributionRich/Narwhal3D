@@ -627,65 +627,24 @@ def make_prism(shape, direction, both=False, solid=True):
 
     `BRepPrimAPI_MakePrism`: a FACE sweeps into a closed SOLID (its two copies are the
     caps), exact -- a planar face of area A gives volume A |d| with every face analytic.
-    `solid=False` extrudes only the face's BOUNDARY (the side surfaces, open), as the reference CAD application's
-    Solid=No. `both` = BothSides: the result runs from -direction to +direction (twice as
-    long, MEASURED: "creating the object twice as long as you indicate").
+    `solid=False` extrudes only the face's BOUNDARY (the side surfaces, open), as the
+    reference CAD application's Solid=No. `both` = BothSides: the result runs from
+    -direction to +direction (twice as long, MEASURED: "creating the object twice as long
+    as you indicate").
+
+    NATIVE: the operand travels as an exact `native_master` snapshot inside a transient
+    `prism` recipe, so a live extrusion and its replay run the same C++ -- including the
+    validity check. A swept face can fold into a closed, BRepCheck-valid shell whose caps
+    intersect (positive volume alone missed that in the Freeform STEP fixture), so a solid
+    is refused as "invalid or self-intersecting". A single planar face swept off its plane
+    checks the face instead of every side-face pair, which is exact for that case.
     """
     _need()
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
-    from OCP.BRepTools import BRepTools
-    from OCP.gp import gp_Trsf, gp_Vec
-
     d = [float(v) for v in direction]
     if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) <= 0.0:
         raise KernelError("the extrusion distance is zero")
-    base = shape
-    if not solid:
-        from OCP.BRep import BRep_Builder
-        from OCP.TopoDS import TopoDS_Compound
-
-        comp = TopoDS_Compound()
-        builder = BRep_Builder()
-        builder.MakeCompound(comp)
-        for f in unique_faces(shape):
-            builder.Add(comp, BRepTools.OuterWire_s(f))
-            for w in _inner_wires(f):
-                builder.Add(comp, w)
-        base = comp
-    try:
-        if both:
-            t = gp_Trsf()
-            t.SetTranslation(gp_Vec(-d[0], -d[1], -d[2]))
-            base = BRepBuilderAPI_Transform(base, t, True).Shape()
-            d = [2 * v for v in d]
-        mk = BRepPrimAPI_MakePrism(base, gp_Vec(*d))
-        mk.Build()
-        if not mk.IsDone():
-            raise KernelError("the extrusion did not complete")
-        out = mk.Shape()
-    except KernelError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"could not extrude: {e}") from e
-    if solid and solid_count(out):
-        # OCP-handle validation, not Python geometry. A swept face can fold into
-        # a closed, BRepCheck-valid shell whose caps intersect; positive volume
-        # alone missed that manufacturing defect in the Freeform STEP fixture.
-        from OCP.BRepAlgoAPI import BRepAlgoAPI_Check
-
-        try:
-            valid = BRepAlgoAPI_Check(out, True, True).IsValid()
-        except Exception as exc:  # noqa: BLE001
-            raise KernelError(f"could not validate the solid extrusion: {exc}") from exc
-        if not valid:
-            raise KernelError("the solid extrusion is invalid or self-intersecting")
-    if solid and solid_count(out) == 1 and volume(out) < 0:
-        from OCP.TopoDS import TopoDS
-
-        out = TopoDS.Solid(out.Reversed()) if out.ShapeType().name == "TopAbs_SOLID" \
-            else out.Reversed()
-    return out
+    return from_recipe({"kind": "prism", "a": native_master_recipe(shape), "dir": d,
+                        "both": bool(both), "solid": bool(solid)})
 
 
 def _inner_wires(face):
@@ -2756,76 +2715,6 @@ def _face_type_name(face):
         return str(BRepAdaptor_Surface(face).GetType()).split("_")[-1].upper()
     except Exception:  # noqa: BLE001
         return "not a plane"
-
-
-def make_polyhedron(vertices, faces, open_shell=False):
-    """Build a closed, valid solid of planar polygon faces (`planar_polyhedron`'s form:
-    each face a list of loops of 1-based vertex indices, outer first, then holes).
-
-    `open_shell` (the recipe's optional `open`) instead returns the sewn SHELL, which must
-    be valid, connected and NOT closed -- Pyramid Solid=No, MEASURED in the reference CAD application as an
-    "open polysurface with 5 surfaces" (research_all_13 note 119). Each face is still an
-    exact PLANE; only the missing face makes it open.
-
-    Each face is a real PLANE bounded by straight edges through its own corners. The faces
-    are sewn into one shell, and the solid is turned outward if it came back inside-out
-    (the `cap_planar_holes` lesson). Refused by name if a face is not planar, the result
-    is not airtight, or `BRepAlgoAPI_Check` finds it self-intersecting.
-    """
-    _need()
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Check
-    from OCP.BRepBuilderAPI import (BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon,
-                                    BRepBuilderAPI_MakeSolid, BRepBuilderAPI_Sewing)
-    from OCP.ShapeFix import ShapeFix_Face
-    from OCP.TopAbs import TopAbs_ShapeEnum
-    from OCP.TopoDS import TopoDS
-    from OCP.gp import gp_Pnt
-
-    pts = [gp_Pnt(*[float(c) for c in v]) for v in vertices]
-
-    def wire(loop, i):
-        poly = BRepBuilderAPI_MakePolygon()
-        for j in loop:
-            poly.Add(pts[int(j) - 1])
-        poly.Close()
-        if not poly.IsDone():
-            raise KernelError(f"face {i}'s corners do not make a polygon")
-        return poly.Wire()
-
-    sew = BRepBuilderAPI_Sewing(1e-7)
-    for i, loops in enumerate(faces, start=1):
-        mk = BRepBuilderAPI_MakeFace(wire(loops[0], i), True)
-        if not mk.IsDone():
-            raise KernelError(f"face {i}'s corners are not in one plane")
-        for hole in loops[1:]:
-            mk.Add(wire(hole, i))
-        face = mk.Face()
-        if len(loops) > 1:
-            fix = ShapeFix_Face(face)          # a hole must run opposite to its outer loop
-            fix.FixOrientation()
-            fix.Perform()
-            face = fix.Face()
-        sew.Add(face)
-    sew.Perform()
-    sewed = sew.SewedShape()
-    if sewed.ShapeType() != TopAbs_ShapeEnum.TopAbs_SHELL:
-        raise KernelError("the faces did not sew into a single shell")
-    if open_shell:
-        shell = TopoDS.Shell(sewed)
-        if not is_valid(shell):
-            raise KernelError("the open shell is not valid")
-        if BRepBuilderAPI_MakeSolid(shell).IsDone() and is_airtight(
-                BRepBuilderAPI_MakeSolid(shell).Solid()):
-            raise KernelError("an open polyhedron's faces close into a solid")
-        return shell
-    solid = BRepBuilderAPI_MakeSolid(TopoDS.Shell(sewed)).Solid()
-    if not is_airtight(solid):
-        raise KernelError("the faces do not close into a solid")
-    if volume(solid) < 0:
-        solid = TopoDS.Solid(solid.Reversed())
-    if not BRepAlgoAPI_Check(solid).IsValid():
-        raise KernelError("the result intersects itself")
-    return solid
 
 
 def _sample_edge(edge, deflection, angle):

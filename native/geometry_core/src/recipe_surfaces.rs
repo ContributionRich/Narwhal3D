@@ -1,7 +1,7 @@
 //! Native recipe replay of the swept and surface kinds: pipe (incl. tapered), sweep1,
 //! edge_surface, shell, thick_surface, polyhedron and split_piece. Mirrors
 //! `occt_backend.make_pipe` (retired) / `make_pipe_tapered` / `make_sweep1` / `make_edge_surface` /
-//! `make_shell` (retired) / `make_thick_surface` (retired) / `make_polyhedron` / `split_piece`.
+//! `make_shell` (retired) / `make_thick_surface` (retired) / `make_polyhedron` (retired) / `split_piece`.
 //! Rust parses and validates; `cpp/recipe_surfaces.inc` executes the OCCT calls.
 
 use crate::recipe::{refuse, Refusal, Replay};
@@ -734,6 +734,9 @@ mod tests {
             ("polyhedron", format!(r#"{{"kind":"polyhedron","vertices":{pyramid_v},"faces":[[[1,2,5]],[[2,3,5]],[[3,4,5]],[[4,1,5]]]}}"#)),
             // all five faces and open=true: they close, so it is not an open shell
             ("polyhedron", format!(r#"{{"kind":"polyhedron","vertices":{pyramid_v},"open":true,"faces":[[[1,4,3,2]],[[1,2,5]],[[2,3,5]],[[3,4,5]],[[4,1,5]]]}}"#)),
+            // closed and airtight, but the apex pushed through the far side: only the
+            // kernel's self-intersection check refuses it (the old Python did too)
+            ("polyhedron", r#"{"kind":"polyhedron","vertices":[[2,0,0],[-2,0,0],[0,2,0],[0,-2,0],[1,0,-3],[0,0,-2]],"faces":[[[1,3,5]],[[3,2,5]],[[2,4,5]],[[4,1,5]],[[3,1,6]],[[2,3,6]],[[4,2,6]],[[1,4,6]]]}"#.into()),
             // a six-face solid is not ONE face
             ("split_piece", format!(r#"{{"kind":"split_piece","a":{box10},"curves":[],"signature":{{"area":100,"centroid":[5,5,0]}}}}"#)),
             // no piece has this signature: never a different piece

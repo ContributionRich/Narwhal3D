@@ -396,7 +396,22 @@ pub(crate) fn eval_profile_kind(
                     split_at_tangents,
                 )
             };
-            replay.check(status, kind)?;
+            // Name the two refusals as the retired Python make_prism did; codes unchanged.
+            match crate::adapter_error(status) {
+                code @ crate::ERROR_POLICY_REFUSED => return Err(Refusal {
+                    code,
+                    detail:
+                        "the \"prism\" recipe: the solid extrusion is invalid or self-intersecting"
+                            .into(),
+                }),
+                code @ crate::ERROR_KERNEL_FAILURE if status != 0 => {
+                    return Err(Refusal {
+                        code,
+                        detail: "the \"prism\" recipe: the extrusion did not complete".into(),
+                    })
+                }
+                _ => replay.check(status, kind)?,
+            }
         }
         "extrude_to_boundary" => {
             if truthy(recipe.get("both"), false) {

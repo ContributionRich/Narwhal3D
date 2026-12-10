@@ -161,16 +161,15 @@ def negative_controls():
     fails(parent, shifted, "face", 2, VECTOR, "unchanged",
           "a whole-solid translation claimed as a local face move")
     sphere = ob.from_recipe({"kind": "sphere", "radius": 2.0})
-    octahedron = ob.make_polyhedron(
-        [(2, 0, 0), (-2, 0, 0), (0, 2, 0), (0, -2, 0), (0, 0, 2), (0, 0, -2)],
-        [[[1, 3, 5]], [[3, 2, 5]], [[2, 4, 5]], [[4, 1, 5]],
-         [[3, 1, 6]], [[2, 3, 6]], [[4, 2, 6]], [[1, 4, 6]]])
+    octahedron = ob.from_recipe({"kind": "polyhedron", "vertices": [
+        [2, 0, 0], [-2, 0, 0], [0, 2, 0], [0, -2, 0], [0, 0, 2], [0, 0, -2]], "faces": [
+        [[1, 3, 5]], [[3, 2, 5]], [[2, 4, 5]], [[4, 1, 5]],
+        [[3, 1, 6]], [[2, 3, 6]], [[4, 2, 6]], [[1, 4, 6]]]})
     fails(sphere, octahedron, "face", 1, (0.0, 0.0, 0.0), "topology",
           "a faceted octahedron standing in for a sphere")
-    open_shell = ob.make_polyhedron(
-        [(2.0, 0, 0), (-2.0, 0, 0), (0, 2.0, 0), (0, -2.0, 0), (0, 0, 2.0)],
-        [[[1, 2, 3]], [[2, 4, 5]], [[3, 4, 1]], [[1, 4, 2]], [[2, 3, 5]]],
-        open_shell=True)
+    open_shell = ob.from_recipe({"kind": "polyhedron", "open": True, "vertices": [
+        [2.0, 0, 0], [-2.0, 0, 0], [0, 2.0, 0], [0, -2.0, 0], [0, 0, 2.0]], "faces": [
+        [[1, 2, 3]], [[2, 4, 5]], [[3, 4, 1]], [[1, 4, 2]], [[2, 3, 5]]]})
     check(not orc.verdicts(open_shell, open_shell, "vertex", 1, (0.0, 0.0, 0.0))["airtight"],
           "an open shell fails 'airtight'")
     box = ob.from_recipe({"kind": "box", "dx": 20.0, "dy": 10.0, "dz": 33.8393})
