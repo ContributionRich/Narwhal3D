@@ -533,8 +533,9 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_bevel_contours(
   });
 }
 
-// OURS: TrimAndJoin=No extracts only the exact newly generated bevel/corner analytic
-// faces into a valid TopoDS_Compound without replacing the input solid.
+// OURS: TrimAndJoin=No leaves the input solid untouched and extracts only the exact
+// newly generated bevel and corner faces into a valid TopoDS_Compound, kept trimmed
+// to the corner intersections rather than extended to untrimmed surfaces.
 template <typename Maker>
 bool extract_untrimmed_bevel_faces(
     const TopoDS_Shape& shape, Maker& mk, const BevelMap& edges,

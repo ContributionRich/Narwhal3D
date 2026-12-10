@@ -1097,6 +1097,41 @@ check(asym_m is not None and ob.face_types(asym_m) == {"CYLINDER": 2}
       and rel(asym_rebuilt_area, asym_expected_area) < 1e-6,
       f"asymmetric TrimAndJoin=No and replay both produce 2 CYLINDER faces of area 9*pi (live={asym_live_area:.6f}, replay={asym_rebuilt_area:.6f})")
 
+print("\n-- ChamferEdge TrimAndJoin=No + native from_recipe replay (12x8x6 box, d=1.5) --")
+ch_cx = Ctx([("AsymBox", ASYM_BOX)])
+ch_cmd = type(commands.COMMANDS["chamferedge"])()
+ch_cmd.begin(ch_cx)
+ch_cmd.feed("NextChamferDistance=1.5", ch_cx)
+ch_cmd.pick_edge("AsymBox", ae1, (12.0, 8.0, 3.0), "plain", ch_cx)
+ch_cmd.feed("", ch_cx)  # -> EDIT_HANDLES
+ch_cmd.feed("TrimAndJoin=No", ch_cx)
+ch_msg, ch_done = ch_cmd.feed("", ch_cx)
+ch_out = ch_cx.added[0] if ch_cx.added else None
+ch_m = kernel.master_of(ch_out) if ch_out is not None else None
+ch_r = kernel.recipe_of(ch_out) if ch_out is not None else None
+ch_expected_area = math.sqrt(2.0) * 1.5 * 6.0
+ch_live_area = (sum(ob.mass_properties(f, solid=False)["area"] for f in ob.unique_faces(ch_m))
+                if ch_m is not None else 0.0)
+ch_box_after = ch_cx.geom_by_name("AsymBox")
+ch_box_r = kernel.recipe_of(ch_box_after) if ch_box_after is not None else None
+ch_box_m = ob.from_recipe(ch_box_r) if ch_box_r is not None else None
+check(ch_done and "AsymBox" in ch_cx.names() and ch_box_m is not None
+      and ob.face_types(ch_box_m) == {"PLANE": 6}
+      and rel(ob.volume(ch_box_m), 12.0 * 8.0 * 6.0) < 1e-9,
+      f"ChamferEdge TrimAndJoin=No leaves input 12x8x6 box intact ({ch_cx.names()}; {ch_msg!r})")
+check(ch_m is not None and ob.face_types(ch_m) == {"PLANE": 1}
+      and len(ob.unique_faces(ch_m)) == 1
+      and rel(ch_live_area, ch_expected_area) < 1e-6,
+      f"ChamferEdge TrimAndJoin=No extracts only 1 PLANE chamfer face of area sqrt(2)*1.5*6 ({ob.face_types(ch_m) if ch_m else None}, area={ch_live_area:.6f} vs {ch_expected_area:.6f})")
+ch_rebuilt = ob.from_recipe(ch_r) if ch_r is not None else None
+ch_rebuilt_area = (sum(ob.mass_properties(f, solid=False)["area"] for f in ob.unique_faces(ch_rebuilt))
+                   if ch_rebuilt is not None else 0.0)
+check(ch_r is not None and ch_r.get("trim_and_join") is False
+      and ch_rebuilt is not None and ob.face_types(ch_rebuilt) == {"PLANE": 1}
+      and len(ob.unique_faces(ch_rebuilt)) == 1
+      and rel(ch_rebuilt_area, ch_expected_area) < 1e-6,
+      f"from_recipe replays ChamferEdge TrimAndJoin=No with only 1 PLANE face and exact area ({ob.face_types(ch_rebuilt) if ch_rebuilt else None}, area={ch_rebuilt_area:.6f})")
+
 print("\n-- FilletEdge Edit on real asymmetric filleted solid & FaceEdges G1 tangent exclusion --")
 filleted_asym = bridge.bevel_edges_occt(ASYM_BOX, 1.0, edge_indices=[ae1], trim_and_join=True)
 filleted_asym_m = kernel.master_of(filleted_asym) if filleted_asym is not None else None
