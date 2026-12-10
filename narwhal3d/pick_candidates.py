@@ -57,6 +57,7 @@ _objects = {}
 
 def clear():
     _cache.clear()
+    _bounds.clear()
 
 
 def forget(names):
@@ -108,8 +109,63 @@ def _mesh_display(ob):
     return (edges, [tuple(vertices[i] for i in t.vertices) for t in mesh.loop_triangles])
 
 
-def collect(ui, mode):
-    """Prepare immutable display data once per document/visibility/mode signature."""
+#: World padding of a solid's display bounds, as a fraction of its diagonal, before the
+#: reach test. Exact parts (edge samples, face triangles) and the display mesh are both
+#: inscribed in the same exact surfaces at display deflection, so they differ by far less.
+REACH_PAD = 0.02
+_bounds = {}
+
+
+def _reached_solids(ui, names, display_keys, reach):
+    """Names of the solids in `names` whose padded display bounds can reach the cursor
+    within the pick tolerance, or None (= every solid) when that cannot be decided.
+
+    Lets a pick extract exact parts only where it can possibly hit: a solid whose screen
+    rectangle misses the aperture can neither be picked nor occlude the view ray through
+    it. Projection and the rectangle query are the Rust selection core's.
+    """
+    import bpy
+    import numpy as np
+    from mathutils import Vector
+    from . import native_selection
+    if reach is None or not names:
+        return None
+    matrix, width, height, xy, tolerance = reach
+    lower, upper = [], []
+    for name in names:
+        key = display_keys.get(name)
+        known = _bounds.get(name)
+        if known is None or known[0] != key:
+            ob = bpy.data.objects.get(name)
+            box = getattr(ob, 'bound_box', None) if ob is not None else None
+            if key is None or key[0] is None or key[0][1] is None or box is None:
+                return None
+            corners = [ob.matrix_world @ Vector(c) for c in box]
+            lo = [min(c[i] for c in corners) for i in range(3)]
+            hi = [max(c[i] for c in corners) for i in range(3)]
+            pad = REACH_PAD * max(1e-9, sum((hi[i] - lo[i]) ** 2 for i in range(3)) ** 0.5) + 1e-6
+            known = (key, [v - pad for v in lo], [v + pad for v in hi])
+            _bounds[name] = known
+        lower.append(known[1])
+        upper.append(known[2])
+    rects = native_selection.screen_rects_from_aabbs(
+        np.asarray(lower, dtype=np.float64), np.asarray(upper, dtype=np.float64),
+        matrix, width, height)
+    if rects is None:
+        return None
+    hit = native_selection.reached_screen_rect_indices(
+        rects, np.ones(len(lower), dtype=np.uint8), xy, tolerance, margin=0.0)
+    if hit is None:
+        return None
+    return frozenset(names[i] for i in hit)
+
+
+def collect(ui, mode, reach=None):
+    """Prepare immutable display data once per document/visibility/mode signature.
+
+    `reach` -- ``(perspective matrix, width, height, (x, y), tolerance)`` -- limits exact
+    part extraction to solids that can reach that cursor (`_reached_solids`); the rest
+    are left out, which cannot change the pick there."""
     import bpy
     import rhino3dm as r3
     blocked = ui._unpickable_names_cached()
@@ -134,8 +190,15 @@ def collect(ui, mode):
             display_keys[name] = (ob.as_pointer(), mesh.as_pointer() if mesh else None,
                                   tuple(tuple(row) for row in ob.matrix_world),
                                   getattr(mesh, 'narwhal_boundary_wires', False))
+    changed = dg.get('changed', {}) if dg is not None else {}
+    reached = None
+    if mode != 'object':
+        solids = [name for name, _s, _l, geom, _a in visible
+                  if not isinstance(geom, (r3.Curve, r3.Point)) and name not in blocked]
+        stamps = {name: (display_keys.get(name), changed.get(name, 0)) for name in solids}
+        reached = _reached_solids(ui, solids, stamps, reach)
     signature = (ui._doc_key(), tuple((row[0], str(row[4].Id)) for row in visible),
-                 frozenset(blocked), mode, tuple(display_keys.items()))
+                 frozenset(blocked), mode, tuple(display_keys.items()), reached)
     # Geometry and visibility serials, NOT `dg['serial']`: every depsgraph update moves that, and
     # a click's own selection change is one, so it forced a full rebuild on the next click.
     revision = ((id(rows), dg.get('vis', 0), max(dg.get('changed', {}).values(), default=0),
@@ -192,8 +255,15 @@ def collect(ui, mode):
                                       lines, triangles))
             current[key] = (stamp, out[start:])
             continue
+        if reached is not None and name not in reached:
+            # Cannot reach the cursor: not extracted. Keep its earlier candidates.
+            key = (name, mode, name in blocked)
+            if key in previous:
+                current[key] = previous[key]
+            continue
         if parts_by_name is None:
-            parts_by_name = ui._brep_parts_all()
+            parts_by_name = (ui._brep_parts_all() if reached is None
+                             else ui._brep_parts_all(set(reached)))
         parts = parts_by_name.get(name) or {}
         key = (name, mode, name in blocked)
         known = previous.get(key)
@@ -281,8 +351,9 @@ def at(ui, area, space, region, x, y, mode='object'):
     if (rv is None or region is None
             or not (0 <= x < region.width and 0 <= y < region.height)):
         return []
-    candidates, lines, indices = collect(ui, mode)
     tolerance = ui.SUBOBJECT_PICK_PX if mode != 'object' else ui.CURVE_PICK_PX
+    candidates, lines, indices = collect(
+        ui, mode, reach=(rv.perspective_matrix, region.width, region.height, (x, y), tolerance))
     # Existing Rust box queries reject remote candidates before Python unpacks
     # hit rows or invokes BVHs. Bounds are rejection-only, never acceptance.
     view_key = (tuple(tuple(row) for row in rv.perspective_matrix), region.width, region.height)
