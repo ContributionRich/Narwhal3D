@@ -19,7 +19,7 @@ const ERR_NULL: i32 = -1;
 const ERR_INPUT: i32 = -2;
 /// A well-formed call whose curve record this does not read.
 const NOT_RECOGNISED: i32 = 1;
-const SAMPLES_PER_SPAN: usize = 6;
+pub(crate) const SAMPLES_PER_SPAN: usize = 6;
 const MAX_NEWTON: usize = 60;
 const PARAM_EPS: f64 = 1e-12;
 pub(crate) const MAX_ORDER: usize = 32;
@@ -553,7 +553,11 @@ where
 {
     Ok(eval(t, 0)?.ok_or(-4)?[0])
 }
-fn search_with<E>(
+/// OURS: an interval answer must beat the Newton answer by more than this (relative)
+/// to replace it, so smooth curves keep their exact Newton foot bit for bit.
+const KINK_GAIN: f64 = 1e-13;
+
+pub(crate) fn search_with<E>(
     eval: &mut E,
     target: [f64; 3],
     closed: bool,
@@ -575,8 +579,11 @@ where
     }
     params.push(breaks[breaks.len() - 1]);
     let mut dists = Vec::with_capacity(params.len());
+    let mut points = Vec::with_capacity(params.len());
     for &t in &params {
-        dists.push(dist(evaluated_point(eval, t)?, target))
+        let c = evaluated_point(eval, t)?;
+        points.push(c);
+        dists.push(dist(c, target))
     }
     let (mut best_t, mut best_d) = (f64::NAN, f64::INFINITY);
     for (&t, &d) in params.iter().zip(&dists) {
@@ -591,6 +598,34 @@ where
         if nd < best_d {
             best_t = nt;
             best_d = nd
+        }
+    }
+    // Newton on g(t) = (C - P) . C' assumes C is smooth around the seed, and the seeds
+    // are only the sampled local minima. At a kink (a polycurve segment joint, a
+    // polyline vertex, a degree-1 or multiple knot) a closer foot can sit in an
+    // interval with no seed, or Newton converges onto the kink from the wrong side.
+    // So every sample interval that could still hold a closer point gets its own
+    // Newton, started at its middle and clamped to it. A point X
+    // between samples A and B has |PX| >= (|PA| + |PB| - |AB|) / 2 on a straight
+    // piece; OURS: a tenth of the chord is allowed for a curved piece's bulge.
+    // The answer is only ever replaced by a strictly closer one.
+    let mut intervals: Vec<(f64, usize)> = (0..params.len() - 1)
+        .map(|k| {
+            let chord = dist(points[k], points[k + 1]);
+            ((dists[k] + dists[k + 1] - chord) / 2.0 - 0.1 * chord, k)
+        })
+        .collect();
+    intervals.sort_by(|x, y| x.0.total_cmp(&y.0));
+    for (bound, k) in intervals {
+        if bound.is_nan() || bound >= best_d {
+            break;
+        }
+        let (lo, hi) = (params[k], params[k + 1]);
+        let ct = newton_with(eval, target, 0.5 * (lo + hi), lo, hi)?;
+        let cd = dist(evaluated_point(eval, ct)?, target);
+        if cd < best_d - KINK_GAIN * (1.0 + best_d) {
+            best_t = ct;
+            best_d = cd
         }
     }
     let point = evaluated_point(eval, best_t)?;
@@ -622,10 +657,10 @@ pub fn search(curve: &Nurbs, target: [f64; 3], closed: bool) -> Closest {
     )
     .expect("infallible NURBS evaluator")
 }
-const MAX_SEARCH_SPANS: usize = 20_000;
-const MAX_SEARCH_TARGETS: usize = 100_000;
-const MAX_SEARCH_WORK: usize = 500_000_000;
-const MAX_CALLBACKS: usize = 1_000_000;
+pub(crate) const MAX_SEARCH_SPANS: usize = 20_000;
+pub(crate) const MAX_SEARCH_TARGETS: usize = 100_000;
+pub(crate) const MAX_SEARCH_WORK: usize = 500_000_000;
+pub(crate) const MAX_CALLBACKS: usize = 1_000_000;
 fn work_allowed(curve: &Nurbs, targets: usize) -> bool {
     let (lo, hi) = curve.domain();
     let spans = curve.breakpoints(lo, hi).len() - 1;
@@ -692,13 +727,13 @@ pub(crate) fn separate(inputs: &[(usize, usize)], outputs: &[(usize, usize)]) ->
     }
     true
 }
-fn finite_result(r: &Closest) -> bool {
+pub(crate) fn finite_result(r: &Closest) -> bool {
     r.t.is_finite() && r.distance.is_finite() && r.point.iter().all(|v| v.is_finite())
 }
 /// The callback search's spans: the domain ends and the knots inside it or, with no
 /// knots, `span_count` equal spans, merged closer than 1e-12 of the domain. None when
 /// there are more than `MAX_SEARCH_SPANS`. `t0 < t1` are finite, `ks` finite.
-fn callback_breaks(t0: f64, t1: f64, ks: &[f64], span_count: usize) -> Option<Vec<f64>> {
+pub(crate) fn callback_breaks(t0: f64, t1: f64, ks: &[f64], span_count: usize) -> Option<Vec<f64>> {
     let span = t1 - t0;
     let grain = span.abs() * 1e-12;
     let mut vals = vec![t0, t1];
@@ -1762,6 +1797,58 @@ pub unsafe extern "C" fn narwhal_pure_core_nearest_on_surface_callbacks_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A degree-1 curve through `pts` (homogeneous CVs, knots 0..n-1).
+    fn kinked(pts: &[[f64; 3]]) -> (Vec<f64>, Vec<f64>) {
+        let knots = (0..pts.len()).map(|i| i as f64).collect();
+        let cvs = pts.iter().flat_map(|p| [p[0], p[1], p[2], 1.0]).collect();
+        (knots, cvs)
+    }
+
+    fn segment_distance(a: [f64; 3], b: [f64; 3], p: [f64; 3]) -> f64 {
+        let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let w = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+        let t = (dot(w, d) / dot(d, d)).clamp(0.0, 1.0);
+        dist([a[0] + t * d[0], a[1] + t * d[1], a[2] + t * d[2]], p)
+    }
+
+    #[test]
+    fn a_foot_beside_a_kink_is_found_not_the_kink() {
+        // MEASURED miss: line+line, target (3.79, 0, 0) snapped to the corner (4, 0, 0).
+        let (knots, cvs) = kinked(&[[0., 0., 0.], [4., 0., 0.], [4., 3., 0.]]);
+        let curve = Nurbs::new(2, &knots, &cvs, false).unwrap();
+        let r = search(&curve, [3.79, 0., 0.], false);
+        assert!(r.distance < 1e-12, "{} at t {}", r.distance, r.t);
+        assert!((r.t - 3.79 / 4.0).abs() < 1e-12, "t {}", r.t);
+    }
+
+    #[test]
+    fn a_valley_with_no_sampled_local_minimum_is_found() {
+        // Corpus case: the closest segment's samples all fall toward a neighbour that is
+        // farther at its own foot, so no sampled local minimum lies on it.
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut rnd = |s: f64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64 * 2.0 * s - s
+        };
+        let mut worst: f64 = 0.0;
+        for _ in 0..60 {
+            let pts: Vec<[f64; 3]> = (0..7).map(|_| [rnd(10.), rnd(10.), rnd(2.)]).collect();
+            let (knots, cvs) = kinked(&pts);
+            let curve = Nurbs::new(2, &knots, &cvs, false).unwrap();
+            for _ in 0..30 {
+                let p = [rnd(12.), rnd(12.), rnd(3.)];
+                let want = pts
+                    .windows(2)
+                    .map(|w| segment_distance(w[0], w[1], p))
+                    .fold(f64::INFINITY, f64::min);
+                worst = worst.max(search(&curve, p, false).distance - want);
+            }
+        }
+        assert!(worst < 1e-9, "worst excess {worst}");
+    }
 
     fn cubic() -> (Vec<f64>, Vec<f64>) {
         // A clamped cubic with one interior knot, non-rational.

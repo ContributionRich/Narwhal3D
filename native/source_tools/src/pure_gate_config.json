@@ -125,6 +125,8 @@
       "dxf_reader24",
       "dxf_legacy_abi",
       "nearest25_golden",
+      "nearest_record_golden",
+      "nearest_answer_changes",
       "options29_engine",
       "options29_ffi",
       "options29_prompt",
@@ -351,6 +353,11 @@
       "native/pure_core/tests/fixtures/nearest25_callbacks_linux.tsv",
       "native/pure_core/tests/fixtures/nearest25_host_linux.jsonl",
       "native/pure_core/tests/fixtures/nearest25_provenance.json",
+      "native/pure_core/tests/nearest_record_golden.rs",
+      "native/pure_core/tests/fixtures/nearest_record_host_linux.tsv",
+      "native/pure_core/tests/fixtures/nearest_record_provenance.json",
+      "native/pure_core/tests/nearest_answer_changes.rs",
+      "native/pure_core/tests/fixtures/nearest_answer_changes.tsv",
       "native/pure_core/tests/options29_engine.rs",
       "native/pure_core/tests/options29_ffi.rs",
       "native/pure_core/tests/options29_prompt.rs",
@@ -544,7 +551,7 @@
     "refusal_writes": false,
     "closed_flag_2_status": -2,
     "empty_batch_status": 0,
-    "rows_sha256": "d04556bdc4e5b0abfb7d627f6eb853e069c0ba58db6465eef96cdb981f55a993"
+    "rows_sha256": "631022ee75f768e417a7e478b1aadb83b432dbc3c037395ac3133306d5f326c9"
   },
   "PURE_CORE_CURVE_HITS_EXPORT": "narwhal_pure_core_curve_curve_hits",
   "PURE_CORE_CURVE_HITS_QUALIFIED_PLATFORMS": {

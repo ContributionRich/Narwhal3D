@@ -7,10 +7,11 @@
   "public_sdk_events": 5278,
   "direct_search_sdk_events": 5601,
   "fixtures": {
-    "native/pure_core/tests/fixtures/nearest25_host_linux.jsonl": "573d49ff3d06ca3df75d42d385a59278d38c0366af750964a7d99887e34d1a2e",
-    "native/pure_core/tests/fixtures/nearest25_callbacks_linux.tsv": "43bc3ab6fb1e74fd25ffa6be7ff1f41a8aa4447484cd90788a4fcede0b5b70f4"
+    "native/pure_core/tests/fixtures/nearest25_host_linux.jsonl": "5d1ecd629d60b29448fd6854a083c0b24ded21bcc5ced26c4dc7077b31904993",
+    "native/pure_core/tests/fixtures/nearest25_callbacks_linux.tsv": "0151b2a7bb47d72244b56a40fc5b7b27eb9582efde856ab38816c3ed29d239fa"
   },
   "capture": "All original full-result/event answers captured before deleting Python engine. Later added SDK Encode input descriptions only, asserting existing answers/events unchanged. Local platform recipe replays ORIGINAL archived engine against frozen inputs and regenerates Linux data exactly.",
   "windows": "Actual Windows original SDK capture and native scalar/batch/callback qualification pending Main. New tests select independent Windows fixture names, never assume Linux bits or widen tolerances.",
-  "safety": "Explicit finite-input/output, alias/alignment and bounded work refusals. Original derivative exception/None/short-result stops Newton; point/derivative-conversion exceptions transported by identity. Stable old batch NaN slots preserved; required host refuses unsafe targets."
+  "safety": "Explicit finite-input/output, alias/alignment and bounded work refusals. Original derivative exception/None/short-result stops Newton; point/derivative-conversion exceptions transported by identity. Stable old batch NaN slots preserved; required host refuses unsafe targets.",
+  "recapture": "2026-12-10 kink fix (interval-bound Newton scan, polycurve segment joints added to the equal spans): scripts/capture_nearest_fixtures.py re-recorded the transcripts and answers from the real rhino3dm 8.35.0 SDK. Run against the pre-fix library it reproduces the previous files byte for byte. 22 search and 22 public answers changed; each is listed in nearest_answer_changes.tsv and proved no farther by nearest_answer_changes.rs. The events of a rhino3dm-curve row remain the archived original-engine record; a synthetic row's events are re-recorded."
 }

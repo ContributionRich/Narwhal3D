@@ -62,6 +62,7 @@ pub mod macro_parse;
 pub mod macro_plan;
 mod metadata_ffi;
 pub mod nearest;
+pub mod nearest_record;
 pub mod numparse;
 pub mod numparse_owned;
 pub mod nurbs_kinks;

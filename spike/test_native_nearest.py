@@ -5,12 +5,14 @@ Computational corpora, polyline/batch ABI safety, and callback transcripts live 
 `native/pure_core/tests/{nurbs_golden,nearest25_golden,nearest_host_cases}.rs`.
 This trimmed host suite keeps actual-SDK packing, analytic/osnap/overlap routing,
 owned callback/snapshot boundaries, and `scripts/check_pure_core.py` probe checks.
+Line, arc, polyline and poly curves are searched from their Encode() record in Rust
+(`native/pure_core/tests/nearest_record_golden.rs` holds the SDK comparison); no
+per-evaluation SDK callback and no polyline platform/parity gate remains for them.
 """
 import importlib.util
 import math
 import os
 from pathlib import Path
-import platform
 import sys
 import types
 from unittest.mock import patch
@@ -131,13 +133,28 @@ check(native._native_calls > before and st._near is not None
       "osnap Near uses native route and caches curve")
 check(nearest.near_point(pc, (5.0, 1.0, 0.0), nearest.NearCache(pc), TOL)
       == nearest.closest_point_on_curve(pc, (5.0, 1.0, 0.0), TOL).point,
-      "PolyCurve uses native callback search")
+      "PolyCurve uses native search on its record")
+
+arc_curves = {
+    "ArcCurve arc": r3.ArcCurve.CreateFromArc(r3.Arc(P(1, 0, 0.5), P(3, 2.5, 0), P(6, -1, 1))),
+    "ArcCurve circle": r3.ArcCurve.CreateFromCircle(r3.Circle(P(-2, 1, 0), 3.5)),
+}
+for name, curve in arc_curves.items():
+    packed = native.pack(curve)
+    d = curve.Domain
+    targets = [(curve.PointAt(d.T0 + (d.T1 - d.T0) * k / 7).X + 0.3,
+                curve.PointAt(d.T0 + (d.T1 - d.T0) * k / 7).Y - 0.2, 0.4) for k in range(8)]
+    callbacks = native._native_callback_calls
+    got = native.search_many(packed, targets)
+    want = [native._callback_search(native.CallbackCurve(curve), q) for q in targets]
+    check(isinstance(packed, native.RecordCurve) and native._native_callback_calls == callbacks + len(targets)
+          and all(abs(g[0] - w[0]) <= 1e-9 * max(1, abs(w[0])) and math.dist(g[1], w[1]) <= 1e-9
+                  and g[3] == w[3] for g, w in zip(got, want)),
+          f"{name}: 8 searches from its record equal the SDK callback search within 1e-9")
 
 # -- 3. PreparedCurve batch, platform gating & polyline routing/overlap --
 check(native.BATCH_QUALIFIED_PLATFORMS == gate.PURE_CORE_BATCH_QUALIFIED_PLATFORMS == frozenset({"linux"}),
       "batch qualified platforms match check_pure_core")
-check(native.POLYLINE_QUALIFIED_PLATFORMS == gate.PURE_CORE_POLYLINE_NEAREST_QUALIFIED_PLATFORMS,
-      "polyline qualified platforms match check_pure_core")
 prep_c = nearest.PreparedCurve(cubic12)
 pts = [(1.0, 2.0, 0.0), (5.0, -1.0, 0.0)]
 check([fields(c) for c in prep_c.closest_many(pts)] == [fields(prep_c.closest(q)) for q in pts],
@@ -153,51 +170,26 @@ native._many_signature = None
 
 rect_gate = r3.PolylineCurve([P(*p) for p in ((0, 0, 0), (4, 0, 0), (4, 2, 0), (0, 2, 0), (0, 0, 0))])
 exp_rect = (0.5, (2.0, 0.0, 0.0), 1.0, False)
-here = (sys.platform, platform.machine())
-native._polyline_state = None
-if here in native.POLYLINE_QUALIFIED_PLATFORMS:
-    check(native.polyline_capability() == "qualified"
-          and native._polyline_rows(native.pack(rect_gate), [(2.0, -1.0, 0.0)]) == [exp_rect],
-          f"{here} polyline route qualified and answers rectangle")
-    before = native._native_polyline_calls
-    edge = r3.LineCurve(P(3, -1, 0), P(8, -1, 0))
-    ov = ix._detect_overlap(edge, poly, 1e-6)
-    check(ov is not None and native._native_polyline_calls > before,
-          "overlap test on Rectangle uses Rust polyline route")
-else:
-    check(native.polyline_capability().startswith("not qualified"), f"{here} polyline route off")
-
-real_plat, real_mach = sys.platform, platform.machine
-try:
-    for plat, mach in (("win32", "AMD64"), ("linux", "aarch64"), ("darwin", "arm64")):
-        sys.platform, platform.machine = plat, (lambda m=mach: m)
-        native._polyline_state = None
-        check(native.polyline_capability().startswith(f"not qualified on {plat}/{mach}")
-              and native._polyline_rows(native.pack(rect_gate), [(2.0, -1.0, 0.0)]) is None
-              and native.search(native.pack(rect_gate), (2.0, -1.0, 0.0)) == exp_rect,
-              f"{plat}/{mach} keeps SDK callback search for polylines")
-finally:
-    sys.platform, platform.machine = real_plat, real_mach
-    native._polyline_state = None
-
-real_cb = native._callback_search
-native._callback_search = lambda pk, q: (lambda t, p, d, e: (t, (p[0] + 2.0 ** -40, p[1], p[2]), d, e))(*real_cb(pk, q))
-try:
-    native._polyline_state = None
-    check("differ" in native.polyline_capability()
-          and native._polyline_rows(native.pack(rect_gate), [(2.0, -1.0, 0.0)]) is None,
-          "SDK witness parity failure keeps callback search")
-finally:
-    native._callback_search = real_cb
-    native._polyline_state = None
+callbacks = native._native_callback_calls
+check(isinstance(native.pack(rect_gate), native.RecordCurve)
+      and native.search(native.pack(rect_gate), (2.0, -1.0, 0.0)) == exp_rect
+      and native._native_callback_calls == callbacks,
+      "polyline is searched from its record with no SDK callback, on every platform")
+before = native._native_record_calls
+edge = r3.LineCurve(P(3, -1, 0), P(8, -1, 0))
+ov = ix._detect_overlap(edge, poly, 1e-6)
+check(ov is not None and native._native_record_calls > before,
+      "overlap test on Rectangle uses the Rust record route")
+check(not hasattr(native, "POLYLINE_QUALIFIED_PLATFORMS") and not hasattr(native, "polyline_capability"),
+      "the polyline qualification route is retired")
 
 coincident = r3.PolylineCurve([P(0, 0, 0), P(1, 0, 0), P(1, 0, 0), P(2, 1, 0)])
-check(isinstance(native.pack(poly), native.PolylineCallbackCurve) and native.pack(poly).record is not None
-      and not coincident.IsValid and native.pack(coincident).record is None,
+check(isinstance(native.pack(poly), native.RecordCurve) and native.pack(poly).record
+      and not coincident.IsValid and type(native.pack(coincident)) is native.CallbackCurve,
       "valid polyline carries record; invalid coincident polyline falls back to callbacks")
-before = native._native_polyline_calls
+before = native._native_record_calls
 nearest.closest_point_on_curve(line_c, (4.0, 1.0, 0.0))
-check(native._native_polyline_calls == before, "LineCurve does not take polyline route")
+check(native._native_record_calls == before + 1, "LineCurve is searched from its record too")
 
 # -- 4. Host callback identity, refusals, resource bounds & owned snapshots --
 failure = LookupError("SDK identity must survive C")
