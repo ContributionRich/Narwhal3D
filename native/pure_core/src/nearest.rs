@@ -1196,6 +1196,569 @@ pub unsafe extern "C" fn narwhal_pure_core_sample_nurbs(
     0
 }
 
+const SURFACE_SEEDS_PER_SPAN: usize = 3;
+const SURFACE_TOP_SEEDS: usize = 6;
+const SURFACE_MAX_GN_ITERS: usize = 60;
+const SURFACE_AMBIGUITY_SAMPLES: usize = 48;
+const SURFACE_AMBIGUITY_DISK_FACTOR: f64 = 8.0;
+const MAX_SURFACE_KNOTS: usize = 100_000;
+const MAX_SURFACE_SEEDS: usize = 200_000;
+const ERR_CALLBACK: i32 = -4;
+
+/// Closest point on a surface: parameter `(u, v)`, 3-D point, distance,
+/// open-boundary flag (`on_edge`), and non-uniqueness flag (`ambiguous`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClosestSurface {
+    pub u: f64,
+    pub v: f64,
+    pub point: [f64; 3],
+    pub distance: f64,
+    pub on_edge: bool,
+    pub ambiguous: bool,
+}
+
+fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn canonical_zero(x: f64) -> f64 {
+    if x == 0.0 {
+        0.0
+    } else {
+        x
+    }
+}
+
+fn finite_surface_result(r: &ClosestSurface) -> bool {
+    r.u.is_finite()
+        && r.v.is_finite()
+        && r.distance.is_finite()
+        && r.point.iter().all(|v| v.is_finite())
+}
+
+/// Seed parameters along one surface axis, matching `nearest._seed_axis`.
+fn surface_seed_axis(knots: &[f64], lo: f64, hi: f64) -> Vec<f64> {
+    let mut bp = Vec::with_capacity(knots.len() + 2);
+    bp.push(canonical_zero(lo));
+    bp.push(canonical_zero(hi));
+    for &k in knots {
+        if k > lo && k < hi {
+            bp.push(canonical_zero(k));
+        }
+    }
+    bp.sort_by(f64::total_cmp);
+    bp.dedup();
+    let mut out = Vec::with_capacity(bp.len().saturating_sub(1) * SURFACE_SEEDS_PER_SPAN + 2);
+    for pair in bp.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        for k in 0..SURFACE_SEEDS_PER_SPAN {
+            let v = a + (b - a) * (k as f64 + 0.5) / SURFACE_SEEDS_PER_SPAN as f64;
+            out.push(canonical_zero(v));
+        }
+    }
+    out.push(canonical_zero(lo));
+    out.push(canonical_zero(hi));
+    out.sort_by(f64::total_cmp);
+    out.dedup();
+    out
+}
+
+/// Wrap `x` into `[lo, hi)` when `closed`, else clamp to `[lo, hi]`.
+fn wrap_or_clamp(mut x: f64, lo: f64, hi: f64, closed: bool) -> f64 {
+    if closed && hi > lo {
+        let span = hi - lo;
+        if !x.is_finite() {
+            return x;
+        }
+        if x < lo - 1024.0 * span || x >= hi + 1024.0 * span {
+            let wrapped = lo + (x - lo).rem_euclid(span);
+            return if wrapped >= hi { lo } else { wrapped };
+        }
+        while x < lo {
+            x += span;
+        }
+        while x >= hi {
+            x -= span;
+        }
+        return x;
+    }
+    if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+/// Central-difference partial derivative `dS/du` (`dir == 0`) or `dS/dv` (`dir == 1`).
+fn surface_deriv_with<E>(
+    eval: &mut E,
+    u: f64,
+    v: f64,
+    dom: (f64, f64),
+    dir: usize,
+) -> Result<[f64; 3], i32>
+where
+    E: FnMut(f64, f64) -> Result<[f64; 3], i32>,
+{
+    let raw_h = (dom.1 - dom.0) * 1e-6;
+    let h = if raw_h != 0.0 { raw_h } else { 1e-9 };
+    let t = if dir == 0 { u } else { v };
+    let t0 = (t - h).max(dom.0);
+    let mut t1 = (t + h).min(dom.1);
+    if t1 <= t0 {
+        t1 = dom.1.min(t0 + h);
+    }
+    let (p0, p1) = if dir == 0 {
+        (eval(t0, v)?, eval(t1, v)?)
+    } else {
+        (eval(u, t0)?, eval(u, t1)?)
+    };
+    let raw_dt = t1 - t0;
+    let dt = if raw_dt != 0.0 { raw_dt } else { 1e-12 };
+    Ok([
+        (p1[0] - p0[0]) / dt,
+        (p1[1] - p0[1]) / dt,
+        (p1[2] - p0[2]) / dt,
+    ])
+}
+
+#[allow(clippy::too_many_arguments)]
+fn surface_gauss_newton_with<E>(
+    eval: &mut E,
+    target: [f64; 3],
+    mut u: f64,
+    mut v: f64,
+    du: (f64, f64),
+    dv: (f64, f64),
+    closed_u: bool,
+    closed_v: bool,
+) -> Result<ClosestSurface, i32>
+where
+    E: FnMut(f64, f64) -> Result<[f64; 3], i32>,
+{
+    let mut s = eval(u, v)?;
+    let mut r = sub3(s, target);
+    let mut r_sq = dot(r, r);
+    for _ in 0..SURFACE_MAX_GN_ITERS {
+        let su = surface_deriv_with(eval, u, v, du, 0)?;
+        let sv = surface_deriv_with(eval, u, v, dv, 1)?;
+        let a = dot(su, su);
+        let b = dot(su, sv);
+        let c = dot(sv, sv);
+        let g1 = dot(su, r);
+        let g2 = dot(sv, r);
+        if !a.is_finite() || !b.is_finite() || !c.is_finite() || a <= 0.0 || c <= 0.0 {
+            break;
+        }
+        let nu_len = a.sqrt();
+        let nv_len = c.sqrt();
+        let cos_uv = b / (nu_len * nv_len);
+        let det_norm = 1.0 - cos_uv * cos_uv;
+        if det_norm.abs() < 1e-18 || !det_norm.is_finite() {
+            break;
+        }
+        let gn1 = g1 / nu_len;
+        let gn2 = g2 / nv_len;
+        let mut step_u = -(gn1 - cos_uv * gn2) / (det_norm * nu_len);
+        let mut step_v = -(gn2 - cos_uv * gn1) / (det_norm * nv_len);
+        if !step_u.is_finite() || !step_v.is_finite() {
+            break;
+        }
+        // Constrained descent on open boundaries: if an open bound blocks one
+        // direction, project the solve onto the remaining free direction so the
+        // Armijo test evaluates achievable decrease along the edge.
+        let u_blocked = !closed_u && ((u <= du.0 && step_u < 0.0) || (u >= du.1 && step_u > 0.0));
+        let v_blocked = !closed_v && ((v <= dv.0 && step_v < 0.0) || (v >= dv.1 && step_v > 0.0));
+        if u_blocked && v_blocked {
+            break;
+        } else if u_blocked {
+            step_u = 0.0;
+            step_v = -g2 / c;
+            if !closed_v && ((v <= dv.0 && step_v < 0.0) || (v >= dv.1 && step_v > 0.0)) {
+                break;
+            }
+        } else if v_blocked {
+            step_v = 0.0;
+            step_u = -g1 / a;
+            if !closed_u && ((u <= du.0 && step_u < 0.0) || (u >= du.1 && step_u > 0.0)) {
+                break;
+            }
+        }
+        let mut alpha = 1.0_f64;
+        let mut accepted = false;
+        for _ in 0..20 {
+            let nu = wrap_or_clamp(u + alpha * step_u, du.0, du.1, closed_u);
+            let nv = wrap_or_clamp(v + alpha * step_v, dv.0, dv.1, closed_v);
+            let ns = eval(nu, nv)?;
+            let nr = sub3(ns, target);
+            let nr_sq = dot(nr, nr);
+            let eff_du = if closed_u { alpha * step_u } else { nu - u };
+            let eff_dv = if closed_v { alpha * step_v } else { nv - v };
+            let eff_dir_deriv = 2.0 * (g1 * eff_du + g2 * eff_dv);
+            if nr_sq <= r_sq + 0.25 * eff_dir_deriv.min(0.0) + 4.0 * f64::EPSILON * r_sq {
+                u = nu;
+                v = nv;
+                s = ns;
+                r = nr;
+                r_sq = nr_sq;
+                accepted = true;
+                break;
+            }
+            alpha *= 0.5;
+        }
+        if !accepted {
+            break;
+        }
+        if (alpha * step_u).abs() * nu_len + (alpha * step_v).abs() * nv_len < 1e-14 {
+            break;
+        }
+    }
+    let eps_u = 1e-9_f64.min((du.1 - du.0) * 1e-6);
+    let eps_v = 1e-9_f64.min((dv.1 - dv.0) * 1e-6);
+    let on_edge = (!closed_u && ((u - du.0).abs() <= eps_u || (u - du.1).abs() <= eps_u))
+        || (!closed_v && ((v - dv.0).abs() <= eps_v || (v - dv.1).abs() <= eps_v));
+    Ok(ClosestSurface {
+        u,
+        v,
+        point: s,
+        distance: dist(s, target),
+        on_edge,
+        ambiguous: false,
+    })
+}
+
+fn surface_ambiguous_with<E>(
+    eval: &mut E,
+    target: [f64; 3],
+    best: &ClosestSurface,
+    du: (f64, f64),
+    dv: (f64, f64),
+    tol: f64,
+) -> Result<bool, i32>
+where
+    E: FnMut(f64, f64) -> Result<[f64; 3], i32>,
+{
+    if best.distance <= tol {
+        return Ok(false);
+    }
+    let dmin = best.distance;
+    let disk = 2.0 * (2.0 * dmin * tol).max(0.0).sqrt();
+    let threshold = (SURFACE_AMBIGUITY_DISK_FACTOR * disk).max(20.0 * tol);
+    for fixed_u in [true, false] {
+        let vary = if fixed_u { dv } else { du };
+        let mut near = Vec::with_capacity(SURFACE_AMBIGUITY_SAMPLES + 1);
+        for i in 0..=SURFACE_AMBIGUITY_SAMPLES {
+            let w = vary.0 + (vary.1 - vary.0) * i as f64 / SURFACE_AMBIGUITY_SAMPLES as f64;
+            let qp = if fixed_u {
+                eval(best.u, w)?
+            } else {
+                eval(w, best.v)?
+            };
+            if dist(qp, target) <= dmin + tol {
+                near.push(qp);
+            }
+        }
+        for (i, &a) in near.iter().enumerate() {
+            for &b in &near[i + 1..] {
+                if dist(a, b) > threshold {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn search_surface_with<E>(
+    eval: &mut E,
+    du: (f64, f64),
+    dv: (f64, f64),
+    knots_u: &[f64],
+    knots_v: &[f64],
+    closed_u: bool,
+    closed_v: bool,
+    target: [f64; 3],
+    tol: f64,
+) -> Result<ClosestSurface, i32>
+where
+    E: FnMut(f64, f64) -> Result<[f64; 3], i32>,
+{
+    if !du.0.is_finite()
+        || !du.1.is_finite()
+        || du.1 <= du.0
+        || !(du.1 - du.0).is_finite()
+        || !dv.0.is_finite()
+        || !dv.1.is_finite()
+        || dv.1 <= dv.0
+        || !(dv.1 - dv.0).is_finite()
+        || !tol.is_finite()
+        || tol < 0.0
+        || !target.iter().all(|v| v.is_finite())
+    {
+        return Err(ERR_INPUT);
+    }
+    let us = surface_seed_axis(knots_u, du.0, du.1);
+    let vs = surface_seed_axis(knots_v, dv.0, dv.1);
+    let Some(seed_count) = us.len().checked_mul(vs.len()) else {
+        return Err(ERR_INPUT);
+    };
+    if seed_count == 0 || seed_count > MAX_SURFACE_SEEDS {
+        return Err(ERR_INPUT);
+    }
+    let mut seeds = Vec::with_capacity(seed_count);
+    for &u in &us {
+        for &v in &vs {
+            let d = dist(eval(u, v)?, target);
+            if !d.is_finite() {
+                return Err(ERR_INPUT);
+            }
+            seeds.push((u, v, d));
+        }
+    }
+    seeds.sort_by(|a, b| a.2.total_cmp(&b.2));
+    let mut best: Option<ClosestSurface> = None;
+    for &(su0, sv0, _) in seeds.iter().take(SURFACE_TOP_SEEDS) {
+        let res = surface_gauss_newton_with(eval, target, su0, sv0, du, dv, closed_u, closed_v)?;
+        if !finite_surface_result(&res) {
+            return Err(ERR_INPUT);
+        }
+        if best.is_none_or(|b| res.distance < b.distance) {
+            best = Some(res);
+        }
+    }
+    let mut best = best.ok_or(ERR_INPUT)?;
+    best.ambiguous = surface_ambiguous_with(eval, target, &best, du, dv, tol)?;
+    Ok(best)
+}
+
+/// Closest point on an `ON_NurbsSurface` decoded by `nurbs_record::read_surface`,
+/// reusing `surface_offset::point_at` for evaluation.
+pub(crate) fn search_nurbs_surface(
+    srf: &crate::surface_offset::Surface,
+    closed_u: bool,
+    closed_v: bool,
+    target: [f64; 3],
+    tol: f64,
+) -> Result<ClosestSurface, i32> {
+    if !crate::surface_offset::surface_is_valid(srf) {
+        return Err(ERR_INPUT);
+    }
+    let du = crate::surface_offset::domain(srf, 0);
+    let dv = crate::surface_offset::domain(srf, 1);
+    let mut calls = 0usize;
+    let mut eval = |u, v| {
+        calls += 1;
+        if calls > MAX_CALLBACKS {
+            return Err(ERR_INPUT);
+        }
+        crate::surface_offset::point_at(srf, u, v).map_err(|_| ERR_INPUT)
+    };
+    search_surface_with(
+        &mut eval,
+        du,
+        dv,
+        &srf.knots[0],
+        &srf.knots[1],
+        closed_u,
+        closed_v,
+        target,
+        tol,
+    )
+}
+
+/// Closest point on an encoded `ON_NurbsSurface` record (`base64.b64decode(srf.Encode()["data"])`).
+///
+/// Writes `[u, v, x, y, z, distance]` to `out_values` (6 `f64`s) and `[on_edge, ambiguous]`
+/// to `out_flags` (2 `u8`s). All pointer and overlap checks run before any memory reads or writes;
+/// outputs are written via `ptr::copy_nonoverlapping` so caller-owned uninitialized buffers are
+/// sound. Returns `0` on success, `1` (`NOT_RECOGNISED`) when `record` is not a recognised
+/// `ON_NurbsSurface` record, `-1` (`ERR_NULL`) on invalid/overlapping pointers, `-2` (`ERR_INPUT`)
+/// on invalid/non-finite inputs or budget exhaustion.
+///
+/// # Safety
+/// `record` must be readable for `record_len` bytes, `target` for 3 `f64`s, `out_values`
+/// writable for 6 `f64`s, and `out_flags` writable for 2 `u8`s; outputs must not overlap
+/// any input or each other.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_nearest_on_nurbs_surface_v1(
+    record: *const u8,
+    record_len: usize,
+    closed_u: u8,
+    closed_v: u8,
+    target: *const f64,
+    tolerance: f64,
+    out_values: *mut f64,
+    out_flags: *mut u8,
+) -> i32 {
+    if closed_u > 1 || closed_v > 1 || !tolerance.is_finite() || tolerance < 0.0 {
+        return ERR_INPUT;
+    }
+    let (Some(rr), Some(tr), Some(or), Some(fr)) = (
+        region(record, record_len),
+        region(target, 3),
+        region(out_values, 6),
+        region(out_flags, 2),
+    ) else {
+        return ERR_NULL;
+    };
+    if !separate(&[rr, tr], &[or, fr]) {
+        return ERR_NULL;
+    }
+    let (Some(data), Some(pt)) = (
+        unsafe { crate::checked_slice(record, record_len) },
+        unsafe { crate::checked_slice(target, 3) },
+    ) else {
+        return ERR_NULL;
+    };
+    if !pt.iter().all(|v| v.is_finite()) {
+        return ERR_INPUT;
+    }
+    let Some(srf) = crate::nurbs_record::read_surface(data) else {
+        return NOT_RECOGNISED;
+    };
+    let r = match search_nurbs_surface(
+        &srf,
+        closed_u == 1,
+        closed_v == 1,
+        [pt[0], pt[1], pt[2]],
+        tolerance,
+    ) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    if !finite_surface_result(&r) {
+        return ERR_INPUT;
+    }
+    let values = [r.u, r.v, r.point[0], r.point[1], r.point[2], r.distance];
+    let flags = [u8::from(r.on_edge), u8::from(r.ambiguous)];
+    unsafe {
+        std::ptr::copy_nonoverlapping(values.as_ptr(), out_values, 6);
+        std::ptr::copy_nonoverlapping(flags.as_ptr(), out_flags, 2);
+    }
+    0
+}
+
+/// Synchronous host SDK surface callback: evaluates `PointAt(u, v)` into `out_xyz[0..3]`.
+/// Return `0` on success; any non-zero status aborts with `ERR_CALLBACK` (`-4`).
+pub type SurfaceCallback = unsafe extern "C" fn(*mut std::ffi::c_void, f64, f64, *mut f64) -> i32;
+
+/// Closest point on a general host surface evaluated through `callback` (`PointAt(u, v)`).
+///
+/// Runs the exact same seed-grid, Gauss-Newton, seam-wrapping/clamping, `on_edge`, and
+/// `ambiguous` solver as [`narwhal_pure_core_nearest_on_nurbs_surface_v1`] for non-NURBS
+/// SDK surfaces (`BrepFace`, `PlaneSurface`, `RevSurface`, etc.).
+///
+/// # Safety
+/// All spans must be valid/aligned, outputs disjoint from all inputs and each other.
+/// `callback`/`context` must remain alive synchronously and must not unwind through C.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_nearest_on_surface_callbacks_v1(
+    u0: f64,
+    u1: f64,
+    v0: f64,
+    v1: f64,
+    knots_u: *const f64,
+    knot_u_count: usize,
+    knots_v: *const f64,
+    knot_v_count: usize,
+    closed_u: u8,
+    closed_v: u8,
+    callback: Option<SurfaceCallback>,
+    context: *mut std::ffi::c_void,
+    target: *const f64,
+    tolerance: f64,
+    out_values: *mut f64,
+    out_flags: *mut u8,
+) -> i32 {
+    if knot_u_count > MAX_SURFACE_KNOTS
+        || knot_v_count > MAX_SURFACE_KNOTS
+        || closed_u > 1
+        || closed_v > 1
+        || !u0.is_finite()
+        || !u1.is_finite()
+        || u1 <= u0
+        || !(u1 - u0).is_finite()
+        || !v0.is_finite()
+        || !v1.is_finite()
+        || v1 <= v0
+        || !(v1 - v0).is_finite()
+        || !tolerance.is_finite()
+        || tolerance < 0.0
+    {
+        return ERR_INPUT;
+    }
+    let (Some(kur), Some(kvr), Some(tr), Some(or), Some(fr)) = (
+        region(knots_u, knot_u_count),
+        region(knots_v, knot_v_count),
+        region(target, 3),
+        region(out_values, 6),
+        region(out_flags, 2),
+    ) else {
+        return ERR_NULL;
+    };
+    if !separate(&[kur, kvr, tr], &[or, fr]) {
+        return ERR_NULL;
+    }
+    let Some(callback) = callback else {
+        return ERR_NULL;
+    };
+    let (Some(ku), Some(kv), Some(pt)) = (
+        unsafe { crate::checked_slice(knots_u, knot_u_count) },
+        unsafe { crate::checked_slice(knots_v, knot_v_count) },
+        unsafe { crate::checked_slice(target, 3) },
+    ) else {
+        return ERR_NULL;
+    };
+    if !ku.iter().chain(kv).chain(pt).all(|v| v.is_finite()) {
+        return ERR_INPUT;
+    }
+    let mut calls = 0usize;
+    let mut eval = |u, v| {
+        calls += 1;
+        if calls > MAX_CALLBACKS {
+            return Err(ERR_INPUT);
+        }
+        let mut out = [0.0_f64; 3];
+        let status = unsafe { callback(context, u, v, out.as_mut_ptr()) };
+        if status != 0 {
+            return Err(ERR_CALLBACK);
+        }
+        if !out.iter().all(|x| x.is_finite()) {
+            return Err(ERR_INPUT);
+        }
+        Ok(out)
+    };
+    let r = match search_surface_with(
+        &mut eval,
+        (u0, u1),
+        (v0, v1),
+        ku,
+        kv,
+        closed_u == 1,
+        closed_v == 1,
+        [pt[0], pt[1], pt[2]],
+        tolerance,
+    ) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    if !finite_surface_result(&r) {
+        return ERR_INPUT;
+    }
+    let values = [r.u, r.v, r.point[0], r.point[1], r.point[2], r.distance];
+    let flags = [u8::from(r.on_edge), u8::from(r.ambiguous)];
+    unsafe {
+        std::ptr::copy_nonoverlapping(values.as_ptr(), out_values, 6);
+        std::ptr::copy_nonoverlapping(flags.as_ptr(), out_flags, 2);
+    }
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1843,5 +2406,588 @@ mod polyline_search_tests {
             answered += usize::from(code == 0);
         }
         assert!(answered > 1000, "the sweep reaches the search: {answered}");
+    }
+}
+
+#[cfg(test)]
+mod surface_nearest_tests {
+    use super::*;
+    use crate::nurbs_record::{surface_record, SurfaceRecord};
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+    use std::mem::MaybeUninit;
+
+    fn tilted_plane_surface() -> SurfaceRecord {
+        // Plane z = 0.25*x + 0.5*y + 1.0 over u in [0, 4], v in [0, 6].
+        let p = |u: f64, v: f64| [u, v, 0.25 * u + 0.5 * v + 1.0];
+        let mut cvs = Vec::new();
+        for &u in &[0.0, 4.0] {
+            for &v in &[0.0, 6.0] {
+                cvs.extend(p(u, v));
+            }
+        }
+        SurfaceRecord {
+            rational: false,
+            order: [2, 2],
+            count: [2, 2],
+            knots: [vec![0.0, 4.0], vec![0.0, 6.0]],
+            cvs,
+        }
+    }
+
+    fn rational_circle_9_cvs(radius: f64) -> [(f64, f64, f64); 9] {
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let r = radius;
+        [
+            (r, 0.0, 1.0),
+            (r * s, r * s, s),
+            (0.0, r, 1.0),
+            (-r * s, r * s, s),
+            (-r, 0.0, 1.0),
+            (-r * s, -r * s, s),
+            (0.0, -r, 1.0),
+            (r * s, -r * s, s),
+            (r, 0.0, 1.0),
+        ]
+    }
+
+    fn circle_knots() -> Vec<f64> {
+        vec![
+            0.0,
+            0.0,
+            FRAC_PI_2,
+            FRAC_PI_2,
+            PI,
+            PI,
+            3.0 * FRAC_PI_2,
+            3.0 * FRAC_PI_2,
+            TAU,
+            TAU,
+        ]
+    }
+
+    /// Exact rational NURBS cylinder of radius `r`, z in `[0, h]`, closed in u (0..2*pi).
+    fn nurbs_cylinder(radius: f64, height: f64) -> SurfaceRecord {
+        let ring = rational_circle_9_cvs(radius);
+        let mut cvs = Vec::with_capacity(9 * 2 * 4);
+        for &(xw, yw, w) in &ring {
+            for &z in &[0.0, height] {
+                cvs.extend([xw, yw, z * w, w]);
+            }
+        }
+        SurfaceRecord {
+            rational: true,
+            order: [3, 2],
+            count: [9, 2],
+            knots: [circle_knots(), vec![0.0, height]],
+            cvs,
+        }
+    }
+
+    /// Exact rational NURBS sphere of radius `r` centered at origin.
+    /// u in [0, 2*pi] (azimuth, closed), v in [-pi/2, pi/2] (elevation, open).
+    fn nurbs_sphere(radius: f64) -> SurfaceRecord {
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let ring = rational_circle_9_cvs(1.0);
+        // 5 elevation CVs for semicircle from -pi/2 to +pi/2: (r_xy, z, w_v)
+        let elev = [
+            (0.0, -radius, 1.0),
+            (radius * s, -radius * s, s),
+            (radius, 0.0, 1.0),
+            (radius * s, radius * s, s),
+            (0.0, radius, 1.0),
+        ];
+        let mut cvs = Vec::with_capacity(9 * 5 * 4);
+        for &(cxw, cyw, wu) in &ring {
+            for &(rxy, zw, wv) in &elev {
+                let w = wu * wv;
+                cvs.extend([cxw * rxy, cyw * rxy, wu * zw, w]);
+            }
+        }
+        SurfaceRecord {
+            rational: true,
+            order: [3, 3],
+            count: [9, 5],
+            knots: [
+                circle_knots(),
+                vec![-FRAC_PI_2, -FRAC_PI_2, 0.0, 0.0, FRAC_PI_2, FRAC_PI_2],
+            ],
+            cvs,
+        }
+    }
+
+    /// Hyperbolic paraboloid (saddle) z = 0.25 * (u^2 - v^2) over u, v in [-2, 2].
+    fn saddle_surface() -> SurfaceRecord {
+        let mut cvs = Vec::with_capacity(3 * 3 * 3);
+        let u_vals = [-2.0, 0.0, 2.0];
+        let v_vals = [-2.0, 0.0, 2.0];
+        // Bezier control net for z = 0.25*(u^2 - v^2) on [-2, 2]^2:
+        // u(s) = -2 + 4s => u^2 = 4(1-s)^2 - 8s(1-s) + 4s^2 => CVs [4, -4, 4] * 0.25 = [1, -1, 1]
+        let zu = [1.0, -1.0, 1.0];
+        let zv = [-1.0, 1.0, -1.0];
+        for i in 0..3 {
+            for j in 0..3 {
+                cvs.extend([u_vals[i], v_vals[j], zu[i] + zv[j]]);
+            }
+        }
+        SurfaceRecord {
+            rational: false,
+            order: [3, 3],
+            count: [3, 3],
+            knots: [vec![-2.0, -2.0, 2.0, 2.0], vec![-2.0, -2.0, 2.0, 2.0]],
+            cvs,
+        }
+    }
+
+    #[test]
+    fn tilted_plane_finds_exact_perpendicular_foot() {
+        let srf = tilted_plane_surface();
+        // Plane: -0.25*x - 0.5*y + z = 1.0, normal n = (-0.25, -0.5, 1.0), |n|^2 = 1.3125
+        // Foot at (1.5, 2.5, 2.625); offset by +2.0 * n => target = (1.0, 1.5, 4.625)
+        let foot = [1.5, 2.5, 0.25 * 1.5 + 0.5 * 2.5 + 1.0];
+        let target = [foot[0] - 0.5, foot[1] - 1.0, foot[2] + 2.0];
+        let expected_dist = (0.25_f64 + 1.0 + 4.0).sqrt();
+
+        let res = search_nurbs_surface(&srf, false, false, target, 0.01).unwrap();
+        assert!((res.u - 1.5).abs() < 1e-10, "u={}", res.u);
+        assert!((res.v - 2.5).abs() < 1e-10, "v={}", res.v);
+        assert!(dist(res.point, foot) < 1e-10);
+        assert!((res.distance - expected_dist).abs() < 1e-10);
+        assert!(!res.on_edge);
+        assert!(!res.ambiguous);
+    }
+
+    #[test]
+    fn open_patch_off_boundary_sets_on_edge() {
+        let srf = tilted_plane_surface();
+        // Target far past u=4 edge, near v=3
+        let target = [10.0, 3.0, 0.25 * 4.0 + 0.5 * 3.0 + 1.0];
+        let res = search_nurbs_surface(&srf, false, false, target, 0.01).unwrap();
+        assert!((res.u - 4.0).abs() < 1e-9, "expected u=4.0, got {}", res.u);
+        assert!(res.on_edge, "boundary answer must set on_edge");
+        assert!(!res.ambiguous);
+
+        // Constrained sliding along open edge u=1 with v knots [0, 0.5, 1] and query (10, 0.4, 0)
+        let mut eval = |u: f64, v: f64| Ok([u, v, 0.0]);
+        let edge_slide = search_surface_with(
+            &mut eval,
+            (0.0, 1.0),
+            (0.0, 1.0),
+            &[0.0, 1.0],
+            &[0.0, 0.5, 1.0],
+            false,
+            false,
+            [10.0, 0.4, 0.0],
+            0.01,
+        )
+        .unwrap();
+        assert!((edge_slide.u - 1.0).abs() < 1e-10, "u={}", edge_slide.u);
+        assert!((edge_slide.v - 0.4).abs() < 1e-10, "v={}", edge_slide.v);
+        assert!(edge_slide.on_edge);
+
+        // Exterior knot is discarded so callbacks never receive out-of-domain parameters
+        let mut strict_domain_eval = |u: f64, v: f64| {
+            if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+                return Err(ERR_CALLBACK);
+            }
+            Ok([u, v, 0.0])
+        };
+        let in_dom = search_surface_with(
+            &mut strict_domain_eval,
+            (0.0, 1.0),
+            (0.0, 1.0),
+            &[-5e-10, 0.0, 1.0, 1.0 + 5e-10],
+            &[0.0, 1.0],
+            false,
+            false,
+            [0.3, 0.6, 1.0],
+            0.01,
+        )
+        .unwrap();
+        assert!((in_dom.u - 0.3).abs() < 1e-10);
+        assert!((in_dom.v - 0.6).abs() < 1e-10);
+
+        // Narrow open domain [0, 1e-9] must not classify interior u=5e-10 as on_edge
+        let mut narrow_eval = |u: f64, v: f64| Ok([1e9 * u, v, 0.0]);
+        let narrow = search_surface_with(
+            &mut narrow_eval,
+            (0.0, 1e-9),
+            (0.0, 1.0),
+            &[],
+            &[],
+            false,
+            false,
+            [0.5, 0.5, 1.0],
+            0.01,
+        )
+        .unwrap();
+        assert!((narrow.u - 5e-10).abs() < 1e-16, "u={}", narrow.u);
+        assert!(
+            !narrow.on_edge,
+            "interior point on narrow domain is not on_edge"
+        );
+
+        // Scale-independent singularity check: S(u,v) = (u/1e6, v/1e6, 0) over [0, 1e6]^2
+        let mut scaled_eval = |u: f64, v: f64| Ok([u * 1e-6, v * 1e-6, 0.0]);
+        let scaled = search_surface_with(
+            &mut scaled_eval,
+            (0.0, 1e6),
+            (0.0, 1e6),
+            &[],
+            &[],
+            false,
+            false,
+            [0.4, 0.4, 0.0],
+            0.01,
+        )
+        .unwrap();
+        assert!(
+            dist(scaled.point, [0.4, 0.4, 0.0]) < 1e-9,
+            "pt={:?}",
+            scaled.point
+        );
+    }
+
+    #[test]
+    fn sphere_radial_projection_and_centre_ambiguity() {
+        let srf = nurbs_sphere(5.0);
+        // Off-centre point: (3, 4, 0) -> radial projection (3, 4, 0) * 5/5 = (3, 4, 0) on surface,
+        // test (6, 8, 0) at distance 10 from origin -> foot (3, 4, 0), distance 5.
+        let res = search_nurbs_surface(&srf, true, false, [6.0, 8.0, 0.0], 0.01).unwrap();
+        assert!(
+            dist(res.point, [3.0, 4.0, 0.0]) < 1e-7,
+            "pt={:?}",
+            res.point
+        );
+        assert!((res.distance - 5.0).abs() < 1e-7);
+        assert!(!res.ambiguous);
+
+        // Sphere centre: equidistant (5.0) from every point -> must be ambiguous.
+        let centre = search_nurbs_surface(&srf, true, false, [0.0, 0.0, 0.0], 0.01).unwrap();
+        assert!((centre.distance - 5.0).abs() < 1e-7);
+        assert!(centre.ambiguous, "sphere centre must be flagged ambiguous");
+    }
+
+    #[test]
+    fn cylinder_radial_projection_and_axis_ambiguity() {
+        let srf = nurbs_cylinder(3.0, 10.0);
+        // Point at (0, 6, 4) -> radial foot (0, 3, 4), distance 3.0, unique.
+        let res = search_nurbs_surface(&srf, true, false, [0.0, 6.0, 4.0], 0.01).unwrap();
+        assert!(
+            dist(res.point, [0.0, 3.0, 4.0]) < 1e-7,
+            "pt={:?}",
+            res.point
+        );
+        assert!((res.distance - 3.0).abs() < 1e-7);
+        assert!(!res.on_edge);
+        assert!(!res.ambiguous);
+
+        // Point on the cylinder axis (0, 0, 4) -> equidistant (3.0) from full ring -> ambiguous.
+        let axis = search_nurbs_surface(&srf, true, false, [0.0, 0.0, 4.0], 0.01).unwrap();
+        assert!((axis.distance - 3.0).abs() < 1e-7);
+        assert!(axis.ambiguous, "cylinder axis must be flagged ambiguous");
+    }
+
+    #[test]
+    fn periodic_cylinder_wraps_across_seam_without_on_edge() {
+        // Test directly that Gauss-Newton starting just below the seam u=0+0.12
+        // crosses the seam u=0 / u=2*pi to reach a target at angle -0.15 rad.
+        // Without seam wrapping, u clamps at 0.0 (on_edge=true, wrong point (3, 0, 5))!
+        let srf = nurbs_cylinder(3.0, 10.0);
+        let theta = -0.15_f64;
+        let target = [6.0 * theta.cos(), 6.0 * theta.sin(), 5.0];
+        let expected_foot = [3.0 * theta.cos(), 3.0 * theta.sin(), 5.0];
+
+        let du = crate::surface_offset::domain(&srf, 0);
+        let dv = crate::surface_offset::domain(&srf, 1);
+        let mut eval = |u, v| crate::surface_offset::point_at(&srf, u, v).map_err(|_| ERR_INPUT);
+        let gn =
+            surface_gauss_newton_with(&mut eval, target, 0.12, 5.0, du, dv, true, false).unwrap();
+        assert!(
+            dist(gn.point, expected_foot) < 1e-7,
+            "GN across seam failed to wrap: got {:?}, expected {:?} (u={})",
+            gn.point,
+            expected_foot,
+            gn.u
+        );
+        assert!((gn.distance - 3.0).abs() < 1e-7);
+        assert!(!gn.on_edge, "closed u direction must never set on_edge");
+
+        // Full search near the seam also converges cleanly and is not on_edge.
+        let full = search_nurbs_surface(&srf, true, false, target, 0.01).unwrap();
+        assert!(dist(full.point, expected_foot) < 1e-7);
+        assert!(!full.on_edge);
+        assert!(!full.ambiguous);
+    }
+
+    #[test]
+    fn saddle_nurbs_gauss_newton_converges_to_exact_foot() {
+        let srf = saddle_surface();
+        // At (u, v) = (0.6, -0.8):
+        // S = (0.6, -0.8, 0.25*(0.36 - 0.64)) = (0.6, -0.8, -0.07)
+        // Su = (1, 0, 0.5*u) = (1, 0, 0.3), Sv = (0, 1, -0.5*v) = (0, 1, 0.4)
+        // Normal = Su x Sv = (-0.3, -0.4, 1.0)
+        // Offset by 0.5 * Normal -> target = (0.45, -1.0, 0.43)
+        let foot = [0.6, -0.8, -0.07];
+        let target = [0.45, -1.0, 0.43];
+        let expected_dist = (0.15_f64 * 0.15 + 0.2 * 0.2 + 0.5 * 0.5).sqrt();
+
+        let res = search_nurbs_surface(&srf, false, false, target, 0.01).unwrap();
+        assert!((res.u - 0.6).abs() < 1e-8, "u={}", res.u);
+        assert!((res.v + 0.8).abs() < 1e-8, "v={}", res.v);
+        assert!(dist(res.point, foot) < 1e-8);
+        assert!((res.distance - expected_dist).abs() < 1e-8);
+        assert!(!res.on_edge);
+        assert!(!res.ambiguous);
+    }
+
+    #[test]
+    fn abi_nurbs_and_callback_exports_match_and_handle_maybe_uninit_and_overlaps() {
+        let srf = nurbs_cylinder(3.0, 10.0);
+        let record = surface_record(&srf);
+        let target = [0.0_f64, 6.0, 4.0];
+
+        // 1. NURBS record export with uninitialized outputs (MaybeUninit) -> OK
+        let mut out_vals = MaybeUninit::<[f64; 6]>::uninit();
+        let mut out_flags = MaybeUninit::<[u8; 2]>::uninit();
+        let code = unsafe {
+            narwhal_pure_core_nearest_on_nurbs_surface_v1(
+                record.as_ptr(),
+                record.len(),
+                1,
+                0,
+                target.as_ptr(),
+                0.01,
+                out_vals.as_mut_ptr().cast::<f64>(),
+                out_flags.as_mut_ptr().cast::<u8>(),
+            )
+        };
+        assert_eq!(code, 0);
+        let vals = unsafe { out_vals.assume_init() };
+        let flags = unsafe { out_flags.assume_init() };
+        assert!(dist([vals[2], vals[3], vals[4]], [0.0, 3.0, 4.0]) < 1e-7);
+        assert!((vals[5] - 3.0).abs() < 1e-7);
+        assert_eq!(flags, [0, 0]);
+
+        // 2. Callback export on the same NURBS surface -> bit-identical to record export
+        unsafe extern "C" fn eval_cb(
+            ctx: *mut std::ffi::c_void,
+            u: f64,
+            v: f64,
+            out: *mut f64,
+        ) -> i32 {
+            let srf = unsafe { &*(ctx as *const SurfaceRecord) };
+            match crate::surface_offset::point_at(srf, u, v) {
+                Ok(p) => {
+                    unsafe { std::ptr::copy_nonoverlapping(p.as_ptr(), out, 3) };
+                    0
+                }
+                Err(_) => -1,
+            }
+        }
+        let du = crate::surface_offset::domain(&srf, 0);
+        let dv = crate::surface_offset::domain(&srf, 1);
+        let mut cb_vals = MaybeUninit::<[f64; 6]>::uninit();
+        let mut cb_flags = MaybeUninit::<[u8; 2]>::uninit();
+        let cb_code = unsafe {
+            narwhal_pure_core_nearest_on_surface_callbacks_v1(
+                du.0,
+                du.1,
+                dv.0,
+                dv.1,
+                srf.knots[0].as_ptr(),
+                srf.knots[0].len(),
+                srf.knots[1].as_ptr(),
+                srf.knots[1].len(),
+                1,
+                0,
+                Some(eval_cb),
+                (&srf as *const SurfaceRecord).cast_mut().cast(),
+                target.as_ptr(),
+                0.01,
+                cb_vals.as_mut_ptr().cast::<f64>(),
+                cb_flags.as_mut_ptr().cast::<u8>(),
+            )
+        };
+        assert_eq!(cb_code, 0);
+        let cb_vals = unsafe { cb_vals.assume_init() };
+        let cb_flags = unsafe { cb_flags.assume_init() };
+        for i in 0..6 {
+            assert_eq!(vals[i].to_bits(), cb_vals[i].to_bits(), "slot {i}");
+        }
+        assert_eq!(flags, cb_flags);
+
+        // 3. Overlap rejection (input-vs-output and output-vs-output) with MaybeUninit
+        let mut shared = [0.0_f64; 8];
+        shared[0] = 0.0;
+        shared[1] = 6.0;
+        shared[2] = 4.0;
+        // target overlaps out_values
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_nearest_on_nurbs_surface_v1(
+                    record.as_ptr(),
+                    record.len(),
+                    1,
+                    0,
+                    shared.as_ptr(),
+                    0.01,
+                    shared.as_mut_ptr(),
+                    out_flags.as_mut_ptr().cast::<u8>(),
+                )
+            },
+            ERR_NULL
+        );
+        // out_values overlaps out_flags
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_nearest_on_nurbs_surface_v1(
+                    record.as_ptr(),
+                    record.len(),
+                    1,
+                    0,
+                    target.as_ptr(),
+                    0.01,
+                    shared.as_mut_ptr(),
+                    shared.as_mut_ptr().cast::<u8>(),
+                )
+            },
+            ERR_NULL
+        );
+        // record overlaps out_flags
+        let mut rec_copy = record.clone();
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_nearest_on_nurbs_surface_v1(
+                    rec_copy.as_ptr(),
+                    rec_copy.len(),
+                    1,
+                    0,
+                    target.as_ptr(),
+                    0.01,
+                    shared.as_mut_ptr(),
+                    rec_copy.as_mut_ptr(),
+                )
+            },
+            ERR_NULL
+        );
+        // Callback export: target overlaps out_values & out_values overlaps out_flags
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_nearest_on_surface_callbacks_v1(
+                    du.0,
+                    du.1,
+                    dv.0,
+                    dv.1,
+                    srf.knots[0].as_ptr(),
+                    srf.knots[0].len(),
+                    srf.knots[1].as_ptr(),
+                    srf.knots[1].len(),
+                    1,
+                    0,
+                    Some(eval_cb),
+                    (&srf as *const SurfaceRecord).cast_mut().cast(),
+                    shared.as_ptr(),
+                    0.01,
+                    shared.as_mut_ptr(),
+                    out_flags.as_mut_ptr().cast::<u8>(),
+                )
+            },
+            ERR_NULL
+        );
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_nearest_on_surface_callbacks_v1(
+                    du.0,
+                    du.1,
+                    dv.0,
+                    dv.1,
+                    srf.knots[0].as_ptr(),
+                    srf.knots[0].len(),
+                    srf.knots[1].as_ptr(),
+                    srf.knots[1].len(),
+                    1,
+                    0,
+                    Some(eval_cb),
+                    (&srf as *const SurfaceRecord).cast_mut().cast(),
+                    target.as_ptr(),
+                    0.01,
+                    shared.as_mut_ptr(),
+                    shared.as_mut_ptr().cast::<u8>(),
+                )
+            },
+            ERR_NULL
+        );
+
+        // 4. Null pointers, bad inputs, unrecognised record
+        let mut sentinel_vals = MaybeUninit::<[f64; 6]>::uninit();
+        let mut sentinel_flags = MaybeUninit::<[u8; 2]>::uninit();
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_nearest_on_nurbs_surface_v1(
+                    b"not a surface".as_ptr(),
+                    13,
+                    0,
+                    0,
+                    target.as_ptr(),
+                    0.01,
+                    sentinel_vals.as_mut_ptr().cast::<f64>(),
+                    sentinel_flags.as_mut_ptr().cast::<u8>(),
+                )
+            },
+            NOT_RECOGNISED
+        );
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_nearest_on_nurbs_surface_v1(
+                    record.as_ptr(),
+                    record.len(),
+                    0,
+                    0,
+                    [f64::NAN, 0.0, 0.0].as_ptr(),
+                    0.01,
+                    sentinel_vals.as_mut_ptr().cast::<f64>(),
+                    sentinel_flags.as_mut_ptr().cast::<u8>(),
+                )
+            },
+            ERR_INPUT
+        );
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_nearest_on_nurbs_surface_v1(
+                    record.as_ptr(),
+                    record.len(),
+                    0,
+                    0,
+                    target.as_ptr(),
+                    -0.01,
+                    sentinel_vals.as_mut_ptr().cast::<f64>(),
+                    sentinel_flags.as_mut_ptr().cast::<u8>(),
+                )
+            },
+            ERR_INPUT
+        );
+        assert_eq!(
+            unsafe {
+                narwhal_pure_core_nearest_on_surface_callbacks_v1(
+                    du.0,
+                    du.1,
+                    dv.0,
+                    dv.1,
+                    srf.knots[0].as_ptr(),
+                    srf.knots[0].len(),
+                    srf.knots[1].as_ptr(),
+                    srf.knots[1].len(),
+                    0,
+                    0,
+                    None,
+                    std::ptr::null_mut(),
+                    target.as_ptr(),
+                    0.01,
+                    sentinel_vals.as_mut_ptr().cast::<f64>(),
+                    sentinel_flags.as_mut_ptr().cast::<u8>(),
+                )
+            },
+            ERR_NULL
+        );
     }
 }
