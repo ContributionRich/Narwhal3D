@@ -21235,6 +21235,27 @@ class GumballCmd(_NewValueMixin, Command):
         return self._set("Toggle")
 
 
+def _surface_partial(surface, u, v, dom, direction):
+    """Central-difference partial dS/du or dS/dv for CPlane frames.
+
+    Kept here after #305 retired the Python surface solver from `nearest.py`:
+    rhino3dm has no Surface.DerivativeAt (measured), so this host-side SDK
+    evaluation stays Python until the CPlane frame reads native derivatives.
+    """
+    h = (dom.T1 - dom.T0) * 1e-6 or 1e-9
+    t = u if direction == 0 else v
+    t0 = max(t - h, dom.T0)
+    t1 = min(t + h, dom.T1)
+    if t1 <= t0:
+        t1 = min(dom.T1, t0 + h)
+    if direction == 0:
+        p0, p1 = surface.PointAt(t0, v), surface.PointAt(t1, v)
+    else:
+        p0, p1 = surface.PointAt(u, t0), surface.PointAt(u, t1)
+    dt = (t1 - t0) or 1e-12
+    return ((p1.X - p0.X) / dt, (p1.Y - p0.Y) / dt, (p1.Z - p0.Z) / dt)
+
+
 class CPlaneCmd(Command):
     # the `CPlane` command -- set the origin/orientation of the active
     # viewport's construction plane (the command behavior). the reference CAD application's own words:
@@ -21549,8 +21570,8 @@ class CPlaneCmd(Command):
         if best is None:
             return None
         _dist, srf, rev, u, v, pt = best
-        du = nearest._srf_deriv(srf, u, v, srf.Domain(0), 0)
-        dv = nearest._srf_deriv(srf, u, v, srf.Domain(1), 1)
+        du = _surface_partial(srf, u, v, srf.Domain(0), 0)
+        dv = _surface_partial(srf, u, v, srf.Domain(1), 1)
         n = self._xyz3(srf.NormalAt(u, v))
         if rev:
             n = (-n[0], -n[1], -n[2])
@@ -21616,10 +21637,8 @@ class CPlaneCmd(Command):
                         return ops.cplane_from_xz(
                             self._xyz3(pl.Origin), self._xyz3(pl.XAxis), z
                         )
-                from . import nearest
-
                 origin = self._xyz3(target.PointAt(um, vm))
-                du = nearest._srf_deriv(target, um, vm, du_dom, 0)
+                du = _surface_partial(target, um, vm, du_dom, 0)
                 z = self._xyz3(target.NormalAt(um, vm))
                 if rev:
                     z = (-z[0], -z[1], -z[2])

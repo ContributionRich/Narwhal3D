@@ -407,6 +407,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "spike/test_native_intersect.py",
             "spike/test_native_joinchain.py",
             "spike/test_native_nearest.py",
+            "spike/test_surface_nearest.py",
             "spike/test_native_obj.py",
             "spike/test_native_picture_frame.py",
             "spike/test_native_rebuild_fit.py",

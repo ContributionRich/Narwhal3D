@@ -594,152 +594,25 @@ class ClosestSurfacePoint:
                 f"point={self.point!r}, distance={self.distance!r}{flags})")
 
 
+def _native_surface_module():
+    try:                                  # normal import, inside the addon package
+        from . import native_surface_nearest
+    except ImportError:                   # supports direct file-path loading
+        import native_surface_nearest
+    return native_surface_nearest
+
+
 def closest_point_on_surface(surface, point, tolerance=None):
     """The point of `surface` nearest the 3-D `point`, as a ClosestSurfacePoint.
 
     `tolerance` defaults to the document's absolute tolerance, the same
-    convention as `closest_point_on_curve`. Gauss-Newton from a grid of
-    seeds over the knot spans; the closest converged result wins.
+    convention as `closest_point_on_curve`. Runs the required native Rust
+    surface solver (`narwhal_pure_core_nearest_on_nurbs_surface_v1` for
+    `ON_NurbsSurface` records, or `narwhal_pure_core_nearest_on_surface_callbacks_v1`
+    for general SDK surfaces); never replays a Python solver.
     """
     tol = default_tolerance() if tolerance is None else float(tolerance)
-    p = _pt(point)
-    du, dv = surface.Domain(0), surface.Domain(1)
-    closed_u, closed_v = _srf_closed(surface, 0), _srf_closed(surface, 1)
-    seeds = _surface_seeds(surface, du, dv)
-    seeds.sort(key=lambda s: _dist(_srf_eval(surface, s[0], s[1]), p))
-    best = None
-    for (su0, sv0) in seeds[:6]:        # a few seeds to escape local minima
-        res = _surface_gauss_newton(surface, p, su0, sv0, du, dv,
-                                    closed_u, closed_v)
-        if best is None or res.distance < best.distance:
-            best = res
-    best.ambiguous = _surface_ambiguous(surface, p, best, tol)
-    return best
-
-
-#: The iso-distance band of a unique foot is a small parabolic disk of
-#: diameter ~2*sqrt(2*d*tol); a genuine ambiguity (a ring around a surface of
-#: revolution's axis) spans ~2r. A second foot farther apart than several times the
-#: disk is counted as a distinct minimum, so the foot is non-unique. Dimensionless.
-_AMBIGUITY_DISK_FACTOR = 8.0
-
-
-def _surface_ambiguous(surface, p, res, tol, n=48):
-    """Return whether the closest point is non-unique.
-
-    Scans the two ISO-parameter curves through the foot ``(res.u, res.v)``: a
-    non-unique closest point on a surface of revolution -- a ring around a
-    cylinder's/sphere's axis -- lies on one of them, so a second foot at the same
-    distance but far apart in 3-D exposes it. This is more reliable than a blind grid,
-    which catches the ring only when a grid line happens to hit the foot's
-    parameter. A point ON the surface (distance <= tol) is never ambiguous.
-    """
-    if res.distance <= tol:
-        return False
-    du, dv = surface.Domain(0), surface.Domain(1)
-    dmin = res.distance
-    disk = 2.0 * math.sqrt(max(2.0 * dmin * tol, 0.0))
-    threshold = max(_AMBIGUITY_DISK_FACTOR * disk, 20.0 * tol)
-    for fixed_u in (True, False):
-        vary = dv if fixed_u else du
-        near = []
-        for i in range(n + 1):
-            w = vary.T0 + (vary.T1 - vary.T0) * i / n
-            q = surface.PointAt(res.u, w) if fixed_u else surface.PointAt(w, res.v)
-            qp = (q.X, q.Y, q.Z)
-            if _dist(qp, p) <= dmin + tol:
-                near.append(qp)
-        for i, a in enumerate(near):
-            for b in near[i + 1:]:
-                if _dist(a, b) > threshold:
-                    return True
-    return False
-
-
-def _surface_gauss_newton(surface, p, u, v, du, dv, closed_u, closed_v, iters=60):
-    for _ in range(iters):
-        s = _srf_eval(surface, u, v)
-        r = _sub(s, p)
-        su = _srf_deriv(surface, u, v, du, 0)
-        sv = _srf_deriv(surface, u, v, dv, 1)
-        a, b, c = _dot(su, su), _dot(su, sv), _dot(sv, sv)
-        g1, g2 = _dot(su, r), _dot(sv, r)
-        det = a * c - b * b
-        if abs(det) < 1e-18:
-            break
-        step_u = -(c * g1 - b * g2) / det
-        step_v = -(a * g2 - b * g1) / det
-        u = _wrap_or_clamp(u + step_u, du, closed_u)
-        v = _wrap_or_clamp(v + step_v, dv, closed_v)
-        if abs(step_u) * math.sqrt(a) + abs(step_v) * math.sqrt(c) < 1e-14:
-            break
-    s = _srf_eval(surface, u, v)
-    on_edge = ((not closed_u and (abs(u - du.T0) <= 1e-9 or abs(u - du.T1) <= 1e-9))
-               or (not closed_v and (abs(v - dv.T0) <= 1e-9 or abs(v - dv.T1) <= 1e-9)))
-    return ClosestSurfacePoint(u, v, s, _dist(s, p), on_edge)
-
-
-def _surface_seeds(surface, du, dv):
-    us = _seed_axis(getattr(surface, "KnotsU", None), du)
-    vs = _seed_axis(getattr(surface, "KnotsV", None), dv)
-    return [(u, v) for u in us for v in vs]
-
-
-def _seed_axis(knotlist, dom, per_span=3):
-    try:
-        vals = sorted(set(knotlist.ToList()))
-    except Exception:  # noqa: BLE001
-        vals = [dom.T0, dom.T1]
-    bp = sorted({dom.T0, dom.T1}
-                | {v for v in vals if dom.T0 - 1e-9 <= v <= dom.T1 + 1e-9})
-    out = set()
-    for lo, hi in zip(bp[:-1], bp[1:]):
-        for k in range(per_span):
-            out.add(lo + (hi - lo) * (k + 0.5) / per_span)
-    out.add(dom.T0)
-    out.add(dom.T1)
-    return sorted(out)
-
-
-def _srf_eval(surface, u, v):
-    q = surface.PointAt(u, v)
-    return (q.X, q.Y, q.Z)
-
-
-def _srf_deriv(surface, u, v, dom, direction):
-    """Central-difference partial dS/du or dS/dv (rhino3dm has no
-    Surface.DerivativeAt -- measured)."""
-    h = (dom.T1 - dom.T0) * 1e-6 or 1e-9
-    if direction == 0:
-        t = u
-    else:
-        t = v
-    t0 = max(t - h, dom.T0)
-    t1 = min(t + h, dom.T1)
-    if t1 <= t0:
-        t1 = min(dom.T1, t0 + h)
-    if direction == 0:
-        p0, p1 = surface.PointAt(t0, v), surface.PointAt(t1, v)
-    else:
-        p0, p1 = surface.PointAt(u, t0), surface.PointAt(u, t1)
-    dt = (t1 - t0) or 1e-12
-    return ((p1.X - p0.X) / dt, (p1.Y - p0.Y) / dt, (p1.Z - p0.Z) / dt)
-
-
-def _wrap_or_clamp(x, dom, closed):
-    lo, hi = dom.T0, dom.T1
-    if closed and hi > lo:
-        span = hi - lo
-        while x < lo:
-            x += span
-        while x >= hi:
-            x -= span
-        return x
-    return lo if x < lo else hi if x > hi else x
-
-
-def _srf_closed(surface, direction):
-    try:
-        return bool(surface.IsClosed(direction))
-    except Exception:  # noqa: BLE001
-        return False
+    u, v, pt, dist, on_edge, ambiguous = _native_surface_module().search_surface(
+        surface, _pt(point), tol
+    )
+    return ClosestSurfacePoint(u, v, pt, dist, on_edge, ambiguous)

@@ -310,6 +310,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and reviewed PR #420 Port print2d curve-to-cubic conversion and page layout to pu,
 // and reviewed PR #426 Port SVG import document walk to pure_core and retire Python,
 // and reviewed PR #435 Retire curve-construction Python test suites into pure_core ,
+// and reviewed PR #429 Port closest point on a NURBS surface to Rust pure_core (#30,
 // and the native input-event actual-host suite (#216),
 // and the native startup entry (#218: native/startup replaces spike/test_open_arg.py),
 // and the out-of-process save shadow and S4 native writer suites,
@@ -319,8 +320,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
 // and PR #298 (ExtrudeCrv / ExtrudeSrf options).
 const REVIEWED_DISPATCH_SHA: &str =
-    "7dadf7755acf1538ed999d441c8ba23bdf199ecfc0df682bc0968777a6214b7e";
-const REVIEWED_ADDITIONS: [&str; 70] = [
+    "fe30c4e57623a4307ba3e851d6443f67ec9c45276053856feae3c60bb2c31ca0";
+const REVIEWED_ADDITIONS: [&str; 71] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -522,6 +523,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_native_print2d.py
 "#,
     r#"    spike/test_svg_import_native.py
+"#,
+    r#"    spike/test_surface_nearest.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
