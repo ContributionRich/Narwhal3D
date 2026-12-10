@@ -423,9 +423,9 @@ spec2.loader.exec_module(occt)
 if not occt.available():
     skip("every OCCT check", occt.unavailable_reason())
 else:
-    box = occt.make_box(10, 10, 10)
-    cyl = occt.make_cylinder(3, 20)
-    sph = occt.make_sphere(6)
+    box = occt.from_recipe({"kind": "box", "dx": 10, "dy": 10, "dz": 10})
+    cyl = occt.from_recipe({"kind": "cylinder", "radius": 3, "height": 20})
+    sph = occt.from_recipe({"kind": "sphere", "radius": 6})
     check(occt.is_airtight(box), "a box is airtight by the kernel's own checker")
     check(abs(occt.volume(box) - 1000.0) < 1e-9,
           f"and its volume is EXACT, not sampled ({occt.volume(box)})")
@@ -457,7 +457,7 @@ else:
                   f"valid ones")
 
     # disjoint inputs must FAIL, not return an empty shape
-    far = occt.make_box(1, 1, 1)
+    far = occt.from_recipe({"kind": "box", "dx": 1, "dy": 1, "dz": 1})
     try:
         from OCP.gp import gp_Trsf, gp_Vec
         from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
@@ -629,7 +629,7 @@ if occt.available():
 
     print("\n-- unify merges same-surface faces without moving geometry --")
     # Check both seam removal and preservation of the underlying shape.
-    raw_a = occt.make_cylinder(3.0, 5.0)
+    raw_a = occt.from_recipe({"kind": "cylinder", "radius": 3.0, "height": 5.0})
     raw_b = occt.from_recipe({"kind": "cylinder", "radius": 3.0, "height": 5.0,
                               "xform": shifted(2, 0, 0)})
     joined = occt.boolean(raw_a, raw_b, "UNION")
@@ -663,7 +663,7 @@ if occt.available():
     # PROPERTY 2: it must NOT over-merge. A real fillet's faces are distinct surfaces.
     # Union with a box strictly INSIDE it leaves the filleted box itself, so the result is
     # exactly what unification makes of the 26-face blend.
-    filleted_raw = occt.bevel_edges(occt.make_box(10, 10, 10), 1.0)
+    filleted_raw = occt.bevel_edges(occt.from_recipe({"kind": "box", "dx": 10, "dy": 10, "dz": 10}), 1.0)
     inner = occt.from_recipe({"kind": "box", "dx": 2, "dy": 2, "dz": 2,
                               "xform": shifted(4, 4, 4)})
     filleted_unified = occt.boolean(filleted_raw, inner, "UNION")

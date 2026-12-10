@@ -134,7 +134,7 @@ with tempfile.TemporaryDirectory(prefix="narwhal-admission-test-") as folder, \
             repeats.append(True)
             return self.query.Perform()
     with patch.object(extrema, "BRepExtrema_DistShapeShape", Distance):
-        bounds = occt._exact_bounds(occt.make_sphere(2), [-2] * 3, [2] * 3)
+        bounds = occt._exact_bounds(occt.from_recipe({"kind": "sphere", "radius": 2}), [-2] * 3, [2] * 3)
     check(not repeats and all(abs(abs(v) - 2) < 1e-8 for side in bounds for v in side),
           "exact bound queries retain their result without duplicate native Perform calls")
 

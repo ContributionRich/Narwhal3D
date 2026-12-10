@@ -68,7 +68,7 @@ class WorkerHost(unittest.TestCase):
             standalone = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(standalone)
             ob = standalone._occt()
-            geom = standalone.occt_backed(ob.make_sphere(5), dict(kind='sphere', radius=5))
+            geom = standalone.occt_backed(ob.from_recipe({"kind": "sphere", "radius": 5}), dict(kind='sphere', radius=5))
             bm = as_bmesh(standalone.geometry_to_bmesh(geom), via=standalone)
             self.assertGreater(len(bm.faces), 0)
             bm.free()

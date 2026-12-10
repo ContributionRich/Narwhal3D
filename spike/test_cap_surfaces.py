@@ -168,8 +168,8 @@ class CapAdmission(unittest.TestCase):
         for mutate in (lambda r: r.update(version=2),
                        lambda r: r["source"].update(xform=MOVE),
                        lambda r: r["result"].update(xform=MOVE),
-                       lambda r: r.update(source=self.o.native_master_recipe(self.o.make_box(1, 1, 1))),
-                       lambda r: r.update(result=self.o.native_master_recipe(self.o.make_box(1, 1, 1))),
+                       lambda r: r.update(source=self.o.native_master_recipe(self.o.from_recipe({"kind": "box", "dx": 1, "dy": 1, "dz": 1}))),
+                       lambda r: r.update(result=self.o.native_master_recipe(self.o.from_recipe({"kind": "box", "dx": 1, "dy": 1, "dz": 1}))),
                        lambda r: r["a"]["a"].update(radius=7)):
             broken = copy.deepcopy(tree); mutate(broken)
             with self.assertRaises(self.k.KernelError):
@@ -200,7 +200,7 @@ class CapAdmission(unittest.TestCase):
         from OCP.TopoDS import TopoDS
         for kind in (1, 2, 4):
             if kind == 1:
-                hollow = self.o.boolean(self.o.make_cylinder(3, 5), self.o.make_cylinder(1, 5), "DIFFERENCE")
+                hollow = self.o.boolean(self.o.from_recipe({"kind": "cylinder", "radius": 3, "height": 5}), self.o.from_recipe({"kind": "cylinder", "radius": 1, "height": 5}), "DIFFERENCE")
                 sew = BRepBuilderAPI_Sewing(1e-7)
                 for face in self.o.unique_faces(hollow):
                     props = GProp_GProps(); BRepGProp.SurfaceProperties_s(face, props)
@@ -453,7 +453,7 @@ def fresh_reload(path):
                 assert abs(h.occt.volume(master)-98*math.pi) < 1e-9
             placement=list(MOVE)
             placement[3]=props.CentreOfMass().X(); placement[7]=props.CentreOfMass().Y()
-            inner = h.occt.transform(h.occt.make_box(.5, .5, .5), placement)
+            inner = h.occt.transform(h.occt.from_recipe({"kind": "box", "dx": .5, "dy": .5, "dz": .5}), placement)
             fused = h.occt.boolean(master, inner, "UNION")
             assert h.occt.is_airtight(fused) and h.occt.face_types(fused) == expected
             output = Path(path).with_suffix(f".{index}.step")

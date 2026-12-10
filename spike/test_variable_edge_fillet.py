@@ -198,7 +198,7 @@ class SectionPreviewTests(unittest.TestCase):
         self.check_sections(restored[1], reversed_anchors, (0.5, 1.5))
 
     def test_ambiguous_section_preview_refuses_and_clears_reason_on_success(self):
-        cylinder = ob.make_cylinder(5, 10)
+        cylinder = ob.from_recipe({"kind": "cylinder", "radius": 5, "height": 10})
         ends = ob.bevel_edge_endpoints(cylinder, range(1, len(ob._unique_edges(cylinder)) + 1))
         rim = next(i for i, (a, b) in ends.items() if math.dist(a, b) < 1e-8)
         with self.assertRaisesRegex(ob.KernelError, "closed contour"):
@@ -241,7 +241,7 @@ class VariableFilletTests(unittest.TestCase):
         print("MEASURED variable master: 6 PLANE + 1 BSPLINE; endpoint radii 0.5, 1.5")
 
     def test_every_box_edge_and_multiple_independent_edges(self):
-        source = ob.make_box(10, 10, 10)
+        source = ob.from_recipe({"kind": "box", "dx": 10, "dy": 10, "dz": 10})
         anchors = ob.bevel_edge_endpoints(source, range(1, 13))
         for index, ends in anchors.items():
             with self.subTest(edge=index):
@@ -289,10 +289,10 @@ class VariableFilletTests(unittest.TestCase):
         self.assertEqual(ob.face_types(ob.from_recipe(legacy)), ob.face_types(shape))
         constant = ob.bevel_edges(bridge._occt_operand(source), 1, edge_radii={1: (0.5, 0.5)})
         self.assertEqual(ob.face_types(constant), ob.face_types(shape))
-        all_edges = ob.bevel_edges(ob.make_box(10, 10, 10), 0.5)
+        all_edges = ob.bevel_edges(ob.from_recipe({"kind": "box", "dx": 10, "dy": 10, "dz": 10}), 0.5)
         self.assertEqual(ob.face_types(all_edges), {"PLANE": 6, "CYLINDER": 12, "SPHERE": 8})
         self.assertTrue(ob.is_airtight(all_edges))
-        cylinder = ob.make_cylinder(5, 10)
+        cylinder = ob.from_recipe({"kind": "cylinder", "radius": 5, "height": 10})
         ends = ob.bevel_edge_endpoints(cylinder, range(1, len(ob._unique_edges(cylinder)) + 1))
         rim = next(i for i, (a, b) in ends.items() if math.dist(a, b) < 1e-8)
         rounded = ob.bevel_edges(cylinder, 0.5, [rim])
@@ -310,7 +310,7 @@ class VariableFilletTests(unittest.TestCase):
         smooth_solid(replay)
         endpoint_witness(replay, anchors, (0.5, 1.5))
         # Explicit anchors also let live callers preserve direction across a reversed source edge.
-        shape = ob.make_box(10, 10, 10)
+        shape = ob.from_recipe({"kind": "box", "dx": 10, "dy": 10, "dz": 10})
         with patch.object(ob, "_unique_edges", reversed_edges):
             live = ob.bevel_edges(shape, 1, edge_radii={12: (0.5, 1.5)},
                                   edge_endpoints={12: anchors})
@@ -385,7 +385,7 @@ class VariableFilletTests(unittest.TestCase):
             ob.from_recipe(recipe)
 
     def test_closed_and_multi_edge_contour_refusals(self):
-        cylinder = ob.make_cylinder(5, 10)
+        cylinder = ob.from_recipe({"kind": "cylinder", "radius": 5, "height": 10})
         ends = ob.bevel_edge_endpoints(cylinder, range(1, len(ob._unique_edges(cylinder)) + 1))
         rim = next(i for i, (a, b) in ends.items() if math.dist(a, b) < 1e-8)
         with self.assertRaisesRegex(ob.KernelError, "closed contour"):
@@ -416,7 +416,7 @@ class VariableFilletTests(unittest.TestCase):
         applied, the endpoint witness below goes RED. A Python `_set_bevel_laws` that raises
         must not reach the live fillet -- only `bevel_edge_sections` still uses it.
         """
-        shape = ob.make_box(10, 10, 10)
+        shape = ob.from_recipe({"kind": "box", "dx": 10, "dy": 10, "dz": 10})
         anchors = ob.bevel_edge_endpoints(shape, [1])[1]
 
         def poisoned(*_args, **_kwargs):

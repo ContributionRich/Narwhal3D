@@ -601,7 +601,7 @@ class CommandIntegrationTests(unittest.TestCase):
         old_model = self.ctx.model
         self.assertTrue(kernel.master_lifetime_status()['available'])
         detached = bridge.make_box((10, 0, 0), (12, 3, 0), 4)
-        detached_shape = ob.make_box(2, 3, 4)
+        detached_shape = ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4})
         detached_key = kernel.register_master(detached, detached_shape)
         retained_copy = detached.Duplicate()
         del detached
@@ -609,7 +609,7 @@ class CommandIntegrationTests(unittest.TestCase):
         self.assertIs(kernel.master_of(retained_copy), detached_shape)
         new_model = NarwhalModel()
         external = bridge.make_box((0, 0, 0), (2, 3, 0), 4)
-        external_shape = ob.make_box(2, 3, 4)
+        external_shape = ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4})
         kernel.collect_masters()
         # Plain dict: the oracle must not itself acquire native ownership leases.
         retained = live_masters()

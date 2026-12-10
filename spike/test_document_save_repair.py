@@ -68,7 +68,7 @@ class SaveRepairTests(unittest.TestCase):
 
     def test_moved_brep_data_solid_saves(self):
         # The reported case: a recipe-from-faces solid, moved with the Gumball.
-        shape = ob.make_box(3, 4, 2)
+        shape = ob.from_recipe({"kind": "box", "dx": 3, "dy": 4, "dz": 2})
         proxy = bridge._proxy_from_occt(shape)
         kernel.register_master(proxy, shape)
         kernel.record_recipe(proxy, {'kind': 'brep_data', 'data': bridge.brep_data(proxy),
@@ -96,7 +96,7 @@ class SaveRepairTests(unittest.TestCase):
         object_id, _ = model.add_object(geometry, 'Cylinder', 0)
         item = model.file.Objects.FindId(object_id)
         self.assertIs(kernel.master_of(item.Geometry), master)
-        stale = bridge._triangulated_proxy(ob.make_box(1, 1, 1))
+        stale = bridge._triangulated_proxy(ob.from_recipe({"kind": "box", "dx": 1, "dy": 1, "dz": 1}))
         for key, value in item.Geometry.GetUserStrings():
             stale.SetUserString(key, value)
         stale.SetUserString(kernel.DOCUMENT_FORM_KEY, 'triangulated')
@@ -120,7 +120,7 @@ class SaveRepairTests(unittest.TestCase):
         kernel.register_master(cylinder, master)
         kernel.record_recipe(cylinder, kernel.recipe_of(bridge.make_cylinder((0, 0, 0), 2.5, 4)))
         second, _ = model.add_object(cylinder, 'Cylinder', 0)
-        stale = bridge._triangulated_proxy(ob.make_box(1, 1, 1))
+        stale = bridge._triangulated_proxy(ob.from_recipe({"kind": "box", "dx": 1, "dy": 1, "dz": 1}))
         for key, value in model.file.Objects.FindId(second).Geometry.GetUserStrings():
             stale.SetUserString(key, value)
         stale.SetUserString(kernel.DOCUMENT_FORM_KEY, 'triangulated')
@@ -155,7 +155,7 @@ class SaveRepairTests(unittest.TestCase):
 
     def test_native_master_recipe_must_hold_the_exact_bytes(self):
         from narwhal3d import document_worker as worker
-        shape = ob.make_box(2, 3, 4)
+        shape = ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4})
         recipe = ob.native_master_recipe(shape)
         data = bytes(ob.shape_to_bytes(shape, triangles=False,
                                        format_version=ob.document_current_binary_format()))

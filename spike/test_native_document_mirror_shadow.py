@@ -122,7 +122,7 @@ class Base(unittest.TestCase):
         model.file.Objects.AddBrep(bridge.make_cylinder((5, 0, 0), 1, 3))   # analytic, 3 faces
         if exact:
             box = bridge.make_box((0, 0, 0), (4, 4, 0), 4)                  # exact OCCT master:
-            kernel.register_master(box, occt_backend.make_box(4, 4, 4))     # .narwhal staging writes
+            kernel.register_master(box, occt_backend.from_recipe({"kind": "box", "dx": 4, "dy": 4, "dz": 4}))     # .narwhal staging writes
             box.SetUserString(kernel.DOCUMENT_FORM_KEY, "exact")            # its digest binding
             model.file.Objects.AddBrep(box)
         return model

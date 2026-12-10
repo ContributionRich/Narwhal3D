@@ -133,7 +133,7 @@ with tempfile.TemporaryDirectory(prefix="master-move-roundtrip-") as directory:
 assert kernel.recipe_of(without_history) is None
 # A recipe-less planar master must also use native editing, not the Python
 # planar-polyhedron compatibility implementation.
-box_master = occt.make_box(2, 3, 4)
+box_master = occt.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4})
 box_proxy = bridge._proxy_from_occt(box_master)
 kernel.register_master(box_proxy, box_master)
 assert kernel.recipe_of(box_proxy) is None

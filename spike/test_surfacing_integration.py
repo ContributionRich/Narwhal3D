@@ -111,7 +111,7 @@ def ordinary_surface():
 
 def invalid_solid():
     sew = BRepBuilderAPI_Sewing(1e-7)
-    for face in ob.unique_faces(ob.make_box(2,3,4))[:-1]:
+    for face in ob.unique_faces(ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4}))[:-1]:
         sew.Add(face)
     sew.Perform()
     shape = BRepBuilderAPI_MakeSolid(TopoDS.Shell(sew.SewedShape())).Solid()
@@ -313,7 +313,7 @@ class TransformTests(RegistryTestCase):
 
     def test_open_shell_preserves_topology(self):
         sew = BRepBuilderAPI_Sewing(1e-7)
-        faces = ob.unique_faces(ob.make_box(2,3,4))
+        faces = ob.unique_faces(ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4}))
         for face in [faces[0], faces[2]]:
             sew.Add(face)
         sew.Perform()
@@ -358,7 +358,7 @@ class TransformTests(RegistryTestCase):
     def test_open_gate_rejects_changed_kind(self):
         geom = ordinary_surface()
         before = snapshot(geom)
-        for bad in [ob.make_box(2,3,4), ob._unique_edges(before[2])[0]]:
+        for bad in [ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4}), ob._unique_edges(before[2])[0]]:
             with patch.object(ob, 'transform', return_value=bad):
                 with self.assertRaisesRegex(bridge.NonUniformTransformError, 'topological kind'):
                     bridge.transform_geometry(geom, transform(NONUNIFORM))
@@ -720,7 +720,7 @@ def inject_mutation(name):
         bridge.transform_geometry = corrupt_original
         return 'NativeIntegrationTests.test_explicit_producer_audit'
     if name == 'native-replay-loss':
-        sb.replay = lambda recipe: ob.make_box(1, 1, 1)
+        sb.replay = lambda recipe: ob.from_recipe({"kind": "box", "dx": 1, "dy": 1, "dz": 1})
         return 'NativeIntegrationTests.test_explicit_producer_audit'
     raise ValueError(name)
 

@@ -62,7 +62,7 @@ def rewrite(output, completion, change, resign=True):
 
 def exact_box(width=4):
     geometry = bridge.make_box((0,0,0), (width,4,0), 4)
-    kernel.register_master(geometry, ob.make_box(width,4,4))
+    kernel.register_master(geometry, ob.from_recipe({"kind": "box", "dx": width, "dy": 4, "dz": 4}))
     geometry.SetUserString(kernel.DOCUMENT_FORM_KEY, 'exact')
     return geometry
 
@@ -94,7 +94,7 @@ class WorkerBoundsTests(unittest.TestCase):
             finally:worker._runtime_images[:]=original
 
     def test_fresh_witness_hit_independent_returns_and_lifetime(self):
-        shape = ob._nurbs_convert(ob.make_sphere(2))
+        shape = ob._nurbs_convert(ob.from_recipe({"kind": "sphere", "radius": 2}))
         native = ob.tight_bbox(shape)
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)/'validated'
@@ -116,7 +116,7 @@ class WorkerBoundsTests(unittest.TestCase):
         self.assertIsNone(ob._document_bounds_active.get())
 
     def test_nested_context_and_exception_cleanup(self):
-        shape=ob.make_box(4,4,4)
+        shape=ob.from_recipe({"kind": "box", "dx": 4, "dy": 4, "dz": 4})
         with tempfile.TemporaryDirectory() as directory:
             output=Path(directory)/'validated'
             completion=bundle(output,[shape])
@@ -137,7 +137,7 @@ class WorkerBoundsTests(unittest.TestCase):
             self.assertIsNone(ob._document_bounds_active.get())
 
     def test_worker_measurements_never_consume_parent_cache(self):
-        shape=ob._nurbs_convert(ob.make_sphere(2))
+        shape=ob._nurbs_convert(ob.from_recipe({"kind": "sphere", "radius": 2}))
         with tempfile.TemporaryDirectory() as directory:
             output=Path(directory)/'validated'
             completion=bundle(output,[shape])
@@ -151,7 +151,7 @@ class WorkerBoundsTests(unittest.TestCase):
                 self.assertEqual(len(fresh.rows),1)
 
     def test_archive_fake_facts_are_not_completion(self):
-        shape = ob.make_box(4,4,4)
+        shape = ob.from_recipe({"kind": "box", "dx": 4, "dy": 4, "dz": 4})
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)/'archive-controlled'
             completion = bundle(output, [shape])
@@ -162,7 +162,7 @@ class WorkerBoundsTests(unittest.TestCase):
                 self.assertEqual(state['hits'], 0)
 
     def test_completion_digest_mismatch_is_native_fallback(self):
-        shape = ob.make_box(4,4,4)
+        shape = ob.from_recipe({"kind": "box", "dx": 4, "dy": 4, "dz": 4})
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)/'validated'
             completion = bundle(output, [shape])
@@ -175,8 +175,8 @@ class WorkerBoundsTests(unittest.TestCase):
                 self.assertEqual(state['hits'], 0)
 
     def test_changed_shape_same_bbox_and_mutable_wrapper_miss(self):
-        shape = ob.make_box(4,4,4)
-        cylinder = ob.transform(ob.make_cylinder(2,4),
+        shape = ob.from_recipe({"kind": "box", "dx": 4, "dy": 4, "dz": 4})
+        cylinder = ob.transform(ob.from_recipe({"kind": "cylinder", "radius": 2, "height": 4}),
                                 [1,0,0,2, 0,1,0,2, 0,0,1,0, 0,0,0,1])
         self.assertEqual(ob.tight_bbox(shape), ob.tight_bbox(cylinder))
         with tempfile.TemporaryDirectory() as directory:
@@ -195,7 +195,7 @@ class WorkerBoundsTests(unittest.TestCase):
                 self.assertEqual(state['hits'], 0)
 
     def test_runtime_mismatch_and_mid_context_change_fall_back(self):
-        shape = ob.make_box(4,4,4)
+        shape = ob.from_recipe({"kind": "box", "dx": 4, "dy": 4, "dz": 4})
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)/'validated'
             completion = bundle(output, [shape])
@@ -210,7 +210,7 @@ class WorkerBoundsTests(unittest.TestCase):
 
     def test_output_member_tampering_and_no_ambient_authority(self):
         import os
-        shape = ob.make_box(4,4,4)
+        shape = ob.from_recipe({"kind": "box", "dx": 4, "dy": 4, "dz": 4})
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)/'validated'
             completion = bundle(output, [shape])
@@ -222,7 +222,7 @@ class WorkerBoundsTests(unittest.TestCase):
                     self.assertEqual(state['hits'], 0)
 
     def test_malformed_bounded_schema_is_optional(self):
-        shape = ob.make_box(4,4,4)
+        shape = ob.from_recipe({"kind": "box", "dx": 4, "dy": 4, "dz": 4})
         changes = {
             'algorithm': lambda b: b.__setitem__('algorithm', 'unknown'),
             'encoding': lambda b: b.__setitem__('encoding', b['encoding']+1),
@@ -258,7 +258,7 @@ class WorkerBoundsTests(unittest.TestCase):
                     self.assertEqual(ob.tight_bbox(shape),((0.,0.,0.),(4.,4.,4.)))
 
     def test_fact_file_symlinks_and_nonregular_files_are_misses(self):
-        shape=ob.make_box(4,4,4)
+        shape=ob.from_recipe({"kind": "box", "dx": 4, "dy": 4, "dz": 4})
         with tempfile.TemporaryDirectory() as directory:
             output=Path(directory)/'validated'
             completion=bundle(output,[shape])
@@ -279,7 +279,7 @@ class WorkerBoundsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output=Path(directory)/'validated'
             with patch.object(ob,'MAX_DOCUMENT_BOUNDS_FACTS',1):
-                completion=bundle(output,[ob.make_box(2,3,4),ob.make_box(3,3,4)])
+                completion=bundle(output,[ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4}),ob.from_recipe({"kind": "box", "dx": 3, "dy": 3, "dz": 4})])
                 self.assertEqual(len(json.loads((output/ob._DOCUMENT_BOUNDS_FILE).read_bytes())['facts']),1)
                 with ob.document_bounds_context() as state:
                     self.assertTrue(ob.document_accept_bounds(state,output,completion))
@@ -291,7 +291,7 @@ class WorkerBoundsTests(unittest.TestCase):
     def test_failed_worker_never_activates_facts(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
-            completion=bundle(root/'validated',[ob.make_box(4,4,4)])
+            completion=bundle(root/'validated',[ob.from_recipe({"kind": "box", "dx": 4, "dy": 4, "dz": 4})])
             result=SimpleNamespace(returncode=1,timed_out=False,error=None,stderr='injected failed worker',
                 stdout='NARWHAL-DOCUMENT-WORKER '+json.dumps({'count':1,'bounds_facts':completion})+'\n')
             with ob.document_bounds_context() as state:

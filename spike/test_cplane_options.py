@@ -385,7 +385,7 @@ def _run_located_face_test():
             from OCP.TopLoc import TopLoc_Location
             from OCP.gp import gp_Trsf, gp_Vec
 
-            cyl = occt.make_cylinder(2.0, 5.0)
+            cyl = occt.from_recipe({"kind": "cylinder", "radius": 2.0, "height": 5.0})
             trsf = gp_Trsf()
             trsf.SetTranslation(gp_Vec(100.0, 0.0, 0.0))
             moved = cyl.Moved(TopLoc_Location(trsf))
@@ -637,7 +637,7 @@ def _isolated_commands_env():
                 # Proxy sits at z=1 while exact OCCT box master has top face at z=7,
                 # so bypassing `master_of` fails loudly.
                 proxy = _make_single_facet_triangulated_proxy(z_val=1.0)
-                master = occt.make_box(4.0, 4.0, 7.0)
+                master = occt.from_recipe({"kind": "box", "dx": 4.0, "dy": 4.0, "dz": 7.0})
                 kernel.register_master(proxy, master)
                 return proxy
 
@@ -647,7 +647,7 @@ def _isolated_commands_env():
             def make_triangulated_nonplanar_master():
                 occt = bridge._occt()
                 proxy = _make_single_facet_triangulated_proxy(z_val=1.0)
-                master = occt.make_cylinder(2.0, 5.0)
+                master = occt.from_recipe({"kind": "cylinder", "radius": 2.0, "height": 5.0})
                 kernel.register_master(proxy, master)
                 return proxy
 

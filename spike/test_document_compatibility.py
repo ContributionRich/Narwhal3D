@@ -136,7 +136,7 @@ with tempfile.TemporaryDirectory(prefix="narwhal-compat-") as temporary:
     check(refused and rewritten.read_bytes() == saved_bytes,
           "a reader/serializer disagreement cannot replace a previous good save")
 
-    fallback_shape = occt.make_cylinder(20, 5)
+    fallback_shape = occt.from_recipe({"kind": "cylinder", "radius": 20, "height": 5})
     vertices, triangles = occt.document_proxy_tessellation(fallback_shape, 3)
     vertices, triangles = bridge._weld_tessellation(vertices, triangles)
     mesh = r3.Mesh()
@@ -149,7 +149,7 @@ with tempfile.TemporaryDirectory(prefix="narwhal-compat-") as temporary:
           "historical coarse retry proxies retain their own frozen decoder")
 
     # A plane and its exact NURBS conversion can have different surface-class labels.
-    box = occt.make_box(2, 3, 4)
+    box = occt.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4})
     nurbs_box = occt._nurbs_convert(box)
     box_proxy = bridge._triangulated_proxy(box)
     check(occt.face_types(box) != occt.face_types(nurbs_box)

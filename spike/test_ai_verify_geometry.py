@@ -362,7 +362,7 @@ class RealSdkVerificationTests(unittest.TestCase):
         import rhino3dm as r3
         from narwhal3d.kernel import occt_backend as occt
         proxy = r3.Brep.CreateFromBox(r3.Box(r3.BoundingBox(r3.Point3d(0, 0, 0), r3.Point3d(1, 1, 1))))
-        self.kernel.register_master(proxy, occt.make_cylinder(2, 5))
+        self.kernel.register_master(proxy, occt.from_recipe({"kind": "cylinder", "radius": 2, "height": 5}))
         oid = self.model.add_object(proxy, 'exact cylinder')[0]
         rev = self.token(oid)
         before = self.model.object_registry_revision()
@@ -375,7 +375,7 @@ class RealSdkVerificationTests(unittest.TestCase):
         self.assertEqual(self.model.object_registry_revision(), before)
         geom = self.model.file.Objects.FindId(oid).Geometry
         # Replace only the registered master, leaving proxy and Undo serial alone.
-        self.kernel.register_master(geom, occt.make_cylinder(3, 5))
+        self.kernel.register_master(geom, occt.from_recipe({"kind": "cylinder", "radius": 3, "height": 5}))
         self.assertNotEqual(self.token(oid), rev)
         self.assertEqual(self.verify(oid, rev, claims)['status'], 'stale')
         geom.SetUserString(self.kernel.MASTER_KEY, 'missing-real-master')
@@ -401,13 +401,13 @@ class RealSdkVerificationTests(unittest.TestCase):
         import rhino3dm as r3
         from narwhal3d.kernel import occt_backend as occt
         proxy = r3.Brep.CreateFromBox(r3.Box(r3.BoundingBox(r3.Point3d(0, 0, 0), r3.Point3d(1, 1, 1))))
-        self.kernel.register_master(proxy, occt.make_cylinder(2, 5))
+        self.kernel.register_master(proxy, occt.from_recipe({"kind": "cylinder", "radius": 2, "height": 5}))
         oid = self.model.add_object(proxy, 'drift')[0]
         volume = occt.volume
         def drift(shape):
             result = volume(shape)
             self.kernel.register_master(self.model.file.Objects.FindId(oid).Geometry,
-                                        occt.make_cylinder(3, 5))
+                                        occt.from_recipe({"kind": "cylinder", "radius": 3, "height": 5}))
             return result
         with patch.object(occt, 'volume', side_effect=drift):
             measured = self.tools.measure_current_geometry(self.app, oid)

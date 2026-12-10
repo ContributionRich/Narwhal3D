@@ -1676,6 +1676,40 @@
       },
       "issue": null,
       "note": "Parity measured before the switch against the retired Python BRepFilletAPI path: box fillet-all r0.5 {PLANE:6,CYLINDER:12,SPHERE:8} vol 61.592182246; chamfer-all {PLANE:26} 58.666666667; two edges {PLANE:6,CYLINDER:2} 63.570796327; cylinder rim {CYLINDER:1,TORUS:1,PLANE:2} 62.195309713; box-minus-cylinder fillet-all r0.3 {PLANE:6,CYLINDER:14,SPHERE:10,TORUS:2} 966.219592717; all airtight, identical to 1e-9."
+    },
+    {
+      "id": "occt-python-primitives",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "make_box",
+        "make_cylinder",
+        "make_sphere",
+        "make_cone",
+        "make_torus",
+        "make_truncated_cone",
+        "make_tube"
+      ],
+      "bytes": 3916,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe.rs primitive kinds box/cylinder/sphere/cone/torus/truncated_cone/tube + cpp/recipe_adapter.inc narwhal_occt_adapter_replay_primitive, reached through occt_backend.from_recipe",
+      "status": "retired",
+      "reachable": "none: no production caller; production builds primitives through recipes and native replay. 97 test calls in 27 spike files now use from_recipe; make_cone/torus/truncated_cone/tube had no callers at all",
+      "evidence": {
+        "tests": [
+          "spike/test_kernel.py",
+          "spike/test_document_correspondence.py",
+          "spike/test_document_worker_bounds.py",
+          "spike/test_variable_edge_fillet.py",
+          "spike/audit_representation.py",
+          "spike/test_native_recipe_replay.py"
+        ],
+        "mutants": [
+          "native/geometry_core/src/recipe.rs cylinder primitive radius/height swapped: spike/test_kernel.py RED (6 checks: drilled hole loses its CYLINDER face)",
+          "def make_box reintroduced in occt_backend.py: ledger check RED (retired symbol still defined)"
+        ]
+      },
+      "issue": null,
+      "note": "Python OCP primitives retired after native recipe replay became the only production path."
     }
   ]
 }

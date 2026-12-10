@@ -180,12 +180,12 @@ class CorrespondenceTests(unittest.TestCase):
         half = BRepBuilderAPI_MakeFace(gp_Pln(), 0, 2, 0, 4).Face()
         self.assertFalse(ob.document_same_open_support(full, half))
         self.assertFalse(ob.document_same_open_support(half, full))
-        side = next(face for face in ob.unique_faces(ob.make_cylinder(2, 4))
+        side = next(face for face in ob.unique_faces(ob.from_recipe({"kind": "cylinder", "radius": 2, "height": 4}))
                     if ob.face_types(face) == {'CYLINDER': 1})
         self.assertTrue(ob.document_same_open_support(side, ob._nurbs_convert(side)))
 
     def test_record_local_exact_byte_reuse_and_nonfinite_rejection(self):
-        a, b = ob.make_box(2, 3, 4), ob.make_box(2, 3, 5)
+        a, b = ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4}), ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 5})
         proofs = {}
         with patch.object(worker, '_exclusive_volume_pair', return_value=(0.0, 0.0)) as native:
             self.assertTrue(worker._corresponds(a, b, True, 24, proofs))
@@ -201,7 +201,7 @@ class CorrespondenceTests(unittest.TestCase):
             with patch.object(worker, '_exclusive_volume_pair', return_value=pair):
                 self.assertFalse(worker._corresponds(a, b, True, 24, {}), pair)
         with patch.object(worker, '_exclusive_volume_pair', return_value=(0.0, 0.0)) as native:
-            changed = ob.make_box(2, 3, 6)
+            changed = ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 6})
             worker._corresponds(a, changed, True, 24, proofs)
             self.assertEqual(native.call_count, 1)
         from OCP.gp import gp_Trsf, gp_Vec
@@ -222,7 +222,7 @@ class CorrespondenceTests(unittest.TestCase):
         # flags, so a 1,500-face pair went to a Boolean needing 12 GB (segfault under the
         # worker limit). Flag-only differences are proven by exact re-encoding instead.
         from OCP.BRepMesh import BRepMesh_IncrementalMesh
-        shape = ob.make_cylinder(2, 4)
+        shape = ob.from_recipe({"kind": "cylinder", "radius": 2, "height": 4})
         data = bytes(ob.shape_to_bytes(shape, triangles=False))
         drawn = ob.shape_from_bytes(data)
         BRepMesh_IncrementalMesh(drawn, 0.01, False, 0.5, True)
@@ -233,7 +233,7 @@ class CorrespondenceTests(unittest.TestCase):
                           side_effect=AssertionError('must not compute')):
             self.assertTrue(worker._corresponds(shape, drawn, True, 16 * math.pi, {}))
         # Equal-length encodings that differ in geometry are never accepted this way.
-        taller = ob.make_cylinder(2, 5)
+        taller = ob.from_recipe({"kind": "cylinder", "radius": 2, "height": 5})
         self.assertEqual(len(bytes(ob.shape_to_bytes(taller, triangles=False))), len(data))
         self.assertFalse(worker._same_native_value(
             data, bytes(ob.shape_to_bytes(taller, triangles=False))))
@@ -242,7 +242,7 @@ class CorrespondenceTests(unittest.TestCase):
             self.assertEqual(native.call_count, 1)
 
     def test_cache_normalization_keeps_topology_flags_and_inputs(self):
-        shape = ob.make_cylinder(2, 4)
+        shape = ob.from_recipe({"kind": "cylinder", "radius": 2, "height": 4})
         data = bytes(ob.shape_to_bytes(shape, triangles=False))
         for flag in ('Closed', 'Convex', 'Orientable', 'Infinite'):
             changed = ob.shape_from_bytes(data)
@@ -282,7 +282,7 @@ class CorrespondenceTests(unittest.TestCase):
     def test_invalid_native_difference_is_not_a_proof(self):
         with patch.object(ob, 'is_valid', return_value=False):
             with self.assertRaisesRegex(ob.KernelError, 'NURBS conversion failed'):
-                ob.document_exclusive_volume_pair(ob.make_box(2, 3, 4), ob.make_box(2, 3, 5))
+                ob.document_exclusive_volume_pair(ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4}), ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 5}))
 
     def test_empty_results_are_not_invalid_nonempty_geometry(self):
         from OCP.BRep import BRep_Builder
@@ -296,7 +296,7 @@ class CorrespondenceTests(unittest.TestCase):
         vertex = BRepBuilderAPI_MakeVertex(gp_Pnt(0, 0, 0)).Vertex()
         builder.Add(empty, vertex)
         self.assertFalse(ob._document_empty_result(empty))
-        a = ob.make_box(2, 3, 4)
+        a = ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4})
         b = ob.shape_from_bytes(bytes(ob.shape_to_bytes(a, triangles=False)))
         # A runtime/checker rejecting an empty compound cannot turn no material
         # into an invalid nonempty result. No other invalid topology is exempted.
@@ -304,7 +304,7 @@ class CorrespondenceTests(unittest.TestCase):
             self.assertEqual(ob.document_exclusive_volume_pair(a, b), (0.0, 0.0))
 
     def test_retry_proves_both_directions_on_exact_scratch_copies(self):
-        a = ob.make_box(2, 3, 4)
+        a = ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4})
         b = ob.shape_from_bytes(bytes(ob.shape_to_bytes(a, triangles=False)))
         originals = tuple(bytes(ob.shape_to_bytes(s, triangles=False)) for s in (a,b))
         native = ob._document_difference_pair
@@ -322,14 +322,14 @@ class CorrespondenceTests(unittest.TestCase):
         self.assertEqual(originals, tuple(bytes(ob.shape_to_bytes(s, triangles=False)) for s in (a,b)))
         # A retry remains a proof, not a waiver: one direction alone is empty here.
         with patch.object(ob, '_document_difference_pair', side_effect=fast_invalid):
-            self.assertFalse(worker._corresponds(a, ob.make_box(2, 3, 5), True, 24, {}))
+            self.assertFalse(worker._corresponds(a, ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 5}), True, 24, {}))
             geometry, wrong, shape = surface_pair()
             wrong_shape = ob.shape_from_brep_data(bridge.brep_data(wrong), sew_tolerance=1e-6)
             self.assertFalse(ob.document_same_open_support(shape, wrong_shape))
 
     def test_worker_uses_original_master_for_geometry_and_normalized_volume(self):
         geometry = bridge.make_cylinder((0, 0, 0), 2, 4)
-        master = ob.make_cylinder(2, 4)
+        master = ob.from_recipe({"kind": "cylinder", "radius": 2, "height": 4})
         kernel.register_master(geometry, master)
         geometry.SetUserString(kernel.DOCUMENT_FORM_KEY, 'exact')
         decoded, converted, measured, comparisons = [], [], [], []

@@ -322,7 +322,7 @@ def parent_recipe(scale=1.0, transform=None):
 
 def parent_shape(scale=1.0, transform=None):
     """`parent_recipe` built with Python/OCP primitives, independent of native replay."""
-    shape = ob.make_box(20.0 * scale, 10.0 * scale, 33.8393 * scale)
+    shape = ob.from_recipe({"kind": "box", "dx": 20.0 * scale, "dy": 10.0 * scale, "dz": 33.8393 * scale})
     shape = ob.bevel_edges(ob.bevel_edges(shape, scale, [4]), scale, [13])
     return shape if transform is None else ob.transform(shape, transform)
 
@@ -337,7 +337,7 @@ def move_recipe(parent, shape, kind, index, vector, index_hint=None):
 
 def translated_sphere(center, radius):
     """A downstream-boolean cutter: a sphere primitive moved to `center`."""
-    return ob.transform(ob.make_sphere(radius), [1.0, 0.0, 0.0, center[0],
+    return ob.transform(ob.from_recipe({"kind": "sphere", "radius": radius}), [1.0, 0.0, 0.0, center[0],
                                                  0.0, 1.0, 0.0, center[1],
                                                  0.0, 0.0, 1.0, center[2],
                                                  0.0, 0.0, 0.0, 1.0])
