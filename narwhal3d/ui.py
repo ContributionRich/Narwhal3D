@@ -15762,8 +15762,16 @@ def _gumball_warm_plan_pane(origin, pane, seen, todo):
     if rects is not None and len(idx):
         points = [mouse, *_gumball_warm_tips(origin, region, rv3d)]
         native_d2 = native_selection.min_screen_rect_distances2(rects, points, idx)
-        if native_d2 is not None:
-            d2 = native_d2
+        if native_d2 is None:
+            if not _gumball_warm.get("d2_declined_logged"):
+                _gumball_warm["d2_declined_logged"] = True
+                app_state.log(
+                    "Gumball snap warm-up skipped: native min_screen_rect_distances2 "
+                    f"declined ({native_selection.backend_status()})"
+                )
+            return
+        _gumball_warm["d2_declined_logged"] = False
+        d2 = native_d2
     for i, d in zip(idx.tolist(), d2.tolist()):
         e = entries[i]
         if e[3] is not None or e[2] is None or e[0] in drop:

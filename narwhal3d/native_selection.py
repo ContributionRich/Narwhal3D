@@ -1912,34 +1912,38 @@ def screen_rects_from_aabbs(lower, upper, matrix, width, height):
     if aabb_rects is None:
         raise SelectionCoreUnavailable(
             f"{path} lacks required export narwhal_screen_rects_from_aabbs_f64")
-    try:
-        import numpy as np
+    import numpy as np
 
+    try:
         low = _point_array(np, lower)
         high = _point_array(np, upper)
         view = np.ascontiguousarray(matrix, dtype=np.float64)
         width = float(width)
         height = float(height)
-        if low is None or high is None or low.shape != high.shape:
-            _status = "native selection input rejected: AABB bounds must be matching Nx3 arrays"
-            return None
-        if bool((low > high).any()):
-            _status = "native selection input rejected: AABB lower bounds exceed upper bounds"
-            return None
-        if view.shape != (4, 4) or not np.isfinite(view).all():
-            _status = "native selection input rejected: AABB matrix must be finite 4x4"
-            return None
-        if not np.isfinite((width, height)).all() or width < 0.0 or height < 0.0:
-            _status = "native selection input rejected: invalid AABB viewport dimensions"
-            return None
-        count = len(low)
+    except (TypeError, ValueError, OverflowError) as exc:
+        _status = f"native selection input rejected: invalid AABB projection input ({exc})"
+        return None
+    if low is None or high is None or low.shape != high.shape:
+        _status = "native selection input rejected: AABB bounds must be matching Nx3 arrays"
+        return None
+    if bool((low > high).any()):
+        _status = "native selection input rejected: AABB lower bounds exceed upper bounds"
+        return None
+    if view.shape != (4, 4) or not np.isfinite(view).all():
+        _status = "native selection input rejected: AABB matrix must be finite 4x4"
+        return None
+    if not np.isfinite((width, height)).all() or width < 0.0 or height < 0.0:
+        _status = "native selection input rejected: invalid AABB viewport dimensions"
+        return None
+    count = len(low)
+    if count == 0:
+        empty = np.zeros(0, dtype=np.float64)
+        masks = np.zeros(0, dtype=bool)
+        return (empty, empty, empty, empty, masks, masks)
+    try:
         rects = np.full((count, 4), np.nan, dtype=np.float64)
         unbounded = np.full(count, 255, dtype=np.uint8)
         all_behind = np.full(count, 255, dtype=np.uint8)
-        if count == 0:
-            empty = np.zeros(0, dtype=np.float64)
-            masks = np.zeros(0, dtype=bool)
-            return (empty, empty, empty, empty, masks, masks)
         code = aabb_rects(
             view.ctypes.data_as(_DoubleP),
             low.ctypes.data_as(_DoubleP),
@@ -1975,9 +1979,10 @@ def screen_rects_from_aabbs(lower, upper, matrix, width, height):
                 unbounded.astype(bool), all_behind.astype(bool))
     except REFUSALS:
         raise
-    except Exception as exc:  # noqa: BLE001 -- optimization failure preserves culling
+    except Exception as exc:
         _status = f"native selection AABB rectangle projection raised: {exc}"
-        return None
+        raise SelectionCoreFault(
+            f"narwhal_screen_rects_from_aabbs_f64 adapter fault: {exc}") from exc
 
 
 def reached_screen_rect_indices(rects, has_extent, mouse, radius, margin=4.0):
@@ -1989,28 +1994,33 @@ def reached_screen_rect_indices(rects, has_extent, mouse, radius, margin=4.0):
     if query is None:
         raise SelectionCoreUnavailable(
             f"{path} lacks required export narwhal_reached_screen_rect_indices_f64")
+    import numpy as np
+
+    if not isinstance(rects, (tuple, list)) or len(rects) != 6:
+        return None
     try:
-        import numpy as np
-        if not isinstance(rects, (tuple, list)) or len(rects) != 6:
-            return None
         arrays = [np.ascontiguousarray(value) for value in rects]
         x0, y0, x1, y1 = [np.ascontiguousarray(value, dtype=np.float64)
                           for value in arrays[:4]]
         unbounded, all_behind = [np.ascontiguousarray(value, dtype=np.uint8)
                                  for value in arrays[4:]]
         has = np.ascontiguousarray(has_extent, dtype=np.uint8)
-        count = len(x0)
-        if (any(len(value) != count for value in
-                (y0, x1, y1, unbounded, all_behind, has))
-                or bool((unbounded > 1).any()) or bool((all_behind > 1).any())
-                or bool((has > 1).any())):
-            return None
         cursor = np.ascontiguousarray(mouse, dtype=np.float64)
         radius, margin = float(radius), float(margin)
-        if (cursor.shape != (2,) or not np.isfinite(cursor).all()
-                or not np.isfinite((radius, margin)).all()
-                or radius < 0.0 or margin < 0.0):
-            return None
+    except (TypeError, ValueError, OverflowError) as exc:
+        _status = f"native selection input rejected: invalid reached-rectangle input ({exc})"
+        return None
+    count = len(x0)
+    if (any(len(value) != count for value in
+            (y0, x1, y1, unbounded, all_behind, has))
+            or bool((unbounded > 1).any()) or bool((all_behind > 1).any())
+            or bool((has > 1).any())):
+        return None
+    if (cursor.shape != (2,) or not np.isfinite(cursor).all()
+            or not np.isfinite((radius, margin)).all()
+            or radius < 0.0 or margin < 0.0):
+        return None
+    try:
         out = np.empty(count, dtype=np.uint64)
         written = ctypes.c_uint64(0)
         code = query(
@@ -2036,9 +2046,10 @@ def reached_screen_rect_indices(rects, has_extent, mouse, radius, margin=4.0):
         return tuple(int(value) for value in result)
     except REFUSALS:
         raise
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         _status = f"native selection reached-rectangle query raised: {exc}"
-        return None
+        raise SelectionCoreFault(
+            f"narwhal_reached_screen_rect_indices_f64 adapter fault: {exc}") from exc
 
 
 def reached_aabb_indices(lower, upper, matrix, width, height, mouse, radius, margin=4.0):
@@ -2050,27 +2061,31 @@ def reached_aabb_indices(lower, upper, matrix, width, height, mouse, radius, mar
     if query is None:
         raise SelectionCoreUnavailable(
             f"{path} lacks required export narwhal_reached_aabb_indices_f64")
-    try:
-        import numpy as np
+    import numpy as np
 
+    try:
         low = _point_array(np, lower)
         high = _point_array(np, upper)
         view = np.ascontiguousarray(matrix, dtype=np.float64)
         cursor = np.ascontiguousarray(mouse, dtype=np.float64)
         width, height = float(width), float(height)
         radius, margin = float(radius), float(margin)
-        if (low is None or high is None or low.shape != high.shape
-                or bool((low > high).any())
-                or view.shape != (4, 4) or not np.isfinite(view).all()
-                or cursor.shape != (2,) or not np.isfinite(cursor).all()
-                or not np.isfinite((width, height, radius, margin)).all()
-                or width < 0.0 or height < 0.0 or radius < 0.0 or margin < 0.0):
-            _status = "native selection input rejected: invalid AABB reach query"
-            return None
-        count = len(low)
-        if count == 0:
-            _status = f"ready: {path}"
-            return ()
+    except (TypeError, ValueError, OverflowError) as exc:
+        _status = f"native selection input rejected: invalid AABB reach query ({exc})"
+        return None
+    if (low is None or high is None or low.shape != high.shape
+            or bool((low > high).any())
+            or view.shape != (4, 4) or not np.isfinite(view).all()
+            or cursor.shape != (2,) or not np.isfinite(cursor).all()
+            or not np.isfinite((width, height, radius, margin)).all()
+            or width < 0.0 or height < 0.0 or radius < 0.0 or margin < 0.0):
+        _status = "native selection input rejected: invalid AABB reach query"
+        return None
+    count = len(low)
+    if count == 0:
+        _status = f"ready: {path}"
+        return ()
+    try:
         out = np.empty(count, dtype=np.uint64)
         written = ctypes.c_uint64(0)
         code = query(
@@ -2098,9 +2113,10 @@ def reached_aabb_indices(lower, upper, matrix, width, height, mouse, radius, mar
         return tuple(int(value) for value in result)
     except REFUSALS:
         raise
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         _status = f"native selection reached-AABB query raised: {exc}"
-        return None
+        raise SelectionCoreFault(
+            f"narwhal_reached_aabb_indices_f64 adapter fault: {exc}") from exc
 
 
 def min_screen_rect_distances2(rects, points, indices=None):
@@ -2112,39 +2128,47 @@ def min_screen_rect_distances2(rects, points, indices=None):
     if query is None:
         raise SelectionCoreUnavailable(
             f"{path} lacks required export narwhal_min_screen_rect_distances2_f64")
-    try:
-        import numpy as np
+    import numpy as np
 
-        if not isinstance(rects, (tuple, list)) or len(rects) < 4:
-            _status = "native selection input rejected: rects must provide x0, y0, x1, y1"
-            return None
+    if not isinstance(rects, (tuple, list)) or len(rects) < 4:
+        _status = "native selection input rejected: rects must provide x0, y0, x1, y1"
+        return None
+    try:
         x0, y0, x1, y1 = [np.ascontiguousarray(value, dtype=np.float64)
                           for value in rects[:4]]
-        rect_count = len(x0)
-        if any(value.ndim != 1 or len(value) != rect_count for value in (x0, y0, x1, y1)):
-            _status = "native selection input rejected: rect arrays must share 1-D length"
-            return None
         pts = np.ascontiguousarray(points, dtype=np.float64)
-        if pts.ndim == 1 and pts.shape == (2,):
-            pts = pts.reshape(1, 2)
-        if pts.ndim != 2 or pts.shape[1] != 2 or len(pts) == 0 or not np.isfinite(pts).all():
-            _status = "native selection input rejected: points must be non-empty finite Mx2"
-            return None
-        if indices is None:
-            idx = np.arange(rect_count, dtype=np.uint64)
-        else:
-            raw_idx = np.asarray(indices)
+        raw_idx = None if indices is None else np.asarray(indices)
+    except (TypeError, ValueError, OverflowError) as exc:
+        _status = f"native selection input rejected: invalid rect-distance2 input ({exc})"
+        return None
+    rect_count = len(x0)
+    if any(value.ndim != 1 or len(value) != rect_count for value in (x0, y0, x1, y1)):
+        _status = "native selection input rejected: rect arrays must share 1-D length"
+        return None
+    if pts.ndim == 1 and pts.shape == (2,):
+        pts = pts.reshape(1, 2)
+    if pts.ndim != 2 or pts.shape[1] != 2 or len(pts) == 0 or not np.isfinite(pts).all():
+        _status = "native selection input rejected: points must be non-empty finite Mx2"
+        return None
+    if raw_idx is None:
+        idx = np.arange(rect_count, dtype=np.uint64)
+    else:
+        try:
             if raw_idx.ndim != 1 or (len(raw_idx) and bool((raw_idx < 0).any())):
                 _status = "native selection input rejected: indices must be non-negative 1-D"
                 return None
             idx = np.ascontiguousarray(raw_idx, dtype=np.uint64)
-        index_count = len(idx)
-        if index_count == 0:
-            _status = f"ready: {path}"
-            return np.zeros(0, dtype=np.float64)
-        if bool((idx >= rect_count).any()):
-            _status = "native selection input rejected: rectangle index out of range"
+        except (TypeError, ValueError, OverflowError) as exc:
+            _status = f"native selection input rejected: invalid indices ({exc})"
             return None
+    index_count = len(idx)
+    if index_count == 0:
+        _status = f"ready: {path}"
+        return np.zeros(0, dtype=np.float64)
+    if bool((idx >= rect_count).any()):
+        _status = "native selection input rejected: rectangle index out of range"
+        return None
+    try:
         out = np.empty(index_count, dtype=np.float64)
         code = query(
             x0.ctypes.data_as(_DoubleP),
@@ -2168,9 +2192,10 @@ def min_screen_rect_distances2(rects, points, indices=None):
         return out
     except REFUSALS:
         raise
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         _status = f"native selection rect-distance2 query raised: {exc}"
-        return None
+        raise SelectionCoreFault(
+            f"narwhal_min_screen_rect_distances2_f64 adapter fault: {exc}") from exc
 
 
 def nearest_projected_point(points, matrix, width, height, mouse, max_distance):
