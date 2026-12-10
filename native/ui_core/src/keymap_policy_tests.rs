@@ -774,3 +774,64 @@ fn ffi_rejects_all_overlapping_and_invalid_buffers_without_touching_memory() {
     assert_eq!(status, STATUS_INVALID);
     assert_eq!(count3, 55);
 }
+
+/// Hand-derived from the retired Python `_register_keymaps` loops (A6): the
+/// expansion that used to live in `narwhal3d/ui.py` now lives in
+/// `keymap_policy::registrations`. Every count, order and property is pinned.
+#[test]
+fn registrations_expand_exactly_like_retired_python_register_loops() {
+    use crate::keymap_policy::{registrations, PropValue};
+    let regs = registrations();
+    // 25 shortcuts + 2 editors * 26 letters * {bare, Shift} + 2 buttons * 8 nav + 2 wheel
+    assert_eq!(regs.len(), 25 + 104 + 16 + 2);
+
+    for (r, s) in regs.iter().zip(SHORTCUTS.iter()) {
+        assert_eq!((r.keymap_name, r.space_type, r.key.as_str(), r.mods, r.idname),
+                   (s.keymap_name, s.space_type, s.key, s.mods, s.idname));
+        match s.command {
+            Some(c) => assert_eq!(r.props, vec![("command", PropValue::Str(c.into()))]),
+            None => assert!(r.props.is_empty()),
+        }
+    }
+    let mut i = SHORTCUTS.len();
+    for (km, sp) in [("3D View", "VIEW_3D"), ("Info", "INFO")] {
+        for c in 'a'..='z' {
+            for mods in [0, MOD_SHIFT] {
+                let r = &regs[i];
+                assert_eq!((r.keymap_name, r.space_type, r.idname, r.mods),
+                           (km, sp, "narwhal.begin_typing", mods));
+                assert_eq!(r.key, c.to_ascii_uppercase().to_string());
+                assert_eq!(r.props, vec![("char", PropValue::Str(c.to_string()))]);
+                i += 1;
+            }
+        }
+    }
+    for (key, idname) in [("RIGHTMOUSE", "narwhal.navigate"), ("MIDDLEMOUSE", "narwhal.navigate_mmb")] {
+        for &mods in NAV_MODIFIERS {
+            let r = &regs[i];
+            assert_eq!((r.keymap_name, r.space_type, r.key.as_str(), r.mods, r.idname),
+                       ("3D View", "VIEW_3D", key, mods, idname));
+            assert!(r.props.is_empty());
+            i += 1;
+        }
+    }
+    for (key, delta) in [("WHEELINMOUSE", 1), ("WHEELOUTMOUSE", -1)] {
+        let r = &regs[i];
+        assert_eq!((r.keymap_name, r.key.as_str(), r.mods, r.idname),
+                   ("3D View", key, MOD_CTRL, "view3d.zoom"));
+        assert_eq!(r.props, vec![("delta", PropValue::Int(delta)),
+                                 ("use_cursor_init", PropValue::Bool(false))]);
+        i += 1;
+    }
+    assert_eq!(i, regs.len());
+
+    // The JSON manifest the host glue iterates carries the same rows.
+    let parsed: Value = serde_json::from_str(tables_json()).expect("valid tables json");
+    let rows = parsed["registrations"].as_array().unwrap();
+    assert_eq!(rows.len(), regs.len());
+    let zoom = rows.last().unwrap();
+    assert_eq!(zoom[2], "WHEELOUTMOUSE");
+    assert_eq!(zoom[5], serde_json::json!([["delta", -1], ["use_cursor_init", false]]));
+    assert_eq!(rows[25], serde_json::json!(["3D View", "VIEW_3D", "A", 0, "narwhal.begin_typing", [["char", "a"]]]));
+    assert_eq!(rows[26][3], MOD_SHIFT);
+}
