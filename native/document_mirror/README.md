@@ -106,8 +106,24 @@ for each gap and every carried entry and reference keeps its live index
 its index is the one its model's manifest holds. Render lights are carried as object rows:
 ONX_Model files an `ON_Light` model-geometry component in its own RenderLight table, and every
 writer emits that table from the same geometry and attributes (`test_parity.py --case
-test_render_lights_are_carried_exactly`); note the document observer still refuses a
-document holding lights, so a Narwhal document with lights stays outside the observed path.
+test_render_lights_are_carried_exactly`). The document observer observes a document holding
+lights (geometry rows only; the light table passes through the SDK, as every table but model
+geometry does), so such a document stays on the observed path.
+
+Tables rhino3dm cannot create (it has no Add for hatch patterns, texture mappings or history
+records) cross from a version-8 file our runtime writes, holding one hatch pattern used by a
+hatch, an embedded image, a planar texture mapping and a history record with real antecedent and
+descendant; rhino3dm reads it, and the mirror's native save equals rhino3dm's own save record for
+record (`test_parity.py --case test_native_tables_are_carried_exactly`, native fixture).
+MEASURED: `ON_Bitmap` is registered as `ON_VIRTUAL_OBJECT_IMPLEMENT(ON_Bitmap, ON_Object, ...)`,
+so `ON_ModelComponent::Cast` refused every image and a document holding an embedded image could
+not build a mirror at all; the mirror now casts images through `ON_Bitmap`. A bare `ON_Bitmap`
+cannot be read back (virtual class) and an `ON_WindowsBitmap` record carries no id or path, which
+`ONX_Model::Read` refuses, so the embedded bitmap is the image a file holds. Text styles and
+section styles are carried too, but no writer emits either table (`ONX_Model::Write`), so no
+document read from a file holds one. `mutate.sh` reverts the image cast and drops a hatch line,
+the texture mapping transform and a history descendant; the build's own convergence compare
+refuses each.
 Userdata on embedded files and on render content or any of its
 descendants (no writer persists it, MEASURED below) refuse at build by name; goo nested where
 no SDK declaration reaches (below) refuses at build by the exact archive comparison.

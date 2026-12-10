@@ -343,6 +343,20 @@ ref_mutant content-grandchild-userdata-dropped parity:test_render_content_transf
 # The RDK document XML read twice, so the mirror holds (and writes) the host's attribute order.
 ref_mutant rdk-xml-one-read parity:test_rdk_attribute_order \
     'static_cast<const wchar_t*>(text), false, true))' 'xml.data(), false, true))'
+# Tables rhino3dm cannot create (hatch pattern, image, texture mapping, history record) cross
+# from a file our runtime writes; each mutant drops one field of one copied component, or the
+# registry-safe image cast, and the native save must stop equalling rhino3dm's own.
+ref_mutant image-cast-through-component parity:test_native_tables_are_carried_exactly \
+    'if (table.type == ON_ModelComponent::Type::Image) return materialize<ON_Bitmap>(live, nullptr, true);' ''
+ref_mutant hatch-pattern-line-dropped parity:test_native_tables_are_carried_exactly \
+    'return materialize<ON_ModelComponent>(live, nullptr, true);' \
+    '{ auto c = materialize<ON_ModelComponent>(live, nullptr, true); if (auto* x = dynamic_cast<ON_HatchPattern*>(c.get())) { x->SetHatchLines(1, x->HatchLines().Array()); } return c; }'
+ref_mutant texture-mapping-transform-dropped parity:test_native_tables_are_carried_exactly \
+    'return materialize<ON_ModelComponent>(live, nullptr, true);' \
+    '{ auto c = materialize<ON_ModelComponent>(live, nullptr, true); if (auto* x = dynamic_cast<ON_TextureMapping*>(c.get())) { x->m_Pxyz = ON_Xform::IdentityTransformation; } return c; }'
+ref_mutant history-descendant-dropped parity:test_native_tables_are_carried_exactly \
+    'return materialize<ON_ModelComponent>(live, nullptr, true);' \
+    '{ auto c = materialize<ON_ModelComponent>(live, nullptr, true); if (auto* x = dynamic_cast<ON_HistoryRecord*>(c.get())) { x->m_descendants.Empty(); } return c; }'
 # The RDK document XML (render settings ON_3dmSettings::Write omits) in the document record.
 cpp_mutant rdk-xml-not-digested parity:test_render_settings_reach_the_digest \
     'field(out, 15, rdk_document_xml(doc));' 'field(out, 15, Bytes());'
@@ -415,7 +429,8 @@ TMPDIR=/var/tmp "$PY" -B "$HERE/test_parity.py" --library "$WORK/reference/_narw
     --case test_embedded_file_transfer > "$WORK/reference-embedded.log" 2>&1 \
     || { echo "embedded file transfer fixture FAILED; see $WORK/reference-embedded.log" >&2; exit 1; }
 for case in test_render_content_transfer test_uncarried_write_refusal test_idef_userdata_transfer \
-        test_slot_userdata_transfer test_nested_userdata_transfer test_rdk_attribute_order; do
+        test_slot_userdata_transfer test_nested_userdata_transfer test_rdk_attribute_order \
+        test_native_tables_are_carried_exactly; do
     TMPDIR=/var/tmp "$PY" -B "$HERE/test_parity.py" --library "$WORK/reference/_narwhal_document_mirror.so" \
         --case "$case" > "$WORK/reference-$case.log" 2>&1 \
         || { echo "$case fixture FAILED; see $WORK/reference-$case.log" >&2; exit 1; }
