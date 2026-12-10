@@ -17218,6 +17218,31 @@ def _visible_names(ctx):
             if o.Attributes.Name and (hidden is None or o.Attributes.Mode != hidden)]
 
 
+def _named_curves(ctx, names=None):
+    """``(name, geometry)`` for `names` (or every visible named object), in one table walk.
+
+    The first object carrying a name wins, exactly as `geom_by_name` resolves it.
+    """
+    hidden = getattr(getattr(r3, "ObjectMode", None), "Hidden", None)
+    if names is None:
+        out = []
+        for o in ctx.model.file.Objects:
+            attrs = o.Attributes
+            if attrs.Name and (hidden is None or attrs.Mode != hidden):
+                out.append((attrs.Name, o.Geometry))
+        return out
+    first = {}
+    for o in ctx.model.file.Objects:
+        key = (o.Attributes.Name or "").lower()
+        if key not in first:
+            first[key] = o
+    out = []
+    for nm in names:
+        o = first.get(nm.lower())
+        out.append((nm, o.Geometry if o is not None else None))
+    return out
+
+
 def _curve_under_pick(ctx, point, names=None, pick_fraction=0.05):
     """``(name, curve)`` of the curve a picked `point` lies on, or ``(None, reason)``.
 
@@ -17228,8 +17253,9 @@ def _curve_under_pick(ctx, point, names=None, pick_fraction=0.05):
 
     best = None
     tol = _document_tolerance(ctx)
-    for nm in (names if names is not None else _visible_names(ctx)):
-        geom = ctx.geom_by_name(nm)
+    # ONE table walk (#156): `geom_by_name` walks the whole table per name, which made
+    # every pick O(objects^2) -- about 1.2 s per Trim pick on a 245-object document.
+    for nm, geom in _named_curves(ctx, names):
         if not isinstance(geom, r3.Curve):
             continue
         try:
