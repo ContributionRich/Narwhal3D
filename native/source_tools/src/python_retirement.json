@@ -1646,6 +1646,36 @@
       },
       "issue": 389,
       "note": "Deleted _sub/_add/_scale/_dot/_unit/_angle_dir and all Python fallback math in pickconstraint.py, ortho.py, and ui.py typed_size_cursor."
+    },
+    {
+      "id": "occt-python-edge-bevel",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "fillet_all_edges",
+        "chamfer_all_edges"
+      ],
+      "bytes": 2880,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe_bevels.rs bevel + cpp/recipe_bevels.inc narwhal_occt_adapter_replay_bevel; live occt_backend.bevel_edges now serializes a fillet/chamfer recipe over a native_master snapshot and replays it natively",
+      "status": "retired",
+      "reachable": "none: fillet_all_edges/chamfer_all_edges had only test callers; the live bevel_edges BRepFilletAPI body was replaced in place by native replay (_set_bevel_laws remains for bevel_edge_sections)",
+      "evidence": {
+        "tests": [
+          "spike/test_variable_edge_fillet.py",
+          "spike/test_fillet_chain_edges.py",
+          "spike/test_kernel.py",
+          "spike/test_solid_commands.py"
+        ],
+        "mutants": [
+          "native/geometry_core/src/recipe_bevels.rs laws.extend([r0, r1]) -> [r0, r0] (collapse): endpoint radius witnesses RED",
+          "native/geometry_core/src/recipe_bevels.rs laws.extend([r0, r1]) -> [r1, r0] (swap): endpoint radius witnesses RED",
+          "native/geometry_core/cpp/recipe_bevels.inc invalid/open result kPolicyRefused -> kKernelFailure: named refusal check RED",
+          "native/geometry_core/src/recipe_bevels.rs bevel_check disabled: named refusal check RED",
+          "occt_backend.bevel_edges edge-range check disabled: out-of-range refusal check RED"
+        ]
+      },
+      "issue": null,
+      "note": "Parity measured before the switch against the retired Python BRepFilletAPI path: box fillet-all r0.5 {PLANE:6,CYLINDER:12,SPHERE:8} vol 61.592182246; chamfer-all {PLANE:26} 58.666666667; two edges {PLANE:6,CYLINDER:2} 63.570796327; cylinder rim {CYLINDER:1,TORUS:1,PLANE:2} 62.195309713; box-minus-cylinder fillet-all r0.3 {PLANE:6,CYLINDER:14,SPHERE:10,TORUS:2} 966.219592717; all airtight, identical to 1e-9."
     }
   ]
 }

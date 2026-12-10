@@ -408,25 +408,26 @@ class VariableFilletTests(unittest.TestCase):
         with self.assertRaisesRegex(ob.KernelError, "conflicting radius laws"):
             ob.bevel_edges(split, 1, edge_radii={halves[0]: (0.5, 0.5), halves[1]: (1, 1)})
 
-    def test_mutations_collapse_and_swap_are_red(self):
-        original = ob._set_bevel_laws
-        source = inspect.getsource(original)
-        call = "mk.SetRadius(r0, r1, contour, 1)"
-        self.assertEqual(source.count(call), 1)
+    def test_live_variable_fillet_runs_the_native_law(self):
+        """Live `bevel_edges` sets its radius law in native replay, not in Python.
+
+        The collapse (R2=R1) and swap (R1<->R2) mutants now live in
+        `native/geometry_core/src/recipe_bevels.rs` (`laws.extend([r0, r1])`); with either
+        applied, the endpoint witness below goes RED. A Python `_set_bevel_laws` that raises
+        must not reach the live fillet -- only `bevel_edge_sections` still uses it.
+        """
         shape = ob.make_box(10, 10, 10)
         anchors = ob.bevel_edge_endpoints(shape, [1])[1]
-        for label, mutated_call in [("collapse R2=R1", "mk.SetRadius(r0, r0, contour, 1)"),
-                                    ("swap endpoints", "mk.SetRadius(r1, r0, contour, 1)")]:
-            scope = dict(ob.__dict__)
-            exec(compile(source.replace(call, mutated_call), "<fillet mutation>", "exec"), scope)
-            with patch.object(ob, "_set_bevel_laws", scope[original.__name__]):
-                broken = ob.bevel_edges(shape, 1, edge_radii={1: (0.5, 1.5)})
-                with self.assertRaisesRegex(AssertionError, "radius witness") as caught:
-                    endpoint_witness(broken, anchors, (0.5, 1.5))
-                print(f"MUTATION RED ({label}): {caught.exception}")
-            endpoint_witness(ob.bevel_edges(shape, 1, edge_radii={1: (0.5, 1.5)}),
-                             anchors, (0.5, 1.5))
-        self.assertIs(ob._set_bevel_laws, original)
+
+        def poisoned(*_args, **_kwargs):
+            raise AssertionError("live bevel_edges reached the Python radius law")
+
+        with patch.object(ob, "_set_bevel_laws", poisoned):
+            result = ob.bevel_edges(shape, 1, edge_radii={1: (0.5, 1.5)})
+        endpoint_witness(result, anchors, (0.5, 1.5))
+        swapped = ob.bevel_edges(shape, 1, edge_radii={1: (1.5, 0.5)})
+        with self.assertRaisesRegex(AssertionError, "radius witness"):
+            endpoint_witness(swapped, anchors, (0.5, 1.5))
 
 
 def read_fresh(path, expected_path):

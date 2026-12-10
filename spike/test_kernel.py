@@ -474,7 +474,7 @@ else:
     except Exception as e:  # noqa: BLE001
         skip("the disjoint-intersection check", f"transform unavailable: {e!r}")
 
-    filleted = occt.fillet_all_edges(box, 1.0)
+    filleted = occt.bevel_edges(box, 1.0)
     ftypes = occt.face_types(filleted)
     check(occt.is_airtight(filleted),
           "a box with every edge filleted is still ONE airtight solid")
@@ -663,7 +663,7 @@ if occt.available():
     # PROPERTY 2: it must NOT over-merge. A real fillet's faces are distinct surfaces.
     # Union with a box strictly INSIDE it leaves the filleted box itself, so the result is
     # exactly what unification makes of the 26-face blend.
-    filleted_raw = occt.fillet_all_edges(occt.make_box(10, 10, 10), 1.0)
+    filleted_raw = occt.bevel_edges(occt.make_box(10, 10, 10), 1.0)
     inner = occt.from_recipe({"kind": "box", "dx": 2, "dy": 2, "dz": 2,
                               "xform": shifted(4, 4, 4)})
     filleted_unified = occt.boolean(filleted_raw, inner, "UNION")

@@ -735,7 +735,7 @@ fn bevel(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(),
                 ptr::null(),
             )
         };
-        return replay.check(status, kind);
+        return bevel_check(replay, status, kind);
     };
     // _set_bevel_laws
     let mut anchors: Vec<(u64, [f64; 6])> = Vec::new();
@@ -812,6 +812,17 @@ fn bevel(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(),
             laws.as_ptr(),
         )
     };
+    bevel_check(replay, status, kind)
+}
+
+/// The adapter reports a built but invalid or open bevel as a policy refusal; name it, as
+/// the retired Python `bevel_edges` did, instead of a bare kernel failure.
+fn bevel_check(replay: &Replay, status: i32, kind: &str) -> Result<(), Refusal> {
+    if crate::adapter_error(status) == crate::ERROR_POLICY_REFUSED {
+        return Err(refuse(format!(
+            "the {kind:?} recipe: the beveled result is invalid or not airtight"
+        )));
+    }
     replay.check(status, kind)
 }
 

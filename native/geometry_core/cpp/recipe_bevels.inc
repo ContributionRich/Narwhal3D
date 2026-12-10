@@ -575,8 +575,9 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_bevel(
       if (!mk.IsDone()) return kKernelFailure;
       result = mk.Shape();
     }
+    // A built but invalid or open result is a named refusal, not a kernel failure.
     if (!replay_valid(result) || !replay_airtight(result)) {
-      return kKernelFailure;
+      return kPolicyRefused;
     }
     replay.stack.back() = result;
     return kOk;
