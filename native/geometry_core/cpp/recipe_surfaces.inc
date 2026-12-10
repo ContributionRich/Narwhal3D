@@ -228,7 +228,7 @@ std::vector<TopoDS_Face> surface_split_face(const TopoDS_Face& face,
   return surface_explored_faces(sp.Shape());
 }
 
-// occt_backend.merge_seam_pieces (tol 1e-7)
+// Seam merge (the retired Python occt_backend.merge_seam_pieces), tol 1e-7
 std::vector<TopoDS_Face> surface_merge_seam_pieces(const TopoDS_Face& face,
                                                    const std::vector<TopoDS_Face>& pieces) {
   const double tol = 1e-7;
@@ -1038,12 +1038,15 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_polyhedron(
   });
 }
 
-// occt_backend.split_piece of the operand's ONE face by the last `curve_count` wires.
+// occt_backend.split_piece of the operand's ONE face by the last `curve_count` wires. When
+// `all_pieces == 1`, pushes a TopoDS_Compound of every seam-merged piece (the live SplitSrf
+// producer, so producer and replay share one native implementation; the face itself when
+// nothing separates it); otherwise pushes the single piece matching `area`/`centroid`.
 extern "C" std::int32_t narwhal_occt_adapter_replay_split_piece(
     void* const context, const std::size_t curve_count, const double* const normals,
-    const std::uint32_t* const has_normal, const double area, const double* const centroid,
-    const std::size_t centroid_count) noexcept {
-  if ((curve_count > 0 && (normals == nullptr || has_normal == nullptr)) ||
+    const std::uint32_t* const has_normal, const std::uint32_t all_pieces, const double area,
+    const double* const centroid, const std::size_t centroid_count) noexcept {
+  if ((curve_count > 0 && (normals == nullptr || has_normal == nullptr)) || all_pieces > 1 ||
       (centroid_count > 0 && centroid == nullptr) || centroid_count > 3) {
     return kInvalidArgument;
   }
@@ -1060,6 +1063,18 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_split_piece(
         surface_curve_tools(face, wires, normals, has_normal);
     const std::vector<TopoDS_Face> pieces =
         surface_merge_seam_pieces(face, surface_split_face(face, tools));
+    if (all_pieces == 1) {
+      TopoDS_Compound comp;
+      BRep_Builder b;
+      b.MakeCompound(comp);
+      if (pieces.size() < 2) {
+        b.Add(comp, face);
+      } else {
+        for (const TopoDS_Face& p : pieces) b.Add(comp, p);
+      }
+      replay.stack.push_back(comp);
+      return kOk;
+    }
     const std::optional<TopoDS_Face> best =
         surface_match_piece(pieces, area, centroid, centroid_count);
     if (!best) {

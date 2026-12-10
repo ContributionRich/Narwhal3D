@@ -354,7 +354,7 @@ pub(crate) const RECIPE_SCHEMAS: &[(&str, &[KeySpec])] = &[
         &[
             req("a", Dict),
             req("curves", List),
-            req("signature", Dict),
+            req("signature", DictOrAll),
             opt("shrink", BoolOrNull),
         ],
     ),

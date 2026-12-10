@@ -1917,6 +1917,32 @@
       },
       "issue": null,
       "note": "Gate 4 SMOOTHNESS (sweep degree >= 2 along the rail) is held by audit_representation on the native route."
+    },
+    {
+      "id": "occt-python-merge-seam-pieces",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "merge_seam_pieces"
+      ],
+      "bytes": 2813,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/cpp/recipe_surfaces.inc surface_merge_seam_pieces inside narwhal_occt_adapter_replay_split_piece; recipe_surfaces.rs split_piece now accepts signature \"*\" (all pieces as one compound), reached through occt_backend.from_recipe",
+      "status": "retired",
+      "reachable": "none: the only caller, bridge.split_surface, now gets every seam-merged piece from one native split_piece \"*\" replay (the same C++ that rebuilds each piece)",
+      "evidence": {
+        "tests": [
+          "spike/test_kernel.py",
+          "spike/audit_representation.py",
+          "native/geometry_core/src/recipe_surfaces.rs"
+        ],
+        "mutants": [
+          "cpp/recipe_surfaces.inc surface_merge_seam_pieces returns the unmerged pieces: test_kernel cylinder-wall seam check RED ([23.56, 23.56, 47.12], three pieces)",
+          "recipe_surfaces.rs \"*\" + shrink refusal disabled: malformed_surface_recipes_are_refused RED",
+          "def merge_seam_pieces reintroduced in occt_backend.py: ledger check RED"
+        ]
+      },
+      "issue": null,
+      "note": "A cylinder wall r3 h5 cut by lines at 90/270 degrees is two 15pi halves natively."
     }
   ]
 }

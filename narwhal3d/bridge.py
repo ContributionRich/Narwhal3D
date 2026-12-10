@@ -8125,7 +8125,10 @@ def split_surface(geom, cutters, direction=None, shrink=False):
     tools, report = occt.curve_tools_on_face(face, [(d, n) for d, n in curves])
     if not tools:
         return [geom], report
-    pieces = occt.merge_seam_pieces(face, occt.split_face(face, tools))
+    # NATIVE: split + periodic-seam merge run in one `split_piece` replay ("*" = all pieces),
+    # the same C++ that rebuilds each piece from its recipe.
+    pieces = occt.unique_faces(occt.from_recipe({"kind": "split_piece", "a": recipe,
+                                                 "curves": curves, "signature": "*"}))
     if len(pieces) < 2:
         return [geom], report
     frame = picture_frame(geom)
