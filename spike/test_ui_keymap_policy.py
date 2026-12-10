@@ -36,21 +36,19 @@ class _FakeKMI:
 class KeymapPolicyAdapterTest(unittest.TestCase):
     def test_tables_shape_and_independent_entries(self):
         tbl = kp.tables()
-        self.assertEqual(len(tbl["shortcuts"]), 25)
-        self.assertEqual(len(tbl["typeable"]), 26)
-        self.assertEqual(tbl["typeable"][0], "a")
-        self.assertEqual(tbl["typeable"][-1], "z")
-        self.assertEqual(tbl["typeable_upper"], [c.upper() for c in tbl["typeable"]])
-        self.assertEqual(len(tbl["nav_modifiers"]), 8)
-        self.assertEqual(tbl["ctrl_wheel_zoom_keys"], (("WHEELINMOUSE", 1), ("WHEELOUTMOUSE", -1)))
+        regs = tbl["registrations"]
+        self.assertEqual(len(regs), 147)
+        self.assertIn(("3D View", "VIEW_3D", "A", {"shift": True}, "narwhal.begin_typing", (("char", "a"),)), regs)
+        self.assertEqual(regs[-1], ("3D View", "VIEW_3D", "WHEELOUTMOUSE", {"ctrl": True}, "view3d.zoom",
+                                    (("delta", -1), ("use_cursor_init", False))))
         self.assertEqual(
             tbl["suppress_target_keymaps"],
             ("Object Mode", "3D View", "Object Non-modal"),
         )
         # Independently verify key application shortcuts
-        self.assertIn(("3D View", "VIEW_3D", "DEL", {}, "narwhal.run_command", "Delete"), tbl["shortcuts"])
-        self.assertIn(("Window", "EMPTY", "S", {"ctrl": True}, "narwhal.run_command", "Save"), tbl["shortcuts"])
-        self.assertIn(("Window", "EMPTY", "Z", {"ctrl": True, "shift": True}, "narwhal.run_command", "Redo"), tbl["shortcuts"])
+        self.assertIn(("3D View", "VIEW_3D", "DEL", {}, "narwhal.run_command", (("command", "Delete"),)), regs)
+        self.assertIn(("Window", "EMPTY", "S", {"ctrl": True}, "narwhal.run_command", (("command", "Save"),)), regs)
+        self.assertIn(("Window", "EMPTY", "Z", {"ctrl": True, "shift": True}, "narwhal.run_command", (("command", "Redo"),)), regs)
 
     def test_frozen_trace_parity_through_dll(self):
         trace = json.loads(TRACE_PATH.read_text(encoding="utf-8"))

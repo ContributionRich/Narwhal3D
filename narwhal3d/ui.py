@@ -14079,11 +14079,6 @@ CLASSES = (
 
 # Application shortcut registration tables (owned by native/ui_core/src/keymap_policy.rs).
 _KEYMAP_TABLES = _keymap_policy.tables()
-SHORTCUTS = _KEYMAP_TABLES["shortcuts"]
-TYPEABLE = _KEYMAP_TABLES["typeable"]
-TYPEABLE_UPPER = _KEYMAP_TABLES["typeable_upper"]
-NAV_MODIFIERS = _KEYMAP_TABLES["nav_modifiers"]
-CTRL_WHEEL_ZOOM_KEYS = _KEYMAP_TABLES["ctrl_wheel_zoom_keys"]
 SUPPRESS_TARGET_KEYMAPS = _KEYMAP_TABLES["suppress_target_keymaps"]
 KEYMAP_REGISTRATIONS = _KEYMAP_TABLES["registrations"]
 

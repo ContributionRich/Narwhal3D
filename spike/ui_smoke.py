@@ -65,8 +65,14 @@ check(len(ui._keymap_entries) > 0, "no keymap entries registered")
 # fire for Ctrl+RIGHTMOUSE -- each combination needs its own item.
 # The MIDDLE button uses the same modifier combinations, and Ctrl+wheel has one
 # binding per wheel direction.
-expected_kmi_count = (len(ui.SHORTCUTS) + 4 * len(ui.TYPEABLE)
-                      + 2 * len(ui.NAV_MODIFIERS) + len(ui.CTRL_WHEEL_ZOOM_KEYS))
+# Expected rows come from the Rust-owned manifest (keymap_policy::registrations);
+# its expansion is pinned by Rust tests, and this checks the host applied it.
+_REGS = ui.KEYMAP_REGISTRATIONS
+_REG_CMDS = [(idn, dict(props).get("command")) for _k, _s, _key, _m, idn, props in _REGS]
+_N_NAV = sum(1 for r in _REGS if r[4] == "narwhal.navigate")
+_N_LETTER = sum(1 for r in _REGS if r[4] == "narwhal.begin_typing")
+_LETTER_KEYS = {r[2] for r in _REGS if r[4] == "narwhal.begin_typing"}
+expected_kmi_count = len(_REGS)
 check(len(ui._keymap_entries) == expected_kmi_count,
       f"registered {len(ui._keymap_entries)} keymap entries, "
       f"expected {expected_kmi_count}")
@@ -76,13 +82,13 @@ check(len(ui._keymap_entries) == expected_kmi_count,
 # pass if they were all bound to the same (wrong) modifiers.
 _nav_items = [kmi for _km, kmi in ui._keymap_entries
               if kmi.idname == "narwhal.navigate"]
-check(len(_nav_items) == len(ui.NAV_MODIFIERS),
-      f"expected {len(ui.NAV_MODIFIERS)} narwhal.navigate bindings, "
+check(len(_nav_items) == _N_NAV,
+      f"expected {_N_NAV} narwhal.navigate bindings, "
       f"got {len(_nav_items)}")
 check(all(k.type == "RIGHTMOUSE" for k in _nav_items),
       "narwhal.navigate must be bound to RIGHTMOUSE (the reference CAD application navigates with RMB)")
 _nav_mods = {(k.ctrl, k.shift, k.alt) for k in _nav_items}
-check(len(_nav_mods) == len(ui.NAV_MODIFIERS),
+check(len(_nav_mods) == _N_NAV,
       f"the narwhal.navigate bindings share modifier sets {_nav_mods}; each "
       f"combination needs its own item or it will never fire")
 
@@ -96,12 +102,12 @@ for km, kmi in ui._keymap_entries:
 
 # command properties must have been written to kmi.properties
 #
-# ``SHORTCUTS`` contains runnable commands and explicit unavailable placeholders.
+# The manifest contains runnable commands and explicit unavailable placeholders.
 # Validate each category independently so dead and miscategorized bindings are caught.
 RUN_CMD, TODO_CMD = "narwhal.run_command", "narwhal.menu_todo"
-expected_run = {c for _k, _s, _key, _m, idn, c in ui.SHORTCUTS
+expected_run = {c for idn, c in _REG_CMDS
                 if c is not None and idn == RUN_CMD}
-expected_todo = {c for _k, _s, _key, _m, idn, c in ui.SHORTCUTS
+expected_todo = {c for idn, c in _REG_CMDS
                  if c is not None and idn == TODO_CMD}
 found_run, found_todo = set(), set()
 for km, kmi in ui._keymap_entries:
@@ -115,7 +121,7 @@ check(found_todo == expected_todo,
       f"menu_todo properties {found_todo} != expected {expected_todo}")
 
 # every run_command shortcut must resolve against the command table...
-for _k, _s, _key, _m, idn, command in ui.SHORTCUTS:
+for idn, command in _REG_CMDS:
     if command is None:
         continue
     if idn == RUN_CMD:
@@ -211,8 +217,8 @@ try:
                 if k in letter_props:
                     check(letter_props[k] == expected,
                           f"{tag} bound char {letter_props[k]!r}, expected {expected!r}")
-    check(len(letter_props) == 4 * len(ui.TYPEABLE),
-          f"{len(letter_props)} letter bindings, expected {4 * len(ui.TYPEABLE)}")
+    check(len(letter_props) == _N_LETTER,
+          f"{len(letter_props)} letter bindings, expected {_N_LETTER}")
     km_names = {km.name for km, _kmi in ui._keymap_entries
                 if _kmi.idname == "narwhal.begin_typing"}
     check(km_names == {"3D View", "Info"},
@@ -679,7 +685,7 @@ try:
 
     def _competitor(kmi):
         return (kmi.map_type == "KEYBOARD"
-                and kmi.type in ui.TYPEABLE_UPPER
+                and kmi.type in _LETTER_KEYS
                 and not kmi.ctrl and not kmi.alt and not kmi.oskey
                 and not kmi.idname.startswith("narwhal."))
 
@@ -693,8 +699,8 @@ try:
         # Each letter has plain and Shift items.
         ours = [kmi for kmi in km3d.keymap_items
                 if kmi.idname == "narwhal.begin_typing"]
-        check(len(ours) == 2 * len(ui.TYPEABLE),
-              f"expected {2 * len(ui.TYPEABLE)} begin_typing items in '3D View', "
+        check(len(ours) == _N_LETTER // 2,
+              f"expected {_N_LETTER // 2} begin_typing items in '3D View', "
               f"got {len(ours)}")
         check(all(kmi.active for kmi in ours),
               "some narwhal.begin_typing items are inactive in '3D View'")
