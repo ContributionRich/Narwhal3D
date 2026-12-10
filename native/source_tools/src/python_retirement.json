@@ -1815,6 +1815,34 @@
       "symbols": [
         "_document_empty_result"
       ]
+    },
+    {
+      "id": "occt-python-dead-builders",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "make_extrusion_ex",
+        "DRAFT_CORNERS",
+        "make_edge_surface",
+        "_bspline_any",
+        "make_pipe_tapered",
+        "_wire_is_straight"
+      ],
+      "bytes": 12067,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe_composite.rs + cpp/recipe_profiles.inc (extrusion/draft), src/recipe_surfaces.rs + cpp/recipe_surfaces.inc (edge_surface, pipe_tapered), reached through occt_backend.from_recipe",
+      "status": "retired",
+      "reachable": "none: no caller in narwhal3d/, spike/, native/ or run_tests.sh (git grep -w finds only comments naming the C++ ports); production builds extrusions, EdgeSrf and tapered pipes through recipes and native replay",
+      "evidence": {
+        "tests": [
+          "spike/audit_representation.py",
+          "spike/test_native_recipe_replay.py"
+        ],
+        "mutants": [
+          "def make_pipe_tapered reintroduced in occt_backend.py: ledger check RED (retired symbol still defined)"
+        ]
+      },
+      "issue": null,
+      "note": "Dead Python OCP twins of native recipe kinds; deleted without test changes because no test called them."
     }
   ]
 }
