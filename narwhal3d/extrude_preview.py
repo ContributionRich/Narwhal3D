@@ -112,9 +112,14 @@ def prepare(jobs):
                 raise PreviewError('face has no exact master or rebuildable recipe')
             faces = occt.unique_faces(shape)
             if part is None:
-                if len(faces) != 1:
-                    raise PreviewError('whole polysurface extrusion needs one selected face')
-                face = faces[0]
+                if len(faces) == 1:
+                    target_faces = [faces[0]]
+                elif occt.is_airtight(shape) or occt.solid_count(shape) > 0:
+                    raise PreviewError('whole polysurface extrusion needs an open polysurface '
+                                       'or one selected face')
+                else:
+                    # OURS: open polysurface preview shows the boundary loops of all faces.
+                    target_faces = list(faces)
             else:
                 if (not isinstance(part, tuple) or len(part) != 2 or part[0] != 'face'
                         or type(part[1]) is not int or not 1 <= part[1] <= len(faces)):
@@ -122,15 +127,17 @@ def prepare(jobs):
                 face = faces[part[1] - 1]
                 if occt.face_plane(face) is None:
                     raise PreviewError('Gumball push/pull of a curved face is not implemented yet')
+                target_faces = [face]
             provisional = True
-            boundaries = occt.face_loops(face)
-            if not boundaries or any(not loop for loop in boundaries):
-                raise PreviewError('exact face has no supported boundary loops')
-            for loop in boundaries:
-                first = len(polylines)
-                for recipe in loop:
-                    add_curve(bridge.curve_from_recipe(recipe))
-                loops.append((first, len(polylines)))
+            for face in target_faces:
+                boundaries = occt.face_loops(face)
+                if not boundaries or any(not loop for loop in boundaries):
+                    raise PreviewError('exact face has no supported boundary loops')
+                for loop in boundaries:
+                    first = len(polylines)
+                    for recipe in loop:
+                        add_curve(bridge.curve_from_recipe(recipe))
+                    loops.append((first, len(polylines)))
         except (ValueError, RuntimeError, TypeError) as exc:
             raise PreviewError(f'extrusion preview job {index + 1}: {exc}') from exc
     return Session(tuple(polylines), tuple(connectors), tuple(loops), provisional)
