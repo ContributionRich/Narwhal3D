@@ -2420,6 +2420,33 @@
       },
       "issue": 518,
       "note": "Model-only assertions (CSV/TXT interchange, panel hiding of period keys, sort/search, paste-to-layouts, subclass hooks) went with the model; no live path implements them."
+    },
+    {
+      "id": "occt-python-bevel-sections",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "_set_bevel_laws",
+        "_bevel_contour_reversed"
+      ],
+      "bytes": 5217,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/recipe_bevels.rs bevel_sections + narwhal_geometry_core_bevel_sections_v1, cpp/recipe_bevels.inc narwhal_occt_adapter_replay_bevel_sections (Simulate-only MakeFillet, Sect endpoint sections); occt_backend.bevel_edge_sections is now ctypes/JSON transport only",
+      "status": "retired",
+      "reachable": "none: bevel_edge_sections (bridge.bevel_edge_sections_occt) runs the native query; _set_bevel_laws and _bevel_contour_reversed had no other callers (the live bevel already used native replay)",
+      "evidence": {
+        "tests": [
+          "spike/test_variable_edge_fillet.py",
+          "spike/test_fillet_preview_latency.py",
+          "spike/test_fillet_handle_input.py",
+          "native/geometry_core/src/recipe_bevels.rs"
+        ],
+        "mutants": [
+          "recipe_bevels.rs bevel_sections ignores the contour reversal (order.reverse removed): bevel_sections_follow_their_anchors RED and test_variable_edge_fillet RED (all box orientations)",
+          "def _set_bevel_laws reintroduced: ledger check RED"
+        ]
+      },
+      "issue": null,
+      "note": "Parity MEASURED before deletion against the Python body on 8 cases (constant, three edges, variable law, reversed anchors, mismatched anchors, empty, mixed law, cylinder rim): identical results to 1e-12 and the same refusals. bytes = 3245 retired helpers + 1972 net shrink of bevel_edge_sections."
     }
   ]
 }
