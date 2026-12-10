@@ -87,6 +87,7 @@ pub mod subcrv;
 pub mod surface;
 pub mod surface_display;
 pub mod surface_offset;
+pub mod svg_import;
 pub mod svgpath;
 pub mod sweep_options;
 pub mod transform_normal;

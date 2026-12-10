@@ -863,6 +863,7 @@ PURE_SUITES=(
     spike/test_native_macro_plan.py
     spike/test_svgpath.py
     spike/test_native_svgpath.py
+    spike/test_svg_import_native.py
     spike/test_native_joinchain.py
     spike/test_interpolate.py
     spike/test_vector_export.py
