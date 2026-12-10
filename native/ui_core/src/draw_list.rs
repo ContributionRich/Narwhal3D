@@ -1,4 +1,4 @@
-//! Versioned native draw lists (Draw-list ABI 2, #214) and their C builder ABI.
+//! Versioned native draw lists (Draw-list ABI 3, #214) and their C builder ABI.
 //!
 //! GPL-3.0-or-later.
 //!
@@ -36,12 +36,20 @@
 //! * 8 BLEND      (ABI 2) `font` = 0 no blending, 1 alpha blending. Lists start with
 //!   alpha blending; text drawing leaves blending off, exactly like the host painter,
 //!   so a producer records every blend change the immediate painter made.
+//! * 9 TEXT_RAW   (ABI 3) as TEXT, but the baseline is NOT rounded: the producer
+//!   positioned BLF directly with a fractional pen, which BLF keeps.
+//! * 10 TEXT_CLIP (ABI 3) `font` = BLF font id, `count` = 1 enable / 0 disable BLF's
+//!   glyph clipping for that font, `f[0..4]` = the clip rectangle xmin, ymin, xmax, ymax
+//!   (BLF truncates them to integers). Mirrors `blf.enable(CLIPPING)` + `blf.clipping`;
+//!   a painter disables clipping again on every font it enabled once the list ends.
+//!   IMAGE flag `IMAGE_SCENE_LINEAR` (ABI 3, alone) draws a scene-linear image through
+//!   the host's `IMAGE_SCENE_LINEAR_TO_REC709_SRGB` shader instead of `IMAGE`.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 
 pub const MAGIC: [u8; 4] = *b"NWDL";
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 pub const HEADER_BYTES: usize = 32;
 pub const RECORD_BYTES: usize = 48;
 pub const MAX_RECORDS: usize = 65_536;
@@ -61,6 +69,8 @@ pub const OP_LINES: u32 = 5;
 pub const OP_TEXT: u32 = 6;
 pub const OP_IMAGE: u32 = 7;
 pub const OP_BLEND: u32 = 8;
+pub const OP_TEXT_RAW: u32 = 9;
+pub const OP_TEXT_CLIP: u32 = 10;
 pub const MAX_IMAGE_ID: u32 = 65_535;
 /// IMAGE flags: the icon tone shader instead of the stock image shader ...
 pub const IMAGE_TONE: u32 = 1;
@@ -68,6 +78,8 @@ pub const IMAGE_TONE: u32 = 1;
 pub const IMAGE_DARK: u32 = 2;
 /// ... and its unavailable (grey, translucent) treatment. Only valid with TONE.
 pub const IMAGE_UNAVAILABLE: u32 = 4;
+/// A scene-linear image drawn through the colour-managed image shader (ABI 3).
+pub const IMAGE_SCENE_LINEAR: u32 = 8;
 const IMAGE_FLAGS: u32 = IMAGE_TONE | IMAGE_DARK | IMAGE_UNAVAILABLE;
 
 /// Status codes shared by the builder ABI and `validate`.
@@ -113,8 +125,8 @@ pub struct DrawList {
 
 fn image_args_ok(image: u32, flags: u32) -> bool {
     (1..=MAX_IMAGE_ID).contains(&image)
-        && flags & !IMAGE_FLAGS == 0
-        && (flags & IMAGE_TONE != 0 || flags == 0)
+        && (flags == IMAGE_SCENE_LINEAR
+            || (flags & !IMAGE_FLAGS == 0 && (flags & IMAGE_TONE != 0 || flags == 0)))
 }
 
 fn finite(values: &[f64]) -> bool {
@@ -279,6 +291,33 @@ impl DrawList {
         color: [f64; 4],
         utf8: &[u8],
     ) -> Result<(), DrawListError> {
+        self.text_at(x, y, size, font, color, utf8, true)
+    }
+
+    /// Text at an unrounded baseline (TEXT_RAW): a direct BLF pen position.
+    pub fn text_raw(
+        &mut self,
+        x: f64,
+        y: f64,
+        size: f64,
+        font: u32,
+        color: [f64; 4],
+        utf8: &[u8],
+    ) -> Result<(), DrawListError> {
+        self.text_at(x, y, size, font, color, utf8, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text_at(
+        &mut self,
+        x: f64,
+        y: f64,
+        size: f64,
+        font: u32,
+        color: [f64; 4],
+        utf8: &[u8],
+        rounded: bool,
+    ) -> Result<(), DrawListError> {
         if !finite(&[x, y, size])
             || !finite(&color)
             || size <= 0.0
@@ -297,7 +336,11 @@ impl DrawList {
                 None => Ok(()),
             };
         }
-        let (rx, ry) = (x.round_ties_even(), y.round_ties_even());
+        let (rx, ry) = if rounded {
+            (x.round_ties_even(), y.round_ties_even())
+        } else {
+            (x, y)
+        };
         if rx.abs() > 16_777_216.0 || ry.abs() > 16_777_216.0 {
             return self.fail(DrawListError::BadArg);
         }
@@ -313,7 +356,7 @@ impl DrawList {
             c[3],
         ];
         let record = Record {
-            op: OP_TEXT,
+            op: if rounded { OP_TEXT } else { OP_TEXT_RAW },
             font,
             count: utf8.len() as u32,
             f,
@@ -355,6 +398,29 @@ impl DrawList {
             Record {
                 op: OP_BLEND,
                 font: u32::from(alpha),
+                ..Record::default()
+            },
+            &[],
+        )
+    }
+
+    /// Enable (with rectangle `rect`) or disable BLF glyph clipping for `font`.
+    pub fn text_clip(
+        &mut self,
+        font: u32,
+        enabled: bool,
+        rect: [f64; 4],
+    ) -> Result<(), DrawListError> {
+        if font > MAX_FONT_ID || !finite(&rect) {
+            return self.fail(DrawListError::BadArg);
+        }
+        let f = [rect[0], rect[1], rect[2], rect[3], 0.0, 0.0, 0.0, 0.0].map(|v| v as f32);
+        self.push(
+            Record {
+                op: OP_TEXT_CLIP,
+                font,
+                count: u32::from(enabled),
+                f,
                 ..Record::default()
             },
             &[],
@@ -500,15 +566,14 @@ pub fn validate(bytes: &[u8]) -> Result<Summary, DrawListError> {
                     return Err(BadArg);
                 }
             }
-            OP_TEXT => {
+            OP_TEXT | OP_TEXT_RAW => {
                 if font > MAX_FONT_ID || count == 0 || count > MAX_TEXT_BYTES {
                     return Err(Malformed);
                 }
                 let text = reference(count)?;
                 if std::str::from_utf8(text).is_err()
                     || text.contains(&0)
-                    || f[0].fract() != 0.0
-                    || f[1].fract() != 0.0
+                    || (op == OP_TEXT && (f[0].fract() != 0.0 || f[1].fract() != 0.0))
                     || f[2] <= 0.0
                     || f[2] > MAX_FONT_SIZE
                 {
@@ -526,6 +591,14 @@ pub fn validate(bytes: &[u8]) -> Result<Summary, DrawListError> {
             OP_BLEND => {
                 if offset != 0 || count != 0 || font > 1 || f.iter().any(|v| *v != 0.0) {
                     return Err(Malformed);
+                }
+            }
+            OP_TEXT_CLIP => {
+                if offset != 0 || count > 1 || f[4..].iter().any(|v| *v != 0.0) {
+                    return Err(Malformed);
+                }
+                if font > MAX_FONT_ID || f[..4].iter().any(|v| !v.is_finite()) {
+                    return Err(BadArg);
                 }
             }
             _ => return Err(Malformed),
@@ -728,6 +801,37 @@ pub unsafe extern "C" fn narwhal_ui_draw_list_text(
     })
 }
 
+/// One text run at an unrounded baseline (ABI 3 TEXT_RAW).
+///
+/// # Safety
+/// `utf8` must be valid for `len` bytes (may be null when `len` is 0).
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_ui_draw_list_text_raw(
+    handle: u64,
+    x: f64,
+    y: f64,
+    size: f64,
+    font: u32,
+    r: f64,
+    g: f64,
+    b: f64,
+    a: f64,
+    utf8: *const u8,
+    len: usize,
+) -> u32 {
+    let bytes: &[u8] = if len == 0 {
+        &[]
+    } else if utf8.is_null() || len > MAX_TEXT_BYTES {
+        return with_list(handle, |list| list.fail(DrawListError::BadArg));
+    } else {
+        std::slice::from_raw_parts(utf8, len)
+    };
+    with_list(handle, |list| {
+        list.text_raw(x, y, size, font, [r, g, b, a], bytes)
+    })
+}
+
 /// A textured quad of a painter-registered image (ABI 2).
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -756,6 +860,26 @@ pub extern "C" fn narwhal_ui_draw_list_blend(handle: u64, mode: u32) -> u32 {
         return with_list(handle, |list| list.fail(DrawListError::BadArg));
     }
     with_list(handle, |list| list.blend(mode == 1))
+}
+
+/// Enable (`enabled` 1) or disable (0) BLF glyph clipping for `font` (ABI 3).
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn narwhal_ui_draw_list_text_clip(
+    handle: u64,
+    font: u32,
+    enabled: u32,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+) -> u32 {
+    if enabled > 1 {
+        return with_list(handle, |list| list.fail(DrawListError::BadArg));
+    }
+    with_list(handle, |list| {
+        list.text_clip(font, enabled == 1, [x0, y0, x1, y1])
+    })
 }
 
 /// Encode and consume a list. With a too-small `out` (or `out == NULL`) it
@@ -846,7 +970,7 @@ mod tests {
     fn round_trip_header_records_and_arena_are_exact() {
         let bytes = sample().finish().unwrap();
         assert_eq!(&bytes[0..4], b"NWDL");
-        assert_eq!(word(&bytes, 4), 2);
+        assert_eq!(word(&bytes, 4), 3);
         assert_eq!(word(&bytes, 8), 6);
         assert_eq!(
             (word(&bytes, 16), word(&bytes, 20), word(&bytes, 24)),
@@ -967,7 +1091,7 @@ mod tests {
             (MAX_IMAGE_ID + 1, 0),
             (1, IMAGE_DARK),
             (1, IMAGE_UNAVAILABLE),
-            (1, 8),
+            (1, 16),
             (1, IMAGE_TONE | 8),
         ] {
             assert_eq!(
@@ -1033,6 +1157,140 @@ mod tests {
     }
 
     #[test]
+    fn text_clip_and_scene_linear_images_round_trip() {
+        let mut list = DrawList::new(64, 64, 0).unwrap();
+        list.text_clip(3, true, [1.5, 2.0, 40.75, 30.0]).unwrap();
+        list.text_clip(3, false, [0.0; 4]).unwrap();
+        list.image(
+            [0.0, 0.0, 8.0, 8.0],
+            [0.0, 0.0, 1.0, 1.0],
+            7,
+            IMAGE_SCENE_LINEAR,
+        )
+        .unwrap();
+        let bytes = list.finish().unwrap();
+        assert_eq!(validate(&bytes).unwrap().records, 3);
+        let (on, off, image) = (
+            HEADER_BYTES,
+            HEADER_BYTES + RECORD_BYTES,
+            HEADER_BYTES + 2 * RECORD_BYTES,
+        );
+        assert_eq!(
+            (
+                word(&bytes, on),
+                word(&bytes, on + 4),
+                word(&bytes, on + 12)
+            ),
+            (OP_TEXT_CLIP, 3, 1)
+        );
+        assert_eq!(
+            (float(&bytes, on + 16), float(&bytes, on + 28)),
+            (1.5, 30.0)
+        );
+        assert_eq!(
+            (word(&bytes, off), word(&bytes, off + 12)),
+            (OP_TEXT_CLIP, 0)
+        );
+        assert_eq!(word(&bytes, image + 4), IMAGE_SCENE_LINEAR);
+        // The scene-linear shader is exclusive: it never combines with the tone flags.
+        for flags in [
+            IMAGE_SCENE_LINEAR | IMAGE_TONE,
+            IMAGE_SCENE_LINEAR | IMAGE_DARK,
+            16,
+        ] {
+            let mut bad = DrawList::new(64, 64, 0).unwrap();
+            assert_eq!(
+                bad.image([0.0; 4], [0.0; 4], 7, flags),
+                Err(DrawListError::BadArg)
+            );
+        }
+        let corrupt = |at: usize, value: u32| {
+            let mut forged = bytes.clone();
+            forged[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            validate(&forged)
+        };
+        assert_eq!(corrupt(on + 12, 2), Err(DrawListError::Malformed));
+        assert_eq!(corrupt(on + 4, MAX_FONT_ID + 1), Err(DrawListError::BadArg));
+        assert_eq!(
+            corrupt(on + 32, 1.0f32.to_bits()),
+            Err(DrawListError::Malformed)
+        );
+        assert_eq!(
+            corrupt(on + 16, f32::NAN.to_bits()),
+            Err(DrawListError::BadArg)
+        );
+        assert_eq!(
+            corrupt(image + 4, IMAGE_SCENE_LINEAR | IMAGE_TONE),
+            Err(DrawListError::BadArg)
+        );
+        let mut bad = DrawList::new(64, 64, 0).unwrap();
+        assert_eq!(
+            bad.text_clip(MAX_FONT_ID + 1, true, [0.0; 4]),
+            Err(DrawListError::BadArg)
+        );
+        let mut handle = 0u64;
+        assert_eq!(
+            unsafe { narwhal_ui_draw_list_begin(64, 64, 0, &mut handle) },
+            0
+        );
+        assert_ne!(
+            narwhal_ui_draw_list_text_clip(handle, 0, 2, 0.0, 0.0, 1.0, 1.0),
+            0
+        );
+        narwhal_ui_draw_list_discard(handle);
+    }
+
+    #[test]
+    fn raw_text_keeps_its_fractional_baseline() {
+        let mut list = DrawList::new(64, 64, 0).unwrap();
+        list.text_raw(10.25, 11.75, 12.0, 0, INK, b"Details")
+            .unwrap();
+        list.text(10.25, 11.75, 12.0, 0, INK, b"Details").unwrap();
+        let bytes = list.finish().unwrap();
+        validate(&bytes).unwrap();
+        let (raw, rounded) = (HEADER_BYTES, HEADER_BYTES + RECORD_BYTES);
+        assert_eq!(word(&bytes, raw), OP_TEXT_RAW);
+        assert_eq!(
+            (float(&bytes, raw + 16), float(&bytes, raw + 20)),
+            (10.25, 11.75)
+        );
+        assert_eq!(word(&bytes, rounded), OP_TEXT);
+        assert_eq!(
+            (float(&bytes, rounded + 16), float(&bytes, rounded + 20)),
+            (10.0, 12.0)
+        );
+        // A fractional baseline is only legal on TEXT_RAW.
+        let mut forged = bytes.clone();
+        forged[rounded + 16..rounded + 20].copy_from_slice(&10.25f32.to_bits().to_le_bytes());
+        assert_eq!(validate(&forged), Err(DrawListError::BadArg));
+        let mut handle = 0u64;
+        assert_eq!(
+            unsafe { narwhal_ui_draw_list_begin(64, 64, 0, &mut handle) },
+            0
+        );
+        let text = b"Details";
+        assert_eq!(
+            unsafe {
+                narwhal_ui_draw_list_text_raw(
+                    handle,
+                    10.25,
+                    11.75,
+                    12.0,
+                    0,
+                    0.1,
+                    0.2,
+                    0.3,
+                    1.0,
+                    text.as_ptr(),
+                    text.len(),
+                )
+            },
+            0
+        );
+        assert_eq!(narwhal_ui_draw_list_discard(handle), 0);
+    }
+
+    #[test]
     fn empty_text_records_nothing() {
         let mut list = DrawList::new(10, 10, 0).unwrap();
         list.text(0.0, 0.0, 12.0, 0, INK, b"").unwrap();
@@ -1053,8 +1311,8 @@ mod tests {
             patch(0, u32::from_le_bytes(*b"NWDX")),
             DrawListError::Malformed,
         ));
-        cases.push((patch(4, 1), DrawListError::Malformed));
-        cases.push((patch(4, 3), DrawListError::Malformed));
+        cases.push((patch(4, 2), DrawListError::Malformed));
+        cases.push((patch(4, 4), DrawListError::Malformed));
         cases.push((patch(8, 7), DrawListError::Malformed));
         cases.push((patch(16, 0), DrawListError::Malformed));
         cases.push((patch(24, 2), DrawListError::Malformed));

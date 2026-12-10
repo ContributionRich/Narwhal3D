@@ -116,7 +116,7 @@ UI_CORE_EXPORTS = (
     "narwhal_ui_content_abi", "narwhal_ui_content_read",
     "narwhal_ui_draw_list_abi", "narwhal_ui_draw_list_begin", "narwhal_ui_draw_list_blend", "narwhal_ui_draw_list_clip_pop",
     "narwhal_ui_draw_list_clip_push", "narwhal_ui_draw_list_discard", "narwhal_ui_draw_list_finish", "narwhal_ui_draw_list_image",
-    "narwhal_ui_draw_list_lines", "narwhal_ui_draw_list_rect", "narwhal_ui_draw_list_text",
+    "narwhal_ui_draw_list_lines", "narwhal_ui_draw_list_rect", "narwhal_ui_draw_list_text", "narwhal_ui_draw_list_text_clip", "narwhal_ui_draw_list_text_raw",
     "narwhal_ui_draw_list_tris", "narwhal_ui_draw_list_validate",
     "narwhal_ui_glyph_abi", "narwhal_ui_glyph_batch", "narwhal_ui_glyph_bounds",
     "narwhal_ui_modal_abi", "narwhal_ui_modal_guard", "narwhal_ui_modal_plan",

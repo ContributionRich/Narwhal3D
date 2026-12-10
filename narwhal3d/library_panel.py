@@ -422,6 +422,15 @@ def _image(path, rect):
         image = bpy.data.images.load(path, check_existing=False)
         _textures[path] = (image, gpu.texture.from_image(image))
     texture = _textures[path][1]
+    from . import ui
+    if ui._RECORDER is not None:   # A4: the native painter draws the same quad
+        from .native_painter import IMAGE_SCENE_LINEAR
+        recorder = ui._RECORDER
+        blend = recorder.gpu.state.blend_get()
+        recorder.blend_set('ALPHA')
+        recorder.image(_textures[path][0], *rect, flags=IMAGE_SCENE_LINEAR)
+        recorder.blend_set(blend)
+        return
     # Blender image textures are scene-linear, while the dock's UI target
     # expects display colour. Use Blender's colour-managed image variant.
     shader = gpu.shader.from_builtin('IMAGE_SCENE_LINEAR_TO_REC709_SRGB')
@@ -438,7 +447,7 @@ def _image(path, rect):
 
 
 def draw(ui, shader, region, box):
-    import gpu
+    gpu = ui._paint_gpu()
     previous = gpu.state.blend_get()
     gpu.state.blend_set('ALPHA')
     try:
@@ -449,8 +458,8 @@ def draw(ui, shader, region, box):
 
 def _draw_panel(ui, shader, region, box):
     global _hits, _tiles, _region, _scroll, _panel_box, _load_error, _hover_frames, _tooltip_box
-    import blf
-    import gpu
+    blf = ui._paint_blf()
+    gpu = ui._paint_gpu()
     _region = region
     _hits, _tiles = {}, []
     bx0, by0, bx1, by1 = box['body']

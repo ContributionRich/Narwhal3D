@@ -1838,6 +1838,8 @@ def draw_completion_overlay():
     rather than in each pane. Same discipline as the tab strip: record in window
     coordinates what was drawn, and let the hit-test read only that.
     """
+    if _paint_inline(draw_completion_overlay):
+        return
     import bpy
 
     global _completion_overlay_boxes, _completion_overlay_strip
@@ -1862,11 +1864,8 @@ def draw_completion_overlay():
     _completion_overlay_strip = geom
     _completion_overlay_boxes = rows
 
-    try:
-        import gpu
-    except Exception:  # noqa: BLE001
-        return
-    shader = _uniform_color_shader()
+    gpu = _paint_gpu()
+    shader = _paint_shader()
     if shader is None:
         return
     sel = _completion_selectable_index(rows, _completion_index)
@@ -1891,6 +1890,8 @@ def draw_completion_overlay():
                 _draw_text(rx + 12, ry + 3, name, COMPLETION_OVERLAY_FONT_SIZE,
                            CMD_COMPLETION)
     except Exception as e:  # noqa: BLE001
+        if _RECORDER is not None:
+            raise       # a failed recording is an error, never a partial list
         print(f"[narwhal3d] completion overlay draw failed: {e!r}")
     finally:
         gpu.state.blend_set(prev_blend)
@@ -2126,7 +2127,7 @@ def _line_range(is_aa, first, count):
 
 def _line_begin(shader, is_aa):
     """Bind `shader` for line draws (ours needs the pixel size of the target)."""
-    import gpu
+    gpu = _paint_gpu()
 
     shader.bind()
     if is_aa:
@@ -2137,7 +2138,7 @@ def _line_begin(shader, is_aa):
 def _line_width(shader, is_aa, width):
     """Set the line width (pixels) for the next draws: a uniform of ours, GPU state for
     the flat shader."""
-    import gpu
+    gpu = _paint_gpu()
 
     if is_aa:
         shader.uniform_float("halfw", 0.5 * float(width))
@@ -2578,15 +2579,14 @@ def draw_viewport_label(context=None):
     the ACTIVE pane's title is drawn as a filled blue chip and the others
     as plain text; see `views.title_style`.
     """
+    if _paint_inline(draw_viewport_label):
+        return
     import bpy
 
     if context is None:
         context = bpy.context
 
-    try:
-        import gpu
-    except Exception:  # noqa: BLE001
-        return
+    gpu = _paint_gpu()
 
     region = getattr(context, "region", None)
     if region is None:
@@ -2617,7 +2617,7 @@ def draw_viewport_label(context=None):
     label = quat_to_label(tuple(sp.region_3d.view_rotation),
                           sp.region_3d.view_perspective)
 
-    shader = _uniform_color_shader()
+    shader = _paint_shader()
     if shader is None:
         return
     # is THIS pane the active viewport?
@@ -2631,7 +2631,7 @@ def draw_viewport_label(context=None):
         # Measure the label so both the chip and the baseline can be positioned
         # from the real glyph extent.
         try:
-            import blf
+            blf = _paint_blf()
             blf.size(_DEFAULT_FONT_ID, LABEL_FONT_SIZE)
             text_w, text_h = blf.dimensions(_DEFAULT_FONT_ID, label)
         except Exception:  # noqa: BLE001
@@ -2657,12 +2657,12 @@ def draw_viewport_label(context=None):
         _draw_round_rect(shader, *corner, _fpx(design.CHIP_RADIUS),
                          design.rgb01(design.TITLE_CHIP_BG))
         try:
-            from gpu_extras.batch import batch_for_shader
             name = 'v4-viewport-restore.png' if is_maximized() else 'v4-viewport-maximize.png'
             _draw_shell_icon(name, corner, _fpx(design.VIEWPORT_CONTROL_ICON_SIZE))
             shader.bind()
         except Exception:  # noqa: BLE001
-            pass
+            if _RECORDER is not None:
+                raise   # a failed recording is an error, never a partial list
         # UI design: every viewport is outlined; the active one in the accent.
         bw = max(1.0, _fpx(design.VIEWPORT_BORDER_W))
         frame = design.rgb01(design.ACCENT_TITLE if is_active else design.VIEWPORT_BORDER)
@@ -2806,6 +2806,8 @@ def draw_viewport_tabs():
     region, so the band is continuous across the split. The boxes are recorded in
     WINDOW coordinates for the click handler -- drawn and clickable from one list.
     """
+    if _paint_inline(draw_viewport_tabs):
+        return
     import bpy
 
     global _tab_boxes, _tab_strip
@@ -2828,11 +2830,8 @@ def draw_viewport_tabs():
     _tab_strip = geom
     _tab_boxes = boxes
 
-    try:
-        import gpu
-    except Exception:  # noqa: BLE001
-        return
-    shader = _uniform_color_shader()
+    gpu = _paint_gpu()
+    shader = _paint_shader()
     if shader is None:
         return
     active = pane_label(active_pane_area())
@@ -2861,6 +2860,8 @@ def draw_viewport_tabs():
                                     else views.TAB_TEXT)
             _draw_text(rx0 + views.TAB_PAD_X, 5, label, TAB_FONT_SIZE, colour)
     except Exception as e:  # noqa: BLE001
+        if _RECORDER is not None:
+            raise       # a failed recording is an error, never a partial list
         print(f"[narwhal3d] viewport tab draw failed: {e!r}")
     finally:
         gpu.state.blend_set(prev_blend)
@@ -3299,6 +3300,8 @@ def draw_right_band():
     deeper controls are omitted rather than drawn as dead chrome.
     """
     global _right_tab_boxes, _display_panel_boxes
+    if _record_region(_REGION_SLOTS['right_band'], draw_right_band):
+        return
     context = bpy.context
     area = getattr(context, "area", None)
     region = getattr(context, "region", None)
@@ -3309,7 +3312,7 @@ def draw_right_band():
     if region.width < 4 or region.height < 4:
         return
     try:
-        import gpu
+        gpu = _paint_gpu()
     except Exception:  # noqa: BLE001
         return
     shader = _uniform_color_shader()
@@ -5318,7 +5321,7 @@ def _draw_layers_panel(shader, region, box):
     """
     global _layer_rows, _layer_row_objs, _layer_new_btn, _layer_menu_btn, _layer_search_box
 
-    import gpu
+    gpu = _paint_gpu()
 
     all_layers = _document_layers()
     query = layer_search_text()
@@ -5489,7 +5492,7 @@ def _draw_layer_name_edit(shader, rows):
     i = next((k for k, L in enumerate(_layer_row_objs) if L.name == ed["name"]), None)
     if i is None or i >= len(rows):
         return
-    import gpu
+    gpu = _paint_gpu()
 
     x0, y0, x1, y1 = rightpanel.cell(rows[i], rightpanel.COLUMNS.index("Name"))
     f = ed["field"]
@@ -5943,7 +5946,7 @@ def _ai_activity_projection(st):
 
 def _draw_ai_transcript(shader, rect, st, sc):
     """Role-aware literal text, cached BLF wrapping and clipped scrolling."""
-    import gpu
+    gpu = _paint_gpu()
 
     activity = _ai_activity_projection(st)
     activity_message = None
@@ -6054,7 +6057,7 @@ def _draw_ai_transcript(shader, rect, st, sc):
 
 def _ai_draw_action_review(shader, rect, sc):
     from . import ai_action_review
-    import gpu
+    gpu = _paint_gpu()
     pending = _ai.get('action_pending')
     if pending is None:
         return
@@ -6095,7 +6098,7 @@ def _ai_draw_action_review(shader, rect, sc):
 
 
 def _draw_ai_panel(shader, region, box):
-    import gpu
+    gpu = _paint_gpu()
 
     st = _ai["state"]
     sc = _ui_scale()
@@ -7206,7 +7209,7 @@ def bug_panel_open():
 
 
 def _draw_bug_panel(shader, region, box):
-    import gpu
+    gpu = _paint_gpu()
 
     st = _bug["state"]
     sc = _ui_scale()
@@ -7639,7 +7642,7 @@ def _draw_right_band_text(box):
     screenshot's caption reads "Layers", the selected tab, not "Right Container").
     """
     try:
-        import blf
+        blf = _paint_blf()
     except Exception:  # noqa: BLE001
         return
     tab = rightpanel.TABS[_right_tab]
@@ -7932,7 +7935,7 @@ def properties_details_button_at(x, y):
 def _draw_properties_panel(region, box):
     """The Properties body: label/value rows, top-down, clipped to the body."""
     try:
-        import blf
+        blf = _paint_blf()
     except Exception:  # noqa: BLE001
         return
     fid = 0
@@ -7955,7 +7958,7 @@ def _draw_properties_panel(region, box):
             x1b, y1b = x0b + bw, y + size + pad
             sh = _uniform_color_shader()
             if sh is not None:
-                import gpu
+                gpu = _paint_gpu()
 
                 prev = gpu.state.blend_get()
                 gpu.state.blend_set("ALPHA")
@@ -8413,6 +8416,13 @@ def _paint_gpu():
     return gpu
 
 
+def _paint_blf():
+    if _RECORDER is not None:
+        return _RECORDER.blf
+    import blf
+    return blf
+
+
 def _paint_shader():
     return _RECORDER.shader if _RECORDER is not None else _uniform_color_shader()
 
@@ -8446,7 +8456,40 @@ _NATIVE_CHROME = ((0, 0, lambda: draw_sidebar_tooltip_overlay(window_level=True)
                   (2, 0, lambda: draw_sidebar_flyout_overlay(window_level=True)))
 
 #: Region producers of the native painter: one slot per region draw handler.
-_REGION_SLOTS = {'command_bar': 0, 'left_band': 1}
+_REGION_SLOTS = {'command_bar': 0, 'left_band': 1, 'right_band': 2}
+
+
+#: producer -> repr of its last failed region recording. A failed recording paints
+#: nothing and raises from the draw callback: never a host-painted frame.
+_REGION_RECORDING_ERRORS = {}
+
+
+def _record_region_list(producer, painter, region):
+    """Run `painter` as a recording of `region`'s pixels; the encoded list, or None when
+    nothing was painted. A failure is recorded by name and raised."""
+    global _RECORDER
+    from . import native_painter
+    recorder = native_painter.Recorder((region.width, region.height), 0)
+    _RECORDER = recorder
+    try:
+        painter()
+        return recorder.finish()
+    except Exception as error:
+        recorder.discard()
+        _REGION_RECORDING_ERRORS[producer] = repr(error)
+        raise RuntimeError(f"native painter: recording {producer} failed; "
+                           "nothing painted") from error
+    finally:
+        _RECORDER = None
+
+
+def _native_region_target():
+    """(window, region) of a native-mode region callback, or None when painting is
+    host-side (native painting off, or already recording)."""
+    if _RECORDER is not None or _chrome_publishing or not _native_chrome():
+        return None
+    context = bpy.context
+    return getattr(context, 'window', None), getattr(context, 'region', None)
 
 
 def _record_region(slot, painter):
@@ -8455,30 +8498,42 @@ def _record_region(slot, painter):
     The handler's own layout still runs (it lives here, blocker B) but issues no GPU
     call: its paint calls become a Rust draw list that the runtime paints, clipped to
     the region, right after composing that region. An empty recording clears the
-    region's list. Returns False (host painting) when native painting is off, or when
-    the recording fails, which is reported by name rather than leaving the region blank.
+    region's list. Returns False (host painting) only when native painting is off. A
+    failed recording clears the region's list and raises: an error, not a fallback.
     """
-    global _RECORDER
-    if _RECORDER is not None or _chrome_publishing or not _native_chrome():
+    target = _native_region_target()
+    if target is None:
         return False
     from . import native_painter
-    context = bpy.context
-    region, window = getattr(context, 'region', None), getattr(context, 'window', None)
+    window, region = target
     if region is None or window is None or region.width < 1 or region.height < 1:
-        return False
-    recorder = native_painter.Recorder((region.width, region.height), 0)
-    _RECORDER = recorder
+        return True
     try:
-        painter()
-        data = recorder.finish()
-    except Exception as error:  # noqa: BLE001
-        recorder.discard()
-        print(f"[narwhal3d] native region slot {slot} not recorded, host painter used: {error!r}")
-        data = False
-    finally:
-        _RECORDER = None
-    native_painter.publish_region(window, region, slot, data or None)
-    return data is not False
+        data = _record_region_list(f'region slot {slot}', painter, region)
+    except RuntimeError:
+        native_painter.publish_region(window, region, slot, None)
+        raise
+    native_painter.publish_region(window, region, slot, data)
+    return True
+
+
+def _paint_inline(painter):
+    """In native mode, run a region's POST_PIXEL `painter` as a RECORDING and have the
+    native painter paint that list at once, in this callback's own place among the
+    region's callbacks (`paint_inline`), so it stays layered exactly as the host painted
+    it relative to callbacks that still paint through the host. Returns False only when
+    native painting is off; a failed recording raises (nothing painted)."""
+    target = _native_region_target()
+    if target is None:
+        return False
+    from . import native_painter
+    window, region = target
+    if region is None or window is None or region.width < 1 or region.height < 1:
+        return True
+    data = _record_region_list(painter.__name__, painter, region)
+    if data is not None:
+        native_painter.service()[0].paint_inline(window.as_pointer(), region.as_pointer(), data)
+    return True
 
 
 def _publish_window_chrome(window=None):
@@ -11840,7 +11895,6 @@ def pending_menu_armed():
 
 def _draw_shell_icon(name, box, size):
     """Blender GPU boundary for the supplied PNG artwork, centred without distortion."""
-    from gpu_extras.batch import batch_for_shader
     tex = _sidebar_texture(name)
     shader = _image_shader()
     if tex is None or shader is None:
@@ -11849,11 +11903,7 @@ def _draw_shell_icon(name, box, size):
     x = round((box[0] + box[2] - size) / 2)
     y = round((box[1] + box[3] - size) / 2)
     _alpha_blend()
-    shader.bind()
-    shader.uniform_sampler('image', tex)
-    batch_for_shader(shader, 'TRI_FAN', {
-        'pos': ((x, y), (x + size, y), (x + size, y + size), (x, y + size)),
-        'texCoord': ((0, 0), (1, 0), (1, 1), (0, 1))}).draw(shader)
+    _draw_icon(shader, name, x, y, x + size, y + size)
     return True
 
 
@@ -16880,6 +16930,8 @@ def draw_snap_marker():
     precisely because the marker must stay the same size on screen at any zoom, so
     the world point is projected to region coordinates by hand.
     """
+    if _paint_inline(draw_snap_marker):
+        return
     import bpy
 
     snap = _active_snap
@@ -16903,7 +16955,7 @@ def draw_snap_marker():
     try:
         import bpy_extras.view3d_utils as v3u
         from mathutils import Vector
-        import gpu
+        gpu = _paint_gpu()
 
         pos = v3u.location_3d_to_region_2d(region, rv3d, Vector(snap.point))
     except Exception:  # noqa: BLE001
@@ -16911,7 +16963,7 @@ def draw_snap_marker():
     if pos is None:
         return
 
-    shader = _uniform_color_shader()
+    shader = _paint_shader()
     if shader is None:
         return
     x, y = float(pos[0]), float(pos[1])
@@ -16928,12 +16980,18 @@ def draw_snap_marker():
         for i in range(4):
             coords.append(corners[i])
             coords.append(corners[(i + 1) % 4])
-        from gpu_extras.batch import batch_for_shader
+        if _RECORDER is not None:
+            from array import array
+            _RECORDER.lines(array('f', [c for p in coords for c in p]), SNAP_MARKER_COLOR)
+        else:
+            from gpu_extras.batch import batch_for_shader
 
-        batch_for_shader(shader, "LINES", {"pos": coords}).draw(shader)
+            batch_for_shader(shader, "LINES", {"pos": coords}).draw(shader)
         _draw_text(x + h + 4, y + h - 2, snap.mode, SNAP_LABEL_FONT_SIZE,
                    SNAP_LABEL_COLOR)
     except Exception as e:  # noqa: BLE001
+        if _RECORDER is not None:
+            raise       # a failed recording is an error, never a partial list
         print(f"[narwhal3d] snap marker draw failed: {e!r}")
     finally:
         gpu.state.blend_set(prev_blend)

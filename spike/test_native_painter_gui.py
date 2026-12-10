@@ -1,4 +1,4 @@
-"""OURS: real-runtime pixel parity of the native painter (A4, #214/#217, Draw-list ABI 2).
+"""OURS: real-runtime pixel parity of the native painter (A4, #214/#217, Draw-list ABI 3).
 
 Python is required only to drive Blender's GUI and capture its framebuffer; the code
 under test is the runtime's C++ painter and the Rust draw-list encoder.
@@ -8,11 +8,15 @@ Run SERIAL under the GUI lock, on a runtime built with apply_native_painter.rs:
     --python-exit-code 1 --python spike/test_native_painter_gui.py --python launch/bootstrap.py
 For each window-chrome component that moved (sidebar tooltip, sidebar flyout with its
 icons, print dialog with its clipped page preview), each region that moved (command
-bar with its category icons, left band with its tool grid) and both themes, the whole
+bar with its category icons, left band with its tool grid, right band with every dock
+tab) and the 3D viewport's 2D group painted inline (pane labels, tab strip, completion
+list, snap marker) in both themes, the whole
 window is captured with the host painter and then with the native painter; every pixel
 must be identical, the native pass must really paint (records/painted counters) and
-the host painter must issue no GPU draw for that component in native mode. A runtime
-whose painter is mutated must fail.
+the host painter must issue no GPU draw for that component in native mode. A failed
+recording must be an error with nothing painted (no host fallback), and a requested
+but unavailable painter must be refused at startup. A runtime whose painter is mutated
+must fail.
 """
 import json
 import os
@@ -93,6 +97,12 @@ def set_mode(native):
 #: GPU draw calls (batches built + text runs drawn) per context region pointer.
 GPU_CALLS = {}
 UNROUTED = set()
+#: The 3D viewport callbacks painted inline (host order) by the native painter.
+INLINE = ('draw_viewport_label', 'draw_viewport_tabs', 'draw_completion_overlay',
+          'draw_snap_marker')
+#: Host GPU draw calls (not recordings) issued from inside each INLINE callback.
+INLINE_CALLS = {}
+RECORDING_FAILURES = []
 
 
 def install_gpu_counters():
@@ -107,6 +117,13 @@ def install_gpu_counters():
             region = getattr(bpy.context, 'region', None)
             key = region.as_pointer() if region is not None else None
             GPU_CALLS[key] = GPU_CALLS.get(key, 0) + 1
+            frame = sys._getframe(1)
+            while frame is not None:
+                if frame.f_code.co_name in INLINE:
+                    if ui._RECORDER is None:
+                        INLINE_CALLS[frame.f_code.co_name] = INLINE_CALLS.get(frame.f_code.co_name, 0) + 1
+                    break
+                frame = frame.f_back
             if ui._RECORDER is not None:   # a paint call the recorder did not capture
                 import traceback as tb
                 UNROUTED.add(''.join(tb.format_stack(limit=4)[:-1]))
@@ -126,6 +143,8 @@ def info_regions():
             found['command_bar'] = region
         elif ui._band_side(area) == 'left':
             found['left_band'] = region
+        elif ui._band_side(area) == 'right':
+            found['right_band'] = region
     return found
 
 
@@ -161,6 +180,8 @@ def compare_region(name, key):
         'records': after['records'] - before['records'],
         'stale': after['stale'] - before['stale'], 'published': after['published'] - before['published'],
         'missing_images': after['missing_images'] - before['missing_images']}
+    row['recording_failures'] = list(RECORDING_FAILURES)
+    RECORDING_FAILURES.clear()
     check(host_calls > 10, name + ': host painter drew the region in host mode')
     row['unrouted'] = sorted(UNROUTED)
     check(native_calls == 0, name + ': no host GPU draw in the region in native mode')
@@ -169,6 +190,137 @@ def compare_region(name, key):
     check(row['missing_images'] == 0, name + ': every recorded icon image was live')
     check(row['differing_pixels'] == 0, name + ': native region pixels IDENTICAL to the host painter',
           fatal=False)
+
+
+def view3d_state(shown):
+    """The 3D viewport's 2D group fully shown (completion list + snap marker) or not."""
+    from types import SimpleNamespace
+    ui.app_state.cancel()
+    ui.app_state.input_buffer = 'Ci' if shown else ''
+    ui.set_active_snap(SimpleNamespace(point=(0.0, 0.0, 0.0), mode='Cen') if shown else None)
+    ui._tag_redraw_viewports()
+
+
+def compare_view3d(name):
+    """Pixel parity of the inline-painted 3D viewport group in every pane."""
+    view3d_state(True)
+    set_mode(False)
+    yield from settle()
+    INLINE_CALLS.clear()
+    yield from settle()
+    host = capture(name + '_host')
+    host_calls = dict(INLINE_CALLS)
+    before = native_painter.service()[0].stats()
+    set_mode(True)
+    yield from settle()
+    INLINE_CALLS.clear()
+    yield from settle()
+    native = capture(name + '_native')
+    native_calls = dict(INLINE_CALLS)
+    after = native_painter.service()[0].stats()
+    set_mode(False)
+    view3d_state(False)
+    yield from settle()
+    empty = capture(name + '_dismissed')
+    import numpy as np
+    diff = np.argwhere(np.any(host != native, axis=2))
+    shown = np.argwhere(np.any(host != empty, axis=2))
+    box = lambda idx: ([int(idx[:, 1].min()), int(idx[:, 0].min()),
+                        int(idx[:, 1].max()), int(idx[:, 0].max())] if len(idx) else None)
+    row = RESULT['components'][name] = {
+        'size': list(host.shape[:2]), 'differing_pixels': int(len(diff)),
+        'differing_box_xyxy': box(diff), 'completion_and_snap_pixels': int(len(shown)),
+        'host_gpu_calls': host_calls, 'native_mode_host_gpu_calls': native_calls,
+        'inline_painted': after['inline_painted'] - before['inline_painted'],
+        'records': after['records'] - before['records'],
+        'rejected': after['rejected'] - before['rejected'],
+        'missing_images': after['missing_images'] - before['missing_images'],
+        'errors': dict(ui._REGION_RECORDING_ERRORS)}
+    for callback in INLINE:
+        check(host_calls.get(callback, 0) > 0, f'{name}: host painter drew {callback}')
+    check(row['completion_and_snap_pixels'] > 200, name + ': completion list and snap marker visible')
+    check(not native_calls, name + ': no host GPU draw from an inline callback in native mode')
+    # 4 panes x labels + tabs (bottom row) + completion (owning pane) + snap: at least 6
+    # inline lists per frame, over two settled frames.
+    check(row['inline_painted'] >= 12 and row['rejected'] == 0 and row['records'] > 0,
+          name + ': native painter painted every inline list')
+    check(row['missing_images'] == 0 and not row['errors'], name + ': no missing image, no failed recording')
+    check(row['differing_pixels'] == 0, name + ': native 3D viewport group IDENTICAL to the host painter',
+          fatal=False)
+
+
+def failed_recording_is_an_error():
+    """Native mode with a painter that fails mid-recording: the failure is recorded by
+    name and raised, the region gets no list, and the host painter draws NOTHING."""
+    regions = info_regions()
+    original = native_painter.Recorder.finish
+
+    def broken(self):
+        self.discard()
+        raise RuntimeError('injected recording failure')
+    view3d_state(True)
+    ui._REGION_RECORDING_ERRORS.clear()
+    set_mode(True)
+    yield from settle()
+    native_painter.Recorder.finish = broken
+    try:
+        GPU_CALLS.clear()
+        INLINE_CALLS.clear()
+        before = native_painter.service()[0].stats()
+        yield from settle()
+        after = native_painter.service()[0].stats()
+        calls = {key: GPU_CALLS.get(region.as_pointer(), 0) for key, region in regions.items()}
+        inline_calls = dict(INLINE_CALLS)
+    finally:
+        native_painter.Recorder.finish = original
+    errors = dict(ui._REGION_RECORDING_ERRORS)
+    producers = set(errors)
+    RESULT['failed_recording'] = {'errors': errors, 'host_calls': calls,
+                                  'inline_host_calls': inline_calls,
+                                  'inline_painted': after['inline_painted'] - before['inline_painted']}
+    for slot in sorted(ui._REGION_SLOTS.values()):
+        check(f'region slot {slot}' in producers, f'failed recording of region slot {slot} is an error')
+    for callback in ('draw_viewport_label', 'draw_viewport_tabs', 'draw_completion_overlay',
+                     'draw_snap_marker'):
+        check(callback in producers, f'failed recording of {callback} is an error')
+    check(not any(calls.values()) and not inline_calls,
+          'a failed recording is not painted by the host painter (no fallback)')
+    check(after['inline_painted'] == before['inline_painted'], 'a failed inline recording paints nothing')
+    ui._REGION_RECORDING_ERRORS.clear()
+    set_mode(False)
+    view3d_state(False)
+    yield from settle()
+
+
+def startup_refusal():
+    """A requested painter whose native half cannot load is refused at startup, by name;
+    without the request nothing is refused."""
+    saved = {k: os.environ.get(k) for k in (native_painter.FLAG, 'NARWHAL_UI_CORE_LIBRARY')}
+    try:
+        os.environ['NARWHAL_UI_CORE_LIBRARY'] = str(OUT / 'no-such-ui-core.so')
+        native_painter._binding.cache_clear()
+        native_painter.service.cache_clear()
+        os.environ[native_painter.FLAG] = '0'
+        native_painter.require()            # not requested: nothing to refuse
+        os.environ[native_painter.FLAG] = '1'
+        try:
+            native_painter.require()
+            refused = None
+        except SystemExit as exit_:
+            refused = str(exit_)
+        RESULT['startup_refusal'] = {'refused': refused, 'service': repr(native_painter.service())}
+        check(refused is not None and 'refused' in refused and native_painter.FLAG in refused,
+              'requested but unavailable native painter is refused at startup by name')
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        native_painter._binding.cache_clear()
+        native_painter.service.cache_clear()
+    native_painter.require()                # the real runtime: requested or not, admitted
+    check(native_painter.service()[0] is not None, 'painter service restored after the refusal probe')
 
 
 def counted_draws(component):
@@ -351,7 +503,7 @@ def publication_contract(module):
         data = bytearray(good)
         data[at:at + 4] = struct.pack('<I', value)
         return bytes(data)
-    bad = {'truncated': good[:-4], 'magic': b'NWDX' + good[4:], 'version': patched(4, 1),
+    bad = {'truncated': good[:-4], 'magic': b'NWDX' + good[4:], 'version': patched(4, 2),
            'count': patched(8, 3), 'stage': patched(24, 2), 'reserved': patched(28, 1),
            'op': patched(32, 99), 'pop_empty': patched(32, 2),
            'text_offset': patched(text_record + 8, 1 << 16),
@@ -466,13 +618,21 @@ def run():
         ui.app_state.input_buffer = '3,4'
         yield from compare_region(theme + '_command_bar', 'command_bar')
         yield from compare_region(theme + '_left_band', 'left_band')
+        original_tab = ui.right_tab_index()
+        for index, tab in enumerate(ui.rightpanel.TABS):
+            ui.set_right_tab(index)
+            yield from compare_region(theme + '_right_band_' + tab.name.replace(' ', '_').lower(),
+                                      'right_band')
+        ui.set_right_tab(original_tab)
         ui.app_state.cancel()
         ui.app_state.input_buffer = ''
-        yield from settle()
+        yield from compare_view3d(theme + '_view3d')
         preview = RESULT['components'][theme + '_print_dialog']['preview']
         check(preview['inside_sheet'] > 0, theme + ': print preview has visible line points')
         check(preview['outside_sheet'] > 0, theme + ': preview overflows the sheet, so it is clipped')
     ui.set_shell_theme(original_theme)
+    yield from failed_recording_is_an_error()
+    startup_refusal()
     yield from production_triggers(module, pointer)
     check(ui.open_print_dialog(), 'print dialog reopens for frame timing')
     yield from settle()

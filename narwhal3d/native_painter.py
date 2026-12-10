@@ -1,7 +1,7 @@
 """Opt-in native painter publication (A4, #214/#217): Rust encodes, native C++ paints.
 
 Set ``NARWHAL3D_NATIVE_PAINTER=1``. The chrome's existing paint calls are recorded into
-a Rust draw list (``ui_core`` Draw-list ABI 2) and handed to the patched runtime's
+a Rust draw list (``ui_core`` Draw-list ABI 3) and handed to the patched runtime's
 ``_narwhal_painter`` module, whose painter never calls Python. Window chrome is published
 outside the draw pass; a region's list is recorded by that region's own draw handler
 (which then issues no GPU call) and painted by the runtime clipped to the region.
@@ -17,7 +17,7 @@ import sys
 from types import SimpleNamespace
 
 FLAG = 'NARWHAL3D_NATIVE_PAINTER'
-ABI = 2
+ABI = 3
 _DOUBLES = [C.c_double] * 4
 
 
@@ -50,6 +50,9 @@ def _binding():
                  + [C.c_char_p, C.c_size_t], C.c_uint32),
         'image': ([C.c_uint64] + _DOUBLES + _DOUBLES + [C.c_uint32, C.c_uint32], C.c_uint32),
         'blend': ([C.c_uint64, C.c_uint32], C.c_uint32),
+        'text_raw': ([C.c_uint64] + [C.c_double] * 3 + [C.c_uint32] + _DOUBLES
+                     + [C.c_char_p, C.c_size_t], C.c_uint32),
+        'text_clip': ([C.c_uint64, C.c_uint32, C.c_uint32] + [C.c_double] * 4, C.c_uint32),
         'finish': ([C.c_uint64, C.c_void_p, C.c_size_t, C.POINTER(C.c_size_t)], C.c_uint32),
         'discard': ([C.c_uint64], C.c_uint32),
     }
@@ -76,21 +79,21 @@ def service():
     return _narwhal_painter, None
 
 
-_reported = False
+def require():
+    """Startup, once: a requested painter that this runtime cannot provide is refused by
+    name, so a stale runtime never runs with half its chrome unpainted."""
+    if requested():
+        module, reason = service()
+        if module is None:
+            raise SystemExit(f'[narwhal3d] refused: {FLAG}=1 but the native painter is '
+                             f'unavailable ({reason}); build the runtime with '
+                             'scripts/build_blender_linux.sh')
 
 
 def enabled():
-    """True only when requested AND both native halves are present. A request that
-    cannot be honoured is reported once, by name, never silently ignored."""
-    global _reported
-    if not requested():
-        return False
-    module, reason = service()
-    if module is None and not _reported:
-        _reported = True
-        print(f'[narwhal3d] {FLAG}=1 but the native painter is unavailable ({reason}); '
-              'the host painter keeps drawing the window chrome', flush=True)
-    return module is not None
+    """Native painting is on exactly when requested; `require` refused an unavailable
+    painter at startup, so there is no per-call fallback."""
+    return requested()
 
 
 def window_size(window):
@@ -107,8 +110,8 @@ class _Shader:
         pass
 
 
-#: IMAGE flags of Draw-list ABI 2 (see native/ui_core/src/draw_list.rs).
-IMAGE_TONE, IMAGE_DARK, IMAGE_UNAVAILABLE = 1, 2, 4
+#: IMAGE flags of Draw-list ABI 2+ (see native/ui_core/src/draw_list.rs).
+IMAGE_TONE, IMAGE_DARK, IMAGE_UNAVAILABLE, IMAGE_SCENE_LINEAR = 1, 2, 4, 8
 _images = {}
 
 
@@ -124,6 +127,71 @@ def image_id(image):
     return found
 
 
+class _Blf:
+    """Stands in for `blf` while recording: size/colour/position are per-font state as in
+    BLF, `draw` records a TEXT_RAW run at the exact pen, measurement stays real."""
+
+    def __init__(self, recorder):
+        import blf
+        self._recorder, self.state = recorder, {}
+        self.CLIPPING = blf.CLIPPING
+        # font -> (enabled, rect): BLF glyph clipping as the host would have it now;
+        # a text run records it only when it differs from what the list last set.
+        self.clip, self.clip_recorded = {}, {}
+
+    def _clip_option(self, option):
+        if option != self.CLIPPING:
+            raise ValueError(f'blf option {option!r} is not recordable in the draw list')
+
+    def enable(self, fid, option):
+        self._clip_option(option)
+        self.clip[fid] = (True, self.clip.get(fid, (False, None))[1])
+
+    def disable(self, fid, option):
+        self._clip_option(option)
+        self.clip[fid] = (False, self.clip.get(fid, (False, None))[1])
+
+    def clipping(self, fid, xmin, ymin, xmax, ymax):
+        self.clip[fid] = (self.clip.get(fid, (False, None))[0], (xmin, ymin, xmax, ymax))
+
+    def sync_clip(self, fid):
+        want = self.clip.get(fid, (False, None))
+        have = self.clip_recorded.get(fid, (False, None))
+        if want[0] == have[0] and (not want[0] or want[1] == have[1]):
+            return
+        if want[0] and want[1] is None:
+            raise ValueError(f'blf clipping enabled on font {fid} without a rectangle')
+        self._recorder.text_clip(fid, *want)
+        self.clip_recorded[fid] = want
+
+    def _font(self, fid):
+        return self.state.setdefault(fid, {})
+
+    def size(self, fid, size):
+        import blf
+        blf.size(fid, size)          # measurement (`dimensions`) must see the same size
+        self._font(fid)['size'] = size
+
+    def color(self, fid, r, g, b, a):
+        self._font(fid)['color'] = (r, g, b, a)
+
+    def position(self, fid, x, y, _z):
+        self._font(fid)['pos'] = (x, y)
+
+    def dimensions(self, fid, text):
+        import blf
+        return blf.dimensions(fid, text)
+
+    def draw(self, fid, text):
+        font = self._font(fid)
+        if not {'size', 'color', 'pos'} <= font.keys():
+            raise ValueError(f'blf.draw on font {fid} before its state was set while recording')
+        self._recorder.text(*font['pos'], text, font['size'], font['color'], fid, raw=True)
+
+    def __getattr__(self, name):
+        raise ValueError(f'blf.{name} is not recordable in the draw list')
+
+
 class Recorder:
     """Records one draw list. The Rust builder starts lazily, so an empty recording costs
     no native call; any invalid paint call latches in Rust and nothing is published."""
@@ -131,6 +199,7 @@ class Recorder:
     def __init__(self, size, stage):
         self.size, self.stage, self._handle = size, stage, None
         self.shader = _Shader()
+        self.blf = _Blf(self)
         self.gpu = SimpleNamespace(state=SimpleNamespace(
             blend_get=lambda: self._blend, blend_set=self.blend_set,
             viewport_get=lambda: (0, 0, size[0], size[1]),
@@ -154,17 +223,30 @@ class Recorder:
     def rect(self, x0, y0, x1, y1, color):
         self._check(_binding().rect(self._h(), x0, y0, x1, y1, *color))
 
-    def text(self, x, y, text, size, color, font_id=0):
+    def text(self, x, y, text, size, color, font_id=0, raw=False):
+        """A text run; `raw` keeps a fractional baseline (a direct BLF pen position)."""
         data = str(text).encode('utf-8')
         if data:
-            self._check(_binding().text(self._h(), x, y, size, font_id, *color, data, len(data)))
+            self.blf.sync_clip(font_id)
+            fn = _binding().text_raw if raw else _binding().text
+            self._check(fn(self._h(), x, y, size, font_id, *color, data, len(data)))
             self.text_drawn()
+        # The host `_draw_text` leaves this size/colour set on the font; later direct
+        # `blf.draw` calls inherit it, so the recording must too.
+        state = self.blf._font(font_id)
+        state.update(size=size, color=tuple(color))
+        if not raw:
+            state['pos'] = (round(x), round(y))
 
     def lines(self, flat_xy, color):
         """`flat_xy` is an array('f') of x, y pairs, two vertices per segment."""
         address, length = flat_xy.buffer_info()
         if length:
             self._check(_binding().lines(self._h(), address, length // 2, *color))
+
+    def text_clip(self, font_id, enabled, rect):
+        """BLF glyph clipping for `font_id` from here on (`rect` xmin, ymin, xmax, ymax)."""
+        self._check(_binding().text_clip(self._h(), font_id, int(enabled), *(rect or (0, 0, 0, 0))))
 
     def image(self, image, x0, y0, x1, y1, flags=0, uv=(0.0, 0.0, 1.0, 1.0)):
         """A textured quad of an Image datablock, drawn like the host's TRI_FAN icon quad."""
@@ -173,7 +255,7 @@ class Recorder:
     def blend_set(self, mode):
         """Record a blend change; only the two modes the chrome uses are representable."""
         if mode not in ('ALPHA', 'NONE'):
-            raise ValueError(f'blend mode {mode!r} is not in Draw-list ABI 2')
+            raise ValueError(f'blend mode {mode!r} is not in the draw list')
         self._blend = mode   # Every change is recorded: text may or may not have reset it.
         self._check(_binding().blend(self._h(), 1 if mode == 'ALPHA' else 0))
 
