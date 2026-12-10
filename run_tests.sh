@@ -910,6 +910,7 @@ PURE_SUITES=(
     spike/test_native_curve_samples.py
     spike/test_nurbs_data.py
     spike/test_native_display_samples.py
+    spike/test_pointdisplay.py
     spike/test_native_rebuild_fit.py
     spike/test_native_arclength.py
     spike/test_native_fillet.py

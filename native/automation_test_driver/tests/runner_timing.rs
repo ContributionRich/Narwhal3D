@@ -312,6 +312,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and reviewed PR #435 Retire curve-construction Python test suites into pure_core ,
 // and reviewed PR #429 Port closest point on a NURBS surface to Rust pure_core (#30,
 // and reviewed PR #436 Add MatchCrvDir: reverse curves to run the way a reference c,
+// and reviewed PR #434 UI Rust port: point-object and control-point marker geometry,
 // and the native input-event actual-host suite (#216),
 // and the native startup entry (#218: native/startup replaces spike/test_open_arg.py),
 // and the out-of-process save shadow and S4 native writer suites,
@@ -321,8 +322,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
 // and PR #298 (ExtrudeCrv / ExtrudeSrf options).
 const REVIEWED_DISPATCH_SHA: &str =
-    "2a3d4991113b7f9e3c4944116f437cb79aeb8df48eb68eebfde34905ade865e7";
-const REVIEWED_ADDITIONS: [&str; 72] = [
+    "d27644938f72c22e527bd068abec22c2b97cd6e0e11e598e29f43800772f5035";
+const REVIEWED_ADDITIONS: [&str; 73] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -335,6 +336,8 @@ const REVIEWED_ADDITIONS: [&str; 72] = [
     blender_patches/apply_native_painter.rs -o "$HOST_CORE_TEST_DIR/painter-patcher"
 "#,
     r#"run "Rust native-painter patcher tests" "$HOST_CORE_TEST_DIR/painter-patcher"
+"#,
+    r#"    spike/test_pointdisplay.py
 "#,
     r#"run "Rust native-startup patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/apply_native_startup.rs -o "$HOST_CORE_TEST_DIR/startup-patcher"

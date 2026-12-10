@@ -1,358 +1,342 @@
-"""How the reference CAD application draws points, as 2-D screen geometry. **No `bpy`, no rhino3dm.**
-
-The geometry is pure so every style can be exercised without launching Blender.
-
-Why this exists
----------------
-`Point` and `Points` build real `r3.Point` geometry that round-trips through a
-`.3dm`, but a
-single-vertex mesh draws **nothing** in a Blender object-mode viewport, so a
-point object was invisible the moment it was created. And nothing displayed the
-*control* points of a curve at all.
-
-A point has no extent, so it cannot be drawn by the line-segment preview path the
-way a circle can -- it needs a marker of a fixed PIXEL size, like the snap marker.
-This module produces that marker in region pixels; `ui` only uploads it.
-
-The styles are the reference CAD application's own (MEASURED)
--------------------------------------
-`Tools > Options > View > Display Modes > [Mode] > Objects > Points` offers four
-for point objects, and gives their size "in pixels":
-
-    Round with white center / Square with white center / Solid circle / Solid square
-
-`the reference CAD application.Display.PointStyle` in `CAD SDK.xml` names the same shapes and settles
-what they are called internally, with its own one-line descriptions:
-
-    Simple ................ "Square"
-    ControlPoint .......... "Square with white center"
-    ActivePoint ........... "Like a control point but includes vertical/horizontal
-                             crosshair lines."
-    RoundSimple ........... "Circular"
-    RoundControlPoint ..... "Circular with white center"
-    RoundActivePoint ...... "Round control point with crosshair lines"
-    X ..................... "X shape"
-
-Two things fall out of that, and neither is a guess:
-
-* **A control point is drawn as a square with a white centre** -- the enum member
-  used for them is *literally named* `ControlPoint` and described that way.
-* **A SELECTED control point adds crosshairs** -- that is what `ActivePoint`
-  is ("like a control point but includes ... crosshair lines").
-
-What a marker is
-----------------
-:func:`marker` returns ``(fill_triangles, outline_segments)``, both lists of 2-D
-pixel points, plus which colour each wants. Keeping fill and outline apart is
-what lets "with white center" mean what it says: the fill is drawn white and the
-outline in the object's colour.
-"""
+"""Thin ctypes adapter for 2-D point markers and control-polygon buffers in Rust."""
 from __future__ import annotations
 
-import math
+import array
+import ctypes
+import os
+import sys
+import threading
+from pathlib import Path
 
-# --- style names, taken from the reference CAD application.Display.PointStyle (MEASURED) -----------
-
-SIMPLE = "Simple"                            # solid square
-CONTROL_POINT = "ControlPoint"               # square with white centre
-ACTIVE_POINT = "ActivePoint"                 # control point + crosshairs
-ROUND_SIMPLE = "RoundSimple"                 # solid circle
-ROUND_CONTROL_POINT = "RoundControlPoint"    # circle with white centre
-ROUND_ACTIVE_POINT = "RoundActivePoint"      # round control point + crosshairs
-X_SHAPE = "X"                                # an X
-
-#: The four the Options page offers for POINT OBJECTS, in the order it lists them.
-POINT_OBJECT_STYLES = (ROUND_CONTROL_POINT, CONTROL_POINT,
-                       ROUND_SIMPLE, SIMPLE)
-
-#: Everything :func:`marker` can draw.
+SIMPLE, CONTROL_POINT, ACTIVE_POINT = "Simple", "ControlPoint", "ActivePoint"
+ROUND_SIMPLE, ROUND_CONTROL_POINT, ROUND_ACTIVE_POINT = (
+    "RoundSimple", "RoundControlPoint", "RoundActivePoint")
+X_SHAPE = "X"
+POINT_OBJECT_STYLES = (ROUND_CONTROL_POINT, CONTROL_POINT, ROUND_SIMPLE, SIMPLE)
 STYLES = (SIMPLE, CONTROL_POINT, ACTIVE_POINT, ROUND_SIMPLE,
           ROUND_CONTROL_POINT, ROUND_ACTIVE_POINT, X_SHAPE)
-
-#: Style for a point OBJECT. **OURS** -- the Options page lists the four choices
-#: but never says which is default, and no file we hold records it.
 DEFAULT_POINT_STYLE = ROUND_CONTROL_POINT
-
-#: Style for a CONTROL point. MEASURED by name: the enum member the reference CAD application uses for
-#: control points is `ControlPoint`, "Square with white center".
 CONTROL_POINT_STYLE = CONTROL_POINT
-
-#: Style for a SELECTED control point. MEASURED by description: `ActivePoint` is
-#: "like a control point but includes vertical/horizontal crosshair lines".
 ACTIVE_CONTROL_POINT_STYLE = ACTIVE_POINT
-
-#: Marker size in pixels. The Options page says the setting is "Point object size
-#: in pixels" but states no default, so the NUMBER is **OURS**. Chosen by eye to
-#: be clearly visible without being obtrusive: at 3 px a round marker's white
-#: centre came to 3 pixels on screen, which is technically drawn but not something
-#: you would notice. The snap marker nearby uses a 7 px half-width for the same
-#: readability reason.
 DEFAULT_SIZE_PX = 7.0
-
-#: Segments used to approximate a round marker. OURS -- a rendering detail.
 CIRCLE_SEGMENTS = 12
-
-#: How far the crosshair of an ActivePoint extends past the marker, as a multiple
-#: of the marker half-size. OURS.
 CROSSHAIR_SCALE = 2.0
+CONTROL_POLYGON_DASH_PX = 4.0
+CONTROL_POLYGON_GAP_PX = 4.0
+
+_STYLE_CODE = {s: i for i, s in enumerate(STYLES)}
+_ABI, _ENV, _OK, _SHORT = 1, "NARWHAL_PURE_CORE", 0, 1
+_DP, _FP, _BP = ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_uint8)
+_U32P, _I32P, _U64P = ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_uint64)
+_SZ, _SZP = ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)
+_C_U32, _C_U8, _C_F64, _C_I32 = ctypes.c_uint32, ctypes.c_uint8, ctypes.c_double, ctypes.c_int32
+
+_EXPORTS = {
+    "narwhal_pure_core_pointdisplay_marker_v1": [_C_U32, _C_F64, _C_F64, _C_F64, _DP, _SZ, _SZP, _DP, _SZ, _SZP],
+    "narwhal_pure_core_pointdisplay_marker_template_v1": [_C_U32, _C_F64, _DP, _SZ, _SZP, _U32P, _SZ, _SZP, _U32P, _SZ, _SZP],
+    "narwhal_pure_core_pointdisplay_dashed_polyline_v1": [_DP, _BP, _SZ, _C_F64, _C_F64, _DP, _SZ, _SZP],
+    "narwhal_pure_core_pointdisplay_dash_phases_v1": [_DP, _BP, _BP, _SZ, _C_F64, _U64P, _DP, _DP, _SZ, _SZP],
+    "narwhal_pure_core_pointdisplay_split_polygon_runs_v1": [_SZ, _C_U8, _U32P, _SZ, _U32P, _SZ, _SZP],
+    "narwhal_pure_core_pointdisplay_apply_ride_v1": [_DP, _BP, _SZ, _DP, _DP, _SZ],
+    "narwhal_pure_core_pointdisplay_pack_marker_batch_v1": [
+        _DP, _SZ, _C_U32, _C_F64, _FP, _FP, _SZ, _SZP, _FP, _SZ, _SZP,
+        _FP, _SZ, _SZP, _I32P, _SZ, _SZP, _I32P, _SZ, _SZP, _FP, _FP],
+    "narwhal_pure_core_pointdisplay_pack_polygon_batch_v1": [
+        _DP, _BP, _SZ, _DP, _C_F64, _C_F64, _C_F64, _FP, _SZ, _FP, _SZ, _FP, _SZ, _SZP],
+}
+
+_lock = threading.Lock()
+_cache: tuple[str, object | None, str] | None = None
+
+
+class PointDisplayCoreUnavailable(RuntimeError):
+    """Required native pure_core pointdisplay library is missing, stale, or invalid."""
+
+
+def _lib_name() -> str:
+    return ("narwhal_pure_core.dll" if sys.platform == "win32"
+            else "libnarwhal_pure_core.dylib" if sys.platform == "darwin"
+            else "libnarwhal_pure_core.so")
+
+
+def _reset_for_tests() -> None:
+    global _cache
+    with _lock:
+        _cache = None
+
+
+def _require_lib():
+    global _cache
+    explicit = os.environ.get(_ENV)
+    key = explicit or "<packaged>"
+    entry = _cache
+    if entry is not None and entry[0] == key:
+        if entry[1] is None:
+            raise PointDisplayCoreUnavailable(entry[2])
+        return entry[1]
+    with _lock:
+        entry = _cache
+        if entry is not None and entry[0] == key:
+            if entry[1] is None:
+                raise PointDisplayCoreUnavailable(entry[2])
+            return entry[1]
+        path = (Path(explicit).expanduser() if explicit
+                else Path(__file__).resolve().parent / "native" / _lib_name())
+        if not path.is_file():
+            err = f"narwhal_pure_core library not found at {path}"
+            _cache = (key, None, err)
+            raise PointDisplayCoreUnavailable(err)
+        try:
+            lib = ctypes.CDLL(str(path))
+            lib.narwhal_pure_core_abi_version.argtypes = []
+            lib.narwhal_pure_core_abi_version.restype = _C_U32
+            abi = int(lib.narwhal_pure_core_abi_version())
+            if abi != _ABI:
+                err = f"narwhal_pure_core ABI mismatch at {path}: {abi} != {_ABI}"
+                _cache = (key, None, err)
+                raise PointDisplayCoreUnavailable(err)
+            for name, argtypes in _EXPORTS.items():
+                if not hasattr(lib, name):
+                    err = f"narwhal_pure_core at {path} lacks export {name}"
+                    _cache = (key, None, err)
+                    raise PointDisplayCoreUnavailable(err)
+                fn = getattr(lib, name)
+                fn.argtypes, fn.restype = argtypes, _C_I32
+        except PointDisplayCoreUnavailable:
+            raise
+        except (AttributeError, OSError, ValueError) as exc:
+            err = f"failed loading narwhal_pure_core at {path}: {exc}"
+            _cache = (key, None, err)
+            raise PointDisplayCoreUnavailable(err) from exc
+        _cache = (key, lib, "")
+        return lib
+
+
+def _np():
+    try:
+        import numpy as np
+        return np
+    except ModuleNotFoundError:
+        return None
+
+
+def _style_id(style) -> int:
+    code = _STYLE_CODE.get(style)
+    if code is None:
+        raise ValueError(f"Unknown point style: {style!r}")
+    return code
+
+
+def _buf(arr, ctype):
+    return (ctype * len(arr)).from_buffer(arr) if len(arr) else None
 
 
 def is_round(style):
-    """True for the circular styles."""
     return style in (ROUND_SIMPLE, ROUND_CONTROL_POINT, ROUND_ACTIVE_POINT)
 
 
 def has_white_center(style):
-    """True for the styles the reference CAD application describes as having a white centre.
-
-    The `ActivePoint` styles count: they are defined as a control point -- which
-    is the white-centred one -- plus crosshairs.
-    """
-    return style in (CONTROL_POINT, ACTIVE_POINT,
-                     ROUND_CONTROL_POINT, ROUND_ACTIVE_POINT)
+    return style in (CONTROL_POINT, ACTIVE_POINT, ROUND_CONTROL_POINT, ROUND_ACTIVE_POINT)
 
 
 def has_crosshair(style):
-    """True for the `ActivePoint` styles, which add crosshair lines."""
     return style in (ACTIVE_POINT, ROUND_ACTIVE_POINT)
 
 
-def _square(x, y, h):
-    return [(x - h, y - h), (x + h, y - h), (x + h, y + h), (x - h, y + h)]
-
-
-def _circle(x, y, h, segments=CIRCLE_SEGMENTS):
-    pts = []
-    for i in range(segments):
-        a = 2.0 * math.pi * i / segments
-        pts.append((x + math.cos(a) * h, y + math.sin(a) * h))
-    return pts
-
-
-def _loop_segments(pts):
-    """A closed outline as a flat list of segment endpoints (for GPU LINES)."""
-    out = []
-    for i, p in enumerate(pts):
-        out.append(p)
-        out.append(pts[(i + 1) % len(pts)])
-    return out
-
-
-def _fan(x, y, pts):
-    """A filled polygon as a triangle fan, flattened (for GPU TRIS)."""
-    out = []
-    for i in range(len(pts)):
-        out.append((x, y))
-        out.append(pts[i])
-        out.append(pts[(i + 1) % len(pts)])
-    return out
-
-
-def marker(style, x, y, size_px=DEFAULT_SIZE_PX):
-    """The 2-D pixel geometry for one point marker.
-
-    Returns ``(fill, outline)``:
-
-    * ``fill``   -- triangles to fill, or ``[]``. For a "with white center" style
-      the caller draws these WHITE; for a solid style, in the object's colour.
-    * ``outline`` -- line-segment endpoints to stroke in the object's colour.
-
-    `size_px` is the marker's SIZE, matching the reference CAD application's "size in pixels" setting; the
-    marker is drawn within a box of that size, so the half-extent is size/2.
-    Returns ``([], [])`` for a non-positive size -- an invisible marker is the
-    right answer for a zero size, not a degenerate one.
-    """
-    if size_px is None or size_px <= 0:
-        return [], []
-    h = float(size_px) / 2.0
-    x, y = float(x), float(y)
-
-    if style == X_SHAPE:
-        # no interior, so no fill -- just the two diagonals
-        return [], [(x - h, y - h), (x + h, y + h),
-                    (x - h, y + h), (x + h, y - h)]
-
-    ring = _circle(x, y, h) if is_round(style) else _square(x, y, h)
-    outline = _loop_segments(ring)
-    fill = _fan(x, y, ring)
-
-    if has_crosshair(style):
-        reach = h * CROSSHAIR_SCALE
-        outline = outline + [(x - reach, y), (x + reach, y),
-                             (x, y - reach), (x, y + reach)]
-    return fill, outline
-
-
-def marker_template(style, size_px=DEFAULT_SIZE_PX):
-    """:func:`marker` at the origin as SHARED vertices plus indices.
-
-    Returns ``(offsets, fill_tris, outline_lines)``: pixel offsets ``(dx, dy)`` from the
-    point, index triples into them for the fill, and index pairs for the outline.
-    Expanding it at ``(x, y)`` -- ``[(x + dx, y + dy) for each index]`` -- gives back
-    exactly :func:`marker`'s ``(fill, outline)``, vertex for vertex and in order.
-
-    A large file can display hundreds of thousands of control points. Building each
-    marker in Python every frame is prohibitively expensive; one template copied per
-    point into a GPU batch once, draws them all with the same shape.
-    """
-    fill, outline = marker(style, 0.0, 0.0, size_px)
-    offsets, where = [], {}
-
-    def idx(p):
-        if p not in where:
-            where[p] = len(offsets)
-            offsets.append(p)
-        return where[p]
-
-    flat_fill = [idx(p) for p in fill]
-    flat_line = [idx(p) for p in outline]
-    tris = [tuple(flat_fill[i:i + 3]) for i in range(0, len(flat_fill), 3)]
-    lines = [tuple(flat_line[i:i + 2]) for i in range(0, len(flat_line), 2)]
-    return offsets, tris, lines
-
-
 def fill_is_white(style):
-    """Should :func:`marker`'s fill be drawn white, or in the object's colour?
-
-    White for the "with white center" styles; the object's colour for the solid
-    ones. This is the whole difference between `Simple` ("Square") and
-    `ControlPoint` ("Square with white center").
-    """
     return has_white_center(style)
 
 
-# ---------------------------------------------------------------------------
-# THE CONTROL POLYGON
-#
-# MEASURED that it exists and what it is:
-#   commands/pointson.htm -- "To select a loop of NURBS or SubD control points:
-#   Turn on **Make control polygon pickable** in Options > Mouse for loop
-#   selection to work. **When Control Points are turned on, double-click a
-#   control polygon segment.**"
-# So the control polygon is drawn whenever control points are on, and its
-# SEGMENTS are things the user can aim at.
-#
-# MEASURED what its geometry is:
-#   commands/extractcontrolpolygon.htm -- "This creates polylines and/or meshes
-#   that **have vertices at the original objects' control points**."
-# i.e. the polyline through the control points in index order. Not a guess.
-#
-# The help does not specify the dash pattern or colour. These defaults produce the
-# subtle dotted connections used for the control polygon.
-# ---------------------------------------------------------------------------
-
-#: Dash and gap lengths for the control polygon, in pixels.
-CONTROL_POLYGON_DASH_PX = 4.0
-CONTROL_POLYGON_GAP_PX = 4.0
+def marker(style, x, y, size_px=DEFAULT_SIZE_PX):
+    lib = _require_lib()
+    if size_px is None or size_px <= 0:
+        return [], []
+    sid, fn = _style_id(style), lib.narwhal_pure_core_pointdisplay_marker_v1
+    fl, ol = _SZ(0), _SZ(0)
+    code = fn(sid, float(x), float(y), float(size_px), None, 0, ctypes.byref(fl), None, 0, ctypes.byref(ol))
+    if code == _OK:
+        return [], []
+    if code != _SHORT:
+        raise ValueError(f"marker native error {code}")
+    fa, oa = array.array("d", [0.0]) * fl.value, array.array("d", [0.0]) * ol.value
+    if fn(sid, float(x), float(y), float(size_px),
+          _buf(fa, _C_F64), len(fa), ctypes.byref(fl), _buf(oa, _C_F64), len(oa), ctypes.byref(ol)) != _OK:
+        raise ValueError("marker native write failed")
+    return ([(fa[i], fa[i + 1]) for i in range(0, len(fa), 2)],
+            [(oa[i], oa[i + 1]) for i in range(0, len(oa), 2)])
 
 
-def dashed_polyline(points, dash_px=CONTROL_POLYGON_DASH_PX,
-                    gap_px=CONTROL_POLYGON_GAP_PX):
-    """A 2-D polyline as dashed LINES vertices: ``[(x, y), (x, y), ...]`` pairs.
+def marker_template(style, size_px=DEFAULT_SIZE_PX):
+    lib = _require_lib()
+    if size_px is None or size_px <= 0:
+        return [], [], []
+    sid, fn = _style_id(style), lib.narwhal_pure_core_pointdisplay_marker_template_v1
+    ol, tl, ll = _SZ(0), _SZ(0), _SZ(0)
+    code = fn(sid, float(size_px), None, 0, ctypes.byref(ol), None, 0, ctypes.byref(tl), None, 0, ctypes.byref(ll))
+    if code == _OK:
+        return [], [], []
+    if code != _SHORT:
+        raise ValueError(f"marker_template native error {code}")
+    oa, ta, la = array.array("d", [0.0]) * ol.value, array.array("I", [0]) * tl.value, array.array("I", [0]) * ll.value
+    if fn(sid, float(size_px), _buf(oa, _C_F64), len(oa), ctypes.byref(ol),
+          _buf(ta, _C_U32), len(ta), ctypes.byref(tl), _buf(la, _C_U32), len(la), ctypes.byref(ll)) != _OK:
+        raise ValueError("marker_template native write failed")
+    return ([(oa[i], oa[i + 1]) for i in range(0, len(oa), 2)],
+            [(ta[i], ta[i + 1], ta[i + 2]) for i in range(0, len(ta), 3)],
+            [(la[i], la[i + 1]) for i in range(0, len(la), 2)])
 
-    `points` is a sequence of 2-D points; None entries (a vertex that would not
-    project) **break** the run rather than being skipped, because joining across a
-    gap would draw a segment that does not exist.
 
-    The dash phase is carried continuously along the whole polyline instead of
-    being restarted per segment. Restarting per segment puts a dash at every
-    control point, which reads as a solid blob exactly where the point marker
-    already is -- the thing this is meant to sit behind, not fight with.
-
-    Returns [] for anything with fewer than two consecutive usable points, and for
-    a non-positive dash or gap (so "turn it off" is expressible, as it is for every
-    gumball handle).
-    """
-    if dash_px <= 0 or gap_px <= 0:
+def dashed_polyline(points, dash_px=CONTROL_POLYGON_DASH_PX, gap_px=CONTROL_POLYGON_GAP_PX):
+    lib = _require_lib()
+    pts = list(points or ())
+    n = len(pts)
+    if n < 2 or dash_px <= 0 or gap_px <= 0:
         return []
-    out = []
-    # The dash/gap state is carried as an explicit (drawing?, length left) pair, NOT as
-    # `phase % period`. The modulo form could hang at interface scale 1.3:
-    # with a 5.2 px dash, `phase % period` could land an ulp short of the dash end, so
-    # the step was ~1e-15, `phase += step` was absorbed by the larger `phase`, and the
-    # loop appended the same vertices forever -- 30 GB of RAM. The 4 px default is exact
-    # in binary, which is why it never showed. Here every pass either finishes the
-    # segment or finishes a dash/gap, so the loop always terminates.
-    drawing = True
-    left = float(dash_px)  # length remaining in the current dash (or gap)
-    # `dash_phases` is the vectorised twin of this loop for many polylines in one
-    # GPU batch. Keep the dash rule identical in both implementations.
-    runs = []
-    cur = []
-    for p in points or []:
-        if p is None:
-            if len(cur) >= 2:
-                runs.append(cur)
-            cur = []
-        else:
-            cur.append(p)
-    if len(cur) >= 2:
-        runs.append(cur)
+    xy, val = array.array("d", [0.0]) * (2 * n), bytearray(n)
+    for i, p in enumerate(pts):
+        if p is not None:
+            val[i], xy[2 * i], xy[2 * i + 1] = 1, float(p[0]), float(p[1])
+    xyp, valp = _buf(xy, _C_F64), _buf(val, _C_U8)
+    fn, ol = lib.narwhal_pure_core_pointdisplay_dashed_polyline_v1, _SZ(0)
+    code = fn(xyp, valp, n, float(dash_px), float(gap_px), None, 0, ctypes.byref(ol))
+    if code == _OK:
+        return []
+    if code != _SHORT:
+        raise ValueError(f"dashed_polyline native error {code}")
+    oa = array.array("d", [0.0]) * ol.value
+    if fn(xyp, valp, n, float(dash_px), float(gap_px), _buf(oa, _C_F64), len(oa), ctypes.byref(ol)) != _OK:
+        raise ValueError("dashed_polyline native write failed")
+    return [(oa[i], oa[i + 1]) for i in range(0, len(oa), 2)]
 
-    for run in runs:
-        for a, b in zip(run, run[1:]):
-            dx, dy = b[0] - a[0], b[1] - a[1]
-            seg = math.hypot(dx, dy)
-            if seg <= 0.0:
-                continue
-            ux, uy = dx / seg, dy / seg
-            walked = 0.0
-            while True:
-                rest = seg - walked
-                if left >= rest - 1e-9:
-                    # the current dash/gap reaches the end of this segment (to within
-                    # 1e-9 px, so neither end can leave a sub-ulp sliver behind)
-                    if drawing and rest > 0.0:
-                        out.append((a[0] + ux * walked, a[1] + uy * walked))
-                        out.append((b[0], b[1]))
-                    left -= rest
-                    if left <= 1e-9:
-                        # it ended ON the vertex: flip now, or the next segment
-                        # would start with a sub-ulp sliver
-                        drawing = not drawing
-                        left = float(dash_px if drawing else gap_px)
-                    break
-                if drawing and left > 0.0:
-                    out.append((a[0] + ux * walked, a[1] + uy * walked))
-                    out.append((a[0] + ux * (walked + left),
-                                a[1] + uy * (walked + left)))
-                walked += left
-                drawing = not drawing
-                left = float(dash_px if drawing else gap_px)
-    return out
+
+def _in_f64(data, cols: int, np):
+    if np is not None:
+        a = np.ascontiguousarray(data, dtype=np.float64).reshape(-1, cols)
+        return a, (a.ctypes.data_as(_DP) if len(a) else None), len(a)
+    a = data if isinstance(data, array.array) and data.typecode == "d" else array.array("d", (float(v) for p in data for v in p))
+    return a, _buf(a, _C_F64), len(a) // cols
+
+
+def _in_u8(data, np):
+    if np is not None:
+        a = np.ascontiguousarray(data, dtype=np.uint8)
+        return a, (a.ctypes.data_as(_BP) if len(a) else None)
+    a = bytearray(1 if v else 0 for v in data)
+    return a, _buf(a, _C_U8)
 
 
 def dash_phases(xy, valid, first, period):
-    """The dash phase of MANY polylines at once -- :func:`dashed_polyline`'s pattern,
-    for a renderer that dashes on the GPU (`mod(phase, dash + gap) < dash` is ink).
-
-    `xy` is an ``(n, 2)`` array of every polyline's projected vertices, concatenated;
-    `valid` is False where a vertex did not project (a ``None`` in `dashed_polyline`);
-    `first` is True at the first vertex of each polyline. Returns ``(seg, a0, a1)``:
-    the index ``i`` of every DRAWN segment (vertex ``i`` to ``i + 1``) and the phase at
-    its two ends, reduced modulo `period` at the start so float32 keeps sub-pixel
-    precision however long the polyline.
-
-    Same rules as `dashed_polyline`: the phase starts at 0 on each polyline and runs on
-    continuously across vertices (no dash restart at every control point); a segment
-    touching an unprojectable vertex is not drawn and adds no length, so the pattern
-    carries over the break; zero-length segments are skipped. Needs numpy.
-    """
-    import numpy as np
-
-    xy = np.asarray(xy, dtype=np.float64).reshape(-1, 2)
-    n = len(xy)
+    lib, np = _require_lib(), _np()
+    fn = lib.narwhal_pure_core_pointdisplay_dash_phases_v1
+    xy_k, xyp, n = _in_f64(xy, 2, np)
     if n < 2 or period <= 0:
-        empty = np.zeros(0)
-        return np.zeros(0, dtype=np.int64), empty, empty
-    valid = np.asarray(valid, dtype=bool)
-    first = np.asarray(first, dtype=bool)
-    joined = valid[:-1] & valid[1:] & ~first[1:]
-    d = np.hypot(xy[1:, 0] - xy[:-1, 0], xy[1:, 1] - xy[:-1, 1])
-    d = np.where(joined, d, 0.0)
-    cum = np.concatenate(([0.0], np.cumsum(d)))      # phase at vertex i, from vertex 0
-    start = np.maximum.accumulate(np.where(first, np.arange(n), 0))
-    phase = cum - cum[start]                          # ...from its own polyline's start
-    seg = np.nonzero(joined & (d > 0.0))[0]
-    a0 = np.mod(phase[seg], float(period))
-    return seg, a0, a0 + d[seg]
+        return (np.zeros(0, dtype=np.int64), np.zeros(0), np.zeros(0)) if np is not None else ([], [], [])
+    v_k, vp = _in_u8(valid, np)
+    f_k, fp = _in_u8(first, np)
+    ol = _SZ(0)
+    code = fn(xyp, vp, fp, n, float(period), None, None, None, 0, ctypes.byref(ol))
+    if code == _OK:
+        return (np.zeros(0, dtype=np.int64), np.zeros(0), np.zeros(0)) if np is not None else ([], [], [])
+    if code != _SHORT:
+        raise ValueError(f"dash_phases native error {code}")
+    m = ol.value
+    if np is not None:
+        seg, a0, a1 = np.empty(m, dtype=np.uint64), np.empty(m, dtype=np.float64), np.empty(m, dtype=np.float64)
+        s_p, a0_p, a1_p = seg.ctypes.data_as(_U64P), a0.ctypes.data_as(_DP), a1.ctypes.data_as(_DP)
+    else:
+        seg, a0, a1 = array.array("Q", [0]) * m, array.array("d", [0.0]) * m, array.array("d", [0.0]) * m
+        s_p, a0_p, a1_p = _buf(seg, ctypes.c_uint64), _buf(a0, _C_F64), _buf(a1, _C_F64)
+    if fn(xyp, vp, fp, n, float(period), s_p, a0_p, a1_p, m, ctypes.byref(ol)) != _OK:
+        raise ValueError("dash_phases native write failed")
+    del xy_k, v_k, f_k
+    return (seg.astype(np.int64, copy=False), a0, a1) if np is not None else (list(seg), list(a0), list(a1))
+
+
+def split_polygon_runs(point_count: int, closed_duplicate: bool, flat_edges):
+    lib = _require_lib()
+    ea = array.array("I", (int(v) for pair in flat_edges for v in pair))
+    ep, ec = _buf(ea, _C_U32), len(ea) // 2
+    fn, ol = lib.narwhal_pure_core_pointdisplay_split_polygon_runs_v1, _SZ(0)
+    code = fn(int(point_count), 1 if closed_duplicate else 0, ep, ec, None, 0, ctypes.byref(ol))
+    if code == _OK:
+        return []
+    if code != _SHORT:
+        raise ValueError(f"split_polygon_runs native error {code}")
+    ra = array.array("I", [0]) * ol.value
+    if fn(int(point_count), 1 if closed_duplicate else 0, ep, ec, _buf(ra, _C_U32), len(ra), ctypes.byref(ol)) != _OK:
+        raise ValueError("split_polygon_runs native write failed")
+    return [(ra[i], ra[i + 1]) for i in range(0, len(ra), 2)]
+
+
+def apply_ride(xyz, mask, mat4x4):
+    lib, np = _require_lib(), _np()
+    xyz_k, xyzp, n = _in_f64(xyz, 3, np)
+    if n == 0:
+        return xyz_k if np is not None else []
+    m_k, mp = _in_u8(mask, np)
+    mat_k, matp, _ = _in_f64(mat4x4, 4, np)
+    out = np.empty((n, 3), dtype=np.float64) if np is not None else array.array("d", [0.0]) * (3 * n)
+    outp = out.ctypes.data_as(_DP) if np is not None else _buf(out, _C_F64)
+    if lib.narwhal_pure_core_pointdisplay_apply_ride_v1(xyzp, mp, n, matp, outp, 3 * n) != _OK:
+        raise ValueError("apply_ride native error")
+    del xyz_k, m_k, mat_k
+    return out if np is not None else [(out[3 * i], out[3 * i + 1], out[3 * i + 2]) for i in range(n)]
+
+
+def pack_marker_batch(xyz, style, size_px=DEFAULT_SIZE_PX, color_rgba=(1.0, 1.0, 1.0, 1.0)):
+    """Pack `xyz` into flat `(pos, ofs, arc, tri_idx, line_idx, fill_rgba, line_rgba)` in Rust."""
+    lib, np = _require_lib(), _np()
+    sid, fn = _style_id(style), lib.narwhal_pure_core_pointdisplay_pack_marker_batch_v1
+    xyz_k, xyzp, n = _in_f64(xyz, 3, np)
+    col, fill_c, line_c = (ctypes.c_float * 4)(*(float(c) for c in color_rgba)), (ctypes.c_float * 4)(), (ctypes.c_float * 4)()
+    pl, ol, al, tl, ll = (_SZ(0) for _ in range(5))
+    code = fn(xyzp, n, sid, float(size_px), col, None, 0, ctypes.byref(pl), None, 0, ctypes.byref(ol),
+              None, 0, ctypes.byref(al), None, 0, ctypes.byref(tl), None, 0, ctypes.byref(ll), fill_c, line_c)
+    if code == _OK:
+        return None
+    if code != _SHORT:
+        raise ValueError(f"pack_marker_batch native error {code}")
+    pn, on, an, tn, ln = pl.value, ol.value, al.value, tl.value, ll.value
+    if np is not None:
+        pos, ofs, arc = np.empty((an, 3), dtype=np.float32), np.empty((an, 2), dtype=np.float32), np.empty(an, dtype=np.float32)
+        tri = np.empty((tn // 3, 3), dtype=np.int32) if tn else None
+        lin = np.empty((ln // 2, 2), dtype=np.int32) if ln else None
+        pp, op, ap = pos.ctypes.data_as(_FP), ofs.ctypes.data_as(_FP), arc.ctypes.data_as(_FP)
+        tp = tri.ctypes.data_as(_I32P) if tri is not None else None
+        lp = lin.ctypes.data_as(_I32P) if lin is not None else None
+    else:
+        pos, ofs, arc = array.array("f", [0.0]) * pn, array.array("f", [0.0]) * on, array.array("f", [0.0]) * an
+        tri, lin = array.array("i", [0]) * tn, array.array("i", [0]) * ln
+        pp, op, ap = _buf(pos, ctypes.c_float), _buf(ofs, ctypes.c_float), _buf(arc, ctypes.c_float)
+        tp, lp = _buf(tri, _C_I32), _buf(lin, _C_I32)
+    if fn(xyzp, n, sid, float(size_px), col, pp, pn, ctypes.byref(pl), op, on, ctypes.byref(ol),
+          ap, an, ctypes.byref(al), tp, tn, ctypes.byref(tl), lp, ln, ctypes.byref(ll), fill_c, line_c) != _OK:
+        raise ValueError("pack_marker_batch native write failed")
+    del xyz_k
+    return pos, ofs, arc, tri, lin, tuple(fill_c), tuple(line_c)
+
+
+def pack_polygon_batch(xyz, first, persmat, width: float, height: float, period: float):
+    """Project control polygons and pack flat `(pos, ofs, arc)` GPU buffers in one Rust call."""
+    lib, np = _require_lib(), _np()
+    xyz_k, xyzp, n = _in_f64(xyz, 3, np)
+    if n < 2 or period <= 0:
+        return None
+    f_k, fp = _in_u8(first, np)
+    mat_k, matp, _ = _in_f64(persmat, 4, np)
+    mv, vc = 2 * (n - 1), _SZ(0)
+    if np is not None:
+        pos, ofs, arc = np.empty((mv, 3), dtype=np.float32), np.empty((mv, 2), dtype=np.float32), np.empty(mv, dtype=np.float32)
+        pp, op, ap = pos.ctypes.data_as(_FP), ofs.ctypes.data_as(_FP), arc.ctypes.data_as(_FP)
+    else:
+        pos, ofs, arc = array.array("f", [0.0]) * (3 * mv), array.array("f", [0.0]) * (2 * mv), array.array("f", [0.0]) * mv
+        pp, op, ap = _buf(pos, ctypes.c_float), _buf(ofs, ctypes.c_float), _buf(arc, ctypes.c_float)
+    if lib.narwhal_pure_core_pointdisplay_pack_polygon_batch_v1(
+            xyzp, fp, n, matp, float(width), float(height), float(period),
+            pp, 3 * mv, op, 2 * mv, ap, mv, ctypes.byref(vc)) != _OK:
+        raise ValueError("pack_polygon_batch native error")
+    del xyz_k, f_k, mat_k
+    m = vc.value
+    if m == 0:
+        return None
+    return (pos[:m], ofs[:m], arc[:m]) if np is not None else (pos[:3 * m], ofs[:2 * m], arc[:m])

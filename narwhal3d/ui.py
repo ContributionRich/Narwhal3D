@@ -18074,18 +18074,9 @@ def _polygon_draw_runs(polys):
             continue
         if f == "all":
             continue
-        n = len(pl) - 1 if len(pl) > 2 and pl[0] == pl[-1] else len(pl)  # grips
-        cur = [pl[0]]
-        for i in range(len(pl) - 1):
-            a, b = i % n, (i + 1) % n
-            if frozenset((a, b)) in f:
-                if len(cur) >= 2:
-                    runs.append((name, cur))
-                cur = [pl[i + 1]]
-            else:
-                cur.append(pl[i + 1])
-        if len(cur) >= 2:
-            runs.append((name, cur))
+        closed_dup = len(pl) > 2 and pl[0] == pl[-1]
+        for start, length in pointdisplay.split_polygon_runs(len(pl), closed_dup, f):
+            runs.append((name, pl[start:start + length]))
     c.update(src=polys, key=key, runs=runs)
     return runs
 
@@ -18248,31 +18239,28 @@ def _cp_batch(prim, vbo, index=None):
     return gpu.types.GPUBatch(type=prim, buf=vbo, elem=ibo)
 
 
-def _cp_marker_batch(job, key, xyz, style):
+def _cp_marker_batch(job, key, xyz, style, color=None):
     """``(fill_batch, line_batch)`` drawing `style` markers at every row of `xyz`,
     cached per `job` until `key` changes. Either may be None (nothing to draw)."""
-    import numpy as np
-
     hit = _cp_marker_batches.get(job)
     if hit is not None and hit["key"] == key:
         return hit["fill"], hit["line"]
     fill = line = None
-    n = len(xyz)
-    offs, tris, lines = pointdisplay.marker_template(style, pointdisplay.DEFAULT_SIZE_PX)
-    if n and offs:
-        k = len(offs)
-        pos = np.repeat(np.asarray(xyz, dtype=np.float32), k, axis=0)
-        ofs = np.tile(np.asarray(offs, dtype=np.float32), (n, 1))
-        # ONE vertex buffer; the fill and the outline index into it
-        vbo = _cp_vbo(pos, ofs, np.zeros(n * k, dtype=np.float32))
-        base = np.arange(n, dtype=np.int32) * k
-        if tris:
-            idx = (np.asarray(tris, dtype=np.int32)[None] + base[:, None, None])
-            fill = _cp_batch("TRIS", vbo, idx.reshape(-1, 3))
-        if lines:
-            idx = (np.asarray(lines, dtype=np.int32)[None] + base[:, None, None])
-            line = _cp_batch("LINES", vbo, idx.reshape(-1, 2))
-    _cp_marker_batches[job] = {"key": key, "fill": fill, "line": line}
+    packed = pointdisplay.pack_marker_batch(
+        xyz, style, pointdisplay.DEFAULT_SIZE_PX, color or POINT_WHITE)
+    if packed is not None:
+        pos, ofs, arc, tri_idx, line_idx, fill_rgba, line_rgba = packed
+        vbo = _cp_vbo(pos, ofs, arc)
+        if tri_idx is not None and len(tri_idx):
+            fill = _cp_batch("TRIS", vbo, tri_idx)
+        if line_idx is not None and len(line_idx):
+            line = _cp_batch("LINES", vbo, line_idx)
+    else:
+        fill_rgba = line_rgba = None
+    _cp_marker_batches[job] = {
+        "key": key, "fill": fill, "line": line,
+        "fill_rgba": fill_rgba, "line_rgba": line_rgba,
+    }
     _cp_draw_stats["marker_builds"] += 1
     return fill, line
 
@@ -18288,18 +18276,13 @@ def _cp_ride():
 
 
 def _cp_apply_ride(xyz, names, d):
-    """`xyz` with the rows whose name `d` is dragging moved by its transform --
-    `_drag_display_point`, vectorised (same 4x4, same "drop w")."""
+    """`xyz` with the rows whose name `d` is dragging moved by its transform."""
     import numpy as np
 
     mask = np.fromiter((n in d["start"] for n in names), dtype=bool, count=len(names))
     if not mask.any():
         return xyz
-    a = np.array(d["acc"], dtype=np.float64)
-    out = np.array(xyz, dtype=np.float64, copy=True)
-    sel = out[mask]
-    out[mask] = sel @ a[:3, :3].T + a[:3, 3]
-    return out
+    return pointdisplay.apply_ride(xyz, mask, d["acc"])
 
 
 def _cp_marker_arrays(rows):
@@ -18366,22 +18349,9 @@ def _cp_polygon_batch(area, region, rv3d, polys):
         return hit["batch"]
     if d is not None:
         xyz = _cp_apply_ride(xyz, names, d)
-    # `location_3d_to_region_2d`, vectorised: None (here: invalid) when w <= 0
-    mat = np.array(m, dtype=np.float64)
-    clip = xyz @ mat[:, :3].T + mat[:, 3]
-    w = clip[:, 3]
-    valid = w > 0.0
-    ndc = clip[:, :2] / np.where(valid, w, 1.0)[:, None]
-    half = np.array([region.width / 2.0, region.height / 2.0])
-    px = half + half * ndc
-    seg, a0, a1 = pointdisplay.dash_phases(px, valid, first, dash + gap)
-    batch = None
-    if len(seg):
-        pos = np.empty((2 * len(seg), 3))
-        pos[0::2], pos[1::2] = xyz[seg], xyz[seg + 1]
-        arc = np.empty(2 * len(seg))
-        arc[0::2], arc[1::2] = a0, a1
-        batch = _cp_batch("LINES", _cp_vbo(pos, np.zeros((len(pos), 2)), arc))
+    packed = pointdisplay.pack_polygon_batch(
+        xyz, first, m, region.width, region.height, dash + gap)
+    batch = (_cp_batch("LINES", _cp_vbo(*packed)) if packed is not None else None)
     _cp_poly_batches[pane] = {"key": key, "batch": batch}
     _cp_draw_stats["polygon_builds"] += 1
     return batch
@@ -18430,13 +18400,15 @@ def _draw_point_batches(area, region, rv3d, doc_pts, rows, polys):
         if hit is not None and hit["key"] == key:
             fill, line = hit["fill"], hit["line"]
         else:
-            fill, line = _cp_marker_batch(job, key, xyz_of(), style)
+            fill, line = _cp_marker_batch(job, key, xyz_of(), style, color)
+            hit = _cp_marker_batches[job]
         if fill is not None:
             shader.uniform_float(
-                "color", POINT_WHITE if pointdisplay.fill_is_white(style) else color)
+                "color",
+                hit.get("fill_rgba") or (POINT_WHITE if pointdisplay.fill_is_white(style) else color))
             fill.draw(shader)
         if line is not None:
-            shader.uniform_float("color", color)
+            shader.uniform_float("color", hit.get("line_rgba") or color)
             line.draw(shader)
         _cp_draw_stats["batch_draws"] += 1
 
