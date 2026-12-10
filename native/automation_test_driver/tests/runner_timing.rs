@@ -301,10 +301,11 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native startup runtime hook (#218: patcher tests and the owned-runtime check),
 // and the native scene-publication equivalence suite (blocker A5),
 // and the opt-in A7 native automation servicing owned-GUI suite,
-// and the native painter runtime patch (A4 #214/#217: patcher tests).
+// and the native painter runtime patch (A4 #214/#217: patcher tests),
+// and the MatchCrvDir direction suite (#353).
 const REVIEWED_DISPATCH_SHA: &str =
-    "82db6a04a18c41ec14adfab2dc3ea7bfbccb72dc1c9eed1a59e0d5aeaa56c444";
-const REVIEWED_ADDITIONS: [&str; 56] = [
+    "4e4a4298ffa0c332b31ba4990b94f54f355e5bc7568606f3135d147594991617";
+const REVIEWED_ADDITIONS: [&str; 57] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -473,6 +474,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_project_cmd.py
 "#,
     r#"    spike/test_offset_options.py
+"#,
+    r#"    spike/test_matchcrvdir.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored

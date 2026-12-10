@@ -57,7 +57,7 @@ EXPECTED_RUNNABLE_COUNTS = {
     "File": 8,
     "Edit": 51,
     "View": 14,
-    "Curve": 47,
+    "Curve": 48,
     "Surface": 13,
     "SubD": 0,
     "Solid": 18,
@@ -103,7 +103,7 @@ def walk_rows(rows, path=()):
 
 
 print("\n-- live registry and authored structure --")
-check(len(REGISTERED) == 192, "the bare-package live registry has 192 commands",
+check(len(REGISTERED) == 193, "the bare-package live registry has 193 commands",
       repr(len(REGISTERED)))
 check(SIBLING_PINS <= REGISTERED,
       "commands unique to every sibling provider are present",
@@ -149,7 +149,7 @@ toolbar_commands = {
     for tab in resource.toolbar_data.TABS for record in tab["buttons"]
     if record.get("command")
 }
-check(len(todos) == 363 and EXPECTED_SERVICE_TODOS <= todo_payloads
+check(len(todos) == 362 and EXPECTED_SERVICE_TODOS <= todo_payloads
       and toolbar_commands - REGISTERED <= todo_payloads,
       "all public toolbar-only commands and service gaps are explicit menu leaves",
       repr({"todos": len(todos),
