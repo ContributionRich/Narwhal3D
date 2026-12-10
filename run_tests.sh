@@ -858,8 +858,6 @@ PURE_SUITES=(
     spike/test_native_blend.py
     spike/test_native_gridsnap.py
     spike/test_macro.py
-    spike/test_native_macro.py
-    spike/test_macro_plan.py
     spike/test_native_macro_plan.py
     spike/test_svgpath.py
     spike/test_native_svgpath.py
@@ -868,7 +866,7 @@ PURE_SUITES=(
     spike/test_vector_export.py
     spike/test_native_vector_export.py
     spike/test_print_export_units.py
-    spike/test_native_command_search.py
+    spike/test_native_search02_adapter.py
     spike/test_native_coil.py
     spike/test_coil_owned.py
     spike/test_native_intersect.py

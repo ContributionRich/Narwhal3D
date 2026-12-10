@@ -302,8 +302,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native scene-publication equivalence suite (blocker A5),
 // and the opt-in A7 native automation servicing owned-GUI suite,
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
+// and the alias/macro/macro-plan/command-search test retirement (#326).
 const REVIEWED_DISPATCH_SHA: &str =
-    "82db6a04a18c41ec14adfab2dc3ea7bfbccb72dc1c9eed1a59e0d5aeaa56c444";
+    "41c854ef3c26b4f87a079c8886045047a3fd3cdd62844f0d046a51067cec0ac2";
 const REVIEWED_ADDITIONS: [&str; 56] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
@@ -477,7 +478,17 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 7] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 9] = [
+    // Alias/macro/macro-plan/command-search computational suites moved into pure_core
+    // Rust tests (#326); one trimmed host-adapter smoke suite per feature remains.
+    (
+        "    spike/test_macro.py\n    spike/test_native_macro_plan.py\n",
+        "    spike/test_macro.py\n    spike/test_native_macro.py\n    spike/test_macro_plan.py\n    spike/test_native_macro_plan.py\n",
+    ),
+    (
+        "    spike/test_native_search02_adapter.py\n",
+        "    spike/test_native_command_search.py\n",
+    ),
     // Launch-file resolution moved to native/startup; its Rust tests replace this suite.
     (
         "    spike/test_automation_windows_transport.py\n    spike/test_printdialog.py\n",
