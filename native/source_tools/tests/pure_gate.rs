@@ -895,16 +895,18 @@ fn main() {
         );
     }
     assert!(
-        observed[..6].iter().all(|e| heavy.contains(&e[1].as_str())),
+        observed[..2 * heavy.len()]
+            .iter()
+            .all(|e| heavy.contains(&e[1].as_str())),
         "unrelated suite overlapped the group: {observed:?}"
     );
-    let outside: Vec<_> = observed[6..]
+    let outside: Vec<_> = observed[2 * heavy.len()..]
         .iter()
         .filter(|e| e[0] == "start")
         .map(|e| e[1].as_str())
         .collect();
     assert_eq!(outside, sequential);
-    assert!(observed[6..]
+    assert!(observed[2 * heavy.len()..]
         .iter()
         .all(|e| e[3] == if e[0] == "start" { "1" } else { "0" }));
     assert_joined(&observed);
