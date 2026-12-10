@@ -313,6 +313,10 @@ class PipeCmdWiringTests(unittest.TestCase):
                 meshes=types.SimpleNamespace(remove=lambda _m: None),
             )
             sys.modules["bpy"] = bpy_stub
+            # commands._remove_object_from_scene delegates to the native bridge batch
+            # (f1204cde); model it on the fake store so rollback removal is observable.
+            bridge_stub.remove_objects_from_scene = lambda obs: [
+                display_store.remove(ob) for ob in obs if ob is not None]
 
             for stub_name in (
                 "narwhal3d.curve_inputs",
