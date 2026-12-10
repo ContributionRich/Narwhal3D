@@ -1787,176 +1787,176 @@ def dxf_approx_points(curve, tol, t0, t1, reference):
 
 
 
-PLANAR_AREA_QUALIFIED_PLATFORMS = frozenset({("linux", "x86_64")})
-
-
 _PLANAR_AREA_NO_REGION = 3
-
-
-_PLANAR_AREA_WITNESS_SEED = 20261127
-
-
-NO_REGION = object()
-
-
-_planar_area_state = None           # (signature, binding or None, capability text)
-
-
+_PLANAR_AREA_NOT_RECOGNISED = 1
+_PLANAR_AREA_ERR_INPUT = -2
+_planar_area_cache = None
 _native_planar_area_calls = 0
 
 
-def _planar_area_call(fn, curve):
-    """``(area, area_err, centroid, centroid_err)``, NO_REGION, or None for a closed planar
-    NurbsCurve, PolyCurve or PolylineCurve. As in the Python route, the plane is sampled on the
-    curve itself and Green's theorem runs on its NURBS form."""
-    if isinstance(curve, r3.NurbsCurve):
-        shape, record = b"", base64.b64decode(curve.Encode()["data"])
-    else:
-        shape = base64.b64decode(curve.Encode()["data"])
-        record = base64.b64decode(curve.ToNurbsCurve().Encode()["data"])
+def _planar_area_bindings():
+    """Required pure-core bindings for planar area/centroid and measurement arithmetic."""
+    global _planar_area_cache
+    key = os.environ.get(_ENV) or "<packaged>"
+    if _planar_area_cache is not None and _planar_area_cache[0] == key:
+        return _planar_area_cache[1]
+    path = (Path(key).expanduser() if key != "<packaged>" else
+            Path(__file__).resolve().parent / "native" / _library_name())
+    with _lock:
+        if _planar_area_cache is not None and _planar_area_cache[0] == key:
+            return _planar_area_cache[1]
+        try:
+            lib = ctypes.CDLL(str(path))
+            version = lib.narwhal_pure_core_abi_version
+            version.argtypes, version.restype = [], ctypes.c_uint32
+            if version() != 1:
+                raise NativeNearestError("required planar area ABI version mismatch")
+            area_fn = lib.narwhal_pure_core_planar_area_centroid
+            area_fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p,
+                                ctypes.c_size_t, _D]
+            area_fn.restype = ctypes.c_int32
+            plane_fn = lib.narwhal_pure_core_curve_plane_v1
+            plane_fn.argtypes = [_D, ctypes.c_size_t, _D]
+            plane_fn.restype = ctypes.c_int32
+            shoelace_fn = lib.narwhal_pure_core_closed_curve_area_v1
+            shoelace_fn.argtypes = [_D, ctypes.c_size_t, _D]
+            shoelace_fn.restype = ctypes.c_int32
+            combine_fn = lib.narwhal_pure_core_combine_centroids_v1
+            combine_fn.argtypes = [_D, ctypes.c_size_t, _D]
+            combine_fn.restype = ctypes.c_int32
+            angle_fn = lib.narwhal_pure_core_angle_between_v1
+            angle_fn.argtypes = [_D, _D, _D]
+            angle_fn.restype = ctypes.c_int32
+        except (OSError, AttributeError) as exc:
+            raise NativeNearestError(
+                f"required planar area library missing or stale: {path}: {exc}") from exc
+        _planar_area_cache = key, (area_fn, plane_fn, shoelace_fn, combine_fn, angle_fn)
+        return _planar_area_cache[1]
+
+
+def _planar_area_call(fn, shape, record):
     out = (ctypes.c_double * 8)()
     code = fn(shape, len(shape), record, len(record), out)
     if code == _PLANAR_AREA_NO_REGION:
-        return NO_REGION
-    if code != 0:
         return None
+    if code == _PLANAR_AREA_NOT_RECOGNISED:
+        return _PLANAR_AREA_NOT_RECOGNISED
+    if code != 0:
+        raise NativeNearestError(f"native planar area protocol status {code}")
     return out[0], out[1], (out[2], out[3], out[4]), (out[5], out[6], out[7])
 
 
-def _planar_area_witnesses():
-    """Closed planar NurbsCurves on irregular doubles in tilted planes, where a fused
-    multiply-add would round most products differently: a periodic cubic blob, a rational
-    circle (Bezier spans), a degree-5 wave loop on non-uniform knots in a shifted domain,
-    periodic blobs of degrees 2-5 (a fused Green sum changes about a quarter of all areas), a
-    closed PolylineCurve, and a closed PolyCurve of a line, a cubic on a shifted domain and a
-    polyline."""
-    rng = random.Random(_PLANAR_AREA_WITNESS_SEED)
-    origin = r3.Point3d(rng.uniform(-9.0, 9.0), rng.uniform(-9.0, 9.0), rng.uniform(-9.0, 9.0))
-    plane = r3.Plane(origin, r3.Vector3d(rng.uniform(0.2, 1.0), rng.uniform(-1.0, 1.0),
-                                         rng.uniform(0.3, 1.0)))
-    def on_plane(u, v):
-        return plane.PointAt(u, v)
-    blob = r3.NurbsCurve.Create(True, 3, [
-        on_plane(math.cos(k * 0.785) * rng.uniform(3.0, 5.0),
-                 math.sin(k * 0.785) * rng.uniform(2.0, 4.0)) for k in range(8)])
-    circle = r3.Circle(origin, rng.uniform(1.5, 6.0)).ToNurbsCurve()
-    circle.Rotate(rng.uniform(0.3, 1.2), r3.Vector3d(rng.uniform(-1.0, 1.0), 1.0, 0.0), origin)
-    points = [on_plane(math.cos(k * 0.5236) * (4.0 + math.sin(k * 1.9)),
-                       math.sin(k * 0.5236) * (3.0 + rng.uniform(-0.5, 0.5))) for k in range(12)]
-    points.append(points[0])
-    wave = r3.NurbsCurve.Create(False, 5, points)
-    inner = sorted(rng.uniform(0.05, 0.95) for _ in range(len(wave.Knots) - 10))
-    a, b = rng.uniform(-6.0, -1.0), rng.uniform(2.0, 8.0)
-    for i, k in enumerate([0.0] * 5 + inner + [1.0] * 5):
-        wave.Knots[i] = a + (b - a) * k
-    blobs = [r3.NurbsCurve.Create(True, degree, [
-        on_plane(math.cos(k * 0.6981) * rng.uniform(2.0, 6.0),
-                 math.sin(k * 0.6981) * rng.uniform(2.0, 6.0)) for k in range(9)])
-        for degree in (2, 3, 4, 5)]
-    corners = [on_plane(math.cos(k * 1.0472) * rng.uniform(2.0, 6.0),
-                        math.sin(k * 1.0472) * rng.uniform(2.0, 6.0)) for k in range(6)]
-    polygon = r3.PolylineCurve(corners + [corners[0]])
-    a, b, c = (on_plane(rng.uniform(-6.0, -2.0), rng.uniform(-3.0, 3.0)),
-               on_plane(rng.uniform(2.0, 6.0), rng.uniform(-5.0, -1.0)),
-               on_plane(rng.uniform(1.0, 5.0), rng.uniform(2.0, 6.0)))
-    joined = r3.PolyCurve()
-    joined.Append(r3.LineCurve(a, b))
-    cubic = r3.NurbsCurve.Create(False, 3, [
-        b, on_plane(rng.uniform(6.0, 9.0), rng.uniform(-1.0, 1.0)),
-        on_plane(rng.uniform(5.0, 8.0), rng.uniform(3.0, 6.0)), c])
-    # A segment domain apart from its polycurve span, as a file can hold, so PointAt maps
-    # the parameter.
-    cubic.Domain = r3.Interval(rng.uniform(1.0, 3.0), rng.uniform(5.0, 9.0))
-    joined.Append(cubic)
-    joined.Append(r3.PolylineCurve([c, on_plane(rng.uniform(-2.0, 0.0), rng.uniform(4.0, 7.0)),
-                                    a]))
-    return [blob, circle, wave, *blobs, polygon, joined]
-
-
-def _planar_area_parity(fn, reference):
-    """True when `reference` (the Python route) on the loaded rhino3dm gives Rust's area,
-    centroid and errors, bit for bit, on every witness."""
-    try:
-        for curve in _planar_area_witnesses():
-            got, want = _planar_area_call(fn, curve), reference(curve)
-            if got is None or got is NO_REGION or want is None:
-                return False
-            flat = lambda r: (r[0], r[1], *r[2], *r[3])
-            if _packed_values(flat(got)) != _packed_values(flat(want)):
-                return False
-    except Exception:  # noqa: BLE001 -- an SDK that cannot be checked is not qualified
-        return False
-    return True
-
-
-def _packed_values(values):
-    return struct.pack(f"<{len(values)}d", *values)
-
-
-def _planar_area_binding(reference):
-    global _planar_area_state
-    signature = (os.environ.get(_ENV) or "<packaged>", _here(), id(r3))
-    state = _planar_area_state
-    if state is not None and state[0] == signature:
-        return state[1]
-    with _lock:
-        state = _planar_area_state
-        if state is not None and state[0] == signature:
-            return state[1]
-        fn = None
-        text = "planar area export unavailable; curve areas use the Python route"
-        if signature[1] not in PLANAR_AREA_QUALIFIED_PLATFORMS:
-            text = ("not qualified on {}/{}; curve areas use the Python route"
-                    .format(*signature[1]))
-        else:
-            explicit = os.environ.get(_ENV)
-            path = (Path(explicit).expanduser() if explicit else
-                    Path(__file__).resolve().parent / "native" / _library_name())
-            try:
-                fn = ctypes.CDLL(str(path)).narwhal_pure_core_planar_area_centroid
-                fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p,
-                               ctypes.c_size_t, _D]
-                fn.restype = ctypes.c_int32
-            except (AttributeError, OSError):
-                fn = None
-            if fn is not None and not _planar_area_parity(fn, reference):
-                fn = None
-                text = (f"rhino3dm {getattr(r3, '__version__', '?')} differs from the Rust "
-                        "planar area on the witness curves; curve areas use the Python route")
-            elif fn is not None:
-                text = "qualified"
-        _planar_area_state = signature, fn, text
-        return fn
-
-
-def planar_area_capability(reference):
-    """``"qualified"`` when closed planar curve areas run in Rust, otherwise the reason.
-    `reference` is the Python route the one-time parity check compares with."""
-    _planar_area_binding(reference)
-    return _planar_area_state[2]
-
-
-def planar_area_centroid(curve, reference):
-    """`reference(curve)` (`analysis._python_planar_curve_area_centroid`) through Rust for a
-    NurbsCurve, PolyCurve or PolylineCurve: its result, NO_REGION where it returns None, or
-    None where the Python route must run."""
+def planar_area_centroid(curve):
+    """Required Rust planar curve area and centroid; missing library raises NativeNearestError."""
     global _native_planar_area_calls
-    if not isinstance(curve, (r3.NurbsCurve, r3.PolyCurve, r3.PolylineCurve)):
-        return None
-    fn = _planar_area_binding(reference)
-    if fn is None:
+    fn = _planar_area_bindings()[0]
+    if not isinstance(curve, r3.Curve) or not curve.IsClosed:
         return None
     try:
-        if not curve.IsClosed:
-            got = NO_REGION
-        else:
-            try:
-                planar = curve.IsPlanar()
-            except Exception:  # noqa: BLE001 -- as curve_plane: the plane decides
-                planar = True
-            got = _planar_area_call(fn, curve) if planar else NO_REGION
-    except Exception:  # noqa: BLE001 -- the Python route decides
-        return None
-    if got is not None:
-        _native_planar_area_calls += 1
+        if not curve.IsPlanar():
+            return None
+    except Exception:  # noqa: BLE001 -- the plane fit decides if IsPlanar is unavailable
+        pass
+    if isinstance(curve, r3.NurbsCurve):
+        shape, record = b"", base64.b64decode(curve.Encode()["data"])
+    elif isinstance(curve, (r3.PolyCurve, r3.PolylineCurve)):
+        shape = base64.b64decode(curve.Encode()["data"])
+        record = base64.b64decode(curve.ToNurbsCurve().Encode()["data"])
+    else:
+        shape, record = b"", base64.b64decode(curve.ToNurbsCurve().Encode()["data"])
+    got = _planar_area_call(fn, shape, record)
+    if got == _PLANAR_AREA_NOT_RECOGNISED and shape:
+        got = _planar_area_call(fn, b"", record)
+    if got == _PLANAR_AREA_NOT_RECOGNISED:
+        raise NativeNearestError("native planar area did not recognise curve record")
+    _native_planar_area_calls += 1
     return got
+
+
+def _flat_points(points):
+    flat = array.array("d")
+    count = 0
+    for p in points:
+        coords = tuple(p)
+        if len(coords) != 3:
+            raise NearestInputError(f"expected 3-D point, got {len(coords)} coordinates")
+        flat.extend((float(coords[0]), float(coords[1]), float(coords[2])))
+        count += 1
+    buf = (ctypes.c_double * len(flat)).from_buffer(flat) if flat else None
+    return buf, count, flat
+
+
+def curve_plane(points):
+    """Required Rust Newell plane fit for sampled 3-D points."""
+    fn = _planar_area_bindings()[1]
+    buf, count, _keep = _flat_points(points)
+    out = (ctypes.c_double * 6)()
+    code = fn(buf, count, out)
+    if code == _PLANAR_AREA_NO_REGION:
+        return None
+    if code == _PLANAR_AREA_ERR_INPUT:
+        raise NearestInputError("curve_plane received non-finite coordinates")
+    if code != 0:
+        raise NativeNearestError(f"native curve_plane protocol status {code}")
+    return (out[0], out[1], out[2]), (out[3], out[4], out[5])
+
+
+def closed_curve_area(points):
+    """Required Rust sampled shoelace area for a closed planar curve."""
+    fn = _planar_area_bindings()[2]
+    buf, count, _keep = _flat_points(points)
+    out = ctypes.c_double()
+    code = fn(buf, count, ctypes.byref(out))
+    if code == _PLANAR_AREA_NO_REGION:
+        return None
+    if code == _PLANAR_AREA_ERR_INPUT:
+        raise NearestInputError("closed_curve_area received non-finite coordinates")
+    if code != 0:
+        raise NativeNearestError(f"native closed_curve_area protocol status {code}")
+    return float(out.value)
+
+
+def combine_centroids(parts):
+    """Required Rust cumulative centroid with first-order error propagation."""
+    fn = _planar_area_bindings()[3]
+    flat = array.array("d")
+    count = 0
+    for p in parts:
+        row = tuple(p)
+        if len(row) != 4:
+            raise NearestInputError(f"expected 4-tuple centroid part, got {len(row)}")
+        c, ce = tuple(row[2]), tuple(row[3])
+        if len(c) != 3 or len(ce) != 3:
+            raise NearestInputError("centroid part coordinates and errors must be 3-D")
+        flat.extend((float(row[0]), float(row[1]), float(c[0]), float(c[1]), float(c[2]),
+                     float(ce[0]), float(ce[1]), float(ce[2])))
+        count += 1
+    buf = (ctypes.c_double * len(flat)).from_buffer(flat) if flat else None
+    out = (ctypes.c_double * 8)()
+    code = fn(buf, count, out)
+    if code == _PLANAR_AREA_NO_REGION:
+        return None
+    if code == _PLANAR_AREA_ERR_INPUT:
+        raise NearestInputError("combine_centroids received non-finite input")
+    if code != 0:
+        raise NativeNearestError(f"native combine_centroids protocol status {code}")
+    return out[0], out[1], (out[2], out[3], out[4]), (out[5], out[6], out[7])
+
+
+def angle_between(u, v):
+    """Required Rust angle in degrees [0, 180] between two 3-D direction vectors."""
+    fn = _planar_area_bindings()[4]
+    tu, tv = tuple(u), tuple(v)
+    if len(tu) != 3 or len(tv) != 3:
+        raise NearestInputError("angle_between requires 3-D direction vectors")
+    cu = (ctypes.c_double * 3)(float(tu[0]), float(tu[1]), float(tu[2]))
+    cv = (ctypes.c_double * 3)(float(tv[0]), float(tv[1]), float(tv[2]))
+    out = ctypes.c_double()
+    code = fn(cu, cv, ctypes.byref(out))
+    if code == _PLANAR_AREA_NO_REGION:
+        raise ValueError("a zero-length line has no direction")
+    if code == _PLANAR_AREA_ERR_INPUT:
+        raise NearestInputError("angle_between received non-finite vector")
+    if code != 0:
+        raise NativeNearestError(f"native angle_between protocol status {code}")
+    return float(out.value)

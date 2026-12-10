@@ -53,48 +53,25 @@ def curve_length(curve, n: int = 1024) -> float:
         return total
 
 
+def _native_nearest():
+    try:
+        from . import native_nearest
+    except ImportError:                   # loaded raw, by file path
+        import os as _os
+        import sys as _sys
+        _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+        import native_nearest
+    return native_nearest
+
+
 def closed_curve_area(curve, n: int = 512) -> float | None:
     """Area enclosed by a closed planar curve; None if not closed or non-planar."""
     if not curve.IsClosed:
         return None
     d = curve.Domain
     t0, t1 = d.T0, d.T1
-    pts = [curve.PointAt(t0 + (t1 - t0) * i / n) for i in range(n)]
-
-    # find the plane's normal from three well-separated samples, then project
-    # onto the two axes perpendicular to its dominant component.
-    def cross(a, b):
-        ax, ay, az = a[0], a[1], a[2]
-        bx, by, bz = b[0], b[1], b[2]
-        return (ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx)
-
-    m = len(pts)
-    v0, v1, v2 = pts[0], pts[m // 3], pts[(2 * m) // 3]
-    u = (v1.X - v0.X, v1.Y - v0.Y, v1.Z - v0.Z)
-    w = (v2.X - v0.X, v2.Y - v0.Y, v2.Z - v0.Z)
-    normal = cross(u, w)
-    if max(abs(c) for c in normal) < 1e-9:
-        return None  # degenerate (a point or line)
-
-    dominant = max(range(3), key=lambda k: abs(normal[k]))
-    keep = [k for k in range(3) if k != dominant]
-
-    def proj(p):
-        coords = (p.X, p.Y, p.Z)
-        return coords[keep[0]], coords[keep[1]]
-
-    # projecting along the dominant normal axis scales area by |n̂·axis|;
-    # undo that to recover the true planar area (exact for any plane tilt)
-    nlen = math.sqrt(sum(c * c for c in normal))
-    scale = abs(normal[dominant]) / nlen
-
-    poly = [proj(p) for p in pts]
-    area = 0.0
-    for i in range(len(poly)):
-        x1, y1 = poly[i]
-        x2, y2 = poly[(i + 1) % len(poly)]
-        area += x1 * y2 - x2 * y1
-    return abs(area) / 2.0 / scale
+    pts = [_xyz(curve.PointAt(t0 + (t1 - t0) * i / n)) for i in range(n)]
+    return _native_nearest().closed_curve_area(pts)
 
 
 # ---------------------------------------------------------------------------
@@ -323,21 +300,13 @@ def is_closed_solid(geom):
 # Centroids, radius of curvature, and angles
 # ---------------------------------------------------------------------------
 
-def _sub(a, b):
-    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
-
-
-def _dot(a, b):
-    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-
-
 def _cross(a, b):
     return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
             a[0] * b[1] - a[1] * b[0])
 
 
 def _norm(a):
-    return math.sqrt(_dot(a, a))
+    return math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2])
 
 
 def _xyz(p):
@@ -347,23 +316,14 @@ def _xyz(p):
 def angle_between(u, v):
     """The angle between two direction vectors, in DEGREES, 0..180.
 
-    `atan2(|u x v|, u . v)` rather than `acos` of the normalised dot product: acos loses
-    half its digits near 0 and 180 degrees (a 1e-8 rad angle comes back as 0). Raises
-    ValueError for a zero-length direction -- an angle to nothing is not 0.
+    Computed in required Rust (`atan2(|u x v|, u . v)`); raises ValueError for a
+    zero-length direction.
     """
-    u, v = _xyz(u), _xyz(v)
-    if _norm(u) <= 1e-300 or _norm(v) <= 1e-300:
-        raise ValueError("a zero-length line has no direction")
-    return math.degrees(math.atan2(_norm(_cross(u, v)), _dot(u, v)))
+    return _native_nearest().angle_between(_xyz(u), _xyz(v))
 
 
 def curve_plane(curve, samples=64):
-    """``(origin, unit_normal)`` of a PLANAR curve, or None if it is not planar.
-
-    rhino3dm 8.35 has `Curve.IsPlanar` but no `TryGetPlane` (MEASURED). Newell's normal
-    of points sampled ON the curve is exactly the plane's normal when the curve is planar
-    (every sample lies in the plane, and Newell's sum is the polygon's exact vector area).
-    """
+    """``(origin, unit_normal)`` of a PLANAR curve, or None if it is not planar."""
     try:
         if not curve.IsPlanar():
             return None
@@ -372,99 +332,16 @@ def curve_plane(curve, samples=64):
     d = curve.Domain
     pts = [_xyz(curve.PointAt(d.T0 + (d.T1 - d.T0) * i / samples))
            for i in range(samples)]
-    n = [0.0, 0.0, 0.0]
-    for i, p in enumerate(pts):
-        q = pts[(i + 1) % len(pts)]
-        n[0] += (p[1] - q[1]) * (p[2] + q[2])
-        n[1] += (p[2] - q[2]) * (p[0] + q[0])
-        n[2] += (p[0] - q[0]) * (p[1] + q[1])
-    ln = _norm(n)
-    if ln <= 1e-300:
-        return None
-    return pts[0], (n[0] / ln, n[1] / ln, n[2] / ln)
-
-
-def _green_moments(curve, origin, ex, ey, order):
-    """``(A, Mx, My)`` of the region a closed planar curve bounds, in the plane frame
-    (`origin`, `ex`, `ey`), by Green's theorem with `order`-point Gauss-Legendre per knot
-    span on the EXACT curve:
-
-        A  = 1/2 ∮ (x dy - y dx),   Mx = 1/2 ∮ x² dy,   My = -1/2 ∮ y² dx
-
-    Signed by the curve's orientation (the caller divides, so the sign cancels).
-    """
-    nodes, weights = arclength._gauss_legendre(order)
-    d = curve.Domain
-    cuts = [d.T0] + arclength._interior_knots(curve) + [d.T1]
-    a = mx = my = 0.0
-    for lo, hi in zip(cuts, cuts[1:]):
-        half, mid = 0.5 * (hi - lo), 0.5 * (hi + lo)
-        for xi, w in zip(nodes, weights):
-            t = mid + half * xi
-            p, dp = curve.DerivativeAt(t, 1)[:2]
-            r = _sub(_xyz(p), origin)
-            x, y = _dot(r, ex), _dot(r, ey)
-            dx, dy = _dot(_xyz(dp), ex), _dot(_xyz(dp), ey)
-            ww = w * half
-            a += ww * 0.5 * (x * dy - y * dx)
-            mx += ww * 0.5 * x * x * dy
-            my -= ww * 0.5 * y * y * dx
-    return a, mx, my
+    return _native_nearest().curve_plane(pts)
 
 
 def planar_curve_area_centroid(curve):
-    """`_python_planar_curve_area_centroid` through Rust
-    (`native_nearest.planar_area_centroid`) where qualified, with the same bits."""
-    try:
-        from . import native_nearest
-    except ImportError:  # loaded standalone, without the package
-        return _python_planar_curve_area_centroid(curve)
-    got = native_nearest.planar_area_centroid(curve, _python_planar_curve_area_centroid)
-    if got is native_nearest.NO_REGION:
-        return None
-    if got is not None:
-        return got
-    return _python_planar_curve_area_centroid(curve)
-
-
-def _python_planar_curve_area_centroid(curve):
     """Exact area centroid of the region a closed planar curve bounds, or None.
 
-    Returns ``(area, area_err, centroid_xyz, centroid_err_xyz)``. Green's theorem on the
-    exact NURBS (rational spans included -- `DerivativeAt` is the true derivative), at two
-    Gauss-Legendre orders; the answer is the higher order's and the error the difference,
-    floored at 1e-12 of the curve's size, matching `occt_backend.MASS_ERR_FLOOR`.
-    Unlike `closed_curve_area`'s 512-gon this is not an inscribed polygon: a circle's
-    centroid is its centre and its area pi r² to ~1e-15.
+    Computed in required Rust (`native_nearest.planar_area_centroid`); missing library
+    raises NativeNearestError with no Python fallback.
     """
-    if not curve.IsClosed:
-        return None
-    plane = curve_plane(curve)
-    if plane is None:
-        return None
-    origin, nrm = plane
-    seed = (1.0, 0.0, 0.0) if abs(nrm[0]) < 0.9 else (0.0, 1.0, 0.0)
-    ex = _cross(seed, nrm)
-    ex = tuple(c / _norm(ex) for c in ex)
-    ey = _cross(nrm, ex)
-    crv = curve if hasattr(curve, "Knots") else curve.ToNurbsCurve()
-
-    def solve(order):
-        a, mx, my = _green_moments(crv, origin, ex, ey, order)
-        if abs(a) <= 1e-300:
-            return None
-        cx, cy = mx / a, my / a
-        c = tuple(origin[i] + cx * ex[i] + cy * ey[i] for i in range(3))
-        return abs(a), c
-
-    lo, hi = solve(12), solve(24)
-    if lo is None or hi is None:
-        return None
-    size = math.sqrt(hi[0])
-    floor = size * 1e-12
-    area_err = max(abs(hi[0] - lo[0]), hi[0] * 1e-12)
-    c_err = tuple(max(abs(hi[1][i] - lo[1][i]), floor) for i in range(3))
-    return hi[0], area_err, hi[1], c_err
+    return _native_nearest().planar_area_centroid(curve)
 
 
 def _grid_area_centroid(geom, n):
@@ -532,17 +409,10 @@ def exact_centroid(geom, solid):
 def combine_centroids(parts):
     """The cumulative centroid of ``[(mass, mass_err, centroid, centroid_err)]``.
 
-    C = sum m_i c_i / M. Error, first order: dC = sum (m_i dc_i + |c_i - C| dm_i) / M,
-    per axis -- each part's centroid error weighted by its share, plus how far a mass
-    error would drag C. Returns ``(M, M_err, C, C_err)``.
+    Computed in required Rust with first-order error propagation.
+    Returns ``(M, M_err, C, C_err)`` or None when total mass is not positive.
     """
-    total = sum(p[0] for p in parts)
-    if not total > 0:
-        return None
-    c = tuple(sum(p[0] * p[2][i] for p in parts) / total for i in range(3))
-    c_err = tuple(sum(p[0] * p[3][i] + abs(p[2][i] - c[i]) * p[1] for p in parts) / total
-                  for i in range(3))
-    return total, sum(p[1] for p in parts), c, c_err
+    return _native_nearest().combine_centroids(parts)
 
 
 def curvature_radius(curve, t):

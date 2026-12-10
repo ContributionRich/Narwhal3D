@@ -1,41 +1,41 @@
 #!/usr/bin/env python3
-"""Closed planar curve area and centroid in Rust: the same results, bit for bit.
+"""Required Rust planar-curve area/centroid and measurement arithmetic.
 
 Run with the bundled runtime (it carries rhino3dm):
   scripts/run_suite.sh spike/test_planar_area.py
 
-Area, AreaCentroid and the object details measure a closed planar curve with
-`analysis.planar_curve_area_centroid`: Newell's normal of 64 points on the curve, then Green's
-theorem at 12- and 24-point Gauss-Legendre per knot span, the answer the 24-point one and the
-error the difference. Rust (narwhal_pure_core_planar_area_centroid,
-native/pure_core/src/planar_area.rs) runs it on Encode() records: the plane on the curve itself
-(a NurbsCurve, PolyCurve or PolylineCurve) and Green's theorem on its NURBS form, with
-`nearest::Nurbs` and the polycurve / polyline evaluators as PointAt / DerivativeAt; IsClosed and
-IsPlanar stay rhino3dm queries. The
-route needs a platform in `native_nearest.PLANAR_AREA_QUALIFIED_PLATFORMS` AND the loaded
-rhino3dm passing the parity check against `analysis._python_planar_curve_area_centroid` on its
-witness curves. Malformed calls go to the export in a child process.
+Verifies:
+- Python quadrature twins (`_python_planar_curve_area_centroid`, `_green_moments`) and
+  runtime parity witnesses (`PLANAR_AREA_QUALIFIED_PLATFORMS`, `_planar_area_witnesses`,
+  `_planar_area_parity`) are retired;
+- Independent closed forms for circle, rectangle, L-shape centroid, clockwise winding,
+  non-planar refusal, tilted-square Newell normal, shoelace area, centroid combination
+  with error propagation, and `angle_between`;
+- Frozen witness capture probe (`PURE_CORE_PLANAR_AREA_PROBE`) and platform qualification
+  record (`linux/x86_64` and `win32/AMD64` qualified; macOS explicitly unqualified);
+- Missing library raises `NativeNearestError` with no Python fallback;
+- Malformed C ABI calls to all five exports are refused without writing output buffers.
 """
 import base64
-import hashlib
 import importlib.util
 import json
 import math
 import os
-import platform
-import random
-import struct
 import subprocess
 import sys
-import time
 import types
 
 import rhino3dm as r3
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-os.environ.setdefault("NARWHAL_PURE_CORE", os.path.join(
-    ROOT, "native", "pure_core", "target", "x86_64-unknown-linux-gnu", "release",
-    "libnarwhal_pure_core.so"))
+LIB_NAME = ("narwhal_pure_core.dll" if sys.platform == "win32" else
+            "libnarwhal_pure_core.dylib" if sys.platform == "darwin" else
+            "libnarwhal_pure_core.so")
+DEFAULT_LIB = (os.path.join(ROOT, "native", "pure_core", "target", "release", LIB_NAME)
+               if sys.platform == "win32" else
+               os.path.join(ROOT, "native", "pure_core", "target", "x86_64-unknown-linux-gnu",
+                            "release", LIB_NAME))
+os.environ.setdefault("NARWHAL_PURE_CORE", DEFAULT_LIB)
 pkg = types.ModuleType("narwhal3d")
 pkg.__path__ = [os.path.join(ROOT, "narwhal3d")]
 sys.modules["narwhal3d"] = pkg
@@ -55,7 +55,6 @@ for name in ("nurbs_data", "native_nearest", "arclength", "analysis"):
     load(name)
 native = sys.modules["narwhal3d.native_nearest"]
 analysis = sys.modules["narwhal3d.analysis"]
-reference = analysis._python_planar_curve_area_centroid
 checks = []
 
 
@@ -64,118 +63,109 @@ def check(ok, label):
     print(f"  {'ok  ' if ok else 'FAIL'} {label}")
 
 
-def bits(result):
-    if result is None:
-        return None
-    area, err, c, c_err = result
-    return struct.pack("<8d", area, err, *c, *c_err)
+print("\n-- Python twins and runtime parity witnesses are retired --")
+check(not hasattr(analysis, "_python_planar_curve_area_centroid")
+      and not hasattr(analysis, "_green_moments"),
+      "Python quadrature twins removed from narwhal3d/analysis.py")
+check(not hasattr(native, "PLANAR_AREA_QUALIFIED_PLATFORMS")
+      and not hasattr(native, "_planar_area_witnesses")
+      and not hasattr(native, "_planar_area_parity"),
+      "runtime parity witnesses and platform gate removed from narwhal3d/native_nearest.py")
 
-
-qualified = (sys.platform, platform.machine()) in native.PLANAR_AREA_QUALIFIED_PLATFORMS
-
-
-def routed(curve):
-    before = native._native_planar_area_calls
-    got = analysis.planar_curve_area_centroid(curve)
-    return got, native._native_planar_area_calls == before + 1
-
-
-def tilted_plane(rng):
-    return r3.Plane(r3.Point3d(rng.uniform(-9, 9), rng.uniform(-9, 9), rng.uniform(-9, 9)),
-                    r3.Vector3d(rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(0.1, 1)))
-
-
-def random_curve(rng, kind):
-    plane = tilted_plane(rng)
-    n = rng.randint(4, 40)
-    pts = [plane.PointAt(math.cos(2 * math.pi * k / n) * rng.uniform(2, 6),
-                         math.sin(2 * math.pi * k / n) * rng.uniform(2, 6)) for k in range(n)]
-    if kind == "circle":
-        curve = r3.Circle(plane.Origin, rng.uniform(0.1, 30)).ToNurbsCurve()
-        curve.Rotate(rng.uniform(0, 3), r3.Vector3d(rng.uniform(-1, 1), rng.uniform(-1, 1),
-                                                    rng.uniform(-1, 1)), plane.Origin)
-        return curve
-    if kind == "periodic":
-        return r3.NurbsCurve.Create(True, rng.randint(2, 5), pts)
-    if kind == "polygon":
-        return r3.NurbsCurve.Create(False, 1, pts + [pts[0]])
-    if kind == "polyline":
-        return r3.PolylineCurve(pts + [pts[0]])
-    if kind == "joined":
-        joined, m = r3.PolyCurve(), len(pts) // 3
-        first = (r3.NurbsCurve.Create(False, 3, pts[:m + 1]) if m >= 3
-                 else r3.LineCurve(pts[0], pts[m]))
-        first.Domain = r3.Interval(rng.uniform(-5, 5), rng.uniform(6, 20))
-        joined.Append(first)
-        joined.Append(r3.PolylineCurve(pts[m:2 * m + 1]))
-        for p, q in zip(pts[2 * m:], pts[2 * m + 1:] + [pts[0]]):
-            joined.Append(r3.LineCurve(p, q))
-        return joined
-    if kind == "rational":
-        pts.append(pts[0])
-        curve = r3.NurbsCurve(3, True, 3, len(pts))
-        for i, p in enumerate(pts):
-            w = 1.0 if i in (0, len(pts) - 1) else rng.uniform(0.5, 2.0)
-            curve.Points[i] = r3.Point4d(p.X * w, p.Y * w, p.Z * w, w)
-        inner = sorted(rng.uniform(0.02, 0.98) for _ in range(len(pts) - 3))
-        for i, k in enumerate([0.0] * 2 + inner + [1.0] * 2):
-            curve.Knots[i] = 2.0 + 5.0 * k
-        return curve
-    if kind == "non-planar":
-        pts = [r3.Point3d(p.X, p.Y, p.Z + rng.uniform(-1, 1)) for p in pts]
-    if kind != "open":
-        pts.append(pts[0])
-    return r3.NurbsCurve.Create(False, rng.randint(2, 5), pts)
-
-
-print("\n-- the route is live where qualified --")
-start = time.perf_counter()
-capability = native.planar_area_capability(reference)
-cost = time.perf_counter() - start
-if qualified:
-    check(capability == "qualified",
-          f"{sys.platform}/{platform.machine()} qualifies (one-time parity check {cost * 1e3:.0f} ms)")
-else:
-    check(capability.startswith("not qualified"), f"{capability!r} on an unqualified platform")
-
-print("\n-- random curves: Rust's results are the Python route's, bit for bit --")
-rng = random.Random(20261127)
-KINDS = ("periodic", "clamped", "rational", "circle", "polygon", "polyline", "joined", "open",
-         "non-planar")
-mismatches, by_rust, answered, nones = [], 0, 0, 0
-rust_s = python_s = 0.0
-for trial in range(180):
-    curve = None
-    while curve is None or not curve.IsValid:
-        curve = random_curve(rng, KINDS[trial % len(KINDS)])
-    t = time.perf_counter()
-    got, used = routed(curve)
-    rust_s += time.perf_counter() - t
-    t = time.perf_counter()
-    want = reference(curve)
-    python_s += time.perf_counter() - t
-    if bits(got) != bits(want):
-        mismatches.append(trial)
-    by_rust += used
-    answered += want is not None
-    nones += want is None
-check(not mismatches, f"180 curves (periodic of degrees 2-5, clamped, rational, circles, "
-      f"polygons, closed PolylineCurves and PolyCurves with a shifted segment domain, in tilted "
-      f"planes; open and non-planar ones answer None: {answered} areas, {nones} None) give the "
-      f"Python route's bits (mismatches: {mismatches})")
-check(not qualified or by_rust == 180, f"Rust answered every one ({by_rust} of 180)")
-print(f"  Rust route {rust_s * 1e3:.0f} ms, Python route {python_s * 1e3:.0f} ms in total")
-
-print("\n-- what keeps the Python route --")
-line = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(2, 1, 0))
+print("\n-- closed forms: planar_curve_area_centroid --")
+circle = r3.Circle(r3.Point3d(1.0, -3.0, 2.0), 2.5).ToNurbsCurve()
 before = native._native_planar_area_calls
-got = analysis.planar_curve_area_centroid(line)
-check(native._native_planar_area_calls == before and got is None and reference(line) is None,
-      "a LineCurve (another class) is measured by the Python route")
-check(native.planar_area_centroid((0, 0, 0), reference) is None,
-      "something that is not a curve is left to the Python route")
+got = analysis.planar_curve_area_centroid(circle)
+check(got is not None and native._native_planar_area_calls == before + 1
+      and abs(got[0] - math.pi * 6.25) < 1e-12
+      and abs(got[2][0] - 1.0) < 1e-12 and abs(got[2][1] + 3.0) < 1e-12
+      and abs(got[2][2] - 2.0) < 1e-12,
+      f"circle area pi*r^2 and centre ({got})")
 
-print("\n-- qualification: the probe, the platform set, and the parity check --")
+rect_pts = [r3.Point3d(0, 0, 1), r3.Point3d(2, 0, 1), r3.Point3d(2, 3, 1),
+            r3.Point3d(0, 3, 1), r3.Point3d(0, 0, 1)]
+rect_poly = r3.PolylineCurve(rect_pts)
+got = analysis.planar_curve_area_centroid(rect_poly)
+check(got is not None and abs(got[0] - 6.0) < 1e-12
+      and abs(got[2][0] - 1.0) < 1e-12 and abs(got[2][1] - 1.5) < 1e-12
+      and abs(got[2][2] - 1.0) < 1e-12,
+      f"rectangle PolylineCurve area and centroid ({got})")
+
+l_pts = [r3.Point3d(0, 0, 2), r3.Point3d(4, 0, 2), r3.Point3d(4, 2, 2),
+         r3.Point3d(2, 2, 2), r3.Point3d(2, 4, 2), r3.Point3d(0, 4, 2),
+         r3.Point3d(0, 0, 2)]
+l_crv = r3.NurbsCurve.Create(False, 1, l_pts)
+got = analysis.planar_curve_area_centroid(l_crv)
+check(got is not None and abs(got[0] - 12.0) < 1e-12
+      and abs(got[2][0] - 5.0 / 3.0) < 1e-12 and abs(got[2][1] - 5.0 / 3.0) < 1e-12
+      and abs(got[2][2] - 2.0) < 1e-12,
+      f"L-shape area=12 and centroid=(5/3, 5/3, 2) ({got})")
+
+cw_rect = r3.PolylineCurve(list(reversed(rect_pts)))
+got_cw = analysis.planar_curve_area_centroid(cw_rect)
+check(got_cw is not None and abs(got_cw[0] - 6.0) < 1e-12
+      and abs(got_cw[2][0] - 1.0) < 1e-12 and abs(got_cw[2][1] - 1.5) < 1e-12,
+      f"clockwise rectangle keeps positive area and same centroid ({got_cw})")
+
+joined = r3.PolyCurve()
+for p, q in zip(rect_pts, rect_pts[1:]):
+    joined.Append(r3.LineCurve(p, q))
+got_joined = analysis.planar_curve_area_centroid(joined)
+check(got_joined is not None and abs(got_joined[0] - 6.0) < 1e-12,
+      f"closed PolyCurve area=6 ({got_joined})")
+
+saddle = r3.NurbsCurve.Create(False, 1, [
+    r3.Point3d(0, 0, 0), r3.Point3d(2, 0, 0), r3.Point3d(2, 2, 1),
+    r3.Point3d(0, 2, 0), r3.Point3d(0, 0, 0)])
+check(analysis.planar_curve_area_centroid(saddle) is None,
+      "non-planar closed curve returns None")
+line = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(2, 1, 0))
+check(analysis.planar_curve_area_centroid(line) is None,
+      "open LineCurve returns None")
+
+print("\n-- curve_plane, closed_curve_area, combine_centroids, angle_between --")
+u = (1.0 / math.sqrt(2.0), -1.0 / math.sqrt(2.0), 0.0)
+v = (1.0 / math.sqrt(6.0), 1.0 / math.sqrt(6.0), -2.0 / math.sqrt(6.0))
+pt = lambda a, b: r3.Point3d(a * u[0] + b * v[0], a * u[1] + b * v[1], a * u[2] + b * v[2])
+tilted_sq = r3.PolylineCurve([pt(0, 0), pt(3, 0), pt(3, 3), pt(0, 3), pt(0, 0)])
+plane = analysis.curve_plane(tilted_sq)
+inv_s3 = 1.0 / math.sqrt(3.0)
+check(plane is not None and all(abs(c - inv_s3) < 1e-12 for c in plane[1]),
+      f"Newell normal of tilted square is (1,1,1)/sqrt(3) ({plane})")
+plane_ccw = analysis.curve_plane(rect_poly)
+plane_cw = analysis.curve_plane(cw_rect)
+check(plane_ccw is not None and plane_cw is not None
+      and abs(plane_ccw[1][2] - 1.0) < 1e-12 and abs(plane_cw[1][2] + 1.0) < 1e-12,
+      "curve_plane normal flips sign for clockwise winding")
+check(analysis.curve_plane(saddle) is None, "curve_plane refuses non-planar curve")
+
+area_sh = analysis.closed_curve_area(circle)
+check(area_sh is not None and abs(area_sh - math.pi * 6.25) < 1e-3,
+      f"closed_curve_area on circle ({area_sh})")
+check(analysis.closed_curve_area(line) is None, "closed_curve_area refuses open curve")
+
+comb = analysis.combine_centroids([
+    (2.0, 0.1, (0.0, 0.0, 0.0), (0.01, 0.01, 0.01)),
+    (6.0, 0.3, (4.0, 0.0, 0.0), (0.02, 0.02, 0.02)),
+])
+check(comb is not None and abs(comb[0] - 8.0) < 1e-12 and abs(comb[1] - 0.4) < 1e-12
+      and abs(comb[2][0] - 3.0) < 1e-12 and abs(comb[3][0] - 0.0925) < 1e-12,
+      f"combine_centroids exact weighted average and error propagation ({comb})")
+check(analysis.combine_centroids([]) is None, "combine_centroids([]) returns None")
+
+want_tiny = math.degrees(math.atan(1e-9))
+got_tiny = analysis.angle_between((1.0, 0.0, 0.0), (1.0, 1e-9, 0.0))
+check(abs(got_tiny - want_tiny) / want_tiny < 1e-12
+      and abs(analysis.angle_between((1, 0, 0), (0, 1, 0)) - 90.0) < 1e-12,
+      f"angle_between exact and tiny-angle precision ({got_tiny})")
+try:
+    analysis.angle_between((0, 0, 0), (1, 0, 0))
+    raised_zero = False
+except ValueError:
+    raised_zero = True
+check(raised_zero, "angle_between raises ValueError on zero-length vector")
+
+print("\n-- qualification: frozen capture probe and platform record --")
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import check_pure_core as gate  # noqa: E402
 
@@ -185,122 +175,105 @@ try:
 except ValueError as exc:
     identity = str(exc)
 check(identity == gate.PURE_CORE_PLANAR_AREA_IDENTITY,
-      "the probe gives the pinned witness results, and the refusals their pinned statuses")
-witness_bits = b"".join(bits(reference(c)) for c in native._planar_area_witnesses())
-check(hashlib.sha256(witness_bits).hexdigest()
-      == gate.PURE_CORE_PLANAR_AREA_IDENTITY["results_sha256"],
-      "the pinned digest is the Python route's on the loaded rhino3dm")
-probe_text = gate.probe_witness_records("PURE_CORE_PLANAR_AREA_PROBE").replace('"\n            "', "")
-records = [base64.b64decode(c.Encode()["data"]).hex() for c in native._planar_area_witnesses()]
-records += [base64.b64decode(c.ToNurbsCurve().Encode()["data"]).hex()
-            for c in native._planar_area_witnesses() if not isinstance(c, r3.NurbsCurve)]
-check(all(r in probe_text for r in records),
-      "the probe's records are the runtime witnesses (and NURBS forms) as rhino3dm encodes them")
-libm = next((q for q in ("/lib64/libm.so.6", "/usr/lib64/libm.so.6",
-                         "/usr/lib/x86_64-linux-gnu/libm.so.6") if os.path.isfile(q)), None)
-if libm:
-    try:
-        gate.probe_pure_core_planar_area(gate.Path(libm))
-        refused = False
-    except ValueError:
-        refused = True
-    check(refused, "libm, which lacks the pure-core exports, is refused by the probe")
-check(native.PLANAR_AREA_QUALIFIED_PLATFORMS == gate.PURE_CORE_PLANAR_AREA_QUALIFIED_PLATFORMS,
-      "the runtime platform set equals the qualification record in check_pure_core")
-blob = None
-while blob is None or not blob.IsValid:
-    blob = random_curve(rng, "periodic")
-real_platform, real_machine = sys.platform, platform.machine
+      "frozen witness probe matches pinned PURE_CORE_PLANAR_AREA_IDENTITY")
+check(("linux", "x86_64") in gate.PURE_CORE_PLANAR_AREA_QUALIFIED_PLATFORMS
+      and ("win32", "AMD64") in gate.PURE_CORE_PLANAR_AREA_QUALIFIED_PLATFORMS
+      and ("darwin", "arm64") not in gate.PURE_CORE_PLANAR_AREA_QUALIFIED_PLATFORMS
+      and ("darwin", "x86_64") not in gate.PURE_CORE_PLANAR_AREA_QUALIFIED_PLATFORMS,
+      "Linux x86_64 and Windows MSVC qualified; macOS explicitly unqualified")
+
+print("\n-- missing library raises NativeNearestError with no Python fallback --")
+saved_env = os.environ.get("NARWHAL_PURE_CORE")
 try:
-    for plat, machine in (("win32", "AMD64"), ("linux", "aarch64"), ("darwin", "arm64")):
-        sys.platform, platform.machine = plat, (lambda m=machine: m)
-        native._planar_area_state = None
-        check(native.planar_area_capability(reference).startswith(
-                  f"not qualified on {plat}/{machine}")
-              and native.planar_area_centroid(blob, reference) is None,
-              f"{plat}/{machine} keeps the Python route")
+    os.environ["NARWHAL_PURE_CORE"] = os.path.join(ROOT, "does_not_exist_pure_core.bin")
+    native._planar_area_cache = None
+    missing_ok = True
+    for label, fn in (
+        ("planar_curve_area_centroid", lambda: analysis.planar_curve_area_centroid(circle)),
+        ("curve_plane", lambda: analysis.curve_plane(rect_poly)),
+        ("closed_curve_area", lambda: analysis.closed_curve_area(circle)),
+        ("combine_centroids", lambda: analysis.combine_centroids(
+            [(1.0, 0.0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0))])),
+        ("angle_between", lambda: analysis.angle_between((1, 0, 0), (0, 1, 0))),
+    ):
+        try:
+            fn()
+            missing_ok = False
+        except native.NativeNearestError:
+            pass
+    check(missing_ok, "missing library raises NativeNearestError on all five entrypoints")
 finally:
-    sys.platform, platform.machine = real_platform, real_machine
-    native._planar_area_state = None
+    if saved_env is None:
+        os.environ.pop("NARWHAL_PURE_CORE", None)
+    else:
+        os.environ["NARWHAL_PURE_CORE"] = saved_env
+    native._planar_area_cache = None
 
-
-def nudged(curve):
-    area, err, c, c_err = reference(curve)
-    return math.nextafter(area, math.inf), err, c, c_err
-
-
-check("differs" in native.planar_area_capability(nudged)
-      and native.planar_area_centroid(blob, nudged) is None,
-      "an SDK whose area rounds differently on a witness keeps the Python route")
-native._planar_area_state = None
-check(native.planar_area_capability(reference) == "qualified" or not qualified,
-      "the parity check passes again with the real SDK")
-
-print("\n-- malformed calls to the export are refused, writing nothing (child process) --")
+print("\n-- malformed calls to all five exports are refused, writing nothing (child process) --")
 PROBE = r"""
 import ctypes as c, json, sys
-fn = c.CDLL(sys.argv[1]).narwhal_pure_core_planar_area_centroid
-fn.argtypes = [c.c_void_p, c.c_size_t, c.c_void_p, c.c_size_t, c.c_void_p]
-fn.restype = c.c_int32
+lib = c.CDLL(sys.argv[1])
 rec = bytes.fromhex(sys.argv[2])
 buf = c.create_string_buffer(rec, len(rec))
 out = (c.c_double * 16)(*[-9.0] * 16)
 od = c.cast(out, c.c_void_p)
 
+f_area = lib.narwhal_pure_core_planar_area_centroid
+f_area.argtypes = [c.c_void_p, c.c_size_t, c.c_void_p, c.c_size_t, c.c_void_p]
+f_area.restype = c.c_int32
 
-def call(record=buf, size=len(rec), result=od, shape=None, shape_size=0):
-    return fn(shape, shape_size, record, size, result)
+f_plane = lib.narwhal_pure_core_curve_plane_v1
+f_plane.argtypes = [c.c_void_p, c.c_size_t, c.c_void_p]
+f_plane.restype = c.c_int32
 
+f_shoe = lib.narwhal_pure_core_closed_curve_area_v1
+f_shoe.argtypes = [c.c_void_p, c.c_size_t, c.c_void_p]
+f_shoe.restype = c.c_int32
+
+f_comb = lib.narwhal_pure_core_combine_centroids_v1
+f_comb.argtypes = [c.c_void_p, c.c_size_t, c.c_void_p]
+f_comb.restype = c.c_int32
+
+f_ang = lib.narwhal_pure_core_angle_between_v1
+f_ang.argtypes = [c.c_void_p, c.c_void_p, c.c_void_p]
+f_ang.restype = c.c_int32
+
+pts = (c.c_double * 9)(0, 0, 0, 1, 0, 0, 0, 1, 0)
+u = (c.c_double * 3)(1, 0, 0)
+v = (c.c_double * 3)(0, 1, 0)
 
 got = {
-    "not a record": call(record=b"not a record", size=12),
-    "a shape that is not a record": call(shape=b"not a record", shape_size=12),
-    "a null shape with a length": call(shape_size=8),
-    "result over the shape": call(shape=c.cast(out, c.c_void_p), shape_size=64),
-    "truncated record": call(size=len(rec) - 1),
-    "null record": call(record=None),
-    "null result": call(result=None),
-    "misaligned result": call(result=c.c_void_p(c.addressof(out) + 1)),
-    "result over the record": call(result=c.cast(buf, c.c_void_p)),
+    "area_not_record": f_area(None, 0, b"not a record", 12, od),
+    "area_null_out": f_area(None, 0, buf, len(rec), None),
+    "area_overlap": f_area(None, 0, buf, len(rec), c.cast(buf, c.c_void_p)),
+    "plane_null_out": f_plane(pts, 3, None),
+    "plane_overlap": f_plane(od, 3, od),
+    "shoe_null_out": f_shoe(pts, 3, None),
+    "shoe_overlap": f_shoe(od, 3, od),
+    "comb_null_out": f_comb(None, 0, None),
+    "comb_empty": f_comb(None, 0, od),
+    "ang_null_out": f_ang(u, v, None),
+    "ang_overlap": f_ang(od, v, od),
 }
 untouched = list(out) == [-9.0] * 16
-good = call()
+good = f_area(None, 0, buf, len(rec), od)
 print(json.dumps({"statuses": got, "untouched": untouched, "good": good,
                   "written": -9.0 not in list(out)[:8] and list(out)[8:] == [-9.0] * 8}))
 """
-record = base64.b64decode(blob.Encode()["data"])
+record = base64.b64decode(circle.Encode()["data"])
 child = subprocess.run([sys.executable, "-I", "-c", PROBE, os.environ["NARWHAL_PURE_CORE"],
                         record.hex()], capture_output=True, text=True, timeout=60)
 result = json.loads(child.stdout or "{}")
-want = {"not a record": 1, "a shape that is not a record": 1, "a null shape with a length": -1,
-        "result over the shape": -1, "truncated record": 1, "null record": -1,
-        "null result": -1, "misaligned result": -1, "result over the record": -1}
+want = {
+    "area_not_record": 1, "area_null_out": -1, "area_overlap": -1,
+    "plane_null_out": -1, "plane_overlap": -1,
+    "shoe_null_out": -1, "shoe_overlap": -1,
+    "comb_null_out": -1, "comb_empty": 3,
+    "ang_null_out": -1, "ang_overlap": -1,
+}
 check(child.returncode == 0 and result.get("statuses") == want and result.get("untouched")
       and result.get("good") == 0 and result.get("written"),
-      f"{len(want)} malformed calls refused with their statuses, nothing written; a good call "
-      f"writes exactly its 8 values (exit {child.returncode}: {result} {child.stderr[-300:]})")
-
-if qualified:
-    print("\n-- cost of one curve (best of 3) --")
-
-    def best(fn, reps):
-        out = math.inf
-        for _ in range(3):
-            start = time.perf_counter()
-            for _ in range(reps):
-                fn()
-            out = min(out, (time.perf_counter() - start) / reps)
-        return out
-
-    for n in (12, 60, 300):
-        pts = [r3.Point3d(math.cos(2 * math.pi * i / n) * (5 + math.sin(14 * math.pi * i / n)),
-                          math.sin(2 * math.pi * i / n) * (5 + math.sin(14 * math.pi * i / n)), 0)
-               for i in range(n)]
-        flower = r3.NurbsCurve.Create(True, 3, pts)
-        slow = best(lambda: reference(flower), 1)
-        fast = best(lambda: analysis.planar_curve_area_centroid(flower), 10)
-        print(f"  periodic cubic through {n} points: Python route {slow * 1e3:6.1f} ms, Rust "
-              f"{fast * 1e3:5.2f} ms ({slow / fast:.0f}x)")
+      f"{len(want)} malformed calls refused with their statuses, nothing written (exit {child.returncode}: {result})")
 
 passed = sum(ok for ok, _ in checks)
 print(f"\n{passed}/{len(checks)} passed")
