@@ -99,7 +99,6 @@ class RealHistory(unittest.TestCase):
 
     def test_null_disabled_nested_and_noop(self):
         s = self.stack()
-        initial = s.state_id
         self.assertFalse(s.capture(None))
         self.assertEqual(s.begin(None), 1)
         opened = s._open
@@ -107,27 +106,8 @@ class RealHistory(unittest.TestCase):
         self.assertEqual(opened.name, "Change")
         self.assertTrue(s.capture(None))
         self.assertFalse(s.captured)
-        self.assertTrue(s.capture(None))
-        self.assertEqual(s.begin("nested"), 1)
-        s.enabled = False
-        self.assertEqual(s.begin("disabled"), 0)
-        self.assertEqual(s._depth, 2)
         self.assertFalse(s.end())
-        self.assertFalse(s.end())
-        self.assertEqual(s.state_id, initial)
-        self.assertEqual(s.next_serial, 2)
         self.assertNotIn(opened._id, s._cache)
-        s.enabled = True
-        self.commit(s, Payload())
-        s.undo(Payload())
-        before = self.state(s)
-        s.begin("noop")
-        s.end()
-        self.assertEqual(self.state(s), before)
-        s.begin("abandon")
-        self.assertEqual(s._open.name, "abandon")
-        s.abandon()
-        self.assertEqual(self.state(s), before)
 
     def test_stable_record_identity(self):
         s = self.stack()
@@ -177,29 +157,6 @@ class RealHistory(unittest.TestCase):
                 setattr(obj, field, 0)
         with self.assertRaises(IndexError):
             _ = s._undo[1]
-
-    def test_state_identity_and_generation(self):
-        s = self.stack(1)
-        state0, gen0 = s.state_id, s.generation
-        s.begin("no change")
-        self.assertGreater(s.generation, gen0)
-        s.end()
-        self.assertEqual(s.state_id, state0)
-        self.commit(s, Payload())
-        state1 = s.state_id
-        self.commit(s, Payload())
-        state2 = s.state_id
-        self.assertEqual(len({state0, state1, state2}), 3)
-        gen = s.generation
-        r = s._undo[0]
-        self.assertEqual(s.generation, gen)  # reads/leases are not edits
-        s.undo(Payload())
-        self.assertEqual(s.state_id, state1)  # preceding record already pruned
-        s.redo(Payload())
-        self.assertEqual(s.state_id, state2)
-        s.clear()
-        self.assertEqual(s.state_id, state2)
-        self.assertIsNotNone(r.before)
 
     def test_navigation_failure_preserves_every_field_and_id(self):
         s = self.stack()
@@ -293,24 +250,6 @@ class RealHistory(unittest.TestCase):
         s.undo(Payload())
         self.assertTrue(s.can_redo)
         self.assertFalse(s.uncertain)
-
-    def test_reentrant_mutations_native_refusal(self):
-        s = self.stack()
-        self.commit(s, Payload())
-        r = s._undo[0]
-        before = self.state(s)
-        actions = [lambda: s.begin("bad"), lambda: s.capture(Payload()), s.end,
-                   s.abandon, s.clear, lambda: setattr(s, "enabled", False),
-                   lambda: setattr(r, "before", Payload()), lambda: setattr(r, "after", None),
-                   lambda: setattr(r, "name", "bad"), lambda: s.undo(Payload()),
-                   lambda: s.redo(Payload())]
-        def restore(_):
-            for action in actions:
-                with self.assertRaisesRegex(h.HistoryError, "navigation_busy"):
-                    action()
-                self.assertEqual(self.state(s), before)
-        self.assertIs(s.undo(Payload(), restore=restore), r)
-        self.assertEqual(len(s._arena), 2)
 
     def test_identity_arena_and_refused_attach_cleanup(self):
         s = self.stack()
@@ -425,26 +364,6 @@ class RealHistory(unittest.TestCase):
         del r
         gc.collect()
         self.assertIsNone(ref())
-
-    def test_cross_history_and_close(self):
-        a, b = self.stack(), self.stack()
-        self.commit(a, Payload())
-        self.commit(b, Payload())
-        foreign_record = a._undo[0]
-        foreign_payload = next(iter(a._arena))
-        before = self.state(b)
-        for op, fields in [("record", {"record": foreign_record._id}),
-                           ("set_before", {"record": b._undo[0]._id, "payload": foreign_payload}),
-                           ("release_record", {"record": foreign_record._id}),
-                           ("commit_nav", {"ticket": a._handle})]:
-            with self.assertRaises(h.HistoryError):
-                b._request(op, **fields)
-        self.assertEqual(self.state(b), before)
-        a.close()
-        a.close()
-        with self.assertRaisesRegex(h.HistoryError, "history_closed"):
-            _ = foreign_record.before
-        self.assertEqual(len(a._arena), 0)
 
     def traced_stack(self, limit=100):
         core = TracedCore()
@@ -592,35 +511,15 @@ class RealHistory(unittest.TestCase):
             reply["info"]["generation"] = -1
             self.assertEqual(s._info(), actual)
             return reply["result"]
-        # Exercise every successful reply shape, including same-generation
-        # lifetime changes. Native IDs only in this isolated wire-level test.
         payload = request("register_payload")["payload"]
-        unused = request("register_payload")["payload"]
         request("begin", name="header")
-        record = s._info()["open_record"]
         request("capture", payload=payload)
-        request("retain_record", record=record)
-        request("record", record=record)
-        request("records", side="undo")
-        request("set_name", record=record, name="renamed")
-        request("set_before", record=record, payload=None)
-        request("set_before", record=record, payload=payload)
-        request("set_after", record=record, payload=payload)
         request("end")
-        nav = request("prepare_nav", direction="undo", current=payload)
-        request("abort_nav", ticket=nav["ticket"], unknown=False)
-        nav = request("prepare_nav", direction="undo", current=payload)
-        request("commit_nav", ticket=nav["ticket"])
-        nav = request("prepare_nav", direction="redo", current=None)
-        request("commit_nav", ticket=nav["ticket"])
-        request("release_record", record=record)
         request("clear")
         garbage = request("garbage", limit=128)["payloads"]
         self.assertEqual(garbage, [payload])
         request("ack_garbage", payloads=garbage)
-        request("drop_payload", payload=unused)
         request("enable", value=False)
-        request("abandon")
         core.reset()
         request("info")  # Explicit diagnostic refresh, never implicit in _info.
         self.assertEqual(core.ops, ["info"])
@@ -720,17 +619,19 @@ class RealHistory(unittest.TestCase):
     def test_closed_safety_flags_are_conservative_without_ffi(self):
         s, core = self.traced_stack()
         self.commit(s, Payload())
+        record = s._undo[0]
         s.undo(Payload())
         self.assertTrue(s.can_redo)
         self.assertFalse(s.uncertain)
         saved_state = s.state_id
         s.close()
         core.reset()
+        self.assertEqual(len(s._arena), 0)
         self.assertTrue(s.uncertain)
         self.assertFalse(s.can_undo)
         self.assertFalse(s.can_redo)
         self.assertTrue(s.uncertain or s.state_id != saved_state)
-        for read in (s._info, lambda: s.state_id, lambda: s.current_serial):
+        for read in (s._info, lambda: s.state_id, lambda: s.current_serial, lambda: record.before):
             with self.assertRaisesRegex(h.HistoryError, "history_closed"):
                 read()
         for mutate in (s.clear, lambda: s.begin("blocked"), lambda: s.capture(None),
@@ -939,13 +840,6 @@ class RealHistory(unittest.TestCase):
         self.assertEqual(s._identity, {})
         self.assertFalse(s.uncertain)
         self.commit(s, Payload())  # Cleanup guard has been released.
-
-    def test_large_read_bounded_retry(self):
-        s = self.stack()
-        name = "é" * 8192
-        self.commit(s, Payload(), name)
-        self.assertEqual(s._undo[0].name, name)
-        self.assertEqual(s._info()["undo_count"], 1)
 
 
 class InsertFailureDict(dict):

@@ -637,3 +637,46 @@ fn concurrent_callers_are_serialized_and_handles_remain_owned() {
         code(json!({"op":"info","session":id}), "invalid_session");
     }
 }
+
+#[test]
+fn unicode_emoji_newline_replay_and_generation_count() {
+    let s = Session::new(json!([
+        ["Name", "first"],
+        ["NAME", "last"],
+        ["other", "two"],
+        ["drop", "yes"],
+        ["DROP", ""],
+        ["", "ignored"],
+        ["Σ", "Greek"],
+        ["emoji😀", "é\ntext"]
+    ]));
+    assert_eq!(
+        s.rows(),
+        json!([
+            ["Name", "last"],
+            ["other", "two"],
+            ["Σ", "Greek"],
+            ["emoji😀", "é\ntext"]
+        ])
+    );
+    assert_eq!(
+        s.ok(json!({"op":"get","key":"σ","exact":false}))["value"],
+        "Greek"
+    );
+    s.set("NAME", json!("new"));
+    assert_eq!(
+        s.ok(json!({"op":"at","index":0}))["row"],
+        json!(["Name", "new"])
+    );
+    s.set("name", Value::Null);
+    s.set("NAME", json!("reinserted"));
+    assert_eq!(s.rows()[3], json!(["NAME", "reinserted"]));
+    assert_eq!(s.info()["generation"], 3);
+}
+
+#[test]
+fn strict_request_errors_bool_index_and_extra_info_field() {
+    let s = Session::new(json!([]));
+    s.code(json!({"op":"at","index":true}), "invalid_request");
+    s.code(json!({"op":"info","extra":true}), "invalid_request");
+}
