@@ -3175,25 +3175,14 @@ def wire_from_curves(dicts):
 def face_from_curve_loops(loops):
     """A planar `TopoDS_Face` from boundary loops (outer first, then holes).
 
-    `ShapeFix_Face` sets the hole wires' orientation: a hole must run opposite to the outer
-    boundary, and a serialized loop does not know which way it was walked.
+    NATIVE: the loops travel as a transient `planar_face` recipe, so a live face and its
+    replay run the same C++ (`BRepBuilderAPI_MakeFace` + `ShapeFix_Face`, which sets the
+    hole wires' orientation: a serialized loop does not know which way it was walked).
     """
     _need()
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-    from OCP.ShapeFix import ShapeFix_Face
-
     if not loops:
         raise KernelError("a planar face needs at least its outer boundary")
-    wires = [wire_from_curves(loop) for loop in loops]
-    mk = BRepBuilderAPI_MakeFace(wires[0], True)
-    if not mk.IsDone():
-        raise KernelError("the outer boundary is not a closed PLANAR loop")
-    for w in wires[1:]:
-        mk.Add(w)
-    fix = ShapeFix_Face(mk.Face())
-    fix.FixOrientation()
-    fix.Perform()
-    return fix.Face()
+    return _downcast(from_recipe({"kind": "planar_face", "loops": list(loops)}))
 
 
 def _edge_dict(edge):
