@@ -40,6 +40,10 @@ analysis = _load("narwhal3d.analysis", "narwhal3d/analysis.py")
 model = _load("narwhal3d.model", "narwhal3d/model.py")
 _load("narwhal3d.options", "narwhal3d/options.py")
 commands = _load("narwhal3d.commands", "narwhal3d/commands.py")
+
+# Since the A5 flip, matrix_world is written through the runtime's native scene service,
+# which a headless interpreter does not have; write it on the stand-in object instead.
+bridge.set_matrix_world = lambda ob, matrix: setattr(ob, "matrix_world", matrix)
 from narwhal3d import kernel  # noqa: E402
 from narwhal3d.kernel import occt_backend as ob  # noqa: E402
 

@@ -61,6 +61,11 @@ bridge = _load("narwhal3d.bridge", "narwhal3d/bridge.py")
 model = _load("narwhal3d.model", "narwhal3d/model.py")
 _load("narwhal3d.options", "narwhal3d/options.py")
 commands = _load("narwhal3d.commands", "narwhal3d/commands.py")
+
+# Since the A5 flip, display removal goes through the runtime's native scene service, which a
+# headless interpreter does not have; remove through the bpy stub instead.
+bridge.remove_objects_from_scene = lambda objects: [
+    sys.modules["bpy"].data.objects.remove(ob, do_unlink=True) for ob in objects if ob is not None]
 state = _load("narwhal3d.state", "narwhal3d/state.py")
 
 checks = 0

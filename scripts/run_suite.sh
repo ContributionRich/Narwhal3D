@@ -71,6 +71,12 @@ trap 'exit 143' TERM
 mkdir "$RUN_SCRATCH/tmp"
 export TMPDIR="$RUN_SCRATCH/tmp"
 export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}winemenubuilder.exe=d"
+# Owner data isolation, as in run_tests.sh: a suite never resolves the owner's real data
+# directory, session log or save-shadow ledger.
+export NARWHAL3D_DATA_DIR="$RUN_SCRATCH/owner-isolation/data"
+export NARWHAL3D_LOG_DIR="$RUN_SCRATCH/owner-isolation/logs"
+export NARWHAL_RUN_TESTS_ISOLATED=1
+mkdir -p "$NARWHAL3D_DATA_DIR" "$NARWHAL3D_LOG_DIR"
 
 cd "$ROOT"
 in_blender_suites() {
