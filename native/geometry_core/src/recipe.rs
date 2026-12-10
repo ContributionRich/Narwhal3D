@@ -37,6 +37,7 @@ pub const NATIVE_KINDS: &[&str] = &[
     "extrusion",
     "face",
     "fillet",
+    "infinite_plane",
     "join_exact",
     "local_move",
     "native_master",
@@ -263,6 +264,7 @@ pub(crate) const RECIPE_SCHEMAS: &[(&str, &[KeySpec])] = &[
     ),
     ("face", &[req("a", Dict), req("index", Number)]),
     ("fillet", BEVEL_KEYS),
+    ("infinite_plane", &[req("a", Dict)]),
     (
         "join_exact",
         &[

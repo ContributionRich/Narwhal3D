@@ -72,6 +72,7 @@ extern "C" {
     ) -> i32;
     fn narwhal_occt_adapter_replay_revolve(context: *mut c_void, v: *const f64) -> i32;
     fn narwhal_occt_adapter_replay_planar_face(context: *mut c_void, count: usize) -> i32;
+    fn narwhal_occt_adapter_replay_infinite_plane(context: *mut c_void) -> i32;
 }
 
 fn finite(value: &Value, what: &str) -> Result<f64, Refusal> {
@@ -378,6 +379,18 @@ pub(crate) fn eval_profile_kind(
             };
             replay.check(status, kind)?;
         }
+        "infinite_plane" => {
+            operand(need("a")?)?;
+            let status = unsafe { narwhal_occt_adapter_replay_infinite_plane(replay.context()) };
+            if crate::adapter_error(status) == crate::ERROR_POLICY_REFUSED {
+                return Err(Refusal {
+                    code: crate::ERROR_POLICY_REFUSED,
+                    detail: "the \"infinite_plane\" recipe: the operand is not one planar face"
+                        .into(),
+                });
+            }
+            replay.check(status, kind)?;
+        }
         "prism" => {
             let d = vec3(Some(need("dir")?), "dir")?;
             operand(need("a")?)?;
@@ -670,6 +683,34 @@ pub unsafe extern "C" fn narwhal_geometry_core_split_face_v1(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn infinite_plane_is_exact_and_refuses_non_planar_operands() {
+        use crate::recipe::replay_recipe;
+        let square = r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[0,0,0],[4,0,0],[4,3,0],[0,3,0],[0,0,0]]}]]}"#;
+        let ok = format!(r#"{{"kind":"infinite_plane","a":{square}}}"#);
+        let plane = replay_recipe(ok.as_bytes(), 0).expect("a planar face has an infinite plane");
+        // The UNBOUNDED plane: its exact BinTools bytes differ from the trimmed square's.
+        let trimmed = replay_recipe(square.as_bytes(), 0).unwrap();
+        assert_ne!(plane, trimmed);
+        for (json, needle) in [
+            // a cylinder wall is one face, but not planar
+            (
+                r#"{"kind":"infinite_plane","a":{"kind":"extrusion","profile":{"ctype":"circle","center":[0,0,0],"normal":[0,0,1],"radius":3},"dir":[0,0,5],"solid":false}}"#,
+                "not one planar face",
+            ),
+            // a box is six planar faces, not ONE
+            (
+                r#"{"kind":"infinite_plane","a":{"kind":"box","dx":1,"dy":1,"dz":1}}"#,
+                "not one planar face",
+            ),
+            (r#"{"kind":"infinite_plane"}"#, "'a'"),
+        ] {
+            let r = replay_recipe(json.as_bytes(), 0).expect_err(json);
+            assert!(r.detail.contains(needle), "{json}: {}", r.detail);
+        }
+    }
+
     use super::*;
 
     #[test]

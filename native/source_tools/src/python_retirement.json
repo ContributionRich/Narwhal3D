@@ -2206,6 +2206,32 @@
       },
       "issue": null,
       "note": "A cylinder wall r3 h5 cut by lines at 90/270 degrees is two 15pi halves natively."
+    },
+    {
+      "id": "occt-python-infinite-plane",
+      "python_file": "narwhal3d/kernel/occt_backend.py",
+      "symbols": [
+        "infinite_plane_face"
+      ],
+      "bytes": 648,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core recipe kind infinite_plane: src/recipe_profiles.rs + cpp/recipe_profiles.inc narwhal_occt_adapter_replay_infinite_plane (BRepBuilderAPI_MakeFace of the face own gp_Pln), reached through occt_backend.from_recipe",
+      "status": "retired",
+      "reachable": "none: the only caller, IntersectCmd InfinitePlane (commands.py), now replays an infinite_plane recipe over a native_master snapshot of the face",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/recipe_profiles.rs",
+          "spike/test_curve_tools.py"
+        ],
+        "mutants": [
+          "cpp replay_infinite_plane one-face check disabled: infinite_plane_is_exact_and_refuses_non_planar_operands RED (a box accepted)",
+          "cpp planarity check disabled: same Rust test RED (cylinder wall: OCCT operation failed, not refused by name)",
+          "cpp pushes the trimmed face instead of the unbounded plane: spike/test_curve_tools.py InfinitePlane RED (0 intersections instead of (10,0,0))",
+          "def infinite_plane_face reintroduced: ledger check RED"
+        ]
+      },
+      "issue": null,
+      "note": "New native kind; the Python OCP twin is deleted. Exact: the unbounded plane, never a mesh."
     }
   ]
 }
