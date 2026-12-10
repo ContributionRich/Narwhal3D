@@ -304,6 +304,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and reviewed PR #419 (Check NURBS FFI input/output overlap before derefe),
 // and reviewed PR #413 (SVG/vector-export suites to Rust),
 // and reviewed PR #414 (STL/OBJ/DXF suites to Rust),
+// and reviewed PR #417 (alias/macro/command-search suites to Rust),
 // and the native input-event actual-host suite (#216),
 // and the native startup entry (#218: native/startup replaces spike/test_open_arg.py),
 // and the out-of-process save shadow and S4 native writer suites,
@@ -313,7 +314,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
 // and PR #298 (ExtrudeCrv / ExtrudeSrf options).
 const REVIEWED_DISPATCH_SHA: &str =
-    "fbda569393218d29758b59a1b6693b312f653abf74b85b06fc87c51463522bd9";
+    "a8736d9e0eeb3c8a7621bef04d170aed43984bbc55fb12915c19d90f3b5ff0f4";
 const REVIEWED_ADDITIONS: [&str; 65] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
@@ -508,7 +509,7 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 9] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 11] = [
     // #328: SVG path and vector-export suites moved into pure_core Rust tests; trimmed host boundary suites remain.
     (
         r#"    spike/test_native_macro_plan.py
@@ -628,6 +629,16 @@ done
     spike/test_native_stl.py
     spike/test_stl_import_boundary.py
 "#,
+    ),
+    // Alias/macro/macro-plan/command-search computational suites moved into pure_core
+    // Rust tests (#326); one trimmed host-adapter smoke suite per feature remains.
+    (
+        "    spike/test_macro.py\n    spike/test_native_macro_plan.py\n",
+        "    spike/test_macro.py\n    spike/test_native_macro.py\n    spike/test_macro_plan.py\n    spike/test_native_macro_plan.py\n",
+    ),
+    (
+        "    spike/test_native_search02_adapter.py\n",
+        "    spike/test_native_command_search.py\n",
     ),
 ];
 fn actual_dispatch(source: &str) -> String {

@@ -388,7 +388,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "spike/test_native_arclength.py",
             "spike/test_native_coil.py",
             "spike/test_native_coil_preview.py",
-            "spike/test_native_command_search.py",
+            "spike/test_native_search02_adapter.py",
             "spike/test_native_curve_samples.py",
             "spike/test_native_display_samples.py",
             "spike/test_native_dxf.py",

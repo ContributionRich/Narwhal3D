@@ -1010,9 +1010,6 @@ fn pure_core_manifest_is_exactly_the_reviewed_suite_set() {
         "spike/test_joinchain_owned.py",
         "spike/test_line_samples.py",
         "spike/test_macro.py",
-        "spike/test_macro_owned.py",
-        "spike/test_macro_plan.py",
-        "spike/test_macro_plan_owned.py",
         "spike/test_native_admission_owned.py",
         "spike/test_native_arclength.py",
         "spike/test_native_bearing.py",
@@ -1020,7 +1017,6 @@ fn pure_core_manifest_is_exactly_the_reviewed_suite_set() {
         "spike/test_native_calc.py",
         "spike/test_native_coil.py",
         "spike/test_native_coil_preview.py",
-        "spike/test_native_command_search.py",
         "spike/test_native_coords.py",
         "spike/test_native_curve_samples.py",
         "spike/test_native_display_samples.py",
@@ -1028,7 +1024,6 @@ fn pure_core_manifest_is_exactly_the_reviewed_suite_set() {
         "spike/test_native_interpolate.py",
         "spike/test_native_intersect.py",
         "spike/test_native_joinchain.py",
-        "spike/test_native_macro.py",
         "spike/test_native_macro_plan.py",
         "spike/test_native_math_error_format.py",
         "spike/test_native_nearest.py",
@@ -1038,9 +1033,6 @@ fn pure_core_manifest_is_exactly_the_reviewed_suite_set() {
         "spike/test_native_pickconstraint.py",
         "spike/test_native_rebuild_fit.py",
         "spike/test_native_search02_adapter.py",
-        "spike/test_native_search02_consumers.py",
-        "spike/test_native_search02_contract.py",
-        "spike/test_native_search02_ffi.py",
         "spike/test_native_stl.py",
         "spike/test_native_svgpath.py",
         "spike/test_native_tessellate.py",
@@ -1085,7 +1077,7 @@ fn pure_core_manifest_is_exactly_the_reviewed_suite_set() {
     ]
     .into_iter()
     .collect();
-    assert_eq!(expected.len(), 94);
+    assert_eq!(expected.len(), 86);
     let metadata = rpc(json!({"op":"pure_gate_metadata"})).unwrap();
     // The wire form the Python callers decode: a tuple of suite paths.
     let actual: std::collections::BTreeSet<&str> = metadata["PURE_CORE_PYTESTS"]["$tuple"]
