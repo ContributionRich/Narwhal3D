@@ -332,9 +332,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 // and PR #456 (Extend Join=Yes and Join=No output planner and integration suite).
 // Gate29 integration: union of the #456 Extend Join suite and the selection-state suite.
+// and PR #490 / Issue #369 (Rust UI-core viewport chrome snapshot suite).
 const REVIEWED_DISPATCH_SHA: &str =
-    "62e91bda2a0969c5a4661a454a9e189388bdf54d8d6b84877d0baef42bed255e";
-const REVIEWED_ADDITIONS: [&str; 81] = [
+    "5b66d094b03e4d3a598e0dec9114f220fba51ef9a0b734df9ac0c7c1a804c4ca";
+const REVIEWED_ADDITIONS: [&str; 82] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -560,6 +561,9 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_native_selection_state.py
 "#,
     r#"    spike/test_extend_join_modes.py
+"#,
+    r#"    run "Rust UI-core viewport chrome" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
+        "$PYTHON" -B spike/test_ui_viewport_chrome.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
