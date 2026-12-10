@@ -3,10 +3,11 @@
 
 scripts/check_pure_core.py probes the built library. This test pins the behaviour around it:
 the probe accepts the library named by NARWHAL_PURE_CORE with the pinned witness answers,
-refuses a library without the export, and native_nearest keeps polylines on the SDK
-callback search on every platform that has not qualified the export, and on any rhino3dm
-whose own PointAt and DerivativeAt fail the polyline parity check. Run with the bundled
-runtime:
+refuses a library without the export. native_nearest no longer routes through it: every
+platform searches a polyline from its record with narwhal_pure_core_nearest_on_curve_record,
+which runs the same Rust evaluator (native/pure_core/tests/nearest_record_golden.rs compares
+it with the SDK within 1e-9), so no SDK callback and no parity gate remain. Run with the
+bundled runtime:
   NARWHAL_PURE_CORE=$PWD/native/pure_core/target/x86_64-unknown-linux-gnu/release/libnarwhal_pure_core.so \
       tools/blender-patched/5.2/python/bin/python3.13 spike/test_pure_core_polyline_nearest_gate.py
 """
@@ -72,57 +73,28 @@ if sys.platform == "linux" and LIBM:
 else:
     print("  skip libm negative (not Linux, or no libm found)")
 
-print("\n-- native_nearest: the polyline route is live only where qualified --")
+print("\n-- native_nearest: polylines are searched from their record on every platform --")
 if not LIBRARY:
     check(False, "NARWHAL_PURE_CORE names the library for the routing checks")
 else:
     os.environ["NARWHAL_PURE_CORE"] = LIBRARY
     load("nurbs_data")
     native = load("native_nearest")
-    here = (sys.platform, platform.machine())
-    check(native.POLYLINE_QUALIFIED_PLATFORMS
-          == gate.PURE_CORE_POLYLINE_NEAREST_QUALIFIED_PLATFORMS,
-          "the runtime platform set equals the qualification record in check_pure_core")
     rect = r3.PolylineCurve([r3.Point3d(*p) for p in
                              ((0, 0, 0), (4, 0, 0), (4, 2, 0), (0, 2, 0), (0, 0, 0))])
     expected = (0.5, (2.0, 0.0, 0.0), 1.0, False)
-
-    def rust_rows():
-        return native._polyline_rows(native.pack(rect), [(2.0, -1.0, 0.0)])
-
-    native._polyline_state = None
-    if here in native.POLYLINE_QUALIFIED_PLATFORMS:
-        check(native.polyline_capability() == "qualified",
-              f"{here} is qualified, its library carries the export and its rhino3dm passes parity")
-        check(rust_rows() == [expected], f"{here} answers a Rectangle query through the export")
-    else:
-        check(native.polyline_capability().startswith("not qualified"),
-              f"{here} is not qualified, so the export is reported off")
     real_platform, real_machine = sys.platform, platform.machine
     try:
-        for plat, machine in (("win32", "AMD64"), ("linux", "aarch64"), ("darwin", "arm64")):
+        for plat, machine in ((real_platform, real_machine()), ("win32", "AMD64"), ("linux", "aarch64")):
             sys.platform, platform.machine = plat, (lambda m=machine: m)
-            native._polyline_state = None
-            check(native.polyline_capability().startswith(f"not qualified on {plat}/{machine}")
-                  and rust_rows() is None
-                  and native.search(native.pack(rect), (2.0, -1.0, 0.0)) == expected,
-                  f"{plat}/{machine} keeps the SDK callback search, with the same answer")
+            callbacks = native._native_callback_calls
+            packed = native.pack(rect)
+            check(isinstance(packed, native.RecordCurve)
+                  and native.search(packed, (2.0, -1.0, 0.0)) == expected
+                  and native._native_callback_calls == callbacks,
+                  f"{plat}/{machine}: a Rectangle is answered from its record, with no SDK callback")
     finally:
         sys.platform, platform.machine = real_platform, real_machine
-        native._polyline_state = None
-    # An SDK whose own PointAt rounds differently (a fused multiply-add) gives different
-    # reference answers on the witnesses: model that by nudging the reference.
-    real_search = native._callback_search
-    native._callback_search = lambda packed, q: (lambda t, p, d, e: (t, (p[0] + 2.0 ** -40, p[1], p[2]), d, e))(*real_search(packed, q))
-    try:
-        native._polyline_state = None
-        check("differ" in native.polyline_capability() and rust_rows() is None,
-              "an SDK that fails the witness parity keeps the SDK callback search")
-    finally:
-        native._callback_search = real_search
-        native._polyline_state = None
-    check(native.polyline_capability() == "qualified" or here not in native.POLYLINE_QUALIFIED_PLATFORMS,
-          "the parity check passes again with the real SDK")
 
 failed = sum(not ok for ok, _ in checks)
 print(f"\n{len(checks) - failed}/{len(checks)} passed")

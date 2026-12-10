@@ -1646,6 +1646,73 @@
       },
       "issue": 389,
       "note": "Deleted _sub/_add/_scale/_dot/_unit/_angle_dir and all Python fallback math in pickconstraint.py, ortho.py, and ui.py typed_size_cursor."
+    },
+    {
+      "id": "nearest-polyline-qualification-route",
+      "python_file": "narwhal3d/native_nearest.py",
+      "symbols": [
+        "PolylineCallbackCurve",
+        "_polyline_call",
+        "_polyline_rows",
+        "_polyline_witnesses",
+        "_polyline_parity",
+        "_row_bits",
+        "_polyline_binding",
+        "polyline_capability",
+        "POLYLINE_QUALIFIED_PLATFORMS",
+        "_polyline_state",
+        "_native_polyline_calls"
+      ],
+      "bytes": 6833,
+      "native_adapter": "narwhal3d/native_nearest.py",
+      "native_replacement": "native/pure_core/src/nearest_record.rs narwhal_pure_core_nearest_on_curve_record",
+      "status": "retired",
+      "reachable": "none: every PolylineCurve packs its Encode() record and is searched by the record export on every platform; the Python platform gate, bitwise SDK witness parity and callback fallback for polylines are gone",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/nearest_record_golden.rs",
+          "native/pure_core/tests/fixtures/nearest_record_host_linux.tsv",
+          "spike/test_native_nearest.py",
+          "spike/test_polyline_nearest.py",
+          "spike/test_pure_core_polyline_nearest_gate.py"
+        ],
+        "mutants": [
+          "narwhal3d/native_nearest.py pack returns CallbackCurve for record classes: test_native_nearest 5 and test_polyline_nearest 6 checks RED",
+          "native/pure_core/src/nearest_record.rs polyline first derivative x2: nearest_record_golden searches and evaluations RED"
+        ]
+      },
+      "note": "Deleted the polyline-only route (Python qualification, 4 witness polylines' bitwise parity against SDK callbacks, platform set) of narwhal_pure_core_nearest_on_polyline; _polyline_witness_curves keeps the three witness polylines the polyline SAMPLE parity still uses. The Rust export nearest_on_polyline stays for scripts/check_pure_core.py and its Rust tests."
+    },
+    {
+      "id": "nearest-sdk-callbacks-line-arc-polyline-polycurve",
+      "python_file": "narwhal3d/native_nearest.py",
+      "symbols": [
+        "pack",
+        "search",
+        "search_many"
+      ],
+      "inline": true,
+      "bytes": 649,
+      "native_adapter": "narwhal3d/native_nearest.py",
+      "native_replacement": "native/pure_core/src/nearest_record.rs narwhal_pure_core_nearest_on_curve_record (ON_LineCurve, ON_ArcCurve, ON_PolylineCurve, ON_NurbsCurve and ON_PolyCurve Evaluate from the Encode() record)",
+      "status": "retired",
+      "reachable": "none for LineCurve, ArcCurve, PolylineCurve and PolyCurve whose record Rust reads: no PointAt/DerivativeAt callback per evaluation. _callback_search remains only for a curve Rust cannot read (another class, a proxy, an invalid curve, a polycurve with such a segment), decided once in pack",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/nearest_record_golden.rs",
+          "native/pure_core/tests/fixtures/nearest_record_host_linux.tsv",
+          "spike/test_native_nearest.py",
+          "spike/test_polyline_nearest.py"
+        ],
+        "mutants": [
+          "nearest_record.rs arc angle rate (scale *= rat -> 1.0), angle map (drop a0 term), radius field, derivative rotation sign: nearest_record_golden RED",
+          "nearest_record.rs line derivative / dt -> * dt and line parameter: RED",
+          "nearest_record.rs polycurve segment map b*s0+a*s1 swapped, first and second derivative chain factor dropped: RED",
+          "nearest_record.rs NURBS segment second derivative +1e-6: RED",
+          "native_nearest.py ArcCurve dropped from _RECORD_CLASSES: test_native_nearest 2 checks RED; closed flag inverted and SpanCount+1: test_native_nearest and test_polyline_nearest RED"
+        ]
+      },
+      "note": "Inline: the per-evaluation SDK callback branches for these classes were deleted from pack/search/search_many; the hosts remain. Callback answers on 253 SDK-captured searches and 575 SDK DerivativeAt evaluations agree within 1e-9; 480 seeded polyline searches and the frozen host corpus for line, polyline and polycurve are bit-identical."
     }
   ]
 }

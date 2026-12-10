@@ -14,8 +14,10 @@ Parity is exact: on a `NurbsCurve` the native search returns the same parameter,
 point, distance and end flag as the captured original search, bit for bit. Rust evaluates the
 curve with openNURBS's own algorithms (span search, Bezier de Casteljau and Lee,
 basis functions and derivatives, quotient rule) in openNURBS's operation order, and
-mirrors every arithmetic step of the Python search. Other curves (a line, polyline or poly curve) retain their original SDK evaluation
-through native callback search; no Python numerical search remains.
+mirrors every arithmetic step of the Python search. Other curves (a line, polyline or poly curve)
+are searched from their Encode() record, read once, with Rust evaluating the class's own exact
+data (native/pure_core/tests/nearest_record_golden.rs holds the SDK comparison); no Python
+numerical search and no per-evaluation SDK callback remains for them.
 
 Tie rule: both scan the same candidates in the same order (samples by parameter,
 then Newton results by seed) and keep the first strictly smaller distance, so an
@@ -149,21 +151,45 @@ def frozen_fields(curve, count):
 
 for name, curve in FIXTURES.items():
     cache = nearest.NearCache(curve)
-    before = native._native_calls + native._native_callback_calls + native._native_polyline_calls
+    before = native._native_calls + native._native_callback_calls + native._native_record_calls
+    callbacks = native._native_callback_calls
     queries = queries_for(curve, 150)
     got = [nearest.near_point(curve, q, cache, TOL) for q in queries]
     is_nurbs = isinstance(curve, r3.NurbsCurve)
     want = [answer[1] for answer in frozen_fields(curve, 150)]
     check(cache.packed is not None and got == want
           and native._native_calls + native._native_callback_calls
-          + native._native_polyline_calls > before,
+          + native._native_record_calls > before,
           f"{name}: all {len(queries)} original host queries, type packing/routing")
+    if not is_nurbs:
+        check(isinstance(cache.packed, native.RecordCurve)
+              and native._native_callback_calls == callbacks,
+              f"{name}: searched from its record in Rust, with no SDK callback")
     if is_nurbs:
         packed = cache.packed
         check(list(packed.knots) == list(curve.Knots.ToList())
               and list(packed.cvs) == [v for cp in curve.Points for v in (cp.X, cp.Y, cp.Z, cp.W)]
               and packed.order == curve.Order and packed.rational == curve.IsRational
               and packed.closed == curve.IsClosed, f"{name}: real homogeneous adapter framing")
+
+print("\n-- an ArcCurve (Arc, Circle) is searched from its record, with its own parameter --")
+arc_curves = {
+    "ArcCurve arc": r3.ArcCurve.CreateFromArc(
+        r3.Arc(r3.Point3d(1, 0, 0.5), r3.Point3d(3, 2.5, 0), r3.Point3d(6, -1, 1))),
+    "ArcCurve circle": r3.ArcCurve.CreateFromCircle(r3.Circle(r3.Point3d(-2, 1, 0), 3.5)),
+}
+for name, curve in arc_curves.items():
+    packed = native.pack(curve)
+    d = curve.Domain
+    targets = [(curve.PointAt(d.T0 + (d.T1 - d.T0) * k / 7).X + 0.3, curve.PointAt(d.T0 + (d.T1 - d.T0) * k / 7).Y - 0.2, 0.4)
+               for k in range(8)]
+    callbacks = native._native_callback_calls
+    got = native.search_many(packed, targets)
+    want = [native._callback_search(native.CallbackCurve(curve), q) for q in targets]
+    check(isinstance(packed, native.RecordCurve) and native._native_callback_calls == callbacks + len(targets)
+          and all(abs(g[0] - w[0]) <= 1e-9 * max(1, abs(w[0])) and math.dist(g[1], w[1]) <= 1e-9
+                  and g[3] == w[3] for g, w in zip(got, want)),
+          f"{name}: 8 searches from its record equal the SDK callback search within 1e-9")
 
 edited = FIXTURES["rational cubic"].Duplicate()
 old = native.pack(edited)
@@ -215,7 +241,7 @@ p1 = osnap._refine_near(target, (4.0, 1.0, 0.0))
 check(native._native_calls > before and target._near is not None, "Near takes the Rust route and caches the curve")
 check(nearest.near_point(FIXTURES["poly curve"], (5.0, 1.0, 0.0), nearest.NearCache(FIXTURES["poly curve"]), TOL)
       == nearest.closest_point_on_curve(FIXTURES["poly curve"], (5.0, 1.0, 0.0), TOL).point,
-      "a poly curve uses native search with its original SDK callbacks")
+      "a poly curve uses native search on its record")
 check(p1 == nearest.closest_point_on_curve(target.curve, (4.0, 1.0, 0.0)).point,
       "and returns the Python point")
 os.environ["NARWHAL_PURE_CORE"] = os.path.join(ROOT, "no-such-library.so")

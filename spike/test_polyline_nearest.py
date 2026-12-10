@@ -8,8 +8,9 @@ gate's release build:
 
 Polyline and Rectangle make `PolylineCurve`s, which the nearest search answered through
 the callback export: Rust searches, but every PointAt and DerivativeAt(t, 2) is a ctypes
-callback into rhino3dm (~0.6 ms a query). ``narwhal_pure_core_nearest_on_polyline`` runs
-the same search with ``ON_PolylineCurve::Evaluate`` ported, for every target at once.
+callback into rhino3dm (~0.6 ms a query). ``narwhal_pure_core_nearest_on_curve_record`` runs
+the same search on the curve's record with ``ON_PolylineCurve::Evaluate`` ported, for every
+target at once, on every platform.
 Parity is exact: every answer (t, point, distance, method, end and ambiguity flags) equals
 the callback search's.
 """
@@ -62,23 +63,23 @@ P = r3.Point3d
 
 @contextlib.contextmanager
 def callbacks_only():
-    """The polyline route switched off: the reference callback search answers."""
-    native._polyline_binding()
-    saved = native._polyline_state
-    native._polyline_state = (saved[0], None, "switched off by the test")
+    """The record route switched off: the reference callback search answers."""
+    saved = native.pack
+    native.pack = lambda c: (native.CallbackCurve(c) if isinstance(c, native._RECORD_CLASSES)
+                             else saved(c))
     try:
         yield
     finally:
-        native._polyline_state = saved
+        native.pack = saved
 
 
 def fields(r):
     return (r.t, tuple(r.point), r.distance, r.method, r.at_end, r.ambiguous)
 
 
-print("\n-- the route is qualified here --")
-capability = native.polyline_capability()
-check(capability == "qualified", f"polyline route: {capability}")
+print("\n-- a polyline is searched from its record --")
+check(isinstance(native.pack(r3.PolylineCurve([P(0, 0, 0), P(1, 2, 0)])), native.RecordCurve),
+      "a PolylineCurve packs its record")
 
 print("\n-- a seeded sweep: every answer equals the callback search's, bit for bit --")
 rng = random.Random(20261122)
@@ -120,7 +121,7 @@ def random_targets(curve, n):
 
 
 curves = queries = equal = batch_equal = 0
-before = native._native_polyline_calls
+before = native._native_record_calls
 rust_s = callback_s = 0.0
 while curves < 60:
     curve = random_polyline()
@@ -141,7 +142,7 @@ while curves < 60:
     queries += len(targets)
     equal += sum(fields(a) == fields(b) for a, b in zip(got, want))
     batch_equal += sum(fields(a) == fields(b) for a, b in zip(many, want))
-calls = native._native_polyline_calls - before
+calls = native._native_record_calls - before
 check(equal == batch_equal == queries == 480 and calls >= curves,
       f"{equal}/{queries} single and {batch_equal}/{queries} batched answers bit-identical "
       f"({calls} Rust calls); callbacks {callback_s * 1e3:.0f} ms for the single queries, "
@@ -165,9 +166,9 @@ def overlap(a, b):
 
 
 for label, a, b in (("a line on a Rectangle edge", edge, rect), ("a cubic on a Rectangle", wave, rect)):
-    before = native._native_polyline_calls
+    before = native._native_record_calls
     got = overlap(a, b)
-    taken = native._native_polyline_calls - before
+    taken = native._native_record_calls - before
     with callbacks_only():
         want = overlap(a, b)
     check(got == want and taken > 0,
@@ -183,15 +184,15 @@ except Exception as exc:  # noqa: BLE001
     raised = type(exc).__name__
 check(raised == "NearestInputError", f"a NaN target still raises NearestInputError ({raised})")
 packed = native.pack(rect)
-check(isinstance(packed, native.PolylineCallbackCurve) and packed.record is not None,
+check(isinstance(packed, native.RecordCurve) and packed.record,
       "a valid PolylineCurve is packed with its record")
 coincident = r3.PolylineCurve([P(0, 0, 0), P(1, 0, 0), P(1, 0, 0), P(2, 1, 0)])
 packed = native.pack(coincident)
-check(not coincident.IsValid and packed.record is None,
+check(not coincident.IsValid and type(packed) is native.CallbackCurve,
       "an invalid polyline (repeated point) carries no record: SDK callbacks answer it")
-before = native._native_polyline_calls
+before = native._native_record_calls
 nearest.closest_point_on_curve(edge, (4.0, 1.0, 0.0))
-check(native._native_polyline_calls == before, "a LineCurve does not take the polyline route")
+check(native._native_record_calls == before + 1, "a LineCurve is searched from its record too")
 
 print("\n-- timing (i7-9700K: 121 queries on a Rectangle, closest_many 71 -> 0.4 ms) --")
 pts = [(rng.uniform(0, 11), rng.uniform(-3, 3), 0.0) for _ in range(121)]
