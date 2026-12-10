@@ -309,6 +309,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and reviewed PR #391 Implement remaining FilletEdge and ChamferEdge options (Refs,
 // and reviewed PR #420 Port print2d curve-to-cubic conversion and page layout to pu,
 // and reviewed PR #426 Port SVG import document walk to pure_core and retire Python,
+// and reviewed PR #435 Retire curve-construction Python test suites into pure_core ,
 // and the native input-event actual-host suite (#216),
 // and the native startup entry (#218: native/startup replaces spike/test_open_arg.py),
 // and the out-of-process save shadow and S4 native writer suites,
@@ -318,7 +319,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
 // and PR #298 (ExtrudeCrv / ExtrudeSrf options).
 const REVIEWED_DISPATCH_SHA: &str =
-    "267053982390c48448f5cf59e077da1f920afbe9ea297ce9cc5fa152c7cd079c";
+    "7dadf7755acf1538ed999d441c8ba23bdf199ecfc0df682bc0968777a6214b7e";
 const REVIEWED_ADDITIONS: [&str; 70] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
@@ -525,7 +526,7 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 11] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 13] = [
     // #328: SVG path and vector-export suites moved into pure_core Rust tests; trimmed host boundary suites remain.
     (
         r#"    spike/test_native_macro_plan.py
@@ -655,6 +656,17 @@ done
     (
         "    spike/test_native_search02_adapter.py\n",
         "    spike/test_native_command_search.py\n",
+    ),
+    // Curve-construction test retirement (#331, PR #435): numeric/ABI cases moved into
+    // native/pure_core/tests/curve_construction_host_cases.rs and trimmed host smokes.
+    // Applied after #417's command-search pair above.
+    (
+        "    spike/test_native_command_search.py\n    spike/test_coil_owned.py\n",
+        "    spike/test_native_command_search.py\n    spike/test_native_coil.py\n    spike/test_coil_owned.py\n",
+    ),
+    (
+        "    spike/test_rebuild_performance.py\n    spike/test_native_tween.py\n",
+        "    spike/test_rebuild_performance.py\n    spike/test_native_interpolate.py\n    spike/test_interpolate_owned_boundary.py\n    spike/test_native_tween.py\n",
     ),
 ];
 fn actual_dispatch(source: &str) -> String {

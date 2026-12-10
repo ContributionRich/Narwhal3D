@@ -1,45 +1,19 @@
-"""Native-only Join ABI contract: the compatibility / fail-closed layer.
+"""Native-only Join-chain host-adapter smoke: ABI boundary, delegate mapping, and key identity.
 
-This is the COMPAT half of the Join qualification. The retired independent
-Python oracle (``spike/joinchain_reference.py``) is retired; its decisions are
-replayed by the Rust integration test ``native/pure_core/tests/joinchain_golden.rs``
-against the real C ABI, and the delegate's Python mapping is exercised by
-``spike/test_joinchain_owned.py``. This file owns what the ABI layer must do:
-
-  * the binding is discovered (building the crate if the .so is absent) and the
-    joinchain export is resolvable;
-  * every nonempty input uses the native route under either compatibility flag,
-    and the counter increments exactly once per call;
-  * empty input verifies the binding but never invokes the unsupported n=0 ABI;
-  * invalid numeric input (non-finite / negative tolerance, non-finite or
-    index-unrepresentable coordinates, subnormal tolerance) is refused without
-    replaying anything;
-  * a failed ABI return or exception, and a ``None`` packed result, fail closed
-    without counting or falling back;
-  * the packed output validator stays strict (gaps, trailing members, flags,
-    partition, non-finite / malformed ends);
-  * a missing, unreadable, stale-ABI or missing-export library fails closed.
-
-It asserts a few live native-route outputs against the golden fixture (captured
-once from the retired reference) so the COMPAT layer is checked against real
-expected data, but it no longer re-runs the differential / random / boundary
-loops (those are Rust) nor the delegate-mapping / key / error-message contract
-(that is the owned test).
-
-Defaults use production and NARWHAL_PURE_CORE. Candidate qualification:
-  python3 spike/test_native_joinchain.py --module tmp/rust13-joinchain-candidate.py
-Optional --library selects an explicit library, without building shared code.
+All 9429 golden oracle cases and direct C ABI numeric/boundary refusals live in Rust
+(`joinchain_golden.rs`, `curve_construction_host_cases.rs`). This trimmed suite retains
+every Python-only host contract (binding discovery, call counter, empty input, marshalling
+refusals, packed validator strictness, missing/stale library, arbitrary Python key identity,
+`Chain` class contract, `joinable()`, and tampered-native mutation check).
 """
 import argparse
+from contextlib import contextmanager
 import ctypes
 import importlib.util
 import math
 import os
-import struct
-import subprocess
 import sys
 import tempfile
-from contextlib import contextmanager
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 parser = argparse.ArgumentParser(description=__doc__)
@@ -48,15 +22,11 @@ parser.add_argument("--library")
 args = parser.parse_args()
 if args.library:
     os.environ["NARWHAL_PURE_CORE"] = os.path.abspath(args.library)
-_LIB = os.environ.get("NARWHAL_PURE_CORE")
-if _LIB is None:
-    _LIB = os.path.join(ROOT, "narwhal3d", "native", "libnarwhal_pure_core.so")
+_LIB = os.environ.get("NARWHAL_PURE_CORE") or os.path.join(
+    ROOT, "narwhal3d", "native", "libnarwhal_pure_core.so")
 if not _LIB or not os.path.isfile(_LIB):
     raise RuntimeError("Required qualified Join library missing; no test-time build")
 os.environ["NARWHAL_PURE_CORE"] = _LIB
-
-FIXTURE = os.path.join(ROOT, "native", "pure_core", "tests", "fixtures",
-                       "joinchain_golden.txt")
 
 
 def _load(name, path):
@@ -68,7 +38,6 @@ def _load(name, path):
 
 
 jc = _load("narwhal_native_test_joinchain", args.module)
-# This compatibility resolver must expose the SAME adapter the wrapper calls.
 native = jc._native_joinchain()
 results = []
 TMP = tempfile.TemporaryDirectory(prefix="native_joinchain_")
@@ -79,8 +48,8 @@ def check(name):
         try:
             fn()
             results.append((name, "PASS", ""))
-        except Exception as e:
-            results.append((name, "FAIL", repr(e)))
+        except Exception as exc:  # noqa: BLE001
+            results.append((name, "FAIL", repr(exc)))
     return deco
 
 
@@ -90,8 +59,7 @@ def _reset():
 
 
 def norm(chains):
-    return [(tuple(c.members), c.closed, tuple(c.start), tuple(c.end))
-            for c in chains]
+    return [(tuple(c.members), c.closed, tuple(c.start), tuple(c.end)) for c in chains]
 
 
 @contextmanager
@@ -111,189 +79,103 @@ def refused(segs, tolerance=1e-5):
     except RuntimeError:
         pass
     else:
-        raise AssertionError("native-only wrapper must raise RuntimeError, never replay Python")
+        raise AssertionError("native-only wrapper must raise RuntimeError")
     assert native._native_joinchain_calls == before
 
 
 def ordered(n):
-    return [("k%d" % i, (float(i), 0.0, 0.0), (float(i + 1), 0.0, 0.0))
-            for i in range(n)]
+    return [(f"k{i}", (float(i), 0.0, 0.0), (float(i + 1), 0.0, 0.0)) for i in range(n)]
 
 
 def disjoint(n):
-    return [("k%d" % i, (float(i), 0.0, 0.0), (float(i) + 0.5, 0.0, 0.0))
-            for i in range(n)]
+    return [(f"k{i}", (float(i), 0.0, 0.0), (float(i) + 0.5, 0.0, 0.0)) for i in range(n)]
 
 
-# ---------------------------------------------------------------------------
-# Golden-fixture decode (compact; expected values come ONLY from the fixture
-# captured once from the retired Python reference -- no reference algorithm here).
-# ---------------------------------------------------------------------------
-def _f64s(field, count):
-    if count == 0:
-        return []
-    return list(struct.unpack("<%dd" % count,
-                              bytes.fromhex(field.replace(",", ""))))
-
-
-def _chains(field):
-    if not field:
-        return []
-    out = []
-    for rec in field.split(";"):
-        p = rec.split(",")
-        out.append((int(p[0]), int(p[1]), bool(int(p[2])),
-                    struct.unpack("<6d", bytes.fromhex("".join(p[3:9])))))
-    return out
-
-
-def _members(field):
-    if not field:
-        return []
-    return [(int(a), int(b)) for a, b in (rec.split(",") for rec in field.split(";"))]
-
-
-def _expected(fchains, fmembers):
-    return [(tuple((fmembers[off + j][0], bool(fmembers[off + j][1])) for j in range(ln)),
-             closed, tuple(coords[:3]), tuple(coords[3:]))
-            for (off, ln, closed, coords) in fchains]
-
-
-# Fixture rows keyed by (group, index) for the sizes the COMPAT layer exercises.
-_FIX = {}
-for _line in [l for l in open(FIXTURE, encoding="utf-8").read().splitlines()
-              if l and not l.startswith("#")]:
-    f = _line.split("\t")
-    _n = int(f[1])
-    _FIX.setdefault(f[0], []).append(
-        (f[0], _n, struct.unpack("<d", bytes.fromhex(f[2]))[0],
-         _f64s(f[3], 3 * _n), _f64s(f[4], 3 * _n),
-         _chains(f[6]), _members(f[8]), int(f[5]), int(f[7])))
-
-
-def _row(group, idx):
-    return _FIX[group][idx]
-
-
-def _segs(starts, ends):
-    n = len(starts) // 3
-    return [(i, tuple(starts[3 * i:3 * i + 3]), tuple(ends[3 * i:3 * i + 3]))
-            for i in range(n)]
-
-
-@check("native library is built, discovered, and exposes the joinchain ABI")
+@check("native library discovered and joinchain ABI resolves")
 def _():
-    assert _LIB is not None, "pure_core .so not present and build failed"
-    assert native is not None, "adapter did not resolve the native module"
-    assert callable(native._joinchain_binding()), \
-        "the joinchain binding must resolve"
+    assert native is not None and callable(native._joinchain_binding())
     assert hasattr(native, "_native_joinchain_calls")
 
 
-@check("all nonempty sizes use native, with either compatibility flag")
+@check("nonempty sizes route through native under either flag and partition")
 def _():
     _reset()
-    # Sizes present in the ordered fixture (n -> row), so we can also assert golden.
-    ordered_by_n = {row[1]: row for row in _FIX["ordered"]}
-    for n in (1, 2, 10, 511, 512, 513, 1000):
-        # Index-keyed segments: the fixture is index-based, so the delegate's
-        # index->key mapping must come back as the integer index for the
-        # partition / golden checks below.
+    for n in (1, 2, 10, 512):
         segs = [(i, (float(i), 0.0, 0.0), (float(i + 1), 0.0, 0.0)) for i in range(n)]
         for flag in (False, True):
             before = native._native_joinchain_calls
             got = norm(jc.chains(segs, 1e-5, _force_native=flag))
-            assert native._native_joinchain_calls == before + 1, (n, flag)
-            # Every input appears exactly once (partition invariant).
-            all_members = [m for c in got for m in c[0]]
-            assert sorted(k for k, _ in all_members) == list(range(n)), (n, flag)
-            if n in ordered_by_n:
-                row = ordered_by_n[n]
-                assert got == _expected(row[5], row[6]), \
-                    "ordered n=%d: native != golden" % n
+            assert native._native_joinchain_calls == before + 1
+            assert sorted(k for c in got for k, _ in c[0]) == list(range(n))
 
 
-@check("empty input verifies binding but never invokes the unsupported n=0 ABI")
+@check("empty input verifies binding without invoking n=0 ABI")
 def _():
     _reset()
     binding = native._joinchain_binding()
-    assert binding is not None
     seen = []
-
-    def resolve():
-        seen.append(True)
-        return binding
-
-    def forbidden(*a, **kw):
-        raise AssertionError("empty input must not call native adapter")
-
     before = native._native_joinchain_calls
-    with patch(native, "_joinchain_binding", resolve), patch(native, "_native_joinchain", forbidden):
+    with patch(native, "_joinchain_binding", lambda: (seen.append(True), binding)[1]), \
+            patch(native, "_native_joinchain", lambda *a, **k: (_ for _ in ()).throw(AssertionError("called"))):
         assert jc.chains([], 1e-5) == []
-    assert seen, "empty input must verify binding"
-    assert native._native_joinchain_calls == before
+    assert seen and native._native_joinchain_calls == before
     with patch(native, "_joinchain_binding", lambda: None):
         refused([])
 
 
-@check("invalid numeric input is refused, not replayed by the retired oracle")
+@check("Python marshalling and invalid numeric inputs fail closed")
 def _():
     _reset()
-    for tol in (-1., math.nan, math.inf, -math.inf):
+    for tol in (-1.0, math.nan, math.inf, -math.inf):
         refused(ordered(2), tol)
-    for value in (math.nan, math.inf, -math.inf):
-        refused([("a", (value, 0., 0.), (1., 0., 0.))])
-        refused([("a", (0., 0., 0.), (0., value, 0.))])
-    # Finite values can still be outside the positive-tolerance spatial index.
-    refused([("a", (1.e100, 0., 0.), (1.e100, 1., 0.))], 1e-5)
-    refused(ordered(2), math.ulp(0.))
+    for bad in (math.nan, math.inf, -math.inf):
+        refused([("a", (bad, 0.0, 0.0), (1.0, 0.0, 0.0))])
+        refused([("a", (0.0, 0.0, 0.0), (0.0, bad, 0.0))])
+    try:
+        jc.chains([("a", (1.0, 2.0), (3.0, 4.0))], 1e-5)
+        raise AssertionError("accepted 2-tuple point")
+    except RuntimeError as exc:
+        assert "3-tuple" in str(exc) or "must be" in str(exc)
+    refused([("a", ("x", 0.0, 0.0), (1.0, 0.0, 0.0))])
+    refused([("a", (1.0, 0.0, 0.0))])
 
 
-@check("failed ABI return and exception raise without counting or Python replay")
+@check("failed ABI return, OSError, and None result fail closed without counting")
 def _():
     _reset()
-    for n in (1, 10, 512):
+    for n in (1, 10):
         with patch(native, "_joinchain_binding", lambda: (lambda *a: -1)):
             refused(ordered(n))
-
-        def broken(*a):
-            raise OSError("injected native call failure")
-
-        with patch(native, "_joinchain_binding", lambda: broken):
+        with patch(native, "_joinchain_binding", lambda: (lambda *a: (_ for _ in ()).throw(OSError("boom")))):
             refused(ordered(n))
         with patch(native, "_native_joinchain", lambda *a: None):
-            refused(ordered(n))
+            try:
+                jc.chains(ordered(n), 1e-5)
+                raise AssertionError("accepted None")
+            except RuntimeError as exc:
+                assert "native" in str(exc).lower() or "fallback" in str(exc).lower()
 
 
-def packed_valid(p):
-    n, off, lengths, closed, ends, members, rev, nc, nm = p
-    return native._valid_joinchain_packed(n, nc, nm, off, lengths,
-                                          closed, ends, members, rev)
-
-
-@check("packed shape, gaps, trailing members, flags and partition stay strict")
+@check("packed validator stays strict on all 13 malformed metadata cases")
 def _():
     _reset()
-    p = native._native_joinchain(
-        [0., 0., 0., 5., 0., 0.], [1., 0., 0., 6., 0., 0.], 1e-5)
+    p = native._native_joinchain([0.0, 0.0, 0.0, 5.0, 0.0, 0.0], [1.0, 0.0, 0.0, 6.0, 0.0, 0.0], 1e-5)
     assert p is not None and len(p) == 9
-    assert packed_valid(p)
-    converted = jc._chains_from_packed(disjoint(2), p)
-    assert [c.keys for c in converted] == [("k0",), ("k1",)]
-    # All mutations are copied Python output metadata, never live Rust edits.
-    cases = [(1, [1, 1]), (1, [0, 2]), (2, [1, 0]), (2, [1, 2]),
-             (3, [0, 2]), (5, [0, 0]), (5, [0, 2]), (6, [0, 2]),
-             (7, 1), (8, 1), (4, ([0., 0.],) * 5),
-             (4, ([math.nan, 0.],) * 6), (4, ([],) * 6)]
-    for field, bad in cases:
+    valid = lambda q: native._valid_joinchain_packed(q[0], q[7], q[8], q[1], q[2], q[3], q[4], q[5], q[6])
+    assert valid(p)
+    assert [c.keys for c in jc._chains_from_packed(disjoint(2), p)] == [("k0",), ("k1",)]
+    for field, bad in (
+        (1, [1, 1]), (1, [0, 2]), (2, [1, 0]), (2, [1, 2]), (3, [0, 2]),
+        (5, [0, 0]), (5, [0, 2]), (6, [0, 2]), (7, 1), (8, 1),
+        (4, ([0.0, 0.0],) * 5), (4, ([math.nan, 0.0],) * 6), (4, ([],) * 6),
+    ):
         malformed = list(p)
         malformed[field] = bad
-        assert not packed_valid(malformed), (field, bad)
+        assert not valid(malformed), (field, bad)
     before = native._native_joinchain_calls
     with patch(native, "_valid_joinchain_packed", lambda *a: False):
-        assert native._native_joinchain([0., 0., 0.], [1., 0., 0.], 1e-5) is None
+        assert native._native_joinchain([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 1e-5) is None
         refused(ordered(1))
-        refused(ordered(512))
     assert native._native_joinchain_calls == before
 
 
@@ -308,23 +190,14 @@ def _():
             os.environ["NARWHAL_PURE_CORE"] = path
             _reset()
             assert native._joinchain_binding() is None
-            refused(ordered(10))
+            refused(ordered(3))
             refused([])
-
-        # Model a loadable old library independently of host compiler presence.
-        class Version:
-            def __init__(self, value): self.value = value
-            def __call__(self): return self.value
-
-        class Library:
-            def __init__(self, version):
-                self.narwhal_pure_core_abi_version = Version(version)
-
-        for version in (0, 1):  # wrong ABI; correct ABI but missing Join export
+        for version in (0, 1):
             _reset()
-            with patch(ctypes, "CDLL", lambda *a, v=version: Library(v)):
+            lib = type("Lib", (), {"narwhal_pure_core_abi_version": staticmethod(lambda v=version: v)})()
+            with patch(ctypes, "CDLL", lambda *a, l=lib: l):
                 assert native._joinchain_binding() is None
-                refused(ordered(10))
+                refused(ordered(3))
                 refused([])
     finally:
         if real_env is None:
@@ -334,29 +207,49 @@ def _():
         _reset()
 
 
-@check("native route is correct on the golden witness (boundary + closed loop)")
+@check("arbitrary/repeated Python key identity, Chain contract, joinable, and tampered-native check")
 def _():
     _reset()
-    # Witness: CPython exact tolerance joins; adjacent below does not (2 chains).
-    d = (-.4702396670038951, -.5067449846120331, .12273626832630158)
-    tol = math.dist((0., 0., 0.), d)
-    segs = [("a", (-10., -10., -10.), (0., 0., 0.)),
-            ("b", d, (10., 10., 10.))]
-    # Index-keyed rows from the fixture (the witness group).
-    for idx, (thr, count) in enumerate([
-            (math.nextafter(tol, -math.inf), 2), (tol, 1), (math.nextafter(tol, math.inf), 1)]):
-        got = jc.chains(segs, thr, _force_native=True)
-        assert len(got) == count and all(not c.closed for c in got), thr.hex()
-    # Closed loop from the fixture must come back closed under the native route.
-    group, n, ctol, s, e, fch, fm, _, _ = _row("closed", 0)
-    cl = jc.chains(_segs(s, e), ctol, _force_native=True)
-    assert norm(cl) == _expected(fch, fm) and cl[0].closed is True
+    obj1, obj2, dup = object(), object(), object()
+    res = jc.chains([(obj1, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0)), (obj2, (1.0, 0.0, 0.0), (2.0, 0.0, 0.0))], 1e-5)
+    assert len(res) == 1 and res[0].members[0][0] is obj1 and res[0].members[1][0] is obj2
+    res_dup = jc.chains([(dup, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0)), (dup, (1.0, 0.0, 0.0), (2.0, 0.0, 0.0))], 1e-5)
+    assert len(res_dup) == 1 and all(k is dup for k, _ in res_dup[0].members)
+
+    sq = jc.chains([
+        ("a", (0.0, 0.0, 0.0), (5.0, 0.0, 0.0)), ("b", (5.0, 0.0, 0.0), (5.0, 5.0, 0.0)),
+        ("c", (5.0, 5.0, 0.0), (0.0, 5.0, 0.0)), ("d", (0.0, 5.0, 0.0), (0.0, 0.0, 0.0)),
+    ], 1e-5)[0]
+    assert sq.closed is True and len(sq) == 4 and sq.keys == ("a", "b", "c", "d")
+    assert sq.start == (0.0, 0.0, 0.0) and sq.end == (0.0, 0.0, 0.0)
+    assert set(jc.Chain.__slots__) == {"members", "closed", "start", "end"}
+    assert jc.TIE_BREAK_IS_SELECTION_ORDER is True
+
+    j = jc.joinable([("a", (0.0, 0.0, 0.0), (1.0, 0.0, 0.0)),
+                     ("b", (1.0, 0.0, 0.0), (2.0, 0.0, 0.0)),
+                     ("c", (100.0, 0.0, 0.0), (101.0, 0.0, 0.0))], 1e-5)
+    assert len(j) == 1 and j[0].keys == ("a", "b")
+
+    # Tampered native result detection (RED -> restore -> GREEN).
+    segs = ordered(4)
+    baseline = norm(jc.chains(segs, 1e-5))
+    real_fn = native._native_joinchain
+
+    def _tampered(s, e, t):
+        p = real_fn(s, e, t)
+        if p is not None and len(p[5]) >= 2:
+            p[5][0], p[5][1] = p[5][1], p[5][0]
+        return p
+
+    with patch(native, "_native_joinchain", _tampered):
+        assert norm(jc.chains(segs, 1e-5)) != baseline
+    assert norm(jc.chains(segs, 1e-5)) == baseline
 
 
 failed = 0
 for name, status, detail in results:
-    print("[%s] %s" % (status, name) + ("  -- %s" % detail if detail else ""))
+    print(f"[{status}] {name}" + (f"  -- {detail}" if detail else ""))
     failed += status == "FAIL"
-print("\n%d/%d passed" % (len(results) - failed, len(results)))
+print(f"\n{len(results) - failed}/{len(results)} passed")
 TMP.cleanup()
 sys.exit(1 if failed else 0)

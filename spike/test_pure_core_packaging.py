@@ -109,8 +109,8 @@ class PackageTests(unittest.TestCase):
         # Path/AST metadata only: never load the golden corpora into this test.
         closure = gate.require_rust_public_closure(ROOT / "native/pure_core")
         self.assertEqual(set(closure), set(gate.RUST_INTEGRATION_FILES))
-        self.assertEqual(len(gate.RUST_INTEGRATION_SUITES), 47)
-        for suite in ("coords_message_golden", "legacy_v1_cases", "interpolate32_properties", "options29_engine", "options29_ffi", "options29_prompt",
+        self.assertEqual(len(gate.RUST_INTEGRATION_SUITES), 48)
+        for suite in ("coords_message_golden", "legacy_v1_cases", "interpolate32_properties", "curve_construction_host_cases", "options29_engine", "options29_ffi", "options29_prompt",
                       "options29_prompt_ffi", "options29_registration"):
             self.assertIn(suite, gate.RUST_INTEGRATION_SUITES)
         import source_tools
@@ -118,7 +118,7 @@ class PackageTests(unittest.TestCase):
         for host in ("spike/test_native_nearest.py", "spike/test_native_display_samples.py",
                      "spike/test_native_curve_samples.py", "spike/test_native_arclength.py",
                      "spike/test_coil_owned.py", "spike/test_interpolate.py",
-                     "spike/test_interpolate_owned_boundary.py", "spike/test_stl_import_boundary.py",
+                     "spike/test_stl_import_boundary.py",
                      "spike/test_catenary.py", "spike/test_catenary_owned.py",
                      "spike/test_native_obj.py",
                      "spike/test_dxf_writer_owned.py", "spike/test_native_admission_owned.py"):
@@ -833,7 +833,7 @@ class GuardMutationTests(unittest.TestCase):
         for host in ("spike/test_native_nearest.py", "spike/test_native_display_samples.py",
                      "spike/test_native_curve_samples.py", "spike/test_native_arclength.py",
                      "spike/test_coil_owned.py", "spike/test_interpolate.py",
-                     "spike/test_interpolate_owned_boundary.py", "spike/test_stl_import_boundary.py",
+                     "spike/test_stl_import_boundary.py",
                      "spike/test_catenary.py", "spike/test_catenary_owned.py",
                      "spike/test_native_obj.py",
                      "spike/test_dxf_writer_owned.py", "spike/test_native_admission_owned.py"):
