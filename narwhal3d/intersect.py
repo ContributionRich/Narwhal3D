@@ -545,25 +545,42 @@ def _clamp(x, lo, hi):
 
 
 # ---------------------------------------------------------------------------
-# Split / Trim a curve where cutters cross it
+# Split / Trim a curve where cutters cross it (policy in Rust: curvex_cut_policy)
 # ---------------------------------------------------------------------------
 
-def split_curve_at(curve, params):
-    """Split `curve` at each parameter in `params`; pieces returned in order.
+def _native_cut_policy():
+    try:
+        from . import native_cut_policy
+    except ImportError:          # loaded standalone (tests / probes)
+        import native_cut_policy
+    return native_cut_policy
 
-    Every piece is cut from the ORIGINAL curve with `Curve.Trim(a, b)`, so each one
-    keeps `curve`'s own parameterisation. MEASURED (report #146): splitting the shrinking
-    tail instead is wrong for a PolyCurve. `Split(t)` 8.8e-8 past a segment joint drops
-    the sliver and maps the tail's domain ``[t..end]`` onto a segment that really starts
-    at the joint, so every later cut on that tail landed up to 5e-7 off its crossing.
-    A cut too close to the previous one for `Trim` to make a piece is skipped, as `Split`
-    skipped it. Parameters at the curve's own ends are ignored (they would only shave
-    off an empty piece).
-    """
-    d = curve.Domain
-    ordered = sorted(t for t in params if d.T0 + 1e-9 < t < d.T1 - 1e-9)
+
+def _closest_t_and_dist(curve, p, prepared=None):
+    near = _nearest()
+    if near is not None:
+        try:
+            res = (prepared.closest(p) if prepared is not None
+                   else near.closest_point_on_curve(curve, p))
+            return res.t, res.distance
+        except Exception:  # noqa: BLE001
+            pass
+    t = _closest_param_sampled(curve, p)
+    q = curve.PointAt(t)
+    return t, math.dist(p, (q.X, q.Y, q.Z))
+
+
+def _cutter_end_queries(curve, cutter, prepared=None):
+    ends = []
+    for p in (cutter.PointAtStart, cutter.PointAtEnd):
+        ends.append(_closest_t_and_dist(curve, (p.X, p.Y, p.Z), prepared=prepared))
+    return ends
+
+
+def _trim_pieces(curve, t0, t1, ordered):
+    """Cut each ordered interior interval from the ORIGINAL curve via SDK ``Curve.Trim``."""
     pieces, starts = [], []
-    a = d.T0
+    a = t0
     for t in ordered:
         head = curve.Trim(a, t)
         if head is None:
@@ -573,12 +590,24 @@ def split_curve_at(curve, params):
         a = t
     if not pieces:
         return [curve]
-    tail = curve.Trim(a, d.T1)
+    tail = curve.Trim(a, t1)
     if tail is None:                  # the last cut is too near the end: no piece after it
-        tail = curve.Trim(starts.pop(), d.T1)
+        tail = curve.Trim(starts.pop(), t1)
         pieces.pop()
     pieces.append(tail)
     return pieces
+
+
+def split_curve_at(curve, params):
+    """Split `curve` at each parameter in `params`; pieces returned in order.
+
+    Every piece is cut from the ORIGINAL curve with `Curve.Trim(a, b)`, so each one
+    keeps `curve`'s own parameterisation (report #146). Cut ordering and end-filtering
+    are owned by Rust (`native_cut_policy.plan_splits`).
+    """
+    d = curve.Domain
+    ordered, _ = _native_cut_policy().plan_splits(d.T0, d.T1, False, False, params)
+    return _trim_pieces(curve, d.T0, d.T1, ordered)
 
 
 def split_curve_by(curve, cutters, tol=1e-6):
@@ -587,106 +616,42 @@ def split_curve_by(curve, cutters, tol=1e-6):
     Returns the pieces in order. When nothing cuts the curve it returns a
     single-element list holding the ORIGINAL curve (not an empty list), so the
     caller can tell "unchanged" from "gone".
-
-    A CLOSED curve needs special handling: it already has a seam, so a single cut
-    opens it into ONE curve (closed -> open), and N cuts give N pieces -- not
-    N+1. `split_curve_at` on a closed curve yields the extra seam piece, so the
-    first and last pieces (which meet at the seam, not at a real cut) are rejoined.
     """
+    cut_policy = _native_cut_policy()
+    d = curve.Domain
+    cutters = list(cutters)
+    prepared = _prepared(curve) if cutters else None
     params = []
     for cutter in cutters:
         hits = curve_curve(curve, cutter, tol)
         overlap = next((x for x in hits if x.overlap), None)
         if overlap is None:
-            params.extend(_snap_to_cutter_ends(curve, cutter, [x.t_a for x in hits], tol))
+            if not hits:
+                continue
+            ends = _cutter_end_queries(curve, cutter, prepared=prepared)
+            params.extend(cut_policy.snap_to_cutter_ends(
+                d.T0, d.T1, tol, [x.t_a for x in hits], ends))
         else:
-            params.extend(_overlap_cut_params(curve, cutter, overlap, tol))
+            point_hits = [x.t_a for x in _point_hits(curve, cutter, tol, 40)]
+            ends = _cutter_end_queries(curve, cutter, prepared=prepared)
+            params.extend(cut_policy.overlap_cut_params(
+                d.T0, d.T1, tol, overlap.t_a, overlap.t_a_end,
+                _OVERLAP_SAMPLES, point_hits, ends))
     return split_curve_at_params(curve, params)
 
 
-def _overlap_cut_params(curve, cutter, overlap, tol):
-    """Cut parameters on `curve` for a `cutter` that partly overlaps it.
-
-    Every genuine crossing of the pair is kept, and so are the two overlap ends, where the
-    curve leaves the cutter and Trim must cut. `_detect_overlap` only knows those ends to one
-    sample step `h`, so each departure is located in [lo - h, lo] at the start and [hi, hi + h]
-    at the end. Where a cutter END lies on the curve (the usual case) that end is projected onto
-    the curve with the nearest solver, which is exact. Otherwise the point solver decides: the
-    smallest hit in the start window and the largest in the end window, and hits strictly inside
-    the overlap (the solver reporting the shared stretch) are dropped. Approximate: that solver
-    candidate is only as accurate as the point solver's leaves, and if the solver has no hit in a
-    window the sampled end is used, which is one sample step (`h`) from the true departure.
-    Caveat: a genuine crossing lying inside one of those windows is indistinguishable from a
-    departure and is not kept separately.
-    """
-    d = curve.Domain
-    h = (d.T1 - d.T0) / _OVERLAP_SAMPLES
-    lo, hi = overlap.t_a, overlap.t_a_end
-    hits = [x.t_a for x in _point_hits(curve, cutter, tol, 40)]
-    keep = [t for t in hits if t < lo - h or t > hi + h]
-    starts = [t for t in hits if lo - h <= t <= lo]
-    ends = [t for t in hits if hi <= t <= hi + h]
-    keep.append(_departure(curve, cutter, lo - h, lo, min(starts) if starts else lo, tol))
-    keep.append(_departure(curve, cutter, hi, hi + h, max(ends) if ends else hi, tol))
-    return keep
-
-
-def _snap_to_cutter_ends(curve, cutter, params, tol):
-    """`params` (crossings of `cutter` on `curve`), each moved onto the exact parameter of a
-    cutter END lying on `curve` when it is that end's crossing.
-
-    MEASURED (report #146): a C-shaped cutter whose end touches a rectangle's corner, its end
-    leg collinear with the rectangle's edge, came back from the point solver at t=6.000000108
-    for the corner at t=6, 6.5e-7 along the edge, so Trim left that much of the picked piece
-    on the remainder. A grazing contact is the solver's weak case; the touching end itself is
-    exact, so its nearest-point parameter is used. Parameters further than 1e-6 of the span
-    from every such end are kept as the solver gave them.
-    """
-    if not params:
-        return params
-    d = curve.Domain
-    near = (d.T1 - d.T0) * 1e-6
-    ends = []
-    for p in (cutter.PointAtStart, cutter.PointAtEnd):
-        pt = (p.X, p.Y, p.Z)
-        if _dist_point_to_curve(curve, pt) <= tol:
-            ends.append(_closest_param(curve, pt))
-    out = []
-    for t in params:
-        q = min(ends, key=lambda e: abs(e - t), default=None)
-        out.append(q if q is not None and abs(q - t) <= near else t)
-    return out
-
-
-def _departure(curve, cutter, window_lo, window_hi, solver_t, tol):
-    """Exact parameter where a cutter END lies on `curve` inside the window, else `solver_t`."""
-    for p in (cutter.PointAtStart, cutter.PointAtEnd):
-        pt = (p.X, p.Y, p.Z)
-        if _dist_point_to_curve(curve, pt) <= tol:
-            t = _closest_param(curve, pt)
-            if window_lo <= t <= window_hi:
-                return t
-    return solver_t
-
-
 def split_curve_at_params(curve, params):
-    """Split `curve` at curve parameters `params` with Split's closed-curve rule (see
-    `split_curve_by`): N cuts of a closed curve give N pieces, unless a cut is ON the
-    seam. One unchanged piece when nothing cuts."""
-    params = _dedupe_params(curve, params)
-    if not params:
+    """Split `curve` at curve parameters `params` with Split's closed-curve rule:
+    N cuts of a closed curve give N pieces, unless a cut is ON the seam.
+    One unchanged piece when nothing cuts."""
+    d = curve.Domain
+    closed = _is_closed(curve)
+    ordered, rejoin_seam = _native_cut_policy().plan_splits(
+        d.T0, d.T1, closed, True, params)
+    if not ordered:
         return [curve]
-    pieces = split_curve_at(curve, params)
-    if _is_closed(curve) and len(pieces) >= 2:
-        # A cutter crossing AT the seam is a real cut, and then the seam pieces must
-        # NOT be rejoined. MEASURED: a circle cut by a diameter through its seam (x axis,
-        # t = 0 and pi) came back as ONE piece -- the pi cut opened it and the rejoin
-        # closed the seam cut back up -- so Split reported "not crossed".
-        d = curve.Domain
-        eps = (d.T1 - d.T0) * 1e-7
-        if any(abs(t - d.T0) <= eps or abs(t - d.T1) <= eps for t in params):
-            return pieces
-        # first and last meet at the seam (param 0), which is not a real cut
+    pieces = _trim_pieces(curve, d.T0, d.T1, ordered)
+    if rejoin_seam and len(pieces) >= 2:
         rejoined = _join([pieces[-1], pieces[0]])
         return [rejoined] + pieces[1:-1]
     return pieces
@@ -705,19 +670,9 @@ def trim_curve_by(curve, cutters, keep_point, tol=1e-6, pieces=None):
         pieces = split_curve_by(curve, cutters, tol)
     if len(pieces) <= 1:
         return pieces
-    drop = min(range(len(pieces)),
-               key=lambda i: _dist_point_to_curve(pieces[i], keep_point))
-    return [p for i, p in enumerate(pieces) if i != drop]
-
-
-def _dedupe_params(curve, params):
-    d = curve.Domain
-    span_tol = (d.T1 - d.T0) * 1e-7
-    out = []
-    for t in sorted(params):
-        if not out or t - out[-1] > span_tol:
-            out.append(t)
-    return out
+    distances = [_dist_point_to_curve(p, keep_point) for p in pieces]
+    _drop, kept_indices = _native_cut_policy().trim_select(distances)
+    return [pieces[i] for i in kept_indices]
 
 
 def _is_closed(curve):

@@ -300,6 +300,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and reviewed PR #283 (MoveFace/MoveEdge constraints),
 // and reviewed PR #275 (retire numpy object-snap fallbacks),
 // and reviewed PR #408 (ground-shadow footprint to Rust),
+// and reviewed PR #409 (Split/Trim cut-parameter policy to Rust),
 // and the native input-event actual-host suite (#216),
 // and the native startup entry (#218: native/startup replaces spike/test_open_arg.py),
 // and the out-of-process save shadow and S4 native writer suites,
@@ -309,8 +310,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
 // and PR #298 (ExtrudeCrv / ExtrudeSrf options).
 const REVIEWED_DISPATCH_SHA: &str =
-    "86bb493d93c76c65ceba3f3d58cac16d7797204177a4734fb94d1fb474b1a386";
-const REVIEWED_ADDITIONS: [&str; 63] = [
+    "3df4741aef2b996a3d3d2dc67c1e821882112cb4e67b4f49d6938fc7aeee9388";
+const REVIEWED_ADDITIONS: [&str; 64] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -496,6 +497,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
         "$PYTHON" spike/test_selection_core_retirement.py
 "#,
     r#"    spike/test_ground_shadow.py
+"#,
+    r#"    spike/test_cut_policy.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
