@@ -3276,10 +3276,32 @@ def make_torus(center, major_radius, minor_radius, plane=None):
         "xform": _xform_matrix(_plane_xform(center, plane))})
 
 
-def make_truncated_cone(center, base_radius, top_radius, height, plane=None):
+def make_truncated_cone(center, base_radius, top_radius, height, plane=None, solid=True):
     """a TRUNCATED CONE (the command behavior): base circle in `plane` at
     `center`, the end circle `height` along the plane normal. `{CONE: 1, PLANE: 2}`, volume
-    pi h (R^2 + R r + r^2) / 3. Recipe `truncated_cone`."""
+    pi h (R^2 + R r + r^2) / 3. Recipe `truncated_cone`.
+
+    `solid=False` is the reference CAD application's Solid=No (the command behavior: *"Solid --
+    Caps the top and bottom openings or leave them open"*): the single conical lateral face,
+    both circles left open (`{CONE: 1}`, not a solid), lateral area
+    pi (R + r) sqrt(h^2 + (R - r)^2). It is the exact revolve of the profile line placed on
+    the plane first, so its recipe is a `revolve` and it reloads open, as `make_cone`'s open
+    cone does."""
+    if not solid:
+        r1, r2, h = float(base_radius), float(top_radius), float(height)
+        if r1 <= 0.0 or r2 <= 0.0 or h <= 0.0 or abs(r1 - r2) <= 1e-12:
+            raise ValueError(
+                "TruncatedCone: a truncated cone needs two DIFFERENT positive radii and a "
+                f"positive height (got {r1}, {r2}, {h})")
+        if _occt() is None:
+            raise ValueError("TruncatedCone needs the OCCT kernel, which is not installed")
+        xf = _plane_xform(center, plane)
+        profile = r3.LineCurve(r3.Point3d(r1, 0, 0), r3.Point3d(r2, 0, h)).ToNurbsCurve()
+        profile.Transform(xf)
+        base, top = r3.Point3d(0, 0, 0), r3.Point3d(0, 0, 1)
+        base.Transform(xf)
+        top.Transform(xf)
+        return make_revolve(profile, (base.X, base.Y, base.Z), (top.X, top.Y, top.Z))
     return _occt_primitive("TruncatedCone", {
         "kind": "truncated_cone", "radius": float(base_radius), "top": float(top_radius),
         "height": float(height), "xform": _xform_matrix(_plane_xform(center, plane))})
