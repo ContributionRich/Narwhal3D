@@ -112,8 +112,9 @@ def main():
             ctx.model.replace_geometry(obj(a).Attributes.Id, moved)
         calls.clear()
         moved_parts = ui._brep_parts_all()[a]
-        check(calls == ["box"] and min(p[0] for _,p in moved_parts["vertices"]) == 7,
-              "in-place transform is detected before record closure")
+        # A pure move reuses the remembered exact replay, transformed: no construction replay.
+        check(calls == [] and min(p[0] for _,p in moved_parts["vertices"]) == 7,
+              f"in-place transform is detected before record closure, without a replay ({calls})")
         ctx.end_undo()
         check(vertices(moved_parts) == vertices(fresh_parts(a)), "transformed recipe parts match fresh source")
         # A registered OCCT shape can be mutated without a new master key.
@@ -268,10 +269,107 @@ def main():
             ui._brep_parts_all()
             check(not prism_calls, "unrelated Undo/Redo never replays make_prism")
         print(f"prism cold {cold_ms:.3f} ms / unchanged-source reuse {reuse_ms:.3f} ms; make_prism reuse calls 0", flush=True)
+    moved_recipe_and_master_checks(ctx)
     shape = bridge._occt_operand(obj(prism).Geometry)
     check(occt.is_airtight(shape) and math.isclose(occt.volume(shape), 2*math.pi, rel_tol=1e-10),
           "picker caching never substitutes faceted manufacturing geometry")
     print(f"BREP PICKER SOURCE CACHE PASSED ({checks} checks)", flush=True)
+
+
+def moved_recipe_and_master_checks(ctx):
+    """Per-pick cost bounds and staleness after MOVES (live profile 2026-12-09)."""
+    counts = {"replay": 0, "serialize": 0}
+    from_recipe, shape_to_bytes = occt.from_recipe, occt.shape_to_bytes
+    def counted_replay(*args, **kwargs):
+        counts["replay"] += 1
+        return from_recipe(*args, **kwargs)
+    def counted_serialize(*args, **kwargs):
+        counts["serialize"] += 1
+        return shape_to_bytes(*args, **kwargs)
+    _, r = ctx.add_geometry(bridge.make_box((40,0,0), (3,2,0), 1), "MovedRecipe", 0)
+    master_geom = bridge.make_cylinder((50,0,0), 1, 2)
+    kernel.register_master(master_geom, bridge._occt_operand(master_geom))
+    _, mname = ctx.add_geometry(master_geom, "MovedMaster", 0)
+    ctx.undo.clear()
+    def move(name, xform):
+        ctx.begin_undo("move " + name)
+        ctx.note_change()
+        geometry = obj(name).Geometry
+        moved = bridge.transform_geometry(geometry, xform)
+        if moved is not geometry:
+            ctx.model.replace_geometry(obj(name).Attributes.Id, moved)
+        ctx.end_undo()
+    def same(parts, name, tol=1e-7):
+        fresh = fresh_parts(name)
+        if [i for i,_ in parts["faces"]] != [i for i,_ in fresh["faces"]]:
+            return False
+        if [i for i,_ in parts["edges"]] != [i for i,_ in fresh["edges"]]:
+            return False
+        a, b = parts["vertices"], fresh["vertices"]
+        return len(a) == len(b) and all(i == j and math.dist(p, q) <= tol
+                                        for (i,p), (j,q) in zip(a, b))
+    with patch.object(occt, "from_recipe", counted_replay), \
+            patch.object(occt, "shape_to_bytes", counted_serialize):
+        ui._brep_parts_all()
+        for _ in range(3):
+            counts.update(replay=0, serialize=0)
+            ui._brep_parts_all()
+            check(counts == {"replay": 0, "serialize": 0},
+                  f"a warm pick replays and serializes nothing ({counts})")
+        # Rotating + moving a recipe-only solid: no replay, ids and points follow exactly.
+        rotate = r3.Transform.Rotation(0.7, r3.Vector3d(0.2,0.3,1), r3.Point3d(41,1,0))
+        for xform in (r3.Transform.Translation(0,5,1), rotate,
+                      r3.Transform.Scale(r3.Point3d(40,0,0), 2.0)):
+            counts.update(replay=0, serialize=0)
+            parts = ui._brep_parts_all()[r]
+            check(counts["replay"] == 0, f"unchanged recipe solid is not replayed ({counts})")
+            move(r, xform)
+            counts.update(replay=0, serialize=0)
+            parts = ui._brep_parts_all()[r]
+            check(counts == {"replay": 0, "serialize": 0},
+                  f"a pick after a move replays nothing ({counts})")
+            check(same(parts, r), "moved recipe parts equal a fresh exact extraction")
+        # A moved MASTER: new parts, no serialization of any master.
+        move(mname, r3.Transform.Translation(0,0,9))
+        counts.update(replay=0, serialize=0)
+        parts = ui._brep_parts_all()[mname]
+        check(counts["serialize"] == 0 and same(parts, mname)
+              and min(p[2] for _,p in parts["vertices"]) > 8.9,
+              f"moved master is re-extracted from its new shape without serializing ({counts})")
+        # Selected-part readers evaluate only their names, and never pin stale entries.
+        counts.update(replay=0, serialize=0)
+        only = ui._brep_parts_all({mname})
+        check(set(only) == {mname}, f"a named query returns only that object ({sorted(only)})")
+        before = max(p[2] for _,p in ui._brep_parts_all()[r]["vertices"])
+        ctx.begin_undo("edit recipe")
+        ctx.note_change()
+        value = kernel.recipe_of(obj(r).Geometry)
+        value["dz"] = value["dz"] + 3
+        kernel.record_recipe(obj(r).Geometry, value)
+        ctx.end_undo()
+        ui._brep_parts_all({mname})
+        edited = ui._brep_parts_all({r})[r]
+        check(same(edited, r) and max(p[2] for _,p in edited["vertices"]) != before,
+              "a named query after an edit sees the edited parts")
+        check(same(ui._brep_parts_all()[r], r), "a full query after an edit sees the edited parts")
+        # The Gumball reads its selected part every redraw: only that object is examined.
+        seen = []
+        fingerprint = bridge.subobject_source_fingerprint
+        def counted_fingerprint(geometry, **kwargs):
+            seen.append(True)
+            return fingerprint(geometry, **kwargs)
+        ui._selected_subobjects.add((mname, "Face", 1))
+        with patch.object(bridge, "subobject_source_fingerprint", counted_fingerprint):
+            points = ui._selected_subobject_points()
+        ui._selected_subobjects.clear()
+        check(points and len(seen) == 1,
+              f"a selected part's Gumball frame fingerprints one object, not the document ({len(seen)})")
+        # A non-uniform scale is NOT a similarity: never served from a moved-shape reuse.
+        move(r, r3.Transform.Scale(r3.Plane.WorldXY(), 1.0, 2.0, 1.0))
+        counts.update(replay=0, serialize=0)
+        parts = ui._brep_parts_all()[r]
+        check(same(parts, r),
+              f"non-similarity follows a fresh exact source ({counts})")
 
 
 if __name__ == "__main__":
