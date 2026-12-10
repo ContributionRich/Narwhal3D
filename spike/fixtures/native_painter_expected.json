@@ -84,7 +84,7 @@
      1598,
      848
     ],
-    "sha256": "880a0a36747cc07302c13153afceb991b6f5ae4e09519331c684f17a4b7c98a8"
+    "sha256": "3f2ce96df126728d9a8b8e0a765030febc647b4715b5b919b2b476807a34a8a5"
    },
    "dark_right_band_properties": {
     "box": [
@@ -111,7 +111,7 @@
      1361,
      848
     ],
-    "sha256": "586411f8c00ad35e9935e6f5df482dab3118939dd37e8104c6781c8d474444fe"
+    "sha256": "097d5a2c16106c03859442893f9b0c13ad3990197a546b2a64cfaaf6587eb109"
    },
    "light_command_bar": {
     "box": [
@@ -192,7 +192,7 @@
      1598,
      848
     ],
-    "sha256": "67469d05ce31371cfa672d0ae1dcdfd5a2d9d1ec7797dc7a778adcd7075d5441"
+    "sha256": "1203958a28be88fb0fcff1de9fffb390dad121f435ea548769d088b42fd2f331"
    },
    "light_right_band_properties": {
     "box": [
@@ -219,7 +219,7 @@
      1361,
      848
     ],
-    "sha256": "0b4c0f3524fc7e37457f0e599658114fd22e7c0e50a028b6375a20acdb24ef4a"
+    "sha256": "498aa094bc6c76155b4009b34f76ec1ab5aaa34cc28aec51bae027328ec71759"
    }
   },
   "1600x999": {

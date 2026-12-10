@@ -155,7 +155,7 @@ def _inspect(layout_was_ready):
           f"{len(menu_names)}: {', '.join(menu_names)}")
     menu_enabled, menu_total = menubar.coverage(set(ui.COMMANDS))
     check("menu actions are runnable or explicitly marked TODO",
-          (menu_enabled, menu_total) == (192, 556), f"{menu_enabled}/{menu_total}")
+          (menu_enabled, menu_total) == (194, 556), f"{menu_enabled}/{menu_total}")
     file_labels = [row[1] for row in menubar.resource_rows("File") if row[0] != "sep"]
     help_groups = {row[1] for row in menubar.resource_rows("Help")
                    if row[0] == "popup"}
@@ -218,7 +218,7 @@ def _inspect(layout_was_ready):
           f"{len(boxes)} buttons, dead: {', '.join(dead[:6]) or 'none'}")
     toolbar_enabled, toolbar_total = toolbars.coverage(set(ui.COMMANDS))
     check("toolbar actions are runnable or explicitly unavailable",
-          (toolbar_enabled, toolbar_total) == (122, 525),
+          (toolbar_enabled, toolbar_total) == (124, 525),
           f"{toolbar_enabled}/{toolbar_total}")
 
     class RepeatState:
@@ -354,8 +354,12 @@ def _inspect(layout_was_ready):
         ui.sidebar_hover_update(-100.0, -100.0)
         real_band_redraw = ui._tag_redraw_bands
         real_view_redraw = ui._tag_redraw_viewports
-        ui._tag_redraw_bands = lambda: hover_redraws.append("band")
-        ui._tag_redraw_viewports = lambda: hover_redraws.append("viewport")
+        # Record the redraw requests but still perform them: on Linux they are where
+        # the native painter publishes the window chrome (the tooltip), so a bare stub
+        # left the hover card unpublished and the capture blank.
+        ui._tag_redraw_bands = lambda: (hover_redraws.append("band"), real_band_redraw())[1]
+        ui._tag_redraw_viewports = lambda: (hover_redraws.append("viewport"),
+                                            real_view_redraw())[1]
         try:
             ui.sidebar_hover_redraw_update(*first_center)
         finally:
