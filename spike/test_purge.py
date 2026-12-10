@@ -183,9 +183,106 @@ msg, done = purge(ctx, "Groups")
 check(done and "no unused groups" in msg, f"an empty group table: nothing to do ({msg!r})")
 
 print()
+print("Materials: only a material no object or layer uses goes")
+import tempfile
+
+COLORS = {"A": (255, 0, 0, 255), "B": (0, 255, 0, 255), "C": (0, 0, 255, 255),
+          "D": (255, 255, 0, 255)}
+
+
+def material_doc():
+    """Materials A, B, C, D; object P on C (index 2), the layer 'Used' on A (index 0)."""
+    ctx = real_ctx()
+    for name, color in COLORS.items():
+        material = r3.Material()
+        material.Name = name
+        material.DiffuseColor = color
+        ctx.model.file.Materials.Add(material)
+    layer = r3.Layer()
+    layer.Name = "Used"
+    layer.RenderMaterialIndex = 0
+    ctx.model.file.Layers.Add(layer)
+    ctx.model.add_object(bridge.make_point((1, 2, 3)), "P")
+    for fobj in ctx.model.file.Objects:
+        fobj.Attributes.MaterialSource = r3.ObjectMaterialSource.MaterialFromObject
+        fobj.Attributes.MaterialIndex = 2
+    return ctx
+
+
+def material_names(ctx):
+    return [ctx.model.file.Materials[i].Name for i in range(len(ctx.model.file.Materials))]
+
+
+def object_material(ctx):
+    """The colour the object's material index resolves to, else None."""
+    fobj = next(o for o in ctx.model.file.Objects if o.Attributes.Name == "P")
+    index = int(fobj.Attributes.MaterialIndex)
+    if not 0 <= index < len(ctx.model.file.Materials):
+        return None
+    return tuple(ctx.model.file.Materials[index].DiffuseColor)
+
+
+def layer_material(ctx):
+    layer = next(ctx.model.file.Layers[i] for i in range(len(ctx.model.file.Layers))
+                 if ctx.model.file.Layers[i].Name == "Used")
+    index = int(layer.RenderMaterialIndex)
+    return tuple(ctx.model.file.Materials[index].DiffuseColor) if 0 <= index < len(ctx.model.file.Materials) else None
+
+
+def point_at(ctx):
+    p = next(o for o in ctx.model.file.Objects if o.Attributes.Name == "P").Geometry.Location
+    return (p.X, p.Y, p.Z)
+
+
+ctx = material_doc()
+check(ctx.model.unused_material_indices() == [1, 3],
+      f"object on C and layer on A: B and D are unused ({ctx.model.unused_material_indices()})")
+depth = len(ctx.undo._undo)
+msg, done = purge(ctx, "Materials")
+check(done and msg == "Purged 2 unused material(s)", f"two materials are purged ({msg!r})")
+check(material_names(ctx) == ["A", "C"], f"A and C remain, in order ({material_names(ctx)})")
+check(object_material(ctx) == COLORS["C"] and layer_material(ctx) == COLORS["A"],
+      "the object still shows C's colour and the layer A's, after the indices were renumbered")
+check(point_at(ctx) == (1.0, 2.0, 3.0), "the object's geometry is untouched")
+check(len(ctx.undo._undo) == depth + 1, "one Undo record")
+try:
+    ctx.undo_last()
+    undone = material_names(ctx)
+except Exception as exc:  # noqa: BLE001 -- a registry refusal must report, not crash
+    undone = f"{type(exc).__name__}: {exc}"
+check(undone == ["A", "B", "C", "D"] and object_material(ctx) == COLORS["C"]
+      and layer_material(ctx) == COLORS["A"],
+      f"Undo restores all four materials at their original indices ({undone})")
+fobj = next(o for o in ctx.model.file.Objects if o.Attributes.Name == "P")
+check(int(fobj.Attributes.MaterialIndex) == 2, "...the object's index is 2 again")
+try:
+    ctx.redo_last()
+    redone = material_names(ctx)
+except Exception as exc:  # noqa: BLE001
+    redone = f"{type(exc).__name__}: {exc}"
+check(redone == ["A", "C"] and object_material(ctx) == COLORS["C"] and layer_material(ctx) == COLORS["A"],
+      f"Redo purges them again ({redone})")
+fd, tmp = tempfile.mkstemp(suffix=".3dm")
+os.close(fd)
+try:
+    ctx.model.file.Write(tmp, 8)
+    reloaded = r3.File3dm.Read(tmp)
+    check([reloaded.Materials[i].Name for i in range(len(reloaded.Materials))] == ["A", "C"],
+          "save and reload keep the purged table")
+finally:
+    os.remove(tmp)
+depth = len(ctx.undo._undo)
+msg, done = purge(ctx, "Materials")
+check(done and msg == "Purge Materials: no unused materials to delete" and len(ctx.undo._undo) == depth,
+      f"nothing unused: says so, records nothing ({msg!r})")
+ctx = real_ctx()
+msg, done = purge(ctx, "Materials")
+check(done and "no unused materials" in msg, f"an empty material table: nothing to do ({msg!r})")
+
+print()
 print("Block Definitions and the unbuilt types refuse by name")
 for option in ("Block Definitions", "Annotation Styles", "Bitmaps", "Environments",
-               "Hatch Patterns", "Linetypes", "Materials", "Textures"):
+               "Hatch Patterns", "Linetypes", "Textures"):
     ctx = grouped_doc()
     msg, done = purge(ctx, option)
     check(done and f"the {option} option is not implemented yet" in msg

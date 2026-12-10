@@ -1,6 +1,8 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
 //!
-//! Pure unused-group detection for `Purge Groups`.
+//! Pure unused-group detection for `Purge Groups`, and unused-material detection for
+//! `Purge Materials`: both ask which entries of an index-addressed table no object or layer
+//! refers to, so one engine serves both (negative "none" indices are ignored).
 //!
 //! Computes which group table indices (`0..group_count`) have zero active object
 //! references, handling sparse, duplicate, and out-of-range membership indices
@@ -160,6 +162,26 @@ mod tests {
         assert_eq!(
             unused_group_indices(7, &memberships),
             Some(vec![1, 3, 4, 6])
+        );
+    }
+
+    #[test]
+    fn material_table_usage_from_objects_and_layers() {
+        // Four materials; objects refer to [2, 2, 99, -1] (99 is stale, -1 is "no material")
+        // and a layer to [0]: B and D (1 and 3) are unused.
+        assert_eq!(
+            unused_group_indices(4, &[2, 2, 99, -1, 0]),
+            Some(vec![1, 3])
+        );
+        // Ignoring the layer reference would wrongly report A (0) as unused too.
+        assert_eq!(
+            unused_group_indices(4, &[2, 2, 99, -1]),
+            Some(vec![0, 1, 3])
+        );
+        // An empty table gives an empty result whatever the references.
+        assert_eq!(
+            unused_group_indices(0, &[2, 2, 99, -1, 0]),
+            Some(Vec::new())
         );
     }
 
