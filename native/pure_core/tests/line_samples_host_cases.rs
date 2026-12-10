@@ -819,3 +819,109 @@ fn polycurve_samples_malformed_abi_refusals() {
         );
     }
 }
+
+/// Independent closed-form `ON_PolylineCurve::Evaluate` for strictly increasing parameters.
+fn expected_polyline_point(points: &[[f64; 3]], params: &[f64], t: f64) -> [f64; 3] {
+    let segs = points.len() - 1;
+    let mut k = 0usize;
+    while k + 1 < segs && params[k + 1] <= t {
+        k += 1;
+    }
+    let (t0, t1) = (params[k], params[k + 1]);
+    let s = if t == t1 {
+        1.0
+    } else if t == t0 {
+        0.0
+    } else {
+        (t - t0) / (t1 - t0)
+    };
+    let (a, b) = (points[k], points[k + 1]);
+    let r = 1.0 - s;
+    [
+        r * a[0] + s * b[0],
+        r * a[1] + s * b[1],
+        r * a[2] + s * b[2],
+    ]
+}
+
+#[test]
+fn polyline_samples_seeded_scale_and_domain_sweep() {
+    let mut state = 20261121u64;
+    let mut next_u64 = || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        state
+    };
+    let mut next_unit = || ((next_u64() >> 11) as f64) * (2.0 / ((1u64 << 53) as f64)) - 1.0;
+
+    let scales = [1.0, 1e-9, 1e-3, 1e3, 1e9, 1e15];
+    let counts = [2usize, 3, 5, 8, 17, 32];
+    let samples = [1usize, 3, 7, 64, 128];
+    let mut total_points = 0usize;
+
+    for case_idx in 0..180 {
+        let scale = scales[case_idx % scales.len()];
+        let vcount = counts[case_idx % counts.len()];
+        let mut pts: Vec<[f64; 3]> = (0..vcount)
+            .map(|_| {
+                [
+                    next_unit() * scale,
+                    next_unit() * scale,
+                    next_unit() * scale,
+                ]
+            })
+            .collect();
+        if case_idx % 5 == 0 {
+            for p in &mut pts {
+                p[2] = -0.0;
+            }
+        }
+        if case_idx % 7 == 0 && vcount > 2 {
+            pts[1] = pts[0]; // repeated vertex
+        }
+        if case_idx % 4 == 0 && vcount > 2 {
+            pts[vcount - 1] = pts[0]; // closed
+        }
+        let t0 = match case_idx % 3 {
+            0 => 0.0,
+            1 => -0.0,
+            _ => next_unit() * 1e4,
+        };
+        let mut params = Vec::with_capacity(vcount);
+        let mut cur = t0;
+        params.push(cur);
+        for _ in 1..vcount {
+            cur += (next_unit().abs() + 0.05) * 10.0;
+            params.push(cur);
+        }
+        let rec = build_polyline_record(&pts, &params);
+        let n = samples[case_idx % samples.len()];
+        let mut out = vec![-9.0; 3 * (n + 1)];
+        let status = unsafe {
+            narwhal_pure_core_polyline_samples(
+                rec.as_ptr(),
+                rec.len(),
+                n,
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(status, 0, "polyline sweep case {case_idx}");
+        let (dom0, dom1) = (params[0], params[vcount - 1]);
+        let span = dom1 - dom0;
+        for i in 0..=n {
+            let t = dom0 + span * (i as f64) / (n as f64);
+            let want = expected_polyline_point(&pts, &params, t);
+            for k in 0..3 {
+                assert_eq!(
+                    out[3 * i + k].to_bits(),
+                    want[k].to_bits(),
+                    "polyline sweep case {case_idx} sample {i} coord {k}"
+                );
+            }
+        }
+        total_points += n + 1;
+    }
+    assert!(total_points > 7_000);
+}

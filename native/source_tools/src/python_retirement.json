@@ -251,9 +251,7 @@
           "spike/test_line_samples.py",
           "spike/test_polyline_samples.py",
           "spike/test_polycurve_samples.py",
-          "spike/test_pure_core_line_samples_gate.py",
-          "spike/test_pure_core_polyline_samples_gate.py",
-          "spike/test_pure_core_polycurve_samples_gate.py"
+          "native/pure_core/tests/line_samples_host_cases.rs"
         ],
         "mutants": [
           "native/pure_core/src/line_samples.rs PolyCurve parameter map b*s0 + a*s1 -> s0 + a*(s1 - s0): sample_witnesses RED",
