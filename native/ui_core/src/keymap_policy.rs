@@ -396,6 +396,110 @@ pub fn classify_item(item: &ItemDescriptor<'_>) -> u32 {
     }
 }
 
+/// One keymap-item property assignment made at registration.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PropValue {
+    Str(String),
+    Int(i32),
+    Bool(bool),
+}
+
+/// One fully expanded addon-keyconfig registration. The host glue only calls
+/// `keymaps.new(keymap_name, space_type)`, `keymap_items.new(idname, key, "PRESS",
+/// **mods)` and assigns `props` in order -- every expansion decision lives here.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Registration {
+    pub keymap_name: &'static str,
+    pub space_type: &'static str,
+    pub key: String,
+    pub mods: u32,
+    pub idname: &'static str,
+    pub props: Vec<(&'static str, PropValue)>,
+}
+
+/// Editors in which a bare or shifted letter starts typing on the command line.
+pub const TYPING_KEYMAPS: &[(&str, &str)] = &[("3D View", "VIEW_3D"), ("Info", "INFO")];
+
+/// The complete, ordered list of keymap items `register()` installs.
+///
+/// Order is part of the contract (Blender resolves equal keys by order):
+/// shortcuts, then bare+Shift letters per typing editor, then RMB and MMB
+/// navigation per modifier set, then Ctrl+wheel zoom.
+pub fn registrations() -> Vec<Registration> {
+    let mut out = Vec::new();
+    for s in SHORTCUTS {
+        out.push(Registration {
+            keymap_name: s.keymap_name,
+            space_type: s.space_type,
+            key: s.key.to_string(),
+            mods: s.mods,
+            idname: s.idname,
+            props: s
+                .command
+                .map(|c| vec![("command", PropValue::Str(c.to_string()))])
+                .unwrap_or_default(),
+        });
+    }
+    for &(km, sp) in TYPING_KEYMAPS {
+        for c in b'a'..=b'z' {
+            for mods in [0, MOD_SHIFT] {
+                out.push(Registration {
+                    keymap_name: km,
+                    space_type: sp,
+                    key: (c.to_ascii_uppercase() as char).to_string(),
+                    mods,
+                    idname: "narwhal.begin_typing",
+                    props: vec![("char", PropValue::Str((c as char).to_string()))],
+                });
+            }
+        }
+    }
+    for (key, idname) in [("RIGHTMOUSE", "narwhal.navigate"), ("MIDDLEMOUSE", "narwhal.navigate_mmb")] {
+        for &mods in NAV_MODIFIERS {
+            out.push(Registration {
+                keymap_name: "3D View",
+                space_type: "VIEW_3D",
+                key: key.to_string(),
+                mods,
+                idname,
+                props: Vec::new(),
+            });
+        }
+    }
+    for &(key, delta) in CTRL_WHEEL_ZOOM_KEYS {
+        out.push(Registration {
+            keymap_name: "3D View",
+            space_type: "VIEW_3D",
+            key: key.to_string(),
+            mods: MOD_CTRL,
+            idname: "view3d.zoom",
+            props: vec![
+                ("delta", PropValue::Int(delta)),
+                ("use_cursor_init", PropValue::Bool(false)),
+            ],
+        });
+    }
+    out
+}
+
+fn registrations_json() -> Vec<Value> {
+    registrations()
+        .into_iter()
+        .map(|r| {
+            let props: Vec<Value> = r
+                .props
+                .iter()
+                .map(|(n, v)| match v {
+                    PropValue::Str(s) => json!([n, s]),
+                    PropValue::Int(i) => json!([n, i]),
+                    PropValue::Bool(b) => json!([n, b]),
+                })
+                .collect();
+            json!([r.keymap_name, r.space_type, r.key, r.mods, r.idname, props])
+        })
+        .collect()
+}
+
 /// Canonical JSON string describing the Rust-owned keymap registration and
 /// target-suppression tables.
 pub fn tables_json() -> &'static str {
@@ -427,6 +531,7 @@ pub fn tables_json() -> &'static str {
             "nav_modifiers": NAV_MODIFIERS,
             "ctrl_wheel_zoom_keys": wheel,
             "suppress_target_keymaps": SUPPRESS_TARGET_KEYMAPS,
+            "registrations": registrations_json(),
         })
         .to_string()
     })

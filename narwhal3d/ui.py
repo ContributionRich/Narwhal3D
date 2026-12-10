@@ -14085,6 +14085,7 @@ TYPEABLE_UPPER = _KEYMAP_TABLES["typeable_upper"]
 NAV_MODIFIERS = _KEYMAP_TABLES["nav_modifiers"]
 CTRL_WHEEL_ZOOM_KEYS = _KEYMAP_TABLES["ctrl_wheel_zoom_keys"]
 SUPPRESS_TARGET_KEYMAPS = _KEYMAP_TABLES["suppress_target_keymaps"]
+KEYMAP_REGISTRATIONS = _KEYMAP_TABLES["registrations"]
 
 
 _keymap_entries = []  # (keymap, keymap_item) pairs we own
@@ -14096,45 +14097,14 @@ def _register_keymaps():
     if kc is None:  # can happen in some headless configurations
         return
     keymaps = {}
-
-    def _keymap(name, space_type):
-        km = keymaps.get(name)
+    # Rust (keymap_policy::registrations) owns the full, ordered expansion.
+    for km_name, space_type, key, mods, idname, props in KEYMAP_REGISTRATIONS:
+        km = keymaps.get(km_name)
         if km is None:
-            km = kc.keymaps.new(name=name, space_type=space_type)
-            keymaps[name] = km
-        return km
-
-    def _add(km_name, space_type, key, mods, idname, prop, value):
-        km = _keymap(km_name, space_type)
+            km = keymaps[km_name] = kc.keymaps.new(name=km_name, space_type=space_type)
         kmi = km.keymap_items.new(idname, key, "PRESS", **mods)
-        if prop is not None:
+        for prop, value in props:
             setattr(kmi.properties, prop, value)
-        _keymap_entries.append((km, kmi))
-
-    for km_name, space_type, key, mods, idname, command in SHORTCUTS:
-        _add(km_name, space_type, key, mods, idname,
-             "command" if command is not None else None, command)
-
-    for km_name, space_type in (("3D View", "VIEW_3D"), ("Info", "INFO")):
-        for ch in TYPEABLE:
-            _add(km_name, space_type, ch.upper(), {}, "narwhal.begin_typing",
-                 "char", ch.lower())
-            _add(km_name, space_type, ch.upper(), {"shift": True},
-                 "narwhal.begin_typing", "char", ch.lower())
-
-    for mods in NAV_MODIFIERS:
-        _add("3D View", "VIEW_3D", "RIGHTMOUSE", mods, "narwhal.navigate",
-             None, None)
-
-    for mods in NAV_MODIFIERS:
-        _add("3D View", "VIEW_3D", "MIDDLEMOUSE", mods, "narwhal.navigate_mmb",
-             None, None)
-
-    for key, delta in CTRL_WHEEL_ZOOM_KEYS:
-        km = _keymap("3D View", "VIEW_3D")
-        kmi = km.keymap_items.new("view3d.zoom", key, "PRESS", ctrl=True)
-        kmi.properties.delta = delta
-        kmi.properties.use_cursor_init = False
         _keymap_entries.append((km, kmi))
 
 

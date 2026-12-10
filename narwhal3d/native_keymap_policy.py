@@ -143,6 +143,10 @@ def tables() -> dict:
         "nav_modifiers": tuple(_mods_dict(int(mask)) for mask in raw["nav_modifiers"]),
         "ctrl_wheel_zoom_keys": tuple((k, int(d)) for k, d in raw["ctrl_wheel_zoom_keys"]),
         "suppress_target_keymaps": tuple(raw["suppress_target_keymaps"]),
+        "registrations": tuple(
+            (km, sp, key, _mods_dict(int(mask)), idn, tuple((n, v) for n, v in props))
+            for km, sp, key, mask, idn, props in raw["registrations"]
+        ),
     }
 
 
