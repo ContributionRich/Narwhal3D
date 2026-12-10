@@ -735,6 +735,11 @@ Bytes component_archive(const ComponentTable& table, const ON_ModelComponent& co
 std::unique_ptr<ON_ModelComponent> copy_component(const ComponentTable& table, const ON_ModelComponent& live) {
     if (table.type == ON_ModelComponent::Type::EmbeddedFile) return copy_embedded_file(live);
     if (table.type == ON_ModelComponent::Type::RenderContent) return copy_render_content(live);
+    // MEASURED (opennurbs_bitmap.cpp): ON_Bitmap is registered as ON_VIRTUAL_OBJECT_IMPLEMENT(
+    // ON_Bitmap, ON_Object, ...), so the class registry does not know it is a model component
+    // and ON_ModelComponent::Cast refuses every image (an embedded bitmap made a document
+    // holding one unbuildable). Cast through ON_Bitmap, which the C++ type makes a component.
+    if (table.type == ON_ModelComponent::Type::Image) return materialize<ON_Bitmap>(live, nullptr, true);
     return materialize<ON_ModelComponent>(live, nullptr, true);
 }
 

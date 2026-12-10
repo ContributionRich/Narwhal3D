@@ -1400,3 +1400,155 @@ extern "C" __attribute__((visibility("default"))) int nwm_test_rdk_order_files(c
     } catch (const std::exception& e) { std::fprintf(stderr, "rdk order files: %s\n", e.what()); return -1; }
       catch (...) { return -2; }
 }
+
+// ------------------------------------------------ tables rhino3dm cannot create
+// rhino3dm 8.35 has no Add for hatch patterns, texture mappings, history records, text styles or
+// section styles, so our runtime writes a version-8 file holding one of each (and an image), with
+// a hatch that uses the pattern and a history record whose antecedent is a real object. rhino3dm
+// reads it (the live document is in the other runtime); the mirror must carry each component as
+// its exact archive, and its native save must equal rhino3dm's own save record for record.
+// MEASURED (ONX_Model::Write, opennurbs_extensions.cpp): no writer emits a TextStyle or
+// SectionStyle table, so neither survives a save; the live document read from the file holds
+// none, and the write keeps them only to prove that boundary stays true.
+ON_UUID tables_id(int n) {
+    char text[37];
+    std::snprintf(text, sizeof text, "7ab1e500-0000-0000-0000-%012d", n);
+    return ON_UuidFromString(text);
+}
+const ComponentTable& table_named(const char* name) {
+    for (const auto& table : kComponentTables) if (std::strcmp(table.name, name) == 0) return table;
+    throw std::runtime_error("no component table");
+}
+const char* const carried_tables[] = {"HatchPattern", "Image", "TextureMapping", "HistoryRecord"};
+
+extern "C" __attribute__((visibility("default"))) int nwm_test_tables_write(const char* path) {
+    ON::Begin();
+    ONX_Model model;
+    auto layer = std::make_unique<ON_Layer>();
+    if (!layer->SetId(tables_id(1)) || !layer->SetName(L"Tables layer")) return __LINE__;
+    if (model.AddManagedModelComponent(layer.get(), false).IsEmpty()) return __LINE__;
+    layer.release();
+
+    auto pattern = std::make_unique<ON_HatchPattern>();
+    if (!pattern->SetId(tables_id(2)) || !pattern->SetName(L"Public crosshatch")) return __LINE__;
+    pattern->SetFillType(ON_HatchPattern::HatchFillType::Lines);
+    pattern->SetDescription(L"two dashed families");
+    ON_SimpleArray<double> dashes;
+    dashes.Append(0.75);
+    dashes.Append(-0.25);
+    if (pattern->AddHatchLine(ON_HatchLine(ON_PI / 6, ON_2dPoint(0.1, 0.2), ON_2dVector(0.3, 0.4), dashes)) < 0
+        || pattern->AddHatchLine(ON_HatchLine(2 * ON_PI / 3)) < 0) return __LINE__;
+    if (model.AddManagedModelComponent(pattern.get(), false).IsEmpty()) return __LINE__;
+    pattern.release();
+
+    // MEASURED: ON_Bitmap is a virtual class (ReadObject cannot make one, so the record is
+    // skipped) and ON_WindowsBitmap writes no id or path (the reader then refuses it); the
+    // embedded bitmap writes path, bytes, id and name, so it is the image a real file holds.
+    auto image = std::make_unique<ON_EmbeddedBitmap>();
+    image->Create(64);
+    auto* bits = static_cast<unsigned char*>(const_cast<void*>(image->m_buffer));
+    if (!bits) return __LINE__;
+    for (int i = 0; i < 64; ++i) bits[i] = static_cast<unsigned char>(i * 7);
+    image->m_buffer_crc32 = ON_CRC32(0, 64, bits);
+    if (!image->SetId(tables_id(3)) || !image->SetName(L"Public image")) return __LINE__;
+    image->SetFileFullPath(L"/public/image.png", false);
+    if (model.AddManagedModelComponent(image.get(), false).IsEmpty()) return __LINE__;
+    image.release();
+
+    auto mapping = std::make_unique<ON_TextureMapping>();
+    if (!mapping->SetId(tables_id(4)) || !mapping->SetName(L"Public planar mapping")) return __LINE__;
+    if (!mapping->SetPlaneMapping(ON_Plane(ON_3dPoint(1, 2, 3), ON_3dVector(0, 0, 1)), ON_Interval(0, 2),
+                                  ON_Interval(-1, 3), ON_Interval(0, 0.5))) return __LINE__;
+    if (model.AddManagedModelComponent(mapping.get(), false).IsEmpty()) return __LINE__;
+    mapping.release();
+
+    auto text_style = std::make_unique<ON_TextStyle>();
+    if (!text_style->SetId(tables_id(5)) || !text_style->SetName(L"Public text style")) return __LINE__;
+    if (model.AddManagedModelComponent(text_style.get(), false).IsEmpty()) return __LINE__;
+    text_style.release();
+    auto section = std::make_unique<ON_SectionStyle>();
+    if (!section->SetId(tables_id(6)) || !section->SetName(L"Public section style")) return __LINE__;
+    section->SetHatchIndex(0);
+    if (model.AddManagedModelComponent(section.get(), false).IsEmpty()) return __LINE__;
+    section.release();
+
+    const auto add = [&model](ON_Geometry* geometry, int id) {
+        auto* attributes = new ON_3dmObjectAttributes();
+        attributes->m_uuid = tables_id(id);
+        attributes->m_layer_index = 0;
+        return !model.AddManagedModelGeometryComponent(geometry, attributes).IsEmpty();
+    };
+    ON_PolylineCurve square;
+    ON_3dPointArray corners;
+    for (const auto& p : {ON_3dPoint(0,0,0), ON_3dPoint(4,0,0), ON_3dPoint(4,4,0), ON_3dPoint(0,4,0), ON_3dPoint(0,0,0)})
+        corners.Append(p);
+    square = ON_PolylineCurve(corners);
+    ON_SimpleArray<const ON_Curve*> loops;
+    loops.Append(&square);
+    auto* hatch = new ON_Hatch();
+    if (!hatch->Create(ON_Plane::World_xy, loops, 0, 0.25, 1.5)) return __LINE__;
+    if (!add(hatch, 10)) return __LINE__;
+    if (!add(new ON_LineCurve(ON_3dPoint(0, 0, 0), ON_3dPoint(0, 0, 7)), 11)) return __LINE__;
+
+    auto history = std::make_unique<ON_HistoryRecord>();
+    if (!history->SetId(tables_id(7))) return __LINE__;
+    history->m_antecedents.AddUuid(tables_id(11));
+    history->m_descendants.AddUuid(tables_id(10));
+    if (!history->SetDoubleValue(1, 2.5) || !history->SetIntValue(2, 7)
+        || !history->SetPointValue(3, ON_3dPoint(1, 2, 3))) return __LINE__;
+    if (model.AddManagedModelComponent(history.get(), false).IsEmpty()) return __LINE__;
+    history.release();
+    return model.Write(path, 8) ? 0 : __LINE__;
+}
+
+// The live document is a rhino3dm File3dm read from that file. Each carried table holds one
+// component, the mirror converges, carries each as the same exact archive, and saves to `native`.
+extern "C" __attribute__((visibility("default"))) int nwm_test_tables_transfer(PyObject* file, const char* native) {
+    try {
+    const auto& live = live_model(file);
+    for (const char* name : {"TextStyle", "SectionStyle"})          // MEASURED: no writer persists them
+        if (!components(live, table_named(name).type).empty()) return __LINE__;
+    std::vector<std::vector<Bytes>> before;
+    for (const char* name : carried_tables) {
+        const auto sources = components(live, table_named(name).type);
+        if (sources.size() != 1) { std::fprintf(stderr, "tables: live %s count %zu\n", name, sources.size()); return __LINE__; }
+        before.push_back({component_archive(table_named(name), *sources[0])});
+    }
+    const auto doc = document_state(file);
+    const auto live_records = records(live, doc.get());
+    auto mirror = build_model(live, *doc);
+    if (!compare(live, *doc, *mirror).empty()) return __LINE__;
+    for (size_t i = 0; i < std::size(carried_tables); ++i) {
+        const auto& table = table_named(carried_tables[i]);
+        const auto sources = components(live, table.type), targets = components(*mirror, table.type);
+        if (targets.size() != 1) { std::fprintf(stderr, "tables: mirror %s count %zu\n", table.name, targets.size()); return __LINE__; }
+        if (targets[0]->Id() != sources[0]->Id() || targets[0]->Index() != sources[0]->Index()) return __LINE__;
+        if (component_archive(table, *targets[0]) != before[i][0]) { std::fprintf(stderr, "tables: %s archive differs\n", table.name); return __LINE__; }
+    }
+    const auto* pattern = dynamic_cast<const ON_HatchPattern*>(components(*mirror, ON_ModelComponent::Type::HatchPattern)[0]);
+    if (!pattern || pattern->HatchLineCount() != 2 || pattern->Description() != L"two dashed families") return __LINE__;
+    if (records(live, doc.get()) != live_records) return __LINE__;
+    if (!uncarried_of(live).empty()) return __LINE__;
+    ON_wString log_text;
+    ON_TextLog log(log_text);
+    return mirror->Write(native, 8, &log) ? 0 : __LINE__;
+    } catch (const std::exception& e) { std::fprintf(stderr, "tables transfer: %s\n", e.what()); return -1; }
+      catch (...) { return -2; }
+}
+
+// Our runtime reads the mirror's native save and rhino3dm's own save: every carried table holds
+// its one component, archives equal, and every record equal.
+extern "C" __attribute__((visibility("default"))) int nwm_test_tables_files(const char* native, const char* encoded) {
+    try {
+    ONX_Model a, b;
+    if (!a.Read(native) || !b.Read(encoded)) return __LINE__;
+    for (const char* name : carried_tables) {
+        const auto& table = table_named(name);
+        const auto x = components(a, table.type), y = components(b, table.type);
+        if (x.size() != 1 || y.size() != 1) { std::fprintf(stderr, "tables files: %s %zu/%zu\n", name, x.size(), y.size()); return __LINE__; }
+        if (component_archive(table, *x[0]) != component_archive(table, *y[0])) { std::fprintf(stderr, "tables files: %s differs\n", name); return __LINE__; }
+    }
+    return records(a) == records(b) ? 0 : __LINE__;
+    } catch (const std::exception& e) { std::fprintf(stderr, "tables files: %s\n", e.what()); return -1; }
+      catch (...) { return -2; }
+}

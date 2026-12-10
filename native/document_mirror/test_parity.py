@@ -376,6 +376,30 @@ class NestedUserDataTransfer(unittest.TestCase):
                                  "native save differs from rhino3dm's save; see source line")
 
 
+class NativeTables(unittest.TestCase):
+    # Minimal unavoidable CPython glue: rhino3dm 8.35 cannot add hatch patterns, texture
+    # mappings or history records, so the live document is a rhino3dm File3dm read from a file
+    # our runtime writes, and rhino3dm's own save is the reference. Assertions live in C++
+    # (test_reference_transfer.cpp, as --library).
+    def test_native_tables_are_carried_exactly(self):
+        import ctypes
+        library = ctypes.PyDLL(ARGS.library)
+        write, check, files = (library.nwm_test_tables_write, library.nwm_test_tables_transfer,
+                               library.nwm_test_tables_files)
+        write.argtypes, write.restype = [ctypes.c_char_p], ctypes.c_int
+        check.argtypes, check.restype = [ctypes.py_object, ctypes.c_char_p], ctypes.c_int
+        files.argtypes, files.restype = [ctypes.c_char_p, ctypes.c_char_p], ctypes.c_int
+        work = Path(tempfile.mkdtemp(dir=WORK))
+        source, native, encoded = work / "tables.3dm", work / "native.3dm", work / "encoded.3dm"
+        self.assertEqual(write(str(source).encode()), 0, "native fixture file was not written")
+        live = r3.File3dm.Read(str(source))
+        self.assertIsNotNone(live)
+        self.assertEqual(check(live, str(native).encode()), 0, "native tables fixture failed; see source line")
+        encoded.write_bytes(base64.b64decode(live.Encode()))
+        self.assertEqual(files(str(native).encode(), str(encoded).encode()), 0,
+                         "native save differs from rhino3dm's save; see source line")
+
+
 class RdkAttributeOrder(unittest.TestCase):
     # Minimal unavoidable CPython glue: the live document is a rhino3dm File3dm read from a
     # file our runtime writes (rhino3dm exposes no raw RDK document XML), and rhino3dm's own
@@ -1079,7 +1103,8 @@ def main():
                   "test_idef_userdata_transfer": InstanceDefinitionUserDataTransfer,
                   "test_slot_userdata_transfer": SlotUserDataTransfer,
                   "test_nested_userdata_transfer": NestedUserDataTransfer,
-                  "test_rdk_attribute_order": RdkAttributeOrder}
+                  "test_rdk_attribute_order": RdkAttributeOrder,
+                  "test_native_tables_are_carried_exactly": NativeTables}
     component_only = ARGS.case in components
     if not component_only:
         if not ARGS.document_core:
