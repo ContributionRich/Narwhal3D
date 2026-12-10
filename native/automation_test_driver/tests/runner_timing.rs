@@ -314,6 +314,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and reviewed PR #436 Add MatchCrvDir: reverse curves to run the way a reference c,
 // and reviewed PR #434 UI Rust port: point-object and control-point marker geometry,
 // and reviewed PR #444 Retire nearest, curve-hit and pick-constraint Python suites ,
+// and reviewed PR #428 Retire calc, numparse, coords, and bearing Python tests into,
 // and the native input-event actual-host suite (#216),
 // and the native startup entry (#218: native/startup replaces spike/test_open_arg.py),
 // and the out-of-process save shadow and S4 native writer suites,
@@ -323,7 +324,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
 // and PR #298 (ExtrudeCrv / ExtrudeSrf options).
 const REVIEWED_DISPATCH_SHA: &str =
-    "0555ef61f04af759515f6c234513d816deb7783dc459f72e8a3cff864d3ebea2";
+    "8a6fdd42b96be9170b223b431df87a2ae7b34c089bc34e94a39ee11818c424ed";
 const REVIEWED_ADDITIONS: [&str; 73] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
@@ -536,7 +537,7 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 15] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 16] = [
     // #328: SVG path and vector-export suites moved into pure_core Rust tests; trimmed host boundary suites remain.
     (
         r#"    spike/test_native_macro_plan.py
@@ -701,6 +702,29 @@ done
         r#"    spike/test_native_nearest.py
     spike/test_pure_core_nearest_batch_gate.py
     spike/test_native_curve_samples.py
+"#,
+    ),
+    // #324: calc/numparse/bearing/coords computational & ABI suites moved into pure_core Rust tests;
+    // one minimal Python host-adapter smoke per feature remains in PURE_SUITES.
+    (
+        r#"    spike/test_stl_import_boundary.py
+    spike/test_numparse_owned.py
+    spike/test_native_calc.py
+    spike/test_native_bearing.py
+    spike/test_native_coords.py
+    spike/test_native_pickconstraint.py
+"#,
+        r#"    spike/test_stl_import_boundary.py
+    spike/test_numparse.py
+    spike/test_native_numparse.py
+    spike/test_calc.py
+    spike/test_native_calc.py
+    spike/test_native_math_error_format.py
+    spike/test_bearing.py
+    spike/test_native_bearing.py
+    spike/test_coords.py
+    spike/test_native_coords.py
+    spike/test_native_pickconstraint.py
 "#,
     ),
 ];

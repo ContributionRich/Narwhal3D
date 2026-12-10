@@ -68,8 +68,8 @@ step "public preview/document producers" "$PYTHON" scripts/test_source_tools_hos
 # spike/test_fast_checks.py keeps it that way.
 FAST_SUITES=(
     spike/test_macro.py
-    spike/test_coords.py
-    spike/test_numparse.py
+    spike/test_native_coords.py
+    spike/test_numparse_owned.py
     spike/test_toolbars.py
     spike/test_native_only_policy.py
     spike/test_kernel.py

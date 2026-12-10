@@ -862,14 +862,9 @@ PURE_SUITES=(
     spike/test_native_obj.py
     spike/test_native_stl.py
     spike/test_stl_import_boundary.py
-    spike/test_numparse.py
-    spike/test_native_numparse.py
-    spike/test_calc.py
+    spike/test_numparse_owned.py
     spike/test_native_calc.py
-    spike/test_native_math_error_format.py
-    spike/test_bearing.py
     spike/test_native_bearing.py
-    spike/test_coords.py
     spike/test_native_coords.py
     spike/test_native_pickconstraint.py
     spike/test_native_blend.py
