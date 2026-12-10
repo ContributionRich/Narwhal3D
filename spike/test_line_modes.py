@@ -244,6 +244,33 @@ else:
     ok_ell = False
 check(ok_ell, f"Tangent 2Curves exact NURBS ellipses (<1e-11 pos, <1e-9 deg; deg={deg_err:.2e})")
 
+# Perpendicular / Tangent -> Point on a curve (exact NURBS solve in Rust). Expected points are
+# derived by hand: the polar line of (8,0) for x^2/16 + y^2/4 = 1 is x = 2; from (0,2) to y = x^2
+# the condition is x(2x^2 - 3) = 0; the foot of (0,3) on the circle of centre (10,0), r=5 lies on
+# the line to the centre.
+parabola = r3.NurbsCurve(3, False, 3, 3)
+for i, (px, py) in enumerate(((-2.0, 4.0), (0.0, -4.0), (2.0, 4.0))):
+    parabola.Points[i] = r3.Point4d(px, py, 0.0, 1.0)
+for i, kv in enumerate((0.0, 0.0, 1.0, 1.0)):
+    parabola.Knots[i] = kv
+circle10 = r3.Circle(r3.Point3d(10, 0, 0), 5).ToNurbsCurve()
+r109 = math.sqrt(109.0)
+for label, inputs, geom, want in (
+    ("Tangent to an ellipse", ["Tangent", "8,0,0", "2,1.7,0"], e1, (2.0, math.sqrt(3.0), 0.0)),
+    ("Perpendicular to a parabola", ["Perpendicular", "0,2,0", "1.2,1.5,0"], parabola,
+     (math.sqrt(1.5), 1.5, 0.0)),
+    ("Perpendicular to a rational circle", ["Perpendicular", "0,3,0", "5,1,0"], circle10,
+     (10.0 - 50.0 / r109, 15.0 / r109, 0.0)),
+):
+    ctx, cmd, msgs, prompts, done = run(inputs, plane=cplane.WORLD_TOP, seed_geoms=[geom])
+    got = ends(ctx.added[0])[1] if done and len(ctx.added) == 1 else None
+    check(got is not None and math.dist(got, want) < 1e-8 and ctx.undo_begins == ctx.undo_ends,
+          f"Line {label} ends at {want} (one object, balanced Undo) ({got}, {msgs[-1]!r})")
+ctx, cmd, msgs, prompts, done = run(["Tangent", "10,0,0", "5,1,0"], plane=cplane.WORLD_TOP,
+                                    seed_geoms=[circle10])
+check(done and not ctx.added and msgs[-1] == "Line: no tangent point on that curve near the pick",
+      f"Line Tangent from the circle's centre is refused ({msgs[-1]!r})")
+
 # Hidden curves and out-of-tolerance picks refused in Extension, PointOnCurve, 2Curves, Normal
 ctx_hid = Ctx(cplane.WORLD_TOP)
 ctx_hid.model.add_object(bridge.make_line((0, 0, 0), (10, 0, 0)), "HiddenLine", 0)

@@ -1009,6 +1009,79 @@ pub fn solve_2curves(
     Ok((p1, p2))
 }
 
+/// Residual and derivative of the Line end condition at parameter `u` of `curve`, for a line that
+/// starts at the fixed `start`: `dot(C - S, T)` (`KIND_PERPENDICULAR`) or
+/// `dot((C - S) x T, n)` (`KIND_TANGENT`), with `T` the unit tangent. Exact derivatives; `None`
+/// at a zero-speed parameter or for a curve without them.
+fn point_condition(
+    kind: u32,
+    curve: &CurveRep<'_>,
+    start: [f64; 3],
+    n: [f64; 3],
+    u: f64,
+) -> Option<(f64, f64)> {
+    let e = curve.eval_derivs(u)?;
+    let diff = sub(e.pos, start);
+    if kind == KIND_PERPENDICULAR {
+        Some((dot(diff, e.tan), dot(e.d1, e.tan) + dot(diff, e.dt)))
+    } else {
+        Some((
+            dot(cross(diff, e.tan), n),
+            dot(cross(e.d1, e.tan), n) + dot(cross(diff, e.dt), n),
+        ))
+    }
+}
+
+/// Solve for the point on one curve where a line from the fixed point `start` is perpendicular
+/// (`KIND_PERPENDICULAR`) or tangent (`KIND_TANGENT`, in the plane with normal `cplane_normal`) to
+/// the curve, nearest to `pick`.
+///
+/// OURS: a damped Newton iteration on the curve parameter from the closest parameter to `pick`,
+/// using exact derivatives. Refuses with `ERR_NO_SOLUTION` unless the residual is within
+/// `1e-9 * max(1, |C - S|)` and the line has non-zero length.
+pub fn solve_end_on_curve(
+    kind: u32,
+    curve_kind: u32,
+    curve_data: &[f64],
+    start: [f64; 3],
+    pick: [f64; 3],
+    cplane_normal: [f64; 3],
+) -> Result<[f64; 3], i32> {
+    if kind != KIND_PERPENDICULAR && kind != KIND_TANGENT {
+        return Err(ERR_INPUT);
+    }
+    if !finite3(start) || !finite3(pick) || !finite3(cplane_normal) {
+        return Err(ERR_INPUT);
+    }
+    let n = normalize(cplane_normal).ok_or(ERR_DEGENERATE)?;
+    let curve = CurveRep::from_slice(curve_kind, curve_data)?;
+    let (lo, hi, _) = curve.domain();
+    let span = (hi - lo).max(1.0);
+    let mut u = curve.closest_param(pick);
+    for _ in 0..80 {
+        let Some((f, df)) = point_condition(kind, &curve, start, n, u) else {
+            break;
+        };
+        if f == 0.0 || !df.is_finite() || df.abs() <= 1e-15 {
+            break;
+        }
+        let step = (f / df).clamp(-0.25 * span, 0.25 * span);
+        u = curve.wrap_or_clamp(u - step);
+        if step.abs() <= 1e-14 * span {
+            break;
+        }
+    }
+    let Some((f, _)) = point_condition(kind, &curve, start, n, u) else {
+        return Err(ERR_NO_SOLUTION);
+    };
+    let (point, _) = curve.eval(u);
+    let reach = norm(sub(point, start));
+    if !f.is_finite() || reach <= EPS_LEN || f.abs() > EPS_RESIDUAL * reach.max(1.0) {
+        return Err(ERR_NO_SOLUTION);
+    }
+    Ok(point)
+}
+
 // ---------------------------------------------------------------------------
 // C ABI exports (caller-owned buffers, overlap-checked, MaybeUninit-sound)
 // ---------------------------------------------------------------------------
@@ -1334,6 +1407,60 @@ pub unsafe extern "C" fn narwhal_pure_core_line_mode_2curves_v1(
     }
 }
 
+/// Solve `Line Perpendicular/Tangent -> Point` on one curve, writing the end point `[x, y, z]`.
+///
+/// # Safety
+///
+/// `curve_data` must reference `curve_len` readable `f64` values, `start`/`pick`/`cplane_normal`
+/// must reference 3 readable `f64` values, and `out_point` must reference 3 writable `f64` slots
+/// (may be uninitialized) disjoint from all inputs.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_pure_core_line_mode_point_on_curve_end_v1(
+    kind: u32,
+    curve_kind: u32,
+    curve_data: *const f64,
+    curve_len: usize,
+    start: *const f64,
+    pick: *const f64,
+    cplane_normal: *const f64,
+    out_point: *mut f64,
+) -> i32 {
+    if !crate::raw_span_is_valid(curve_data, curve_len)
+        || !crate::raw_span_is_valid(start, 3)
+        || !crate::raw_span_is_valid(pick, 3)
+        || !crate::raw_span_is_valid(cplane_normal, 3)
+        || !crate::raw_span_is_valid(out_point.cast_const(), 3)
+    {
+        return ERR_NULL;
+    }
+    let out_addr = out_point as usize;
+    let bytes3 = 3 * std::mem::size_of::<f64>();
+    let curve_bytes = curve_len.saturating_mul(std::mem::size_of::<f64>());
+    if ranges_overlap(curve_data as usize, curve_bytes, out_addr, bytes3)
+        || ranges_overlap(start as usize, bytes3, out_addr, bytes3)
+        || ranges_overlap(pick as usize, bytes3, out_addr, bytes3)
+        || ranges_overlap(cplane_normal as usize, bytes3, out_addr, bytes3)
+    {
+        return ERR_NULL;
+    }
+    let Some(curve) = (unsafe { crate::checked_slice(curve_data, curve_len) }) else {
+        return ERR_NULL;
+    };
+    let (Some(st), Some(pk), Some(cn)) =
+        (read_vec3(start), read_vec3(pick), read_vec3(cplane_normal))
+    else {
+        return ERR_INPUT;
+    };
+    match solve_end_on_curve(kind, curve_kind, curve, st, pk, cn) {
+        Ok(p) => {
+            unsafe { write_f64_array(out_point, p) };
+            OK
+        }
+        Err(code) => code,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1345,6 +1472,144 @@ mod tests {
             "expected {a:?} near {b:?} within {tol}, dist={}",
             dist(a, b)
         );
+    }
+
+    /// Exact rational NURBS record for an axis-aligned ellipse (semi-axes `a`, `b`) at `(cx, cy)`.
+    fn ellipse_record(cx: f64, cy: f64, a: f64, b: f64, rational_weights: bool) -> Vec<f64> {
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let ring = [
+            (1.0, 0.0, 1.0),
+            (1.0, 1.0, s),
+            (0.0, 1.0, 1.0),
+            (-1.0, 1.0, s),
+            (-1.0, 0.0, 1.0),
+            (-1.0, -1.0, s),
+            (0.0, -1.0, 1.0),
+            (1.0, -1.0, s),
+            (1.0, 0.0, 1.0),
+        ];
+        let knots = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0];
+        let mut rec = vec![3.0, 1.0, knots.len() as f64, ring.len() as f64];
+        rec.extend_from_slice(&knots);
+        for (x, y, w) in ring {
+            let w = if rational_weights { w } else { 1.0 };
+            rec.extend_from_slice(&[(cx + a * x) * w, (cy + b * y) * w, 0.0, w]);
+        }
+        rec
+    }
+
+    fn solve_end(kind: u32, rec: &[f64], start: [f64; 3], pick: [f64; 3]) -> Result<[f64; 3], i32> {
+        solve_end_on_curve(kind, CURVE_NURBS_CLOSED, rec, start, pick, [0.0, 0.0, 1.0])
+    }
+
+    #[test]
+    fn point_tangent_to_ellipse_is_on_the_polar_line() {
+        // Polar of (8,0) for x^2/16 + y^2/4 = 1 is x = 2, so y^2 = 3.
+        let rec = ellipse_record(0.0, 0.0, 4.0, 2.0, true);
+        let p = solve_end(KIND_TANGENT, &rec, [8.0, 0.0, 0.0], [2.0, 1.7, 0.0]).unwrap();
+        assert_near3(p, [2.0, 3.0f64.sqrt(), 0.0], 1e-12);
+        let q = solve_end(KIND_TANGENT, &rec, [8.0, 0.0, 0.0], [2.0, -1.7, 0.0]).unwrap();
+        assert_near3(q, [2.0, -(3.0f64.sqrt()), 0.0], 1e-12);
+    }
+
+    #[test]
+    fn point_perpendicular_to_parabola_matches_hand_derivation() {
+        // y = x^2 as a quadratic Bezier over x in [-2, 2]; from (0,2) the condition is
+        // x (2x^2 - 3) = 0, so the foot near (1.2, 1.5) is (sqrt(1.5), 1.5).
+        let rec = [
+            3.0, 0.0, 4.0, 3.0, 0.0, 0.0, 1.0, 1.0, //
+            -2.0, 4.0, 0.0, 1.0, 0.0, -4.0, 0.0, 1.0, 2.0, 4.0, 0.0, 1.0,
+        ];
+        let p = solve_end_on_curve(
+            KIND_PERPENDICULAR,
+            CURVE_NURBS_OPEN,
+            &rec,
+            [0.0, 2.0, 0.0],
+            [1.2, 1.5, 0.0],
+            [0.0, 0.0, 1.0],
+        )
+        .unwrap();
+        assert_near3(p, [1.5f64.sqrt(), 1.5, 0.0], 1e-12);
+    }
+
+    #[test]
+    fn point_perpendicular_to_rational_circle_uses_the_weights() {
+        let rec = ellipse_record(10.0, 0.0, 5.0, 5.0, true);
+        let r109 = 109.0f64.sqrt();
+        let want = [10.0 - 50.0 / r109, 15.0 / r109, 0.0];
+        let p = solve_end(KIND_PERPENDICULAR, &rec, [0.0, 3.0, 0.0], [5.0, 1.0, 0.0]).unwrap();
+        assert_near3(p, want, 1e-12);
+        // The same control points with every weight read as 1 are a different curve.
+        let unweighted = ellipse_record(10.0, 0.0, 5.0, 5.0, false);
+        let q = solve_end(
+            KIND_PERPENDICULAR,
+            &unweighted,
+            [0.0, 3.0, 0.0],
+            [5.0, 1.0, 0.0],
+        );
+        assert!(q.map_or(true, |q| dist(q, want) > 1e-6));
+    }
+
+    #[test]
+    fn point_tangent_from_the_circle_centre_has_no_solution() {
+        let rec = ellipse_record(10.0, 0.0, 5.0, 5.0, true);
+        assert_eq!(
+            solve_end(KIND_TANGENT, &rec, [10.0, 0.0, 0.0], [5.0, 1.0, 0.0]),
+            Err(ERR_NO_SOLUTION)
+        );
+        // A start point on the curve gives a zero-length line.
+        assert_eq!(
+            solve_end(KIND_PERPENDICULAR, &rec, [5.0, 0.0, 0.0], [5.0, 0.0, 0.0]),
+            Err(ERR_NO_SOLUTION)
+        );
+    }
+
+    #[test]
+    fn point_on_curve_ffi_matches_and_rejects_bad_input() {
+        let rec = ellipse_record(0.0, 0.0, 4.0, 2.0, true);
+        let (start, pick, n) = ([8.0, 0.0, 0.0], [2.0, 1.7, 0.0], [0.0, 0.0, 1.0]);
+        let mut out = [f64::NAN; 3];
+        let rc = unsafe {
+            narwhal_pure_core_line_mode_point_on_curve_end_v1(
+                KIND_TANGENT,
+                CURVE_NURBS_CLOSED,
+                rec.as_ptr(),
+                rec.len(),
+                start.as_ptr(),
+                pick.as_ptr(),
+                n.as_ptr(),
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc, OK);
+        assert_near3(out, [2.0, 3.0f64.sqrt(), 0.0], 1e-12);
+        let mut untouched = [7.0; 3];
+        let rc = unsafe {
+            narwhal_pure_core_line_mode_point_on_curve_end_v1(
+                9,
+                CURVE_NURBS_CLOSED,
+                rec.as_ptr(),
+                rec.len(),
+                start.as_ptr(),
+                pick.as_ptr(),
+                n.as_ptr(),
+                untouched.as_mut_ptr(),
+            )
+        };
+        assert_eq!((rc, untouched), (ERR_INPUT, [7.0; 3]));
+        let rc = unsafe {
+            narwhal_pure_core_line_mode_point_on_curve_end_v1(
+                KIND_TANGENT,
+                CURVE_NURBS_CLOSED,
+                rec.as_ptr(),
+                rec.len(),
+                start.as_ptr(),
+                pick.as_ptr(),
+                n.as_ptr(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, ERR_NULL);
     }
 
     fn circle_desc(cx: f64, cy: f64, cz: f64, r: f64) -> [f64; 13] {

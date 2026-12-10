@@ -475,7 +475,7 @@ try:
         or (isinstance(node, (ast.FunctionDef, ast.ClassDef))
             and node.name in (
                 "_is_visible_object", "_pick_tolerance", "_curve_near",
-                "_solve_on_curve", "LineCmd",
+                "LineCmd",
             ))
     ]
     ns = {

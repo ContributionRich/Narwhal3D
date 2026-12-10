@@ -99,6 +99,14 @@ def _load_binding():
             _D, _D, _D, ctypes.c_uint32, _D,
         ]
         fn_2c.restype = ctypes.c_int32
+
+        fn_end = lib.narwhal_pure_core_line_mode_point_on_curve_end_v1
+        fn_end.argtypes = [
+            ctypes.c_uint32,
+            ctypes.c_uint32, _D, ctypes.c_size_t,
+            _D, _D, _D, _D,
+        ]
+        fn_end.restype = ctypes.c_int32
     except AttributeError as exc:
         raise NativeLineModesError(
             f"native pure_core library at {path} is missing line_modes v1 exports: {exc}"
@@ -109,6 +117,7 @@ def _load_binding():
         "project_end": fn_proj,
         "point_on_curve": fn_poc,
         "two_curves": fn_2c,
+        "end_on_curve": fn_end,
     }
 
 
@@ -377,3 +386,19 @@ def solve_2curves(
     if rc in (ERR_NO_SOLUTION, ERR_DEGENERATE, ERR_ZERO_LENGTH):
         return None
     raise NativeLineModesError(f"line_mode_2curves_v1 failed with status {rc}")
+
+
+def solve_end_on_curve(kind: int, curve_desc, start, pick, cplane_normal):
+    """Return the end point on one curve of a line from `start` that is Perpendicular/Tangent
+    to it near `pick`, or ``None`` when there is no such point."""
+    fn = binding()["end_on_curve"]
+    c_kind, c_vals = curve_desc
+    c_arr = (ctypes.c_double * len(c_vals))(*c_vals)
+    out = (ctypes.c_double * 3)()
+    rc = fn(int(kind), int(c_kind), c_arr, len(c_vals),
+            _vec3(start), _vec3(pick), _vec3(cplane_normal), out)
+    if rc == OK:
+        return (out[0], out[1], out[2])
+    if rc in (ERR_NO_SOLUTION, ERR_DEGENERATE, ERR_ZERO_LENGTH):
+        return None
+    raise NativeLineModesError(f"line_mode_point_on_curve_end_v1 failed with status {rc}")
