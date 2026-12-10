@@ -303,6 +303,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and reviewed PR #409 (Split/Trim cut-parameter policy to Rust),
 // and reviewed PR #419 (Check NURBS FFI input/output overlap before derefe),
 // and reviewed PR #413 (SVG/vector-export suites to Rust),
+// and reviewed PR #414 (STL/OBJ/DXF suites to Rust),
 // and the native input-event actual-host suite (#216),
 // and the native startup entry (#218: native/startup replaces spike/test_open_arg.py),
 // and the out-of-process save shadow and S4 native writer suites,
@@ -312,7 +313,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
 // and PR #298 (ExtrudeCrv / ExtrudeSrf options).
 const REVIEWED_DISPATCH_SHA: &str =
-    "8b3abf2be4323d47a9405e37f8af544b4839f6cc2f7a7c28118672a78472ed18";
+    "fbda569393218d29758b59a1b6693b312f653abf74b85b06fc87c51463522bd9";
 const REVIEWED_ADDITIONS: [&str; 65] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
@@ -507,7 +508,7 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 8] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 9] = [
     // #328: SVG path and vector-export suites moved into pure_core Rust tests; trimmed host boundary suites remain.
     (
         r#"    spike/test_native_macro_plan.py
@@ -601,6 +602,32 @@ done
     (
         r#"run "object snaps (native selection core vs retired-Python capture)""#,
         r#"run "object snaps (native/Python parity)""#,
+    ),
+    // Issue #327: STL, OBJ and DXF format/reader/writer suites retired into pure_core
+    // Rust integration tests (`stl_host_cases`, `obj_host_cases`, `dxf_host_cases`);
+    // host-adapter smoke and actual-host boundary suites remain dispatched.
+    (
+        r#"    spike/test_import_dialog.py
+    spike/test_dxf_reader24_boundaries.py
+    spike/test_dxf_writer_owned.py
+    spike/test_native_dxf.py
+    spike/test_native_obj.py
+    spike/test_native_stl.py
+    spike/test_stl_import_boundary.py
+"#,
+        r#"    spike/test_import_dialog.py
+    spike/test_dxf_reader.py
+    spike/test_dxf_reader24_boundaries.py
+    spike/test_dxf_writer.py
+    spike/test_dxf_writer_owned.py
+    spike/test_native_dxf.py
+    spike/test_obj_reader.py
+    spike/test_obj_writer.py
+    spike/test_native_obj.py
+    spike/test_stl_writer.py
+    spike/test_native_stl.py
+    spike/test_stl_import_boundary.py
+"#,
     ),
 ];
 fn actual_dispatch(source: &str) -> String {

@@ -109,7 +109,7 @@ class PackageTests(unittest.TestCase):
         # Path/AST metadata only: never load the golden corpora into this test.
         closure = gate.require_rust_public_closure(ROOT / "native/pure_core")
         self.assertEqual(set(closure), set(gate.RUST_INTEGRATION_FILES))
-        self.assertEqual(len(gate.RUST_INTEGRATION_SUITES), 42)
+        self.assertEqual(len(gate.RUST_INTEGRATION_SUITES), 45)
         for suite in ("coords_message_golden", "legacy_v1_cases", "interpolate32_properties", "options29_engine", "options29_ffi", "options29_prompt",
                       "options29_prompt_ffi", "options29_registration"):
             self.assertIn(suite, gate.RUST_INTEGRATION_SUITES)
@@ -120,7 +120,7 @@ class PackageTests(unittest.TestCase):
                      "spike/test_coil_owned.py", "spike/test_interpolate.py",
                      "spike/test_interpolate_owned_boundary.py", "spike/test_stl_import_boundary.py",
                      "spike/test_catenary.py", "spike/test_catenary_owned.py",
-                     "spike/test_native_obj.py", "spike/test_obj_writer.py",
+                     "spike/test_native_obj.py",
                      "spike/test_dxf_writer_owned.py", "spike/test_native_admission_owned.py"):
             self.assertIn(host, gate.PURE_CORE_PYTESTS)
             self.assertIn(host, public)
@@ -131,7 +131,7 @@ class PackageTests(unittest.TestCase):
         self.assertTrue((ROOT / "narwhal3d/native_obj.py").is_file())
         self.assertIn("narwhal3d/native_obj.py", public.recursive_files("narwhal3d"))
         for host in ("spike/test_catenary.py", "spike/test_catenary_owned.py",
-                     "spike/test_obj_writer.py", "spike/test_native_obj.py"):
+                     "spike/test_native_obj.py"):
             self.assertIn(host, gate.PURE_CORE_PYTESTS)
         self.assertEqual(gate.PURE_CORE_RETIREMENT_IDENTITY["retirement_abi"], 26)
         for export in ("narwhal_pure_core_catenary_plan_v2", "narwhal_pure_core_obj_encode_into"):
@@ -835,7 +835,7 @@ class GuardMutationTests(unittest.TestCase):
                      "spike/test_coil_owned.py", "spike/test_interpolate.py",
                      "spike/test_interpolate_owned_boundary.py", "spike/test_stl_import_boundary.py",
                      "spike/test_catenary.py", "spike/test_catenary_owned.py",
-                     "spike/test_native_obj.py", "spike/test_obj_writer.py",
+                     "spike/test_native_obj.py",
                      "spike/test_dxf_writer_owned.py", "spike/test_native_admission_owned.py"):
             with self.subTest(host=host), patch.object(
                 gate, "PURE_CORE_PYTESTS", tuple(p for p in gate.PURE_CORE_PYTESTS if p != host)

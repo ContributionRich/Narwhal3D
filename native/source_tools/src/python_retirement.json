@@ -487,9 +487,9 @@
       "reachable": "malformed OBJ input: Rust error codes carry no line number, so Python re-parses to raise the line-numbered ValueError; also inputs over 512 MiB",
       "evidence": {
         "tests": [
-          "spike/test_obj_reader.py",
           "spike/test_native_obj.py",
-          "native/pure_core/tests/obj_golden.rs"
+          "native/pure_core/tests/obj_golden.rs",
+          "native/pure_core/tests/obj_host_cases.rs"
         ],
         "mutants": []
       },
@@ -1279,7 +1279,8 @@
       "reachable": "none: git grep -w finds only the definition, repository-wide; no getattr/string dispatch",
       "evidence": {
         "tests": [
-          "spike/test_stl_writer.py"
+          "spike/test_native_stl.py",
+          "native/pure_core/tests/stl_host_cases.rs"
         ],
         "mutants": [
           "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED"
