@@ -733,6 +733,7 @@ PURE_SUITES=(
     spike/test_fillet_segments.py
     spike/test_fillet_preview_latency.py
     spike/test_fillet_chain_edges.py
+    spike/test_fillet_chamfer_options.py
     spike/test_solid_commands.py
     spike/test_primitives.py
     spike/test_picture.py

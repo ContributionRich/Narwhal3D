@@ -7,11 +7,16 @@
 //! parsing, validation, signature matching and law orientation; OCCT runs in
 //! `cpp/recipe_bevels.inc`.
 
-use crate::recipe::{refuse, Refusal, Replay};
+use crate::recipe::{refuse, write_detail, Refusal, Replay};
 use crate::recipe_profiles::{knot_arrays, truthy};
-use crate::{NarwhalLocalMoveCertificateV3, MAX_BUFFER_BYTES, VALIDATION_COMMIT};
+use crate::{
+    span_metadata_is_valid, spans_overlap, NarwhalLocalMoveCertificateV3, ERROR_INVALID_ARGUMENT,
+    ERROR_LIMIT_EXCEEDED, ERROR_UNEXPECTED_FAILURE, MAX_BUFFER_BYTES, VALIDATION_COMMIT,
+};
 use serde_json::{json, Map, Value};
 use std::ffi::c_void;
+use std::mem::size_of;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 
 /// `occt_backend.ANALYTIC_RECOGNITION_TOL`, the `shape_from_brep_data` default.
@@ -60,6 +65,7 @@ extern "C" {
         chosen: *const u64,
         count: usize,
         laws: *const f64,
+        trim_and_join: u32,
     ) -> i32;
     fn narwhal_occt_adapter_brep_data_new(sew_tolerance: f64) -> *mut c_void;
     fn narwhal_occt_adapter_brep_data_free(build: *mut c_void);
@@ -377,7 +383,7 @@ fn py_floats(v: &Value) -> Result<Option<Vec<f64>>, Refusal> {
     }
 }
 
-/// `occt_backend._local_signature_matches`.
+/// Match a persisted local-move/bevel target signature against a candidate part signature.
 pub fn signature_matches(
     candidate: &Signature,
     target: &Value,
@@ -572,8 +578,24 @@ fn dist(a: &[f64], b: &[f64]) -> f64 {
     (0.0 + (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
+/// Optional `trim_and_join` key on `fillet`/`chamfer` recipes (default `true`).
+/// Refuses non-boolean values by name.
+pub(crate) fn parse_trim_and_join(
+    kind: &str,
+    recipe: &Map<String, Value>,
+) -> Result<bool, Refusal> {
+    match recipe.get("trim_and_join") {
+        None | Some(Value::Null) | Some(Value::Bool(true)) => Ok(true),
+        Some(Value::Bool(false)) => Ok(false),
+        Some(other) => Err(refuse(format!(
+            "the {kind:?} recipe's 'trim_and_join' must be true or false (got {other})"
+        ))),
+    }
+}
+
 fn bevel(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(), Refusal> {
     let chamfer = kind == "chamfer";
+    let trim_and_join = parse_trim_and_join(kind, recipe)?;
     let mut indices: Option<Vec<i64>> = None;
     let raw_indices = optional(recipe, "edges");
     let targets = optional(recipe, "edge_targets");
@@ -733,6 +755,7 @@ fn bevel(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(),
                 chosen.as_ptr(),
                 chosen.len(),
                 ptr::null(),
+                u32::from(trim_and_join),
             )
         };
         return replay.check(status, kind);
@@ -810,6 +833,7 @@ fn bevel(replay: &Replay, kind: &str, recipe: &Map<String, Value>) -> Result<(),
             chosen.as_ptr(),
             chosen.len(),
             laws.as_ptr(),
+            u32::from(trim_and_join),
         )
     };
     replay.check(status, kind)
@@ -1281,6 +1305,140 @@ pub(crate) fn eval_bevel_kind(
     Ok(true)
 }
 
+/// Resolve persisted `edge_targets` signatures on an exact BinTools BRep into unique
+/// 1-based edge indices, delegating directly to [`resolve_in`].
+pub fn resolve_edge_targets_core(brep: &[u8], targets_json: &[u8]) -> Result<Vec<u64>, Refusal> {
+    let parsed: Value = serde_json::from_slice(targets_json)
+        .map_err(|_| refuse("edge_targets payload is not valid JSON"))?;
+    let obj = parsed
+        .as_object()
+        .ok_or_else(|| refuse("edge_targets payload must be a JSON object"))?;
+    let (Some(Value::Array(hints)), Some(Value::Array(targets))) =
+        (obj.get("hints"), obj.get("targets"))
+    else {
+        return Err(refuse(
+            "persisted edge_targets signatures are missing or malformed",
+        ));
+    };
+    if hints.len() != targets.len() {
+        return Err(refuse(
+            "persisted edge_targets signatures are missing or mismatched",
+        ));
+    }
+    if hints.is_empty() {
+        return Ok(Vec::new());
+    }
+    let replay = Replay::new(false)?;
+    let status =
+        unsafe { narwhal_occt_adapter_replay_bytes(replay.context(), brep.as_ptr(), brep.len()) };
+    replay.check(status, "edge_targets")?;
+    let tolerances = local_tolerances(&replay, "edge_targets")?;
+    let parts = signatures(&replay, "edge_targets", EDGE)?;
+    let mut resolved = Vec::with_capacity(hints.len());
+    for (hint, target) in hints.iter().zip(targets) {
+        let found = resolve_in(&parts, "edge", hint, target, &tolerances)?;
+        resolved.push(found as u64 + 1);
+    }
+    Ok(resolved)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_edge_targets_impl(
+    brep: *const u8,
+    brep_length: usize,
+    targets_json: *const u8,
+    targets_length: usize,
+    output: *mut u64,
+    capacity: usize,
+    detail: *mut u8,
+    detail_capacity: usize,
+) -> i64 {
+    write_detail(detail, detail_capacity, "");
+    if brep_length == 0
+        || !span_metadata_is_valid(brep, brep_length)
+        || targets_length == 0
+        || !span_metadata_is_valid(targets_json, targets_length)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    if brep_length > MAX_BUFFER_BYTES
+        || targets_length > MAX_BUFFER_BYTES
+        || capacity > MAX_BUFFER_BYTES / size_of::<u64>()
+    {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if capacity == 0 {
+        if !output.is_null() {
+            return ERROR_INVALID_ARGUMENT;
+        }
+    } else {
+        if !span_metadata_is_valid(output.cast_const(), capacity) {
+            return ERROR_INVALID_ARGUMENT;
+        }
+        let out_bytes = capacity * size_of::<u64>();
+        let out_ptr = output.cast::<u8>().cast_const();
+        if spans_overlap(brep, brep_length, out_ptr, out_bytes)
+            || spans_overlap(targets_json, targets_length, out_ptr, out_bytes)
+        {
+            return ERROR_INVALID_ARGUMENT;
+        }
+    }
+    let brep_slice = unsafe { std::slice::from_raw_parts(brep, brep_length) };
+    let targets_slice = unsafe { std::slice::from_raw_parts(targets_json, targets_length) };
+    match resolve_edge_targets_core(brep_slice, targets_slice) {
+        Err(refusal) => {
+            write_detail(detail, detail_capacity, &refusal.detail);
+            refusal.code
+        }
+        Ok(indices) => {
+            if capacity >= indices.len() && !indices.is_empty() {
+                unsafe { ptr::copy_nonoverlapping(indices.as_ptr(), output, indices.len()) };
+            }
+            indices.len() as i64
+        }
+    }
+}
+
+/// Resolve persisted `edge_targets` signatures on an exact OCCT BinTools BRep into unique
+/// 1-based edge indices, delegating directly to [`resolve_in`].
+///
+/// `targets_json` is UTF-8 JSON `{"hints": [...], "targets": [...]}`. Writes 1-based edge
+/// indices into `output` (`capacity` = `u64` element count). Returns the resolved count on
+/// success or query (`capacity < count`), or a negative error code (`-10` for malformed or
+/// unresolvable targets) with a NUL-terminated message in `detail`.
+///
+/// # Safety
+///
+/// `brep` must be readable for `brep_length` bytes; `targets_json` readable for
+/// `targets_length` bytes; `output` writable for `capacity` `u64` elements when `capacity > 0`;
+/// `detail` writable for `detail_capacity` bytes when `detail_capacity > 0`.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_resolve_edge_targets_v1(
+    brep: *const u8,
+    brep_length: usize,
+    targets_json: *const u8,
+    targets_length: usize,
+    output: *mut u64,
+    capacity: usize,
+    detail: *mut u8,
+    detail_capacity: usize,
+) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        resolve_edge_targets_impl(
+            brep,
+            brep_length,
+            targets_json,
+            targets_length,
+            output,
+            capacity,
+            detail,
+            detail_capacity,
+        )
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1410,5 +1568,35 @@ mod tests {
         assert!(py_eq(&json!(true), &json!(1)));
         assert!(!py_eq(&json!("1"), &json!(1)));
         assert!(py_eq(&json!({"a": [1, 2]}), &json!({"a": [1.0, 2]})));
+    }
+
+    #[test]
+    fn parse_trim_and_join_defaults_and_refuses_non_bool() {
+        let empty = Map::new();
+        assert!(parse_trim_and_join("fillet", &empty).unwrap());
+
+        let mut null_map = Map::new();
+        null_map.insert("trim_and_join".into(), Value::Null);
+        assert!(parse_trim_and_join("fillet", &null_map).unwrap());
+
+        let mut true_map = Map::new();
+        true_map.insert("trim_and_join".into(), Value::Bool(true));
+        assert!(parse_trim_and_join("chamfer", &true_map).unwrap());
+
+        let mut false_map = Map::new();
+        false_map.insert("trim_and_join".into(), Value::Bool(false));
+        assert!(!parse_trim_and_join("chamfer", &false_map).unwrap());
+
+        let mut bad_str = Map::new();
+        bad_str.insert("trim_and_join".into(), json!("no"));
+        let err = parse_trim_and_join("fillet", &bad_str).unwrap_err();
+        assert!(err.detail.contains("\"fillet\""), "{}", err.detail);
+        assert!(err.detail.contains("'trim_and_join'"), "{}", err.detail);
+
+        let mut bad_int = Map::new();
+        bad_int.insert("trim_and_join".into(), json!(0));
+        let err = parse_trim_and_join("chamfer", &bad_int).unwrap_err();
+        assert!(err.detail.contains("\"chamfer\""), "{}", err.detail);
+        assert!(err.detail.contains("'trim_and_join'"), "{}", err.detail);
     }
 }

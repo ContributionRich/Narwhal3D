@@ -647,7 +647,10 @@ ctx = Ctx([("Box", BOX)])
 c = type(commands.COMMANDS["chamferedge"])()
 c.begin(ctx)
 msg, done = c.feed("TrimAndJoin", ctx)
-check("not implemented" in (msg or ""), f"TrimAndJoin says so ({msg!r})")
+check(not done and c.opt["TrimAndJoin"] is False and "TrimAndJoin=No" in (msg or ""),
+      f"TrimAndJoin is now a live toggle ({msg!r})")
+msg, done = c.feed("History", ctx)
+check("not implemented" in (msg or ""), f"History still refuses by name ({msg!r})")
 c = type(commands.COMMANDS["filletedge"])()
 cx = Ctx([("Box", BOX)])
 c.begin(cx)
@@ -1035,6 +1038,111 @@ got = [(ob.face_types(kernel.master_of(x)),
        if kernel.master_of(x) is not None else None for x in back]
 check(restored == 3 and lost == 0 and got == want,
       f"both Sweep1s and the Sweep2 rebuild identically ({restored}/{lost}; {got})")
+
+print("\n-- FilletEdge TrimAndJoin=No + native from_recipe replay (10x10x10 box, r=1) --")
+BOX10 = bridge.make_box((0, 0, 0), (10.0, 10.0, 0), 10.0)
+v_pick = (10.0, 10.0, 5.0)
+v_eid = edge_id_at(BOX10, v_pick)
+cx = Ctx([("Box10", BOX10)])
+c = type(commands.COMMANDS["filletedge"])()
+c.begin(cx)
+c.feed("NextRadius=1", cx)
+c.pick_edge("Box10", v_eid, v_pick, "plain", cx)
+c.feed("", cx)  # -> EDIT_HANDLES
+c.feed("TrimAndJoin=No", cx)
+msg, done = c.feed("", cx)
+untrimmed = cx.added[0] if cx.added else None
+untrimmed_m = kernel.master_of(untrimmed) if untrimmed is not None else None
+untrimmed_r = kernel.recipe_of(untrimmed) if untrimmed is not None else None
+expected_area = (math.pi / 2.0) * 10.0
+live_area = (sum(ob.mass_properties(f, solid=False)["area"] for f in ob.unique_faces(untrimmed_m))
+             if untrimmed_m is not None else 0.0)
+box_after = cx.geom_by_name("Box10")
+box_after_r = kernel.recipe_of(box_after) if box_after is not None else None
+box_after_m = ob.from_recipe(box_after_r) if box_after_r is not None else None
+check(done and "Box10" in cx.names() and box_after_m is not None
+      and ob.face_types(box_after_m) == {"PLANE": 6}
+      and rel(ob.volume(box_after_m), 1000.0) < 1e-9,
+      f"TrimAndJoin=No leaves input 10x10x10 box intact ({cx.names()}; {msg!r})")
+check(untrimmed_m is not None and ob.face_types(untrimmed_m) == {"CYLINDER": 1}
+      and rel(live_area, expected_area) < 1e-6,
+      f"TrimAndJoin=No creates 1 CYLINDER face of area pi/2*10 ({ob.face_types(untrimmed_m) if untrimmed_m else None}, area={live_area:.6f})")
+rebuilt_untrimmed = ob.from_recipe(untrimmed_r) if untrimmed_r is not None else None
+rebuilt_area = (sum(ob.mass_properties(f, solid=False)["area"] for f in ob.unique_faces(rebuilt_untrimmed))
+                if rebuilt_untrimmed is not None else 0.0)
+check(untrimmed_r is not None and untrimmed_r.get("trim_and_join") is False
+      and rebuilt_untrimmed is not None
+      and ob.face_types(rebuilt_untrimmed) == {"CYLINDER": 1}
+      and rel(rebuilt_area, expected_area) < 1e-6,
+      f"from_recipe replays TrimAndJoin=No with identical CYLINDER face and area ({ob.face_types(rebuilt_untrimmed) if rebuilt_untrimmed else None}, area={rebuilt_area:.6f})")
+
+print("\n-- FilletEdge TrimAndJoin=No asymmetric 12x8x6 box, two radii (r1=1, r2=2) --")
+ASYM_BOX = bridge.make_box((0, 0, 0), (12.0, 8.0, 0), 6.0)
+ae1 = edge_id_at(ASYM_BOX, (12.0, 8.0, 3.0))
+ae2 = edge_id_at(ASYM_BOX, (0.0, 0.0, 3.0))
+asym_out = bridge.bevel_edges_occt(
+    ASYM_BOX, 1.0, edge_indices=[ae1, ae2],
+    edge_radii={ae1: (1.0, 1.0), ae2: (2.0, 2.0)}, trim_and_join=False)
+asym_m = kernel.master_of(asym_out) if asym_out is not None else None
+asym_r = kernel.recipe_of(asym_out) if asym_out is not None else None
+asym_expected_area = (math.pi / 2.0) * 1.0 * 6.0 + (math.pi / 2.0) * 2.0 * 6.0
+asym_live_area = (sum(ob.mass_properties(f, solid=False)["area"] for f in ob.unique_faces(asym_m))
+                  if asym_m is not None else 0.0)
+asym_rebuilt = ob.from_recipe(asym_r) if asym_r is not None else None
+asym_rebuilt_area = (sum(ob.mass_properties(f, solid=False)["area"] for f in ob.unique_faces(asym_rebuilt))
+                     if asym_rebuilt is not None else 0.0)
+check(asym_m is not None and ob.face_types(asym_m) == {"CYLINDER": 2}
+      and rel(asym_live_area, asym_expected_area) < 1e-6
+      and asym_rebuilt is not None and ob.face_types(asym_rebuilt) == {"CYLINDER": 2}
+      and rel(asym_rebuilt_area, asym_expected_area) < 1e-6,
+      f"asymmetric TrimAndJoin=No and replay both produce 2 CYLINDER faces of area 9*pi (live={asym_live_area:.6f}, replay={asym_rebuilt_area:.6f})")
+
+print("\n-- FilletEdge Edit on real filleted solid & FaceEdges G1 tangent exclusion --")
+filleted_10 = bridge.bevel_edges_occt(BOX10, 1.0, edge_indices=[v_eid], trim_and_join=True)
+filleted_10_m = kernel.master_of(filleted_10) if filleted_10 is not None else None
+check(filleted_10 is not None and filleted_10_m is not None
+      and ob.face_types(filleted_10_m) == {"PLANE": 6, "CYLINDER": 1},
+      "base 10x10x10 solid with one r=1 vertical fillet builds cleanly")
+
+# Edit resolves persisted edge_targets via occt.resolve_edge_targets without crashing
+edit_ctx = Ctx([("Filleted10", filleted_10)])
+ec = type(commands.COMMANDS["filletedge"])()
+ec.begin(edit_ctx)
+ec.feed("Edit", edit_ctx)
+msg, done = ec.feed("Filleted10", edit_ctx)
+edit_eids = list(ec._edge_points)
+check(not done and ec.phase == ec.EDIT_HANDLES and len(edit_eids) == 1
+      and ec._edge_radii[edit_eids[0]] == (1.0, 1.0),
+      f"Edit loads real filleted solid into EDIT_HANDLES via edge_targets ({msg!r})")
+if len(edit_eids) == 1:
+    ec.set_handle_radius(("Filleted10", edit_eids[0], 0), 2.0, edit_ctx)
+    ec.set_handle_radius(("Filleted10", edit_eids[0], 1), 2.0, edit_ctx)
+    msg, done = ec.feed("", edit_ctx)
+    edited_geom = edit_ctx.added[-1] if edit_ctx.added else None
+    edited_m = kernel.master_of(edited_geom) if edited_geom is not None else None
+    expected_v2 = 1000.0 - (1.0 - math.pi / 4.0) * (2.0 ** 2) * 10.0
+    check(done and edited_m is not None and ob.is_airtight(edited_m)
+          and rel(ob.volume(edited_m), expected_v2) < 1e-6,
+          f"Edit commits updated r=2 fillet with exact volume ({ob.volume(edited_m) if edited_m else 0:.6f} vs {expected_v2:.6f})")
+
+# FaceEdges on the x=10 side face adjacent to the r=1 fillet must skip the G1 tangent edge at (10, 9, 5)
+side_face_idx = None
+for fi, f_ in enumerate(ob.unique_faces(filleted_10_m), 1):
+    lo, hi = ob.tight_bbox(f_)
+    if abs(lo[0] - 10.0) < 1e-6 and abs(hi[0] - 10.0) < 1e-6:
+        side_face_idx = fi
+        break
+tangent_eid = edge_id_at(filleted_10, (10.0, 9.0, 5.0))
+fe_ctx = Ctx([("Filleted10", filleted_10)])
+fc = type(commands.COMMANDS["filletedge"])()
+fc.begin(fe_ctx)
+fc.feed("FaceEdges", fe_ctx)
+msg, done = fc.pick_face("Filleted10", side_face_idx, None, fe_ctx)
+check(side_face_idx is not None and not done
+      and tangent_eid not in fc._edge_points
+      and len(fc._edge_points) == 3
+      and "skipped 1 seam/degenerate/tangent" in msg,
+      f"FaceEdges on adjacent side face skips G1 tangent edge at (10, 9, 5) ({list(fc._edge_points)}, tangent={tangent_eid}, {msg!r})")
 
 print(f"\n{checks - len(failures)}/{checks} checks passed")
 if failures:

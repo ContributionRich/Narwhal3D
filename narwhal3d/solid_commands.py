@@ -13,7 +13,7 @@ import types
 
 import rhino3dm as r3
 
-from . import bridge, commands, curve_inputs
+from . import bridge, commands, curve_inputs, native_bevel_options
 from . import options as opts
 from .commands import OBJECTS, OBJECTS_MULTI, POINT, Command, _num
 
@@ -65,18 +65,23 @@ def _edge_at(operand, point, tol):
     return bridge._edgepick().pick(occt.edge_curves(operand), point)
 
 
-def _exact_or_none(out):
-    """`out` if it is an honest, airtight OCCT-backed solid, else None.
+def _exact_or_none(out, require_airtight=True):
+    """`out` if it is an honest OCCT-backed solid (or valid exact surface when
+    `require_airtight=False`), else None.
 
-    Both bridge producers already check airtightness. This repeats the check at the
-    command boundary on purpose: if a producer ever regresses, the command must refuse
+    Both bridge producers already check validity/airtightness. This repeats the check at
+    the command boundary on purpose: if a producer ever regresses, the command must refuse
     rather than put an object in the document that only looks right.
     """
     if out is None or kernel is None:
         return out
     occt = bridge._occt()
     master = kernel.master_of(out)
-    if master is None or occt is None or not occt.is_airtight(master):
+    if master is None or occt is None:
+        return None
+    if require_airtight and not occt.is_airtight(master):
+        return None
+    if not require_airtight and not occt.is_valid(master):
         return None
     if kernel.honesty_problem(out):
         return None
@@ -119,6 +124,10 @@ class _EdgeBevelCmd(Command):
     # consumed: this command begins with an edge-only viewport prompt.
     steps = [("Select edges:", POINT)]
     preselect_names = 0
+    # OURS: single-set last edge selection shared across FilletEdge/ChamferEdge
+    # (recorded on commit and on cancel) so PreviousEdgeSelection can recall it
+    # on the same solid after Undo, TrimAndJoin=No, or cancel.
+    _previous_selection = None
 
     def __init__(self):
         super().__init__()
@@ -141,6 +150,9 @@ class _EdgeBevelCmd(Command):
         self._chain_open = False     # ChainEdges was entered; its sub-options are shown
         self._chain_continuity_kept = "Tangency"  # last ChainContinuity that was accepted
         self._last_chain = None      # what the most recent pick's chain added
+        self._face_edges_mode = False  # OURS: FaceEdges sub-prompt awaiting a face pick
+        self._edit_mode = False        # OURS: Edit sub-prompt awaiting a filleted/chamfered solid
+        self._edit_target_name = None  # existing document object being edited in place
         self._sections = {}
         self._section_curves = ()
         self._section_lines = ()
@@ -164,10 +176,18 @@ class _EdgeBevelCmd(Command):
                     else opts.value_prompt(self.pending_option))
             return opts.prompt_segments(base, ())
         if self.phase == self.SELECT_EDGES:
-            base = f"Select edges to {self.verb}. Press Enter when done:"
-            visible = {self.show_option, self.size_option, "ChainEdges", "FaceEdges", "Preview", "Edit"}
-            if self._chain_open:
-                visible |= set(_CHAIN_SUBOPTIONS)
+            if self._edit_mode:
+                base = f"Select {self.past.lower()} object to edit:"
+                return opts.prompt_segments(base, ())
+            if self._face_edges_mode:
+                base = f"Select face whose edges to {self.verb}. Press Enter when done:"
+                visible = {self.show_option, self.size_option, "Preview"}
+            else:
+                base = f"Select edges to {self.verb}. Press Enter when done:"
+                visible = {self.show_option, self.size_option, "ChainEdges", "FaceEdges",
+                           "PreviousEdgeSelection", "Preview", "Edit"}
+                if self._chain_open:
+                    visible |= set(_CHAIN_SUBOPTIONS)
         else:
             noun = "chamfer distance" if self.chamfer else "fillet"
             base = f"Select {noun} handle to edit. Press Enter when done:"
@@ -234,7 +254,8 @@ class _EdgeBevelCmd(Command):
     def _state_key(self):
         return (self._owner_name, tuple(self._edge_points.items()),
                 tuple(self._edge_radii.items()), tuple(self._edge_endpoints.items()),
-                bool(self.chamfer))
+                bool(self.chamfer), bool(self.opt["TrimAndJoin"]),
+                self._edit_target_name is not None)
 
     def _invalidate_candidate(self):
         self._candidate = None
@@ -262,7 +283,11 @@ class _EdgeBevelCmd(Command):
             self._owner_geom, self._bevel_parameters()[0], list(self._edge_points),
             chamfer=self.chamfer))
 
-    def _bind_owner(self, name, edge_id, ctx):
+    def _bind_owner_solid(self, name, ctx):
+        if self._edit_target_name is not None and name == self._edit_target_name:
+            if not self._owner_is_current(ctx):
+                raise LookupError("the source document object changed")
+            return self._operand
         geom = ctx.geom_by_name(name) if name else None
         if not isinstance(geom, (r3.Brep, r3.Extrusion)):
             raise LookupError(f"{name!r} is not a polysurface")
@@ -274,15 +299,20 @@ class _EdgeBevelCmd(Command):
             raise LookupError(
                 f"{name} has no exact solid (no registered master and no rebuildable recipe), "
                 f"so it cannot be {self.past.lower()} exactly")
-        curves = occt.edge_curves(operand)
-        valid = {int(curve.get("index", i + 1)) for i, curve in enumerate(curves)}
-        if int(edge_id) not in valid:
-            raise ValueError(f"edge {edge_id} does not exist on {name}")
         self._owner_name = name
         self._owner_document = ctx.model.file
         self._owner_id = ctx.model.object_id_by_name(name)
         self._owner_geom = geom
         self._operand = operand
+        return operand
+
+    def _bind_owner(self, name, edge_id, ctx):
+        operand = self._bind_owner_solid(name, ctx)
+        occt = bridge._occt()
+        curves = occt.edge_curves(operand)
+        valid = {int(curve.get("index", i + 1)) for i, curve in enumerate(curves)}
+        if int(edge_id) not in valid:
+            raise ValueError(f"edge {edge_id} does not exist on {name}")
 
     def edge_selection_keys(self):
         """Stable ``(object name, edge id)`` keys currently selected by the command."""
@@ -435,17 +465,215 @@ class _EdgeBevelCmd(Command):
         if self._owner_name is None or not self._edge_points:
             return None
         try:
+            plan = native_bevel_options.plan_trim_and_join(
+                bool(self.opt["TrimAndJoin"]),
+                self._edit_target_name is not None,
+                bool(self.chamfer),
+                len(self._edge_points),
+            )
             size, parameters = self._bevel_parameters()
             out = bridge.bevel_edges_occt(
                 self._owner_geom, size, chamfer=self.chamfer,
-                edge_indices=list(self._edge_points), **parameters)
-            self._candidate = _exact_or_none(out)
+                edge_indices=list(self._edge_points),
+                trim_and_join=bool(self.opt["TrimAndJoin"]),
+                **parameters)
+            self._candidate = _exact_or_none(out, require_airtight=plan["require_airtight"])
         except (ValueError, RuntimeError) as e:
             self._candidate_error = str(e)
             return None
         if self._candidate is None:
             self._candidate_error = bridge.last_occt_decline() or "the kernel declined"
         return self._candidate
+
+    def pick_face(self, name, face_id, point, ctx):
+        """Viewport face pick for ``FaceEdges`` or ``Edit`` target selection.
+
+        Returns ``None`` outside those sub-prompts so normal edge picking is untouched.
+        """
+        if not (self._face_edges_mode or self._edit_mode):
+            return None
+        if self.handle_input_active():
+            return f"{self.name}: finish the active handle input first", False
+        if self._edit_mode:
+            if name is None:
+                return f"{self.name}: no object under the cursor", False
+            return self._begin_edit_target(name, ctx)
+        if self.phase != self.SELECT_EDGES:
+            return f"{self.name}: choose SelectEdges before changing edge selection", False
+        if name is None or face_id is None:
+            return f"{self.name}: there is no face of a solid under the cursor", False
+        if type(face_id) is not int:
+            return f"{self.name}: face id must be an integer", False
+        if self._owner_name is not None and name != self._owner_name:
+            return (f"{self.name}: face {face_id} belongs to {name}, but the first edge "
+                    f"belongs to {self._owner_name}"), False
+        try:
+            self._bind_owner_solid(name, ctx)
+            desc = bridge.bevel_face_edges_occt(self._owner_geom, face_id)
+            plan = native_bevel_options.plan_face_edges(
+                desc["face_edges"],
+                desc["face_edge_flags"],
+                desc["valid_edges"],
+                list(self._edge_points),
+            )
+            added_ids = [eid for eid in plan["merged"] if eid not in self._edge_points]
+            if added_ids:
+                occt = bridge._occt()
+                anchors = bridge.bevel_edge_endpoints_occt(self._owner_geom, added_ids)
+                size = float(self.opt[self.size_option])
+                for eid in added_ids:
+                    self._edge_points[eid] = tuple(occt.edge_midpoint(self._operand, eid))
+                    self._edge_endpoints.setdefault(
+                        eid, tuple(tuple(p) for p in anchors[eid]))
+                    self._edge_radii.setdefault(eid, (size, size))
+        except (LookupError, ValueError, RuntimeError, kernel.KernelError) as e:
+            return f"{self.name}: {e}. Nothing was changed.", isinstance(e, LookupError)
+        # OURS: exit FaceEdges sub-prompt after one face pick so the user can add
+        # individual edges or press Enter to proceed to EDIT_HANDLES.
+        self._face_edges_mode = False
+        self._last_chain = None
+        self._sync_pick_mirrors()
+        self._invalidate_candidate()
+        self._refresh_sections()
+        try:
+            self._refresh_affected_edges()
+        except Exception as e:  # noqa: BLE001
+            return f"{self.name}: unable to inspect the exact bevel contour -- {e}", False
+        if self.opt["Preview"] and self._edge_points:
+            self._refresh_candidate(ctx)
+        selected = len(self._edge_points)
+        note = (f" (skipped {plan['skipped_seam']} seam/degenerate/tangent)"
+                if plan["skipped_seam"] else "")
+        warning = f"; {self._candidate_error}" if self._candidate_error else ""
+        return (f"{selected} edge(s) selected from face {face_id} "
+                f"(added {plan['added']}){note}{warning} -- press Enter when done"), False
+
+    def _apply_previous_edge_selection(self, ctx):
+        """OURS: Recall the previous committed FilletEdge/ChamferEdge selection via Rust."""
+        prev = _EdgeBevelCmd._previous_selection
+        if not prev or not prev.get("edges"):
+            return f"{self.name}: no previous edge selection available", False
+        if prev.get("document") is not ctx.model.file:
+            return f"{self.name}: previous edge selection belongs to a different document", False
+        target_name = prev["owner_name"]
+        if ctx.model.object_id_by_name(target_name) != prev["owner_id"]:
+            return (f"{self.name}: previous solid {target_name!r} is no longer present "
+                    f"in the document"), False
+        if self._owner_name is not None and self._owner_name != target_name:
+            return (f"{self.name}: previous edge selection belongs to {target_name}, "
+                    f"not {self._owner_name}"), False
+        try:
+            operand = self._bind_owner_solid(target_name, ctx)
+            occt = bridge._occt()
+            curves = occt.edge_curves(operand)
+            valid = [int(curve.get("index", i + 1)) for i, curve in enumerate(curves)]
+            plan = native_bevel_options.plan_previous_selection(
+                prev["edges"], valid, list(self._edge_points)
+            )
+            if plan["restored"] == 0:
+                return f"{self.name}: none of the previous edges exist on {target_name}", False
+            added_ids = [eid for eid in plan["merged"] if eid not in self._edge_points]
+            if added_ids:
+                anchors = bridge.bevel_edge_endpoints_occt(self._owner_geom, added_ids)
+                size = float(self.opt[self.size_option])
+                for eid in added_ids:
+                    self._edge_points[eid] = tuple(occt.edge_midpoint(self._operand, eid))
+                    self._edge_endpoints.setdefault(
+                        eid, tuple(tuple(p) for p in anchors[eid]))
+                    self._edge_radii.setdefault(eid, (size, size))
+        except (LookupError, ValueError, RuntimeError, kernel.KernelError) as e:
+            return f"{self.name}: {e}. Nothing was changed.", isinstance(e, LookupError)
+        self._last_chain = None
+        self._sync_pick_mirrors()
+        self._invalidate_candidate()
+        self._refresh_sections()
+        try:
+            self._refresh_affected_edges()
+        except Exception as e:  # noqa: BLE001
+            return f"{self.name}: unable to inspect the exact bevel contour -- {e}", False
+        if self.opt["Preview"] and self._edge_points:
+            self._refresh_candidate(ctx)
+        missing = (f"; {plan['missing']} edge(s) no longer exist"
+                   if plan["missing"] else "")
+        return (f"{len(self._edge_points)} edge(s) selected from previous selection "
+                f"(added {plan['added']}){missing} -- press Enter when done"), False
+
+    def _begin_edit_target(self, target_name, ctx):
+        """OURS: Load a recipe-backed filleted/chamfered solid into EDIT_HANDLES."""
+        geom = ctx.geom_by_name(target_name) if target_name else None
+        if not isinstance(geom, (r3.Brep, r3.Extrusion)):
+            return f"{self.name}: {target_name!r} is not a polysurface", False
+        recipe = kernel.recipe_of(geom) if kernel is not None else None
+        expected_kind = "chamfer" if self.chamfer else "fillet"
+        error = native_bevel_options.validate_edit_recipe(expected_kind, recipe)
+        if error is not None:
+            return f"{self.name}: cannot edit {target_name}: {error}", False
+        try:
+            occt = bridge._occt()
+            if occt is None:
+                raise LookupError("this command needs the OCCT kernel, which is not installed")
+            base_geom = bridge.solid_from_recipe_occt(recipe["a"])
+            base_operand = bridge._occt_operand(base_geom)
+            if base_operand is None:
+                raise ValueError("could not rebuild the base solid from its recipe")
+            curves = occt.edge_curves(base_operand)
+            all_ids = [int(curve.get("index", i + 1)) for i, curve in enumerate(curves)]
+            raw_edges = recipe.get("edges")
+            if raw_edges is None:
+                resolved_ids = all_ids
+            else:
+                targets = recipe.get("edge_targets")
+                if not isinstance(targets, (list, tuple)) or len(targets) != len(raw_edges):
+                    raise ValueError(
+                        "recipe has no persisted edge_targets signatures to resolve safely"
+                    )
+                resolved_ids = occt.resolve_edge_targets(base_operand, raw_edges, targets)
+            anchors = bridge.bevel_edge_endpoints_occt(base_operand_geom := base_geom, resolved_ids)
+            base_size = float(recipe["size"])
+            raw_radii = recipe.get("edge_radii")
+            raw_endpoints = recipe.get("edge_endpoints")
+            edge_points = {}
+            edge_endpoints = {}
+            edge_radii = {}
+            for idx_pos, eid in enumerate(resolved_ids):
+                edge_points[eid] = tuple(occt.edge_midpoint(base_operand, eid))
+                if raw_endpoints is not None:
+                    edge_endpoints[eid] = tuple(tuple(float(c) for c in p) for p in raw_endpoints[idx_pos])
+                else:
+                    edge_endpoints[eid] = tuple(tuple(p) for p in anchors[eid])
+                if raw_radii is not None:
+                    edge_radii[eid] = (float(raw_radii[idx_pos][0]), float(raw_radii[idx_pos][1]))
+                else:
+                    edge_radii[eid] = (base_size, base_size)
+        except (LookupError, ValueError, RuntimeError, kernel.KernelError) as e:
+            return f"{self.name}: cannot edit {target_name}: {e}", False
+
+        self._owner_name = target_name
+        self._owner_document = ctx.model.file
+        self._owner_id = ctx.model.object_id_by_name(target_name)
+        self._owner_geom = base_operand_geom
+        self._operand = base_operand
+        self._edit_target_name = target_name
+        self._edit_mode = False
+        self._face_edges_mode = False
+        self._chain_open = False
+        self._last_chain = None
+        self._edge_points = edge_points
+        self._edge_endpoints = edge_endpoints
+        self._edge_radii = edge_radii
+        self.opt[self.size_option] = base_size
+        self.opt["TrimAndJoin"] = True
+        self.phase = self.EDIT_HANDLES
+        self._sync_pick_mirrors()
+        self._invalidate_candidate()
+        self._refresh_sections()
+        try:
+            self._refresh_affected_edges()
+        except Exception as e:  # noqa: BLE001
+            return f"{self.name}: unable to inspect the exact bevel contour -- {e}", False
+        self._refresh_candidate(ctx)
+        return (f"Editing {target_name} ({len(self._edge_points)} edge(s)); "
+                f"edit {self.size_word} handles or press Enter to accept"), False
 
     def pick_edge(self, name, edge_id, interior_point, action, ctx):
         """Apply one viewport edge hit.
@@ -454,6 +682,10 @@ class _EdgeBevelCmd(Command):
         the owner; every later action must name that same solid. ``edge_id`` remains the
         authoritative identity while ``interior_point`` locates its scalar selection handle.
         """
+        if self._face_edges_mode:
+            return None
+        if self._edit_mode:
+            return self._begin_edit_target(name, ctx)
         if self.handle_input_active():
             return f"{self.name}: finish the active handle input first", False
         if self.phase != self.SELECT_EDGES:
@@ -558,11 +790,15 @@ class _EdgeBevelCmd(Command):
         if self.handle_input_active():
             return f"{self.name}: finish the active handle input first", False
         if name == "SelectEdges":
+            self._face_edges_mode = False
+            self._edit_mode = False
             self.phase = self.SELECT_EDGES
             return "Select more edges. Press Enter when done.", False
         if name == "ChainEdges":
             if self.phase != self.SELECT_EDGES:
                 return f"{self.name}: choose SelectEdges first", False
+            self._face_edges_mode = False
+            self._edit_mode = False
             self._chain_open = True
             if self.opt["AngleTolerance"] is None:
                 self.opt["AngleTolerance"] = _document_angle_deg(ctx)
@@ -571,9 +807,43 @@ class _EdgeBevelCmd(Command):
             return (f"{self.name}: AutoChain={'Yes' if self.opt['AutoChain'] else 'No'}, "
                     f"ChainContinuity={self.opt['ChainContinuity']}, "
                     f"Direction={self.opt['Direction']} -- pick an edge to add its chain"), False
+        if name == "FaceEdges":
+            if self.phase != self.SELECT_EDGES:
+                return f"{self.name}: choose SelectEdges first", False
+            self._face_edges_mode = True
+            self._chain_open = False
+            self._edit_mode = False
+            return f"{self.name}: pick a face to select its edges", False
+        if name == "PreviousEdgeSelection":
+            if self.phase != self.SELECT_EDGES:
+                return f"{self.name}: choose SelectEdges first", False
+            self._face_edges_mode = False
+            self._edit_mode = False
+            return self._apply_previous_edge_selection(ctx)
+        if name == "Edit":
+            if self.phase != self.SELECT_EDGES:
+                return f"{self.name}: choose SelectEdges first", False
+            self._edit_mode = True
+            self._face_edges_mode = False
+            self._chain_open = False
+            return f"{self.name}: select a {self.past.lower()} solid to edit", False
         return super().on_mode(name, ctx)
 
     def on_option_set(self, option, value, ctx):
+        if option.name == "TrimAndJoin":
+            if not value and self._edit_target_name is not None:
+                try:
+                    native_bevel_options.plan_trim_and_join(
+                        False, True, bool(self.chamfer), max(len(self._edge_points), 1)
+                    )
+                except ValueError as exc:
+                    self.opt["TrimAndJoin"] = True
+                    return f"{self.name}: {exc}", False
+            self._invalidate_candidate()
+            if self.opt["Preview"] and self._edge_points:
+                self._refresh_candidate(ctx)
+            state = "Yes" if value else "No"
+            return f"{self.name}: TrimAndJoin={state}", False
         if option.name == "ChainContinuity":
             if value == "Curvature":
                 self.opt["ChainContinuity"] = self._chain_continuity_kept
@@ -630,12 +900,24 @@ class _EdgeBevelCmd(Command):
             return result
         if self.pending_option is not None:
             return super()._feed(raw, ctx)
+        if self._edit_mode:
+            if raw:
+                return self._begin_edit_target(raw, ctx)
+            selected = list(ctx.selected_objects()) if hasattr(ctx, "selected_objects") else []
+            if len(selected) == 1:
+                target_name = getattr(selected[0], "name", selected[0])
+                return self._begin_edit_target(target_name, ctx)
+            self._edit_mode = False
+            return f"{self.name}: edit cancelled; select edges to {self.verb}", False
         if raw:
             match = opts.match(raw, self.options, self.opt)
             if match.status != opts.NONE:
                 return self._apply_option(match, ctx)
             return (f"{self.name}: select an edge in the viewport; whole-object and point "
                     f"input are not accepted"), False
+        if self._face_edges_mode:
+            self._face_edges_mode = False
+            return f"{self.name}: returned to edge selection", False
         if self.phase == self.SELECT_EDGES:
             if not self._edge_points:
                 return f"{self.name}: no edges selected", False
@@ -644,6 +926,21 @@ class _EdgeBevelCmd(Command):
                 self._refresh_candidate(ctx)
             return f"Edit {self.size_word} handles, then press Enter to accept", False
         return self.execute(ctx)
+
+    def _record_previous_selection(self):
+        """OURS: Record the single most recent non-empty edge selection (commit or cancel)."""
+        if self._edge_points and self._owner_name is not None:
+            _EdgeBevelCmd._previous_selection = {
+                "document": self._owner_document,
+                "owner_id": self._owner_id,
+                "owner_name": self._owner_name,
+                "edges": tuple(self._edge_points),
+            }
+
+    def on_cancel(self):
+        """OURS: Preserve the selected edge set for PreviousEdgeSelection on cancel."""
+        if self._edit_target_name is None:
+            self._record_previous_selection()
 
     def execute(self, ctx):
         if self.handle_input_active():
@@ -667,7 +964,22 @@ class _EdgeBevelCmd(Command):
             why = self._candidate_error or "the kernel declined"
             return (f"{self.name}: unable to {self.verb} {name} at {self.size_word} "
                     f"{size_text} -- {why}. Nothing was changed."), True
-        display = _replace(ctx, name, out, self.past)
+        try:
+            plan = native_bevel_options.plan_trim_and_join(
+                bool(self.opt["TrimAndJoin"]),
+                self._edit_target_name is not None,
+                bool(self.chamfer),
+                len(self._edge_points),
+            )
+        except ValueError as exc:
+            return f"{self.name}: {exc}. Nothing was changed.", True
+        if plan["keep_previous_selection"]:
+            self._record_previous_selection()
+        if plan["replace_input"]:
+            display = _replace(ctx, name, out, self.past)
+        else:
+            layer = commands._layer_index_of(ctx, name)
+            _, display = ctx.add_geometry(out, self.past, layer)
         return (f"{self.past} {len(self._edge_points)} edge(s) of {name} at "
                 f"{self.size_word} {size_text}: {display}"), True
 
@@ -717,10 +1029,19 @@ def _edge_options(show_name, size_name, size_help):
         opts.Option(show_name, opts.TOGGLE, default=True,
                     help="Show size handles in the viewport."),
         opts.Option(size_name, opts.VALUE, default=1.0, value_kind="number", help=size_help),
-    ) + _chain_options() + _not_built(("FaceEdges", "PreviousEdgeSelection")) + (
+    ) + _chain_options() + (
+        opts.Option("FaceEdges", opts.MODE,
+                    help="Select all non-seam edges of a picked face."),
+        opts.Option("PreviousEdgeSelection", opts.MODE,
+                    help="Reselect edges from the previous FilletEdge or ChamferEdge operation."),
         opts.Option("Preview", opts.TOGGLE, default=False,
                     help="Display the cached exact result while editing."),
-    ) + _not_built(("Edit", "TrimAndJoin", "History")) + (
+        opts.Option("Edit", opts.MODE,
+                    help="Edit an existing recipe-backed filleted or chamfered solid."),
+        opts.Option("TrimAndJoin", opts.TOGGLE, default=True,
+                    help="Yes: trim and join into a solid. No: add untrimmed bevel surfaces "
+                         "and keep the input solid."),
+    ) + _not_built(("History",)) + (
         opts.Option("SelectEdges", opts.MODE,
                     help="Return to edge selection after it has been closed."),
     )

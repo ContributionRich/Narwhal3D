@@ -39,11 +39,12 @@ class AutomationPackaging(unittest.TestCase):
                          {name for names in builder.COMPONENTS.values() for name in names})
 
     def test_windows_geometry_exports_cover_current_surfacing_abi(self):
-        self.assertTrue({"narwhal_geometry_core_prepare_freeform_v1", "narwhal_geometry_core_recipe_replay_v1", "narwhal_geometry_core_step_export_v1",
+        self.assertTrue({"narwhal_geometry_core_prepare_freeform_v1", "narwhal_geometry_core_recipe_replay_v1",
+                         "narwhal_geometry_core_resolve_edge_targets_v1", "narwhal_geometry_core_step_export_v1",
                          "narwhal_geometry_core_sweep1_freeform_approx_v1",
                          "narwhal_geometry_core_sweep1_parallel_v1"}
                         <= set(windows.GEOMETRY_CORE_EXPORTS))
-        self.assertEqual(len(windows.GEOMETRY_CORE_EXPORTS), 22)
+        self.assertEqual(len(windows.GEOMETRY_CORE_EXPORTS), 23)
         self.assertEqual(tuple(windows.GEOMETRY_CORE_EXPORTS), builder.GEOMETRY_CORE_EXPORTS)
         self.assertTrue({"narwhal_geometry_core_cap_exact_v1", "narwhal_geometry_core_verify_cap_v1"}
                         <= set(windows.GEOMETRY_CORE_EXPORTS))
