@@ -83,6 +83,8 @@ ORIGINAL_AST_EXPORTS = [
 NEWER_ARTIFACT_EXPORTS = [
     "narwhal_gumball_polyline_distances_f64", "narwhal_nearest_projected_polylines_clipped_f64",
     "narwhal_nearest_projected_sample_f64", "narwhal_reached_screen_rect_indices_f64",
+    "narwhal_subobject_nearest_polyline_v1", "narwhal_subobject_pick_part_v1",
+    "narwhal_subobject_toggle_v1",
 ]
 
 lib.narwhal_selection_core_abi_version.restype = ctypes.c_uint32
@@ -111,6 +113,62 @@ code = lib.narwhal_project_points_f32(matrix, point, 1, 800.0, 600.0, out, visib
 check(code == 0 and visible[0] == 1 and out[0] == 0.0 and out[1] == 0.0,
       "real projection call maps NDC (-1,-1,0) to pixel (0,0) at 800x600",
       f"code={code} visible={tuple(visible)} out=({out[0]}, {out[1]})")
+
+sys.path.insert(0, str(ROOT))
+from narwhal3d import native_selection, subobject  # noqa: E402
+
+old_sel_env = os.environ.get("NARWHAL_SELECTION_CORE")
+try:
+    os.environ["NARWHAL_SELECTION_CORE"] = str(LIB_PATH)
+    native_selection._reset_for_tests()
+    f_tris = [(0, [((100.0, 100.0, -1.0), (200.0, 100.0, -1.0), (200.0, 200.0, -1.0)),
+                   ((100.0, 100.0, -1.0), (200.0, 200.0, -1.0), (100.0, 200.0, -1.0))])]
+    e_pts = [(0, [(100.0, 200.0, -1.0), (200.0, 200.0, -1.0)]),
+             (1, [(100.0, 100.0, 0.0), (200.0, 200.0, 0.0)]),
+             (2, [(100.0, 100.0, -0.9995), (200.0, 100.0, -0.9995)])]
+    v_pts = [(0, (200.0, 200.0, -1.0))]
+    check(subobject.pick_part(f_tris, e_pts, v_pts, (150.0, 196.0), 8.0) == ("Edge", 0),
+          "subobject.pick_part: edge wins over face")
+    check(subobject.pick_part(f_tris, e_pts, v_pts, (196.0, 196.0), 8.0) == ("Vertex", 0),
+          "subobject.pick_part: vertex wins over edge")
+    check(subobject.pick_part(f_tris, e_pts, v_pts, (150.0, 150.0), 8.0, occlude=True) == ("Face", 0),
+          "subobject.pick_part: back edge occluded in shaded mode")
+    check(subobject.pick_part(f_tris, e_pts, v_pts, (150.0, 150.0), 8.0, occlude=False) == ("Edge", 1),
+          "subobject.pick_part: back edge pickable in wireframe mode")
+    check(subobject.pick_part(f_tris, e_pts, v_pts, (150.0, 102.0), 8.0) == ("Edge", 2),
+          "subobject.pick_part: boundary edge passes via depth_slack")
+    check(subobject.nearest([("a", [(0.0, 0.0), (10.0, 0.0)]), ("b", [(0.0, 0.0), (10.0, 0.0)])],
+                            (5.0, 2.0), 5.0) == "a",
+          "subobject.nearest: earlier tie within tolerance")
+    check(subobject.distance_to_polyline((3.0, 4.0), [None, (0.0, 0.0)]) == 5.0,
+          "subobject.distance_to_polyline: single-point distance")
+    check(subobject.toggle([], ("Cube", "Edge", 0)) == [("Cube", "Edge", 0)],
+          "subobject.toggle: first selection on empty list")
+    check(subobject.toggle([("B", "Face", 1), ("A", "Edge", 0)], None) == [("A", "Edge", 0), ("B", "Face", 1)],
+          "subobject.toggle: miss leaves selection unchanged and sorted")
+    check(subobject.toggle([("A", "Edge", 0)], ("A", "Edge", 0)) == [],
+          "subobject.toggle: existing hit toggles off")
+
+    os.environ["NARWHAL_SELECTION_CORE"] = str(ROOT / "missing-selection-core")
+    native_selection._reset_for_tests()
+    for label, call in (
+        ("pick_part", lambda: subobject.pick_part([], [], [], (0.0, 0.0), 5.0)),
+        ("nearest", lambda: subobject.nearest([], (0.0, 0.0), 5.0)),
+        ("distance_to_polyline", lambda: subobject.distance_to_polyline((0.0, 0.0), [(0.0, 0.0)])),
+        ("toggle", lambda: subobject.toggle([], None)),
+    ):
+        try:
+            call()
+        except native_selection.SelectionCoreUnavailable:
+            check(True, f"subobject.{label} refuses missing library by name")
+        else:
+            check(False, f"subobject.{label} must refuse missing library")
+finally:
+    if old_sel_env is None:
+        os.environ.pop("NARWHAL_SELECTION_CORE", None)
+    else:
+        os.environ["NARWHAL_SELECTION_CORE"] = old_sel_env
+    native_selection._reset_for_tests()
 
 if failures:
     print(f"\nFAIL: {len(failures)}/{checks} checks failed: {failures}")

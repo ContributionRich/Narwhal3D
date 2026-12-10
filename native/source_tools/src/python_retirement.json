@@ -622,6 +622,57 @@
       "issue": 316
     },
     {
+      "id": "subobject-pick-helpers",
+      "python_file": "narwhal3d/subobject.py",
+      "symbols": [
+        "_bary_depth",
+        "_closest_on_polyline",
+        "_distance_to_segment"
+      ],
+      "bytes": 1841,
+      "native_adapter": "narwhal3d/native_selection.py",
+      "native_replacement": "native/selection_core/src/subobject.rs narwhal_subobject_pick_part_v1 and narwhal_subobject_nearest_polyline_v1",
+      "status": "retired",
+      "reachable": "none: libnarwhal_selection_core is required (launcher startup check runs real queries; every adapter query raises SelectionCoreUnavailable by name when missing or stale)",
+      "evidence": {
+        "tests": [
+          "spike/test_rust_selection_core.py",
+          "native/selection_core/tests/selection26_static.rs"
+        ],
+        "mutants": [
+          "native/selection_core/src/subobject.rs edge-vs-face priority inverted: cube_edge_wins_over_face_and_vertex_wins_over_edge and spike/test_rust_selection_core.py RED"
+        ]
+      },
+      "issue": 316
+    },
+    {
+      "id": "subobject-pick-inline",
+      "python_file": "narwhal3d/subobject.py",
+      "symbols": [
+        "pick_part",
+        "toggle",
+        "distance_to_polyline",
+        "nearest"
+      ],
+      "bytes": 4244,
+      "native_adapter": "narwhal3d/native_selection.py",
+      "native_replacement": "native/selection_core/src/subobject.rs narwhal_subobject_pick_part_v1, narwhal_subobject_nearest_polyline_v1, and narwhal_subobject_toggle_v1",
+      "status": "retired",
+      "reachable": "none: libnarwhal_selection_core is required (launcher startup check runs real queries; every adapter query raises SelectionCoreUnavailable by name when missing or stale)",
+      "evidence": {
+        "tests": [
+          "spike/test_rust_selection_core.py",
+          "native/selection_core/tests/selection26_static.rs"
+        ],
+        "mutants": [
+          "native/selection_core/src/subobject.rs edge-vs-face priority inverted: cube_edge_wins_over_face_and_vertex_wins_over_edge and spike/test_rust_selection_core.py RED"
+        ]
+      },
+      "issue": 316,
+      "note": "Inline retirement: Python barycentric depth, polyline distance, priority/occlusion, and set/sort bodies inside these boundary wrappers were deleted; thin wrappers remain to adapt Python inputs to narwhal3d/native_selection.py.",
+      "inline": true
+    },
+    {
       "id": "gumball-oriented-bbox-center",
       "python_file": "narwhal3d/gumball.py",
       "symbols": [
