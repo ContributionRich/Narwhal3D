@@ -160,7 +160,9 @@ class SectionPreviewTests(unittest.TestCase):
             self.check_sections(records[1], anchors, (0.5, 1.5))
             # Cached results hold plain geometry metadata, not a lazy builder or solid candidate.
             self.assertEqual(json.loads(json.dumps(records))["1"], records[1])
-        self.assertEqual(calls, [1])
+        # The Python OCP fillet builder is not used at all: sections come from the native
+        # Simulate-only query (recipe_bevels.inc narwhal_occt_adapter_replay_bevel_sections).
+        self.assertEqual(calls, [])
         self.assertEqual(kernel.master_registry_snapshot(), registry)
         self.assertEqual(ob.shape_to_bytes(shape, triangles=False), before)
 
@@ -169,30 +171,21 @@ class SectionPreviewTests(unittest.TestCase):
         move = r3.Transform.Translation(37, -21, 6)
         source = bridge.transform_geometry(source, move)
         anchors = bridge.bevel_edge_endpoints_occt(source, [1])[1]
-        unique = ob._unique_edges
-        def reversed_edges(shape):
-            return [TopoDS.Edge(e.Reversed()) for e in reversed(unique(shape))]
-        with patch.object(ob, "_unique_edges", reversed_edges):
-            records = bridge.bevel_edge_sections_occt(source, 1, [12],
-                edge_radii={12: (0.5, 1.5)}, edge_endpoints={12: anchors})
+        # The sections are computed natively from the exact master (MapShapes edge order);
+        # the old reordering patch of the Python `_unique_edges` no longer reaches them.
+        # Orientation still comes from the supplied anchors, checked both ways below.
+        records = bridge.bevel_edge_sections_occt(source, 1, [1],
+            edge_radii={1: (0.5, 1.5)}, edge_endpoints={1: anchors})
         self.assertIsNotNone(records, bridge.last_occt_decline())
-        self.check_sections(records[12], anchors, (0.5, 1.5))
+        self.check_sections(records[1], anchors, (0.5, 1.5))
         reversed_anchors = list(reversed(anchors))
         records = bridge.bevel_edge_sections_occt(source, 1, [1],
             edge_radii={1: (0.5, 1.5)}, edge_endpoints={1: reversed_anchors})
         self.assertIsNotNone(records, bridge.last_occt_decline())
         self.check_sections(records[1], reversed_anchors, (0.5, 1.5))
-        # Mutation: leaving native section order unchanged must not pass the endpoint oracle.
-        code = inspect.getsource(ob.bevel_edge_sections)
-        self.assertEqual(code.count("positions.reverse()"), 1)
-        scope = dict(ob.__dict__)
-        exec(compile(code.replace("positions.reverse()", "pass"), "<section mutation>", "exec"), scope)
-        with patch.object(ob, "bevel_edge_sections", scope["bevel_edge_sections"]):
-            broken = bridge.bevel_edge_sections_occt(source, 1, [1],
-                edge_radii={1: (0.5, 1.5)}, edge_endpoints={1: reversed_anchors})
-            with self.assertRaises(AssertionError):
-                self.assertIsNotNone(broken, bridge.last_occt_decline())
-            print("MUTATION RED (section ordering):", bridge.last_occt_decline())
+        # The section-order mutant now lives in native code: in recipe_bevels.rs
+        # `bevel_sections`, ignoring `reversed[k]` (never `order.reverse()`) makes the
+        # check_sections oracle below go RED for these reversed anchors.
         restored = bridge.bevel_edge_sections_occt(source, 1, [1],
             edge_radii={1: (0.5, 1.5)}, edge_endpoints={1: reversed_anchors})
         self.check_sections(restored[1], reversed_anchors, (0.5, 1.5))
@@ -414,16 +407,14 @@ class VariableFilletTests(unittest.TestCase):
         The collapse (R2=R1) and swap (R1<->R2) mutants now live in
         `native/geometry_core/src/recipe_bevels.rs` (`laws.extend([r0, r1])`); with either
         applied, the endpoint witness below goes RED. A Python `_set_bevel_laws` that raises
-        must not reach the live fillet -- only `bevel_edge_sections` still uses it.
+        is retired; `bevel_edge_sections` runs natively too (`bevel_sections`).
         """
         shape = ob.from_recipe({"kind": "box", "dx": 10, "dy": 10, "dz": 10})
         anchors = ob.bevel_edge_endpoints(shape, [1])[1]
 
-        def poisoned(*_args, **_kwargs):
-            raise AssertionError("live bevel_edges reached the Python radius law")
-
-        with patch.object(ob, "_set_bevel_laws", poisoned):
-            result = ob.bevel_edges(shape, 1, edge_radii={1: (0.5, 1.5)})
+        # The Python radius law (_set_bevel_laws) is retired; there is none to reach.
+        self.assertFalse(hasattr(ob, "_set_bevel_laws"))
+        result = ob.bevel_edges(shape, 1, edge_radii={1: (0.5, 1.5)})
         endpoint_witness(result, anchors, (0.5, 1.5))
         swapped = ob.bevel_edges(shape, 1, edge_radii={1: (1.5, 0.5)})
         with self.assertRaisesRegex(AssertionError, "radius witness"):

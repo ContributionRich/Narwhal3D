@@ -10,6 +10,9 @@
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
+#include <ChFiDS_SecHArray1.hxx>
+#include <ElCLib.hxx>
+#include <gp_Circ.hxx>
 #include <Bnd_Box.hxx>
 #include <GeomConvert_CurveToAnaCurve.hxx>
 #include <Geom_BSplineSurface.hxx>
@@ -583,6 +586,76 @@ extern "C" std::int32_t narwhal_occt_adapter_bevel_affected_edges(
     affected.erase(std::unique(affected.begin(), affected.end()), affected.end());
     *required = affected.size();
     if (capacity >= affected.size()) std::copy(affected.begin(), affected.end(), out);
+    return kOk;
+  });
+}
+
+// occt_backend.bevel_edge_sections: Add(edge) per chosen edge, SetRadius(laws[2k], laws[2k+1])
+// on its contour (oriented by Rust), then Simulate -- never Build -- and read OCCT's two
+// endpoint sections at Lower() then Upper(). Per chosen edge, out[37k] = state (0 ok, 1 no
+// contour, 2 not exactly one fillet surface, 3 fewer than two sections, 4 a section is not a
+// usable circle), then two records of 18: center, xaxis, yaxis, normal (3 each), radius,
+// start, end, grip point (the arc midpoint, 3).
+extern "C" std::int32_t narwhal_occt_adapter_replay_bevel_sections(
+    void* const context, const std::uint64_t* const chosen, const std::size_t count,
+    const double* const laws, double* const out) noexcept {
+  if (chosen == nullptr || laws == nullptr || out == nullptr || count == 0) {
+    return kInvalidArgument;
+  }
+  return replay_guard(context, [&](RecipeReplay& replay) {
+    const TopoDS_Shape& shape = bevel_top(replay);
+    BevelMap edges;
+    TopExp::MapShapes(shape, TopAbs_EDGE, edges);
+    BRepFilletAPI_MakeFillet mk(shape);
+    for (std::size_t k = 0; k < count; ++k) mk.Add(bevel_edge(edges, chosen[k]));
+    for (std::size_t k = 0; k < count; ++k) {
+      const int contour = mk.Contour(bevel_edge(edges, chosen[k]));
+      if (contour <= 0) continue;
+      const double r0 = laws[2 * k];
+      const double r1 = laws[2 * k + 1];
+      if (r0 == r1) {
+        mk.SetRadius(r0, contour, 1);
+      } else {
+        mk.SetRadius(r0, r1, contour, 1);
+      }
+    }
+    for (std::size_t k = 0; k < count; ++k) {
+      double* row = out + 37 * k;
+      std::fill(row, row + 37, 0.0);
+      const int contour = mk.Contour(bevel_edge(edges, chosen[k]));
+      if (contour <= 0) {
+        row[0] = 1;
+        continue;
+      }
+      mk.Simulate(contour);
+      if (mk.NbSurf(contour) != 1) {
+        row[0] = 2;
+        continue;
+      }
+      const Handle(ChFiDS_SecHArray1) sections = mk.Sect(contour, 1);
+      if (sections.IsNull() || sections->Length() < 2) {
+        row[0] = 3;
+        continue;
+      }
+      const int positions[2] = {sections->Lower(), sections->Upper()};
+      for (int j = 0; j < 2; ++j) {
+        gp_Circ circle;
+        double start = 0.0, end = 0.0;
+        sections->Value(positions[j]).Get(circle, start, end);
+        double* rec = row + 1 + 18 * j;
+        const gp_Ax2& axis = circle.Position();
+        const gp_XYZ parts[4] = {axis.Location().XYZ(), axis.XDirection().XYZ(),
+                                 axis.YDirection().XYZ(), axis.Direction().XYZ()};
+        for (int q = 0; q < 4; ++q) {
+          rec[3 * q] = parts[q].X(); rec[3 * q + 1] = parts[q].Y(); rec[3 * q + 2] = parts[q].Z();
+        }
+        rec[12] = circle.Radius();
+        rec[13] = start;
+        rec[14] = end;
+        const gp_Pnt grip = ElCLib::Value((start + end) / 2, circle);
+        rec[15] = grip.X(); rec[16] = grip.Y(); rec[17] = grip.Z();
+      }
+    }
     return kOk;
   });
 }

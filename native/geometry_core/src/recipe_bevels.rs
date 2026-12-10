@@ -18,6 +18,13 @@ use std::ptr;
 const ANALYTIC_RECOGNITION_TOL: f64 = 1e-9;
 
 extern "C" {
+    fn narwhal_occt_adapter_replay_bevel_sections(
+        context: *mut c_void,
+        chosen: *const u64,
+        count: usize,
+        laws: *const f64,
+        out: *mut f64,
+    ) -> i32;
     #[allow(clippy::too_many_arguments)]
     fn narwhal_occt_adapter_bevel_affected_edges(
         data: *const u8,
@@ -1361,8 +1368,366 @@ pub unsafe extern "C" fn narwhal_geometry_core_bevel_affected_edges_v1(
     .unwrap_or(crate::ERROR_UNEXPECTED_FAILURE)
 }
 
+/// `[(id, flattened numbers)]` from an `[[id, value], ...]` list.
+type IdValues = Vec<(u64, Vec<f64>)>;
+
+/// `occt_backend.bevel_edge_sections`, natively: exact endpoint sections of a constant or
+/// variable fillet WITHOUT building it (OCCT Simulate). Input JSON: `a` (the operand's
+/// recipe), `size`, `edges` (ids, in order), optional `edge_radii` / `edge_endpoints` as
+/// `[[id, value], ...]` lists. Output JSON: `{"<id>": [start_record, end_record]}` in anchor
+/// order, each record `{anchor, radius, curve (exact arc), circle_center, grip_point}`.
+/// Refuses closed, multi-edge and multi-surface contours rather than guessing.
+#[allow(clippy::nonminimal_bool)]
+pub fn bevel_sections(json: &[u8]) -> Result<String, Refusal> {
+    const KIND: &str = "bevel_edge_sections";
+    let fail = |why: String| refuse(format!("the {KIND:?} query: {why}"));
+    let value: Value =
+        serde_json::from_slice(json).map_err(|e| fail(format!("not valid JSON: {e}")))?;
+    let recipe = value
+        .as_object()
+        .ok_or_else(|| fail("the query must be a dict".into()))?;
+    let size = recipe
+        .get("size")
+        .and_then(Value::as_f64)
+        .unwrap_or(f64::NAN);
+    if !(size.is_finite() && size > 0.0) {
+        return Err(fail(
+            "a section-preview size must be finite and positive".into(),
+        ));
+    }
+    let operand = recipe
+        .get("a")
+        .ok_or_else(|| fail("the query is missing 'a'".into()))?;
+    let replay = Replay::new(false)?;
+    crate::recipe::eval(&replay, operand, 0)?;
+    let edge_count = part_count(&replay, KIND, EDGE)? as i64;
+    let mut chosen: Vec<u64> = Vec::new();
+    for v in recipe
+        .get("edges")
+        .and_then(Value::as_array)
+        .ok_or_else(|| fail("'edges' must be a list".into()))?
+    {
+        let i = v
+            .as_i64()
+            .filter(|i| (1..=edge_count).contains(i))
+            .ok_or_else(|| {
+                fail(format!(
+                    "invalid bevel edge index {v}; expected 1..{edge_count}"
+                ))
+            })? as u64;
+        if !chosen.contains(&i) {
+            chosen.push(i);
+        }
+    }
+    if chosen.is_empty() {
+        return Err(fail("no edges were named for section preview".into()));
+    }
+    let mut anchors: Vec<[f64; 6]> = Vec::with_capacity(chosen.len());
+    for &i in &chosen {
+        anchors.push(edge_ends(&replay, KIND, i)?);
+    }
+    let slot = |i: u64| chosen.iter().position(|&c| c == i);
+    let pairs = |key: &str| -> Result<Option<IdValues>, Refusal> {
+        let Some(list) = recipe.get(key).filter(|v| !v.is_null()) else {
+            return Ok(None);
+        };
+        let mut out = Vec::new();
+        for item in list
+            .as_array()
+            .ok_or_else(|| fail(format!("invalid {key}: expected [id, value] pairs")))?
+        {
+            let pair = item.as_array().filter(|p| p.len() == 2);
+            let id = pair.and_then(|p| p[0].as_u64());
+            let flat: Option<Vec<f64>> = pair.map(|p| {
+                let mut f = Vec::new();
+                let mut stack = vec![&p[1]];
+                while let Some(v) = stack.pop() {
+                    match v {
+                        Value::Array(a) => stack.extend(a.iter().rev()),
+                        other => f.push(other.as_f64().unwrap_or(f64::NAN)),
+                    }
+                }
+                f
+            });
+            match (id, flat) {
+                (Some(id), Some(f)) => out.push((id, f)),
+                _ => return Err(fail(format!("invalid {key}: expected [id, value] pairs"))),
+            }
+        }
+        Ok(Some(out))
+    };
+    // _bevel_radius_map (already validated by the Python caller): id -> (start, end).
+    let mut radii: Vec<(f64, f64)> = vec![(size, size); chosen.len()];
+    let given = pairs("edge_radii")?;
+    let law_ids: Vec<u64> = match &given {
+        None => chosen.clone(),
+        Some(list) => {
+            let mut ids = Vec::new();
+            for (id, r) in list {
+                let k = slot(*id).ok_or_else(|| {
+                    fail("edge_radii names an edge outside the selected edges".into())
+                })?;
+                if r.len() != 2 || !r.iter().all(|v| v.is_finite() && *v > 0.0) {
+                    return Err(fail(
+                        "invalid edge_radii: endpoint radii must be finite and positive".into(),
+                    ));
+                }
+                radii[k] = (r[0], r[1]);
+                ids.push(*id);
+            }
+            ids
+        }
+    };
+    // _set_bevel_laws: explicit anchors for the law edges, checked against the edge itself.
+    let tolerance = local_tolerances(&replay, KIND)?.build;
+    if let Some(list) = pairs("edge_endpoints")? {
+        let mut ids: Vec<u64> = list.iter().map(|(id, _)| *id).collect();
+        let mut want = law_ids.clone();
+        ids.sort_unstable();
+        want.sort_unstable();
+        if ids != want {
+            return Err(fail(
+                "invalid edge_endpoints: endpoint ids must match radius-law ids".into(),
+            ));
+        }
+        for (id, p) in list {
+            if p.len() != 6 || !p.iter().all(|v| v.is_finite()) {
+                return Err(fail(
+                    "invalid edge_endpoints: expected two finite XYZ endpoints per edge".into(),
+                ));
+            }
+            let k = slot(id).expect("law ids are selected edges");
+            let actual = anchors[k];
+            let same = |a: &[f64], b: &[f64]| dist(a, b) <= tolerance;
+            let (c, d) = (&actual[0..3], &actual[3..6]);
+            let (a, b) = (&p[0..3], &p[3..6]);
+            if !((same(a, c) && same(b, d)) || (same(a, d) && same(b, c))) {
+                return Err(fail(format!(
+                    "edge {id}: radius endpoints do not match the selected edge"
+                )));
+            }
+            anchors[k].copy_from_slice(&p);
+        }
+    }
+    let mut rows = vec![0.0f64; 9 * chosen.len()];
+    let status = unsafe {
+        narwhal_occt_adapter_replay_bevel_contours(
+            replay.context(),
+            chosen.as_ptr(),
+            chosen.len(),
+            rows.as_mut_ptr(),
+        )
+    };
+    replay.check(status, KIND)?;
+    let mut laws = Vec::with_capacity(2 * chosen.len());
+    let mut reversed = Vec::with_capacity(chosen.len());
+    let mut assigned: Vec<(i64, (f64, f64))> = Vec::new();
+    for (k, &i) in chosen.iter().enumerate() {
+        let row = &rows[9 * k..9 * k + 9];
+        let contour = row[0] as i64;
+        if contour <= 0 {
+            return Err(fail(format!("edge {i} has no fillet contour")));
+        }
+        let reverse = contour_reversed(KIND, row, &anchors[k], i, tolerance)?;
+        let (mut r0, mut r1) = radii[k];
+        if r0 != r1 && reverse {
+            std::mem::swap(&mut r0, &mut r1);
+        }
+        match assigned.iter().find(|(c, _)| *c == contour) {
+            Some((_, law)) if *law != (r0, r1) => {
+                return Err(fail(format!(
+                    "edge {i}: conflicting radius laws on one tangent contour"
+                )))
+            }
+            Some(_) => {}
+            None => assigned.push((contour, (r0, r1))),
+        }
+        laws.extend([r0, r1]);
+        reversed.push(reverse);
+    }
+    let mut out = vec![0.0f64; 37 * chosen.len()];
+    let status = unsafe {
+        narwhal_occt_adapter_replay_bevel_sections(
+            replay.context(),
+            chosen.as_ptr(),
+            chosen.len(),
+            laws.as_ptr(),
+            out.as_mut_ptr(),
+        )
+    };
+    replay.check(status, KIND)?;
+    let mut result = Map::new();
+    for (k, &i) in chosen.iter().enumerate() {
+        let row = &out[37 * k..37 * k + 37];
+        match row[0] as i64 {
+            0 => {}
+            1 => return Err(fail(format!("edge {i} has no fillet contour"))),
+            2 => {
+                return Err(fail(format!(
+                    "edge {i}: section preview requires one fillet surface"
+                )))
+            }
+            _ => {
+                return Err(fail(format!(
+                    "edge {i}: OCCT did not supply two endpoint sections"
+                )))
+            }
+        }
+        let mut order = [0usize, 1];
+        if reversed[k] {
+            order.reverse();
+        }
+        let expected = [radii[k].0, radii[k].1];
+        let mut records = Vec::new();
+        for (end, &j) in order.iter().enumerate() {
+            let rec = &row[1 + 18 * j..1 + 18 * j + 18];
+            let anchor = &anchors[k][3 * end..3 * end + 3];
+            let (radius, start, stop) = (rec[12], rec[13], rec[14]);
+            if !(radius.is_finite() && radius > 0.0)
+                || (radius - expected[end]).abs() > tolerance
+                || !start.is_finite()
+                || !stop.is_finite()
+                || stop <= start
+            {
+                return Err(fail(format!(
+                    "edge {i}: ambiguous endpoint section radius or angles"
+                )));
+            }
+            let (center, normal) = (&rec[0..3], &rec[9..12]);
+            let off: f64 = (0..3).map(|q| (anchor[q] - center[q]) * normal[q]).sum();
+            if off.abs() > tolerance {
+                return Err(fail(format!(
+                    "edge {i}: section plane does not contain its endpoint"
+                )));
+            }
+            records.push(json!({
+                "anchor": anchor,
+                "radius": radius,
+                "curve": {"ctype": "arc", "center": center, "xaxis": &rec[3..6],
+                          "yaxis": &rec[6..9], "normal": normal, "radius": radius,
+                          "start": start, "end": stop},
+                "circle_center": center,
+                "grip_point": &rec[15..18],
+            }));
+        }
+        result.insert(i.to_string(), Value::Array(records));
+    }
+    Ok(Value::Object(result).to_string())
+}
+
+/// C ABI for [`bevel_sections`]: two-pass (a return larger than `capacity` wrote nothing).
+/// Negative: an error code, with the refusal text in `detail`.
+///
+/// # Safety
+///
+/// `input` readable for `input_length`; `output`/`detail` writable for their capacities.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_bevel_sections_v1(
+    input: *const u8,
+    input_length: usize,
+    output: *mut u8,
+    capacity: usize,
+    detail: *mut u8,
+    detail_capacity: usize,
+) -> i64 {
+    if input_length == 0 || input_length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+        return crate::ERROR_LIMIT_EXCEEDED;
+    }
+    if !crate::span_metadata_is_valid(input, input_length)
+        || !crate::output_metadata_is_valid(output, capacity)
+    {
+        return crate::ERROR_INVALID_ARGUMENT;
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let json = unsafe { std::slice::from_raw_parts(input, input_length) };
+        match bevel_sections(json) {
+            Ok(text) => {
+                if text.len() <= capacity && capacity != 0 {
+                    unsafe { ptr::copy_nonoverlapping(text.as_ptr(), output, text.len()) };
+                }
+                text.len() as i64
+            }
+            Err(refusal) => {
+                crate::recipe::write_detail(detail, detail_capacity, &refusal.detail);
+                refusal.code
+            }
+        }
+    }))
+    .unwrap_or(crate::ERROR_UNEXPECTED_FAILURE)
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn bevel_sections_follow_their_anchors() {
+        use serde_json::Value;
+        let call = |q: String| super::bevel_sections(q.as_bytes());
+        let radii = |v: &Value| -> Vec<f64> {
+            v["1"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["radius"].as_f64().unwrap())
+                .collect()
+        };
+        let boxr = r#"{"kind":"box","dx":10,"dy":10,"dz":10}"#;
+        let first: Value = serde_json::from_str(
+            &call(format!(
+                r#"{{"a":{boxr},"size":1,"edges":[1],"edge_radii":[[1,[0.5,1.5]]]}}"#
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(radii(&first), vec![0.5, 1.5]);
+        let a0 = first["1"][0]["anchor"].clone();
+        let a1 = first["1"][1]["anchor"].clone();
+        // The same law given from the OTHER end: the records follow the supplied anchors.
+        let flipped: Value = serde_json::from_str(
+            &call(format!(
+                r#"{{"a":{boxr},"size":1,"edges":[1],"edge_radii":[[1,[0.5,1.5]]],"edge_endpoints":[[1,[{a1},{a0}]]]}}"#
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(radii(&flipped), vec![0.5, 1.5]);
+        assert_eq!(flipped["1"][0]["anchor"], a1);
+        // Each section lies at ITS anchor (edge 1 runs along Z: compare heights).
+        assert_ne!(a0[2], a1[2]);
+        for v in [&first, &flipped] {
+            for k in 0..2 {
+                assert_eq!(
+                    v["1"][k]["circle_center"][2], v["1"][k]["anchor"][2],
+                    "section {k} is not at its anchor"
+                );
+            }
+        }
+        for (q, needle) in [
+            (format!(r#"{{"a":{boxr},"size":1,"edges":[]}}"#), "no edges"),
+            (
+                format!(r#"{{"a":{boxr},"size":0,"edges":[1]}}"#),
+                "finite and positive",
+            ),
+            (
+                format!(r#"{{"a":{boxr},"size":1,"edges":[13]}}"#),
+                "expected 1..12",
+            ),
+            (
+                format!(
+                    r#"{{"a":{boxr},"size":1,"edges":[1],"edge_endpoints":[[1,[[30,0,0],[30,0,10]]]]}}"#
+                ),
+                "do not match",
+            ),
+            (
+                r#"{"a":{"kind":"cylinder","radius":5,"height":10},"size":0.5,"edges":[1,2,3]}"#
+                    .into(),
+                "closed contour",
+            ),
+        ] {
+            let r = call(q.clone()).expect_err(&q);
+            assert!(r.detail.contains(needle), "{q}: {}", r.detail);
+        }
+    }
 
     fn affected(shape: &[u8], chamfer: u32, size: f64, chosen: &[u64]) -> Result<Vec<u64>, i64> {
         let mut out = vec![0u64; 64];

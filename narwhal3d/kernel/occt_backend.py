@@ -4272,74 +4272,6 @@ def bevel_edge_endpoints(shape, indices):
     return result
 
 
-def _bevel_contour_reversed(mk, contour, anchors, index, tolerance):
-    """Validate an isolated open contour, returning its direction relative to the anchors."""
-    from OCP.BRep import BRep_Tool
-
-    first, last = mk.FirstVertex(contour), mk.LastVertex(contour)
-    if first.IsNull() or last.IsNull() or first.IsSame(last):
-        raise KernelError(f"edge {index}: independent endpoints on a closed contour are unsupported")
-    a, b = anchors
-    c, d = BRep_Tool.Pnt_s(first).Coord(), BRep_Tool.Pnt_s(last).Coord()
-    if math.dist(c, d) <= tolerance:
-        raise KernelError(f"edge {index}: independent endpoints on a closed contour are unsupported")
-    if mk.NbEdges(contour) != 1:
-        raise KernelError(f"edge {index}: multi-edge tangent contour endpoints are unsupported")
-    if math.dist(a, c) <= tolerance and math.dist(b, d) <= tolerance:
-        return False
-    if math.dist(a, d) <= tolerance and math.dist(b, c) <= tolerance:
-        return True
-    raise KernelError(f"edge {index}: fillet contour endpoints differ from selected edge")
-
-
-def _set_bevel_laws(mk, shape, edges, chosen, size, radii, endpoints):
-    """Forward endpoint laws to OCCT; return the validated anchors for the supplied laws."""
-    anchors = bevel_edge_endpoints(shape, radii)
-    if endpoints is not None:
-        try:
-            supplied = dict(endpoints)
-            if set(supplied) != set(radii):
-                raise ValueError("endpoint ids must match radius-law ids")
-            for i, pair in supplied.items():
-                if len(pair) != 2 or any(len(p) != 3 for p in pair):
-                    raise ValueError("expected two XYZ endpoints per edge")
-                anchors[i] = [[float(c) for c in p] for p in pair]
-                if not all(math.isfinite(c) for p in anchors[i] for c in p):
-                    raise ValueError("endpoint coordinates must be finite")
-        except (TypeError, ValueError, OverflowError) as e:
-            raise KernelError(f"invalid edge_endpoints: {e}") from e
-    tolerance = _local_tolerances(shape)["build"]
-
-    def same(a, b):
-        return math.dist(a, b) <= tolerance
-
-    actual = bevel_edge_endpoints(shape, radii)
-    for i, (a, b) in anchors.items():
-        c, d = actual[i]
-        if not ((same(a, c) and same(b, d)) or (same(a, d) and same(b, c))):
-            raise KernelError(f"edge {i}: radius endpoints do not match the selected edge")
-    for i in chosen:
-        mk.Add(edges[i - 1])
-    assigned = {}
-    for i in chosen:
-        contour = mk.Contour(edges[i - 1])
-        if contour <= 0:
-            raise KernelError(f"edge {i} has no fillet contour")
-        r0, r1 = radii.get(i, (float(size), float(size)))
-        if r0 != r1 and _bevel_contour_reversed(mk, contour, anchors[i], i, tolerance):
-            r0, r1 = r1, r0
-        law = (r0, r1)
-        if contour in assigned and assigned[contour] != law:
-            raise KernelError(f"edge {i}: conflicting radius laws on one tangent contour")
-        assigned[contour] = law
-        if r0 == r1:
-            mk.SetRadius(r0, contour, 1)
-        else:
-            # MEASURED OCP overload: R1/R2 refer to FirstVertex/LastVertex of the CONTOUR.
-            mk.SetRadius(r0, r1, contour, 1)
-    return anchors
-
-
 def bevel_edge_sections(shape, size, indices, edge_radii=None, edge_endpoints=None):
     """OURS: exact, cacheable endpoint sections without building a candidate solid.
 
@@ -4348,74 +4280,42 @@ def bevel_edge_sections(shape, size, indices, edge_radii=None, edge_endpoints=No
     start/end angles in radians), circle_center XYZ and grip_point XYZ (arc midpoint).
     Every coordinate is world-space. The UI may sample these arcs for DISPLAY only.
 
-    Uses OCCT Simulate, never Build/Shape, meshing, or document/master registration. It is
-    independent of solid Preview; call on edits and cache, NOT during draw. Simulation is
-    not a promise that a subsequent trimmed/closed solid build succeeds. Refuses closed,
+    NATIVE (`narwhal_geometry_core_bevel_sections_v1`): OCCT Simulate, never Build, meshing
+    or document registration; call on edits and cache, NOT during draw. Refuses closed,
     multi-edge and multi-surface contours rather than guessing their endpoint sections.
     """
     _need()
-    from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
-    from OCP.ElCLib import ElCLib
-    from OCP.gp import gp_Circ
+    import ctypes as C
+    import json
+    from .. import native_geometry as ng
 
+    if not math.isfinite(size) or size <= 0:
+        raise KernelError("a section-preview size must be finite and positive")
+    radii = _bevel_radius_map(edge_radii)
     try:
-        if not math.isfinite(size) or size <= 0:
-            raise KernelError("a section-preview size must be finite and positive")
-        anchors = bevel_edge_endpoints(shape, indices)
-        if not anchors:
-            raise KernelError("no edges were named for section preview")
-        radii = _bevel_radius_map(edge_radii)
-        if radii is None:
-            radii = {i: (float(size), float(size)) for i in anchors}
-        if not set(radii) <= set(anchors):
-            raise KernelError("edge_radii names an edge outside the selected edges")
-        edges = _unique_edges(shape)
-        mk = BRepFilletAPI_MakeFillet(shape)
-        anchors.update(_set_bevel_laws(
-            mk, shape, edges, list(anchors), size, radii, edge_endpoints))
-        tolerance = _local_tolerances(shape)["build"]
-        result = {}
-        for i, ends in anchors.items():
-            contour = mk.Contour(edges[i - 1])
-            reverse = _bevel_contour_reversed(mk, contour, ends, i, tolerance)
-            mk.Simulate(contour)
-            if mk.NbSurf(contour) != 1:
-                raise KernelError(f"edge {i}: section preview requires one fillet surface")
-            sections = mk.Sect(contour, 1)
-            if sections is None or sections.Length() < 2:
-                raise KernelError(f"edge {i}: OCCT did not supply two endpoint sections")
-            positions = [sections.Lower(), sections.Upper()]
-            if reverse:
-                positions.reverse()
-            records = []
-            for anchor, radius, position in zip(ends, radii.get(i, (size, size)), positions):
-                circle = gp_Circ()
-                start, end = sections.Value(position).Get(circle)
-                actual_radius = circle.Radius()
-                if (not math.isfinite(actual_radius) or actual_radius <= 0
-                        or abs(actual_radius - radius) > tolerance
-                        or not math.isfinite(start) or not math.isfinite(end) or end <= start):
-                    raise KernelError(f"edge {i}: ambiguous endpoint section radius or angles")
-                axis = circle.Position()
-                center = list(axis.Location().Coord())
-                normal = list(axis.Direction().Coord())
-                # The section must be at this source endpoint, not an interior sample or a
-                # section of a neighbouring contour. OCCT supplies its exact support plane.
-                if abs(sum((anchor[j] - center[j]) * normal[j] for j in range(3))) > tolerance:
-                    raise KernelError(f"edge {i}: section plane does not contain its endpoint")
-                curve = {"ctype": "arc", "center": center,
-                         "xaxis": list(axis.XDirection().Coord()),
-                         "yaxis": list(axis.YDirection().Coord()), "normal": normal,
-                         "radius": actual_radius, "start": start, "end": end}
-                records.append({"anchor": list(anchor), "radius": actual_radius,
-                                "curve": curve, "circle_center": list(center),
-                                "grip_point": list(ElCLib.Value_s((start + end) / 2, circle).Coord())})
-            result[i] = records
-        return result
-    except KernelError:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise KernelError(f"fillet section preview failed: {e}") from e
+        ends = None if edge_endpoints is None else [
+            [int(i), [[float(c) for c in p] for p in pair]] for i, pair in dict(edge_endpoints).items()]
+        query = json.dumps({"a": native_master_recipe(shape), "size": float(size),
+                            "edges": [int(i) for i in indices], "edge_endpoints": ends,
+                            "edge_radii": None if radii is None else
+                            [[i, list(r)] for i, r in radii.items()]}).encode()
+    except (TypeError, ValueError, OverflowError) as e:
+        raise KernelError(f"invalid edge_endpoints: {e}") from e
+    Z, detail = C.c_size_t, C.create_string_buffer(4096)
+    with ng._lock:
+        fn = getattr(getattr(ng._load_locked(), "library", None),
+                     "narwhal_geometry_core_bevel_sections_v1", None)
+        if fn is None:
+            raise KernelError("native fillet section preview unavailable")
+        fn.restype = C.c_int64
+        n = fn(query, Z(len(query)), None, Z(0), detail, Z(4096))
+        if n > 0:
+            out = C.create_string_buffer(n)
+            n = fn(query, Z(len(query)), out, Z(n), detail, Z(4096))
+    if n <= 0:
+        raise KernelError(detail.value.decode(errors="replace")
+                          or f"fillet section preview failed ({n})")
+    return {int(k): v for k, v in json.loads(out.raw[:n]).items()}
 
 
 def bevel_edges(shape, size, indices=None, chamfer=False, edge_radii=None,
