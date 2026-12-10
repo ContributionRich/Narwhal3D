@@ -1436,10 +1436,11 @@ class _MoveSubObjectCmd(Command):
             return f"{self.name}: nothing to move", True
         a, b = self.args[2], self.args[3]
         vec = tuple(b[i] - a[i] for i in range(3))
+        from .kernel import KernelError
         try:
             vec = self._constrain(vec, geom, ctx)
             return self._commit_move(ctx, name, geom, vec)
-        except (ValueError, native_solid_constraints.NativeSolidConstraintsError) as e:
+        except (ValueError, KernelError, native_solid_constraints.NativeSolidConstraintsError) as e:
             return f"{self.name}: {e}. Nothing was changed.", True
 
 
@@ -1693,11 +1694,12 @@ class MoveFaceCmd(_MoveSubObjectCmd):
         if (geom is None or self._sub_id is None
                 or self._boundary_name is None or self._boundary_face_id is None):
             return f"{self.name}: nothing to move", True
+        from .kernel import KernelError
         try:
             vec = self._boundary_displacement(geom, ctx)
             delete_names = (self._boundary_name,) if self.opt.get("DeleteBoundary") else ()
             return self._commit_move(ctx, name, geom, vec, delete_names=delete_names)
-        except (ValueError, native_solid_constraints.NativeSolidConstraintsError) as e:
+        except (ValueError, KernelError, native_solid_constraints.NativeSolidConstraintsError) as e:
             return f"{self.name}: {e}. Nothing was changed.", True
 
 

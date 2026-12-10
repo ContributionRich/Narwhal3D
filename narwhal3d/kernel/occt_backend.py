@@ -3431,24 +3431,33 @@ def edge_adjacent_face_indices(shape, edge_index):
     which face is "first" and "second" in its prompt and status line.
     """
     _need()
-    from OCP.TopAbs import TopAbs_EDGE
-    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
+    from OCP.TopExp import TopExp
     from OCP.TopoDS import TopoDS
+    from OCP.collections import (
+        IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher as _Ancestors,
+        IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as _Map,
+    )
 
     edges = _unique_edges(shape)
     i = int(edge_index)
     if i < 1 or i > len(edges):
         raise KernelError(f"edge {i} is out of range; this shape has {len(edges)} edges")
     target = edges[i - 1]
-    out = []
-    for idx, face in enumerate(unique_faces(shape), 1):
-        explorer = TopExp_Explorer(face, TopAbs_EDGE)
-        while explorer.More():
-            if TopoDS.Edge(explorer.Current()).IsSame(target):
-                out.append(idx)
-                break
-            explorer.Next()
-    return out
+
+    edge_faces_map = _Ancestors()
+    TopExp.MapShapesAndAncestors_s(shape, TopAbs_EDGE, TopAbs_FACE, edge_faces_map)
+    if not edge_faces_map.Contains(target):
+        return []
+
+    face_map = _Map()
+    TopExp.MapShapes_s(shape, TopAbs_FACE, face_map)
+    indices = set()
+    for ancestor in edge_faces_map.FindFromKey(target):
+        idx = face_map.FindIndex(TopoDS.Face(ancestor))
+        if idx > 0:
+            indices.add(int(idx))
+    return sorted(indices)
 
 
 def edge_adjacent_face_planes(shape, edge_index):
