@@ -100,7 +100,7 @@ fn normalized_empty_patterns_nuls_and_original_input_bounds_are_rejected() {
 
 #[test]
 fn win32_producer_uses_seeded_buffers_and_keeps_dialog_contract() {
-    let source = include_str!("lib.rs");
+    let source = include_str!("lib.rs").replace("\r\n", "\n");
     let producer = source
         .split("pub(super) fn show_file_dialog(")
         .nth(1)

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Interactive qualification only: this executable never drives or bypasses the dialog.
-//! Link the already-built platform_core static library; see README.md for commands.
+//! Links the already-built platform_core library; see README.md for commands.
 
 #[cfg(any(windows, test))]
 mod qualification {
@@ -222,8 +222,9 @@ mod qualification {
 
     #[cfg(windows)]
     mod abi {
-        // Mirrors include/narwhal_platform_core.h, ABI v1. Link the production .a,
-        // not a copied implementation or substitute dialog.
+        // Mirrors include/narwhal_platform_core.h, ABI v1. Links the production
+        // library (static archive on GNU, cdylib via raw-dylib on MSVC so link.exe
+        // does not hit duplicate std/core symbols), never a copied implementation.
         #[repr(C)]
         pub struct Text {
             data: *const u8,
@@ -269,7 +270,14 @@ mod qualification {
             pub written_length: usize,
             pub retry_token: u64,
         }
-        #[link(name = "narwhal_platform_core", kind = "static")]
+        #[cfg_attr(
+            all(windows, target_env = "msvc"),
+            link(name = "narwhal_platform_core", kind = "raw-dylib")
+        )]
+        #[cfg_attr(
+            all(windows, not(target_env = "msvc")),
+            link(name = "narwhal_platform_core", kind = "static")
+        )]
         extern "C" {
             pub fn narwhal_platform_file_dialog_v1(
                 request: *const Request,
@@ -279,6 +287,7 @@ mod qualification {
         }
 
         // Static archives do not carry their native link dependencies to Rust consumers.
+        #[cfg(not(target_env = "msvc"))]
         #[link(name = "comdlg32")]
         #[link(name = "user32")]
         #[link(name = "kernel32")]
