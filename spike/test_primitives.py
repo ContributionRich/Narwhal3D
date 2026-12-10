@@ -105,7 +105,59 @@ check(m is not None and bb(m) == (-2.0, 1.0, 1.0, 4.0, 3.0, 5.0),
       f"({m is not None and bb(m)})")
 m = solid(bridge.make_truncated_cone(C, 3.0, 1.0, 4.0, FRONT), {"CONE": 1, "PLANE": 2},
           math.pi * 4 * (9 + 3 + 1) / 3, label="truncated cone R3 r1 h4")
-check(m is not None and bb(m) == (-2.0, -2.0, 0.0, 4.0, 2.0, 6.0),
+
+
+def open_truncated_cone_problem(g, base_radius, top_radius, height):
+    """Why `g` is not the open truncated cone it should be, else None. Expected values are
+    closed forms: ONE conical face, never a solid, lateral area
+    pi (R + r) sqrt(h^2 + (R - r)^2), and exactly two naked circular boundaries of radius R
+    and r whose centres are `height` apart."""
+    m = kernel.master_of(g)
+    if m is None or not kernel.recipe_of(g) or kernel.honesty_problem(g) is not None:
+        return "no honest master with a recipe"
+    if ob.face_types(m) != {"CONE": 1} or ob.is_airtight(m) or g.IsSolid:
+        return f"not one open cone face ({ob.face_types(m)})"
+    want = math.pi * (base_radius + top_radius) * math.hypot(height, base_radius - top_radius)
+    if rel(area(m), want) > 1e-9:
+        return f"lateral area {area(m)!r} != {want!r}"
+    def circle_through(p, q, r):
+        """Centre and radius of the circle through three points in space (exact)."""
+        a = [q[i] - p[i] for i in range(3)]
+        b = [r[i] - p[i] for i in range(3)]
+        n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+        n2 = sum(c * c for c in n)
+        aa, bb_ = sum(c * c for c in a), sum(c * c for c in b)
+        t = [(bb_ * (n[1] * a[2] - n[2] * a[1]) + aa * (b[1] * n[2] - b[2] * n[1])) / (2 * n2),
+             (bb_ * (n[2] * a[0] - n[0] * a[2]) + aa * (b[2] * n[0] - b[0] * n[2])) / (2 * n2),
+             (bb_ * (n[0] * a[1] - n[1] * a[0]) + aa * (b[0] * n[1] - b[1] * n[0])) / (2 * n2)]
+        centre = tuple(p[i] + t[i] for i in range(3))
+        return math.dist(centre, p), centre
+
+    rims = []
+    for e in g.Edges:
+        curve = e.ToNurbsCurve()
+        if curve.IsClosed:
+            t0, t1 = curve.Domain.T0, curve.Domain.T1
+            three = [curve.PointAt(t0 + (t1 - t0) * k / 3) for k in range(3)]
+            rims.append(circle_through(*[(p.X, p.Y, p.Z) for p in three]))
+    if len(rims) != 2:
+        return f"expected two naked circular boundaries, found {len(rims)}"
+    rims.sort()
+    if (abs(rims[0][0] - top_radius) > 1e-9 or abs(rims[1][0] - base_radius) > 1e-9
+            or abs(math.dist(rims[0][1], rims[1][1]) - height) > 1e-9):
+        return f"boundary circles are not R={base_radius}, r={top_radius}, {height} apart: {rims}"
+    return None
+
+
+g = bridge.make_truncated_cone((0.0, 0.0, 0.0), 3.0, 1.0, 4.0, solid=False)
+problem = open_truncated_cone_problem(g, 3.0, 1.0, 4.0)
+check(problem is None, f"open truncated cone R3 r1 h4: one CONE face, two naked circles, "
+                       f"area 8 sqrt(5) pi, not a solid ({problem})")
+check(kernel.recipe_of(g)["kind"] == "revolve", "...its recipe is the revolve of its profile line")
+g = bridge.make_truncated_cone(C, 3.0, 1.0, 4.0, FRONT, solid=False)
+m = kernel.master_of(g)
+problem = open_truncated_cone_problem(g, 3.0, 1.0, 4.0)
+check(problem is None and m is not None and bb(m) == (-2.0, -2.0, 0.0, 4.0, 2.0, 6.0),
       f"...its height runs along the Front normal (-Y): y from 2 down to -2 "
       f"({m is not None and bb(m)})")
 solid(bridge.make_tube(C, 1.0, 3.0, 4.0, FRONT), {"CYLINDER": 2, "PLANE": 2},
@@ -179,6 +231,10 @@ g, m, msg, c = run("ellipsoid", ["0,0,0", "3,0,0", "2", "1"])
 solid(g, {"BSPLINE": 1}, 4 / 3 * math.pi * 6, tol=1e-8, label=f"Ellipsoid 3/2/1 ({msg})")
 g, m, msg, c = run("truncatedcone", ["0,0,0", "3", "4", "1"])
 solid(g, {"CONE": 1, "PLANE": 2}, math.pi * 4 * 13 / 3, label=f"TruncatedCone ({msg})")
+g, m, msg, c = run("truncatedcone", ["Solid=No", "0,0,0", "3", "4", "1"])
+problem = open_truncated_cone_problem(g, 3.0, 1.0, 4.0) if g is not None else "nothing was built"
+check(problem is None and c.opt.get("Solid") is False,
+      f"TruncatedCone Solid=No: the open lateral face, the option stays No ({problem}; {msg})")
 g, m, msg, c = run("tube", ["0,0,0", "3", "1", "4"])
 solid(g, {"CYLINDER": 2, "PLANE": 2}, math.pi * 4 * 8, label=f"Tube ({msg})")
 # MEASURED (research_preview_14 P02): a typed corner radius LOCKS and keeps the prompt;
@@ -268,7 +324,7 @@ check(m is not None and bb(m) == (-3.0, -4.0, -3.0, 3.0, 0.0, 3.0),
       f"the height runs along Front's normal (-Y) ({m is not None and bb(m)})")
 
 print("\n-- options that are not built say so, and build nothing --")
-for key, lines, words in (("truncatedcone", ["Solid=No"], "not implemented"),
+for key, lines, words in (("truncatedcone", ["Vertical"], "not implemented"),
                           ("torus", ["FixInnerDimension"], "not implemented"),
                           ("tube", ["WallThickness"], "not implemented"),
                           ("ellipsoid", ["FromFoci"], "not implemented"),
@@ -281,7 +337,8 @@ print("\n-- save + reload: every one rebuilds from its recipe --")
 made = [bridge.make_torus(C, 5.0, 1.5, FRONT), bridge.make_ellipsoid(C, 3.0, 2.0, 1.0, FRONT),
         bridge.make_truncated_cone(C, 3.0, 1.0, 4.0), bridge.make_tube(C, 1.0, 3.0, 4.0),
         bridge.make_pyramid(C, 2.0, 5, 3.0, True, FRONT),
-        bridge.make_pyramid(C, 2.0, 5, 3.0, True, FRONT, solid=False)]
+        bridge.make_pyramid(C, 2.0, 5, 3.0, True, FRONT, solid=False),
+        bridge.make_truncated_cone(C, 3.0, 1.0, 4.0, FRONT, solid=False)]
 want = [(ob.face_types(kernel.master_of(g)), round(area(kernel.master_of(g)), 7))
         for g in made]
 f3 = r3.File3dm()
@@ -294,13 +351,45 @@ back = [o.Geometry for o in r3.File3dm.Read(path).Objects]
 restored, lost = bridge.rehydrate_document(back)
 got = [(ob.face_types(kernel.master_of(g)), round(area(kernel.master_of(g)), 7))
        if kernel.master_of(g) is not None else None for g in back]
-check(restored == 6 and lost == 0 and got == want, f"all six rebuild ({restored}/{lost})")
+check(restored == 7 and lost == 0 and got == want, f"all seven rebuild ({restored}/{lost})")
 check(not ob.is_airtight(kernel.master_of(back[5])),
       "the reloaded Solid=No pyramid is still open")
+check(open_truncated_cone_problem(back[6], 3.0, 1.0, 4.0) is None,
+      "the reloaded Solid=No truncated cone is still one open conical face")
 cut = bridge.boolean_occt(back[0], bridge.make_box((-10, -10, 0), (10, 10, 0), 20),
                           "INTERSECT")
 check(cut is not None and kernel.master_of(cut) is not None,
       f"a reloaded torus still booleans analytically ({bridge.last_occt_decline()})")
+
+print("\n-- the open truncated cone is one Undo step --")
+bridge.refresh_display_objects = lambda ctx, changes: True      # no display to refresh
+class HeadlessContext(commands.NarwhalContext):
+    """The real context with the real Undo capture and model insertion; only the Blender
+    display object is left out (there is no display in this headless suite)."""
+
+    def _add_geometry(self, geom, base_name, layer_index, publication=None, attributes=None):
+        self.note_change(base_name)
+        name = self.next_name(base_name)
+        self.model.add_object(geom, name, layer_index, attributes=attributes)
+        return name, name
+
+
+real = HeadlessContext(model.NarwhalModel())
+real.selected_objects = lambda: []
+real.rebuild_display = lambda: None
+real.select_by_names = lambda names: None
+cmd = type(commands.COMMANDS["truncatedcone"])()
+cmd.begin(real)
+for line in ("Solid=No", "0,0,0", "3", "4", "1"):
+    cmd.feed(line, real)
+objects = lambda: [o.Geometry for o in real.model.file.Objects]
+check(len(objects()) == 1 and open_truncated_cone_problem(objects()[0], 3.0, 1.0, 4.0) is None,
+      "the command adds exactly one open truncated cone")
+real.undo_last()
+check(len(objects()) == 0, "one Undo removes it")
+real.redo_last()
+check(len(objects()) == 1 and open_truncated_cone_problem(objects()[0], 3.0, 1.0, 4.0) is None,
+      "one Redo brings back the same open truncated cone")
 
 print(f"\n{checks - len(failures)}/{checks} checks passed")
 if failures:
