@@ -413,10 +413,12 @@ row("boolean(DIFFERENCE) sq-extr - cyl", "analytic",
         bridge.make_cylinder((2, 2, 0), 1.0, 9.0), "DIFFERENCE"))
 
 print()
-hdr = (f"{'producer':<32}{'should be':<26}{'type':<12}{'faces':>6}{'planar':>7}"
+# the "should be" column is as wide as its longest entry plus two (the Pipe rows overran 26)
+ew = max(26, max(len(r[1]) for r in ROWS) + 2)
+hdr = (f"{'producer':<32}{'should be':<{ew}}{'type':<12}{'faces':>6}{'planar':>7}"
        f"{'solid':>7}  verdict")
 print(hdr)
-print("-" * 116)
+print("-" * (116 + ew - 26))
 bad = []
 notairtight = []
 # A producer that RAISES built nothing, so no gate below can measure it. It used to pass
@@ -424,7 +426,7 @@ notairtight = []
 raised = []
 for label, expect, kind, total, planar, solid, closure, verdict in ROWS:
     st = "-" if solid is None else ("yes" if solid else "NO")
-    print(f"{label:<32}{expect:<26}{str(kind):<12}{total:>6}{planar:>7}{st:>7}  {verdict}")
+    print(f"{label:<32}{expect:<{ew}}{str(kind):<12}{total:>6}{planar:>7}{st:>7}  {verdict}")
     if "FACETED" in str(verdict) or "MESH --" in str(verdict) or verdict == "NOTHING BUILT":
         bad.append(label)
     if closure == "solid" and solid is False:
