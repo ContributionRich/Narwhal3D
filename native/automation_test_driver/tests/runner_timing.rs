@@ -303,7 +303,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the opt-in A7 native automation servicing owned-GUI suite,
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
 const REVIEWED_DISPATCH_SHA: &str =
-    "82db6a04a18c41ec14adfab2dc3ea7bfbccb72dc1c9eed1a59e0d5aeaa56c444";
+    "87eba45b5f26dc3829de981e78af2b64e4cd27e4f936c22432ee2d4c66e700b9";
 const REVIEWED_ADDITIONS: [&str; 56] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
@@ -477,7 +477,7 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 7] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 9] = [
     // Launch-file resolution moved to native/startup; its Rust tests replace this suite.
     (
         "    spike/test_automation_windows_transport.py\n    spike/test_printdialog.py\n",
@@ -554,6 +554,31 @@ done
     (
         r#"run "object snaps (native selection core vs retired-Python capture)""#,
         r#"run "object snaps (native/Python parity)""#,
+    ),
+    // Issue #330: nearest, polyline-nearest, curve-hit and gate suites moved into
+    // native/pure_core/tests/{nearest_host_cases,curvex_host_cases}.rs and the
+    // retained trimmed host suites test_native_intersect.py / test_native_nearest.py.
+    (
+        r#"    spike/test_native_intersect.py
+    spike/test_pure_core_nurbs_record_gate.py
+"#,
+        r#"    spike/test_native_intersect.py
+    spike/test_pure_core_curve_hits_gate.py
+    spike/test_pure_core_curve_record_hits_gate.py
+    spike/test_polyline_curve_hits.py
+    spike/test_pure_core_polyline_nearest_gate.py
+    spike/test_polyline_nearest.py
+    spike/test_pure_core_nurbs_record_gate.py
+"#,
+    ),
+    (
+        r#"    spike/test_native_nearest.py
+    spike/test_native_curve_samples.py
+"#,
+        r#"    spike/test_native_nearest.py
+    spike/test_pure_core_nearest_batch_gate.py
+    spike/test_native_curve_samples.py
+"#,
     ),
 ];
 fn actual_dispatch(source: &str) -> String {
