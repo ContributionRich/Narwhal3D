@@ -7,6 +7,12 @@
 use std::{collections::HashSet, mem, ptr, slice};
 
 mod snap_clip;
+mod subobject;
+pub use subobject::{
+    narwhal_subobject_nearest_polyline_v1, narwhal_subobject_pick_part_v1,
+    narwhal_subobject_toggle_v1, SUBOBJECT_KIND_EDGE, SUBOBJECT_KIND_FACE, SUBOBJECT_KIND_NONE,
+    SUBOBJECT_KIND_VERTEX,
+};
 
 const ABI_VERSION: u32 = 1;
 const ERR_NULL: i32 = -1;

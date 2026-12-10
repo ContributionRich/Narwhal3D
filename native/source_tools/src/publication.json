@@ -1474,6 +1474,7 @@
       "native/selection_core/qualify_snap_activation.py",
       "native/selection_core/src/snap_clip.rs",
       "native/selection_core/tests/osnap_retirement.rs",
+      "native/selection_core/src/subobject.rs",
       "native/selection_core/tests/selection26_static.rs",
       "native/selection_core/tests/selection26_random.rs",
       "native/selection_core/tests/selection26_registration.rs",

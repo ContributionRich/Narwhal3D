@@ -111,6 +111,9 @@ pub const SELECTION_EXPORTS: &[&str] = &[
     "narwhal_projected_points_rect_query_f64",
     "narwhal_intersection_snaps_f64",
     "narwhal_dynamic_perp_tan_snaps_f64",
+    "narwhal_subobject_pick_part_v1",
+    "narwhal_subobject_nearest_polyline_v1",
+    "narwhal_subobject_toggle_v1",
 ];
 
 /// `narwhal3d/native_cdr.py` `_REQUIRED_EXPORTS`, in the same order.

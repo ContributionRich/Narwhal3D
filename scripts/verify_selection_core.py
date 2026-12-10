@@ -50,6 +50,9 @@ EXPECTED_EXPORTS = (
     "narwhal_screen_boxes_from_world_f64",
     "narwhal_screen_rects_from_aabbs_f64",
     "narwhal_selection_core_abi_version",
+    "narwhal_subobject_nearest_polyline_v1",
+    "narwhal_subobject_pick_part_v1",
+    "narwhal_subobject_toggle_v1",
     "narwhal_world_rect_hit_mask_f64",
 )
 PLATFORMS = {
@@ -340,7 +343,7 @@ def verify_directory(root: Path) -> dict[str, object]:
 def self_check() -> None:
     sources = source_inventory()
     aggregate = source_aggregate(sources)
-    if not SHA_RE.fullmatch(aggregate) or len(EXPECTED_EXPORTS) != 28:
+    if not SHA_RE.fullmatch(aggregate) or len(EXPECTED_EXPORTS) != 31:
         raise VerificationError("selection-core verifier constants are invalid")
     toolchain = (CRATE / "rust-toolchain.toml").read_text(encoding="utf-8")
     config = (CRATE / ".cargo/config.toml").read_text(encoding="utf-8")

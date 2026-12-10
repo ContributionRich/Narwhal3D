@@ -2905,3 +2905,186 @@ fn display_oversized_and_point_rect_null_matrix() {
     assert_eq!(code112, ERR_NULL, "code {code112}");
     assert_eq!(inside, [0u8, 0], "inside {inside:?}");
 }
+
+#[test]
+fn subobject_pick_part_priority_occlusion_and_toggle_abi() {
+    use narwhal_selection_core::{
+        narwhal_subobject_nearest_polyline_v1, narwhal_subobject_pick_part_v1,
+        narwhal_subobject_toggle_v1, SUBOBJECT_KIND_EDGE, SUBOBJECT_KIND_FACE,
+        SUBOBJECT_KIND_VERTEX,
+    };
+
+    // Front face z=1 (depth -1.0) at [100,200]x[100,200], back face z=0 (depth 0.0).
+    let tris = [
+        100.0, 100.0, -1.0, 200.0, 100.0, -1.0, 200.0, 200.0, -1.0, 100.0, 100.0, -1.0, 200.0,
+        200.0, -1.0, 100.0, 200.0, -1.0,
+    ];
+    let face_off = [0u64, 2];
+    // Edge 0: front top edge (100,200,-1)-(200,200,-1)
+    // Edge 1: back diagonal edge (100,100,0)-(200,200,0) behind front face
+    // Edge 2: front boundary edge slightly deeper (-0.9995, within depth_slack=1e-3)
+    let edge_pts = [
+        100.0, 200.0, -1.0, 200.0, 200.0, -1.0, 100.0, 100.0, 0.0, 200.0, 200.0, 0.0, 100.0, 100.0,
+        -0.9995, 200.0, 100.0, -0.9995,
+    ];
+    let edge_off = [0u64, 2, 4, 6];
+    let vert_pts = [200.0, 200.0, -1.0];
+    let vert_ok = [1u8];
+
+    let mut kind = 0u8;
+    let mut index = U64_MAX;
+    // Edge 0 beats Face 0 within tolerance.
+    let rc = unsafe {
+        narwhal_subobject_pick_part_v1(
+            tris.as_ptr(),
+            2,
+            face_off.as_ptr(),
+            1,
+            edge_pts.as_ptr(),
+            6,
+            edge_off.as_ptr(),
+            3,
+            vert_pts.as_ptr(),
+            vert_ok.as_ptr(),
+            1,
+            [150.0, 196.0].as_ptr(),
+            8.0,
+            1,
+            1e-3,
+            &mut kind,
+            &mut index,
+        )
+    };
+    assert_eq!((rc, kind, index), (0, SUBOBJECT_KIND_EDGE, 0));
+
+    // Vertex 0 beats Edge 0 within tolerance.
+    let rc = unsafe {
+        narwhal_subobject_pick_part_v1(
+            tris.as_ptr(),
+            2,
+            face_off.as_ptr(),
+            1,
+            edge_pts.as_ptr(),
+            6,
+            edge_off.as_ptr(),
+            3,
+            vert_pts.as_ptr(),
+            vert_ok.as_ptr(),
+            1,
+            [196.0, 196.0].as_ptr(),
+            8.0,
+            1,
+            1e-3,
+            &mut kind,
+            &mut index,
+        )
+    };
+    assert_eq!((rc, kind, index), (0, SUBOBJECT_KIND_VERTEX, 0));
+
+    // Back edge 1 hidden when occluded, pickable when occlude=0.
+    let rc = unsafe {
+        narwhal_subobject_pick_part_v1(
+            tris.as_ptr(),
+            2,
+            face_off.as_ptr(),
+            1,
+            edge_pts.as_ptr(),
+            6,
+            edge_off.as_ptr(),
+            3,
+            vert_pts.as_ptr(),
+            vert_ok.as_ptr(),
+            1,
+            [150.0, 150.0].as_ptr(),
+            8.0,
+            1,
+            1e-3,
+            &mut kind,
+            &mut index,
+        )
+    };
+    assert_eq!((rc, kind, index), (0, SUBOBJECT_KIND_FACE, 0));
+    let rc = unsafe {
+        narwhal_subobject_pick_part_v1(
+            tris.as_ptr(),
+            2,
+            face_off.as_ptr(),
+            1,
+            edge_pts.as_ptr(),
+            6,
+            edge_off.as_ptr(),
+            3,
+            vert_pts.as_ptr(),
+            vert_ok.as_ptr(),
+            1,
+            [150.0, 150.0].as_ptr(),
+            8.0,
+            0,
+            1e-3,
+            &mut kind,
+            &mut index,
+        )
+    };
+    assert_eq!((rc, kind, index), (0, SUBOBJECT_KIND_EDGE, 1));
+
+    // Boundary edge 2 passes via depth_slack.
+    let rc = unsafe {
+        narwhal_subobject_pick_part_v1(
+            tris.as_ptr(),
+            2,
+            face_off.as_ptr(),
+            1,
+            edge_pts.as_ptr(),
+            6,
+            edge_off.as_ptr(),
+            3,
+            vert_pts.as_ptr(),
+            vert_ok.as_ptr(),
+            1,
+            [150.0, 102.0].as_ptr(),
+            8.0,
+            1,
+            1e-3,
+            &mut kind,
+            &mut index,
+        )
+    };
+    assert_eq!((rc, kind, index), (0, SUBOBJECT_KIND_EDGE, 2));
+
+    // Nearest polyline tie-breaking + toggle miss/sort.
+    let poly_pts = [0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0, 0.0];
+    let poly_off = [0u64, 2, 4];
+    let (mut hit, mut idx, mut dist) = (0u8, U64_MAX, F64_INF);
+    let rc = unsafe {
+        narwhal_subobject_nearest_polyline_v1(
+            poly_pts.as_ptr(),
+            4,
+            poly_off.as_ptr(),
+            2,
+            [5.0, 2.0].as_ptr(),
+            1,
+            5.0,
+            &mut hit,
+            &mut idx,
+            &mut dist,
+        )
+    };
+    assert_eq!((rc, hit, idx), (0, 1, 0));
+    assert!((dist - 2.0).abs() < 1e-12);
+
+    let mut out = [0u32; 4];
+    let mut out_count = 0u64;
+    let rc = unsafe {
+        narwhal_subobject_toggle_v1(
+            [4u32, 1, 4].as_ptr(),
+            3,
+            0,
+            0,
+            out.as_mut_ptr(),
+            4,
+            &mut out_count,
+        )
+    };
+    assert_eq!((rc, out_count), (0, 2));
+    assert_eq!(&out[..2], &[1, 4]);
+}
