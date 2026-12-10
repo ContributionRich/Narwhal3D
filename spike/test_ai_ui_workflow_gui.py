@@ -783,12 +783,23 @@ def mcp_modeling_round():
     import socket, select
     import test_automation_mcp as mcp
     from narwhal3d.ai_modeling import ModelingReader
-    from narwhal3d.automation_bridge import MainThreadBridge, register_timer, unregister_timer
+    from narwhal3d import automation_host
     left, right = socket.socketpair()
+    life_left, life_right = socket.socketpair()
     nonce = 'abcdef0123456789' * 2
-    reader = ModelingReader(ui.app_state, 'test', nonce, lambda: check(not host.closed, 'MCP host scope current'))
-    host = MainThreadBridge(left, reader, nonce)
-    register_timer(host)
+    # The production host (A7): Rust services the channel on the host-core pump.
+    host = automation_host._NativeHost(left, ui.app_state, 'test', nonce, life_left, modeling=True)
+    reader = host._reader
+    check(isinstance(reader, ModelingReader), 'MCP modeling reader attached natively')
+    line = bytearray()
+    while not line.endswith(b'\n'):
+        yield from wait(lambda: bool(select.select([right], [], [], 0)[0]), 'native host readiness line')
+        byte = right.recv(1)
+        check(bool(byte), 'native host open until ready')
+        if not byte:
+            return
+        line.extend(byte)
+    check(bytes(line) == b'narwhal-automation-ready-v1 ' + nonce.encode() + b'\n', 'native host readiness line')
     server = ROOT / ('artifacts/automation/linux-x86_64/narwhal-automation'
                      if os.environ.get('AI_MODELING_INSTALLED') else
                      'native/automation_core/target/debug/narwhal-automation')
@@ -957,8 +968,7 @@ def mcp_modeling_round():
     finally:
         client.close()
         host.close()
-        unregister_timer(host)
-        reader.close()
+        life_right.close()
 
 
 def real_design_round():

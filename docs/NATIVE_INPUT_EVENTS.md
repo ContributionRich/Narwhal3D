@@ -97,12 +97,13 @@ outside the registry lock, `NH_BUSY` meaning nothing changed):
 One additional exact anchor in `wm_event_do_handlers`: before
 `CTX_wm_window_set(C, &win);` call `WM_narwhal_host_core_input(C, &win, event)`; when
 it returns true the event is removed and freed through the existing pie-filter path.
-The shim publishes only when **both** `NARWHAL_HOST_CORE_PILOT=1` and
-`NARWHAL_HOST_CORE_INPUT_PILOT=1` are set, only on the main thread, never during file or
-window replacement guards, and only for the pilot's tracked window scope. With the flags
-unset the hook returns false before touching any state, so stock behaviour is unchanged.
+Since the A3 flip the shim publishes by default (no variable), only on the main thread,
+never during file or window replacement guards, and only for the session's tracked
+window scope. Nothing in production registers an observer or receiver yet, so dispatch
+reaches no consumer and every event continues to the host handlers unchanged.
 
-The pilot registers one pass-through observer and one capture receiver. Capture is
+`NARWHAL_HOST_CORE_INPUT_PILOT=1` (with `NARWHAL_HOST_CORE_PILOT=1`) adds the
+qualification probe: it registers one pass-through observer and one capture receiver. Capture is
 requested only after dispatch returns (same-session mutation inside a callback is
 `NH_BUSY` by contract). The receiver consumes exactly one OURS test key (`F24` press)
 and passes everything else on, which makes consumption observable in a real runtime:
@@ -156,6 +157,14 @@ Still not done:
 * Multi-window: the pilot scopes one tracked window; other windows are not published.
 * Windows/macOS: not built or run.
 
+### A3 flip (default-on)
+
+Publication and the host-core session are default-on; probes stay behind the two
+pilot flags. **No Python input twin retires in the flip:** every modal operator
+(`command_input`, `navigate`, `track_mouse`) and every timer in section 5 still reads
+or writes Python-owned state and waits on A1/A2/A4/A6, so deleting one would remove
+behaviour, not a duplicate. The only retired site is the A7 automation timer.
+
 ## 5. Every timer site and its exact blocker
 
 None of the 37 timer bodies is native-backed today (MEASURED: each reads or writes
@@ -166,7 +175,7 @@ machine (reserved for dedicated layout work), PY = pure-Python policy with no Ru
 
 | Site | Callback | Body needs | Blocker |
 |---|---|---|---|
-| `automation_bridge.py:226` | `bridge._timer_callback` (`pump`) | socket service + Python document reader | A7 |
+| ~~`automation_bridge.py:226`~~ | retired (A7 flip): the host-core native pump services the channel | — | done |
 | `ai_modeling.py:126` | `run_export` | AI workflow exchange + `bpy` capture/export | A1, PY |
 | `edge_handles.py:138` | `tick` | fillet/chamfer drag preview via `bridge` | A1, A5 |
 | `library_panel.py:105` | `_hover_tick` | hover animation + band redraw | A4 |

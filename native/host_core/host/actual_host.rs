@@ -207,6 +207,7 @@ fn validate_input(log: &str, enabled: bool) -> Result<(), String> {
             ));
         }
     }
+    require_mode(log, enabled)?;
     let trace = input_markers(log)?;
     if !enabled {
         if !trace.is_empty() || f24_seen.len() != 3 {
@@ -311,6 +312,40 @@ fn validate_input(log: &str, enabled: bool) -> Result<(), String> {
     Ok(())
 }
 
+const SESSION_PREFIX: &str = "NARWHAL_HOST_CORE_SESSION ";
+
+/// A3: the shim prints exactly one activation line when it starts the session, with the
+/// mode it decided itself. A runtime that made the session opt-in again prints none in a
+/// flag-free run, so the default case cannot pass on it.
+fn session_mode(log: &str) -> Result<&str, String> {
+    let mut found = None;
+    for (line, text) in log.lines().enumerate() {
+        let Some(rest) = text.strip_prefix(SESSION_PREFIX) else {
+            if text.contains(SESSION_PREFIX) {
+                return Err(format!("embedded/truncated session line at line {line}"));
+            }
+            continue;
+        };
+        let mode = rest
+            .strip_prefix("{\"schema\":1,\"mode\":\"")
+            .and_then(|r| r.strip_suffix("\",\"source\":\"NARWHAL_HOST_CORE_PILOT_V1\"}"))
+            .filter(|m| matches!(*m, "default" | "pilot"))
+            .ok_or_else(|| format!("invalid session line at line {line}"))?;
+        if found.replace(mode).is_some() {
+            return Err("host-core session started more than once".into());
+        }
+    }
+    found.ok_or_else(|| "host-core session never started (no activation line)".into())
+}
+
+fn require_mode(log: &str, enabled: bool) -> Result<(), String> {
+    let expected = if enabled { "pilot" } else { "default" };
+    match session_mode(log)? {
+        mode if mode == expected => Ok(()),
+        mode => Err(format!("session mode {mode}, expected {expected}")),
+    }
+}
+
 #[derive(Debug, PartialEq)]
 struct Marker<'a> {
     phase: &'a str,
@@ -391,6 +426,7 @@ fn validate(log: &str, enabled: bool) -> Result<(), String> {
     if !(opened < close_begin && close_begin < close_end && close_end < begin) {
         return Err("owned window/file lifecycle out of order".into());
     }
+    require_mode(log, enabled)?;
     let trace = markers(log)?;
     if !enabled {
         return if trace.is_empty() {
@@ -778,6 +814,7 @@ fn input_trace_admission_rejects_faults() {
     let host = |p: &str| t(&format!("host_saw {p}"));
     let input = |f: [i64; 9], text: &str| marker("input", f, text);
     let good = [
+        session_line("pilot"),
         life("init"),
         t("witness_ready"),
         input([5, 1, 0, 0, 0, 1, 60, 70, 0], ""),
@@ -867,7 +904,14 @@ fn input_trace_admission_rejects_faults() {
         &host("F24 RELEASE - 0 0"),
         1,
     );
+    assert!(
+        validate_input(&disabled, false)
+            .unwrap_err()
+            .contains("expected default")
+    );
+    let disabled = disabled.replacen(&session_line("pilot"), &session_line("default"), 1);
     assert!(validate_input(&disabled, false).is_ok(), "{disabled}");
+    assert!(validate_input(&disabled.replacen(&session_line("default"), "", 1), false).is_err());
     assert!(
         validate_input(
             &format!("{disabled}{}", input([3, 0, 0, 4, 0, 0, 1, 1, 0], "")),
@@ -877,11 +921,53 @@ fn input_trace_admission_rejects_faults() {
     );
 }
 
+#[cfg(test)]
+fn session_line(mode: &str) -> String {
+    format!(
+        "{SESSION_PREFIX}{{\"schema\":1,\"mode\":\"{mode}\",\"source\":\"NARWHAL_HOST_CORE_PILOT_V1\"}}\n"
+    )
+}
+
+/// A3: recorded traces for both activation modes. A flag-free run admits only a session
+/// that the shim itself started in `default` mode; the pilot runs must say `pilot`.
+#[test]
+fn session_mode_admission() {
+    let window = "NARWHAL_HOST_CORE_TEST window_opened\nNARWHAL_HOST_CORE_TEST window_close_begin\nNARWHAL_HOST_CORE_TEST window_close_end\nNARWHAL_HOST_CORE_TEST replacement_begin\nNARWHAL_HOST_CORE_TEST replacement_end\nNARWHAL_HOST_CORE_TEST quit\n";
+    let default = format!("{}{window}", session_line("default"));
+    assert_eq!(session_mode(&default), Ok("default"));
+    assert_eq!(session_mode(&session_line("pilot")), Ok("pilot"));
+    validate(&default, false).unwrap();
+    // Pre-flip runtime: no flag, no session, no line.
+    assert!(
+        validate(window, false)
+            .unwrap_err()
+            .contains("never started")
+    );
+    // Opt-in regression that still reports itself honestly.
+    let pilot_in_default = format!("{}{window}", session_line("pilot"));
+    assert!(
+        validate(&pilot_in_default, false)
+            .unwrap_err()
+            .contains("expected default")
+    );
+    for bad in [
+        format!("{}{}", session_line("default"), session_line("default")),
+        session_line("opt-in"),
+        session_line("default").replace("\"schema\":1", "\"schema\":2"),
+        session_line("default").replace("PILOT_V1", "PILOT_V0"),
+        format!("x{}", session_line("default")),
+        session_line("default").replace("}\n", "\n"),
+    ] {
+        assert!(session_mode(&bad).is_err(), "admitted: {bad}");
+    }
+}
+
 #[test]
 fn trace_admission_rejects_faults() {
     let window = "NARWHAL_HOST_CORE_TEST window_opened\nNARWHAL_HOST_CORE_TEST window_close_begin\nNARWHAL_HOST_CORE_TEST window_close_end\n";
     let disabled = format!(
-        "{window}NARWHAL_HOST_CORE_TEST replacement_begin\nNARWHAL_HOST_CORE_TEST replacement_end\nNARWHAL_HOST_CORE_TEST quit\n"
+        "{}{window}NARWHAL_HOST_CORE_TEST replacement_begin\nNARWHAL_HOST_CORE_TEST replacement_end\nNARWHAL_HOST_CORE_TEST quit\n",
+        session_line("default")
     );
     assert!(validate(&disabled, false).is_ok());
     assert!(validate(&disabled, true).is_err());
@@ -891,7 +977,8 @@ fn trace_admission_rejects_faults() {
         )
     };
     let good = format!(
-        "{}{}{}{}{}NARWHAL_HOST_CORE_TEST replacement_begin\n{}{}NARWHAL_HOST_CORE_TEST replacement_end\nNARWHAL_HOST_CORE_TEST quit\n{}{}",
+        "{}{}{}{}{}{}NARWHAL_HOST_CORE_TEST replacement_begin\n{}{}NARWHAL_HOST_CORE_TEST replacement_end\nNARWHAL_HOST_CORE_TEST quit\n{}{}",
+        session_line("pilot"),
         marker("init", 0, 0),
         marker("event", 0, 1),
         marker("event", 0, 2),

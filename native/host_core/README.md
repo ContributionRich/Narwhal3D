@@ -7,6 +7,14 @@ Blender headers, DNA/RNA access, or Blender pointer interpretation. The C++ pilo
 enforces main-thread entry and explicit replacement/destruction guards. C++ owns Blender pointers;
 these handles identify registry entries only, not Blender memory.
 
+**A3/A7 flip:** the host-core session and input publication are now default-on in the
+patched runtime (no variable), and the automation pump registers through
+`narwhal_host_core_service_register` without the pilot flag. Paragraphs below that say
+"opt-in" or "default-off" describe the earlier qualification slices;
+`NARWHAL_HOST_CORE_PILOT` now only adds the diagnostic probe (markers, scalar
+observer, task-queue exercise, redraw producer). See `docs/NATIVE_INPUT_EVENTS.md` and
+`docs/NATIVE_AUTOMATION_SERVICING.md` section 4a.
+
 ## Contract
 
 `include/host_core.h` matches the `repr(C)` Rust types. Initialize version to

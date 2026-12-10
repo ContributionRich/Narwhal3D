@@ -1,7 +1,8 @@
 //! A7 real-runtime qualification: the normal application, launched exactly like the
 //! MCP launcher launches it, services the inherited automation channel through the
-//! host-core native pump with every automation `bpy.app.timers` registration
-//! refused. Requires a runtime built with the host-core service export.
+//! host-core native pump by default (no opt-in variable) with every automation
+//! `bpy.app.timers` registration refused. The Python timer path is retired; the probe
+//! proves its own sensitivity with a self-test registration it must refuse. Requires a runtime built with the host-core service export.
 //!
 //! NARWHAL_AUTOMATION_PUMP_BLENDER=/abs/candidate/blender \
 //!   cargo test --test native_pump_actual -- --ignored --nocapture
@@ -37,6 +38,15 @@ def _a7_guard(function, *args, **kwargs):
         raise RuntimeError("A7 probe: automation timers are not allowed")
     return _register(function, *args, **kwargs)
 bpy.app.timers.register = _a7_guard
+def _a7_selftest():
+    return None
+_a7_selftest.__module__ = "narwhal3d.automation_host"
+try:
+    bpy.app.timers.register(_a7_selftest)
+except RuntimeError:
+    print("A7_PROBE selftest_refused", file=sys.stderr, flush=True)
+else:
+    bpy.app.timers.unregister(_a7_selftest)
 print("A7_PROBE installed", file=sys.stderr, flush=True)
 "#;
 
@@ -98,7 +108,7 @@ struct Launch {
     log: PathBuf,
 }
 
-fn launch(binary: &Path, work: &Path, native: bool) -> Result<Launch, String> {
+fn launch(binary: &Path, work: &Path, pilot: bool) -> Result<Launch, String> {
     let root = root();
     fs::create_dir_all(work).map_err(|e| e.to_string())?;
     let (app_end, client) = UnixStream::pair().map_err(|e| e.to_string())?;
@@ -160,10 +170,12 @@ fn launch(binary: &Path, work: &Path, native: bool) -> Result<Launch, String> {
             "NARWHAL_AUTOMATION_LIFETIME_FD",
             life_app.as_raw_fd().to_string(),
         );
-    if native {
-        command
-            .env("NARWHAL_HOST_CORE_PILOT", "1")
-            .env("NARWHAL_AUTOMATION_NATIVE_PUMP", "1");
+    // The native pump is the default (A7 flip): no opt-in variable exists. The
+    // pilot flag only adds the host-core qualification probe's markers.
+    command.env_remove("NARWHAL_HOST_CORE_PILOT");
+    command.env_remove("NARWHAL_AUTOMATION_NATIVE_PUMP");
+    if pilot {
+        command.env("NARWHAL_HOST_CORE_PILOT", "1");
     }
     command
         .args([
@@ -182,7 +194,7 @@ fn launch(binary: &Path, work: &Path, native: bool) -> Result<Launch, String> {
     drop(app_end);
     drop(life_app);
     eprintln!(
-        "A7 owned application: native={native}, log={}",
+        "A7 owned application: pilot={pilot}, log={}",
         log.display()
     );
     Ok(Launch {
@@ -248,8 +260,8 @@ fn log_text(path: &Path) -> String {
         .join("\n")
 }
 
-fn served_natively(binary: &Path, work: &Path) -> Result<(), String> {
-    let mut app = launch(binary, work, true)?;
+fn served_natively(binary: &Path, work: &Path, pilot: bool) -> Result<(), String> {
+    let mut app = launch(binary, work, pilot)?;
     let ready = read_line(&mut app.client, Duration::from_secs(150))
         .map_err(|e| format!("no readiness: {e}; log={}", app.log.display()))?;
     if ready != format!("{READY_PREFIX}{SESSION}") {
@@ -301,38 +313,29 @@ fn served_natively(binary: &Path, work: &Path) -> Result<(), String> {
     drop(app.child);
     let log = log_text(&app.log);
     for needle in [
+        "A7_PROBE selftest_refused",
         "A7_PROBE installed",
-        "\"phase\":\"service_register\"",
         "narwhal automation: read_session_closed_relaunch_session",
     ] {
         if !log.contains(needle) {
             return Err(format!("log lacks {needle:?}; log={}", app.log.display()));
         }
     }
-    if log.contains(PROBE_REFUSED) {
+    // Host-core diagnostics belong to the pilot probe only; the default session is quiet.
+    if log.contains("\"phase\":\"service_register\"") != pilot {
         return Err(format!(
-            "an automation bpy timer was requested; log={}",
+            "service_register marker present={} with pilot={pilot}; log={}",
+            !pilot,
             app.log.display()
         ));
     }
-    Ok(())
-}
-
-/// RED control for the probe itself: the default timer path must be refused by it,
-/// so a native run that silently fell back to the timer could never pass.
-fn timer_path_is_refused(binary: &Path, work: &Path) -> Result<(), String> {
-    let mut app = launch(binary, work, false)?;
-    let ready = read_line(&mut app.client, Duration::from_secs(150));
-    drop(app.child);
-    if ready.is_ok() {
-        return Err("timer path became ready despite the probe".into());
-    }
-    let log = log_text(&app.log);
-    if !log.contains(&format!(
-        "{PROBE_REFUSED} narwhal3d.automation_host._Host.pump"
-    )) {
+    let selftest = format!("{PROBE_REFUSED} narwhal3d.automation_host._a7_selftest");
+    if log
+        .lines()
+        .any(|l| l.contains(PROBE_REFUSED) && l.trim_end() != selftest)
+    {
         return Err(format!(
-            "probe did not see the timer path; log={}",
+            "an automation bpy timer was requested; log={}",
             app.log.display()
         ));
     }
@@ -356,11 +359,12 @@ fn actual_native_pump_services_requests_without_bpy_timer() -> Result<(), String
             .unwrap()
             .as_nanos()
     ));
-    served_natively(&binary, &base.join("native"))?;
-    timer_path_is_refused(&binary, &base.join("timer-control"))?;
+    served_natively(&binary, &base.join("default"), false)?;
+    served_natively(&binary, &base.join("pilot"), true)?;
     eprintln!(
         "A7 native pump PASS: readiness, 3 reads, static error, replay close and lifetime EOF \
-         serviced with every automation bpy timer refused; timer-path control refused; logs={}",
+         serviced by default with every automation bpy timer refused (probe self-test RED); \
+         pilot markers only under the pilot flag; logs={}",
         base.display()
     );
     let _ = fs::remove_dir_all(&base);

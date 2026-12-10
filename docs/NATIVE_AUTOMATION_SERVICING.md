@@ -1,6 +1,8 @@
 # Native automation servicing (blocker A7)
 
-Status: design note plus the implemented opt-in slice (section 4).
+Status: design note plus the implemented slice (section 4), now the Linux default
+(section 4a, the A7 flip). The rows of section 1 that name `automation_bridge.py`
+describe the retired Python timer path and are kept as history.
 Measured at public commit `ae1327c4`. Tags: **MEASURED** (counted in source or run),
 **DERIVED** (follows from measured facts), **OURS** (a decision made here).
 
@@ -81,11 +83,10 @@ callback on that session:
   core answers `NH_BUSY` the state is kept (never freed under a running callback).
   After host shutdown the session no longer exists and the state is freed.
 
-## 4. Implemented slice (opt-in)
+## 4. Implemented slice
 
-`NARWHAL_AUTOMATION_NATIVE_PUMP=1` selects the native path in
-`automation_host.attach_inherited` (Unix only). Without it the timer path is
-unchanged.
+Originally opt-in through `NARWHAL_AUTOMATION_NATIVE_PUMP=1`; since the A7 flip
+(section 4a) it is the only path and the variable no longer exists.
 
 * Rust: `native/automation_core/src/host_service.rs` owns both inherited
   descriptors and everything in the "Rust `host_service`" rows of section 1, with
@@ -128,17 +129,38 @@ unchanged.
   opt-in (C++ witness); an inert native callback, an execution callback that
   always fails, and an export that never registers (real runtime).
 
+## 4a. Default-on (A7 flip)
+
+* The host-core session is the normal application session: `wm_narwhal_host_core.cc`
+  starts it on the first main-loop tick without any variable, and
+  `narwhal_host_core_service_register` no longer requires `NARWHAL_HOST_CORE_PILOT`.
+  That flag now only adds the qualification probe (markers, scalar observer,
+  task-queue exercise, redraw producer).
+* `automation_host.attach_inherited` always builds `_NativeHost` on Linux. The
+  Python timer pump (`automation_bridge.py` in full, `automation_host._Host`) and the
+  Windows loopback host were deleted (ledger: `automation-python-timer-bridge`,
+  `automation-python-timer-host`; originals only in ignored local backup). Other
+  platforms refuse automation by name (`automation_platform_not_qualified`).
+* Startup refusal: `register()` calls `automation_host.require_native_host_service()`,
+  which raises `NativeHostServiceUnavailable` naming each missing
+  `narwhal_host_core_service_*` export, so a stale runtime cannot start without a pump.
+* `_NativeHost._execute` refuses (status 3, close) a result larger than Rust's buffer
+  instead of copying past it.
+* `narwhal_automation_host_tick` is exported so a process without a window main loop
+  (`spike/test_automation_live.py`) can deliver the tick itself.
+* `native_pump_actual.rs` now launches with no pump or pilot variable (default) and
+  again with the pilot flag; the timer-path control run is gone with the timer path,
+  replaced by a probe self-test that must be refused in every run.
+
 ## 5. Not done / still blocked
 
 * **A1/A2:** the read itself (`ApplicationReader`, `ModelingReader`) and the
   identity/revocation check need the native document service and SDK facade.
-* **Windows/macOS:** not built or run. The Windows loopback connect/authenticate
-  path (`automation_host.py:128-170`) stays Python; the shim export is added only to
-  the Unix version script. The native flag on an unqualified platform refuses.
-* **Default-on:** needs the host-core runtime to be the shipped runtime and the
-  pilot session to become the normal application session.
-* **Launcher:** `scripts/narwhal_mcp.py` does not yet pass the opt-in flag; the real
-  runtime test drives the application's channel directly.
+* **Windows/macOS:** not built or run; automation refuses by name there. The Windows
+  loopback host was deleted with the timer path and must return as a native
+  transport when Windows is qualified.
+* **Shipped runtime:** the default needs the host-core runtime to be the shipped
+  runtime; a runtime without the service exports now refuses to start.
 
 ## 6. AI HTTPS/TLS (B-list)
 

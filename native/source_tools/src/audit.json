@@ -147,7 +147,6 @@
       "narwhal3d/ai_presentation.py",
       "narwhal3d/ai_settings_popup.py",
       "narwhal3d/ai_workspace.py",
-      "narwhal3d/automation_bridge.py",
       "narwhal3d/automation_host.py",
       "narwhal3d/automation_tools.py",
       "narwhal3d/bridge.py",

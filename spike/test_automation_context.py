@@ -65,10 +65,8 @@ def encoded(value):
 
 
 class Controls(unittest.TestCase):
-    # Reuse only the private-channel helpers, not another copy of its 21 tests.
-    pair = BridgeControls.pair
-    request = BridgeControls.request
-    receive = BridgeControls.receive
+    # Reuse only the execution helper (the native pump's one Python call per request).
+    execute = BridgeControls.execute
 
     def reader(self, app=None, **kwargs):
         return self.tools.ApplicationReader(app or fixture(), "M3-test", **kwargs)
@@ -426,20 +424,13 @@ class Controls(unittest.TestCase):
 
     def test_workspace_callback_private_frame_roundtrip(self):
         snapshot = self.workspace_snapshot()
-        bridge, peer, _sock = self.pair(self.reader(workspace_snapshot=lambda: snapshot))
-        peer.sendall(self.request(tool="narwhal.workspace"))
-        wire = bytearray()
-        for _ in range(20):
-            bridge.pump()
-            wire.extend(self.receive(peer))
-            if b"\n" in wire:
-                break
-        self.assertFalse(bridge.closed)
-        reply = json.loads(wire)
+        app = fixture()
+        reply = self.execute(self.reader(app, workspace_snapshot=lambda: snapshot),
+                             tool="narwhal.workspace", app=app)
+        self.assertIsNotNone(reply)
         self.assertEqual(set(reply), {"session", "seq", "result"})
         self.assertEqual(reply["result"]["cplane"]["value"], snapshot["cplane"])
         self.assertLessEqual(len(encoded(reply["result"])), 48 * 1024)
-        self.assertLessEqual(len(wire), 65536)
 
     def test_components_unknown_is_not_empty(self):
         for kwargs, reason in (({}, "component_snapshot_not_connected"),
@@ -515,32 +506,23 @@ class Controls(unittest.TestCase):
 
     def test_new_tools_private_framing_and_strict_dispatch(self):
         app = fixture(32, "\U0001f300" * 256)
-        bridge, peer, _sock = self.pair(self.reader(app))
+        reader = self.reader(app)
         for seq, (tool, args) in enumerate((
                 ("narwhal.objects", {"offset": 0, "limit": 32}),
                 ("narwhal.layers", {"offset": 0, "limit": 32}),
                 ("narwhal.groups", {"offset": 0, "limit": 32}),
                 ("narwhal.workspace", {}), ("narwhal.components", {})), 1):
-            peer.sendall(self.request(seq=seq, tool=tool, arguments=args))
-            wire = bytearray()
-            for _ in range(20):
-                bridge.pump()
-                wire.extend(self.receive(peer))
-                if b"\n" in wire:
-                    break
-            self.assertFalse(bridge.closed)
-            reply = json.loads(wire)
+            reply = self.execute(reader, tool=tool, arguments=args, seq=seq, app=app)
+            self.assertIsNotNone(reply)
             self.assertEqual(set(reply), {"session", "seq", "result"})
             self.assertEqual(reply["seq"], seq)
             self.assertLessEqual(len(encoded(reply["result"])),
                                  14 * 1024 if tool == "narwhal.groups" else 48 * 1024)
-            self.assertLessEqual(len(wire), 65536)
         for seq, key in ((6, "objects"), (7, "layers"), (8, "groups")):
             indices = list(getattr(app.model.file, key.title()).indices)
-            peer.sendall(self.request(seq=seq, tool="narwhal." + key,
-                                      arguments={"offset": False, "limit": 1}))
-            bridge.pump()
-            self.assertEqual(json.loads(self.receive(peer))["error"], "invalid_arguments")
+            reply = self.execute(reader, tool="narwhal." + key,
+                                 arguments={"offset": False, "limit": 1}, seq=seq, app=app)
+            self.assertEqual(reply["error"], "invalid_arguments")
             self.assertEqual(getattr(app.model.file, key.title()).indices, indices)
 
     def test_adapter_imports_no_ui_or_actions(self):
