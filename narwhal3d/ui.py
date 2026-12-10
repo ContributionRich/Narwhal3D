@@ -14368,8 +14368,25 @@ def _attach_draw_handlers():
         if without_chrome and window_chrome:
             continue
         owner = getattr(bpy.types, space)
-        records.append((owner, owner.draw_handler_add(globals()[callback], (), region, stage)))
+        records.append((owner, owner.draw_handler_add(globals()[callback], (), region, stage), region))
     return True
+
+
+def _detach_draw_handlers():
+    """Remove every manifest draw handler, groups in reverse attach order.
+
+    A handler left registered after the module is gone makes Blender call freed
+    code on the next redraw (a crash, not a leak), so every group is emptied --
+    a re-register then attaches afresh.
+    """
+    for group in reversed(dict.fromkeys(row[0] for row in DRAW_HANDLERS)):
+        records = globals()[f"_{group}_handlers"]
+        while records:
+            owner, handler_id, region = records.pop()
+            try:
+                owner.draw_handler_remove(handler_id, region)
+            except Exception:  # noqa: BLE001
+                pass
 
 
 _view_label_handlers = []   # (space type, handler_id) pairs for pane labels
@@ -16617,15 +16634,6 @@ def draw_snap_marker():
         print(f"[narwhal3d] snap marker draw failed: {e!r}")
     finally:
         gpu.state.blend_set(prev_blend)
-
-
-def _detach_snap_handler():
-    while _snap_handlers:
-        owner, handler_id = _snap_handlers.pop()
-        try:
-            owner.draw_handler_remove(handler_id, "WINDOW")
-        except Exception:  # noqa: BLE001
-            pass
 
 
 # ---------------------------------------------------------------------------
@@ -19366,15 +19374,6 @@ def draw_picture_batches(draws, shader):
             batch.draw(shader)
     finally:
         gpu.state.blend_set("NONE")
-
-
-def _detach_point_handler():
-    while _point_handlers:
-        owner, handler_id = _point_handlers.pop()
-        try:
-            owner.draw_handler_remove(handler_id, "WINDOW")
-        except Exception:  # noqa: BLE001
-            pass
 
 
 def _preview_cplane():
@@ -25132,15 +25131,6 @@ def draw_gumball():
         gpu.state.blend_set(prev_blend)
 
 
-def _detach_gumball_handler():
-    for owner, handler_id in list(_gumball_handlers):
-        try:
-            owner.draw_handler_remove(handler_id, "WINDOW")
-        except Exception:  # noqa: BLE001
-            pass
-    _gumball_handlers.clear()
-
-
 def _attach_window_chrome():
     """Sidebar icon names are compact cards drawn window-level, so the left INFO
     region cannot clip them. Hosts without ``Window.draw_handler_add`` get the
@@ -25280,20 +25270,9 @@ def unregister():
     # module is gone means Blender calls into freed code on the next redraw, so
     # this is a crash, not a leak. The lists are cleared so a re-register does not
     # double-add.
-    for owner, handler_id in list(_preview_handlers):
-        try:
-            owner.draw_handler_remove(handler_id, "WINDOW")
-        except Exception:  # noqa: BLE001
-            pass
-    _preview_handlers.clear()
+    _detach_draw_handlers()
     _detach_curve_depsgraph_handler()
     clear_preview_cursor()
-    # same for the snap marker handler -- a stale draw handler is a crash.
-    _detach_snap_handler()
-    # point objects and control points
-    _detach_point_handler()
-    # and the Gumball's.
-    _detach_gumball_handler()
     # Put Blender's own status bar back. Leaving our draw installed after the
     # module is gone is the same class of crash as a stale draw handler: Blender
     # would call into freed code on the next redraw.

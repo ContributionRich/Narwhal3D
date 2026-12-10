@@ -707,11 +707,29 @@ try:
 except Exception as exc:  # noqa: BLE001
     failures.append(f"shortcut suppression check raised: {exc!r}")
 
+# --- draw handlers follow the Rust manifest (A6) ------------------------
+_DH_GROUPS = list(dict.fromkeys(row[0] for row in ui.DRAW_HANDLERS))
+_chrome = hasattr(bpy.types.Window, "draw_handler_add")
+_dh_expected = sum(1 for row in ui.DRAW_HANDLERS if not (row[5] and _chrome))
+try:
+    ui._attach_draw_handlers()
+    ui._attach_draw_handlers()  # idempotent per group
+    _dh_live = sum(len(getattr(ui, f"_{g}_handlers")) for g in _DH_GROUPS)
+    check(_dh_live == _dh_expected,
+          f"attached {_dh_live} draw handlers, manifest expects {_dh_expected}")
+except Exception as exc:  # noqa: BLE001
+    failures.append(f"draw handler attach raised: {exc!r}")
+
 # --- unregister must be clean (so reload/disable works) ------------------
 try:
     narwhal3d.unregister()
 except Exception as exc:  # noqa: BLE001
     failures.append(f"unregister() raised: {exc!r}")
+
+# a draw handler left behind calls freed code on the next redraw
+for _g in _DH_GROUPS:
+    check(not getattr(ui, f"_{_g}_handlers"),
+          f"unregister() leaked {_g} draw handlers")
 
 # leaked keymap entries break add-on reload
 check(len(ui._keymap_entries) == 0,
