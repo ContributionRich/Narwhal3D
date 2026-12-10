@@ -40,8 +40,16 @@ run_gui() {
   if [[ "$order" == before-bootstrap ]]; then
     scripts=(--python "$ROOT/$suite" --python "$bootstrap")
   fi
-  timeout --kill-after=5s "$limit" "$RUNTIME_ROOT/blender" --enable-event-simulate --factory-startup \
-    --python-exit-code 1 "${scripts[@]}" >"$LOG" 2>&1 || status=$?
+  # The painter suite compares exact pixels recorded at 1600x1000 on X11. Native Wayland
+  # sizes windows in logical units and a compositor may maximize them (gate25: 2560x1348),
+  # so that one suite gets its fixed geometry on X11, as its own --launch path does.
+  local prefix=() geometry=()
+  if [[ "$suite" == spike/test_native_painter_gui.py && -n "${DISPLAY:-}" ]]; then
+    prefix=(env -u WAYLAND_DISPLAY)
+    geometry=(--window-geometry 0 0 1600 1000)
+  fi
+  timeout --kill-after=5s "$limit" "${prefix[@]}" "$RUNTIME_ROOT/blender" --enable-event-simulate --factory-startup \
+    "${geometry[@]}" --python-exit-code 1 "${scripts[@]}" >"$LOG" 2>&1 || status=$?
   # Preferences includes phase before status in its JSON; do not require status to be first.
   if [[ $status -ne 0 ]] || ! grep -qE "$verdict" "$LOG" \
       || grep -qE 'Traceback|draw failed|panel failed|viewport setup .*failed' "$LOG"; then

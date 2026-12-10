@@ -46,13 +46,17 @@ if '--launch' in sys.argv:
     import runtime_paths
     scratch = Path(tempfile.mkdtemp(prefix='native-painter-gui-'))
     env = os.environ.copy()
+    # A memory-bound scope may start from the user manager's environment, which names the
+    # Wayland socket again (gate25 attempt 4: the window still came up on Wayland). `env -u`
+    # removes it in the process that execs Blender, whatever environment that started with.
+    X11_ONLY = ('env', '-u', 'WAYLAND_DISPLAY') if env.get('DISPLAY') else ()
     for key in ('NARWHAL3D_UI_READY', 'NARWHAL3D_WELCOME_REQUEST', 'NARWHAL3D_THEME'):
         env.pop(key, None)
     if env.get('DISPLAY'):
         # X11 (Xwayland) honours --window-geometry in pixels on every output. Native
         # Wayland sizes the window in the output's logical units: MEASURED 1600x999 on a
         # 1.75-scaled output, and a compositor may maximize it (gate25: 2560x1348).
-        env['WAYLAND_DISPLAY'] = ''
+        env.pop('WAYLAND_DISPLAY', None)
     data = subprocess.check_output(['bash', str(ROOT / 'narwhal3d.sh')], cwd=ROOT, text=True,
                                    env=dict(env, NARWHAL3D_LAUNCHER_TEST='native-paths'), timeout=10)
     for row in data.splitlines():
@@ -71,7 +75,7 @@ if '--launch' in sys.argv:
         fcntl.flock(lock, fcntl.LOCK_EX)
         with (scratch / 'run.log').open('w') as log:
             proc = subprocess.run(
-                [*memory_bound.prefix('4G'), 'timeout', '--kill-after=5s', '280s',
+                [*memory_bound.prefix('4G'), *X11_ONLY, 'timeout', '--kill-after=5s', '280s',
                  str(runtime_paths.blender(ROOT)), '--factory-startup', '--enable-event-simulate',
                  '--window-geometry', *WINDOW_GEOMETRY, '--python-exit-code', '1',
                  '--python', str(Path(__file__).resolve()), '--python', str(ROOT / 'launch/bootstrap.py')],
