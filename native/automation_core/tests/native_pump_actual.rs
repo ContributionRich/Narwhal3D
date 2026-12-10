@@ -193,10 +193,7 @@ fn launch(binary: &Path, work: &Path, pilot: bool) -> Result<Launch, String> {
     let child = OwnedChild(command.spawn().map_err(|e| format!("cannot launch: {e}"))?);
     drop(app_end);
     drop(life_app);
-    eprintln!(
-        "A7 owned application: pilot={pilot}, log={}",
-        log.display()
-    );
+    eprintln!("A7 owned application: pilot={pilot}, log={}", log.display());
     Ok(Launch {
         child,
         client,

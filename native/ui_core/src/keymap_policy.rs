@@ -454,7 +454,10 @@ pub fn registrations() -> Vec<Registration> {
             }
         }
     }
-    for (key, idname) in [("RIGHTMOUSE", "narwhal.navigate"), ("MIDDLEMOUSE", "narwhal.navigate_mmb")] {
+    for (key, idname) in [
+        ("RIGHTMOUSE", "narwhal.navigate"),
+        ("MIDDLEMOUSE", "narwhal.navigate_mmb"),
+    ] {
         for &mods in NAV_MODIFIERS {
             out.push(Registration {
                 keymap_name: "3D View",

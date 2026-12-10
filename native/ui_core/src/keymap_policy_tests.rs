@@ -786,8 +786,16 @@ fn registrations_expand_exactly_like_retired_python_register_loops() {
     assert_eq!(regs.len(), 25 + 104 + 16 + 2);
 
     for (r, s) in regs.iter().zip(SHORTCUTS.iter()) {
-        assert_eq!((r.keymap_name, r.space_type, r.key.as_str(), r.mods, r.idname),
-                   (s.keymap_name, s.space_type, s.key, s.mods, s.idname));
+        assert_eq!(
+            (
+                r.keymap_name,
+                r.space_type,
+                r.key.as_str(),
+                r.mods,
+                r.idname
+            ),
+            (s.keymap_name, s.space_type, s.key, s.mods, s.idname)
+        );
         match s.command {
             Some(c) => assert_eq!(r.props, vec![("command", PropValue::Str(c.into()))]),
             None => assert!(r.props.is_empty()),
@@ -798,29 +806,49 @@ fn registrations_expand_exactly_like_retired_python_register_loops() {
         for c in 'a'..='z' {
             for mods in [0, MOD_SHIFT] {
                 let r = &regs[i];
-                assert_eq!((r.keymap_name, r.space_type, r.idname, r.mods),
-                           (km, sp, "narwhal.begin_typing", mods));
+                assert_eq!(
+                    (r.keymap_name, r.space_type, r.idname, r.mods),
+                    (km, sp, "narwhal.begin_typing", mods)
+                );
                 assert_eq!(r.key, c.to_ascii_uppercase().to_string());
                 assert_eq!(r.props, vec![("char", PropValue::Str(c.to_string()))]);
                 i += 1;
             }
         }
     }
-    for (key, idname) in [("RIGHTMOUSE", "narwhal.navigate"), ("MIDDLEMOUSE", "narwhal.navigate_mmb")] {
+    for (key, idname) in [
+        ("RIGHTMOUSE", "narwhal.navigate"),
+        ("MIDDLEMOUSE", "narwhal.navigate_mmb"),
+    ] {
         for &mods in NAV_MODIFIERS {
             let r = &regs[i];
-            assert_eq!((r.keymap_name, r.space_type, r.key.as_str(), r.mods, r.idname),
-                       ("3D View", "VIEW_3D", key, mods, idname));
+            assert_eq!(
+                (
+                    r.keymap_name,
+                    r.space_type,
+                    r.key.as_str(),
+                    r.mods,
+                    r.idname
+                ),
+                ("3D View", "VIEW_3D", key, mods, idname)
+            );
             assert!(r.props.is_empty());
             i += 1;
         }
     }
     for (key, delta) in [("WHEELINMOUSE", 1), ("WHEELOUTMOUSE", -1)] {
         let r = &regs[i];
-        assert_eq!((r.keymap_name, r.key.as_str(), r.mods, r.idname),
-                   ("3D View", key, MOD_CTRL, "view3d.zoom"));
-        assert_eq!(r.props, vec![("delta", PropValue::Int(delta)),
-                                 ("use_cursor_init", PropValue::Bool(false))]);
+        assert_eq!(
+            (r.keymap_name, r.key.as_str(), r.mods, r.idname),
+            ("3D View", key, MOD_CTRL, "view3d.zoom")
+        );
+        assert_eq!(
+            r.props,
+            vec![
+                ("delta", PropValue::Int(delta)),
+                ("use_cursor_init", PropValue::Bool(false))
+            ]
+        );
         i += 1;
     }
     assert_eq!(i, regs.len());
@@ -831,7 +859,20 @@ fn registrations_expand_exactly_like_retired_python_register_loops() {
     assert_eq!(rows.len(), regs.len());
     let zoom = rows.last().unwrap();
     assert_eq!(zoom[2], "WHEELOUTMOUSE");
-    assert_eq!(zoom[5], serde_json::json!([["delta", -1], ["use_cursor_init", false]]));
-    assert_eq!(rows[25], serde_json::json!(["3D View", "VIEW_3D", "A", 0, "narwhal.begin_typing", [["char", "a"]]]));
+    assert_eq!(
+        zoom[5],
+        serde_json::json!([["delta", -1], ["use_cursor_init", false]])
+    );
+    assert_eq!(
+        rows[25],
+        serde_json::json!([
+            "3D View",
+            "VIEW_3D",
+            "A",
+            0,
+            "narwhal.begin_typing",
+            [["char", "a"]]
+        ])
+    );
     assert_eq!(rows[26][3], MOD_SHIFT);
 }
