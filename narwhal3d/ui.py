@@ -19059,9 +19059,20 @@ def pick_brep_part(area, space, region, rx, ry, tolerance=None, faces_only=False
     rv3d = getattr(space, "region_3d", None) if space is not None else None
     if rv3d is None or region is None:
         return None
-    index = _brep_pick_index(_brep_parts_all(), rv3d, region)
-    items, _bounds = index["items"]
     cursor = (rx, ry)
+    # Extract exact parts only for solids whose padded display bounds reach the aperture
+    # (the same test as `pick_candidates.collect`): one out of reach can neither be hit
+    # nor occlude the view ray through the cursor, so the answer is unchanged.
+    from . import pick_candidates
+    try:
+        reached = pick_candidates.reached_visible_solids(
+            sys.modules[__name__],
+            (rv3d.perspective_matrix, region.width, region.height, cursor, tolerance))
+    except Exception:  # noqa: BLE001 -- undecidable: every solid, the uncull answer
+        reached = None
+    parts_by_name = _brep_parts_all() if reached is None else _brep_parts_all(set(reached))
+    index = _brep_pick_index(parts_by_name, rv3d, region)
+    items, _bounds = index["items"]
     faces = {}
     for i in _brep_pick_reached(index, "faces", cursor, 0.0):
         key, tri = items["faces"][i]

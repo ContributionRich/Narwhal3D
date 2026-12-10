@@ -160,6 +160,35 @@ def _reached_solids(ui, names, display_keys, reach):
     return frozenset(names[i] for i in hit)
 
 
+def reached_visible_solids(ui, reach):
+    """Names of the visible non-curve document objects whose padded display bounds can
+    reach `reach`'s cursor (`_reached_solids`), or None (= every solid) when undecidable.
+
+    For `ui.pick_brep_part`: visibility is `visible_get`, the test `ui._brep_parts_all`
+    applies, so no solid it would extract is left out unexamined."""
+    import bpy
+    import rhino3dm as r3
+    dg = getattr(ui, '_curve_dg', None)
+    changed = dg.get('changed', {}) if dg is not None else {}
+    names, stamps = [], {}
+    for name, _state, _layer, geom, _attrs in ui._doc_rows():
+        if not name or isinstance(geom, (r3.Curve, r3.Point)):
+            continue
+        ob = bpy.data.objects.get(name)
+        try:
+            if ob is None or not ob.visible_get():
+                continue
+        except Exception:  # noqa: BLE001 -- unreadable: leave the decision to extraction
+            return None
+        mesh = getattr(ob, 'data', None)
+        names.append(name)
+        stamps[name] = ((ob.as_pointer(), mesh.as_pointer() if mesh else None,
+                         tuple(tuple(row) for row in ob.matrix_world),
+                         getattr(mesh, 'narwhal_boundary_wires', False)),
+                        changed.get(name, 0))
+    return _reached_solids(ui, names, stamps, reach)
+
+
 def collect(ui, mode, reach=None):
     """Prepare immutable display data once per document/visibility/mode signature.
 
