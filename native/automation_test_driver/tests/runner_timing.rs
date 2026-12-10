@@ -293,10 +293,11 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native input-event actual-host suite (#216),
 // and the native startup entry (#218: native/startup replaces spike/test_open_arg.py),
 // and the out-of-process save shadow and S4 native writer suites,
-// and the native startup runtime hook (#218: patcher tests and the owned-runtime check).
+// and the native startup runtime hook (#218: patcher tests and the owned-runtime check),
+// and the MatchCrvDir direction suite (#353).
 const REVIEWED_DISPATCH_SHA: &str =
-    "dd7587d8d5d1423c604e0b1fa3fe474d92a7facc65ac113f291fa115626f5778";
-const REVIEWED_ADDITIONS: [&str; 47] = [
+    "77981fb184bb83e1394a498ab928de236f51979c8681d1bb787846cd75dc75b7";
+const REVIEWED_ADDITIONS: [&str; 48] = [
     r#"run "Rust native-startup patcher compilation" rustc +1.95.0 --edition=2024 --test \
     blender_patches/apply_native_startup.rs -o "$HOST_CORE_TEST_DIR/startup-patcher"
 "#,
@@ -440,6 +441,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_loft_closed_point.py
 "#,
     r#"    spike/test_split_isocurve_shrink.py
+"#,
+    r#"    spike/test_matchcrvdir.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored

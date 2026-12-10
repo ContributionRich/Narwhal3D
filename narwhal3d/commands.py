@@ -15676,6 +15676,85 @@ class DirCmd(FlipCmd):
     description = "Show the direction of curves / normal of surfaces, and click to flip it."
 
 
+def _direction_samples(curve):
+    """`(closed, points)` sampled across the curve's domain for the native direction decision:
+    open curves from start to end, closed curves as one loop without the repeated end point."""
+    t0, t1 = curve.Domain.T0, curve.Domain.T1
+    closed = bool(curve.IsClosed)
+    count = 64 if closed else 33
+    steps = count if closed else count - 1
+    points = []
+    for i in range(count):
+        p = curve.PointAt(t0 + (t1 - t0) * i / steps)
+        points.append((p.X, p.Y, p.Z))
+    return closed, points
+
+
+class MatchCrvDirCmd(Command):
+    """`MatchCrvDir` -- change the direction of curves to duplicate another curve's.
+
+    (the command behavior): "Select the curve to match. Select the curves to change." Which way a
+    curve runs is decided natively (`native_curve_direction`, OURS: chord dot product, the mid
+    tangent for a curve whose ends meet, and loop orientation for closed curves); this command
+    only samples the curves and calls `Curve.Reverse`. Every target is decided first and any
+    refusal (an analytic master, not a curve, an open/closed mix, a closed curve with no
+    plane) stops the whole run with nothing changed. The reference itself in the target set
+    is skipped. One Undo step."""
+
+    name = "MatchCrvDir"
+    description = "Change the direction of curves to duplicate the direction of a specified curve."
+    steps = [("Select curve to match:", OBJECTS), ("Select curves to change:", OBJECTS_MULTI)]
+    cancel_on_empty_set = True
+    records_undo = True
+
+    def execute(self, ctx: NarwhalContext):
+        from . import native_curve_direction
+
+        if len(self.args) < 2:
+            return "MatchCrvDir: select the curve to match, then the curves to change", True
+        reference_name = str(self.args[0])
+        reference = ctx.geom_by_name(reference_name)
+        if reference is None:
+            return f"MatchCrvDir: {reference_name}: no object by that name", True
+        if not isinstance(reference, r3.Curve):
+            return f"MatchCrvDir: {reference_name} is not a curve", True
+        targets = self.args[1] if isinstance(self.args[1], (list, tuple)) else [self.args[1]]
+        targets = [str(t) for t in targets if str(t).lower() != reference_name.lower()]
+        if not targets:
+            return "MatchCrvDir: no curves to change (the curve to match was skipped)", True
+
+        ref_closed, ref_points = _direction_samples(reference)
+        reverse, matching, refused = [], 0, []
+        for name in targets:
+            geom = ctx.geom_by_name(name)
+            if geom is None:
+                refused.append(f"{name}: no object by that name")
+            elif not isinstance(geom, r3.Curve):
+                refused.append(f"{name}: is not a curve -- MatchCrvDir applies to curves")
+            elif _flip_refusal(geom) is not None:
+                refused.append(f"{name}: {_flip_refusal(geom)}")
+            else:
+                closed, points = _direction_samples(geom)
+                try:
+                    flip = native_curve_direction.must_reverse(ref_closed, ref_points, closed, points)
+                except native_curve_direction.CurveDirectionRefused as exc:
+                    refused.append(f"{name}: {exc}")
+                    continue
+                if flip:
+                    reverse.append(geom)
+                else:
+                    matching += 1
+        if refused:
+            head = f"MatchCrvDir: nothing changed -- {len(refused)} refused"
+            return "\n".join([head] + refused), True
+        if reverse:
+            ctx.note_change(self.name)       # one Undo step, captured before the first change
+            for geom in reverse:
+                geom.Reverse()
+        plural = "curve" if len(reverse) == 1 else "curves"
+        return f"MatchCrvDir: {len(reverse)} {plural} reversed, {matching} already matching", True
+
+
 def _degree_refusal(geom):
     """If `geom` cannot have its degree changed honestly, the reason; None if it can.
 
@@ -22125,7 +22204,7 @@ def _build_registry():
                 BooleanUnionCmd, BooleanDifferenceCmd, BooleanIntersectionCmd,
                 LengthCmd, AreaCmd, VolumeCmd, DistanceCmd, BoundingBoxCmd,
                 AngleCmd, RadiusCmd, DiameterCmd, AreaCentroidCmd,
-                VolumeCentroidCmd, EvaluatePtCmd, FlipCmd, DirCmd, WhatCmd,
+                VolumeCentroidCmd, EvaluatePtCmd, FlipCmd, DirCmd, MatchCrvDirCmd, WhatCmd,
                 ChangeDegreeCmd, InsertKnotCmd,
                 CrvStartCmd, CrvEndCmd,
                 ExtractPtCmd, ExtractControlPolygonCmd,

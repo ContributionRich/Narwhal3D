@@ -1,5 +1,6 @@
 # MEASURED 2026-12-03: state.py resolve_command (AST-extracted, exec'd verbatim) over the live registry.
 # typed (escaped)<TAB>resolved key or -
+# 2026-12-10: ah, hv, ma and mh re-derived with MatchCrvDir registered (its name joins the fuzzy candidates); the native resolver is now the only implementation.
 a	addtogroup
 b	blendcrv
 c	cageedit
@@ -33,7 +34,7 @@ ad	addtogroup
 ae	-
 af	-
 ag	-
-ah	-
+ah	matchcrvdir
 ai	-
 aj	-
 ak	snaptolocked
@@ -229,7 +230,7 @@ hr	-
 hs	-
 ht	-
 hu	-
-hv	handlecurve
+hv	-
 hw	-
 hx	helix
 hy	hyperbola
@@ -338,14 +339,14 @@ lw	lockswap
 lx	helix
 ly	-
 lz	-
-ma	-
+ma	matchcrvdir
 mb	-
 mc	-
 md	-
 me	-
 mf	-
 mg	-
-mh	-
+mh	matchcrvdir
 mi	mirror
 mj	-
 mk	-
