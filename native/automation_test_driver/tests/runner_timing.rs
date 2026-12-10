@@ -325,9 +325,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the opt-in A7 native automation servicing owned-GUI suite,
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
 // and PR #298 (ExtrudeCrv / ExtrudeSrf options).
-// and the Gumball Alt-copy perf suite.
+// and the Gumball Alt-copy perf suite; dead-model (#518) suite removals.
 const REVIEWED_DISPATCH_SHA: &str =
-    "39bc404c52e94f1127c56f79fd9004149043b271161690df046853944be3be65";
+    "921eec937e10c8f8629c98b526cf14f6d55bdb95e5008613991dc0e25c90821c";
 const REVIEWED_ADDITIONS: [&str; 76] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
@@ -548,7 +548,17 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 17] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 19] = [
+    // #518: the document user-text panel model and its import probe were deleted with the
+    // dead models; the live user-text command suites remain.
+    (
+        "    spike/test_document_clipboard.py\n    spike/test_set_document_user_text.py\n",
+        "    spike/test_document_clipboard.py\n    spike/test_document_user_text.py\n    spike/test_set_document_user_text.py\n",
+    ),
+    (
+        "    spike/test_set_user_text_object.py\n    spike/test_sessionlog.py\n",
+        "    spike/test_set_user_text_object.py\n    spike/review_v4/test_document_import.py\n    spike/test_sessionlog.py\n",
+    ),
     // #328: SVG path and vector-export suites moved into pure_core Rust tests; trimmed host boundary suites remain.
     (
         r#"    spike/test_native_macro_plan.py
