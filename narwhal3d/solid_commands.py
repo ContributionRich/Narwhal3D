@@ -1837,8 +1837,9 @@ class EllipsoidCmd(_PrimitiveCmd):
 class TruncatedConeCmd(_PrimitiveCmd):
     """Draw a truncated cone from base circle, height, and end-circle radius.
 
-    The end radius is from the end circle's centre. Closed solids are supported;
-    open output and alternate direction modes are declared but not implemented.
+    The end radius is from the end circle's centre. ``Solid=No`` builds the open truncated
+    cone (the single conical lateral face, both openings left open); the alternate direction
+    modes are declared but not implemented.
     """
     name = "TruncatedCone"
     base_name = "TruncatedCone"
@@ -1853,12 +1854,6 @@ class TruncatedConeCmd(_PrimitiveCmd):
                            help="Caps the top and bottom openings or leave them open."),
                ) + _declared(_PrimitiveCmd.not_built)
 
-    def on_option_set(self, option, value, ctx):
-        if option.name == "Solid" and not value:
-            self.opt["Solid"] = True
-            return f"{self.name}: Solid=No (an open truncated cone) is not implemented yet", False
-        return super().on_option_set(option, value, ctx)
-
     def _distance_base(self):
         if len(self.args) == 3:                       # the END radius: from the end centre
             _x, _y, z = _frame(getattr(self, "_plane", None))
@@ -1872,7 +1867,8 @@ class TruncatedConeCmd(_PrimitiveCmd):
 
     def _make(self, ctx, plane):
         center, r1, h, r2 = self.args
-        return bridge.make_truncated_cone(center, float(r1), float(r2), float(h), plane)
+        return bridge.make_truncated_cone(center, float(r1), float(r2), float(h), plane,
+                                          solid=bool(self.opt.get("Solid", True)))
 
 
 class TubeCmd(_PrimitiveCmd):
