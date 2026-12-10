@@ -49,6 +49,7 @@ Current production routing:
 | standalone number / bearing / surveyor parsing | Rust only | grammar and rejection classification owned natively; host type/error presentation only |
 | SVG path parsing | required Rust owned ABI14 | tokenizer, numeric conversion, cubic construction and error identity native-only; historical elliptical-arc cubic approximation unchanged; tiny calls retain FFI overhead |
 | alias macro grammar | required Rust identity1 | prefix/command/option spans and invalid classification native-only; AliasTable state/CRUD remain host code |
+| Divide polyline placement (`divide.by_count` / `by_length` / `by_chord`) | required Rust (`divide.rs`, ABI 1) | equal-count, equal-length (tail left unmarked), and equal-chord placement plus all geometric refusals owned natively; Python keeps only SDK curve sampling and tuple marshaling |
 | display segment counts (`screen_segments_for`) | Python | 0.5 µs per call, below one ctypes call; not ported |
 
 **Math-library parity.** Curve display tessellation (`src/display.rs`) repeats the retired
