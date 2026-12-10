@@ -366,16 +366,20 @@
       ],
       "bytes": 2704,
       "native_adapter": "narwhal3d/native_nearest.py",
-      "native_replacement": "native/pure_core/src/planar_area.rs narwhal_pure_core_planar_area_centroid",
-      "status": "twin",
-      "reachable": "linux-x86_64 plus parity; only NurbsCurve, PolyCurve and PolylineCurve go native",
+      "native_replacement": "native/pure_core/src/planar_area.rs narwhal_pure_core_planar_area_centroid, narwhal_pure_core_curve_plane_v1, narwhal_pure_core_closed_curve_area_v1, narwhal_pure_core_combine_centroids_v1, narwhal_pure_core_angle_between_v1",
+      "status": "retired",
+      "reachable": "none: planar_curve_area_centroid, curve_plane, closed_curve_area, combine_centroids and angle_between require pure_core on all platforms with no Python fallback",
       "evidence": {
         "tests": [
-          "spike/test_planar_area.py"
+          "spike/test_planar_area.py",
+          "native/pure_core/src/planar_area.rs"
         ],
-        "mutants": []
+        "mutants": [
+          "native/pure_core/src/planar_area.rs zeroing one Gauss-Legendre weight in gauss_legendre(): a_rational_circle_has_area_pi_r_squared and frozen witness probe RED"
+        ]
       },
-      "issue": 313
+      "issue": null,
+      "note": "Retired in #313: runtime parity witnesses replaced by frozen captures, Windows MSVC qualified alongside Linux x86_64, macOS explicitly unqualified, and missing library raises NativeNearestError."
     },
     {
       "id": "arclength-inversion",

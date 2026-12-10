@@ -82,6 +82,10 @@ pub const PURE_EXPORTS: &[&str] = &[
     "narwhal_pure_core_dxf_approx_points",
     "narwhal_pure_core_surface_offset",
     "narwhal_pure_core_planar_area_centroid",
+    "narwhal_pure_core_curve_plane_v1",
+    "narwhal_pure_core_closed_curve_area_v1",
+    "narwhal_pure_core_combine_centroids_v1",
+    "narwhal_pure_core_angle_between_v1",
     "narwhal_pure_core_surface_grid",
     "narwhal_pure_core_surface_display_params",
 ];
