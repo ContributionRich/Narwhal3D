@@ -42,6 +42,15 @@
 //!   glyph clipping for that font, `f[0..4]` = the clip rectangle xmin, ymin, xmax, ymax
 //!   (BLF truncates them to integers). Mirrors `blf.enable(CLIPPING)` + `blf.clipping`;
 //!   a painter disables clipping again on every font it enabled once the list ends.
+//! * 11 PROJECTED (ABI 4) world-space geometry projected by the painter exactly as the
+//!   host's control-point shader does: the arena holds the 4x4 `persmat` (16 `f32`,
+//!   column-major as the host uniform receives it) followed by `count` vertices of
+//!   `PROJECTED_STRIDE` `f32` (x, y, z, pixel offset x, y, dash phase). `font` = 0
+//!   triangles (`count` a multiple of 3) or 1 line segments (even `count`);
+//!   `f[0..4]` = RGBA, `f[4]` = dash, `f[5]` = gap (pixels; 0 = solid), `f[6..8]` = 0.
+//!   The target size is the shader's `viewport`.
+//! * 12 LINE_WIDTH (ABI 4) `f[0]` = line width in pixels for later LINES/PROJECTED
+//!   lines (0 < w <= `MAX_LINE_WIDTH`); the painter restores the host's width after.
 //!   IMAGE flag `IMAGE_SCENE_LINEAR` (ABI 3, alone) draws a scene-linear image through
 //!   the host's `IMAGE_SCENE_LINEAR_TO_REC709_SRGB` shader instead of `IMAGE`.
 
@@ -49,7 +58,7 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 
 pub const MAGIC: [u8; 4] = *b"NWDL";
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 pub const HEADER_BYTES: usize = 32;
 pub const RECORD_BYTES: usize = 48;
 pub const MAX_RECORDS: usize = 65_536;
@@ -71,6 +80,12 @@ pub const OP_IMAGE: u32 = 7;
 pub const OP_BLEND: u32 = 8;
 pub const OP_TEXT_RAW: u32 = 9;
 pub const OP_TEXT_CLIP: u32 = 10;
+pub const OP_PROJECTED: u32 = 11;
+pub const OP_LINE_WIDTH: u32 = 12;
+/// Floats per PROJECTED vertex: world x, y, z, pixel offset x, y, dash phase.
+pub const PROJECTED_STRIDE: usize = 6;
+/// Upper bound of a LINE_WIDTH record (pixels).
+pub const MAX_LINE_WIDTH: f32 = 64.0;
 pub const MAX_IMAGE_ID: u32 = 65_535;
 /// IMAGE flags: the icon tone shader instead of the stock image shader ...
 pub const IMAGE_TONE: u32 = 1;
@@ -427,6 +442,63 @@ impl DrawList {
         )
     }
 
+    /// World-space TRIS (`lines` false) or LINES projected with `persmat` (column-major),
+    /// `vertices` = `PROJECTED_STRIDE` floats each; `dash`/`gap` 0 draws solid.
+    pub fn projected(
+        &mut self,
+        lines: bool,
+        persmat: &[f32; 16],
+        vertices: &[f32],
+        color: [f64; 4],
+        dash: f64,
+        gap: f64,
+    ) -> Result<(), DrawListError> {
+        let count = vertices.len() / PROJECTED_STRIDE;
+        let group = if lines { 2 } else { 3 };
+        if !vertices.len().is_multiple_of(PROJECTED_STRIDE)
+            || count == 0
+            || !count.is_multiple_of(group)
+            || !vertices.iter().chain(persmat.iter()).all(|v| v.is_finite())
+            || !finite(&color)
+            || !finite(&[dash, gap])
+            || dash < 0.0
+            || gap < 0.0
+        {
+            return self.fail(DrawListError::BadArg);
+        }
+        let c = rgba(color);
+        let mut payload = Vec::with_capacity((16 + vertices.len()) * 4);
+        for v in persmat.iter().chain(vertices.iter()) {
+            payload.extend_from_slice(&v.to_le_bytes());
+        }
+        let f = [c[0], c[1], c[2], c[3], dash as f32, gap as f32, 0.0, 0.0];
+        self.push(
+            Record {
+                op: OP_PROJECTED,
+                font: u32::from(lines),
+                count: count as u32,
+                f,
+                ..Record::default()
+            },
+            &payload,
+        )
+    }
+
+    /// Line width (pixels) for the lines that follow.
+    pub fn line_width(&mut self, width: f64) -> Result<(), DrawListError> {
+        if !(width.is_finite() && width > 0.0 && width as f32 <= MAX_LINE_WIDTH) {
+            return self.fail(DrawListError::BadArg);
+        }
+        self.push(
+            Record {
+                op: OP_LINE_WIDTH,
+                f: [width as f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                ..Record::default()
+            },
+            &[],
+        )
+    }
+
     /// Exact encoded size of `finish`.
     pub fn encoded_len(&self) -> usize {
         HEADER_BYTES + self.records.len() * RECORD_BYTES + self.arena.len()
@@ -593,6 +665,39 @@ pub fn validate(bytes: &[u8]) -> Result<Summary, DrawListError> {
                     return Err(Malformed);
                 }
             }
+            OP_PROJECTED => {
+                let group = if font == 1 { 2 } else { 3 };
+                if font > 1
+                    || count == 0
+                    || !count.is_multiple_of(group)
+                    || f[6] != 0.0
+                    || f[7] != 0.0
+                {
+                    return Err(Malformed);
+                }
+                if f[4] < 0.0 || f[5] < 0.0 {
+                    return Err(BadArg);
+                }
+                let floats = count
+                    .checked_mul(PROJECTED_STRIDE)
+                    .and_then(|n| n.checked_add(16))
+                    .ok_or(Malformed)?;
+                let data = reference(floats.checked_mul(4).ok_or(Malformed)?)?;
+                if !data
+                    .chunks_exact(4)
+                    .all(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]).is_finite())
+                {
+                    return Err(BadArg);
+                }
+            }
+            OP_LINE_WIDTH => {
+                if offset != 0 || count != 0 || font != 0 || f[1..].iter().any(|v| *v != 0.0) {
+                    return Err(Malformed);
+                }
+                if !(f[0] > 0.0 && f[0] <= MAX_LINE_WIDTH) {
+                    return Err(BadArg);
+                }
+            }
             OP_TEXT_CLIP => {
                 if offset != 0 || count > 1 || f[4..].iter().any(|v| *v != 0.0) {
                     return Err(Malformed);
@@ -718,6 +823,13 @@ pub extern "C" fn narwhal_ui_draw_list_rect(
     a: f64,
 ) -> u32 {
     with_list(handle, |list| list.rect([x0, y0, x1, y1], [r, g, b, a]))
+}
+
+unsafe fn float_slice<'a>(data: *const f32, len: usize) -> Option<&'a [f32]> {
+    if data.is_null() || !(data as usize).is_multiple_of(4) || len > MAX_ARENA_BYTES / 4 {
+        return None;
+    }
+    Some(unsafe { std::slice::from_raw_parts(data, len) })
 }
 
 unsafe fn floats<'a>(xy: *const f32, count: usize) -> Option<&'a [f32]> {
@@ -882,6 +994,48 @@ pub extern "C" fn narwhal_ui_draw_list_text_clip(
     })
 }
 
+/// World-space geometry projected like the host control-point shader (ABI 4):
+/// `persmat` 16 floats column-major, `vertices` `count` x `PROJECTED_STRIDE` floats.
+///
+/// # Safety
+/// `persmat` valid for 16 floats; `vertices` valid for `count * PROJECTED_STRIDE`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn narwhal_ui_draw_list_projected(
+    handle: u64,
+    lines: u32,
+    persmat: *const f32,
+    vertices: *const f32,
+    count: usize,
+    r: f64,
+    g: f64,
+    b: f64,
+    a: f64,
+    dash: f64,
+    gap: f64,
+) -> u32 {
+    let matrix = unsafe { float_slice(persmat, 16) };
+    let data = count
+        .checked_mul(PROJECTED_STRIDE)
+        .and_then(|n| unsafe { float_slice(vertices, n) });
+    match (matrix, data) {
+        (Some(m), Some(v)) if lines <= 1 => {
+            let mut persmat = [0f32; 16];
+            persmat.copy_from_slice(m);
+            with_list(handle, |list| {
+                list.projected(lines == 1, &persmat, v, [r, g, b, a], dash, gap)
+            })
+        }
+        _ => with_list(handle, |list| list.fail(DrawListError::BadArg)),
+    }
+}
+
+/// Line width in pixels for the lines that follow (ABI 4).
+#[no_mangle]
+pub extern "C" fn narwhal_ui_draw_list_line_width(handle: u64, width: f64) -> u32 {
+    with_list(handle, |list| list.line_width(width))
+}
+
 /// Encode and consume a list. With a too-small `out` (or `out == NULL`) it
 /// returns 5, writes the required length to `out_len` and keeps the builder.
 /// Any other failure discards the builder: nothing partial is ever returned.
@@ -970,7 +1124,7 @@ mod tests {
     fn round_trip_header_records_and_arena_are_exact() {
         let bytes = sample().finish().unwrap();
         assert_eq!(&bytes[0..4], b"NWDL");
-        assert_eq!(word(&bytes, 4), 3);
+        assert_eq!(word(&bytes, 4), 4);
         assert_eq!(word(&bytes, 8), 6);
         assert_eq!(
             (word(&bytes, 16), word(&bytes, 20), word(&bytes, 24)),
@@ -1157,6 +1311,167 @@ mod tests {
     }
 
     #[test]
+    fn projected_geometry_and_line_width_round_trip() {
+        let mut m = [0f32; 16];
+        for (i, v) in m.iter_mut().enumerate() {
+            *v = i as f32 * 0.5 - 3.0;
+        }
+        let seg: Vec<f32> = vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 4.0, 5.0, 6.0, -1.5, 2.5, 7.25];
+        let mut list = DrawList::new(64, 32, 0).unwrap();
+        list.line_width(2.0).unwrap();
+        list.projected(true, &m, &seg, INK, 4.0, 3.0).unwrap();
+        list.projected(
+            false,
+            &m,
+            &[seg.clone(), seg[..6].to_vec()].concat(),
+            INK,
+            0.0,
+            0.0,
+        )
+        .unwrap();
+        let bytes = list.finish().unwrap();
+        assert_eq!(validate(&bytes).unwrap().records, 3);
+        let (width, lines, tris) = (
+            HEADER_BYTES,
+            HEADER_BYTES + RECORD_BYTES,
+            HEADER_BYTES + 2 * RECORD_BYTES,
+        );
+        assert_eq!(
+            (word(&bytes, width), float(&bytes, width + 16)),
+            (OP_LINE_WIDTH, 2.0)
+        );
+        assert_eq!(
+            (
+                word(&bytes, lines),
+                word(&bytes, lines + 4),
+                word(&bytes, lines + 12)
+            ),
+            (OP_PROJECTED, 1, 2)
+        );
+        assert_eq!(
+            (float(&bytes, lines + 32), float(&bytes, lines + 36)),
+            (4.0, 3.0)
+        );
+        assert_eq!((word(&bytes, tris + 4), word(&bytes, tris + 12)), (0, 3));
+        let arena = HEADER_BYTES + 3 * RECORD_BYTES;
+        let at = arena + word(&bytes, lines + 8) as usize;
+        assert_eq!(float(&bytes, at + 4), m[1]);
+        assert_eq!(float(&bytes, at + 64 + 4 * 11), 7.25);
+        let corrupt = |at: usize, value: u32| {
+            let mut forged = bytes.clone();
+            forged[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            validate(&forged)
+        };
+        assert_eq!(corrupt(lines + 4, 2), Err(DrawListError::Malformed));
+        assert_eq!(corrupt(lines + 12, 3), Err(DrawListError::Malformed));
+        assert_eq!(corrupt(tris + 12, 2), Err(DrawListError::Malformed));
+        assert_eq!(corrupt(lines + 12, 4000), Err(DrawListError::Malformed));
+        assert_eq!(
+            corrupt(lines + 40, 1.0f32.to_bits()),
+            Err(DrawListError::Malformed)
+        );
+        assert_eq!(
+            corrupt(lines + 32, (-1.0f32).to_bits()),
+            Err(DrawListError::BadArg)
+        );
+        assert_eq!(
+            corrupt(at + 8, f32::NAN.to_bits()),
+            Err(DrawListError::BadArg)
+        );
+        assert_eq!(
+            corrupt(width + 16, 0f32.to_bits()),
+            Err(DrawListError::BadArg)
+        );
+        assert_eq!(
+            corrupt(width + 16, 65f32.to_bits()),
+            Err(DrawListError::BadArg)
+        );
+        assert_eq!(
+            corrupt(width + 20, 1f32.to_bits()),
+            Err(DrawListError::Malformed)
+        );
+        let mut bad = DrawList::new(8, 8, 0).unwrap();
+        assert_eq!(
+            bad.projected(true, &m, &seg[..6], INK, 0.0, 0.0),
+            Err(DrawListError::BadArg)
+        );
+        let mut bad = DrawList::new(8, 8, 0).unwrap();
+        assert_eq!(
+            bad.projected(false, &m, &seg, INK, 0.0, 0.0),
+            Err(DrawListError::BadArg)
+        );
+        let mut bad = DrawList::new(8, 8, 0).unwrap();
+        assert_eq!(
+            bad.projected(true, &m, &seg[..7], INK, 0.0, 0.0),
+            Err(DrawListError::BadArg)
+        );
+        let mut bad = DrawList::new(8, 8, 0).unwrap();
+        assert_eq!(
+            bad.projected(true, &m, &seg, INK, -1.0, 0.0),
+            Err(DrawListError::BadArg)
+        );
+        assert_eq!(
+            corrupt(lines + 36, (-1.0f32).to_bits()),
+            Err(DrawListError::BadArg)
+        );
+        let mut nan_matrix = m;
+        nan_matrix[5] = f32::INFINITY;
+        let mut bad = DrawList::new(8, 8, 0).unwrap();
+        assert_eq!(
+            bad.projected(true, &nan_matrix, &seg, INK, 0.0, 0.0),
+            Err(DrawListError::BadArg)
+        );
+        for w in [0.0, -1.0, 65.0, f64::NAN] {
+            let mut bad = DrawList::new(8, 8, 0).unwrap();
+            assert_eq!(bad.line_width(w), Err(DrawListError::BadArg));
+        }
+        // Three vertices: a valid triangle, so only the `lines` flag check can refuse it.
+        let tri = [seg.clone(), seg[..6].to_vec()].concat();
+        let mut handle = 0u64;
+        assert_eq!(
+            unsafe { narwhal_ui_draw_list_begin(64, 32, 0, &mut handle) },
+            0
+        );
+        assert_eq!(
+            unsafe {
+                narwhal_ui_draw_list_projected(
+                    handle,
+                    1,
+                    m.as_ptr(),
+                    seg.as_ptr(),
+                    2,
+                    0.1,
+                    0.2,
+                    0.3,
+                    1.0,
+                    4.0,
+                    3.0,
+                )
+            },
+            0
+        );
+        assert_ne!(
+            unsafe {
+                narwhal_ui_draw_list_projected(
+                    handle,
+                    2,
+                    m.as_ptr(),
+                    tri.as_ptr(),
+                    3,
+                    0.1,
+                    0.2,
+                    0.3,
+                    1.0,
+                    0.0,
+                    0.0,
+                )
+            },
+            0
+        );
+        narwhal_ui_draw_list_discard(handle);
+    }
+
+    #[test]
     fn text_clip_and_scene_linear_images_round_trip() {
         let mut list = DrawList::new(64, 64, 0).unwrap();
         list.text_clip(3, true, [1.5, 2.0, 40.75, 30.0]).unwrap();
@@ -1311,8 +1626,8 @@ mod tests {
             patch(0, u32::from_le_bytes(*b"NWDX")),
             DrawListError::Malformed,
         ));
-        cases.push((patch(4, 2), DrawListError::Malformed));
-        cases.push((patch(4, 4), DrawListError::Malformed));
+        cases.push((patch(4, 3), DrawListError::Malformed));
+        cases.push((patch(4, 5), DrawListError::Malformed));
         cases.push((patch(8, 7), DrawListError::Malformed));
         cases.push((patch(16, 0), DrawListError::Malformed));
         cases.push((patch(24, 2), DrawListError::Malformed));

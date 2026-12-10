@@ -17,7 +17,7 @@ import sys
 from types import SimpleNamespace
 
 FLAG = 'NARWHAL3D_NATIVE_PAINTER'
-ABI = 3
+ABI = 4
 _DOUBLES = [C.c_double] * 4
 
 
@@ -52,6 +52,9 @@ def _binding():
         'blend': ([C.c_uint64, C.c_uint32], C.c_uint32),
         'text_raw': ([C.c_uint64] + [C.c_double] * 3 + [C.c_uint32] + _DOUBLES
                      + [C.c_char_p, C.c_size_t], C.c_uint32),
+        'projected': ([C.c_uint64, C.c_uint32, C.c_void_p, C.c_void_p, C.c_size_t]
+                      + _DOUBLES + [C.c_double, C.c_double], C.c_uint32),
+        'line_width': ([C.c_uint64, C.c_double], C.c_uint32),
         'text_clip': ([C.c_uint64, C.c_uint32, C.c_uint32] + [C.c_double] * 4, C.c_uint32),
         'finish': ([C.c_uint64, C.c_void_p, C.c_size_t, C.POINTER(C.c_size_t)], C.c_uint32),
         'discard': ([C.c_uint64], C.c_uint32),
@@ -101,13 +104,56 @@ def window_size(window):
 
 
 class _Shader:
-    """Stands in for the flat-colour shader while recording: binding is the painter's."""
+    """Stands in for a shader while recording: binding is the painter's; the uniforms a
+    later `batch.draw` uses are kept (`color`, and the projected shader's `persmat`,
+    `dash`, `gap`)."""
+
+    def __init__(self):
+        self.uniforms = {'color': (1.0, 1.0, 1.0, 1.0), 'dash': 0.0, 'gap': 0.0}
 
     def bind(self):
         pass
 
-    def uniform_float(self, *_):
-        pass
+    def uniform_float(self, name, value):
+        if name == 'persmat':   # mathutils Matrix -> the column-major floats GPU gets
+            value = tuple(float(value[r][c]) for c in range(4) for r in range(4))
+        elif not isinstance(value, (int, float)):
+            value = tuple(float(v) for v in value)
+        self.uniforms[name] = value
+
+
+class _Batch:
+    """`batch_for_shader(shader, prim, {"pos": xy})` while recording: TRIS or LINES of
+    region-pixel vertices, drawn with the shader's colour at `draw` time."""
+
+    def __init__(self, recorder, prim, content):
+        from array import array
+        if prim not in ('TRIS', 'LINES') or set(content) != {'pos'}:
+            raise ValueError(f'batch {prim} {sorted(content)} is not in the draw list')
+        self._recorder, self._prim = recorder, prim
+        self._xy = array('f', [float(c) for p in content['pos'] for c in p[:2]])
+
+    def draw(self, shader):
+        color = shader.uniforms['color']
+        (self._recorder.tris if self._prim == 'TRIS' else self._recorder.lines)(self._xy, color)
+
+
+class ProjectedBatch:
+    """The control-point shader's batch while recording: `vertices` is an (n, 6) float32
+    array (x, y, z, offset x, y, dash phase), already expanded by the index buffer."""
+
+    def __init__(self, prim, vertices):
+        import numpy as np
+        if prim not in ('TRIS', 'LINES'):
+            raise ValueError(f'projected {prim} is not in the draw list')
+        self.prim = prim
+        self.vertices = np.ascontiguousarray(vertices, dtype=np.float32)
+
+    def draw(self, shader):
+        from . import ui
+        u = shader.uniforms
+        ui._RECORDER.projected(self.prim == 'LINES', u['persmat'], self.vertices,
+                               u['color'], u['dash'], u['gap'])
 
 
 #: IMAGE flags of Draw-list ABI 2+ (see native/ui_core/src/draw_list.rs).
@@ -199,20 +245,32 @@ class Recorder:
     def __init__(self, size, stage):
         self.size, self.stage, self._handle = size, stage, None
         self.shader = _Shader()
+        self.projected_shader = _Shader()
         self.blf = _Blf(self)
+        self._line_width = 1.0
         self.gpu = SimpleNamespace(state=SimpleNamespace(
+            line_width_get=lambda: self._line_width, line_width_set=self.line_width,
             blend_get=lambda: self._blend, blend_set=self.blend_set,
             viewport_get=lambda: (0, 0, size[0], size[1]),
             scissor_get=lambda: self._scissor_rect,
             scissor_test_set=self._scissor_test, scissor_set=self._scissor))
         self._scissor_on, self._scissor_rect, self._blend = False, (0, 0, size[0], size[1]), 'ALPHA'
         self._clip_open = False
+        self._replay = False
 
     def _h(self):
         if self._handle is None:
             handle = C.c_uint64()
             self._check(_binding().begin(self.size[0], self.size[1], self.stage, C.byref(handle)))
             self._handle = handle.value
+            if self._replay:        # a list after `flush` starts from the same state
+                self._replay = False
+                if self._blend != 'ALPHA':
+                    self._check(_binding().blend(self._handle, 0))
+                if self._line_width != 1.0:
+                    self._check(_binding().line_width(self._handle, self._line_width))
+                if self._scissor_on:
+                    self._apply_scissor()
         return self._handle
 
     @staticmethod
@@ -243,6 +301,27 @@ class Recorder:
         address, length = flat_xy.buffer_info()
         if length:
             self._check(_binding().lines(self._h(), address, length // 2, *color))
+
+    def batch_for_shader(self, _shader, prim, content):
+        return _Batch(self, prim, content)
+
+    def line_width(self, width):
+        """`gpu.state.line_width_set`: recorded only when it changes."""
+        if float(width) != self._line_width:
+            self._line_width = float(width)
+            self._check(_binding().line_width(self._h(), self._line_width))
+
+    def projected(self, lines, persmat, vertices, color, dash, gap):
+        """World-space geometry projected by the painter's control-point shader."""
+        import numpy as np
+        matrix = np.ascontiguousarray(persmat, dtype=np.float32)
+        data = np.ascontiguousarray(vertices, dtype=np.float32)
+        if matrix.size != 16 or data.ndim != 2 or data.shape[1] != 6:
+            raise ValueError('projected geometry needs a 4x4 matrix and (n, 6) vertices')
+        if len(data):
+            self._check(_binding().projected(
+                self._h(), int(bool(lines)), matrix.ctypes.data, data.ctypes.data, len(data),
+                *color, float(dash), float(gap)))
 
     def text_clip(self, font_id, enabled, rect):
         """BLF glyph clipping for `font_id` from here on (`rect` xmin, ymin, xmax, ymax)."""
@@ -304,6 +383,14 @@ class Recorder:
         out = (C.c_uint8 * needed.value)()
         self._check(_binding().finish(handle, out, needed.value, C.byref(needed)))
         return bytes(out[:needed.value])
+
+    def flush(self):
+        """Finish the list so far (or None) and keep recording into a new one that
+        starts in the same blend, line-width, scissor and text-clip state."""
+        data = self.finish()
+        self.blf.clip_recorded = {}
+        self._replay = True
+        return data
 
     def discard(self):
         if self._handle is not None:

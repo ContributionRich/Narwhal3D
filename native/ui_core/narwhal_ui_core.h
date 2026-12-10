@@ -313,6 +313,14 @@ uint32_t narwhal_ui_draw_list_text_raw(uint64_t handle, double x, double y, doub
  * glyph clipping for `font` from here on; scene-linear images use IMAGE flag 8 alone. */
 uint32_t narwhal_ui_draw_list_text_clip(uint64_t handle, uint32_t font, uint32_t enabled,
                                         double x0, double y0, double x1, double y1);
+/* ABI 4: world-space TRIS (lines 0) or LINES (1) projected like the application's
+ * control-point shader: `persmat` 16 floats column-major, `count` vertices of 6 floats
+ * (x, y, z, pixel offset x, y, dash phase); dash/gap 0 draws solid. */
+uint32_t narwhal_ui_draw_list_projected(uint64_t handle, uint32_t lines, const float *persmat,
+                                        const float *vertices, size_t count, double r,
+                                        double g, double b, double a, double dash, double gap);
+/* ABI 4: line width in pixels (0 < width <= 64) for the lines that follow. */
+uint32_t narwhal_ui_draw_list_line_width(uint64_t handle, double width);
 uint32_t narwhal_ui_draw_list_finish(uint64_t handle, uint8_t *out, size_t capacity,
     size_t *out_len);
 uint32_t narwhal_ui_draw_list_discard(uint64_t handle);

@@ -4,7 +4,7 @@
 #pragma once
 
 /* NARWHAL_NATIVE_PAINTER_V1: thin native painter for versioned draw lists
- * (Draw-list ABI 3, authored and validated by the Rust UI core) plus a BLF text
+ * (Draw-list ABI 4, authored and validated by the Rust UI core) plus a BLF text
  * measurement service. Painting never calls into Python. See
  * docs/NATIVE_PAINTER.md in the application repository. */
 
@@ -18,7 +18,7 @@ struct wmWindow;
 enum {
   WM_NARWHAL_PAINTER_LAYERS = 4,
   WM_NARWHAL_PAINTER_REGION_SLOTS = 8,
-  WM_NARWHAL_PAINTER_ABI = 3,
+  WM_NARWHAL_PAINTER_ABI = 4,
   /* Status codes, deliberately equal to the Rust draw-list error codes. */
   WM_NARWHAL_PAINTER_OK = 0,
   WM_NARWHAL_PAINTER_BAD_ARG = 1,

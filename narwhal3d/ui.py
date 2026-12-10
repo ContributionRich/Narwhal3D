@@ -8426,6 +8426,40 @@ def _paint_shader():
     return _RECORDER.shader if _RECORDER is not None else _uniform_color_shader()
 
 
+def _paint_batch_for_shader():
+    """`gpu_extras.batch.batch_for_shader`, or the recorder's TRIS/LINES stand-in."""
+    if _RECORDER is not None:
+        return _RECORDER.batch_for_shader
+    from gpu_extras.batch import batch_for_shader
+    return batch_for_shader
+
+
+def _paint_host_segment(paint):
+    """Inside an inline recording, run `paint` through the host painter at this exact
+    place: the list so far is painted natively first, `paint` draws, then recording
+    resumes in a new list. Only for geometry no draw-list op can represent (the
+    extrusion guide's own displacing shader); outside a recording it just paints."""
+    global _RECORDER
+    recorder, target = _RECORDER, _INLINE_TARGET[0]
+    if recorder is None or target is None:
+        paint()
+        return
+    from . import native_painter
+    window, region = target
+    data = recorder.flush()
+    if data is not None:
+        native_painter.service()[0].paint_inline(window.as_pointer(), region.as_pointer(), data)
+    _RECORDER = None
+    try:
+        paint()
+    finally:
+        _RECORDER = recorder
+
+
+#: (window, region) of the inline recording in progress, else None.
+_INLINE_TARGET = [None]
+
+
 def _overlay_paint_region(window_level):
     if not window_level:
         return getattr(bpy.context, 'region', None)
@@ -8529,7 +8563,11 @@ def _paint_inline(painter):
     window, region = target
     if region is None or window is None or region.width < 1 or region.height < 1:
         return True
-    data = _record_region_list(painter.__name__, painter, region)
+    _INLINE_TARGET[0] = (window, region)
+    try:
+        data = _record_region_list(painter.__name__, painter, region)
+    finally:
+        _INLINE_TARGET[0] = None
     if data is not None:
         native_painter.service()[0].paint_inline(window.as_pointer(), region.as_pointer(), data)
     return True
@@ -18201,9 +18239,15 @@ def _cp_gpu_shader():
 
 
 def _cp_vbo(pos, ofs, arc):
-    """A vertex buffer in the marker shader's format, from float arrays."""
-    import gpu
+    """A vertex buffer in the marker shader's format, from float arrays. While recording
+    it is the (n, 6) float32 vertex array the native painter's PROJECTED record takes."""
     import numpy as np
+
+    if _RECORDER is not None:
+        return np.column_stack((np.asarray(pos, dtype=np.float32).reshape(-1, 3),
+                                np.asarray(ofs, dtype=np.float32).reshape(-1, 2),
+                                np.asarray(arc, dtype=np.float32).reshape(-1, 1)))
+    import gpu
 
     vbo = gpu.types.GPUVertBuf(_cp_gpu["fmt"], len(pos))
     vbo.attr_fill("pos", np.ascontiguousarray(pos, dtype=np.float32))
@@ -18213,9 +18257,15 @@ def _cp_vbo(pos, ofs, arc):
 
 
 def _cp_batch(prim, vbo, index=None):
-    """A GPU batch of `prim` over `vbo` (`index`: optional element array)."""
-    import gpu
+    """A GPU batch of `prim` over `vbo` (`index`: optional element array); while
+    recording, the same vertices expanded by the index, for the native painter."""
     import numpy as np
+
+    if _RECORDER is not None:
+        from .native_painter import ProjectedBatch
+        return ProjectedBatch(prim, vbo if index is None
+                              else vbo[np.asarray(index, dtype=np.int64).reshape(-1)])
+    import gpu
 
     if index is None:
         return gpu.types.GPUBatch(type=prim, buf=vbo)
@@ -18335,7 +18385,7 @@ def _cp_polygon_batch(area, region, rv3d, polys):
     m = rv3d.perspective_matrix
     view = (tuple(tuple(r) for r in m), region.width, region.height)
     key = (ptoken, ride_sig, view, dash, gap)
-    pane = _pane_key(area)
+    pane = (_pane_key(area), _RECORDER is not None)
     hit = _cp_poly_batches.get(pane)
     if hit is not None and hit["key"] == key:
         return hit["batch"]
@@ -18367,22 +18417,24 @@ def _draw_point_batches(area, region, rv3d, doc_pts, rows, polys):
     batches (see the section comment). The caller has set the blend state."""
     import numpy as np
 
-    shader = _cp_gpu["shader"]
+    # A recording's batches are draw-list vertices, not GPU buffers: cache them apart.
+    recording = _RECORDER is not None
+    shader = _RECORDER.projected_shader if recording else _cp_gpu["shader"]
     size = pointdisplay.DEFAULT_SIZE_PX
     jobs = []
     if doc_pts:
         dkey = (id(_point_loc_cache["out"]), len(doc_pts), pointdisplay.DEFAULT_POINT_STYLE,
                 size)
-        jobs.append(("doc", dkey, lambda: np.array([w for _n, w in doc_pts], dtype=np.float64),
+        jobs.append((("doc", recording), dkey, lambda: np.array([w for _n, w in doc_pts], dtype=np.float64),
                      pointdisplay.DEFAULT_POINT_STYLE, POINT_OBJECT_COLOR))
     if rows:
         key, plain, active = _cp_marker_arrays(rows)
         if len(plain):
-            jobs.append(("plain", (key, pointdisplay.CONTROL_POINT_STYLE, size),
+            jobs.append((("plain", recording), (key, pointdisplay.CONTROL_POINT_STYLE, size),
                          lambda: plain, pointdisplay.CONTROL_POINT_STYLE,
                          CONTROL_POINT_COLOR))
         if len(active):
-            jobs.append(("active", (key, pointdisplay.ACTIVE_CONTROL_POINT_STYLE, size),
+            jobs.append((("active", recording), (key, pointdisplay.ACTIVE_CONTROL_POINT_STYLE, size),
                          lambda: active, pointdisplay.ACTIVE_CONTROL_POINT_STYLE,
                          ACTIVE_CONTROL_POINT_COLOR))
     shader.bind()
@@ -18421,6 +18473,8 @@ def draw_point_markers():
     All three are pixel-space overlays, so they share one handler rather than
     registering three that would each have to re-derive the pane.
     """
+    if _paint_inline(draw_point_markers):
+        return
     context = bpy.context
     area = getattr(context, "area", None)
     region = getattr(context, "region", None)
@@ -18456,14 +18510,11 @@ def draw_point_markers():
             and not hovering:
         return
 
-    shader = _uniform_color_shader()
+    shader = _paint_shader()
     if shader is None:
         return
-    try:
-        import gpu
-        from gpu_extras.batch import batch_for_shader
-    except Exception:  # noqa: BLE001
-        return
+    gpu = _paint_gpu()
+    batch_for_shader = _paint_batch_for_shader()
 
     # Big-file selection: cached GPU batches (see `_draw_point_batches`) unless this
     # backend cannot build their shader -- then the per-point path below, said once.
@@ -18562,6 +18613,8 @@ def draw_point_markers():
             batch_for_shader(shader, "LINES", {"pos": segs}).draw(shader)
             gpu.state.line_width_set(1.0)
     except Exception as e:  # noqa: BLE001
+        if _RECORDER is not None:
+            raise       # a failed recording is an error, never a partial list
         print(f"[narwhal3d] point marker draw failed: {e!r}")
     finally:
         gpu.state.blend_set(prev_blend)
@@ -18979,7 +19032,7 @@ def draw_hover_pick(region, rv3d, shader, batch_for_shader):
     # Cached extrusion guides displace/project on the GPU, not once per point here.
     guide = _gumball_drag.get("ext_preview") if _gumball_drag is not None else None
     if guide:
-        guide.draw(region, rv3d, HOVER_PICK_COLOR)
+        _paint_host_segment(lambda: guide.draw(region, rv3d, HOVER_PICK_COLOR))
         shader.bind()
     elif _gumball_drag is not None and _gumball_drag.get("ext_ghost"):
         lines = list(lines) + list(_gumball_drag["ext_ghost"])
@@ -19431,7 +19484,7 @@ def draw_subobject_highlight(region, rv3d, shader, batch_for_shader):
     if not segs:
         return
     shader.uniform_float("color", SUBOBJECT_COLOR)
-    gpu_mod = __import__("gpu")
+    gpu_mod = _paint_gpu()
     gpu_mod.state.line_width_set(3.0)
     batch_for_shader(shader, "LINES", {"pos": segs}).draw(shader)
     gpu_mod.state.line_width_set(1.0)
@@ -22112,8 +22165,7 @@ def _sweep_direction_markers(region, rv3d, cmd):
 
 
 def _draw_sweep_orientation_guides(area, region, rv3d):
-    import gpu
-    from gpu_extras.batch import batch_for_shader
+    gpu = _paint_gpu()
 
     cmd = app_state.active_command
     getter = getattr(cmd, 'orientation_guides', None)
@@ -22125,7 +22177,7 @@ def _draw_sweep_orientation_guides(area, region, rv3d):
     key = (id(cmd), guides, tuple(v for row in rv3d.perspective_matrix for v in row),
            region.width, region.height, scale)
     pane = _pane_key(area)
-    shader = _uniform_color_shader()
+    shader = _paint_shader()
     if shader is None:
         return 0
     cached = _sweep_guide_cache.get(pane)
@@ -22137,12 +22189,12 @@ def _draw_sweep_orientation_guides(area, region, rv3d):
                 tx, ty = x+24*scale*dx, y+24*scale*dy
                 lines.extend(((x,y),(tx,ty),(tx,ty),(tx-7*scale*dx-4*scale*dy,ty-7*scale*dy+4*scale*dx),
                               (tx,ty),(tx-7*scale*dx+4*scale*dy,ty-7*scale*dy-4*scale*dx)))
-        batch = batch_for_shader(shader, 'LINES', {'pos': lines}) if lines else None
         if len(_sweep_guide_cache) > 8:
             _sweep_guide_cache.clear()
-        cached = (key, markers, batch)
+        cached = (key, markers, lines)
         _sweep_guide_cache[pane] = cached
-    _, markers, batch = cached
+    _, markers, lines = cached
+    batch = _paint_batch_for_shader()(shader, 'LINES', {'pos': lines}) if lines else None
     blend, width = gpu.state.blend_get(), gpu.state.line_width_get()
     gpu.state.blend_set('ALPHA'); gpu.state.line_width_set(2.)
     try:

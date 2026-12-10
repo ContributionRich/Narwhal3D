@@ -33,6 +33,49 @@ START = time.monotonic()
 RESULT = {'status': 'running', 'checks': [], 'components': {}}
 LOCK = threading.Lock()
 
+#: Fixed window size: the interface scale follows the window, and fixed expected values
+#: need one geometry.
+WINDOW_GEOMETRY = ('0', '0', '1600', '1000')
+
+if '--launch' in sys.argv:
+    # Gate entry: disposable HOME/XDG, settings and logs; the shared GUI lock; one window.
+    import fcntl
+    import subprocess
+    sys.path.insert(0, str(ROOT / 'spike'))
+    import memory_bound
+    import runtime_paths
+    scratch = Path(tempfile.mkdtemp(prefix='native-painter-gui-'))
+    env = os.environ.copy()
+    for key in ('NARWHAL3D_UI_READY', 'NARWHAL3D_WELCOME_REQUEST', 'NARWHAL3D_THEME'):
+        env.pop(key, None)
+    data = subprocess.check_output(['bash', str(ROOT / 'narwhal3d.sh')], cwd=ROOT, text=True,
+                                   env=dict(env, NARWHAL3D_LAUNCHER_TEST='native-paths'), timeout=10)
+    for row in data.splitlines():
+        key, value = row.split('=', 1)
+        if value:
+            env[key] = value
+    for key in ('HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME'):
+        (scratch / key).mkdir()
+        env[key] = str(scratch / key)
+    env.update(NARWHAL3D_SETTINGS_FILE=str(scratch / 'tmp' / 'preferences.json'), TMPDIR=str(scratch / 'tmp'),
+               NARWHAL3D_DATA_DIR=str(scratch / 'data'), NARWHAL3D_LOG_DIR=str(scratch / 'logs'),
+               NARWHAL3D_NO_DIALOGS='1', NARWHAL_DOCUMENT_SHADOW='0', PYTHONDONTWRITEBYTECODE='1',
+               NARWHAL3D_DEFER_FIRST_PRESENT='1')
+    (scratch / 'tmp').mkdir()
+    with open('/var/tmp/narwhal3d_gui.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with (scratch / 'run.log').open('w') as log:
+            proc = subprocess.run(
+                [*memory_bound.prefix('4G'), 'timeout', '--kill-after=5s', '280s',
+                 str(runtime_paths.blender(ROOT)), '--factory-startup', '--enable-event-simulate',
+                 '--window-geometry', *WINDOW_GEOMETRY, '--python-exit-code', '1',
+                 '--python', str(Path(__file__).resolve()), '--python', str(ROOT / 'launch/bootstrap.py')],
+                cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=300)
+    text = (scratch / 'run.log').read_text(errors='replace')
+    line = next((l for l in text.splitlines() if l.startswith('NATIVE_PAINTER_RESULT ')), None)
+    print(line or text[-4000:])
+    raise SystemExit(0 if proc.returncode == 0 and line and '"passed"' in line else 1)
+
 
 def check(ok, label, fatal=True):
     RESULT['checks'].append({'ok': bool(ok), 'label': label})
@@ -99,9 +142,21 @@ GPU_CALLS = {}
 UNROUTED = set()
 #: The 3D viewport callbacks painted inline (host order) by the native painter.
 INLINE = ('draw_viewport_label', 'draw_viewport_tabs', 'draw_completion_overlay',
-          'draw_snap_marker')
+          'draw_snap_marker', 'draw_point_markers')
 #: Host GPU draw calls (not recordings) issued from inside each INLINE callback.
 INLINE_CALLS = {}
+#: PROJECTED / LINE_WIDTH records made by recordings since the last reset.
+PROJECTED_CALLS, LINE_WIDTH_CALLS = [0], [0]
+
+
+def count_records():
+    for name, counter in (('projected', PROJECTED_CALLS), ('line_width', LINE_WIDTH_CALLS)):
+        original = getattr(native_painter.Recorder, name)
+
+        def wrapper(self, *args, _original=original, _counter=counter):
+            _counter[0] += 1
+            return _original(self, *args)
+        setattr(native_painter.Recorder, name, wrapper)
 RECORDING_FAILURES = []
 
 
@@ -206,11 +261,21 @@ def compare_region(name, key):
 
 
 def view3d_state(shown):
-    """The 3D viewport's 2D group fully shown (completion list + snap marker) or not."""
+    """The 3D viewport's 2D group fully shown or not: completion list, snap marker, and
+    the point markers -- the circle's control points with its dashed control polygon
+    (projected by the control-point shader), a point object, and a live selection
+    window in the Top pane (translucent fill and a 2 px stroke)."""
     from types import SimpleNamespace
     ui.app_state.cancel()
     ui.app_state.input_buffer = 'Ci' if shown else ''
     ui.set_active_snap(SimpleNamespace(point=(0.0, 0.0, 0.0), mode='Cen') if shown else None)
+    if shown:
+        ui._points_on.add('Circle1')
+    else:
+        ui._points_on.discard('Circle1')
+    top = next(a for a in WIN.screen.areas if a.type == 'VIEW_3D')
+    ui._sel_drag = ({'start': (60, 60), 'now': (190, 140), 'pane': ui._pane_key(top),
+                     'shift': False, 'ctrl': False, 'active': True} if shown else None)
     ui._tag_redraw_viewports()
 
 
@@ -227,6 +292,7 @@ def compare_view3d(name):
     set_mode(True)
     yield from settle()
     INLINE_CALLS.clear()
+    PROJECTED_CALLS[0] = LINE_WIDTH_CALLS[0] = 0
     yield from settle()
     native = capture(name + '_native')
     native_calls = dict(INLINE_CALLS)
@@ -248,9 +314,12 @@ def compare_view3d(name):
         'records': after['records'] - before['records'],
         'rejected': after['rejected'] - before['rejected'],
         'missing_images': after['missing_images'] - before['missing_images'],
-        'errors': dict(ui._REGION_RECORDING_ERRORS)}
+        'errors': dict(ui._REGION_RECORDING_ERRORS),
+        'projected': PROJECTED_CALLS[0], 'line_width': LINE_WIDTH_CALLS[0]}
     for callback in INLINE:
         check(host_calls.get(callback, 0) > 0, f'{name}: host painter drew {callback}')
+    check(row['projected'] > 0 and row['line_width'] > 0,
+          name + ': control polygon/markers recorded as PROJECTED, selection stroke as LINE_WIDTH')
     check(row['completion_and_snap_pixels'] > 200, name + ': completion list and snap marker visible')
     check(not native_calls, name + ': no host GPU draw from an inline callback in native mode')
     # 4 panes x labels + tabs (bottom row) + completion (owning pane) + snap: at least 6
@@ -293,8 +362,7 @@ def failed_recording_is_an_error():
                                   'inline_painted': after['inline_painted'] - before['inline_painted']}
     for slot in sorted(ui._REGION_SLOTS.values()):
         check(f'region slot {slot}' in producers, f'failed recording of region slot {slot} is an error')
-    for callback in ('draw_viewport_label', 'draw_viewport_tabs', 'draw_completion_overlay',
-                     'draw_snap_marker'):
+    for callback in INLINE:
         check(callback in producers, f'failed recording of {callback} is an error')
     check(not any(calls.values()) and not inline_calls,
           'a failed recording is not painted by the host painter (no fallback)')
@@ -303,6 +371,30 @@ def failed_recording_is_an_error():
     set_mode(False)
     view3d_state(False)
     yield from settle()
+
+
+def flush_replays_state():
+    """`_paint_host_segment` splits an inline recording: the list after a flush must
+    start in the blend, line width, scissor and text clip the host painter had then."""
+    import struct
+    recorder = native_painter.Recorder((64, 48), 0)
+    recorder.blend_set('NONE')
+    recorder.line_width(2.0)
+    recorder.gpu.state.scissor_test_set(True)
+    recorder.gpu.state.scissor_set(4, 5, 30, 20)
+    recorder.blf.enable(0, recorder.blf.CLIPPING)
+    recorder.blf.clipping(0, 1, 2, 40, 30)
+    recorder.text(6, 7, 'A', 11.0, (0, 0, 0, 1))
+    first = recorder.flush()
+    recorder.text(6, 7, 'B', 11.0, (0, 0, 0, 1))
+    second = recorder.finish()
+    ops = lambda data: [struct.unpack_from('<4I8f', data, 32 + 48 * i)
+                        for i in range(struct.unpack_from('<I', data, 8)[0])]
+    head = [(r[0], r[1], r[4]) for r in ops(second)]
+    RESULT['flush_replay'] = head
+    check(first is not None and len(ops(first)) >= 5, 'flush returns the list so far')
+    check(head[:4] == [(8, 0, 0.0), (12, 0, 2.0), (1, 0, 4.0), (10, 0, 1.0)],
+          'the list after a flush restates blend, line width, scissor and text clip')
 
 
 def startup_refusal():
@@ -603,10 +695,11 @@ def run():
     region_contract(module)
     yield from region_confinement(module)
     install_gpu_counters()
+    count_records()
     hold_hover()
     original_unavailable = ui._show_unavailable
     ui.set_show_unavailable(True)   # disabled icons exercise the tone shader's grey path
-    for line in ('Circle', '0,0,0', '120'):
+    for line in ('Circle', '0,0,0', '120', 'Point', '30,40,0'):
         ui.app_state.feed_line(line)
     yield from settle()
     original_theme = ui.design.THEME
@@ -646,6 +739,7 @@ def run():
         check(preview['outside_sheet'] > 0, theme + ': preview overflows the sheet, so it is clipped')
     ui.set_shell_theme(original_theme)
     yield from failed_recording_is_an_error()
+    flush_replays_state()
     startup_refusal()
     yield from production_triggers(module, pointer)
     check(ui.open_print_dialog(), 'print dialog reopens for frame timing')

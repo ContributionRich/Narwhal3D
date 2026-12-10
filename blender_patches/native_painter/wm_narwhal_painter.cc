@@ -41,7 +41,7 @@
 namespace blender {
 namespace {
 
-constexpr uint32_t VERSION = 3;
+constexpr uint32_t VERSION = 4;
 constexpr size_t HEADER_BYTES = 32;
 constexpr size_t RECORD_BYTES = 48;
 constexpr size_t MAX_RECORDS = 65536;
@@ -49,6 +49,8 @@ constexpr size_t MAX_ARENA_BYTES = 8 * 1024 * 1024;
 constexpr size_t MAX_TEXT_BYTES = 4096;
 constexpr int MAX_CLIP_DEPTH = 16;
 constexpr uint32_t MAX_FONT_ID = 63;
+constexpr size_t PROJECTED_STRIDE = 6;
+constexpr float MAX_LINE_WIDTH = 64.0f;
 constexpr uint32_t MAX_IMAGE_ID = 65535;
 constexpr size_t MAX_REGION_LAYERS = 64;
 enum : uint32_t {
@@ -61,7 +63,9 @@ enum : uint32_t {
   OP_IMAGE,
   OP_BLEND,
   OP_TEXT_RAW,
-  OP_TEXT_CLIP
+  OP_TEXT_CLIP,
+  OP_PROJECTED,
+  OP_LINE_WIDTH
 };
 enum : uint32_t { IMAGE_TONE = 1, IMAGE_DARK = 2, IMAGE_UNAVAILABLE = 4, IMAGE_SCENE_LINEAR = 8 };
 
@@ -157,6 +161,21 @@ int check_list(const uint8_t *bytes, size_t len)
           return WM_NARWHAL_PAINTER_MALFORMED;
         }
         break;
+      case OP_PROJECTED:
+        if (r.font > 1 || r.count == 0 || r.count % (r.font ? 2 : 3) != 0 ||
+            r.count > arena / (PROJECTED_STRIDE * 4))
+        {
+          return WM_NARWHAL_PAINTER_MALFORMED;
+        }
+        need = (16 + size_t(r.count) * PROJECTED_STRIDE) * 4;
+        break;
+      case OP_LINE_WIDTH:
+        if (r.offset != 0 || r.count != 0 || r.font != 0 ||
+            !(r.f[0] > 0.0f && r.f[0] <= MAX_LINE_WIDTH))
+        {
+          return WM_NARWHAL_PAINTER_MALFORMED;
+        }
+        break;
       case OP_TEXT_CLIP:
         if (r.offset != 0 || r.count > 1 || r.font > MAX_FONT_ID ||
             !(std::isfinite(r.f[0]) && std::isfinite(r.f[1]) && std::isfinite(r.f[2]) &&
@@ -220,6 +239,7 @@ struct Target {
  * scissor to its rectangle: what the region's offscreen buffer bounded before. */
 class PainterGPUState {
   GPUBlend blend_ = GPU_blend_get();
+  float line_width_ = GPU_line_width_get();
   GPUDepthTest depth_ = GPU_depth_test_get();
   GPUWriteMask mask_ = GPU_write_mask_get();
   GPUFaceCullTest cull_ = GPU_face_culling_get();
@@ -261,6 +281,7 @@ class PainterGPUState {
     GPU_scissor(scissor_[0], scissor_[1], scissor_[2], scissor_[3]);
     GPU_scissor_test(false);
     GPU_blend(blend_);
+    GPU_line_width(line_width_);
     GPU_depth_test(depth_);
     GPU_write_mask(mask_);
     GPU_face_culling(cull_);
@@ -330,6 +351,123 @@ gpu::Shader *tone_shader()
     shader = GPU_shader_create_from_info_python(reinterpret_cast<const GPUShaderCreateInfo *>(&info));
   }
   return shader;
+}
+
+/* The application's control-point / control-polygon shader, byte for byte the GLSL and
+ * create info the host language builds (`ui._cp_gpu_shader`), through the same entry
+ * point, so it is the same program. */
+const char *PROJECTED_VERTEX = R"GLSL(
+void main()
+{
+  vec4 p = persmat * vec4(pos, 1.0);
+  v_arc = arc;
+  if (p.w <= 0.0) {
+    /* behind the eye: `location_3d_to_region_2d` gives None, so draw nothing */
+    gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+  }
+  else {
+    /* + 0.01 px: the POST_PIXEL ortho the per-point path draws in, exactly --
+     * `ED_region_pixelspace` -> `wmOrtho2_region_pixelspace` -> offset -0.01
+     * (wm_subwindow.cc). Without any offset, outlines on whole pixels fell on pixel
+     * edges and came out broken. It was + 0.375 (GLA_PIXEL_OFS, the WINDOW ortho's):
+     * 0.365 px off, so any marker or dash edge mid-pixel landed a pixel away from the
+     * per-point drawing -- MEASURED by uishot's A/B at interface scale 0.95. */
+    gl_Position = vec4(p.xy / p.w + (ofs + 0.01) * 2.0 / viewport, 0.0, 1.0);
+  }
+}
+)GLSL";
+const char *PROJECTED_FRAGMENT = R"GLSL(
+void main()
+{
+  if (dash > 0.0 && mod(v_arc, dash + gap) >= dash) {
+    discard;
+  }
+  /* Blender's `blender_srgb_to_framebuffer_space`, which the builtin UNIFORM_COLOR
+   * shader applies and a Python shader cannot include: our colours are sRGB, and the
+   * viewport's overlay target is an sRGB buffer that expects LINEAR writes. Blender
+   * sets the builtin `srgbTarget` uniform on bind. MEASURED without it: the navy
+   * control-point outline came out visibly lighter than the per-point drawing. */
+  vec4 c = color;
+  if (srgbTarget) {
+    vec3 s = max(c.rgb, vec3(0.0));
+    c.rgb = mix(s * (1.0 / 12.92), pow((s + 0.055) * (1.0 / 1.055), vec3(2.4)),
+                step(vec3(0.04045), s));
+  }
+  fragColor = c;
+}
+)GLSL";
+
+gpu::Shader *projected_shader()
+{
+  using namespace gpu::shader;
+  static gpu::Shader *shader = nullptr;
+  if (shader == nullptr) {
+    static StageInterfaceInfo iface("narwhal_cp_iface", "");
+    iface.no_perspective(Type::float_t, "v_arc");
+    static ShaderCreateInfo info("pyGPU_Shader");
+    info.push_constant(Type::float4x4_t, "persmat");
+    info.push_constant(Type::float4_t, "color");
+    info.push_constant(Type::float2_t, "viewport");
+    info.push_constant(Type::float_t, "dash");
+    info.push_constant(Type::float_t, "gap");
+    info.push_constant(Type::bool_t, "srgbTarget");
+    info.vertex_in(0, Type::float3_t, "pos");
+    info.vertex_in(1, Type::float2_t, "ofs");
+    info.vertex_in(2, Type::float_t, "arc");
+    info.vertex_out(iface);
+    info.fragment_out(0, Type::float4_t, "fragColor");
+    info.vertex_source("draw_colormanagement_lib.glsl");
+    info.vertex_source_generated = PROJECTED_VERTEX;
+    info.fragment_source("draw_colormanagement_lib.glsl");
+    info.fragment_source_generated = PROJECTED_FRAGMENT;
+    shader = GPU_shader_create_from_info_python(reinterpret_cast<const GPUShaderCreateInfo *>(&info));
+  }
+  return shader;
+}
+
+/* Mirrors `_draw_point_batches`: shader.bind(); persmat, viewport, dash, gap, color
+ * uniforms; one TRIS or LINES batch of (pos, ofs, arc) vertices. */
+void draw_projected(const Record &r, const uint8_t *arena, const Target &target)
+{
+  gpu::Shader *shader = projected_shader();
+  if (shader == nullptr) {
+    return;
+  }
+  static GPUVertFormat format = {0};
+  static uint pos = 0, ofs = 0, arc = 0;
+  if (format.attr_len == 0) {
+    pos = GPU_vertformat_attr_add_legacy(&format, "pos", GPU_COMP_F32, 3, GPU_FETCH_FLOAT);
+    ofs = GPU_vertformat_attr_add_legacy(&format, "ofs", GPU_COMP_F32, 2, GPU_FETCH_FLOAT);
+    arc = GPU_vertformat_attr_add_legacy(&format, "arc", GPU_COMP_F32, 1, GPU_FETCH_FLOAT);
+  }
+  float persmat[16];
+  memcpy(persmat, arena + r.offset, sizeof(persmat));
+  const uint8_t *data = arena + r.offset + sizeof(persmat);
+  std::vector<float> p(size_t(r.count) * 3), o(size_t(r.count) * 2), a(r.count);
+  for (uint32_t v = 0; v < r.count; v++) {
+    float vertex[PROJECTED_STRIDE];
+    memcpy(vertex, data + size_t(v) * sizeof(vertex), sizeof(vertex));
+    p[v * 3] = vertex[0], p[v * 3 + 1] = vertex[1], p[v * 3 + 2] = vertex[2];
+    o[v * 2] = vertex[3], o[v * 2 + 1] = vertex[4];
+    a[v] = vertex[5];
+  }
+  gpu::VertBuf *vbo = GPU_vertbuf_create_with_format(format);
+  GPU_vertbuf_data_alloc(*vbo, r.count);
+  GPU_vertbuf_attr_fill(vbo, pos, p.data());
+  GPU_vertbuf_attr_fill(vbo, ofs, o.data());
+  GPU_vertbuf_attr_fill(vbo, arc, a.data());
+  gpu::Batch *batch = GPU_batch_create_ex(
+      r.font ? GPU_PRIM_LINES : GPU_PRIM_TRIS, vbo, nullptr, GPU_BATCH_OWNS_VBO);
+  GPU_shader_bind(shader);
+  const float viewport[2] = {float(target.w), float(target.h)};
+  GPU_shader_uniform_float_ex(shader, GPU_shader_get_uniform(shader, "persmat"), 16, 1, persmat);
+  GPU_shader_uniform_float_ex(shader, GPU_shader_get_uniform(shader, "viewport"), 2, 1, viewport);
+  GPU_shader_uniform_float_ex(shader, GPU_shader_get_uniform(shader, "dash"), 1, 1, &r.f[4]);
+  GPU_shader_uniform_float_ex(shader, GPU_shader_get_uniform(shader, "gap"), 1, 1, &r.f[5]);
+  GPU_shader_uniform_float_ex(shader, GPU_shader_get_uniform(shader, "color"), 4, 1, r.f);
+  GPU_batch_set_shader(batch, shader);
+  GPU_batch_draw(batch);
+  GPU_batch_discard(batch);
 }
 
 void uniform_bool(gpu::Shader *shader, const char *name, bool value)
@@ -472,6 +610,12 @@ void paint(wmWindow *win, const std::vector<uint8_t> &list, const Target &target
         break;
       case OP_BLEND:
         GPU_blend(r.font ? GPU_BLEND_ALPHA : GPU_BLEND_NONE);
+        break;
+      case OP_PROJECTED:
+        draw_projected(r, arena, target);
+        break;
+      case OP_LINE_WIDTH:
+        GPU_line_width(r.f[0]); /* gpu.state.line_width_set; restored on exit. */
         break;
       case OP_TEXT_CLIP: {
         /* Mirrors blf.clipping(font, *rect) (float args truncated to int) and

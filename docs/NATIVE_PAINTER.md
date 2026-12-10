@@ -1,6 +1,6 @@
 # Native draw lists, painter and text measurement (#214 / #217 / #213, blocker A4)
 
-Status: design note plus the implemented opt-in painter (sections 3-6), Draw-list ABI 3.
+Status: design note plus the implemented opt-in painter (sections 3-6), Draw-list ABI 4.
 Inventory measured at public commit `ae1327c4`; ABI 2, region layers and the moved sites
 measured at `df01243c`; ABI 3, the right band, the 3D viewport group, inline painting
 and the startup/recording errors measured at `de201dc0` plus this change. Tags: **MEASURED** (counted in source or run),
@@ -63,9 +63,9 @@ substring widths. The only implementation was a Python `ctypes` callback over
   `NarwhalTextMeasure` ABI, so `ui_core` can call BLF directly; Python only passes the
   function address once (`_narwhal_painter.measure_service(font, size)`).
 
-## 3. Draw-list ABI 3 (`ui_core`, `narwhal_ui_draw_list_*`)
+## 3. Draw-list ABI 4 (`ui_core`, `narwhal_ui_draw_list_*`)
 
-Little-endian, 4-byte aligned: a 32-byte header (`"NWDL"`, version 3, record count, arena
+Little-endian, 4-byte aligned: a 32-byte header (`"NWDL"`, version 4, record count, arena
 bytes, target width and height in native pixels, stage, reserved 0), 48-byte records
 (`op`, `font`, `offset`, `count`, eight `f32`), then an arena of UTF-8 text and `f32`
 vertex pairs. Ops: 1 CLIP_PUSH (integral x, y, w, h; intersects its parent), 2 CLIP_POP,
@@ -103,6 +103,19 @@ ABI 3 (version 3; ABI 2 lists are refused, producer and runtime move together):
 * IMAGE flag **SCENE_LINEAR (8)**, only alone: the quad is drawn through the host's
   `IMAGE_SCENE_LINEAR_TO_REC709_SRGB` shader (the library panel's thumbnails).
 
+ABI 4 (version 4; earlier lists are refused):
+
+* **11 PROJECTED** -- world-space triangles (`font` 0) or line segments (`font` 1) drawn
+  by the painter through the application's control-point shader: the same GLSL and
+  create info `ui._cp_gpu_shader` builds, compiled through the same entry point, so the
+  GPU projects them exactly as before. The arena holds `persmat` (16 `f32`,
+  column-major, as the uniform receives it) and then 6 `f32` per vertex (x, y, z, pixel
+  offset x, y, dash phase); `f[0..4]` = RGBA, `f[4]`/`f[5]` = dash/gap (0 = solid). The
+  shader's `viewport` is the list size. Indexed host batches are recorded expanded by
+  their index buffer, which rasterises identically.
+* **12 LINE_WIDTH** -- `f[0]` = width in pixels (0 < w <= 64) for later lines, as
+  `gpu.state.line_width_set`; the painter restores the host's width after each list.
+
 Still not in the draw list (section 7): 3D/POST_VIEW geometry with depth and view
 matrices, line width/smoothing, rounded rectangles as a primitive (callers send TRIS).
 
@@ -123,7 +136,12 @@ matrices, line width/smoothing, rounded rectangles as a primitive (callers send 
   the region's projection and a scissor to it. The 3D viewport's 2D callbacks use it:
   each one is painted in its own place among the region's POST_PIXEL callbacks, so it
   stays layered exactly as before relative to callbacks still painted by the host
-  (`draw_point_markers`). Counted as `inline_painted`; a refused list raises.
+  (POST_VIEW passes). Counted as `inline_painted`; a refused list raises. A callback
+  that must hand one piece to the host (the extrusion guide's own displacing shader
+  inside `draw_point_markers`, during a Gumball extrude drag) does so with
+  `_paint_host_segment`: the list so far is painted natively, the host draws that
+  piece, and recording resumes in a new list that starts from the same blend, line
+  width, scissor and text-clip state, so the order is unchanged.
 * **Images (ABI 2).** An image id records the datablock address and session uid; every
   paint re-finds the datablock by session uid and requires the same address, then takes
   its texture with the very call `gpu.texture.from_image` makes
@@ -172,8 +190,10 @@ check); there is no per-call fallback. When enabled:
   properties, display, bug report, library with its thumbnails, AI assistant) is a
   region layer the same way;
 * the 3D viewport's pane labels (with the maximize icon), tab strip, completion list and
-  snap marker are recorded the same way and **painted inline** (section 4), each in its
-  own callback's place;
+  snap marker, and the point markers (point objects, control points and the dashed
+  control polygon as PROJECTED records, sub-object and hover highlights, edge handles,
+  sweep guides, the selection window with its 2 px stroke) are recorded the same way and
+  **painted inline** (section 4), each in its own callback's place;
 * a recording that fails is an **error**: the producer and error are kept in
   `ui._REGION_RECORDING_ERRORS`, the region's list is cleared, the draw callback raises,
   and nothing is painted for it -- the host painter is never used as a fallback;
@@ -224,12 +244,12 @@ command bar, left band, six right-band tabs, 3D viewport group, two themes); fra
 
 Moved: sidebar tooltip, sidebar flyout, print dialog (window layers); the command bar,
 the left dock band and the right dock band with every tab (region layers); the 3D
-viewport's labels, tab strip, completion list and snap marker (inline). Every other site
+viewport's labels, tab strip, completion list, snap marker and point markers (inline). Every other site
 in section 1 keeps its Python painter:
 
 | Remaining site | Blocker |
 |---|---|
-| `draw_point_markers` (View3D POST_PIXEL: point objects, control points, control polygons, sub-object and hover highlights, edge handles, sweep guides, selection rectangle) | its control polygons are drawn by a custom dashed GLSL shader that projects world points with `persmat` on the GPU, and the selection rectangle sets a line width: neither is a draw-list op, and projecting on the CPU would not be pixel-identical. Needs a dashed-polyline op with a projection (or the scene-overlay service) and a LINE_WIDTH op. It also holds the selection drawing another worker is changing. Because the group is painted **inline**, it keeps its host-order place above the moved callbacks |
+| extrusion guide inside `draw_point_markers` (Gumball extrude drag only) | its shader displaces anti-aliased lines along the extrusion axis on the GPU (`extrude_preview`); it is a scene overlay like the POST_VIEW passes, painted by the host in its exact place through `_paint_host_segment` |
 | library drag ghost (View3D POST_PIXEL while dragging an asset) | not moved; inline painting keeps the order, so nothing changes for it |
 | shell popups, AI settings, rebuild dialog | input-modal popups drawn through the window overlay with their own icons; need publication on every popup model change (B: their layout moves to `ui_core` first) |
 | POST_VIEW passes (grid, pictures, command preview, curves, ground shadow, gumball, picture ghost) | 3D geometry with view/projection matrices, depth testing, line width and textures: a separate scene-overlay service, not a 2D draw list |

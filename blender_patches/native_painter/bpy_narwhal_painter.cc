@@ -201,7 +201,7 @@ static PyObject *painter_measure(PyObject * /*self*/, PyObject *args)
 }
 
 static PyMethodDef painter_methods[] = {
-    {"abi", painter_abi, METH_NOARGS, "Native painter / Draw-list ABI version (3)."},
+    {"abi", painter_abi, METH_NOARGS, "Native painter / Draw-list ABI version (4)."},
     {"publish", painter_publish, METH_VARARGS,
      "publish(window_pointer, layer, data_or_None): hand over a Rust-encoded draw list."},
     {"publish_region", painter_publish_region, METH_VARARGS,
