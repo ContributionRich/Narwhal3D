@@ -60,6 +60,12 @@ GEOMETRY_CORE_EXPORTS = (
     "narwhal_geometry_core_surface_properties_v1",
     "narwhal_geometry_core_verify_join_v1",
     "narwhal_geometry_core_volume_properties_v1",
+    "narwhal_geometry_core_document_differences_v1",
+    "narwhal_geometry_core_face_covers_translated_v1",
+    "narwhal_geometry_core_curve_section_v1",
+    "narwhal_geometry_core_split_face_v1",
+    "narwhal_geometry_core_bevel_affected_edges_v1",
+    "narwhal_geometry_core_bevel_sections_v1",
 )
 GEOMETRY_CORE_REQUIRED_CAPABILITIES = (1 << 13) - 1
 GEOMETRY_CORE_SOURCE = "geometry-core-source.json"
