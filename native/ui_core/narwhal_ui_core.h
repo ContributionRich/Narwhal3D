@@ -408,6 +408,18 @@ uint32_t narwhal_ui_keymap_policy_eval_v1(
 uint32_t narwhal_ui_keymap_policy_tables_v1(
     uint8_t *out_json, size_t out_capacity, size_t *out_len);
 
+/* Curve Pass ABI 1 (#387): viewport curve-pass fold/dirty policy and zoom
+ * re-tessellation scheduler with injected clock. Buffers are caller-owned,
+ * valid, aligned, and pairwise non-overlapping. Status 0 OK, 1 ERR_ARG,
+ * 2 ERR_HANDLE, 3 ERR_SHORT (writes needed bytes to *required, no mutation),
+ * 4 ERR_POISON. */
+uint32_t narwhal_ui_curve_pass_abi(void);
+uint32_t narwhal_ui_curve_pass_create(uint64_t *handle_out);
+uint32_t narwhal_ui_curve_pass_destroy(uint64_t handle);
+uint32_t narwhal_ui_curve_pass_call(uint64_t handle, uint32_t op,
+    const uint8_t *input, size_t input_len, uint8_t *output, size_t capacity,
+    size_t *required);
+
 #ifdef __cplusplus
 }
 #endif

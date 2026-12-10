@@ -116,6 +116,8 @@ UI_CORE_EXPORTS = (
     "narwhal_ui_completion_abi", "narwhal_ui_completion_apply",
     "narwhal_ui_completion_hit", "narwhal_ui_completion_read",
     "narwhal_ui_content_abi", "narwhal_ui_content_read",
+    "narwhal_ui_curve_pass_abi", "narwhal_ui_curve_pass_call",
+    "narwhal_ui_curve_pass_create", "narwhal_ui_curve_pass_destroy",
     "narwhal_ui_draw_list_abi", "narwhal_ui_draw_list_begin", "narwhal_ui_draw_list_blend", "narwhal_ui_draw_list_clip_pop",
     "narwhal_ui_draw_list_clip_push", "narwhal_ui_draw_list_discard", "narwhal_ui_draw_list_finish", "narwhal_ui_draw_list_image",
     "narwhal_ui_draw_list_line_width", "narwhal_ui_draw_list_lines", "narwhal_ui_draw_list_projected", "narwhal_ui_draw_list_rect", "narwhal_ui_draw_list_text", "narwhal_ui_draw_list_text_clip", "narwhal_ui_draw_list_text_raw",
@@ -149,6 +151,7 @@ UI_CORE_REQUIRED_SOURCE = (
     'src/keymap_policy.rs', 'src/keymap_policy_ffi.rs', 'src/keymap_policy_tests.rs',
     'src/cmdbar.rs', 'src/cmdbar_ffi.rs', 'src/cmdbar_tests.rs',
     'src/completion.rs', 'src/completion_ffi.rs', 'src/completion_tests.rs',
+    'src/curve_pass.rs', 'src/curve_pass_ffi.rs', 'src/curve_pass_tests.rs',
     'src/text_metrics.rs', 'src/text_metrics_ffi.rs',
     'src/draw_list.rs',
     'src/theme.rs', 'src/theme_ffi.rs',
@@ -180,6 +183,8 @@ UI_CORE_REQUIRED_SOURCE = (
     "tests/data/editor27_golden.provenance.json",
     "tests/data/keymap_policy_trace.json",
     "tests/data/keymap_policy_trace.provenance.json",
+    "tests/data/curve_pass_golden.json",
+    "tests/data/curve_pass_golden.provenance.json",
 )
 UI_CORE_PROBE = r'''
 import ctypes as c, json, struct, sys
@@ -335,6 +340,10 @@ lib.narwhal_ui_completion_abi.argtypes = []
 lib.narwhal_ui_completion_abi.restype = c.c_uint32
 if lib.narwhal_ui_completion_abi() != 1:
     raise RuntimeError("ui-core completion ABI mismatch")
+lib.narwhal_ui_curve_pass_abi.argtypes = []
+lib.narwhal_ui_curve_pass_abi.restype = c.c_uint32
+if lib.narwhal_ui_curve_pass_abi() != 1:
+    raise RuntimeError("ui-core curve_pass ABI mismatch")
 lib.narwhal_ui_text_layout_abi.argtypes = []
 lib.narwhal_ui_text_layout_abi.restype = c.c_uint32
 if lib.narwhal_ui_text_layout_abi() != 1:

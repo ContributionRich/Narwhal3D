@@ -47,6 +47,8 @@ EXPORTS = (
     "narwhal_ui_completion_abi", "narwhal_ui_completion_apply",
     "narwhal_ui_completion_hit", "narwhal_ui_completion_read",
     "narwhal_ui_content_abi", "narwhal_ui_content_read",
+    "narwhal_ui_curve_pass_abi", "narwhal_ui_curve_pass_call",
+    "narwhal_ui_curve_pass_create", "narwhal_ui_curve_pass_destroy",
     "narwhal_ui_draw_list_abi", "narwhal_ui_draw_list_begin", "narwhal_ui_draw_list_blend", "narwhal_ui_draw_list_clip_pop",
     "narwhal_ui_draw_list_clip_push", "narwhal_ui_draw_list_discard", "narwhal_ui_draw_list_finish", "narwhal_ui_draw_list_image",
     "narwhal_ui_draw_list_line_width", "narwhal_ui_draw_list_lines", "narwhal_ui_draw_list_projected", "narwhal_ui_draw_list_rect", "narwhal_ui_draw_list_text", "narwhal_ui_draw_list_text_clip", "narwhal_ui_draw_list_text_raw",
@@ -174,6 +176,7 @@ def fake_library(editor=1, popup=1, missing=(), state_bytes=88, edit_status=0, r
     lib.narwhal_ui_keymap_policy_abi = lambda: 1
     lib.narwhal_ui_cmdbar_abi = lambda: 1
     lib.narwhal_ui_completion_abi = lambda: 1
+    lib.narwhal_ui_curve_pass_abi = lambda: 1
     lib.narwhal_ui_text_layout_abi = lambda: 1
     lib.narwhal_ui_theme_abi = lambda: 1
     for name in missing:
@@ -193,43 +196,44 @@ def execute_probe(command, **kwargs):
     return types.SimpleNamespace(stdout=output.getvalue())
 
 
-def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capabilities=7, content=1, cmdbar=1, completion=1, text_layout=1, keymap_policy=1, theme=1):
+def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capabilities=7, content=1, cmdbar=1, completion=1, text_layout=1, keymap_policy=1, theme=1, curve_pass=1):
     """Synthetic mapped PE32+ with distinct, nonoverlapping export tables/code."""
-    data = bytearray(0x3200)
+    data = bytearray(0x5200)
     data[:2] = b"MZ"
     struct.pack_into("<I", data, 0x3c, 0x80)
     data[0x80:0x84] = b"PE\0\0"
     struct.pack_into("<HHIIIHH", data, 0x84, 0x8664, 1, 0, 0, 0, 240, 0x2002)
     struct.pack_into("<H", data, 0x98, 0x20b)
     struct.pack_into("<I", data, 0x98 + 60, 0x200)
-    struct.pack_into("<IIII", data, 0x98 + 112, 0x1000, 0x1300, 0x2800, 40)
-    struct.pack_into("<IIII", data, 0x188 + 8, 0x3000, 0x1000, 0x3000, 0x200)
+    struct.pack_into("<IIII", data, 0x98 + 112, 0x1000, 0x2600, 0x4800, 40)
+    struct.pack_into("<IIII", data, 0x188 + 8, 0x5000, 0x1000, 0x5000, 0x200)
     def at(rva):
         return rva - 0x1000 + 0x200
     symbols = [name for name in EXPORTS if name not in missing]
-    # Room for 64 exports: name pointers 0x1040, functions 0x1140, ordinals 0x1240,
-    # 64-byte name strings from 0x1300, 16-byte code stubs from 0x2300 (< 0x2800).
-    assert len(symbols) <= 64 and max(map(len, symbols)) < 0x40
-    struct.pack_into("<IIIII", data, at(0x1000) + 20, len(symbols), len(symbols), 0x1140, 0x1040, 0x1240)
+    # Room for 128 exports: name pointers 0x1040, functions 0x1240, ordinals 0x1440,
+    # 64-byte name strings from 0x1600 (< 0x3600, the end of the export directory),
+    # 16-byte code stubs from 0x3800 (< 0x4800, the import directory).
+    assert len(symbols) <= 128 and max(map(len, symbols)) < 0x40
+    struct.pack_into("<IIIII", data, at(0x1000) + 20, len(symbols), len(symbols), 0x1240, 0x1040, 0x1440)
     for i, symbol in enumerate(symbols):
-        name_rva, function_rva = 0x1300 + i * 0x40, 0x2300 + i * 0x10
+        name_rva, function_rva = 0x1600 + i * 0x40, 0x3800 + i * 0x10
         struct.pack_into("<I", data, at(0x1040) + 4 * i, name_rva)
-        struct.pack_into("<I", data, at(0x1140) + 4 * i, function_rva)
-        struct.pack_into("<H", data, at(0x1240) + 2 * i, i)
+        struct.pack_into("<I", data, at(0x1240) + 4 * i, function_rva)
+        struct.pack_into("<H", data, at(0x1440) + 2 * i, i)
         name = symbol.encode() + b"\0"
         data[at(name_rva):at(name_rva) + len(name)] = name
         value = {"narwhal_popup_abi": popup, "narwhal_transcript_abi": transcript,
                  "narwhal_transcript_capabilities": capabilities, "narwhal_ui_cmdbar_abi": cmdbar,
                  "narwhal_ui_completion_abi": completion,
                  "narwhal_ui_content_abi": content, "narwhal_ui_keymap_policy_abi": keymap_policy,
-                 "narwhal_ui_text_layout_abi": text_layout,
+                 "narwhal_ui_curve_pass_abi": curve_pass, "narwhal_ui_text_layout_abi": text_layout,
                  "narwhal_ui_theme_abi": theme}.get(symbol, editor)
         data[at(function_rva):at(function_rva) + 6] = b"\xb8" + struct.pack("<I", value) + b"\xc3"
         if unknown and symbol == "narwhal_popup_abi":
             data[at(function_rva)] = 0x90
-    struct.pack_into("<IIIII", data, at(0x2800), 0x2840, 0, 0, 0x2880, 0x2840)
-    struct.pack_into("<QQ", data, at(0x2840), 0x28a0, 0)
-    for rva, value in ((0x2880, b"KERNEL32.dll\0"), (0x28a2, b"Sleep\0")):
+    struct.pack_into("<IIIII", data, at(0x4800), 0x4840, 0, 0, 0x4880, 0x4840)
+    struct.pack_into("<QQ", data, at(0x4840), 0x48a0, 0)
+    for rva, value in ((0x4880, b"KERNEL32.dll\0"), (0x48a2, b"Sleep\0")):
         data[at(rva):at(rva) + len(value)] = value
     return bytes(data)
 
@@ -409,7 +413,7 @@ class UiPackaging(unittest.TestCase):
                 put(source / name, (ROOT / name).read_bytes())
             put(binary / SO)
             receipt = source_receipt(binary, SO, source)
-            self.assertEqual(len(common.UI_CORE_REQUIRED_SOURCE), 64)
+            self.assertEqual(len(common.UI_CORE_REQUIRED_SOURCE), 74)
             for name in common.UI_CORE_REQUIRED_SOURCE:
                 path = source / "native/ui_core" / name
                 data = path.read_bytes()
@@ -619,7 +623,7 @@ class UiPackaging(unittest.TestCase):
                 self.assertFalse(mac_build.reuse_output(source, output))
 
     def test_windows_static_abi_old_editor_missing_exports_and_unknown_codegen(self):
-        cases = [{}, {"editor": 2}, {"popup": 2}, {"transcript": 2}, {"capabilities": 3}, {"content": 2}, {"cmdbar": 2}, {"completion": 2}, {"text_layout": 2}, {"unknown": True},
+        cases = [{}, {"editor": 2}, {"popup": 2}, {"transcript": 2}, {"capabilities": 3}, {"content": 2}, {"cmdbar": 2}, {"completion": 2}, {"curve_pass": 2}, {"text_layout": 2}, {"unknown": True},
                  {"missing": tuple(n for n in EXPORTS if n.startswith("narwhal_popup"))}]
         cases += [{"missing": (name,)} for name in EXPORTS]
         with tempfile.TemporaryDirectory() as directory:

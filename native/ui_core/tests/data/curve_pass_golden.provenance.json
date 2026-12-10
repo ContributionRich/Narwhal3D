@@ -1,0 +1,13 @@
+{
+  "capture": "pre-retirement Python outputs executed from HEAD narwhal3d/ui.py and narwhal3d/tessellate.py",
+  "command": "python capture_curve_pass_golden.py",
+  "fixture_bytes": 1708,
+  "fixture_path": "native/ui_core/tests/data/curve_pass_golden.json",
+  "fixture_sha256": "06195c1672a676991f2b0c86d7002527507984915297b10a21106e0665ae1e28",
+  "issue": 387,
+  "source_commit": "ae1327c4f2d8fa905774a6756c76e24d6a80d714",
+  "sources": {
+    "narwhal3d/tessellate.py": "65afc5fa8238f7c9d4d80b45964131d135689def51600de92fe08564629cf094",
+    "narwhal3d/ui.py": "4bb77d907aa7aaa9ae7b5d84aac30812da0036990bc293c293ccd18a87ce7b04"
+  }
+}

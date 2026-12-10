@@ -316,6 +316,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and reviewed PR #444 Retire nearest, curve-hit and pick-constraint Python suites ,
 // and reviewed PR #428 Retire calc, numparse, coords, and bearing Python tests into,
 // and reviewed PR #439 UI Rust port: Blender shortcut-competition and keymap claim ,
+// and reviewed PR #441 Port curve-pass fold/dirty policy and zoom re-tessellation s,
 // and the native input-event actual-host suite (#216),
 // and the native startup entry (#218: native/startup replaces spike/test_open_arg.py),
 // and the out-of-process save shadow and S4 native writer suites,
@@ -325,8 +326,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the native painter runtime patch (A4 #214/#217: patcher tests).
 // and PR #298 (ExtrudeCrv / ExtrudeSrf options).
 const REVIEWED_DISPATCH_SHA: &str =
-    "0b0ca8a928a0a460b4fec5e082c4efba4d57fd1e4507e8a1707a493d336891ee";
-const REVIEWED_ADDITIONS: [&str; 74] = [
+    "39bc404c52e94f1127c56f79fd9004149043b271161690df046853944be3be65";
+const REVIEWED_ADDITIONS: [&str; 75] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -537,6 +538,9 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"    run "Rust UI-core keymap policy" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
         "$PYTHON" -B spike/test_ui_keymap_policy.py
+"#,
+    r#"    run "Rust UI-core curve pass" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
+        "$PYTHON" -B spike/test_ui_curve_pass.py
 "#,
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
