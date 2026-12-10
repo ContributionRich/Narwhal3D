@@ -4,7 +4,7 @@
   "fixture_sha256": "378c2bf356def7c50624fd2d4e13e6b28a206b9ebf9e5da64bbd445274b1696c",
   "interpreter": "3.13.17 (tags/v3.13.17:64e080d, Oct 21 2026, 14:08:53) [MSC v.1944 64 bit (AMD64)]",
   "sources": {
-    "narwhal3d/statusbar.py": "c51673b0d72b7e1e64e93d9101da0f046b805a82662b4191d2b5d3e18bd8e7ef",
-    "narwhal3d/ui.py": "4bb77d907aa7aaa9ae7b5d84aac30812da0036990bc293c293ccd18a87ce7b04"
+    "narwhal3d/statusbar.py": "11c0cb586ff7049ecfcf4c3bbff6930644c932b0f47abbf2da21cbce978c937b",
+    "narwhal3d/ui.py": "c6464034696095ae71daaf23302742722572bad61875099a7e63d4023ab4c37e"
   }
 }

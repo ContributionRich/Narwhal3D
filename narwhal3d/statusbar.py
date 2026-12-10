@@ -10,6 +10,7 @@ from __future__ import annotations
 import ctypes as C
 import importlib.util
 import json
+import math
 from pathlib import Path
 import sys
 
@@ -248,6 +249,8 @@ def decide_choose_units(unit, has_active_command: bool, current_unit: str | None
 def decide_choose_tolerance(value, has_active_command: bool) -> dict:
     if isinstance(value, bool):
         coerced = None
+    elif isinstance(value, float) and not math.isfinite(value):
+        coerced = str(value)
     elif isinstance(value, (int, float, str)):
         coerced = value
     else:

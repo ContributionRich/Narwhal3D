@@ -13524,7 +13524,8 @@ STATUS_UNIT_OPTIONS = sbar.STATUS_UNIT_OPTIONS
 
 def choose_status_units(unit):
     """Host glue (`app_state.feed_line` + redraw) backed by Rust unit validation."""
-    current = app_state.model.unit_system() if app_state.active_command is None else None
+    model = getattr(app_state, "model", None)
+    current = model.unit_system() if (app_state.active_command is None and model is not None) else None
     decision = sbar.decide_choose_units(unit, app_state.active_command is not None, current)
     if decision["action"] == "message":
         return decision["message"]

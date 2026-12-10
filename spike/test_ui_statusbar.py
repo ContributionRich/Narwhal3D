@@ -152,6 +152,13 @@ class StatusbarNativeAdapterTests(unittest.TestCase):
             sbar.decide_choose_tolerance("0.001", False)["command_arg"],
             "AbsoluteTolerance=0.001",
         )
+        for bad_tol in (float("nan"), float("inf"), float("-inf"), -0.01, 0.0, True, None, "abc"):
+            res = sbar.decide_choose_tolerance(bad_tol, False)
+            self.assertEqual(res["action"], "message", f"expected rejection for {bad_tol!r}")
+            self.assertEqual(
+                res["message"],
+                "Absolute tolerance must be a finite positive number",
+            )
         self.assertEqual(
             sbar.format_tolerance(0.001),
             {"ok": True, "readout": "Absolute Tolerance: 0.001", "log": "Absolute tolerance: 0.001"},
