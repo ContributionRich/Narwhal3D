@@ -2,6 +2,7 @@
 import importlib.util
 import math
 import os
+import re
 import sys
 import types
 
@@ -64,6 +65,35 @@ class Ctx:
         return None
 
 
+def says_turns(message, n):
+    """True when the message reports exactly n turns ("6.25 turns" is not "5 turns")."""
+    return re.search(r"(?<![\d.])%s turns\b" % re.escape(str(n)), message or "") is not None
+
+
+def swept_turns(curve, samples=2001):
+    """Unwrapped angle swept around the Z axis by the curve, in turns, plus the start/end
+    radial directions. Measured on the curve itself, not on the command message."""
+    t0, t1 = curve.Domain.T0, curve.Domain.T1
+    total, prev, first, last = 0.0, None, None, None
+    for i in range(samples):
+        p = curve.PointAt(t0 + (t1 - t0) * i / (samples - 1))
+        ang = math.atan2(p.Y, p.X)
+        if prev is not None:
+            total += (ang - prev + math.pi) % (2 * math.pi) - math.pi
+        prev = ang
+        r = math.hypot(p.X, p.Y)
+        last = (p.X / r, p.Y / r)
+        first = first or last
+    return total / (2 * math.pi), first, last
+
+
+def check_five_turns(curve, sign, label):
+    turns, first, last = swept_turns(curve)
+    check(abs(turns - 5 * sign) * 2 * math.pi < 1e-3
+          and math.hypot(first[0] - last[0], first[1] - last[1]) < 1e-6,
+          "%s sweeps exactly 5 turns (%.6f), end radial direction equals the start" % (label, turns))
+
+
 def run(lines, plane=cplane.WORLD_TOP):
     ctx = Ctx(plane)
     command = commands.HelixCmd()
@@ -83,13 +113,14 @@ check(curve is not None and curve.PointAtStart.DistanceTo(
       commands.r3.Point3d(2, 0, 0)) < 1e-9
       and curve.PointAtEnd.DistanceTo(commands.r3.Point3d(2, 0, 10)) < 1e-8,
       "default axis and radius determine exact helix endpoints")
-check("10 turns" in message and "NURBS deviation" in message,
+check(says_turns(message, 10) and "NURBS deviation" in message,
       "result reports turns, pitch and achieved approximation deviation")
 
 ctx, command, message, done = run(
     ["Pitch=2", "0,0,0", "0,0,10", "2", ""])
-check(done and len(ctx.made) == 1 and "5 turns" in message,
+check(done and len(ctx.made) == 1 and says_turns(message, 5),
       "Pitch takes precedence and derives the turn count from axis length")
+check_five_turns(ctx.made[0][1], 1, "Helix Pitch=2 on a 10-long axis")
 
 ctx, command, message, done = run(
     ["Diameter/Radius=Diameter", "0,0,0", "0,0,10", "4", ""])
@@ -135,7 +166,7 @@ for line in ("Turns=4", "SpineArc", "1.5", ""):
 around_curve = ctx.made[0][1] if ctx.made else None
 check(done and around_curve is not None
       and around_curve.Degree == 3 and not around_curve.IsPolyline()
-      and "4 turns" in (message or "") and "NURBS deviation" in (message or ""),
+      and says_turns(message, 4) and "NURBS deviation" in (message or ""),
       "Helix AroundCurve builds a smooth cubic NURBS around a curved spine")
 if around_curve is not None:
     dom = around_curve.Domain
@@ -163,9 +194,10 @@ check(not bad_done and bad_msg and bad_msg.startswith("Helix:"),
       f"Helix AroundCurve refuses malformed radial pick after locked radius ({bad_msg!r})")
 msg_p, done_p = cmd_p.feed("", ctx_p)
 rev_around = ctx_p.made[0][1] if ctx_p.made else None
-check(done_p and rev_around is not None and "5 turns" in (msg_p or "")
+check(done_p and rev_around is not None and says_turns(msg_p, 5)
       and rev_around.Points[1].Y < 0.0,
       "Helix AroundCurve honors Pitch precedence and ReverseTwist")
+check_five_turns(rev_around, -1, "Helix AroundCurve Pitch=2 ReverseTwist")
 check("helix" in commands.COMMANDS and isinstance(commands.COMMANDS["helix"], commands.HelixCmd),
       "Helix is registered as a runnable command")
 
@@ -182,7 +214,7 @@ check(not done and message == "Number must be bigger than or equal to 1.49012e-0
 message, done = command.feed("4", ctx)
 for line in ("0,0,0", "0,0,10", "2", ""):
     message, done = command.feed(line, ctx)
-check(done and "4 turns" in (message or ""), f"the re-asked Turns is then used ({message!r})")
+check(done and says_turns(message, 4), f"the re-asked Turns is then used ({message!r})")
 # MEASURED (#068 item 2): a typed radius stays on the radius prompt; Enter commits it.
 ctx = Ctx(cplane.WORLD_TOP)
 command = commands.HelixCmd()
