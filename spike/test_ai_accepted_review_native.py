@@ -69,7 +69,7 @@ def _headroom(mib):
 def build_bridge(target=TARGET):
     """One-job, 1024 MiB, offline, locked library/test-only builds. Return exact artifact."""
     target = _target(target)
-    with open('/tmp/narwhal3d-heavy-build.lock', 'a') as lock:
+    with open(os.path.join(os.environ.get('NARWHAL_LOCK_DIR') or '/tmp', 'narwhal3d-heavy-build.lock'), 'a') as lock:
         deadline = time.monotonic() + 60
         while True:
             try:

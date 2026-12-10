@@ -78,7 +78,7 @@ def compile_crate(crate, target, action):
 
 def run(target, mutations, mutation_filter=None):
     assert not target.is_relative_to(ROOT), "Build output must be outside project"
-    with open("/tmp/narwhal3d-heavy-build.lock", "a") as lock:
+    with open(str(memory_bound.lock_path("narwhal3d-heavy-build.lock")), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         compile_crate(CRATE, target, "test")
         compile_crate(CRATE, target, "build")

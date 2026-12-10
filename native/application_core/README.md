@@ -225,7 +225,7 @@ runner that already acquires it.
 
 ```sh
 awk '/MemAvailable:/ {print; if ($2 < 5242880) exit 1}' /proc/meminfo &&
-flock -w 30 /tmp/narwhal3d-heavy-build.lock systemd-run --user --scope \
+flock -w 30 "${NARWHAL_LOCK_DIR:-/tmp}/narwhal3d-heavy-build.lock" systemd-run --user --scope \
   -p MemoryMax=1024M -p MemorySwapMax=0 timeout --kill-after=5s 110s \
   env CARGO_TARGET_DIR=/tmp/narwhal3d-application-core/target \
   cargo test --locked --offline --manifest-path native/application_core/Cargo.toml \

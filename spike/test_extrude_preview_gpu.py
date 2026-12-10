@@ -1,6 +1,6 @@
 """Focused real-GPU offscreen preview gates; run in an OWN factory Blender window.
 
-Acquire /tmp/narwhal3d_gui.lock externally, then run existing Blender --factory-startup
+Acquire the shared GUI lock (narwhal3d_gui.lock in NARWHAL_LOCK_DIR, default /tmp) externally, then run existing Blender --factory-startup
 --threads 2 --python spike/test_extrude_preview_gpu.py under a bounded timeout.
 No app bootstrap, user input, screenshots/files, native builds or document commits.
 Output/exit code are the verdict. Tests current AA shader source without loading UI.

@@ -247,8 +247,8 @@ failed with `/tmp` quota; setting **TMPDIR as well as the target directory** to
 Reproduce from repository root (create `/var/tmp/nwp` as a private directory first):
 
 ```sh
-TMPDIR=/var/tmp/nwp systemd-run --user --scope --quiet -p MemoryMax=1G -p MemorySwapMax=0 flock -w 60 /tmp/narwhal3d-heavy-build.lock cargo test --manifest-path native/ui_core/Cargo.toml --target-dir /var/tmp/nwp/target -j 1
-TMPDIR=/var/tmp/nwp systemd-run --user --scope --quiet -p MemoryMax=1G -p MemorySwapMax=0 flock -w 60 /tmp/narwhal3d-heavy-build.lock cargo build --release --manifest-path native/ui_core/Cargo.toml --target-dir /var/tmp/nwp/target -j 1
+TMPDIR=/var/tmp/nwp systemd-run --user --scope --quiet -p MemoryMax=1G -p MemorySwapMax=0 flock -w 60 "${NARWHAL_LOCK_DIR:-/tmp}/narwhal3d-heavy-build.lock" cargo test --manifest-path native/ui_core/Cargo.toml --target-dir /var/tmp/nwp/target -j 1
+TMPDIR=/var/tmp/nwp systemd-run --user --scope --quiet -p MemoryMax=1G -p MemorySwapMax=0 flock -w 60 "${NARWHAL_LOCK_DIR:-/tmp}/narwhal3d-heavy-build.lock" cargo build --release --manifest-path native/ui_core/Cargo.toml --target-dir /var/tmp/nwp/target -j 1
 TMPDIR=/var/tmp/nwp NARWHAL_UI_CORE_LIBRARY=/var/tmp/nwp/target/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_popup.py
 TMPDIR=/var/tmp/nwp NARWHAL_UI_CORE_LIBRARY=/var/tmp/nwp/target/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_popup_mutations.py
 TMPDIR=/var/tmp/nwp NARWHAL_UI_CORE_LIBRARY=/var/tmp/nwp/target/release/libnarwhal_ui_core.so python3 -B spike/test_ui_core_popup_gui.py --launch

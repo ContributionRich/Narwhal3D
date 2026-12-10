@@ -49,10 +49,11 @@ fn driver(args: &[&str], wait: &str) -> std::process::Child {
 // One test owns every use of the host lock: parallel test threads must not race on it.
 #[test]
 fn shared_flock_compatibility() {
+    let heavy = automation_test_driver::lock_path("narwhal3d-heavy-build.lock");
     let lock = OpenOptions::new()
         .create(true)
         .append(true)
-        .open("/tmp/narwhal3d-heavy-build.lock")
+        .open(&heavy)
         .unwrap();
     lock.try_lock()
         .expect("run test only when heavy build lane is idle");
@@ -64,7 +65,14 @@ fn shared_flock_compatibility() {
     let flock = |mode: &str| {
         // Actual fcntl.flock, not a second Rust lock implementation.
         Command::new(&python)
-            .args(["-B", "-c", &format!("import fcntl; f=open('/tmp/narwhal3d-heavy-build.lock','a'); fcntl.flock(f,fcntl.{mode}|fcntl.LOCK_NB)")])
+            .args([
+                "-B",
+                "-c",
+                &format!(
+                    "import fcntl; f=open({:?},'a'); fcntl.flock(f,fcntl.{mode}|fcntl.LOCK_NB)",
+                    heavy.to_str().unwrap()
+                ),
+            ])
             .output()
             .unwrap()
     };
@@ -109,10 +117,7 @@ fn shared_flock_compatibility() {
     assert!(target.exists());
     fs::remove_dir_all(&target).unwrap();
     // Shared holders admit it at once, and it never takes the lock exclusively.
-    let shared = OpenOptions::new()
-        .append(true)
-        .open("/tmp/narwhal3d-heavy-build.lock")
-        .unwrap();
+    let shared = OpenOptions::new().append(true).open(&heavy).unwrap();
     shared.try_lock_shared().unwrap();
     let o = driver(&args, "0").wait_with_output().unwrap();
     let stderr = String::from_utf8_lossy(&o.stderr);

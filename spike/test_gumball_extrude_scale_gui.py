@@ -1,6 +1,6 @@
 """Actual projected Gumball handle press/drag/release smoke (Blender RNA integration).
 
-Run serially under /tmp/narwhal3d_gui.lock, MemoryMax=4G, MemorySwapMax=0,
+Run serially under the shared GUI lock (narwhal3d_gui.lock in NARWHAL_LOCK_DIR, default /tmp), MemoryMax=4G, MemorySwapMax=0,
 with launcher-selected native cores/OCCT and fresh disposable settings:
   PYTHONDONTWRITEBYTECODE=1 NARWHAL3D_DEFER_FIRST_PRESENT=1
   NARWHAL3D_SETTINGS_FILE=/tmp/<fresh-directory>/preferences.json

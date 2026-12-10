@@ -71,7 +71,7 @@ def main():
     assert run('control', test)[0] == 0
     common = ['--manifest-path', str(crate / 'Cargo.toml'), '--target-dir', str(evidence / 'target'), '-j', '1']
     compiler = [*memory_bound.prefix('1G'),
-                'flock', '-w', '60', '/tmp/narwhal3d-heavy-build.lock', 'cargo']
+                'flock', '-w', '60', str(memory_bound.lock_path('narwhal3d-heavy-build.lock')), 'cargo']
     for label, filename, old, new in ([] if '--python-only' in sys.argv else RUST):
         path = crate / 'src' / filename
         original = path.read_text()

@@ -3,6 +3,17 @@
 //! All compilations take the shared heavy lock, check 4GiB+1GiB admission inside
 //! that lock, then use one compiler job and a 1GiB/no-extra-swap systemd scope.
 use std::{env, fs, path::Path, process::Command};
+
+/// The heavy-build lock in `$NARWHAL_LOCK_DIR` (unset or empty: `/tmp`).
+fn heavy_lock() -> String {
+    let dir = env::var("NARWHAL_LOCK_DIR").unwrap_or_default();
+    let dir = if dir.is_empty() {
+        "/tmp".to_owned()
+    } else {
+        dir
+    };
+    format!("{dir}/narwhal3d-heavy-build.lock")
+}
 struct Mutant {
     name: &'static str,
     file: &'static str,
@@ -308,11 +319,12 @@ fn main() {
             "Use a fresh target for each mutant"
         );
         let target_env = format!("CARGO_TARGET_DIR={}", mutant_target.display());
+        let heavy_lock = heavy_lock();
         let output = Command::new("flock")
             .args([
                 "-w",
                 "30",
-                "/tmp/narwhal3d-heavy-build.lock",
+                &heavy_lock,
                 "sh",
                 "-c",
                 "awk '/MemAvailable:/ { if ($2 < 5242880) exit 1 }' /proc/meminfo && exec \"$@\"",

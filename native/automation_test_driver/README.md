@@ -18,7 +18,7 @@ the repository, then invoke the resulting debug/automation-test-driver:
 
 The shared run_tests.sh requires format, strict all-target Clippy, Rust/CLI/source
 registration tests and all six suites with all 71 actual mutations. The driver
-owns /tmp/narwhal3d-heavy-build.lock; never wrap it in a second holder of that
+owns the heavy-build lock (`${NARWHAL_LOCK_DIR:-/tmp}/narwhal3d-heavy-build.lock`); never wrap it in a second holder of that
 lock. It does not start a provider or modeling window.
 
 | Retired orchestration | Rust suite | Entries | Default Rust filter |

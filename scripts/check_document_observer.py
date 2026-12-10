@@ -76,7 +76,7 @@ def verify_sources(archive, tree):
 def run(command, seconds=180, heavy=True):
     prefix = [*memory_bound.prefix('1024M'), 'timeout', '--kill-after=5s', f'{seconds}s']
     if heavy:
-        prefix = ['flock', '-w', '120', '/tmp/narwhal3d-heavy-build.lock'] + prefix
+        prefix = ['flock', '-w', '120', str(memory_bound.lock_path('narwhal3d-heavy-build.lock'))] + prefix
     env = dict(os.environ, CARGO_BUILD_JOBS='1', CMAKE_BUILD_PARALLEL_LEVEL='1')
     print('==>', ' '.join(map(str, command)), flush=True)
     subprocess.run([*prefix, *map(str, command)], cwd=ROOT, env=env, check=True, timeout=seconds + 140)

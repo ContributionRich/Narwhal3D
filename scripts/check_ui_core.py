@@ -87,7 +87,7 @@ def verify(root, library):
 @contextmanager
 def build_slot():
     import fcntl  # ABI-only/receipt checks also work on non-POSIX hosts.
-    with open('/tmp/narwhal3d-heavy-build.lock', 'a') as lock:
+    with open(str(memory_bound.lock_path('narwhal3d-heavy-build.lock')), 'a') as lock:
         deadline = time.monotonic() + 60
         while True:
             try:

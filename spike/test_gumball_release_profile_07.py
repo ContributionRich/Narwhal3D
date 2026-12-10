@@ -65,7 +65,7 @@ def public_run():
     args = parser.parse_args()
     output = Path(tempfile.mkdtemp(prefix='nh7-', dir='/var/tmp'))
     print('RELEASE_07_OUTPUT', output, flush=True)
-    with open('/tmp/narwhal3d_gui.lock', 'a') as lock:
+    with open(str(memory_bound.lock_path('narwhal3d_gui.lock')), 'a') as lock:
         until = time.monotonic() + 90
         while True:
             try:

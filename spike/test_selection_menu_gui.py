@@ -61,7 +61,7 @@ def launch():
                PYTHONDONTWRITEBYTECODE='1', NARWHAL3D_SETTINGS_FILE=str(out / 'preferences.json'),
                NARWHAL3D_NO_DIALOGS='1', NARWHAL3D_DEFER_FIRST_PRESENT='1',
                NARWHAL3D_STATUSBAR_HEIGHT='37', PYTHONPATH=str(ROOT / 'vendor/occt'))
-    with open('/tmp/narwhal3d_gui.lock', 'a') as lock:
+    with open(str(memory_bound.lock_path('narwhal3d_gui.lock')), 'a') as lock:
         deadline = time.monotonic() + 60
         while True:
             try:

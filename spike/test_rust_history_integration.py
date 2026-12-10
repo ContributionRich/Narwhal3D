@@ -1119,7 +1119,7 @@ def launch(args):
     for phase in phases:
         with ExitStack() as stack:
             if phase == 'blender':
-                lock = stack.enter_context(open('/tmp/narwhal3d_gui.lock', 'a'))
+                lock = stack.enter_context(open(str(memory_bound.lock_path('narwhal3d_gui.lock')), 'a'))
                 deadline = time.monotonic() + 90
                 while True:
                     try:

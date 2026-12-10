@@ -12,6 +12,14 @@ use std::{
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+/// `$NARWHAL_LOCK_DIR` when set and non-empty, else the fixture's own `$TMPDIR`.
+fn lock_dir() -> Result<PathBuf> {
+    match env::var_os("NARWHAL_LOCK_DIR").filter(|d| !d.is_empty()) {
+        Some(dir) => Ok(dir.into()),
+        None => Ok(env::var_os("TMPDIR").ok_or("TMPDIR missing")?.into()),
+    }
+}
+
 fn marker(suite: &str) -> Option<&'static str> {
     Some(match suite {
         "test_extrude_preview_gpu.py" => "EXTRUDE PREVIEW GPU PASSED",
@@ -141,7 +149,7 @@ fn run() -> Result<i32> {
     let mut row =
         json!({"executable":executable,"args":args,"env":environment,"cwd":env::current_dir()?});
     if host {
-        let temp = PathBuf::from(env::var_os("TMPDIR").ok_or("TMPDIR missing")?);
+        let temp = lock_dir()?;
         row["locks_free"] = json!([
             lock_free(&temp.join("narwhal3d_gui.lock"))?,
             lock_free(&temp.join("narwhal3d-heavy-build.lock"))?,
@@ -171,10 +179,7 @@ fn run() -> Result<i32> {
         } else {
             Value::Null
         };
-        row["locked"] = json!(!lock_free(
-            &PathBuf::from(env::var_os("TMPDIR").ok_or("TMPDIR missing")?)
-                .join("narwhal3d_gui.lock")
-        )?);
+        row["locked"] = json!(!lock_free(&lock_dir()?.join("narwhal3d_gui.lock"))?);
         fs::write(
             prefs,
             format!("{{\"suite\": {}, \"phase\": {phase}}}", json!(selected)),

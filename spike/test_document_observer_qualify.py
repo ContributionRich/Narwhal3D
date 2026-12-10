@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import io
+import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import subprocess
 import sys
@@ -88,7 +89,7 @@ class LinuxCommandTests(unittest.TestCase):
             return str(Path(path).resolve())
 
         self.assertEqual(command, [
-            'flock', '-s', '-w', '120', '/tmp/narwhal3d-heavy-build.lock', 'systemd-run', '--user', '--scope', '--quiet',
+            'flock', '-s', '-w', '120', os.path.join(os.environ.get('NARWHAL_LOCK_DIR') or '/tmp', 'narwhal3d-heavy-build.lock'), 'systemd-run', '--user', '--scope', '--quiet',
             '-p', 'MemoryMax=1024M', '-p', 'MemorySwapMax=0', 'timeout', '--kill-after=5s', '120s',
             'g++', '-std=c++17', '-O2', '-fPIC', '-shared', '-fvisibility=hidden',
             '-Wl,--exclude-libs,ALL', '-I' + resolved(python_include),

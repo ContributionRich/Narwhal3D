@@ -611,7 +611,7 @@ def main():
     import fcntl
     with contextlib.ExitStack() as stack:
         until = time.monotonic() + 20
-        for path in ("/tmp/narwhal3d-heavy-build.lock", "/tmp/narwhal3d_gui.lock"):
+        for path in (str(memory_bound.lock_path("narwhal3d-heavy-build.lock")), str(memory_bound.lock_path("narwhal3d_gui.lock"))):
             lock = stack.enter_context(open(path, "a"))
             while True:
                 try:

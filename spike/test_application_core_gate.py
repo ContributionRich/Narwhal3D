@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import builtins
 from contextlib import ExitStack
+import os
 import hashlib
 import importlib.util
 import io
@@ -98,7 +99,7 @@ class Sandbox:
         return self.stack.__exit__(*exc)
 
     def fake_open(self, path, *args, **kwargs):
-        if str(path) == "/tmp/narwhal3d-heavy-build.lock":
+        if str(path) == os.path.join(os.environ.get("NARWHAL_LOCK_DIR") or "/tmp", "narwhal3d-heavy-build.lock"):
             return io.StringIO()
         raise AssertionError(f"unexpected gate open outside fixture: {path}")
 

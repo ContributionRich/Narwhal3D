@@ -1,7 +1,7 @@
 """OURS: actual Trim held-box feedback research/regression; Python requires bpy.
 
 Host: python3 -B spike/test_trim_box_gui.py --launch --baseline
-Uses one disposable factory GUI for all cases, /tmp/narwhal3d_gui.lock,
+Uses one disposable factory GUI for all cases, the GUI lock (narwhal3d_gui.lock in NARWHAL_LOCK_DIR, default /tmp),
 MemoryMax=3G, MemorySwapMax=0, 150s timeout, isolated preferences/HOME.
 No production edits, builds, reference-application/VM input, or other-process termination.
 
@@ -56,7 +56,7 @@ def launch():
                NARWHAL3D_SETTINGS_FILE=str(out / 'preferences.json'),
                NARWHAL3D_NO_DIALOGS='1', NARWHAL3D_DEFER_FIRST_PRESENT='1',
                NARWHAL3D_STATUSBAR_HEIGHT='37', PYTHONPATH=str(ROOT / 'vendor/occt'))
-    with open('/tmp/narwhal3d_gui.lock', 'a') as lock:
+    with open(str(memory_bound.lock_path('narwhal3d_gui.lock')), 'a') as lock:
         deadline = time.monotonic() + 60
         while True:
             try:

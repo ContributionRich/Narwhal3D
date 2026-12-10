@@ -2,6 +2,7 @@
 """Isolated proposal-gate mutations; no CAD executor, UI or installed-runtime edits."""
 import argparse
 import fcntl
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -25,7 +26,7 @@ MUTATIONS = (
 
 def run(target, mutate):
     assert not target.is_relative_to(ROOT)
-    with open("/tmp/narwhal3d-heavy-build.lock", "a") as lock:
+    with open(os.path.join(os.environ.get("NARWHAL_LOCK_DIR") or "/tmp", "narwhal3d-heavy-build.lock"), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         compile_crate(CRATE, target, "test")
         compile_crate(CRATE, target, "build")

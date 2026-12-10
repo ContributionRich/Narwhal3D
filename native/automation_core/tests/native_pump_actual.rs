@@ -59,7 +59,11 @@ fn root() -> PathBuf {
 }
 
 fn gui_lock() -> Result<fs::File, String> {
-    let path = env::temp_dir().join("narwhal3d_gui.lock");
+    // `$NARWHAL_LOCK_DIR` (unset or empty: the temp dir) holds the shared GUI lock.
+    let path = env::var_os("NARWHAL_LOCK_DIR")
+        .filter(|d| !d.is_empty())
+        .map_or_else(env::temp_dir, PathBuf::from)
+        .join("narwhal3d_gui.lock");
     let file = fs::OpenOptions::new()
         .read(true)
         .write(true)

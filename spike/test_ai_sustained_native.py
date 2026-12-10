@@ -2,6 +2,7 @@
 """Focused sustained-lane native checks/mutations; no staging or full product gate."""
 import argparse
 import fcntl
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -32,7 +33,7 @@ def run(target, group, mutate):
         'diagnostics': [('private_state', '"connection_state":"stateless_http"', '"connection_state":"stateless_http","history":self.history', cases[0])],
         'catalog': [('box_truth', 'Only the separately approved Box/Cube action can currently create geometry in the in-app assistant;', 'Production modeling dispatch is currently unavailable;', cases[0])],
     }[group]
-    with open('/tmp/narwhal3d-heavy-build.lock','a') as lock:
+    with open(os.path.join(os.environ.get('NARWHAL_LOCK_DIR') or '/tmp', 'narwhal3d-heavy-build.lock'),'a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         compile_crate(CRATE,target,'test');compile_crate(CRATE,target,'build')
         client=[sys.executable,'-B',str(ROOT/'spike/test_ai_sustained_lifecycle.py'),'--library',str(target/'debug/libnarwhal_automation.so')]

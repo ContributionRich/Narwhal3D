@@ -13,6 +13,14 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+/// Host-wide lock `name` in `$NARWHAL_LOCK_DIR` (unset or empty: `/tmp`). The full gate
+/// leaves it unset; a worker in another checkout exports a private directory.
+pub fn lock_path(name: &str) -> PathBuf {
+    std::env::var_os("NARWHAL_LOCK_DIR")
+        .filter(|d| !d.is_empty())
+        .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
+        .join(name)
+}
 pub fn hash(b: &[u8]) -> String {
     format!("{:x}", Sha256::digest(b))
 }

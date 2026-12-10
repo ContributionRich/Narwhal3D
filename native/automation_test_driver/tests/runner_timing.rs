@@ -969,3 +969,81 @@ fn every_suite_runs_isolated_from_the_owners_data_and_session_log() {
         );
     }
 }
+
+// Host-wide lock files. Every holder resolves them in `$NARWHAL_LOCK_DIR` (unset: the
+// historical default), so a worker in another checkout can keep its suites off the
+// full gate's locks. A hard-coded directory silently rejoins the shared host lock.
+const HOST_LOCKS: [&str; 2] = ["narwhal3d-heavy-build.lock", "narwhal3d_gui.lock"];
+
+fn hard_coded_lock_sites(text: &str) -> Vec<String> {
+    let fixed = [
+        "/tmp/",
+        concat!("TMPDIR:-", "/tmp}/"),
+        concat!("temp_dir()", ".join(\""),
+    ];
+    let mut sites = Vec::new();
+    for (number, line) in text.lines().enumerate() {
+        for name in HOST_LOCKS {
+            for (at, _) in line.match_indices(name) {
+                if fixed.iter().any(|f| line[..at].ends_with(f)) {
+                    sites.push(format!("{}: {}", number + 1, line.trim()));
+                }
+            }
+        }
+    }
+    sites
+}
+
+#[test]
+fn host_lock_paths_honour_narwhal_lock_dir() {
+    // The detector itself: each hard-coded form is caught, each overridable form passes.
+    for bad in [
+        concat!("open('/tmp", "/narwhal3d-heavy-build.lock')"),
+        concat!("open('/var/tmp", "/narwhal3d_gui.lock')"),
+        concat!("LOCK=\"${TMPDIR:-", "/tmp}/narwhal3d_gui.lock\""),
+        concat!("env::temp_dir()", ".join(\"narwhal3d_gui.lock\")"),
+    ] {
+        assert_eq!(hard_coded_lock_sites(bad).len(), 1, "{bad}");
+    }
+    for good in [
+        concat!(
+            "flock \"${NARWHAL_LOCK_DIR:-",
+            "/tmp}/narwhal3d-heavy-build.lock\""
+        ),
+        concat!(
+            "\"${NARWHAL_LOCK_DIR:-${TMPDIR:-",
+            "/tmp}}/narwhal3d_gui.lock\""
+        ),
+        "memory_bound.lock_path('narwhal3d_gui.lock', '/var/tmp')",
+        "lock_dir()?.join(\"narwhal3d_gui.lock\")",
+    ] {
+        assert!(hard_coded_lock_sites(good).is_empty(), "{good}");
+    }
+    let listed = Command::new("git")
+        .args(["ls-files", "-z"])
+        .current_dir(root())
+        .output()
+        .unwrap();
+    assert!(listed.status.success(), "git ls-files failed");
+    let mut found = Vec::new();
+    let mut scanned = 0;
+    for path in listed.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+        let path = String::from_utf8_lossy(path).into_owned();
+        let Ok(bytes) = fs::read(root().join(&path)) else {
+            continue; // deleted in the working tree, or a directory entry
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
+            continue;
+        };
+        scanned += 1;
+        for site in hard_coded_lock_sites(&text) {
+            found.push(format!("{path}:{site}"));
+        }
+    }
+    assert!(scanned > 1000, "scanned only {scanned} tracked text files");
+    assert!(
+        found.is_empty(),
+        "hard-coded host lock path; resolve it in $NARWHAL_LOCK_DIR:\n{}",
+        found.join("\n")
+    );
+}

@@ -130,7 +130,7 @@ fn main() {
 '''
     probe.write_text(code.replace('@MODEL@', str(ROOT/'native/ui_core/src/transcript.rs')).replace('@FFI@', str(ROOT/'native/ui_core/src/transcript_ffi.rs')))
     command = [*memory_bound.prefix('1G'),
-               'flock', '-w', '60', '/tmp/narwhal3d-heavy-build.lock', 'rustc', '--edition', '2021', '-O', str(probe), '-o', str(out/'allocations')]
+               'flock', '-w', '60', str(memory_bound.lock_path('narwhal3d-heavy-build.lock')), 'rustc', '--edition', '2021', '-O', str(probe), '-o', str(out/'allocations')]
     with (out/'build.log').open('w') as log:
         subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=90)
     result = subprocess.run([str(out/'allocations')], capture_output=True, text=True, timeout=30)

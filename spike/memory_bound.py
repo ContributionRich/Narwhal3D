@@ -40,6 +40,19 @@ MODES = ("systemd", "rlimit")
 #: The address-space allowance in the fallback, as a multiple of ``MemoryMax``.
 ADDRESS_SPACE_FACTOR = 4
 
+LOCK_DIR_ENV = "NARWHAL_LOCK_DIR"
+
+
+def lock_path(name, default="/tmp"):
+    """Host-wide lock file ``name`` in ``$NARWHAL_LOCK_DIR`` (unset or empty: ``default``).
+
+    The full gate leaves the variable unset and so shares ``/tmp`` with every other run on
+    the host; a worker in another checkout exports a private directory so its suites never
+    hold the gate's heavy-build or GUI lock.
+    """
+    return Path(os.environ.get(LOCK_DIR_ENV) or default) / name
+
+
 _SIZE = re.compile(r"^(\d+)([KMGT]?)$")
 _UNITS = {"": 1, "K": 1024, "M": 1024 ** 2, "G": 1024 ** 3, "T": 1024 ** 4}
 _mode = None

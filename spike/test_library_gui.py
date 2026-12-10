@@ -32,7 +32,7 @@ if '--launch' in sys.argv:
     env.update(NARWHAL3D_SETTINGS_FILE=str(out/'prefs.json'),NARWHAL_LIBRARY_ROOT=str(out/'library'),
                LIBRARY_GUI_OUTPUT=str(out),NARWHAL3D_NO_DIALOGS='1',PYTHONDONTWRITEBYTECODE='1',
                PYTHONPATH=str(ROOT/'vendor/occt'),NARWHAL3D_DEFER_FIRST_PRESENT='1')
-    with open('/var/tmp/narwhal3d_gui.lock','a') as lock:
+    with open(str(memory_bound.lock_path('narwhal3d_gui.lock', '/var/tmp')),'a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         with (out/'run.log').open('w') as log:
             proc=subprocess.run([*memory_bound.prefix('3G'),'timeout','--kill-after=5s','150s',

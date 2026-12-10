@@ -507,7 +507,7 @@ class HarnessTests(unittest.TestCase):
             ('spike/test_surfacing_integration.py --require-native', 'spike/test_surfacing_integration.py'),
             ('--server "$AUTOMATION_SERVER"', '--server "$ROOT/artifacts/automation/linux-x86_64/narwhal-automation"'),
             ('spike/test_ai_settings_popup_gui.py --launch', 'spike/test_ai_settings_popup_gui.py'),
-            ('    # These drivers acquire', '    exec 9>"${TMPDIR:-/tmp}/narwhal3d_gui.lock"\n    flock 9\n    # These drivers acquire'),
+            ('    # These drivers acquire', '    exec 9>"${NARWHAL_LOCK_DIR:-${TMPDIR:-/tmp}}/narwhal3d_gui.lock"\n    flock 9\n    # These drivers acquire'),
         )
         for old, new in mutations:
             with self.subTest(mutation=old):

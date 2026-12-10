@@ -86,7 +86,7 @@ def main():
         assert old in original, (name, old)
         path.write_text(original.replace(old, new, 1))
         common = ["--release", "--manifest-path", str(crate / "Cargo.toml"), "--target-dir", str(target), "-j", "1"]
-        compiler = ["flock", "-w", "60", "/tmp/narwhal3d-heavy-build.lock", "cargo"]
+        compiler = ["flock", "-w", "60", os.path.join(os.environ.get("NARWHAL_LOCK_DIR") or "/tmp", "narwhal3d-heavy-build.lock"), "cargo"]
         try:
             assert run(name + "-build", compiler + ["build"] + common) == 0, name + " compile failure is NOT a kill"
             env["NARWHAL_UI_CORE_LIBRARY"] = str(target / "release/libnarwhal_ui_core.so")

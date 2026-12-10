@@ -4,6 +4,15 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
+/// The heavy-build lock in `$NARWHAL_LOCK_DIR` (unset or empty: `/tmp`).
+fn heavy_lock() -> String {
+    env::var_os("NARWHAL_LOCK_DIR")
+        .filter(|d| !d.is_empty())
+        .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
+        .join("narwhal3d-heavy-build.lock")
+        .display()
+        .to_string()
+}
 fn run(root: &Path, log: &Path, seconds: u32, argv: &[String], red: bool) {
     let output = Command::new("timeout")
         .args(["--kill-after=5s", &format!("{seconds}s")])
@@ -72,7 +81,7 @@ fn main() {
             "flock".into(),
             "-w".into(),
             "120".into(),
-            "/tmp/narwhal3d-heavy-build.lock".into(),
+            heavy_lock(),
             s(py),
             s(&root.join("spike/memory_bound.py")),
             "--max".into(),
