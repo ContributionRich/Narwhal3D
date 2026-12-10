@@ -200,8 +200,158 @@ tm = kernel.master_of(ctx.added[0]) if ctx.added else None
 check(tm is not None and ob.is_airtight(tm) and rel(ob.volume(tm), 2.0) < 1e-9,
       f"a NON-planar surface (z = xy) goes along the CPlane Z: volume = 1 x 1 x 2 "
       f"({tm is not None and ob.volume(tm)!r}; {msg!r})")
-ctx, msg = run("extrudesrf", [("holed_srf", holed)], ["holed_srf", "SplitAtTangents=Yes"])
-check("not implemented" in (msg or ""), f"SplitAtTangents says so ({msg!r})")
+ctx, msg = run("extrudesrf", [("holed_srf", holed)],
+               ["holed_srf", "Direction", "0,0,0", "1,0,1", "4"], opts_=[("Solid", True)])
+dm_dir = kernel.master_of(ctx.added[0]) if ctx.added else None
+want_oblique = (100 - 4 * math.pi) * 4 / math.sqrt(2)
+check(dm_dir is not None and ob.is_airtight(dm_dir)
+      and ob.face_types(dm_dir) == {"PLANE": 6, "EXTRUSION": 1}
+      and rel(ob.volume(dm_dir), want_oblique) < 1e-9,
+      f"Direction (0,0,0)->(1,0,1), d=4: oblique prism {{PLANE:6, EXTRUSION:1}}, volume exact "
+      f"({dm_dir and ob.volume(dm_dir)!r}; {msg!r})")
+ctx, msg = run("extrudesrf", [("holed_srf", holed)],
+               ["holed_srf", "SetBasePoint", "0,0,2", "w0,0,7"], opts_=[("Solid", True)])
+dm_bp = kernel.master_of(ctx.added[0]) if ctx.added else None
+check(dm_bp is not None and ob.face_types(dm_bp) == {"PLANE": 6, "CYLINDER": 1}
+      and rel(ob.volume(dm_bp), (100 - 4 * math.pi) * 5) < 1e-12,
+      f"SetBasePoint (0,0,2)->(0,0,7) extrudes d=5 ({msg!r})")
+
+# SplitAtTangents on a planar face with a tangent-joined cubic NURBS edge (u=0.5, mult=2):
+# verify BOTH Solid=True and default Solid=No produce strictly more lateral faces when enabled.
+tan_edge = r3.NurbsCurve(3, False, 4, 6)
+for idx, pt in enumerate([(0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0), (4, 1, 0), (5, 2, 0)]):
+    tan_edge.Points[idx] = r3.Point4d(*pt, 1.0)
+for idx, kv in enumerate([0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]):
+    tan_edge.Knots[idx] = kv
+tan_loop = [tan_edge, L((5, 2, 0), (5, 5, 0)), L((5, 5, 0), (0, 5, 0)), L((0, 5, 0), (0, 0, 0))]
+tan_pc = r3.PolyCurve()
+for seg in tan_loop:
+    tan_pc.Append(seg)
+tan_srf = bridge.make_planar_srf([tan_pc])[0]
+for solid_opt, label_opt in ((True, "Solid=Yes"), (False, "Solid=No (default)")):
+    ctx_no, _ = run("extrudesrf", [("tan_srf", tan_srf)], ["tan_srf", "3"],
+                    opts_=[("Solid", solid_opt)])
+    ctx_yes, msg_st = run("extrudesrf", [("tan_srf", tan_srf)],
+                          ["tan_srf", "SplitAtTangents=Yes", "3"],
+                          opts_=[("Solid", solid_opt)])
+    m_no = kernel.master_of(ctx_no.added[0]) if ctx_no.added else None
+    m_yes = kernel.master_of(ctx_yes.added[0]) if ctx_yes.added else None
+    check(m_no is not None and m_yes is not None
+          and len(ob.unique_faces(m_yes)) == len(ob.unique_faces(m_no)) + 1
+          and (ob.is_airtight(m_yes) and rel(ob.volume(m_yes), 68.625) < 1e-12
+               if solid_opt else
+               not ob.is_airtight(m_yes)
+               and rel(ob.mass_properties(m_yes, solid=False)["area"],
+                       ob.mass_properties(m_no, solid=False)["area"]) < 1e-12),
+          f"SplitAtTangents=Yes ({label_opt}) splits tangent NURBS edge into +1 lateral face "
+          f"({m_no and len(ob.unique_faces(m_no))} -> {m_yes and len(ob.unique_faces(m_yes))}; {msg_st!r})")
+
+wall_sq = poly([(-5, -5, 6), (15, -5, 6), (15, 15, 6), (-5, 15, 6), (-5, -5, 6)])
+wall_srf = bridge.make_planar_srf([wall_sq])[0]
+ctx_tb, msg = run("extrudesrf", [("holed_srf", holed), ("Wall", wall_srf)],
+                  ["holed_srf", "_ToBoundary=_Yes", "Wall"], opts_=[("Solid", True)])
+g_tb = ctx_tb.added[0] if ctx_tb.added else None
+dm_tb = kernel.master_of(g_tb) if g_tb is not None else None
+check(dm_tb is not None and ob.is_airtight(dm_tb)
+      and ob.face_types(dm_tb) == {"PLANE": 6, "CYLINDER": 1}
+      and rel(ob.volume(dm_tb), (100 - 4 * math.pi) * 6) < 1e-9,
+      f"ToBoundary (_ToBoundary=_Yes macro) to z=6 plane: {{PLANE:6, CYLINDER:1}}, exact volume ({msg!r})")
+if g_tb is not None:
+    tb_dir = tempfile.mkdtemp(prefix="issue51_srf_tb_")
+    tb_path = os.path.join(tb_dir, "srf_tb.3dm")
+    f_tb = r3.File3dm()
+    f_tb.Objects.Add(g_tb, None)
+    f_tb.Write(tb_path, 8)
+    tb_back = r3.File3dm.Read(tb_path).Objects[0].Geometry
+    tb_recipe = kernel.recipe_of(tb_back)
+    dm_tb_back = ob.from_recipe(tb_recipe) if tb_recipe is not None else None
+    check(tb_recipe is not None and dm_tb_back is not None
+          and ob.face_types(dm_tb_back) == {"PLANE": 6, "CYLINDER": 1}
+          and rel(ob.volume(dm_tb_back), (100 - 4 * math.pi) * 6) < 1e-9,
+          f"ExtrudeSrf ToBoundary rebuilds exactly after save/reload ({tb_recipe and tb_recipe.get('kind')!r})")
+    undo_oid = ctx_tb.model.object_id_by_name("Extrusion_1")
+    ctx_tb.model.remove_object(undo_oid)
+    check(len(ctx_tb.model.file.Objects) == 2 and ctx_tb.geom_by_name("Extrusion_1") is None,
+          "ExtrudeSrf ToBoundary adds one document object (one Undo step reverts it)")
+
+# Non-planar bicubic U x quadratic V NURBS surface with an interior C1 U knot (u=0.5, mult=2):
+# SplitAtTangents=Yes must split ONLY the boundary edges (6 lateral faces for Solid=No, airtight
+# 8-face solid for Solid=Yes), never splitting the surface into an interior wall, and direct
+# native prism recipe replay must match.
+np_ns = r3.NurbsSurface.Create(3, False, 4, 3, 6, 3)
+np_z_u = (0.0, 0.2, 0.5, 0.6, 0.3, 0.0)
+for i in range(6):
+    for j in range(3):
+        np_ns.Points[i, j] = r3.Point4d(float(i), 2.25 * j, np_z_u[i] + (0.3 if j == 1 else 0.0), 1.0)
+for i, kv in enumerate((0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0)):
+    np_ns.KnotsU[i] = kv
+for j, kv in enumerate((0.0, 0.0, 1.0, 1.0)):
+    np_ns.KnotsV[j] = kv
+np_srf = r3.Brep.CreateFromSurface(np_ns)
+ctx_np_open_no, _ = run("extrudesrf", [("np_srf", np_srf)], ["np_srf", "3"],
+                        opts_=[("Solid", False)])
+ctx_np_open_yes, msg_np_open = run("extrudesrf", [("np_srf", np_srf)],
+                                   ["np_srf", "SplitAtTangents=Yes", "3"],
+                                   opts_=[("Solid", False)])
+m_np_open_no = kernel.master_of(ctx_np_open_no.added[0]) if ctx_np_open_no.added else None
+m_np_open_yes = kernel.master_of(ctx_np_open_yes.added[0]) if ctx_np_open_yes.added else None
+rec_np_open_yes = kernel.recipe_of(ctx_np_open_yes.added[0]) if ctx_np_open_yes.added else None
+rep_np_open_yes = ob.from_recipe(rec_np_open_yes) if rec_np_open_yes is not None else None
+rep_np_open_no = (ob.from_recipe(dict(rec_np_open_yes, split_at_tangents=False))
+                  if rec_np_open_yes is not None else None)
+check(m_np_open_no is not None and m_np_open_yes is not None
+      and len(ob.unique_faces(m_np_open_no)) == 4
+      and len(ob.unique_faces(m_np_open_yes)) == 6
+      and not ob.is_airtight(m_np_open_yes)
+      and rep_np_open_yes is not None and rep_np_open_no is not None
+      and len(ob.unique_faces(rep_np_open_no)) == 4
+      and len(ob.unique_faces(rep_np_open_yes)) == 6,
+      f"non-planar C1 NURBS ExtrudeSrf SplitAtTangents=Yes (Solid=No): 4 -> 6 lateral faces, "
+      f"no interior wall, native replay matches ({m_np_open_no and len(ob.unique_faces(m_np_open_no))} "
+      f"-> {m_np_open_yes and len(ob.unique_faces(m_np_open_yes))}; {msg_np_open!r})")
+ctx_np_sol, msg_np_sol = run("extrudesrf", [("np_srf", np_srf)],
+                             ["np_srf", "SplitAtTangents=Yes", "3"],
+                             opts_=[("Solid", True)])
+m_np_sol = kernel.master_of(ctx_np_sol.added[0]) if ctx_np_sol.added else None
+rec_np_sol = kernel.recipe_of(ctx_np_sol.added[0]) if ctx_np_sol.added else None
+rep_np_sol = ob.from_recipe(rec_np_sol) if rec_np_sol is not None else None
+check(m_np_sol is not None and ob.is_airtight(m_np_sol)
+      and len(ob.unique_faces(m_np_sol)) == 8
+      and rel(ob.volume(m_np_sol), 67.5) < 1e-9
+      and rep_np_sol is not None and ob.is_airtight(rep_np_sol)
+      and len(ob.unique_faces(rep_np_sol)) == 8
+      and rel(ob.volume(rep_np_sol), 67.5) < 1e-9,
+      f"non-planar C1 NURBS ExtrudeSrf SplitAtTangents=Yes (Solid=Yes): airtight 8-face solid, "
+      f"vol=67.5, native replay matches ({m_np_sol and len(ob.unique_faces(m_np_sol))}; {msg_np_sol!r})")
+
+# Registered gate coverage for native ExtrudeCrv SplitAtTangents + ToBoundary replay:
+ctx_crv_no, _ = run("extrudecrv", [("Tan", tan_edge)], ["Tan", "2"])
+ctx_crv_yes, msg_crv_st = run("extrudecrv", [("Tan", tan_edge)],
+                              ["Tan", "SplitAtTangents=Yes", "2"])
+m_crv_no = kernel.master_of(ctx_crv_no.added[0]) if ctx_crv_no.added else None
+m_crv_yes = kernel.master_of(ctx_crv_yes.added[0]) if ctx_crv_yes.added else None
+rec_crv_yes = kernel.recipe_of(ctx_crv_yes.added[0]) if ctx_crv_yes.added else None
+rep_crv_yes = ob.from_recipe(rec_crv_yes) if rec_crv_yes is not None else None
+check(m_crv_no is not None and m_crv_yes is not None and rep_crv_yes is not None
+      and ob.face_types(m_crv_no) == {"EXTRUSION": 1}
+      and ob.face_types(m_crv_yes) == {"EXTRUSION": 2}
+      and ob.face_types(rep_crv_yes) == {"EXTRUSION": 2},
+      f"ExtrudeCrv SplitAtTangents=Yes splits tangent NURBS spans and replays natively "
+      f"({m_crv_no and ob.face_types(m_crv_no)} -> {m_crv_yes and ob.face_types(m_crv_yes)}; {msg_crv_st!r})")
+ctx_crv_tb, msg_crv_tb = run("extrudecrv", [("Hole", HOLE), ("Wall", wall_srf)],
+                             ["Hole", "ToBoundary", "Wall"])
+g_crv_tb = ctx_crv_tb.added[0] if ctx_crv_tb.added else None
+m_crv_tb = kernel.master_of(g_crv_tb) if g_crv_tb is not None else None
+rec_crv_tb = kernel.recipe_of(g_crv_tb) if g_crv_tb is not None else None
+rep_crv_tb = ob.from_recipe(rec_crv_tb) if rec_crv_tb is not None else None
+check(m_crv_tb is not None and rep_crv_tb is not None
+      and (rec_crv_tb or {}).get("kind") == "extrude_to_boundary"
+      and ob.is_airtight(m_crv_tb) and ob.is_airtight(rep_crv_tb)
+      and ob.face_types(m_crv_tb) == {"CYLINDER": 1, "PLANE": 2}
+      and ob.face_types(rep_crv_tb) == {"CYLINDER": 1, "PLANE": 2}
+      and rel(ob.volume(m_crv_tb), math.pi * 4.0 * 6.0) < 1e-9
+      and rel(ob.volume(rep_crv_tb), math.pi * 4.0 * 6.0) < 1e-9,
+      f"ExtrudeCrv ToBoundary to z=6 plane builds and replays exact cylinder ({msg_crv_tb!r})")
 
 print("\n-- Loft --")
 # MEASURED before: the command lofted exactly two named curves with a ruled surface and

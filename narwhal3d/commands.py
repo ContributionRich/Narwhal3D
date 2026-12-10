@@ -40,6 +40,7 @@ from . import coords
 # otherwise read as the same thing.
 from . import native_command
 from . import native_document_adapter
+from . import native_extrude_plan
 from . import native_metadata
 from . import native_primitive_modes
 from . import native_project
@@ -7182,7 +7183,25 @@ class SpiralCmd(_StickySizeMixin, _CoilCmd):
                 f"radii {radius0:g}->{radius1:g}, NURBS deviation {deviation:.3g})"), True
 
 
-def extrude_planar_profile_regions(profiles, distance, direction, both=False, solid=True):
+def _parse_to_boundary_assignment(text):
+    """Accept macro form `_ToBoundary=_Yes` / `ToBoundary=No` for MODE option ToBoundary."""
+    raw = (text or "").strip()
+    if "=" not in raw:
+        return None
+    name_part, _, value_part = raw.partition("=")
+    name = name_part.strip().lstrip("_").lower()
+    if name != "toboundary":
+        return None
+    val = value_part.strip().lstrip("_").lower()
+    if val in ("yes", "y", "on", "true", "1"):
+        return True
+    if val in ("no", "n", "off", "false", "0"):
+        return False
+    return None
+
+
+def extrude_planar_profile_regions(profiles, distance, direction, both=False, solid=True,
+                                   split_at_tangents=False):
     """Build exact prisms from two or more closed coplanar profile curves.
 
     This is the shared behavior backend for command and UI extrusion. ``PlanarSrf``
@@ -7201,7 +7220,8 @@ def extrude_planar_profile_regions(profiles, distance, direction, both=False, so
         raise ValueError("the profiles did not define a planar region")
     return [bridge.make_extrude_srf(face, distance, direction=direction,
                                     both=bool(both), solid=bool(solid),
-                                    split_profile_kinks=True)
+                                    split_profile_kinks=True,
+                                    split_at_tangents=bool(split_at_tangents))
             for face in faces]
 
 
@@ -7214,7 +7234,8 @@ def _is_planar_profile(curve):
     return bool(curve.IsClosed) and bool(curve.IsPlanar(1e-7))
 
 
-def extrude_profile_curves(profiles, distance, direction, both=False, solid=True):
+def extrude_profile_curves(profiles, distance, direction, both=False, solid=True,
+                           split_at_tangents=False):
     """Extrude a set of curve profiles along one direction, all or nothing.
 
     Two or more closed coplanar profiles form one region group (nested loops become holes,
@@ -7239,14 +7260,20 @@ def extrude_profile_curves(profiles, distance, direction, both=False, solid=True
         region_group = []
     results = []
     if region_group:
-        results.extend(extrude_planar_profile_regions(
-            region_group, distance, direction, both=both, solid=solid))
+        if split_at_tangents:
+            results.extend(extrude_planar_profile_regions(
+                region_group, distance, direction, both=both, solid=solid,
+                split_at_tangents=True))
+        else:
+            results.extend(extrude_planar_profile_regions(
+                region_group, distance, direction, both=both, solid=solid))
     for curve in profiles:
         if region_group and _is_planar_profile(curve):
             continue
         results.append(bridge.extrude_curve(
             curve, distance, direction=direction, both=bool(both),
-            solid=bool(solid) and _is_planar_profile(curve)))
+            solid=bool(solid) and _is_planar_profile(curve),
+            split_at_tangents=bool(split_at_tangents)))
     return results
 
 
@@ -7298,6 +7325,25 @@ class ExtrudeCmd(_StickyDistanceMixin, Command):
     #: Direction mode uses two points to define the extrusion axis.
     DIRECTION_STEPS = [("Base point for direction:", POINT),
                        ("Second point for direction:", POINT)]
+    #: SetBasePoint picks the reference point for a picked extrusion distance (OURS).
+    BASE_POINT_STEPS = [("Extrusion base point:", POINT)]
+    #: ToBoundary replaces the distance step with a boundary surface pick (OURS).
+    BOUNDARY_STEP = ("Select boundary surface:", OBJECTS)
+
+    def _feed(self, text, ctx):
+        # Accept toolbar macro `_ToBoundary=_Yes` / `ToBoundary=Yes` as well as bare `ToBoundary`.
+        tb = _parse_to_boundary_assignment(text)
+        if tb is True:
+            out = self.on_mode("ToBoundary", ctx)
+            self._note_mode("ToBoundary", out)
+            return out
+        if tb is False:
+            if getattr(self, "_boundary_mode", False):
+                self._boundary_mode = False
+                if self.steps and self.steps[-1] == self.BOUNDARY_STEP:
+                    self.steps = self.steps[:-1] + [("Extrusion distance:", DISTANCE)]
+            return f"{self.name}: ToBoundary=No", False
+        return super()._feed(text, ctx)
 
     def _feed_objects_multi_step(self, text, ctx):
         """Preserve the established typed one-profile flow on the new set step.
@@ -7313,37 +7359,94 @@ class ExtrudeCmd(_StickyDistanceMixin, Command):
             return None, False
         return super()._feed_objects_multi_step(text, ctx)
 
+    def _direction_pending(self):
+        return (getattr(self, "_dir_mode", False)
+                and len(self.args) < getattr(self, "_dir_arg_index", 1) + 2)
+
+    def _base_point_pending(self):
+        idx = getattr(self, "_base_point_arg_index", None)
+        return idx is not None and len(self.args) <= idx
+
     def on_mode(self, name, ctx):
-        """`Direction` -- "Pick two points to define the extruding direction", asked
-        at the distance prompt (the curve is chosen first). Inserts the two picks before
-        the distance."""
+        """Handle `Direction`, `SetBasePoint`, and `ToBoundary` modes after curve selection."""
         if name == "Direction":
             if self.step_index < 1 or getattr(self, "_dir_mode", False):
                 return f"{self.name}: choose the curve first", False
+            if self._base_point_pending():
+                return f"{self.name}: finish picking SetBasePoint before Direction", False
+            self._dir_arg_index = self.step_index
             self.steps = (self.steps[:self.step_index] + list(self.DIRECTION_STEPS)
                           + self.steps[self.step_index:])
             self._dir_mode = True
             return f"{self.name}: pick the extrusion direction", False
+        if name == "SetBasePoint":
+            if self.step_index < 1:
+                return f"{self.name}: choose the curve first", False
+            if getattr(self, "_boundary_mode", False):
+                return f"{self.name}: SetBasePoint does not apply in ToBoundary mode", False
+            if self._direction_pending():
+                return f"{self.name}: finish picking Direction before SetBasePoint", False
+            if self._base_point_pending():
+                return f"{self.name}: pick the base point first", False
+            self._base_point_arg_index = self.step_index
+            self.steps = (self.steps[:self.step_index] + list(self.BASE_POINT_STEPS)
+                          + self.steps[self.step_index:])
+            return f"{self.name}: pick the base point for extrusion distance", False
+        if name == "ToBoundary":
+            if self.step_index < 1:
+                return f"{self.name}: choose the curve first", False
+            if getattr(self, "_boundary_mode", False):
+                return f"{self.name}: select a boundary surface", False
+            if self._base_point_pending():
+                idx = self._base_point_arg_index
+                self.steps = self.steps[:idx] + self.steps[idx + len(self.BASE_POINT_STEPS):]
+                self._base_point_arg_index = None
+            if self.steps and self.steps[-1][1] == DISTANCE:
+                self.steps = self.steps[:-1] + [self.BOUNDARY_STEP]
+            else:
+                self.steps = list(self.steps) + [self.BOUNDARY_STEP]
+            self._boundary_mode = True
+            return f"{self.name}: select a boundary surface", False
         return super().on_mode(name, ctx)
 
     def on_option_set(self, option, value, ctx):
-        if option.name == "SplitAtTangents" and value:
-            return f"{self.name}: the SplitAtTangents option is not implemented yet", False
         if option.name == "Output" and value == "SubD":
             self.opt["Output"] = "Surface"
             return f"{self.name}: Output=SubD is not implemented yet", False
         return super().on_option_set(option, value, ctx)
 
     def _picked_direction(self):
-        if not getattr(self, "_dir_mode", False) or len(self.args) < 3:
+        if not getattr(self, "_dir_mode", False):
             return None
-        a, b = self.args[1], self.args[2]
-        v = tuple(b[i] - a[i] for i in range(3))
-        return cplane.normalize(v)
+        idx = getattr(self, "_dir_arg_index", 1)
+        if len(self.args) < idx + 2:
+            return None
+        try:
+            return native_extrude_plan.direction_from_points(self.args[idx], self.args[idx + 1])
+        except ValueError:
+            return None
+
+    def _picked_base_point(self):
+        idx = getattr(self, "_base_point_arg_index", None)
+        if idx is not None and len(self.args) > idx:
+            pt = self.args[idx]
+            return (float(pt[0]), float(pt[1]), float(pt[2]))
+        return None
+
+    def distance_origin(self, geom):
+        """Reference point for picked extrusion distance (SetBasePoint if set, else curve start)."""
+        bp = self._picked_base_point()
+        if bp is not None:
+            return bp
+        if geom is None:
+            return None
+        start = geom.PointAtStart
+        return (start.X, start.Y, start.Z)
 
     def _uses_options(self, geom):
         """True when the plain (rhino3dm Extrusion) route cannot express the request."""
         return (bool(self.opt.get("BothSides")) or not self.opt.get("Solid", True)
+                or bool(self.opt.get("SplitAtTangents"))
                 or getattr(self, "_dir_mode", False) or not geom.IsClosed)
 
     def _profile_names(self, ctx=None):
@@ -7419,12 +7522,10 @@ class ExtrudeCmd(_StickyDistanceMixin, Command):
 
         Without this the click is flattened onto the pane's CPlane, which in Perspective is
         world XY -- so an XY profile's height along Z was always 0 and nothing
-        extruded. The axis runs along the profile normal through a point on the curve, which is
-        exactly what `_parse_distance` then measures against, so the pick and the arithmetic
-        agree by construction.
+        extruded. The axis runs along the profile normal through the distance origin
+        (SetBasePoint if set, else a point on the curve), matching `_parse_distance`.
         """
-        dir_mode = getattr(self, "_dir_mode", False)
-        if len(self.args) != (3 if dir_mode else 1):
+        if len(self.args) >= len(self.steps) or self.steps[len(self.args)][1] != DISTANCE:
             return None                     # not the distance step
         geom = None
         if resolve is not None:
@@ -7434,12 +7535,14 @@ class ExtrudeCmd(_StickyDistanceMixin, Command):
             return None
         # Direction mode: the axis is the PICKED direction, which is what `_parse_distance`
         # measures along -- without this the click fell back onto the CPlane (the bug).
-        normal = (self._picked_direction() if dir_mode
+        normal = (self._picked_direction() if getattr(self, "_dir_mode", False)
                   else self.default_direction(geom, plane))
         if normal is None:
             return None
-        start = geom.PointAtStart
-        return ((start.X, start.Y, start.Z), normal)
+        origin = self.distance_origin(geom)
+        if origin is None:
+            return None
+        return (origin, normal)
 
     def update_extrusion_hover(self, point, axis):
         """Remember the un-sized hover side, never the typed preview's position.
@@ -7483,10 +7586,9 @@ class ExtrudeCmd(_StickyDistanceMixin, Command):
         if geom is None:
             raise ValueError("there is no curve to extrude to that point")
         point = parse_point(stripped, self._active_cplane(ctx), self._last_point())
-        start = geom.PointAtStart
+        origin = self.distance_origin(geom)
         direction = self.extrusion_direction(ctx)
-        return sum((point[i] - (start.X, start.Y, start.Z)[i]) * direction[i]
-                   for i in range(3))
+        return native_extrude_plan.signed_distance_from_base(origin, point, direction)
 
     @staticmethod
     def _delete_profiles(ctx, names):
@@ -7501,9 +7603,10 @@ class ExtrudeCmd(_StickyDistanceMixin, Command):
 
     def execute(self, ctx: NarwhalContext):
         names = self._profile_names(ctx)
-        height = self.args[-1]
         if not names:
             return f"{self.name}: select curves to extrude", True
+        if getattr(self, "_dir_mode", False) and self._picked_direction() is None:
+            return f"{self.name}: the two direction points coincide", True
 
         profiles = []
         invalid = []
@@ -7519,19 +7622,72 @@ class ExtrudeCmd(_StickyDistanceMixin, Command):
             return (f"{self.name}: multiple-profile extrusions require only curves; "
                     f"unsupported or missing: {', '.join(invalid)}"), True
 
+        split_tangents = bool(self.opt.get("SplitAtTangents"))
+        if getattr(self, "_boundary_mode", False):
+            boundary_name = self.args[-1] if self.args else None
+            boundary_geom = ctx.geom_by_name(boundary_name) if boundary_name else None
+            if boundary_geom is None:
+                return f"{self.name}: no boundary object named {boundary_name!r}", True
+            if bool(self.opt.get("BothSides")):
+                return f"{self.name}: ToBoundary cannot be combined with BothSides", True
+            direction = self.extrusion_direction(ctx)
+            solid = bool(self.opt.get("Solid", True))
+            try:
+                if len(profiles) == 1:
+                    results = [bridge.extrude_curve_to_boundary(
+                        profiles[0], boundary_geom, direction=direction,
+                        both=False, solid=solid, draft_deg=self._draft(),
+                        corners=self.opt.get("Corners", "Sharp"),
+                        flip=bool(self.opt.get("FlipAngle")),
+                        split_at_tangents=split_tangents)]
+                else:
+                    if self._draft() is not None:
+                        return (f"{self.name}: tapered extrusion of multiple profiles is not "
+                                f"implemented yet"), True
+                    if solid and any(c.IsClosed and not _is_planar_profile(c) for c in profiles):
+                        raise ValueError("a closed profile must be planar to be capped as a solid")
+                    region_group = [c for c in profiles if _is_planar_profile(c)]
+                    if len(region_group) < 2:
+                        region_group = []
+                    results = []
+                    if region_group:
+                        faces = bridge.make_planar_srf(region_group)
+                        for face in faces:
+                            results.append(bridge.make_extrude_srf_to_boundary(
+                                face, boundary_geom, direction=direction,
+                                both=False, solid=solid,
+                                split_at_tangents=split_tangents))
+                    for curve in profiles:
+                        if region_group and _is_planar_profile(curve):
+                            continue
+                        results.append(bridge.extrude_curve_to_boundary(
+                            curve, boundary_geom, direction=direction,
+                            both=False, solid=solid and _is_planar_profile(curve),
+                            split_at_tangents=split_tangents))
+            except ValueError as e:
+                return f"{self.name}: {e}", True
+            if self.opt.get("DeleteInput"):
+                self._delete_profiles(ctx, names)
+            made = [ctx.add_geometry(result, "Extrusion")[1] for result in results]
+            if len(made) == 1:
+                return f"Created {made[0]} (ToBoundary)", True
+            return f"Created {len(made)} extrusions: {', '.join(made)} (ToBoundary)", True
+
+        height = self.args[-1]
         if len(profiles) == 1:
             # Preserve the established one-profile behavior exactly: open curves, taper,
-            # BothSides / Solid=No / Direction, and the plain native Extrusion route.
+            # BothSides / Solid=No / Direction / SplitAtTangents, and the plain native route.
             geom = profiles[0]
             if self._uses_options(geom) or self._draft() is not None:
-                # BothSides / Solid=No / Direction / an open curve / a taper -- exact OCCT
+                # BothSides / Solid=No / Direction / SplitAtTangents / open / taper -- exact OCCT
                 try:
                     result = bridge.extrude_curve(
                         geom, height, direction=self.extrusion_direction(ctx),
                         both=bool(self.opt.get("BothSides")),
                         solid=bool(self.opt.get("Solid", True)), draft_deg=self._draft(),
                         corners=self.opt.get("Corners", "Sharp"),
-                        flip=bool(self.opt.get("FlipAngle")))
+                        flip=bool(self.opt.get("FlipAngle")),
+                        split_at_tangents=split_tangents)
                 except ValueError as e:
                     return f"{self.name}: {e}", True
             else:
@@ -7551,10 +7707,17 @@ class ExtrudeCmd(_StickyDistanceMixin, Command):
                 return (f"{self.name}: tapered extrusion of multiple profiles is not "
                         f"implemented yet"), True
             try:
-                results = extrude_profile_curves(
-                    profiles, height, self.extrusion_direction(ctx),
-                    both=bool(self.opt.get("BothSides")),
-                    solid=bool(self.opt.get("Solid", True)))
+                if split_tangents:
+                    results = extrude_profile_curves(
+                        profiles, height, self.extrusion_direction(ctx),
+                        both=bool(self.opt.get("BothSides")),
+                        solid=bool(self.opt.get("Solid", True)),
+                        split_at_tangents=True)
+                else:
+                    results = extrude_profile_curves(
+                        profiles, height, self.extrusion_direction(ctx),
+                        both=bool(self.opt.get("BothSides")),
+                        solid=bool(self.opt.get("Solid", True)))
             except ValueError as e:
                 return f"{self.name}: {e}", True
 
@@ -8007,18 +8170,119 @@ class ExtrudeSrfCmd(_StickyDistanceMixin, Command):
         opts.Option("ToBoundary", opts.MODE, help="Extrude the object to a boundary surface."),
         opts.Option("SplitAtTangents", opts.TOGGLE, default=False,
                     help="Tangent boundary points become joined edges, not kinks."),
+        # OURS: match ExtrudeCrv SetBasePoint flow per issue #51.
+        opts.Option("SetBasePoint", opts.MODE,
+                    help="Specify the first point for a picked extrusion distance."),
     )
+    DIRECTION_STEPS = [("Base point for direction:", POINT),
+                       ("Second point for direction:", POINT)]
+    BASE_POINT_STEPS = [("Extrusion base point:", POINT)]
+    BOUNDARY_STEP = ("Select boundary surface:", OBJECTS)
+
+    def _feed(self, text, ctx):
+        # Accept toolbar macro `_ToBoundary=_Yes` / `ToBoundary=Yes` as well as bare `ToBoundary`.
+        tb = _parse_to_boundary_assignment(text)
+        if tb is True:
+            out = self.on_mode("ToBoundary", ctx)
+            self._note_mode("ToBoundary", out)
+            return out
+        if tb is False:
+            if getattr(self, "_boundary_mode", False):
+                self._boundary_mode = False
+                if self.steps and self.steps[-1] == self.BOUNDARY_STEP:
+                    self.steps = self.steps[:-1] + [("Extrusion distance:", DISTANCE)]
+            return f"{self.name}: ToBoundary=No", False
+        return super()._feed(text, ctx)
+
+    def _direction_pending(self):
+        return (getattr(self, "_dir_mode", False)
+                and len(self.args) < getattr(self, "_dir_arg_index", 1) + 2)
+
+    def _base_point_pending(self):
+        idx = getattr(self, "_base_point_arg_index", None)
+        return idx is not None and len(self.args) <= idx
+
+    def on_mode(self, name, ctx):
+        """Handle `Direction`, `SetBasePoint`, and `ToBoundary` after surface selection."""
+        if name == "Direction":
+            if self.step_index < 1 or getattr(self, "_dir_mode", False):
+                return f"{self.name}: choose the surface first", False
+            if self._base_point_pending():
+                return f"{self.name}: finish picking SetBasePoint before Direction", False
+            self._dir_arg_index = self.step_index
+            self.steps = (self.steps[:self.step_index] + list(self.DIRECTION_STEPS)
+                          + self.steps[self.step_index:])
+            self._dir_mode = True
+            return f"{self.name}: pick the extrusion direction", False
+        if name == "SetBasePoint":
+            if self.step_index < 1:
+                return f"{self.name}: choose the surface first", False
+            if getattr(self, "_boundary_mode", False):
+                return f"{self.name}: SetBasePoint does not apply in ToBoundary mode", False
+            if self._direction_pending():
+                return f"{self.name}: finish picking Direction before SetBasePoint", False
+            if self._base_point_pending():
+                return f"{self.name}: pick the base point first", False
+            self._base_point_arg_index = self.step_index
+            self.steps = (self.steps[:self.step_index] + list(self.BASE_POINT_STEPS)
+                          + self.steps[self.step_index:])
+            return f"{self.name}: pick the base point for extrusion distance", False
+        if name == "ToBoundary":
+            if self.step_index < 1:
+                return f"{self.name}: choose the surface first", False
+            if getattr(self, "_boundary_mode", False):
+                return f"{self.name}: select a boundary surface", False
+            if self._base_point_pending():
+                idx = self._base_point_arg_index
+                self.steps = self.steps[:idx] + self.steps[idx + len(self.BASE_POINT_STEPS):]
+                self._base_point_arg_index = None
+            if self.steps and self.steps[-1][1] == DISTANCE:
+                self.steps = self.steps[:-1] + [self.BOUNDARY_STEP]
+            else:
+                self.steps = list(self.steps) + [self.BOUNDARY_STEP]
+            self._boundary_mode = True
+            return f"{self.name}: select a boundary surface", False
+        return super().on_mode(name, ctx)
 
     def on_option_set(self, option, value, ctx):
-        if option.name == "SplitAtTangents":
-            return "ExtrudeSrf: the SplitAtTangents option is not implemented yet", False
         return super().on_option_set(option, value, ctx)
+
+    def _picked_direction(self):
+        if not getattr(self, "_dir_mode", False):
+            return None
+        idx = getattr(self, "_dir_arg_index", 1)
+        if len(self.args) < idx + 2:
+            return None
+        try:
+            return native_extrude_plan.direction_from_points(self.args[idx], self.args[idx + 1])
+        except ValueError:
+            return None
+
+    def _picked_base_point(self):
+        idx = getattr(self, "_base_point_arg_index", None)
+        if idx is not None and len(self.args) > idx:
+            pt = self.args[idx]
+            return (float(pt[0]), float(pt[1]), float(pt[2]))
+        return None
+
+    def distance_origin(self, geom):
+        """Reference point for picked extrusion distance (SetBasePoint if set, else vertex 0)."""
+        bp = self._picked_base_point()
+        if bp is not None:
+            return bp
+        if not isinstance(geom, r3.Brep) or len(geom.Vertices) == 0:
+            return None
+        v = geom.Vertices[0].Location
+        return (v.X, v.Y, v.Z)
 
     def _surface(self, ctx):
         name = self.args[0] if self.args else None
         return name, ctx.geom_by_name(name) if name else None
 
     def _direction(self, ctx, geom):
+        picked = self._picked_direction()
+        if picked is not None:
+            return picked
         return self.direction_for(geom, self._active_cplane(ctx))
 
     @staticmethod
@@ -8032,44 +8296,76 @@ class ExtrudeSrfCmd(_StickyDistanceMixin, Command):
         return tuple(float(c) for c in z) if z is not None else (0.0, 0.0, 1.0)
 
     def axis_constraint(self, plane, resolve=None):
-        """Constrain the distance click to the extrusion axis through the first vertex.
-
-        ``_parse_distance`` measures from the same point. Without this constraint, a
-        perspective click can land on the CPlane and produce zero extrusion distance.
-        """
-        if len(self.args) != 1 or resolve is None:
+        """Constrain the distance click to the extrusion axis through the distance origin."""
+        if len(self.args) >= len(self.steps) or self.steps[len(self.args)][1] != DISTANCE:
             return None                     # not the distance step
-        geom = resolve(self.args[0])
-        if not isinstance(geom, r3.Brep) or len(geom.Vertices) == 0:
+        if resolve is None or not self.args:
             return None
-        v = geom.Vertices[0].Location
-        return ((v.X, v.Y, v.Z), self.direction_for(geom, plane))
+        geom = resolve(self.args[0])
+        origin = self.distance_origin(geom)
+        if origin is None:
+            return None
+        direction = (self._picked_direction() if getattr(self, "_dir_mode", False)
+                     else self.direction_for(geom, plane))
+        if direction is None:
+            return None
+        return (origin, direction)
 
     def _parse_distance(self, text, ctx):
         """A typed number, or a PICKED location: its signed distance along the extrusion
-        direction from the surface's first vertex (as ExtrudeCrv)."""
+        direction from the distance origin (SetBasePoint if set, else vertex 0)."""
         stripped = (text or "").strip()
         try:
             return parse_number(stripped)
         except ValueError:
             pass
         _n, geom = self._surface(ctx)
-        if not isinstance(geom, r3.Brep) or len(geom.Vertices) == 0:
+        origin = self.distance_origin(geom)
+        if origin is None:
             raise ValueError("there is no surface to extrude to that point")
         point = parse_point(stripped, self._active_cplane(ctx), self._last_point())
-        v = geom.Vertices[0].Location
         d = self._direction(ctx, geom)
-        return sum((point[i] - (v.X, v.Y, v.Z)[i]) * d[i] for i in range(3))
+        return native_extrude_plan.signed_distance_from_base(origin, point, d)
 
     def execute(self, ctx: NarwhalContext):
         name, geom = self._surface(ctx)
-        distance = self.args[1] if len(self.args) > 1 else None
+        if getattr(self, "_dir_mode", False) and self._picked_direction() is None:
+            return "ExtrudeSrf: the two direction points coincide", True
         if not isinstance(geom, (r3.Brep, r3.Extrusion)):
             return f"ExtrudeSrf: {name!r} is not a surface", True
+        direction = self._direction(ctx, geom)
+        solid_flag = bool(self.opt.get("Solid", False))
+        split_tangents = bool(self.opt.get("SplitAtTangents"))
+        if getattr(self, "_boundary_mode", False):
+            boundary_name = self.args[-1] if self.args else None
+            boundary_geom = ctx.geom_by_name(boundary_name) if boundary_name else None
+            if boundary_geom is None:
+                return f"ExtrudeSrf: no boundary object named {boundary_name!r}", True
+            if bool(self.opt.get("BothSides")):
+                return "ExtrudeSrf: ToBoundary cannot be combined with BothSides", True
+            try:
+                solid = bridge.make_extrude_srf_to_boundary(
+                    geom, boundary_geom, direction=direction,
+                    both=False, solid=solid_flag,
+                    split_at_tangents=split_tangents)
+            except ValueError as e:
+                return f"ExtrudeSrf: {e}", True
+            if self.opt.get("DeleteInput"):
+                ob = ctx.object_by_name(name) if hasattr(ctx, "object_by_name") else None
+                if ob is not None:
+                    _remove_object_from_scene(ob)
+                oid = ctx.model.object_id_by_name(name)
+                if oid is not None:
+                    ctx.model.remove_object(oid)
+            _, display = ctx.add_geometry(solid, "Extrusion")
+            return f"Created {display} (ToBoundary)", True
+
+        distance = self.args[-1] if len(self.args) > 1 else None
         try:
             solid = bridge.make_extrude_srf(
-                geom, distance, direction=self._direction(ctx, geom),
-                both=bool(self.opt.get("BothSides")), solid=bool(self.opt.get("Solid", True)))
+                geom, distance, direction=direction,
+                both=bool(self.opt.get("BothSides")), solid=solid_flag,
+                split_at_tangents=split_tangents)
         except ValueError as e:
             return f"ExtrudeSrf: {e}", True
         if self.opt.get("DeleteInput"):
