@@ -47,6 +47,28 @@ def require_native_host_service():
     return True
 
 
+def _main_window_context():
+    """OURS: the window context the retired bpy timer gave each read.
+
+    The host-core pump ticks at the top of wm_event_do_handlers, before any window is
+    current, so `bpy.context.window` is None there and a reader that opens UI (the
+    modeling review: `ai_modeling_approval('INVOKE_DEFAULT')`) fails its poll --
+    MEASURED on the A7 runtime as `application_read_failed`. Python because only bpy
+    can override the context; C++ could set it in the tick, at the cost of a runtime
+    rebuild.
+    """
+    import contextlib
+    import bpy
+    context = bpy.context
+    if getattr(context, "window", None) is not None:
+        return contextlib.nullcontext()
+    windows = getattr(getattr(context, "window_manager", None), "windows", None)
+    if not windows:
+        return contextlib.nullcontext()
+    window = windows[0]
+    return context.temp_override(window=window, screen=window.screen)
+
+
 class _NativeHost:
     """OURS: A7 (the only automation host). Rust's
     automation_core host_service owns both descriptors, framing, readiness and
@@ -137,7 +159,8 @@ class _NativeHost:
                     self._reader.validate(name, args)
                 else:
                     validate_arguments(name, args)
-                result = self._reader.read(name, args)
+                with _main_window_context():
+                    result = self._reader.read(name, args)
                 if type(result) is not dict:
                     raise ReadError("read_failed")
                 data = json.dumps(result, ensure_ascii=True, allow_nan=False,

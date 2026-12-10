@@ -95,7 +95,8 @@ class HostTests(unittest.TestCase):
         assistant = types.ModuleType(self.package + ".ai_assistant")
         assistant._load_workflow_library = lambda: self.library
         sys.modules[assistant.__name__] = assistant
-        self.bpy = types.SimpleNamespace(app=types.SimpleNamespace(version_string="5.2.2"))
+        self.bpy = types.SimpleNamespace(app=types.SimpleNamespace(version_string="5.2.2"),
+                                         context=types.SimpleNamespace(window=object()))
         self.stack = contextlib.ExitStack()
         self.stack.enter_context(patch.dict(sys.modules, {"bpy": self.bpy}))
         self.stack.enter_context(patch.dict(os.environ, {}, clear=True))
@@ -186,6 +187,34 @@ class HostTests(unittest.TestCase):
         with self.assertRaisesRegex(self.host.NativeHostServiceUnavailable,
                                     "narwhal_host_core_service_register, narwhal_host_core_service_unregister"):
             self.startup_check([])
+
+    def test_read_runs_with_the_main_window_current(self):
+        # The native pump ticks before a window is current; a reader that opens UI
+        # (the modeling review) needs the window the retired bpy timer provided.
+        window = types.SimpleNamespace(screen=object())
+        overrides, seen = [], []
+
+        @contextlib.contextmanager
+        def temp_override(**kw):
+            overrides.append(kw)
+            self.bpy.context.window = kw["window"]
+            try:
+                yield
+            finally:
+                self.bpy.context.window = None
+        self.bpy.context = types.SimpleNamespace(
+            window=None, window_manager=types.SimpleNamespace(windows=[window]),
+            temp_override=temp_override)
+        host = self.attach()
+        read = host._reader.read
+        host._reader.read = lambda name, args: (seen.append(self.bpy.context.window), read(name, args))[1]
+        self.assertEqual(self.execute(host, "narwhal.application_info")[0], 0)
+        self.assertEqual(seen, [window])
+        self.assertEqual(overrides, [dict(window=window, screen=window.screen)])
+        # Already inside a window (a timer or handler): no second override.
+        self.bpy.context.window = window
+        self.assertEqual(self.execute(host, "narwhal.application_info")[0], 0)
+        self.assertEqual(len(overrides), 1)
 
     def test_tiny_buffer_closes_instead_of_overrunning(self):
         host = self.attach()
@@ -635,6 +664,9 @@ def mutation_checks():
          ('if handle <= 0:', "if handle == 0:")),
         (HostTests, "test_startup_refuses_runtime_without_host_service_by_name",
          ("if not hasattr(module, name)]", "if False]")),
+        (HostTests, "test_read_runs_with_the_main_window_current",
+         ("                with _main_window_context():\n                    result = self._reader.read(name, args)",
+          "                result = self._reader.read(name, args)")),
         (HostTests, "test_tiny_buffer_closes_instead_of_overrunning",
          ("if len(data) > capacity:\n                return 3", "if False:\n                return 3")),
         (HostTests, "test_busy_detach_keeps_the_handle",
