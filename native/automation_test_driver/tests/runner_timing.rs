@@ -332,9 +332,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
 // and PR #456 (Extend Join=Yes and Join=No output planner and integration suite).
 // Gate29 integration: union of the #456 Extend Join suite and the selection-state suite.
+// and PR #302 (Circle/Arc Tangent solver Rust retirement: spike/test_tangent_circle.py).
 const REVIEWED_DISPATCH_SHA: &str =
-    "62e91bda2a0969c5a4661a454a9e189388bdf54d8d6b84877d0baef42bed255e";
-const REVIEWED_ADDITIONS: [&str; 81] = [
+    "0fff63c7eae35be8ce4e0d7e794d4ccf6c1ae3d939e89b24daaa0bd2ea6ad921";
+const REVIEWED_ADDITIONS: [&str; 82] = [
     r#"    if [[ -n "${NARWHAL_AUTOMATION_PUMP_BLENDER:-}" ]]; then
         # A7 owned GUI (takes the shared GUI lock): needs a runtime built with the host-core
         # service export and the automation library from this source staged where the app loads it.
@@ -537,6 +538,8 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_cut_policy.py
 "#,
     r#"    spike/test_native_fillet.py
+"#,
+    r#"    spike/test_tangent_circle.py
 "#,
     // A4 painter-4: the live native-painter pixel suite (behind the GUI lock).
     r#"    run "Native painter exact pixels live (Draw-list ABI 4)" "$PYTHON" spike/test_native_painter_gui.py --launch
