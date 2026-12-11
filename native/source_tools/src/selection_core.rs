@@ -713,6 +713,23 @@ fn run_cargo(crate_dir: &Path, args: &[String], epoch: u64) -> Result<(), String
     Ok(())
 }
 
+pub fn resolve_cargo_target_dir(
+    crate_dir: &Path,
+    cargo_target_dir: Option<&std::ffi::OsStr>,
+) -> PathBuf {
+    match cargo_target_dir.filter(|value| !value.is_empty()) {
+        Some(value) => {
+            let path = PathBuf::from(value);
+            if path.is_relative() {
+                crate_dir.join(path)
+            } else {
+                path
+            }
+        }
+        None => crate_dir.join("target"),
+    }
+}
+
 fn compile_artifacts(
     crate_dir: &Path,
     epoch: u64,
@@ -722,10 +739,8 @@ fn compile_artifacts(
         let clean_cmd = cargo_command("clean", "")?;
         run_cargo(crate_dir, &clean_cmd, epoch)?;
     }
-    let target_root = std::env::var_os("CARGO_TARGET_DIR")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| crate_dir.join("target"));
+    let env_target = std::env::var_os("CARGO_TARGET_DIR");
+    let target_root = resolve_cargo_target_dir(crate_dir, env_target.as_deref());
     let mut outputs = BTreeMap::new();
     for spec in PLATFORMS {
         let build_cmd = cargo_command("build", spec.target)?;
@@ -831,7 +846,7 @@ pub fn replace_output(staging: &Path, output: &Path) -> Result<(), String> {
         fs::remove_dir_all(output)
             .map_err(|e| format!("cannot remove previous output {}: {e}", output.display()))?;
     }
-    if let Some(parent) = output.parent() {
+    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     }
@@ -911,24 +926,44 @@ fn one_build(
     Ok((staging, manifest))
 }
 
-pub fn build(
-    crate_dir: &Path,
-    output: &Path,
-    epoch: u64,
-    reproducible: bool,
-) -> Result<Value, String> {
-    let output_parent = output
+pub fn resolve_output_dir(output: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let absolute = if output.is_absolute() {
+        output.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| format!("cannot determine working directory: {e}"))?
+            .join(output)
+    };
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    let output_parent = normalized
         .parent()
+        .filter(|p| !p.as_os_str().is_empty())
         .ok_or_else(|| format!("output path has no parent: {}", output.display()))?;
     fs::create_dir_all(output_parent)
         .map_err(|e| format!("cannot create {}: {e}", output_parent.display()))?;
     let canonical_parent = output_parent
         .canonicalize()
         .map_err(|e| format!("cannot resolve {}: {e}", output_parent.display()))?;
-    let output_name = output
+    let output_name = normalized
         .file_name()
         .ok_or_else(|| format!("output path has no filename: {}", output.display()))?;
     let resolved_output = canonical_parent.join(output_name);
+    Ok((canonical_parent, resolved_output))
+}
+
+pub fn build(
+    crate_dir: &Path,
+    output: &Path,
+    epoch: u64,
+    reproducible: bool,
+) -> Result<Value, String> {
+    let (canonical_parent, resolved_output) = resolve_output_dir(output)?;
 
     // Fail closed before compiling if output is a symlink or unowned directory.
     if let Ok(meta) = fs::symlink_metadata(&resolved_output) {

@@ -7,10 +7,10 @@
 use narwhal_source_tools::selection_core::{
     build_self_check, cargo_command, cargo_environment, is_valid_sha256, parse_elf_exports,
     parse_elf_header, parse_elf_max_glibc, parse_elf_needed, parse_pe_objdump, pe_timestamp,
-    replace_output, sha256_file, source_aggregate, source_inventory,
-    verify_directory_with_inspector, verify_self_check, write_staging_with_inspector, ABI_VERSION,
-    COMPONENT, EXPECTED_EXPORTS, LINUX_NEEDED, MANIFEST_NAME, PLATFORMS, RUST_TOOLCHAIN,
-    WINDOWS_IMPORTS,
+    replace_output, resolve_cargo_target_dir, resolve_output_dir, sha256_file, source_aggregate,
+    source_inventory, verify_directory_with_inspector, verify_self_check,
+    write_staging_with_inspector, ABI_VERSION, COMPONENT, EXPECTED_EXPORTS, LINUX_NEEDED,
+    MANIFEST_NAME, PLATFORMS, RUST_TOOLCHAIN, WINDOWS_IMPORTS,
 };
 use serde_json::{json, Value};
 use std::{
@@ -487,4 +487,43 @@ fn cli_self_checks_and_argument_validation() {
         .output()
         .unwrap();
     assert!(!missing_arg.status.success());
+}
+
+#[test]
+fn relative_output_dir_and_cargo_target_dir_resolve_cleanly() {
+    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+
+    // Single-segment relative path, "./" prefix, trailing separator, and "." all resolve cleanly.
+    let (parent, resolved) = resolve_output_dir(Path::new("rel-selcore-out")).unwrap();
+    assert_eq!(parent, cwd);
+    assert_eq!(resolved, cwd.join("rel-selcore-out"));
+
+    let (parent_dot, resolved_dot) = resolve_output_dir(Path::new("./rel-selcore-out/")).unwrap();
+    assert_eq!(parent_dot, cwd);
+    assert_eq!(resolved_dot, cwd.join("rel-selcore-out"));
+
+    let (parent_cur, resolved_cur) = resolve_output_dir(Path::new(".")).unwrap();
+    assert_eq!(resolved_cur, cwd);
+    assert_eq!(parent_cur, cwd.parent().unwrap());
+
+    // Relative CARGO_TARGET_DIR resolves against crate_dir (matching Cargo's current_dir),
+    // while absolute CARGO_TARGET_DIR is preserved verbatim.
+    let crate_path = crate_dir();
+    assert_eq!(
+        resolve_cargo_target_dir(&crate_path, None),
+        crate_path.join("target")
+    );
+    assert_eq!(
+        resolve_cargo_target_dir(&crate_path, Some(std::ffi::OsStr::new(""))),
+        crate_path.join("target")
+    );
+    assert_eq!(
+        resolve_cargo_target_dir(&crate_path, Some(std::ffi::OsStr::new("custom-target"))),
+        crate_path.join("custom-target")
+    );
+    let abs_target = std::env::temp_dir().join("narwhal-abs-target");
+    assert_eq!(
+        resolve_cargo_target_dir(&crate_path, Some(abs_target.as_os_str())),
+        abs_target
+    );
 }
