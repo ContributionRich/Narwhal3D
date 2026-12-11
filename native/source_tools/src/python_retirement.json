@@ -155,22 +155,46 @@
         "_newton",
         "_solve2",
         "_boxes_overlap",
-        "_segment_closest"
+        "_segment_closest",
+        "_native_point_hits",
+        "_split_mid",
+        "_velocity",
+        "_dedupe",
+        "_is_linear_enough",
+        "_point_line_dist",
+        "_in01",
+        "_clamp"
       ],
-      "bytes": 4795,
+      "bytes": 7150,
       "native_adapter": "narwhal3d/native_intersect.py",
-      "native_replacement": "native/pure_core/src/curvex.rs narwhal_pure_core_curve_curve_hits",
-      "status": "twin",
-      "reachable": "ArcCurve and other unsupported classes always run Python; NURBS is native only on Linux, polylines only on linux-x86_64 after a runtime parity check; a missing library or any exception replays Python",
+      "native_replacement": "native/pure_core/src/curvex.rs narwhal_pure_core_curve_curve_hits and narwhal_pure_core_curve_curve_record_hits",
+      "status": "retired",
+      "reachable": "none: intersect._point_hits calls only native_intersect.point_hits, which sends two NurbsCurves to the arrays export and any pair with an ArcCurve, LineCurve, PolylineCurve or PolyCurve (nested, arcs included) to the record export on every platform; a curve Rust does not read (a BrepEdge, an invalid NURBS curve or arc, a declined record) or malformed arguments raise native_intersect.CurveIntersectRefused by name, Split, Trim and Intersect report it, a missing library raises NativeIntersectError, and the platform gates are gone",
       "evidence": {
         "tests": [
-          "spike/test_native_intersect.py",
-          "native/pure_core/tests/curvex_host_cases.rs"
+          "native/pure_core/tests/curvex_arc_frozen.rs",
+          "native/pure_core/tests/fixtures/curvex_arc_frozen_linux.tsv",
+          "native/pure_core/tests/fixtures/curvex_arc_parts_linux.tsv",
+          "native/pure_core/tests/curvex_record_witnesses.rs",
+          "native/pure_core/tests/curvex_host_cases.rs",
+          "spike/test_native_intersect.py"
         ],
-        "mutants": []
+        "mutants": [
+          "native/pure_core/src/curvex.rs ArcDeFuzz disabled: arc_bbox_and_split_match_the_sdk_bit_for_bit RED",
+          "native/pure_core/src/curvex.rs NurbsCurveArc span threshold without ON_SQRT_EPSILON: arc parts fixture RED",
+          "native/pure_core/src/curvex.rs ON_ArcCurve::Trim coincident-ends check dropped: arc parts fixture RED",
+          "native/pure_core/src/curvex.rs Split angle mapping skipped: arc parts and arc pairs fixtures RED",
+          "native/pure_core/src/curvex.rs arc box of the end points only: arc parts and arc pairs fixtures RED",
+          "native/pure_core/src/curvex.rs record user data kept: arc pairs fixture RED",
+          "native/pure_core/src/curvex.rs ON_ArcCurve::IsValid circle test inverted: arc pairs fixture RED",
+          "narwhal3d/native_intersect.py ArcCurve dropped from the record classes: spike/test_native_intersect.py RED",
+          "narwhal3d/native_intersect.py PolyCurve segment-validity exemption dropped: spike/test_native_intersect.py RED",
+          "narwhal3d/native_intersect.py IsValid check dropped: spike/test_native_intersect.py two named-refusal checks RED",
+          "narwhal3d/native_intersect.py two NurbsCurves sent to the record export: spike/test_native_intersect.py routing check RED"
+        ]
       },
       "issue": 306,
-      "note": "Evidence is mostly native-versus-Python parity; frozen Rust goldens are required before retirement."
+      "note": "The retired recursion's answers on 245 arc pairs (seed 20261213: arcs and circles, radii 1e-3 to 1e3, re-domained, reversed and trimmed; polycurves of arcs and lines; against lines, cubics, polylines, arcs, circles, polycurves and rational NURBS circles; tangent, touching, nested, user-string and .3dm-read cases) are frozen with rhino3dm 8.35.0 Linux x86_64 (captured twice, byte-identical), with 4,462 SDK ArcCurve GetBoundingBox/Split rows. A local check of all 19,735 overlapping curve pairs in the owner's sample files against the retired recursion: 0 declines on the production routes, 0 mismatches. A polycurve whose IsValid fails only for its layout (a closed segment) is answered: its segments must be valid. Generators backed up locally."
     },
     {
       "id": "intersect-polyline-parity-witnesses",

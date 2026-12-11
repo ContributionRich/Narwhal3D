@@ -597,11 +597,6 @@
     "rows_sha256": "631022ee75f768e417a7e478b1aadb83b432dbc3c037395ac3133306d5f326c9"
   },
   "PURE_CORE_CURVE_HITS_EXPORT": "narwhal_pure_core_curve_curve_hits",
-  "PURE_CORE_CURVE_HITS_QUALIFIED_PLATFORMS": {
-    "$set": [
-      "linux"
-    ]
-  },
   "PURE_CORE_CURVE_HITS_IDENTITY": {
     "export": "narwhal_pure_core_curve_curve_hits",
     "hits": [
@@ -616,16 +611,6 @@
     "hits_sha256": "2026c8b8c27d50195edbca80fdcf337725e50254662e0dd219112c0add05c8c0"
   },
   "PURE_CORE_CURVE_RECORD_HITS_EXPORT": "narwhal_pure_core_curve_curve_record_hits",
-  "PURE_CORE_CURVE_RECORD_HITS_QUALIFIED_PLATFORMS": {
-    "$set": [
-      {
-        "$tuple": [
-          "linux",
-          "x86_64"
-        ]
-      }
-    ]
-  },
   "PURE_CORE_CURVE_RECORD_HITS_IDENTITY": {
     "export": "narwhal_pure_core_curve_curve_record_hits",
     "hits": [
