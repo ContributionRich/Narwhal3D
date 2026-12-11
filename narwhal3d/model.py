@@ -1889,7 +1889,9 @@ class NarwhalModel:
                     raise ValueError('snapshot contains an invalid material definition')
         linetypes = getattr(snap, 'linetypes', None)
         if linetypes is not None:
-            _purge_groups_api().linetype_table_validate(linetypes)
+            api = _purge_groups_api()
+            if not (type(linetypes) is bytes and linetypes == api.EMPTY_LINETYPE_TABLE_V50):
+                api.linetype_table_validate(linetypes)
 
     def restore(self, snap, rollback=None) -> int:
         """Make the document equal to `snap`. A failed command passes its

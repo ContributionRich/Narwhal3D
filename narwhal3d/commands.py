@@ -15267,7 +15267,7 @@ class PurgeCmd(Command):
     """
 
     name = "Purge"
-    description = "Purge unused layers, groups or materials (the other unused types are not implemented)."
+    description = "Purge unused layers, groups, linetypes or materials (the other unused types are not implemented)."
     steps = []
     records_undo = True        # deleting layers is a document change
     options = (
@@ -15299,12 +15299,12 @@ class PurgeCmd(Command):
         return ("Purge: choose what to purge "
                 "(Annotation Styles / Bitmaps / Block Definitions / Environments / "
                 "Groups / Hatch Patterns / Layers / Linetypes / Materials / Textures). "
-                "Only Layers, Groups and Materials are implemented."), False
+                "Only Layers, Groups, Linetypes and Materials are implemented."), False
 
     def execute(self, ctx):
         # A bare Enter with no option: nothing was chosen. Say so by name rather
         # than guessing (the explicit-refusal policy) -- a bare `Purge` must not purge everything.
-        return ("Purge: no type chosen; only the Layers, Groups and Materials options are implemented "
+        return ("Purge: no type chosen; only the Layers, Groups, Linetypes and Materials options are implemented "
                 "(the other types are not built yet)"), True
 
     def on_mode(self, name, ctx):
