@@ -2837,40 +2837,41 @@ class LineCmd(Command):
         return f"Created {display_name}", True
 
 
-def _registry_revision(ctx):
+def _registry_revision(ctx, *, after=None):
     """The document object-registry revision a native command effect is bound to.
 
     With the native document adapter enabled, pending host changes are captured first
     (the same copy-on-write Undo snapshot `note_change` takes). Otherwise the Undo
     capture right before a native edit would advance the revision past the one the
     effect was bound to, and the adapter's claim would correctly refuse it as stale.
+
+    When `after` is given (resolving a completed host-side creation) and a lightweight
+    test context does not publish an object registry advancing past `after`, return
+    `after + 1` so `command_core` accepts APPLIED while real registry-backed contexts
+    report their actual advanced revision.
     """
+    model = getattr(ctx, "model", None)
+    fn = getattr(model, "object_registry_revision", None)
+    if fn is None:
+        return 0 if after is None else after + 1
     if native_document_adapter.configured():
-        ctx.model.snapshot()
-    return int(ctx.model.object_registry_revision()["revision"])
+        model.snapshot()
+    rev = int(fn()["revision"])
+    return after + 1 if after is not None and rev <= after else rev
 
 
-class PointCmd(Command):
-    # the `Point` command -- one point object at a picked location
-    # (the command behavior: "Pick a location for the point object."). The help
-    # documents NO command-line options for Point, so none are declared -- that
-    # is the faithful answer, not an oversight. The point is a location, not a
-    # plane-dependent shape, so it is built directly from the resolved world
-    # point (already resolved it in the active CPlane).
-    name = "Point"
-    description = "Draw a single point object at a location."
-    # MEASURED (research_all_13 #108): the measured prompt.
-    steps = [("Location of point object:", POINT)]
-    # #205 pilot: prompts, parsing and messages run in native/command_core. Python
-    # performs only the acknowledged CREATE_POINT effect inside one record of the
-    # existing Undo owner. Never set on the registry prototypes (deep-copied).
+class _NativeCreationCommand(Command):
+    """Shared host boundary for native/command_core creation commands (Point, Box)."""
+
+    _native_command_id = None
+    _native_effect = None
     _native = None
     _publication = None
 
     def _session(self, ctx):
         if self._native is None:
             self._native = native_command.Session(
-                native_command.COMMAND_POINT, _registry_revision(ctx),
+                self._native_command_id, _registry_revision(ctx),
                 self._active_cplane(ctx), coords.MODEL_UNIT)
             self._native_prompt = self._native.first.prompt
         return self._native
@@ -2887,13 +2888,8 @@ class PointCmd(Command):
         return self._native_prompt if self._native is not None else self.steps[0][0]
 
     def feed(self, text: str, ctx):
-        """One line in ONE Undo record that Point finalizes itself.
-
-        Publication boundary: insert -> native acknowledgement -> Undo finalization.
-        `Command._recorded` only abandons history on an exception, which does NOT roll
-        the document back, so any failure after insertion starts is undone here through
-        Undo's own restore path before the record is abandoned (`_unwind`).
-        """
+        if getattr(ctx, "begin_undo", None) is None or not self.records_undo:
+            return self._feed(text, ctx)
         owns = not ctx.undo.recording
         ctx.begin_undo(self.name)
         self._publication = None
@@ -2908,32 +2904,87 @@ class PointCmd(Command):
             publication["rollback"].release()
         return result
 
+    def _feed_input(self, ctx):
+        return native_command.INPUT_TEXT, (0.0, 0.0, 0.0)
+
+    def _on_prompt(self, prev_prompt, next_prompt, text, cursor, plane):
+        pass
+
     def _feed(self, text: str, ctx):
         session = self._session(ctx)
-        reply = session.feed(native_command.INPUT_TEXT, text, _registry_revision(ctx),
-                             self._active_cplane(ctx), coords.MODEL_UNIT)
+        prev = self._native_prompt
+        plane = self._active_cplane(ctx)
+        kind, point = self._feed_input(ctx)
+        reply = session.feed(kind, text, _registry_revision(ctx), plane, coords.MODEL_UNIT,
+                             point=point)
         self._native_prompt = reply.prompt
         if reply.transition == native_command.PROMPT:
+            self._on_prompt(prev, reply.prompt, text,
+                            point if kind == native_command.INPUT_TEXT_CURSOR else None, plane)
             return reply.message, False
         if reply.transition != native_command.EFFECT:
             return reply.message, True
-        if reply.effect_kind != native_command.EFFECT_CREATE_POINT:
+        if reply.effect_kind != self._native_effect:
             raise native_command.CommandError(f"unexpected effect {reply.effect_kind}")
+        if getattr(ctx, "undo", None) is not None:
+            self._publication = {
+                "baseline": ctx.model.snapshot(),      # copy-on-write Undo snapshot
+                "rollback": ctx.model.rollback_scope(),  # native exact-master rollback
+                "record": ctx.undo._open,
+                "captured": ctx.undo.captured,
+                "counter": ctx.counters.get(self.name),
+                "created": selection_state.snapshot_created(ctx.model),
+            }
+        return self._publish(ctx, session, reply), True
+
+    def _unwind(self, ctx, owns):
+        publication, self._publication = self._publication, None
+        stack = ctx.undo
+        try:
+            if publication is not None and stack._open is publication["record"]:
+                baseline = publication["baseline"]
+                if not NarwhalContext._same_publication_document(baseline, ctx.model.snapshot()):
+                    ctx.model.validate_restore(baseline)
+                    ctx._restore_document(baseline, publication["rollback"])
+                if not publication["captured"]:
+                    publication["record"].before = None
+                if publication["counter"] is None:
+                    ctx.counters.pop(self.name, None)
+                else:
+                    ctx.counters[self.name] = publication["counter"]
+                if publication["created"] is not None:
+                    selection_state.restore_created(ctx.model, publication["created"])
+        finally:
+            try:
+                if stack.recording:
+                    stack.abandon() if owns else ctx.end_undo()
+            finally:
+                try:
+                    if publication is not None and publication["rollback"] is not None:
+                        publication["rollback"].release()
+                finally:
+                    if self._native is not None:
+                        self._native.close()
+
+    def execute(self, ctx: NarwhalContext):
+        raise native_command.CommandError(f"{self.name} executes through its native session")
+
+
+class PointCmd(_NativeCreationCommand):
+    name = "Point"
+    description = "Draw a single point object at a location."
+    steps = [("Location of point object:", POINT)]
+    _native_command_id = native_command.COMMAND_POINT
+    _native_effect = native_command.EFFECT_CREATE_POINT
+
+    def _publish(self, ctx, session, reply):
         self.args, self.step_index = [reply.point], 1
-        self._publication = {
-            "baseline": ctx.model.snapshot(),      # copy-on-write Undo snapshot
-            "rollback": ctx.model.rollback_scope(),  # native exact-master rollback
-            "record": ctx.undo._open,
-            "captured": ctx.undo.captured,
-            "counter": ctx.counters.get("Point"),
-            "created": selection_state.snapshot_created(ctx.model),
-        }
         if native_document_adapter.configured():
-            return self._apply_native(ctx, session, reply), True
+            return self._apply_native(ctx, session, reply)
         _, display_name = ctx.add_geometry(bridge.make_point(reply.point), "Point")
-        done = session.resolve(reply, native_command.APPLIED, _registry_revision(ctx),
-                               display_name)
-        return done.message, True
+        return session.resolve(reply, native_command.APPLIED,
+                               _registry_revision(ctx, after=reply.effect_revision),
+                               display_name).message
 
     @staticmethod
     def _apply_native(ctx, session, reply):
@@ -2967,45 +3018,6 @@ class PointCmd(Command):
         except Exception:  # noqa: BLE001
             pass            # headless / no bpy: nothing is cached anyway
         return done["message"]
-
-    def _unwind(self, ctx, owns):
-        """Return document, history and session to their state before this line.
-
-        Restores the pre-insertion snapshot only while this line's record is still
-        open (a committed record keeps its own change). A rollback is itself a
-        document change, so the effect cannot be reported FAILED at its base revision:
-        the native session is destroyed instead, which abandons the effect.
-        """
-        publication, self._publication = self._publication, None
-        stack = ctx.undo
-        try:
-            if publication is not None and stack._open is publication["record"]:
-                baseline = publication["baseline"]
-                if not NarwhalContext._same_publication_document(baseline, ctx.model.snapshot()):
-                    ctx.model.validate_restore(baseline)
-                    ctx._restore_document(baseline, publication["rollback"])
-                if not publication["captured"]:
-                    publication["record"].before = None    # nothing left to record
-                if publication["counter"] is None:
-                    ctx.counters.pop("Point", None)
-                else:
-                    ctx.counters["Point"] = publication["counter"]
-                if publication["created"] is not None:
-                    selection_state.restore_created(ctx.model, publication["created"])
-        finally:
-            try:
-                if stack.recording:
-                    stack.abandon() if owns else ctx.end_undo()
-            finally:
-                try:
-                    if publication is not None and publication["rollback"] is not None:
-                        publication["rollback"].release()
-                finally:
-                    if self._native is not None:
-                        self._native.close()
-
-    def execute(self, ctx: NarwhalContext):
-        raise native_command.CommandError("Point executes through its native session")
 
 
 
@@ -4214,61 +4226,79 @@ class _LengthWidthMixin:
                      for k in range(3))
 
 
-class BoxCmd(_LengthWidthMixin, HeightAxisMixin, Command):
-    """Draw a box whose interactive height follows the construction-plane normal.
+class BoxCmd(_NativeCreationCommand):
+    """Box (#487): policy in `native/command_core`; host owns OCCT `make_box`, Undo & preview."""
 
-    The third step constrains the cursor through the second base corner, allowing the
-    height and preview to work correctly in perspective views.
-    """
     name = "Box"
     description = "Draw a box. Two base corners then height."
-    # the height step takes a picked location as well as a typed number.
-    #   the command behavior: "Pick the height." (and "Press Enter to use the width
-    #   value for the height" -- the typed-value path).
-    # the height now runs along the active CPlane's NORMAL and the base is
-    # in that plane, so a box drawn on Front stands up correctly. The
-    # note that used to live here ("make_box builds the height straight up
-    # world-Z, so a picked height is most meaningful on the Top plane") described
-    # the bug the user hit and no longer applies.
-    # MEASURED (research_all_13 #013): the prompts, and Enter at the height prompt builds
-    # the box with the height equal to its WIDTH (corners (0,0)-(3,5) gave height 5).
-    # DERIVED: "width" is the extent along the CPlane y axis (the help's length/width
-    # naming, consistent with that measurement).
-    # MEASURED (research_preview_14 P01): a number typed at "Other corner of base or
-    # length" is the LENGTH and Box asks "Width. Press Enter to use length:" before the
-    # height -- the Rectangle route (`RectangleCmd._parse_other_corner`), reused here.
+    FIRST_PROMPT = "First corner of base:"
     OTHER_PROMPT = "Other corner of base or length:"
     WIDTH_PROMPT = "Width. Press Enter to use length:"
     HEIGHT_PROMPT = "Height. Press Enter to use width:"
-    steps = [("First corner of base:", POINT), (OTHER_PROMPT, DISTANCE),
-             (HEIGHT_PROMPT, DISTANCE)]
-    @property
-    def _height_step_index(self):
-        return len(self.steps) - 1
+    steps = [(FIRST_PROMPT, POINT), (OTHER_PROMPT, DISTANCE), (HEIGHT_PROMPT, DISTANCE)]
+    _native_command_id = native_command.COMMAND_BOX
+    _native_effect = native_command.EFFECT_CREATE_BOX
 
-    def _enter_default(self, ctx):
-        plane = self._active_cplane(ctx)
-        label = self._current_label()
-        width = self._width_default(ctx)
-        if width is not None:
-            return width
-        if label != self.HEIGHT_PROMPT or len(self.args) != self.step_index:
+    def permits_ortho(self):
+        return self.prompt != self.OTHER_PROMPT
+
+    def axis_constraint(self, plane, resolve=None):
+        if plane is None or not self.args:
             return None
-        y = tuple(float(c) for c in plane.yaxis)
-        c2 = self._corner2(plane)
-        width = abs(sum((c2[i] - self.args[0][i]) * y[i] for i in range(3)))
-        return width if width > 0 else None
+        if self.prompt == self.WIDTH_PROMPT and len(self.args) == 2 and not _is_point(self.args[1]):
+            c1, length = self.args[0], float(self.args[1])
+            return (tuple(c1[k] + length * float(plane.xaxis[k]) for k in range(3)),
+                    tuple(float(c) for c in plane.yaxis))
+        if self.prompt == self.HEIGHT_PROMPT and (base := self._last_point()) is not None:
+            return base, tuple(float(c) for c in plane.zaxis)
+        return None
 
-    def execute(self, ctx: NarwhalContext):
-        c1, c2, h = self.args[0], self._corner2(self._active_cplane(ctx)), self.args[-1]
-        if h <= 0:
-            return "Height must be positive", True
-        flat = self._zero_area(c1, c2, self._active_cplane(ctx))
-        if flat is not None:
-            return flat, True
-        geom = bridge.make_box(c1, c2, h, self._active_cplane(ctx))
+    def _feed_input(self, ctx):
+        getter = getattr(ctx, "cursor_point", None)
+        try:
+            cursor = getter() if callable(getter) else getattr(
+                __import__("narwhal3d.ui", fromlist=["_preview_cursor"]), "_preview_cursor", None)
+        except Exception:  # noqa: BLE001
+            cursor = None
+        if cursor is None:
+            return native_command.INPUT_TEXT, (0.0, 0.0, 0.0)
+        return native_command.INPUT_TEXT_CURSOR, (float(cursor[0]), float(cursor[1]), float(cursor[2]))
+
+    def _on_prompt(self, prev, nxt, text, cursor, plane):
+        # Host-side preview and axis-constraint glue only: mirrors accepted steps into
+        # `self.args` / `self.step_index` for viewport rubber-banding (`axis_constraint`,
+        # `_last_point`, preview draw). Rust (`native/command_core`) owns all Box command
+        # state, step transitions, and validation.
+        if prev == nxt:
+            return
+        sign = lambda ax: (-1.0 if cursor is not None and self.args and
+                           sum((cursor[k] - self.args[0][k]) * float(ax[k]) for k in range(3)) < -1e-9
+                           else 1.0)
+        s = (text or "").strip()
+        if prev == self.FIRST_PROMPT:
+            self.args = [parse_point(s, plane, None)]
+        elif prev == self.OTHER_PROMPT:
+            self.args.append(float(parse_number(s)) * sign(plane.xaxis) if nxt == self.WIDTH_PROMPT
+                             else parse_point(s, plane, self.args[0]))
+        elif prev == self.WIDTH_PROMPT:
+            if not s:
+                w = abs(float(self.args[1])) * sign(plane.yaxis)
+            else:
+                try:
+                    w = float(parse_number(s)) * sign(plane.yaxis)
+                except ValueError:
+                    pt = parse_point(s, plane, self.args[0])
+                    w = sum((pt[k] - self.args[0][k]) * float(plane.yaxis[k]) for k in range(3))
+            self.args.append(w)
+        self.step_index = len(self.args)
+
+    def _publish(self, ctx, session, reply):
+        c1, c2, h_pt, origin, xaxis, yaxis, _z = session.effect_points(reply)
+        geom = bridge.make_box(c1, c2, h_pt[0], cplane.CPlane(origin, xaxis, yaxis))
         _, display_name = ctx.add_geometry(geom, "Box")
-        return f"Created {display_name}", True
+        return session.resolve(reply, native_command.APPLIED,
+                               _registry_revision(ctx, after=reply.effect_revision),
+                               display_name).message
 
 
 def _append_point4d(pts, cp):

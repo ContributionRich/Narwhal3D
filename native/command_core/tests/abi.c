@@ -281,6 +281,70 @@ int main(void) {
     CHECK(circle_out[1][0] == 1.0 && circle_out[2][1] == 1.0 && circle_out[3][0] == 2.5);
     CHECK(nc_session_destroy(created.session) == NC_OK);
     CHECK(nc_session_count() == 0);
+    /* Box (#487): corner, typed length/width with negative cursor side, and Enter at height
+     * (taking width 4, not length 10) become one CREATE_BOX effect with 7 points:
+     * {corner1, corner2, {height, 0, 0}, plane.origin, plane.x, plane.y, plane.z}. */
+    NcSessionConfig boxing = {NC_ABI_VERSION, sizeof boxing, NC_COMMAND_BOX, 0, 5, NULL};
+    r = reply();
+    created = nc_session_create(&boxing, &r);
+    CHECK(created.status == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    const char *box_c1 = "0,0,0", *box_len = "10", *box_wid = "4";
+    memset(&input, 0, sizeof input);
+    input.version = NC_ABI_VERSION;
+    input.size = sizeof input;
+    input.request = 1;
+    input.document_revision = 5;
+    input.kind = NC_INPUT_TEXT;
+    input.text = (const uint8_t *)box_c1;
+    input.text_len = strlen(box_c1);
+    r = reply();
+    CHECK(nc_session_feed(created.session, &input, &r) == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    memset(&input, 0, sizeof input);
+    input.version = NC_ABI_VERSION;
+    input.size = sizeof input;
+    input.request = 2;
+    input.document_revision = 5;
+    input.kind = NC_INPUT_TEXT_CURSOR;
+    input.point[0] = -5.0; input.point[1] = -5.0; input.point[2] = 0.0;
+    input.text = (const uint8_t *)box_len;
+    input.text_len = strlen(box_len);
+    r = reply();
+    CHECK(nc_session_feed(created.session, &input, &r) == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    CHECK(r.prompt_len == strlen("Width. Press Enter to use length:"));
+    CHECK(memcmp(prompt, "Width. Press Enter to use length:", r.prompt_len) == 0);
+    input.request = 3;
+    input.text = (const uint8_t *)box_wid;
+    input.text_len = strlen(box_wid);
+    r = reply();
+    CHECK(nc_session_feed(created.session, &input, &r) == NC_OK && r.transition == NC_TRANSITION_PROMPT);
+    CHECK(r.prompt_len == strlen("Height. Press Enter to use width:"));
+    CHECK(memcmp(prompt, "Height. Press Enter to use width:", r.prompt_len) == 0);
+    memset(&input, 0, sizeof input);
+    input.version = NC_ABI_VERSION;
+    input.size = sizeof input;
+    input.request = 4;
+    input.document_revision = 5;
+    input.kind = NC_INPUT_ENTER;
+    r = reply();
+    CHECK(nc_session_feed(created.session, &input, &r) == NC_OK);
+    CHECK(r.transition == NC_TRANSITION_EFFECT && r.effect_kind == NC_EFFECT_CREATE_BOX);
+    CHECK(r.point[0] == 0.0 && r.point[1] == 0.0 && r.point[2] == 0.0);
+    double box_out[7][3];
+    memset(&points, 0, sizeof points);
+    points.version = NC_ABI_VERSION;
+    points.size = sizeof points;
+    points.request = 4;
+    points.effect = r.effect;
+    points.points = box_out;
+    points.points_capacity = 7;
+    CHECK(nc_session_effect_points(created.session, &points) == NC_OK && points.count == 7);
+    CHECK(box_out[0][0] == 0.0 && box_out[0][1] == 0.0 && box_out[0][2] == 0.0);
+    CHECK(box_out[1][0] == -10.0 && box_out[1][1] == -4.0 && box_out[1][2] == 0.0);
+    CHECK(box_out[2][0] == 4.0 && box_out[2][1] == 0.0 && box_out[2][2] == 0.0);
+    CHECK(box_out[3][0] == 0.0 && box_out[3][1] == 0.0 && box_out[3][2] == 0.0);
+    CHECK(box_out[4][0] == 1.0 && box_out[5][1] == 1.0 && box_out[6][2] == 1.0);
+    CHECK(nc_session_destroy(created.session) == NC_OK);
+    CHECK(nc_session_count() == 0);
 
     /* Selection (#223): SelAll takes the visible line, never the hidden one. */
     NcSelectionObject objs[2] = {{(const uint8_t *)"L1", 2, NC_OBJECT_CURVE, 0, 0, 0, NULL, 0, NULL, 0, NULL, 0},

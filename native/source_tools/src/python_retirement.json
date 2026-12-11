@@ -2952,6 +2952,36 @@
       },
       "issue": 312,
       "note": "Recorded when the gate29 merge retired both earlier native_nearest.py twins (surface-grid-parity, offset-surface-refinement) and left this sampling fallback unnamed. Retirement needs a Rust ArcCurve sample route and a span-budget-free PolyCurve route; until then PointAt sampling stays the fallback."
+    },
+    {
+      "id": "box-command-step-policy",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "BoxCmd._height_step_index",
+        "BoxCmd._enter_default",
+        "BoxCmd.execute"
+      ],
+      "bytes": 1082,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/engine.rs CommandId::Box / Session::box_step / Session::box_payload (NC_COMMAND_BOX=14, NC_EFFECT_CREATE_BOX=13) via narwhal3d/native_command.py",
+      "status": "retired",
+      "reachable": "none: BoxCmd inherits _NativeCreationCommand and delegates all corner/length/width/height/Enter/cursor-sign/refusal policy to native/command_core; Python retains only host bridge.make_box OCCT publication, Undo and viewport preview/axis glue",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs::box_two_corners_and_height_then_claim_and_resolve",
+          "native/command_core/tests/sessions.rs::box_typed_length_enter_width_enter_height_and_10x4_enter_height",
+          "native/command_core/tests/sessions.rs::box_negative_cursor_side_directs_typed_length_and_width",
+          "native/command_core/tests/sessions.rs::box_refusals_zero_height_zero_area_zero_dims_and_non_finite",
+          "native/command_core/tests/sessions.rs::box_escape_and_enter_cancel_midway_with_no_effect_and_cplane_read_at_height",
+          "native/command_core/tests/catalog_abi.rs"
+        ],
+        "mutants": [
+          "native/command_core/src/engine.rs Box Enter-at-height uses plane.x (length) instead of plane.y (width): box_typed_length_enter_width_enter_height_and_10x4_enter_height RED",
+          "retired symbol reintroduced in commands.py (BoxCmd._enter_default / BoxCmd._height_step_index / BoxCmd.execute): python_retirement ledger check RED"
+        ]
+      },
+      "issue": 487,
+      "note": "Diagonal/3Point/Vertical/Center variants remain out of scope (compatibility path). _LengthWidthMixin stays in commands.py because PlaneCmd still uses it."
     }
   ]
 }
