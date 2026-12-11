@@ -482,41 +482,44 @@ pub unsafe extern "C" fn narwhal_ui_toolbar_query(
     capacity: usize,
     required: *mut usize,
 ) -> u32 {
-    if !raw_span_is_valid(required.cast_const(), 1)
-        || input_len == 0
-        || !raw_span_is_valid(input, input_len)
-        || !raw_span_is_valid(output.cast_const(), capacity)
-    {
-        return 1;
-    }
-    let Some(in_r) = byte_range(input, input_len) else {
-        return 1;
-    };
-    let Some(out_r) = byte_range(output.cast_const(), capacity) else {
-        return 1;
-    };
-    let Some(req_r) = byte_range(required.cast_const(), 1) else {
-        return 1;
-    };
-    if overlaps(in_r, out_r) || overlaps(in_r, req_r) || overlaps(out_r, req_r) {
-        return 1;
-    }
-    std::ptr::write(required, 0);
-    if input_len > MAX_QUERY_BYTES || capacity > MAX_QUERY_BYTES {
-        return 3;
-    }
-    let payload = std::slice::from_raw_parts(input, input_len);
-    let bytes = match query(op, payload) {
-        Ok(b) => b,
-        Err(rc) => return rc,
-    };
-    std::ptr::write(required, bytes.len());
-    if output.is_null() && capacity == 0 {
-        return 0;
-    }
-    if capacity < bytes.len() {
-        return 3;
-    }
-    std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len());
-    0
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if !raw_span_is_valid(required.cast_const(), 1)
+            || input_len == 0
+            || !raw_span_is_valid(input, input_len)
+            || !raw_span_is_valid(output.cast_const(), capacity)
+        {
+            return 1;
+        }
+        let Some(in_r) = byte_range(input, input_len) else {
+            return 1;
+        };
+        let Some(out_r) = byte_range(output.cast_const(), capacity) else {
+            return 1;
+        };
+        let Some(req_r) = byte_range(required.cast_const(), 1) else {
+            return 1;
+        };
+        if overlaps(in_r, out_r) || overlaps(in_r, req_r) || overlaps(out_r, req_r) {
+            return 1;
+        }
+        std::ptr::write(required, 0);
+        if input_len > MAX_QUERY_BYTES || capacity > MAX_QUERY_BYTES {
+            return 3;
+        }
+        let payload = std::slice::from_raw_parts(input, input_len);
+        let bytes = match query(op, payload) {
+            Ok(b) => b,
+            Err(rc) => return rc,
+        };
+        std::ptr::write(required, bytes.len());
+        if output.is_null() && capacity == 0 {
+            return 0;
+        }
+        if capacity < bytes.len() {
+            return 3;
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len());
+        0
+    }))
+    .unwrap_or(4)
 }
