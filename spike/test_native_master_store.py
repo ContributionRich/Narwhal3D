@@ -407,6 +407,247 @@ class ProductionBindingTests(unittest.TestCase):
         self.assertLess(store.stats()['snapshots'], before,
                         'retired history payloads did not release their captures')
 
+    def _sha_chain(self):
+        """Box + cylinder -> BooleanDifference -> Move -> FilletEdge, then Undo x3 and
+        Redo x3. Returns, per visited state, the sorted SHA256 of every object's exact
+        master bytes with its (volume, face types, airtight)."""
+        from narwhal3d.native_history import NativeUndoStack
+        model = published()
+        ctx = HeadlessContext(model)
+
+        def state_of():
+            out = []
+            for fobj in model.file.Objects:
+                entry = kernel.master_store_entry(fobj.Geometry)
+                if entry is not None:
+                    out.append((entry['sha256'], repr(summary(kernel.master_of(fobj.Geometry)))))
+            return tuple(sorted(out))
+
+        model.add_object(bridge.make_box((0, 0, 0), (10, 10, 0), 10), 'target', 0)
+        model.add_object(bridge.make_cylinder((3, 5, -1), 1, 12), 'cutter', 0)
+        states = [state_of()]
+        boolean = commands.BooleanDifferenceCmd()
+        boolean.args = [['target'], ['cutter']]
+        boolean._recorded(ctx, lambda: boolean.execute(ctx))
+        name = next(n for n in self.ids(model) if n.startswith('Boolean_'))
+        states.append(state_of())
+        ctx.selection = [name]
+        run_command(ctx, 'move', ['0,0,0', '25,0,0'])
+        states.append(state_of())
+        oid = self.ids(model)[name]
+        fillet = type(commands.COMMANDS['filletedge'])()
+
+        def apply_fillet():
+            geom = model.file.Objects.FindId(oid).Geometry
+            filleted = bridge.bevel_edges_occt(geom, 0.5, edge_indices=[1])
+            self.assertIsNotNone(filleted, bridge.last_occt_decline())
+            ctx.note_change(fillet.name)
+            model.replace_geometry(oid, filleted)
+        fillet._recorded(ctx, apply_fillet)
+        states.append(state_of())
+        filleted = summary(kernel.object_master(oid))
+        self.assertIn('CYLINDER', filleted[1])
+        self.assertTrue(filleted[2], 'fillet not airtight')
+        self.assertEqual(len(set(states)), 4, 'every step must change the exact masters')
+        visited = []
+        for _ in range(3):
+            ctx.undo_last()
+            visited.append(state_of())
+        for _ in range(3):
+            ctx.redo_last()
+            visited.append(state_of())
+        self.assertEqual(visited, states[2::-1] + states[1:],
+                         'Undo/Redo did not return each state\'s exact masters')
+        self.assertIsInstance(ctx.undo._backend, NativeUndoStack)
+        return states + visited
+
+    def test_history_drives_restore_byte_identical_to_python_path(self):
+        """A1 step 1: Undo/Redo restore is driven by the history (`restore_masters`, by
+        payload, binary lists) and yields byte-identical masters, state for state, to
+        the host-handle restore it replaces."""
+        from narwhal3d.native_history import NativeUndoStack
+        calls = []
+        native = NativeUndoStack.restore_masters
+
+        def counted(stack, payload, keys, objects):
+            calls.append((len(keys), len(objects)))
+            return native(stack, payload, keys, objects)
+        NativeUndoStack.restore_masters = counted
+        try:
+            routed = self._sha_chain()
+        finally:
+            NativeUndoStack.restore_masters = native
+        self.assertTrue(any(k for k, _ in calls) and any(o for _, o in calls),
+                        f'Undo/Redo did not restore keys and objects natively: {calls}')
+        # The pre-step-1 route: the same history-owned capture, restored by handle.
+        adopt = kernel.MasterStoreSnapshot.adopt_into_history
+        kernel.MasterStoreSnapshot.adopt_into_history = (
+            lambda snap, attach, restore: adopt(snap, attach, None))
+        try:
+            calls.clear()
+            legacy = self._sha_chain()
+        finally:
+            kernel.MasterStoreSnapshot.adopt_into_history = adopt
+        self.assertEqual(calls, [])
+        self.assertEqual(routed, legacy, 'native restore differs from the Python path')
+
+    def _rollback_chain(self):
+        """Box + cylinder -> BooleanDifference -> FilletEdge -> Move, then a command that
+        replaces the solid, deletes the live exact master and FAILS: its rollback must
+        return every exact master to the pre-command state. Returns the SHA256 state
+        per step (and after the rollback)."""
+        model = published()
+        ctx = HeadlessContext(model)
+
+        def state_of():
+            out = []
+            for fobj in model.file.Objects:
+                entry = kernel.master_store_entry(fobj.Geometry)
+                if entry is None:
+                    self.assertIsNone(kernel.master_key_of(fobj.Geometry),
+                                      f'{fobj.Attributes.Name} lost its exact master')
+                    continue
+                out.append((fobj.Attributes.Name, entry['sha256'],
+                            repr(summary(kernel.master_of(fobj.Geometry)))))
+            return tuple(sorted(out))
+
+        model.add_object(bridge.make_box((0, 0, 0), (10, 10, 0), 10), 'target', 0)
+        model.add_object(bridge.make_cylinder((3, 5, -1), 1, 12), 'cutter', 0)
+        states = [state_of()]
+        boolean = commands.BooleanDifferenceCmd()
+        boolean.args = [['target'], ['cutter']]
+        boolean._recorded(ctx, lambda: boolean.execute(ctx))
+        name = next(n for n in self.ids(model) if n.startswith('Boolean_'))
+        oid = self.ids(model)[name]
+        states.append(state_of())
+        fillet = type(commands.COMMANDS['filletedge'])()
+
+        def apply_fillet():
+            filleted = bridge.bevel_edges_occt(model.file.Objects.FindId(oid).Geometry,
+                                               0.5, edge_indices=[1])
+            self.assertIsNotNone(filleted, bridge.last_occt_decline())
+            ctx.note_change(fillet.name)
+            model.replace_geometry(oid, filleted)
+        fillet._recorded(ctx, apply_fillet)
+        states.append(state_of())
+        self.assertIn('CYLINDER', summary(kernel.object_master(oid))[1])
+        ctx.selection = [name]
+        run_command(ctx, 'move', ['0,0,0', '25,0,0'])
+        states.append(state_of())
+        self.assertEqual(len(set(states)), 4, 'every step must change the exact masters')
+        store = kernel.master_store()
+        open_before = store.open_rollbacks()
+        taken = []
+        scope = model.rollback_scope
+
+        def recorded_scope():
+            rollback = scope()
+            taken.extend([rollback.token] if rollback is not None else [])
+            return rollback
+        model.rollback_scope = recorded_scope
+        moved_key = kernel.master_key_of(model.file.Objects.FindId(oid).Geometry)
+
+        def failing_paste(ctx_, fragment, rehydrate):
+            # The command changes the exact masters, then fails part-way.
+            model.replace_geometry(oid, bridge.make_box((0, 0, 0), (1, 1, 0), 1))
+            self.assertTrue(store.drop(moved_key), 'the live moved master was not dropped')
+            self.assertEqual(store.open_rollbacks(), open_before + len(taken))
+            raise RuntimeError('forced failure')
+        real = commands._paste_document_fragment
+        commands._paste_document_fragment = failing_paste
+        try:
+            with self.assertRaisesRegex(RuntimeError, 'forced failure'):
+                commands._apply_document_fragment(ctx, None)
+        finally:
+            commands._paste_document_fragment = real
+        states.append(state_of())
+        self.assertEqual(states[-1], states[-2], 'rollback did not restore the exact masters')
+        self.assertEqual(kernel.object_master_handle(oid)[0], moved_key)
+        self.assertEqual(store.open_rollbacks(), open_before, 'the rollback scope stayed open')
+        for token in taken:
+            with self.assertRaisesRegex(kernel.KernelError, 'absent'):
+                store.snapshots_equal(token, token)   # Rust freed the rollback capture
+        return states
+
+    def test_failed_command_rolls_back_through_native_token(self):
+        """A1 step 3: a failed command rolls the exact masters back through its native
+        rollback scope (never the snapshot's own capture), byte-identical per state to
+        the snapshot-capture route it replaces, and Rust frees the scope."""
+        calls = []
+        native = kernel.MasterRollback.restore_objects
+
+        def counted(token, objects):
+            calls.append(token.token)
+            return native(token, objects)
+        snapshot_restore = kernel.MasterStoreSnapshot.restore
+
+        def refuse(*_a, **_k):
+            raise AssertionError('a rollback used the snapshot capture')
+        kernel.MasterRollback.restore_objects = counted
+        try:
+            routed = self._rollback_chain()
+            self.assertTrue(calls, 'the rollback did not use its native token')
+            # During a rollback no snapshot capture may be restored.
+            kernel.MasterStoreSnapshot.restore = refuse
+            try:
+                self._rollback_chain()
+            finally:
+                kernel.MasterStoreSnapshot.restore = snapshot_restore
+        finally:
+            kernel.MasterRollback.restore_objects = native
+        # The pre-step-3 route: the baseline snapshot's own capture.
+        scope = model_module.NarwhalModel.rollback_scope
+        model_module.NarwhalModel.rollback_scope = lambda self: None
+        try:
+            legacy = self._rollback_chain()
+        finally:
+            model_module.NarwhalModel.rollback_scope = scope
+        self.assertEqual(routed, legacy, 'the native rollback differs from the snapshot path')
+        gc.collect()   # release the three chains' Undo captures before the next test counts
+
+    def test_rollback_token_is_freed_natively_and_refuses_by_name(self):
+        store = kernel.master_store()
+        open_before = store.open_rollbacks()
+        outer = kernel.master_rollback()
+        inner = kernel.master_rollback()       # never released by the host
+        self.assertEqual(store.open_rollbacks(), open_before + 2)
+        self.assertFalse(store.release(outer.token), 'a history release freed a rollback scope')
+        self.assertEqual(store._release_v1(outer.token), 13)   # rollback scope, by name
+        outer.release()
+        self.assertEqual(store.open_rollbacks(), open_before, 'Rust freed the nested scope')
+        with self.assertRaisesRegex(kernel.KernelError, 'absent'):
+            store.rollback_restore(inner.token, whole=True)
+        inner.release()                        # already freed with its enclosing scope
+        # Named keys come back exactly even for a master no object is bound to.
+        proxy = drilled_box()
+        key = kernel.master_key_of(proxy)
+        entry = kernel.master_store_entry(proxy)
+        with kernel.master_rollback() as scope:
+            self.assertTrue(store.drop(key))
+            self.assertIsNone(kernel.master_store_entry(proxy))
+            self.assertEqual(scope.restore([key]), 1)
+        self.assertEqual(kernel.master_store_entry(proxy), entry)
+        self.assertEqual(store.open_rollbacks(), open_before)
+
+    def test_history_restore_refuses_by_name(self):
+        """A retired payload's capture cannot be restored: the history refuses by name."""
+        from narwhal3d.native_history import HistoryError
+        model = published()
+        ctx = HeadlessContext(model)
+        model.add_object(bridge.make_box((0, 0, 0), (10, 10, 0), 10), 'target', 0)
+        ctx.selection = ['target']
+        run_command(ctx, 'move', ['0,0,0', '5,0,0'])
+        stack = ctx.undo._backend
+        value = next(v for v in stack._arena.values() if getattr(v, 'masters', None))
+        snap = value.masters
+        ctx.undo.clear()
+        gc.collect()
+        with self.assertRaises(HistoryError) as caught:
+            snap.restore_objects([self.ids(model)['target']])
+        self.assertIn(caught.exception.code, ('invalid_payload',))
+        with self.assertRaises(kernel.KernelError):
+            snap.restore(None)
+
     def test_native_adapter_edits_release_bindings(self):
         """The #234 adapter deletes through rhino3dm's ORIGINAL callables (no table hook),
         marks the registry natively, then projects the ids (`note_native_edit`)."""
@@ -552,12 +793,23 @@ MUTANTS = [
     # Adoption keeps the Python release alive (the capture would be released twice).
     ('narwhal3d/kernel/__init__.py', '        self._finalizer.detach()', '        pass'),
     # Undo no longer restores the record's native capture.
-    ('narwhal3d/model.py', 'kernel.master_store_restore(snap.masters,',
-     '(lambda *a: 0)(snap.masters,'),
+    ('narwhal3d/model.py', "kernel.master_store_restore(masters, (entry['geometry'] for",
+     "(lambda *a: 0)(masters, (entry['geometry'] for"),
     # A stale decoded shape is served for a handle the store no longer holds.
     ('narwhal3d/kernel/__init__.py',
      '        return None  # the authority holds no master',
      '        return next((v for (k, _g), v in _DECODED.items() if k == key), None)  #'),
+    # The history does not drive restore: the host restores by capture handle again.
+    ('narwhal3d/kernel/__init__.py', '        self._history = restore', '        pass'),
+    # The history restore drops the key list (entries are not reinstated).
+    ('narwhal3d/kernel/__init__.py', "            return self._history(data, b'')[0] if data else 0",
+     "            return self._history(b'', b'')[0] if data else 0"),
+    # The history restore drops the object list (bindings stay as they are).
+    ('narwhal3d/kernel/__init__.py', "            return self._history(b'', data)[1]",
+     "            return self._history(b'', b'')[1]"),
+    # A refusal is swallowed instead of raised by name.
+    ('narwhal3d/native_history.py', '                raise HistoryError(code)',
+     '                return 0, 0'),
     # Undo forgets the record's object bindings.
     ('narwhal3d/kernel/__init__.py', '        snapshot.restore_objects(objects)', '        pass'),
     # A changed copy rewrites the shared key instead of publishing a new one.
@@ -598,6 +850,28 @@ MUTANTS = [
     # A released master still bound at collection time is forgotten, never collected.
     ('narwhal3d/kernel/__init__.py', '                _MASTER_DEFERRED.add(key)',
      '                pass'),
+    # -- A1 step 3: failed-command rollback through a native rollback scope --
+    # The rollback scope drops the key list (entries are not reinstated).
+    ('narwhal3d/kernel/__init__.py',
+     "return master_store().rollback_restore(self.token, keys=data)[0] if data else 0",
+     "return master_store().rollback_restore(self.token, keys=b'')[0] if data else 0"),
+    # The rollback scope drops the object list (bindings stay as the command left them).
+    ('narwhal3d/kernel/__init__.py',
+     "        return master_store().rollback_restore(self.token, objects=data)[1]",
+     "        return 0"),
+    # Closing a scope no longer frees its capture natively.
+    ('narwhal3d/kernel/__init__.py', '                master_store().rollback_release(token)',
+     '                pass'),
+    # A rollback restores from the snapshot's own capture instead of its scope.
+    ('narwhal3d/model.py',
+     "        masters = rollback if rollback is not None else getattr(snap, 'masters', None)",
+     "        masters = getattr(snap, 'masters', None)"),
+    # The failed paste rolls back without its scope.
+    ('narwhal3d/commands.py', '        ctx.model.restore(before, rollback)\n        materials',
+     '        ctx.model.restore(before)\n        materials'),
+    # The failed paste never closes its scope.
+    ('narwhal3d/commands.py', '    finally:\n        if rollback is not None:\n            rollback.release()\n\n\ndef _remove_clipboard',
+     '    finally:\n        pass\n\n\ndef _remove_clipboard'),
 ]
 
 

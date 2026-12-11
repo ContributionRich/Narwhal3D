@@ -391,6 +391,14 @@ mod masters {
             json!({"op":"attach_masters","history":h,"payload":spare,"snapshot":u64::MAX}),
             "masters_unknown",
         );
+        // A command-rollback token is never adopted by a history record.
+        let token = with_store(|s| s.rollback_take()).unwrap();
+        reject(
+            &mut r,
+            json!({"op":"attach_masters","history":h,"payload":spare,"snapshot":token}),
+            "masters_rollback",
+        );
+        assert_eq!(with_store(|s| s.rollback_release(token)), Ok(1));
         run(
             &mut r,
             json!({"op":"drop_payload","history":h,"payload":spare}),
@@ -421,5 +429,71 @@ mod masters {
         attach(&mut r, h, p, s);
         run(&mut r, json!({"op":"close","history":h}));
         assert!(!ms::snapshot_exists(s));
+    }
+
+    /// Step 1: the HISTORY drives the restore. Move -> Undo -> Redo, each restore taken
+    /// by payload id from the capture that payload owns (binary key and object lists),
+    /// never by a capture handle the host names.
+    #[test]
+    fn history_restore_masters_reinstates_keys_and_bindings_by_payload() {
+        let object = *b"a1-history-obj-2";
+        let (k0, k1) = (b"m-a1r-box".as_slice(), b"m-a1r-moved".as_slice());
+        let (b0, b1) = (b"BinTools r box".to_vec(), b"BinTools r moved".to_vec());
+        let mut r = Registry::default();
+        let h = create(&mut r);
+        let g0 = with_store(|s| s.put(k0, &b0, b"TopoDS_Solid")).unwrap().0;
+        with_store(|s| s.bind_object(&object, k0, g0)).unwrap();
+        begin(&mut r, h);
+        let before = payload(&mut r, h);
+        attach(&mut r, h, before, snapshot());
+        run(&mut r, json!({"op":"capture","history":h,"payload":before}));
+        let g1 = with_store(|s| s.put(k1, &b1, b"TopoDS_Solid")).unwrap().0;
+        with_store(|s| s.bind_object(&object, k1, g1)).unwrap();
+        with_store(|s| s.drop_key(k0, g0)).unwrap();
+        run(&mut r, json!({"op":"end","history":h}));
+        let step = |r: &mut Registry, side: &str, key: &[u8]| -> (u64, u64) {
+            let current = payload(r, h);
+            attach(r, h, current, snapshot());
+            let p = run(
+                r,
+                json!({"op":"prepare_nav","history":h,"direction":side,"current":current}),
+            );
+            let target = p["result"]["target"].as_u64().unwrap();
+            let counts = r.restore_masters(h, target, key, &object).unwrap();
+            let ticket = p["result"]["ticket"].as_u64().unwrap();
+            run(r, json!({"op":"commit_nav","history":h,"ticket":ticket}));
+            counts
+        };
+        assert_eq!(
+            step(&mut r, "undo", k0),
+            (1, 1),
+            "box entry and binding return"
+        );
+        assert_eq!(bytes_of(&object), b0, "Undo: exact box bytes");
+        assert_eq!(
+            step(&mut r, "redo", k1),
+            (0, 1),
+            "moved entry is still live"
+        );
+        assert_eq!(bytes_of(&object), b1, "Redo: exact moved bytes");
+        // Empty lists change nothing; refusals are named, never a silent no-op.
+        assert_eq!(r.restore_masters(h, before, b"", b""), Ok((0, 0)));
+        assert_eq!(
+            r.restore_masters(u64::MAX, before, b"", b""),
+            Err(HISTORY_UNKNOWN)
+        );
+        assert_eq!(
+            r.restore_masters(h, u64::MAX, b"", b""),
+            Err(PAYLOAD_UNKNOWN)
+        );
+        let bare = payload(&mut r, h);
+        assert_eq!(r.restore_masters(h, bare, b"", b""), Err(NO_MASTERS));
+        assert_eq!(
+            r.restore_masters(h, before, b"", b"short"),
+            Err(ms::INVALID),
+            "a ragged object list is refused whole"
+        );
+        assert_eq!(bytes_of(&object), b1, "a refused restore changed nothing");
+        run(&mut r, json!({"op":"close","history":h}));
     }
 }

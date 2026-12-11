@@ -143,6 +143,23 @@ ptrdiff_t narwhal_user_settings_json(const uint8_t *input, size_t length,
 uint32_t narwhal_selection_state_abi(void); /* 1 */
 ptrdiff_t narwhal_selection_state_json(const uint8_t *input, size_t length,
                                        uint8_t *output, size_t capacity);
+/* Command-rollback scopes (not Undo history captures). take_v1 opens a scope: an O(1)
+ * copy-on-write capture of every entry and binding that application_core owns.
+ * restore_v1 with whole=1 reinstates every captured entry and binding (keys/objects
+ * empty); whole=0 reinstates the '\n'-separated keys, then returns the `count`
+ * 16-byte objects to their captured bindings. release_v1 closes the scope and every
+ * scope opened after it that is still open; Rust frees each capture and writes how
+ * many (`freed` may be NULL). A token is never adopted by a history (attach_masters
+ * -> masters_rollback) and never released by release_v1 (13, rollback scope); a
+ * history snapshot used here -> 13. At most 4096 open scopes (5, limit).
+ */
+int32_t narwhal_master_rollback_take_v1(uint64_t *token);
+int32_t narwhal_master_rollback_restore_v1(uint64_t token, uint32_t whole,
+                                           const uint8_t *keys, size_t keys_len,
+                                           const uint8_t *objects, size_t count,
+                                           uint64_t *restored, uint64_t *changed);
+int32_t narwhal_master_rollback_release_v1(uint64_t token, uint64_t *freed);
+int32_t narwhal_master_rollback_stats_v1(uint64_t *open);
 #ifdef __cplusplus
 }
 #endif

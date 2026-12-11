@@ -146,10 +146,24 @@ the object. Nothing process-local is trusted across a reload.
 **What Python keeps (glue only).** Taking the capture at a record boundary
 (`_snapshot_document`), naming which keys/objects a restore touches, decoding bytes into a
 shape for OCCT calls, and the rhino3dm proxy. Remaining for the full switch:
-1. restore driven by the history itself (`restore_masters` on prepare/commit nav, binary
-   key/object lists, not JSON) instead of the Python handle call;
-2. captures taken in Rust at `capture`/`prepare_nav`, removing `MasterStoreSnapshot`;
-3. rollback values (registry rollback, not history payloads) owned natively too;
+1. DONE: restore driven by the history itself (`narwhal_history_restore_masters_v1`,
+   by payload, binary key/object lists, not JSON); an adopted capture has no other
+   restore route, and a refusal raises by name;
+2. captures taken in Rust at `capture`/`prepare_nav`, removing `MasterStoreSnapshot`.
+   Not yet safe: the same document snapshots also serve as command rollback baselines
+   that never reach the history (`model.restore(before)` in commands and library
+   insert), and `_MasterRegistrySnapshot` rollback values take their own capture, so
+   `MasterStoreSnapshot` cannot go before step 3 owns those natively. A Rust capture
+   taken at `capture` time is also not guaranteed to equal the one taken when the
+   snapshot was made, which is what step 1 proves byte-identical today;
+3. DONE: command rollback owned natively. A failed command (paste/fragment, library
+   insert, Point, native edits, CurveThroughPolyline, Project) and every registry
+   rollback value (`master_registry_snapshot`) take a scoped rollback token
+   (`narwhal_master_rollback_take/restore/release_v1`): application_core owns the
+   capture, `model.restore(snap, rollback)` restores only from it, and Rust frees it
+   when the scope closes; closing a scope also frees every scope opened inside it, so
+   a leaked nested token never waits on Python garbage collection. A history never
+   adopts a token (`masters_rollback`) and a history release never frees one (13);
 4. object bindings driven by native document edits (S5), not `model.py` table hooks;
 5. then retire the Python capture/restore glue and its mutants, with Windows qualification.
 

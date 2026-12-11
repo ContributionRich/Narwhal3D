@@ -1,6 +1,14 @@
 //! C ABI contract of the exact master/recipe store (one process-wide table).
 use narwhal_application_core::master_store::*;
 use std::ptr::{null, null_mut};
+use std::sync::Mutex;
+
+/// One process-wide store: tests that clear it or count in it run one at a time.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn put(key: &str, data: &[u8]) -> (i32, u64, [u8; 32]) {
     let (mut generation, mut sha) = (0u64, [0u8; 32]);
@@ -46,6 +54,7 @@ fn read(key: &str, part: u32, generation: u64) -> Result<Vec<u8>, i64> {
 
 #[test]
 fn abi_round_trip_snapshot_and_restore() {
+    let _serial = serial();
     assert_eq!(narwhal_master_store_abi(), 2);
     let (status, generation, sha) = put("m-protocol-1", b"\x00exact\xffbytes");
     assert_eq!(status, OK);
@@ -233,4 +242,75 @@ fn object_identity_round_trip() {
         );
     }
     assert_eq!(narwhal_master_store_release_v1(handle), OK);
+}
+
+#[test]
+fn rollback_token_abi_take_restore_release() {
+    let _serial = serial();
+    let (status, generation, _) = put("m-rollback-abi", b"\x01rollback\x00exact");
+    assert_eq!(status, OK);
+    let object = [0x5A; 16];
+    let key = b"m-rollback-abi";
+    assert_eq!(
+        unsafe {
+            narwhal_master_store_bind_object_v1(
+                object.as_ptr(),
+                key.as_ptr(),
+                key.len(),
+                generation,
+            )
+        },
+        OK
+    );
+    let mut token = 0u64;
+    assert_eq!(unsafe { narwhal_master_rollback_take_v1(&mut token) }, OK);
+    assert_eq!(
+        unsafe { narwhal_master_store_unbind_object_v1(object.as_ptr()) },
+        OK
+    );
+    assert_eq!(
+        unsafe { narwhal_master_store_drop_v1(key.as_ptr(), key.len(), generation) },
+        OK
+    );
+    let (mut restored, mut changed) = (0u64, 0u64);
+    let status = unsafe {
+        narwhal_master_rollback_restore_v1(
+            token,
+            0,
+            key.as_ptr(),
+            key.len(),
+            object.as_ptr(),
+            1,
+            &mut restored,
+            &mut changed,
+        )
+    };
+    assert_eq!((status, restored, changed), (OK, 1, 1));
+    assert_eq!(
+        read("m-rollback-abi", 0, generation).unwrap(),
+        b"\x01rollback\x00exact"
+    );
+    let null = std::ptr::null();
+    let refused = unsafe {
+        narwhal_master_rollback_restore_v1(token, 2, null, 0, null, 0, &mut restored, &mut changed)
+    };
+    assert_eq!(refused, INVALID);
+    assert_eq!(narwhal_master_store_release_v1(token), ROLLBACK_SCOPE);
+    let mut freed = 0u64;
+    assert_eq!(
+        unsafe { narwhal_master_rollback_release_v1(token, &mut freed) },
+        OK
+    );
+    assert_eq!(freed, 1);
+    let gone = unsafe {
+        narwhal_master_rollback_restore_v1(token, 1, null, 0, null, 0, &mut restored, &mut changed)
+    };
+    assert_eq!(gone, ABSENT);
+    let mut open = 9u64;
+    assert_eq!(unsafe { narwhal_master_rollback_stats_v1(&mut open) }, OK);
+    assert_eq!(open, 0);
+    assert_eq!(
+        unsafe { narwhal_master_store_unbind_object_v1(object.as_ptr()) },
+        OK
+    );
 }

@@ -1420,7 +1420,7 @@ class NarwhalContext:
             failure_state=lambda _exc: 'unknown' if started else 'unchanged')
         return record.name if record is not None else None
 
-    def _restore_document(self, snap):
+    def _restore_document(self, snap, rollback=None):
         """Put `snap` back, rebuild the display, and keep the selection.
 
         `rebuild_display` deletes every Blender object and recreates it, so the
@@ -1438,7 +1438,7 @@ class NarwhalContext:
             selected = [ob.name for ob in self.selected_objects()]
         except Exception:  # noqa: BLE001
             selected = []            # headless: no selection to preserve
-        self.model.restore(snap)
+        self.model.restore(snap, rollback)
         # only the objects the restore changed (bridge.refresh_display_objects)
         if not bridge.refresh_display_objects(
                 self, getattr(self.model, "last_restore", None)):
@@ -2901,7 +2901,9 @@ class PointCmd(Command):
         except BaseException:
             self._unwind(ctx, owns)
             raise
-        self._publication = None
+        publication, self._publication = self._publication, None
+        if publication is not None and publication["rollback"] is not None:
+            publication["rollback"].release()
         return result
 
     def _feed(self, text: str, ctx):
@@ -2918,6 +2920,7 @@ class PointCmd(Command):
         self.args, self.step_index = [reply.point], 1
         self._publication = {
             "baseline": ctx.model.snapshot(),      # copy-on-write Undo snapshot
+            "rollback": ctx.model.rollback_scope(),  # native exact-master rollback
             "record": ctx.undo._open,
             "captured": ctx.undo.captured,
             "counter": ctx.counters.get("Point"),
@@ -2978,7 +2981,7 @@ class PointCmd(Command):
                 baseline = publication["baseline"]
                 if not NarwhalContext._same_publication_document(baseline, ctx.model.snapshot()):
                     ctx.model.validate_restore(baseline)
-                    ctx._restore_document(baseline)
+                    ctx._restore_document(baseline, publication["rollback"])
                 if not publication["captured"]:
                     publication["record"].before = None    # nothing left to record
                 if publication["counter"] is None:
@@ -2992,8 +2995,12 @@ class PointCmd(Command):
                 if stack.recording:
                     stack.abandon() if owns else ctx.end_undo()
             finally:
-                if self._native is not None:
-                    self._native.close()
+                try:
+                    if publication is not None and publication["rollback"] is not None:
+                        publication["rollback"].release()
+                finally:
+                    if self._native is not None:
+                        self._native.close()
 
     def execute(self, ctx: NarwhalContext):
         raise native_command.CommandError("Point executes through its native session")
@@ -7876,6 +7883,8 @@ class CurveThroughPolylineCmd(Command):
             if hasattr(model_obj, "snapshot") and hasattr(model_obj, "restore")
             else None
         )
+        scope = getattr(model_obj, "rollback_scope", None) if baseline is not None else None
+        rollback = scope() if callable(scope) else None
         counters = getattr(ctx, "counters", None)
         curve_counter = counters.get("Curve") if isinstance(counters, dict) else None
         created_snapshot = (
@@ -7908,9 +7917,9 @@ class CurveThroughPolylineCmd(Command):
                     validate = getattr(model_obj, "validate_restore", None)
                     if callable(validate):
                         validate(baseline)
-                    restore_doc(baseline)
+                    restore_doc(baseline, rollback)
                 else:
-                    model_obj.restore(baseline)
+                    model_obj.restore(baseline, rollback)
             if isinstance(counters, dict):
                 if curve_counter is None:
                     counters.pop("Curve", None)
@@ -7923,6 +7932,9 @@ class CurveThroughPolylineCmd(Command):
             if owns_undo and undo_stack is not None and getattr(undo_stack, "recording", False):
                 undo_stack.abandon()
             raise
+        finally:
+            if rollback is not None:
+                rollback.release()
         if owns_undo:
             end_undo()
         return f"Created {len(displays)} curve{'s' if len(displays) != 1 else ''}", True
@@ -9791,6 +9803,7 @@ class _NativeEffectCommand:
         ctx.begin_undo(self.name)
         record, captured = ctx.undo._open, ctx.undo.captured
         baseline = ctx.model.snapshot()
+        rollback = ctx.model.rollback_scope()
         names = []
         try:
             names = session.effect_names(reply)
@@ -9818,7 +9831,7 @@ class _NativeEffectCommand:
                         bridge.remove_display_objects(
                             [ob for ob in map(ctx.object_by_name, names)
                              if ob is not None and ctx.model.object_id_by_name(ob.name) is None])
-                        ctx._restore_document(baseline)
+                        ctx._restore_document(baseline, rollback)
                     if not captured:
                         record.before = None       # nothing left to record
             finally:
@@ -9826,8 +9839,14 @@ class _NativeEffectCommand:
                     if ctx.undo.recording:
                         ctx.undo.abandon() if owns else ctx.end_undo()
                 finally:
-                    session.close()
+                    try:
+                        if rollback is not None:
+                            rollback.release()
+                    finally:
+                        session.close()
             raise
+        if rollback is not None:
+            rollback.release()
         session.close()
         return done["message"] or None
 
@@ -13132,6 +13151,7 @@ class ProjectCmd(Command):
         # SDK/display operations may raise after mutating. Rust owns snapshots and
         # history; this host glue restores both document and display before rethrowing.
         baseline = ctx.model.snapshot()
+        rollback = ctx.model.rollback_scope()
         stack = getattr(ctx, "undo", None)
         owns_undo = stack is not None and not stack.recording
         counters = getattr(ctx, "counters", None)
@@ -13154,7 +13174,7 @@ class ProjectCmd(Command):
                 return display_name
             except Exception:
                 try:
-                    ctx.model.restore(baseline)
+                    ctx.model.restore(baseline, rollback)
                     # A scene removal can succeed before document removal raises;
                     # a document-only delta refresh would miss that absent display.
                     rebuild = getattr(ctx, "rebuild_display", None)
@@ -13178,7 +13198,11 @@ class ProjectCmd(Command):
                         stack.abandon()
                 raise
 
-        display_name = _keeping_last_created(ctx, publish)
+        try:
+            display_name = _keeping_last_created(ctx, publish)
+        finally:
+            if rollback is not None:
+                rollback.release()
         if owns_undo:
             ctx.end_undo()
         extra = " (input deleted)" if delete_input else ""
@@ -20321,6 +20345,7 @@ def _paste_document_fragment(ctx, fragment, rehydrate=True):
 def _apply_document_fragment(ctx, fragment, rehydrate=True):
     """Apply a fragment transactionally so an insertion failure leaves no document rows."""
     before = ctx.model.snapshot()
+    rollback = ctx.model.rollback_scope()
     material_ids = {
         str(ctx.model.file.Materials[index].Id)
         for index in range(len(ctx.model.file.Materials))
@@ -20328,7 +20353,7 @@ def _apply_document_fragment(ctx, fragment, rehydrate=True):
     try:
         return _paste_document_fragment(ctx, fragment, rehydrate)
     except Exception:
-        ctx.model.restore(before)
+        ctx.model.restore(before, rollback)
         materials = ctx.model.file.Materials
         added_ids = [
             materials[index].Id
@@ -20338,6 +20363,9 @@ def _apply_document_fragment(ctx, fragment, rehydrate=True):
         for material_id in added_ids:
             materials.Delete(material_id)
         raise
+    finally:
+        if rollback is not None:
+            rollback.release()
 
 
 def _remove_clipboard_sources(ctx, objects):
