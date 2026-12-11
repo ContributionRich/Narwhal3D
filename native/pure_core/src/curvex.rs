@@ -674,10 +674,31 @@ impl Polyline {
     }
 
     fn evaluate(&self, t: f64) -> [P3; 3] {
+        self.evaluate_from_side(t, 0)
+    }
+
+    /// `Evaluate(t, 0, 3, v, side, nullptr)`'s point: `side` picks the segment at a vertex,
+    /// and a side of -2 or +2 (handed on by a proxy or polycurve reparameterisation) first
+    /// tunes `t` up onto the segment's end (`ON_TuneupEvaluationParameter`).
+    pub(crate) fn point_from_side(&self, t: f64, side: i32) -> P3 {
+        self.evaluate_from_side(t, side)[0]
+    }
+
+    fn evaluate_from_side(&self, t: f64, side: i32) -> [P3; 3] {
         if t.is_nan() {
             return [[f64::NAN; 3]; 3];
         }
-        let i = span_index(2, self.points.len(), &self.t, t, 0, 0);
+        let count = self.points.len();
+        let mut t = t;
+        let mut i = span_index(2, count, &self.t, t, side, 0);
+        if side == -2 || side == 2 {
+            if let Some(a) =
+                crate::nearest::tuneup_evaluation_parameter(side, self.t[i], self.t[i + 1], t)
+            {
+                t = a;
+                i = span_index(2, count, &self.t, t, side, i);
+            }
+        }
         let (t0, t1) = (self.t[i], self.t[i + 1]);
         let s = if t == t1 { 1.0 } else { (t - t0) / (t1 - t0) };
         let (p, q) = (self.points[i], self.points[i + 1]);
